@@ -10,6 +10,7 @@ What we steer by: the share of companies with at least one sign-up, and with at 
 - **Sign-ups and visitor counts on every company website:** any form with an email field saves sign-ups. Visits are counted without cookies, sources are tracked, and the dashboard shows a Website card with a CSV export.
 - **Weekly founder update:** a default task the founder can edit, for trial and paid companies. It covers results, what the AI did, and 1 to 3 ready-to-use actions of 15 minutes each.
 - **Help towards first revenue:** the AI proposes a pre-order offer and puts the founder's own payment link (Stripe, Gumroad, Lemon Squeezy) on the website.
+- **Admin access for human advisors:** full read access to every company through a passkey-protected admin API (`/admin/api/*`, device login for terminal sessions such as Claude Code via `scripts/opadmin.sh`). Every call is logged. Covered in the Terms (2a).
 - **Owner monitoring:** `/admin/metrics` and a daily report show revenue against cost, the funnel and current subscriptions, plus an alert when the AI fails.
 
 ## Next

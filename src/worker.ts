@@ -11,10 +11,9 @@ import {
   createPortalSession,
   updateSubscriptionQuantity,
   handleWebhook,
-  subscriptionStats,
 } from "./stripe";
 import { faviconResponse } from "./brand";
-import { adminMetricsResponse } from "./pages/admin-metrics";
+import { handleAdmin } from "./admin";
 import { sendDailyReport, checkHealth } from "./monitor";
 import { SIGNUP_PATH, isCountable, visitorHash, referrerHost, injectSignupScript, readSignup, thanksPage } from "./site";
 
@@ -149,94 +148,9 @@ export default {
       return auth.handler(request);
     }
 
-    // --- Owner-only metrics page ---
-    if (url.pathname === "/admin/metrics" && request.method === "GET") {
-      const session = await auth.api.getSession({ headers: request.headers });
-      const admins = (env.ADMIN_EMAILS || "")
-        .split(",")
-        .map((e) => e.trim().toLowerCase())
-        .filter(Boolean);
-      if (!session || !admins.includes((session.user.email || "").toLowerCase())) {
-        return new Response("Not found", { status: 404 });
-      }
-      return adminMetricsResponse(env);
-    }
-
-    // --- Owner-only: current subscriptions from Stripe, as JSON ---
-    if (url.pathname === "/admin/stripe-stats" && request.method === "GET") {
-      const session = await auth.api.getSession({ headers: request.headers });
-      const admins = (env.ADMIN_EMAILS || "").split(",").map((e) => e.trim().toLowerCase()).filter(Boolean);
-      if (!session || !admins.includes((session.user.email || "").toLowerCase())) {
-        return new Response("Not found", { status: 404 });
-      }
-      return Response.json(await subscriptionStats(env), { headers: { "Cache-Control": "no-store" } });
-    }
-
-    // --- Owner-only: send the daily report now ---
-    // Owner-only support actions on a company: create a task, reset website data
-    const adminCompanyMatch = url.pathname.match(/^\/admin\/company\/([^/]+)\/(task|site-reset)$/);
-    if (adminCompanyMatch && request.method === "POST") {
-      const session = await auth.api.getSession({ headers: request.headers });
-      const admins = (env.ADMIN_EMAILS || "").split(",").map((e) => e.trim().toLowerCase()).filter(Boolean);
-      if (!session || !admins.includes((session.user.email || "").toLowerCase())) {
-        return new Response("Not found", { status: 404 });
-      }
-      const stub = env.COMPANY_DO.get(env.COMPANY_DO.idFromName(adminCompanyMatch[1]));
-      if (adminCompanyMatch[2] === "site-reset") {
-        return stub.fetch(new Request("https://do/site/reset", { method: "POST" }));
-      }
-      return stub.fetch(
-        new Request("https://do/tasks", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: await request.text()
-        })
-      );
-    }
-
-    if (url.pathname === "/admin/send-report" && request.method === "POST") {
-      const session = await auth.api.getSession({ headers: request.headers });
-      const admins = (env.ADMIN_EMAILS || "")
-        .split(",")
-        .map((e) => e.trim().toLowerCase())
-        .filter(Boolean);
-      if (!session || !admins.includes((session.user.email || "").toLowerCase())) {
-        return new Response("Not found", { status: 404 });
-      }
-      await sendDailyReport(env);
-      return Response.json({ sent: true });
-    }
-
-    // --- Owner-only: AI activity counts per week across companies (batched) ---
-    if (url.pathname === "/admin/ai-activity" && request.method === "GET") {
-      const session = await auth.api.getSession({ headers: request.headers });
-      const admins = (env.ADMIN_EMAILS || "")
-        .split(",")
-        .map((e) => e.trim().toLowerCase())
-        .filter(Boolean);
-      if (!session || !admins.includes((session.user.email || "").toLowerCase())) {
-        return new Response("Not found", { status: 404 });
-      }
-      const offset = Number(url.searchParams.get("offset") || 0);
-      const limit = Math.min(Number(url.searchParams.get("limit") || 100), 200);
-      const companies = await env.DB.prepare(
-        `SELECT id FROM company ORDER BY created_at LIMIT ? OFFSET ?`
-      )
-        .bind(limit, offset)
-        .all<{ id: string }>();
-      const results = await Promise.all(
-        (companies.results ?? []).map(async (c) => {
-          try {
-            const stub = env.COMPANY_DO.get(env.COMPANY_DO.idFromName(c.id));
-            const res = await stub.fetch(new Request("https://do/stats"));
-            return res.ok ? await res.json() : null;
-          } catch {
-            return null;
-          }
-        })
-      );
-      return Response.json({ offset, count: companies.results?.length ?? 0, results });
-    }
+    // --- Owner admin: passkey-protected pages and the admin API (see admin.ts) ---
+    const adminRes = await handleAdmin(request, env, auth, url);
+    if (adminRes) return adminRes;
 
     // --- Stripe webhook (no auth, signature verified) ---
     if (url.pathname === "/api/webhooks/stripe" && request.method === "POST") {
