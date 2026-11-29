@@ -16,6 +16,10 @@ export interface Env {
   STRIPE_PRICE_TASK: string;
   /** Comma-separated emails allowed to open /admin/metrics */
   ADMIN_EMAILS?: string;
+  /** Cloudflare API token (Zone SSL and Certificates: Edit) for custom hostnames (see domains.ts) */
+  CF_SAAS_TOKEN?: string;
+  /** Zone id of openpolsia.com, the Cloudflare for SaaS zone */
+  CF_ZONE_ID?: string;
 }
 
 export interface Company {

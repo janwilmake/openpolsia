@@ -1,6 +1,7 @@
 import Stripe from "stripe";
 import type { Env } from "./types";
 import { recordRevenue } from "./metrics";
+import { releaseUserDomains } from "./domains";
 
 export function getStripe(env: Env): Stripe {
   return new Stripe(env.STRIPE_SECRET_KEY);
@@ -285,6 +286,15 @@ export async function handleWebhook(
 
     case "customer.subscription.deleted": {
       const sub = event.data.object as Stripe.Subscription;
+      // Custom domains are a Company plan feature: release them
+      const owner = await env.DB.prepare(`SELECT user_id FROM user_billing WHERE stripe_subscription_id = ?`)
+        .bind(sub.id)
+        .first<{ user_id: string }>();
+      if (owner?.user_id) {
+        await releaseUserDomains(env, owner.user_id).catch((e) =>
+          console.log("custom domain release on cancel failed", String(e).slice(0, 120))
+        );
+      }
       await env.DB.prepare(
         `UPDATE user_billing SET subscription_status = 'cancelled', stripe_subscription_id = NULL WHERE stripe_subscription_id = ?`
       )
