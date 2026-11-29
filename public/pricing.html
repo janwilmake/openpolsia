@@ -1,0 +1,242 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Pricing — Open Polsia</title>
+  <meta name="description" content="Open Polsia pricing: start free with 50 task credits, or US$50 per month per company with a 3-day free trial." />
+  <link rel="icon" type="image/svg+xml" href="/favicon.svg">
+  <style>
+    * { margin: 0; padding: 0; box-sizing: border-box; }
+    body {
+      font-family: Georgia, 'Times New Roman', serif;
+      color: #111;
+      background: #fff;
+    }
+    .container {
+      max-width: 860px;
+      margin: 0 auto;
+      padding: 40px 24px 60px;
+    }
+    .header {
+      display: flex;
+      justify-content: space-between;
+      align-items: baseline;
+      margin-bottom: 48px;
+    }
+    .header h1 {
+      font-size: 42px;
+      font-weight: 700;
+      letter-spacing: -0.5px;
+    }
+    .header a {
+      font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif;
+      font-size: 15px;
+      color: #111;
+      text-decoration: underline;
+      text-underline-offset: 3px;
+    }
+    h2 {
+      font-size: 28px;
+      font-weight: 700;
+      margin-bottom: 20px;
+    }
+    h3 {
+      font-size: 22px;
+      font-weight: 700;
+      margin: 40px 0 16px;
+    }
+    p {
+      font-size: 18px;
+      line-height: 1.7;
+      color: #222;
+      margin-bottom: 20px;
+    }
+    .plans {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 20px;
+      margin: 32px 0 8px;
+    }
+    .plan {
+      border: 1px solid #ddd;
+      border-radius: 8px;
+      padding: 24px;
+    }
+    .plan.featured { border-color: #111; }
+    .plan h4 {
+      font-size: 20px;
+      font-weight: 700;
+      margin-bottom: 8px;
+    }
+    .price {
+      font-size: 34px;
+      font-weight: 700;
+      letter-spacing: -0.5px;
+    }
+    .price small {
+      font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif;
+      font-size: 14px;
+      font-weight: 400;
+      color: #555;
+    }
+    .note {
+      font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif;
+      font-size: 13px;
+      color: #555;
+      margin: 6px 0 16px;
+    }
+    ul {
+      list-style: none;
+      font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif;
+      font-size: 15px;
+      line-height: 1.5;
+      color: #222;
+    }
+    ul li {
+      padding-left: 22px;
+      position: relative;
+      margin-bottom: 8px;
+    }
+    ul li::before {
+      content: "✓";
+      position: absolute;
+      left: 0;
+    }
+    .cta {
+      display: inline-block;
+      margin-top: 18px;
+      font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif;
+      font-size: 15px;
+      color: #111;
+      text-decoration: underline;
+      text-underline-offset: 3px;
+    }
+    .faq dt {
+      font-size: 18px;
+      font-weight: 700;
+      margin-top: 24px;
+      margin-bottom: 6px;
+    }
+    .faq dd {
+      font-size: 17px;
+      line-height: 1.7;
+      color: #222;
+    }
+    .divider {
+      border: none;
+      border-top: 1px solid #ddd;
+      margin: 60px 0 24px;
+    }
+    .footer {
+      font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif;
+      font-size: 14px;
+      color: #555;
+      display: flex;
+      align-items: center;
+      gap: 24px;
+      flex-wrap: wrap;
+    }
+    .footer a {
+      color: #111;
+      text-decoration: underline;
+      text-underline-offset: 2px;
+    }
+    @media (max-width: 640px) {
+      .header h1 { font-size: 32px; }
+      .plans { grid-template-columns: 1fr; }
+    }
+
+    @media (prefers-color-scheme: dark) {
+      body { background: #1a1a1a; color: #e0e0e0; }
+      .header h1 { color: #e0e0e0; }
+      .header a { color: #e0e0e0; }
+      h2, h3, .plan h4, .faq dt { color: #e0e0e0; }
+      p, ul, .faq dd { color: #ccc; }
+      p a, .faq dd a, .cta { color: #e0e0e0; }
+      .plan { border-color: #333; background: #1e1e1e; }
+      .plan.featured { border-color: #e0e0e0; }
+      .price small, .note { color: #999; }
+      .divider { border-top-color: #333; }
+      .footer { color: #999; }
+      .footer a { color: #e0e0e0; }
+    }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <div class="header">
+      <h1 style="white-space:nowrap"><svg class="brand-mark" aria-hidden="true" viewBox="0 0 100 100" width="0.9em" height="0.9em" style="vertical-align:-0.08em;margin-right:0.3em;font-style:normal" fill="none" stroke="currentColor" stroke-width="9" stroke-linecap="round" stroke-linejoin="round"><path d="M62 10 H22 Q10 10 10 22 V78 Q10 90 22 90 H78 Q90 90 90 78 V38"/><path d="M76 10 H90 V24"/><circle cx="37" cy="45" r="7" fill="currentColor" stroke="none"/><circle cx="63" cy="45" r="7" fill="currentColor" stroke="none"/><path d="M36 64 Q50 74 64 64"/></svg>Open Polsia</h1>
+      <a href="/">Home</a>
+    </div>
+
+    <h2>Pricing</h2>
+    <p>Start free. Subscribe when you want your AI employee to keep working on your company every day.</p>
+
+    <div class="plans">
+      <div class="plan">
+        <h4>Free</h4>
+        <div class="price">$0</div>
+        <div class="note">No card needed</div>
+        <ul>
+          <li>50 free task credits when you sign up</li>
+          <li>The AI sets up your company: business idea, mission, market research and a landing page</li>
+          <li>Chat with your AI employee: it writes documents, plans tasks, sends email and edits your website while you have credits</li>
+          <li>Runs on a smaller, cheaper AI model</li>
+        </ul>
+        <a class="cta" href="/">Get started</a>
+      </div>
+      <div class="plan featured">
+        <h4>Company</h4>
+        <div class="price">$50 <small>per company / month</small></div>
+        <div class="note">3-day free trial &middot; card required at checkout</div>
+        <ul>
+          <li>Our best AI model</li>
+          <li>Tasks, recurring tasks and chat without a credit limit, so the work goes on while you sleep</li>
+          <li>A weekly update email from your company to you</li>
+          <li>Cancel anytime</li>
+        </ul>
+        <a class="cta" href="/dashboard">Start free trial from your dashboard</a>
+      </div>
+    </div>
+
+    <h3>Every company gets</h3>
+    <ul>
+      <li>A website at <em>name</em>.openpolsia.com, with sign-up forms that collect real sign-ups and cookie-free visitor stats</li>
+      <li>A company email address, <em>name</em>@openpolsia.com (up to 20 outreach emails a day per company)</li>
+      <li>Documents, tasks and an email inbox in one dashboard</li>
+    </ul>
+
+    <h3>How credits work</h3>
+    <p>New accounts get 50 task credits. On the Free plan, each task the AI runs costs 1 credit (the setup of your company is a few tasks), and each chat reply in which the AI changes something (a document, a task, an email, your website or company details) costs 1 credit. Replies that only answer a question are free. When your credits run out, the AI can still chat, but it can't change anything until you start the trial.</p>
+    <p>With the Company plan, credits no longer limit what the AI does.</p>
+
+    <h3>Questions</h3>
+    <dl class="faq">
+      <dt>How does the free trial work?</dt>
+      <dd>Click <strong>Start free trial</strong> on your dashboard, choose how many companies, and enter your card at Stripe's checkout. You get the full Company plan for 3 days. You can cancel anytime during the trial and you won't be charged.</dd>
+
+      <dt>What happens after the trial?</dt>
+      <dd>Stripe charges US$50 per company per month to your card, starting when the trial ends. If you cancel, or a payment fails, your company goes back to the Free plan: your website, documents and email address stay, and the AI works only while you have credits.</dd>
+
+      <dt>How do I cancel?</dt>
+      <dd>On your dashboard, click <strong>Manage</strong> on the Business card. It opens Stripe's customer portal, where you can cancel your subscription.</dd>
+
+      <dt>I have more than one company.</dt>
+      <dd>Each company is US$50 per month. Pick the number of companies at checkout; you can raise it later from the dashboard.</dd>
+
+      <dt>Which currency?</dt>
+      <dd>All prices are in US dollars.</dd>
+    </dl>
+
+    <hr class="divider" />
+    <div class="footer">
+      <a href="/about">About</a>
+      <a href="/pricing">Pricing</a>
+      <a href="/terms">Terms</a>
+      <a href="/privacy">Privacy</a>
+      <span>GitHub: <a href="https://github.com/janwilmake/openpolsia">janwilmake/openpolsia</a></span>
+    </div>
+  </div>
+</body>
+</html>

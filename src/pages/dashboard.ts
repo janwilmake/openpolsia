@@ -102,9 +102,9 @@ export function dashboardHTML(
                 <h3>Business</h3>
                 <div class="section-item" style="text-align:center;padding:16px 0">
                   <div style="font-size:18px;font-weight:700;margin-bottom:4px">Hire Your AI Employee</div>
-                  <div style="font-size:13px;color:#666;margin-bottom:12px">$1.63/day &middot; Works while you sleep</div>
+                  <div style="font-size:13px;color:#666;margin-bottom:12px">$1.64/day &middot; Works while you sleep</div>
                   <button onclick="openBillingModal()" class="billing-btn">Start free trial</button>
-                  <div style="font-size:11px;color:#999;margin-top:8px">3-day trial &middot; $49/mo</div>
+                  <div style="font-size:11px;color:#999;margin-top:8px">3-day trial &middot; $50/mo &middot; <a href="/pricing" style="color:#999">See pricing</a></div>
                 </div>
               </div>` : ''}
               ${billing && billing.hasActiveSubscription ? `
@@ -613,7 +613,7 @@ export function dashboardHTML(
       <div class="modal-body" id="billing-modal-new">
         <div style="margin-bottom:20px">
           <div style="font-size:15px;margin-bottom:8px"><strong>AI Employee Companies</strong></div>
-          <div style="font-size:13px;color:#666;margin-bottom:12px">$49/mo per company &middot; 3-day free trial</div>
+          <div style="font-size:13px;color:#666;margin-bottom:12px">$50/mo per company &middot; 3-day free trial &middot; <a href="/pricing" target="_blank" style="color:#666">See pricing</a></div>
           <div style="display:flex;align-items:center;gap:12px">
             <label style="font-size:13px">Number of companies:</label>
             <select id="billing-qty" style="padding:6px 10px;border:1px solid #ccc;border-radius:4px;font-size:14px">
@@ -626,7 +626,7 @@ export function dashboardHTML(
           </div>
         </div>
         <div style="border-top:1px solid #eee;padding-top:16px;margin-bottom:16px">
-          <div style="font-size:13px;color:#666" id="billing-summary">Total: $49/mo (3-day free trial)</div>
+          <div style="font-size:13px;color:#666" id="billing-summary">Total: $50/mo (3-day free trial)</div>
         </div>
         <button onclick="startCheckout()" class="billing-btn" style="width:100%;padding:12px">Start free trial</button>
         <div style="font-size:11px;color:#999;text-align:center;margin-top:8px">You can cancel anytime during the trial</div>
@@ -761,7 +761,7 @@ export function dashboardHTML(
     }
     function updateBillingSummary() {
       var qty = parseInt(document.getElementById('billing-qty').value, 10) || 1;
-      document.getElementById('billing-summary').textContent = 'Total: $' + (qty * 49) + '/mo (3-day free trial)';
+      document.getElementById('billing-summary').textContent = 'Total: $' + (qty * 50) + '/mo (3-day free trial)';
     }
     // Attach change listener
     (function() {
@@ -799,7 +799,7 @@ export function dashboardHTML(
       var summary = document.getElementById('upgrade-summary');
       if (!el || !summary) return;
       var qty = parseInt(el.value, 10) || 1;
-      summary.textContent = 'New total: $' + (qty * 49) + '/mo for ' + qty + ' companies';
+      summary.textContent = 'New total: $' + (qty * 50) + '/mo for ' + qty + ' companies';
     }
     (function() {
       var sel = document.getElementById('upgrade-qty');

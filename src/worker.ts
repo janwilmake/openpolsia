@@ -23,6 +23,7 @@ import newPageHTML from "../public/new.html";
 import aboutPageHTML from "../public/about.html";
 import termsPageHTML from "../public/terms.html";
 import privacyPageHTML from "../public/privacy.html";
+import pricingPageHTML from "../public/pricing.html";
 
 export { CompanyDO } from "./company-do";
 export type { Env } from "./types";
@@ -588,7 +589,8 @@ export default {
       "/new": newPageHTML,
       "/about": aboutPageHTML,
       "/terms": termsPageHTML,
-      "/privacy": privacyPageHTML
+      "/privacy": privacyPageHTML,
+      "/pricing": pricingPageHTML
     };
     const staticPage = staticPages[url.pathname];
     if (staticPage) {
