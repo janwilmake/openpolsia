@@ -148,9 +148,20 @@
       </div>
     </div>
 
+    <div class="option" onclick="selectMethod('existing')">
+      <h3>I already have a business</h3>
+      <p>Your website or a short description. We'll help it grow instead of starting something new.</p>
+      <div class="input-area">
+        <textarea id="existing-input" placeholder="e.g. https://mybakery.com, or: a mobile car-wash in Leeds, 2 vans, mostly repeat customers"></textarea>
+      </div>
+    </div>
+
     <div class="option" onclick="selectMethod('surprise')">
       <h3>Surprise me</h3>
-      <p>We'll pick a random idea and run with it.</p>
+      <p>We'll design a business that fits you.</p>
+      <div class="input-area">
+        <input type="text" id="surprise-input" placeholder="Optional: a link about you (LinkedIn, website, portfolio)" />
+      </div>
     </div>
 
     <button class="submit-btn" onclick="createCompany()">Create Company</button>
@@ -176,6 +187,11 @@
       } else if (selectedMethod === 'website') {
         sourceInput = document.getElementById('website-input').value;
         if (!sourceInput.trim()) return;
+      } else if (selectedMethod === 'existing') {
+        sourceInput = document.getElementById('existing-input').value;
+        if (!sourceInput.trim()) return;
+      } else if (selectedMethod === 'surprise') {
+        sourceInput = document.getElementById('surprise-input').value.trim();
       }
 
       var btn = document.querySelector('.submit-btn');

@@ -87,10 +87,13 @@ export default {
       const docPath =
         url.pathname === "/" ? "website/index.html" : "website" + url.pathname;
 
-      // Fetch the document from the DO (look up by title)
+      // Fetch the document from the DO (look up by title; the home page
+      // falls back to the best full HTML page)
       const res = await stub.fetch(
         new Request(
-          "https://do/documents-by-title/" + encodeURIComponent(docPath)
+          docPath === "website/index.html"
+            ? "https://do/website-home"
+            : "https://do/documents-by-title/" + encodeURIComponent(docPath)
         )
       );
 
@@ -267,6 +270,10 @@ export default {
           } catch {
             name = "Website Company";
           }
+        } else if (body.method === "existing") {
+          const input = (body.sourceInput || "").trim();
+          const host = input.match(/^(?:https?:\/\/)?(?:www\.)?([a-z0-9-]+(?:\.[a-z0-9-]+)+)/i)?.[1];
+          name = host || input.slice(0, 60) || "My Business";
         } else {
           name = "Surprise Co. #" + id.slice(0, 4);
         }
@@ -675,6 +682,25 @@ export default {
     // Insert email into the company's Durable Object
     const doId = env.COMPANY_DO.idFromName(company.id);
     const stub = env.COMPANY_DO.get(doId);
+
+    // An email from the founder is an instruction for the AI: make it a task
+    const owner = await env.DB.prepare(`SELECT email FROM "user" WHERE id = ?`).bind(company.user_id).first<{ email: string }>();
+    const fromHeader = (message.headers.get("from") || "").toLowerCase();
+    const ownerEmail = (owner?.email || "").toLowerCase();
+    if (ownerEmail && (message.from.toLowerCase() === ownerEmail || fromHeader.includes(ownerEmail))) {
+      // Drop the quoted earlier conversation
+      const fresh = body.split(/\r?\n(?:On .{5,200} wrote:|-{2,} ?Original Message|>)/)[0].trim().slice(0, 4000) || body.slice(0, 4000);
+      await stub.fetch(
+        new Request("https://do/tasks", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            title: `Founder email: ${subject.replace(/^(re|fwd?):\s*/i, "").slice(0, 80)}`,
+            description: `The founder emailed the company (subject "${subject}"):\n\n${fresh}\n\nDo what they ask if it is clear and possible with your tools. Then reply to the founder by email from the company address: what you did, or one short question if their request is unclear.`
+          })
+        })
+      );
+    }
     await stub.fetch(
       new Request("https://do/emails", {
         method: "POST",

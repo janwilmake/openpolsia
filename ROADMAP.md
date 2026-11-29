@@ -11,6 +11,15 @@ What we steer by: the share of companies with at least one sign-up, and with at 
 - **Weekly founder update:** a default task the founder can edit, for trial and paid companies. It covers results, what the AI did, and 1 to 3 ready-to-use actions of 15 minutes each.
 - **Help towards first revenue:** the AI proposes a pre-order offer and puts the founder's own payment link (Stripe, Gumroad, Lemon Squeezy) on the website.
 - **Admin access for human advisors:** full read access to every company through a passkey-protected admin API (`/admin/api/*`, device login for terminal sessions such as Claude Code via `scripts/opadmin.sh`). Every call is logged. Covered in the Terms (2a).
+- **From the first advisor review (29 Nov):**
+  - **Chat with tools for free users** while they have credits, at 1 credit per reply that changes something.
+  - **Founder email becomes a task:** an email from the founder to the company address becomes a task for the AI.
+  - **Task status:** the AI can mark tasks completed.
+  - **Best page served:** the website home serves the best HTML page.
+  - **No claims without a real action.**
+  - **Email limit:** the AI may only email the founder, people who wrote in, and sign-ups, at most 20 a day.
+  - **"I already have a business" start:** a business profile, a 30-day growth plan and an offer page.
+  - **"Surprise me" with an optional link,** and no guessing about who the founder is.
 - **Owner monitoring:** `/admin/metrics` and a daily report show revenue against cost, the funnel and current subscriptions, plus an alert when the AI fails.
 
 ## Next

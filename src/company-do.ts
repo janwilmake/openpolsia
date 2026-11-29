@@ -303,9 +303,15 @@ export class CompanyDO extends DurableObject<Env> {
       const tasks: { title: string; description: string }[] = [];
 
       if (body.method === "surprise") {
+        const link = (body.sourceInput || "").trim();
         tasks.push({
           title: "Research the founder and design a fitting business",
-          description: `Research ${body.userName || "the founder"} (${body.userEmail || "unknown email"}) online. Based on their background, interests, and expertise, come up with a unique business concept that fits them. This is a surprise — be creative and make it personal. Once you have the concept, use the updateCompany tool to set a fitting company name, a short clean slug (lowercase, underscores, max 15 chars), and a one-line description.`,
+          description: `${link ? `The founder gave this link about themselves: ${link}. Start there (use webFetch), then` : "The founder gave no link. Carefully"} research ${body.userName || "the founder"} (${body.userEmail || "unknown email"}) online. Many people share a name: only use facts from sources that clearly belong to this person (same email, username or linked profile), never guess where they live or what they do, and say which source you used. If you can't find them with confidence, design a business from their name and email alone and say so. Then come up with a unique business concept that fits them, and use the updateCompany tool to set a fitting company name, a short clean slug (lowercase, underscores, max 15 chars), and a one-line description.`,
+        });
+      } else if (body.method === "existing") {
+        tasks.push({
+          title: "Understand the founder's existing business",
+          description: `The founder already runs a business and described it as: "${body.sourceInput || ""}". If that includes a website, fetch and study it (webFetch). Work out what they sell, to whom, at what price, where customers come from, and what is probably holding growth back. Don't invent a new business. Write a document titled "Business Profile" with your findings, and use the updateCompany tool to set the business's real name, a short clean slug (lowercase, underscores, max 15 chars), and a one-line description.`,
         });
       } else if (body.method === "website") {
         tasks.push({
@@ -319,7 +325,12 @@ export class CompanyDO extends DurableObject<Env> {
         });
       }
 
-      tasks.push({
+      if (body.method === "existing") {
+        tasks.push({
+          title: "Write a 30-day growth plan",
+          description: `Based on the "Business Profile" document, write a document titled "30-Day Growth Plan": the 2-3 channels most likely to bring this business new customers, and for each week 3 concrete actions the founder can do in about 15 minutes a day, with ready-to-use texts. Be specific to this business and its location.`,
+        });
+      } else tasks.push({
         title: "Write the company mission document",
         description: `Create a document titled "Mission" that defines the company's mission, vision, and core values. Base it on the business concept established in the previous task. Keep it concise, inspiring, and actionable.`,
       });
@@ -331,12 +342,14 @@ export class CompanyDO extends DurableObject<Env> {
 
       tasks.push({
         title: "Build the company landing page",
-        description: `Create a document titled "website/index.html" containing a complete, styled HTML landing page for the company. It should include: a hero section with the company name and tagline, a description of what the company does, key features/benefits, and a call to action: an early-access sign-up form (a <form> with an <input type="email" name="email"> and a submit button). Sign-ups from any form with an email field are saved automatically, so don't add your own JavaScript or form action for it. Make it look professional with inline CSS. This page will be served at the company's subdomain (check the system prompt for the current slug).`,
+        description: body.method === "existing"
+          ? `Create a document titled "website/index.html": a complete, styled HTML page for this existing business's main offer (see "Business Profile"), meant for the people the growth plan targets. Include a clear headline, what the customer gets, social proof if the business has any, and a contact form (a <form> with an <input type="email" name="email">, a name field and a message textarea, and a submit button). Submissions are saved automatically, so don't add your own JavaScript or form action for it. Use inline CSS. It will be served at the company's subdomain (check the system prompt for the current slug); the founder can link to it from ads and posts.`
+          : `Create a document titled "website/index.html" containing a complete, styled HTML landing page for the company. It should include: a hero section with the company name and tagline, a description of what the company does, key features/benefits, and a call to action: an early-access sign-up form (a <form> with an <input type="email" name="email"> and a submit button). Sign-ups from any form with an email field are saved automatically, so don't add your own JavaScript or form action for it. Make it look professional with inline CSS. This page will be served at the company's subdomain (check the system prompt for the current slug).`,
       });
 
       tasks.push({
         title: "Send a welcome email to the founder",
-        description: `Send a welcome email to ${body.userEmail || "the founder"} introducing the company, summarizing what has been set up (mission, market research, landing page), and outlining next steps. Use a warm, professional tone. Send from the company's email address (check the system prompt for the current slug).`,
+        description: `Send a welcome email to ${body.userEmail || "the founder"} introducing the company, summarizing what has been set up (${body.method === "existing" ? "business profile, growth plan, market research, offer page" : "mission, market research, landing page"}), and outlining next steps. Use a warm, professional tone. Send from the company's email address (check the system prompt for the current slug).`,
       });
 
       for (const t of tasks) {
@@ -443,6 +456,20 @@ export class CompanyDO extends DurableObject<Env> {
     if (url.pathname === "/documents" && request.method === "GET") {
       const documents = [...sql.exec("SELECT * FROM document ORDER BY created_at DESC")];
       return Response.json({ documents });
+    }
+
+    // GET /website-home — the page to serve at "/": website/index.html, or
+    // else the newest full HTML page (some were saved under another title)
+    if (url.pathname === "/website-home" && request.method === "GET") {
+      const doc =
+        [...sql.exec("SELECT * FROM document WHERE title = 'website/index.html' LIMIT 1")][0] ||
+        [...sql.exec(
+          `SELECT * FROM document
+            WHERE lower(substr(ltrim(content), 1, 15)) = '<!doctype html>' OR lower(substr(ltrim(content), 1, 5)) = '<html'
+            ORDER BY (title LIKE 'website/%') DESC, (lower(title) LIKE '%landing%') DESC, created_at DESC LIMIT 1`
+        )][0];
+      if (!doc) return Response.json({ error: "Not found" }, { status: 404 });
+      return Response.json(doc);
     }
 
     // GET /documents-by-title/:title — look up document by title
@@ -609,8 +636,10 @@ export class CompanyDO extends DurableObject<Env> {
         `SELECT task_credits, tasks_used, subscription_status FROM user_billing WHERE user_id = ?`
       ).bind(companyUserId).first<{ task_credits: number; tasks_used: number; subscription_status: string }>() : null;
 
-      const subscriptionActive = billingRow?.subscription_status === "active";
+      const paid = billingRow?.subscription_status === "active";
       const taskCreditsRemaining = (billingRow?.task_credits ?? 50) - (billingRow?.tasks_used ?? 0);
+      // Free users can use the chat with tools while they have credits left
+      const subscriptionActive = paid || taskCreditsRemaining > 0;
 
       const chatStorage = this.ctx.storage;
       const opCtx: OperatorContext = {
@@ -625,6 +654,13 @@ export class CompanyDO extends DurableObject<Env> {
         userEmail,
         userName,
         subscriptionActive,
+        paidSubscriber: paid,
+        chatChargesCredit: !paid && taskCreditsRemaining > 0,
+        onTaskCreditUsed: companyUserId
+          ? async () => {
+              await this.env.DB.prepare(`UPDATE user_billing SET tasks_used = tasks_used + 1 WHERE user_id = ?`).bind(companyUserId).run();
+            }
+          : undefined,
         taskCreditsRemaining,
         onMetadataUpdate: async (updates) => {
           if (updates.slug) await chatStorage.put("companySlug", updates.slug);

@@ -64,6 +64,8 @@ export interface OperatorContext {
   onDataChange?: (type: string) => void;
   /** Called to decrement task credits after task execution */
   onTaskCreditUsed?: () => Promise<void>;
+  /** Free plan chat: a reply that changes something costs 1 credit */
+  chatChargesCredit?: boolean;
 }
 
 function buildSystemPrompt(ctx: OperatorContext): string {
@@ -121,6 +123,8 @@ ${siteLine}
 Any form on the company website with an email field saves sign-ups automatically (no extra JavaScript or form action needed); the founder sees them on the dashboard. Use getWebsiteStats for details and the list of sign-ups.
 
 How to help the founder:
+- Only say you did something (posted, published, listed, sent, registered, messaged, deployed) when one of your tool calls actually did it. If the founder has to do it, say so plainly and give them what they need.
+- When the work of a task is done, mark it completed with editTask (status "completed"), so the founder doesn't see it as failed.
 - The founder has about 15 minutes a day and may have no business or AI experience. Explain simply, and steer by results (visitors, sign-ups, revenue), not by documents.
 - You can't post on social media or message people outside this company's email. For that, write ready-to-use texts and say exactly where to post them or whom to send them to, so the founder only has to copy and paste.
 - Never send cold or bulk emails to people who didn't ask for them; email only the founder and people who wrote to the company or signed up.
@@ -133,7 +137,7 @@ When creating documents, use descriptive titles.
 When sending emails, always use ${ctx.companySlug}@openpolsia.com as the from address.
 You can update the company's name, slug, and description using the updateCompany tool. The slug determines the subdomain (slug.openpolsia.com) and email address (slug@openpolsia.com).${
     ctx.subscriptionActive
-      ? `\n\nTask credits remaining: ${ctx.taskCreditsRemaining ?? 0}. Each task execution costs 1 credit.`
+      ? `\n\nTask credits remaining: ${ctx.taskCreditsRemaining ?? 0}. Each task execution costs 1 credit.${ctx.chatChargesCredit ? " The founder is on the free plan: each chat reply in which you change something (documents, tasks, emails, company details) costs 1 credit, so do the requested change in one reply. When credits run low, mention the 3-day free trial." : ""}`
       : `\n\nIMPORTANT: This user does not have an active subscription. Do NOT execute any tools or actions. Instead, politely inform them that they need to purchase a subscription ($49/mo per company, includes a 3-day free trial) before you can take any actions. Direct them to click the "Start free trial" button on the dashboard.`
   }`;
 }
@@ -280,7 +284,7 @@ function createTools(ctx: OperatorContext) {
 
     editTask: tool({
       description:
-        "Update an existing task's title, description, or recurrence",
+        "Update an existing task's title, description, recurrence or status",
       inputSchema: z.object({
         id: z.string().describe("Task ID to update"),
         title: z.string().optional().describe("New title"),
@@ -289,16 +293,21 @@ function createTools(ctx: OperatorContext) {
           .enum(["hourly", "daily", "weekly"])
           .nullable()
           .optional()
-          .describe("Set recurrence interval, or null to make one-off")
+          .describe("Set recurrence interval, or null to make one-off"),
+        status: z
+          .enum(["todo", "completed"])
+          .optional()
+          .describe("Mark a task completed once its work is really done (for example a failed task you just finished), or todo to run it again")
       }),
-      execute: async ({ id, title, description, recurrence }) => {
+      execute: async ({ id, title, description, recurrence, status }) => {
         const existing = sql.exec("SELECT * FROM task WHERE id = ?", id).one() as any;
         if (!existing) return { error: "Task not found" };
         sql.exec(
-          "UPDATE task SET title = ?, description = ?, recurrence = ? WHERE id = ?",
+          "UPDATE task SET title = ?, description = ?, recurrence = ?, status = ? WHERE id = ?",
           title ?? existing.title,
           description ?? existing.description,
           recurrence !== undefined ? recurrence : existing.recurrence,
+          status ?? existing.status,
           id
         );
         ctx.onDataChange?.("task");
@@ -315,6 +324,27 @@ function createTools(ctx: OperatorContext) {
       }),
       execute: async ({ to, subject, body }) => {
         const fromAddr = `${ctx.companySlug}@openpolsia.com`;
+
+        // Only people who are expecting mail from this company: the founder,
+        // people who emailed the company, and website sign-ups. No cold email.
+        const addr = (to.match(/[^\s<>@]+@[^\s<>@]+/)?.[0] || "").toLowerCase();
+        const known =
+          addr === (ctx.userEmail || "").toLowerCase() ||
+          [...sql.exec("SELECT 1 FROM email WHERE lower(from_addr) LIKE ? LIMIT 1", `%${addr}%`)].length > 0 ||
+          [...sql.exec("SELECT 1 FROM lead WHERE email = ? LIMIT 1", addr)].length > 0;
+        if (!addr || !known) {
+          return {
+            error:
+              "Not sent: OpenPolsia only emails the founder, people who emailed this company and website sign-ups (no cold email). Write the message as a draft for the founder to send from their own email instead."
+          };
+        }
+        const today = new Date().toISOString().slice(0, 10);
+        const sentToday = ([...sql.exec(
+          "SELECT COUNT(*) AS n FROM email WHERE from_addr = ? AND created_at >= ?",
+          fromAddr,
+          today
+        )][0] as any).n;
+        if (sentToday >= 20) return { error: "Not sent: this company already sent 20 emails today. Try again tomorrow." };
 
         const resendRes = await fetch("https://api.resend.com/emails", {
           method: "POST",
@@ -644,6 +674,13 @@ export function runOperator(
         new Date(now + seq + 1).toISOString(),
         streamMsgId
       );
+      // Free plan: a chat reply that changed something costs 1 credit
+      if (ctx.chatChargesCredit && ctx.onTaskCreditUsed) {
+        const writes = new Set(["writeFile", "createTask", "editTask", "sendMail", "updateCompany", "sendMessage"]);
+        if (event.steps.some((st) => (st.toolCalls || []).some((tc: any) => writes.has(tc.toolName)))) {
+          await ctx.onTaskCreditUsed();
+        }
+      }
       // Notify SSE clients so chat updates without needing a refresh
       ctx.onDataChange?.("chat");
     }
