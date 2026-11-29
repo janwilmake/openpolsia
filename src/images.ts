@@ -59,7 +59,8 @@ export function imageResponse(content: string, path: string): Response {
   return new Response(bytes, {
     headers: {
       "Content-Type": imageContentType(path),
-      "Cache-Control": "public, max-age=3600"
+      // Short, so a replaced image (same name) shows up quickly
+      "Cache-Control": "public, max-age=60"
     }
   });
 }
@@ -127,23 +128,30 @@ export async function generateImage(
     return { error: "Image generation returned no image. Try a different prompt." };
   }
   image = image.replace(/^data:[^,]*,/, "");
-  await recordImageUsage(ctx.db, ctx.companyId, IMAGE_MODEL);
 
   const title = `website/images/${name}.jpg`;
-  const existing = [...sql.exec("SELECT id FROM document WHERE title = ? LIMIT 1", title)][0] as any;
   let id: string;
-  if (existing) {
-    id = existing.id;
-    sql.exec("UPDATE document SET content = ? WHERE id = ?", image, id);
-  } else {
-    id = crypto.randomUUID();
-    sql.exec(
-      "INSERT INTO document (id, title, content, created_at) VALUES (?, ?, ?, ?)",
-      id,
-      title,
-      image,
-      new Date().toISOString()
-    );
+  let existing: any;
+  try {
+    await recordImageUsage(ctx.db, ctx.companyId, IMAGE_MODEL);
+    existing = [...sql.exec("SELECT id FROM document WHERE title = ? LIMIT 1", title)][0];
+    if (existing) {
+      id = existing.id;
+      sql.exec("UPDATE document SET content = ? WHERE id = ?", image, id);
+    } else {
+      id = crypto.randomUUID();
+      sql.exec(
+        "INSERT INTO document (id, title, content, created_at) VALUES (?, ?, ?, ?)",
+        id,
+        title,
+        image,
+        new Date().toISOString()
+      );
+    }
+  } catch (e) {
+    // The image wasn't saved: give the monthly slot back
+    release();
+    throw e;
   }
 
   return {

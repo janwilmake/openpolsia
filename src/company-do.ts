@@ -341,7 +341,7 @@ export class CompanyDO extends DurableObject<Env> {
         description: `Research the market for this business. Identify competitors, target demographics, market size, trends, and opportunities. Create a document titled "Market Research" with your findings.`,
       });
 
-      const heroImage = ` Before writing the page, create one hero image that fits the business with generateImage (name "hero"; describe the scene, style and colours, no text in the image), and use it on the page with <img src="/images/hero.jpg" alt="..."> (style it with CSS, for example width:100% and object-fit:cover).`;
+      const heroImage = ` Before writing the page, create one hero image that fits the business with generateImage (name "hero"; describe the scene, style and colours, no text in the image), and use it on the page with <img src="/images/hero.jpg" alt="..."> (style it with CSS, for example width:100% and object-fit:cover). If generateImage returns an error, build the page without an image and don't reference /images/hero.jpg.`;
       tasks.push({
         title: "Build the company landing page",
         description: (body.method === "existing"
