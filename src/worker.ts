@@ -474,7 +474,8 @@ export default {
               subject: body.subject,
               body: body.body,
               from_addr: fromAddr,
-              to_addr: body.to
+              to_addr: body.to,
+              origin: "sent"
             })
           })
         );
@@ -741,20 +742,22 @@ export default {
           // The From header's address (what a reply goes to), else the envelope
           from_addr: addressIn(message.headers.get("from")) || message.from,
           to_addr: toAddr,
-          reply_to: addressIn(message.headers.get("reply-to")) || undefined
+          reply_to: addressIn(message.headers.get("reply-to")) || undefined,
+          // Only the founder's mail may reach runs with all tools
+          origin: fromFounder ? "founder" : "external"
         })
       })
     );
 
     // An email from a customer: the AI drafts a reply card for the founder
     // (trial and paid companies only, limits in the DO; automated mail is skipped)
-    if (!fromFounder && stored.ok && !isAutomatedEmail(message.headers, message.from, `${company.slug}@openpolsia.com`)) {
+    if (!fromFounder && stored.ok && !isAutomatedEmail(message.headers, message.from, `${company.slug}@openpolsia.com`, subject)) {
       const { id: emailId } = (await stored.json()) as { id: string };
       await stub.fetch(
         new Request("https://do/inbound/customer-email", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ emailId, subject })
+          body: JSON.stringify({ emailId })
         })
       );
     }

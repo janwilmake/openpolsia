@@ -91,7 +91,20 @@ function today() {
   return new Date().toISOString().slice(0, 10);
 }
 
-/** Take one place of today's budget; false when it is used up. */
+/** Take one of today's `limit` places for `kind` in the company's SQLite
+ *  (one UPDATE, so it can't race); false when they are used up. */
+export function reserveDailyCount(sql: any, kind: string, limit: number): boolean {
+  const day = today();
+  sql.exec("INSERT INTO mail_quota (day, kind, n) VALUES (?, ?, 0) ON CONFLICT(day, kind) DO NOTHING", day, kind);
+  return [...sql.exec("UPDATE mail_quota SET n = n + 1 WHERE day = ? AND kind = ? AND n < ? RETURNING n", day, kind, limit)].length > 0;
+}
+
+/** Give back a place taken with reserveDailyCount. */
+export function releaseDailyCount(sql: any, kind: string) {
+  sql.exec("UPDATE mail_quota SET n = n - 1 WHERE day = ? AND kind = ? AND n > 0", today(), kind);
+}
+
+/** Take one place of today's email budget; false when it is used up. */
 export function reserveMailQuota(sql: any, kind: MailQuota, fromAddr: string): boolean {
   const day = today();
   sql.exec("DELETE FROM mail_quota WHERE day < ?", new Date(Date.now() - 7 * 86400000).toISOString().slice(0, 10));
@@ -106,13 +119,7 @@ export function reserveMailQuota(sql: any, kind: MailQuota, fromAddr: string): b
     kind,
     fromAddr
   );
-  const won = [...sql.exec(
-    "UPDATE mail_quota SET n = n + 1 WHERE day = ? AND kind = ? AND n < ? RETURNING n",
-    day,
-    kind,
-    LIMITS[kind]
-  )];
-  return won.length > 0;
+  return reserveDailyCount(sql, kind, LIMITS[kind]);
 }
 
 /** Places left today (for a quick check before other work). */
@@ -121,14 +128,18 @@ export function mailQuotaLeft(sql: any, kind: MailQuota): number {
   return LIMITS[kind] - (row?.n ?? 0);
 }
 
-function releaseMailQuota(sql: any, kind: MailQuota) {
-  sql.exec("UPDATE mail_quota SET n = n - 1 WHERE day = ? AND kind = ? AND n > 0", today(), kind);
+const releaseMailQuota = releaseDailyCount;
+
+/** A short stable hash, e.g. for Resend idempotency keys. */
+export async function shortHash(text: string): Promise<string> {
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text));
+  return [...new Uint8Array(digest)].slice(0, 12).map((b) => b.toString(16).padStart(2, "0")).join("");
 }
 
 export async function sendCompanyEmail(
   from: MailSender,
   mail: { to: string; subject: string; body: string },
-  opts: { quota?: MailQuota; headers?: Record<string, string> } = {}
+  opts: { quota?: MailQuota; headers?: Record<string, string>; idempotencyKey?: string } = {}
 ): Promise<SendResult> {
   const sql = from.sql;
   const quota = opts.quota || "mail";
@@ -148,7 +159,9 @@ export async function sendCompanyEmail(
       method: "POST",
       headers: {
         Authorization: `Bearer ${from.resendApiKey}`,
-        "Content-Type": "application/json"
+        "Content-Type": "application/json",
+        // The same key within 24 hours is sent only once by Resend
+        ...(opts.idempotencyKey ? { "Idempotency-Key": opts.idempotencyKey.slice(0, 256) } : {})
       },
       body: JSON.stringify({
         from: `${from.companyName} <${fromAddr}>`,
@@ -171,7 +184,7 @@ export async function sendCompanyEmail(
 
   const emailId = crypto.randomUUID();
   sql.exec(
-    "INSERT INTO email (id, subject, body, from_addr, to_addr, created_at) VALUES (?, ?, ?, ?, ?, ?)",
+    "INSERT INTO email (id, subject, body, from_addr, to_addr, origin, created_at) VALUES (?, ?, ?, ?, ?, 'sent', ?)",
     emailId,
     mail.subject,
     mail.body,

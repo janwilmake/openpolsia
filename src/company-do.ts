@@ -11,9 +11,19 @@ import {
   customerEmailTask,
   CUSTOMER_EMAIL_ROUTINE,
   MAX_CUSTOMER_EMAIL_TASKS_PER_DAY,
+  MAX_PENDING_EMAIL_REPLIES,
+  pendingCardCount,
+  unansweredCustomerEmails,
   type CardEdits
 } from "./cards";
-import { sendCompanyEmail, mailQuotaLeft, MAIL_QUOTA_TABLE_SQL } from "./mail";
+import {
+  sendCompanyEmail,
+  mailQuotaLeft,
+  reserveDailyCount,
+  releaseDailyCount,
+  shortHash,
+  MAIL_QUOTA_TABLE_SQL
+} from "./mail";
 import { reserveDailyCap } from "./caps";
 
 /** Sign-up confirmations per visitor IP per day (any browser). */
@@ -34,7 +44,7 @@ const WEEKLY_UPDATE_DESCRIPTION = `Send the founder a short update email from th
 1. If cards are waiting for the founder, start with "You have N things waiting for you" (N = the number of cards waiting, including the new ones), name each in one line, and link to their dashboard.
 2. Results: website visitors, sign-ups and top traffic sources for the last 7 days (use getWebsiteStats); compare with the week before when you can.
 3. What you did since the last update, in a few bullets.
-4. One to three things the founder can do this week in under 15 minutes each, each as a ready-to-use card: a post with the exact text (kind post), a reply to a customer (email_reply), or a decision only they can make (decision).
+4. One to three things the founder can do this week in under 15 minutes each, each as a ready-to-use card: a post with the exact text (kind post) or a decision only they can make (decision).
 5. If the website has sign-ups but no way to pay yet, propose a concrete pre-order offer (what the buyer gets, when, for how much) as a decision card, and ask the founder for a payment link.
 Keep it short and specific, and end with a link to their dashboard: https://openpolsia.com/dashboard
 This weekly task runs while the company has an active trial or subscription; the founder can change or delete it.`;
@@ -154,6 +164,7 @@ export class CompanyDO extends DurableObject<Env> {
       ["card", "origin", "TEXT NOT NULL DEFAULT 'operator'"],
       ["email", "reply_to", "TEXT"],
       ["email", "needs_reply", "INTEGER NOT NULL DEFAULT 0"],
+      ["email", "origin", "TEXT"],
     ];
     for (const [table, col, def] of migrations) {
       try {
@@ -191,7 +202,10 @@ export class CompanyDO extends DurableObject<Env> {
     sql.exec("UPDATE task SET status = 'todo' WHERE status = 'in_progress'");
     // A reply that was being sent when the object restarted: back to the
     // founder (the email table shows whether it went out)
-    sql.exec("UPDATE card SET status = 'pending' WHERE status = 'sending'");
+    sql.exec(
+      "UPDATE card SET status = 'pending', result = ? WHERE status = 'sending'",
+      "May already have been sent: check Emails before sending again."
+    );
     sql.exec("UPDATE chat_message SET type = 'message' WHERE type = 'streaming'");
 
     const pending = [...sql.exec(
@@ -519,37 +533,18 @@ export class CompanyDO extends DurableObject<Env> {
       this.notifySSE("update", { type: "card" });
       // The AI acts on the founder's decision in a follow-up task
       if (out.followUp) await this.addTask(out.followUp.title, out.followUp.description);
+      // A reply handled: room for drafts of emails that are still waiting
+      if (out.card.kind === "email_reply") this.ctx.waitUntil(this.startCustomerRun());
       return Response.json({ card: out.card });
     }
 
-    // An email from a customer (not the founder): the AI drafts a reply card.
+    // An email from a customer (not the founder): mark it as waiting for a
+    // reply and start a run that drafts reply cards (see startCustomerRun).
     // Internal: called by the worker's email handler, blocked in the owner proxy.
-    // Only for trial and paid companies; one run handles every unanswered
-    // customer email, and the runs are free for the founder.
     if (url.pathname === "/inbound/customer-email" && request.method === "POST") {
-      const b = await request.json<{ emailId: string; subject: string }>();
-      if (!(await this.isTrialOrPaid())) return Response.json({ skipped: "no subscription" });
+      const b = await request.json<{ emailId: string }>();
       sql.exec("UPDATE email SET needs_reply = 1 WHERE id = ?", b.emailId);
-      // A queued run will see this email too
-      const open = [...sql.exec(
-        "SELECT status FROM task WHERE routine = ? AND status IN ('todo', 'in_progress')",
-        CUSTOMER_EMAIL_ROUTINE
-      )] as any[];
-      if (open.some((t) => t.status === "todo")) return Response.json({ skipped: "queued" });
-      const day = new Date().toISOString().slice(0, 10);
-      const count = ((await this.ctx.storage.get("customerEmailTasks")) as { day: string; n: number } | undefined) || { day, n: 0 };
-      const n = count.day === day ? count.n : 0;
-      if (n >= MAX_CUSTOMER_EMAIL_TASKS_PER_DAY) return Response.json({ skipped: "daily limit" });
-      if (!(await reserveDailyCap(this.env.DB, "customer_email_run"))) return Response.json({ skipped: "platform daily limit" });
-      await this.ctx.storage.put("customerEmailTasks", { day, n: n + 1 });
-      const t = customerEmailTask({ subject: b.subject || "", companyAddr: `${await this.slug(request)}@openpolsia.com` });
-      // While a run is busy, the next one waits a few minutes (it may have
-      // read the mail before this email came in)
-      const id = await this.addTask(t.title, t.description, {
-        routine: CUSTOMER_EMAIL_ROUTINE,
-        delayMs: open.length ? 5 * 60 * 1000 : 0
-      });
-      return Response.json({ id });
+      return Response.json({ result: await this.startCustomerRun() });
     }
 
     // GET /admin-data — what /data returns, but bounded so very large
@@ -819,6 +814,10 @@ export class CompanyDO extends DurableObject<Env> {
           if (updates.name) await chatStorage.put("companyName", updates.name);
         },
         onDataChange: (type) => this.notifySSE("update", { type }),
+      afterCustomerEmailRun: () => this.startCustomerRun().then(() => {}),
+      onCardDecided: (card) => {
+        if (card.kind === "email_reply") this.ctx.waitUntil(this.startCustomerRun());
+      },
       };
 
       // Create a streaming placeholder message
@@ -845,12 +844,16 @@ export class CompanyDO extends DurableObject<Env> {
         from_addr: string;
         to_addr: string;
         reply_to?: string;
+        origin?: string;
       }>();
       const id = crypto.randomUUID();
       const now = new Date().toISOString();
       sql.exec(
-        "INSERT INTO email (id, subject, body, from_addr, to_addr, reply_to, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
-        id, body.subject, body.body, body.from_addr, body.to_addr, body.reply_to || null, now
+        "INSERT INTO email (id, subject, body, from_addr, to_addr, reply_to, origin, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+        id, body.subject, body.body, body.from_addr, body.to_addr, body.reply_to || null,
+        // sent | founder | external (from outside: untrusted for the AI)
+        ["sent", "founder", "external"].includes(body.origin || "") ? body.origin : "external",
+        now
       );
       return Response.json({ id });
     }
@@ -882,6 +885,56 @@ export class CompanyDO extends DurableObject<Env> {
     );
     this.notifySSE("update", { type: "task" });
     const at = Date.now() + Math.max(delay, 1000);
+    const current = await this.ctx.storage.getAlarm();
+    if (current === null || current > at) await this.ctx.storage.setAlarm(at);
+    return id;
+  }
+
+  /**
+   * Start one run that drafts reply cards for every customer email waiting
+   * for one. Only for trial and paid companies, free for the founder, and
+   * never two at once. The checks in this DO and the task insert happen
+   * before any await (so two emails can't both start a run); the D1 checks
+   * come after, and remove the task again when they fail. Until then the
+   * task is held (next_run_at in a day) so the alarm can't start it.
+   */
+  private async startCustomerRun(): Promise<string> {
+    const sql = this.ctx.storage.sql;
+    const waiting = unansweredCustomerEmails(sql);
+    if (!waiting.length) return "none waiting";
+    if (pendingCardCount(sql, "email_reply") >= MAX_PENDING_EMAIL_REPLIES) return "replies waiting for the founder";
+    const busy = [...sql.exec(
+      "SELECT id FROM task WHERE routine = ? AND status IN ('todo', 'in_progress') LIMIT 1",
+      CUSTOMER_EMAIL_ROUTINE
+    )][0];
+    if (busy) return "run queued";
+    if (!reserveDailyCount(sql, "customer_run", MAX_CUSTOMER_EMAIL_TASKS_PER_DAY)) return "daily limit";
+    const t = customerEmailTask({ subject: String(waiting[waiting.length - 1].subject || ""), companyAddr: "the company address" });
+    const id = crypto.randomUUID();
+    sql.exec(
+      "INSERT INTO task (id, title, description, status, routine, next_run_at, created_at) VALUES (?, ?, ?, 'todo', ?, ?, ?)",
+      id,
+      t.title,
+      t.description,
+      CUSTOMER_EMAIL_ROUTINE,
+      new Date(Date.now() + 24 * 3600 * 1000).toISOString(),
+      new Date().toISOString()
+    );
+
+    let allowed = false;
+    try {
+      allowed = (await this.isTrialOrPaid()) && (await reserveDailyCap(this.env.DB, "customer_email_run"));
+    } catch (e) {
+      console.error("customer email run check failed", String(e).slice(0, 200));
+    }
+    if (!allowed) {
+      sql.exec("DELETE FROM task WHERE id = ?", id);
+      releaseDailyCount(sql, "customer_run");
+      return "not allowed (subscription or platform limit)";
+    }
+    sql.exec("UPDATE task SET next_run_at = NULL WHERE id = ? AND status = 'todo'", id);
+    this.notifySSE("update", { type: "task" });
+    const at = Date.now() + 1000;
     const current = await this.ctx.storage.getAlarm();
     if (current === null || current > at) await this.ctx.storage.setAlarm(at);
     return id;
@@ -930,7 +983,11 @@ export class CompanyDO extends DurableObject<Env> {
           subject: `Thanks for signing up for ${companyName}`,
           body: `Hi,\n\nThanks for signing up for ${companyName}! We'll let you know when there's news.\n\nGot a question? Just reply to this email.\n\n${companyName}`
         },
-        { quota: "signup", headers: { "Auto-Submitted": "auto-generated" } }
+        {
+          quota: "signup",
+          headers: { "Auto-Submitted": "auto-generated" },
+          idempotencyKey: `signup-${companySlug}-${await shortHash(to)}`
+        }
       );
       if ("sent" in out) this.notifySSE("update", { type: "email" });
     } catch (e) {
@@ -1077,6 +1134,10 @@ export class CompanyDO extends DurableObject<Env> {
         if (updates.name) await storage.put("companyName", updates.name);
       },
       onDataChange: (type) => this.notifySSE("update", { type }),
+      afterCustomerEmailRun: () => this.startCustomerRun().then(() => {}),
+      onCardDecided: (card) => {
+        if (card.kind === "email_reply") this.ctx.waitUntil(this.startCustomerRun());
+      },
       onTaskCreditUsed: ownerUserId ? async () => {
         await this.env.DB.prepare(
           `UPDATE user_billing SET tasks_used = tasks_used + 1 WHERE user_id = ?`

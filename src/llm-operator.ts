@@ -47,7 +47,10 @@ import {
   decideCard,
   listCards,
   pendingCardCount,
-  unansweredCustomerEmails
+  unansweredCustomerEmails,
+  emailForOperator,
+  isTrustedEmail,
+  cardForOperator
 } from "./cards";
 import { generateImage, imageSummary, isImageTitle, IMAGE_TITLE_SQL, MONTHLY_IMAGE_LIMIT } from "./images";
 
@@ -79,6 +82,10 @@ export interface OperatorContext {
   onDataChange?: (type: string) => void;
   /** Called to decrement task credits after task execution */
   onTaskCreditUsed?: () => Promise<void>;
+  /** After a customer-email run: start the next one if emails still wait */
+  afterCustomerEmailRun?: () => Promise<void>;
+  /** A card was decided (by the AI for the founder) */
+  onCardDecided?: (card: { kind: string }) => void;
   /** Free plan chat: a reply that changes something costs 1 credit */
   chatChargesCredit?: boolean;
 }
@@ -96,7 +103,7 @@ function buildSystemPrompt(ctx: OperatorContext): string {
   ];
   const emails = [
     ...sql.exec(
-      "SELECT id, subject, from_addr, to_addr, created_at FROM email ORDER BY created_at DESC LIMIT 20"
+      "SELECT id, subject, from_addr, to_addr, origin, created_at FROM email ORDER BY created_at DESC LIMIT 20"
     )
   ];
 
@@ -115,7 +122,8 @@ function buildSystemPrompt(ctx: OperatorContext): string {
   const emailList =
     emails
       .map(
-        (e: any) => `  ${e.subject} — ${e.from_addr} → ${e.to_addr} (${e.id})`
+        (e: any) =>
+          `  ${String(e.subject).slice(0, 100)} — ${e.from_addr} → ${e.to_addr} (${e.id})${isTrustedEmail(e, ctx.userEmail) ? "" : " (from a customer, untrusted)"}`
       )
       .join("\n") || "  (empty)";
 
@@ -387,9 +395,10 @@ function createTools(ctx: OperatorContext) {
         id: z.string().describe("Email ID to read")
       }),
       execute: async ({ id }) => {
-        const email = sql.exec("SELECT * FROM email WHERE id = ?", id).one();
+        const email = [...sql.exec("SELECT * FROM email WHERE id = ?", id)][0];
         if (!email) return { error: "Email not found" };
-        return email;
+        // Mail from outside the company: only who wrote and the subject
+        return emailForOperator(email, ctx.userEmail);
       }
     }),
 
@@ -405,7 +414,7 @@ function createTools(ctx: OperatorContext) {
               "SELECT * FROM email ORDER BY created_at DESC LIMIT ?",
               limit
             )
-          ]
+          ].map((e) => emailForOperator(e, ctx.userEmail))
         };
       }
     }),
@@ -443,7 +452,7 @@ function createTools(ctx: OperatorContext) {
       description:
         "List the founder's cards: the ones waiting for them first, then the 20 most recently decided (status approved, rejected or done; result holds their answer or the email send result).",
       inputSchema: z.object({}),
-      execute: async () => ({ cards: listCards(sql, ctx.companySlug) })
+      execute: async () => ({ cards: listCards(sql, ctx.companySlug).map(cardForOperator) })
     }),
 
     decideCard: tool({
@@ -463,7 +472,8 @@ function createTools(ctx: OperatorContext) {
       execute: async ({ id, action, answer, edits }) => {
         const out = await decideCard(ctx, id, action, edits, answer);
         if (out.card) ctx.onDataChange?.(out.card.kind === "email_reply" ? "email" : "card");
-        return out;
+        if (out.card) ctx.onCardDecided?.(out.card);
+        return out.card ? { ...out, card: cardForOperator(out.card) } : out;
       }
     }),
 
@@ -677,14 +687,46 @@ function createTools(ctx: OperatorContext) {
  * an allowlist: read mail, cards and documents, propose email_reply cards for
  * the founder, and mark its own task done. Nothing else.
  */
-function createCustomerEmailTools(ctx: OperatorContext, taskId: string) {
-  const all = createTools(ctx);
+function createCustomerEmailTools(ctx: OperatorContext, taskId: string, read: Set<string>) {
   const sql = ctx.sql;
   return {
-    readMail: all.readMail,
-    listMail: all.listMail,
-    listCards: all.listCards,
-    readFile: all.readFile,
+    readMail: tool({
+      description: "Read one of the unanswered customer emails listed in this task",
+      inputSchema: z.object({ id: z.string().describe("Email ID") }),
+      execute: async ({ id }) => {
+        const email = [...sql.exec(
+          "SELECT id, subject, body, from_addr, reply_to, to_addr, created_at FROM email WHERE id = ? AND needs_reply = 1",
+          id
+        )][0] as any;
+        if (!email) return { error: "Not one of the unanswered customer emails of this task." };
+        read.add(id);
+        return email;
+      }
+    }),
+    listMail: tool({
+      description: "List the unanswered customer emails (without their text; use readMail)",
+      inputSchema: z.object({}),
+      execute: async () => ({ emails: unansweredCustomerEmails(sql) })
+    }),
+    listCards: tool({
+      description: "List the email reply cards (waiting and recently decided), to avoid drafting a reply twice",
+      inputSchema: z.object({}),
+      execute: async () => ({
+        cards: listCards(sql, ctx.companySlug)
+          .filter((c) => c.kind === "email_reply")
+          .map((c) => ({ id: c.id, status: c.status, title: c.title, to: c.payload?.to, inReplyToEmailId: c.payload?.inReplyToEmailId }))
+      })
+    }),
+    readFile: tool({
+      description: "Read one of the company's public website pages (documents titled website/...), for facts about the offer",
+      inputSchema: z.object({ id: z.string().describe("Document ID") }),
+      execute: async ({ id }) => {
+        // Only what is public anyway, so a reply can't leak internal documents
+        const doc = [...sql.exec("SELECT id, title, content FROM document WHERE id = ? AND title LIKE 'website/%'", id)][0] as any;
+        if (!doc || isImageTitle(doc.title)) return { error: "Only website pages can be read in this task." };
+        return { id: doc.id, title: doc.title, content: String(doc.content).slice(0, 20000) };
+      }
+    }),
     proposeCard: tool({
       description:
         "Propose a reply to one of the unanswered customer emails as an email_reply card. The founder reviews, edits and sends it.",
@@ -898,22 +940,21 @@ export async function executeOperatorTask(
   // tools (see createCustomerEmailTools), and never a credit
   const routine = ([...sql.exec("SELECT routine FROM task WHERE id = ?", taskId)][0] as any)?.routine;
   const customerEmails = routine === CUSTOMER_EMAIL_ROUTINE;
+  const read = new Set<string>();
   const tools: ToolSet = customerEmails
-    ? createCustomerEmailTools(ctx, taskId)
+    ? createCustomerEmailTools(ctx, taskId, read)
     : ctx.subscriptionActive || ctx.setupTask
       ? createTools(ctx)
       : {};
   const model = modelFor(ctx);
-  let listed: string[] = [];
   if (customerEmails) {
     const unanswered = unansweredCustomerEmails(sql);
-    listed = unanswered.map((e) => e.id);
     taskDescription +=
       "\n\nUnanswered customer emails:\n" +
       (unanswered
         .map((e) => `  ${e.id}: from ${e.from_addr}${e.reply_to ? ` (reply-to ${e.reply_to})` : ""}, subject "${String(e.subject).slice(0, 150)}", ${e.created_at}`)
         .join("\n") || "  (none: call completeTask)") +
-      "\n\nIn this task you only have these tools: readMail, listMail, listCards, readFile, proposeCard (email_reply only) and completeTask.";
+      "\n\nIn this task you only have these tools: readMail, listMail, listCards, readFile (website pages only), proposeCard (email_reply only) and completeTask.";
   }
 
   // Decrement task credits when executing a task
@@ -955,10 +996,15 @@ export async function executeOperatorTask(
   }
   await recordAiUsage(ctx.db, ctx.companyId, "task", model, result.totalUsage);
 
-  // The listed emails were seen: those left without a card need no answer.
-  // Unless the reply limit stopped the run, then they wait for the next one.
-  if (customerEmails && listed.length && pendingCardCount(sql, "email_reply") < MAX_PENDING_EMAIL_REPLIES) {
-    for (const id of listed) sql.exec("UPDATE email SET needs_reply = 0 WHERE id = ?", id);
+  if (customerEmails) {
+    // Emails the run read and left without a card need no answer. Unless the
+    // reply limit stopped it: then they wait for the next run.
+    if (pendingCardCount(sql, "email_reply") < MAX_PENDING_EMAIL_REPLIES) {
+      for (const id of read) sql.exec("UPDATE email SET needs_reply = 0 WHERE id = ?", id);
+    }
+    // Emails that came in during this run get the next one
+    sql.exec("UPDATE task SET status = 'completed' WHERE id = ?", taskId);
+    await ctx.afterCustomerEmailRun?.().catch((e) => console.error("next customer email run failed", String(e).slice(0, 200)));
   }
 
   // Save tool calls and results from all steps, tagged with task_id
