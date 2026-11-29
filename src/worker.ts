@@ -17,6 +17,16 @@ import { handleAdmin } from "./admin";
 import { sendDailyReport, checkHealth } from "./monitor";
 import { SIGNUP_PATH, isCountable, visitorHash, referrerHost, injectSignupScript, readSignup, thanksPage } from "./site";
 import { isImageTitle, imageResponse } from "./images";
+import {
+  isPlatformHost,
+  isServable,
+  getDomainByHostname,
+  getCompanyDomain,
+  refreshDomain,
+  connectDomain,
+  removeCompanyDomain,
+  domainView,
+} from "./domains";
 
 const DAILY_REPORT_CRON = "0 7 * * *";
 import indexPageHTML from "../public/index.html";
@@ -54,6 +64,89 @@ function isFromOwner(message: ForwardableEmailMessage, ownerEmail: string): bool
   return dkim || spf;
 }
 
+/** Serve a company's website (website/* documents from its DO): sign-up
+ *  posts, image bytes, visit counting and the website-home fallback. Used
+ *  for <slug>.openpolsia.com and for the company's own custom domain. */
+async function serveCompanySite(request: Request, env: Env, ctx: ExecutionContext, company: Company): Promise<Response> {
+  const url = new URL(request.url);
+  const doId = env.COMPANY_DO.idFromName(company.id);
+  const stub = env.COMPANY_DO.get(doId);
+
+  // Sign-ups from the website's forms (the injected script posts JSON;
+  // a plain form post to the page itself works too)
+  if (request.method === "POST") {
+    const signup = await readSignup(request);
+    const visitor = await visitorHash(request, company.id, env.BETTER_AUTH_SECRET);
+    const res = await stub.fetch(
+      new Request("https://do/site/signup", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ ...signup, visitor })
+      })
+    );
+    const out = (await res.json()) as { ok?: boolean; error?: string };
+    if (signup.json || url.pathname === SIGNUP_PATH) return Response.json(out, { status: res.status });
+    return thanksPage(res.ok, res.ok ? "Thanks! You're on the list." : out.error || "Something went wrong.");
+  }
+
+  // Determine which document to serve
+  const docPath =
+    url.pathname === "/" ? "website/index.html" : "website" + url.pathname;
+
+  // Fetch the document from the DO (look up by title; the home page
+  // falls back to the best full HTML page)
+  const res = await stub.fetch(
+    new Request(
+      docPath === "website/index.html"
+        ? "https://do/website-home"
+        : "https://do/documents-by-title/" + encodeURIComponent(docPath)
+    )
+  );
+
+  if (res.ok) {
+    const doc = (await res.json()) as {
+      id: string;
+      title: string;
+      content: string;
+    };
+    // Images are stored as base64 and served as bytes (not counted as visits)
+    if (isImageTitle(docPath)) return imageResponse(doc.content, docPath);
+    // Guess content type from the path
+    const contentType = docPath.endsWith(".html")
+      ? "text/html;charset=utf-8"
+      : docPath.endsWith(".css")
+        ? "text/css;charset=utf-8"
+        : docPath.endsWith(".js")
+          ? "application/javascript;charset=utf-8"
+          : docPath.endsWith(".json")
+            ? "application/json;charset=utf-8"
+            : "text/plain;charset=utf-8";
+    if (contentType.startsWith("text/html")) {
+      if (request.method === "GET" && isCountable(request)) {
+        const visitor = await visitorHash(request, company.id, env.BETTER_AUTH_SECRET);
+        ctx.waitUntil(
+          stub.fetch(
+            new Request("https://do/site/hit", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ visitor, referrer: referrerHost(request) })
+            })
+          )
+        );
+      }
+      return new Response(injectSignupScript(doc.content), {
+        headers: { "Content-Type": contentType }
+      });
+    }
+    return new Response(doc.content, {
+      headers: { "Content-Type": contentType }
+    });
+  }
+
+  // Document not found
+  return new Response("Document not found", { status: 404 });
+}
+
 export default {
   // Monitoring: daily report at 07:00 UTC, AI health check every hour.
   async scheduled(controller: ScheduledController, env: Env, ctx: ExecutionContext): Promise<void> {
@@ -68,100 +161,28 @@ export default {
     const url = new URL(request.url);
 
     // --- Subdomain routing: serve website/* documents from the company's DO ---
-    const hostname = url.hostname;
+    const hostname = url.hostname.toLowerCase();
     const subdomainMatch =
-      hostname.match(/^([a-z0-9_-]+)\.openpolsia\.com$/i) ||
-      hostname.match(/^([a-z0-9_-]+)\.localhost\.localhost$/i);
+      hostname.match(/^([a-z0-9_-]+)\.openpolsia\.com$/) ||
+      hostname.match(/^([a-z0-9_-]+)\.localhost\.localhost$/);
     if (subdomainMatch && subdomainMatch[1] !== "www") {
-      const subdomain = subdomainMatch[1].toLowerCase();
-
-      // Look up company by slug
-      const company = await env.DB.prepare(
-        `SELECT * FROM "company" WHERE slug = ?`
-      )
-        .bind(subdomain)
+      const company = await env.DB.prepare(`SELECT * FROM "company" WHERE slug = ?`)
+        .bind(subdomainMatch[1])
         .first<Company>();
+      if (!company) return new Response("Company not found", { status: 404 });
+      return serveCompanySite(request, env, ctx, company);
+    }
 
-      if (!company) {
-        return new Response("Company not found", { status: 404 });
-      }
-
-      const doId = env.COMPANY_DO.idFromName(company.id);
-      const stub = env.COMPANY_DO.get(doId);
-
-      // Sign-ups from the website's forms (the injected script posts JSON;
-      // a plain form post to the page itself works too)
-      if (request.method === "POST") {
-        const signup = await readSignup(request);
-        const visitor = await visitorHash(request, company.id, env.BETTER_AUTH_SECRET);
-        const res = await stub.fetch(
-          new Request("https://do/site/signup", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ ...signup, visitor })
-          })
-        );
-        const out = (await res.json()) as { ok?: boolean; error?: string };
-        if (signup.json || url.pathname === SIGNUP_PATH) return Response.json(out, { status: res.status });
-        return thanksPage(res.ok, res.ok ? "Thanks! You're on the list." : out.error || "Something went wrong.");
-      }
-
-      // Determine which document to serve
-      const docPath =
-        url.pathname === "/" ? "website/index.html" : "website" + url.pathname;
-
-      // Fetch the document from the DO (look up by title; the home page
-      // falls back to the best full HTML page)
-      const res = await stub.fetch(
-        new Request(
-          docPath === "website/index.html"
-            ? "https://do/website-home"
-            : "https://do/documents-by-title/" + encodeURIComponent(docPath)
-        )
-      );
-
-      if (res.ok) {
-        const doc = (await res.json()) as {
-          id: string;
-          title: string;
-          content: string;
-        };
-        // Images are stored as base64 and served as bytes (not counted as visits)
-        if (isImageTitle(docPath)) return imageResponse(doc.content, docPath);
-        // Guess content type from the path
-        const contentType = docPath.endsWith(".html")
-          ? "text/html;charset=utf-8"
-          : docPath.endsWith(".css")
-            ? "text/css;charset=utf-8"
-            : docPath.endsWith(".js")
-              ? "application/javascript;charset=utf-8"
-              : docPath.endsWith(".json")
-                ? "application/json;charset=utf-8"
-                : "text/plain;charset=utf-8";
-        if (contentType.startsWith("text/html")) {
-          if (request.method === "GET" && isCountable(request)) {
-            const visitor = await visitorHash(request, company.id, env.BETTER_AUTH_SECRET);
-            ctx.waitUntil(
-              stub.fetch(
-                new Request("https://do/site/hit", {
-                  method: "POST",
-                  headers: { "Content-Type": "application/json" },
-                  body: JSON.stringify({ visitor, referrer: referrerHost(request) })
-                })
-              )
-            );
-          }
-          return new Response(injectSignupScript(doc.content), {
-            headers: { "Content-Type": contentType }
-          });
-        }
-        return new Response(doc.content, {
-          headers: { "Content-Type": contentType }
-        });
-      }
-
-      // Document not found
-      return new Response("Document not found", { status: 404 });
+    // --- Custom domains (Cloudflare for SaaS, see domains.ts): any other
+    // hostname is a company's own domain, or unknown ---
+    if (!isPlatformHost(hostname, env)) {
+      const domain = await getDomainByHostname(env, hostname);
+      if (!domain || !isServable(domain.status)) return new Response("Not found", { status: 404 });
+      const company = await env.DB.prepare(`SELECT * FROM "company" WHERE id = ?`)
+        .bind(domain.company_id)
+        .first<Company>();
+      if (!company) return new Response("Not found", { status: 404 });
+      return serveCompanySite(request, env, ctx, company);
     }
 
     // Favicon (main domain only; company subdomains are handled above)
@@ -384,11 +405,81 @@ export default {
       const stub = env.COMPANY_DO.get(doId);
       await stub.fetch(new Request("https://do/destroy", { method: "DELETE" }));
 
+      // Release its custom domain (Cloudflare custom hostname + D1 row)
+      await removeCompanyDomain(env, companyId).catch(() => {});
+
       await env.DB.prepare(`DELETE FROM "company" WHERE id = ? AND user_id = ?`)
         .bind(companyId, session.user.id)
         .run();
 
       return Response.json({ ok: true });
+    }
+
+    // --- API: Custom domain (owner only; before the generic DO proxy) ---
+    const domainApiMatch = url.pathname.match(/^\/api\/company\/([^/]+)\/domain$/);
+    if (domainApiMatch) {
+      const session = await auth.api.getSession({ headers: request.headers });
+      if (!session)
+        return Response.json({ error: "Unauthorized" }, { status: 401 });
+
+      const companyId = domainApiMatch[1];
+      const company = await env.DB.prepare(
+        `SELECT * FROM "company" WHERE id = ? AND user_id = ?`
+      )
+        .bind(companyId, session.user.id)
+        .first<Company>();
+      if (!company)
+        return Response.json({ error: "Not found" }, { status: 404 });
+
+      // Only companies covered by an active (trial or paid) subscription
+      const billing = await env.DB.prepare(
+        `SELECT subscription_status, subscribed_company_count FROM user_billing WHERE user_id = ?`
+      )
+        .bind(session.user.id)
+        .first<{ subscription_status: string; subscribed_company_count: number }>();
+      const subscribed = billing?.subscription_status === "active";
+      let overLimit = false;
+      if (subscribed) {
+        const { results: owned } = await env.DB.prepare(
+          `SELECT id FROM "company" WHERE user_id = ? ORDER BY created_at ASC`
+        )
+          .bind(session.user.id)
+          .all<{ id: string }>();
+        overLimit = owned.findIndex((c) => c.id === companyId) >= (billing?.subscribed_company_count ?? 0);
+      }
+      const eligible = subscribed && !overLimit;
+      const notEligible = () =>
+        Response.json(
+          {
+            error: subscribed
+              ? "This company isn't covered by your subscription. Add a company to your plan to use your own domain."
+              : "Your own domain is available on the Company plan. Start the free trial on your dashboard to use it (see /pricing).",
+            eligible: false,
+          },
+          { status: 403 }
+        );
+
+      if (request.method === "GET") {
+        let row = await getCompanyDomain(env, companyId);
+        if (row) row = await refreshDomain(env, row);
+        return Response.json({ eligible, domain: domainView(row) });
+      }
+
+      if (request.method === "POST") {
+        if (!eligible) return notEligible();
+        const body = await request.json<{ hostname?: unknown }>().catch(() => ({} as { hostname?: unknown }));
+        const r = await connectDomain(env, companyId, body.hostname);
+        if (!r.ok) return Response.json({ error: r.error }, { status: r.status });
+        return Response.json({ eligible, domain: domainView(r.row) });
+      }
+
+      if (request.method === "DELETE") {
+        const r = await removeCompanyDomain(env, companyId);
+        if (!r.ok) return Response.json({ error: "Couldn't remove the domain: " + r.error }, { status: 502 });
+        return Response.json({ eligible, domain: null });
+      }
+
+      return new Response("Method not allowed", { status: 405 });
     }
 
     // --- API: Proxy to Company DO ---
@@ -582,6 +673,8 @@ export default {
         const stub = env.COMPANY_DO.get(doId);
         const res = await stub.fetch(new Request("https://do/data"));
         companyData = await res.json();
+        // Custom domain as stored (the dashboard refreshes it from Cloudflare)
+        (companyData as any).customDomain = domainView(await getCompanyDomain(env, selectedCompany.id).catch(() => null));
       }
 
       // Fetch billing status
