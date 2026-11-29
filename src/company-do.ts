@@ -202,6 +202,23 @@ export class CompanyDO extends DurableObject<Env> {
     sql.exec("UPDATE task SET status = 'todo' WHERE status = 'in_progress'");
     // A reply that was being sent when the object restarted: back to the
     // founder (the email table shows whether it went out)
+    // A customer-email run held while its checks ran (see startCustomerRun)
+    // and never released: the object restarted in between
+    sql.exec(
+      "DELETE FROM task WHERE routine = ? AND status = 'todo' AND next_run_at > ?",
+      CUSTOMER_EMAIL_ROUTINE,
+      new Date(Date.now() + 12 * 3600 * 1000).toISOString()
+    );
+    // Emails stored before origin existed: only this company's own address
+    // counts as sent mail, everything else as from outside
+    if (!(await this.ctx.storage.get("emailOriginBackfilled"))) {
+      const ownSlug = (await this.ctx.storage.get("companySlug")) as string;
+      sql.exec(
+        "UPDATE email SET origin = CASE WHEN lower(from_addr) = ? THEN 'sent' ELSE 'external' END WHERE origin IS NULL",
+        ownSlug ? `${ownSlug.toLowerCase()}@openpolsia.com` : ""
+      );
+      await this.ctx.storage.put("emailOriginBackfilled", true);
+    }
     sql.exec(
       "UPDATE card SET status = 'pending', result = ? WHERE status = 'sending'",
       "May already have been sent: check Emails before sending again."
@@ -898,7 +915,7 @@ export class CompanyDO extends DurableObject<Env> {
    * come after, and remove the task again when they fail. Until then the
    * task is held (next_run_at in a day) so the alarm can't start it.
    */
-  private async startCustomerRun(): Promise<string> {
+  private async startCustomerRun(delayMs = 0): Promise<string> {
     const sql = this.ctx.storage.sql;
     const waiting = unansweredCustomerEmails(sql);
     if (!waiting.length) return "none waiting";
@@ -909,7 +926,7 @@ export class CompanyDO extends DurableObject<Env> {
     )][0];
     if (busy) return "run queued";
     if (!reserveDailyCount(sql, "customer_run", MAX_CUSTOMER_EMAIL_TASKS_PER_DAY)) return "daily limit";
-    const t = customerEmailTask({ subject: String(waiting[waiting.length - 1].subject || ""), companyAddr: "the company address" });
+    const t = customerEmailTask({ from: String(waiting[waiting.length - 1].from_addr || "") });
     const id = crypto.randomUUID();
     sql.exec(
       "INSERT INTO task (id, title, description, status, routine, next_run_at, created_at) VALUES (?, ?, ?, 'todo', ?, ?, ?)",
@@ -932,9 +949,13 @@ export class CompanyDO extends DurableObject<Env> {
       releaseDailyCount(sql, "customer_run");
       return "not allowed (subscription or platform limit)";
     }
-    sql.exec("UPDATE task SET next_run_at = NULL WHERE id = ? AND status = 'todo'", id);
+    sql.exec(
+      "UPDATE task SET next_run_at = ? WHERE id = ? AND status = 'todo'",
+      delayMs ? new Date(Date.now() + delayMs).toISOString() : null,
+      id
+    );
     this.notifySSE("update", { type: "task" });
-    const at = Date.now() + 1000;
+    const at = Date.now() + Math.max(delayMs, 1000);
     const current = await this.ctx.storage.getAlarm();
     if (current === null || current > at) await this.ctx.storage.setAlarm(at);
     return id;
@@ -1209,6 +1230,8 @@ export class CompanyDO extends DurableObject<Env> {
         } else {
           sql.exec("UPDATE task SET status = 'failed', attempts = 0 WHERE id = ?", task.id);
         }
+        // Emails still waiting get another run, a little later
+        if (task.routine === CUSTOMER_EMAIL_ROUTINE) this.ctx.waitUntil(this.startCustomerRun(10 * 60 * 1000));
       }
       this.notifySSE("update", { type: "task" });
     } finally {
