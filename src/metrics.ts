@@ -7,7 +7,9 @@ const MODEL_PRICES: Record<
   { input: number; output: number; cacheRead: number; cacheWrite: number }
 > = {
   "claude-sonnet-4-6": { input: 3, output: 15, cacheRead: 0.3, cacheWrite: 3.75 },
-  "claude-sonnet-5-5": { input: 2, output: 10, cacheRead: 0.1, cacheWrite: 2.5 }
+  "claude-sonnet-5-5": { input: 2, output: 10, cacheRead: 0.1, cacheWrite: 2.5 },
+  // Prompts up to 100K tokens; longer prompts cost 5x.
+  "claude-haiku-5-5": { input: 0.1, output: 0.5, cacheRead: 0.01, cacheWrite: 0.125 }
 };
 
 // Parallel API, USD per call. Estimates: calibrate against the Parallel

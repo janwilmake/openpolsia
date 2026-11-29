@@ -62,12 +62,19 @@ export class CompanyDO extends DurableObject<Env> {
       ["task", "next_run_at", "TEXT"],
       ["chat_message", "type", "TEXT NOT NULL DEFAULT 'message'"],
       ["chat_message", "task_id", "TEXT"],
+      ["task", "setup", "INTEGER NOT NULL DEFAULT 0"],
     ];
     for (const [table, col, def] of migrations) {
       try {
         sql.exec(`SELECT ${col} FROM ${table} LIMIT 1`);
       } catch {
         sql.exec(`ALTER TABLE ${table} ADD COLUMN ${col} ${def}`);
+        if (table === "task" && col === "setup") {
+          // Mark the setup tasks of companies created before this column existed
+          sql.exec(
+            `UPDATE task SET setup = 1 WHERE title IN ('Research the founder and design a fitting business','Develop the business idea','Write the company mission document','Conduct market research','Build the company landing page','Send a welcome email to the founder') OR title LIKE 'Research % and create a similar business'`
+          );
+        }
       }
     }
 
@@ -166,7 +173,7 @@ export class CompanyDO extends DurableObject<Env> {
 
       for (const t of tasks) {
         sql.exec(
-          "INSERT INTO task (id, title, description, status, created_at) VALUES (?, ?, ?, ?, ?)",
+          "INSERT INTO task (id, title, description, status, setup, created_at) VALUES (?, ?, ?, ?, 1, ?)",
           crypto.randomUUID(),
           t.title,
           t.description,
@@ -204,6 +211,27 @@ export class CompanyDO extends DurableObject<Env> {
     }
 
     if (url.pathname === "/data" && request.method === "GET") {
+      // Companies whose setup failed (e.g. while the AI was down) get their
+      // setup redone once, when the owner opens the company again. The
+      // welcome email isn't resent.
+      if (!(await this.ctx.storage.get("setupRegenerated"))) {
+        const counts = [...sql.exec(
+          `SELECT SUM(CASE WHEN status = 'completed' THEN 1 ELSE 0 END) AS done,
+                  SUM(CASE WHEN status = 'failed' AND setup = 1 THEN 1 ELSE 0 END) AS failed
+             FROM task`
+        )][0] as any;
+        if ((counts?.done ?? 0) === 0 && (counts?.failed ?? 0) > 0) {
+          sql.exec(
+            `UPDATE task SET status = 'todo', next_run_at = NULL
+              WHERE status = 'failed' AND setup = 1 AND title != 'Send a welcome email to the founder'`
+          );
+          await this.ctx.storage.setAlarm(Date.now() + 1000);
+          await this.ctx.storage.put("setupRegenerated", true);
+        } else if ((counts?.done ?? 0) > 0) {
+          await this.ctx.storage.put("setupRegenerated", true);
+        }
+      }
+
       const documents = [...sql.exec("SELECT * FROM document ORDER BY created_at DESC")];
       const tasks = [...sql.exec("SELECT * FROM task ORDER BY created_at DESC")];
       const chat = [...sql.exec("SELECT * FROM chat_message WHERE type = 'message' ORDER BY created_at ASC")];
@@ -542,6 +570,8 @@ export class CompanyDO extends DurableObject<Env> {
       userEmail,
       userName,
       subscriptionActive: subscriptionActive || taskCreditsRemaining > 0,
+      paidSubscriber: subscriptionActive,
+      setupTask: task.setup === 1,
       taskCreditsRemaining,
       onMetadataUpdate: async (updates) => {
         if (updates.slug) await storage.put("companySlug", updates.slug);

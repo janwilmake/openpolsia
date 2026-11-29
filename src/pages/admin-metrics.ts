@@ -55,6 +55,25 @@ export async function adminMetricsResponse(env: Env): Promise<Response> {
       .all<any>(),
     Promise.resolve(null)
   ]);
+  const funnel = await db
+    .prepare(
+      `SELECT substr(u.createdAt, 1, 7) month, COUNT(*) users,
+              SUM(CASE WHEN EXISTS (SELECT 1 FROM company c WHERE c.user_id = u.id) THEN 1 ELSE 0 END) made_company,
+              SUM(CASE WHEN b.stripe_customer_id IS NOT NULL THEN 1 ELSE 0 END) clicked_trial,
+              SUM(CASE WHEN COALESCE(b.subscription_status, 'none') != 'none' THEN 1 ELSE 0 END) started_trial,
+              SUM(CASE WHEN EXISTS (SELECT 1 FROM revenue_event r WHERE r.user_id = u.id) THEN 1 ELSE 0 END) paid,
+              SUM(CASE WHEN b.subscription_status = 'active' THEN 1 ELSE 0 END) active_now
+         FROM "user" u LEFT JOIN user_billing b ON b.user_id = u.id
+        GROUP BY month ORDER BY month DESC`
+    )
+    .all<any>();
+  const pc = (a: number, b: number) => (b ? Math.round((100 * a) / b) + "%" : "–");
+  const funnelRows = (funnel.results ?? [])
+    .map(
+      (f: any) =>
+        `<tr><td>${esc(f.month)}</td><td>${f.users}</td><td>${f.made_company} <small>(${pc(f.made_company, f.users)})</small></td><td>${f.clicked_trial} <small>(${pc(f.clicked_trial, f.users)})</small></td><td>${f.started_trial} <small>(${pc(f.started_trial, f.users)})</small></td><td>${f.paid}</td><td>${f.active_now}</td></tr>`
+    )
+    .join("");
 
   const margin = (totals?.revenue ?? 0) - (totals?.cost ?? 0);
   const rows = (weeks.results ?? [])
@@ -106,6 +125,9 @@ td:not(:first-child),th:not(:first-child){text-align:right}
 <h2>Per week</h2>
 <p class="note">Weeks start on Monday. Before 29 Nov 2026, revenue comes from Stripe payments, and AI cost (marked est.) is estimated from each week's AI steps at the measured old-model rate. The AI did not run from late August to 29 Nov 2026.</p>
 <div class="box"><table><thead><tr><th>Week of</th><th>Sign-ups</th><th>Tasks run</th><th>Revenue</th><th>AI cost</th><th>Parallel</th><th>Margin</th></tr></thead><tbody>${rows || '<tr><td colspan="7">No data yet</td></tr>'}</tbody></table></div>
+<h2>Funnel by sign-up month</h2>
+<p class="note">Clicked trial = opened Stripe checkout. Started trial = completed checkout (card added). Paid = a recorded payment; that only exists since tracking started on 29 Nov 2026, earlier payers aren't linked to users. Active now includes trials.</p>
+<div class="box"><table><thead><tr><th>Month</th><th>Sign-ups</th><th>Made a company</th><th>Clicked trial</th><th>Started trial</th><th>Paid</th><th>Active now</th></tr></thead><tbody>${funnelRows || '<tr><td colspan="7">No data</td></tr>'}</tbody></table></div>
 <h2>Cost by user type</h2>
 <p class="note">"Not (yet) paying" includes users in their free trial and free users.</p>
 <div class="box"><table><thead><tr><th>Group</th><th>Users</th><th>Tasks run</th><th>Cost</th><th>Cost per user</th></tr></thead><tbody>${groups || '<tr><td colspan="5">No data yet</td></tr>'}</tbody></table></div>

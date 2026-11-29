@@ -2,26 +2,38 @@ import { streamText, generateText, tool, stepCountIs } from "ai";
 import { createAnthropic } from "@ai-sdk/anthropic";
 import { recordAiUsage, recordParallelUsage, recordFailure } from "./metrics";
 
-// The Claude model behind chat and tasks (pricing lives in metrics.ts).
-export const OPERATOR_MODEL = "claude-sonnet-5-5";
+// Claude models (pricing lives in metrics.ts):
+// - subscribers (incl. trials) get Sonnet 5.5
+// - free users get Haiku 5.5, about 20x cheaper: their chat, and the company
+//   setup tasks that show what OpenPolsia does before they subscribe
+export const PAID_MODEL = "claude-sonnet-5-5";
+const CHAT_ERROR_TEXT =
+  "Sorry, something went wrong on our side. Please try again in a minute.";
+export const FREE_MODEL = "claude-haiku-5-5";
 
-// Request settings shared by chat and tasks:
+// Request settings:
 // - cacheControl: automatic prompt caching, so the system prompt, tools and
 //   earlier steps of a multi-step task are billed at the cache-read rate
-// - effort "medium": recommended start for multi-step tool use on Sonnet 5.5
-// - fallbacks "default": if the model declines a request, Anthropic retries
-//   it on a fallback model inside the same call
-const OPERATOR_SETTINGS = {
-  maxOutputTokens: 16000,
-  providerOptions: {
-    anthropic: {
-      cacheControl: { type: "ephemeral" as const },
-      effort: "medium" as const,
-      fallbacks: "default" as const,
-      anthropicBeta: ["server-side-fallback-2026-07-01"]
+// - effort "medium": recommended start for multi-step tool use
+// - fallbacks "default" (Sonnet only; Haiku has no server-side fallback): if
+//   the model declines a request, Anthropic retries it on a fallback model
+function settingsFor(model: string) {
+  return {
+    maxOutputTokens: 16000,
+    providerOptions: {
+      anthropic: {
+        cacheControl: { type: "ephemeral" as const },
+        effort: "medium" as const,
+        ...(model === PAID_MODEL
+          ? { fallbacks: "default" as const, anthropicBeta: ["server-side-fallback-2026-07-01"] }
+          : {})
+      }
     }
-  }
-};
+  };
+}
+
+const modelFor = (ctx: OperatorContext) =>
+  (ctx.paidSubscriber ?? ctx.subscriptionActive) ? PAID_MODEL : FREE_MODEL;
 import { Bash } from "just-bash";
 import { z } from "zod/v4";
 
@@ -38,6 +50,11 @@ export interface OperatorContext {
   userName?: string;
   /** Whether the user has an active subscription */
   subscriptionActive?: boolean;
+  /** A company setup task: free users get tools for these too */
+  setupTask?: boolean;
+  /** Has a real (paid or trial) subscription; decides the model. Free task
+   *  credits make subscriptionActive true for tasks, but not this. */
+  paidSubscriber?: boolean;
   /** Remaining task credits (free + purchased) */
   taskCreditsRemaining?: number;
   /** Called when company metadata changes so the DO can update its stored values */
@@ -555,10 +572,11 @@ export function runOperator(
   const systemPrompt = buildSystemPrompt(ctx);
   const tools = ctx.subscriptionActive ? createTools(ctx) : {};
   const sql = ctx.sql;
+  const model = modelFor(ctx);
 
   const result = streamText({
-    model: anthropic(OPERATOR_MODEL),
-    ...OPERATOR_SETTINGS,
+    model: anthropic(model),
+    ...settingsFor(model),
     system: systemPrompt,
     messages,
     tools,
@@ -647,13 +665,19 @@ export function runOperator(
           } else if (event.type === "tool-result") {
             send(JSON.stringify({ t: "r", tool: event.toolName, result: event.output }));
           } else if (event.type === "finish") {
-            console.log("operator chat finished", OPERATOR_MODEL, JSON.stringify(event.totalUsage?.inputTokenDetails ?? {}));
-            await recordAiUsage(ctx.db, ctx.companyId, "chat", OPERATOR_MODEL, event.totalUsage);
+            console.log("operator chat finished", model, JSON.stringify(event.totalUsage?.inputTokenDetails ?? {}));
+            await recordAiUsage(ctx.db, ctx.companyId, "chat", model, event.totalUsage);
           } else if (event.type === "error") {
             console.error("operator chat stream error", String((event as any).error).slice(0, 500));
             if (!chatFailureRecorded) {
               chatFailureRecorded = true;
               await recordFailure(ctx.db, ctx.companyId, "chat_failed");
+            }
+            if (!accumulated) {
+              accumulated = CHAT_ERROR_TEXT;
+              send(JSON.stringify({ t: "d", v: CHAT_ERROR_TEXT }));
+              sql.exec("UPDATE chat_message SET content = ?, type = 'message' WHERE id = ?", accumulated, streamMsgId);
+              lastSaveLen = accumulated.length;
             }
           }
         }
@@ -670,6 +694,12 @@ export function runOperator(
         if (!chatFailureRecorded) {
           chatFailureRecorded = true;
           await recordFailure(ctx.db, ctx.companyId, "chat_failed");
+        }
+        if (!accumulated) {
+          accumulated = CHAT_ERROR_TEXT;
+          send(JSON.stringify({ t: "d", v: CHAT_ERROR_TEXT }));
+          sql.exec("UPDATE chat_message SET content = ?, type = 'message' WHERE id = ?", accumulated, streamMsgId);
+          lastSaveLen = accumulated.length;
         }
         // Save what we have on error
         if (accumulated.length > lastSaveLen) {
@@ -702,7 +732,8 @@ export async function executeOperatorTask(
 ): Promise<{ success: boolean; text: string }> {
   const anthropic = createAnthropic({ apiKey: ctx.anthropicApiKey });
   const systemPrompt = buildSystemPrompt(ctx);
-  const tools = ctx.subscriptionActive ? createTools(ctx) : {};
+  const tools = ctx.subscriptionActive || ctx.setupTask ? createTools(ctx) : {};
+  const model = modelFor(ctx);
   const sql = ctx.sql;
 
   // Decrement task credits when executing a task
@@ -711,8 +742,8 @@ export async function executeOperatorTask(
   }
 
   const result = await generateText({
-    model: anthropic(OPERATOR_MODEL),
-    ...OPERATOR_SETTINGS,
+    model: anthropic(model),
+    ...settingsFor(model),
     system: systemPrompt,
     messages: [
       {
@@ -723,7 +754,7 @@ export async function executeOperatorTask(
     tools,
     stopWhen: stepCountIs(10),
   });
-  await recordAiUsage(ctx.db, ctx.companyId, "task", OPERATOR_MODEL, result.totalUsage);
+  await recordAiUsage(ctx.db, ctx.companyId, "task", model, result.totalUsage);
 
   // Save tool calls and results from all steps, tagged with task_id
   for (const step of result.steps) {
