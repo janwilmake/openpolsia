@@ -4,6 +4,15 @@ import { runOperator, executeOperatorTask, type OperatorContext } from "./llm-op
 import { recordFailure } from "./metrics";
 import { siteSummary } from "./site";
 
+const WEEKLY_UPDATE_TITLE = "Weekly update for the founder";
+const WEEKLY_UPDATE_DESCRIPTION = `Send the founder a short update email from the company address to the founder's email address. Include:
+1. Results: website visitors, sign-ups and top traffic sources for the last 7 days (use getWebsiteStats); compare with the week before when you can.
+2. What you did since the last update, in a few bullets.
+3. One to three things the founder can do this week in under 15 minutes each, ready to use: for example a post with the exact text and where to post it, a message to send to a specific person or group, or a decision only they can make.
+4. If the website has sign-ups but no way to pay yet, propose a concrete pre-order offer (what the buyer gets, when, for how much) and ask the founder for a payment link.
+Keep it short and specific, and end with a link to their dashboard: https://openpolsia.com/dashboard
+This weekly task runs while the company has an active trial or subscription; the founder can change or delete it.`;
+
 export class CompanyDO extends DurableObject<Env> {
   private initialized = false;
   private sseWriters = new Set<WritableStreamDefaultWriter>();
@@ -17,6 +26,22 @@ export class CompanyDO extends DurableObject<Env> {
         this.sseWriters.delete(writer);
       });
     }
+  }
+
+  /** The default weekly routine. It runs only for trial and paid companies
+   *  (see alarm), and the founder can edit or delete it like any task. */
+  private addWeeklyUpdate(firstRunInMs: number) {
+    const sql = this.ctx.storage.sql;
+    const exists = [...sql.exec("SELECT 1 FROM task WHERE routine = 'weekly_update' LIMIT 1")][0];
+    if (exists) return;
+    sql.exec(
+      "INSERT INTO task (id, title, description, status, recurrence, next_run_at, routine, created_at) VALUES (?, ?, ?, 'todo', 'weekly', ?, 'weekly_update', ?)",
+      crypto.randomUUID(),
+      WEEKLY_UPDATE_TITLE,
+      WEEKLY_UPDATE_DESCRIPTION,
+      new Date(Date.now() + firstRunInMs).toISOString(),
+      new Date().toISOString()
+    );
   }
 
   private async ensureInit() {
@@ -90,6 +115,7 @@ export class CompanyDO extends DurableObject<Env> {
       ["chat_message", "type", "TEXT NOT NULL DEFAULT 'message'"],
       ["chat_message", "task_id", "TEXT"],
       ["task", "setup", "INTEGER NOT NULL DEFAULT 0"],
+      ["task", "routine", "TEXT"],
     ];
     for (const [table, col, def] of migrations) {
       try {
@@ -107,6 +133,12 @@ export class CompanyDO extends DurableObject<Env> {
 
     // Drop log table if it exists (replaced by chat_message types)
     sql.exec("DROP TABLE IF EXISTS log");
+
+    // Existing companies get the weekly founder update once (first run in a day)
+    if (!(await this.ctx.storage.get("weeklyRoutineAdded")) && (await this.ctx.storage.get("companyId"))) {
+      this.addWeeklyUpdate(24 * 3600 * 1000);
+      await this.ctx.storage.put("weeklyRoutineAdded", true);
+    }
 
     // Recover from interrupted deploys: reset stuck in_progress tasks and reschedule alarm
     sql.exec("UPDATE task SET status = 'todo' WHERE status = 'in_progress'");
@@ -290,6 +322,10 @@ export class CompanyDO extends DurableObject<Env> {
           now
         );
       }
+
+      // First update after 2 days: before a 3-day trial ends
+      this.addWeeklyUpdate(2 * 24 * 3600 * 1000);
+      await this.ctx.storage.put("weeklyRoutineAdded", true);
 
       // Persist company metadata so the alarm handler can build OperatorContext
       await this.ctx.storage.put("companyId", body.companyId);
@@ -664,6 +700,17 @@ export class CompanyDO extends DurableObject<Env> {
     const subscriptionActive = billingRow?.subscription_status === "active";
     const taskCreditsRemaining = (billingRow?.task_credits ?? 50) - (billingRow?.tasks_used ?? 0);
 
+    // The weekly founder update only runs for trial and paid companies
+    if (task.routine === "weekly_update" && !subscriptionActive) {
+      sql.exec(
+        "UPDATE task SET status = 'todo', next_run_at = ? WHERE id = ?",
+        new Date(Date.now() + 7 * 24 * 3600 * 1000).toISOString(),
+        task.id
+      );
+      await this.scheduleNextAlarm();
+      return;
+    }
+
     // Skip task if no subscription and no free credits remaining
     if (!subscriptionActive && taskCreditsRemaining <= 0) {
       sql.exec("UPDATE task SET status = 'todo' WHERE id = ?", task.id);
@@ -721,6 +768,11 @@ export class CompanyDO extends DurableObject<Env> {
       this.notifySSE("update", { type: "task" });
     }
 
+    await this.scheduleNextAlarm();
+  }
+
+  private async scheduleNextAlarm() {
+    const sql = this.ctx.storage.sql;
     // Schedule next alarm: check for immediate tasks first, then future ones
     const immediate = [...sql.exec(
       "SELECT id FROM task WHERE status = 'todo' AND (next_run_at IS NULL OR next_run_at <= ?) LIMIT 1",
