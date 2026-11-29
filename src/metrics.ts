@@ -153,12 +153,14 @@ export async function recordRevenue(
 export async function recordFailure(
   db: D1Database,
   companyId: string,
-  kind: "task_failed" | "chat_failed"
+  kind: "task_failed" | "chat_failed",
+  detail?: string
 ): Promise<void> {
   try {
+    // The error text (short) goes in the model column so failures can be diagnosed
     await db
-      .prepare(`INSERT INTO usage_event (id, created_at, company_id, kind, cost_usd) VALUES (?, ?, ?, ?, 0)`)
-      .bind(crypto.randomUUID(), new Date().toISOString(), companyId, kind)
+      .prepare(`INSERT INTO usage_event (id, created_at, company_id, kind, model, cost_usd) VALUES (?, ?, ?, ?, ?, 0)`)
+      .bind(crypto.randomUUID(), new Date().toISOString(), companyId, kind, detail ? "error: " + detail.slice(0, 300) : null)
       .run();
   } catch (e) {
     console.error("recordFailure failed", e);
