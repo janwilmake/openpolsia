@@ -1,11 +1,13 @@
 // Custom domains: a company's website on the founder's own hostname (e.g.
 // www.mybusiness.com) through Cloudflare for SaaS.
 //
-// 1. The founder proves ownership with a TXT record
-//    _openpolsia.<hostname> = openpolsia-verify=<token> (checked over
-//    DNS-over-HTTPS). Until then nothing is created at Cloudflare and the
-//    hostname isn't served, so a leftover CNAME to us can't be claimed by
-//    someone else.
+// 1. Only when the hostname was connected on OpenPolsia before by a
+//    different company (see domain_history), the founder first proves
+//    ownership with a TXT record _openpolsia.<hostname> =
+//    openpolsia-verify=<token> (checked over DNS-over-HTTPS). Until then
+//    nothing is created at Cloudflare and the hostname isn't served, so a
+//    CNAME to us left over from the earlier owner can't be claimed by
+//    someone else. A new hostname only needs the CNAME.
 // 2. Then the Cloudflare custom hostname is created. With the CNAME to
 //    fallback.openpolsia.com in place Cloudflare validates the hostname and
 //    issues the certificate (HTTP DCV, served by Cloudflare's edge), and the
@@ -263,6 +265,36 @@ async function touch(env: Env, hostname: string, errors?: string[]) {
   }
 }
 
+// --- Hostname history (permanent; decides whether the TXT proof is needed) ---
+
+/** A hostname was created at Cloudflare for this company. */
+async function recordConnected(env: Env, hostname: string, companyId: string) {
+  await env.DB.prepare(
+    `INSERT INTO domain_history (hostname, last_company_id, first_connected_at) VALUES (?, ?, ?)
+     ON CONFLICT(hostname) DO UPDATE SET last_company_id = excluded.last_company_id`
+  )
+    .bind(hostname, companyId, new Date().toISOString())
+    .run();
+}
+
+/** A hostname was released (remove, company delete, sweep, subscription end). */
+async function recordReleased(env: Env, hostname: string) {
+  await env.DB.prepare(`UPDATE domain_history SET last_released_at = ? WHERE hostname = ?`)
+    .bind(new Date().toISOString(), hostname)
+    .run();
+}
+
+/** The TXT ownership record is needed only when the hostname was connected
+ *  on OpenPolsia before by a different company (a CNAME to us may be left
+ *  over from them). New hostnames, or ones coming back to the same company,
+ *  only need the CNAME. */
+async function needsOwnershipProof(env: Env, hostname: string, companyId: string): Promise<boolean> {
+  const h = await env.DB.prepare(`SELECT last_company_id FROM domain_history WHERE hostname = ?`)
+    .bind(hostname)
+    .first<{ last_company_id: string | null }>();
+  return !!h && h.last_company_id !== companyId;
+}
+
 // --- Owner-facing view ---
 
 /** The domain as the dashboard shows it. */
@@ -275,6 +307,8 @@ export function domainView(row: CustomDomainRow | null) {
   return {
     hostname: row.hostname,
     verified: !!row.verified_at,
+    // Only unverified rows need the TXT record (see needsOwnershipProof)
+    txtRequired: !row.verified_at,
     status: row.verified_at ? row.status || "pending" : "unverified",
     sslStatus: row.ssl_status || "initializing",
     active: isLive(row),
@@ -321,6 +355,7 @@ export async function refreshDomain(env: Env, row: CustomDomainRow, force = fals
     // The POST response may not include the validation records yet
     // (Cloudflare recommends a later GET): the next refresh fills them in.
     await saveFromCloudflare(env, row, r.result);
+    await recordConnected(env, row.hostname, row.company_id);
     return getDomainByHostname(env, row.hostname);
   }
 
@@ -328,6 +363,7 @@ export async function refreshDomain(env: Env, row: CustomDomainRow, force = fals
   if (!r.ok) {
     if (isNotFound(r)) {
       await env.DB.prepare(`DELETE FROM custom_domain WHERE hostname = ?`).bind(row.hostname).run();
+      await recordReleased(env, row.hostname);
       return null;
     }
     return row;
@@ -347,6 +383,7 @@ async function releaseDomain(env: Env, row: CustomDomainRow, force: boolean): Pr
     }
   }
   await env.DB.prepare(`DELETE FROM custom_domain WHERE hostname = ?`).bind(row.hostname).run();
+  await recordReleased(env, row.hostname);
   return { ok: true };
 }
 
@@ -367,9 +404,10 @@ export async function releaseUserDomains(env: Env, userId: string): Promise<numb
   return results.length;
 }
 
-/** Connect a hostname to the company (replacing any domain it had). The
- *  Cloudflare hostname is only created once the TXT record proves
- *  ownership (now, or on a later "Check again"). */
+/** Connect a hostname to the company (replacing any domain it had). A new
+ *  hostname (or one this company had before) is created at Cloudflare right
+ *  away; one that a different company connected before is only created once
+ *  the TXT record proves ownership (now, or on a later "Check again"). */
 export async function connectDomain(
   env: Env,
   companyId: string,
@@ -399,11 +437,13 @@ export async function connectDomain(
   }
 
   const now = new Date().toISOString();
+  // No TXT needed: verified from the start (the CNAME is what makes it work)
+  const verifiedAt = (await needsOwnershipProof(env, hostname, companyId)) ? null : now;
   try {
     await env.DB.prepare(
-      `INSERT INTO custom_domain (hostname, company_id, token, created_at, updated_at) VALUES (?, ?, ?, ?, ?)`
+      `INSERT INTO custom_domain (hostname, company_id, token, verified_at, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)`
     )
-      .bind(hostname, companyId, old?.token || newToken(), now, now)
+      .bind(hostname, companyId, old?.token || newToken(), verifiedAt, now, now)
       .run();
   } catch (e) {
     if (/UNIQUE|constraint/i.test(String(e))) {

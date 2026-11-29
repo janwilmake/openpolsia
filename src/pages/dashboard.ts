@@ -39,12 +39,13 @@ function domainBox(domain: any, eligible: boolean): string {
     if (!domain.active) {
       const code = (v: string) => `<code style="word-break:break-all">${escapeHtml(v)}</code>`;
       inner += `<div class="item-meta" style="line-height:1.5">Add ${domain.verified ? "this DNS record" : "these DNS records"} at your domain provider:</div>`;
-      if (!domain.verified) {
-        inner += `<div class="item-meta" style="line-height:1.5">TXT ${code(domain.txt?.name || "")} = ${code(domain.txt?.value || "")} (proves the domain is yours)</div>`;
+      if (domain.txtRequired) {
+        inner += `<div class="item-meta" style="line-height:1.5">This domain was used on OpenPolsia before, so please confirm you own it:</div>`;
+        inner += `<div class="item-meta" style="line-height:1.5">TXT ${code(domain.txt?.name || "")} = ${code(domain.txt?.value || "")}</div>`;
       }
       inner += `<div class="item-meta" style="line-height:1.5">CNAME <code style="word-break:break-all">${h}</code> &rarr; <code>${target}</code></div>`;
       inner += `<div class="item-meta" style="line-height:1.5">A subdomain like www is easiest. For a root domain (without www) your DNS provider must support CNAME flattening or an ALIAS record. DNS changes can take up to an hour.</div>`;
-      if (domain.verified && domain.status !== "active") inner += `<div class="item-meta">Ownership verified. Waiting for the CNAME.</div>`;
+      if (domain.verified && domain.status !== "active") inner += `<div class="item-meta">Waiting for the CNAME record.</div>`;
       if (domain.status === "active") inner += `<div class="item-meta">DNS found. The certificate is being issued, usually within minutes.</div>`;
     }
     inner += (domain.errors || []).map((e: string) => `<div class="item-meta" style="color:#c0392b">${escapeHtml(e)}</div>`).join("");
@@ -1187,12 +1188,13 @@ ${NEEDS_YOU_SCRIPT}
         if (!d.active) {
           var code = function(v) { return '<code style="word-break:break-all">' + esc(v || '') + '</code>'; };
           html += '<div class="item-meta" style="line-height:1.5">Add ' + (d.verified ? 'this DNS record' : 'these DNS records') + ' at your domain provider:</div>';
-          if (!d.verified) {
-            html += '<div class="item-meta" style="line-height:1.5">TXT ' + code(d.txt && d.txt.name) + ' = ' + code(d.txt && d.txt.value) + ' (proves the domain is yours)</div>';
+          if (d.txtRequired) {
+            html += '<div class="item-meta" style="line-height:1.5">This domain was used on OpenPolsia before, so please confirm you own it:</div>';
+            html += '<div class="item-meta" style="line-height:1.5">TXT ' + code(d.txt && d.txt.name) + ' = ' + code(d.txt && d.txt.value) + '</div>';
           }
           html += '<div class="item-meta" style="line-height:1.5">CNAME <code style="word-break:break-all">' + h + '</code> &rarr; <code>' + target + '</code></div>';
           html += '<div class="item-meta" style="line-height:1.5">A subdomain like www is easiest. For a root domain (without www) your DNS provider must support CNAME flattening or an ALIAS record. DNS changes can take up to an hour.</div>';
-          if (d.verified && d.status !== 'active') html += '<div class="item-meta">Ownership verified. Waiting for the CNAME.</div>';
+          if (d.verified && d.status !== 'active') html += '<div class="item-meta">Waiting for the CNAME record.</div>';
           if (d.status === 'active') html += '<div class="item-meta">DNS found. The certificate is being issued, usually within minutes.</div>';
         }
         html += (d.errors || []).map(function(e) { return '<div class="item-meta" style="color:#c0392b">' + esc(e) + '</div>'; }).join('');
