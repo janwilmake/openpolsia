@@ -15,6 +15,7 @@ import {
 import { faviconResponse } from "./brand";
 import { adminMetricsResponse } from "./pages/admin-metrics";
 import { sendDailyReport, checkHealth } from "./monitor";
+import { SIGNUP_PATH, isCountable, visitorHash, referrerHost, injectSignupScript, readSignup, thanksPage } from "./site";
 
 const DAILY_REPORT_CRON = "0 7 * * *";
 import indexPageHTML from "../public/index.html";
@@ -40,7 +41,7 @@ export default {
     }
   },
 
-  async fetch(request: Request, env: Env): Promise<Response> {
+  async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
     const url = new URL(request.url);
 
     // --- Subdomain routing: serve website/* documents from the company's DO ---
@@ -64,6 +65,23 @@ export default {
 
       const doId = env.COMPANY_DO.idFromName(company.id);
       const stub = env.COMPANY_DO.get(doId);
+
+      // Sign-ups from the website's forms (the injected script posts JSON;
+      // a plain form post to the page itself works too)
+      if (request.method === "POST") {
+        const signup = await readSignup(request);
+        const visitor = await visitorHash(request, company.id, env.BETTER_AUTH_SECRET);
+        const res = await stub.fetch(
+          new Request("https://do/site/signup", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ ...signup, visitor })
+          })
+        );
+        const out = (await res.json()) as { ok?: boolean; error?: string };
+        if (signup.json || url.pathname === SIGNUP_PATH) return Response.json(out, { status: res.status });
+        return thanksPage(res.ok, res.ok ? "Thanks! You're on the list." : out.error || "Something went wrong.");
+      }
 
       // Determine which document to serve
       const docPath =
@@ -92,6 +110,23 @@ export default {
               : docPath.endsWith(".json")
                 ? "application/json;charset=utf-8"
                 : "text/plain;charset=utf-8";
+        if (contentType.startsWith("text/html")) {
+          if (request.method === "GET" && isCountable(request)) {
+            const visitor = await visitorHash(request, company.id, env.BETTER_AUTH_SECRET);
+            ctx.waitUntil(
+              stub.fetch(
+                new Request("https://do/site/hit", {
+                  method: "POST",
+                  headers: { "Content-Type": "application/json" },
+                  body: JSON.stringify({ visitor, referrer: referrerHost(request) })
+                })
+              )
+            );
+          }
+          return new Response(injectSignupScript(doc.content), {
+            headers: { "Content-Type": contentType }
+          });
+        }
         return new Response(doc.content, {
           headers: { "Content-Type": contentType }
         });

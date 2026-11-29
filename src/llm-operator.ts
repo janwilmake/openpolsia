@@ -36,6 +36,7 @@ const modelFor = (ctx: OperatorContext) =>
   (ctx.paidSubscriber ?? ctx.subscriptionActive) ? PAID_MODEL : FREE_MODEL;
 import { Bash } from "just-bash";
 import { z } from "zod/v4";
+import { siteSummary } from "./site";
 
 export interface OperatorContext {
   sql: any;
@@ -82,6 +83,9 @@ function buildSystemPrompt(ctx: OperatorContext): string {
     )
   ];
 
+  const site = siteSummary(sql, 7, 0);
+  const siteLine = `Website (last 7 days): ${site.visitors} visitors, ${site.views} page views, ${site.signups} new sign-ups; ${site.totalLeads} sign-ups in total.${site.referrers.length ? " Top sources: " + site.referrers.map((r: any) => `${r.host} (${r.n})`).join(", ") + "." : ""}`;
+
   const fileTree =
     docs.map((d: any) => `  ${d.title} (${d.id})`).join("\n") || "  (empty)";
   const taskList =
@@ -112,6 +116,9 @@ ${taskList}
 
 Recent Emails:
 ${emailList}
+
+${siteLine}
+Any form on the company website with an email field saves sign-ups automatically (no extra JavaScript or form action needed); the founder sees them on the dashboard. Use getWebsiteStats for details and the list of sign-ups.
 
 The user's name is ${ctx.userName || "unknown"} and their Google email is ${ctx.userEmail || "unknown"}.
 
@@ -459,6 +466,16 @@ function createTools(ctx: OperatorContext) {
         }
         return await res.json();
       }
+    }),
+
+    getWebsiteStats: tool({
+      description:
+        "Visitors, page views, sign-ups and traffic sources of the company website for the last N days, plus the newest sign-ups (email, name, message).",
+      inputSchema: z.object({
+        days: z.number().int().min(1).max(90).default(30).describe("Period in days"),
+        limit: z.number().int().min(0).max(200).default(20).describe("How many recent sign-ups to include")
+      }),
+      execute: async ({ days, limit }) => siteSummary(sql, days, limit)
     }),
 
     updateCompany: tool({

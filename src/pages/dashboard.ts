@@ -15,6 +15,27 @@ function dataCard(
   return `<div class="section"><h3>${title} ${showAllLink}</h3>${items.map((item) => `<div class="section-item">${renderItem(item)}</div>`).join("")}</div>`;
 }
 
+function websiteCard(site: any, href: string, label: string, companyId: string): string {
+  const s = site || { visitors: 0, views: 0, signups: 0, totalLeads: 0, referrers: [], recentLeads: [] };
+  const stat = (n: number, l: string) =>
+    `<div style="flex:1"><div style="font-size:20px;font-weight:700">${n}</div><div style="font-size:11px;color:#888">${l}</div></div>`;
+  const refs = (s.referrers || []).length
+    ? `<div class="item-meta" style="margin-top:8px">From: ${s.referrers.map((r: any) => `${escapeHtml(r.host)} (${r.n})`).join(", ")}</div>`
+    : "";
+  const leads = (s.recentLeads || [])
+    .map(
+      (l: any) =>
+        `<div class="section-item"><strong>${escapeHtml(l.email)}</strong>${l.name ? ` · ${escapeHtml(l.name)}` : ""}<div class="item-meta">${escapeHtml(String(l.created_at).slice(0, 10))}</div></div>`
+    )
+    .join("");
+  const csv = s.totalLeads > 0 ? `<a href="/api/company/${companyId}/site/leads.csv" class="show-all">Download all (${s.totalLeads}) →</a>` : "";
+  return `<div class="section website-card"><h3>Website ${csv}</h3>
+    <div class="section-item"><a href="${href}" target="_blank" class="item-link">${label}</a></div>
+    <div class="section-item"><div style="display:flex;gap:8px;text-align:center">${stat(s.visitors, "visitors")}${stat(s.views, "page views")}${stat(s.signups, "sign-ups")}</div><div class="item-meta" style="text-align:center;margin-top:4px">last 7 days</div>${refs}</div>
+    ${leads || `<div class="section-item" style="color:#aaa">No sign-ups yet. Share your website to get the first ones.</div>`}
+  </div>`;
+}
+
 export interface BillingData {
   hasActiveSubscription: boolean;
   taskCredits: number;
@@ -97,10 +118,7 @@ export function dashboardHTML(
                   ${billing.taskCredits - billing.tasksUsed < 10 ? `<button onclick="buyTasks()" class="billing-btn billing-btn-sm" style="margin-top:8px">Buy more tasks ($1/task)</button>` : ''}
                 </div>
               </div>` : ''}
-              <div class="section">
-                <h3>Links</h3>
-                <div class="section-item"><a href="${protocol}://${escapeHtml(selectedCompany.slug)}.${baseDomain}" target="_blank" class="item-link">${escapeHtml(selectedCompany.slug)}.${baseDomain}</a></div>
-              </div>
+              ${websiteCard(companyData.site, `${protocol}://${escapeHtml(selectedCompany.slug)}.${baseDomain}`, `${escapeHtml(selectedCompany.slug)}.${baseDomain}`, cIdSafe)}
               ${dataCard(`Email`, companyData.emails.slice(0, 3), (e: any) => { const out = e.from_addr.toLowerCase().endsWith('@openpolsia.com'); return `<a href="/dashboard/${cIdSafe}/emails#${escapeHtml(e.id)}" class="item-link"><span class="email-dir">${out ? '→' : '←'}</span> <strong>${escapeHtml(e.subject)}</strong><div class="item-meta">${out ? 'To' : 'From'}: ${escapeHtml(out ? e.to_addr : e.from_addr)}</div></a>`; }, `/dashboard/${cIdSafe}/emails`)}
             </div>
           </div>`
@@ -1123,8 +1141,21 @@ export function dashboardHTML(
               + '</a>';
           }, '/dashboard/' + cId + '/emails');
 
-          var linksHtml = '<div class="section"><h3>Links</h3>'
+          var site = data.site || { visitors: 0, views: 0, signups: 0, totalLeads: 0, referrers: [], recentLeads: [] };
+          var stat = function(n, l) { return '<div style="flex:1"><div style="font-size:20px;font-weight:700">' + n + '</div><div style="font-size:11px;color:#888">' + l + '</div></div>'; };
+          var refs = (site.referrers || []).length
+            ? '<div class="item-meta" style="margin-top:8px">From: ' + site.referrers.map(function(r) { return esc(r.host) + ' (' + r.n + ')'; }).join(', ') + '</div>'
+            : '';
+          var leads = (site.recentLeads || []).map(function(l) {
+            return '<div class="section-item"><strong>' + esc(l.email) + '</strong>' + (l.name ? ' · ' + esc(l.name) : '')
+              + '<div class="item-meta">' + esc(String(l.created_at).slice(0, 10)) + '</div></div>';
+          }).join('');
+          var csv = site.totalLeads > 0 ? '<a href="/api/company/' + cId + '/site/leads.csv" class="show-all">Download all (' + site.totalLeads + ') →</a>' : '';
+          var linksHtml = '<div class="section website-card"><h3>Website ' + csv + '</h3>'
             + '<div class="section-item"><a href="' + PROTOCOL + '://' + COMPANY_SLUG + '.' + BASE_DOMAIN + '" target="_blank" class="item-link">' + COMPANY_SLUG + '.' + BASE_DOMAIN + '</a></div>'
+            + '<div class="section-item"><div style="display:flex;gap:8px;text-align:center">' + stat(site.visitors, 'visitors') + stat(site.views, 'page views') + stat(site.signups, 'sign-ups') + '</div>'
+            + '<div class="item-meta" style="text-align:center;margin-top:4px">last 7 days</div>' + refs + '</div>'
+            + (leads || '<div class="section-item" style="color:#aaa">No sign-ups yet. Share your website to get the first ones.</div>')
             + '</div>';
 
           // Preserve the billing card from the server-rendered HTML

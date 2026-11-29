@@ -2,6 +2,7 @@ import { DurableObject } from "cloudflare:workers";
 import type { Env } from "./types";
 import { runOperator, executeOperatorTask, type OperatorContext } from "./llm-operator";
 import { recordFailure } from "./metrics";
+import { siteSummary } from "./site";
 
 export class CompanyDO extends DurableObject<Env> {
   private initialized = false;
@@ -51,6 +52,32 @@ export class CompanyDO extends DurableObject<Env> {
         from_addr TEXT NOT NULL,
         to_addr TEXT NOT NULL,
         created_at TEXT NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS lead (
+        id TEXT PRIMARY KEY,
+        email TEXT NOT NULL UNIQUE,
+        name TEXT,
+        message TEXT,
+        page TEXT,
+        created_at TEXT NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS site_day (
+        day TEXT PRIMARY KEY,
+        views INTEGER NOT NULL DEFAULT 0,
+        visitors INTEGER NOT NULL DEFAULT 0,
+        signups INTEGER NOT NULL DEFAULT 0
+      );
+      CREATE TABLE IF NOT EXISTS site_visitor (
+        day TEXT NOT NULL,
+        hash TEXT NOT NULL,
+        signups INTEGER NOT NULL DEFAULT 0,
+        PRIMARY KEY (day, hash)
+      );
+      CREATE TABLE IF NOT EXISTS site_ref (
+        day TEXT NOT NULL,
+        host TEXT NOT NULL,
+        n INTEGER NOT NULL DEFAULT 0,
+        PRIMARY KEY (day, host)
       );
     `);
 
@@ -115,8 +142,90 @@ export class CompanyDO extends DurableObject<Env> {
       sql.exec("DELETE FROM task");
       sql.exec("DELETE FROM chat_message");
       sql.exec("DELETE FROM email");
+      sql.exec("DELETE FROM lead");
+      sql.exec("DELETE FROM site_day");
+      sql.exec("DELETE FROM site_visitor");
+      sql.exec("DELETE FROM site_ref");
       await this.ctx.storage.deleteAll();
       return Response.json({ ok: true });
+    }
+
+    // --- Company website: visitor counts and sign-ups (called by the worker
+    // for public requests on the company subdomain; no raw IPs are stored,
+    // only a per-day hash that can't be linked across days) ---
+    if (url.pathname === "/site/hit" && request.method === "POST") {
+      const b = await request.json<{ visitor: string; referrer?: string | null }>();
+      const day = new Date().toISOString().slice(0, 10);
+      sql.exec("INSERT INTO site_day (day) VALUES (?) ON CONFLICT(day) DO NOTHING", day);
+      sql.exec("UPDATE site_day SET views = views + 1 WHERE day = ?", day);
+      const seen = [...sql.exec("SELECT 1 FROM site_visitor WHERE day = ? AND hash = ?", day, b.visitor)][0];
+      if (!seen) {
+        sql.exec("DELETE FROM site_visitor WHERE day < ?", day);
+        sql.exec("INSERT INTO site_visitor (day, hash) VALUES (?, ?)", day, b.visitor);
+        sql.exec("UPDATE site_day SET visitors = visitors + 1 WHERE day = ?", day);
+      }
+      if (b.referrer) {
+        sql.exec(
+          "INSERT INTO site_ref (day, host, n) VALUES (?, ?, 1) ON CONFLICT(day, host) DO UPDATE SET n = n + 1",
+          day,
+          b.referrer.slice(0, 100)
+        );
+      }
+      return new Response(null, { status: 204 });
+    }
+
+    if (url.pathname === "/site/signup" && request.method === "POST") {
+      const b = await request.json<{ email?: string; name?: string; message?: string; page?: string; visitor: string }>();
+      const email = String(b.email || "").trim().toLowerCase();
+      if (email.length > 254 || !/^[^\s@<>]+@[^\s@<>]+\.[^\s@<>]{2,}$/.test(email)) {
+        return Response.json({ error: "Please enter a valid email address." }, { status: 400 });
+      }
+      const day = new Date().toISOString().slice(0, 10);
+      sql.exec("INSERT INTO site_day (day) VALUES (?) ON CONFLICT(day) DO NOTHING", day);
+      // At most 5 sign-ups per visitor per day (spam guard)
+      sql.exec("INSERT INTO site_visitor (day, hash) VALUES (?, ?) ON CONFLICT(day, hash) DO NOTHING", day, b.visitor);
+      const v = [...sql.exec("SELECT signups FROM site_visitor WHERE day = ? AND hash = ?", day, b.visitor)][0] as any;
+      if ((v?.signups ?? 0) >= 5) {
+        return Response.json({ error: "Too many sign-ups, please try again tomorrow." }, { status: 429 });
+      }
+      sql.exec("UPDATE site_visitor SET signups = signups + 1 WHERE day = ? AND hash = ?", day, b.visitor);
+      const existing = [...sql.exec("SELECT id FROM lead WHERE email = ?", email)][0];
+      if (!existing) {
+        sql.exec(
+          "INSERT INTO lead (id, email, name, message, page, created_at) VALUES (?, ?, ?, ?, ?, ?)",
+          crypto.randomUUID(),
+          email,
+          (b.name || "").trim().slice(0, 100) || null,
+          (b.message || "").trim().slice(0, 1000) || null,
+          (b.page || "").slice(0, 200) || null,
+          new Date().toISOString()
+        );
+        sql.exec("UPDATE site_day SET signups = signups + 1 WHERE day = ?", day);
+        this.notifySSE("update", { type: "site" });
+      }
+      return Response.json({ ok: true });
+    }
+
+    if (url.pathname === "/site/leads.csv" && request.method === "GET") {
+      const cell = (v: any) => {
+        let t = v == null ? "" : String(v);
+        if (/^[=+\-@]/.test(t)) t = "'" + t; // no formulas in spreadsheets
+        return '"' + t.replace(/"/g, '""') + '"';
+      };
+      const rows = [...sql.exec("SELECT email, name, message, page, created_at FROM lead ORDER BY created_at ASC")] as any[];
+      const csv = ["email,name,message,page,signed_up_at"]
+        .concat(rows.map((r) => [r.email, r.name, r.message, r.page, r.created_at].map(cell).join(",")))
+        .join("\n");
+      return new Response(csv, {
+        headers: {
+          "Content-Type": "text/csv; charset=utf-8",
+          "Content-Disposition": 'attachment; filename="signups.csv"'
+        }
+      });
+    }
+
+    if (url.pathname === "/site/stats" && request.method === "GET") {
+      return Response.json(siteSummary(sql, 30, 50));
     }
 
     // POST /init — create initial tasks based on company creation method
@@ -163,7 +272,7 @@ export class CompanyDO extends DurableObject<Env> {
 
       tasks.push({
         title: "Build the company landing page",
-        description: `Create a document titled "website/index.html" containing a complete, styled HTML landing page for the company. It should include: a hero section with the company name and tagline, a description of what the company does, key features/benefits, and a call to action. Make it look professional with inline CSS. This page will be served at the company's subdomain (check the system prompt for the current slug).`,
+        description: `Create a document titled "website/index.html" containing a complete, styled HTML landing page for the company. It should include: a hero section with the company name and tagline, a description of what the company does, key features/benefits, and a call to action: an early-access sign-up form (a <form> with an <input type="email" name="email"> and a submit button). Sign-ups from any form with an email field are saved automatically, so don't add your own JavaScript or form action for it. Make it look professional with inline CSS. This page will be served at the company's subdomain (check the system prompt for the current slug).`,
       });
 
       tasks.push({
@@ -241,7 +350,8 @@ export class CompanyDO extends DurableObject<Env> {
       const chat = [...sql.exec("SELECT * FROM chat_message WHERE type = 'message' ORDER BY created_at ASC")];
       const emails = [...sql.exec("SELECT * FROM email ORDER BY created_at DESC")];
       const logs = [...sql.exec("SELECT * FROM chat_message WHERE type IN ('tool_call', 'tool_result') ORDER BY created_at DESC")];
-      return Response.json({ documents, tasks, chat, emails, logs });
+      const site = siteSummary(sql, 7, 5);
+      return Response.json({ documents, tasks, chat, emails, logs, site });
     }
 
     // GET /sse — Server-Sent Events stream
