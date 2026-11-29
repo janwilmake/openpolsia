@@ -1,4 +1,5 @@
 import type { Env } from "./types";
+import { subscriptionStats } from "./stripe";
 
 // Scheduled monitoring for the owner:
 // - a daily report (revenue vs cost, tasks, failures, sign-ups)
@@ -47,6 +48,7 @@ export async function sendDailyReport(env: Env): Promise<void> {
     windowStats(env, new Date(now - 7 * DAY).toISOString()),
     env.DB.prepare(`SELECT COUNT(*) n FROM user_billing WHERE subscription_status = 'active'`).first<any>()
   ]);
+  const subs = await subscriptionStats(env).catch(() => null);
   const margin = (s: any) => s.revenue - s.ai_cost - s.parallel_cost;
   const row = (label: string, a: string, b: string) =>
     `<tr><td style="padding:4px 12px 4px 0;color:#555">${label}</td><td style="padding:4px 12px;text-align:right">${a}</td><td style="padding:4px 0 4px 12px;text-align:right">${b}</td></tr>`;
@@ -65,9 +67,10 @@ ${row("Chat replies / failed", `${d1.chats} / ${d1.chats_failed}`, `${d7.chats} 
 ${row("Cache hit rate", pct(d1.cache_read / d1.input_total), pct(d7.cache_read / d7.input_total))}
 ${row("Sign-ups", String(d1.signups), String(d7.signups))}
 </table>
-<p style="color:#555">Active subscriptions (incl. trials): ${active?.n ?? 0}. Details: <a href="https://openpolsia.com/admin/metrics">openpolsia.com/admin/metrics</a></p>
+<p style="color:#111"><strong>Subscriptions now:</strong> ${subs ? `${subs.paying} paying (${usd(subs.mrr)} MRR), ${subs.trialing} on trial, ${subs.pastDue + subs.unpaid} payment failed. Renewing in 7 days: ${subs.renewNext7Days}; trials ending in 3 days: ${subs.trialsEndNext3Days}.` : "Stripe could not be reached."}</p>
+<p style="color:#555">Active subscriptions in the app (incl. trials): ${active?.n ?? 0}. Details: <a href="https://openpolsia.com/admin/metrics">openpolsia.com/admin/metrics</a></p>
 </div>`;
-  const subject = `${failing ? "⚠️ " : ""}OpenPolsia: ${usd(d1.revenue)} revenue, ${usd(d1.ai_cost + d1.parallel_cost)} cost in 24 h`;
+  const subject = `${failing ? "⚠️ " : ""}OpenPolsia: ${subs ? `${usd(subs.mrr)} MRR, ` : ""}${usd(d1.revenue)} revenue, ${usd(d1.ai_cost + d1.parallel_cost)} cost in 24 h`;
   await sendOwnerEmail(env, subject, html);
 }
 

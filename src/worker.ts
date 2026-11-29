@@ -11,6 +11,7 @@ import {
   createPortalSession,
   updateSubscriptionQuantity,
   handleWebhook,
+  subscriptionStats,
 } from "./stripe";
 import { faviconResponse } from "./brand";
 import { adminMetricsResponse } from "./pages/admin-metrics";
@@ -159,6 +160,16 @@ export default {
         return new Response("Not found", { status: 404 });
       }
       return adminMetricsResponse(env);
+    }
+
+    // --- Owner-only: current subscriptions from Stripe, as JSON ---
+    if (url.pathname === "/admin/stripe-stats" && request.method === "GET") {
+      const session = await auth.api.getSession({ headers: request.headers });
+      const admins = (env.ADMIN_EMAILS || "").split(",").map((e) => e.trim().toLowerCase()).filter(Boolean);
+      if (!session || !admins.includes((session.user.email || "").toLowerCase())) {
+        return new Response("Not found", { status: 404 });
+      }
+      return Response.json(await subscriptionStats(env), { headers: { "Cache-Control": "no-store" } });
     }
 
     // --- Owner-only: send the daily report now ---

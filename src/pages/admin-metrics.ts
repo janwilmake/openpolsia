@@ -1,4 +1,5 @@
 import type { Env } from "../types";
+import { subscriptionStats } from "../stripe";
 
 // Revenue vs cost, for the owner only. Usage and revenue are recorded by
 // metrics.ts from the moment that code was deployed; older data isn't here.
@@ -55,6 +56,10 @@ export async function adminMetricsResponse(env: Env): Promise<Response> {
       .all<any>(),
     Promise.resolve(null)
   ]);
+  const subs = await subscriptionStats(env).catch((e) => {
+    console.error("stripe stats failed", String(e).slice(0, 200));
+    return null;
+  });
   const funnel = await db
     .prepare(
       `SELECT substr(u.createdAt, 1, 7) month, COUNT(*) users,
@@ -116,6 +121,15 @@ td:not(:first-child),th:not(:first-child){text-align:right}
 </style></head><body><main>
 <h1>Revenue vs cost</h1>
 <p class="note">Live tracking since 29 Nov 2026 (AI cost per call from real token counts; Parallel cost estimated per call). Earlier weeks are backfilled: revenue from Stripe, AI cost estimated. Totals below cover the whole period.</p>
+<h2>Subscriptions now (Stripe)</h2>
+${subs ? `<div class="kpis">
+<div class="kpi">Paying<b>${subs.paying}</b></div>
+<div class="kpi">MRR<b>${usd(subs.mrr)}</b></div>
+<div class="kpi">On trial<b>${subs.trialing}</b></div>
+<div class="kpi">Payment failed<b>${subs.pastDue + subs.unpaid}</b></div>
+</div>
+<p class="note">Renewing in the next 7 days: ${subs.renewNext7Days}. Trials ending in the next 3 days: ${subs.trialsEndNext3Days}.</p>` : '<p class="note">Stripe could not be reached.</p>'}
+<h2>All time</h2>
 <div class="kpis">
 <div class="kpi">Revenue<b>${usd(totals?.revenue)}</b></div>
 <div class="kpi">Cost (AI + Parallel)<b>${usd(totals?.cost)}</b></div>

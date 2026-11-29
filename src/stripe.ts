@@ -296,3 +296,60 @@ export async function handleWebhook(
 
   return Response.json({ received: true });
 }
+
+export interface SubscriptionStats {
+  paying: number;
+  payingCompanies: number;
+  trialing: number;
+  pastDue: number;
+  unpaid: number;
+  mrr: number;
+  renewNext7Days: number;
+  trialsEndNext3Days: number;
+}
+
+/** Current OpenPolsia subscriptions straight from Stripe (company plan only),
+ *  so the owner can see paying customers without handling the key locally. */
+export async function subscriptionStats(env: Env): Promise<SubscriptionStats> {
+  const stripe = getStripe(env);
+  const now = Date.now() / 1000;
+  const stats: SubscriptionStats = {
+    paying: 0, payingCompanies: 0, trialing: 0, pastDue: 0, unpaid: 0, mrr: 0, renewNext7Days: 0, trialsEndNext3Days: 0
+  };
+  const productOf = (i: Stripe.SubscriptionItem) => (typeof i.price.product === "string" ? i.price.product : i.price.product.id);
+  const statuses = ["active", "trialing", "past_due", "unpaid"] as const;
+  const lists = await Promise.all(
+    statuses.map((status) => stripe.subscriptions.list({ status, limit: 100 }).autoPagingToArray({ limit: 1000 }))
+  );
+  // The company plan's product (older subscriptions may be on another price of it)
+  let product: string | null = null;
+  for (const subs of lists)
+    for (const sub of subs)
+      for (const i of sub.items.data) if (i.price.id === env.STRIPE_PRICE_COMPANY) product = productOf(i);
+
+  statuses.forEach((status, idx) => {
+    for (const sub of lists[idx]) {
+      const item = sub.items.data.find((i) => i.price.id === env.STRIPE_PRICE_COMPANY || (product && productOf(i) === product));
+      if (!item) continue;
+      const qty = item.quantity ?? 1;
+      const periodEnd = (item as any).current_period_end ?? (sub as any).current_period_end ?? 0;
+      if (status === "active") {
+        stats.paying++;
+        stats.payingCompanies += qty;
+        const amount = ((item.price.unit_amount ?? 0) / 100) * qty;
+        const interval = item.price.recurring?.interval;
+        stats.mrr += interval === "year" ? amount / 12 : interval === "week" ? (amount * 52) / 12 : amount;
+        if (periodEnd && periodEnd - now < 7 * 86400) stats.renewNext7Days++;
+      } else if (status === "trialing") {
+        stats.trialing++;
+        if (sub.trial_end && sub.trial_end - now < 3 * 86400) stats.trialsEndNext3Days++;
+      } else if (status === "past_due") {
+        stats.pastDue++;
+      } else {
+        stats.unpaid++;
+      }
+    }
+  });
+  stats.mrr = Math.round(stats.mrr * 100) / 100;
+  return stats;
+}
