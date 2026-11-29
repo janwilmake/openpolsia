@@ -162,6 +162,27 @@ export default {
     }
 
     // --- Owner-only: send the daily report now ---
+    // Owner-only support actions on a company: create a task, reset website data
+    const adminCompanyMatch = url.pathname.match(/^\/admin\/company\/([^/]+)\/(task|site-reset)$/);
+    if (adminCompanyMatch && request.method === "POST") {
+      const session = await auth.api.getSession({ headers: request.headers });
+      const admins = (env.ADMIN_EMAILS || "").split(",").map((e) => e.trim().toLowerCase()).filter(Boolean);
+      if (!session || !admins.includes((session.user.email || "").toLowerCase())) {
+        return new Response("Not found", { status: 404 });
+      }
+      const stub = env.COMPANY_DO.get(env.COMPANY_DO.idFromName(adminCompanyMatch[1]));
+      if (adminCompanyMatch[2] === "site-reset") {
+        return stub.fetch(new Request("https://do/site/reset", { method: "POST" }));
+      }
+      return stub.fetch(
+        new Request("https://do/tasks", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: await request.text()
+        })
+      );
+    }
+
     if (url.pathname === "/admin/send-report" && request.method === "POST") {
       const session = await auth.api.getSession({ headers: request.headers });
       const admins = (env.ADMIN_EMAILS || "")
@@ -424,6 +445,13 @@ export default {
 
       const companyId = companyApiMatch[1];
       const doPath = companyApiMatch[2]; // e.g. /data, /documents, /documents/doc-1
+      // Internal DO routes that owners can't call directly
+      if (
+        (doPath === "/tasks" && request.method === "POST") ||
+        (doPath.startsWith("/site/") && doPath !== "/site/stats" && doPath !== "/site/leads.csv")
+      ) {
+        return Response.json({ error: "Not found" }, { status: 404 });
+      }
 
       // Verify ownership
       const company = await env.DB.prepare(

@@ -256,6 +256,33 @@ export class CompanyDO extends DurableObject<Env> {
       });
     }
 
+    // Wipe website numbers and sign-ups (admin only; blocked in the owner proxy)
+    if (url.pathname === "/site/reset" && request.method === "POST") {
+      sql.exec("DELETE FROM lead");
+      sql.exec("DELETE FROM site_day");
+      sql.exec("DELETE FROM site_visitor");
+      sql.exec("DELETE FROM site_ref");
+      this.notifySSE("update", { type: "site" });
+      return Response.json({ ok: true });
+    }
+
+    // Create a one-off task and start it (admin only)
+    if (url.pathname === "/tasks" && request.method === "POST") {
+      const b = await request.json<{ title: string; description?: string }>();
+      if (!b.title) return Response.json({ error: "title is required" }, { status: 400 });
+      const id = crypto.randomUUID();
+      sql.exec(
+        "INSERT INTO task (id, title, description, status, created_at) VALUES (?, ?, ?, 'todo', ?)",
+        id,
+        b.title,
+        b.description || "",
+        new Date().toISOString()
+      );
+      this.notifySSE("update", { type: "task" });
+      await this.ctx.storage.setAlarm(Date.now() + 1000);
+      return Response.json({ id });
+    }
+
     if (url.pathname === "/site/stats" && request.method === "GET") {
       return Response.json(siteSummary(sql, 30, 50));
     }

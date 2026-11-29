@@ -22,12 +22,15 @@ function websiteCard(site: any, href: string, label: string, companyId: string):
   const refs = (s.referrers || []).length
     ? `<div class="item-meta" style="margin-top:8px">From: ${s.referrers.map((r: any) => `${escapeHtml(r.host)} (${r.n})`).join(", ")}</div>`
     : "";
-  const leads = (s.recentLeads || [])
-    .map(
-      (l: any) =>
-        `<div class="section-item"><strong>${escapeHtml(l.email)}</strong>${l.name ? ` · ${escapeHtml(l.name)}` : ""}<div class="item-meta">${escapeHtml(String(l.created_at).slice(0, 10))}</div></div>`
-    )
-    .join("");
+  const leads = (s.recentLeads || []).slice(0, 3).length
+    ? `<div class="section-item" style="font-size:12px;line-height:1.7">${(s.recentLeads || [])
+        .slice(0, 3)
+        .map(
+          (l: any) =>
+            `<div style="display:flex;justify-content:space-between;gap:8px"><span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${escapeHtml(l.email)}</span><span style="color:#888;flex:none">${escapeHtml(String(l.created_at).slice(5, 10))}</span></div>`
+        )
+        .join("")}</div>`
+    : "";
   const csv = s.totalLeads > 0 ? `<a href="/api/company/${companyId}/site/leads.csv" class="show-all">Download all (${s.totalLeads}) →</a>` : "";
   return `<div class="section website-card"><h3>Website ${csv}</h3>
     <div class="section-item"><a href="${href}" target="_blank" class="item-link">${label}</a></div>
@@ -1146,10 +1149,11 @@ export function dashboardHTML(
           var refs = (site.referrers || []).length
             ? '<div class="item-meta" style="margin-top:8px">From: ' + site.referrers.map(function(r) { return esc(r.host) + ' (' + r.n + ')'; }).join(', ') + '</div>'
             : '';
-          var leads = (site.recentLeads || []).map(function(l) {
-            return '<div class="section-item"><strong>' + esc(l.email) + '</strong>' + (l.name ? ' · ' + esc(l.name) : '')
-              + '<div class="item-meta">' + esc(String(l.created_at).slice(0, 10)) + '</div></div>';
-          }).join('');
+          var recent = (site.recentLeads || []).slice(0, 3);
+          var leads = recent.length ? '<div class="section-item" style="font-size:12px;line-height:1.7">' + recent.map(function(l) {
+            return '<div style="display:flex;justify-content:space-between;gap:8px"><span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">' + esc(l.email) + '</span>'
+              + '<span style="color:#888;flex:none">' + esc(String(l.created_at).slice(5, 10)) + '</span></div>';
+          }).join('') + '</div>' : '';
           var csv = site.totalLeads > 0 ? '<a href="/api/company/' + cId + '/site/leads.csv" class="show-all">Download all (' + site.totalLeads + ') →</a>' : '';
           var linksHtml = '<div class="section website-card"><h3>Website ' + csv + '</h3>'
             + '<div class="section-item"><a href="' + PROTOCOL + '://' + COMPANY_SLUG + '.' + BASE_DOMAIN + '" target="_blank" class="item-link">' + COMPANY_SLUG + '.' + BASE_DOMAIN + '</a></div>'
