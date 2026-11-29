@@ -164,3 +164,19 @@ export async function recordFailure(
     console.error("recordFailure failed", e);
   }
 }
+
+// The final outcome of one task run (completed, or failed for good), so the
+// admin can see how reliable each setup step is. Costs nothing.
+export async function recordTaskEvent(
+  db: D1Database,
+  event: { companyId: string; title: string; setup: boolean; status: "completed" | "failed"; model: string }
+): Promise<void> {
+  try {
+    await db
+      .prepare(`INSERT INTO task_event (company_id, title, setup, status, model, created_at) VALUES (?, ?, ?, ?, ?, ?)`)
+      .bind(event.companyId, event.title.slice(0, 200), event.setup ? 1 : 0, event.status, event.model, new Date().toISOString())
+      .run();
+  } catch (e) {
+    console.error("recordTaskEvent failed", e);
+  }
+}

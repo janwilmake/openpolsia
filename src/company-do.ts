@@ -1,8 +1,9 @@
 import { DurableObject } from "cloudflare:workers";
 import type { Env } from "./types";
-import { runOperator, executeOperatorTask, type OperatorContext } from "./llm-operator";
-import { recordFailure } from "./metrics";
+import { runOperator, executeOperatorTask, type OperatorContext, PAID_MODEL, FREE_MODEL } from "./llm-operator";
+import { recordFailure, recordTaskEvent } from "./metrics";
 import { siteSummary } from "./site";
+import { acquireAiSlot, releaseAiSlot, isRateLimitError, slotRetryDelayMs, RATE_LIMIT_BACKOFF_MS } from "./slots";
 import { DOC_LIST_COLUMNS } from "./images";
 
 const WEEKLY_UPDATE_TITLE = "Weekly update for the founder";
@@ -117,6 +118,7 @@ export class CompanyDO extends DurableObject<Env> {
       ["chat_message", "task_id", "TEXT"],
       ["task", "setup", "INTEGER NOT NULL DEFAULT 0"],
       ["task", "routine", "TEXT"],
+      ["task", "attempts", "INTEGER NOT NULL DEFAULT 0"],
     ];
     for (const [table, col, def] of migrations) {
       try {
@@ -430,6 +432,27 @@ export class CompanyDO extends DurableObject<Env> {
       return Response.json({ documents, tasks, chat, emails, logs, site });
     }
 
+    // GET /admin-data — what /data returns, but bounded so very large
+    // companies still load in the admin API, and read-only: it never starts
+    // the setup redo above. Long texts are cut in SQL (with `truncated` and
+    // the full `length`); ?full=1 returns documents and chat in full.
+    if (url.pathname === "/admin-data" && request.method === "GET") {
+      const full = url.searchParams.get("full") === "1";
+      const docMax = full ? null : 20_000;
+      const documents = this.boundedRows("document", "content", docMax, "ORDER BY created_at DESC");
+      const tasks = [...sql.exec("SELECT * FROM task ORDER BY created_at DESC")];
+      const chat = this.boundedRows("chat_message", "content", docMax, "WHERE type = 'message' ORDER BY created_at ASC");
+      const emails = this.boundedRows("email", "body", 5_000, "ORDER BY created_at DESC");
+      const logs = this.boundedRows(
+        "chat_message",
+        "content",
+        2_000,
+        "WHERE type IN ('tool_call', 'tool_result') ORDER BY created_at DESC LIMIT 300"
+      );
+      const logsTotal = ([...sql.exec("SELECT COUNT(*) AS n FROM chat_message WHERE type IN ('tool_call', 'tool_result')")][0] as any).n;
+      return Response.json({ documents, tasks, chat, emails, logs, logsTotal });
+    }
+
     // GET /sse — Server-Sent Events stream
     if (url.pathname === "/sse" && request.method === "GET") {
       const { readable, writable } = new TransformStream();
@@ -541,7 +564,7 @@ export class CompanyDO extends DurableObject<Env> {
       if (!task) return Response.json({ error: "Task not found" }, { status: 404 });
       if (task.status !== "failed") return Response.json({ error: "Only failed tasks can be retried" }, { status: 400 });
 
-      sql.exec("UPDATE task SET status = 'todo', next_run_at = NULL WHERE id = ?", taskId);
+      sql.exec("UPDATE task SET status = 'todo', next_run_at = NULL, attempts = 0 WHERE id = ?", taskId);
       await this.ctx.storage.setAlarm(Date.now() + 1000);
       return Response.json({ ok: true });
     }
@@ -708,6 +731,21 @@ export class CompanyDO extends DurableObject<Env> {
     return new Response("Not found", { status: 404 });
   }
 
+  /** All rows of a table with one long text column cut to `max` characters
+   *  inside SQL (so the full text is never loaded), plus `truncated` and the
+   *  full `length`. `max` null returns the column in full. */
+  private boundedRows(table: string, col: string, max: number | null, rest: string) {
+    const sql = this.ctx.storage.sql;
+    const cols = ([...sql.exec(`PRAGMA table_info(${table})`)] as any[]).map((c) =>
+      c.name === col && max ? `substr(${col}, 1, ${max}) AS ${col}` : c.name
+    );
+    const rows = [...sql.exec(
+      `SELECT ${cols.join(", ")}, length(${col}) AS length, ${max ? `length(${col}) > ${max}` : "0"} AS truncated FROM ${table} ${rest}`
+    )] as any[];
+    for (const r of rows) r.truncated = r.truncated === 1;
+    return rows;
+  }
+
   private getRecurrenceMs(recurrence: string | null): number | null {
     switch (recurrence) {
       case "hourly": return 60 * 60 * 1000;
@@ -742,10 +780,6 @@ export class CompanyDO extends DurableObject<Env> {
       return;
     }
 
-    // Mark as in_progress
-    sql.exec("UPDATE task SET status = 'in_progress' WHERE id = ?", task.id);
-    this.notifySSE("update", { type: "task" });
-
     const companyId = (await this.ctx.storage.get("companyId")) as string || "unknown";
     const companySlug = (await this.ctx.storage.get("companySlug")) as string || "unknown";
     const companyName = (await this.ctx.storage.get("companyName")) as string || "Unknown Company";
@@ -767,9 +801,9 @@ export class CompanyDO extends DurableObject<Env> {
     // A redone setup only runs after the owner came back (see /data). Setup
     // tasks restarted without that go back to failed, without an AI call.
     if (task.setup === 1 && (await this.ctx.storage.get("setupRegenerated")) && !(await this.ctx.storage.get("ownerReturned"))) {
-      sql.exec("UPDATE task SET status = 'failed' WHERE id = ?", task.id);
+      sql.exec("UPDATE task SET status = 'failed', attempts = 0 WHERE id = ?", task.id);
       await this.ctx.storage.delete("setupRegenerated");
-      sql.exec("UPDATE task SET status = 'failed' WHERE setup = 1 AND status = 'todo'");
+      sql.exec("UPDATE task SET status = 'failed', attempts = 0 WHERE setup = 1 AND status = 'todo'");
       this.notifySSE("update", { type: "task" });
       await this.scheduleNextAlarm();
       return;
@@ -778,7 +812,7 @@ export class CompanyDO extends DurableObject<Env> {
     // The weekly founder update only runs for trial and paid companies
     if (task.routine === "weekly_update" && !subscriptionActive) {
       sql.exec(
-        "UPDATE task SET status = 'todo', next_run_at = ? WHERE id = ?",
+        "UPDATE task SET status = 'todo', next_run_at = ?, attempts = 0 WHERE id = ?",
         new Date(Date.now() + 7 * 24 * 3600 * 1000).toISOString(),
         task.id
       );
@@ -791,6 +825,19 @@ export class CompanyDO extends DurableObject<Env> {
       sql.exec("UPDATE task SET status = 'todo' WHERE id = ?", task.id);
       return;
     }
+
+    // At most a few task runs across all companies at once (see slots.ts).
+    // No slot free: the task stays todo and we try again shortly. Not a
+    // failure, and no credit is spent.
+    const slot = await acquireAiSlot(this.env.DB, companyId);
+    if (slot === null) {
+      await this.ctx.storage.setAlarm(Date.now() + slotRetryDelayMs());
+      return;
+    }
+
+    // Mark as in_progress
+    sql.exec("UPDATE task SET status = 'in_progress' WHERE id = ?", task.id);
+    this.notifySSE("update", { type: "task" });
 
     const storage = this.ctx.storage;
     const ownerUserId = companyRow?.user_id;
@@ -822,6 +869,12 @@ export class CompanyDO extends DurableObject<Env> {
       } : undefined,
     };
 
+    const outcome = {
+      companyId,
+      title: task.title as string,
+      setup: task.setup === 1,
+      model: subscriptionActive ? PAID_MODEL : FREE_MODEL,
+    };
     try {
       await executeOperatorTask(opCtx, task.id, task.title, task.description);
 
@@ -830,18 +883,60 @@ export class CompanyDO extends DurableObject<Env> {
         // Recurring: reset to todo with next_run_at
         const nextRun = new Date(Date.now() + intervalMs).toISOString();
         sql.exec(
-          "UPDATE task SET status = 'todo', next_run_at = ? WHERE id = ?",
+          "UPDATE task SET status = 'todo', next_run_at = ?, attempts = 0 WHERE id = ?",
           nextRun, task.id
         );
       } else {
-        sql.exec("UPDATE task SET status = 'completed' WHERE id = ?", task.id);
+        sql.exec("UPDATE task SET status = 'completed', attempts = 0 WHERE id = ?", task.id);
       }
+      await recordTaskEvent(this.env.DB, { ...outcome, status: "completed" });
       this.notifySSE("update", { type: "task" });
     } catch (e) {
-      console.error("task failed", String(e).slice(0, 300));
-      await recordFailure(this.env.DB, companyId, "task_failed");
-      sql.exec("UPDATE task SET status = 'failed' WHERE id = ?", task.id);
+      const attempts = Number(task.attempts) || 0;
+      const { charged, stepsDone } = (e ?? {}) as { charged?: boolean; stepsDone?: number };
+      const intervalMs = this.getRecurrenceMs(task.recurrence);
+      // Only a run that the AI provider turned away before any step finished
+      // is retried as a whole: later runs would repeat side effects (emails,
+      // new tasks, written files).
+      if (isRateLimitError(e) && stepsDone === 0 && attempts < RATE_LIMIT_BACKOFF_MS.length) {
+        // The AI provider is busy: try again later instead of failing. The
+        // retry charges a credit again, so give this one back.
+        console.error("task rate limited, retrying", attempts + 1, String(e).slice(0, 200));
+        const retryAt = new Date(Date.now() + RATE_LIMIT_BACKOFF_MS[attempts]).toISOString();
+        sql.exec(
+          "UPDATE task SET status = 'todo', next_run_at = ?, attempts = ? WHERE id = ?",
+          retryAt, attempts + 1, task.id
+        );
+        // Setup steps build on each other: the later ones wait too
+        if (task.setup === 1) {
+          sql.exec(
+            "UPDATE task SET next_run_at = ? WHERE setup = 1 AND status = 'todo' AND (next_run_at IS NULL OR next_run_at < ?)",
+            retryAt, retryAt
+          );
+        }
+        if (charged === true && ownerUserId) {
+          await this.env.DB.prepare(
+            `UPDATE user_billing SET tasks_used = MAX(0, tasks_used - 1) WHERE user_id = ?`
+          ).bind(ownerUserId).run().catch(() => {});
+        }
+      } else {
+        console.error("task failed", String(e).slice(0, 300));
+        await recordFailure(this.env.DB, companyId, "task_failed");
+        await recordTaskEvent(this.env.DB, { ...outcome, status: "failed" });
+        if (intervalMs) {
+          // A routine (like the weekly founder update) doesn't stop for good:
+          // it runs again at its next time
+          sql.exec(
+            "UPDATE task SET status = 'todo', next_run_at = ?, attempts = 0 WHERE id = ?",
+            new Date(Date.now() + intervalMs).toISOString(), task.id
+          );
+        } else {
+          sql.exec("UPDATE task SET status = 'failed', attempts = 0 WHERE id = ?", task.id);
+        }
+      }
       this.notifySSE("update", { type: "task" });
+    } finally {
+      await releaseAiSlot(this.env.DB, slot);
     }
 
     await this.scheduleNextAlarm();
