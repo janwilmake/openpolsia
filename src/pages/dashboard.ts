@@ -116,9 +116,8 @@ export function dashboardHTML(
                     <a onclick="manageSubscription()" style="font-size:12px;color:#666;cursor:pointer;text-decoration:underline">Manage</a>
                   </div>
                   <div style="margin-top:10px;font-size:13px;color:#555">
-                    Task credits: <strong>${billing.taskCredits - billing.tasksUsed}</strong> remaining
+                    No credit limit &middot; <a href="/pricing" style="color:#555">See pricing</a>
                   </div>
-                  ${billing.taskCredits - billing.tasksUsed < 10 ? `<button onclick="buyTasks()" class="billing-btn billing-btn-sm" style="margin-top:8px">Buy more tasks ($1/task)</button>` : ''}
                 </div>
               </div>` : ''}
               ${websiteCard(companyData.site, `${protocol}://${escapeHtml(selectedCompany.slug)}.${baseDomain}`, `${escapeHtml(selectedCompany.slug)}.${baseDomain}`, cIdSafe)}
