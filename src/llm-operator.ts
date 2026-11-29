@@ -37,10 +37,13 @@ const modelFor = (ctx: OperatorContext) =>
 import { Bash } from "just-bash";
 import { z } from "zod/v4";
 import { siteSummary } from "./site";
+import { generateImage, imageSummary, isImageTitle, IMAGE_TITLE_SQL, MONTHLY_IMAGE_LIMIT } from "./images";
 
 export interface OperatorContext {
   sql: any;
   db: D1Database;
+  /** Workers AI binding, for generateImage */
+  ai?: Ai;
   companyId: string;
   companySlug: string;
   resendApiKey: string;
@@ -72,7 +75,7 @@ function buildSystemPrompt(ctx: OperatorContext): string {
   const sql = ctx.sql;
 
   const docs = [
-    ...sql.exec("SELECT id, title, content FROM document ORDER BY title ASC")
+    ...sql.exec("SELECT id, title FROM document ORDER BY title ASC")
   ];
   const tasks = [
     ...sql.exec(
@@ -121,6 +124,7 @@ ${emailList}
 
 ${siteLine}
 Any form on the company website with an email field saves sign-ups automatically (no extra JavaScript or form action needed); the founder sees them on the dashboard. Use getWebsiteStats for details and the list of sign-ups.
+You can create images (logo, website hero, product covers, images for social posts) with generateImage, at most ${MONTHLY_IMAGE_LIMIT} a month: each is saved as website/images/<name>.jpg, so use it on the website as <img src="/images/<name>.jpg"> and give the founder its full URL for posts.
 
 How to help the founder:
 - Only say you did something (posted, published, listed, sent, registered, messaged, deployed) when one of your tool calls actually did it. If the founder has to do it, say so plainly and give them what they need.
@@ -148,7 +152,8 @@ function createTools(ctx: OperatorContext) {
   let bashInstance: Bash | null = null;
   async function getBash(): Promise<Bash> {
     if (bashInstance) return bashInstance;
-    const docs = [...sql.exec("SELECT title, content FROM document")];
+    // Images (base64) stay out of the sandbox
+    const docs = [...sql.exec(`SELECT title, content FROM document WHERE NOT ${IMAGE_TITLE_SQL}`)];
     const files: Record<string, string> = {};
     for (const d of docs as any[]) {
       const safeName = d.title.replace(/[^a-zA-Z0-9._-]/g, "_");
@@ -165,8 +170,10 @@ function createTools(ctx: OperatorContext) {
         id: z.string().describe("The document ID to read")
       }),
       execute: async ({ id }) => {
-        const doc = sql.exec("SELECT * FROM document WHERE id = ?", id).one();
+        const doc = [...sql.exec("SELECT * FROM document WHERE id = ?", id)][0] as any;
         if (!doc) return { error: "Document not found" };
+        // Images: only where to find them, not the base64 content
+        if (isImageTitle(doc.title)) return imageSummary(doc, ctx.companySlug);
         return doc;
       }
     }),
@@ -183,11 +190,15 @@ function createTools(ctx: OperatorContext) {
         content: z.string().describe("Document content")
       }),
       execute: async ({ id, title, content }) => {
+        if (isImageTitle(title)) {
+          return { error: "Images can't be written as text. Use generateImage to create or replace an image." };
+        }
         if (id) {
-          const existing = sql
-            .exec("SELECT * FROM document WHERE id = ?", id)
-            .one();
+          const existing = [...sql.exec("SELECT * FROM document WHERE id = ?", id)][0] as any;
           if (!existing) return { error: "Document not found" };
+          if (isImageTitle(existing.title)) {
+            return { error: "This document is an image. Use generateImage to replace it." };
+          }
           sql.exec(
             "UPDATE document SET title = ?, content = ? WHERE id = ?",
             title,
@@ -225,6 +236,29 @@ function createTools(ctx: OperatorContext) {
           stderr: result.stderr.slice(0, 1000),
           exitCode: result.exitCode
         };
+      }
+    }),
+
+    generateImage: tool({
+      description:
+        `Create an image (logo, website hero, product cover, image for a social post) from a text prompt. ` +
+        `The image is square (1024x1024 JPEG); for wide banners, crop it with CSS (object-fit: cover). ` +
+        `It is saved as the document website/images/<name>.jpg (an existing image with that name is replaced) ` +
+        `and served on the company website at /images/<name>.jpg. At most ${MONTHLY_IMAGE_LIMIT} images per month, so reuse images where you can.`,
+      inputSchema: z.object({
+        prompt: z
+          .string()
+          .min(1)
+          .max(2048)
+          .describe("What the image shows: subject, style, colours, mood. Image models render text poorly, so avoid asking for words or letters."),
+        name: z
+          .string()
+          .describe("Short file name without extension, for example \"hero\", \"logo\" or \"post-launch\"")
+      }),
+      execute: async ({ prompt, name }) => {
+        const result = await generateImage(ctx, { prompt, name });
+        if (!result.error) ctx.onDataChange?.("document");
+        return result;
       }
     }),
 
@@ -666,7 +700,7 @@ export function runOperator(
       );
       // Free plan: a chat reply that changed something costs 1 credit
       if (ctx.chatChargesCredit && ctx.onTaskCreditUsed) {
-        const writes = new Set(["writeFile", "createTask", "editTask", "sendMail", "updateCompany", "sendMessage"]);
+        const writes = new Set(["writeFile", "createTask", "editTask", "sendMail", "updateCompany", "sendMessage", "generateImage"]);
         if (event.steps.some((st) => (st.toolCalls || []).some((tc: any) => writes.has(tc.toolName)))) {
           await ctx.onTaskCreditUsed();
         }
