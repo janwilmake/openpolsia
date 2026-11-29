@@ -1,5 +1,9 @@
 import { streamText, generateText, tool, stepCountIs } from "ai";
 import { createAnthropic } from "@ai-sdk/anthropic";
+import { recordAiUsage, recordParallelUsage } from "./metrics";
+
+// The Claude model behind chat and tasks (pricing lives in metrics.ts).
+export const OPERATOR_MODEL = "claude-sonnet-4-6";
 import { Bash } from "just-bash";
 import { z } from "zod/v4";
 
@@ -372,6 +376,7 @@ function createTools(ctx: OperatorContext) {
           },
           body: JSON.stringify({ objective, max_results })
         });
+        if (res.ok) await recordParallelUsage(ctx.db, ctx.companyId, "parallel_search");
         if (!res.ok) {
           return {
             error: "Search failed",
@@ -409,6 +414,7 @@ function createTools(ctx: OperatorContext) {
             full_content: true
           })
         });
+        if (res.ok) await recordParallelUsage(ctx.db, ctx.companyId, "parallel_extract");
         if (!res.ok) {
           return {
             error: "Fetch failed",
@@ -533,12 +539,13 @@ export function runOperator(
   const sql = ctx.sql;
 
   const result = streamText({
-    model: anthropic("claude-sonnet-4-6"),
+    model: anthropic(OPERATOR_MODEL),
     system: systemPrompt,
     messages,
     tools,
     stopWhen: stepCountIs(10),
-    onFinish: (event) => {
+    onFinish: async (event) => {
+      await recordAiUsage(ctx.db, ctx.companyId, "chat", OPERATOR_MODEL, event.totalUsage);
       // Save all tool calls and results with sequential timestamps
       // so they sort BEFORE the final text message
       const now = Date.now();
@@ -672,7 +679,7 @@ export async function executeOperatorTask(
   }
 
   const result = await generateText({
-    model: anthropic("claude-sonnet-4-6"),
+    model: anthropic(OPERATOR_MODEL),
     system: systemPrompt,
     messages: [
       {
@@ -683,6 +690,7 @@ export async function executeOperatorTask(
     tools,
     stopWhen: stepCountIs(10),
   });
+  await recordAiUsage(ctx.db, ctx.companyId, "task", OPERATOR_MODEL, result.totalUsage);
 
   // Save tool calls and results from all steps, tagged with task_id
   for (const step of result.steps) {

@@ -1,5 +1,6 @@
 import Stripe from "stripe";
 import type { Env } from "./types";
+import { recordRevenue } from "./metrics";
 
 export function getStripe(env: Env): Stripe {
   return new Stripe(env.STRIPE_SECRET_KEY);
@@ -219,7 +220,50 @@ export async function handleWebhook(
             )
               .bind(quantity, billing.user_id)
               .run();
+            await recordRevenue(env.DB, {
+              id: session.id,
+              createdAt: new Date(event.created * 1000).toISOString(),
+              userId: billing.user_id,
+              stripeCustomerId: customerId,
+              amountUsd: (session.amount_total ?? 0) / 100,
+              kind: "task_credits"
+            });
           }
+        }
+      }
+      break;
+    }
+
+    case "invoice.paid": {
+      // Subscription payments. Only OpenPolsia's own customers count (the
+      // Stripe account is shared with other products), and $0 trial
+      // invoices are skipped.
+      const invoice = event.data.object as Stripe.Invoice;
+      const customerId =
+        typeof invoice.customer === "string"
+          ? invoice.customer
+          : invoice.customer?.id;
+      // This endpoint uses API version 2017-12-14, whose invoices may lack
+      // amount_paid; fall back to total when the invoice is paid.
+      const raw = invoice as any;
+      const paidCents: number =
+        raw.amount_paid ?? (raw.paid ? raw.total ?? raw.amount_due ?? 0 : 0);
+      if (customerId && invoice.id && paidCents > 0) {
+        const billing = await env.DB.prepare(
+          `SELECT user_id FROM user_billing WHERE stripe_customer_id = ?`
+        )
+          .bind(customerId)
+          .first<{ user_id: string }>();
+        if (billing) {
+          await recordRevenue(env.DB, {
+            id: invoice.id,
+            createdAt: new Date(event.created * 1000).toISOString(),
+            userId: billing.user_id,
+            stripeCustomerId: customerId,
+            amountUsd: paidCents / 100,
+            kind: "subscription",
+            billingReason: raw.billing_reason ?? null
+          });
         }
       }
       break;

@@ -1,0 +1,125 @@
+// Cost and revenue tracking. Recording must never break the request it
+// measures, so every write swallows its own errors.
+
+// USD per million tokens. Keep in sync with the model used in llm-operator.ts.
+const MODEL_PRICES: Record<
+  string,
+  { input: number; output: number; cacheRead: number; cacheWrite: number }
+> = {
+  "claude-sonnet-4-6": { input: 3, output: 15, cacheRead: 0.3, cacheWrite: 3.75 },
+  "claude-sonnet-5-5": { input: 2, output: 10, cacheRead: 0.1, cacheWrite: 2.5 }
+};
+
+// Parallel API, USD per call. Estimates: calibrate against the Parallel
+// usage page (Settings > Usage, "Show monetary values").
+export const PARALLEL_PRICES = {
+  parallel_search: 0.005,
+  parallel_extract: 0.001
+};
+
+export interface TokenUsage {
+  inputTokens?: number;
+  outputTokens?: number;
+  inputTokenDetails?: {
+    noCacheTokens?: number;
+    cacheReadTokens?: number;
+    cacheWriteTokens?: number;
+  };
+}
+
+export async function recordAiUsage(
+  db: D1Database,
+  companyId: string,
+  kind: "chat" | "task",
+  model: string,
+  usage: TokenUsage | undefined
+): Promise<void> {
+  try {
+    if (!usage) return;
+    const details = usage.inputTokenDetails ?? {};
+    const cacheRead = details.cacheReadTokens ?? 0;
+    const cacheWrite = details.cacheWriteTokens ?? 0;
+    const input =
+      details.noCacheTokens ??
+      Math.max(0, (usage.inputTokens ?? 0) - cacheRead - cacheWrite);
+    const output = usage.outputTokens ?? 0;
+    const p = MODEL_PRICES[model];
+    const cost = p
+      ? (input * p.input +
+          output * p.output +
+          cacheRead * p.cacheRead +
+          cacheWrite * p.cacheWrite) /
+        1_000_000
+      : 0;
+    await db
+      .prepare(
+        `INSERT INTO usage_event (id, created_at, company_id, kind, model, input_tokens, cache_read_tokens, cache_write_tokens, output_tokens, cost_usd)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      )
+      .bind(
+        crypto.randomUUID(),
+        new Date().toISOString(),
+        companyId,
+        kind,
+        model,
+        input,
+        cacheRead,
+        cacheWrite,
+        output,
+        cost
+      )
+      .run();
+  } catch (e) {
+    console.error("recordAiUsage failed", e);
+  }
+}
+
+export async function recordParallelUsage(
+  db: D1Database,
+  companyId: string,
+  kind: keyof typeof PARALLEL_PRICES
+): Promise<void> {
+  try {
+    await db
+      .prepare(
+        `INSERT INTO usage_event (id, created_at, company_id, kind, cost_usd) VALUES (?, ?, ?, ?, ?)`
+      )
+      .bind(crypto.randomUUID(), new Date().toISOString(), companyId, kind, PARALLEL_PRICES[kind])
+      .run();
+  } catch (e) {
+    console.error("recordParallelUsage failed", e);
+  }
+}
+
+export async function recordRevenue(
+  db: D1Database,
+  event: {
+    id: string;
+    createdAt: string;
+    userId: string | null;
+    stripeCustomerId: string | null;
+    amountUsd: number;
+    kind: "subscription" | "task_credits";
+    billingReason?: string | null;
+  }
+): Promise<void> {
+  try {
+    await db
+      .prepare(
+        `INSERT OR IGNORE INTO revenue_event (id, created_at, user_id, stripe_customer_id, amount_usd, kind, billing_reason)
+         VALUES (?, ?, ?, ?, ?, ?, ?)`
+      )
+      .bind(
+        event.id,
+        event.createdAt,
+        event.userId,
+        event.stripeCustomerId,
+        event.amountUsd,
+        event.kind,
+        event.billingReason ?? null
+      )
+      .run();
+  } catch (e) {
+    console.error("recordRevenue failed", e);
+  }
+}

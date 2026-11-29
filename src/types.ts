@@ -12,6 +12,8 @@ export interface Env {
   STRIPE_WEBHOOK_SECRET: string;
   STRIPE_PRICE_COMPANY: string;
   STRIPE_PRICE_TASK: string;
+  /** Comma-separated emails allowed to open /admin/metrics */
+  ADMIN_EMAILS?: string;
 }
 
 export interface Company {

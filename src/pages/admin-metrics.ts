@@ -1,0 +1,117 @@
+import type { Env } from "../types";
+
+// Revenue vs cost, for the owner only. Usage and revenue are recorded by
+// metrics.ts from the moment that code was deployed; older data isn't here.
+
+const esc = (s: unknown) =>
+  String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]!);
+const usd = (n: number | null | undefined) => "$" + (n ?? 0).toFixed(2);
+
+export async function adminMetricsResponse(env: Env): Promise<Response> {
+  const db = env.DB;
+  const [weeks, totals, byGroup, topUsers, since] = await Promise.all([
+    db
+      .prepare(
+        `WITH w AS (
+           SELECT strftime('%Y-%W', created_at) wk, 0 rev, cost_usd cost,
+                  CASE WHEN kind IN ('chat','task') THEN cost_usd ELSE 0 END ai,
+                  CASE WHEN kind LIKE 'parallel%' THEN cost_usd ELSE 0 END par,
+                  CASE WHEN kind = 'task' THEN 1 ELSE 0 END tasks, 0 signups
+             FROM usage_event
+           UNION ALL
+           SELECT strftime('%Y-%W', created_at), amount_usd, 0, 0, 0, 0, 0 FROM revenue_event
+           UNION ALL
+           SELECT strftime('%Y-%W', createdAt), 0, 0, 0, 0, 0, 1 FROM "user"
+         )
+         SELECT wk, SUM(signups) signups, SUM(rev) revenue, SUM(ai) ai, SUM(par) par,
+                SUM(cost) cost, SUM(tasks) tasks
+           FROM w GROUP BY wk ORDER BY wk DESC LIMIT 12`
+      )
+      .all<any>(),
+    db
+      .prepare(
+        `SELECT (SELECT COALESCE(SUM(amount_usd),0) FROM revenue_event) revenue,
+                (SELECT COALESCE(SUM(cost_usd),0) FROM usage_event) cost,
+                (SELECT COUNT(DISTINCT user_id) FROM revenue_event) payers`
+      )
+      .first<any>(),
+    db
+      .prepare(
+        `SELECT CASE WHEN EXISTS (SELECT 1 FROM revenue_event r WHERE r.user_id = c.user_id)
+                     THEN 'Paying users' ELSE 'Not (yet) paying' END grp,
+                COUNT(DISTINCT c.user_id) users, SUM(u.cost_usd) cost,
+                SUM(CASE WHEN u.kind = 'task' THEN 1 ELSE 0 END) tasks
+           FROM usage_event u JOIN company c ON c.id = u.company_id
+          GROUP BY grp`
+      )
+      .all<any>(),
+    db
+      .prepare(
+        `SELECT us.email, SUM(u.cost_usd) cost,
+                (SELECT COALESCE(SUM(amount_usd),0) FROM revenue_event r WHERE r.user_id = c.user_id) revenue
+           FROM usage_event u JOIN company c ON c.id = u.company_id JOIN "user" us ON us.id = c.user_id
+          GROUP BY c.user_id ORDER BY cost DESC LIMIT 15`
+      )
+      .all<any>(),
+    db.prepare(`SELECT MIN(created_at) first FROM usage_event`).first<any>()
+  ]);
+
+  const margin = (totals?.revenue ?? 0) - (totals?.cost ?? 0);
+  const rows = (weeks.results ?? [])
+    .map(
+      (w: any) =>
+        `<tr><td>${esc(w.wk)}</td><td>${w.signups}</td><td>${w.tasks}</td><td>${usd(w.revenue)}</td><td>${usd(w.ai)}</td><td>${usd(w.par)}</td><td><strong>${usd(w.revenue - w.cost)}</strong></td></tr>`
+    )
+    .join("");
+  const groups = (byGroup.results ?? [])
+    .map(
+      (g: any) =>
+        `<tr><td>${esc(g.grp)}</td><td>${g.users}</td><td>${g.tasks}</td><td>${usd(g.cost)}</td><td>${usd(g.users ? g.cost / g.users : 0)}</td></tr>`
+    )
+    .join("");
+  const users = (topUsers.results ?? [])
+    .map(
+      (u: any) =>
+        `<tr><td>${esc(u.email)}</td><td>${usd(u.cost)}</td><td>${usd(u.revenue)}</td><td>${usd(u.revenue - u.cost)}</td></tr>`
+    )
+    .join("");
+
+  const html = `<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Metrics — Open Polsia</title>
+<link rel="icon" type="image/svg+xml" href="/favicon.svg">
+<style>
+body{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif;margin:0;background:#fff;color:#111}
+main{max-width:960px;margin:0 auto;padding:32px 20px}
+h1{font-family:Georgia,'Times New Roman',serif;font-size:32px;margin:0 0 4px}
+h2{font-family:Georgia,'Times New Roman',serif;font-size:20px;margin:32px 0 8px}
+p.note{color:#555;font-size:14px;margin:4px 0 0}
+.kpis{display:flex;flex-wrap:wrap;gap:12px;margin-top:20px}
+.kpi{border:1px solid #e0e0e0;border-radius:8px;padding:12px 16px;min-width:150px}
+.kpi b{display:block;font-size:22px;margin-top:4px}
+.box{overflow-x:auto}
+table{border-collapse:collapse;width:100%;font-size:14px}
+th,td{text-align:left;padding:8px 10px;border-bottom:1px solid #eee;white-space:nowrap}
+th{color:#555;font-weight:600}
+td:not(:first-child),th:not(:first-child){text-align:right}
+</style></head><body><main>
+<h1>Revenue vs cost</h1>
+<p class="note">Tracked since ${esc(since?.first ? String(since.first).slice(0, 10) : "deploy (no usage yet)")}. AI cost is computed from tokens per call; Parallel cost is an estimate per call. Revenue counts paid invoices and task-credit purchases from that date on.</p>
+<div class="kpis">
+<div class="kpi">Revenue<b>${usd(totals?.revenue)}</b></div>
+<div class="kpi">Cost (AI + Parallel)<b>${usd(totals?.cost)}</b></div>
+<div class="kpi">Margin<b>${usd(margin)}</b></div>
+<div class="kpi">Paying users<b>${totals?.payers ?? 0}</b></div>
+</div>
+<h2>Per week</h2>
+<div class="box"><table><thead><tr><th>Week</th><th>Sign-ups</th><th>Tasks run</th><th>Revenue</th><th>AI cost</th><th>Parallel</th><th>Margin</th></tr></thead><tbody>${rows || '<tr><td colspan="7">No data yet</td></tr>'}</tbody></table></div>
+<h2>Cost by user type</h2>
+<p class="note">"Not (yet) paying" includes users in their free trial and free users.</p>
+<div class="box"><table><thead><tr><th>Group</th><th>Users</th><th>Tasks run</th><th>Cost</th><th>Cost per user</th></tr></thead><tbody>${groups || '<tr><td colspan="5">No data yet</td></tr>'}</tbody></table></div>
+<h2>Most expensive users</h2>
+<div class="box"><table><thead><tr><th>User</th><th>Cost</th><th>Revenue</th><th>Margin</th></tr></thead><tbody>${users || '<tr><td colspan="4">No data yet</td></tr>'}</tbody></table></div>
+</main></body></html>`;
+  return new Response(html, {
+    headers: { "Content-Type": "text/html;charset=utf-8", "Cache-Control": "no-store" }
+  });
+}

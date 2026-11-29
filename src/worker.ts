@@ -13,6 +13,7 @@ import {
   handleWebhook,
 } from "./stripe";
 import { faviconResponse } from "./brand";
+import { adminMetricsResponse } from "./pages/admin-metrics";
 import indexPageHTML from "../public/index.html";
 import newPageHTML from "../public/new.html";
 import aboutPageHTML from "../public/about.html";
@@ -98,6 +99,19 @@ export default {
     // Handle all Better Auth routes (/api/auth/*)
     if (url.pathname.startsWith("/api/auth")) {
       return auth.handler(request);
+    }
+
+    // --- Owner-only metrics page ---
+    if (url.pathname === "/admin/metrics" && request.method === "GET") {
+      const session = await auth.api.getSession({ headers: request.headers });
+      const admins = (env.ADMIN_EMAILS || "")
+        .split(",")
+        .map((e) => e.trim().toLowerCase())
+        .filter(Boolean);
+      if (!session || !admins.includes((session.user.email || "").toLowerCase())) {
+        return new Response("Not found", { status: 404 });
+      }
+      return adminMetricsResponse(env);
     }
 
     // --- Stripe webhook (no auth, signature verified) ---

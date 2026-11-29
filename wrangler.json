@@ -31,6 +31,9 @@
 
   "env": {
     "prod": {
+      "vars": {
+        "ADMIN_EMAILS": "jan@wilmake.com"
+      },
       "observability": {
         "logs": { "enabled": false, "invocation_logs": true }
       },
