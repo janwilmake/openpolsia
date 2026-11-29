@@ -7,6 +7,8 @@
 // LEASE_MS as a safety net in case a run dies without releasing its slot.
 // Interactive chat is not gated.
 
+import { APICallError, RetryError } from "ai";
+
 export const MAX_CONCURRENT_AI_TASKS = 8;
 const LEASE_MS = 10 * 60 * 1000;
 
@@ -19,8 +21,9 @@ export const slotRetryDelayMs = () => 20_000 + Math.floor(Math.random() * 40_000
 export const RATE_LIMIT_BACKOFF_MS = [60_000, 4 * 60_000, 15 * 60_000];
 
 /** Tries to take a slot. Returns its id, or null when all slots are taken.
- *  If D1 itself fails, the run goes ahead without a slot ("" id) rather than
- *  stopping all tasks. */
+ *  If D1 itself fails, the run goes ahead anyway rather than stopping all
+ *  tasks (the id is still returned, so release deletes the row if one was
+ *  written after all). */
 export async function acquireAiSlot(db: D1Database, companyId: string): Promise<string | null> {
   const id = crypto.randomUUID();
   const now = new Date();
@@ -39,12 +42,11 @@ export async function acquireAiSlot(db: D1Database, companyId: string): Promise<
     return insert.meta.changes ? id : null;
   } catch (e) {
     console.error("acquireAiSlot failed", String(e).slice(0, 200));
-    return "";
+    return id;
   }
 }
 
 export async function releaseAiSlot(db: D1Database, id: string): Promise<void> {
-  if (!id) return;
   try {
     await db.prepare(`DELETE FROM ai_slot WHERE id = ?`).bind(id).run();
   } catch (e) {
@@ -52,16 +54,16 @@ export async function releaseAiSlot(db: D1Database, id: string): Promise<void> {
   }
 }
 
-/** True when the AI provider turned the request away because of load: HTTP
- *  429 (rate limit) or 529 (overloaded). The AI SDK wraps the last error in a
- *  RetryError after its own retries, so look inside that too. */
-export function isRateLimitError(e: unknown, depth = 0): boolean {
-  if (!e || depth > 3) return false;
-  const err = e as any;
-  if (err.statusCode === 429 || err.statusCode === 529) return true;
-  const text = `${err.message ?? ""} ${typeof err.responseBody === "string" ? err.responseBody.slice(0, 500) : ""}`;
-  if (/rate[_ ]?limit|overloaded|\b429\b|\b529\b/i.test(text)) return true;
-  if (err.lastError && isRateLimitError(err.lastError, depth + 1)) return true;
-  if (Array.isArray(err.errors) && err.errors.some((x: unknown) => isRateLimitError(x, depth + 1))) return true;
-  return !!err.cause && err.cause !== e && isRateLimitError(err.cause, depth + 1);
+/** True only for an AI SDK API error where the provider turned the request
+ *  away because of load: HTTP 429 (rate limit) or 529 / overloaded_error. The
+ *  SDK wraps the last error in a RetryError after its own retries. Other
+ *  errors (D1, tools, our own code) never count, whatever their message. */
+export function isRateLimitError(e: unknown): boolean {
+  const busy = (x: unknown) => {
+    if (!APICallError.isInstance(x)) return false;
+    const type = (x.data as any)?.error?.type;
+    return x.statusCode === 429 || x.statusCode === 529 || type === "overloaded_error" || type === "rate_limit_error";
+  };
+  if (RetryError.isInstance(e)) return busy(e.lastError);
+  return busy(e);
 }

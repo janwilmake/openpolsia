@@ -787,23 +787,42 @@ export async function executeOperatorTask(
   const sql = ctx.sql;
 
   // Decrement task credits when executing a task
+  let charged = false;
   if (ctx.subscriptionActive && ctx.onTaskCreditUsed) {
     await ctx.onTaskCreditUsed();
+    charged = true;
   }
 
-  const result = await generateText({
-    model: anthropic(model),
-    ...settingsFor(model),
-    system: systemPrompt,
-    messages: [
-      {
-        role: "user",
-        content: `Execute this task:\n\nTitle: ${taskTitle}\nDescription: ${taskDescription}\n\nUse the available tools to complete this task. Be thorough and action-oriented.`,
+  // A thrown error carries `charged` and `stepsDone` (finished steps, whose
+  // tools already ran), so the caller knows whether a retry is safe.
+  let stepsDone = 0;
+  let result;
+  try {
+    result = await generateText({
+      model: anthropic(model),
+      ...settingsFor(model),
+      // A busy provider is retried per request, keeping the earlier steps
+      maxRetries: 4,
+      system: systemPrompt,
+      messages: [
+        {
+          role: "user",
+          content: `Execute this task:\n\nTitle: ${taskTitle}\nDescription: ${taskDescription}\n\nUse the available tools to complete this task. Be thorough and action-oriented.`,
+        },
+      ],
+      tools,
+      stopWhen: stepCountIs(10),
+      onStepFinish: () => {
+        stepsDone++;
       },
-    ],
-    tools,
-    stopWhen: stepCountIs(10),
-  });
+    });
+  } catch (e) {
+    const err = e instanceof Error ? e : new Error(String(e));
+    try {
+      Object.assign(err, { charged, stepsDone });
+    } catch {}
+    throw err;
+  }
   await recordAiUsage(ctx.db, ctx.companyId, "task", model, result.totalUsage);
 
   // Save tool calls and results from all steps, tagged with task_id

@@ -562,7 +562,7 @@ export class CompanyDO extends DurableObject<Env> {
       if (!task) return Response.json({ error: "Task not found" }, { status: 404 });
       if (task.status !== "failed") return Response.json({ error: "Only failed tasks can be retried" }, { status: 400 });
 
-      sql.exec("UPDATE task SET status = 'todo', next_run_at = NULL WHERE id = ?", taskId);
+      sql.exec("UPDATE task SET status = 'todo', next_run_at = NULL, attempts = 0 WHERE id = ?", taskId);
       await this.ctx.storage.setAlarm(Date.now() + 1000);
       return Response.json({ ok: true });
     }
@@ -798,9 +798,9 @@ export class CompanyDO extends DurableObject<Env> {
     // A redone setup only runs after the owner came back (see /data). Setup
     // tasks restarted without that go back to failed, without an AI call.
     if (task.setup === 1 && (await this.ctx.storage.get("setupRegenerated")) && !(await this.ctx.storage.get("ownerReturned"))) {
-      sql.exec("UPDATE task SET status = 'failed' WHERE id = ?", task.id);
+      sql.exec("UPDATE task SET status = 'failed', attempts = 0 WHERE id = ?", task.id);
       await this.ctx.storage.delete("setupRegenerated");
-      sql.exec("UPDATE task SET status = 'failed' WHERE setup = 1 AND status = 'todo'");
+      sql.exec("UPDATE task SET status = 'failed', attempts = 0 WHERE setup = 1 AND status = 'todo'");
       this.notifySSE("update", { type: "task" });
       await this.scheduleNextAlarm();
       return;
@@ -809,7 +809,7 @@ export class CompanyDO extends DurableObject<Env> {
     // The weekly founder update only runs for trial and paid companies
     if (task.routine === "weekly_update" && !subscriptionActive) {
       sql.exec(
-        "UPDATE task SET status = 'todo', next_run_at = ? WHERE id = ?",
+        "UPDATE task SET status = 'todo', next_run_at = ?, attempts = 0 WHERE id = ?",
         new Date(Date.now() + 7 * 24 * 3600 * 1000).toISOString(),
         task.id
       );
@@ -889,7 +889,12 @@ export class CompanyDO extends DurableObject<Env> {
       this.notifySSE("update", { type: "task" });
     } catch (e) {
       const attempts = Number(task.attempts) || 0;
-      if (isRateLimitError(e) && attempts < RATE_LIMIT_BACKOFF_MS.length) {
+      const { charged, stepsDone } = (e ?? {}) as { charged?: boolean; stepsDone?: number };
+      const intervalMs = this.getRecurrenceMs(task.recurrence);
+      // Only a run that the AI provider turned away before any step finished
+      // is retried as a whole: later runs would repeat side effects (emails,
+      // new tasks, written files).
+      if (isRateLimitError(e) && stepsDone === 0 && attempts < RATE_LIMIT_BACKOFF_MS.length) {
         // The AI provider is busy: try again later instead of failing. The
         // retry charges a credit again, so give this one back.
         console.error("task rate limited, retrying", attempts + 1, String(e).slice(0, 200));
@@ -905,7 +910,7 @@ export class CompanyDO extends DurableObject<Env> {
             retryAt, retryAt
           );
         }
-        if (opCtx.subscriptionActive && ownerUserId) {
+        if (charged === true && ownerUserId) {
           await this.env.DB.prepare(
             `UPDATE user_billing SET tasks_used = MAX(0, tasks_used - 1) WHERE user_id = ?`
           ).bind(ownerUserId).run().catch(() => {});
@@ -914,7 +919,16 @@ export class CompanyDO extends DurableObject<Env> {
         console.error("task failed", String(e).slice(0, 300));
         await recordFailure(this.env.DB, companyId, "task_failed");
         await recordTaskEvent(this.env.DB, { ...outcome, status: "failed" });
-        sql.exec("UPDATE task SET status = 'failed', attempts = 0 WHERE id = ?", task.id);
+        if (intervalMs) {
+          // A routine (like the weekly founder update) doesn't stop for good:
+          // it runs again at its next time
+          sql.exec(
+            "UPDATE task SET status = 'todo', next_run_at = ?, attempts = 0 WHERE id = ?",
+            new Date(Date.now() + intervalMs).toISOString(), task.id
+          );
+        } else {
+          sql.exec("UPDATE task SET status = 'failed', attempts = 0 WHERE id = ?", task.id);
+        }
       }
       this.notifySSE("update", { type: "task" });
     } finally {
