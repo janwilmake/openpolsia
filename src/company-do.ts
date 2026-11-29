@@ -639,10 +639,16 @@ export class CompanyDO extends DurableObject<Env> {
       // consecutive assistant messages which break Anthropic's alternating role requirement
       const rawHistory = [...sql.exec(
         "SELECT role, content FROM chat_message WHERE type = 'message' AND task_id IS NULL ORDER BY created_at ASC"
-      )].slice(-20).map((m: any) => ({
+      )].map((m: any) => ({
         role: (m.role === "user" ? "user" : "assistant") as "user" | "assistant",
-        content: m.content as string,
-      }));
+        content: (m.content as string) || "",
+      }))
+        // Empty replies (e.g. from the outage, or a run that only used tools)
+        // are rejected by the API and would break every later chat.
+        .filter((m) => m.content.trim() !== "")
+        .slice(-20);
+      // The conversation must start with the founder's message
+      while (rawHistory.length && rawHistory[0].role !== "user") rawHistory.shift();
 
       // Merge consecutive same-role messages as a safety net
       const history: Array<{ role: "user" | "assistant"; content: string }> = [];

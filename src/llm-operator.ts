@@ -756,10 +756,11 @@ export function runOperator(
             console.log("operator chat finished", model, JSON.stringify(event.totalUsage?.inputTokenDetails ?? {}));
             await recordAiUsage(ctx.db, ctx.companyId, "chat", model, event.totalUsage);
           } else if (event.type === "error") {
-            console.error("operator chat stream error", String((event as any).error).slice(0, 500));
+            const errText = String((event as any).error?.message ?? (event as any).error) + " " + String((event as any).error?.responseBody ?? "");
+            console.error("operator chat stream error", errText.slice(0, 500));
             if (!chatFailureRecorded) {
               chatFailureRecorded = true;
-              await recordFailure(ctx.db, ctx.companyId, "chat_failed");
+              await recordFailure(ctx.db, ctx.companyId, "chat_failed", errText);
             }
             if (!accumulated) {
               accumulated = CHAT_ERROR_TEXT;
@@ -781,7 +782,7 @@ export function runOperator(
       } catch (e) {
         if (!chatFailureRecorded) {
           chatFailureRecorded = true;
-          await recordFailure(ctx.db, ctx.companyId, "chat_failed");
+          await recordFailure(ctx.db, ctx.companyId, "chat_failed", String((e as any)?.message ?? e));
         }
         if (!accumulated) {
           accumulated = CHAT_ERROR_TEXT;
