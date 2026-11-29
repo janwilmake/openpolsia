@@ -33,6 +33,27 @@ function generateId() {
   return crypto.randomUUID();
 }
 
+/** True only when an inbound email really comes from the founder: the
+ *  envelope sender and the From address must both be exactly the owner's
+ *  address, and SPF or DKIM must pass for the owner's domain. Anything else
+ *  is treated as a normal (untrusted) email. */
+function isFromOwner(message: ForwardableEmailMessage, ownerEmail: string): boolean {
+  const envelope = (message.from || "").trim().toLowerCase();
+  const fromHeader = (message.headers.get("from") || "").toLowerCase();
+  const fromAddr = (fromHeader.match(/<([^<>\s]+@[^<>\s]+)>/)?.[1] || fromHeader.trim()).replace(/^mailto:/, "");
+  if (envelope !== ownerEmail || fromAddr !== ownerEmail) return false;
+  const domain = ownerEmail.split("@")[1];
+  const auth = [message.headers.get("authentication-results"), message.headers.get("arc-authentication-results")]
+    .filter(Boolean)
+    .join(" ; ")
+    .toLowerCase();
+  const esc = domain.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const end = "(?=[\\s;)]|$)";
+  const dkim = new RegExp(`dkim=pass[^;]*header\\.(?:d=${esc}|i=[^;\\s@]*@${esc})${end}`).test(auth);
+  const spf = new RegExp(`spf=pass[^;]*smtp\\.mailfrom=[^;\\s@]*@${esc}${end}`).test(auth);
+  return dkim || spf;
+}
+
 export default {
   // Monitoring: daily report at 07:00 UTC, AI health check every hour.
   async scheduled(controller: ScheduledController, env: Env, ctx: ExecutionContext): Promise<void> {
@@ -690,9 +711,8 @@ export default {
 
     // An email from the founder is an instruction for the AI: make it a task
     const owner = await env.DB.prepare(`SELECT email FROM "user" WHERE id = ?`).bind(company.user_id).first<{ email: string }>();
-    const fromHeader = (message.headers.get("from") || "").toLowerCase();
     const ownerEmail = (owner?.email || "").toLowerCase();
-    if (ownerEmail && (message.from.toLowerCase() === ownerEmail || fromHeader.includes(ownerEmail))) {
+    if (ownerEmail && isFromOwner(message, ownerEmail)) {
       // Drop the quoted earlier conversation
       const fresh = body.split(/\r?\n(?:On .{5,200} wrote:|-{2,} ?Original Message|>)/)[0].trim().slice(0, 4000) || body.slice(0, 4000);
       await stub.fetch(

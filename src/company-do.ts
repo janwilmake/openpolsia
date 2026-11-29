@@ -122,7 +122,9 @@ export class CompanyDO extends DurableObject<Env> {
     ];
     for (const [table, col, def] of migrations) {
       try {
-        sql.exec(`SELECT ${col} FROM ${table} LIMIT 1`);
+        // Read the result: a cursor left open blocks the ALTER TABLE below
+        // (SQLITE_LOCKED) for the next missing column on the same table.
+        sql.exec(`SELECT ${col} FROM ${table} LIMIT 1`).toArray();
       } catch {
         sql.exec(`ALTER TABLE ${table} ADD COLUMN ${col} ${def}`);
         if (table === "task" && col === "setup") {
