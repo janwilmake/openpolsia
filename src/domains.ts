@@ -1,24 +1,40 @@
 // Custom domains: a company's website on the founder's own hostname (e.g.
-// www.mybusiness.com) through Cloudflare for SaaS. The founder adds a CNAME
-// to fallback.openpolsia.com; Cloudflare validates the hostname, issues the
-// certificate (HTTP DCV, served by Cloudflare's edge) and sends the traffic
-// to this worker through the "*/*" route on the openpolsia.com zone.
+// www.mybusiness.com) through Cloudflare for SaaS.
+//
+// 1. The founder proves ownership with a TXT record
+//    _openpolsia.<hostname> = openpolsia-verify=<token> (checked over
+//    DNS-over-HTTPS). Until then nothing is created at Cloudflare and the
+//    hostname isn't served, so a leftover CNAME to us can't be claimed by
+//    someone else.
+// 2. Then the Cloudflare custom hostname is created. With the CNAME to
+//    fallback.openpolsia.com in place Cloudflare validates the hostname and
+//    issues the certificate (HTTP DCV, served by Cloudflare's edge), and the
+//    traffic reaches this worker through the "*/*" route on the zone.
 // API: https://developers.cloudflare.com/api/resources/custom_hostnames/
 
 import type { Env } from "./types";
 
 /** Customers point their CNAME here (a proxied AAAA 100:: on the zone). */
 export const CNAME_TARGET = "fallback.openpolsia.com";
-
 export const MAX_HOSTNAME_LENGTH = 253;
+
+/** Don't call Cloudflare for a row refreshed less than this long ago. */
+const REFRESH_MIN_MS = 30_000;
+/** Active domains are re-read from Cloudflare at most this often. */
+const ACTIVE_REFRESH_MS = 10 * 60_000;
+/** Domains that never went live are released after this long. */
+const PENDING_MAX_MS = 7 * 86_400_000;
 
 export interface CustomDomainRow {
   hostname: string;
   company_id: string;
+  token: string;
+  verified_at: string | null;
   cf_id: string | null;
   status: string | null;
   ssl_status: string | null;
   verification: string | null;
+  active_at: string | null;
   created_at: string;
   updated_at: string;
 }
@@ -47,14 +63,19 @@ interface CfCustomHostname {
   };
 }
 
-/** Hostname statuses where the website is served on the custom hostname.
- *  Cloudflare serves the HTTP certificate token from its edge itself, so
- *  pending hostnames don't need the worker for validation; serving them
- *  anyway means the site works as soon as Cloudflare routes the traffic. */
+/** Cloudflare hostname statuses where the website is served. Cloudflare
+ *  serves the HTTP certificate token from its edge itself, so pending
+ *  hostnames don't need the worker for validation; serving them anyway
+ *  means the site works as soon as Cloudflare routes the traffic. */
 const SERVE_STATUSES = new Set(["active", "pending", "active_redeploying", "provisioned", "pending_provisioned"]);
 
-export function isServable(status: string | null): boolean {
-  return !!status && SERVE_STATUSES.has(status);
+/** Serve only proven, created hostnames in a live (or about to be live) state. */
+export function isServable(row: CustomDomainRow): boolean {
+  return !!row.verified_at && !!row.cf_id && !!row.status && SERVE_STATUSES.has(row.status);
+}
+
+function isLive(row: Pick<CustomDomainRow, "status" | "ssl_status">): boolean {
+  return row.status === "active" && row.ssl_status === "active";
 }
 
 /** Hosts that belong to the platform itself (never a company's own domain). */
@@ -100,29 +121,82 @@ export function normalizeHostname(input: unknown): { hostname: string } | { erro
   return { hostname: h };
 }
 
+// --- Ownership proof (TXT record over DNS-over-HTTPS) ---
+
+export function txtName(hostname: string): string {
+  return "_openpolsia." + hostname;
+}
+
+export function txtValue(token: string): string {
+  return "openpolsia-verify=" + token;
+}
+
+function newToken(): string {
+  const b = crypto.getRandomValues(new Uint8Array(16));
+  return [...b].map((x) => x.toString(16).padStart(2, "0")).join("");
+}
+
+/** True when _openpolsia.<hostname> has the TXT record with this token.
+ *  Asks Cloudflare's resolver, then Google's (a second chance when one
+ *  still has an old negative answer cached). */
+export async function hasOwnershipTxt(hostname: string, token: string): Promise<boolean> {
+  const want = txtValue(token);
+  const name = encodeURIComponent(txtName(hostname));
+  for (const url of [
+    `https://cloudflare-dns.com/dns-query?name=${name}&type=TXT`,
+    `https://dns.google/resolve?name=${name}&type=TXT`,
+  ]) {
+    try {
+      const res = await fetch(url, { headers: { Accept: "application/dns-json" } });
+      if (!res.ok) continue;
+      const data = (await res.json()) as { Answer?: { type?: number; data?: string }[] };
+      for (const a of data.Answer || []) {
+        if (a.type !== 16 || typeof a.data !== "string") continue;
+        // TXT data comes quoted, long values split into several strings
+        const value = a.data.trim().replace(/"\s+"/g, "").replace(/^"|"$/g, "").trim();
+        if (value === want) return true;
+      }
+    } catch (e) {
+      console.log("dns txt lookup failed", String(e).slice(0, 120));
+    }
+  }
+  return false;
+}
+
 // --- Cloudflare API ---
 
 function cfConfigured(env: Env): boolean {
   return !!env.CF_SAAS_TOKEN && !!env.CF_ZONE_ID;
 }
 
-async function cf<T>(env: Env, method: string, path: string, body?: unknown): Promise<{ ok: true; result: T } | { ok: false; error: string; code?: number }> {
-  if (!cfConfigured(env)) return { ok: false, error: "Custom domains are not configured on this server." };
-  const res = await fetch(`https://api.cloudflare.com/client/v4/zones/${env.CF_ZONE_ID}/custom_hostnames${path}`, {
-    method,
-    headers: {
-      Authorization: `Bearer ${env.CF_SAAS_TOKEN}`,
-      "Content-Type": "application/json",
-    },
-    body: body === undefined ? undefined : JSON.stringify(body),
-  });
-  const data = (await res.json().catch(() => null)) as { success?: boolean; result?: T; errors?: { code?: number; message?: string }[] } | null;
-  if (!res.ok || !data?.success) {
-    const err = data?.errors?.[0];
-    console.log("cloudflare custom hostname error", method, res.status, err?.code);
-    return { ok: false, error: err?.message || `Cloudflare returned ${res.status}`, code: err?.code };
+type CfResult<T> = { ok: true; result: T } | { ok: false; error: string; httpStatus: number };
+
+async function cf<T>(env: Env, method: string, path: string, body?: unknown): Promise<CfResult<T>> {
+  if (!cfConfigured(env)) return { ok: false, error: "Custom domains are not configured on this server.", httpStatus: 0 };
+  try {
+    const res = await fetch(`https://api.cloudflare.com/client/v4/zones/${env.CF_ZONE_ID}/custom_hostnames${path}`, {
+      method,
+      headers: {
+        Authorization: `Bearer ${env.CF_SAAS_TOKEN}`,
+        "Content-Type": "application/json",
+      },
+      body: body === undefined ? undefined : JSON.stringify(body),
+    });
+    const data = (await res.json().catch(() => null)) as { success?: boolean; result?: T; errors?: { code?: number; message?: string }[] } | null;
+    if (!res.ok || !data?.success) {
+      const err = data?.errors?.[0];
+      console.log("cloudflare custom hostname error", method, res.status, err?.code);
+      return { ok: false, error: err?.message || `Cloudflare returned ${res.status}`, httpStatus: res.status };
+    }
+    return { ok: true, result: data.result as T };
+  } catch (e) {
+    console.log("cloudflare custom hostname request failed", method, String(e).slice(0, 120));
+    return { ok: false, error: "Couldn't reach Cloudflare, please try again.", httpStatus: 0 };
   }
-  return { ok: true, result: data.result as T };
+}
+
+function isNotFound(r: { ok: false; error: string; httpStatus: number }): boolean {
+  return r.httpStatus === 404 || /not found|does not exist/i.test(r.error);
 }
 
 /** POST /zones/{zone}/custom_hostnames (HTTP DCV, DV certificate, TLS 1.2+). */
@@ -157,100 +231,236 @@ function verificationOf(h: CfCustomHostname) {
   };
 }
 
-// --- D1 + owner-facing view ---
+// --- D1 ---
 
 export async function getCompanyDomain(env: Env, companyId: string): Promise<CustomDomainRow | null> {
-  return env.DB.prepare(`SELECT * FROM custom_domain WHERE company_id = ? LIMIT 1`).bind(companyId).first<CustomDomainRow>();
+  return env.DB.prepare(`SELECT * FROM custom_domain WHERE company_id = ?`).bind(companyId).first<CustomDomainRow>();
 }
 
 export async function getDomainByHostname(env: Env, hostname: string): Promise<CustomDomainRow | null> {
   return env.DB.prepare(`SELECT * FROM custom_domain WHERE hostname = ?`).bind(hostname.toLowerCase()).first<CustomDomainRow>();
 }
 
-async function saveFromCloudflare(env: Env, hostname: string, companyId: string, h: CfCustomHostname, createdAt?: string) {
+async function saveFromCloudflare(env: Env, row: CustomDomainRow, h: CfCustomHostname) {
   const now = new Date().toISOString();
+  const live = h.status === "active" && h.ssl?.status === "active";
   await env.DB.prepare(
-    `INSERT INTO custom_domain (hostname, company_id, cf_id, status, ssl_status, verification, created_at, updated_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-     ON CONFLICT(hostname) DO UPDATE SET cf_id = excluded.cf_id, status = excluded.status,
-       ssl_status = excluded.ssl_status, verification = excluded.verification, updated_at = excluded.updated_at`
+    `UPDATE custom_domain SET cf_id = ?, status = ?, ssl_status = ?, verification = ?,
+       active_at = COALESCE(active_at, ?), updated_at = ? WHERE hostname = ?`
   )
-    .bind(hostname, companyId, h.id, h.status || null, h.ssl?.status || null, JSON.stringify(verificationOf(h)), createdAt || now, now)
+    .bind(h.id, h.status || null, h.ssl?.status || null, JSON.stringify(verificationOf(h)), live ? now : null, now, row.hostname)
     .run();
 }
+
+async function touch(env: Env, hostname: string, errors?: string[]) {
+  const now = new Date().toISOString();
+  if (errors) {
+    await env.DB.prepare(`UPDATE custom_domain SET verification = ?, updated_at = ? WHERE hostname = ?`)
+      .bind(JSON.stringify({ errors }), now, hostname)
+      .run();
+  } else {
+    await env.DB.prepare(`UPDATE custom_domain SET updated_at = ? WHERE hostname = ?`).bind(now, hostname).run();
+  }
+}
+
+// --- Owner-facing view ---
 
 /** The domain as the dashboard shows it. */
 export function domainView(row: CustomDomainRow | null) {
   if (!row) return null;
-  let v: { errors?: string[]; validation_records?: unknown[] } = {};
+  let v: { errors?: string[] } = {};
   try {
     v = row.verification ? JSON.parse(row.verification) : {};
   } catch {}
   return {
     hostname: row.hostname,
-    status: row.status || "pending",
+    verified: !!row.verified_at,
+    status: row.verified_at ? row.status || "pending" : "unverified",
     sslStatus: row.ssl_status || "initializing",
-    active: row.status === "active" && row.ssl_status === "active",
+    active: isLive(row),
+    txt: { name: txtName(row.hostname), value: txtValue(row.token) },
     cname: { name: row.hostname, target: CNAME_TARGET },
-    apex: row.hostname.split(".").length === 2,
     errors: (v.errors || []).slice(0, 3),
     updatedAt: row.updated_at,
   };
 }
 
-/** Re-read the status from Cloudflare and store it. Returns the fresh row
- *  (or the stored one if Cloudflare can't be reached). */
-export async function refreshDomain(env: Env, row: CustomDomainRow): Promise<CustomDomainRow> {
-  if (!row.cf_id) return row;
+// --- Lifecycle ---
+
+/** Bring a row up to date: check the TXT record until it's proven, then
+ *  create the Cloudflare hostname, then follow its status. Rate limited
+ *  (see REFRESH_MIN_MS / ACTIVE_REFRESH_MS) unless `force`. Returns the
+ *  fresh row, or null when Cloudflare no longer knows the hostname (the
+ *  row is then deleted). */
+export async function refreshDomain(env: Env, row: CustomDomainRow, force = false): Promise<CustomDomainRow | null> {
+  const age = Date.now() - Date.parse(row.updated_at || "");
+  if (!force && age < REFRESH_MIN_MS) return row;
+  if (!force && isLive(row) && age < ACTIVE_REFRESH_MS) return row;
+
+  if (!row.verified_at) {
+    if (!(await hasOwnershipTxt(row.hostname, row.token))) {
+      await touch(env, row.hostname);
+      return getDomainByHostname(env, row.hostname);
+    }
+    const now = new Date().toISOString();
+    await env.DB.prepare(`UPDATE custom_domain SET verified_at = ?, updated_at = ? WHERE hostname = ?`)
+      .bind(now, now, row.hostname)
+      .run();
+    row = { ...row, verified_at: now, updated_at: now };
+  }
+
+  if (!row.cf_id) {
+    const r = await createCustomHostname(env, row.hostname);
+    if (!r.ok) {
+      const msg = /duplicate|already exists/i.test(r.error)
+        ? "That domain is already in use on OpenPolsia."
+        : "Cloudflare couldn't add that domain: " + r.error;
+      await touch(env, row.hostname, [msg]);
+      return getDomainByHostname(env, row.hostname);
+    }
+    // The POST response may not include the validation records yet
+    // (Cloudflare recommends a later GET): the next refresh fills them in.
+    await saveFromCloudflare(env, row, r.result);
+    return getDomainByHostname(env, row.hostname);
+  }
+
   const r = await getCustomHostname(env, row.cf_id);
-  if (!r.ok) return row;
-  await saveFromCloudflare(env, row.hostname, row.company_id, r.result, row.created_at);
-  return (await getDomainByHostname(env, row.hostname)) || row;
+  if (!r.ok) {
+    if (isNotFound(r)) {
+      await env.DB.prepare(`DELETE FROM custom_domain WHERE hostname = ?`).bind(row.hostname).run();
+      return null;
+    }
+    return row;
+  }
+  await saveFromCloudflare(env, row, r.result);
+  return getDomainByHostname(env, row.hostname);
 }
 
-/** Remove the company's domain from Cloudflare and D1. */
-export async function removeCompanyDomain(env: Env, companyId: string): Promise<{ ok: true } | { ok: false; error: string }> {
-  const row = await getCompanyDomain(env, companyId);
-  if (!row) return { ok: true };
+/** Delete a domain at Cloudflare and in D1. With `force` the row is removed
+ *  even when Cloudflare can't be reached (the failure is logged). */
+async function releaseDomain(env: Env, row: CustomDomainRow, force: boolean): Promise<{ ok: true } | { ok: false; error: string }> {
   if (row.cf_id) {
     const r = await deleteCustomHostname(env, row.cf_id);
-    // A "not found" error means it is already gone at Cloudflare
-    if (!r.ok && !/not found|does not exist/i.test(r.error)) return { ok: false, error: r.error };
+    if (!r.ok && !isNotFound(r)) {
+      console.log("custom hostname delete failed", r.httpStatus, force ? "(row removed anyway)" : "");
+      if (!force) return { ok: false, error: r.error };
+    }
   }
-  await env.DB.prepare(`DELETE FROM custom_domain WHERE company_id = ?`).bind(companyId).run();
+  await env.DB.prepare(`DELETE FROM custom_domain WHERE hostname = ?`).bind(row.hostname).run();
   return { ok: true };
 }
 
-/** Connect a hostname to the company (replacing any domain it had). */
+/** Remove the company's domain from Cloudflare and D1. */
+export async function removeCompanyDomain(env: Env, companyId: string, force = false): Promise<{ ok: true } | { ok: false; error: string }> {
+  const row = await getCompanyDomain(env, companyId);
+  return row ? releaseDomain(env, row, force) : { ok: true };
+}
+
+/** Release every custom domain of a user's companies (subscription ended). */
+export async function releaseUserDomains(env: Env, userId: string): Promise<number> {
+  const { results } = await env.DB.prepare(
+    `SELECT d.* FROM custom_domain d JOIN "company" c ON c.id = d.company_id WHERE c.user_id = ?`
+  )
+    .bind(userId)
+    .all<CustomDomainRow>();
+  for (const row of results) await releaseDomain(env, row, true);
+  return results.length;
+}
+
+/** Connect a hostname to the company (replacing any domain it had). The
+ *  Cloudflare hostname is only created once the TXT record proves
+ *  ownership (now, or on a later "Check again"). */
 export async function connectDomain(
   env: Env,
   companyId: string,
   input: unknown
-): Promise<{ ok: true; row: CustomDomainRow } | { ok: false; error: string; status: number }> {
+): Promise<{ ok: true; row: CustomDomainRow | null } | { ok: false; error: string; status: number }> {
   const n = normalizeHostname(input);
   if ("error" in n) return { ok: false, error: n.error, status: 400 };
   const hostname = n.hostname;
   if (!cfConfigured(env)) return { ok: false, error: "Custom domains are not configured on this server.", status: 503 };
 
   const taken = await getDomainByHostname(env, hostname);
-  if (taken && taken.company_id !== companyId) {
-    return { ok: false, error: "That domain is already connected to another company.", status: 409 };
+  if (taken && taken.company_id === companyId) return { ok: true, row: await refreshDomain(env, taken, true) };
+  if (taken) {
+    const owner = await env.DB.prepare(`SELECT id FROM "company" WHERE id = ?`).bind(taken.company_id).first();
+    if (owner) return { ok: false, error: "That domain is already connected to another company.", status: 409 };
+    // Left behind by a deleted company: free it
+    const freed = await releaseDomain(env, taken, false);
+    if (!freed.ok) return { ok: false, error: "That domain is busy, please try again in a minute.", status: 409 };
   }
-  if (taken) return { ok: true, row: await refreshDomain(env, taken) };
 
-  // One domain per company: replacing deletes the old one first
-  const removed = await removeCompanyDomain(env, companyId);
-  if (!removed.ok) return { ok: false, error: "Couldn't remove your old domain: " + removed.error, status: 502 };
-
-  const r = await createCustomHostname(env, hostname);
-  if (!r.ok) {
-    const msg = /duplicate|already exists/i.test(r.error)
-      ? "That domain is already in use on OpenPolsia."
-      : "Cloudflare couldn't add that domain: " + r.error;
-    return { ok: false, error: msg, status: 502 };
+  // One domain per company: replacing deletes the old one first (and keeps
+  // its token, so a TXT record the founder already added stays valid)
+  const old = await getCompanyDomain(env, companyId);
+  if (old) {
+    const removed = await releaseDomain(env, old, false);
+    if (!removed.ok) return { ok: false, error: "Couldn't remove your old domain: " + removed.error, status: 502 };
   }
-  // The POST response may not include the validation records yet
-  // (Cloudflare recommends a later GET): "Check again" refreshes them.
-  await saveFromCloudflare(env, hostname, companyId, r.result);
-  return { ok: true, row: (await getDomainByHostname(env, hostname))! };
+
+  const now = new Date().toISOString();
+  try {
+    await env.DB.prepare(
+      `INSERT INTO custom_domain (hostname, company_id, token, created_at, updated_at) VALUES (?, ?, ?, ?, ?)`
+    )
+      .bind(hostname, companyId, old?.token || newToken(), now, now)
+      .run();
+  } catch (e) {
+    if (/UNIQUE|constraint/i.test(String(e))) {
+      return { ok: false, error: "Another domain change is in progress. Please try again.", status: 409 };
+    }
+    throw e;
+  }
+  const row = (await getDomainByHostname(env, hostname))!;
+  return { ok: true, row: await refreshDomain(env, row, true) };
+}
+
+/** Daily: release domains of deleted companies, of companies no longer
+ *  covered by an active subscription (or over the subscribed company
+ *  count), and domains that never went live within 7 days. */
+export async function sweepDomains(env: Env): Promise<void> {
+  const { results } = await env.DB.prepare(
+    `SELECT d.*, c.user_id AS owner_id, b.subscription_status AS sub_status, b.subscribed_company_count AS sub_count
+     FROM custom_domain d
+     LEFT JOIN "company" c ON c.id = d.company_id
+     LEFT JOIN user_billing b ON b.user_id = c.user_id`
+  ).all<CustomDomainRow & { owner_id: string | null; sub_status: string | null; sub_count: number | null }>();
+
+  const orderCache = new Map<string, string[]>();
+  let released = 0;
+  for (const row of results) {
+    let target: CustomDomainRow = row;
+    let reason = "";
+    if (!row.owner_id) reason = "company deleted";
+    // past_due: Stripe is still retrying the payment, keep the domain until
+    // the subscription is really deleted (that webhook releases it)
+    else if (row.sub_status !== "active" && row.sub_status !== "past_due") reason = "not subscribed";
+    else {
+      let order = orderCache.get(row.owner_id);
+      if (!order) {
+        const { results: owned } = await env.DB.prepare(`SELECT id FROM "company" WHERE user_id = ? ORDER BY created_at ASC`)
+          .bind(row.owner_id)
+          .all<{ id: string }>();
+        order = owned.map((c) => c.id);
+        orderCache.set(row.owner_id, order);
+      }
+      if (order.indexOf(row.company_id) >= (row.sub_count ?? 0)) reason = "over company limit";
+    }
+    if (!reason && !row.active_at && Date.now() - Date.parse(row.created_at) > PENDING_MAX_MS) {
+      // Re-read first: the stored status may be older than the real one
+      const fresh = await refreshDomain(env, row, true);
+      if (!fresh) {
+        released++; // Cloudflare no longer had it; the row is gone
+        continue;
+      }
+      target = fresh;
+      if (!fresh.active_at) reason = "not live after 7 days";
+    }
+    if (reason) {
+      await releaseDomain(env, target, true);
+      console.log("custom domain released:", reason);
+      released++;
+    }
+  }
+  if (released) console.log("custom domain sweep released", released);
 }

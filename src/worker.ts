@@ -25,6 +25,7 @@ import {
   refreshDomain,
   connectDomain,
   removeCompanyDomain,
+  sweepDomains,
   domainView,
 } from "./domains";
 
@@ -152,6 +153,8 @@ export default {
   async scheduled(controller: ScheduledController, env: Env, ctx: ExecutionContext): Promise<void> {
     if (controller.cron === DAILY_REPORT_CRON) {
       ctx.waitUntil(sendDailyReport(env));
+      // Release custom domains that are no longer covered or never went live
+      ctx.waitUntil(sweepDomains(env).catch((e) => console.log("custom domain sweep failed", String(e).slice(0, 120))));
     } else {
       ctx.waitUntil(checkHealth(env));
     }
@@ -161,7 +164,7 @@ export default {
     const url = new URL(request.url);
 
     // --- Subdomain routing: serve website/* documents from the company's DO ---
-    const hostname = url.hostname.toLowerCase();
+    const hostname = url.hostname.toLowerCase().replace(/\.$/, "");
     const subdomainMatch =
       hostname.match(/^([a-z0-9_-]+)\.openpolsia\.com$/) ||
       hostname.match(/^([a-z0-9_-]+)\.localhost\.localhost$/);
@@ -177,7 +180,7 @@ export default {
     // hostname is a company's own domain, or unknown ---
     if (!isPlatformHost(hostname, env)) {
       const domain = await getDomainByHostname(env, hostname);
-      if (!domain || !isServable(domain.status)) return new Response("Not found", { status: 404 });
+      if (!domain || !isServable(domain)) return new Response("Not found", { status: 404 });
       const company = await env.DB.prepare(`SELECT * FROM "company" WHERE id = ?`)
         .bind(domain.company_id)
         .first<Company>();
@@ -406,7 +409,10 @@ export default {
       await stub.fetch(new Request("https://do/destroy", { method: "DELETE" }));
 
       // Release its custom domain (Cloudflare custom hostname + D1 row)
-      await removeCompanyDomain(env, companyId).catch(() => {});
+      // (force: the row goes even if Cloudflare fails; the failure is logged)
+      await removeCompanyDomain(env, companyId, true).catch((e) =>
+        console.log("custom domain release on company delete failed", String(e).slice(0, 120))
+      );
 
       await env.DB.prepare(`DELETE FROM "company" WHERE id = ? AND user_id = ?`)
         .bind(companyId, session.user.id)
@@ -461,7 +467,8 @@ export default {
 
       if (request.method === "GET") {
         let row = await getCompanyDomain(env, companyId);
-        if (row) row = await refreshDomain(env, row);
+        // Only covered companies move forward (TXT check, Cloudflare create)
+        if (row && eligible) row = await refreshDomain(env, row);
         return Response.json({ eligible, domain: domainView(row) });
       }
 

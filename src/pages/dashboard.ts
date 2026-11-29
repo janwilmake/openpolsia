@@ -18,6 +18,7 @@ function dataCard(
 /** Status label and badge class of a custom domain (same rules as the
  *  client's domainStatus()). */
 function domainStatus(d: any): { label: string; badge: string } {
+  if (!d.verified) return { label: "Verify ownership", badge: "todo" };
   if (d.status === "active" && d.sslStatus === "active") return { label: "Active", badge: "completed" };
   if (d.status === "active") return { label: "SSL pending", badge: "in_progress" };
   if (!d.status || d.status === "pending") return { label: "Pending", badge: "todo" };
@@ -35,10 +36,14 @@ function domainBox(domain: any, eligible: boolean): string {
     const target = escapeHtml(domain.cname?.target || "fallback.openpolsia.com");
     inner = `<div style="font-size:13px;display:flex;justify-content:space-between;gap:8px;align-items:center"><span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${domain.active ? `<a href="https://${h}" target="_blank" class="item-link" style="display:inline">${h}</a>` : h}</span><span class="badge badge-${st.badge}" style="flex:none">${escapeHtml(st.label)}</span></div>`;
     if (!domain.active) {
-      inner += `<div class="item-meta" style="line-height:1.5">Add a CNAME record at your domain provider: <code>${h}</code> &rarr; <code>${target}</code></div>`;
-      inner += domain.apex
-        ? `<div class="item-meta" style="line-height:1.5">This is a root domain: your DNS provider must support CNAME flattening or an ALIAS record. A subdomain like www.${h} is easiest.</div>`
-        : `<div class="item-meta" style="line-height:1.5">DNS changes can take a few minutes up to a few hours.</div>`;
+      const code = (v: string) => `<code style="word-break:break-all">${escapeHtml(v)}</code>`;
+      inner += `<div class="item-meta" style="line-height:1.5">Add ${domain.verified ? "this DNS record" : "these DNS records"} at your domain provider:</div>`;
+      if (!domain.verified) {
+        inner += `<div class="item-meta" style="line-height:1.5">TXT ${code(domain.txt?.name || "")} = ${code(domain.txt?.value || "")} (proves the domain is yours)</div>`;
+      }
+      inner += `<div class="item-meta" style="line-height:1.5">CNAME <code style="word-break:break-all">${h}</code> &rarr; <code>${target}</code></div>`;
+      inner += `<div class="item-meta" style="line-height:1.5">A subdomain like www is easiest. For a root domain (without www) your DNS provider must support CNAME flattening or an ALIAS record. DNS changes can take up to an hour.</div>`;
+      if (domain.verified && domain.status !== "active") inner += `<div class="item-meta">Ownership verified. Waiting for the CNAME.</div>`;
       if (domain.status === "active") inner += `<div class="item-meta">DNS found. The certificate is being issued, usually within minutes.</div>`;
     }
     inner += (domain.errors || []).map((e: string) => `<div class="item-meta" style="color:#c0392b">${escapeHtml(e)}</div>`).join("");
@@ -1158,6 +1163,7 @@ export function dashboardHTML(
     })();
 
     function domainStatus(d) {
+      if (!d.verified) return { label: 'Verify ownership', badge: 'todo' };
       if (d.status === 'active' && d.sslStatus === 'active') return { label: 'Active', badge: 'completed' };
       if (d.status === 'active') return { label: 'SSL pending', badge: 'in_progress' };
       if (!d.status || d.status === 'pending') return { label: 'Pending', badge: 'todo' };
@@ -1174,10 +1180,14 @@ export function dashboardHTML(
           + (d.active ? '<a href="https://' + h + '" target="_blank" class="item-link" style="display:inline">' + h + '</a>' : h)
           + '</span><span class="badge badge-' + st.badge + '" style="flex:none">' + esc(st.label) + '</span></div>';
         if (!d.active) {
-          html += '<div class="item-meta" style="line-height:1.5">Add a CNAME record at your domain provider: <code>' + h + '</code> &rarr; <code>' + target + '</code></div>';
-          html += d.apex
-            ? '<div class="item-meta" style="line-height:1.5">This is a root domain: your DNS provider must support CNAME flattening or an ALIAS record. A subdomain like www.' + h + ' is easiest.</div>'
-            : '<div class="item-meta" style="line-height:1.5">DNS changes can take a few minutes up to a few hours.</div>';
+          var code = function(v) { return '<code style="word-break:break-all">' + esc(v || '') + '</code>'; };
+          html += '<div class="item-meta" style="line-height:1.5">Add ' + (d.verified ? 'this DNS record' : 'these DNS records') + ' at your domain provider:</div>';
+          if (!d.verified) {
+            html += '<div class="item-meta" style="line-height:1.5">TXT ' + code(d.txt && d.txt.name) + ' = ' + code(d.txt && d.txt.value) + ' (proves the domain is yours)</div>';
+          }
+          html += '<div class="item-meta" style="line-height:1.5">CNAME <code style="word-break:break-all">' + h + '</code> &rarr; <code>' + target + '</code></div>';
+          html += '<div class="item-meta" style="line-height:1.5">A subdomain like www is easiest. For a root domain (without www) your DNS provider must support CNAME flattening or an ALIAS record. DNS changes can take up to an hour.</div>';
+          if (d.verified && d.status !== 'active') html += '<div class="item-meta">Ownership verified. Waiting for the CNAME.</div>';
           if (d.status === 'active') html += '<div class="item-meta">DNS found. The certificate is being issued, usually within minutes.</div>';
         }
         html += (d.errors || []).map(function(e) { return '<div class="item-meta" style="color:#c0392b">' + esc(e) + '</div>'; }).join('');
