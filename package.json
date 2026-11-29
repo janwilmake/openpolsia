@@ -22,8 +22,8 @@
   },
   "homepage": "https://github.com/janwilmake/openpolsia#readme",
   "dependencies": {
-    "@ai-sdk/anthropic": "^3.0.63",
-    "ai": "^6.0.134",
+    "@ai-sdk/anthropic": "^3.0.146",
+    "ai": "^6.0.339",
     "better-auth": "1.5.5",
     "just-bash": "^2.14.0",
     "kysely": "^0.28.14",

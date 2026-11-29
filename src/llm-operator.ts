@@ -3,7 +3,25 @@ import { createAnthropic } from "@ai-sdk/anthropic";
 import { recordAiUsage, recordParallelUsage } from "./metrics";
 
 // The Claude model behind chat and tasks (pricing lives in metrics.ts).
-export const OPERATOR_MODEL = "claude-sonnet-4-6";
+export const OPERATOR_MODEL = "claude-sonnet-5-5";
+
+// Request settings shared by chat and tasks:
+// - cacheControl: automatic prompt caching, so the system prompt, tools and
+//   earlier steps of a multi-step task are billed at the cache-read rate
+// - effort "medium": recommended start for multi-step tool use on Sonnet 5.5
+// - fallbacks "default": if the model declines a request, Anthropic retries
+//   it on a fallback model inside the same call
+const OPERATOR_SETTINGS = {
+  maxOutputTokens: 16000,
+  providerOptions: {
+    anthropic: {
+      cacheControl: { type: "ephemeral" as const },
+      effort: "medium" as const,
+      fallbacks: "default" as const,
+      anthropicBeta: ["server-side-fallback-2026-07-01"]
+    }
+  }
+};
 import { Bash } from "just-bash";
 import { z } from "zod/v4";
 
@@ -540,12 +558,12 @@ export function runOperator(
 
   const result = streamText({
     model: anthropic(OPERATOR_MODEL),
+    ...OPERATOR_SETTINGS,
     system: systemPrompt,
     messages,
     tools,
     stopWhen: stepCountIs(10),
     onFinish: async (event) => {
-      await recordAiUsage(ctx.db, ctx.companyId, "chat", OPERATOR_MODEL, event.totalUsage);
       // Save all tool calls and results with sequential timestamps
       // so they sort BEFORE the final text message
       const now = Date.now();
@@ -627,6 +645,11 @@ export function runOperator(
             send(JSON.stringify({ t: "c", tool: event.toolName, input: event.input }));
           } else if (event.type === "tool-result") {
             send(JSON.stringify({ t: "r", tool: event.toolName, result: event.output }));
+          } else if (event.type === "finish") {
+            console.log("operator chat finished", OPERATOR_MODEL, JSON.stringify(event.totalUsage?.inputTokenDetails ?? {}));
+            await recordAiUsage(ctx.db, ctx.companyId, "chat", OPERATOR_MODEL, event.totalUsage);
+          } else if (event.type === "error") {
+            console.error("operator chat stream error", String((event as any).error).slice(0, 500));
           }
         }
 
@@ -680,6 +703,7 @@ export async function executeOperatorTask(
 
   const result = await generateText({
     model: anthropic(OPERATOR_MODEL),
+    ...OPERATOR_SETTINGS,
     system: systemPrompt,
     messages: [
       {
