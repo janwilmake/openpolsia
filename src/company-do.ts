@@ -3,6 +3,7 @@ import type { Env } from "./types";
 import { runOperator, executeOperatorTask, type OperatorContext } from "./llm-operator";
 import { recordFailure } from "./metrics";
 import { siteSummary } from "./site";
+import { DOC_LIST_COLUMNS } from "./images";
 
 const WEEKLY_UPDATE_TITLE = "Weekly update for the founder";
 const WEEKLY_UPDATE_DESCRIPTION = `Send the founder a short update email from the company address to the founder's email address. Include:
@@ -340,11 +341,12 @@ export class CompanyDO extends DurableObject<Env> {
         description: `Research the market for this business. Identify competitors, target demographics, market size, trends, and opportunities. Create a document titled "Market Research" with your findings.`,
       });
 
+      const heroImage = ` Before writing the page, create one hero image that fits the business with generateImage (name "hero"; describe the scene, style and colours, no text in the image), and use it on the page with <img src="/images/hero.jpg" alt="..."> (style it with CSS, for example width:100% and object-fit:cover). If generateImage returns an error, build the page without an image and don't reference /images/hero.jpg.`;
       tasks.push({
         title: "Build the company landing page",
-        description: body.method === "existing"
+        description: (body.method === "existing"
           ? `Create a document titled "website/index.html": a complete, styled HTML page for this existing business's main offer (see "Business Profile"), meant for the people the growth plan targets. Include a clear headline, what the customer gets, social proof if the business has any, and a contact form (a <form> with an <input type="email" name="email">, a name field and a message textarea, and a submit button). Submissions are saved automatically, so don't add your own JavaScript or form action for it. Use inline CSS. It will be served at the company's subdomain (check the system prompt for the current slug); the founder can link to it from ads and posts.`
-          : `Create a document titled "website/index.html" containing a complete, styled HTML landing page for the company. It should include: a hero section with the company name and tagline, a description of what the company does, key features/benefits, and a call to action: an early-access sign-up form (a <form> with an <input type="email" name="email"> and a submit button). Sign-ups from any form with an email field are saved automatically, so don't add your own JavaScript or form action for it. Make it look professional with inline CSS. This page will be served at the company's subdomain (check the system prompt for the current slug).`,
+          : `Create a document titled "website/index.html" containing a complete, styled HTML landing page for the company. It should include: a hero section with the company name and tagline, a description of what the company does, key features/benefits, and a call to action: an early-access sign-up form (a <form> with an <input type="email" name="email"> and a submit button). Sign-ups from any form with an email field are saved automatically, so don't add your own JavaScript or form action for it. Make it look professional with inline CSS. This page will be served at the company's subdomain (check the system prompt for the current slug).`) + heroImage,
       });
 
       tasks.push({
@@ -419,7 +421,7 @@ export class CompanyDO extends DurableObject<Env> {
         }
       }
 
-      const documents = [...sql.exec("SELECT * FROM document ORDER BY created_at DESC")];
+      const documents = [...sql.exec(`SELECT ${DOC_LIST_COLUMNS} FROM document ORDER BY created_at DESC`)];
       const tasks = [...sql.exec("SELECT * FROM task ORDER BY created_at DESC")];
       const chat = [...sql.exec("SELECT * FROM chat_message WHERE type = 'message' ORDER BY created_at ASC")];
       const emails = [...sql.exec("SELECT * FROM email ORDER BY created_at DESC")];
@@ -454,7 +456,7 @@ export class CompanyDO extends DurableObject<Env> {
 
     // GET /documents — list all documents
     if (url.pathname === "/documents" && request.method === "GET") {
-      const documents = [...sql.exec("SELECT * FROM document ORDER BY created_at DESC")];
+      const documents = [...sql.exec(`SELECT ${DOC_LIST_COLUMNS} FROM document ORDER BY created_at DESC`)];
       return Response.json({ documents });
     }
 
@@ -645,6 +647,7 @@ export class CompanyDO extends DurableObject<Env> {
       const opCtx: OperatorContext = {
         sql,
         db: this.env.DB,
+        ai: this.env.AI,
         companyId,
         companySlug,
         companyName,
@@ -794,6 +797,7 @@ export class CompanyDO extends DurableObject<Env> {
     const opCtx: OperatorContext = {
       sql,
       db: this.env.DB,
+      ai: this.env.AI,
       companyId,
       companySlug,
       companyName,

@@ -1,6 +1,8 @@
 export interface Env {
   DB: D1Database;
   COMPANY_DO: DurableObjectNamespace;
+  /** Workers AI: image generation (see images.ts) */
+  AI: Ai;
   BETTER_AUTH_URL: string;
   BETTER_AUTH_SECRET: string;
   GOOGLE_CLIENT_ID: string;

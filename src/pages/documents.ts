@@ -198,6 +198,18 @@ export function documentsPageHTML(company: Company) {
       outline: none;
     }
     .edit-area:focus { border-color: #111; }
+    .image-preview img {
+      display: block;
+      max-width: 100%;
+      max-height: 70vh;
+      border-radius: 6px;
+      border: 1px solid #e0e0e0;
+    }
+    .image-note {
+      margin-top: 12px;
+      font-size: 13px;
+      color: #888;
+    }
     .empty-state {
       display: flex;
       align-items: center;
@@ -338,6 +350,25 @@ export function documentsPageHTML(company: Company) {
       toolbar.style.display = 'flex';
       document.getElementById('doc-title').textContent = selectedDoc.title;
 
+      if (isImage(selectedDoc.title)) {
+        // Images are base64 in the document: show a preview, no text editing
+        btnEdit.style.display = 'none';
+        btnSave.style.display = 'none';
+        btnCancel.style.display = 'none';
+        var webPath = selectedDoc.title.indexOf('website/') === 0 ? '/' + selectedDoc.title.slice(8) : '';
+        content.innerHTML = '<div class="image-preview"><img id="image-preview" alt="' + esc(selectedDoc.title) + '"></div>'
+          + (webPath ? '<p class="image-note">On the website at <code>' + esc(webPath) + '</code></p>' : '');
+        var shownId = selectedDoc.id;
+        fetch(apiUrl('/documents/' + shownId), { credentials: 'include' })
+          .then(function(r) { return r.json(); })
+          .then(function(doc) {
+            var img = document.getElementById('image-preview');
+            if (!img || !selectedDoc || selectedDoc.id !== shownId || !doc.content) return;
+            img.src = 'data:' + imageType(doc.title) + ';base64,' + doc.content;
+          });
+        return;
+      }
+
       if (editing) {
         btnEdit.style.display = 'none';
         btnSave.style.display = '';
@@ -352,7 +383,18 @@ export function documentsPageHTML(company: Company) {
       }
     }
 
+    function isImage(title) {
+      return /\\.(jpe?g|png|webp)$/i.test(title || '');
+    }
+
+    function imageType(title) {
+      var ext = (title.match(/\\.(\\w+)$/) || [])[1] || '';
+      ext = ext.toLowerCase();
+      return ext === 'png' ? 'image/png' : ext === 'webp' ? 'image/webp' : 'image/jpeg';
+    }
+
     function startEdit() {
+      if (selectedDoc && isImage(selectedDoc.title)) return;
       editing = true;
       renderMain();
     }
