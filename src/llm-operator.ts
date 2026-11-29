@@ -46,10 +46,13 @@ import {
   decideCard,
   listCards
 } from "./cards";
+import { generateImage, imageSummary, isImageTitle, IMAGE_TITLE_SQL, MONTHLY_IMAGE_LIMIT } from "./images";
 
 export interface OperatorContext {
   sql: any;
   db: D1Database;
+  /** Workers AI binding, for generateImage */
+  ai?: Ai;
   companyId: string;
   companySlug: string;
   resendApiKey: string;
@@ -81,7 +84,7 @@ function buildSystemPrompt(ctx: OperatorContext): string {
   const sql = ctx.sql;
 
   const docs = [
-    ...sql.exec("SELECT id, title, content FROM document ORDER BY title ASC")
+    ...sql.exec("SELECT id, title FROM document ORDER BY title ASC")
   ];
   const tasks = [
     ...sql.exec(
@@ -130,6 +133,7 @@ ${emailList}
 
 ${siteLine}
 Any form on the company website with an email field saves sign-ups automatically (no extra JavaScript or form action needed), and each new sign-up gets a short confirmation email from the company address; the founder sees them on the dashboard. Use getWebsiteStats for details and the list of sign-ups.
+You can create images (logo, website hero, product covers, images for social posts) with generateImage, at most ${MONTHLY_IMAGE_LIMIT} a month: each is saved as website/images/<name>.jpg, so use it on the website as <img src="/images/<name>.jpg"> and give the founder its full URL for posts.
 
 ${cardsPromptSection(sql)}
 
@@ -148,9 +152,13 @@ When creating documents, use descriptive titles.
 When sending emails, always use ${ctx.companySlug}@openpolsia.com as the from address.
 You can update the company's name, slug, and description using the updateCompany tool. The slug determines the subdomain (slug.openpolsia.com) and email address (slug@openpolsia.com).${
     ctx.subscriptionActive
-      ? `\n\nTask credits remaining: ${ctx.taskCreditsRemaining ?? 0}. Each task execution costs 1 credit.${ctx.chatChargesCredit ? " The founder is on the free plan: each chat reply in which you change something (documents, tasks, emails, company details) costs 1 credit, so do the requested change in one reply. When credits run low, mention the 3-day free trial." : ""}`
-      : `\n\nIMPORTANT: This user does not have an active subscription. Do NOT execute any tools or actions. Instead, politely inform them that they need to purchase a subscription ($49/mo per company, includes a 3-day free trial) before you can take any actions. Direct them to click the "Start free trial" button on the dashboard.`
-  }`;
+      ? ctx.paidSubscriber
+        ? ""
+        : `\n\nTask credits remaining: ${ctx.taskCreditsRemaining ?? 0}. Each task execution costs 1 credit.${ctx.chatChargesCredit ? " The founder is on the free plan: each chat reply in which you change something (documents, tasks, emails, company details) costs 1 credit, so do the requested change in one reply. When credits run low, mention the 3-day free trial." : ""}`
+      : `\n\nIMPORTANT: This user does not have an active subscription. Do NOT execute any tools or actions. Instead, politely inform them that they need to purchase a subscription (US$50/month per company, includes a 3-day free trial) before you can take any actions. Direct them to click the "Start free trial" button on the dashboard.`
+  }
+
+Plans and prices: https://openpolsia.com/pricing (give this link when asked about pricing).`;
 }
 
 function createTools(ctx: OperatorContext) {
@@ -159,7 +167,8 @@ function createTools(ctx: OperatorContext) {
   let bashInstance: Bash | null = null;
   async function getBash(): Promise<Bash> {
     if (bashInstance) return bashInstance;
-    const docs = [...sql.exec("SELECT title, content FROM document")];
+    // Images (base64) stay out of the sandbox
+    const docs = [...sql.exec(`SELECT title, content FROM document WHERE NOT ${IMAGE_TITLE_SQL}`)];
     const files: Record<string, string> = {};
     for (const d of docs as any[]) {
       const safeName = d.title.replace(/[^a-zA-Z0-9._-]/g, "_");
@@ -176,8 +185,10 @@ function createTools(ctx: OperatorContext) {
         id: z.string().describe("The document ID to read")
       }),
       execute: async ({ id }) => {
-        const doc = sql.exec("SELECT * FROM document WHERE id = ?", id).one();
+        const doc = [...sql.exec("SELECT * FROM document WHERE id = ?", id)][0] as any;
         if (!doc) return { error: "Document not found" };
+        // Images: only where to find them, not the base64 content
+        if (isImageTitle(doc.title)) return imageSummary(doc, ctx.companySlug);
         return doc;
       }
     }),
@@ -194,11 +205,15 @@ function createTools(ctx: OperatorContext) {
         content: z.string().describe("Document content")
       }),
       execute: async ({ id, title, content }) => {
+        if (isImageTitle(title)) {
+          return { error: "Images can't be written as text. Use generateImage to create or replace an image." };
+        }
         if (id) {
-          const existing = sql
-            .exec("SELECT * FROM document WHERE id = ?", id)
-            .one();
+          const existing = [...sql.exec("SELECT * FROM document WHERE id = ?", id)][0] as any;
           if (!existing) return { error: "Document not found" };
+          if (isImageTitle(existing.title)) {
+            return { error: "This document is an image. Use generateImage to replace it." };
+          }
           sql.exec(
             "UPDATE document SET title = ?, content = ? WHERE id = ?",
             title,
@@ -236,6 +251,29 @@ function createTools(ctx: OperatorContext) {
           stderr: result.stderr.slice(0, 1000),
           exitCode: result.exitCode
         };
+      }
+    }),
+
+    generateImage: tool({
+      description:
+        `Create an image (logo, website hero, product cover, image for a social post) from a text prompt. ` +
+        `The image is square (1024x1024 JPEG); for wide banners, crop it with CSS (object-fit: cover). ` +
+        `It is saved as the document website/images/<name>.jpg (an existing image with that name is replaced) ` +
+        `and served on the company website at /images/<name>.jpg. At most ${MONTHLY_IMAGE_LIMIT} images per month, so reuse images where you can.`,
+      inputSchema: z.object({
+        prompt: z
+          .string()
+          .min(1)
+          .max(2048)
+          .describe("What the image shows: subject, style, colours, mood. Image models render text poorly, so avoid asking for words or letters."),
+        name: z
+          .string()
+          .describe("Short file name without extension, for example \"hero\", \"logo\" or \"post-launch\"")
+      }),
+      execute: async ({ prompt, name }) => {
+        const result = await generateImage(ctx, { prompt, name });
+        if (!result.error) ctx.onDataChange?.("document");
+        return result;
       }
     }),
 
@@ -690,7 +728,7 @@ export function runOperator(
       );
       // Free plan: a chat reply that changed something costs 1 credit
       if (ctx.chatChargesCredit && ctx.onTaskCreditUsed) {
-        const writes = new Set(["writeFile", "createTask", "editTask", "sendMail", "updateCompany", "sendMessage", "proposeCard", "decideCard"]);
+        const writes = new Set(["writeFile", "createTask", "editTask", "sendMail", "updateCompany", "sendMessage", "generateImage", "proposeCard", "decideCard"]);
         if (event.steps.some((st) => (st.toolCalls || []).some((tc: any) => writes.has(tc.toolName)))) {
           await ctx.onTaskCreditUsed();
         }
@@ -817,23 +855,42 @@ export async function executeOperatorTask(
   const sql = ctx.sql;
 
   // Decrement task credits when executing a task
-  if (ctx.subscriptionActive && ctx.onTaskCreditUsed) {
+  let charged = false;
+  if (ctx.subscriptionActive && !ctx.paidSubscriber && ctx.onTaskCreditUsed) {
     await ctx.onTaskCreditUsed();
+    charged = true;
   }
 
-  const result = await generateText({
-    model: anthropic(model),
-    ...settingsFor(model),
-    system: systemPrompt,
-    messages: [
-      {
-        role: "user",
-        content: `Execute this task:\n\nTitle: ${taskTitle}\nDescription: ${taskDescription}\n\nUse the available tools to complete this task. Be thorough and action-oriented.`,
+  // A thrown error carries `charged` and `stepsDone` (finished steps, whose
+  // tools already ran), so the caller knows whether a retry is safe.
+  let stepsDone = 0;
+  let result;
+  try {
+    result = await generateText({
+      model: anthropic(model),
+      ...settingsFor(model),
+      // A busy provider is retried per request, keeping the earlier steps
+      maxRetries: 4,
+      system: systemPrompt,
+      messages: [
+        {
+          role: "user",
+          content: `Execute this task:\n\nTitle: ${taskTitle}\nDescription: ${taskDescription}\n\nUse the available tools to complete this task. Be thorough and action-oriented.`,
+        },
+      ],
+      tools,
+      stopWhen: stepCountIs(10),
+      onStepFinish: () => {
+        stepsDone++;
       },
-    ],
-    tools,
-    stopWhen: stepCountIs(10),
-  });
+    });
+  } catch (e) {
+    const err = e instanceof Error ? e : new Error(String(e));
+    try {
+      Object.assign(err, { charged, stepsDone });
+    } catch {}
+    throw err;
+  }
   await recordAiUsage(ctx.db, ctx.companyId, "task", model, result.totalUsage);
 
   // Save tool calls and results from all steps, tagged with task_id

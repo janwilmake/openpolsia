@@ -28,6 +28,7 @@
   "observability": {
     "logs": { "enabled": false, "invocation_logs": true }
   },
+  "ai": { "binding": "AI" },
 
   "env": {
     "prod": {
@@ -40,6 +41,7 @@
       "observability": {
         "logs": { "enabled": false, "invocation_logs": true }
       },
+      "ai": { "binding": "AI" },
       "d1_databases": [
         {
           "binding": "DB",

@@ -14,7 +14,7 @@ import {
 } from "@simplewebauthn/server";
 import type { Env } from "./types";
 import type { Auth } from "./auth";
-import { adminMetricsResponse } from "./pages/admin-metrics";
+import { adminMetricsResponse, taskOutcomes } from "./pages/admin-metrics";
 import { sendDailyReport } from "./monitor";
 import { subscriptionStats } from "./stripe";
 
@@ -347,6 +347,11 @@ export async function handleAdmin(request: Request, env: Env, auth: Auth, url: U
     return json({ offset, count: companies.results?.length ?? 0, results });
   }
 
+  if (path === "/admin/api/task-outcomes" && method === "GET") {
+    await audit(env, actor, request);
+    return json(await taskOutcomes(env.DB));
+  }
+
   // Company list
   if (path === "/admin/api/companies" && method === "GET") {
     await audit(env, actor, request);
@@ -381,7 +386,9 @@ export async function handleAdmin(request: Request, env: Env, auth: Auth, url: U
     };
 
     if (sub === "" && method === "GET") {
-      const [data, site] = await Promise.all([doGet("/data"), doGet("/site/stats")]);
+      // Bounded and side-effect free (see /admin-data in company-do.ts)
+      const full = url.searchParams.get("full") === "1" ? "?full=1" : "";
+      const [data, site] = await Promise.all([doGet("/admin-data" + full), doGet("/site/stats")]);
       return json({ company, ...(data as object), site });
     }
     const msgs = sub.match(/^\/tasks\/([^/]+)\/messages$/);
