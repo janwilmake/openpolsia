@@ -21,6 +21,28 @@ export function createAuth(env: Env) {
         enabled: true,
         maxAge: 60 * 5
       }
+    },
+    // We only use Google for sign-in and never call Google APIs, so don't keep
+    // the OAuth tokens Google returns: not on account creation, and don't
+    // refresh them on later sign-ins.
+    account: {
+      updateAccountOnSignIn: false
+    },
+    databaseHooks: {
+      account: {
+        create: {
+          before: async (account) => ({
+            data: {
+              ...account,
+              accessToken: null,
+              refreshToken: null,
+              idToken: null,
+              accessTokenExpiresAt: null,
+              refreshTokenExpiresAt: null
+            }
+          })
+        }
+      }
     }
   });
 }

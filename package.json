@@ -24,7 +24,7 @@
   "dependencies": {
     "@ai-sdk/anthropic": "^3.0.63",
     "ai": "^6.0.134",
-    "better-auth": "^1.5.5",
+    "better-auth": "1.5.5",
     "just-bash": "^2.14.0",
     "kysely": "^0.28.14",
     "kysely-d1": "^0.4.0",
