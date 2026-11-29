@@ -225,6 +225,10 @@ export class CompanyDO extends DurableObject<Env> {
             `UPDATE task SET status = 'todo', next_run_at = NULL
               WHERE status = 'failed' AND setup = 1 AND title != 'Send a welcome email to the founder'`
           );
+          // A welcome email weeks later makes no sense; drop the failed task
+          sql.exec(
+            `DELETE FROM task WHERE status = 'failed' AND setup = 1 AND title = 'Send a welcome email to the founder'`
+          );
           await this.ctx.storage.setAlarm(Date.now() + 1000);
           await this.ctx.storage.put("setupRegenerated", true);
         } else if ((counts?.done ?? 0) > 0) {
