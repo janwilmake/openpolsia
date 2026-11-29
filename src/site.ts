@@ -34,6 +34,16 @@ export async function visitorHash(request: Request, companyId: string, pepper: s
   return [...new Uint8Array(digest)].slice(0, 16).map((b) => b.toString(16).padStart(2, "0")).join("");
 }
 
+/** Like visitorHash but from the IP alone (any browser), for limits that a
+ *  changed user agent shouldn't get around. */
+export async function ipHash(request: Request, companyId: string, pepper: string): Promise<string> {
+  const ip = request.headers.get("cf-connecting-ip") || "";
+  const day = new Date().toISOString().slice(0, 10);
+  const data = new TextEncoder().encode(`${pepper}|ip|${companyId}|${day}|${ip}`);
+  const digest = await crypto.subtle.digest("SHA-256", data);
+  return [...new Uint8Array(digest)].slice(0, 16).map((b) => b.toString(16).padStart(2, "0")).join("");
+}
+
 /** The site that sent the visitor, or null for direct visits and own pages.
  *  A source tag in the link (?ref=x, added to links in post cards) wins
  *  over the Referer header, which many apps strip. */

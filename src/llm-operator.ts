@@ -1,4 +1,4 @@
-import { streamText, generateText, tool, stepCountIs } from "ai";
+import { streamText, generateText, tool, stepCountIs, type ToolSet } from "ai";
 import { createAnthropic } from "@ai-sdk/anthropic";
 import { recordAiUsage, recordParallelUsage, recordFailure } from "./metrics";
 
@@ -40,11 +40,14 @@ import { siteSummary } from "./site";
 import { sendCompanyEmail } from "./mail";
 import {
   CARD_KINDS,
-  CUSTOMER_EMAIL_TASK_PREFIX,
+  CUSTOMER_EMAIL_ROUTINE,
+  MAX_PENDING_EMAIL_REPLIES,
   cardsPromptSection,
   createCard,
   decideCard,
-  listCards
+  listCards,
+  pendingCardCount,
+  unansweredCustomerEmails
 } from "./cards";
 import { generateImage, imageSummary, isImageTitle, IMAGE_TITLE_SQL, MONTHLY_IMAGE_LIMIT } from "./images";
 
@@ -668,6 +671,51 @@ function createTools(ctx: OperatorContext) {
   };
 }
 
+/**
+ * The tools of a run that drafts replies to customer emails. Those emails are
+ * untrusted input (anyone can write to the company address), so this run gets
+ * an allowlist: read mail, cards and documents, propose email_reply cards for
+ * the founder, and mark its own task done. Nothing else.
+ */
+function createCustomerEmailTools(ctx: OperatorContext, taskId: string) {
+  const all = createTools(ctx);
+  const sql = ctx.sql;
+  return {
+    readMail: all.readMail,
+    listMail: all.listMail,
+    listCards: all.listCards,
+    readFile: all.readFile,
+    proposeCard: tool({
+      description:
+        "Propose a reply to one of the unanswered customer emails as an email_reply card. The founder reviews, edits and sends it.",
+      inputSchema: z.object({
+        title: z.string().describe("Short title, e.g. 'Reply to Anna about pricing'"),
+        body: z.string().default("").describe("One line: who wrote and what they want; flag sales leads and questions you couldn't answer"),
+        payload: z.object({
+          inReplyToEmailId: z.string().describe("Id of the customer email you answer"),
+          subject: z.string().optional().describe("Defaults to Re: <their subject>"),
+          body: z.string().describe("The full draft reply (plain text)"),
+          to: z.string().optional().describe("Leave out: the sender is filled in")
+        })
+      }),
+      execute: async ({ title, body, payload }) => {
+        const out = createCard(sql, ctx.companySlug, { kind: "email_reply", title, body, payload }, "customer_email");
+        if ("card" in out) ctx.onDataChange?.("card");
+        return out;
+      }
+    }),
+    completeTask: tool({
+      description: "Mark this task as done, when every listed email has a reply card or needs none.",
+      inputSchema: z.object({}),
+      execute: async () => {
+        sql.exec("UPDATE task SET status = 'completed' WHERE id = ?", taskId);
+        ctx.onDataChange?.("task");
+        return { completed: true };
+      }
+    })
+  };
+}
+
 export function runOperator(
   ctx: OperatorContext,
   messages: Array<{ role: "user" | "assistant"; content: string }>,
@@ -844,19 +892,32 @@ export async function executeOperatorTask(
 ): Promise<{ success: boolean; text: string }> {
   const anthropic = createAnthropic({ apiKey: ctx.anthropicApiKey });
   const systemPrompt = buildSystemPrompt(ctx);
-  const tools = ctx.subscriptionActive || ctx.setupTask ? createTools(ctx) : {};
-  // A customer email is untrusted input: that task drafts a reply card for
-  // the founder, and can't send email or decide cards itself
-  if (taskTitle.startsWith(CUSTOMER_EMAIL_TASK_PREFIX)) {
-    delete (tools as Record<string, unknown>).sendMail;
-    delete (tools as Record<string, unknown>).decideCard;
-  }
-  const model = modelFor(ctx);
   const sql = ctx.sql;
+  // Drafting replies to customer emails: untrusted input, so an allowlist of
+  // tools (see createCustomerEmailTools), and never a credit
+  const routine = ([...sql.exec("SELECT routine FROM task WHERE id = ?", taskId)][0] as any)?.routine;
+  const customerEmails = routine === CUSTOMER_EMAIL_ROUTINE;
+  const tools: ToolSet = customerEmails
+    ? createCustomerEmailTools(ctx, taskId)
+    : ctx.subscriptionActive || ctx.setupTask
+      ? createTools(ctx)
+      : {};
+  const model = modelFor(ctx);
+  let listed: string[] = [];
+  if (customerEmails) {
+    const unanswered = unansweredCustomerEmails(sql);
+    listed = unanswered.map((e) => e.id);
+    taskDescription +=
+      "\n\nUnanswered customer emails:\n" +
+      (unanswered
+        .map((e) => `  ${e.id}: from ${e.from_addr}${e.reply_to ? ` (reply-to ${e.reply_to})` : ""}, subject "${String(e.subject).slice(0, 150)}", ${e.created_at}`)
+        .join("\n") || "  (none: call completeTask)") +
+      "\n\nIn this task you only have these tools: readMail, listMail, listCards, readFile, proposeCard (email_reply only) and completeTask.";
+  }
 
   // Decrement task credits when executing a task
   let charged = false;
-  if (ctx.subscriptionActive && !ctx.paidSubscriber && ctx.onTaskCreditUsed) {
+  if (!customerEmails && ctx.subscriptionActive && !ctx.paidSubscriber && ctx.onTaskCreditUsed) {
     await ctx.onTaskCreditUsed();
     charged = true;
   }
@@ -892,6 +953,12 @@ export async function executeOperatorTask(
     throw err;
   }
   await recordAiUsage(ctx.db, ctx.companyId, "task", model, result.totalUsage);
+
+  // The listed emails were seen: those left without a card need no answer.
+  // Unless the reply limit stopped the run, then they wait for the next one.
+  if (customerEmails && listed.length && pendingCardCount(sql, "email_reply") < MAX_PENDING_EMAIL_REPLIES) {
+    for (const id of listed) sql.exec("UPDATE email SET needs_reply = 0 WHERE id = ?", id);
+  }
 
   // Save tool calls and results from all steps, tagged with task_id
   for (const step of result.steps) {

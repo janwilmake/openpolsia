@@ -10,16 +10,35 @@ function btn(id: string, action: string, label: string, primary = false, extra =
   return `<button type="button" class="card-btn${primary ? " card-btn-primary" : ""}" data-card="${escapeHtml(id)}" data-action="${action}" onclick="cardAction(this)"${extra}>${label}</button>`;
 }
 
+function payloadHTML(p: any): string {
+  const keys = Object.keys(p || {});
+  if (!keys.length) return "";
+  return `<div class="card-payload">${keys
+    .map((k) => `<div><span class="card-key">${escapeHtml(k)}:</span> ${escapeHtml(typeof p[k] === "string" ? p[k] : JSON.stringify(p[k]))}</div>`)
+    .join("")}</div>`;
+}
+
 function cardHTML(c: any): string {
   const id = escapeHtml(c.id);
   const p = c.payload || {};
-  const body = c.body ? `<div class="item-desc card-body" id="card-body-${id}">${escapeHtml(short(String(c.body), 400))}</div>` : `<div id="card-body-${id}"></div>`;
-  const error = c.result ? `<div class="card-error">${escapeHtml(short(String(c.result), 300))}</div>` : "";
+  const sending = c.status === "sending";
+  const body = c.body ? `<div class="item-desc card-body" id="card-body-${id}">${escapeHtml(String(c.body))}</div>` : `<div id="card-body-${id}"></div>`;
+  const origin = c.origin === "customer_email" ? `<div class="item-meta">Drafted from a customer email</div>` : "";
+  const error = c.result && !sending ? `<div class="card-error">${escapeHtml(short(String(c.result), 300))}</div>` : "";
   let inner = "";
   if (c.kind === "email_reply") {
-    inner = `<div class="item-meta">To: ${escapeHtml(String(p.to || ""))} · ${escapeHtml(String(p.subject || ""))}</div>
-      <textarea class="card-input" id="card-email-${id}" data-card-input rows="7">${escapeHtml(String(p.body || ""))}</textarea>
-      <div class="card-actions">${btn(c.id, "approve", "Send", true, ` data-to="${escapeHtml(String(p.to || ""))}"`)}${btn(c.id, "reject", "Reject")}</div>`;
+    const opts: string[] = Array.isArray(p.toOptions) && p.toOptions.length > 1 ? p.toOptions.map(String) : [];
+    const toLine = opts.length && !sending
+      ? `<div class="item-meta card-to">Send to: ${opts
+          .map((a, i) => `<label><input type="radio" name="card-to-${id}" value="${escapeHtml(a)}" data-card-to="${id}"${a === p.to ? " checked" : ""}> ${escapeHtml(a)} (${i === 0 ? "From" : "Reply-To"})</label>`)
+          .join(" ")}</div>`
+      : `<div class="item-meta">To: ${escapeHtml(String(p.to || ""))}</div>`;
+    inner = `${toLine}<div class="item-meta">Subject: ${escapeHtml(String(p.subject || ""))}</div>${
+      sending
+        ? `<div class="card-post">${escapeHtml(String(p.body || ""))}</div><div class="item-meta card-sending">Sending…</div>`
+        : `<textarea class="card-input" id="card-email-${id}" data-card-input rows="7">${escapeHtml(String(p.body || ""))}</textarea>
+      <div class="card-actions">${btn(c.id, "approve", "Send", true)}${btn(c.id, "reject", "Reject")}</div>`
+    }`;
   } else if (c.kind === "post") {
     const links = (c.links || [])
       .map((l: any) => `<a class="card-btn" href="${escapeHtml(String(l.url))}" target="_blank" rel="noopener noreferrer">${escapeHtml(String(l.label))}</a>`)
@@ -29,22 +48,24 @@ function cardHTML(c: any): string {
         <div class="card-actions">${btn(c.id, "save", "Save", true)}${btn(c.id, "edit", "Cancel")}</div></div>
       <div class="card-actions" id="card-links-${id}">${links}${btn(c.id, "copy", "Copy text")}${btn(c.id, "edit", "Edit")}${btn(c.id, "done", "Mark as posted", true)}${btn(c.id, "reject", "Reject")}</div>`;
   } else {
-    inner = `<div class="card-edit" id="card-edit-${id}" style="display:none"><textarea class="card-input" id="card-text-${id}" data-card-input rows="4">${escapeHtml(String(c.body || ""))}</textarea></div>
+    inner = `${payloadHTML(p)}<div class="card-edit" id="card-edit-${id}" style="display:none"><textarea class="card-input" id="card-text-${id}" data-card-input rows="4">${escapeHtml(String(c.body || ""))}</textarea></div>
       <textarea class="card-input" id="card-answer-${id}" data-card-input rows="2" placeholder="Your answer (optional)"></textarea>
       <div class="card-actions">${btn(c.id, "approve", "Approve", true)}${btn(c.id, "edit", "Edit")}${btn(c.id, "reject", "Reject")}</div>`;
   }
-  return `<div class="section-item card-item" id="card-${id}" data-kind="${escapeHtml(String(c.kind))}"><strong>${escapeHtml(String(c.title))}</strong>${body}${inner}<div class="card-error" id="card-error-${id}" style="display:none"></div>${error}</div>`;
+  return `<div class="section-item card-item" id="card-${id}" data-kind="${escapeHtml(String(c.kind))}"><strong>${escapeHtml(String(c.title))}</strong>${origin}${body}${inner}<div class="card-error" id="card-error-${id}" style="display:none"></div>${error}</div>`;
 }
 
-/** Pending cards, or "" when nothing waits for the founder. */
+const isOpen = (c: any) => c.status === "pending" || c.status === "sending";
+
+/** Cards waiting for the founder, or "" when there are none. */
 export function needsYouHTML(cards: any[] | undefined): string {
-  const pending = (cards || []).filter((c) => c.status === "pending");
-  if (!pending.length) return "";
-  return `<div class="section needs-you" id="needs-you"><h3>Needs you <span class="needs-count">${pending.length}</span></h3>${pending.map(cardHTML).join("")}</div>`;
+  const open = (cards || []).filter(isOpen);
+  if (!open.length) return "";
+  return `<div class="section needs-you" id="needs-you"><h3>Needs you <span class="needs-count">${open.length}</span></h3>${open.map(cardHTML).join("")}</div>`;
 }
 
 export function pendingCount(cards: any[] | undefined): number {
-  return (cards || []).filter((c) => c.status === "pending").length;
+  return (cards || []).filter(isOpen).length;
 }
 
 export const NEEDS_YOU_CSS = `
@@ -59,6 +80,10 @@ export const NEEDS_YOU_CSS = `
     .card-btn-primary { background: #111; color: #fff; border-color: #111; }
     .card-btn-primary:hover { background: #333; }
     .card-btn:disabled { opacity: 0.5; cursor: default; }
+    .card-payload { margin-top: 6px; font-size: 13px; line-height: 1.5; white-space: pre-wrap; word-break: break-word; }
+    .card-key { color: #888; }
+    .card-to label { margin-right: 10px; cursor: pointer; }
+    .card-sending { font-weight: 600; }
     .card-error { margin-top: 6px; font-size: 12px; color: #c0392b; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif; }
     @media (prefers-color-scheme: dark) {
       .card-post { background: #1e1e1e; }
@@ -80,16 +105,32 @@ export const NEEDS_YOU_SCRIPT = String.raw`
     function cardBtn(id, action, label, primary, extra) {
       return '<button type="button" class="card-btn' + (primary ? ' card-btn-primary' : '') + '" data-card="' + cardEsc(id) + '" data-action="' + action + '" onclick="cardAction(this)"' + (extra || '') + '>' + label + '</button>';
     }
+    function cardPayload(p) {
+      var keys = Object.keys(p || {});
+      if (!keys.length) return '';
+      return '<div class="card-payload">' + keys.map(function(k) {
+        return '<div><span class="card-key">' + cardEsc(k) + ':</span> ' + cardEsc(typeof p[k] === 'string' ? p[k] : JSON.stringify(p[k])) + '</div>';
+      }).join('') + '</div>';
+    }
     function renderCard(c) {
       var id = cardEsc(c.id);
       var p = c.payload || {};
-      var body = c.body ? '<div class="item-desc card-body" id="card-body-' + id + '">' + cardEsc(cardShort(c.body, 400)) + '</div>' : '<div id="card-body-' + id + '"></div>';
-      var error = c.result ? '<div class="card-error">' + cardEsc(cardShort(c.result, 300)) + '</div>' : '';
+      var sending = c.status === 'sending';
+      var body = c.body ? '<div class="item-desc card-body" id="card-body-' + id + '">' + cardEsc(c.body) + '</div>' : '<div id="card-body-' + id + '"></div>';
+      var origin = c.origin === 'customer_email' ? '<div class="item-meta">Drafted from a customer email</div>' : '';
+      var error = c.result && !sending ? '<div class="card-error">' + cardEsc(cardShort(c.result, 300)) + '</div>' : '';
       var inner = '';
       if (c.kind === 'email_reply') {
-        inner = '<div class="item-meta">To: ' + cardEsc(p.to) + ' · ' + cardEsc(p.subject) + '</div>'
-          + '<textarea class="card-input" id="card-email-' + id + '" data-card-input rows="7">' + cardEsc(p.body) + '</textarea>'
-          + '<div class="card-actions">' + cardBtn(c.id, 'approve', 'Send', true, ' data-to="' + cardEsc(p.to) + '"') + cardBtn(c.id, 'reject', 'Reject') + '</div>';
+        var opts = Array.isArray(p.toOptions) && p.toOptions.length > 1 ? p.toOptions.map(String) : [];
+        var toLine = opts.length && !sending
+          ? '<div class="item-meta card-to">Send to: ' + opts.map(function(a, i) {
+              return '<label><input type="radio" name="card-to-' + id + '" value="' + cardEsc(a) + '" data-card-to="' + id + '"' + (a === p.to ? ' checked' : '') + '> ' + cardEsc(a) + ' (' + (i === 0 ? 'From' : 'Reply-To') + ')</label>';
+            }).join(' ') + '</div>'
+          : '<div class="item-meta">To: ' + cardEsc(p.to) + '</div>';
+        inner = toLine + '<div class="item-meta">Subject: ' + cardEsc(p.subject) + '</div>' + (sending
+          ? '<div class="card-post">' + cardEsc(p.body) + '</div><div class="item-meta card-sending">Sending…</div>'
+          : '<textarea class="card-input" id="card-email-' + id + '" data-card-input rows="7">' + cardEsc(p.body) + '</textarea>'
+            + '<div class="card-actions">' + cardBtn(c.id, 'approve', 'Send', true) + cardBtn(c.id, 'reject', 'Reject') + '</div>');
       } else if (c.kind === 'post') {
         var links = (c.links || []).map(function(l) {
           return '<a class="card-btn" href="' + cardEsc(l.url) + '" target="_blank" rel="noopener noreferrer">' + cardEsc(l.label) + '</a>';
@@ -99,23 +140,26 @@ export const NEEDS_YOU_SCRIPT = String.raw`
           + '<div class="card-actions">' + cardBtn(c.id, 'save', 'Save', true) + cardBtn(c.id, 'edit', 'Cancel') + '</div></div>'
           + '<div class="card-actions" id="card-links-' + id + '">' + links + cardBtn(c.id, 'copy', 'Copy text') + cardBtn(c.id, 'edit', 'Edit') + cardBtn(c.id, 'done', 'Mark as posted', true) + cardBtn(c.id, 'reject', 'Reject') + '</div>';
       } else {
-        inner = '<div class="card-edit" id="card-edit-' + id + '" style="display:none"><textarea class="card-input" id="card-text-' + id + '" data-card-input rows="4">' + cardEsc(c.body) + '</textarea></div>'
+        inner = cardPayload(p) + '<div class="card-edit" id="card-edit-' + id + '" style="display:none"><textarea class="card-input" id="card-text-' + id + '" data-card-input rows="4">' + cardEsc(c.body) + '</textarea></div>'
           + '<textarea class="card-input" id="card-answer-' + id + '" data-card-input rows="2" placeholder="Your answer (optional)"></textarea>'
           + '<div class="card-actions">' + cardBtn(c.id, 'approve', 'Approve', true) + cardBtn(c.id, 'edit', 'Edit') + cardBtn(c.id, 'reject', 'Reject') + '</div>';
       }
-      return '<div class="section-item card-item" id="card-' + id + '" data-kind="' + cardEsc(c.kind) + '"><strong>' + cardEsc(c.title) + '</strong>' + body + inner
+      return '<div class="section-item card-item" id="card-' + id + '" data-kind="' + cardEsc(c.kind) + '"><strong>' + cardEsc(c.title) + '</strong>' + origin + body + inner
         + '<div class="card-error" id="card-error-' + id + '" style="display:none"></div>' + error + '</div>';
     }
     function renderNeedsYou(cards) {
-      var pending = (cards || []).filter(function(c) { return c.status === 'pending'; });
-      document.title = (pending.length ? '(' + pending.length + ') ' : '') + 'Dashboard — Open Polsia';
-      if (!pending.length) return '';
-      return '<div class="section needs-you" id="needs-you"><h3>Needs you <span class="needs-count">' + pending.length + '</span></h3>' + pending.map(renderCard).join('') + '</div>';
+      var open = (cards || []).filter(function(c) { return c.status === 'pending' || c.status === 'sending'; });
+      document.title = (open.length ? '(' + open.length + ') ' : '') + 'Dashboard — Open Polsia';
+      if (!open.length) return '';
+      return '<div class="section needs-you" id="needs-you"><h3>Needs you <span class="needs-count">' + open.length + '</span></h3>' + open.map(renderCard).join('') + '</div>';
     }
 
     // Keep what the founder typed (and open editors) when the dashboard re-renders
     function saveCardState(root) {
-      var state = { values: {}, open: [], focus: null, sel: null };
+      var state = { values: {}, open: [], focus: null, sel: null, to: {} };
+      root.querySelectorAll('input[data-card-to]').forEach(function(r) {
+        if (r.checked && !r.defaultChecked) state.to[r.name] = r.value;
+      });
       root.querySelectorAll('[data-card-input]').forEach(function(i) {
         if (i.value !== i.defaultValue) state.values[i.id] = i.value;
       });
@@ -128,6 +172,7 @@ export const NEEDS_YOU_SCRIPT = String.raw`
     }
     function restoreCardState(state) {
       Object.keys(state.values).forEach(function(k) { var i = document.getElementById(k); if (i) i.value = state.values[k]; });
+      document.querySelectorAll('input[data-card-to]').forEach(function(r) { if (state.to[r.name] !== undefined) r.checked = r.value === state.to[r.name]; });
       state.open.forEach(function(k) { var e = document.getElementById(k); if (e) setCardEditing(k.slice('card-edit-'.length), true, true); });
       if (state.focus) { var f = document.getElementById(state.focus); if (f) { f.focus(); try { f.setSelectionRange(state.sel[0], state.sel[1]); } catch (e) {} } }
     }
@@ -179,8 +224,12 @@ export const NEEDS_YOU_SCRIPT = String.raw`
         req = { edits: { payload: { text: textBox ? textBox.value : '' } } };
       } else if (kind === 'email_reply') {
         var draft = document.getElementById('card-email-' + id);
-        if (draft) req.edits = { payload: { body: draft.value } };
-        if (action === 'approve' && !confirm('Send this email to ' + (btn.getAttribute('data-to') || 'the customer') + '?')) return;
+        req.edits = { payload: {} };
+        if (draft) req.edits.payload.body = draft.value;
+        var picked = item.querySelector('input[data-card-to]:checked');
+        if (picked) req.edits.payload.to = picked.value;
+        var toText = picked ? picked.value : ((item.querySelector('.item-meta') || {}).textContent || '').replace(/^To: /, '');
+        if (action === 'approve' && !confirm('Send this email to ' + (toText || 'the customer') + '?')) return;
       } else if (kind === 'post') {
         if (cardEditing(id) && textBox) req.edits = { payload: { text: textBox.value } };
       } else {

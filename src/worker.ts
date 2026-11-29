@@ -15,8 +15,9 @@ import {
 import { faviconResponse } from "./brand";
 import { handleAdmin } from "./admin";
 import { sendDailyReport, checkHealth } from "./monitor";
-import { SIGNUP_PATH, isCountable, visitorHash, referrerHost, injectSignupScript, readSignup, thanksPage } from "./site";
+import { SIGNUP_PATH, isCountable, visitorHash, ipHash, referrerHost, injectSignupScript, readSignup, thanksPage } from "./site";
 import { isAutomatedEmail } from "./cards";
+import { addressIn, decodeMimeWords } from "./mail";
 import { isImageTitle, imageResponse } from "./images";
 
 const DAILY_REPORT_CRON = "0 7 * * *";
@@ -95,11 +96,12 @@ export default {
       if (request.method === "POST") {
         const signup = await readSignup(request);
         const visitor = await visitorHash(request, company.id, env.BETTER_AUTH_SECRET);
+        const ip = await ipHash(request, company.id, env.BETTER_AUTH_SECRET);
         const res = await stub.fetch(
           new Request("https://do/site/signup", {
             method: "POST",
             headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ ...signup, visitor })
+            body: JSON.stringify({ ...signup, visitor, ip })
           })
         );
         const out = (await res.json()) as { ok?: boolean; error?: string };
@@ -653,7 +655,7 @@ export default {
 
     // Read the raw email to extract subject and body
     const rawEmail = await new Response(message.raw).text();
-    const subject = message.headers.get("subject") || "(no subject)";
+    const subject = decodeMimeWords(message.headers.get("subject") || "").replace(/[\r\n]+\s*/g, " ").trim() || "(no subject)";
 
     // Extract a plain text body from the raw email (simple approach)
     let body = "";
@@ -736,23 +738,23 @@ export default {
         body: JSON.stringify({
           subject,
           body,
-          from_addr: message.from,
-          to_addr: toAddr
+          // The From header's address (what a reply goes to), else the envelope
+          from_addr: addressIn(message.headers.get("from")) || message.from,
+          to_addr: toAddr,
+          reply_to: addressIn(message.headers.get("reply-to")) || undefined
         })
       })
     );
 
     // An email from a customer: the AI drafts a reply card for the founder
-    // (at most 10 a day per company; automated mail is skipped)
+    // (trial and paid companies only, limits in the DO; automated mail is skipped)
     if (!fromFounder && stored.ok && !isAutomatedEmail(message.headers, message.from, `${company.slug}@openpolsia.com`)) {
       const { id: emailId } = (await stored.json()) as { id: string };
-      const addrOf = (h: string | null) => (h || "").match(/[^\s<>@",;]+@[^\s<>@",;]+\.[^\s<>@",;]+/)?.[0] || "";
-      const replyTo = addrOf(message.headers.get("reply-to")) || addrOf(message.headers.get("from")) || message.from;
       await stub.fetch(
         new Request("https://do/inbound/customer-email", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ emailId, from: message.headers.get("from") || message.from, replyTo, subject })
+          body: JSON.stringify({ emailId, subject })
         })
       );
     }

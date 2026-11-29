@@ -9,10 +9,15 @@ import {
   decideCard,
   editCard,
   customerEmailTask,
+  CUSTOMER_EMAIL_ROUTINE,
   MAX_CUSTOMER_EMAIL_TASKS_PER_DAY,
   type CardEdits
 } from "./cards";
-import { sendCompanyEmail } from "./mail";
+import { sendCompanyEmail, mailQuotaLeft, MAIL_QUOTA_TABLE_SQL } from "./mail";
+import { reserveDailyCap } from "./caps";
+
+/** Sign-up confirmations per visitor IP per day (any browser). */
+const CONFIRMATIONS_PER_IP_PER_DAY = 2;
 import { acquireAiSlot, releaseAiSlot, isRateLimitError, slotRetryDelayMs, RATE_LIMIT_BACKOFF_MS } from "./slots";
 import { DOC_LIST_COLUMNS } from "./images";
 
@@ -127,6 +132,13 @@ export class CompanyDO extends DurableObject<Env> {
       );
     `);
     sql.exec(CARD_TABLE_SQL);
+    sql.exec(MAIL_QUOTA_TABLE_SQL);
+    sql.exec(`CREATE TABLE IF NOT EXISTS signup_ip (
+      day TEXT NOT NULL,
+      hash TEXT NOT NULL,
+      n INTEGER NOT NULL DEFAULT 0,
+      PRIMARY KEY (day, hash)
+    )`);
 
     // Migrate: add missing columns
     const migrations: [string, string, string][] = [
@@ -139,6 +151,9 @@ export class CompanyDO extends DurableObject<Env> {
       ["task", "setup", "INTEGER NOT NULL DEFAULT 0"],
       ["task", "routine", "TEXT"],
       ["task", "attempts", "INTEGER NOT NULL DEFAULT 0"],
+      ["card", "origin", "TEXT NOT NULL DEFAULT 'operator'"],
+      ["email", "reply_to", "TEXT"],
+      ["email", "needs_reply", "INTEGER NOT NULL DEFAULT 0"],
     ];
     for (const [table, col, def] of migrations) {
       try {
@@ -174,6 +189,9 @@ export class CompanyDO extends DurableObject<Env> {
 
     // Recover from interrupted deploys: reset stuck in_progress tasks and reschedule alarm
     sql.exec("UPDATE task SET status = 'todo' WHERE status = 'in_progress'");
+    // A reply that was being sent when the object restarted: back to the
+    // founder (the email table shows whether it went out)
+    sql.exec("UPDATE card SET status = 'pending' WHERE status = 'sending'");
     sql.exec("UPDATE chat_message SET type = 'message' WHERE type = 'streaming'");
 
     const pending = [...sql.exec(
@@ -211,6 +229,8 @@ export class CompanyDO extends DurableObject<Env> {
       sql.exec("DELETE FROM site_visitor");
       sql.exec("DELETE FROM site_ref");
       sql.exec("DELETE FROM card");
+      sql.exec("DELETE FROM mail_quota");
+      sql.exec("DELETE FROM signup_ip");
       await this.ctx.storage.deleteAll();
       return Response.json({ ok: true });
     }
@@ -240,7 +260,7 @@ export class CompanyDO extends DurableObject<Env> {
     }
 
     if (url.pathname === "/site/signup" && request.method === "POST") {
-      const b = await request.json<{ email?: string; name?: string; message?: string; page?: string; visitor: string }>();
+      const b = await request.json<{ email?: string; name?: string; message?: string; page?: string; visitor: string; ip?: string }>();
       const email = String(b.email || "").trim().toLowerCase();
       if (email.length > 254 || !/^[^\s@<>]+@[^\s@<>]+\.[^\s@<>]{2,}$/.test(email)) {
         return Response.json({ error: "Please enter a valid email address." }, { status: 400 });
@@ -267,7 +287,7 @@ export class CompanyDO extends DurableObject<Env> {
         );
         sql.exec("UPDATE site_day SET signups = signups + 1 WHERE day = ?", day);
         this.notifySSE("update", { type: "site" });
-        this.ctx.waitUntil(this.sendSignupConfirmation(email));
+        this.ctx.waitUntil(this.sendSignupConfirmation(email, b.ip || b.visitor));
       }
       return Response.json({ ok: true });
     }
@@ -504,22 +524,31 @@ export class CompanyDO extends DurableObject<Env> {
 
     // An email from a customer (not the founder): the AI drafts a reply card.
     // Internal: called by the worker's email handler, blocked in the owner proxy.
+    // Only for trial and paid companies; one run handles every unanswered
+    // customer email, and the runs are free for the founder.
     if (url.pathname === "/inbound/customer-email" && request.method === "POST") {
-      const b = await request.json<{ emailId: string; from: string; replyTo?: string; subject: string }>();
+      const b = await request.json<{ emailId: string; subject: string }>();
+      if (!(await this.isTrialOrPaid())) return Response.json({ skipped: "no subscription" });
+      sql.exec("UPDATE email SET needs_reply = 1 WHERE id = ?", b.emailId);
+      // A queued run will see this email too
+      const open = [...sql.exec(
+        "SELECT status FROM task WHERE routine = ? AND status IN ('todo', 'in_progress')",
+        CUSTOMER_EMAIL_ROUTINE
+      )] as any[];
+      if (open.some((t) => t.status === "todo")) return Response.json({ skipped: "queued" });
       const day = new Date().toISOString().slice(0, 10);
       const count = ((await this.ctx.storage.get("customerEmailTasks")) as { day: string; n: number } | undefined) || { day, n: 0 };
       const n = count.day === day ? count.n : 0;
       if (n >= MAX_CUSTOMER_EMAIL_TASKS_PER_DAY) return Response.json({ skipped: "daily limit" });
+      if (!(await reserveDailyCap(this.env.DB, "customer_email_run"))) return Response.json({ skipped: "platform daily limit" });
       await this.ctx.storage.put("customerEmailTasks", { day, n: n + 1 });
-      const slug = await this.slug(request);
-      const t = customerEmailTask({
-        emailId: b.emailId,
-        from: b.from || "",
-        replyTo: b.replyTo || "",
-        subject: b.subject || "",
-        companyAddr: `${slug}@openpolsia.com`
+      const t = customerEmailTask({ subject: b.subject || "", companyAddr: `${await this.slug(request)}@openpolsia.com` });
+      // While a run is busy, the next one waits a few minutes (it may have
+      // read the mail before this email came in)
+      const id = await this.addTask(t.title, t.description, {
+        routine: CUSTOMER_EMAIL_ROUTINE,
+        delayMs: open.length ? 5 * 60 * 1000 : 0
       });
-      const id = await this.addTask(t.title, t.description);
       return Response.json({ id });
     }
 
@@ -809,12 +838,13 @@ export class CompanyDO extends DurableObject<Env> {
         body: string;
         from_addr: string;
         to_addr: string;
+        reply_to?: string;
       }>();
       const id = crypto.randomUUID();
       const now = new Date().toISOString();
       sql.exec(
-        "INSERT INTO email (id, subject, body, from_addr, to_addr, created_at) VALUES (?, ?, ?, ?, ?, ?)",
-        id, body.subject, body.body, body.from_addr, body.to_addr, now
+        "INSERT INTO email (id, subject, body, from_addr, to_addr, reply_to, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+        id, body.subject, body.body, body.from_addr, body.to_addr, body.reply_to || null, now
       );
       return Response.json({ id });
     }
@@ -828,35 +858,73 @@ export class CompanyDO extends DurableObject<Env> {
   }
 
   /** Create a one-off task and start the task runner. */
-  private async addTask(title: string, description: string): Promise<string> {
+  private async addTask(
+    title: string,
+    description: string,
+    opts: { routine?: string; delayMs?: number } = {}
+  ): Promise<string> {
     const id = crypto.randomUUID();
+    const delay = opts.delayMs || 0;
     this.ctx.storage.sql.exec(
-      "INSERT INTO task (id, title, description, status, created_at) VALUES (?, ?, ?, 'todo', ?)",
+      "INSERT INTO task (id, title, description, status, routine, next_run_at, created_at) VALUES (?, ?, ?, 'todo', ?, ?, ?)",
       id,
       title,
       description,
+      opts.routine || null,
+      delay ? new Date(Date.now() + delay).toISOString() : null,
       new Date().toISOString()
     );
     this.notifySSE("update", { type: "task" });
-    await this.ctx.storage.setAlarm(Date.now() + 1000);
+    const at = Date.now() + Math.max(delay, 1000);
+    const current = await this.ctx.storage.getAlarm();
+    if (current === null || current > at) await this.ctx.storage.setAlarm(at);
     return id;
   }
 
+  /** The owner has an active trial or paid subscription. */
+  private async isTrialOrPaid(): Promise<boolean> {
+    const companyId = (await this.ctx.storage.get("companyId")) as string;
+    if (!companyId) return false;
+    const row = await this.env.DB.prepare(
+      `SELECT b.subscription_status FROM company c JOIN user_billing b ON b.user_id = c.user_id WHERE c.id = ?`
+    )
+      .bind(companyId)
+      .first<{ subscription_status: string }>();
+    return row?.subscription_status === "active";
+  }
+
   /** A short plain-text confirmation for a new website sign-up, sent from the
-   *  company address without an AI call. Counts toward the daily email
-   *  limit and is skipped silently when the limit is reached. */
-  private async sendSignupConfirmation(to: string) {
+   *  company address without an AI call. Only for trial and paid companies,
+   *  with its own budget (5 a day per company, outside the 20), at most 2 a
+   *  day per visitor IP, and a platform-wide daily cap. Skipped silently
+   *  when any limit is reached. */
+  private async sendSignupConfirmation(to: string, ipHash: string) {
+    const sql = this.ctx.storage.sql;
     const companySlug = (await this.ctx.storage.get("companySlug")) as string;
     const companyName = ((await this.ctx.storage.get("companyName")) as string) || "";
     if (!companySlug || !companyName || !this.env.RESEND_API_KEY) return;
     try {
+      if (!(await this.isTrialOrPaid())) return;
+      // Per IP (not IP + browser), so one person can't trigger many
+      const day = new Date().toISOString().slice(0, 10);
+      sql.exec("DELETE FROM signup_ip WHERE day < ?", day);
+      sql.exec("INSERT INTO signup_ip (day, hash, n) VALUES (?, ?, 0) ON CONFLICT(day, hash) DO NOTHING", day, ipHash);
+      const ipOk = [...sql.exec(
+        "UPDATE signup_ip SET n = n + 1 WHERE day = ? AND hash = ? AND n < ? RETURNING n",
+        day,
+        ipHash,
+        CONFIRMATIONS_PER_IP_PER_DAY
+      )].length > 0;
+      if (!ipOk || mailQuotaLeft(sql, "signup") <= 0) return;
+      if (!(await reserveDailyCap(this.env.DB, "signup_confirmation"))) return;
       const out = await sendCompanyEmail(
-        { sql: this.ctx.storage.sql, resendApiKey: this.env.RESEND_API_KEY, companySlug, companyName },
+        { sql, resendApiKey: this.env.RESEND_API_KEY, companySlug, companyName },
         {
           to,
           subject: `Thanks for signing up for ${companyName}`,
           body: `Hi,\n\nThanks for signing up for ${companyName}! We'll let you know when there's news.\n\nGot a question? Just reply to this email.\n\n${companyName}`
-        }
+        },
+        { quota: "signup", headers: { "Auto-Submitted": "auto-generated" } }
       );
       if ("sent" in out) this.notifySSE("update", { type: "email" });
     } catch (e) {
@@ -937,6 +1005,14 @@ export class CompanyDO extends DurableObject<Env> {
       sql.exec("UPDATE task SET status = 'failed', attempts = 0 WHERE id = ?", task.id);
       await this.ctx.storage.delete("setupRegenerated");
       sql.exec("UPDATE task SET status = 'failed', attempts = 0 WHERE setup = 1 AND status = 'todo'");
+      this.notifySSE("update", { type: "task" });
+      await this.scheduleNextAlarm();
+      return;
+    }
+
+    // Replies to customer emails are drafted only for trial and paid companies
+    if (task.routine === CUSTOMER_EMAIL_ROUTINE && !subscriptionActive) {
+      sql.exec("UPDATE task SET status = 'completed', attempts = 0 WHERE id = ?", task.id);
       this.notifySSE("update", { type: "task" });
       await this.scheduleNextAlarm();
       return;
