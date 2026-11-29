@@ -383,28 +383,26 @@ export class CompanyDO extends DurableObject<Env> {
     }
 
     if (url.pathname === "/data" && request.method === "GET") {
-      // Companies whose setup failed (e.g. while the AI was down) get their
-      // setup redone once, when the owner opens the company again. The
-      // welcome email isn't resent.
-      if (!(await this.ctx.storage.get("setupRegenerated"))) {
-        const counts = [...sql.exec(
-          `SELECT SUM(CASE WHEN status = 'completed' THEN 1 ELSE 0 END) AS done,
-                  SUM(CASE WHEN status = 'failed' AND setup = 1 THEN 1 ELSE 0 END) AS failed
-             FROM task`
-        )][0] as any;
-        if ((counts?.done ?? 0) === 0 && (counts?.failed ?? 0) > 0) {
-          sql.exec(
-            `UPDATE task SET status = 'todo', next_run_at = NULL
-              WHERE status = 'failed' AND setup = 1 AND title != 'Send a welcome email to the founder'`
-          );
-          // A welcome email weeks later makes no sense; drop the failed task
-          sql.exec(
-            `DELETE FROM task WHERE status = 'failed' AND setup = 1 AND title = 'Send a welcome email to the founder'`
-          );
-          await this.ctx.storage.setAlarm(Date.now() + 1000);
-          await this.ctx.storage.put("setupRegenerated", true);
-        } else if ((counts?.done ?? 0) > 0) {
-          await this.ctx.storage.put("setupRegenerated", true);
+      // A setup that failed (while the AI was down, or in the burst of 29 Nov)
+      // is redone once, on the owner's first visit to the company. Admin
+      // reads (no owner header) never start anything. The welcome email
+      // isn't resent.
+      const ownerVisit = !!request.headers.get("x-company-user-id");
+      if (ownerVisit && !(await this.ctx.storage.get("ownerReturned"))) {
+        await this.ctx.storage.put("ownerReturned", true);
+        if (!(await this.ctx.storage.get("setupRedoneForOwner"))) {
+          await this.ctx.storage.put("setupRedoneForOwner", true);
+          const failed = ([...sql.exec(
+            "SELECT COUNT(*) AS n FROM task WHERE status = 'failed' AND setup = 1 AND title != 'Send a welcome email to the founder'"
+          )][0] as any).n;
+          sql.exec("DELETE FROM task WHERE status = 'failed' AND setup = 1 AND title = 'Send a welcome email to the founder'");
+          if (failed > 0) {
+            sql.exec(
+              "UPDATE task SET status = 'todo', next_run_at = NULL WHERE status = 'failed' AND setup = 1 AND title != 'Send a welcome email to the founder'"
+            );
+            await this.ctx.storage.delete("setupRegenerated");
+            await this.ctx.storage.setAlarm(Date.now() + 1000);
+          }
         }
       }
 
@@ -726,6 +724,17 @@ export class CompanyDO extends DurableObject<Env> {
 
     const subscriptionActive = billingRow?.subscription_status === "active";
     const taskCreditsRemaining = (billingRow?.task_credits ?? 50) - (billingRow?.tasks_used ?? 0);
+
+    // A redone setup only runs after the owner came back (see /data). Setup
+    // tasks restarted without that go back to failed, without an AI call.
+    if (task.setup === 1 && (await this.ctx.storage.get("setupRegenerated")) && !(await this.ctx.storage.get("ownerReturned"))) {
+      sql.exec("UPDATE task SET status = 'failed' WHERE id = ?", task.id);
+      await this.ctx.storage.delete("setupRegenerated");
+      sql.exec("UPDATE task SET status = 'failed' WHERE setup = 1 AND status = 'todo'");
+      this.notifySSE("update", { type: "task" });
+      await this.scheduleNextAlarm();
+      return;
+    }
 
     // The weekly founder update only runs for trial and paid companies
     if (task.routine === "weekly_update" && !subscriptionActive) {
