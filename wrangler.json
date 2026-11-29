@@ -34,6 +34,9 @@
       "vars": {
         "ADMIN_EMAILS": "jan@wilmake.com"
       },
+      "triggers": {
+        "crons": ["0 7 * * *", "15 * * * *"]
+      },
       "observability": {
         "logs": { "enabled": false, "invocation_logs": true }
       },

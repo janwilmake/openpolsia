@@ -1,6 +1,6 @@
 import { streamText, generateText, tool, stepCountIs } from "ai";
 import { createAnthropic } from "@ai-sdk/anthropic";
-import { recordAiUsage, recordParallelUsage } from "./metrics";
+import { recordAiUsage, recordParallelUsage, recordFailure } from "./metrics";
 
 // The Claude model behind chat and tasks (pricing lives in metrics.ts).
 export const OPERATOR_MODEL = "claude-sonnet-5-5";
@@ -626,6 +626,7 @@ export function runOperator(
         }
       }
 
+      let chatFailureRecorded = false;
       try {
         for await (const event of result.fullStream) {
           if (event.type === "text-delta") {
@@ -650,6 +651,10 @@ export function runOperator(
             await recordAiUsage(ctx.db, ctx.companyId, "chat", OPERATOR_MODEL, event.totalUsage);
           } else if (event.type === "error") {
             console.error("operator chat stream error", String((event as any).error).slice(0, 500));
+            if (!chatFailureRecorded) {
+              chatFailureRecorded = true;
+              await recordFailure(ctx.db, ctx.companyId, "chat_failed");
+            }
           }
         }
 
@@ -662,6 +667,10 @@ export function runOperator(
           );
         }
       } catch (e) {
+        if (!chatFailureRecorded) {
+          chatFailureRecorded = true;
+          await recordFailure(ctx.db, ctx.companyId, "chat_failed");
+        }
         // Save what we have on error
         if (accumulated.length > lastSaveLen) {
           sql.exec(

@@ -123,3 +123,20 @@ export async function recordRevenue(
     console.error("recordRevenue failed", e);
   }
 }
+
+// A failed AI call (task or chat). Recorded so the monitor can see when the
+// AI stops working; costs nothing.
+export async function recordFailure(
+  db: D1Database,
+  companyId: string,
+  kind: "task_failed" | "chat_failed"
+): Promise<void> {
+  try {
+    await db
+      .prepare(`INSERT INTO usage_event (id, created_at, company_id, kind, cost_usd) VALUES (?, ?, ?, ?, 0)`)
+      .bind(crypto.randomUUID(), new Date().toISOString(), companyId, kind)
+      .run();
+  } catch (e) {
+    console.error("recordFailure failed", e);
+  }
+}

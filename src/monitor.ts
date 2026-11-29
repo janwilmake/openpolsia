@@ -1,0 +1,100 @@
+import type { Env } from "./types";
+
+// Scheduled monitoring for the owner:
+// - a daily report (revenue vs cost, tasks, failures, sign-ups)
+// - an hourly health check that alerts when the AI fails and nothing succeeds
+// Emails go to ADMIN_EMAILS through Resend.
+
+const DAY = 24 * 3600 * 1000;
+const usd = (n: number | null | undefined) => "$" + (n ?? 0).toFixed(2);
+const pct = (n: number) => (isFinite(n) ? Math.round(n * 100) + "%" : "–");
+
+async function sendOwnerEmail(env: Env, subject: string, html: string): Promise<void> {
+  const to = (env.ADMIN_EMAILS || "").split(",").map((e) => e.trim()).filter(Boolean);
+  if (!to.length || !env.RESEND_API_KEY) return;
+  const res = await fetch("https://api.resend.com/emails", {
+    method: "POST",
+    headers: { Authorization: `Bearer ${env.RESEND_API_KEY}`, "Content-Type": "application/json" },
+    body: JSON.stringify({ from: "OpenPolsia Monitor <monitor@openpolsia.com>", to, subject, html })
+  });
+  if (!res.ok) console.error("monitor email failed", res.status, (await res.text()).slice(0, 300));
+}
+
+async function windowStats(env: Env, sinceIso: string) {
+  return env.DB.prepare(
+    `SELECT
+       (SELECT COALESCE(SUM(amount_usd), 0) FROM revenue_event WHERE created_at >= ?1) AS revenue,
+       (SELECT COUNT(*) FROM revenue_event WHERE created_at >= ?1) AS payments,
+       COALESCE(SUM(CASE WHEN kind IN ('chat','task') THEN cost_usd END), 0) AS ai_cost,
+       COALESCE(SUM(CASE WHEN kind LIKE 'parallel%' THEN cost_usd END), 0) AS parallel_cost,
+       COALESCE(SUM(CASE WHEN kind = 'task' THEN quantity END), 0) AS tasks,
+       COALESCE(SUM(CASE WHEN kind = 'task_failed' THEN 1 END), 0) AS tasks_failed,
+       COALESCE(SUM(CASE WHEN kind = 'chat' THEN quantity END), 0) AS chats,
+       COALESCE(SUM(CASE WHEN kind = 'chat_failed' THEN 1 END), 0) AS chats_failed,
+       COALESCE(SUM(cache_read_tokens), 0) AS cache_read,
+       COALESCE(SUM(input_tokens + cache_read_tokens + cache_write_tokens), 0) AS input_total,
+       (SELECT COUNT(*) FROM "user" WHERE createdAt >= ?1) AS signups
+     FROM usage_event WHERE created_at >= ?1 AND estimated = 0`
+  )
+    .bind(sinceIso)
+    .first<any>();
+}
+
+export async function sendDailyReport(env: Env): Promise<void> {
+  const now = Date.now();
+  const [d1, d7, active] = await Promise.all([
+    windowStats(env, new Date(now - DAY).toISOString()),
+    windowStats(env, new Date(now - 7 * DAY).toISOString()),
+    env.DB.prepare(`SELECT COUNT(*) n FROM user_billing WHERE subscription_status = 'active'`).first<any>()
+  ]);
+  const margin = (s: any) => s.revenue - s.ai_cost - s.parallel_cost;
+  const row = (label: string, a: string, b: string) =>
+    `<tr><td style="padding:4px 12px 4px 0;color:#555">${label}</td><td style="padding:4px 12px;text-align:right">${a}</td><td style="padding:4px 0 4px 12px;text-align:right">${b}</td></tr>`;
+  const failing = d1.tasks_failed + d1.chats_failed > 0 && d1.tasks + d1.chats === 0;
+  const html = `<div style="font-family:-apple-system,Segoe UI,Helvetica,Arial,sans-serif;font-size:14px;color:#111">
+<h2 style="font-family:Georgia,serif;margin:0 0 8px">OpenPolsia daily report</h2>
+${failing ? '<p style="color:#b00020"><strong>Warning: AI calls are failing and none succeeded in the last 24 hours.</strong></p>' : ""}
+<table style="border-collapse:collapse">
+<tr><th></th><th style="padding:4px 12px;text-align:right">Last 24 h</th><th style="padding:4px 0 4px 12px;text-align:right">Last 7 days</th></tr>
+${row("Revenue", usd(d1.revenue) + ` (${d1.payments})`, usd(d7.revenue) + ` (${d7.payments})`)}
+${row("AI cost", usd(d1.ai_cost), usd(d7.ai_cost))}
+${row("Parallel cost (est.)", usd(d1.parallel_cost), usd(d7.parallel_cost))}
+${row("<strong>Margin</strong>", `<strong>${usd(margin(d1))}</strong>`, `<strong>${usd(margin(d7))}</strong>`)}
+${row("Tasks run / failed", `${d1.tasks} / ${d1.tasks_failed}`, `${d7.tasks} / ${d7.tasks_failed}`)}
+${row("Chat replies / failed", `${d1.chats} / ${d1.chats_failed}`, `${d7.chats} / ${d7.chats_failed}`)}
+${row("Cache hit rate", pct(d1.cache_read / d1.input_total), pct(d7.cache_read / d7.input_total))}
+${row("Sign-ups", String(d1.signups), String(d7.signups))}
+</table>
+<p style="color:#555">Active subscriptions (incl. trials): ${active?.n ?? 0}. Details: <a href="https://openpolsia.com/admin/metrics">openpolsia.com/admin/metrics</a></p>
+</div>`;
+  const subject = `${failing ? "⚠️ " : ""}OpenPolsia: ${usd(d1.revenue)} revenue, ${usd(d1.ai_cost + d1.parallel_cost)} cost in 24 h`;
+  await sendOwnerEmail(env, subject, html);
+}
+
+// Alert when the AI is failing: at least 3 failures and no successes in the
+// last 6 hours. At most one alert per 6 hours.
+export async function checkHealth(env: Env): Promise<void> {
+  const since = new Date(Date.now() - 6 * 3600 * 1000).toISOString();
+  const s = await env.DB.prepare(
+    `SELECT COALESCE(SUM(CASE WHEN kind IN ('task','chat') THEN 1 END), 0) ok,
+            COALESCE(SUM(CASE WHEN kind IN ('task_failed','chat_failed') THEN 1 END), 0) failed
+       FROM usage_event WHERE created_at >= ? AND estimated = 0`
+  )
+    .bind(since)
+    .first<any>();
+  if (!s || s.failed < 3 || s.ok > 0) return;
+  const last = await env.DB.prepare(`SELECT last_sent FROM alert_log WHERE kind = 'ai_failing'`).first<any>();
+  if (last && Date.parse(last.last_sent) > Date.now() - 6 * 3600 * 1000) return;
+  await env.DB.prepare(
+    `INSERT INTO alert_log (kind, last_sent) VALUES ('ai_failing', ?)
+     ON CONFLICT(kind) DO UPDATE SET last_sent = excluded.last_sent`
+  )
+    .bind(new Date().toISOString())
+    .run();
+  await sendOwnerEmail(
+    env,
+    "⚠️ OpenPolsia AI is failing",
+    `<p>In the last 6 hours ${s.failed} AI calls failed and none succeeded. Check the Anthropic key, the spend limit and billing.</p>
+<p><a href="https://openpolsia.com/admin/metrics">openpolsia.com/admin/metrics</a></p>`
+  );
+}

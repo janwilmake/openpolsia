@@ -14,6 +14,9 @@ import {
 } from "./stripe";
 import { faviconResponse } from "./brand";
 import { adminMetricsResponse } from "./pages/admin-metrics";
+import { sendDailyReport, checkHealth } from "./monitor";
+
+const DAILY_REPORT_CRON = "0 7 * * *";
 import indexPageHTML from "../public/index.html";
 import newPageHTML from "../public/new.html";
 import aboutPageHTML from "../public/about.html";
@@ -28,6 +31,15 @@ function generateId() {
 }
 
 export default {
+  // Monitoring: daily report at 07:00 UTC, AI health check every hour.
+  async scheduled(controller: ScheduledController, env: Env, ctx: ExecutionContext): Promise<void> {
+    if (controller.cron === DAILY_REPORT_CRON) {
+      ctx.waitUntil(sendDailyReport(env));
+    } else {
+      ctx.waitUntil(checkHealth(env));
+    }
+  },
+
   async fetch(request: Request, env: Env): Promise<Response> {
     const url = new URL(request.url);
 
@@ -112,6 +124,20 @@ export default {
         return new Response("Not found", { status: 404 });
       }
       return adminMetricsResponse(env);
+    }
+
+    // --- Owner-only: send the daily report now ---
+    if (url.pathname === "/admin/send-report" && request.method === "POST") {
+      const session = await auth.api.getSession({ headers: request.headers });
+      const admins = (env.ADMIN_EMAILS || "")
+        .split(",")
+        .map((e) => e.trim().toLowerCase())
+        .filter(Boolean);
+      if (!session || !admins.includes((session.user.email || "").toLowerCase())) {
+        return new Response("Not found", { status: 404 });
+      }
+      await sendDailyReport(env);
+      return Response.json({ sent: true });
     }
 
     // --- Owner-only: AI activity counts per week across companies (batched) ---

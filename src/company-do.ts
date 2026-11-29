@@ -1,6 +1,7 @@
 import { DurableObject } from "cloudflare:workers";
 import type { Env } from "./types";
 import { runOperator, executeOperatorTask, type OperatorContext } from "./llm-operator";
+import { recordFailure } from "./metrics";
 
 export class CompanyDO extends DurableObject<Env> {
   private initialized = false;
@@ -570,6 +571,8 @@ export class CompanyDO extends DurableObject<Env> {
       }
       this.notifySSE("update", { type: "task" });
     } catch (e) {
+      console.error("task failed", String(e).slice(0, 300));
+      await recordFailure(this.env.DB, companyId, "task_failed");
       sql.exec("UPDATE task SET status = 'failed' WHERE id = ?", task.id);
       this.notifySSE("update", { type: "task" });
     }
