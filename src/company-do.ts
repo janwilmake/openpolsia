@@ -1,8 +1,9 @@
 import { DurableObject } from "cloudflare:workers";
 import type { Env } from "./types";
-import { runOperator, executeOperatorTask, type OperatorContext } from "./llm-operator";
-import { recordFailure } from "./metrics";
+import { runOperator, executeOperatorTask, type OperatorContext, PAID_MODEL, FREE_MODEL } from "./llm-operator";
+import { recordFailure, recordTaskEvent } from "./metrics";
 import { siteSummary } from "./site";
+import { acquireAiSlot, releaseAiSlot, isRateLimitError, slotRetryDelayMs, RATE_LIMIT_BACKOFF_MS } from "./slots";
 
 const WEEKLY_UPDATE_TITLE = "Weekly update for the founder";
 const WEEKLY_UPDATE_DESCRIPTION = `Send the founder a short update email from the company address to the founder's email address. Include:
@@ -116,6 +117,7 @@ export class CompanyDO extends DurableObject<Env> {
       ["chat_message", "task_id", "TEXT"],
       ["task", "setup", "INTEGER NOT NULL DEFAULT 0"],
       ["task", "routine", "TEXT"],
+      ["task", "attempts", "INTEGER NOT NULL DEFAULT 0"],
     ];
     for (const [table, col, def] of migrations) {
       try {
@@ -428,6 +430,27 @@ export class CompanyDO extends DurableObject<Env> {
       return Response.json({ documents, tasks, chat, emails, logs, site });
     }
 
+    // GET /admin-data — what /data returns, but bounded so very large
+    // companies still load in the admin API, and read-only: it never starts
+    // the setup redo above. Long texts are cut in SQL (with `truncated` and
+    // the full `length`); ?full=1 returns documents and chat in full.
+    if (url.pathname === "/admin-data" && request.method === "GET") {
+      const full = url.searchParams.get("full") === "1";
+      const docMax = full ? null : 20_000;
+      const documents = this.boundedRows("document", "content", docMax, "ORDER BY created_at DESC");
+      const tasks = [...sql.exec("SELECT * FROM task ORDER BY created_at DESC")];
+      const chat = this.boundedRows("chat_message", "content", docMax, "WHERE type = 'message' ORDER BY created_at ASC");
+      const emails = this.boundedRows("email", "body", 5_000, "ORDER BY created_at DESC");
+      const logs = this.boundedRows(
+        "chat_message",
+        "content",
+        2_000,
+        "WHERE type IN ('tool_call', 'tool_result') ORDER BY created_at DESC LIMIT 300"
+      );
+      const logsTotal = ([...sql.exec("SELECT COUNT(*) AS n FROM chat_message WHERE type IN ('tool_call', 'tool_result')")][0] as any).n;
+      return Response.json({ documents, tasks, chat, emails, logs, logsTotal });
+    }
+
     // GET /sse — Server-Sent Events stream
     if (url.pathname === "/sse" && request.method === "GET") {
       const { readable, writable } = new TransformStream();
@@ -705,6 +728,21 @@ export class CompanyDO extends DurableObject<Env> {
     return new Response("Not found", { status: 404 });
   }
 
+  /** All rows of a table with one long text column cut to `max` characters
+   *  inside SQL (so the full text is never loaded), plus `truncated` and the
+   *  full `length`. `max` null returns the column in full. */
+  private boundedRows(table: string, col: string, max: number | null, rest: string) {
+    const sql = this.ctx.storage.sql;
+    const cols = ([...sql.exec(`PRAGMA table_info(${table})`)] as any[]).map((c) =>
+      c.name === col && max ? `substr(${col}, 1, ${max}) AS ${col}` : c.name
+    );
+    const rows = [...sql.exec(
+      `SELECT ${cols.join(", ")}, length(${col}) AS length, ${max ? `length(${col}) > ${max}` : "0"} AS truncated FROM ${table} ${rest}`
+    )] as any[];
+    for (const r of rows) r.truncated = r.truncated === 1;
+    return rows;
+  }
+
   private getRecurrenceMs(recurrence: string | null): number | null {
     switch (recurrence) {
       case "hourly": return 60 * 60 * 1000;
@@ -738,10 +776,6 @@ export class CompanyDO extends DurableObject<Env> {
       }
       return;
     }
-
-    // Mark as in_progress
-    sql.exec("UPDATE task SET status = 'in_progress' WHERE id = ?", task.id);
-    this.notifySSE("update", { type: "task" });
 
     const companyId = (await this.ctx.storage.get("companyId")) as string || "unknown";
     const companySlug = (await this.ctx.storage.get("companySlug")) as string || "unknown";
@@ -789,6 +823,19 @@ export class CompanyDO extends DurableObject<Env> {
       return;
     }
 
+    // At most a few task runs across all companies at once (see slots.ts).
+    // No slot free: the task stays todo and we try again shortly. Not a
+    // failure, and no credit is spent.
+    const slot = await acquireAiSlot(this.env.DB, companyId);
+    if (slot === null) {
+      await this.ctx.storage.setAlarm(Date.now() + slotRetryDelayMs());
+      return;
+    }
+
+    // Mark as in_progress
+    sql.exec("UPDATE task SET status = 'in_progress' WHERE id = ?", task.id);
+    this.notifySSE("update", { type: "task" });
+
     const storage = this.ctx.storage;
     const ownerUserId = companyRow?.user_id;
     const opCtx: OperatorContext = {
@@ -818,6 +865,12 @@ export class CompanyDO extends DurableObject<Env> {
       } : undefined,
     };
 
+    const outcome = {
+      companyId,
+      title: task.title as string,
+      setup: task.setup === 1,
+      model: subscriptionActive ? PAID_MODEL : FREE_MODEL,
+    };
     try {
       await executeOperatorTask(opCtx, task.id, task.title, task.description);
 
@@ -826,18 +879,46 @@ export class CompanyDO extends DurableObject<Env> {
         // Recurring: reset to todo with next_run_at
         const nextRun = new Date(Date.now() + intervalMs).toISOString();
         sql.exec(
-          "UPDATE task SET status = 'todo', next_run_at = ? WHERE id = ?",
+          "UPDATE task SET status = 'todo', next_run_at = ?, attempts = 0 WHERE id = ?",
           nextRun, task.id
         );
       } else {
-        sql.exec("UPDATE task SET status = 'completed' WHERE id = ?", task.id);
+        sql.exec("UPDATE task SET status = 'completed', attempts = 0 WHERE id = ?", task.id);
       }
+      await recordTaskEvent(this.env.DB, { ...outcome, status: "completed" });
       this.notifySSE("update", { type: "task" });
     } catch (e) {
-      console.error("task failed", String(e).slice(0, 300));
-      await recordFailure(this.env.DB, companyId, "task_failed");
-      sql.exec("UPDATE task SET status = 'failed' WHERE id = ?", task.id);
+      const attempts = Number(task.attempts) || 0;
+      if (isRateLimitError(e) && attempts < RATE_LIMIT_BACKOFF_MS.length) {
+        // The AI provider is busy: try again later instead of failing. The
+        // retry charges a credit again, so give this one back.
+        console.error("task rate limited, retrying", attempts + 1, String(e).slice(0, 200));
+        const retryAt = new Date(Date.now() + RATE_LIMIT_BACKOFF_MS[attempts]).toISOString();
+        sql.exec(
+          "UPDATE task SET status = 'todo', next_run_at = ?, attempts = ? WHERE id = ?",
+          retryAt, attempts + 1, task.id
+        );
+        // Setup steps build on each other: the later ones wait too
+        if (task.setup === 1) {
+          sql.exec(
+            "UPDATE task SET next_run_at = ? WHERE setup = 1 AND status = 'todo' AND (next_run_at IS NULL OR next_run_at < ?)",
+            retryAt, retryAt
+          );
+        }
+        if (opCtx.subscriptionActive && ownerUserId) {
+          await this.env.DB.prepare(
+            `UPDATE user_billing SET tasks_used = MAX(0, tasks_used - 1) WHERE user_id = ?`
+          ).bind(ownerUserId).run().catch(() => {});
+        }
+      } else {
+        console.error("task failed", String(e).slice(0, 300));
+        await recordFailure(this.env.DB, companyId, "task_failed");
+        await recordTaskEvent(this.env.DB, { ...outcome, status: "failed" });
+        sql.exec("UPDATE task SET status = 'failed', attempts = 0 WHERE id = ?", task.id);
+      }
       this.notifySSE("update", { type: "task" });
+    } finally {
+      await releaseAiSlot(this.env.DB, slot);
     }
 
     await this.scheduleNextAlarm();

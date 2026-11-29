@@ -8,6 +8,33 @@ const esc = (s: unknown) =>
   String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]!);
 const usd = (n: number | null | undefined) => "$" + (n ?? 0).toFixed(2);
 
+/** Final task outcomes of the last 7 days: one row per setup step (the
+ *  website-copy step has the website in its title, so those are grouped), and
+ *  one row for all other tasks. Also served at /admin/api/task-outcomes. */
+export async function taskOutcomes(db: D1Database) {
+  const since = new Date(Date.now() - 7 * 24 * 3600 * 1000).toISOString();
+  const { results } = await db
+    .prepare(
+      `SELECT CASE WHEN setup = 1 THEN
+                CASE WHEN title LIKE 'Research % and create a similar business'
+                     THEN 'Research <website> and create a similar business' ELSE title END
+              ELSE 'All other tasks' END AS task,
+              MAX(setup) AS setup, COUNT(*) AS runs,
+              SUM(CASE WHEN status = 'completed' THEN 1 ELSE 0 END) AS completed,
+              SUM(CASE WHEN status = 'failed' THEN 1 ELSE 0 END) AS failed
+         FROM task_event WHERE created_at >= ?
+        GROUP BY task ORDER BY MAX(setup) DESC, runs DESC`
+    )
+    .bind(since)
+    .all<{ task: string; setup: number; runs: number; completed: number; failed: number }>();
+  const tasks = (results ?? []).map((r) => ({
+    ...r,
+    setup: r.setup === 1,
+    failure_pct: r.runs ? Math.round((1000 * r.failed) / r.runs) / 10 : 0
+  }));
+  return { since, tasks };
+}
+
 export async function adminMetricsResponse(env: Env): Promise<Response> {
   const db = env.DB;
   const [weeks, totals, byGroup, topUsers, since] = await Promise.all([
@@ -72,6 +99,16 @@ export async function adminMetricsResponse(env: Env): Promise<Response> {
         GROUP BY month ORDER BY month DESC`
     )
     .all<any>();
+  const outcomes = await taskOutcomes(db).catch((e) => {
+    console.error("task outcomes failed", String(e).slice(0, 200));
+    return null;
+  });
+  const outcomeRows = (outcomes?.tasks ?? [])
+    .map(
+      (t) =>
+        `<tr><td>${t.setup ? esc(t.task) : `<em>${esc(t.task)}</em>`}</td><td>${t.runs}</td><td>${t.completed}</td><td>${t.failed}</td><td>${t.failure_pct}%</td></tr>`
+    )
+    .join("");
   const pc = (a: number, b: number) => (b ? Math.round((100 * a) / b) + "%" : "–");
   const funnelRows = (funnel.results ?? [])
     .map(
@@ -139,6 +176,9 @@ ${subs ? `<div class="kpis">
 <h2>Per week</h2>
 <p class="note">Weeks start on Monday. Before 29 Nov 2026, revenue comes from Stripe payments, and AI cost (marked est.) is estimated from each week's AI steps at the measured old-model rate. The AI did not run from late August to 29 Nov 2026.</p>
 <div class="box"><table><thead><tr><th>Week of</th><th>Sign-ups</th><th>Tasks run</th><th>Revenue</th><th>AI cost</th><th>Parallel</th><th>Margin</th></tr></thead><tbody>${rows || '<tr><td colspan="7">No data yet</td></tr>'}</tbody></table></div>
+<h2>Task outcomes (last 7 days)</h2>
+<p class="note">Final outcome of each task run: setup steps one by one, then all other tasks together. Runs the AI provider turned away and that succeeded on a later retry count once, as completed. Also at /admin/api/task-outcomes.</p>
+<div class="box"><table><thead><tr><th>Task</th><th>Runs</th><th>Completed</th><th>Failed</th><th>Failure %</th></tr></thead><tbody>${outcomeRows || `<tr><td colspan="5">${outcomes ? "No task runs yet" : "Not available (run migration 0012)"}</td></tr>`}</tbody></table></div>
 <h2>Funnel by sign-up month</h2>
 <p class="note">Clicked trial = opened Stripe checkout. Started trial = completed checkout (card added). Paid = a recorded payment; that only exists since tracking started on 29 Nov 2026, earlier payers aren't linked to users. Active now includes trials.</p>
 <div class="box"><table><thead><tr><th>Month</th><th>Sign-ups</th><th>Made a company</th><th>Clicked trial</th><th>Started trial</th><th>Paid</th><th>Active now</th></tr></thead><tbody>${funnelRows || '<tr><td colspan="7">No data</td></tr>'}</tbody></table></div>
