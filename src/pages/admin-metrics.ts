@@ -13,26 +13,26 @@ export async function adminMetricsResponse(env: Env): Promise<Response> {
     db
       .prepare(
         `WITH w AS (
-           SELECT strftime('%Y-%W', created_at) wk, 0 rev, cost_usd cost,
+           SELECT date(created_at, 'weekday 0', '-6 days') wk, 0 rev, cost_usd cost,
                   CASE WHEN kind IN ('chat','task') THEN cost_usd ELSE 0 END ai,
                   CASE WHEN kind LIKE 'parallel%' THEN cost_usd ELSE 0 END par,
-                  CASE WHEN kind = 'task' THEN 1 ELSE 0 END tasks, 0 signups
+                  CASE WHEN kind = 'task' THEN quantity ELSE 0 END tasks, 0 signups, estimated est
              FROM usage_event
            UNION ALL
-           SELECT strftime('%Y-%W', created_at), amount_usd, 0, 0, 0, 0, 0 FROM revenue_event
+           SELECT date(created_at, 'weekday 0', '-6 days'), amount_usd, 0, 0, 0, 0, 0, 0 FROM revenue_event
            UNION ALL
-           SELECT strftime('%Y-%W', createdAt), 0, 0, 0, 0, 0, 1 FROM "user"
+           SELECT date(createdAt, 'weekday 0', '-6 days'), 0, 0, 0, 0, 0, 1, 0 FROM "user"
          )
          SELECT wk, SUM(signups) signups, SUM(rev) revenue, SUM(ai) ai, SUM(par) par,
-                SUM(cost) cost, SUM(tasks) tasks
-           FROM w GROUP BY wk ORDER BY wk DESC LIMIT 12`
+                SUM(cost) cost, SUM(tasks) tasks, MAX(est) est
+           FROM w GROUP BY wk ORDER BY wk DESC`
       )
       .all<any>(),
     db
       .prepare(
         `SELECT (SELECT COALESCE(SUM(amount_usd),0) FROM revenue_event) revenue,
                 (SELECT COALESCE(SUM(cost_usd),0) FROM usage_event) cost,
-                (SELECT COUNT(DISTINCT user_id) FROM revenue_event) payers`
+                (SELECT COUNT(*) FROM revenue_event) payments`
       )
       .first<any>(),
     db
@@ -53,14 +53,14 @@ export async function adminMetricsResponse(env: Env): Promise<Response> {
           GROUP BY c.user_id ORDER BY cost DESC LIMIT 15`
       )
       .all<any>(),
-    db.prepare(`SELECT MIN(created_at) first FROM usage_event`).first<any>()
+    Promise.resolve(null)
   ]);
 
   const margin = (totals?.revenue ?? 0) - (totals?.cost ?? 0);
   const rows = (weeks.results ?? [])
     .map(
       (w: any) =>
-        `<tr><td>${esc(w.wk)}</td><td>${w.signups}</td><td>${w.tasks}</td><td>${usd(w.revenue)}</td><td>${usd(w.ai)}</td><td>${usd(w.par)}</td><td><strong>${usd(w.revenue - w.cost)}</strong></td></tr>`
+        `<tr><td>${esc(w.wk)}${w.est ? ' <span title="AI cost estimated from activity">(est.)</span>' : ''}</td><td>${w.signups}</td><td>${w.tasks}</td><td>${usd(w.revenue)}</td><td>${usd(w.ai)}</td><td>${usd(w.par)}</td><td><strong>${usd(w.revenue - w.cost)}</strong></td></tr>`
     )
     .join("");
   const groups = (byGroup.results ?? [])
@@ -96,15 +96,16 @@ th{color:#555;font-weight:600}
 td:not(:first-child),th:not(:first-child){text-align:right}
 </style></head><body><main>
 <h1>Revenue vs cost</h1>
-<p class="note">Tracked since ${esc(since?.first ? String(since.first).slice(0, 10) : "deploy (no usage yet)")}. AI cost is computed from tokens per call; Parallel cost is an estimate per call. Revenue counts paid invoices and task-credit purchases from that date on.</p>
+<p class="note">Live tracking since 29 Nov 2026 (AI cost per call from real token counts; Parallel cost estimated per call). Earlier weeks are backfilled: revenue from Stripe, AI cost estimated. Totals below cover the whole period.</p>
 <div class="kpis">
 <div class="kpi">Revenue<b>${usd(totals?.revenue)}</b></div>
 <div class="kpi">Cost (AI + Parallel)<b>${usd(totals?.cost)}</b></div>
 <div class="kpi">Margin<b>${usd(margin)}</b></div>
-<div class="kpi">Paying users<b>${totals?.payers ?? 0}</b></div>
+<div class="kpi">Payments<b>${totals?.payments ?? 0}</b></div>
 </div>
 <h2>Per week</h2>
-<div class="box"><table><thead><tr><th>Week</th><th>Sign-ups</th><th>Tasks run</th><th>Revenue</th><th>AI cost</th><th>Parallel</th><th>Margin</th></tr></thead><tbody>${rows || '<tr><td colspan="7">No data yet</td></tr>'}</tbody></table></div>
+<p class="note">Weeks start on Monday. Before 29 Nov 2026, revenue comes from Stripe payments, and AI cost (marked est.) is estimated from each week's AI steps at the measured old-model rate. The AI did not run from late August to 29 Nov 2026.</p>
+<div class="box"><table><thead><tr><th>Week of</th><th>Sign-ups</th><th>Tasks run</th><th>Revenue</th><th>AI cost</th><th>Parallel</th><th>Margin</th></tr></thead><tbody>${rows || '<tr><td colspan="7">No data yet</td></tr>'}</tbody></table></div>
 <h2>Cost by user type</h2>
 <p class="note">"Not (yet) paying" includes users in their free trial and free users.</p>
 <div class="box"><table><thead><tr><th>Group</th><th>Users</th><th>Tasks run</th><th>Cost</th><th>Cost per user</th></tr></thead><tbody>${groups || '<tr><td colspan="5">No data yet</td></tr>'}</tbody></table></div>
