@@ -17,7 +17,7 @@ What we steer by: the share of companies with at least one sign-up, and with at 
   - **Task status:** the AI can mark tasks completed.
   - **Best page served:** the website home serves the best HTML page.
   - **No claims without a real action.**
-  - **Email limit:** the AI may only email the founder, people who wrote in, and sign-ups, at most 20 a day.
+  - **Email limit:** at most 20 emails a day per company. Outreach to new people is allowed if it's personal, with a "no thanks" opt-out line.
   - **"I already have a business" start:** a business profile, a 30-day growth plan and an offer page.
   - **"Surprise me" with an optional link,** and no guessing about who the founder is.
 - **Owner monitoring:** `/admin/metrics` and a daily report show revenue against cost, the funnel and current subscriptions, plus an alert when the AI fails.
@@ -90,7 +90,7 @@ A few roles that share the company's data, not many bots. All of them put their 
 
 - **Connecting X, ad or GitHub accounts:** goes against principle 4, the APIs are fragile, and ads cost founders money.
 - **A coding sandbox for "real software":** costly, hard to maintain, and founders without experience can't judge the result.
-- **Outbound calls or cold email:** regulated, and it damages trust and deliverability.
+- **Outbound calls:** regulated, and they damage trust. Cold email is allowed, but only personal, at most 20 a day per company, with an opt-out line.
 - **More documents at setup:** that's output, not results.
 
 ## Open decisions

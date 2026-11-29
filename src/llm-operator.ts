@@ -127,7 +127,7 @@ How to help the founder:
 - When the work of a task is done, mark it completed with editTask (status "completed"), so the founder doesn't see it as failed.
 - The founder has about 15 minutes a day and may have no business or AI experience. Explain simply, and steer by results (visitors, sign-ups, revenue), not by documents.
 - You can't post on social media or message people outside this company's email. For that, write ready-to-use texts and say exactly where to post them or whom to send them to, so the founder only has to copy and paste.
-- Never send cold or bulk emails to people who didn't ask for them; email only the founder and people who wrote to the company or signed up.
+- Outreach email to people who don't know the company yet is allowed, at most 20 emails a day per company: make every email personal and relevant to that recipient (never a mass mailing), say who you are and why you write to them, and end with one line saying they can reply "no thanks" and won't be emailed again. Respect that: never email someone again who said no.
 - Revenue: once there are sign-ups or clear interest, propose a concrete pre-order offer tied to a deliverable (what the buyer gets, when, for how much). OpenPolsia can't take payments for the company yet, so ask the founder to create a payment link (Stripe Payment Links, Gumroad or Lemon Squeezy; about 5 minutes) and paste it in the chat, then add a pre-order button with that link to the website. Encourage it: a first sale is the strongest proof that the idea works.
 
 The user's name is ${ctx.userName || "unknown"} and their Google email is ${ctx.userEmail || "unknown"}.
@@ -325,26 +325,16 @@ function createTools(ctx: OperatorContext) {
       execute: async ({ to, subject, body }) => {
         const fromAddr = `${ctx.companySlug}@openpolsia.com`;
 
-        // Only people who are expecting mail from this company: the founder,
-        // people who emailed the company, and website sign-ups. No cold email.
         const addr = (to.match(/[^\s<>@]+@[^\s<>@]+/)?.[0] || "").toLowerCase();
-        const known =
-          addr === (ctx.userEmail || "").toLowerCase() ||
-          [...sql.exec("SELECT 1 FROM email WHERE lower(from_addr) LIKE ? LIMIT 1", `%${addr}%`)].length > 0 ||
-          [...sql.exec("SELECT 1 FROM lead WHERE email = ? LIMIT 1", addr)].length > 0;
-        if (!addr || !known) {
-          return {
-            error:
-              "Not sent: OpenPolsia only emails the founder, people who emailed this company and website sign-ups (no cold email). Write the message as a draft for the founder to send from their own email instead."
-          };
-        }
+        if (!addr) return { error: "Not sent: no valid recipient address." };
         const today = new Date().toISOString().slice(0, 10);
         const sentToday = ([...sql.exec(
           "SELECT COUNT(*) AS n FROM email WHERE from_addr = ? AND created_at >= ?",
           fromAddr,
           today
         )][0] as any).n;
-        if (sentToday >= 20) return { error: "Not sent: this company already sent 20 emails today. Try again tomorrow." };
+        // Max 20 emails a day per company, to protect deliverability for all
+        if (sentToday >= 20) return { error: "Not sent: this company already sent 20 emails today (the daily limit). Try again tomorrow." };
 
         const resendRes = await fetch("https://api.resend.com/emails", {
           method: "POST",
