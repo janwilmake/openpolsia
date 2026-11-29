@@ -137,9 +137,13 @@ When creating documents, use descriptive titles.
 When sending emails, always use ${ctx.companySlug}@openpolsia.com as the from address.
 You can update the company's name, slug, and description using the updateCompany tool. The slug determines the subdomain (slug.openpolsia.com) and email address (slug@openpolsia.com).${
     ctx.subscriptionActive
-      ? `\n\nTask credits remaining: ${ctx.taskCreditsRemaining ?? 0}. Each task execution costs 1 credit.${ctx.chatChargesCredit ? " The founder is on the free plan: each chat reply in which you change something (documents, tasks, emails, company details) costs 1 credit, so do the requested change in one reply. When credits run low, mention the 3-day free trial." : ""}`
-      : `\n\nIMPORTANT: This user does not have an active subscription. Do NOT execute any tools or actions. Instead, politely inform them that they need to purchase a subscription ($49/mo per company, includes a 3-day free trial) before you can take any actions. Direct them to click the "Start free trial" button on the dashboard.`
-  }`;
+      ? ctx.paidSubscriber
+        ? ""
+        : `\n\nTask credits remaining: ${ctx.taskCreditsRemaining ?? 0}. Each task execution costs 1 credit.${ctx.chatChargesCredit ? " The founder is on the free plan: each chat reply in which you change something (documents, tasks, emails, company details) costs 1 credit, so do the requested change in one reply. When credits run low, mention the 3-day free trial." : ""}`
+      : `\n\nIMPORTANT: This user does not have an active subscription. Do NOT execute any tools or actions. Instead, politely inform them that they need to purchase a subscription (US$50/month per company, includes a 3-day free trial) before you can take any actions. Direct them to click the "Start free trial" button on the dashboard.`
+  }
+
+Plans and prices: https://openpolsia.com/pricing (give this link when asked about pricing).`;
 }
 
 function createTools(ctx: OperatorContext) {
@@ -787,7 +791,7 @@ export async function executeOperatorTask(
   const sql = ctx.sql;
 
   // Decrement task credits when executing a task
-  if (ctx.subscriptionActive && ctx.onTaskCreditUsed) {
+  if (ctx.subscriptionActive && !ctx.paidSubscriber && ctx.onTaskCreditUsed) {
     await ctx.onTaskCreditUsed();
   }
 
