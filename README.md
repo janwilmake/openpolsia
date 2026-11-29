@@ -12,6 +12,8 @@ Check every feature against these. When two of them conflict, say so and choose 
 6. **Results, not output.** A mission document is output. Visitors, sign-ups and revenue are results. Measure results, show them to the founder and steer by them.
 7. **Cheap to try, sustainable to run.** Free users get a real first impression on a cheap model. Paid companies get the best model. Every AI and API cost is measured against revenue (see `/admin/metrics`).
 
+What we build next, and why: [ROADMAP.md](ROADMAP.md).
+
 Known tension: until OpenPolsia handles payments itself (Stripe Connect), founders create their own payment link (Stripe, Gumroad or Lemon Squeezy) and paste it in the chat. That breaks principle 4 a little, but it keeps the path to first revenue to minutes instead of months.
 
 ## Notes
