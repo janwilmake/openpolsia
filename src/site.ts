@@ -34,8 +34,33 @@ export async function visitorHash(request: Request, companyId: string, pepper: s
   return [...new Uint8Array(digest)].slice(0, 16).map((b) => b.toString(16).padStart(2, "0")).join("");
 }
 
-/** The site that sent the visitor, or null for direct visits and own pages. */
+/** An IPv4 address as is; an IPv6 address cut to its /64 prefix (one
+ *  household or server usually has a whole /64). */
+export function ipPrefix(ip: string): string {
+  if (!ip.includes(":")) return ip;
+  const [head, tail = ""] = ip.toLowerCase().split("::");
+  const h = head ? head.split(":") : [];
+  const t = tail ? tail.split(":") : [];
+  const groups = ip.includes("::") ? [...h, ...Array(Math.max(0, 8 - h.length - t.length)).fill("0"), ...t] : h;
+  return groups.slice(0, 4).map((g) => g.replace(/^0+(?=.)/, "") || "0").join(":") + "::/64";
+}
+
+/** Like visitorHash but from the IP alone (any browser), for limits that a
+ *  changed user agent shouldn't get around. */
+export async function ipHash(request: Request, companyId: string, pepper: string): Promise<string> {
+  const ip = ipPrefix(request.headers.get("cf-connecting-ip") || "");
+  const day = new Date().toISOString().slice(0, 10);
+  const data = new TextEncoder().encode(`${pepper}|ip|${companyId}|${day}|${ip}`);
+  const digest = await crypto.subtle.digest("SHA-256", data);
+  return [...new Uint8Array(digest)].slice(0, 16).map((b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+/** The site that sent the visitor, or null for direct visits and own pages.
+ *  A source tag in the link (?ref=x, added to links in post cards) wins
+ *  over the Referer header, which many apps strip. */
 export function referrerHost(request: Request): string | null {
+  const tag = (new URL(request.url).searchParams.get("ref") || "").trim().toLowerCase();
+  if (/^[a-z0-9][a-z0-9._-]{0,39}$/.test(tag)) return tag;
   const ref = request.headers.get("referer");
   if (!ref) return null;
   try {

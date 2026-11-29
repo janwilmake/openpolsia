@@ -15,7 +15,9 @@ import {
 import { faviconResponse } from "./brand";
 import { handleAdmin } from "./admin";
 import { sendDailyReport, checkHealth } from "./monitor";
-import { SIGNUP_PATH, isCountable, visitorHash, referrerHost, injectSignupScript, readSignup, thanksPage } from "./site";
+import { SIGNUP_PATH, isCountable, visitorHash, ipHash, referrerHost, injectSignupScript, readSignup, thanksPage } from "./site";
+import { isAutomatedEmail } from "./cards";
+import { addressIn, decodeMimeWords } from "./mail";
 import { isImageTitle, imageResponse } from "./images";
 import {
   isPlatformHost,
@@ -78,11 +80,13 @@ async function serveCompanySite(request: Request, env: Env, ctx: ExecutionContex
   if (request.method === "POST") {
     const signup = await readSignup(request);
     const visitor = await visitorHash(request, company.id, env.BETTER_AUTH_SECRET);
+    // IP alone (any browser), for the sign-up confirmation limit
+    const ip = await ipHash(request, company.id, env.BETTER_AUTH_SECRET);
     const res = await stub.fetch(
       new Request("https://do/site/signup", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ ...signup, visitor })
+        body: JSON.stringify({ ...signup, visitor, ip })
       })
     );
     const out = (await res.json()) as { ok?: boolean; error?: string };
@@ -503,6 +507,7 @@ export default {
       // Internal DO routes that owners can't call directly
       if (
         (doPath === "/tasks" && request.method === "POST") ||
+        doPath.startsWith("/inbound/") ||
         (doPath.startsWith("/site/") && doPath !== "/site/stats" && doPath !== "/site/leads.csv")
       ) {
         return Response.json({ error: "Not found" }, { status: 404 });
@@ -568,7 +573,8 @@ export default {
               subject: body.subject,
               body: body.body,
               from_addr: fromAddr,
-              to_addr: body.to
+              to_addr: body.to,
+              origin: "sent"
             })
           })
         );
@@ -751,7 +757,7 @@ export default {
 
     // Read the raw email to extract subject and body
     const rawEmail = await new Response(message.raw).text();
-    const subject = message.headers.get("subject") || "(no subject)";
+    const subject = decodeMimeWords(message.headers.get("subject") || "").replace(/[\r\n]+\s*/g, " ").trim() || "(no subject)";
 
     // Extract a plain text body from the raw email (simple approach)
     let body = "";
@@ -812,7 +818,8 @@ export default {
     // An email from the founder is an instruction for the AI: make it a task
     const owner = await env.DB.prepare(`SELECT email FROM "user" WHERE id = ?`).bind(company.user_id).first<{ email: string }>();
     const ownerEmail = (owner?.email || "").toLowerCase();
-    if (ownerEmail && isFromOwner(message, ownerEmail)) {
+    const fromFounder = !!ownerEmail && isFromOwner(message, ownerEmail);
+    if (fromFounder) {
       // Drop the quoted earlier conversation
       const fresh = body.split(/\r?\n(?:On .{5,200} wrote:|-{2,} ?Original Message|>)/)[0].trim().slice(0, 4000) || body.slice(0, 4000);
       await stub.fetch(
@@ -821,22 +828,39 @@ export default {
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
             title: `Founder email: ${subject.replace(/^(re|fwd?):\s*/i, "").slice(0, 80)}`,
-            description: `The founder emailed the company (subject "${subject}"):\n\n${fresh}\n\nDo what they ask if it is clear and possible with your tools. Then reply to the founder by email from the company address: what you did, or one short question if their request is unclear.`
+            description: `The founder emailed the company (subject "${subject}"):\n\n${fresh}\n\nDo what they ask if it is clear and possible with your tools (if they answer one of the cards waiting for them, decide it with decideCard). Then reply to the founder by email from the company address: what you did, or one short question if their request is unclear.`
           })
         })
       );
     }
-    await stub.fetch(
+    const stored = await stub.fetch(
       new Request("https://do/emails", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           subject,
           body,
-          from_addr: message.from,
-          to_addr: toAddr
+          // The From header's address (what a reply goes to), else the envelope
+          from_addr: addressIn(message.headers.get("from")) || message.from,
+          to_addr: toAddr,
+          reply_to: addressIn(message.headers.get("reply-to")) || undefined,
+          // Only the founder's mail may reach runs with all tools
+          origin: fromFounder ? "founder" : "external"
         })
       })
     );
+
+    // An email from a customer: the AI drafts a reply card for the founder
+    // (trial and paid companies only, limits in the DO; automated mail is skipped)
+    if (!fromFounder && stored.ok && !isAutomatedEmail(message.headers, message.from, `${company.slug}@openpolsia.com`, subject)) {
+      const { id: emailId } = (await stored.json()) as { id: string };
+      await stub.fetch(
+        new Request("https://do/inbound/customer-email", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ emailId })
+        })
+      );
+    }
   }
 };

@@ -1,0 +1,41 @@
+// Platform-wide daily caps (across all companies), stored in D1: a guard
+// against one bad day costing a lot, for things that start without the
+// founder (sign-up confirmations, AI runs for customer emails).
+
+export const DAILY_CAPS = {
+  /** Sign-up confirmation emails, all companies together. */
+  signup_confirmation: 200,
+  /** AI runs that draft replies to customer emails, all companies together. */
+  customer_email_run: 300
+} as const;
+export type CapKind = keyof typeof DAILY_CAPS;
+
+const CREATE = `CREATE TABLE IF NOT EXISTS daily_cap (day TEXT NOT NULL, kind TEXT NOT NULL, n INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (day, kind))`;
+
+/** Take one place of today's cap. False when the cap is reached or D1 fails
+ *  (these are optional extras, so they stop rather than run unbounded). */
+export async function reserveDailyCap(db: D1Database, kind: CapKind): Promise<boolean> {
+  const day = new Date().toISOString().slice(0, 10);
+  const reserve = () =>
+    db
+      .prepare(
+        `INSERT INTO daily_cap (day, kind, n) VALUES (?1, ?2, 1)
+         ON CONFLICT(day, kind) DO UPDATE SET n = n + 1 WHERE n < ?3
+         RETURNING n`
+      )
+      .bind(day, kind, DAILY_CAPS[kind])
+      .first();
+  try {
+    return !!(await reserve());
+  } catch (e) {
+    // The table comes with migrations/0013_daily_caps.sql; create it if
+    // that hasn't run yet
+    try {
+      await db.prepare(CREATE).run();
+      return !!(await reserve());
+    } catch (e2) {
+      console.error("reserveDailyCap failed", String(e2).slice(0, 200));
+      return false;
+    }
+  }
+}
