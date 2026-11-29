@@ -11,6 +11,7 @@ export function emailsPageHTML(company: Company) {
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Emails — ${cName} — Open Polsia</title>
+  <link rel="icon" type="image/svg+xml" href="/favicon.svg">
   <style>
     * { margin: 0; padding: 0; box-sizing: border-box; }
     body {
@@ -247,7 +248,7 @@ export function emailsPageHTML(company: Company) {
 <body>
   <div class="topbar">
     <div class="topbar-left">
-      <h1>Open Polsia</h1>
+      <h1 style="white-space:nowrap"><svg class="brand-mark" aria-hidden="true" viewBox="0 0 100 100" width="0.9em" height="0.9em" style="vertical-align:-0.08em;margin-right:0.3em;font-style:normal" fill="none" stroke="currentColor" stroke-width="9" stroke-linecap="round" stroke-linejoin="round"><path d="M62 10 H22 Q10 10 10 22 V78 Q10 90 22 90 H78 Q90 90 90 78 V38"/><path d="M76 10 H90 V24"/><circle cx="37" cy="45" r="7" fill="currentColor" stroke="none"/><circle cx="63" cy="45" r="7" fill="currentColor" stroke="none"/><path d="M36 64 Q50 74 64 64"/></svg>Open Polsia</h1>
       <span class="breadcrumb">/ <a href="/dashboard/${cId}">${cName}</a> / Emails</span>
     </div>
     <a href="/dashboard/${cId}">← Back to dashboard</a>

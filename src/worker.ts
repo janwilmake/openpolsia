@@ -12,6 +12,7 @@ import {
   updateSubscriptionQuantity,
   handleWebhook,
 } from "./stripe";
+import { faviconResponse } from "./brand";
 import indexPageHTML from "../public/index.html";
 import newPageHTML from "../public/new.html";
 import aboutPageHTML from "../public/about.html";
@@ -85,6 +86,11 @@ export default {
 
       // Document not found
       return new Response("Document not found", { status: 404 });
+    }
+
+    // Favicon (main domain only; company subdomains are handled above)
+    if (url.pathname === "/favicon.svg" || url.pathname === "/favicon.ico") {
+      return faviconResponse();
     }
 
     const auth = createAuth(env);
