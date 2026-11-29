@@ -1,4 +1,5 @@
 import { Company, escapeHtml } from "../types";
+import { needsYouHTML, pendingCount, NEEDS_YOU_CSS, NEEDS_YOU_SCRIPT } from "./needs-you";
 
 function dataCard(
   title: string,
@@ -97,6 +98,7 @@ export function dashboardHTML(
               ${dataCard("Documents", companyData.documents.slice(0, 5), (d: any) => `<a href="/dashboard/${cIdSafe}/documents#${escapeHtml(d.id)}" class="item-link"><strong>${escapeHtml(d.title)}</strong></a>`, `/dashboard/${cIdSafe}/documents`)}
             </div>
             <div class="col">
+              ${needsYouHTML(companyData.cards)}
               ${billing && !billing.hasActiveSubscription ? `
               <div class="section billing-card">
                 <h3>Business</h3>
@@ -132,7 +134,7 @@ export function dashboardHTML(
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Dashboard — Open Polsia</title>
+  <title>${(() => { const n = pendingCount(companyData?.cards); return n ? `(${n}) ` : ""; })()}Dashboard — Open Polsia</title>
   <link rel="icon" type="image/svg+xml" href="/favicon.svg">
   <style>
     * { margin: 0; padding: 0; box-sizing: border-box; }
@@ -585,6 +587,7 @@ export function dashboardHTML(
       .empty { color: #999; }
       .empty a { color: #e0e0e0; }
     }
+${NEEDS_YOU_CSS}
   </style>
 </head>
 <body>
@@ -1102,6 +1105,8 @@ export function dashboardHTML(
       return d.innerHTML;
     }
 
+    // --- "Needs you" cards ---
+${NEEDS_YOU_SCRIPT}
     // --- SSE auto-update ---
     function renderSection(title, items, renderItem, showAllHref) {
       var showAllLink = showAllHref ? '<a href="' + showAllHref + '" class="show-all">Manage →</a>' : '';
@@ -1169,11 +1174,15 @@ export function dashboardHTML(
             billingCardHtml = existingBillingCard.outerHTML;
           }
 
+          var needsYouHtml = renderNeedsYou(data.cards);
+          var cardState = saveCardState(el);
+
           el.innerHTML = '<div class="columns">'
             + '<div class="col">' + tasksHtml + '</div>'
             + '<div class="col">' + docsHtml + '</div>'
-            + '<div class="col">' + billingCardHtml + linksHtml + emailsHtml + '</div>'
+            + '<div class="col">' + needsYouHtml + billingCardHtml + linksHtml + emailsHtml + '</div>'
             + '</div>';
+          restoreCardState(cardState);
         });
     }
 

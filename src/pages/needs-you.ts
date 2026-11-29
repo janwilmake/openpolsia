@@ -1,0 +1,208 @@
+// The "Needs you" section of the dashboard: the founder's pending cards with
+// their buttons. needsYouHTML renders it on the server; NEEDS_YOU_SCRIPT
+// holds the same renderer for the browser (refreshDashboard) plus the button
+// handlers. Keep the two renderers in sync.
+import { escapeHtml } from "../types";
+
+const short = (s: string, n: number) => (s.length > n ? s.slice(0, n) + "…" : s);
+
+function btn(id: string, action: string, label: string, primary = false, extra = "") {
+  return `<button type="button" class="card-btn${primary ? " card-btn-primary" : ""}" data-card="${escapeHtml(id)}" data-action="${action}" onclick="cardAction(this)"${extra}>${label}</button>`;
+}
+
+function cardHTML(c: any): string {
+  const id = escapeHtml(c.id);
+  const p = c.payload || {};
+  const body = c.body ? `<div class="item-desc card-body" id="card-body-${id}">${escapeHtml(short(String(c.body), 400))}</div>` : `<div id="card-body-${id}"></div>`;
+  const error = c.result ? `<div class="card-error">${escapeHtml(short(String(c.result), 300))}</div>` : "";
+  let inner = "";
+  if (c.kind === "email_reply") {
+    inner = `<div class="item-meta">To: ${escapeHtml(String(p.to || ""))} · ${escapeHtml(String(p.subject || ""))}</div>
+      <textarea class="card-input" id="card-email-${id}" data-card-input rows="7">${escapeHtml(String(p.body || ""))}</textarea>
+      <div class="card-actions">${btn(c.id, "approve", "Send", true, ` data-to="${escapeHtml(String(p.to || ""))}"`)}${btn(c.id, "reject", "Reject")}</div>`;
+  } else if (c.kind === "post") {
+    const links = (c.links || [])
+      .map((l: any) => `<a class="card-btn" href="${escapeHtml(String(l.url))}" target="_blank" rel="noopener noreferrer">${escapeHtml(String(l.label))}</a>`)
+      .join("");
+    inner = `<div class="card-post" id="card-view-${id}">${escapeHtml(String(p.text || ""))}${p.link ? `\n\n${escapeHtml(String(p.link))}` : ""}</div>
+      <div class="card-edit" id="card-edit-${id}" style="display:none"><textarea class="card-input" id="card-text-${id}" data-card-input rows="6">${escapeHtml(String(p.text || ""))}</textarea>
+        <div class="card-actions">${btn(c.id, "save", "Save", true)}${btn(c.id, "edit", "Cancel")}</div></div>
+      <div class="card-actions" id="card-links-${id}">${links}${btn(c.id, "copy", "Copy text")}${btn(c.id, "edit", "Edit")}${btn(c.id, "done", "Mark as posted", true)}${btn(c.id, "reject", "Reject")}</div>`;
+  } else {
+    inner = `<div class="card-edit" id="card-edit-${id}" style="display:none"><textarea class="card-input" id="card-text-${id}" data-card-input rows="4">${escapeHtml(String(c.body || ""))}</textarea></div>
+      <textarea class="card-input" id="card-answer-${id}" data-card-input rows="2" placeholder="Your answer (optional)"></textarea>
+      <div class="card-actions">${btn(c.id, "approve", "Approve", true)}${btn(c.id, "edit", "Edit")}${btn(c.id, "reject", "Reject")}</div>`;
+  }
+  return `<div class="section-item card-item" id="card-${id}" data-kind="${escapeHtml(String(c.kind))}"><strong>${escapeHtml(String(c.title))}</strong>${body}${inner}<div class="card-error" id="card-error-${id}" style="display:none"></div>${error}</div>`;
+}
+
+/** Pending cards, or "" when nothing waits for the founder. */
+export function needsYouHTML(cards: any[] | undefined): string {
+  const pending = (cards || []).filter((c) => c.status === "pending");
+  if (!pending.length) return "";
+  return `<div class="section needs-you" id="needs-you"><h3>Needs you <span class="needs-count">${pending.length}</span></h3>${pending.map(cardHTML).join("")}</div>`;
+}
+
+export function pendingCount(cards: any[] | undefined): number {
+  return (cards || []).filter((c) => c.status === "pending").length;
+}
+
+export const NEEDS_YOU_CSS = `
+    .needs-you h3 { border-bottom-color: #c0392b; }
+    .needs-count { font-size: 12px; font-weight: 600; background: #c0392b; color: #fff; border-radius: 10px; padding: 1px 8px; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif; }
+    .card-body { white-space: pre-wrap; }
+    .card-post { white-space: pre-wrap; font-size: 13px; background: #f7f7f7; border-radius: 6px; padding: 8px 10px; margin-top: 8px; max-height: 180px; overflow-y: auto; word-break: break-word; }
+    .card-input { width: 100%; margin-top: 8px; padding: 8px 10px; border: 1px solid #ccc; border-radius: 6px; font: 13px/1.5 -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif; resize: vertical; background: #fff; color: #111; }
+    .card-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+    .card-btn { display: inline-block; padding: 5px 10px; border: 1px solid #ccc; border-radius: 4px; background: #fff; color: #111; font: 12px -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif; text-decoration: none; cursor: pointer; }
+    .card-btn:hover { background: #f5f5f5; }
+    .card-btn-primary { background: #111; color: #fff; border-color: #111; }
+    .card-btn-primary:hover { background: #333; }
+    .card-btn:disabled { opacity: 0.5; cursor: default; }
+    .card-error { margin-top: 6px; font-size: 12px; color: #c0392b; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif; }
+    @media (prefers-color-scheme: dark) {
+      .card-post { background: #1e1e1e; }
+      .card-input { background: #1e1e1e; color: #e0e0e0; border-color: #444; }
+      .card-btn { background: #1e1e1e; color: #e0e0e0; border-color: #444; }
+      .card-btn:hover { background: #2a2a2a; }
+      .card-btn-primary { background: #e0e0e0; color: #111; border-color: #e0e0e0; }
+      .card-btn-primary:hover { background: #ccc; }
+      .card-error { color: #e74c3c; }
+    }`;
+
+// Browser code (ES5, no template literals). Uses COMPANY_ID and
+// refreshDashboard() from the dashboard script.
+export const NEEDS_YOU_SCRIPT = String.raw`
+    function cardEsc(s) {
+      return String(s == null ? '' : s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+    }
+    function cardShort(s, n) { s = String(s || ''); return s.length > n ? s.slice(0, n) + '…' : s; }
+    function cardBtn(id, action, label, primary, extra) {
+      return '<button type="button" class="card-btn' + (primary ? ' card-btn-primary' : '') + '" data-card="' + cardEsc(id) + '" data-action="' + action + '" onclick="cardAction(this)"' + (extra || '') + '>' + label + '</button>';
+    }
+    function renderCard(c) {
+      var id = cardEsc(c.id);
+      var p = c.payload || {};
+      var body = c.body ? '<div class="item-desc card-body" id="card-body-' + id + '">' + cardEsc(cardShort(c.body, 400)) + '</div>' : '<div id="card-body-' + id + '"></div>';
+      var error = c.result ? '<div class="card-error">' + cardEsc(cardShort(c.result, 300)) + '</div>' : '';
+      var inner = '';
+      if (c.kind === 'email_reply') {
+        inner = '<div class="item-meta">To: ' + cardEsc(p.to) + ' · ' + cardEsc(p.subject) + '</div>'
+          + '<textarea class="card-input" id="card-email-' + id + '" data-card-input rows="7">' + cardEsc(p.body) + '</textarea>'
+          + '<div class="card-actions">' + cardBtn(c.id, 'approve', 'Send', true, ' data-to="' + cardEsc(p.to) + '"') + cardBtn(c.id, 'reject', 'Reject') + '</div>';
+      } else if (c.kind === 'post') {
+        var links = (c.links || []).map(function(l) {
+          return '<a class="card-btn" href="' + cardEsc(l.url) + '" target="_blank" rel="noopener noreferrer">' + cardEsc(l.label) + '</a>';
+        }).join('');
+        inner = '<div class="card-post" id="card-view-' + id + '">' + cardEsc(p.text) + (p.link ? '\n\n' + cardEsc(p.link) : '') + '</div>'
+          + '<div class="card-edit" id="card-edit-' + id + '" style="display:none"><textarea class="card-input" id="card-text-' + id + '" data-card-input rows="6">' + cardEsc(p.text) + '</textarea>'
+          + '<div class="card-actions">' + cardBtn(c.id, 'save', 'Save', true) + cardBtn(c.id, 'edit', 'Cancel') + '</div></div>'
+          + '<div class="card-actions" id="card-links-' + id + '">' + links + cardBtn(c.id, 'copy', 'Copy text') + cardBtn(c.id, 'edit', 'Edit') + cardBtn(c.id, 'done', 'Mark as posted', true) + cardBtn(c.id, 'reject', 'Reject') + '</div>';
+      } else {
+        inner = '<div class="card-edit" id="card-edit-' + id + '" style="display:none"><textarea class="card-input" id="card-text-' + id + '" data-card-input rows="4">' + cardEsc(c.body) + '</textarea></div>'
+          + '<textarea class="card-input" id="card-answer-' + id + '" data-card-input rows="2" placeholder="Your answer (optional)"></textarea>'
+          + '<div class="card-actions">' + cardBtn(c.id, 'approve', 'Approve', true) + cardBtn(c.id, 'edit', 'Edit') + cardBtn(c.id, 'reject', 'Reject') + '</div>';
+      }
+      return '<div class="section-item card-item" id="card-' + id + '" data-kind="' + cardEsc(c.kind) + '"><strong>' + cardEsc(c.title) + '</strong>' + body + inner
+        + '<div class="card-error" id="card-error-' + id + '" style="display:none"></div>' + error + '</div>';
+    }
+    function renderNeedsYou(cards) {
+      var pending = (cards || []).filter(function(c) { return c.status === 'pending'; });
+      document.title = (pending.length ? '(' + pending.length + ') ' : '') + 'Dashboard — Open Polsia';
+      if (!pending.length) return '';
+      return '<div class="section needs-you" id="needs-you"><h3>Needs you <span class="needs-count">' + pending.length + '</span></h3>' + pending.map(renderCard).join('') + '</div>';
+    }
+
+    // Keep what the founder typed (and open editors) when the dashboard re-renders
+    function saveCardState(root) {
+      var state = { values: {}, open: [], focus: null, sel: null };
+      root.querySelectorAll('[data-card-input]').forEach(function(i) {
+        if (i.value !== i.defaultValue) state.values[i.id] = i.value;
+      });
+      root.querySelectorAll('.card-edit').forEach(function(e) {
+        if (e.style.display !== 'none') state.open.push(e.id);
+      });
+      var a = document.activeElement;
+      if (a && a.hasAttribute && a.hasAttribute('data-card-input')) { state.focus = a.id; state.sel = [a.selectionStart, a.selectionEnd]; }
+      return state;
+    }
+    function restoreCardState(state) {
+      Object.keys(state.values).forEach(function(k) { var i = document.getElementById(k); if (i) i.value = state.values[k]; });
+      state.open.forEach(function(k) { var e = document.getElementById(k); if (e) setCardEditing(k.slice('card-edit-'.length), true, true); });
+      if (state.focus) { var f = document.getElementById(state.focus); if (f) { f.focus(); try { f.setSelectionRange(state.sel[0], state.sel[1]); } catch (e) {} } }
+    }
+
+    function setCardEditing(id, on, noFocus) {
+      var box = document.getElementById('card-edit-' + id);
+      if (!box) return;
+      box.style.display = on ? '' : 'none';
+      var view = document.getElementById('card-view-' + id) || document.getElementById('card-body-' + id);
+      if (view) view.style.display = on ? 'none' : '';
+      var links = document.getElementById('card-links-' + id);
+      if (links) links.style.display = on ? 'none' : '';
+      if (on && !noFocus) { var t = document.getElementById('card-text-' + id); if (t) t.focus(); }
+    }
+    function cardEditing(id) {
+      var box = document.getElementById('card-edit-' + id);
+      return !!box && box.style.display !== 'none';
+    }
+    function cardError(id, text) {
+      var e = document.getElementById('card-error-' + id);
+      if (!e) return;
+      e.textContent = text || '';
+      e.style.display = text ? '' : 'none';
+    }
+    function setCardBusy(id, busy) {
+      var item = document.getElementById('card-' + id);
+      if (item) item.querySelectorAll('button').forEach(function(b) { b.disabled = busy; });
+    }
+
+    function cardAction(btn) {
+      var id = btn.getAttribute('data-card');
+      var action = btn.getAttribute('data-action');
+      var item = document.getElementById('card-' + id);
+      if (!item || !COMPANY_ID) return;
+      var kind = item.getAttribute('data-kind');
+      var textBox = document.getElementById('card-text-' + id);
+
+      if (action === 'edit') { setCardEditing(id, !cardEditing(id)); return; }
+      if (action === 'copy') {
+        var text = textBox ? textBox.value : '';
+        if (navigator.clipboard) navigator.clipboard.writeText(text).then(function() { btn.textContent = 'Copied'; setTimeout(function() { btn.textContent = 'Copy text'; }, 1500); });
+        return;
+      }
+
+      var path = 'decide';
+      var req = { action: action };
+      if (action === 'save') {
+        path = 'edit';
+        req = { edits: { payload: { text: textBox ? textBox.value : '' } } };
+      } else if (kind === 'email_reply') {
+        var draft = document.getElementById('card-email-' + id);
+        if (draft) req.edits = { payload: { body: draft.value } };
+        if (action === 'approve' && !confirm('Send this email to ' + (btn.getAttribute('data-to') || 'the customer') + '?')) return;
+      } else if (kind === 'post') {
+        if (cardEditing(id) && textBox) req.edits = { payload: { text: textBox.value } };
+      } else {
+        var answer = document.getElementById('card-answer-' + id);
+        if (answer && answer.value.trim()) req.answer = answer.value.trim();
+        if (cardEditing(id) && textBox) req.edits = { body: textBox.value };
+      }
+      if (action === 'reject' && !confirm('Reject this card?')) return;
+
+      cardError(id, '');
+      setCardBusy(id, true);
+      fetch('/api/company/' + COMPANY_ID + '/cards/' + encodeURIComponent(id) + '/' + path, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        body: JSON.stringify(req)
+      }).then(function(r) { return r.json().then(function(j) { return { ok: r.ok, j: j }; }); })
+        .then(function(res) {
+          if (!res.ok) { setCardBusy(id, false); cardError(id, (res.j && res.j.error) || 'Something went wrong, please try again.'); return; }
+          if (path === 'edit') { var ta = document.getElementById('card-text-' + id); if (ta) ta.defaultValue = ta.value; setCardEditing(id, false); }
+          refreshDashboard();
+        })
+        .catch(function() { setCardBusy(id, false); cardError(id, 'Network error, please try again.'); });
+    }
+`;

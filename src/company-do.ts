@@ -3,13 +3,32 @@ import type { Env } from "./types";
 import { runOperator, executeOperatorTask, type OperatorContext } from "./llm-operator";
 import { recordFailure } from "./metrics";
 import { siteSummary } from "./site";
+import {
+  CARD_TABLE_SQL,
+  listCards,
+  decideCard,
+  editCard,
+  customerEmailTask,
+  MAX_CUSTOMER_EMAIL_TASKS_PER_DAY,
+  type CardEdits
+} from "./cards";
+import { sendCompanyEmail } from "./mail";
 
 const WEEKLY_UPDATE_TITLE = "Weekly update for the founder";
-const WEEKLY_UPDATE_DESCRIPTION = `Send the founder a short update email from the company address to the founder's email address. Include:
+// The first version, without cards: unchanged copies are updated in ensureInit
+const WEEKLY_UPDATE_DESCRIPTION_V1 = `Send the founder a short update email from the company address to the founder's email address. Include:
 1. Results: website visitors, sign-ups and top traffic sources for the last 7 days (use getWebsiteStats); compare with the week before when you can.
 2. What you did since the last update, in a few bullets.
 3. One to three things the founder can do this week in under 15 minutes each, ready to use: for example a post with the exact text and where to post it, a message to send to a specific person or group, or a decision only they can make.
 4. If the website has sign-ups but no way to pay yet, propose a concrete pre-order offer (what the buyer gets, when, for how much) and ask the founder for a payment link.
+Keep it short and specific, and end with a link to their dashboard: https://openpolsia.com/dashboard
+This weekly task runs while the company has an active trial or subscription; the founder can change or delete it.`;
+const WEEKLY_UPDATE_DESCRIPTION = `Send the founder a short update email from the company address to the founder's email address. First propose the actions of point 4 as cards (proposeCard; check listCards so you don't repeat cards that are still waiting), then write the email. Include:
+1. If cards are waiting for the founder, start with "You have N things waiting for you" (N = the number of cards waiting, including the new ones), name each in one line, and link to their dashboard.
+2. Results: website visitors, sign-ups and top traffic sources for the last 7 days (use getWebsiteStats); compare with the week before when you can.
+3. What you did since the last update, in a few bullets.
+4. One to three things the founder can do this week in under 15 minutes each, each as a ready-to-use card: a post with the exact text (kind post), a reply to a customer (email_reply), or a decision only they can make (decision).
+5. If the website has sign-ups but no way to pay yet, propose a concrete pre-order offer (what the buyer gets, when, for how much) as a decision card, and ask the founder for a payment link.
 Keep it short and specific, and end with a link to their dashboard: https://openpolsia.com/dashboard
 This weekly task runs while the company has an active trial or subscription; the founder can change or delete it.`;
 
@@ -105,6 +124,7 @@ export class CompanyDO extends DurableObject<Env> {
         PRIMARY KEY (day, host)
       );
     `);
+    sql.exec(CARD_TABLE_SQL);
 
     // Migrate: add missing columns
     const migrations: [string, string, string][] = [
@@ -130,6 +150,13 @@ export class CompanyDO extends DurableObject<Env> {
         }
       }
     }
+
+    // Weekly updates the founder didn't change now propose cards
+    sql.exec(
+      "UPDATE task SET description = ? WHERE routine = 'weekly_update' AND description = ?",
+      WEEKLY_UPDATE_DESCRIPTION,
+      WEEKLY_UPDATE_DESCRIPTION_V1
+    );
 
     // Drop log table if it exists (replaced by chat_message types)
     sql.exec("DROP TABLE IF EXISTS log");
@@ -178,6 +205,7 @@ export class CompanyDO extends DurableObject<Env> {
       sql.exec("DELETE FROM site_day");
       sql.exec("DELETE FROM site_visitor");
       sql.exec("DELETE FROM site_ref");
+      sql.exec("DELETE FROM card");
       await this.ctx.storage.deleteAll();
       return Response.json({ ok: true });
     }
@@ -234,6 +262,7 @@ export class CompanyDO extends DurableObject<Env> {
         );
         sql.exec("UPDATE site_day SET signups = signups + 1 WHERE day = ?", day);
         this.notifySSE("update", { type: "site" });
+        this.ctx.waitUntil(this.sendSignupConfirmation(email));
       }
       return Response.json({ ok: true });
     }
@@ -425,7 +454,67 @@ export class CompanyDO extends DurableObject<Env> {
       const emails = [...sql.exec("SELECT * FROM email ORDER BY created_at DESC")];
       const logs = [...sql.exec("SELECT * FROM chat_message WHERE type IN ('tool_call', 'tool_result') ORDER BY created_at DESC")];
       const site = siteSummary(sql, 7, 5);
-      return Response.json({ documents, tasks, chat, emails, logs, site });
+      const cards = listCards(sql, await this.slug(request));
+      return Response.json({ documents, tasks, chat, emails, logs, site, cards });
+    }
+
+    // --- "Needs you" cards (see cards.ts) ---
+    if (url.pathname === "/cards" && request.method === "GET") {
+      return Response.json({ cards: listCards(sql, await this.slug(request)) });
+    }
+
+    const cardMatch = url.pathname.match(/^\/cards\/([^/]+)\/(decide|edit)$/);
+    if (cardMatch && request.method === "POST") {
+      const b = await request.json<{ action?: string; edits?: CardEdits; answer?: string }>().catch(() => ({}) as any);
+      const edits = b.edits && typeof b.edits === "object" ? b.edits : undefined;
+      if (cardMatch[2] === "edit") {
+        const out = editCard(sql, await this.slug(request), cardMatch[1], edits || {});
+        if ("error" in out) return Response.json(out, { status: 400 });
+        this.notifySSE("update", { type: "card" });
+        return Response.json(out);
+      }
+      const out = await decideCard(
+        {
+          sql,
+          resendApiKey: this.env.RESEND_API_KEY,
+          companySlug: await this.slug(request),
+          companyName: request.headers.get("x-company-name") || ((await this.ctx.storage.get("companyName")) as string) || "Open Polsia"
+        },
+        cardMatch[1],
+        String(b.action || ""),
+        edits,
+        typeof b.answer === "string" ? b.answer : undefined
+      );
+      if ("error" in out) {
+        if (out.card) this.notifySSE("update", { type: "card" });
+        return Response.json(out, { status: 400 });
+      }
+      if (out.card.kind === "email_reply") this.notifySSE("update", { type: "email" });
+      this.notifySSE("update", { type: "card" });
+      // The AI acts on the founder's decision in a follow-up task
+      if (out.followUp) await this.addTask(out.followUp.title, out.followUp.description);
+      return Response.json({ card: out.card });
+    }
+
+    // An email from a customer (not the founder): the AI drafts a reply card.
+    // Internal: called by the worker's email handler, blocked in the owner proxy.
+    if (url.pathname === "/inbound/customer-email" && request.method === "POST") {
+      const b = await request.json<{ emailId: string; from: string; replyTo?: string; subject: string }>();
+      const day = new Date().toISOString().slice(0, 10);
+      const count = ((await this.ctx.storage.get("customerEmailTasks")) as { day: string; n: number } | undefined) || { day, n: 0 };
+      const n = count.day === day ? count.n : 0;
+      if (n >= MAX_CUSTOMER_EMAIL_TASKS_PER_DAY) return Response.json({ skipped: "daily limit" });
+      await this.ctx.storage.put("customerEmailTasks", { day, n: n + 1 });
+      const slug = await this.slug(request);
+      const t = customerEmailTask({
+        emailId: b.emailId,
+        from: b.from || "",
+        replyTo: b.replyTo || "",
+        subject: b.subject || "",
+        companyAddr: `${slug}@openpolsia.com`
+      });
+      const id = await this.addTask(t.title, t.description);
+      return Response.json({ id });
     }
 
     // GET /sse — Server-Sent Events stream
@@ -703,6 +792,48 @@ export class CompanyDO extends DurableObject<Env> {
     }
 
     return new Response("Not found", { status: 404 });
+  }
+
+  /** The company slug: from the owner proxy's header, else the stored one. */
+  private async slug(request: Request): Promise<string> {
+    return request.headers.get("x-company-slug") || ((await this.ctx.storage.get("companySlug")) as string) || "unknown";
+  }
+
+  /** Create a one-off task and start the task runner. */
+  private async addTask(title: string, description: string): Promise<string> {
+    const id = crypto.randomUUID();
+    this.ctx.storage.sql.exec(
+      "INSERT INTO task (id, title, description, status, created_at) VALUES (?, ?, ?, 'todo', ?)",
+      id,
+      title,
+      description,
+      new Date().toISOString()
+    );
+    this.notifySSE("update", { type: "task" });
+    await this.ctx.storage.setAlarm(Date.now() + 1000);
+    return id;
+  }
+
+  /** A short plain-text confirmation for a new website sign-up, sent from the
+   *  company address without an AI call. Counts toward the daily email
+   *  limit and is skipped silently when the limit is reached. */
+  private async sendSignupConfirmation(to: string) {
+    const companySlug = (await this.ctx.storage.get("companySlug")) as string;
+    const companyName = ((await this.ctx.storage.get("companyName")) as string) || "";
+    if (!companySlug || !companyName || !this.env.RESEND_API_KEY) return;
+    try {
+      const out = await sendCompanyEmail(
+        { sql: this.ctx.storage.sql, resendApiKey: this.env.RESEND_API_KEY, companySlug, companyName },
+        {
+          to,
+          subject: `Thanks for signing up for ${companyName}`,
+          body: `Hi,\n\nThanks for signing up for ${companyName}! We'll let you know when there's news.\n\nGot a question? Just reply to this email.\n\n${companyName}`
+        }
+      );
+      if ("sent" in out) this.notifySSE("update", { type: "email" });
+    } catch (e) {
+      console.error("signup confirmation failed", String(e).slice(0, 200));
+    }
   }
 
   private getRecurrenceMs(recurrence: string | null): number | null {

@@ -34,8 +34,12 @@ export async function visitorHash(request: Request, companyId: string, pepper: s
   return [...new Uint8Array(digest)].slice(0, 16).map((b) => b.toString(16).padStart(2, "0")).join("");
 }
 
-/** The site that sent the visitor, or null for direct visits and own pages. */
+/** The site that sent the visitor, or null for direct visits and own pages.
+ *  A source tag in the link (?ref=x, added to links in post cards) wins
+ *  over the Referer header, which many apps strip. */
 export function referrerHost(request: Request): string | null {
+  const tag = (new URL(request.url).searchParams.get("ref") || "").trim().toLowerCase();
+  if (/^[a-z0-9][a-z0-9._-]{0,39}$/.test(tag)) return tag;
   const ref = request.headers.get("referer");
   if (!ref) return null;
   try {

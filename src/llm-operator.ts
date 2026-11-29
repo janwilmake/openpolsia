@@ -37,6 +37,15 @@ const modelFor = (ctx: OperatorContext) =>
 import { Bash } from "just-bash";
 import { z } from "zod/v4";
 import { siteSummary } from "./site";
+import { sendCompanyEmail } from "./mail";
+import {
+  CARD_KINDS,
+  CUSTOMER_EMAIL_TASK_PREFIX,
+  cardsPromptSection,
+  createCard,
+  decideCard,
+  listCards
+} from "./cards";
 
 export interface OperatorContext {
   sql: any;
@@ -120,17 +129,19 @@ Recent Emails:
 ${emailList}
 
 ${siteLine}
-Any form on the company website with an email field saves sign-ups automatically (no extra JavaScript or form action needed); the founder sees them on the dashboard. Use getWebsiteStats for details and the list of sign-ups.
+Any form on the company website with an email field saves sign-ups automatically (no extra JavaScript or form action needed), and each new sign-up gets a short confirmation email from the company address; the founder sees them on the dashboard. Use getWebsiteStats for details and the list of sign-ups.
+
+${cardsPromptSection(sql)}
 
 How to help the founder:
 - Only say you did something (posted, published, listed, sent, registered, messaged, deployed) when one of your tool calls actually did it. If the founder has to do it, say so plainly and give them what they need.
 - When the work of a task is done, mark it completed with editTask (status "completed"), so the founder doesn't see it as failed.
 - The founder has about 15 minutes a day and may have no business or AI experience. Explain simply, and steer by results (visitors, sign-ups, revenue), not by documents.
-- You can't post on social media or message people outside this company's email. For that, write ready-to-use texts and say exactly where to post them or whom to send them to, so the founder only has to copy and paste.
+- You can't post on social media or message people outside this company's email. For a post, propose a post card with the ready-to-use text; for a message to a specific person or group elsewhere, put it in a card (kind other) and say exactly whom to send it to, so the founder only has to click or copy and paste.
 - Outreach email to people who don't know the company yet is allowed, at most 20 emails a day per company: make every email personal and relevant to that recipient (never a mass mailing), say who you are and why you write to them, and end with one line saying they can reply "no thanks" and won't be emailed again. Respect that: never email someone again who said no.
 - Revenue: once there are sign-ups or clear interest, propose a concrete pre-order offer tied to a deliverable (what the buyer gets, when, for how much). OpenPolsia can't take payments for the company yet, so ask the founder to create a payment link (Stripe Payment Links, Gumroad or Lemon Squeezy; about 5 minutes) and paste it in the chat, then add a pre-order button with that link to the website. Encourage it: a first sale is the strongest proof that the idea works.
 
-The user's name is ${ctx.userName || "unknown"} and their Google email is ${ctx.userEmail || "unknown"}.
+The user's name is ${ctx.userName || "unknown"} and their Google email is ${ctx.userEmail || "unknown"}. Their dashboard for this company: https://openpolsia.com/dashboard/${ctx.companyId}
 
 Use the available tools to fulfill the user's requests. Be concise and action-oriented.
 When creating documents, use descriptive titles.
@@ -323,53 +334,9 @@ function createTools(ctx: OperatorContext) {
         body: z.string().describe("Email body (plain text)")
       }),
       execute: async ({ to, subject, body }) => {
-        const fromAddr = `${ctx.companySlug}@openpolsia.com`;
-
-        const addr = (to.match(/[^\s<>@]+@[^\s<>@]+/)?.[0] || "").toLowerCase();
-        if (!addr) return { error: "Not sent: no valid recipient address." };
-        const today = new Date().toISOString().slice(0, 10);
-        const sentToday = ([...sql.exec(
-          "SELECT COUNT(*) AS n FROM email WHERE from_addr = ? AND created_at >= ?",
-          fromAddr,
-          today
-        )][0] as any).n;
-        // Max 20 emails a day per company, to protect deliverability for all
-        if (sentToday >= 20) return { error: "Not sent: this company already sent 20 emails today (the daily limit). Try again tomorrow." };
-
-        const resendRes = await fetch("https://api.resend.com/emails", {
-          method: "POST",
-          headers: {
-            Authorization: `Bearer ${ctx.resendApiKey}`,
-            "Content-Type": "application/json"
-          },
-          body: JSON.stringify({
-            from: `${ctx.companyName} <${fromAddr}>`,
-            to: [to],
-            subject,
-            text: body
-          })
-        });
-
-        if (!resendRes.ok) {
-          const err = await resendRes.text();
-          return { error: "Failed to send email", details: err };
-        }
-
-        const emailId = crypto.randomUUID();
-        const now = new Date().toISOString();
-        sql.exec(
-          "INSERT INTO email (id, subject, body, from_addr, to_addr, created_at) VALUES (?, ?, ?, ?, ?, ?)",
-          emailId,
-          subject,
-          body,
-          fromAddr,
-          to,
-          now
-        );
-
-        const resendData = (await resendRes.json()) as any;
-        ctx.onDataChange?.("email");
-        return { sent: true, resend_id: resendData.id, email_id: emailId };
+        const out = await sendCompanyEmail(ctx, { to, subject, body });
+        if ("sent" in out) ctx.onDataChange?.("email");
+        return out;
       }
     }),
 
@@ -399,6 +366,63 @@ function createTools(ctx: OperatorContext) {
             )
           ]
         };
+      }
+    }),
+
+    proposeCard: tool({
+      description:
+        "Put something the founder must do or approve on their dashboard as a card (\"Needs you\"): a post to publish, a reply to a customer, an offer or price, a decision. Keep it short and ready to use.",
+      inputSchema: z.object({
+        kind: z.enum(CARD_KINDS).describe("post, email_reply, decision or other"),
+        title: z.string().describe("Short title, e.g. 'Reply to Anna about pricing' (max 120 chars)"),
+        body: z.string().default("").describe("One or two lines of context for the founder: why, and what happens when they approve"),
+        payload: z
+          .object({
+            to: z.string().optional().describe("email_reply: recipient address"),
+            subject: z.string().optional().describe("email_reply: subject"),
+            body: z.string().optional().describe("email_reply: the full draft email (plain text)"),
+            inReplyToEmailId: z.string().optional().describe("email_reply: id of the email being answered (fills in to and subject when omitted)"),
+            text: z.string().optional().describe("post: the exact text to post"),
+            link: z.string().optional().describe("post: a link to share, usually the company website"),
+            title: z.string().optional().describe("post: a title for Reddit"),
+            channels: z.array(z.enum(["x", "linkedin", "reddit", "facebook"])).optional().describe("post: where it fits (default all)")
+          })
+          .passthrough()
+          .default({})
+          .describe("Kind-specific data. decision/other may carry any small fields, e.g. {price, offer}")
+      }),
+      execute: async ({ kind, title, body, payload }) => {
+        const out = createCard(sql, ctx.companySlug, { kind, title, body, payload });
+        if ("card" in out) ctx.onDataChange?.("card");
+        return out;
+      }
+    }),
+
+    listCards: tool({
+      description:
+        "List the founder's cards: the ones waiting for them first, then the 20 most recently decided (status approved, rejected or done; result holds their answer or the email send result).",
+      inputSchema: z.object({}),
+      execute: async () => ({ cards: listCards(sql, ctx.companySlug) })
+    }),
+
+    decideCard: tool({
+      description:
+        "Decide a card for the founder, only when they clearly said so in chat or by email. approve sends an email_reply or approves a decision; reject drops it; done marks a post as posted or a card as handled.",
+      inputSchema: z.object({
+        id: z.string().describe("Card id"),
+        action: z.enum(["approve", "reject", "done"]),
+        answer: z.string().optional().describe("The founder's answer or comment, stored with the card"),
+        edits: z
+          .object({
+            body: z.string().optional().describe("New card body"),
+            payload: z.record(z.string(), z.any()).optional().describe("Payload fields to change, e.g. {body: '...'} for an email_reply draft")
+          })
+          .optional()
+      }),
+      execute: async ({ id, action, answer, edits }) => {
+        const out = await decideCard(ctx, id, action, edits, answer);
+        if (out.card) ctx.onDataChange?.(out.card.kind === "email_reply" ? "email" : "card");
+        return out;
       }
     }),
 
@@ -666,7 +690,7 @@ export function runOperator(
       );
       // Free plan: a chat reply that changed something costs 1 credit
       if (ctx.chatChargesCredit && ctx.onTaskCreditUsed) {
-        const writes = new Set(["writeFile", "createTask", "editTask", "sendMail", "updateCompany", "sendMessage"]);
+        const writes = new Set(["writeFile", "createTask", "editTask", "sendMail", "updateCompany", "sendMessage", "proposeCard", "decideCard"]);
         if (event.steps.some((st) => (st.toolCalls || []).some((tc: any) => writes.has(tc.toolName)))) {
           await ctx.onTaskCreditUsed();
         }
@@ -783,6 +807,12 @@ export async function executeOperatorTask(
   const anthropic = createAnthropic({ apiKey: ctx.anthropicApiKey });
   const systemPrompt = buildSystemPrompt(ctx);
   const tools = ctx.subscriptionActive || ctx.setupTask ? createTools(ctx) : {};
+  // A customer email is untrusted input: that task drafts a reply card for
+  // the founder, and can't send email or decide cards itself
+  if (taskTitle.startsWith(CUSTOMER_EMAIL_TASK_PREFIX)) {
+    delete (tools as Record<string, unknown>).sendMail;
+    delete (tools as Record<string, unknown>).decideCard;
+  }
   const model = modelFor(ctx);
   const sql = ctx.sql;
 

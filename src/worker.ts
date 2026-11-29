@@ -16,6 +16,7 @@ import { faviconResponse } from "./brand";
 import { handleAdmin } from "./admin";
 import { sendDailyReport, checkHealth } from "./monitor";
 import { SIGNUP_PATH, isCountable, visitorHash, referrerHost, injectSignupScript, readSignup, thanksPage } from "./site";
+import { isAutomatedEmail } from "./cards";
 
 const DAILY_REPORT_CRON = "0 7 * * *";
 import indexPageHTML from "../public/index.html";
@@ -380,6 +381,7 @@ export default {
       // Internal DO routes that owners can't call directly
       if (
         (doPath === "/tasks" && request.method === "POST") ||
+        doPath.startsWith("/inbound/") ||
         (doPath.startsWith("/site/") && doPath !== "/site/stats" && doPath !== "/site/leads.csv")
       ) {
         return Response.json({ error: "Not found" }, { status: 404 });
@@ -687,7 +689,8 @@ export default {
     const owner = await env.DB.prepare(`SELECT email FROM "user" WHERE id = ?`).bind(company.user_id).first<{ email: string }>();
     const fromHeader = (message.headers.get("from") || "").toLowerCase();
     const ownerEmail = (owner?.email || "").toLowerCase();
-    if (ownerEmail && (message.from.toLowerCase() === ownerEmail || fromHeader.includes(ownerEmail))) {
+    const fromFounder = !!ownerEmail && (message.from.toLowerCase() === ownerEmail || fromHeader.includes(ownerEmail));
+    if (fromFounder) {
       // Drop the quoted earlier conversation
       const fresh = body.split(/\r?\n(?:On .{5,200} wrote:|-{2,} ?Original Message|>)/)[0].trim().slice(0, 4000) || body.slice(0, 4000);
       await stub.fetch(
@@ -696,12 +699,12 @@ export default {
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
             title: `Founder email: ${subject.replace(/^(re|fwd?):\s*/i, "").slice(0, 80)}`,
-            description: `The founder emailed the company (subject "${subject}"):\n\n${fresh}\n\nDo what they ask if it is clear and possible with your tools. Then reply to the founder by email from the company address: what you did, or one short question if their request is unclear.`
+            description: `The founder emailed the company (subject "${subject}"):\n\n${fresh}\n\nDo what they ask if it is clear and possible with your tools (if they answer one of the cards waiting for them, decide it with decideCard). Then reply to the founder by email from the company address: what you did, or one short question if their request is unclear.`
           })
         })
       );
     }
-    await stub.fetch(
+    const stored = await stub.fetch(
       new Request("https://do/emails", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -713,5 +716,20 @@ export default {
         })
       })
     );
+
+    // An email from a customer: the AI drafts a reply card for the founder
+    // (at most 10 a day per company; automated mail is skipped)
+    if (!fromFounder && stored.ok && !isAutomatedEmail(message.headers, message.from, `${company.slug}@openpolsia.com`)) {
+      const { id: emailId } = (await stored.json()) as { id: string };
+      const addrOf = (h: string | null) => (h || "").match(/[^\s<>@",;]+@[^\s<>@",;]+\.[^\s<>@",;]+/)?.[0] || "";
+      const replyTo = addrOf(message.headers.get("reply-to")) || addrOf(message.headers.get("from")) || message.from;
+      await stub.fetch(
+        new Request("https://do/inbound/customer-email", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ emailId, from: message.headers.get("from") || message.from, replyTo, subject })
+        })
+      );
+    }
   }
 };
