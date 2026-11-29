@@ -16,6 +16,7 @@ import { faviconResponse } from "./brand";
 import { handleAdmin } from "./admin";
 import { sendDailyReport, checkHealth } from "./monitor";
 import { SIGNUP_PATH, isCountable, visitorHash, referrerHost, injectSignupScript, readSignup, thanksPage } from "./site";
+import { isImageTitle, imageResponse } from "./images";
 
 const DAILY_REPORT_CRON = "0 7 * * *";
 import indexPageHTML from "../public/index.html";
@@ -23,6 +24,7 @@ import newPageHTML from "../public/new.html";
 import aboutPageHTML from "../public/about.html";
 import termsPageHTML from "../public/terms.html";
 import privacyPageHTML from "../public/privacy.html";
+import pricingPageHTML from "../public/pricing.html";
 
 export { CompanyDO } from "./company-do";
 export type { Env } from "./types";
@@ -103,6 +105,8 @@ export default {
           title: string;
           content: string;
         };
+        // Images are stored as base64 and served as bytes (not counted as visits)
+        if (isImageTitle(docPath)) return imageResponse(doc.content, docPath);
         // Guess content type from the path
         const contentType = docPath.endsWith(".html")
           ? "text/html;charset=utf-8"
@@ -588,7 +592,8 @@ export default {
       "/new": newPageHTML,
       "/about": aboutPageHTML,
       "/terms": termsPageHTML,
-      "/privacy": privacyPageHTML
+      "/privacy": privacyPageHTML,
+      "/pricing": pricingPageHTML
     };
     const staticPage = staticPages[url.pathname];
     if (staticPage) {
