@@ -114,6 +114,37 @@ export default {
       return adminMetricsResponse(env);
     }
 
+    // --- Owner-only: AI activity counts per week across companies (batched) ---
+    if (url.pathname === "/admin/ai-activity" && request.method === "GET") {
+      const session = await auth.api.getSession({ headers: request.headers });
+      const admins = (env.ADMIN_EMAILS || "")
+        .split(",")
+        .map((e) => e.trim().toLowerCase())
+        .filter(Boolean);
+      if (!session || !admins.includes((session.user.email || "").toLowerCase())) {
+        return new Response("Not found", { status: 404 });
+      }
+      const offset = Number(url.searchParams.get("offset") || 0);
+      const limit = Math.min(Number(url.searchParams.get("limit") || 100), 200);
+      const companies = await env.DB.prepare(
+        `SELECT id FROM company ORDER BY created_at LIMIT ? OFFSET ?`
+      )
+        .bind(limit, offset)
+        .all<{ id: string }>();
+      const results = await Promise.all(
+        (companies.results ?? []).map(async (c) => {
+          try {
+            const stub = env.COMPANY_DO.get(env.COMPANY_DO.idFromName(c.id));
+            const res = await stub.fetch(new Request("https://do/stats"));
+            return res.ok ? await res.json() : null;
+          } catch {
+            return null;
+          }
+        })
+      );
+      return Response.json({ offset, count: companies.results?.length ?? 0, results });
+    }
+
     // --- Stripe webhook (no auth, signature verified) ---
     if (url.pathname === "/api/webhooks/stripe" && request.method === "POST") {
       return handleWebhook(env, request);
