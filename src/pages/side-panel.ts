@@ -2,7 +2,8 @@
 // - Tasks: one-off tasks, title and status only; done ones folded away.
 // - Routines: tasks with a recurrence, with their schedule and an on/off
 //   switch (POST /api/company/:id/tasks/:taskId/toggle, see routines.ts).
-// - Documents: titles grouped by folder; images folded away.
+// - Documents: titles grouped by folder (images too, like any document);
+//   a big folder folds away.
 // The *PaneHTML functions render on the server; SIDE_PANEL_SCRIPT holds the
 // same renderers for the browser (refreshDashboard) plus the handlers. Keep
 // the two in sync: they must give the same HTML for the same data.
@@ -67,22 +68,21 @@ export function routinesPaneHTML(tasks: any[] | undefined, cId: string): string 
   return `<ul class="routine-list">${list.map((t) => routineRow(t, cId)).join("")}</ul><div class="pane-note">A routine that is off doesn&#39;t run and uses no credits.</div>`;
 }
 
-function isImage(title: string) {
-  return /\.(jpe?g|png|webp)$/i.test(title);
-}
-
-/** Folder of a document: "" (top level), "website/", "apps/<name>/", any
- *  other first folder, or "images" (all images, wherever they are). */
+/** Folder of a document, images included: "" (top level), "website/",
+ *  "apps/<name>/" or any other first folder. Deeper paths stay in the name
+ *  (apps/site/images/hero.jpg is "images/hero.jpg" in "apps/site/"). */
 function docFolder(title: string): string {
-  if (isImage(title)) return "images";
   const parts = title.split("/");
   if (parts[0] === "apps" && parts.length > 2) return "apps/" + parts[1] + "/";
   return parts.length > 1 && parts[0] ? parts[0] + "/" : "";
 }
 
 function folderRank(f: string): number {
-  return f === "" ? 0 : f === "apps/site/" ? 1 : f.indexOf("apps/") === 0 ? 2 : f === "website/" ? 8 : f === "images" ? 9 : 5;
+  return f === "" ? 0 : f === "apps/site/" ? 1 : f.indexOf("apps/") === 0 ? 2 : f === "website/" ? 8 : 5;
 }
+
+/** A folder with more documents than this is folded (details) */
+const MAX_OPEN_FOLDER = 12;
 
 const cmp = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
 
@@ -100,15 +100,14 @@ export function documentsPaneHTML(documents: any[] | undefined, cId: string): st
       const items = groups[f]
         .map((d) => {
           const title = String(d.title);
-          const name = f === "images" ? title.slice(title.lastIndexOf("/") + 1) : title.slice(f.length);
-          return { d, name };
+          return { d, name: title.slice(f.length) };
         })
         .sort((a, b) => cmp(a.name.toLowerCase(), b.name.toLowerCase()) || cmp(a.name, b.name))
         .map(({ d, name }) => `<li><a class="doc-row" href="/dashboard/${cId}/documents#${esc(d.id)}" title="${esc(d.title)}">${esc(name)}</a></li>`)
         .join("");
       const ul = `<ul class="doc-list">${items}</ul>`;
       if (f === "") return ul;
-      if (f === "images") return `<details class="pane-group" data-key="docs-images"><summary>Images (${groups[f].length})</summary>${ul}</details>`;
+      if (groups[f].length > MAX_OPEN_FOLDER) return `<details class="pane-group doc-folder" data-key="${esc("docs-" + f)}"><summary class="doc-folder-name">${esc(f)} (${groups[f].length})</summary>${ul}</details>`;
       return `<div class="doc-folder"><div class="doc-folder-name">${esc(f)}</div>${ul}</div>`;
     })
     .join("");
@@ -243,14 +242,12 @@ export const SIDE_PANEL_SCRIPT = String.raw`
       if (!list.length) return '<div class="pane-empty">No routines yet. Ask in the chat, for example: every Monday, send me a short update.</div>';
       return '<ul class="routine-list">' + list.map(function(t) { return sideRoutineRow(t, cId); }).join('') + '</ul><div class="pane-note">A routine that is off doesn&#39;t run and uses no credits.</div>';
     }
-    function sideIsImage(title) { return /\.(jpe?g|png|webp)$/i.test(title); }
     function sideDocFolder(title) {
-      if (sideIsImage(title)) return 'images';
       var parts = title.split('/');
       if (parts[0] === 'apps' && parts.length > 2) return 'apps/' + parts[1] + '/';
       return parts.length > 1 && parts[0] ? parts[0] + '/' : '';
     }
-    function sideFolderRank(f) { return f === '' ? 0 : f === 'apps/site/' ? 1 : f.indexOf('apps/') === 0 ? 2 : f === 'website/' ? 8 : f === 'images' ? 9 : 5; }
+    function sideFolderRank(f) { return f === '' ? 0 : f === 'apps/site/' ? 1 : f.indexOf('apps/') === 0 ? 2 : f === 'website/' ? 8 : 5; }
     function sideCmp(a, b) { return a < b ? -1 : a > b ? 1 : 0; }
     function renderDocumentsPane(documents, cId) {
       var docs = documents || [];
@@ -261,13 +258,13 @@ export const SIDE_PANEL_SCRIPT = String.raw`
       var html = folders.map(function(f) {
         var items = groups[f].map(function(d) {
           var title = String(d.title);
-          return { d: d, name: f === 'images' ? title.slice(title.lastIndexOf('/') + 1) : title.slice(f.length) };
+          return { d: d, name: title.slice(f.length) };
         }).sort(function(a, b) { return sideCmp(a.name.toLowerCase(), b.name.toLowerCase()) || sideCmp(a.name, b.name); })
           .map(function(x) { return '<li><a class="doc-row" href="/dashboard/' + cId + '/documents#' + sideEsc(x.d.id) + '" title="' + sideEsc(x.d.title) + '">' + sideEsc(x.name) + '</a></li>'; })
           .join('');
         var ul = '<ul class="doc-list">' + items + '</ul>';
         if (f === '') return ul;
-        if (f === 'images') return '<details class="pane-group" data-key="docs-images"><summary>Images (' + groups[f].length + ')</summary>' + ul + '</details>';
+        if (groups[f].length > 12) return '<details class="pane-group doc-folder" data-key="' + sideEsc('docs-' + f) + '"><summary class="doc-folder-name">' + sideEsc(f) + ' (' + groups[f].length + ')</summary>' + ul + '</details>';
         return '<div class="doc-folder"><div class="doc-folder-name">' + sideEsc(f) + '</div>' + ul + '</div>';
       }).join('');
       return html + '<a class="pane-link" href="/dashboard/' + cId + '/documents">Open documents →</a>';

@@ -358,17 +358,17 @@ test("panel from stored data: escapes visitor-made strings, empty state, switche
     ],
     NOW
   );
-  const out = render(analyticsSummary(sql, "site", "production", 7, NOW), { hasPreview: true });
+  const out = render(analyticsSummary(sql, "site", "production", 7, NOW));
   assert.ok(!out.includes("<img"), "no raw img tag");
   assert.ok(!out.includes("<b>x"), "no raw b tag");
   assert.ok(!out.includes("<svg/"), "no raw svg from a name");
   assert.ok(out.includes("&lt;img src=x onerror=alert(1)&gt;"));
-  assert.ok(out.includes('data-an-set="env"') && out.includes("Visitors per day") && out.includes("API calls"));
-  const capped = render({ ...analyticsSummary(sql, "site", "production", 7, NOW), totals: { ...analyticsSummary(sql, "site", "production", 7, NOW).totals, visitors: 20000 }, visitorsCapped: true }, {});
+  assert.ok(out.includes('data-an-set="days"') && !out.includes('data-an-set="env"') && out.includes("Visitors per day") && out.includes("API calls"));
+  const capped = render({ ...analyticsSummary(sql, "site", "production", 7, NOW), totals: { ...analyticsSummary(sql, "site", "production", 7, NOW).totals, visitors: 20000 }, visitorsCapped: true });
   assert.ok(capped.includes("20,000+"));
   const fresh = db().sql;
   ensureAnalytics(fresh, NOW);
-  const empty = render(analyticsSummary(fresh, "site", "production", 7, NOW), {});
+  const empty = render(analyticsSummary(fresh, "site", "production", 7, NOW));
   assert.ok(empty.includes("No visits") && !empty.includes('data-an-set="env"'));
 });
 

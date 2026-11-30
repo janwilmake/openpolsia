@@ -1,20 +1,21 @@
 // The analytics panel of one app (the website is app "site"): visitors per
 // day, sources, pages, countries, form submissions, AI crawlers, errors,
-// with a 7/30 day switch and a live/preview switch. Each app card in the
+// with a 7/30 day switch. Always the live version: a preview's numbers are
+// still collected (analytics.ts) but not shown here. Each app card in the
 // Apps column (apps-card.ts) holds one:
 //
-//   analyticsPanelHost(app, hasPreview)   placeholder (server; anHost in the
-//                                          browser gives the same HTML)
-//   mountAnalyticsPanels(root)            browser: load and paint them
+//   analyticsPanelHost(app)      placeholder (server; anHost in the browser
+//                                gives the same HTML)
+//   mountAnalyticsPanels(root)   browser: load and paint them
 //
-// A host loads GET /api/company/:COMPANY_ID/analytics?app&env&days and
+// A host loads GET /api/company/:COMPANY_ID/analytics?app&env=production&days and
 // paints it with renderAnalyticsPanel (ANALYTICS_PANEL_SCRIPT, the only
 // renderer). Paths, sources and bot names come from visitors: all escaped.
 import { escapeHtml } from "../types";
 
 /** Placeholder the browser fills (mountAnalyticsPanels). */
-export function analyticsPanelHost(app: string, hasPreview: boolean): string {
-  return `<div class="an-host" data-app="${escapeHtml(app)}" data-preview="${hasPreview ? "1" : "0"}"><div class="an-loading">Loading numbers...</div></div>`;
+export function analyticsPanelHost(app: string): string {
+  return `<div class="an-host" data-app="${escapeHtml(app)}"><div class="an-loading">Loading numbers...</div></div>`;
 }
 
 export const ANALYTICS_PANEL_CSS = `
@@ -65,23 +66,19 @@ export const ANALYTICS_PANEL_SCRIPT = String.raw`
       try { return new Intl.DisplayNames(['en'], { type: 'region' }).of(code) || code; } catch (e) { return code; }
     }
 
-    /** The whole panel for one app environment. d: GET /analytics;
-     *  opts.hasPreview shows the live/preview switch. */
-    function renderAnalyticsPanel(d, opts) {
-      opts = opts || {};
-      var t = d.totals || {}, p = d.previous || {}, days = d.days || 7, preview = d.env === 'preview';
+    /** The whole panel of one app's live version. d: GET /analytics. */
+    function renderAnalyticsPanel(d) {
+      var t = d.totals || {}, p = d.previous || {}, days = d.days || 7;
       var seg = function(label, key, items) {
         return '<div class="an-seg" role="group" aria-label="' + label + '">' + items.map(function(it) {
-          return '<button type="button" data-an-set="' + key + '" data-v="' + it[0] + '" aria-pressed="' + (String(it[0]) === String(key === 'days' ? days : d.env) ? 'true' : 'false') + '">' + it[1] + '</button>';
+          return '<button type="button" data-an-set="' + key + '" data-v="' + it[0] + '" aria-pressed="' + (String(it[0]) === String(days) ? 'true' : 'false') + '">' + it[1] + '</button>';
         }).join('') + '</div>';
       };
-      var html = '<div class="an-panel"><div class="an-controls">' + seg('Period', 'days', [[7, '7 days'], [30, '30 days']])
-        + (opts.hasPreview ? seg('Version', 'env', [['production', 'Live'], ['preview', 'Preview']]) : '') + '</div>';
+      var html = '<div class="an-panel"><div class="an-controls">' + seg('Period', 'days', [[7, '7 days'], [30, '30 days']]) + '</div>';
 
       var any = (t.views || 0) + (t.forms || 0) + (t.api || 0) + (t.ai || 0) + (t.search || 0) + (t.bots || 0) + (t.e4 || 0) + (t.e5 || 0) + (t.exc || 0);
       if (!any) {
-        return html + '<div class="an-empty">No visits ' + (preview ? 'to the preview ' : '') + 'in the last ' + days + ' days yet.'
-          + (preview ? '' : ' Share the link in a post or an email to get the first ones.') + '</div></div>';
+        return html + '<div class="an-empty">No visits in the last ' + days + ' days yet. Share the link in a post or an email to get the first ones.</div></div>';
       }
 
       var delta = function(cur, prev) {
@@ -161,32 +158,32 @@ export const ANALYTICS_PANEL_SCRIPT = String.raw`
     }
 
     /** The placeholder of one app's panel (same HTML as analyticsPanelHost on the server). */
-    function anHost(app, hasPreview) {
+    function anHost(app) {
       var a = String(app == null ? '' : app).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
-      return '<div class="an-host" data-app="' + a + '" data-preview="' + (hasPreview ? '1' : '0') + '"><div class="an-loading">Loading numbers...</div></div>';
+      return '<div class="an-host" data-app="' + a + '"><div class="an-loading">Loading numbers...</div></div>';
     }
 
-    // Per app: the chosen period and version, the open folds, and the last
+    // Per app: the chosen period, the open folds, and the last
     // numbers (repainted at once after the Apps column re-renders; fetched
     // again after a minute or on a switch)
     var AN_PREFS = {}, AN_CACHE = {}, AN_FRESH_MS = 60000;
     function anCompany() { return typeof COMPANY_ID !== 'undefined' ? COMPANY_ID : ''; }
-    function anPref(app) { return (AN_PREFS[anCompany() + '/' + app] = AN_PREFS[anCompany() + '/' + app] || { env: 'production', days: 7, open: {} }); }
+    function anPref(app) { return (AN_PREFS[anCompany() + '/' + app] = AN_PREFS[anCompany() + '/' + app] || { days: 7, open: {} }); }
     function anPaint(host, d) {
       var pref = anPref(host.getAttribute('data-app') || 'site');
-      host.innerHTML = renderAnalyticsPanel(d, { hasPreview: host.getAttribute('data-preview') === '1' });
+      host.innerHTML = renderAnalyticsPanel(d);
       var folds = host.querySelectorAll('details[data-an-key]');
       for (var i = 0; i < folds.length; i++) if (pref.open[folds[i].getAttribute('data-an-key')]) folds[i].open = true;
     }
     function anLoad(host, force) {
       var app = host.getAttribute('data-app') || 'site';
       var pref = anPref(app);
-      var key = anCompany() + '/' + app + '/' + pref.env + '/' + pref.days;
+      var key = anCompany() + '/' + app + '/' + pref.days;
       var hit = AN_CACHE[key];
       if (hit) anPaint(host, hit.d);
       if (hit && !force && Date.now() - hit.at < AN_FRESH_MS) return;
       host.setAttribute('aria-busy', 'true');
-      fetch('/api/company/' + encodeURIComponent(anCompany()) + '/analytics?app=' + encodeURIComponent(app) + '&env=' + pref.env + '&days=' + pref.days, { credentials: 'include' })
+      fetch('/api/company/' + encodeURIComponent(anCompany()) + '/analytics?app=' + encodeURIComponent(app) + '&env=production&days=' + pref.days, { credentials: 'include' })
         .then(function(r) { if (!r.ok) throw new Error(String(r.status)); return r.json(); })
         .then(function(d) { AN_CACHE[key] = { d: d, at: Date.now() }; anPaint(host, d); })
         .catch(function() { if (!AN_CACHE[key]) host.innerHTML = '<div class="an-empty">Couldn&#39;t load the numbers. Try again in a moment.</div>'; })
@@ -204,7 +201,6 @@ export const ANALYTICS_PANEL_SCRIPT = String.raw`
         if (!host) return;
         var pref = anPref(host.getAttribute('data-app') || 'site');
         if (b.getAttribute('data-an-set') === 'days') pref.days = b.getAttribute('data-v') === '30' ? 30 : 7;
-        else pref.env = b.getAttribute('data-v') === 'preview' ? 'preview' : 'production';
         anLoad(host, true);
       });
       // Remember which folds are open (toggle doesn't bubble: capture)

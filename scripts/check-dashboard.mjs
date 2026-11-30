@@ -119,16 +119,14 @@ for (const [name, input] of Object.entries(cases)) {
 const main = m.appsColumnHTML(cases.everything);
 check("website card comes first", main.indexOf('data-app="site"') < main.indexOf('data-app="booking"'));
 check("analytics slot per app", ['site', 'booking', 'calc'].every((n) => main.includes(`app-analytics" data-app="${n}"`) || main.includes(`app-analytics" data-app="${n}"`)));
-// The analytics panel (analytics-panel.ts): one host per app, the
-// live/preview switch only for apps with a preview, and the website's
-// panel also before it exists
+// The analytics panel (analytics-panel.ts): one host per app, always the
+// live numbers (no preview switch), and the website's panel also before it
+// exists
 check(
   "analytics panel host per app",
-  main.includes('<div class="an-host" data-app="site" data-preview="1">') &&
-    main.includes('<div class="an-host" data-app="booking" data-preview="1">') &&
-    main.includes('<div class="an-host" data-app="calc" data-preview="0">')
+  ["site", "booking", "calc"].every((n) => main.includes(`<div class="an-host" data-app="${n}">`)) && !main.includes("data-preview")
 );
-check("analytics panel for the website placeholder", m.appsColumnHTML(cases["no apps yet (website placeholder)"]).includes('data-app="site" data-preview="0"'));
+check("analytics panel for the website placeholder", m.appsColumnHTML(cases["no apps yet (website placeholder)"]).includes('<div class="an-host" data-app="site">'));
 check("no old 7-day numbers in the cards", !main.includes("app-stats") && !main.includes("last 7 days"));
 const day = (d, o = {}) => ({ day: d, views: 0, visitors: 0, forms: 0, ai: 0, bots: 0, e4: 0, e5: 0, exc: 0, ...o });
 const zero = { views: 0, visitors: 0, forms: 0, api: 0, ai: 0, search: 0, bots: 0, e4: 0, e5: 0, berr: 0, exc: 0 };
@@ -143,14 +141,14 @@ const summary = {
   ai: [{ name: EVIL, what: EVIL, n: 5, pages: [{ path: EVIL, n: 2 }] }], bots: [{ key: EVIL, n: 2 }],
   errors: [{ status: 404, path: EVIL, n: 4 }], exceptions: [{ key: EVIL, n: 1 }]
 };
-const panel = client.renderAnalyticsPanel(summary, { hasPreview: true });
+const panel = client.renderAnalyticsPanel(summary);
 check("analytics panel escaping", !panel.includes("<script>alert") && !panel.includes("<img src=x") && !panel.includes(`"><script`), panel);
 check(
-  "analytics panel: chart, switches, lists, search engines and API calls apart, capped visitors",
-  panel.includes("Visitors per day") && panel.includes('data-an-set="env"') && panel.includes('data-an-set="days"') && panel.includes("Read by AI") &&
+  "analytics panel: chart, period switch only, lists, search engines and API calls apart, capped visitors",
+  panel.includes("Visitors per day") && !panel.includes('data-an-set="env"') && !panel.includes("Preview") && panel.includes('data-an-set="days"') && panel.includes("Read by AI") &&
     panel.includes("Search engines") && panel.includes("API calls") && panel.includes("search engine requests") && panel.includes("20,000+")
 );
-const empty = client.renderAnalyticsPanel({ ...summary, totals: zero, visitorsCapped: false, sources: [], pages: [], countries: [], forms: [], apiCalls: [], search: [], ai: [], bots: [], errors: [], exceptions: [] }, {});
+const empty = client.renderAnalyticsPanel({ ...summary, totals: zero, visitorsCapped: false, sources: [], pages: [], countries: [], forms: [], apiCalls: [], search: [], ai: [], bots: [], errors: [], exceptions: [] });
 check("analytics panel: empty state, no preview switch", empty.includes("No visits") && !empty.includes('data-an-set="env"'));
 
 check("domain panels in app cards", main.includes('class="domain-panel" data-company="c1" data-app="site" data-env="production"') && main.includes('data-app="booking" data-env="preview"'));
@@ -207,6 +205,25 @@ for (const [name, s, c] of [
 ]) {
   check(`side panel parity: ${name}`, s === c, s === c ? "" : firstDiff(s, c));
 }
+// Images sit in their own folder like any document; a big folder folds
+const docsPane = m.documentsPaneHTML([...documents, { id: "d6", title: "logo.png" }], "c1");
+const inFolder = (html, folder, name) => {
+  const at = html.indexOf(`<div class="doc-folder-name">${folder}</div>`);
+  const end = html.indexOf("</ul>", at);
+  return at >= 0 && html.slice(at, end).includes(`>${name}</a>`);
+};
+check("documents pane: no separate images group", !docsPane.includes("Images (") && !docsPane.includes("docs-images"));
+check("documents pane: image in its folder", inFolder(docsPane, "apps/site/", "images/hero.jpg"));
+check("documents pane: image at the root", docsPane.startsWith('<ul class="doc-list">') && docsPane.slice(0, docsPane.indexOf("</ul>")).includes(">logo.png</a>"));
+const bigFolder = [...documents, ...Array.from({ length: 12 }, (_, i) => ({ id: "g" + i, title: `apps/site/images/${EVIL}${i}.jpg` }))];
+const bigS = m.documentsPaneHTML(bigFolder, "c1");
+const bigC = client.renderDocumentsPane(bigFolder, "c1");
+check("side panel parity: documents pane, big folder", bigS === bigC, bigS === bigC ? "" : firstDiff(bigS, bigC));
+check(
+  "documents pane: a big folder folds, the small ones don't",
+  bigS.includes('<details class="pane-group doc-folder" data-key="docs-apps/site/"><summary class="doc-folder-name">apps/site/ (14)</summary>') &&
+    bigS.includes('<div class="doc-folder-name">website/</div>') && !bigS.includes("<script>alert") && !bigS.includes("<img src=x")
+);
 
 // The Secrets card: same HTML on both sides, escaped, never a value
 const secretList = [

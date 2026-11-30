@@ -105,7 +105,7 @@ function appCard(i: AppsColumnInput, a: any): string {
   const domains = domainsHTML(i, a, exists, main);
   // Its numbers (the website's also before it exists: its earlier visits)
   const analytics = exists || main
-    ? `<div class="section-item app-analytics"${attrs}>${analyticsPanelHost(name, !!a.preview)}</div>`
+    ? `<div class="section-item app-analytics"${attrs}>${analyticsPanelHost(name)}</div>`
     : `<div class="app-analytics"${attrs}></div>`;
   return `<div class="section app-card${main ? " app-main" : ""}"${attrs}><h3>${title}</h3>`
     + (address ? `<div class="section-item">${address}</div>` : "")
@@ -210,7 +210,7 @@ ${DOMAIN_PANELS_CLIENT}
       var notYet = !exists ? '<div class="item-meta">The AI builds your website and puts it here.</div>' : '';
       var domains = appsDomains(i, a, exists, main);
       var analytics = exists || main
-        ? '<div class="section-item app-analytics"' + attrs + '>' + anHost(name, !!a.preview) + '</div>'
+        ? '<div class="section-item app-analytics"' + attrs + '>' + anHost(name) + '</div>'
         : '<div class="app-analytics"' + attrs + '></div>';
       return '<div class="section app-card' + (main ? ' app-main' : '') + '"' + attrs + '><h3>' + title + '</h3>'
         + (address ? '<div class="section-item">' + address + '</div>' : '')
