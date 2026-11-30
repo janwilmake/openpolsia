@@ -20,6 +20,9 @@ export interface Env {
   ANTHROPIC_API_KEY: string;
   PARALLEL_API_KEY?: string;
   STRIPE_SECRET_KEY: string;
+  /** Restricted live key for Stripe Connect (founders' payments, see stripe-connect.ts);
+   *  separate from STRIPE_SECRET_KEY, which only bills OpenPolsia subscriptions */
+  STRIPE_CONNECT_LIVE_KEY?: string;
   STRIPE_WEBHOOK_SECRET: string;
   STRIPE_PRICE_COMPANY: string;
   STRIPE_PRICE_TASK: string;

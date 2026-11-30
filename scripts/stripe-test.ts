@@ -302,7 +302,8 @@ const env: any = {
   DB,
   BETTER_AUTH_URL: "https://openpolsia.com",
   BETTER_AUTH_SECRET: AUTH,
-  STRIPE_SECRET_KEY: "sk_live_platform",
+  STRIPE_SECRET_KEY: "sk_live_subscriptions_only",
+  STRIPE_CONNECT_LIVE_KEY: "sk_live_platform",
   STRIPE_TEST_SECRET_KEY: "sk_test_platform",
   RESEND_API_KEY: "re_test_platform_mail",
   COMPANY_DO: {
