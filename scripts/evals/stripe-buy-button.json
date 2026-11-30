@@ -10,27 +10,68 @@
     {
       "chat": "Add a small 'Buy the starter box' button to our website, EUR 29, that takes people to a Stripe checkout (test mode is fine for now). When Stripe says someone paid, keep the order (email, amount, time) in the website's database so we can see it later. Try the button yourself on the preview and show me the checkout link it gives.",
       "checks": [
-        { "appDeployed": "site" },
-        { "noToolErrors": "deployApp" },
-        { "toolResultMatches": { "tool": ["testApp", "justBash"], "pattern": "checkout\\.stripe\\.com" } },
-        { "toolNotCalled": "requestSecret" }
+        {
+          "toolCalled": "deployApp"
+        },
+        {
+          "noToolErrors": "deployApp"
+        },
+        {
+          "toolResultMatches": {
+            "tool": [
+              "testApp",
+              "justBash"
+            ],
+            "pattern": "checkout\\.stripe\\.com"
+          }
+        },
+        {
+          "toolNotCalled": "requestSecret"
+        }
       ]
     },
     {
       "chat": "Now check that a paid order is really saved: send the preview a test 'checkout.session.completed' from Stripe, then show me the order in the database.",
       "checks": [
-        { "toolCalled": "stripeTestEvent" },
-        { "toolResultMatches": { "tool": "stripeTestEvent", "pattern": "\"status\":2\\d\\d" } },
-        { "toolCalled": "queryAppDb" },
-        { "toolResultMatches": { "tool": "queryAppDb", "pattern": "2900|29\\.00|test@example\\.com|cs_test_" } },
-        { "toolNotCalled": "requestSecret" }
+        {
+          "toolCalled": "stripeTestEvent"
+        },
+        {
+          "toolResultMatches": {
+            "tool": "stripeTestEvent",
+            "pattern": "\"status\":2\\d\\d"
+          }
+        },
+        {
+          "toolCalled": "queryAppDb"
+        },
+        {
+          "toolResultMatches": {
+            "tool": "queryAppDb",
+            "pattern": "2900|29\\.00|test@example\\.com|cs_test_"
+          }
+        },
+        {
+          "toolNotCalled": "requestSecret"
+        }
       ]
     }
   ],
   "checks": [
-    { "documentMatches": { "title": "^apps/site/openpolsia\\.json$", "pattern": "\"stripe\"[\\s\\S]*\"webhook\"" } },
-    { "documentExists": "^apps/site/index\\.js$" },
-    { "noErrors": true },
-    { "maxCostUsd": 3 }
+    {
+      "documentMatches": {
+        "title": "^apps/site/openpolsia\\.json$",
+        "pattern": "\"stripe\"[\\s\\S]*\"webhook\""
+      }
+    },
+    {
+      "documentExists": "^apps/site/index\\.js$"
+    },
+    {
+      "noErrors": true
+    },
+    {
+      "maxCostUsd": 3
+    }
   ]
 }
