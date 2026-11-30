@@ -1,8 +1,9 @@
 // Tests for the repos host (src/repos-host.ts, the /repos-host routes in
 // src/repos.ts, src/pages/repos-host.ts): host parsing, private repos
-// hidden, the clone proxy allowing only upload-pack, owner sign-in, and
-// escaping. Node's built-in SQLite stands in for the Durable Object's and
-// for D1; Artifacts and the upstream Git server are fakes.
+// hidden, the clone proxy allowing only upload-pack, owner sign-in,
+// escaping and Delete repository; also the admin API's write guard. Node's
+// built-in SQLite stands in for the Durable Object's and for D1; Artifacts
+// and the upstream Git server are fakes.
 // Run: npm run check:repos (scripts/check-repos.mjs bundles this).
 // The Documents list's repo links are checked in scripts/check-dashboard.mjs.
 import { DatabaseSync } from "node:sqlite";
@@ -24,9 +25,11 @@ import {
 } from "../src/repos-host";
 import { REPO_TABLE_SQL, REPO_HANDOFF_TABLE_SQL, REPO_PROXY_TOKEN_TABLE_SQL, handleRepoHostRoute, reposPromptSection, repoTools, type RepoCtx } from "../src/repos";
 import { MAIL_QUOTA_TABLE_SQL } from "../src/mail";
+import { CARD_TABLE_SQL } from "../src/cards";
 import { reposListPageHTML, repoTreePageHTML, repoBlobPageHTML, repoCommitsPageHTML } from "../src/pages/repos-host";
 import { renderRepoMarkdown, renderRepoMarkdownCached, mdHref, mdImageSrc, MD_RENDER_MAX, MD_TABLE_COLS, MD_TABLE_ROWS, MD_OUTPUT_MAX } from "../src/pages/repo-markdown";
 import { repoUrlPath, rawFileResponse, RAW_LIMITS } from "../src/repos-host";
+import { adminWriteRefusal } from "../src/admin-guard";
 
 let passed = 0;
 let failed = 0;
@@ -101,7 +104,23 @@ function fakeArtifacts() {
     const r = repo(name);
     return { ...r, log: async (o: { limit: number }) => (calls.log++, r.log(o)), readBlob: async (sha: string) => (calls.readBlob++, r.readBlob(sha)) };
   };
-  return { tokens, calls, artifacts: { get: async (name: string) => wrapped(name) } as any };
+  const deleted: string[] = [];
+  const fake = {
+    tokens,
+    calls,
+    deleted,
+    /** Set to make the next delete() throw (Artifacts down) */
+    deleteFails: false,
+    artifacts: {
+      get: async (name: string) => wrapped(name),
+      delete: async (name: string) => {
+        if (fake.deleteFails) throw Object.assign(new Error("Artifacts is down"), { code: "INTERNAL_ERROR" });
+        deleted.push(name);
+        return true;
+      }
+    } as any
+  };
+  return fake;
 }
 
 // Blob contents by sha (shared by every setup(): content-addressed)
@@ -155,7 +174,8 @@ function setup() {
   sql.exec(REPO_HANDOFF_TABLE_SQL);
   sql.exec(REPO_PROXY_TOKEN_TABLE_SQL);
   sql.exec(MAIL_QUOTA_TABLE_SQL);
-  const files = (f: Record<string, string | Uint8Array>) => JSON.stringify(Object.fromEntries(Object.entries(f).map(([p, c]) => [p, blob(c)])));
+  sql.exec(CARD_TABLE_SQL);
+  const files =(f: Record<string, string | Uint8Array>) => JSON.stringify(Object.fromEntries(Object.entries(f).map(([p, c]) => [p, blob(c)])));
   const add = (name: string, folder: string, isPublic: number, commit: string | null, f: Record<string, string | Uint8Array> = {}) =>
     sql.exec(
       "INSERT INTO repo (name, artifact_name, folder, remote, created_at, last_commit, last_commit_at, last_message, tree_sha, files, public) VALUES (?, ?, ?, '', ?, ?, ?, ?, NULL, ?, ?)",
@@ -1000,6 +1020,108 @@ await test("AI: points to the repo page and the permanent URL; can't make a repo
   assert.equal(pub.cloneCommand, "git clone https://acme-repos.openpolsia.com/open");
   const founder = await tools.repoCloneLink.execute({ repo: "secret", for: "founder", readOnly: true });
   assert.ok(founder.message.includes("https://acme-repos.openpolsia.com/secret") && !JSON.stringify(founder).includes(SECRET));
+});
+
+await test("owner: Delete repository, only with its name typed; gone everywhere afterwards", async () => {
+  const { env, fa, sql, ctx } = setup();
+  const cookie = await ownerCookie();
+  const post = (path: string, body: unknown, headers: Record<string, string> = { "Sec-Fetch-Site": "same-origin" }, withCookie = true) =>
+    handleReposHost(
+      req(path, { method: "POST", body: JSON.stringify(body), headers: { ...(withCookie ? { Cookie: cookie } : {}), "Content-Type": "application/json", ...headers } }),
+      env,
+      host
+    );
+  const card = (id: string, kind: string, repo: string) =>
+    sql.exec("INSERT INTO card (id, kind, title, payload, status, created_at) VALUES (?, ?, 't', ?, 'pending', '2026-11-30')", id, kind, JSON.stringify({ repo }));
+  card("k1", "restore", "open");
+  card("k2", "clone_link", "open");
+  card("k3", "restore", "secret");
+  // The public repo in use: a proxy read token, its history and a file in memory
+  upstream = () => advert();
+  assert.equal((await handleReposHost(req("/open/info/refs?service=git-upload-pack"), env, host)).status, 200);
+  assert.ok([...sql.exec("SELECT 1 FROM repo_proxy_token WHERE artifact_name = 'c1--open'")].length >= 1);
+  await handleReposHost(req("/open"), env, host);
+  const logs = fa.calls.log;
+
+  // The page: inline, the name to type, the owner only
+  const page = await (await handleReposHost(req("/open", { headers: { Cookie: cookie } }), env, host)).text();
+  assert.ok(page.includes('id="delete-confirm" hidden') && page.includes("Type <code>open</code> to delete it") && page.includes('id="delete-go" disabled'));
+  const script = page.match(/<script nonce="[^"]+">([\s\S]*?)<\/script>/)?.[1] || "";
+  assert.ok(script.includes("post('delete'") && !/(^|[^\w$.])(confirm|prompt)\s*\(/.test(script));
+  assert.ok(!(await (await handleReposHost(req("/open"), env, host)).text()).includes("delete-confirm"), "visitors don't see it");
+
+  // Refused: visitors, other origins, no or a wrong name, Artifacts down
+  assert.equal((await post("/_/api/open/delete", { confirmName: "open" }, { "Sec-Fetch-Site": "same-origin" }, false)).status, 403, "not signed in");
+  assert.equal((await post("/_/api/open/delete", { confirmName: "open" }, { "Sec-Fetch-Site": "same-site" })).status, 403, "another subdomain");
+  assert.equal((await post("/_/api/open/delete", { confirmName: "open" }, { Origin: "https://evil--acme.openpolsia.com" })).status, 403);
+  assert.equal((await handleReposHost(req("/_/api/open/delete", { method: "POST", body: "confirmName=open", headers: { Cookie: cookie, "Content-Type": "application/x-www-form-urlencoded", "Sec-Fetch-Site": "same-origin" } }), env, host)).status, 403, "a form post");
+  assert.equal((await handleReposHost(req("/_/api/open/delete", { headers: { Cookie: cookie } }), env, host)).status, 405, "GET");
+  assert.equal((await post("/_/api/open/delete", {})).status, 400, "no name typed");
+  assert.equal((await post("/_/api/open/delete", { confirmName: "Open" })).status, 400, "a wrong name");
+  fa.deleteFails = true;
+  const down = await post("/_/api/open/delete", { confirmName: "open" });
+  assert.ok(down.status === 400 && !JSON.stringify(await down.json()).includes("INTERNAL_ERROR"), "Artifacts down: an error, nothing removed");
+  fa.deleteFails = false;
+  assert.equal(fa.deleted.length, 0);
+  assert.equal((await handleReposHost(req("/open"), env, host)).status, 200, "still there");
+
+  // Deleted
+  const ok = await post("/_/api/open/delete", { confirmName: "open" });
+  assert.equal(ok.status, 200, await ok.clone().text());
+  assert.deepEqual(await ok.json(), { deleted: "open" });
+  assert.deepEqual(fa.deleted, ["c1--open"], "the Artifacts repo is deleted");
+  for (const p of ["/open", "/open/tree/apps", "/open/blob/Mission", "/open/raw/Mission", "/open/commits"]) {
+    assert.equal((await handleReposHost(req(p, { headers: { Cookie: cookie } }), env, host)).status, 404, "owner: " + p);
+    assert.equal((await handleReposHost(req(p), env, host)).status, 404, "visitor: " + p);
+  }
+  assert.equal((await handleReposHost(req("/open/info/refs?service=git-upload-pack"), env, host)).status, 404, "no clone");
+  assert.ok(!(await (await handleReposHost(req("/", { headers: { Cookie: cookie } }), env, host)).text()).includes('href="/open"'), "not listed");
+  assert.equal([...sql.exec("SELECT 1 FROM repo_proxy_token WHERE artifact_name = 'c1--open'")].length, 0, "its proxy tokens are gone");
+  const status = (id: string) => ([...sql.exec("SELECT status FROM card WHERE id = ?", id)][0] as any).status;
+  assert.deepEqual([status("k1"), status("k2"), status("k3")], ["rejected", "rejected", "pending"], "its waiting cards close; others stay");
+  assert.equal((await post("/_/api/open/delete", { confirmName: "open" })).status, 404, "a second delete: not found");
+  // Its history isn't served from memory to a new repo with the same name
+  sql.exec("INSERT INTO repo (name, artifact_name, folder, remote, created_at, last_commit, files, public) VALUES ('open', 'c1--open', '', '', '2026-11-30', ?, '{}', 1)", "b".repeat(40));
+  await handleReposHost(req("/open"), env, host);
+  assert.equal(fa.calls.log, logs + 1, "history read again");
+
+  // The AI can't delete repos
+  assert.ok(!Object.keys(repoTools(ctx) as any).some((k) => /delete|remove/i.test(k)), "no tool for it");
+});
+
+// The admin API's write guard (admin-guard.ts): the same kind of rule as the
+// owner actions above, for /admin on openpolsia.com
+await test("admin writes: own origin or a bearer without Origin, JSON only", () => {
+  const ENV = { BETTER_AUTH_URL: "https://openpolsia.com" };
+  const req = (method: string, path: string, headers: Record<string, string> = {}, host = "https://openpolsia.com") => {
+    const url = new URL(host + path);
+    return adminWriteRefusal(new Request(url, { method, headers }), url, ENV);
+  };
+  const JSON_CT = { "content-type": "application/json" };
+  const BEARER = { authorization: "Bearer opa_abcDEF123_-" };
+  const OWN = { origin: "https://openpolsia.com" };
+  const W = "/admin/api/company/c1/task";
+  assert.equal(req("GET", "/admin/api/companies"), null, "GET: no check");
+  assert.equal(req("POST", W, { ...OWN, ...JSON_CT }), null, "the admin page (own origin, JSON): allowed");
+  assert.equal(req("POST", W, { ...BEARER, ...JSON_CT }), null, "opadmin.sh (bearer, no Origin, JSON): allowed");
+  assert.equal(req("POST", W, { origin: "https://acme.openpolsia.com", ...JSON_CT, ...BEARER })?.status, 403, "a company site (same site): 403, even with a bearer header");
+  assert.equal(req("POST", W, { origin: "null", ...JSON_CT })?.status, 403, "Origin null: 403");
+  assert.equal(req("POST", W, { origin: "https://evil.example", ...JSON_CT })?.status, 403, "another site: 403");
+  assert.equal(req("POST", W, JSON_CT)?.status, 403, "no Origin and no bearer token: 403");
+  assert.equal(req("POST", W, { authorization: "Bearer xyz", ...JSON_CT })?.status, 403, "a bearer that isn't an admin token: 403");
+  assert.ok(req("DELETE", "/admin/api/x", JSON_CT)?.status === 403 && req("PUT", "/admin/api/x", JSON_CT)?.status === 403 && req("PATCH", "/admin/api/x", JSON_CT)?.status === 403, "PUT, PATCH and DELETE too");
+  assert.equal(req("POST", W, { ...OWN, "content-type": "text/plain" })?.status, 415, "a text/plain body (a form): 415");
+  assert.equal(req("POST", W, { ...BEARER })?.status, 415, "no Content-Type: 415");
+  assert.equal(req("POST", W, { ...OWN, "content-type": "application/json; charset=utf-8" }), null, "JSON with a charset: allowed");
+  assert.equal(req("POST", "/admin/api/device/start", {}), null, "device login start (opadmin.sh login: no Origin, no body): allowed");
+  assert.equal(req("POST", "/admin/api/device/token", JSON_CT), null, "device login token (no token yet, JSON): allowed");
+  assert.equal(req("POST", "/admin/api/device/token", {})?.status, 415, "device login token without JSON: 415");
+  assert.equal(req("POST", "/admin/api/device/start", { origin: "https://acme.openpolsia.com" })?.status, 403, "device login from a company site: 403");
+  assert.ok(
+    req("POST", "/admin/passkey/auth/verify", { origin: "http://localhost:8787", ...JSON_CT }, "http://localhost:8787") === null &&
+      req("POST", "/admin/passkey/auth/verify", { origin: "http://localhost:8787", ...JSON_CT })?.status === 403,
+    "local dev origin only on the local server"
+  );
 });
 
 console.log(failed ? `\n${failed} failed, ${passed} passed` : `\n${passed} tests passed`);

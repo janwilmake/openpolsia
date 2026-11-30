@@ -1,12 +1,10 @@
 // Platform-wide daily caps (across all companies), stored in D1: a guard
 // against one bad day costing a lot, for things that start without the
-// founder (sign-up confirmations) or that the AI does (Git commits, links).
+// founder (clones, domain emails) or that the AI does (Git commits, links).
 // reserveDailyLimit is the same counter for any key, e.g. per company
 // (outgoing fetches of apps, see apps.ts).
 
 export const DAILY_CAPS = {
-  /** Sign-up confirmation emails, all companies together. */
-  signup_confirmation: 200,
   /** Git commits pushed to Artifacts (see repos.ts; also 50 per company). */
   repo_commit: 3000,
   /** Read-only clone links made (see repos.ts; also 20 per company). */

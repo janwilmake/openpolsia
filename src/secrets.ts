@@ -14,7 +14,7 @@
 // request needs it, and to mask answers) and for a worker app that lists the
 // name in apps/<app>/openpolsia.json (its env, see apps.ts).
 //
-// Secrets have no host list (the hosts column stays, unused): instead every
+// Secrets have no host list: instead every
 // host a secret was sent to from bash is remembered (company_secret_use, the
 // last MAX_SECRET_USES per secret) and shown on the Secrets card, so the
 // founder can notice odd use.
@@ -25,7 +25,6 @@ import { APP_SETTINGS_FILE } from "./app-runtime";
 export const SECRET_TABLE_SQL = `CREATE TABLE IF NOT EXISTS company_secret (
   name TEXT PRIMARY KEY,
   value_enc TEXT NOT NULL,
-  hosts TEXT NOT NULL DEFAULT '[]',
   created_at TEXT NOT NULL,
   updated_at TEXT NOT NULL
 );
@@ -213,7 +212,7 @@ export async function saveSecret(
   const sealed = await seal(authSecret, companyId, name, value);
   if (exists) retire(sql, name, now);
   sql.exec(
-    `INSERT INTO company_secret (name, value_enc, hosts, created_at, updated_at) VALUES (?, ?, '[]', ?, ?)
+    `INSERT INTO company_secret (name, value_enc, created_at, updated_at) VALUES (?, ?, ?, ?)
      ON CONFLICT(name) DO UPDATE SET value_enc = excluded.value_enc, updated_at = excluded.updated_at`,
     name,
     sealed,

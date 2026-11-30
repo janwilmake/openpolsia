@@ -2,8 +2,8 @@ import { DurableObject } from "cloudflare:workers";
 import type { Env } from "./types";
 import { runOperator, executeOperatorTask, type OperatorContext, PAID_MODEL, FREE_MODEL } from "./llm-operator";
 import { recordFailure, recordTaskEvent } from "./metrics";
-import { siteSummary, visitorHash } from "./site";
 import {
+  visitorHash,
   ensureAnalytics,
   pruneAnalytics,
   hitFrom,
@@ -32,8 +32,7 @@ import { sendCompanyEmail, shortHash, MAIL_QUOTA_TABLE_SQL } from "./mail";
 import { acquireAiSlot, releaseAiSlot, isRateLimitError, slotRetryDelayMs, RATE_LIMIT_BACKOFF_MS } from "./slots";
 import { DOC_LIST_COLUMNS } from "./images";
 import { RUNNABLE_TASK_SQL, recurrenceMs, setRoutinePaused } from "./routines";
-import { CompanyApps, ensureAppTables, validAppName, MAIN_APP, type ServedInfo, type AppEnv } from "./apps";
-import { ensureSiteMigrationTable, migrateSite, siteMigrationState, markNewCompany, cleanupOldWebsiteDocs } from "./site-migration";
+import { CompanyApps, ensureAppTables, validAppName, MAIN_APP, type ServedInfo } from "./apps";
 import { removeAppDomain } from "./domains";
 import {
   REPO_TABLE_SQL,
@@ -42,7 +41,6 @@ import {
   REPO_PROXY_TOKEN_TABLE_SQL,
   listRepos,
   repoCardActions,
-  migrateRepoCards,
   deleteAllRepos,
   handleRepoHostRoute,
   type RepoCtx
@@ -55,7 +53,8 @@ import { filesSummary, cleanupFiles, cleanupPrefix } from "./files";
 const FILES_CACHE_MS = 30_000;
 
 const WEEKLY_UPDATE_TITLE = "Weekly update for the founder";
-// The first version, without cards: unchanged copies are updated in ensureInit
+// Earlier texts of the weekly update: unchanged copies get the current text in
+// ensureInit (a later cleanup removes them). The first version, without cards
 const WEEKLY_UPDATE_DESCRIPTION_V1 = `Send the founder a short update email from the company address to the founder's email address. Include:
 1. Results: website visitors, sign-ups and top traffic sources for the last 7 days (use getWebsiteStats); compare with the week before when you can.
 2. What you did since the last update, in a few bullets.
@@ -81,7 +80,8 @@ const WEEKLY_UPDATE_DESCRIPTION_V3 = `Send the founder a short update email from
 5. If the website has sign-ups but no way to pay yet, propose a concrete pre-order offer (what the buyer gets, when, for how much) as a decision card, and ask the founder for a payment link.
 Keep it short and specific, and end with a link to their dashboard: https://openpolsia.com/dashboard
 This weekly task runs while the company has an active trial or subscription; the founder can change or delete it.`;
-const WEEKLY_UPDATE_DESCRIPTION = `Send the founder a short update email from the company address to the founder's email address. First propose the actions of point 4 as cards (proposeCard; check listCards so you don't repeat cards that are still waiting), then write the email. Include:
+// The fourth version (growth results first; sign-ups from getWebsiteStats)
+const WEEKLY_UPDATE_DESCRIPTION_V4 = `Send the founder a short update email from the company address to the founder's email address. First propose the actions of point 4 as cards (proposeCard; check listCards so you don't repeat cards that are still waiting), then write the email. Include:
 1. Lead with growth: the latest week of the document "Growth log" (the Weekly growth routine writes it a few hours earlier), in one or two lines: "Tried X, result Y". Then, if cards are waiting for the founder, "You have N things waiting for you" (N = the number of cards waiting, including the new ones), name each in one line, and link to their dashboard.
 2. Results of the last 7 days, only from real numbers: getAnalytics (range 7d) for the website (app "site") and each live app (visitors, the top sources and pages, form submissions, which AI crawlers read it, and pages that gave visitors errors, such as 404s worth fixing), compared with the week before; getWebsiteStats for the website's sign-ups. Keep it to a few lines. When there was no traffic, say so in one line and suggest how to get the first visitors; never invent or estimate numbers.
 3. What you did since the last update, in a few bullets.
@@ -89,10 +89,16 @@ const WEEKLY_UPDATE_DESCRIPTION = `Send the founder a short update email from th
 5. If the website has sign-ups but no way to pay yet, propose a concrete pre-order offer (what the buyer gets, when, for how much) as a decision card, and ask the founder for a payment link.
 Keep it short and specific, and end with a link to their dashboard: https://openpolsia.com/dashboard
 This weekly task runs while the company has an active trial or subscription; the founder can change or delete it.`;
+const WEEKLY_UPDATE_DESCRIPTION = `Send the founder a short update email from the company address to the founder's email address. First propose the actions of point 4 as cards (proposeCard; check listCards so you don't repeat cards that are still waiting), then write the email. Include:
+1. Lead with growth: the latest week of the document "Growth log" (the Weekly growth routine writes it a few hours earlier), in one or two lines: "Tried X, result Y". Then, if cards are waiting for the founder, "You have N things waiting for you" (N = the number of cards waiting, including the new ones), name each in one line, and link to their dashboard.
+2. Results of the last 7 days, only from real numbers: getAnalytics (range 7d) for the website (app "site") and each live app (visitors, the top sources and pages, form submissions, which AI crawlers read it, and pages that gave visitors errors, such as 404s worth fixing), compared with the week before; queryAppDb for new sign-ups of apps that save them. Keep it to a few lines. When there was no traffic, say so in one line and suggest how to get the first visitors; never invent or estimate numbers.
+3. What you did since the last update, in a few bullets.
+4. One to three things the founder can do this week in under 15 minutes each, each as a ready-to-use card: a post with the exact text (kind post) or a decision only they can make (decision).
+5. If the website has sign-ups but no way to pay yet, propose a concrete pre-order offer (what the buyer gets, when, for how much) as a decision card, and ask the founder for a payment link.
+Keep it short and specific, and end with a link to their dashboard: https://openpolsia.com/dashboard
+This weekly task runs while the company has an active trial or subscription; the founder can change or delete it.`;
 
-/** The setup task that builds the website, as the main app "site". Older
- *  companies' waiting copies (website/index.html, sign-ups "saved
- *  automatically") are rewritten to this in ensureInit. */
+/** The setup task that builds the website, as the main app "site". */
 function landingPageDescription(existing: boolean): string {
   const signupForm = `For the form, follow the sign-up part of the apps section in your instructions (it depends on the plan).`;
   const heroImage = ` Before writing the page, create one hero image that fits the business with generateImage (name "hero"; describe the scene, style and colours, no text in the image), and use it on the page with <img src="/images/hero.jpg" alt="..."> (style it with CSS, for example width:100% and object-fit:cover). If generateImage returns an error, build the page without an image and don't reference /images/hero.jpg. Then publish it: deployApp with name "site" and goLive true, and check it with testApp.`;
@@ -110,11 +116,6 @@ This daily task only runs when emails are waiting, while the company has an acti
 export class CompanyDO extends DurableObject<Env> {
   private initialized = false;
   private alarmsChecked = false;
-  private siteMigrated = false;
-  /** A failed migration is retried at most every 5 minutes per instance,
-   *  and recorded as a failure once per instance */
-  private siteMigrationFailedAt = 0;
-  private siteMigrationFailureRecorded = false;
   private _apps?: CompanyApps;
 
   /** The company's apps (see apps.ts). */
@@ -127,8 +128,9 @@ export class CompanyDO extends DurableObject<Env> {
       isPaid: () => this.isTrialOrPaid(),
       onChange: () => this.notifySSE("update", { type: "app" }),
       onServed: (info) => this.onServed(info),
-      onSignup: (app, env) => this.onSignup(app, env),
-      ensureMainApp: () => this.ensureMainApp(),
+      // A new sign-up: open dashboards refresh (the counts come from the
+      // app's own signups table)
+      onSignup: () => this.notifySSE("update", { type: "app" }),
       onAppDeleted: (name) => {
         this.releaseAppDomains(name);
         // Its files (both environments) in R2, in the background; queued in
@@ -146,31 +148,6 @@ export class CompanyDO extends DurableObject<Env> {
         } catch {}
       }
     }));
-  }
-
-  /** The website becomes the main app "site", once (site-migration.ts).
-   *  Synchronous; called by everything that needs the main app. */
-  private ensureMainApp() {
-    if (this.siteMigrated) return;
-    if (this.siteMigrationFailedAt && Date.now() - this.siteMigrationFailedAt < 5 * 60_000) return;
-    try {
-      const row = migrateSite(this.ctx.storage, this.apps);
-      this.siteMigrated = true;
-      this.siteMigrationFailedAt = 0;
-      if (row.status === "migrated" && row.migrated_at > new Date(Date.now() - 5000).toISOString()) {
-        console.log(JSON.stringify({ site_migrated: row.status, files: row.files, forms: row.forms, renamed: row.renamed_app }));
-        this.notifySSE("update", { type: "app" });
-      }
-    } catch (e) {
-      this.siteMigrationFailedAt = Date.now();
-      console.error("site migration failed", String((e as Error)?.stack || e).slice(0, 500));
-      if (!this.siteMigrationFailureRecorded) {
-        this.siteMigrationFailureRecorded = true;
-        this.ctx.waitUntil(
-          (async () => recordFailure(this.env.DB, ((await this.ctx.storage.get("companyId")) as string) || "unknown", "app_failed", "site migration: " + String(e)))().catch(() => {})
-        );
-      }
-    }
   }
 
   /** A deleted app's custom domains (Cloudflare hostnames and D1 rows), in
@@ -213,8 +190,7 @@ export class CompanyDO extends DurableObject<Env> {
   private analyticsBuffer = new AnalyticsBuffer();
   private analyticsTimer: ReturnType<typeof setTimeout> | null = null;
 
-  /** Analytics tables, once the move of the old website numbers (site_day /
-   *  site_ref) into them, and the daily retention cleanup (see analytics.ts).
+  /** Analytics tables and the daily retention cleanup (see analytics.ts).
    *  Never throws: on failure it is tried again next time. */
   private ensureAnalyticsReady(): boolean {
     if (this.analyticsReady) return true;
@@ -240,17 +216,6 @@ export class CompanyDO extends DurableObject<Env> {
     } catch (e) {
       console.error("analytics flush failed", String(e).slice(0, 200));
     }
-  }
-
-  /** An app saved a new sign-up (handleSignup in its sandbox). The
-   *  website's count stays in site_day, as before. */
-  private onSignup(app: string, env: AppEnv) {
-    if (app === MAIN_APP && env === "production") {
-      const day = new Date().toISOString().slice(0, 10);
-      this.ctx.storage.sql.exec("INSERT INTO site_day (day) VALUES (?) ON CONFLICT(day) DO NOTHING", day);
-      this.ctx.storage.sql.exec("UPDATE site_day SET signups = signups + 1 WHERE day = ?", day);
-    }
-    this.notifySSE("update", { type: "site" });
   }
 
   private sseWriters = new Set<WritableStreamDefaultWriter>();
@@ -300,13 +265,10 @@ export class CompanyDO extends DurableObject<Env> {
     );
   }
 
-  /** Set up the tables and recover from restarts. `alarms: false` (the
-   *  admin migration batch) leaves the task alarm alone, so waking a company
-   *  for the migration can never start AI work; the next other request
-   *  schedules it. */
-  private async ensureInit(opts: { alarms?: boolean } = {}) {
+  /** Set up the tables and recover from restarts. */
+  private async ensureInit() {
     if (this.initialized) {
-      if (opts.alarms !== false && !this.alarmsChecked) await this.scheduleDueAlarm();
+      if (!this.alarmsChecked) await this.scheduleDueAlarm();
       return;
     }
     const sql = this.ctx.storage.sql;
@@ -323,7 +285,6 @@ export class CompanyDO extends DurableObject<Env> {
         title TEXT NOT NULL,
         description TEXT NOT NULL DEFAULT '',
         status TEXT NOT NULL DEFAULT 'todo',
-        assigned_to TEXT,
         created_at TEXT NOT NULL
       );
       CREATE TABLE IF NOT EXISTS chat_message (
@@ -341,24 +302,6 @@ export class CompanyDO extends DurableObject<Env> {
         to_addr TEXT NOT NULL,
         created_at TEXT NOT NULL
       );
-      CREATE TABLE IF NOT EXISTS site_day (
-        day TEXT PRIMARY KEY,
-        views INTEGER NOT NULL DEFAULT 0,
-        visitors INTEGER NOT NULL DEFAULT 0,
-        signups INTEGER NOT NULL DEFAULT 0
-      );
-      CREATE TABLE IF NOT EXISTS site_visitor (
-        day TEXT NOT NULL,
-        hash TEXT NOT NULL,
-        signups INTEGER NOT NULL DEFAULT 0,
-        PRIMARY KEY (day, hash)
-      );
-      CREATE TABLE IF NOT EXISTS site_ref (
-        day TEXT NOT NULL,
-        host TEXT NOT NULL,
-        n INTEGER NOT NULL DEFAULT 0,
-        PRIMARY KEY (day, host)
-      );
     `);
     sql.exec(CARD_TABLE_SQL);
     ensureAppTables(sql);
@@ -367,22 +310,24 @@ export class CompanyDO extends DurableObject<Env> {
     sql.exec(REPO_PROXY_TOKEN_TABLE_SQL);
     sql.exec(MAIL_QUOTA_TABLE_SQL);
     this.ensureAnalyticsReady();
-    ensureSiteMigrationTable(sql);
     // Company secrets (secrets.ts) and the bash request log (bash-routes.ts)
     sql.exec(SECRET_TABLE_SQL);
     sql.exec(NET_LOG_TABLE_SQL);
     // Document revisions (triggers), so bash notices changes made elsewhere
     sql.exec(DOC_REV_SQL);
-    // The website moved from website/ to apps/site/ (site-migration.ts): a
-    // repo of the old folder mirrors the new one, unless a repo already does
-    sql.exec(
-      "UPDATE repo SET folder = 'apps/site' WHERE folder = 'website' AND NOT EXISTS (SELECT 1 FROM repo WHERE folder = 'apps/site')"
-    );
+    // Tables nothing uses any more: the old website numbers and the record
+    // of the website's move into the app "site"
+    for (const t of ["site_day", "site_visitor", "site_ref", "site_migration"]) {
+      try {
+        sql.exec(`DROP TABLE IF EXISTS ${t}`);
+      } catch (e) {
+        console.error("drop table failed", t, String(e).slice(0, 200));
+      }
+    }
 
     // Migrate: add missing columns
     const migrations: [string, string, string][] = [
       ["task", "description", "TEXT NOT NULL DEFAULT ''"],
-      ["task", "assigned_to", "TEXT"],
       ["task", "recurrence", "TEXT"],
       ["task", "next_run_at", "TEXT"],
       ["chat_message", "type", "TEXT NOT NULL DEFAULT 'message'"],
@@ -405,39 +350,30 @@ export class CompanyDO extends DurableObject<Env> {
         sql.exec(`SELECT ${col} FROM ${table} LIMIT 1`).toArray();
       } catch {
         sql.exec(`ALTER TABLE ${table} ADD COLUMN ${col} ${def}`);
-        if (table === "task" && col === "setup") {
-          // Mark the setup tasks of companies created before this column existed
-          sql.exec(
-            `UPDATE task SET setup = 1 WHERE title IN ('Research the founder and design a fitting business','Develop the business idea','Write the company mission document','Conduct market research','Build the company landing page','Send a welcome email to the founder') OR title LIKE 'Research % and create a similar business'`
-          );
+      }
+    }
+    // ... and drop the columns nothing uses any more, while they are there
+    // (no index or trigger names them)
+    for (const [table, col] of [["task", "assigned_to"], ["company_secret", "hosts"]]) {
+      try {
+        if (sql.exec(`PRAGMA table_info(${table})`).toArray().some((c: any) => c.name === col)) {
+          sql.exec(`ALTER TABLE ${table} DROP COLUMN ${col}`);
         }
+      } catch (e) {
+        console.error("drop column failed", table, col, String(e).slice(0, 200));
       }
     }
 
-    // Weekly updates the founder didn't change get the current text (cards,
-    // then real analytics numbers, then the growth results first)
+    // Weekly updates the founder didn't change get the current text (growth
+    // results first; sign-ups from the apps' own databases)
     sql.exec(
-      "UPDATE task SET description = ? WHERE routine = 'weekly_update' AND description IN (?, ?, ?)",
+      "UPDATE task SET description = ? WHERE routine = 'weekly_update' AND description IN (?, ?, ?, ?)",
       WEEKLY_UPDATE_DESCRIPTION,
       WEEKLY_UPDATE_DESCRIPTION_V1,
       WEEKLY_UPDATE_DESCRIPTION_V2,
-      WEEKLY_UPDATE_DESCRIPTION_V3
+      WEEKLY_UPDATE_DESCRIPTION_V3,
+      WEEKLY_UPDATE_DESCRIPTION_V4
     );
-
-    // Setup tasks that still wait (or failed) with the old website text
-    // (website/index.html, sign-ups saved automatically) build the website
-    // as the app "site" instead
-    sql.exec(
-      "UPDATE task SET description = ? WHERE setup = 1 AND status IN ('todo', 'failed', 'in_progress') AND description LIKE '%website/index.html%' AND description LIKE '%existing business%'",
-      landingPageDescription(true)
-    );
-    sql.exec(
-      "UPDATE task SET description = ? WHERE setup = 1 AND status IN ('todo', 'failed', 'in_progress') AND description LIKE '%website/index.html%'",
-      landingPageDescription(false)
-    );
-
-    // Drop log table if it exists (replaced by chat_message types)
-    sql.exec("DROP TABLE IF EXISTS log");
 
     // Existing companies get the weekly founder update once (first run in a day)
     if (!(await this.ctx.storage.get("weeklyRoutineAdded")) && (await this.ctx.storage.get("companyId"))) {
@@ -457,22 +393,8 @@ export class CompanyDO extends DurableObject<Env> {
 
     // Recover from interrupted deploys: reset stuck in_progress tasks and reschedule alarm
     sql.exec("UPDATE task SET status = 'todo' WHERE status = 'in_progress'");
-    // Tasks of the earlier separate customer-email runs: the daily routine
-    // does that work now
-    sql.exec("DELETE FROM task WHERE routine = 'customer_email' AND status = 'todo'");
-    // Emails stored before origin existed: only this company's own address
-    // counts as sent mail, everything else as from outside
-    if (!(await this.ctx.storage.get("emailOriginBackfilled"))) {
-      const ownSlug = (await this.ctx.storage.get("companySlug")) as string;
-      sql.exec(
-        "UPDATE email SET origin = CASE WHEN lower(from_addr) = ? THEN 'sent' ELSE 'external' END WHERE origin IS NULL",
-        ownSlug ? `${ownSlug.toLowerCase()}@openpolsia.com` : ""
-      );
-      await this.ctx.storage.put("emailOriginBackfilled", true);
-    }
     // Founder-only cards (payload._action: apps, Git restores and clone
     // links) interrupted by the restart can be approved again
-    migrateRepoCards(sql);
     resetInterruptedActionCards(sql);
     // A reply that was being sent when the object restarted: back to the
     // founder (the email table shows whether it went out)
@@ -483,7 +405,7 @@ export class CompanyDO extends DurableObject<Env> {
     sql.exec("UPDATE chat_message SET type = 'message' WHERE type = 'streaming'");
 
     this.initialized = true;
-    if (opts.alarms !== false) await this.scheduleDueAlarm();
+    await this.scheduleDueAlarm();
   }
 
   /** After a restart: an alarm for the next runnable task (once per instance). */
@@ -519,8 +441,7 @@ export class CompanyDO extends DurableObject<Env> {
       } catch {}
       return Response.json({ apps });
     }
-    // The admin migration and cleanup batches never schedule tasks (see ensureInit)
-    await this.ensureInit({ alarms: url.pathname !== "/site-migrate" && url.pathname !== "/site-cleanup" });
+    await this.ensureInit();
     // Counted visits are written before anything (the dashboard, the chat,
     // the stats routes) reads numbers; serving doesn't wait for it
     if (url.pathname !== "/app-serve" && this.analyticsBuffer.size) this.flushAnalytics();
@@ -531,9 +452,6 @@ export class CompanyDO extends DurableObject<Env> {
       sql.exec("DELETE FROM task");
       sql.exec("DELETE FROM chat_message");
       sql.exec("DELETE FROM email");
-      sql.exec("DELETE FROM site_day");
-      sql.exec("DELETE FROM site_visitor");
-      sql.exec("DELETE FROM site_ref");
       sql.exec("DELETE FROM card");
       sql.exec("DELETE FROM mail_quota");
       sql.exec("DELETE FROM company_secret");
@@ -566,31 +484,6 @@ export class CompanyDO extends DurableObject<Env> {
       const out = this.apps.dashboardLogs(app, env, Number(url.searchParams.get("limit")) || 50);
       return Response.json(out, { status: "error" in out ? 404 : 200 });
     }
-    // Internal (admin batch, blocked in the owner proxy): only the website
-    // migration, nothing else (ensureInit skips the task alarm for it)
-    if (url.pathname === "/site-migrate" && request.method === "POST") {
-      const before = siteMigrationState(sql);
-      this.ensureMainApp();
-      const after = siteMigrationState(sql);
-      return Response.json({ ok: !!after, alreadyDone: !!before, state: after }, { status: after ? 200 : 500 });
-    }
-    // Internal (admin batch, blocked in the owner proxy): delete the old
-    // website documents once the migration is done (site-migration.ts). A
-    // dry run unless ?confirm=delete; never runs the migration itself.
-    if (url.pathname === "/site-cleanup" && request.method === "POST") {
-      const companyId = ((await this.ctx.storage.get("companyId")) as string) || this.ctx.id.toString();
-      const out = cleanupOldWebsiteDocs(this.ctx.storage, {
-        confirmDelete: url.searchParams.get("confirm") === "delete",
-        // Each deleted document, for the record (no content)
-        onDelete: (d) => console.log(JSON.stringify({ site_cleanup_deleted: { company: companyId, id: d.id, title: d.title } }))
-      });
-      if (out.outcome === "cleaned" && out.documents > 0) {
-        console.log(JSON.stringify({ site_cleaned: out.documents, company: companyId, migration: out.migration }));
-        // Open dashboards refresh their documents list
-        this.notifySSE("update", { type: "document" });
-      }
-      return Response.json(out);
-    }
     // The founder rolls an app back from the dashboard (owner route)
     const rollbackMatch = url.pathname.match(/^\/app-rollback\/([^/]+)$/);
     if (rollbackMatch && request.method === "POST" && validAppName(rollbackMatch[1])) {
@@ -603,16 +496,6 @@ export class CompanyDO extends DurableObject<Env> {
       const b = await request.json<{ reason?: string }>().catch(() => ({}) as { reason?: string });
       const out = this.apps.setDisabled(appToggle[1], appToggle[2] === "disable", b.reason);
       return Response.json(out, { status: out.error ? 404 : 200 });
-    }
-
-    // Wipe the website numbers (admin only; blocked in the owner proxy)
-    if (url.pathname === "/site/reset" && request.method === "POST") {
-      sql.exec("DELETE FROM site_day");
-      sql.exec("DELETE FROM site_visitor");
-      sql.exec("DELETE FROM site_ref");
-      clearAnalytics(sql, MAIN_APP);
-      this.notifySSE("update", { type: "site" });
-      return Response.json({ ok: true });
     }
 
     // Internal (blocked in the owner proxy): the company became active, or
@@ -644,10 +527,6 @@ export class CompanyDO extends DurableObject<Env> {
       this.notifySSE("update", { type: "task" });
       await this.ctx.storage.setAlarm(Date.now() + 1000);
       return Response.json({ id });
-    }
-
-    if (url.pathname === "/site/stats" && request.method === "GET") {
-      return Response.json({ ...siteSummary(sql, 30), migration: siteMigrationState(sql) });
     }
 
     // GET /analytics?app=<name>&env=production|preview&days=7|30 — one app's
@@ -742,9 +621,6 @@ export class CompanyDO extends DurableObject<Env> {
       addGrowthRoutine(sql, Date.now(), 2 * 24 * 3600 * 1000);
       await this.ctx.storage.put("growthRoutineAdded", true);
 
-      // The website of a new company is the app "site" from the start
-      markNewCompany(sql);
-
       // Persist company metadata so the alarm handler can build OperatorContext
       await this.ctx.storage.put("companyId", body.companyId);
       await this.ctx.storage.put("companySlug", body.companySlug);
@@ -774,38 +650,11 @@ export class CompanyDO extends DurableObject<Env> {
     }
 
     if (url.pathname === "/data" && request.method === "GET") {
-      // A setup that failed (while the AI was down, or in the burst of 29 Nov)
-      // is redone once, on the owner's first visit to the company. Admin
-      // reads (no owner header) never start anything. The welcome email
-      // isn't resent.
-      const ownerVisit = !!request.headers.get("x-company-user-id");
-      // The owner's dashboard needs the main app (admin reads use
-      // /admin-data and never migrate)
-      if (ownerVisit || request.headers.get("x-owner-dashboard") === "1") this.ensureMainApp();
-      if (ownerVisit && !(await this.ctx.storage.get("ownerReturned"))) {
-        await this.ctx.storage.put("ownerReturned", true);
-        if (!(await this.ctx.storage.get("setupRedoneForOwner"))) {
-          await this.ctx.storage.put("setupRedoneForOwner", true);
-          const failed = ([...sql.exec(
-            "SELECT COUNT(*) AS n FROM task WHERE status = 'failed' AND setup = 1 AND title != 'Send a welcome email to the founder'"
-          )][0] as any).n;
-          sql.exec("DELETE FROM task WHERE status = 'failed' AND setup = 1 AND title = 'Send a welcome email to the founder'");
-          if (failed > 0) {
-            sql.exec(
-              "UPDATE task SET status = 'todo', next_run_at = NULL WHERE status = 'failed' AND setup = 1 AND title != 'Send a welcome email to the founder'"
-            );
-            await this.ctx.storage.delete("setupRegenerated");
-            await this.ctx.storage.setAlarm(Date.now() + 1000);
-          }
-        }
-      }
-
       const documents = [...sql.exec(`SELECT ${DOC_LIST_COLUMNS} FROM document ORDER BY created_at DESC`)];
       const tasks = [...sql.exec("SELECT * FROM task ORDER BY created_at DESC")];
       const chat = [...sql.exec("SELECT * FROM chat_message WHERE type = 'message' ORDER BY created_at ASC")];
       const emails = [...sql.exec("SELECT * FROM email ORDER BY created_at DESC")];
       const logs = [...sql.exec("SELECT * FROM chat_message WHERE type IN ('tool_call', 'tool_result') ORDER BY created_at DESC")];
-      const site = siteSummary(sql, 7);
       const cards = listCards(sql, await this.slug(request));
       const apps = this.apps.list(await this.slug(request));
       const repos = listRepos(sql);
@@ -823,7 +672,7 @@ export class CompanyDO extends DurableObject<Env> {
       // Files in R2 (files.ts): the company's, and each live app's
       const companyId = request.headers.get("x-company-id") || ((await this.ctx.storage.get("companyId")) as string) || "";
       const files = companyId ? await this.filesForDashboard(companyId, apps.filter((a) => a.production && !a.disabled).map((a) => a.name)) : null;
-      return Response.json({ documents, tasks, chat, emails, logs, site, cards, repos, apps, signups, secrets, files });
+      return Response.json({ documents, tasks, chat, emails, logs, cards, repos, apps, signups, secrets, files });
     }
 
     // --- Secrets (see secrets.ts): the owner adds, replaces and deletes
@@ -836,7 +685,7 @@ export class CompanyDO extends DurableObject<Env> {
       const b = await request.json<{ name?: unknown; value?: unknown }>().catch(() => ({}) as Record<string, unknown>);
       const companyId = request.headers.get("x-company-id") || ((await this.ctx.storage.get("companyId")) as string) || "";
       if (!companyId) return Response.json({ error: "Company not found" }, { status: 404 });
-      // Only the name and the value; anything else (an old hosts field) is ignored
+      // Only the name and the value; anything else is ignored
       const out = await saveSecret(sql, this.env.BETTER_AUTH_SECRET, companyId, { name: b.name, value: b.value });
       if ("error" in out) return Response.json(out, { status: 400 });
       // The AI's "Add key" cards for this name are done, and the AI that
@@ -914,9 +763,9 @@ export class CompanyDO extends DurableObject<Env> {
     }
 
     // GET /admin-data — what /data returns, but bounded so very large
-    // companies still load in the admin API, and read-only: it never starts
-    // the setup redo above. Long texts are cut in SQL (with `truncated` and
-    // the full `length`); ?full=1 returns documents and chat in full.
+    // companies still load in the admin API. Long texts are cut in SQL (with
+    // `truncated` and the full `length`); ?full=1 returns documents and chat
+    // in full.
     if (url.pathname === "/admin-data" && request.method === "GET") {
       const full = url.searchParams.get("full") === "1";
       const docMax = full ? null : 20_000;
@@ -931,14 +780,12 @@ export class CompanyDO extends DurableObject<Env> {
         "WHERE type IN ('tool_call', 'tool_result') ORDER BY created_at DESC LIMIT 300"
       );
       const logsTotal = ([...sql.exec("SELECT COUNT(*) AS n FROM chat_message WHERE type IN ('tool_call', 'tool_result')")][0] as any).n;
-      // Read-only: the migration state as it is, and the apps without migrating
-      const siteMigration = siteMigrationState(sql);
       const apps = this.apps.list(await this.slug(request));
       // The AI's bash requests (host, path without query, status, bytes)
       // and the secrets' names, dates and recent hosts (never a value)
       const netLog = recentNetLog(sql, 100);
       const secrets = listSecrets(sql);
-      return Response.json({ documents, tasks, chat, emails, logs, logsTotal, siteMigration, apps, netLog, secrets });
+      return Response.json({ documents, tasks, chat, emails, logs, logsTotal, apps, netLog, secrets });
     }
 
     // GET /sse — Server-Sent Events stream
@@ -1304,10 +1151,8 @@ export class CompanyDO extends DurableObject<Env> {
     );
     this.notifySSE("update", { type: "chat" });
 
-    // The apps prompt shows the same plan limits that deploys enforce, and
-    // the AI works on the website as the app "site"
+    // The apps prompt shows the same plan limits that deploys enforce
     await this.apps.tier();
-    this.ensureMainApp();
     return { response: runOperator(opCtx, history, streamMsgId), streamMsgId };
   }
 
@@ -1522,17 +1367,6 @@ export class CompanyDO extends DurableObject<Env> {
     // subscription) wakes it through /wake.
     if (subscriptionActive && companyRow && companyRow.active !== 1) return;
 
-    // A redone setup only runs after the owner came back (see /data). Setup
-    // tasks restarted without that go back to failed, without an AI call.
-    if (task.setup === 1 && (await this.ctx.storage.get("setupRegenerated")) && !(await this.ctx.storage.get("ownerReturned"))) {
-      sql.exec("UPDATE task SET status = 'failed', attempts = 0 WHERE id = ?", task.id);
-      await this.ctx.storage.delete("setupRegenerated");
-      sql.exec("UPDATE task SET status = 'failed', attempts = 0 WHERE setup = 1 AND status = 'todo'");
-      this.notifySSE("update", { type: "task" });
-      await this.scheduleNextAlarm();
-      return;
-    }
-
     // The daily customer email routine runs only for trial and paid
     // companies, only when emails wait, and only when the founder has room
     // for more cards: otherwise no AI call, no credit
@@ -1626,7 +1460,6 @@ export class CompanyDO extends DurableObject<Env> {
     };
     try {
       await this.apps.tier();
-      this.ensureMainApp();
       // A growth run gets today's date and its day (for the verdict on day 14)
       let description = task.description as string;
       let growthVerdictDue = false;

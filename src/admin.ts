@@ -377,126 +377,6 @@ export async function handleAdmin(request: Request, env: Env, auth: Auth, url: U
     return json({ companies: results ?? [], limit, offset });
   }
 
-  // The one-time move of company websites into the main app "site"
-  // (site-migration.ts), in small batches after a deploy:
-  // POST /admin/api/migrate-sites {limit?: 1-50 (default 20), after?: companyId}
-  // Companies in id order; `next` is the cursor for the next batch (null at
-  // the end). Each company only runs the migration (no AI, no task alarm);
-  // already migrated companies answer alreadyDone.
-  if (path === "/admin/api/migrate-sites" && method === "POST") {
-    await audit(env, actor, request);
-    const b = await request.json<{ limit?: unknown; after?: unknown }>().catch(() => ({}) as { limit?: unknown; after?: unknown });
-    const limit = Math.max(1, Math.min(50, Math.floor(Number(b.limit) || 20)));
-    const after = typeof b.after === "string" ? b.after : "";
-    const { results } = await env.DB.prepare(`SELECT id, slug FROM "company" WHERE id > ? ORDER BY id LIMIT ?`)
-      .bind(after, limit)
-      .all<{ id: string; slug: string }>();
-    const out: Record<string, unknown>[] = [];
-    // A few at a time: each is one Durable Object wake-up and one transaction
-    for (let i = 0; i < results.length; i += 5) {
-      const chunk = results.slice(i, i + 5);
-      out.push(
-        ...(await Promise.all(
-          chunk.map(async (c) => {
-            try {
-              const r = await env.COMPANY_DO.get(env.COMPANY_DO.idFromName(c.id)).fetch(new Request("https://do/site-migrate", { method: "POST" }));
-              const j = (await r.json().catch(() => ({}))) as any;
-              return { id: c.id, slug: c.slug, ok: r.ok, alreadyDone: !!j.alreadyDone, status: j.state?.status ?? null, files: j.state?.files ?? 0, forms: j.state?.forms ?? 0, renamedApp: j.state?.renamed_app ?? null };
-            } catch (e) {
-              return { id: c.id, slug: c.slug, ok: false, error: String(e).slice(0, 200) };
-            }
-          })
-        ))
-      );
-    }
-    const migrated = out.filter((r) => r.ok && !r.alreadyDone).length;
-    return json({ results: out, migrated, failed: out.filter((r) => !r.ok).length, next: results.length === limit ? results[results.length - 1].id : null });
-  }
-
-  // The one-time, permanent delete of the old website documents (website/*
-  // and old AI copies titled "... (website/<path>)"), after migrate-sites
-  // (cleanupOldWebsiteDocs in site-migration.ts, with the runbook):
-  // POST /admin/api/cleanup-sites {limit?: 1-50 (default 20), after?: companyId, confirm?: "delete"}
-  // Same batches and cursor as migrate-sites. A DRY RUN unless the body says
-  // {"confirm":"delete"}: any dry parameter or body field, or a body that
-  // isn't a JSON object, is a dry run too. Per company it answers the number
-  // of documents (that would be) deleted and the first 20 titles. A company
-  // is only cleaned when its migration finished OK; otherwise it is skipped
-  // with a reason (and looked at again on the next run). Cleaned companies
-  // answer already_cleaned.
-  if (path === "/admin/api/cleanup-sites" && method === "POST") {
-    await audit(env, actor, request);
-    let parsed: unknown = null;
-    try {
-      parsed = JSON.parse((await request.text()) || "{}");
-    } catch {}
-    const isObject = !!parsed && typeof parsed === "object" && !Array.isArray(parsed);
-    const b = (isObject ? parsed : {}) as { limit?: unknown; after?: unknown; confirm?: unknown; dry?: unknown };
-    const dry = !isObject || url.searchParams.has("dry") || "dry" in b || b.confirm !== "delete";
-    const limit = Math.max(1, Math.min(50, Math.floor(Number(b.limit) || 20)));
-    const after = typeof b.after === "string" ? b.after : "";
-    const { results } = await env.DB.prepare(`SELECT id, slug FROM "company" WHERE id > ? ORDER BY id LIMIT ?`)
-      .bind(after, limit)
-      .all<{ id: string; slug: string }>();
-    const out: {
-      id: string;
-      slug: string;
-      ok: boolean;
-      outcome?: string;
-      reason?: string;
-      migration?: string | null;
-      documents?: number;
-      titles?: string[];
-      error?: string;
-    }[] = [];
-    // A few at a time: each is one Durable Object wake-up and one transaction
-    for (let i = 0; i < results.length; i += 5) {
-      const chunk = results.slice(i, i + 5);
-      out.push(
-        ...(await Promise.all(
-          chunk.map(async (c) => {
-            try {
-              const r = await env.COMPANY_DO.get(env.COMPANY_DO.idFromName(c.id)).fetch(
-                new Request("https://do/site-cleanup" + (dry ? "" : "?confirm=delete"), { method: "POST" })
-              );
-              const j = (await r.json().catch(() => ({}))) as any;
-              if (!r.ok || !j.outcome) return { id: c.id, slug: c.slug, ok: false, error: `status ${r.status}` };
-              return {
-                id: c.id,
-                slug: c.slug,
-                ok: true,
-                outcome: String(j.outcome),
-                reason: j.reason,
-                migration: j.migration ?? null,
-                documents: Number(j.documents) || 0,
-                titles: Array.isArray(j.titles) ? j.titles.map(String) : undefined
-              };
-            } catch (e) {
-              return { id: c.id, slug: c.slug, ok: false, error: String(e).slice(0, 200) };
-            }
-          })
-        ))
-      );
-    }
-    const count = (outcome: string) => out.filter((r) => r.ok && r.outcome === outcome).length;
-    const skippedReasons: Record<string, number> = {};
-    for (const r of out) if (r.ok && r.outcome === "skipped") skippedReasons[r.reason || "unknown"] = (skippedReasons[r.reason || "unknown"] || 0) + 1;
-    // Documents deleted in this batch (dry: that would be deleted)
-    const documents = out.reduce((n, r) => n + (r.ok && (r.outcome === "cleaned" || r.outcome === "would_clean") ? r.documents || 0 : 0), 0);
-    return json({
-      dry,
-      results: out,
-      cleaned: count("cleaned"),
-      wouldClean: count("would_clean"),
-      alreadyCleaned: count("already_cleaned"),
-      skipped: count("skipped"),
-      skippedReasons,
-      failed: out.filter((r) => !r.ok).length,
-      documents,
-      next: results.length === limit ? results[results.length - 1].id : null
-    });
-  }
-
   // One company: everything
   const m = path.match(/^\/admin\/api\/company\/([^/]+)(\/.*)?$/);
   if (m) {
@@ -513,8 +393,8 @@ export async function handleAdmin(request: Request, env: Env, auth: Auth, url: U
     if (sub === "" && method === "GET") {
       // Bounded and side-effect free (see /admin-data in company-do.ts)
       const full = url.searchParams.get("full") === "1" ? "?full=1" : "";
-      const [data, site, analytics] = await Promise.all([doGet("/admin-data" + full), doGet("/site/stats"), doGet("/analytics/totals")]);
-      return json({ company, ...(data as object), site, analytics });
+      const [data, analytics] = await Promise.all([doGet("/admin-data" + full), doGet("/analytics/totals")]);
+      return json({ company, ...(data as object), analytics });
     }
     const msgs = sub.match(/^\/tasks\/([^/]+)\/messages$/);
     if (msgs && method === "GET") return json(await doGet(`/tasks/${msgs[1]}/messages`));
@@ -524,7 +404,6 @@ export async function handleAdmin(request: Request, env: Env, auth: Auth, url: U
         new Request("https://do/tasks", { method: "POST", headers: { "Content-Type": "application/json" }, body: await request.text() })
       );
     }
-    if (sub === "/site-reset" && method === "POST") return stub.fetch(new Request("https://do/site/reset", { method: "POST" }));
     // App kill switch: POST /admin/api/company/:id/apps/:name/disable {reason?} (or /enable)
     const appToggle = sub.match(/^\/apps\/([a-z0-9-]{2,30})\/(disable|enable)$/);
     if (appToggle && method === "POST") {

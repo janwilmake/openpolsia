@@ -485,12 +485,9 @@ export default {
         doPath === "/wake" ||
         doPath.startsWith("/app-serve") ||
         doPath.startsWith("/apps/") ||
-        doPath.startsWith("/site-migrate") ||
-        doPath.startsWith("/site-cleanup") ||
         doPath.startsWith("/analytics/") ||
         doPath.startsWith("/repos-host") ||
-        doPath.startsWith("/files-changed") ||
-        (doPath.startsWith("/site/") && doPath !== "/site/stats")
+        doPath.startsWith("/files-changed")
       ) {
         return Response.json({ error: "Not found" }, { status: 404 });
       }
@@ -669,9 +666,7 @@ export default {
       if (selectedCompany) {
         const doId = env.COMPANY_DO.idFromName(selectedCompany.id);
         const stub = env.COMPANY_DO.get(doId);
-        // The owner's dashboard: the website becomes the main app first, if
-        // it hasn't yet (site-migration.ts)
-        const res = await stub.fetch(new Request("https://do/data", { headers: { "x-owner-dashboard": "1" } }));
+        const res = await stub.fetch(new Request("https://do/data"));
         companyData = await res.json();
         // Custom domains as stored (the dashboard refreshes them from Cloudflare)
         Object.assign(companyData as any, await dashboardDomains(env, selectedCompany.id, session.user.email));

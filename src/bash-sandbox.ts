@@ -147,7 +147,6 @@ function fallbackPath(d: DocMeta): string {
 function newTitleError(title: string): string | null {
   if (title.length > MAX_TITLE) return `the path is longer than ${MAX_TITLE} characters`;
   if (title.startsWith(OTHER + "/")) return `${OTHER}/ holds documents whose titles aren't paths; put new files elsewhere`;
-  if (/^website\//i.test(title)) return `the website is the app "site": write /docs/apps/site/${title.slice("website/".length)} instead`;
   if (/[\u0000-\u001f\u007f]/.test(title)) return "the file name has control characters";
   if (title.split("/").some((s) => s.trim() !== s)) return "a file or folder name starts or ends with a space";
   // The title must be the path again when the documents are mounted

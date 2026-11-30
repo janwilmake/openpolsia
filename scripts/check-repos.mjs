@@ -1,6 +1,7 @@
 // Checks for the repos host (no Cloudflare needed): node scripts/check-repos.mjs
 // Bundles scripts/repos-host-test.ts (host parsing, private repos hidden,
-// the clone proxy allowing only upload-pack, owner sign-in, escaping, what
+// the clone proxy allowing only upload-pack, owner sign-in, escaping, Delete
+// repository, the admin API's write guard, what
 // the AI is told) and runs it with Node's built-in SQLite standing in for
 // the Durable Object's and for D1.
 import { build } from "esbuild";

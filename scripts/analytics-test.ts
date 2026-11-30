@@ -15,6 +15,7 @@ import {
   AnalyticsBuffer,
   analyticsSummary,
   analyticsTotals,
+  recentTotals,
   pruneAnalytics,
   clearAnalytics,
   AI_AGENTS,
@@ -163,7 +164,7 @@ test("errors: per path for people; bots' errors only as a count", () => {
   const h = hitFrom(req("https://a.openpolsia.com/old-page?q=1"), nf, "site", "production")!;
   assert.deepEqual([h.status, h.path, h.view], [404, "/old-page", undefined]);
   const { sql } = db();
-  ensureAnalytics(sql, NOW);
+  ensureAnalytics(sql);
   applyHits(
     sql,
     [
@@ -186,7 +187,7 @@ test("errors: per path for people; bots' errors only as a count", () => {
 
 test("aggregation: views, unique visitors, sources, countries, crawlers, forms, API calls", () => {
   const { sql } = db();
-  ensureAnalytics(sql, NOW);
+  ensureAnalytics(sql);
   const base = { ...SITE, status: 200, agent: "human" };
   const n = applyHits(
     sql,
@@ -223,6 +224,12 @@ test("aggregation: views, unique visitors, sources, countries, crawlers, forms, 
   assert.deepEqual(s.bots, [{ key: "ahrefsbot", n: 1 }]);
   assert.equal(s.visitorsCapped, false);
   assert.equal(analyticsSummary(sql, "shop", "preview", 7, NOW).totals.visitors, 1);
+  // The AI's prompt line: the same numbers, live version only
+  const r = recentTotals(sql, "site", 7, NOW);
+  assert.deepEqual([r.views, r.visitors, r.forms, r.ai], [3, 2, 1, 2]);
+  assert.deepEqual(r.aiCrawlers, [{ key: "GPTBot", n: 2 }]);
+  assert.deepEqual(r.sources.map((x) => x.key).sort(), ["reddit.com", "x_post"]);
+  assert.equal(recentTotals(sql, "shop", 7, NOW).views, 0, "a preview isn't counted");
   // The same visitor the next day is a new visitor (hashes are per day)
   applyHits(sql, [{ ...base, path: "/", view: true, visitor: "aa11", at: NOW + 86400000 }], NOW + 86400000);
   assert.equal(analyticsSummary(sql, "site", "production", 7, NOW + 86400000).totals.visitors, 3);
@@ -231,7 +238,7 @@ test("aggregation: views, unique visitors, sources, countries, crawlers, forms, 
 
 test("buffer: counts in memory, one upsert per counter row and key", () => {
   const { sql, writes } = db();
-  ensureAnalytics(sql, NOW);
+  ensureAnalytics(sql);
   pruneAnalytics(sql, NOW, true);
   const b = new AnalyticsBuffer();
   for (let i = 0; i < 60; i++) b.add({ ...SITE, path: "/", status: 200, agent: "bot", name: "ahrefsbot" }, NOW);
@@ -256,7 +263,7 @@ test("buffer: counts in memory, one upsert per counter row and key", () => {
 
 test("previous period, for comparison", () => {
   const { sql } = db();
-  ensureAnalytics(sql, NOW);
+  ensureAnalytics(sql);
   const old = NOW - 8 * 86400000;
   pruneAnalytics(sql, old, true);
   applyHits(sql, [{ ...SITE, path: "/", status: 200, agent: "human", view: true, visitor: "cc", at: old }], old);
@@ -267,14 +274,14 @@ test("previous period, for comparison", () => {
 
 test("bounded: at most MAX_KEYS_PER_DAY keys per kind, the rest under (other)", () => {
   const { sql } = db();
-  ensureAnalytics(sql, NOW);
+  ensureAnalytics(sql);
   const hits = Array.from({ length: MAX_KEYS_PER_DAY + 30 }, (_, i) => ({ ...SITE, path: `/p${i}`, status: 404, agent: "human" }));
   for (let i = 0; i < hits.length; i += 50) applyHits(sql, hits.slice(i, i + 50), NOW);
   assert.equal(one(sql, "SELECT COUNT(*) AS c FROM an_dim WHERE kind = 'err'").c, MAX_KEYS_PER_DAY + 1);
   assert.equal(one(sql, "SELECT n FROM an_dim WHERE kind = 'err' AND key = ?", OTHER).n, 30);
   // Within one flush too
   const { sql: sql2 } = db();
-  ensureAnalytics(sql2, NOW);
+  ensureAnalytics(sql2);
   applyHits(sql2, hits.slice(0, 100), NOW);
   applyHits(sql2, hits.slice(100), NOW);
   assert.equal(one(sql2, "SELECT COUNT(*) AS c FROM an_dim WHERE kind = 'err'").c, MAX_KEYS_PER_DAY + 1);
@@ -284,7 +291,7 @@ test("bounded: at most MAX_KEYS_PER_DAY keys per kind, the rest under (other)", 
 
 test("visitors: capped per day, shown as N+", () => {
   const { sql } = db();
-  ensureAnalytics(sql, NOW);
+  ensureAnalytics(sql);
   sql.exec("INSERT INTO an_day (app, env, day, views, visitors) VALUES ('site', 'production', '2026-11-30', ?, ?)", MAX_VISITORS_PER_DAY, MAX_VISITORS_PER_DAY);
   applyHits(sql, [{ ...SITE, path: "/", status: 200, agent: "human", view: true, visitor: "ffff" }], NOW);
   const s = analyticsSummary(sql, "site", "production", 7, NOW);
@@ -295,7 +302,7 @@ test("visitors: capped per day, shown as N+", () => {
 
 test("retention: 90 days, today's visitor hashes, no hourly table", () => {
   const { sql } = db();
-  ensureAnalytics(sql, NOW);
+  ensureAnalytics(sql);
   const h = (at: number) => ({ ...SITE, path: "/", status: 200, agent: "human", view: true, visitor: "dd" + at.toString(16), at });
   for (const daysAgo of [0, 1, 2, 89, 90, 120]) {
     const at = NOW - daysAgo * 86400000;
@@ -317,37 +324,10 @@ test("retention: 90 days, today's visitor hashes, no hourly table", () => {
   assert.equal(one(sql, "SELECT COUNT(*) AS c FROM an_day").c, 0);
 });
 
-test("one-time move of the old website numbers, then the old rows are cleared", () => {
-  const { sql } = db();
-  sql.exec("CREATE TABLE site_day (day TEXT PRIMARY KEY, views INTEGER NOT NULL DEFAULT 0, visitors INTEGER NOT NULL DEFAULT 0, signups INTEGER NOT NULL DEFAULT 0)");
-  sql.exec("CREATE TABLE site_visitor (day TEXT NOT NULL, hash TEXT NOT NULL, signups INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (day, hash))");
-  sql.exec("CREATE TABLE site_ref (day TEXT NOT NULL, host TEXT NOT NULL, n INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (day, host))");
-  sql.exec("INSERT INTO site_day VALUES ('2026-11-29', 10, 4, 1), ('2026-11-30', 3, 2, 0), ('2026-01-01', 99, 9, 2)");
-  sql.exec("INSERT INTO site_ref VALUES ('2026-11-29', 'x_post', 5), ('2026-01-01', 'old.example', 7)");
-  sql.exec("INSERT INTO site_visitor VALUES ('2026-11-30', 'ee55', 0), ('2026-11-29', 'dd44', 0)");
-  ensureAnalytics(sql, NOW);
-  ensureAnalytics(sql, NOW); // only once
-  let s = analyticsSummary(sql, "site", "production", 7, NOW);
-  assert.deepEqual([s.totals.views, s.totals.visitors], [13, 6]);
-  assert.deepEqual(s.sources, [{ key: "x_post", n: 5 }]);
-  // Old rows: views and visitors zeroed (sign-ups kept), sources and hashes gone
-  assert.deepEqual(sql.exec("SELECT day, views, visitors, signups FROM site_day ORDER BY day").toArray().map((r: any) => [r.day, r.views, r.visitors, r.signups]), [
-    ["2026-01-01", 0, 0, 2],
-    ["2026-11-29", 0, 0, 1],
-    ["2026-11-30", 0, 0, 0]
-  ]);
-  assert.equal(one(sql, "SELECT COUNT(*) AS c FROM site_ref").c, 0);
-  assert.equal(one(sql, "SELECT COUNT(*) AS c FROM site_visitor").c, 0);
-  // Today's known visitor isn't counted twice
-  applyHits(sql, [{ ...SITE, path: "/", status: 200, agent: "human", view: true, visitor: "ee55" }], NOW);
-  s = analyticsSummary(sql, "site", "production", 7, NOW);
-  assert.deepEqual([s.totals.views, s.totals.visitors], [14, 6]);
-});
-
 test("panel from stored data: escapes visitor-made strings, empty state, switches, N+", () => {
   const render = new Function(ANALYTICS_PANEL_SCRIPT + "; return renderAnalyticsPanel;")() as (d: any, o?: any) => string;
   const { sql } = db();
-  ensureAnalytics(sql, NOW);
+  ensureAnalytics(sql);
   const evil = '/"><img src=x onerror=alert(1)>';
   applyHits(
     sql,
@@ -367,7 +347,7 @@ test("panel from stored data: escapes visitor-made strings, empty state, switche
   const capped = render({ ...analyticsSummary(sql, "site", "production", 7, NOW), totals: { ...analyticsSummary(sql, "site", "production", 7, NOW).totals, visitors: 20000 }, visitorsCapped: true });
   assert.ok(capped.includes("20,000+"));
   const fresh = db().sql;
-  ensureAnalytics(fresh, NOW);
+  ensureAnalytics(fresh);
   const empty = render(analyticsSummary(fresh, "site", "production", 7, NOW));
   assert.ok(empty.includes("No visits") && !empty.includes('data-an-set="env"'));
 });

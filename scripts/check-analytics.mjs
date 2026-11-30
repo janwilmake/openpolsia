@@ -1,6 +1,6 @@
 // Analytics checks (no Cloudflare needed): node scripts/check-analytics.mjs
 // Bundles scripts/analytics-test.ts (classification, aggregation, caps,
-// retention, the one-time move of the old website numbers) and runs it with
+// retention, the AI's prompt totals) and runs it with
 // Node's built-in SQLite standing in for the Durable Object's.
 import { build } from "esbuild";
 import { mkdtempSync, rmSync } from "node:fs";

@@ -25,10 +25,7 @@ export interface DomainTarget {
   app: string;
   env: AppEnv;
 }
-export const MAIN_TARGET: DomainTarget = { app: MAIN_APP, env: "production" };
 
-/** Customers point their CNAME here (a proxied AAAA 100:: on the zone). */
-export const CNAME_TARGET = "fallback.openpolsia.com";
 export const MAX_HOSTNAME_LENGTH = 253;
 
 /** Don't call Cloudflare for a row refreshed less than this long ago. */
@@ -39,9 +36,11 @@ const ACTIVE_REFRESH_MS = 10 * 60_000;
 export interface CustomDomainRow {
   hostname: string;
   company_id: string;
-  /** NULL: the main app */
+  /** The app it serves ("site": the website). Always written; NULL only in
+   *  rows from before migration 0023 (see appOfRow) */
   app_name: string | null;
-  env: string | null;
+  /** production or preview */
+  env: string;
   token: string;
   verified_at: string | null;
   cf_id: string | null;
@@ -247,17 +246,27 @@ export function verificationOf(h: CfCustomHostname) {
 
 // --- D1 ---
 
-/** The app and environment a domain row serves. */
-export function targetOf(row: Pick<CustomDomainRow, "app_name" | "env">): DomainTarget {
-  return { app: row.app_name || MAIN_APP, env: row.env === "preview" ? "preview" : "production" };
+// For one release: rows connected before apps had domains may still have
+// app_name NULL (the website) until migration 0023 has run, whichever is
+// deployed first. Every write sets the app. A later cleanup removes this
+// fallback (appOfRow, APP_NAME_SQL) once 0023 is applied.
+
+/** The app a domain row serves ("site" for a row from before 0023). */
+export function appOfRow(row: { app_name?: string | null }): string {
+  return row.app_name || MAIN_APP;
 }
 
-/** SQL for "the domain of app ?2, environment ?3" (NULL app_name = main). */
-const SAME_TARGET_SQL = `IFNULL(app_name, '${MAIN_APP}') = ?2 AND IFNULL(env, 'production') = ?3`;
+/** SQL for a row's app, with the same fallback. */
+export const APP_NAME_SQL = `IFNULL(app_name, '${MAIN_APP}')`;
 
-/** The domain of one app environment of a company (default: the website). */
-export async function getCompanyDomain(env: Env, companyId: string, target: DomainTarget = MAIN_TARGET): Promise<CustomDomainRow | null> {
-  return env.DB.prepare(`SELECT * FROM custom_domain WHERE company_id = ?1 AND ${SAME_TARGET_SQL}`)
+/** The app and environment a domain row serves. */
+export function targetOf(row: Pick<CustomDomainRow, "app_name" | "env">): DomainTarget {
+  return { app: appOfRow(row), env: row.env === "preview" ? "preview" : "production" };
+}
+
+/** The domain of one app environment of a company. */
+export async function getTargetDomain(env: Env, companyId: string, target: DomainTarget): Promise<CustomDomainRow | null> {
+  return env.DB.prepare(`SELECT * FROM custom_domain WHERE company_id = ? AND ${APP_NAME_SQL} = ? AND env = ?`)
     .bind(companyId, target.app, target.env)
     .first<CustomDomainRow>();
 }
@@ -322,33 +331,6 @@ export async function needsOwnershipProof(env: Env, hostname: string, companyId:
     .bind(hostname)
     .first<{ last_company_id: string | null }>();
   return !!h && h.last_company_id !== companyId;
-}
-
-// --- Owner-facing view ---
-
-/** The domain as the dashboard shows it. */
-export function domainView(row: CustomDomainRow | null) {
-  if (!row) return null;
-  let v: { errors?: string[] } = {};
-  try {
-    v = row.verification ? JSON.parse(row.verification) : {};
-  } catch {}
-  const t = targetOf(row);
-  return {
-    hostname: row.hostname,
-    app: t.app,
-    env: t.env,
-    verified: !!row.verified_at,
-    // Only unverified rows need the TXT record (see needsOwnershipProof)
-    txtRequired: !row.verified_at,
-    status: row.verified_at ? row.status || "pending" : "unverified",
-    sslStatus: row.ssl_status || "initializing",
-    active: isLive(row),
-    txt: { name: txtName(row.hostname), value: txtValue(row.token) },
-    cname: { name: row.hostname, target: CNAME_TARGET },
-    errors: (v.errors || []).slice(0, 3),
-    updatedAt: row.updated_at,
-  };
 }
 
 // --- Lifecycle ---
@@ -438,7 +420,7 @@ async function releaseBareDomains(env: Env, primaryHostname: string) {
 
 /** Remove the domain of one app environment from Cloudflare and D1. */
 export async function removeAppDomain(env: Env, companyId: string, target: DomainTarget, force = false): Promise<{ ok: true } | { ok: false; error: string }> {
-  const row = await getCompanyDomain(env, companyId, target);
+  const row = await getTargetDomain(env, companyId, target);
   return row ? releaseDomain(env, row, force) : { ok: true };
 }
 
@@ -481,7 +463,7 @@ export async function connectDomain(
   env: Env,
   companyId: string,
   input: unknown,
-  target: DomainTarget = MAIN_TARGET
+  target: DomainTarget
 ): Promise<{ ok: true; row: CustomDomainRow | null } | { ok: false; error: string; status: number }> {
   const n = normalizeHostname(input);
   if ("error" in n) return { ok: false, error: n.error, status: 400 };
@@ -519,7 +501,7 @@ export async function connectDomain(
 
   // One domain per app environment: replacing deletes the old one first (and
   // keeps its token, so a TXT record the founder already added stays valid)
-  const old = await getCompanyDomain(env, companyId, target);
+  const old = await getTargetDomain(env, companyId, target);
   if (old) {
     const removed = await releaseDomain(env, old, false);
     if (!removed.ok) return { ok: false, error: "Couldn't remove your old domain: " + removed.error, status: 502 };
@@ -536,7 +518,7 @@ export async function connectDomain(
        SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?7
        WHERE ${ELIGIBLE_SQL}`
     )
-      .bind(hostname, companyId, target.app === MAIN_APP ? null : target.app, target.env, old?.token || newToken(), verifiedAt, now)
+      .bind(hostname, companyId, target.app, target.env, old?.token || newToken(), verifiedAt, now)
       .run();
     if (!inserted.meta.changes) return { ok: false, error: NOT_ELIGIBLE, status: 403 };
   } catch (e) {

@@ -581,21 +581,6 @@ export function proposeCloneLink(ctx: RepoCtx, input: { repo: string; customer: 
   return { card, note: "The founder creates the link from their \"Needs you\" inbox and sends it to the customer themselves. You don't get the link." };
 }
 
-/** Repo cards made before they carried payload._action get it (once per
- *  start; cheap), so they are decided like every founder-only card. */
-export function migrateRepoCards(sql: any) {
-  for (const [kind, action] of [
-    [RESTORE_CARD_KIND, REPO_RESTORE_ACTION],
-    [CLONE_LINK_CARD_KIND, REPO_CLONE_LINK_ACTION]
-  ]) {
-    sql.exec(
-      "UPDATE card SET payload = json_set(payload, '$._action', ?) WHERE kind = ? AND json_extract(payload, '$._action') IS NULL AND json_valid(payload)",
-      action,
-      kind
-    );
-  }
-}
-
 export interface CloneLink {
   repo: string;
   cloneUrl: string;
@@ -1069,6 +1054,57 @@ export async function setRepoPublic(ctx: RepoCtx, name: string, isPublic: boolea
   return { repo: hostRepoList(ctx.sql, true).find((r) => r.name === row.name)! };
 }
 
+/** The founder's "Delete repository" (owner only: the repos host checks
+ *  that; the AI has no tool for it), with the repo's name typed. Deletes
+ *  the Artifacts repo (its whole history and every token made for it, so
+ *  clone links and the public address stop at once), then the row, the
+ *  clone proxy's stored tokens, what is cached in memory and the cards that
+ *  still wait for this repo. The documents stay. Waits for a commit or
+ *  restore that is running. If Artifacts fails, nothing is removed. */
+export async function deleteRepo(ctx: RepoCtx, name: string, confirmName?: string): Promise<{ deleted: string } | Err> {
+  const row = findRepo(ctx.sql, name);
+  if (!row || row.name !== name) return fail("Repo not found.");
+  if (confirmName !== row.name) return fail(`Type the repo's name (${row.name}) to delete it.`);
+  if (!ctx.artifacts) return fail(NO_BINDING);
+  const artifacts = ctx.artifacts;
+  return serialized(row.artifact_name, async () => {
+    try {
+      await artifacts.delete(row.artifact_name);
+    } catch (e) {
+      console.log("repo delete failed", errText(e));
+      return fail("The repository couldn't be deleted right now. Please try again in a minute.");
+    }
+    const sql = ctx.sql;
+    sql.exec("DELETE FROM repo WHERE name = ?", row.name);
+    sql.exec("DELETE FROM repo_proxy_token WHERE artifact_name = ?", row.artifact_name);
+    // Waiting cards close. A card being carried out ('sending') finishes on
+    // its own: a restore holds the same lock as this delete, so it is done
+    // before the delete starts; a clone link made meanwhile died with the
+    // repo's tokens, and one approved later answers "The repo no longer
+    // exists."
+    sql.exec(
+      "UPDATE card SET status = 'rejected', decided_at = ?, result = ? WHERE status = 'pending' AND kind IN (?, ?) AND json_valid(payload) AND json_extract(payload, '$.repo') = ?",
+      new Date().toISOString(),
+      "The repo was deleted.",
+      RESTORE_CARD_KIND,
+      CLONE_LINK_CARD_KIND,
+      row.name
+    );
+    forgetRepoCaches(row.artifact_name);
+    return { deleted: row.name };
+  });
+}
+
+/** Drop a deleted repo's history and file contents from memory. */
+function forgetRepoCaches(artifactName: string) {
+  HISTORY_CACHE.delete(artifactName);
+  for (const [k, v] of BLOB_CACHE) {
+    if (!k.startsWith(artifactName + ":")) continue;
+    BLOB_CACHE.delete(k);
+    blobCacheBytes -= v.length;
+  }
+}
+
 async function revokeProxyTokens(ctx: RepoCtx, artifactName: string) {
   const ids = ([...ctx.sql.exec("SELECT id FROM repo_proxy_token WHERE artifact_name = ?", artifactName)] as { id: string }[]).map((t) => t.id);
   ctx.sql.exec("DELETE FROM repo_proxy_token WHERE artifact_name = ?", artifactName);
@@ -1196,14 +1232,17 @@ export async function handleRepoHostRoute(ctx: RepoCtx, request: Request, url: U
     return cred ? Response.json(cred) : notFound();
   }
   // The founder's actions on a repo page
-  const action = route.match(/^action\/(public|clone-link|share-link|revoke-links)$/);
+  const action = route.match(/^action\/(public|clone-link|share-link|revoke-links|delete)$/);
   if (action && request.method === "POST") {
     if (!owner) return Response.json({ error: "Only the owner can do this." }, { status: 403 });
     const b = await body();
     const row = getRow(sql, String(b.name || ""));
     if (!row || row.name !== b.name) return Response.json({ error: "Repo not found." }, { status: 404 });
     let out;
-    if (action[1] === "public") {
+    if (action[1] === "delete") {
+      out = await deleteRepo(ctx, row.name, typeof b.confirmName === "string" ? b.confirmName : undefined);
+      if (!("error" in out)) onChange?.();
+    } else if (action[1] === "public") {
       if (typeof b.public !== "boolean") return Response.json({ error: "public must be true or false" }, { status: 400 });
       out = await setRepoPublic(ctx, row.name, b.public, typeof b.confirmName === "string" ? b.confirmName : undefined);
       onChange?.();

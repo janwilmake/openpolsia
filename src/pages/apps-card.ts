@@ -23,7 +23,6 @@ export const MAIN_APP = "site";
  *  (domain-setup.ts: app, env, hostname, live, badge, problem). */
 export interface AppsColumnInput {
   apps: any[];
-  site: any;
   signups: Record<string, { total: number; recent: { email: string; created_at: string }[] }>;
   domains: any[];
   companyId: string;
@@ -351,7 +350,7 @@ export const APPS_SCRIPT = ANALYTICS_PANEL_SCRIPT + String.raw`
     // --- State and handlers (browser only) ---
     function appsInput() {
       var s = APPS_STATE;
-      return { apps: s.apps, site: s.site, signups: s.signups, domains: s.domains, companyId: COMPANY_ID, slug: COMPANY_SLUG, protocol: PROTOCOL, baseDomain: BASE_DOMAIN, eligible: s.eligible, inactive: s.inactive, subscribed: s.subscribed, cloudflare: !!s.cloudflare };
+      return { apps: s.apps, signups: s.signups, domains: s.domains, companyId: COMPANY_ID, slug: COMPANY_SLUG, protocol: PROTOCOL, baseDomain: BASE_DOMAIN, eligible: s.eligible, inactive: s.inactive, subscribed: s.subscribed, cloudflare: !!s.cloudflare };
     }
     function paintApps() {
       var box = document.getElementById('apps-cards');

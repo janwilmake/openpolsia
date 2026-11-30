@@ -10,7 +10,7 @@
 //   /<repo>/info/refs?service=git-upload-pack, POST /<repo>/git-upload-pack
 //                     the read-only clone proxy for PUBLIC repos (below)
 //   /_/login, /_/auth, POST /_/logout   owner sign-in (below)
-//   POST /_/api/<repo>/(public|clone-link|share-link|revoke-links)   owner actions
+//   POST /_/api/<repo>/(public|clone-link|share-link|revoke-links|delete)   owner actions
 //
 // A private repo answers exactly like a repo that doesn't exist (404), on
 // its page and to Git, unless the visitor is the signed-in owner.
@@ -584,7 +584,7 @@ export async function handleReposHost(request: Request, env: Env, host: ReposHos
   const owner = await isOwner(request, env, company);
 
   // --- Owner actions (JSON, from this host's own page) ---
-  const api = p.match(/^\/_\/api\/([a-z0-9][a-z0-9._-]{0,40})\/(public|clone-link|share-link|revoke-links)$/);
+  const api = p.match(/^\/_\/api\/([a-z0-9][a-z0-9._-]{0,40})\/(public|clone-link|share-link|revoke-links|delete)$/);
   if (api) {
     const j = (status: number, data: unknown) => Response.json(data, { status, headers: SECURITY_HEADERS });
     if (request.method !== "POST") return j(405, { error: "Method not allowed" });
@@ -593,7 +593,10 @@ export async function handleReposHost(request: Request, env: Env, host: ReposHos
     }
     if (!owner) return j(403, { error: "Sign in as the owner first." });
     const b = (await request.json<{ public?: unknown; confirmName?: unknown }>().catch(() => ({}))) as { public?: unknown; confirmName?: unknown };
-    const res = await callDO(`action/${api[2]}`, true, { name: api[1], ...(api[2] === "public" ? { public: b.public, confirmName: b.confirmName } : {}) });
+    const res = await callDO(`action/${api[2]}`, true, {
+      name: api[1],
+      ...(api[2] === "public" ? { public: b.public, confirmName: b.confirmName } : api[2] === "delete" ? { confirmName: b.confirmName } : {})
+    });
     return j(res.status, await res.json().catch(() => ({ error: "Something went wrong." })));
   }
 

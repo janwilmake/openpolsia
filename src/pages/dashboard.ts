@@ -103,7 +103,6 @@ export function dashboardHTML(
   const appsInput: AppsColumnInput | null = selectedCompany && companyData
     ? {
         apps: companyData.apps || [],
-        site: companyData.site || null,
         signups: companyData.signups || {},
         domains: companyData.customDomains || [],
         companyId: selectedCompany.id,
@@ -1217,7 +1216,6 @@ ${SIDE_PANEL_SCRIPT}
 
           if (APPS_STATE && cards) {
             APPS_STATE.apps = data.apps || [];
-            APPS_STATE.site = data.site || null;
             APPS_STATE.signups = data.signups || {};
             if (data.customDomains) APPS_STATE.domains = data.customDomains;
             if (typeof data.domainCloudflare === 'boolean') APPS_STATE.cloudflare = data.domainCloudflare;

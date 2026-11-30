@@ -470,8 +470,6 @@ async function main() {
   ok(!byTitle("apps/site/images/wrong.jpg") && /PNG image, not \.jpg/.test(r.notSaved[0]?.reason || ""), "an image with the wrong extension isn't saved", r.notSaved);
   r = await run("echo x > '/docs/a\\\\b.txt'");
   ok(!docs.some((d) => d.title.includes("\\")) && /can't be a document title/.test(r.notSaved[0]?.reason || ""), "a file name that isn't a title again (backslash) isn't saved", r.notSaved.length ? r.notSaved : r);
-  r = await run("echo x > /docs/website/old.html");
-  ok(!byTitle("website/old.html") && /app "site"/.test(r.notSaved[0]?.reason || ""), "website/ files are refused (the website is apps/site)", r.notSaved);
   maxFiles = docs.filter((d) => d.title.startsWith("apps/site/")).length;
   r = await run("echo x > /docs/apps/site/one-too-many.html");
   ok(!byTitle("apps/site/one-too-many.html") && /at most/.test(r.notSaved[0]?.reason || ""), "the app folder's file limit holds", r.notSaved);
@@ -479,6 +477,8 @@ async function main() {
   r = await run(`awk 'BEGIN{s="a"; for(i=0;i<21;i++) s=s s; print s}' > /docs/big.txt`);
   ok(!byTitle("big.txt") && /KB a document can hold/.test(r.notSaved[0]?.reason || ""), "a document over the size limit isn't saved", r.notSaved.length ? r.notSaved : r.stderr);
   ok(docs.length === before, "nothing was written for these");
+  r = await run("echo x > /docs/website/old.html");
+  ok(byTitle("website/old.html") && !r.notSaved.length, "website/ is an ordinary folder", r.notSaved);
 
   console.log("sandbox: deletions and outside changes");
   r = await run("rm /docs/Mission && mv /docs/notes.txt /docs/notes2.txt");
