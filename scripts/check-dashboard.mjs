@@ -393,10 +393,10 @@ const withRepos = m.documentsPaneHTML(documents, "c1", repos, BASE);
 check("documents pane: no repos, no Repos link", !m.documentsPaneHTML(documents, "c1", [], BASE).includes("doc-repos") && !m.documentsPaneHTML(documents, "c1").includes("repos-login"));
 check("documents pane: Repos link at the top", withRepos.startsWith(`<div class="doc-repos"><a class="doc-repos-link" href="${href("")}">Repos</a>`));
 check(
-  "documents pane: all documents, deeper and empty folders' repo links at the top",
+  "documents pane: the all-documents repo at the top; repos of deeper or empty folders get no link (the Repos page lists them)",
   (() => {
     const head = withRepos.slice(0, withRepos.indexOf("</div>"));
-    return [`href="${href("all-docs")}"`, `href="${href("deep")}"`, `href="${href("gone")}"`].every((h) => head.includes(h)) && head.includes("All documents");
+    return head.includes(`href="${href("all-docs")}"`) && head.includes("All documents") && !withRepos.includes(`href="${href("deep")}"`) && !withRepos.includes(`href="${href("gone")}"`);
   })()
 );
 check(

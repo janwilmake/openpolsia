@@ -118,14 +118,15 @@ export function documentsPaneHTML(documents: any[] | undefined, cId: string, rep
     const f = docFolder(String(d.title));
     (groups[f] = groups[f] || []).push(d);
   }
-  // Repos by the folder group they belong to; the ones without a group of
-  // their own (all documents, a deeper or empty folder) go to the top
+  // Repos by the folder group they belong to; the repo of all documents
+  // goes to the top. A repo whose folder has no documents (left empty, or
+  // deeper than a group) gets no link here: the Repos page lists it
   const byFolder: Record<string, any[]> = {};
   const top: any[] = [];
   for (const r of reposLogin ? repos || [] : []) {
     const f = r.folder ? String(r.folder) + "/" : "";
     if (f && groups[f]) (byFolder[f] = byFolder[f] || []).push(r);
-    else top.push(r);
+    else if (!f) top.push(r);
   }
   const base = reposLogin || "";
   const head = base && (repos || []).length
@@ -314,7 +315,7 @@ export const SIDE_PANEL_SCRIPT = String.raw`
       (reposLogin ? repos || [] : []).forEach(function(r) {
         var f = r.folder ? String(r.folder) + '/' : '';
         if (f && groups[f]) (byFolder[f] = byFolder[f] || []).push(r);
-        else top.push(r);
+        else if (!f) top.push(r);
       });
       var base = reposLogin || '';
       var head = base && (repos || []).length
