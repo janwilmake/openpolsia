@@ -37,7 +37,7 @@ import type { Env } from "./types";
 import { CNAME_TARGET } from "./domain-guide";
 import { findZone } from "./domain-dns";
 import { detectProvider } from "./domain-guide";
-import { appOfRow, refreshDomain } from "./domains";
+import { refreshDomain } from "./domains";
 import { addBareDomain, bareOf, envOf, getAppDomain, markAliasVerified, getAlias, releaseAlias, type DomainEnv, type DomainRow } from "./domain-setup";
 
 const AUTHORIZE_URL = "https://dash.cloudflare.com/oauth2/auth";
@@ -522,7 +522,7 @@ export async function startConnect(env: Env, userId: string, row: DomainRow): Pr
   const state = await newState(env, {
     user_id: userId,
     company_id: row.company_id,
-    app_name: appOfRow(row),
+    app_name: row.app_name,
     env: envOf(row),
     hostname: row.hostname,
     purpose: "authorize",
