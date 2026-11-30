@@ -1183,7 +1183,8 @@ export async function executeOperatorTask(
         },
       ],
       tools,
-      stopWhen: stepCountIs(10),
+      // Trial and paid companies run real work (apps, growth weeks): more steps
+      stopWhen: stepCountIs(ctx.subscriptionActive ? 25 : 10),
       onStepFinish: () => {
         stepsDone++;
       },
