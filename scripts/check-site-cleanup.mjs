@@ -1,8 +1,9 @@
 // Checks for deleting the old website documents (no Cloudflare needed):
 // node scripts/check-site-cleanup.mjs
-// Bundles scripts/site-cleanup-test.ts (the title rule, the skip conditions,
-// dry run, idempotence) and runs it with Node's built-in SQLite standing in
-// for the Durable Object's.
+// Bundles scripts/site-cleanup-test.ts (the document rule, the skip
+// conditions, dry run by default, idempotence, and the admin write guard)
+// and runs it with Node's built-in SQLite standing in for the Durable
+// Object's.
 import { build } from "esbuild";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";

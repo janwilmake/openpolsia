@@ -240,6 +240,8 @@ const pathDocs = [
   { id: "p2", title: "research_2026.v1/market-size.md" },
   { id: "p3", title: "apps/site/about.html" },
   { id: "p4", title: "apps/My App/index.html" },
+  { id: "p6", title: "Café/menu.md" },
+  { id: "p7", title: "日本/計画.md" },
   { id: "p5", title: `${EVIL}/x` }
 ];
 const pathS = m.documentsPaneHTML(pathDocs, "c1");
@@ -250,6 +252,7 @@ const esc = (s) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, 
 check("documents pane: free-text titles stay whole at the top level", pathS.startsWith('<ul class="doc-list">') && freeText.every((title) => topLevel.includes(`>${esc(title)}</a>`)), topLevel);
 check("documents pane: no folder made from free text", !pathS.includes("doc-folder-name\">Landing") && !pathS.includes("(website/</div>") && !pathS.includes(">Q3 plan (draft/</div>") && !pathS.includes(">My notes/</div>"));
 check("documents pane: real paths still make folders", inFolder(pathS, "notes/", "plan.md") && inFolder(pathS, "research_2026.v1/", "market-size.md") && inFolder(pathS, "apps/site/", "about.html"));
+check("documents pane: folder names in other scripts still group", inFolder(pathS, "Café/", "menu.md") && inFolder(pathS, "日本/", "計画.md"));
 check("documents pane: an app folder needs a real name too", inFolder(pathS, "apps/", "My App/index.html") && !pathS.includes(">apps/My App/</div>"));
 check("documents pane: a title with markup is escaped and not a folder", topLevel.includes(`>${esc(EVIL + "/x")}</a>`) && !pathS.includes("<script>alert"));
 const wz = m.documentsPaneHTML([{ id: "w", title: "website/index.html" }, { id: "z", title: "zeta/a" }], "c1");

@@ -234,20 +234,45 @@ export function migrateSite(storage: DurableObjectStorage, apps: CompanyApps): M
 // - status no_website: there was nothing to copy.
 // Anything else (not migrated yet, kept_app, new, a site that isn't live or
 // lost files) is skipped with a reason, and looked at again on the next run.
-// Documents under apps/ are never touched. The result is recorded in
-// site_migration (cleaned_at), so a second run deletes nothing.
+// Only documents that existed at the migration (created_at <= migrated_at)
+// go: a website/* title made later (a founder's rename) stays. A
+// "(website/...)" copy only goes when it is an HTML page. Documents under
+// apps/ are never touched. The result is recorded in site_migration
+// (cleaned_at), so a second run deletes nothing.
+//
+// Runbook: everything is a dry run unless the delete is confirmed (POST
+// /admin/api/cleanup-sites with the body {"confirm":"delete"}); the id and
+// title of each deleted document are logged. To undo it for a company,
+// restore that company's Durable Object with point-in-time recovery (kept
+// for 30 days) to a moment just before its site_migration.cleaned_at.
 
 /** A title ending in "(website/<path>)": an old AI copy of a website page. */
 export const LEGACY_WEBSITE_COPY_RE = /\(website\/[^()]*\)\s*$/;
 
-/** True for the documents the cleanup deletes: website/<anything>, and old
- *  copies titled "... (website/<path>)". Never apps/*. */
+/** The title rule: website/<anything>, or an old copy titled
+ *  "... (website/<path>)". Never apps/*. */
 export function isOldWebsiteTitle(title: string): boolean {
   if (title.startsWith("apps/")) return false;
   return title.startsWith("website/") || LEGACY_WEBSITE_COPY_RE.test(title);
 }
 
+/** Content that is a full HTML page (after leading whitespace). */
+export function looksLikeHtmlPage(content: string): boolean {
+  return /^(?:<!doctype html|<html)/i.test(content.replace(/^[\s﻿]+/, ""));
+}
+
+/** The whole rule for one document: the title rule, created at or before the
+ *  migration, and for a "(website/...)" copy, an HTML page. */
+export function isOldWebsiteDoc(d: { title: string; created_at: string; content: string }, migratedAt: string): boolean {
+  if (!isOldWebsiteTitle(d.title)) return false;
+  if (!(String(d.created_at) <= migratedAt)) return false;
+  return d.title.startsWith("website/") || looksLikeHtmlPage(d.content);
+}
+
 export type CleanupOutcome = "cleaned" | "would_clean" | "already_cleaned" | "skipped";
+
+/** Titles listed per company in a result */
+export const CLEANUP_TITLES_SHOWN = 20;
 
 export interface CleanupResult {
   outcome: CleanupOutcome;
@@ -257,6 +282,8 @@ export interface CleanupResult {
   migration: MigrationStatus | null;
   /** Documents deleted (in a dry run: that would be deleted) */
   documents: number;
+  /** The first CLEANUP_TITLES_SHOWN of their titles */
+  titles?: string[];
   cleaned_at?: string | null;
 }
 
@@ -287,23 +314,29 @@ export function cleanupSkipReason(sql: any, row: MigrationRow | null): string | 
   return missing ? "site_files_missing" : null;
 }
 
-/** The documents the cleanup deletes (id and title). */
-export function oldWebsiteDocs(sql: any): { id: string; title: string }[] {
-  // LIKE only narrows it down (it ignores case); isOldWebsiteTitle decides
-  const rows = [...sql.exec("SELECT id, title FROM document WHERE substr(title, 1, 8) = 'website/' OR title LIKE '%(website/%'")] as {
-    id: string;
-    title: string;
-  }[];
-  return rows.filter((r) => isOldWebsiteTitle(String(r.title)));
+/** The documents the cleanup deletes (id and title), oldest first. */
+export function oldWebsiteDocs(sql: any, migratedAt: string): { id: string; title: string }[] {
+  // SQL only narrows it down (LIKE ignores case); isOldWebsiteDoc decides.
+  // The start of the content is enough to recognise an HTML page.
+  const rows = [...sql.exec(
+    `SELECT id, title, created_at, substr(ltrim(content, char(32, 9, 10, 13, 12, 65279)), 1, 20) AS head FROM document
+      WHERE (substr(title, 1, 8) = 'website/' OR title LIKE '%(website/%') AND created_at <= ?
+      ORDER BY created_at ASC, rowid ASC`,
+    migratedAt
+  )] as { id: string; title: string; created_at: string; head: string }[];
+  return rows
+    .filter((r) => isOldWebsiteDoc({ title: String(r.title), created_at: String(r.created_at), content: String(r.head ?? "") }, migratedAt))
+    .map((r) => ({ id: r.id, title: String(r.title) }));
 }
 
 /**
  * Delete the old website documents, once (see above). Synchronous, in one
- * transaction. dry: only count what would be deleted, change nothing.
+ * transaction. A dry run (the default) only lists what would be deleted;
+ * confirmDelete deletes, calling onDelete for each document first.
  */
 export function cleanupOldWebsiteDocs(
   storage: { sql: any; transactionSync<T>(fn: () => T): T },
-  opts: { dry?: boolean } = {}
+  opts: { confirmDelete?: boolean; onDelete?: (d: { id: string; title: string }) => void } = {}
 ): CleanupResult {
   const sql = storage.sql;
   return storage.transactionSync((): CleanupResult => {
@@ -311,12 +344,17 @@ export function cleanupOldWebsiteDocs(
     const migration = row ? row.status : null;
     if (row?.cleaned_at) return { outcome: "already_cleaned", migration, documents: Number(row.cleaned_docs || 0), cleaned_at: row.cleaned_at };
     const reason = cleanupSkipReason(sql, row);
-    if (reason) return { outcome: "skipped", reason, migration, documents: 0 };
-    const docs = oldWebsiteDocs(sql);
-    if (opts.dry) return { outcome: "would_clean", migration, documents: docs.length };
-    for (const d of docs) sql.exec("DELETE FROM document WHERE id = ?", d.id);
+    if (reason || !row) return { outcome: "skipped", reason: reason || "not_migrated", migration, documents: 0 };
+    const docs = oldWebsiteDocs(sql, row.migrated_at);
+    const titles = docs.slice(0, CLEANUP_TITLES_SHOWN).map((d) => d.title);
+    if (opts.confirmDelete !== true) return { outcome: "would_clean", migration, documents: docs.length, titles };
+    for (const d of docs) {
+      opts.onDelete?.(d);
+      sql.exec("DELETE FROM document WHERE id = ?", d.id);
+    }
     const now = new Date().toISOString();
     sql.exec("UPDATE site_migration SET cleaned_at = ?, cleaned_docs = ? WHERE id = 1", now, docs.length);
-    return { outcome: "cleaned", migration, documents: docs.length, cleaned_at: now };
+    return { outcome: "cleaned", migration, documents: docs.length, titles, cleaned_at: now };
   });
 }
+

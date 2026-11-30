@@ -68,8 +68,9 @@ export function routinesPaneHTML(tasks: any[] | undefined, cId: string): string 
   return `<ul class="routine-list">${list.map((t) => routineRow(t, cId)).join("")}</ul><div class="pane-note">A routine that is off doesn&#39;t run and uses no credits.</div>`;
 }
 
-/** A folder name: no spaces, parentheses or other free text */
-const FOLDER_SEGMENT = /^[A-Za-z0-9._-]+$/;
+/** A folder name: letters (any language), digits, ".", "_" and "-"; no
+ *  spaces, parentheses or other free text */
+const FOLDER_SEGMENT = /^[\p{L}\p{N}._-]+$/u;
 
 /** Folder of a document, images included: "" (top level), "apps/<name>/"
  *  or any other first folder. Deeper paths stay in the name
@@ -248,7 +249,7 @@ export const SIDE_PANEL_SCRIPT = String.raw`
       if (!list.length) return '<div class="pane-empty">No routines yet. Ask in the chat, for example: every Monday, send me a short update.</div>';
       return '<ul class="routine-list">' + list.map(function(t) { return sideRoutineRow(t, cId); }).join('') + '</ul><div class="pane-note">A routine that is off doesn&#39;t run and uses no credits.</div>';
     }
-    var SIDE_FOLDER_SEGMENT = /^[A-Za-z0-9._-]+$/;
+    var SIDE_FOLDER_SEGMENT = /^[\p{L}\p{N}._-]+$/u;
     function sideDocFolder(title) {
       var parts = title.split('/');
       if (parts.length < 2 || !SIDE_FOLDER_SEGMENT.test(parts[0])) return '';

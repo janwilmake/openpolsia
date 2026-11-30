@@ -516,12 +516,17 @@ export class CompanyDO extends DurableObject<Env> {
       return Response.json({ ok: !!after, alreadyDone: !!before, state: after }, { status: after ? 200 : 500 });
     }
     // Internal (admin batch, blocked in the owner proxy): delete the old
-    // website documents once the migration is done (site-migration.ts);
-    // ?dry=1 only counts. Never runs the migration itself.
+    // website documents once the migration is done (site-migration.ts). A
+    // dry run unless ?confirm=delete; never runs the migration itself.
     if (url.pathname === "/site-cleanup" && request.method === "POST") {
-      const out = cleanupOldWebsiteDocs(this.ctx.storage, { dry: url.searchParams.get("dry") === "1" });
+      const companyId = ((await this.ctx.storage.get("companyId")) as string) || this.ctx.id.toString();
+      const out = cleanupOldWebsiteDocs(this.ctx.storage, {
+        confirmDelete: url.searchParams.get("confirm") === "delete",
+        // Each deleted document, for the record (no content)
+        onDelete: (d) => console.log(JSON.stringify({ site_cleanup_deleted: { company: companyId, id: d.id, title: d.title } }))
+      });
       if (out.outcome === "cleaned" && out.documents > 0) {
-        console.log(JSON.stringify({ site_cleaned: out.documents, migration: out.migration }));
+        console.log(JSON.stringify({ site_cleaned: out.documents, company: companyId, migration: out.migration }));
         // Open dashboards refresh their documents list
         this.notifySSE("update", { type: "document" });
       }
