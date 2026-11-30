@@ -97,7 +97,10 @@ const cases = {
     apps: [
       app({ name: "booking", kind: "worker", database: true, preview: version("v2"), previewToken: "abcdefgh12", previewAhead: true, lastError: { env: "preview", at: t, message: EVIL + "\nsecond line" } }),
       app({ name: "site", main: true, kind: "worker", database: true, production: version("p1"), preview: version("v1"), previewToken: "tok12345", previewAhead: true, canRollback: true }),
-      app({ name: "calc", production: version("p3"), disabled: { at: t, reason: "x" } })
+      app({ name: "calc", production: version("p3"), disabled: { at: t, reason: "x" } }),
+      // A private tool app of the AI (never live) and one that was put live
+      app({ name: "tool-pdf", kind: "worker", preview: version("v4"), previewToken: "tooltok123", lastError: { env: "preview", at: t, message: EVIL } }),
+      app({ name: "tool-live", production: version("p5") })
     ],
     site,
     signups: { site: { total: 7, recent: [{ email: EVIL + "@x.com", created_at: t }, { email: "b@example.com", created_at: t }] }, booking: { total: 0, recent: [] } },
@@ -127,6 +130,12 @@ check(
   ["site", "booking", "calc"].every((n) => main.includes(`<div class="an-host" data-app="${n}">`)) && !main.includes("data-preview")
 );
 check("analytics panel for the website placeholder", m.appsColumnHTML(cases["no apps yet (website placeholder)"]).includes('<div class="an-host" data-app="site">'));
+check(
+  "tool app: a quiet folded card, no address, preview link or analytics",
+  main.includes('<details class="section app-card app-tool" data-app="tool-pdf">') && !main.includes("tooltok123") &&
+    !main.includes('data-app="tool-pdf" data-env') && !main.includes('<div class="an-host" data-app="tool-pdf">')
+);
+check("tool app put live: a normal card", main.includes('<div class="an-host" data-app="tool-live">') && !main.includes('app-tool" data-app="tool-live"'));
 check("no old 7-day numbers in the cards", !main.includes("app-stats") && !main.includes("last 7 days"));
 const day = (d, o = {}) => ({ day: d, views: 0, visitors: 0, forms: 0, ai: 0, bots: 0, e4: 0, e5: 0, exc: 0, ...o });
 const zero = { views: 0, visitors: 0, forms: 0, api: 0, ai: 0, search: 0, bots: 0, e4: 0, e5: 0, berr: 0, exc: 0 };

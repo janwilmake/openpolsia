@@ -32,6 +32,8 @@ import { createCard, wrapUntrusted, type CardActions } from "./cards";
 import { reserveDailyCount } from "./mail";
 import { reserveDailyLimit } from "./caps";
 import { handleImageTransform, isImageTransformUrl } from "./image-transform";
+import { NET_LIMITS } from "./net-guard";
+import { MAX_SAVED_DOC_BYTES } from "./bash-sandbox";
 import {
   RUNTIME_VERSION,
   WRAPPER_MODULE,
@@ -463,16 +465,75 @@ function page(status: number, title: string, text: string): Response {
 }
 const notFound = () => page(404, "App not found", "There is no app at this address.");
 
-/** Imports a worker app may use: files of its own folder and cloudflare:* modules. */
-function badImports(src: string): string[] {
+/** The module specifiers a JavaScript file imports (static, export ... from,
+ *  and, with `dynamic`, import("...") with a string). */
+function importSpecifiers(src: string, dynamic = true): string[] {
   const out: string[] = [];
   const re = /(?:^|[;\s}])import\s*(?:[\w*{}\s,$]+\s*from\s*)?["']([^"']+)["']|\bimport\s*\(\s*["']([^"']+)["']\s*\)|\bexport\s*(?:\*|\{[^}]*\})\s*from\s*["']([^"']+)["']/g;
   let m: RegExpExecArray | null;
   while ((m = re.exec(src))) {
-    const spec = m[1] || m[2] || m[3];
-    if (spec && !/^\.\.?\//.test(spec) && !spec.startsWith("cloudflare:")) out.push(spec);
+    const spec = m[1] || (dynamic ? m[2] : undefined) || m[3];
+    if (spec) out.push(spec);
   }
   return out;
+}
+
+/** A specifier that points at a file of the app itself: relative ("./x.js",
+ *  "../x.js") or from the app folder's root ("/node/buffer.mjs", the way
+ *  esm.sh bundles import their helpers). */
+const isAppFileImport = (spec: string) => /^\.\.?\//.test(spec) || /^\/[^/]/.test(spec);
+
+/** Imports a worker app may use: files of its own folder and cloudflare:* modules. */
+export function badImports(src: string): string[] {
+  return importSpecifiers(src).filter((spec) => !isAppFileImport(spec) && !spec.startsWith("cloudflare:"));
+}
+
+/** Imports of app files that aren't in the app, resolved the way the Worker
+ *  Loader resolves module names: like URLs, from the importing file's path
+ *  in the app folder ("./sub/b.js" in lib/a.js is lib/sub/b.js, "../c.js"
+ *  is c.js, "/node/x.mjs" is node/x.mjs). The helper module is always there.
+ *  Static imports only: a missing one stops the app from loading at all,
+ *  while an import("...") may sit in code that never runs. */
+export function missingImports(files: { path: string; content: string }[]): { file: string; spec: string; path: string }[] {
+  const have = new Set(files.map((f) => f.path));
+  have.add(RUNTIME_MODULE);
+  const out: { file: string; spec: string; path: string }[] = [];
+  for (const f of files) {
+    if (!/\.m?js$/i.test(f.path)) continue;
+    for (const spec of importSpecifiers(f.content, false)) {
+      if (!isAppFileImport(spec)) continue;
+      let path: string;
+      try {
+        path = decodeURIComponent(new URL(spec, "file:///" + f.path).pathname.slice(1));
+      } catch {
+        path = spec;
+      }
+      if (!have.has(path)) out.push({ file: f.path, spec, path });
+    }
+  }
+  return out;
+}
+
+/** "Working on files" for the system prompt: which way to take for a file
+ *  job that plain bash can't do. A tool app is an ordinary worker app that
+ *  is never put live: its preview needs the token, and the AI's own curl
+ *  to it isn't counted as a visit (serveForCompany). */
+export function fileWorkGuide(paid: boolean, slug: string): string {
+  const mb = (n: number) => `${Math.round((n / 1024 / 1024) * 10) / 10} MB`;
+  const research = "find an external API with webSearch and suggest 1-3 concrete options to the founder (what it costs, which API key they add under Secrets), then do it with curl";
+  if (!paid) {
+    return `Working on files (do it without asking first when it fits):
+1. bash (sed, awk, jq, base64, curl) and, for images, the images API.
+2. Heavier jobs (make a PDF, read a .docx or .xlsx, zip, convert formats) need a tool app, which is a worker app: on this plan don't try. ${research[0].toUpperCase() + research.slice(1)}, or mention that the 3-day trial lets you build such tools.
+3. Otherwise tell the founder plainly what can't be done.`;
+  }
+  return `Working on files (do it without asking first when it fits):
+1. bash (sed, awk, jq, base64, curl) and, for images, the images API.
+2. Anything else (make a PDF, read a .docx or .xlsx, zip, convert formats, heavy parsing): build a private tool app, a tiny worker app named tool-<what> (reuse one that fits). deployApp it, but never put it live or link it on the website; call its preview address with curl from bash, e.g. curl -sS -X POST -T /tmp/in.xlsx '${appUrl("tool-xlsx", slug, "preview")}/csv' -o /docs/data/in.csv (not counted as visits). Only text and .png/.jpg/.webp files are saved under /docs: keep other binary files in /tmp. A PDF or zip for the founder: the tool app serves it on a GET of its preview address; give them that link.
+   Libraries: an esm.sh bundle at an exact version. curl -sS 'https://esm.sh/<pkg>@<version>?bundle&target=es2022' prints the bundle's path; save https://esm.sh<path> as /docs/apps/tool-<what>/lib/<pkg>.js and import "./lib/<pkg>.js". Files it imports itself ("/node/buffer.mjs"): save each at that path in the app folder (deployApp lists missing ones).
+   Limits per request: ${APP_LIMITS.cpuMs} ms CPU, 128 MB memory, ${APP_LIMITS.subRequests} fetches; curl uploads up to ${mb(NET_LIMITS.maxRequestBytes)}, answers up to ${mb(NET_LIMITS.maxResponseBytes)}; ${mb(MAX_APP_BYTES)} per app, ${mb(MAX_SAVED_DOC_BYTES)} per file.
+3. Too heavy, or it needs a program, a browser, OCR or video: ${research}.
+4. Otherwise tell the founder plainly what can't be done.`;
 }
 
 /** index.js exports class App (requests then go to that Durable Object). */
@@ -777,6 +838,7 @@ ${SIGNUP_WORKER_TEMPLATE.replace(/^/gm, "    ").trimEnd()}
 ${worker}
 - Publishing: deployApp makes a preview on a secret address (${appUrl("<name>", slug, "preview")}; share it only with the founder), then testApp the main paths (and a POST if the app takes forms) and fix and deploy again until it works. promoteApp then puts that preview live immediately; deployApp with goLive: true deploys and puts it live in one step. The founder doesn't have to approve, but ask them first (in the chat, or with a decision card) before putting big changes live: a new app, a redesign, a new offer or price, anything that changes what customers get. Small fixes (a typo, a broken link, a style fix) can go live directly; tell the founder afterwards. rollbackApp puts the previous live version back at once. deleteApp asks the founder (a card) to delete an app; the website can't be deleted.
 - At most ${max} app${max === 1 ? "" : "s"} besides the website on this plan${paid ? "" : ` (${MAX_APPS_PAID} with the trial or subscription)`}, ${MAX_APP_FILES} files and 2 MB per app (the website: ${MAX_MAIN_APP_FILES} files and ${MAX_MAIN_APP_BYTES / 1024 / 1024} MB), ${APP_DAILY_REQUESTS[paid ? "paid" : "free"].toLocaleString("en-US")} app visits a day for all apps together (visits to the website's pages don't count).
+${fileWorkGuide(paid, slug)}
 Current apps:${lines ? "\n" + lines : " (none yet: the website appears here after the first deployApp of \"" + MAIN_APP + "\")"}`;
   }
 
@@ -862,9 +924,16 @@ Current apps:${lines ? "\n" + lines : " (none yet: the website appears here afte
         const bad = badImports(f.content);
         if (bad.length) {
           return {
-            error: `${f.path} imports ${bad.map((b) => `"${b}"`).join(", ")}. Apps can't use npm packages: import only files of the app folder ("./other.js"), "./${RUNTIME_MODULE}" or "cloudflare:workers", and write the rest yourself.`
+            error: `${f.path} imports ${bad.map((b) => `"${b}"`).join(", ")}. Apps can't install npm packages: import only files of the app folder ("./other.js", "/lib/x.js"), "./${RUNTIME_MODULE}" or "cloudflare:workers". For a library, save its esm.sh bundle (an exact version) in the app folder and import that file.`
           };
         }
+      }
+      const missing = missingImports(files);
+      if (missing.length) {
+        const list = missing.slice(0, 5).map((x) => `${x.file} imports "${x.spec}" (${prefix}${x.path})`);
+        return {
+          error: `Missing files: ${list.join("; ")}${missing.length > 5 ? ` and ${missing.length - 5} more` : ""}. Save each at that path (an esm.sh helper such as "/node/buffer.mjs": curl -sS https://esm.sh/node/buffer.mjs -o /docs/${prefix}node/buffer.mjs), then deploy again.`
+        };
       }
       for (const f of files) {
         if (!/\.json$/i.test(f.path)) continue;

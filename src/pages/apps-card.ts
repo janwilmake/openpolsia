@@ -77,10 +77,21 @@ function signupsHTML(i: AppsColumnInput, app: any): string {
   return `<div class="section-item app-muted">${text}</div>`;
 }
 
+/** A private tool app of the AI (tool-<what>, never put live): a quiet
+ *  card, folded, without address, domains or analytics. */
+function toolCard(a: any, attrs: string): string {
+  const error = a.lastError && a.lastError.message
+    ? `<div class="item-meta app-error">Last error: ${e(String(a.lastError.message).split("\n")[0].slice(0, 120))}</div>`
+    : "";
+  return `<details class="section app-card app-tool"${attrs}><summary class="app-tool-name">${e(a.name)} <span class="item-meta app-inline">Tool</span></summary>`
+    + `<div class="section-item app-muted">A private tool the AI uses to work on files. It isn't on your website.</div>${error}</details>`;
+}
+
 function appCard(i: AppsColumnInput, a: any): string {
   const name = String(a.name);
   const main = name === MAIN_APP;
   const attrs = ` data-app="${e(name)}"`;
+  if (/^tool-/.test(name) && a.kind && !a.production) return toolCard(a, attrs);
   const exists = !!a.kind;
   const title = main ? `Website <span class="item-meta app-inline">${e(name)}</span>` : `${e(name)} <span class="item-meta app-inline">${e(a.kind === "static" ? "static app" : a.database ? "app with database" : "app")}</span>`;
   const host = hostOf(i, name, null);
@@ -140,6 +151,8 @@ export const APPS_CSS = `
     .app-muted { color: #999; }
     .app-signup { justify-content: space-between; flex-wrap: nowrap; font-size: 12px; }
     .app-signup-email { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .app-tool { padding-top: 8px; padding-bottom: 8px; }
+    .app-tool-name { cursor: pointer; font-size: 13px; color: var(--muted); }
 ` + ANALYTICS_PANEL_CSS;
 
 /** Browser version of appsColumnHTML (ES5), plus the handlers of the Apps
@@ -184,9 +197,18 @@ ${DOMAIN_PANELS_CLIENT}
           : 'Sign-up forms that save sign-ups come with the Company plan.';
       return '<div class="section-item app-muted">' + text + '</div>';
     }
+    function appsToolCard(a, attrs) {
+      var e = appsEsc;
+      var error = a.lastError && a.lastError.message
+        ? '<div class="item-meta app-error">Last error: ' + e(String(a.lastError.message).split('\n')[0].slice(0, 120)) + '</div>'
+        : '';
+      return '<details class="section app-card app-tool"' + attrs + '><summary class="app-tool-name">' + e(a.name) + ' <span class="item-meta app-inline">Tool</span></summary>'
+        + '<div class="section-item app-muted">A private tool the AI uses to work on files. It isn\'t on your website.</div>' + error + '</details>';
+    }
     function appsCard(i, a) {
       var e = appsEsc, name = String(a.name), main = name === APPS_MAIN;
       var attrs = ' data-app="' + e(name) + '"';
+      if (/^tool-/.test(name) && a.kind && !a.production) return appsToolCard(a, attrs);
       var exists = !!a.kind;
       var title = main ? 'Website <span class="item-meta app-inline">' + e(name) + '</span>' : e(name) + ' <span class="item-meta app-inline">' + e(a.kind === 'static' ? 'static app' : a.database ? 'app with database' : 'app') + '</span>';
       var host = appsHost(i, name, null);

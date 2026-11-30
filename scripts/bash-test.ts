@@ -14,6 +14,7 @@ import { DocsSandbox, type DocStore } from "../src/bash-sandbox";
 import { saveSecret, listSecrets, deleteSecret, secretValues, SECRET_TABLE_SQL, parseSecretHosts } from "../src/secrets";
 import { parseTransformOptions } from "../src/image-transform";
 import { DOC_REV_SQL, sqlDocStore, documentSource, recordDocumentSources } from "../src/bash-routes";
+import { badImports, missingImports, fileWorkGuide } from "../src/apps";
 
 /** The Durable Object's sql.exec on Node's SQLite (one statement at a time). */
 function shim(db: DatabaseSync) {
@@ -532,6 +533,47 @@ async function main() {
   sql.exec("UPDATE company_secret SET name = 'MOVED_KEY' WHERE name = 'REMOVEBG_KEY'");
   ok(!("MOVED_KEY" in (await secretValues(sql, AUTH, "c1"))), "a value moved to another name doesn't decrypt (bound to the name)");
   ok(deleteSecret(sql, "MOVED_KEY") && listSecrets(sql).length === 0, "a secret is deleted");
+
+  // Tool apps: libraries as esm.sh bundles in the app folder. The Worker
+  // Loader resolves module names like URLs from the importing file (checked
+  // by hand in local workerd with pdf-lib, xlsx, fflate and mammoth plus its
+  // /node/*.mjs helpers); deployApp checks the same before it deploys.
+  console.log("worker app imports (tool apps, esm.sh bundles)");
+  const files = [
+    { path: "index.js", content: `import { a } from "./lib/a.js";\nimport * as X from "./lib/xlsx.js";\nimport { serveFiles } from "./__openpolsia.js";\nexport default { fetch() {} }` },
+    { path: "lib/a.js", content: `import { b } from "./sub/b.js"; import { c } from "../c.js"; export const a = 1;` },
+    { path: "lib/sub/b.js", content: `export const b = 1;` },
+    { path: "c.js", content: `export const c = 1;` },
+    // A minified esm.sh bundle that imports its Node helpers from the root
+    { path: "lib/xlsx.js", content: `var q=1;import{Buffer as B}from"/node/buffer.mjs";import P from "/node/process.mjs";export{q};const lazy=()=>import("./not-there.js");` },
+    { path: "node/buffer.mjs", content: `export const Buffer = 1;` },
+    { path: "node/process.mjs", content: `import{EventEmitter as g}from"/node/events.mjs";export default 1;` },
+    { path: "node/events.mjs", content: `export const EventEmitter = 1;` }
+  ];
+  ok(files.every((f) => badImports(f.content).length === 0), "relative, parent and root imports are allowed", files.map((f) => badImports(f.content)));
+  ok(missingImports(files).length === 0, "nested imports resolve to files of the app (an import() isn't required)", missingImports(files));
+  const without = files.filter((f) => f.path !== "node/events.mjs" && f.path !== "lib/sub/b.js");
+  const miss = missingImports(without).map((x) => `${x.file} ${x.spec} ${x.path}`).sort();
+  ok(
+    JSON.stringify(miss) === JSON.stringify(["lib/a.js ./sub/b.js lib/sub/b.js", "node/process.mjs /node/events.mjs node/events.mjs"]),
+    "missing nested files are found, with the path to save them at",
+    miss
+  );
+  ok(
+    JSON.stringify(badImports(`import x from "pdf-lib"; import "//esm.sh/x.js"; import y from "https://esm.sh/y"; import "cloudflare:workers";`)) === JSON.stringify(["pdf-lib", "//esm.sh/x.js", "https://esm.sh/y"]),
+    "npm names and remote URLs are refused"
+  );
+  const paidGuide = fileWorkGuide(true, "acme");
+  const freeGuide = fileWorkGuide(false, "acme");
+  ok(
+    paidGuide.includes("tool-<what>") && paidGuide.includes("never put it live") && paidGuide.includes("500 ms CPU") && paidGuide.includes("50 fetches") &&
+      paidGuide.includes("esm.sh/<pkg>@<version>") && paidGuide.includes("webSearch") && paidGuide.includes("Secrets") && paidGuide.includes("tool-xlsx--preview-<token>--acme.openpolsia.com"),
+    "file guide (paid): tool apps, limits, esm.sh, external APIs",
+    paidGuide
+  );
+  ok(!freeGuide.includes("esm.sh") && freeGuide.includes("don't try") && freeGuide.includes("webSearch") && freeGuide.includes("trial"), "file guide (free): no tool apps, external APIs or the trial", freeGuide);
+  const words = (s: string) => s.split(/\s+/).filter(Boolean).length;
+  ok(words(paidGuide) <= 260 && words(freeGuide) <= 120, `file guide stays short (${words(paidGuide)} and ${words(freeGuide)} words)`);
 
   console.log("images API options");
   const opt = (q: string) => parseTransformOptions(new URLSearchParams(q));
