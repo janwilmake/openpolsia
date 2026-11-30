@@ -37,6 +37,7 @@ import {
   stripeSignatureHeader,
   platformCall,
   randomAlnum,
+  revokeAppRules,
   STRIPE_API_VERSION,
   type StripeMode
 } from "./stripe-connect";
@@ -435,7 +436,9 @@ export class CompanyStripe {
     }
   }
 
-  revokeApp(app: string): Promise<void> {
-    return this.revoke([appHolder(app, "preview"), appHolder(app, "production")]);
+  /** A deleted app: its keys and the kinds of live requests allowed for it. */
+  async revokeApp(app: string): Promise<void> {
+    await this.revoke([appHolder(app, "preview"), appHolder(app, "production")]);
+    if (this.o.env?.DB) await revokeAppRules(this.o.env.DB, await this.o.companyId(), { app }).catch(() => 0);
   }
 }

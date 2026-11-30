@@ -341,6 +341,10 @@ export interface CardActionFailed {
   /** Close the card (rejected) instead of leaving it pending to retry */
   close?: boolean;
 }
+/** `actions[name + CARD_REJECTED]`, when there is one, runs after the
+ *  founder rejects a card of that action (it can't be approved itself). */
+export const CARD_REJECTED = ":rejected";
+
 export type CardActions = Record<
   string,
   (payload: Record<string, unknown>) => CardActionDone | CardActionFailed | Promise<CardActionDone | CardActionFailed>
@@ -470,9 +474,18 @@ async function decideActionCard(
     )].length > 0;
   const card = () => formatCard(getCard(sql, id), slug);
   const raced = () => ({ error: "This card was just handled by someone else.", card: card() });
-  if (action === "reject") return move("pending", "rejected", null) ? { card: card() } : raced();
+  if (action === "reject") {
+    if (!move("pending", "rejected", null)) return raced();
+    const onReject = actions[name + CARD_REJECTED];
+    if (onReject) {
+      try {
+        await onReject(JSON.parse(row.payload || "{}"));
+      } catch {}
+    }
+    return { card: card() };
+  }
   if (action !== "approve") return { error: "action must be approve or reject" };
-  const run = actions[name];
+  const run = name.endsWith(CARD_REJECTED) ? undefined : actions[name];
   if (!run) return { error: "This card can't be approved here." };
   let payload: Record<string, unknown> = {};
   try {

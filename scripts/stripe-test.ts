@@ -18,7 +18,7 @@ import { DatabaseSync } from "node:sqlite";
 import Stripe from "stripe";
 import { sqlShim, fakeLoader, fakeFacets } from "./app-fakes";
 import { CompanyApps, ensureAppTables, parseAppSettings, parseAppHost, AppGateway } from "../src/apps";
-import { CARD_TABLE_SQL } from "../src/cards";
+import { CARD_TABLE_SQL, CARD_REJECTED, createCard, decideCard } from "../src/cards";
 import { SECRET_TABLE_SQL, saveSecret } from "../src/secrets";
 import { MAIL_QUOTA_TABLE_SQL } from "../src/mail";
 import { isReservedSlug } from "../src/slugs";
@@ -52,9 +52,9 @@ import {
 import { handleStripeApi, checkParams, isStripeApiUrl, STRIPE_PROXY_LIMITS } from "../src/stripe-proxy";
 import { AI_HOLDER, appHolder, parseStripeSettings } from "../src/stripe-apps";
 import { normalizeCurlArgs } from "../src/bash-sandbox";
-import { stripeTools, stripeCardActions, paymentsPromptSection, describeHeld, STRIPE_LIVE_REQUEST_ACTION, STRIPE_ONBOARD_ACTION, STRIPE_BRANDING_ACTION } from "../src/stripe-tools";
-import { liveApprovalNeeded, LIVE_REFUND_CAP } from "../src/stripe-proxy";
-import { paymentsSummary, refreshStaleAccounts } from "../src/stripe-connect";
+import { stripeTools, stripeCardActions, paymentsPromptSection, describeHeld, STRIPE_LIVE_REQUEST_ACTION, STRIPE_ONBOARD_ACTION, STRIPE_BRANDING_ACTION, STRIPE_APP_RULE_ACTION } from "../src/stripe-tools";
+import { liveApprovalNeeded, liveApprovalReasons, approvalKind, appSignupReasons, LIVE_REFUND_CAP } from "../src/stripe-proxy";
+import { paymentsSummary, refreshStaleAccounts, revokeAppRules, allowAppKind, refuseAppKind, allowRefusedAppKind } from "../src/stripe-connect";
 import { askApproval } from "../src/stripe-tools";
 import { paymentsHTML } from "../src/pages/payments-panel";
 
@@ -102,6 +102,7 @@ d1db.exec(`
 `);
 d1db.exec(readFileSync(join(ROOT, "migrations/0027_stripe_connect.sql"), "utf8"));
 d1db.exec(readFileSync(join(ROOT, "migrations/0028_stripe_revenue.sql"), "utf8"));
+d1db.exec(readFileSync(join(ROOT, "migrations/0029_stripe_app_rules.sql"), "utf8"));
 d1db.prepare("INSERT INTO company (id, user_id, name, slug, created_at) VALUES ('c1', 'u1', 'Acme Shop', 'acme', '2026-01-01')").run();
 d1db.prepare("INSERT INTO company (id, user_id, name, slug, created_at) VALUES ('c2', 'u2', 'Beta Co', 'beta', '2026-01-01')").run();
 const DB = fakeD1(d1db);
@@ -314,7 +315,7 @@ const env: any = {
         if (u.pathname === "/stripe/targets") return Response.json({ targets: c.apps.stripeWebhookTargets(b.mode, b.type) });
         if (u.pathname === "/stripe/deliver") return Response.json(await c.apps.deliverStripeEvent(b.app, b.env, b.payload, c.slug));
         // An app's live request that needs approval (company-do.ts does the same)
-        if (u.pathname === "/stripe/approval") return askApproval({ sql: c.sql, env, companyId: id, slug: c.slug }, b.held, b.holder);
+        if (u.pathname === "/stripe/approval") return askApproval({ sql: c.sql, env, companyId: id, slug: c.slug }, b.held, b.holder, b.kind);
         return new Response("not found", { status: 404 });
       }
     })
@@ -1515,43 +1516,264 @@ await test("live approval for the AI: free creations go through; a refund become
   }
 });
 
-await test("live approval for apps: a production app's refund waits for a card (one per request); taking payments stays free; approval sends it with the app's key", async () => {
+const shopGateway = async () => {
+  (c1.apps as any).stripe.noLiveAccountUntil = 0;
+  const key = (await appEnv(c1, "shop", "production")).key!;
+  assert.match(key, /^opsk_live_/);
+  const gw = Object.assign(Object.create(AppGateway.prototype), { env, ctx: { props: { companyId: "c1", app: "shop", tier: "paid" }, waitUntil() {} } });
+  const call = (path: string, body: string, method = "POST") =>
+    gw.fetch(
+      new Request(`https://${STRIPE_API_HOST}${path}`, {
+        method,
+        headers: { authorization: `Bearer ${key}`, ...(method === "POST" ? { "content-type": "application/x-www-form-urlencoded" } : {}) },
+        ...(method === "POST" ? { body } : {})
+      })
+    );
+  const trial = (i: number, days: number | string = 60, param = "trial_period_days") =>
+    call("/v1/checkout/sessions", `mode=subscription&line_items[0][price]=price_1&line_items[0][quantity]=1&customer_email=v${i}%40x.y&subscription_data[${param}]=${days}`);
+  const ruleCards = () => cardsOf(STRIPE_APP_RULE_ACTION).filter((c) => JSON.parse(c.payload)._app === "shop");
+  const pending = () => ruleCards().filter((c) => c.status === "pending");
+  const decide = (id: string, action: "approve" | "reject") => decideCard({ sql: c1.sql, companySlug: "acme" } as any, id, action, undefined, undefined, actions());
+  const reset = () => {
+    d1db.prepare("DELETE FROM stripe_app_rule").run();
+    d1db.prepare("DELETE FROM stripe_app_refusal").run();
+    c1.sql.exec(`DELETE FROM card WHERE json_extract(payload, '$._action') = ?`, STRIPE_APP_RULE_ACTION);
+  };
+  return { call, trial, ruleCards, pending, decide, reset };
+};
+
+await test("live approval for apps: a kind of request, not each visitor's: 50 requests make 1 card; approved, that kind passes; another kind asks; revoked, it asks again", async () => {
   env.STRIPE_CONNECT_LIVE = "true";
   try {
-    (c1.apps as any).stripe.noLiveAccountUntil = 0;
-    const key = (await appEnv(c1, "shop", "production")).key!;
-    assert.match(key, /^opsk_live_/);
-    const gw = Object.assign(Object.create(AppGateway.prototype), { env, ctx: { props: { companyId: "c1", app: "shop", tier: "paid" }, waitUntil() {} } });
-    const call = (path: string, body: string) =>
-      gw.fetch(new Request(`https://${STRIPE_API_HOST}${path}`, { method: "POST", headers: { authorization: `Bearer ${key}`, "content-type": "application/x-www-form-urlencoded" }, body }));
+    const { call, trial, ruleCards, pending, decide, reset } = await shopGateway();
+    reset();
     assert.equal((await call("/v1/payment_intents", "amount=1000&currency=eur")).status, 200, "taking a payment is free");
-    assert.equal((await call("/v1/checkout/sessions", "mode=payment")).status, 200);
-    const before = calls.length;
-    const res = await call("/v1/refunds", "payment_intent=pi_2&amount=1000");
-    assert.equal(res.status, 403);
-    const j = (await res.json()) as any;
-    assert.equal(j.error.code, "approval_required");
-    assert.equal(calls.filter((c) => c.method === "POST").length, calls.slice(0, before).filter((c) => c.method === "POST").length, "not sent");
+    const posts = calls.filter((c) => c.method === "POST").length;
+    // 50 visitors, each a sign-up with a 60-day trial (a different customer email each)
+    for (let i = 0; i < 50; i++) {
+      const r = await trial(i);
+      assert.equal(r.status, 403);
+      const j = (await r.json()) as any;
+      assert.equal(j.error.code, "approval_required");
+      if (i === 0) assert.match(j.error.message, /would let shop give free trials of up to 60 days, for every customer/);
+    }
+    assert.equal(calls.filter((c) => c.method === "POST").length, posts, "nothing sent to Stripe");
+    assert.equal(ruleCards().length, 1, "one card for the kind, not one per visitor");
+    const card = ruleCards()[0];
+    const p = JSON.parse(card.payload);
+    assert.equal(p.asked, 50);
+    assert.equal(card.title, "Your app shop wants to give free trials of up to 60 days");
+    assert.equal(p.allows, "give free trials of up to 60 days");
+    assert.match(card.body, /^Allow shop to give free trials of up to 60 days, for every customer\? This is for this app, including future versions of it, until you revoke it in the Payments section/);
+    assert.match(p.example, /^POST \/v1\/checkout\/sessions\n/);
+    assert.match(p.example, /subscription_data\[trial_period_days\] = 60/);
+    assert.equal(cardsOf(STRIPE_LIVE_REQUEST_ACTION).filter((c) => JSON.parse(c.payload)._holder === "app:shop:production").length, 0, "no replay cards for apps");
+    // The founder allows it: that kind goes through from now on, nothing replayed
+    const done = (await decide(card.id, "approve")) as any;
+    assert.match(done.card.result, /shop can send this kind/);
+    assert.equal(calls.filter((c) => c.method === "POST").length, posts, "approving sends nothing");
+    assert.equal((await trial(51)).status, 200);
+    assert.equal(lastCall().path, "/v1/checkout/sessions");
+    assert.equal(lastCall().headers["stripe-account"], acctOf("c1", "live"));
+    // Another kind still asks: a longer trial, a refund
+    assert.equal((await trial(52, 365)).status, 403);
     assert.equal((await call("/v1/refunds", "payment_intent=pi_2&amount=1000")).status, 403);
-    const cards = cardsOf(STRIPE_LIVE_REQUEST_ACTION).filter((c) => JSON.parse(c.payload)._holder === "app:shop:production");
-    assert.equal(cards.length, 1, "one card per identical request");
-    const p = JSON.parse(cards[0].payload);
-    assert.match(cards[0].body, /^Your app shop wants/);
-    assert.match(p.what, /Refund €10\.00 of payment pi_2/);
-    assert.equal((await call("/v1/customers", "email=x%40y.z&coupon=FREE")).status, 403, "a customer with a coupon waits");
-    d1db.prepare("DELETE FROM daily_cap WHERE kind LIKE 'stripe_refund%'").run();
-    const done = (await actions()[STRIPE_LIVE_REQUEST_ACTION](p)) as any;
-    assert.match(done.result, /Done in live mode/, JSON.stringify(done));
-    const sent = lastCall();
-    assert.equal(sent.path, "/v1/refunds");
-    assert.equal(sent.headers["stripe-account"], acctOf("c1", "live"));
-    assert.equal(sent.body.get("payment_intent"), "pi_2");
+    assert.equal(pending().length, 2);
+    assert.ok(pending().some((c) => JSON.parse(c.payload).allows === "give free trials of up to 365 days"));
+    const refund = pending().find((c) => /refund/.test(c.title))!;
+    assert.equal(refund.title, "Your app shop wants to refund any payment, in full or in part, up to the daily refund limit");
+    assert.match(JSON.parse(refund.payload).example, /Refund €10\.00 of payment pi_2/);
+    // The Payments section shows the rule, with Revoke
+    const s = await paymentsSummary(env, "c1");
+    const rule = s.rules.find((r) => r.app === "shop")!;
+    assert.equal(rule.allows, "give free trials of up to 60 days");
+    assert.equal(rule.request, "POST /v1/checkout/sessions");
+    assert.match(paymentsHTML(s, "c1"), /Allowed for apps[\s\S]*<strong>shop<\/strong> may give free trials of up to 60 days <span class="pay-sub">POST \/v1\/checkout\/sessions<\/span>[\s\S]*Revoke/);
+    // Revoked: that kind asks again (a new card)
+    assert.equal(await revokeAppRules(DB, "c1", { id: rule.id }), 1);
+    assert.equal((await trial(53)).status, 403);
+    assert.equal(pending().filter((c) => JSON.parse(c.payload).allows === "give free trials of up to 60 days").length, 1);
+    // A deleted app's rules go
+    await allowAppKind(DB, "c1", "shop", rule.kind);
+    await c1.apps.stripe.revokeApp("shop");
+    assert.equal((await paymentsSummary(env, "c1")).rules.filter((r) => r.app === "shop").length, 0);
+    reset();
   } finally {
     env.STRIPE_CONNECT_LIVE = undefined;
   }
 });
 
-await test(`live refunds: at most ${LIVE_REFUND_CAP.count} a day and ${LIVE_REFUND_CAP.amount / 100} in total per company, also when approved`, async () => {
+await test("live approval for apps: each gated request says plainly everything an approval allows", async () => {
+  const why = (method: string, path: string, body = "") => liveApprovalReasons("app:shop:production", method, path, body ? [new URLSearchParams(body)] : []);
+  assert.deepEqual(why("POST", "/v1/subscriptions/sub_1", "cancel_at_period_end=true"), ["change, pause or cancel any of your subscriptions (prices, quantities, trials, discounts)"]);
+  assert.deepEqual(why("DELETE", "/v1/subscriptions/sub_1"), ["cancel any of your subscriptions right away"]);
+  assert.deepEqual(why("POST", "/v1/invoices/in_1/void"), ["void any invoice, so the customer no longer owes it"]);
+  assert.deepEqual(why("POST", "/v1/invoices/in_1/mark_uncollectible"), ["write off any invoice as uncollectible"]);
+  assert.deepEqual(why("POST", "/v1/customers/cus_1/balance_transactions", "amount=-500&currency=eur"), ["change customers' balances by any amount (credit or debt)"]);
+  assert.deepEqual(why("POST", "/v1/invoiceitems", "customer=cus_1&amount=-500&currency=eur"), ["add credits (negative amounts) of any size to invoices"]);
+  assert.deepEqual(why("POST", "/v1/customers", "email=a%40b.c&balance=-1000"), ["set customers' balances to any amount (credit or debt)"]);
+  assert.match(why("POST", "/v1/coupons", "percent_off=100&duration=forever")[0], /^create coupons of any size \(up to 100% off, forever\), usable on any number of sign-ups unless limited$/);
+  assert.equal(approvalKind("POST", "/v1/invoices/in_1/void", why("POST", "/v1/invoices/in_1/void")), "POST /v1/invoices/:id/void: void any invoice, so the customer no longer owes it");
+  assert.deepEqual(why("POST", "/v1/payment_intents", "amount=1000&currency=eur"), [], "taking a payment is free");
+  for (const [m, path] of [
+    ["POST", "/v1/refunds"],
+    ["POST", "/v1/refunds/re_1/cancel"],
+    ["POST", "/v1/payment_intents/pi_1/cancel"],
+    ["POST", "/v1/payment_intents/pi_1/capture"],
+    ["POST", "/v1/payment_intents/pi_1/increment_authorization"],
+    ["POST", "/v1/invoices/in_1/pay"],
+    ["POST", "/v1/invoices/in_1/send"],
+    ["POST", "/v1/subscriptions/sub_1/resume"],
+    ["DELETE", "/v1/subscriptions/sub_1/discount"],
+    ["POST", "/v1/subscription_items/si_1"],
+    ["DELETE", "/v1/subscription_items/si_1"],
+    ["POST", "/v1/subscription_schedules/sub_sched_1"],
+    ["POST", "/v1/subscription_schedules/sub_sched_1/cancel"],
+    ["POST", "/v1/subscription_schedules/sub_sched_1/release"],
+    ["POST", "/v1/coupons/c_1"],
+    ["DELETE", "/v1/coupons/c_1"],
+    ["POST", "/v1/promotion_codes"],
+    ["POST", "/v1/promotion_codes/promo_1"],
+    ["POST", "/v1/customers/cus_1/balance_transactions/cbtxn_1"],
+    ["DELETE", "/v1/customers/cus_1/discount"],
+    ["POST", "/v1/payment_links/plink_1"],
+    ["POST", "/v1/invoices/in_1/add_lines"],
+    ["POST", "/v1/invoices/in_1/lines/il_1"]
+  ]) {
+    const r = why(m, path);
+    assert.equal(r.length, 1, `${m} ${path}`);
+    assert.ok(r[0].length > 15 && !/this request/.test(r[0]), `${m} ${path}: ${r[0]}`);
+  }
+});
+
+await test("live approval for apps: trials are whole days, approved by bucket (up to 60/90/180/365 days, then any length); trial_end counts from now", async () => {
+  env.STRIPE_CONNECT_LIVE = "true";
+  try {
+    const { call, trial, pending, decide, reset } = await shopGateway();
+    reset();
+    // Not a number of days: refused outright (test mode too), never a kind
+    for (const [param, v] of [
+      ["trial_period_days", "sixty"],
+      ["trial_period_days", "45.5"],
+      ["trial_end", "tomorrow"],
+      ["trial_end", "-5"]
+    ]) {
+      const r = await trial(1, v, param);
+      assert.equal(r.status, 400, `${param}=${v}`);
+      assert.equal(((await r.json()) as any).error.param, `subscription_data[${param}]`);
+    }
+    const testKey = (await appEnv(c1, "shop", "preview")).key!;
+    const t = await api("POST", "/v1/subscriptions", { key: testKey, via: "app", companyId: "c1", body: "customer=cus_1&items[0][price]=price_1&trial_end=soon" });
+    assert.equal(t.status, 400);
+    assert.match(((await t.json()) as any).error.message, /trial_end must be a Unix timestamp or "now"/);
+    assert.equal(pending().length, 0);
+    // Buckets
+    const sig = (body: string) => appSignupReasons([new URLSearchParams(body)]);
+    assert.deepEqual(sig("trial_period_days=30"), []);
+    assert.deepEqual(sig("trial_period_days=31"), ["give free trials of up to 60 days"]);
+    assert.deepEqual(sig("trial_period_days=60"), ["give free trials of up to 60 days"]);
+    assert.deepEqual(sig("trial_period_days=61"), ["give free trials of up to 90 days"]);
+    assert.deepEqual(sig("trial_period_days=365"), ["give free trials of up to 365 days"]);
+    assert.deepEqual(sig("trial_period_days=366"), ["give free trials longer than a year (of any length)"]);
+    assert.deepEqual(sig("trial_end=now"), []);
+    const inDays = (d: number) => Math.floor(Date.now() / 1000) + d * 86400;
+    assert.deepEqual(sig(`trial_end=${inDays(50)}`), ["give free trials of up to 60 days"]);
+    // trial_end a day later still lands in the same bucket (the kind is stable over time)
+    assert.deepEqual(appSignupReasons([new URLSearchParams(`trial_end=${inDays(50)}`)], Date.now() + 86400000), ["give free trials of up to 60 days"]);
+    // An approved bucket allows anything up to it, not past it
+    assert.equal((await trial(2, 75)).status, 403);
+    const c90 = pending()[0];
+    assert.equal(JSON.parse(c90.payload).allows, "give free trials of up to 90 days");
+    await decide(c90.id, "approve");
+    assert.equal((await trial(3, 45)).status, 200, "45 days: within the 90-day rule");
+    assert.equal((await trial(4, 90)).status, 200);
+    assert.equal((await trial(5, inDays(80), "trial_end")).status, 200, "a trial_end 80 days ahead");
+    assert.equal((await trial(6, 120)).status, 403, "past the bucket asks");
+    assert.equal(JSON.parse(pending()[0].payload).allows, "give free trials of up to 180 days");
+    assert.equal((await trial(7, 1000)).status, 403);
+    assert.ok(pending().some((c) => JSON.parse(c.payload).allows === "give free trials longer than a year (of any length)"));
+    reset();
+    void call;
+  } finally {
+    env.STRIPE_CONNECT_LIVE = undefined;
+  }
+});
+
+await test("live approval for apps: after a no the kind isn't asked again for 7 days; the Payments section shows it with Allow, the 403 and stripeStatus say so", async () => {
+  env.STRIPE_CONNECT_LIVE = "true";
+  try {
+    const { trial, ruleCards, pending, decide, reset } = await shopGateway();
+    reset();
+    assert.equal((await trial(1)).status, 403);
+    const card = pending()[0];
+    await decide(card.id, "reject");
+    const n = ruleCards().length;
+    const r = await trial(2);
+    assert.equal(r.status, 403);
+    const msg = ((await r.json()) as any).error.message as string;
+    const until = new Date(Date.now() + 7 * 86400000).toLocaleDateString("en-GB", { day: "numeric", month: "long", year: "numeric", timeZone: "UTC" });
+    assert.match(msg, new RegExp(`said no to this kind of request; it isn't asked about again until ${until}`));
+    assert.match(msg, /allow it in the Payments section/);
+    assert.equal(ruleCards().length, n, "no new card");
+    // Payments section and stripeStatus
+    const s = await paymentsSummary(env, "c1");
+    assert.equal(s.refused.length, 1);
+    assert.match(paymentsHTML(s, "c1"), new RegExp(`Refused for apps[\\s\\S]*<strong>shop</strong> may not give free trials of up to 60 days \\(until ${until}\\)[\\s\\S]*paymentsAllow[\\s\\S]*>Allow<`));
+    const st = await run(tools().stripeStatus);
+    assert.match(st.appApprovals.refused[0], new RegExp(`^shop may not give free trials of up to 60 days \\(POST /v1/checkout/sessions\\); not asked again until ${until}`));
+    // A rejection hook can't be approved as a card of its own
+    const hook = createCard(c1.sql, "acme", { kind: "decision", title: "x", body: "y", payload: { _action: STRIPE_APP_RULE_ACTION + CARD_REJECTED, _app: "shop", _kind: "k" } }, "operator", { allowAction: true }) as any;
+    assert.match(((await decide(hook.card.id, "approve")) as any).error, /can't be approved here/);
+    c1.sql.exec("DELETE FROM card WHERE id = ?", hook.card.id);
+    // The founder allows it from the Payments section
+    assert.equal(await allowRefusedAppKind(DB, "c2", s.refused[0].id), false, "another company's refusal: not found");
+    assert.equal(await allowRefusedAppKind(DB, "c1", s.refused[0].id), true);
+    const after = await paymentsSummary(env, "c1");
+    assert.equal(after.refused.length, 0);
+    assert.equal(after.rules[0].allows, "give free trials of up to 60 days");
+    assert.equal((await trial(3)).status, 200);
+    // An expired refusal asks again
+    reset();
+    await refuseAppKind(DB, "c1", "shop", after.rules[0].kind, new Date(Date.now() - 1000));
+    assert.equal((await trial(4)).status, 403);
+    assert.equal(pending().length, 1);
+    reset();
+  } finally {
+    env.STRIPE_CONNECT_LIVE = undefined;
+  }
+});
+
+await test("live approval for apps: one live rule per kind, also when approved twice at once; a revoked one can be allowed again", async () => {
+  const kind = "POST /v1/refunds: refund any payment, in full or in part, up to the daily refund limit";
+  d1db.prepare("DELETE FROM stripe_app_rule").run();
+  const p = { _app: "shop", _kind: kind };
+  await Promise.all([actions()[STRIPE_APP_RULE_ACTION](p), actions()[STRIPE_APP_RULE_ACTION](p), allowAppKind(DB, "c1", "shop", kind)]);
+  const live = () => (d1db.prepare("SELECT COUNT(*) AS n FROM stripe_app_rule WHERE company_id = 'c1' AND app = 'shop' AND revoked_at IS NULL").get() as any).n;
+  assert.equal(live(), 1);
+  assert.throws(() => d1db.prepare("INSERT INTO stripe_app_rule (id, company_id, app, kind, created_at) VALUES ('x', 'c1', 'shop', ?, 'now')").run(kind), /UNIQUE/);
+  await revokeAppRules(DB, "c1", { app: "shop" });
+  assert.equal(live(), 0);
+  await allowAppKind(DB, "c1", "shop", kind);
+  assert.equal(live(), 1);
+  d1db.prepare("DELETE FROM stripe_app_rule").run();
+});
+
+await test("coupon and promotion code cards say what they give and that, without max_redemptions, apps can use them on any number of sign-ups", async () => {
+  const a = await describeHeld(env, null, { method: "POST", path: "/v1/coupons", query: "", body: "percent_off=20&duration=once" });
+  assert.equal(a[0], "Coupon: 20% off, once.");
+  assert.match(a[1], /^No limit: once approved, apps can apply it to any number of sign-ups/);
+  const b = await describeHeld(env, null, { method: "POST", path: "/v1/coupons", query: "", body: "amount_off=500&currency=eur&duration=repeating&duration_in_months=3&max_redemptions=5" });
+  assert.equal(b[0], "Coupon: €5.00 off, for 3 months.");
+  assert.equal(b[1], "It can be used at most 5 times.");
+  assert.ok(b.includes("amount_off = €5.00"));
+  const c = await describeHeld(env, null, { method: "POST", path: "/v1/coupons", query: "", body: "percent_off=100&duration=forever" });
+  assert.equal(c[0], "Coupon: 100% off, on every payment, forever.");
+  const d = await describeHeld(env, null, { method: "POST", path: "/v1/promotion_codes", query: "", body: "coupon=LAUNCH&code=SPRING" });
+  assert.equal(d[0], "Promotion code SPRING for coupon LAUNCH.");
+  assert.match(d[1], /any number of sign-ups/);
+});
+
+await test(`live refunds: at most ${LIVE_REFUND_CAP.count} a day per company and about €500 a day per currency, also when approved`, async () => {
   env.STRIPE_CONNECT_LIVE = "true";
   try {
     const key = (await c1.apps.stripe.aiLiveKey(true))!;
@@ -1759,7 +1981,6 @@ await test("sign-ups: apps give existing discounts and trials up to 30 days free
   for (const [p, body] of [
     ["/v1/checkout/sessions", `${cs}&subscription_data[trial_period_days]=31`],
     ["/v1/checkout/sessions", `${cs}&subscription_data[trial_end]=${inDays(45)}`],
-    ["/v1/checkout/sessions", `${cs}&subscription_data[trial_end]=soon`],
     ["/v1/checkout/sessions", `${cs}&subscription_data[billing_cycle_anchor]=${inDays(25)}&subscription_data[proration_behavior]=none`],
     ["/v1/payment_links", `${pl}&subscription_data[trial_period_days]=90`],
     ["/v1/subscriptions", `${sub}&trial_period_days=60`],
@@ -1882,7 +2103,13 @@ await test("the prompt says what is true: test mode, no live checkout until live
 
 await test("describeHeld: amounts in their currency", async () => {
   const lines = await describeHeld(env, null, { method: "POST", path: "/v1/coupons", query: "", body: "amount_off=2500&currency=eur&duration=once" });
-  assert.deepEqual(lines, ["amount_off = €25.00", "currency = eur", "duration = once"]);
+  assert.deepEqual(lines, [
+    "Coupon: €25.00 off, once.",
+    "No limit: once approved, apps can apply it to any number of sign-ups (it has no max_redemptions).",
+    "amount_off = €25.00",
+    "currency = eur",
+    "duration = once"
+  ]);
 });
 
 cleanup();

@@ -444,7 +444,7 @@ export class CompanyDO extends DurableObject<Env> {
     // An app's live request that needs the founder's approval (AppGateway,
     // stripe-proxy.ts): the card, and the answer the app gets
     if (url.pathname === "/stripe/approval" && request.method === "POST") {
-      const b = await request.json<{ held?: any; holder?: unknown }>().catch(() => ({}) as { held?: any; holder?: unknown });
+      const b = await request.json<{ held?: any; holder?: unknown; kind?: any }>().catch(() => ({}) as { held?: any; holder?: unknown; kind?: any });
       const h = b.held;
       const holder = typeof b.holder === "string" ? b.holder : "";
       if (!/^app:[a-z0-9-]+:production$/.test(holder) || !h || typeof h.method !== "string" || typeof h.path !== "string" || typeof h.query !== "string" || typeof h.body !== "string") {
@@ -455,7 +455,8 @@ export class CompanyDO extends DurableObject<Env> {
       return askApproval(
         { sql, env: this.env, companyId, slug: await this.slug(request), onCard: () => this.notifySSE("update", { type: "card" }) },
         { method: h.method, path: h.path, query: h.query, body: h.body },
-        holder
+        holder,
+        b.kind && typeof b.kind.kind === "string" && Array.isArray(b.kind.reasons) ? { kind: b.kind.kind.slice(0, 500), reasons: b.kind.reasons.map(String).slice(0, 10) } : undefined
       );
     }
     if (url.pathname === "/stripe/deliver" && request.method === "POST") {
