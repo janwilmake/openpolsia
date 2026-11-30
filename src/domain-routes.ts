@@ -7,12 +7,14 @@
 //   DELETE /api/company/:id/domains/:app/:env
 //   POST   /api/company/:id/domains/:app/:env/bare      (DELETE: stop using it)
 //   POST   /api/company/:id/domains/:app/:env/share     -> {url, text}
-//   GET    /api/domains/cloudflare/start?company=&app=&env=[&move=1&drop=<state>]
-//          (move: "Move to OpenPolsia", a sign-in with the Workers scope; drop: the waiting token to revoke)
+//   GET    /api/domains/cloudflare/start?company=&app=&env=[&find=1&keep=<state>]
+//          (find: "Find the Worker", a sign-in with the read-only Workers scope; keep: the guided
+//          step's waiting state, back on cancel, revoked once the new sign-in works)
 //   GET    /api/domains/cloudflare/callback
 //   GET    /api/domains/cloudflare/pending?state=       (what's in the way, or what Cloudflare said)
 //   POST   /api/domains/cloudflare/replace              {state, replace} -> {result, state?}
 //   POST   /api/domains/cloudflare/retry                {state} -> {result, state?} (Try again, same token)
+//   GET    /api/domains/cloudflare/check?state=         -> {attached, watch, expired?} (names still on a Worker; read only)
 //   GET    /api/domains/cloudflare/mail-start?company=  the email records (mail-domain.ts)
 //   GET    /api/domains/cloudflare/mail-claim?company=&domain=&local=  prove the domain, take over an unverified claim
 //   GET    /dashboard/:id/domain?app=                   the domain page (domainPage, called by worker.ts)
@@ -44,10 +46,10 @@ import {
 import { guideText } from "./domain-guide";
 import { removeAppDomain } from "./domains";
 import {
+  checkWorker,
   cloudflareConnectAvailable,
   confirmReplace,
   domainPageUrl,
-  dropWaiting,
   handleCallback,
   pendingInfo,
   retryConnect,
@@ -176,10 +178,8 @@ async function cloudflareRoutes(request: Request, env: Env, url: URL, auth: Auth
     if (!row) return back(company.id, "expired", app, domainEnv);
     // Only for domains whose nameservers are Cloudflare's (what the internet uses)
     if (!(await usesCloudflare(row.zone || row.hostname))) return back(company.id, "not_cloudflare", app, domainEnv);
-    // "Move to OpenPolsia": the token that waited for Try again isn't needed anymore
-    const drop = url.searchParams.get("drop");
-    if (drop) await dropWaiting(env, session.user.id, drop);
-    return startConnect(env, session.user.id, row, { move: url.searchParams.get("move") === "1" });
+    // "Find the Worker": the guided step's waiting state goes along (back on cancel)
+    return startConnect(env, session.user.id, row, { find: url.searchParams.get("find") === "1", keep: url.searchParams.get("keep") });
   }
   if (p === "/api/domains/cloudflare/mail-start" && request.method === "GET") {
     const company = await env.DB.prepare(`SELECT * FROM "company" WHERE id = ? AND user_id = ?`).bind(url.searchParams.get("company") || "", session.user.id).first<Company>();
@@ -223,6 +223,10 @@ async function cloudflareRoutes(request: Request, env: Env, url: URL, auth: Auth
   if (p === "/api/domains/cloudflare/replace" && request.method === "POST") {
     const body = await request.json<{ state?: unknown; replace?: unknown }>().catch(() => ({}) as { state?: unknown; replace?: unknown });
     return json(await confirmReplace(env, session.user.id, typeof body.state === "string" ? body.state : "", body.replace === true, allowed));
+  }
+  // While the founder removes names from their Worker: which are still there
+  if (p === "/api/domains/cloudflare/check" && request.method === "GET") {
+    return json(await checkWorker(env, session.user.id, url.searchParams.get("state") || "", allowed));
   }
   if (p === "/api/domains/cloudflare/retry" && request.method === "POST") {
     const body = await request.json<{ state?: unknown }>().catch(() => ({}) as { state?: unknown });
