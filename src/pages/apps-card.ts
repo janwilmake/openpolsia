@@ -1,23 +1,24 @@
 // The Apps column of the dashboard: one card per app, the website (the main
 // app "site") first. Each card has the app's address, whether it is live,
-// its version (and Roll back), its own-domain panels (live and preview,
-// domain-panel.ts), and its analytics panel (.app-analytics[data-app], see
-// analytics-panel.ts: the browser loads the numbers into it with
-// mountAnalyticsPanels).
+// its version (and Roll back), one line per own domain (live and preview:
+// hostname, status pill, "Configure", which opens the domain page,
+// domain-page.ts; without one an "Add your own domain" link), and its
+// analytics panel (.app-analytics[data-app], see analytics-panel.ts: the
+// browser loads the numbers into it with mountAnalyticsPanels).
 //
 // appsColumnHTML renders it on the server; APPS_SCRIPT holds the same
-// renderer for the browser (renderAppsColumn, used by refreshDashboard and
-// after domain actions) plus the handlers. Keep the two in sync: they must
-// give the same HTML for the same input (scripts/check-dashboard.mjs).
+// renderer for the browser (renderAppsColumn, used by refreshDashboard) plus
+// the handlers, and appsPollDomains (domains that aren't live yet are
+// re-checked every minute, and only their line is repainted). Keep the two
+// renderers in sync: they must give the same HTML for the same input
+// (scripts/check-dashboard.mjs).
 import { escapeHtml } from "../types";
-import { domainPanelsHTML, DOMAIN_PANELS_CLIENT } from "./domain-panel";
 import { analyticsPanelHost, ANALYTICS_PANEL_CSS, ANALYTICS_PANEL_SCRIPT } from "./analytics-panel";
 
 export const MAIN_APP = "site";
 
-/** Everything the column needs. `domains` are DomainStatus objects
- *  (domain-setup.ts) with app and env; the domain panels keep their own
- *  browser state (domain-panel.ts). */
+/** Everything the column needs. `domains` are DomainSummary objects
+ *  (domain-setup.ts: app, env, hostname, live, badge, problem). */
 export interface AppsColumnInput {
   apps: any[];
   site: any;
@@ -46,19 +47,34 @@ function localTime(iso: string): string {
   return `<span class="local-time" data-at="${e(iso)}">${e(String(iso).slice(0, 16).replace("T", " "))} UTC</span>`;
 }
 
-/** The app's own-domain panels (domain-panel.ts): "Your address" when the
- *  app (or the website placeholder) exists, "Preview address" once it has a
- *  preview, and always a panel that has a domain. Same rules as the
- *  browser's appsDomains(). */
+const PILLS: Record<string, [string, string]> = { live: ["completed", "Live"], setting_up: ["in_progress", "Setting up"], action: ["action", "Needs action"] };
+
+/** The app's own domains, one line each (hostname, pill, Configure); the
+ *  whole setup is on the domain page (domain-page.ts). Without a domain one
+ *  "Add your own domain" link (the app, or the website placeholder, when
+ *  the plan allows it). Same rules as the browser's appsDomains(). */
 function domainsHTML(i: AppsColumnInput, app: any, exists: boolean, main: boolean): string {
   const name = String(app.name);
   const find = (env: string) => (i.domains || []).find((x) => x && x.app === name && x.env === env) || null;
+  const page = `/dashboard/${encodeURIComponent(i.companyId)}/domain?app=${encodeURIComponent(name)}`;
+  const line = (d: any, label: string) => {
+    const pill = PILLS[d.badge] || PILLS[d.live ? "live" : "action"];
+    const host = d.live
+      ? `<a href="https://${e(d.hostname)}" target="_blank" rel="noopener" class="app-link app-domain-host">${e(d.hostname)}</a>`
+      : `<span class="app-domain-host">${e(d.hostname)}</span>`;
+    return `<div class="app-row app-domain">${label}${host}<span class="badge badge-${pill[0]}">${pill[1]}</span><a href="${e(page)}" class="app-link app-action">Configure</a></div>`
+      + (d.problem ? `<div class="item-meta app-domain-problem">${e(String(d.problem).slice(0, 140))}</div>` : "");
+  };
   const production = find("production");
   const preview = find("preview");
-  const showProduction = !!production || ((exists || main) && (i.eligible || main));
-  const showPreview = !!preview || (i.eligible && exists && !!app.preview);
-  if (!showProduction && !showPreview) return "";
-  return domainPanelsHTML({ companyId: i.companyId, app: name, eligible: i.eligible, inactive: i.inactive, cloudflare: i.cloudflare, production, preview, showProduction, showPreview });
+  let html = "";
+  if (production) html += line(production, "");
+  else if (exists || main) {
+    if (i.eligible) html += `<div class="app-row"><a href="${e(page)}" class="app-link">Add your own domain</a></div>`;
+    else if (main) html += `<div class="item-meta">${i.inactive ? "Own domain: once this company is active." : 'Own domain: on the Company plan. <a href="/pricing" style="color:inherit">See pricing</a>'}</div>`;
+  }
+  if (preview) html += line(preview, `<span class="item-meta app-inline">Preview</span>`);
+  return html ? `<div class="section-item app-domains" data-app="${e(name)}">${html}</div>` : "";
 }
 
 function signupsHTML(i: AppsColumnInput, app: any): string {
@@ -121,7 +137,7 @@ function appCard(i: AppsColumnInput, a: any): string {
   return `<div class="section app-card${main ? " app-main" : ""}"${attrs}><h3>${title}</h3>`
     + (address ? `<div class="section-item">${address}</div>` : "")
     + `<div class="section-item"><div class="app-row">${status}</div>${error}${notYet}</div>`
-    + (domains ? `<div class="section-item app-domains">${domains}</div>` : "")
+    + domains
     + analytics
     + signupsHTML(i, a)
     + `</div>`;
@@ -153,6 +169,12 @@ export const APPS_CSS = `
     .app-signup-email { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     .app-tool { padding-top: 8px; padding-bottom: 8px; }
     .app-tool-name { cursor: pointer; font-size: 13px; color: var(--muted); }
+    .app-domain { flex-wrap: nowrap; min-width: 0; }
+    .app-domain-host { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+    .app-domain .badge, .app-domain .app-action { flex: none; }
+    .app-domain-problem { color: #8a6100; margin-top: 2px; }
+    .badge-action { background: #fff3cd; color: #7a5a00; }
+    @media (prefers-color-scheme: dark) { .app-domain-problem { color: #e0b252; } }
 ` + ANALYTICS_PANEL_CSS;
 
 /** Browser version of appsColumnHTML (ES5), plus the handlers of the Apps
@@ -170,17 +192,30 @@ export const APPS_SCRIPT = ANALYTICS_PANEL_SCRIPT + String.raw`
     function appsLocalTime(iso) {
       return '<span class="local-time" data-at="' + appsEsc(iso) + '">' + appsEsc(String(iso).slice(0, 16).replace('T', ' ')) + ' UTC</span>';
     }
-${DOMAIN_PANELS_CLIENT}
+    var APPS_PILLS = { live: ['completed', 'Live'], setting_up: ['in_progress', 'Setting up'], action: ['action', 'Needs action'] };
     function appsDomains(i, app, exists, main) {
-      var name = String(app.name), production = null, preview = null;
+      var e = appsEsc, name = String(app.name), production = null, preview = null;
       (i.domains || []).forEach(function(x) {
         if (x && x.app === name && x.env === 'production' && !production) production = x;
         if (x && x.app === name && x.env === 'preview' && !preview) preview = x;
       });
-      var showProduction = !!production || ((exists || main) && (i.eligible || main));
-      var showPreview = !!preview || (i.eligible && exists && !!app.preview);
-      if (!showProduction && !showPreview) return '';
-      return domainPanelsHTML({ companyId: i.companyId, app: name, eligible: i.eligible, inactive: i.inactive, cloudflare: i.cloudflare, production: production, preview: preview, showProduction: showProduction, showPreview: showPreview });
+      var page = '/dashboard/' + encodeURIComponent(i.companyId) + '/domain?app=' + encodeURIComponent(name);
+      var line = function(d, label) {
+        var pill = APPS_PILLS[d.badge] || APPS_PILLS[d.live ? 'live' : 'action'];
+        var host = d.live
+          ? '<a href="https://' + e(d.hostname) + '" target="_blank" rel="noopener" class="app-link app-domain-host">' + e(d.hostname) + '</a>'
+          : '<span class="app-domain-host">' + e(d.hostname) + '</span>';
+        return '<div class="app-row app-domain">' + label + host + '<span class="badge badge-' + pill[0] + '">' + pill[1] + '</span><a href="' + e(page) + '" class="app-link app-action">Configure</a></div>'
+          + (d.problem ? '<div class="item-meta app-domain-problem">' + e(String(d.problem).slice(0, 140)) + '</div>' : '');
+      };
+      var html = '';
+      if (production) html += line(production, '');
+      else if (exists || main) {
+        if (i.eligible) html += '<div class="app-row"><a href="' + e(page) + '" class="app-link">Add your own domain</a></div>';
+        else if (main) html += '<div class="item-meta">' + (i.inactive ? 'Own domain: once this company is active.' : 'Own domain: on the Company plan. <a href="/pricing" style="color:inherit">See pricing</a>') + '</div>';
+      }
+      if (preview) html += line(preview, '<span class="item-meta app-inline">Preview</span>');
+      return html ? '<div class="section-item app-domains" data-app="' + e(name) + '">' + html + '</div>' : '';
     }
     function appsSignups(i, app) {
       var e = appsEsc, s = (i.signups || {})[String(app.name)];
@@ -237,7 +272,7 @@ ${DOMAIN_PANELS_CLIENT}
       return '<div class="section app-card' + (main ? ' app-main' : '') + '"' + attrs + '><h3>' + title + '</h3>'
         + (address ? '<div class="section-item">' + address + '</div>' : '')
         + '<div class="section-item"><div class="app-row">' + status + '</div>' + error + notYet + '</div>'
-        + (domains ? '<div class="section-item app-domains">' + domains + '</div>' : '')
+        + domains
         + analytics
         + appsSignups(i, a)
         + '</div>';
@@ -264,6 +299,59 @@ ${DOMAIN_PANELS_CLIENT}
       if (!again) return;
       paintLocalTimes(again);
       mountAnalyticsPanels(again);
+    }
+    // Domains that aren't live yet: their status every minute (the status
+    // route checks Cloudflare and DNS), and only their line is repainted
+    var APPS_DOMAIN_TIMER = null;
+    function appsRepaintDomains(name) {
+      var i = appsInput(), app = null;
+      (i.apps || []).forEach(function(a) { if (a && a.name === name && !app) app = a; });
+      if (!app && name === APPS_MAIN) app = { name: APPS_MAIN, main: true };
+      var cards = document.querySelectorAll('.app-card');
+      for (var k = 0; k < cards.length; k++) {
+        if (cards[k].getAttribute('data-app') !== name) continue;
+        var box = cards[k].querySelector('.app-domains');
+        if (app && box) box.outerHTML = appsDomains(i, app, !!app.kind, name === APPS_MAIN) || '<div class="app-domains"></div>';
+      }
+    }
+    function appsPollDomains() {
+      clearTimeout(APPS_DOMAIN_TIMER);
+      APPS_DOMAIN_TIMER = setTimeout(function() {
+        var list = (APPS_STATE && APPS_STATE.domains) || [];
+        if (!document.hidden) list.filter(function(d) { return d && !d.live; }).slice(0, 4).forEach(function(d) {
+          fetch('/api/company/' + encodeURIComponent(COMPANY_ID) + '/domains/' + encodeURIComponent(d.app) + '/' + (d.env === 'preview' ? 'preview' : 'production') + '/status', { credentials: 'include' })
+            .then(function(r) { return r.json(); })
+            .then(function(data) {
+              if (!data || !('domain' in data) || !APPS_STATE) return;
+              var x = data.domain;
+              APPS_STATE.domains = (APPS_STATE.domains || []).filter(function(y) { return !(y && y.app === d.app && y.env === d.env); });
+              if (x) APPS_STATE.domains.push({ app: x.app, env: x.env, hostname: x.hostname, live: x.live, badge: x.badge, problem: x.problem });
+              appsRepaintDomains(d.app);
+            })
+            .catch(function() {});
+        });
+        appsPollDomains();
+      }, 60000);
+    }
+    // Back from Connect with Cloudflare without a known app (the sign-in link
+    // expired or was used): one short line above the apps, then a clean URL
+    function appsCfNotice() {
+      var q = new URLSearchParams(location.search);
+      if (!q.get('domain_cf')) return;
+      var box = document.getElementById('apps-cards');
+      if (box) {
+        var n = document.createElement('div');
+        n.className = 'section-item app-domain-problem';
+        n.textContent = 'Connect with Cloudflare did not finish: the sign-in expired or was already used. Click Configure next to your domain to try again. ';
+        var ok = document.createElement('button');
+        ok.type = 'button'; ok.className = 'link-btn'; ok.textContent = 'OK';
+        ok.onclick = function() { n.remove(); };
+        n.appendChild(ok);
+        box.parentNode.insertBefore(n, box);
+      }
+      q.delete('domain_cf'); q.delete('app'); q.delete('env');
+      var rest = q.toString();
+      try { history.replaceState(null, '', location.pathname + (rest ? '?' + rest : '') + location.hash); } catch (x) {}
     }
     function appRollback(el) {
       var app = el.getAttribute('data-app');

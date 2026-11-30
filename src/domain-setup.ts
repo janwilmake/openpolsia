@@ -2,12 +2,15 @@
 // creates and follows the Cloudflare for SaaS custom hostname):
 //
 // - the website address is www.<domain> by default: a bare domain typed by
-//   the founder becomes www (canonicalHostname); the bare domain is an
-//   optional extra (domain_alias): its own custom hostname whose visitors are
-//   sent on to www (aliasRedirect), or the registrar's forwarding where the
-//   provider can't point a bare domain to us (see domain-guide.ts)
-// - status for the dashboard panel and the AI: the Cloudflare stage plus a
-//   live DNS diagnosis ("we see / we need"), cached for a few seconds
+//   the founder becomes www (canonicalHostname); the bare domain comes
+//   along, not as a step of its own: where the provider can point it to us
+//   (Cloudflare, ALIAS records) connecting www also adds it (domain_alias:
+//   its own custom hostname whose visitors are sent on to www,
+//   aliasRedirect) and its record is in the same table; elsewhere it's the
+//   registrar's forwarding (one step) or one line (see domain-guide.ts)
+// - status for the domain page, the dashboard card (domainSummary: a pill
+//   and one problem line) and the AI: the Cloudflare stage plus a live DNS
+//   diagnosis, cached for a few seconds
 // - a read-only share link with the steps (/domain-steps/<token>)
 // - a check every 15 minutes (checkPendingDomains): emails the founder when
 //   the domain goes live, when it's stuck for 48 hours, and before it's
@@ -39,8 +42,8 @@ import {
   normalizeHostname,
   connectDomain,
 } from "./domains";
-import { buildGuide, detectProvider, diagnose, diagnosisText, guideText, PROVIDERS, type Diagnosis, type Guide, type ProviderKey, type Stage } from "./domain-guide";
-import { dnsSnapshot, findZone, hasTxt } from "./domain-dns";
+import { buildGuide, detectProvider, diagnose, diagnosisText, guideText, problemLine, PROVIDERS, type Diagnosis, type Guide, type ProviderKey, type Stage } from "./domain-guide";
+import { dnsSnapshot, findZone, hasTxt, pointsToUs } from "./domain-dns";
 import { reserveDailyCap } from "./caps";
 import { sendPlatformEmail } from "./mail";
 
@@ -59,6 +62,8 @@ const RELEASE_GRACE_MS = 7 * DAY;
 const LIVE_EMAIL_WINDOW_MS = 2 * DAY;
 const ALIAS_REFRESH_MIN_MS = 30_000;
 const ALIAS_ACTIVE_REFRESH_MS = 10 * 60_000;
+/** A bare domain added with www that never went live this long after: released */
+const BARE_GIVE_UP_MS = 7 * DAY;
 
 export interface DomainRow extends CustomDomainRow {
   zone?: string | null;
@@ -172,7 +177,24 @@ export async function connectAppDomain(
   const r = await connectDomain(env, companyId, c.hostname, { app, env: domainEnv });
   if (!r.ok) return r;
   await saveZone(env.DB, c.hostname, c.zone, c.provider);
-  return { ok: true, row: await getRow(env.DB, c.hostname) };
+  const row = await getRow(env.DB, c.hostname);
+  // The bare domain comes along (not a step of its own) where the provider
+  // can point it to us; addBareDomain keeps its own checks (in use
+  // elsewhere, TXT proof when it was another company's). When it can't,
+  // the domain page says so in one line.
+  if (row && bareCanPoint(row) && !(await getAlias(env.DB, row.hostname))) {
+    const b = await addBareDomain(env, row);
+    if (!b.ok) console.log("bare domain with www skipped", b.status);
+  }
+  return { ok: true, row: row && (await getRow(env.DB, row.hostname)) };
+}
+
+/** A production www address whose provider can point the bare domain to us
+ *  with a record (Cloudflare's flattening, or an ALIAS record). Elsewhere
+ *  the bare domain is the registrar's forwarding, or nothing. */
+export function bareCanPoint(row: { hostname: string; zone?: string | null; env?: string | null; provider?: string | null }): boolean {
+  const p = PROVIDERS[(row.provider as ProviderKey) || "other"] || PROVIDERS.other;
+  return !!bareOf(row) && (p.apex === "flatten" || p.apex === "alias");
 }
 
 /** Remember the zone and provider on a new row (connect calls this). */
@@ -204,20 +226,22 @@ export async function aliasRedirect(env: Env, hostname: string, url: URL): Promi
   });
 }
 
-/** Add the bare domain of a www address (opt-in, or by Connect with
- *  Cloudflare). `verified`: ownership is already proven (the founder's
- *  Cloudflare account has the zone). */
+/** Add the bare domain of a www address (with www, "Use it too", or by
+ *  Connect with Cloudflare). `verified`: ownership is already proven (the
+ *  founder's Cloudflare account has the zone). `pointed`: its record to us
+ *  was just made, so its Cloudflare hostname can be created now; otherwise
+ *  that waits until DNS shows the record (refreshAlias). */
 export async function addBareDomain(
   env: Env,
   primary: DomainRow,
-  opts: { verified?: boolean } = {}
+  opts: { verified?: boolean; pointed?: boolean } = {}
 ): Promise<{ ok: true; alias: AliasRow | null } | { ok: false; error: string; status: number }> {
   if (!cfConfigured(env)) return { ok: false, error: "Custom domains are not configured on this server.", status: 503 };
   const bare = bareOf(primary);
   if (!bare) return { ok: false, error: "Only a www address has a bare domain to add.", status: 400 };
   const existing = await getAliasByHostname(env.DB, bare);
   if (existing && existing.primary_hostname === primary.hostname) {
-    return { ok: true, alias: await refreshAlias(env, existing, primary, true) };
+    return { ok: true, alias: await refreshAlias(env, existing, primary, true, { pointed: opts.pointed }) };
   }
   if (existing) return { ok: false, error: `${bare} is already connected to another website.`, status: 409 };
   if (await getRow(env.DB, bare)) return { ok: false, error: `${bare} is already connected on OpenPolsia.`, status: 409 };
@@ -234,7 +258,7 @@ export async function addBareDomain(
     throw e;
   }
   const alias = (await getAliasByHostname(env.DB, bare))!;
-  return { ok: true, alias: await refreshAlias(env, alias, primary, true) };
+  return { ok: true, alias: await refreshAlias(env, alias, primary, true, { pointed: opts.pointed }) };
 }
 
 /** Mark the bare domain as proven (Connect with Cloudflare). */
@@ -244,9 +268,12 @@ export async function markAliasVerified(db: D1Database, hostname: string) {
 }
 
 /** Same steps as refreshDomain (TXT proof when needed, then create at
- *  Cloudflare, then follow its status), for a bare domain. Returns null when
- *  Cloudflare no longer knows it (the row is then deleted). */
-export async function refreshAlias(env: Env, alias: AliasRow, primary: DomainRow, force = false): Promise<AliasRow | null> {
+ *  Cloudflare, then follow its status), for a bare domain. Its Cloudflare
+ *  hostname is only created once its record reaches us (DNS, or `pointed`):
+ *  a bare domain the founder never points costs nothing at Cloudflare.
+ *  Every check moves updated_at, so the cron's queue keeps turning. Returns
+ *  null when Cloudflare no longer knows it (the row is then deleted). */
+export async function refreshAlias(env: Env, alias: AliasRow, primary: DomainRow, force = false, opts: { pointed?: boolean } = {}): Promise<AliasRow | null> {
   const age = Date.now() - Date.parse(alias.updated_at || "");
   if (!force && age < ALIAS_REFRESH_MIN_MS) return alias;
   if (!force && isLive(alias) && age < ALIAS_ACTIVE_REFRESH_MS) return alias;
@@ -265,6 +292,11 @@ export async function refreshAlias(env: Env, alias: AliasRow, primary: DomainRow
     alias = { ...alias, verified_at: now };
   }
   if (!alias.cf_id) {
+    // Wait for the founder's record (nothing at Cloudflare until then)
+    if (!opts.pointed && !(await pointsToUs(alias.hostname))) {
+      await touch();
+      return getAliasByHostname(env.DB, alias.hostname);
+    }
     const r = await createCustomHostname(env, alias.hostname);
     if (!r.ok) {
       await touch([/duplicate|already exists/i.test(r.error) ? "That domain is already in use on OpenPolsia." : "Cloudflare couldn't add that domain: " + r.error]);
@@ -281,6 +313,8 @@ export async function refreshAlias(env: Env, alias: AliasRow, primary: DomainRow
       await recordReleased(env, alias.hostname);
       return null;
     }
+    // Cloudflare can't answer now: next in line later, not first again
+    await touch();
     return alias;
   }
   await saveAlias(env.DB, alias.hostname, r.result);
@@ -334,15 +368,18 @@ function storedDiagnosis(row: DomainRow): Diagnosis | null {
 
 /** The guide for a row (steps for its provider). */
 export function guideFor(row: DomainRow, alias: AliasRow | null): Guide {
-  const g = buildGuide({
+  return buildGuide({
     hostname: row.hostname,
     zone: row.zone || row.hostname,
     provider: (row.provider as ProviderKey) || "other",
     txt: row.verified_at ? null : { name: txtName(row.hostname), value: txtValue(row.token) },
     apexTxt: alias && !alias.verified_at ? { name: txtName(alias.hostname), value: txtValue(row.token) } : null,
+    // Only a production www address has a bare domain
+    bare: envOf(row) === "production",
+    // Its record (and "delete what's at @") only when it's ours to point:
+    // added for this address (not stopped, not connected elsewhere)
+    bareInTable: !!alias && alias.primary_hostname === row.hostname,
   });
-  if (envOf(row) === "preview") g.apex = null;
-  return g;
 }
 
 /** Check DNS now (unless checked in the last 20 s, or `force`) and store the
@@ -383,12 +420,16 @@ export async function diagnoseRow(db: D1Database, row: DomainRow, alias: AliasRo
 }
 
 export const STAGE_LABELS: Record<Stage, string> = {
-  record: "Looking for your record…",
-  ssl: "Record found ✓ Securing the connection (padlock)…",
-  live: "Live ✓",
+  record: "Waiting for the record.",
+  ssl: "Record found. Securing the connection (padlock), usually a few minutes.",
+  live: "Live.",
 };
 
-/** Everything the domain panel shows for one app's domain. No secrets: the
+/** The pill on the dashboard card: Live, Setting up (we're on it), Needs
+ *  action (the founder has to add or fix a record). */
+export type DomainBadge = "live" | "setting_up" | "action";
+
+/** Everything the domain page shows for one app's domain. No secrets: the
  *  TXT token is meant to be published in DNS anyway. */
 export interface DomainStatus {
   app: string;
@@ -405,8 +446,12 @@ export interface DomainStatus {
   setupMethod: string | null;
   guide: Guide;
   diagnosis: Diagnosis | null;
-  /** The bare domain: null when not added. `possible`: this address has one */
-  bare: { possible: boolean; hostname: string | null; added: boolean; live: boolean; ok: boolean; mode: string | null };
+  /** The bare domain. `possible`: this address has one; `added`: it is
+   *  connected (redirects to www); `note`: why it isn't, in one line */
+  bare: { possible: boolean; hostname: string | null; added: boolean; live: boolean; ok: boolean; mode: string | null; note?: string | null };
+  /** For the dashboard card: the status pill, and what's wrong in one line */
+  badge: DomainBadge;
+  problem: string | null;
   checkedAt: string | null;
   createdAt: string;
   /** When an unconnected domain will be released (after the warning email) */
@@ -431,11 +476,23 @@ export async function domainStatus(env: Env, row: DomainRow, opts: { refresh?: b
     r = d.row;
     diagnosis = d.diagnosis;
   }
-  return statusOf(r, alias, diagnosis);
+  const s = statusOf(r, alias, diagnosis);
+  if (s.bare.possible && !s.bare.added && s.bare.hostname) s.bare.note = await bareNote(env.DB, r, s.bare.hostname);
+  return s;
+}
+
+/** Why a www address has no bare domain, when that's not by choice: it's
+ *  connected somewhere else. null: it can simply be added. */
+async function bareNote(db: D1Database, row: DomainRow, bare: string): Promise<string | null> {
+  const other = await getAliasByHostname(db, bare);
+  if ((other && other.primary_hostname !== row.hostname) || (await getRow(db, bare))) {
+    return `${bare} is connected to another website on OpenPolsia, so only ${row.hostname} is used.`;
+  }
+  return null;
 }
 
 /** Every domain of a company as stored (no Cloudflare or DNS calls), for
- *  the first render of the dashboard; the panels then ask /status. */
+ *  the first render of the domain page. */
 export async function storedDomainStatuses(db: D1Database, companyId: string): Promise<DomainStatus[]> {
   const { results } = await db.prepare(`SELECT * FROM custom_domain WHERE company_id = ? ORDER BY created_at`).bind(companyId).all<DomainRow>();
   const out: DomainStatus[] = [];
@@ -443,12 +500,36 @@ export async function storedDomainStatuses(db: D1Database, companyId: string): P
   return out;
 }
 
+/** What the dashboard card shows of a domain (one line: hostname, pill,
+ *  Configure). Same fields as in DomainStatus. */
+export interface DomainSummary {
+  app: string;
+  env: DomainEnv;
+  hostname: string;
+  live: boolean;
+  badge: DomainBadge;
+  problem: string | null;
+}
+
+export function domainSummary(s: DomainStatus): DomainSummary {
+  return { app: s.app, env: s.env, hostname: s.hostname, live: s.live, badge: s.badge, problem: s.problem };
+}
+
+/** The company's domains for the dashboard cards, as stored. */
+export async function storedDomainSummaries(db: D1Database, companyId: string): Promise<DomainSummary[]> {
+  return (await storedDomainStatuses(db, companyId)).map(domainSummary);
+}
+
 function statusOf(r: DomainRow, alias: AliasRow | null, diagnosis: Diagnosis | null): DomainStatus {
   const live = isLive(r);
   const stage: Stage = live ? "live" : r.verified_at && (r.status === "active" || diagnosis?.recordOk) ? "ssl" : "record";
   const guide = guideFor(r, alias);
   const bare = bareOf(r);
+  const problem = live ? null : problemLine(diagnosis);
+  const badge: DomainBadge = live ? "live" : stage === "ssl" || (!problem && r.setup_method === "cloudflare") ? "setting_up" : "action";
   return {
+    badge,
+    problem,
     app: appOf(r),
     env: envOf(r),
     hostname: r.hostname,
@@ -550,7 +631,7 @@ export async function checkDomainForAi(db: D1Database, companyId: string, app?: 
       connected: false,
       app: appName,
       env: domainEnv,
-      note: "No own domain is connected for this app. The founder can connect one in the dashboard (the app's domain panel): type the domain and follow the steps.",
+      note: "No own domain is connected for this app. The founder can connect one in the dashboard: \"Add your own domain\" in the app's card opens the domain page; type the domain and follow the steps.",
     };
   }
   const alias = await getAlias(db, row.hostname);
@@ -569,7 +650,7 @@ export async function checkDomainForAi(db: D1Database, companyId: string, app?: 
     bareDomain: s.bare.possible ? { hostname: s.bare.hostname, added: s.bare.added, live: s.bare.live, howTo: s.guide.apex?.text } : undefined,
     steps: s.live ? undefined : guideText(s.guide),
     releaseAt: s.releaseAt || undefined,
-    note: "Explain in plain words. The founder fixes DNS at their provider; the dashboard shows the same steps, a 'Connect with Cloudflare' button when the domain is at Cloudflare, and a link to send the steps to whoever manages the domain.",
+    note: "Explain in plain words. The founder fixes DNS at their provider; the domain page (\"Configure\" in the app's card on the dashboard) shows the same steps, a 'Connect with Cloudflare' button when the domain is at Cloudflare, and a link to send the steps to whoever manages the domain.",
   };
 }
 
@@ -619,9 +700,10 @@ async function emailOnce(
   return sent;
 }
 
+/** The domain page of the row's app (steps, live checks, Connect with Cloudflare). */
 function dashboardUrl(env: Env, row: DomainRow): string {
   const base = (env.BETTER_AUTH_URL || "https://openpolsia.com").replace(/\/$/, "");
-  return `${base}/dashboard/${row.company_id}`;
+  return `${base}/dashboard/${row.company_id}/domain?app=${encodeURIComponent(appOf(row))}`;
 }
 
 /** "Your domain is live" (once, for domains that went live recently). */
@@ -694,10 +776,22 @@ export async function checkPendingDomains(env: Env): Promise<void> {
     }
   }
 
-  // Bare domains of live www domains that aren't live yet
+  // Bare domains that never went live within 7 days of being added (the
+  // founder never pointed them): stop (the page then offers "Use it too")
+  const { results: stale } = await env.DB.prepare(`SELECT * FROM domain_alias WHERE active_at IS NULL AND created_at < ? LIMIT 20`)
+    .bind(new Date(now - BARE_GIVE_UP_MS).toISOString())
+    .all<AliasRow>();
+  for (const a of stale) await releaseAlias(env, a, true).catch((e) => console.log("stale bare domain release failed", String(e).slice(0, 120)));
+
+  // Bare domains that aren't live yet, of active companies of subscribers
+  // (as for www above). Each check moves updated_at: the queue turns.
   const { results: aliases } = await env.DB.prepare(
-    `SELECT a.* FROM domain_alias a JOIN custom_domain d ON d.hostname = a.primary_hostname
-     WHERE a.active_at IS NULL ORDER BY a.updated_at ASC LIMIT 10`
+    `SELECT a.* FROM domain_alias a
+     JOIN custom_domain d ON d.hostname = a.primary_hostname
+     JOIN "company" c ON c.id = a.company_id
+     JOIN user_billing b ON b.user_id = c.user_id
+     WHERE a.active_at IS NULL AND COALESCE(c.active, 1) = 1 AND b.subscription_status IN ('active', 'past_due')
+     ORDER BY a.updated_at ASC LIMIT 10`
   ).all<AliasRow>();
   for (const a of aliases) {
     const primary = await getRow(env.DB, a.primary_hostname);
@@ -761,7 +855,7 @@ async function checkOne(env: Env, row: DomainRow, now: number, companyActive: bo
           ? ["What we see right now:", why]
           : [`${company} isn't active on your plan right now, so the domain can't be finished. Make the company active on your dashboard first.`]),
         "",
-        `Your dashboard: ${dash}`,
+        `Your domain page: ${dash}`,
         `Steps to send to whoever manages your domain: ${share}`,
         "",
         "OpenPolsia",
@@ -787,7 +881,7 @@ async function checkOne(env: Env, row: DomainRow, now: number, companyActive: bo
         "What we see right now:",
         why,
         "",
-        `Your dashboard (with the steps for ${PROVIDERS[(r.provider as ProviderKey) || "other"]?.name || "your provider"}): ${dash}`,
+        `Your domain page (with the steps for ${PROVIDERS[(r.provider as ProviderKey) || "other"]?.name || "your provider"}): ${dash}`,
         `Steps to send to whoever manages your domain: ${share}`,
         "",
         "You can also ask the AI in the chat: \"why isn't my domain working?\"",

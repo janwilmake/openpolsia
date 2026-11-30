@@ -1,10 +1,12 @@
 // Guided setup for a founder's own domain: which DNS provider hosts it (by
-// its nameservers), the exact record to add there (with the field names that
-// provider uses), what to do with the bare domain (example.com without www),
-// and a plain-words diagnosis of what the live DNS shows ("we see / we
-// need"). Pure functions: the DNS answers come from domain-dns.ts. Used by
-// the dashboard card, the share page, the emails and the AI's checkDomain
-// tool, so they all say the same thing.
+// its nameservers), a few short steps and the exact records to add there
+// (with the field names that provider uses; the bare domain example.com is
+// set up together with www where the provider can point it to us, else one
+// forwarding step or one line), and a diagnosis of what the live DNS shows:
+// one short line per problem for the domain page, the longer "we see / we
+// need" for the AI and the emails. Pure functions: the DNS answers come from
+// domain-dns.ts. Used by the domain page, the share page, the emails and the
+// AI's checkDomain tool, so they all say the same thing.
 //
 // Everything that comes from DNS is untrusted text: callers escape it when
 // they render it.
@@ -50,10 +52,14 @@ export interface Provider {
   apexNote?: string;
   /** Forwarding keeps https (else visitors typing https://example.com get an error) */
   forwardHttps?: boolean;
-  /** Where forwarding lives in that provider's menus */
+  /** Where forwarding lives in that provider's menus (short, after "Forward example.com to https://www.example.com") */
   forwardHow?: string;
-  /** Extra tips shown with the steps */
-  tips: string[];
+  /** Where the DNS records are in that provider's menus (step 1) */
+  open?: string;
+  /** The default record that provider adds and that is in the way (step 2) */
+  clean?: string;
+  /** One more short note for step 3 */
+  add?: string;
 }
 
 const P = (p: Provider) => p;
@@ -68,7 +74,7 @@ export const PROVIDERS: Record<ProviderKey, Provider> = {
     valueDot: false,
     apex: "flatten",
     apexType: "CNAME",
-    tips: ['Set "Proxy status" to DNS only (a grey cloud, not orange).'],
+    open: "DNS, then Records",
   }),
   godaddy: P({
     key: "godaddy",
@@ -79,8 +85,8 @@ export const PROVIDERS: Record<ProviderKey, Provider> = {
     valueDot: false,
     apex: "forward",
     forwardHttps: true,
-    forwardHow: 'In GoDaddy, open your domain, then "Forwarding" and "Add forwarding". Forward to https://{www}, type "Permanent (301)".',
-    tips: ['GoDaddy often has a "www" record already (CNAME to @ or to a parked page). Edit that one instead of adding a second.'],
+    forwardHow: 'in GoDaddy under "Forwarding", "Add forwarding", type "Permanent (301)"',
+    clean: 'GoDaddy usually has a "www" record already: edit that one instead',
   }),
   namecheap: P({
     key: "namecheap",
@@ -91,7 +97,8 @@ export const PROVIDERS: Record<ProviderKey, Provider> = {
     valueDot: false,
     apex: "alias",
     apexType: "ALIAS Record",
-    tips: ['In Namecheap: Domain List, "Manage", then "Advanced DNS". Pick type "CNAME Record", TTL Automatic.', 'Namecheap adds a "URL Redirect Record" for www on new domains. Delete it.'],
+    open: 'Domain List, "Manage", then "Advanced DNS"',
+    clean: 'also the "URL Redirect Record" Namecheap adds',
   }),
   ionos: P({
     key: "ionos",
@@ -102,8 +109,8 @@ export const PROVIDERS: Record<ProviderKey, Provider> = {
     valueDot: false,
     apex: "forward",
     forwardHttps: true,
-    forwardHow: 'In IONOS, open your domain, then "Redirect" (or "Forward"). Forward to https://{www} as an HTTP redirect (301).',
-    tips: ["IONOS may say an A or AAAA record for www already exists. Delete those first, then add the CNAME."],
+    forwardHow: 'in IONOS under "Redirect" (or "Forward"), as an HTTP redirect (301)',
+    clean: "IONOS often has an A or AAAA record for www",
   }),
   squarespace: P({
     key: "squarespace",
@@ -114,8 +121,8 @@ export const PROVIDERS: Record<ProviderKey, Provider> = {
     valueDot: false,
     apex: "forward",
     forwardHttps: true,
-    forwardHow: 'In Squarespace Domains, open your domain, then "DNS" and "Domain forwarding". Forward to https://{www} (permanent, 301), with SSL on.',
-    tips: ['Remove the "Squarespace Defaults" records for www if they are there.'],
+    forwardHow: 'under "DNS", "Domain forwarding", permanent (301), with SSL on',
+    clean: 'the "Squarespace Defaults" records for www',
   }),
   transip: P({
     key: "transip",
@@ -126,7 +133,7 @@ export const PROVIDERS: Record<ProviderKey, Provider> = {
     valueDot: true,
     apex: "alias",
     apexType: "ALIAS",
-    tips: ['Turn off "TransIP settings" for DNS first, or your record is replaced.'],
+    open: 'turn off "TransIP settings" there first, or your records are replaced',
   }),
   hostinger: P({
     key: "hostinger",
@@ -138,7 +145,7 @@ export const PROVIDERS: Record<ProviderKey, Provider> = {
     apex: "alias",
     apexType: "CNAME",
     apexNote: "At @ Hostinger shows this as a CNAME ALIAS. That's right.",
-    tips: ["Delete the A record for www that Hostinger adds by default."],
+    clean: "Hostinger adds an A record for www by default",
   }),
   ovh: P({
     key: "ovh",
@@ -149,8 +156,8 @@ export const PROVIDERS: Record<ProviderKey, Provider> = {
     valueDot: true,
     apex: "forward",
     forwardHttps: false,
-    forwardHow: 'In OVHcloud, open your domain, then "Redirection" and add one for the bare domain to https://{www} (visible, permanent).',
-    tips: ["OVHcloud may already have a www record (A or CNAME). Delete it first."],
+    forwardHow: 'in OVHcloud under "Redirection", visible and permanent',
+    clean: "OVHcloud often has one for www already",
   }),
   porkbun: P({
     key: "porkbun",
@@ -162,7 +169,7 @@ export const PROVIDERS: Record<ProviderKey, Provider> = {
     apex: "alias",
     apexType: "ALIAS",
     forwardHttps: true,
-    tips: ['Porkbun adds a parking record (ALIAS or CNAME to pixie.porkbun.com) for new domains. Delete it for the name you use.'],
+    clean: "also Porkbun's parking record to pixie.porkbun.com",
   }),
   route53: P({
     key: "route53",
@@ -172,7 +179,7 @@ export const PROVIDERS: Record<ProviderKey, Provider> = {
     apexName: "(leave empty)",
     valueDot: false,
     apex: "none",
-    tips: ['Leave "Alias" off: this is a normal CNAME record.'],
+    add: 'Leave "Alias" off: it is a normal CNAME record.',
   }),
   dnsimple: P({
     key: "dnsimple",
@@ -183,7 +190,6 @@ export const PROVIDERS: Record<ProviderKey, Provider> = {
     valueDot: false,
     apex: "alias",
     apexType: "ALIAS",
-    tips: [],
   }),
   gandi: P({
     key: "gandi",
@@ -194,7 +200,8 @@ export const PROVIDERS: Record<ProviderKey, Provider> = {
     valueDot: true,
     apex: "alias",
     apexType: "ALIAS",
-    tips: ["Gandi adds a www record that points to its parking page. Delete it first."],
+    apexNote: "Gandi's ALIAS doesn't work with DNSSEC on.",
+    clean: "Gandi adds one for www that points to its parking page",
   }),
   other: P({
     key: "other",
@@ -205,8 +212,8 @@ export const PROVIDERS: Record<ProviderKey, Provider> = {
     valueDot: false,
     apex: "forward",
     forwardHttps: undefined,
-    forwardHow: "Most providers have a forwarding (or redirect) setting for the bare domain. Forward it to https://{www}, permanent (301).",
-    tips: ["Look for \"DNS\", \"DNS records\" or \"Zone editor\" at the company where you bought the domain."],
+    forwardHow: 'most providers call this "Forwarding" or "Redirect"; pick permanent (301)',
+    open: 'look for "DNS", "DNS records" or "Zone editor"',
   }),
 };
 
@@ -261,7 +268,6 @@ export interface Guide {
   labels: Provider["labels"];
   /** Records for the website address (CNAME, plus TXT when ownership proof is needed) */
   records: RecordRow[];
-  tips: string[];
   /** The bare domain (only when the website address is www.<zone>) */
   apex: null | {
     hostname: string;
@@ -270,6 +276,16 @@ export interface Guide {
     forwardHttps?: boolean;
     text: string;
   };
+  /** Every record to add, in one table: the website address, and the bare
+   *  domain's record where the provider can point it to us (both together) */
+  table: RecordRow[];
+  /** Show the Proxy column (Cloudflare: every record DNS only) */
+  proxy: boolean;
+  /** The short numbered steps (at most 4) */
+  steps: string[];
+  /** One line about the bare domain when the provider can't do it (not a
+   *  step); null when there is nothing to say */
+  bareNote: string | null;
 }
 
 export function buildGuide(opts: {
@@ -278,112 +294,89 @@ export function buildGuide(opts: {
   provider: ProviderKey;
   txt?: { name: string; value: string } | null;
   apexTxt?: { name: string; value: string } | null;
+  /** false: never a bare domain (a preview address) */
+  bare?: boolean;
+  /** false: the bare domain isn't ours to point (not added, stopped, or
+   *  connected elsewhere): its record stays out of the table and step 2, so
+   *  the founder is never told to delete what serves it now */
+  bareInTable?: boolean;
 }): Guide {
   const p = PROVIDERS[opts.provider] || PROVIDERS.other;
   const { hostname, zone } = opts;
-  const records: RecordRow[] = [
-    {
-      type: "CNAME",
-      name: nameField(hostname, zone, p),
-      value: targetValue(p),
-      fqdn: hostname,
-      note: p.key === "cloudflare" ? "Proxy status: DNS only (grey cloud)." : undefined,
-    },
-  ];
+  const records: RecordRow[] = [{ type: "CNAME", name: nameField(hostname, zone, p), value: targetValue(p), fqdn: hostname }];
   if (opts.txt) {
     records.push({
       type: "TXT",
       name: nameField(opts.txt.name, zone, p),
       value: opts.txt.value,
       fqdn: opts.txt.name,
-      note: "Only needed once: this domain was used on OpenPolsia before, so we check that it's yours.",
+      note: "Needed once: this domain was used on OpenPolsia before, so we check that it's yours.",
     });
   }
-  const tips = [
-    `Type only "${records[0].name}" in the ${p.labels.name} field, not the full ${hostname}.`,
-    `If there is already a record named "${records[0].name}" (an A, AAAA or CNAME record), delete it or change it. A name can have only one of these.`,
-    ...p.tips,
-    "Changes usually show up within minutes, sometimes up to an hour. We keep checking for you.",
-  ];
+  const www = "https://" + hostname;
+  const pname = p.key === "other" ? `the company where you bought ${zone}` : p.name;
   let apex: Guide["apex"] = null;
-  if (hostname === "www." + zone) {
-    const www = "https://" + hostname;
+  let bareNote: string | null = null;
+  let forwardStep: string | null = null;
+  if (opts.bare !== false && hostname === "www." + zone) {
     if (p.apex === "flatten" || p.apex === "alias") {
-      const rows: RecordRow[] = [
-        {
-          type: p.apexType || "ALIAS",
-          name: p.apexName,
-          value: targetValue(p),
-          fqdn: zone,
-          note: p.key === "cloudflare" ? "Proxy status: DNS only (grey cloud). Cloudflare makes this work at the bare domain." : p.apexNote,
-        },
-      ];
-      if (opts.apexTxt) {
-        rows.push({ type: "TXT", name: nameField(opts.apexTxt.name, zone, p), value: opts.apexTxt.value, fqdn: opts.apexTxt.name });
-      }
+      const rows: RecordRow[] = [{ type: p.apexType || "ALIAS", name: p.apexName, value: targetValue(p), fqdn: zone, note: p.apexNote }];
+      if (opts.apexTxt) rows.push({ type: "TXT", name: nameField(opts.apexTxt.name, zone, p), value: opts.apexTxt.value, fqdn: opts.apexTxt.name });
       apex = {
         hostname: zone,
         mode: p.apex,
         records: rows,
-        text:
-          `Add this record too, so visitors who type ${zone} also arrive. We send them on to ${hostname}. ` +
-          `Remove any A or AAAA record for the bare domain first (it points to an old website).` +
-          (p.key === "gandi" ? " Gandi can't do this with DNSSEC turned on." : ""),
+        text: `The ${rows[0].type} record for ${p.apexName === "@" ? "@" : "the bare domain"} makes ${zone} work too: we send its visitors on to ${hostname}.`,
       };
     } else if (p.apex === "forward") {
-      const how = (p.forwardHow || "").replace("{www}", hostname);
       const https =
-        p.forwardHttps === false
-          ? ` Note: ${p.name} forwarding works for http://${zone}, but not for https://${zone} (visitors who type that see an error). Most people type just ${zone}, which works.`
-          : p.forwardHttps === undefined
-            ? " Pick a forwarding option that supports https if there is one."
-            : "";
-      apex = {
-        hostname: zone,
-        mode: "forward",
-        records: [],
-        forwardHttps: p.forwardHttps,
-        text: `${p.key === "other" ? "" : p.name + " can't point the bare domain to us directly, but it can forward it. "}${how} Then visitors who type ${zone} land on ${www}.${https}`,
-      };
+        p.forwardHttps === false ? ` (this works for http://${zone}, not https://${zone})` : p.forwardHttps === undefined ? ", with https if you can pick it" : "";
+      forwardStep = `Forward ${zone} (without www) to ${www}, ${p.forwardHow || "permanent (301)"}${https}.`;
+      apex = { hostname: zone, mode: "forward", records: [], forwardHttps: p.forwardHttps, text: forwardStep };
     } else {
-      apex = {
-        hostname: zone,
-        mode: "none",
-        records: [],
-        text: `We can't serve the bare domain at ${p.name} yet, so visitors who type ${zone} without www won't arrive. Most providers let you forward it to ${www}: if yours does, set that up.`,
-      };
+      bareNote = `${p.name} can't point ${zone} (without www) to us, so visitors need the www. If ${p.name} can forward ${zone}, forward it to ${www}.`;
+      apex = { hostname: zone, mode: "none", records: [], text: bareNote };
     }
   }
-  return { hostname, zone, provider: { key: p.key, name: p.name, helpUrl: p.helpUrl }, labels: p.labels, records, tips, apex };
+  const apexRows = apex && opts.bareInTable !== false ? apex.records : [];
+  const table = [records[0], ...apexRows.slice(0, 1), ...records.slice(1), ...apexRows.slice(1)];
+  const who = [`"${records[0].name}"`, ...(apexRows.length ? [p.apexName === "@" ? '"@"' : "the bare domain"] : [])].join(" and ");
+  const steps = [
+    `Sign in at ${pname} and open the DNS records of ${zone}${p.open ? ` (${p.open})` : ""}.`,
+    `Delete any A, AAAA or CNAME record for ${who}${p.clean ? ` (${p.clean})` : ""}.${apexRows.length ? " Keep MX and TXT records: they are for email." : ""}`,
+    `Add ${table.length > 1 ? "these records" : "this record"}. Type only "${records[0].name}" in the ${p.labels.name} field, not ${hostname}.${p.add ? " " + p.add : ""}`,
+    ...(forwardStep ? [forwardStep] : []),
+  ];
+  return {
+    hostname,
+    zone,
+    provider: { key: p.key, name: p.name, helpUrl: p.helpUrl },
+    labels: p.labels,
+    records,
+    apex,
+    table,
+    proxy: p.key === "cloudflare",
+    steps,
+    bareNote,
+  };
 }
 
-/** The steps as plain text (copy button, share page, emails). */
+/** Index of the step that the record table belongs to. */
+export const TABLE_STEP = 2;
+
+/** The steps as plain text (copy button, share page, emails, the AI). */
 export function guideText(g: Guide): string {
-  const lines: string[] = [];
-  lines.push(`Connect ${g.hostname} to its website`);
-  lines.push("");
-  lines.push(`1. Sign in at ${g.provider.key === "other" ? "the company where the domain is registered" : g.provider.name} and open the DNS settings (DNS records) of ${g.zone}.${g.provider.helpUrl ? " Help: " + g.provider.helpUrl : ""}`);
-  lines.push(`2. Add ${g.records.length > 1 ? "these records" : "this record"}:`);
-  for (const r of g.records) {
-    lines.push(`   ${g.labels.type}: ${r.type}`);
-    lines.push(`   ${g.labels.name}: ${r.name}`);
-    lines.push(`   ${g.labels.value}: ${r.value}`);
-    if (r.note) lines.push(`   (${r.note})`);
-    lines.push("");
-  }
-  lines.push("Good to know:");
-  for (const t of g.tips) lines.push("- " + t);
-  if (g.apex) {
-    lines.push("");
-    lines.push(`3. The bare domain (${g.apex.hostname}, without www):`);
-    lines.push("   " + g.apex.text);
-    for (const r of g.apex.records) {
-      lines.push(`   ${g.labels.type}: ${r.type}`);
-      lines.push(`   ${g.labels.name}: ${r.name}`);
-      lines.push(`   ${g.labels.value}: ${r.value}`);
+  const lines: string[] = [`Connect ${g.hostname} to its website`, ""];
+  g.steps.forEach((s, i) => {
+    lines.push(`${i + 1}. ${s}${i === 0 && g.provider.helpUrl ? " Help: " + g.provider.helpUrl : ""}`);
+    if (i !== TABLE_STEP) return;
+    for (const r of g.table) {
+      lines.push(`   ${g.labels.type}: ${r.type} | ${g.labels.name}: ${r.name} | ${g.labels.value}: ${r.value}${g.proxy ? " | Proxy status: DNS only" : ""}`);
       if (r.note) lines.push(`   (${r.note})`);
     }
-  }
+  });
+  if (g.bareNote) lines.push("", g.bareNote);
+  lines.push("", "Changes usually show up within minutes, sometimes up to an hour.");
   return lines.join("\n");
 }
 
@@ -427,6 +420,11 @@ export interface Check {
   ok: boolean;
   /** Short title ("www.example.com record") */
   title: string;
+  /** What's wrong and what to do, in one short line (the dashboard and the
+   *  share page show only this). Empty when nothing is wrong yet: the record
+   *  just isn't there (the status line says so). */
+  line?: string;
+  /** The longer form (the AI's checkDomain tool and the emails) */
   weSee?: string;
   weNeed?: string;
   fix?: string;
@@ -473,7 +471,7 @@ const sameName = (a: string | null | undefined, b: string) => !!a && a.toLowerCa
 
 /** This name reaches us: a CNAME to our target, or (flattened / ALIAS) the
  *  same addresses as our target. */
-function reachesUs(n: NameDns, ours: DnsSnapshot["ours"]): boolean {
+export function reachesUs(n: NameDns, ours: DnsSnapshot["ours"]): boolean {
   if (sameName(n.cname, CNAME_TARGET)) return true;
   const hit = (xs: string[], ys: string[]) => xs.some((x) => ys.includes(x));
   return hit(n.a, ours.a) || hit(n.aaaa, ours.aaaa);
@@ -496,11 +494,13 @@ function checkName(
   const need = isApex
     ? `${hostname} pointing to ${CNAME_TARGET} (record type ${provider.apexType || "ALIAS"})`
     : `a CNAME record for ${hostname} pointing to ${CNAME_TARGET} (CNAME: a record that points one name to another)`;
+  const pname = provider.name === PROVIDERS.other.name ? "your provider" : provider.name;
   if (reachesUs(n, snap.ours)) return { ok: true, title };
   if (n.servfail) {
     return {
       ok: false,
       title,
+      line: `${hostname} can't be looked up (DNSSEC doesn't match): turn DNSSEC off where you bought ${snap.zone}.`,
       weSee: `The internet can't look up ${hostname}: the lookup fails.`,
       weNeed: need,
       fix: `This usually means the domain's security setting (DNSSEC) doesn't match its nameservers, often right after moving the domain. Turn DNSSEC off at the company where you bought ${snap.zone}, or ask them to fix it.`,
@@ -512,6 +512,7 @@ function checkName(
       return {
         ok: false,
         title,
+        line: `${hostname} points to ${n.cname}: ${pname} added your domain to the value. Type it with a dot at the end: ${CNAME_TARGET}.`,
         weSee: `${hostname} points to ${n.cname}.`,
         weNeed: need,
         fix: `${provider.name === PROVIDERS.other.name ? "Your provider" : provider.name} added your domain to the end of the value. Put a dot at the end: ${CNAME_TARGET}.`,
@@ -520,6 +521,7 @@ function checkName(
     return {
       ok: false,
       title,
+      line: `${hostname} points to ${n.cname}: change it to ${targetValue(provider)}.`,
       weSee: `${hostname} now points to ${n.cname}.`,
       weNeed: need,
       fix: `Change the value of the "${nameField(hostname, snap.zone, provider)}" record to "${targetValue(provider)}". That replaces the old website on this address.`,
@@ -531,6 +533,7 @@ function checkName(
       return {
         ok: false,
         title,
+        line: `${hostname} goes through Cloudflare's proxy: point it to ${CNAME_TARGET} and switch the orange cloud to grey (DNS only).`,
         weSee: `${hostname} goes through Cloudflare's proxy (orange cloud), so we can't see where it points.`,
         weNeed: need + ", with Proxy status DNS only",
         fix: `In Cloudflare, edit the record for "${nameField(hostname, snap.zone, provider)}": set the target to ${CNAME_TARGET} and click the orange cloud so it turns grey (DNS only).`,
@@ -540,6 +543,7 @@ function checkName(
       return {
         ok: false,
         title,
+        line: `${hostname}: Gandi's ALIAS doesn't work with DNSSEC on. Turn DNSSEC off at Gandi.`,
         weSee: `${hostname} has the address ${show(all)}, and DNSSEC is on.`,
         weNeed: need,
         fix: "Gandi's ALIAS record doesn't work with DNSSEC on. Turn DNSSEC off for this domain at Gandi, or forward the bare domain to www instead.",
@@ -548,6 +552,7 @@ function checkName(
     return {
       ok: false,
       title,
+      line: `${hostname} still points to an old address (${show(all)}): delete its A${n.aaaa.length ? " and AAAA" : ""} record${isApex ? " (keep MX and TXT)" : ""}.`,
       weSee: `${hostname} has an old address record (A${n.aaaa.length ? "/AAAA" : ""}): ${show(all)}.`,
       weNeed: need,
       fix: isApex
@@ -560,6 +565,7 @@ function checkName(
     return {
       ok: false,
       title,
+      line: `The record became ${hostname}.${snap.zone}: change the ${provider.labels.name} to just "${name}".`,
       weSee: `A record for ${hostname}.${snap.zone}: the full domain was typed in the ${provider.labels.name} field, and ${provider.name === PROVIDERS.other.name ? "the provider" : provider.name} added ${snap.zone} again.`,
       weNeed: need,
       fix: `Edit that record and change the ${provider.labels.name} to just "${name}".`,
@@ -568,6 +574,8 @@ function checkName(
   return {
     ok: false,
     title,
+    // Nothing wrong yet: the record just isn't there
+    line: snap.nsChanging ? "Your nameservers changed recently: it can take a few hours before the record shows." : "",
     weSee: `No record for ${hostname} yet.`,
     weNeed: need,
     fix: snap.nsChanging
@@ -597,6 +605,7 @@ export function diagnose(opts: {
     checks.push({
       ok: false,
       title: "Domain",
+      line: `We can't find ${snap.zone} on the internet. Check the spelling; a domain bought just now can take an hour.`,
       weSee: `We can't find ${snap.zone} on the internet.`,
       weNeed: `${snap.zone} registered, with nameservers`,
       fix: "Check the spelling. If you bought the domain just now, wait an hour and we'll check again.",
@@ -608,6 +617,7 @@ export function diagnose(opts: {
     checks.push({
       ok: false,
       title: "Ownership record",
+      line: hostCheck?.ok ? `The record for ${hostname} is right; the TXT record (_openpolsia) isn't there yet.` : "",
       weSee: `No TXT record at _openpolsia.${hostname} yet.`,
       weNeed: "the TXT record from the steps (this domain was used on OpenPolsia before, so we check that it's yours)",
       fix: `Add the TXT record at ${provider.name}. In the ${provider.labels.name} field type only "${nameField("_openpolsia." + hostname, snap.zone, provider)}".`,
@@ -618,7 +628,13 @@ export function diagnose(opts: {
   const errs = (opts.cfErrors || []).filter(Boolean).slice(0, 2);
   const recordOk = !!hostCheck?.ok && snap.txtFound !== false;
   if (recordOk && !live && errs.length) {
-    checks.push({ ok: false, title: "Padlock (secure connection)", weSee: errs.join(" "), fix: "This often fixes itself within an hour. If it stays, remove the domain and connect it again." });
+    checks.push({
+      ok: false,
+      title: "Padlock (secure connection)",
+      line: `Cloudflare says: ${errs.join(" ").slice(0, 200)} This often fixes itself within an hour.`,
+      weSee: errs.join(" "),
+      fix: "This often fixes itself within an hour. If it stays, remove the domain and connect it again.",
+    });
   }
 
   let apex: Diagnosis["apex"] = null;
@@ -628,7 +644,14 @@ export function diagnose(opts: {
       apex = {
         hostname: opts.apexHostname,
         ok: false,
-        check: { ok: false, title: `${opts.apexHostname} ownership record`, weSee: `No TXT record at _openpolsia.${opts.apexHostname} yet.`, weNeed: "the TXT record from the steps", fix: `Add the TXT record at ${provider.name}.` },
+        check: {
+          ok: false,
+          title: `${opts.apexHostname} ownership record`,
+          line: `The record for ${opts.apexHostname} is right; its TXT record (_openpolsia) isn't there yet.`,
+          weSee: `No TXT record at _openpolsia.${opts.apexHostname} yet.`,
+          weNeed: "the TXT record from the steps",
+          fix: `Add the TXT record at ${provider.name}.`,
+        },
       };
     } else apex = { hostname: opts.apexHostname, ok: c.ok, check: c };
   }
@@ -642,6 +665,13 @@ export function diagnose(opts: {
         ? `Not connected yet. We see: ${checks.find((c) => !c.ok)!.weSee} ${checks.find((c) => !c.ok)!.fix || ""}`.trim()
         : `Looking for your record for ${hostname}.`;
   return { stage, summary, recordOk, checks, apex };
+}
+
+/** The first thing that's wrong, in one line (the dashboard card and the
+ *  domain page), or null when nothing is wrong (maybe just not there yet). */
+export function problemLine(d: Pick<Diagnosis, "checks"> | null | undefined): string | null {
+  const c = (d?.checks || []).find((x) => !x.ok && x.line);
+  return c?.line || null;
 }
 
 /** The diagnosis as plain text (emails, AI). */

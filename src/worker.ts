@@ -27,9 +27,9 @@ import {
   targetOf,
 } from "./domains";
 import { parseAppHost, resolveAppHost, forwardToApp, MAIN_APP, type AppTarget } from "./apps";
-import { handleDomainRoutes } from "./domain-routes";
+import { handleDomainRoutes, domainPage } from "./domain-routes";
 import { isReservedSlug } from "./slugs";
-import { checkPendingDomains, aliasRedirect, storedDomainStatuses } from "./domain-setup";
+import { checkPendingDomains, aliasRedirect, storedDomainSummaries } from "./domain-setup";
 import { cloudflareConnectAvailable, cleanupOAuthStates } from "./domain-cloudflare";
 import { IMAGE_TRANSFORM_PATH, publicImageTransformResponse } from "./image-transform";
 
@@ -47,11 +47,12 @@ export { CompanyDO } from "./company-do";
 export { AppGateway } from "./apps";
 export type { Env } from "./types";
 
-/** The company's custom domains for the dashboard (as stored, see
- *  domain-setup.ts), one list with app and env, and whether "Connect with
- *  Cloudflare" may be shown to this founder. */
+/** The company's custom domains for the dashboard cards (as stored, one
+ *  line each: see domainSummary in domain-setup.ts), one list with app and
+ *  env, and whether "Connect with Cloudflare" may be shown to this founder.
+ *  The whole setup is on the domain page (/dashboard/:id/domain?app=). */
 async function dashboardDomains(env: Env, companyId: string, userEmail: string | null | undefined) {
-  const customDomains = await storedDomainStatuses(env.DB, companyId).catch(() => []);
+  const customDomains = await storedDomainSummaries(env.DB, companyId).catch(() => []);
   return { customDomains, domainCloudflare: cloudflareConnectAvailable(env, userEmail) };
 }
 
@@ -551,9 +552,9 @@ export default {
       return doRes;
     }
 
-    // --- Dashboard routes: /dashboard, /dashboard/:id, /dashboard/:id/(documents|emails|tasks) ---
+    // --- Dashboard routes: /dashboard, /dashboard/:id, /dashboard/:id/(documents|emails|tasks|domain) ---
     const dashboardMatch = url.pathname.match(
-      /^\/dashboard(?:\/([^/]+)(?:\/(documents|emails|tasks))?)?$/
+      /^\/dashboard(?:\/([^/]+)(?:\/(documents|emails|tasks|domain))?)?$/
     );
     if (dashboardMatch) {
       const session = await auth.api.getSession({ headers: request.headers });
@@ -573,7 +574,7 @@ export default {
         .all<Company>();
 
       const companyIdParam = dashboardMatch[1];
-      const subpage = dashboardMatch[2]; // "documents", "emails", "tasks", or undefined
+      const subpage = dashboardMatch[2]; // "documents", "emails", "tasks", "domain", or undefined
 
       // /dashboard — the most recently activated active company, else the
       // newest company (free users: no active flag), or show empty
@@ -589,6 +590,11 @@ export default {
       // If a company ID was given but doesn't exist, redirect to /dashboard
       if (companyIdParam && !selectedCompany) {
         return Response.redirect(url.origin + "/dashboard", 302);
+      }
+
+      // /dashboard/:id/domain?app=<name>: one app's own-domain setup (domain-routes.ts)
+      if (subpage === "domain" && selectedCompany) {
+        return domainPage(env, url, session.user, selectedCompany);
       }
 
       // /dashboard/:id/documents

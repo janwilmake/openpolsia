@@ -5,6 +5,7 @@
 
 import { escapeHtml } from "../types";
 import type { ShareView } from "../domain-setup";
+import { TABLE_STEP } from "../domain-guide";
 
 function page(title: string, body: string, nonce: string): string {
   return `<!doctype html>
@@ -18,69 +19,65 @@ function page(title: string, body: string, nonce: string): string {
   main { max-width: 640px; margin: 0 auto; padding: 24px 16px 48px; }
   h1 { font-size: 22px; margin: 0 0 4px; word-break: break-all; }
   .muted { color: var(--muted); font-size: 14px; }
-  .rec { border: 1px solid var(--line); border-radius: 8px; margin: 10px 0; overflow: hidden; }
-  .row { display: flex; gap: 8px; align-items: center; padding: 8px 10px; border-top: 1px solid var(--line); flex-wrap: wrap; }
-  .row:first-child { border-top: 0; }
-  .label { width: 140px; flex: none; color: var(--muted); font-size: 14px; }
-  .val { flex: 1; min-width: 0; font-family: ui-monospace, Menlo, monospace; font-size: 14px; word-break: break-all; }
-  .note { padding: 8px 10px; font-size: 14px; color: var(--muted); border-top: 1px solid var(--line); background: var(--soft); }
+  .rec { border: 1px solid var(--line); border-radius: 8px; margin: 10px 0; overflow-x: auto; }
+  table { border-collapse: collapse; width: 100%; font-size: 14px; }
+  th { text-align: left; font-weight: 600; color: var(--muted); font-size: 13px; padding: 6px 10px; border-bottom: 1px solid var(--line); white-space: nowrap; }
+  td { padding: 6px 10px; border-top: 1px solid var(--line); vertical-align: top; }
+  tbody tr:first-child td { border-top: 0; }
+  code { font-family: ui-monospace, Menlo, monospace; font-size: 13.5px; word-break: break-all; }
+  tr.note td { color: var(--muted); font-size: 13px; border-top: 0; padding-top: 0; }
   button { font: inherit; font-size: 13px; padding: 5px 10px; border: 1px solid var(--line); border-radius: 6px; background: transparent; color: inherit; cursor: pointer; }
+  td button { font-size: 11px; padding: 1px 6px; }
   .box { border: 1px solid var(--warn-line); background: var(--warn); border-radius: 8px; padding: 10px 12px; margin: 10px 0; font-size: 15px; }
   .ok { color: var(--ok); }
   ol { padding-left: 20px; } li { margin: 8px 0; }
   a { color: inherit; }
-  @media (max-width: 480px) { .label { width: 100%; } }
 </style></head><body><main>${body}</main></body></html>`;
 }
 
-function records(v: ShareView, rows: ShareView["guide"]["records"], copy: string[]): string {
-  const l = v.guide.labels;
-  return rows
-    .map((r) => {
-      const field = (label: string, val: string) => {
-        copy.push(val);
-        return `<div class="row"><span class="label">${escapeHtml(label)}</span><span class="val">${escapeHtml(val)}</span><button type="button" data-copy="${copy.length - 1}">Copy</button></div>`;
-      };
-      return `<div class="rec">${field(l.type, r.type)}${field(l.name, r.name)}${field(l.value, r.value)}${r.note ? `<div class="note">${escapeHtml(r.note)}</div>` : ""}</div>`;
-    })
+function records(v: ShareView, copy: string[]): string {
+  const g = v.guide;
+  const l = g.labels;
+  const cols = g.proxy ? 4 : 3;
+  const cell = (val: string) => {
+    copy.push(val);
+    return `<td><code>${escapeHtml(val)}</code> <button type="button" data-copy="${copy.length - 1}">Copy</button></td>`;
+  };
+  const rows = g.table
+    .map(
+      (r) =>
+        `<tr><td>${escapeHtml(r.type)}</td>${cell(r.name)}${cell(r.value)}${g.proxy ? "<td>DNS only</td>" : ""}</tr>` +
+        (r.note ? `<tr class="note"><td colspan="${cols}">${escapeHtml(r.note)}</td></tr>` : "")
+    )
     .join("");
+  return `<div class="rec"><table><thead><tr><th>${escapeHtml(l.type)}</th><th>${escapeHtml(l.name)}</th><th>${escapeHtml(l.value)}</th>${g.proxy ? "<th>Proxy</th>" : ""}</tr></thead><tbody>${rows}</tbody></table></div>`;
 }
 
 function checksHTML(v: ShareView): string {
-  const bad = v.checks.filter((c) => !c.ok);
+  const lines = [...v.checks.filter((c) => !c.ok), ...(v.bare && !v.bare.ok ? [v.bare.check] : [])].map((c) => c.line).filter(Boolean) as string[];
   const status = v.live
     ? `<p class="ok"><strong>Done: ${escapeHtml(v.hostname)} works.</strong></p>`
     : v.stage === "ssl"
       ? `<p class="ok"><strong>The record is right.</strong> The secure connection (padlock) is being set up; this takes a few minutes.</p>`
       : "";
-  return (
-    status +
-    bad
-      .map(
-        (c) =>
-          `<div class="box">${c.weSee ? `<div><strong>We see:</strong> ${escapeHtml(c.weSee)}</div>` : ""}${c.weNeed ? `<div><strong>We need:</strong> ${escapeHtml(c.weNeed)}</div>` : ""}${c.fix ? `<div><strong>What to do:</strong> ${escapeHtml(c.fix)}</div>` : ""}</div>`
-      )
-      .join("")
-  );
+  return status + lines.map((x) => `<div class="box">${escapeHtml(x)}</div>`).join("");
 }
 
 export function domainStepsPage(v: ShareView, nonce: string): string {
   const g = v.guide;
   const copy: string[] = [];
-  const provider = g.provider.key === "other" ? `the company where ${g.zone} is registered` : g.provider.name;
+  const steps = g.steps
+    .map((s, i) => {
+      let li = escapeHtml(s);
+      if (i === 0 && g.provider.helpUrl) li += ` <a href="${escapeHtml(g.provider.helpUrl)}" target="_blank" rel="noopener noreferrer">${escapeHtml(g.provider.name)} help</a>`;
+      if (i === TABLE_STEP) li += records(v, copy);
+      return `<li>${li}</li>`;
+    })
+    .join("");
   let body = `<h1>Connect ${escapeHtml(v.hostname)}</h1>
 <p class="muted">Someone asked you to point this domain to their website on OpenPolsia. It takes a few minutes.</p>
 <div id="checks">${checksHTML(v)}</div>
-<ol>
-<li>Sign in at ${escapeHtml(provider)} and open the DNS settings (DNS records) of ${escapeHtml(g.zone)}.${
-    g.provider.helpUrl ? ` <a href="${escapeHtml(g.provider.helpUrl)}" target="_blank" rel="noopener noreferrer">${escapeHtml(g.provider.name)} help</a>` : ""
-  }</li>
-<li>Add ${g.records.length > 1 ? "these records" : "this record"}:${records(v, g.records, copy)}</li>
-</ol>
-<p><strong>Good to know</strong></p><ul>${g.tips.map((t) => `<li>${escapeHtml(t)}</li>`).join("")}</ul>`;
-  if (g.apex) {
-    body += `<p><strong>Without www (${escapeHtml(g.apex.hostname)})</strong></p><p>${escapeHtml(g.apex.text)}</p>${records(v, g.apex.records, copy)}`;
-  }
+<ol>${steps}</ol>${g.bareNote ? `<p class="muted">${escapeHtml(g.bareNote)}</p>` : ""}`;
   copy.push(v.text);
   body += `<p><button type="button" id="check">Check now</button> <button type="button" data-copy="${copy.length - 1}">Copy all steps as text</button></p>
 <p class="muted">We check the domain automatically. When it works, the owner gets an email.</p>
@@ -103,9 +100,7 @@ export function domainStepsPage(v: ShareView, nonce: string): string {
       if (v.error) { document.getElementById('checks').innerHTML = '<div class="box">' + e(v.error) + '</div>'; return; }
       var html = v.live ? '<p class="ok"><strong>Done: ' + e(v.hostname) + ' works.</strong></p>'
         : v.stage === 'ssl' ? '<p class="ok"><strong>The record is right.</strong> The secure connection (padlock) is being set up; this takes a few minutes.</p>' : '';
-      (v.checks || []).filter(function(c) { return !c.ok; }).forEach(function(c) {
-        html += '<div class="box">' + (c.weSee ? '<div><strong>We see:</strong> ' + e(c.weSee) + '</div>' : '') + (c.weNeed ? '<div><strong>We need:</strong> ' + e(c.weNeed) + '</div>' : '') + (c.fix ? '<div><strong>What to do:</strong> ' + e(c.fix) + '</div>' : '') + '</div>';
-      });
+      (v.checks || []).filter(function(c) { return !c.ok && c.line; }).forEach(function(c) { html += '<div class="box">' + e(c.line) + '</div>'; });
       if (!html) html = '<p class="muted">Nothing found yet. Changes can take a few minutes to show.</p>';
       document.getElementById('checks').innerHTML = html;
     }, function() { btn.disabled = false; btn.textContent = 'Check now'; });

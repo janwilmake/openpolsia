@@ -1,9 +1,14 @@
 // Dashboard checks (no browser needed): node scripts/check-dashboard.mjs
 // - Server and browser renderers give byte-identical HTML for the same data:
-//   the Apps column (apps-card.ts, with the own-domain panels of
-//   domain-panel.ts), the Email box (email-box.ts) and the left panel panes
-//   (side-panel.ts).
-// - The domain panel's own renderer (renderDomainPanel) escapes DNS text.
+//   the Apps column (apps-card.ts, with one line per own domain), the Email
+//   box (email-box.ts) and the left panel panes (side-panel.ts).
+// - The app card stays compact: one line per domain with a Configure link
+//   to the domain page, no setup inline.
+// - The domain page (domain-page.ts) and its panel renderer
+//   (renderDomainPanel, domain-panel.ts): short steps with one record table
+//   (www and the bare domain together), Connect with Cloudflare, the "Try
+//   again" notices; DNS text and Cloudflare's words are escaped; its inline
+//   script parses.
 // - Text from the AI, visitors and email is escaped (no raw <script> or
 //   attribute break-outs).
 // - Every inline <script> of the rendered dashboard parses.
@@ -23,6 +28,8 @@ writeFileSync(
     `export * from ${JSON.stringify(join(root, "src/pages/email-box.ts"))};`,
     `export * from ${JSON.stringify(join(root, "src/pages/side-panel.ts"))};`,
     `export { DOMAIN_PANEL_SCRIPT } from ${JSON.stringify(join(root, "src/pages/domain-panel.ts"))};`,
+    `export { domainPageHTML } from ${JSON.stringify(join(root, "src/pages/domain-page.ts"))};`,
+    `export { buildGuide } from ${JSON.stringify(join(root, "src/domain-guide.ts"))};`,
     `export * from ${JSON.stringify(join(root, "src/pages/secrets-card.ts"))};`,
     `export { dashboardHTML } from ${JSON.stringify(join(root, "src/pages/dashboard.ts"))};`
   ].join("\n")
@@ -66,25 +73,22 @@ const app = (o) => ({
   preview: null, production: null, previewAhead: false, canRollback: false, databaseBytes: { preview: 0, production: 0 },
   disabled: null, lastError: null, ...o
 });
-// A DomainStatus (domain-setup.ts) as the dashboard gets it
-const guide = (hostname) => ({
-  hostname, zone: "acme.example", provider: { key: "godaddy", name: "GoDaddy", helpUrl: "https://www.godaddy.com/help/add-a-cname-record-19236" },
-  labels: { type: "Type", name: "Name (Host)", value: "Value (Points to)" },
-  records: [{ type: "CNAME", name: "www", value: "fallback.openpolsia.com", fqdn: hostname }], tips: ['Type only "www".'],
-  apex: { hostname: "acme.example", mode: "forward", records: [], forwardHttps: true, text: "Forward it." }
-});
+// A DomainStatus (domain-setup.ts) as the domain page gets it, with the real guide
 const domain = (o) => ({
-  app: "site", env: "production", hostname: "www.acme.example", zone: "acme.example", provider: { key: "godaddy", name: "GoDaddy" },
-  live: true, stage: "live", stageLabel: "Live", verified: true, status: "active", sslStatus: "active", setupMethod: null,
-  guide: guide(o.hostname || "www.acme.example"), diagnosis: null,
+  app: "site", env: "production", hostname: "www.acme.example", zone: "acme.example", provider: { key: o.providerKey || "godaddy", name: "GoDaddy" },
+  live: true, stage: "live", stageLabel: "Live.", verified: true, status: "active", sslStatus: "active", setupMethod: null,
+  guide: m.buildGuide({ hostname: o.hostname || "www.acme.example", zone: "acme.example", provider: o.providerKey || "godaddy" }), diagnosis: null,
   bare: { possible: true, hostname: "acme.example", added: false, live: false, ok: false, mode: "forward" },
+  badge: "live", problem: null,
   checkedAt: t, createdAt: t, releaseAt: null, ...o
 });
 const pending = (o) => domain({
-  live: false, stage: "record", stageLabel: "Looking for your record",
-  diagnosis: { stage: "record", summary: EVIL, recordOk: false, checks: [{ ok: false, title: "x", weSee: EVIL, weNeed: EVIL, fix: EVIL }], apex: null },
+  live: false, stage: "record", stageLabel: "Waiting for the record.", badge: "action", problem: EVIL,
+  diagnosis: { stage: "record", summary: EVIL, recordOk: false, checks: [{ ok: false, title: "x", line: EVIL, weSee: "WE_SEE_PROSE", weNeed: EVIL, fix: EVIL }], apex: null },
   ...o
 });
+// What the dashboard card gets (domainSummary in domain-setup.ts)
+const toSummary = (d) => ({ app: d.app, env: d.env, hostname: d.hostname, live: d.live, badge: d.badge, problem: d.problem });
 const base = { companyId: "c1", cloudflare: false, slug: "acme", protocol: "https", baseDomain: "openpolsia.com", eligible: true, inactive: false, subscribed: true };
 const site = { days: 7, visitors: 12, views: 40, signups: 3, referrers: [{ host: "news.example", n: 5 }, { host: EVIL, n: 1 }] };
 
@@ -107,8 +111,8 @@ const cases = {
     domains: [
       domain({}),
       pending({ hostname: "preview.acme.example", env: "preview", verified: false, status: "unverified", bare: { possible: false, hostname: null, added: false, live: false, ok: false, mode: null } }),
-      pending({ hostname: EVIL, app: "booking", status: "pending", sslStatus: "pending_validation" })
-    ],
+      pending({ hostname: EVIL, app: "booking", status: "pending", sslStatus: "pending_validation", badge: "setting_up" })
+    ].map(toSummary),
     cloudflare: true
   }
 };
@@ -160,30 +164,120 @@ check(
 const empty = client.renderAnalyticsPanel({ ...summary, totals: zero, visitorsCapped: false, sources: [], pages: [], countries: [], forms: [], apiCalls: [], search: [], ai: [], bots: [], errors: [], exceptions: [] });
 check("analytics panel: empty state, no preview switch", empty.includes("No visits") && !empty.includes('data-an-set="env"'));
 
-check("domain panels in app cards", main.includes('class="domain-panel" data-company="c1" data-app="site" data-env="production"') && main.includes('data-app="booking" data-env="preview"'));
-check("not eligible: no preview panel", !m.appsColumnHTML(cases["not eligible"]).includes('data-env="preview"'));
+// The app card: one line per domain (hostname, pill, Configure), no setup inline
+const page = "/dashboard/c1/domain?app=site";
+check(
+  "app card: one line per domain with a Configure link to the domain page",
+  main.includes('class="section-item app-domains" data-app="site"') &&
+    main.includes(`href="${page.replace(/&/g, "&amp;")}" class="app-link app-action">Configure</a>`) &&
+    main.includes("/dashboard/c1/domain?app=booking") &&
+    main.includes('<span class="badge badge-completed">Live</span>') &&
+    main.includes("Needs action") &&
+    main.includes("Setting up") &&
+    main.includes('<span class="item-meta app-inline">Preview</span>')
+);
+check(
+  "app card: no setup inline (steps, Cloudflare box, bare domain step, share, panels)",
+  !/domain-panel|dp-step|We see|We need|What to do|Connect with Cloudflare|Also make|Send these steps|WE_SEE_PROSE/.test(main)
+);
+const noDomain = m.appsColumnHTML({ ...cases["everything"], domains: [] });
+check("app card without a domain: one 'Add your own domain' link", (noDomain.match(/Add your own domain/g) || []).length === 4 && noDomain.includes(page));
+check("not eligible: no add link, a plan line for the website", !m.appsColumnHTML(cases["not eligible"]).includes("Add your own domain") && m.appsColumnHTML(cases["not eligible"]).includes("Company plan"));
+check("app card: the problem is one short line", main.includes("app-domain-problem") && !main.includes(EVIL));
 
-// The panel's own renderer (what the founder sees), in a stub browser
+// The panel's own renderer (what the founder sees on the domain page), in a stub browser
 const panelWin = {};
 new Function("window", "document", "location", "history", "navigator", "MutationObserver", m.DOMAIN_PANEL_SCRIPT)(
   panelWin,
   { readyState: "complete", querySelectorAll: () => [], body: { contains: () => true } },
-  { search: "", pathname: "/dashboard/c1", hash: "" },
+  { search: "", pathname: "/dashboard/c1/domain", hash: "" },
   {},
   {},
   undefined
 );
-for (const [name, st, extra] of [
-  ["live", domain({}), {}],
-  ["pending, at Cloudflare", pending({ hostname: EVIL + ".acme.example", provider: { key: "cloudflare", name: "Cloudflare" } }), { cf: true }],
-  ["no domain, form open", null, { formOpen: true, typed: EVIL }],
-  ["not eligible", null, { eligible: false }],
-  ["replace question", pending({}), { replace: { state: "s", info: { hostname: "www.acme.example", conflicts: [{ type: "CNAME", name: EVIL, content: EVIL }] } } }]
-]) {
-  const html = panelWin.renderDomainPanel({ id: "dp", company: "c1", app: "site", env: "production", status: st, eligible: true, copy: {}, seq: 0, ...extra });
-  check(`domain panel renders and escapes: ${name}`, typeof html === "string" && html.length > 20 && !html.includes("<script>alert") && !html.includes("<img src=x"), html);
+const render = (st, extra = {}) => panelWin.renderDomainPanel({ id: "dp", company: "c1", app: "site", env: "production", status: st, eligible: true, copy: {}, seq: 0, ...extra });
+const atCf = pending({ providerKey: "cloudflare", provider: { key: "cloudflare", name: "Cloudflare" }, bare: { possible: true, hostname: "acme.example", added: true, live: false, ok: false, mode: "flatten" } });
+const panels = {
+  live: render(domain({})),
+  "pending, at Cloudflare": render(atCf, { cf: true }),
+  "pending, at Cloudflare, by hand": render(atCf, { cf: true, manual: true }),
+  "pending, GoDaddy": render(pending({})),
+  "pending, odd hostname": render(pending({ hostname: EVIL + ".acme.example" })),
+  "no domain, form": render(null, { typed: EVIL }),
+  "not eligible": render(null, { eligible: false }),
+  "replace question": render(pending({}), { replace: { state: "s", info: { hostname: "www.acme.example", conflicts: [{ type: "CNAME", name: EVIL, content: EVIL }], locked: [EVIL] } } }),
+  "worker domain": render(atCf, { cf: true, notice: { code: "worker_domain", state: "x".repeat(43), locked: ["www.acme.example", EVIL] } }),
+  "worker bare": render(atCf, { cf: true, notice: { code: "worker_bare", state: "x".repeat(43), locked: ["acme.example"] } }),
+  "cloudflare refused": render(atCf, { cf: true, notice: { code: "records_failed", state: "x".repeat(43), error: EVIL } }),
+  "expired": render(atCf, { cf: true, notice: { code: "expired" } })
+};
+for (const [name, html] of Object.entries(panels)) {
+  check(`domain panel renders and escapes: ${name}`, typeof html === "string" && html.length > 20 && !html.includes("<script>alert") && !html.includes("<img src=x") && !html.includes("WE_SEE_PROSE"), html);
 }
+check(
+  "domain panel at Cloudflare: one button for www and the bare domain, steps folded away",
+  panels["pending, at Cloudflare"].includes("Connect with Cloudflare") && panels["pending, at Cloudflare"].includes("www.acme.example and acme.example in one go") && !panels["pending, at Cloudflare"].includes("<ol>")
+);
+const byHand = panels["pending, at Cloudflare, by hand"];
+check(
+  "domain panel steps: at most 4, one table with www and @ (Proxy: DNS only)",
+  (byHand.match(/<li>/g) || []).length <= 4 &&
+    (byHand.match(/<table/g) || []).length === 1 &&
+    byHand.includes("<th>Proxy</th>") &&
+    byHand.includes("<code>www</code>") &&
+    byHand.includes("<code>@</code>") &&
+    byHand.includes("DNS only") &&
+    !/Also make|Good to know|We see|We need|What to do/.test(byHand)
+);
+const godaddy = panels["pending, GoDaddy"];
+check("domain panel steps at GoDaddy: forwarding is a step, no Proxy column, no extra bare-domain step", godaddy.includes("Forward acme.example (without www)") && !godaddy.includes("<th>Proxy</th>") && (godaddy.match(/<li>/g) || []).length === 4 && !godaddy.includes("Also make"));
+check("domain panel: what's wrong in one line (no we see / we need prose)", godaddy.includes('<div class="dp-problem">') && !godaddy.includes("WE_SEE_PROSE"));
+check("domain panel without a domain: the form says www and the bare domain come together", panels["no domain, form"].includes("together") && panels["no domain, form"].includes("data-dp=\"connect\""));
+check(
+  "worker domain: says where to remove it and offers Try again",
+  panels["worker domain"].includes("attached to a Worker") && panels["worker domain"].includes("Workers &amp; Pages") && panels["worker domain"].includes('data-dp="cf-again"') && panels["worker domain"].includes("Remove them there")
+);
+check("worker bare: www done, bare named, Try again", panels["worker bare"].includes("Done for www.acme.example") && panels["worker bare"].includes("acme.example is attached to a Worker") && panels["worker bare"].includes("Try again"));
+check("cloudflare refused: Cloudflare's own words (escaped) and Try again", panels["cloudflare refused"].includes("Cloudflare refused the change: &quot;&quot;&gt;&lt;script&gt;") && panels["cloudflare refused"].includes("Try again"));
+const atCfNoBare = render({ ...atCf, bare: { ...atCf.bare, added: false } }, { cf: true });
+check("Cloudflare box without the bare domain added: only www is promised", atCfNoBare.includes("We add the record for www.acme.example.") && !atCfNoBare.includes("in one go"));
+const bareFailed = render(atCf, { cf: true, notice: { code: "bare_failed", state: "x".repeat(43), error: "quota" } });
+check("bare domain refused: www done, Cloudflare's words, Try again", bareFailed.includes("Done for www.acme.example. Cloudflare refused the record for acme.example: &quot;quota&quot;") && bareFailed.includes("Try again"));
+check("dashboard: a short notice when Connect with Cloudflare lands there", m.APPS_SCRIPT.includes("function appsCfNotice") && m.dashboardHTML("J", [], null, null, "openpolsia.com").length > 0);
+check("not cloudflare: no Try again", !render(atCf, { cf: true, notice: { code: "not_cloudflare" } }).includes("Try again"));
+check("bare domain added: one line with Stop using it", panels["pending, at Cloudflare"].includes("acme.example (without www): waiting for its record") && panels["pending, at Cloudflare"].includes("Stop using it"));
 
+// The domain page: same look as the dashboard (light and dark), back link, both sections, script parses
+const pageHtml = m.domainPageHTML({
+  company: { id: "c1", name: "Acme </script><script>alert(1)</script>" },
+  app: "site",
+  eligible: true,
+  inactive: false,
+  cloudflare: true,
+  production: atCf,
+  preview: null,
+  showPreview: true
+});
+const pageScripts = [...pageHtml.matchAll(/<script>([\s\S]*?)<\/script>/g)].map((x) => x[1]);
+let pageOk = pageScripts.length === 1;
+for (const src of pageScripts) {
+  try {
+    new Function(src);
+  } catch (err) {
+    pageOk = false;
+    console.log(String(err));
+  }
+}
+check("domain page: its inline script parses", pageOk);
+check("domain page: escapes the company name", !pageHtml.includes("<script>alert(1)"));
+check(
+  "domain page: back link, both panels, light and dark",
+  pageHtml.includes('href="/dashboard/c1"') &&
+    pageHtml.includes('class="domain-panel" data-company="c1" data-app="site" data-env="production"') &&
+    pageHtml.includes('data-env="preview"') &&
+    pageHtml.includes("prefers-color-scheme: dark")
+);
+check("domain page without a preview: no preview section", !m.domainPageHTML({ company: { id: "c1", name: "A" }, app: "site", eligible: true, inactive: false, cloudflare: false, production: null, preview: null, showPreview: false }).includes('data-env="preview"'));
 const emails = [
   { id: "e1", subject: EVIL, from_addr: "x@example.com", to_addr: "acme@openpolsia.com" },
   { id: EVIL, subject: "Hi", from_addr: "acme@openpolsia.com", to_addr: EVIL }
