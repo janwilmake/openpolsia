@@ -449,7 +449,7 @@ const ks = m.needsYouHTML(keyCards);
 const kc = client.renderNeedsYou(keyCards);
 check("add-key card parity", ks === kc, ks === kc ? "" : firstDiff(ks, kc));
 check("add-key card: the AI's reason, title and name are escaped", !ks.includes("<script>alert") && !ks.includes("<img src=x") && !ks.includes(`"><script`) && ks.includes("To send email with Resend"), ks);
-check("add-key card: a password field and Save, posted by secretCardSave", ks.includes('type="password"') && ks.includes('autocomplete="new-password"') && ks.includes("Save key") && ks.includes('onsubmit="return secretCardSave(event, this)"') && ks.includes('data-secret="RESEND_KEY"'));
+check("add-key card: a password field and Save, posted by secretCardSave", ks.includes('type="password"') && ks.includes('autocomplete="off" data-1p-ignore data-lpignore="true"') && ks.includes("Save key") && ks.includes('onsubmit="return secretCardSave(event, this)"') && ks.includes('data-secret="RESEND_KEY"'));
 check("add-key card: never a value, not even one put in the payload", !ks.includes("SHOULD_NOT_SHOW") && !kc.includes("SHOULD_NOT_SHOW") && !/value="[^"]/.test(ks.split('id="card-secret-k1"')[1]?.split(">")[0] || ""));
 check("add-key card: saves to the Secrets endpoint", /function secretCardSave[\s\S]*?'\/secrets'[\s\S]*?name: name, value:/.test(m.NEEDS_YOU_SCRIPT));
 

@@ -301,6 +301,10 @@ export interface GuardDeps {
    *  request of a sandbox that has secrets, to fill placeholders and to mask
    *  every answer (an own app may echo a value from its env). */
   secretValues: () => Promise<Record<string, string>>;
+  /** What to mask, label -> value, when it is more than the current
+   *  values (replaced or deleted ones that may still come back). Loaded
+   *  with them. */
+  maskValues?: () => Promise<Record<string, string>>;
   /** These secrets are about to be sent to this public host. */
   onSecretUse?: (names: string[], host: string) => void;
   binary: BinaryStrings;
@@ -377,11 +381,13 @@ const reEscape = (s: string) => s.replace(/[.*+?^${}()|[\]\\/-]/g, "\\$&");
 const hexClass = (h: string) => [...h].map((c) => (/[a-f]/i.test(c) ? `[${c.toLowerCase()}${c.toUpperCase()}]` : c)).join("");
 
 /** One char of a value as it may come back: as is, %-encoded (any case,
- *  "+" for a space), or as an HTML entity (decimal, hex, named). */
+ *  "+" for a space), as an HTML entity (decimal, hex, named), or as a JSON
+ *  string escape (\u00XX in any case; \/, \" and \\). */
 function charPattern(c: string): string {
   const code = c.charCodeAt(0);
   const hex = code.toString(16).padStart(2, "0");
-  const alts = [reEscape(c), `%${hexClass(hex)}`, `&#0*${code};`, `&#[xX]0*${hexClass(hex)};`];
+  const alts = [reEscape(c), `%${hexClass(hex)}`, `&#0*${code};`, `&#[xX]0*${hexClass(hex)};`, `\\\\u${hexClass(code.toString(16).padStart(4, "0"))}`];
+  if (c === "/" || c === '"' || c === "\\") alts.push(`\\\\${reEscape(c)}`);
   if (c === " ") alts.push("\\+");
   // A "+" that a server decoded as a form space
   if (c === "+") alts.push(" ", "%20");
@@ -454,7 +460,8 @@ export function createGuardedFetch(deps: GuardDeps): GuardedFetch {
     values = await deps.secretValues();
     valuesVersion = version;
     let i = 0;
-    for (const [name, v] of Object.entries(values)) {
+    const toMask = deps.maskValues ? { ...values, ...(await deps.maskValues()) } : values;
+    for (const [name, v] of Object.entries(toMask)) {
       if (Object.values(seenValues).includes(v)) continue;
       seenValues[seenValues[name] === undefined ? name : `${name}#${++i}`] = v;
     }
@@ -664,7 +671,8 @@ export function createGuardedFetch(deps: GuardDeps): GuardedFetch {
       } catch (e) {
         if (e instanceof Blocked) fail("blocked", e);
         const msg = String((e as Error)?.message || e);
-        fail(/timeout/i.test(msg) ? "timeout" : "error", new Error(mask(`request to ${host} failed: ${msg.slice(0, 200)}`)));
+        // Masked whole, then cut (a key across the cut stays masked)
+        fail(/timeout/i.test(msg) ? "timeout" : "error", new Error(mask(`request to ${host} failed: ${msg}`).slice(0, 300)));
         throw e;
       }
       entry.status = res.status;
@@ -738,7 +746,7 @@ export function createGuardedFetch(deps: GuardDeps): GuardedFetch {
       } catch (e) {
         entry.status = e instanceof Blocked ? "too_large" : "error";
         deps.log(entry);
-        throw e instanceof Blocked ? e : new Error(`reading the answer of ${host} failed: ${String((e as Error)?.message || e).slice(0, 200)}`);
+        throw e instanceof Blocked ? e : new Error(mask(`reading the answer of ${host} failed: ${String((e as Error)?.message || e)}`).slice(0, 300));
       }
       commandBytes += bytes.byteLength;
       sandboxBytes += bytes.byteLength;

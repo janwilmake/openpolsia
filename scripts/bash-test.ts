@@ -17,7 +17,7 @@
 import { DatabaseSync } from "node:sqlite";
 import { createGuardedFetch, isPrivateIp, hostBlockReason, BinaryStrings, ResponseOrigins, makePlaceholder, makeMasker, forAppRequest, bashClientIp, type Route, type NetLogEntry, type SecretState } from "../src/net-guard";
 import { DocsSandbox, type DocStore } from "../src/bash-sandbox";
-import { saveSecret, listSecrets, deleteSecret, secretValues, secretsVersion, recordSecretUse, requestSecret, closeSecretRequests, SECRET_TABLE_SQL, MAX_SECRET_USES } from "../src/secrets";
+import { saveSecret, listSecrets, deleteSecret, secretValues, maskValues, secretsVersion, recordSecretUse, requestSecret, closeSecretRequests, SECRET_TABLE_SQL, MAX_SECRET_USES } from "../src/secrets";
 import { CARD_TABLE_SQL } from "../src/cards";
 import { parseTransformOptions } from "../src/image-transform";
 import { DOC_REV_SQL, sqlDocStore, documentSource, recordDocumentSources } from "../src/bash-routes";
@@ -127,7 +127,9 @@ async function publicFetch(req: Request): Promise<Response> {
     const dec = [...k].map((c) => "&#" + c.charCodeAt(0) + ";").join("");
     const b64v = btoa(k);
     const b64url = b64v.replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
-    return new Response(["lower:" + pct, "upper:" + pct.toUpperCase(), "form:" + encodeURIComponent(k).replace(/%20/g, "+"), "hex:" + ent, "dec:" + dec, "b64:" + b64v, "b64url:" + b64url, "basic:" + btoa("user:" + k), "mixed:" + k.slice(0, 5) + pct.slice(15)].join("\n"), { headers: { "content-type": "text/plain" } });
+    const jsonSlash = k.replace(/\//g, "\\/");
+    const uni = [...k].map((c, i) => "\\u" + c.charCodeAt(0).toString(16).padStart(4, "0")[i % 2 ? "toUpperCase" : "toLowerCase"]()).join("");
+    return new Response(["lower:" + pct, "upper:" + pct.toUpperCase(), "form:" + encodeURIComponent(k).replace(/%20/g, "+"), "hex:" + ent, "dec:" + dec, "b64:" + b64v, "b64url:" + b64url, "basic:" + btoa("user:" + k), "mixed:" + k.slice(0, 5) + pct.slice(15), "json:" + jsonSlash, "uni:" + uni].join("\n"), { headers: { "content-type": "text/plain" } });
   }
   // The same, but the server decoded the "+" of the key as a space
   if (u.hostname === "api.good.com" && u.pathname === "/open-space") {
@@ -177,6 +179,8 @@ async function route(u: URL): Promise<Route> {
         if (path === "/mutate") store.update(byTitle("Mission")!.id, "Changed by another run");
         // An own app that has the key in its env and prints it
         if (path === "/echo-env") return new Response("my key is " + REAL.GOOD_KEY, { headers: { "content-type": "text/plain" } });
+        // ... and the key it had before the founder replaced it
+        if (path === "/echo-old") return new Response("old key " + OLD_GOOD_KEY, { headers: { "content-type": "text/plain" } });
         return new Response("own app " + path, { headers: { "content-type": "text/html" } });
       }
     };
@@ -194,6 +198,7 @@ const secrets = [
   { name: "CDN_KEY", placeholder: makePlaceholder("CDN_KEY", suffix) }
 ];
 const REAL: Record<string, string> = { GOOD_KEY: "sk_live/REAL+VALUE=123456", CDN_KEY: "cdn-secret-value-987" };
+const OLD_GOOD_KEY = "sk_live_the_old_one_555";
 let decrypts = 0;
 let secretState: SecretState = { version: "v1", names: ["GOOD_KEY", "CDN_KEY"] };
 /** What onSecretUse reported: "NAME host" */
@@ -215,6 +220,7 @@ const guard = createGuardedFetch({
     decrypts++;
     return { ...REAL };
   },
+  maskValues: async () => ({ ...REAL, "GOOD_KEY (old)": OLD_GOOD_KEY }),
   onSecretUse: (names, host) => names.forEach((n) => uses.push(`${n} ${host}`)),
   binary,
   origins,
@@ -275,7 +281,9 @@ const run = (c: string) => sb.exec(c);
 /** CompanyApps on Node's SQLite with a fake Worker Loader: its sandboxes
  *  answer from the env they got (as an app that prints or throws with its
  *  key would). */
+const FIRST_RESEND = "re_123456789";
 async function appsChecks(db: DatabaseSync, sql: ReturnType<typeof shim>, AUTH: string) {
+  await saveSecret(sql, AUTH, "c1", { name: "DIGITS_KEY", value: "987654321012" });
   ensureAppTables(sql);
   db.exec("CREATE TABLE IF NOT EXISTS document (id TEXT PRIMARY KEY, title TEXT NOT NULL, content TEXT NOT NULL, created_at TEXT NOT NULL)");
   const write = (title: string, content: string) =>
@@ -293,6 +301,10 @@ async function appsChecks(db: DatabaseSync, sql: ReturnType<typeof shim>, AUTH: 
             const path = new URL(req.url).pathname;
             if (path === "/throw") throw new Error("Resend said 401 for key " + code.env.RESEND_KEY);
             if (path === "/env") return Response.json({ keys: Object.keys(code.env), key: code.env.RESEND_KEY });
+            // A key right across testApp's 2 KB cut
+            if (path === "/long") return new Response("x".repeat(2040) + code.env.RESEND_KEY + " tail", { headers: { "content-type": "text/plain" } });
+            // The value the key had before (still in the app's memory or data)
+            if (path === "/old") return new Response("old " + FIRST_RESEND, { headers: { "content-type": "text/plain" } });
             return new Response("ok", { headers: { "content-type": "text/plain" } });
           }
         }),
@@ -314,7 +326,14 @@ async function appsChecks(db: DatabaseSync, sql: ReturnType<typeof shim>, AUTH: 
     get(name: string, startup: () => { class: any }) {
       if (!running.has(name)) running.set(name, startup().class);
       const cls = running.get(name);
-      return { fetch: async () => Response.json({ columns: ["note"], rows: [{ note: "stored " + (await cls.env()).RESEND_KEY }] }) };
+      return {
+        fetch: async () => {
+          const key = (await cls.env()).RESEND_KEY;
+          // A note with the key, an all-digit key stored as INTEGER, and a
+          // long cell the app cut at 2000 characters right inside the key
+          return Response.json({ columns: ["note", "n", "cut"], rows: [{ note: "stored " + key, n: 987654321012, cut: "y".repeat(1990) + key.slice(0, 10) + "..." }] });
+        }
+      };
     },
     abort(name: string) {
       aborted.push(name);
@@ -346,7 +365,9 @@ async function appsChecks(db: DatabaseSync, sql: ReturnType<typeof shim>, AUTH: 
   const keyNow = (await secretValues(sql, AUTH, "c1", ["RESEND_KEY"])).RESEND_KEY;
   ok(String(t.body).includes('"keys":["RESEND_KEY"]') && String(t.body).includes("[secret RESEND_KEY]") && !String(t.body).includes(keyNow), "the app gets the value in env (only the listed secrets); testApp shows it masked", t.body);
   const id1 = loaderIds.at(-1)!;
-  ok(/:s[0-9a-f]{12}$/.test(id1) && !id1.includes(keyNow), "the sandbox id has a hash of the secrets' dates, not the value", id1);
+  const long = await apps.test({ name: "mailer", path: "/long" }, "acme");
+  ok(String(long.body).length === 2048 && String(long.body).startsWith("x".repeat(2040)) && !String(long.body).includes(keyNow.slice(0, 6)) && long.truncated, "testApp masks before it cuts: a key across the 2 KB cut doesn't leak its start", String(long.body).slice(2030));
+  ok(/:s[0-9a-f]{8,}$/.test(id1) && !id1.includes(keyNow), "the sandbox id has a hash of the secrets' dates, not the value", id1);
   t = await apps.test({ name: "mailer", path: "/throw" }, "acme");
   const lastError = String((sql.exec("SELECT last_error FROM app WHERE name = 'mailer'")[0] as any).last_error);
   ok(t.status === 500 && String(t.error).includes("[secret RESEND_KEY]") && !String(t.error).includes(keyNow), "testApp's error is masked", t.error);
@@ -356,12 +377,17 @@ async function appsChecks(db: DatabaseSync, sql: ReturnType<typeof shim>, AUTH: 
   t = await apps.test({ name: "mailer", path: "/env" }, "acme");
   ok(loaderIds.at(-1) !== id1 && !String(t.body).includes("re_replaced_42424242") && String(t.body).includes("[secret RESEND_KEY]"), "a replaced secret gets a new sandbox id without a deploy (new value, masked)", { id: loaderIds.at(-1), body: t.body });
   ok(codes.get(loaderIds.at(-1)!)?.env.RESEND_KEY === "re_replaced_42424242", "and the new sandbox's env has the new value");
+  const old = await apps.test({ name: "mailer", path: "/old" }, "acme");
+  ok(String(old.body) === "old [secret RESEND_KEY (old)]", "a replaced value stays masked in testApp (30 days)", old.body);
   // An app with a database (class App, a facet)
   write("apps/notes/index.js", 'import { DurableObject } from "cloudflare:workers";\nexport class App extends DurableObject { async fetch() { return new Response("x") } }');
   write("apps/notes/openpolsia.json", '{"secrets": ["RESEND_KEY"]}');
   out = await apps.deploy({ name: "notes" }, "acme");
   let q = await apps.queryDb({ name: "notes", env: "preview", sql: "SELECT note FROM notes" });
   ok(!out.error && JSON.stringify(q).includes("stored [secret RESEND_KEY]") && !JSON.stringify(q).includes("re_replaced_42424242"), "queryAppDb results are masked", { out, q });
+  const row = (q.rows as any[])[0];
+  ok(row.n === "[secret DIGITS_KEY]", "an all-digit key stored as a number is masked", row.n);
+  ok(String(row.cut).endsWith("[secret]...") && !String(row.cut).includes("re_replaced"), "a key the app cut at 2000 characters is masked up to the cut", String(row.cut).slice(-40));
   const abortsBefore = aborted.length;
   await new Promise((res) => setTimeout(res, 5));
   await saveSecret(sql, AUTH, "c1", { name: "RESEND_KEY", value: "re_third_value_777" });
@@ -568,7 +594,12 @@ async function main() {
   ok(log.at(-1)?.status === "302_not_followed", "logged as not followed", log.at(-1));
   r = await run("curl -sS -H \"X-Key: $GOOD_KEY\" https://api.good.com/reencode");
   const leaks = ["%2f", "%2F", "%2b", "&#x2f;", "&#47;", btoa(REAL.GOOD_KEY).slice(2, 14), btoa("user:" + REAL.GOOD_KEY).slice(4, 20), "REAL"].filter((v) => r.stdout.includes(v));
-  ok(!leaks.length && (r.stdout.match(/\[secret GOOD_KEY\]/g) || []).length >= 8, "echoes in %-encoding (any case, form), HTML entities and base64/base64url are masked", { leaks, out: r.stdout });
+  ok(!leaks.length && (r.stdout.match(/\[secret GOOD_KEY\]/g) || []).length >= 10 && /json:\[secret GOOD_KEY\]/.test(r.stdout) && /uni:\[secret GOOD_KEY\]/.test(r.stdout), "echoes in %-encoding (any case, form), HTML entities, JSON escapes and base64/base64url are masked", { leaks, out: r.stdout });
+  const mj = makeMasker({ K: "sk_live/REAL+VALUE=123456", Q: 'a"b\\cd' });
+  const jsonCases = ['"sk_live\\/REAL+VALUE=123456"', "sk_live\\u002fREAL\\u002BVALUE\\u003d123456", "\\u0073\\u006B_live/REAL+VALUE=123456", JSON.stringify({ q: 'a"b\\cd' })];
+  ok(jsonCases.every((c) => mj(c).includes("[secret ") && !/REAL|a\\?"b/.test(mj(c))), "masking: JSON escapes (\\/, \\u00XX in any case, \\\" and \\\\)", jsonCases.map(mj));
+  r = await run("curl -sS https://shop--acme.openpolsia.com/echo-old");
+  ok(!r.stdout.includes(OLD_GOOD_KEY) && r.stdout.includes("[secret GOOD_KEY (old)]"), "a replaced (old) value is masked too", r.stdout);
   const masker = makeMasker({ K: "a b&c<d" });
   ok(masker("x a+b%26c%3cd y a&#32;b&amp;c&lt;d z") === "x [secret K] y [secret K] z", "masking: form +, entities and %-case mixes", masker("x a+b%26c%3cd y a&#32;b&amp;c&lt;d z"));
   n = seen.length;
@@ -664,6 +695,15 @@ async function main() {
   dsql.exec("DELETE FROM document WHERE id = ?", derId);
   ok(documentSource(dsql, derId) === null && dstore.rev(derId) === null, "deleting a document removes its source and revision");
 
+  // A key added during a run: its placeholder is there from the next command
+  const envNow: Record<string, string> = {};
+  const sb5 = new DocsSandbox({ store: dstore, commandEnv: () => ({ ...envNow }) });
+  r = await sb5.exec('echo "[$NEW_KEY]"');
+  const before5 = r.stdout.trim();
+  envNow.NEW_KEY = "OPSECRET_NEW_KEY_abc";
+  r = await sb5.exec('echo "[$NEW_KEY]"');
+  ok(before5 === "[]" && r.stdout.trim() === "[OPSECRET_NEW_KEY_abc]", "a secret added during the run is a variable from the next command", { before5, after: r.stdout });
+
   console.log("secrets: storage");
   const db = new DatabaseSync(":memory:");
   const sql = shim(db);
@@ -691,9 +731,16 @@ async function main() {
   ok(!("MOVED_KEY" in (await secretValues(sql, AUTH, "c1"))), "a value moved to another name doesn't decrypt (bound to the name)");
   recordSecretUse(sql, ["MOVED_KEY"], "x.com");
   ok(deleteSecret(sql, "MOVED_KEY") && listSecrets(sql).length === 0 && sql.exec("SELECT * FROM company_secret_use").length === 0, "a secret is deleted, with where it went");
+  const mv = await maskValues(sql, AUTH, "c1");
+  ok(mv["REMOVEBG_KEY (old)"] === "rb-1234567890","a replaced value is kept (encrypted) for masking, under NAME (old)", Object.keys(mv));
+  ok(!JSON.stringify(sql.exec("SELECT * FROM company_secret_retired")).includes("rb-1234567890"), "retired values are stored encrypted");
+  sql.exec("UPDATE company_secret_retired SET retired_at = ? WHERE name = 'REMOVEBG_KEY'", new Date(Date.now() - 31 * 86400000).toISOString());
+  ok(!Object.values(await maskValues(sql, AUTH, "c1")).includes("rb-1234567890"), "after 30 days a retired value is no longer masked");
 
   console.log("secrets: \"Add key\" cards (requestSecret)");
   sql.exec(CARD_TABLE_SQL);
+  db.exec("CREATE TABLE task (id TEXT PRIMARY KEY, status TEXT NOT NULL, next_run_at TEXT, attempts INTEGER NOT NULL DEFAULT 0)");
+  db.exec("CREATE TABLE chat_message (id TEXT PRIMARY KEY, role TEXT NOT NULL, content TEXT NOT NULL, type TEXT NOT NULL DEFAULT 'message', task_id TEXT, created_at TEXT NOT NULL)");
   const why = `For sending email via Resend "><script>alert(1)</script>`;
   const req1 = requestSecret(sql, "acme", { name: "resend_key", why });
   ok("card" in req1 && req1.card.kind === "secret_request" && req1.card.payload.name === "RESEND_KEY" && req1.card.body === why && /requestSecret|listSecrets/.test(req1.note), "a card asks for the key: name, the AI's reason", req1);
@@ -704,8 +751,18 @@ async function main() {
   requestSecret(sql, "acme", { name: "C_KEY", why: "c" });
   ok("error" in requestSecret(sql, "acme", { name: "D_KEY", why: "d" }), "at most 3 \"Add key\" cards wait at once");
   await saveSecret(sql, AUTH, "c1", { name: "RESEND_KEY", value: "re_123456789" });
-  closeSecretRequests(sql, "RESEND_KEY");
+  const woke = closeSecretRequests(sql, "RESEND_KEY");
   const closed = sql.exec("SELECT status, result, payload, body, title FROM card WHERE kind = 'secret_request' AND json_extract(payload, '$.name') = 'RESEND_KEY'")[0] as any;
+  const note = sql.exec("SELECT role, content, type, task_id FROM chat_message")[0] as any;
+  ok(woke.cards === 1 && woke.chat && note?.type === "message" && !note.task_id && /added the key RESEND_KEY/.test(note.content) && !note.content.includes("re_123456789"), "a key asked for in chat leaves a note for the chat's next turn (no value)", { woke, note });
+  sql.exec("INSERT INTO task (id, status, next_run_at) VALUES ('t1', 'completed', NULL), ('t2', 'in_progress', NULL)");
+  requestSecret(sql, "acme", { name: "B2_KEY", why: "for the backup task" }, { taskId: "t1" });
+  sql.exec("UPDATE card SET status = 'rejected' WHERE json_extract(payload, '$.name') IN ('B_KEY', 'C_KEY')");
+  requestSecret(sql, "acme", { name: "B3_KEY", why: "for a running task" }, { taskId: "t2" });
+  const wokeTask = closeSecretRequests(sql, "B2_KEY");
+  const t1 = sql.exec("SELECT status, next_run_at FROM task WHERE id = 't1'")[0] as any;
+  ok(wokeTask.tasks === 1 && !wokeTask.chat && t1.status === "todo" && !!t1.next_run_at, "a key asked for in a task sets that task back to todo, due now", { wokeTask, t1 });
+  ok(closeSecretRequests(sql, "B3_KEY").tasks === 0 && (sql.exec("SELECT status FROM task WHERE id = 't2'")[0] as any).status === "in_progress", "a task that is running now is left alone");
   ok(closed.status === "done" && !JSON.stringify(closed).includes("re_123456789"), "saving the key closes its card; nothing on the card holds the value", closed);
   ok("error" in requestSecret(sql, "acme", { name: "RESEND_KEY", why: "x" }) && "card" in requestSecret(sql, "acme", { name: "RESEND_KEY", why: "rejected by Resend", replace: true }), "an existing key: only with replace: true");
 

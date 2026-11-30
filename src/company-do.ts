@@ -510,6 +510,7 @@ export class CompanyDO extends DurableObject<Env> {
       sql.exec("DELETE FROM mail_quota");
       sql.exec("DELETE FROM company_secret");
       sql.exec("DELETE FROM company_secret_use");
+      sql.exec("DELETE FROM company_secret_retired");
       sql.exec("DELETE FROM bash_net_log");
       sql.exec("DELETE FROM repo_handoff");
       clearAnalytics(sql);
@@ -788,8 +789,15 @@ export class CompanyDO extends DurableObject<Env> {
       // Only the name and the value; anything else (an old hosts field) is ignored
       const out = await saveSecret(sql, this.env.BETTER_AUTH_SECRET, companyId, { name: b.name, value: b.value });
       if ("error" in out) return Response.json(out, { status: 400 });
-      // The AI's "Add key" cards for this name are done
-      if (closeSecretRequests(sql, out.secret.name)) this.notifySSE("update", { type: "card" });
+      // The AI's "Add key" cards for this name are done, and the AI that
+      // asked is woken (its task runs again, or a note for the chat)
+      const woke = closeSecretRequests(sql, out.secret.name);
+      if (woke.cards) this.notifySSE("update", { type: "card" });
+      if (woke.chat) this.notifySSE("update", { type: "chat" });
+      if (woke.tasks) {
+        this.notifySSE("update", { type: "task" });
+        await this.ctx.storage.setAlarm(Date.now() + 1000);
+      }
       return Response.json({ secret: out.secret, secrets: listSecrets(sql) });
     }
     const secretDel = url.pathname.match(/^\/secrets\/([A-Z0-9_]{1,64})$/);

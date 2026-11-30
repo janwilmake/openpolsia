@@ -20,7 +20,7 @@
 import type { Env } from "./types";
 import { BinaryStrings, ResponseOrigins, bashClientIp, forAppRequest, BASH_DAILY_REQUESTS, createGuardedFetch, makePlaceholder, hostBlockReason, resolveDoh, type NetLogEntry, type Route, type SecretRef } from "./net-guard";
 import { DocsSandbox, type DocStore, type FolderLimit, type SavedFile } from "./bash-sandbox";
-import { secretNames, secretsVersion, secretValues, recordSecretUse } from "./secrets";
+import { secretNames, secretsVersion, secretValues, maskValues, recordSecretUse } from "./secrets";
 import { reserveDailyLimit } from "./caps";
 import { handleImageTransform, IMAGE_TRANSFORM_PATH } from "./image-transform";
 import { parseAppHost, resolveAppHost, forwardToApp, MAIN_APP, MAX_APP_BYTES, MAX_APP_FILES, MAX_MAIN_APP_BYTES, MAX_MAIN_APP_FILES, type AppTarget, type CompanyApps } from "./apps";
@@ -263,6 +263,8 @@ export function createCompanyBash(o: CompanyBashOptions): CompanyBash {
     // noticed within the run
     secretState: () => ({ version: secretsVersion(sql), names: secretNames(sql) }),
     secretValues: () => secretValues(sql, env.BETTER_AUTH_SECRET, companyId),
+    // Replaced or deleted values (last 30 days) are masked too
+    maskValues: () => maskValues(sql, env.BETTER_AUTH_SECRET, companyId),
     // Where each secret went (host only), for the Secrets card
     onSecretUse: (names, host) => recordSecretUse(sql, names, host),
     binary,
@@ -281,6 +283,14 @@ export function createCompanyBash(o: CompanyBashOptions): CompanyBash {
       return n;
     },
     env: Object.fromEntries(secrets.map((s) => [s.name, s.placeholder])),
+    commandEnv: () => {
+      // A secret added during the run gets its placeholder now (the same
+      // array is the guard's list, so it is filled in too)
+      try {
+        for (const name of secretNames(sql)) if (!secrets.some((s) => s.name === name)) secrets.push({ name, placeholder: makePlaceholder(name, suffix) });
+      } catch {}
+      return Object.fromEntries(secrets.map((s) => [s.name, s.placeholder]));
+    },
     binary,
     origins,
     folderLimit: appFolderLimit,

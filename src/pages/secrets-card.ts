@@ -48,7 +48,7 @@ function secretRowHTML(s: SecretView, now: number): string {
 const FORM =
   `<div class="section-item"><form id="secret-form" class="secret-form" onsubmit="return secretSave(event)" autocomplete="off">` +
   `<input class="secret-input" name="name" type="text" placeholder="Name, e.g. RESEND_KEY" maxlength="64" autocomplete="off" autocapitalize="characters" spellcheck="false" required>` +
-  `<input class="secret-input" name="value" type="password" placeholder="The key" maxlength="4096" autocomplete="new-password" spellcheck="false" required>` +
+  `<input class="secret-input" name="value" type="password" placeholder="The key" maxlength="4096" autocomplete="off" data-1p-ignore data-lpignore="true" spellcheck="false" required>` +
   `<div class="card-actions"><button type="submit" class="card-btn card-btn-primary">Save secret</button></div>` +
   `</form><div id="secret-msg" class="item-meta" role="status"></div></div>`;
 

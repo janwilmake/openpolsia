@@ -34,12 +34,22 @@ CREATE TABLE IF NOT EXISTS company_secret_use (
   host TEXT NOT NULL,
   at TEXT NOT NULL,
   PRIMARY KEY (name, host)
+);
+CREATE TABLE IF NOT EXISTS company_secret_retired (
+  name TEXT NOT NULL,
+  value_enc TEXT NOT NULL,
+  retired_at TEXT NOT NULL
 )`;
 
 export const MAX_SECRETS = 20;
 export const MAX_SECRET_VALUE = 4096;
 /** Hosts remembered per secret (the newest). */
 export const MAX_SECRET_USES = 5;
+/** A replaced or deleted value stays masked this long (it may still sit in
+ *  an app's database or a running sandbox), at most RETIRED_PER_NAME per
+ *  name. Kept encrypted like the current values. */
+export const RETIRED_MASK_DAYS = 30;
+const RETIRED_PER_NAME = 5;
 
 /** Shell variables a secret can't replace. */
 const RESERVED = new Set([
@@ -200,6 +210,7 @@ export async function saveSecret(
   }
   const now = new Date().toISOString();
   const sealed = await seal(authSecret, companyId, name, value);
+  if (exists) retire(sql, name, now);
   sql.exec(
     `INSERT INTO company_secret (name, value_enc, hosts, created_at, updated_at) VALUES (?, ?, '[]', ?, ?)
      ON CONFLICT(name) DO UPDATE SET value_enc = excluded.value_enc, updated_at = excluded.updated_at`,
@@ -213,8 +224,22 @@ export async function saveSecret(
   return { secret: { name, setAt: now } };
 }
 
+/** Keep the current (encrypted) value of a secret that is replaced or
+ *  deleted, so it stays masked for RETIRED_MASK_DAYS; old ones go. */
+function retire(sql: any, name: string, now: string) {
+  sql.exec("INSERT INTO company_secret_retired (name, value_enc, retired_at) SELECT name, value_enc, ? FROM company_secret WHERE name = ?", now, name);
+  sql.exec("DELETE FROM company_secret_retired WHERE retired_at < ?", new Date(Date.parse(now) - RETIRED_MASK_DAYS * 86400000).toISOString());
+  sql.exec(
+    "DELETE FROM company_secret_retired WHERE name = ? AND rowid NOT IN (SELECT rowid FROM company_secret_retired WHERE name = ? ORDER BY retired_at DESC, rowid DESC LIMIT ?)",
+    name,
+    name,
+    RETIRED_PER_NAME
+  );
+}
+
 export function deleteSecret(sql: any, name: string): boolean {
   const had = !![...sql.exec("SELECT 1 FROM company_secret WHERE name = ?", name)][0];
+  if (had) retire(sql, name, new Date().toISOString());
   sql.exec("DELETE FROM company_secret WHERE name = ?", name);
   sql.exec("DELETE FROM company_secret_use WHERE name = ?", name);
   return had;
@@ -256,6 +281,41 @@ export async function secretValues(sql: any, authSecret: string, companyId: stri
   return out;
 }
 
+/** What to mask (label -> value): the current values under their names,
+ *  and the values replaced or deleted in the last RETIRED_MASK_DAYS as
+ *  "NAME (old)", "NAME (old 2)", ... (makeMasker labels them so). */
+export async function maskValues(sql: any, authSecret: string, companyId: string): Promise<Record<string, string>> {
+  const out = await secretValues(sql, authSecret, companyId);
+  const since = new Date(Date.now() - RETIRED_MASK_DAYS * 86400000).toISOString();
+  let rows: any[] = [];
+  try {
+    rows = [...sql.exec("SELECT name, value_enc FROM company_secret_retired WHERE retired_at >= ? ORDER BY retired_at DESC, rowid DESC", since)];
+  } catch {
+    return out;
+  }
+  const have = new Set(Object.values(out));
+  const count = new Map<string, number>();
+  for (const r of rows) {
+    const v = await open(authSecret, companyId, String(r.name), String(r.value_enc));
+    if (v === null || have.has(v)) continue;
+    have.add(v);
+    const n = (count.get(String(r.name)) || 0) + 1;
+    count.set(String(r.name), n);
+    out[`${r.name} (old${n > 1 ? " " + n : ""})`] = v;
+  }
+  return out;
+}
+
+/** A string that changes when a secret or a retired value changes (for
+ *  masker caches). */
+export function maskVersion(sql: any): string {
+  let retired = "";
+  try {
+    retired = String(([...sql.exec("SELECT COUNT(*) AS n, MAX(retired_at) AS at FROM company_secret_retired")][0] as any)?.at || "");
+  } catch {}
+  return `${secretsVersion(sql)}|${retired}`;
+}
+
 // ---------- "Add key" cards (requestSecret) ----------
 // The AI asks the founder for a key it needs: a "Needs you" card with the
 // name, the AI's reason and a password field. The value goes straight from
@@ -274,7 +334,9 @@ const OPEN_REQUESTS = `kind = '${SECRET_REQUEST_KIND}' AND status IN ('pending',
 export function requestSecret(
   sql: any,
   slug: string,
-  input: { name?: unknown; why?: unknown; replace?: unknown }
+  input: { name?: unknown; why?: unknown; replace?: unknown },
+  /** The task that asks (it runs again once the key is there); else chat */
+  from: { taskId?: string } = {}
 ): { card: Card; note: string } | { error: string } {
   const name = String(input.name ?? "").trim().toUpperCase();
   const bad = secretNameError(name);
@@ -308,25 +370,53 @@ export function requestSecret(
     SECRET_REQUEST_KIND,
     `${exists ? "Replace" : "Add"} the key ${name}`,
     why,
-    JSON.stringify({ name, ...(exists ? { replace: true } : {}), _action: SECRET_REQUEST_ACTION }),
+    JSON.stringify({ name, ...(exists ? { replace: true } : {}), ...(from.taskId ? { taskId: from.taskId } : {}), _action: SECRET_REQUEST_ACTION }),
     new Date().toISOString()
   );
   return {
     card: formatCard([...sql.exec("SELECT * FROM card WHERE id = ?", id)][0], slug),
-    note: `The founder adds the key in their "Needs you" inbox; you never see it. Once listSecrets shows ${name}${exists ? " with a new date" : ""}, use $${name}. Don't ask for the key in chat.`
+    note: `The founder adds the key in their "Needs you" inbox; you never see it. Once listSecrets shows ${name}${exists ? " with a new date" : ""}, $${name} works from the next bash command.${from.taskId ? " This task runs again when the key is added: finish what you can now." : ""} Don't ask for the key in chat.`
   };
 }
 
-/** The key was saved: its "Add key" cards are done (no value in them). */
-export function closeSecretRequests(sql: any, name: string): number {
+/** The key was saved: its "Add key" cards are done (no value in them), and
+ *  the AI that asked is woken: a task runs again (todo, now; one that is
+ *  running now is left alone), a chat gets a short note for its next turn.
+ *  Returns what changed, for the DO's live updates and alarm. */
+export function closeSecretRequests(sql: any, name: string): { cards: number; tasks: number; chat: boolean } {
+  const out = { cards: 0, tasks: 0, chat: false };
+  let closed: any[] = [];
   try {
-    return [...sql.exec(
-      `UPDATE card SET status = 'done', decided_at = ?, result = ? WHERE ${OPEN_REQUESTS} AND json_extract(payload, '$.name') = ? RETURNING id`,
-      new Date().toISOString(),
-      `The founder added ${name}.`,
-      name
-    )].length;
-  } catch {
-    return 0;
+    closed = [...sql.exec(`SELECT id, payload FROM card WHERE ${OPEN_REQUESTS} AND json_extract(payload, '$.name') = ?`, name)];
+    if (!closed.length) return out;
+    const now = new Date().toISOString();
+    for (const c of closed) {
+      sql.exec(`UPDATE card SET status = 'done', decided_at = ?, result = ? WHERE id = ? AND ${OPEN_REQUESTS}`, now, `The founder added ${name}.`, c.id);
+    }
+    out.cards = closed.length;
+    for (const c of closed) {
+      let taskId = "";
+      try {
+        taskId = String(JSON.parse(c.payload).taskId || "");
+      } catch {}
+      if (taskId) {
+        const was = [...sql.exec("SELECT status FROM task WHERE id = ?", taskId)][0] as any;
+        if (was && was.status !== "in_progress") {
+          sql.exec("UPDATE task SET status = 'todo', next_run_at = ?, attempts = 0 WHERE id = ?", now, taskId);
+          out.tasks++;
+        }
+      } else if (!out.chat) {
+        sql.exec(
+          "INSERT INTO chat_message (id, role, content, created_at) VALUES (?, 'assistant', ?, ?)",
+          crypto.randomUUID(),
+          `(Note: the founder added the key ${name}. It can be used now as $${name}.)`,
+          now
+        );
+        out.chat = true;
+      }
+    }
+  } catch (e) {
+    console.error("closing key requests failed", String(e).slice(0, 200));
   }
+  return out;
 }

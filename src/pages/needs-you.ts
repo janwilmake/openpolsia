@@ -29,7 +29,7 @@ function secretRequestInner(c: any, btnFn: typeof btn): string {
   return (
     `<div class="item-meta">Key name: <strong>${name}</strong></div>` +
     `<form class="secret-card-form" data-card="${id}" data-secret="${name}" onsubmit="return secretCardSave(event, this)" autocomplete="off">` +
-    `<input class="card-input" id="card-secret-${id}" data-card-input name="value" type="password" placeholder="Paste the key" maxlength="4096" autocomplete="new-password" spellcheck="false" required>` +
+    `<input class="card-input" id="card-secret-${id}" data-card-input name="value" type="password" placeholder="Paste the key" maxlength="4096" autocomplete="off" data-1p-ignore data-lpignore="true" spellcheck="false" required>` +
     `<div class="item-meta">Stored encrypted. The AI can use it in requests and apps, but never sees it.</div>` +
     `<div class="card-actions"><button type="submit" class="card-btn card-btn-primary">Save key</button>${btnFn(c.id, "reject", "Not now")}</div></form>`
   );
@@ -189,7 +189,7 @@ export const NEEDS_YOU_SCRIPT = String.raw`
       var name = cardEsc((c.payload || {}).name || '');
       return '<div class="item-meta">Key name: <strong>' + name + '</strong></div>'
         + '<form class="secret-card-form" data-card="' + id + '" data-secret="' + name + '" onsubmit="return secretCardSave(event, this)" autocomplete="off">'
-        + '<input class="card-input" id="card-secret-' + id + '" data-card-input name="value" type="password" placeholder="Paste the key" maxlength="4096" autocomplete="new-password" spellcheck="false" required>'
+        + '<input class="card-input" id="card-secret-' + id + '" data-card-input name="value" type="password" placeholder="Paste the key" maxlength="4096" autocomplete="off" data-1p-ignore data-lpignore="true" spellcheck="false" required>'
         + '<div class="item-meta">Stored encrypted. The AI can use it in requests and apps, but never sees it.</div>'
         + '<div class="card-actions"><button type="submit" class="card-btn card-btn-primary">Save key</button>' + cardBtn(c.id, 'reject', 'Not now') + '</div></form>';
     }

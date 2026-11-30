@@ -40,11 +40,11 @@ import { escapeHtml } from "./types";
 import { isImageTitle, imageResponse } from "./images";
 import { recordFailure } from "./metrics";
 import { createCard, wrapUntrusted, type CardActions } from "./cards";
-import { reserveDailyCount, shortHash } from "./mail";
+import { reserveDailyCount } from "./mail";
 import { reserveDailyLimit } from "./caps";
 import { handleImageTransform, isImageTransformUrl } from "./image-transform";
 import { NET_LIMITS, makeMasker } from "./net-guard";
-import { secretNameError, secretNames, secretsVersion, secretValues, MAX_SECRETS } from "./secrets";
+import { secretNameError, secretNames, secretsVersion, secretValues, maskValues, maskVersion, MAX_SECRETS } from "./secrets";
 import { MAX_SAVED_DOC_BYTES } from "./bash-sandbox";
 import {
   RUNTIME_VERSION,
@@ -551,9 +551,16 @@ export function parseAppSettings(content: string): { secrets: string[] } | { err
   return { secrets: names };
 }
 
-/** Every string in a value (an object, an array, a string) passed through f. */
+/** Every string in a value (an object, an array, a string) passed through
+ *  f; a number too (an all-digit key stored as INTEGER), which becomes the
+ *  masked string only when f changed it. */
 function mapStrings(v: unknown, f: (s: string) => string): unknown {
   if (typeof v === "string") return f(v);
+  if (typeof v === "number" || typeof v === "bigint") {
+    const t = String(v);
+    const m = f(t);
+    return m === t ? v : m;
+  }
   if (Array.isArray(v)) return v.map((x) => mapStrings(x, f));
   if (v && typeof v === "object") return Object.fromEntries(Object.entries(v).map(([k, x]) => [f(k), mapStrings(x, f)]));
   return v;
@@ -721,27 +728,54 @@ export class CompanyApps {
   /** Database facet -> the sandbox id it was started from: a new id (a
    *  replaced secret, a plan change) restarts it */
   private facetStartedFrom = new Map<string, string>();
-  private maskCache: { version: string; mask: (text: string) => string } | null = null;
+  private maskCache: { version: string; mask: (text: string) => string; values: string[] } | null = null;
 
   constructor(private o: AppsHostOptions) {}
 
   /** Masks the company's secret values (all of them, in their usual
-   *  encodings) in text OpenPolsia keeps or shows from an app. */
+   *  encodings, and values replaced or deleted in the last 30 days) in text
+   *  OpenPolsia keeps or shows from an app. Take it after the app answered,
+   *  so a key changed meanwhile is in it. */
   async masker(): Promise<(text: string) => string> {
     let version = "";
     try {
-      version = secretsVersion(this.sql);
+      version = maskVersion(this.sql);
     } catch {}
-    if (!version) return (t) => t;
+    if (!version || version === "|") return (t) => t;
     if (this.maskCache?.version === version) return this.maskCache.mask;
     let mask: (text: string) => string = (t) => t;
+    let values: string[] = [];
     try {
-      mask = makeMasker(await secretValues(this.sql, this.o.env.BETTER_AUTH_SECRET, await this.o.companyId()));
+      const all = await maskValues(this.sql, this.o.env.BETTER_AUTH_SECRET, await this.o.companyId());
+      values = Object.values(all);
+      mask = makeMasker(all);
     } catch (e) {
       console.error("apps: secrets for masking not loaded", String(e).slice(0, 200));
     }
-    this.maskCache = { version, mask };
+    this.maskCache = { version, mask, values };
     return mask;
+  }
+
+  /** Extra bytes to read past a cut, so a key that straddles it is still
+   *  whole (and masked) before cutting: its longest encoded form. Call
+   *  after masker(). */
+  private maskMargin(): number {
+    const longest = Math.max(0, ...(this.maskCache?.values || []).map((v) => v.length));
+    return longest ? longest * 12 + 64 : 0;
+  }
+
+  /** Text the app itself cut ("..." at the end, as queryAppDb cells longer
+   *  than 2000 characters are): a start of a key (4+ characters) right
+   *  before the cut is masked too. Call after masker(). */
+  private maskCutTail(text: string): string {
+    if (!text.endsWith("...")) return text;
+    const head = text.slice(0, -3);
+    for (const v of this.maskCache?.values || []) {
+      for (let n = Math.min(v.length - 1, head.length); n >= 4; n--) {
+        if (head.endsWith(v.slice(0, n))) return head.slice(0, -n) + "[secret]...";
+      }
+    }
+    return text;
   }
 
   /** The secrets a version lists in its settings file (checked at deploy). */
@@ -1586,8 +1620,10 @@ Current apps:${lines ? "\n" + lines : " (none yet: the website appears here afte
     const tier = await this.tier();
     // The secrets it gets: their dates (hashed) are part of the id, so a
     // replaced or deleted secret starts a new sandbox
+    // Synchronous from here to the facet's check-and-set below, so two
+    // requests around a secret change can't restart it back and forth
     const wanted = this.secretsOf(v);
-    const secretsTag = wanted.length ? `:s${(await shortHash(secretsVersion(this.sql, wanted))).slice(0, 12)}` : "";
+    const secretsTag = wanted.length ? `:s${syncHash([secretsVersion(this.sql, wanted)])}` : "";
     // One sandbox per company, app, environment, version, plan, runtime and
     // secrets: preview and live never share memory, and a plan change gets
     // new gateway limits
@@ -1718,14 +1754,15 @@ Current apps:${lines ? "\n" + lines : " (none yet: the website appears here afte
       headers: { [OP_HEADER]: "query", "Content-Type": "application/json" },
       body: JSON.stringify({ sql: input.sql.trim().replace(/;\s*$/, ""), maxRows: QUERY_MAX_ROWS, maxBytes: QUERY_MAX_BYTES })
     });
-    const mask = await this.masker();
     try {
       const res = await this.runWorker(a, env, v, req);
       const data = (await res.json().catch(() => ({ error: `The app answered ${res.status} without JSON.` }))) as Record<string, unknown>;
-      // Rows the app stored may hold a secret value: masked like everywhere
-      return { app: a.name, env, ...(mapStrings(data, mask) as Record<string, unknown>) };
+      // Rows the app stored may hold a secret value (also as a number, or
+      // cut by the app at 2000 characters): masked like everywhere
+      const mask = await this.masker();
+      return { app: a.name, env, ...(mapStrings(data, (t) => this.maskCutTail(mask(t))) as Record<string, unknown>) };
     } catch (e) {
-      return { error: mask(String((e as Error)?.message || e)).slice(0, 300) };
+      return { error: (await this.masker())(String((e as Error)?.message || e)).slice(0, 300) };
     }
   }
 
@@ -1783,7 +1820,6 @@ Current apps:${lines ? "\n" + lines : " (none yet: the website appears here afte
       return { error: `Invalid request: ${String((e as Error)?.message || e)}` };
     }
     const started = Date.now();
-    const mask = await this.masker();
     let timer: ReturnType<typeof setTimeout> | undefined;
     const timeout = new Promise<never>((_, reject) => {
       timer = setTimeout(() => reject(new Error(`No complete answer within ${TEST_TIMEOUT_MS / 1000} seconds.`)), TEST_TIMEOUT_MS);
@@ -1794,8 +1830,14 @@ Current apps:${lines ? "\n" + lines : " (none yet: the website appears here afte
           const { response, error } = await this.serve(a.name, "preview", req);
           const type = response.headers.get("content-type") || "";
           const textual = !type || /^(text\/|application\/(json|javascript|xml|manifest)|image\/svg)/i.test(type);
-          const body = textual ? await readPrefix(response, TEST_BODY_BYTES) : { text: `(binary ${type})`, truncated: false };
+          // The masker as it is after the app answered; read past the cut
+          // by the longest encoded key, mask, then cut, so a key across the
+          // cut is masked whole
+          const mask = await this.masker();
+          const read = textual ? await readPrefix(response, TEST_BODY_BYTES + this.maskMargin()) : { text: `(binary ${type})`, truncated: false };
           if (!textual) response.body?.cancel().catch(() => {});
+          const masked = textual ? mask(read.text) : read.text;
+          const body = { text: masked.slice(0, TEST_BODY_BYTES), truncated: read.truncated || masked.length > TEST_BODY_BYTES };
           // What the app returned may echo a secret from its env
           const location = response.headers.get("location");
           return {
@@ -1813,7 +1855,7 @@ Current apps:${lines ? "\n" + lines : " (none yet: the website appears here afte
       ]);
       return out;
     } catch (e) {
-      return { url, error: mask(String((e as Error)?.message || e)), ms: Date.now() - started };
+      return { url, error: (await this.masker())(String((e as Error)?.message || e)), ms: Date.now() - started };
     } finally {
       clearTimeout(timer);
     }

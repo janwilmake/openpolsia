@@ -268,6 +268,9 @@ export interface SandboxOptions {
   /** Answers with a body curl got in the command that just ran */
   responseCount?: () => number;
   env?: Record<string, string>;
+  /** Variables set again before every command (secret placeholders: a key
+   *  added during the run is there from the next command) */
+  commandEnv?: () => Record<string, string>;
   binary?: BinaryStrings;
   origins?: ResponseOrigins;
   folderLimit?: FolderLimit;
@@ -388,7 +391,8 @@ export class DocsSandbox {
     this.fs.tracking = true;
     let r: { stdout: string; stderr: string; exitCode: number };
     try {
-      r = await this.bash.exec(command, { signal: AbortSignal.timeout(this.o.timeoutMs ?? 120_000) });
+      const env = this.o.commandEnv?.();
+      r = await this.bash.exec(command, { signal: AbortSignal.timeout(this.o.timeoutMs ?? 120_000), ...(env ? { env } : {}) });
     } catch (e) {
       r = { stdout: "", stderr: String((e as Error)?.message || e), exitCode: 1 };
     } finally {
