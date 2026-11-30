@@ -25,10 +25,13 @@ export interface MailSender {
   resendApiKey: string;
   companySlug: string;
   companyName: string;
+  /** Eval companies (evals.ts): the email is stored as sent but never
+   *  leaves OpenPolsia */
+  mailDryRun?: boolean;
 }
 
 export type SendResult =
-  | { sent: true; resend_id: string; email_id: string }
+  | { sent: true; resend_id: string; email_id: string; dryRun?: true }
   | { error: string; details?: string };
 
 const ADDR = "[^\\s<>@,;\"']+@[^\\s<>@,;\"']+\\.[^\\s<>@,;\"']+";
@@ -126,6 +129,20 @@ export async function sendCompanyEmail(
   if (!to) return { error: "Not sent: give exactly one valid recipient address." };
   if (!reserveMailQuota(sql)) {
     return { error: `Not sent: this company already sent ${DAILY_EMAIL_LIMIT} emails today (the daily limit). Try again tomorrow.` };
+  }
+
+  if (from.mailDryRun) {
+    const emailId = crypto.randomUUID();
+    sql.exec(
+      "INSERT INTO email (id, subject, body, from_addr, to_addr, origin, created_at) VALUES (?, ?, ?, ?, ?, 'sent', ?)",
+      emailId,
+      mail.subject,
+      mail.body,
+      fromAddr,
+      to,
+      new Date().toISOString()
+    );
+    return { sent: true, resend_id: "dry-run", email_id: emailId, dryRun: true };
   }
 
   let resendRes: Response;

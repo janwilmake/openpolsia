@@ -34,6 +34,8 @@ import { DOC_LIST_COLUMNS } from "./images";
 import { RUNNABLE_TASK_SQL, recurrenceMs, setRoutinePaused } from "./routines";
 import { CompanyApps, ensureAppTables, validAppName, MAIN_APP, type ServedInfo } from "./apps";
 import { removeAppDomain } from "./domains";
+import { adminChatTurn, buildChatHistory, parseAdminChat, type AdminChatRequest } from "./admin-run";
+import { SUPPORT_SCOPE, supportPrivilege, useUpSupportPrivilege, makeNormalTask } from "./support-tasks";
 import {
   REPO_TABLE_SQL,
   REPO_COLUMN_MIGRATIONS,
@@ -342,6 +344,12 @@ export class CompanyDO extends DurableObject<Env> {
       ["email", "needs_reply", "INTEGER NOT NULL DEFAULT 0"],
       ["email", "origin", "TEXT"],
       ["chat_message", "source", "TEXT"],
+      // 'support': made from the admin API (shown as "via OpenPolsia
+      // support"); scope: its tool scope (admin_read), NULL for all tools
+      ["task", "source", "TEXT"],
+      ["task", "scope", "TEXT"],
+      // The last run's model, tokens and cost (JSON), for the admin API
+      ["task", "run_usage", "TEXT"],
       ...REPO_COLUMN_MIGRATIONS,
     ];
     for (const [table, col, def] of migrations) {
@@ -532,21 +540,88 @@ export class CompanyDO extends DurableObject<Env> {
       return Response.json({ ok: true });
     }
 
-    // Create a one-off task and start it (admin only)
+    // Create a one-off task and start it (admin only: the owner proxy blocks
+    // it). A support task: shown as "via OpenPolsia support", never charged,
+    // and run first. mode "read" (the default) gives it only the admin_read
+    // tools; "write" all tools.
     if (url.pathname === "/tasks" && request.method === "POST") {
-      const b = await request.json<{ title: string; description?: string }>();
-      if (!b.title) return Response.json({ error: "title is required" }, { status: 400 });
+      const b = await request.json<{ title?: unknown; description?: unknown; mode?: unknown }>().catch(() => ({}) as Record<string, unknown>);
+      const title = typeof b.title === "string" ? b.title.trim().slice(0, 300) : "";
+      if (!title) return Response.json({ error: "title is required" }, { status: 400 });
+      if (b.mode !== undefined && b.mode !== "read" && b.mode !== "write") {
+        return Response.json({ error: 'mode must be "read" or "write"' }, { status: 400 });
+      }
+      const mode = b.mode === "write" ? "write" : "read";
       const id = crypto.randomUUID();
       sql.exec(
-        "INSERT INTO task (id, title, description, status, created_at) VALUES (?, ?, ?, 'todo', ?)",
+        "INSERT INTO task (id, title, description, status, source, scope, created_at) VALUES (?, ?, ?, 'todo', 'support', ?, ?)",
         id,
-        b.title,
-        b.description || "",
+        title,
+        typeof b.description === "string" ? b.description.slice(0, 20_000) : "",
+        mode === "read" ? SUPPORT_SCOPE.read : SUPPORT_SCOPE.write,
         new Date().toISOString()
       );
       this.notifySSE("update", { type: "task" });
       await this.ctx.storage.setAlarm(Date.now() + 1000);
-      return Response.json({ id });
+      return Response.json({ id, mode });
+    }
+
+    // --- Admin API (internal: the owner proxy blocks /admin/) ---
+    // POST /admin/chat: one chat turn of the company AI for OpenPolsia
+    // support or evals (see adminChat)
+    if (url.pathname === "/admin/chat" && request.method === "POST") {
+      const b = await request.json<AdminChatRequest>().catch(() => null);
+      if (!b || typeof b !== "object") return Response.json({ error: "message is required" }, { status: 400 });
+      const out = await this.adminChat(b);
+      return Response.json(out.body, { status: out.status });
+    }
+    // GET /admin/task/:id: a task and its log (tool calls, results, text)
+    const adminTask = url.pathname.match(/^\/admin\/task\/([^/]+)$/);
+    if (adminTask && request.method === "GET") {
+      const task = [...sql.exec("SELECT * FROM task WHERE id = ?", adminTask[1])][0];
+      if (!task) return Response.json({ error: "Task not found" }, { status: 404 });
+      const messages = [...sql.exec("SELECT id, role, type, content, created_at FROM chat_message WHERE task_id = ? ORDER BY created_at ASC", adminTask[1])];
+      return Response.json({ task, messages });
+    }
+    // POST /admin/eval-init: an eval company (evals.ts): its metadata and
+    // optional seed documents; no setup tasks, no routines, nothing runs
+    if (url.pathname === "/admin/eval-init" && request.method === "POST") {
+      const b = await request.json<{
+        companyId: string;
+        companySlug: string;
+        companyName: string;
+        userEmail?: string;
+        userName?: string;
+        documents?: { title?: unknown; content?: unknown }[];
+      }>();
+      if (!b?.companyId) return Response.json({ error: "companyId is required" }, { status: 400 });
+      const docs = (Array.isArray(b.documents) ? b.documents : []).slice(0, 20);
+      for (const d of docs) {
+        if (typeof d?.title !== "string" || !d.title.trim() || typeof d.content !== "string") {
+          return Response.json({ error: "documents need a title and text content" }, { status: 400 });
+        }
+        if (d.content.length > 1_500_000) return Response.json({ error: `document ${d.title} is too large` }, { status: 400 });
+      }
+      await this.ctx.storage.put({
+        companyId: b.companyId,
+        companySlug: b.companySlug,
+        companyName: b.companyName,
+        userEmail: b.userEmail || "",
+        userName: b.userName || "",
+        evalCompany: true,
+        // No weekly update, email or growth routine (ensureInit adds them otherwise)
+        weeklyRoutineAdded: true,
+        emailRoutineAdded: true,
+        growthRoutineAdded: true,
+        ownerReturned: true,
+        setupRedoneForOwner: true
+      });
+      this.evalKnown = true;
+      const now = new Date().toISOString();
+      for (const d of docs) {
+        sql.exec("INSERT INTO document (id, title, content, created_at) VALUES (?, ?, ?, ?)", crypto.randomUUID(), String(d.title).trim(), d.content, now);
+      }
+      return Response.json({ ok: true, documents: docs.length });
     }
 
     // GET /analytics?app=<name>&env=production|preview&days=7|30 — one app's
@@ -745,7 +820,8 @@ export class CompanyDO extends DurableObject<Env> {
           sql,
           resendApiKey: this.env.RESEND_API_KEY,
           companySlug: await this.slug(request),
-          companyName: request.headers.get("x-company-name") || ((await this.ctx.storage.get("companyName")) as string) || "Open Polsia"
+          companyName: request.headers.get("x-company-name") || ((await this.ctx.storage.get("companyName")) as string) || "Open Polsia",
+          mailDryRun: await this.isEvalCompany()
         },
         cardMatch[1],
         String(b.action || ""),
@@ -890,7 +966,8 @@ export class CompanyDO extends DurableObject<Env> {
     if (taskMsgsMatch && request.method === "GET") {
       const taskId = taskMsgsMatch[1];
       const messages = [...sql.exec(
-        "SELECT * FROM chat_message WHERE task_id = ? ORDER BY created_at ASC",
+        // (a support task's error rows are for the admin API only)
+        "SELECT * FROM chat_message WHERE task_id = ? AND type != 'error' ORDER BY created_at ASC",
         taskId
       )];
       return Response.json({ messages });
@@ -904,6 +981,9 @@ export class CompanyDO extends DurableObject<Env> {
       if (!task) return Response.json({ error: "Task not found" }, { status: 404 });
       if (task.status !== "failed") return Response.json({ error: "Only failed tasks can be retried" }, { status: 400 });
 
+      // A retried support task is the founder's own task now: charged and
+      // gated like any other (support-tasks.ts)
+      makeNormalTask(sql, taskId);
       sql.exec("UPDATE task SET status = 'todo', next_run_at = NULL, attempts = 0 WHERE id = ?", taskId);
       await this.ctx.storage.setAlarm(Date.now() + 1000);
       return Response.json({ ok: true });
@@ -1092,34 +1172,8 @@ export class CompanyDO extends DurableObject<Env> {
       crypto.randomUUID(), "user", content, source || null, new Date().toISOString()
     );
 
-    // Build message history from last 20 messages for context
-    // Filter out task execution messages (they have task_id set) to avoid
-    // consecutive assistant messages which break Anthropic's alternating role requirement
-    const rawHistory = [...sql.exec(
-      "SELECT role, content, source FROM chat_message WHERE type = 'message' AND task_id IS NULL ORDER BY created_at ASC"
-    )].map((m: any) => ({
-      role: (m.role === "user" ? "user" : "assistant") as "user" | "assistant",
-      content:
-        m.role === "user" && m.source === "email" && m.content
-          ? `(The founder sent this by email; your reply is emailed back to them.)\n${m.content}`
-          : (m.content as string) || "",
-    }))
-      // Empty replies (e.g. from the outage, or a run that only used tools)
-      // are rejected by the API and would break every later chat.
-      .filter((m) => m.content.trim() !== "")
-      .slice(-20);
-    // The conversation must start with the founder's message
-    while (rawHistory.length && rawHistory[0].role !== "user") rawHistory.shift();
-
-    // Merge consecutive same-role messages as a safety net
-    const history: Array<{ role: "user" | "assistant"; content: string }> = [];
-    for (const msg of rawHistory) {
-      if (history.length > 0 && history[history.length - 1].role === msg.role) {
-        history[history.length - 1].content += "\n\n" + msg.content;
-      } else {
-        history.push({ ...msg });
-      }
-    }
+    const evalCompany = await this.isEvalCompany();
+    const history = buildChatHistory(sql, undefined, evalCompany);
 
     const companyUserId = meta.companyUserId;
     const billingRow = companyUserId ? await this.env.DB.prepare(
@@ -1161,6 +1215,7 @@ export class CompanyDO extends DurableObject<Env> {
       onDataChange: (type) => this.onTaskData(type),
       apps: this.apps,
       env: this.env,
+      mailDryRun: evalCompany,
     };
 
     // Create a streaming placeholder message
@@ -1174,6 +1229,73 @@ export class CompanyDO extends DurableObject<Env> {
     // The apps prompt shows the same plan limits that deploys enforce
     await this.apps.tier();
     return { response: runOperator(opCtx, history, streamMsgId), streamMsgId };
+  }
+
+  /** An eval company (evals.ts, made by POST /admin/api/eval/company). */
+  private async isEvalCompany(): Promise<boolean> {
+    if (this.evalKnown !== null) return this.evalKnown;
+    if ((await this.ctx.storage.get("evalCompany")) === true) return (this.evalKnown = true);
+    // Also from D1 (eval_company), in case the flag never reached this
+    // object; only a definite answer is kept
+    const companyId = (await this.ctx.storage.get("companyId")) as string | undefined;
+    if (!companyId) return false;
+    try {
+      const row = await this.env.DB.prepare(`SELECT 1 AS e FROM eval_company WHERE id = ?`).bind(companyId).first();
+      this.evalKnown = !!row;
+      if (row) await this.ctx.storage.put("evalCompany", true);
+    } catch {
+      // No eval_company table yet (migration 0025): no eval companies either
+      return false;
+    }
+    return this.evalKnown;
+  }
+  private evalKnown: boolean | null = null;
+
+  /** One chat turn from the admin API (OpenPolsia support or evals; see
+   *  admin-run.ts for the read/write and persist rules). It takes an AI
+   *  slot like a task (slots.ts), or answers 429 when none is free. */
+  private async adminChat(b: AdminChatRequest): Promise<{ status: number; body: Record<string, unknown> }> {
+    const parsed = parseAdminChat(b);
+    if ("error" in parsed) return { status: 400, body: { error: parsed.error } };
+    const storage = this.ctx.storage;
+    const request: AdminChatRequest = {
+      ...b,
+      companyId: b.companyId || ((await storage.get("companyId")) as string) || "unknown",
+      companySlug: b.companySlug || ((await storage.get("companySlug")) as string) || "unknown",
+      companyName: b.companyName || ((await storage.get("companyName")) as string) || "Unknown Company",
+      ownerEmail: b.ownerEmail || ((await storage.get("userEmail")) as string) || undefined,
+      ownerName: b.ownerName || ((await storage.get("userName")) as string) || undefined
+    };
+    const db = this.env.DB;
+    const slot = await acquireAiSlot(db, request.companyId!);
+    if (slot === null) {
+      return { status: 429, body: { error: "All AI slots are busy (slots.ts). Try again in a minute.", retryAfterMs: slotRetryDelayMs() } };
+    }
+    try {
+      await this.apps.tier();
+      return await adminChatTurn({
+        sql: this.ctx.storage.sql,
+        db: this.env.DB,
+        base: {
+          ai: this.env.AI,
+          artifacts: this.env.ARTIFACTS,
+          resendApiKey: this.env.RESEND_API_KEY,
+          anthropicApiKey: this.env.ANTHROPIC_API_KEY,
+          parallelApiKey: this.env.PARALLEL_API_KEY,
+          apps: this.apps,
+          env: this.env,
+          onMetadataUpdate: async (updates) => {
+            if (updates.slug) await storage.put("companySlug", updates.slug);
+            if (updates.name) await storage.put("companyName", updates.name);
+          }
+        },
+        request,
+        evalCompany: await this.isEvalCompany(),
+        notify: (type) => this.onTaskData(type)
+      });
+    } finally {
+      await releaseAiSlot(db, slot);
+    }
   }
 
   /** The founder emailed the company: run it as a chat turn (no browser
@@ -1240,7 +1362,7 @@ export class CompanyDO extends DurableObject<Env> {
       const references = [...String(b.references || "").matchAll(/<[^<>\s]{1,250}>/g)].map((m) => m[0]).slice(-10);
       if (messageId && !references.includes(messageId)) references.push(messageId);
       const out = await sendCompanyEmail(
-        { sql, resendApiKey: this.env.RESEND_API_KEY, companySlug: company.slug, companyName: company.name },
+        { sql, resendApiKey: this.env.RESEND_API_KEY, companySlug: company.slug, companyName: company.name, mailDryRun: await this.isEvalCompany() },
         {
           to: company.email,
           subject: !subject || subject === "(no subject)" ? "Re: your email" : /^re:/i.test(subject) ? subject : `Re: ${subject}`,
@@ -1344,9 +1466,12 @@ export class CompanyDO extends DurableObject<Env> {
     const sql = this.ctx.storage.sql;
     const now = new Date().toISOString();
 
-    // Pick the next due task: todo and either no next_run_at or next_run_at <= now
+    // Pick the next due task: todo and either no next_run_at or next_run_at
+    // <= now. Tasks from OpenPolsia support (the admin API) first: the
+    // founder's tasks may be waiting for credits or an active plan
     const task = [...sql.exec(
-      `SELECT * FROM task WHERE ${RUNNABLE_TASK_SQL} AND (next_run_at IS NULL OR next_run_at <= ?) ORDER BY created_at ASC LIMIT 1`,
+      `SELECT * FROM task WHERE ${RUNNABLE_TASK_SQL} AND (next_run_at IS NULL OR next_run_at <= ?)
+        ORDER BY CASE WHEN source = 'support' THEN 0 ELSE 1 END, created_at ASC LIMIT 1`,
       now
     )][0] as any;
 
@@ -1381,11 +1506,18 @@ export class CompanyDO extends DurableObject<Env> {
 
     const subscriptionActive = billingRow?.subscription_status === "active";
     const taskCreditsRemaining = (billingRow?.task_credits ?? 50) - (billingRow?.tasks_used ?? 0);
+    // A task from OpenPolsia support (admin API) on its one privileged run
+    // (support-tasks.ts): runs whatever the plan, credits or active flag
+    // say, and is never charged to the founder. After that run, or once the
+    // founder changed or retried it, it is a normal task.
+    const privilege = supportPrivilege(task);
+    const support = !!privilege;
+    const evalCompany = await this.isEvalCompany();
 
     // A subscriber's inactive company (see plan.ts): nothing runs, no AI
     // call, no credit, and no new alarm. Making it active (or leaving the
     // subscription) wakes it through /wake.
-    if (subscriptionActive && companyRow && companyRow.active !== 1) return;
+    if (!support && subscriptionActive && companyRow && companyRow.active !== 1) return;
 
     // The daily customer email routine runs only for trial and paid
     // companies, only when emails wait, and only when the founder has room
@@ -1419,7 +1551,7 @@ export class CompanyDO extends DurableObject<Env> {
     }
 
     // Skip task if no subscription and no free credits remaining
-    if (!subscriptionActive && taskCreditsRemaining <= 0) {
+    if (!support && !subscriptionActive && taskCreditsRemaining <= 0) {
       sql.exec("UPDATE task SET status = 'todo' WHERE id = ?", task.id);
       return;
     }
@@ -1452,11 +1584,16 @@ export class CompanyDO extends DurableObject<Env> {
       parallelApiKey: this.env.PARALLEL_API_KEY,
       userEmail,
       userName,
-      subscriptionActive: subscriptionActive || taskCreditsRemaining > 0,
+      subscriptionActive: support || subscriptionActive || taskCreditsRemaining > 0,
       paidSubscriber: subscriptionActive,
       setupTask: task.setup === 1,
-      // The customer email routine reads untrusted mail: only mail tools
-      toolScope: task.routine === EMAIL_REPLIES_ROUTINE ? "email_replies" : undefined,
+      // The customer email routine reads untrusted mail: only mail tools.
+      // A support task: the mode it was made with (read: admin_read)
+      toolScope: privilege
+        ? privilege.mode === "read" ? "admin_read" : undefined
+        : task.routine === EMAIL_REPLIES_ROUTINE ? "email_replies" : undefined,
+      supportRun: privilege ? { mode: privilege.mode, asFounder: evalCompany, followUps: privilege.followUps } : undefined,
+      mailDryRun: evalCompany,
       taskCreditsRemaining,
       onMetadataUpdate: async (updates) => {
         if (updates.slug) await storage.put("companySlug", updates.slug);
@@ -1465,7 +1602,8 @@ export class CompanyDO extends DurableObject<Env> {
       onDataChange: (type) => this.onTaskData(type),
       apps: this.apps,
       env: this.env,
-      onTaskCreditUsed: ownerUserId ? async () => {
+      // Support tasks are never charged to the founder
+      onTaskCreditUsed: ownerUserId && !support ? async () => {
         await this.env.DB.prepare(
           `UPDATE user_billing SET tasks_used = tasks_used + 1 WHERE user_id = ?`
         ).bind(ownerUserId).run();
@@ -1490,8 +1628,12 @@ export class CompanyDO extends DurableObject<Env> {
         description += "\n\n" + run.text;
         growthVerdictDue = run.verdictDue;
       }
-      await executeOperatorTask(opCtx, task.id, task.title, description);
+      const run = await executeOperatorTask(opCtx, task.id, task.title, description);
       if (growthVerdictDue) await this.ctx.storage.put("growthVerdictAt", Date.now());
+      // The run's model, tokens and cost (the admin API's task log), and a
+      // support task's one privileged run is used up
+      sql.exec("UPDATE task SET run_usage = ? WHERE id = ?", JSON.stringify(run.usage), task.id);
+      if (support) useUpSupportPrivilege(sql, task.id);
 
       const intervalMs = this.getRecurrenceMs(task.recurrence);
       if (intervalMs) {
@@ -1504,7 +1646,7 @@ export class CompanyDO extends DurableObject<Env> {
       } else {
         sql.exec("UPDATE task SET status = 'completed', attempts = 0 WHERE id = ?", task.id);
       }
-      await recordTaskEvent(this.env.DB, { ...outcome, status: "completed" });
+      if (!support) await recordTaskEvent(this.env.DB, { ...outcome, status: "completed" });
       this.notifySSE("update", { type: "task" });
     } catch (e) {
       const attempts = Number(task.attempts) || 0;
@@ -1536,8 +1678,20 @@ export class CompanyDO extends DurableObject<Env> {
         }
       } else {
         console.error("task failed", String(e).slice(0, 300));
-        await recordFailure(this.env.DB, companyId, "task_failed", String((e as any)?.message ?? e));
-        await recordTaskEvent(this.env.DB, { ...outcome, status: "failed" });
+        // A support task's error, for the admin API's task log (type
+        // "error": the dashboard doesn't show it), the cost of the steps
+        // that finished, and its privileged run is used up
+        if (support) {
+          sql.exec(
+            "INSERT INTO chat_message (id, role, type, content, task_id, created_at) VALUES (?, 'assistant', 'error', ?, ?, ?)",
+            crypto.randomUUID(), String((e as any)?.message ?? e).slice(0, 1000), task.id, new Date().toISOString()
+          );
+          const usage = (e as any)?.usage;
+          if (usage) sql.exec("UPDATE task SET run_usage = ? WHERE id = ?", JSON.stringify(usage), task.id);
+          useUpSupportPrivilege(sql, task.id);
+        }
+        if (!support) await recordFailure(this.env.DB, companyId, "task_failed", String((e as any)?.message ?? e));
+        if (!support) await recordTaskEvent(this.env.DB, { ...outcome, status: "failed" });
         if (intervalMs) {
           // A routine (like the weekly founder update) doesn't stop for good:
           // it runs again at its next time

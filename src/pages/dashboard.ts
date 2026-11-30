@@ -1030,7 +1030,7 @@ ${activateModal}
         var cls = m.role === 'user' ? 'chat-user' : 'chat-agent';
         var rendered = m.role === 'user' ? esc(m.content) : renderMarkdown(m.content);
         return '<div class="chat-msg ' + cls + '">'
-          + '<div class="chat-role">' + esc(m.role) + (m.source === 'email' ? ' <span class="chat-via">via email</span>' : '') + '</div>'
+          + '<div class="chat-role">' + esc(m.role) + (m.source === 'email' ? ' <span class="chat-via">via email</span>' : m.source === 'support' ? ' <span class="chat-via">via OpenPolsia support</span>' : '') + '</div>'
           + '<div class="chat-text rendered-md">' + rendered + '</div>'
           + '</div>';
       }).join('');

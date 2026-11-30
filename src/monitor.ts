@@ -1,5 +1,6 @@
 import type { Env } from "./types";
 import { subscriptionStats } from "./stripe";
+import { customerCompanyFilter, notEvalUser } from "./evals";
 
 // Scheduled monitoring for the owner:
 // - a daily report (revenue vs cost, tasks, failures, sign-ups)
@@ -21,20 +22,25 @@ async function sendOwnerEmail(env: Env, subject: string, html: string): Promise<
   if (!res.ok) console.error("monitor email failed", res.status, (await res.text()).slice(0, 300));
 }
 
-async function windowStats(env: Env, sinceIso: string) {
+/** Customers' numbers leave out eval companies and eval users (evals.ts).
+ *  admin_cost: AI runs from the admin API and everything eval companies
+ *  cost (money spent, so it counts in the margin). */
+export async function windowStats(env: Pick<Env, "DB">, sinceIso: string) {
+  const customer = (await customerCompanyFilter(env.DB))("company_id");
   return env.DB.prepare(
     `SELECT
        (SELECT COALESCE(SUM(amount_usd), 0) FROM revenue_event WHERE created_at >= ?1) AS revenue,
        (SELECT COUNT(*) FROM revenue_event WHERE created_at >= ?1) AS payments,
-       COALESCE(SUM(CASE WHEN kind IN ('chat','task') THEN cost_usd END), 0) AS ai_cost,
-       COALESCE(SUM(CASE WHEN kind LIKE 'parallel%' THEN cost_usd END), 0) AS parallel_cost,
-       COALESCE(SUM(CASE WHEN kind = 'task' THEN quantity END), 0) AS tasks,
-       COALESCE(SUM(CASE WHEN kind = 'task_failed' THEN 1 END), 0) AS tasks_failed,
-       COALESCE(SUM(CASE WHEN kind = 'chat' THEN quantity END), 0) AS chats,
-       COALESCE(SUM(CASE WHEN kind = 'chat_failed' THEN 1 END), 0) AS chats_failed,
-       COALESCE(SUM(cache_read_tokens), 0) AS cache_read,
-       COALESCE(SUM(input_tokens + cache_read_tokens + cache_write_tokens), 0) AS input_total,
-       (SELECT COUNT(*) FROM "user" WHERE createdAt >= ?1) AS signups
+       COALESCE(SUM(CASE WHEN kind IN ('chat','task') AND ${customer} THEN cost_usd END), 0) AS ai_cost,
+       COALESCE(SUM(CASE WHEN kind LIKE 'parallel%' AND ${customer} THEN cost_usd END), 0) AS parallel_cost,
+       COALESCE(SUM(CASE WHEN kind LIKE 'admin%' OR NOT ${customer} THEN cost_usd END), 0) AS admin_cost,
+       COALESCE(SUM(CASE WHEN kind = 'task' AND ${customer} THEN quantity END), 0) AS tasks,
+       COALESCE(SUM(CASE WHEN kind = 'task_failed' AND ${customer} THEN 1 END), 0) AS tasks_failed,
+       COALESCE(SUM(CASE WHEN kind = 'chat' AND ${customer} THEN quantity END), 0) AS chats,
+       COALESCE(SUM(CASE WHEN kind = 'chat_failed' AND ${customer} THEN 1 END), 0) AS chats_failed,
+       COALESCE(SUM(CASE WHEN ${customer} THEN cache_read_tokens END), 0) AS cache_read,
+       COALESCE(SUM(CASE WHEN ${customer} THEN input_tokens + cache_read_tokens + cache_write_tokens END), 0) AS input_total,
+       (SELECT COUNT(*) FROM "user" WHERE createdAt >= ?1 AND ${notEvalUser("id")}) AS signups
      FROM usage_event WHERE created_at >= ?1 AND estimated = 0`
   )
     .bind(sinceIso)
@@ -46,10 +52,10 @@ export async function sendDailyReport(env: Env): Promise<void> {
   const [d1, d7, active] = await Promise.all([
     windowStats(env, new Date(now - DAY).toISOString()),
     windowStats(env, new Date(now - 7 * DAY).toISOString()),
-    env.DB.prepare(`SELECT COUNT(*) n FROM user_billing WHERE subscription_status = 'active'`).first<any>()
+    env.DB.prepare(`SELECT COUNT(*) n FROM user_billing WHERE subscription_status = 'active' AND ${notEvalUser("user_id")}`).first<any>()
   ]);
   const subs = await subscriptionStats(env).catch(() => null);
-  const margin = (s: any) => s.revenue - s.ai_cost - s.parallel_cost;
+  const margin = (s: any) => s.revenue - s.ai_cost - s.parallel_cost - s.admin_cost;
   const row = (label: string, a: string, b: string) =>
     `<tr><td style="padding:4px 12px 4px 0;color:#555">${label}</td><td style="padding:4px 12px;text-align:right">${a}</td><td style="padding:4px 0 4px 12px;text-align:right">${b}</td></tr>`;
   const failing = d1.tasks_failed + d1.chats_failed > 0 && d1.tasks + d1.chats === 0;
@@ -61,6 +67,7 @@ ${failing ? '<p style="color:#b00020"><strong>Warning: AI calls are failing and 
 ${row("Revenue", usd(d1.revenue) + ` (${d1.payments})`, usd(d7.revenue) + ` (${d7.payments})`)}
 ${row("AI cost", usd(d1.ai_cost), usd(d7.ai_cost))}
 ${row("Parallel cost (est.)", usd(d1.parallel_cost), usd(d7.parallel_cost))}
+${row("Admin &amp; evals (not customers)", usd(d1.admin_cost), usd(d7.admin_cost))}
 ${row("<strong>Margin</strong>", `<strong>${usd(margin(d1))}</strong>`, `<strong>${usd(margin(d7))}</strong>`)}
 ${row("Tasks run / failed", `${d1.tasks} / ${d1.tasks_failed}`, `${d7.tasks} / ${d7.tasks_failed}`)}
 ${row("Chat replies / failed", `${d1.chats} / ${d1.chats_failed}`, `${d7.chats} / ${d7.chats_failed}`)}
@@ -81,7 +88,7 @@ export async function checkHealth(env: Env): Promise<void> {
   const s = await env.DB.prepare(
     `SELECT COALESCE(SUM(CASE WHEN kind IN ('task','chat') THEN 1 END), 0) ok,
             COALESCE(SUM(CASE WHEN kind IN ('task_failed','chat_failed') THEN 1 END), 0) failed
-       FROM usage_event WHERE created_at >= ? AND estimated = 0`
+       FROM usage_event WHERE created_at >= ? AND estimated = 0 AND ${(await customerCompanyFilter(env.DB))("company_id")}`
   )
     .bind(since)
     .first<any>();

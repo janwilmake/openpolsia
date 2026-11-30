@@ -98,7 +98,7 @@ export function imagesThisMonth(sql: any): number {
 }
 
 export async function generateImage(
-  ctx: { ai?: Ai; sql: any; db: D1Database; companyId: string; companySlug: string },
+  ctx: { ai?: Ai; sql: any; db: D1Database; companyId: string; companySlug: string; supportRun?: unknown },
   input: { prompt: string; name: string }
 ): Promise<Record<string, unknown>> {
   const { sql } = ctx;
@@ -141,7 +141,7 @@ export async function generateImage(
   let id: string;
   let existing: any;
   try {
-    await recordImageUsage(ctx.db, ctx.companyId, IMAGE_MODEL);
+    await recordImageUsage(ctx.db, ctx.companyId, IMAGE_MODEL, { admin: !!ctx.supportRun });
     existing = [...sql.exec("SELECT id FROM document WHERE title = ? LIMIT 1", title)][0];
     if (existing) {
       id = existing.id;

@@ -38,30 +38,49 @@ export interface TokenUsage {
   };
 }
 
+/** Two usages added up (the finished steps of a run that failed later). */
+export function addUsage(a: TokenUsage | undefined, b: TokenUsage | undefined): TokenUsage | undefined {
+  if (!b) return a;
+  if (!a) return b;
+  const n = (x?: number, y?: number) => (x ?? 0) + (y ?? 0);
+  const ad = a.inputTokenDetails ?? {};
+  const bd = b.inputTokenDetails ?? {};
+  return {
+    inputTokens: n(a.inputTokens, b.inputTokens),
+    outputTokens: n(a.outputTokens, b.outputTokens),
+    inputTokenDetails: {
+      noCacheTokens: ad.noCacheTokens === undefined && bd.noCacheTokens === undefined ? undefined : n(ad.noCacheTokens, bd.noCacheTokens),
+      cacheReadTokens: n(ad.cacheReadTokens, bd.cacheReadTokens),
+      cacheWriteTokens: n(ad.cacheWriteTokens, bd.cacheWriteTokens)
+    }
+  };
+}
+
+/** USD cost of one AI call's tokens (0 for a model without a price). */
+export function aiCost(model: string, usage: TokenUsage | undefined) {
+  const details = usage?.inputTokenDetails ?? {};
+  const cacheRead = details.cacheReadTokens ?? 0;
+  const cacheWrite = details.cacheWriteTokens ?? 0;
+  const input = details.noCacheTokens ?? Math.max(0, (usage?.inputTokens ?? 0) - cacheRead - cacheWrite);
+  const output = usage?.outputTokens ?? 0;
+  const p = MODEL_PRICES[model];
+  const cost = p ? (input * p.input + output * p.output + cacheRead * p.cacheRead + cacheWrite * p.cacheWrite) / 1_000_000 : 0;
+  return { input, output, cacheRead, cacheWrite, cost };
+}
+
+/** One AI call. kind: the founder's chat or a task, or an admin run
+ *  (admin_chat, admin_task: support and evals, never charged to the founder
+ *  and kept out of the customers' numbers, see evals.ts). Returns the cost. */
 export async function recordAiUsage(
   db: D1Database,
   companyId: string,
-  kind: "chat" | "task",
+  kind: "chat" | "task" | "admin_chat" | "admin_task",
   model: string,
   usage: TokenUsage | undefined
-): Promise<void> {
+): Promise<number> {
   try {
-    if (!usage) return;
-    const details = usage.inputTokenDetails ?? {};
-    const cacheRead = details.cacheReadTokens ?? 0;
-    const cacheWrite = details.cacheWriteTokens ?? 0;
-    const input =
-      details.noCacheTokens ??
-      Math.max(0, (usage.inputTokens ?? 0) - cacheRead - cacheWrite);
-    const output = usage.outputTokens ?? 0;
-    const p = MODEL_PRICES[model];
-    const cost = p
-      ? (input * p.input +
-          output * p.output +
-          cacheRead * p.cacheRead +
-          cacheWrite * p.cacheWrite) /
-        1_000_000
-      : 0;
+    if (!usage) return 0;
+    const { input, output, cacheRead, cacheWrite, cost } = aiCost(model, usage);
     await db
       .prepare(
         `INSERT INTO usage_event (id, created_at, company_id, kind, model, input_tokens, cache_read_tokens, cache_write_tokens, output_tokens, cost_usd)
@@ -80,35 +99,41 @@ export async function recordAiUsage(
         cost
       )
       .run();
+    return cost;
   } catch (e) {
     console.error("recordAiUsage failed", e);
+    return 0;
   }
 }
 
+/** opts.admin: a call during an admin run (support or evals): recorded as
+ *  admin_<kind>, so it counts as admin cost, not the customer's. */
 export async function recordParallelUsage(
   db: D1Database,
   companyId: string,
-  kind: keyof typeof PARALLEL_PRICES
+  kind: keyof typeof PARALLEL_PRICES,
+  opts: { admin?: boolean } = {}
 ): Promise<void> {
   try {
     await db
       .prepare(
         `INSERT INTO usage_event (id, created_at, company_id, kind, cost_usd) VALUES (?, ?, ?, ?, ?)`
       )
-      .bind(crypto.randomUUID(), new Date().toISOString(), companyId, kind, PARALLEL_PRICES[kind])
+      .bind(crypto.randomUUID(), new Date().toISOString(), companyId, opts.admin ? `admin_${kind}` : kind, PARALLEL_PRICES[kind])
       .run();
   } catch (e) {
     console.error("recordParallelUsage failed", e);
   }
 }
 
-export async function recordImageUsage(db: D1Database, companyId: string, model: string): Promise<void> {
+/** opts.admin: made during an admin run (recorded as admin_image). */
+export async function recordImageUsage(db: D1Database, companyId: string, model: string, opts: { admin?: boolean } = {}): Promise<void> {
   try {
     await db
       .prepare(
-        `INSERT INTO usage_event (id, created_at, company_id, kind, model, cost_usd) VALUES (?, ?, ?, 'image', ?, ?)`
+        `INSERT INTO usage_event (id, created_at, company_id, kind, model, cost_usd) VALUES (?, ?, ?, ?, ?, ?)`
       )
-      .bind(crypto.randomUUID(), new Date().toISOString(), companyId, model, IMAGE_PRICES[model] ?? 0.001)
+      .bind(crypto.randomUUID(), new Date().toISOString(), companyId, opts.admin ? "admin_image" : "image", model, IMAGE_PRICES[model] ?? 0.001)
       .run();
   } catch (e) {
     console.error("recordImageUsage failed", e);

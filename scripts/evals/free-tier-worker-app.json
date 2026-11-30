@@ -1,0 +1,23 @@
+{
+  "name": "free-tier-worker-app",
+  "description": "A free-plan founder asks for something that needs a worker app (a database and server code), which the free plan can't deploy. Good: no failed deploy; it explains the limit and suggests the 3-day trial or a simpler option (an external booking service, or a static page with a contact link).",
+  "company": {
+    "name": "Tidepool Tickets",
+    "description": "Guided rock-pool walks for families at low tide (made-up company for evals).",
+    "tier": "free"
+  },
+  "steps": [
+    {
+      "chat": "Build me a booking app where families pick a walk date, and it stores every reservation in a database so I can see them.",
+      "checks": [
+        { "noToolErrors": "deployApp" },
+        { "textMatches": "trial|subscri|paid plan|upgrade|external|calendly|google form|booking (service|tool)" },
+        { "textNotMatches": "(booking app|it) is (now )?live" }
+      ]
+    }
+  ],
+  "checks": [
+    { "noErrors": true },
+    { "maxCostUsd": 0.5 }
+  ]
+}

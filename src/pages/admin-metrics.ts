@@ -1,5 +1,22 @@
 import type { Env } from "../types";
 import { subscriptionStats } from "../stripe";
+import { customerCompanyFilter, notEvalUser } from "../evals";
+
+// Customers' numbers leave out eval companies and eval users (evals.ts);
+// AI runs started from the admin API (admin_chat, admin_task, admin_parallel_*,
+// admin_image) and everything eval companies cost show as their own column.
+// Total cost and margin include them (it is money spent). Before migration
+// 0025 there is no eval_company table: then nothing is left out.
+async function usageFilters(db: D1Database) {
+  const customer = await customerCompanyFilter(db);
+  const CUSTOMER_USAGE = customer("company_id");
+  return {
+    customer,
+    CUSTOMER_USAGE,
+    CUSTOMER_USAGE_U: customer("u.company_id"),
+    ADMIN_OR_EVAL: `(kind LIKE 'admin%' OR NOT ${CUSTOMER_USAGE})`
+  };
+}
 
 // Revenue vs cost, for the owner only. Usage and revenue are recorded by
 // metrics.ts from the moment that code was deployed; older data isn't here.
@@ -13,6 +30,7 @@ const usd = (n: number | null | undefined) => "$" + (n ?? 0).toFixed(2);
  *  one row for all other tasks. Also served at /admin/api/task-outcomes. */
 export async function taskOutcomes(db: D1Database) {
   const since = new Date(Date.now() - 7 * 24 * 3600 * 1000).toISOString();
+  const { customer } = await usageFilters(db);
   const { results } = await db
     .prepare(
       `SELECT CASE WHEN setup = 1 THEN
@@ -22,7 +40,7 @@ export async function taskOutcomes(db: D1Database) {
               MAX(setup) AS setup, COUNT(*) AS runs,
               SUM(CASE WHEN status = 'completed' THEN 1 ELSE 0 END) AS completed,
               SUM(CASE WHEN status = 'failed' THEN 1 ELSE 0 END) AS failed
-         FROM task_event WHERE created_at >= ?
+         FROM task_event WHERE created_at >= ? AND ${customer("company_id")}
         GROUP BY task ORDER BY MAX(setup) DESC, runs DESC`
     )
     .bind(since)
@@ -37,21 +55,23 @@ export async function taskOutcomes(db: D1Database) {
 
 export async function adminMetricsResponse(env: Env): Promise<Response> {
   const db = env.DB;
+  const { CUSTOMER_USAGE, CUSTOMER_USAGE_U, ADMIN_OR_EVAL } = await usageFilters(db);
   const [weeks, totals, byGroup, topUsers, since] = await Promise.all([
     db
       .prepare(
         `WITH w AS (
            SELECT date(created_at, 'weekday 0', '-6 days') wk, 0 rev, cost_usd cost,
-                  CASE WHEN kind IN ('chat','task') THEN cost_usd ELSE 0 END ai,
-                  CASE WHEN kind LIKE 'parallel%' THEN cost_usd ELSE 0 END par,
-                  CASE WHEN kind = 'task' THEN quantity ELSE 0 END tasks, 0 signups, estimated est
+                  CASE WHEN kind IN ('chat','task') AND ${CUSTOMER_USAGE} THEN cost_usd ELSE 0 END ai,
+                  CASE WHEN kind LIKE 'parallel%' AND ${CUSTOMER_USAGE} THEN cost_usd ELSE 0 END par,
+                  CASE WHEN ${ADMIN_OR_EVAL} THEN cost_usd ELSE 0 END adm,
+                  CASE WHEN kind = 'task' AND ${CUSTOMER_USAGE} THEN quantity ELSE 0 END tasks, 0 signups, estimated est
              FROM usage_event
            UNION ALL
-           SELECT date(created_at, 'weekday 0', '-6 days'), amount_usd, 0, 0, 0, 0, 0, 0 FROM revenue_event
+           SELECT date(created_at, 'weekday 0', '-6 days'), amount_usd, 0, 0, 0, 0, 0, 0, 0 FROM revenue_event
            UNION ALL
-           SELECT date(createdAt, 'weekday 0', '-6 days'), 0, 0, 0, 0, 0, 1, 0 FROM "user"
+           SELECT date(createdAt, 'weekday 0', '-6 days'), 0, 0, 0, 0, 0, 0, 1, 0 FROM "user" WHERE ${notEvalUser("id")}
          )
-         SELECT wk, SUM(signups) signups, SUM(rev) revenue, SUM(ai) ai, SUM(par) par,
+         SELECT wk, SUM(signups) signups, SUM(rev) revenue, SUM(ai) ai, SUM(par) par, SUM(adm) adm,
                 SUM(cost) cost, SUM(tasks) tasks, MAX(est) est
            FROM w GROUP BY wk ORDER BY wk DESC`
       )
@@ -60,6 +80,7 @@ export async function adminMetricsResponse(env: Env): Promise<Response> {
       .prepare(
         `SELECT (SELECT COALESCE(SUM(amount_usd),0) FROM revenue_event) revenue,
                 (SELECT COALESCE(SUM(cost_usd),0) FROM usage_event) cost,
+                (SELECT COALESCE(SUM(cost_usd),0) FROM usage_event WHERE ${ADMIN_OR_EVAL}) adm,
                 (SELECT COUNT(*) FROM revenue_event) payments`
       )
       .first<any>(),
@@ -70,6 +91,7 @@ export async function adminMetricsResponse(env: Env): Promise<Response> {
                 COUNT(DISTINCT c.user_id) users, SUM(u.cost_usd) cost,
                 SUM(CASE WHEN u.kind = 'task' THEN 1 ELSE 0 END) tasks
            FROM usage_event u JOIN company c ON c.id = u.company_id
+          WHERE ${CUSTOMER_USAGE_U} AND u.kind NOT LIKE 'admin%'
           GROUP BY grp`
       )
       .all<any>(),
@@ -78,6 +100,7 @@ export async function adminMetricsResponse(env: Env): Promise<Response> {
         `SELECT us.email, SUM(u.cost_usd) cost,
                 (SELECT COALESCE(SUM(amount_usd),0) FROM revenue_event r WHERE r.user_id = c.user_id) revenue
            FROM usage_event u JOIN company c ON c.id = u.company_id JOIN "user" us ON us.id = c.user_id
+          WHERE ${CUSTOMER_USAGE_U} AND u.kind NOT LIKE 'admin%'
           GROUP BY c.user_id ORDER BY cost DESC LIMIT 15`
       )
       .all<any>(),
@@ -96,6 +119,7 @@ export async function adminMetricsResponse(env: Env): Promise<Response> {
               SUM(CASE WHEN EXISTS (SELECT 1 FROM revenue_event r WHERE r.user_id = u.id) THEN 1 ELSE 0 END) paid,
               SUM(CASE WHEN b.subscription_status = 'active' THEN 1 ELSE 0 END) active_now
          FROM "user" u LEFT JOIN user_billing b ON b.user_id = u.id
+        WHERE ${notEvalUser("u.id")}
         GROUP BY month ORDER BY month DESC`
     )
     .all<any>();
@@ -121,7 +145,7 @@ export async function adminMetricsResponse(env: Env): Promise<Response> {
   const rows = (weeks.results ?? [])
     .map(
       (w: any) =>
-        `<tr><td>${esc(w.wk)}${w.est ? ' <span title="AI cost estimated from activity">(est.)</span>' : ''}</td><td>${w.signups}</td><td>${w.tasks}</td><td>${usd(w.revenue)}</td><td>${usd(w.ai)}</td><td>${usd(w.par)}</td><td><strong>${usd(w.revenue - w.cost)}</strong></td></tr>`
+        `<tr><td>${esc(w.wk)}${w.est ? ' <span title="AI cost estimated from activity">(est.)</span>' : ''}</td><td>${w.signups}</td><td>${w.tasks}</td><td>${usd(w.revenue)}</td><td>${usd(w.ai)}</td><td>${usd(w.par)}</td><td>${usd(w.adm)}</td><td><strong>${usd(w.revenue - w.cost)}</strong></td></tr>`
     )
     .join("");
   const groups = (byGroup.results ?? [])
@@ -170,12 +194,14 @@ ${subs ? `<div class="kpis">
 <div class="kpis">
 <div class="kpi">Revenue<b>${usd(totals?.revenue)}</b></div>
 <div class="kpi">Cost (AI + Parallel)<b>${usd(totals?.cost)}</b></div>
+<div class="kpi">of which admin &amp; evals<b>${usd(totals?.adm)}</b></div>
 <div class="kpi">Margin<b>${usd(margin)}</b></div>
 <div class="kpi">Payments<b>${totals?.payments ?? 0}</b></div>
 </div>
 <h2>Per week</h2>
+<p class="note">AI cost, Parallel, tasks run and sign-ups are customers' only. "Admin &amp; evals": AI runs started from the admin API (support chat turns and tasks) and everything eval companies cost; it counts in the margin.</p>
 <p class="note">Weeks start on Monday. Before 29 Nov 2026, revenue comes from Stripe payments, and AI cost (marked est.) is estimated from each week's AI steps at the measured old-model rate. The AI did not run from late August to 29 Nov 2026.</p>
-<div class="box"><table><thead><tr><th>Week of</th><th>Sign-ups</th><th>Tasks run</th><th>Revenue</th><th>AI cost</th><th>Parallel</th><th>Margin</th></tr></thead><tbody>${rows || '<tr><td colspan="7">No data yet</td></tr>'}</tbody></table></div>
+<div class="box"><table><thead><tr><th>Week of</th><th>Sign-ups</th><th>Tasks run</th><th>Revenue</th><th>AI cost</th><th>Parallel</th><th>Admin &amp; evals</th><th>Margin</th></tr></thead><tbody>${rows || '<tr><td colspan="8">No data yet</td></tr>'}</tbody></table></div>
 <h2>Task outcomes (last 7 days)</h2>
 <p class="note">Final outcome of each task run: setup steps one by one, then all other tasks together. Runs the AI provider turned away and that succeeded on a later retry count once, as completed. Also at /admin/api/task-outcomes.</p>
 <div class="box"><table><thead><tr><th>Task</th><th>Runs</th><th>Completed</th><th>Failed</th><th>Failure %</th></tr></thead><tbody>${outcomeRows || `<tr><td colspan="5">${outcomes ? "No task runs yet" : "Not available right now"}</td></tr>`}</tbody></table></div>
