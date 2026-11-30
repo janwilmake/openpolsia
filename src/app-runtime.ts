@@ -10,6 +10,8 @@
 // - Both capture the app's console lines and uncaught exceptions (see
 //   LOG_CAPTURE_JS and app-logs.ts) and hand them to the company DO with the
 //   response, in LOG_HEADER / EXC_HEADER.
+// - Both answer the internal "scheduled" operation (SCHEDULED_JS): a run of
+//   the app's scheduled handler for one of its crons (app-crons.ts).
 // - runtimeModuleSource(): "./__openpolsia.js", a helper module an app may
 //   import: serveFiles(request) serves the app's own files (as a static app
 //   would), handleSignup(request, sql) saves a sign-up form in the app's
@@ -20,7 +22,7 @@
 // removes them, so only the company DO can send an internal operation.
 
 /** Bump when the wrapper or the runtime module changes (part of the loader id). */
-export const RUNTIME_VERSION = "r4";
+export const RUNTIME_VERSION = "r5";
 
 export const WRAPPER_MODULE = "__openpolsia_main.js";
 export const RUNTIME_MODULE = "__openpolsia.js";
@@ -223,17 +225,59 @@ function __crash(e) {
 }
 `;
 
+/** Internal operation: run the app's scheduled handler for one cron
+ *  (app-crons.ts, CompanyApps.runCron in apps.ts). */
+export const SCHEDULED_OP = "scheduled";
+const NO_SCHEDULED_HANDLER = "This app has crons but no scheduled handler: export default { async scheduled(event, env, ctx) { ... } }, or a method async scheduled(event) { ... } in class App.";
+
+/** The scheduled operation inside the app's sandbox (both wrappers): the
+ *  body {name, cron, scheduledTime} becomes the event ({name,
+ *  scheduledTime, cron, type, noRetry()}); `call` runs the app's handler
+ *  (null: there is none) and gets a waitUntil: work handed to a plain
+ *  app's ctx.waitUntil is awaited as part of the run (within its time
+ *  limit; a rejection fails the run). Answers {ok} or {ok: false, error},
+ *  with the console lines of the run; a throw is logged as an exception,
+ *  like a request's. */
+const SCHEDULED_JS = `async function __scheduled(request, call) {
+  let body = {};
+  try { body = await request.json(); } catch (e) {}
+  const event = { type: "scheduled", name: String(body.name || ""), cron: String(body.cron || ""), scheduledTime: Number(body.scheduledTime) || Date.now(), noRetry: function () {} };
+  let out;
+  if (typeof call !== "function") out = { ok: false, error: ${JSON.stringify(NO_SCHEDULED_HANDLER)}, noHandler: true };
+  else {
+    const pending = [];
+    const waitUntil = function (p) { pending.push(Promise.resolve(p)); };
+    try {
+      await call(event, waitUntil);
+      while (pending.length) {
+        for (const r of await Promise.allSettled(pending.splice(0))) if (r.status === "rejected") throw r.reason;
+      }
+      out = { ok: true };
+    } catch (e) {
+      let text = "Error";
+      try { text = __str(e); } catch (x) {}
+      if (text.length > 4000) text = text.slice(0, 4000) + "... (" + text.length + " characters)";
+      try { __push("exception", text); } catch (x) {}
+      out = { ok: false, error: __wf(text).slice(0, 3000) };
+    }
+  }
+  return __attachLogs(new Response(JSON.stringify(out), { headers: { "content-type": "application/json" } }));
+}
+`;
+
 /** The module in front of a worker app without class App (index.js with
  *  export default { fetch }, or a WorkerEntrypoint class): the same fetch,
  *  with its console lines and exceptions captured (LOG_CAPTURE_JS). */
 export function plainWrapperSource(): string {
   return `import * as user from "./index.js";
 ${LOG_CAPTURE_JS}
+${SCHEDULED_JS}
 const target = user.default;
 let Main;
 if (typeof target === "function") {
   Main = class extends target {
     async fetch(request) {
+      if (request.headers.get("${OP_HEADER}") === "${SCHEDULED_OP}") return __scheduled(request, typeof this.scheduled === "function" ? (event) => this.scheduled(event) : null);
       let res;
       try { res = await super.fetch(request); } catch (e) { return __crash(e); }
       return __withLogs(res);
@@ -242,6 +286,7 @@ if (typeof target === "function") {
 } else {
   Main = {
     async fetch(request, env, ctx) {
+      if (request.headers.get("${OP_HEADER}") === "${SCHEDULED_OP}") return __scheduled(request, target && typeof target.scheduled === "function" ? (event, waitUntil) => target.scheduled(event, env, { waitUntil, passThroughOnException() {}, props: ctx && ctx.props }) : null);
       let res;
       try {
         if (!target || typeof target.fetch !== "function") throw new Error("index.js has no fetch handler: export default { async fetch(request) { ... } }");
@@ -491,6 +536,7 @@ export function wrapperSource(maxDbBytes: number, hardDbBytes: number, scriptPat
   return `import * as user from "./index.js";
 ${scriptPath ? `import * as __script from ${JSON.stringify("./" + scriptPath)};` : "const __script = null;"}
 ${LOG_CAPTURE_JS}
+${SCHEDULED_JS}
 ${SCRIPT_OPS_JS}
 const LIMIT = ${maxDbBytes}, HARD = ${hardDbBytes};
 const ROLLBACK = new Error("rollback");
@@ -547,6 +593,16 @@ export class App extends user.App {
       try { size = this.ctx.storage.sql.databaseSize; } catch {}
       res.headers.set("${DB_BYTES_HEADER}", String(size));
       return __attachLogs(res);
+    }
+    // A cron run (app-crons.ts): like a request that writes, it pauses
+    // while the database is full
+    if (op === "${SCHEDULED_OP}") {
+      let res;
+      if (size > LIMIT) res = json({ ok: false, error: "This app's database is full: its crons pause until data is deleted (runAppScript)." });
+      else res = await __scheduled(request, typeof this.scheduled === "function" ? (event) => this.scheduled(event) : null);
+      try { size = this.ctx.storage.sql.databaseSize; } catch {}
+      res.headers.set("${DB_BYTES_HEADER}", String(size));
+      return res;
     }
     if (size > HARD || (size > LIMIT && request.method !== "GET" && request.method !== "HEAD")) {
       return new Response(JSON.stringify({ error: "This app's database is full." }), {

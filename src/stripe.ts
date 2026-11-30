@@ -2,7 +2,7 @@ import Stripe from "stripe";
 import type { Env } from "./types";
 import { recordRevenue } from "./metrics";
 import { releaseUserDomains } from "./domains";
-import { syncActiveCompanies, wakeCompany } from "./plan";
+import { planActive, wakeCompany } from "./plan";
 
 export function getStripe(env: Env): Stripe {
   return new Stripe(env.STRIPE_SECRET_KEY);
@@ -199,8 +199,9 @@ export async function handleWebhook(
             )
               .bind(subId, quantity, billing.user_id)
               .run();
-            // The plan's companies become active (oldest first)
-            await syncActiveCompanies(env, billing.user_id, quantity);
+            // The plan's companies become active (oldest first), and every
+            // active company hears that the plan is on (paused app crons)
+            await planActive(env, billing.user_id, quantity);
           }
         }
       } else if (session.mode === "payment") {
@@ -285,12 +286,13 @@ export async function handleWebhook(
         .bind(status, quantity, sub.id)
         .run();
       // Fewer companies on the plan: the newest active ones become inactive.
-      // More: inactive ones fill the new slots (oldest first).
+      // More: inactive ones fill the new slots (oldest first). Every active
+      // company is woken (e.g. back from past_due: paused app crons resume)
       if (status === "active") {
         const owner = await env.DB.prepare(`SELECT user_id FROM user_billing WHERE stripe_subscription_id = ?`)
           .bind(sub.id)
           .first<{ user_id: string }>();
-        if (owner?.user_id) await syncActiveCompanies(env, owner.user_id, quantity);
+        if (owner?.user_id) await planActive(env, owner.user_id, quantity);
       }
       break;
     }

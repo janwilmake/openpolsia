@@ -91,8 +91,9 @@ function fillSlot(env: Env, userId: string, companyId: string, now: string): D1P
  *   added a slot for (user_billing.preferred_activate_id, cleared once slots
  *   were filled), then the oldest. The founder bought those slots, so
  *   filling them is what they expect.
+ * Returns the companies it made active (and woke).
  */
-export async function syncActiveCompanies(env: Env, userId: string, count: number): Promise<void> {
+export async function syncActiveCompanies(env: Env, userId: string, count: number): Promise<string[]> {
   const { results } = await env.DB.prepare(
     `SELECT id, active, activated_at, created_at FROM "company" WHERE user_id = ? ORDER BY created_at ASC, id ASC`
   )
@@ -109,16 +110,16 @@ export async function syncActiveCompanies(env: Env, userId: string, count: numbe
       ...off.map((id) => env.DB.prepare(`UPDATE "company" SET active = 0 WHERE id = ? AND user_id = ?`).bind(id, userId)),
       env.DB.prepare(`UPDATE user_billing SET last_company_switch_at = ? WHERE user_id = ?`).bind(now, userId),
     ]);
-    return;
+    return [];
   }
-  if (active.length === count) return;
+  if (active.length === count) return [];
   const pref = await env.DB.prepare(`SELECT preferred_activate_id FROM user_billing WHERE user_id = ?`)
     .bind(userId)
     .first<{ preferred_activate_id: string | null }>();
   const preferId = pref?.preferred_activate_id || null;
   const inactive = results.filter((c) => c.active !== 1);
   inactive.sort((a, b) => (a.id === preferId ? -1 : b.id === preferId ? 1 : 0));
-  if (!inactive.length) return;
+  if (!inactive.length) return [];
   // Each fill re-checks the free slots, so the batch never overfills
   const out = await env.DB.batch(inactive.map((c) => fillSlot(env, userId, c.id, now)));
   if (preferId) {
@@ -126,9 +127,30 @@ export async function syncActiveCompanies(env: Env, userId: string, count: numbe
       .bind(userId, preferId)
       .run();
   }
+  const woke: string[] = [];
   for (let i = 0; i < inactive.length; i++) {
-    if (out[i]?.meta.changes) await wakeCompany(env, inactive[i].id);
+    if (!out[i]?.meta.changes) continue;
+    await wakeCompany(env, inactive[i].id);
+    woke.push(inactive[i].id);
   }
+  return woke;
+}
+
+/**
+ * The plan is active (a checkout, or a subscription updated to active or
+ * trialing, e.g. paid again after past_due): match the active companies to
+ * it (syncActiveCompanies wakes the ones it activates), then wake every
+ * other active company once. One of those may have paused work while the
+ * plan lapsed, such as app crons (app-crons.ts), and kept its active flag,
+ * so nothing else tells it the plan is back. /wake is idempotent: one D1
+ * query and at most one /wake per active company.
+ */
+export async function planActive(env: Env, userId: string, count: number): Promise<void> {
+  const woke = new Set(await syncActiveCompanies(env, userId, count));
+  const { results } = await env.DB.prepare(`SELECT id FROM "company" WHERE user_id = ? AND active = 1`)
+    .bind(userId)
+    .all<{ id: string }>();
+  for (const c of results) if (!woke.has(c.id)) await wakeCompany(env, c.id);
 }
 
 /** Remember which company gets the next free slot (see syncActiveCompanies). */

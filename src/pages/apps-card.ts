@@ -4,7 +4,8 @@
 // hostname, status pill, "Configure", which opens the domain page,
 // domain-page.ts; without one an "Add your own domain" link), for a worker
 // app a closed Logs fold (the last 50 lines of the live app or its preview,
-// loaded from GET /app-logs when opened; renderAppLogs), and its
+// loaded from GET /app-logs when opened; renderAppLogs), its live crons
+// (one line each: last result, name, schedule, next run), and its
 // analytics panel (.app-analytics[data-app], see analytics-panel.ts: the
 // browser loads the numbers into it with mountAnalyticsPanels).
 //
@@ -110,6 +111,24 @@ function scriptsHTML(a: any): string {
     .join("")}</div>`;
 }
 
+/** The live crons (app-crons.ts), one line each: the last result (a pill,
+ *  when it ran), name, schedule and next run, or why they are paused (the
+ *  app is off, the plan, today's limit). Same as the browser's
+ *  appsCrons(). */
+function cronsHTML(a: any): string {
+  const crons = Array.isArray(a.crons) ? a.crons : [];
+  if (!crons.length) return "";
+  return `<div class="section-item app-crons"><div class="item-meta">Scheduled jobs</div>${crons
+    .map((c: any) => {
+      const r = c.lastRun;
+      const pill = !r ? null : r.status === "ok" ? ["completed", "OK"] : r.status === "failed" ? ["failed", "Failed"] : r.status === "running" ? ["in_progress", "Running"] : ["todo", "Unknown"];
+      const last = pill ? `<span class="badge badge-${pill[0]}" title="Last run ${e(String(r.startedAt || "").slice(0, 16).replace("T", " "))} UTC">${pill[1]}</span>` : "";
+      const next = c.nextRunAt ? `next ${localTime(String(c.nextRunAt))}` : c.paused === "plan" ? "paused (plan)" : c.paused === "limit" ? "paused (daily limit)" : "paused";
+      return `<div class="app-row app-cron">${last}<span class="app-cron-name">${e(c.name)}</span><span class="item-meta app-inline">${e(c.schedule)} · ${next}</span></div>`;
+    })
+    .join("")}</div>`;
+}
+
 /** A private tool app of the AI (tool-<what>, never put live): a quiet
  *  card, folded, without address, domains or analytics. */
 function toolCard(a: any, attrs: string): string {
@@ -157,6 +176,7 @@ function appCard(i: AppsColumnInput, a: any): string {
     + domains
     + logsHTML(a, attrs)
     + scriptsHTML(a)
+    + cronsHTML(a)
     + analytics
     + signupsHTML(i, a)
     + `</div>`;
@@ -196,6 +216,9 @@ export const APPS_CSS = `
     .app-script { flex-wrap: nowrap; min-width: 0; font-size: 12px; }
     .app-script .badge, .app-script .app-inline { flex: none; }
     .app-script-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+    .app-cron { flex-wrap: nowrap; min-width: 0; font-size: 12px; }
+    .app-cron .badge, .app-cron .app-inline { flex: none; }
+    .app-cron-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
     .app-logs-sum { cursor: pointer; font-size: 13px; color: var(--muted); }
     .app-logs-bar { display: flex; align-items: center; gap: 10px; margin: 6px 0; }
     .app-logs-seg { display: inline-flex; border: 1px solid var(--line, #ddd); border-radius: 14px; overflow: hidden; }
@@ -272,6 +295,17 @@ export const APPS_SCRIPT = ANALYTICS_PANEL_SCRIPT + String.raw`
         return '<div class="app-row app-script"><span class="badge badge-' + pill[0] + '">' + pill[1] + '</span><span class="app-script-name">' + e(String(r.script || '').replace(/^scripts\//, '')) + '</span><span class="item-meta app-inline">' + (r.env === 'production' ? 'Live' : 'Preview') + rows + ' · ' + appsLocalTime(String(r.startedAt || '')) + '</span>' + (r.restoredAt ? '<span class="item-meta app-inline">Undone</span>' : '') + '</div>';
       }).join('') + '</div>';
     }
+    function appsCrons(a) {
+      var e = appsEsc, crons = Array.isArray(a.crons) ? a.crons : [];
+      if (!crons.length) return '';
+      return '<div class="section-item app-crons"><div class="item-meta">Scheduled jobs</div>' + crons.map(function(c) {
+        var r = c.lastRun;
+        var pill = !r ? null : r.status === 'ok' ? ['completed', 'OK'] : r.status === 'failed' ? ['failed', 'Failed'] : r.status === 'running' ? ['in_progress', 'Running'] : ['todo', 'Unknown'];
+        var last = pill ? '<span class="badge badge-' + pill[0] + '" title="Last run ' + e(String(r.startedAt || '').slice(0, 16).replace('T', ' ')) + ' UTC">' + pill[1] + '</span>' : '';
+        var next = c.nextRunAt ? 'next ' + appsLocalTime(String(c.nextRunAt)) : c.paused === 'plan' ? 'paused (plan)' : c.paused === 'limit' ? 'paused (daily limit)' : 'paused';
+        return '<div class="app-row app-cron">' + last + '<span class="app-cron-name">' + e(c.name) + '</span><span class="item-meta app-inline">' + e(c.schedule) + ' · ' + next + '</span></div>';
+      }).join('') + '</div>';
+    }
     /** The lines of a Logs fold (d: GET /app-logs), newest first. Everything
      *  in them is app output: escaped. */
     function renderAppLogs(d, env) {
@@ -334,6 +368,7 @@ export const APPS_SCRIPT = ANALYTICS_PANEL_SCRIPT + String.raw`
         + domains
         + appsLogs(a, attrs)
         + appsScripts(a)
+        + appsCrons(a)
         + analytics
         + appsSignups(i, a)
         + '</div>';
