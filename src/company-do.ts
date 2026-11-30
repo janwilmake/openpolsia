@@ -47,7 +47,7 @@ import {
   handleRepoHostRoute,
   type RepoCtx
 } from "./repos";
-import { SECRET_TABLE_SQL, listSecrets, saveSecret, deleteSecret } from "./secrets";
+import { SECRET_TABLE_SQL, listSecrets, saveSecret, deleteSecret, closeSecretRequests } from "./secrets";
 import { NET_LOG_TABLE_SQL, DOC_REV_SQL, recentNetLog } from "./bash-routes";
 
 const WEEKLY_UPDATE_TITLE = "Weekly update for the founder";
@@ -509,6 +509,7 @@ export class CompanyDO extends DurableObject<Env> {
       sql.exec("DELETE FROM card");
       sql.exec("DELETE FROM mail_quota");
       sql.exec("DELETE FROM company_secret");
+      sql.exec("DELETE FROM company_secret_use");
       sql.exec("DELETE FROM bash_net_log");
       sql.exec("DELETE FROM repo_handoff");
       clearAnalytics(sql);
@@ -768,22 +769,27 @@ export class CompanyDO extends DurableObject<Env> {
           if (s) signups[a.name] = s;
         })
       );
-      // Secrets: names, hosts and dates only (never a value)
+      // Secrets: names, dates, where they were sent and which apps get
+      // them (never a value)
       const secrets = listSecrets(sql);
       return Response.json({ documents, tasks, chat, emails, logs, site, cards, repos, apps, signups, secrets });
     }
 
     // --- Secrets (see secrets.ts): the owner adds, replaces and deletes
-    // them on the dashboard; no route returns a value ---
+    // them on the dashboard (the Secrets card and "Add key" cards both post
+    // here); no route returns a value ---
     if (url.pathname === "/secrets" && request.method === "GET") {
       return Response.json({ secrets: listSecrets(sql) });
     }
     if (url.pathname === "/secrets" && request.method === "POST") {
-      const b = await request.json<{ name?: unknown; value?: unknown; hosts?: unknown }>().catch(() => ({}) as Record<string, unknown>);
+      const b = await request.json<{ name?: unknown; value?: unknown }>().catch(() => ({}) as Record<string, unknown>);
       const companyId = request.headers.get("x-company-id") || ((await this.ctx.storage.get("companyId")) as string) || "";
       if (!companyId) return Response.json({ error: "Company not found" }, { status: 404 });
-      const out = await saveSecret(sql, this.env.BETTER_AUTH_SECRET, companyId, b);
+      // Only the name and the value; anything else (an old hosts field) is ignored
+      const out = await saveSecret(sql, this.env.BETTER_AUTH_SECRET, companyId, { name: b.name, value: b.value });
       if ("error" in out) return Response.json(out, { status: 400 });
+      // The AI's "Add key" cards for this name are done
+      if (closeSecretRequests(sql, out.secret.name)) this.notifySSE("update", { type: "card" });
       return Response.json({ secret: out.secret, secrets: listSecrets(sql) });
     }
     const secretDel = url.pathname.match(/^\/secrets\/([A-Z0-9_]{1,64})$/);
@@ -871,7 +877,7 @@ export class CompanyDO extends DurableObject<Env> {
       const siteMigration = siteMigrationState(sql);
       const apps = this.apps.list(await this.slug(request));
       // The AI's bash requests (host, path without query, status, bytes)
-      // and the secrets' names and hosts (never a value)
+      // and the secrets' names, dates and recent hosts (never a value)
       const netLog = recentNetLog(sql, 100);
       const secrets = listSecrets(sql);
       return Response.json({ documents, tasks, chat, emails, logs, logsTotal, siteMigration, apps, netLog, secrets });

@@ -20,6 +20,21 @@ function payloadHTML(p: any): string {
     .join("")}</div>`;
 }
 
+/** The inside of an "Add key" card (requestSecret, see secrets.ts): the
+ *  name, a password field and Save, which posts the key straight to the
+ *  Secrets endpoint (secretCardSave). The card never holds the value. */
+function secretRequestInner(c: any, btnFn: typeof btn): string {
+  const id = escapeHtml(String(c.id));
+  const name = escapeHtml(String((c.payload || {}).name || ""));
+  return (
+    `<div class="item-meta">Key name: <strong>${name}</strong></div>` +
+    `<form class="secret-card-form" data-card="${id}" data-secret="${name}" onsubmit="return secretCardSave(event, this)" autocomplete="off">` +
+    `<input class="card-input" id="card-secret-${id}" data-card-input name="value" type="password" placeholder="Paste the key" maxlength="4096" autocomplete="new-password" spellcheck="false" required>` +
+    `<div class="item-meta">Stored encrypted. The AI can use it in requests and apps, but never sees it.</div>` +
+    `<div class="card-actions"><button type="submit" class="card-btn card-btn-primary">Save key</button>${btnFn(c.id, "reject", "Not now")}</div></form>`
+  );
+}
+
 function cardHTML(c: any): string {
   const id = escapeHtml(c.id);
   const p = c.payload || {};
@@ -51,6 +66,8 @@ function cardHTML(c: any): string {
       <div class="card-actions" id="card-links-${id}">${links}${btn(c.id, "copy", "Copy text")}${btn(c.id, "edit", "Edit")}${btn(c.id, "done", "Mark as posted", true)}${btn(c.id, "reject", "Reject")}</div>`;
   } else if (isRepoCardKind(c.kind)) {
     inner = repoCardInner(c, btn);
+  } else if (c.kind === "secret_request") {
+    inner = secretRequestInner(c, btn);
   } else if (p._action) {
     // Founder-only actions of apps (put live, delete): what it does, then
     // approve or reject; no editing (see decideCard)
@@ -152,6 +169,8 @@ export const NEEDS_YOU_SCRIPT = String.raw`
           + '<div class="card-actions" id="card-links-' + id + '">' + links + cardBtn(c.id, 'copy', 'Copy text') + cardBtn(c.id, 'edit', 'Edit') + cardBtn(c.id, 'done', 'Mark as posted', true) + cardBtn(c.id, 'reject', 'Reject') + '</div>';
       } else if (isRepoCardKind(c.kind)) {
         inner = renderRepoCardInner(c);
+      } else if (c.kind === 'secret_request') {
+        inner = renderSecretRequestInner(c);
       } else if (p._action) {
         var del = p._action === 'delete_app';
         inner = c.status === 'sending'
@@ -164,6 +183,41 @@ export const NEEDS_YOU_SCRIPT = String.raw`
       }
       return '<div class="section-item card-item" id="card-' + id + '" data-kind="' + cardEsc(c.kind) + '"><strong>' + cardEsc(c.title) + '</strong>' + origin + body + inner
         + '<div class="card-error" id="card-error-' + id + '" style="display:none"></div>' + error + '</div>';
+    }
+    function renderSecretRequestInner(c) {
+      var id = cardEsc(c.id);
+      var name = cardEsc((c.payload || {}).name || '');
+      return '<div class="item-meta">Key name: <strong>' + name + '</strong></div>'
+        + '<form class="secret-card-form" data-card="' + id + '" data-secret="' + name + '" onsubmit="return secretCardSave(event, this)" autocomplete="off">'
+        + '<input class="card-input" id="card-secret-' + id + '" data-card-input name="value" type="password" placeholder="Paste the key" maxlength="4096" autocomplete="new-password" spellcheck="false" required>'
+        + '<div class="item-meta">Stored encrypted. The AI can use it in requests and apps, but never sees it.</div>'
+        + '<div class="card-actions"><button type="submit" class="card-btn card-btn-primary">Save key</button>' + cardBtn(c.id, 'reject', 'Not now') + '</div></form>';
+    }
+    // "Add key" card: the key goes to the Secrets endpoint (as from the
+    // Secrets card), never to the card; saving closes the card
+    function secretCardSave(ev, form) {
+      if (ev && ev.preventDefault) ev.preventDefault();
+      var id = form.getAttribute('data-card');
+      var name = form.getAttribute('data-secret');
+      var input = form.querySelector('input[name="value"]');
+      if (!id || !name || !input || !COMPANY_ID) return false;
+      cardError(id, '');
+      setCardBusy(id, true);
+      fetch('/api/company/' + COMPANY_ID + '/secrets', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        body: JSON.stringify({ name: name, value: String(input.value || '') })
+      }).then(function(r) { return r.json(); })
+        .then(function(j) {
+          if (!j || j.error || !j.secrets) { setCardBusy(id, false); cardError(id, (j && j.error) || 'Something went wrong, please try again.'); return; }
+          input.value = '';
+          input.defaultValue = '';
+          if (typeof paintSecrets === 'function') paintSecrets(j.secrets, 'Saved ' + j.secret.name + '. The AI can use it as $' + j.secret.name + '.');
+          refreshDashboard();
+        })
+        .catch(function() { setCardBusy(id, false); cardError(id, 'Network error, please try again.'); });
+      return false;
     }
     function renderNeedsYou(cards) {
       var open = (cards || []).filter(function(c) { return c.status === 'pending' || c.status === 'sending'; });

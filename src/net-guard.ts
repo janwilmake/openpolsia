@@ -15,8 +15,12 @@
 //   link-local, CGNAT, multicast or reserved ranges)
 // - the company's daily cap (one place per hop)
 // - secrets: $NAME in bash is a placeholder; it is replaced with the real
-//   value only in requests to that secret's hosts (URL, headers, Basic auth,
-//   body), and a request that carries a placeholder anywhere else is refused
+//   value in a request to any public host this guard allows (URL, headers,
+//   Basic auth, body), never in one to an internal target (own apps get
+//   secrets in their env instead, see apps.ts). A redirect to another host
+//   drops the headers that carry a secret (like curl drops Authorization),
+//   and isn't followed when the URL or the re-sent body still carries one.
+//   Every host a secret went to is reported (onSecretUse) for the founder.
 // - 15 seconds in total, request body at most 10 MB, response at most 15 MB
 // Responses are handed to bash as text (UTF-8) or, for binary types, as a
 // "binary string" (one char per byte) that bash-sandbox.ts writes back as
@@ -206,7 +210,6 @@ export function isTextType(contentType: string): boolean {
 
 export interface SecretRef {
   name: string;
-  hosts: string[];
   placeholder: string;
 }
 
@@ -256,12 +259,11 @@ export interface NetLogEntry {
   kind: string;
 }
 
-/** The secrets as they are now (cheap, read before every request that
- *  carries a placeholder): a version that changes with any change, and the
- *  hosts of each secret that still exists. */
+/** The secrets as they are now (cheap, read once per curl call): a version
+ *  that changes with any change, and the names that still exist. */
 export interface SecretState {
   version: string;
-  hosts: Record<string, string[]>;
+  names: string[];
 }
 
 /** Which response bodies came from which host, so a saved file can say
@@ -292,11 +294,15 @@ export interface GuardDeps {
   log: (entry: NetLogEntry) => void;
   /** The placeholders of this sandbox (made when it started) */
   secrets: SecretRef[];
-  /** The secrets now: a deleted secret is refused, changed hosts apply, a
-   *  changed value is loaded again. Without it, `secrets` is taken as is. */
+  /** The secrets now: a deleted secret is refused, a changed value is
+   *  loaded again. Without it, `secrets` is taken as is. */
   secretState?: () => SecretState;
-  /** The real values, loaded (decrypted) only when a request needs them. */
+  /** The real values (decrypted) of all secrets: loaded before the first
+   *  request of a sandbox that has secrets, to fill placeholders and to mask
+   *  every answer (an own app may echo a value from its env). */
   secretValues: () => Promise<Record<string, string>>;
+  /** These secrets are about to be sent to this public host. */
+  onSecretUse?: (names: string[], host: string) => void;
   binary: BinaryStrings;
   origins?: ResponseOrigins;
   limits?: Partial<typeof NET_LIMITS>;
@@ -501,8 +507,10 @@ export function createGuardedFetch(deps: GuardDeps): GuardedFetch {
     }
   };
 
-  /** The hosts a secret may go to now (null: it was deleted). */
-  const hostsOf = (s: SecretRef, state: SecretState | null): string[] | null => (state ? state.hosts[s.name] ?? null : s.hosts);
+  /** Does a secret still exist? (Without secretState: yes.) */
+  const stillThere = (s: SecretRef, state: SecretState | null): boolean => !state || state.names.includes(s.name);
+  /** A header that carries a secret (also inside Basic auth). */
+  const carriesSecret = ([k, v]: [string, string]): boolean => (k + ":" + v + ":" + (basicDecoded(v) || "")).includes(PLACEHOLDER_PREFIX);
 
   const resultOf = (res: Response, text: string, url: string): SandboxFetchResult => {
     const outHeaders: Record<string, string> = Object.create(null);
@@ -530,10 +538,8 @@ export function createGuardedFetch(deps: GuardDeps): GuardedFetch {
     let headers = headerPairs(options.headers);
     let current = rawUrl;
     let hops = 0;
-    /** Every secret any hop of this request carried: a redirect is only
-     *  followed to a host all of them may go to */
-    const carriedAll = new Set<SecretRef>();
-    let state: SecretState | null = null;
+    const state: SecretState | null = deps.secretState ? deps.secretState() : null;
+    const anySecrets = deps.secrets.length > 0 || !!state?.names.length;
 
     for (;;) {
       let u: URL;
@@ -579,7 +585,7 @@ export function createGuardedFetch(deps: GuardDeps): GuardedFetch {
         if (bad) fail("blocked", new Blocked(`${host} points to a private or special address (${bad})`));
       }
 
-      // Secrets: only to their own hosts (as they are now), never to
+      // Secrets: to any public host (the checks above passed), never to
       // internal targets
       const basic = headers.map(([, v]) => basicDecoded(v)).filter((v): v is string => !!v);
       let sent: SecretRef[] = [];
@@ -588,13 +594,13 @@ export function createGuardedFetch(deps: GuardDeps): GuardedFetch {
       } catch (e) {
         fail("blocked_secret", e as Error);
       }
-      for (const s of sent) carriedAll.add(s);
-      if (carriedAll.size && !state) state = deps.secretState ? deps.secretState() : null;
-      for (const s of carriedAll) {
-        const hosts = hostsOf(s, state);
-        if (!hosts) fail("blocked_secret", new Blocked(`the secret ${s.name} was deleted or replaced; use listSecrets`));
-        if (route.kind !== "public" || !hosts!.includes(host)) {
-          fail("blocked_secret", new Blocked(`the secret ${s.name} may only be sent to ${hosts!.join(", ")}, not to ${host}`));
+      for (const s of sent) {
+        if (!stillThere(s, state)) fail("blocked_secret", new Blocked(`the secret ${s.name} was deleted; use listSecrets`));
+        if (route.kind !== "public") {
+          fail(
+            "blocked_secret",
+            new Blocked(`secrets are only sent to public https hosts, not to ${host}. An app of this company gets a secret in its env when apps/<app>/openpolsia.json lists it`)
+          );
         }
       }
 
@@ -602,12 +608,14 @@ export function createGuardedFetch(deps: GuardDeps): GuardedFetch {
         fail("daily_limit", new Blocked(`the daily limit of ${deps.dailyLimit} bash requests is reached; try again tomorrow`));
       }
 
+      // The values: to fill placeholders, and loaded before any answer comes
+      // back so it is masked
+      const v = anySecrets ? await loadValues(state ? state.version : null) : {};
       // Put the real values in
       let realUrl = current;
       let realHeaders = headers;
       let realBody = body;
       if (sent.length) {
-        const v = await loadValues(state ? state.version : null);
         const fill = (t: string) => {
           let out = t;
           for (const s of sent) {
@@ -641,6 +649,11 @@ export function createGuardedFetch(deps: GuardDeps): GuardedFetch {
         }
       }
       if (!h.has("user-agent")) h.set("user-agent", "OpenPolsia-bash/1.0 (+https://openpolsia.com)");
+      if (sent.length) {
+        try {
+          deps.onSecretUse?.(sent.map((s) => s.name), host);
+        } catch {}
+      }
       const controller = new AbortController();
       const remaining = deadline - now();
       if (remaining <= 0) fail("timeout", new Blocked("no answer within the time limit (timeout)"));
@@ -666,32 +679,41 @@ export function createGuardedFetch(deps: GuardDeps): GuardedFetch {
           // in the Location goes back to its placeholder
           next = new URL(unmask(location), current);
         } catch {}
-        const nextHost = next ? next.hostname.toLowerCase().replace(/\.$/, "") : "";
-        // With a secret on board, follow only to a host every carried
-        // secret may go to; otherwise hand the redirect back unfollowed
-        const allowed = !!next && [...carriedAll].every((s) => (hostsOf(s, state) || []).includes(nextHost));
-        if (next && (!carriedAll.size || allowed)) {
-          res.body?.cancel().catch(() => {});
-          deps.log(entry);
-          hops++;
-          if (hops > L.maxRedirects) throw new Blocked(`more than ${L.maxRedirects} redirects`);
-          if (res.status === 303 || ((res.status === 301 || res.status === 302) && method === "POST")) {
-            method = method === "HEAD" ? "HEAD" : "GET";
-            body = undefined;
-            headers = headers.filter(([k]) => !/^content-(type|length)$/i.test(k));
-          }
-          if (next.host !== u.host) headers = headers.filter(([k]) => !/^(authorization|cookie|proxy-authorization)$/i.test(k));
-          current = next.href;
-          continue;
-        }
         if (!next) throw new Blocked("the redirect points to an invalid URL");
-        // Not followed: the 3xx itself, masked, without its body
+        // What the next hop would send
+        let nextMethod = method;
+        let nextBody = body;
+        let nextHeaders = headers;
+        if (res.status === 303 || ((res.status === 301 || res.status === 302) && method === "POST")) {
+          nextMethod = method === "HEAD" ? "HEAD" : "GET";
+          nextBody = undefined;
+          nextHeaders = nextHeaders.filter(([k]) => !/^content-(type|length)$/i.test(k));
+        }
+        // To another host: like curl, no credentials, and no header that
+        // carries a secret. A secret still in the URL (echoed by the server)
+        // or in a body sent again (307, 308) stops here: the 3xx comes back
+        // unfollowed, masked, without its body
+        if (next.host !== u.host) {
+          nextHeaders = nextHeaders.filter((p) => !/^(authorization|cookie|proxy-authorization)$/i.test(p[0]) && !carriesSecret(p));
+          // (a value in another encoding than unmask knows counts too)
+          if (next.href.includes(PLACEHOLDER_PREFIX) || mask(next.href) !== next.href || (nextBody || "").includes(PLACEHOLDER_PREFIX)) {
+            res.body?.cancel().catch(() => {});
+            entry.status = `${res.status}_not_followed`;
+            deps.log(entry);
+            const out = resultOf(res, "", current);
+            out.headers["x-openpolsia-note"] = "redirect not followed: it leads to another host and the URL or body would carry a secret there";
+            return out;
+          }
+        }
         res.body?.cancel().catch(() => {});
-        entry.status = `${res.status}_not_followed`;
         deps.log(entry);
-        const out = resultOf(res, "", current);
-        out.headers["x-openpolsia-note"] = "redirect not followed: it leads away from the hosts this request's secret may go to";
-        return out;
+        hops++;
+        if (hops > L.maxRedirects) throw new Blocked(`more than ${L.maxRedirects} redirects`);
+        method = nextMethod;
+        body = nextBody;
+        headers = nextHeaders;
+        current = next.href;
+        continue;
       }
 
       let bytes: Uint8Array;

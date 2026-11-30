@@ -164,11 +164,19 @@ export function isServerModule(path: string, content: string): boolean {
   return /\.m?js$/i.test(path) && /^\s*(import|export)\b/m.test(content);
 }
 
-/** Files serveFiles may serve: everything except server modules and images
- *  (the DO serves an app's images itself, before the app runs). */
+/** An app's settings for OpenPolsia (which secrets it gets, see apps.ts):
+ *  read at deploy and run time, never served to visitors. */
+export const APP_SETTINGS_FILE = "openpolsia.json";
+
+/** A file that is never served as a file: the settings file. */
+export const isPrivateFile = (path: string) => path === APP_SETTINGS_FILE;
+
+/** Files serveFiles may serve: everything except server modules, the
+ *  settings file and images (the DO serves an app's images itself, before
+ *  the app runs). */
 export function servableFiles(files: { path: string; content: string }[]): Record<string, string> {
   const out: Record<string, string> = {};
-  for (const f of files) if (!IMAGE_RE.test(f.path) && !isServerModule(f.path, f.content)) out[f.path] = f.content;
+  for (const f of files) if (!IMAGE_RE.test(f.path) && !isServerModule(f.path, f.content) && !isPrivateFile(f.path)) out[f.path] = f.content;
   return out;
 }
 
