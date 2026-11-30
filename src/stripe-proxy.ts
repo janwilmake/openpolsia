@@ -113,26 +113,38 @@ const FREE_AI_LIVE_WRITES: [string, RegExp][] = [
   ["POST", /^\/v1\/setup_intents$/],
   ["POST", /^\/v1\/tax\/calculations$/]
 ];
-export const APP_GATED: [string, RegExp][] = [
-  ["POST", /^\/v1\/refunds$/],
-  ["POST", /^\/v1\/refunds\/[^/]+\/cancel$/],
-  ["POST", /^\/v1\/payment_intents\/[^/]+\/(cancel|capture|increment_authorization)$/],
-  ["POST", /^\/v1\/invoices\/[^/]+\/(void|pay|send|mark_uncollectible)$/],
-  ["POST", /^\/v1\/subscriptions\/[^/]+$/],
-  ["DELETE", /^\/v1\/subscriptions\/[^/]+$/],
-  ["POST", /^\/v1\/subscriptions\/[^/]+\/resume$/],
-  ["DELETE", /^\/v1\/subscriptions\/[^/]+\/discount$/],
-  ["POST", /^\/v1\/subscription_items\/[^/]+$/],
-  ["DELETE", /^\/v1\/subscription_items\/[^/]+$/],
-  ["POST", /^\/v1\/subscription_schedules\/[^/]+(\/cancel|\/release)?$/],
-  ["POST", /^\/v1\/coupons(\/[^/]+)?$/],
-  ["DELETE", /^\/v1\/coupons\/[^/]+$/],
-  ["POST", /^\/v1\/promotion_codes(\/[^/]+)?$/],
-  ["POST", /^\/v1\/customers\/[^/]+\/balance_transactions(\/[^/]+)?$/],
-  ["DELETE", /^\/v1\/customers\/[^/]+\/discount$/],
-  ["POST", /^\/v1\/payment_links\/[^/]+$/],
-  ["POST", /^\/v1\/invoices\/[^/]+\/(add_lines|update_lines|remove_lines)$/],
-  ["POST", /^\/v1\/invoices\/[^/]+\/lines\/[^/]+$/]
+/** An app's money-moving requests, each with what approving it allows,
+ *  said plainly (an approval covers every request of that kind). */
+const APP_GATED: [string, RegExp, string][] = [
+  ["POST", /^\/v1\/refunds$/, "refund any payment, in full or in part, up to the daily refund limit"],
+  ["POST", /^\/v1\/refunds\/[^/]+\/cancel$/, "cancel refunds that haven't gone out yet"],
+  ["POST", /^\/v1\/payment_intents\/[^/]+\/cancel$/, "cancel any payment that hasn't gone through yet"],
+  ["POST", /^\/v1\/payment_intents\/[^/]+\/capture$/, "take held card payments, for any amount up to what was held"],
+  ["POST", /^\/v1\/payment_intents\/[^/]+\/increment_authorization$/, "raise the amount held on customers' cards"],
+  ["POST", /^\/v1\/invoices\/[^/]+\/void$/, "void any invoice, so the customer no longer owes it"],
+  ["POST", /^\/v1\/invoices\/[^/]+\/pay$/, "charge any open invoice now, or mark it paid without payment"],
+  ["POST", /^\/v1\/invoices\/[^/]+\/send$/, "email any invoice to its customer"],
+  ["POST", /^\/v1\/invoices\/[^/]+\/mark_uncollectible$/, "write off any invoice as uncollectible"],
+  ["POST", /^\/v1\/subscriptions\/[^/]+$/, "change, pause or cancel any of your subscriptions (prices, quantities, trials, discounts)"],
+  ["DELETE", /^\/v1\/subscriptions\/[^/]+$/, "cancel any of your subscriptions right away"],
+  ["POST", /^\/v1\/subscriptions\/[^/]+\/resume$/, "resume paused subscriptions"],
+  ["DELETE", /^\/v1\/subscriptions\/[^/]+\/discount$/, "remove the discount from any subscription"],
+  ["POST", /^\/v1\/subscription_items\/[^/]+$/, "change the price or quantity of anything on any subscription"],
+  ["DELETE", /^\/v1\/subscription_items\/[^/]+$/, "remove things from any subscription"],
+  ["POST", /^\/v1\/subscription_schedules\/[^/]+$/, "change any subscription schedule (its future prices, phases and trials)"],
+  ["POST", /^\/v1\/subscription_schedules\/[^/]+\/cancel$/, "cancel any subscription schedule and its subscription"],
+  ["POST", /^\/v1\/subscription_schedules\/[^/]+\/release$/, "take subscriptions off their schedules"],
+  ["POST", /^\/v1\/coupons$/, "create coupons of any size (up to 100% off, forever), usable on any number of sign-ups unless limited"],
+  ["POST", /^\/v1\/coupons\/[^/]+$/, "rename coupons and change their amounts in other currencies"],
+  ["DELETE", /^\/v1\/coupons\/[^/]+$/, "delete any coupon, so it can't be used on new sign-ups"],
+  ["POST", /^\/v1\/promotion_codes$/, "create promotion codes for any of your coupons, usable by anyone with the code unless limited"],
+  ["POST", /^\/v1\/promotion_codes\/[^/]+$/, "turn promotion codes on or off and change their limits"],
+  ["POST", /^\/v1\/customers\/[^/]+\/balance_transactions$/, "change customers' balances by any amount (credit or debt)"],
+  ["POST", /^\/v1\/customers\/[^/]+\/balance_transactions\/[^/]+$/, "change the descriptions of customers' balance changes"],
+  ["DELETE", /^\/v1\/customers\/[^/]+\/discount$/, "remove the discount from any customer"],
+  ["POST", /^\/v1\/payment_links\/[^/]+$/, "change any payment link (its prices, trial and discounts) or turn it off"],
+  ["POST", /^\/v1\/invoices\/[^/]+\/(add_lines|update_lines|remove_lines)$/, "add, change or remove lines of any amount on any draft invoice"],
+  ["POST", /^\/v1\/invoices\/[^/]+\/lines\/[^/]+$/, "change any line of any draft invoice, to any amount"]
 ];
 /** A parameter name as Stripe reads it: its parts, whatever brackets
  *  surround them ("[a]b[c]" and "a[b][c]" are both a, b, c), trimmed and
@@ -162,11 +174,15 @@ const PARAM_GATED: { method: string; path: RegExp; reason: (parts: string[], val
     method: "POST",
     path: /^\/v1\/customers(\/[^/]+)?$/,
     reason: (p) =>
-      ["balance", "coupon", "promotion_code", "discounts", "cash_balance"].includes(p[0])
-        ? `a customer's ${p[0].replace(/_/g, " ")}`
-        : p[0] === "invoice_settings" && p[1] === "default_payment_method"
-          ? "a customer's default payment method"
-          : null
+      p[0] === "balance"
+        ? "set customers' balances to any amount (credit or debt)"
+        : ["coupon", "promotion_code", "discounts"].includes(p[0])
+          ? "give customers any of your coupons or promotion codes, on all their future payments"
+          : p[0] === "cash_balance"
+            ? "change how customers' cash balances are handled"
+            : p[0] === "invoice_settings" && p[1] === "default_payment_method"
+              ? "choose which saved card or account customers are charged with"
+              : null
   },
   // A credit or discount on an invoice item
   {
@@ -174,12 +190,12 @@ const PARAM_GATED: { method: string; path: RegExp; reason: (parts: string[], val
     path: /^\/v1\/invoiceitems(\/[^/]+)?$/,
     reason: (p, v) =>
       p.includes("discounts")
-        ? "a discount on an invoice item"
+        ? "add discounts of any size to invoice items"
         : ["amount", "unit_amount", "unit_amount_decimal"].includes(p[p.length - 1]) && v.trim().startsWith("-")
-          ? "a credit (negative amount) on an invoice item"
+          ? "add credits (negative amounts) of any size to invoices"
           : null
   },
-  { method: "POST", path: /^\/v1\/invoices(\/[^/]+)?$/, reason: (p) => (p.includes("discounts") ? "a discount on an invoice" : null) }
+  { method: "POST", path: /^\/v1\/invoices(\/[^/]+)?$/, reason: (p) => (p.includes("discounts") ? "add discounts of any size to invoices" : null) }
 ];
 
 /** Where customers start paying: subscriptions (and schedules), Checkout
@@ -187,31 +203,54 @@ const PARAM_GATED: { method: string; path: RegExp; reason: (parts: string[], val
 const SIGNUP_PATHS = /^\/v1\/(subscriptions|subscription_schedules|checkout\/sessions|payment_links)(\/[^/]+)?$/;
 /** The longest free trial an app may give without the founder. */
 export const MAX_APP_TRIAL_DAYS = 30;
+/** Longer trials are approved per bucket: a rule allows any trial up to its
+ *  bucket; past the last one, any length. */
+const TRIAL_BUCKETS = [60, 90, 180, 365];
+const TRIAL_REASONS = [...TRIAL_BUCKETS.map((d) => `give free trials of up to ${d} days`), "give free trials longer than a year (of any length)"];
+const trialReason = (days: number) => {
+  const i = TRIAL_BUCKETS.findIndex((b) => days <= b);
+  return TRIAL_REASONS[i < 0 ? TRIAL_REASONS.length - 1 : i];
+};
+
+/** A trial given as something other than a number of days (trial_end: a
+ *  Unix timestamp or "now"; empty unsets it): refused, so a trial's length
+ *  is always known. */
+export function badTrialParam(lists: URLSearchParams[]): string | null {
+  for (const l of lists)
+    for (const [k, raw] of l) {
+      const p = paramParts(k);
+      const last = p[p.length - 1];
+      const v = raw.trim().toLowerCase();
+      if (last === "trial_period_days" && v && !/^\d{1,6}$/.test(v)) return k;
+      if (last === "trial_end" && v && v !== "now" && !/^\d{1,12}$/.test(v)) return k;
+    }
+  return null;
+}
 
 /** Why an app's subscription, Checkout Session or payment link gives more
  *  away than a normal sign-up (none: it doesn't): a trial longer than
- *  MAX_APP_TRIAL_DAYS (named with its length, so a longer one asks again),
- *  a schedule phase that is all trial, the price's own trial
+ *  MAX_APP_TRIAL_DAYS (by bucket: trial_end counts in days from now), a
+ *  schedule phase that is all trial, the price's own trial
  *  (trial_from_plan), or a billing anchor without proration (a free first
  *  period). Discounts with existing coupons and promotion codes are fine:
- *  those were made through the approval. */
+ *  those were made through the approval. Trial values were checked
+ *  (badTrialParam). */
 export function appSignupReasons(lists: URLSearchParams[], now = Date.now()): string[] {
   const entries: [string[], string][] = [];
   for (const l of lists) for (const [k, v] of l) entries.push([paramParts(k), v.trim().toLowerCase()]);
   const last = (p: string[]) => p[p.length - 1];
   const out = new Set<string>();
+  let longest = 0;
   for (const [p, v] of entries) {
-    if (last(p) === "trial_period_days" && !(/^\d+$/.test(v) && Number(v) <= MAX_APP_TRIAL_DAYS)) out.add(/^\d+$/.test(v) ? `a free trial of ${Number(v)} days` : "a free trial of unknown length");
-    if (last(p) === "trial_end" && v !== "now") {
-      const days = /^\d+$/.test(v) ? Math.round((Number(v) - now / 1000) / 86400) : NaN;
-      if (!(days <= MAX_APP_TRIAL_DAYS)) out.add(Number.isFinite(days) ? `a free trial of ${days} days` : "a free trial of unknown length");
-    }
-    if (last(p) === "trial" && v === "true") out.add("a schedule phase that is all free trial");
-    if (last(p) === "trial_from_plan" && v === "true") out.add("the price's own free trial");
+    if (last(p) === "trial_period_days" && /^\d+$/.test(v)) longest = Math.max(longest, Number(v));
+    if (last(p) === "trial_end" && /^\d+$/.test(v)) longest = Math.max(longest, Math.ceil((Number(v) - now / 1000) / 86400));
+    if (last(p) === "trial" && v === "true") out.add("make whole subscription schedule phases free (a trial of any length)");
+    if (last(p) === "trial_from_plan" && v === "true") out.add("use a price's own free trial, of whatever length it has");
   }
+  if (longest > MAX_APP_TRIAL_DAYS) out.add(trialReason(longest));
   const anchored = entries.some(([p]) => p.some((x) => x.startsWith("billing_cycle_anchor")));
   const noProration = entries.some(([p, v]) => last(p) === "proration_behavior" && v === "none");
-  if (anchored && noProration) out.add("a free first period (a billing anchor without proration)");
+  if (anchored && noProration) out.add("give a free first period, up to a full billing period (a billing anchor without proration)");
   return [...out];
 }
 
@@ -229,23 +268,26 @@ function aiSignupParams(lists: URLSearchParams[]): boolean {
 
 /** Why this live request needs the founder's approval (none: it doesn't).
  *  `holder`: whose key, "ai_live" or "app:<name>:production". For an app
- *  these reasons, with the method and path template, are the request's
- *  kind (approvalKind): the founder approves a kind once. */
+ *  each reason says plainly everything an approval allows: with the method
+ *  and path template they are the request's kind (approvalKind), which the
+ *  founder approves once for the app. */
 export function liveApprovalReasons(holder: string, method: string, path: string, params: URLSearchParams[] = [], now = Date.now()): string[] {
   const m = method.toUpperCase();
   if (m === "GET" || m === "HEAD") return [];
   const out = new Set<string>();
   for (const r of PARAM_GATED) {
     if (r.method !== m || !r.path.test(path)) continue;
-    for (const l of params) for (const [k, v] of l) {
-      const why = r.reason(paramParts(k), v);
-      if (why) out.add(why);
-    }
+    for (const l of params)
+      for (const [k, v] of l) {
+        const why = r.reason(paramParts(k), v);
+        if (why) out.add(why);
+      }
   }
   const signup = m === "POST" && SIGNUP_PATHS.test(path);
   if (holder.startsWith("app:")) {
     if (signup) for (const why of appSignupReasons(params, now)) out.add(why);
-    if (APP_GATED.some(([gm, re]) => gm === m && re.test(path))) out.add("this request");
+    const gated = APP_GATED.find(([gm, re]) => gm === m && re.test(path));
+    if (gated) out.add(gated[2]);
     return [...out].sort();
   }
   if (signup && aiSignupParams(params)) out.add("a discount, trial or billing anchor");
@@ -273,15 +315,30 @@ export function approvalKind(method: string, path: string, reasons: string[]): s
   return `${method} ${pathTemplate(method, path)}: ${reasons.join("; ")}`;
 }
 
+/** The kinds whose rule allows this request: its own, and the same with a
+ *  longer trial bucket. */
+export function coveringKinds(method: string, path: string, reasons: string[]): string[] {
+  const out = [approvalKind(method, path, reasons)];
+  const t = reasons.findIndex((r) => TRIAL_REASONS.includes(r));
+  if (t >= 0)
+    for (const longer of TRIAL_REASONS.slice(TRIAL_REASONS.indexOf(reasons[t]) + 1)) {
+      out.push(approvalKind(method, path, reasons.map((r, i) => (i === t ? longer : r)).sort()));
+    }
+  return out;
+}
+
 /** The founder approved this kind of request for this app (a rule, until
  *  revoked in the Payments section). */
-async function appRuleAllows(env: Env, companyId: string, app: string, kind: string): Promise<boolean> {
-  const r = await env.DB.prepare("SELECT 1 AS x FROM stripe_app_rule WHERE company_id = ? AND app = ? AND kind = ? AND revoked_at IS NULL LIMIT 1")
-    .bind(companyId, app, kind)
+async function appRuleAllows(env: Env, companyId: string, app: string, kinds: string[]): Promise<boolean> {
+  const r = await env.DB.prepare(
+    `SELECT 1 AS x FROM stripe_app_rule WHERE company_id = ? AND app = ? AND revoked_at IS NULL AND kind IN (${kinds.map(() => "?").join(", ")}) LIMIT 1`
+  )
+    .bind(companyId, app, ...kinds)
     .first()
     .catch(() => null);
   return !!r;
 }
+
 /** Live refunds per company per day, even when approved: at most `count`,
  *  and per currency at most about €500 in total (in the currency's smallest
  *  unit, a fixed table; refunds in a currency not listed always go through
@@ -659,16 +716,20 @@ export async function handleStripeApi(request: Request, env: Env, caller: Stripe
   if (refused) return logged(env, caller, k, method, path, stripeError(400, `${refused.param} isn't allowed here: ${refused.why}.`, { param: refused.param }), started);
   const twice = duplicateParam(lists);
   if (twice) return logged(env, caller, k, method, path, stripeError(400, `${twice} is sent more than once; send it once.`, { param: twice }), started);
+  const trial = badTrialParam(lists);
+  if (trial) {
+    const why = /trial_end/.test(trial) ? 'a Unix timestamp or "now"' : "a whole number of days";
+    return logged(env, caller, k, method, path, stripeError(400, `${trial} must be ${why}.`, { param: trial }), started);
+  }
   const isLiveRefund = k.mode === "live" && method === "POST" && path === "/v1/refunds";
 
-  // Live and money-moving: the founder approves it first (a card); a refund
-  // over the day's cap never becomes a card
-  // For an app the founder approves a kind of request once (a rule);
-  // the AI's own requests each get a card and are sent once
+  // Live and money-moving: the founder approves it first. For an app, a
+  // kind of request once (a rule); the AI's own requests each get a card
+  // and are sent once. A refund over the day's cap is never asked about.
   const reasons = k.mode === "live" && !caller.approved ? liveApprovalReasons(k.holder, method, path, lists) : [];
   const app = k.holder.startsWith("app:") ? k.holder.split(":")[1] : null;
   const kind = reasons.length && app ? approvalKind(method, path, reasons) : null;
-  if (reasons.length && !(kind && app && (await appRuleAllows(env, k.companyId, app, kind)))) {
+  if (reasons.length && !(kind && app && (await appRuleAllows(env, k.companyId, app, coveringKinds(method, path, reasons))))) {
     if (isLiveRefund) {
       const capped = await refundCap(env, k, lists, secret, false);
       if (capped) return logged(env, caller, k, method, path, capped, started);

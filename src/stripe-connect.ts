@@ -968,6 +968,8 @@ export interface PaymentsSummary {
   recent: RecentPayment[];
   /** Kinds of live requests the founder allowed for apps (revocable) */
   rules: AppRule[];
+  /** Kinds the founder said no to, not asked about again until `until` */
+  refused: AppRule[];
 }
 
 /** For the dashboard's Payments section and the AI's stripeStatus. */
@@ -1003,32 +1005,95 @@ export async function paymentsSummary(env: Env, companyId: string): Promise<Paym
     .bind(companyId)
     .all<{ mode: StripeMode; currency: string; captured: number; refunded: number; description: string | null; created_at: string }>();
   const recent = charges.map((c) => ({ mode: c.mode, amount: c.captured, currency: c.currency, description: c.description, at: c.created_at, refunded: c.refunded }));
-  return { liveEnabled: liveEnabled(env), test: accountView(test), live: accountView(live), revenue, recent, rules: await appRules(env.DB, companyId) };
+  return { liveEnabled: liveEnabled(env), test: accountView(test), live: accountView(live), revenue, recent, ...(await appRules(env.DB, companyId)) };
 }
 
 export interface AppRule {
   id: string;
   app: string;
+  /** The kind: "POST /v1/refunds: refund any payment, ..." */
   kind: string;
-  createdAt: string;
+  /** What it allows, in plain words, and the request it is about */
+  allows: string;
+  request: string;
+  /** Allowed since, or refused until */
+  at: string;
 }
 
-/** The kinds of live requests the founder allowed for apps (stripe-tools.ts). */
-export async function appRules(db: D1Database, companyId: string): Promise<AppRule[]> {
-  const { results } = await db
-    .prepare("SELECT id, app, kind, created_at FROM stripe_app_rule WHERE company_id = ? AND revoked_at IS NULL ORDER BY created_at DESC LIMIT 50")
-    .bind(companyId)
-    .all<{ id: string; app: string; kind: string; created_at: string }>()
-    .catch(() => ({ results: [] as { id: string; app: string; kind: string; created_at: string }[] }));
-  return results.map((r) => ({ id: r.id, app: r.app, kind: r.kind, createdAt: r.created_at }));
+const ruleView = (r: { id: string; app: string; kind: string; at: string }): AppRule => {
+  const cut = r.kind.indexOf(": ");
+  return { id: r.id, app: r.app, kind: r.kind, request: cut < 0 ? r.kind : r.kind.slice(0, cut), allows: cut < 0 ? "" : r.kind.slice(cut + 2), at: r.at };
+};
+
+/** The kinds of live requests the founder allowed for apps, and those they
+ *  said no to lately (stripe-tools.ts). */
+export async function appRules(db: D1Database, companyId: string): Promise<{ rules: AppRule[]; refused: AppRule[] }> {
+  type Row = { id: string; app: string; kind: string; at: string };
+  const none = { results: [] as Row[] };
+  const [rules, refused] = await Promise.all([
+    db
+      .prepare("SELECT id, app, kind, created_at AS at FROM stripe_app_rule WHERE company_id = ? AND revoked_at IS NULL ORDER BY created_at DESC LIMIT 50")
+      .bind(companyId)
+      .all<Row>()
+      .catch(() => none),
+    db
+      .prepare("SELECT id, app, kind, until AS at FROM stripe_app_refusal WHERE company_id = ? AND until > ? ORDER BY until DESC LIMIT 50")
+      .bind(companyId, new Date().toISOString())
+      .all<Row>()
+      .catch(() => none)
+  ]);
+  return { rules: rules.results.map(ruleView), refused: refused.results.map(ruleView) };
 }
 
-/** Revoke rules: one (by id), or every rule of an app. */
+/** Allow a kind of live request for an app (once: a second approval at the
+ *  same time adds nothing) and forget any refusal of it. */
+export async function allowAppKind(db: D1Database, companyId: string, app: string, kind: string): Promise<void> {
+  await db.batch([
+    db
+      .prepare("INSERT INTO stripe_app_rule (id, company_id, app, kind, created_at) VALUES (?, ?, ?, ?, ?) ON CONFLICT DO NOTHING")
+      .bind(crypto.randomUUID(), companyId, app, kind, new Date().toISOString()),
+    db.prepare("DELETE FROM stripe_app_refusal WHERE company_id = ? AND app = ? AND kind = ?").bind(companyId, app, kind)
+  ]);
+}
+
+/** The founder said no to a kind: not asked about again until `until`. */
+export async function refuseAppKind(db: D1Database, companyId: string, app: string, kind: string, until: Date): Promise<void> {
+  await db
+    .prepare("INSERT INTO stripe_app_refusal (id, company_id, app, kind, until) VALUES (?, ?, ?, ?, ?) ON CONFLICT (company_id, app, kind) DO UPDATE SET until = excluded.until")
+    .bind(crypto.randomUUID(), companyId, app, kind, until.toISOString())
+    .run();
+}
+
+/** Until when the founder refused this kind (null: not refused now). */
+export async function appKindRefusedUntil(db: D1Database, companyId: string, app: string, kind: string): Promise<string | null> {
+  const r = await db
+    .prepare("SELECT until FROM stripe_app_refusal WHERE company_id = ? AND app = ? AND kind = ? AND until > ?")
+    .bind(companyId, app, kind, new Date().toISOString())
+    .first<{ until: string }>()
+    .catch(() => null);
+  return r?.until || null;
+}
+
+/** The founder allows a kind they refused (Payments section). */
+export async function allowRefusedAppKind(db: D1Database, companyId: string, refusalId: string): Promise<boolean> {
+  const r = await db.prepare("SELECT app, kind FROM stripe_app_refusal WHERE company_id = ? AND id = ?").bind(companyId, refusalId).first<{ app: string; kind: string }>();
+  if (!r) return false;
+  await allowAppKind(db, companyId, r.app, r.kind);
+  return true;
+}
+
+/** Revoke rules: one (by id), or every rule of an app (also forgetting its
+ *  refusals). */
 export async function revokeAppRules(db: D1Database, companyId: string, by: { id?: string; app?: string }): Promise<number> {
   const now = new Date().toISOString();
-  const r = by.id
-    ? await db.prepare("UPDATE stripe_app_rule SET revoked_at = ? WHERE company_id = ? AND id = ? AND revoked_at IS NULL").bind(now, companyId, by.id).run()
-    : await db.prepare("UPDATE stripe_app_rule SET revoked_at = ? WHERE company_id = ? AND app = ? AND revoked_at IS NULL").bind(now, companyId, by.app || "").run();
+  if (by.id) {
+    const r = await db.prepare("UPDATE stripe_app_rule SET revoked_at = ? WHERE company_id = ? AND id = ? AND revoked_at IS NULL").bind(now, companyId, by.id).run();
+    return Number(r.meta?.changes) || 0;
+  }
+  const [r] = await db.batch([
+    db.prepare("UPDATE stripe_app_rule SET revoked_at = ? WHERE company_id = ? AND app = ? AND revoked_at IS NULL").bind(now, companyId, by.app || ""),
+    db.prepare("DELETE FROM stripe_app_refusal WHERE company_id = ? AND app = ?").bind(companyId, by.app || "")
+  ]);
   return Number(r.meta?.changes) || 0;
 }
 const companyStub = (env: Env, companyId: string) => env.COMPANY_DO.get(env.COMPANY_DO.idFromName(companyId));
@@ -1233,4 +1298,5 @@ export async function removeCompanyStripe(env: Env, companyId: string): Promise<
   await env.DB.prepare("DELETE FROM stripe_api_log WHERE company_id = ?").bind(companyId).run();
   await env.DB.prepare("DELETE FROM stripe_charge WHERE company_id = ?").bind(companyId).run();
   await env.DB.prepare("DELETE FROM stripe_app_rule WHERE company_id = ?").bind(companyId).run().catch(() => null);
+  await env.DB.prepare("DELETE FROM stripe_app_refusal WHERE company_id = ?").bind(companyId).run().catch(() => null);
 }

@@ -4,7 +4,9 @@
 // paymentsHTML renders it on the server; PAYMENTS_SCRIPT has the same
 // renderer for the browser (refreshDashboard). Keep the two in sync.
 import { escapeHtml } from "../types";
-import { moneyText, type PaymentsSummary, type RevenueLine } from "../stripe-connect";
+import { moneyText, type AppRule, type PaymentsSummary, type RevenueLine } from "../stripe-connect";
+
+const payDay = (iso: string) => new Date(iso).toLocaleDateString("en-GB", { day: "numeric", month: "long", year: "numeric", timeZone: "UTC" });
 
 export const money = moneyText;
 
@@ -57,15 +59,18 @@ export function paymentsHTML(p: PaymentsSummary | null | undefined, companyId: s
         )
         .join("")}</div>`
     : "";
-  // Kinds of live requests the founder allowed for apps, each revocable
-  const rules = (p.rules || []).length
-    ? `<div class="section-item"><div class="pay-title">Allowed for apps</div>${p.rules
-        .map(
-          (r) =>
-            `<div class="pay-line pay-rule"><span><strong>${escapeHtml(r.app)}</strong>: ${escapeHtml(r.kind)}</span><button type="button" class="card-btn" onclick="paymentsRevoke(this, ${escapeHtml(JSON.stringify(r.id))})">Revoke</button></div>`
-        )
-        .join("")}</div>`
-    : "";
+  // Kinds of live requests the founder allowed for apps (Revoke) or said
+  // no to lately (Allow)
+  const ruleList = (title: string, list: AppRule[], button: string, fn: string) =>
+    list.length
+      ? `<div class="section-item"><div class="pay-title">${title}</div>${list
+          .map(
+            (r) =>
+              `<div class="pay-line pay-rule"><span><strong>${escapeHtml(r.app)}</strong> may ${fn === "paymentsAllow" ? "not " : ""}${escapeHtml(r.allows)}${fn === "paymentsAllow" ? ` (until ${escapeHtml(payDay(r.at))})` : ""} <span class="pay-sub">${escapeHtml(r.request)}</span></span><button type="button" class="card-btn" onclick="${fn}(this, ${escapeHtml(JSON.stringify(r.id))})">${button}</button></div>`
+          )
+          .join("")}</div>`
+      : "";
+  const rules = ruleList("Allowed for apps", p.rules || [], "Revoke", "paymentsRevoke") + ruleList("Refused for apps", p.refused || [], "Allow", "paymentsAllow");
   return `<div class="section payments-card" data-company="${escapeHtml(companyId)}"><h3>Payments</h3>
     <div class="section-item"><div class="pay-row"><span>Test mode</span><span>${s.test}</span></div><div class="pay-row"><span>Live payments</span><span>${s.live}</span></div>${start}</div>${revenue}${recent}${rules}</div>`;
 }
@@ -76,6 +81,7 @@ export const PAYMENTS_CSS = `
     .pay-line { font-size: 13px; line-height: 1.6; }
     .pay-start { display: flex; gap: 6px; margin-top: 8px; flex-wrap: wrap; }
     .pay-rule { display: flex; justify-content: space-between; gap: 8px; align-items: center; }
+    .pay-sub { color: var(--muted); font-size: 12px; }
     .pay-select { padding: 4px 6px; border: 1px solid var(--line); border-radius: 4px; background: var(--bg); color: var(--fg); font-size: 12px; }`;
 
 // Browser code (ES5). Uses COMPANY_ID.
@@ -123,21 +129,36 @@ export const PAYMENTS_SCRIPT = String.raw`
               + (r.refunded ? ' · ' + payEsc(payMoney(r.refunded, r.currency)) + ' refunded' : '') + ' · <span class="local-time" data-at="' + payEsc(r.at) + '">' + payEsc(String(r.at).slice(0, 10)) + '</span></div>';
           }).join('') + '</div>'
         : '';
-      var rules = (p.rules || []).length
-        ? '<div class="section-item"><div class="pay-title">Allowed for apps</div>' + p.rules.map(function(r) {
-            return '<div class="pay-line pay-rule"><span><strong>' + payEsc(r.app) + '</strong>: ' + payEsc(r.kind) + '</span><button type="button" class="card-btn" onclick="paymentsRevoke(this, ' + payEsc(JSON.stringify(r.id)) + ')">Revoke</button></div>';
-          }).join('') + '</div>'
-        : '';
+      function ruleList(title, list, button, fn) {
+        if (!list || !list.length) return '';
+        return '<div class="section-item"><div class="pay-title">' + title + '</div>' + list.map(function(r) {
+          var refused = fn === 'paymentsAllow';
+          return '<div class="pay-line pay-rule"><span><strong>' + payEsc(r.app) + '</strong> may ' + (refused ? 'not ' : '') + payEsc(r.allows)
+            + (refused ? ' (until ' + payEsc(payDay(r.at)) + ')' : '') + ' <span class="pay-sub">' + payEsc(r.request) + '</span></span>'
+            + '<button type="button" class="card-btn" onclick="' + fn + '(this, ' + payEsc(JSON.stringify(r.id)) + ')">' + button + '</button></div>';
+        }).join('') + '</div>';
+      }
+      var rules = ruleList('Allowed for apps', p.rules, 'Revoke', 'paymentsRevoke') + ruleList('Refused for apps', p.refused, 'Allow', 'paymentsAllow');
       return '<div class="section payments-card" data-company="' + payEsc(COMPANY_ID) + '"><h3>Payments</h3>'
         + '<div class="section-item"><div class="pay-row"><span>Test mode</span><span>' + s.test + '</span></div><div class="pay-row"><span>Live payments</span><span>' + s.live + '</span></div>' + start + '</div>' + revenue + recent + rules + '</div>';
     }
-    function paymentsRevoke(btn, id) {
-      if (!COMPANY_ID || !confirm('Stop allowing this? The app gets "approval required" for it again.')) return;
+    function payDay(iso) {
+      return new Date(iso).toLocaleDateString('en-GB', { day: 'numeric', month: 'long', year: 'numeric', timeZone: 'UTC' });
+    }
+    function paymentsRule(btn, url) {
       btn.disabled = true;
-      fetch('/api/company/' + COMPANY_ID + '/stripe/rules/' + encodeURIComponent(id) + '/revoke', { method: 'POST', headers: { 'Content-Type': 'application/json' }, credentials: 'include', body: '{}' })
+      fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, credentials: 'include', body: '{}' })
         .then(function(r) { return r.json(); })
         .then(function() { refreshDashboard(); })
         .catch(function() { btn.disabled = false; });
+    }
+    function paymentsRevoke(btn, id) {
+      if (!COMPANY_ID || !confirm('Stop allowing this? The app gets "approval required" for it again.')) return;
+      paymentsRule(btn, '/api/company/' + COMPANY_ID + '/stripe/rules/' + encodeURIComponent(id) + '/revoke');
+    }
+    function paymentsAllow(btn, id) {
+      if (!COMPANY_ID || !confirm('Allow this for the app, for every customer, until you revoke it?')) return;
+      paymentsRule(btn, '/api/company/' + COMPANY_ID + '/stripe/refusals/' + encodeURIComponent(id) + '/allow');
     }
     function paymentsGoLive(btn) {
       var sel = document.getElementById('pay-country');
