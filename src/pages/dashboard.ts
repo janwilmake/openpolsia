@@ -289,7 +289,7 @@ export function dashboardHTML(
       flex: 1;
       min-height: 0;
       display: grid;
-      grid-template-columns: 280px minmax(300px, 360px) minmax(320px, 420px) minmax(380px, 1fr);
+      grid-template-columns: repeat(3, minmax(280px, 360px)) minmax(380px, 1fr);
     }
     .side, .mid, .apps-col {
       min-height: 0;
