@@ -45,8 +45,17 @@ OAuth or Postiz. Approve-to-post cards that really post and return the post link
 - **Before each meeting:** a briefing from the AI.
 - **After each meeting:** the founder pastes or speaks notes. The AI drafts the follow-up, the proposal and the invoice as cards.
 
-### 5. Payments in apps via Stripe Connect Express
-The founder onboards in minutes; apps take payments with `env.PAYMENTS.checkout`; webhooks land in the app's database and in the dashboard's revenue; an optional platform fee. It makes "first sale" measurable, and principle 4 (one Google sign-up to first revenue) fully true. Open questions: VAT on digital sales (Stripe Tax), terms, abuse prevention. Fallback today: the founder's own payment link.
+### 5. Payments in apps via Stripe Connect Express (in progress)
+- **Accounts:** each company gets its own Stripe account. Stripe carries fraud and dispute losses (Managed Risk).
+- **Verification:** the founder verifies with Stripe once, in a few minutes, when the first real offer is ready. Building and testing in preview needs nothing from them.
+- **A Stripe-identical API** at `stripe.openpolsia.com/v1`, with a built-in key: `env.STRIPE_KEY` in apps, `$STRIPE_KEY` for the AI. Our own Stripe key never leaves the worker.
+  - Products, prices, checkout, payment links, subscriptions, invoices, coupons, refunds and the customer portal.
+  - Webhooks declared in `openpolsia.json`.
+  - Test mode for previews.
+- **Revenue share:** 20% of revenue, taken by Stripe's platform pricing tool.
+- **Approval:** money-moving actions by the AI in live mode become cards.
+
+It makes "first sale" measurable, and principle 4 (one Google sign-up to first revenue) fully true. Open before live: the terms, VAT on digital sales (Stripe Tax), abuse prevention. Fallback today: the founder's own payment link.
 
 ### 6. AI-delivered products
 A customer pays → an order arrives → the AI produces the deliverable (a plan, report, template or guide, one-off or as a subscription) → the founder approves, or it goes out automatically → it's emailed to the customer.
@@ -62,6 +71,44 @@ This makes "a company that runs while you sleep" literal.
 
 AI-led meetings come later, and only for services explicitly sold as AI. Never for regulated advice (legal, financial, medical).
 
+## Connections to the real world
+
+OpenPolsia is one account for everything: it holds the accounts with outside services and gives each company and its agents limited access, so nobody has to sign up, verify or paste keys. Human steps aren't skipped: OpenPolsia does each one once, for everyone, and stands behind what the agents do. Where a service allows it, each company gets its own identity under our account (its own Stripe account, email domain, Cloudflare hostname), so one bad company can't get everyone banned.
+
+Three ways to close a gap:
+- **A. OpenPolsia's account, with an identity per company under it.**
+- **B. The founder connects their own account once (one click).** This is for platforms that forbid AI-created accounts.
+- **C. Build it ourselves,** with no outside account needed.
+
+| Channel | What's missing | Route | Importance | Effort |
+|---|---|---|---|---|
+| **Webshop / selling** | products, cart, checkout, subscriptions, invoices | C + Stripe (item 5) | ★★★★★ | in progress |
+| **Social media posting** | Instagram, LinkedIn, X, TikTok, Facebook, YouTube, Reddit | B: one-click connect, then the agent posts (item 3) | ★★★★★ | medium (each platform's app review; one aggregator API covers many) |
+| **Search (SEO)** | Google Search Console, Bing: indexing, sitemaps, search terms | A: we control DNS, so we can verify domains ourselves | ★★★★ | small |
+| **Booking & meetings** | booking page, calendar, invitations, video calls | C: own booking app, invites by email (no Google needed), video rooms from a video API (item 4) | ★★★★ (B2B, services) | small to medium |
+| **Phone, SMS, WhatsApp** | a number per company, texts, WhatsApp Business, an AI that answers and calls | A: numbers per company under our account (for example Twilio); WhatsApp through Meta's API for platforms (item 7) | ★★★★ (local, B2C) ★★ (SaaS) | medium (EU numbers need address and ID papers; WhatsApp needs Meta's business verification) |
+| **Ads** | Google, Meta, Microsoft, TikTok | A: ad accounts under an OpenPolsia agency account; we pay and recover it from revenue | ★★★★ leverage, but it spends money | medium (API access approval; one policy violation can hit our agency account) |
+| **Own domain name** | buying a domain for the company | A: a registrar with an API, paid from credit or revenue | ★★★ | small |
+| **Physical products** | print-on-demand (Printful, Printify), shipping labels (Sendcloud) | A | ★★★ (no stock, fully agent-run) | small to medium |
+| **Marketplaces** | Etsy, Amazon, bol.com, App Store | B: the seller must be verified by a human | ★★ | large |
+| **Google Business Profile** | being found on Maps for local businesses | B: verification by postcard or video | ★★★ (local) | small, but needs a human |
+| **Outreach data** | finding and enriching contacts (Apollo, Hunter) | A | ★★★ (B2B) | small; GDPR needs care |
+| **Accounting, VAT** | bookkeeping (Moneybird, Exact), VAT for EU digital sales | A or B, plus Stripe Tax | ★★ now, ★★★★ at revenue | medium |
+| **Physical mail** | letters, postcards (Lob) | A | ★ | small |
+
+**Order, by what it does for revenue:**
+1. **Selling.**
+2. **Social posting with one-click connect.**
+3. **Search Console, plus booking and meetings.**
+4. **Phone and WhatsApp:** start with numbers and SMS, then a voice AI.
+5. **Ads:** only once a traction score decides where money goes, with budget limits and approval cards.
+6. **The rest,** depending on what kinds of businesses founders start.
+
+**Rules for every integration:**
+- Integrate officially, once per service. Never have agents create accounts elsewhere, for example with our phone numbers for SMS codes.
+- Powers grow with proven good behaviour and revenue: limits for new companies, abuse detection, and a switch per company.
+- **The walls log steers the order.** Count every `requestSecret` per service, and every task that fails on a sign-up. The services agents miss most come first.
+
 ## Agents
 
 A few roles that share the company's data, not many bots. All of them put their work in the "Needs you" inbox.
@@ -75,7 +122,7 @@ A few roles that share the company's data, not many bots. All of them put their 
 
 ## Not now
 
-- **Connecting ad or GitHub accounts:** goes against principle 4, the APIs are fragile, and ads cost founders money. Social accounts for posting: item 3.
+- **Connecting founders' own ad or GitHub accounts:** goes against principle 4 and the APIs are fragile. Ads come later through OpenPolsia's own agency account (see "Connections to the real world"); social accounts for posting: item 3.
 - **A coding sandbox for "real software":** costly, hard to maintain, and founders without experience can't judge the result.
 - **Outbound calls:** regulated, and they damage trust. Cold email is allowed, but only personal, at most 20 a day per company, with an opt-out line.
 - **More documents at setup:** that's output, not results.
