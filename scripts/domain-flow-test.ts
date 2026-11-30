@@ -695,7 +695,7 @@ async function main() {
 
   let rev0 = revokeCount();
   let mv = await moveSignIn(rs.state!);
-  ok(mv.scope === "zone.read dns.write workers-scripts.edit", "Move: the new sign-in adds the Workers scope (" + mv.scope + ")");
+  ok(mv.scope === "zone.read dns.write workers-scripts.admin", "Move: the new sign-in adds the Workers scope (" + mv.scope + ")");
   ok(revokeCount() >= rev0 + 1 && !sqlite.prepare(`SELECT 1 FROM domain_oauth_state WHERE purpose = 'retry'`).get(), "the token that waited for Try again is revoked and its state gone");
   ok(mv.code === "replace" && !!mv.state, "after the Move sign-in: the question first, nothing moved yet");
   ok(!workersCalls().some((l) => l.method !== "GET") && workerDomains.map((d) => d.id).join(",") === workersBefore, "nothing detached before the founder says yes");
