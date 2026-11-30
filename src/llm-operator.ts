@@ -108,6 +108,8 @@ export interface OperatorContext {
   toolScope?: keyof typeof TOOL_SCOPES;
   /** The task this run works on (none: the chat) */
   taskId?: string;
+  /** Who uses the tools, recorded with app script runs: "chat" (default) or "task: <title>" */
+  runBy?: string;
   /** The worker's bindings, for curl in justBash (images API, other
    *  companies' apps, DNS checks, secrets; see bash-routes.ts) */
   env?: Env;
@@ -258,7 +260,7 @@ function createTools(ctx: OperatorContext) {
 
   return {
     // deployApp, testApp, promoteApp, rollbackApp, listApps (see apps.ts)
-    ...(ctx.apps ? appTools(ctx.apps, () => ctx.companySlug, ctx.onDataChange) : {}),
+    ...(ctx.apps ? appTools(ctx.apps, () => ctx.companySlug, ctx.onDataChange, () => ctx.runBy || "chat") : {}),
     readFile: tool({
       description: "Read a document by its ID",
       inputSchema: z.object({
@@ -1158,7 +1160,8 @@ export async function executeOperatorTask(
   const anthropic = createAnthropic({ apiKey: ctx.anthropicApiKey });
   const systemPrompt = buildSystemPrompt(ctx);
   // The task id: an "Add key" card it makes runs this task again once the key is there
-  const tools = ctx.subscriptionActive || ctx.setupTask ? scopedTools({ ...ctx, taskId }) : {};
+  // App script runs record it as "task: <title>"
+  const tools = ctx.subscriptionActive || ctx.setupTask ? scopedTools({ ...ctx, taskId, runBy: `task: ${taskTitle}`.slice(0, 200) }) : {};
   const model = modelFor(ctx);
   const sql = ctx.sql;
 

@@ -96,6 +96,21 @@ function logsHTML(a: any, attrs: string): string {
   return `<details class="section-item app-logs"${attrs} ontoggle="appLogsToggle(this)"><summary class="app-logs-sum">Logs</summary><div class="app-logs-body"></div></details>`;
 }
 
+/** The last app script runs (runAppScript, app-scripts.ts), one line each:
+ *  OK/Failed, script, Live or Preview, rows changed, when; "Undone" after a
+ *  restore. Same as the browser's appsScripts(). */
+function scriptsHTML(a: any): string {
+  const runs = Array.isArray(a.scriptRuns) ? a.scriptRuns.slice(0, 3) : [];
+  if (!runs.length) return "";
+  return `<div class="section-item app-scripts"><div class="item-meta">Data scripts</div>${runs
+    .map((r: any) => {
+      const pill = r.status === "ok" ? ["completed", "OK"] : r.status === "failed" ? ["failed", "Failed"] : r.status === "running" ? ["in_progress", "Running"] : ["todo", "Unknown"];
+      const rows = r.status === "ok" && r.rowsChanged != null ? ` · ${e(r.rowsChanged)} row${Number(r.rowsChanged) === 1 ? "" : "s"}` : "";
+      return `<div class="app-row app-script"><span class="badge badge-${pill[0]}">${pill[1]}</span><span class="app-script-name">${e(String(r.script || "").replace(/^scripts\//, ""))}</span><span class="item-meta app-inline">${r.env === "production" ? "Live" : "Preview"}${rows} · ${localTime(String(r.startedAt || ""))}</span>${r.restoredAt ? `<span class="item-meta app-inline">Undone</span>` : ""}</div>`;
+    })
+    .join("")}</div>`;
+}
+
 /** A private tool app of the AI (tool-<what>, never put live): a quiet
  *  card, folded, without address, domains or analytics. */
 function toolCard(a: any, attrs: string): string {
@@ -142,6 +157,7 @@ function appCard(i: AppsColumnInput, a: any): string {
     + `<div class="section-item"><div class="app-row">${status}</div>${error}${notYet}</div>`
     + domains
     + logsHTML(a, attrs)
+    + scriptsHTML(a)
     + analytics
     + signupsHTML(i, a)
     + `</div>`;
@@ -178,6 +194,9 @@ export const APPS_CSS = `
     .app-domain .badge, .app-domain .app-action { flex: none; }
     .app-domain-problem { color: #8a6100; margin-top: 2px; }
     .badge-action { background: #fff3cd; color: #7a5a00; }
+    .app-script { flex-wrap: nowrap; min-width: 0; font-size: 12px; }
+    .app-script .badge, .app-script .app-inline { flex: none; }
+    .app-script-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
     .app-logs-sum { cursor: pointer; font-size: 13px; color: var(--muted); }
     .app-logs-bar { display: flex; align-items: center; gap: 10px; margin: 6px 0; }
     .app-logs-seg { display: inline-flex; border: 1px solid var(--line, #ddd); border-radius: 14px; overflow: hidden; }
@@ -245,6 +264,15 @@ export const APPS_SCRIPT = ANALYTICS_PANEL_SCRIPT + String.raw`
       if (a.kind !== 'worker') return '';
       return '<details class="section-item app-logs"' + attrs + ' ontoggle="appLogsToggle(this)"><summary class="app-logs-sum">Logs</summary><div class="app-logs-body"></div></details>';
     }
+    function appsScripts(a) {
+      var e = appsEsc, runs = Array.isArray(a.scriptRuns) ? a.scriptRuns.slice(0, 3) : [];
+      if (!runs.length) return '';
+      return '<div class="section-item app-scripts"><div class="item-meta">Data scripts</div>' + runs.map(function(r) {
+        var pill = r.status === 'ok' ? ['completed', 'OK'] : r.status === 'failed' ? ['failed', 'Failed'] : r.status === 'running' ? ['in_progress', 'Running'] : ['todo', 'Unknown'];
+        var rows = r.status === 'ok' && r.rowsChanged != null ? ' · ' + e(r.rowsChanged) + ' row' + (Number(r.rowsChanged) === 1 ? '' : 's') : '';
+        return '<div class="app-row app-script"><span class="badge badge-' + pill[0] + '">' + pill[1] + '</span><span class="app-script-name">' + e(String(r.script || '').replace(/^scripts\//, '')) + '</span><span class="item-meta app-inline">' + (r.env === 'production' ? 'Live' : 'Preview') + rows + ' · ' + appsLocalTime(String(r.startedAt || '')) + '</span>' + (r.restoredAt ? '<span class="item-meta app-inline">Undone</span>' : '') + '</div>';
+      }).join('') + '</div>';
+    }
     /** The lines of a Logs fold (d: GET /app-logs), newest first. Everything
      *  in them is app output: escaped. */
     function renderAppLogs(d, env) {
@@ -306,6 +334,7 @@ export const APPS_SCRIPT = ANALYTICS_PANEL_SCRIPT + String.raw`
         + '<div class="section-item"><div class="app-row">' + status + '</div>' + error + notYet + '</div>'
         + domains
         + appsLogs(a, attrs)
+        + appsScripts(a)
         + analytics
         + appsSignups(i, a)
         + '</div>';
