@@ -28,13 +28,15 @@ export function setRoutinePaused(
   paused: boolean,
   now = Date.now()
 ): { ok: true; paused: boolean; next_run_at: string | null } | { ok: false; status: number; error: string } {
-  const task = sql.exec("SELECT recurrence, next_run_at FROM task WHERE id = ?", id).toArray()[0] as
-    | { recurrence: string | null; next_run_at: string | null }
+  const task = sql.exec("SELECT recurrence, next_run_at, paused FROM task WHERE id = ?", id).toArray()[0] as
+    | { recurrence: string | null; next_run_at: string | null; paused: number }
     | undefined;
   if (!task) return { ok: false, status: 404, error: "Task not found" };
   const interval = recurrenceMs(task.recurrence);
   if (!interval) return { ok: false, status: 400, error: "Only routines (tasks that repeat) can be paused" };
   let next = task.next_run_at;
+  // Already in that state: nothing changes (no new schedule)
+  if ((task.paused === 1) === paused) return { ok: true, paused, next_run_at: next };
   if (paused) {
     sql.exec("UPDATE task SET paused = 1 WHERE id = ?", id);
   } else {

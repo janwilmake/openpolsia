@@ -408,6 +408,10 @@ export async function releaseUserDomains(env: Env, userId: string): Promise<numb
  *  hostname (or one this company had before) is created at Cloudflare right
  *  away; one that a different company connected before is only created once
  *  the TXT record proves ownership (now, or on a later "Check again"). */
+function domainCapError(allowed: number): string {
+  return `Your plan covers ${allowed} custom ${allowed === 1 ? "domain" : "domains"} (one per company on the plan), and ${allowed === 1 ? "it is" : "they are all"} in use. Remove one from another company, or add a company to your plan.`;
+}
+
 export async function connectDomain(
   env: Env,
   companyId: string,
@@ -428,6 +432,20 @@ export async function connectDomain(
     if (!freed.ok) return { ok: false, error: "That domain is busy, please try again in a minute.", status: 409 };
   }
 
+  // At most one custom domain per company on the plan, counted across all
+  // the owner's companies (an inactive company keeps its domain, and it
+  // counts). This company's own domain is replaced, so it doesn't count.
+  const owner = await env.DB.prepare(`SELECT user_id FROM "company" WHERE id = ?`).bind(companyId).first<{ user_id: string }>();
+  if (!owner) return { ok: false, error: "Not found", status: 404 };
+  const cap = await env.DB.prepare(
+    `SELECT (SELECT COUNT(*) FROM custom_domain d JOIN "company" c ON c.id = d.company_id WHERE c.user_id = ?1 AND d.company_id != ?2) AS used,
+            (SELECT COALESCE(subscribed_company_count, 0) FROM user_billing WHERE user_id = ?1) AS allowed`
+  )
+    .bind(owner.user_id, companyId)
+    .first<{ used: number; allowed: number | null }>();
+  const allowed = cap?.allowed ?? 0;
+  if ((cap?.used ?? 0) >= allowed) return { ok: false, error: domainCapError(allowed), status: 403 };
+
   // One domain per company: replacing deletes the old one first (and keeps
   // its token, so a TXT record the founder already added stays valid)
   const old = await getCompanyDomain(env, companyId);
@@ -440,11 +458,16 @@ export async function connectDomain(
   // No TXT needed: verified from the start (the CNAME is what makes it work)
   const verifiedAt = (await needsOwnershipProof(env, hostname, companyId)) ? null : now;
   try {
-    await env.DB.prepare(
-      `INSERT INTO custom_domain (hostname, company_id, token, verified_at, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)`
+    // The cap again, in the same statement (two connects at once)
+    const inserted = await env.DB.prepare(
+      `INSERT INTO custom_domain (hostname, company_id, token, verified_at, created_at, updated_at)
+       SELECT ?1, ?2, ?3, ?4, ?5, ?5
+       WHERE (SELECT COUNT(*) FROM custom_domain d JOIN "company" c ON c.id = d.company_id WHERE c.user_id = ?6)
+           < (SELECT COALESCE(subscribed_company_count, 0) FROM user_billing WHERE user_id = ?6)`
     )
-      .bind(hostname, companyId, old?.token || newToken(), verifiedAt, now, now)
+      .bind(hostname, companyId, old?.token || newToken(), verifiedAt, now, owner.user_id)
       .run();
+    if (!inserted.meta.changes) return { ok: false, error: domainCapError(allowed), status: 403 };
   } catch (e) {
     if (/UNIQUE|constraint/i.test(String(e))) {
       return { ok: false, error: "Another domain change is in progress. Please try again.", status: 409 };

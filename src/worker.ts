@@ -1,5 +1,5 @@
 import { createAuth } from "./auth";
-import { getPlan, isInactive, isCompanyInactive, activateCompany, syncActiveCompanies, nextSwitchAt } from "./plan";
+import { getPlan, isInactive, isCompanyInactive, activateCompany, syncActiveCompanies, setPreferredActivation, nextSwitchAt, NEW_COMPANY_ACTIVE_SQL } from "./plan";
 import { type Env, type Company } from "./types";
 import { dashboardHTML } from "./pages/dashboard";
 import { documentsPageHTML } from "./pages/documents";
@@ -282,12 +282,16 @@ export default {
         if (!quantity || quantity < 1 || quantity > 100) {
           return Response.json({ error: "Invalid quantity" }, { status: 400 });
         }
+        // New slots go to the company the founder upgraded from, then the
+        // oldest. Stored before the Stripe call, so the webhook (which may
+        // come first) and the sync below fill the same slot.
+        await setPreferredActivation(env, session.user.id, typeof body.activateCompanyId === "string" ? body.activateCompanyId : null);
         const result = await updateSubscriptionQuantity(env, session.user.id, quantity);
         if (!result.success) {
+          await setPreferredActivation(env, session.user.id, null);
           return Response.json({ error: result.error }, { status: 400 });
         }
-        // New slots go to the company the founder upgraded from, then the oldest
-        await syncActiveCompanies(env, session.user.id, quantity, typeof body.activateCompanyId === "string" ? body.activateCompanyId : undefined);
+        await syncActiveCompanies(env, session.user.id, quantity);
         return Response.json({ ok: true, quantity });
       }
 
@@ -316,18 +320,6 @@ export default {
         return Response.json({ error: "Unauthorized" }, { status: 401 });
 
       if (request.method === "POST") {
-        // A subscriber's new company is active when their plan has a free
-        // slot, else inactive: its setup waits until they make it active
-        // (see plan.ts). Free plan: the flag doesn't apply.
-        const plan = await getPlan(env, session.user.id);
-        let active: number | null = null;
-        if (plan.subscribed) {
-          const row = await env.DB.prepare(`SELECT COUNT(*) AS n FROM "company" WHERE user_id = ? AND active = 1`)
-            .bind(session.user.id)
-            .first<{ n: number }>();
-          active = (row?.n ?? 0) < plan.count ? 1 : 0;
-        }
-
         const body = await request.json<{
           method: string;
           sourceInput?: string;
@@ -363,19 +355,22 @@ export default {
         // Ensure uniqueness by appending short id suffix
         const finalSlug = slug + "_" + id.slice(0, 4);
 
+        // A subscriber's new company is active when their plan has a free
+        // slot, else inactive: its setup waits until they make it active
+        // (see plan.ts). Decided in the INSERT itself, so two new companies
+        // at once can't both take the last slot. Free plan: NULL (n/a).
         await env.DB.prepare(
-          `INSERT INTO "company" (id, user_id, name, slug, description, method, source_input, created_at, active) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
+          `INSERT INTO "company" (id, user_id, name, slug, description, method, source_input, created_at, active, activated_at)
+           SELECT ?2, ?1, ?3, ?4, ?5, ?6, ?5, ?7, a.v, CASE WHEN a.v = 1 THEN ?7 END FROM (SELECT ${NEW_COMPANY_ACTIVE_SQL} AS v) AS a`
         )
           .bind(
-            id,
             session.user.id,
+            id,
             name,
             finalSlug,
             body.sourceInput || null,
             body.method,
-            body.sourceInput || null,
-            now,
-            active
+            now
           )
           .run();
 

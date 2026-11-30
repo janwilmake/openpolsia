@@ -797,7 +797,13 @@ export class CompanyDO extends DurableObject<Env> {
     if (taskToggleMatch && request.method === "POST") {
       const b = await request.json<{ paused?: unknown }>().catch(() => ({} as { paused?: unknown }));
       if (typeof b.paused !== "boolean") return Response.json({ error: "paused must be true or false" }, { status: 400 });
-      const r = setRoutinePaused(sql, decodeURIComponent(taskToggleMatch[1]), b.paused);
+      let taskId: string;
+      try {
+        taskId = decodeURIComponent(taskToggleMatch[1]);
+      } catch {
+        return Response.json({ error: "Invalid task id" }, { status: 400 });
+      }
+      const r = setRoutinePaused(sql, taskId, b.paused);
       if (!r.ok) return Response.json({ error: r.error }, { status: r.status });
       this.onTaskData("task");
       return Response.json(r);

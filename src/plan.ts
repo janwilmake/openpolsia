@@ -6,6 +6,10 @@
 // are active (POST /api/companies/:id/activate); swapping one for another
 // is possible once a day. Users without a subscription keep the free plan:
 // every company is usable with credits and the flag is ignored.
+//
+// Filling a slot is always one conditional statement ("... AND fewer
+// active companies than the plan covers"), checked through meta.changes, so
+// two requests at once can never make more companies active than paid for.
 import type { Env } from "./types";
 
 /** How often a founder can swap which company is active. */
@@ -17,6 +21,15 @@ export interface Plan {
   count: number;
   lastSwitchAt: string | null;
 }
+
+/** SQL: the number of active companies of user ?1 */
+const ACTIVE_COUNT_SQL = `(SELECT COUNT(*) FROM "company" WHERE user_id = ?1 AND active = 1)`;
+/** SQL: the number of companies user ?1's plan covers */
+const PLAN_COUNT_SQL = `(SELECT COALESCE(subscribed_company_count, 0) FROM user_billing WHERE user_id = ?1)`;
+/** SQL: the value of company.active for a new company of user ?1 */
+export const NEW_COMPANY_ACTIVE_SQL = `(SELECT CASE WHEN b.subscription_status = 'active'
+  THEN CASE WHEN ${ACTIVE_COUNT_SQL} < COALESCE(b.subscribed_company_count, 0) THEN 1 ELSE 0 END
+  END FROM (SELECT 1) LEFT JOIN user_billing b ON b.user_id = ?1)`;
 
 export async function getPlan(env: Env, userId: string): Promise<Plan> {
   const b = await env.DB.prepare(
@@ -60,31 +73,71 @@ export async function wakeCompany(env: Env, companyId: string): Promise<void> {
   );
 }
 
+/** One statement: make the company active only while the plan has a free slot. */
+function fillSlot(env: Env, userId: string, companyId: string, now: string): D1PreparedStatement {
+  return env.DB.prepare(
+    `UPDATE "company" SET active = 1, activated_at = ?3 WHERE id = ?2 AND user_id = ?1 AND (active IS NULL OR active != 1)
+     AND ${ACTIVE_COUNT_SQL} < ${PLAN_COUNT_SQL}`
+  ).bind(userId, companyId, now);
+}
+
 /**
  * Match the active companies to the plan's company count (after a checkout
- * or a quantity change). More active than covered: the newest active ones
- * become inactive. Free slots: inactive companies become active, `preferId`
- * first (the company the founder upgraded from), then the oldest. The
- * founder bought those slots, so filling them is what they expect.
+ * or a quantity change, from update-quantity or the Stripe webhook).
+ * - More active than covered: the most recently activated ones become
+ *   inactive, and that counts as the day's swap (so a smaller plan and a
+ *   bigger one again can't be used to swap more often).
+ * - Free slots: inactive companies become active, first the one the founder
+ *   added a slot for (user_billing.preferred_activate_id, cleared once slots
+ *   were filled), then the oldest. The founder bought those slots, so
+ *   filling them is what they expect.
  */
-export async function syncActiveCompanies(env: Env, userId: string, count: number, preferId?: string): Promise<void> {
+export async function syncActiveCompanies(env: Env, userId: string, count: number): Promise<void> {
   const { results } = await env.DB.prepare(
-    `SELECT id, active FROM "company" WHERE user_id = ? ORDER BY created_at ASC, id ASC`
+    `SELECT id, active, activated_at, created_at FROM "company" WHERE user_id = ? ORDER BY created_at ASC, id ASC`
   )
     .bind(userId)
-    .all<{ id: string; active: number | null }>();
+    .all<{ id: string; active: number | null; activated_at: string | null; created_at: string }>();
+  const now = new Date().toISOString();
   const active = results.filter((c) => c.active === 1);
   if (active.length > count) {
-    const off = active.slice(Math.max(0, count)).map((c) => c.id);
-    await env.DB.batch(off.map((id) => env.DB.prepare(`UPDATE "company" SET active = 0 WHERE id = ?`).bind(id)));
+    const newestFirst = [...active].sort((a, b) =>
+      (b.activated_at || b.created_at).localeCompare(a.activated_at || a.created_at)
+    );
+    const off = newestFirst.slice(0, active.length - Math.max(0, count)).map((c) => c.id);
+    await env.DB.batch([
+      ...off.map((id) => env.DB.prepare(`UPDATE "company" SET active = 0 WHERE id = ? AND user_id = ?`).bind(id, userId)),
+      env.DB.prepare(`UPDATE user_billing SET last_company_switch_at = ? WHERE user_id = ?`).bind(now, userId),
+    ]);
     return;
   }
+  if (active.length === count) return;
+  const pref = await env.DB.prepare(`SELECT preferred_activate_id FROM user_billing WHERE user_id = ?`)
+    .bind(userId)
+    .first<{ preferred_activate_id: string | null }>();
+  const preferId = pref?.preferred_activate_id || null;
   const inactive = results.filter((c) => c.active !== 1);
   inactive.sort((a, b) => (a.id === preferId ? -1 : b.id === preferId ? 1 : 0));
-  const on = inactive.slice(0, count - active.length).map((c) => c.id);
-  if (!on.length) return;
-  await env.DB.batch(on.map((id) => env.DB.prepare(`UPDATE "company" SET active = 1 WHERE id = ?`).bind(id)));
-  for (const id of on) await wakeCompany(env, id);
+  if (!inactive.length) return;
+  // Each fill re-checks the free slots, so the batch never overfills
+  const out = await env.DB.batch(inactive.map((c) => fillSlot(env, userId, c.id, now)));
+  if (preferId) {
+    await env.DB.prepare(`UPDATE user_billing SET preferred_activate_id = NULL WHERE user_id = ? AND preferred_activate_id = ?`)
+      .bind(userId, preferId)
+      .run();
+  }
+  for (let i = 0; i < inactive.length; i++) {
+    if (out[i]?.meta.changes) await wakeCompany(env, inactive[i].id);
+  }
+}
+
+/** Remember which company gets the next free slot (see syncActiveCompanies). */
+export async function setPreferredActivation(env: Env, userId: string, companyId: string | null): Promise<void> {
+  await env.DB.prepare(
+    `UPDATE user_billing SET preferred_activate_id = (SELECT id FROM "company" WHERE id = ? AND user_id = ? AND (active IS NULL OR active != 1)) WHERE user_id = ?`
+  )
+    .bind(companyId, userId, userId)
+    .run();
 }
 
 export type ActivateResult =
@@ -99,16 +152,17 @@ export type ActivateResult =
 export async function activateCompany(env: Env, userId: string, companyId: string, replaceCompanyId?: string): Promise<ActivateResult> {
   const plan = await getPlan(env, userId);
   if (!plan.subscribed) return { ok: false, status: 400, error: "On the free plan all your companies are usable already." };
-  const { results } = await env.DB.prepare(`SELECT id, active FROM "company" WHERE user_id = ?`)
-    .bind(userId)
-    .all<{ id: string; active: number | null }>();
-  const target = results.find((c) => c.id === companyId);
+  const target = await env.DB.prepare(`SELECT id, active FROM "company" WHERE id = ? AND user_id = ?`)
+    .bind(companyId, userId)
+    .first<{ id: string; active: number | null }>();
   if (!target) return { ok: false, status: 404, error: "Not found" };
   if (target.active === 1) return { ok: true, swapped: false };
-  const activeCount = results.filter((c) => c.active === 1).length;
 
-  if (activeCount < plan.count) {
-    await env.DB.prepare(`UPDATE "company" SET active = 1 WHERE id = ? AND user_id = ?`).bind(companyId, userId).run();
+  const now = new Date();
+  const nowIso = now.toISOString();
+  // A free slot: one conditional statement, so it can't overfill
+  const filled = await fillSlot(env, userId, companyId, nowIso).run();
+  if (filled.meta.changes) {
     await wakeCompany(env, companyId);
     return { ok: true, swapped: false };
   }
@@ -116,16 +170,17 @@ export async function activateCompany(env: Env, userId: string, companyId: strin
   if (!replaceCompanyId) {
     return { ok: false, status: 400, needsReplace: true, error: "Your plan's companies are all active. Pick one to pause." };
   }
-  const replace = results.find((c) => c.id === replaceCompanyId);
+  const replace = await env.DB.prepare(`SELECT id, active FROM "company" WHERE id = ? AND user_id = ?`)
+    .bind(replaceCompanyId, userId)
+    .first<{ id: string; active: number | null }>();
   if (!replace || replace.active !== 1 || replace.id === companyId) {
     return { ok: false, status: 400, error: "Pick one of your active companies to pause." };
   }
   // Claim the daily swap first, so two swaps at once can't both pass
-  const now = new Date();
   const claimed = await env.DB.prepare(
     `UPDATE user_billing SET last_company_switch_at = ? WHERE user_id = ? AND (last_company_switch_at IS NULL OR last_company_switch_at <= ?)`
   )
-    .bind(now.toISOString(), userId, new Date(now.getTime() - SWITCH_INTERVAL_MS).toISOString())
+    .bind(nowIso, userId, new Date(now.getTime() - SWITCH_INTERVAL_MS).toISOString())
     .run();
   if (!claimed.meta.changes) {
     const next = nextSwitchAt(await getPlan(env, userId));
@@ -136,10 +191,23 @@ export async function activateCompany(env: Env, userId: string, companyId: strin
       ...(next ? { nextSwitchAt: next } : {}),
     };
   }
-  await env.DB.batch([
-    env.DB.prepare(`UPDATE "company" SET active = 0 WHERE id = ? AND user_id = ?`).bind(replaceCompanyId, userId),
-    env.DB.prepare(`UPDATE "company" SET active = 1 WHERE id = ? AND user_id = ?`).bind(companyId, userId),
+  // Pause only if it is still active; activate only into the slot that freed
+  const [off, on] = await env.DB.batch([
+    env.DB.prepare(`UPDATE "company" SET active = 0 WHERE id = ? AND user_id = ? AND active = 1`).bind(replaceCompanyId, userId),
+    fillSlot(env, userId, companyId, nowIso),
   ]);
+  if (!on.meta.changes) {
+    // Something changed in between: undo, and give the day's swap back
+    await env.DB.batch([
+      ...(off.meta.changes ? [fillSlot(env, userId, replaceCompanyId, nowIso)] : []),
+      env.DB.prepare(`UPDATE user_billing SET last_company_switch_at = ? WHERE user_id = ? AND last_company_switch_at = ?`).bind(
+        plan.lastSwitchAt,
+        userId,
+        nowIso
+      ),
+    ]);
+    return { ok: false, status: 409, error: "Your companies changed in the meantime. Please reload and try again." };
+  }
   await wakeCompany(env, companyId);
   return { ok: true, swapped: true, pausedCompanyId: replaceCompanyId };
 }

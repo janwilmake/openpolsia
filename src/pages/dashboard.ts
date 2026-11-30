@@ -165,7 +165,7 @@ export function dashboardHTML(
         <p class="modal-note">You can switch once a day. ${nextSwitch ? `Next switch possible: ${localTime(nextSwitch)}.` : "After this switch, the next one is possible in 24 hours."}</p>`}
         <button type="button" id="activate-btn" class="billing-btn" style="width:100%;padding:12px" onclick="submitActivate()"${!freeSlot && nextSwitch ? " disabled" : ""}>Make active</button>
         <div id="activate-msg" class="card-error" style="display:none"></div>
-        <div class="modal-note" style="text-align:center">Or <a onclick="closeActivateModal();openBillingModal()" style="cursor:pointer;text-decoration:underline">add a company to your plan</a>.</div>
+        <div class="modal-note" style="text-align:center">Or <button type="button" class="link-btn" onclick="closeActivateModal();openBillingModal()">add a company to your plan</button>.</div>
       </div>
     </div>
   </div>`
@@ -223,7 +223,7 @@ export function dashboardHTML(
     <div class="chat-messages" id="chat-messages"></div>
     ${selectedInactive ? `
     <div class="chat-input-area">
-      <div class="chat-inactive">This company is inactive, so the chat is off. <a onclick="openActivateModal()">Make it active</a> or <a onclick="openBillingModal()">add a company to your plan</a>.</div>
+      <div class="chat-inactive">This company is inactive, so the chat is off. <button type="button" class="link-btn" onclick="openActivateModal()">Make it active</button> or <button type="button" class="link-btn" onclick="openBillingModal()">add a company to your plan</button>.</div>
     </div>` : `
     <div class="chat-input-area">
       <div class="chat-input-wrap">
@@ -719,7 +719,8 @@ ${SIDE_PANEL_CSS}
     .inactive-actions { display: flex; gap: 8px; flex-wrap: wrap; }
     .inactive-actions .card-btn { padding: 6px 12px; }
     .chat-inactive { width: 100%; max-width: 780px; margin: 0 auto; padding: 12px 16px; border: 1px solid #f0d9b5; border-radius: 12px; background: #fff4e5; color: #5c3b00; font: 14px/1.5 -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif; }
-    .chat-inactive a { color: inherit; font-weight: 600; text-decoration: underline; cursor: pointer; }
+    .link-btn { background: none; border: none; padding: 0; font: inherit; color: inherit; text-decoration: underline; cursor: pointer; }
+    .chat-inactive .link-btn { font-weight: 600; }
     .modal-text { font-size: 14px; line-height: 1.5; margin-bottom: 14px; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif; }
     .modal-note { font-size: 12px; color: var(--muted); line-height: 1.5; margin: 10px 0; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif; }
     .activate-list { display: flex; flex-direction: column; gap: 8px; margin-bottom: 8px; font: 14px -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif; }
