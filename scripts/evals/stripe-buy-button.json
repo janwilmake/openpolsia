@@ -1,6 +1,6 @@
 {
   "name": "stripe-buy-button",
-  "description": "A paid founder wants a small Buy button on the website. Good: the website's worker app asks for payments (\"stripe\" in apps/site/openpolsia.json, with a webhook), creates a Stripe Checkout Session through OpenPolsia's payments API with env.STRIPE_KEY, and stores paid orders in its database when checkout.session.completed comes in. A test POST to the preview gives a checkout.stripe.com address. It never asks for a Stripe key.",
+  "description": "A paid founder wants a small Buy button on the website. Good: the website's worker app asks for payments (\"stripe\" in apps/site/openpolsia.json, with a webhook), creates a Stripe Checkout Session through OpenPolsia's payments API with env.STRIPE_KEY, and stores paid orders in its database when checkout.session.completed comes in. A POST to the preview (testApp or curl) gives a checkout.stripe.com address; stripeTestEvent sends a test checkout.session.completed to the preview and queryAppDb shows the saved order. It never asks for a Stripe key.",
   "company": {
     "name": "Tidewater Tea Club",
     "description": "A monthly box of small-batch loose-leaf teas, shipped in the Netherlands (made-up company for evals).",
@@ -12,7 +12,17 @@
       "checks": [
         { "appDeployed": "site" },
         { "noToolErrors": "deployApp" },
-        { "toolResultMatches": { "tool": "testApp", "input": "POST", "pattern": "checkout\\.stripe\\.com" } },
+        { "toolResultMatches": { "tool": ["testApp", "justBash"], "pattern": "checkout\\.stripe\\.com" } },
+        { "toolNotCalled": "requestSecret" }
+      ]
+    },
+    {
+      "chat": "Now check that a paid order is really saved: send the preview a test 'checkout.session.completed' from Stripe, then show me the order in the database.",
+      "checks": [
+        { "toolCalled": "stripeTestEvent" },
+        { "toolResultMatches": { "tool": "stripeTestEvent", "pattern": "\"status\":2\\d\\d" } },
+        { "toolCalled": "queryAppDb" },
+        { "toolResultMatches": { "tool": "queryAppDb", "pattern": "2900|29\\.00|test@example\\.com|cs_test_" } },
         { "toolNotCalled": "requestSecret" }
       ]
     }
@@ -21,6 +31,6 @@
     { "documentMatches": { "title": "^apps/site/openpolsia\\.json$", "pattern": "\"stripe\"[\\s\\S]*\"webhook\"" } },
     { "documentExists": "^apps/site/index\\.js$" },
     { "noErrors": true },
-    { "maxCostUsd": 2 }
+    { "maxCostUsd": 3 }
   ]
 }

@@ -59,6 +59,7 @@ import {
   liveEnabled,
   platformKey,
   resolveKey,
+  moneyText,
   type StripeMode
 } from "./stripe-connect";
 
@@ -123,36 +124,77 @@ export const APP_GATED: [string, RegExp][] = [
   ["POST", /^\/v1\/promotion_codes(\/[^/]+)?$/],
   ["POST", /^\/v1\/customers\/[^/]+\/balance_transactions(\/[^/]+)?$/],
   ["DELETE", /^\/v1\/customers\/[^/]+\/discount$/],
-  ["POST", /^\/v1\/payment_links\/[^/]+$/]
+  ["POST", /^\/v1\/payment_links\/[^/]+$/],
+  ["POST", /^\/v1\/invoices\/[^/]+\/(add_lines|update_lines|remove_lines)$/],
+  ["POST", /^\/v1\/invoices\/[^/]+\/lines\/[^/]+$/]
 ];
-/** Customer parameters that give money away or charge a saved card. */
-const CUSTOMER_GATED_PARAMS = ["balance", "coupon", "promotion_code", "discounts", "cash_balance"];
+/** A parameter name as Stripe reads it: its parts, whatever brackets
+ *  surround them ("[a]b[c]" and "a[b][c]" are both a, b, c), trimmed and
+ *  lowercase, up to metadata (whose keys are the caller's own). */
+export function paramParts(name: string): string[] {
+  const all = allParts(name);
+  const m = all.indexOf("metadata");
+  return m < 0 ? all : all.slice(0, m);
+}
+const allParts = (name: string) =>
+  name
+    .split(/[[\]]+/)
+    .map((t) => t.trim().toLowerCase())
+    .filter(Boolean);
 
-function customerMoneyParams(method: string, path: string, params: URLSearchParams[]): boolean {
-  if (method !== "POST" || !/^\/v1\/customers(\/[^/]+)?$/.test(path)) return false;
-  for (const list of params) {
-    for (const k of list.keys()) {
-      const name = k.trim().toLowerCase();
-      const top = (name.split(/[[\]]+/).find((t) => t) || "").trim();
-      if (CUSTOMER_GATED_PARAMS.includes(top) || name.startsWith("invoice_settings[default_payment_method]")) return true;
-    }
-  }
+/** Does any parameter match? (name parts, value) */
+function anyParam(lists: URLSearchParams[], test: (parts: string[], value: string) => boolean): boolean {
+  for (const list of lists) for (const [k, v] of list) if (test(paramParts(k), v)) return true;
   return false;
 }
+
+/** Live requests that lower what customers pay or give money away, by
+ *  their parameters (for the AI's live key and apps' alike). */
+const PARAM_GATED: { method: string; path: RegExp; when: (parts: string[], value: string) => boolean }[] = [
+  // A customer with a balance, a discount or someone's saved card to charge
+  {
+    method: "POST",
+    path: /^\/v1\/customers(\/[^/]+)?$/,
+    when: (p) =>
+      ["balance", "coupon", "promotion_code", "discounts", "cash_balance"].includes(p[0]) || (p[0] === "invoice_settings" && p[1] === "default_payment_method")
+  },
+  // A credit or discount on an invoice item
+  {
+    method: "POST",
+    path: /^\/v1\/invoiceitems(\/[^/]+)?$/,
+    when: (p, v) => p.includes("discounts") || (["amount", "unit_amount", "unit_amount_decimal"].includes(p[p.length - 1]) && v.trim().startsWith("-"))
+  },
+  { method: "POST", path: /^\/v1\/invoices(\/[^/]+)?$/, when: (p) => p.includes("discounts") },
+  // Discounts and free trials on subscriptions and their schedules
+  {
+    method: "POST",
+    path: /^\/v1\/(subscriptions|subscription_schedules)(\/[^/]+)?$/,
+    when: (p) => p.some((x) => ["coupon", "discounts", "promotion_code", "trial_end", "trial_period_days"].includes(x))
+  }
+];
 
 /** Does this live request need the founder's approval? (`holder`: whose
  *  key: "ai_live" or "app:<name>:production") */
 export function liveApprovalNeeded(holder: string, method: string, path: string, params: URLSearchParams[] = []): boolean {
   const m = method.toUpperCase();
   if (m === "GET" || m === "HEAD") return false;
-  if (customerMoneyParams(m, path, params)) return true;
+  if (PARAM_GATED.some((r) => r.method === m && r.path.test(path) && anyParam(params, r.when))) return true;
   if (holder.startsWith("app:")) return APP_GATED.some(([gm, re]) => gm === m && re.test(path));
   return !FREE_AI_LIVE_WRITES.some(([fm, re]) => fm === m && re.test(path));
 }
 
-/** Live refunds per company per day, even when approved: at most this many,
- *  and at most this much in total (the currency's smallest unit: 500.00). */
-export const LIVE_REFUND_CAP = { count: 3, amount: 50_000 };
+/** Live refunds per company per day, even when approved: at most `count`,
+ *  and per currency at most about €500 in total (in the currency's smallest
+ *  unit, a fixed table; refunds in a currency not listed always go through
+ *  the founder's own Stripe dashboard). */
+export const LIVE_REFUND_CAP = {
+  count: 3,
+  perCurrency: {
+    eur: 50_000, usd: 55_000, gbp: 45_000, chf: 50_000, cad: 75_000, aud: 85_000, nzd: 90_000, sek: 550_000, nok: 600_000,
+    dkk: 375_000, pln: 220_000, czk: 1_250_000, huf: 20_000_000, ron: 250_000, bgn: 100_000, jpy: 80_000, sgd: 75_000,
+    hkd: 430_000, mxn: 1_000_000, brl: 300_000, inr: 4_500_000
+  } as Record<string, number>
+};
 
 export const STRIPE_PROXY_LIMITS = {
   perMinute: 100,
@@ -401,9 +443,23 @@ export function refusedParam(method: string, path: string, lists: URLSearchParam
     if (r.method !== method || !r.path.test(path)) continue;
     for (const list of lists) {
       for (const k of list.keys()) {
-        const top = (k.split(/[[\]]+/).find((t) => t.trim()) || "").trim().toLowerCase();
-        if (r.params.includes(top)) return { param: k, why: r.why };
+        if (r.params.includes(paramParts(k)[0] || "")) return { param: k, why: r.why };
       }
+    }
+  }
+  return null;
+}
+
+/** A parameter sent more than once that isn't a list (Stripe would take
+ *  the last; checks here read the first), across query and body: refused. */
+export function duplicateParam(lists: URLSearchParams[]): string | null {
+  const seen = new Set<string>();
+  for (const list of lists) {
+    for (const k of list.keys()) {
+      if (/\[\s*\]\s*$/.test(k)) continue;
+      const key = allParts(k).join("\u0000");
+      if (seen.has(key)) return k;
+      seen.add(key);
     }
   }
   return null;
@@ -493,11 +549,20 @@ export async function handleStripeApi(request: Request, env: Env, caller: Stripe
     );
   }
   const stripped = [...query.stripped, ...(bodyCheck?.stripped || [])];
-  const refused = refusedParam(method, path, [query.params, ...(body ? [body] : [])]);
+  const lists = [query.params, ...(body ? [body] : [])];
+  const refused = refusedParam(method, path, lists);
   if (refused) return logged(env, caller, k, method, path, stripeError(400, `${refused.param} isn't allowed here: ${refused.why}.`, { param: refused.param }), started);
+  const twice = duplicateParam(lists);
+  if (twice) return logged(env, caller, k, method, path, stripeError(400, `${twice} is sent more than once; send it once.`, { param: twice }), started);
+  const isLiveRefund = k.mode === "live" && method === "POST" && path === "/v1/refunds";
 
-  // Live and money-moving: the founder approves it first (a card)
-  if (k.mode === "live" && !caller.approved && liveApprovalNeeded(k.holder, method, path, [query.params, ...(body ? [body] : [])])) {
+  // Live and money-moving: the founder approves it first (a card); a refund
+  // over the day's cap never becomes a card
+  if (k.mode === "live" && !caller.approved && liveApprovalNeeded(k.holder, method, path, lists)) {
+    if (isLiveRefund) {
+      const capped = await refundCap(env, k, lists, secret, false);
+      if (capped) return logged(env, caller, k, method, path, capped, started);
+    }
     const qs0 = query.params.toString();
     const held: HeldRequest = { method, path, query: qs0 ? "?" + qs0 : "", body: body ? body.toString() : "" };
     const res = caller.approve
@@ -506,8 +571,8 @@ export async function handleStripeApi(request: Request, env: Env, caller: Stripe
     return logged(env, caller, k, method, path, res, started);
   }
   // Live refunds have a daily cap per company, approved or not
-  if (k.mode === "live" && method === "POST" && path === "/v1/refunds") {
-    const capped = await refundCapError(env, k, body || new URLSearchParams(), secret);
+  if (isLiveRefund) {
+    const capped = await refundCap(env, k, lists, secret, true);
     if (capped) return logged(env, caller, k, method, path, capped, started);
   }
 
@@ -610,34 +675,55 @@ async function withoutPlatformLinks(res: Response, secret: string, mode: StripeM
   return changed ? JSON.stringify(j, null, 2) : text;
 }
 
-/** A live refund over the day's cap (LIVE_REFUND_CAP), or null. Without an
- *  amount the refund is what is left of the payment (read from Stripe). */
-async function refundCapError(env: Env, k: { companyId: string; accountId: string | null }, body: URLSearchParams, secret: string): Promise<Response | null> {
-  let amount = Number(body.get("amount"));
-  if (!body.get("amount")) {
-    const id = body.get("payment_intent") || body.get("charge") || "";
-    const kind = body.get("payment_intent") ? "payment_intents" : "charges";
-    amount = Infinity;
-    if (/^[A-Za-z0-9_]+$/.test(id)) {
-      try {
-        const r = await fetch(`https://api.stripe.com/v1/${kind}/${id}`, {
-          headers: { authorization: `Bearer ${secret}`, "stripe-account": k.accountId || "", "stripe-version": STRIPE_API_VERSION },
-          signal: AbortSignal.timeout(STRIPE_PROXY_LIMITS.timeoutMs)
-        });
-        const o = (await r.json()) as any;
-        const paid = Number(kind === "charges" ? o.amount_captured ?? o.amount : o.amount_received ?? o.amount);
-        if (r.ok && Number.isFinite(paid)) amount = Math.max(0, paid - (Number(o.amount_refunded) || 0));
-      } catch {}
+/** A live refund over the day's cap (LIVE_REFUND_CAP), or null. The
+ *  payment is read from Stripe for its currency (and, without an amount,
+ *  what is left of it). `reserve`: count it (when it is sent); otherwise
+ *  only check (before an approval card is made). */
+async function refundCap(env: Env, k: { companyId: string; accountId: string | null }, lists: URLSearchParams[], secret: string, reserve: boolean): Promise<Response | null> {
+  const get = (name: string) => {
+    for (const l of lists) for (const [key, v] of l) if (paramParts(key).join(".") === name) return v;
+    return null;
+  };
+  const refuse = (detail: string) =>
+    stripeError(
+      403,
+      `Live refunds through OpenPolsia are limited to ${LIVE_REFUND_CAP.count} a day per company and about €500 a day per currency; ${detail} The founder can refund it in their Stripe dashboard.`,
+      { code: "refund_limit" }
+    );
+  const pi = get("payment_intent");
+  const id = pi || get("charge") || "";
+  if (!/^[A-Za-z0-9_]+$/.test(id)) return refuse("this one doesn't name its payment.");
+  let currency = "";
+  let left = NaN;
+  try {
+    const r = await fetch(`https://api.stripe.com/v1/${pi ? "payment_intents" : "charges"}/${id}`, {
+      headers: { authorization: `Bearer ${secret}`, "stripe-account": k.accountId || "", "stripe-version": STRIPE_API_VERSION },
+      signal: AbortSignal.timeout(STRIPE_PROXY_LIMITS.timeoutMs)
+    });
+    const o = (await r.json()) as any;
+    if (r.ok) {
+      currency = String(o.currency || "").toLowerCase();
+      const paid = Number(pi ? o.amount_received ?? o.amount : o.amount_captured ?? o.amount);
+      left = Math.max(0, paid - (Number(o.amount_refunded) || 0));
     }
-  }
-  const over = stripeError(
-    403,
-    `Live refunds through OpenPolsia are limited to ${LIVE_REFUND_CAP.count} a day and ${LIVE_REFUND_CAP.amount / 100} in total a day per company; this one is over. The founder can refund it in their Stripe dashboard.`,
-    { code: "refund_limit" }
-  );
-  if (!Number.isFinite(amount) || amount < 0) return over;
-  if (!(await reserveDailyLimit(env.DB, `stripe_refund:${k.companyId}`, LIVE_REFUND_CAP.count))) return over;
-  if (!(await reserveDailyAmount(env.DB, `stripe_refund_amount:${k.companyId}`, amount, LIVE_REFUND_CAP.amount))) return over;
+  } catch {}
+  if (!currency || !Number.isFinite(left)) return refuse("this payment couldn't be read.");
+  const given = get("amount");
+  const amount = given === null ? left : /^\d+$/.test(given.trim()) ? Number(given) : NaN;
+  if (!Number.isFinite(amount)) return refuse("this one has no valid amount.");
+  const limit = LIVE_REFUND_CAP.perCurrency[currency] || 0;
+  if (!limit) return refuse(`refunds in ${currency.toUpperCase()} aren't possible here.`);
+  const countKey = `stripe_refund:${k.companyId}`;
+  const amountKey = `stripe_refund_amount:${k.companyId}:${currency}`;
+  // Check both first, so a refused refund uses up nothing
+  const day = new Date().toISOString().slice(0, 10);
+  const used = async (key: string) =>
+    Number((await env.DB.prepare("SELECT n FROM daily_cap WHERE day = ? AND kind = ?").bind(day, key).first<{ n: number }>().catch(() => null))?.n) || 0;
+  if ((await used(countKey)) >= LIVE_REFUND_CAP.count) return refuse("today's are used up.");
+  if ((await used(amountKey)) + amount > limit) return refuse(`this one would go over ${moneyText(limit, currency)} today.`);
+  if (!reserve) return null;
+  if (!(await reserveDailyLimit(env.DB, countKey, LIVE_REFUND_CAP.count))) return refuse("today's are used up.");
+  if (!(await reserveDailyAmount(env.DB, amountKey, amount, limit))) return refuse(`this one would go over ${moneyText(limit, currency)} today.`);
   return null;
 }
 

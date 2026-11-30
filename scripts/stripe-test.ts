@@ -119,6 +119,8 @@ const calls: StripeCall[] = [];
 const accounts = new Map<string, any>();
 const idem = new Map<string, any>();
 const endpoints: { id: string; url: string; mode: string; secret: string; params: URLSearchParams; metadata: Record<string, string | undefined>; status?: string }[] = [];
+/** Checkout Sessions made (the fake keeps them for its list) */
+const checkoutSessions: { account: string | undefined; session: any }[] = [];
 /** Emails sent through Resend (to founders) */
 const emails: any[] = [];
 /** Files uploaded to files.stripe.com (branding) */
@@ -212,8 +214,31 @@ function fakeStripe(c: StripeCall): Response {
     return Response.json({ id: seg[1], deleted: true });
   }
   if (c.method === "GET" && c.path === "/v1/account" && !c.headers["stripe-account"]) return Response.json({ id: "acct_PLATFORM123", object: "account" });
-  if (c.method === "GET" && /^\/v1\/payment_intents\/pi_[a-z0-9]+$/.test(c.path)) {
-    return Response.json({ id: seg[1], object: "payment_intent", amount: 8000, amount_received: 8000, amount_refunded: 0, currency: "eur", description: "Starter box" });
+  if (c.method === "GET" && /^\/v1\/payment_intents\/pi_[a-z0-9_]+$/.test(c.path)) {
+    // The currency is in the id here: pi_usd_1 is in dollars, pi_xts_1 in a currency without a cap
+    const currency = seg[1].includes("usd") ? "usd" : seg[1].includes("xts") ? "xts" : "eur";
+    const amount = seg[1].includes("big") ? 900_000 : 8000;
+    return Response.json({ id: seg[1], object: "payment_intent", amount, amount_received: amount, amount_refunded: 0, currency, description: "Starter box" });
+  }
+  // Lists the synthetic test events start from
+  if (c.method === "GET" && c.path === "/v1/checkout/sessions") return Response.json({ object: "list", data: checkoutSessions.filter((x) => x.account === c.headers["stripe-account"]).slice(-1).map((x) => x.session) });
+  if (c.method === "GET" && c.path === "/v1/charges") {
+    return Response.json({ object: "list", data: [{ id: "ch_latest", object: "charge", amount: 2500, amount_captured: 2500, amount_refunded: 0, refunded: false, currency: "eur", metadata: {} }] });
+  }
+  if (c.method === "GET" && c.path === "/v1/invoices") return Response.json({ object: "list", data: [] });
+  if (c.method === "POST" && c.path === "/v1/checkout/sessions") {
+    const session = {
+      id: `cs_test_${checkoutSessions.length + 1}`,
+      object: "checkout.session",
+      mode: c.body.get("mode") || "payment",
+      amount_total: Number(c.body.get("line_items[0][price_data][unit_amount]")) || 0,
+      currency: c.body.get("line_items[0][price_data][currency]") || "eur",
+      status: "open",
+      payment_status: "unpaid",
+      url: `https://checkout.stripe.com/c/pay/cs_test_${checkoutSessions.length + 1}`,
+      metadata: { order: "o1" }
+    };
+    checkoutSessions.push({ account: c.headers["stripe-account"], session });
   }
   if (c.path === "/v1/customers/cus_meta") {
     return Response.json({
@@ -1577,18 +1602,183 @@ await test("the founder gets an email for every live refund and dispute (not for
   }
 });
 
-await test("data scripts never get payment keys (only the app does)", async () => {
+await test("data scripts have the app's payment env (the app's own requests run in that sandbox while a script runs); their live calls are the app's", async () => {
   c1.write("apps/dbapp/index.js", `import { DurableObject } from "cloudflare:workers";\nexport class App extends DurableObject {\n  async fetch() { return Response.json({ key: this.env.STRIPE_KEY || null }); }\n}\n`);
   c1.write("apps/dbapp/openpolsia.json", JSON.stringify({ stripe: true }));
-  c1.write("apps/dbapp/scripts/setup.js", `export default async function (db, env) { db.exec("CREATE TABLE IF NOT EXISTS seen (k TEXT)"); db.exec("INSERT INTO seen (k) VALUES (?)", String(env.STRIPE_KEY || "none")); }`);
+  c1.write("apps/dbapp/scripts/setup.js", `export default async function (db, env) { db.exec("CREATE TABLE IF NOT EXISTS seen (k TEXT)"); db.exec("INSERT INTO seen (k) VALUES (?)", String(env.STRIPE_KEY || "none").slice(0, 10)); }`);
   assert.equal((await c1.apps.deploy({ name: "dbapp" }, "acme")).error, undefined);
   const res = await c1.apps.serve("dbapp", "preview", new Request("https://x.example/"));
-  assert.match(((await res.response.json()) as any).key, /^opsk_test_/, "the app has its key");
+  const appKey = ((await res.response.json()) as any).key;
+  assert.match(appKey, /^opsk_test_/, "the app has its key");
   const out = (await c1.apps.runScript({ app: "dbapp", script: "scripts/setup.js", env: "preview" }, "test", "acme")) as any;
   assert.equal(out.ok, true, JSON.stringify(out));
   const q = (await c1.apps.queryDb({ name: "dbapp", env: "preview", sql: "SELECT k FROM seen" })) as any;
-  assert.equal(q.rows[0].k, "none", "the script's env has no STRIPE_KEY");
-  assert.ok(!loaderCalls.some((c) => c.id.includes(":script:") && Object.keys(c.code.env || {}).some((k) => k.startsWith("STRIPE_"))));
+  assert.equal(q.rows[0].k, "opsk_test_", "the script's sandbox has the same STRIPE_KEY");
+  const scriptCall = loaderCalls.filter((c) => c.id.includes(":script:")).pop()!;
+  assert.equal(scriptCall.code.env.STRIPE_KEY, appKey);
+  // The same key: its live calls are gated by the holder app:<name>:production, like the app's
+  assert.equal(liveApprovalNeeded("app:dbapp:production", "POST", "/v1/refunds"), true);
+});
+
+await test("the first request after deployApp reaches the new version (plain and database apps), with its payment env", async () => {
+  const plain = (v: string) => `export default { async fetch(request, env) { const u = new URL(request.url); if (u.pathname === "/buy" && request.method === "POST") return Response.json({ v: "${v}", key: !!env.STRIPE_KEY }); return new Response("nope ${v}", { status: 404 }); } };`;
+  c1.write("apps/race/index.js", plain("v1").replace('u.pathname === "/buy"', 'u.pathname === "/old"'));
+  c1.write("apps/race/openpolsia.json", JSON.stringify({ stripe: true }));
+  await c1.apps.deploy({ name: "race" }, "acme");
+  assert.equal((await c1.apps.test({ name: "race", path: "/buy", method: "POST" }, "acme")).status, 404, "v1 has no /buy");
+  c1.write("apps/race/index.js", plain("v2"));
+  await c1.apps.deploy({ name: "race" }, "acme");
+  const t = (await c1.apps.test({ name: "race", path: "/buy", method: "POST" }, "acme")) as any;
+  assert.equal(t.status, 200);
+  assert.match(t.body, /"v":"v2","key":true/);
+  // A database app: its running facet is restarted with the new class
+  const cls = (v: string, path: string) =>
+    `import { DurableObject } from "cloudflare:workers";\nexport class App extends DurableObject {\n  async fetch(request) { const u = new URL(request.url); if (u.pathname === "${path}") return Response.json({ v: "${v}", key: !!this.env.STRIPE_KEY }); return new Response("nope", { status: 404 }); }\n}\n`;
+  c1.write("apps/racedb/index.js", cls("v1", "/old"));
+  c1.write("apps/racedb/openpolsia.json", JSON.stringify({ stripe: true }));
+  await c1.apps.deploy({ name: "racedb" }, "acme");
+  assert.equal((await c1.apps.test({ name: "racedb", path: "/buy", method: "POST" }, "acme")).status, 404);
+  c1.write("apps/racedb/index.js", cls("v2", "/buy"));
+  await c1.apps.deploy({ name: "racedb" }, "acme");
+  const d = (await c1.apps.test({ name: "racedb", path: "/buy", method: "POST" }, "acme")) as any;
+  assert.equal(d.status, 200);
+  assert.match(d.body, /"v":"v2","key":true/);
+});
+
+await test("parameters are read as Stripe reads them: bracket forms can't slip past, a key sent twice is refused", async () => {
+  const app = (m: string, p: string, body: string) => liveApprovalNeeded("app:shop:production", m, p, [new URLSearchParams(body)]);
+  for (const body of ["[invoice_settings][default_payment_method]=pm_1", "invoice_settings[ default_payment_method ]=pm_1", "[balance]=-1", "COUPON=x", "[discounts][0][coupon]=x"]) {
+    assert.equal(app("POST", "/v1/customers", body), true, body);
+  }
+  assert.equal(app("POST", "/v1/customers", "metadata[invoice_settings][default_payment_method]=x"), false, "inside metadata: the caller's own");
+  // A key twice (Stripe takes the last; checks would read the first)
+  const k = (await appEnv(c1, "shop", "preview")).key!;
+  const before = calls.length;
+  let r = await api("POST", "/v1/refunds", { key: k, body: "payment_intent=pi_1&amount=1&amount=90000" });
+  assert.equal(r.status, 400);
+  assert.equal(((await r.json()) as any).error.param, "amount");
+  r = await api("POST", "/v1/refunds?amount=90000", { key: k, body: "payment_intent=pi_1&amount=1" });
+  assert.equal(r.status, 400, "once in the query and once in the body");
+  r = await api("POST", "/v1/customers", { key: k, body: "email=a%40b.c&[email]=c%40d.e" });
+  assert.equal(r.status, 400, "the same parameter written two ways");
+  assert.equal(calls.length, before, "none reached Stripe");
+  // Lists may repeat
+  assert.equal((await api("GET", "/v1/charges?expand[]=data.customer&expand[]=data.invoice", { key: k })).status, 200);
+});
+
+await test("apps can't lower what customers pay without approval: credits, discounts and trials on invoices and subscriptions; the AI's live key waits for them too", () => {
+  const app = (m: string, p: string, body = "") => liveApprovalNeeded("app:shop:production", m, p, [new URLSearchParams(body)]);
+  const ai = (m: string, p: string, body = "") => liveApprovalNeeded("ai_live", m, p, [new URLSearchParams(body)]);
+  const gated: [string, string, string][] = [
+    ["POST", "/v1/invoiceitems", "customer=cus_1&amount=-500&currency=eur"],
+    ["POST", "/v1/invoiceitems", "customer=cus_1&unit_amount=-500"],
+    ["POST", "/v1/invoiceitems", "customer=cus_1&price_data[unit_amount_decimal]=-5"],
+    ["POST", "/v1/invoiceitems/ii_1", "amount=-1"],
+    ["POST", "/v1/invoiceitems", "customer=cus_1&price=price_1&discounts[0][coupon]=X"],
+    ["POST", "/v1/invoices", "customer=cus_1&discounts[0][coupon]=X"],
+    ["POST", "/v1/invoices/in_1", "discounts[0][promotion_code]=promo_1"],
+    ["POST", "/v1/invoices/in_1/add_lines", "lines[0][amount]=-500"],
+    ["POST", "/v1/invoices/in_1/update_lines", "lines[0][id]=il_1"],
+    ["POST", "/v1/invoices/in_1/remove_lines", "lines[0][id]=il_1"],
+    ["POST", "/v1/invoices/in_1/lines/il_1", "amount=1"],
+    ["POST", "/v1/subscriptions", "customer=cus_1&items[0][price]=price_1&coupon=FREE"],
+    ["POST", "/v1/subscriptions", "customer=cus_1&items[0][price]=price_1&discounts[0][coupon]=X"],
+    ["POST", "/v1/subscriptions", "customer=cus_1&items[0][price]=price_1&promotion_code=promo_1"],
+    ["POST", "/v1/subscriptions", "customer=cus_1&items[0][price]=price_1&trial_period_days=365"],
+    ["POST", "/v1/subscriptions", "customer=cus_1&items[0][price]=price_1&trial_end=9999999999"],
+    ["POST", "/v1/subscription_schedules", "customer=cus_1&phases[0][items][0][price]=price_1&phases[0][trial_end]=9999999999"],
+    ["POST", "/v1/subscription_schedules", "customer=cus_1&phases[0][items][0][price]=price_1&phases[0][discounts][0][coupon]=X"]
+  ];
+  for (const [m, p, body] of gated) {
+    assert.equal(app(m, p, body), true, `app: ${p} ${body}`);
+    assert.equal(ai(m, p, body), true, `AI: ${p} ${body}`);
+  }
+  // What apps do to take payments stays free
+  for (const [m, p, body] of [
+    ["POST", "/v1/invoiceitems", "customer=cus_1&amount=500&currency=eur"],
+    ["POST", "/v1/invoices", "customer=cus_1"],
+    ["POST", "/v1/subscriptions", "customer=cus_1&items[0][price]=price_1"],
+    ["POST", "/v1/subscription_schedules", "customer=cus_1&phases[0][items][0][price]=price_1"],
+    ["POST", "/v1/invoiceitems", "customer=cus_1&amount=500&metadata[discounts]=x"]
+  ]) {
+    assert.equal(app(m, p, body), false, `app free: ${p} ${body}`);
+  }
+});
+
+await test("live refund limits per currency, checked before a card is made", async () => {
+  env.STRIPE_CONNECT_LIVE = "true";
+  try {
+    const key = (await c1.apps.stripe.aiLiveKey(true))!;
+    const send = (body: string, approved: boolean, query = "") =>
+      handleStripeApi(
+        new Request(`https://${STRIPE_API_HOST}/v1/refunds${query}`, { method: "POST", headers: { authorization: `Bearer ${key}`, "content-type": "application/x-www-form-urlencoded" }, body }),
+        env,
+        { via: "ai", companyId: "c1", approved, approve: (held, holder) => askApproval({ sql: c1.sql, env, companyId: "c1", slug: "acme" }, held, holder) }
+      );
+    d1db.prepare("DELETE FROM daily_cap WHERE kind LIKE 'stripe_refund%'").run();
+    assert.equal((await send("payment_intent=pi_1&amount=45000", true)).status, 200, "€450");
+    assert.equal((await send("payment_intent=pi_usd_1&amount=45000", true)).status, 200, "$450: another currency's own limit");
+    const over = await send("payment_intent=pi_1&amount=6000", true);
+    assert.equal(over.status, 403);
+    assert.match(((await over.json()) as any).error.message, /€500\.00/);
+    // An amount only in the query counts too
+    d1db.prepare("DELETE FROM daily_cap WHERE kind LIKE 'stripe_refund%'").run();
+    const q = await send("payment_intent=pi_big_1", true, "?amount=90000");
+    assert.equal(q.status, 403, "amount in the query, over the limit");
+    // A currency without a limit here: refused (the founder's dashboard)
+    assert.equal((await send("payment_intent=pi_xts_1&amount=100", true)).status, 403);
+    // Not yet approved and over the limit: no card
+    const n = cardsOf(STRIPE_LIVE_REQUEST_ACTION).length;
+    const r = await send("payment_intent=pi_big_1", false);
+    assert.equal(r.status, 403);
+    assert.equal(((await r.json()) as any).error.code, "refund_limit");
+    assert.equal(cardsOf(STRIPE_LIVE_REQUEST_ACTION).length, n, "no card for a refund that couldn't be sent");
+    // Within the limit: a card (nothing counted until it is sent)
+    const ok = await send("payment_intent=pi_1&amount=300", false);
+    assert.equal(((await ok.json()) as any).error.code, "approval_required");
+    assert.equal(cardsOf(STRIPE_LIVE_REQUEST_ACTION).length, n + 1);
+  } finally {
+    env.STRIPE_CONNECT_LIVE = undefined;
+  }
+});
+
+await test("synthetic test events: checkout.session.completed built from the app's own latest test Checkout Session, signed for the preview, recorded; test mode only", async () => {
+  const k = (await appEnv(c1, "shop", "preview")).key!;
+  // The app's /buy made a real test Checkout Session
+  await api("POST", "/v1/checkout/sessions", { key: k, body: "mode=payment&line_items[0][quantity]=1&line_items[0][price_data][currency]=eur&line_items[0][price_data][unit_amount]=2900&line_items[0][price_data][product_data][name]=Box&success_url=https%3A%2F%2Fx&cancel_url=https%3A%2F%2Fx" });
+  const before = hooks().length;
+  const out = await run(tools().stripeTestEvent, { app: "shop", type: "checkout.session.completed", synthetic: true });
+  assert.equal(out.synthetic, true, JSON.stringify(out));
+  assert.equal(out.status, 200);
+  assert.match(out.from, /latest test Checkout Session \(cs_test_\d+\)/);
+  const h = hooks().slice(before);
+  assert.equal(h.length, 1);
+  assert.match(new URL(h[0].url).hostname, /--preview-/, "the preview only");
+  const ev = new Stripe("sk_test_x").webhooks.constructEvent(h[0].body, h[0].sig, h[0].whsec) as any;
+  assert.equal(ev.type, "checkout.session.completed");
+  assert.equal(ev.livemode, false);
+  assert.equal(ev.account, acctOf("c1", "test"));
+  assert.match(ev.data.object.id, /^cs_test_/);
+  assert.equal(ev.data.object.amount_total, 2900);
+  assert.equal(ev.data.object.status, "complete");
+  assert.equal(ev.data.object.payment_status, "paid");
+  assert.equal(ev.data.object.metadata.openpolsia_test_event, "true");
+  assert.equal(ev.data.object.metadata.order, "o1", "the session's own metadata stays");
+  assert.ok(ev.data.object.customer_details.email);
+  const d = (await listDeliveries(DB, "c1")).find((x) => x.event_id === out.sent)!;
+  assert.equal(d.manual, 1);
+  assert.equal(d.status, "delivered");
+  // charge.refunded built from the latest test payment
+  const refund = await run(tools().stripeTestEvent, { app: "shop", type: "charge.refunded", synthetic: true });
+  assert.equal(refund.synthetic, true, JSON.stringify(refund));
+  const last = JSON.parse(hooks().pop()!.body);
+  assert.equal(last.data.object.id, "ch_latest");
+  assert.equal(last.data.object.amount_refunded, 2500);
+  assert.equal(last.data.previous_attributes.amount_refunded, 0);
+  // Nothing to build from: a clear message
+  assert.match(String((await run(tools().stripeTestEvent, { app: "shop", type: "invoice.paid", synthetic: true })).error), /no test invoice yet/);
+  // Only the test account is ever read for it
+  assert.ok(calls.filter((c) => c.path === "/v1/checkout/sessions" && c.method === "GET").every((c) => c.headers.authorization === "Bearer sk_test_platform"));
 });
 
 await test("the prompt says what is true: test mode, no live checkout until live is on, what waits for approval, refund limits, emails", () => {

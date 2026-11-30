@@ -66,7 +66,7 @@ import { reserveDailyLimit } from "./caps";
 import { handleImageTransform, isImageTransformUrl } from "./image-transform";
 import { NET_LIMITS, makeMasker } from "./net-guard";
 import { secretNameError, secretNames, secretsVersion, secretValues, maskValues, maskVersion, MAX_SECRETS, PAYMENT_ENV_NAMES } from "./secrets";
-import { CompanyStripe, STRIPE_LOCAL_SQL, STRIPE_TEST_TRIGGERS, parseStripeSettings, lenientStripeSettings, eventMatches, appHolder, type StripeAppSettings } from "./stripe-apps";
+import { CompanyStripe, STRIPE_LOCAL_SQL, STRIPE_TEST_TRIGGERS, SYNTHETIC_TEST_EVENTS, syntheticTestEvent, parseStripeSettings, lenientStripeSettings, eventMatches, appHolder, type StripeAppSettings } from "./stripe-apps";
 import { isStripeApiUrl, handleStripeApi } from "./stripe-proxy";
 import { platformCall, getAccount, recordManualDelivery, liveEnabled, type StripeMode } from "./stripe-connect";
 import { MAX_SAVED_DOC_BYTES } from "./bash-sandbox";
@@ -1951,7 +1951,7 @@ Current apps:${lines ? "\n" + lines : " (none yet: the website appears here afte
   /** Send a test event to an app's preview (for the AI): a recent real test
    *  event of this company (by id, or the newest of a type), or, when there
    *  is none, make Stripe send one by creating a test object (STRIPE_TEST_TRIGGERS). */
-  async stripeTestEvent(input: { app: string; type?: string; eventId?: string }, slug: string): Promise<Record<string, unknown>> {
+  async stripeTestEvent(input: { app: string; type?: string; eventId?: string; synthetic?: boolean }, slug: string): Promise<Record<string, unknown>> {
     const name = String(input.app || "").trim();
     const a = validAppName(name) ? this.app(name) : undefined;
     const v = a ? this.version(a.preview_version) : undefined;
@@ -1965,7 +1965,9 @@ Current apps:${lines ? "\n" + lines : " (none yet: the website appears here afte
     const companyId = await this.o.companyId();
     const ev = eventId
       ? await db.prepare("SELECT id, type, payload FROM stripe_event WHERE id = ? AND company_id = ? AND mode = 'test'").bind(eventId, companyId).first<{ id: string; type: string; payload: string }>()
-      : await db
+      : input.synthetic
+        ? null
+        : await db
           .prepare("SELECT id, type, payload FROM stripe_event WHERE company_id = ? AND mode = 'test' AND type = ? ORDER BY received_at DESC LIMIT 1")
           .bind(companyId, type)
           .first<{ id: string; type: string; payload: string }>();
@@ -1977,15 +1979,37 @@ Current apps:${lines ? "\n" + lines : " (none yet: the website appears here afte
     }
     if (eventId) return { error: `No test event ${eventId} of this company in the last 7 days.` };
     const trigger = STRIPE_TEST_TRIGGERS[type];
-    if (!trigger) {
+    const synthetic = SYNTHETIC_TEST_EVENTS.includes(type);
+    if (!trigger && !synthetic) {
       return {
-        error: `No ${type} test event in the last 7 days, and it can't be made here. Make it happen first (for a checkout: open a test Checkout and pay with card 4242 4242 4242 4242), then send it again.`
+        error: `No ${type} test event in the last 7 days, and it can't be made here (these can: ${[...Object.keys(STRIPE_TEST_TRIGGERS), ...SYNTHETIC_TEST_EVENTS].join(", ")}). Make it happen first, then send it again.`
       };
     }
     if (!eventMatches(s.events, type)) return { error: `${name} doesn't list ${type} in its events (${s.events.join(", ")}).` };
     const set = await this.stripe.ensureApp(name, "preview", s);
     const account = await getAccount(db, companyId, "test");
     if (set.error || !account) return { error: set.error || "Payments aren't set up yet." };
+    // Built here from the latest real test object, sent to the preview only
+    if (synthetic) {
+      let built: Awaited<ReturnType<typeof syntheticTestEvent>>;
+      try {
+        built = await syntheticTestEvent(this.o.env, account.account_id, type);
+      } catch (e) {
+        return { error: `Stripe couldn't be read: ${String((e as Error)?.message || e).slice(0, 200)}` };
+      }
+      if ("error" in built) return built;
+      const r = await this.deliverStripeEvent(name, "preview", built.payload, slug);
+      await recordManualDelivery(db, { eventId: built.id, companyId, app: name, env: "preview", type }, r);
+      return {
+        sent: built.id,
+        type,
+        synthetic: true,
+        from: built.from,
+        status: r.status,
+        ...(r.error ? { error: r.error } : {}),
+        note: "A test event built from that object (metadata.openpolsia_test_event = true; it isn't at Stripe, so don't look it up there). appLogs (env preview) shows what the app did."
+      };
+    }
     try {
       await platformCall(this.o.env, "test", "POST", trigger.path, trigger.params, { account: account.account_id });
     } catch (e) {
@@ -2185,9 +2209,11 @@ Current apps:${lines ? "\n" + lines : " (none yet: the website appears here afte
       // Decrypted only here, for this sandbox (a deleted one is left out)
       const secretEnv = wanted.length ? await secretValues(this.sql, this.o.env.BETTER_AUTH_SECRET, companyId, wanted) : {};
       // STRIPE_KEY and friends (an app that asks for "stripe" can't also
-      // list secrets of those names: deployApp refuses it). Not for a data
-      // script: scripts change the database, never payments
-      const paymentEnv = payments && !script ? await this.stripe.appEnv(name, env, payments) : {};
+      // list secrets of those names: deployApp refuses it). A data script's
+      // sandbox has them too: while a script runs, the app's own requests
+      // run in that sandbox. Its live calls are the app's (the same key),
+      // so they wait for approval exactly like the app's (stripe-proxy.ts)
+      const paymentEnv = payments ? await this.stripe.appEnv(name, env, payments) : {};
       // env.FILES is always the files binding (a secret named FILES doesn't replace it)
       const appEnv: Record<string, unknown> = { ...secretEnv, ...paymentEnv, ...this.filesEnv(companyId, name, env, tier) };
       return {
@@ -2197,8 +2223,8 @@ Current apps:${lines ? "\n" + lines : " (none yet: the website appears here afte
         // A script's sandbox gets only the secrets (strings): env.FILES and
         // other bindings are left out, since writes through them aren't part
         // of the script's transaction and couldn't be undone. (A secret
-        // named FILES isn't passed either, as for apps; nor the payment keys.)
-        env: script ? scriptEnv(secretEnv, ["FILES"]) : appEnv,
+        // named FILES isn't passed either, as for apps.)
+        env: script ? scriptEnv({ ...secretEnv, ...paymentEnv }, ["FILES"]) : appEnv,
         globalOutbound: this.gateway(companyId, name, tier),
         limits: { ...APP_LIMITS }
       };
