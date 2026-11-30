@@ -32,18 +32,58 @@ export const QUERY_MAX_BYTES = 64 * 1024;
 export const SIGNUPS_TABLE_SQL =
   "CREATE TABLE IF NOT EXISTS signups (id INTEGER PRIMARY KEY AUTOINCREMENT, email TEXT NOT NULL UNIQUE, name TEXT, message TEXT, fields TEXT NOT NULL DEFAULT '{}', page TEXT, ref TEXT, created_at TEXT NOT NULL)";
 
+/** The SQL with every string literal and quoted name replaced by a
+ *  placeholder (so words inside them don't count), or null when a quote is
+ *  never closed. */
+function stripQuoted(sql: string): string | null {
+  let out = "";
+  for (let i = 0; i < sql.length; i++) {
+    const ch = sql[i];
+    const close = ch === "'" ? "'" : ch === '"' ? '"' : ch === "`" ? "`" : ch === "[" ? "]" : null;
+    if (!close) {
+      out += ch;
+      continue;
+    }
+    let j = i + 1;
+    for (;;) {
+      if (j >= sql.length) return null;
+      if (sql[j] === close) {
+        // '' inside a string is an escaped quote
+        if (close !== "]" && sql[j + 1] === close) {
+          j += 2;
+          continue;
+        }
+        break;
+      }
+      j++;
+    }
+    out += close === "'" ? " '' " : " q ";
+    i = j;
+  }
+  return out;
+}
+
+const WRITE_WORDS = /\b(insert|update|delete|replace|upsert|drop|alter|create|attach|detach|pragma|vacuum|reindex|analyze|begin|commit|rollback|savepoint|release)\b(\s*\()?/gi;
+
 /** Why a query isn't a single read-only SELECT, or null when it is. Checked
- *  in the DO before sending; the wrapper also rolls every query back. */
+ *  on the SQL outside string literals and quoted names (so LIKE '%update%'
+ *  and a column "created" pass); replace(...) is the function, not REPLACE
+ *  INTO. Checked in the DO before sending; the wrapper also rolls every
+ *  query back. */
 export function readOnlyQueryError(raw: unknown): string | null {
   if (typeof raw !== "string" || !raw.trim()) return "Give a SQL query, e.g. SELECT * FROM signups LIMIT 20.";
   if (raw.length > 4000) return "The query is too long (at most 4000 characters).";
-  const sql = raw.trim().replace(/;\s*$/, "");
+  const sql = stripQuoted(raw.trim());
+  if (sql === null) return "A quote in the query is never closed.";
+  const body = sql.trim().replace(/;\s*$/, "");
   // Comments could hide a second statement from the checks below
-  if (/--|\/\*/.test(sql)) return "Remove the comments from the query.";
-  if (sql.includes(";")) return "Only one statement is allowed (no ';' inside the query).";
-  if (!/^\(*\s*(select|with)\b/i.test(sql)) return "Only SELECT queries are allowed (or WITH ... SELECT).";
-  const bad = sql.match(/\b(insert|update|delete|replace|upsert|drop|alter|create|attach|detach|pragma|vacuum|reindex|analyze|begin|commit|rollback|savepoint|release)\b/i);
-  if (bad) return `Only reading is allowed: "${bad[1]}" isn't (the query runs read-only).`;
+  if (/--|\/\*/.test(body)) return "Remove the comments from the query.";
+  if (body.includes(";")) return "Only one statement is allowed (no ';' inside the query).";
+  if (!/^\(*\s*(select|with)\b/i.test(body)) return "Only SELECT queries are allowed (or WITH ... SELECT).";
+  for (const m of body.matchAll(WRITE_WORDS)) {
+    if (m[1].toLowerCase() === "replace" && m[2]) continue;
+    return `Only reading is allowed: "${m[1]}" isn't (the query runs read-only).`;
+  }
   return null;
 }
 

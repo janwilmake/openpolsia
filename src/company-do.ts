@@ -21,6 +21,7 @@ import { DOC_LIST_COLUMNS } from "./images";
 import { RUNNABLE_TASK_SQL, recurrenceMs, setRoutinePaused } from "./routines";
 import { CompanyApps, ensureAppTables, validAppName, MAIN_APP, type ServedInfo, type AppEnv } from "./apps";
 import { SITE_MIGRATION_TABLE_SQL, migrateSite, siteMigrationState, markNewCompany } from "./site-migration";
+import { removeAppDomain } from "./domains";
 import { REPO_TABLE_SQL, listRepos, cloneLink, revokeCloneLinks, repoCardActions, migrateRepoCards, deleteAllRepos, type RepoCtx } from "./repos";
 
 const WEEKLY_UPDATE_TITLE = "Weekly update for the founder";
@@ -41,6 +42,17 @@ const WEEKLY_UPDATE_DESCRIPTION = `Send the founder a short update email from th
 Keep it short and specific, and end with a link to their dashboard: https://openpolsia.com/dashboard
 This weekly task runs while the company has an active trial or subscription; the founder can change or delete it.`;
 
+/** The setup task that builds the website, as the main app "site". Older
+ *  companies' waiting copies (website/index.html, sign-ups "saved
+ *  automatically") are rewritten to this in ensureInit. */
+function landingPageDescription(existing: boolean): string {
+  const signupForm = `For the form, follow the sign-up part of the apps section in your instructions (it depends on the plan).`;
+  const heroImage = ` Before writing the page, create one hero image that fits the business with generateImage (name "hero"; describe the scene, style and colours, no text in the image), and use it on the page with <img src="/images/hero.jpg" alt="..."> (style it with CSS, for example width:100% and object-fit:cover). If generateImage returns an error, build the page without an image and don't reference /images/hero.jpg. Then publish it: deployApp with name "site" and goLive true, and check it with testApp.`;
+  return (existing
+    ? `Create the website's home page as the document "apps/site/index.html": a complete, styled HTML page for this existing business's main offer (see "Business Profile"), meant for the people the growth plan targets. Include a clear headline, what the customer gets, social proof if the business has any, and a way to get in touch (a contact form with an email field, a name field and a message, or a mailto: link). ${signupForm} Use inline CSS. It is served at the company's subdomain (check the system prompt for the current slug); the founder can link to it from ads and posts.`
+    : `Create the website's home page as the document "apps/site/index.html": a complete, styled HTML landing page for the company. It should include: a hero section with the company name and tagline, a description of what the company does, key features/benefits, and a call to action: an early-access sign-up form with an email field and a submit button. ${signupForm} Make it look professional with inline CSS. It is served at the company's subdomain (check the system prompt for the current slug).`) + heroImage;
+}
+
 const EMAIL_REPLIES_ROUTINE = "email_replies";
 const EMAIL_REPLIES_TITLE = "Answer customer email";
 const EMAIL_REPLIES_DESCRIPTION = `Answer the customer emails waiting for a reply. List them with listMail (needsReply: true, oldest first), read each one with readMail, and draft a reply card for each with draftReply: short, friendly, in the company's voice. Check the website pages and documents (readFile) for facts. If a question can't be answered from them, leave a clear placeholder for the founder in the draft and say so in the note. If an email needs no answer (spam, a newsletter, a receipt), use markNoReply.
@@ -51,6 +63,10 @@ export class CompanyDO extends DurableObject<Env> {
   private initialized = false;
   private alarmsChecked = false;
   private siteMigrated = false;
+  /** A failed migration is retried at most every 5 minutes per instance,
+   *  and recorded as a failure once per instance */
+  private siteMigrationFailedAt = 0;
+  private siteMigrationFailureRecorded = false;
   private _apps?: CompanyApps;
 
   /** The company's apps (see apps.ts). */
@@ -64,7 +80,8 @@ export class CompanyDO extends DurableObject<Env> {
       onChange: () => this.notifySSE("update", { type: "app" }),
       onServed: (info) => this.onServed(info),
       onSignup: (app, env) => this.onSignup(app, env),
-      ensureMainApp: () => this.ensureMainApp()
+      ensureMainApp: () => this.ensureMainApp(),
+      onAppDeleted: (name) => this.releaseAppDomains(name)
     }));
   }
 
@@ -72,19 +89,39 @@ export class CompanyDO extends DurableObject<Env> {
    *  Synchronous; called by everything that needs the main app. */
   private ensureMainApp() {
     if (this.siteMigrated) return;
+    if (this.siteMigrationFailedAt && Date.now() - this.siteMigrationFailedAt < 5 * 60_000) return;
     try {
       const row = migrateSite(this.ctx.storage, this.apps);
       this.siteMigrated = true;
+      this.siteMigrationFailedAt = 0;
       if (row.status === "migrated" && row.migrated_at > new Date(Date.now() - 5000).toISOString()) {
         console.log(JSON.stringify({ site_migrated: row.status, files: row.files, forms: row.forms, renamed: row.renamed_app }));
         this.notifySSE("update", { type: "app" });
       }
     } catch (e) {
+      this.siteMigrationFailedAt = Date.now();
       console.error("site migration failed", String((e as Error)?.stack || e).slice(0, 500));
-      this.ctx.waitUntil(
-        (async () => recordFailure(this.env.DB, ((await this.ctx.storage.get("companyId")) as string) || "unknown", "app_failed", "site migration: " + String(e)))().catch(() => {})
-      );
+      if (!this.siteMigrationFailureRecorded) {
+        this.siteMigrationFailureRecorded = true;
+        this.ctx.waitUntil(
+          (async () => recordFailure(this.env.DB, ((await this.ctx.storage.get("companyId")) as string) || "unknown", "app_failed", "site migration: " + String(e)))().catch(() => {})
+        );
+      }
     }
+  }
+
+  /** A deleted app's custom domains (Cloudflare hostnames and D1 rows), in
+   *  the background; force: the rows go even when Cloudflare fails. */
+  private releaseAppDomains(name: string) {
+    this.ctx.waitUntil(
+      (async () => {
+        const companyId = (await this.ctx.storage.get("companyId")) as string;
+        if (!companyId) return;
+        for (const env of ["production", "preview"] as const) {
+          await removeAppDomain(this.env, companyId, { app: name, env }, true);
+        }
+      })().catch((e) => console.error("app domain release failed", String(e).slice(0, 200)))
+    );
   }
 
   /** Every app request, once resolved to (app, env) and answered: the place
@@ -286,6 +323,18 @@ export class CompanyDO extends DurableObject<Env> {
       "UPDATE task SET description = ? WHERE routine = 'weekly_update' AND description = ?",
       WEEKLY_UPDATE_DESCRIPTION,
       WEEKLY_UPDATE_DESCRIPTION_V1
+    );
+
+    // Setup tasks that still wait (or failed) with the old website text
+    // (website/index.html, sign-ups saved automatically) build the website
+    // as the app "site" instead
+    sql.exec(
+      "UPDATE task SET description = ? WHERE setup = 1 AND status IN ('todo', 'failed', 'in_progress') AND description LIKE '%website/index.html%' AND description LIKE '%existing business%'",
+      landingPageDescription(true)
+    );
+    sql.exec(
+      "UPDATE task SET description = ? WHERE setup = 1 AND status IN ('todo', 'failed', 'in_progress') AND description LIKE '%website/index.html%'",
+      landingPageDescription(false)
     );
 
     // Drop log table if it exists (replaced by chat_message types)
@@ -498,13 +547,9 @@ export class CompanyDO extends DurableObject<Env> {
         description: `Research the market for this business. Identify competitors, target demographics, market size, trends, and opportunities. Create a document titled "Market Research" with your findings.`,
       });
 
-      const heroImage = ` Before writing the page, create one hero image that fits the business with generateImage (name "hero"; describe the scene, style and colours, no text in the image), and use it on the page with <img src="/images/hero.jpg" alt="..."> (style it with CSS, for example width:100% and object-fit:cover). If generateImage returns an error, build the page without an image and don't reference /images/hero.jpg. Then publish it: deployApp with name "site" and goLive true, and check it with testApp.`;
-      const signupForm = `For the form, follow the sign-up part of the apps section in your instructions (it depends on the plan).`;
       tasks.push({
         title: "Build the company landing page",
-        description: (body.method === "existing"
-          ? `Create the website's home page as the document "apps/site/index.html": a complete, styled HTML page for this existing business's main offer (see "Business Profile"), meant for the people the growth plan targets. Include a clear headline, what the customer gets, social proof if the business has any, and a way to get in touch (a contact form with an email field, a name field and a message, or a mailto: link). ${signupForm} Use inline CSS. It is served at the company's subdomain (check the system prompt for the current slug); the founder can link to it from ads and posts.`
-          : `Create the website's home page as the document "apps/site/index.html": a complete, styled HTML landing page for the company. It should include: a hero section with the company name and tagline, a description of what the company does, key features/benefits, and a call to action: an early-access sign-up form with an email field and a submit button. ${signupForm} Make it look professional with inline CSS. It is served at the company's subdomain (check the system prompt for the current slug).`) + heroImage,
+        description: landingPageDescription(body.method === "existing"),
       });
 
       tasks.push({
@@ -1331,6 +1376,8 @@ export class CompanyDO extends DurableObject<Env> {
       subscriptionActive: subscriptionActive || taskCreditsRemaining > 0,
       paidSubscriber: subscriptionActive,
       setupTask: task.setup === 1,
+      // The customer email routine reads untrusted mail: only mail tools
+      toolScope: task.routine === EMAIL_REPLIES_ROUTINE ? "email_replies" : undefined,
       taskCreditsRemaining,
       onMetadataUpdate: async (updates) => {
         if (updates.slug) await storage.put("companySlug", updates.slug);

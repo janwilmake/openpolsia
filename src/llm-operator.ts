@@ -94,6 +94,23 @@ export interface OperatorContext {
   chatChargesCredit?: boolean;
   /** The company's apps (deployApp and friends, see apps.ts) */
   apps?: CompanyApps;
+  /** A fixed, smaller tool set for one kind of run (see TOOL_SCOPES) */
+  toolScope?: keyof typeof TOOL_SCOPES;
+}
+
+/** Runs that only get some tools, by routine type (static, not by what the
+ *  run has read): the daily customer email routine works on untrusted mail,
+ *  so it can read documents and mail and draft replies, nothing else (no
+ *  deploys, no file writes, no sending). */
+const TOOL_SCOPES = {
+  email_replies: ["readFile", "listMail", "readMail", "draftReply", "markNoReply"]
+} as const;
+
+function scopedTools(ctx: OperatorContext) {
+  const all = createTools(ctx) as Record<string, any>;
+  if (!ctx.toolScope) return all;
+  const keep: readonly string[] = TOOL_SCOPES[ctx.toolScope];
+  return Object.fromEntries(Object.entries(all).filter(([name]) => keep.includes(name)));
 }
 
 function buildSystemPrompt(ctx: OperatorContext): string {
@@ -774,7 +791,7 @@ export function runOperator(
 ): Response {
   const anthropic = createAnthropic({ apiKey: ctx.anthropicApiKey });
   const systemPrompt = buildSystemPrompt(ctx);
-  const tools = ctx.subscriptionActive ? createTools(ctx) : {};
+  const tools = ctx.subscriptionActive ? scopedTools(ctx) : {};
   const sql = ctx.sql;
   const model = modelFor(ctx);
 
@@ -945,7 +962,7 @@ export async function executeOperatorTask(
 ): Promise<{ success: boolean; text: string }> {
   const anthropic = createAnthropic({ apiKey: ctx.anthropicApiKey });
   const systemPrompt = buildSystemPrompt(ctx);
-  const tools = ctx.subscriptionActive || ctx.setupTask ? createTools(ctx) : {};
+  const tools = ctx.subscriptionActive || ctx.setupTask ? scopedTools(ctx) : {};
   const model = modelFor(ctx);
   const sql = ctx.sql;
 
