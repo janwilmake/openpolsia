@@ -56,7 +56,7 @@ function routineRow(t: any, cId: string): string {
     : t.status === "in_progress"
       ? "Running now"
       : at
-        ? `next: <span class="local-time" data-at="${esc(at)}">${esc(at.slice(0, 16).replace("T", " "))} UTC</span>`
+        ? `next: <span class="local-time" data-next="1" data-at="${esc(at)}">${esc(at.slice(0, 16).replace("T", " "))} UTC</span>`
         : "next: soon";
   return `<li class="routine-row${paused ? " is-paused" : ""}" id="routine-${id}"><div class="routine-main"><a class="routine-title" href="/dashboard/${cId}/tasks#${id}">${esc(t.title)}</a><div class="routine-when">${esc(EVERY[t.recurrence] || t.recurrence)} &middot; ${when}</div><div class="card-error" id="routine-error-${id}" style="display:none"></div></div><button type="button" class="switch" role="switch" aria-checked="${paused ? "false" : "true"}" aria-label="${esc(t.title)}" title="${paused ? "Off: click to turn on" : "On: click to pause"}" data-task="${id}" onclick="toggleRoutine(this)"><span class="switch-knob"></span></button></li>`;
 }
@@ -232,7 +232,7 @@ export const SIDE_PANEL_SCRIPT = String.raw`
         : t.status === 'in_progress'
           ? 'Running now'
           : at
-            ? 'next: <span class="local-time" data-at="' + sideEsc(at) + '">' + sideEsc(at.slice(0, 16).replace('T', ' ')) + ' UTC</span>'
+            ? 'next: <span class="local-time" data-next="1" data-at="' + sideEsc(at) + '">' + sideEsc(at.slice(0, 16).replace('T', ' ')) + ' UTC</span>'
             : 'next: soon';
       return '<li class="routine-row' + (paused ? ' is-paused' : '') + '" id="routine-' + id + '"><div class="routine-main"><a class="routine-title" href="/dashboard/' + cId + '/tasks#' + id + '">' + sideEsc(t.title) + '</a>'
         + '<div class="routine-when">' + sideEsc(SIDE_EVERY[t.recurrence] || t.recurrence) + ' &middot; ' + when + '</div><div class="card-error" id="routine-error-' + id + '" style="display:none"></div></div>'
@@ -288,16 +288,17 @@ export const SIDE_PANEL_SCRIPT = String.raw`
     // "next: Mon 30 Nov 09:00" in the founder's own time zone
     var SIDE_DAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
     var SIDE_MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
-    function localTimeText(iso) {
+    // next = a future run time: a time already past shows as "soon"
+    function localTimeText(iso, next) {
       var d = new Date(iso);
       if (isNaN(d.getTime())) return '';
-      if (d.getTime() <= Date.now()) return 'soon';
+      if (next && d.getTime() <= Date.now()) return 'soon';
       var p = function(n) { return (n < 10 ? '0' : '') + n; };
       return SIDE_DAYS[d.getDay()] + ' ' + d.getDate() + ' ' + SIDE_MONTHS[d.getMonth()] + ' ' + p(d.getHours()) + ':' + p(d.getMinutes());
     }
     function paintLocalTimes(root) {
       (root || document).querySelectorAll('.local-time[data-at]').forEach(function(el) {
-        var text = localTimeText(el.getAttribute('data-at'));
+        var text = localTimeText(el.getAttribute('data-at'), el.hasAttribute('data-next'));
         if (text) el.textContent = text;
       });
     }
