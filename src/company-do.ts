@@ -351,6 +351,11 @@ export class CompanyDO extends DurableObject<Env> {
     sql.exec(NET_LOG_TABLE_SQL);
     // Document revisions (triggers), so bash notices changes made elsewhere
     sql.exec(DOC_REV_SQL);
+    // The website moved from website/ to apps/site/ (site-migration.ts): a
+    // repo of the old folder mirrors the new one, unless a repo already does
+    sql.exec(
+      "UPDATE repo SET folder = 'apps/site' WHERE folder = 'website' AND NOT EXISTS (SELECT 1 FROM repo WHERE folder = 'apps/site')"
+    );
 
     // Migrate: add missing columns
     const migrations: [string, string, string][] = [
