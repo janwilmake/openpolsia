@@ -4,7 +4,7 @@
 // untrusted text from the internet: they are only compared and shown
 // (escaped), never followed.
 
-import { CNAME_TARGET, detectProvider, type DnsSnapshot, type NameDns, type ProviderKey } from "./domain-guide";
+import { CNAME_TARGET, detectProvider, reachesUs, type DnsSnapshot, type NameDns, type ProviderKey } from "./domain-guide";
 
 const RESOLVERS = {
   cf: "https://cloudflare-dns.com/dns-query",
@@ -113,6 +113,16 @@ async function ourAddresses(): Promise<{ a: string[]; aaaa: string[] }> {
   const n = await nameDns(CNAME_TARGET);
   if (n.a.length || n.aaaa.length) oursCache = { at: Date.now(), a: n.a, aaaa: n.aaaa };
   return { a: n.a, aaaa: n.aaaa };
+}
+
+/** `name` reaches us now (a CNAME to our target, or flattened / ALIAS to our
+ *  addresses). Asks Cloudflare's resolver, then Google's. */
+export async function pointsToUs(name: string): Promise<boolean> {
+  const ours = await ourAddresses();
+  for (const r of ["cf", "google"] as const) {
+    if (reachesUs(await nameDns(name, r), ours)) return true;
+  }
+  return false;
 }
 
 /** Values of the TXT records at `name` (quotes and splits removed). */

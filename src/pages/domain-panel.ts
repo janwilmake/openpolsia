@@ -191,6 +191,8 @@ export const DOMAIN_PANEL_SCRIPT = `
         return { text: plural(locked) + ' attached to a Worker in your Cloudflare account (' + WORKER_WHERE + '). Remove ' + (locked.length > 1 ? 'them' : 'it') + ' there, then click Try again.', bad: true, again: again };
       case 'worker_bare':
         return { text: 'Done for ' + host + '. ' + (locked[0] || bare || 'The domain without www') + ' is attached to a Worker in your Cloudflare account (' + WORKER_WHERE + '). Remove it there, then click Try again to use it too.', bad: true, again: again };
+      case 'bare_failed':
+        return { text: 'Done for ' + host + '. Cloudflare refused the record for ' + (bare || 'the domain without www') + (n.error ? ': "' + n.error + '"' : '.') + ' Fix that in Cloudflare, then click Try again to use it too.', bad: true, again: again };
       case 'records_failed':
         return { text: 'Cloudflare refused the change' + (n.error ? ': "' + n.error + '"' : '.') + ' Fix that in Cloudflare (or add the records by hand), then click Try again.', bad: true, again: again };
       case 'zone_not_found': return { text: 'This domain is not in the Cloudflare account you picked. Try again with the account that has it, or add the records by hand.', bad: true, again: 'restart' };
@@ -284,9 +286,9 @@ export const DOMAIN_PANEL_SCRIPT = `
       if (d.releaseAt) html += '<div class="dp-problem">Not connected by ' + e(new Date(d.releaseAt).toLocaleDateString()) + '? Then we remove it (you can add it again).</div>';
       var cfHere = p.cf && d.provider && d.provider.key === 'cloudflare' && d.stage === 'record';
       if (cfHere) {
-        var both = d.bare && d.bare.possible && d.bare.hostname ? e(d.hostname) + ' and ' + e(d.bare.hostname) : e(d.hostname);
+        var both = d.bare && d.bare.added && d.bare.hostname;
         html += '<div class="dp-box"><div class="dp-actions" style="margin-top:0"><a class="dp-btn dp-btn-cf" href="' + e(startUrl(p)) + '">Connect with Cloudflare</a>'
-          + '<span class="dp-muted">We add the records for ' + both + ' in one go. If something is there already, we ask first.</span></div>'
+          + '<span class="dp-muted">We add ' + (both ? 'the records for ' + e(d.hostname) + ' and ' + e(d.bare.hostname) + ' in one go' : 'the record for ' + e(d.hostname)) + '. If something is there already, we ask first.</span></div>'
           + '<button type="button" class="dp-link" data-dp="manual">' + (p.manual ? 'Hide the steps' : 'Or add them by hand') + '</button></div>';
       }
       if (d.stage === 'record' && (!cfHere || p.manual)) {

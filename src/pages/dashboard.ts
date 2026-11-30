@@ -1251,6 +1251,7 @@ ${SIDE_PANEL_SCRIPT}
     paintLocalTimes(document.getElementById('cards-box'));
     mountAnalyticsPanels(document.getElementById('cards-box'));
     appsPollDomains();
+    appsCfNotice();
     loadChat();
     connectSSE();
   </script>

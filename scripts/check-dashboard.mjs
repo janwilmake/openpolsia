@@ -239,6 +239,11 @@ check(
 );
 check("worker bare: www done, bare named, Try again", panels["worker bare"].includes("Done for www.acme.example") && panels["worker bare"].includes("acme.example is attached to a Worker") && panels["worker bare"].includes("Try again"));
 check("cloudflare refused: Cloudflare's own words (escaped) and Try again", panels["cloudflare refused"].includes("Cloudflare refused the change: &quot;&quot;&gt;&lt;script&gt;") && panels["cloudflare refused"].includes("Try again"));
+const atCfNoBare = render({ ...atCf, bare: { ...atCf.bare, added: false } }, { cf: true });
+check("Cloudflare box without the bare domain added: only www is promised", atCfNoBare.includes("We add the record for www.acme.example.") && !atCfNoBare.includes("in one go"));
+const bareFailed = render(atCf, { cf: true, notice: { code: "bare_failed", state: "x".repeat(43), error: "quota" } });
+check("bare domain refused: www done, Cloudflare's words, Try again", bareFailed.includes("Done for www.acme.example. Cloudflare refused the record for acme.example: &quot;quota&quot;") && bareFailed.includes("Try again"));
+check("dashboard: a short notice when Connect with Cloudflare lands there", m.APPS_SCRIPT.includes("function appsCfNotice") && m.dashboardHTML("J", [], null, null, "openpolsia.com").length > 0);
 check("not cloudflare: no Try again", !render(atCf, { cf: true, notice: { code: "not_cloudflare" } }).includes("Try again"));
 check("bare domain added: one line with Stop using it", panels["pending, at Cloudflare"].includes("acme.example (without www): waiting for its record") && panels["pending, at Cloudflare"].includes("Stop using it"));
 

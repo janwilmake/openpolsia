@@ -63,6 +63,10 @@ const failCreateWith = new Map<string, string>();
 const refuseDelete = new Set<string>();
 /** Listing the records fails with this message */
 let failListWith = "";
+/** DNS: example.com (the bare domain) points to us */
+let apexPointsToUs = false;
+/** The founder's Cloudflare token no longer works (401) */
+let tokenExpired = false;
 const realFetch = globalThis.fetch;
 globalThis.fetch = (async (input: any, init: any = {}) => {
   const url = String(input instanceof Request ? input.url : input);
@@ -70,7 +74,14 @@ globalThis.fetch = (async (input: any, init: any = {}) => {
   const body = init.body ? String(init.body) : "";
   const auth = (init.headers && (init.headers.Authorization || init.headers.authorization)) || "";
   const j = (data: unknown, status = 200) => new Response(JSON.stringify(data), { status, headers: { "content-type": "application/json" } });
-  if (url.includes("dns-query") || url.includes("dns.google")) return realFetch(input, init);
+  if (url.includes("dns-query") || url.includes("dns.google")) {
+    // The founder added the bare domain's record (flattened CNAME to us)
+    const q = new URL(url);
+    if (apexPointsToUs && q.searchParams.get("name") === "example.com" && ["A", "AAAA"].includes(q.searchParams.get("type") || "")) {
+      return new Response(JSON.stringify({ Status: 0, AD: false, Answer: [{ name: "example.com.", type: 5, data: "fallback.openpolsia.com." }] }), { headers: { "content-type": "application/dns-json" } });
+    }
+    return realFetch(input, init);
+  }
   log.push({ url, method, body, auth });
   if (url.startsWith("https://api.resend.com/")) {
     if (resendFails) log[log.length - 1].failed = true;
@@ -100,6 +111,7 @@ globalThis.fetch = (async (input: any, init: any = {}) => {
   }
   if (url.startsWith("https://api.cloudflare.com/client/v4/zones")) {
     if (auth !== "Bearer cf_tok_SECRET") return j({ success: false, errors: [{ code: 10000, message: "auth" }] }, 403);
+    if (tokenExpired) return j({ success: false, errors: [{ code: 10000, message: "Authentication error" }] }, 401);
     const u = new URL(url);
     if (u.pathname === "/client/v4/zones") return j({ success: true, result: cfZones.filter((z) => z.name === u.searchParams.get("name")) });
     const rec = u.pathname.match(/^\/client\/v4\/zones\/zone1\/dns_records(?:\/(.+))?$/);
@@ -235,11 +247,21 @@ async function main() {
   ok(r.status === 404, "invalid app name refused");
 
   console.log("\n# bare domain");
+  const bareHostnames = () => log.filter((l) => l.method === "POST" && l.url.endsWith("/custom_hostnames") && JSON.parse(l.body).hostname === "example.com").length;
+  ok(bareHostnames() === 0, "no Cloudflare hostname for the bare domain while its record isn't there (nothing billed)");
   r = await call("DELETE", "/api/company/c1/domains/site/production/bare");
   ok(r.status === 200 && !r.data.domain?.bare?.added && !r.data.domain?.bare?.note, "stop using the bare domain");
+  const noBare = r.data.domain?.guide;
+  ok(!noBare?.table?.some((x: any) => x.fqdn === "example.com") && !/"@"|bare domain/.test(noBare?.steps?.[1] || "x"), "stopped: no @ row and no advice to delete what's at @ (" + noBare?.steps?.[1] + ")");
+  r = await call("GET", "/api/company/c1/domains/site/production/status?force=1");
+  ok(r.data.domain?.guide?.table?.length === 1, "the steps stay without the bare domain after a refresh");
   r = await call("POST", "/api/company/c1/domains/site/production/bare");
-  ok(r.status === 200 && r.data.domain?.bare?.added, "bare domain added again (Use it too)");
-  ok(log.some((l) => l.method === "POST" && l.url.endsWith("/custom_hostnames") && JSON.parse(l.body).hostname === "example.com"), "custom hostname created for example.com");
+  ok(r.status === 200 && r.data.domain?.bare?.added && r.data.domain?.guide?.table?.some((x: any) => x.name === "@"), "bare domain added again (Use it too): its @ row is back");
+  ok(bareHostnames() === 0, "still no Cloudflare hostname: DNS doesn't show its record yet");
+  apexPointsToUs = true;
+  r = await call("POST", "/api/company/c1/domains/site/production/bare");
+  apexPointsToUs = false;
+  ok(bareHostnames() === 1, "its record reaches us: now the Cloudflare hostname is made");
   ok(r.data.domain?.diagnosis?.apex, "bare domain diagnosed: " + (r.data.domain?.diagnosis?.apex?.check?.weSee || "ok"));
 
   console.log("\n# share page");
@@ -403,8 +425,10 @@ async function main() {
   r = await call("GET", `/api/domains/cloudflare/callback?code=good-code&state=${state}`);
   ok((r.headers.get("location") || "").includes("domain_cf=expired"), "callback for another user refused");
   sessionUser = { id: "u1", email: "founder@example.org" };
+  r = await call("GET", `/api/domains/cloudflare/callback?error=access_denied&state=${state}`);
+  ok((r.headers.get("location") || "").includes("domain_cf=denied"), "the wrong user's attempt didn't use up the founder's state");
   r = await call("GET", `/api/domains/cloudflare/callback?code=good-code&state=${state}`);
-  ok((r.headers.get("location") || "").includes("domain_cf=expired"), "state is single use (the wrong user's attempt used it up)");
+  ok((r.headers.get("location") || "").includes("domain_cf=expired"), "state is single use");
 
   cfRecords = [
     { id: "old1", type: "CNAME", name: "www.example.com", content: "old-host.wixdns.net" },
@@ -503,17 +527,19 @@ async function main() {
   sessionUser = { id: "u2", email: "other@example.org" };
   const stolenRetry = await call("POST", "/api/domains/cloudflare/retry", { state: r.data.state });
   sessionUser = { id: "u1", email: "founder@example.org" };
-  ok(stolenRetry.data.result === "expired", "another user can't use the Try again state (and it's used up)");
-  rs = await replaceState();
-  ok(rs.code === "replace", "a new sign-in asks again");
-  failCreate.add("www.example.com");
-  r = await call("POST", "/api/domains/cloudflare/replace", { state: rs.state, replace: true });
-  failCreate.clear();
-  ok(r.data.result === "records_failed" && !!r.data.state, "refused again, Try again ready");
+  ok(stolenRetry.data.result === "expired" && !!sqlite.prepare(`SELECT 1 FROM domain_oauth_state WHERE purpose = 'retry'`).get(), "another user can't use the Try again state, nor use it up");
+  const deadline = () => (sqlite.prepare(`SELECT expires_at FROM domain_oauth_state`).get() as any)?.expires_at;
+  const firstDeadline = deadline();
   const tokensBefore = () => log.filter((l) => l.url === "https://dash.cloudflare.com/oauth2/token").length;
   let tokens = tokensBefore();
   r = await call("POST", "/api/domains/cloudflare/retry", { state: r.data.state });
   ok(r.data.result === "replace" && r.data.state, "Try again looks afresh: the old record is there, so it asks first");
+  ok(deadline() === firstDeadline, "the question keeps the first deadline: the token waits at most 10 minutes in all");
+  failCreate.add("www.example.com");
+  r = await call("POST", "/api/domains/cloudflare/replace", { state: r.data.state, replace: true });
+  failCreate.clear();
+  ok(r.data.result === "records_failed" && !!r.data.state && deadline() === firstDeadline, "refused again, Try again ready, same deadline");
+  r = await call("POST", "/api/domains/cloudflare/retry", { state: r.data.state });
   r = await call("POST", "/api/domains/cloudflare/replace", { state: r.data.state, replace: true });
   ok(r.data.result === "done" && !r.data.state && tokensBefore() === tokens, "then done, without a new sign-in");
   ok(!sqlite.prepare(`SELECT 1 FROM domain_oauth_state`).get(), "no state rows left");
@@ -579,13 +605,13 @@ async function main() {
   r = await call("POST", "/api/domains/cloudflare/retry", { state: r.data.state });
   ok(r.data.result === "worker_bare" && !!r.data.state && (r.data.locked || []).includes("example.com"), "www free now: www done, the bare domain still attached (worker_bare)");
   ok(cfRecords.some((x) => x.name === "www.example.com" && x.content === "fallback.openpolsia.com") && cfRecords.some((x) => x.id === "wk2"), "our www record made; the bare domain's Worker record untouched");
-  ok(!sqlite.prepare(`SELECT 1 FROM domain_alias WHERE hostname = 'example.com'`).get(), "the bare domain isn't used while a Worker has it");
+  ok(!sqlite.prepare(`SELECT 1 FROM domain_alias WHERE hostname = 'example.com' AND cf_id IS NOT NULL`).get() && !!sqlite.prepare(`SELECT 1 FROM domain_alias WHERE hostname = 'example.com'`).get(), "the bare domain isn't connected at Cloudflare while a Worker has it (still wanted: Try again)");
   ok(((await getAppDomain(DB, "c1", "site")) as any)?.verified_at, "www proven by the zone");
   cfRecords = cfRecords.filter((x) => x.id !== "wk2");
   r = await call("POST", "/api/domains/cloudflare/retry", { state: r.data.state });
   ok(r.data.result === "done" && !r.data.state, "bare domain removed from the Worker too: Try again finishes it");
   ok(cfRecords.filter((x) => x.content === "fallback.openpolsia.com").length === 2 && cfRecords.some((x) => x.id === "mx9"), "both records ours, MX kept");
-  ok(!!sqlite.prepare(`SELECT 1 FROM domain_alias WHERE hostname = 'example.com' AND verified_at IS NOT NULL`).get(), "bare domain proven and used");
+  ok(!!sqlite.prepare(`SELECT 1 FROM domain_alias WHERE hostname = 'example.com' AND verified_at IS NOT NULL AND cf_id IS NOT NULL`).get(), "bare domain proven and its Cloudflare hostname made");
   ok(tokensBefore() === tokens && !sqlite.prepare(`SELECT 1 FROM domain_oauth_state`).get(), "no new sign-in needed; no state rows left");
 
   console.log("\n# Read-only, said only in Cloudflare's refusal (no meta on the record)");
@@ -622,6 +648,86 @@ async function main() {
   failListWith = "";
   r = await call("POST", "/api/domains/cloudflare/retry", { state: rs.state });
   ok(r.data.result === "done" && !sqlite.prepare(`SELECT 1 FROM domain_oauth_state`).get(), "Try again: done, nothing left waiting");
+
+  console.log("\n# Only the bare domain refused: www still finished");
+  await reconnect();
+  cfRecords = [];
+  failCreateWith.set("example.com", "DNS record quota exceeded");
+  rs = await replaceState();
+  ok(rs.code === "bare_failed" && !!rs.state, "bare_failed (not records_failed), with Try again");
+  ok(cfRecords.some((x) => x.name === "www.example.com" && x.content === "fallback.openpolsia.com"), "www's record made");
+  let wwwRow: any = await getAppDomain(DB, "c1", "site");
+  ok(wwwRow?.verified_at && wwwRow?.setup_method === "cloudflare" && wwwRow?.cf_id, "www marked proven and its Cloudflare hostname made (finish ran)");
+  pend = await call("GET", "/api/domains/cloudflare/pending?state=" + encodeURIComponent(rs.state!));
+  ok(pend.data.result === "bare_failed" && pend.data.error === "DNS record quota exceeded", "pending: Cloudflare's words about the bare domain");
+  failCreateWith.clear();
+  r = await call("POST", "/api/domains/cloudflare/retry", { state: rs.state });
+  ok(r.data.result === "done", "Try again: done for both");
+
+  console.log("\n# Connect with Cloudflare leaves a bare domain alone that isn't ours");
+  await reconnect();
+  await call("DELETE", "/api/company/c1/domains/site/production/bare");
+  cfRecords = [{ id: "apexsite", type: "A", name: "example.com", content: "192.0.2.50" }];
+  const apexLooks = () => log.filter((l) => l.method === "GET" && l.url.includes("dns_records?name=example.com")).length;
+  const looksBefore = apexLooks();
+  rs = await replaceState();
+  ok(rs.code === "done" && cfRecords.some((x) => x.id === "apexsite") && apexLooks() === looksBefore, "stopped bare domain: only www is planned and made; its A record isn't even looked at");
+  r = await call("GET", "/api/company/c1/domains/site/production/status");
+  ok(!r.data.domain?.guide?.table?.some((x: any) => x.fqdn === "example.com"), "and the steps don't tell the founder to delete it");
+
+  console.log("\n# Try again with an expired token: sign in again");
+  await reconnect();
+  cfRecords = [];
+  failCreateWith.set("www.example.com", "temporary");
+  rs = await replaceState();
+  failCreateWith.clear();
+  tokenExpired = true;
+  r = await call("POST", "/api/domains/cloudflare/retry", { state: rs.state });
+  tokenExpired = false;
+  ok(r.data.result === "expired" && !r.data.state, "Cloudflare says 401: expired (the page starts a new sign-in), not zone_not_found");
+
+  console.log("\n# Try again only while still allowed (as start)");
+  await reconnect();
+  cfRecords = [];
+  failCreateWith.set("www.example.com", "temporary");
+  rs = await replaceState();
+  failCreateWith.clear();
+  const revokes = () => log.filter((l) => l.url === "https://dash.cloudflare.com/oauth2/revoke").length;
+  let rev = revokes();
+  sqlite.exec(`UPDATE "company" SET active = 0 WHERE id = 'c1'`);
+  r = await call("POST", "/api/domains/cloudflare/retry", { state: rs.state });
+  sqlite.exec(`UPDATE "company" SET active = 1 WHERE id = 'c1'`);
+  ok(r.data.result === "expired" && revokes() === rev + 1 && !sqlite.prepare(`SELECT 1 FROM domain_oauth_state`).get(), "inactive company: refused, token revoked, state gone");
+
+  console.log("\n# An expired question isn't taken: the cron revokes its token");
+  cfRecords = [];
+  failCreateWith.set("www.example.com", "temporary");
+  rs = await replaceState();
+  failCreateWith.clear();
+  sqlite.exec(`UPDATE domain_oauth_state SET expires_at = '${ago(1000)}'`);
+  r = await call("POST", "/api/domains/cloudflare/retry", { state: rs.state });
+  ok(r.data.result === "expired" && !!sqlite.prepare(`SELECT 1 FROM domain_oauth_state`).get(), "expired Try again: refused, the row stays for the cron");
+  rev = revokes();
+  await cleanupOAuthStates(env);
+  ok(revokes() === rev + 1 && !sqlite.prepare(`SELECT 1 FROM domain_oauth_state`).get(), "the cron revokes its token and deletes it");
+
+  console.log("\n# Bare domains that never get their record");
+  await reconnect();
+  ok(!!sqlite.prepare(`SELECT 1 FROM domain_alias WHERE hostname = 'example.com' AND cf_id IS NULL`).get(), "added with www, nothing at Cloudflare yet");
+  sqlite.exec(`UPDATE domain_alias SET updated_at = '${ago(DAY)}'`);
+  const beforeCron = (sqlite.prepare(`SELECT updated_at FROM domain_alias`).get() as any).updated_at;
+  await checkPendingDomains(env);
+  ok((sqlite.prepare(`SELECT updated_at FROM domain_alias`).get() as any)?.updated_at > beforeCron, "the cron's check moves it back in the queue");
+  sqlite.exec(`UPDATE "company" SET active = 0 WHERE id = 'c1'`);
+  const parked = ago(DAY);
+  sqlite.exec(`UPDATE domain_alias SET updated_at = '${parked}'`);
+  await checkPendingDomains(env);
+  ok((sqlite.prepare(`SELECT updated_at FROM domain_alias`).get() as any)?.updated_at === parked, "an inactive company's bare domain isn't checked by the cron");
+  sqlite.exec(`UPDATE "company" SET active = 1 WHERE id = 'c1'`);
+  sqlite.exec(`UPDATE domain_alias SET created_at = '${ago(8 * DAY)}'`);
+  await checkPendingDomains(env);
+  ok(!sqlite.prepare(`SELECT 1 FROM domain_alias`).get(), "not live 7 days after it was added: released (the page offers Use it too)");
+  ok(isLockedError("Record is managed by Workers") && !isLockedError("This zone is managed by your account administrator"), "isLockedError: a Worker, not just any 'managed by'");
 
   console.log("\n# Short steps for every provider");
   for (const k of Object.keys(PROVIDERS) as ProviderKey[]) {

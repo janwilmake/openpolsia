@@ -49,6 +49,7 @@ import {
   retryConnect,
   startConnect,
   usesCloudflare,
+  type CfAllowed,
   type CfResultCode,
 } from "./domain-cloudflare";
 import { domainStepsNotFound, domainStepsPage } from "./pages/domain-steps";
@@ -179,13 +180,21 @@ async function cloudflareRoutes(request: Request, env: Env, url: URL, auth: Auth
     const info = await pendingInfo(env, session.user.id, url.searchParams.get("state") || "");
     return info ? json(info) : json({ error: "This question expired. Please connect with Cloudflare again." }, 404);
   }
+  // A waiting question or Try again: the same checks as start, again
+  const allowed: CfAllowed = async (companyId) => {
+    if (!available) return false;
+    const company = await env.DB.prepare(`SELECT * FROM "company" WHERE id = ? AND user_id = ?`).bind(companyId, session.user.id).first<Company>();
+    if (!company) return false;
+    const plan = await getPlan(env, session.user.id);
+    return plan.subscribed && !isInactive(plan, company);
+  };
   if (p === "/api/domains/cloudflare/replace" && request.method === "POST") {
     const body = await request.json<{ state?: unknown; replace?: unknown }>().catch(() => ({}) as { state?: unknown; replace?: unknown });
-    return json(await confirmReplace(env, session.user.id, typeof body.state === "string" ? body.state : "", body.replace === true));
+    return json(await confirmReplace(env, session.user.id, typeof body.state === "string" ? body.state : "", body.replace === true, allowed));
   }
   if (p === "/api/domains/cloudflare/retry" && request.method === "POST") {
     const body = await request.json<{ state?: unknown }>().catch(() => ({}) as { state?: unknown });
-    return json(await retryConnect(env, session.user.id, typeof body.state === "string" ? body.state : ""));
+    return json(await retryConnect(env, session.user.id, typeof body.state === "string" ? body.state : "", allowed));
   }
   return json({ error: "Not found" }, 404);
 }

@@ -333,6 +333,26 @@ export const APPS_SCRIPT = ANALYTICS_PANEL_SCRIPT + String.raw`
         appsPollDomains();
       }, 60000);
     }
+    // Back from Connect with Cloudflare without a known app (the sign-in link
+    // expired or was used): one short line above the apps, then a clean URL
+    function appsCfNotice() {
+      var q = new URLSearchParams(location.search);
+      if (!q.get('domain_cf')) return;
+      var box = document.getElementById('apps-cards');
+      if (box) {
+        var n = document.createElement('div');
+        n.className = 'section-item app-domain-problem';
+        n.textContent = 'Connect with Cloudflare did not finish: the sign-in expired or was already used. Click Configure next to your domain to try again. ';
+        var ok = document.createElement('button');
+        ok.type = 'button'; ok.className = 'link-btn'; ok.textContent = 'OK';
+        ok.onclick = function() { n.remove(); };
+        n.appendChild(ok);
+        box.parentNode.insertBefore(n, box);
+      }
+      q.delete('domain_cf'); q.delete('app'); q.delete('env');
+      var rest = q.toString();
+      try { history.replaceState(null, '', location.pathname + (rest ? '?' + rest : '') + location.hash); } catch (x) {}
+    }
     function appRollback(el) {
       var app = el.getAttribute('data-app');
       if (!confirm('Put the previous live version of ' + (app === APPS_MAIN ? 'your website' : app) + ' back? Visitors see it right away.')) return;

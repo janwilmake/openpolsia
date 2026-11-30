@@ -43,7 +43,7 @@ import {
   connectDomain,
 } from "./domains";
 import { buildGuide, detectProvider, diagnose, diagnosisText, guideText, problemLine, PROVIDERS, type Diagnosis, type Guide, type ProviderKey, type Stage } from "./domain-guide";
-import { dnsSnapshot, findZone, hasTxt } from "./domain-dns";
+import { dnsSnapshot, findZone, hasTxt, pointsToUs } from "./domain-dns";
 import { reserveDailyCap } from "./caps";
 import { sendPlatformEmail } from "./mail";
 
@@ -62,6 +62,8 @@ const RELEASE_GRACE_MS = 7 * DAY;
 const LIVE_EMAIL_WINDOW_MS = 2 * DAY;
 const ALIAS_REFRESH_MIN_MS = 30_000;
 const ALIAS_ACTIVE_REFRESH_MS = 10 * 60_000;
+/** A bare domain added with www that never went live this long after: released */
+const BARE_GIVE_UP_MS = 7 * DAY;
 
 export interface DomainRow extends CustomDomainRow {
   zone?: string | null;
@@ -224,20 +226,22 @@ export async function aliasRedirect(env: Env, hostname: string, url: URL): Promi
   });
 }
 
-/** Add the bare domain of a www address (opt-in, or by Connect with
- *  Cloudflare). `verified`: ownership is already proven (the founder's
- *  Cloudflare account has the zone). */
+/** Add the bare domain of a www address (with www, "Use it too", or by
+ *  Connect with Cloudflare). `verified`: ownership is already proven (the
+ *  founder's Cloudflare account has the zone). `pointed`: its record to us
+ *  was just made, so its Cloudflare hostname can be created now; otherwise
+ *  that waits until DNS shows the record (refreshAlias). */
 export async function addBareDomain(
   env: Env,
   primary: DomainRow,
-  opts: { verified?: boolean } = {}
+  opts: { verified?: boolean; pointed?: boolean } = {}
 ): Promise<{ ok: true; alias: AliasRow | null } | { ok: false; error: string; status: number }> {
   if (!cfConfigured(env)) return { ok: false, error: "Custom domains are not configured on this server.", status: 503 };
   const bare = bareOf(primary);
   if (!bare) return { ok: false, error: "Only a www address has a bare domain to add.", status: 400 };
   const existing = await getAliasByHostname(env.DB, bare);
   if (existing && existing.primary_hostname === primary.hostname) {
-    return { ok: true, alias: await refreshAlias(env, existing, primary, true) };
+    return { ok: true, alias: await refreshAlias(env, existing, primary, true, { pointed: opts.pointed }) };
   }
   if (existing) return { ok: false, error: `${bare} is already connected to another website.`, status: 409 };
   if (await getRow(env.DB, bare)) return { ok: false, error: `${bare} is already connected on OpenPolsia.`, status: 409 };
@@ -254,7 +258,7 @@ export async function addBareDomain(
     throw e;
   }
   const alias = (await getAliasByHostname(env.DB, bare))!;
-  return { ok: true, alias: await refreshAlias(env, alias, primary, true) };
+  return { ok: true, alias: await refreshAlias(env, alias, primary, true, { pointed: opts.pointed }) };
 }
 
 /** Mark the bare domain as proven (Connect with Cloudflare). */
@@ -264,9 +268,12 @@ export async function markAliasVerified(db: D1Database, hostname: string) {
 }
 
 /** Same steps as refreshDomain (TXT proof when needed, then create at
- *  Cloudflare, then follow its status), for a bare domain. Returns null when
- *  Cloudflare no longer knows it (the row is then deleted). */
-export async function refreshAlias(env: Env, alias: AliasRow, primary: DomainRow, force = false): Promise<AliasRow | null> {
+ *  Cloudflare, then follow its status), for a bare domain. Its Cloudflare
+ *  hostname is only created once its record reaches us (DNS, or `pointed`):
+ *  a bare domain the founder never points costs nothing at Cloudflare.
+ *  Every check moves updated_at, so the cron's queue keeps turning. Returns
+ *  null when Cloudflare no longer knows it (the row is then deleted). */
+export async function refreshAlias(env: Env, alias: AliasRow, primary: DomainRow, force = false, opts: { pointed?: boolean } = {}): Promise<AliasRow | null> {
   const age = Date.now() - Date.parse(alias.updated_at || "");
   if (!force && age < ALIAS_REFRESH_MIN_MS) return alias;
   if (!force && isLive(alias) && age < ALIAS_ACTIVE_REFRESH_MS) return alias;
@@ -285,6 +292,11 @@ export async function refreshAlias(env: Env, alias: AliasRow, primary: DomainRow
     alias = { ...alias, verified_at: now };
   }
   if (!alias.cf_id) {
+    // Wait for the founder's record (nothing at Cloudflare until then)
+    if (!opts.pointed && !(await pointsToUs(alias.hostname))) {
+      await touch();
+      return getAliasByHostname(env.DB, alias.hostname);
+    }
     const r = await createCustomHostname(env, alias.hostname);
     if (!r.ok) {
       await touch([/duplicate|already exists/i.test(r.error) ? "That domain is already in use on OpenPolsia." : "Cloudflare couldn't add that domain: " + r.error]);
@@ -301,6 +313,8 @@ export async function refreshAlias(env: Env, alias: AliasRow, primary: DomainRow
       await recordReleased(env, alias.hostname);
       return null;
     }
+    // Cloudflare can't answer now: next in line later, not first again
+    await touch();
     return alias;
   }
   await saveAlias(env.DB, alias.hostname, r.result);
@@ -362,6 +376,9 @@ export function guideFor(row: DomainRow, alias: AliasRow | null): Guide {
     apexTxt: alias && !alias.verified_at ? { name: txtName(alias.hostname), value: txtValue(row.token) } : null,
     // Only a production www address has a bare domain
     bare: envOf(row) === "production",
+    // Its record (and "delete what's at @") only when it's ours to point:
+    // added for this address (not stopped, not connected elsewhere)
+    bareInTable: !!alias && alias.primary_hostname === row.hostname,
   });
 }
 
@@ -759,10 +776,22 @@ export async function checkPendingDomains(env: Env): Promise<void> {
     }
   }
 
-  // Bare domains of live www domains that aren't live yet
+  // Bare domains that never went live within 7 days of being added (the
+  // founder never pointed them): stop (the page then offers "Use it too")
+  const { results: stale } = await env.DB.prepare(`SELECT * FROM domain_alias WHERE active_at IS NULL AND created_at < ? LIMIT 20`)
+    .bind(new Date(now - BARE_GIVE_UP_MS).toISOString())
+    .all<AliasRow>();
+  for (const a of stale) await releaseAlias(env, a, true).catch((e) => console.log("stale bare domain release failed", String(e).slice(0, 120)));
+
+  // Bare domains that aren't live yet, of active companies of subscribers
+  // (as for www above). Each check moves updated_at: the queue turns.
   const { results: aliases } = await env.DB.prepare(
-    `SELECT a.* FROM domain_alias a JOIN custom_domain d ON d.hostname = a.primary_hostname
-     WHERE a.active_at IS NULL ORDER BY a.updated_at ASC LIMIT 10`
+    `SELECT a.* FROM domain_alias a
+     JOIN custom_domain d ON d.hostname = a.primary_hostname
+     JOIN "company" c ON c.id = a.company_id
+     JOIN user_billing b ON b.user_id = c.user_id
+     WHERE a.active_at IS NULL AND COALESCE(c.active, 1) = 1 AND b.subscription_status IN ('active', 'past_due')
+     ORDER BY a.updated_at ASC LIMIT 10`
   ).all<AliasRow>();
   for (const a of aliases) {
     const primary = await getRow(env.DB, a.primary_hostname);

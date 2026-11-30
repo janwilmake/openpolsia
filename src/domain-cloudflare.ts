@@ -63,10 +63,12 @@ export type CfResultCode =
   | "worker_domain"
   /** The website address is done; the bare domain is attached to a Worker */
   | "worker_bare"
+  /** The website address is done; Cloudflare refused the bare domain's record */
+  | "bare_failed"
   | "failed";
 
 /** Results after which "Try again" can reuse the token (a "retry" state). */
-const RETRYABLE = new Set<CfResultCode>(["records_failed", "worker_domain", "worker_bare"]);
+const RETRYABLE = new Set<CfResultCode>(["records_failed", "worker_domain", "worker_bare", "bare_failed"]);
 
 // --- Small crypto helpers ---
 
@@ -165,28 +167,31 @@ interface StateRow {
 
 async function newState(
   env: Env,
-  s: Omit<StateRow, "id" | "expires_at">
+  s: Omit<StateRow, "id" | "expires_at">,
+  /** Keep this deadline (Try again: the token is held at most 10 minutes in all) */
+  expiresAt?: string
 ): Promise<string> {
   const state = randomB64(32);
   const now = Date.now();
+  const expires = expiresAt && Date.parse(expiresAt) > now ? expiresAt : new Date(now + STATE_TTL_MS).toISOString();
   await env.DB.prepare(
     `INSERT INTO domain_oauth_state (id, user_id, company_id, app_name, env, hostname, purpose, verifier, token_enc, data, expires_at, created_at)
      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
   )
-    .bind(await sha256(state), s.user_id, s.company_id, s.app_name, s.env, s.hostname, s.purpose, s.verifier, s.token_enc, s.data, new Date(now + STATE_TTL_MS).toISOString(), new Date(now).toISOString())
+    .bind(await sha256(state), s.user_id, s.company_id, s.app_name, s.env, s.hostname, s.purpose, s.verifier, s.token_enc, s.data, expires, new Date(now).toISOString())
     .run();
   return state;
 }
 
 /** Take a state row (single use: it's deleted). null when unknown, expired,
- *  of another purpose, or of another user. */
+ *  of another purpose, or of another user: those rows are NOT deleted, so
+ *  the cron still revokes a waiting token when they expire (and another
+ *  user can't burn the founder's question). */
 async function takeState(env: Env, state: string, purpose: StateRow["purpose"], userId: string): Promise<StateRow | null> {
   if (!/^[A-Za-z0-9_-]{43}$/.test(state)) return null;
-  const row = await env.DB.prepare(`DELETE FROM domain_oauth_state WHERE id = ? AND purpose = ? RETURNING *`)
-    .bind(await sha256(state), purpose)
+  return env.DB.prepare(`DELETE FROM domain_oauth_state WHERE id = ? AND purpose = ? AND user_id = ? AND expires_at > ? RETURNING *`)
+    .bind(await sha256(state), purpose, userId, new Date().toISOString())
     .first<StateRow>();
-  if (!row || row.user_id !== userId || Date.parse(row.expires_at) < Date.now()) return null;
-  return row;
 }
 
 async function peekState(env: Env, state: string, purpose: StateRow["purpose"], userId: string): Promise<StateRow | null> {
@@ -269,7 +274,7 @@ export function isLockedRecord(r: { meta?: { read_only?: boolean; origin_worker_
 /** Cloudflare's refusal says the record is read-only or managed elsewhere
  *  (a Worker's custom domain). */
 export function isLockedError(message: string): boolean {
-  return /read[\s_-]?only|managed by|origin[\s_]worker|workers? custom domain/i.test(message || "");
+  return /read[\s_-]?only|managed by (a )?workers?\b|origin[\s_]worker|workers? custom domain/i.test(message || "");
 }
 
 /** Cloudflare's error text, safe to show: one line, no markup or control
@@ -299,7 +304,10 @@ export async function usesCloudflare(hostname: string): Promise<boolean> {
   return z.found && detectProvider(z.nameservers) === "cloudflare";
 }
 
-async function planRecords(token: string, row: DomainRow): Promise<{ ok: true; plan: Plan } | { ok: false; code: CfResultCode; error?: string }> {
+/** `withBare`: the bare domain is ours to point (added for this address);
+ *  else only the website address is planned (a bare domain that was stopped
+ *  or is in use elsewhere is never touched). */
+async function planRecords(token: string, row: DomainRow, withBare: boolean): Promise<{ ok: true; plan: Plan } | { ok: false; code: CfResultCode; error?: string }> {
   const live = await findZone(row.zone || row.hostname);
   const zone = live.zone;
   const zones = await cfApi<{ id: string; name: string; status?: string; name_servers?: string[] }[]>(
@@ -307,17 +315,18 @@ async function planRecords(token: string, row: DomainRow): Promise<{ ok: true; p
     "GET",
     `/zones?name=${encodeURIComponent(zone)}&per_page=5`
   );
-  if (!zones.ok) return { ok: false, code: zones.status === 401 || zones.status === 403 ? "zone_not_found" : "failed", error: cleanCfMessage(zones.message) };
+  // 401: the token no longer works (it expired): sign in again
+  if (!zones.ok) return { ok: false, code: zones.status === 401 ? "expired" : zones.status === 403 ? "zone_not_found" : "failed", error: cleanCfMessage(zones.message) };
   const z = zones.result.find((x) => String(x.name).toLowerCase() === zone);
   if (!z) return { ok: false, code: "zone_not_found" };
   // In the account, but not what the internet uses: nothing is created
   if (!live.found || !zoneIsProof(z, live.nameservers)) return { ok: false, code: "zone_not_active" };
-  const bare = bareOf({ hostname: row.hostname, zone, env: row.env });
+  const bare = withBare ? bareOf({ hostname: row.hostname, zone, env: row.env }) : null;
   const names = bare ? [row.hostname, bare] : [row.hostname];
   const plan: Plan = { zoneId: z.id, zone, names, done: [], unproxy: [], conflicts: [], locked: [] };
   for (const name of names) {
     const recs = await cfApi<DnsRecord[]>(token, "GET", `/zones/${encodeURIComponent(z.id)}/dns_records?name=${encodeURIComponent(name)}&per_page=50`);
-    if (!recs.ok) return { ok: false, code: "failed", error: cleanCfMessage(recs.message) };
+    if (!recs.ok) return { ok: false, code: recs.status === 401 ? "expired" : "failed", error: cleanCfMessage(recs.message) };
     const atName = recs.result.filter((r) => String(r.name).toLowerCase() === name);
     const ours = atName.find(isOurs);
     if (ours) {
@@ -363,7 +372,8 @@ interface Applied {
  *  before ours is made, and put back if ours fails); "keep": leave what's in
  *  the way and only fill the free names. Locked names are never touched:
  *  the website address locked means nothing is done; the bare domain locked
- *  means www is done without it. */
+ *  means www is done without it. When only the bare domain is refused, www
+ *  is still finished (proven, its hostname made) and the result says so. */
 async function applyPlan(env: Env, token: string, row: DomainRow, plan: Plan, mode: "ask" | "replace" | "keep"): Promise<Applied> {
   const locked = new Set((plan.locked || []).map((n) => n.toLowerCase()));
   const out = (code: CfResultCode, error?: string): Applied => ({ code, error: error || undefined, locked: [...locked] });
@@ -372,16 +382,25 @@ async function applyPlan(env: Env, token: string, row: DomainRow, plan: Plan, mo
   const zid = encodeURIComponent(plan.zoneId);
   for (const id of plan.unproxy || []) {
     const r = await cfApi(token, "PATCH", `/zones/${zid}/dns_records/${encodeURIComponent(id)}`, { proxied: false });
-    if (!r.ok) return out("records_failed", cleanCfMessage(r.message));
+    if (!r.ok) return r.status === 401 ? out("expired") : out("records_failed", cleanCfMessage(r.message) || "Cloudflare refused the change.");
   }
   const ready = new Set(plan.done);
   const names = plan.names.filter((n) => !locked.has(n));
   const inTheWay = (name: string) => plan.conflicts.filter((c) => c.name.toLowerCase() === name);
-  /** Cloudflare refused for `name`: a read-only record there makes the name
-   *  locked (null: go on without it); anything else is Cloudflare's words. */
-  const refused = (name: string, message: string): string | null => {
-    if (!isLockedError(message)) return cleanCfMessage(message) || "Cloudflare refused the change.";
-    locked.add(name);
+  /** The bare domain refused (not read-only): Cloudflare's words; www goes on */
+  let bareError: string | null = null;
+  /** Cloudflare refused for `name`. Returns the result to stop with, or null
+   *  to go on without that name: a read-only record makes it locked; the
+   *  bare domain refused for another reason is remembered (bareError). */
+  const refused = (name: string, res: { status: number; message: string }): Applied | null => {
+    if (res.status === 401) return out("expired");
+    if (isLockedError(res.message)) {
+      locked.add(name);
+      return name === row.hostname ? out("worker_domain") : null;
+    }
+    const why = cleanCfMessage(res.message) || "Cloudflare refused the change.";
+    if (name === row.hostname) return out("records_failed", why);
+    bareError = why;
     return null;
   };
   // Free names first: nothing to undo there
@@ -392,9 +411,8 @@ async function applyPlan(env: Env, token: string, row: DomainRow, plan: Plan, mo
       ready.add(name);
       continue;
     }
-    const why = refused(name, r.message);
-    if (why !== null) return out("records_failed", why);
-    if (name === row.hostname) return out("worker_domain");
+    const stop = refused(name, r);
+    if (stop) return stop;
   }
   if (mode === "replace") {
     for (const name of names) {
@@ -403,42 +421,44 @@ async function applyPlan(env: Env, token: string, row: DomainRow, plan: Plan, mo
       // A CNAME can't sit next to other records with the same name, so the
       // old ones go first; when ours then fails, they come back
       const deleted: Conflict[] = [];
-      let failure: string | null = null;
+      let failure: { status: number; message: string } | null = null;
       for (const c of old) {
         const d = await cfApi(token, "DELETE", `/zones/${zid}/dns_records/${encodeURIComponent(c.id)}`);
         if (!d.ok && d.status !== 404) {
-          failure = d.message;
+          failure = d;
           break;
         }
         deleted.push(c);
       }
       if (failure === null) {
         const r = await cfApi(token, "POST", `/zones/${zid}/dns_records`, ourRecord(name));
-        if (!r.ok) failure = r.message;
+        if (!r.ok) failure = r;
       }
       if (failure !== null) {
         for (const c of deleted) {
           const back = await cfApi(token, "POST", `/zones/${zid}/dns_records`, { type: c.type, name: c.name, content: c.content, proxied: !!c.proxied, ttl: c.ttl || 1 });
           if (!back.ok) console.log("cloudflare connect: putting an old record back failed", c.type);
         }
-        const why = refused(name, failure);
-        if (why !== null) return out("records_failed", why);
-        if (name === row.hostname) return out("worker_domain");
+        const stop = refused(name, failure);
+        if (stop) return stop;
         continue;
       }
       ready.add(name);
     }
   }
-  await finish(env, row, plan.zone, ready);
-  if (ready.has(row.hostname) && names.every((n) => ready.has(n) || locked.has(n))) return out(locked.size ? "worker_bare" : "done");
+  await finish(env, row, plan.zone, ready, mode);
+  if (ready.has(row.hostname) && names.every((n) => ready.has(n) || locked.has(n) || (n !== row.hostname && bareError !== null))) {
+    if (bareError !== null) return out("bare_failed", bareError);
+    return out(locked.size ? "worker_bare" : "done");
+  }
   return out(ready.size ? "kept" : "denied");
 }
 
 /** The zone check passed (proof of ownership); the records that point to us
  *  are in `ready`. Mark the domain proven, create or refresh its custom
- *  hostname, and the bare domain's when its record is ours. A bare domain
- *  whose record stays someone else's (kept, or a Worker's) is not used. */
-async function finish(env: Env, row: DomainRow, zone: string, ready: Set<string>) {
+ *  hostname, and the bare domain's when its record is ours. When the founder
+ *  chose to keep the bare domain's own records, it is not used. */
+async function finish(env: Env, row: DomainRow, zone: string, ready: Set<string>, mode: "ask" | "replace" | "keep") {
   const now = new Date().toISOString();
   await env.DB.prepare(
     `UPDATE custom_domain SET setup_method = 'cloudflare', zone = COALESCE(zone, ?), provider = 'cloudflare', verified_at = COALESCE(verified_at, ?), updated_at = ? WHERE hostname = ?`
@@ -452,9 +472,10 @@ async function finish(env: Env, row: DomainRow, zone: string, ready: Set<string>
   const existing = await getAlias(env.DB, refreshed.hostname);
   if (ready.has(bare)) {
     if (existing && !existing.verified_at) await markAliasVerified(env.DB, existing.hostname);
-    const r = await addBareDomain(env, { ...refreshed, zone }, { verified: true });
+    // Our record is there now: its Cloudflare hostname can be made right away
+    const r = await addBareDomain(env, { ...refreshed, zone }, { verified: true, pointed: true });
     if (!r.ok) console.log("bare domain after cloudflare connect failed", r.status);
-  } else if (existing && existing.hostname === bare) {
+  } else if (mode === "keep" && existing && existing.hostname === bare) {
     await releaseAlias(env, existing, true);
   }
 }
@@ -573,7 +594,11 @@ export interface CfOutcome {
   locked?: string[];
 }
 
-type Ctx = Pick<StateRow, "user_id" | "company_id" | "app_name" | "env" | "hostname">;
+type Ctx = Pick<StateRow, "user_id" | "company_id" | "app_name" | "env" | "hostname"> & {
+  /** The deadline of the token's first wait: a question or a Try again
+   *  never holds the token longer than 10 minutes in all */
+  deadline?: string;
+};
 
 /** With the founder's token: plan (unless the plan is given), make the
  *  records, and either keep the token for the next question (replace, or a
@@ -582,17 +607,21 @@ async function proceed(env: Env, ctx: Ctx, token: string, opts: { plan?: Plan; m
   let keepToken = false;
   const wait = async (purpose: "replace" | "retry", data: unknown) => {
     keepToken = true;
-    return newState(env, {
-      user_id: ctx.user_id,
-      company_id: ctx.company_id,
-      app_name: ctx.app_name,
-      env: ctx.env,
-      hostname: ctx.hostname,
-      purpose,
-      verifier: null,
-      token_enc: await encryptToken(env, token),
-      data: JSON.stringify(data),
-    });
+    return newState(
+      env,
+      {
+        user_id: ctx.user_id,
+        company_id: ctx.company_id,
+        app_name: ctx.app_name,
+        env: ctx.env,
+        hostname: ctx.hostname,
+        purpose,
+        verifier: null,
+        token_enc: await encryptToken(env, token),
+        data: JSON.stringify(data),
+      },
+      ctx.deadline
+    );
   };
   try {
     // The domain must still be this founder's, for the same app
@@ -600,7 +629,8 @@ async function proceed(env: Env, ctx: Ctx, token: string, opts: { plan?: Plan; m
     if (!row || row.hostname !== ctx.hostname) return { result: "expired" };
     let plan = opts.plan;
     if (!plan) {
-      const p = await planRecords(token, row);
+      // The bare domain only when it's ours to point (added for this address)
+      const p = await planRecords(token, row, !!(await getAlias(env.DB, row.hostname)));
       // Cloudflare refused to show the zone or its records: its own words,
       // and Try again with the same token (a zone problem needs a new sign-in)
       if (!p.ok && p.code === "failed") {
@@ -649,33 +679,49 @@ export async function pendingInfo(
   }
 }
 
+/** May this founder still use Connect with Cloudflare for this company
+ *  (owner, active company of a subscriber, the button shown to them)? The
+ *  routes check it again for a waiting question, as start does. */
+export type CfAllowed = (companyId: string) => Promise<boolean>;
+
+/** A waiting state that may be answered: taken (single use), its token
+ *  decrypted, and the founder still allowed. Otherwise the token is revoked. */
+async function takeWaiting(env: Env, userId: string, state: string, purpose: "replace" | "retry", allowed: CfAllowed): Promise<{ st: StateRow; token: string } | null> {
+  const st = await takeState(env, state, purpose, userId);
+  if (!st) return null;
+  const token = st.token_enc ? await decryptToken(env, st.token_enc) : null;
+  if (!token) return null;
+  if (!(await allowed(st.company_id))) {
+    await revokeToken(env, token);
+    return null;
+  }
+  return { st, token };
+}
+
 /** POST /api/domains/cloudflare/replace {state, replace}: the founder's
  *  answer: Replace, or Keep (then only the free names get our record).
  *  Single use: the state is gone afterwards (the token is revoked, or waits
  *  in a new retry state when Cloudflare refused). */
-export async function confirmReplace(env: Env, userId: string, state: string, replace: boolean): Promise<CfOutcome> {
-  const st = await takeState(env, state, "replace", userId);
-  if (!st) return { result: "expired" };
-  const token = st.token_enc ? await decryptToken(env, st.token_enc) : null;
-  if (!token) return { result: "expired" };
+export async function confirmReplace(env: Env, userId: string, state: string, replace: boolean, allowed: CfAllowed): Promise<CfOutcome> {
+  const w = await takeWaiting(env, userId, state, "replace", allowed);
+  if (!w) return { result: "expired" };
   let plan: Plan;
   try {
-    plan = JSON.parse(st.data || "") as Plan;
+    plan = JSON.parse(w.st.data || "") as Plan;
   } catch {
-    await revokeToken(env, token);
+    await revokeToken(env, w.token);
     return { result: "failed" };
   }
-  return proceed(env, st, token, { plan, mode: replace ? "replace" : "keep" });
+  return proceed(env, { ...w.st, deadline: w.st.expires_at }, w.token, { plan, mode: replace ? "replace" : "keep" });
 }
 
 /** POST /api/domains/cloudflare/retry {state}: "Try again" after Cloudflare
- *  refused, with the waiting token (no new sign-in). Looks at the records
- *  afresh, so what the founder changed in Cloudflare counts. "expired": the
- *  token is gone; the page then starts a new sign-in. */
-export async function retryConnect(env: Env, userId: string, state: string): Promise<CfOutcome> {
-  const st = await takeState(env, state, "retry", userId);
-  if (!st) return { result: "expired" };
-  const token = st.token_enc ? await decryptToken(env, st.token_enc) : null;
-  if (!token) return { result: "expired" };
-  return proceed(env, st, token, { mode: "ask" });
+ *  refused, with the waiting token (no new sign-in), within the 10 minutes
+ *  of the first wait. Looks at the records afresh, so what the founder
+ *  changed in Cloudflare counts. "expired": the token is gone or no longer
+ *  works; the page then starts a new sign-in. */
+export async function retryConnect(env: Env, userId: string, state: string, allowed: CfAllowed): Promise<CfOutcome> {
+  const w = await takeWaiting(env, userId, state, "retry", allowed);
+  if (!w) return { result: "expired" };
+  return proceed(env, { ...w.st, deadline: w.st.expires_at }, w.token, { mode: "ask" });
 }

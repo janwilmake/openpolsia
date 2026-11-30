@@ -296,6 +296,10 @@ export function buildGuide(opts: {
   apexTxt?: { name: string; value: string } | null;
   /** false: never a bare domain (a preview address) */
   bare?: boolean;
+  /** false: the bare domain isn't ours to point (not added, stopped, or
+   *  connected elsewhere): its record stays out of the table and step 2, so
+   *  the founder is never told to delete what serves it now */
+  bareInTable?: boolean;
 }): Guide {
   const p = PROVIDERS[opts.provider] || PROVIDERS.other;
   const { hostname, zone } = opts;
@@ -334,7 +338,7 @@ export function buildGuide(opts: {
       apex = { hostname: zone, mode: "none", records: [], text: bareNote };
     }
   }
-  const apexRows = apex ? apex.records : [];
+  const apexRows = apex && opts.bareInTable !== false ? apex.records : [];
   const table = [records[0], ...apexRows.slice(0, 1), ...records.slice(1), ...apexRows.slice(1)];
   const who = [`"${records[0].name}"`, ...(apexRows.length ? [p.apexName === "@" ? '"@"' : "the bare domain"] : [])].join(" and ");
   const steps = [
@@ -467,7 +471,7 @@ const sameName = (a: string | null | undefined, b: string) => !!a && a.toLowerCa
 
 /** This name reaches us: a CNAME to our target, or (flattened / ALIAS) the
  *  same addresses as our target. */
-function reachesUs(n: NameDns, ours: DnsSnapshot["ours"]): boolean {
+export function reachesUs(n: NameDns, ours: DnsSnapshot["ours"]): boolean {
   if (sameName(n.cname, CNAME_TARGET)) return true;
   const hit = (xs: string[], ys: string[]) => xs.some((x) => ys.includes(x));
   return hit(n.a, ours.a) || hit(n.aaaa, ours.aaaa);
