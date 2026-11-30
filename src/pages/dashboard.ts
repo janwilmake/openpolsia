@@ -1,3 +1,4 @@
+import { MARKDOWN_SCRIPT, MARKDOWN_CSS } from "./markdown";
 import { Company, escapeHtml } from "../types";
 import { needsYouHTML, pendingCount, NEEDS_YOU_CSS, NEEDS_YOU_SCRIPT } from "./needs-you";
 import { appsCardHTML, APPS_SCRIPT } from "./apps-card";
@@ -531,6 +532,7 @@ export function dashboardHTML(
     .chat-via { font-weight: 400; text-transform: none; color: #888; margin-left: 4px; }
     .chat-msg.chat-agent .chat-role { color: #888; }
     .chat-msg .chat-text { color: #222; }
+${MARKDOWN_CSS}
     .chat-msg .chat-text.rendered-md { font-size: 14px; line-height: 1.6; }
     .chat-msg .chat-text.rendered-md p { margin-bottom: 6px; }
     .chat-msg .chat-text.rendered-md pre { padding: 8px; font-size: 12px; }
@@ -1211,43 +1213,7 @@ ${activateModal}
         + '</div>';
     }
 
-    function renderMarkdown(text) {
-      var html = esc(text);
-      html = html.replace(/\`\`\`([\\s\\S]*?)\`\`\`/g, '<pre><code>$1</code></pre>');
-      html = html.replace(/\`([^\`]+)\`/g, '<code>$1</code>');
-      html = html.replace(/^### (.+)$/gm, '<h3>$1</h3>');
-      html = html.replace(/^## (.+)$/gm, '<h2>$1</h2>');
-      html = html.replace(/^# (.+)$/gm, '<h1>$1</h1>');
-      html = html.replace(/\\*\\*(.+?)\\*\\*/g, '<strong>$1</strong>');
-      html = html.replace(/\\*(.+?)\\*/g, '<em>$1</em>');
-      html = html.replace(/^&gt; (.+)$/gm, '<blockquote>$1</blockquote>');
-      html = html.replace(/^- (.+)$/gm, '<li>$1</li>');
-      html = html.replace(/(<li>.*<\\/li>)/gs, '<ul>$1</ul>');
-      // Tables
-      html = html.replace(/((?:^\\|.+\\|\\s*$\\n?)+)/gm, function(table) {
-        var rows = table.trim().split('\\n').filter(function(r) { return r.trim(); });
-        if (rows.length < 2) return table;
-        var isSep = function(r) { return /^\\|[\\s:-]+\\|$/.test(r.replace(/[\\s:-]/g, function(c) { return c === '|' ? '|' : ''; }).replace(/[^|]/g, '')); };
-        // Check if row 2 is the separator
-        var sepIdx = -1;
-        for (var i = 0; i < rows.length; i++) {
-          if (/^\\|[\\s:|-]+\\|$/.test(rows[i]) && /---/.test(rows[i])) { sepIdx = i; break; }
-        }
-        if (sepIdx < 1) return table;
-        var parseRow = function(r) {
-          return r.replace(/^\\|/, '').replace(/\\|$/, '').split('|').map(function(c) { return c.trim(); });
-        };
-        var thead = '<thead><tr>' + parseRow(rows[sepIdx - 1]).map(function(c) { return '<th>' + c + '</th>'; }).join('') + '</tr></thead>';
-        var bodyRows = rows.slice(sepIdx + 1);
-        var tbody = bodyRows.length > 0 ? '<tbody>' + bodyRows.map(function(r) {
-          return '<tr>' + parseRow(r).map(function(c) { return '<td>' + c + '</td>'; }).join('') + '</tr>';
-        }).join('') + '</tbody>' : '';
-        return '<table>' + thead + tbody + '</table>';
-      });
-      html = html.replace(/^(?!<[hupblt])(\\S.+)$/gm, '<p>$1</p>');
-      return html;
-    }
-
+${MARKDOWN_SCRIPT}
     function esc(s) {
       var d = document.createElement('div');
       d.textContent = s;
