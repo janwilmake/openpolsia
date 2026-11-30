@@ -5,6 +5,10 @@
 //   https://openpolsia.com/api/images/transform   in-process, this company
 //   https://openpolsia.com/api/files/...          in-process, this company's
 //                                                  files (files.ts)
+//   https://stripe.openpolsia.com/v1/...          in-process, Stripe's API for
+//                                                  this company (stripe-proxy.ts);
+//                                                  $STRIPE_KEY is a test key
+//                                                  sent only there
 //   the company's own apps (<slug>.openpolsia.com, <app>--<slug>...,
 //     previews with their token, its own domains)  in-process, not counted
 //     as visits
@@ -28,6 +32,9 @@ import { handleImageTransform, IMAGE_TRANSFORM_PATH } from "./image-transform";
 import { handleFilesApi, FILES_API_PATH } from "./files";
 import { parseAppHost, resolveAppHost, forwardToApp, MAIN_APP, MAX_APP_BYTES, MAX_APP_FILES, MAX_MAIN_APP_BYTES, MAX_MAIN_APP_FILES, type AppTarget, type CompanyApps } from "./apps";
 import { getDomainByHostname, isServable, targetOf } from "./domains";
+import { STRIPE_API_HOST } from "./stripe-connect";
+import { handleStripeApi } from "./stripe-proxy";
+import { AI_HOLDER } from "./stripe-apps";
 
 export const NET_LOG_KEEP = 500;
 
@@ -207,6 +214,17 @@ export function createCompanyBash(o: CompanyBashOptions): CompanyBash {
   const origins = new ResponseOrigins();
   const suffix = [...crypto.getRandomValues(new Uint8Array(5))].map((b) => b.toString(16).padStart(2, "0")).join("");
   const secrets: SecretRef[] = secretNames(sql).map((name) => ({ name, placeholder: makePlaceholder(name, suffix) }));
+  // $STRIPE_KEY: OpenPolsia's test key for this company, pinned to
+  // stripe.openpolsia.com and made on first use (stripe-apps.ts). A company
+  // secret of that name (added before) stays the founder's.
+  const stripe = apps?.stripe?.available() && !secrets.some((s) => s.name === "STRIPE_KEY") ? apps.stripe : null;
+  if (stripe) secrets.push({ name: "STRIPE_KEY", placeholder: makePlaceholder("STRIPE_KEY", suffix), onlyRoute: "stripe", onlyHost: `https://${STRIPE_API_HOST}` });
+  // Not secret: where $STRIPE_KEY works
+  const plainEnv: Record<string, string> = stripe ? { STRIPE_API_HOST } : {};
+  const stripeKeyValue = async (): Promise<Record<string, string>> => {
+    const key = stripe ? await stripe.aiKey(false) : null;
+    return key ? { STRIPE_KEY: key } : {};
+  };
   const dns = new Map<string, Promise<string[]>>();
   const limit = BASH_DAILY_REQUESTS[tier];
   const clientIp = bashClientIp(companyId);
@@ -222,6 +240,10 @@ export function createCompanyBash(o: CompanyBashOptions): CompanyBash {
 
   const route = async (u: URL): Promise<Route> => {
     const host = u.hostname.toLowerCase().replace(/\.$/, "");
+    // OpenPolsia's Stripe API: only this company's keys work here
+    if (host === STRIPE_API_HOST) {
+      return { kind: "internal", label: "stripe", handle: (req) => handleStripeApi(req, env, { via: "ai", companyId }) };
+    }
     if (host === "openpolsia.com" || host === "www.openpolsia.com") {
       if (u.pathname === IMAGE_TRANSFORM_PATH) {
         return { kind: "internal", label: "images", handle: (req) => handleImageTransform(env, { companyId, tier, source: "bash" }, req) };
@@ -273,12 +295,21 @@ export function createCompanyBash(o: CompanyBashOptions): CompanyBash {
     secrets,
     // Cheap, once per curl call: a deleted, added or replaced secret is
     // noticed within the run
-    secretState: () => ({ version: secretsVersion(sql), names: secretNames(sql) }),
-    secretValues: () => secretValues(sql, env.BETTER_AUTH_SECRET, companyId),
-    // Replaced or deleted values (last 30 days) are masked too
-    maskValues: () => maskValues(sql, env.BETTER_AUTH_SECRET, companyId),
+    // (and $STRIPE_KEY once it is made)
+    secretState: () => ({
+      version: secretsVersion(sql) + (stripe ? "|" + stripe.tag(AI_HOLDER) : ""),
+      names: [...secretNames(sql), ...(stripe ? ["STRIPE_KEY"] : [])]
+    }),
+    secretValues: async () => ({ ...(await secretValues(sql, env.BETTER_AUTH_SECRET, companyId)), ...(await stripeKeyValue()) }),
+    // Replaced or deleted values (last 30 days) are masked too, and every
+    // payment key of the company (an app may echo its own)
+    maskValues: async () => ({ ...(apps?.stripe ? await apps.stripe.maskValues() : {}), ...(await maskValues(sql, env.BETTER_AUTH_SECRET, companyId)) }),
     // Where each secret went (host only), for the Secrets card
     onSecretUse: (names, host) => recordSecretUse(sql, names, host),
+    // $STRIPE_KEY: the company's test account and the AI's key, on first use
+    preparePinned: async () => {
+      if (stripe) await stripe.aiKey(true);
+    },
     binary,
     origins
   });
@@ -294,14 +325,14 @@ export function createCompanyBash(o: CompanyBashOptions): CompanyBash {
       responses += n;
       return n;
     },
-    env: Object.fromEntries(secrets.map((s) => [s.name, s.placeholder])),
+    env: { ...plainEnv, ...Object.fromEntries(secrets.map((s) => [s.name, s.placeholder])) },
     commandEnv: () => {
       // A secret added during the run gets its placeholder now (the same
       // array is the guard's list, so it is filled in too)
       try {
         for (const name of secretNames(sql)) if (!secrets.some((s) => s.name === name)) secrets.push({ name, placeholder: makePlaceholder(name, suffix) });
       } catch {}
-      return Object.fromEntries(secrets.map((s) => [s.name, s.placeholder]));
+      return { ...plainEnv, ...Object.fromEntries(secrets.map((s) => [s.name, s.placeholder])) };
     },
     binary,
     origins,

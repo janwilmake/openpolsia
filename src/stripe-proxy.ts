@@ -1,0 +1,405 @@
+// https://stripe.openpolsia.com/v1/...: Stripe's own API for a company's
+// connected account (stripe-connect.ts), with OpenPolsia-issued keys. For
+// the AI's curl (answered in-process, bash-routes.ts), for apps (their
+// fetch, answered in-process by AppGateway, apps.ts) and from the internet.
+//
+// Same as Stripe: methods, paths, form-encoded bodies, query strings,
+// Idempotency-Key, and Stripe's JSON answers and errors passed through as
+// they are. Auth is "Authorization: Bearer <key>" or Basic auth "<key>:".
+// The key decides the company and the mode; this sets Stripe-Account itself
+// and pins Stripe-Version (a client's Stripe-Account, Stripe-Version and any
+// other header are dropped), and calls Stripe with OpenPolsia's key for that
+// mode, which never leaves the Worker.
+//
+// - An allowlist of methods and paths (ALLOW); anything else is a
+//   Stripe-shaped 403 that says why (accounts, transfers, payouts, ...).
+// - OpenPolsia's fee comes from the Platform pricing tool, which applies
+//   only when a request sets no application fee: application_fee_amount,
+//   application_fee_percent and refund_application_fee (at any depth, e.g.
+//   payment_intent_data[application_fee_amount]) are STRIPPED, and the
+//   request goes on (named in the OpenPolsia-Stripped-Params header). They
+//   only decide OpenPolsia's share, so the founder's price and the customer
+//   see no difference. Stripping refund_application_fee keeps Stripe's
+//   default on refunds: OpenPolsia's fee isn't refunded.
+//   Money-routing parameters (transfer_data, on_behalf_of, reverse_transfer)
+//   are REJECTED (400): dropping them would silently send money somewhere
+//   else than the caller asked.
+// - A light rate limit per key (per minute in memory, per day in D1), and a
+//   log line per call per company (D1 stripe_api_log: method, path, status,
+//   ms; never bodies, queries or keys).
+
+import type { Env } from "./types";
+import { reserveDailyLimit } from "./caps";
+import { readCapped } from "./net-guard";
+import {
+  STRIPE_API_HOST,
+  STRIPE_API_VERSION,
+  LIVE_OFF_KEY,
+  LIVE_COMING_SOON,
+  LIVE_NOT_SET_UP,
+  liveEnabled,
+  platformKey,
+  resolveKey,
+  type StripeMode
+} from "./stripe-connect";
+
+/** Who calls: the AI's bash and apps are answered in-process, for their
+ *  own company only. */
+export interface StripeCaller {
+  via: "public" | "app" | "ai";
+  companyId?: string;
+  waitUntil?: (p: Promise<unknown>) => void;
+}
+
+export const STRIPE_PROXY_LIMITS = {
+  perMinute: 100,
+  perDay: { test: 5_000, live: 20_000 } as Record<StripeMode, number>,
+  maxBodyBytes: 1024 * 1024,
+  timeoutMs: 30_000
+};
+
+const METHODS = new Set(["GET", "POST", "DELETE"]);
+/** Parameter names (at any depth, outside metadata) that are dropped. */
+export const STRIPPED_PARAMS = new Set(["application_fee_amount", "application_fee_percent", "application_fee", "refund_application_fee"]);
+/** ... and those that make the request fail. */
+export const REJECTED_PARAMS = new Set(["transfer_data", "on_behalf_of", "reverse_transfer"]);
+/** Stripe's answer headers that are passed on. */
+const PASS_HEADERS = ["content-type", "request-id", "idempotency-key", "idempotent-replayed", "original-request", "stripe-should-retry", "retry-after"];
+
+export function isStripeApiUrl(raw: string): boolean {
+  try {
+    const u = new URL(raw);
+    return u.protocol === "https:" && u.hostname.toLowerCase().replace(/\.$/, "") === STRIPE_API_HOST && (!u.port || u.port === "443");
+  } catch {
+    return false;
+  }
+}
+
+// ---------- Errors, shaped like Stripe's ----------
+
+export function stripeError(status: number, message: string, extra: { type?: string; code?: string; param?: string } = {}): Response {
+  const error: Record<string, string> = { message, type: extra.type || "invalid_request_error" };
+  if (extra.code) error.code = extra.code;
+  if (extra.param) error.param = extra.param;
+  const headers: Record<string, string> = { "content-type": "application/json", "stripe-version": STRIPE_API_VERSION };
+  if (status === 401) headers["www-authenticate"] = 'Basic realm="Stripe"';
+  return new Response(JSON.stringify({ error }, null, 2), { status, headers });
+}
+
+const redact = (key: string) => (key.length > 16 ? `${key.slice(0, 10)}${"*".repeat(Math.min(24, key.length - 14))}${key.slice(-4)}` : "***");
+
+// ---------- Auth ----------
+
+/** The key of "Authorization: Bearer <key>" or Basic "<key>:" (Stripe's
+ *  two forms), or null. */
+export function apiKeyFrom(request: Request): string | null {
+  const h = (request.headers.get("authorization") || "").trim();
+  const bearer = h.match(/^Bearer\s+(\S+)$/i);
+  if (bearer) return bearer[1];
+  const basic = h.match(/^Basic\s+([A-Za-z0-9+/=]+)$/i);
+  if (basic) {
+    let decoded = "";
+    try {
+      decoded = atob(basic[1]);
+    } catch {
+      return null;
+    }
+    const user = decoded.split(":")[0];
+    return user || null;
+  }
+  return null;
+}
+
+// ---------- Allowlist ----------
+
+interface Rule {
+  methods: Set<string>;
+  segs: string[][];
+  testOnly: boolean;
+}
+const rule = (methods: string, pattern: string, testOnly = false): Rule => ({
+  methods: new Set(methods.split(" ")),
+  segs: pattern.split("/").map((s) => s.split("|")),
+  testOnly
+});
+
+/** What /v1/ allows, first match wins (literal sub-paths before ":id"). */
+export const ALLOW: Rule[] = [
+  rule("GET", "products/search"),
+  rule("GET POST", "products"),
+  rule("GET POST DELETE", "products/:id"),
+  rule("GET", "prices/search"),
+  rule("GET POST", "prices"),
+  rule("GET POST", "prices/:id"),
+  rule("GET", "customers/search"),
+  rule("GET POST", "customers"),
+  rule("GET POST DELETE", "customers/:id"),
+  rule("GET POST", "customers/:id/sources"),
+  rule("GET POST DELETE", "customers/:id/sources/:id"),
+  rule("POST", "customers/:id/sources/:id/verify"),
+  rule("GET", "customers/:id/payment_methods"),
+  rule("GET", "customers/:id/payment_methods/:id"),
+  rule("GET POST", "customers/:id/balance_transactions"),
+  rule("GET POST", "customers/:id/balance_transactions/:id"),
+  rule("GET POST", "customers/:id/tax_ids"),
+  rule("GET DELETE", "customers/:id/tax_ids/:id"),
+  rule("DELETE", "customers/:id/discount"),
+  rule("GET POST", "checkout/sessions"),
+  rule("GET POST", "checkout/sessions/:id"),
+  rule("POST", "checkout/sessions/:id/expire"),
+  rule("GET", "checkout/sessions/:id/line_items"),
+  rule("GET POST", "payment_links"),
+  rule("GET POST", "payment_links/:id"),
+  rule("GET", "payment_links/:id/line_items"),
+  rule("GET", "payment_intents/search"),
+  rule("GET POST", "payment_intents"),
+  rule("GET POST", "payment_intents/:id"),
+  rule("POST", "payment_intents/:id/confirm|capture|cancel|increment_authorization|verify_microdeposits|apply_customer_balance"),
+  rule("GET POST", "setup_intents"),
+  rule("GET POST", "setup_intents/:id"),
+  rule("POST", "setup_intents/:id/confirm|cancel|verify_microdeposits"),
+  rule("GET POST", "payment_methods"),
+  rule("GET POST", "payment_methods/:id"),
+  rule("POST", "payment_methods/:id/attach|detach"),
+  rule("GET", "subscriptions/search"),
+  rule("GET POST", "subscriptions"),
+  rule("GET POST DELETE", "subscriptions/:id"),
+  rule("POST", "subscriptions/:id/resume"),
+  rule("DELETE", "subscriptions/:id/discount"),
+  rule("GET POST", "subscription_items"),
+  rule("GET POST DELETE", "subscription_items/:id"),
+  rule("GET POST", "subscription_schedules"),
+  rule("GET POST", "subscription_schedules/:id"),
+  rule("POST", "subscription_schedules/:id/cancel|release"),
+  rule("GET", "invoices/search"),
+  rule("GET", "invoices/upcoming"),
+  rule("GET", "invoices/upcoming/lines"),
+  rule("POST", "invoices/create_preview"),
+  rule("GET POST", "invoices"),
+  rule("GET POST DELETE", "invoices/:id"),
+  rule("POST", "invoices/:id/send|finalize|pay|void|mark_uncollectible|add_lines|remove_lines|update_lines"),
+  rule("GET", "invoices/:id/lines"),
+  rule("POST", "invoices/:id/lines/:id"),
+  rule("GET POST", "invoiceitems"),
+  rule("GET POST DELETE", "invoiceitems/:id"),
+  rule("GET POST", "coupons"),
+  rule("GET POST DELETE", "coupons/:id"),
+  rule("GET POST", "promotion_codes"),
+  rule("GET POST", "promotion_codes/:id"),
+  rule("POST", "billing_portal/sessions"),
+  rule("GET POST", "billing_portal/configurations"),
+  rule("GET POST", "billing_portal/configurations/:id"),
+  rule("GET POST", "refunds"),
+  rule("GET POST", "refunds/:id"),
+  rule("POST", "refunds/:id/cancel"),
+  rule("GET", "charges/search"),
+  rule("GET", "charges"),
+  rule("GET", "charges/:id"),
+  rule("GET", "balance_transactions"),
+  rule("GET", "balance_transactions/:id"),
+  rule("POST", "tax/calculations"),
+  rule("GET", "tax/calculations/:id"),
+  rule("GET", "tax/calculations/:id/line_items"),
+  rule("GET POST", "tax_rates"),
+  rule("GET POST", "tax_rates/:id"),
+  rule("GET POST", "billing/meters"),
+  rule("GET POST", "billing/meters/:id"),
+  rule("POST", "billing/meters/:id/deactivate|reactivate"),
+  rule("GET", "billing/meters/:id/event_summaries"),
+  rule("POST", "billing/meter_events"),
+  rule("POST", "billing/meter_event_adjustments"),
+  rule("GET", "events"),
+  rule("GET", "events/:id"),
+  rule("GET", "files"),
+  rule("GET", "files/:id"),
+  rule("GET POST", "test_helpers/test_clocks", true),
+  rule("GET DELETE", "test_helpers/test_clocks/:id", true),
+  rule("POST", "test_helpers/test_clocks/:id/advance", true)
+];
+
+/** Why a whole area is closed, by the first part of the path. */
+const CLOSED: [RegExp, string][] = [
+  [/^(accounts?|account_links|account_sessions|login_links)$/, "The company's Stripe account is managed by OpenPolsia; it can't be read or changed through this API."],
+  [/^(transfers|payouts|application_fees|topups|transfer_reversals)$/, "Moving money out of the account isn't possible through this API: payouts go to the founder's bank automatically."],
+  [/^webhook_endpoints$/, 'Webhooks are set up by OpenPolsia: add "stripe": {"webhook": "/stripe/webhook", "events": ["checkout.session.completed"]} to the app\'s openpolsia.json, and verify them with env.STRIPE_WEBHOOK_SECRET.'],
+  [/^(apple_pay|payment_method_domains|payment_method_configurations)$/, "Payment method settings are managed by OpenPolsia."],
+  [/^(ephemeral_keys|api_keys|oauth)$/, "Keys are managed by OpenPolsia."],
+  [/^(issuing|treasury|financial_connections|terminal|identity|climate|radar|reporting|sigma|apps|forwarding|capital)$/, "This part of Stripe isn't available through OpenPolsia."],
+  [/^test_helpers$/, "Of the test helpers, only test clocks are available (with a test key)."]
+];
+
+const ID_SEG = /^[A-Za-z0-9_.-]{1,255}$/;
+
+/** Whether this request may go to Stripe: null when it may, else the error. */
+export function ruleError(method: string, path: string, mode: StripeMode): Response | null {
+  const rest = path.slice("/v1/".length);
+  const segs = rest.split("/");
+  const shown = `${method} ${path}`;
+  if (!rest || segs.some((s) => !ID_SEG.test(s) || s === "." || s === "..")) {
+    return stripeError(404, `Unrecognized request URL (${shown}).`);
+  }
+  let pathMatched = false;
+  for (const r of ALLOW) {
+    if (r.segs.length !== segs.length) continue;
+    if (!r.segs.every((alts, i) => (alts[0] === ":id" ? true : alts.includes(segs[i])))) continue;
+    pathMatched = true;
+    if (!r.methods.has(method)) continue;
+    if (r.testOnly && mode !== "test") return stripeError(403, "Test clocks only work with a test key.");
+    return null;
+  }
+  const closed = CLOSED.find(([re]) => re.test(segs[0]));
+  if (closed && !pathMatched) return stripeError(403, `${closed[1]} (${shown})`);
+  return stripeError(403, `This request isn't available through OpenPolsia (${shown}).`);
+}
+
+// ---------- Parameters ----------
+
+/** Fee parameters dropped, money-routing parameters refused (see the top).
+ *  A name counts at any depth (a[b][c]), but not inside metadata, whose
+ *  keys are the caller's own. Names are compared trimmed and lowercase. */
+export function checkParams(params: URLSearchParams): { params: URLSearchParams; stripped: string[]; rejected?: string } {
+  const out = new URLSearchParams();
+  const stripped: string[] = [];
+  for (const [k, v] of params) {
+    let verdict: "strip" | "reject" | null = null;
+    for (const raw of k.split(/[[\]]+/)) {
+      const t = raw.trim().toLowerCase();
+      if (!t) continue;
+      if (t === "metadata") break;
+      if (REJECTED_PARAMS.has(t)) {
+        verdict = "reject";
+        break;
+      }
+      if (STRIPPED_PARAMS.has(t)) verdict = "strip";
+    }
+    if (verdict === "reject") return { params: out, stripped, rejected: k };
+    if (verdict === "strip") {
+      if (!stripped.includes(k)) stripped.push(k);
+      continue;
+    }
+    out.append(k, v);
+  }
+  return { params: out, stripped };
+}
+
+// ---------- Rate limit ----------
+
+const minuteCounts = new Map<string, { minute: number; n: number }>();
+
+function underMinuteLimit(keyId: string, now = Date.now()): boolean {
+  const minute = Math.floor(now / 60_000);
+  const c = minuteCounts.get(keyId);
+  if (!c || c.minute !== minute) {
+    if (minuteCounts.size > 5000) minuteCounts.clear();
+    minuteCounts.set(keyId, { minute, n: 1 });
+    return true;
+  }
+  return ++c.n <= STRIPE_PROXY_LIMITS.perMinute;
+}
+
+// ---------- The proxy ----------
+
+export async function handleStripeApi(request: Request, env: Env, caller: StripeCaller): Promise<Response> {
+  const started = Date.now();
+  const url = new URL(request.url);
+  const method = request.method.toUpperCase();
+  const path = url.pathname;
+  if (!path.startsWith("/v1/")) return stripeError(404, `Unrecognized request URL (${method}: ${path.slice(0, 200)}).`);
+  if (!METHODS.has(method)) return stripeError(405, `Unrecognized request method (${method}).`);
+
+  const key = apiKeyFrom(request);
+  if (!key) {
+    return stripeError(
+      401,
+      "You did not provide an API key. Provide it in the Authorization header, using Bearer auth (e.g. 'Authorization: Bearer YOUR_SECRET_KEY') or Basic auth with the key as the user name."
+    );
+  }
+  if (key === LIVE_OFF_KEY) return stripeError(403, liveEnabled(env) ? LIVE_NOT_SET_UP : LIVE_COMING_SOON);
+  const k = await resolveKey(env.DB, key);
+  // An in-process caller (an app, the AI) only ever uses its own company's keys
+  if (!k || (caller.via !== "public" && k.companyId !== caller.companyId)) return stripeError(401, `Invalid API Key provided: ${redact(key)}`);
+  if (k.mode === "live" && !liveEnabled(env)) return stripeError(403, LIVE_COMING_SOON);
+  if (!k.accountId) return stripeError(403, k.mode === "live" ? LIVE_NOT_SET_UP : "Payments aren't set up for this company yet. Try again in a minute.");
+  const secret = platformKey(env, k.mode);
+  if (!secret) return stripeError(503, "Payments aren't available on this server right now.", { type: "api_error" });
+
+  const blocked = ruleError(method, path, k.mode);
+  if (blocked) return logged(env, caller, k, method, path, blocked, started);
+
+  if (!underMinuteLimit(k.keyId) || !(await reserveDailyLimit(env.DB, `stripe_api:${k.keyId}`, STRIPE_PROXY_LIMITS.perDay[k.mode]))) {
+    return logged(env, caller, k, method, path, stripeError(429, "Too many requests to the API with this key. Slow down and try again later.", { code: "rate_limit" }), started);
+  }
+
+  // Query and body, both checked the same way
+  const query = checkParams(url.searchParams);
+  let body: URLSearchParams | null = null;
+  let bodyCheck: ReturnType<typeof checkParams> | null = null;
+  if (method === "POST") {
+    const type = (request.headers.get("content-type") || "").split(";")[0].trim().toLowerCase();
+    let raw: Uint8Array;
+    try {
+      raw = await readCapped(request, STRIPE_PROXY_LIMITS.maxBodyBytes, () => new Error("too large"));
+    } catch {
+      return logged(env, caller, k, method, path, stripeError(413, "The request body is too large."), started);
+    }
+    if (raw.byteLength && type && type !== "application/x-www-form-urlencoded") {
+      return logged(env, caller, k, method, path, stripeError(400, "Send parameters form-encoded (Content-Type: application/x-www-form-urlencoded), as Stripe's API takes them."), started);
+    }
+    bodyCheck = checkParams(new URLSearchParams(new TextDecoder().decode(raw)));
+    body = bodyCheck.params;
+  }
+  const rejected = query.rejected || bodyCheck?.rejected;
+  if (rejected) {
+    return logged(
+      env,
+      caller,
+      k,
+      method,
+      path,
+      stripeError(400, `${rejected} isn't allowed here: payments stay on the company's own account, and OpenPolsia sets its fee itself.`, { param: rejected }),
+      started
+    );
+  }
+  const stripped = [...query.stripped, ...(bodyCheck?.stripped || [])];
+
+  const headers: Record<string, string> = {
+    authorization: `Bearer ${secret}`,
+    "stripe-account": k.accountId,
+    "stripe-version": STRIPE_API_VERSION,
+    "user-agent": "OpenPolsia-Connect/1.0"
+  };
+  const idem = request.headers.get("idempotency-key");
+  if (idem && idem.length <= 255) headers["idempotency-key"] = idem;
+  if (body) headers["content-type"] = "application/x-www-form-urlencoded";
+  const qs = query.params.toString();
+  let res: Response;
+  try {
+    res = await fetch(`https://api.stripe.com${path}${qs ? "?" + qs : ""}`, {
+      method,
+      headers,
+      body: body ? body.toString() : undefined,
+      redirect: "manual",
+      signal: AbortSignal.timeout(STRIPE_PROXY_LIMITS.timeoutMs)
+    });
+  } catch {
+    return logged(env, caller, k, method, path, stripeError(502, "Stripe couldn't be reached. Try again.", { type: "api_error" }), started);
+  }
+  const out = new Headers();
+  for (const h of PASS_HEADERS) {
+    const v = res.headers.get(h);
+    if (v !== null) out.set(h, v);
+  }
+  out.set("stripe-version", STRIPE_API_VERSION);
+  if (stripped.length) out.set("openpolsia-stripped-params", stripped.join(", ").slice(0, 500));
+  return logged(env, caller, k, method, path, new Response(res.body, { status: res.status, headers: out }), started);
+}
+
+/** One line per call in the company's log (D1), then the answer as is. */
+function logged(env: Env, caller: StripeCaller, k: { companyId: string; mode: StripeMode; holder: string }, method: string, path: string, res: Response, started: number): Response {
+  const write = env.DB.prepare("INSERT INTO stripe_api_log (company_id, mode, holder, method, path, status, ms, at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)")
+    .bind(k.companyId, k.mode, k.holder, method, path.slice(0, 200), res.status, Date.now() - started, new Date().toISOString())
+    .run()
+    .catch((e) => console.log("stripe api log failed", String(e).slice(0, 120)));
+  if (caller.waitUntil) caller.waitUntil(write);
+  return res;
+}

@@ -1,0 +1,834 @@
+// Tests for payments through Stripe Connect (src/stripe-connect.ts,
+// src/stripe-proxy.ts, src/stripe-apps.ts and their wiring in apps.ts and
+// bash-routes.ts): key -> company, mode and account; modes kept apart; a key
+// never reaches another company's account (a client's Stripe-Account is
+// ignored); the allowlist; fee parameters stripped and routing parameters
+// refused; Bearer and Basic auth; the real stripe SDK against the API;
+// webhook signatures both ways with the real stripe package; routing of
+// events to the right company and app (preview for test, production for
+// live), replays, retries; live payments off; the reserved "stripe" label;
+// the AI's $STRIPE_KEY in bash.
+// Stripe is faked (no network); Node's SQLite stands in for D1 and the
+// company DO; app code really runs (scripts/app-fakes.ts).
+// Run: npm run check:stripe (scripts/check-stripe.mjs bundles it).
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import Stripe from "stripe";
+import { sqlShim, fakeLoader, fakeFacets } from "./app-fakes";
+import { CompanyApps, ensureAppTables, parseAppSettings, parseAppHost, AppGateway } from "../src/apps";
+import { CARD_TABLE_SQL } from "../src/cards";
+import { SECRET_TABLE_SQL, saveSecret } from "../src/secrets";
+import { MAIL_QUOTA_TABLE_SQL } from "../src/mail";
+import { isReservedSlug } from "../src/slugs";
+import { maskObviousSecrets } from "../src/app-logs";
+import { createCompanyBash, NET_LOG_TABLE_SQL, DOC_REV_SQL } from "../src/bash-routes";
+import {
+  STRIPE_API_HOST,
+  STRIPE_API_VERSION,
+  LIVE_OFF_KEY,
+  KEY_PATTERN,
+  MAX_DELIVERY_ATTEMPTS,
+  ensureConnectWebhook,
+  handleConnectWebhook,
+  retryStripeDeliveries,
+  listDeliveries,
+  registerKey,
+  revokeKeys,
+  resolveKey,
+  stripeSignatureHeader,
+  verifyStripeSignature,
+  startLiveOnboarding,
+  removeCompanyStripe,
+  newApiKey,
+  sha256Hex
+} from "../src/stripe-connect";
+import { handleStripeApi, checkParams, isStripeApiUrl, STRIPE_PROXY_LIMITS } from "../src/stripe-proxy";
+import { AI_HOLDER, appHolder, parseStripeSettings } from "../src/stripe-apps";
+
+let passed = 0;
+let failed = 0;
+async function test(name: string, fn: () => unknown | Promise<unknown>) {
+  try {
+    await fn();
+    passed++;
+    console.log("ok   " + name);
+  } catch (e) {
+    failed++;
+    console.log("FAIL " + name + "\n  " + String((e as Error)?.stack || e).split("\n").slice(0, 10).join("\n  "));
+  }
+}
+
+const ROOT = process.env.OP_ROOT || process.cwd();
+const AUTH = "test-auth-secret";
+
+// ---------- D1 on Node's SQLite ----------
+
+function fakeD1(db: DatabaseSync) {
+  const stmt = (sql: string, args: any[] = []) => ({
+    bind: (...a: any[]) => stmt(sql, a),
+    first: async () => {
+      const r = db.prepare(sql).get(...args) as any;
+      return r ? { ...r } : null;
+    },
+    all: async () => ({ results: (db.prepare(sql).all(...args) as any[]).map((r) => ({ ...r })) }),
+    run: async () => {
+      const r = db.prepare(sql).run(...args);
+      return { meta: { changes: Number(r.changes) } };
+    }
+  });
+  return { prepare: (sql: string) => stmt(sql), batch: async (l: any[]) => Promise.all(l.map((s) => s.run())) } as unknown as D1Database;
+}
+
+const d1db = new DatabaseSync(":memory:");
+d1db.exec(`
+  CREATE TABLE company (id TEXT PRIMARY KEY, user_id TEXT NOT NULL, name TEXT, slug TEXT, active INTEGER, created_at TEXT);
+  CREATE TABLE daily_cap (day TEXT NOT NULL, kind TEXT NOT NULL, n INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (day, kind));
+  CREATE TABLE custom_domain (hostname TEXT PRIMARY KEY, company_id TEXT NOT NULL, app_name TEXT, env TEXT NOT NULL DEFAULT 'production', status TEXT, ssl_status TEXT, active_at TEXT);
+`);
+d1db.exec(readFileSync(join(ROOT, "migrations/0027_stripe_connect.sql"), "utf8"));
+d1db.prepare("INSERT INTO company (id, user_id, name, slug, created_at) VALUES ('c1', 'u1', 'Acme Shop', 'acme', '2026-01-01')").run();
+d1db.prepare("INSERT INTO company (id, user_id, name, slug, created_at) VALUES ('c2', 'u2', 'Beta Co', 'beta', '2026-01-01')").run();
+const DB = fakeD1(d1db);
+
+// ---------- A fake Stripe ----------
+
+interface StripeCall {
+  method: string;
+  path: string;
+  query: URLSearchParams;
+  body: URLSearchParams;
+  headers: Record<string, string>;
+}
+const calls: StripeCall[] = [];
+const accounts = new Map<string, any>();
+const idem = new Map<string, any>();
+const endpoints: { id: string; url: string; mode: string; secret: string; params: URLSearchParams }[] = [];
+let nAcct = 0;
+let nEp = 0;
+const PLATFORM_SECRETS: Record<string, string> = { sk_test_platform: "test", sk_live_platform: "live" };
+
+function fakeStripe(c: StripeCall): Response {
+  const mode = PLATFORM_SECRETS[(c.headers.authorization || "").replace(/^Bearer /, "")];
+  if (!mode) return Response.json({ error: { type: "invalid_request_error", message: "Invalid API Key provided" } }, { status: 401 });
+  const seg = c.path.split("/").slice(2);
+  if (c.method === "POST" && c.path === "/v1/accounts") {
+    const k = c.headers["idempotency-key"];
+    if (k && idem.has(k)) return Response.json(idem.get(k));
+    const a = {
+      id: `acct_${mode}${++nAcct}`,
+      object: "account",
+      charges_enabled: false,
+      payouts_enabled: false,
+      details_submitted: false,
+      requirements: { currently_due: mode === "test" ? ["individual.id_number", "individual.verification.document"] : ["individual.dob.day"] },
+      _mode: mode
+    };
+    accounts.set(a.id, a);
+    if (k) idem.set(k, a);
+    return Response.json(a);
+  }
+  if (seg[0] === "accounts" && seg.length === 2) {
+    const a = accounts.get(seg[1]);
+    if (!a) return Response.json({ error: { type: "invalid_request_error", message: "No such account" } }, { status: 404 });
+    if (c.method === "DELETE") {
+      accounts.delete(seg[1]);
+      return Response.json({ id: a.id, deleted: true });
+    }
+    if (c.method === "POST") {
+      const due: string[] = a.requirements.currently_due;
+      if (c.body.get("individual[id_number]")) due.splice(due.indexOf("individual.id_number"), 1);
+      if (c.body.get("individual[verification][document][front]") === "file_identity_document_success") due.splice(due.indexOf("individual.verification.document"), 1);
+      if (!due.length) a.charges_enabled = a.payouts_enabled = a.details_submitted = true;
+    }
+    return Response.json(a);
+  }
+  if (c.method === "POST" && c.path === "/v1/account_links") return Response.json({ object: "account_link", url: `https://connect.stripe.com/setup/e/${c.body.get("account")}/x` });
+  if (c.path === "/v1/webhook_endpoints") {
+    if (c.method === "GET") return Response.json({ object: "list", data: endpoints.filter((e) => e.mode === mode).map((e) => ({ id: e.id, url: e.url })) });
+    const ep = { id: `we_${++nEp}`, url: c.body.get("url")!, mode, secret: `whsec_platform${mode}${nEp}`, params: c.body };
+    endpoints.push(ep);
+    return Response.json({ id: ep.id, object: "webhook_endpoint", url: ep.url, secret: ep.secret });
+  }
+  if (seg[0] === "webhook_endpoints" && c.method === "DELETE") {
+    const i = endpoints.findIndex((e) => e.id === seg[1]);
+    if (i >= 0) endpoints.splice(i, 1);
+    return Response.json({ id: seg[1], deleted: true });
+  }
+  if (c.path === "/v1/customers/cus_missing") {
+    return Response.json({ error: { code: "resource_missing", param: "id", message: "No such customer: 'cus_missing'", type: "invalid_request_error" } }, { status: 404, headers: { "request-id": "req_missing" } });
+  }
+  return Response.json(
+    { object: "echo", id: "obj_1", method: c.method, path: c.path, account: c.headers["stripe-account"] || null, mode, params: Object.fromEntries(c.body) },
+    { headers: { "request-id": "req_123", ...(c.headers["idempotency-key"] ? { "idempotency-key": c.headers["idempotency-key"] } : {}), "set-cookie": "x=1" } }
+  );
+}
+
+globalThis.fetch = (async (input: any, init?: any) => {
+  const req = new Request(input, init);
+  const u = new URL(req.url);
+  if (u.hostname === "cloudflare-dns.com") return Response.json({ Status: 0, Answer: [{ type: 1, data: "93.184.216.34" }] });
+  if (u.hostname !== "api.stripe.com") throw new Error("no internet in tests: " + u.hostname);
+  const call: StripeCall = {
+    method: req.method,
+    path: u.pathname,
+    query: u.searchParams,
+    body: new URLSearchParams(req.method === "POST" ? await req.text() : ""),
+    headers: Object.fromEntries(req.headers)
+  };
+  calls.push(call);
+  return fakeStripe(call);
+}) as typeof fetch;
+
+const lastCall = () => calls[calls.length - 1];
+
+// ---------- Companies (DO side) ----------
+
+const companies = new Map<string, { apps: CompanyApps; sql: any; slug: string; write: (t: string, c: string) => void }>();
+const env: any = {
+  DB,
+  BETTER_AUTH_SECRET: AUTH,
+  STRIPE_SECRET_KEY: "sk_live_platform",
+  STRIPE_TEST_SECRET_KEY: "sk_test_platform",
+  COMPANY_DO: {
+    idFromName: (n: string) => n,
+    get: (id: string) => ({
+      fetch: async (req: Request) => {
+        const c = companies.get(id)!;
+        const u = new URL(req.url);
+        const b = (await req.json()) as any;
+        if (u.pathname === "/stripe/targets") return Response.json({ targets: c.apps.stripeWebhookTargets(b.mode, b.type) });
+        if (u.pathname === "/stripe/deliver") return Response.json(await c.apps.deliverStripeEvent(b.app, b.env, b.payload, c.slug));
+        return new Response("not found", { status: 404 });
+      }
+    })
+  }
+};
+const { loader, cleanup } = fakeLoader();
+
+function makeCompany(id: string, slug: string) {
+  const db = new DatabaseSync(":memory:");
+  const sql = sqlShim(db) as any;
+  db.exec("CREATE TABLE document (id TEXT PRIMARY KEY, title TEXT NOT NULL, content TEXT NOT NULL, created_at TEXT NOT NULL)");
+  sql.exec(CARD_TABLE_SQL);
+  sql.exec(SECRET_TABLE_SQL);
+  sql.exec(MAIL_QUOTA_TABLE_SQL);
+  sql.exec(NET_LOG_TABLE_SQL);
+  sql.exec(DOC_REV_SQL);
+  ensureAppTables(sql);
+  const f = fakeFacets();
+  const apps = new CompanyApps({ sql, state: { facets: f.facets, exports: { AppGateway: () => null } } as any, env: Object.assign(env, { LOADER: loader }), companyId: async () => id, isPaid: async () => true });
+  let n = 0;
+  const write = (title: string, content: string) => {
+    sql.exec("DELETE FROM document WHERE title = ?", title);
+    sql.exec("INSERT INTO document (id, title, content, created_at) VALUES (?, ?, ?, ?)", `d${++n}`, title, content, new Date(Date.now() + n).toISOString());
+  };
+  const c = { apps, sql, slug, write };
+  companies.set(id, c);
+  return c;
+}
+const c1 = makeCompany("c1", "acme");
+const c2 = makeCompany("c2", "beta");
+
+const SHOP_JS = `export default {
+  async fetch(request, env) {
+    const url = new URL(request.url);
+    if (url.pathname === "/env") return Response.json({ key: env.STRIPE_KEY || null, host: env.STRIPE_API_HOST || null, whsec: env.STRIPE_WEBHOOK_SECRET || null });
+    if (url.pathname === "/stripe/webhook") {
+      const body = await request.text();
+      (globalThis.__stripeHooks ||= []).push({ url: request.url, sig: request.headers.get("stripe-signature"), body, whsec: env.STRIPE_WEBHOOK_SECRET });
+      if (JSON.parse(body).type === "invoice.payment_failed") return new Response("boom", { status: 500 });
+      return new Response("ok");
+    }
+    return new Response("hi");
+  }
+};`;
+const hooks = (): { url: string; sig: string; body: string; whsec: string }[] => ((globalThis as any).__stripeHooks ||= []);
+const SHOP_SETTINGS = JSON.stringify({ stripe: { webhook: "/stripe/webhook", events: ["checkout.session.completed", "invoice.*", "account.updated"] } });
+
+async function appEnv(c: typeof c1, app: string, appEnvName: "preview" | "production") {
+  const res = await c.apps.serve(app, appEnvName, new Request("https://x.example/env"));
+  return (await res.response.json()) as { key: string | null; host: string | null; whsec: string | null };
+}
+
+/** A key's request to the API, as an app or the AI or the internet makes it. */
+function api(method: string, path: string, opts: { key?: string; basic?: string; body?: string; headers?: Record<string, string>; via?: "public" | "app" | "ai"; companyId?: string } = {}) {
+  const headers: Record<string, string> = { ...(opts.headers || {}) };
+  if (opts.key) headers.authorization = `Bearer ${opts.key}`;
+  if (opts.basic !== undefined) headers.authorization = `Basic ${btoa(opts.basic)}`;
+  if (opts.body !== undefined && !headers["content-type"]) headers["content-type"] = "application/x-www-form-urlencoded";
+  return handleStripeApi(new Request(`https://${STRIPE_API_HOST}${path}`, { method, headers, body: opts.body }), env, { via: opts.via || "public", companyId: opts.companyId });
+}
+
+// =====================================================================
+
+await test('the "stripe" label is reserved: no company slug, no app host', () => {
+  assert.equal(isReservedSlug("stripe"), true);
+  assert.equal(isReservedSlug("Stripe"), true);
+  assert.equal(parseAppHost(STRIPE_API_HOST), null);
+  assert.equal(isStripeApiUrl("https://stripe.openpolsia.com/v1/products"), true);
+  assert.equal(isStripeApiUrl("https://stripe.openpolsia.com:8443/v1/products"), false);
+  assert.equal(isStripeApiUrl("http://stripe.openpolsia.com/v1/products"), false);
+  assert.equal(isStripeApiUrl("https://stripe--acme.openpolsia.com/v1/products"), false);
+});
+
+await test("openpolsia.json \"stripe\": checked strictly, static apps and clashing secrets refused", () => {
+  assert.deepEqual(parseStripeSettings(true, "f"), { webhook: null, events: [] });
+  assert.deepEqual(parseStripeSettings({ webhook: "/hook", events: ["invoice.*", "*"] }, "f"), { webhook: "/hook", events: ["invoice.*", "*"] });
+  for (const bad of [false, "yes", { webhook: "hook", events: ["a.b"] }, { webhook: "/h?x=1", events: ["a.b"] }, { webhook: "/../x", events: ["a.b"] }, { webhook: "/h" }, { webhook: "/h", events: ["Bad Type"] }, { events: ["a.b"] }, { webhook: "/h", events: ["a.b"], extra: 1 }]) {
+    assert.ok("error" in parseStripeSettings(bad, "f"), JSON.stringify(bad));
+  }
+  assert.ok("stripe" in (parseAppSettings(SHOP_SETTINGS) as any));
+  assert.match((parseAppSettings(JSON.stringify({ secrets: ["STRIPE_KEY"], stripe: true })) as any).error, /remove STRIPE_KEY/);
+  assert.deepEqual(parseAppSettings('{"secrets": []}'), { secrets: [], crons: [] });
+});
+
+await test("a new secret can't take the names OpenPolsia sets for payments", async () => {
+  const r = await saveSecret(c1.sql, AUTH, "c1", { name: "STRIPE_KEY", value: "sk_test_founder_own" });
+  assert.ok("error" in r && /set by OpenPolsia/.test(r.error));
+  const ok = await saveSecret(c1.sql, AUTH, "c1", { name: "STRIPE_SECRET_KEY", value: "sk_test_founder_own" });
+  assert.ok("secret" in ok);
+});
+
+let previewKey = "";
+let shopWhsec = "";
+await test("deploying an app that asks for stripe makes the test account (verified with test values), a key and a signing secret", async () => {
+  c1.write("apps/shop/index.js", SHOP_JS);
+  c1.write("apps/shop/openpolsia.json", SHOP_SETTINGS);
+  const out = await c1.apps.deploy({ name: "shop" }, "acme");
+  assert.equal(out.error, undefined, String(out.error));
+  assert.deepEqual((out.payments as any).env, ["STRIPE_KEY", "STRIPE_API_HOST", "STRIPE_WEBHOOK_SECRET"]);
+  const create = calls.find((c) => c.method === "POST" && c.path === "/v1/accounts")!;
+  assert.equal(create.headers.authorization, "Bearer sk_test_platform");
+  assert.equal(create.headers["idempotency-key"], "openpolsia-account-c1-test");
+  assert.equal(create.headers["stripe-version"], STRIPE_API_VERSION);
+  const b = create.body;
+  assert.equal(b.get("controller[requirement_collection]"), "application");
+  assert.equal(b.get("controller[stripe_dashboard][type]"), "none");
+  assert.equal(b.get("controller[losses][payments]"), "application");
+  assert.equal(b.get("controller[fees][payer]"), "application");
+  assert.equal(b.get("country"), "NL");
+  assert.equal(b.get("business_type"), "individual");
+  assert.equal(b.get("capabilities[card_payments][requested]"), "true");
+  assert.equal(b.get("capabilities[transfers][requested]"), "true");
+  assert.equal(b.get("business_profile[mcc]"), "5734");
+  assert.equal(b.get("business_profile[url]"), "https://accessible.stripe.com");
+  assert.equal(b.get("individual[dob][year]"), "1901");
+  assert.equal(b.get("individual[address][line1]"), "address_full_match");
+  assert.equal(b.get("individual[address][postal_code]"), "1011AB");
+  assert.equal(b.get("individual[phone]"), "0000000000");
+  assert.equal(b.get("external_account[account_number]"), "NL39RABO0300065264");
+  assert.ok(b.get("tos_acceptance[date]") && b.get("tos_acceptance[ip]"));
+  // What was still due was filled with Stripe's test values
+  const fill = calls.find((c) => c.method === "POST" && /^\/v1\/accounts\/acct_/.test(c.path))!;
+  assert.equal(fill.body.get("individual[id_number]"), "000000000");
+  assert.equal(fill.body.get("individual[verification][document][front]"), "file_identity_document_success");
+  const row = d1db.prepare("SELECT * FROM stripe_account WHERE company_id = 'c1' AND mode = 'test'").get() as any;
+  assert.equal(row.charges_enabled, 1);
+  assert.equal(row.requirements_due, "[]");
+  // The Connect webhook endpoint for test mode
+  const ep = endpoints.find((e) => e.mode === "test")!;
+  assert.equal(ep.url, "https://openpolsia.com/webhooks/stripe-connect/test");
+  assert.equal(ep.params.get("connect"), "true");
+  assert.equal(ep.params.get("api_version"), STRIPE_API_VERSION);
+  const env1 = await appEnv(c1, "shop", "preview");
+  assert.match(env1.key!, KEY_PATTERN);
+  assert.ok(env1.key!.startsWith("opsk_test_"));
+  assert.equal(env1.host, STRIPE_API_HOST);
+  assert.match(env1.whsec!, /^whsec_[A-Za-z0-9]{40}$/);
+  previewKey = env1.key!;
+  shopWhsec = env1.whsec!;
+});
+
+await test("keys are stored hashed in D1 and encrypted in the company DO, never in plain text", async () => {
+  const dump = JSON.stringify(d1db.prepare("SELECT * FROM stripe_key").all()) + JSON.stringify(d1db.prepare("SELECT * FROM stripe_connect_webhook").all());
+  assert.ok(!dump.includes(previewKey));
+  assert.ok(!dump.includes("whsec_platformtest"));
+  assert.ok(dump.includes(await sha256Hex(previewKey)));
+  const local = JSON.stringify([...c1.sql.exec("SELECT * FROM stripe_local_key")]);
+  assert.ok(!local.includes(previewKey) && !local.includes(shopWhsec));
+  // Deploying again doesn't make another account or key
+  const before = calls.filter((c) => c.path === "/v1/accounts").length;
+  c1.write("apps/shop/README.md", "v2");
+  await c1.apps.deploy({ name: "shop" }, "acme");
+  assert.equal(calls.filter((c) => c.path === "/v1/accounts").length, before);
+  assert.equal((await appEnv(c1, "shop", "preview")).key, previewKey);
+});
+
+await test("a key resolves to its company, mode and account; Stripe-Account and Stripe-Version are set here", async () => {
+  const k = await resolveKey(DB, previewKey);
+  assert.equal(k?.companyId, "c1");
+  assert.equal(k?.mode, "test");
+  const acct = (d1db.prepare("SELECT account_id FROM stripe_account WHERE company_id = 'c1' AND mode = 'test'").get() as any).account_id;
+  const res = await api("GET", "/v1/products?limit=3", { key: previewKey, headers: { "stripe-account": "acct_someone_else", "stripe-version": "2020-08-27", "stripe-context": "x", cookie: "a=b" } });
+  assert.equal(res.status, 200);
+  const body = (await res.json()) as any;
+  assert.equal(body.account, acct);
+  const c = lastCall();
+  assert.equal(c.headers["stripe-account"], acct);
+  assert.equal(c.headers["stripe-version"], STRIPE_API_VERSION);
+  assert.equal(c.headers.authorization, "Bearer sk_test_platform");
+  assert.equal(c.headers["stripe-context"], undefined);
+  assert.equal(c.headers.cookie, undefined);
+  assert.equal(c.query.get("limit"), "3");
+  assert.equal(res.headers.get("request-id"), "req_123");
+  assert.equal(res.headers.get("set-cookie"), null);
+  assert.equal(res.headers.get("stripe-version"), STRIPE_API_VERSION);
+});
+
+await test("auth like Stripe's: Bearer, Basic <key>: (password ignored); missing and wrong keys get Stripe's 401", async () => {
+  assert.equal((await api("GET", "/v1/products", { basic: `${previewKey}:` })).status, 200);
+  assert.equal((await api("GET", "/v1/products", { basic: `${previewKey}:whatever` })).status, 200);
+  const none = await api("GET", "/v1/products");
+  assert.equal(none.status, 401);
+  const nb = (await none.json()) as any;
+  assert.equal(nb.error.type, "invalid_request_error");
+  assert.match(nb.error.message, /did not provide an API key/);
+  const wrong = await api("GET", "/v1/products", { key: newApiKey("test") });
+  assert.equal(wrong.status, 401);
+  const wb = (await wrong.json()) as any;
+  assert.match(wb.error.message, /^Invalid API Key provided: opsk_test_\*+/);
+  assert.ok(!wb.error.message.includes(previewKey.slice(10, 30)));
+  assert.equal((await api("GET", "/v1/products", { key: "sk_test_platform" })).status, 401);
+});
+
+await test("the real stripe SDK works against the API (host, errors), and its Stripe-Account is ignored", async () => {
+  const client = new Stripe(previewKey, {
+    host: STRIPE_API_HOST,
+    protocol: "https",
+    stripeAccount: "acct_someone_else",
+    httpClient: Stripe.createFetchHttpClient((url: any, init: any) => handleStripeApi(new Request(url, init), env, { via: "public" }))
+  } as any);
+  const p = (await client.products.create({ name: "T-shirt", metadata: { size: "M" } })) as any;
+  assert.equal(p.object, "echo");
+  assert.equal(p.params.name, "T-shirt");
+  assert.equal(p.params["metadata[size]"], "M");
+  assert.equal(p.account.startsWith("acct_test"), true);
+  await assert.rejects(client.customers.retrieve("cus_missing"), (e: any) => e.type === "StripeInvalidRequestError" && e.statusCode === 404 && e.code === "resource_missing");
+  await assert.rejects(client.transfers.create({ amount: 1, currency: "eur", destination: "acct_x" }), (e: any) => e.statusCode === 403 && /Moving money/.test(e.message));
+});
+
+await test("cross-company: a key only reaches its own company's account, and in-process callers only use their own keys", async () => {
+  c2.write("apps/beta/index.js", SHOP_JS);
+  c2.write("apps/beta/openpolsia.json", JSON.stringify({ stripe: true }));
+  assert.equal((await c2.apps.deploy({ name: "beta" }, "beta")).error, undefined);
+  const k2 = (await appEnv(c2, "beta", "preview")).key!;
+  const a1 = (d1db.prepare("SELECT account_id FROM stripe_account WHERE company_id = 'c1' AND mode = 'test'").get() as any).account_id;
+  const a2 = (d1db.prepare("SELECT account_id FROM stripe_account WHERE company_id = 'c2' AND mode = 'test'").get() as any).account_id;
+  assert.notEqual(a1, a2);
+  // c1's key with c2's account in the header still goes to c1's account
+  await api("POST", "/v1/customers", { key: previewKey, body: "email=a%40b.c", headers: { "stripe-account": a2 } });
+  assert.equal(lastCall().headers["stripe-account"], a1);
+  await api("GET", "/v1/customers", { key: k2 });
+  assert.equal(lastCall().headers["stripe-account"], a2);
+  // An app or the AI of c2 can't use c1's key
+  assert.equal((await api("GET", "/v1/products", { key: previewKey, via: "app", companyId: "c2" })).status, 401);
+  assert.equal((await api("GET", "/v1/products", { key: previewKey, via: "ai", companyId: "c2" })).status, 401);
+  assert.equal((await api("GET", "/v1/products", { key: previewKey, via: "app", companyId: "c1" })).status, 200);
+  // ... also through the app gateway (an app's fetch)
+  const gw = Object.assign(Object.create(AppGateway.prototype), { env, ctx: { props: { companyId: "c2", app: "beta", tier: "paid" }, waitUntil() {} } });
+  const viaGw = await gw.fetch(new Request(`https://${STRIPE_API_HOST}/v1/products`, { headers: { authorization: `Bearer ${previewKey}` } }));
+  assert.equal(viaGw.status, 401);
+  const own = await gw.fetch(new Request(`https://${STRIPE_API_HOST}/v1/products`, { headers: { authorization: `Bearer ${k2}` } }));
+  assert.equal(own.status, 200);
+  assert.equal(lastCall().headers["stripe-account"], a2);
+});
+
+await test("allowlist: payments resources pass, accounts/transfers/payouts/webhooks/... get a Stripe-shaped 403 that says why", async () => {
+  const allowed: [string, string, string?][] = [
+    ["GET", "/v1/charges/ch_1"],
+    ["GET", "/v1/charges/search?query=x"],
+    ["GET", "/v1/events"],
+    ["GET", "/v1/events/evt_1"],
+    ["POST", "/v1/checkout/sessions", "mode=payment"],
+    ["POST", "/v1/payment_links", "line_items[0][price]=price_1"],
+    ["DELETE", "/v1/products/prod_1"],
+    ["POST", "/v1/invoices/in_1/finalize", ""],
+    ["POST", "/v1/billing_portal/sessions", "customer=cus_1"],
+    ["POST", "/v1/billing/meter_events", "event_name=x"],
+    ["POST", "/v1/tax/calculations", "currency=eur"],
+    ["GET", "/v1/customers/cus_1/payment_methods"],
+    ["POST", "/v1/refunds", "payment_intent=pi_1"],
+    ["POST", "/v1/test_helpers/test_clocks", "frozen_time=1"]
+  ];
+  for (const [m, p, b] of allowed) assert.equal((await api(m, p, { key: previewKey, body: b })).status, 200, `${m} ${p}`);
+  const blocked: [string, string, RegExp][] = [
+    ["GET", "/v1/accounts", /managed by OpenPolsia/],
+    ["POST", "/v1/accounts/acct_1", /managed by OpenPolsia/],
+    ["POST", "/v1/account_links", /managed by OpenPolsia/],
+    ["POST", "/v1/transfers", /Moving money/],
+    ["POST", "/v1/payouts", /Moving money/],
+    ["GET", "/v1/application_fees", /Moving money/],
+    ["POST", "/v1/topups", /Moving money/],
+    ["POST", "/v1/webhook_endpoints", /openpolsia\.json/],
+    ["POST", "/v1/apple_pay/domains", /Payment method settings/],
+    ["POST", "/v1/issuing/cards", /isn't available through OpenPolsia/],
+    ["POST", "/v1/treasury/financial_accounts", /isn't available through OpenPolsia/],
+    ["POST", "/v1/ephemeral_keys", /Keys are managed/],
+    ["POST", "/v1/charges", /isn't available through OpenPolsia \(POST \/v1\/charges\)/],
+    ["GET", "/v1/balance", /isn't available/],
+    ["POST", "/v1/test_helpers/customers/cus_1/fund_cash_balance", /only test clocks/]
+  ];
+  const before = calls.length;
+  for (const [m, p, re] of blocked) {
+    const res = await api(m, p, { key: previewKey, body: m === "POST" ? "" : undefined });
+    assert.equal(res.status, 403, `${m} ${p}`);
+    const j = (await res.json()) as any;
+    assert.equal(j.error.type, "invalid_request_error");
+    assert.match(j.error.message, re, `${m} ${p}: ${j.error.message}`);
+  }
+  for (const p of ["/v1/products/a%2Fb", "/v1/products/%2e%2e", "/v1/", "/v2/core/accounts", "/products", "/v1/products/a b"]) {
+    const res = await api("GET", p, { key: previewKey });
+    assert.equal(res.status, 404, p);
+  }
+  assert.equal(calls.length, before, "nothing blocked reached Stripe");
+});
+
+await test("fee parameters are stripped (any depth, not metadata), routing parameters refused, Idempotency-Key passed", async () => {
+  const body = new URLSearchParams({
+    mode: "payment",
+    "line_items[0][price]": "price_1",
+    "payment_intent_data[application_fee_amount]": "100",
+    "subscription_data[application_fee_percent]": "10",
+    application_fee_amount: "5",
+    "[application_fee_amount]": "6",
+    "Application_Fee_Amount": "7",
+    "metadata[application_fee_amount]": "keep me",
+    "payment_intent_data[metadata][on_behalf_of]": "keep me too"
+  }).toString();
+  const res = await api("POST", "/v1/checkout/sessions?application_fee_percent=3", { key: previewKey, body, headers: { "idempotency-key": "order-42" } });
+  assert.equal(res.status, 200);
+  const c = lastCall();
+  assert.deepEqual(
+    [...c.body.keys()].sort(),
+    ["line_items[0][price]", "metadata[application_fee_amount]", "mode", "payment_intent_data[metadata][on_behalf_of]"]
+  );
+  assert.equal(c.query.get("application_fee_percent"), null);
+  assert.equal(c.headers["idempotency-key"], "order-42");
+  assert.equal(res.headers.get("idempotency-key"), "order-42");
+  assert.match(res.headers.get("openpolsia-stripped-params")!, /payment_intent_data\[application_fee_amount\]/);
+  // Refunds: OpenPolsia's fee isn't refunded (Stripe's default stays)
+  await api("POST", "/v1/refunds", { key: previewKey, body: "payment_intent=pi_1&refund_application_fee=true" });
+  assert.equal(lastCall().body.get("refund_application_fee"), null);
+  assert.equal(lastCall().body.get("payment_intent"), "pi_1");
+  const before = calls.length;
+  for (const b of ["transfer_data[destination]=acct_x&amount=100", "on_behalf_of=acct_x", "subscription_data[transfer_data][destination]=acct_x", "payment_intent_data[on_behalf_of]=acct_x", "reverse_transfer=true"]) {
+    const r = await api("POST", "/v1/payment_intents", { key: previewKey, body: b });
+    assert.equal(r.status, 400, b);
+    const j = (await r.json()) as any;
+    assert.ok(j.error.param && /isn't allowed here/.test(j.error.message), b);
+  }
+  assert.equal(calls.length, before);
+  const json = await api("POST", "/v1/customers", { key: previewKey, body: '{"email":"a@b.c"}', headers: { "content-type": "application/json" } });
+  assert.equal(json.status, 400);
+  assert.deepEqual(checkParams(new URLSearchParams("a=1&metadata[transfer_data]=x")).rejected, undefined);
+});
+
+await test("calls are logged per company: method, path, status, time; never keys or bodies", async () => {
+  const rows = d1db.prepare("SELECT * FROM stripe_api_log WHERE company_id = 'c1'").all() as any[];
+  assert.ok(rows.length > 10);
+  assert.ok(rows.some((r) => r.method === "POST" && r.path === "/v1/transfers" && r.status === 403));
+  const dump = JSON.stringify(rows);
+  assert.ok(!dump.includes(previewKey) && !dump.includes("order-42") && !dump.includes("keep me") && !dump.includes("limit=3"));
+});
+
+await test("rate limit per key: Stripe-shaped 429", async () => {
+  const day = STRIPE_PROXY_LIMITS.perDay.test;
+  STRIPE_PROXY_LIMITS.perDay.test = 2;
+  try {
+    const k = newApiKey("test");
+    await registerKey(DB, { id: "rl", key: k, companyId: "c2", mode: "test", holder: "ai" });
+    assert.equal((await api("GET", "/v1/products", { key: k })).status, 200);
+    assert.equal((await api("GET", "/v1/products", { key: k })).status, 200);
+    const r = await api("GET", "/v1/products", { key: k });
+    assert.equal(r.status, 429);
+    assert.equal(((await r.json()) as any).error.code, "rate_limit");
+  } finally {
+    STRIPE_PROXY_LIMITS.perDay.test = day;
+  }
+});
+
+await test("webhook signatures: ours verify with the real stripe package, and Stripe's with ours", async () => {
+  const sdk = new Stripe("sk_test_x");
+  const payload = JSON.stringify({ id: "evt_1", object: "event", type: "x.y" });
+  const header = await stripeSignatureHeader(payload, "whsec_abc");
+  assert.equal((sdk.webhooks.constructEvent(payload, header, "whsec_abc") as any).id, "evt_1");
+  assert.throws(() => sdk.webhooks.constructEvent(payload, header, "whsec_other"));
+  const theirs = sdk.webhooks.generateTestHeaderString({ payload, secret: "whsec_abc" });
+  assert.equal(await verifyStripeSignature(payload, theirs, "whsec_abc"), true);
+  assert.equal(await verifyStripeSignature(payload + " ", theirs, "whsec_abc"), false);
+  assert.equal(await verifyStripeSignature(payload, theirs, "whsec_abd"), false);
+  assert.equal(await verifyStripeSignature(payload, null, "whsec_abc"), false);
+  const old = await stripeSignatureHeader(payload, "whsec_abc", Math.floor(Date.now() / 1000) - 600);
+  assert.equal(await verifyStripeSignature(payload, old, "whsec_abc"), false, "older than 5 minutes");
+  // Several v1 values (Stripe sends two while a secret rolls): one must match
+  const t = theirs.match(/t=(\d+)/)![1];
+  const v1 = theirs.split(",").find((p) => p.startsWith("v1="))!;
+  assert.equal(await verifyStripeSignature(payload, `t=${t},v1=${"0".repeat(64)},${v1}`, "whsec_abc"), true);
+  assert.equal(await verifyStripeSignature(payload, `t=${t},v1=${"0".repeat(64)}`, "whsec_abc"), false);
+});
+
+// --- Webhooks: Stripe -> OpenPolsia -> the app ---
+
+const pending: Promise<unknown>[] = [];
+const waitUntil = (p: Promise<unknown>) => void pending.push(p);
+const settle = async () => {
+  while (pending.length) await pending.shift();
+};
+async function sendEvent(mode: "test" | "live", event: Record<string, unknown>, opts: { secret?: string; t?: number } = {}) {
+  const payload = JSON.stringify({ object: "event", api_version: STRIPE_API_VERSION, created: Math.floor(Date.now() / 1000), data: { object: {} }, ...event });
+  const secret = opts.secret || endpoints.find((e) => e.mode === mode)!.secret;
+  const res = await handleConnectWebhook(
+    new Request(`https://openpolsia.com/webhooks/stripe-connect/${mode}`, { method: "POST", headers: { "stripe-signature": await stripeSignatureHeader(payload, secret, opts.t) }, body: payload }),
+    env,
+    mode,
+    waitUntil
+  );
+  await settle();
+  return res;
+}
+const acctOf = (company: string, mode: string) => (d1db.prepare("SELECT account_id FROM stripe_account WHERE company_id = ? AND mode = ?").get(company, mode) as any)?.account_id as string;
+
+await test("a test event reaches the app's preview, signed so stripe.webhooks.constructEvent works with env.STRIPE_WEBHOOK_SECRET", async () => {
+  const res = await sendEvent("test", { id: "evt_t1", type: "checkout.session.completed", account: acctOf("c1", "test"), livemode: false });
+  assert.equal(res.status, 200);
+  const h = hooks();
+  assert.equal(h.length, 1);
+  const token = (c1.sql.exec("SELECT preview_token FROM app WHERE name = 'shop'")[0] as any).preview_token;
+  assert.equal(new URL(h[0].url).hostname, `shop--preview-${token}--acme.openpolsia.com`);
+  assert.equal(new URL(h[0].url).pathname, "/stripe/webhook");
+  const ev = new Stripe("sk_test_x").webhooks.constructEvent(h[0].body, h[0].sig, h[0].whsec) as any;
+  assert.equal(ev.id, "evt_t1");
+  assert.equal(h[0].whsec, shopWhsec);
+  const d = await listDeliveries(DB, "c1");
+  assert.equal(d.length, 1);
+  assert.equal(d[0].status, "delivered");
+  assert.equal(d[0].last_status, 200);
+  assert.equal(d[0].env, "preview");
+});
+
+await test("a replayed event is ignored; bad signatures, wrong mode and unknown accounts are not delivered", async () => {
+  await sendEvent("test", { id: "evt_t1", type: "checkout.session.completed", account: acctOf("c1", "test"), livemode: false });
+  assert.equal(hooks().length, 1, "replay not delivered again");
+  assert.equal((await sendEvent("test", { id: "evt_bad", type: "checkout.session.completed", account: acctOf("c1", "test"), livemode: false }, { secret: "whsec_wrong" })).status, 400);
+  assert.equal((await sendEvent("test", { id: "evt_old", type: "checkout.session.completed", account: acctOf("c1", "test"), livemode: false }, { t: Math.floor(Date.now() / 1000) - 3600 })).status, 400);
+  assert.equal((await sendEvent("test", { id: "evt_live", type: "checkout.session.completed", account: acctOf("c1", "test"), livemode: true })).status, 400);
+  assert.equal((await sendEvent("test", { id: "evt_other", type: "checkout.session.completed", account: "acct_not_ours", livemode: false })).status, 200);
+  assert.equal(hooks().length, 1);
+  assert.equal(d1db.prepare("SELECT COUNT(*) AS n FROM stripe_event WHERE id IN ('evt_bad', 'evt_old', 'evt_live', 'evt_other')").get()!.n, 0);
+});
+
+await test("events go only to the company of the account, and only to apps that list the type", async () => {
+  // c2's app asks for no webhook: its event is kept, delivered nowhere
+  await sendEvent("test", { id: "evt_c2", type: "checkout.session.completed", account: acctOf("c2", "test"), livemode: false });
+  assert.equal(hooks().length, 1);
+  assert.equal((await listDeliveries(DB, "c2")).length, 0);
+  // c1's app doesn't list customer.created
+  await sendEvent("test", { id: "evt_cust", type: "customer.created", account: acctOf("c1", "test"), livemode: false });
+  assert.equal(hooks().length, 1);
+  // ... but invoice.* matches
+  await sendEvent("test", { id: "evt_inv", type: "invoice.paid", account: acctOf("c1", "test"), livemode: false });
+  assert.equal(hooks().length, 2);
+});
+
+await test("account.updated keeps the account's status", async () => {
+  const a = acctOf("c1", "test");
+  await sendEvent("test", { id: "evt_acct", type: "account.updated", account: a, livemode: false, data: { object: { id: a, charges_enabled: false, payouts_enabled: true, details_submitted: true, requirements: { currently_due: ["individual.id_number"], disabled_reason: "requirements.past_due" } } } });
+  const row = d1db.prepare("SELECT * FROM stripe_account WHERE account_id = ?").get(a) as any;
+  assert.equal(row.charges_enabled, 0);
+  assert.equal(row.disabled_reason, "requirements.past_due");
+  assert.equal(row.requirements_due, '["individual.id_number"]');
+});
+
+await test("a failing app gets retries with backoff, then the delivery fails for good", async () => {
+  await sendEvent("test", { id: "evt_fail", type: "invoice.payment_failed", account: acctOf("c1", "test"), livemode: false });
+  let d = (await listDeliveries(DB, "c1")).find((x) => x.event_id === "evt_fail")!;
+  assert.equal(d.status, "pending");
+  assert.equal(d.attempts, 1);
+  assert.equal(d.last_status, 500);
+  const firstNext = Date.parse(d.next_at!);
+  assert.ok(firstNext - Date.now() > 14 * 60_000 && firstNext - Date.now() < 16 * 60_000);
+  // Not due yet: nothing happens
+  await retryStripeDeliveries(env, Date.now());
+  assert.equal((await listDeliveries(DB, "c1")).find((x) => x.event_id === "evt_fail")!.attempts, 1);
+  for (let i = 2; i <= MAX_DELIVERY_ATTEMPTS; i++) {
+    await retryStripeDeliveries(env, Date.now() + 13 * 60 * 60_000 * (i - 1));
+    d = (await listDeliveries(DB, "c1")).find((x) => x.event_id === "evt_fail")!;
+    assert.equal(d.attempts, i);
+  }
+  assert.equal(d.status, "failed");
+  assert.equal(d.next_at, null);
+});
+
+await test("the test-event helper re-sends a recent test event to the preview (recorded as a test send), or makes one", async () => {
+  const before = hooks().length;
+  const r = await c1.apps.stripeTestEvent({ app: "shop", type: "checkout.session.completed" }, "acme");
+  assert.equal(r.sent, "evt_t1");
+  assert.equal(r.status, 200);
+  assert.equal(hooks().length, before + 1);
+  const manual = (await listDeliveries(DB, "c1")).filter((x) => x.manual === 1);
+  assert.equal(manual.length, 1);
+  assert.equal(manual[0].status, "delivered");
+  // Another company's event can't be sent by id
+  assert.match(String((await c1.apps.stripeTestEvent({ app: "shop", eventId: "evt_c2" }, "acme")).error), /No test event/);
+  // No such event yet: made on the company's test account
+  const made = await c1.apps.stripeTestEvent({ app: "shop", type: "invoice.created" }, "acme");
+  assert.match(String(made.error), /can't be made here/);
+  c1.write("apps/shop/openpolsia.json", JSON.stringify({ stripe: { webhook: "/stripe/webhook", events: ["*"] } }));
+  await c1.apps.deploy({ name: "shop" }, "acme");
+  const t = await c1.apps.stripeTestEvent({ app: "shop", type: "payment_intent.succeeded" }, "acme");
+  assert.equal(t.triggered, "payment_intent.succeeded");
+  const c = lastCall();
+  assert.equal(c.path, "/v1/payment_intents");
+  assert.equal(c.headers["stripe-account"], acctOf("c1", "test"));
+  assert.equal(c.body.get("application_fee_amount"), null);
+  assert.match(String((await c1.apps.stripeTestEvent({ app: "beta" }, "acme")).error), /No app named/);
+});
+
+await test("live payments off: production gets a marker key the API answers clearly; no live account, key or onboarding", async () => {
+  const promoted = c1.apps.promote("shop", "acme");
+  assert.equal(promoted.live, true);
+  const prod = await appEnv(c1, "shop", "production");
+  assert.equal(prod.key, LIVE_OFF_KEY);
+  assert.equal(prod.whsec, null);
+  const r = await api("GET", "/v1/products", { key: LIVE_OFF_KEY });
+  assert.equal(r.status, 403);
+  assert.match(((await r.json()) as any).error.message, /coming soon/);
+  const onboarding = await startLiveOnboarding(env, "c1", { country: "NL", returnUrl: "https://openpolsia.com/x", refreshUrl: "https://openpolsia.com/x" });
+  assert.ok("error" in onboarding && /coming soon/.test(onboarding.error));
+  assert.equal(calls.filter((c) => c.headers.authorization === "Bearer sk_live_platform").length, 0, "nothing in live mode at Stripe");
+  assert.equal(d1db.prepare("SELECT COUNT(*) AS n FROM stripe_key WHERE mode = 'live'").get()!.n, 0);
+  // A live key (made while live was on) stops working when it is off again
+  const live = newApiKey("live");
+  await registerKey(DB, { id: "lk", key: live, companyId: "c1", mode: "live", holder: "ai" });
+  const lr = await api("GET", "/v1/products", { key: live });
+  assert.equal(lr.status, 403);
+  await revokeKeys(DB, "c1", { id: "lk" });
+});
+
+await test("modes stay apart: a key's prefix must match its mode, and test clocks need a test key", async () => {
+  // A test key registered as live (or the other way round) is no key
+  const k = newApiKey("test");
+  await registerKey(DB, { id: "mm", key: k, companyId: "c1", mode: "live", holder: "ai" });
+  assert.equal(await resolveKey(DB, k), null);
+});
+
+await test("live payments on: onboarding (Express, Stripe carries losses), a live key for production, live events to production", async () => {
+  env.STRIPE_CONNECT_LIVE = "true";
+  try {
+    // Before onboarding: production still has no live key, and says so
+    let prod = await appEnv(c1, "shop", "production");
+    assert.equal(prod.key, LIVE_OFF_KEY);
+    assert.match(((await (await api("GET", "/v1/products", { key: LIVE_OFF_KEY })).json()) as any).error.message, /connects Stripe on the dashboard/);
+    assert.equal("error" in (await startLiveOnboarding(env, "c1", { returnUrl: "https://r", refreshUrl: "https://f" })), true, "a country is needed");
+    const ob = await startLiveOnboarding(env, "c1", { country: "nl", email: "founder@example.com", returnUrl: "https://r", refreshUrl: "https://f" });
+    assert.ok("url" in ob, JSON.stringify(ob));
+    const create = calls.find((c) => c.path === "/v1/accounts" && c.headers.authorization === "Bearer sk_live_platform")!;
+    assert.equal(create.body.get("controller[losses][payments]"), "stripe");
+    assert.equal(create.body.get("controller[fees][payer]"), "application");
+    assert.equal(create.body.get("controller[stripe_dashboard][type]"), "express");
+    assert.equal(create.body.get("controller[requirement_collection]"), "stripe");
+    assert.equal(create.body.get("capabilities[card_payments][requested]"), "true");
+    assert.equal(create.body.get("country"), "NL");
+    assert.equal(create.body.get("business_profile[url]"), "https://acme.openpolsia.com");
+    const link = lastCall();
+    assert.equal(link.path, "/v1/account_links");
+    assert.equal(link.body.get("type"), "account_onboarding");
+    // Production's next request gets a live key (and the live webhook endpoint is made)
+    await new Promise((r) => setTimeout(r, 5));
+    (c1.apps as any).stripe.failedAt.clear();
+    prod = await appEnv(c1, "shop", "production");
+    assert.ok(prod.key!.startsWith("opsk_live_"), String(prod.key));
+    assert.match(prod.whsec!, /^whsec_/);
+    assert.notEqual(prod.whsec, shopWhsec);
+    const liveEp = endpoints.find((e) => e.mode === "live")!;
+    assert.equal(liveEp.url, "https://openpolsia.com/webhooks/stripe-connect/live");
+    const lr = await api("POST", "/v1/products", { key: prod.key!, body: "name=Live" });
+    assert.equal(lr.status, 200);
+    assert.equal(lastCall().headers.authorization, "Bearer sk_live_platform");
+    assert.equal(lastCall().headers["stripe-account"], acctOf("c1", "live"));
+    assert.equal((await api("POST", "/v1/test_helpers/test_clocks", { key: prod.key!, body: "" })).status, 403);
+    // A live event goes to production, not to the preview
+    const before = hooks().length;
+    await sendEvent("live", { id: "evt_l1", type: "checkout.session.completed", account: acctOf("c1", "live"), livemode: true });
+    const h = hooks().slice(before);
+    assert.equal(h.length, 1);
+    assert.equal(new URL(h[0].url).hostname, "shop--acme.openpolsia.com");
+    assert.equal((new Stripe("sk_test_x").webhooks.constructEvent(h[0].body, h[0].sig, prod.whsec!) as any).id, "evt_l1");
+    // ... and a test event still to the preview only
+    await sendEvent("test", { id: "evt_t9", type: "checkout.session.completed", account: acctOf("c1", "test"), livemode: false });
+    const h2 = hooks().slice(before + 1);
+    assert.equal(h2.length, 1);
+    assert.match(new URL(h2[0].url).hostname, /--preview-/);
+    // The test account's event can't come in on the live endpoint
+    assert.equal((await sendEvent("live", { id: "evt_x", type: "checkout.session.completed", account: acctOf("c1", "test"), livemode: true })).status, 200);
+    assert.equal(hooks().length, before + 2);
+  } finally {
+    env.STRIPE_CONNECT_LIVE = undefined;
+  }
+});
+
+await test("the AI's $STRIPE_KEY: a placeholder in bash, made on first use, sent only to stripe.openpolsia.com, masked", async () => {
+  const bash = createCompanyBash({ sql: c2.sql, env, companyId: "c2", tier: "paid", apps: c2.apps });
+  let r = await bash.sandbox.exec('echo "$STRIPE_KEY $STRIPE_API_HOST"');
+  assert.match(r.stdout, /^OPSECRET_STRIPE_KEY_[0-9a-f]+ stripe\.openpolsia\.com/);
+  assert.equal([...c2.sql.exec("SELECT * FROM stripe_local_key WHERE holder = ?", AI_HOLDER)].length, 0, "not made before it is used");
+  r = await bash.sandbox.exec(`curl -sS -u "$STRIPE_KEY:" https://${STRIPE_API_HOST}/v1/products`);
+  assert.equal(r.exitCode, 0, r.stderr);
+  assert.match(r.stdout, /"object": ?"echo"/);
+  assert.equal(lastCall().headers["stripe-account"], acctOf("c2", "test"));
+  const aiKey = await c2.apps.stripe.aiKey(false);
+  assert.match(aiKey!, /^opsk_test_/);
+  // Never to another host, and the value never shows
+  r = await bash.sandbox.exec(`curl -sS -H "Authorization: Bearer $STRIPE_KEY" https://api.example.com/x`);
+  assert.match(r.stderr + r.stdout, /only works with https:\/\/stripe\.openpolsia\.com/);
+  r = await bash.sandbox.exec(`curl -sS https://${STRIPE_API_HOST}/v1/products -H "Authorization: Bearer $STRIPE_KEY" -d "description=$STRIPE_KEY" -X POST`);
+  assert.ok(!r.stdout.includes(aiKey!), "masked");
+  assert.match(r.stdout, /\[secret STRIPE_KEY\]/);
+  // A company secret can't be sent to the Stripe host either
+  await saveSecret(c2.sql, AUTH, "c2", { name: "OTHER_KEY", value: "abcd-1234-other" });
+  r = await bash.sandbox.exec(`curl -sS -H "x: $OTHER_KEY" https://${STRIPE_API_HOST}/v1/products -u "$STRIPE_KEY:"`);
+  assert.match(r.stderr + r.stdout, /only sent to public https hosts/);
+  // c1's key from c2's bash: refused
+  r = await bash.sandbox.exec(`curl -sS -u "${previewKey}:" https://${STRIPE_API_HOST}/v1/products`);
+  assert.match(r.stdout, /Invalid API Key/);
+});
+
+await test("payment keys are masked in app output and logs", async () => {
+  const mask = await c1.apps.masker();
+  assert.ok(!mask(`key=${previewKey} whsec=${shopWhsec}`).includes(previewKey));
+  assert.ok(!mask(`whsec=${shopWhsec}`).includes(shopWhsec));
+  assert.ok(!maskObviousSecrets(`using ${newApiKey("live")}`).includes("opsk_live_"));
+  assert.ok(!maskObviousSecrets(`secret whsec_${"a".repeat(40)}`).includes("whsec_a"));
+});
+
+await test("revoked keys stop working: a deleted app's keys, a deleted company's keys and test account", async () => {
+  await c1.apps.stripe.revokeApp("shop");
+  assert.equal((await api("GET", "/v1/products", { key: previewKey })).status, 401);
+  assert.equal([...c1.sql.exec("SELECT * FROM stripe_local_key WHERE holder = ?", appHolder("shop", "preview"))].length, 0);
+  // The next request makes a new key
+  const fresh = (await appEnv(c1, "shop", "preview")).key!;
+  assert.notEqual(fresh, previewKey);
+  assert.equal((await api("GET", "/v1/products", { key: fresh })).status, 200);
+  const testAcct = acctOf("c2", "test");
+  const k2 = await c2.apps.stripe.aiKey(false);
+  await removeCompanyStripe(env, "c2");
+  assert.equal((await api("GET", "/v1/products", { key: k2! })).status, 401);
+  assert.ok(calls.some((c) => c.method === "DELETE" && c.path === `/v1/accounts/${testAcct}`));
+  assert.equal(d1db.prepare("SELECT COUNT(*) AS n FROM stripe_account WHERE company_id = 'c2'").get()!.n, 0);
+});
+
+await test("ensureConnectWebhook: one endpoint per mode; a stale one with our URL is replaced", async () => {
+  const n = endpoints.filter((e) => e.mode === "test").length;
+  await ensureConnectWebhook(env, "test");
+  assert.equal(endpoints.filter((e) => e.mode === "test").length, n);
+  d1db.prepare("DELETE FROM stripe_connect_webhook WHERE mode = 'test'").run();
+  await ensureConnectWebhook(env, "test");
+  const mine = endpoints.filter((e) => e.mode === "test" && e.url === "https://openpolsia.com/webhooks/stripe-connect/test");
+  assert.equal(mine.length, 1, "the old one was deleted");
+});
+
+cleanup();
+console.log(`\n${passed} passed, ${failed} failed`);
+if (failed) process.exit(1);

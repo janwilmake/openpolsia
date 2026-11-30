@@ -1,0 +1,738 @@
+// Payments for companies through Stripe Connect, with no Stripe dashboard
+// work and no keys to paste. OpenPolsia's own Stripe account is the
+// platform; every company gets its own connected account per mode, and
+// every object (products, customers, payments) is made on that account with
+// a direct charge (the Stripe-Account header), so each company's data lives
+// on its own account. OpenPolsia's fee (20%) comes from the Platform pricing
+// tool in the Stripe dashboard: it applies to payments without an
+// application fee in the request, which is why stripe-proxy.ts strips those.
+//
+// - Accounts (this file, D1 stripe_account): the TEST account is made by
+//   OpenPolsia on first use (a custom-like account the platform onboards
+//   through the API with Stripe's test values), for previews and the AI.
+//   LIVE accounts are Express accounts where Stripe carries losses; the
+//   founder onboards through an Account Link. Live stays off (no accounts,
+//   keys or onboarding) until STRIPE_CONNECT_LIVE is "true".
+// - Keys: OpenPolsia-issued opsk_test_... / opsk_live_..., 32 random bytes,
+//   stored as a SHA-256 hash (D1 stripe_key) for stripe.openpolsia.com, and
+//   encrypted in the company DO to put in an app's env or the AI's bash
+//   (stripe-apps.ts). The platform's own Stripe keys never leave the Worker.
+// - The API (stripe-proxy.ts): stripe.openpolsia.com/v1/..., Stripe's own
+//   API for an allowlist of resources.
+// - Webhooks (this file): one Connect webhook endpoint per mode on the
+//   platform, made through the API on first need; events are checked
+//   (Stripe's signature, 5 minutes), stored once (a replay is ignored),
+//   routed by account and mode to the company, and forwarded to each app
+//   whose openpolsia.json asks for that event (test events to the preview,
+//   live ones to production), signed again in Stripe's format with the app's
+//   own secret (env.STRIPE_WEBHOOK_SECRET), so stripe.webhooks.constructEvent
+//   works unchanged. Failed deliveries are retried by the 15-minute cron.
+
+import type { Env } from "./types";
+import { seal, open } from "./secrets";
+import { readCapped } from "./net-guard";
+
+export const STRIPE_API_HOST = "stripe.openpolsia.com";
+/** Every call and webhook endpoint uses this API version (the one of the
+ *  stripe package in package.json); a client's Stripe-Version is ignored. */
+export const STRIPE_API_VERSION = "2026-02-25.clover";
+export type StripeMode = "test" | "live";
+export const STRIPE_MODES: StripeMode[] = ["test", "live"];
+
+/** What a production app gets as env.STRIPE_KEY while it can't take live
+ *  payments: the API answers it with a clear error (stripe-proxy.ts). */
+export const LIVE_OFF_KEY = "opsk_live_off";
+export const KEY_PATTERN = /^opsk_(test|live)_[A-Za-z0-9]{43}$/;
+
+export const CONNECT_WEBHOOK_PATH = "/webhooks/stripe-connect";
+const PLATFORM = "platform";
+
+/** Retries after a failed delivery (the 15-minute cron picks them up). */
+export const RETRY_DELAYS_MS = [15 * 60_000, 60 * 60_000, 4 * 60 * 60_000, 12 * 60 * 60_000];
+export const MAX_DELIVERY_ATTEMPTS = RETRY_DELAYS_MS.length + 1;
+const MAX_EVENT_BYTES = 1024 * 1024;
+const SIGNATURE_TOLERANCE_S = 300;
+
+export const liveEnabled = (env: Pick<Env, "STRIPE_CONNECT_LIVE">) => env.STRIPE_CONNECT_LIVE === "true";
+
+export const LIVE_COMING_SOON = "Live payments through OpenPolsia are coming soon. Until then, test with the preview (test mode).";
+export const LIVE_NOT_SET_UP = "Live payments aren't set up for this company yet: the founder connects Stripe on the dashboard first.";
+
+/** OpenPolsia's own secret key for a mode, or null when it isn't set. */
+export function platformKey(env: Pick<Env, "STRIPE_SECRET_KEY" | "STRIPE_TEST_SECRET_KEY">, mode: StripeMode): string | null {
+  return (mode === "live" ? env.STRIPE_SECRET_KEY : env.STRIPE_TEST_SECRET_KEY) || null;
+}
+
+// ---------- Stripe's API as the platform ----------
+
+export class StripeApiError extends Error {
+  constructor(public status: number, public body: any) {
+    super(String(body?.error?.message || `Stripe answered ${status}`).slice(0, 300));
+  }
+}
+
+/** Nested values as Stripe's form encoding: a[b][0]=c. */
+export function formParams(obj: Record<string, unknown>): URLSearchParams {
+  const out = new URLSearchParams();
+  const add = (key: string, v: unknown) => {
+    if (v === undefined || v === null) return;
+    if (Array.isArray(v)) v.forEach((x, i) => add(`${key}[${i}]`, x));
+    else if (typeof v === "object") for (const [k, x] of Object.entries(v as Record<string, unknown>)) add(`${key}[${k}]`, x);
+    else out.append(key, String(v));
+  };
+  for (const [k, v] of Object.entries(obj)) add(k, v);
+  return out;
+}
+
+/** One call to Stripe as OpenPolsia, on a connected account when `account`
+ *  is given. Throws StripeApiError for an error answer. */
+export async function platformCall(
+  env: Env,
+  mode: StripeMode,
+  method: "GET" | "POST" | "DELETE",
+  path: string,
+  params?: Record<string, unknown>,
+  opts: { account?: string; idempotencyKey?: string } = {}
+): Promise<any> {
+  const key = platformKey(env, mode);
+  if (!key) throw new StripeApiError(503, { error: { message: `Stripe (${mode} mode) isn't configured on this server.` } });
+  const form = params ? formParams(params).toString() : "";
+  const headers: Record<string, string> = {
+    authorization: `Bearer ${key}`,
+    "stripe-version": STRIPE_API_VERSION,
+    "user-agent": "OpenPolsia-Connect/1.0"
+  };
+  if (opts.account) headers["stripe-account"] = opts.account;
+  if (opts.idempotencyKey) headers["idempotency-key"] = opts.idempotencyKey;
+  let url = "https://api.stripe.com" + path;
+  let body: string | undefined;
+  if (method === "POST") {
+    headers["content-type"] = "application/x-www-form-urlencoded";
+    body = form;
+  } else if (form) url += "?" + form;
+  const res = await fetch(url, { method, headers, body, signal: AbortSignal.timeout(20_000) });
+  const json = await res.json().catch(() => ({}));
+  if (!res.ok) throw new StripeApiError(res.status, json);
+  return json;
+}
+
+// ---------- Connected accounts ----------
+
+export interface StripeAccountRow {
+  company_id: string;
+  mode: StripeMode;
+  account_id: string;
+  charges_enabled: number;
+  payouts_enabled: number;
+  details_submitted: number;
+  requirements_due: string | null;
+  disabled_reason: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export async function getAccount(db: D1Database, companyId: string, mode: StripeMode): Promise<StripeAccountRow | null> {
+  return db.prepare("SELECT * FROM stripe_account WHERE company_id = ? AND mode = ?").bind(companyId, mode).first<StripeAccountRow>();
+}
+
+/** Status columns from a Stripe Account object. */
+export function accountStatus(a: any) {
+  return {
+    charges_enabled: a?.charges_enabled ? 1 : 0,
+    payouts_enabled: a?.payouts_enabled ? 1 : 0,
+    details_submitted: a?.details_submitted ? 1 : 0,
+    requirements_due: JSON.stringify(Array.isArray(a?.requirements?.currently_due) ? a.requirements.currently_due.slice(0, 50) : []),
+    disabled_reason: a?.requirements?.disabled_reason ? String(a.requirements.disabled_reason).slice(0, 200) : null
+  };
+}
+
+export async function saveAccountStatus(db: D1Database, accountId: string, account: any): Promise<void> {
+  const s = accountStatus(account);
+  await db
+    .prepare(
+      "UPDATE stripe_account SET charges_enabled = ?, payouts_enabled = ?, details_submitted = ?, requirements_due = ?, disabled_reason = ?, updated_at = ? WHERE account_id = ?"
+    )
+    .bind(s.charges_enabled, s.payouts_enabled, s.details_submitted, s.requirements_due, s.disabled_reason, new Date().toISOString(), accountId)
+    .run();
+}
+
+async function companyInfo(db: D1Database, companyId: string): Promise<{ name: string; slug: string; user_id: string }> {
+  const c = await db.prepare(`SELECT name, slug, user_id FROM "company" WHERE id = ?`).bind(companyId).first<{ name: string; slug: string; user_id: string }>();
+  if (!c) throw new Error("Unknown company.");
+  return c;
+}
+
+// Stripe's documented test values (Connect testing: verification), which
+// make a test account fully verified
+const TEST_URL = "https://accessible.stripe.com";
+const TEST_ADDRESS = { line1: "address_full_match", city: "Amsterdam", postal_code: "1011AB", country: "NL" };
+const TEST_DOB = { day: 1, month: 1, year: 1901 };
+const TEST_PHONE = "0000000000";
+const TEST_BANK = { object: "bank_account", country: "NL", currency: "eur", account_number: "NL39RABO0300065264" };
+const TEST_DOCUMENT = "file_identity_document_success";
+const tos = () => ({ date: Math.floor(Date.now() / 1000), ip: "127.0.0.1" });
+
+function testIdentity(c: { name: string; slug: string }) {
+  return {
+    email: `${c.slug}@openpolsia.com`,
+    name: String(c.name || c.slug).slice(0, 100),
+    first: String(c.name || "Test").slice(0, 50),
+    last: "OpenPolsia"
+  };
+}
+
+/** The test account as OpenPolsia makes it: requirements collected by the
+ *  platform (an Express account can't be onboarded by API), no Stripe
+ *  dashboard, everything filled with test values. */
+export function testAccountParams(companyId: string, c: { name: string; slug: string }): Record<string, unknown> {
+  const id = testIdentity(c);
+  return {
+    country: "NL",
+    business_type: "individual",
+    email: id.email,
+    controller: {
+      requirement_collection: "application",
+      stripe_dashboard: { type: "none" },
+      losses: { payments: "application" },
+      fees: { payer: "application" }
+    },
+    capabilities: { card_payments: { requested: true }, transfers: { requested: true } },
+    business_profile: { name: id.name, mcc: "5734", url: TEST_URL },
+    individual: {
+      first_name: id.first,
+      last_name: id.last,
+      email: id.email,
+      phone: TEST_PHONE,
+      dob: TEST_DOB,
+      address: TEST_ADDRESS
+    },
+    external_account: TEST_BANK,
+    tos_acceptance: tos(),
+    metadata: { openpolsia_company: companyId, openpolsia_mode: "test" }
+  };
+}
+
+/** Test values for what a test account still needs (requirements
+ *  currently_due), or null when none of them is known here. */
+export function testFillParams(due: string[], c: { name: string; slug: string }): Record<string, unknown> | null {
+  const id = testIdentity(c);
+  const out: Record<string, any> = {};
+  const put = (path: string[], v: unknown) => {
+    let o = out;
+    for (const k of path.slice(0, -1)) o = o[k] ??= {};
+    o[path[path.length - 1]] = v;
+  };
+  for (const r of due) {
+    if (r === "business_profile.mcc") put(["business_profile", "mcc"], "5734");
+    else if (r === "business_profile.url") put(["business_profile", "url"], TEST_URL);
+    else if (r === "business_profile.name") put(["business_profile", "name"], id.name);
+    else if (r === "business_profile.product_description") put(["business_profile", "product_description"], "Digital products and services.");
+    else if (r === "individual.id_number") put(["individual", "id_number"], "000000000");
+    else if (r === "individual.ssn_last_4") put(["individual", "ssn_last_4"], "0000");
+    else if (r.startsWith("individual.verification.additional_document")) put(["individual", "verification", "additional_document", "front"], TEST_DOCUMENT);
+    else if (r.startsWith("individual.verification.document")) put(["individual", "verification", "document", "front"], TEST_DOCUMENT);
+    else if (r.startsWith("individual.dob.")) put(["individual", "dob"], TEST_DOB);
+    else if (r.startsWith("individual.address.")) put(["individual", "address"], TEST_ADDRESS);
+    else if (r === "individual.phone") put(["individual", "phone"], TEST_PHONE);
+    else if (r === "individual.email") put(["individual", "email"], id.email);
+    else if (r === "individual.first_name") put(["individual", "first_name"], id.first);
+    else if (r === "individual.last_name") put(["individual", "last_name"], id.last);
+    else if (r === "individual.political_exposure") put(["individual", "political_exposure"], "none");
+    else if (r === "individual.nationality") put(["individual", "nationality"], "NL");
+    else if (r === "external_account") put(["external_account"], TEST_BANK);
+    else if (r.startsWith("tos_acceptance.")) put(["tos_acceptance"], tos());
+  }
+  return Object.keys(out).length ? out : null;
+}
+
+/** The company's test account, made (and filled with test values) on first
+ *  use. Idempotent: the creation uses an idempotency key per company, and
+ *  the row is written once (callers in the company DO also run one at a
+ *  time, see stripe-apps.ts). */
+export async function ensureTestAccount(env: Env, companyId: string): Promise<StripeAccountRow> {
+  const have = await getAccount(env.DB, companyId, "test");
+  if (have) return have;
+  const c = await companyInfo(env.DB, companyId);
+  let acct = await platformCall(env, "test", "POST", "/v1/accounts", testAccountParams(companyId, c), {
+    idempotencyKey: `openpolsia-account-${companyId}-test`
+  });
+  if (!acct?.id || typeof acct.id !== "string") throw new Error("Stripe didn't return an account.");
+  const now = new Date().toISOString();
+  await env.DB.prepare(
+    "INSERT INTO stripe_account (company_id, mode, account_id, created_at, updated_at) VALUES (?, 'test', ?, ?, ?) ON CONFLICT(company_id, mode) DO NOTHING"
+  )
+    .bind(companyId, acct.id, now, now)
+    .run();
+  // Fill what is still due (at most 3 rounds: one requirement can bring the next)
+  for (let round = 0; round < 3; round++) {
+    const fill = testFillParams(acct?.requirements?.currently_due || [], c);
+    if (!fill) break;
+    try {
+      acct = await platformCall(env, "test", "POST", `/v1/accounts/${acct.id}`, fill);
+    } catch (e) {
+      console.log("stripe test account: filling requirements failed", String((e as Error)?.message || e).slice(0, 200));
+      break;
+    }
+  }
+  await saveAccountStatus(env.DB, acct.id, acct);
+  const row = await getAccount(env.DB, companyId, "test");
+  if (!row) throw new Error("The test account wasn't saved.");
+  return row;
+}
+
+/** Read an account's status from Stripe again (after onboarding). */
+export async function refreshAccount(env: Env, companyId: string, mode: StripeMode): Promise<StripeAccountRow | null> {
+  const row = await getAccount(env.DB, companyId, mode);
+  if (!row) return null;
+  const acct = await platformCall(env, mode, "GET", `/v1/accounts/${row.account_id}`);
+  await saveAccountStatus(env.DB, row.account_id, acct);
+  return getAccount(env.DB, companyId, mode);
+}
+
+/** A live Express account (Stripe carries losses, OpenPolsia pays Stripe's
+ *  fees, Stripe collects requirements) and an onboarding link for the
+ *  founder. Only with STRIPE_CONNECT_LIVE. The country can't change later. */
+export async function startLiveOnboarding(
+  env: Env,
+  companyId: string,
+  input: { country?: string; email?: string; returnUrl: string; refreshUrl: string }
+): Promise<{ url: string } | { error: string; status: number }> {
+  if (!liveEnabled(env)) return { error: LIVE_COMING_SOON, status: 403 };
+  let row = await getAccount(env.DB, companyId, "live");
+  if (!row) {
+    const country = String(input.country || "").toUpperCase();
+    if (!/^[A-Z]{2}$/.test(country)) return { error: "Choose the country of your business first.", status: 400 };
+    const c = await companyInfo(env.DB, companyId);
+    const acct = await platformCall(
+      env,
+      "live",
+      "POST",
+      "/v1/accounts",
+      {
+        country,
+        ...(input.email ? { email: input.email } : {}),
+        controller: {
+          losses: { payments: "stripe" },
+          fees: { payer: "application" },
+          stripe_dashboard: { type: "express" },
+          requirement_collection: "stripe"
+        },
+        capabilities: { card_payments: { requested: true }, transfers: { requested: true } },
+        business_profile: { name: String(c.name || c.slug).slice(0, 100), url: `https://${c.slug}.openpolsia.com` },
+        metadata: { openpolsia_company: companyId, openpolsia_mode: "live" }
+      },
+      { idempotencyKey: `openpolsia-account-${companyId}-live-${country}` }
+    );
+    const now = new Date().toISOString();
+    await env.DB.prepare(
+      "INSERT INTO stripe_account (company_id, mode, account_id, created_at, updated_at) VALUES (?, 'live', ?, ?, ?) ON CONFLICT(company_id, mode) DO NOTHING"
+    )
+      .bind(companyId, acct.id, now, now)
+      .run();
+    await saveAccountStatus(env.DB, acct.id, acct);
+    row = await getAccount(env.DB, companyId, "live");
+    if (!row) return { error: "Stripe isn't available right now. Try again in a minute.", status: 503 };
+  }
+  const link = await platformCall(env, "live", "POST", "/v1/account_links", {
+    account: row.account_id,
+    type: "account_onboarding",
+    return_url: input.returnUrl,
+    refresh_url: input.refreshUrl
+  });
+  return { url: String(link.url) };
+}
+
+// ---------- Keys ----------
+
+const ALNUM = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
+
+/** n characters from [A-Za-z0-9], uniformly (rejection sampling). */
+export function randomAlnum(n: number): string {
+  let out = "";
+  while (out.length < n) {
+    for (const b of crypto.getRandomValues(new Uint8Array(n * 2))) {
+      if (b >= 248) continue; // 248 = 4 * 62
+      out += ALNUM[b % 62];
+      if (out.length === n) break;
+    }
+  }
+  return out;
+}
+
+/** opsk_<mode>_ and 43 characters: 256 random bits. */
+export const newApiKey = (mode: StripeMode) => `opsk_${mode}_${randomAlnum(43)}`;
+/** An app's webhook signing secret, shaped like Stripe's. */
+export const newWebhookSecret = () => `whsec_${randomAlnum(40)}`;
+
+export async function sha256Hex(s: string): Promise<string> {
+  const d = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(s));
+  return [...new Uint8Array(d)].map((b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+export async function registerKey(db: D1Database, k: { id: string; key: string; companyId: string; mode: StripeMode; holder: string }): Promise<void> {
+  await db
+    .prepare("INSERT INTO stripe_key (id, key_hash, company_id, mode, holder, created_at) VALUES (?, ?, ?, ?, ?, ?)")
+    .bind(k.id, await sha256Hex(k.key), k.companyId, k.mode, k.holder, new Date().toISOString())
+    .run();
+}
+
+/** Revoke keys: by id, or every key of a holder, or all of a company. */
+export async function revokeKeys(db: D1Database, companyId: string, by: { id?: string; holder?: string } = {}): Promise<void> {
+  const now = new Date().toISOString();
+  if (by.id) await db.prepare("UPDATE stripe_key SET revoked_at = ? WHERE id = ? AND company_id = ? AND revoked_at IS NULL").bind(now, by.id, companyId).run();
+  else if (by.holder) await db.prepare("UPDATE stripe_key SET revoked_at = ? WHERE company_id = ? AND holder = ? AND revoked_at IS NULL").bind(now, companyId, by.holder).run();
+  else await db.prepare("UPDATE stripe_key SET revoked_at = ? WHERE company_id = ? AND revoked_at IS NULL").bind(now, companyId).run();
+}
+
+export interface ResolvedKey {
+  keyId: string;
+  companyId: string;
+  mode: StripeMode;
+  holder: string;
+  /** The company's connected account in that mode (null: none) */
+  accountId: string | null;
+}
+
+/** An API key to its company, mode and account; null when it isn't a key
+ *  of ours, or revoked. Looked up by its hash (an exact match in the index:
+ *  nothing about a key's value can be learned from timing). */
+export async function resolveKey(db: D1Database, key: string): Promise<ResolvedKey | null> {
+  const m = key.match(KEY_PATTERN);
+  if (!m) return null;
+  const row = await db
+    .prepare(
+      `SELECT k.id, k.company_id, k.mode, k.holder, a.account_id FROM stripe_key k
+       LEFT JOIN stripe_account a ON a.company_id = k.company_id AND a.mode = k.mode
+       WHERE k.key_hash = ? AND k.revoked_at IS NULL`
+    )
+    .bind(await sha256Hex(key))
+    .first<{ id: string; company_id: string; mode: StripeMode; holder: string; account_id: string | null }>();
+  // The prefix must say the mode the key was made for
+  if (!row || row.mode !== m[1]) return null;
+  return { keyId: row.id, companyId: row.company_id, mode: row.mode, holder: row.holder, accountId: row.account_id };
+}
+
+// ---------- Webhook signatures (Stripe's scheme) ----------
+
+async function hmacHex(secret: string, data: string): Promise<string> {
+  const key = await crypto.subtle.importKey("raw", new TextEncoder().encode(secret), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+  const sig = await crypto.subtle.sign("HMAC", key, new TextEncoder().encode(data));
+  return [...new Uint8Array(sig)].map((b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+/** Constant time for strings of the same length. */
+export function timingSafeEqual(a: string, b: string): boolean {
+  if (a.length !== b.length) return false;
+  let diff = 0;
+  for (let i = 0; i < a.length; i++) diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
+  return diff === 0;
+}
+
+/** Stripe-Signature: "t=<unix seconds>,v1=<hex HMAC-SHA256(secret, t.payload)>". */
+export async function stripeSignatureHeader(payload: string, secret: string, t = Math.floor(Date.now() / 1000)): Promise<string> {
+  return `t=${t},v1=${await hmacHex(secret, `${t}.${payload}`)}`;
+}
+
+/** A Stripe-Signature header is valid for this payload and secret, and at
+ *  most 5 minutes from now (either way). */
+export async function verifyStripeSignature(payload: string, header: string | null, secret: string, now = Date.now()): Promise<boolean> {
+  if (!header || !secret) return false;
+  let t = NaN;
+  const v1: string[] = [];
+  for (const part of header.split(",")) {
+    const i = part.indexOf("=");
+    if (i < 0) continue;
+    const k = part.slice(0, i).trim();
+    const v = part.slice(i + 1).trim();
+    if (k === "t") t = /^\d{1,12}$/.test(v) ? Number(v) : NaN;
+    else if (k === "v1" && /^[0-9a-f]{64}$/.test(v)) v1.push(v);
+  }
+  if (!Number.isFinite(t) || !v1.length) return false;
+  if (Math.abs(now / 1000 - t) > SIGNATURE_TOLERANCE_S) return false;
+  const expected = await hmacHex(secret, `${t}.${payload}`);
+  let ok = false;
+  for (const s of v1) if (timingSafeEqual(s, expected)) ok = true;
+  return ok;
+}
+
+// ---------- The platform's Connect webhook endpoints ----------
+
+export const connectWebhookUrl = (mode: StripeMode) => `https://openpolsia.com${CONNECT_WEBHOOK_PATH}/${mode}`;
+const webhookSecretName = (mode: StripeMode) => `stripe:connect-webhook:${mode}`;
+const PENDING = "pending";
+
+/** The Connect webhook endpoint for a mode exists (made on first need,
+ *  with OpenPolsia's key). One maker at a time: a 'pending' row is the
+ *  lock (taken over after 5 minutes, if its maker died). An endpoint with
+ *  our URL whose secret we don't have is deleted first. */
+export async function ensureConnectWebhook(env: Env, mode: StripeMode): Promise<void> {
+  if (mode === "live" && !liveEnabled(env)) return;
+  const row = await env.DB.prepare("SELECT endpoint_id, created_at FROM stripe_connect_webhook WHERE mode = ?").bind(mode).first<{ endpoint_id: string; created_at: string }>();
+  const now = new Date().toISOString();
+  if (row && row.endpoint_id !== PENDING) return;
+  if (row) {
+    const taken = await env.DB.prepare("UPDATE stripe_connect_webhook SET created_at = ? WHERE mode = ? AND endpoint_id = ? AND created_at < ?")
+      .bind(now, mode, PENDING, new Date(Date.now() - 5 * 60_000).toISOString())
+      .run();
+    if (!taken.meta?.changes) return;
+  } else {
+    const got = await env.DB.prepare("INSERT INTO stripe_connect_webhook (mode, endpoint_id, secret_enc, created_at) VALUES (?, ?, '', ?) ON CONFLICT(mode) DO NOTHING")
+      .bind(mode, PENDING, now)
+      .run();
+    if (!got.meta?.changes) return;
+  }
+  try {
+    const url = connectWebhookUrl(mode);
+    const list = await platformCall(env, mode, "GET", "/v1/webhook_endpoints", { limit: 100 });
+    for (const ep of list?.data || []) {
+      if (ep?.url === url) await platformCall(env, mode, "DELETE", `/v1/webhook_endpoints/${ep.id}`);
+    }
+    const ep = await platformCall(env, mode, "POST", "/v1/webhook_endpoints", {
+      url,
+      connect: true,
+      enabled_events: ["*"],
+      api_version: STRIPE_API_VERSION,
+      description: "OpenPolsia: events of companies' connected accounts"
+    });
+    if (!ep?.id || !ep?.secret) throw new Error("Stripe didn't return the endpoint's secret.");
+    await env.DB.prepare("UPDATE stripe_connect_webhook SET endpoint_id = ?, secret_enc = ?, created_at = ? WHERE mode = ?")
+      .bind(ep.id, await seal(env.BETTER_AUTH_SECRET, PLATFORM, webhookSecretName(mode), ep.secret), new Date().toISOString(), mode)
+      .run();
+  } catch (e) {
+    await env.DB.prepare("DELETE FROM stripe_connect_webhook WHERE mode = ? AND endpoint_id = ?").bind(mode, PENDING).run();
+    throw e;
+  }
+}
+
+async function connectWebhookSecret(env: Env, mode: StripeMode): Promise<string | null> {
+  const row = await env.DB.prepare("SELECT endpoint_id, secret_enc FROM stripe_connect_webhook WHERE mode = ?").bind(mode).first<{ endpoint_id: string; secret_enc: string }>();
+  if (!row || row.endpoint_id === PENDING || !row.secret_enc) return null;
+  return open(env.BETTER_AUTH_SECRET, PLATFORM, webhookSecretName(mode), row.secret_enc);
+}
+
+// ---------- Incoming events ----------
+
+/** POST /webhooks/stripe-connect/<mode>: Stripe's Connect events. Checked,
+ *  stored once per event id, then forwarded in the background. */
+export async function handleConnectWebhook(request: Request, env: Env, mode: StripeMode, waitUntil: (p: Promise<unknown>) => void): Promise<Response> {
+  let payload: string;
+  try {
+    payload = new TextDecoder().decode(await readCapped(request, MAX_EVENT_BYTES));
+  } catch {
+    return Response.json({ error: "Too large" }, { status: 413 });
+  }
+  const secret = await connectWebhookSecret(env, mode);
+  if (!secret) return Response.json({ error: "Not configured" }, { status: 400 });
+  if (!(await verifyStripeSignature(payload, request.headers.get("stripe-signature"), secret))) {
+    return Response.json({ error: "Invalid signature" }, { status: 400 });
+  }
+  let event: any;
+  try {
+    event = JSON.parse(payload);
+  } catch {
+    return Response.json({ error: "Invalid JSON" }, { status: 400 });
+  }
+  if (typeof event?.id !== "string" || typeof event?.type !== "string" || !/^evt_/.test(event.id)) return Response.json({ error: "Not an event" }, { status: 400 });
+  // A test event never counts as live, and the other way round
+  if (!!event.livemode !== (mode === "live")) return Response.json({ error: "Wrong mode" }, { status: 400 });
+  // Connect events carry the connected account; others aren't ours here
+  if (typeof event.account !== "string") return Response.json({ received: true });
+  const acct = await env.DB.prepare("SELECT company_id FROM stripe_account WHERE account_id = ? AND mode = ?").bind(event.account, mode).first<{ company_id: string }>();
+  // Another product's account on the same Stripe account, or a company that is gone
+  if (!acct) return Response.json({ received: true });
+  if (event.type === "account.updated" && event.data?.object?.id === event.account) {
+    await saveAccountStatus(env.DB, event.account, event.data.object);
+  }
+  const stored = await env.DB.prepare(
+    "INSERT INTO stripe_event (id, company_id, mode, type, payload, received_at) VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO NOTHING"
+  )
+    .bind(event.id, acct.company_id, mode, event.type.slice(0, 100), payload, new Date().toISOString())
+    .run();
+  // Seen before (Stripe sends again when an answer was lost): done already
+  if (stored.meta?.changes) waitUntil(fanOutEvent(env, event.id).catch((e) => console.log("stripe event fan-out failed", String(e).slice(0, 200))));
+  return Response.json({ received: true });
+}
+
+const companyStub = (env: Env, companyId: string) => env.COMPANY_DO.get(env.COMPANY_DO.idFromName(companyId));
+
+interface EventRow {
+  id: string;
+  company_id: string;
+  mode: StripeMode;
+  type: string;
+  payload: string;
+}
+export interface DeliveryRow {
+  id: string;
+  event_id: string;
+  company_id: string;
+  app: string;
+  env: string;
+  type: string;
+  manual: number;
+  status: "pending" | "delivered" | "failed";
+  attempts: number;
+  last_status: number | null;
+  last_error: string | null;
+  next_at: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+/** A delivery row per app that wants the event (the company DO decides:
+ *  test events go to previews, live ones to production), then a first try
+ *  of each. Run again for an event left half done (cron): rows that exist
+ *  aren't made twice. */
+export async function fanOutEvent(env: Env, eventId: string): Promise<void> {
+  const ev = await env.DB.prepare("SELECT id, company_id, mode, type, payload FROM stripe_event WHERE id = ?").bind(eventId).first<EventRow>();
+  if (!ev) return;
+  const res = await companyStub(env, ev.company_id).fetch(
+    new Request("https://do/stripe/targets", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ mode: ev.mode, type: ev.type }) })
+  );
+  if (!res.ok) throw new Error(`company answered ${res.status}`);
+  const { targets } = (await res.json()) as { targets: { app: string; env: string }[] };
+  const now = new Date().toISOString();
+  for (const t of targets || []) {
+    await env.DB.prepare(
+      `INSERT INTO stripe_delivery (id, event_id, company_id, app, env, type, manual, status, attempts, next_at, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, 0, 'pending', 0, ?, ?, ?) ON CONFLICT DO NOTHING`
+    )
+      .bind(crypto.randomUUID(), ev.id, ev.company_id, t.app, t.env, ev.type, now, now, now)
+      .run();
+  }
+  await env.DB.prepare("UPDATE stripe_event SET fanned_out = 1 WHERE id = ?").bind(ev.id).run();
+  const { results } = await env.DB.prepare("SELECT * FROM stripe_delivery WHERE event_id = ? AND manual = 0 AND status = 'pending' AND attempts = 0")
+    .bind(ev.id)
+    .all<DeliveryRow>();
+  for (const d of results) await attemptDelivery(env, d, ev.payload);
+}
+
+/** One try of one delivery, through the company DO (it signs with the
+ *  app's secret and calls the app), and its outcome recorded. */
+export async function attemptDelivery(env: Env, d: DeliveryRow, payload: string): Promise<{ status: number; error?: string }> {
+  let result: { status: number; error?: string };
+  try {
+    const res = await companyStub(env, d.company_id).fetch(
+      new Request("https://do/stripe/deliver", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ app: d.app, env: d.env, payload })
+      })
+    );
+    result = res.ok ? ((await res.json()) as { status: number; error?: string }) : { status: 0, error: `delivery failed (${res.status})` };
+  } catch (e) {
+    result = { status: 0, error: String((e as Error)?.message || e).slice(0, 200) };
+  }
+  await recordAttempt(env.DB, d, result);
+  return result;
+}
+
+/** A try's outcome: delivered (2xx), or tried again later (RETRY_DELAYS_MS),
+ *  or failed for good after MAX_DELIVERY_ATTEMPTS. A test re-send is tried
+ *  once. */
+export async function recordAttempt(db: D1Database, d: DeliveryRow, result: { status: number; error?: string }, now = Date.now()): Promise<void> {
+  const attempts = d.attempts + 1;
+  const ok = result.status >= 200 && result.status < 300;
+  const status = ok ? "delivered" : d.manual || attempts >= MAX_DELIVERY_ATTEMPTS ? "failed" : "pending";
+  const nextAt = status === "pending" ? new Date(now + RETRY_DELAYS_MS[attempts - 1]).toISOString() : null;
+  await db
+    .prepare("UPDATE stripe_delivery SET status = ?, attempts = ?, last_status = ?, last_error = ?, next_at = ?, updated_at = ? WHERE id = ?")
+    .bind(status, attempts, result.status || 0, ok ? null : String(result.error || `HTTP ${result.status}`).slice(0, 300), nextAt, new Date(now).toISOString(), d.id)
+    .run();
+}
+
+/** A test re-send's row (stripe-apps.ts: sendTestEvent), recorded once
+ *  tried. */
+export async function recordManualDelivery(
+  db: D1Database,
+  d: { eventId: string; companyId: string; app: string; env: string; type: string },
+  result: { status: number; error?: string }
+): Promise<void> {
+  const now = new Date().toISOString();
+  const row: DeliveryRow = {
+    id: crypto.randomUUID(),
+    event_id: d.eventId,
+    company_id: d.companyId,
+    app: d.app,
+    env: d.env,
+    type: d.type,
+    manual: 1,
+    status: "pending",
+    attempts: 0,
+    last_status: null,
+    last_error: null,
+    next_at: null,
+    created_at: now,
+    updated_at: now
+  };
+  await db
+    .prepare(
+      "INSERT INTO stripe_delivery (id, event_id, company_id, app, env, type, manual, status, attempts, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, 1, 'pending', 0, ?, ?)"
+    )
+    .bind(row.id, row.event_id, row.company_id, row.app, row.env, row.type, now, now)
+    .run();
+  await recordAttempt(db, row, result);
+}
+
+/** The 15-minute cron: events whose fan-out didn't finish, and deliveries
+ *  due for another try. A delivery is claimed first (its next time moved),
+ *  so two runs at once don't both send it. */
+export async function retryStripeDeliveries(env: Env, now = Date.now()): Promise<void> {
+  const { results: stuck } = await env.DB.prepare("SELECT id FROM stripe_event WHERE fanned_out = 0 AND received_at < ? LIMIT 20")
+    .bind(new Date(now - 2 * 60_000).toISOString())
+    .all<{ id: string }>();
+  for (const e of stuck) await fanOutEvent(env, e.id).catch((err) => console.log("stripe fan-out retry failed", String(err).slice(0, 200)));
+  const { results: due } = await env.DB.prepare(
+    "SELECT * FROM stripe_delivery WHERE status = 'pending' AND manual = 0 AND attempts > 0 AND next_at <= ? ORDER BY next_at LIMIT 50"
+  )
+    .bind(new Date(now).toISOString())
+    .all<DeliveryRow>();
+  for (const d of due) {
+    const claimed = await env.DB.prepare("UPDATE stripe_delivery SET next_at = ? WHERE id = ? AND next_at = ? AND status = 'pending'")
+      .bind(new Date(now + 10 * 60_000).toISOString(), d.id, d.next_at)
+      .run();
+    if (!claimed.meta?.changes) continue;
+    const ev = await env.DB.prepare("SELECT payload FROM stripe_event WHERE id = ?").bind(d.event_id).first<{ payload: string }>();
+    if (!ev) {
+      await recordAttempt(env.DB, { ...d, attempts: MAX_DELIVERY_ATTEMPTS }, { status: 0, error: "the event is no longer kept" }, now);
+      continue;
+    }
+    await attemptDelivery(env, d, ev.payload);
+  }
+}
+
+/** The company's recent deliveries, newest first (for the AI's tool). */
+export async function listDeliveries(db: D1Database, companyId: string, opts: { app?: string; limit?: number } = {}): Promise<DeliveryRow[]> {
+  const limit = Math.max(1, Math.min(100, Math.floor(opts.limit || 20)));
+  const q = opts.app
+    ? db.prepare("SELECT * FROM stripe_delivery WHERE company_id = ? AND app = ? ORDER BY created_at DESC LIMIT ?").bind(companyId, opts.app, limit)
+    : db.prepare("SELECT * FROM stripe_delivery WHERE company_id = ? ORDER BY created_at DESC LIMIT ?").bind(companyId, limit);
+  return (await q.all<DeliveryRow>()).results;
+}
+
+/** The daily cron: events after 7 days, deliveries after 30, API calls
+ *  after 14. */
+export async function pruneStripeData(env: Env, now = Date.now()): Promise<void> {
+  const ago = (days: number) => new Date(now - days * 86400000).toISOString();
+  await env.DB.prepare("DELETE FROM stripe_event WHERE received_at < ?").bind(ago(7)).run();
+  await env.DB.prepare("DELETE FROM stripe_delivery WHERE created_at < ?").bind(ago(30)).run();
+  await env.DB.prepare("DELETE FROM stripe_api_log WHERE at < ?").bind(ago(14)).run();
+}
+
+/** A deleted company: its keys stop working, its test account is deleted
+ *  at Stripe, and its rows go. A live account stays at Stripe (its
+ *  payments, payouts and Express dashboard are the founder's); without its
+ *  row, its events are ignored. */
+export async function removeCompanyStripe(env: Env, companyId: string): Promise<void> {
+  await revokeKeys(env.DB, companyId);
+  const test = await getAccount(env.DB, companyId, "test");
+  if (test) {
+    await platformCall(env, "test", "DELETE", `/v1/accounts/${test.account_id}`).catch((e) =>
+      console.log("stripe test account delete failed", String((e as Error)?.message || e).slice(0, 200))
+    );
+  }
+  await env.DB.prepare("DELETE FROM stripe_account WHERE company_id = ?").bind(companyId).run();
+  await env.DB.prepare("DELETE FROM stripe_event WHERE company_id = ?").bind(companyId).run();
+  await env.DB.prepare("DELETE FROM stripe_delivery WHERE company_id = ?").bind(companyId).run();
+  await env.DB.prepare("DELETE FROM stripe_api_log WHERE company_id = ?").bind(companyId).run();
+}

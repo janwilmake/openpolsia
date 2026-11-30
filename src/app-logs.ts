@@ -187,6 +187,8 @@ const MASK = "[masked]";
 /** Well-known API key and token shapes. */
 const TOKEN_PATTERNS: RegExp[] = [
   /\b[spr]k_(?:live|test)_[A-Za-z0-9]{8,}/g, // Stripe
+  /\bopsk_(?:live|test)_[A-Za-z0-9]{8,}/g, // OpenPolsia's Stripe keys (stripe-apps.ts)
+  /\bwhsec_[A-Za-z0-9]{8,}/g, // webhook signing secrets
   /\bsk-(?:ant-|proj-)?[A-Za-z0-9_-]{16,}/g, // Anthropic, OpenAI
   /\bre_[A-Za-z0-9_]{16,}/g, // Resend
   /\bgh[pousr]_[A-Za-z0-9]{20,}/g, // GitHub

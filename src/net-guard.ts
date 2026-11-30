@@ -21,6 +21,9 @@
 //   drops the headers that carry a secret (like curl drops Authorization),
 //   and isn't followed when the URL or the re-sent body still carries one.
 //   Every host a secret went to is reported (onSecretUse) for the founder.
+//   A pinned secret (OpenPolsia's own $STRIPE_KEY) is the other way round:
+//   only for its one internal route (stripe.openpolsia.com), never public,
+//   and made on first use (preparePinned).
 // - 15 seconds in total, request body at most 10 MB, response at most 15 MB
 // Responses are handed to bash as text (UTF-8) or, for binary types, as a
 // "binary string" (one char per byte) that bash-sandbox.ts writes back as
@@ -211,6 +214,11 @@ export function isTextType(contentType: string): boolean {
 export interface SecretRef {
   name: string;
   placeholder: string;
+  /** A pinned secret (OpenPolsia's own $STRIPE_KEY): sent only to the
+   *  internal route with this label, never to a public host */
+  onlyRoute?: string;
+  /** Its host, for the error message */
+  onlyHost?: string;
 }
 
 /** A fresh placeholder for a secret (random per sandbox, so text crafted
@@ -307,6 +315,9 @@ export interface GuardDeps {
   maskValues?: () => Promise<Record<string, string>>;
   /** These secrets are about to be sent to this public host. */
   onSecretUse?: (names: string[], host: string) => void;
+  /** Pinned secrets are about to be sent: make sure they exist (made on
+   *  first use); the values are loaded again afterwards. */
+  preparePinned?: (names: string[]) => Promise<void>;
   binary: BinaryStrings;
   origins?: ResponseOrigins;
   limits?: Partial<typeof NET_LIMITS>;
@@ -545,7 +556,7 @@ export function createGuardedFetch(deps: GuardDeps): GuardedFetch {
     let headers = headerPairs(options.headers);
     let current = rawUrl;
     let hops = 0;
-    const state: SecretState | null = deps.secretState ? deps.secretState() : null;
+    let state: SecretState | null = deps.secretState ? deps.secretState() : null;
     const anySecrets = deps.secrets.length > 0 || !!state?.names.length;
 
     for (;;) {
@@ -603,7 +614,9 @@ export function createGuardedFetch(deps: GuardDeps): GuardedFetch {
       }
       for (const s of sent) {
         if (!stillThere(s, state)) fail("blocked_secret", new Blocked(`the secret ${s.name} was deleted; use listSecrets`));
-        if (route.kind !== "public") {
+        if (s.onlyRoute) {
+          if (route.kind !== "internal" || route.label !== s.onlyRoute) fail("blocked_secret", new Blocked(`$${s.name} only works with ${s.onlyHost || "its own address"}`));
+        } else if (route.kind !== "public") {
           fail(
             "blocked_secret",
             new Blocked(`secrets are only sent to public https hosts, not to ${host}. An app of this company gets a secret in its env when apps/<app>/openpolsia.json lists it`)
@@ -613,6 +626,17 @@ export function createGuardedFetch(deps: GuardDeps): GuardedFetch {
 
       if (!(await deps.reserve())) {
         fail("daily_limit", new Blocked(`the daily limit of ${deps.dailyLimit} bash requests is reached; try again tomorrow`));
+      }
+
+      // Pinned secrets are made on first use; then the values are loaded again
+      const pinned = sent.filter((s) => s.onlyRoute);
+      if (pinned.length && deps.preparePinned) {
+        try {
+          await deps.preparePinned(pinned.map((s) => s.name));
+        } catch (e) {
+          fail("blocked_secret", new Blocked(`$${pinned[0].name} isn't available right now (${mask(String((e as Error)?.message || e)).slice(0, 160)})`));
+        }
+        if (deps.secretState) state = deps.secretState();
       }
 
       // The values: to fill placeholders, and loaded before any answer comes
@@ -656,9 +680,10 @@ export function createGuardedFetch(deps: GuardDeps): GuardedFetch {
         }
       }
       if (!h.has("user-agent")) h.set("user-agent", "OpenPolsia-bash/1.0 (+https://openpolsia.com)");
-      if (sent.length) {
+      const publicSent = sent.filter((s) => !s.onlyRoute);
+      if (publicSent.length) {
         try {
-          deps.onSecretUse?.(sent.map((s) => s.name), host);
+          deps.onSecretUse?.(publicSent.map((s) => s.name), host);
         } catch {}
       }
       const controller = new AbortController();
