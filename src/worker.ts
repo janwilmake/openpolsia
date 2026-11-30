@@ -30,6 +30,7 @@ import {
   sweepDomains,
   domainView,
 } from "./domains";
+import { parseAppHost, serveAppHost } from "./apps";
 
 const DAILY_REPORT_CRON = "0 7 * * *";
 import indexPageHTML from "../public/index.html";
@@ -40,6 +41,8 @@ import privacyPageHTML from "../public/privacy.html";
 import pricingPageHTML from "../public/pricing.html";
 
 export { CompanyDO } from "./company-do";
+// The fetch() gateway of app sandboxes (globalOutbound, via ctx.exports)
+export { AppGateway } from "./apps";
 export type { Env } from "./types";
 
 function generateId() {
@@ -68,6 +71,25 @@ async function isCompanyOverLimit(env: Env, userId: string, companyId: string): 
  *  envelope sender and the From address must both be exactly the owner's
  *  address, and SPF or DKIM must pass for the owner's domain. Anything else
  *  is treated as a normal (untrusted) email. */
+/**
+ * A request that changes something (not GET/HEAD) on /api/* or /admin/*
+ * that another site started. Company websites and apps are subdomains of
+ * openpolsia.com, so they are same-site: SameSite cookies don't stop them.
+ * Browsers send Sec-Fetch-Site; without it, an Origin header (when sent)
+ * must be this origin. Exempt: the Stripe webhook (server to server). Better
+ * Auth's cross-site step, the Google OAuth callback, is a GET.
+ */
+function isCrossSiteWrite(request: Request, url: URL): boolean {
+  if (request.method === "GET" || request.method === "HEAD") return false;
+  const p = url.pathname;
+  if (!(p.startsWith("/api/") || p === "/admin" || p.startsWith("/admin/"))) return false;
+  if (p === "/api/webhooks/stripe") return false;
+  const site = request.headers.get("sec-fetch-site");
+  if (site) return site !== "same-origin";
+  const origin = request.headers.get("origin");
+  return !!origin && origin !== url.origin;
+}
+
 function isFromOwner(message: ForwardableEmailMessage, ownerEmail: string): boolean {
   const envelope = (message.from || "").trim().toLowerCase();
   const fromHeader = (message.headers.get("from") || "").toLowerCase();
@@ -185,8 +207,13 @@ export default {
   async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
     const url = new URL(request.url);
 
-    // --- Subdomain routing: serve website/* documents from the company's DO ---
     const hostname = url.hostname.toLowerCase().replace(/\.$/, "");
+
+    // --- Apps: <app>--<slug>.openpolsia.com and <app>--preview--<slug>... (see apps.ts) ---
+    const appHost = parseAppHost(hostname);
+    if (appHost) return serveAppHost(request, env, appHost);
+
+    // --- Subdomain routing: serve website/* documents from the company's DO ---
     const subdomainMatch =
       hostname.match(/^([a-z0-9_-]+)\.openpolsia\.com$/) ||
       hostname.match(/^([a-z0-9_-]+)\.localhost\.localhost$/);
@@ -208,6 +235,11 @@ export default {
         .first<Company>();
       if (!company) return new Response("Not found", { status: 404 });
       return serveCompanySite(request, env, ctx, company);
+    }
+
+    // Main host from here on: no state-changing requests from other sites
+    if (isCrossSiteWrite(request, url)) {
+      return Response.json({ error: "Cross-site request blocked" }, { status: 403 });
     }
 
     // Favicon (main domain only; company subdomains are handled above)
@@ -526,6 +558,8 @@ export default {
       if (
         (doPath === "/tasks" && request.method === "POST") ||
         doPath.startsWith("/inbound/") ||
+        doPath.startsWith("/app-serve") ||
+        doPath.startsWith("/apps/") ||
         (doPath.startsWith("/site/") && doPath !== "/site/stats" && doPath !== "/site/leads.csv")
       ) {
         return Response.json({ error: "Not found" }, { status: 404 });

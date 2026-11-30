@@ -12,7 +12,8 @@ function btn(id: string, action: string, label: string, primary = false, extra =
 }
 
 function payloadHTML(p: any): string {
-  const keys = Object.keys(p || {});
+  // Keys starting with "_" are for the system (e.g. _action), not for the founder
+  const keys = Object.keys(p || {}).filter((k) => !k.startsWith("_"));
   if (!keys.length) return "";
   return `<div class="card-payload">${keys
     .map((k) => `<div><span class="card-key">${escapeHtml(k)}:</span> ${escapeHtml(typeof p[k] === "string" ? p[k] : JSON.stringify(p[k]))}</div>`)
@@ -50,6 +51,13 @@ function cardHTML(c: any): string {
       <div class="card-actions" id="card-links-${id}">${links}${btn(c.id, "copy", "Copy text")}${btn(c.id, "edit", "Edit")}${btn(c.id, "done", "Mark as posted", true)}${btn(c.id, "reject", "Reject")}</div>`;
   } else if (isRepoCardKind(c.kind)) {
     inner = repoCardInner(c, btn);
+  } else if (p._action) {
+    // Founder-only actions of apps (put live, delete): what it does, then
+    // approve or reject; no editing (see decideCard)
+    const del = p._action === "delete_app";
+    inner = c.status === "sending"
+      ? `${payloadHTML(p)}<div class="item-meta card-sending">Working…</div>`
+      : `${payloadHTML(p)}<div class="card-actions">${btn(c.id, "approve", del ? "Delete" : "Put live", true, del ? ' data-confirm="Delete this app and everything it stored? This can\'t be undone."' : "")}${btn(c.id, "reject", "Reject")}</div>`;
   } else {
     inner = `${payloadHTML(p)}<div class="card-edit" id="card-edit-${id}" style="display:none"><textarea class="card-input" id="card-text-${id}" data-card-input rows="4">${escapeHtml(String(c.body || ""))}</textarea></div>
       <textarea class="card-input" id="card-answer-${id}" data-card-input rows="2" placeholder="Your answer (optional)"></textarea>
@@ -109,7 +117,7 @@ export const NEEDS_YOU_SCRIPT = String.raw`
       return '<button type="button" class="card-btn' + (primary ? ' card-btn-primary' : '') + '" data-card="' + cardEsc(id) + '" data-action="' + action + '" onclick="cardAction(this)"' + (extra || '') + '>' + label + '</button>';
     }
     function cardPayload(p) {
-      var keys = Object.keys(p || {});
+      var keys = Object.keys(p || {}).filter(function(k) { return k.charAt(0) !== '_'; });
       if (!keys.length) return '';
       return '<div class="card-payload">' + keys.map(function(k) {
         return '<div><span class="card-key">' + cardEsc(k) + ':</span> ' + cardEsc(typeof p[k] === 'string' ? p[k] : JSON.stringify(p[k])) + '</div>';
@@ -144,6 +152,11 @@ export const NEEDS_YOU_SCRIPT = String.raw`
           + '<div class="card-actions" id="card-links-' + id + '">' + links + cardBtn(c.id, 'copy', 'Copy text') + cardBtn(c.id, 'edit', 'Edit') + cardBtn(c.id, 'done', 'Mark as posted', true) + cardBtn(c.id, 'reject', 'Reject') + '</div>';
       } else if (isRepoCardKind(c.kind)) {
         inner = renderRepoCardInner(c);
+      } else if (p._action) {
+        var del = p._action === 'delete_app';
+        inner = c.status === 'sending'
+          ? cardPayload(p) + '<div class="item-meta card-sending">Working…</div>'
+          : cardPayload(p) + '<div class="card-actions">' + cardBtn(c.id, 'approve', del ? 'Delete' : 'Put live', true, del ? ' data-confirm="Delete this app and everything it stored? This can&#39;t be undone."' : '') + cardBtn(c.id, 'reject', 'Reject') + '</div>';
       } else {
         inner = cardPayload(p) + '<div class="card-edit" id="card-edit-' + id + '" style="display:none"><textarea class="card-input" id="card-text-' + id + '" data-card-input rows="4">' + cardEsc(c.body) + '</textarea></div>'
           + '<textarea class="card-input" id="card-answer-' + id + '" data-card-input rows="2" placeholder="Your answer (optional)"></textarea>'
@@ -237,6 +250,9 @@ export const NEEDS_YOU_SCRIPT = String.raw`
         if (action === 'approve' && !confirm('Send this email to ' + (toText || 'the customer') + '?')) return;
       } else if (isRepoCardKind(kind)) {
         if (action === 'approve' && !confirm(repoCardConfirmText(kind))) return;
+      } else if (btn.getAttribute('data-confirm')) {
+        // A founder-only app card that deletes something: confirm first
+        if (action === 'approve' && !confirm(btn.getAttribute('data-confirm'))) return;
       } else if (kind === 'post') {
         if (cardEditing(id) && textBox) req.edits = { payload: { text: textBox.value } };
       } else {

@@ -40,6 +40,7 @@ import { siteSummary } from "./site";
 import { sendCompanyEmail } from "./mail";
 import {
   CARD_KINDS,
+  isFounderOnlyCard,
   UNTRUSTED_RULE,
   cardsPromptSection,
   createCard,
@@ -54,8 +55,9 @@ import {
   waitingReplyEmails
 } from "./cards";
 import { addressIn } from "./mail";
+import { appTools, APP_WRITE_TOOLS, type CompanyApps } from "./apps";
 import { generateImage, imageSummary, isImageTitle, IMAGE_TITLE_SQL, MONTHLY_IMAGE_LIMIT } from "./images";
-import { repoTools, reposPromptSection, isRepoCard, redactSecrets, REPO_WRITE_TOOLS } from "./repos";
+import { repoTools, reposPromptSection, redactSecrets, REPO_WRITE_TOOLS } from "./repos";
 
 export interface OperatorContext {
   sql: any;
@@ -89,6 +91,8 @@ export interface OperatorContext {
   onTaskCreditUsed?: () => Promise<void>;
   /** Free plan chat: a reply that changes something costs 1 credit */
   chatChargesCredit?: boolean;
+  /** The company's apps (deployApp and friends, see apps.ts) */
+  apps?: CompanyApps;
 }
 
 function buildSystemPrompt(ctx: OperatorContext): string {
@@ -157,7 +161,7 @@ You can create images (logo, website hero, product covers, images for social pos
 ${cardsPromptSection(sql)}
 
 ${reposPromptSection(sql, ctx.paidSubscriber)}
-
+${ctx.apps ? "\n" + ctx.apps.promptSection(ctx.companySlug, !!ctx.paidSubscriber) + "\n" : ""}
 How to help the founder:
 - Only say you did something (posted, published, listed, sent, registered, messaged, deployed) when one of your tool calls actually did it. If the founder has to do it, say so plainly and give them what they need.
 - When the work of a task is done, mark it completed with editTask (status "completed"), so the founder doesn't see it as failed.
@@ -200,6 +204,8 @@ function createTools(ctx: OperatorContext) {
   }
 
   return {
+    // deployApp, testApp, promoteApp, rollbackApp, listApps (see apps.ts)
+    ...(ctx.apps ? appTools(ctx.apps, () => ctx.companySlug, ctx.onDataChange) : {}),
     readFile: tool({
       description: "Read a document by its ID",
       inputSchema: z.object({
@@ -501,8 +507,8 @@ function createTools(ctx: OperatorContext) {
           .optional()
       }),
       execute: async ({ id, action, answer, edits }) => {
-        if (isRepoCard(sql, id)) {
-          return { error: "The founder approves or rejects restores and clone links on the dashboard." };
+        if (isFounderOnlyCard(sql, id)) {
+          return { error: "Only the founder decides this card (going live, deleting an app, a restore or a clone link), on the dashboard." };
         }
         const origin = ([...sql.exec("SELECT origin FROM card WHERE id = ?", id)][0] as any)?.origin;
         if (origin === "customer_email" && action === "approve") {
@@ -790,7 +796,7 @@ export function runOperator(
       );
       // Free plan: a chat reply that changed something costs 1 credit
       if (ctx.chatChargesCredit && ctx.onTaskCreditUsed) {
-        const writes = new Set(["writeFile", "createTask", "editTask", "sendMail", "updateCompany", "sendMessage", "generateImage", "proposeCard", "decideCard", "draftReply", "markNoReply", ...REPO_WRITE_TOOLS]);
+        const writes = new Set(["writeFile", "createTask", "editTask", "sendMail", "updateCompany", "sendMessage", "generateImage", "proposeCard", "decideCard", "draftReply", "markNoReply", ...REPO_WRITE_TOOLS, ...APP_WRITE_TOOLS]);
         if (event.steps.some((st) => (st.toolCalls || []).some((tc: any) => writes.has(tc.toolName)))) {
           await ctx.onTaskCreditUsed();
         }

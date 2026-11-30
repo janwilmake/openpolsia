@@ -17,7 +17,7 @@ import { tool } from "ai";
 import { z } from "zod/v4";
 import { ZERO_SHA, advertisedRefs, blobSha, buildCommit, buildPack, buildTrees, gitObject, isValidGitPath, pushPack, type GitObject } from "./git-pack";
 import { isImageTitle } from "./images";
-import { MAX_PENDING_CARDS, formatCard, pendingCardCount, type Card } from "./cards";
+import { MAX_PENDING_CARDS, formatCard, pendingCardCount, type Card, type CardActions } from "./cards";
 import { reserveDailyCount, releaseDailyCount } from "./mail";
 import { reserveDailyCap } from "./caps";
 
@@ -41,7 +41,9 @@ const MAX_NAME = 25;
 
 export const RESTORE_CARD_KIND = "restore";
 export const CLONE_LINK_CARD_KIND = "clone_link";
-const REPO_CARD_KINDS = [RESTORE_CARD_KIND, CLONE_LINK_CARD_KIND];
+/** Their founder-only actions (payload._action, see decideCard in cards.ts). */
+export const REPO_RESTORE_ACTION = "repo_restore";
+export const REPO_CLONE_LINK_ACTION = "repo_clone_link";
 
 export const REPO_TABLE_SQL = `CREATE TABLE IF NOT EXISTS repo (
   name TEXT PRIMARY KEY,
@@ -160,7 +162,7 @@ export function redactSecrets(text: string): string {
 }
 
 // One commit or restore per repo at a time (tasks and chat share the DO).
-// In memory: after a restart nothing is running, see resetInterruptedRepoCards.
+// In memory: after a restart nothing is running, see resetInterruptedActionCards in cards.ts.
 const locks = new Map<string, Promise<unknown>>();
 function serialized<T>(key: string, fn: () => Promise<T>): Promise<T> {
   const prev = locks.get(key) || Promise.resolve();
@@ -516,7 +518,7 @@ export async function proposeRestore(ctx: RepoCtx, input: { repo: string; commit
     `Puts ${what} back to the version "${c.message.split("\n")[0].slice(0, 120)}" (${when} UTC). Files changed since then go back to that version.` +
       (removed.length ? ` Removes ${removed.length} file${removed.length === 1 ? "" : "s"} added since: ${fileList(removed)}.` : " No files are removed.") +
       " The current version is saved as a commit first, so this can be undone.",
-    { repo: row.name, folder: row.folder || "(all files)", commit: hash, removes: removed.length }
+    { repo: row.name, folder: row.folder || "(all files)", commit: hash, removes: removed.length, _action: REPO_RESTORE_ACTION }
   );
   return { card, note: "The founder approves or rejects the restore in their \"Needs you\" inbox. Nothing changes until they approve." };
 }
@@ -537,22 +539,24 @@ export function proposeCloneLink(ctx: RepoCtx, input: { repo: string; customer: 
     CLONE_LINK_CARD_KIND,
     `Create a read-only clone link for ${customer} for repo ${row.name} (${days} days)`,
     `${customer} gets a link to download the code of ${row.name} (${row.folder || "all files"}). It only allows reading and works for ${days} day${days === 1 ? "" : "s"}. The link is shown to you when you approve; send it only to them.`,
-    { repo: row.name, customer, days }
+    { repo: row.name, customer, days, _action: REPO_CLONE_LINK_ACTION }
   );
   return { card, note: "The founder creates the link from their \"Needs you\" inbox and sends it to the customer themselves. You don't get the link." };
 }
 
-export function isRepoCard(sql: any, id: string): boolean {
-  return !!([...sql.exec(`SELECT 1 FROM card WHERE id = ? AND kind IN ('${REPO_CARD_KINDS.join("', '")}')`, id)][0]);
-}
-
-/** After a restart nothing is running (the locks are in memory): a repo
- *  card still marked 'sending' was interrupted and can be approved again. */
-export function resetInterruptedRepoCards(sql: any) {
-  sql.exec(
-    `UPDATE card SET status = 'pending', result = ? WHERE status = 'sending' AND kind IN ('${REPO_CARD_KINDS.join("', '")}')`,
-    "This was interrupted. Approve it again to finish it."
-  );
+/** Repo cards made before they carried payload._action get it (once per
+ *  start; cheap), so they are decided like every founder-only card. */
+export function migrateRepoCards(sql: any) {
+  for (const [kind, action] of [
+    [RESTORE_CARD_KIND, REPO_RESTORE_ACTION],
+    [CLONE_LINK_CARD_KIND, REPO_CLONE_LINK_ACTION]
+  ]) {
+    sql.exec(
+      "UPDATE card SET payload = json_set(payload, '$._action', ?) WHERE kind = ? AND json_extract(payload, '$._action') IS NULL AND json_valid(payload)",
+      action,
+      kind
+    );
+  }
 }
 
 export interface CloneLink {
@@ -563,65 +567,32 @@ export interface CloneLink {
   expiresAt: string;
 }
 
-/** The founder approves (restore now, or make the link) or rejects a repo
- *  card. A clone link comes back in `link` only: it isn't stored. */
-export async function decideRepoCard(
-  ctx: RepoCtx,
-  id: string,
-  action: string
-): Promise<{ card: Card; link?: CloneLink & { customer: string } } | (Err & { card?: Card })> {
-  const sql = ctx.sql;
-  const card = () => formatCard([...sql.exec("SELECT * FROM card WHERE id = ?", id)][0], ctx.companySlug);
-  const row = [...sql.exec(`SELECT * FROM card WHERE id = ? AND kind IN ('${REPO_CARD_KINDS.join("', '")}')`, id)][0] as any;
-  if (!row) return fail("Card not found");
-  let p: { repo?: string; commit?: string; customer?: string; days?: number } = {};
-  try {
-    p = JSON.parse(row.payload || "{}");
-  } catch {}
-  const repo = getRow(sql, String(p.repo || ""));
-  // A restore 'sending' with nothing running for that repo: interrupted, so
-  // pending again (a clone link is reset on restart, resetInterruptedRepoCards)
-  if (row.kind === RESTORE_CARD_KIND && row.status === "sending" && !(repo && locks.has(repo.artifact_name))) {
-    sql.exec("UPDATE card SET status = 'pending' WHERE id = ? AND status = 'sending'", id);
-    row.status = "pending";
-  }
-  if (row.status !== "pending") return { error: `This card was already handled (${row.status}).`, card: card() };
-  const move = (from: string, status: string, result: string | null) =>
-    [...sql.exec(
-      "UPDATE card SET status = ?, decided_at = ?, result = ? WHERE id = ? AND status = ? RETURNING id",
-      status,
-      status === "pending" || status === "sending" ? null : new Date().toISOString(),
-      result,
-      id,
-      from
-    )].length > 0;
-  const raced = () => ({ error: "This card was just handled by someone else.", card: card() });
-  if (action === "reject") return move("pending", "rejected", null) ? { card: card() } : raced();
-  if (action !== "approve") return fail("action must be approve or reject");
-  if (!repo) {
-    move("pending", "rejected", "The repo no longer exists.");
-    return { error: "The repo no longer exists.", card: card() };
-  }
-  if (!move("pending", "sending", null)) return raced();
-
-  if (row.kind === CLONE_LINK_CARD_KIND) {
-    const link = await mintCloneLink(ctx, repo, Number(p.days) || 14);
-    if ("error" in link) {
-      move("sending", "pending", link.error);
-      return { error: link.error, card: card() };
+/** What approving a restore or clone-link card does (only the founder's
+ *  dashboard passes these to decideCard). A clone link comes back in
+ *  `reply` only: it is never stored and never reaches the AI. */
+export function repoCardActions(ctx: RepoCtx): CardActions {
+  const repoOf = (p: Record<string, unknown>) => getRow(ctx.sql, String(p.repo || ""));
+  return {
+    [REPO_RESTORE_ACTION]: async (p) => {
+      const repo = repoOf(p);
+      if (!repo) return { error: "The repo no longer exists.", close: true };
+      const out = await serialized(repo.artifact_name, () => restoreRow(ctx, repo.name, String(p.commit || "")));
+      if ("error" in out) return { error: out.error };
+      return { result: out.summary, status: "done" };
+    },
+    [REPO_CLONE_LINK_ACTION]: async (p) => {
+      const repo = repoOf(p);
+      if (!repo) return { error: "The repo no longer exists.", close: true };
+      const link = await mintCloneLink(ctx, repo, Number(p.days) || 14);
+      if ("error" in link) return { error: link.error };
+      const customer = String(p.customer || "the customer");
+      return {
+        result: `Link created for ${customer}, works until ${link.expiresAt.slice(0, 10)}. It is only shown once; make a new one if it gets lost.`,
+        status: "done",
+        reply: { link: { ...link, customer } }
+      };
     }
-    const customer = String(p.customer || "the customer");
-    move("sending", "done", `Link created for ${customer}, works until ${link.expiresAt.slice(0, 10)}. It is only shown once; make a new one if it gets lost.`);
-    return { card: card(), link: { ...link, customer } };
-  }
-
-  const out = await serialized(repo.artifact_name, () => restoreRow(ctx, repo.name, String(p.commit || "")));
-  if ("error" in out) {
-    move("sending", "pending", out.error.slice(0, 1000));
-    return { error: out.error, card: card() };
-  }
-  move("sending", "done", out.summary);
-  return { card: card() };
+  };
 }
 
 async function restoreRow(ctx: RepoCtx, name: string, hash: string): Promise<{ summary: string } | Err> {

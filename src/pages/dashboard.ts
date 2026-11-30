@@ -1,5 +1,6 @@
 import { Company, escapeHtml } from "../types";
 import { needsYouHTML, pendingCount, NEEDS_YOU_CSS, NEEDS_YOU_SCRIPT } from "./needs-you";
+import { appsCardHTML, APPS_SCRIPT } from "./apps-card";
 import { reposHTML, REPOS_CSS, REPOS_SCRIPT } from "./repos";
 
 function dataCard(
@@ -168,6 +169,7 @@ export function dashboardHTML(
                 </div>
               </div>` : ''}
               ${websiteCard(companyData.site, `${protocol}://${escapeHtml(selectedCompany.slug)}.${baseDomain}`, `${escapeHtml(selectedCompany.slug)}.${baseDomain}`, cIdSafe, companyData.customDomain, !!billing?.hasActiveSubscription && !selectedCompanyOverLimit)}
+              ${appsCardHTML(companyData.apps, protocol, baseDomain, selectedCompany.slug)}
               ${dataCard(`Email`, companyData.emails.slice(0, 3), (e: any) => { const out = e.from_addr.toLowerCase().endsWith('@openpolsia.com'); return `<a href="/dashboard/${cIdSafe}/emails#${escapeHtml(e.id)}" class="item-link"><span class="email-dir">${out ? '→' : '←'}</span> <strong>${escapeHtml(e.subject)}</strong><div class="item-meta">${out ? 'To' : 'From'}: ${escapeHtml(out ? e.to_addr : e.from_addr)}</div></a>`; }, `/dashboard/${cIdSafe}/emails`)}
             </div>
           </div>`
@@ -1153,6 +1155,8 @@ ${REPOS_CSS}
 
     // --- "Needs you" cards ---
 ${NEEDS_YOU_SCRIPT}
+    // --- Apps ---
+${APPS_SCRIPT}
     // --- Git repos ("Code") ---
 ${REPOS_SCRIPT}
     // --- SSE auto-update ---
@@ -1350,7 +1354,7 @@ ${REPOS_SCRIPT}
           el.innerHTML = '<div class="columns">'
             + '<div class="col">' + tasksHtml + '</div>'
             + '<div class="col">' + docsHtml + renderRepos(data.repos) + '</div>'
-            + '<div class="col">' + needsYouHtml + billingCardHtml + linksHtml + emailsHtml + '</div>'
+            + '<div class="col">' + needsYouHtml + billingCardHtml + linksHtml + renderApps(data.apps) + emailsHtml + '</div>'
             + '</div>';
           restoreCardState(cardState);
           var domainInput = document.getElementById('domain-input');

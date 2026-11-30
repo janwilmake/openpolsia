@@ -12,6 +12,7 @@ import {
   pendingCardCount,
   MAX_PENDING_CARDS,
   MAX_PENDING_EMAIL_REPLIES,
+  resetInterruptedActionCards,
   type CardEdits
 } from "./cards";
 import { sendCompanyEmail, mailQuotaLeft, shortHash, MAIL_QUOTA_TABLE_SQL } from "./mail";
@@ -21,7 +22,8 @@ import { reserveDailyCap } from "./caps";
 const CONFIRMATIONS_PER_IP_PER_DAY = 2;
 import { acquireAiSlot, releaseAiSlot, isRateLimitError, slotRetryDelayMs, RATE_LIMIT_BACKOFF_MS } from "./slots";
 import { DOC_LIST_COLUMNS } from "./images";
-import { REPO_TABLE_SQL, listRepos, cloneLink, revokeCloneLinks, isRepoCard, decideRepoCard, resetInterruptedRepoCards, deleteAllRepos, type RepoCtx } from "./repos";
+import { CompanyApps, ensureAppTables, validAppName } from "./apps";
+import { REPO_TABLE_SQL, listRepos, cloneLink, revokeCloneLinks, repoCardActions, migrateRepoCards, deleteAllRepos, type RepoCtx } from "./repos";
 
 const WEEKLY_UPDATE_TITLE = "Weekly update for the founder";
 // The first version, without cards: unchanged copies are updated in ensureInit
@@ -49,6 +51,19 @@ This daily task only runs when emails are waiting, while the company has an acti
 
 export class CompanyDO extends DurableObject<Env> {
   private initialized = false;
+  private _apps?: CompanyApps;
+
+  /** The company's apps (see apps.ts). */
+  private get apps(): CompanyApps {
+    return (this._apps ??= new CompanyApps({
+      sql: this.ctx.storage.sql,
+      state: this.ctx,
+      env: this.env,
+      companyId: async () => ((await this.ctx.storage.get("companyId")) as string) || this.ctx.id.toString(),
+      isPaid: () => this.isTrialOrPaid(),
+      onChange: () => this.notifySSE("update", { type: "app" })
+    }));
+  }
   private sseWriters = new Set<WritableStreamDefaultWriter>();
 
   private notifySSE(event: string, data?: any) {
@@ -158,6 +173,7 @@ export class CompanyDO extends DurableObject<Env> {
       );
     `);
     sql.exec(CARD_TABLE_SQL);
+    ensureAppTables(sql);
     sql.exec(REPO_TABLE_SQL);
     sql.exec(MAIL_QUOTA_TABLE_SQL);
     sql.exec(`CREATE TABLE IF NOT EXISTS signup_ip (
@@ -236,8 +252,10 @@ export class CompanyDO extends DurableObject<Env> {
       );
       await this.ctx.storage.put("emailOriginBackfilled", true);
     }
-    // Git repo cards interrupted by the restart (see repos.ts)
-    resetInterruptedRepoCards(sql);
+    // Founder-only cards (payload._action: apps, Git restores and clone
+    // links) interrupted by the restart can be approved again
+    migrateRepoCards(sql);
+    resetInterruptedActionCards(sql);
     // A reply that was being sent when the object restarted: back to the
     // founder (the email table shows whether it went out)
     sql.exec(
@@ -283,10 +301,27 @@ export class CompanyDO extends DurableObject<Env> {
       sql.exec("DELETE FROM card");
       sql.exec("DELETE FROM mail_quota");
       sql.exec("DELETE FROM signup_ip");
+      this.apps.destroyAll();
       // Its Git repos go too (Artifacts storage is billed)
       await deleteAllRepos(sql, this.env.ARTIFACTS);
       await this.ctx.storage.deleteAll();
       return Response.json({ ok: true });
+    }
+
+    // --- Apps (see apps.ts). /app-serve is internal: the worker forwards
+    // requests for <app>--<slug>.openpolsia.com; the owner proxy blocks it ---
+    if (url.pathname === "/app-serve") {
+      return this.apps.serveFromWorker(request);
+    }
+    if (url.pathname === "/apps" && request.method === "GET") {
+      return Response.json({ apps: this.apps.list(await this.slug(request)) });
+    }
+    // Admin kill switch (internal: the admin API calls it, the owner proxy blocks /apps/)
+    const appToggle = url.pathname.match(/^\/apps\/([^/]+)\/(disable|enable)$/);
+    if (appToggle && request.method === "POST" && validAppName(appToggle[1])) {
+      const b = await request.json<{ reason?: string }>().catch(() => ({}) as { reason?: string });
+      const out = this.apps.setDisabled(appToggle[1], appToggle[2] === "disable", b.reason);
+      return Response.json(out, { status: out.error ? 404 : 200 });
     }
 
     // --- Company website: visitor counts and sign-ups (called by the worker
@@ -537,8 +572,9 @@ export class CompanyDO extends DurableObject<Env> {
       const logs = [...sql.exec("SELECT * FROM chat_message WHERE type IN ('tool_call', 'tool_result') ORDER BY created_at DESC")];
       const site = siteSummary(sql, 7, 5);
       const cards = listCards(sql, await this.slug(request));
+      const apps = this.apps.list(await this.slug(request));
       const repos = listRepos(sql);
-      return Response.json({ documents, tasks, chat, emails, logs, site, cards, repos });
+      return Response.json({ documents, tasks, chat, emails, logs, site, cards, repos, apps });
     }
 
     // --- "Needs you" cards (see cards.ts) ---
@@ -550,16 +586,6 @@ export class CompanyDO extends DurableObject<Env> {
     if (cardMatch && request.method === "POST") {
       const b = await request.json<{ action?: string; edits?: CardEdits; answer?: string }>().catch(() => ({}) as any);
       const edits = b.edits && typeof b.edits === "object" ? b.edits : undefined;
-      // Git repo cards (restore, clone link; see repos.ts): decided here,
-      // without the AI. A clone link is in this response only, never stored.
-      if (isRepoCard(sql, cardMatch[1])) {
-        if (cardMatch[2] === "edit") return Response.json({ error: "This card can't be edited." }, { status: 400 });
-        const out = await decideRepoCard(await this.repoCtx(request), cardMatch[1], String(b.action || ""));
-        this.notifySSE("update", { type: "card" });
-        if ("error" in out) return Response.json(out, { status: 400 });
-        this.notifySSE("update", { type: "document" });
-        return Response.json(out);
-      }
       if (cardMatch[2] === "edit") {
         const out = editCard(sql, await this.slug(request), cardMatch[1], edits || {});
         if ("error" in out) return Response.json(out, { status: 400 });
@@ -576,7 +602,10 @@ export class CompanyDO extends DurableObject<Env> {
         cardMatch[1],
         String(b.action || ""),
         edits,
-        typeof b.answer === "string" ? b.answer : undefined
+        typeof b.answer === "string" ? b.answer : undefined,
+        // Founder-only card actions (payload._action): only this handler,
+        // the founder's own decision, passes them
+        { ...this.apps.cardActions(), ...repoCardActions(await this.repoCtx(request)) }
       );
       if ("error" in out) {
         if (out.card) this.notifySSE("update", { type: "card" });
@@ -584,9 +613,12 @@ export class CompanyDO extends DurableObject<Env> {
       }
       if (out.card.kind === "email_reply") this.notifySSE("update", { type: "email" });
       this.notifySSE("update", { type: "card" });
+      // A restore changed documents
+      if (String(out.card.kind) === "restore") this.notifySSE("update", { type: "document" });
       // The AI acts on the founder's decision in a follow-up task
       if (out.followUp) await this.addTask(out.followUp.title, out.followUp.description);
-      return Response.json({ card: out.card });
+      // reply: for the founder's browser only (a clone link), never stored
+      return Response.json({ card: out.card, ...(out.reply || {}) });
     }
 
     // --- Git repos (see repos.ts): the AI creates and commits; the owner
@@ -981,6 +1013,7 @@ export class CompanyDO extends DurableObject<Env> {
         if (updates.name) await chatStorage.put("companyName", updates.name);
       },
       onDataChange: (type) => this.notifySSE("update", { type }),
+      apps: this.apps,
     };
 
     // Create a streaming placeholder message
@@ -991,6 +1024,8 @@ export class CompanyDO extends DurableObject<Env> {
     );
     this.notifySSE("update", { type: "chat" });
 
+    // The apps prompt shows the same plan limits that deploys enforce
+    await this.apps.tier();
     return { response: runOperator(opCtx, history, streamMsgId), streamMsgId };
   }
 
@@ -1291,6 +1326,7 @@ export class CompanyDO extends DurableObject<Env> {
         if (updates.name) await storage.put("companyName", updates.name);
       },
       onDataChange: (type) => this.notifySSE("update", { type }),
+      apps: this.apps,
       onTaskCreditUsed: ownerUserId ? async () => {
         await this.env.DB.prepare(
           `UPDATE user_billing SET tasks_used = tasks_used + 1 WHERE user_id = ?`
@@ -1305,6 +1341,7 @@ export class CompanyDO extends DurableObject<Env> {
       model: subscriptionActive ? PAID_MODEL : FREE_MODEL,
     };
     try {
+      await this.apps.tier();
       await executeOperatorTask(opCtx, task.id, task.title, task.description);
 
       const intervalMs = this.getRecurrenceMs(task.recurrence);
