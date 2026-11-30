@@ -66,6 +66,11 @@ export interface InboundMail {
   /** Cloudflare: the topmost Authentication-Results header (the one its MX
    *  added on top; anything below may come from the sender) */
   authResults?: string | null;
+  /** Cloudflare: where the authentication headers are (no addresses), for
+   *  the "inbound auth shape" log line (authShape) */
+  authShape?: string;
+  /** Cloudflare: "<index>:authentication-results" of the header the founder check read, or "none" */
+  authUsed?: string;
   /** Resend: SPF / DKIM / DMARC as its receiving server computed them */
   authentication?: { spf?: string | null; dkim?: string | null; dmarc?: string | null } | null;
 }
@@ -112,6 +117,23 @@ export function rawHeaders(raw: string): [string, string][] {
     if (out.length > 500) break;
   }
   return out;
+}
+
+/** The order and authors of the top 5 Authentication-Results /
+ *  ARC-Authentication-Results / ARC-Seal headers, compact and without
+ *  addresses: "index:name:authserv-id:i=N". Logged on the Cloudflare path
+ *  to see what Email Routing really writes (see CLOUDFLARE_AUTHSERV_ID). */
+export function authShape(block: [string, string][]): string {
+  const clean = (x: string) => x.toLowerCase().replace(/[^a-z0-9.=-]/g, "").slice(0, 60);
+  const out: string[] = [];
+  block.forEach(([name, value], index) => {
+    if (out.length >= 5 || !["authentication-results", "arc-authentication-results", "arc-seal"].includes(name)) return;
+    const parts = value.split(";").map((p) => p.trim());
+    const i = parts.find((p) => /^i=\d+$/i.test(p));
+    const id = name === "arc-seal" ? "" : (name === "authentication-results" ? parts[0] : parts.find((p) => p && !/^i=/i.test(p)) || "").split(/\s+/)[0];
+    out.push([index, name, clean(id || ""), i ? clean(i) : ""].filter((x) => x !== "").join(":"));
+  });
+  return out.join(",") || "none";
 }
 
 /** One Authentication-Results value passes for `domain` only when it was
@@ -289,7 +311,12 @@ export async function fromCloudflare(message: ForwardableEmailMessage): Promise<
     headers: message.headers,
     messageId: message.headers.get("message-id") || "",
     references: message.headers.get("references") || "",
-    authResults: block.find(([n]) => n === "authentication-results")?.[1] ?? null
+    authResults: block.find(([n]) => n === "authentication-results")?.[1] ?? null,
+    authShape: authShape(block),
+    authUsed: (() => {
+      const i = block.findIndex(([n]) => n === "authentication-results");
+      return i === -1 ? "none" : `${i}:authentication-results`;
+    })()
   };
 }
 

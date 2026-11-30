@@ -735,6 +735,10 @@ export default {
       message.setReject("Unknown recipient");
       return;
     }
-    await handleInboundMail(env, company, await fromCloudflare(message));
+    const mail = await fromCloudflare(message);
+    const r = await handleInboundMail(env, company, mail);
+    // Which authentication headers Email Routing writes (no addresses):
+    // the founder check trusts the topmost Authentication-Results
+    console.log(`inbound auth shape [${mail.authShape}] founder=${r.fromFounder} used=${mail.authUsed}`);
   }
 };

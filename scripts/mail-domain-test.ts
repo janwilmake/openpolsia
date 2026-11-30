@@ -934,6 +934,11 @@ await test("founder through Cloudflare: only the topmost Authentication-Results 
   assert.equal(await at([good, "From: founder@gmail.com", "From: attacker@evil.example"]), false, "two From headers");
   // A pass for a look-alike domain isn't one for gmail.com
   assert.equal(await at(["Authentication-Results: mx.cloudflare.net; dkim=pass header.d=gmail.com.evil.example; dmarc=pass header.from=xgmail.com", "From: founder@gmail.com"]), false, "look-alike");
+  // The log line's shape: order, header, authserv-id, i=; no addresses
+  const shaped = await fromCloudflare(cfMessage(["ARC-Seal: i=1; a=rsa-sha256; d=cloudflare.net; cv=none; b=xyz", "ARC-Authentication-Results: i=1; mx.cloudflare.net; dkim=pass header.d=gmail.com", good, "From: founder@gmail.com"]));
+  assert.equal(shaped.authShape, "0:arc-seal:i=1,1:arc-authentication-results:mx.cloudflare.net:i=1,2:authentication-results:mx.cloudflare.net");
+  assert.equal(shaped.authUsed, "2:authentication-results");
+  assert.ok(!/founder|gmail/.test(shaped.authShape!.replace("mx.cloudflare.net", "")));
   // The envelope must be the founder too
   assert.equal(isFromOwner(await fromCloudflare(cfMessage([good, "From: founder@gmail.com"], "bounce@evil.example")), owner), false, "other envelope");
 });
