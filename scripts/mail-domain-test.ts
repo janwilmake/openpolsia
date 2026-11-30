@@ -31,7 +31,7 @@ import {
   type MailRecord
 } from "../src/mail-domain";
 import { mailIdentity, sendCompanyEmail, MAIL_QUOTA_TABLE_SQL } from "../src/mail";
-import { handleInboundMail, handleResendInbound, isFromOwner, verifyWebhookSignature, fromResend } from "../src/inbound-mail";
+import { handleInboundMail, handleResendInbound, isFromOwner, verifyWebhookSignature, fromResend, fromCloudflare, strictFromAddress } from "../src/inbound-mail";
 import { applyMailRecords, handleCallback, startMailConnect, WORKERS_SCOPE } from "../src/domain-cloudflare";
 import { mailPanelHTML, MAIL_PANEL_CSS } from "../src/pages/mail-panel";
 import { mailDomainView } from "../src/mail-domain";
@@ -127,6 +127,8 @@ let resendCreate: (body: any) => { status: number; json: any } = () => ({ status
 let receivedEmail: any = null;
 /** Resend: GET /domains lists these */
 let resendList: any[] = [];
+/** Resend: DELETE /domains/:id fails */
+let resendDeleteFails = false;
 /** Cloudflare: existing records by name */
 let cfRecords: Record<string, any[]> = {};
 
@@ -163,7 +165,7 @@ globalThis.fetch = (async (input: any, init: any = {}) => {
     if (url.pathname === "/domains" && method === "GET") return json({ object: "list", has_more: false, data: resendList });
     if (/^\/domains\/[^/]+\/verify$/.test(url.pathname)) return json({ object: "domain", id: "x" });
     if (/^\/domains\/[^/]+$/.test(url.pathname) && method === "GET") return resendDomain ? json(resendDomain) : json({ name: "not_found" }, 404);
-    if (/^\/domains\/[^/]+$/.test(url.pathname) && method === "DELETE") return json({ deleted: true });
+    if (/^\/domains\/[^/]+$/.test(url.pathname) && method === "DELETE") return resendDeleteFails ? json({ name: "application_error" }, 500) : json({ deleted: true });
     if (url.pathname === "/emails" && method === "POST") return json({ id: "sent-" + calls.length });
     if (url.pathname.startsWith("/emails/receiving/")) return receivedEmail ? json(receivedEmail) : json({}, 404);
   }
@@ -191,6 +193,7 @@ function reset() {
   resendDomain = null;
   receivedEmail = null;
   resendList = [];
+  resendDeleteFails = false;
   cfRecords = {};
   resendCreate = (body) => ({
     status: 200,
@@ -710,7 +713,7 @@ await test("no Return-Path: the From address counts for the loop guard, so a cus
   const db = setupDb();
   const { env, doCalls } = envFor(db);
   const mail = fromResend(receivedFrom("buyer@shop.example", { headers: { from: "Buyer <buyer@shop.example>" } }), "hello@acme.com");
-  assert.equal(mail.envelopeFrom, "");
+  assert.equal(mail.envelopeFrom, null);
   const r = await handleInboundMail(env, { id: "c1", slug: "acme", user_id: "u1" }, mail);
   assert.equal(r.automated, false);
   assert.equal(doCalls.find((c) => c.path === "/emails")!.body.needs_reply, true);
@@ -737,16 +740,20 @@ await test("orphans at Resend: a timeout or 'registered already' adopts our own 
   reset();
   const db = setupDb();
   const { env } = envFor(db);
-  // POST timed out, but Resend made it: adopted (same receiving)
-  resendCreate = () => {
-    throw new Error("timeout");
+  // POST timed out, but Resend made it (or it's an old one, still verified
+  // with an earlier owner's DKIM): never adopted, deleted and made again
+  const normal = resendCreate;
+  let tries = 0;
+  resendCreate = (body) => {
+    if (++tries === 1) throw new Error("timeout");
+    return normal({ ...body });
   };
-  resendList = [{ id: "rd-old", name: "acme.com", status: "not_started", capabilities: { sending: "enabled", receiving: "enabled" } }];
-  resendDomain = { id: "rd-old", name: "acme.com", status: "not_started", capabilities: { receiving: "enabled" }, records: resendRecords(true, "not_started") };
+  resendList = [{ id: "rd-old", name: "acme.com", status: "verified", capabilities: { sending: "enabled", receiving: "enabled" } }];
   let r = await createMailDomain(env, "c1", { domain: "acme.com" });
   assert.ok(r.ok, JSON.stringify(r));
-  assert.equal((await getMailDomain(env.DB, "c1"))!.resend_domain_id, "rd-old");
-  assert.ok(!calls.some((c) => c.method === "DELETE"));
+  assert.ok(calls.some((c) => c.method === "DELETE" && c.url.endsWith("/domains/rd-old")), "the old one deleted");
+  assert.equal((await getMailDomain(env.DB, "c1"))!.resend_domain_id, "rd-acme.com", "a fresh one, not the old");
+  assert.ok(!calls.some((c) => c.method === "GET" && c.url.endsWith("/domains/rd-old")), "never read to adopt");
 
   // "registered already" in our account with other capabilities: deleted and made again
   reset();
@@ -868,6 +875,135 @@ await test("plan ended: the founder is emailed, naming the MX record to remove",
   assert.match(mails[0].body.subject, /Email on gone\.dev was removed/);
   assert.match(mails[0].body.text, /MX gone\.dev -> inbound-smtp\.us-east-1\.amazonaws\.com \(priority 10\)/);
   assert.match(mails[0].body.text, /gone@openpolsia\.com/);
+});
+
+// --- Second review ---
+
+await test("founder spoofing through Resend: display name, comment, group, two From or Return-Path headers are never the founder", () => {
+  const owner = "founder@gmail.com";
+  const auth = { spf: "fail", dkim: "pass", dmarc: "pass" }; // DMARC passes for the attacker's own domain
+  const cases: [string, Record<string, any>, boolean][] = [
+    ["quoted display name holding the address", { from: `"<founder@gmail.com>" <attacker@evil.example>`, "return-path": "<founder@gmail.com>" }, false],
+    ["unquoted display name holding the address", { from: `founder@gmail.com <attacker@evil.example>`, "return-path": "<founder@gmail.com>" }, false],
+    ["comment holding the address", { from: `attacker@evil.example (<founder@gmail.com>)`, "return-path": "<founder@gmail.com>" }, false],
+    ["two From headers, owner first", { from: [`<founder@gmail.com>`, `<attacker@evil.example>`], "return-path": "<founder@gmail.com>" }, false],
+    ["two From headers, owner last", { from: [`<attacker@evil.example>`, `<founder@gmail.com>`], "return-path": "<founder@gmail.com>" }, false],
+    ["group syntax", { from: `x:<founder@gmail.com>;, <attacker@evil.example>`, "return-path": "<founder@gmail.com>" }, false],
+    ["a list in one header", { from: `founder@gmail.com, attacker@evil.example`, "return-path": "<founder@gmail.com>" }, false],
+    ["two Return-Path headers", { from: `founder@gmail.com`, "return-path": ["<founder@gmail.com>", "<bounce@evil.example>"] }, false],
+    ["the founder", { from: `Founder <Founder@Gmail.com>`, "return-path": "<founder@gmail.com>" }, true],
+    ["the founder, quoted name", { from: `"Founder, F." <founder@gmail.com>`, "return-path": "<founder@gmail.com>" }, false],
+    ["the founder, plain", { from: `founder@gmail.com`, "return-path": "<founder@gmail.com>" }, true]
+  ];
+  for (const [name, h, want] of cases) {
+    const m = fromResend({ id: "x", from: "ignored", headers: h, authentication: auth }, "hello@acme.com");
+    assert.equal(isFromOwner(m, owner), want, name);
+  }
+  assert.equal(strictFromAddress(`"Founder" <founder@gmail.com>`), "founder@gmail.com");
+  assert.equal(strictFromAddress(`<founder@gmail.com`), "");
+});
+
+function cfMessage(headerLines: string[], envelope = "founder@gmail.com") {
+  const raw = headerLines.join("\r\n") + "\r\n\r\nHello there";
+  const headers = new Headers();
+  for (const l of headerLines) {
+    const i = l.indexOf(":");
+    if (i > 0 && !/^[ \t]/.test(l)) headers.append(l.slice(0, i).trim(), l.slice(i + 1).trim());
+  }
+  return { from: envelope, to: "acme@openpolsia.com", headers, raw } as unknown as ForwardableEmailMessage;
+}
+
+await test("founder through Cloudflare: only the topmost Authentication-Results by mx.cloudflare.net counts", async () => {
+  const owner = "founder@gmail.com";
+  const good = "Authentication-Results: mx.cloudflare.net; dkim=pass header.d=gmail.com header.s=20230601 header.b=abc; dmarc=pass header.from=gmail.com policy.dmarc=none; spf=pass (mx.cloudflare.net: domain of founder@gmail.com designates 1.2.3.4 as permitted sender) smtp.mailfrom=founder@gmail.com";
+  const bad = "Authentication-Results: mx.cloudflare.net; dkim=fail header.d=gmail.com; dmarc=fail header.from=gmail.com; spf=fail smtp.mailfrom=founder@gmail.com";
+  const at = async (lines: string[]) => isFromOwner(await fromCloudflare(cfMessage(lines)), owner);
+  assert.equal(await at([good, "Received: by mx.cloudflare.net", "From: Founder <founder@gmail.com>", "Subject: hi"]), true, "the real one");
+  // Folded over two lines, as long headers are
+  assert.equal(await at(["Authentication-Results: mx.cloudflare.net;", " dkim=pass header.d=gmail.com header.s=x;", "\tdmarc=pass header.from=gmail.com", "From: founder@gmail.com"]), true, "folded");
+  // The real one fails; the sender's own (below it) says pass
+  assert.equal(await at([bad, "From: founder@gmail.com", "Authentication-Results: mx.cloudflare.net; dkim=pass header.d=gmail.com; dmarc=pass header.from=gmail.com"]), false, "forged below");
+  // On top, but not Cloudflare's
+  assert.equal(await at(["Authentication-Results: evil.example; dkim=pass header.d=gmail.com; dmarc=pass header.from=gmail.com", bad, "From: founder@gmail.com"]), false, "other authserv-id on top");
+  // ARC results don't count (only valid with chain validation)
+  assert.equal(await at(["ARC-Authentication-Results: i=1; mx.cloudflare.net; dkim=pass header.d=gmail.com; dmarc=pass header.from=gmail.com", "From: founder@gmail.com"]), false, "ARC only");
+  // The display-name trick with a real pass for the attacker's domain
+  const evil = "Authentication-Results: mx.cloudflare.net; dkim=pass header.d=evil.example; dmarc=pass header.from=evil.example";
+  assert.equal(await at([evil, `From: "<founder@gmail.com>" <attacker@evil.example>`]), false, "display name");
+  assert.equal(await at([evil, "From: attacker@evil.example (<founder@gmail.com>)"]), false, "comment");
+  assert.equal(await at([good, "From: founder@gmail.com", "From: attacker@evil.example"]), false, "two From headers");
+  // A pass for a look-alike domain isn't one for gmail.com
+  assert.equal(await at(["Authentication-Results: mx.cloudflare.net; dkim=pass header.d=gmail.com.evil.example; dmarc=pass header.from=xgmail.com", "From: founder@gmail.com"]), false, "look-alike");
+  // The envelope must be the founder too
+  assert.equal(isFromOwner(await fromCloudflare(cfMessage([good, "From: founder@gmail.com"], "bounce@evil.example")), owner), false, "other envelope");
+});
+
+await test("Return-Path <> (a bounce) is automated; a missing one falls back to From", async () => {
+  reset();
+  const db = setupDb();
+  const { env, doCalls } = envFor(db);
+  const bounce = fromResend(receivedFrom("buyer@shop.example", { headers: { from: "Mail Delivery <buyer@shop.example>", "return-path": "<>" } }), "hello@acme.com");
+  assert.equal(bounce.envelopeFrom, "");
+  assert.equal((await handleInboundMail(env, { id: "c1", slug: "acme", user_id: "u1" }, bounce)).automated, true);
+  assert.equal(doCalls.find((c) => c.path === "/emails")!.body.needs_reply, false);
+});
+
+await test("a D1 error looking up the plan doesn't fail the inbound email (no retry, no double store)", async () => {
+  reset();
+  const db = setupDb();
+  const { env, doCalls } = envFor(db);
+  const base = env.DB;
+  env.DB = { ...base, prepare: (q: string) => (/FROM user_billing/.test(q) ? { bind: () => ({ first: async () => { throw new Error("D1 down"); } }) } : base.prepare(q)) };
+  const r = await handleInboundMail(env, { id: "c1", slug: "acme", user_id: "u1" }, fromResend(receivedFrom("u1@founder.example"), "hello@acme.com"), { background: true });
+  assert.equal(r.fromFounder, true);
+  assert.equal(doCalls.find((c) => c.path === "/inbound/founder-email")!.body.inactive, false);
+});
+
+await test("a failed delete at Resend is queued and tried again; an orphan is never adopted while its delete fails", async () => {
+  reset();
+  const db = setupDb();
+  const { env } = envFor(db);
+  db.prepare(`INSERT INTO mail_domain (company_id, domain, resend_domain_id, local_part, status, receiving, created_at) VALUES ('c3', 'gone.dev', 'rd-3', 'hello', 'verified', 1, '2026-11-01')`).run();
+  resendDeleteFails = true;
+  await sweepMailDomains(env);
+  assert.equal(await getMailDomain(env.DB, "c3"), null, "the row goes");
+  assert.deepEqual((db.prepare(`SELECT resend_domain_id FROM mail_domain_orphan`).all() as any[]).map((r) => r.resend_domain_id), ["rd-3"]);
+  // Someone types the domain while the old one is still at Resend: not adopted
+  db.prepare(`UPDATE user_billing SET subscription_status = 'active' WHERE user_id = 'u1'`).run();
+  record("gone.dev", 2, "ns1.example-dns.net.");
+  resendCreate = () => ({ status: 403, json: { name: "validation_error", message: "The gone.dev domain has been registered already." } });
+  resendList = [{ id: "rd-3", name: "gone.dev", status: "verified", capabilities: { sending: "enabled", receiving: "enabled" } }];
+  const r = await createMailDomain(env, "c1", { domain: "gone.dev" });
+  assert.ok(!r.ok, JSON.stringify(r));
+  assert.equal(await getMailDomain(env.DB, "c1"), null);
+  // The cron tries again; Resend works now: the orphan is gone
+  resendDeleteFails = false;
+  calls = [];
+  await checkMailDomains(env);
+  assert.ok(calls.some((c) => c.method === "DELETE" && c.url.endsWith("/domains/rd-3")));
+  assert.equal((db.prepare(`SELECT COUNT(*) AS n FROM mail_domain_orphan`).get() as any).n, 0);
+});
+
+await test("takeover race: when the old claim got verified meanwhile, nothing is deleted (not in D1, not at Resend)", async () => {
+  reset();
+  const db = setupDb();
+  const { env } = envFor(db);
+  assert.ok((await createMailDomain(env, "c2", { domain: "acme.com" })).ok);
+  db.prepare(`INSERT INTO custom_domain (hostname, company_id, zone, active_at) VALUES ('www.acme.com', 'c1', 'acme.com', '2026-11-01')`).run();
+  // The proof lookup is the moment in between: c2's claim gets verified there
+  const base = env.DB;
+  env.DB = {
+    ...base,
+    prepare: (q: string) => {
+      if (/FROM custom_domain/.test(q)) db.prepare(`UPDATE mail_domain SET status = 'verified' WHERE company_id = 'c2'`).run();
+      return base.prepare(q);
+    }
+  };
+  calls = [];
+  const r = await createMailDomain(env, "c1", { domain: "acme.com" });
+  assert.ok(!r.ok && r.status === 409, JSON.stringify(r));
+  assert.equal((await getMailDomain(base, "c2"))!.status, "verified");
+  assert.ok(!calls.some((c) => c.method === "DELETE"), "nothing deleted at Resend");
 });
 
 // --- Plan ---

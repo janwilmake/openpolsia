@@ -7,11 +7,16 @@
 // Both become an InboundMail and go to handleInboundMail:
 // 1. The email is stored in the company's inbox (the AI sees mail from
 //    outside only inside untrusted markers).
-// 2. An email from the founder (isFromOwner: the address and the
-//    sender's authentication must match; through Resend that means DMARC
-//    pass) is an instruction: a chat turn, answered by email in the same
-//    thread (/inbound/founder-email; from the webhook the company runs it in
-//    the background, so the webhook answers right away).
+// 2. An email from the founder (isFromOwner) is an instruction: a chat
+//    turn, answered by email in the same thread (/inbound/founder-email;
+//    from the webhook the company runs it in the background, so the webhook
+//    answers right away). Strict, and when in doubt it's not the founder:
+//    exactly one From header that is exactly "addr" or "Name <addr>" (no
+//    address, quote, comment, group or list in the name), the envelope
+//    sender the same address, and the sender authenticated for the owner's
+//    domain: through Cloudflare by the topmost Authentication-Results
+//    header only, written by mx.cloudflare.net (a sender can add its own
+//    below it; ARC results are ignored); through Resend by DMARC pass.
 // 3. Automated mail (auto-replies, bounces, lists, and the company's own
 //    addresses: <slug>@openpolsia.com and its own-domain address) is never
 //    answered and never waits for a reply, so nothing can loop.
@@ -20,9 +25,12 @@
 // svix-signature; RESEND_WEBHOOK_SECRET, whsec_...) is checked with
 // WebCrypto, timestamps older than 5 minutes are refused. Only
 // email.received counts. The payload has no body or headers, so the email
-// is fetched from Resend's receiving API. Routing uses only the To and Cc
-// addresses (not Bcc or received_for, which come from forgeable Received
-// headers); each company addressed gets the email once. Resend retries webhooks: the
+// is fetched from Resend's receiving API. A company gets it only when one
+// of the To or Cc addresses is at one of our verified, receiving domains
+// (To and Cc are written by the sender too: what makes it safe is that the
+// domain must be ours). received_for is ignored (Resend takes it from
+// Received headers), and so is Bcc: mail that reaches us only by Bcc or a
+// mailing list isn't delivered. Each company gets the email once. Resend retries webhooks: the
 // email id is claimed in D1 (mail_inbound_seen) first, so it's handled once;
 // when something fails before it's stored, the claim is given back and the
 // webhook answers 5xx, so Resend tries again.
@@ -39,10 +47,14 @@ export interface HeaderGetter {
 
 /** One inbound email, wherever it came from. */
 export interface InboundMail {
-  /** The From header as sent */
+  /** The (first) From header as sent, for the inbox */
   from: string;
-  /** The envelope sender (MAIL FROM; Resend: the Return-Path) */
-  envelopeFrom: string;
+  /** Every From header value (founder detection needs exactly one) */
+  fromHeaders: string[];
+  /** The envelope sender (MAIL FROM; Resend: the Return-Path). "" for the
+   *  null sender of a bounce (<>); null when unknown (no Return-Path, or more
+   *  than one) */
+  envelopeFrom: string | null;
   /** The company address it was sent to */
   to: string;
   /** Decoded, one line */
@@ -51,37 +63,91 @@ export interface InboundMail {
   headers: HeaderGetter;
   messageId: string;
   references: string;
-  /** SPF / DKIM / DMARC as the receiving server computed them (Resend).
-   *  Absent: read the Authentication-Results headers (Cloudflare). */
+  /** Cloudflare: the topmost Authentication-Results header (the one its MX
+   *  added on top; anything below may come from the sender) */
+  authResults?: string | null;
+  /** Resend: SPF / DKIM / DMARC as its receiving server computed them */
   authentication?: { spf?: string | null; dkim?: string | null; dmarc?: string | null } | null;
 }
 
-/** True only when an inbound email really comes from the founder: the
- *  envelope sender and the From address must both be exactly the owner's
- *  address, and the sender must be authenticated for the owner's domain.
- *  Cloudflare: DKIM (header.d) or SPF (smtp.mailfrom) pass for that domain
- *  in Authentication-Results. Resend: DMARC must pass. Resend's spf and dkim
- *  results don't say for which domain they passed (a valid signature of any
- *  domain is "pass"), so only DMARC, which is aligned with the From domain,
- *  proves it. Anything else (a founder's domain without a DMARC policy too)
- *  is treated as a normal, untrusted email. */
-export function isFromOwner(mail: Pick<InboundMail, "from" | "envelopeFrom" | "headers" | "authentication">, ownerEmail: string): boolean {
-  const owner = ownerEmail.trim().toLowerCase();
-  const envelope = (mail.envelopeFrom || "").trim().toLowerCase();
-  const fromHeader = (mail.from || "").toLowerCase();
-  const fromAddr = (fromHeader.match(/<([^<>\s]+@[^<>\s]+)>/)?.[1] || fromHeader.trim()).replace(/^mailto:/, "");
-  if (!owner || envelope !== owner || fromAddr !== owner) return false;
-  if (mail.authentication) return mail.authentication.dmarc === "pass";
-  const domain = owner.split("@")[1];
-  const auth = [mail.headers.get("authentication-results"), mail.headers.get("arc-authentication-results")]
-    .filter(Boolean)
-    .join(" ; ")
-    .toLowerCase();
+/** The authserv-id of Cloudflare Email Routing's MX in its authentication
+ *  results (as in its ARC-Authentication-Results: "i=1; mx.cloudflare.net; ...") */
+export const CLOUDFLARE_AUTHSERV_ID = "mx.cloudflare.net";
+
+const LOCAL_DOMAIN = "[^\\s@<>()\\[\\],:;\"\\\\]+@[^\\s@<>()\\[\\],:;\"\\\\]+";
+
+/** The address of a From value that is exactly "addr", "<addr>" or
+ *  "Name <addr>" / "\"Name\" <addr>" with a plain name (no @, < >, quotes
+ *  inside, ( ), commas, colons or semicolons); else "" (a display name or
+ *  comment holding an address, a group, a list: not trusted). */
+export function strictFromAddress(value: unknown): string {
+  const v = typeof value === "string" ? value.trim() : "";
+  if (!v || v.length > 400) return "";
+  let m = v.match(new RegExp(`^<?(${LOCAL_DOMAIN})>?$`));
+  if (m && (v.startsWith("<") === v.endsWith(">"))) return m[1].toLowerCase();
+  m = v.match(new RegExp(`^(?:"([^"@<>(),:;\\\\]*)"|([^"@<>(),:;\\\\]*?))\\s*<(${LOCAL_DOMAIN})>$`));
+  return m ? m[3].toLowerCase() : "";
+}
+
+/** The Return-Path / envelope value: the address, "" for <>, null when it
+ *  isn't exactly one plain address. */
+export function envelopeAddress(value: unknown): string | null {
+  const v = typeof value === "string" ? value.trim() : "";
+  if (/^<\s*>$/.test(v)) return "";
+  const m = v.match(new RegExp(`^<?(${LOCAL_DOMAIN})>?$`));
+  return m && v.startsWith("<") === v.endsWith(">") ? m[1].toLowerCase() : null;
+}
+
+/** The header block of a raw message: [lowercase name, unfolded value], top first. */
+export function rawHeaders(raw: string): [string, string][] {
+  const end = raw.search(/\r?\n\r?\n/);
+  const block = end === -1 ? raw : raw.slice(0, end);
+  const out: [string, string][] = [];
+  for (const line of block.split(/\r?\n/)) {
+    if (/^[ \t]/.test(line) && out.length) out[out.length - 1][1] += " " + line.trim();
+    else {
+      const i = line.indexOf(":");
+      if (i > 0) out.push([line.slice(0, i).trim().toLowerCase(), line.slice(i + 1).trim()]);
+    }
+    if (out.length > 500) break;
+  }
+  return out;
+}
+
+/** One Authentication-Results value passes for `domain` only when it was
+ *  written by Cloudflare's MX and, in it, DMARC passed for header.from of
+ *  that domain, or DKIM (header.d / header.i) or SPF (smtp.mailfrom) passed
+ *  for that domain. Comments in parentheses are ignored. */
+export function cloudflareAuthPasses(value: string | null | undefined, domain: string): boolean {
+  if (!value || !domain) return false;
+  let v = value.toLowerCase();
+  for (let i = 0; i < 3; i++) v = v.replace(/\([^()]*\)/g, " ");
+  const parts = v.split(";").map((x) => x.trim());
+  if ((parts[0] || "").split(/\s+/)[0] !== CLOUDFLARE_AUTHSERV_ID) return false;
   const esc = domain.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  const end = "(?=[\\s;)]|$)";
-  const dkim = new RegExp(`dkim=pass[^;]*header\\.(?:d=${esc}|i=[^;\\s@]*@${esc})${end}`).test(auth);
-  const spf = new RegExp(`spf=pass[^;]*smtp\\.mailfrom=[^;\\s@]*@${esc}${end}`).test(auth);
-  return dkim || spf;
+  const end = "(?=\\s|$)";
+  return parts.slice(1).some(
+    (r) =>
+      new RegExp(`^dmarc=pass\\b.*\\bheader\\.from=${esc}${end}`).test(r) ||
+      new RegExp(`^dkim=pass\\b.*\\bheader\\.(?:d=${esc}|i=[^\\s@]*@${esc})${end}`).test(r) ||
+      new RegExp(`^spf=pass\\b.*\\bsmtp\\.mailfrom=[^\\s@]*@${esc}${end}`).test(r)
+  );
+}
+
+/** True only when an inbound email really comes from the founder (see the
+ *  top of this file): exactly one strict From header and the envelope
+ *  sender both exactly the owner's address, and authenticated for the
+ *  owner's domain. Resend: DMARC pass (its spf and dkim results don't say
+ *  for which domain they passed). Cloudflare: the topmost
+ *  Authentication-Results, by mx.cloudflare.net (cloudflareAuthPasses).
+ *  Anything else (also a founder's domain without a DMARC policy, through
+ *  Resend) is a normal, untrusted email. */
+export function isFromOwner(mail: Pick<InboundMail, "fromHeaders" | "envelopeFrom" | "authResults" | "authentication">, ownerEmail: string): boolean {
+  const owner = ownerEmail.trim().toLowerCase();
+  if (!owner || mail.fromHeaders.length !== 1) return false;
+  if (strictFromAddress(mail.fromHeaders[0]) !== owner || (mail.envelopeFrom || "").toLowerCase() !== owner) return false;
+  if (mail.authentication !== undefined) return mail.authentication?.dmarc === "pass";
+  return cloudflareAuthPasses(mail.authResults, owner.split("@")[1]);
 }
 
 /** The company's own addresses: <slug>@openpolsia.com, and the one on its
@@ -114,8 +180,9 @@ export async function handleInboundMail(
   const fromFounder = !!ownerEmail && isFromOwner(mail, ownerEmail);
   // Auto-replies, bounces and the company's own mail are never answered:
   // that would loop (an out-of-office reply to our reply, and so on)
-  // Without an envelope sender (Resend without a Return-Path), the From address
-  const automated = isAutomatedEmail(mail.headers, mail.envelopeFrom || addressIn(mail.from), await ownAddresses(env.DB, company), mail.subject);
+  // Without a known envelope sender (no Return-Path) the From address counts;
+  // an empty one (<>, a bounce) is automated
+  const automated = isAutomatedEmail(mail.headers, mail.envelopeFrom ?? addressIn(mail.from), await ownAddresses(env.DB, company), mail.subject);
   const body = mail.text || "(empty)";
 
   // A customer email a person wrote waits for a reply: the daily routine
@@ -128,7 +195,7 @@ export async function handleInboundMail(
         subject: mail.subject,
         body,
         // The From header's address (what a reply goes to), else the envelope
-        from_addr: addressIn(mail.from) || mail.envelopeFrom,
+        from_addr: addressIn(mail.from) || mail.envelopeFrom || "",
         to_addr: mail.to,
         reply_to: addressIn(mail.headers.get("reply-to")) || undefined,
         // The AI sees mail from outside only inside untrusted markers
@@ -143,6 +210,8 @@ export async function handleInboundMail(
     // A chat turn, answered by email in the same thread. Drop the quoted
     // earlier conversation.
     const fresh = body.split(/\r?\n(?:On .{5,200} wrote:|-{2,} ?Original Message|>)/)[0].trim().slice(0, 4000) || body.slice(0, 4000);
+    // A failed lookup only means "not inactive": a throw would make Resend retry and store it twice
+    const inactive = await isCompanyInactive(env as Env, company.user_id, company.id).catch(() => false);
     const turn = await stub.fetch(
       new Request("https://do/inbound/founder-email", {
         method: "POST",
@@ -152,7 +221,7 @@ export async function handleInboundMail(
           subject: mail.subject,
           messageId: mail.messageId,
           references: mail.references,
-          inactive: await isCompanyInactive(env as Env, company.user_id, company.id),
+          inactive,
           ...(opts.background ? { background: true } : {})
         })
       })
@@ -206,15 +275,21 @@ export async function fromCloudflare(message: ForwardableEmailMessage): Promise<
     if (bodyStart !== -1) body = rawEmail.slice(bodyStart + 4).trim();
   }
 
+  // From the raw block: every From header, and the topmost
+  // Authentication-Results (Cloudflare's; Headers.get would join all of them)
+  const block = rawHeaders(rawEmail);
+  const fromHeaders = block.filter(([n]) => n === "from").map(([, v]) => v);
   return {
-    from: message.headers.get("from") || "",
-    envelopeFrom: message.from,
+    from: fromHeaders[0] || message.headers.get("from") || "",
+    fromHeaders,
+    envelopeFrom: envelopeAddress(message.from) ?? (String(message.from || "").trim() ? null : ""),
     to: message.to,
     subject,
     text: body,
     headers: message.headers,
     messageId: message.headers.get("message-id") || "",
-    references: message.headers.get("references") || ""
+    references: message.headers.get("references") || "",
+    authResults: block.find(([n]) => n === "authentication-results")?.[1] ?? null
   };
 }
 
@@ -276,19 +351,21 @@ export interface ResendReceivedEmail {
 /** The InboundMail of an email from Resend's receiving API, for one recipient. */
 export function fromResend(e: ResendReceivedEmail, to: string): InboundMail {
   const raw = e.headers && typeof e.headers === "object" ? e.headers : {};
-  const lower = new Map<string, string>();
+  const all = new Map<string, string[]>();
   for (const [k, v] of Object.entries(raw)) {
     if (v === null || v === undefined) continue;
-    lower.set(k.toLowerCase(), (Array.isArray(v) ? v.join(", ") : String(v)).slice(0, 8000));
+    const key = k.toLowerCase();
+    all.set(key, [...(all.get(key) || []), ...(Array.isArray(v) ? v : [v]).map((x) => String(x).slice(0, 8000))]);
   }
-  const headers: HeaderGetter = { get: (name) => lower.get(name.toLowerCase()) ?? null };
-  const from = headers.get("from") || String(e.from || "");
+  const headers: HeaderGetter = { get: (name) => all.get(name.toLowerCase())?.join(", ") ?? null };
+  const fromHeaders = all.get("from") || [];
+  const returnPath = all.get("return-path") || [];
   const text = typeof e.text === "string" && e.text.trim() ? e.text : String(e.html || "").replace(/<[^>]+>/g, "");
   return {
-    from,
-    // The Return-Path is the envelope sender; without it, nothing proves
-    // the founder sent it (isFromOwner needs both)
-    envelopeFrom: addressIn(headers.get("return-path")),
+    from: fromHeaders[0] || String(e.from || ""),
+    fromHeaders,
+    // The Return-Path is the envelope sender: exactly one, else unknown
+    envelopeFrom: returnPath.length === 1 ? envelopeAddress(returnPath[0]) : null,
     to,
     subject: decodeMimeWords(String(e.subject || headers.get("subject") || "")).replace(/[\r\n]+\s*/g, " ").trim() || "(no subject)",
     text: text.trim().slice(0, 200_000),
@@ -320,8 +397,7 @@ export async function handleResendInbound(request: Request, env: Env): Promise<R
 
   const list = (v: unknown) => (Array.isArray(v) ? v : typeof v === "string" ? [v] : []).map((x) => addressIn(String(x))).filter(Boolean);
   const d = event.data;
-  // To and Cc only: Bcc and received_for come from Received headers, which
-  // anyone can write
+  // To and Cc only, and only our verified receiving domains count (see the top)
   const targets = await companiesForRecipients(env.DB, [...list(d.to), ...list(d.cc)]);
   // Not (or no longer) a receiving domain of a company: nothing to do
   if (!targets.length) return json({ ignored: true });

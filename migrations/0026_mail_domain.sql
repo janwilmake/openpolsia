@@ -22,3 +22,12 @@ CREATE TABLE IF NOT EXISTS mail_inbound_seen (
   email_id TEXT PRIMARY KEY,            -- <Resend email id>:<company id>
   created_at TEXT NOT NULL
 );
+
+-- Domains to delete at Resend whose delete failed (plan ended, company
+-- deleted, a claim taken over, a save that failed): the 15-minute cron tries
+-- again until Resend confirms, so none stays there (still verified) without a row
+CREATE TABLE IF NOT EXISTS mail_domain_orphan (
+  resend_domain_id TEXT PRIMARY KEY,
+  domain TEXT NOT NULL,
+  created_at TEXT NOT NULL
+);

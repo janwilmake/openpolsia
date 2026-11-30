@@ -5,10 +5,13 @@
 //    domain itself (example.com; www. is dropped, other subdomains are
 //    refused) and the part before the @ (hello by default). The row is
 //    claimed in D1 first (one per company, one company per domain), then the
-//    domain is created at Resend (when Resend timed out or says the domain
+//    domain is created at Resend. When Resend timed out or says the domain
 //    is registered already, a domain of that name in our own Resend account
-//    that no row owns is adopted, or deleted and made again; nothing is left
-//    at Resend without a row). Another company's claim that never got
+//    that no row owns is deleted and made again, never adopted (it may still
+//    be verified with an earlier owner's DKIM; a new one has new keys, so
+//    new DNS records). A delete at Resend that fails is queued
+//    (mail_domain_orphan) and tried again by the cron until Resend confirms,
+//    so nothing lingers at Resend without a row. Another company's claim that never got
 //    verified can be taken over by a company that proves the domain: its
 //    website runs on it, or Connect with Cloudflare shows the zone is theirs
 //    (the old claim is deleted at Resend). Receiving is asked for only when the
@@ -273,10 +276,38 @@ async function findAtResend(key: string, domain: string): Promise<ResendDomain |
   return (list.data?.data || []).find((d) => String(d?.name || "").toLowerCase() === domain && typeof d.id === "string") || null;
 }
 
+/** Delete a domain at Resend. When Resend fails it's queued
+ *  (mail_domain_orphan) and the cron tries again (retryOrphans); false then. */
+export async function deleteAtResend(env: Pick<Env, "DB" | "RESEND_API_KEY">, id: string, domain: string): Promise<boolean> {
+  const r = await resendApi(env.RESEND_API_KEY, "DELETE", `/domains/${encodeURIComponent(id)}`);
+  if (r.ok || r.status === 404) {
+    await env.DB.prepare(`DELETE FROM mail_domain_orphan WHERE resend_domain_id = ?`).bind(id).run().catch(() => null);
+    return true;
+  }
+  console.log("resend domain delete failed, queued", r.status);
+  await env.DB.prepare(`INSERT INTO mail_domain_orphan (resend_domain_id, domain, created_at) VALUES (?, ?, ?) ON CONFLICT(resend_domain_id) DO NOTHING`)
+    .bind(id, domain, new Date().toISOString())
+    .run()
+    .catch((e) => console.log("mail domain orphan queue failed", String(e).slice(0, 120)));
+  return false;
+}
+
+/** The cron: deletes at Resend that failed before, again. */
+export async function retryOrphans(env: Pick<Env, "DB" | "RESEND_API_KEY">): Promise<void> {
+  const { results } = await env.DB.prepare(`SELECT resend_domain_id, domain FROM mail_domain_orphan ORDER BY created_at LIMIT 10`).all<{ resend_domain_id: string; domain: string }>();
+  for (const o of results) {
+    // Never one a row took meanwhile
+    const owned = await env.DB.prepare(`SELECT 1 AS ok FROM mail_domain WHERE resend_domain_id = ?`).bind(o.resend_domain_id).first();
+    if (owned) await env.DB.prepare(`DELETE FROM mail_domain_orphan WHERE resend_domain_id = ?`).bind(o.resend_domain_id).run();
+    else await deleteAtResend(env, o.resend_domain_id, o.domain);
+  }
+}
+
 /** Create the domain at Resend. When Resend timed out or says it's
  *  registered already, the domain may be in our own account (an earlier
- *  attempt): adopt it when no row owns it and it receives as wanted, else
- *  delete it and create it again. */
+ *  attempt, or a delete that failed). That one is never adopted: it may
+ *  still be verified with an earlier owner's DKIM keys. When no row owns it,
+ *  it's deleted and the domain made again (new keys, new DNS records). */
 async function createAtResend(
   env: Pick<Env, "DB" | "RESEND_API_KEY">,
   domain: string,
@@ -293,14 +324,7 @@ async function createAtResend(
   if (!found) return { ok: false, status, message };
   const owned = await env.DB.prepare(`SELECT 1 AS ok FROM mail_domain WHERE resend_domain_id = ?`).bind(found.id).first();
   if (owned) return { ok: false, status: 409, message: "owned by a row" };
-  if ((found.capabilities?.receiving === "enabled") === receive) {
-    // Ours from an earlier attempt: take it (with its records)
-    const full = await resendApi<ResendDomain>(env.RESEND_API_KEY, "GET", `/domains/${encodeURIComponent(found.id)}`);
-    if (full.ok && full.data?.id) return { ok: true, data: full.data };
-    return { ok: false, status: full.ok ? 502 : full.status, message: full.ok ? "no domain" : full.message };
-  }
-  const del = await resendApi(env.RESEND_API_KEY, "DELETE", `/domains/${encodeURIComponent(found.id)}`);
-  if (!del.ok && del.status !== 404) return { ok: false, status: del.status, message: del.message };
+  if (!(await deleteAtResend(env, found.id, domain))) return { ok: false, status: 502, message: "the old domain couldn't be deleted" };
   const again = await resendApi<ResendDomain>(env.RESEND_API_KEY, "POST", "/domains", body);
   if (again.ok && again.data?.id) return { ok: true, data: again.data };
   return { ok: false, status: again.ok ? 502 : again.status, message: again.ok ? "no domain id" : again.message };
@@ -341,14 +365,21 @@ export async function createMailDomain(
           takeover: true
         };
       }
-      // Theirs never got verified, and this company proved the domain: their claim goes (at Resend too)
-      if (taken.resend_domain_id) {
-        const del = await resendApi(env.RESEND_API_KEY, "DELETE", `/domains/${encodeURIComponent(taken.resend_domain_id)}`);
-        if (!del.ok && del.status !== 404) return { ok: false, error: "Resend couldn't free the domain right now. Please try again.", status: 502 };
-      }
-      console.log("mail domain claim taken over");
     }
-    await env.DB.prepare(`DELETE FROM mail_domain WHERE domain = ? AND company_id = ? AND status != 'verified'`).bind(domain, taken.company_id).run();
+    // Theirs never got verified (pending, this company proved the domain;
+    // or failed): the row goes first, only in the state we checked (not
+    // verified or made again meanwhile), and only when it really went, its
+    // domain at Resend too
+    const gone = await env.DB.prepare(`DELETE FROM mail_domain WHERE domain = ? AND company_id = ? AND status = ? RETURNING resend_domain_id`)
+      .bind(domain, taken.company_id, taken.status)
+      .first<{ resend_domain_id: string | null }>();
+    if (!gone) {
+      const still = await env.DB.prepare(`SELECT status FROM mail_domain WHERE domain = ?`).bind(domain).first<{ status: string }>();
+      if (still) return { ok: false, error: "That domain is already used for email by another company.", status: 409 };
+    } else {
+      if (taken.status === "pending") console.log("mail domain claim taken over");
+      if (gone.resend_domain_id) await deleteAtResend(env, gone.resend_domain_id, domain);
+    }
   }
   if (mine) await env.DB.prepare(`DELETE FROM mail_domain WHERE company_id = ? AND status = 'failed'`).bind(companyId).run();
 
@@ -406,8 +437,7 @@ export async function createMailDomain(
       return false;
     });
   if (!saved) {
-    const del = await resendApi(env.RESEND_API_KEY, "DELETE", `/domains/${encodeURIComponent(resendId)}`);
-    if (!del.ok && del.status !== 404) console.log("resend domain delete after failed save failed", del.status);
+    await deleteAtResend(env, resendId, domain);
     await unclaim().catch(() => null);
     return { ok: false, error: "Something changed while we set it up. Please try again.", status: 409 };
   }
@@ -444,10 +474,12 @@ export async function removeMailDomain(
   const row = await getMailDomain(env.DB, companyId);
   if (!row) return { ok: true };
   if (row.resend_domain_id) {
-    const r = await resendApi(env.RESEND_API_KEY, "DELETE", `/domains/${encodeURIComponent(row.resend_domain_id)}`);
-    if (!r.ok && r.status !== 404) {
-      console.log("resend domain delete failed", r.status, force ? "(row removed anyway)" : "");
-      if (!force) return { ok: false, error: "Resend couldn't remove the domain right now. Please try again.", status: 502 };
+    if (force) {
+      // The row goes now; a failed delete at Resend is queued and tried again
+      await deleteAtResend(env, row.resend_domain_id, row.domain);
+    } else {
+      const r = await resendApi(env.RESEND_API_KEY, "DELETE", `/domains/${encodeURIComponent(row.resend_domain_id)}`);
+      if (!r.ok && r.status !== 404) return { ok: false, error: "Resend couldn't remove the domain right now. Please try again.", status: 502 };
     }
   }
   await env.DB.prepare(`DELETE FROM mail_domain WHERE company_id = ? AND domain = ?`).bind(companyId, row.domain).run();
@@ -534,11 +566,13 @@ export async function checkMailDomain(env: Pick<Env, "DB" | "RESEND_API_KEY" | "
   return getMailDomain(env.DB, row.company_id);
 }
 
-/** The cron (every 15 minutes): pending domains, and verified ones whose
- *  receiving we asked for but isn't working yet (within the 72 hours). The
- *  longest unchecked first. */
+/** The cron (every 15 minutes): deletes at Resend that failed before
+ *  (retryOrphans), pending domains, and verified ones whose receiving we
+ *  asked for but isn't working yet (within the 72 hours). The longest
+ *  unchecked first. */
 export async function checkMailDomains(env: Pick<Env, "DB" | "RESEND_API_KEY" | "BETTER_AUTH_URL">, now = Date.now()): Promise<void> {
   if (!env.RESEND_API_KEY) return;
+  await retryOrphans(env).catch((e) => console.log("mail domain orphan retry failed", String(e).slice(0, 120)));
   const { results } = await env.DB.prepare(
     `SELECT * FROM mail_domain WHERE resend_domain_id IS NOT NULL
      AND (status = 'pending' OR (status = 'verified' AND receiving = 0 AND created_at > ?))
