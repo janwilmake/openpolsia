@@ -5,13 +5,15 @@
 // ownership-proof attack, emails and release) and runs it with Node's
 // built-in SQLite as D1. DNS is real (DNS-over-HTTPS), so it needs internet.
 import { build } from "esbuild";
-import { mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { join, dirname } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
-const dir = mkdtempSync(join(tmpdir(), "op-domains-"));
+// Inside node_modules, so the bundle finds just-bash (kept external: its
+// Node build has native optional parts; apps.ts reaches it via bash-sandbox.ts)
+mkdirSync(join(root, "node_modules/.cache"), { recursive: true });
+const dir = mkdtempSync(join(root, "node_modules/.cache/op-domains-"));
 process.chdir(root); // the test reads migrations/
 try {
   await build({
@@ -21,6 +23,7 @@ try {
     platform: "node",
     outfile: join(dir, "out.mjs"),
     logLevel: "error",
+    external: ["just-bash"],
     // apps.ts needs the Workers runtime only for its classes: a stub is enough here
     plugins: [
       {
