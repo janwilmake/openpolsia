@@ -1184,7 +1184,7 @@ export async function executeOperatorTask(
       ],
       tools,
       // Trial and paid companies run real work (apps, growth weeks): more steps
-      stopWhen: stepCountIs(ctx.subscriptionActive ? 25 : 10),
+      stopWhen: stepCountIs((ctx.paidSubscriber ?? ctx.subscriptionActive) ? 25 : 10),
       onStepFinish: () => {
         stepsDone++;
       },
