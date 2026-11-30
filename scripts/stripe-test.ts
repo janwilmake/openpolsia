@@ -1645,6 +1645,31 @@ await test("the first request after deployApp reaches the new version (plain and
   assert.match(d.body, /"v":"v2","key":true/);
 });
 
+await test("an app's redirect is its answer: testApp shows a 303 to checkout.stripe.com with its Location (never followed back into the app); webhook deliveries don't follow either", async () => {
+  // What the AI's /buy did: a Checkout Session, then a 303 to Stripe; every other path is the app's 404
+  const buy = `export default { async fetch(request, env) {
+    const u = new URL(request.url);
+    if (u.pathname === "/buy" && request.method === "POST") return Response.redirect("https://checkout.stripe.com/g/pay/cs_test_a1b2", 303);
+    if (u.pathname === "/stripe/webhook") return Response.redirect("https://example.com/elsewhere", 302);
+    if (u.pathname === "/here") return Response.redirect(new URL("/thanks", request.url).toString(), 302);
+    return new Response("This page doesn't exist", { status: 404 });
+  } };`;
+  c1.write("apps/buyer/index.js", buy);
+  c1.write("apps/buyer/openpolsia.json", JSON.stringify({ stripe: { webhook: "/stripe/webhook", events: ["checkout.session.completed"] } }));
+  assert.equal((await c1.apps.deploy({ name: "buyer" }, "acme")).error, undefined);
+  const t = (await c1.apps.test({ name: "buyer", path: "/buy", method: "POST" }, "acme")) as any;
+  assert.equal(t.status, 303, JSON.stringify(t));
+  assert.equal(t.location, "https://checkout.stripe.com/g/pay/cs_test_a1b2");
+  assert.ok(!/doesn't exist/.test(t.body));
+  // A redirect within the app isn't followed either: the 302 and where it points
+  const same = (await c1.apps.test({ name: "buyer", path: "/here" }, "acme")) as any;
+  assert.equal(same.status, 302);
+  assert.match(same.location, /\/thanks$/);
+  // A webhook delivery records the app's own status
+  const r = await c1.apps.deliverStripeEvent("buyer", "preview", JSON.stringify({ id: "evt_r", type: "checkout.session.completed" }), "acme");
+  assert.equal(r.status, 302);
+});
+
 await test("parameters are read as Stripe reads them: bracket forms can't slip past, a key sent twice is refused", async () => {
   const app = (m: string, p: string, body: string) => liveApprovalNeeded("app:shop:production", m, p, [new URLSearchParams(body)]);
   for (const body of ["[invoice_settings][default_payment_method]=pm_1", "invoice_settings[ default_payment_method ]=pm_1", "[balance]=-1", "COUPON=x", "[discounts][0][coupon]=x"]) {
