@@ -1299,7 +1299,7 @@ export class CompanyDO extends DurableObject<Env> {
       return { ok: true, emailed: false, error: out.error };
     } catch (e) {
       console.error("founder email turn failed", String(e).slice(0, 200));
-      await recordFailure(this.env.DB, ((await this.ctx.storage.get("companyId")) as string) || "unknown", "chat_failed").catch(() => {});
+      await recordFailure(this.env.DB, ((await this.ctx.storage.get("companyId")) as string) || "unknown", "chat_failed", String((e as any)?.message ?? e)).catch(() => {});
       return { ok: false, error: "failed" };
     }
   }
@@ -1557,7 +1557,7 @@ export class CompanyDO extends DurableObject<Env> {
         }
       } else {
         console.error("task failed", String(e).slice(0, 300));
-        await recordFailure(this.env.DB, companyId, "task_failed");
+        await recordFailure(this.env.DB, companyId, "task_failed", String((e as any)?.message ?? e));
         await recordTaskEvent(this.env.DB, { ...outcome, status: "failed" });
         if (intervalMs) {
           // A routine (like the weekly founder update) doesn't stop for good:
