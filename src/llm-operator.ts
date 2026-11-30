@@ -1,6 +1,7 @@
 import { streamText, generateText, tool, stepCountIs } from "ai";
 import { createAnthropic } from "@ai-sdk/anthropic";
 import { recordAiUsage, recordParallelUsage, recordFailure } from "./metrics";
+import { setRoutinePaused } from "./routines";
 
 // Claude models (pricing lives in metrics.ts):
 // - subscribers (incl. trials) get Sonnet 5.5
@@ -103,7 +104,7 @@ function buildSystemPrompt(ctx: OperatorContext): string {
   ];
   const tasks = [
     ...sql.exec(
-      "SELECT id, title, status, description, recurrence, next_run_at FROM task ORDER BY created_at DESC"
+      "SELECT id, title, status, description, recurrence, next_run_at, paused FROM task ORDER BY created_at DESC"
     )
   ];
   const emails = [
@@ -121,7 +122,7 @@ function buildSystemPrompt(ctx: OperatorContext): string {
     tasks
       .map(
         (t: any) =>
-          `  [${t.status}] ${t.title} (${t.id})${t.recurrence ? ` (${t.recurrence})` : ""}`
+          `  [${t.status}] ${t.title} (${t.id})${t.recurrence ? ` (${t.recurrence}${t.paused === 1 ? ", paused" : ""})` : ""}`
       )
       .join("\n") || "  (empty)";
   // Mail from outside: its subject only inside the untrusted markers
@@ -165,6 +166,7 @@ ${ctx.apps ? "\n" + ctx.apps.promptSection(ctx.companySlug, !!ctx.paidSubscriber
 How to help the founder:
 - Only say you did something (posted, published, listed, sent, registered, messaged, deployed) when one of your tool calls actually did it. If the founder has to do it, say so plainly and give them what they need.
 - When the work of a task is done, mark it completed with editTask (status "completed"), so the founder doesn't see it as failed.
+- Tasks with a recurrence (hourly, daily, weekly) are routines; the founder sees them under Routines on the dashboard, each with an on/off switch. A routine marked "paused" in the task list doesn't run until it's turned on again. When the founder asks to pause, stop for now, resume or turn on a routine, use editTask with paused (true or false); to remove it for good, ask first.
 - The founder has about 15 minutes a day and may have no business or AI experience. Explain simply, and steer by results (visitors, sign-ups, revenue), not by documents.
 - You can't post on social media or message people outside this company's email. For a post, propose a post card with the ready-to-use text; for a message to a specific person or group elsewhere, put it in a card (kind other) and say exactly whom to send it to, so the founder only has to click or copy and paste.
 - Outreach email to people who don't know the company yet is allowed, at most 20 emails a day per company: make every email personal and relevant to that recipient (never a mass mailing), say who you are and why you write to them, and end with one line saying they can reply "no thanks" and won't be emailed again. Respect that: never email someone again who said no.
@@ -360,7 +362,7 @@ function createTools(ctx: OperatorContext) {
 
     editTask: tool({
       description:
-        "Update an existing task's title, description, recurrence or status",
+        "Update an existing task's title, description, recurrence or status, or pause/resume a routine (a task with a recurrence)",
       inputSchema: z.object({
         id: z.string().describe("Task ID to update"),
         title: z.string().optional().describe("New title"),
@@ -373,21 +375,35 @@ function createTools(ctx: OperatorContext) {
         status: z
           .enum(["todo", "completed"])
           .optional()
-          .describe("Mark a task completed once its work is really done (for example a failed task you just finished), or todo to run it again")
+          .describe("Mark a task completed once its work is really done (for example a failed task you just finished), or todo to run it again"),
+        paused: z
+          .boolean()
+          .optional()
+          .describe("Routines only: true pauses the routine (it won't run until resumed), false turns it on again (next run one interval from now, or its planned time if that is still ahead)")
       }),
-      execute: async ({ id, title, description, recurrence, status }) => {
-        const existing = sql.exec("SELECT * FROM task WHERE id = ?", id).one() as any;
+      execute: async ({ id, title, description, recurrence, status, paused }) => {
+        const existing = sql.exec("SELECT * FROM task WHERE id = ?", id).toArray()[0] as any;
         if (!existing) return { error: "Task not found" };
+        const nextRecurrence = recurrence !== undefined ? recurrence : existing.recurrence;
+        if (paused !== undefined && !nextRecurrence) return { error: "Only routines (tasks with a recurrence) can be paused or resumed" };
         sql.exec(
-          "UPDATE task SET title = ?, description = ?, recurrence = ?, status = ? WHERE id = ?",
+          // A task that no longer repeats can't stay paused (it would never run)
+          "UPDATE task SET title = ?, description = ?, recurrence = ?, status = ?, paused = CASE WHEN ? IS NULL THEN 0 ELSE paused END WHERE id = ?",
           title ?? existing.title,
           description ?? existing.description,
-          recurrence !== undefined ? recurrence : existing.recurrence,
+          nextRecurrence,
           status ?? existing.status,
+          nextRecurrence,
           id
         );
+        let pausedNow: boolean | undefined;
+        if (paused !== undefined) {
+          const r = setRoutinePaused(sql, id, paused);
+          if (!r.ok) return { error: r.error };
+          pausedNow = r.paused;
+        }
         ctx.onDataChange?.("task");
-        return { id, updated: true };
+        return { id, updated: true, ...(pausedNow !== undefined ? { paused: pausedNow } : {}) };
       }
     }),
 

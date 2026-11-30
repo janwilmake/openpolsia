@@ -22,6 +22,7 @@ import { reserveDailyCap } from "./caps";
 const CONFIRMATIONS_PER_IP_PER_DAY = 2;
 import { acquireAiSlot, releaseAiSlot, isRateLimitError, slotRetryDelayMs, RATE_LIMIT_BACKOFF_MS } from "./slots";
 import { DOC_LIST_COLUMNS } from "./images";
+import { RUNNABLE_TASK_SQL, recurrenceMs, setRoutinePaused } from "./routines";
 import { CompanyApps, ensureAppTables, validAppName } from "./apps";
 import { REPO_TABLE_SQL, listRepos, cloneLink, revokeCloneLinks, repoCardActions, migrateRepoCards, deleteAllRepos, type RepoCtx } from "./repos";
 
@@ -194,6 +195,7 @@ export class CompanyDO extends DurableObject<Env> {
       ["task", "setup", "INTEGER NOT NULL DEFAULT 0"],
       ["task", "routine", "TEXT"],
       ["task", "attempts", "INTEGER NOT NULL DEFAULT 0"],
+      ["task", "paused", "INTEGER NOT NULL DEFAULT 0"],
       ["card", "origin", "TEXT NOT NULL DEFAULT 'operator'"],
       ["email", "reply_to", "TEXT"],
       ["email", "needs_reply", "INTEGER NOT NULL DEFAULT 0"],
@@ -265,14 +267,14 @@ export class CompanyDO extends DurableObject<Env> {
     sql.exec("UPDATE chat_message SET type = 'message' WHERE type = 'streaming'");
 
     const pending = [...sql.exec(
-      "SELECT id FROM task WHERE status = 'todo' AND (next_run_at IS NULL OR next_run_at <= ?) LIMIT 1",
+      `SELECT id FROM task WHERE ${RUNNABLE_TASK_SQL} AND (next_run_at IS NULL OR next_run_at <= ?) LIMIT 1`,
       new Date().toISOString()
     )][0];
     if (pending) {
       await this.ctx.storage.setAlarm(Date.now() + 1000);
     } else {
       const future = [...sql.exec(
-        "SELECT next_run_at FROM task WHERE status = 'todo' AND next_run_at > ? ORDER BY next_run_at ASC LIMIT 1",
+        `SELECT next_run_at FROM task WHERE ${RUNNABLE_TASK_SQL} AND next_run_at > ? ORDER BY next_run_at ASC LIMIT 1`,
         new Date().toISOString()
       )][0] as any;
       if (future) {
@@ -406,6 +408,13 @@ export class CompanyDO extends DurableObject<Env> {
       sql.exec("DELETE FROM site_visitor");
       sql.exec("DELETE FROM site_ref");
       this.notifySSE("update", { type: "site" });
+      return Response.json({ ok: true });
+    }
+
+    // Internal (blocked in the owner proxy): the company became active, or
+    // the owner left the subscription; start what waits (setup, routines)
+    if (url.pathname === "/wake" && request.method === "POST") {
+      await this.ensureAlarm();
       return Response.json({ ok: true });
     }
 
@@ -782,6 +791,24 @@ export class CompanyDO extends DurableObject<Env> {
       return Response.json({ ok: true });
     }
 
+    // POST /tasks/:id/toggle {paused} — pause or resume a routine (owner,
+    // from the dashboard's Routines tab)
+    const taskToggleMatch = url.pathname.match(/^\/tasks\/([^/]+)\/toggle$/);
+    if (taskToggleMatch && request.method === "POST") {
+      const b = await request.json<{ paused?: unknown }>().catch(() => ({} as { paused?: unknown }));
+      if (typeof b.paused !== "boolean") return Response.json({ error: "paused must be true or false" }, { status: 400 });
+      let taskId: string;
+      try {
+        taskId = decodeURIComponent(taskToggleMatch[1]);
+      } catch {
+        return Response.json({ error: "Invalid task id" }, { status: 400 });
+      }
+      const r = setRoutinePaused(sql, taskId, b.paused);
+      if (!r.ok) return Response.json({ error: r.error }, { status: r.status });
+      this.onTaskData("task");
+      return Response.json(r);
+    }
+
     // GET /chat — list all chat messages including tool calls/results
     if (url.pathname === "/chat" && request.method === "GET") {
       const messages = [...sql.exec("SELECT * FROM chat_message WHERE type IN ('message', 'tool_call', 'tool_result') ORDER BY created_at ASC")];
@@ -817,7 +844,7 @@ export class CompanyDO extends DurableObject<Env> {
       // Block chat for companies over the subscription limit
       if (request.headers.get("x-company-over-limit") === "1") {
         return Response.json(
-          { error: "This company exceeds your subscription limit. Upgrade your plan to enable chat for more companies." },
+          { error: "This company is inactive, so the chat is off. Make it active on the dashboard to use it again." },
           { status: 403 }
         );
       }
@@ -851,7 +878,7 @@ export class CompanyDO extends DurableObject<Env> {
     // chat turn like one typed on the dashboard, answered by email.
     // Internal: blocked in the owner proxy.
     if (url.pathname === "/inbound/founder-email" && request.method === "POST") {
-      const b = await request.json<{ content: string; subject: string; messageId?: string; references?: string; overLimit?: boolean }>();
+      const b = await request.json<{ content: string; subject: string; messageId?: string; references?: string; inactive?: boolean }>();
       // Awaited, so the inbound email request keeps the object alive
       return Response.json(await this.founderEmailTurn(b));
     }
@@ -1012,7 +1039,7 @@ export class CompanyDO extends DurableObject<Env> {
         if (updates.slug) await chatStorage.put("companySlug", updates.slug);
         if (updates.name) await chatStorage.put("companyName", updates.name);
       },
-      onDataChange: (type) => this.notifySSE("update", { type }),
+      onDataChange: (type) => this.onTaskData(type),
       apps: this.apps,
     };
 
@@ -1033,7 +1060,7 @@ export class CompanyDO extends DurableObject<Env> {
    *  reads the stream, so read it here), then email the reply back in the
    *  same thread. The reply stays in the chat even when the email can't go
    *  out (daily limit). */
-  private async founderEmailTurn(b: { content: string; subject: string; messageId?: string; references?: string; overLimit?: boolean }): Promise<{ ok: boolean; emailed?: boolean; error?: string }> {
+  private async founderEmailTurn(b: { content: string; subject: string; messageId?: string; references?: string; inactive?: boolean }): Promise<{ ok: boolean; emailed?: boolean; error?: string }> {
     const sql = this.ctx.storage.sql;
     try {
       const companyId = ((await this.ctx.storage.get("companyId")) as string) || "";
@@ -1049,8 +1076,9 @@ export class CompanyDO extends DurableObject<Env> {
       const content = `${subject && subject !== "(no subject)" ? `Subject: ${subject}\n\n` : ""}${String(b.content || "").slice(0, 4000)}`;
 
       let reply = "";
-      if (b.overLimit) {
-        reply = "This company exceeds your subscription limit, so I can't act on it. Upgrade your plan to enable it again.";
+      if (b.inactive) {
+        // No AI call for an inactive company: a short fixed reply
+        reply = "This company is inactive, so I can't work on it right now. Its website and apps stay online. Make it active on your dashboard (or add a company to your plan) and I'll pick up from there.";
         const now = Date.now();
         sql.exec(
           "INSERT INTO chat_message (id, role, content, source, created_at) VALUES (?, 'user', ?, 'email', ?)",
@@ -1191,12 +1219,30 @@ export class CompanyDO extends DurableObject<Env> {
   }
 
   private getRecurrenceMs(recurrence: string | null): number | null {
-    switch (recurrence) {
-      case "hourly": return 60 * 60 * 1000;
-      case "daily": return 24 * 60 * 60 * 1000;
-      case "weekly": return 7 * 24 * 60 * 60 * 1000;
-      default: return null;
+    return recurrenceMs(recurrence);
+  }
+
+  /** Make sure an alarm is set for the next runnable task (paused routines
+   *  left out), without moving an earlier alarm. Called after tasks change
+   *  outside the alarm (chat tools, the routine toggle). */
+  private async ensureAlarm() {
+    const sql = this.ctx.storage.sql;
+    const now = new Date().toISOString();
+    let at: number | null = null;
+    if ([...sql.exec(`SELECT id FROM task WHERE ${RUNNABLE_TASK_SQL} AND (next_run_at IS NULL OR next_run_at <= ?) LIMIT 1`, now)][0]) {
+      at = Date.now() + 1000;
+    } else {
+      const future = [...sql.exec(`SELECT next_run_at FROM task WHERE ${RUNNABLE_TASK_SQL} AND next_run_at > ? ORDER BY next_run_at ASC LIMIT 1`, now)][0] as any;
+      if (future) at = new Date(future.next_run_at).getTime();
     }
+    if (at === null) return;
+    const current = await this.ctx.storage.getAlarm();
+    if (current === null || current > at) await this.ctx.storage.setAlarm(at);
+  }
+
+  private onTaskData(type: string) {
+    this.notifySSE("update", { type });
+    if (type === "task") this.ensureAlarm().catch((e) => console.error("ensureAlarm failed", String(e).slice(0, 200)));
   }
 
   async alarm() {
@@ -1206,14 +1252,14 @@ export class CompanyDO extends DurableObject<Env> {
 
     // Pick the next due task: todo and either no next_run_at or next_run_at <= now
     const task = [...sql.exec(
-      "SELECT * FROM task WHERE status = 'todo' AND (next_run_at IS NULL OR next_run_at <= ?) ORDER BY created_at ASC LIMIT 1",
+      `SELECT * FROM task WHERE ${RUNNABLE_TASK_SQL} AND (next_run_at IS NULL OR next_run_at <= ?) ORDER BY created_at ASC LIMIT 1`,
       now
     )][0] as any;
 
     if (!task) {
       // No immediately runnable task — check if there's a future recurring task to wait for
       const futureTask = [...sql.exec(
-        "SELECT next_run_at FROM task WHERE status = 'todo' AND next_run_at > ? ORDER BY next_run_at ASC LIMIT 1",
+        `SELECT next_run_at FROM task WHERE ${RUNNABLE_TASK_SQL} AND next_run_at > ? ORDER BY next_run_at ASC LIMIT 1`,
         now
       )][0] as any;
 
@@ -1232,8 +1278,8 @@ export class CompanyDO extends DurableObject<Env> {
 
     // Fetch billing status
     const companyRow = await this.env.DB.prepare(
-      `SELECT user_id FROM company WHERE id = ?`
-    ).bind(companyId).first<{ user_id: string }>();
+      `SELECT user_id, active FROM company WHERE id = ?`
+    ).bind(companyId).first<{ user_id: string; active: number | null }>();
 
     const billingRow = companyRow ? await this.env.DB.prepare(
       `SELECT task_credits, tasks_used, subscription_status FROM user_billing WHERE user_id = ?`
@@ -1241,6 +1287,11 @@ export class CompanyDO extends DurableObject<Env> {
 
     const subscriptionActive = billingRow?.subscription_status === "active";
     const taskCreditsRemaining = (billingRow?.task_credits ?? 50) - (billingRow?.tasks_used ?? 0);
+
+    // A subscriber's inactive company (see plan.ts): nothing runs, no AI
+    // call, no credit, and no new alarm. Making it active (or leaving the
+    // subscription) wakes it through /wake.
+    if (subscriptionActive && companyRow && companyRow.active !== 1) return;
 
     // A redone setup only runs after the owner came back (see /data). Setup
     // tasks restarted without that go back to failed, without an AI call.
@@ -1325,7 +1376,7 @@ export class CompanyDO extends DurableObject<Env> {
         if (updates.slug) await storage.put("companySlug", updates.slug);
         if (updates.name) await storage.put("companyName", updates.name);
       },
-      onDataChange: (type) => this.notifySSE("update", { type }),
+      onDataChange: (type) => this.onTaskData(type),
       apps: this.apps,
       onTaskCreditUsed: ownerUserId ? async () => {
         await this.env.DB.prepare(
@@ -1412,7 +1463,7 @@ export class CompanyDO extends DurableObject<Env> {
     const sql = this.ctx.storage.sql;
     // Schedule next alarm: check for immediate tasks first, then future ones
     const immediate = [...sql.exec(
-      "SELECT id FROM task WHERE status = 'todo' AND (next_run_at IS NULL OR next_run_at <= ?) LIMIT 1",
+      `SELECT id FROM task WHERE ${RUNNABLE_TASK_SQL} AND (next_run_at IS NULL OR next_run_at <= ?) LIMIT 1`,
       new Date().toISOString()
     )][0];
 
@@ -1422,7 +1473,7 @@ export class CompanyDO extends DurableObject<Env> {
     }
 
     const futureTask = [...sql.exec(
-      "SELECT next_run_at FROM task WHERE status = 'todo' AND next_run_at > ? ORDER BY next_run_at ASC LIMIT 1",
+      `SELECT next_run_at FROM task WHERE ${RUNNABLE_TASK_SQL} AND next_run_at > ? ORDER BY next_run_at ASC LIMIT 1`,
       new Date().toISOString()
     )][0] as any;
 

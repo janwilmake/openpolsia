@@ -1,4 +1,5 @@
 import { createAuth } from "./auth";
+import { getPlan, isInactive, isCompanyInactive, activateCompany, syncActiveCompanies, setPreferredActivation, nextSwitchAt, NEW_COMPANY_ACTIVE_SQL } from "./plan";
 import { type Env, type Company } from "./types";
 import { dashboardHTML } from "./pages/dashboard";
 import { documentsPageHTML } from "./pages/documents";
@@ -47,24 +48,6 @@ export type { Env } from "./types";
 
 function generateId() {
   return crypto.randomUUID();
-}
-
-/** A subscribed owner with more companies than their plan covers: the
- *  newest ones (beyond the count) can't use chat. */
-async function isCompanyOverLimit(env: Env, userId: string, companyId: string): Promise<boolean> {
-  const { results: allCompanies } = await env.DB.prepare(
-    `SELECT id FROM "company" WHERE user_id = ? ORDER BY created_at ASC`
-  )
-    .bind(userId)
-    .all<{ id: string }>();
-  const companyIndex = allCompanies.findIndex((c) => c.id === companyId);
-  const userBilling = await env.DB.prepare(
-    `SELECT subscription_status, subscribed_company_count FROM user_billing WHERE user_id = ?`
-  )
-    .bind(userId)
-    .first<{ subscription_status: string; subscribed_company_count: number }>();
-  const subscribedCount = userBilling?.subscribed_company_count ?? 0;
-  return userBilling?.subscription_status === "active" && companyIndex >= subscribedCount;
 }
 
 /** True only when an inbound email really comes from the founder: the
@@ -294,15 +277,21 @@ export default {
       }
 
       if (url.pathname === "/api/billing/update-quantity" && request.method === "POST") {
-        const body = await request.json<{ quantity?: number }>();
+        const body = await request.json<{ quantity?: number; activateCompanyId?: string }>();
         const quantity = body.quantity;
         if (!quantity || quantity < 1 || quantity > 100) {
           return Response.json({ error: "Invalid quantity" }, { status: 400 });
         }
+        // New slots go to the company the founder upgraded from, then the
+        // oldest. Stored before the Stripe call, so the webhook (which may
+        // come first) and the sync below fill the same slot.
+        await setPreferredActivation(env, session.user.id, typeof body.activateCompanyId === "string" ? body.activateCompanyId : null);
         const result = await updateSubscriptionQuantity(env, session.user.id, quantity);
         if (!result.success) {
+          await setPreferredActivation(env, session.user.id, null);
           return Response.json({ error: result.error }, { status: 400 });
         }
+        await syncActiveCompanies(env, session.user.id, quantity);
         return Response.json({ ok: true, quantity });
       }
 
@@ -331,31 +320,6 @@ export default {
         return Response.json({ error: "Unauthorized" }, { status: 401 });
 
       if (request.method === "POST") {
-        // Check company limit based on subscription
-        const billing = await env.DB.prepare(
-          `SELECT subscription_status, subscribed_company_count FROM user_billing WHERE user_id = ?`
-        )
-          .bind(session.user.id)
-          .first<{ subscription_status: string; subscribed_company_count: number }>();
-
-        const subscribedCount = billing?.subscribed_company_count ?? 0;
-        const hasSubscription = billing?.subscription_status === "active";
-
-        if (hasSubscription) {
-          const { results: existing } = await env.DB.prepare(
-            `SELECT id FROM "company" WHERE user_id = ?`
-          )
-            .bind(session.user.id)
-            .all();
-
-          if (existing.length >= subscribedCount) {
-            return Response.json(
-              { error: `You can only have ${subscribedCount} company${subscribedCount === 1 ? "" : "ies"} with your current subscription. Upgrade to add more.` },
-              { status: 403 }
-            );
-          }
-        }
-
         const body = await request.json<{
           method: string;
           sourceInput?: string;
@@ -391,17 +355,21 @@ export default {
         // Ensure uniqueness by appending short id suffix
         const finalSlug = slug + "_" + id.slice(0, 4);
 
+        // A subscriber's new company is active when their plan has a free
+        // slot, else inactive: its setup waits until they make it active
+        // (see plan.ts). Decided in the INSERT itself, so two new companies
+        // at once can't both take the last slot. Free plan: NULL (n/a).
         await env.DB.prepare(
-          `INSERT INTO "company" (id, user_id, name, slug, description, method, source_input, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+          `INSERT INTO "company" (id, user_id, name, slug, description, method, source_input, created_at, active, activated_at)
+           SELECT ?2, ?1, ?3, ?4, ?5, ?6, ?5, ?7, a.v, CASE WHEN a.v = 1 THEN ?7 END FROM (SELECT ${NEW_COMPANY_ACTIVE_SQL} AS v) AS a`
         )
           .bind(
-            id,
             session.user.id,
+            id,
             name,
             finalSlug,
             body.sourceInput || null,
             body.method,
-            body.sourceInput || null,
             now
           )
           .run();
@@ -438,6 +406,26 @@ export default {
       }
 
       return new Response("Method not allowed", { status: 405 });
+    }
+
+    // --- API: Make a company active (subscribers; see plan.ts) ---
+    const activateMatch = url.pathname.match(/^\/api\/companies\/([^/]+)\/activate$/);
+    if (activateMatch && request.method === "POST") {
+      const session = await auth.api.getSession({ headers: request.headers });
+      if (!session)
+        return Response.json({ error: "Unauthorized" }, { status: 401 });
+      const body = await request.json<{ replaceCompanyId?: unknown }>().catch(() => ({} as { replaceCompanyId?: unknown }));
+      const r = await activateCompany(
+        env,
+        session.user.id,
+        activateMatch[1],
+        typeof body.replaceCompanyId === "string" ? body.replaceCompanyId : undefined
+      );
+      if (!r.ok) {
+        const { status, ...rest } = r;
+        return Response.json(rest, { status });
+      }
+      return Response.json(r);
     }
 
     // --- API: Delete a company ---
@@ -492,22 +480,10 @@ export default {
         return Response.json({ error: "Not found" }, { status: 404 });
 
       // Only companies covered by an active (trial or paid) subscription
-      const billing = await env.DB.prepare(
-        `SELECT subscription_status, subscribed_company_count FROM user_billing WHERE user_id = ?`
-      )
-        .bind(session.user.id)
-        .first<{ subscription_status: string; subscribed_company_count: number }>();
-      const subscribed = billing?.subscription_status === "active";
-      let overLimit = false;
-      if (subscribed) {
-        const { results: owned } = await env.DB.prepare(
-          `SELECT id FROM "company" WHERE user_id = ? ORDER BY created_at ASC`
-        )
-          .bind(session.user.id)
-          .all<{ id: string }>();
-        overLimit = owned.findIndex((c) => c.id === companyId) >= (billing?.subscribed_company_count ?? 0);
-      }
-      const eligible = subscribed && !overLimit;
+      // (and active: see plan.ts)
+      const plan = await getPlan(env, session.user.id);
+      const subscribed = plan.subscribed;
+      const eligible = subscribed && !isInactive(plan, company);
       const notEligible = () =>
         Response.json(
           {
@@ -558,6 +534,7 @@ export default {
       if (
         (doPath === "/tasks" && request.method === "POST") ||
         doPath.startsWith("/inbound/") ||
+        doPath === "/wake" ||
         doPath.startsWith("/app-serve") ||
         doPath.startsWith("/apps/") ||
         (doPath.startsWith("/site/") && doPath !== "/site/stats" && doPath !== "/site/leads.csv")
@@ -635,7 +612,7 @@ export default {
         return Response.json({ ok: true, resend_id: (resendData as any).id });
       }
 
-      const companyOverLimit = await isCompanyOverLimit(env, session.user.id, companyId);
+      const companyOverLimit = isInactive(await getPlan(env, session.user.id), company);
 
       // Forward to DO with company metadata headers
       const doHeaders = new Headers(request.headers);
@@ -728,16 +705,21 @@ export default {
 
       // Fetch billing status
       const billing = await env.DB.prepare(
-        `SELECT task_credits, tasks_used, subscription_status, subscribed_company_count FROM user_billing WHERE user_id = ?`
+        `SELECT task_credits, tasks_used, subscription_status, subscribed_company_count, last_company_switch_at FROM user_billing WHERE user_id = ?`
       )
         .bind(session.user.id)
-        .first<{ task_credits: number; tasks_used: number; subscription_status: string; subscribed_company_count: number }>();
+        .first<{ task_credits: number; tasks_used: number; subscription_status: string; subscribed_company_count: number; last_company_switch_at: string | null }>();
 
       const billingData = {
         hasActiveSubscription: billing?.subscription_status === "active",
         taskCredits: billing?.task_credits ?? 50,
         tasksUsed: billing?.tasks_used ?? 0,
         subscribedCompanyCount: billing?.subscribed_company_count ?? 0,
+        nextSwitchAt: nextSwitchAt({
+          subscribed: billing?.subscription_status === "active",
+          count: billing?.subscribed_company_count ?? 0,
+          lastSwitchAt: billing?.last_company_switch_at ?? null,
+        }),
       };
 
       const name = session.user.name || session.user.email;
@@ -871,7 +853,7 @@ export default {
             subject,
             messageId: message.headers.get("message-id") || "",
             references: message.headers.get("references") || "",
-            overLimit: await isCompanyOverLimit(env, company.user_id, company.id)
+            inactive: await isCompanyInactive(env, company.user_id, company.id)
           })
         })
       );

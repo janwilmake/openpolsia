@@ -2,6 +2,7 @@ import Stripe from "stripe";
 import type { Env } from "./types";
 import { recordRevenue } from "./metrics";
 import { releaseUserDomains } from "./domains";
+import { syncActiveCompanies, wakeCompany } from "./plan";
 
 export function getStripe(env: Env): Stripe {
   return new Stripe(env.STRIPE_SECRET_KEY);
@@ -198,6 +199,8 @@ export async function handleWebhook(
             )
               .bind(subId, quantity, billing.user_id)
               .run();
+            // The plan's companies become active (oldest first)
+            await syncActiveCompanies(env, billing.user_id, quantity);
           }
         }
       } else if (session.mode === "payment") {
@@ -281,6 +284,14 @@ export async function handleWebhook(
       )
         .bind(status, quantity, sub.id)
         .run();
+      // Fewer companies on the plan: the newest active ones become inactive.
+      // More: inactive ones fill the new slots (oldest first).
+      if (status === "active") {
+        const owner = await env.DB.prepare(`SELECT user_id FROM user_billing WHERE stripe_subscription_id = ?`)
+          .bind(sub.id)
+          .first<{ user_id: string }>();
+        if (owner?.user_id) await syncActiveCompanies(env, owner.user_id, quantity);
+      }
       break;
     }
 
@@ -300,6 +311,15 @@ export async function handleWebhook(
       )
         .bind(sub.id)
         .run();
+      // Back on the free plan, every company can use its credits again
+      // (the active flags stay, ignored without a subscription): start
+      // what waited in the inactive ones
+      if (owner?.user_id) {
+        const { results } = await env.DB.prepare(`SELECT id FROM "company" WHERE user_id = ? AND (active IS NULL OR active != 1)`)
+          .bind(owner.user_id)
+          .all<{ id: string }>();
+        for (const c of results) await wakeCompany(env, c.id);
+      }
       break;
     }
   }
