@@ -401,9 +401,9 @@ export class AppGateway extends WorkerEntrypoint<Env, GatewayProps> {
         companyId,
         waitUntil: (p) => this.ctx?.waitUntil?.(p),
         // A live money-moving request: the founder's card, in the company DO
-        approve: (held, holder) =>
+        approve: (held, holder, kind) =>
           this.env.COMPANY_DO.get(this.env.COMPANY_DO.idFromName(companyId)).fetch(
-            new Request("https://do/stripe/approval", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ held, holder }) })
+            new Request("https://do/stripe/approval", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ held, holder, kind }) })
           )
       });
     }

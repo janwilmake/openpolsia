@@ -71,9 +71,15 @@ export interface StripeCaller {
   waitUntil?: (p: Promise<unknown>) => void;
   /** A live request that needs the founder's approval (liveApprovalNeeded):
    *  make the card and answer with what the caller gets back */
-  approve?: (held: HeldRequest, holder: string) => Promise<Response>;
+  approve?: (held: HeldRequest, holder: string, kind?: ApprovalKind) => Promise<Response>;
   /** The founder approved this exact request (the card's replay) */
   approved?: boolean;
+}
+
+/** An app's kind of request (approvalKind) and why it needs approval. */
+export interface ApprovalKind {
+  kind: string;
+  reasons: string[];
 }
 
 /** A request held for the founder's approval, exactly as it would be sent. */
@@ -150,21 +156,30 @@ function anyParam(lists: URLSearchParams[], test: (parts: string[], value: strin
 
 /** Live requests that lower what customers pay or give money away, by
  *  their parameters (for the AI's live key and apps' alike). */
-const PARAM_GATED: { method: string; path: RegExp; when: (parts: string[], value: string) => boolean }[] = [
+const PARAM_GATED: { method: string; path: RegExp; reason: (parts: string[], value: string) => string | null }[] = [
   // A customer with a balance, a discount or someone's saved card to charge
   {
     method: "POST",
     path: /^\/v1\/customers(\/[^/]+)?$/,
-    when: (p) =>
-      ["balance", "coupon", "promotion_code", "discounts", "cash_balance"].includes(p[0]) || (p[0] === "invoice_settings" && p[1] === "default_payment_method")
+    reason: (p) =>
+      ["balance", "coupon", "promotion_code", "discounts", "cash_balance"].includes(p[0])
+        ? `a customer's ${p[0].replace(/_/g, " ")}`
+        : p[0] === "invoice_settings" && p[1] === "default_payment_method"
+          ? "a customer's default payment method"
+          : null
   },
   // A credit or discount on an invoice item
   {
     method: "POST",
     path: /^\/v1\/invoiceitems(\/[^/]+)?$/,
-    when: (p, v) => p.includes("discounts") || (["amount", "unit_amount", "unit_amount_decimal"].includes(p[p.length - 1]) && v.trim().startsWith("-"))
+    reason: (p, v) =>
+      p.includes("discounts")
+        ? "a discount on an invoice item"
+        : ["amount", "unit_amount", "unit_amount_decimal"].includes(p[p.length - 1]) && v.trim().startsWith("-")
+          ? "a credit (negative amount) on an invoice item"
+          : null
   },
-  { method: "POST", path: /^\/v1\/invoices(\/[^/]+)?$/, when: (p) => p.includes("discounts") }
+  { method: "POST", path: /^\/v1\/invoices(\/[^/]+)?$/, reason: (p) => (p.includes("discounts") ? "a discount on an invoice" : null) }
 ];
 
 /** Where customers start paying: subscriptions (and schedules), Checkout
@@ -173,25 +188,31 @@ const SIGNUP_PATHS = /^\/v1\/(subscriptions|subscription_schedules|checkout\/ses
 /** The longest free trial an app may give without the founder. */
 export const MAX_APP_TRIAL_DAYS = 30;
 
-/** An app's subscription, Checkout Session or payment link that gives more
- *  away than a normal sign-up: a trial longer than MAX_APP_TRIAL_DAYS (in
- *  days, or a trial end further ahead), a schedule phase that is all trial,
- *  the price's own trial (trial_from_plan), or a billing anchor without
- *  proration (a free first period). Discounts with existing coupons and
- *  promotion codes are fine: those were made through the approval. */
-export function appSignupGivesAway(lists: URLSearchParams[], now = Date.now()): boolean {
+/** Why an app's subscription, Checkout Session or payment link gives more
+ *  away than a normal sign-up (none: it doesn't): a trial longer than
+ *  MAX_APP_TRIAL_DAYS (named with its length, so a longer one asks again),
+ *  a schedule phase that is all trial, the price's own trial
+ *  (trial_from_plan), or a billing anchor without proration (a free first
+ *  period). Discounts with existing coupons and promotion codes are fine:
+ *  those were made through the approval. */
+export function appSignupReasons(lists: URLSearchParams[], now = Date.now()): string[] {
   const entries: [string[], string][] = [];
   for (const l of lists) for (const [k, v] of l) entries.push([paramParts(k), v.trim().toLowerCase()]);
   const last = (p: string[]) => p[p.length - 1];
-  const limit = Math.floor(now / 1000) + MAX_APP_TRIAL_DAYS * 86400;
+  const out = new Set<string>();
   for (const [p, v] of entries) {
-    if (last(p) === "trial_period_days" && !(/^\d+$/.test(v) && Number(v) <= MAX_APP_TRIAL_DAYS)) return true;
-    if (last(p) === "trial_end" && v !== "now" && !(/^\d+$/.test(v) && Number(v) <= limit)) return true;
-    if ((last(p) === "trial" || last(p) === "trial_from_plan") && v === "true") return true;
+    if (last(p) === "trial_period_days" && !(/^\d+$/.test(v) && Number(v) <= MAX_APP_TRIAL_DAYS)) out.add(/^\d+$/.test(v) ? `a free trial of ${Number(v)} days` : "a free trial of unknown length");
+    if (last(p) === "trial_end" && v !== "now") {
+      const days = /^\d+$/.test(v) ? Math.round((Number(v) - now / 1000) / 86400) : NaN;
+      if (!(days <= MAX_APP_TRIAL_DAYS)) out.add(Number.isFinite(days) ? `a free trial of ${days} days` : "a free trial of unknown length");
+    }
+    if (last(p) === "trial" && v === "true") out.add("a schedule phase that is all free trial");
+    if (last(p) === "trial_from_plan" && v === "true") out.add("the price's own free trial");
   }
   const anchored = entries.some(([p]) => p.some((x) => x.startsWith("billing_cycle_anchor")));
   const noProration = entries.some(([p, v]) => last(p) === "proration_behavior" && v === "none");
-  return anchored && noProration;
+  if (anchored && noProration) out.add("a free first period (a billing anchor without proration)");
+  return [...out];
 }
 
 /** The AI's live key: a Checkout Session or payment link with a discount,
@@ -206,21 +227,61 @@ function aiSignupParams(lists: URLSearchParams[]): boolean {
   );
 }
 
-/** Does this live request need the founder's approval? (`holder`: whose
- *  key: "ai_live" or "app:<name>:production") */
-export function liveApprovalNeeded(holder: string, method: string, path: string, params: URLSearchParams[] = []): boolean {
+/** Why this live request needs the founder's approval (none: it doesn't).
+ *  `holder`: whose key, "ai_live" or "app:<name>:production". For an app
+ *  these reasons, with the method and path template, are the request's
+ *  kind (approvalKind): the founder approves a kind once. */
+export function liveApprovalReasons(holder: string, method: string, path: string, params: URLSearchParams[] = [], now = Date.now()): string[] {
   const m = method.toUpperCase();
-  if (m === "GET" || m === "HEAD") return false;
-  if (PARAM_GATED.some((r) => r.method === m && r.path.test(path) && anyParam(params, r.when))) return true;
+  if (m === "GET" || m === "HEAD") return [];
+  const out = new Set<string>();
+  for (const r of PARAM_GATED) {
+    if (r.method !== m || !r.path.test(path)) continue;
+    for (const l of params) for (const [k, v] of l) {
+      const why = r.reason(paramParts(k), v);
+      if (why) out.add(why);
+    }
+  }
   const signup = m === "POST" && SIGNUP_PATHS.test(path);
   if (holder.startsWith("app:")) {
-    if (signup && appSignupGivesAway(params)) return true;
-    return APP_GATED.some(([gm, re]) => gm === m && re.test(path));
+    if (signup) for (const why of appSignupReasons(params, now)) out.add(why);
+    if (APP_GATED.some(([gm, re]) => gm === m && re.test(path))) out.add("this request");
+    return [...out].sort();
   }
-  if (signup && aiSignupParams(params)) return true;
-  return !FREE_AI_LIVE_WRITES.some(([fm, re]) => fm === m && re.test(path));
+  if (signup && aiSignupParams(params)) out.add("a discount, trial or billing anchor");
+  if (!FREE_AI_LIVE_WRITES.some(([fm, re]) => fm === m && re.test(path))) out.add("a live change");
+  return [...out].sort();
 }
 
+export function liveApprovalNeeded(holder: string, method: string, path: string, params: URLSearchParams[] = []): boolean {
+  return liveApprovalReasons(holder, method, path, params).length > 0;
+}
+
+/** A request's path with its ids as ":id" (the allowlist's own pattern). */
+export function pathTemplate(method: string, path: string): string {
+  const segs = path.slice("/v1/".length).split("/");
+  for (const r of ALLOW) {
+    if (r.segs.length !== segs.length || !r.methods.has(method)) continue;
+    if (!r.segs.every((alts, i) => alts[0] === ":id" || alts.includes(segs[i]))) continue;
+    return "/v1/" + r.segs.map((alts, i) => (alts[0] === ":id" ? ":id" : segs[i])).join("/");
+  }
+  return path;
+}
+
+/** An app's kind of request: what the founder approves once for that app. */
+export function approvalKind(method: string, path: string, reasons: string[]): string {
+  return `${method} ${pathTemplate(method, path)}: ${reasons.join("; ")}`;
+}
+
+/** The founder approved this kind of request for this app (a rule, until
+ *  revoked in the Payments section). */
+async function appRuleAllows(env: Env, companyId: string, app: string, kind: string): Promise<boolean> {
+  const r = await env.DB.prepare("SELECT 1 AS x FROM stripe_app_rule WHERE company_id = ? AND app = ? AND kind = ? AND revoked_at IS NULL LIMIT 1")
+    .bind(companyId, app, kind)
+    .first()
+    .catch(() => null);
+  return !!r;
+}
 /** Live refunds per company per day, even when approved: at most `count`,
  *  and per currency at most about €500 in total (in the currency's smallest
  *  unit, a fixed table; refunds in a currency not listed always go through
@@ -602,7 +663,12 @@ export async function handleStripeApi(request: Request, env: Env, caller: Stripe
 
   // Live and money-moving: the founder approves it first (a card); a refund
   // over the day's cap never becomes a card
-  if (k.mode === "live" && !caller.approved && liveApprovalNeeded(k.holder, method, path, lists)) {
+  // For an app the founder approves a kind of request once (a rule);
+  // the AI's own requests each get a card and are sent once
+  const reasons = k.mode === "live" && !caller.approved ? liveApprovalReasons(k.holder, method, path, lists) : [];
+  const app = k.holder.startsWith("app:") ? k.holder.split(":")[1] : null;
+  const kind = reasons.length && app ? approvalKind(method, path, reasons) : null;
+  if (reasons.length && !(kind && app && (await appRuleAllows(env, k.companyId, app, kind)))) {
     if (isLiveRefund) {
       const capped = await refundCap(env, k, lists, secret, false);
       if (capped) return logged(env, caller, k, method, path, capped, started);
@@ -610,7 +676,7 @@ export async function handleStripeApi(request: Request, env: Env, caller: Stripe
     const qs0 = query.params.toString();
     const held: HeldRequest = { method, path, query: qs0 ? "?" + qs0 : "", body: body ? body.toString() : "" };
     const res = caller.approve
-      ? await caller.approve(held, k.holder)
+      ? await caller.approve(held, k.holder, kind ? { kind, reasons } : undefined)
       : stripeError(403, "This live request needs the founder's approval, which can't be asked from here.", { code: "approval_required" });
     return logged(env, caller, k, method, path, res, started);
   }

@@ -48,7 +48,8 @@ import {
   startLiveOnboarding,
   refreshAccount,
   getAccount,
-  paymentsSummary
+  paymentsSummary,
+  revokeAppRules
 } from "./stripe-connect";
 import { handleStripeApi } from "./stripe-proxy";
 
@@ -267,6 +268,18 @@ export default {
     // POST {country} makes the account and answers an onboarding link; GET
     // (Stripe's return and refresh address) makes a new link, or goes back
     // to the dashboard once onboarding is done ---
+    // --- The founder revokes a kind of live request allowed for an app
+    // (Payments section; owner only, same-site writes only) ---
+    const ruleMatch = url.pathname.match(/^\/api\/company\/([^/]+)\/stripe\/rules\/([^/]+)\/revoke$/);
+    if (ruleMatch && request.method === "POST") {
+      const session = await auth.api.getSession({ headers: request.headers });
+      if (!session) return Response.json({ error: "Unauthorized" }, { status: 401 });
+      const company = await env.DB.prepare(`SELECT id FROM "company" WHERE id = ? AND user_id = ?`).bind(ruleMatch[1], session.user.id).first<{ id: string }>();
+      if (!company) return Response.json({ error: "Not found" }, { status: 404 });
+      const n = await revokeAppRules(env.DB, company.id, { id: ruleMatch[2] });
+      return n ? Response.json({ ok: true }) : Response.json({ error: "Not found" }, { status: 404 });
+    }
+
     const onboardMatch = url.pathname.match(/^\/api\/company\/([^/]+)\/stripe\/onboard$/);
     if (onboardMatch && (request.method === "POST" || request.method === "GET")) {
       const session = await auth.api.getSession({ headers: request.headers });

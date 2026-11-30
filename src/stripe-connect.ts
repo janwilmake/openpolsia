@@ -966,6 +966,8 @@ export interface PaymentsSummary {
   live: AccountView;
   revenue: Record<StripeMode, RevenueLine[]>;
   recent: RecentPayment[];
+  /** Kinds of live requests the founder allowed for apps (revocable) */
+  rules: AppRule[];
 }
 
 /** For the dashboard's Payments section and the AI's stripeStatus. */
@@ -1001,7 +1003,33 @@ export async function paymentsSummary(env: Env, companyId: string): Promise<Paym
     .bind(companyId)
     .all<{ mode: StripeMode; currency: string; captured: number; refunded: number; description: string | null; created_at: string }>();
   const recent = charges.map((c) => ({ mode: c.mode, amount: c.captured, currency: c.currency, description: c.description, at: c.created_at, refunded: c.refunded }));
-  return { liveEnabled: liveEnabled(env), test: accountView(test), live: accountView(live), revenue, recent };
+  return { liveEnabled: liveEnabled(env), test: accountView(test), live: accountView(live), revenue, recent, rules: await appRules(env.DB, companyId) };
+}
+
+export interface AppRule {
+  id: string;
+  app: string;
+  kind: string;
+  createdAt: string;
+}
+
+/** The kinds of live requests the founder allowed for apps (stripe-tools.ts). */
+export async function appRules(db: D1Database, companyId: string): Promise<AppRule[]> {
+  const { results } = await db
+    .prepare("SELECT id, app, kind, created_at FROM stripe_app_rule WHERE company_id = ? AND revoked_at IS NULL ORDER BY created_at DESC LIMIT 50")
+    .bind(companyId)
+    .all<{ id: string; app: string; kind: string; created_at: string }>()
+    .catch(() => ({ results: [] as { id: string; app: string; kind: string; created_at: string }[] }));
+  return results.map((r) => ({ id: r.id, app: r.app, kind: r.kind, createdAt: r.created_at }));
+}
+
+/** Revoke rules: one (by id), or every rule of an app. */
+export async function revokeAppRules(db: D1Database, companyId: string, by: { id?: string; app?: string }): Promise<number> {
+  const now = new Date().toISOString();
+  const r = by.id
+    ? await db.prepare("UPDATE stripe_app_rule SET revoked_at = ? WHERE company_id = ? AND id = ? AND revoked_at IS NULL").bind(now, companyId, by.id).run()
+    : await db.prepare("UPDATE stripe_app_rule SET revoked_at = ? WHERE company_id = ? AND app = ? AND revoked_at IS NULL").bind(now, companyId, by.app || "").run();
+  return Number(r.meta?.changes) || 0;
 }
 const companyStub = (env: Env, companyId: string) => env.COMPANY_DO.get(env.COMPANY_DO.idFromName(companyId));
 
@@ -1204,4 +1232,5 @@ export async function removeCompanyStripe(env: Env, companyId: string): Promise<
   await env.DB.prepare("DELETE FROM stripe_delivery WHERE company_id = ?").bind(companyId).run();
   await env.DB.prepare("DELETE FROM stripe_api_log WHERE company_id = ?").bind(companyId).run();
   await env.DB.prepare("DELETE FROM stripe_charge WHERE company_id = ?").bind(companyId).run();
+  await env.DB.prepare("DELETE FROM stripe_app_rule WHERE company_id = ?").bind(companyId).run().catch(() => null);
 }

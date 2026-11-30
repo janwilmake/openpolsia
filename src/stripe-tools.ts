@@ -37,7 +37,7 @@ import {
   webhookOrigin,
   type StripeMode
 } from "./stripe-connect";
-import { handleStripeApi, stripeError, LIVE_REFUND_CAP, type HeldRequest } from "./stripe-proxy";
+import { handleStripeApi, stripeError, LIVE_REFUND_CAP, type HeldRequest, type ApprovalKind } from "./stripe-proxy";
 import { isImageTitle } from "./images";
 import { filePathError } from "./files";
 import { moneyText as money } from "./stripe-connect";
@@ -47,6 +47,7 @@ import type { CompanyStripe } from "./stripe-apps";
 export const STRIPE_LIVE_REQUEST_ACTION = "stripe_live_request";
 export const STRIPE_ONBOARD_ACTION = "stripe_onboard";
 export const STRIPE_BRANDING_ACTION = "stripe_branding_live";
+export const STRIPE_APP_RULE_ACTION = "stripe_app_rule";
 /** What Stripe's verification asks an individual (measured in test mode:
  *  16 fields) takes about this long. */
 export const ONBOARDING_MINUTES = 5;
@@ -63,7 +64,7 @@ export function paymentsPromptSection(env: Env | undefined, available: boolean):
 - There: products, prices, customers, Checkout, payment links, payment and setup intents, subscriptions, invoices, coupons, promotion codes, refunds, the billing portal, events. Not: accounts, transfers, payouts, application fees, credit notes, webhook endpoints (use openpolsia.json). OpenPolsia keeps about 20% of each payment by itself: never set an application fee.
 - ${
     live
-      ? `Real payments: the founder verifies with Stripe once (setupPayments makes the card, about ${ONBOARDING_MINUTES} minutes). Then an app's live version takes real payments with a live key, and in justBash $STRIPE_LIVE_KEY is the live key. With your live key only reads and making products, prices, customers (without a balance, coupon, discount or default card), Checkout and billing portal sessions, setup intents and tax calculations go straight through; everything else waits for the founder's approval as a card. An app's live key waits for approval too for refunds, cancelling or capturing payments, voiding, paying or sending invoices, changing invoice lines, changing or cancelling subscriptions, coupons, promotion codes, customer balances and discounts, changing payment links, credits and discounts on invoices, trials longer than 30 days and a billing anchor without proration (a free first period); sign-ups with existing coupons or promotion codes and trials up to 30 days go straight through. The app gets a 403 "approval_required" until then. Your own live Checkout Sessions with a discount, trial or billing anchor wait too. Live refunds are at most ${LIVE_REFUND_CAP.count} a day per company and about €500 a day per currency, also when approved (a refund over that never becomes a card); the founder can refund more in their Stripe dashboard. The founder gets an email for every live refund and dispute. Send a request once and tell the founder what is waiting.`
+      ? `Real payments: the founder verifies with Stripe once (setupPayments makes the card, about ${ONBOARDING_MINUTES} minutes). Then an app's live version takes real payments with a live key, and in justBash $STRIPE_LIVE_KEY is the live key. With your live key only reads and making products, prices, customers (without a balance, coupon, discount or default card), Checkout and billing portal sessions, setup intents and tax calculations go straight through; everything else waits for the founder's approval as a card. An app's live key waits for approval too for refunds, cancelling or capturing payments, voiding, paying or sending invoices, changing invoice lines, changing or cancelling subscriptions, coupons, promotion codes, customer balances and discounts, changing payment links, credits and discounts on invoices, trials longer than 30 days and a billing anchor without proration (a free first period); sign-ups with existing coupons or promotion codes and trials up to 30 days go straight through. The app gets a 403 "approval_required" until then; the founder approves such a kind of request once for the app (one card, however many customers ask, revocable in the Payments section), and nothing that was refused is sent later. Coupons and promotion codes without max_redemptions can be used on any number of sign-ups once approved. Your own live Checkout Sessions with a discount, trial or billing anchor wait too. Live refunds are at most ${LIVE_REFUND_CAP.count} a day per company and about €500 a day per currency, also when approved (a refund over that never becomes a card); the founder can refund more in their Stripe dashboard. The founder gets an email for every live refund and dispute. Send a request once and tell the founder what is waiting.`
       : `Real payments through OpenPolsia are coming soon: until then everything is test mode (no real money), and an app's live version can't take payments (its checkout fails). Keep buy buttons on the preview, or show "pre-orders opening soon" on the live site. A founder who wants to sell for real before then can paste their own payment link (Stripe Payment Links, Gumroad, Lemon Squeezy) and you put it on the site.`
   }
 - stripeStatus shows where payments stand and the revenue; stripeEvents and stripeTestEvent help test an app's webhook.`;
@@ -97,11 +98,34 @@ export async function describeHeld(env: Env, account: string | null, held: HeldR
       }
     }
   }
+  if (held.method === "POST" && /^\/v1\/(coupons|promotion_codes)$/.test(held.path)) lines.push(...couponLines(held.path, params));
   for (const [k, v] of params) {
     const shown = AMOUNT_KEY.test(k) && /^\d+$/.test(v) && currency ? `${money(Number(v), currency)}` : v;
     lines.push(`${k} = ${shown}`);
   }
   return lines.length ? lines : ["(no parameters)"];
+}
+
+/** What a new coupon or promotion code gives, and how often it can be used. */
+function couponLines(path: string, params: URLSearchParams): string[] {
+  const out: string[] = [];
+  if (path === "/v1/coupons") {
+    const pct = params.get("percent_off");
+    const amt = params.get("amount_off");
+    const off = pct ? `${pct}% off` : amt && /^\d+$/.test(amt) ? `${money(Number(amt), params.get("currency") || "")} off` : "a discount";
+    const d = params.get("duration") || "once";
+    const how = d === "forever" ? "on every payment, forever" : d === "repeating" ? `for ${params.get("duration_in_months") || "some"} months` : "once";
+    out.push(`Coupon: ${off}, ${how}.`);
+  } else {
+    out.push(`Promotion code ${params.get("code") || "(Stripe picks the code)"} for coupon ${params.get("coupon") || params.get("promotion[coupon]") || "?"}.`);
+  }
+  const max = params.get("max_redemptions");
+  out.push(
+    max && /^\d+$/.test(max)
+      ? `It can be used at most ${max} times.`
+      : "No limit: once approved, apps can apply it to any number of sign-ups (it has no max_redemptions)."
+  );
+  return out;
 }
 
 export interface ApprovalContext {
@@ -114,7 +138,10 @@ export interface ApprovalContext {
 
 /** A held live request: its card (one per identical request and key) and
  *  the Stripe-shaped 403 the caller gets. */
-export async function askApproval(c: ApprovalContext, held: HeldRequest, holder: string): Promise<Response> {
+export async function askApproval(c: ApprovalContext, held: HeldRequest, holder: string, kind?: ApprovalKind): Promise<Response> {
+  // An app's request: never a card per request (every visitor would make
+  // one); its kind is asked about once
+  if (holder.startsWith("app:")) return askKindApproval(c, held, holder, kind || { kind: `${held.method} ${held.path}: this request`, reasons: ["this request"] });
   const same = ([...c.sql.exec(`SELECT id, payload FROM card WHERE status IN ('pending', 'sending') AND json_extract(payload, '$._action') = ?`, STRIPE_LIVE_REQUEST_ACTION)] as any[]).find((row) => {
     try {
       const p = JSON.parse(row.payload);
@@ -149,6 +176,67 @@ export async function askApproval(c: ApprovalContext, held: HeldRequest, holder:
   if ("error" in out) return stripeError(429, `This live request needs the founder's approval, but no card can be added now: ${out.error}`, { code: "approval_required" });
   c.onCard?.();
   return waiting(out.card.id);
+}
+
+/** After a "no", the same kind isn't asked about again for this long. */
+const KIND_REJECTED_QUIET_MS = 7 * 86400000;
+
+/** An app's live request that needs approval: refused, and its kind asked
+ *  about with at most one card (the requests so far are counted on it).
+ *  Approving it stores a rule: that kind of request from that app goes
+ *  through from then on, until revoked in the Payments section. Nothing is
+ *  replayed: the visitor's request was refused. */
+async function askKindApproval(c: ApprovalContext, held: HeldRequest, holder: string, kind: ApprovalKind): Promise<Response> {
+  const app = holder.split(":")[1];
+  const answer = (state: string) =>
+    stripeError(
+      403,
+      `This live request needs the founder's approval for this kind of request (${kind.reasons.join("; ")}): ${state} Until then every request of this kind from ${app} gets this answer.`,
+      { code: "approval_required" }
+    );
+  const last = [...c.sql.exec(
+    `SELECT id, status, decided_at, payload FROM card WHERE json_extract(payload, '$._action') = ? AND json_extract(payload, '$._app') = ? AND json_extract(payload, '$._kind') = ? ORDER BY created_at DESC LIMIT 1`,
+    STRIPE_APP_RULE_ACTION,
+    app,
+    kind.kind
+  )][0] as any;
+  if (last && (last.status === "pending" || last.status === "sending")) {
+    try {
+      const p = JSON.parse(last.payload);
+      p.asked = (Number(p.asked) || 1) + 1;
+      c.sql.exec("UPDATE card SET payload = ? WHERE id = ? AND status = 'pending'", JSON.stringify(p), last.id);
+    } catch {}
+    return answer(`a card asks them (${last.id}).`);
+  }
+  if (last && last.status === "rejected" && Date.now() - Date.parse(last.decided_at || "") < KIND_REJECTED_QUIET_MS) return answer("the founder said no to it.");
+  const live = await getAccount(c.env.DB, c.companyId, "live");
+  const example = await describeHeld(c.env, live?.account_id || null, held);
+  const coupons = /coupons|promotion_codes/.test(kind.kind);
+  const out = createCard(
+    c.sql,
+    c.slug,
+    {
+      kind: "decision",
+      title: `Your app ${app} wants: ${kind.reasons.join("; ")}`.slice(0, 120),
+      body:
+        `Approve this kind of live request? ${app} can then send it whenever it needs to, for every customer, until you revoke it in the Payments section. Nothing was sent for the requests so far.` +
+        (coupons ? " Coupons and promotion codes it makes can then be used on any number of sign-ups, unless one has max_redemptions." : ""),
+      payload: {
+        request: kind.kind.split(": ")[0],
+        why: kind.reasons.join("; "),
+        example: example.join("\n"),
+        asked: 1,
+        _action: STRIPE_APP_RULE_ACTION,
+        _app: app,
+        _kind: kind.kind
+      }
+    },
+    "operator",
+    { allowAction: true }
+  );
+  if ("error" in out) return answer(`no card can be added now (${out.error}).`);
+  c.onCard?.();
+  return answer(`a card now asks them (${out.card.id}).`);
 }
 
 /** The AI's Stripe requests from bash (the in-process route): gated live
@@ -215,6 +303,20 @@ export function stripeCardActions(o: { env: Env; sql: any; companyId: () => Prom
       if ("error" in r) return { error: r.error, close: r.status === 403 };
       // The link goes to the founder's browser only (it opens it), never stored
       return { result: "Opened Stripe's verification. The Payments section shows when it's done.", reply: { url: r.url } };
+    },
+    // A kind of live request the founder allows for an app from now on
+    [STRIPE_APP_RULE_ACTION]: async (p) => {
+      const companyId = await company();
+      const app = String(p._app || "");
+      const kind = String(p._kind || "");
+      if (!app || !kind) return { error: "This card has no request kind.", close: true };
+      const have = await o.env.DB.prepare("SELECT id FROM stripe_app_rule WHERE company_id = ? AND app = ? AND kind = ? AND revoked_at IS NULL").bind(companyId, app, kind).first();
+      if (!have) {
+        await o.env.DB.prepare("INSERT INTO stripe_app_rule (id, company_id, app, kind, created_at) VALUES (?, ?, ?, ?, ?)")
+          .bind(crypto.randomUUID(), companyId, app, kind, new Date().toISOString())
+          .run();
+      }
+      return { result: `${app} can send this kind of live request now. Revoke it any time in the Payments section.` };
     },
     // Live branding the founder approved
     [STRIPE_BRANDING_ACTION]: async (p) => {
