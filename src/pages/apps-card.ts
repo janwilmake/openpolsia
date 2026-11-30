@@ -84,13 +84,7 @@ function signupsHTML(i: AppsColumnInput, app: any): string {
       .map((l) => `<div class="app-row app-signup"><span class="app-signup-email">${e(l.email)}</span><span class="item-meta app-inline">${e(String(l.created_at).slice(5, 10))}</span></div>`)
       .join("")}</div>`;
   }
-  if (String(app.name) !== MAIN_APP) return "";
-  const text = app.database
-    ? "No sign-ups yet. Share your website to get the first ones."
-    : i.subscribed
-      ? "This website doesn't save sign-ups yet. Ask in the chat to add a sign-up form."
-      : "Sign-up forms that save sign-ups come with the Company plan.";
-  return `<div class="section-item app-muted">${text}</div>`;
+  return "";
 }
 
 /** A private tool app of the AI (tool-<what>, never put live): a quiet
@@ -224,13 +218,7 @@ export const APPS_SCRIPT = ANALYTICS_PANEL_SCRIPT + String.raw`
           return '<div class="app-row app-signup"><span class="app-signup-email">' + e(l.email) + '</span><span class="item-meta app-inline">' + e(String(l.created_at).slice(5, 10)) + '</span></div>';
         }).join('') + '</div>';
       }
-      if (String(app.name) !== APPS_MAIN) return '';
-      var text = app.database
-        ? 'No sign-ups yet. Share your website to get the first ones.'
-        : i.subscribed
-          ? 'This website doesn\'t save sign-ups yet. Ask in the chat to add a sign-up form.'
-          : 'Sign-up forms that save sign-ups come with the Company plan.';
-      return '<div class="section-item app-muted">' + text + '</div>';
+      return '';
     }
     function appsToolCard(a, attrs) {
       var e = appsEsc;
