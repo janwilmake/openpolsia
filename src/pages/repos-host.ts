@@ -119,11 +119,18 @@ const OWNER_SCRIPT = String.raw`
       var act = btn.getAttribute('data-act');
       if (act === 'public') {
         var makePublic = btn.getAttribute('aria-checked') !== 'true';
-        if (!confirm(makePublic
-          ? 'Make ' + repo + ' public? Anyone can then see its page and files and clone the code, without a link. You can switch it back any time.'
-          : 'Make ' + repo + ' private? Its public address stops working at once.')) return;
+        var allDocs = document.body.getAttribute('data-all-docs') === '1';
+        var warning = 'Make ' + repo + ' public?\n\nAnyone can then see its page and clone it without a link: the whole Git history, including files that were deleted or changed since, not only the current files. Every later commit is public as soon as it is made. Switching it back to private stops new clones, but copies already made stay out there.';
+        var body = { public: makePublic };
+        if (makePublic && allDocs) {
+          // The repo of ALL documents: notes, plans, customer emails saved as
+          // documents... everything. Type the name to go on (checked by the server too)
+          var typed = prompt(warning + '\n\nThis repo holds ALL of the company\'s documents (not one folder): everything you or the AI saved, now and later. Type ' + repo + ' to make it public.');
+          if (typed === null) return;
+          body.confirmName = typed.trim();
+        } else if (!confirm(makePublic ? warning : 'Make ' + repo + ' private? Its public address stops working at once.')) return;
         btn.disabled = true;
-        post('public', { public: makePublic }).then(function(res) {
+        post('public', body).then(function(res) {
           if (!res.ok) { btn.disabled = false; show('', fail(res.j), true); return; }
           location.reload();
         }).catch(function() { btn.disabled = false; show('', 'Network error, please try again.', true); });
@@ -199,7 +206,7 @@ export function repoPageHTML(ctx: ReposPageCtx, page: HostRepoPage): string {
     ? `<div class="out-box" id="link-out" hidden><div class="clone"><input id="link-text" class="out" readonly aria-label="Link"><button type="button" class="btn" data-copy="link-text">Copy</button></div><div id="link-note" class="note"></div></div>`
     : "";
   const settings = ctx.owner
-    ? `<h2>Settings</h2><div class="setting"><div><strong>Public</strong><div class="note">${r.public ? "Anyone can see this page and clone the code." : "Off: only you see this repo. Turn on to let anyone see it and clone it without a link."}</div></div><button type="button" class="switch" role="switch" aria-checked="${r.public ? "true" : "false"}" aria-label="Public" data-act="public"><span class="switch-knob"></span></button></div><div class="setting"><div><strong>Clone links</strong><div class="note">Revoke ends every clone link made for you or a customer.${r.public ? " The public address keeps working." : ""}</div></div><button type="button" class="btn" data-act="revoke-links">Revoke all links</button></div>`
+    ? `<h2>Settings</h2><div class="setting"><div><strong>Public</strong><div class="note">${r.public ? "Anyone can see this page and clone the code with its whole history. Every new commit is public at once." : r.folder ? "Off: only you see this repo. Turn on to let anyone see it and clone it, with its whole history, without a link." : "Off: only you see this repo. It holds all of the company&#39;s documents: making it public publishes all of them, with their whole history."}</div></div><button type="button" class="switch" role="switch" aria-checked="${r.public ? "true" : "false"}" aria-label="Public" data-act="public"><span class="switch-knob"></span></button></div><div class="setting"><div><strong>Clone links</strong><div class="note">Revoke ends every clone link made for you or a customer.${r.public ? " The public address keeps working." : ""}</div></div><button type="button" class="btn" data-act="revoke-links">Revoke all links</button></div>`
     : "";
   const more = page.fileTotal > page.files.length ? `<li class="meta">and ${page.fileTotal - page.files.length} more</li>` : "";
   const files = page.files.length
@@ -219,7 +226,7 @@ export function repoPageHTML(ctx: ReposPageCtx, page: HostRepoPage): string {
 ${settings}
 <h2>Files (${page.fileTotal})</h2>${files}
 <h2>Recent commits</h2>${commits}`;
-  return shell(ctx, `${r.name} · ${ctx.companyName}`, body, ` data-repo="${name}"`);
+  return shell(ctx, `${r.name} · ${ctx.companyName}`, body, ` data-repo="${name}"${r.folder ? "" : ' data-all-docs="1"'}`);
 }
 
 /** A short page: not found, sign in again, ... (no script). */

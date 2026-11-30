@@ -29,7 +29,7 @@ export const REPOS_CSS = `
     }`;
 
 // Browser code (ES5, no template literals). Uses cardEsc() and cardBtn()
-// from the "Needs you" script and sideReposBase() from the left panel's.
+// from the "Needs you" script and sideReposLogin(), sideRepoHref() from the left panel's.
 export const REPOS_SCRIPT = String.raw`
     function isRepoCardKind(kind) { return kind === 'restore' || kind === 'clone_link'; }
     function customerLinkNote(until) {
@@ -60,7 +60,7 @@ export const REPOS_SCRIPT = String.raw`
       var box = document.getElementById('repo-link-box');
       if (!box || !link || !link.repo || !link.cloneUrl) return;
       var until = String(link.expiresAt || '').slice(0, 10);
-      var page = sideReposBase() ? sideReposBase() + '/' + link.repo : '';
+      var page = sideReposLogin() ? sideRepoHref(sideReposLogin(), link.repo) : '';
       box.innerHTML = '<div class="section"><h3>Clone link for ' + cardEsc(link.customer || 'your customer') + '</h3><div class="section-item">'
         + '<div class="item-meta">Repo ' + cardEsc(link.repo) + '</div>'
         + '<input class="repo-link" id="repo-link-text" readonly value="' + cardEsc(link.cloneUrl) + '" onclick="this.select()">'

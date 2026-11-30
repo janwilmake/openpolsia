@@ -39,9 +39,8 @@ import {
   REPO_TABLE_SQL,
   REPO_COLUMN_MIGRATIONS,
   REPO_HANDOFF_TABLE_SQL,
+  REPO_PROXY_TOKEN_TABLE_SQL,
   listRepos,
-  cloneLink,
-  revokeCloneLinks,
   repoCardActions,
   migrateRepoCards,
   deleteAllRepos,
@@ -343,6 +342,7 @@ export class CompanyDO extends DurableObject<Env> {
     ensureAppTables(sql);
     sql.exec(REPO_TABLE_SQL);
     sql.exec(REPO_HANDOFF_TABLE_SQL);
+    sql.exec(REPO_PROXY_TOKEN_TABLE_SQL);
     sql.exec(MAIL_QUOTA_TABLE_SQL);
     this.ensureAnalyticsReady();
     ensureSiteMigrationTable(sql);
@@ -832,27 +832,9 @@ export class CompanyDO extends DurableObject<Env> {
     }
 
     // --- Git repos (see repos.ts): the AI creates and commits; the owner
-    // lists them and makes read-only clone links ---
+    // works with them on the repos host (below) ---
     if (url.pathname === "/repos" && request.method === "GET") {
       return Response.json({ repos: listRepos(sql) });
-    }
-    const repoMatch = url.pathname.match(/^\/repos\/([^/]+)\/(clone-link|revoke-links)$/);
-    if (repoMatch && request.method === "POST") {
-      let repo: string;
-      try {
-        repo = decodeURIComponent(repoMatch[1]);
-      } catch {
-        return Response.json({ error: "Invalid repo name" }, { status: 400 });
-      }
-      const repoCtx = await this.repoCtx(request);
-      let out;
-      if (repoMatch[2] === "revoke-links") {
-        out = await revokeCloneLinks(repoCtx, { repo });
-      } else {
-        const b = await request.json<{ expiresInDays?: unknown }>().catch(() => ({}) as { expiresInDays?: unknown });
-        out = await cloneLink(repoCtx, { repo, expiresInDays: typeof b.expiresInDays === "number" ? b.expiresInDays : 7 });
-      }
-      return Response.json(out, { status: "error" in out ? 400 : 200 });
     }
 
     // --- The repos host (<slug>-repos.openpolsia.com, see repos-host.ts).
@@ -1119,7 +1101,8 @@ export class CompanyDO extends DurableObject<Env> {
       artifacts: this.env.ARTIFACTS,
       companyId: request.headers.get("x-company-id") || ((await this.ctx.storage.get("companyId")) as string) || "unknown",
       companySlug: await this.slug(request),
-      companyName: request.headers.get("x-company-name") || ((await this.ctx.storage.get("companyName")) as string) || undefined
+      companyName: request.headers.get("x-company-name") || ((await this.ctx.storage.get("companyName")) as string) || undefined,
+      authSecret: this.env.BETTER_AUTH_SECRET
     };
   }
 

@@ -33,9 +33,11 @@
 // dumb protocol and anything else are refused. The company's DO hands out
 // the repo's Artifacts remote and a read token it keeps in memory
 // (repos.ts, gitReadCredentials); the token goes upstream as a header and
-// never into a response. Bodies are streamed with size limits, the
-// upstream call has a time limit, and every proxied request takes a place of
-// the company's daily limit and of the platform-wide one (caps.ts).
+// never into a response. Bodies are streamed with size limits and the
+// upstream call has a time limit. Daily limits (D1, caps.ts), checked in
+// this order: per visitor IP (IPv6 by /64, stored as a hash) for every Git
+// request, then per company for every Git request, then platform-wide for
+// the git-upload-pack POSTs only (the requests that send packs).
 
 import type { Env } from "./types";
 import type { createAuth } from "./auth";
@@ -56,10 +58,12 @@ export interface ReposHost {
 
 /** <slug>-repos.openpolsia.com. Company slugs are [a-z0-9_] (no "-") and
  *  app hosts always have "--", so this never matches a company subdomain or
- *  an app host, and they never match this. */
-export function parseReposHost(hostname: string): ReposHost | null {
+ *  an app host, and they never match this. <slug>-repos.localhost.localhost
+ *  only with `local` (wrangler dev: LOCAL_DEV, see wrangler.json). */
+export function parseReposHost(hostname: string, local = false): ReposHost | null {
   const m = String(hostname || "").toLowerCase().match(/^([a-z0-9_]+)-repos\.(openpolsia\.com|localhost\.localhost)$/);
-  return m ? { slug: m[1], local: m[2] !== "openpolsia.com" } : null;
+  if (!m || (m[2] !== "openpolsia.com" && !local)) return null;
+  return { slug: m[1], local: m[2] !== "openpolsia.com" };
 }
 
 /** The repos host's origin, from the scheme and base domain the dashboard
@@ -104,14 +108,22 @@ export interface OwnerClaims {
   n?: string;
 }
 
-async function hmacKey(secret: string) {
-  return crypto.subtle.importKey("raw", enc.encode(secret), { name: "HMAC", hash: "SHA-256" }, false, ["sign", "verify"]);
+/** An HMAC key of its own per purpose, derived (HKDF) from BETTER_AUTH_SECRET. */
+async function hmacKey(secret: string, purpose: string) {
+  const base = await crypto.subtle.importKey("raw", enc.encode(secret), "HKDF", false, ["deriveKey"]);
+  return crypto.subtle.deriveKey(
+    { name: "HKDF", hash: "SHA-256", salt: enc.encode("openpolsia-repos-host"), info: enc.encode(purpose) },
+    base,
+    { name: "HMAC", hash: "SHA-256", length: 256 },
+    false,
+    ["sign", "verify"]
+  );
 }
 
 export async function signToken(secret: string, purpose: string, claims: OwnerClaims): Promise<string> {
   if (!secret) throw new Error("no signing secret");
   const body = b64url(enc.encode(JSON.stringify(claims)));
-  const sig = new Uint8Array(await crypto.subtle.sign("HMAC", await hmacKey(secret), enc.encode(purpose + "|" + body)));
+  const sig = new Uint8Array(await crypto.subtle.sign("HMAC", await hmacKey(secret, purpose), enc.encode(purpose + "|" + body)));
   return body + "." + b64url(sig);
 }
 
@@ -122,7 +134,7 @@ export async function verifyToken(secret: string, purpose: string, token: string
   if (parts.length !== 2 || !parts[0] || !parts[1]) return null;
   try {
     // crypto.subtle.verify compares in constant time
-    if (!(await crypto.subtle.verify("HMAC", await hmacKey(secret), fromB64url(parts[1]), enc.encode(purpose + "|" + parts[0])))) return null;
+    if (!(await crypto.subtle.verify("HMAC", await hmacKey(secret, purpose), fromB64url(parts[1]), enc.encode(purpose + "|" + parts[0])))) return null;
     const c = JSON.parse(dec.decode(fromB64url(parts[0])));
     if (!c || typeof c.c !== "string" || typeof c.u !== "string" || typeof c.s !== "string" || typeof c.exp !== "number") return null;
     return c.exp > Date.now() ? (c as OwnerClaims) : null;
@@ -230,7 +242,9 @@ export const GIT_PROXY_LIMITS = {
   responseBytes: 256 * 1024 * 1024,
   /** The upstream call, its body included */
   timeoutMs: 180_000,
-  /** Proxied Git requests per company per UTC day (a clone is 2 or 3) */
+  /** Proxied Git requests per visitor IP per UTC day, all companies (a clone is 2 or 3) */
+  requestsPerIpPerDay: 300,
+  /** Proxied Git requests per company per UTC day */
   requestsPerCompanyPerDay: 3000
 } as const;
 
@@ -269,6 +283,21 @@ function gitText(status: number, message: string): Response {
   return new Response(message + "\n", { status, headers: { "Content-Type": "text/plain; charset=utf-8", "Cache-Control": "no-store" } });
 }
 
+/** The visitor's address for the per-IP limit: IPv4 as is, IPv6 by its /64
+ *  (one connection gets a whole /64), hashed so no address is stored. */
+export async function ipLimitKey(ip: string | null): Promise<string> {
+  let k = String(ip || "unknown").trim().toLowerCase();
+  if (k.includes(":")) {
+    const [head, tail] = k.split("::");
+    const h = head ? head.split(":") : [];
+    const t = tail ? tail.split(":") : [];
+    const full = tail === undefined ? h : [...h, ...Array(Math.max(0, 8 - h.length - t.length)).fill("0"), ...t];
+    k = full.slice(0, 4).map((x) => x.replace(/^0+(?=.)/, "") || "0").join(":") + "::/64";
+  }
+  const d = new Uint8Array(await crypto.subtle.digest("SHA-256", enc.encode("openpolsia-repo-clone-ip|" + k)));
+  return "repo_clone_ip:" + b64url(d.subarray(0, 12));
+}
+
 /** A stream that fails once more than `max` bytes went through. */
 export function byteLimit(max: number): TransformStream<Uint8Array, Uint8Array> {
   let n = 0;
@@ -284,8 +313,8 @@ export function byteLimit(max: number): TransformStream<Uint8Array, Uint8Array> 
 export interface GitProxyDeps {
   /** The public repo's upstream remote and read token; null: not public / not there */
   credentials: (refresh: boolean) => Promise<{ remote: string; token: string } | null>;
-  /** Take a place of today's limits; false when they are used up */
-  reserve: () => Promise<boolean>;
+  /** Take a place of today's limits for this kind of request; false when they are used up */
+  reserve: (kind: "refs" | "upload-pack") => Promise<boolean>;
   fetch: typeof fetch;
   limits?: Partial<typeof GIT_PROXY_LIMITS>;
 }
@@ -303,7 +332,7 @@ export async function proxyGit(request: Request, route: GitRoute, deps: GitProxy
   }
   let cred = await deps.credentials(false);
   if (!cred) return gitText(404, "Repository not found.");
-  if (!(await deps.reserve())) return gitText(429, "This company's repos reached today's clone limit. Try again tomorrow.");
+  if (!(await deps.reserve(route.kind))) return gitText(429, "Today's clone limit is reached. Try again tomorrow.");
 
   const call = (c: { remote: string; token: string }) => {
     const headers = new Headers({ Authorization: `Bearer ${c.token}`, "User-Agent": "git/openpolsia-proxy" });
@@ -382,9 +411,9 @@ const REPO_SEGMENT = /^\/([a-z0-9][a-z0-9._-]{0,40})(\/?)$/;
 /** Everything on <slug>-repos.openpolsia.com. */
 export async function handleReposHost(request: Request, env: Env, host: ReposHost): Promise<Response> {
   const url = new URL(request.url);
-  const company = await env.DB.prepare(`SELECT id, slug, name, user_id FROM "company" WHERE slug = ?`).bind(host.slug).first<HostCompany>();
   const p = url.pathname;
   if (p === "/favicon.svg" || p === "/favicon.ico") return faviconResponse();
+  const company = await env.DB.prepare(`SELECT id, slug, name, user_id FROM "company" WHERE slug = ?`).bind(host.slug).first<HostCompany>();
   if (!company) {
     if (gitRoute(request.method, p, url.searchParams)) return gitText(404, "Repository not found.");
     return html(404, reposMessagePageHTML("Not found", "There is nothing at this address."));
@@ -416,8 +445,12 @@ export async function handleReposHost(request: Request, env: Env, host: ReposHos
         const j = (await r.json()) as { remote?: unknown; token?: unknown };
         return typeof j.remote === "string" && typeof j.token === "string" && /^https?:\/\//.test(j.remote) ? { remote: j.remote, token: j.token } : null;
       },
-      reserve: async () =>
-        (await reserveDailyLimit(env.DB, `repo_clone:${company.id}`, GIT_PROXY_LIMITS.requestsPerCompanyPerDay)) && (await reserveDailyCap(env.DB, "repo_clone")),
+      // Per IP first (one client can't use up a company's or the platform's
+      // day), then per company; the platform cap counts pack requests only
+      reserve: async (kind) =>
+        (await reserveDailyLimit(env.DB, await ipLimitKey(request.headers.get("cf-connecting-ip")), GIT_PROXY_LIMITS.requestsPerIpPerDay)) &&
+        (await reserveDailyLimit(env.DB, `repo_clone:${company.id}`, GIT_PROXY_LIMITS.requestsPerCompanyPerDay)) &&
+        (kind === "refs" || (await reserveDailyCap(env.DB, "repo_clone"))),
       fetch: (input, init) => fetch(input, init)
     });
   }
@@ -469,8 +502,8 @@ export async function handleReposHost(request: Request, env: Env, host: ReposHos
       return j(403, { error: "Cross-site request blocked" });
     }
     if (!owner) return j(403, { error: "Sign in as the owner first." });
-    const b = (await request.json<{ public?: unknown }>().catch(() => ({}))) as { public?: unknown };
-    const res = await callDO(`action/${api[2]}`, true, { name: api[1], ...(api[2] === "public" ? { public: b.public } : {}) });
+    const b = (await request.json<{ public?: unknown; confirmName?: unknown }>().catch(() => ({}))) as { public?: unknown; confirmName?: unknown };
+    const res = await callDO(`action/${api[2]}`, true, { name: api[1], ...(api[2] === "public" ? { public: b.public, confirmName: b.confirmName } : {}) });
     return j(res.status, await res.json().catch(() => ({ error: "Something went wrong." })));
   }
 

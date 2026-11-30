@@ -33,6 +33,7 @@ import { checkPendingDomains, aliasRedirect, storedDomainSummaries } from "./dom
 import { cloudflareConnectAvailable, cleanupOAuthStates } from "./domain-cloudflare";
 import { IMAGE_TRANSFORM_PATH, publicImageTransformResponse } from "./image-transform";
 import { parseReposHost, handleReposHost, handleReposLogin } from "./repos-host";
+import { pruneDailyCaps } from "./caps";
 
 const DAILY_REPORT_CRON = "0 7 * * *";
 const DOMAIN_CHECK_CRON = "*/15 * * * *";
@@ -153,6 +154,8 @@ export default {
   async scheduled(controller: ScheduledController, env: Env, ctx: ExecutionContext): Promise<void> {
     if (controller.cron === DAILY_REPORT_CRON) {
       ctx.waitUntil(sendDailyReport(env));
+      // Old daily counters (caps.ts)
+      ctx.waitUntil(pruneDailyCaps(env.DB).catch((e) => console.log("daily cap prune failed", String(e).slice(0, 120))));
       // Release custom domains that are no longer covered
       ctx.waitUntil(sweepDomains(env).catch((e) => console.log("custom domain sweep failed", String(e).slice(0, 120))));
     } else if (controller.cron === DOMAIN_CHECK_CRON) {
@@ -171,7 +174,7 @@ export default {
     // --- A company's Git repos: <slug>-repos.openpolsia.com (repos-host.ts).
     // Before the company hosts: "<slug>-repos" is no company slug (slugs
     // have no "-") and no app host (those have "--") ---
-    const reposHost = parseReposHost(hostname);
+    const reposHost = parseReposHost(hostname, env.LOCAL_DEV === "1");
     if (reposHost) return handleReposHost(request, env, reposHost);
 
     // --- Company websites and apps (subdomain, app hosts, custom domains) ---

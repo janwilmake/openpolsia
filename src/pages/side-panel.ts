@@ -5,7 +5,9 @@
 // - Documents: titles grouped by folder (images too, like any document);
 //   a big folder folds away. A folder that a Git repo mirrors has a small
 //   "repo" link to its page on the repos host (<slug>-repos.openpolsia.com,
-//   see repos-host.ts); a "Repos" link at the top when there is a repo.
+//   see repos-host.ts); a "Repos" link at the top when there is a repo. The
+//   links go through /repos-login, so the founder arrives signed in there
+//   (a private repo's page is "not found" without that).
 // The *PaneHTML functions render on the server; SIDE_PANEL_SCRIPT holds the
 // same renderers for the browser (refreshDashboard) plus the handlers. Keep
 // the two in sync: they must give the same HTML for the same data.
@@ -95,17 +97,21 @@ const MAX_OPEN_FOLDER = 12;
 
 const cmp = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
 
+/** A page of the repos host, through the owner sign-in (`login` is
+ *  /repos-login?slug=<slug>; "" is the list of repos). */
+const repoHref = (login: string, name: string) => login + "&r=" + encodeURIComponent("/" + name);
+
 /** The "repo" links of the repos in one list (the repo's name when there
  *  are several). */
 function repoLinks(list: any[], base: string): string {
   return list
-    .map((r) => `<a class="doc-repo" href="${esc(base + "/" + r.name)}" title="${esc("Repo " + r.name)}">${list.length > 1 ? esc(r.name) : "repo"}</a>`)
+    .map((r) => `<a class="doc-repo" href="${esc(repoHref(base, r.name))}" title="${esc("Repo " + r.name)}">${list.length > 1 ? esc(r.name) : "repo"}</a>`)
     .join("");
 }
 
-/** The Documents pane. `repos` (name, folder) and `reposBase` (the repos
- *  host, e.g. https://acme-repos.openpolsia.com) add the repo links. */
-export function documentsPaneHTML(documents: any[] | undefined, cId: string, repos?: any[], reposBase?: string): string {
+/** The Documents pane. `repos` (name, folder) and `reposLogin`
+ *  (/repos-login?slug=<slug>, see repos-host.ts) add the repo links. */
+export function documentsPaneHTML(documents: any[] | undefined, cId: string, repos?: any[], reposLogin?: string): string {
   const docs = documents || [];
   const groups: Record<string, any[]> = {};
   for (const d of docs) {
@@ -116,14 +122,14 @@ export function documentsPaneHTML(documents: any[] | undefined, cId: string, rep
   // their own (all documents, a deeper or empty folder) go to the top
   const byFolder: Record<string, any[]> = {};
   const top: any[] = [];
-  for (const r of reposBase ? repos || [] : []) {
+  for (const r of reposLogin ? repos || [] : []) {
     const f = r.folder ? String(r.folder) + "/" : "";
     if (f && groups[f]) (byFolder[f] = byFolder[f] || []).push(r);
     else top.push(r);
   }
-  const base = reposBase || "";
+  const base = reposLogin || "";
   const head = base && (repos || []).length
-    ? `<div class="doc-repos"><a class="doc-repos-link" href="${esc(base)}">Repos</a>${top
+    ? `<div class="doc-repos"><a class="doc-repos-link" href="${esc(repoHref(base, ""))}">Repos</a>${top
         .map((r) => `<span class="doc-repo-at">${r.folder ? esc(r.folder + "/") : "All documents"}${repoLinks([r], base)}</span>`)
         .join("")}</div>`
     : "";
@@ -156,12 +162,12 @@ const TABS = [
 ];
 
 /** The whole left panel (tab bar and the three panes). Only the panes are
- *  re-rendered in the browser. `reposBase`: the company's repos host. */
-export function sidePanelHTML(data: any, cId: string, reposBase?: string): string {
+ *  re-rendered in the browser. `reposLogin`: /repos-login?slug=<slug>. */
+export function sidePanelHTML(data: any, cId: string, reposLogin?: string): string {
   const panes: Record<string, string> = {
     tasks: tasksPaneHTML(data.tasks, cId),
     routines: routinesPaneHTML(data.tasks, cId),
-    documents: documentsPaneHTML(data.documents, cId, data.repos, reposBase),
+    documents: documentsPaneHTML(data.documents, cId, data.repos, reposLogin),
   };
   return `<aside class="side" id="side-panel">
       <div class="tabs" role="tablist">${TABS.map(
@@ -292,26 +298,27 @@ export const SIDE_PANEL_SCRIPT = String.raw`
     }
     function sideFolderRank(f) { return f === '' ? 0 : f === 'apps/site/' ? 1 : f.indexOf('apps/') === 0 ? 2 : 5; }
     function sideCmp(a, b) { return a < b ? -1 : a > b ? 1 : 0; }
+    function sideRepoHref(login, name) { return login + '&r=' + encodeURIComponent('/' + name); }
     function sideRepoLinks(list, base) {
       return list.map(function(r) {
-        return '<a class="doc-repo" href="' + sideEsc(base + '/' + r.name) + '" title="' + sideEsc('Repo ' + r.name) + '">' + (list.length > 1 ? sideEsc(r.name) : 'repo') + '</a>';
+        return '<a class="doc-repo" href="' + sideEsc(sideRepoHref(base, r.name)) + '" title="' + sideEsc('Repo ' + r.name) + '">' + (list.length > 1 ? sideEsc(r.name) : 'repo') + '</a>';
       }).join('');
     }
-    // The company's repos host (see repos-host.ts)
-    function sideReposBase() { return COMPANY_SLUG ? PROTOCOL + '://' + COMPANY_SLUG + '-repos.' + BASE_DOMAIN : ''; }
-    function renderDocumentsPane(documents, cId, repos, reposBase) {
+    // The company's repos host, through the owner sign-in (see repos-host.ts)
+    function sideReposLogin() { return COMPANY_SLUG ? '/repos-login?slug=' + encodeURIComponent(COMPANY_SLUG) : ''; }
+    function renderDocumentsPane(documents, cId, repos, reposLogin) {
       var docs = documents || [];
       var groups = {};
       docs.forEach(function(d) { var f = sideDocFolder(String(d.title)); (groups[f] = groups[f] || []).push(d); });
       var byFolder = {}, top = [];
-      (reposBase ? repos || [] : []).forEach(function(r) {
+      (reposLogin ? repos || [] : []).forEach(function(r) {
         var f = r.folder ? String(r.folder) + '/' : '';
         if (f && groups[f]) (byFolder[f] = byFolder[f] || []).push(r);
         else top.push(r);
       });
-      var base = reposBase || '';
+      var base = reposLogin || '';
       var head = base && (repos || []).length
-        ? '<div class="doc-repos"><a class="doc-repos-link" href="' + sideEsc(base) + '">Repos</a>' + top.map(function(r) {
+        ? '<div class="doc-repos"><a class="doc-repos-link" href="' + sideEsc(sideRepoHref(base, '')) + '">Repos</a>' + top.map(function(r) {
             return '<span class="doc-repo-at">' + (r.folder ? sideEsc(r.folder + '/') : 'All documents') + sideRepoLinks([r], base) + '</span>';
           }).join('') + '</div>'
         : '';
@@ -339,7 +346,7 @@ export const SIDE_PANEL_SCRIPT = String.raw`
       if (!side) return;
       var open = {};
       side.querySelectorAll('details[data-key]').forEach(function(d) { if (d.open) open[d.getAttribute('data-key')] = true; });
-      var panes = { tasks: renderTasksPane(data.tasks, COMPANY_ID), routines: renderRoutinesPane(data.tasks, COMPANY_ID), documents: renderDocumentsPane(data.documents, COMPANY_ID, data.repos, sideReposBase()) };
+      var panes = { tasks: renderTasksPane(data.tasks, COMPANY_ID), routines: renderRoutinesPane(data.tasks, COMPANY_ID), documents: renderDocumentsPane(data.documents, COMPANY_ID, data.repos, sideReposLogin()) };
       Object.keys(panes).forEach(function(k) { var p = document.getElementById('tab-' + k); if (p) p.innerHTML = panes[k]; });
       side.querySelectorAll('details[data-key]').forEach(function(d) { if (open[d.getAttribute('data-key')]) d.open = true; });
       paintLocalTimes(side);

@@ -19,9 +19,10 @@ import {
   OWNER_PURPOSE,
   HANDOFF_PURPOSE,
   OWNER_COOKIE,
+  ipLimitKey,
   type GitProxyDeps
 } from "../src/repos-host";
-import { REPO_TABLE_SQL, REPO_HANDOFF_TABLE_SQL, handleRepoHostRoute, reposPromptSection, repoTools, type RepoCtx } from "../src/repos";
+import { REPO_TABLE_SQL, REPO_HANDOFF_TABLE_SQL, REPO_PROXY_TOKEN_TABLE_SQL, handleRepoHostRoute, reposPromptSection, repoTools, type RepoCtx } from "../src/repos";
 import { MAIL_QUOTA_TABLE_SQL } from "../src/mail";
 import { reposListPageHTML, repoPageHTML } from "../src/pages/repos-host";
 
@@ -86,13 +87,19 @@ function fakeArtifacts() {
     log: async () => [{ hash: "c".repeat(40), message: `Add ${EVIL}\nmore`, committedAt: 1764500000, author: { name: "x" } }],
     [Symbol.dispose]() {}
   });
-  return { tokens, artifacts: { get: async (name: string) => repo(name) } as any };
+  const calls = { log: 0 };
+  const wrapped = (name: string) => {
+    const r = repo(name);
+    return { ...r, log: async () => (calls.log++, r.log()) };
+  };
+  return { tokens, calls, artifacts: { get: async (name: string) => wrapped(name) } as any };
 }
 
 function setup() {
   const sql = doSql();
   sql.exec(REPO_TABLE_SQL);
   sql.exec(REPO_HANDOFF_TABLE_SQL);
+  sql.exec(REPO_PROXY_TOKEN_TABLE_SQL);
   sql.exec(MAIL_QUOTA_TABLE_SQL);
   const files = (paths: string[]) => JSON.stringify(Object.fromEntries(paths.map((p) => [p, "b".repeat(40)])));
   const add = (name: string, folder: string, isPublic: number, commit: string | null, paths: string[] = []) =>
@@ -103,11 +110,12 @@ function setup() {
   add("secret", "apps/booking", 0, "a".repeat(40), ["index.js", `${EVIL}.txt`]);
   add("open", "", 1, "b".repeat(40), ["apps/site/index.html", "Mission"]);
   add("empty", "website", 1, null);
+  add("everything", "", 0, "d".repeat(40), ["Mission"]);
   const db = d1();
   db.raw.prepare("INSERT INTO company VALUES ('c1', 'acme', ?, 'u1')").run(`Acme ${EVIL}`);
   db.raw.prepare("INSERT INTO session VALUES ('s1', 'u1', ?)").run(new Date(Date.now() + 86400000).toISOString());
   const fa = fakeArtifacts();
-  const ctx: RepoCtx = { sql, db, artifacts: fa.artifacts, companyId: "c1", companySlug: "acme" };
+  const ctx: RepoCtx = { sql, db, artifacts: fa.artifacts, companyId: "c1", companySlug: "acme", authSecret: "test-secret" };
   const env = {
     DB: db,
     BETTER_AUTH_SECRET: "test-secret",
@@ -136,7 +144,8 @@ const advert = () => new Response("001e# service=git-upload-pack\n0000", { heade
 await test("repos host: <slug>-repos parses, nothing else does", () => {
   assert.deepEqual(parseReposHost("acme-repos.openpolsia.com"), { slug: "acme", local: false });
   assert.deepEqual(parseReposHost("acme_co_1a2b-repos.openpolsia.com"), { slug: "acme_co_1a2b", local: false });
-  assert.deepEqual(parseReposHost("acme-repos.localhost.localhost"), { slug: "acme", local: true });
+  assert.equal(parseReposHost("acme-repos.localhost.localhost"), null, "dev hosts only in wrangler dev");
+  assert.deepEqual(parseReposHost("acme-repos.localhost.localhost", true), { slug: "acme", local: true });
   for (const h of ["acme.openpolsia.com", "repos.openpolsia.com", "-repos.openpolsia.com", "site--acme-repos.openpolsia.com", "acme--repos.openpolsia.com", "a-b-repos.openpolsia.com", "acme-repos.example.com", "acme-repos.openpolsia.com.evil.com", "x.acme-repos.openpolsia.com", "acme-reposx.openpolsia.com"]) {
     assert.equal(parseReposHost(h), null, h);
   }
@@ -202,7 +211,7 @@ function deps(o: Partial<GitProxyDeps> = {}): GitProxyDeps & { calls: any[] } {
   return {
     calls,
     credentials: async () => ({ remote: "https://up.example/git/ns/r.git", token: SECRET + "1?expires=9" }),
-    reserve: async () => true,
+    reserve: async (_kind) => true,
     fetch: (async (url: string, init: any) => (calls.push({ url, init }), advert())) as any,
     ...o
   };
@@ -283,6 +292,15 @@ await test("proxy: private or missing repo, daily cap, sizes, content type", asy
   assert.equal(asked, false);
 });
 
+await test("per-IP limit key: hashed, IPv6 by /64", async () => {
+  const a = await ipLimitKey("2001:db8:1:2:aaaa::1");
+  assert.equal(a, await ipLimitKey("2001:0db8:0001:0002:ffff:ffff:ffff:ffff"), "same /64");
+  assert.notEqual(a, await ipLimitKey("2001:db8:1:3::1"), "another /64");
+  assert.equal(await ipLimitKey("::1"), await ipLimitKey("0:0:0:0:0:0:0:1"));
+  assert.notEqual(await ipLimitKey("192.0.2.1"), await ipLimitKey("192.0.2.2"));
+  assert.ok(a.startsWith("repo_clone_ip:") && !a.includes("2001") && !(await ipLimitKey("192.0.2.1")).includes("192"), "no address stored");
+});
+
 // ---------- The host, end to end (worker + DO routes) ----------
 
 await test("visitor: only public repos are listed; private ones 404 like missing ones", async () => {
@@ -353,6 +371,76 @@ await test("public clone through the proxy: only upload-pack, token server-side"
   assert.equal(upstreamCalls.length, 0);
   // An empty public repo has nothing to clone
   assert.equal((await handleReposHost(req("/empty/info/refs?service=git-upload-pack"), env, host)).status, 404);
+});
+
+await test("clone limits: per IP first, then company; the platform cap counts pack requests only", async () => {
+  const { env, db } = setup();
+  upstream = (u) => (u.endsWith("/git-upload-pack") ? new Response("PACK", { headers: { "Content-Type": "application/x-git-upload-pack-result" } }) : advert());
+  const ip = { "CF-Connecting-IP": "198.51.100.7" };
+  const refs = () => handleReposHost(req("/open/info/refs?service=git-upload-pack", { headers: ip }), env, host);
+  const pack = () => handleReposHost(req("/open/git-upload-pack", { method: "POST", body: "0000", headers: { ...ip, "Content-Type": "application/x-git-upload-pack-request" } }), env, host);
+  assert.equal((await refs()).status, 200);
+  assert.equal((await pack()).status, 200);
+  const n = (kind: string) => Number((db.raw.prepare("SELECT n FROM daily_cap WHERE kind = ?").get(kind) as any)?.n || 0);
+  assert.equal(n("repo_clone"), 1, "only the POST counts platform-wide");
+  assert.equal(n("repo_clone:c1"), 2);
+  assert.equal(n(await ipLimitKey("198.51.100.7")), 2);
+  // One IP that used its day can't use up the company's
+  db.raw.prepare("UPDATE daily_cap SET n = 300 WHERE kind = ?").run(await ipLimitKey("198.51.100.7"));
+  assert.equal((await refs()).status, 429);
+  assert.equal(n("repo_clone:c1"), 2, "the company's count didn't move");
+  const other = await handleReposHost(req("/open/info/refs?service=git-upload-pack", { headers: { "CF-Connecting-IP": "198.51.100.8" } }), env, host);
+  assert.equal(other.status, 200, "another visitor still can");
+});
+
+await test("proxy read token: stored encrypted, reused after a restart, not counted by Revoke all links", async () => {
+  const { env, sql, fa } = setup();
+  upstream = () => advert();
+  assert.equal((await handleReposHost(req("/open/info/refs?service=git-upload-pack"), env, host)).status, 200);
+  const row = [...sql.exec("SELECT * FROM repo_proxy_token")][0] as any;
+  assert.ok(row && row.token_enc.startsWith("v1.") && !row.token_enc.includes(SECRET), "encrypted at rest");
+  // A "restart": nothing in memory; the stored token is used, no new one
+  assert.equal((await handleReposHost(req("/open/info/refs?service=git-upload-pack"), env, host)).status, 200);
+  assert.equal(fa.tokens.length, 1);
+  assert.equal(upstreamCalls.at(-1)!.init.headers.get("authorization"), `Bearer ${fa.tokens[0].plaintext}`);
+  // The founder's Revoke all links: their links only
+  const cookie = await ownerCookie();
+  const post = (path: string, body: unknown) =>
+    handleReposHost(req(path, { method: "POST", body: JSON.stringify(body), headers: { Cookie: cookie, "Content-Type": "application/json", "Sec-Fetch-Site": "same-origin" } }), env, host);
+  assert.equal((await post("/_/api/open/clone-link", {})).status, 200);
+  const out = (await (await post("/_/api/open/revoke-links", {})).json()) as any;
+  assert.equal(out.revoked, 1, "the proxy's token isn't counted");
+  assert.equal(fa.tokens[0].state, "active", "the public address keeps working");
+  // Going private revokes every proxy token
+  await handleReposHost(req("/open/info/refs?service=git-upload-pack"), env, host);
+  assert.equal((await post("/_/api/open/public", { public: false })).status, 200);
+  assert.equal(fa.tokens[0].state, "revoked");
+  assert.equal([...sql.exec("SELECT * FROM repo_proxy_token")].length, 0);
+});
+
+await test("repo page: recent commits read once per head commit", async () => {
+  const { env, sql, fa } = setup();
+  // (the cache outlives setup(): a head no earlier test used)
+  sql.exec("UPDATE repo SET last_commit = ? WHERE name = 'open'", "f".repeat(40));
+  for (let i = 0; i < 3; i++) assert.equal((await handleReposHost(req("/open"), env, host)).status, 200);
+  assert.equal(fa.calls.log, 1);
+  sql.exec("UPDATE repo SET last_commit = ? WHERE name = 'open'", "e".repeat(40));
+  await handleReposHost(req("/open"), env, host);
+  assert.equal(fa.calls.log, 2, "a new commit reads again");
+});
+
+await test("the repo of all documents goes public only with its name typed", async () => {
+  const { env } = setup();
+  const cookie = await ownerCookie();
+  const post = (body: unknown) =>
+    handleReposHost(req("/_/api/everything/public", { method: "POST", body: JSON.stringify(body), headers: { Cookie: cookie, "Content-Type": "application/json", "Sec-Fetch-Site": "same-origin" } }), env, host);
+  const page = await (await handleReposHost(req("/everything", { headers: { Cookie: cookie } }), env, host)).text();
+  assert.ok(page.includes('data-all-docs="1"') && page.includes("whole Git history"));
+  assert.equal((await post({ public: true })).status, 400);
+  assert.equal((await post({ public: true, confirmName: "wrong" })).status, 400);
+  assert.equal((await handleReposHost(req("/everything"), env, host)).status, 404);
+  assert.equal((await post({ public: true, confirmName: "everything" })).status, 200);
+  assert.equal((await handleReposHost(req("/everything"), env, host)).status, 200);
 });
 
 await test("owner: sees private repos and the controls; the switch needs this host's own page", async () => {
@@ -472,6 +560,7 @@ await test("AI: points to the repo page and the permanent URL; can't make a repo
   assert.ok(p.includes("https://acme-repos.openpolsia.com/<repo>") && p.includes("git clone https://acme-repos.openpolsia.com/<repo>"));
   assert.ok(p.includes("open (all files, public)") && p.includes("secret (apps/booking, private)"));
   assert.ok(/only the founder flips the Public switch/.test(p));
+  assert.ok(p.includes("Committing to a public repo publishes that content at once") && p.includes("Give customers a repo page link only for a public repo"));
   const tools = repoTools(ctx) as any;
   assert.ok(!Object.keys(tools).some((k) => /public/i.test(k)), "no tool flips the switch");
   const pub = await tools.repoCloneLink.execute({ repo: "open", for: "customer", customer: "Bob", readOnly: true });

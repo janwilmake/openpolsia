@@ -125,7 +125,7 @@ export function dashboardHTML(
   const companySection =
     selectedCompany && companyData
       ? `
-    ${sidePanelHTML(companyData, cIdSafe, `${protocol}://${selectedCompany.slug}-repos.${baseDomain}`)}
+    ${sidePanelHTML(companyData, cIdSafe, `/repos-login?slug=${encodeURIComponent(selectedCompany.slug)}`)}
     <main class="mid" id="dashboard-content">
       <div class="mid-box" id="repo-link-box" hidden></div>
       <div class="mid-box" id="needs-you-box">${needsYouBoxHTML(companyData.cards)}</div>

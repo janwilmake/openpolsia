@@ -4,13 +4,16 @@
 // the AI is told) and runs it with Node's built-in SQLite standing in for
 // the Durable Object's and for D1.
 import { build } from "esbuild";
-import { mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { join, dirname } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
-const dir = mkdtempSync(join(tmpdir(), "op-repos-"));
+// Inside node_modules, so the bundle finds just-bash (kept external: its
+// Node build has native optional parts; apps.ts reaches it through the
+// tool apps)
+mkdirSync(join(root, "node_modules/.cache"), { recursive: true });
+const dir = mkdtempSync(join(root, "node_modules/.cache/op-repos-"));
 try {
   await build({
     entryPoints: [join(root, "scripts/repos-host-test.ts")],
@@ -19,6 +22,7 @@ try {
     platform: "node",
     outfile: join(dir, "out.mjs"),
     logLevel: "error",
+    external: ["just-bash"],
     // apps.ts (for parseAppHost) needs the Workers runtime only for its classes
     plugins: [
       {

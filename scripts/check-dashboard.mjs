@@ -63,7 +63,7 @@ const client = new Function(
    ${m.EMAIL_BOX_SCRIPT}
    ${m.SIDE_PANEL_SCRIPT}
    ${m.SECRETS_SCRIPT}
-   return { renderAnalyticsPanel: renderAnalyticsPanel, renderAppsColumn: renderAppsColumn, renderEmailBox: renderEmailBox, renderTasksPane: renderTasksPane, renderRoutinesPane: renderRoutinesPane, renderDocumentsPane: renderDocumentsPane, renderSecrets: renderSecrets, sideReposBase: sideReposBase };`
+   return { renderAnalyticsPanel: renderAnalyticsPanel, renderAppsColumn: renderAppsColumn, renderEmailBox: renderEmailBox, renderTasksPane: renderTasksPane, renderRoutinesPane: renderRoutinesPane, renderDocumentsPane: renderDocumentsPane, renderSecrets: renderSecrets, sideReposLogin: sideReposLogin };`
 )();
 
 const EVIL = `"><script>alert(1)</script><img src=x onerror=alert(2)>'`;
@@ -363,8 +363,10 @@ const wz = m.documentsPaneHTML([{ id: "w", title: "website/index.html" }, { id: 
 check("documents pane: website/ is an ordinary folder now (no special place)", wz.indexOf(">website/</div>") >= 0 && wz.indexOf(">website/</div>") < wz.indexOf(">zeta/</div>"), wz);
 
 // Repo links in the Documents list (repos on <slug>-repos.openpolsia.com)
-const BASE = "https://acme-repos.openpolsia.com";
-check("documents pane: the browser builds the same repos host", client.sideReposBase() === BASE);
+// The links go through the owner sign-in (/repos-login) to the repos host
+const BASE = "/repos-login?slug=acme";
+const href = (name) => `${BASE.replace("&", "&amp;")}&amp;r=%2F${name}`;
+check("documents pane: the browser builds the same sign-in link", client.sideReposLogin() === BASE);
 const repos = [
   { name: "all-docs", folder: "" },
   { name: "booking", folder: "apps/booking" },
@@ -388,30 +390,30 @@ for (const [name, [docs, list]] of Object.entries(repoCases)) {
   check(`documents pane escaping: ${name}`, !s.includes("<script>alert") && !s.includes("<img src=x") && !s.includes(`"><script`), s);
 }
 const withRepos = m.documentsPaneHTML(documents, "c1", repos, BASE);
-check("documents pane: no repos, no Repos link", !m.documentsPaneHTML(documents, "c1", [], BASE).includes("doc-repos") && !m.documentsPaneHTML(documents, "c1").includes("-repos."));
-check("documents pane: Repos link at the top", withRepos.startsWith(`<div class="doc-repos"><a class="doc-repos-link" href="${BASE}">Repos</a>`));
+check("documents pane: no repos, no Repos link", !m.documentsPaneHTML(documents, "c1", [], BASE).includes("doc-repos") && !m.documentsPaneHTML(documents, "c1").includes("repos-login"));
+check("documents pane: Repos link at the top", withRepos.startsWith(`<div class="doc-repos"><a class="doc-repos-link" href="${href("")}">Repos</a>`));
 check(
   "documents pane: all documents, deeper and empty folders' repo links at the top",
   (() => {
     const head = withRepos.slice(0, withRepos.indexOf("</div>"));
-    return [`href="${BASE}/all-docs"`, `href="${BASE}/deep"`, `href="${BASE}/gone"`].every((h) => head.includes(h)) && head.includes("All documents");
+    return [`href="${href("all-docs")}"`, `href="${href("deep")}"`, `href="${href("gone")}"`].every((h) => head.includes(h)) && head.includes("All documents");
   })()
 );
 check(
   "documents pane: a folder's repo link next to its name",
-  withRepos.includes(`<div class="doc-folder-name">apps/booking/<a class="doc-repo" href="${BASE}/booking" title="Repo booking">repo</a></div>`)
+  withRepos.includes(`<div class="doc-folder-name">apps/booking/<a class="doc-repo" href="${href("booking")}" title="Repo booking">repo</a></div>`)
 );
 check(
   "documents pane: two repos of one folder are named",
-  withRepos.includes(`<div class="doc-folder-name">apps/site/<a class="doc-repo" href="${BASE}/site-a" title="Repo site-a">site-a</a><a class="doc-repo" href="${BASE}/site-b" title="Repo site-b">site-b</a></div>`)
+  withRepos.includes(`<div class="doc-folder-name">apps/site/<a class="doc-repo" href="${href("site-a")}" title="Repo site-a">site-a</a><a class="doc-repo" href="${href("site-b")}" title="Repo site-b">site-b</a></div>`)
 );
 check(
   "documents pane: repo link in a folded folder",
-  m.documentsPaneHTML(bigFolder, "c1", repos, BASE).includes(`<summary class="doc-folder-name">apps/site/ (14)<a class="doc-repo" href="${BASE}/site-a"`)
+  m.documentsPaneHTML(bigFolder, "c1", repos, BASE).includes(`<summary class="doc-folder-name">apps/site/ (14)<a class="doc-repo" href="${href("site-a")}"`)
 );
 check("documents pane: no documents, still the Repos link", m.documentsPaneHTML([], "c1", repos, BASE).startsWith('<div class="doc-repos">'));
 // The live refresh paints the same pane from /data (repos included)
-check("documents pane: the side panel passes the repos", m.sidePanelHTML({ documents, tasks: [], repos }, "c1", BASE).includes(`href="${BASE}/booking"`));
+check("documents pane: the side panel passes the repos", m.sidePanelHTML({ documents, tasks: [], repos }, "c1", BASE).includes(`href="${href("booking")}"`));
 
 // The Secrets card: same HTML on both sides, escaped, never a value
 const secretList = [
@@ -449,7 +451,7 @@ for (const [label, sub] of [["subscribed", true], ["free", false]]) {
   check(
     `dashboard (${label}): no Code section; repos linked from the Documents list`,
     !html.includes('id="repos"') && !html.includes("<h3>Code</h3>") && !html.includes("Create clone link for a customer") && !html.includes("renderRepos(") &&
-      html.includes('<a class="doc-repos-link" href="https://acme-repos.openpolsia.com">Repos</a>') && html.includes('href="https://acme-repos.openpolsia.com/booking"')
+      html.includes('<a class="doc-repos-link" href="/repos-login?slug=acme&amp;r=%2F">Repos</a>') && html.includes('href="/repos-login?slug=acme&amp;r=%2Fbooking"')
   );
   check(`dashboard (${label}): a box for an approved customer link`, html.includes('id="repo-link-box" hidden') && html.includes("function repoShowLink"));
 }
