@@ -1691,7 +1691,7 @@ await test("parameters are read as Stripe reads them: bracket forms can't slip p
   assert.equal((await api("GET", "/v1/charges?expand[]=data.customer&expand[]=data.invoice", { key: k })).status, 200);
 });
 
-await test("apps can't lower what customers pay without approval: credits, discounts and trials on invoices and subscriptions; the AI's live key waits for them too", () => {
+await test("apps can't lower what customers pay without approval: credits and discounts on invoices, long trials; the AI's live key waits for them too", () => {
   const app = (m: string, p: string, body = "") => liveApprovalNeeded("app:shop:production", m, p, [new URLSearchParams(body)]);
   const ai = (m: string, p: string, body = "") => liveApprovalNeeded("ai_live", m, p, [new URLSearchParams(body)]);
   const gated: [string, string, string][] = [
@@ -1706,13 +1706,9 @@ await test("apps can't lower what customers pay without approval: credits, disco
     ["POST", "/v1/invoices/in_1/update_lines", "lines[0][id]=il_1"],
     ["POST", "/v1/invoices/in_1/remove_lines", "lines[0][id]=il_1"],
     ["POST", "/v1/invoices/in_1/lines/il_1", "amount=1"],
-    ["POST", "/v1/subscriptions", "customer=cus_1&items[0][price]=price_1&coupon=FREE"],
-    ["POST", "/v1/subscriptions", "customer=cus_1&items[0][price]=price_1&discounts[0][coupon]=X"],
-    ["POST", "/v1/subscriptions", "customer=cus_1&items[0][price]=price_1&promotion_code=promo_1"],
     ["POST", "/v1/subscriptions", "customer=cus_1&items[0][price]=price_1&trial_period_days=365"],
     ["POST", "/v1/subscriptions", "customer=cus_1&items[0][price]=price_1&trial_end=9999999999"],
-    ["POST", "/v1/subscription_schedules", "customer=cus_1&phases[0][items][0][price]=price_1&phases[0][trial_end]=9999999999"],
-    ["POST", "/v1/subscription_schedules", "customer=cus_1&phases[0][items][0][price]=price_1&phases[0][discounts][0][coupon]=X"]
+    ["POST", "/v1/subscription_schedules", "customer=cus_1&phases[0][items][0][price]=price_1&phases[0][trial_end]=9999999999"]
   ];
   for (const [m, p, body] of gated) {
     assert.equal(app(m, p, body), true, `app: ${p} ${body}`);
@@ -1728,6 +1724,63 @@ await test("apps can't lower what customers pay without approval: credits, disco
   ]) {
     assert.equal(app(m, p, body), false, `app free: ${p} ${body}`);
   }
+});
+
+await test("sign-ups: apps give existing discounts and trials up to 30 days freely; longer trials and free first periods wait; the AI's checkouts with any of these wait", () => {
+  const app = (p: string, body: string) => liveApprovalNeeded("app:shop:production", "POST", p, [new URLSearchParams(body)]);
+  const ai = (p: string, body: string) => liveApprovalNeeded("ai_live", "POST", p, [new URLSearchParams(body)]);
+  const inDays = (days: number) => String(Math.floor(Date.now() / 1000) + days * 86400);
+  const sub = "customer=cus_1&items[0][price]=price_1";
+  const cs = "mode=subscription&line_items[0][price]=price_1&line_items[0][quantity]=1&success_url=https%3A%2F%2Fx";
+  const pl = "line_items[0][price]=price_1&line_items[0][quantity]=1";
+  // A normal SaaS sign-up: no card for the founder per visitor
+  for (const [p, body] of [
+    ["/v1/checkout/sessions", cs],
+    ["/v1/checkout/sessions", `${cs}&subscription_data[trial_period_days]=14`],
+    ["/v1/checkout/sessions", `${cs}&subscription_data[trial_end]=${inDays(29)}`],
+    ["/v1/checkout/sessions", `${cs}&discounts[0][coupon]=LAUNCH`],
+    ["/v1/checkout/sessions", `${cs}&discounts[0][promotion_code]=promo_1`],
+    ["/v1/checkout/sessions", `${cs}&allow_promotion_codes=true`],
+    ["/v1/checkout/sessions", `${cs}&subscription_data[billing_cycle_anchor]=${inDays(10)}`],
+    ["/v1/payment_links", `${pl}&subscription_data[trial_period_days]=30`],
+    ["/v1/payment_links", `${pl}&allow_promotion_codes=true`],
+    ["/v1/subscriptions", `${sub}&trial_period_days=30`],
+    ["/v1/subscriptions", `${sub}&trial_end=now`],
+    ["/v1/subscriptions", `${sub}&coupon=LAUNCH`],
+    ["/v1/subscriptions", `${sub}&discounts[0][coupon]=LAUNCH`],
+    ["/v1/subscriptions", `${sub}&promotion_code=promo_1`],
+    ["/v1/subscription_schedules", `customer=cus_1&phases[0][items][0][price]=price_1&phases[0][discounts][0][coupon]=LAUNCH`],
+    ["/v1/subscription_schedules", `customer=cus_1&phases[0][items][0][price]=price_1&phases[0][trial_end]=${inDays(20)}`],
+    ["/v1/checkout/sessions", `${cs}&metadata[trial_period_days]=999`]
+  ]) {
+    assert.equal(app(p, body), false, `app free: ${p} ${body}`);
+  }
+  // Giving more away waits
+  for (const [p, body] of [
+    ["/v1/checkout/sessions", `${cs}&subscription_data[trial_period_days]=31`],
+    ["/v1/checkout/sessions", `${cs}&subscription_data[trial_end]=${inDays(45)}`],
+    ["/v1/checkout/sessions", `${cs}&subscription_data[trial_end]=soon`],
+    ["/v1/checkout/sessions", `${cs}&subscription_data[billing_cycle_anchor]=${inDays(25)}&subscription_data[proration_behavior]=none`],
+    ["/v1/payment_links", `${pl}&subscription_data[trial_period_days]=90`],
+    ["/v1/subscriptions", `${sub}&trial_period_days=60`],
+    ["/v1/subscriptions", `${sub}&trial_from_plan=true`],
+    ["/v1/subscriptions", `${sub}&billing_cycle_anchor=${inDays(25)}&proration_behavior=none`],
+    ["/v1/subscriptions", `${sub}&billing_cycle_anchor_config[day_of_month]=28&proration_behavior=none`],
+    ["/v1/subscriptions/sub_1", `trial_end=${inDays(60)}`],
+    ["/v1/subscription_schedules", `customer=cus_1&phases[0][items][0][price]=price_1&phases[0][trial]=true&phases[0][iterations]=12`],
+    ["/v1/subscription_schedules", `customer=cus_1&phases[0][items][0][price]=price_1&phases[0][trial_end]=${inDays(90)}`]
+  ]) {
+    assert.equal(app(p, body), true, `app gated: ${p} ${body}`);
+  }
+  // Coupons and promotion codes themselves are made only through the approval
+  assert.equal(liveApprovalNeeded("app:shop:production", "POST", "/v1/coupons", [new URLSearchParams("percent_off=100&duration=forever")]), true);
+  assert.equal(liveApprovalNeeded("app:shop:production", "POST", "/v1/promotion_codes", [new URLSearchParams("coupon=LAUNCH")]), true);
+  // The AI's live checkouts and payment links with any discount, trial or anchor wait
+  assert.equal(ai("/v1/checkout/sessions", cs), false, "a plain checkout is free for the AI");
+  for (const extra of ["discounts[0][coupon]=LAUNCH", "subscription_data[trial_period_days]=7", `subscription_data[trial_end]=${inDays(3)}`, "subscription_data[billing_cycle_anchor]=1", "subscription_data[proration_behavior]=none", "[discounts][0][promotion_code]=promo_1"]) {
+    assert.equal(ai("/v1/checkout/sessions", `${cs}&${extra}`), true, extra);
+  }
+  assert.equal(ai("/v1/payment_links", pl), true, "payment links always wait for the AI");
 });
 
 await test("live refund limits per currency, checked before a card is made", async () => {
@@ -1746,6 +1799,12 @@ await test("live refund limits per currency, checked before a card is made", asy
     const over = await send("payment_intent=pi_1&amount=6000", true);
     assert.equal(over.status, 403);
     assert.match(((await over.json()) as any).error.message, /€500\.00/);
+    // The amount once, written plainly: a list form next to it, or twice, is refused
+    for (const body of ["payment_intent=pi_1&amount[]=1&amount=90000", "payment_intent=pi_1&amount=1&amount[]=90000", "payment_intent=pi_1&[amount]=90000", "payment_intent=pi_1&amount[]=90000"]) {
+      const r = await send(body, true);
+      assert.ok([400, 403].includes(r.status), body);
+    }
+    assert.equal(((await (await send("payment_intent=pi_1&amount[]=90000", true)).json()) as any).error.code, "refund_limit");
     // An amount only in the query counts too
     d1db.prepare("DELETE FROM daily_cap WHERE kind LIKE 'stripe_refund%'").run();
     const q = await send("payment_intent=pi_big_1", true, "?amount=90000");
