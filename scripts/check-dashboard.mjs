@@ -23,6 +23,7 @@ writeFileSync(
     `export * from ${JSON.stringify(join(root, "src/pages/email-box.ts"))};`,
     `export * from ${JSON.stringify(join(root, "src/pages/side-panel.ts"))};`,
     `export { DOMAIN_PANEL_SCRIPT } from ${JSON.stringify(join(root, "src/pages/domain-panel.ts"))};`,
+    `export * from ${JSON.stringify(join(root, "src/pages/secrets-card.ts"))};`,
     `export { dashboardHTML } from ${JSON.stringify(join(root, "src/pages/dashboard.ts"))};`
   ].join("\n")
 );
@@ -53,7 +54,8 @@ const client = new Function(
    ${m.APPS_SCRIPT}
    ${m.EMAIL_BOX_SCRIPT}
    ${m.SIDE_PANEL_SCRIPT}
-   return { renderAnalyticsPanel: renderAnalyticsPanel, renderAppsColumn: renderAppsColumn, renderEmailBox: renderEmailBox, renderTasksPane: renderTasksPane, renderRoutinesPane: renderRoutinesPane, renderDocumentsPane: renderDocumentsPane };`
+   ${m.SECRETS_SCRIPT}
+   return { renderAnalyticsPanel: renderAnalyticsPanel, renderAppsColumn: renderAppsColumn, renderEmailBox: renderEmailBox, renderTasksPane: renderTasksPane, renderRoutinesPane: renderRoutinesPane, renderDocumentsPane: renderDocumentsPane, renderSecrets: renderSecrets };`
 )();
 
 const EVIL = `"><script>alert(1)</script><img src=x onerror=alert(2)>'`;
@@ -206,10 +208,24 @@ for (const [name, s, c] of [
   check(`side panel parity: ${name}`, s === c, s === c ? "" : firstDiff(s, c));
 }
 
+// The Secrets card: same HTML on both sides, escaped, never a value
+const secretList = [
+  { name: "REMOVEBG_KEY", hosts: ["api.remove.bg"], setAt: t },
+  { name: EVIL, hosts: [EVIL, "api.example.com"], setAt: EVIL }
+];
+for (const [name, list] of Object.entries({ none: [], some: secretList })) {
+  const s = m.secretsHTML(list);
+  const c = client.renderSecrets(list);
+  check(`secrets card parity: ${name}`, s === c, s === c ? "" : firstDiff(s, c));
+  check(`secrets card escaping: ${name}`, !s.includes("<script>alert") && !s.includes("<img src=x") && !s.includes(`"><script`), s);
+}
+check("secrets card: hosts, date and the form", m.secretsHTML(secretList).includes("for api.remove.bg") && m.secretsHTML(secretList).includes("set on 2026-11-30") && m.secretsHTML([]).includes('type="password"'));
+check("secrets card: never a value field in a row", !m.secretsHTML([{ ...secretList[0], value: "sk_live_SHOULD_NOT_SHOW" }]).includes("SHOULD_NOT_SHOW"));
+
 // The whole page: every inline script parses
 const company = { id: "c1", user_id: "u1", name: "Acme </script>", slug: "acme", description: null, method: "describe", source_input: null, created_at: t, active: 1 };
 for (const [label, sub] of [["subscribed", true], ["free", false]]) {
-  const data = { documents, tasks, chat: [], emails, logs: [], site, cards: [], repos: [], apps: cases.everything.apps, signups: cases.everything.signups, customDomains: cases.everything.domains };
+  const data = { documents, tasks, chat: [], emails, logs: [], site, cards: [], repos: [], apps: cases.everything.apps, signups: cases.everything.signups, customDomains: cases.everything.domains, secrets: secretList };
   const html = m.dashboardHTML("Jane", [company], company, data, "openpolsia.com", { hasActiveSubscription: sub, taskCredits: 50, tasksUsed: 0, subscribedCompanyCount: 1, nextSwitchAt: null });
   const scripts = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)].map((x) => x[1]);
   let ok = scripts.length > 0;
@@ -223,6 +239,7 @@ for (const [label, sub] of [["subscribed", true], ["free", false]]) {
   }
   check(`dashboard (${label}): inline scripts parse`, ok);
   check(`dashboard (${label}): four columns`, ["side-panel", "needs-you-box", "email-box", "apps-col", "chat-widget"].every((id) => html.includes(`id="${id}"`)));
+  check(`dashboard (${label}): Secrets card in the third column, after the apps`, html.indexOf('id="secrets-box"') > html.indexOf('id="cards-box"') && html.indexOf('id="secrets-box"') < html.indexOf('id="chat-widget"') && html.indexOf('id="secrets-box"') > html.indexOf('id="apps-col"'));
   check(`dashboard (${label}): no Website card, no CSV export`, !html.includes("website-card") && !html.includes("leads.csv"));
 }
 
