@@ -110,13 +110,10 @@ function companySql() {
   const sql = shim(db);
   db.exec(`
     CREATE TABLE document (id TEXT PRIMARY KEY, title TEXT NOT NULL, content TEXT NOT NULL, created_at TEXT NOT NULL);
-    CREATE TABLE task (id TEXT PRIMARY KEY, title TEXT NOT NULL, description TEXT NOT NULL DEFAULT '', status TEXT NOT NULL DEFAULT 'todo', assigned_to TEXT, created_at TEXT NOT NULL,
+    CREATE TABLE task (id TEXT PRIMARY KEY, title TEXT NOT NULL, description TEXT NOT NULL DEFAULT '', status TEXT NOT NULL DEFAULT 'todo', created_at TEXT NOT NULL,
       recurrence TEXT, next_run_at TEXT, setup INTEGER NOT NULL DEFAULT 0, routine TEXT, attempts INTEGER NOT NULL DEFAULT 0, paused INTEGER NOT NULL DEFAULT 0, source TEXT, scope TEXT);
     CREATE TABLE chat_message (id TEXT PRIMARY KEY, role TEXT NOT NULL, type TEXT NOT NULL DEFAULT 'message', content TEXT NOT NULL, created_at TEXT NOT NULL, task_id TEXT, source TEXT);
     CREATE TABLE email (id TEXT PRIMARY KEY, subject TEXT NOT NULL, body TEXT NOT NULL, from_addr TEXT NOT NULL, to_addr TEXT NOT NULL, created_at TEXT NOT NULL, reply_to TEXT, needs_reply INTEGER NOT NULL DEFAULT 0, origin TEXT);
-    CREATE TABLE site_day (day TEXT PRIMARY KEY, views INTEGER NOT NULL DEFAULT 0, visitors INTEGER NOT NULL DEFAULT 0, signups INTEGER NOT NULL DEFAULT 0);
-    CREATE TABLE site_visitor (day TEXT NOT NULL, hash TEXT NOT NULL, signups INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (day, hash));
-    CREATE TABLE site_ref (day TEXT NOT NULL, host TEXT NOT NULL, n INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (day, host));
   `);
   db.exec(CARD_TABLE_SQL);
   try {
@@ -159,10 +156,10 @@ async function main() {
     "queryAppDb", "readFile", "readMail", "repoHistory", "testApp", "webFetch", "webSearch"
   ];
   // Everything else: writes, sends, deploys, deletes, cards, company changes,
-  // bash (getWebsiteStats: left out, it goes away with the legacy cleanup)
+  // bash
   const NOT_READ = [
     "writeFile", "justBash", "createTask", "editTask", "sendMail", "sendMessage", "proposeCard", "draftReply", "markNoReply",
-    "decideCard", "updateCompany", "generateImage", "requestSecret", "getWebsiteStats", ...APP_WRITE_TOOLS, ...REPO_WRITE_TOOLS
+    "decideCard", "updateCompany", "generateImage", "requestSecret", ...APP_WRITE_TOOLS, ...REPO_WRITE_TOOLS
   ];
   const readTools = toolNamesFor("admin_read");
   const allTools = toolNamesFor();

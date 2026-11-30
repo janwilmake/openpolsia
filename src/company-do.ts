@@ -49,49 +49,12 @@ import {
 } from "./repos";
 import { SECRET_TABLE_SQL, listSecrets, saveSecret, deleteSecret, closeSecretRequests } from "./secrets";
 import { NET_LOG_TABLE_SQL, DOC_REV_SQL, recentNetLog } from "./bash-routes";
-import { exportOldSignups } from "./old-signups";
 import { GROWTH_ROUTINE, addGrowthRoutine, growthRunContext, trialOrPaidOnly } from "./growth";
 import { filesSummary, cleanupFiles, cleanupPrefix } from "./files";
 
 const FILES_CACHE_MS = 30_000;
 
 const WEEKLY_UPDATE_TITLE = "Weekly update for the founder";
-// Earlier texts of the weekly update: unchanged copies get the current text in
-// ensureInit (a later cleanup removes them). The first version, without cards
-const WEEKLY_UPDATE_DESCRIPTION_V1 = `Send the founder a short update email from the company address to the founder's email address. Include:
-1. Results: website visitors, sign-ups and top traffic sources for the last 7 days (use getWebsiteStats); compare with the week before when you can.
-2. What you did since the last update, in a few bullets.
-3. One to three things the founder can do this week in under 15 minutes each, ready to use: for example a post with the exact text and where to post it, a message to send to a specific person or group, or a decision only they can make.
-4. If the website has sign-ups but no way to pay yet, propose a concrete pre-order offer (what the buyer gets, when, for how much) and ask the founder for a payment link.
-Keep it short and specific, and end with a link to their dashboard: https://openpolsia.com/dashboard
-This weekly task runs while the company has an active trial or subscription; the founder can change or delete it.`;
-// The second version (cards; results from getWebsiteStats only)
-const WEEKLY_UPDATE_DESCRIPTION_V2 = `Send the founder a short update email from the company address to the founder's email address. First propose the actions of point 4 as cards (proposeCard; check listCards so you don't repeat cards that are still waiting), then write the email. Include:
-1. If cards are waiting for the founder, start with "You have N things waiting for you" (N = the number of cards waiting, including the new ones), name each in one line, and link to their dashboard.
-2. Results: website visitors, sign-ups and top traffic sources for the last 7 days (use getWebsiteStats); compare with the week before when you can.
-3. What you did since the last update, in a few bullets.
-4. One to three things the founder can do this week in under 15 minutes each, each as a ready-to-use card: a post with the exact text (kind post) or a decision only they can make (decision).
-5. If the website has sign-ups but no way to pay yet, propose a concrete pre-order offer (what the buyer gets, when, for how much) as a decision card, and ask the founder for a payment link.
-Keep it short and specific, and end with a link to their dashboard: https://openpolsia.com/dashboard
-This weekly task runs while the company has an active trial or subscription; the founder can change or delete it.`;
-// The third version (before the growth results came first)
-const WEEKLY_UPDATE_DESCRIPTION_V3 = `Send the founder a short update email from the company address to the founder's email address. First propose the actions of point 4 as cards (proposeCard; check listCards so you don't repeat cards that are still waiting), then write the email. Include:
-1. If cards are waiting for the founder, start with "You have N things waiting for you" (N = the number of cards waiting, including the new ones), name each in one line, and link to their dashboard.
-2. Results of the last 7 days, only from real numbers: getAnalytics (range 7d) for the website (app "site") and each live app (visitors, the top sources and pages, form submissions, which AI crawlers read it, and pages that gave visitors errors, such as 404s worth fixing), compared with the week before; getWebsiteStats for the website's sign-ups. Keep it to a few lines. When there was no traffic, say so in one line and suggest how to get the first visitors; never invent or estimate numbers.
-3. What you did since the last update, in a few bullets.
-4. One to three things the founder can do this week in under 15 minutes each, each as a ready-to-use card: a post with the exact text (kind post) or a decision only they can make (decision).
-5. If the website has sign-ups but no way to pay yet, propose a concrete pre-order offer (what the buyer gets, when, for how much) as a decision card, and ask the founder for a payment link.
-Keep it short and specific, and end with a link to their dashboard: https://openpolsia.com/dashboard
-This weekly task runs while the company has an active trial or subscription; the founder can change or delete it.`;
-// The fourth version (growth results first; sign-ups from getWebsiteStats)
-const WEEKLY_UPDATE_DESCRIPTION_V4 = `Send the founder a short update email from the company address to the founder's email address. First propose the actions of point 4 as cards (proposeCard; check listCards so you don't repeat cards that are still waiting), then write the email. Include:
-1. Lead with growth: the latest week of the document "Growth log" (the Weekly growth routine writes it a few hours earlier), in one or two lines: "Tried X, result Y". Then, if cards are waiting for the founder, "You have N things waiting for you" (N = the number of cards waiting, including the new ones), name each in one line, and link to their dashboard.
-2. Results of the last 7 days, only from real numbers: getAnalytics (range 7d) for the website (app "site") and each live app (visitors, the top sources and pages, form submissions, which AI crawlers read it, and pages that gave visitors errors, such as 404s worth fixing), compared with the week before; getWebsiteStats for the website's sign-ups. Keep it to a few lines. When there was no traffic, say so in one line and suggest how to get the first visitors; never invent or estimate numbers.
-3. What you did since the last update, in a few bullets.
-4. One to three things the founder can do this week in under 15 minutes each, each as a ready-to-use card: a post with the exact text (kind post) or a decision only they can make (decision).
-5. If the website has sign-ups but no way to pay yet, propose a concrete pre-order offer (what the buyer gets, when, for how much) as a decision card, and ask the founder for a payment link.
-Keep it short and specific, and end with a link to their dashboard: https://openpolsia.com/dashboard
-This weekly task runs while the company has an active trial or subscription; the founder can change or delete it.`;
 const WEEKLY_UPDATE_DESCRIPTION = `Send the founder a short update email from the company address to the founder's email address. First propose the actions of point 4 as cards (proposeCard; check listCards so you don't repeat cards that are still waiting), then write the email. Include:
 1. Lead with growth: the latest week of the document "Growth log" (the Weekly growth routine writes it a few hours earlier), in one or two lines: "Tried X, result Y". Then, if cards are waiting for the founder, "You have N things waiting for you" (N = the number of cards waiting, including the new ones), name each in one line, and link to their dashboard.
 2. Results of the last 7 days, only from real numbers: getAnalytics (range 7d) for the website (app "site") and each live app (visitors, the top sources and pages, form submissions, which AI crawlers read it, and pages that gave visitors errors, such as 404s worth fixing), compared with the week before; queryAppDb for new sign-ups of apps that save them. Keep it to a few lines. When there was no traffic, say so in one line and suggest how to get the first visitors; never invent or estimate numbers.
@@ -318,15 +281,9 @@ export class CompanyDO extends DurableObject<Env> {
     sql.exec(NET_LOG_TABLE_SQL);
     // Document revisions (triggers), so bash notices changes made elsewhere
     sql.exec(DOC_REV_SQL);
-    // Tables nothing uses any more: the old website numbers and the record
-    // of the website's move into the app "site"
-    for (const t of ["site_day", "site_visitor", "site_ref", "site_migration"]) {
-      try {
-        sql.exec(`DROP TABLE IF EXISTS ${t}`);
-      } catch (e) {
-        console.error("drop table failed", t, String(e).slice(0, 200));
-      }
-    }
+    // (Dropped on 30 Nov 2026: the tables site_day, site_visitor, site_ref,
+    // site_migration, lead and signup_ip; the columns task.assigned_to and
+    // company_secret.hosts.)
 
     // Migrate: add missing columns
     const migrations: [string, string, string][] = [
@@ -361,29 +318,6 @@ export class CompanyDO extends DurableObject<Env> {
         sql.exec(`ALTER TABLE ${table} ADD COLUMN ${col} ${def}`);
       }
     }
-    // ... and drop the columns nothing uses any more, while they are there
-    // (no index or trigger names them)
-    for (const [table, col] of [["task", "assigned_to"], ["company_secret", "hosts"]]) {
-      try {
-        if (sql.exec(`PRAGMA table_info(${table})`).toArray().some((c: any) => c.name === col)) {
-          sql.exec(`ALTER TABLE ${table} DROP COLUMN ${col}`);
-        }
-      } catch (e) {
-        console.error("drop column failed", table, col, String(e).slice(0, 200));
-      }
-    }
-
-    // Weekly updates the founder didn't change get the current text (growth
-    // results first; sign-ups from the apps' own databases)
-    sql.exec(
-      "UPDATE task SET description = ? WHERE routine = 'weekly_update' AND description IN (?, ?, ?, ?)",
-      WEEKLY_UPDATE_DESCRIPTION,
-      WEEKLY_UPDATE_DESCRIPTION_V1,
-      WEEKLY_UPDATE_DESCRIPTION_V2,
-      WEEKLY_UPDATE_DESCRIPTION_V3,
-      WEEKLY_UPDATE_DESCRIPTION_V4
-    );
-
     // Existing companies get the weekly founder update once (first run in a day)
     if (!(await this.ctx.storage.get("weeklyRoutineAdded")) && (await this.ctx.storage.get("companyId"))) {
       this.addWeeklyUpdate(24 * 3600 * 1000);
@@ -441,25 +375,6 @@ export class CompanyDO extends DurableObject<Env> {
   async fetch(request: Request): Promise<Response> {
     const url = new URL(request.url);
     const sql = this.ctx.storage.sql;
-    // Admin batch, once (blocked in the owner proxy; see old-signups.ts): the
-    // old website sign-ups become a document, then their tables go. Before
-    // ensureInit: creates nothing else and schedules nothing. A dry run
-    // unless ?confirm=export.
-    if (url.pathname === "/old-signups-export" && request.method === "POST") {
-      const confirm = url.searchParams.get("confirm") === "export";
-      // A company that hasn't woken since document_source existed: its
-      // revision triggers and document_source first (as ensureInit makes
-      // them), so the document is marked as untrusted for the AI
-      if (confirm && [...sql.exec("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'document'")].length) sql.exec(DOC_REV_SQL);
-      const out = exportOldSignups(this.ctx.storage, { confirm });
-      if (out.outcome === "exported" || out.outcome === "dropped") {
-        // Counts only: the rows are personal data
-        const companyId = ((await this.ctx.storage.get("companyId")) as string) || this.ctx.id.toString();
-        console.log(JSON.stringify({ old_signups: { company: companyId, outcome: out.outcome, rows: out.rows, documents: out.documents.length, tables: out.tables } }));
-        if (out.documents.length) this.notifySSE("update", { type: "document" });
-      }
-      return Response.json(out);
-    }
     // Admin (blocked in the owner proxy): analytics totals per app. Before
     // ensureInit and read-only: creates nothing, schedules nothing
     if (url.pathname === "/analytics/totals" && request.method === "GET") {

@@ -485,7 +485,6 @@ export default {
         doPath.startsWith("/admin/") ||
         doPath.startsWith("/inbound/") ||
         doPath === "/wake" ||
-        doPath.startsWith("/old-signups-export") ||
         doPath.startsWith("/app-serve") ||
         doPath.startsWith("/apps/") ||
         doPath.startsWith("/analytics/") ||
