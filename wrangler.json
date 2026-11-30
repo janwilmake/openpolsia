@@ -29,6 +29,7 @@
     "logs": { "enabled": false, "invocation_logs": true }
   },
   "ai": { "binding": "AI" },
+  "images": { "binding": "IMAGES" },
   "worker_loaders": [{ "binding": "LOADER" }],
   "artifacts": [
     { "binding": "ARTIFACTS", "namespace": "openpolsia-companies", "remote": false }
@@ -49,6 +50,7 @@
         "logs": { "enabled": false, "invocation_logs": true }
       },
       "ai": { "binding": "AI" },
+      "images": { "binding": "IMAGES" },
       "worker_loaders": [{ "binding": "LOADER" }],
       "artifacts": [
         { "binding": "ARTIFACTS", "namespace": "openpolsia-companies" }

@@ -1,0 +1,636 @@
+// The network of the AI's bash (justBash, see bash-sandbox.ts): every curl
+// request goes through the fetch made here. Pure and injectable (no
+// bindings), so scripts/bash-test.ts can run it in Node; bash-routes.ts
+// wires it to the real world (DNS-over-HTTPS, the company's own apps, the
+// images API, D1 caps, the company DO's request log).
+//
+// Per request (and again for every redirect hop, at most 5, followed here):
+// - https on the default port, no user name or password in the URL
+// - internal targets first (route): the company's own apps and the images
+//   API are answered in-process; other OpenPolsia addresses are blocked or
+//   answered as for any visitor (other companies' apps)
+// - otherwise a public host name: no IP literals, no private or special
+//   names (localhost, *.internal, metadata hosts, ...), no workers.dev, and
+//   its DNS answers must all be public addresses (no private, loopback,
+//   link-local, CGNAT, multicast or reserved ranges)
+// - the company's daily cap (one place per hop)
+// - secrets: $NAME in bash is a placeholder; it is replaced with the real
+//   value only in requests to that secret's hosts (URL, headers, Basic auth,
+//   body), and a request that carries a placeholder anywhere else is refused
+// - 15 seconds in total, request body at most 10 MB, response at most 15 MB
+// Responses are handed to bash as text (UTF-8) or, for binary types, as a
+// "binary string" (one char per byte) that bash-sandbox.ts writes back as
+// bytes. Real secret values are masked in everything handed back.
+
+export const NET_LIMITS = {
+  timeoutMs: 15_000,
+  maxRequestBytes: 10 * 1024 * 1024,
+  maxResponseBytes: 15 * 1024 * 1024,
+  maxRedirects: 5,
+  /** curl calls per bash command */
+  perCommand: 25
+} as const;
+
+/** Requests (hops) per company per UTC day, all bash commands together. */
+export const BASH_DAILY_REQUESTS = { free: 50, paid: 500 } as const;
+
+export const PLACEHOLDER_PREFIX = "OPSECRET_";
+
+const METHODS = new Set(["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"]);
+const PRIVATE_TLDS = new Set(["localhost", "local", "internal", "intranet", "lan", "home", "corp", "arpa", "test", "invalid", "onion", "example", "localdomain", "svc", "cluster", "kube", "private"]);
+/** Cloud metadata and similar names that are public-looking or bare. */
+const METADATA_HOSTS = new Set([
+  "metadata",
+  "metadata.google.internal",
+  "metadata.goog",
+  "instance-data",
+  "instance-data.ec2.internal",
+  "metadata.azure.internal",
+  "metadata.packet.net",
+  "metadata.platformequinix.com",
+  "kubernetes.default",
+  "kubernetes.default.svc"
+]);
+
+// ---------- Addresses ----------
+
+function v4Parts(ip: string): number[] | null {
+  const m = ip.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
+  if (!m) return null;
+  const p = m.slice(1).map(Number);
+  return p.every((n) => n <= 255) ? p : null;
+}
+
+function privateV4(p: number[]): boolean {
+  const [a, b, c] = p;
+  return (
+    a === 0 || // "this" network
+    a === 10 ||
+    (a === 100 && b >= 64 && b <= 127) || // CGNAT
+    a === 127 ||
+    (a === 169 && b === 254) || // link-local (cloud metadata)
+    (a === 172 && b >= 16 && b <= 31) ||
+    (a === 192 && b === 0 && (c === 0 || c === 2)) || // IETF, TEST-NET-1
+    (a === 192 && b === 88 && c === 99) || // 6to4 relay
+    (a === 192 && b === 168) ||
+    (a === 198 && (b === 18 || b === 19)) || // benchmarking
+    (a === 198 && b === 51 && c === 100) ||
+    (a === 203 && b === 0 && c === 113) ||
+    a >= 224 // multicast, reserved, broadcast
+  );
+}
+
+/** Expand an IPv6 address into 8 groups, or null. */
+function v6Groups(ip: string): number[] | null {
+  let s = ip.toLowerCase().replace(/^\[|\]$/g, "").replace(/%.*$/, "");
+  let tail: number[] = [];
+  if (s.includes(".")) {
+    const at = s.lastIndexOf(":");
+    const p = v4Parts(s.slice(at + 1));
+    if (at < 0 || !p) return null;
+    tail = [(p[0] << 8) | p[1], (p[2] << 8) | p[3]];
+    s = s.slice(0, at + 1);
+    if (!s.endsWith("::")) s = s.slice(0, -1);
+  }
+  const halves = s.split("::");
+  if (halves.length > 2) return null;
+  const parse = (h: string) => (h ? h.split(":") : []);
+  const head = parse(halves[0]);
+  const rest = halves.length === 2 ? parse(halves[1]) : [];
+  if ([...head, ...rest].some((g) => !/^[0-9a-f]{1,4}$/.test(g))) return null;
+  const nums = (a: string[]) => a.map((g) => parseInt(g, 16));
+  const want = 8 - tail.length;
+  let groups: number[];
+  if (halves.length === 2) {
+    const fill = want - head.length - rest.length;
+    if (fill < 1) return null;
+    groups = [...nums(head), ...new Array(fill).fill(0), ...nums(rest)];
+  } else {
+    if (head.length !== want) return null;
+    groups = nums(head);
+  }
+  return [...groups, ...tail];
+}
+
+/** True for any address that isn't a normal public unicast address. */
+export function isPrivateIp(ip: string): boolean {
+  const p4 = v4Parts(ip);
+  if (p4) return privateV4(p4);
+  const g = v6Groups(ip);
+  if (!g) return true; // unparseable: treat as unsafe
+  const embedded = (hi: number, lo: number) => privateV4([hi >> 8, hi & 255, lo >> 8, lo & 255]);
+  if (g.every((x) => x === 0)) return true; // ::
+  if (g.slice(0, 7).every((x) => x === 0) && g[7] === 1) return true; // ::1
+  if (g.slice(0, 5).every((x) => x === 0) && g[5] === 0xffff) return embedded(g[6], g[7]); // ::ffff:a.b.c.d
+  if (g.slice(0, 6).every((x) => x === 0)) return true; // ::a.b.c.d (deprecated)
+  if (g[0] === 0x64 && g[1] === 0xff9b) return true; // NAT64
+  if ((g[0] & 0xfe00) === 0xfc00) return true; // unique local
+  if ((g[0] & 0xffc0) === 0xfe80) return true; // link-local
+  if ((g[0] & 0xffc0) === 0xfec0) return true; // site-local (deprecated)
+  if ((g[0] & 0xff00) === 0xff00) return true; // multicast
+  if (g[0] === 0x2001 && g[1] === 0x0db8) return true; // documentation
+  if (g[0] === 0x2001 && g[1] < 0x200) return true; // Teredo, benchmarking, ORCHID and other IETF ranges
+  if (g[0] === 0x2002) return embedded(g[1], g[2]); // 6to4
+  if (g[0] === 0x0100 && g[1] === 0 && g[2] === 0 && g[3] === 0) return true; // discard
+  return false;
+}
+
+/** Why bash may not fetch this host name (lexically), or null when it may.
+ *  OpenPolsia's own addresses are decided by the route first. */
+export function hostBlockReason(hostname: string): string | null {
+  const host = hostname.toLowerCase().replace(/\.$/, "");
+  if (!host) return "no host name";
+  if (host.includes(":") || host.startsWith("[")) return "IP addresses aren't allowed";
+  if (v4Parts(host)) return "IP addresses aren't allowed";
+  const labels = host.split(".");
+  if (labels.length < 2) return "use a public host name";
+  if (labels.some((l) => !/^[a-z0-9_](?:[a-z0-9_-]{0,61}[a-z0-9_])?$/.test(l) && !/^xn--[a-z0-9-]+$/.test(l))) return "invalid host name";
+  const tld = labels[labels.length - 1];
+  // The URL parser turns every numeric host (127.1, 0x7f.1, ...) into a dotted IPv4 address
+  if (!/^(?:[a-z]{2,63}|xn--[a-z0-9-]{1,59})$/.test(tld)) return "IP addresses aren't allowed";
+  if (PRIVATE_TLDS.has(tld)) return "private host names aren't allowed";
+  if (METADATA_HOSTS.has(host)) return "metadata addresses aren't allowed";
+  // Hosts that are made to resolve to any IP address in their name
+  if (/(^|\.)(nip\.io|sslip\.io|xip\.io|localtest\.me|lvh\.me)$/.test(host)) return "this host name points to private addresses";
+  if (host === "workers.dev" || host.endsWith(".workers.dev")) return "workers.dev addresses aren't allowed";
+  if (host === "openpolsia.com" || host.endsWith(".openpolsia.com")) return "this OpenPolsia address isn't reachable from bash";
+  return null;
+}
+
+// ---------- Binary strings ----------
+
+/** Bodies that are binary, held as strings with one char per byte (what
+ *  bash passes around). Remembered by value so the sandbox's file system
+ *  writes them back as bytes and the fetch sends them as bytes. */
+export class BinaryStrings {
+  private items = new Set<string>();
+  add(s: string) {
+    if (!s) return;
+    this.items.add(s);
+    // Bounded: the oldest go first
+    while (this.items.size > 64) this.items.delete(this.items.values().next().value as string);
+  }
+  has(s: string): boolean {
+    return this.items.has(s);
+  }
+  /** A multipart body that contains a binary file. */
+  containedIn(s: string): boolean {
+    for (const b of this.items) if (b.length >= 8 && s.includes(b)) return true;
+    return false;
+  }
+}
+
+export function latin1ToBytes(s: string): Uint8Array<ArrayBuffer> {
+  const out = new Uint8Array(s.length);
+  for (let i = 0; i < s.length; i++) out[i] = s.charCodeAt(i) & 0xff;
+  return out;
+}
+export function bytesToLatin1(b: Uint8Array): string {
+  let s = "";
+  for (let i = 0; i < b.length; i += 0x8000) s += String.fromCharCode(...b.subarray(i, i + 0x8000));
+  return s;
+}
+const allLatin1 = (s: string) => !/[^\x00-\xff]/.test(s);
+
+/** Response types handed to bash as text. */
+export function isTextType(contentType: string): boolean {
+  const t = contentType.toLowerCase().split(";")[0].trim();
+  return (
+    t.startsWith("text/") ||
+    /^application\/(json|.*\+json|xml|.*\+xml|javascript|ecmascript|x-www-form-urlencoded|yaml|x-yaml|toml|graphql|ld\+json|problem\+json|x-ndjson|ndjson)$/.test(t) ||
+    t === "image/svg+xml"
+  );
+}
+
+// ---------- Secrets ----------
+
+export interface SecretRef {
+  name: string;
+  hosts: string[];
+  placeholder: string;
+}
+
+/** A fresh placeholder for a secret (random per sandbox, so text crafted
+ *  elsewhere can't carry it). Only [A-Za-z0-9_]: unchanged by URL, form and
+ *  JSON encoding. */
+export function makePlaceholder(name: string, suffix: string): string {
+  return `${PLACEHOLDER_PREFIX}${name}_${suffix}`;
+}
+
+function replaceAll(s: string, find: string, by: string): string {
+  return find ? s.split(find).join(by) : s;
+}
+
+// ---------- The fetch ----------
+
+/** What bash's curl calls (just-bash's SecureFetch). */
+export interface SandboxFetchOptions {
+  method?: string;
+  headers?: Headers | Record<string, string> | Iterable<[string, string]>;
+  body?: string;
+  followRedirects?: boolean;
+  timeoutMs?: number;
+}
+export interface SandboxFetchResult {
+  status: number;
+  statusText: string;
+  headers: Record<string, string>;
+  body: string;
+  url: string;
+}
+
+export type Route =
+  | { kind: "public" }
+  | { kind: "blocked"; reason: string }
+  /** Answered in-process; label for the log: own_app, images, other_app */
+  | { kind: "internal"; label: string; handle: (request: Request) => Promise<Response> };
+
+export interface NetLogEntry {
+  method: string;
+  host: string;
+  /** Path without the query; secret placeholders shown as [NAME] */
+  path: string;
+  status: number | string;
+  bytesOut: number;
+  bytesIn: number;
+  kind: string;
+}
+
+export interface GuardDeps {
+  /** Decide what a URL is: one of ours (internal), blocked, or public. */
+  route: (url: URL) => Promise<Route>;
+  /** A public request (redirect: "manual"). */
+  publicFetch: (request: Request) => Promise<Response>;
+  /** A host name's addresses (A and AAAA); throws when it can't be checked. */
+  resolve: (host: string) => Promise<string[]>;
+  /** One place of today's cap; false when used up. */
+  reserve: () => Promise<boolean>;
+  dailyLimit: number;
+  log: (entry: NetLogEntry) => void;
+  secrets: SecretRef[];
+  /** The real values, loaded (decrypted) only when a request needs them. */
+  secretValues: () => Promise<Record<string, string>>;
+  binary: BinaryStrings;
+  limits?: Partial<typeof NET_LIMITS>;
+  now?: () => number;
+}
+
+class Blocked extends Error {
+  constructor(message: string) {
+    super(`Blocked by OpenPolsia: ${message}`);
+  }
+}
+
+function headerPairs(h: SandboxFetchOptions["headers"]): [string, string][] {
+  if (!h) return [];
+  if (typeof (h as any)[Symbol.iterator] === "function") return [...(h as Iterable<[string, string]>)].map(([k, v]) => [String(k), String(v)]);
+  if (typeof (h as any).forEach === "function") {
+    const out: [string, string][] = [];
+    (h as Headers).forEach((v, k) => out.push([k, v]));
+    return out;
+  }
+  return Object.entries(h as Record<string, string>).map(([k, v]) => [k, String(v)]);
+}
+
+/** Read a body up to max bytes (throws past it). */
+async function readCapped(res: Response, max: number): Promise<Uint8Array> {
+  const declared = Number(res.headers.get("content-length") || 0);
+  if (declared > max) {
+    res.body?.cancel().catch(() => {});
+    throw new Blocked(`the response is larger than ${max / 1024 / 1024} MB`);
+  }
+  if (!res.body) return new Uint8Array(0);
+  const reader = res.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  for (;;) {
+    const r = await reader.read();
+    if (r.done) break;
+    total += r.value.byteLength;
+    if (total > max) {
+      reader.cancel().catch(() => {});
+      throw new Blocked(`the response is larger than ${max / 1024 / 1024} MB`);
+    }
+    chunks.push(r.value);
+  }
+  const all = new Uint8Array(total);
+  let off = 0;
+  for (const c of chunks) {
+    all.set(c, off);
+    off += c.byteLength;
+  }
+  return all;
+}
+
+function withTimeout<T>(p: Promise<T>, ms: number, onTimeout: () => void): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  return Promise.race([
+    p,
+    new Promise<never>((_, reject) => {
+      timer = setTimeout(() => {
+        onTimeout();
+        reject(new Error(`no answer within ${Math.round(ms / 1000)} seconds (timeout)`));
+      }, Math.max(1, ms));
+    })
+  ]).finally(() => clearTimeout(timer));
+}
+
+export interface GuardedFetch {
+  fetch: (url: string, options?: SandboxFetchOptions) => Promise<SandboxFetchResult>;
+  /** Start of a bash command: the per-command count starts again. */
+  beginCommand: () => void;
+  /** Replace real secret values (once loaded) in text handed to the AI. */
+  mask: (text: string) => string;
+  requestsThisCommand: () => number;
+}
+
+export function createGuardedFetch(deps: GuardDeps): GuardedFetch {
+  const L = { ...NET_LIMITS, ...(deps.limits || {}) };
+  const now = deps.now || Date.now;
+  let used = 0;
+  let values: Record<string, string> | null = null;
+  const byPlaceholder = new Map(deps.secrets.map((s) => [s.placeholder, s]));
+
+  const mask = (text: string): string => {
+    if (!values || !text) return text;
+    let out = text;
+    for (const [name, v] of Object.entries(values)) {
+      if (!v || v.length < 4) continue;
+      out = replaceAll(out, v, `[secret ${name}]`);
+      const enc = encodeURIComponent(v);
+      if (enc !== v) out = replaceAll(out, enc, `[secret ${name}]`);
+    }
+    return out;
+  };
+  /** Real values back to placeholders (a redirect that echoes a key). */
+  const unmask = (text: string): string => {
+    if (!values) return text;
+    let out = text;
+    for (const s of deps.secrets) {
+      const v = values[s.name];
+      if (v && v.length >= 4) out = replaceAll(out, v, s.placeholder);
+    }
+    return out;
+  };
+  const showPath = (p: string): string => {
+    let out = p;
+    for (const s of deps.secrets) out = replaceAll(out, s.placeholder, `[${s.name}]`);
+    return mask(out).slice(0, 200);
+  };
+
+  /** Secrets this text carries; throws on placeholders we don't know. */
+  const carried = (texts: string[]): SecretRef[] => {
+    const found = new Set<SecretRef>();
+    for (const t of texts) {
+      if (!t || !t.includes(PLACEHOLDER_PREFIX)) continue;
+      let rest = t;
+      for (const s of deps.secrets) {
+        if (rest.includes(s.placeholder)) {
+          found.add(s);
+          rest = replaceAll(rest, s.placeholder, "");
+        }
+      }
+      if (rest.includes(PLACEHOLDER_PREFIX)) {
+        throw new Blocked(`the request carries an unknown or expired secret placeholder (${PLACEHOLDER_PREFIX}...). Use $NAME of a secret from listSecrets in this command.`);
+      }
+    }
+    return [...found];
+  };
+
+  /** Placeholders also hide inside Basic auth (curl -u user:$KEY). */
+  const basicDecoded = (v: string): string | null => {
+    const m = v.match(/^\s*Basic\s+([A-Za-z0-9+/=]+)\s*$/i);
+    if (!m) return null;
+    try {
+      return atob(m[1]);
+    } catch {
+      return null;
+    }
+  };
+
+  async function fetchOnce(rawUrl: string, options: SandboxFetchOptions = {}): Promise<SandboxFetchResult> {
+    used++;
+    if (used > L.perCommand) throw new Blocked(`at most ${L.perCommand} requests per bash command`);
+    let method = String(options.method || "GET").toUpperCase();
+    if (!METHODS.has(method)) throw new Blocked(`HTTP method ${method} isn't allowed`);
+    const deadline = now() + Math.min(L.timeoutMs, options.timeoutMs && options.timeoutMs > 0 ? options.timeoutMs : L.timeoutMs);
+
+    let body = options.body;
+    if (body !== undefined && body !== null && typeof body !== "string") body = String(body);
+    if (method === "GET" || method === "HEAD") body = undefined;
+    if (body && /^@[^\s]+$/.test(body)) {
+      throw new Blocked(`"${body.slice(0, 80)}" would be sent as text: to upload a file use -T <file> (or -F 'file=@<file>'); -d and --data-binary don't read files here`);
+    }
+    const binaryBody = !!body && (deps.binary.has(body) || deps.binary.containedIn(body));
+    if (body && binaryBody && !allLatin1(body)) throw new Blocked("the request body mixes binary data with non-Latin text");
+    let headers = headerPairs(options.headers);
+    let current = rawUrl;
+    let hops = 0;
+
+    for (;;) {
+      let u: URL;
+      try {
+        u = new URL(current);
+      } catch {
+        throw new Blocked(`invalid URL ${JSON.stringify(current.slice(0, 200))}`);
+      }
+      if (u.protocol !== "https:") throw new Blocked("only https:// URLs are allowed");
+      if (u.port && u.port !== "443") throw new Blocked("only the default https port is allowed");
+      if (u.username || u.password) throw new Blocked("URLs with a user name or password aren't allowed (use -u, or a header)");
+      const host = u.hostname.toLowerCase().replace(/\.$/, "");
+      if (host.toUpperCase().includes(PLACEHOLDER_PREFIX)) throw new Blocked("a secret can't be part of a host name");
+      const entry: NetLogEntry = { method, host, path: showPath(u.pathname), status: "blocked", bytesOut: 0, bytesIn: 0, kind: "public" };
+      const fail = (status: string, e: Error): never => {
+        entry.status = status;
+        deps.log(entry);
+        throw e;
+      };
+
+      // Where does it go?
+      let route: Route;
+      try {
+        route = await deps.route(u);
+      } catch (e) {
+        fail("error", new Blocked(`couldn't check this address (${String((e as Error)?.message || e).slice(0, 120)})`));
+        throw e;
+      }
+      entry.kind = route.kind === "internal" ? route.label : route.kind;
+      if (route.kind === "blocked") fail("blocked", new Blocked(route.reason));
+      if (route.kind === "public") {
+        const why = hostBlockReason(host);
+        if (why) fail("blocked", new Blocked(why));
+        let ips: string[];
+        try {
+          ips = await deps.resolve(host);
+        } catch (e) {
+          fail("blocked", new Blocked(`couldn't resolve ${host} (${String((e as Error)?.message || e).slice(0, 120)})`));
+          throw e;
+        }
+        if (!ips.length) fail("blocked", new Blocked(`${host} has no address`));
+        const bad = ips.find(isPrivateIp);
+        if (bad) fail("blocked", new Blocked(`${host} points to a private or special address (${bad})`));
+      }
+
+      // Secrets: only to their own hosts, never to internal targets
+      const basic = headers.map(([, v]) => basicDecoded(v)).filter((v): v is string => !!v);
+      let sent: SecretRef[] = [];
+      try {
+        sent = carried([current, ...headers.map(([k, v]) => k + ":" + v), ...basic, body || ""]);
+      } catch (e) {
+        fail("blocked_secret", e as Error);
+      }
+      for (const s of sent) {
+        if (route.kind !== "public" || !s.hosts.includes(host)) {
+          fail("blocked_secret", new Blocked(`the secret ${s.name} may only be sent to ${s.hosts.join(", ")}, not to ${host}`));
+        }
+      }
+
+      if (!(await deps.reserve())) {
+        fail("daily_limit", new Blocked(`the daily limit of ${deps.dailyLimit} bash requests is reached; try again tomorrow`));
+      }
+
+      // Put the real values in
+      let realUrl = current;
+      let realHeaders = headers;
+      let realBody = body;
+      if (sent.length) {
+        values = values || (await deps.secretValues());
+        const fill = (t: string) => {
+          let out = t;
+          for (const s of sent) {
+            const v = values![s.name];
+            if (v === undefined) throw new Blocked(`the secret ${s.name} was deleted`);
+            out = replaceAll(out, s.placeholder, v);
+          }
+          return out;
+        };
+        realUrl = fill(current);
+        realHeaders = headers.map(([k, v]) => {
+          const dec = basicDecoded(v);
+          if (dec && dec.includes(PLACEHOLDER_PREFIX)) return [k, `Basic ${btoa(fill(dec))}`];
+          return [k, fill(v)];
+        });
+        // Values are printable ASCII (secrets.ts), so a binary body stays bytes
+        if (realBody) realBody = fill(realBody);
+      }
+      let bodyBytes: Uint8Array<ArrayBuffer> | undefined;
+      if (realBody) {
+        bodyBytes = binaryBody ? latin1ToBytes(realBody) : new TextEncoder().encode(realBody);
+        if (bodyBytes.byteLength > L.maxRequestBytes) fail("too_large", new Blocked(`the request body is larger than ${L.maxRequestBytes / 1024 / 1024} MB`));
+      }
+      entry.bytesOut = bodyBytes?.byteLength || 0;
+
+      const h = new Headers();
+      for (const [k, v] of realHeaders) {
+        try {
+          h.append(k, v);
+        } catch {
+          fail("blocked", new Blocked(`invalid header ${JSON.stringify(k.slice(0, 40))}`));
+        }
+      }
+      if (!h.has("user-agent")) h.set("user-agent", "OpenPolsia-bash/1.0 (+https://openpolsia.com)");
+      const controller = new AbortController();
+      const remaining = deadline - now();
+      if (remaining <= 0) fail("timeout", new Blocked("no answer within the time limit (timeout)"));
+      let res: Response;
+      try {
+        const req = new Request(realUrl, { method, headers: h, body: bodyBytes, redirect: "manual", signal: controller.signal });
+        res = await withTimeout(route.kind === "internal" ? route.handle(req) : deps.publicFetch(req), remaining, () => controller.abort());
+      } catch (e) {
+        if (e instanceof Blocked) fail("blocked", e);
+        const msg = String((e as Error)?.message || e);
+        fail(/timeout/i.test(msg) ? "timeout" : "error", new Error(mask(`request to ${host} failed: ${msg.slice(0, 200)}`)));
+        throw e;
+      }
+      entry.status = res.status;
+
+      const location = res.headers.get("location");
+      if ([301, 302, 303, 307, 308].includes(res.status) && location && options.followRedirects !== false) {
+        res.body?.cancel().catch(() => {});
+        deps.log(entry);
+        hops++;
+        if (hops > L.maxRedirects) throw new Blocked(`more than ${L.maxRedirects} redirects`);
+        let next: URL;
+        try {
+          // Against the URL with placeholders, and a key the server echoes
+          // in the Location goes back to its placeholder
+          next = new URL(unmask(location), current);
+        } catch {
+          throw new Blocked("the redirect points to an invalid URL");
+        }
+        if (res.status === 303 || ((res.status === 301 || res.status === 302) && method === "POST")) {
+          method = method === "HEAD" ? "HEAD" : "GET";
+          body = undefined;
+          headers = headers.filter(([k]) => !/^content-(type|length)$/i.test(k));
+        }
+        if (next.host !== u.host) headers = headers.filter(([k]) => !/^(authorization|cookie|proxy-authorization)$/i.test(k));
+        current = next.href;
+        continue;
+      }
+
+      let bytes: Uint8Array;
+      try {
+        bytes = method === "HEAD" ? new Uint8Array(0) : await withTimeout(readCapped(res, L.maxResponseBytes), Math.max(1, deadline - now()), () => controller.abort());
+      } catch (e) {
+        entry.status = e instanceof Blocked ? "too_large" : "error";
+        deps.log(entry);
+        throw e instanceof Blocked ? e : new Error(`reading the answer of ${host} failed: ${String((e as Error)?.message || e).slice(0, 200)}`);
+      }
+      entry.bytesIn = bytes.byteLength;
+      deps.log(entry);
+
+      const outHeaders: Record<string, string> = Object.create(null);
+      res.headers.forEach((v, k) => {
+        outHeaders[k.toLowerCase()] = mask(v);
+      });
+      const type = res.headers.get("content-type") || "";
+      let text: string;
+      if (isTextType(type)) text = mask(new TextDecoder().decode(bytes));
+      else {
+        let decoded: string | null = null;
+        if (!type) {
+          try {
+            decoded = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+          } catch {}
+        }
+        if (decoded !== null) text = mask(decoded);
+        else {
+          text = mask(bytesToLatin1(bytes));
+          deps.binary.add(text);
+        }
+      }
+      return { status: res.status, statusText: res.statusText || "", headers: outHeaders, body: text, url: current };
+    }
+  }
+
+  return {
+    fetch: fetchOnce,
+    beginCommand: () => {
+      used = 0;
+    },
+    mask,
+    requestsThisCommand: () => used
+  };
+}
+
+// ---------- DNS over HTTPS ----------
+
+/** A and AAAA answers for a host from a DNS-over-HTTPS resolver (JSON API).
+ *  Throws when the host doesn't exist or the resolver can't be reached. */
+export async function resolveDoh(host: string, fetchFn: typeof fetch = fetch): Promise<string[]> {
+  const ask = async (type: "A" | "AAAA") => {
+    const res = await fetchFn(`https://cloudflare-dns.com/dns-query?name=${encodeURIComponent(host)}&type=${type}`, {
+      headers: { accept: "application/dns-json" },
+      signal: AbortSignal.timeout(5000)
+    });
+    if (!res.ok) throw new Error(`DNS check failed (${res.status})`);
+    const j = (await res.json()) as { Status?: number; Answer?: { type: number; data: string }[] };
+    if (j.Status === 3) throw new Error("host not found");
+    if (j.Status && j.Status !== 0) throw new Error(`DNS check failed (status ${j.Status})`);
+    return (j.Answer || []).filter((a) => a.type === (type === "A" ? 1 : 28)).map((a) => String(a.data));
+  };
+  const [a, aaaa] = await Promise.all([ask("A"), ask("AAAA").catch(() => [] as string[])]);
+  const all = [...a, ...aaaa];
+  if (!all.length) throw new Error("host not found");
+  return all;
+}

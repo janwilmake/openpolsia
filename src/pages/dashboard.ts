@@ -6,6 +6,7 @@ import { DOMAIN_PANEL_SCRIPT, DOMAIN_PANEL_CSS } from "./domain-panel";
 import { emailBoxHTML, EMAIL_BOX_SCRIPT } from "./email-box";
 import { reposHTML, REPOS_CSS, REPOS_SCRIPT } from "./repos";
 import { sidePanelHTML, SIDE_PANEL_CSS, SIDE_PANEL_SCRIPT } from "./side-panel";
+import { secretsHTML, SECRETS_CSS, SECRETS_SCRIPT } from "./secrets-card";
 
 const NEEDS_YOU_EMPTY = `<div class="section needs-you needs-you-empty"><h3>Needs you</h3><div class="section-item pane-empty">Nothing needs you right now. When the AI prepares a post, an email reply or a decision for you, it shows up here.</div></div>`;
 
@@ -117,9 +118,10 @@ export function dashboardHTML(
       }
     : null;
   // Layout, four columns: left panel (tabs) | Needs you + Email | Apps
-  // (the website first), Code, Business | chat. The browser re-renders the
-  // panes, #needs-you-box, #email-box and #cards-box in refreshDashboard()
-  // (keep both in sync).
+  // (the website first), Code, Business, Secrets | chat. The browser
+  // re-renders the panes, #needs-you-box, #email-box and #cards-box in
+  // refreshDashboard() (keep both in sync); #secrets-box only after its own
+  // save or delete, so a key being typed survives the live updates.
   const companySection =
     selectedCompany && companyData
       ? `
@@ -155,6 +157,7 @@ export function dashboardHTML(
                 </div>
               </div>` : ''}
       </div>
+      <div class="mid-box" id="secrets-box">${secretsHTML(companyData.secrets)}</div>
     </section>`
       : `<p class="empty">No companies yet. <a href="/new">Create your first company</a></p>`;
 
@@ -667,6 +670,7 @@ ${MARKDOWN_CSS}
     }
 ${NEEDS_YOU_CSS}
 ${REPOS_CSS}
+${SECRETS_CSS}
 ${APPS_CSS}
 ${DOMAIN_PANEL_CSS}
 ${SIDE_PANEL_CSS}
@@ -1186,6 +1190,8 @@ ${DOMAIN_PANEL_SCRIPT}
 ${EMAIL_BOX_SCRIPT}
     // --- Git repos ("Code") ---
 ${REPOS_SCRIPT}
+    // --- Secrets (API keys for the AI's bash) ---
+${SECRETS_SCRIPT}
     // --- Left panel: Tasks | Routines | Documents ---
 ${SIDE_PANEL_SCRIPT}
     var NEEDS_YOU_EMPTY = ${JSON.stringify(NEEDS_YOU_EMPTY)};

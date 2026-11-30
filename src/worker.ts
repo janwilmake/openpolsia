@@ -31,6 +31,7 @@ import { handleDomainRoutes } from "./domain-routes";
 import { isReservedSlug } from "./slugs";
 import { checkPendingDomains, aliasRedirect, storedDomainStatuses } from "./domain-setup";
 import { cloudflareConnectAvailable, cleanupOAuthStates } from "./domain-cloudflare";
+import { IMAGE_TRANSFORM_PATH, publicImageTransformResponse } from "./image-transform";
 
 const DAILY_REPORT_CRON = "0 7 * * *";
 const DOMAIN_CHECK_CRON = "*/15 * * * *";
@@ -167,6 +168,10 @@ export default {
     const target = await resolveCompanyHost(request, env, hostname);
     if (target instanceof Response) return target;
     if (target) return forwardToApp(request, env, target);
+
+    // The images API (image-transform.ts) is for the AI's bash and for apps,
+    // which reach it in-process; from the internet it is refused
+    if (url.pathname === IMAGE_TRANSFORM_PATH) return publicImageTransformResponse();
 
     // Main host from here on: no state-changing requests from other sites
     if (isCrossSiteWrite(request, url)) {

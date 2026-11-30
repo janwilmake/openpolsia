@@ -1,0 +1,206 @@
+// The AI's bash for one company run (justBash in llm-operator.ts): the
+// sandbox with the company documents (bash-sandbox.ts) and its curl, wired
+// to the real world through the guard (net-guard.ts):
+//
+//   https://openpolsia.com/api/images/transform   in-process, this company
+//   the company's own apps (<slug>.openpolsia.com, <app>--<slug>...,
+//     previews with their token, its own domains)  in-process, not counted
+//     as visits
+//   other companies' apps (their openpolsia.com addresses and domains)
+//                                                  as for any visitor
+//   other openpolsia.com addresses                 blocked
+//   everything else                                the public internet, if
+//                                                  the guard allows it
+//
+// Every request is counted against the company's daily cap and logged in
+// the company DO (bash_net_log, the last NET_LOG_KEEP; admins see them in
+// /admin/api/company/:id as netLog): method, host, path without query,
+// status, bytes. Never the query, a header or a body.
+
+import type { Env } from "./types";
+import { BinaryStrings, BASH_DAILY_REQUESTS, createGuardedFetch, makePlaceholder, hostBlockReason, resolveDoh, type NetLogEntry, type Route, type SecretRef } from "./net-guard";
+import { DocsSandbox, type DocStore, type FolderLimit, type SavedFile } from "./bash-sandbox";
+import { listSecrets, secretValues } from "./secrets";
+import { reserveDailyLimit } from "./caps";
+import { handleImageTransform, IMAGE_TRANSFORM_PATH } from "./image-transform";
+import { parseAppHost, resolveAppHost, forwardToApp, MAIN_APP, MAX_APP_BYTES, MAX_APP_FILES, MAX_MAIN_APP_BYTES, MAX_MAIN_APP_FILES, type AppTarget, type CompanyApps } from "./apps";
+import { getDomainByHostname, isServable, targetOf } from "./domains";
+
+export const NET_LOG_KEEP = 500;
+
+export const NET_LOG_TABLE_SQL = `CREATE TABLE IF NOT EXISTS bash_net_log (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  at TEXT NOT NULL,
+  method TEXT NOT NULL,
+  host TEXT NOT NULL,
+  path TEXT NOT NULL,
+  status TEXT NOT NULL,
+  bytes_out INTEGER NOT NULL DEFAULT 0,
+  bytes_in INTEGER NOT NULL DEFAULT 0,
+  kind TEXT NOT NULL
+)`;
+
+export function logNetRequest(sql: any, companyId: string, e: NetLogEntry) {
+  try {
+    sql.exec(
+      "INSERT INTO bash_net_log (at, method, host, path, status, bytes_out, bytes_in, kind) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+      new Date().toISOString(),
+      e.method,
+      e.host.slice(0, 253),
+      e.path.slice(0, 200),
+      String(e.status),
+      e.bytesOut,
+      e.bytesIn,
+      e.kind
+    );
+    sql.exec("DELETE FROM bash_net_log WHERE id <= (SELECT MAX(id) FROM bash_net_log) - ?", NET_LOG_KEEP);
+  } catch (err) {
+    console.error("bash net log failed", String(err).slice(0, 200));
+  }
+  console.log(JSON.stringify({ bash_fetch: e.host, method: e.method, path: e.path, status: e.status, bytes_in: e.bytesIn, bytes_out: e.bytesOut, kind: e.kind, company: companyId }));
+}
+
+export function recentNetLog(sql: any, limit = 100): Record<string, unknown>[] {
+  try {
+    return [...sql.exec("SELECT at, method, host, path, status, bytes_out, bytes_in, kind FROM bash_net_log ORDER BY id DESC LIMIT ?", limit)];
+  } catch {
+    return [];
+  }
+}
+
+/** The company documents for the sandbox. */
+export function sqlDocStore(sql: any): DocStore {
+  return {
+    list: () =>
+      ([...sql.exec("SELECT id, title, length(CAST(content AS BLOB)) AS bytes FROM document ORDER BY created_at DESC, rowid DESC")] as any[]).map((r) => ({
+        id: String(r.id),
+        title: String(r.title),
+        bytes: Number(r.bytes) || 0
+      })),
+    content: (id) => {
+      const r = [...sql.exec("SELECT content FROM document WHERE id = ?", id)][0] as any;
+      return r ? String(r.content) : null;
+    },
+    create: (title, content) => {
+      const id = crypto.randomUUID();
+      sql.exec("INSERT INTO document (id, title, content, created_at) VALUES (?, ?, ?, ?)", id, title, content, new Date().toISOString());
+      return id;
+    },
+    update: (id, content) => {
+      sql.exec("UPDATE document SET content = ? WHERE id = ?", content, id);
+    }
+  };
+}
+
+/** App folders keep the limits deployApp checks (apps.ts). */
+export const appFolderLimit: FolderLimit = (title) => {
+  const m = title.match(/^apps\/([a-z0-9-]{2,30})\//);
+  if (!m || m[1].includes("--")) return null;
+  const main = m[1] === MAIN_APP;
+  return { folder: `apps/${m[1]}`, maxFiles: main ? MAX_MAIN_APP_FILES : MAX_APP_FILES, maxBytes: main ? MAX_MAIN_APP_BYTES : MAX_APP_BYTES };
+};
+
+/** Which company app an openpolsia.com host serves (as the worker decides
+ *  it for visitors, see resolveCompanyHost in worker.ts), a redirect, or null. */
+async function platformTarget(env: Env, url: URL): Promise<AppTarget | Response | null> {
+  const host = url.hostname.toLowerCase().replace(/\.$/, "");
+  const appHost = parseAppHost(host);
+  if (appHost) return resolveAppHost(new Request(url.href), env, appHost);
+  const sub = host.match(/^([a-z0-9_]+)\.openpolsia\.com$/);
+  if (sub && sub[1] !== "www") {
+    const company = await env.DB.prepare(`SELECT id, slug FROM "company" WHERE slug = ?`).bind(sub[1]).first<{ id: string; slug: string }>();
+    if (!company) return new Response("Company not found", { status: 404 });
+    return { companyId: company.id, slug: company.slug, app: MAIN_APP, env: "production", via: "subdomain" };
+  }
+  return null;
+}
+
+export interface CompanyBashOptions {
+  sql: any;
+  env: Env;
+  companyId: string;
+  tier: "free" | "paid";
+  apps?: CompanyApps;
+  onSaved?: (files: SavedFile[]) => void;
+}
+
+export interface CompanyBash {
+  sandbox: DocsSandbox;
+  secrets: SecretRef[];
+}
+
+export function createCompanyBash(o: CompanyBashOptions): CompanyBash {
+  const { sql, env, companyId, tier, apps } = o;
+  const binary = new BinaryStrings();
+  const suffix = [...crypto.getRandomValues(new Uint8Array(5))].map((b) => b.toString(16).padStart(2, "0")).join("");
+  const secrets: SecretRef[] = listSecrets(sql).map((s) => ({ name: s.name, hosts: s.hosts, placeholder: makePlaceholder(s.name, suffix) }));
+  const dns = new Map<string, Promise<string[]>>();
+  const limit = BASH_DAILY_REQUESTS[tier];
+
+  const ownApp = (target: AppTarget): Route => {
+    if (!apps) return { kind: "blocked", reason: "the company's apps aren't reachable here" };
+    return { kind: "internal", label: "own_app", handle: (req) => apps.serveForCompany(target, req) };
+  };
+  const toTarget = (target: AppTarget): Route =>
+    target.companyId === companyId ? ownApp(target) : { kind: "internal", label: "other_app", handle: (req) => forwardToApp(req, env, target) };
+
+  const route = async (u: URL): Promise<Route> => {
+    const host = u.hostname.toLowerCase().replace(/\.$/, "");
+    if (host === "openpolsia.com" || host === "www.openpolsia.com") {
+      if (u.pathname === IMAGE_TRANSFORM_PATH) {
+        return { kind: "internal", label: "images", handle: (req) => handleImageTransform(env, { companyId, tier, source: "bash" }, req) };
+      }
+      return { kind: "blocked", reason: `OpenPolsia's own pages and APIs aren't reachable from bash (except ${IMAGE_TRANSFORM_PATH})` };
+    }
+    if (host.endsWith(".openpolsia.com")) {
+      const t = await platformTarget(env, u);
+      if (!t) return { kind: "blocked", reason: "this OpenPolsia address isn't reachable from bash" };
+      if (t instanceof Response) return { kind: "internal", label: "openpolsia", handle: async () => t };
+      return toTarget(t);
+    }
+    // A company's own domain (Cloudflare for SaaS): answered like the
+    // worker answers it, not through a round trip to our own zone
+    if (!hostBlockReason(host)) {
+      const d = await getDomainByHostname(env, host);
+      if (d && isServable(d)) {
+        const t = targetOf(d);
+        const company = await env.DB.prepare(`SELECT slug FROM "company" WHERE id = ?`).bind(d.company_id).first<{ slug: string }>();
+        if (company) return toTarget({ companyId: d.company_id, slug: company.slug, app: t.app, env: t.env, via: "custom-domain" });
+      }
+    }
+    return { kind: "public" };
+  };
+
+  const guard = createGuardedFetch({
+    route,
+    publicFetch: (req) => fetch(req),
+    resolve: (host) => {
+      let p = dns.get(host);
+      if (!p) {
+        p = resolveDoh(host);
+        dns.set(host, p);
+        p.catch(() => dns.delete(host));
+      }
+      return p;
+    },
+    reserve: () => reserveDailyLimit(env.DB, `bash_fetch:${companyId}`, limit),
+    dailyLimit: limit,
+    log: (e) => logNetRequest(sql, companyId, e),
+    secrets,
+    secretValues: () => secretValues(sql, env.BETTER_AUTH_SECRET, companyId),
+    binary
+  });
+
+  const sandbox = new DocsSandbox({
+    store: sqlDocStore(sql),
+    fetch: guard.fetch,
+    beginCommand: guard.beginCommand,
+    mask: guard.mask,
+    requestCount: guard.requestsThisCommand,
+    env: Object.fromEntries(secrets.map((s) => [s.name, s.placeholder])),
+    binary,
+    folderLimit: appFolderLimit,
+    onSaved: o.onSaved
+  });
+  return { sandbox, secrets };
+}

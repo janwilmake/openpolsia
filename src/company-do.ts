@@ -36,6 +36,8 @@ import { CompanyApps, ensureAppTables, validAppName, MAIN_APP, type ServedInfo, 
 import { SITE_MIGRATION_TABLE_SQL, migrateSite, siteMigrationState, markNewCompany } from "./site-migration";
 import { removeAppDomain } from "./domains";
 import { REPO_TABLE_SQL, listRepos, cloneLink, revokeCloneLinks, repoCardActions, migrateRepoCards, deleteAllRepos, type RepoCtx } from "./repos";
+import { SECRET_TABLE_SQL, listSecrets, saveSecret, deleteSecret } from "./secrets";
+import { NET_LOG_TABLE_SQL, recentNetLog } from "./bash-routes";
 
 const WEEKLY_UPDATE_TITLE = "Weekly update for the founder";
 // The first version, without cards: unchanged copies are updated in ensureInit
@@ -331,6 +333,9 @@ export class CompanyDO extends DurableObject<Env> {
     sql.exec(MAIL_QUOTA_TABLE_SQL);
     this.ensureAnalyticsReady();
     sql.exec(SITE_MIGRATION_TABLE_SQL);
+    // Company secrets (secrets.ts) and the bash request log (bash-routes.ts)
+    sql.exec(SECRET_TABLE_SQL);
+    sql.exec(NET_LOG_TABLE_SQL);
 
     // Migrate: add missing columns
     const migrations: [string, string, string][] = [
@@ -482,6 +487,8 @@ export class CompanyDO extends DurableObject<Env> {
       sql.exec("DELETE FROM site_ref");
       sql.exec("DELETE FROM card");
       sql.exec("DELETE FROM mail_quota");
+      sql.exec("DELETE FROM company_secret");
+      sql.exec("DELETE FROM bash_net_log");
       clearAnalytics(sql);
       this.apps.destroyAll();
       // Its Git repos go too (Artifacts storage is billed)
@@ -722,7 +729,28 @@ export class CompanyDO extends DurableObject<Env> {
           if (s) signups[a.name] = s;
         })
       );
-      return Response.json({ documents, tasks, chat, emails, logs, site, cards, repos, apps, signups });
+      // Secrets: names, hosts and dates only (never a value)
+      const secrets = listSecrets(sql);
+      return Response.json({ documents, tasks, chat, emails, logs, site, cards, repos, apps, signups, secrets });
+    }
+
+    // --- Secrets (see secrets.ts): the owner adds, replaces and deletes
+    // them on the dashboard; no route returns a value ---
+    if (url.pathname === "/secrets" && request.method === "GET") {
+      return Response.json({ secrets: listSecrets(sql) });
+    }
+    if (url.pathname === "/secrets" && request.method === "POST") {
+      const b = await request.json<{ name?: unknown; value?: unknown; hosts?: unknown }>().catch(() => ({}) as Record<string, unknown>);
+      const companyId = request.headers.get("x-company-id") || ((await this.ctx.storage.get("companyId")) as string) || "";
+      if (!companyId) return Response.json({ error: "Company not found" }, { status: 404 });
+      const out = await saveSecret(sql, this.env.BETTER_AUTH_SECRET, companyId, b);
+      if ("error" in out) return Response.json(out, { status: 400 });
+      return Response.json({ secret: out.secret, secrets: listSecrets(sql) });
+    }
+    const secretDel = url.pathname.match(/^\/secrets\/([A-Z0-9_]{1,64})$/);
+    if (secretDel && request.method === "DELETE") {
+      const deleted = deleteSecret(sql, secretDel[1]);
+      return Response.json({ deleted, secrets: listSecrets(sql) });
     }
 
     // --- "Needs you" cards (see cards.ts) ---
@@ -814,7 +842,11 @@ export class CompanyDO extends DurableObject<Env> {
       // Read-only: the migration state as it is, and the apps without migrating
       const siteMigration = siteMigrationState(sql);
       const apps = this.apps.list(await this.slug(request));
-      return Response.json({ documents, tasks, chat, emails, logs, logsTotal, siteMigration, apps });
+      // The AI's bash requests (host, path without query, status, bytes)
+      // and the secrets' names and hosts (never a value)
+      const netLog = recentNetLog(sql, 100);
+      const secrets = listSecrets(sql);
+      return Response.json({ documents, tasks, chat, emails, logs, logsTotal, siteMigration, apps, netLog, secrets });
     }
 
     // GET /sse — Server-Sent Events stream
@@ -1160,6 +1192,7 @@ export class CompanyDO extends DurableObject<Env> {
       },
       onDataChange: (type) => this.onTaskData(type),
       apps: this.apps,
+      env: this.env,
     };
 
     // Create a streaming placeholder message
@@ -1460,6 +1493,7 @@ export class CompanyDO extends DurableObject<Env> {
       },
       onDataChange: (type) => this.onTaskData(type),
       apps: this.apps,
+      env: this.env,
       onTaskCreditUsed: ownerUserId ? async () => {
         await this.env.DB.prepare(
           `UPDATE user_billing SET tasks_used = tasks_used + 1 WHERE user_id = ?`

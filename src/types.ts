@@ -5,6 +5,8 @@ export interface Env {
   AI: Ai;
   /** Cloudflare Artifacts: Git repos for company folders (see repos.ts) */
   ARTIFACTS?: Artifacts;
+  /** Cloudflare Images: the OpenPolsia images API (see image-transform.ts) */
+  IMAGES?: ImagesBinding;
   BETTER_AUTH_URL: string;
   BETTER_AUTH_SECRET: string;
   GOOGLE_CLIENT_ID: string;

@@ -18,7 +18,8 @@
 //
 // Each deploy is a snapshot (app_version + app_file): editing the documents
 // afterwards changes nothing until the next deploy. Apps get no bindings and
-// no secrets; their fetch() goes through AppGateway (public https only).
+// no secrets; their fetch() goes through AppGateway (public https only, plus
+// the OpenPolsia images API, see image-transform.ts).
 
 import { WorkerEntrypoint } from "cloudflare:workers";
 import { tool } from "ai";
@@ -30,6 +31,7 @@ import { recordFailure } from "./metrics";
 import { createCard, wrapUntrusted, type CardActions } from "./cards";
 import { reserveDailyCount } from "./mail";
 import { reserveDailyLimit } from "./caps";
+import { handleImageTransform, isImageTransformUrl } from "./image-transform";
 import {
   RUNTIME_VERSION,
   WRAPPER_MODULE,
@@ -297,6 +299,13 @@ export class AppGateway extends WorkerEntrypoint<Env, GatewayProps> {
     const log = (status: number | string) =>
       console.log(JSON.stringify({ app_fetch: host, method: request.method, status, company: props.companyId, app: props.app }));
 
+    // The OpenPolsia images API, answered here for the app's company (its
+    // own daily cap, see image-transform.ts)
+    if (isImageTransformUrl(request.url)) {
+      log("images");
+      if (!props.companyId) return new Response("Blocked by OpenPolsia: no company.", { status: 403 });
+      return handleImageTransform(this.env, { companyId: props.companyId, tier: props.tier === "paid" ? "paid" : "free", source: "app" }, request);
+    }
     const blocked = outboundBlockReason(request.url);
     if (blocked) {
       log("blocked");
@@ -756,7 +765,7 @@ export class CompanyApps {
   import { DurableObject } from "cloudflare:workers";
   export class App extends DurableObject { async fetch(request) { this.ctx.storage.sql.exec("CREATE TABLE IF NOT EXISTS ..."); const rows = this.ctx.storage.sql.exec("SELECT ...").toArray(); ... } }
   Images in the folder (images/<name>.jpg) are always served as files, before the app runs. import { serveFiles } from "./__openpolsia.js" gives a function that serves the other files of the folder like a static app (serveFiles(request)); .js files with import/export are never served.
-  The app sees the full request URL. It has no access to company data, email or keys, and fetch() only reaches public https:// addresses (not openpolsia.com). Each request has limited CPU time and at most ${APP_LIMITS.subRequests} fetches. Read its database with queryAppDb (read-only).
+  The app sees the full request URL. It has no access to company data, email or keys, and fetch() only reaches public https:// addresses (not openpolsia.com), plus the images API (POST https://openpolsia.com/api/images/transform?width=400&format=webp with an image as the body; the same options as in bash). Each request has limited CPU time and at most ${APP_LIMITS.subRequests} fetches. Read its database with queryAppDb (read-only).
 - Sign-ups (waitlist, early access, contact form): a form saves nothing on its own. Make the app a worker with exactly this apps/<name>/index.js, and let every form post to /signup:
 ${SIGNUP_WORKER_TEMPLATE.replace(/^/gm, "    ").trimEnd()}
   The form: <form method="post" action="/signup"> with <input type="email" name="email" required>, optional fields such as name and message, and a submit button (no JavaScript needed; the visitor gets a thank-you page). Sign-ups land in the signups table of the app's database (email, name, message, fields as JSON, page, ref, created_at; one row per email, at most 5 per visitor a day). Read them with queryAppDb, e.g. SELECT email, name, created_at FROM signups ORDER BY id DESC LIMIT 50.`
@@ -1281,6 +1290,21 @@ Current apps:${lines ? "\n" + lines : " (none yet: the website appears here afte
       console.error("apps: onServed failed", String(e).slice(0, 200));
     }
     return out;
+  }
+
+  /** A request from this company's own AI (curl in bash, see
+   *  bash-routes.ts) to one of its apps: the same rules as a visit (a
+   *  preview needs its token, except on its own domain), but in-process and
+   *  not counted (no daily visit, no analytics). */
+  async serveForCompany(target: Pick<AppTarget, "app" | "env" | "token" | "via">, request: Request): Promise<Response> {
+    const name = target.app;
+    if (!validAppName(name)) return notFound();
+    if (name === MAIN_APP) this.o.ensureMainApp?.();
+    const a = this.app(name);
+    if (!a) return name === MAIN_APP ? page(404, "Not live yet", "This website isn't live yet. Please come back soon.") : notFound();
+    if (target.env === "preview" && target.via !== "custom-domain" && (!a.preview_token || target.token !== a.preview_token)) return notFound();
+    const { response } = await this.serve(name, target.env, request);
+    return adjustHeaders(response, target.env === "preview" ? { "X-Robots-Tag": "noindex, nofollow" } : {});
   }
 
   /** Serve a request with the app's current version for this environment. */
