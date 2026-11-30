@@ -21,6 +21,7 @@ import { reserveDailyCap } from "./caps";
 const CONFIRMATIONS_PER_IP_PER_DAY = 2;
 import { acquireAiSlot, releaseAiSlot, isRateLimitError, slotRetryDelayMs, RATE_LIMIT_BACKOFF_MS } from "./slots";
 import { DOC_LIST_COLUMNS } from "./images";
+import { CompanyApps, ensureAppTables, APP_PROMOTE_ACTION } from "./apps";
 
 const WEEKLY_UPDATE_TITLE = "Weekly update for the founder";
 // The first version, without cards: unchanged copies are updated in ensureInit
@@ -48,6 +49,19 @@ This daily task only runs when emails are waiting, while the company has an acti
 
 export class CompanyDO extends DurableObject<Env> {
   private initialized = false;
+  private _apps?: CompanyApps;
+
+  /** The company's apps (see apps.ts). */
+  private get apps(): CompanyApps {
+    return (this._apps ??= new CompanyApps({
+      sql: this.ctx.storage.sql,
+      state: this.ctx,
+      env: this.env,
+      companyId: async () => ((await this.ctx.storage.get("companyId")) as string) || this.ctx.id.toString(),
+      isPaid: () => this.isTrialOrPaid(),
+      onChange: () => this.notifySSE("update", { type: "app" })
+    }));
+  }
   private sseWriters = new Set<WritableStreamDefaultWriter>();
 
   private notifySSE(event: string, data?: any) {
@@ -157,6 +171,7 @@ export class CompanyDO extends DurableObject<Env> {
       );
     `);
     sql.exec(CARD_TABLE_SQL);
+    ensureAppTables(sql);
     sql.exec(MAIL_QUOTA_TABLE_SQL);
     sql.exec(`CREATE TABLE IF NOT EXISTS signup_ip (
       day TEXT NOT NULL,
@@ -279,8 +294,18 @@ export class CompanyDO extends DurableObject<Env> {
       sql.exec("DELETE FROM card");
       sql.exec("DELETE FROM mail_quota");
       sql.exec("DELETE FROM signup_ip");
+      this.apps.destroyAll();
       await this.ctx.storage.deleteAll();
       return Response.json({ ok: true });
+    }
+
+    // --- Apps (see apps.ts). /app-serve is internal: the worker forwards
+    // requests for <app>--<slug>.openpolsia.com; the owner proxy blocks it ---
+    if (url.pathname === "/app-serve") {
+      return this.apps.serveFromWorker(request);
+    }
+    if (url.pathname === "/apps" && request.method === "GET") {
+      return Response.json({ apps: this.apps.list(await this.slug(request)) });
     }
 
     // --- Company website: visitor counts and sign-ups (called by the worker
@@ -531,7 +556,8 @@ export class CompanyDO extends DurableObject<Env> {
       const logs = [...sql.exec("SELECT * FROM chat_message WHERE type IN ('tool_call', 'tool_result') ORDER BY created_at DESC")];
       const site = siteSummary(sql, 7, 5);
       const cards = listCards(sql, await this.slug(request));
-      return Response.json({ documents, tasks, chat, emails, logs, site, cards });
+      const apps = this.apps.list(await this.slug(request));
+      return Response.json({ documents, tasks, chat, emails, logs, site, cards, apps });
     }
 
     // --- "Needs you" cards (see cards.ts) ---
@@ -559,7 +585,9 @@ export class CompanyDO extends DurableObject<Env> {
         cardMatch[1],
         String(b.action || ""),
         edits,
-        typeof b.answer === "string" ? b.answer : undefined
+        typeof b.answer === "string" ? b.answer : undefined,
+        // Only the founder's own decisions can run card actions
+        { [APP_PROMOTE_ACTION]: (p) => this.apps.promoteFromCard(p) }
       );
       if ("error" in out) {
         if (out.card) this.notifySSE("update", { type: "card" });
@@ -927,6 +955,7 @@ export class CompanyDO extends DurableObject<Env> {
         if (updates.name) await chatStorage.put("companyName", updates.name);
       },
       onDataChange: (type) => this.notifySSE("update", { type }),
+      apps: this.apps,
     };
 
     // Create a streaming placeholder message
@@ -1236,6 +1265,7 @@ export class CompanyDO extends DurableObject<Env> {
         if (updates.name) await storage.put("companyName", updates.name);
       },
       onDataChange: (type) => this.notifySSE("update", { type }),
+      apps: this.apps,
       onTaskCreditUsed: ownerUserId ? async () => {
         await this.env.DB.prepare(
           `UPDATE user_billing SET tasks_used = tasks_used + 1 WHERE user_id = ?`

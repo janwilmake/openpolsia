@@ -153,7 +153,7 @@ export async function recordRevenue(
 export async function recordFailure(
   db: D1Database,
   companyId: string,
-  kind: "task_failed" | "chat_failed",
+  kind: "task_failed" | "chat_failed" | "app_failed",
   detail?: string
 ): Promise<void> {
   try {

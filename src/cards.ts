@@ -230,9 +230,15 @@ export function createCard(
   sql: any,
   slug: string,
   input: { kind: string; title: string; body?: string; payload?: unknown },
-  origin: CardOrigin = "operator"
+  origin: CardOrigin = "operator",
+  opts: { allowAction?: boolean } = {}
 ): { card: Card } | { error: string } {
   const kind = input.kind as CardKind;
+  // payload._action makes approving the card do something (see CardActions):
+  // only code may set it (promoteApp), never a proposeCard call
+  if (!opts.allowAction && input.payload && typeof input.payload === "object" && "_action" in input.payload) {
+    return { error: "payload._action is reserved. To put an app live, use promoteApp." };
+  }
   if (!CARD_KINDS.includes(kind)) return { error: `kind must be one of ${CARD_KINDS.join(", ")}` };
   if (origin === "customer_email" && kind !== "email_reply") return { error: "In this task you can only propose email_reply cards." };
   const title = str(input.title, 120);
@@ -310,12 +316,19 @@ export function editCard(sql: any, slug: string, id: string, edits: CardEdits): 
  * pending with the error in result, so it can be retried.
  * followUp is set when the AI should act on the founder's decision.
  */
+/** What approving a card with payload._action does (e.g. promote_app, see
+ *  apps.ts). Synchronous on purpose: nothing can happen between claiming
+ *  the card and the effect. Only the founder's own decisions pass these, so
+ *  the AI can't approve such a card. */
+export type CardActions = Record<string, (payload: Record<string, unknown>) => { result: string } | { error: string }>;
+
 export async function decideCard(
   sender: MailSender,
   id: string,
   action: string,
   edits?: CardEdits,
-  answer?: string
+  answer?: string,
+  actions?: CardActions
 ): Promise<{ card: Card; followUp?: { title: string; description: string } } | { error: string; card?: Card }> {
   const sql = sender.sql;
   const slug = sender.companySlug;
@@ -345,6 +358,21 @@ export async function decideCard(
     )].length > 0;
   const card = () => formatCard(getCard(sql, id), slug);
   const raced = () => ({ error: "This card was just handled by someone else.", card: card() });
+
+  // ----- Cards whose approval does something (payload._action) -----
+  const cardAction = typeof (next.payload as any)._action === "string" ? String((next.payload as any)._action) : "";
+  if (cardAction && action !== "reject") {
+    const run = actions?.[cardAction];
+    if (!run || action !== "approve") return { error: "Only the founder can decide this card, on the dashboard (approve or reject)." };
+    if (!move("pending", "approved", reply || null)) return raced();
+    const out = run(next.payload);
+    if ("error" in out) {
+      move("approved", "pending", out.error.slice(0, 1000));
+      return { error: out.error, card: card() };
+    }
+    move("approved", "approved", out.result.slice(0, 1000));
+    return { card: card() };
+  }
 
   if (row.kind === "email_reply" && action === "approve") {
     if (!move("pending", "sending", null)) return raced();

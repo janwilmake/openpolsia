@@ -54,6 +54,7 @@ import {
   waitingReplyEmails
 } from "./cards";
 import { addressIn } from "./mail";
+import { appTools, APP_WRITE_TOOLS, type CompanyApps } from "./apps";
 import { generateImage, imageSummary, isImageTitle, IMAGE_TITLE_SQL, MONTHLY_IMAGE_LIMIT } from "./images";
 
 export interface OperatorContext {
@@ -86,6 +87,8 @@ export interface OperatorContext {
   onTaskCreditUsed?: () => Promise<void>;
   /** Free plan chat: a reply that changes something costs 1 credit */
   chatChargesCredit?: boolean;
+  /** The company's apps (deployApp and friends, see apps.ts) */
+  apps?: CompanyApps;
 }
 
 function buildSystemPrompt(ctx: OperatorContext): string {
@@ -152,7 +155,7 @@ Any form on the company website with an email field saves sign-ups automatically
 You can create images (logo, website hero, product covers, images for social posts) with generateImage, at most ${MONTHLY_IMAGE_LIMIT} a month: each is saved as website/images/<name>.jpg, so use it on the website as <img src="/images/<name>.jpg"> and give the founder its full URL for posts.
 
 ${cardsPromptSection(sql)}
-
+${ctx.apps ? "\n" + ctx.apps.promptSection(ctx.companySlug, !!ctx.paidSubscriber) + "\n" : ""}
 How to help the founder:
 - Only say you did something (posted, published, listed, sent, registered, messaged, deployed) when one of your tool calls actually did it. If the founder has to do it, say so plainly and give them what they need.
 - When the work of a task is done, mark it completed with editTask (status "completed"), so the founder doesn't see it as failed.
@@ -195,6 +198,8 @@ function createTools(ctx: OperatorContext) {
   }
 
   return {
+    // deployApp, testApp, promoteApp, rollbackApp, listApps (see apps.ts)
+    ...(ctx.apps ? appTools(ctx.apps, () => ctx.companySlug, ctx.onDataChange) : {}),
     readFile: tool({
       description: "Read a document by its ID",
       inputSchema: z.object({
@@ -778,7 +783,7 @@ export function runOperator(
       );
       // Free plan: a chat reply that changed something costs 1 credit
       if (ctx.chatChargesCredit && ctx.onTaskCreditUsed) {
-        const writes = new Set(["writeFile", "createTask", "editTask", "sendMail", "updateCompany", "sendMessage", "generateImage", "proposeCard", "decideCard", "draftReply", "markNoReply"]);
+        const writes = new Set(["writeFile", "createTask", "editTask", "sendMail", "updateCompany", "sendMessage", "generateImage", "proposeCard", "decideCard", "draftReply", "markNoReply", ...APP_WRITE_TOOLS]);
         if (event.steps.some((st) => (st.toolCalls || []).some((tc: any) => writes.has(tc.toolName)))) {
           await ctx.onTaskCreditUsed();
         }

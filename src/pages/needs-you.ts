@@ -11,7 +11,8 @@ function btn(id: string, action: string, label: string, primary = false, extra =
 }
 
 function payloadHTML(p: any): string {
-  const keys = Object.keys(p || {});
+  // Keys starting with "_" are for the system (e.g. _action), not for the founder
+  const keys = Object.keys(p || {}).filter((k) => !k.startsWith("_"));
   if (!keys.length) return "";
   return `<div class="card-payload">${keys
     .map((k) => `<div><span class="card-key">${escapeHtml(k)}:</span> ${escapeHtml(typeof p[k] === "string" ? p[k] : JSON.stringify(p[k]))}</div>`)
@@ -106,7 +107,7 @@ export const NEEDS_YOU_SCRIPT = String.raw`
       return '<button type="button" class="card-btn' + (primary ? ' card-btn-primary' : '') + '" data-card="' + cardEsc(id) + '" data-action="' + action + '" onclick="cardAction(this)"' + (extra || '') + '>' + label + '</button>';
     }
     function cardPayload(p) {
-      var keys = Object.keys(p || {});
+      var keys = Object.keys(p || {}).filter(function(k) { return k.charAt(0) !== '_'; });
       if (!keys.length) return '';
       return '<div class="card-payload">' + keys.map(function(k) {
         return '<div><span class="card-key">' + cardEsc(k) + ':</span> ' + cardEsc(typeof p[k] === 'string' ? p[k] : JSON.stringify(p[k])) + '</div>';

@@ -30,6 +30,7 @@ import {
   sweepDomains,
   domainView,
 } from "./domains";
+import { parseAppHost, serveAppHost } from "./apps";
 
 const DAILY_REPORT_CRON = "0 7 * * *";
 import indexPageHTML from "../public/index.html";
@@ -40,6 +41,8 @@ import privacyPageHTML from "../public/privacy.html";
 import pricingPageHTML from "../public/pricing.html";
 
 export { CompanyDO } from "./company-do";
+// The fetch() gateway of app sandboxes (globalOutbound, via ctx.exports)
+export { AppGateway } from "./apps";
 export type { Env } from "./types";
 
 function generateId() {
@@ -185,8 +188,13 @@ export default {
   async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
     const url = new URL(request.url);
 
-    // --- Subdomain routing: serve website/* documents from the company's DO ---
     const hostname = url.hostname.toLowerCase().replace(/\.$/, "");
+
+    // --- Apps: <app>--<slug>.openpolsia.com and <app>--preview--<slug>... (see apps.ts) ---
+    const appHost = parseAppHost(hostname);
+    if (appHost) return serveAppHost(request, env, appHost);
+
+    // --- Subdomain routing: serve website/* documents from the company's DO ---
     const subdomainMatch =
       hostname.match(/^([a-z0-9_-]+)\.openpolsia\.com$/) ||
       hostname.match(/^([a-z0-9_-]+)\.localhost\.localhost$/);
@@ -526,6 +534,7 @@ export default {
       if (
         (doPath === "/tasks" && request.method === "POST") ||
         doPath.startsWith("/inbound/") ||
+        doPath.startsWith("/app-serve") ||
         (doPath.startsWith("/site/") && doPath !== "/site/stats" && doPath !== "/site/leads.csv")
       ) {
         return Response.json({ error: "Not found" }, { status: 404 });
