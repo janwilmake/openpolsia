@@ -2,9 +2,14 @@
 // apps.ts). Everything here runs inside the app's own sandbox, not in the
 // company DO:
 //
-// - WRAPPER_SOURCE: the module in front of an App class. It reports the
+// - wrapperSource(): the module in front of an App class. It reports the
 //   database size, turns requests away when the database is full, and
 //   answers the internal read-only query of queryAppDb.
+// - plainWrapperSource(): the module in front of every other worker app
+//   (export default { fetch }).
+// - Both capture the app's console lines and uncaught exceptions (see
+//   LOG_CAPTURE_JS and app-logs.ts) and hand them to the company DO with the
+//   response, in LOG_HEADER / EXC_HEADER.
 // - runtimeModuleSource(): "./__openpolsia.js", a helper module an app may
 //   import: serveFiles(request) serves the app's own files (as a static app
 //   would), handleSignup(request, sql) saves a sign-up form in the app's
@@ -15,13 +20,19 @@
 // removes them, so only the company DO can send an internal operation.
 
 /** Bump when the wrapper or the runtime module changes (part of the loader id). */
-export const RUNTIME_VERSION = "r2";
+export const RUNTIME_VERSION = "r3";
 
 export const WRAPPER_MODULE = "__openpolsia_main.js";
 export const RUNTIME_MODULE = "__openpolsia.js";
 export const DB_BYTES_HEADER = "x-openpolsia-db-bytes";
 /** Internal operation header (request from the DO to the app). */
 export const OP_HEADER = "x-openpolsia-op";
+/** Response header with the app's console lines since its last response
+ *  (JSON, URI-encoded; see app-logs.ts). Set by the wrapper only. */
+export const LOG_HEADER = "x-openpolsia-log";
+/** Response header of the wrapper's 500 when the app threw: the error with
+ *  its stack (URI-encoded). The DO turns it back into the error. */
+export const EXC_HEADER = "x-openpolsia-exception";
 /** Response header an app sets when it stored a new sign-up (see handleSignup). */
 export const SIGNUP_HEADER = "x-openpolsia-signup";
 
@@ -87,11 +98,163 @@ export function readOnlyQueryError(raw: unknown): string | null {
   return null;
 }
 
+/** Log capture inside the app's sandbox (part of both wrappers). console.*
+ *  is patched once per sandbox: each line (arguments stringified safely,
+ *  cut to 2,000 characters) waits in memory (at most 200 lines / 64 K
+ *  characters; older ones are dropped and counted) until the next response,
+ *  which carries up to ~16 KB of them in LOG_HEADER. Lines logged after a
+ *  response (waitUntil, streaming) or by a request running at the same time
+ *  go with the next response of this sandbox: the same app and environment.
+ *  Nothing here can change what the app answers: every step is guarded, and
+ *  a failure only loses log lines. */
+export const LOG_CAPTURE_JS = `const __LOG = { line: 2000, lines: 200, chars: 64000, header: 16000 };
+const __pending = [];
+let __pendingChars = 0, __dropped = 0;
+function __wf(s) { s = String(s); return typeof s.toWellFormed === "function" ? s.toWellFormed() : s; }
+function __str(v) {
+  try {
+    if (typeof v === "string") return v;
+    if (v instanceof Error) {
+      const head = (v.name || "Error") + ": " + v.message;
+      const stack = v.stack ? String(v.stack) : "";
+      return stack.includes(v.message) ? stack : head + (stack ? "\\n" + stack : "");
+    }
+    if (v === undefined) return "undefined";
+    if (typeof v === "function") return "[function " + (v.name || "anonymous") + "]";
+    if (typeof v === "bigint") return v + "n";
+    if (typeof v !== "object" || v === null) return String(v);
+    if (typeof Request !== "undefined" && v instanceof Request) return "Request " + v.method + " " + v.url;
+    if (typeof Response !== "undefined" && v instanceof Response) return "Response " + v.status;
+    const seen = new WeakSet();
+    const out = JSON.stringify(v, function (k, x) {
+      if (typeof x === "bigint") return x + "n";
+      if (x instanceof Error) return { name: x.name, message: x.message, stack: x.stack };
+      if (x && typeof x === "object") { if (seen.has(x)) return "[circular]"; seen.add(x); }
+      return x;
+    });
+    return out === undefined ? String(v) : out;
+  } catch (e) {
+    try { return String(v); } catch (e2) { return "[unprintable]"; }
+  }
+}
+function __push(level, text) {
+  text = String(text);
+  if (text.length > __LOG.line) text = text.slice(0, __LOG.line) + "... (" + text.length + " characters)";
+  __pending.push({ t: Date.now(), l: level, m: text });
+  __pendingChars += text.length;
+  while (__pending.length > __LOG.lines || __pendingChars > __LOG.chars) {
+    __pendingChars -= __pending.shift().m.length;
+    __dropped++;
+  }
+}
+for (const level of ["debug", "log", "info", "warn", "error"]) {
+  const orig = console[level];
+  try {
+    console[level] = function () {
+      try {
+        const parts = [];
+        for (let i = 0; i < arguments.length; i++) parts.push(__str(arguments[i]));
+        __push(level, parts.join(" "));
+      } catch (e) {}
+      if (typeof orig === "function") { try { return orig.apply(console, arguments); } catch (e) {} }
+    };
+  } catch (e) {}
+}
+try {
+  if (typeof addEventListener === "function") addEventListener("unhandledrejection", function (ev) {
+    try { __push("exception", "Unhandled promise rejection: " + __str(ev && ev.reason)); } catch (e) {}
+  });
+} catch (e) {}
+function __enc(line) {
+  try { return encodeURIComponent(JSON.stringify({ t: line.t, l: line.l, m: __wf(line.m) })); } catch (e) { return ""; }
+}
+function __takeLogs() {
+  if (!__pending.length && !__dropped) return null;
+  const parts = [];
+  let size = 6;
+  if (__dropped) {
+    parts.push(__enc({ t: Date.now(), l: "warn", m: __dropped + " log lines were dropped (too many at once)." }));
+    __dropped = 0;
+  }
+  while (__pending.length) {
+    const line = __pending[0];
+    let enc = __enc(line);
+    if (enc.length > __LOG.header / 2) enc = __enc({ t: line.t, l: line.l, m: line.m.slice(0, 300) + "... (cut: too long for one response)" });
+    if (parts.length && size + enc.length + 3 > __LOG.header) break;
+    __pending.shift();
+    __pendingChars -= line.m.length;
+    if (enc) { parts.push(enc); size += enc.length + 3; }
+  }
+  return parts.length ? "%5B" + parts.join("%2C") + "%5D" : null;
+}
+function __attachLogs(res) {
+  try {
+    res.headers.delete("${LOG_HEADER}");
+    res.headers.delete("${EXC_HEADER}");
+    const logs = __takeLogs();
+    if (logs) res.headers.set("${LOG_HEADER}", logs);
+  } catch (e) {}
+  return res;
+}
+function __withLogs(res) {
+  try {
+    if (!(res instanceof Response) || res.webSocket || res.status === 101) return res;
+    return __attachLogs(new Response(res.body, res));
+  } catch (e) {
+    return res;
+  }
+}
+function __crash(e) {
+  let text = "Error";
+  try { text = __str(e); } catch (x) {}
+  if (text.length > 4000) text = text.slice(0, 4000);
+  try { __push("exception", text); } catch (x) {}
+  const res = new Response("This app ran into an error.", { status: 500, headers: { "content-type": "text/plain;charset=utf-8" } });
+  __attachLogs(res);
+  try { res.headers.set("${EXC_HEADER}", encodeURIComponent(__wf(text))); } catch (x) { res.headers.set("${EXC_HEADER}", "Error"); }
+  return res;
+}
+`;
+
+/** The module in front of a worker app without class App (index.js with
+ *  export default { fetch }, or a WorkerEntrypoint class): the same fetch,
+ *  with its console lines and exceptions captured (LOG_CAPTURE_JS). */
+export function plainWrapperSource(): string {
+  return `import * as user from "./index.js";
+${LOG_CAPTURE_JS}
+const target = user.default;
+let Main;
+if (typeof target === "function") {
+  Main = class extends target {
+    async fetch(request) {
+      let res;
+      try { res = await super.fetch(request); } catch (e) { return __crash(e); }
+      return __withLogs(res);
+    }
+  };
+} else {
+  Main = {
+    async fetch(request, env, ctx) {
+      let res;
+      try {
+        if (!target || typeof target.fetch !== "function") throw new Error("index.js has no fetch handler: export default { async fetch(request) { ... } }");
+        res = await target.fetch(request, env, ctx);
+      } catch (e) { return __crash(e); }
+      return __withLogs(res);
+    }
+  };
+}
+export default Main;
+`;
+}
+
 /** The module in front of an App class. It runs in the app's own sandbox, so
  *  the size check is a cost guard, not a security wall; the query rollback
- *  keeps queryAppDb read-only whatever the SQL does. */
+ *  keeps queryAppDb read-only whatever the SQL does. Console lines and
+ *  exceptions are captured like in plainWrapperSource. */
 export function wrapperSource(maxDbBytes: number, hardDbBytes: number): string {
   return `import * as user from "./index.js";
+${LOG_CAPTURE_JS}
 const LIMIT = ${maxDbBytes}, HARD = ${hardDbBytes};
 const ROLLBACK = new Error("rollback");
 function json(data, status) {
@@ -144,12 +307,14 @@ export class App extends user.App {
         status: 507, headers: { "content-type": "application/json", "${DB_BYTES_HEADER}": String(size) }
       });
     }
-    const res = await super.fetch(request);
-    if (!res || res.webSocket || res.status === 101) return res;
+    let res;
+    try { res = await super.fetch(request); } catch (e) { return __crash(e); }
+    if (!res || !(res instanceof Response) || res.webSocket || res.status === 101) return res;
     try { size = this.ctx.storage.sql.databaseSize; } catch {}
-    const out = new Response(res.body, res);
+    let out;
+    try { out = new Response(res.body, res); } catch (e) { return res; }
     out.headers.set("${DB_BYTES_HEADER}", String(size));
-    return out;
+    return __attachLogs(out);
   }
 }
 `;

@@ -2,7 +2,9 @@
 // app "site") first. Each card has the app's address, whether it is live,
 // its version (and Roll back), one line per own domain (live and preview:
 // hostname, status pill, "Configure", which opens the domain page,
-// domain-page.ts; without one an "Add your own domain" link), and its
+// domain-page.ts; without one an "Add your own domain" link), for a worker
+// app a closed Logs fold (the last 50 lines of the live app or its preview,
+// loaded from GET /app-logs when opened; renderAppLogs), and its
 // analytics panel (.app-analytics[data-app], see analytics-panel.ts: the
 // browser loads the numbers into it with mountAnalyticsPanels).
 //
@@ -87,6 +89,13 @@ function signupsHTML(i: AppsColumnInput, app: any): string {
   return "";
 }
 
+/** A worker app's Logs fold (closed; the browser loads the last lines when
+ *  it is opened, see appLogsToggle). Same as the browser's appsLogs(). */
+function logsHTML(a: any, attrs: string): string {
+  if (a.kind !== "worker") return "";
+  return `<details class="section-item app-logs"${attrs} ontoggle="appLogsToggle(this)"><summary class="app-logs-sum">Logs</summary><div class="app-logs-body"></div></details>`;
+}
+
 /** A private tool app of the AI (tool-<what>, never put live): a quiet
  *  card, folded, without address, domains or analytics. */
 function toolCard(a: any, attrs: string): string {
@@ -132,6 +141,7 @@ function appCard(i: AppsColumnInput, a: any): string {
     + (address ? `<div class="section-item">${address}</div>` : "")
     + `<div class="section-item"><div class="app-row">${status}</div>${error}${notYet}</div>`
     + domains
+    + logsHTML(a, attrs)
     + analytics
     + signupsHTML(i, a)
     + `</div>`;
@@ -168,6 +178,17 @@ export const APPS_CSS = `
     .app-domain .badge, .app-domain .app-action { flex: none; }
     .app-domain-problem { color: #8a6100; margin-top: 2px; }
     .badge-action { background: #fff3cd; color: #7a5a00; }
+    .app-logs-sum { cursor: pointer; font-size: 13px; color: var(--muted); }
+    .app-logs-bar { display: flex; align-items: center; gap: 10px; margin: 6px 0; }
+    .app-logs-seg { display: inline-flex; border: 1px solid var(--line, #ddd); border-radius: 14px; overflow: hidden; }
+    .app-logs-seg button { font: inherit; font-size: 12px; padding: 2px 10px; border: 0; background: transparent; color: var(--muted); cursor: pointer; }
+    .app-logs-seg button[aria-pressed="true"] { background: var(--fg, #111); color: var(--bg, #fff); }
+    .app-logs-lines { max-height: 280px; overflow: auto; font: 11px/1.45 ui-monospace, SFMono-Regular, Menlo, monospace; white-space: pre-wrap; word-break: break-word; }
+    .app-log { padding: 1px 0; border-bottom: 1px solid var(--line-soft, #eee); }
+    .app-log-t, .app-log-l { color: var(--muted); }
+    .app-log-req { color: var(--muted); }
+    .app-log-warn .app-log-l { color: #8a6100; }
+    .app-log-bad, .app-log-bad .app-log-l { color: #c0392b; }
     @media (prefers-color-scheme: dark) { .app-domain-problem { color: #e0b252; } }
 ` + ANALYTICS_PANEL_CSS;
 
@@ -220,6 +241,29 @@ export const APPS_SCRIPT = ANALYTICS_PANEL_SCRIPT + String.raw`
       }
       return '';
     }
+    function appsLogs(a, attrs) {
+      if (a.kind !== 'worker') return '';
+      return '<details class="section-item app-logs"' + attrs + ' ontoggle="appLogsToggle(this)"><summary class="app-logs-sum">Logs</summary><div class="app-logs-body"></div></details>';
+    }
+    /** The lines of a Logs fold (d: GET /app-logs), newest first. Everything
+     *  in them is app output: escaped. */
+    function renderAppLogs(d, env) {
+      var e = appsEsc;
+      var bar = '<div class="app-logs-bar"><span class="app-logs-seg">' + [['production', 'Live'], ['preview', 'Preview']].map(function(x) {
+        return '<button type="button" data-env="' + x[0] + '" aria-pressed="' + (x[0] === env ? 'true' : 'false') + '" onclick="appLogsSet(this)">' + x[1] + '</button>';
+      }).join('') + '</span><button type="button" class="link-btn app-action" data-env="' + e(env) + '" onclick="appLogsSet(this)">Refresh</button></div>';
+      if (!d || d.error) return bar + '<div class="item-meta">' + e((d && d.error) || 'No logs.') + '</div>';
+      var lines = d.lines || [];
+      if (!lines.length) return bar + '<div class="item-meta">No log lines yet. They appear after requests to the ' + (env === 'preview' ? 'preview' : 'live app') + '.</div>';
+      return bar + '<div class="app-logs-lines">' + lines.map(function(l) {
+        var lvl = String(l.level || 'log');
+        var cls = lvl === 'error' || lvl === 'exception' || (lvl === 'request' && Number(l.status) >= 500) ? ' app-log-bad' : lvl === 'warn' ? ' app-log-warn' : lvl === 'request' ? ' app-log-req' : '';
+        var t = new Date(l.at);
+        var time = isNaN(t) ? String(l.at) : t.toLocaleTimeString();
+        return '<div class="app-log' + cls + '"><span class="app-log-t" title="' + e(l.at) + '">' + e(time) + '</span> '
+          + (lvl === 'request' ? '' : '<span class="app-log-l">' + e(lvl) + '</span> ') + e(l.text) + '</div>';
+      }).join('') + '</div>';
+    }
     function appsToolCard(a, attrs) {
       var e = appsEsc;
       var error = a.lastError && a.lastError.message
@@ -261,6 +305,7 @@ export const APPS_SCRIPT = ANALYTICS_PANEL_SCRIPT + String.raw`
         + (address ? '<div class="section-item">' + address + '</div>' : '')
         + '<div class="section-item"><div class="app-row">' + status + '</div>' + error + notYet + '</div>'
         + domains
+        + appsLogs(a, attrs)
         + analytics
         + appsSignups(i, a)
         + '</div>';
@@ -287,6 +332,33 @@ export const APPS_SCRIPT = ANALYTICS_PANEL_SCRIPT + String.raw`
       if (!again) return;
       paintLocalTimes(again);
       mountAnalyticsPanels(again);
+      // Logs folds that were open stay open (opening one loads it again)
+      var folds = again.querySelectorAll('details.app-logs');
+      for (var k = 0; k < folds.length; k++) if (APPS_LOGS_OPEN[folds[k].getAttribute('data-app')]) folds[k].open = true;
+    }
+    // Open Logs folds: app -> environment shown (production or preview)
+    var APPS_LOGS_OPEN = {};
+    function appLogsToggle(el) {
+      var name = el.getAttribute('data-app');
+      if (!el.open) { delete APPS_LOGS_OPEN[name]; return; }
+      if (!APPS_LOGS_OPEN[name]) APPS_LOGS_OPEN[name] = 'production';
+      appLogsLoad(el);
+    }
+    function appLogsSet(btn) {
+      var el = btn.closest('details.app-logs');
+      if (!el) return;
+      APPS_LOGS_OPEN[el.getAttribute('data-app')] = btn.getAttribute('data-env') === 'preview' ? 'preview' : 'production';
+      appLogsLoad(el);
+    }
+    function appLogsLoad(el) {
+      var name = el.getAttribute('data-app'), env = APPS_LOGS_OPEN[name] || 'production';
+      var body = el.querySelector('.app-logs-body');
+      if (!body) return;
+      if (!body.innerHTML) body.innerHTML = '<div class="item-meta">Loading...</div>';
+      fetch('/api/company/' + encodeURIComponent(COMPANY_ID) + '/app-logs?app=' + encodeURIComponent(name) + '&env=' + env + '&limit=50', { credentials: 'include' })
+        .then(function(r) { return r.json(); })
+        .then(function(d) { body.innerHTML = renderAppLogs(d, env); })
+        .catch(function() { body.innerHTML = '<div class="item-meta">Could not load the logs. Try again.</div>'; });
     }
     // Domains that aren't live yet: their status every minute (the status
     // route checks Cloudflare and DNS), and only their line is repainted

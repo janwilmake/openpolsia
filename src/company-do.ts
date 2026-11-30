@@ -557,6 +557,15 @@ export class CompanyDO extends DurableObject<Env> {
     if (url.pathname === "/apps" && request.method === "GET") {
       return Response.json({ apps: this.apps.list(await this.slug(request)) });
     }
+    // GET /app-logs?app=<name>&env=production|preview&limit=50 — the last
+    // log lines of one app environment, for its Logs fold on the dashboard
+    if (url.pathname === "/app-logs" && request.method === "GET") {
+      const app = url.searchParams.get("app") || "";
+      const env = url.searchParams.get("env") === "preview" ? "preview" : "production";
+      if (!validAppName(app)) return Response.json({ error: "Unknown app" }, { status: 400 });
+      const out = this.apps.dashboardLogs(app, env, Number(url.searchParams.get("limit")) || 50);
+      return Response.json(out, { status: "error" in out ? 404 : 200 });
+    }
     // Internal (admin batch, blocked in the owner proxy): only the website
     // migration, nothing else (ensureInit skips the task alarm for it)
     if (url.pathname === "/site-migrate" && request.method === "POST") {
@@ -1455,8 +1464,10 @@ export class CompanyDO extends DurableObject<Env> {
 
   async alarm() {
     await this.ensureInit();
-    // Counted visits are written, and old numbers removed (once a day)
+    // Counted visits are written, and old numbers removed (once a day); so
+    // are app log lines
     this.flushAnalytics();
+    this.apps.flushLogs();
     const sql = this.ctx.storage.sql;
     const now = new Date().toISOString();
 
