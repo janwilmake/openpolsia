@@ -7,6 +7,7 @@
 
 import { escapeHtml } from "../types";
 import { domainPanelHTML, DOMAIN_PANEL_CSS, DOMAIN_PANEL_SCRIPT } from "./domain-panel";
+import { MAIL_PANEL_CSS, MAIL_PANEL_SCRIPT } from "./mail-panel";
 
 export interface DomainPageInput {
   company: { id: string; name: string };
@@ -18,6 +19,8 @@ export interface DomainPageInput {
   production: unknown;
   preview: unknown;
   showPreview: boolean;
+  /** The "Email from hello@yourdomain" section (website page only), or null */
+  mail?: string | null;
 }
 
 const e = (v: unknown) => escapeHtml(String(v == null ? "" : v));
@@ -64,6 +67,7 @@ export function domainPageHTML(i: DomainPageInput): string {
     section h2 { font-size: 13px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.04em; color: var(--muted); margin-bottom: 10px; }
     section h2 span { text-transform: none; letter-spacing: 0; font-weight: normal; }
 ${DOMAIN_PANEL_CSS}
+${i.mail ? MAIL_PANEL_CSS : ""}
   </style>
 </head>
 <body>
@@ -86,8 +90,13 @@ ${DOMAIN_PANEL_CSS}
     </section>`
         : ""
     }
+    ${i.mail ? `<section>
+      <h2>Email from hello@yourdomain</h2>
+      ${i.mail}
+    </section>` : ""}
   </main>
-  <script>${DOMAIN_PANEL_SCRIPT}</script>
+  <script>${DOMAIN_PANEL_SCRIPT}</script>${i.mail ? `
+  <script>${MAIL_PANEL_SCRIPT}</script>` : ""}
 </body>
 </html>`;
 }

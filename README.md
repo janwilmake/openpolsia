@@ -86,6 +86,17 @@ A founder can put an app (the website is the app "site") on their own domain, an
 - `/domain-steps/<token>`: read-only steps to send to whoever manages the domain (no login, nothing about the company).
 - Try the diagnosis on real domains: `npx esbuild scripts/domain-check.ts --bundle --platform=node --outfile=/tmp/dc.js && node /tmp/dc.js www.example.com`. The flows (stubbed Cloudflare and Resend, SQLite as D1, real DNS): `npm run check:domains` (`scripts/domain-flow-test.ts`).
 
+## Email on own domains
+
+On the Company plan a founder can let the AI email from `hello@theirdomain.com` (the part before the @ can be changed) instead of `<slug>@openpolsia.com`, sending and receiving through Resend (`src/mail-domain.ts`). It's the "Email from hello@yourdomain" section on the website's domain page.
+
+- One email domain per company, the domain itself (`www.` is dropped; other subdomains are refused). It's created at Resend with receiving only when the domain has no MX records at all; a domain with its own mail (Google Workspace, ...) keeps it, and replies reach the AI through Reply-To `<slug>@openpolsia.com`.
+- The records Resend asks for are added with Connect with Cloudflare (the same OAuth client and scopes, purpose `mail`; an existing record is never replaced, the domain's own MX and SPF are never touched, comment "OpenPolsia") or by hand from the list on the page, with the provider's field names.
+- Every 15 minutes a cron checks pending domains at Resend and starts verification again. Verified: the founder gets an email (`domain_email` cap) and `sendCompanyEmail` uses `Company <hello@domain>`, with no Reply-To when receiving works. Not verified within 72 hours: deleted at Resend (an unverified domain uses a slot too), marked failed, and the founder gets an email.
+- Inbound: Resend's `email.received` webhook, `POST /webhooks/resend-inbound` (`src/inbound-mail.ts`), signature checked (Svix headers, `RESEND_WEBHOOK_SECRET`, at most 5 minutes old), the full email fetched from Resend's receiving API, handled once per email id and company, with the same code as Cloudflare Email Routing for `<slug>@openpolsia.com` (inbox, founder email as a chat turn, loop guard). Only verified domains whose receiving works get mail.
+- Plan ended (subscription deleted, or the daily sweep), company deleted, or "Remove": deleted at Resend and here; the AI goes back to `<slug>@openpolsia.com`. When Resend's domain limit is reached the founder sees "temporarily unavailable" and the owner gets an alert. The daily report and `/admin/metrics` show how many domains are at Resend, with a warning from 8 (Resend Pro: 10, openpolsia.com included).
+- Settings: `RESEND_WEBHOOK_SECRET` (secret, the webhook's `whsec_...` signing secret). Checks: `npm run check:mail-domain`.
+
 ## Admin from the terminal
 
 The admin API (`src/admin.ts`) is for the owner: Google sign-in as an `ADMIN_EMAILS` user plus a passkey, or a 12-hour bearer token from a device login that the owner approves with the passkey (`scripts/opadmin.sh login`). Every call is written to `admin_audit`; calls that run the AI also keep their mode and message (`detail`, migration 0025; before that migration they are logged without it). Writes need the bearer token and a JSON body, or the admin's own origin (`src/admin-guard.ts`).
@@ -111,5 +122,5 @@ The admin API (`src/admin.ts`) is for the owner: Google sign-in as an `ADMIN_EMA
 
 - `npm run dev` runs the worker locally (`wrangler dev`); `npm run db:migrate` applies the D1 migrations to the local database.
 - Stripe webhooks locally: `stripe listen --forward-to localhost:8787/api/webhooks/stripe`.
-- Checks (Node, no Cloudflare account needed): `npx tsc --noEmit -p .`, `npm run check:dashboard`, `check:analytics`, `check:bash`, `check:domains` (real DNS, so it needs internet), `check:repos`, `check:growth`, `check:files` and `check:admin-run`.
+- Checks (Node, no Cloudflare account needed): `npx tsc --noEmit -p .`, `npm run check:dashboard`, `check:analytics`, `check:bash`, `check:domains` (real DNS, so it needs internet), `check:repos`, `check:growth`, `check:files`, `check:admin-run` and `check:mail-domain`.
 - Ideas not on the [roadmap](ROADMAP.md) yet: MCP tools for tasks, a browser tool, more visibility into the task queue.

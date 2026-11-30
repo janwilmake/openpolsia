@@ -21,6 +21,7 @@ import { adminWriteRefusal } from "./admin-guard";
 import { parseAdminChat, cutToolCalls, taskLog } from "./admin-run";
 import { EVAL_USER_IDS, EVAL_USER_EMAILS, evalUserStatements, isEvalTier, evalDocuments, hasEvalTable, type EvalTier } from "./evals";
 import { removeCompanyDomains } from "./domains";
+import { removeMailDomain } from "./mail-domain";
 import { cleanupFiles, cleanupPrefix } from "./files";
 import { SUPPORT_SCOPE } from "./support-tasks";
 
@@ -523,6 +524,7 @@ export async function handleAdmin(request: Request, env: Env, auth: Auth, url: U
     if (!row) return json({ error: "No eval company with this id (customer companies can't be deleted here)" }, 404);
     await env.COMPANY_DO.get(env.COMPANY_DO.idFromName(row.id)).fetch(new Request("https://do/destroy", { method: "DELETE" }));
     await removeCompanyDomains(env, row.id, true).catch((e) => console.log("eval company domain release failed", String(e).slice(0, 120)));
+    await removeMailDomain(env, row.id, true).catch((e) => console.log("eval company mail domain release failed", String(e).slice(0, 120)));
     await env.DB.batch([
       env.DB.prepare(`DELETE FROM "company" WHERE id = ? AND user_id IN (?, ?)`).bind(row.id, EVAL_USER_IDS.free, EVAL_USER_IDS.paid),
       env.DB.prepare(`UPDATE eval_company SET deleted_at = ? WHERE id = ?`).bind(nowIso(), row.id)

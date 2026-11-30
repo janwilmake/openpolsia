@@ -663,10 +663,21 @@ export function markNoReply(sql: any, emailId: string): { ok: true } | { error: 
 
 /** Mail that nobody wrote by hand: no-reply senders, mailing lists,
  *  auto-replies and bounces. These don't get a reply card. */
-export function isAutomatedEmail(headers: Headers, envelopeFrom: string, ownAddr: string, decodedSubject?: string): boolean {
+export function isAutomatedEmail(
+  headers: { get(name: string): string | null },
+  envelopeFrom: string,
+  /** The company's own address(es): mail from them is never answered */
+  ownAddr: string | string[],
+  decodedSubject?: string
+): boolean {
   const from = (envelopeFrom || "").toLowerCase().trim();
   const fromHeader = (headers.get("from") || "").toLowerCase();
-  if (!from || from === ownAddr.toLowerCase() || fromHeader.includes(ownAddr.toLowerCase())) return true;
+  if (!from) return true;
+  // Exactly one of ours (a short one such as hi@example.com must not match chi@example.com)
+  const fromAddr = addressIn(fromHeader);
+  for (const own of (Array.isArray(ownAddr) ? ownAddr : [ownAddr]).map((a) => a.toLowerCase()).filter(Boolean)) {
+    if (from === own || fromAddr === own) return true;
+  }
   for (const addr of [from, fromHeader]) {
     const local = (addr.match(/([^\s<>@"]+)@/)?.[1] || "").toLowerCase();
     if (/no[-_.]?reply|do[-_.]?not[-_.]?reply|mailer[-_.]?daemon|postmaster/.test(local)) return true;

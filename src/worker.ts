@@ -1,5 +1,5 @@
 import { createAuth } from "./auth";
-import { getPlan, isInactive, isCompanyInactive, activateCompany, syncActiveCompanies, setPreferredActivation, nextSwitchAt, NEW_COMPANY_ACTIVE_SQL } from "./plan";
+import { getPlan, isInactive, activateCompany, syncActiveCompanies, setPreferredActivation, nextSwitchAt, NEW_COMPANY_ACTIVE_SQL } from "./plan";
 import { type Env, type Company } from "./types";
 import { dashboardHTML } from "./pages/dashboard";
 import { documentsPageHTML } from "./pages/documents";
@@ -16,8 +16,9 @@ import {
 import { faviconResponse } from "./brand";
 import { handleAdmin } from "./admin";
 import { sendDailyReport, checkHealth } from "./monitor";
-import { isAutomatedEmail } from "./cards";
-import { addressIn, decodeMimeWords } from "./mail";
+import { fromCloudflare, handleInboundMail, handleResendInbound, pruneInboundSeen } from "./inbound-mail";
+import { checkMailDomains, removeMailDomain, sweepMailDomains } from "./mail-domain";
+import { handleMailDomainRoutes } from "./mail-domain-routes";
 import {
   isPlatformHost,
   isServable,
@@ -65,10 +66,6 @@ function generateId() {
   return crypto.randomUUID();
 }
 
-/** True only when an inbound email really comes from the founder: the
- *  envelope sender and the From address must both be exactly the owner's
- *  address, and SPF or DKIM must pass for the owner's domain. Anything else
- *  is treated as a normal (untrusted) email. */
 /**
  * A request that changes something (not GET/HEAD) on /api/* or /admin/*
  * that another site started. Company websites and apps are subdomains of
@@ -86,23 +83,6 @@ function isCrossSiteWrite(request: Request, url: URL): boolean {
   if (site) return site !== "same-origin";
   const origin = request.headers.get("origin");
   return !!origin && origin !== url.origin;
-}
-
-function isFromOwner(message: ForwardableEmailMessage, ownerEmail: string): boolean {
-  const envelope = (message.from || "").trim().toLowerCase();
-  const fromHeader = (message.headers.get("from") || "").toLowerCase();
-  const fromAddr = (fromHeader.match(/<([^<>\s]+@[^<>\s]+)>/)?.[1] || fromHeader.trim()).replace(/^mailto:/, "");
-  if (envelope !== ownerEmail || fromAddr !== ownerEmail) return false;
-  const domain = ownerEmail.split("@")[1];
-  const auth = [message.headers.get("authentication-results"), message.headers.get("arc-authentication-results")]
-    .filter(Boolean)
-    .join(" ; ")
-    .toLowerCase();
-  const esc = domain.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  const end = "(?=[\\s;)]|$)";
-  const dkim = new RegExp(`dkim=pass[^;]*header\\.(?:d=${esc}|i=[^;\\s@]*@${esc})${end}`).test(auth);
-  const spf = new RegExp(`spf=pass[^;]*smtp\\.mailfrom=[^;\\s@]*@${esc}${end}`).test(auth);
-  return dkim || spf;
 }
 
 /**
@@ -161,9 +141,14 @@ export default {
       ctx.waitUntil(pruneDailyCaps(env.DB).catch((e) => console.log("daily cap prune failed", String(e).slice(0, 120))));
       // Release custom domains that are no longer covered
       ctx.waitUntil(sweepDomains(env).catch((e) => console.log("custom domain sweep failed", String(e).slice(0, 120))));
+      // ... and email domains (mail-domain.ts), and old inbound webhook ids
+      ctx.waitUntil(sweepMailDomains(env).catch((e) => console.log("mail domain sweep failed", String(e).slice(0, 120))));
+      ctx.waitUntil(pruneInboundSeen(env.DB).catch((e) => console.log("inbound prune failed", String(e).slice(0, 120))));
     } else if (controller.cron === DOMAIN_CHECK_CRON) {
       ctx.waitUntil(checkPendingDomains(env).catch((e) => console.log("custom domain check failed", String(e).slice(0, 120))));
       ctx.waitUntil(cleanupOAuthStates(env).catch((e) => console.log("oauth state cleanup failed", String(e).slice(0, 120))));
+      // Email domains that aren't verified yet (mail-domain.ts)
+      ctx.waitUntil(checkMailDomains(env).catch((e) => console.log("mail domain check failed", String(e).slice(0, 120))));
       // Files of deleted apps and companies that weren't all deleted yet
       ctx.waitUntil(sweepFileCleanups(env).catch((e) => console.log("files cleanup sweep failed", String(e).slice(0, 120))));
       // ... and the usage rows of a few companies checked against R2
@@ -224,6 +209,16 @@ export default {
     // --- Own domains: status, connect, Connect with Cloudflare, share page (see domain-routes.ts) ---
     const domainRes = await handleDomainRoutes(request, env, url, auth);
     if (domainRes) return domainRes;
+
+    // --- Email on own domains: set up, check, remove (see mail-domain-routes.ts) ---
+    const mailRes = await handleMailDomainRoutes(request, env, url, auth);
+    if (mailRes) return mailRes;
+
+    // --- Resend inbound webhook: email to companies' own domains (no auth,
+    // signature verified; see inbound-mail.ts) ---
+    if (url.pathname === "/webhooks/resend-inbound" && request.method === "POST") {
+      return handleResendInbound(request, env, ctx);
+    }
 
     // --- Stripe webhook (no auth, signature verified) ---
     if (url.pathname === "/api/webhooks/stripe" && request.method === "POST") {
@@ -440,6 +435,10 @@ export default {
       // (force: the rows go even if Cloudflare fails; the failure is logged)
       await removeCompanyDomains(env, companyId, true).catch((e) =>
         console.log("custom domain release on company delete failed", String(e).slice(0, 120))
+      );
+      // ... and its email domain at Resend
+      await removeMailDomain(env, companyId, true).catch((e) =>
+        console.log("mail domain release on company delete failed", String(e).slice(0, 120))
       );
 
       await env.DB.prepare(`DELETE FROM "company" WHERE id = ? AND user_id = ?`)
@@ -721,133 +720,21 @@ export default {
     return new Response("Not found", { status: 404 });
   },
 
+  // Email to <slug>@openpolsia.com (Cloudflare Email Routing). Email to a
+  // company's own domain comes through Resend's webhook instead; both are
+  // handled by handleInboundMail (inbound-mail.ts).
   async email(message: ForwardableEmailMessage, env: Env) {
-    // Extract slug from the "to" address: <slug>@openpolsia.com
-    const toAddr = message.to;
-
-    const slug = toAddr.split("@")[0]?.toLowerCase();
+    const slug = message.to.split("@")[0]?.toLowerCase();
     console.log("incoming email", slug);
     if (!slug) {
       message.setReject("Invalid recipient");
       return;
     }
-
-    // Look up company by slug
-    const company = await env.DB.prepare(
-      `SELECT * FROM "company" WHERE slug = ?`
-    )
-      .bind(slug)
-      .first<Company>();
-
+    const company = await env.DB.prepare(`SELECT * FROM "company" WHERE slug = ?`).bind(slug).first<Company>();
     if (!company) {
       message.setReject("Unknown recipient");
       return;
     }
-
-    // Read the raw email to extract subject and body
-    const rawEmail = await new Response(message.raw).text();
-    const subject = decodeMimeWords(message.headers.get("subject") || "").replace(/[\r\n]+\s*/g, " ").trim() || "(no subject)";
-
-    // Extract a plain text body from the raw email (simple approach)
-    let body = "";
-    const contentType = message.headers.get("content-type") || "";
-    if (contentType.includes("multipart")) {
-      // Try to find the text/plain part
-      const boundaryMatch = contentType.match(/boundary="?([^";\s]+)"?/);
-      if (boundaryMatch) {
-        const boundary = boundaryMatch[1];
-        const parts = rawEmail.split("--" + boundary);
-        for (const part of parts) {
-          if (part.includes("text/plain")) {
-            const bodyStart = part.indexOf("\r\n\r\n") || part.indexOf("\n\n");
-            if (bodyStart !== -1) {
-              body = part.slice(bodyStart + 4).trim();
-              break;
-            }
-          }
-        }
-      }
-      if (!body) {
-        // Fallback: try text/html part
-        const boundaryMatch2 = contentType.match(/boundary="?([^";\s]+)"?/);
-        if (boundaryMatch2) {
-          const parts = rawEmail.split("--" + boundaryMatch2[1]);
-          for (const part of parts) {
-            if (part.includes("text/html")) {
-              const bodyStart =
-                part.indexOf("\r\n\r\n") || part.indexOf("\n\n");
-              if (bodyStart !== -1) {
-                body = part
-                  .slice(bodyStart + 4)
-                  .replace(/<[^>]+>/g, "")
-                  .trim();
-                break;
-              }
-            }
-          }
-        }
-      }
-    } else {
-      // Simple single-part email
-      const bodyStart =
-        rawEmail.indexOf("\r\n\r\n") || rawEmail.indexOf("\n\n");
-      if (bodyStart !== -1) {
-        body = rawEmail.slice(bodyStart + 4).trim();
-      }
-    }
-
-    if (!body) {
-      body = "(empty)";
-    }
-
-    // Insert email into the company's Durable Object
-    const doId = env.COMPANY_DO.idFromName(company.id);
-    const stub = env.COMPANY_DO.get(doId);
-
-    // An email from the founder is an instruction for the AI: make it a task
-    const owner = await env.DB.prepare(`SELECT email FROM "user" WHERE id = ?`).bind(company.user_id).first<{ email: string }>();
-    const ownerEmail = (owner?.email || "").toLowerCase();
-    const fromFounder = !!ownerEmail && isFromOwner(message, ownerEmail);
-    // Auto-replies, bounces and the company's own mail are never answered:
-    // that would loop (an out-of-office reply to our reply, and so on)
-    const automated = isAutomatedEmail(message.headers, message.from, `${company.slug}@openpolsia.com`, subject);
-    if (fromFounder && !automated) {
-      // A chat turn, answered by email in the same thread. Drop the quoted
-      // earlier conversation.
-      const fresh = body.split(/\r?\n(?:On .{5,200} wrote:|-{2,} ?Original Message|>)/)[0].trim().slice(0, 4000) || body.slice(0, 4000);
-      await stub.fetch(
-        new Request("https://do/inbound/founder-email", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            content: fresh,
-            subject,
-            messageId: message.headers.get("message-id") || "",
-            references: message.headers.get("references") || "",
-            inactive: await isCompanyInactive(env, company.user_id, company.id)
-          })
-        })
-      );
-    }
-    // A customer email a person wrote waits for a reply: the daily routine
-    // (or the founder in chat) drafts one as a card. Automated mail doesn't.
-    const needsReply = !fromFounder && !automated;
-    await stub.fetch(
-      new Request("https://do/emails", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          subject,
-          body,
-          // The From header's address (what a reply goes to), else the envelope
-          from_addr: addressIn(message.headers.get("from")) || message.from,
-          to_addr: toAddr,
-          reply_to: addressIn(message.headers.get("reply-to")) || undefined,
-          // The AI sees mail from outside only inside untrusted markers
-          origin: fromFounder ? "founder" : "external",
-          needs_reply: needsReply
-        })
-      })
-    );
+    await handleInboundMail(env, company, await fromCloudflare(message));
   }
 };

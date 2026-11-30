@@ -171,7 +171,7 @@ export function taskLog(messages: { type: string; content: string }[], full = fa
 /** What the company DO passes in: its bindings and callbacks. */
 export type AdminTurnBase = Pick<
   OperatorContext,
-  "ai" | "artifacts" | "resendApiKey" | "anthropicApiKey" | "parallelApiKey" | "apps" | "env" | "onMetadataUpdate"
+  "ai" | "artifacts" | "resendApiKey" | "anthropicApiKey" | "parallelApiKey" | "apps" | "env" | "onMetadataUpdate" | "mailFrom"
 >;
 
 /** The AI's context for an admin turn: the plan as the founder has it (it
