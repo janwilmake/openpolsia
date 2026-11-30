@@ -12,6 +12,12 @@
 //     (img-src 'self') enforces too;
 //   - heading ids are prefixed ("md-"), so a README can't clobber the ids
 //     the page script uses.
+// It also runs on every page view of a public repo, so its cost is bounded
+// whatever the input: at most MD_RENDER_MAX characters are rendered (callers
+// show longer files as code), block markers are parsed by hand (no
+// backtracking regexes on whole lines), searches for closing delimiters are
+// remembered or limited to a window, all scanning shares one budget per
+// render, tables are capped (columns, rows) and so is the output.
 // Supported: ATX and setext headings, paragraphs, emphasis, strikethrough,
 // code spans, fenced and indented code, lists (nested, task items),
 // blockquotes, tables, horizontal rules, links, images, autolinks.
@@ -30,6 +36,15 @@ export const isRasterImage = (path: string) => RASTER.test(path);
 
 /** Path segments → a URL path, each segment percent-encoded. */
 export const encodePath = (path: string) => path.split("/").map(encodeURIComponent).join("/");
+
+/** Markdown longer than this (characters) is shown as code, not rendered. */
+export const MD_RENDER_MAX = 100 * 1024;
+/** Rendered HTML stops (with a note) after this many characters. */
+export const MD_OUTPUT_MAX = 2 * 1024 * 1024;
+export const MD_TABLE_COLS = 64;
+export const MD_TABLE_ROWS = 1000;
+/** Characters all window scans of one render may look at together. */
+const SCAN_BUDGET = 4_000_000;
 
 /** Where links and images of a Markdown file in a repo go. */
 export interface MdLinks {
@@ -58,7 +73,7 @@ function resolveInRepo(href: string, dir: string): { path: string; hash: string 
     } catch {
       return null;
     }
-    if (seg.includes("/") || seg.includes("\\") || /[\0-\x1f]/.test(seg)) return null;
+    if (seg.includes("/") || seg.includes("\\") || /[\0-\x1f\x7f]/.test(seg)) return null;
     if (seg === "" || seg === ".") continue;
     if (seg === "..") {
       if (!parts.length) return null;
@@ -76,7 +91,7 @@ const anchor = (hash: string) => "#md-" + slug(hash);
 /** A link's href on this page, or null (then the text is shown without a link). */
 export function mdHref(href: string, links: MdLinks): string | null {
   // What a URL parser ignores: tabs and newlines anywhere, controls and spaces around
-  const h = href.replace(/[\t\n\r]/g, "").replace(/^[\0-\x20]+|[\0-\x20]+$/g, "");
+  const h = href.replace(/[\t\n\r]/g, "").replace(/^[\0-\x20]+/, "").trimEnd();
   if (!h) return null;
   if (h.startsWith("#")) return anchor(h.slice(1));
   if (h.startsWith("//") || h.startsWith("\\")) return null;
@@ -107,6 +122,7 @@ export function mdImageSrc(src: string, links: MdLinks): string | null {
 function slug(text: string): string {
   return (
     String(text)
+      .slice(0, 200)
       .toLowerCase()
       .replace(/[^\p{L}\p{N}\s_-]/gu, "")
       .trim()
@@ -117,6 +133,13 @@ function slug(text: string): string {
 
 // ---------- Inline ----------
 
+/** One render's shared state. */
+interface St {
+  links: MdLinks;
+  /** Characters window scans may still look at (linkAt, emphasis) */
+  scan: number;
+}
+
 const BACKTICKS = /`+/y;
 const AUTOLINK = /<(https?:\/\/[^\s<>]+)>/iy;
 const BARE_URL = /https?:\/\/[^\s<>"'`]+/iy;
@@ -125,17 +148,33 @@ function matchAt(re: RegExp, s: string, i: number): RegExpExecArray | null {
   re.lastIndex = i;
   return re.exec(s);
 }
-const MAX_SCAN = 4000;
+/** How far a closing emphasis delimiter is looked for */
+const EMPH_SCAN = 4000;
 /** How far a link label or destination is looked for */
 const LINK_SCAN = 1000;
 /** A run of characters no inline rule starts with */
 const PLAIN = /[^\\`!\[<*_~\nhH]+/y;
-
 const PUNCT = /[!"#$%&'()*+,\-./:;<=>?@[\\\]^_`{|}~]/;
+const isSpace = (c: string | undefined) => c === " " || c === "\t" || c === "\n" || c === "\r" || c === "\f" || c === "\v";
+
+/** s.indexOf(needle, from), remembered per needle: positions only move
+ *  forward within one paragraph, so a search is never repeated (and "not
+ *  found" stays not found for every later position). */
+function finder(s: string) {
+  const memo = new Map<string, { from: number; at: number }>();
+  return (needle: string, from: number): number => {
+    const m = memo.get(needle);
+    if (m && from >= m.from && (m.at === -1 || m.at >= from)) return m.at;
+    const at = s.indexOf(needle, from);
+    memo.set(needle, { from, at });
+    return at;
+  };
+}
 
 /** [label](dest "title"): the end of the label and the destination, or null. */
-function linkAt(s: string, i: number): { label: string; dest: string; end: number } | null {
+function linkAt(s: string, i: number, st: St): { label: string; dest: string; end: number } | null {
   // s[i] === "["
+  if (st.scan <= 0) return null;
   let depth = 0;
   let j = i;
   const stop = Math.min(s.length, i + LINK_SCAN);
@@ -155,6 +194,7 @@ function linkAt(s: string, i: number): { label: string; dest: string; end: numbe
     if (c === "[") depth++;
     else if (c === "]" && --depth === 0) break;
   }
+  st.scan -= j - i;
   if (j >= stop || s[j + 1] !== "(") return null;
   const label = s.slice(i + 1, j);
   let k = j + 2;
@@ -163,6 +203,7 @@ function linkAt(s: string, i: number): { label: string; dest: string; end: numbe
   const end = Math.min(s.length, k + LINK_SCAN);
   const find = (ch: string, from: number) => {
     const x = s.slice(from, end).indexOf(ch);
+    st.scan -= x < 0 ? end - from : x;
     return x < 0 ? -1 : from + x;
   };
   let dest = "";
@@ -173,28 +214,28 @@ function linkAt(s: string, i: number): { label: string; dest: string; end: numbe
     k = close + 1;
   } else {
     let par = 0;
-    const st = k;
+    const st0 = k;
     for (; k < end; k++) {
       const c = s[k];
       if (c === "\\") {
         k++;
         continue;
       }
-      if (/\s/.test(c)) break;
+      if (isSpace(c)) break;
       if (c === "(") par++;
       else if (c === ")") {
         if (par === 0) break;
         par--;
       }
     }
-    dest = s.slice(st, k);
+    st.scan -= k - st0;
+    dest = s.slice(st0, k);
   }
   while (s[k] === " ") k++;
   // An optional title: "...", '...' or (...)
   const open = s[k];
   if (open === '"' || open === "'" || open === "(") {
-    const closeCh = open === "(" ? ")" : open;
-    const close = find(closeCh, k + 1);
+    const close = find(open === "(" ? ")" : open, k + 1);
     if (close < 0) return null;
     k = close + 1;
     while (s[k] === " ") k++;
@@ -203,16 +244,42 @@ function linkAt(s: string, i: number): { label: string; dest: string; end: numbe
   return { label, dest: dest.replace(/\\([^\w\s])/g, "$1"), end: k + 1 };
 }
 
-/** Text without markup, for alt text and heading ids. */
+/** Text without markup, for alt text and heading ids (short inputs only). */
 function plain(s: string): string {
   return s
+    .slice(0, 200)
     .replace(/!?\[([^\]]*)\]\([^)]*\)/g, "$1")
     .replace(/[`*_~]/g, "")
     .replace(/\\([^\w\s])/g, "$1");
 }
 
-function inline(s: string, links: MdLinks, inLink = false, depth = 0): string {
+/** The end of a bare URL that starts at `start` and runs to `end`: trailing
+ *  punctuation and unbalanced ")" left out (one backwards scan). */
+function urlEnd(s: string, start: number, end: number): number {
+  let open = 0;
+  let close = 0;
+  for (let k = start; k < end; k++) {
+    if (s[k] === "(") open++;
+    else if (s[k] === ")") close++;
+  }
+  let e = end;
+  while (e > start) {
+    const c = s[e - 1];
+    if (".,;:!?*_~".includes(c)) e--;
+    else if (c === ")" && close > open) {
+      close--;
+      e--;
+    } else break;
+  }
+  return e;
+}
+
+const linkTag = (href: string, inner: string) => `<a href="${escHtml(href)}" rel="nofollow noopener noreferrer">${inner}</a>`;
+
+function inline(s: string, st: St, inLink = false, depth = 0): string {
   const o: string[] = [];
+  const find = finder(s);
+  const links = st.links;
   let i = 0;
   const n = s.length;
   while (i < n) {
@@ -235,13 +302,19 @@ function inline(s: string, links: MdLinks, inLink = false, depth = 0): string {
       i++;
       continue;
     }
-    // Code spans
+    // Code spans: the next run of exactly as many backticks
     if (c === "`") {
       const run = matchAt(BACKTICKS, s, i)![0];
-      const close = s.indexOf(run, i + run.length);
-      if (close > 0 && s[close + run.length] !== "`") {
+      let close = find(run, i + run.length);
+      // A longer run isn't a match: look on past it (each step moves forward)
+      while (close >= 0 && (s[close + run.length] === "`" || s[close - 1] === "`")) {
+        let e = close;
+        while (s[e] === "`") e++;
+        close = find(run, e);
+      }
+      if (close >= 0) {
         let code = s.slice(i + run.length, close).replace(/\n/g, " ");
-        if (/^ .* $/.test(code) && code.trim()) code = code.slice(1, -1);
+        if (code.length > 2 && code.startsWith(" ") && code.endsWith(" ") && code.trim()) code = code.slice(1, -1);
         o.push(`<code>${escHtml(code)}</code>`);
         i = close + run.length;
         continue;
@@ -252,7 +325,7 @@ function inline(s: string, links: MdLinks, inLink = false, depth = 0): string {
     }
     // Images
     if (c === "!" && s[i + 1] === "[") {
-      const l = linkAt(s, i + 1);
+      const l = linkAt(s, i + 1, st);
       if (l) {
         const alt = plain(l.label);
         const src = mdImageSrc(l.dest, links);
@@ -261,7 +334,7 @@ function inline(s: string, links: MdLinks, inLink = false, depth = 0): string {
           // An outside image (blocked by the CSP anyway) or an SVG: a link to it
           const href = inLink ? null : mdHref(l.dest, links);
           const text = escHtml(alt || l.dest);
-          o.push(href ? `<a href="${escHtml(href)}" rel="nofollow noopener noreferrer">${text}</a>` : text);
+          o.push(href ? linkTag(href, text) : text);
         }
         i = l.end;
         continue;
@@ -269,27 +342,27 @@ function inline(s: string, links: MdLinks, inLink = false, depth = 0): string {
     }
     // Links
     if (c === "[") {
-      const l = linkAt(s, i);
+      const l = linkAt(s, i, st);
       if (l) {
-        const label = inline(l.label, links, true, depth + 1);
+        const label = inline(l.label, st, true, depth + 1);
         const href = inLink ? null : mdHref(l.dest, links);
-        o.push(href ? `<a href="${escHtml(href)}" rel="nofollow noopener noreferrer">${label}</a>` : label);
+        o.push(href ? linkTag(href, label) : label);
         i = l.end;
         continue;
       }
     }
-    // Autolinks <https://...>
     if (c === "<") {
+      // Autolinks <https://...>
       const m = matchAt(AUTOLINK, s, i);
       if (m) {
         const href = inLink ? null : mdHref(m[1], links);
-        o.push(href ? `<a href="${escHtml(href)}" rel="nofollow noopener noreferrer">${escHtml(m[1])}</a>` : escHtml(m[1]));
+        o.push(href ? linkTag(href, escHtml(m[1])) : escHtml(m[1]));
         i += m[0].length;
         continue;
       }
       // <!-- comments --> are dropped; other HTML is shown as text
       if (s.startsWith("<!--", i)) {
-        const close = s.indexOf("-->", i + 4);
+        const close = find("-->", i + 4);
         if (close >= 0) {
           i = close + 3;
           continue;
@@ -297,29 +370,32 @@ function inline(s: string, links: MdLinks, inLink = false, depth = 0): string {
       }
     }
     // Bare URLs
-    if ((c === "h" || c === "H") && (i === 0 || /[\s(*_~]/.test(s[i - 1]))) {
+    if ((c === "h" || c === "H") && (i === 0 || isSpace(s[i - 1]) || "(*_~".includes(s[i - 1]))) {
       const m = matchAt(BARE_URL, s, i);
       if (m) {
-        let u = m[0];
-        while (/[.,;:!?*_~]$/.test(u) || (/\)$/.test(u) && (u.match(/\(/g) || []).length < (u.match(/\)/g) || []).length)) u = u.slice(0, -1);
+        const e = urlEnd(s, i, i + m[0].length);
+        const u = s.slice(i, e);
         const href = inLink ? null : mdHref(u, links);
-        o.push(href ? `<a href="${escHtml(href)}" rel="nofollow noopener noreferrer">${escHtml(u)}</a>` : escHtml(u));
-        i += u.length;
+        o.push(href ? linkTag(href, escHtml(u)) : escHtml(u));
+        i = e;
         continue;
       }
     }
     // Emphasis: **strong**, __strong__, *em*, _em_, ~~del~~
-    if ((c === "*" || c === "_" || c === "~") && depth < 12) {
+    if ((c === "*" || c === "_" || c === "~") && depth < 12 && st.scan > 0) {
       const leftOk = c !== "_" || i === 0 || !/[\p{L}\p{N}]/u.test(s[i - 1]);
       const tryDelim = (d: string, tag: string) => {
         if (!s.startsWith(d, i) || !leftOk) return false;
         const after = s[i + d.length];
-        if (!after || /\s/.test(after)) return false;
+        if (!after || isSpace(after)) return false;
         let k = i + d.length;
         for (let tries = 0; ; tries++) {
-          k = s.indexOf(d, k + 1);
-          if (k < 0 || tries > 50 || k - i > MAX_SCAN) return false;
-          if (s[k - 1] === "\\" || /\s/.test(s[k - 1])) continue;
+          k = find(d, k + 1);
+          if (k < 0 || tries > 50 || k - i > EMPH_SCAN) {
+            st.scan -= 64;
+            return false;
+          }
+          if (s[k - 1] === "\\" || isSpace(s[k - 1])) continue;
           if (c === "_" && /[\p{L}\p{N}]/u.test(s[k + d.length] || "")) continue;
           if (d.length === 1 && s[k + 1] === c) {
             k++;
@@ -327,7 +403,8 @@ function inline(s: string, links: MdLinks, inLink = false, depth = 0): string {
           }
           break;
         }
-        o.push(`<${tag}>${inline(s.slice(i + d.length, k), links, inLink, depth + 1)}</${tag}>`);
+        st.scan -= k - i;
+        o.push(`<${tag}>${inline(s.slice(i + d.length, k), st, inLink, depth + 1)}</${tag}>`);
         i = k + d.length;
         return true;
       };
@@ -335,12 +412,11 @@ function inline(s: string, links: MdLinks, inLink = false, depth = 0): string {
     }
     const run = matchAt(PLAIN, s, i);
     if (run) {
-      let t = run[0];
+      const t = run[0];
       i += t.length;
-      if (s[i] === "\n" && / {2,}$/.test(t)) {
-        t = t.replace(/ +$/, "");
-        o.push(escHtml(t), "<br>");
-      } else o.push(escHtml(t));
+      // Two or more spaces before a newline: a hard break
+      if (s[i] === "\n" && t.endsWith("  ")) o.push(escHtml(t.trimEnd()), "<br>");
+      else o.push(escHtml(t));
       continue;
     }
     o.push(escHtml(c));
@@ -349,45 +425,150 @@ function inline(s: string, links: MdLinks, inLink = false, depth = 0): string {
   return o.join("");
 }
 
-// ---------- Blocks ----------
+// ---------- Blocks (markers parsed by hand) ----------
 
-const FENCE = /^ {0,3}(`{3,}|~{3,})(.*)$/;
-const ATX = /^ {0,3}(#{1,6})(?:[ \t]+(.*?))?(?:[ \t]+#+)?[ \t]*$/;
-const HR = /^ {0,3}([-*_])(?:[ \t]*\1){2,}[ \t]*$/;
-const QUOTE = /^ {0,3}> ?/;
-const ITEM = /^( {0,3})([-*+]|\d{1,9}[.)])([ \t]+|$)(.*)$/;
-const TABLE_SEP = /^ {0,3}\|?[ \t]*:?-+:?[ \t]*(\|[ \t]*:?-+:?[ \t]*)*\|?[ \t]*$/;
 const blank = (l: string) => !l.trim();
-const indentOf = (l: string) => l.match(/^ */)![0].length;
+const indentOf = (l: string) => {
+  let i = 0;
+  while (l.charCodeAt(i) === 32) i++;
+  return i;
+};
 
-function splitRow(line: string): string[] {
+function atxHeading(l: string): { lvl: number; text: string } | null {
+  const ind = indentOf(l);
+  if (ind > 3) return null;
+  let j = ind;
+  while (l[j] === "#") j++;
+  const lvl = j - ind;
+  if (lvl < 1 || lvl > 6 || (j < l.length && l[j] !== " " && l[j] !== "\t")) return null;
+  let text = l.slice(j).trim();
+  // An optional closing run of #, after a space
+  let e = text.length;
+  while (e > 0 && text[e - 1] === "#") e--;
+  if (e === 0) text = "";
+  else if (e < text.length && (text[e - 1] === " " || text[e - 1] === "\t")) text = text.slice(0, e).trimEnd();
+  return { lvl, text };
+}
+
+function isHr(l: string): boolean {
+  const ind = indentOf(l);
+  const c = l[ind];
+  if (ind > 3 || (c !== "-" && c !== "*" && c !== "_")) return false;
+  let n = 0;
+  for (let k = ind; k < l.length; k++) {
+    if (l[k] === c) n++;
+    else if (l[k] !== " " && l[k] !== "\t") return false;
+  }
+  return n >= 3;
+}
+
+/** A setext underline: only "=" (level 1) or only "-" (level 2), then spaces. */
+function setextLevel(l: string): number {
+  const ind = indentOf(l);
+  const c = l[ind];
+  if (ind > 3 || (c !== "=" && c !== "-")) return 0;
+  let k = ind;
+  while (l[k] === c) k++;
+  return l.slice(k).trim() ? 0 : c === "=" ? 1 : 2;
+}
+
+interface Fence {
+  ch: string;
+  len: number;
+  info: string;
+  ind: number;
+}
+function fenceOpen(l: string): Fence | null {
+  const ind = indentOf(l);
+  const ch = l[ind];
+  if (ind > 3 || (ch !== "`" && ch !== "~")) return null;
+  let j = ind;
+  while (l[j] === ch) j++;
+  if (j - ind < 3) return null;
+  const info = l.slice(j);
+  if (ch === "`" && info.includes("`")) return null;
+  return { ch, len: j - ind, info, ind };
+}
+function fenceCloses(l: string, f: Fence): boolean {
+  const ind = indentOf(l);
+  if (ind > 3) return false;
+  let j = ind;
+  while (l[j] === f.ch) j++;
+  return j - ind >= f.len && !l.slice(j).trim();
+}
+
+const isQuote = (l: string) => {
+  const ind = indentOf(l);
+  return ind <= 3 && l[ind] === ">";
+};
+const unquote = (l: string) => {
+  const ind = indentOf(l);
+  return l.slice(ind + (l[ind + 1] === " " ? 2 : 1));
+};
+
+/** A list item: indent, marker ("-", "*", "+", "1." or "1)"), padding, content. */
+function listItem(l: string): { ind: number; marker: string; pad: number; rest: string } | null {
+  const ind = indentOf(l);
+  if (ind > 3) return null;
+  let j = ind;
+  const c = l[j];
+  if (c === "-" || c === "*" || c === "+") j++;
+  else {
+    while (j - ind < 9 && l.charCodeAt(j) >= 48 && l.charCodeAt(j) <= 57) j++;
+    if (j === ind || (l[j] !== "." && l[j] !== ")")) return null;
+    j++;
+  }
+  const marker = l.slice(ind, j);
+  let k = j;
+  while (l[k] === " " || l[k] === "\t") k++;
+  if (k === j && k < l.length) return null;
+  return { ind, marker, pad: k - j, rest: l.slice(k) };
+}
+
+function isTableSep(l: string | undefined): boolean {
+  if (l === undefined || !l.includes("-") || indentOf(l) > 3) return false;
+  let t = l.trim();
+  if (t.startsWith("|")) t = t.slice(1);
+  if (t.endsWith("|")) t = t.slice(0, -1);
+  if (!t) return false;
+  for (const cell of t.split("|")) if (!/^:?-+:?$/.test(cell.trim())) return false;
+  return true;
+}
+
+function splitRow(line: string, max: number): string[] {
   let t = line.trim();
   if (t.startsWith("|")) t = t.slice(1);
   if (t.endsWith("|") && !t.endsWith("\\|")) t = t.slice(0, -1);
   const cells: string[] = [];
+  let from = 0;
   let cur = "";
   let code = false;
-  for (let i = 0; i < t.length; i++) {
+  for (let i = 0; i < t.length && cells.length < max; i++) {
     const ch = t[i];
     if (ch === "\\" && t[i + 1] === "|") {
-      cur += "|";
+      cur += t.slice(from, i) + "|";
+      from = i + 2;
       i++;
       continue;
     }
     if (ch === "`") code = !code;
     if (ch === "|" && !code) {
-      cells.push(cur.trim());
+      cells.push((cur + t.slice(from, i)).trim());
       cur = "";
-    } else cur += ch;
+      from = i + 1;
+    }
   }
-  cells.push(cur.trim());
+  if (cells.length < max) cells.push((cur + t.slice(from)).trim());
   return cells;
 }
 
 interface Ctx {
-  links: MdLinks;
+  st: St;
   ids: Map<string, number>;
   depth: number;
+  /** Characters of HTML made so far; rendering stops at MD_OUTPUT_MAX */
+  size: number;
+  cut: boolean;
 }
 
 function headingId(text: string, ctx: Ctx): string {
@@ -398,72 +579,79 @@ function headingId(text: string, ctx: Ctx): string {
 }
 
 function startsBlock(l: string, next: string | undefined): boolean {
-  return FENCE.test(l) || ATX.test(l) || HR.test(l) || QUOTE.test(l) || ITEM.test(l) || (l.includes("|") && next !== undefined && TABLE_SEP.test(next) && next.includes("-"));
+  return !!fenceOpen(l) || !!atxHeading(l) || isHr(l) || isQuote(l) || !!listItem(l) || (l.includes("|") && isTableSep(next));
 }
 
 function blocks(lines: string[], ctx: Ctx, tight = false): string {
   if (ctx.depth > 20) return `<p>${escHtml(lines.join("\n"))}</p>`;
   ctx.depth++;
   let out = "";
+  const add = (h: string) => {
+    out += h;
+    ctx.size += h.length;
+    if (ctx.size > MD_OUTPUT_MAX) ctx.cut = true;
+  };
   let i = 0;
-  while (i < lines.length) {
+  while (i < lines.length && !ctx.cut) {
     const l = lines[i];
     if (blank(l)) {
       i++;
       continue;
     }
     // Fenced code
-    const fence = l.match(FENCE);
-    if (fence && !(fence[1][0] === "`" && fence[2].includes("`"))) {
-      const ind = indentOf(l);
+    const fence = fenceOpen(l);
+    if (fence) {
       const code: string[] = [];
       i++;
       while (i < lines.length) {
-        const m = lines[i].match(/^ {0,3}(`{3,}|~{3,})[ \t]*$/);
-        if (m && m[1][0] === fence[1][0] && m[1].length >= fence[1].length) {
+        if (fenceCloses(lines[i], fence)) {
           i++;
           break;
         }
-        code.push(lines[i].replace(new RegExp(`^ {0,${ind}}`), ""));
-        i++;
+        const line = lines[i++];
+        code.push(line.slice(Math.min(fence.ind, indentOf(line))));
       }
-      const lang = fence[2].trim().split(/\s+/)[0].replace(/[^\w+#.-]/g, "");
-      out += `<pre${lang ? ` data-lang="${escHtml(lang)}"` : ""}><code>${escHtml(code.join("\n"))}</code></pre>\n`;
+      const lang = fence.info.trim().split(/\s+/)[0].replace(/[^\w+#.-]/g, "").slice(0, 40);
+      add(`<pre${lang ? ` data-lang="${escHtml(lang)}"` : ""}><code>${escHtml(code.join("\n"))}</code></pre>\n`);
       continue;
     }
     // Indented code
-    if (/^( {4}|\t)/.test(l)) {
+    if (l.startsWith("    ") || l.startsWith("\t")) {
       const code: string[] = [];
-      while (i < lines.length && (/^( {4}|\t)/.test(lines[i]) || blank(lines[i]))) code.push(lines[i++].replace(/^( {4}|\t)/, ""));
+      while (i < lines.length && (lines[i].startsWith("    ") || lines[i].startsWith("\t") || blank(lines[i]))) {
+        const line = lines[i++];
+        code.push(line.startsWith("\t") ? line.slice(1) : line.slice(4));
+      }
       while (code.length && blank(code[code.length - 1])) code.pop();
-      out += `<pre><code>${escHtml(code.join("\n"))}</code></pre>\n`;
+      add(`<pre><code>${escHtml(code.join("\n"))}</code></pre>\n`);
       continue;
     }
-    const h = l.match(ATX);
+    const h = atxHeading(l);
     if (h) {
-      const lvl = h[1].length;
-      const text = (h[2] || "").trim();
-      out += `<h${lvl} id="${escHtml(headingId(text, ctx))}">${inline(text, ctx.links)}</h${lvl}>\n`;
+      add(`<h${h.lvl} id="${escHtml(headingId(h.text, ctx))}">${inline(h.text, ctx.st)}</h${h.lvl}>\n`);
       i++;
       continue;
     }
-    if (HR.test(l)) {
-      out += "<hr>\n";
+    if (isHr(l)) {
+      add("<hr>\n");
       i++;
       continue;
     }
     // Blockquote: its lines without "> ", and lazy continuation lines
-    if (QUOTE.test(l)) {
+    if (isQuote(l)) {
       const inner: string[] = [];
-      while (i < lines.length && !blank(lines[i]) && (QUOTE.test(lines[i]) || !startsBlock(lines[i], lines[i + 1]))) inner.push(lines[i++].replace(QUOTE, ""));
-      out += `<blockquote>\n${blocks(inner, ctx)}</blockquote>\n`;
+      while (i < lines.length && !blank(lines[i]) && (isQuote(lines[i]) || !startsBlock(lines[i], lines[i + 1]))) {
+        const line = lines[i++];
+        inner.push(isQuote(line) ? unquote(line) : line);
+      }
+      add(`<blockquote>\n${blocks(inner, ctx)}</blockquote>\n`);
       continue;
     }
     // Lists
-    const item = l.match(ITEM);
+    const item = listItem(l);
     if (item) {
-      const ordered = /\d/.test(item[2]);
-      const bullet = item[2].slice(-1);
+      const ordered = item.marker.length > 1 || /\d/.test(item.marker);
+      const bullet = item.marker.slice(-1);
       const items: string[][] = [];
       let loose = false;
       let cur: string[] = [];
@@ -471,16 +659,15 @@ function blocks(lines: string[], ctx: Ctx, tight = false): string {
       let sawBlank = false;
       while (i < lines.length) {
         const line = lines[i];
-        const m = HR.test(line) ? null : line.match(ITEM);
+        const m = isHr(line) ? null : listItem(line);
         // A sibling item: same kind of marker, less indented than the current item's content
-        if (m && (!cur.length || indentOf(line) < contentIndent) && /\d/.test(m[2]) === ordered && m[2].slice(-1) === bullet) {
+        if (m && (!cur.length || m.ind < contentIndent) && (m.marker.length > 1 || /\d/.test(m.marker)) === ordered && m.marker.slice(-1) === bullet) {
           if (cur.length) items.push(cur);
           // A blank line between items makes the list loose (paragraphs)
           if (sawBlank && cur.length) loose = true;
           sawBlank = false;
-          const pad = m[3].length;
-          contentIndent = m[1].length + m[2].length + (pad >= 1 && pad <= 4 ? pad : 1);
-          cur = [m[4] || ""];
+          contentIndent = m.ind + m.marker.length + (m.pad >= 1 && m.pad <= 4 ? m.pad : 1);
+          cur = [m.rest];
           i++;
           continue;
         }
@@ -507,57 +694,61 @@ function blocks(lines: string[], ctx: Ctx, tight = false): string {
         break;
       }
       if (cur.length) items.push(cur);
-      while (items.length && items[items.length - 1].length && blank(items[items.length - 1][items[items.length - 1].length - 1])) items[items.length - 1].pop();
-      const start = ordered ? parseInt(item[2], 10) : 1;
+      const last = items[items.length - 1];
+      while (last && last.length && blank(last[last.length - 1])) last.pop();
+      const start = ordered ? parseInt(item.marker, 10) : 1;
       const tag = ordered ? "ol" : "ul";
-      out += `<${tag}${ordered && start !== 1 ? ` start="${start}"` : ""}>\n`;
+      add(`<${tag}${ordered && start !== 1 ? ` start="${start}"` : ""}>\n`);
       for (const it of items) {
+        if (ctx.cut) break;
         let first = it[0] || "";
         let box = "";
-        const task = first.match(/^\[([ xX])\][ \t]+/);
-        if (task) {
-          box = `<input type="checkbox" disabled${task[1] === " " ? "" : " checked"}> `;
-          first = first.slice(task[0].length);
+        if ((first.startsWith("[ ]") || first.startsWith("[x]") || first.startsWith("[X]")) && (first[3] === " " || first[3] === "\t")) {
+          box = `<input type="checkbox" disabled${first[1] === " " ? "" : " checked"}> `;
+          first = first.slice(4).trimStart();
         }
-        out += `<li${box ? ' class="task"' : ""}>${box}${blocks([first, ...it.slice(1)], ctx, !loose)}</li>\n`;
+        add(`<li${box ? ' class="task"' : ""}>${box}${blocks([first, ...it.slice(1)], ctx, !loose)}</li>\n`);
       }
-      out += `</${tag}>\n`;
+      add(`</${tag}>\n`);
       continue;
     }
-    // Tables
-    if (l.includes("|") && i + 1 < lines.length && TABLE_SEP.test(lines[i + 1]) && lines[i + 1].includes("-")) {
-      const head = splitRow(l);
-      const align = splitRow(lines[i + 1]).map((c) => (/^:-+:$/.test(c) ? "center" : /-+:$/.test(c) ? "right" : /^:-+/.test(c) ? "left" : ""));
+    // Tables (at most MD_TABLE_COLS columns and MD_TABLE_ROWS rows shown)
+    if (l.includes("|") && isTableSep(lines[i + 1])) {
+      const head = splitRow(l, MD_TABLE_COLS);
+      const align = splitRow(lines[i + 1], MD_TABLE_COLS).map((c) => {
+        const left = c.startsWith(":");
+        const right = c.endsWith(":");
+        return left && right ? "center" : right ? "right" : left ? "left" : "";
+      });
       i += 2;
-      const rows: string[][] = [];
-      while (i < lines.length && !blank(lines[i]) && lines[i].includes("|") && !startsBlock(lines[i], undefined)) rows.push(splitRow(lines[i++]));
-      const cell = (tag: string, c: string, k: number) => `<${tag}${align[k] ? ` align="${align[k]}"` : ""}>${inline(c, ctx.links)}</${tag}>`;
-      out += `<table>\n<thead><tr>${head.map((c, k) => cell("th", c, k)).join("")}</tr></thead>\n`;
-      if (rows.length) out += `<tbody>\n${rows.map((r) => `<tr>${head.map((_, k) => cell("td", r[k] || "", k)).join("")}</tr>`).join("\n")}\n</tbody>\n`;
-      out += "</table>\n";
+      const cell = (tag: string, c: string, k: number) => `<${tag}${align[k] ? ` align="${align[k]}"` : ""}>${inline(c, ctx.st)}</${tag}>`;
+      add(`<table>\n<thead><tr>${head.map((c, k) => cell("th", c, k)).join("")}</tr></thead>\n<tbody>\n`);
+      let rows = 0;
+      while (i < lines.length && !blank(lines[i]) && lines[i].includes("|") && !startsBlock(lines[i], undefined)) {
+        const line = lines[i++];
+        if (rows++ >= MD_TABLE_ROWS || ctx.cut) continue;
+        const r = splitRow(line, head.length);
+        add(`<tr>${head.map((_, k) => cell("td", r[k] || "", k)).join("")}</tr>\n`);
+      }
+      add("</tbody>\n</table>\n");
+      if (rows > MD_TABLE_ROWS) add(`<p><em>${rows - MD_TABLE_ROWS} more rows aren&#39;t shown.</em></p>\n`);
       continue;
     }
     // Paragraph (or a setext heading)
     const para: string[] = [];
     let setext = 0;
     while (i < lines.length && !blank(lines[i])) {
-      if (para.length && /^ {0,3}=+[ \t]*$/.test(lines[i])) {
-        setext = 1;
-        i++;
-        break;
-      }
-      if (para.length && /^ {0,3}-+[ \t]*$/.test(lines[i])) {
-        setext = 2;
+      if (para.length && (setext = setextLevel(lines[i]))) {
         i++;
         break;
       }
       if (para.length && startsBlock(lines[i], lines[i + 1])) break;
-      para.push(lines[i].replace(/^ {0,3}/, ""));
-      i++;
+      const line = lines[i++];
+      para.push(line.slice(Math.min(3, indentOf(line))));
     }
-    const text = para.join("\n").replace(/[ \t]+$/, "");
-    if (setext) out += `<h${setext} id="${escHtml(headingId(text, ctx))}">${inline(text, ctx.links)}</h${setext}>\n`;
-    else out += tight ? inline(text, ctx.links) + "\n" : `<p>${inline(text, ctx.links)}</p>\n`;
+    const text = para.join("\n").trimEnd();
+    if (setext) add(`<h${setext} id="${escHtml(headingId(text, ctx))}">${inline(text, ctx.st)}</h${setext}>\n`);
+    else add(tight ? inline(text, ctx.st) + "\n" : `<p>${inline(text, ctx.st)}</p>\n`);
   }
   ctx.depth--;
   return out;
@@ -573,12 +764,69 @@ export function decodeText(bytes: Uint8Array): string | null {
   }
 }
 
-/** Safe HTML for a Markdown file of a repo (see the top of this file). */
+/** Whether a file looks like text, from its first bytes (no NUL, valid
+ *  UTF-8 so far): for files that are streamed rather than read whole. */
+export function looksText(head: Uint8Array): boolean {
+  if (head.subarray(0, 8000).includes(0)) return false;
+  try {
+    new TextDecoder("utf-8", { fatal: true }).decode(head, { stream: true });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** Drop <!-- comments --> (one pass; an unclosed one ends the search). */
+function dropComments(s: string): string {
+  let out = "";
+  let from = 0;
+  for (;;) {
+    const a = s.indexOf("<!--", from);
+    if (a < 0) break;
+    const b = s.indexOf("-->", a + 4);
+    if (b < 0) break;
+    out += s.slice(from, a);
+    from = b + 3;
+  }
+  return out + s.slice(from);
+}
+
+/** Safe HTML for a Markdown file of a repo (see the top of this file).
+ *  Callers show files longer than MD_RENDER_MAX as code; here they are cut. */
 export function renderRepoMarkdown(src: string, links: MdLinks): string {
-  const text = String(src || "")
-    .replace(/\r\n?/g, "\n")
-    .replace(/\0/g, "�")
-    // HTML comments spanning lines
-    .replace(/<!--[\s\S]*?-->/g, "");
-  return blocks(text.split("\n"), { links, ids: new Map(), depth: 0 });
+  const full = String(src || "");
+  const text = dropComments(full.slice(0, MD_RENDER_MAX).replace(/\r\n?/g, "\n").replace(/\0/g, "�"));
+  const ctx: Ctx = { st: { links, scan: SCAN_BUDGET }, ids: new Map(), depth: 0, size: 0, cut: false };
+  let html = blocks(text.split("\n"), ctx);
+  if (ctx.cut || full.length > MD_RENDER_MAX) html += `<p><em>The rest of this file isn&#39;t shown here.</em></p>\n`;
+  return html;
+}
+
+/** Rendered Markdown by blob (content-addressed, so never stale), most
+ *  recently used last; bounded in entries and characters. */
+const RENDERED = new Map<string, string>();
+let renderedSize = 0;
+const RENDERED_MAX = 4 * 1024 * 1024;
+
+/** renderRepoMarkdown, remembered per blob sha and place (links depend on the repo and folder). */
+export function renderRepoMarkdownCached(sha: string | undefined, src: string, links: MdLinks): string {
+  if (!sha) return renderRepoMarkdown(src, links);
+  const key = `${sha}\n${links.repo}\n${links.dir}`;
+  const hit = RENDERED.get(key);
+  if (hit !== undefined) {
+    RENDERED.delete(key);
+    RENDERED.set(key, hit);
+    return hit;
+  }
+  const html = renderRepoMarkdown(src, links);
+  if (html.length <= RENDERED_MAX / 4) {
+    RENDERED.set(key, html);
+    renderedSize += html.length;
+    for (const [k, v] of RENDERED) {
+      if (renderedSize <= RENDERED_MAX && RENDERED.size <= 200) break;
+      RENDERED.delete(k);
+      renderedSize -= v.length;
+    }
+  }
+  return html;
 }

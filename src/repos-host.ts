@@ -47,7 +47,7 @@ import type { createAuth } from "./auth";
 import { faviconResponse } from "./brand";
 import { reserveDailyCap, reserveDailyLimit } from "./caps";
 import { reposListPageHTML, repoTreePageHTML, repoBlobPageHTML, repoCommitsPageHTML, reposMessagePageHTML, type ReposPageCtx } from "./pages/repos-host";
-import { decodeText, encodePath, isRasterImage } from "./pages/repo-markdown";
+import { encodePath, isRasterImage } from "./pages/repo-markdown";
 import type { HostBlobPage, HostCommit, HostRedirect, HostRepo, HostRepoPage } from "./repos";
 
 type Auth = ReturnType<typeof createAuth>;
@@ -123,14 +123,16 @@ const RAW_IMAGE_TYPES: Record<string, string> = {
  *  text/plain; anything else is a download. SVG is text, not an image: as
  *  image/svg+xml a browser runs its scripts when the file is opened
  *  directly, and the sandbox CSP below is a second line, not the only one.
- *  Always: nosniff, a sandbox CSP that allows nothing, same-origin only. */
-export function rawFileResponse(path: string, bytes: Uint8Array, extra: Record<string, string> = {}): Response {
+ *  Always: nosniff, a sandbox CSP that allows nothing, same-origin only.
+ *  The body is passed on as it comes (streamed); `text`: whether the file
+ *  looks like text (worked out from its first bytes, see looksText). */
+export function rawFileResponse(path: string, body: Uint8Array | ReadableStream | null, text: boolean): Response {
   const name = path.split("/").pop() || "file";
   const ext = (name.match(/\.([A-Za-z0-9]+)$/)?.[1] || "").toLowerCase();
   let type = RAW_IMAGE_TYPES[ext];
   let disposition = "inline";
   if (!type) {
-    if (decodeText(bytes) !== null) type = "text/plain; charset=utf-8";
+    if (text) type = "text/plain; charset=utf-8";
     else {
       type = "application/octet-stream";
       disposition = "attachment";
@@ -138,18 +140,32 @@ export function rawFileResponse(path: string, bytes: Uint8Array, extra: Record<s
   }
   const ascii = name.replace(/[^\x20-\x7e]|["\\;]/g, "_");
   const utf8 = encodeURIComponent(name).replace(/['()*]/g, (c) => "%" + c.charCodeAt(0).toString(16).toUpperCase());
-  return new Response(bytes as Uint8Array<ArrayBuffer>, {
+  return new Response(body as Uint8Array<ArrayBuffer> | ReadableStream | null, {
     status: 200,
-    headers: {
-      ...SECURITY_HEADERS,
-      ...extra,
-      "Content-Type": type,
-      "Content-Disposition": `${disposition}; filename="${ascii}"; filename*=UTF-8''${utf8}`,
-      "Content-Security-Policy": "sandbox; default-src 'none'",
-      "Cross-Origin-Resource-Policy": "same-origin"
-    }
+    headers: { ...RAW_HEADERS, "Content-Type": type, "Content-Disposition": `${disposition}; filename="${ascii}"; filename*=UTF-8''${utf8}` }
   });
 }
+
+/** Headers of every /raw/ answer, errors included. */
+const RAW_HEADERS: Record<string, string> = {
+  "X-Content-Type-Options": "nosniff",
+  "Referrer-Policy": "no-referrer",
+  "X-Frame-Options": "DENY",
+  "Cache-Control": "no-store",
+  "Content-Security-Policy": "sandbox; default-src 'none'",
+  "Cross-Origin-Resource-Policy": "same-origin"
+};
+
+/** A /raw/ error: plain text, the same headers. A private repo's file and
+ *  a missing one get the same "Not found". */
+export function rawError(status: number, text: string): Response {
+  return new Response(text + "\n", { status, headers: { ...RAW_HEADERS, "Content-Type": "text/plain; charset=utf-8" } });
+}
+
+/** Daily limits of /raw/ for visitors (the owner has none): per IP (hashed,
+ *  IPv6 by /64), then per company. Pages show images through it, so a page
+ *  view can be a few requests. */
+export const RAW_LIMITS = { perIpPerDay: 2000, perCompanyPerDay: 20000 } as const;
 
 // ---------- Signed tokens (handoff and owner cookie) ----------
 
@@ -357,7 +373,7 @@ function gitText(status: number, message: string): Response {
 
 /** The visitor's address for the per-IP limit: IPv4 as is, IPv6 by its /64
  *  (one connection gets a whole /64), hashed so no address is stored. */
-export async function ipLimitKey(ip: string | null): Promise<string> {
+export async function ipLimitKey(ip: string | null, prefix = "repo_clone_ip"): Promise<string> {
   let k = String(ip || "unknown").trim().toLowerCase();
   if (k.includes(":")) {
     const [head, tail] = k.split("::");
@@ -367,7 +383,7 @@ export async function ipLimitKey(ip: string | null): Promise<string> {
     k = full.slice(0, 4).map((x) => x.replace(/^0+(?=.)/, "") || "0").join(":") + "::/64";
   }
   const d = new Uint8Array(await crypto.subtle.digest("SHA-256", enc.encode("openpolsia-repo-clone-ip|" + k)));
-  return "repo_clone_ip:" + b64url(d.subarray(0, 12));
+  return prefix + ":" + b64url(d.subarray(0, 12));
 }
 
 /** A stream that fails once more than `max` bytes went through. */
@@ -599,6 +615,24 @@ export async function handleReposHost(request: Request, env: Env, host: ReposHos
   const path = sub && kind !== "commits" ? repoUrlPath(sub[3]) : sub && sub[3] ? null : "";
   if (m && m[2]) return Response.redirect(origin + "/" + m[1], 301);
   if (kind === "tree" && sub && path === "") return Response.redirect(origin + "/" + name, 301);
+
+  // --- Raw files: plain-text errors with the same headers; visitors have daily limits ---
+  if (kind === "raw") {
+    // Counted before anything is looked up, so a private file and a missing one answer alike
+    if (!owner) {
+      const ok =
+        (await reserveDailyLimit(env.DB, await ipLimitKey(request.headers.get("cf-connecting-ip"), "repo_raw_ip"), RAW_LIMITS.perIpPerDay)) &&
+        (await reserveDailyLimit(env.DB, `repo_raw:${company.id}`, RAW_LIMITS.perCompanyPerDay));
+      if (!ok) return rawError(429, "Today's limit for files is reached. Try again tomorrow, or clone the repository.");
+    }
+    if (!path) return rawError(404, "Not found.");
+    const res = await callDO(`raw?name=${encodeURIComponent(name)}&path=${encodeURIComponent(path)}`, owner);
+    if (res.ok) return rawFileResponse(path, res.body, res.headers.get("x-raw-text") === "1");
+    await res.body?.cancel().catch(() => {});
+    if (res.status === 413) return rawError(413, "This file is too large to download here. Clone the repository to get it.");
+    if (res.status === 503) return rawError(503, "This file can't be read right now. Please try again in a moment.");
+    return rawError(404, "Not found.");
+  }
   if (name && path !== null && !(kind !== "tree" && kind !== "commits" && !path)) {
     const q = `name=${encodeURIComponent(name)}&path=${encodeURIComponent(path)}`;
     // The canonical address: the repo's own name (not <repo>.git), the right kind
@@ -619,16 +653,6 @@ export async function handleReposHost(request: Request, env: Env, host: ReposHos
         if ("redirect" in page) return Response.redirect(to(page.redirect, page.repo), 301);
         if (page.repo.name !== name) return Response.redirect(to("blob", page.repo.name), 301);
         return html(200, repoBlobPageHTML(ctx, page, { plain: url.searchParams.get("plain") === "1" }), nonce);
-      }
-    } else if (kind === "raw") {
-      const res = await callDO("raw?" + q, owner);
-      if (res.ok) return rawFileResponse(path, new Uint8Array(await res.arrayBuffer()));
-      if (res.status === 413 || res.status === 503) {
-        const text = res.status === 413 ? "This file is too large to download here. Clone the repository to get it." : "This file can't be read right now. Please try again in a moment.";
-        return new Response(text + "\n", {
-          status: res.status,
-          headers: { ...SECURITY_HEADERS, "Content-Type": "text/plain; charset=utf-8", "Content-Security-Policy": "sandbox; default-src 'none'" }
-        });
       }
     } else if (kind === "commits") {
       const res = await callDO("commits?" + q, owner);

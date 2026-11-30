@@ -13,7 +13,7 @@
 // CSP that allows only the script carrying this response's nonce.
 import type { HostCommit, HostRepo, HostRepoPage, HostBlobPage, HostEntry } from "../repos";
 import { FOUNDER_LINK_DAYS, CUSTOMER_LINK_DAYS } from "./repos";
-import { decodeText, escHtml, encodePath, isRasterImage, renderRepoMarkdown } from "./repo-markdown";
+import { MD_RENDER_MAX, decodeText, escHtml, encodePath, isRasterImage, renderRepoMarkdownCached } from "./repo-markdown";
 
 const esc = escHtml;
 
@@ -491,9 +491,11 @@ function fileTable(r: HostRepo, path: string, entries: HostEntry[], total: numbe
   }
   for (const e of entries) {
     const p = path ? `${path}/${e.name}` : e.name;
-    rows.push(
-      `<tr><td class="icon">${e.dir ? ICON.folder : ICON.file}</td><td class="name"><a href="${esc(e.dir ? treeHref(r.name, p) : blobHref(r.name, p))}">${esc(e.name)}</a></td></tr>`
-    );
+    // A name with control characters is a valid Git path, but no page has an
+    // address for it (repoUrlPath refuses them): listed without a link
+    const linked = !/[\0-\x1f\x7f]/.test(e.name);
+    const label = linked ? `<a href="${esc(e.dir ? treeHref(r.name, p) : blobHref(r.name, p))}">${esc(e.name)}</a>` : `<span title="This name can&#39;t be opened here; clone the repository">${esc(e.name)}</span>`;
+    rows.push(`<tr><td class="icon">${e.dir ? ICON.folder : ICON.file}</td><td class="name">${label}</td></tr>`);
   }
   if (total > entries.length) rows.push(`<tr><td></td><td class="name"><span class="note">and ${total - entries.length} more; clone the repository to see everything</span></td></tr>`);
   return `<table class="files"><tbody>${rows.join("")}</tbody></table>`;
@@ -503,10 +505,18 @@ function readmeBox(r: HostRepo, readme: NonNullable<HostRepoPage["readme"]>): st
   const name = readme.path.split("/").pop() || "README";
   const dir = readme.path.includes("/") ? readme.path.slice(0, readme.path.lastIndexOf("/")) : "";
   let content: string;
+  const open = `<a href="${esc(blobHref(r.name, readme.path))}">Open it</a>`;
   if (readme.text === null) {
-    content = `<div class="empty"><p>${esc(name)} is too large to show here (${esc(kb(readme.size))}). <a href="${esc(blobHref(r.name, readme.path))}">Open it</a>.</p></div>`;
-  } else if (/\.(md|markdown)$/i.test(name)) content = `<article class="md">${renderRepoMarkdown(readme.text, { repo: r.name, dir })}</article>`;
-  else content = `<pre class="plain-readme">${esc(readme.text)}</pre>`;
+    const why =
+      readme.problem === "large"
+        ? `${esc(name)} is too large to show here (${esc(kb(readme.size))}). ${open}.`
+        : readme.problem === "binary"
+          ? `${esc(name)} isn&#39;t a text file. ${open}.`
+          : `${esc(name)} couldn&#39;t be loaded right now. Please try again in a moment.`;
+    content = `<div class="empty"><p>${why}</p></div>`;
+  } else if (/\.(md|markdown)$/i.test(name) && readme.text.length <= MD_RENDER_MAX) {
+    content = `<article class="md">${renderRepoMarkdownCached(readme.sha, readme.text, { repo: r.name, dir })}</article>`;
+  } else content = `<pre class="plain-readme">${esc(readme.text)}</pre>`;
   return `<section class="box readme" id="readme" aria-label="README"><div class="box-head">${ICON.book}<a href="${esc(blobHref(r.name, readme.path))}" class="readme-name">${esc(name)}</a></div>${content}</section>`;
 }
 
@@ -564,10 +574,18 @@ export function repoTreePageHTML(ctx: ReposPageCtx, page: HostRepoPage): string 
 
 // ---------- A repo: one file ----------
 
-function codeLines(text: string): string {
+/** Lines shown on a file page; the rest is behind "Raw". */
+export const MAX_CODE_LINES = 5000;
+
+function codeLines(text: string, raw: string): string {
   const lines = text.split("\n");
   if (lines.length > 1 && lines[lines.length - 1] === "") lines.pop();
-  return `<div class="code-view"><table><tbody>${lines.map((l, i) => `<tr><td class="ln" data-n="${i + 1}"></td><td class="lc">${esc(l)}</td></tr>`).join("")}</tbody></table></div>`;
+  const shown = lines.slice(0, MAX_CODE_LINES);
+  const more =
+    lines.length > shown.length
+      ? `<div class="empty"><p>Showing the first ${MAX_CODE_LINES.toLocaleString("en")} of ${lines.length.toLocaleString("en")} lines. <a href="${esc(raw)}">View raw</a> for the whole file.</p></div>`
+      : "";
+  return `<div class="code-view"><table><tbody>${shown.map((l, i) => `<tr><td class="ln" data-n="${i + 1}"></td><td class="lc">${esc(l)}</td></tr>`).join("")}</tbody></table></div>${more}`;
 }
 
 function fromBase64(b64: string): Uint8Array {
@@ -597,11 +615,13 @@ export function repoBlobPageHTML(ctx: ReposPageCtx, page: HostBlobPage, opts: { 
     else {
       const n = text ? text.split("\n").length - (text.endsWith("\n") ? 1 : 0) : 0;
       meta = `${n} ${n === 1 ? "line" : "lines"} &middot; ${esc(kb(page.size))}`;
-      if (isMd) {
+      // Markdown is rendered up to MD_RENDER_MAX; longer files are shown as code
+      const renders = isMd && text.length <= MD_RENDER_MAX;
+      if (renders) {
         const self = blobHref(r.name, page.path);
         seg = `<span class="seg"><a href="${esc(self)}"${opts.plain ? "" : ' class="on" aria-current="true"'}>Preview</a><a href="${esc(self)}?plain=1"${opts.plain ? ' class="on" aria-current="true"' : ""}>Code</a></span>`;
       }
-      view = isMd && !opts.plain ? `<article class="md">${renderRepoMarkdown(text, { repo: r.name, dir })}</article>` : codeLines(text);
+      view = renders && !opts.plain ? `<article class="md">${renderRepoMarkdownCached(page.sha, text, { repo: r.name, dir })}</article>` : codeLines(text, raw);
     }
   }
   const head = `<div class="box-head file-head"><span class="meta">${meta}</span><span class="right">${seg}<a class="btn btn-sm" href="${esc(raw)}">Raw</a></span></div>`;

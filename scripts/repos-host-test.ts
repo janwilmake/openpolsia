@@ -25,8 +25,8 @@ import {
 import { REPO_TABLE_SQL, REPO_HANDOFF_TABLE_SQL, REPO_PROXY_TOKEN_TABLE_SQL, handleRepoHostRoute, reposPromptSection, repoTools, type RepoCtx } from "../src/repos";
 import { MAIL_QUOTA_TABLE_SQL } from "../src/mail";
 import { reposListPageHTML, repoTreePageHTML, repoBlobPageHTML, repoCommitsPageHTML } from "../src/pages/repos-host";
-import { renderRepoMarkdown, mdHref, mdImageSrc } from "../src/pages/repo-markdown";
-import { repoUrlPath, rawFileResponse } from "../src/repos-host";
+import { renderRepoMarkdown, renderRepoMarkdownCached, mdHref, mdImageSrc, MD_RENDER_MAX, MD_TABLE_COLS, MD_TABLE_ROWS, MD_OUTPUT_MAX } from "../src/pages/repo-markdown";
+import { repoUrlPath, rawFileResponse, RAW_LIMITS } from "../src/repos-host";
 
 let passed = 0;
 let failed = 0;
@@ -86,20 +86,30 @@ function fakeArtifacts() {
       return false;
     },
     listTokens: async () => ({ tokens: tokens.map(({ plaintext, ...t }) => t), total: tokens.length }),
-    log: async () => [{ hash: "c".repeat(40), message: `Add ${EVIL}\nmore`, committedAt: 1764500000, author: { name: `Acme ${EVIL}` } }],
-    readBlob: async (sha: string) => (BLOBS.has(sha) ? new Blob([BLOBS.get(sha)!]) : null),
+    log: async ({ limit }: { limit: number }) =>
+      LOG_COUNT === 1
+        ? [{ hash: "c".repeat(40), message: `Add ${EVIL}\nmore`, committedAt: 1764500000, author: { name: `Acme ${EVIL}` } }]
+        : Array.from({ length: Math.min(LOG_COUNT, limit) }, (_, i) => ({ hash: String(i).padStart(40, "9"), message: "c" + i, committedAt: 1764500000 - i * 60, author: { name: "Acme" } })),
+    readBlob: async (sha: string) => {
+      if (BROKEN.has(sha)) throw new Error("Artifacts is down");
+      return BLOBS.has(sha) ? new Blob([BLOBS.get(sha)!]) : null;
+    },
     [Symbol.dispose]() {}
   });
   const calls = { log: 0, readBlob: 0 };
   const wrapped = (name: string) => {
     const r = repo(name);
-    return { ...r, log: async () => (calls.log++, r.log()), readBlob: async (sha: string) => (calls.readBlob++, r.readBlob(sha)) };
+    return { ...r, log: async (o: { limit: number }) => (calls.log++, r.log(o)), readBlob: async (sha: string) => (calls.readBlob++, r.readBlob(sha)) };
   };
   return { tokens, calls, artifacts: { get: async (name: string) => wrapped(name) } as any };
 }
 
 // Blob contents by sha (shared by every setup(): content-addressed)
 const BLOBS = new Map<string, Uint8Array>();
+/** Blobs whose read fails (Artifacts down) */
+const BROKEN = new Set<string>();
+/** How many commits the fake history has */
+let LOG_COUNT = 1;
 let blobN = 0;
 function blob(content: string | Uint8Array): string {
   const sha = (++blobN).toString(16).padStart(40, "0");
@@ -161,8 +171,15 @@ function setup() {
     "apps/site/app.js": "alert(7)",
     "apps/site/README.md": "# Site\n\n![logo](logo.png) [home](index.html) [up](..)",
     "data.bin": new Uint8Array([1, 0, 2, 255]),
-    "big.txt": "x".repeat(600 * 1024)
+    "big.txt": "x".repeat(600 * 1024),
+    "mid.txt": "m".repeat(1536 * 1024),
+    "huge.bin": new Uint8Array(2560 * 1024),
+    "broken.txt": "never read",
+    "odd\tname.txt": "tab in the name",
+    "many.txt": Array.from({ length: 6000 }, (_, i) => "line " + i).join("\n"),
+    "long.md": "# Long\n\n" + "word ".repeat(30000)
   });
+  BROKEN.add(JSON.parse(String(([...sql.exec("SELECT files FROM repo WHERE name = 'open'")][0] as any).files))["broken.txt"]);
   add("empty", "website", 1, null);
   add("everything", "", 0, "d".repeat(40), { "Mission": "m" });
   const db = d1();
@@ -687,11 +704,11 @@ await test("raw: never HTML, SVG or script as active content", async () => {
   assert.equal(await (await get("/open/raw/apps/site/index.html")).text(), "<script>alert(5)</script>", "the bytes as they are");
   assert.deepEqual(new Uint8Array(await (await get("/open/raw/apps/site/logo.png")).arrayBuffer()), PNG);
   // A file name can't break the header
-  const odd = rawFileResponse(`a"b;\r\nX-Evil: 1.png`, PNG);
+  const odd = rawFileResponse(`a"b;\r\nX-Evil: 1.png`, PNG, false);
   assert.equal(odd.headers.get("x-evil"), null);
   assert.ok(!/[\r\n]/.test(odd.headers.get("content-disposition") || ""));
   // Even a .png that holds HTML is served as an image, with nosniff and the sandbox
-  const fake = rawFileResponse("x.png", new TextEncoder().encode("<html><script>alert(1)</script>"));
+  const fake = rawFileResponse("x.png", new TextEncoder().encode("<html><script>alert(1)</script>"), true);
   assert.equal(fake.headers.get("content-type"), "image/png");
   assert.equal(fake.headers.get("x-content-type-options"), "nosniff");
 });
@@ -798,6 +815,149 @@ await test("return paths after sign-in: deeper repo pages, nothing else", () => 
   for (const bad of ["/open/tree//evil.com", "/open/blob/a\\b", "/open/raw/x", "/open/tree/", "/open/blob/a b", "//open/commits", "/open/commits/x"]) assert.equal(safeReturnPath(bad), "/", bad);
 });
 
+// ---------- Cost: crafted README / files can't burn the Worker ----------
+
+await test("Markdown: crafted input renders in bounded time and size (regression)", () => {
+  const L = { repo: "r", dir: "" };
+  const N = 512 * 1024;
+  const rep = (u: string, n = N) => u.repeat(Math.floor(n / u.length));
+  // Each of these took seconds to minutes before (quadratic regexes and loops, uncapped tables)
+  const cases: Record<string, string> = {
+    "ATX heading + spaces": "# a" + " ".repeat(N - 5) + "x",
+    "table separator + spaces": "a|b\n--" + " ".repeat(N - 10) + "x",
+    "bare URL + )": "http://a" + ")".repeat(N - 10),
+    "bare URL + .)": "http://a" + ".)".repeat((N - 10) / 2),
+    "unclosed comments": "<!--".repeat(N / 4),
+    "long heading of [": "# " + "[".repeat(N - 3),
+    "trailing spaces": "a" + " ".repeat(N - 2) + "b",
+    "trailing spaces, many lines": rep("a" + " ".repeat(1000) + "b\n"),
+    "hr-like + spaces": "-" + " ".repeat(N - 3) + "x",
+    "fence close + spaces": "```\n" + "`".repeat(1000) + " ".repeat(N - 2000) + "x",
+    "setext of [": "[".repeat(N - 10) + "\n===",
+    "brackets": "[".repeat(N),
+    "link titles": rep('[a](b "'),
+    "link parens": rep("[a](" + "(".repeat(100)),
+    "emphasis *": rep("*a "),
+    "emphasis **": rep("**a "),
+    "emphasis mixed": rep("**a __b ~~c *d _e "),
+    "code span runs": Array.from({ length: 20000 }, (_, i) => "`".repeat((i % 50) + 1) + "a").join("").slice(0, N),
+    "lists alternating": rep("- a\n* b\n+ c\n1. d\n2) e\n"),
+    "deep quotes": rep(">".repeat(5000) + " a\n"),
+    "deep list": Array.from({ length: 3000 }, (_, i) => " ".repeat(i * 2) + "- a").join("\n").slice(0, N),
+    "wide table": "|" + "a|".repeat(10000) + "\n|" + "-|".repeat(10000) + "\n" + ("|" + "a|".repeat(10000) + "\n").repeat(20),
+    "table rows padded to header": "|" + "a|".repeat(2000) + "\n|" + "-|".repeat(2000) + "\n" + "|\n".repeat(5000),
+    "many tables": rep("|" + "a|".repeat(64) + "\n|" + "-|".repeat(64) + "\n" + "|\n".repeat(1000) + "\n"),
+    "headings": rep("# a\n")
+  };
+  let total = 0;
+  for (const [name, src] of Object.entries(cases)) {
+    for (const input of [src.slice(0, MD_RENDER_MAX), src]) {
+      const t = performance.now();
+      const html = renderRepoMarkdown(input, L);
+      const ms = performance.now() - t;
+      total += ms;
+      assert.ok(ms < 1000, `${name} (${input.length} chars): ${ms.toFixed(0)} ms`);
+      assert.ok(html.length <= MD_OUTPUT_MAX + 64 * 1024, `${name}: ${html.length} chars of HTML`);
+    }
+  }
+  assert.ok(total < 5000, `all cases: ${total.toFixed(0)} ms`);
+});
+
+await test("Markdown: tables are capped (columns, rows), long files are cut with a note", () => {
+  const L = { repo: "r", dir: "" };
+  const wide = renderRepoMarkdown("|" + "h|".repeat(200) + "\n|" + "-|".repeat(200) + "\n" + "|x|\n".repeat(MD_TABLE_ROWS + 500), L);
+  assert.equal((wide.match(/<th>/g) || []).length, MD_TABLE_COLS);
+  assert.equal((wide.match(/<tr>/g) || []).length, MD_TABLE_ROWS + 1, "header row + capped rows");
+  assert.ok(wide.includes("500 more rows aren&#39;t shown."));
+  const many = renderRepoMarkdown(("|" + "a|".repeat(64) + "\n|" + "-|".repeat(64) + "\n" + "|\n".repeat(1000) + "\n").repeat(40).slice(0, MD_RENDER_MAX), L);
+  assert.ok(many.length <= MD_OUTPUT_MAX + 64 * 1024 && many.includes("The rest of this file isn&#39;t shown here."), "output cap");
+  const long = renderRepoMarkdown("# A\n\n" + "x ".repeat(MD_RENDER_MAX), L);
+  assert.ok(long.includes("The rest of this file isn&#39;t shown here."), "input cap");
+  // Rendered READMEs are cached by blob and place (links depend on the folder)
+  const a = renderRepoMarkdownCached("s".repeat(40), "[x](y.md)", { repo: "r", dir: "a" });
+  assert.equal(renderRepoMarkdownCached("s".repeat(40), "changed", { repo: "r", dir: "a" }), a, "same blob, same HTML");
+  assert.ok(renderRepoMarkdownCached("s".repeat(40), "[x](y.md)", { repo: "r", dir: "b" }).includes("/r/blob/b/y.md"));
+});
+
+await test("pages: long Markdown shows as code, long files show 5,000 lines, README problems say what happened", async () => {
+  const { env } = setup();
+  const get = async (p: string) => (await handleReposHost(req(p), env, host)).text();
+  const longMd = await get("/open/blob/long.md");
+  assert.ok(!longMd.includes(">Preview</a>") && longMd.includes('<td class="lc"># Long</td>'), "over MD_RENDER_MAX: the code view");
+  const many = await get("/open/blob/many.txt");
+  assert.equal((many.match(/<td class="ln"/g) || []).length, 5000);
+  assert.ok(many.includes("Showing the first 5,000 of 6,000 lines.") && many.includes('href="/open/raw/many.txt"'));
+  const ctx = { companyName: "Acme", slug: "acme", base: "https://acme-repos.openpolsia.com", owner: false, nonce: "n", path: "/" };
+  const repo = { name: "r", folder: "", public: true, created_at: "", last_commit: "a".repeat(40), last_commit_at: "", last_message: "m", files: 1 };
+  const page = (readme: any) => repoTreePageHTML(ctx, { repo, path: "", entries: [{ name: "README.md", dir: false }], entryTotal: 1, readme, commits: [], commitsMore: false });
+  const down = page({ path: "README.md", sha: "x", size: 0, text: null, problem: "unavailable" });
+  assert.ok(down.includes("README.md couldn&#39;t be loaded right now") && !down.includes("0 Bytes"));
+  assert.ok(page({ path: "README.md", sha: "x", size: 600 * 1024, text: null, problem: "large" }).includes("too large to show here (600 KB)"));
+  assert.ok(page({ path: "README.md", sha: "x", size: 10, text: null, problem: "binary" }).includes("isn&#39;t a text file"));
+  assert.ok(page({ path: "README.md", sha: "x", size: 1, text: "# " + "x ".repeat(MD_RENDER_MAX) }).includes('<pre class="plain-readme"># x'), "a long README is plain text");
+  // A name no address can carry is listed without a link
+  const top = await get("/open");
+  assert.ok(top.includes("odd\tname.txt") && !top.includes("odd%09name.txt"));
+});
+
+await test("commits: \"100+\" only when there are more than 100", async () => {
+  const { env, sql } = setup();
+  try {
+    LOG_COUNT = 100;
+    sql.exec("UPDATE repo SET last_commit = ? WHERE name = 'open'", "1".repeat(40));
+    let html = await (await handleReposHost(req("/open/commits"), env, host)).text();
+    assert.ok(html.includes('<span class="count">100</span>') && !html.includes("100+"), "exactly 100");
+    LOG_COUNT = 150;
+    sql.exec("UPDATE repo SET last_commit = ? WHERE name = 'open'", "2".repeat(40));
+    html = await (await handleReposHost(req("/open/commits"), env, host)).text();
+    assert.ok(html.includes('<span class="count">100+</span>') && (html.match(/class="sha-box"/g) || []).length === 100, "more than 100");
+  } finally {
+    LOG_COUNT = 1;
+  }
+});
+
+await test("raw: streamed up to 2 MB; every error is sandboxed plain text", async () => {
+  const { env } = setup();
+  const get = (p: string, headers: Record<string, string> = {}) => handleReposHost(req(p, { headers }), env, host);
+  const mid = await get("/open/raw/mid.txt");
+  assert.equal(mid.status, 200);
+  assert.equal(mid.headers.get("content-type"), "text/plain; charset=utf-8");
+  assert.equal((await mid.arrayBuffer()).byteLength, 1536 * 1024, "a blob over the cache size is served whole");
+  const errs: [string, number][] = [["/open/raw/huge.bin", 413], ["/open/raw/broken.txt", 503], ["/open/raw/nope", 404], ["/secret/raw/index.js", 404], ["/open/raw/..%2Fx", 404]];
+  for (const [p, status] of errs) {
+    const res = await get(p);
+    assert.equal(res.status, status, p);
+    assert.equal(res.headers.get("content-type"), "text/plain; charset=utf-8", p);
+    assert.equal(res.headers.get("content-security-policy"), "sandbox; default-src 'none'", p);
+    assert.equal(res.headers.get("cross-origin-resource-policy"), "same-origin", p);
+    assert.equal(res.headers.get("x-content-type-options"), "nosniff", p);
+  }
+  assert.equal(await (await get("/secret/raw/index.js")).text(), await (await get("/nothere/raw/index.js")).text(), "private = missing");
+});
+
+await test("raw: daily limits per visitor IP, then per company; the owner has none", async () => {
+  const { env, db } = setup();
+  const ip = { "CF-Connecting-IP": "203.0.113.9" };
+  const get = (p: string, headers: Record<string, string> = ip) => handleReposHost(req(p, { headers }), env, host);
+  assert.equal((await get("/open/raw/Mission")).status, 200);
+  const n = (kind: string) => Number((db.raw.prepare("SELECT n FROM daily_cap WHERE kind = ?").get(kind) as any)?.n || 0);
+  const ipKey = await ipLimitKey("203.0.113.9", "repo_raw_ip");
+  assert.equal(n(ipKey), 1);
+  assert.equal(n("repo_raw:c1"), 1);
+  assert.ok(ipKey.startsWith("repo_raw_ip:") && !ipKey.includes("203"), "hashed");
+  // Private and missing files count the same (no difference to see)
+  await get("/secret/raw/index.js");
+  assert.equal(n(ipKey), 2);
+  db.raw.prepare("UPDATE daily_cap SET n = ? WHERE kind = ?").run(RAW_LIMITS.perIpPerDay, ipKey);
+  const limited = await get("/open/raw/Mission");
+  assert.equal(limited.status, 429);
+  assert.equal(limited.headers.get("content-security-policy"), "sandbox; default-src 'none'");
+  assert.equal((await get("/open/raw/Mission", { "CF-Connecting-IP": "203.0.113.10" })).status, 200, "another visitor");
+  db.raw.prepare("UPDATE daily_cap SET n = ? WHERE kind = ?").run(RAW_LIMITS.perCompanyPerDay, "repo_raw:c1");
+  assert.equal((await get("/open/raw/Mission", { "CF-Connecting-IP": "203.0.113.11" })).status, 429, "the company's day");
+  assert.equal((await get("/open/raw/Mission", { "CF-Connecting-IP": "203.0.113.9", Cookie: await ownerCookie() })).status, 200, "the owner");
+});
+
 // ---------- Pages: escaping of everything untrusted ----------
 
 await test("pages escape names, folders, paths, messages and the company name", () => {
@@ -832,6 +992,8 @@ await test("AI: points to the repo page and the permanent URL; can't make a repo
   assert.ok(/only the founder flips the Public switch/.test(p));
   assert.ok(/A README\.md in the repo's folder is shown on that page: when you create a repo for an app, add one/.test(p), "README hint");
   assert.ok(p.includes("Committing to a public repo publishes that content at once") && p.includes("Give customers a repo page link only for a public repo"));
+  assert.ok(p.includes("nothing secret). Point the founder"), "sentences are spaced");
+  assert.ok(!/[a-z)][.!?][A-Z]/.test(p.replace(/https?:\/\/\S+/g, "")), "no sentence runs into the next");
   const tools = repoTools(ctx) as any;
   assert.ok(!Object.keys(tools).some((k) => /public/i.test(k)), "no tool flips the switch");
   const pub = await tools.repoCloneLink.execute({ repo: "open", for: "customer", customer: "Bob", readOnly: true });
