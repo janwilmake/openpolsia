@@ -81,7 +81,7 @@ function cardHTML(c: any): string {
         : "";
     inner = c.status === "sending"
       ? `${payloadHTML(p)}<div class="item-meta card-sending">Working…</div>`
-      : `${payloadHTML(p)}<div class="card-actions">${btn(c.id, "approve", del ? "Delete" : restore ? "Restore" : "Put live", true, confirm)}${btn(c.id, "reject", "Reject")}</div>`;
+      : `${payloadHTML(p)}<div class="card-actions">${btn(c.id, "approve", del ? "Delete" : restore ? "Restore" : p._action === "allow_script_without_undo" ? "Allow" : "Put live", true, confirm)}${btn(c.id, "reject", "Reject")}</div>`;
   } else {
     inner = `${payloadHTML(p)}<div class="card-edit" id="card-edit-${id}" style="display:none"><textarea class="card-input" id="card-text-${id}" data-card-input rows="4">${escapeHtml(String(c.body || ""))}</textarea></div>
       <textarea class="card-input" id="card-answer-${id}" data-card-input rows="2" placeholder="Your answer (optional)"></textarea>
@@ -188,7 +188,7 @@ export const NEEDS_YOU_SCRIPT = String.raw`
             : '';
         inner = c.status === 'sending'
           ? cardPayload(p) + '<div class="item-meta card-sending">Working…</div>'
-          : cardPayload(p) + '<div class="card-actions">' + cardBtn(c.id, 'approve', del ? 'Delete' : restore ? 'Restore' : 'Put live', true, confirm) + cardBtn(c.id, 'reject', 'Reject') + '</div>';
+          : cardPayload(p) + '<div class="card-actions">' + cardBtn(c.id, 'approve', del ? 'Delete' : restore ? 'Restore' : p._action === 'allow_script_without_undo' ? 'Allow' : 'Put live', true, confirm) + cardBtn(c.id, 'reject', 'Reject') + '</div>';
       } else {
         inner = cardPayload(p) + '<div class="card-edit" id="card-edit-' + id + '" style="display:none"><textarea class="card-input" id="card-text-' + id + '" data-card-input rows="4">' + cardEsc(c.body) + '</textarea></div>'
           + '<textarea class="card-input" id="card-answer-' + id + '" data-card-input rows="2" placeholder="Your answer (optional)"></textarea>'

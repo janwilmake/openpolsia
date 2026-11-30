@@ -152,34 +152,74 @@ export function fakeLoader() {
  *  database that survives abort (like the real facets). */
 export function fakeFacets() {
   const storages = new Map<string, ReturnType<typeof fakeStorage>>();
-  const running = new Map<string, Promise<any>>();
+  const running = new Map<string, { inst: Promise<any>; life: { alive: boolean; kill: (e: Error) => void; killed: Promise<never> } }>();
   const aborted: string[] = [];
+  /** abort() like the runtime's, as far as Node allows: requests in flight
+   *  reject, and the old instance's storage calls throw, and a transaction
+   *  it still has open rolls back instead of committing. (Its code keeps
+   *  running in Node; wait for it before using the database again.) */
+  const lifetime = () => {
+    let kill!: (e: Error) => void;
+    const killed = new Promise<never>((_, reject) => (kill = reject));
+    killed.catch(() => {});
+    const life = { alive: true, kill: (e: Error) => ((life.alive = false), kill(e)), killed };
+    return life;
+  };
+  const guarded = (base: ReturnType<typeof fakeStorage>, life: { alive: boolean }) => {
+    const check = () => {
+      if (!life.alive) throw new Error("This Durable Object was aborted.");
+    };
+    const sql = {
+      exec: (q: string, ...b: any[]) => (check(), base.sql.exec(q, ...b)),
+      get databaseSize() {
+        return base.sql.databaseSize;
+      }
+    };
+    return {
+      sql,
+      transactionSync: <T>(fn: () => T) => (check(), base.transactionSync(() => {
+        const out = fn();
+        check();
+        return out;
+      })),
+      transaction: <T>(fn: () => Promise<T>) => (check(), base.transaction(async () => {
+        const out = await fn();
+        check();
+        return out;
+      }))
+    };
+  };
   const facets = {
     get(name: string, startup: () => any) {
       return {
         async fetch(request: Request) {
-          let inst = running.get(name);
-          if (!inst) {
-            inst = (async () => {
+          let entry = running.get(name);
+          if (!entry) {
+            const life = lifetime();
+            const inst = (async () => {
               const opts = await startup();
               const { worker, name: cls } = opts.class;
               const { mod, env } = await worker.ready;
               let storage = storages.get(name);
               if (!storage) storages.set(name, (storage = fakeStorage()));
-              const ctx = { storage, id: { toString: () => "facet:" + name }, waitUntil() {}, abort() {} };
+              const ctx = { storage: guarded(storage, life), id: { toString: () => "facet:" + name }, waitUntil() {}, abort() {} };
               return new mod[cls](ctx, env);
             })();
-            running.set(name, inst);
+            entry = { inst, life };
+            running.set(name, entry);
           }
-          return (await inst).fetch(request);
+          const { inst, life } = entry;
+          return Promise.race([(async () => (await inst).fetch(request))(), life.killed]);
         }
       };
     },
     abort(name: string) {
       aborted.push(name);
+      running.get(name)?.life.kill(new Error("This Durable Object was aborted."));
       running.delete(name);
     },
     delete(name: string) {
+      running.get(name)?.life.kill(new Error("This Durable Object was deleted."));
       running.delete(name);
       storages.delete(name);
     }
@@ -199,10 +239,11 @@ export function fakeCompany(opts: { paid?: boolean } = {}) {
   const { loader, calls, cleanup } = fakeLoader();
   const f = fakeFacets();
   const state = { facets: f.facets, exports: { AppGateway: () => null } } as any;
+  const workerEnv = { LOADER: loader, BETTER_AUTH_SECRET: "test-auth-secret", DB: { prepare: () => ({ bind: () => ({ run: async () => ({}), first: async () => null }) }) } } as any;
   const apps = new CompanyApps({
     sql,
     state,
-    env: { LOADER: loader, BETTER_AUTH_SECRET: "test-auth-secret", DB: { prepare: () => ({ bind: () => ({ run: async () => ({}), first: async () => null }) }) } } as any,
+    env: workerEnv,
     companyId: async () => "c1",
     isPaid: async () => opts.paid !== false
   });
@@ -211,5 +252,5 @@ export function fakeCompany(opts: { paid?: boolean } = {}) {
     sql.exec("DELETE FROM document WHERE title = ?", title);
     sql.exec("INSERT INTO document (id, title, content, created_at) VALUES (?, ?, ?, ?)", `d${++n}`, title, content, new Date(Date.now() + n).toISOString());
   };
-  return { db, sql, apps, loader, calls, facets: f, write, cleanup };
+  return { db, sql, apps, loader, calls, facets: f, write, cleanup, state, workerEnv };
 }

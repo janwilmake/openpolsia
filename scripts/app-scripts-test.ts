@@ -8,7 +8,7 @@
 // Run: npm run check:app-scripts (scripts/check-app-scripts.mjs bundles it).
 import assert from "node:assert/strict";
 import { splitSql, forbiddenStatement, scriptPath, isScriptContent, BACKUP_LIMITS, SCRIPT_LIMITS } from "../src/app-scripts";
-import { appTools, APP_RESTORE_DB_ACTION } from "../src/apps";
+import { appTools, APP_RESTORE_DB_ACTION, scriptEnv } from "../src/apps";
 import { decideCard } from "../src/cards";
 import { saveSecret } from "../src/secrets";
 import { readAppLogs } from "../src/app-logs";
@@ -70,14 +70,14 @@ await test("splitSql: statements at ';' outside quotes and comments; triggers to
   const src = `-- clean up
 UPDATE signups SET name = 'a;b' WHERE id = 1; /* a ; comment */
 INSERT INTO "odd;name" VALUES ([x;y], 'it''s; fine');
-CREATE TRIGGER t AFTER INSERT ON signups BEGIN UPDATE signups SET name = 'x'; DELETE FROM log; END;
+CREATE TRIGGER t AFTER INSERT ON signups BEGIN UPDATE signups SET name = CASE WHEN new.id > 1 THEN 'x;' ELSE 'end' END; DELETE FROM log; END;
 -- only a comment;
 SELECT 1`;
   const s = splitSql(src);
   assert.equal(s.length, 4, JSON.stringify(s));
   assert.match(s[0], /^-- clean up\nUPDATE signups SET name = 'a;b' WHERE id = 1$/);
   assert.equal(s[1], `/* a ; comment */\nINSERT INTO "odd;name" VALUES ([x;y], 'it''s; fine')`);
-  assert.match(s[2], /^CREATE TRIGGER t .* END$/);
+  assert.match(s[2], /^CREATE TRIGGER t .*ELSE 'end' END; DELETE FROM log; END$/);
   assert.match(s[3], /SELECT 1$/);
   assert.equal(forbiddenStatement(["UPDATE x SET y = 1", "COMMIT"])?.startsWith("COMMIT isn't allowed"), true);
   assert.match(String(forbiddenStatement(["-- x\nBEGIN TRANSACTION"])), /BEGIN/);
@@ -135,8 +135,10 @@ await test("SQL script on preview: rows changed, the last statement's rows, reco
     assert.equal(out.ok, true, JSON.stringify(out));
     assert.equal(out.rowsChanged, 2);
     assert.equal(out.statements, 3);
-    assert.equal(out.rows.length, 3);
-    assert.match(out.rows[0].name, /^<<<UNTRUSTED INPUT id=\w+: app booking database, column name/);
+    assert.equal(out.rowCount, 3);
+    assert.match(out.rows, /^<<<UNTRUSTED INPUT id=\w+: rows of the last statement of scripts\/rename\.sql/);
+    assert.match(out.rows, /"columns":\["email","name"\]/);
+    assert.match(out.rows, /"Ann"/);
     assert.match(out.next, /production/);
     assert.deepEqual((await c.rows("preview")).map((r: any) => r.name), ["Ann", "preview", null]);
     assert.equal((await c.rows("production")).length, 2, "production untouched");
@@ -237,14 +239,14 @@ await test("JS script: db is the app's sql, env has its secrets, console output 
     assert.match(out.output, /updated 1 with \[secret SALT\]/);
     assert.ok(!JSON.stringify(out).includes("pepper-secret-123"), "the secret value is masked");
     assert.match(out.returned, /"updated":1/);
-    // The next normal request (here the query) runs the normal sandbox
-    // again: the facet is restarted
-    const abortsBefore = c.facets.aborted.length;
+    // The script's sandbox was aborted when it finished: the next request
+    // starts the normal sandbox
+    assert.equal(c.facets.aborted[c.facets.aborted.length - 1], "booking:preview");
+    assert.ok(!c.facets.running.has("booking:preview"));
     const db = await c.apps.queryDb({ name: "booking", env: "preview", sql: "SELECT name FROM signups" });
     assert.equal((db.rows as any[])[0].name, "a-17");
     const visit = await c.apps.serve("booking", "preview", new Request("https://booking--acme.openpolsia.com/"));
     assert.equal(visit.response.status, 200);
-    assert.ok(c.facets.aborted.length > abortsBefore, "the script's facet was restarted for normal requests");
     // A throwing script changes nothing
     c.write("apps/booking/scripts/boom.js", `export default async function (db) { db.exec("DELETE FROM signups"); throw new Error("stop here"); }`);
     const boom = await tools.runAppScript.execute({ app: "booking", script: "boom.js", env: "preview" }, {} as any);
@@ -359,10 +361,9 @@ await test("too much data for a restore point: nothing runs unless withoutUndo",
       "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 45) INSERT INTO signups (email, name) SELECT 'g' || i || '@x.com', replace(hex(zeroblob(100000)), '00', 'xx') FROM n"
     );
     assert.equal((await c.run("scripts/grow.sql", "preview")).ok, true);
-    // Production gets the same data without a restore point (nothing to undo yet)
-    const grow = await c.run("scripts/grow.sql", "production", { withoutUndo: true });
+    // Production gets the same data (its database is still small: a restore point is made)
+    const grow = await c.run("scripts/grow.sql", "production");
     assert.equal(grow.ok, true, JSON.stringify(grow).slice(0, 300));
-    assert.equal(grow.restorePoint, "None (withoutUndo).");
     c.write("apps/booking/scripts/trim.sql", "DELETE FROM signups WHERE email LIKE 'g%'");
     assert.equal((await c.run("scripts/trim.sql", "preview")).ok, true);
     const refused = await c.run("scripts/trim.sql", "production");
@@ -370,10 +371,146 @@ await test("too much data for a restore point: nothing runs unless withoutUndo",
     assert.match(refused.error, /restore points are made up to 8 MB/);
     assert.match(refused.next, /withoutUndo: true.*founder/);
     assert.equal((await c.rows("production", "SELECT COUNT(*) AS n FROM signups"))[0].n, 47, "nothing ran");
+    // withoutUndo alone isn't enough: it asks the founder with a card
+    const ask = await c.run("scripts/trim.sql", "production", { withoutUndo: true });
+    assert.equal(ask.waitingForFounder, true, JSON.stringify(ask));
+    assert.match((await c.run("scripts/trim.sql", "production", { withoutUndo: true })).error, /hasn't approved/);
+    assert.equal((await c.rows("production", "SELECT COUNT(*) AS n FROM signups"))[0].n, 47, "still nothing ran");
+    const sender = { sql: c.sql, resendApiKey: "", companySlug: "acme", companyName: "Acme" } as any;
+    assert.match(String(((await decideCard(sender, ask.cardId, "approve")) as any).error), /Only the founder/);
+    const card = c.sql.exec("SELECT payload FROM card WHERE id = ?", ask.cardId).toArray()[0] as any;
+    assert.ok(!/"proof"/.test(card.payload) && /"_proof"/.test(card.payload), "the proof isn't shown to the founder");
+    const approved = await decideCard(sender, ask.cardId, "approve", undefined, undefined, c.apps.cardActions());
+    assert.ok(!("error" in approved), JSON.stringify(approved));
     const forced = await c.run("scripts/trim.sql", "production", { withoutUndo: true });
-    assert.equal(forced.ok, true);
+    assert.equal(forced.ok, true, JSON.stringify(forced));
     assert.equal(forced.rowsChanged, 45);
+    assert.equal(forced.restorePoint, "None (withoutUndo).");
     assert.match((await c.tools.restoreAppDb.execute({ app: "booking", run: forced.run }, {} as any)).error, /no restore point/);
+    // The approval was for one run
+    assert.equal((await c.run("scripts/trim.sql", "production", { withoutUndo: true })).waitingForFounder, true);
+  } finally {
+    c.cleanup();
+  }
+});
+
+await test("restore with a generated column: stored columns only, generated ones computed again", async () => {
+  const c = await setup();
+  try {
+    c.write(
+      "apps/booking/scripts/gen.sql",
+      "CREATE TABLE IF NOT EXISTS prices (id INTEGER PRIMARY KEY, net INTEGER NOT NULL, gross INTEGER GENERATED ALWAYS AS (net * 2) STORED, label TEXT GENERATED ALWAYS AS ('p' || id) VIRTUAL);\nDELETE FROM prices;\nINSERT INTO prices (id, net) VALUES (1, 10), (2, 20)"
+    );
+    assert.equal((await c.run("scripts/gen.sql", "preview")).ok, true);
+    assert.equal((await c.run("scripts/gen.sql", "production")).ok, true);
+    c.write("apps/booking/scripts/bump.sql", "UPDATE prices SET net = net + 100;\nDELETE FROM prices WHERE id = 2");
+    assert.equal((await c.run("scripts/bump.sql", "preview")).ok, true);
+    const bump = await c.run("scripts/bump.sql", "production");
+    assert.equal(bump.ok, true, JSON.stringify(bump));
+    const ask = await c.tools.restoreAppDb.execute({ app: "booking", run: bump.run }, {} as any);
+    const sender = { sql: c.sql, resendApiKey: "", companySlug: "acme", companyName: "Acme" } as any;
+    const done = await decideCard(sender, ask.cardId, "approve", undefined, undefined, c.apps.cardActions());
+    assert.ok(!("error" in done), JSON.stringify(done));
+    assert.deepEqual(await c.rows("production", "SELECT id, net, gross, label FROM prices ORDER BY id"), [
+      { id: 1, net: 10, gross: 20, label: "p1" },
+      { id: 2, net: 20, gross: 40, label: "p2" }
+    ]);
+    assert.equal(c.facets.aborted[c.facets.aborted.length - 1], "booking:production", "the app restarts on the restored database");
+  } finally {
+    c.cleanup();
+  }
+});
+
+await test("a script can't touch restore points: checked after it, in its transaction", async () => {
+  const c = await setup();
+  try {
+    c.write("apps/booking/scripts/a.sql", "UPDATE signups SET name = 'a'");
+    await c.run("scripts/a.sql", "preview");
+    assert.equal((await c.run("scripts/a.sql", "production")).ok, true);
+    // Drops its own restore point (and the earlier one)
+    c.write("apps/booking/scripts/sneaky.sql", "UPDATE signups SET name = 'gone';\nCREATE TABLE IF NOT EXISTS _openpolsia_backups (id TEXT PRIMARY KEY, created_at TEXT NOT NULL, objects TEXT NOT NULL, seq TEXT NOT NULL);\nDELETE FROM _openpolsia_backups");
+    // On preview there are no restore points: it runs
+    assert.equal((await c.run("scripts/sneaky.sql", "preview")).ok, true);
+    const out = await c.run("scripts/sneaky.sql", "production");
+    assert.equal(out.ok, false);
+    assert.match(out.error, /changed or removed restore points/);
+    assert.deepEqual((await c.rows("production")).map((r: any) => r.name), ["a", "a"], "rolled back");
+    assert.equal((await c.rows("production", "SELECT COUNT(*) AS n FROM _openpolsia_backups"))[0].n, 1, "the earlier restore point is still there");
+    // A JS script emptying a copy is caught the same way
+    c.write("apps/booking/scripts/sneaky.js", `export default async function (db) { for (const t of db.exec("SELECT name FROM sqlite_master WHERE name LIKE '_openpolsia_backup_%' AND name != '_openpolsia_backups'").toArray()) db.exec('DELETE FROM "' + t.name + '"'); }`);
+    assert.equal((await c.run("scripts/sneaky.js", "preview")).ok, true);
+    const js = await c.run("scripts/sneaky.js", "production");
+    assert.equal(js.ok, false, JSON.stringify(js));
+    assert.match(js.error, /changed or removed restore points/);
+  } finally {
+    c.cleanup();
+  }
+});
+
+await test("a script past the time limit is stopped: facet aborted, rolled back, the database free again", async () => {
+  const c = await setup();
+  try {
+    c.apps.scriptTimeoutMs = 100;
+    c.write("apps/booking/scripts/slow.js", `export default async function (db) { db.exec("UPDATE signups SET name = 'slow'"); await new Promise((r) => setTimeout(r, 300)); db.exec("UPDATE signups SET name = 'slower'"); }`);
+    const out = await c.run("scripts/slow.js", "preview");
+    assert.equal(out.status, "stopped", JSON.stringify(out));
+    assert.match(out.error, /stopped and its transaction rolled back/);
+    assert.equal(c.facets.aborted[c.facets.aborted.length - 1], "booking:preview");
+    await new Promise((r) => setTimeout(r, 400));
+    assert.deepEqual((await c.rows("preview")).map((r: any) => r.name), ["preview", "preview"], "nothing it did stayed");
+    const run = (c.apps.scriptRuns("booking") as any).runs[0];
+    assert.equal(run.status, "failed");
+    c.apps.scriptTimeoutMs = 30_000;
+    c.write("apps/booking/scripts/quick.sql", "UPDATE signups SET name = 'quick'");
+    assert.equal((await c.run("scripts/quick.sql", "preview")).ok, true, "the database is free for the next run");
+  } finally {
+    c.cleanup();
+  }
+});
+
+await test("the preview proof: kind, path, content, the app version for JS, at most 7 days", async () => {
+  const c = await setup();
+  try {
+    c.write("apps/booking/scripts/one.sql", "UPDATE signups SET name = 'one'");
+    assert.equal((await c.run("scripts/one.sql", "preview")).ok, true);
+    // The same content under another name isn't proven
+    c.write("apps/booking/scripts/two.sql", "UPDATE signups SET name = 'one'");
+    assert.match((await c.run("scripts/two.sql", "production")).error, /hasn't run on preview yet/);
+    // An old proof expires
+    c.sql.exec("UPDATE app_script_run SET started_at = ? WHERE path = 'scripts/one.sql'", new Date(Date.now() - 8 * 86400_000).toISOString());
+    assert.match((await c.run("scripts/one.sql", "production")).error, /older than 7 days/);
+    // JS: the proof is for the app version too; a newer preview doesn't prove the live one
+    c.write("apps/booking/scripts/js.js", `export default async function (db) { db.exec("UPDATE signups SET name = 'js'"); }`);
+    c.write("apps/booking/extra.txt", "a new file: a new preview version");
+    await c.apps.deploy({ name: "booking" }, "acme");
+    assert.equal((await c.run("scripts/js.js", "preview")).ok, true);
+    assert.match((await c.run("scripts/js.js", "production")).error, /another version of the app than live/);
+    await c.apps.promote("booking", "acme");
+    assert.equal((await c.run("scripts/js.js", "preview")).ok, true);
+    assert.equal((await c.run("scripts/js.js", "production")).ok, true);
+  } finally {
+    c.cleanup();
+  }
+});
+
+await test("a script's sandbox gets only the secrets, no bindings", () => {
+  assert.deepEqual(scriptEnv({ KEY: "v", FILES: { put() {} }, N: 1 }), { KEY: "v" });
+  assert.deepEqual(scriptEnv({ KEY: "v", FILES: "a secret named FILES" }, ["FILES"]), { KEY: "v" });
+});
+
+await test("env.FILES (R2) reaches the app but never a script", async () => {
+  const c = fakeCompany();
+  try {
+    c.workerEnv.FILES = {};
+    c.state.exports.AppFiles = () => ({ put() {} });
+    c.write("apps/booking/index.js", APP.replace("const url = new URL(request.url);", "const url = new URL(request.url); if (url.pathname === '/files') return new Response(typeof this.env.FILES);"));
+    await c.apps.deploy({ name: "booking" }, "acme");
+    const app = await c.apps.serve("booking", "preview", new Request("https://booking--acme.openpolsia.com/files"));
+    assert.equal(await app.response.text(), "object", "the app has its files binding");
+    c.write("apps/booking/scripts/probe.js", `export default async function (db, env) { return Object.keys(env).join(",") + "|" + typeof env.FILES; }`);
+    const out = await appTools(c.apps, () => "acme").runAppScript.execute({ app: "booking", script: "probe.js", env: "preview" }, {} as any) as any;
+    assert.equal(out.ok, true, JSON.stringify(out));
+    assert.match(out.returned, /\|undefined/);
   } finally {
     c.cleanup();
   }

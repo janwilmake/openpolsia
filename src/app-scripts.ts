@@ -17,15 +17,28 @@
 // the same database; the next normal request restarts the facet with the
 // normal sandbox.
 //
-// Preview first: a production run needs a successful preview run of the
-// same content (hash). Every run is recorded (app_script_run). Undo: a
-// production run first makes a restore point inside the app's database
-// (copies of its tables, up to BACKUP_LIMITS.maxBytes of data, the newest
-// BACKUP_LIMITS.keep kept for BACKUP_LIMITS.maxAgeDays); restoreAppDb asks
-// the founder (a card) to put it back. Durable Object point-in-time
-// recovery isn't used: it is documented for a whole Durable Object, not
-// for one facet's database, and the company DO's own data must never be
-// rolled back with an app's.
+// A JS script's sandbox is aborted when it finishes (stray timers can't
+// write after the commit) and when it passes SCRIPT_LIMITS.timeoutMs (the
+// transaction rolls back; while it runs, other requests to the facet wait).
+// Its env holds only the app's secrets (strings): bindings such as file
+// storage aren't part of the transaction and couldn't be undone.
+//
+// Preview first: a production run needs a successful preview run, within
+// PROOF_DAYS, of the same proof (proofHash: kind, path and content, and for
+// JS also the app version it imports from). Every run is recorded
+// (app_script_run). Undo: a production run first makes a restore point
+// inside the app's database (copies of its tables, up to
+// BACKUP_LIMITS.maxBytes of data, the newest BACKUP_LIMITS.keep kept for
+// BACKUP_LIMITS.maxAgeDays); the script may not touch restore points (they
+// are checked after it, in the same transaction); restoreAppDb asks the
+// founder (a card) to put it back. Without a restore point (too much data)
+// a production run needs a founder card (APP_SCRIPT_NO_UNDO_ACTION) for
+// that exact proof. Not in a restore point: the runtime's own _cf_* tables
+// (e.g. _cf_KV, the KV API) and the implicit rowid of tables without an
+// INTEGER PRIMARY KEY (rows come back with new rowids). Durable Object
+// point-in-time recovery isn't used: it is documented for a whole Durable
+// Object, not for one facet's database, and the company DO's own data must
+// never be rolled back with an app's.
 //
 // This file has no imports, so the tests can run it in Node.
 
@@ -39,11 +52,16 @@ export const SCRIPT_LIMITS = {
   /** Console output kept with a run (characters) */
   outputChars: 8_000,
   /** Runs kept per app */
-  keepRuns: 200
+  keepRuns: 200,
+  /** Rows of the last statement returned to the AI */
+  resultRows: 20
 } as const;
 
+/** A preview run proves a script for production this long. */
+export const PROOF_DAYS = 7;
+
 export const BACKUP_LIMITS = {
-  /** Data (sum of column lengths) a restore point may hold */
+  /** Data (sum of column sizes in bytes) a restore point may hold */
   maxBytes: 8 * 1024 * 1024,
   /** Restore points kept per database (the newest) */
   keep: 2,
@@ -65,7 +83,9 @@ export const APP_SCRIPT_RUN_SQL = `
     output TEXT,
     who TEXT,
     backup_id TEXT,
-    restored_at TEXT
+    restored_at TEXT,
+    proof TEXT,
+    approval_card TEXT
   );
   CREATE INDEX IF NOT EXISTS app_script_run_by_app ON app_script_run (app, started_at);
 `;
@@ -141,8 +161,9 @@ export function splitSql(src: string): string[] {
     }
     if (ch === ";") {
       const bare = cur.replace(/--[^\n]*/g, "").replace(/\/\*[\s\S]*?\*\//g, "");
-      // A trigger body has ";" inside: it ends at "END"
-      if (/^\s*CREATE\s+(?:TEMP(?:ORARY)?\s+)?TRIGGER\b/i.test(bare) && !/\bEND\s*$/i.test(bare)) {
+      // A trigger body has ";" inside: it ends at the END that closes its
+      // BEGIN (a CASE ... END inside doesn't)
+      if (/^\s*CREATE\s+(?:TEMP(?:ORARY)?\s+)?TRIGGER\b/i.test(bare) && triggerOpen(bare)) {
         cur += ch;
         continue;
       }
@@ -173,6 +194,27 @@ export async function scriptHash(content: string): Promise<string> {
   return [...new Uint8Array(d)].map((b) => b.toString(16).padStart(2, "0")).join("").slice(0, 32);
 }
 
+/** What a successful preview run proves for production: the kind, path and
+ *  content, and for a JS script the app version it can import from (its
+ *  deployed hash), since that code runs too. */
+export function proofHash(kind: "sql" | "js", path: string, content: string, versionHash: string): Promise<string> {
+  return scriptHash(`${kind}\u0000${path}\u0000${kind === "js" ? versionHash : ""}\u0000${content}`);
+}
+
+/** A CREATE TRIGGER statement so far still has an open BEGIN (or none yet):
+ *  BEGIN and CASE open, END closes, outside quotes and comments. */
+function triggerOpen(bare: string): boolean {
+  const words = bare.replace(/'(?:[^']|'')*'|"(?:[^"]|"")*"|`[^`]*`|\[[^\]]*\]/g, " ");
+  let depth = 0;
+  let begun = false;
+  for (const m of words.matchAll(/\b(BEGIN|CASE|END)\b/gi)) {
+    const w = m[1].toUpperCase();
+    if (w === "BEGIN") begun = true;
+    depth += w === "END" ? -1 : 1;
+  }
+  return !begun || depth > 0;
+}
+
 export interface ScriptRunRow {
   id: string;
   app: string;
@@ -188,6 +230,8 @@ export interface ScriptRunRow {
   who: string | null;
   backup_id: string | null;
   restored_at: string | null;
+  proof: string | null;
+  approval_card: string | null;
 }
 
 /** A run as the AI and the dashboard see it (no output: that is untrusted
