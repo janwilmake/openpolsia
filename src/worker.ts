@@ -46,10 +46,6 @@ function generateId() {
   return crypto.randomUUID();
 }
 
-/** True only when an inbound email really comes from the founder: the
- *  envelope sender and the From address must both be exactly the owner's
- *  address, and SPF or DKIM must pass for the owner's domain. Anything else
- *  is treated as a normal (untrusted) email. */
 /** A subscribed owner with more companies than their plan covers: the
  *  newest ones (beyond the count) can't use chat. */
 async function isCompanyOverLimit(env: Env, userId: string, companyId: string): Promise<boolean> {
@@ -68,6 +64,10 @@ async function isCompanyOverLimit(env: Env, userId: string, companyId: string): 
   return userBilling?.subscription_status === "active" && companyIndex >= subscribedCount;
 }
 
+/** True only when an inbound email really comes from the founder: the
+ *  envelope sender and the From address must both be exactly the owner's
+ *  address, and SPF or DKIM must pass for the owner's domain. Anything else
+ *  is treated as a normal (untrusted) email. */
 function isFromOwner(message: ForwardableEmailMessage, ownerEmail: string): boolean {
   const envelope = (message.from || "").trim().toLowerCase();
   const fromHeader = (message.headers.get("from") || "").toLowerCase();

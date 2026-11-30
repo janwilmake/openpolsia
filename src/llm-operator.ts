@@ -50,8 +50,10 @@ import {
   emailMeta,
   emailForAI,
   isTrustedEmail,
-  waitingReplyCount
+  waitingReplyCount,
+  waitingReplyEmails
 } from "./cards";
+import { addressIn } from "./mail";
 import { generateImage, imageSummary, isImageTitle, IMAGE_TITLE_SQL, MONTHLY_IMAGE_LIMIT } from "./images";
 
 export interface OperatorContext {
@@ -121,12 +123,12 @@ function buildSystemPrompt(ctx: OperatorContext): string {
       .map((e: any) =>
         isTrustedEmail(e, ctx.userEmail)
           ? `  ${String(e.subject).slice(0, 100)} — ${e.from_addr} → ${e.to_addr} (${e.id})`
-          : `  from ${e.from_addr} (${e.id})${e.needs_reply === 1 ? ", waiting for a reply" : ""}: ${emailMeta(e).subject}`
+          : `  from ${addressIn(e.from_addr) || "(unknown sender)"} (${e.id})${e.needs_reply === 1 ? ", waiting for a reply" : ""}: ${emailMeta(e).subject}`
       )
       .join("\n") || "  (empty)";
   const waiting = waitingReplyCount(sql);
   const waitingLine = waiting
-    ? `\n${waiting} customer email${waiting === 1 ? " is" : "s are"} waiting for a reply: use listMail and readMail, then draftReply for each (or markNoReply when it needs no answer). Do this too when the founder asks you to check their email.`
+    ? `\n${waiting} customer email${waiting === 1 ? " is" : "s are"} waiting for a reply. They're handled in the "Answer customer email" task, or when the founder asks you to check their email (then: listMail with needsReply, readMail, and draftReply or markNoReply for each).`
     : "";
 
   return `You are the AI operator for "${ctx.companyName}" on Open Polsia.
@@ -406,19 +408,17 @@ function createTools(ctx: OperatorContext) {
     }),
 
     listMail: tool({
-      description: "List emails, optionally filtered",
+      description:
+        "List emails, newest first. With needsReply: only the customer emails waiting for a reply, oldest first. Mail from outside shows its subject inside untrusted markers; readMail has the text.",
       inputSchema: z.object({
-        limit: z.number().default(20).describe("Max emails to return")
+        limit: z.number().default(20).describe("Max emails to return"),
+        needsReply: z.boolean().optional().describe("Only customer emails waiting for a reply (oldest first)")
       }),
-      execute: async ({ limit }) => {
-        return {
-          emails: [
-            ...sql.exec(
-              "SELECT * FROM email ORDER BY created_at DESC LIMIT ?",
-              limit
-            )
-          ].map((e) => (isTrustedEmail(e, ctx.userEmail) ? e : emailMeta(e)))
-        };
+      execute: async ({ limit, needsReply }) => {
+        const rows = needsReply
+          ? waitingReplyEmails(sql, limit)
+          : [...sql.exec("SELECT * FROM email ORDER BY created_at DESC LIMIT ?", limit)];
+        return { emails: rows.map((e: any) => (isTrustedEmail(e, ctx.userEmail) ? e : emailMeta(e))) };
       }
     }),
 
