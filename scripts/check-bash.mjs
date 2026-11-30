@@ -20,7 +20,18 @@ try {
     platform: "node",
     outfile: join(dir, "out.mjs"),
     logLevel: "error",
-    external: ["just-bash"]
+    external: ["just-bash"],
+    // bash-routes.ts imports apps.ts, which needs the Workers runtime only
+    // for its classes: a stub is enough here
+    plugins: [
+      {
+        name: "cloudflare-workers-stub",
+        setup(b) {
+          b.onResolve({ filter: /^cloudflare:workers$/ }, () => ({ path: "cloudflare:workers", namespace: "stub" }));
+          b.onLoad({ filter: /.*/, namespace: "stub" }, () => ({ contents: "export class WorkerEntrypoint {}\nexport class DurableObject {}\n", loader: "js" }));
+        }
+      }
+    ]
   });
   await import(pathToFileURL(join(dir, "out.mjs")).href);
 } finally {

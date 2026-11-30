@@ -82,7 +82,40 @@ export const DOC_REV_SQL = `
   CREATE TRIGGER IF NOT EXISTS document_rev_delete AFTER DELETE ON document BEGIN
     DELETE FROM document_rev WHERE id = OLD.id;
   END;
+  CREATE TABLE IF NOT EXISTS document_source (id TEXT PRIMARY KEY, host TEXT NOT NULL, saved_at TEXT NOT NULL);
+  CREATE TRIGGER IF NOT EXISTS document_source_update AFTER UPDATE ON document BEGIN
+    DELETE FROM document_source WHERE id = NEW.id;
+  END;
+  CREATE TRIGGER IF NOT EXISTS document_source_delete AFTER DELETE ON document BEGIN
+    DELETE FROM document_source WHERE id = OLD.id;
+  END;
 `;
+
+/** Where a document came from when bash saved it from a curl answer (or in
+ *  a run that downloaded data): untrusted content, wrapped in UNTRUSTED
+ *  markers when the AI reads it later. Any later write by anything else
+ *  clears it (trigger); bash records it again after its own write. */
+export function documentSource(sql: any, id: string): string | null {
+  try {
+    const r = [...sql.exec("SELECT host FROM document_source WHERE id = ?", id)][0] as any;
+    return r ? String(r.host) : null;
+  } catch {
+    return null;
+  }
+}
+
+export function recordDocumentSources(sql: any, files: { id: string; from?: string }[], runDownloaded: boolean) {
+  for (const f of files) {
+    // A file built from downloads in this run (e.g. curl | jq > file) counts too
+    const host = f.from || (runDownloaded ? "a bash run that downloaded data with curl" : null);
+    if (!host) continue;
+    try {
+      sql.exec("INSERT OR REPLACE INTO document_source (id, host, saved_at) VALUES (?, ?, ?)", f.id, host.slice(0, 253), new Date().toISOString());
+    } catch (e) {
+      console.error("document source failed", String(e).slice(0, 200));
+    }
+  }
+}
 
 /** The company documents for the sandbox. */
 export function sqlDocStore(sql: any): DocStore {
@@ -99,6 +132,7 @@ export function sqlDocStore(sql: any): DocStore {
       const r = [...sql.exec("SELECT content FROM document WHERE id = ?", id)][0] as any;
       return r ? String(r.content) : null;
     },
+    source: (id) => documentSource(sql, id),
     // Only when saving into an app folder: its documents' stored sizes
     folderSizes: (folder) => {
       const prefix = folder + "/";
@@ -251,7 +285,11 @@ export function createCompanyBash(o: CompanyBashOptions): CompanyBash {
     binary,
     origins,
     folderLimit: appFolderLimit,
-    onSaved: o.onSaved
+    onSaved: (files) => {
+      // The write cleared any earlier source (trigger); record this one
+      recordDocumentSources(sql, files, responses > 0);
+      o.onSaved?.(files);
+    }
   });
   return { sandbox, secrets, responsesSoFar: () => responses };
 }

@@ -56,6 +56,8 @@ export interface DocStore {
   content(id: string): string | null;
   /** Stored bytes per title (newest per title) in a folder, for its limits. */
   folderSizes(folder: string): Map<string, number>;
+  /** Where a document was downloaded from (untrusted), or null. */
+  source?(id: string): string | null;
   create(title: string, content: string): string;
   update(id: string, content: string): void;
 }
@@ -287,6 +289,8 @@ export interface CommandResult {
   requests: number;
   /** Answers with a body (their text is untrusted) */
   responses: number;
+  /** Hosts of downloaded (untrusted) documents the command read */
+  untrustedRead: string[];
 }
 
 interface Mounted {
@@ -302,6 +306,8 @@ export class DocsSandbox {
   /** path -> the document mounted there */
   private mounted = new Map<string, Mounted>();
   private stale = new Set<string>();
+  /** Downloaded documents read in the current command (by host) */
+  private untrustedRead = new Set<string>();
   private queue: Promise<unknown> = Promise.resolve();
 
   constructor(private o: SandboxOptions) {
@@ -352,6 +358,11 @@ export class DocsSandbox {
       const image = isImagePath(d.title);
       this.fs.writeFileLazy(path, () => {
         const c = this.o.store.content(id) ?? "";
+        // A document downloaded earlier: what the command prints from it is untrusted
+        if (this.fs.tracking) {
+          const from = this.o.store.source?.(id);
+          if (from) this.untrustedRead.add(from);
+        }
         return image ? fromBase64(c) : c;
       });
       this.mounted.set(path, { id: d.id, title: d.title, rev: d.rev });
@@ -372,6 +383,7 @@ export class DocsSandbox {
     await this.refresh();
     this.fs.dirty.clear();
     this.fs.origin.clear();
+    this.untrustedRead.clear();
     this.o.beginCommand?.();
     this.fs.tracking = true;
     let r: { stdout: string; stderr: string; exitCode: number };
@@ -387,7 +399,7 @@ export class DocsSandbox {
     const { saved, notSaved, kept } = await this.save();
     if (saved.length) this.o.onSaved?.(saved);
     const mask = this.o.mask || ((s: string) => s);
-    return { stdout: mask(r.stdout), stderr: mask(r.stderr), exitCode: r.exitCode, saved, notSaved, kept, requests, responses };
+    return { stdout: mask(r.stdout), stderr: mask(r.stderr), exitCode: r.exitCode, saved, notSaved, kept, requests, responses, untrustedRead: [...this.untrustedRead] };
   }
 
   /** Is this output binary data rather than text? */

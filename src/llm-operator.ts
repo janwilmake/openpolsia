@@ -37,7 +37,7 @@ const modelFor = (ctx: OperatorContext) =>
   (ctx.paidSubscriber ?? ctx.subscriptionActive) ? PAID_MODEL : FREE_MODEL;
 import { z } from "zod/v4";
 import type { Env } from "./types";
-import { createCompanyBash, sqlDocStore, appFolderLimit, type CompanyBash } from "./bash-routes";
+import { createCompanyBash, sqlDocStore, appFolderLimit, documentSource, type CompanyBash } from "./bash-routes";
 import { DocsSandbox } from "./bash-sandbox";
 import { BASH_DAILY_REQUESTS, NET_LIMITS } from "./net-guard";
 import { listSecrets } from "./secrets";
@@ -268,6 +268,9 @@ function createTools(ctx: OperatorContext) {
         if (!doc) return { error: "Document not found" };
         // Images: only where to find them, not the base64 content
         if (isImageTitle(doc.title)) return imageSummary(doc, ctx.companySlug);
+        // Saved by bash from a download: its text is from outside
+        const from = documentSource(sql, doc.id);
+        if (from) return { ...doc, content: wrapUntrusted(`document "${String(doc.title).slice(0, 100)}", downloaded from ${from}`, String(doc.content)), downloadedFrom: from };
         return doc;
       }
     }),
@@ -342,14 +345,15 @@ function createTools(ctx: OperatorContext) {
         const r = await sb.exec(command);
         // Once anything came back from the network in this run, every later
         // output may carry it (files, variables): wrapped from then on
-        if (r.responses > 0) bashTainted = true;
+        // ... and so does reading a document that was downloaded earlier
+        if (r.responses > 0 || r.untrustedRead.length) bashTainted = true;
         const binaryOut = sb.isBinaryOutput(r.stdout);
         let stdout = binaryOut ? `(binary output of ${r.stdout.length} bytes, not shown: save it to a file with -o or >)` : r.stdout;
         if (stdout.length > 4000) stdout = stdout.slice(0, 4000) + `\n... (${stdout.length - 4000} more characters)`;
         let stderr = r.stderr.slice(0, 1000);
         if (bashTainted) {
-          if (stdout && !binaryOut) stdout = wrapUntrusted("bash output in a run that downloaded data with curl", stdout);
-          if (stderr) stderr = wrapUntrusted("bash errors in a run that downloaded data with curl", stderr);
+          if (stdout && !binaryOut) stdout = wrapUntrusted("bash output in a run that used downloaded data (curl, or a downloaded document)", stdout);
+          if (stderr) stderr = wrapUntrusted("bash errors in a run that used downloaded data (curl, or a downloaded document)", stderr);
         }
         return {
           stdout,

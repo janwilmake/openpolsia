@@ -377,6 +377,8 @@ function charPattern(c: string): string {
   const hex = code.toString(16).padStart(2, "0");
   const alts = [reEscape(c), `%${hexClass(hex)}`, `&#0*${code};`, `&#[xX]0*${hexClass(hex)};`];
   if (c === " ") alts.push("\\+");
+  // A "+" that a server decoded as a form space
+  if (c === "+") alts.push(" ", "%20");
   if (ENTITY[c]) alts.push(`&${ENTITY[c]};`);
   return `(?:${alts.join("|")})`;
 }
@@ -653,6 +655,8 @@ export function createGuardedFetch(deps: GuardDeps): GuardedFetch {
         throw e;
       }
       entry.status = res.status;
+      // Anything that came back (a status, headers, a body) is from outside
+      responses++;
 
       const location = res.headers.get("location");
       if ([301, 302, 303, 307, 308].includes(res.status) && location && options.followRedirects !== false) {
@@ -692,9 +696,23 @@ export function createGuardedFetch(deps: GuardDeps): GuardedFetch {
 
       let bytes: Uint8Array;
       try {
-        const budget = Math.min(L.maxResponseBytes, L.commandResponseBytes - commandBytes, L.sandboxResponseBytes - sandboxBytes);
-        if (budget <= 0) fail("too_large", new Blocked("this command (or run) already downloaded as much as bash may hold; save what you have and continue in another command"));
-        bytes = method === "HEAD" ? new Uint8Array(0) : await withTimeout(readCapped(res, budget), Math.max(1, deadline - now()), () => controller.abort());
+        const leftCommand = L.commandResponseBytes - commandBytes;
+        const leftRun = L.sandboxResponseBytes - sandboxBytes;
+        const budget = Math.min(L.maxResponseBytes, leftCommand, leftRun);
+        const mb = (n: number) => `${Math.round(n / 1024 / 1024)} MB`;
+        const budgetError = () =>
+          new Blocked(
+            budget === L.maxResponseBytes
+              ? `the response is larger than ${mb(L.maxResponseBytes)}`
+              : leftRun < leftCommand
+                ? `this run's download budget of ${mb(L.sandboxResponseBytes)} is used up`
+                : `this command's download budget of ${mb(L.commandResponseBytes)} is used up; save what you have and continue in another command`
+          );
+        if (budget <= 0) {
+          res.body?.cancel().catch(() => {});
+          fail("too_large", budgetError());
+        }
+        bytes = method === "HEAD" ? new Uint8Array(0) : await withTimeout(readCapped(res, budget, budgetError), Math.max(1, deadline - now()), () => controller.abort());
       } catch (e) {
         entry.status = e instanceof Blocked ? "too_large" : "error";
         deps.log(entry);
@@ -704,7 +722,6 @@ export function createGuardedFetch(deps: GuardDeps): GuardedFetch {
       sandboxBytes += bytes.byteLength;
       entry.bytesIn = bytes.byteLength;
       deps.log(entry);
-      if (bytes.byteLength) responses++;
 
       const type = res.headers.get("content-type") || "";
       let text: string;
