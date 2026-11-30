@@ -30,6 +30,9 @@
   },
   "ai": { "binding": "AI" },
   "worker_loaders": [{ "binding": "LOADER" }],
+  "artifacts": [
+    { "binding": "ARTIFACTS", "namespace": "openpolsia-companies", "remote": false }
+  ],
 
   "env": {
     "prod": {
@@ -45,6 +48,9 @@
       },
       "ai": { "binding": "AI" },
       "worker_loaders": [{ "binding": "LOADER" }],
+      "artifacts": [
+        { "binding": "ARTIFACTS", "namespace": "openpolsia-companies" }
+      ],
       "d1_databases": [
         {
           "binding": "DB",

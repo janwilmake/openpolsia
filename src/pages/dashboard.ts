@@ -1,6 +1,7 @@
 import { Company, escapeHtml } from "../types";
 import { needsYouHTML, pendingCount, NEEDS_YOU_CSS, NEEDS_YOU_SCRIPT } from "./needs-you";
 import { appsCardHTML, APPS_SCRIPT } from "./apps-card";
+import { reposHTML, REPOS_CSS, REPOS_SCRIPT } from "./repos";
 
 function dataCard(
   title: string,
@@ -140,6 +141,7 @@ export function dashboardHTML(
             </div>
             <div class="col">
               ${dataCard("Documents", companyData.documents.slice(0, 5), (d: any) => `<a href="/dashboard/${cIdSafe}/documents#${escapeHtml(d.id)}" class="item-link"><strong>${escapeHtml(d.title)}</strong></a>`, `/dashboard/${cIdSafe}/documents`)}
+              ${reposHTML(companyData.repos)}
             </div>
             <div class="col">
               ${needsYouHTML(companyData.cards)}
@@ -633,6 +635,7 @@ export function dashboardHTML(
       .empty a { color: #e0e0e0; }
     }
 ${NEEDS_YOU_CSS}
+${REPOS_CSS}
   </style>
 </head>
 <body>
@@ -1154,6 +1157,8 @@ ${NEEDS_YOU_CSS}
 ${NEEDS_YOU_SCRIPT}
     // --- Apps ---
 ${APPS_SCRIPT}
+    // --- Git repos ("Code") ---
+${REPOS_SCRIPT}
     // --- SSE auto-update ---
     function renderSection(title, items, renderItem, showAllHref) {
       var showAllLink = showAllHref ? '<a href="' + showAllHref + '" class="show-all">Manage →</a>' : '';
@@ -1348,7 +1353,7 @@ ${APPS_SCRIPT}
 
           el.innerHTML = '<div class="columns">'
             + '<div class="col">' + tasksHtml + '</div>'
-            + '<div class="col">' + docsHtml + '</div>'
+            + '<div class="col">' + docsHtml + renderRepos(data.repos) + '</div>'
             + '<div class="col">' + needsYouHtml + billingCardHtml + linksHtml + renderApps(data.apps) + emailsHtml + '</div>'
             + '</div>';
           restoreCardState(cardState);

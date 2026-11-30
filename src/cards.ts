@@ -237,7 +237,7 @@ export function createCard(
   // payload._action makes approving the card do something (see CardActions):
   // only code may set it (promoteApp), never a proposeCard call
   if (!opts.allowAction && input.payload && typeof input.payload === "object" && "_action" in input.payload) {
-    return { error: "payload._action is reserved. To put an app live, use promoteApp." };
+    return { error: "payload._action is reserved: use the tool for it (promoteApp, deleteApp, restoreFromRepo, repoCloneLink)." };
   }
   if (!CARD_KINDS.includes(kind)) return { error: `kind must be one of ${CARD_KINDS.join(", ")}` };
   if (origin === "customer_email" && kind !== "email_reply") return { error: "In this task you can only propose email_reply cards." };
@@ -289,7 +289,9 @@ function applyEdits(sql: any, row: any, edits?: CardEdits): { body: string; payl
     payload = JSON.parse(row.payload || "{}");
   } catch {}
   if (edits?.payload && typeof edits.payload === "object" && !Array.isArray(edits.payload)) {
-    payload = { ...payload, ...edits.payload };
+    // Keys starting with "_" (like _action) are set by code only
+    const allowed = Object.fromEntries(Object.entries(edits.payload).filter(([k]) => !k.startsWith("_")));
+    payload = { ...payload, ...allowed };
   }
   const checked = normalizePayload(sql, row.kind, payload);
   if ("error" in checked) return checked;
@@ -302,6 +304,8 @@ export function editCard(sql: any, slug: string, id: string, edits: CardEdits): 
   const row = getCard(sql, id);
   if (!row) return { error: "Card not found" };
   if (row.status !== "pending") return { error: "This card was already handled." };
+  // What the founder approves is exactly what the card says
+  if (cardActionOf(row)) return { error: "This card can't be edited." };
   const next = applyEdits(sql, row, edits);
   if ("error" in next) return next;
   sql.exec("UPDATE card SET body = ?, payload = ? WHERE id = ? AND status = 'pending'", next.body, JSON.stringify(next.payload), id);
@@ -316,11 +320,54 @@ export function editCard(sql: any, slug: string, id: string, edits: CardEdits): 
  * pending with the error in result, so it can be retried.
  * followUp is set when the AI should act on the founder's decision.
  */
-/** What approving a card with payload._action does (e.g. promote_app, see
- *  apps.ts). Synchronous on purpose: nothing can happen between claiming
- *  the card and the effect. Only the founder's own decisions pass these, so
- *  the AI can't approve such a card. */
-export type CardActions = Record<string, (payload: Record<string, unknown>) => { result: string } | { error: string }>;
+// ---------- Founder-only cards (payload._action) ----------
+// A card whose approval does something only the founder may start: put an
+// app live or delete it (apps.ts), restore a folder from Git or create a
+// clone link (repos.ts). The code that makes the card sets payload._action
+// (proposeCard can't); decideCard runs it only when it is given `actions`,
+// which only the founder's dashboard handler passes. So the AI can't decide
+// these cards at all, and they can't be edited.
+
+export interface CardActionDone {
+  /** Stored with the card (shown to the founder and the AI) */
+  result: string;
+  /** Status after success (default approved) */
+  status?: "approved" | "done";
+  /** Returned to the founder's browser only, never stored (e.g. a clone link) */
+  reply?: Record<string, unknown>;
+}
+export interface CardActionFailed {
+  error: string;
+  /** Close the card (rejected) instead of leaving it pending to retry */
+  close?: boolean;
+}
+export type CardActions = Record<
+  string,
+  (payload: Record<string, unknown>) => CardActionDone | CardActionFailed | Promise<CardActionDone | CardActionFailed>
+>;
+
+/** The action of a founder-only card, or "". */
+export function cardActionOf(row: { payload?: string } | undefined): string {
+  try {
+    const a = JSON.parse(row?.payload || "{}")._action;
+    return typeof a === "string" ? a : "";
+  } catch {
+    return "";
+  }
+}
+
+export function isFounderOnlyCard(sql: any, id: string): boolean {
+  return !!cardActionOf(getCard(sql, id));
+}
+
+/** After a restart nothing is running: a founder-only card still 'sending'
+ *  was interrupted and can be approved again. (Before the email reset.) */
+export function resetInterruptedActionCards(sql: any) {
+  sql.exec(
+    "UPDATE card SET status = 'pending', result = ? WHERE status = 'sending' AND json_extract(payload, '$._action') IS NOT NULL",
+    "This was interrupted. Approve it again to finish it."
+  );
+}
 
 export async function decideCard(
   sender: MailSender,
@@ -329,12 +376,16 @@ export async function decideCard(
   edits?: CardEdits,
   answer?: string,
   actions?: CardActions
-): Promise<{ card: Card; followUp?: { title: string; description: string } } | { error: string; card?: Card }> {
+): Promise<
+  { card: Card; followUp?: { title: string; description: string }; reply?: Record<string, unknown> } | { error: string; card?: Card }
+> {
   const sql = sender.sql;
   const slug = sender.companySlug;
   const row = getCard(sql, id);
   if (!row) return { error: "Card not found" };
   if (row.status !== "pending") return { error: `This card was already handled (${row.status}).`, card: formatCard(row, slug) };
+  const founderAction = cardActionOf(row);
+  if (founderAction) return decideActionCard(sql, slug, row, founderAction, action, actions);
   if (!["approve", "reject", "done"].includes(action)) return { error: "action must be approve, reject or done" };
   if (row.kind === "post" && action === "approve") {
     return { error: "A post is marked done once the founder posted it (action done), or rejected. You can't post it yourself." };
@@ -358,26 +409,6 @@ export async function decideCard(
     )].length > 0;
   const card = () => formatCard(getCard(sql, id), slug);
   const raced = () => ({ error: "This card was just handled by someone else.", card: card() });
-
-  // ----- Cards whose approval does something (payload._action) -----
-  const cardAction = typeof (next.payload as any)._action === "string" ? String((next.payload as any)._action) : "";
-  if (cardAction && action !== "reject") {
-    const run = actions?.[cardAction];
-    if (!run || action !== "approve") return { error: "Only the founder can decide this card, on the dashboard (approve or reject)." };
-    if (!move("pending", "approved", reply || null)) return raced();
-    let out: { result: string } | { error: string };
-    try {
-      out = run(next.payload);
-    } catch (e) {
-      out = { error: `That didn't work: ${String((e as Error)?.message || e).slice(0, 300)}` };
-    }
-    if ("error" in out) {
-      move("approved", "pending", out.error.slice(0, 1000));
-      return { error: out.error, card: card() };
-    }
-    move("approved", "approved", out.result.slice(0, 1000));
-    return { card: card() };
-  }
 
   if (row.kind === "email_reply" && action === "approve") {
     if (!move("pending", "sending", null)) return raced();
@@ -413,6 +444,53 @@ export async function decideCard(
         }
       : undefined;
   return { card: card(), followUp };
+}
+
+/** Approve or reject a founder-only card. The card is claimed first
+ *  (pending -> sending), so it runs once; a failure puts it back to pending
+ *  with the error (or closes it), a success stores the result. */
+async function decideActionCard(
+  sql: any,
+  slug: string,
+  row: any,
+  name: string,
+  action: string,
+  actions?: CardActions
+): Promise<{ card: Card; reply?: Record<string, unknown> } | { error: string; card?: Card }> {
+  const id = row.id as string;
+  if (!actions) return { error: "Only the founder can decide this card, on the dashboard." };
+  const move = (from: string, status: string, result: string | null) =>
+    [...sql.exec(
+      "UPDATE card SET status = ?, decided_at = ?, result = ? WHERE id = ? AND status = ? RETURNING id",
+      status,
+      status === "pending" || status === "sending" ? null : new Date().toISOString(),
+      result,
+      id,
+      from
+    )].length > 0;
+  const card = () => formatCard(getCard(sql, id), slug);
+  const raced = () => ({ error: "This card was just handled by someone else.", card: card() });
+  if (action === "reject") return move("pending", "rejected", null) ? { card: card() } : raced();
+  if (action !== "approve") return { error: "action must be approve or reject" };
+  const run = actions[name];
+  if (!run) return { error: "This card can't be approved here." };
+  let payload: Record<string, unknown> = {};
+  try {
+    payload = JSON.parse(row.payload || "{}");
+  } catch {}
+  if (!move("pending", "sending", null)) return raced();
+  let out: CardActionDone | CardActionFailed;
+  try {
+    out = await run(payload);
+  } catch (e) {
+    out = { error: `That didn't work: ${String((e as Error)?.message || e).slice(0, 300)}` };
+  }
+  if ("error" in out) {
+    move("sending", out.close ? "rejected" : "pending", out.error.slice(0, 1000));
+    return { error: out.error, card: card() };
+  }
+  move("sending", out.status || "approved", out.result.slice(0, 1000));
+  return { card: card(), ...(out.reply ? { reply: out.reply } : {}) };
 }
 
 // ---------- For the AI ----------
