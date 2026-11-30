@@ -12,6 +12,9 @@
 //   script parses.
 // - Text from the AI, visitors and email is escaped (no raw <script> or
 //   attribute break-outs).
+// - The Secrets card (name and value only, where each key was used) and the
+//   AI's "Add key" card in "Needs you": same HTML on both sides, the AI's
+//   reason escaped, never a value.
 // - Every inline <script> of the rendered dashboard parses.
 import { build } from "esbuild";
 import { mkdtempSync, writeFileSync, rmSync } from "node:fs";
@@ -32,6 +35,8 @@ writeFileSync(
     `export { domainPageHTML } from ${JSON.stringify(join(root, "src/pages/domain-page.ts"))};`,
     `export { buildGuide } from ${JSON.stringify(join(root, "src/domain-guide.ts"))};`,
     `export * from ${JSON.stringify(join(root, "src/pages/secrets-card.ts"))};`,
+    `export { needsYouHTML, NEEDS_YOU_SCRIPT } from ${JSON.stringify(join(root, "src/pages/needs-you.ts"))};`,
+    `export { REPOS_SCRIPT } from ${JSON.stringify(join(root, "src/pages/repos.ts"))};`,
     `export { dashboardHTML } from ${JSON.stringify(join(root, "src/pages/dashboard.ts"))};`
   ].join("\n")
 );
@@ -63,7 +68,9 @@ const client = new Function(
    ${m.EMAIL_BOX_SCRIPT}
    ${m.SIDE_PANEL_SCRIPT}
    ${m.SECRETS_SCRIPT}
-   return { renderAnalyticsPanel: renderAnalyticsPanel, renderAppsColumn: renderAppsColumn, renderEmailBox: renderEmailBox, renderTasksPane: renderTasksPane, renderRoutinesPane: renderRoutinesPane, renderDocumentsPane: renderDocumentsPane, renderSecrets: renderSecrets, sideReposLogin: sideReposLogin };`
+   ${m.NEEDS_YOU_SCRIPT}
+   ${m.REPOS_SCRIPT}
+   return { renderAnalyticsPanel: renderAnalyticsPanel, renderAppsColumn: renderAppsColumn, renderEmailBox: renderEmailBox, renderTasksPane: renderTasksPane, renderRoutinesPane: renderRoutinesPane, renderDocumentsPane: renderDocumentsPane, renderSecrets: renderSecrets, renderNeedsYou: renderNeedsYou, sideReposLogin: sideReposLogin };`
 )();
 
 const EVIL = `"><script>alert(1)</script><img src=x onerror=alert(2)>'`;
@@ -416,23 +423,40 @@ check("documents pane: no documents, still the Repos link", m.documentsPaneHTML(
 check("documents pane: the side panel passes the repos", m.sidePanelHTML({ documents, tasks: [], repos }, "c1", BASE).includes(`href="${href("booking")}"`));
 
 // The Secrets card: same HTML on both sides, escaped, never a value
+const NOW = Date.parse(t);
 const secretList = [
-  { name: "REMOVEBG_KEY", hosts: ["api.remove.bg"], setAt: t },
-  { name: EVIL, hosts: [EVIL, "api.example.com"], setAt: EVIL }
+  { name: "RESEND_KEY", setAt: t, usedWith: [{ host: "api.resend.com", at: new Date(NOW - 2 * 3600e3).toISOString() }, { host: "api.example.com", at: new Date(NOW - 3 * 86400e3).toISOString() }], apps: ["mailer"] },
+  { name: EVIL, setAt: EVIL, usedWith: [{ host: EVIL, at: EVIL }], apps: [EVIL] },
+  { name: "NEW_KEY", setAt: t, usedWith: [], apps: [] }
 ];
 for (const [name, list] of Object.entries({ none: [], some: secretList })) {
-  const s = m.secretsHTML(list);
-  const c = client.renderSecrets(list);
+  const s = m.secretsHTML(list, NOW);
+  const c = client.renderSecrets(list, NOW);
   check(`secrets card parity: ${name}`, s === c, s === c ? "" : firstDiff(s, c));
   check(`secrets card escaping: ${name}`, !s.includes("<script>alert") && !s.includes("<img src=x") && !s.includes(`"><script`), s);
 }
-check("secrets card: hosts, date and the form", m.secretsHTML(secretList).includes("for api.remove.bg") && m.secretsHTML(secretList).includes("set on 2026-11-30") && m.secretsHTML([]).includes('type="password"'));
+const card = m.secretsHTML(secretList, NOW);
+check("secrets card: date, where it was used, the apps", card.includes("set on 2026-11-30") && card.includes("Used with api.resend.com, 2 h ago; api.example.com, 3 days ago") && card.includes("Apps that get it: mailer") && card.includes("Not sent anywhere yet"));
+check("secrets card: the form has a name and a password field, no host field", m.secretsHTML([]).includes('type="password"') && m.secretsHTML([]).includes('name="name"') && !m.secretsHTML([]).includes('name="hosts"') && !/host it is for/i.test(m.secretsHTML([])) && !m.SECRETS_SCRIPT.includes("hosts"));
 check("secrets card: never a value field in a row", !m.secretsHTML([{ ...secretList[0], value: "sk_live_SHOULD_NOT_SHOW" }]).includes("SHOULD_NOT_SHOW"));
+check("secrets card: relative times", m.agoText(new Date(NOW - 30e3).toISOString(), NOW) === "just now" && m.agoText(new Date(NOW - 5 * 60e3).toISOString(), NOW) === "5 min ago" && m.agoText(new Date(NOW - 86400e3).toISOString(), NOW) === "1 day ago");
+
+// The AI's "Add key" card (requestSecret): the name, its reason escaped, a
+// password field that posts to the Secrets endpoint; never a value
+const keyCard = (o) => ({ id: "k1", kind: "secret_request", title: "Add the key RESEND_KEY", body: "To send email with Resend", payload: { name: "RESEND_KEY", _action: "add_secret" }, status: "pending", origin: "operator", created_at: t, decided_at: null, result: null, ...o });
+const keyCards = [keyCard({}), keyCard({ id: EVIL.replace(/'/g, ""), title: EVIL.replace(/'/g, ""), body: EVIL.replace(/'/g, ""), payload: { name: EVIL.replace(/'/g, ""), _action: "add_secret", value: "sk_live_SHOULD_NOT_SHOW" } })];
+const ks = m.needsYouHTML(keyCards);
+const kc = client.renderNeedsYou(keyCards);
+check("add-key card parity", ks === kc, ks === kc ? "" : firstDiff(ks, kc));
+check("add-key card: the AI's reason, title and name are escaped", !ks.includes("<script>alert") && !ks.includes("<img src=x") && !ks.includes(`"><script`) && ks.includes("To send email with Resend"), ks);
+check("add-key card: a password field and Save, posted by secretCardSave", ks.includes('type="password"') && ks.includes('autocomplete="off" data-1p-ignore data-lpignore="true"') && ks.includes("Save key") && ks.includes('onsubmit="return secretCardSave(event, this)"') && ks.includes('data-secret="RESEND_KEY"'));
+check("add-key card: never a value, not even one put in the payload", !ks.includes("SHOULD_NOT_SHOW") && !kc.includes("SHOULD_NOT_SHOW") && !/value="[^"]/.test(ks.split('id="card-secret-k1"')[1]?.split(">")[0] || ""));
+check("add-key card: saves to the Secrets endpoint", /function secretCardSave[\s\S]*?'\/secrets'[\s\S]*?name: name, value:/.test(m.NEEDS_YOU_SCRIPT));
 
 // The whole page: every inline script parses
 const company = { id: "c1", user_id: "u1", name: "Acme </script>", slug: "acme", description: null, method: "describe", source_input: null, created_at: t, active: 1 };
 for (const [label, sub] of [["subscribed", true], ["free", false]]) {
-  const data = { documents, tasks, chat: [], emails, logs: [], site, cards: [], repos: [{ name: "booking", folder: "apps/booking", last_commit: "a".repeat(40), last_message: "x", last_commit_at: t, public: false }], apps: cases.everything.apps, signups: cases.everything.signups, customDomains: cases.everything.domains, secrets: secretList };
+  const data = { documents, tasks, chat: [], emails, logs: [], site, cards: keyCards, repos: [{ name: "booking", folder: "apps/booking", last_commit: "a".repeat(40), last_message: "x", last_commit_at: t, public: false }], apps: cases.everything.apps, signups: cases.everything.signups, customDomains: cases.everything.domains, secrets: secretList };
   const html = m.dashboardHTML("Jane", [company], company, data, "openpolsia.com", { hasActiveSubscription: sub, taskCredits: 50, tasksUsed: 0, subscribedCompanyCount: 1, nextSwitchAt: null });
   const scripts = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)].map((x) => x[1]);
   let ok = scripts.length > 0;

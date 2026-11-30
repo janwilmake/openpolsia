@@ -17,9 +17,20 @@
 //   a custom domain (domains.ts)                            production or preview
 //
 // Each deploy is a snapshot (app_version + app_file): editing the documents
-// afterwards changes nothing until the next deploy. Apps get no bindings and
-// no secrets; their fetch() goes through AppGateway (public https only, plus
-// the OpenPolsia images API, see image-transform.ts).
+// afterwards changes nothing until the next deploy. Apps get no bindings;
+// their fetch() goes through AppGateway (public https only, plus the
+// OpenPolsia images API, see image-transform.ts).
+//
+// Secrets (secrets.ts): a worker app gets the company secrets named in its
+// settings file, apps/<app>/openpolsia.json {"secrets": ["RESEND_KEY"]}, as
+// plain strings in its env (env.RESEND_KEY), like Cloudflare Workers
+// secrets. deployApp checks the file (valid, the names exist); the values
+// are decrypted when the sandbox starts, never stored with the version. The
+// sandbox id includes a hash of those secrets' dates, so a replaced or
+// deleted secret takes effect on the next request without a deploy (a
+// running database facet is restarted for it). Values are masked in what
+// OpenPolsia keeps or shows of an app: the last error, the failure metric,
+// testApp and queryAppDb results. The settings file is never served.
 
 import { WorkerEntrypoint } from "cloudflare:workers";
 import { tool } from "ai";
@@ -32,7 +43,8 @@ import { createCard, wrapUntrusted, type CardActions } from "./cards";
 import { reserveDailyCount } from "./mail";
 import { reserveDailyLimit } from "./caps";
 import { handleImageTransform, isImageTransformUrl } from "./image-transform";
-import { NET_LIMITS } from "./net-guard";
+import { NET_LIMITS, makeMasker } from "./net-guard";
+import { secretNameError, secretNames, secretsVersion, secretValues, maskValues, maskVersion, MAX_SECRETS } from "./secrets";
 import { MAX_SAVED_DOC_BYTES } from "./bash-sandbox";
 import {
   RUNTIME_VERSION,
@@ -48,6 +60,8 @@ import {
   servableFiles,
   readOnlyQueryError,
   isServerModule,
+  isPrivateFile,
+  APP_SETTINGS_FILE,
   signupFormCount,
   syncHash,
   SIGNUP_WORKER_TEMPLATE
@@ -514,13 +528,51 @@ export function missingImports(files: { path: string; content: string }[]): { fi
   return out;
 }
 
+/** apps/<app>/openpolsia.json: {"secrets": ["NAME", ...]} (the secrets the
+ *  app gets in its env). Only "secrets" is read; anything else is refused,
+ *  so a typo doesn't pass silently. */
+export function parseAppSettings(content: string): { secrets: string[] } | { error: string } {
+  const example = `{"secrets": ["RESEND_KEY"]}`;
+  let j: unknown;
+  try {
+    j = JSON.parse(content);
+  } catch {
+    return { error: `${APP_SETTINGS_FILE} is not valid JSON. Write it like ${example}.` };
+  }
+  if (!j || typeof j !== "object" || Array.isArray(j)) return { error: `${APP_SETTINGS_FILE} must be an object, like ${example}.` };
+  const extra = Object.keys(j).filter((k) => k !== "secrets");
+  if (extra.length) return { error: `${APP_SETTINGS_FILE} has unknown keys (${extra.slice(0, 5).join(", ")}); only "secrets" is read, like ${example}.` };
+  const list = (j as { secrets?: unknown }).secrets ?? [];
+  if (!Array.isArray(list) || list.some((x) => typeof x !== "string")) return { error: `"secrets" in ${APP_SETTINGS_FILE} must be a list of secret names, like ${example}.` };
+  const names = [...new Set(list.map((x: string) => x.trim()))];
+  const bad = names.filter((n) => secretNameError(n));
+  if (bad.length) return { error: `${APP_SETTINGS_FILE}: ${bad.slice(0, 3).map((n) => JSON.stringify(n)).join(", ")} ${bad.length === 1 ? "isn't a secret name" : "aren't secret names"} (capital letters, digits and _, as in listSecrets).` };
+  if (names.length > MAX_SECRETS) return { error: `${APP_SETTINGS_FILE} lists ${names.length} secrets; at most ${MAX_SECRETS}.` };
+  return { secrets: names };
+}
+
+/** Every string in a value (an object, an array, a string) passed through
+ *  f; a number too (an all-digit key stored as INTEGER), which becomes the
+ *  masked string only when f changed it. */
+function mapStrings(v: unknown, f: (s: string) => string): unknown {
+  if (typeof v === "string") return f(v);
+  if (typeof v === "number" || typeof v === "bigint") {
+    const t = String(v);
+    const m = f(t);
+    return m === t ? v : m;
+  }
+  if (Array.isArray(v)) return v.map((x) => mapStrings(x, f));
+  if (v && typeof v === "object") return Object.fromEntries(Object.entries(v).map(([k, x]) => [f(k), mapStrings(x, f)]));
+  return v;
+}
+
 /** "Working on files" for the system prompt: which way to take for a file
  *  job that plain bash can't do. A tool app is an ordinary worker app that
  *  is never put live: its preview needs the token, and the AI's own curl
  *  to it isn't counted as a visit (serveForCompany). */
 export function fileWorkGuide(paid: boolean, slug: string): string {
   const mb = (n: number) => `${Math.round((n / 1024 / 1024) * 10) / 10} MB`;
-  const research = "find an external API with webSearch and suggest 1-3 concrete options to the founder (what it costs, which API key they add under Secrets), then do it with curl";
+  const research = "find an external API with webSearch and suggest 1-3 concrete options to the founder (what it costs, which API key it needs), ask for the key with requestSecret, then do it with curl";
   if (!paid) {
     return `Working on files (do it without asking first when it fits):
 1. bash (sed, awk, jq, base64, curl) and, for images, the images API.
@@ -673,8 +725,66 @@ export class CompanyApps {
   private paidCache: { value: boolean; at: number } | null = null;
   private failureRecordedAt = new Map<string, number>();
   private signupCache = new Map<string, { at: number; value: SignupSummary | null }>();
+  /** Database facet -> the sandbox id it was started from: a new id (a
+   *  replaced secret, a plan change) restarts it */
+  private facetStartedFrom = new Map<string, string>();
+  private maskCache: { version: string; mask: (text: string) => string; values: string[] } | null = null;
 
   constructor(private o: AppsHostOptions) {}
+
+  /** Masks the company's secret values (all of them, in their usual
+   *  encodings, and values replaced or deleted in the last 30 days) in text
+   *  OpenPolsia keeps or shows from an app. Take it after the app answered,
+   *  so a key changed meanwhile is in it. */
+  async masker(): Promise<(text: string) => string> {
+    let version = "";
+    try {
+      version = maskVersion(this.sql);
+    } catch {}
+    if (!version || version === "|") return (t) => t;
+    if (this.maskCache?.version === version) return this.maskCache.mask;
+    let mask: (text: string) => string = (t) => t;
+    let values: string[] = [];
+    try {
+      const all = await maskValues(this.sql, this.o.env.BETTER_AUTH_SECRET, await this.o.companyId());
+      values = Object.values(all);
+      mask = makeMasker(all);
+    } catch (e) {
+      console.error("apps: secrets for masking not loaded", String(e).slice(0, 200));
+    }
+    this.maskCache = { version, mask, values };
+    return mask;
+  }
+
+  /** Extra bytes to read past a cut, so a key that straddles it is still
+   *  whole (and masked) before cutting: its longest encoded form. Call
+   *  after masker(). */
+  private maskMargin(): number {
+    const longest = Math.max(0, ...(this.maskCache?.values || []).map((v) => v.length));
+    return longest ? longest * 12 + 64 : 0;
+  }
+
+  /** Text the app itself cut ("..." at the end, as queryAppDb cells longer
+   *  than 2000 characters are): a start of a key (4+ characters) right
+   *  before the cut is masked too. Call after masker(). */
+  private maskCutTail(text: string): string {
+    if (!text.endsWith("...")) return text;
+    const head = text.slice(0, -3);
+    for (const v of this.maskCache?.values || []) {
+      for (let n = Math.min(v.length - 1, head.length); n >= 4; n--) {
+        if (head.endsWith(v.slice(0, n))) return head.slice(0, -n) + "[secret]...";
+      }
+    }
+    return text;
+  }
+
+  /** The secrets a version lists in its settings file (checked at deploy). */
+  private secretsOf(v: VersionRow): string[] {
+    const f = this.file(v, APP_SETTINGS_FILE);
+    if (!f) return [];
+    const parsed = parseAppSettings(f.content);
+    return "secrets" in parsed ? parsed.secrets : [];
+  }
 
   private get sql() {
     return this.o.sql;
@@ -826,7 +936,8 @@ export class CompanyApps {
   import { DurableObject } from "cloudflare:workers";
   export class App extends DurableObject { async fetch(request) { this.ctx.storage.sql.exec("CREATE TABLE IF NOT EXISTS ..."); const rows = this.ctx.storage.sql.exec("SELECT ...").toArray(); ... } }
   Images in the folder (images/<name>.jpg) are always served as files, before the app runs. import { serveFiles } from "./__openpolsia.js" gives a function that serves the other files of the folder like a static app (serveFiles(request)); .js files with import/export are never served.
-  The app sees the full request URL. It has no access to company data, email or keys, and fetch() only reaches public https:// addresses (not openpolsia.com), plus the images API (POST https://openpolsia.com/api/images/transform?width=400&format=webp with an image as the body; the same options as in bash). Each request has limited CPU time and at most ${APP_LIMITS.subRequests} fetches. Read its database with queryAppDb (read-only).
+  Keys: list the names in apps/<name>/openpolsia.json, {"secrets": ["RESEND_KEY"]}, and read env.RESEND_KEY (fetch(request, env), or this.env in class App); never write a key into a file, a response or a log. Missing key: requestSecret.
+  The app sees the full request URL. It has no access to company data or email, and fetch() only reaches public https:// addresses (not openpolsia.com), plus the images API (POST https://openpolsia.com/api/images/transform?width=400&format=webp with an image as the body; the same options as in bash). Each request has limited CPU time and at most ${APP_LIMITS.subRequests} fetches. Read its database with queryAppDb (read-only).
 - Sign-ups (waitlist, early access, contact form): a form saves nothing on its own. Make the app a worker with exactly this apps/<name>/index.js, and let every form post to /signup:
 ${SIGNUP_WORKER_TEMPLATE.replace(/^/gm, "    ").trimEnd()}
   The form: <form method="post" action="/signup"> with <input type="email" name="email" required>, optional fields such as name and message, and a submit button (no JavaScript needed; the visitor gets a thank-you page). Sign-ups land in the signups table of the app's database (email, name, message, fields as JSON, page, ref, created_at; one row per email, at most 5 per visitor a day). Read them with queryAppDb, e.g. SELECT email, name, created_at FROM signups ORDER BY id DESC LIMIT 50.`
@@ -911,6 +1022,24 @@ Current apps:${lines ? "\n" + lines : " (none yet: the website appears here afte
       return {
         error: `${prefix} has no index.js (worker app) or index.html (static app). Files found: ${files.slice(0, 10).map((f) => f.path).join(", ")}.`
       };
+    }
+    // The settings file: which secrets the app gets (they must exist)
+    let appSecrets: string[] = [];
+    const settings = byPath.get(APP_SETTINGS_FILE);
+    if (settings !== undefined) {
+      const parsed = parseAppSettings(settings);
+      if ("error" in parsed) return { error: `${prefix}${parsed.error}` };
+      appSecrets = parsed.secrets;
+      if (appSecrets.length && kind !== "worker") {
+        return { error: `${prefix}${APP_SETTINGS_FILE} lists secrets, but only worker apps (index.js) get them: a static app's files are public. Make it a worker app, or remove the file.` };
+      }
+      const have = secretNames(this.sql);
+      const missing = appSecrets.filter((n) => !have.includes(n));
+      if (missing.length) {
+        return {
+          error: `${prefix}${APP_SETTINGS_FILE} lists secrets that don't exist: ${missing.join(", ")}. Ask the founder for ${missing.length === 1 ? "it" : "each"} with requestSecret (never ask for a key in chat), then deploy again. Existing secrets: ${have.join(", ") || "none"}.`
+        };
+      }
     }
     let hasAppClass = false;
     if (kind === "worker") {
@@ -1013,6 +1142,7 @@ Current apps:${lines ? "\n" + lines : " (none yet: the website appears here afte
       name,
       kind,
       database: hasAppClass,
+      ...(appSecrets.length ? { secrets: appSecrets, secretsNote: "In the app's env as plain strings (env.NAME); a replaced key takes effect without a deploy." } : {}),
       previewUrl: appUrl(name, slug, "preview", this.app(name)?.preview_token),
       previewNote: "The preview address is secret: give it only to the founder.",
       version: { id, created_at: now, files: files.length, bytes }
@@ -1410,7 +1540,8 @@ Current apps:${lines ? "\n" + lines : " (none yet: the website appears here afte
       }
       return { response: await this.runWorker(a, env, v, request), kind: "worker" };
     } catch (e) {
-      const message = String((e as Error)?.stack || (e as Error)?.message || e).slice(0, 1000);
+      // The app's own text: it may hold a secret from its env
+      const message = (await this.masker())(String((e as Error)?.stack || (e as Error)?.message || e)).slice(0, 1000);
       await this.recordError(name, env, message);
       return { response: page(500, "This app ran into an error", "Something went wrong in this app. Please try again later."), error: message, kind: v.kind, exception: true };
     }
@@ -1448,7 +1579,8 @@ Current apps:${lines ? "\n" + lines : " (none yet: the website appears here afte
       return page(400, "Bad request", "This address isn't valid.");
     }
     const candidates = !path || path.endsWith("/") ? [path + "index.html"] : [path, path + ".html", path + "/index.html"];
-    const servable = (f: { path: string; content: string } | undefined) => (f && opts.filesOnly && isServerModule(f.path, f.content) ? undefined : f);
+    const servable = (f: { path: string; content: string } | undefined) =>
+      !f || isPrivateFile(f.path) || (opts.filesOnly && isServerModule(f.path, f.content)) ? undefined : f;
     let file: { path: string; content: string } | undefined;
     for (const c of candidates) if ((file = servable(this.file(v, c)))) break;
     // A form of the old website that sends with GET (no method): the email
@@ -1486,11 +1618,17 @@ Current apps:${lines ? "\n" + lines : " (none yet: the website appears here afte
     const name = a.name;
     const companyId = await this.o.companyId();
     const tier = await this.tier();
-    // One sandbox per company, app, environment, version, plan and runtime:
-    // preview and live never share memory, and a plan change gets new
-    // gateway limits
-    const id = `${companyId}:${name}:${env}:${v.hash}:${tier}:${RUNTIME_VERSION}`;
-    const worker = loader.get(id, () => {
+    // The secrets it gets: their dates (hashed) are part of the id, so a
+    // replaced or deleted secret starts a new sandbox
+    // Synchronous from here to the facet's check-and-set below, so two
+    // requests around a secret change can't restart it back and forth
+    const wanted = this.secretsOf(v);
+    const secretsTag = wanted.length ? `:s${syncHash([secretsVersion(this.sql, wanted)])}` : "";
+    // One sandbox per company, app, environment, version, plan, runtime and
+    // secrets: preview and live never share memory, and a plan change gets
+    // new gateway limits
+    const id = `${companyId}:${name}:${env}:${v.hash}:${tier}:${RUNTIME_VERSION}${secretsTag}`;
+    const worker = loader.get(id, async () => {
       const files = this.files(v);
       const modules: AppWorkerCode["modules"] = {};
       for (const f of files) {
@@ -1503,11 +1641,13 @@ Current apps:${lines ? "\n" + lines : " (none yet: the website appears here afte
         modules[RUNTIME_MODULE] = { js: runtimeModuleSource(servableFiles(files)) };
       }
       if (v.has_app_class) modules[WRAPPER_MODULE] = { js: wrapperSource(MAX_APP_DB_BYTES, HARD_APP_DB_BYTES) };
+      // Decrypted only here, for this sandbox (a deleted one is left out)
+      const secretEnv = wanted.length ? await secretValues(this.sql, this.o.env.BETTER_AUTH_SECRET, companyId, wanted) : {};
       return {
         compatibilityDate: APP_COMPAT_DATE,
         mainModule: v.has_app_class ? WRAPPER_MODULE : "index.js",
         modules,
-        env: {},
+        env: { ...secretEnv },
         globalOutbound: this.gateway(companyId, name, tier),
         limits: { ...APP_LIMITS }
       };
@@ -1518,7 +1658,19 @@ Current apps:${lines ? "\n" + lines : " (none yet: the website appears here afte
     else {
       const facets = this.state.facets;
       if (!facets) throw new Error("Apps with a database (class App) aren't available here: Durable Object facets are missing.");
-      const facet = facets.get(this.facetName(a, env), () => ({ class: worker.getDurableObjectClass("App") }));
+      // A running facet keeps the class (and env) it started with: restart
+      // it when the sandbox changed (e.g. a replaced secret)
+      const facetName = this.facetName(a, env);
+      const before = this.facetStartedFrom.get(facetName);
+      if (before !== undefined && before !== id) {
+        try {
+          facets.abort(facetName, new Error("This app's settings changed."));
+        } catch (e) {
+          console.error("apps: facet abort failed", String(e).slice(0, 200));
+        }
+      }
+      this.facetStartedFrom.set(facetName, id);
+      const facet = facets.get(facetName, () => ({ class: worker.getDurableObjectClass("App") }));
       res = await facet.fetch(request);
       const reported = Number(res.headers.get(DB_BYTES_HEADER));
       if (Number.isFinite(reported) && reported >= 0) this.noteDbBytes(a, env, reported);
@@ -1564,7 +1716,8 @@ Current apps:${lines ? "\n" + lines : " (none yet: the website appears here afte
     return make({ props: { companyId, app, tier } });
   }
 
-  private async recordError(name: string, env: AppEnv, message: string) {
+  private async recordError(name: string, env: AppEnv, raw: string) {
+    const message = (await this.masker())(raw);
     console.error("app failed", name, env, message.slice(0, 300));
     this.sql.exec(
       "UPDATE app SET last_error = ?, last_error_at = ?, last_error_env = ? WHERE name = ?",
@@ -1604,9 +1757,12 @@ Current apps:${lines ? "\n" + lines : " (none yet: the website appears here afte
     try {
       const res = await this.runWorker(a, env, v, req);
       const data = (await res.json().catch(() => ({ error: `The app answered ${res.status} without JSON.` }))) as Record<string, unknown>;
-      return { app: a.name, env, ...data };
+      // Rows the app stored may hold a secret value (also as a number, or
+      // cut by the app at 2000 characters): masked like everywhere
+      const mask = await this.masker();
+      return { app: a.name, env, ...(mapStrings(data, (t) => this.maskCutTail(mask(t))) as Record<string, unknown>) };
     } catch (e) {
-      return { error: String((e as Error)?.message || e).slice(0, 300) };
+      return { error: (await this.masker())(String((e as Error)?.message || e)).slice(0, 300) };
     }
   }
 
@@ -1674,16 +1830,24 @@ Current apps:${lines ? "\n" + lines : " (none yet: the website appears here afte
           const { response, error } = await this.serve(a.name, "preview", req);
           const type = response.headers.get("content-type") || "";
           const textual = !type || /^(text\/|application\/(json|javascript|xml|manifest)|image\/svg)/i.test(type);
-          const body = textual ? await readPrefix(response, TEST_BODY_BYTES) : { text: `(binary ${type})`, truncated: false };
+          // The masker as it is after the app answered; read past the cut
+          // by the longest encoded key, mask, then cut, so a key across the
+          // cut is masked whole
+          const mask = await this.masker();
+          const read = textual ? await readPrefix(response, TEST_BODY_BYTES + this.maskMargin()) : { text: `(binary ${type})`, truncated: false };
           if (!textual) response.body?.cancel().catch(() => {});
+          const masked = textual ? mask(read.text) : read.text;
+          const body = { text: masked.slice(0, TEST_BODY_BYTES), truncated: read.truncated || masked.length > TEST_BODY_BYTES };
+          // What the app returned may echo a secret from its env
+          const location = response.headers.get("location");
           return {
             url,
             status: response.status,
             contentType: type,
-            location: response.headers.get("location") || undefined,
-            body: body.text,
+            location: location ? mask(location) : undefined,
+            body: mask(body.text),
             truncated: body.truncated || undefined,
-            error,
+            error: error ? mask(error) : error,
             ms: Date.now() - started
           };
         })(),
@@ -1691,7 +1855,7 @@ Current apps:${lines ? "\n" + lines : " (none yet: the website appears here afte
       ]);
       return out;
     } catch (e) {
-      return { url, error: String((e as Error)?.message || e), ms: Date.now() - started };
+      return { url, error: (await this.masker())(String((e as Error)?.message || e)), ms: Date.now() - started };
     } finally {
       clearTimeout(timer);
     }
@@ -1707,7 +1871,7 @@ export function appTools(apps: CompanyApps, slug: () => string, onDataChange?: (
       description:
         "Deploy the files of a folder (default apps/<name>/; the website is the app \"site\", folder apps/site/) as a new PREVIEW version of an app, and return its secret preview URL. " +
         "index.js makes a worker app (trial and paid only; plain ES module, no npm, no TypeScript; export default {fetch} or, for a database, export class App extends DurableObject), " +
-        "else index.html makes a static app. The files are copied: later edits need another deploy. Without goLive it never changes the live version: " +
+        "else index.html makes a static app. A worker app gets the secrets named in openpolsia.json ({\"secrets\": [\"RESEND_KEY\"]}) as env.NAME. The files are copied: later edits need another deploy. Without goLive it never changes the live version: " +
         "test with testApp, then promoteApp. goLive: true puts it live right away (for small fixes, or after the founder agreed).",
       inputSchema: z.object({
         name: z.string().describe("App name: 2-30 lowercase letters, digits and single hyphens, e.g. \"booking\"; \"site\" is the website"),

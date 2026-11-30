@@ -20,7 +20,7 @@
 import type { Env } from "./types";
 import { BinaryStrings, ResponseOrigins, bashClientIp, forAppRequest, BASH_DAILY_REQUESTS, createGuardedFetch, makePlaceholder, hostBlockReason, resolveDoh, type NetLogEntry, type Route, type SecretRef } from "./net-guard";
 import { DocsSandbox, type DocStore, type FolderLimit, type SavedFile } from "./bash-sandbox";
-import { listSecrets, secretValues } from "./secrets";
+import { secretNames, secretsVersion, secretValues, maskValues, recordSecretUse } from "./secrets";
 import { reserveDailyLimit } from "./caps";
 import { handleImageTransform, IMAGE_TRANSFORM_PATH } from "./image-transform";
 import { parseAppHost, resolveAppHost, forwardToApp, MAIN_APP, MAX_APP_BYTES, MAX_APP_FILES, MAX_MAIN_APP_BYTES, MAX_MAIN_APP_FILES, type AppTarget, type CompanyApps } from "./apps";
@@ -201,7 +201,7 @@ export function createCompanyBash(o: CompanyBashOptions): CompanyBash {
   const binary = new BinaryStrings();
   const origins = new ResponseOrigins();
   const suffix = [...crypto.getRandomValues(new Uint8Array(5))].map((b) => b.toString(16).padStart(2, "0")).join("");
-  const secrets: SecretRef[] = listSecrets(sql).map((s) => ({ name: s.name, hosts: s.hosts, placeholder: makePlaceholder(s.name, suffix) }));
+  const secrets: SecretRef[] = secretNames(sql).map((name) => ({ name, placeholder: makePlaceholder(name, suffix) }));
   const dns = new Map<string, Promise<string[]>>();
   const limit = BASH_DAILY_REQUESTS[tier];
   const clientIp = bashClientIp(companyId);
@@ -259,13 +259,14 @@ export function createCompanyBash(o: CompanyBashOptions): CompanyBash {
     dailyLimit: limit,
     log: (e) => logNetRequest(sql, companyId, e),
     secrets,
-    // Cheap, before each request with a secret: deleted, changed hosts or
-    // a replaced value are noticed within the run
-    secretState: () => {
-      const now = listSecrets(sql);
-      return { version: now.map((s) => `${s.name}@${s.setAt}`).join(","), hosts: Object.fromEntries(now.map((s) => [s.name, s.hosts])) };
-    },
+    // Cheap, once per curl call: a deleted, added or replaced secret is
+    // noticed within the run
+    secretState: () => ({ version: secretsVersion(sql), names: secretNames(sql) }),
     secretValues: () => secretValues(sql, env.BETTER_AUTH_SECRET, companyId),
+    // Replaced or deleted values (last 30 days) are masked too
+    maskValues: () => maskValues(sql, env.BETTER_AUTH_SECRET, companyId),
+    // Where each secret went (host only), for the Secrets card
+    onSecretUse: (names, host) => recordSecretUse(sql, names, host),
     binary,
     origins
   });
@@ -282,6 +283,14 @@ export function createCompanyBash(o: CompanyBashOptions): CompanyBash {
       return n;
     },
     env: Object.fromEntries(secrets.map((s) => [s.name, s.placeholder])),
+    commandEnv: () => {
+      // A secret added during the run gets its placeholder now (the same
+      // array is the guard's list, so it is filled in too)
+      try {
+        for (const name of secretNames(sql)) if (!secrets.some((s) => s.name === name)) secrets.push({ name, placeholder: makePlaceholder(name, suffix) });
+      } catch {}
+      return Object.fromEntries(secrets.map((s) => [s.name, s.placeholder]));
+    },
     binary,
     origins,
     folderLimit: appFolderLimit,
