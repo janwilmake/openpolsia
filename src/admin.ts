@@ -159,7 +159,7 @@ function taskReport(taskId: string, data: any, full: boolean, extra: Record<stri
     status,
     done: status === "completed" || status === "failed",
     timedOut: "waitedMs" in extra ? status !== "completed" && status !== "failed" : undefined,
-    mode: task ? (task.scope === SUPPORT_SCOPE.read ? "read" : "write") : undefined,
+    mode: !task ? undefined : task.scope === SUPPORT_SCOPE.read ? "read" : task.scope === SUPPORT_SCOPE.done ? "used" : "write",
     task: task ? { title: task.title, description: task.description, created_at: task.created_at, source: task.source, scope: task.scope } : null,
     model: usage?.model ?? null,
     costUsd: usage?.costUsd ?? 0,
