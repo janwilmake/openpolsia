@@ -49,6 +49,7 @@ import {
 } from "./repos";
 import { SECRET_TABLE_SQL, listSecrets, saveSecret, deleteSecret, closeSecretRequests } from "./secrets";
 import { NET_LOG_TABLE_SQL, DOC_REV_SQL, recentNetLog } from "./bash-routes";
+import { GROWTH_ROUTINE, addGrowthRoutine, growthRunContext, trialOrPaidOnly } from "./growth";
 
 const WEEKLY_UPDATE_TITLE = "Weekly update for the founder";
 // The first version, without cards: unchanged copies are updated in ensureInit
@@ -68,8 +69,17 @@ const WEEKLY_UPDATE_DESCRIPTION_V2 = `Send the founder a short update email from
 5. If the website has sign-ups but no way to pay yet, propose a concrete pre-order offer (what the buyer gets, when, for how much) as a decision card, and ask the founder for a payment link.
 Keep it short and specific, and end with a link to their dashboard: https://openpolsia.com/dashboard
 This weekly task runs while the company has an active trial or subscription; the founder can change or delete it.`;
-const WEEKLY_UPDATE_DESCRIPTION = `Send the founder a short update email from the company address to the founder's email address. First propose the actions of point 4 as cards (proposeCard; check listCards so you don't repeat cards that are still waiting), then write the email. Include:
+// The third version (before the growth results came first)
+const WEEKLY_UPDATE_DESCRIPTION_V3 = `Send the founder a short update email from the company address to the founder's email address. First propose the actions of point 4 as cards (proposeCard; check listCards so you don't repeat cards that are still waiting), then write the email. Include:
 1. If cards are waiting for the founder, start with "You have N things waiting for you" (N = the number of cards waiting, including the new ones), name each in one line, and link to their dashboard.
+2. Results of the last 7 days, only from real numbers: getAnalytics (range 7d) for the website (app "site") and each live app (visitors, the top sources and pages, form submissions, which AI crawlers read it, and pages that gave visitors errors, such as 404s worth fixing), compared with the week before; getWebsiteStats for the website's sign-ups. Keep it to a few lines. When there was no traffic, say so in one line and suggest how to get the first visitors; never invent or estimate numbers.
+3. What you did since the last update, in a few bullets.
+4. One to three things the founder can do this week in under 15 minutes each, each as a ready-to-use card: a post with the exact text (kind post) or a decision only they can make (decision).
+5. If the website has sign-ups but no way to pay yet, propose a concrete pre-order offer (what the buyer gets, when, for how much) as a decision card, and ask the founder for a payment link.
+Keep it short and specific, and end with a link to their dashboard: https://openpolsia.com/dashboard
+This weekly task runs while the company has an active trial or subscription; the founder can change or delete it.`;
+const WEEKLY_UPDATE_DESCRIPTION = `Send the founder a short update email from the company address to the founder's email address. First propose the actions of point 4 as cards (proposeCard; check listCards so you don't repeat cards that are still waiting), then write the email. Include:
+1. Lead with growth: the latest week of the document "Growth log" (the Weekly growth routine writes it a few hours earlier), in one or two lines: "Tried X, result Y". Then, if cards are waiting for the founder, "You have N things waiting for you" (N = the number of cards waiting, including the new ones), name each in one line, and link to their dashboard.
 2. Results of the last 7 days, only from real numbers: getAnalytics (range 7d) for the website (app "site") and each live app (visitors, the top sources and pages, form submissions, which AI crawlers read it, and pages that gave visitors errors, such as 404s worth fixing), compared with the week before; getWebsiteStats for the website's sign-ups. Keep it to a few lines. When there was no traffic, say so in one line and suggest how to get the first visitors; never invent or estimate numbers.
 3. What you did since the last update, in a few bullets.
 4. One to three things the founder can do this week in under 15 minutes each, each as a ready-to-use card: a post with the exact text (kind post) or a decision only they can make (decision).
@@ -393,12 +403,13 @@ export class CompanyDO extends DurableObject<Env> {
     }
 
     // Weekly updates the founder didn't change get the current text (cards,
-    // then real analytics numbers)
+    // then real analytics numbers, then the growth results first)
     sql.exec(
-      "UPDATE task SET description = ? WHERE routine = 'weekly_update' AND description IN (?, ?)",
+      "UPDATE task SET description = ? WHERE routine = 'weekly_update' AND description IN (?, ?, ?)",
       WEEKLY_UPDATE_DESCRIPTION,
       WEEKLY_UPDATE_DESCRIPTION_V1,
-      WEEKLY_UPDATE_DESCRIPTION_V2
+      WEEKLY_UPDATE_DESCRIPTION_V2,
+      WEEKLY_UPDATE_DESCRIPTION_V3
     );
 
     // Setup tasks that still wait (or failed) with the old website text
@@ -425,6 +436,11 @@ export class CompanyDO extends DurableObject<Env> {
     if (!(await this.ctx.storage.get("emailRoutineAdded")) && (await this.ctx.storage.get("companyId"))) {
       this.addEmailReplies(3600 * 1000);
       await this.ctx.storage.put("emailRoutineAdded", true);
+    }
+    // ... and the weekly growth routine, a few hours before the weekly update
+    if (!(await this.ctx.storage.get("growthRoutineAdded")) && (await this.ctx.storage.get("companyId"))) {
+      addGrowthRoutine(sql, Date.now(), 24 * 3600 * 1000);
+      await this.ctx.storage.put("growthRoutineAdded", true);
     }
 
     // Recover from interrupted deploys: reset stuck in_progress tasks and reschedule alarm
@@ -694,6 +710,9 @@ export class CompanyDO extends DurableObject<Env> {
       await this.ctx.storage.put("weeklyRoutineAdded", true);
       this.addEmailReplies(3600 * 1000);
       await this.ctx.storage.put("emailRoutineAdded", true);
+      // Weekly growth: a few hours before each weekly update
+      addGrowthRoutine(sql, Date.now(), 2 * 24 * 3600 * 1000);
+      await this.ctx.storage.put("growthRoutineAdded", true);
 
       // The website of a new company is the app "site" from the start
       markNewCompany(sql);
@@ -1479,8 +1498,9 @@ export class CompanyDO extends DurableObject<Env> {
       return;
     }
 
-    // The weekly founder update only runs for trial and paid companies
-    if (task.routine === "weekly_update" && !subscriptionActive) {
+    // The weekly founder update and the weekly growth routine only run for
+    // trial and paid companies
+    if (trialOrPaidOnly(task.routine) && !subscriptionActive) {
       sql.exec(
         "UPDATE task SET status = 'todo', next_run_at = ?, attempts = 0 WHERE id = ?",
         new Date(Date.now() + 7 * 24 * 3600 * 1000).toISOString(),
@@ -1553,7 +1573,18 @@ export class CompanyDO extends DurableObject<Env> {
     try {
       await this.apps.tier();
       this.ensureMainApp();
-      await executeOperatorTask(opCtx, task.id, task.title, task.description);
+      // A growth run gets today's date and its day (for the verdict on day 14)
+      let description = task.description as string;
+      let growthVerdictDue = false;
+      if (task.routine === GROWTH_ROUTINE) {
+        let startedAt = (await this.ctx.storage.get("growthStartedAt")) as number | undefined;
+        if (!startedAt) await this.ctx.storage.put("growthStartedAt", (startedAt = Date.now()));
+        const run = growthRunContext(Date.now(), startedAt, ((await this.ctx.storage.get("growthVerdictAt")) as number | undefined) ?? null);
+        description += "\n\n" + run.text;
+        growthVerdictDue = run.verdictDue;
+      }
+      await executeOperatorTask(opCtx, task.id, task.title, description);
+      if (growthVerdictDue) await this.ctx.storage.put("growthVerdictAt", Date.now());
 
       const intervalMs = this.getRecurrenceMs(task.recurrence);
       if (intervalMs) {
