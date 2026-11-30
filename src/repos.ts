@@ -1077,6 +1077,11 @@ export async function deleteRepo(ctx: RepoCtx, name: string, confirmName?: strin
     const sql = ctx.sql;
     sql.exec("DELETE FROM repo WHERE name = ?", row.name);
     sql.exec("DELETE FROM repo_proxy_token WHERE artifact_name = ?", row.artifact_name);
+    // Waiting cards close. A card being carried out ('sending') finishes on
+    // its own: a restore holds the same lock as this delete, so it is done
+    // before the delete starts; a clone link made meanwhile died with the
+    // repo's tokens, and one approved later answers "The repo no longer
+    // exists."
     sql.exec(
       "UPDATE card SET status = 'rejected', decided_at = ?, result = ? WHERE status = 'pending' AND kind IN (?, ?) AND json_valid(payload) AND json_extract(payload, '$.repo') = ?",
       new Date().toISOString(),

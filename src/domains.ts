@@ -36,8 +36,9 @@ const ACTIVE_REFRESH_MS = 10 * 60_000;
 export interface CustomDomainRow {
   hostname: string;
   company_id: string;
-  /** The app it serves ("site": the website) */
-  app_name: string;
+  /** The app it serves ("site": the website). Always written; NULL only in
+   *  rows from before migration 0023 (see appOfRow) */
+  app_name: string | null;
   /** production or preview */
   env: string;
   token: string;
@@ -245,14 +246,27 @@ export function verificationOf(h: CfCustomHostname) {
 
 // --- D1 ---
 
+// For one release: rows connected before apps had domains may still have
+// app_name NULL (the website) until migration 0023 has run, whichever is
+// deployed first. Every write sets the app. A later cleanup removes this
+// fallback (appOfRow, APP_NAME_SQL) once 0023 is applied.
+
+/** The app a domain row serves ("site" for a row from before 0023). */
+export function appOfRow(row: { app_name?: string | null }): string {
+  return row.app_name || MAIN_APP;
+}
+
+/** SQL for a row's app, with the same fallback. */
+export const APP_NAME_SQL = `IFNULL(app_name, '${MAIN_APP}')`;
+
 /** The app and environment a domain row serves. */
 export function targetOf(row: Pick<CustomDomainRow, "app_name" | "env">): DomainTarget {
-  return { app: row.app_name, env: row.env === "preview" ? "preview" : "production" };
+  return { app: appOfRow(row), env: row.env === "preview" ? "preview" : "production" };
 }
 
 /** The domain of one app environment of a company. */
 export async function getTargetDomain(env: Env, companyId: string, target: DomainTarget): Promise<CustomDomainRow | null> {
-  return env.DB.prepare(`SELECT * FROM custom_domain WHERE company_id = ? AND app_name = ? AND env = ?`)
+  return env.DB.prepare(`SELECT * FROM custom_domain WHERE company_id = ? AND ${APP_NAME_SQL} = ? AND env = ?`)
     .bind(companyId, target.app, target.env)
     .first<CustomDomainRow>();
 }

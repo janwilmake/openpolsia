@@ -12,7 +12,7 @@ import { DOMAIN_PANEL_SCRIPT } from "../src/pages/domain-panel";
 import { buildGuide, detectProvider, guideText, PROVIDERS, TABLE_STEP, type ProviderKey } from "../src/domain-guide";
 import { findZone } from "../src/domain-dns";
 import { isReservedSlug } from "../src/slugs";
-import { connectDomain } from "../src/domains";
+import { connectDomain, targetOf } from "../src/domains";
 import { cleanCfMessage, cleanupOAuthStates, isLockedError, isLockedRecord, zoneIsProof } from "../src/domain-cloudflare";
 
 let failures = 0;
@@ -376,8 +376,13 @@ async function main() {
   ok(log.filter((l) => l.method === "DELETE" && l.url.includes("custom_hostnames")).length - deletesBefore === 2, "both custom hostnames (www and bare) deleted");
 
   console.log("\n# inactive company: warning, then release");
+  // A row from before migration 0023 (app_name NULL)
   sqlite.exec(`INSERT INTO custom_domain (hostname, company_id, app_name, env, token, verified_at, cf_id, status, ssl_status, created_at, updated_at)
-    VALUES ('www.paused.example', 'c3', 'site', 'production', 'tok3', '${ago(9 * DAY)}', 'ch_paused', 'pending', 'pending_validation', '${ago(9 * DAY)}', '${ago(DAY)}')`);
+    VALUES ('www.paused.example', 'c3', NULL, 'production', 'tok3', '${ago(9 * DAY)}', 'ch_paused', 'pending', 'pending_validation', '${ago(9 * DAY)}', '${ago(DAY)}')`);
+  ok(
+    (await getAppDomain(DB, "c3", "site"))?.hostname === "www.paused.example" && targetOf({ app_name: null, env: "production" }).app === "site",
+    "a row with app_name NULL (before migration 0023) is still the website's"
+  );
   hostnames.set("ch_paused", { hostname: "www.paused.example", status: "pending", ssl: "pending_validation" });
   const before3 = emails().length;
   const getsBefore = log.filter((l) => l.url.endsWith("/custom_hostnames/ch_paused") && l.method === "GET").length;

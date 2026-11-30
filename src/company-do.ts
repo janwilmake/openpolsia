@@ -54,7 +54,24 @@ const FILES_CACHE_MS = 30_000;
 
 const WEEKLY_UPDATE_TITLE = "Weekly update for the founder";
 // Earlier texts of the weekly update: unchanged copies get the current text in
-// ensureInit. The third version (before the growth results came first)
+// ensureInit (a later cleanup removes them). The first version, without cards
+const WEEKLY_UPDATE_DESCRIPTION_V1 = `Send the founder a short update email from the company address to the founder's email address. Include:
+1. Results: website visitors, sign-ups and top traffic sources for the last 7 days (use getWebsiteStats); compare with the week before when you can.
+2. What you did since the last update, in a few bullets.
+3. One to three things the founder can do this week in under 15 minutes each, ready to use: for example a post with the exact text and where to post it, a message to send to a specific person or group, or a decision only they can make.
+4. If the website has sign-ups but no way to pay yet, propose a concrete pre-order offer (what the buyer gets, when, for how much) and ask the founder for a payment link.
+Keep it short and specific, and end with a link to their dashboard: https://openpolsia.com/dashboard
+This weekly task runs while the company has an active trial or subscription; the founder can change or delete it.`;
+// The second version (cards; results from getWebsiteStats only)
+const WEEKLY_UPDATE_DESCRIPTION_V2 = `Send the founder a short update email from the company address to the founder's email address. First propose the actions of point 4 as cards (proposeCard; check listCards so you don't repeat cards that are still waiting), then write the email. Include:
+1. If cards are waiting for the founder, start with "You have N things waiting for you" (N = the number of cards waiting, including the new ones), name each in one line, and link to their dashboard.
+2. Results: website visitors, sign-ups and top traffic sources for the last 7 days (use getWebsiteStats); compare with the week before when you can.
+3. What you did since the last update, in a few bullets.
+4. One to three things the founder can do this week in under 15 minutes each, each as a ready-to-use card: a post with the exact text (kind post) or a decision only they can make (decision).
+5. If the website has sign-ups but no way to pay yet, propose a concrete pre-order offer (what the buyer gets, when, for how much) as a decision card, and ask the founder for a payment link.
+Keep it short and specific, and end with a link to their dashboard: https://openpolsia.com/dashboard
+This weekly task runs while the company has an active trial or subscription; the founder can change or delete it.`;
+// The third version (before the growth results came first)
 const WEEKLY_UPDATE_DESCRIPTION_V3 = `Send the founder a short update email from the company address to the founder's email address. First propose the actions of point 4 as cards (proposeCard; check listCards so you don't repeat cards that are still waiting), then write the email. Include:
 1. If cards are waiting for the founder, start with "You have N things waiting for you" (N = the number of cards waiting, including the new ones), name each in one line, and link to their dashboard.
 2. Results of the last 7 days, only from real numbers: getAnalytics (range 7d) for the website (app "site") and each live app (visitors, the top sources and pages, form submissions, which AI crawlers read it, and pages that gave visitors errors, such as 404s worth fixing), compared with the week before; getWebsiteStats for the website's sign-ups. Keep it to a few lines. When there was no traffic, say so in one line and suggest how to get the first visitors; never invent or estimate numbers.
@@ -300,7 +317,13 @@ export class CompanyDO extends DurableObject<Env> {
     sql.exec(DOC_REV_SQL);
     // Tables nothing uses any more: the old website numbers and the record
     // of the website's move into the app "site"
-    sql.exec("DROP TABLE IF EXISTS site_day; DROP TABLE IF EXISTS site_visitor; DROP TABLE IF EXISTS site_ref; DROP TABLE IF EXISTS site_migration");
+    for (const t of ["site_day", "site_visitor", "site_ref", "site_migration"]) {
+      try {
+        sql.exec(`DROP TABLE IF EXISTS ${t}`);
+      } catch (e) {
+        console.error("drop table failed", t, String(e).slice(0, 200));
+      }
+    }
 
     // Migrate: add missing columns
     const migrations: [string, string, string][] = [
@@ -344,8 +367,10 @@ export class CompanyDO extends DurableObject<Env> {
     // Weekly updates the founder didn't change get the current text (growth
     // results first; sign-ups from the apps' own databases)
     sql.exec(
-      "UPDATE task SET description = ? WHERE routine = 'weekly_update' AND description IN (?, ?)",
+      "UPDATE task SET description = ? WHERE routine = 'weekly_update' AND description IN (?, ?, ?, ?)",
       WEEKLY_UPDATE_DESCRIPTION,
+      WEEKLY_UPDATE_DESCRIPTION_V1,
+      WEEKLY_UPDATE_DESCRIPTION_V2,
       WEEKLY_UPDATE_DESCRIPTION_V3,
       WEEKLY_UPDATE_DESCRIPTION_V4
     );

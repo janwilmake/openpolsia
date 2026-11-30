@@ -245,7 +245,7 @@ test("company-do: the weekly founder update leads with the growth results", () =
   assert.ok(first.startsWith("Lead with growth") && first.includes("Growth log") && first.includes("Tried X, result Y"), first.slice(0, 200));
   assert.ok(/You have N things waiting for you/.test(first), "then the cards waiting");
   // unchanged older copies get the new text
-  assert.ok(/WHERE routine = 'weekly_update' AND description IN \([^)]*\)",\s*WEEKLY_UPDATE_DESCRIPTION,\s*WEEKLY_UPDATE_DESCRIPTION_V3,\s*WEEKLY_UPDATE_DESCRIPTION_V4\s*\)/.test(doSrc));
+  assert.ok(/WHERE routine = 'weekly_update' AND description IN \([^)]*\)",\s*WEEKLY_UPDATE_DESCRIPTION,\s*WEEKLY_UPDATE_DESCRIPTION_V1,\s*WEEKLY_UPDATE_DESCRIPTION_V2,\s*WEEKLY_UPDATE_DESCRIPTION_V3,\s*WEEKLY_UPDATE_DESCRIPTION_V4\s*\)/.test(doSrc));
   assert.ok(!m![1].includes("getWebsiteStats"), "sign-ups from queryAppDb (getWebsiteStats is gone)");
 });
 
