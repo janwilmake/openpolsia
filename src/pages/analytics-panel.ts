@@ -78,7 +78,7 @@ export const ANALYTICS_PANEL_SCRIPT = String.raw`
       var html = '<div class="an-panel"><div class="an-controls">' + seg('Period', 'days', [[7, '7 days'], [30, '30 days']])
         + (opts.hasPreview ? seg('Version', 'env', [['production', 'Live'], ['preview', 'Preview']]) : '') + '</div>';
 
-      var any = (t.views || 0) + (t.forms || 0) + (t.ai || 0) + (t.bots || 0) + (t.e4 || 0) + (t.e5 || 0) + (t.exc || 0);
+      var any = (t.views || 0) + (t.forms || 0) + (t.api || 0) + (t.ai || 0) + (t.search || 0) + (t.bots || 0) + (t.e4 || 0) + (t.e5 || 0) + (t.exc || 0);
       if (!any) {
         return html + '<div class="an-empty">No visits ' + (preview ? 'to the preview ' : '') + 'in the last ' + days + ' days yet.'
           + (preview ? '' : ' Share the link in a post or an email to get the first ones.') + '</div></div>';
@@ -89,16 +89,19 @@ export const ANALYTICS_PANEL_SCRIPT = String.raw`
         var pct = Math.round(((cur - prev) / prev) * 100);
         return (pct > 0 ? '↑ ' + pct : pct < 0 ? '↓ ' + (-pct) : '± 0') + '% vs previous ' + days + ' days';
       };
-      var stat = function(n, label, sub) {
-        return '<div><div class="an-stat-n">' + anNum(n) + '</div><div class="an-stat-l">' + label + '</div>' + (sub ? '<div class="an-stat-d">' + sub + '</div>' : '') + '</div>';
+      var stat = function(n, label, sub, plus) {
+        return '<div><div class="an-stat-n">' + anNum(n) + (plus ? '+' : '') + '</div><div class="an-stat-l">' + label + '</div>' + (sub ? '<div class="an-stat-d">' + sub + '</div>' : '') + '</div>';
       };
+      // Errors visitors got (bots' errors are only in the bots list)
       var errors = (t.e4 || 0) + (t.e5 || 0);
       html += '<div class="an-stats">'
-        + stat(t.visitors, 'visitors', delta(t.visitors || 0, p.visitors || 0))
+        + stat(t.visitors, 'visitors', delta(t.visitors || 0, p.visitors || 0), d.visitorsCapped)
         + stat(t.views, 'page views', delta(t.views || 0, p.views || 0))
         + (t.forms ? stat(t.forms, 'form submissions', delta(t.forms, p.forms || 0)) : '')
+        + (t.api ? stat(t.api, 'API calls', delta(t.api, p.api || 0)) : '')
         + stat(t.ai, 'AI crawler requests', delta(t.ai || 0, p.ai || 0))
-        + (errors || t.exc ? stat(errors, 'errors', (t.e5 ? anNum(t.e5) + ' server errors' : '') + (t.exc ? (t.e5 ? ', ' : '') + anNum(t.exc) + ' crashes' : '')) : '')
+        + (t.search ? stat(t.search, 'search engine requests', delta(t.search, p.search || 0)) : '')
+        + (errors || t.exc ? stat(errors, 'errors for visitors', (t.e5 ? anNum(t.e5) + ' server errors' : '') + (t.exc ? (t.e5 ? ', ' : '') + anNum(t.exc) + ' crashes' : '')) : '')
         + '</div>';
 
       // Visitors per day: one bar per day, rounded top, 2px gaps; hover shows the day
@@ -137,7 +140,8 @@ export const ANALYTICS_PANEL_SCRIPT = String.raw`
       var more = list('Where visitors come from', d.sources)
         + list('Top pages', d.pages)
         + list('Countries', d.countries, function(r) { return anEsc(anCountry(r.key)); })
-        + list('Form submissions', d.forms, function(r) { return 'POST ' + anEsc(r.key); });
+        + list('Form submissions', d.forms, function(r) { return 'POST ' + anEsc(r.key); })
+        + list('API calls', d.apiCalls);
       if (d.ai && d.ai.length) {
         more += '<div class="an-sec"><h4>Read by AI and search engines</h4><ul class="an-list">' + d.ai.map(function(a) {
           return '<li style="display:block"><div style="display:flex;justify-content:space-between;gap:8px"><span class="an-k">' + anEsc(a.name)
@@ -146,11 +150,14 @@ export const ANALYTICS_PANEL_SCRIPT = String.raw`
             + '</li>';
         }).join('') + '</ul></div>';
       }
-      more += list('Errors', d.errors && d.errors.map(function(e) { return { key: (e.status ? e.status + ' ' : '') + e.path, n: e.n }; }));
+      more += list('Search engines', d.search && d.search.map(function(a) { return { key: a.name, n: a.n, what: a.what }; }), function(r) {
+        return anEsc(r.key) + (r.what ? ' <span class="an-what">' + anEsc(r.what) + '</span>' : '');
+      });
+      more += list('Errors visitors got', d.errors && d.errors.map(function(e) { return { key: (e.status ? e.status + ' ' : '') + e.path, n: e.n }; }));
       more += list('App crashes', d.exceptions);
-      more += list('Other bots (' + anNum(t.bots) + ' requests)', d.bots);
-      if (more) html += '<details class="an-more" data-an-key="more"><summary>Sources, pages, AI crawlers and errors</summary>' + more + '</details>';
-      return html + '<div class="an-note">Counted without cookies; no IP addresses are stored. Bots and AI crawlers aren&#39;t counted as visitors. Days in UTC.</div></div>';
+      more += list('Other bots (' + anNum(t.bots) + ' requests' + (t.berr ? ', ' + anNum(t.berr) + ' bot requests failed' : '') + ')', d.bots);
+      if (more) html += '<details class="an-more" data-an-key="more"><summary>Sources, pages, crawlers and errors</summary>' + more + '</details>';
+      return html + '<div class="an-note">Counted without cookies; no IP addresses are stored. Bots, AI crawlers and search engines aren&#39;t counted as visitors. Days in UTC.</div></div>';
     }
 
     /** The placeholder of one app's panel (same HTML as analyticsPanelHost on the server). */

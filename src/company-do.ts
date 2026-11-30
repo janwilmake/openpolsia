@@ -3,7 +3,19 @@ import type { Env } from "./types";
 import { runOperator, executeOperatorTask, type OperatorContext, PAID_MODEL, FREE_MODEL } from "./llm-operator";
 import { recordFailure, recordTaskEvent } from "./metrics";
 import { siteSummary, visitorHash } from "./site";
-import { ensureAnalytics, applyHits, hitFrom, analyticsSummary, analyticsTotals, clearAnalytics, validAnalyticsApp, validEnv } from "./analytics";
+import {
+  ensureAnalytics,
+  pruneAnalytics,
+  hitFrom,
+  AnalyticsBuffer,
+  MAX_HITS_PER_BATCH,
+  FLUSH_MS,
+  analyticsSummary,
+  analyticsTotals,
+  clearAnalytics,
+  validAnalyticsApp,
+  validEnv
+} from "./analytics";
 import {
   CARD_TABLE_SQL,
   listCards,
@@ -45,7 +57,7 @@ Keep it short and specific, and end with a link to their dashboard: https://open
 This weekly task runs while the company has an active trial or subscription; the founder can change or delete it.`;
 const WEEKLY_UPDATE_DESCRIPTION = `Send the founder a short update email from the company address to the founder's email address. First propose the actions of point 4 as cards (proposeCard; check listCards so you don't repeat cards that are still waiting), then write the email. Include:
 1. If cards are waiting for the founder, start with "You have N things waiting for you" (N = the number of cards waiting, including the new ones), name each in one line, and link to their dashboard.
-2. Results of the last 7 days, only from real numbers: getAnalytics (range 7d) for the website (app "site") and each live app (visitors, the top sources and pages, form submissions, which AI crawlers read it, and pages that returned errors such as 404s worth fixing), compared with the week before; getWebsiteStats for the website's sign-ups. Keep it to a few lines. When there was no traffic, say so in one line and suggest how to get the first visitors; never invent or estimate numbers.
+2. Results of the last 7 days, only from real numbers: getAnalytics (range 7d) for the website (app "site") and each live app (visitors, the top sources and pages, form submissions, which AI crawlers read it, and pages that gave visitors errors, such as 404s worth fixing), compared with the week before; getWebsiteStats for the website's sign-ups. Keep it to a few lines. When there was no traffic, say so in one line and suggest how to get the first visitors; never invent or estimate numbers.
 3. What you did since the last update, in a few bullets.
 4. One to three things the founder can do this week in under 15 minutes each, each as a ready-to-use card: a post with the exact text (kind post) or a decision only they can make (decision).
 5. If the website has sign-ups but no way to pay yet, propose a concrete pre-order offer (what the buyer gets, when, for how much) as a decision card, and ask the founder for a payment link.
@@ -142,8 +154,9 @@ export class CompanyDO extends DurableObject<Env> {
 
   /** Every app request, once resolved to (app, env) and answered: counted
    *  here, once, for every app and environment (analytics.ts). After the
-   *  response is known and in the background: it never delays or fails the
-   *  response; if counting fails, the visit is just not counted. */
+   *  response is known and in the background, in memory first: it never
+   *  delays or fails the response; if counting fails, the visit is just not
+   *  counted. */
   private onServed(info: ServedInfo) {
     const hit = hitFrom(info.request, info.response, info.app, info.env, { exception: info.exception, country: info.country });
     if (!hit) return;
@@ -154,20 +167,44 @@ export class CompanyDO extends DurableObject<Env> {
           const companyId = ((await this.ctx.storage.get("companyId")) as string) || this.ctx.id.toString();
           hit.visitor = await visitorHash(request, companyId, this.env.BETTER_AUTH_SECRET);
         }
-        this.ensureAnalyticsReady();
-        applyHits(this.ctx.storage.sql, [hit]);
+        if (!this.analyticsBuffer.add(hit)) return;
+        if (this.analyticsBuffer.size >= MAX_HITS_PER_BATCH) this.flushAnalytics();
+        else if (!this.analyticsTimer) this.analyticsTimer = setTimeout(() => this.flushAnalytics(), FLUSH_MS);
       })().catch((e) => console.error("visit count failed", String(e).slice(0, 200)))
     );
   }
 
   private analyticsReady = false;
+  private analyticsBuffer = new AnalyticsBuffer();
+  private analyticsTimer: ReturnType<typeof setTimeout> | null = null;
 
-  /** Analytics tables, and once the move of the old website numbers
-   *  (site_day / site_ref) into them (see analytics.ts). */
-  private ensureAnalyticsReady() {
-    if (this.analyticsReady) return;
-    ensureAnalytics(this.ctx.storage.sql);
-    this.analyticsReady = true;
+  /** Analytics tables, once the move of the old website numbers (site_day /
+   *  site_ref) into them, and the daily retention cleanup (see analytics.ts).
+   *  Never throws: on failure it is tried again next time. */
+  private ensureAnalyticsReady(): boolean {
+    if (this.analyticsReady) return true;
+    try {
+      ensureAnalytics(this.ctx.storage.sql);
+      pruneAnalytics(this.ctx.storage.sql);
+      this.analyticsReady = true;
+    } catch (e) {
+      console.error("analytics setup failed", String(e).slice(0, 200));
+    }
+    return this.analyticsReady;
+  }
+
+  /** Write the counted hits (and run the daily cleanup). Called by the
+   *  timer, when the buffer is full, on the alarm and before numbers are
+   *  read. Never throws: a failed write loses those counts. */
+  private flushAnalytics() {
+    if (this.analyticsTimer) clearTimeout(this.analyticsTimer);
+    this.analyticsTimer = null;
+    if (!this.ensureAnalyticsReady()) return;
+    try {
+      this.analyticsBuffer.flush(this.ctx.storage.sql);
+    } catch (e) {
+      console.error("analytics flush failed", String(e).slice(0, 200));
+    }
   }
 
   /** An app saved a new sign-up (handleSignup in its sandbox). The
@@ -430,6 +467,9 @@ export class CompanyDO extends DurableObject<Env> {
     }
     // The admin migration batch never schedules tasks (see ensureInit)
     await this.ensureInit({ alarms: url.pathname !== "/site-migrate" });
+    // Counted visits are written before anything (the dashboard, the chat,
+    // the stats routes) reads numbers; serving doesn't wait for it
+    if (url.pathname !== "/app-serve" && this.analyticsBuffer.size) this.flushAnalytics();
 
     // DELETE /destroy — wipe all DO data
     if (url.pathname === "/destroy" && request.method === "DELETE") {
@@ -1285,6 +1325,8 @@ export class CompanyDO extends DurableObject<Env> {
 
   async alarm() {
     await this.ensureInit();
+    // Counted visits are written, and old numbers removed (once a day)
+    this.flushAnalytics();
     const sql = this.ctx.storage.sql;
     const now = new Date().toISOString();
 

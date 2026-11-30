@@ -4,93 +4,99 @@
 // One counting path: the worker resolves every company request to (app, env)
 // (resolveCompanyHost: the subdomain is app "site", <app>--<slug> hosts and
 // custom domains their app) and forwards it to the company DO, which serves
-// it and then reports it to onServed (company-do.ts). There, in
-// ctx.waitUntil after the response is known, it becomes a Hit (hitFrom) and
-// is added to aggregates (applyHits); no row per request is kept, and
-// counting never needs another call. Everything is keyed by app name and
-// environment (production, preview).
+// it and then reports it to onServed (company-do.ts). There, after the
+// response is known, it becomes a Hit (hitFrom) and goes into an in-memory
+// AnalyticsBuffer; the buffer is written as one upsert per counter and key
+// (+k) every FLUSH_MS, every MAX_HITS_PER_BATCH hits, on the alarm and
+// before numbers are read. A DO evicted in between loses at most those
+// seconds of counts. Everything is keyed by app name and environment
+// (production, preview).
 //
-// Storage (company DO SQLite), aggregates with bounded retention:
+// Storage (company DO SQLite), aggregates only, kept DAILY_RETENTION_DAYS:
 //   an_day      per app, env and UTC day: human page views, unique visitors,
-//               form submissions, AI crawler and other bot requests, 4xx,
-//               5xx, app exceptions (kept DAILY_RETENTION_DAYS days)
-//   an_hour     the same counters per UTC hour (kept HOURLY_RETENTION_HOURS)
+//               form submissions, API calls, AI crawler, search engine and
+//               other bot requests, human 4xx and 5xx, bot errors, app crashes
 //   an_dim      per app, env, day, kind and key a count: sources (src), pages
 //               (page), countries (country), form submissions (form, path),
-//               AI crawlers (ai), the pages each AI crawler read (aipage,
-//               "<name> <path>"), other bots (bot), errors (err, "<status>
-//               <path>"), app exceptions (exc). At most
+//               API calls (api, "<METHOD> <path>"), AI crawlers (ai) and the
+//               pages each read (aipage, "<name> <path>"), search engines
+//               (search), other bots (bot), human errors (err, "<status>
+//               <path>"), human requests that crashed the app (exc). At most
 //               MAX_KEYS_PER_DAY keys per app, env, day and kind; the rest is
-//               counted under OTHER. Kept DAILY_RETENTION_DAYS days.
+//               counted under OTHER.
 //   an_visitor  today's anonymous visitor hashes (see visitorHash in site.ts:
 //               salted with the day, so they can't be linked across days),
 //               only to count unique visitors; older days are deleted.
 // No IP address, user agent or cookie is stored. Paths are stored without
-// their query string. Everything stored here can come from a visitor
-// (paths, referrers, bot names): escape it when rendering, and tell the AI
-// it is data, not instructions.
+// their query string, with id-like segments masked (cleanPath). Everything
+// stored here can come from a visitor (paths, referrers): escape it when
+// rendering, and wrap it as untrusted for the AI.
 //
 // This file has no imports, so scripts/analytics-test.ts can run it in Node.
 
 export const DAILY_RETENTION_DAYS = 90;
-export const HOURLY_RETENTION_HOURS = 48;
 /** Distinct keys per app, env, day and kind (sources, pages, ...) */
 export const MAX_KEYS_PER_DAY = 100;
 /** Unique visitors counted per app, env and day (a bound on an_visitor rows) */
 export const MAX_VISITORS_PER_DAY = 20_000;
-/** Hits accepted in one applyHits call */
+/** Hits buffered before the buffer is written at once */
 export const MAX_HITS_PER_BATCH = 100;
+/** How long hits wait in memory at most (while the DO stays awake) */
+export const FLUSH_MS = 10_000;
 /** Where keys beyond MAX_KEYS_PER_DAY are counted */
 export const OTHER = "(other)";
 
 /** AI crawlers and assistants, and the search engines whose index feeds AI
- *  answers: named separately in analytics (the "who reads my site" signal).
- *  Matched case-insensitively against the user agent, first match wins, so
- *  longer names come before names they contain. Google-Extended and
- *  Applebot-Extended are robots.txt names (those companies crawl as
- *  Googlebot and Applebot), listed so a user agent that uses them is named. */
-export const AI_AGENTS: { name: string; what: string }[] = [
-  { name: "OAI-SearchBot", what: "OpenAI, for ChatGPT search" },
-  { name: "ChatGPT-User", what: "ChatGPT, opened for a user" },
-  { name: "GPTBot", what: "OpenAI, AI training" },
-  { name: "Claude-SearchBot", what: "Anthropic, for Claude search" },
-  { name: "Claude-User", what: "Claude, opened for a user" },
-  { name: "ClaudeBot", what: "Anthropic, AI training" },
-  { name: "anthropic-ai", what: "Anthropic" },
-  { name: "Perplexity-User", what: "Perplexity, opened for a user" },
-  { name: "PerplexityBot", what: "Perplexity search" },
-  { name: "Google-Extended", what: "Google, Gemini" },
-  { name: "Googlebot", what: "Google Search and AI Overviews" },
-  { name: "Bingbot", what: "Bing Search and Copilot" },
-  { name: "Applebot-Extended", what: "Apple, AI training" },
-  { name: "Applebot", what: "Apple, Siri and Spotlight" },
-  { name: "CCBot", what: "Common Crawl, open data used for AI training" },
-  { name: "Bytespider", what: "ByteDance, AI training" },
-  { name: "Amazonbot", what: "Amazon, Alexa and AI" },
-  { name: "meta-externalagent", what: "Meta, AI training" },
-  { name: "DuckAssistBot", what: "DuckDuckGo, AI answers" },
-  { name: "cohere-ai", what: "Cohere" },
-  { name: "Diffbot", what: "Diffbot, data for AI" },
-  { name: "YouBot", what: "You.com, AI search" }
+ *  answers: named in analytics (the "who reads my site" signal). kind
+ *  "search" are search engines, shown apart. Matched case-insensitively
+ *  against the user agent, first match wins, so longer names come before
+ *  names they contain. Google-Extended and Applebot-Extended are robots.txt
+ *  names (those companies crawl as Googlebot and Applebot), listed so a user
+ *  agent that uses them is named. */
+export const AI_AGENTS: { name: string; what: string; kind: "ai" | "search" }[] = [
+  { name: "OAI-SearchBot", what: "OpenAI, for ChatGPT search", kind: "ai" },
+  { name: "ChatGPT-User", what: "ChatGPT, opened for a user", kind: "ai" },
+  { name: "GPTBot", what: "OpenAI, AI training", kind: "ai" },
+  { name: "Claude-SearchBot", what: "Anthropic, for Claude search", kind: "ai" },
+  { name: "Claude-User", what: "Claude, opened for a user", kind: "ai" },
+  { name: "ClaudeBot", what: "Anthropic, AI training", kind: "ai" },
+  { name: "anthropic-ai", what: "Anthropic", kind: "ai" },
+  { name: "Perplexity-User", what: "Perplexity, opened for a user", kind: "ai" },
+  { name: "PerplexityBot", what: "Perplexity search", kind: "ai" },
+  { name: "Google-Extended", what: "Google, Gemini", kind: "ai" },
+  { name: "Googlebot", what: "Google Search and AI Overviews", kind: "search" },
+  { name: "Bingbot", what: "Bing Search and Copilot", kind: "search" },
+  { name: "Applebot-Extended", what: "Apple, AI training", kind: "ai" },
+  { name: "Applebot", what: "Apple, Siri and Spotlight", kind: "search" },
+  { name: "CCBot", what: "Common Crawl, open data used for AI training", kind: "ai" },
+  { name: "Bytespider", what: "ByteDance, AI training", kind: "ai" },
+  { name: "Amazonbot", what: "Amazon, Alexa and AI", kind: "ai" },
+  { name: "meta-externalagent", what: "Meta, AI training", kind: "ai" },
+  { name: "DuckAssistBot", what: "DuckDuckGo, AI answers", kind: "ai" },
+  { name: "cohere-ai", what: "Cohere", kind: "ai" },
+  { name: "Diffbot", what: "Diffbot, data for AI", kind: "ai" },
+  { name: "YouBot", what: "You.com, AI search", kind: "ai" }
 ];
 const AI_LOWER = AI_AGENTS.map((a) => ({ ...a, lower: a.name.toLowerCase() }));
 
-/** What an AI crawler is, for people ("" when unknown). */
+/** What an AI crawler or search engine is, for people ("" when unknown). */
 export function aiAgentWhat(name: string): string {
   return AI_AGENTS.find((a) => a.name === name)?.what || "";
 }
 
-/** Other automated clients: crawlers, link previews, scripts, monitors. */
+/** Other automated clients: crawlers, link previews (chat apps, social
+ *  sites, Google's testing tools), scripts, monitors. */
 const BOT_RE =
-  /bot|crawl|spider|slurp|facebookexternalhit|embedly|preview|curl|wget|python|httpclient|headless|lighthouse|monitor|uptime|scan|fetch/i;
-const KNOWN_TOOLS = /(headlesschrome|lighthouse|python-requests|python|curl|wget|go-http-client|node-fetch|axios|okhttp|java|facebookexternalhit|embedly|slurp)/i;
+  /bot|crawl|spider|slurp|facebookexternalhit|embedly|preview|curl|wget|python|httpclient|headless|lighthouse|monitor|uptime|scan|fetch|whatsapp|google-inspectiontool|googleother|google-pagerenderer|mastodon|iframely|vkshare|skypeuripreview|okhttp|go-http-client|axios|java\//i;
+const KNOWN_TOOLS =
+  /(headlesschrome|lighthouse|whatsapp|google-inspectiontool|googleother|google-pagerenderer|mastodon|iframely|vkshare|skypeuripreview|python-requests|python|curl|wget|go-http-client|node-fetch|axios|okhttp|java|facebookexternalhit|embedly|slurp)/i;
 
-export type Agent = "human" | "ai" | "bot";
+export type Agent = "human" | "ai" | "search" | "bot";
 
 /** Who made the request, from its user agent (never stored itself). */
 export function classifyAgent(ua: string): { agent: Agent; name?: string } {
   const lower = ua.toLowerCase();
-  for (const a of AI_LOWER) if (lower.includes(a.lower)) return { agent: "ai", name: a.name };
+  for (const a of AI_LOWER) if (lower.includes(a.lower)) return { agent: a.kind, name: a.name };
   if (!ua) return { agent: "bot", name: "no user agent" };
   if (BOT_RE.test(ua)) {
     const m = ua.match(/([a-z0-9][a-z0-9._-]{0,30}(?:bot|crawler|spider|fetcher|scraper))/i) || ua.match(KNOWN_TOOLS);
@@ -99,41 +105,73 @@ export function classifyAgent(ua: string): { agent: Agent; name?: string } {
   return { agent: "human" };
 }
 
-/** One request, as the DO counts it. */
 export type AppEnv = "production" | "preview";
 /** The company website's app name */
 export const MAIN_APP = "site";
 
+/** One request, as the DO counts it. */
 export interface Hit {
   app: string;
   env: AppEnv;
-  /** Path without the query string */
+  /** Path without the query string, id-like segments masked */
   path: string;
   status: number;
+  /** Request method (for API calls) */
+  method?: string;
   agent: Agent;
-  /** AI crawler or bot name */
+  /** AI crawler, search engine or bot name */
   name?: string;
   /** A human page view (counted as a view, with source and country) */
   view?: boolean;
-  /** Daily anonymous visitor hash (views only; added by the worker) */
+  /** Daily anonymous visitor hash (views only) */
   visitor?: string;
   source?: string;
   country?: string;
   /** An app threw an uncaught exception */
   exception?: boolean;
-  /** A form submission: a human POST answered with 2xx or 3xx */
+  /** A form submission: a person's form POST answered with 2xx or 3xx */
   form?: boolean;
+  /** An API call: a person's other POST/PUT/PATCH/DELETE answered 2xx/3xx */
+  api?: boolean;
   /** When (ms) */
   at: number;
 }
 
 const DASHBOARD_REFERER = /^https?:\/\/(www\.)?openpolsia\.com(\/|$)/i;
 const TAG_RE = /^[a-z0-9][a-z0-9._-]{0,39}$/;
+const FORM_TYPE = /^\s*(application\/x-www-form-urlencoded|multipart\/form-data)\b/i;
+const WRITE_METHODS = new Set(["POST", "PUT", "PATCH", "DELETE"]);
 
-/** Path for storage: no query string, at most 200 characters. */
+/** A path segment that identifies a person or a record rather than a page:
+ *  an email address, a UUID, a long hex, number or token. */
+function idLike(segment: string): boolean {
+  let s = segment;
+  try {
+    s = decodeURIComponent(segment);
+  } catch {}
+  if (s.includes("@")) return true;
+  if (/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(s)) return true;
+  if (/^[0-9a-f]{16,}$/i.test(s)) return true;
+  if (/^\d{5,}$/.test(s)) return true;
+  // base64 / random tokens: long, and letters in both cases plus digits
+  // (page slugs are lowercase words)
+  return /^[A-Za-z0-9_\-+=]{20,}$/.test(s) && /[a-z]/.test(s) && /[A-Z]/.test(s) && /\d/.test(s);
+}
+
+/** Path for storage: no query string, id-like segments as ":id", at most
+ *  200 characters. */
 export function cleanPath(pathname: string): string {
-  const p = pathname || "/";
+  const p = (pathname || "/")
+    .split("/")
+    .map((seg) => (seg && idLike(seg) ? ":id" : seg))
+    .join("/");
   return p.length > 200 ? p.slice(0, 199) + "…" : p;
+}
+
+/** A path that is probably a page (no file extension, or .html). */
+function pageLike(path: string): boolean {
+  const last = path.split("/").pop() || "";
+  return !last.includes(".") || /\.html?$/i.test(last);
 }
 
 /** The site that sent the visitor, or null for direct visits and own pages.
@@ -160,14 +198,15 @@ export function referrerHost(request: Request): string | null {
  * The hit to count for a served request, or null when there is nothing to
  * count. Rules:
  * - prefetches and prerenders are never counted;
- * - GET and HEAD count; a POST by a person answered with 2xx or 3xx is a
- *   form submission (per path; the app's own data isn't read); other
- *   requests count only when the response is a 5xx or the app threw;
- * - a human page view is a GET of an HTML page with a 2xx or 304 answer,
- *   loaded as a top-level page (not in the dashboard preview frame), not
- *   opened from the OpenPolsia dashboard;
- * - other human requests count only as errors (4xx, 5xx);
- * - AI crawlers and other bots are counted on their own, never as visitors.
+ * - people: a page view is a GET of a page (HTML, or a 304 for a page-like
+ *   path) with a 2xx or 304 answer, loaded as a top-level page (not in the
+ *   dashboard preview frame), not opened from the OpenPolsia dashboard; a
+ *   form submission is a POST with a form body (urlencoded or multipart)
+ *   answered 2xx/3xx; other POST/PUT/PATCH/DELETE answered 2xx/3xx are API
+ *   calls; 4xx and 5xx are errors (per path); anything else isn't counted;
+ * - AI crawlers, search engines and other bots: GET and HEAD are counted
+ *   per name (never as visitors); their errors only as one number;
+ * - an app crash is always counted.
  */
 export function hitFrom(
   request: Request,
@@ -182,21 +221,33 @@ export function hitFrom(
   const status = response.status;
   if (status === 101) return null;
   const exception = !!opts.exception;
-  const read = request.method === "GET" || request.method === "HEAD";
+  const method = request.method.toUpperCase();
+  const read = method === "GET" || method === "HEAD";
+  const ok = status >= 200 && status < 400;
   const { agent, name } = classifyAgent(h.get("user-agent") || "");
-  const form = request.method === "POST" && agent === "human" && status >= 200 && status < 400;
-  if (!read && !form && status < 500 && !exception) return null;
-
-  const hit: Hit = { app, env, path: cleanPath(new URL(request.url).pathname), status, agent, at: opts.now ?? Date.now() };
+  const path = cleanPath(new URL(request.url).pathname);
+  const hit: Hit = { app, env, path, status, agent, at: opts.now ?? Date.now() };
   if (name) hit.name = name;
   if (exception) hit.exception = true;
-  if (form) hit.form = true;
 
-  if (agent === "human" && !form) {
+  if (agent !== "human") {
+    // Crawlers' reads; other bot requests only when they fail hard
+    return read || status >= 500 || exception ? hit : null;
+  }
+  if (method === "POST" && ok && FORM_TYPE.test(h.get("content-type") || "")) {
+    hit.form = true;
+    return hit;
+  }
+  if (WRITE_METHODS.has(method) && ok) {
+    hit.api = true;
+    hit.method = method;
+    return hit;
+  }
+  if (method === "GET" && ((status >= 200 && status < 300) || status === 304)) {
     const dest = h.get("sec-fetch-dest");
     const html = /^text\/html/i.test(response.headers.get("content-type") || "");
-    const ok = (status >= 200 && status < 300) || status === 304;
-    if (request.method === "GET" && html && ok && (!dest || dest === "document") && !DASHBOARD_REFERER.test(h.get("referer") || "")) {
+    const page = html || (status === 304 && pageLike(path));
+    if (page && (!dest || dest === "document") && !DASHBOARD_REFERER.test(h.get("referer") || "")) {
       hit.view = true;
       const source = referrerHost(request);
       if (source) hit.source = source;
@@ -204,11 +255,10 @@ export function hitFrom(
       // by the worker)
       const country = String(opts.country ?? (((request as any).cf?.country as string) || "")).toUpperCase();
       if (/^[A-Z0-9]{2}$/.test(country)) hit.country = country;
-    } else if (status < 400 && !exception) {
-      return null;
+      return hit;
     }
   }
-  return hit;
+  return status >= 400 || exception ? hit : null;
 }
 
 // ---------- DO side: storage and aggregation ----------
@@ -218,21 +268,20 @@ export interface Sql {
   exec(query: string, ...bindings: any[]): Iterable<any> & { toArray(): any[] };
 }
 
-const COUNTERS = ["views", "visitors", "forms", "ai", "bots", "e4", "e5", "exc"] as const;
-export type Counters = Record<(typeof COUNTERS)[number], number>;
+const COUNTERS = ["views", "visitors", "forms", "api", "ai", "search", "bots", "e4", "e5", "berr", "exc"] as const;
+export type Counter = (typeof COUNTERS)[number];
+export type Counters = Record<Counter, number>;
 const COUNTER_COLS = COUNTERS.map((c) => `${c} INTEGER NOT NULL DEFAULT 0`).join(", ");
 
 export const ANALYTICS_TABLES_SQL = `
   CREATE TABLE IF NOT EXISTS an_day (app TEXT NOT NULL, env TEXT NOT NULL, day TEXT NOT NULL, ${COUNTER_COLS}, PRIMARY KEY (app, env, day));
-  CREATE TABLE IF NOT EXISTS an_hour (app TEXT NOT NULL, env TEXT NOT NULL, hour TEXT NOT NULL, ${COUNTER_COLS}, PRIMARY KEY (app, env, hour));
   CREATE TABLE IF NOT EXISTS an_dim (app TEXT NOT NULL, env TEXT NOT NULL, day TEXT NOT NULL, kind TEXT NOT NULL, key TEXT NOT NULL, n INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (app, env, day, kind, key));
   CREATE TABLE IF NOT EXISTS an_visitor (app TEXT NOT NULL, env TEXT NOT NULL, day TEXT NOT NULL, hash TEXT NOT NULL, PRIMARY KEY (app, env, day, hash));
   CREATE TABLE IF NOT EXISTS an_meta (k TEXT PRIMARY KEY, v TEXT NOT NULL);
 `;
-const ANALYTICS_TABLES = ["an_day", "an_hour", "an_dim", "an_visitor"];
+const ANALYTICS_TABLES = ["an_day", "an_dim", "an_visitor"];
 
 const isoDay = (ms: number) => new Date(ms).toISOString().slice(0, 10);
-const isoHour = (ms: number) => new Date(ms).toISOString().slice(0, 13);
 const dayBefore = (ms: number, days: number) => isoDay(ms - days * 86400000);
 
 function meta(sql: Sql, k: string): string | null {
@@ -242,10 +291,10 @@ function setMeta(sql: Sql, k: string, v: string) {
   sql.exec("INSERT INTO an_meta (k, v) VALUES (?, ?) ON CONFLICT(k) DO UPDATE SET v = excluded.v", k, v);
 }
 
-/** Create the tables, and once move the website numbers of the earlier
- *  site_day / site_ref tables (views, visitors, sources) into them, as app
- *  "site". site_day keeps its sign-up column; its views and visitors aren't
- *  written anymore. */
+/** Create the tables, and once move the website's earlier numbers
+ *  (site_day views and visitors, site_ref sources, today's site_visitor
+ *  hashes) into them as app "site", then clear them there, so nothing older
+ *  than the retention stays. site_day keeps its sign-up column. */
 export function ensureAnalytics(sql: Sql, now = Date.now()) {
   sql.exec(ANALYTICS_TABLES_SQL);
   if (meta(sql, "migrated_site")) return;
@@ -260,6 +309,7 @@ export function ensureAnalytics(sql: Sql, now = Date.now()) {
       MAIN_APP,
       since
     );
+    sql.exec("UPDATE site_day SET views = 0, visitors = 0 WHERE views != 0 OR visitors != 0");
   }
   if (have.has("site_ref")) {
     sql.exec(
@@ -268,6 +318,7 @@ export function ensureAnalytics(sql: Sql, now = Date.now()) {
       MAIN_APP,
       since
     );
+    sql.exec("DELETE FROM site_ref");
   }
   // Today's visitors stay counted once
   if (have.has("site_visitor")) {
@@ -276,6 +327,7 @@ export function ensureAnalytics(sql: Sql, now = Date.now()) {
       MAIN_APP,
       isoDay(now)
     );
+    sql.exec("DELETE FROM site_visitor");
   }
   setMeta(sql, "migrated_site", new Date(now).toISOString());
 }
@@ -287,12 +339,7 @@ export function pruneAnalytics(sql: Sql, now = Date.now(), force = false) {
   const oldestDay = dayBefore(now, DAILY_RETENTION_DAYS - 1);
   sql.exec("DELETE FROM an_day WHERE day < ?", oldestDay);
   sql.exec("DELETE FROM an_dim WHERE day < ?", oldestDay);
-  sql.exec("DELETE FROM an_hour WHERE hour < ?", isoHour(now - (HOURLY_RETENTION_HOURS - 1) * 3600000));
   sql.exec("DELETE FROM an_visitor WHERE day < ?", today);
-  // The sign-up spam guard only reads today's rows (the old visit counter deleted these)
-  try {
-    sql.exec("DELETE FROM site_visitor WHERE day < ?", today);
-  } catch {}
   setMeta(sql, "pruned_day", today);
 }
 
@@ -305,108 +352,170 @@ export function validEnv(env: unknown): env is AppEnv {
 }
 
 const str = (v: unknown, max: number) => (typeof v === "string" && v ? v.slice(0, max) : undefined);
+const AGENTS = new Set(["human", "ai", "search", "bot"]);
 
-/** A hit from the worker, checked again (it carries visitor-made strings). */
+/** A hit checked again (it carries visitor-made strings). */
 function sanitize(raw: any, now: number): Hit | null {
   if (!raw || typeof raw !== "object" || !validAnalyticsApp(raw.app) || !validEnv(raw.env)) return null;
   const status = Number(raw.status);
   if (!Number.isInteger(status) || status < 100 || status > 599) return null;
-  const agent: Agent = raw.agent === "ai" || raw.agent === "bot" ? raw.agent : "human";
+  const agent: Agent = AGENTS.has(raw.agent) ? raw.agent : "human";
+  const human = agent === "human";
   let at = Number(raw.at);
-  // Hits are sent within seconds; anything else counts as now
+  // Hits are counted within seconds; anything else counts as now
   if (!Number.isFinite(at) || at > now + 60_000 || at < now - 3600_000) at = now;
   const country = str(raw.country, 2);
   const visitor = str(raw.visitor, 64);
+  const method = str(raw.method, 10);
   return {
     app: raw.app,
     env: raw.env,
     path: cleanPath(str(raw.path, 400) || "/"),
     status,
+    method: method && /^[A-Z]+$/.test(method) ? method : undefined,
     agent,
-    name: agent === "human" ? undefined : str(raw.name, 40) || "other",
-    view: agent === "human" && raw.view === true,
+    name: human ? undefined : str(raw.name, 40) || "other",
+    view: human && raw.view === true,
     visitor: visitor && /^[0-9a-f]+$/.test(visitor) ? visitor : undefined,
     source: str(raw.source, 100),
     country: country && /^[A-Z0-9]{2}$/.test(country) ? country : undefined,
     exception: raw.exception === true,
-    form: agent === "human" && raw.form === true,
+    form: human && raw.form === true,
+    api: human && raw.api === true,
     at
   };
 }
 
-function bumpDim(sql: Sql, h: Hit, day: string, kind: string, key: string) {
-  const found = sql
-    .exec("UPDATE an_dim SET n = n + 1 WHERE app = ? AND env = ? AND day = ? AND kind = ? AND key = ? RETURNING n", h.app, h.env, day, kind, key)
-    .toArray();
-  if (found.length) return;
-  const count = (sql.exec("SELECT COUNT(*) AS c FROM an_dim WHERE app = ? AND env = ? AND day = ? AND kind = ?", h.app, h.env, day, kind).toArray()[0] as any).c;
-  sql.exec(
-    "INSERT INTO an_dim (app, env, day, kind, key, n) VALUES (?, ?, ?, ?, ?, 1) ON CONFLICT(app, env, day, kind, key) DO UPDATE SET n = n + 1",
-    h.app,
-    h.env,
-    day,
-    kind,
-    count >= MAX_KEYS_PER_DAY ? OTHER : key
-  );
-}
+const SEP = "\u0001";
 
-function bumpCounters(sql: Sql, table: "an_day" | "an_hour", col: "day" | "hour", h: Hit, at: string, c: Counters) {
-  sql.exec(
-    `INSERT INTO ${table} (app, env, ${col}, ${COUNTERS.join(", ")}) VALUES (?, ?, ?, ${COUNTERS.map(() => "?").join(", ")})
-     ON CONFLICT(app, env, ${col}) DO UPDATE SET ${COUNTERS.map((k) => `${k} = ${k} + excluded.${k}`).join(", ")}`,
-    h.app,
-    h.env,
-    at,
-    ...COUNTERS.map((k) => c[k])
-  );
-}
+/**
+ * Hits counted in memory and written at once (flush): one upsert per
+ * counter row and per key with +k, instead of several writes per request.
+ * Unique visitors are checked at flush time against an_visitor.
+ */
+export class AnalyticsBuffer {
+  private counters = new Map<string, Counters>();
+  private dims = new Map<string, number>();
+  private visitors = new Map<string, Set<string>>();
+  /** Hits waiting to be written */
+  size = 0;
 
-/** Add hits to the aggregates; returns how many were counted. */
-export function applyHits(sql: Sql, hits: unknown[], now = Date.now()): number {
-  pruneAnalytics(sql, now);
-  let n = 0;
-  for (const raw of hits.slice(0, MAX_HITS_PER_BATCH)) {
+  /** Count one hit in memory; false when it isn't valid. */
+  add(raw: unknown, now = Date.now()): boolean {
     const h = sanitize(raw, now);
-    if (!h) continue;
-    n++;
+    if (!h) return false;
+    this.size++;
     const day = isoDay(h.at);
-    let newVisitor = false;
-    if (h.view && h.visitor) {
-      const seen = (sql.exec("SELECT visitors FROM an_day WHERE app = ? AND env = ? AND day = ?", h.app, h.env, day).toArray()[0] as any)?.visitors ?? 0;
-      if (seen < MAX_VISITORS_PER_DAY) {
-        newVisitor =
-          sql
-            .exec("INSERT INTO an_visitor (app, env, day, hash) VALUES (?, ?, ?, ?) ON CONFLICT DO NOTHING RETURNING 1", h.app, h.env, day, h.visitor)
-            .toArray().length > 0;
-      }
-    }
-    const c: Counters = {
-      views: h.view ? 1 : 0,
-      visitors: newVisitor ? 1 : 0,
-      forms: h.form ? 1 : 0,
-      ai: h.agent === "ai" ? 1 : 0,
-      bots: h.agent === "bot" ? 1 : 0,
-      e4: h.status >= 400 && h.status < 500 ? 1 : 0,
-      e5: h.status >= 500 ? 1 : 0,
-      exc: h.exception ? 1 : 0
+    const group = h.app + SEP + h.env + SEP + day;
+    let c = this.counters.get(group);
+    if (!c) this.counters.set(group, (c = { views: 0, visitors: 0, forms: 0, api: 0, ai: 0, search: 0, bots: 0, e4: 0, e5: 0, berr: 0, exc: 0 }));
+    const dim = (kind: string, key: string) => {
+      const k = group + SEP + kind + SEP + key;
+      this.dims.set(k, (this.dims.get(k) || 0) + 1);
     };
-    bumpCounters(sql, "an_day", "day", h, day, c);
-    // Hourly visitors are the visitors first seen in that hour
-    bumpCounters(sql, "an_hour", "hour", h, isoHour(h.at), c);
+    if (h.exception) c.exc++;
+    if (h.agent !== "human") {
+      c[h.agent === "ai" ? "ai" : h.agent === "search" ? "search" : "bots"]++;
+      if (h.status >= 400) c.berr++;
+      if (h.name) dim(h.agent, h.name);
+      if (h.agent === "ai" && h.name) dim("aipage", `${h.name} ${h.path}`);
+      return true;
+    }
     if (h.view) {
-      bumpDim(sql, h, day, "page", h.path);
-      if (h.source) bumpDim(sql, h, day, "src", h.source);
-      if (h.country) bumpDim(sql, h, day, "country", h.country);
+      c.views++;
+      if (h.visitor) {
+        let set = this.visitors.get(group);
+        if (!set) this.visitors.set(group, (set = new Set()));
+        set.add(h.visitor);
+      }
+      dim("page", h.path);
+      if (h.source) dim("src", h.source);
+      if (h.country) dim("country", h.country);
+    } else if (h.form) {
+      c.forms++;
+      dim("form", h.path);
+    } else if (h.api) {
+      c.api++;
+      dim("api", `${h.method || "POST"} ${h.path}`);
     }
-    if (h.form) bumpDim(sql, h, day, "form", h.path);
-    if (h.agent === "ai" && h.name) {
-      bumpDim(sql, h, day, "ai", h.name);
-      bumpDim(sql, h, day, "aipage", `${h.name} ${h.path}`);
+    if (h.status >= 400) {
+      c[h.status >= 500 ? "e5" : "e4"]++;
+      dim("err", `${h.status} ${h.path}`);
     }
-    if (h.agent === "bot" && h.name) bumpDim(sql, h, day, "bot", h.name);
-    if (h.status >= 400) bumpDim(sql, h, day, "err", `${h.status} ${h.path}`);
-    if (h.exception) bumpDim(sql, h, day, "exc", h.path);
+    if (h.exception) dim("exc", h.path);
+    return true;
   }
+
+  /** Write everything counted so far; returns how many hits were written. */
+  flush(sql: Sql, now = Date.now()): number {
+    pruneAnalytics(sql, now);
+    if (!this.size) return 0;
+    const counters = this.counters, dims = this.dims, visitors = this.visitors, n = this.size;
+    this.counters = new Map();
+    this.dims = new Map();
+    this.visitors = new Map();
+    this.size = 0;
+
+    for (const [group, c] of counters) {
+      const [app, env, day] = group.split(SEP);
+      const hashes = visitors.get(group);
+      if (hashes) {
+        let seen = Number((sql.exec("SELECT visitors FROM an_day WHERE app = ? AND env = ? AND day = ?", app, env, day).toArray()[0] as any)?.visitors) || 0;
+        for (const hash of hashes) {
+          if (seen >= MAX_VISITORS_PER_DAY) break;
+          const isNew = sql.exec("INSERT INTO an_visitor (app, env, day, hash) VALUES (?, ?, ?, ?) ON CONFLICT DO NOTHING RETURNING 1", app, env, day, hash).toArray().length > 0;
+          if (isNew) {
+            c.visitors++;
+            seen++;
+          }
+        }
+      }
+      sql.exec(
+        `INSERT INTO an_day (app, env, day, ${COUNTERS.join(", ")}) VALUES (?, ?, ?, ${COUNTERS.map(() => "?").join(", ")})
+         ON CONFLICT(app, env, day) DO UPDATE SET ${COUNTERS.map((k) => `${k} = ${k} + excluded.${k}`).join(", ")}`,
+        app,
+        env,
+        day,
+        ...COUNTERS.map((k) => c[k])
+      );
+    }
+
+    const keysIn = new Map<string, number>();
+    for (const [k, add] of dims) {
+      const [app, env, day, kind, ...rest] = k.split(SEP);
+      const key = rest.join(SEP);
+      const found = sql
+        .exec("UPDATE an_dim SET n = n + ? WHERE app = ? AND env = ? AND day = ? AND kind = ? AND key = ? RETURNING n", add, app, env, day, kind, key)
+        .toArray();
+      if (found.length) continue;
+      const g = [app, env, day, kind].join(SEP);
+      let count = keysIn.get(g);
+      if (count === undefined) {
+        count = Number((sql.exec("SELECT COUNT(*) AS c FROM an_dim WHERE app = ? AND env = ? AND day = ? AND kind = ?", app, env, day, kind).toArray()[0] as any).c) || 0;
+      }
+      const full = count >= MAX_KEYS_PER_DAY;
+      sql.exec(
+        "INSERT INTO an_dim (app, env, day, kind, key, n) VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(app, env, day, kind, key) DO UPDATE SET n = n + excluded.n",
+        app,
+        env,
+        day,
+        kind,
+        full ? OTHER : key,
+        add
+      );
+      if (!full) keysIn.set(g, count + 1);
+      else keysIn.set(g, count);
+    }
+    return n;
+  }
+}
+
+/** Add hits and write them at once (tests, small batches). */
+export function applyHits(sql: Sql, hits: unknown[], now = Date.now()): number {
+  const b = new AnalyticsBuffer();
+  let n = 0;
+  for (const h of hits.slice(0, MAX_HITS_PER_BATCH)) if (b.add(h, now)) n++;
+  b.flush(sql, now);
   return n;
 }
 
@@ -450,18 +559,23 @@ export interface AnalyticsSummary {
   totals: Counters;
   /** The same numbers for the period just before (for comparison) */
   previous: Counters;
+  /** A day reached MAX_VISITORS_PER_DAY: show visitors as "N+" */
+  visitorsCapped: boolean;
   /** Every day of the period, oldest first */
   series: ({ day: string } & Counters)[];
-  /** The last 48 hours, oldest first (visitors = first seen that hour) */
-  hourly: ({ hour: string } & Counters)[];
   sources: { key: string; n: number }[];
   pages: { key: string; n: number }[];
   countries: { key: string; n: number }[];
   /** Form submissions per path */
   forms: { key: string; n: number }[];
+  /** API calls per "<METHOD> <path>" */
+  apiCalls: { key: string; n: number }[];
   ai: { name: string; what: string; n: number; pages: { path: string; n: number }[] }[];
+  search: { name: string; what: string; n: number }[];
   bots: { key: string; n: number }[];
+  /** Errors people got (bots' errors are only counted: totals.berr) */
   errors: { status: number | null; path: string; n: number }[];
+  /** Paths where a person's request crashed the app */
   exceptions: { key: string; n: number }[];
 }
 
@@ -482,16 +596,6 @@ export function analyticsSummary(sql: Sql, app: string, env: AppEnv, days: numbe
     return { day, ...pick(byDay.get(day)) };
   });
 
-  const byHour = new Map<string, any>();
-  const firstHour = isoHour(now - (HOURLY_RETENTION_HOURS - 1) * 3600000);
-  for (const r of sql.exec(`SELECT hour, ${COUNTERS.join(", ")} FROM an_hour WHERE app = ? AND env = ? AND hour >= ?`, app, env, firstHour).toArray()) {
-    byHour.set(String(r.hour), r);
-  }
-  const hourly = Array.from({ length: HOURLY_RETENTION_HOURS }, (_, i) => {
-    const hour = isoHour(now - (HOURLY_RETENTION_HOURS - 1 - i) * 3600000);
-    return { hour, ...pick(byHour.get(hour)) };
-  });
-
   const aiPages = new Map<string, { path: string; n: number }[]>();
   for (const r of top(sql, app, env, "aipage", from, 200)) {
     const i = r.key.indexOf(" ");
@@ -509,13 +613,15 @@ export function analyticsSummary(sql: Sql, app: string, env: AppEnv, days: numbe
     to,
     totals: totals(sql, app, env, from, to),
     previous: totals(sql, app, env, prevFrom, prevTo),
+    visitorsCapped: series.some((d) => d.visitors >= MAX_VISITORS_PER_DAY),
     series,
-    hourly,
     sources: top(sql, app, env, "src", from, limit),
     pages: top(sql, app, env, "page", from, limit),
     countries: top(sql, app, env, "country", from, limit),
     forms: top(sql, app, env, "form", from, limit),
+    apiCalls: top(sql, app, env, "api", from, limit),
     ai: top(sql, app, env, "ai", from, 30).map((r) => ({ name: r.key, what: aiAgentWhat(r.key), n: r.n, pages: aiPages.get(r.key) || [] })),
+    search: top(sql, app, env, "search", from, 10).map((r) => ({ name: r.key, what: aiAgentWhat(r.key), n: r.n })),
     bots: top(sql, app, env, "bot", from, limit),
     errors: top(sql, app, env, "err", from, limit).map((r) => {
       const m = r.key.match(/^(\d{3}) (.*)$/);
@@ -535,4 +641,3 @@ export function analyticsTotals(sql: Sql, now = Date.now()) {
   }
   return out;
 }
-
