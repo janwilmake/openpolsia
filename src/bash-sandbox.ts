@@ -45,14 +45,24 @@ export const MAX_SAVED_FILES_PER_COMMAND = 50;
 
 // ---------- curl, as real curl reads data options ----------
 
-/** Options of just-bash's curl that take the next argument as their value. */
+/** curl options that take the next argument as their value (real curl's,
+ *  so a value is never taken for the URL, whether just-bash knows the
+ *  option or not). */
 const CURL_VALUE_OPTS = new Set([
-  "-X", "--request", "-H", "--header", "-F", "--form", "-u", "--user", "-A", "--user-agent", "-e", "--referer",
+  "-X", "--request", "-H", "--header", "-F", "--form", "--form-string", "-u", "--user", "-A", "--user-agent", "-e", "--referer",
   "-b", "--cookie", "-c", "--cookie-jar", "-T", "--upload-file", "-m", "--max-time", "--connect-timeout",
-  "-o", "--output", "--max-redirs", "-w", "--write-out"
+  "-o", "--output", "--max-redirs", "-w", "--write-out", "--json", "-K", "--config", "--retry", "--retry-delay", "--retry-max-time",
+  "-x", "--proxy", "-U", "--proxy-user", "--proxy-header", "--noproxy", "--connect-to", "--resolve", "-E", "--cert", "--cert-type",
+  "--cacert", "--capath", "--key", "--key-type", "--ciphers", "--pinnedpubkey", "--tls-max", "--limit-rate", "-Y", "--speed-limit",
+  "-y", "--speed-time", "-z", "--time-cond", "-r", "--range", "-C", "--continue-at", "-D", "--dump-header", "--interface",
+  "--local-port", "--max-filesize", "--oauth2-bearer", "--proto", "--proto-redir", "--stderr", "--trace", "--trace-ascii",
+  "--unix-socket", "--abstract-unix-socket", "-Q", "--quote", "--dns-servers", "--aws-sigv4", "--variable", "--expect100-timeout",
+  "--happy-eyeballs-timeout-ms", "--etag-save", "--etag-compare", "--hsts", "--alt-svc", "--mail-from", "--mail-rcpt",
+  "-P", "--ftp-port", "-t", "--telnet-option", "--keepalive-time", "--sasl-authzid", "--service-name", "--socks5", "--socks5-hostname",
+  "--doh-url", "--ech", "--ipfs-gateway", "--url-query"
 ]);
 /** Short options that carry their value attached (-XPOST, -uuser:pass). */
-const CURL_ATTACHED = /^-[XuAeb]./;
+const CURL_ATTACHED = /^-[XuAebHFcTmowxKUEYyzrCDQPt]./;
 const CURL_DATA_OPTS: Record<string, "raw" | "binary" | "urlencode"> = {
   "-d": "raw",
   "--data": "raw",
@@ -109,6 +119,17 @@ export function normalizeCurlArgs(args: string[]): string[] {
     if (CURL_VALUE_OPTS.has(a)) {
       out.push(a);
       if (i + 1 < args.length) out.push(args[++i]);
+      continue;
+    }
+    // --url <url>: just-bash reads URLs as plain arguments
+    if (a === "--url" && i + 1 < args.length) {
+      urls.push(out.length);
+      out.push(args[++i]);
+      continue;
+    }
+    if (a.startsWith("--url=")) {
+      urls.push(out.length);
+      out.push(a.slice(6));
       continue;
     }
     if (CURL_ATTACHED.test(a)) {

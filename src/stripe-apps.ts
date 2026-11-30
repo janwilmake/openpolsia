@@ -45,6 +45,10 @@ export const STRIPE_LOCAL_SQL = `CREATE TABLE IF NOT EXISTS stripe_local_key (
   key_enc TEXT NOT NULL,
   whsec_enc TEXT,
   created_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS stripe_sent_request (
+  ref TEXT PRIMARY KEY,
+  at TEXT NOT NULL
 )`;
 
 export const AI_HOLDER = "ai";
@@ -315,6 +319,13 @@ export class CompanyStripe {
   async aiKey(make: boolean): Promise<string | null> {
     if (make && this.available()) await this.ensure(AI_HOLDER, "test", false);
     const r = this.row(AI_HOLDER);
+    return r ? (await this.values(r)).key : null;
+  }
+
+  /** A holder's key as it is now (an approved request is sent with the key
+   *  of whoever asked), or null. */
+  async keyOf(holder: string): Promise<string | null> {
+    const r = this.row(holder);
     return r ? (await this.values(r)).key : null;
   }
 

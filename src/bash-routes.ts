@@ -254,7 +254,7 @@ export function createCompanyBash(o: CompanyBashOptions): CompanyBash {
     const host = u.hostname.toLowerCase().replace(/\.$/, "");
     // OpenPolsia's Stripe API: only this company's keys work here
     if (host === STRIPE_API_HOST) {
-      return { kind: "internal", label: "stripe", handle: aiStripeHandler({ env, companyId, sql, slug: o.slug || (() => ""), stripe, onCard: o.onCard }) };
+      return { kind: "internal", label: "stripe", handle: aiStripeHandler({ env, companyId, sql, slug: o.slug || (() => ""), onCard: o.onCard }) };
     }
     if (host === "openpolsia.com" || host === "www.openpolsia.com") {
       if (u.pathname === IMAGE_TRANSFORM_PATH) {

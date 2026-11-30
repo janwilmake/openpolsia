@@ -15,7 +15,9 @@ export const DAILY_CAPS = {
   /** Emails to founders about their own domain (live, stuck, released; see domain-setup.ts). */
   domain_email: 300,
   /** DNS checks from the public share page (/domain-steps/..., see domain-setup.ts). */
-  domain_share_check: 5000
+  domain_share_check: 5000,
+  /** Emails to founders about live refunds and disputes (stripe-connect.ts). */
+  payment_email: 2000
 } as const;
 export type CapKind = keyof typeof DAILY_CAPS;
 
@@ -52,6 +54,26 @@ export async function reserveDailyLimit(db: D1Database, key: string, limit: numb
       console.error("reserveDailyCap failed", String(e2).slice(0, 200));
       return false;
     }
+  }
+}
+
+/** Add `amount` to today's total for `key` when it stays within `limit`
+ *  (UTC day). False when it wouldn't, or D1 fails. */
+export async function reserveDailyAmount(db: D1Database, key: string, amount: number, limit: number): Promise<boolean> {
+  if (!(amount >= 0) || amount > limit) return false;
+  const day = new Date().toISOString().slice(0, 10);
+  try {
+    return !!(await db
+      .prepare(
+        `INSERT INTO daily_cap (day, kind, n) VALUES (?1, ?2, ?3)
+         ON CONFLICT(day, kind) DO UPDATE SET n = n + ?3 WHERE n + ?3 <= ?4
+         RETURNING n`
+      )
+      .bind(day, key, amount, limit)
+      .first());
+  } catch (e) {
+    console.error("reserveDailyAmount failed", String(e).slice(0, 200));
+    return false;
   }
 }
 

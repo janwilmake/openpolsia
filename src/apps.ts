@@ -395,7 +395,17 @@ export class AppGateway extends WorkerEntrypoint<Env, GatewayProps> {
     if (isStripeApiUrl(request.url)) {
       log("stripe");
       if (!props.companyId) return new Response("Blocked by OpenPolsia: no company.", { status: 403 });
-      return handleStripeApi(request, this.env, { via: "app", companyId: props.companyId, waitUntil: (p) => this.ctx?.waitUntil?.(p) });
+      const companyId = props.companyId;
+      return handleStripeApi(request, this.env, {
+        via: "app",
+        companyId,
+        waitUntil: (p) => this.ctx?.waitUntil?.(p),
+        // A live money-moving request: the founder's card, in the company DO
+        approve: (held, holder) =>
+          this.env.COMPANY_DO.get(this.env.COMPANY_DO.idFromName(companyId)).fetch(
+            new Request("https://do/stripe/approval", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ held, holder }) })
+          )
+      });
     }
     // The OpenPolsia images API, answered here for the app's company (its
     // own daily cap, see image-transform.ts)
@@ -2175,10 +2185,11 @@ Current apps:${lines ? "\n" + lines : " (none yet: the website appears here afte
       // Decrypted only here, for this sandbox (a deleted one is left out)
       const secretEnv = wanted.length ? await secretValues(this.sql, this.o.env.BETTER_AUTH_SECRET, companyId, wanted) : {};
       // STRIPE_KEY and friends (an app that asks for "stripe" can't also
-      // list secrets of those names: deployApp refuses it)
-      if (payments) Object.assign(secretEnv, await this.stripe.appEnv(name, env, payments));
+      // list secrets of those names: deployApp refuses it). Not for a data
+      // script: scripts change the database, never payments
+      const paymentEnv = payments && !script ? await this.stripe.appEnv(name, env, payments) : {};
       // env.FILES is always the files binding (a secret named FILES doesn't replace it)
-      const appEnv: Record<string, unknown> = { ...secretEnv, ...this.filesEnv(companyId, name, env, tier) };
+      const appEnv: Record<string, unknown> = { ...secretEnv, ...paymentEnv, ...this.filesEnv(companyId, name, env, tier) };
       return {
         compatibilityDate: APP_COMPAT_DATE,
         mainModule: WRAPPER_MODULE,
@@ -2186,7 +2197,7 @@ Current apps:${lines ? "\n" + lines : " (none yet: the website appears here afte
         // A script's sandbox gets only the secrets (strings): env.FILES and
         // other bindings are left out, since writes through them aren't part
         // of the script's transaction and couldn't be undone. (A secret
-        // named FILES isn't passed either, as for apps.)
+        // named FILES isn't passed either, as for apps; nor the payment keys.)
         env: script ? scriptEnv(secretEnv, ["FILES"]) : appEnv,
         globalOutbound: this.gateway(companyId, name, tier),
         limits: { ...APP_LIMITS }

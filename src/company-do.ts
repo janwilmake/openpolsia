@@ -52,7 +52,7 @@ import { SECRET_TABLE_SQL, listSecrets, saveSecret, deleteSecret, closeSecretReq
 import { NET_LOG_TABLE_SQL, DOC_REV_SQL, recentNetLog } from "./bash-routes";
 import { GROWTH_ROUTINE, addGrowthRoutine, growthRunContext, trialOrPaidOnly } from "./growth";
 import { filesSummary, cleanupFiles, cleanupPrefix } from "./files";
-import { stripeCardActions } from "./stripe-tools";
+import { stripeCardActions, askApproval } from "./stripe-tools";
 
 const FILES_CACHE_MS = 30_000;
 
@@ -441,6 +441,23 @@ export class CompanyDO extends DurableObject<Env> {
       const mode = b.mode === "live" ? "live" : "test";
       return Response.json({ targets: typeof b.type === "string" ? this.apps.stripeWebhookTargets(mode, b.type) : [] });
     }
+    // An app's live request that needs the founder's approval (AppGateway,
+    // stripe-proxy.ts): the card, and the answer the app gets
+    if (url.pathname === "/stripe/approval" && request.method === "POST") {
+      const b = await request.json<{ held?: any; holder?: unknown }>().catch(() => ({}) as { held?: any; holder?: unknown });
+      const h = b.held;
+      const holder = typeof b.holder === "string" ? b.holder : "";
+      if (!/^app:[a-z0-9-]+:production$/.test(holder) || !h || typeof h.method !== "string" || typeof h.path !== "string" || typeof h.query !== "string" || typeof h.body !== "string") {
+        return Response.json({ error: { type: "invalid_request_error", message: "Bad approval request." } }, { status: 400 });
+      }
+      const companyId = ((await this.ctx.storage.get("companyId")) as string) || "";
+      if (!companyId) return Response.json({ error: { type: "api_error", message: "Unknown company." } }, { status: 500 });
+      return askApproval(
+        { sql, env: this.env, companyId, slug: await this.slug(request), onCard: () => this.notifySSE("update", { type: "card" }) },
+        { method: h.method, path: h.path, query: h.query, body: h.body },
+        holder
+      );
+    }
     if (url.pathname === "/stripe/deliver" && request.method === "POST") {
       const b = await request.json<{ app?: string; env?: string; payload?: string }>().catch(() => ({}) as { app?: string; env?: string; payload?: string });
       if (typeof b.app !== "string" || typeof b.payload !== "string") return Response.json({ error: "app and payload are required" }, { status: 400 });
@@ -780,7 +797,7 @@ export class CompanyDO extends DurableObject<Env> {
           ...this.apps.cardActions(),
           ...repoCardActions(await this.repoCtx(request)),
           // Live payments: an approved request runs once; Stripe's verification opens (stripe-tools.ts)
-          ...stripeCardActions({ env: this.env, companyId: async () => ((await this.ctx.storage.get("companyId")) as string) || this.ctx.id.toString(), stripe: this.apps.stripe })
+          ...stripeCardActions({ env: this.env, sql, companyId: async () => request.headers.get("x-company-id") || ((await this.ctx.storage.get("companyId")) as string) || null, stripe: this.apps.stripe })
         }
       );
       if ("error" in out) {

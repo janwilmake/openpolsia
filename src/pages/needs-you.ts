@@ -101,6 +101,7 @@ function actionLabel(action: string): string {
     restore_app_db: "Restore",
     allow_script_without_undo: "Allow",
     stripe_live_request: "Approve",
+    stripe_branding_live: "Approve",
     stripe_onboard: "Verify with Stripe"
   };
   return labels[action] || "Put live";
@@ -153,7 +154,7 @@ export const NEEDS_YOU_SCRIPT = String.raw`
       return String(s == null ? '' : s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
     }
     function cardActionLabel(a) {
-      var labels = { delete_app: 'Delete', restore_app_db: 'Restore', allow_script_without_undo: 'Allow', stripe_live_request: 'Approve', stripe_onboard: 'Verify with Stripe' };
+      var labels = { delete_app: 'Delete', restore_app_db: 'Restore', allow_script_without_undo: 'Allow', stripe_live_request: 'Approve', stripe_branding_live: 'Approve', stripe_onboard: 'Verify with Stripe' };
       return labels[a] || 'Put live';
     }
     function cardShort(s, n) { s = String(s || ''); return s.length > n ? s.slice(0, n) + '…' : s; }
