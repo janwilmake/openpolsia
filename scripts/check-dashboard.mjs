@@ -471,6 +471,13 @@ check(
   client.sideFileName("Q3 report <final>.pdf") === "Q3 report _final_.pdf" && client.sideFileName("../../etc/passwd") === "_.._etc_passwd" && client.sideFileName("") === "file" && client.sideFileName("Café.docx") === "Café.docx",
   [client.sideFileName("Q3 report <final>.pdf"), client.sideFileName("../../etc/passwd")]
 );
+check(
+  "upload: no leading dot or space after cutting, no half characters, NFC",
+  client.sideFileName(" .env") === "env" && client.sideFileName("x".repeat(130) + ".pdf").length === 120 && client.sideFileName("𝒜".repeat(130)) === "𝒜".repeat(120) &&
+    client.sideFileName("Cafe\u0301.txt") === "Caf\u00e9.txt" && client.sideFileName("." + "a".repeat(119) + " ") === "a".repeat(119),
+  [client.sideFileName(" .env"), client.sideFileName("Cafe\u0301.txt")]
+);
+check("upload: never replaces silently (?rename=1)", m.SIDE_PANEL_SCRIPT.includes("'?rename=1'"));
 check("files script: upload and delete go to the owner route with the size limit", m.SIDE_PANEL_SCRIPT.includes("var FILES_MAX_BYTES = 104857600") && m.SIDE_PANEL_SCRIPT.includes("'/api/company/' + COMPANY_ID + '/files/'") && m.SIDE_PANEL_SCRIPT.includes("filesSend('PUT', path, f"));
 
 // The Secrets card: same HTML on both sides, escaped, never a value

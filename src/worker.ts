@@ -34,7 +34,7 @@ import { cloudflareConnectAvailable, cleanupOAuthStates } from "./domain-cloudfl
 import { IMAGE_TRANSFORM_PATH, publicImageTransformResponse } from "./image-transform";
 import { parseReposHost, handleReposHost, handleReposLogin } from "./repos-host";
 import { pruneDailyCaps } from "./caps";
-import { FILES_API_PATH, publicFilesResponse, handleOwnerFilesRoute, cleanupFiles, cleanupPrefix, queueFilesCleanup, sweepFileCleanups } from "./files";
+import { FILES_API_PATH, publicFilesResponse, handleOwnerFilesRoute, cleanupFiles, cleanupPrefix, sweepFileCleanups, reconcileFileUsage } from "./files";
 
 const DAILY_REPORT_CRON = "0 7 * * *";
 const DOMAIN_CHECK_CRON = "*/15 * * * *";
@@ -166,6 +166,8 @@ export default {
       ctx.waitUntil(cleanupOAuthStates(env).catch((e) => console.log("oauth state cleanup failed", String(e).slice(0, 120))));
       // Files of deleted apps and companies that weren't all deleted yet
       ctx.waitUntil(sweepFileCleanups(env).catch((e) => console.log("files cleanup sweep failed", String(e).slice(0, 120))));
+      // ... and the usage rows of a few companies checked against R2
+      ctx.waitUntil(reconcileFileUsage(env).catch((e) => console.log("files reconcile failed", String(e).slice(0, 120))));
     } else {
       ctx.waitUntil(checkHealth(env));
     }
@@ -429,11 +431,6 @@ export default {
       if (!company)
         return Response.json({ error: "Not found" }, { status: 404 });
 
-      // Its files in R2 go too: queued first, so the cron finishes the
-      // deletion if this request doesn't (files.ts)
-      const filesPrefix = cleanupPrefix(company.id);
-      await queueFilesCleanup(env.DB, filesPrefix).catch((e) => console.log("files cleanup queue failed", String(e).slice(0, 120)));
-
       // Destroy the Durable Object's data
       const doId = env.COMPANY_DO.idFromName(companyId);
       const stub = env.COMPANY_DO.get(doId);
@@ -449,14 +446,25 @@ export default {
         .bind(companyId, session.user.id)
         .run();
 
-      ctx.waitUntil(cleanupFiles(env, filesPrefix));
+      // Its files in R2 go too, only now that the company row is gone:
+      // queued in D1 first, so the cron finishes what this doesn't (files.ts)
+      ctx.waitUntil(cleanupFiles(env, cleanupPrefix(company.id)));
 
       return Response.json({ ok: true });
     }
 
     // --- The founder's files: download, upload, delete, streamed to and
     // from R2 here, not through the DO (files.ts; owner only) ---
-    const ownerFiles = await handleOwnerFilesRoute(env, request, url, () => auth.api.getSession({ headers: request.headers }));
+    const ownerFiles = await handleOwnerFilesRoute(
+      env,
+      request,
+      url,
+      () => auth.api.getSession({ headers: request.headers }),
+      // Open dashboards refresh, with the new list (the DO caches it briefly)
+      async (companyId) => {
+        await env.COMPANY_DO.get(env.COMPANY_DO.idFromName(companyId)).fetch(new Request("https://do/files-changed", { method: "POST" }));
+      }
+    );
     if (ownerFiles) return ownerFiles;
 
     // --- API: Proxy to Company DO ---
@@ -481,6 +489,7 @@ export default {
         doPath.startsWith("/site-cleanup") ||
         doPath.startsWith("/analytics/") ||
         doPath.startsWith("/repos-host") ||
+        doPath.startsWith("/files-changed") ||
         (doPath.startsWith("/site/") && doPath !== "/site/stats")
       ) {
         return Response.json({ error: "Not found" }, { status: 404 });

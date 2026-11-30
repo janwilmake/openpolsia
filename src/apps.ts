@@ -49,7 +49,7 @@ import { NET_LIMITS, makeMasker } from "./net-guard";
 import { secretNameError, secretNames, secretsVersion, secretValues, maskValues, maskVersion, MAX_SECRETS } from "./secrets";
 import { MAX_SAVED_DOC_BYTES } from "./bash-sandbox";
 import type { AppFilesProps } from "./app-files";
-import { MAX_FILE_BYTES, FILES_API_PATH } from "./files";
+import { MAX_FILE_BYTES, FILES_API_PATH, filesCleanupPending } from "./files";
 import {
   RUNTIME_VERSION,
   WRAPPER_MODULE,
@@ -979,6 +979,10 @@ Current apps:${lines ? "\n" + lines : " (none yet: the website appears here afte
       return { error: `${MAIN_APP_FOLDER} is the website's folder. Deploy it as the app "${MAIN_APP}", or use another folder for "${name}".` };
     }
     const tier = await this.tier();
+
+    if (!existing && !main && (await filesCleanupPending(this.o.env?.DB, await this.o.companyId(), name))) {
+      return { error: `The files of an earlier app named "${name}" are still being deleted. Try again in a few minutes, or pick another name.` };
+    }
 
     if (!existing && !main) {
       const count = ([...this.sql.exec("SELECT COUNT(*) AS n FROM app WHERE name != ?", MAIN_APP)][0] as any).n as number;

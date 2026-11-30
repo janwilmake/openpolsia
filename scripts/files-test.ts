@@ -3,7 +3,8 @@
 // - prefix isolation: an app's env.FILES (AppFiles) reaches only its own
 //   app and environment of its own company; company files can't be under
 //   apps/; another company sees nothing
-// - quota (D1 file_usage) and daily caps (D1 daily_cap), streams with a size
+// - quota (D1 file_object rows: concurrent deletes and puts, rollback,
+//   reconcile against R2) and daily caps (D1 daily_cap), streams with a size
 // - env.FILES in the Worker Loader env of a worker app (apps.ts, fake loader)
 // - the AI's files API through the real bash, guard and route (bash-routes):
 //   upload, download (binary exact), list, copy, delete, untrusted answers
@@ -30,6 +31,7 @@ import {
   deleteFilesUnder,
   queueFilesCleanup,
   runFilesCleanup,
+  reconcileFileUsage,
   sweepFileCleanups,
   usedBytes,
   FILE_QUOTA_BYTES,
@@ -69,6 +71,8 @@ class FakeR2 {
   objects = new Map<string, { bytes: Uint8Array; contentType?: string; uploaded: Date }>();
   written: string[] = [];
   failPut = false;
+  failList = false;
+  gets = 0;
   private meta(key: string, o: { bytes: Uint8Array; contentType?: string; uploaded: Date }) {
     return { key, size: o.bytes.byteLength, uploaded: o.uploaded, httpMetadata: { contentType: o.contentType } };
   }
@@ -77,6 +81,7 @@ class FakeR2 {
     return o ? this.meta(key, o) : null;
   }
   async get(key: string, opts?: { range?: { offset?: number; length?: number; suffix?: number } }) {
+    this.gets++;
     const o = this.objects.get(key);
     if (!o) return null;
     let bytes = o.bytes;
@@ -98,6 +103,7 @@ class FakeR2 {
     return this.meta(key, o);
   }
   async list(opts: { prefix?: string; limit?: number; cursor?: string; delimiter?: string } = {}) {
+    if (this.failList) throw new Error("R2 list failed");
     const prefix = opts.prefix || "";
     const keys = [...this.objects.keys()].filter((k) => k.startsWith(prefix)).sort();
     const objects: any[] = [];
@@ -259,7 +265,7 @@ await shopPreview.delete("a.txt");
 ok((await usedBytes(db, "c1")) === sum(), "deleting gives the bytes back");
 // Near the quota (free: 100 MB)
 const freeCo = scoped({ kind: "company" }, "c2", "free");
-db.raw.prepare("INSERT INTO file_usage (company_id, bytes, updated_at) VALUES ('c2', ?, 'x')").run(FILE_QUOTA_BYTES.free - 10);
+db.raw.prepare("INSERT INTO file_object (key, company_id, size, ver, updated_at) VALUES ('c2/files/filler', 'c2', ?, 'x', ?)").run(FILE_QUOTA_BYTES.free - 10, new Date().toISOString());
 await throws(() => freeCo.put("a.bin", new Uint8Array(20)), /over 100 MB/, "a put over the quota is refused", 507);
 ok(!r2.objects.has("c2/files/a.bin") && (await usedBytes(db, "c2")) === FILE_QUOTA_BYTES.free - 10, "nothing stored, usage unchanged");
 await freeCo.put("a.bin", new Uint8Array(10));
@@ -271,6 +277,44 @@ r2.failPut = true;
 await throws(() => shopPreview.put("down.txt", "abc"), /couldn't be stored/, "an R2 failure is reported", 500);
 r2.failPut = false;
 ok((await usedBytes(db, "c1")) === sum(), "and its bytes are given back");
+await shopPreview.put("keep.txt", "abc");
+r2.failPut = true;
+await throws(() => shopPreview.put("keep.txt", "x".repeat(500)), /couldn't be stored/, "a failed replacement is reported", 500);
+r2.failPut = false;
+ok((await usedBytes(db, "c1")) === sum() && r2.text("c1/apps/shop/preview/keep.txt") === "abc", "and the file it would replace counts as before", { used: await usedBytes(db, "c1"), sum: sum() });
+// Concurrent writes can't move the usage away from what is stored
+await company.put("race/ten.bin", new Uint8Array(10 * MB));
+const beforeRace = await usedBytes(db, "c1");
+const raced = await Promise.all([company.delete("race/ten.bin"), company.delete("race/ten.bin"), company.delete("race/ten.bin")]);
+ok(raced.filter(Boolean).length >= 1 && (await usedBytes(db, "c1")) === beforeRace - 10 * MB && (await usedBytes(db, "c1")) === sum(), "three parallel deletes of a 10 MB file give back 10 MB once", { raced, before: beforeRace, after: await usedBytes(db, "c1") });
+await Promise.all([company.put("race/p.bin", new Uint8Array(5)), company.put("race/p.bin", new Uint8Array(500)), company.put("race/p.bin", new Uint8Array(50))]);
+const afterPuts = await usedBytes(db, "c1");
+ok(afterPuts - beforeRace + 10 * MB <= 500, "parallel puts of one path count one file, not their sum", afterPuts - (beforeRace - 10 * MB));
+await reconcileFileUsage(env, { companies: 10, now: Date.now() + 11 * 60_000 });
+ok((await usedBytes(db, "c1")) === sum(), "the reconcile cron makes it exact again", { used: await usedBytes(db, "c1"), sum: sum() });
+// A put that crashed after its reservation, an object without a row
+db.raw.prepare("INSERT INTO file_object (key, company_id, size, ver, updated_at) VALUES ('c1/files/crashed.bin', 'c1', 999, 'x', ?)").run(new Date(Date.now() - 3600_000).toISOString());
+db.raw.prepare("INSERT INTO file_object (key, company_id, size, ver, updated_at) VALUES ('c1/files/running.bin', 'c1', 77, 'x', ?)").run(new Date().toISOString());
+r2.objects.set("c1/files/orphan.bin", { bytes: new Uint8Array(33), uploaded: new Date() });
+db.raw.prepare("DELETE FROM file_reconcile").run();
+const rec = await reconcileFileUsage(env, { companies: 10 });
+ok(
+  !db.raw.prepare("SELECT 1 FROM file_object WHERE key = 'c1/files/crashed.bin'").get() &&
+    !!db.raw.prepare("SELECT 1 FROM file_object WHERE key = 'c1/files/running.bin'").get() &&
+    Number((db.raw.prepare("SELECT size FROM file_object WHERE key = 'c1/files/orphan.bin'").get() as any)?.size) === 33,
+  "reconcile: a crashed reservation goes, a recent one stays (its put may be running), an object without a row is counted",
+  rec
+);
+db.raw.prepare("DELETE FROM file_object WHERE key = 'c1/files/running.bin'").run();
+r2.objects.delete("c1/files/orphan.bin");
+db.raw.prepare("DELETE FROM file_object WHERE key = 'c1/files/orphan.bin'").run();
+await company.delete("race/p.bin");
+ok((await usedBytes(db, "c1")) === sum(), "(usage exact again)");
+// Keys: at most 850 bytes in UTF-8, paths in NFC
+await throws(() => company.put(["日".repeat(100), "日".repeat(100), "日".repeat(100)].join("/"), "x"), /too long/, "a path over 850 bytes in UTF-8 is refused (though under 400 characters)", 400);
+await company.put("Cafe\u0301.txt", "nfc");
+ok(r2.objects.has("c1/files/Caf\u00e9.txt") && (await company.get("Caf\u00e9.txt")) !== null, "paths are stored in NFC (é typed two ways is one file)");
+await company.delete("Caf\u00e9.txt");
 // Daily caps
 db.raw.prepare("UPDATE daily_cap SET n = ? WHERE kind = ?").run(FILE_DAILY_OPS.paid.write, "files_write:c1");
 await throws(() => shopPreview.put("cap.txt", "x"), /daily limit of 5000 file writes/, "the daily write cap stops puts", 429);
@@ -315,16 +359,24 @@ console.log("env.FILES of worker apps");
   // With secrets (openpolsia.json): both in env, and FILES stays the binding
   sql.exec(SECRET_TABLE_SQL);
   await saveSecret(sql, "test", "c1", { name: "RESEND_KEY", value: "re_test_123456" });
-  await saveSecret(sql, "test", "c1", { name: "FILES", value: "not-the-binding" });
+  const filesSecret = await saveSecret(sql, "test", "c1", { name: "FILES", value: "not-the-binding" });
+  ok("error" in filesSecret && /env\.FILES/.test(filesSecret.error), "a secret can't be named FILES", filesSecret);
   sql.exec("INSERT INTO document (id, title, content, created_at) VALUES ('d2', 'apps/mailer/index.js', ?, '2026-11-30')", "export default { async fetch(request, env) { return new Response('hi') } }");
-  sql.exec("INSERT INTO document (id, title, content, created_at) VALUES ('d3', 'apps/mailer/openpolsia.json', ?, '2026-11-30')", '{"secrets": ["RESEND_KEY", "FILES"]}');
+  sql.exec("INSERT INTO document (id, title, content, created_at) VALUES ('d3', 'apps/mailer/openpolsia.json', ?, '2026-11-30')", '{"secrets": ["RESEND_KEY"]}');
   const withSecrets = appsWith({ LOADER: loader, FILES: r2, DB: db, BETTER_AUTH_SECRET: "test" });
   const dep2 = await withSecrets.deploy({ name: "mailer" }, "acme");
   ok(!dep2.error, "a worker app with secrets deploys", dep2);
   await withSecrets.serve("mailer", "preview", new Request("https://mailer--preview-x--acme.openpolsia.com/"));
   const ms = await codes[codes.length - 1].code;
   ok(ms.env.RESEND_KEY === "re_test_123456" && ms.env.FILES?.files?.app === "mailer", "an app gets its secrets and env.FILES together", Object.keys(ms.env));
-  ok(typeof ms.env.FILES === "object", "a secret named FILES doesn't replace the files binding");
+  // A new app can't take the name of one whose folder is still being deleted
+  await queueFilesCleanup(db, cleanupPrefix("c1", "reborn"));
+  sql.exec("INSERT INTO document (id, title, content, created_at) VALUES ('d4', 'apps/reborn/index.html', '<h1>hi</h1>', '2026-11-30')");
+  const blocked = await withSecrets.deploy({ name: "reborn" }, "acme");
+  ok(/still being deleted/.test(String(blocked.error)), "deploying an app whose old folder is still being deleted is refused", blocked);
+  db.raw.prepare("DELETE FROM file_cleanup WHERE prefix = 'c1/apps/reborn/'").run();
+  const reborn = await withSecrets.deploy({ name: "reborn" }, "acme");
+  ok(!reborn.error, "once the cleanup is done it deploys", reborn);
   const bare = appsWith({ LOADER: loader, DB: db });
   codes.length = 0;
   await bare.serve("shop", "preview", new Request("https://shop--preview-x--acme.openpolsia.com/p2"));
@@ -435,8 +487,9 @@ console.log("dashboard routes");
       /^attachment; filename="report.pdf"/.test(res.headers.get("content-disposition") || "") &&
       res.headers.get("x-content-type-options") === "nosniff" &&
       /sandbox/.test(res.headers.get("content-security-policy") || "") &&
-      res.headers.get("content-type") === "application/pdf",
-    "download: attachment, nosniff, sandboxed, its type",
+      res.headers.get("content-type") === "application/pdf" &&
+      res.headers.get("cross-origin-resource-policy") === "same-origin",
+    "download: attachment, nosniff, sandboxed, same-origin only (CORP), its type",
     Object.fromEntries(res.headers)
   );
   await scoped({ kind: "app", app: "shop", env: "production" }).put("videos/intro v2.mp4", "MP4");
@@ -448,6 +501,25 @@ console.log("dashboard routes");
   const body = new TextEncoder().encode("my upload");
   const put = (path: string, extra: any = {}, who: string | null = "u1") =>
     call(path, { method: "PUT", body: new Response(body).body, headers: { "content-length": String(body.byteLength), "content-type": "text/plain", ...(extra.headers || {}) }, site: extra.site ?? "same-origin" }, who);
+  const getsBefore = r2.gets;
+  res = (await call("/api/company/c1/files/reports/report.pdf", { method: "HEAD" }))!;
+  ok(res.status === 200 && res.headers.get("content-length") === "11" && r2.gets === getsBefore && !(await res.text()), "HEAD answers from head(), without reading the file");
+  await company.put("uploads/my (1).txt", "p");
+  res = (await call("/api/company/c1/files/uploads/my%20(1).txt"))!;
+  ok(/filename\*=UTF-8''my%20%281%29\.txt/.test(res.headers.get("content-disposition") || ""), "filename* encodes ( and )", res.headers.get("content-disposition"));
+  await company.delete("uploads/my (1).txt");
+  res = (await call("/api/company/c1/files/uploads/empty.txt", { method: "PUT", site: "same-origin", headers: { "content-length": "0" } }))!;
+  ok(res.status === 200 && r2.objects.get("c1/files/uploads/empty.txt")?.bytes.byteLength === 0, "an empty file can be uploaded", res.status);
+  const notified: string[] = [];
+  const putNotify = (path: string) => {
+    const req = new Request(origin + path, { method: "PUT", body: new Response(body).body, headers: { "content-length": String(body.byteLength), "sec-fetch-site": "same-origin" }, duplex: "half" } as RequestInit);
+    return handleOwnerFilesRoute(env, req, new URL(req.url), session("u1"), async (c) => void notified.push(c));
+  };
+  res = (await putNotify("/api/company/c1/files/uploads/dup.txt?rename=1"))!;
+  const second = (await (await putNotify("/api/company/c1/files/uploads/dup.txt?rename=1"))!.json()) as any;
+  const third = (await (await putNotify("/api/company/c1/files/uploads/dup.txt?rename=1"))!.json()) as any;
+  ok(second.saved?.path === "uploads/dup (2).txt" && third.saved?.path === "uploads/dup (3).txt" && r2.text("c1/files/uploads/dup.txt") === "my upload", "an upload with ?rename=1 never replaces a file: name (2), (3)", [second, third]);
+  ok(notified.length === 3 && notified.every((c) => c === "c1"), "each founder upload tells the company (dashboards refresh)", notified);
   res = (await put("/api/company/c1/files/uploads/my%20notes.txt"))!;
   ok(res.status === 200 && r2.text("c1/files/uploads/my notes.txt") === "my upload" && r2.objects.get("c1/files/uploads/my notes.txt")?.contentType === "text/plain", "upload: streamed with its Content-Length", await res.clone().text());
   ok((await put("/api/company/c1/files/uploads/x.txt", { site: "cross-site" }))!.status === 403, "a cross-site upload is refused");
@@ -502,15 +574,34 @@ console.log("cleanup");
   for (let i = 0; i < 2500; i++) r2.objects.set(`c1/apps/big/preview/f${String(i).padStart(4, "0")}`, { bytes: new Uint8Array(1), uploaded: new Date() });
   await queueFilesCleanup(db, cleanupPrefix("c1", "big"));
   let out = await runFilesCleanup(env, cleanupPrefix("c1", "big"), { maxBatches: 1 });
-  ok(!out.done && out.deleted === 1000 && (db.raw.prepare("SELECT attempts FROM file_cleanup WHERE prefix = 'c1/apps/big/'").get() as any)?.attempts === 1, "an interrupted cleanup stays queued", out);
+  ok(!out.done && out.deleted === 1000 && !!db.raw.prepare("SELECT 1 FROM file_cleanup WHERE prefix = 'c1/apps/big/'").get(), "an interrupted cleanup stays queued", out);
   await sweepFileCleanups(env);
   ok(!c1Keys().some((k) => k.startsWith("c1/apps/big/")) && !(db.raw.prepare("SELECT 1 FROM file_cleanup").get()), "the cron sweep finishes it");
   out = await runFilesCleanup(env, cleanupPrefix("c1", "big"));
   ok(out.done && out.deleted === 0, "running it again is harmless");
-  // A company
+  // An error: the entry waits (backoff), the sweep skips it until then
+  await scoped({ kind: "app", app: "flaky", env: "preview" }).put("f.txt", "f");
+  await queueFilesCleanup(db, cleanupPrefix("c1", "flaky"));
+  r2.failList = true;
+  await sweepFileCleanups(env);
+  r2.failList = false;
+  const flaky = db.raw.prepare("SELECT attempts, next_at FROM file_cleanup WHERE prefix = 'c1/apps/flaky/'").get() as any;
+  ok(flaky?.attempts === 1 && Date.parse(flaky.next_at) > Date.now() + 10 * 60_000, "a failed cleanup counts an attempt and waits", flaky);
+  await sweepFileCleanups(env);
+  ok(r2.objects.has("c1/apps/flaky/preview/f.txt"), "the sweep leaves it alone until then");
+  db.raw.prepare("UPDATE file_cleanup SET next_at = ? WHERE prefix = 'c1/apps/flaky/'").run(new Date(Date.now() - 1000).toISOString());
+  await sweepFileCleanups(env);
+  ok(!r2.objects.has("c1/apps/flaky/preview/f.txt") && !db.raw.prepare("SELECT 1 FROM file_cleanup").get(), "then it is finished");
+  // A company: never while its company row exists
+  await cleanupFiles(env, cleanupPrefix("c1"));
+  ok(c1Keys().length > 0 && !db.raw.prepare("SELECT 1 FROM file_cleanup").get(), "a company that still exists keeps its files (the queue entry is dropped)");
+  await queueFilesCleanup(db, cleanupPrefix("c1"));
+  await sweepFileCleanups(env);
+  ok(c1Keys().length > 0, "the sweep doesn't delete them either");
+  db.raw.prepare("DELETE FROM company WHERE id = 'c1'").run();
   await cleanupFiles(env, cleanupPrefix("c1"));
   ok(c1Keys().length === 0 && r2.objects.has("c2/files/a.bin"), "deleting a company deletes everything under its prefix, nothing of others");
-  ok(!(db.raw.prepare("SELECT 1 FROM file_usage WHERE company_id = 'c1'").get()), "and its usage row");
+  ok(!db.raw.prepare("SELECT 1 FROM file_object WHERE company_id = 'c1'").get() && (await usedBytes(db, "c1")) === 0, "and its usage rows");
   for (const bad of ["", "c1/../c2", "*"]) {
     let refused = false;
     try {

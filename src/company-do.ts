@@ -52,6 +52,8 @@ import { NET_LOG_TABLE_SQL, DOC_REV_SQL, recentNetLog } from "./bash-routes";
 import { GROWTH_ROUTINE, addGrowthRoutine, growthRunContext, trialOrPaidOnly } from "./growth";
 import { filesSummary, cleanupFiles, cleanupPrefix } from "./files";
 
+const FILES_CACHE_MS = 30_000;
+
 const WEEKLY_UPDATE_TITLE = "Weekly update for the founder";
 // The first version, without cards: unchanged copies are updated in ensureInit
 const WEEKLY_UPDATE_DESCRIPTION_V1 = `Send the founder a short update email from the company address to the founder's email address. Include:
@@ -134,6 +136,7 @@ export class CompanyDO extends DurableObject<Env> {
         this.ctx.waitUntil(
           (async () => {
             const companyId = (await this.ctx.storage.get("companyId")) as string;
+            this.filesCache = null;
             if (companyId) await cleanupFiles(this.env, cleanupPrefix(companyId, name));
           })().catch((e) => console.error("app files cleanup failed", String(e).slice(0, 200)))
         );
@@ -605,6 +608,13 @@ export class CompanyDO extends DurableObject<Env> {
 
     // Internal (blocked in the owner proxy): the company became active, or
     // the owner left the subscription; start what waits (setup, routines)
+    // Internal (blocked in the owner proxy): the founder uploaded or
+    // deleted a file on the dashboard (worker.ts, files.ts)
+    if (url.pathname === "/files-changed" && request.method === "POST") {
+      this.onTaskData("files");
+      return Response.json({ ok: true });
+    }
+
     if (url.pathname === "/wake" && request.method === "POST") {
       await this.ensureAlarm();
       return Response.json({ ok: true });
@@ -803,9 +813,7 @@ export class CompanyDO extends DurableObject<Env> {
       const secrets = listSecrets(sql);
       // Files in R2 (files.ts): the company's, and each live app's
       const companyId = request.headers.get("x-company-id") || ((await this.ctx.storage.get("companyId")) as string) || "";
-      const files = companyId
-        ? await filesSummary(this.env, companyId, await this.apps.tier(), apps.filter((a) => a.production && !a.disabled).map((a) => a.name)).catch(() => null)
-        : null;
+      const files = companyId ? await this.filesForDashboard(companyId, apps.filter((a) => a.production && !a.disabled).map((a) => a.name)) : null;
       return Response.json({ documents, tasks, chat, emails, logs, site, cards, repos, apps, signups, secrets, files });
     }
 
@@ -1427,7 +1435,20 @@ export class CompanyDO extends DurableObject<Env> {
     if (current === null || current > at) await this.ctx.storage.setAlarm(at);
   }
 
+  /** The dashboard's Files section, cached for FILES_CACHE_MS so live
+   *  refreshes don't list R2 every time; known changes clear it. */
+  private filesCache: { key: string; at: number; value: unknown } | null = null;
+  private async filesForDashboard(companyId: string, liveApps: string[]) {
+    const tier = await this.apps.tier();
+    const key = `${companyId}|${tier}|${liveApps.join(",")}`;
+    if (this.filesCache && this.filesCache.key === key && Date.now() - this.filesCache.at < FILES_CACHE_MS) return this.filesCache.value;
+    const value = await filesSummary(this.env, companyId, tier, liveApps).catch(() => null);
+    this.filesCache = { key, at: Date.now(), value };
+    return value;
+  }
+
   private onTaskData(type: string) {
+    if (type === "files") this.filesCache = null;
     this.notifySSE("update", { type });
     if (type === "task") this.ensureAlarm().catch((e) => console.error("ensureAlarm failed", String(e).slice(0, 200)));
   }

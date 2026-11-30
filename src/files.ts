@@ -23,12 +23,13 @@
 // Nothing is public: an app serves a file itself if it wants to.
 //
 // Limits: MAX_FILE_BYTES per file, FILE_QUOTA_BYTES per company (all its
-// files and apps' files, counted in D1 file_usage on every put and delete),
+// files and apps' files: one D1 file_object row per file, see Usage below),
 // FILE_DAILY_OPS per company per day (D1 daily_cap, caps.ts).
 //
 // Cleanup: a deleted app's folder (both envs) and a deleted company's whole
 // prefix are deleted in batches; the prefix waits in D1 file_cleanup until
-// it is empty, so an interrupted cleanup is resumed by the cron.
+// it is empty, so an interrupted cleanup is resumed by the cron. A new app
+// can't take the name of one whose folder is still being deleted.
 
 import { reserveDailyLimit } from "./caps";
 import { readCapped } from "./net-guard";
@@ -50,8 +51,10 @@ const MAX_SEGMENT = 120;
 const MAX_DEPTH = 12;
 const MAX_LIST = 1000;
 /** Shown on the dashboard */
-export const DASHBOARD_COMPANY_FILES = 200;
-export const DASHBOARD_APP_FILES = 50;
+export const DASHBOARD_COMPANY_FILES = 100;
+export const DASHBOARD_APP_FILES = 20;
+/** R2 keys: prefix and path together, in UTF-8 (R2 allows 1024 bytes) */
+const MAX_KEY_BYTES = 850;
 
 /** "1 GB", "100 MB" (for messages) */
 export function sizeLabel(n: number): string {
@@ -189,12 +192,21 @@ function contentTypeFor(path: string, given: unknown, strict: boolean): string {
 
 // ---------- Usage (D1) ----------
 
+// One row per stored file (file_object): the quota is the sum of a
+// company's rows, checked and written in one INSERT (atomic in D1), so
+// concurrent puts and deletes can't over- or under-count: a delete removes
+// the row (whoever deletes first), a replacement overwrites it. A row is
+// written before the R2 put (the reservation) and put back if the put fails;
+// a crash in between is corrected by reconcileFileUsage (cron).
+
 export const FILES_TABLES_SQL = [
-  `CREATE TABLE IF NOT EXISTS file_usage (company_id TEXT PRIMARY KEY, bytes INTEGER NOT NULL DEFAULT 0, updated_at TEXT NOT NULL)`,
-  `CREATE TABLE IF NOT EXISTS file_cleanup (prefix TEXT PRIMARY KEY, company_id TEXT NOT NULL, created_at TEXT NOT NULL, attempts INTEGER NOT NULL DEFAULT 0)`
+  `CREATE TABLE IF NOT EXISTS file_object (key TEXT PRIMARY KEY, company_id TEXT NOT NULL, size INTEGER NOT NULL, ver TEXT NOT NULL, updated_at TEXT NOT NULL)`,
+  `CREATE INDEX IF NOT EXISTS file_object_company ON file_object (company_id, size)`,
+  `CREATE TABLE IF NOT EXISTS file_cleanup (prefix TEXT PRIMARY KEY, company_id TEXT NOT NULL, created_at TEXT NOT NULL, attempts INTEGER NOT NULL DEFAULT 0, next_at TEXT)`,
+  `CREATE TABLE IF NOT EXISTS file_reconcile (company_id TEXT PRIMARY KEY, checked_at TEXT NOT NULL)`
 ];
 
-/** Run a query; the tables come with migrations/0019_files.sql, and are
+/** Run a query; the tables come with migrations/0022_files.sql, and are
  *  made here if that hasn't run yet. */
 async function withTables<T>(db: D1Database, fn: () => Promise<T>): Promise<T> {
   try {
@@ -206,41 +218,76 @@ async function withTables<T>(db: D1Database, fn: () => Promise<T>): Promise<T> {
   }
 }
 
-/** Take `bytes` more of the company's quota; false when it would go over
- *  (or D1 fails: writes stop rather than run unbounded). */
-async function reserveBytes(db: D1Database, companyId: string, bytes: number, quota: number): Promise<boolean> {
+const newVer = () => [...crypto.getRandomValues(new Uint8Array(8))].map((b) => b.toString(16).padStart(2, "0")).join("");
+
+interface Reservation {
+  key: string;
+  ver: string;
+  old: { size: number; ver: string } | null;
+}
+
+/** Count `size` bytes for this key (replacing what it counted before), if
+ *  the company stays within its quota. A smaller replacement always fits.
+ *  Null: over the quota. Throws when D1 fails (writes stop then). */
+async function reserveObject(db: D1Database, companyId: string, key: string, size: number, quota: number): Promise<Reservation | null> {
+  return withTables(db, async () => {
+    const old = await db.prepare("SELECT size, ver FROM file_object WHERE key = ?").bind(key).first<{ size: number; ver: string }>();
+    const ver = newVer();
+    const row = await db
+      .prepare(
+        `INSERT INTO file_object (key, company_id, size, ver, updated_at)
+         SELECT ?1, ?2, ?3, ?4, ?5
+         WHERE ?3 <= ?6 - (SELECT COALESCE(SUM(size), 0) FROM file_object WHERE company_id = ?2 AND key != ?1)
+            OR ?3 <= COALESCE((SELECT size FROM file_object WHERE key = ?1), -1)
+         ON CONFLICT(key) DO UPDATE SET size = excluded.size, ver = excluded.ver, updated_at = excluded.updated_at
+         RETURNING ver`
+      )
+      .bind(key, companyId, size, ver, new Date().toISOString(), quota)
+      .first<{ ver: string }>();
+    return row ? { key, ver, old: old ? { size: Number(old.size), ver: String(old.ver) } : null } : null;
+  });
+}
+
+/** A put failed: what the key counted before comes back, unless another
+ *  write changed the row meanwhile. */
+async function rollbackObject(db: D1Database, r: Reservation): Promise<void> {
   try {
-    const row = await withTables(db, () =>
-      db
-        .prepare(
-          `INSERT INTO file_usage (company_id, bytes, updated_at) SELECT ?1, ?2, ?4 WHERE ?2 <= ?3
-           ON CONFLICT(company_id) DO UPDATE SET bytes = bytes + ?2, updated_at = ?4 WHERE bytes + ?2 <= ?3
-           RETURNING bytes`
-        )
-        .bind(companyId, bytes, quota, new Date().toISOString())
-        .first()
-    );
-    return !!row;
+    if (r.old) {
+      await db.prepare("UPDATE file_object SET size = ?, ver = ?, updated_at = ? WHERE key = ? AND ver = ?").bind(r.old.size, r.old.ver, new Date().toISOString(), r.key, r.ver).run();
+    } else {
+      await db.prepare("DELETE FROM file_object WHERE key = ? AND ver = ?").bind(r.key, r.ver).run();
+    }
   } catch (e) {
-    console.error("files: quota reserve failed", String(e).slice(0, 200));
-    return false;
+    console.error("files: rollback failed", String(e).slice(0, 200));
   }
 }
 
-async function releaseBytes(db: D1Database, companyId: string, bytes: number): Promise<void> {
-  if (!(bytes > 0)) return;
+/** The key is gone: its row too (only one caller gets it back). */
+async function forgetObject(db: D1Database, key: string): Promise<number> {
   try {
-    await withTables(db, () =>
-      db.prepare("UPDATE file_usage SET bytes = MAX(0, bytes - ?2), updated_at = ?3 WHERE company_id = ?1").bind(companyId, bytes, new Date().toISOString()).run()
-    );
+    const row = await withTables(db, () => db.prepare("DELETE FROM file_object WHERE key = ? RETURNING size").bind(key).first<{ size: number }>());
+    return Number(row?.size) || 0;
   } catch (e) {
-    console.error("files: quota release failed", String(e).slice(0, 200));
+    console.error("files: forget failed", String(e).slice(0, 200));
+    return 0;
+  }
+}
+
+/** Forget many keys (D1 takes at most 100 bound values per query). */
+async function forgetObjects(db: D1Database, keys: string[]): Promise<void> {
+  for (let i = 0; i < keys.length; i += 90) {
+    const part = keys.slice(i, i + 90);
+    try {
+      await withTables(db, () => db.prepare(`DELETE FROM file_object WHERE key IN (${part.map(() => "?").join(", ")})`).bind(...part).run());
+    } catch (e) {
+      console.error("files: forget failed", String(e).slice(0, 200));
+    }
   }
 }
 
 export async function usedBytes(db: D1Database, companyId: string): Promise<number> {
   try {
-    const row = await withTables(db, () => db.prepare("SELECT bytes FROM file_usage WHERE company_id = ?").bind(companyId).first<{ bytes: number }>());
+    const row = await withTables(db, () => db.prepare("SELECT COALESCE(SUM(size), 0) AS bytes FROM file_object WHERE company_id = ?").bind(companyId).first<{ bytes: number }>());
     return Number(row?.bytes) || 0;
   } catch {
     return 0;
@@ -337,10 +384,14 @@ export class ScopedFiles {
     this.prefix = scopePrefix(o.companyId, o.scope);
   }
 
-  private key(path: unknown): string {
+  /** The R2 key of a path (NFC, so "é" typed two ways is one file). */
+  private key(raw: unknown): string {
+    const path = typeof raw === "string" ? raw.normalize("NFC") : raw;
     const bad = filePathError(path) || (this.o.scope.kind === "company" ? companyPathError(String(path)) : null);
     if (bad) throw new FilesError(400, bad);
-    return this.prefix + path;
+    const key = this.prefix + path;
+    if (new TextEncoder().encode(key).byteLength > MAX_KEY_BYTES) throw new FilesError(400, "The path is too long (letters outside A-Z count more).");
+    return key;
   }
 
   private async op(kind: "read" | "write") {
@@ -382,7 +433,7 @@ export class ScopedFiles {
   }
 
   async list(options: { prefix?: string; cursor?: string; limit?: number; folders?: boolean } = {}): Promise<FileList> {
-    const sub = options?.prefix ?? "";
+    const sub = typeof options?.prefix === "string" ? options.prefix.normalize("NFC") : options?.prefix ?? "";
     const bad = folderError(sub);
     if (bad) throw new FilesError(400, bad);
     const limit = Math.min(Math.max(1, Math.floor(Number(options?.limit) || MAX_LIST)), MAX_LIST);
@@ -410,22 +461,30 @@ export class ScopedFiles {
     const b = toBody(body, options?.size);
     if (b.size > MAX_FILE_BYTES) throw new FilesError(413, `A file can be at most ${MAX_FILE_BYTES / MB} MB.`);
     await this.op("write");
-    const old = await this.o.bucket.head(key);
-    const delta = b.size - (old?.size || 0);
     const quota = FILE_QUOTA_BYTES[this.o.tier];
-    if (delta > 0 && !(await reserveBytes(this.o.db, this.o.companyId, delta, quota))) {
+    const cancel = () => {
       if (b.value instanceof ReadableStream) b.value.cancel().catch(() => {});
+    };
+    let r: Reservation | null;
+    try {
+      r = await reserveObject(this.o.db, this.o.companyId, key, b.size, quota);
+    } catch (e) {
+      cancel();
+      console.error("files: quota check failed", String(e).slice(0, 200));
+      throw new FilesError(503, "The file couldn't be stored right now. Try again.");
+    }
+    if (!r) {
+      cancel();
       throw new FilesError(507, `The files of this company would be over ${sizeLabel(quota)}: delete files first.`);
     }
     let stored: R2Object;
     try {
       stored = await this.o.bucket.put(key, b.value as any, { httpMetadata: { contentType } });
     } catch (e) {
-      if (delta > 0) await releaseBytes(this.o.db, this.o.companyId, delta);
+      await rollbackObject(this.o.db, r);
       if (e instanceof FilesError) throw e;
       throw new FilesError(500, `The file couldn't be stored: ${String((e as Error)?.message || e).slice(0, 200)}`);
     }
-    if (delta < 0) await releaseBytes(this.o.db, this.o.companyId, -delta);
     return this.info(stored);
   }
 
@@ -433,10 +492,10 @@ export class ScopedFiles {
     const key = this.key(path);
     await this.op("write");
     const old = await this.o.bucket.head(key);
-    if (!old) return false;
-    await this.o.bucket.delete(key);
-    await releaseBytes(this.o.db, this.o.companyId, old.size);
-    return true;
+    if (old) await this.o.bucket.delete(key);
+    // Whoever deletes first removes the row; a stale row goes too
+    await forgetObject(this.o.db, key);
+    return !!old;
   }
 
   /** Copy a file of the same company (another scope may be the source):
@@ -463,7 +522,7 @@ export function parseFilesTarget(rest: string): FilesTarget | { error: string } 
   if (rest && !rest.startsWith("/")) return { error: "Not found." };
   let segs: string[];
   try {
-    segs = rest.split("/").slice(1).map((s) => decodeURIComponent(s));
+    segs = rest.split("/").slice(1).map((s) => decodeURIComponent(s).normalize("NFC"));
   } catch {
     return { error: "The path isn't valid URL encoding." };
   }
@@ -542,7 +601,13 @@ async function uploadBody(request: Request, path: string): Promise<{ bytes: Uint
   return { bytes: raw, contentType: contentTypeFor(path, own, false) };
 }
 
-function download(f: FileBody, opts: { head?: boolean; attachment?: boolean }): Response {
+/** RFC 5987 value: also ( ) ' * ! encoded */
+const rfc5987 = (s: string) => encodeURIComponent(s).replace(/['()*!]/g, (c) => "%" + c.charCodeAt(0).toString(16).toUpperCase());
+
+/** A file as a response (HEAD: f without a body). attachment: the
+ *  founder's download (another *.openpolsia.com site is same-site, so it
+ *  may not embed or read it either). */
+function download(f: FileInfo & { body?: ReadableStream }, opts: { attachment?: boolean }): Response {
   const headers = new Headers({
     "Content-Type": f.contentType,
     "Content-Length": String(f.size),
@@ -553,15 +618,12 @@ function download(f: FileBody, opts: { head?: boolean; attachment?: boolean }): 
   if (opts.attachment) {
     const name = f.path.split("/").pop() || "file";
     const ascii = name.replace(/[^A-Za-z0-9._ -]/g, "_");
-    headers.set("Content-Disposition", `attachment; filename="${ascii}"; filename*=UTF-8''${encodeURIComponent(name)}`);
+    headers.set("Content-Disposition", `attachment; filename="${ascii}"; filename*=UTF-8''${rfc5987(name)}`);
     // Never runs as a page, whatever its type
     headers.set("Content-Security-Policy", "sandbox; default-src 'none'");
+    headers.set("Cross-Origin-Resource-Policy", "same-origin");
   }
-  if (opts.head) {
-    f.body.cancel().catch(() => {});
-    return new Response(null, { headers });
-  }
-  return new Response(f.body, { headers });
+  return new Response(f.body ?? null, { headers });
 }
 
 /**
@@ -596,9 +658,9 @@ export async function handleFilesApi(env: FilesBindings, caller: FilesCaller, re
           ...(out.cursor ? { cursor: out.cursor, next: `?cursor=${encodeURIComponent(out.cursor)}${all ? "&all=1" : ""}` } : {})
         });
       }
-      const f = await files.get(t.path);
+      const f = method === "HEAD" ? await files.head(t.path) : await files.get(t.path);
       if (!f) return json(404, { error: `No file ${t.path}.` });
-      return download(f, { head: method === "HEAD" });
+      return download(f, {});
     }
     if (method === "PUT" || method === "POST") {
       if (t.folder) return json(400, { error: "Give a file name to upload to (the path ends with a folder)." });
@@ -655,7 +717,8 @@ function crossSiteWrite(request: Request, url: URL): boolean {
  *   GET    .../files                     company files as JSON
  *   GET    .../files/<path>              download (attachment)
  *   GET    .../files/apps/<app>/<env>/<path>   download an app's file
- *   PUT    .../files/<path>              upload (company files; Content-Length needed, streamed)
+ *   PUT    .../files/<path>              upload (company files; Content-Length needed, streamed;
+ *                                        ?rename=1: "name (2).ext" when the name is taken)
  *   DELETE .../files/<path>              delete (company files)
  * Returns null for other paths.
  */
@@ -663,7 +726,9 @@ export async function handleOwnerFilesRoute(
   env: FilesBindings,
   request: Request,
   url: URL,
-  getSession: () => Promise<{ user: { id: string } } | null>
+  getSession: () => Promise<{ user: { id: string } } | null>,
+  /** Company files changed (the company DO refreshes its dashboards) */
+  onChange?: (companyId: string) => Promise<void>
 ): Promise<Response | null> {
   const m = url.pathname.match(/^\/api\/company\/([^/]+)\/files(\/.*)?$/);
   if (!m) return null;
@@ -687,27 +752,46 @@ export async function handleOwnerFilesRoute(
         const out = await files.list({ prefix: t.path, cursor: url.searchParams.get("cursor") || undefined });
         return json(200, { files: out.files.map(infoJson), truncated: out.truncated, ...(out.cursor ? { cursor: out.cursor } : {}), usedBytes: await usedBytes(env.DB, caller.companyId), quotaBytes: FILE_QUOTA_BYTES[caller.tier] });
       }
-      const f = await files.get(t.path);
+      const f = method === "HEAD" ? await files.head(t.path) : await files.get(t.path);
       if (!f) return json(404, { error: "This file doesn't exist (anymore)." });
-      return download(f, { head: method === "HEAD", attachment: true });
+      return download(f, { attachment: true });
     }
     if (t.scope.kind !== "company" || t.folder) return json(405, { error: "Only company files can be uploaded or deleted here." });
     if (method === "PUT") {
       const size = Number(request.headers.get("content-length"));
       if (!request.headers.get("content-length") || !Number.isInteger(size) || size < 0) return json(411, { error: "The upload needs a Content-Length." });
       if (size > MAX_FILE_BYTES) return json(413, { error: `A file can be at most ${MAX_FILE_BYTES / MB} MB.` });
-      if (!request.body) return json(400, { error: "No file in the request." });
-      const saved = await files.put(t.path, request.body, { size, contentType: contentTypeFor(t.path, request.headers.get("content-type"), false) });
+      if (size > 0 && !request.body) return json(400, { error: "No file in the request." });
+      const path = url.searchParams.get("rename") === "1" ? await freePath(files, t.path) : t.path;
+      const body = size === 0 ? new Uint8Array(0) : request.body;
+      if (size === 0) request.body?.cancel().catch(() => {});
+      const saved = await files.put(path, body, { size, contentType: contentTypeFor(path, request.headers.get("content-type"), false) });
+      await onChange?.(caller.companyId).catch(() => {});
       return json(200, { saved: infoJson(saved) });
     }
     if (method === "DELETE") {
       const deleted = await files.delete(t.path);
+      if (deleted) await onChange?.(caller.companyId).catch(() => {});
       return deleted ? json(200, { deleted: t.path }) : json(404, { error: "This file doesn't exist (anymore)." });
     }
     return json(405, { error: "Method not allowed" });
   } catch (e) {
     return errorResponse(e);
   }
+}
+
+/** A path that isn't taken yet: the path itself, else "name (2).ext", "name (3).ext", ... */
+async function freePath(files: ScopedFiles, path: string): Promise<string> {
+  const slash = path.lastIndexOf("/");
+  const dir = path.slice(0, slash + 1);
+  const name = path.slice(slash + 1);
+  const dot = name.lastIndexOf(".");
+  const [base, ext] = dot > 0 ? [name.slice(0, dot), name.slice(dot)] : [name, ""];
+  for (let n = 1; n <= 20; n++) {
+    const candidate = n === 1 ? path : `${dir}${base} (${n})${ext}`;
+    if (!(await files.head(candidate))) return candidate;
+  }
+  throw new FilesError(409, "There are already many files with this name: rename the file first.");
 }
 
 // ---------- What the dashboard shows ----------
@@ -773,19 +857,19 @@ export function cleanupPrefix(companyId: string, app?: string): string {
 const CLEANUP_PREFIX = /^[A-Za-z0-9_-]{1,80}\/(apps\/[a-z0-9-]{2,30}\/)?$/;
 
 /** Delete everything under a prefix, in batches of 1000 (list, delete, list
- *  again from the start: safe to repeat after an interruption). The bytes
- *  are released from the company's usage as they go. */
+ *  again from the start: safe to repeat after an interruption), and their
+ *  usage rows as they go. */
 export async function deleteFilesUnder(env: FilesBindings, prefix: string, opts: { maxBatches?: number } = {}): Promise<{ deleted: number; done: boolean }> {
   if (!CLEANUP_PREFIX.test(prefix)) throw new Error(`files cleanup: refusing prefix ${JSON.stringify(prefix)}`);
   if (!env.FILES) return { deleted: 0, done: false };
-  const companyId = prefix.slice(0, prefix.indexOf("/"));
   let deleted = 0;
   for (let i = 0; i < (opts.maxBatches ?? 50); i++) {
     const r = await env.FILES.list({ prefix, limit: MAX_LIST });
     if (!r.objects.length) return { deleted, done: true };
-    await env.FILES.delete(r.objects.map((o) => o.key));
-    deleted += r.objects.length;
-    await releaseBytes(env.DB, companyId, r.objects.reduce((n, o) => n + o.size, 0));
+    const keys = r.objects.map((o) => o.key);
+    await env.FILES.delete(keys);
+    deleted += keys.length;
+    await forgetObjects(env.DB, keys);
     if (!r.truncated) return { deleted, done: true };
   }
   return { deleted, done: false };
@@ -800,36 +884,78 @@ export async function queueFilesCleanup(db: D1Database, prefix: string): Promise
   );
 }
 
-/** Delete a queued prefix now; done: the queue entry goes (and for a whole
- *  company its usage row). */
-export async function runFilesCleanup(env: FilesBindings, prefix: string, opts: { maxBatches?: number } = {}): Promise<{ deleted: number; done: boolean }> {
-  const out = await deleteFilesUnder(env, prefix, opts);
+/** Is an app's folder still being deleted? Then no new app may take its
+ *  name yet (it would lose its files, or find the old ones). */
+export async function filesCleanupPending(db: D1Database | undefined, companyId: string, app: string): Promise<boolean> {
+  if (!db) return false;
+  try {
+    return !!(await withTables(db, () => db.prepare("SELECT 1 AS x FROM file_cleanup WHERE prefix = ?").bind(cleanupPrefix(companyId, app)).first()));
+  } catch (e) {
+    console.error("files: cleanup check failed", String(e).slice(0, 200));
+    return false;
+  }
+}
+
+/** After an error, wait longer each time: 15 minutes, doubling, at most a day. */
+const cleanupBackoffMs = (attempts: number) => Math.min(15 * 60_000 * 2 ** Math.max(0, attempts), 24 * 3600_000);
+
+/** Delete a queued prefix now; done: the queue entry and the usage rows go.
+ *  A whole company's prefix is only deleted once its company row is gone
+ *  (a queue entry for a company that exists is dropped). */
+export async function runFilesCleanup(env: FilesBindings, prefix: string, opts: { maxBatches?: number } = {}): Promise<{ deleted: number; done: boolean; skipped?: boolean }> {
   const companyId = prefix.slice(0, prefix.indexOf("/"));
+  if (prefix === `${companyId}/`) {
+    let exists = true;
+    try {
+      exists = !!(await env.DB.prepare(`SELECT 1 AS x FROM "company" WHERE id = ?`).bind(companyId).first());
+    } catch (e) {
+      console.error("files: company check failed", String(e).slice(0, 200));
+    }
+    if (exists) {
+      console.error(JSON.stringify({ files_cleanup_skipped: "company still exists", company: companyId }));
+      await env.DB.prepare("DELETE FROM file_cleanup WHERE prefix = ?").bind(prefix).run().catch(() => {});
+      return { deleted: 0, done: false, skipped: true };
+    }
+  }
+  let out: { deleted: number; done: boolean };
+  try {
+    out = await deleteFilesUnder(env, prefix, opts);
+  } catch (e) {
+    const row = await env.DB.prepare("SELECT attempts FROM file_cleanup WHERE prefix = ?").bind(prefix).first<{ attempts: number }>().catch(() => null);
+    const attempts = Number(row?.attempts) || 0;
+    await env.DB.prepare("UPDATE file_cleanup SET attempts = ?, next_at = ? WHERE prefix = ?")
+      .bind(attempts + 1, new Date(Date.now() + cleanupBackoffMs(attempts)).toISOString(), prefix)
+      .run()
+      .catch(() => {});
+    throw e;
+  }
   if (out.done) {
     await env.DB.prepare("DELETE FROM file_cleanup WHERE prefix = ?").bind(prefix).run().catch(() => {});
-    if (prefix === `${companyId}/`) await env.DB.prepare("DELETE FROM file_usage WHERE company_id = ?").bind(companyId).run().catch(() => {});
-  } else {
-    await env.DB.prepare("UPDATE file_cleanup SET attempts = attempts + 1 WHERE prefix = ?").bind(prefix).run().catch(() => {});
+    // Rows of keys R2 no longer lists (a put that was still running)
+    await env.DB.prepare("DELETE FROM file_object WHERE company_id = ? AND substr(key, 1, ?) = ?").bind(companyId, prefix.length, prefix).run().catch(() => {});
+    if (prefix === `${companyId}/`) await env.DB.prepare("DELETE FROM file_reconcile WHERE company_id = ?").bind(companyId).run().catch(() => {});
   }
   return out;
 }
 
-/** Queue and start: app deleted, company deleted. Never throws. */
+/** Queue and start: app deleted, company deleted (after its row is gone).
+ *  Never throws. */
 export async function cleanupFiles(env: FilesBindings, prefix: string): Promise<void> {
   try {
     await queueFilesCleanup(env.DB, prefix);
     const out = await runFilesCleanup(env, prefix);
-    console.log(JSON.stringify({ files_cleanup: prefix.split("/").length > 2 ? "app" : "company", deleted: out.deleted, done: out.done }));
+    console.log(JSON.stringify({ files_cleanup: prefix.split("/").length > 2 ? "app" : "company", deleted: out.deleted, done: out.done, ...(out.skipped ? { skipped: true } : {}) }));
   } catch (e) {
     console.error("files cleanup failed", String(e).slice(0, 200));
   }
 }
 
-/** Cron: finish the cleanups that were interrupted (oldest first). */
+/** Cron: finish the cleanups that were interrupted (oldest first; one that
+ *  failed waits, see cleanupBackoffMs). */
 export async function sweepFileCleanups(env: FilesBindings, maxPrefixes = 20): Promise<void> {
   if (!env.FILES) return;
   const { results } = await withTables(env.DB, () =>
-    env.DB.prepare("SELECT prefix FROM file_cleanup ORDER BY created_at LIMIT ?").bind(maxPrefixes).all<{ prefix: string }>()
+    env.DB.prepare("SELECT prefix FROM file_cleanup WHERE next_at IS NULL OR next_at <= ? ORDER BY created_at LIMIT ?").bind(new Date().toISOString(), maxPrefixes).all<{ prefix: string }>()
   );
   for (const r of results || []) {
     try {
@@ -838,4 +964,76 @@ export async function sweepFileCleanups(env: FilesBindings, maxPrefixes = 20): P
       console.error("files cleanup sweep failed", String(e).slice(0, 200));
     }
   }
+}
+
+// ---------- Reconcile (cron) ----------
+
+/** Rows written in the last minutes are left alone (a put may be running). */
+const RECONCILE_GRACE_MS = 10 * 60_000;
+
+/** Correct the usage rows of a few companies from what R2 really holds
+ *  (a put that crashed after its reservation, concurrent replacements):
+ *  the companies checked longest ago first. A company with more than
+ *  maxObjects files is skipped (and marked checked). */
+export async function reconcileFileUsage(env: FilesBindings, opts: { companies?: number; maxObjects?: number; now?: number } = {}): Promise<{ company: string; fixed: number }[]> {
+  if (!env.FILES) return [];
+  const bucket = env.FILES;
+  const now = opts.now ?? Date.now();
+  const { results } = await withTables(env.DB, () =>
+    env.DB.prepare(
+      `SELECT o.company_id FROM (SELECT DISTINCT company_id FROM file_object) o LEFT JOIN file_reconcile r ON r.company_id = o.company_id
+       ORDER BY r.checked_at IS NOT NULL, r.checked_at LIMIT ?`
+    )
+      .bind(opts.companies ?? 3)
+      .all<{ company_id: string }>()
+  );
+  const out: { company: string; fixed: number }[] = [];
+  for (const { company_id: companyId } of results || []) {
+    if (!validCompanyId(companyId)) continue;
+    const prefix = `${companyId}/`;
+    const inR2 = new Map<string, number>();
+    let cursor: string | undefined;
+    let tooMany = false;
+    for (;;) {
+      const r = await bucket.list({ prefix, limit: MAX_LIST, ...(cursor ? { cursor } : {}) });
+      for (const o of r.objects) inR2.set(o.key, o.size);
+      if (inR2.size > (opts.maxObjects ?? 20_000)) {
+        tooMany = true;
+        break;
+      }
+      if (!r.truncated) break;
+      cursor = (r as any).cursor;
+      if (!cursor) break;
+    }
+    let fixed = 0;
+    if (!tooMany) {
+      const rows = (await env.DB.prepare("SELECT key, size, updated_at FROM file_object WHERE company_id = ?").bind(companyId).all<{ key: string; size: number; updated_at: string }>()).results || [];
+      const settled = (r: { updated_at: string }) => now - Date.parse(r.updated_at) > RECONCILE_GRACE_MS;
+      const stamp = new Date(now).toISOString();
+      const seen = new Set<string>();
+      for (const row of rows) {
+        seen.add(row.key);
+        if (!settled(row)) continue;
+        const size = inR2.get(row.key);
+        if (size === undefined) {
+          await env.DB.prepare("DELETE FROM file_object WHERE key = ? AND updated_at = ?").bind(row.key, row.updated_at).run();
+          fixed++;
+        } else if (size !== Number(row.size)) {
+          await env.DB.prepare("UPDATE file_object SET size = ?, updated_at = ? WHERE key = ? AND updated_at = ?").bind(size, stamp, row.key, row.updated_at).run();
+          fixed++;
+        }
+      }
+      for (const [key, size] of inR2) {
+        if (seen.has(key)) continue;
+        await env.DB.prepare("INSERT OR IGNORE INTO file_object (key, company_id, size, ver, updated_at) VALUES (?, ?, ?, 'reconciled', ?)").bind(key, companyId, size, stamp).run();
+        fixed++;
+      }
+    }
+    await env.DB.prepare("INSERT INTO file_reconcile (company_id, checked_at) VALUES (?, ?) ON CONFLICT(company_id) DO UPDATE SET checked_at = excluded.checked_at")
+      .bind(companyId, new Date(now).toISOString())
+      .run();
+    if (fixed) console.log(JSON.stringify({ files_reconciled: companyId, fixed }));
+    out.push({ company: companyId, fixed });
+  }
+  return out;
 }

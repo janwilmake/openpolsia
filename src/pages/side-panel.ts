@@ -503,13 +503,15 @@ export const SIDE_PANEL_SCRIPT = String.raw`
     }
     // The name as a file path part: letters, digits, spaces and . _ - ( ) + , = @ ~
     function sideFileName(name) {
-      var n = String(name || '').replace(/[^\p{L}\p{M}\p{N}._()+,=@~ -]+/gu, '_').replace(/^[\s.]+|\s+$/g, '').slice(-120);
+      // Whole characters (no half of an emoji), the last 120; no leading dot or space
+      var n = Array.from(String(name || '').normalize('NFC').replace(/[^\p{L}\p{M}\p{N}._()+,=@~ -]+/gu, '_')).slice(-120).join('');
+      n = n.replace(/^[\s.]+|\s+$/g, '');
       return n || 'file';
     }
-    function filesSend(method, path, body, type) {
+    function filesSend(method, path, body, type, query) {
       var headers = {};
       if (type) headers['Content-Type'] = type;
-      return fetch('/api/company/' + COMPANY_ID + '/files/' + String(path).split('/').map(encodeURIComponent).join('/'), { method: method, credentials: 'include', headers: headers, body: body })
+      return fetch('/api/company/' + COMPANY_ID + '/files/' + String(path).split('/').map(encodeURIComponent).join('/') + (query || ''), { method: method, credentials: 'include', headers: headers, body: body })
         .then(function(r) { return r.json().catch(function() { return {}; }).then(function(j) { return { ok: r.ok, j: j }; }); });
     }
     function uploadCompanyFile(input) {
@@ -519,7 +521,8 @@ export const SIDE_PANEL_SCRIPT = String.raw`
       if (f.size > FILES_MAX_BYTES) { filesStatus('This file is larger than ' + sideFileSize(FILES_MAX_BYTES) + '.', true); return; }
       var path = 'uploads/' + sideFileName(f.name);
       filesStatus('Uploading ' + path + '…');
-      filesSend('PUT', path, f, f.type || 'application/octet-stream')
+      // An existing file is never replaced: the server picks "name (2).ext"
+      filesSend('PUT', path, f, f.type || 'application/octet-stream', '?rename=1')
         .then(function(res) {
           if (!res.ok) { filesStatus((res.j && res.j.error) || 'The upload failed, please try again.', true); return; }
           filesStatus('');
