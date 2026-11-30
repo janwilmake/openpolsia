@@ -85,6 +85,7 @@ function company(opts: { lead?: boolean; signupIp?: boolean; documents?: boolean
 
 /** RFC 4180 reader (for checking what was written) */
 function parseCsv(text: string): string[][] {
+  text = text.replace(/^﻿/, "");
   const rows: string[][] = [];
   let row: string[] = [];
   let f = "";
@@ -133,6 +134,7 @@ console.log("export");
   ok(out.outcome === "exported" && out.rows === 3 && out.documents.length === 1 && out.tables.join() === "lead,signup_ip", "exported", out);
   const docs = c.docs();
   ok(docs.length === 1 && docs[0].title === "Sign-ups before 30 Nov 2026.csv", "one document with the agreed title", docs.map((d) => d.title));
+  ok(docs[0].content.startsWith("﻿email,") && !docs[0].content.slice(1).includes("﻿"), "a UTF-8 BOM first (for Excel), once");
   const rows = parseCsv(docs[0].content);
   ok(JSON.stringify(rows[0]) === JSON.stringify(["email", "name", "message", "page", "created_at"]), "a header row", rows[0]);
   ok(rows.slice(1).map((r) => r[0]).join() === "new@example.com,mid@example.com,old@example.com", "newest first", rows.map((r) => r[0]));
@@ -165,13 +167,19 @@ console.log("export");
   // Never drop before the document is written
   const c = company({ documents: false });
   c.lead("a@example.com", "2026-11-01T00:00:00.000Z");
-  let threw = false;
-  try {
-    exportOldSignups(c.storage, { confirm: true });
-  } catch {
-    threw = true;
-  }
-  ok(threw && c.tables().includes("lead") && (c.db.prepare("SELECT COUNT(*) AS n FROM lead").get() as any).n === 1, "the document can't be written: nothing is dropped");
+  const out = exportOldSignups(c.storage, { confirm: true });
+  ok(out.outcome === "refused" && /document/.test(out.reason || "") && c.tables().includes("lead") && (c.db.prepare("SELECT COUNT(*) AS n FROM lead").get() as any).n === 1, "no document table: refused, nothing is dropped", out);
+}
+{
+  // ... nor unmarked: without document_source the AI couldn't tell it's untrusted
+  const c = company();
+  c.db.exec("DROP TABLE document_source");
+  c.lead("a@example.com", "2026-11-01T00:00:00.000Z");
+  const out = exportOldSignups(c.storage, { confirm: true });
+  ok(out.outcome === "refused" && out.reason === "no document_source table" && c.docs().length === 0 && c.tables().includes("lead"), "no document_source table: refused, nothing written or dropped", out);
+  // The DO's route runs DOC_REV_SQL (src/bash-routes.ts) first, which makes it
+  c.db.exec("CREATE TABLE IF NOT EXISTS document_source (id TEXT PRIMARY KEY, host TEXT NOT NULL, saved_at TEXT NOT NULL)");
+  ok(exportOldSignups(c.storage, { confirm: true }).outcome === "exported" && c.docs().length === 1, "... and with it the export goes through");
 }
 {
   // A failing insert rolls back everything, including the first part
@@ -203,7 +211,7 @@ console.log("parts");
   ok(emails.length === 40 && new Set(emails).size === 40 && emails[0] === "p39@example.com" && emails[39] === "p0@example.com", "all rows once, newest first across the parts", emails.slice(0, 3));
 }
 ok(partTitles(1).join() === OLD_SIGNUPS_TITLE && partTitles(3)[2] === "Sign-ups before 30 Nov 2026 (part 3 of 3).csv", "partTitles");
-ok(signupCsvParts(["email"], []).join() === "email\r\n", "no rows: just the header");
+ok(signupCsvParts(["email"], []).join() === "\uFEFFemail\r\n", "no rows: just the BOM and the header");
 
 // ---------- The routes ----------
 console.log("routes");
@@ -227,6 +235,9 @@ const block = worker.slice(worker.indexOf("// Internal DO routes that owners can
 ok(block.includes('doPath.startsWith("/old-signups-export")'), "owners can't call the DO route");
 const adminSrc = readFileSync(join(root, "src/admin.ts"), "utf8");
 ok(/path === "\/admin\/api\/export-old-signups" && method === "POST"\) \{\s*await audit\(/.test(adminSrc), "the admin route is audited");
+const doSrc = readFileSync(join(root, "src/company-do.ts"), "utf8");
+const route = doSrc.slice(doSrc.indexOf('url.pathname === "/old-signups-export"'), doSrc.indexOf("await this.ensureInit("));
+ok(route.length > 0 && /sql\.exec\(DOC_REV_SQL\)[\s\S]*exportOldSignups\(/.test(route), "the DO route makes document_source (DOC_REV_SQL) before the export, before ensureInit");
 
 console.log(failures ? `\n${failures} check(s) failed` : "\nall checks passed");
 process.exit(failures ? 1 : 0);

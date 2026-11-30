@@ -9,8 +9,10 @@
 // in one document), then drops both tables, in one storage transaction: the
 // tables never go without the document. A company without rows only gets
 // the tables dropped. A second run finds nothing to do. Nobody is emailed.
-// The document is marked as coming from outside (document_source), so the
-// AI reads it wrapped as untrusted, like a download.
+// The CSV starts with a UTF-8 BOM (Excel). The document is marked as from
+// outside (document_source), so the AI reads it wrapped as untrusted, like
+// a download; without that table (or the document table) the export is
+// refused and nothing changes.
 //
 // Runbook (after the deploy, once): POST /admin/api/export-old-signups
 // {limit, after} is a dry run that lists per company the number of rows;
@@ -25,7 +27,7 @@ export const OLD_SIGNUPS_TITLE = "Sign-ups before 30 Nov 2026.csv";
  *  bash-sandbox.ts: the DO's SQLite allows 2 MB per value) */
 export const OLD_SIGNUPS_DOC_MAX_BYTES = 1_900_000;
 /** The columns of the old table, in this order; any other column follows */
-const KNOWN_COLUMNS = ["email", "name", "message", "page", "ref", "created_at"];
+const KNOWN_COLUMNS = ["email", "name", "message", "page", "created_at"];
 /** How the AI is told where the document came from (readFile) */
 const SOURCE = "the website's old sign-up form";
 
@@ -48,10 +50,14 @@ export const csvRow = (values: unknown[]) => values.map(csvField).join(",") + "\
 
 const utf8Bytes = (s: string) => new TextEncoder().encode(s).length;
 
-/** The CSV of these rows (header first), split into documents of at most
- *  maxBytes each, every part with the header. */
+/** A UTF-8 byte order mark first, so Excel reads accents and other
+ *  non-ASCII characters right */
+export const CSV_BOM = "﻿";
+
+/** The CSV of these rows (BOM and header first), split into documents of
+ *  at most maxBytes each, every part with the BOM and the header. */
 export function signupCsvParts(columns: string[], rows: Record<string, unknown>[], maxBytes = OLD_SIGNUPS_DOC_MAX_BYTES): string[] {
-  const header = csvRow(columns);
+  const header = CSV_BOM + csvRow(columns);
   const parts: string[] = [];
   let cur = header;
   let curBytes = utf8Bytes(header);
@@ -80,8 +86,11 @@ export function partTitles(n: number): string[] {
 
 export interface ExportResult {
   /** nothing: neither table is there; dry: what a real run would do;
-   *  exported: rows written and tables dropped; dropped: no rows, tables dropped */
-  outcome: "nothing" | "dry" | "exported" | "dropped";
+   *  exported: rows written and tables dropped; dropped: no rows, tables
+   *  dropped; refused: rows, but no place to write them safely (reason),
+   *  so nothing changed */
+  outcome: "nothing" | "dry" | "exported" | "dropped" | "refused";
+  reason?: string;
   /** The old tables found */
   tables: string[];
   /** Sign-ups in `lead` */
@@ -117,14 +126,16 @@ export function exportOldSignups(storage: Storage, opts: { confirm?: boolean; ma
     const documents = parts.length ? partTitles(parts.length) : [];
     if (opts.confirm !== true) return { outcome: "dry", tables, rows, documents };
     if (parts.length) {
-      // Without the document table the export can't be written: stop here,
-      // before anything is dropped
-      if (!have.has("document")) throw new Error("no document table");
+      // The document and its untrusted mark need their tables (the DO's
+      // route creates document_source first, see company-do.ts): without
+      // them, stop here, before anything is dropped
+      const missing = ["document", "document_source"].filter((t) => !have.has(t));
+      if (missing.length) return { outcome: "refused", reason: `no ${missing.join(" or ")} table`, tables, rows, documents: [] };
       const now = opts.now || new Date().toISOString();
       parts.forEach((content, i) => {
         const id = crypto.randomUUID();
         sql.exec("INSERT INTO document (id, title, content, created_at) VALUES (?, ?, ?, ?)", id, documents[i], content, now);
-        if (have.has("document_source")) sql.exec("INSERT OR REPLACE INTO document_source (id, host, saved_at) VALUES (?, ?, ?)", id, SOURCE, now);
+        sql.exec("INSERT OR REPLACE INTO document_source (id, host, saved_at) VALUES (?, ?, ?)", id, SOURCE, now);
       });
     }
     for (const t of tables) sql.exec(`DROP TABLE ${t}`);

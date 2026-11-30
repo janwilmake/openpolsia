@@ -516,7 +516,12 @@ export class CompanyDO extends DurableObject<Env> {
     // ensureInit: creates nothing else and schedules nothing. A dry run
     // unless ?confirm=export.
     if (url.pathname === "/old-signups-export" && request.method === "POST") {
-      const out = exportOldSignups(this.ctx.storage, { confirm: url.searchParams.get("confirm") === "export" });
+      const confirm = url.searchParams.get("confirm") === "export";
+      // A company that hasn't woken since document_source existed: its
+      // revision triggers and document_source first (as ensureInit makes
+      // them), so the document is marked as untrusted for the AI
+      if (confirm && [...sql.exec("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'document'")].length) sql.exec(DOC_REV_SQL);
+      const out = exportOldSignups(this.ctx.storage, { confirm });
       if (out.outcome === "exported" || out.outcome === "dropped") {
         // Counts only: the rows are personal data
         const companyId = ((await this.ctx.storage.get("companyId")) as string) || this.ctx.id.toString();

@@ -373,7 +373,7 @@ export async function handleAdmin(request: Request, env: Env, auth: Auth, url: U
     const { results } = await env.DB.prepare(`SELECT id, slug FROM "company" WHERE id > ? ORDER BY id LIMIT ?`)
       .bind(after, limit)
       .all<{ id: string; slug: string }>();
-    const out: { id: string; slug: string; ok: boolean; outcome?: string; rows?: number; tables?: string[]; documents?: string[]; error?: string }[] = [];
+    const out: { id: string; slug: string; ok: boolean; outcome?: string; reason?: string; rows?: number; tables?: string[]; documents?: string[]; error?: string }[] = [];
     // A few at a time: each is one Durable Object wake-up and one transaction
     for (let i = 0; i < results.length; i += 5) {
       out.push(
@@ -385,7 +385,7 @@ export async function handleAdmin(request: Request, env: Env, auth: Auth, url: U
               );
               const j = (await r.json().catch(() => ({}))) as any;
               if (!r.ok || !j.outcome) return { id: c.id, slug: c.slug, ok: false, error: `status ${r.status}` };
-              return { id: c.id, slug: c.slug, ok: true, outcome: String(j.outcome), rows: Number(j.rows) || 0, tables: j.tables, documents: j.documents };
+              return { id: c.id, slug: c.slug, ok: true, outcome: String(j.outcome), reason: j.reason, rows: Number(j.rows) || 0, tables: j.tables, documents: j.documents };
             } catch (e) {
               return { id: c.id, slug: c.slug, ok: false, error: String(e).slice(0, 200) };
             }
@@ -402,6 +402,7 @@ export async function handleAdmin(request: Request, env: Env, auth: Auth, url: U
       exported: count("exported"),
       dropped: count("dropped"),
       nothing: count("nothing"),
+      refused: count("refused"),
       failed: out.filter((r) => !r.ok).length,
       next: results.length === limit ? results[results.length - 1].id : null
     });
