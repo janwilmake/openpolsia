@@ -1,0 +1,47 @@
+// Which state-changing admin requests are let through (admin.ts), before any
+// authentication. Company websites are on *.openpolsia.com, the same site
+// as the admin, so SameSite cookies alone don't stop a page there from
+// posting to /admin. A write (POST, PUT, PATCH, DELETE) under /admin must:
+// - come from the admin's own origin (https://openpolsia.com, the
+//   configured BETTER_AUTH_URL, or the local dev server), or
+// - carry no Origin header and an admin bearer token (scripts/opadmin.sh:
+//   curl sends no Origin). The two device-login steps that come before the
+//   token are the exception: they give nothing without a passkey approval;
+// - and send a JSON body (Content-Type application/json), except the first
+//   device-login step, which has no body. A form can't send that type
+//   across origins without a preflight.
+// No imports, so the checks can run it without the Workers runtime.
+
+const WRITE_METHODS = new Set(["POST", "PUT", "PATCH", "DELETE"]);
+/** Device login: the steps before the client has a token */
+const LOGIN_PATHS = new Set(["/admin/api/device/start", "/admin/api/device/token"]);
+/** Writes without a body */
+const NO_BODY_PATHS = new Set(["/admin/api/device/start"]);
+const ADMIN_BEARER = /^Bearer\s+opa_[A-Za-z0-9_-]+$/;
+
+/** Origins the admin pages run on. */
+export function adminOrigins(env: { BETTER_AUTH_URL?: string }, url: URL): string[] {
+  const list = ["https://openpolsia.com"];
+  try {
+    if (env.BETTER_AUTH_URL) list.push(new URL(env.BETTER_AUTH_URL).origin);
+  } catch {}
+  // wrangler dev: the server's own origin on this machine
+  if (/^(localhost|127\.0\.0\.1|\[::1\])$/.test(url.hostname)) list.push(url.origin);
+  return list;
+}
+
+/** Why this admin request is refused, or null when it may go on. */
+export function adminWriteRefusal(request: Request, url: URL, env: { BETTER_AUTH_URL?: string }): { status: number; error: string } | null {
+  if (!WRITE_METHODS.has(request.method.toUpperCase())) return null;
+  const origin = request.headers.get("origin");
+  if (origin !== null) {
+    if (!adminOrigins(env, url).includes(origin)) return { status: 403, error: "Cross-site request blocked" };
+  } else if (!ADMIN_BEARER.test(request.headers.get("authorization") || "") && !LOGIN_PATHS.has(url.pathname)) {
+    return { status: 403, error: "Cross-site request blocked" };
+  }
+  if (!NO_BODY_PATHS.has(url.pathname)) {
+    const type = (request.headers.get("content-type") || "").split(";")[0].trim().toLowerCase();
+    if (type !== "application/json") return { status: 415, error: "Content-Type must be application/json" };
+  }
+  return null;
+}

@@ -194,7 +194,7 @@ const tasks = [
 const documents = [
   { id: "d1", title: "apps/site/index.html" },
   { id: "d2", title: "apps/site/images/hero.jpg" },
-  { id: "d3", title: "website/index.html" },
+  { id: "d3", title: "notes/plan.md" },
   { id: "d4", title: "Mission" },
   { id: "d5", title: "apps/booking/index.js" }
 ];
@@ -222,8 +222,41 @@ check("side panel parity: documents pane, big folder", bigS === bigC, bigS === b
 check(
   "documents pane: a big folder folds, the small ones don't",
   bigS.includes('<details class="pane-group doc-folder" data-key="docs-apps/site/"><summary class="doc-folder-name">apps/site/ (14)</summary>') &&
-    bigS.includes('<div class="doc-folder-name">website/</div>') && !bigS.includes("<script>alert") && !bigS.includes("<img src=x")
+    bigS.includes('<div class="doc-folder-name">notes/</div>') && !bigS.includes("<script>alert") && !bigS.includes("<img src=x")
 );
+// Only a real path makes a folder: the part before the first "/" has no
+// spaces or parentheses. Free text with a "/" stays whole at the top level.
+const freeText = [
+  "Landing Page — Craftcode Studio (website/index.html)",
+  "Q3 plan (draft/final)",
+  "My notes/ideas.md",
+  "Pricing: monthly/yearly",
+  "(website/about.html)",
+  "/leading-slash.md"
+];
+const pathDocs = [
+  ...freeText.map((title, i) => ({ id: "f" + i, title })),
+  { id: "p1", title: "notes/plan.md" },
+  { id: "p2", title: "research_2026.v1/market-size.md" },
+  { id: "p3", title: "apps/site/about.html" },
+  { id: "p4", title: "apps/My App/index.html" },
+  { id: "p6", title: "Café/menu.md" },
+  { id: "p7", title: "日本/計画.md" },
+  { id: "p5", title: `${EVIL}/x` }
+];
+const pathS = m.documentsPaneHTML(pathDocs, "c1");
+const pathC = client.renderDocumentsPane(pathDocs, "c1");
+check("side panel parity: documents pane, free-text titles", pathS === pathC, pathS === pathC ? "" : firstDiff(pathS, pathC));
+const topLevel = pathS.slice(0, pathS.indexOf("</ul>"));
+const esc = (s) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+check("documents pane: free-text titles stay whole at the top level", pathS.startsWith('<ul class="doc-list">') && freeText.every((title) => topLevel.includes(`>${esc(title)}</a>`)), topLevel);
+check("documents pane: no folder made from free text", !pathS.includes("doc-folder-name\">Landing") && !pathS.includes("(website/</div>") && !pathS.includes(">Q3 plan (draft/</div>") && !pathS.includes(">My notes/</div>"));
+check("documents pane: real paths still make folders", inFolder(pathS, "notes/", "plan.md") && inFolder(pathS, "research_2026.v1/", "market-size.md") && inFolder(pathS, "apps/site/", "about.html"));
+check("documents pane: folder names in other scripts still group", inFolder(pathS, "Café/", "menu.md") && inFolder(pathS, "日本/", "計画.md"));
+check("documents pane: an app folder needs a real name too", inFolder(pathS, "apps/", "My App/index.html") && !pathS.includes(">apps/My App/</div>"));
+check("documents pane: a title with markup is escaped and not a folder", topLevel.includes(`>${esc(EVIL + "/x")}</a>`) && !pathS.includes("<script>alert"));
+const wz = m.documentsPaneHTML([{ id: "w", title: "website/index.html" }, { id: "z", title: "zeta/a" }], "c1");
+check("documents pane: website/ is an ordinary folder now (no special place)", wz.indexOf(">website/</div>") >= 0 && wz.indexOf(">website/</div>") < wz.indexOf(">zeta/</div>"), wz);
 
 // The Secrets card: same HTML on both sides, escaped, never a value
 const secretList = [

@@ -17,6 +17,7 @@ import type { Auth } from "./auth";
 import { adminMetricsResponse, taskOutcomes } from "./pages/admin-metrics";
 import { sendDailyReport } from "./monitor";
 import { subscriptionStats } from "./stripe";
+import { adminWriteRefusal } from "./admin-guard";
 
 const HOURS = 3600 * 1000;
 const STEPUP_MS = 12 * HOURS;
@@ -142,6 +143,10 @@ export async function handleAdmin(request: Request, env: Env, auth: Auth, url: U
   const path = url.pathname;
   if (path !== "/admin" && !path.startsWith("/admin/")) return null;
   const method = request.method;
+  // Writes only from the admin's own origin or with a bearer token, as JSON
+  // (admin-guard.ts)
+  const refused = adminWriteRefusal(request, url, env);
+  if (refused) return json({ error: refused.error }, refused.status);
 
   // ---------- Device login for API clients (no auth needed to start) ----------
   if (path === "/admin/api/device/start" && method === "POST") {
@@ -406,6 +411,90 @@ export async function handleAdmin(request: Request, env: Env, auth: Auth, url: U
     }
     const migrated = out.filter((r) => r.ok && !r.alreadyDone).length;
     return json({ results: out, migrated, failed: out.filter((r) => !r.ok).length, next: results.length === limit ? results[results.length - 1].id : null });
+  }
+
+  // The one-time, permanent delete of the old website documents (website/*
+  // and old AI copies titled "... (website/<path>)"), after migrate-sites
+  // (cleanupOldWebsiteDocs in site-migration.ts, with the runbook):
+  // POST /admin/api/cleanup-sites {limit?: 1-50 (default 20), after?: companyId, confirm?: "delete"}
+  // Same batches and cursor as migrate-sites. A DRY RUN unless the body says
+  // {"confirm":"delete"}: any dry parameter or body field, or a body that
+  // isn't a JSON object, is a dry run too. Per company it answers the number
+  // of documents (that would be) deleted and the first 20 titles. A company
+  // is only cleaned when its migration finished OK; otherwise it is skipped
+  // with a reason (and looked at again on the next run). Cleaned companies
+  // answer already_cleaned.
+  if (path === "/admin/api/cleanup-sites" && method === "POST") {
+    await audit(env, actor, request);
+    let parsed: unknown = null;
+    try {
+      parsed = JSON.parse((await request.text()) || "{}");
+    } catch {}
+    const isObject = !!parsed && typeof parsed === "object" && !Array.isArray(parsed);
+    const b = (isObject ? parsed : {}) as { limit?: unknown; after?: unknown; confirm?: unknown; dry?: unknown };
+    const dry = !isObject || url.searchParams.has("dry") || "dry" in b || b.confirm !== "delete";
+    const limit = Math.max(1, Math.min(50, Math.floor(Number(b.limit) || 20)));
+    const after = typeof b.after === "string" ? b.after : "";
+    const { results } = await env.DB.prepare(`SELECT id, slug FROM "company" WHERE id > ? ORDER BY id LIMIT ?`)
+      .bind(after, limit)
+      .all<{ id: string; slug: string }>();
+    const out: {
+      id: string;
+      slug: string;
+      ok: boolean;
+      outcome?: string;
+      reason?: string;
+      migration?: string | null;
+      documents?: number;
+      titles?: string[];
+      error?: string;
+    }[] = [];
+    // A few at a time: each is one Durable Object wake-up and one transaction
+    for (let i = 0; i < results.length; i += 5) {
+      const chunk = results.slice(i, i + 5);
+      out.push(
+        ...(await Promise.all(
+          chunk.map(async (c) => {
+            try {
+              const r = await env.COMPANY_DO.get(env.COMPANY_DO.idFromName(c.id)).fetch(
+                new Request("https://do/site-cleanup" + (dry ? "" : "?confirm=delete"), { method: "POST" })
+              );
+              const j = (await r.json().catch(() => ({}))) as any;
+              if (!r.ok || !j.outcome) return { id: c.id, slug: c.slug, ok: false, error: `status ${r.status}` };
+              return {
+                id: c.id,
+                slug: c.slug,
+                ok: true,
+                outcome: String(j.outcome),
+                reason: j.reason,
+                migration: j.migration ?? null,
+                documents: Number(j.documents) || 0,
+                titles: Array.isArray(j.titles) ? j.titles.map(String) : undefined
+              };
+            } catch (e) {
+              return { id: c.id, slug: c.slug, ok: false, error: String(e).slice(0, 200) };
+            }
+          })
+        ))
+      );
+    }
+    const count = (outcome: string) => out.filter((r) => r.ok && r.outcome === outcome).length;
+    const skippedReasons: Record<string, number> = {};
+    for (const r of out) if (r.ok && r.outcome === "skipped") skippedReasons[r.reason || "unknown"] = (skippedReasons[r.reason || "unknown"] || 0) + 1;
+    // Documents deleted in this batch (dry: that would be deleted)
+    const documents = out.reduce((n, r) => n + (r.ok && (r.outcome === "cleaned" || r.outcome === "would_clean") ? r.documents || 0 : 0), 0);
+    return json({
+      dry,
+      results: out,
+      cleaned: count("cleaned"),
+      wouldClean: count("would_clean"),
+      alreadyCleaned: count("already_cleaned"),
+      skipped: count("skipped"),
+      skippedReasons,
+      failed: out.filter((r) => !r.ok).length,
+      documents,
+      next: results.length === limit ? results[results.length - 1].id : null
+    });
   }
 
   // One company: everything

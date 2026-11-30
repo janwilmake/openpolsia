@@ -8,8 +8,8 @@
 // environment.
 //
 // The company website is the main app, "site" (folder apps/site/), served at
-// the company subdomain itself (see site-migration.ts for how the old
-// website/* documents became it):
+// the company subdomain itself (site-migration.ts made it from the old
+// website documents, and deletes those afterwards):
 //
 //   https://<slug>.openpolsia.com                           main app, production
 //   https://<app>--<slug>.openpolsia.com                    production
@@ -771,7 +771,7 @@ ${SIGNUP_WORKER_TEMPLATE.replace(/^/gm, "    ").trimEnd()}
   The form: <form method="post" action="/signup"> with <input type="email" name="email" required>, optional fields such as name and message, and a submit button (no JavaScript needed; the visitor gets a thank-you page). Sign-ups land in the signups table of the app's database (email, name, message, fields as JSON, page, ref, created_at; one row per email, at most 5 per visitor a day). Read them with queryAppDb, e.g. SELECT email, name, created_at FROM signups ORDER BY id DESC LIMIT 50.`
       : `- Worker apps (index.js, with code and a database) need the trial or subscription; on this plan you can make static apps only. A static form can't save sign-ups: use a mailto: link to the company address instead, and tell the founder the trial adds real sign-up forms.`;
     return `The website and apps:
-- The company website is the main app "${MAIN_APP}": its files are the documents ${MAIN_APP_FOLDER}/... (${MAIN_APP_FOLDER}/index.html is the home page, ${MAIN_APP_FOLDER}/about.html is /about), live at ${appUrl(MAIN_APP, slug, "production")} (and on the company's own domain, when one is connected). Images from generateImage are saved in ${MAIN_APP_FOLDER}/images/ and shown with <img src="/images/<name>.jpg">. Documents under website/ are an old copy and are not served: never write website/ documents.${formsLine}
+- The company website is the main app "${MAIN_APP}": its files are the documents ${MAIN_APP_FOLDER}/... (${MAIN_APP_FOLDER}/index.html is the home page, ${MAIN_APP_FOLDER}/about.html is /about), live at ${appUrl(MAIN_APP, slug, "production")} (and on the company's own domain, when one is connected). Images from generateImage are saved in ${MAIN_APP_FOLDER}/images/ and shown with <img src="/images/<name>.jpg">.${formsLine}
 - Besides the website you can build small web apps (a booking or order form, a calculator, a waitlist with its own database, a small API), each on its own address, ${appUrl("<name>", slug, "production")}. Put the app's files in the folder apps/<name>/ with writeFile (document titles like apps/<name>/index.html). <name>: lowercase letters, digits and single hyphens, 2-30 characters.
 - Static app: index.html plus its CSS, JavaScript and other files, served as they are ("/" is index.html, "/about" finds about.html, a 404.html is used for missing pages).
 ${worker}

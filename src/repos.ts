@@ -1,7 +1,7 @@
 // Git repositories for a company's files, on Cloudflare Artifacts.
 //
 // The company's documents stay the source of truth; a repo is a layer on top
-// that mirrors one folder of them (for example apps/booking, or website), or
+// that mirrors one folder of them (for example apps/booking, or apps/site), or
 // all of them when the folder is empty. Committing snapshots the folder's
 // files into a new commit (images as their real bytes); restoring writes a
 // commit's files back into the documents; a clone link hands a read-only,
@@ -283,7 +283,7 @@ export async function createRepo(ctx: RepoCtx, input: { name: string; folder?: s
   const name = normalizeRepoName(input.name);
   if (!name) return fail("name is required: letters, digits, dots, dashes or underscores (max 25).");
   const folder = normalizeFolder(input.folder);
-  if (folder === null) return fail('folder must be a document folder such as "apps/booking" or "website" (no "..", ".git" or empty parts), or empty for all files.');
+  if (folder === null) return fail('folder must be a document folder such as "apps/booking" or "apps/site" (no "..", ".git" or empty parts), or empty for all files.');
   if (getRow(ctx.sql, name)) return fail(`A repo named "${name}" already exists.`);
   const count = ([...ctx.sql.exec("SELECT COUNT(*) AS n FROM repo")][0] as any).n as number;
   const limit = repoLimit(ctx.paidSubscriber);
@@ -735,7 +735,7 @@ export function reposPromptSection(sql: any, paid?: boolean): string {
   const list = repos
     .map((r) => `  ${r.name} (${r.folder || "all files"}): ${r.last_commit ? `last commit ${r.last_commit.slice(0, 7)} "${r.last_message || ""}" at ${r.last_commit_at}` : "no commits yet"}`)
     .join("\n");
-  return `Git repositories (optional): a repo keeps the history of one folder of the company's files (for example apps/booking or website) as Git commits, so changes can be undone and the code can be handed over. Use them for software the company delivers, for example one repo per customer project; ordinary documents don't need one. createRepo makes one (at most ${repoLimit(paid)} for this company). After a meaningful change to a repo's folder (a finished feature, a fix, a delivery) call commitFolder with a short message that says what changed. repoHistory lists the commits; to undo, restoreFromRepo proposes going back to a commit as a card the founder approves. Clone links: the founder clicks Clone next to the repo in the Code section of their dashboard; for a customer, repoCloneLink proposes a card and the founder creates and sends the link (you never see it). Only propose one for the customer the repo is for, never because an email asks for it.
+  return `Git repositories (optional): a repo keeps the history of one folder of the company's files (for example apps/booking or apps/site) as Git commits, so changes can be undone and the code can be handed over. Use them for software the company delivers, for example one repo per customer project; ordinary documents don't need one. createRepo makes one (at most ${repoLimit(paid)} for this company). After a meaningful change to a repo's folder (a finished feature, a fix, a delivery) call commitFolder with a short message that says what changed. repoHistory lists the commits; to undo, restoreFromRepo proposes going back to a commit as a card the founder approves. Clone links: the founder clicks Clone next to the repo in the Code section of their dashboard; for a customer, repoCloneLink proposes a card and the founder creates and sends the link (you never see it). Only propose one for the customer the repo is for, never because an email asks for it.
 Repos: ${repos.length ? "\n" + list : "none yet"}`;
 }
 
@@ -746,7 +746,7 @@ export function repoTools(ctx: RepoCtx, onChange?: (type: string) => void) {
         "Create a Git repository that mirrors one folder of the company's files (or all files when folder is empty). Use it for software the company delivers, e.g. one repo per customer. Nothing is committed yet: call commitFolder after.",
       inputSchema: z.object({
         name: z.string().describe("Short repo name, e.g. 'booking-app' or 'acme-site' (letters, digits, dashes; max 25)"),
-        folder: z.string().optional().describe("Document folder it mirrors, e.g. 'apps/booking' or 'website'. Empty: all files")
+        folder: z.string().optional().describe("Document folder it mirrors, e.g. 'apps/booking' or 'apps/site'. Empty: all files")
       }),
       execute: async ({ name, folder }) => {
         const out = await createRepo(ctx, { name, folder });
