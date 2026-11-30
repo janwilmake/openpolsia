@@ -408,6 +408,63 @@ export async function handleAdmin(request: Request, env: Env, auth: Auth, url: U
     return json({ results: out, migrated, failed: out.filter((r) => !r.ok).length, next: results.length === limit ? results[results.length - 1].id : null });
   }
 
+  // The one-time, permanent delete of the old website documents (website/*
+  // and old AI copies titled "... (website/<path>)"), after migrate-sites
+  // (cleanupOldWebsiteDocs in site-migration.ts):
+  // POST /admin/api/cleanup-sites[?dry=1] {limit?: 1-50 (default 20), after?: companyId}
+  // Same batches and cursor as migrate-sites. A company is only cleaned when
+  // its migration finished OK; otherwise it is skipped with a reason (and
+  // looked at again on the next run). Cleaned companies answer
+  // already_cleaned. dry=1 deletes nothing and counts what would go.
+  if (path === "/admin/api/cleanup-sites" && method === "POST") {
+    await audit(env, actor, request);
+    const dry = url.searchParams.get("dry") === "1";
+    const b = await request.json<{ limit?: unknown; after?: unknown }>().catch(() => ({}) as { limit?: unknown; after?: unknown });
+    const limit = Math.max(1, Math.min(50, Math.floor(Number(b.limit) || 20)));
+    const after = typeof b.after === "string" ? b.after : "";
+    const { results } = await env.DB.prepare(`SELECT id, slug FROM "company" WHERE id > ? ORDER BY id LIMIT ?`)
+      .bind(after, limit)
+      .all<{ id: string; slug: string }>();
+    const out: { id: string; slug: string; ok: boolean; outcome?: string; reason?: string; migration?: string | null; documents?: number; error?: string }[] = [];
+    // A few at a time: each is one Durable Object wake-up and one transaction
+    for (let i = 0; i < results.length; i += 5) {
+      const chunk = results.slice(i, i + 5);
+      out.push(
+        ...(await Promise.all(
+          chunk.map(async (c) => {
+            try {
+              const r = await env.COMPANY_DO.get(env.COMPANY_DO.idFromName(c.id)).fetch(
+                new Request("https://do/site-cleanup" + (dry ? "?dry=1" : ""), { method: "POST" })
+              );
+              const j = (await r.json().catch(() => ({}))) as any;
+              if (!r.ok || !j.outcome) return { id: c.id, slug: c.slug, ok: false, error: `status ${r.status}` };
+              return { id: c.id, slug: c.slug, ok: true, outcome: String(j.outcome), reason: j.reason, migration: j.migration ?? null, documents: Number(j.documents) || 0 };
+            } catch (e) {
+              return { id: c.id, slug: c.slug, ok: false, error: String(e).slice(0, 200) };
+            }
+          })
+        ))
+      );
+    }
+    const count = (outcome: string) => out.filter((r) => r.ok && r.outcome === outcome).length;
+    const skippedReasons: Record<string, number> = {};
+    for (const r of out) if (r.ok && r.outcome === "skipped") skippedReasons[r.reason || "unknown"] = (skippedReasons[r.reason || "unknown"] || 0) + 1;
+    // Documents deleted in this batch (dry: that would be deleted)
+    const documents = out.reduce((n, r) => n + (r.ok && (r.outcome === "cleaned" || r.outcome === "would_clean") ? r.documents || 0 : 0), 0);
+    return json({
+      dry,
+      results: out,
+      cleaned: count("cleaned"),
+      wouldClean: count("would_clean"),
+      alreadyCleaned: count("already_cleaned"),
+      skipped: count("skipped"),
+      skippedReasons,
+      failed: out.filter((r) => !r.ok).length,
+      documents,
+      next: results.length === limit ? results[results.length - 1].id : null
+    });
+  }
+
   // One company: everything
   const m = path.match(/^\/admin\/api\/company\/([^/]+)(\/.*)?$/);
   if (m) {

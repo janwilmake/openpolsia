@@ -68,17 +68,23 @@ export function routinesPaneHTML(tasks: any[] | undefined, cId: string): string 
   return `<ul class="routine-list">${list.map((t) => routineRow(t, cId)).join("")}</ul><div class="pane-note">A routine that is off doesn&#39;t run and uses no credits.</div>`;
 }
 
-/** Folder of a document, images included: "" (top level), "website/",
- *  "apps/<name>/" or any other first folder. Deeper paths stay in the name
- *  (apps/site/images/hero.jpg is "images/hero.jpg" in "apps/site/"). */
+/** A folder name: no spaces, parentheses or other free text */
+const FOLDER_SEGMENT = /^[A-Za-z0-9._-]+$/;
+
+/** Folder of a document, images included: "" (top level), "apps/<name>/"
+ *  or any other first folder. Deeper paths stay in the name
+ *  (apps/site/images/hero.jpg is "images/hero.jpg" in "apps/site/"). Only a
+ *  real path makes a folder: a title like "Plan (v2/final)" stays whole at
+ *  the top level. */
 function docFolder(title: string): string {
   const parts = title.split("/");
-  if (parts[0] === "apps" && parts.length > 2) return "apps/" + parts[1] + "/";
-  return parts.length > 1 && parts[0] ? parts[0] + "/" : "";
+  if (parts.length < 2 || !FOLDER_SEGMENT.test(parts[0])) return "";
+  if (parts[0] === "apps" && parts.length > 2 && FOLDER_SEGMENT.test(parts[1])) return "apps/" + parts[1] + "/";
+  return parts[0] + "/";
 }
 
 function folderRank(f: string): number {
-  return f === "" ? 0 : f === "apps/site/" ? 1 : f.indexOf("apps/") === 0 ? 2 : f === "website/" ? 8 : 5;
+  return f === "" ? 0 : f === "apps/site/" ? 1 : f.indexOf("apps/") === 0 ? 2 : 5;
 }
 
 /** A folder with more documents than this is folded (details) */
@@ -242,12 +248,14 @@ export const SIDE_PANEL_SCRIPT = String.raw`
       if (!list.length) return '<div class="pane-empty">No routines yet. Ask in the chat, for example: every Monday, send me a short update.</div>';
       return '<ul class="routine-list">' + list.map(function(t) { return sideRoutineRow(t, cId); }).join('') + '</ul><div class="pane-note">A routine that is off doesn&#39;t run and uses no credits.</div>';
     }
+    var SIDE_FOLDER_SEGMENT = /^[A-Za-z0-9._-]+$/;
     function sideDocFolder(title) {
       var parts = title.split('/');
-      if (parts[0] === 'apps' && parts.length > 2) return 'apps/' + parts[1] + '/';
-      return parts.length > 1 && parts[0] ? parts[0] + '/' : '';
+      if (parts.length < 2 || !SIDE_FOLDER_SEGMENT.test(parts[0])) return '';
+      if (parts[0] === 'apps' && parts.length > 2 && SIDE_FOLDER_SEGMENT.test(parts[1])) return 'apps/' + parts[1] + '/';
+      return parts[0] + '/';
     }
-    function sideFolderRank(f) { return f === '' ? 0 : f === 'apps/site/' ? 1 : f.indexOf('apps/') === 0 ? 2 : f === 'website/' ? 8 : 5; }
+    function sideFolderRank(f) { return f === '' ? 0 : f === 'apps/site/' ? 1 : f.indexOf('apps/') === 0 ? 2 : 5; }
     function sideCmp(a, b) { return a < b ? -1 : a > b ? 1 : 0; }
     function renderDocumentsPane(documents, cId) {
       var docs = documents || [];

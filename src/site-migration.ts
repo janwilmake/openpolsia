@@ -17,7 +17,9 @@
 // the admin batch (POST /admin/api/migrate-sites). Admin reads never run it.
 //
 // Decisions:
-// - The old website/* documents stay (unused); the AI can't write new ones.
+// - The old website/* documents stayed (unused) and the AI can't write new
+//   ones; cleanupOldWebsiteDocs() (end of this file) deletes them for good
+//   once the migration is known to be done (POST /admin/api/cleanup-sites).
 // - Forms with an email field are copied as they are (no sign-up worker is
 //   generated: worker apps need the trial or subscription, and a generated
 //   worker would take the website offline when a trial ends). The count is
@@ -49,6 +51,24 @@ export const SITE_MIGRATION_TABLE_SQL = `CREATE TABLE IF NOT EXISTS site_migrati
   moved_docs INTEGER NOT NULL DEFAULT 0
 )`;
 
+/** The table, with the columns added later (the probe of ensureInit: read
+ *  the cursor, so it doesn't block the ALTER TABLE). */
+export function ensureSiteMigrationTable(sql: any) {
+  sql.exec(SITE_MIGRATION_TABLE_SQL);
+  const columns: [string, string][] = [
+    // When the old website documents were deleted (cleanupOldWebsiteDocs)
+    ["cleaned_at", "TEXT"],
+    ["cleaned_docs", "INTEGER NOT NULL DEFAULT 0"]
+  ];
+  for (const [col, def] of columns) {
+    try {
+      sql.exec(`SELECT ${col} FROM site_migration LIMIT 1`).toArray();
+    } catch {
+      sql.exec(`ALTER TABLE site_migration ADD COLUMN ${col} ${def}`);
+    }
+  }
+}
+
 /** migrated: the website is the main app now; no_website: there was nothing
  *  to copy (the first deploy of "site" makes it); kept_app: an existing live
  *  app "site" became the main app; new: a company created after this change. */
@@ -63,6 +83,9 @@ export interface MigrationRow {
   forms: number;
   renamed_app: string | null;
   moved_docs: number;
+  /** Set once the old website documents are deleted */
+  cleaned_at?: string | null;
+  cleaned_docs?: number;
 }
 
 export function siteMigrationState(sql: any): MigrationRow | null {
@@ -196,5 +219,104 @@ export function migrateSite(storage: DurableObjectStorage, apps: CompanyApps): M
     // The renamed app keeps the databases called "site"
     apps.createLiveApp(MAIN_APP, MAIN_APP_FOLDER, list, { facetKey: existing ? "_site" : undefined });
     return record({ status: "migrated", home_title: homeTitle, files: list.length, bytes, forms, renamed_app: renamed, moved_docs: moved });
+  });
+}
+
+// ---------- Deleting the old website documents (once) ----------
+//
+// After the migration the website/* documents are an unused copy, and old AI
+// runs left copies of the landing page with titles like
+// "Landing Page — Acme (website/index.html)". Both go, permanently, only when
+// the migration is known to be done:
+// - status migrated: the app "site" exists in apps/site/ with a live version,
+//   and every file of that version is a document under apps/site/ (so the
+//   website stays complete without the old copy);
+// - status no_website: there was nothing to copy.
+// Anything else (not migrated yet, kept_app, new, a site that isn't live or
+// lost files) is skipped with a reason, and looked at again on the next run.
+// Documents under apps/ are never touched. The result is recorded in
+// site_migration (cleaned_at), so a second run deletes nothing.
+
+/** A title ending in "(website/<path>)": an old AI copy of a website page. */
+export const LEGACY_WEBSITE_COPY_RE = /\(website\/[^()]*\)\s*$/;
+
+/** True for the documents the cleanup deletes: website/<anything>, and old
+ *  copies titled "... (website/<path>)". Never apps/*. */
+export function isOldWebsiteTitle(title: string): boolean {
+  if (title.startsWith("apps/")) return false;
+  return title.startsWith("website/") || LEGACY_WEBSITE_COPY_RE.test(title);
+}
+
+export type CleanupOutcome = "cleaned" | "would_clean" | "already_cleaned" | "skipped";
+
+export interface CleanupResult {
+  outcome: CleanupOutcome;
+  /** Why it was skipped (outcome skipped) */
+  reason?: string;
+  /** The company's migration status (null: not migrated yet) */
+  migration: MigrationStatus | null;
+  /** Documents deleted (in a dry run: that would be deleted) */
+  documents: number;
+  cleaned_at?: string | null;
+}
+
+/** Why this company's old website documents must stay for now, or null. */
+export function cleanupSkipReason(sql: any, row: MigrationRow | null): string | null {
+  if (!row) return "not_migrated";
+  if (row.status === "no_website") return null;
+  if (row.status !== "migrated") return "status_" + row.status;
+  const app = [...sql.exec("SELECT folder, production_version FROM app WHERE name = ?", MAIN_APP)][0] as
+    | { folder: string; production_version: string | null }
+    | undefined;
+  if (!app) return "no_site_app";
+  if (app.folder !== MAIN_APP_FOLDER) return "site_folder_moved";
+  if (!app.production_version) return "site_not_live";
+  const version = [...sql.exec("SELECT id, source_version FROM app_version WHERE id = ? AND app = ? AND env = 'production'", app.production_version, MAIN_APP)][0] as
+    | { id: string; source_version: string | null }
+    | undefined;
+  if (!version) return "site_version_missing";
+  // A live version keeps its files under the preview it was promoted from
+  const filesOf = version.source_version || version.id;
+  const n = (q: string, ...args: unknown[]) => Number(([...sql.exec(q, ...args)][0] as any)?.n || 0);
+  if (!n("SELECT COUNT(*) AS n FROM app_file WHERE version_id = ?", filesOf)) return "site_version_empty";
+  const missing = n(
+    "SELECT COUNT(*) AS n FROM app_file f WHERE f.version_id = ? AND NOT EXISTS (SELECT 1 FROM document d WHERE d.title = ? || f.path)",
+    filesOf,
+    MAIN_APP_FOLDER + "/"
+  );
+  return missing ? "site_files_missing" : null;
+}
+
+/** The documents the cleanup deletes (id and title). */
+export function oldWebsiteDocs(sql: any): { id: string; title: string }[] {
+  // LIKE only narrows it down (it ignores case); isOldWebsiteTitle decides
+  const rows = [...sql.exec("SELECT id, title FROM document WHERE substr(title, 1, 8) = 'website/' OR title LIKE '%(website/%'")] as {
+    id: string;
+    title: string;
+  }[];
+  return rows.filter((r) => isOldWebsiteTitle(String(r.title)));
+}
+
+/**
+ * Delete the old website documents, once (see above). Synchronous, in one
+ * transaction. dry: only count what would be deleted, change nothing.
+ */
+export function cleanupOldWebsiteDocs(
+  storage: { sql: any; transactionSync<T>(fn: () => T): T },
+  opts: { dry?: boolean } = {}
+): CleanupResult {
+  const sql = storage.sql;
+  return storage.transactionSync((): CleanupResult => {
+    const row = siteMigrationState(sql);
+    const migration = row ? row.status : null;
+    if (row?.cleaned_at) return { outcome: "already_cleaned", migration, documents: Number(row.cleaned_docs || 0), cleaned_at: row.cleaned_at };
+    const reason = cleanupSkipReason(sql, row);
+    if (reason) return { outcome: "skipped", reason, migration, documents: 0 };
+    const docs = oldWebsiteDocs(sql);
+    if (opts.dry) return { outcome: "would_clean", migration, documents: docs.length };
+    for (const d of docs) sql.exec("DELETE FROM document WHERE id = ?", d.id);
+    const now = new Date().toISOString();
+    sql.exec("UPDATE site_migration SET cleaned_at = ?, cleaned_docs = ? WHERE id = 1", now, docs.length);
+    return { outcome: "cleaned", migration, documents: docs.length, cleaned_at: now };
   });
 }

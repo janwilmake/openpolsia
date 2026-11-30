@@ -33,7 +33,7 @@ import { acquireAiSlot, releaseAiSlot, isRateLimitError, slotRetryDelayMs, RATE_
 import { DOC_LIST_COLUMNS } from "./images";
 import { RUNNABLE_TASK_SQL, recurrenceMs, setRoutinePaused } from "./routines";
 import { CompanyApps, ensureAppTables, validAppName, MAIN_APP, type ServedInfo, type AppEnv } from "./apps";
-import { SITE_MIGRATION_TABLE_SQL, migrateSite, siteMigrationState, markNewCompany } from "./site-migration";
+import { ensureSiteMigrationTable, migrateSite, siteMigrationState, markNewCompany, cleanupOldWebsiteDocs } from "./site-migration";
 import { removeAppDomain } from "./domains";
 import { REPO_TABLE_SQL, listRepos, cloneLink, revokeCloneLinks, repoCardActions, migrateRepoCards, deleteAllRepos, type RepoCtx } from "./repos";
 import { SECRET_TABLE_SQL, listSecrets, saveSecret, deleteSecret } from "./secrets";
@@ -332,7 +332,7 @@ export class CompanyDO extends DurableObject<Env> {
     sql.exec(REPO_TABLE_SQL);
     sql.exec(MAIL_QUOTA_TABLE_SQL);
     this.ensureAnalyticsReady();
-    sql.exec(SITE_MIGRATION_TABLE_SQL);
+    ensureSiteMigrationTable(sql);
     // Company secrets (secrets.ts) and the bash request log (bash-routes.ts)
     sql.exec(SECRET_TABLE_SQL);
     sql.exec(NET_LOG_TABLE_SQL);
@@ -472,8 +472,8 @@ export class CompanyDO extends DurableObject<Env> {
       } catch {}
       return Response.json({ apps });
     }
-    // The admin migration batch never schedules tasks (see ensureInit)
-    await this.ensureInit({ alarms: url.pathname !== "/site-migrate" });
+    // The admin migration and cleanup batches never schedule tasks (see ensureInit)
+    await this.ensureInit({ alarms: url.pathname !== "/site-migrate" && url.pathname !== "/site-cleanup" });
     // Counted visits are written before anything (the dashboard, the chat,
     // the stats routes) reads numbers; serving doesn't wait for it
     if (url.pathname !== "/app-serve" && this.analyticsBuffer.size) this.flushAnalytics();
@@ -514,6 +514,18 @@ export class CompanyDO extends DurableObject<Env> {
       this.ensureMainApp();
       const after = siteMigrationState(sql);
       return Response.json({ ok: !!after, alreadyDone: !!before, state: after }, { status: after ? 200 : 500 });
+    }
+    // Internal (admin batch, blocked in the owner proxy): delete the old
+    // website documents once the migration is done (site-migration.ts);
+    // ?dry=1 only counts. Never runs the migration itself.
+    if (url.pathname === "/site-cleanup" && request.method === "POST") {
+      const out = cleanupOldWebsiteDocs(this.ctx.storage, { dry: url.searchParams.get("dry") === "1" });
+      if (out.outcome === "cleaned" && out.documents > 0) {
+        console.log(JSON.stringify({ site_cleaned: out.documents, migration: out.migration }));
+        // Open dashboards refresh their documents list
+        this.notifySSE("update", { type: "document" });
+      }
+      return Response.json(out);
     }
     // The founder rolls an app back from the dashboard (owner route)
     const rollbackMatch = url.pathname.match(/^\/app-rollback\/([^/]+)$/);

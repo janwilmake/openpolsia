@@ -441,6 +441,7 @@ export default {
         doPath.startsWith("/app-serve") ||
         doPath.startsWith("/apps/") ||
         doPath.startsWith("/site-migrate") ||
+        doPath.startsWith("/site-cleanup") ||
         doPath.startsWith("/analytics/") ||
         (doPath.startsWith("/site/") && doPath !== "/site/stats")
       ) {
