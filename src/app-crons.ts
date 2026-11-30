@@ -1,0 +1,397 @@
+// Scheduled jobs of worker apps, like Cloudflare Workers cron triggers.
+//
+//   apps/<app>/openpolsia.json   {"crons": [{"name": "newsletter", "schedule": "0 9 * * 1"}]}
+//   index.js                     export default { async scheduled(event, env, ctx) { ... } }
+//                                or, in class App: async scheduled(event) { ... }
+//
+// event = {name, scheduledTime (ms), cron}. Schedules are standard 5-field
+// cron (minute hour day-of-month month day-of-week) in UTC, with numbers,
+// names (JAN-DEC, SUN-SAT), *, lists, ranges and steps; day of week 0 or 7 is
+// Sunday (Cloudflare's own cron triggers count 1 = Sunday; this is the
+// classic Vixie cron). When both day fields are restricted, a day matches
+// either (Vixie). deployApp checks the list (parseCrons): unique names, at
+// most CRON_LIMITS.perApp, never more often than every
+// CRON_LIMITS.minIntervalMinutes, and a scheduled handler in the code
+// (hasScheduledHandler, a static check; the wrapper also answers clearly
+// when there is none).
+//
+// Only the live (production) version is scheduled: CompanyApps.syncCrons
+// keeps the app_cron table in step with it (promote, rollback, delete,
+// turning off), and the company DO wakes for the earliest next_at through
+// its one alarm, together with tasks (alarmWithCrons). A run goes through the
+// app's wrapper as an internal operation (SCHEDULED_OP in app-runtime.ts),
+// inside the app's own sandbox or database facet, with its normal env,
+// secrets, FILES and limits. Catch-up: a cron that is due runs once and its
+// next time is computed from now, so missed runs never pile up. Preview
+// crons never run on schedule: runAppCron runs one by hand (preview to
+// test, production for a small fix).
+//
+// This file has no imports, so the tests can run it in Node.
+
+export const CRON_LIMITS = {
+  /** Crons per app */
+  perApp: 5,
+  /** A schedule may fire at most this often */
+  minIntervalMinutes: 15,
+  /** Wall time of one run; a database facet is aborted after it */
+  timeoutMs: 30_000,
+  /** Runs recorded per app (the newest) */
+  keepRuns: 50,
+  /** Runs per company per UTC day, scheduled and manual together (worker
+   *  apps are paid-only, so this is the paid number) */
+  perDay: 300,
+  /** Length of a cron name */
+  nameChars: 40
+} as const;
+
+export interface CronSpec {
+  name: string;
+  schedule: string;
+}
+
+export const APP_CRON_SQL = `
+  CREATE TABLE IF NOT EXISTS app_cron (
+    app TEXT NOT NULL,
+    name TEXT NOT NULL,
+    schedule TEXT NOT NULL,
+    next_at INTEGER NOT NULL,
+    PRIMARY KEY (app, name)
+  );
+  CREATE TABLE IF NOT EXISTS app_cron_run (
+    id TEXT PRIMARY KEY,
+    app TEXT NOT NULL,
+    env TEXT NOT NULL,
+    name TEXT NOT NULL,
+    cron TEXT NOT NULL,
+    scheduled_at INTEGER NOT NULL,
+    started_at INTEGER NOT NULL,
+    finished_at INTEGER,
+    ok INTEGER,
+    error TEXT,
+    ms INTEGER,
+    manual INTEGER NOT NULL DEFAULT 0
+  );
+  CREATE INDEX IF NOT EXISTS app_cron_run_by_app ON app_cron_run (app, started_at);
+`;
+
+// ---------- Cron expressions ----------
+
+export interface ParsedCron {
+  minutes: number[];
+  hours: number[];
+  days: Set<number>;
+  months: Set<number>;
+  weekdays: Set<number>;
+  /** The day-of-month / day-of-week field starts with "*" (Vixie: then a
+   *  day must match both fields, else either) */
+  daysStar: boolean;
+  weekdaysStar: boolean;
+}
+
+const MACROS: Record<string, string> = {
+  "@yearly": "0 0 1 1 *",
+  "@annually": "0 0 1 1 *",
+  "@monthly": "0 0 1 * *",
+  "@weekly": "0 0 * * 0",
+  "@daily": "0 0 * * *",
+  "@midnight": "0 0 * * *",
+  "@hourly": "0 * * * *"
+};
+const MONTHS = ["JAN", "FEB", "MAR", "APR", "MAY", "JUN", "JUL", "AUG", "SEP", "OCT", "NOV", "DEC"];
+const WEEKDAYS = ["SUN", "MON", "TUE", "WED", "THU", "FRI", "SAT"];
+const FIELDS = [
+  { label: "minute", min: 0, max: 59, names: null },
+  { label: "hour", min: 0, max: 23, names: null },
+  { label: "day of month", min: 1, max: 31, names: null },
+  { label: "month", min: 1, max: 12, names: MONTHS },
+  { label: "day of week", min: 0, max: 7, names: WEEKDAYS }
+] as const;
+const EXAMPLE = `"0 9 * * 1" (Mondays at 09:00 UTC)`;
+
+function fieldValue(raw: string, f: (typeof FIELDS)[number]): number | { error: string } {
+  if (/^\d{1,2}$/.test(raw)) {
+    const n = Number(raw);
+    if (n < f.min || n > f.max) return { error: `${raw} is out of range for the ${f.label} (${f.min}-${f.max})` };
+    return n;
+  }
+  const i = f.names ? f.names.indexOf(raw.toUpperCase() as never) : -1;
+  if (i >= 0) return f.names === MONTHS ? i + 1 : i;
+  return { error: `"${raw}" isn't a valid ${f.label}` };
+}
+
+function parseField(raw: string, f: (typeof FIELDS)[number]): Set<number> | { error: string } {
+  const out = new Set<number>();
+  for (const item of raw.split(",")) {
+    if (!item) return { error: `the ${f.label} field has an empty item` };
+    const m = item.match(/^([^/]+)(?:\/(\d{1,2}))?$/);
+    if (!m) return { error: `"${item}" isn't a valid ${f.label}` };
+    let lo: number, hi: number;
+    if (m[1] === "*") {
+      lo = f.min;
+      hi = f.label === "day of week" ? 6 : f.max;
+    } else {
+      const range = m[1].split("-");
+      if (range.length > 2) return { error: `"${item}" isn't a valid ${f.label}` };
+      const a = fieldValue(range[0], f);
+      if (typeof a !== "number") return a;
+      lo = a;
+      if (range.length === 2) {
+        const b = fieldValue(range[1], f);
+        if (typeof b !== "number") return b;
+        hi = b;
+        if (hi < lo) return { error: `the range ${m[1]} runs backwards (${f.label})` };
+      } else hi = m[2] ? (f.label === "day of week" ? 6 : f.max) : lo;
+    }
+    const step = m[2] ? Number(m[2]) : 1;
+    if (step < 1) return { error: `a step of 0 in "${item}"` };
+    for (let v = lo; v <= hi; v += step) out.add(f.label === "day of week" && v === 7 ? 0 : v);
+  }
+  return out;
+}
+
+/**
+ * A 5-field cron expression (or @hourly, @daily, @weekly, @monthly,
+ * @yearly), or why it isn't one. Unsupported extensions (L, W, #, ?, a
+ * seconds field) are refused by name.
+ */
+export function parseCron(expr: unknown): ParsedCron | { error: string } {
+  let s = String(expr ?? "").trim().replace(/\s+/g, " ");
+  if (!s) return { error: `the schedule is empty; give 5 fields like ${EXAMPLE}` };
+  if (s.startsWith("@")) {
+    const m = MACROS[s.toLowerCase()];
+    if (!m) return { error: `"${s}" isn't known; use 5 fields like ${EXAMPLE}, or @hourly, @daily, @weekly, @monthly` };
+    s = m;
+  }
+  if (/[LW#?]/i.test(s.replace(/\b(JUL|WED|SAT|TUE|THU|FRI|SUN|MON|JAN|FEB|MAR|APR|MAY|JUN|AUG|SEP|OCT|NOV|DEC)\b/gi, ""))) {
+    return { error: `"${s}" uses L, W, # or ?, which standard cron doesn't have; use numbers, names (MON, JAN), *, lists (1,3), ranges (1-5) and steps (*/15)` };
+  }
+  const parts = s.split(" ");
+  if (parts.length !== 5) {
+    return { error: `"${s}" has ${parts.length} field${parts.length === 1 ? "" : "s"}; a schedule has 5: minute hour day-of-month month day-of-week, like ${EXAMPLE}` };
+  }
+  const sets: Set<number>[] = [];
+  for (let i = 0; i < 5; i++) {
+    const r = parseField(parts[i], FIELDS[i]);
+    if (!(r instanceof Set)) return { error: `"${s}": ${r.error}` };
+    sets.push(r);
+  }
+  const sorted = (x: Set<number>) => [...x].sort((a, b) => a - b);
+  return {
+    minutes: sorted(sets[0]),
+    hours: sorted(sets[1]),
+    days: sets[2],
+    months: sets[3],
+    weekdays: sets[4],
+    daysStar: parts[2].startsWith("*"),
+    weekdaysStar: parts[4].startsWith("*")
+  };
+}
+
+function dayMatches(c: ParsedCron, d: Date): boolean {
+  const dom = c.days.has(d.getUTCDate());
+  const dow = c.weekdays.has(d.getUTCDay());
+  return c.daysStar || c.weekdaysStar ? dom && dow : dom || dow;
+}
+
+/** The first time the schedule fires strictly after `after` (ms, UTC,
+ *  whole minutes), or null when it never does within 5 years (31 February). */
+export function nextCronTime(c: ParsedCron, after: number): number | null {
+  let t = Math.floor(after / 60_000) * 60_000 + 60_000;
+  const limit = after + 5 * 366 * 86400_000;
+  const minutes = new Set(c.minutes);
+  const hours = new Set(c.hours);
+  while (t <= limit) {
+    const d = new Date(t);
+    const y = d.getUTCFullYear(), mo = d.getUTCMonth(), day = d.getUTCDate(), h = d.getUTCHours();
+    if (!c.months.has(mo + 1)) {
+      t = Date.UTC(y, mo + 1, 1);
+      continue;
+    }
+    if (!dayMatches(c, d)) {
+      t = Date.UTC(y, mo, day + 1);
+      continue;
+    }
+    if (!hours.has(h)) {
+      t = Date.UTC(y, mo, day, h + 1);
+      continue;
+    }
+    if (!minutes.has(d.getUTCMinutes())) {
+      const m = c.minutes.find((x) => x > d.getUTCMinutes());
+      t = m === undefined ? Date.UTC(y, mo, day, h + 1) : Date.UTC(y, mo, day, h, m);
+      continue;
+    }
+    return t;
+  }
+  return null;
+}
+
+/** The shortest gap between two runs, in minutes (Infinity when no two runs
+ *  fall in the same or adjacent hours). Exact within an hour and across hours; across midnight
+ *  it assumes consecutive days can both match (so it may refuse a rare
+ *  schedule that never actually does). */
+export function cronMinGapMinutes(c: ParsedCron): number {
+  const m = c.minutes;
+  let gap = Infinity;
+  for (let i = 1; i < m.length; i++) gap = Math.min(gap, m[i] - m[i - 1]);
+  const h = new Set(c.hours);
+  const consecutiveHours = c.hours.some((x) => h.has((x + 1) % 24));
+  if (consecutiveHours) gap = Math.min(gap, 60 - m[m.length - 1] + m[0]);
+  return gap;
+}
+
+/** "crons" of openpolsia.json, checked: a list of {name, schedule}. */
+export function parseCrons(raw: unknown, file = "openpolsia.json"): CronSpec[] | { error: string } {
+  const example = `"crons": [{"name": "newsletter", "schedule": "0 9 * * 1"}]`;
+  if (raw === undefined || raw === null) return [];
+  if (!Array.isArray(raw)) return { error: `"crons" in ${file} must be a list, like ${example}.` };
+  if (raw.length > CRON_LIMITS.perApp) return { error: `${file} lists ${raw.length} crons; at most ${CRON_LIMITS.perApp} per app.` };
+  const out: CronSpec[] = [];
+  const seen = new Set<string>();
+  for (const x of raw) {
+    if (!x || typeof x !== "object" || Array.isArray(x)) return { error: `Each cron in ${file} is an object with a name and a schedule, like ${example}.` };
+    const extra = Object.keys(x).filter((k) => k !== "name" && k !== "schedule");
+    if (extra.length) return { error: `A cron in ${file} has unknown keys (${extra.slice(0, 3).join(", ")}); only "name" and "schedule", like ${example}.` };
+    const name = typeof (x as any).name === "string" ? (x as any).name.trim() : "";
+    if (!new RegExp(`^[a-z0-9][a-z0-9-]{0,${CRON_LIMITS.nameChars - 1}}$`).test(name)) {
+      return { error: `${file}: the cron name ${JSON.stringify((x as any).name ?? "")} isn't valid: lowercase letters, digits and -, at most ${CRON_LIMITS.nameChars} characters, like "newsletter".` };
+    }
+    if (seen.has(name)) return { error: `${file}: two crons are named "${name}"; each needs its own name.` };
+    seen.add(name);
+    if (typeof (x as any).schedule !== "string") return { error: `${file}: the cron "${name}" needs a schedule (a string), like "0 9 * * 1".` };
+    const schedule = (x as any).schedule.trim().replace(/\s+/g, " ");
+    const c = parseCron(schedule);
+    if ("error" in c) return { error: `${file}: the cron "${name}": ${c.error}.` };
+    const gap = cronMinGapMinutes(c);
+    if (gap < CRON_LIMITS.minIntervalMinutes) {
+      return { error: `${file}: the cron "${name}" ("${schedule}") would run ${gap} minute${gap === 1 ? "" : "s"} apart; crons run at most every ${CRON_LIMITS.minIntervalMinutes} minutes (e.g. "*/15 * * * *" or "0 * * * *").` };
+    }
+    if (nextCronTime(c, Date.now()) === null) return { error: `${file}: the cron "${name}" ("${schedule}") never runs (no such date).` };
+    out.push({ name, schedule });
+  }
+  return out;
+}
+
+/** The next run of a schedule after `after`, or null (bad or never). */
+export function nextRunOf(schedule: string, after: number): number | null {
+  const c = parseCron(schedule);
+  return "error" in c ? null : nextCronTime(c, after);
+}
+
+/**
+ * The code has a scheduled handler: a static check on the app's server
+ * modules (deployApp), looking for `scheduled(`, `scheduled:` or
+ * `scheduled =` (a method, a property or a field) or a shorthand
+ * `{ fetch, scheduled }`. It can be fooled (a comment), so the wrapper also
+ * answers a run without a handler with a clear error.
+ */
+export function hasScheduledHandler(files: { path: string; content: string }[]): boolean {
+  return files.some((f) => /\.m?js$/i.test(f.path) && /\bscheduled\s*(\(|:|=[^=]|,|\})/.test(f.content));
+}
+
+// ---------- Run records ----------
+
+export interface CronRunRow {
+  id: string;
+  app: string;
+  env: "preview" | "production";
+  name: string;
+  cron: string;
+  scheduled_at: number;
+  started_at: number;
+  finished_at: number | null;
+  ok: number | null;
+  error: string | null;
+  ms: number | null;
+  manual: number;
+}
+
+/** A run as the AI and the dashboard see it (the error is app output: wrap
+ *  or escape it). */
+export function cronRunView(r: CronRunRow, now = Date.now()) {
+  const stuck = r.ok === null && r.started_at < now - CRON_LIMITS.timeoutMs - 5 * 60_000;
+  return {
+    id: r.id,
+    env: r.env,
+    name: r.name,
+    scheduledAt: new Date(Number(r.scheduled_at)).toISOString(),
+    startedAt: new Date(Number(r.started_at)).toISOString(),
+    finishedAt: r.finished_at === null ? null : new Date(Number(r.finished_at)).toISOString(),
+    status: r.ok === null ? (stuck ? "unknown" : "running") : r.ok ? "ok" : "failed",
+    ms: r.ms === null ? null : Number(r.ms),
+    manual: !!r.manual,
+    error: r.error
+  };
+}
+
+// ---------- The company DO's alarm ----------
+
+/** The alarm time to set so that `want` isn't missed, or null when the
+ *  current alarm already comes first (an earlier alarm is never moved). */
+export function earlierAlarm(current: number | null, want: number | null): number | null {
+  if (want === null) return null;
+  return current === null || current > want ? want : null;
+}
+
+export interface CronAlarmHost {
+  /** Run the production crons that are due (each advanced to its next time
+   *  first, so none runs twice); resolves when they finished. False: the
+   *  company may not run crons now (they were skipped). */
+  runDueCrons(): Promise<boolean>;
+  /** The earliest next run of all live crons (ms), or null */
+  nextCronAt(): number | null;
+  /** The task part of the alarm (sets its own next alarm) */
+  runTasks(): Promise<void>;
+  getAlarm(): Promise<number | null>;
+  setAlarm(at: number): Promise<void>;
+}
+
+/**
+ * The company DO's alarm with crons: due crons start right away, beside the
+ * task (an AI task can take minutes, and the alarm doesn't fire again while
+ * it runs, so crons that come due meanwhile run on an in-memory timer).
+ * Afterwards the alarm is moved earlier for the next cron if the task part
+ * set a later one (or none). When the company may not run crons, no alarm is
+ * set for them (the next wake, deploy or task schedules them again).
+ */
+export async function alarmWithCrons(h: CronAlarmHost, opts: { minTimerMs?: number } = {}): Promise<void> {
+  const runs: Promise<boolean>[] = [];
+  let allowed = true;
+  const tick = () => {
+    const p = h.runDueCrons().catch((e) => {
+      console.error("crons: run failed", String(e).slice(0, 200));
+      return true;
+    });
+    runs.push(p.then((ok) => (ok ? true : ((allowed = false), false))));
+    return p;
+  };
+  tick();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let stopped = false;
+  const arm = () => {
+    if (stopped || !allowed) return;
+    let at: number | null = null;
+    try {
+      at = h.nextCronAt();
+    } catch {}
+    if (at === null) return;
+    timer = setTimeout(() => {
+      if (!stopped) tick().then(arm);
+    }, Math.max(opts.minTimerMs ?? 1000, at - Date.now()));
+  };
+  arm();
+  try {
+    await h.runTasks();
+  } finally {
+    stopped = true;
+    clearTimeout(timer);
+    await Promise.all(runs);
+    if (allowed) {
+      try {
+        const want = earlierAlarm(await h.getAlarm(), h.nextCronAt());
+        if (want !== null) await h.setAlarm(want);
+      } catch (e) {
+        console.error("crons: alarm not set", String(e).slice(0, 200));
+      }
+    }
+  }
+}

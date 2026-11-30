@@ -12,6 +12,7 @@ import { pathToFileURL } from "node:url";
 import { CompanyApps, ensureAppTables } from "../src/apps";
 import { CARD_TABLE_SQL } from "../src/cards";
 import { SECRET_TABLE_SQL } from "../src/secrets";
+import { MAIL_QUOTA_TABLE_SQL } from "../src/mail";
 
 /** The DO's sql.exec on Node's SQLite: rows (iterable, toArray), several
  *  statements at once without arguments, columnNames and rowsWritten. */
@@ -235,6 +236,7 @@ export function fakeCompany(opts: { paid?: boolean } = {}) {
   db.exec("CREATE TABLE document (id TEXT PRIMARY KEY, title TEXT NOT NULL, content TEXT NOT NULL, created_at TEXT NOT NULL)");
   sql.exec(CARD_TABLE_SQL);
   sql.exec(SECRET_TABLE_SQL);
+  sql.exec(MAIL_QUOTA_TABLE_SQL);
   ensureAppTables(sql);
   const { loader, calls, cleanup } = fakeLoader();
   const f = fakeFacets();

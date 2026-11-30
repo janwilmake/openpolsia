@@ -3,6 +3,8 @@
 //   the Apps column (apps-card.ts, with one line per own domain), the Email
 //   box (email-box.ts) and the left panel panes (side-panel.ts), the
 //   Documents list with its repo links and its Files section included.
+// - The app card's crons: one compact line each (last result, name,
+//   schedule, next run).
 // - The app card stays compact: one line per domain with a Configure link
 //   to the domain page, no setup inline.
 // - The domain page (domain-page.ts) and its panel renderer
@@ -112,6 +114,10 @@ const cases = {
         { id: "r2", env: "preview", script: "scripts/" + EVIL + ".js", status: "failed", rowsChanged: 0, startedAt: t, restoredAt: null },
         { id: "r1", env: "preview", script: "scripts/one.sql", status: "running", rowsChanged: null, startedAt: t, restoredAt: null },
         { id: "r0", env: "preview", script: "scripts/old.sql", status: "ok", rowsChanged: 1, startedAt: t, restoredAt: null }
+      ], crons: [
+        { name: "newsletter", schedule: "0 9 * * 1", nextRunAt: t, lastRun: { status: "ok", startedAt: t, ms: 120, manual: false, env: "production" } },
+        { name: "cleanup", schedule: "*/15 * * * *", nextRunAt: t, lastRun: { status: "failed", startedAt: t, ms: 30000, manual: true, env: "production" } },
+        { name: "fresh", schedule: EVIL, nextRunAt: null, lastRun: null }
       ] }),
       app({ name: "site", main: true, kind: "worker", database: true, production: version("p1"), preview: version("v1"), previewToken: "tok12345", previewAhead: true, canRollback: true }),
       app({ name: "calc", production: version("p3"), disabled: { at: t, reason: "x" } }),
@@ -182,6 +188,17 @@ check("logs fold is closed and empty in the render", !/<details class="section-i
   check("script runs: status, environment, rows, undone", main.includes('<span class="badge badge-completed">OK</span><span class="app-script-name">fix.sql</span><span class="item-meta app-inline">Live · 3 rows · ') && main.includes(">Undone<") && main.includes('<span class="badge badge-failed">Failed</span>') && main.includes(">Running<"));
   check("script runs: names escaped", !box.includes("<script>alert"));
   check("no script runs: no section", !m.appsColumnHTML(cases["not eligible"]).includes("app-scripts"));
+}
+// Crons (app-crons.ts): one compact line each, on the card of the app
+{
+  check(
+    "crons: last result, name, schedule and next run",
+    main.includes('<div class="section-item app-crons"><div class="item-meta">Scheduled jobs</div><div class="app-row app-cron"><span class="badge badge-completed" title="Last run 2026-11-30 10:15 UTC">OK</span><span class="app-cron-name">newsletter</span><span class="item-meta app-inline">0 9 * * 1 · next <span class="local-time"') &&
+      main.includes('<span class="badge badge-failed" title="Last run 2026-11-30 10:15 UTC">Failed</span><span class="app-cron-name">cleanup</span>'),
+    main
+  );
+  check("crons: never run and paused (app off) say so, schedule escaped", main.includes('<div class="app-row app-cron"><span class="app-cron-name">fresh</span>') && main.includes(" · paused</span>") && !/app-cron[^]*<script>alert/.test(main.slice(main.indexOf("app-crons"), main.indexOf("app-crons") + 2000)));
+  check("no crons: no section", !m.appsColumnHTML(cases["not eligible"]).includes("app-crons"));
 }
 check("no old 7-day numbers in the cards", !main.includes("app-stats") && !main.includes("last 7 days"));
 const day = (d, o = {}) => ({ day: d, views: 0, visitors: 0, forms: 0, ai: 0, bots: 0, e4: 0, e5: 0, exc: 0, ...o });

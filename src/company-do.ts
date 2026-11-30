@@ -33,6 +33,7 @@ import { acquireAiSlot, releaseAiSlot, isRateLimitError, slotRetryDelayMs, RATE_
 import { DOC_LIST_COLUMNS } from "./images";
 import { RUNNABLE_TASK_SQL, recurrenceMs, setRoutinePaused } from "./routines";
 import { CompanyApps, ensureAppTables, validAppName, MAIN_APP, type ServedInfo } from "./apps";
+import { alarmWithCrons, earlierAlarm } from "./app-crons";
 import { removeAppDomain } from "./domains";
 import { adminChatTurn, buildChatHistory, parseAdminChat, type AdminChatRequest } from "./admin-run";
 import { SUPPORT_SCOPE, supportPrivilege, useUpSupportPrivilege, makeNormalTask } from "./support-tasks";
@@ -97,6 +98,10 @@ export class CompanyDO extends DurableObject<Env> {
       // A new sign-up: open dashboards refresh (the counts come from the
       // app's own signups table)
       onSignup: () => this.notifySSE("update", { type: "app" }),
+      // Live crons changed: the alarm may have to come earlier (app-crons.ts)
+      onCronsChanged: () => {
+        this.ensureAlarm().catch((e) => console.error("ensureAlarm failed", String(e).slice(0, 200)));
+      },
       onAppDeleted: (name) => {
         this.releaseAppDomains(name);
         // Its files (both environments) in R2, in the background; queued in
@@ -370,6 +375,9 @@ export class CompanyDO extends DurableObject<Env> {
         await this.ctx.storage.setAlarm(new Date(future.next_run_at).getTime());
       }
     }
+    // ... or for the next cron of an app, when that comes first
+    const cron = earlierAlarm(await this.ctx.storage.getAlarm(), this.apps.nextCronAt());
+    if (cron !== null) await this.ctx.storage.setAlarm(cron);
   }
 
   async fetch(request: Request): Promise<Response> {
@@ -1337,8 +1345,9 @@ export class CompanyDO extends DurableObject<Env> {
   }
 
   /** Make sure an alarm is set for the next runnable task (paused routines
-   *  left out), without moving an earlier alarm. Called after tasks change
-   *  outside the alarm (chat tools, the routine toggle). */
+   *  left out) or the next cron of an app (app-crons.ts), without moving an
+   *  earlier alarm. Called after tasks or live crons change outside the
+   *  alarm (chat tools, the routine toggle, promote) and on /wake. */
   private async ensureAlarm() {
     const sql = this.ctx.storage.sql;
     const now = new Date().toISOString();
@@ -1349,9 +1358,23 @@ export class CompanyDO extends DurableObject<Env> {
       const future = [...sql.exec(`SELECT next_run_at FROM task WHERE ${RUNNABLE_TASK_SQL} AND next_run_at > ? ORDER BY next_run_at ASC LIMIT 1`, now)][0] as any;
       if (future) at = new Date(future.next_run_at).getTime();
     }
-    if (at === null) return;
-    const current = await this.ctx.storage.getAlarm();
-    if (current === null || current > at) await this.ctx.storage.setAlarm(at);
+    const cronAt = this.apps.nextCronAt();
+    if (cronAt !== null && (at === null || cronAt < at)) at = cronAt;
+    const want = earlierAlarm(await this.ctx.storage.getAlarm(), at);
+    if (want !== null) await this.ctx.storage.setAlarm(want);
+  }
+
+  /** Crons of worker apps run like routines: only while the company has an
+   *  active trial or subscription and is active. */
+  private async cronsAllowed(): Promise<boolean> {
+    const companyId = (await this.ctx.storage.get("companyId")) as string;
+    if (!companyId) return false;
+    const row = await this.env.DB.prepare(
+      `SELECT c.active, b.subscription_status FROM company c JOIN user_billing b ON b.user_id = c.user_id WHERE c.id = ?`
+    )
+      .bind(companyId)
+      .first<{ active: number | null; subscription_status: string | null }>();
+    return row?.subscription_status === "active" && row.active === 1;
   }
 
   /** The dashboard's Files section, cached for FILES_CACHE_MS so live
@@ -1378,6 +1401,20 @@ export class CompanyDO extends DurableObject<Env> {
     // are app log lines
     this.flushAnalytics();
     this.apps.flushLogs();
+    // The crons of worker apps that are due run beside the task (and ones
+    // that come due while it runs, on time); then the alarm is set for
+    // whichever is next, a task or a cron (app-crons.ts)
+    await alarmWithCrons({
+      runDueCrons: () => this.apps.runDueCrons(() => this.cronsAllowed()),
+      nextCronAt: () => this.apps.nextCronAt(),
+      runTasks: () => this.taskAlarm(),
+      getAlarm: () => this.ctx.storage.getAlarm(),
+      setAlarm: (at) => this.ctx.storage.setAlarm(at)
+    });
+  }
+
+  /** The task part of the alarm: the next due task, if any. */
+  private async taskAlarm() {
     const sql = this.ctx.storage.sql;
     const now = new Date().toISOString();
 
