@@ -37,7 +37,7 @@ import { SITE_MIGRATION_TABLE_SQL, migrateSite, siteMigrationState, markNewCompa
 import { removeAppDomain } from "./domains";
 import { REPO_TABLE_SQL, listRepos, cloneLink, revokeCloneLinks, repoCardActions, migrateRepoCards, deleteAllRepos, type RepoCtx } from "./repos";
 import { SECRET_TABLE_SQL, listSecrets, saveSecret, deleteSecret } from "./secrets";
-import { NET_LOG_TABLE_SQL, recentNetLog } from "./bash-routes";
+import { NET_LOG_TABLE_SQL, DOC_REV_SQL, recentNetLog } from "./bash-routes";
 
 const WEEKLY_UPDATE_TITLE = "Weekly update for the founder";
 // The first version, without cards: unchanged copies are updated in ensureInit
@@ -336,6 +336,8 @@ export class CompanyDO extends DurableObject<Env> {
     // Company secrets (secrets.ts) and the bash request log (bash-routes.ts)
     sql.exec(SECRET_TABLE_SQL);
     sql.exec(NET_LOG_TABLE_SQL);
+    // Document revisions (triggers), so bash notices changes made elsewhere
+    sql.exec(DOC_REV_SQL);
 
     // Migrate: add missing columns
     const migrations: [string, string, string][] = [

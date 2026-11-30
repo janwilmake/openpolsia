@@ -5,5 +5,7 @@
   "compatibility_date": "2024-12-01",
   "compatibility_flags": ["nodejs_compat"],
   "images": { "binding": "IMAGES" },
-  "d1_databases": [{ "binding": "DB", "database_name": "openpolsia-bash-dev", "database_id": "00000000-0000-0000-0000-000000000000" }]
+  "d1_databases": [{ "binding": "DB", "database_name": "openpolsia-bash-dev", "database_id": "00000000-0000-0000-0000-000000000000" }],
+  "durable_objects": { "bindings": [{ "name": "REV_DO", "class_name": "RevTestDO" }] },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["RevTestDO"] }]
 }

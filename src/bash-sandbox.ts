@@ -7,13 +7,18 @@
 //   (.png, .jpg, .jpeg, .webp; base64 in the database, see images.ts) is a
 //   real image file. Titles that can't be a path, and a document whose title
 //   is also a folder of others, are under /docs/_other/.
-// - Before each command, documents changed elsewhere (another tool, the
-//   founder) are loaded again.
+// - Before each command, documents changed elsewhere (another tool, another
+//   run, the founder) are loaded again: every document has a revision that
+//   SQLite triggers count up on each write (document_rev, bash-routes.ts),
+//   so nothing has to be measured or hashed per command.
 // - After each command, the files under /docs that the command wrote are
 //   compared with their documents: new and changed ones are saved (text as
 //   text, images as base64, exactly as generateImage and the apps store
-//   them). Other binary files are not saved. A deleted file stays a
-//   document. Files outside /docs are thrown away with the sandbox.
+//   them). A document that changed elsewhere while the command ran is not
+//   overwritten (notSaved: "changed meanwhile"). Other binary files are not
+//   saved. A deleted or moved file stays a document (reported, and the file
+//   comes back in the next command). Files outside /docs are thrown away
+//   with the sandbox.
 // - Limits: a document holds at most MAX_SAVED_DOC_BYTES (stored), an app
 //   folder its file count and size (apps.ts), MAX_SAVED_FILES_PER_COMMAND.
 //
@@ -24,7 +29,7 @@
 // keep every byte.
 
 import { Bash, InMemoryFs } from "just-bash";
-import { BinaryStrings, bytesToLatin1, latin1ToBytes } from "./net-guard";
+import { BinaryStrings, ResponseOrigins, bytesToLatin1, latin1ToBytes } from "./net-guard";
 
 export const DOCS_ROOT = "/docs";
 /** Stored size of one document (the Durable Object's SQLite holds at most
@@ -40,13 +45,17 @@ const isImagePath = (p: string) => IMAGE_RE.test(p);
 export interface DocMeta {
   id: string;
   title: string;
-  /** Stored size in bytes (UTF-8 of the content) */
-  bytes: number;
+  /** Counted up on every write of the document (0 when never counted) */
+  rev: number;
 }
 export interface DocStore {
   /** All documents, newest first (the newest per title wins, as in deployApp). */
   list(): DocMeta[];
+  /** The current revision of one document, or null when it is gone. */
+  rev(id: string): number | null;
   content(id: string): string | null;
+  /** Stored bytes per title (newest per title) in a folder, for its limits. */
+  folderSizes(folder: string): Map<string, number>;
   create(title: string, content: string): string;
   update(id: string, content: string): void;
 }
@@ -58,10 +67,17 @@ export interface SavedFile {
   bytes: number;
   kind: "text" | "image";
   created: boolean;
+  /** The host a curl answer saved as this file came from */
+  from?: string;
 }
 export interface NotSaved {
   path: string;
   reason: string;
+}
+/** A file removed or moved away whose document still exists. */
+export interface KeptDocument {
+  path: string;
+  title: string;
 }
 
 /** The limits of the app folder a title is in, or null. */
@@ -90,7 +106,8 @@ function strictUtf8(b: Uint8Array): string | null {
   }
 }
 
-/** Does the file start like the image its name says? */
+/** Does the file start like the image its name says? (No server text in
+ *  the reason: what a server answered is untrusted.) */
 export function imageKindError(path: string, b: Uint8Array): string | null {
   const ext = (path.match(IMAGE_RE)?.[1] || "").toLowerCase();
   const png = b.length > 8 && b[0] === 0x89 && b[1] === 0x50 && b[2] === 0x4e && b[3] === 0x47 && b[4] === 0x0d && b[5] === 0x0a && b[6] === 0x1a && b[7] === 0x0a;
@@ -100,8 +117,8 @@ export function imageKindError(path: string, b: Uint8Array): string | null {
   if (ok) return null;
   const actual = png ? "a PNG" : jpeg ? "a JPEG" : webp ? "a WebP" : null;
   if (actual) return `this is ${actual} image, not .${ext}: give the file the right extension`;
-  const text = strictUtf8(b.subarray(0, 300));
-  return `not a valid .${ext} image${text ? ` (it starts with ${JSON.stringify(text.slice(0, 160))}: probably an error message from the server)` : ""}`;
+  const text = strictUtf8(b.subarray(0, 300)) !== null;
+  return `not a valid .${ext} image${text ? " (it is text, probably an error message from the server: run the curl command without -o, or cat the file, to read it)" : ""}`;
 }
 
 // ---------- Titles and paths ----------
@@ -131,6 +148,8 @@ function newTitleError(title: string): string | null {
   if (/^website\//i.test(title)) return `the website is the app "site": write /docs/apps/site/${title.slice("website/".length)} instead`;
   if (/[\u0000-\u001f\u007f]/.test(title)) return "the file name has control characters";
   if (title.split("/").some((s) => s.trim() !== s)) return "a file or folder name starts or ends with a space";
+  // The title must be the path again when the documents are mounted
+  if (titlePath(title) !== `${DOCS_ROOT}/${title}`) return "this file name can't be a document title (no backslashes, empty, . or .. parts)";
   return null;
 }
 
@@ -143,12 +162,20 @@ const explicitEncoding = (o: Enc) => (typeof o === "string" ? o : o && typeof o 
  *  data as bytes. */
 class SandboxFs extends InMemoryFs {
   dirty = new Set<string>();
+  /** path -> host, for files written with a curl answer */
+  origin = new Map<string, string>();
   tracking = false;
-  constructor(private bin: BinaryStrings) {
+  constructor(
+    private bin: BinaryStrings,
+    private origins?: ResponseOrigins
+  ) {
     super();
   }
+  private abs(p: string) {
+    return this.resolvePath("/", String(p));
+  }
   private mark(p: string) {
-    if (this.tracking) this.dirty.add(this.resolvePath("/", String(p)));
+    if (this.tracking) this.dirty.add(this.abs(p));
   }
   /** A string written to an image file, or a string known to be binary, is
    *  bytes. Shell redirections pass "utf8" for any command output (and
@@ -160,8 +187,15 @@ class SandboxFs extends InMemoryFs {
     if (isImagePath(path) && /[\x80-\xff]/.test(content) && !/[^\x00-\xff]/.test(content)) return latin1ToBytes(content);
     return content;
   }
+  private noteOrigin(path: string, content: any) {
+    if (!this.tracking) return;
+    const host = typeof content === "string" ? this.origins?.get(content) : undefined;
+    if (host) this.origin.set(this.abs(path), host);
+    else this.origin.delete(this.abs(path));
+  }
   override async writeFile(path: string, content: any, options?: any): Promise<void> {
     this.mark(path);
+    this.noteOrigin(path, content);
     return super.writeFile(path, this.asBytes(path, content, options), options);
   }
   override async appendFile(path: string, content: any, options?: any): Promise<void> {
@@ -198,6 +232,8 @@ class SandboxFs extends InMemoryFs {
   override async mv(src: string, dest: string) {
     this.mark(src);
     this.mark(dest);
+    const from = this.origin.get(this.abs(src));
+    if (from && this.tracking) this.origin.set(this.abs(dest), from);
     return super.mv(src, dest);
   }
   override async symlink(target: string, path: string) {
@@ -227,8 +263,11 @@ export interface SandboxOptions {
   mask?: (text: string) => string;
   /** Requests curl made in the command that just ran */
   requestCount?: () => number;
+  /** Answers with a body curl got in the command that just ran */
+  responseCount?: () => number;
   env?: Record<string, string>;
   binary?: BinaryStrings;
+  origins?: ResponseOrigins;
   folderLimit?: FolderLimit;
   /** Called after documents were written */
   onSaved?: (files: SavedFile[]) => void;
@@ -242,14 +281,18 @@ export interface CommandResult {
   exitCode: number;
   saved: SavedFile[];
   notSaved: NotSaved[];
-  /** Requests curl made (its output is untrusted) */
+  /** Removed or moved files whose documents still exist */
+  kept: KeptDocument[];
+  /** Requests curl made */
   requests: number;
+  /** Answers with a body (their text is untrusted) */
+  responses: number;
 }
 
 interface Mounted {
   id: string;
   title: string;
-  bytes: number;
+  rev: number;
 }
 
 export class DocsSandbox {
@@ -263,7 +306,7 @@ export class DocsSandbox {
 
   constructor(private o: SandboxOptions) {
     this.bin = o.binary || new BinaryStrings();
-    this.fs = new SandboxFs(this.bin);
+    this.fs = new SandboxFs(this.bin, o.origins);
     this.bash = new Bash({
       fs: this.fs,
       ...(o.fetch ? { fetch: o.fetch as any } : {}),
@@ -303,14 +346,15 @@ export class DocsSandbox {
     }
     for (const [path, d] of wanted) {
       const m = this.mounted.get(path);
-      if (m && m.id === d.id && m.bytes === d.bytes && !this.stale.has(d.title)) continue;
+      // Unchanged, still there: keep (a removed file of a kept document comes back)
+      if (m && m.id === d.id && m.rev === d.rev && !this.stale.has(d.title) && (await this.fs.exists(path))) continue;
       const id = d.id;
       const image = isImagePath(d.title);
       this.fs.writeFileLazy(path, () => {
         const c = this.o.store.content(id) ?? "";
         return image ? fromBase64(c) : c;
       });
-      this.mounted.set(path, { id: d.id, title: d.title, bytes: d.bytes });
+      this.mounted.set(path, { id: d.id, title: d.title, rev: d.rev });
     }
     this.stale.clear();
     if (!(await this.fs.exists(DOCS_ROOT))) await this.fs.mkdir(DOCS_ROOT, { recursive: true });
@@ -327,6 +371,7 @@ export class DocsSandbox {
     this.fs.tracking = false;
     await this.refresh();
     this.fs.dirty.clear();
+    this.fs.origin.clear();
     this.o.beginCommand?.();
     this.fs.tracking = true;
     let r: { stdout: string; stderr: string; exitCode: number };
@@ -338,10 +383,11 @@ export class DocsSandbox {
       this.fs.tracking = false;
     }
     const requests = this.o.requestCount?.() ?? 0;
-    const { saved, notSaved } = await this.save();
+    const responses = this.o.responseCount?.() ?? 0;
+    const { saved, notSaved, kept } = await this.save();
     if (saved.length) this.o.onSaved?.(saved);
     const mask = this.o.mask || ((s: string) => s);
-    return { stdout: mask(r.stdout), stderr: mask(r.stderr), exitCode: r.exitCode, saved, notSaved, requests };
+    return { stdout: mask(r.stdout), stderr: mask(r.stderr), exitCode: r.exitCode, saved, notSaved, kept, requests, responses };
   }
 
   /** Is this output binary data rather than text? */
@@ -349,22 +395,25 @@ export class DocsSandbox {
     return this.bin.has(s) || /\u0000/.test(s);
   }
 
-  private async save(): Promise<{ saved: SavedFile[]; notSaved: NotSaved[] }> {
+  private async save(): Promise<{ saved: SavedFile[]; notSaved: NotSaved[]; kept: KeptDocument[] }> {
     const saved: SavedFile[] = [];
     const notSaved: NotSaved[] = [];
-    if (!this.fs.dirty.size) return { saved, notSaved };
+    const kept: KeptDocument[] = [];
+    if (!this.fs.dirty.size) return { saved, notSaved, kept };
+    // Documents whose file the command removed or moved away: they stay
+    for (const [path, m] of this.mounted) {
+      if (this.fs.wasWritten(path) && !(await this.fs.exists(path))) kept.push({ path, title: m.title });
+    }
     const paths = this.fs
       .getAllPaths()
       .filter((p) => p.startsWith(DOCS_ROOT + "/") && this.fs.wasWritten(p))
       .sort();
     // App folders: what they hold now, kept up to date while saving
-    const folderStats = new Map<string, { files: Map<string, number> }>();
+    const folderStats = new Map<string, Map<string, number>>();
     const statsFor = (folder: string) => {
       let s = folderStats.get(folder);
       if (!s) {
-        const files = new Map<string, number>();
-        for (const d of this.o.store.list()) if (d.title.startsWith(folder + "/") && !files.has(d.title)) files.set(d.title, d.bytes);
-        s = { files };
+        s = this.o.store.folderSizes(folder);
         folderStats.set(folder, s);
       }
       return s;
@@ -421,17 +470,22 @@ export class DocsSandbox {
         continue;
       }
       if (m) {
-        const current = this.o.store.content(m.id);
-        if (current === content) continue;
-        if (current === null) {
+        // Changed elsewhere while this command ran: don't overwrite it
+        const rev = this.o.store.rev(m.id);
+        if (rev === null) {
           notSaved.push({ path, reason: "the document was deleted meanwhile" });
           continue;
         }
+        if (rev !== m.rev) {
+          notSaved.push({ path, reason: "the document was changed meanwhile (by another tool, run or the founder), so this change wasn't saved: read it again and redo the change" });
+          this.stale.add(m.title);
+          continue;
+        }
+        if (this.o.store.content(m.id) === content) continue;
       }
       const limit = this.o.folderLimit?.(title);
       if (limit) {
-        const s = statsFor(limit.folder);
-        const files = new Map(s.files);
+        const files = new Map(statsFor(limit.folder));
         files.set(title, size);
         const total = [...files.values()].reduce((n, b) => n + b, 0);
         if (files.size > limit.maxFiles) {
@@ -442,7 +496,7 @@ export class DocsSandbox {
           notSaved.push({ path, reason: `${limit.folder}/ would be ${Math.round(total / 1024)} KB; the limit is ${Math.round(limit.maxBytes / 1024 / 1024)} MB` });
           continue;
         }
-        s.files = files;
+        folderStats.set(limit.folder, files);
       }
       let id: string;
       if (m) {
@@ -451,9 +505,10 @@ export class DocsSandbox {
       } else {
         id = this.o.store.create(title, content);
       }
-      this.mounted.set(path, { id, title, bytes: size });
-      saved.push({ path, title, id, bytes: image ? bytes.byteLength : size, kind: image ? "image" : "text", created: !m });
+      this.mounted.set(path, { id, title, rev: this.o.store.rev(id) ?? 0 });
+      const from = this.fs.origin.get(path);
+      saved.push({ path, title, id, bytes: image ? bytes.byteLength : size, kind: image ? "image" : "text", created: !m, ...(from ? { from } : {}) });
     }
-    return { saved, notSaved };
+    return { saved, notSaved, kept };
   }
 }

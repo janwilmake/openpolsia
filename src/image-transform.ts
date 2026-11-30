@@ -12,6 +12,7 @@
 
 import { reserveDailyLimit } from "./caps";
 import { recordImageTransformUsage } from "./metrics";
+import { readCapped } from "./net-guard";
 
 export const IMAGE_TRANSFORM_PATH = "/api/images/transform";
 export const MAX_IMAGE_INPUT_BYTES = 20 * 1024 * 1024;
@@ -129,11 +130,20 @@ async function inputBytes(request: Request): Promise<Uint8Array<ArrayBuffer> | R
   const declared = Number(request.headers.get("content-length") || 0);
   if (declared > MAX_IMAGE_INPUT_BYTES + 64 * 1024) return json(413, `The image is larger than ${MAX_IMAGE_INPUT_BYTES / 1024 / 1024} MB.`);
   const type = (request.headers.get("content-type") || "").toLowerCase();
+  // Read as a stream with a cap (an app's body has no trusted length)
+  const tooLarge = new Error("too large");
+  let raw: Uint8Array<ArrayBuffer>;
+  try {
+    raw = await readCapped(request, MAX_IMAGE_INPUT_BYTES + 64 * 1024, () => tooLarge);
+  } catch (e) {
+    if (e === tooLarge) return json(413, `The image is larger than ${MAX_IMAGE_INPUT_BYTES / 1024 / 1024} MB.`);
+    return json(400, "Couldn't read the request body.");
+  }
   let bytes: Uint8Array<ArrayBuffer>;
   if (type.startsWith("multipart/form-data")) {
     let form: FormData;
     try {
-      form = await request.formData();
+      form = await new Response(raw, { headers: { "content-type": request.headers.get("content-type") || "" } }).formData();
     } catch {
       return json(400, "Couldn't read the form. Send the image as the body (curl -T image.png ...), or as a form file (-F file=@image.png).");
     }
@@ -141,7 +151,7 @@ async function inputBytes(request: Request): Promise<Uint8Array<ArrayBuffer> | R
     if (!file) return json(400, "The form has no file. Use -F file=@image.png.");
     bytes = new Uint8Array(await file.arrayBuffer());
   } else {
-    bytes = new Uint8Array(await request.arrayBuffer());
+    bytes = raw;
   }
   if (bytes.byteLength > MAX_IMAGE_INPUT_BYTES) return json(413, `The image is larger than ${MAX_IMAGE_INPUT_BYTES / 1024 / 1024} MB.`);
   if (!bytes.byteLength) return json(400, "No image in the request. Send it as the body: curl -X POST -T image.png 'https://openpolsia.com/api/images/transform?width=800'.");

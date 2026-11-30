@@ -18,7 +18,7 @@
 // status, bytes. Never the query, a header or a body.
 
 import type { Env } from "./types";
-import { BinaryStrings, BASH_DAILY_REQUESTS, createGuardedFetch, makePlaceholder, hostBlockReason, resolveDoh, type NetLogEntry, type Route, type SecretRef } from "./net-guard";
+import { BinaryStrings, ResponseOrigins, bashClientIp, forAppRequest, BASH_DAILY_REQUESTS, createGuardedFetch, makePlaceholder, hostBlockReason, resolveDoh, type NetLogEntry, type Route, type SecretRef } from "./net-guard";
 import { DocsSandbox, type DocStore, type FolderLimit, type SavedFile } from "./bash-sandbox";
 import { listSecrets, secretValues } from "./secrets";
 import { reserveDailyLimit } from "./caps";
@@ -68,18 +68,49 @@ export function recentNetLog(sql: any, limit = 100): Record<string, unknown>[] {
   }
 }
 
+/** A revision per document, counted up by SQLite on every insert and
+ *  update (whoever writes: a tool, another run, the dashboard), so bash sees
+ *  changes without measuring or hashing documents. Created in ensureInit. */
+export const DOC_REV_SQL = `
+  CREATE TABLE IF NOT EXISTS document_rev (id TEXT PRIMARY KEY, rev INTEGER NOT NULL DEFAULT 0);
+  CREATE TRIGGER IF NOT EXISTS document_rev_insert AFTER INSERT ON document BEGIN
+    INSERT OR REPLACE INTO document_rev (id, rev) VALUES (NEW.id, COALESCE((SELECT rev FROM document_rev WHERE id = NEW.id), 0) + 1);
+  END;
+  CREATE TRIGGER IF NOT EXISTS document_rev_update AFTER UPDATE ON document BEGIN
+    INSERT OR REPLACE INTO document_rev (id, rev) VALUES (NEW.id, COALESCE((SELECT rev FROM document_rev WHERE id = NEW.id), 0) + 1);
+  END;
+  CREATE TRIGGER IF NOT EXISTS document_rev_delete AFTER DELETE ON document BEGIN
+    DELETE FROM document_rev WHERE id = OLD.id;
+  END;
+`;
+
 /** The company documents for the sandbox. */
 export function sqlDocStore(sql: any): DocStore {
   return {
     list: () =>
-      ([...sql.exec("SELECT id, title, length(CAST(content AS BLOB)) AS bytes FROM document ORDER BY created_at DESC, rowid DESC")] as any[]).map((r) => ({
-        id: String(r.id),
-        title: String(r.title),
-        bytes: Number(r.bytes) || 0
-      })),
+      ([...sql.exec(
+        "SELECT d.id, d.title, COALESCE(r.rev, 0) AS rev FROM document d LEFT JOIN document_rev r ON r.id = d.id ORDER BY d.created_at DESC, d.rowid DESC"
+      )] as any[]).map((r) => ({ id: String(r.id), title: String(r.title), rev: Number(r.rev) || 0 })),
+    rev: (id) => {
+      const r = [...sql.exec("SELECT COALESCE(r.rev, 0) AS rev FROM document d LEFT JOIN document_rev r ON r.id = d.id WHERE d.id = ?", id)][0] as any;
+      return r ? Number(r.rev) || 0 : null;
+    },
     content: (id) => {
       const r = [...sql.exec("SELECT content FROM document WHERE id = ?", id)][0] as any;
       return r ? String(r.content) : null;
+    },
+    // Only when saving into an app folder: its documents' stored sizes
+    folderSizes: (folder) => {
+      const prefix = folder + "/";
+      const out = new Map<string, number>();
+      for (const r of [...sql.exec(
+        "SELECT title, length(CAST(content AS BLOB)) AS bytes FROM document WHERE substr(title, 1, ?) = ? ORDER BY created_at DESC, rowid DESC",
+        prefix.length,
+        prefix
+      )] as any[]) {
+        if (!out.has(String(r.title))) out.set(String(r.title), Number(r.bytes) || 0);
+      }
+      return out;
     },
     create: (title, content) => {
       const id = crypto.randomUUID();
@@ -127,22 +158,28 @@ export interface CompanyBashOptions {
 export interface CompanyBash {
   sandbox: DocsSandbox;
   secrets: SecretRef[];
+  /** Answers with a body in this run so far (their text is untrusted) */
+  responsesSoFar: () => number;
 }
 
 export function createCompanyBash(o: CompanyBashOptions): CompanyBash {
   const { sql, env, companyId, tier, apps } = o;
   const binary = new BinaryStrings();
+  const origins = new ResponseOrigins();
   const suffix = [...crypto.getRandomValues(new Uint8Array(5))].map((b) => b.toString(16).padStart(2, "0")).join("");
   const secrets: SecretRef[] = listSecrets(sql).map((s) => ({ name: s.name, hosts: s.hosts, placeholder: makePlaceholder(s.name, suffix) }));
   const dns = new Map<string, Promise<string[]>>();
   const limit = BASH_DAILY_REQUESTS[tier];
+  const clientIp = bashClientIp(companyId);
 
   const ownApp = (target: AppTarget): Route => {
     if (!apps) return { kind: "blocked", reason: "the company's apps aren't reachable here" };
-    return { kind: "internal", label: "own_app", handle: (req) => apps.serveForCompany(target, req) };
+    return { kind: "internal", label: "own_app", handle: async (req) => apps.serveForCompany(target, forAppRequest(req, await clientIp)) };
   };
   const toTarget = (target: AppTarget): Route =>
-    target.companyId === companyId ? ownApp(target) : { kind: "internal", label: "other_app", handle: (req) => forwardToApp(req, env, target) };
+    target.companyId === companyId
+      ? ownApp(target)
+      : { kind: "internal", label: "other_app", handle: async (req) => forwardToApp(forAppRequest(req, await clientIp), env, target) };
 
   const route = async (u: URL): Promise<Route> => {
     const host = u.hostname.toLowerCase().replace(/\.$/, "");
@@ -171,6 +208,7 @@ export function createCompanyBash(o: CompanyBashOptions): CompanyBash {
     return { kind: "public" };
   };
 
+  let responses = 0;
   const guard = createGuardedFetch({
     route,
     publicFetch: (req) => fetch(req),
@@ -187,8 +225,15 @@ export function createCompanyBash(o: CompanyBashOptions): CompanyBash {
     dailyLimit: limit,
     log: (e) => logNetRequest(sql, companyId, e),
     secrets,
+    // Cheap, before each request with a secret: deleted, changed hosts or
+    // a replaced value are noticed within the run
+    secretState: () => {
+      const now = listSecrets(sql);
+      return { version: now.map((s) => `${s.name}@${s.setAt}`).join(","), hosts: Object.fromEntries(now.map((s) => [s.name, s.hosts])) };
+    },
     secretValues: () => secretValues(sql, env.BETTER_AUTH_SECRET, companyId),
-    binary
+    binary,
+    origins
   });
 
   const sandbox = new DocsSandbox({
@@ -197,10 +242,17 @@ export function createCompanyBash(o: CompanyBashOptions): CompanyBash {
     beginCommand: guard.beginCommand,
     mask: guard.mask,
     requestCount: guard.requestsThisCommand,
+    responseCount: () => {
+      const n = guard.responsesThisCommand();
+      responses += n;
+      return n;
+    },
     env: Object.fromEntries(secrets.map((s) => [s.name, s.placeholder])),
     binary,
+    origins,
     folderLimit: appFolderLimit,
     onSaved: o.onSaved
   });
-  return { sandbox, secrets };
+  return { sandbox, secrets, responsesSoFar: () => responses };
 }
+

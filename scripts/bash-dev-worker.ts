@@ -9,12 +9,50 @@
 // (local only: the Images binding runs on the local simulator, which
 // supports resize, rotate and format but ignores segment, blur, trim, ...)
 import { DocsSandbox, type DocStore } from "../src/bash-sandbox";
-import { BinaryStrings, createGuardedFetch, resolveDoh, type Route } from "../src/net-guard";
+import { BinaryStrings, ResponseOrigins, createGuardedFetch, resolveDoh, type Route } from "../src/net-guard";
 import { handleImageTransform, IMAGE_TRANSFORM_PATH } from "../src/image-transform";
+import { DOC_REV_SQL, sqlDocStore } from "../src/bash-routes";
+import { DurableObject } from "cloudflare:workers";
 
 interface DevEnv {
   IMAGES: ImagesBinding;
   DB: D1Database;
+  REV_DO: DurableObjectNamespace;
+}
+
+/** The document revision triggers and sqlDocStore on a real Durable Object
+ *  SQLite (GET /rev): writes from anywhere count the revision up, and bash
+ *  doesn't overwrite a document changed while its command ran. */
+export class RevTestDO extends DurableObject {
+  async fetch(): Promise<Response> {
+    const sql = this.ctx.storage.sql;
+    sql.exec("CREATE TABLE IF NOT EXISTS document (id TEXT PRIMARY KEY, title TEXT NOT NULL, content TEXT NOT NULL, created_at TEXT NOT NULL)");
+    sql.exec(DOC_REV_SQL);
+    sql.exec("DELETE FROM document");
+    sql.exec("INSERT INTO document (id, title, content, created_at) VALUES ('m', 'Mission', 'Hello', '2026-01-01')");
+    const store = sqlDocStore(sql);
+    const afterInsert = store.rev("m");
+    sql.exec("UPDATE document SET content = 'Hallo' WHERE id = 'm'");
+    const afterSameLengthUpdate = store.rev("m");
+    const sb = new DocsSandbox({ store });
+    const edit = await sb.exec("sed -i 's/Hallo/Hi there/' /docs/Mission");
+    const afterBashSave = store.rev("m");
+    // Another writer during a command: simulated by writing between mount and save
+    await sb.exec("cat /docs/Mission");
+    sql.exec("UPDATE document SET content = 'Elsewhere' WHERE id = 'm'");
+    const lost = await sb.exec("echo mine > /tmp/x; cat /tmp/x > /docs/Mission");
+    return Response.json({
+      afterInsert,
+      afterSameLengthUpdate,
+      edit: edit.saved,
+      afterBashSave,
+      // refresh() at the start of the command already sees "Elsewhere", so the
+      // write wins here: the revision check is for writes during a command
+      contentNow: store.content("m"),
+      lostSaved: lost.saved.length,
+      revs: [...sql.exec("SELECT * FROM document_rev")]
+    });
+  }
 }
 
 // 64x48 RGBA PNG
@@ -24,24 +62,31 @@ const HERO =
 const b64ToBytes = (s: string) => Uint8Array.from(atob(s), (c) => c.charCodeAt(0));
 
 export default {
-  async fetch(_request: Request, env: DevEnv): Promise<Response> {
-    const docs = new Map<string, { title: string; content: string }>([["d1", { title: "apps/site/images/hero.png", content: HERO }]]);
+  async fetch(request: Request, env: DevEnv): Promise<Response> {
+    if (new URL(request.url).pathname === "/rev") return env.REV_DO.get(env.REV_DO.idFromName("t")).fetch(request);
+    const docs = new Map<string, { title: string; content: string; rev: number }>([["d1", { title: "apps/site/images/hero.png", content: HERO, rev: 1 }]]);
     let n = 1;
     const store: DocStore = {
-      list: () => [...docs.entries()].reverse().map(([id, d]) => ({ id, title: d.title, bytes: new TextEncoder().encode(d.content).length })),
+      list: () => [...docs.entries()].reverse().map(([id, d]) => ({ id, title: d.title, rev: d.rev })),
+      rev: (id) => docs.get(id)?.rev ?? null,
       content: (id) => docs.get(id)?.content ?? null,
+      folderSizes: () => new Map(),
       create: (title, content) => {
         const id = "d" + ++n;
-        docs.set(id, { title, content });
+        docs.set(id, { title, content, rev: 1 });
         return id;
       },
       update: (id, content) => {
         const d = docs.get(id);
-        if (d) d.content = content;
+        if (d) {
+          d.content = content;
+          d.rev++;
+        }
       }
     };
     const log: unknown[] = [];
     const binary = new BinaryStrings();
+    const origins = new ResponseOrigins();
     const route = async (u: URL): Promise<Route> => {
       if (u.hostname === "openpolsia.com" && u.pathname === IMAGE_TRANSFORM_PATH) {
         return { kind: "internal", label: "images", handle: (req) => handleImageTransform(env, { companyId: "dev-company", tier: "paid", source: "bash" }, req) };
@@ -58,9 +103,10 @@ export default {
       log: (e) => log.push(e),
       secrets: [],
       secretValues: async () => ({}),
+      origins,
       binary
     });
-    const sb = new DocsSandbox({ store, fetch: guard.fetch, beginCommand: guard.beginCommand, mask: guard.mask, requestCount: guard.requestsThisCommand, binary });
+    const sb = new DocsSandbox({ store, fetch: guard.fetch, beginCommand: guard.beginCommand, mask: guard.mask, requestCount: guard.requestsThisCommand, responseCount: guard.responsesThisCommand, binary, origins });
 
     const commands = [
       "wc -c /docs/apps/site/images/hero.png",
