@@ -37,10 +37,11 @@ The default routine "Weekly growth", for trial and paid companies, a few hours b
 Still to do: a few genuinely useful pages per company for search. Guard the domain: hide pages of inactive companies from search engines (noindex). Thousands of thin AI pages on `*.openpolsia.com` would hurt every company.
 
 ### 3. Posting to connected social accounts
-OAuth or Postiz. Approve-to-post cards that really post and return the post link, with `?ref=` per channel. Reddit and marketplaces stay "post this here" cards. Fallback today: the founder posts via the card's buttons.
+Through Zernio (see "Connections to the real world", 10): a profile per company, the founder connects each account once from a card. Approve-to-post cards that really post and return the post link, with `?ref=` per channel. Reddit and marketplaces stay "post this here" cards. Fallback today: the founder posts via the card's buttons.
 
 ### 4. Booking for service companies
-- **Booking page:** each company gets one at `slug.openpolsia.com/book`. The founder sets availability in the dashboard, with no calendar to connect. Invites and reminders come from the company address.
+- **Booking page:** each company gets one at `slug.openpolsia.com/book`. The founder sets availability in the dashboard, with no calendar to connect; optionally they paste their calendar's secret iCal link so busy times are skipped. Invites (calendar REQUEST emails) and reminders come from the company address; replies are read from the inbox.
+- **Video room per booking** (Cloudflare RealtimeKit), with a transcript.
 - **Paid bookings,** for example "30-minute consultation, €50": the fastest first revenue for service companies.
 - **Before each meeting:** a briefing from the AI.
 - **After each meeting:** the founder pastes or speaks notes. The AI drafts the follow-up, the proposal and the invoice as cards.
@@ -67,47 +68,89 @@ This makes "a company that runs while you sleep" literal.
   - The AI always says it's an AI (EU AI Act).
   - It never calls people who didn't ask for it.
   - Calls are recorded only with consent.
-  - Paid companies only, with a monthly limit (voice costs roughly $0.05–0.15 per minute).
+  - Paid companies only, with a monthly limit. Cloudflare's voice agents cost about $0.02 per minute in English; Dutch and German voices (ElevenLabs, OpenAI Realtime) about $0.05–0.10.
+  - Phone numbers through Twilio sub-accounts per company (see "Connections to the real world", 17).
 
 AI-led meetings come later, and only for services explicitly sold as AI. Never for regulated advice (legal, financial, medical).
 
 ## Connections to the real world
 
-OpenPolsia is one account for everything: it holds the accounts with outside services and gives each company and its agents limited access, so nobody has to sign up, verify or paste keys. Human steps aren't skipped: OpenPolsia does each one once, for everyone, and stands behind what the agents do. Where a service allows it, each company gets its own identity under our account (its own Stripe account, email domain, Cloudflare hostname), so one bad company can't get everyone banned.
+OpenPolsia is one account for everything: it holds the accounts with outside services and gives each company and its agents limited access, so nobody has to sign up, verify or paste keys. Human steps aren't skipped. OpenPolsia does each one once, for everyone, and stands behind what the agents do. Where a service allows it, each company gets its own identity under our account (its own Stripe account, email domain, Cloudflare hostname, phone sub-account), so one bad company can't get everyone banned.
 
-Three ways to close a gap:
+Ways to close a gap:
 - **A. OpenPolsia's account, with an identity per company under it.**
-- **B. The founder connects their own account once (one click).** This is for platforms that forbid AI-created accounts.
-- **C. Build it ourselves,** with no outside account needed.
+- **B. The founder connects their own account once.** For platforms that forbid accounts run by a platform (social networks, WhatsApp, ad platforms until we have credit with them).
+- **C. Build it ourselves.** No outside account needed.
 
-| Channel | What's missing | Route | Importance | Effort |
-|---|---|---|---|---|
-| **Webshop / selling** | products, cart, checkout, subscriptions, invoices | C + Stripe (item 5) | ★★★★★ | in progress |
-| **Social media posting** | Instagram, LinkedIn, X, TikTok, Facebook, YouTube, Reddit | B: one-click connect, then the agent posts (item 3) | ★★★★★ | medium (each platform's app review; one aggregator API covers many) |
-| **Search (SEO)** | Google Search Console, Bing: indexing, sitemaps, search terms | A: we control DNS, so we can verify domains ourselves | ★★★★ | small |
-| **Booking & meetings** | booking page, calendar, invitations, video calls | C: own booking app, invites by email (no Google needed), video rooms from a video API (item 4) | ★★★★ (B2B, services) | small to medium |
-| **Phone, SMS, WhatsApp** | a number per company, texts, WhatsApp Business, an AI that answers and calls | A: numbers per company under our account (for example Twilio); WhatsApp through Meta's API for platforms (item 7) | ★★★★ (local, B2C) ★★ (SaaS) | medium (EU numbers need address and ID papers; WhatsApp needs Meta's business verification) |
-| **Ads** | Google, Meta, Microsoft, TikTok | A: ad accounts under an OpenPolsia agency account; we pay and recover it from revenue | ★★★★ leverage, but it spends money | medium (API access approval; one policy violation can hit our agency account) |
-| **Own domain name** | buying a domain for the company | A: a registrar with an API, paid from credit or revenue | ★★★ | small |
-| **Physical products** | print-on-demand (Printful, Printify), shipping labels (Sendcloud) | A | ★★★ (no stock, fully agent-run) | small to medium |
-| **Marketplaces** | Etsy, Amazon, bol.com, App Store | B: the seller must be verified by a human | ★★ | large |
-| **Google Business Profile** | being found on Maps for local businesses | B: verification by postcard or video | ★★★ (local) | small, but needs a human |
-| **Outreach data** | finding and enriching contacts (Apollo, Hunter) | A | ★★★ (B2B) | small; GDPR needs care |
-| **Accounting, VAT** | bookkeeping (Moneybird, Exact), VAT for EU digital sales | A or B, plus Stripe Tax | ★★ now, ★★★★ at revenue | medium |
-| **Physical mail** | letters, postcards (Lob) | A | ★ | small |
+Researched 30 Nov 2026 against official docs and pricing. Effort: S = under a day, M = 2 to 5 days, L = more than a week. Impact 1 to 5, weighted across the businesses founders start. Sorted by impact per unit of effort.
 
-**Order, by what it does for revenue:**
-1. **Selling.**
-2. **Social posting with one-click connect.**
-3. **Search Console, plus booking and meetings.**
-4. **Phone and WhatsApp:** start with numbers and SMS, then a voice AI.
-5. **Ads:** only once a traction score decides where money goes, with budget limits and approval cards.
-6. **The rest,** depending on what kinds of businesses founders start.
+### Now: small effort, big impact
 
-**Rules for every integration:**
-- Integrate officially, once per service. Never have agents create accounts elsewhere, for example with our phone numbers for SMS codes.
-- Powers grow with proven good behaviour and revenue: limits for new companies, abuse detection, and a switch per company.
-- **The walls log steers the order.** Count every `requestSecret` per service, and every task that fails on a sign-up. The services agents miss most come first.
+| # | What | Route | Effort | Impact | Why |
+|---|---|---|---|---|---|
+| 1 | **Index gate and abuse controls**: company sites are noindex until the founder approves "go public" and the site has real content; `ugc` on user links; an abuse policy; an alert when one company makes too many pages | C | S | 5 | Google's spam policies (scaled content, site reputation abuse) describe thin AI sites on one domain. One phishing subdomain can get openpolsia.com flagged by Safe Browsing. Protects every other channel |
+| 2 | **The walls log**: count `requestSecret` per service and every task that fails on a sign-up or a missing tool | C | S | 4 | Measured demand sets the order of everything below |
+| 3 | **Discoverability without accounts**: sitemap, robots.txt, canonicals, IndexNow (Bing, Copilot, Yandex, Naver, Seznam), schema.org (Organization, Product+Offer, SoftwareApplication, LocalBusiness) | C | S | 3 | No sign-ups at all. Product markup also qualifies shops for Google's merchant listings |
+| 4 | **Search Console and Bing Webmaster for openpolsia.com**: clicks, queries and Copilot citations per company, fed to the growth agent | A | S | 3 | One DNS record; manual-action alerts reach us |
+| 5 | **Digital delivery**: signed download links after payment, licence keys, the EU withdrawal-waiver checkbox | C + Stripe | S | 5 (digital) | The first thing most companies can sell |
+| 6 | **Booking page with email invites** (item 4): invites from the company address; the founder pastes a calendar's secret iCal link so we see busy times without OAuth | C | S–M | 5 (services) | Paid bookings are the fastest first revenue for services |
+| 7 | **A video room per booking** with Cloudflare RealtimeKit (10,000 minutes a month free per account, then $0.002/min), with a transcript for the follow-up cards | A | S | 4 (B2B) | Same Cloudflare account. Covers most of what a notetaker does |
+| 8 | **Newsletter, review requests, support chat** on the company site | C | S each | 3 | We already have email, the agent and the inbox |
+| 9 | **Bookkeeping pack**: a monthly CSV and PDFs from Stripe data for the founder or their accountant | C | S | 3 | Stripe data is enough at first |
+
+### Next: medium effort, big impact
+
+| # | What | Route | Effort | Impact | Why and how |
+|---|---|---|---|---|---|
+| 10 | **Social posting via Zernio** (formerly Late): a profile per company, the founder connects LinkedIn, Instagram, Facebook, X, TikTok, Threads, YouTube or Pinterest once from a card, and "post this by hand" cards become "approve and publish" | B | M | 5 | Zernio has passed the platform reviews. First 2 accounts free, then $1 to $6 per account a month. Upload-Post is the fallback (about $2 per company). Set the AI-content flags. TikTok requires a human check per post, which our cards already do |
+| 11 | **Company wallet**: one balance per company with budgets, approval cards above an amount, card holds until work is accepted, and one ledger | C + Stripe | M | 4 | Unlocks paid items 12, 14, 15, 17, 19 and 20. Funded by the founder's card or prepaid credits (we can't debit a Stripe account Stripe carries the losses for) |
+| 12 | **Domains via Cloudflare's Registrar API** (beta since April 2026): the agent suggests and checks, the founder approves a card, the founder is the registrant, we're the technical contact | A | S–M | 4 | At cost (.com about $10.50/year), DNS already on Cloudflare. Openprovider (NL reseller API) as fallback for scale and .nl |
+| 13 | **VAT: Stripe Tax on every company's account**, plus a one-time "register for VAT / OSS" card and a quarterly OSS report | A + B | M | 5 (EU digital) | Stripe only calculates; registering stays the founder's step. Non-EU sellers owe EU VAT from the first euro |
+| 14 | **"Talk to us" voice button** on the website with Cloudflare's voice agents (about $0.02/min in English); ElevenLabs or OpenAI Realtime mini for Dutch and German. Fixed AI disclosure as the first sentence, a minute cap | C | M | 3–4 | No phone number needed. Inbound only |
+| 15 | **Hire a human**: guardrails and a "Hire a human" card, then Prolific through its API (interviews, usability tests, surveys) and Upwork with OpenPolsia as the client (an OpenPolsia person confirms each hire) | A | M | 4 | OpenPolsia buys in its own name, the marketplace does KYC, escrow and tax forms. Fixed price per deliverable, at least $12/h, a disclosure line in every brief. Forbidden: accounts, SMS codes, CAPTCHAs, reviews, posing as someone, regulated work |
+| 16 | **Separate domain for company sites** (for example `<slug>.openpolsia.site`), on the Public Suffix List once we're big enough | C | M | 4 | What GitHub, Vercel and Cloudflare do. Keeps a Safe Browsing flag or a spam action on one company away from openpolsia.com |
+| 17 | **Phone numbers per company** under an OpenPolsia Twilio ISV profile, a sub-account per company; calls go to the voice agent (14) | A | M | 4 (local) | US local and UK mobile need no papers; Dutch and German numbers need a KvK or trade register extract (a card). Never share numbers between companies |
+| 18 | **Google Ads, run by the AI** in the founder's own account (founder adds a card once, about 15 minutes, and links it to our manager account). Caps, approval cards, blocked categories, a kill switch | B | M | 4 | Route A needs monthly invoicing (a year of history with Google). Apply for API access now; approval takes weeks |
+| 19 | **Print-on-demand via Printful** (or Gelato for EU production) | A | M | 5 (physical) | Physical products with no stock, fully agent-run |
+| 20 | **Search Console for founders' own domains**: we verify through DNS and add the founder as owner | A | M | 3 | 1,000 properties per account, so spread over service accounts |
+
+### Later: large effort or narrow impact
+
+| # | What | Route | Effort | Impact | Note |
+|---|---|---|---|---|---|
+| 21 | **WhatsApp** through Twilio's Tech Provider program: the founder signs in to Meta once (no route avoids it since 2025), we attach the company's Twilio number | B | M + weeks | 5 (EU local B2C) | Start Meta business verification now. An inbound receptionist isn't limited by WhatsApp's sending limits |
+| 22 | **Meta ads** in the founder's account | B | M–L | 3 | App Review and business verification first |
+| 23 | **Google Merchant Center** sub-accounts (Merchant API), then Microsoft Merchant Center | A | L | 4 (shops) | Only for shops past the index gate with checkout, returns and contact details |
+| 24 | **AI shopping**: ChatGPT merchants (US, waitlist) and Stripe's Agentic Commerce Suite (ask whether it covers Connect) | A | S to apply | 3 (shops) | Apply now; build when admitted |
+| 25 | **Bluesky, Telegram, Discord** directly | B | S | 2 | Free and quick, small audiences |
+| 26 | **Meeting bot for outside meetings** (Recall.ai, $0.50 an hour) | A | S | 3 (B2B) | When clients send their own Zoom, Meet or Teams link |
+| 27 | **B2B contact data** (Hunter, Dropcontact) | A | M | 3 (services) | GDPR assessment, a separate sending subdomain, no Germany or Austria, founder approves the first campaign |
+| 28 | **Accounting** (Moneybird, Xero), **shipping** (Sendcloud), **physical mail** (Pingen) | B / A | M | 2 | After the bookkeeping pack |
+| 29 | **Founder-run kits**: Product Hunt, G2/Capterra, Trustpilot, Google Business Profile (physical locations only), marketplaces (Etsy, bol.com, Amazon) | B | S each | 2 | The agent drafts; the founder submits, because these need a verified human |
+| 30 | **Our own freelancer marketplace** on Stripe Connect | — | L | 4 later | Revisit after about 50 paid jobs. Brings the EU Platform Work Directive and DAC7 reporting |
+
+### Start now: the slow approvals (platform owner)
+
+These take days to weeks and block items above, so start them before building:
+- Twilio: an "ISV Reseller or Partner" Trust Hub profile (17).
+- Meta business verification, for WhatsApp (21) and the Marketing API (22).
+- Google Ads manager account and API access, plus brand verification (18).
+- ChatGPT merchants form and the Stripe Agentic Commerce waitlist (24).
+- Cloudflare: accept the Registrar agreement and ask about the domain cap and registering for customers (12).
+- Emails: Upwork (one client account for many companies, agent use), Prolific (studies for our customers), Stripe (account debits, Global Payouts for the Netherlands).
+
+### Not doing
+
+- **OpenPolsia owning companies' social, WhatsApp or ad accounts:** the platforms forbid it or require credit we don't have.
+- **Agents creating accounts elsewhere** (for example with our phone numbers for SMS codes), or humans hired to do it.
+- **Google's Indexing API** (jobs and livestreams only), **llms.txt as a strategy** (generate it, but almost nobody reads it), **Reddit and Hacker News automation** (approval needed; AI-written posts and comments banned), **Mechanical Turk** (closed 30 Sep 2026), **US SMS** (registration per company costs weeks and fees; email and WhatsApp cover reminders).
+
+### Rules for every integration
+
+- Integrate officially, once per service.
+- Powers grow with proven good behaviour and revenue: limits for new companies, abuse detection, a switch per company.
+- Anything that spends money goes through the wallet (11), with budgets and approval cards.
+- The AI says it's an AI on calls, in chats and in briefs to humans. No calls or marketing messages without consent.
 
 ## Agents
 
