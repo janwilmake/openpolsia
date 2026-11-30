@@ -47,6 +47,7 @@ import {
 } from "./repos";
 import { SECRET_TABLE_SQL, listSecrets, saveSecret, deleteSecret, closeSecretRequests } from "./secrets";
 import { NET_LOG_TABLE_SQL, DOC_REV_SQL, recentNetLog } from "./bash-routes";
+import { exportOldSignups } from "./old-signups";
 import { GROWTH_ROUTINE, addGrowthRoutine, growthRunContext, trialOrPaidOnly } from "./growth";
 import { filesSummary, cleanupFiles, cleanupPrefix } from "./files";
 
@@ -432,6 +433,25 @@ export class CompanyDO extends DurableObject<Env> {
   async fetch(request: Request): Promise<Response> {
     const url = new URL(request.url);
     const sql = this.ctx.storage.sql;
+    // Admin batch, once (blocked in the owner proxy; see old-signups.ts): the
+    // old website sign-ups become a document, then their tables go. Before
+    // ensureInit: creates nothing else and schedules nothing. A dry run
+    // unless ?confirm=export.
+    if (url.pathname === "/old-signups-export" && request.method === "POST") {
+      const confirm = url.searchParams.get("confirm") === "export";
+      // A company that hasn't woken since document_source existed: its
+      // revision triggers and document_source first (as ensureInit makes
+      // them), so the document is marked as untrusted for the AI
+      if (confirm && [...sql.exec("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'document'")].length) sql.exec(DOC_REV_SQL);
+      const out = exportOldSignups(this.ctx.storage, { confirm });
+      if (out.outcome === "exported" || out.outcome === "dropped") {
+        // Counts only: the rows are personal data
+        const companyId = ((await this.ctx.storage.get("companyId")) as string) || this.ctx.id.toString();
+        console.log(JSON.stringify({ old_signups: { company: companyId, outcome: out.outcome, rows: out.rows, documents: out.documents.length, tables: out.tables } }));
+        if (out.documents.length) this.notifySSE("update", { type: "document" });
+      }
+      return Response.json(out);
+    }
     // Admin (blocked in the owner proxy): analytics totals per app. Before
     // ensureInit and read-only: creates nothing, schedules nothing
     if (url.pathname === "/analytics/totals" && request.method === "GET") {

@@ -18,6 +18,7 @@ import { adminMetricsResponse, taskOutcomes } from "./pages/admin-metrics";
 import { sendDailyReport } from "./monitor";
 import { subscriptionStats } from "./stripe";
 import { adminWriteRefusal } from "./admin-guard";
+import { parseExportRequest } from "./old-signups";
 
 const HOURS = 3600 * 1000;
 const STEPUP_MS = 12 * HOURS;
@@ -355,6 +356,56 @@ export async function handleAdmin(request: Request, env: Env, auth: Auth, url: U
   if (path === "/admin/api/task-outcomes" && method === "GET") {
     await audit(env, actor, request);
     return json(await taskOutcomes(env.DB));
+  }
+
+  // Once, after the deploy: the old website sign-ups (tables lead and
+  // signup_ip) become the document "Sign-ups before 30 Nov 2026.csv", then
+  // the tables go (old-signups.ts, with the runbook):
+  // POST /admin/api/export-old-signups {limit?: 1-50 (default 20), after?: companyId, confirm?: "export"}
+  // Companies in id order; `next` is the cursor for the next batch (null at
+  // the end). A DRY RUN unless the body is {"confirm":"export", ...} (any
+  // dry parameter or field, or a body that isn't a JSON object, is a dry
+  // run): per company the tables found and the number of rows. Done
+  // companies answer "nothing". No AI, no task alarm, no email.
+  if (path === "/admin/api/export-old-signups" && method === "POST") {
+    await audit(env, actor, request);
+    const { dry, limit, after } = parseExportRequest(await request.text(), url);
+    const { results } = await env.DB.prepare(`SELECT id, slug FROM "company" WHERE id > ? ORDER BY id LIMIT ?`)
+      .bind(after, limit)
+      .all<{ id: string; slug: string }>();
+    const out: { id: string; slug: string; ok: boolean; outcome?: string; reason?: string; rows?: number; tables?: string[]; documents?: string[]; error?: string }[] = [];
+    // A few at a time: each is one Durable Object wake-up and one transaction
+    for (let i = 0; i < results.length; i += 5) {
+      out.push(
+        ...(await Promise.all(
+          results.slice(i, i + 5).map(async (c) => {
+            try {
+              const r = await env.COMPANY_DO.get(env.COMPANY_DO.idFromName(c.id)).fetch(
+                new Request("https://do/old-signups-export" + (dry ? "" : "?confirm=export"), { method: "POST" })
+              );
+              const j = (await r.json().catch(() => ({}))) as any;
+              if (!r.ok || !j.outcome) return { id: c.id, slug: c.slug, ok: false, error: `status ${r.status}` };
+              return { id: c.id, slug: c.slug, ok: true, outcome: String(j.outcome), reason: j.reason, rows: Number(j.rows) || 0, tables: j.tables, documents: j.documents };
+            } catch (e) {
+              return { id: c.id, slug: c.slug, ok: false, error: String(e).slice(0, 200) };
+            }
+          })
+        ))
+      );
+    }
+    const count = (outcome: string) => out.filter((r) => r.ok && r.outcome === outcome).length;
+    return json({
+      dry,
+      results: out,
+      withRows: out.filter((r) => r.ok && (r.rows || 0) > 0).length,
+      rows: out.reduce((n, r) => n + (r.ok ? r.rows || 0 : 0), 0),
+      exported: count("exported"),
+      dropped: count("dropped"),
+      nothing: count("nothing"),
+      refused: count("refused"),
+      failed: out.filter((r) => !r.ok).length,
+      next: results.length === limit ? results[results.length - 1].id : null
+    });
   }
 
   // Company list
