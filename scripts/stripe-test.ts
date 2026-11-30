@@ -46,7 +46,8 @@ import {
   createDeliveries,
   ensureTestAccount,
   setAccountRetryMs,
-  WEBHOOK_HEAL
+  checkConnectWebhooks,
+  WEBHOOK_CHECK_EVERY_MS
 } from "../src/stripe-connect";
 import { handleStripeApi, checkParams, isStripeApiUrl, STRIPE_PROXY_LIMITS } from "../src/stripe-proxy";
 import { AI_HOLDER, appHolder, parseStripeSettings } from "../src/stripe-apps";
@@ -108,7 +109,7 @@ interface StripeCall {
 const calls: StripeCall[] = [];
 const accounts = new Map<string, any>();
 const idem = new Map<string, any>();
-const endpoints: { id: string; url: string; mode: string; secret: string; params: URLSearchParams; metadata: Record<string, string | undefined> }[] = [];
+const endpoints: { id: string; url: string; mode: string; secret: string; params: URLSearchParams; metadata: Record<string, string | undefined>; status?: string }[] = [];
 /** The next account listing comes back empty (Stripe has the account, the lookup misses it) */
 let hideAccountsOnce = false;
 /** The next account creation answers 409 (the same creation still running) */
@@ -186,6 +187,11 @@ function fakeStripe(c: StripeCall): Response {
     const ep = { id: `we_${++nEp}`, url: c.body.get("url")!, mode, secret: `whsec_platform${mode}${nEp}`, params: c.body, metadata: { openpolsia: c.body.get("metadata[openpolsia]") || undefined } };
     endpoints.push(ep);
     return Response.json({ id: ep.id, object: "webhook_endpoint", url: ep.url, secret: ep.secret });
+  }
+  if (seg[0] === "webhook_endpoints" && seg.length === 2 && c.method === "GET") {
+    const e = endpoints.find((x) => x.id === seg[1] && x.mode === mode);
+    if (!e) return Response.json({ error: { type: "invalid_request_error", code: "resource_missing", message: "No such webhook endpoint" } }, { status: 404 });
+    return Response.json({ id: e.id, object: "webhook_endpoint", url: e.url, status: e.status || "enabled", metadata: e.metadata });
   }
   if (seg[0] === "webhook_endpoints" && c.method === "DELETE") {
     const i = endpoints.findIndex((e) => e.id === seg[1]);
@@ -925,17 +931,27 @@ await test("account creation: a fixed terms date, one creation when the AI and a
   c3.write("apps/pay/index.js", SHOP_JS);
   c3.write("apps/pay/openpolsia.json", JSON.stringify({ stripe: true }));
   const creates = () => calls.filter((c) => c.method === "POST" && c.path === "/v1/accounts" && c.headers["idempotency-key"] === "openpolsia-account-c3-test");
+  const lists = () => calls.filter((c) => c.method === "GET" && c.path === "/v1/accounts").length;
+  const listsBefore = lists();
   const [, dep] = await Promise.all([c3.apps.stripe.aiKey(true), c3.apps.deploy({ name: "pay" }, "gamma")]);
   assert.equal(dep.error, undefined);
   assert.equal(creates().length, 1, "one creation for both");
+  assert.equal(lists(), listsBefore, "a first creation doesn't search Stripe");
   assert.equal(creates()[0].body.get("tos_acceptance[date]"), String(Date.parse("2026-03-04T05:06:07.000Z") / 1000));
+  assert.equal(d1db.prepare("SELECT COUNT(*) AS n FROM stripe_account_attempt").get()!.n, 0, "the attempt is cleared once saved");
   const acct = acctOf("c3", "test");
-  // Stripe made it but the row is gone: found by its metadata, not made again
-  d1db.prepare("DELETE FROM stripe_account WHERE company_id = 'c3'").run();
+  // An earlier try that made the account at Stripe but never saved its row
+  // (an attempt is left): found by its metadata, not made again
+  const lostRow = () => {
+    d1db.prepare("DELETE FROM stripe_account WHERE company_id = 'c3'").run();
+    d1db.prepare("INSERT INTO stripe_account_attempt (company_id, mode, at) VALUES ('c3', 'test', ?)").run(new Date().toISOString());
+  };
+  lostRow();
   assert.equal((await ensureTestAccount(env, "c3")).account_id, acct);
   assert.equal(creates().length, 1);
-  // The lookup misses it and the name changed (Stripe's idempotency error): looked up again
-  d1db.prepare("DELETE FROM stripe_account WHERE company_id = 'c3'").run();
+  assert.ok(lists() > listsBefore);
+  // The search misses it and the name changed (Stripe's idempotency error): searched again
+  lostRow();
   d1db.prepare("UPDATE company SET name = 'Gamma Renamed' WHERE id = 'c3'").run();
   hideAccountsOnce = true;
   assert.equal((await ensureTestAccount(env, "c3")).account_id, acct);
@@ -1003,32 +1019,59 @@ await test("webhook endpoints: each deployment at its own URL; only our marked e
   endpoints.splice(endpoints.findIndex((e) => e.id === "we_hand"), 1);
 });
 
-await test("self-heal: signatures that keep failing (our secret is lost) make the endpoint again; so does a lost row", async () => {
-  const saved = { ...WEBHOOK_HEAL };
-  Object.assign(WEBHOOK_HEAL, { failures: 3, afterMs: 0, minGapMs: 0 });
+await test("self-heal: bad signatures never touch the endpoint; the hourly check makes a gone or disabled one again, new first", async () => {
+  const PROD = "https://openpolsia.com/webhooks/stripe-connect/test";
   const epId = () => (d1db.prepare("SELECT endpoint_id FROM stripe_connect_webhook WHERE mode = 'test'").get() as any)?.endpoint_id;
   const event = (id: string) => ({ id, type: "customer.created", account: acctOf("c1", "test"), livemode: false });
-  try {
-    const first = epId();
-    for (let i = 0; i < 2; i++) assert.equal((await sendEvent("test", event(`evt_bad${i}`), { secret: "whsec_not_ours" })).status, 400);
-    // A valid event in between: the count starts again
-    assert.equal((await sendEvent("test", event("evt_good1"))).status, 200);
-    for (let i = 2; i < 4; i++) await sendEvent("test", event(`evt_bad${i}`), { secret: "whsec_not_ours" });
-    assert.equal(epId(), first);
-    await sendEvent("test", event("evt_bad4"), { secret: "whsec_not_ours" });
-    const second = epId();
-    assert.ok(second && second !== first && second !== "pending", "made again");
-    assert.ok(!endpoints.some((e) => e.id === first), "the old one is deleted");
-    assert.equal((await sendEvent("test", event("evt_good2"))).status, 200);
-    // The row is lost: the next event makes the endpoint again
-    d1db.prepare("DELETE FROM stripe_connect_webhook WHERE mode = 'test'").run();
-    assert.equal((await sendEvent("test", event("evt_good3"), { secret: "whsec_not_ours" })).status, 400);
-    const third = epId();
-    assert.ok(third && third !== second && third !== "pending");
-    assert.equal((await sendEvent("test", event("evt_good4"))).status, 200);
-  } finally {
-    Object.assign(WEBHOOK_HEAL, saved);
-  }
+  const first = epId();
+  // Anyone can send these: no Stripe call, no D1 write, no new endpoint
+  const n = calls.length;
+  const row = JSON.stringify(d1db.prepare("SELECT * FROM stripe_connect_webhook").all());
+  for (let i = 0; i < 30; i++) assert.equal((await sendEvent("test", event(`evt_bad${i}`), { secret: "whsec_not_ours" })).status, 400);
+  assert.equal(calls.length, n);
+  assert.equal(JSON.stringify(d1db.prepare("SELECT * FROM stripe_connect_webhook").all()), row);
+  // The check: fine at Stripe, nothing happens; and at most once an hour
+  let t = Date.now() + WEBHOOK_CHECK_EVERY_MS + 1000;
+  await checkConnectWebhooks(env, t);
+  assert.equal(epId(), first);
+  assert.ok(calls.some((c) => c.method === "GET" && c.path === `/v1/webhook_endpoints/${first}`));
+  const m = calls.length;
+  await checkConnectWebhooks(env, t + 60_000);
+  assert.equal(calls.length, m, "not again within the hour");
+  // Disabled at Stripe: a new one is made and stored first, then the old one is deleted
+  endpoints.find((e) => e.id === first)!.status = "disabled";
+  t += WEBHOOK_CHECK_EVERY_MS + 1000;
+  const k = calls.length;
+  await checkConnectWebhooks(env, t);
+  const second = epId();
+  assert.ok(second && second !== first && second !== "pending");
+  const after = calls.slice(k);
+  const created = after.findIndex((c) => c.method === "POST" && c.path === "/v1/webhook_endpoints");
+  const deleted = after.findIndex((c) => c.method === "DELETE" && c.path === `/v1/webhook_endpoints/${first}`);
+  assert.ok(created >= 0 && deleted > created, "create, then delete");
+  assert.ok(!endpoints.some((e) => e.id === first));
+  assert.equal(endpoints.filter((e) => e.url === PROD && e.metadata.openpolsia).length, 1);
+  assert.equal((await sendEvent("test", event("evt_good1"))).status, 200);
+  // Gone at Stripe (deleted in the dashboard): made again too
+  endpoints.splice(endpoints.findIndex((e) => e.id === second), 1);
+  t += WEBHOOK_CHECK_EVERY_MS + 1000;
+  await checkConnectWebhooks(env, t);
+  const third = epId();
+  assert.ok(third && third !== second && third !== "pending");
+  assert.equal((await sendEvent("test", event("evt_good2"))).status, 200);
+  // The row is lost: an event makes it again, but at most once per 10 minutes whoever sends them
+  d1db.prepare("DELETE FROM stripe_connect_webhook WHERE mode = 'test'").run();
+  assert.equal((await sendEvent("test", event("evt_good3"), { secret: "whsec_not_ours" })).status, 400);
+  const fourth = epId();
+  assert.ok(fourth && fourth !== third && fourth !== "pending");
+  assert.ok(!endpoints.some((e) => e.id === third), "the endpoint without a row is deleted after the new one is made");
+  d1db.prepare("DELETE FROM stripe_connect_webhook WHERE mode = 'test'").run();
+  const j = calls.length;
+  for (let i = 0; i < 5; i++) await sendEvent("test", event(`evt_x${i}`), { secret: "whsec_not_ours" });
+  assert.equal(calls.length, j, "no Stripe calls per request");
+  assert.equal(epId(), undefined);
+  await ensureConnectWebhook(env, "test");
+  assert.equal((await sendEvent("test", event("evt_good4"))).status, 200);
 });
 
 await test("keys are revoked when an app no longer asks for stripe, or is turned off", async () => {

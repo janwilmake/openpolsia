@@ -41,6 +41,7 @@ import {
   CONNECT_WEBHOOK_PATH,
   handleConnectWebhook,
   retryStripeDeliveries,
+  checkConnectWebhooks,
   pruneStripeData,
   removeCompanyStripe,
   startLiveOnboarding,
@@ -161,6 +162,8 @@ export default {
     } else if (controller.cron === DOMAIN_CHECK_CRON) {
       // Stripe events that apps didn't take yet (stripe-connect.ts)
       ctx.waitUntil(retryStripeDeliveries(env).catch((e) => console.log("stripe delivery retry failed", String(e).slice(0, 120))));
+      // ... and the Connect webhook endpoints, checked at Stripe hourly
+      ctx.waitUntil(checkConnectWebhooks(env).catch((e) => console.log("stripe webhook check failed", String(e).slice(0, 120))));
       ctx.waitUntil(checkPendingDomains(env).catch((e) => console.log("custom domain check failed", String(e).slice(0, 120))));
       ctx.waitUntil(cleanupOAuthStates(env).catch((e) => console.log("oauth state cleanup failed", String(e).slice(0, 120))));
       // Email domains that aren't verified yet (mail-domain.ts)

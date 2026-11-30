@@ -21,9 +21,10 @@
 //   API for an allowlist of resources.
 // - Webhooks (this file): one Connect webhook endpoint per mode on the
 //   platform, at this deployment's own origin (BETTER_AUTH_URL), made
-//   through the API on first need and made again when our secret no longer
-//   matches; events are checked (Stripe's signature, 5 minutes), stored
-//   once (a replay is ignored), routed by account and mode to the company,
+//   through the API on first need, and checked at Stripe hourly by the
+//   cron (made again when gone or disabled); events are checked (Stripe's
+//   signature, 5 minutes), stored once (a replay is ignored), routed by
+//   account and mode to the company,
 //   and forwarded to each app whose openpolsia.json asks for that event
 //   (test events to the preview, live ones to production), signed again in
 //   Stripe's format with the app's own secret (env.STRIPE_WEBHOOK_SECRET),
@@ -189,11 +190,17 @@ export async function findAccountAtStripe(env: Env, mode: StripeMode, companyId:
 
 /** Make the company's account (or find the one made before), and save its
  *  row. The creation has the same parameters on every try (no clock in
- *  them), so a retry gets Stripe's first answer; a creation still running
- *  (409) is waited for, and when Stripe refuses the key (other parameters,
- *  or after 24 hours) the account is looked up instead. */
+ *  them), so a retry gets Stripe's first answer. Stripe is searched (a few
+ *  list calls) only when something says an account may exist already: an
+ *  earlier try that never saved its row (stripe_account_attempt), Stripe's
+ *  idempotency error (other parameters, or after 24 hours), or a creation
+ *  that stays "in progress" (409). */
 async function createAccount(env: Env, mode: StripeMode, companyId: string, params: Record<string, unknown>, idempotencyKey: string): Promise<any> {
-  let acct = await findAccountAtStripe(env, mode, companyId);
+  const earlier = await env.DB.prepare("SELECT 1 AS x FROM stripe_account_attempt WHERE company_id = ? AND mode = ?").bind(companyId, mode).first();
+  let acct = earlier ? await findAccountAtStripe(env, mode, companyId) : null;
+  if (!earlier) {
+    await env.DB.prepare("INSERT INTO stripe_account_attempt (company_id, mode, at) VALUES (?, ?, ?) ON CONFLICT DO NOTHING").bind(companyId, mode, new Date().toISOString()).run();
+  }
   for (let attempt = 0; !acct && attempt < 4; attempt++) {
     try {
       acct = await platformCall(env, mode, "POST", "/v1/accounts", params, { idempotencyKey });
@@ -208,6 +215,7 @@ async function createAccount(env: Env, mode: StripeMode, companyId: string, para
       if (!acct) throw e;
     }
   }
+  if (!acct) acct = await findAccountAtStripe(env, mode, companyId);
   if (!acct?.id || typeof acct.id !== "string") throw new Error("Stripe didn't return an account.");
   const now = new Date().toISOString();
   await env.DB.prepare(
@@ -215,6 +223,7 @@ async function createAccount(env: Env, mode: StripeMode, companyId: string, para
   )
     .bind(companyId, mode, acct.id, now, now)
     .run();
+  await env.DB.prepare("DELETE FROM stripe_account_attempt WHERE company_id = ? AND mode = ?").bind(companyId, mode).run();
   return acct;
 }
 /** How long to wait for a creation Stripe says is still running (tests shorten it). */
@@ -538,19 +547,22 @@ const PENDING = "pending";
  *  deployment's URL) are ever deleted. */
 const ENDPOINT_MARKER = "connect-webhook";
 
-/** When the stored signing secret no longer matches what Stripe sends (lost
- *  or replaced elsewhere), the endpoint is made again: after this many
- *  failed signatures with no valid one in between, for this long, at most
- *  once per `minGapMs`. */
-export const WEBHOOK_HEAL = { failures: 10, afterMs: 10 * 60_000, minGapMs: 60 * 60_000 };
+/** The cron checks each endpoint at Stripe at most this often. */
+export const WEBHOOK_CHECK_EVERY_MS = 60 * 60_000;
+/** An event for a mode without an endpoint row (the row was lost) tries to
+ *  make one at most this often per isolate; the D1 lock does the rest. */
+const ENSURE_FROM_EVENT_EVERY_MS = 10 * 60_000;
+const ensureFromEventAt = new Map<StripeMode, number>();
+/** Failed signatures, counted in memory and logged (at most once a minute):
+ *  anyone can send them, so they never change anything. */
+const badSignatures = { count: 0, loggedAt: 0 };
 
 interface WebhookRow {
   mode: StripeMode;
   endpoint_id: string;
   secret_enc: string;
   url: string | null;
-  bad_count: number;
-  bad_since: string | null;
+  checked_at: string | null;
   created_at: string;
 }
 
@@ -578,16 +590,17 @@ export async function ensureConnectWebhook(env: Env, mode: StripeMode): Promise<
   await makeEndpoint(env, mode, origin);
 }
 
-/** With the lock held: delete the endpoints OpenPolsia made at this URL
- *  before (their secret is lost), make a new one and keep its secret. */
-async function makeEndpoint(env: Env, mode: StripeMode, origin: string): Promise<void> {
+/** Make a new endpoint and keep its secret first, then delete what it
+ *  replaces: the endpoint the row had (`replace`, when healing) and other
+ *  endpoints OpenPolsia made at this URL (their secret is lost). Events
+ *  always have an endpoint to go to. The row is switched only if it still
+ *  has `replace` (or the 'pending' lock); otherwise the new endpoint is
+ *  deleted again. */
+async function makeEndpoint(env: Env, mode: StripeMode, origin: string, replace?: string): Promise<void> {
+  const url = connectWebhookUrl(origin, mode);
+  let ep: any;
   try {
-    const url = connectWebhookUrl(origin, mode);
-    const list = await platformCall(env, mode, "GET", "/v1/webhook_endpoints", { limit: 100 });
-    for (const ep of list?.data || []) {
-      if (ep?.url === url && ep?.metadata?.openpolsia === ENDPOINT_MARKER) await platformCall(env, mode, "DELETE", `/v1/webhook_endpoints/${ep.id}`);
-    }
-    const ep = await platformCall(env, mode, "POST", "/v1/webhook_endpoints", {
+    ep = await platformCall(env, mode, "POST", "/v1/webhook_endpoints", {
       url,
       connect: true,
       enabled_events: ["*"],
@@ -596,40 +609,65 @@ async function makeEndpoint(env: Env, mode: StripeMode, origin: string): Promise
       metadata: { openpolsia: ENDPOINT_MARKER }
     });
     if (!ep?.id || !ep?.secret) throw new Error("Stripe didn't return the endpoint's secret.");
-    await env.DB.prepare("UPDATE stripe_connect_webhook SET endpoint_id = ?, secret_enc = ?, url = ?, bad_count = 0, bad_since = NULL, created_at = ? WHERE mode = ?")
-      .bind(ep.id, await seal(env.BETTER_AUTH_SECRET, PLATFORM, webhookSecretName(mode), ep.secret), url, new Date().toISOString(), mode)
-      .run();
   } catch (e) {
-    await env.DB.prepare("DELETE FROM stripe_connect_webhook WHERE mode = ? AND endpoint_id = ?").bind(mode, PENDING).run();
+    if (!replace) await env.DB.prepare("DELETE FROM stripe_connect_webhook WHERE mode = ? AND endpoint_id = ?").bind(mode, PENDING).run();
     throw e;
+  }
+  const now = new Date().toISOString();
+  const switched = await env.DB.prepare("UPDATE stripe_connect_webhook SET endpoint_id = ?, secret_enc = ?, url = ?, checked_at = ?, created_at = ? WHERE mode = ? AND endpoint_id = ?")
+    .bind(ep.id, await seal(env.BETTER_AUTH_SECRET, PLATFORM, webhookSecretName(mode), ep.secret), url, now, now, mode, replace || PENDING)
+    .run();
+  if (!switched.meta?.changes) {
+    await platformCall(env, mode, "DELETE", `/v1/webhook_endpoints/${ep.id}`).catch(() => {});
+    return;
+  }
+  const list = await platformCall(env, mode, "GET", "/v1/webhook_endpoints", { limit: 100 });
+  for (const old of list?.data || []) {
+    if (old?.id === ep.id) continue;
+    if (old?.id === replace || (old?.url === url && old?.metadata?.openpolsia === ENDPOINT_MARKER)) {
+      await platformCall(env, mode, "DELETE", `/v1/webhook_endpoints/${old.id}`).catch((e) => console.log("stripe connect webhook: old endpoint not deleted", String(e).slice(0, 120)));
+    }
   }
 }
 
-/** A signature didn't match: counted; after WEBHOOK_HEAL the endpoint is
- *  made again (its lock is the row, set back to 'pending'). */
-async function noteBadSignature(env: Env, row: WebhookRow, now = Date.now()): Promise<void> {
-  const at = new Date(now).toISOString();
-  await env.DB.prepare("UPDATE stripe_connect_webhook SET bad_count = bad_count + 1, bad_since = COALESCE(bad_since, ?) WHERE mode = ? AND endpoint_id = ?")
-    .bind(at, row.mode, row.endpoint_id)
-    .run();
-  const since = Date.parse(row.bad_since || at);
-  if (row.bad_count + 1 < WEBHOOK_HEAL.failures || now - since < WEBHOOK_HEAL.afterMs || now - Date.parse(row.created_at) < WEBHOOK_HEAL.minGapMs) return;
+/** The 15-minute cron: each mode's endpoint is checked at Stripe at most
+ *  once an hour, and made again (new first, then the old one deleted) when
+ *  it is gone, disabled, at another address, or its secret can't be read
+ *  here. Only what Stripe and our own storage say counts: nothing an
+ *  outsider can send changes an endpoint. */
+export async function checkConnectWebhooks(env: Env, now = Date.now()): Promise<void> {
   const origin = webhookOrigin(env);
-  if (!origin || (row.mode === "live" && !liveEnabled(env))) return;
-  const taken = await env.DB.prepare("UPDATE stripe_connect_webhook SET endpoint_id = ?, created_at = ? WHERE mode = ? AND endpoint_id = ?")
-    .bind(PENDING, at, row.mode, row.endpoint_id)
-    .run();
-  if (!taken.meta?.changes) return;
-  console.log("stripe connect webhook: signatures keep failing, making the endpoint again", row.mode);
-  await makeEndpoint(env, row.mode, origin);
+  if (!origin) return;
+  for (const mode of STRIPE_MODES) {
+    if (mode === "live" && !liveEnabled(env)) continue;
+    const row = await env.DB.prepare("SELECT * FROM stripe_connect_webhook WHERE mode = ?").bind(mode).first<WebhookRow>();
+    if (!row || row.endpoint_id === PENDING) continue;
+    const claimed = await env.DB.prepare("UPDATE stripe_connect_webhook SET checked_at = ? WHERE mode = ? AND endpoint_id = ? AND (checked_at IS NULL OR checked_at < ?)")
+      .bind(new Date(now).toISOString(), mode, row.endpoint_id, new Date(now - WEBHOOK_CHECK_EVERY_MS).toISOString())
+      .run();
+    if (!claimed.meta?.changes) continue;
+    let why: string | null = null;
+    if (!(await open(env.BETTER_AUTH_SECRET, PLATFORM, webhookSecretName(mode), row.secret_enc))) why = "its secret can't be read here";
+    else {
+      try {
+        const ep = await platformCall(env, mode, "GET", `/v1/webhook_endpoints/${row.endpoint_id}`);
+        if (ep?.status === "disabled") why = "it is disabled";
+        else if (ep?.url !== connectWebhookUrl(origin, mode)) why = "it is at another address";
+      } catch (e) {
+        if (e instanceof StripeApiError && e.status === 404) why = "it is gone";
+        else throw e;
+      }
+    }
+    if (!why) continue;
+    console.log(`stripe connect webhook (${mode}): ${why}; making it again`);
+    await makeEndpoint(env, mode, origin, row.endpoint_id);
+  }
 }
 
 // ---------- Incoming events ----------
 
 /** POST /webhooks/stripe-connect/<mode>: Stripe's Connect events. Checked,
- *  stored once per event id, then forwarded in the background. An event at
- *  an endpoint this deployment has no record of makes it again (its secret
- *  was lost). */
+ *  stored once per event id, then forwarded in the background. */
 export async function handleConnectWebhook(request: Request, env: Env, mode: StripeMode, waitUntil: (p: Promise<unknown>) => void): Promise<Response> {
   let payload: string;
   try {
@@ -640,14 +678,24 @@ export async function handleConnectWebhook(request: Request, env: Env, mode: Str
   const row = await env.DB.prepare("SELECT * FROM stripe_connect_webhook WHERE mode = ?").bind(mode).first<WebhookRow>();
   const secret = row && row.endpoint_id !== PENDING && row.secret_enc ? await open(env.BETTER_AUTH_SECRET, PLATFORM, webhookSecretName(mode), row.secret_enc) : null;
   if (!row || !secret) {
-    if (!row) waitUntil(ensureConnectWebhook(env, mode).catch((e) => console.log("stripe connect webhook setup failed", String(e).slice(0, 200))));
+    // No row: Stripe has an endpoint at our address whose row was lost.
+    // Made again, but not more than once per ENSURE_FROM_EVENT_EVERY_MS
+    // here, whoever sends these
+    const last = ensureFromEventAt.get(mode) || 0;
+    if (!row && Date.now() - last >= ENSURE_FROM_EVENT_EVERY_MS) {
+      ensureFromEventAt.set(mode, Date.now());
+      waitUntil(ensureConnectWebhook(env, mode).catch((e) => console.log("stripe connect webhook setup failed", String(e).slice(0, 200))));
+    }
     return Response.json({ error: "Not configured" }, { status: 400 });
   }
   if (!(await verifyStripeSignature(payload, request.headers.get("stripe-signature"), secret))) {
-    waitUntil(noteBadSignature(env, row).catch((e) => console.log("stripe connect webhook heal failed", String(e).slice(0, 200))));
+    badSignatures.count++;
+    if (Date.now() - badSignatures.loggedAt > 60_000) {
+      console.log(`stripe connect webhook: ${badSignatures.count} invalid signatures (${mode} and others) so far in this isolate`);
+      badSignatures.loggedAt = Date.now();
+    }
     return Response.json({ error: "Invalid signature" }, { status: 400 });
   }
-  if (row.bad_count) await env.DB.prepare("UPDATE stripe_connect_webhook SET bad_count = 0, bad_since = NULL WHERE mode = ?").bind(mode).run();
   let event: any;
   try {
     event = JSON.parse(payload);
@@ -879,6 +927,7 @@ export async function removeCompanyStripe(env: Env, companyId: string): Promise<
     );
   }
   await env.DB.prepare("DELETE FROM stripe_account WHERE company_id = ?").bind(companyId).run();
+  await env.DB.prepare("DELETE FROM stripe_account_attempt WHERE company_id = ?").bind(companyId).run();
   await env.DB.prepare("DELETE FROM stripe_event WHERE company_id = ?").bind(companyId).run();
   await env.DB.prepare("DELETE FROM stripe_delivery WHERE company_id = ?").bind(companyId).run();
   await env.DB.prepare("DELETE FROM stripe_api_log WHERE company_id = ?").bind(companyId).run();

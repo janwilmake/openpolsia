@@ -22,6 +22,15 @@ CREATE TABLE IF NOT EXISTS stripe_account (
   PRIMARY KEY (company_id, mode)
 );
 
+-- An account creation started and not saved yet: when one is found here,
+-- Stripe may have made the account already, and it is looked up first
+CREATE TABLE IF NOT EXISTS stripe_account_attempt (
+  company_id TEXT NOT NULL,
+  mode TEXT NOT NULL,
+  at TEXT NOT NULL,
+  PRIMARY KEY (company_id, mode)
+);
+
 -- OpenPolsia-issued API keys (opsk_test_... / opsk_live_...), stored as a
 -- SHA-256 hash. One per app environment and one for the AI per mode;
 -- revoked keys keep their row (revoked_at)
@@ -38,14 +47,14 @@ CREATE INDEX IF NOT EXISTS stripe_key_company ON stripe_key (company_id, holder)
 
 -- This deployment's Connect webhook endpoint per mode (at its own origin);
 -- its signing secret is encrypted like company secrets (endpoint_id
--- 'pending' while one is made). Signatures that keep failing make it again.
+-- 'pending' while one is made). The cron checks it at Stripe hourly and
+-- makes it again when it is gone, disabled or at another URL.
 CREATE TABLE IF NOT EXISTS stripe_connect_webhook (
   mode TEXT PRIMARY KEY,
   endpoint_id TEXT NOT NULL,
   secret_enc TEXT NOT NULL,
   url TEXT,
-  bad_count INTEGER NOT NULL DEFAULT 0,   -- failed signatures since the last valid one
-  bad_since TEXT,
+  checked_at TEXT,                        -- last check at Stripe (cron)
   created_at TEXT NOT NULL
 );
 
