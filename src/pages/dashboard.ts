@@ -2,6 +2,15 @@ import { Company, escapeHtml } from "../types";
 import { needsYouHTML, pendingCount, NEEDS_YOU_CSS, NEEDS_YOU_SCRIPT } from "./needs-you";
 import { appsCardHTML, APPS_SCRIPT } from "./apps-card";
 import { reposHTML, REPOS_CSS, REPOS_SCRIPT } from "./repos";
+import { sidePanelHTML, SIDE_PANEL_CSS, SIDE_PANEL_SCRIPT } from "./side-panel";
+
+const NEEDS_YOU_EMPTY = `<div class="section needs-you needs-you-empty"><h3>Needs you</h3><div class="section-item pane-empty">Nothing needs you right now. When the AI prepares a post, an email reply or a decision for you, it shows up here.</div></div>`;
+
+/** Top of the middle column: the "Needs you" cards, or a short note when
+ *  there are none. The browser's renderNeedsYouBox() gives the same HTML. */
+function needsYouBoxHTML(cards: any[] | undefined): string {
+  return needsYouHTML(cards) || NEEDS_YOU_EMPTY;
+}
 
 function dataCard(
   title: string,
@@ -132,19 +141,20 @@ export function dashboardHTML(
 
   const cIdSafe = selectedCompany ? escapeHtml(selectedCompany.id) : "";
 
+  const hasLayout = !!(selectedCompany && companyData);
+  // Layout: left panel (tabs) | Needs you + compact cards | chat. The
+  // browser re-renders the panes, #needs-you-box and #cards-box in
+  // refreshDashboard() (keep both in sync).
   const companySection =
     selectedCompany && companyData
       ? `
-        <div class="columns">
-            <div class="col">
-              ${dataCard("Tasks", companyData.tasks.slice(0, 5), (t: any) => { const ds = t.recurrence ? "recurring" : t.status; return `<a href="/dashboard/${cIdSafe}/tasks#${escapeHtml(t.id)}" class="item-link"><strong>${escapeHtml(t.title)}</strong><div class="item-desc">${escapeHtml(t.description || '').slice(0, 120)}${(t.description || '').length > 120 ? '...' : ''}</div><div class="item-meta"><span class="badge badge-${ds}">${escapeHtml(ds)}</span></div></a>`; }, `/dashboard/${cIdSafe}/tasks`)}
-            </div>
-            <div class="col">
-              ${dataCard("Documents", companyData.documents.slice(0, 5), (d: any) => `<a href="/dashboard/${cIdSafe}/documents#${escapeHtml(d.id)}" class="item-link"><strong>${escapeHtml(d.title)}</strong></a>`, `/dashboard/${cIdSafe}/documents`)}
+    ${sidePanelHTML(companyData, cIdSafe)}
+    <main class="mid" id="dashboard-content">
+      <div class="mid-box" id="needs-you-box">${needsYouBoxHTML(companyData.cards)}</div>
+      <div class="mid-box" id="cards-box">
+              ${websiteCard(companyData.site, `${protocol}://${escapeHtml(selectedCompany.slug)}.${baseDomain}`, `${escapeHtml(selectedCompany.slug)}.${baseDomain}`, cIdSafe, companyData.customDomain, !!billing?.hasActiveSubscription && !selectedCompanyOverLimit)}
+              ${appsCardHTML(companyData.apps, protocol, baseDomain, selectedCompany.slug)}
               ${reposHTML(companyData.repos)}
-            </div>
-            <div class="col">
-              ${needsYouHTML(companyData.cards)}
               ${billing && !billing.hasActiveSubscription ? `
               <div class="section billing-card">
                 <h3>Business</h3>
@@ -168,12 +178,28 @@ export function dashboardHTML(
                   </div>
                 </div>
               </div>` : ''}
-              ${websiteCard(companyData.site, `${protocol}://${escapeHtml(selectedCompany.slug)}.${baseDomain}`, `${escapeHtml(selectedCompany.slug)}.${baseDomain}`, cIdSafe, companyData.customDomain, !!billing?.hasActiveSubscription && !selectedCompanyOverLimit)}
-              ${appsCardHTML(companyData.apps, protocol, baseDomain, selectedCompany.slug)}
               ${dataCard(`Email`, companyData.emails.slice(0, 3), (e: any) => { const out = e.from_addr.toLowerCase().endsWith('@openpolsia.com'); return `<a href="/dashboard/${cIdSafe}/emails#${escapeHtml(e.id)}" class="item-link"><span class="email-dir">${out ? '→' : '←'}</span> <strong>${escapeHtml(e.subject)}</strong><div class="item-meta">${out ? 'To' : 'From'}: ${escapeHtml(out ? e.to_addr : e.from_addr)}</div></a>`; }, `/dashboard/${cIdSafe}/emails`)}
-            </div>
-          </div>`
+      </div>
+    </main>`
       : `<p class="empty">No companies yet. <a href="/new">Create your first company</a></p>`;
+
+  const chatHTML = `<section class="chat-widget" id="chat-widget" aria-label="Chat">
+    <div class="chat-header">
+      <span>Chat</span>
+      <button class="chat-close" onclick="toggleChat()" aria-label="Close chat">&times;</button>
+    </div>
+    <div class="chat-messages" id="chat-messages"></div>
+    ${selectedCompanyOverLimit ? `
+    <div style="padding:12px 20px;border-top:1px solid #ddd;font-size:13px;color:#888;text-align:center">
+      Chat disabled — this company exceeds your subscription limit. <a onclick="manageSubscription()" style="color:inherit;cursor:pointer;text-decoration:underline">Upgrade</a>
+    </div>` : `
+    <div class="chat-input-area">
+      <div class="chat-input-wrap">
+        <input type="text" id="chat-input" placeholder="Ask Polsia anything..." onkeydown="if(event.key==='Enter')sendMessage()" />
+        <button class="chat-send" onclick="sendMessage()" aria-label="Send">→</button>
+      </div>
+    </div>`}
+  </section>`;
 
   return `<!DOCTYPE html>
 <html lang="en">
@@ -184,30 +210,40 @@ export function dashboardHTML(
   <link rel="icon" type="image/svg+xml" href="/favicon.svg">
   <style>
     * { margin: 0; padding: 0; box-sizing: border-box; }
+    :root {
+      --bg: #fff; --fg: #111; --muted: #777; --line: #ddd; --line-soft: #eee;
+      --hover: #f3f3f3; --switch-off: #d1d1d6; --chat-bg: #fafafa; --user-bubble: #eef4fb;
+    }
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --bg: #121212; --fg: #e0e0e0; --muted: #8a8a8a; --line: #333; --line-soft: #262626;
+        --hover: #1f1f1f; --switch-off: #48484a; --chat-bg: #181818; --user-bubble: #1c2733;
+      }
+    }
     body {
       font-family: Georgia, 'Times New Roman', serif;
-      color: #111;
-      background: #fff;
+      color: var(--fg);
+      background: var(--bg);
     }
 
     /* Topbar */
     .topbar {
       border-bottom: 1px solid #ddd;
-      padding: 16px 24px;
-      margin-right: 420px;
+      padding: 12px 24px;
       display: flex;
       justify-content: space-between;
       align-items: center;
+      gap: 12px;
       font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif;
       font-size: 14px;
-    }
-    @media (max-width: 1100px) {
-      .topbar { margin-right: 0; }
+      flex: none;
     }
     .topbar-left {
       display: flex;
       align-items: center;
-      gap: 20px;
+      gap: 16px;
+      min-width: 0;
+      flex-wrap: wrap;
     }
     .topbar h1 {
       font-family: Georgia, 'Times New Roman', serif;
@@ -258,39 +294,45 @@ export function dashboardHTML(
     }
     .topbar-right a:hover { color: #111; }
 
-    /* Layout */
-    .container {
-      margin-right: 420px;
-      padding: 24px;
-    }
-    .columns {
+    /* Layout. Desktop: left panel (tabs) | Needs you + cards | chat, each
+       column scrolling on its own under the topbar. Small screens: one
+       column (Needs you, tabs, cards) and the chat full screen behind a
+       floating button. */
+    body.has-layout {
       display: flex;
-      gap: 0;
+      flex-direction: column;
+      height: 100vh;
+      height: 100dvh;
+      overflow: hidden;
     }
-    .col {
+    .layout {
       flex: 1;
-      min-width: 0;
-      padding: 0 24px;
-      border-right: 1px solid #ddd;
+      min-height: 0;
+      display: grid;
+      grid-template-columns: 300px minmax(340px, 400px) minmax(0, 1fr);
     }
-    .col:first-child { padding-left: 0; }
-    .col:last-child { border-right: none; }
-    @media (max-width: 1100px) {
-      .container { margin-right: 0; }
+    .side, .mid {
+      min-height: 0;
+      overflow-y: auto;
+      border-right: 1px solid var(--line);
     }
-    @media (max-width: 900px) {
-      .columns { flex-direction: column; }
-      .col { padding: 0; border-right: none; border-bottom: 1px solid #ddd; padding-bottom: 16px; margin-bottom: 16px; }
-      .col:last-child { border-bottom: none; }
+    .mid-box { padding: 0 20px; }
+    #needs-you-box { padding-top: 16px; }
+    #cards-box { padding-bottom: 24px; }
+    .container { padding: 24px; }
+    @media (max-width: 1200px) {
+      .layout { grid-template-columns: 260px 340px minmax(0, 1fr); }
     }
 
     /* Sections */
     .section {
-      margin-bottom: 28px;
+      margin-bottom: 24px;
     }
+    .mid .section-item { font-size: 14px; padding: 8px 0; }
+    .mid .item-link strong { font-size: 14px; }
     .section h3 {
       font-family: Georgia, 'Times New Roman', serif;
-      font-size: 18px;
+      font-size: 17px;
       font-weight: 700;
       padding-bottom: 8px;
       border-bottom: 2px solid #111;
@@ -358,11 +400,11 @@ export function dashboardHTML(
     .badge-rejected { background: #f5b7b1; color: #78281f; }
     .badge-failed { background: #f8d7da; color: #721c24; }
 
-    /* Chat FAB — visible by default (chat starts closed) */
+    /* Chat FAB: small screens only (the chat is always visible on desktop) */
     .chat-fab {
       position: fixed;
-      bottom: 24px;
-      right: 24px;
+      bottom: 20px;
+      right: 16px;
       padding: 12px 24px;
       background: #111;
       color: #fff;
@@ -374,57 +416,21 @@ export function dashboardHTML(
       cursor: pointer;
       box-shadow: 0 2px 12px rgba(0,0,0,0.15);
       z-index: 1000;
-      display: block;
+      display: none;
     }
     .chat-fab:hover { background: #333; }
 
-    /* Chat widget — fixed right column on large screens */
+    /* Chat: the remaining width on desktop */
     .chat-widget {
-      position: fixed;
-      top: 0;
-      right: 0;
-      width: 420px;
-      height: 100vh;
-      background: #fff;
-      border-left: 1px solid #ddd;
       display: flex;
       flex-direction: column;
-      z-index: 1001;
+      min-width: 0;
+      min-height: 0;
+      background: var(--chat-bg);
       overflow: hidden;
     }
-    /* On large screens, hide when closed — show FAB to reopen */
-    .chat-widget.closed { display: none; }
-    .chat-fab.hidden { display: none !important; }
-
-    /* On smaller screens, convert to floating popup */
-    @media (max-width: 1100px) {
-      .chat-widget {
-        top: auto;
-        bottom: 24px;
-        right: 24px;
-        width: 400px;
-        height: 520px;
-        border: 1px solid #ddd;
-        border-radius: 12px;
-        box-shadow: 0 4px 24px rgba(0,0,0,0.12);
-        display: none;
-      }
-      .chat-widget.open { display: flex; }
-      .chat-widget.closed { display: none; }
-    }
-    @media (max-width: 700px) {
-      .chat-widget {
-        width: 100vw;
-        height: 100vh;
-        bottom: 0;
-        right: 0;
-        border-radius: 0;
-        border: none;
-        box-shadow: none;
-      }
-    }
     .chat-header {
-      padding: 14px 20px;
+      padding: 14px 24px;
       font-size: 18px;
       font-weight: 700;
       border-bottom: 1px solid #ddd;
@@ -432,6 +438,28 @@ export function dashboardHTML(
       display: flex;
       justify-content: space-between;
       align-items: center;
+    }
+    .chat-header .chat-close { display: none; }
+    .chat-messages > *, .chat-input-wrap { width: 100%; max-width: 780px; margin-left: auto; margin-right: auto; }
+
+    @media (max-width: 899px) {
+      body.has-layout { display: block; height: auto; overflow: visible; }
+      body.has-layout.chat-open { overflow: hidden; }
+      .layout { display: flex; flex-direction: column; }
+      .mid { display: contents; }
+      .side, .mid { border-right: none; overflow: visible; }
+      #needs-you-box { order: 1; }
+      .side { order: 2; border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); margin-bottom: 16px; }
+      #cards-box { order: 3; padding-bottom: 88px; }
+      .mid-box { padding: 0 16px; }
+      .tabs { position: static; padding: 8px 16px 0; }
+      .chat-fab { display: block; }
+      .chat-fab.hidden { display: none; }
+      .chat-widget { position: fixed; inset: 0; z-index: 1001; display: none; background: var(--bg); }
+      .chat-widget.open { display: flex; }
+      .chat-header { padding: 12px 16px; }
+      .chat-header .chat-close { display: inline-block; }
+      .topbar { padding: 10px 16px; }
     }
     .chat-close {
       background: none;
@@ -446,7 +474,11 @@ export function dashboardHTML(
     .chat-messages {
       flex: 1;
       overflow-y: auto;
-      padding: 16px 20px;
+      padding: 20px 24px;
+    }
+    .chat-msg.chat-user .chat-text { background: var(--user-bubble); border-radius: 10px; padding: 8px 12px; }
+    @media (max-width: 899px) {
+      .chat-messages { padding: 16px; }
     }
     .chat-msg {
       margin-bottom: 14px;
@@ -471,19 +503,31 @@ export function dashboardHTML(
     .chat-msg .chat-text.rendered-md h1, .chat-msg .chat-text.rendered-md h2, .chat-msg .chat-text.rendered-md h3 { margin: 8px 0 4px; }
     .chat-msg .chat-text.rendered-md ul { margin: 0 0 6px 16px; }
     .chat-input-area {
-      display: flex;
-      border-top: 1px solid #ddd;
       flex-shrink: 0;
-      align-items: center;
+      padding: 12px 24px 20px;
     }
+    .chat-input-wrap {
+      display: flex;
+      align-items: center;
+      border: 1px solid #ccc;
+      border-radius: 12px;
+      background: var(--bg);
+      box-shadow: 0 1px 4px rgba(0,0,0,0.05);
+    }
+    .chat-input-wrap:focus-within { border-color: #888; }
     .chat-input-area input {
       flex: 1;
+      min-width: 0;
       border: none;
-      padding: 14px 20px;
+      padding: 14px 16px;
       font-size: 15px;
       outline: none;
       font-family: Georgia, 'Times New Roman', serif;
       background: transparent;
+      color: inherit;
+    }
+    @media (max-width: 899px) {
+      .chat-input-area { padding: 8px 12px 12px; }
     }
     .chat-send {
       padding: 14px 20px;
@@ -604,7 +648,6 @@ export function dashboardHTML(
       .topbar-right span { color: #888; }
       .topbar-right a { color: #888; }
       .topbar-right a:hover { color: #e0e0e0; }
-      .col { border-right-color: #333; }
       .section h3 { border-bottom-color: #e0e0e0; }
       .section-item { border-bottom-color: #2a2a2a; }
       .item-link { color: #e0e0e0; }
@@ -618,7 +661,8 @@ export function dashboardHTML(
       .modal-box select { background: #2a2a2a; color: #e0e0e0; border-color: #444; }
       .chat-fab { background: #e0e0e0; color: #111; }
       .chat-fab:hover { background: #ccc; }
-      .chat-widget { background: #1e1e1e; border-color: #333; }
+      .chat-input-wrap { border-color: #444; }
+      .chat-input-wrap:focus-within { border-color: #777; }
       .chat-header { border-bottom-color: #333; }
       .chat-close { color: #888; }
       .chat-close:hover { color: #e0e0e0; }
@@ -627,7 +671,6 @@ export function dashboardHTML(
       .chat-tool-result .chat-tool-header { background: #1a2a1a; color: #6fcf6f; }
       .chat-tool-call .chat-tool-body { background: #141c2a; color: #ccc; }
       .chat-tool-result .chat-tool-body { background: #142014; color: #ccc; }
-      .chat-input-area { border-top-color: #333; }
       .chat-input-area input { color: #e0e0e0; }
       .chat-send { color: #e0e0e0; }
       .chat-send:hover { color: #999; }
@@ -636,9 +679,10 @@ export function dashboardHTML(
     }
 ${NEEDS_YOU_CSS}
 ${REPOS_CSS}
+${SIDE_PANEL_CSS}
   </style>
 </head>
-<body>
+<body${hasLayout ? ' class="has-layout"' : ""}>
   <div class="topbar">
     <div class="topbar-left">
       <h1 style="white-space:nowrap"><svg class="brand-mark" aria-hidden="true" viewBox="0 0 100 100" width="0.9em" height="0.9em" style="vertical-align:-0.08em;margin-right:0.3em;font-style:normal" fill="none" stroke="currentColor" stroke-width="9" stroke-linecap="round" stroke-linejoin="round"><path d="M62 10 H22 Q10 10 10 22 V78 Q10 90 22 90 H78 Q90 90 90 78 V38"/><path d="M76 10 H90 V24"/><circle cx="37" cy="45" r="7" fill="currentColor" stroke="none"/><circle cx="63" cy="45" r="7" fill="currentColor" stroke="none"/><path d="M36 64 Q50 74 64 64"/></svg>Open Polsia</h1>
@@ -650,9 +694,10 @@ ${REPOS_CSS}
     </div>
   </div>
 
-  <div class="container" id="dashboard-content">
+  ${hasLayout ? `<div class="layout" id="layout">
     ${companySection}
-  </div>
+    ${chatHTML}
+  </div>` : `<div class="container">${companySection}</div>`}
 
   <!-- Billing Modal -->
   <div class="modal-overlay" id="billing-modal" style="display:none" onclick="if(event.target===this)closeBillingModal()">
@@ -702,22 +747,7 @@ ${REPOS_CSS}
     </div>
   </div>
 
-  <button class="chat-fab" id="chat-fab" onclick="toggleChat()">Chat</button>
-  <div class="chat-widget closed" id="chat-widget">
-    <div class="chat-header">
-      <span>Chat</span>
-      <button class="chat-close" onclick="toggleChat()">&times;</button>
-    </div>
-    <div class="chat-messages" id="chat-messages"></div>
-    ${selectedCompanyOverLimit ? `
-    <div style="padding:12px 20px;border-top:1px solid #ddd;font-size:13px;color:#888;text-align:center">
-      Chat disabled — this company exceeds your subscription limit. <a onclick="manageSubscription()" style="color:#111;cursor:pointer;text-decoration:underline">Upgrade</a>
-    </div>` : `
-    <div class="chat-input-area">
-      <input type="text" id="chat-input" placeholder="Ask Polsia anything..." onkeydown="if(event.key==='Enter')sendMessage()" />
-      <button class="chat-send" onclick="sendMessage()">→</button>
-    </div>`}
-  </div>
+  ${hasLayout ? `<button class="chat-fab" id="chat-fab" onclick="toggleChat()">Chat</button>` : ""}
 
   <script>
     var COMPANY_ID = '${cIdSafe}';
@@ -726,48 +756,27 @@ ${REPOS_CSS}
     var PROTOCOL = '${protocol}';
     var COMPANY_OVER_LIMIT = ${selectedCompanyOverLimit ? "true" : "false"};
 
-    function isSmallScreen() {
-      return window.innerWidth <= 1100;
-    }
-
-    function toggleChat() {
+    // Desktop: the chat is always visible. Small screens: the Chat button
+    // opens it full screen, the close button hides it again.
+    function toggleChat(force) {
       var widget = document.getElementById('chat-widget');
       var fab = document.getElementById('chat-fab');
-      if (isSmallScreen()) {
-        var isOpen = widget.classList.toggle('open');
-        widget.classList.remove('closed');
-        fab.classList.toggle('hidden', isOpen);
-        try { localStorage.setItem('chatOpen', isOpen ? '1' : '0'); } catch(e) {}
-        if (isOpen) {
-          var input = document.getElementById('chat-input');
-          if (input) input.focus();
-          var el = document.getElementById('chat-messages');
-          if (el) el.scrollTop = el.scrollHeight;
-        }
-      } else {
-        var isClosed = widget.classList.toggle('closed');
-        fab.classList.toggle('hidden', !isClosed);
-        try { localStorage.setItem('chatOpen', isClosed ? '0' : '1'); } catch(e) {}
-        if (!isClosed) {
-          var input = document.getElementById('chat-input');
-          if (input) input.focus();
-          var el = document.getElementById('chat-messages');
-          if (el) el.scrollTop = el.scrollHeight;
-        }
+      if (!widget) return;
+      var isOpen = typeof force === 'boolean' ? force : !widget.classList.contains('open');
+      widget.classList.toggle('open', isOpen);
+      if (fab) fab.classList.toggle('hidden', isOpen);
+      document.body.classList.toggle('chat-open', isOpen);
+      if (isOpen) {
+        var input = document.getElementById('chat-input');
+        if (input) input.focus();
+        var el = document.getElementById('chat-messages');
+        if (el) el.scrollTop = el.scrollHeight;
       }
     }
-
-    // Restore chat state from localStorage
-    (function() {
+    document.addEventListener('keydown', function(e) {
       var widget = document.getElementById('chat-widget');
-      var fab = document.getElementById('chat-fab');
-      try {
-        if (localStorage.getItem('chatOpen') === '1') {
-          if (widget) { widget.classList.remove('closed'); if (isSmallScreen()) widget.classList.add('open'); }
-          if (fab) fab.classList.add('hidden');
-        }
-      } catch(e) {}
-    })();
+      if (e.key === 'Escape' && widget && widget.classList.contains('open')) toggleChat(false);
+    });
 
     function switchCompany(id) {
       window.location.href = '/dashboard/' + id;
@@ -1159,6 +1168,10 @@ ${NEEDS_YOU_SCRIPT}
 ${APPS_SCRIPT}
     // --- Git repos ("Code") ---
 ${REPOS_SCRIPT}
+    // --- Left panel: Tasks | Routines | Documents ---
+${SIDE_PANEL_SCRIPT}
+    var NEEDS_YOU_EMPTY = ${JSON.stringify(NEEDS_YOU_EMPTY)};
+    function renderNeedsYouBox(cards) { return renderNeedsYou(cards) || NEEDS_YOU_EMPTY; }
     // --- SSE auto-update ---
     function renderSection(title, items, renderItem, showAllHref) {
       var showAllLink = showAllHref ? '<a href="' + showAllHref + '" class="show-all">Manage →</a>' : '';
@@ -1299,25 +1312,14 @@ ${REPOS_SCRIPT}
           if (!el || !data.tasks) return;
 
           var cId = COMPANY_ID;
-          var tasksHtml = renderSection('Tasks', data.tasks.slice(0, 5), function(t) {
-            var ds = t.recurrence ? 'recurring' : t.status;
-            return '<a href="/dashboard/' + cId + '/tasks#' + t.id + '" class="item-link">'
-              + '<strong>' + esc(t.title) + '</strong>'
-              + '<div class="item-desc">' + esc((t.description || '').slice(0, 120)) + ((t.description || '').length > 120 ? '...' : '') + '</div>'
-              + '<div class="item-meta"><span class="badge badge-' + ds + '">' + esc(ds) + '</span></div>'
-              + '</a>';
-          }, '/dashboard/' + cId + '/tasks');
-
-          var docsHtml = renderSection('Documents', data.documents.slice(0, 5), function(d) {
-            return '<a href="/dashboard/' + cId + '/documents#' + d.id + '" class="item-link"><strong>' + esc(d.title) + '</strong></a>';
-          }, '/dashboard/' + cId + '/documents');
+          paintSidePanel(data);
 
           var emailsHtml = renderSection('Email', data.emails.slice(0, 3), function(e) {
-            var out = e.from_addr.toLowerCase().indexOf('@openpolsia.com') !== -1;
-            return '<a href="/dashboard/' + cId + '/emails#' + e.id + '" class="item-link">'
+            var out = /@openpolsia\.com$/.test(String(e.from_addr).toLowerCase());
+            return '<a href="/dashboard/' + cId + '/emails#' + sideEsc(e.id) + '" class="item-link">'
               + '<span class="email-dir">' + (out ? '→' : '←') + '</span> '
-              + '<strong>' + esc(e.subject) + '</strong>'
-              + '<div class="item-meta">' + (out ? 'To' : 'From') + ': ' + esc(out ? e.to_addr : e.from_addr) + '</div>'
+              + '<strong>' + sideEsc(e.subject) + '</strong>'
+              + '<div class="item-meta">' + (out ? 'To' : 'From') + ': ' + sideEsc(out ? e.to_addr : e.from_addr) + '</div>'
               + '</a>';
           }, '/dashboard/' + cId + '/emails');
 
@@ -1348,14 +1350,10 @@ ${REPOS_SCRIPT}
             billingCardHtml = existingBillingCard.outerHTML;
           }
 
-          var needsYouHtml = renderNeedsYou(data.cards);
           var cardState = saveCardState(el);
 
-          el.innerHTML = '<div class="columns">'
-            + '<div class="col">' + tasksHtml + '</div>'
-            + '<div class="col">' + docsHtml + renderRepos(data.repos) + '</div>'
-            + '<div class="col">' + needsYouHtml + billingCardHtml + linksHtml + renderApps(data.apps) + emailsHtml + '</div>'
-            + '</div>';
+          document.getElementById('needs-you-box').innerHTML = renderNeedsYouBox(data.cards);
+          document.getElementById('cards-box').innerHTML = linksHtml + renderApps(data.apps) + renderRepos(data.repos) + billingCardHtml + emailsHtml;
           restoreCardState(cardState);
           var domainInput = document.getElementById('domain-input');
           if (domainInput && typedDomain) domainInput.value = typedDomain;

@@ -423,7 +423,7 @@ export function tasksPageHTML(company: Company) {
       document.getElementById('task-title').textContent = selectedTask.title;
       document.getElementById('task-meta').innerHTML =
         '<span class="badge badge-' + displayStatus(selectedTask) + '">' + esc(displayStatus(selectedTask)) + '</span>'
-        + (selectedTask.recurrence ? '<span>Recurs: <strong>' + esc(selectedTask.recurrence) + '</strong></span>' : '')
+        + (selectedTask.recurrence ? '<span>Recurs: <strong>' + esc(selectedTask.recurrence) + '</strong>' + (selectedTask.paused === 1 ? ' (paused)' : '') + '</span>' : '')
         + '<span>' + new Date(selectedTask.created_at).toLocaleString() + '</span>'
         + (selectedTask.status === 'failed' ? '<button class="retry-btn" onclick="retryTask(\\'' + selectedTask.id + '\\')">Retry</button>' : '');
 

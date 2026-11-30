@@ -1,0 +1,334 @@
+// The left panel of the dashboard: tabs Tasks | Routines | Documents.
+// - Tasks: one-off tasks, title and status only; done ones folded away.
+// - Routines: tasks with a recurrence, with their schedule and an on/off
+//   switch (POST /api/company/:id/tasks/:taskId/toggle, see routines.ts).
+// - Documents: titles grouped by folder; images folded away.
+// The *PaneHTML functions render on the server; SIDE_PANEL_SCRIPT holds the
+// same renderers for the browser (refreshDashboard) plus the handlers. Keep
+// the two in sync: they must give the same HTML for the same data.
+import { escapeHtml } from "../types";
+
+const esc = (v: unknown) => escapeHtml(String(v == null ? "" : v));
+
+const STATUS_LABEL: Record<string, string> = {
+  todo: "To do",
+  in_progress: "Running",
+  failed: "Failed",
+  completed: "Done",
+  rejected: "Rejected",
+};
+const isDone = (s: string) => s === "completed" || s === "rejected";
+const EVERY: Record<string, string> = { hourly: "Every hour", daily: "Every day", weekly: "Every week" };
+const MAX_DONE = 50;
+
+function taskRow(t: any, cId: string): string {
+  const s = String(t.status || "");
+  return `<li><a class="task-row" href="/dashboard/${cId}/tasks#${esc(t.id)}"><span class="task-title">${esc(t.title)}</span><span class="badge badge-${esc(s)}">${esc(STATUS_LABEL[s] || s.replace(/_/g, " "))}</span></a></li>`;
+}
+
+export function tasksPaneHTML(tasks: any[] | undefined, cId: string): string {
+  const list = (tasks || []).filter((t) => !t.recurrence);
+  const active = list.filter((t) => !isDone(String(t.status)));
+  const done = list.filter((t) => isDone(String(t.status)));
+  let html = "";
+  if (!list.length) {
+    html += `<div class="pane-empty">No tasks yet. Ask in the chat and they show up here.</div>`;
+  } else {
+    html += active.length
+      ? `<ul class="task-list">${active.map((t) => taskRow(t, cId)).join("")}</ul>`
+      : `<div class="pane-empty">Nothing in progress right now.</div>`;
+    if (done.length) {
+      html += `<details class="pane-group" data-key="tasks-done"><summary>Completed (${done.length})</summary><ul class="task-list">${done
+        .slice(0, MAX_DONE)
+        .map((t) => taskRow(t, cId))
+        .join("")}</ul>${done.length > MAX_DONE ? `<a class="pane-link" href="/dashboard/${cId}/tasks">All ${done.length} on the tasks page →</a>` : ""}</details>`;
+    }
+  }
+  return html + `<a class="pane-link" href="/dashboard/${cId}/tasks">Open the tasks page →</a>`;
+}
+
+function routineRow(t: any, cId: string): string {
+  const id = esc(t.id);
+  const paused = Number(t.paused) === 1;
+  const at = t.next_run_at ? String(t.next_run_at) : "";
+  const when = paused
+    ? "Paused"
+    : t.status === "in_progress"
+      ? "Running now"
+      : at
+        ? `next: <span class="local-time" data-at="${esc(at)}">${esc(at.slice(0, 16).replace("T", " "))} UTC</span>`
+        : "next: soon";
+  return `<li class="routine-row${paused ? " is-paused" : ""}" id="routine-${id}"><div class="routine-main"><a class="routine-title" href="/dashboard/${cId}/tasks#${id}">${esc(t.title)}</a><div class="routine-when">${esc(EVERY[t.recurrence] || t.recurrence)} &middot; ${when}</div><div class="card-error" id="routine-error-${id}" style="display:none"></div></div><button type="button" class="switch" role="switch" aria-checked="${paused ? "false" : "true"}" aria-label="${esc(t.title)}" title="${paused ? "Off: click to turn on" : "On: click to pause"}" data-task="${id}" onclick="toggleRoutine(this)"><span class="switch-knob"></span></button></li>`;
+}
+
+export function routinesPaneHTML(tasks: any[] | undefined, cId: string): string {
+  const list = (tasks || []).filter((t) => t.recurrence);
+  if (!list.length) return `<div class="pane-empty">No routines yet. Ask in the chat, for example: every Monday, send me a short update.</div>`;
+  return `<ul class="routine-list">${list.map((t) => routineRow(t, cId)).join("")}</ul><div class="pane-note">A routine that is off doesn&#39;t run and uses no credits.</div>`;
+}
+
+function isImage(title: string) {
+  return /\.(jpe?g|png|webp)$/i.test(title);
+}
+
+/** Folder of a document: "" (top level), "website/", "apps/<name>/", any
+ *  other first folder, or "images" (all images, wherever they are). */
+function docFolder(title: string): string {
+  if (isImage(title)) return "images";
+  const parts = title.split("/");
+  if (parts[0] === "apps" && parts.length > 2) return "apps/" + parts[1] + "/";
+  return parts.length > 1 && parts[0] ? parts[0] + "/" : "";
+}
+
+function folderRank(f: string): number {
+  return f === "" ? 0 : f === "website/" ? 1 : f.indexOf("apps/") === 0 ? 2 : f === "images" ? 9 : 5;
+}
+
+const cmp = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
+
+export function documentsPaneHTML(documents: any[] | undefined, cId: string): string {
+  const docs = documents || [];
+  if (!docs.length) return `<div class="pane-empty">No documents yet.</div><a class="pane-link" href="/dashboard/${cId}/documents">Open documents →</a>`;
+  const groups: Record<string, any[]> = {};
+  for (const d of docs) {
+    const f = docFolder(String(d.title));
+    (groups[f] = groups[f] || []).push(d);
+  }
+  const folders = Object.keys(groups).sort((a, b) => folderRank(a) - folderRank(b) || cmp(a, b));
+  const html = folders
+    .map((f) => {
+      const items = groups[f]
+        .map((d) => {
+          const title = String(d.title);
+          const name = f === "images" ? title.slice(title.lastIndexOf("/") + 1) : title.slice(f.length);
+          return { d, name };
+        })
+        .sort((a, b) => cmp(a.name.toLowerCase(), b.name.toLowerCase()) || cmp(a.name, b.name))
+        .map(({ d, name }) => `<li><a class="doc-row" href="/dashboard/${cId}/documents#${esc(d.id)}" title="${esc(d.title)}">${esc(name)}</a></li>`)
+        .join("");
+      const ul = `<ul class="doc-list">${items}</ul>`;
+      if (f === "") return ul;
+      if (f === "images") return `<details class="pane-group" data-key="docs-images"><summary>Images (${groups[f].length})</summary>${ul}</details>`;
+      return `<div class="doc-folder"><div class="doc-folder-name">${esc(f)}</div>${ul}</div>`;
+    })
+    .join("");
+  return html + `<a class="pane-link" href="/dashboard/${cId}/documents">Open documents →</a>`;
+}
+
+const TABS = [
+  ["tasks", "Tasks"],
+  ["routines", "Routines"],
+  ["documents", "Documents"],
+];
+
+/** The whole left panel (tab bar and the three panes). Only the panes are
+ *  re-rendered in the browser. */
+export function sidePanelHTML(data: any, cId: string): string {
+  const panes: Record<string, string> = {
+    tasks: tasksPaneHTML(data.tasks, cId),
+    routines: routinesPaneHTML(data.tasks, cId),
+    documents: documentsPaneHTML(data.documents, cId),
+  };
+  return `<aside class="side" id="side-panel">
+      <div class="tabs" role="tablist">${TABS.map(
+        ([k, label], i) =>
+          `<button type="button" role="tab" class="tab" id="tab-btn-${k}" aria-controls="tab-${k}" aria-selected="${i === 0 ? "true" : "false"}" onclick="showTab('${k}')">${label}</button>`
+      ).join("")}</div>
+      ${TABS.map(([k], i) => `<div class="tab-pane" id="tab-${k}" role="tabpanel" aria-labelledby="tab-btn-${k}"${i === 0 ? "" : " hidden"}>${panes[k]}</div>`).join("\n      ")}
+    </aside>
+    <script>
+      // Tabs switch in the browser; the last one is remembered
+      function showTab(name) {
+        var tabs = ['tasks', 'routines', 'documents'];
+        if (tabs.indexOf(name) === -1) name = 'tasks';
+        tabs.forEach(function(k) {
+          var pane = document.getElementById('tab-' + k), btn = document.getElementById('tab-btn-' + k);
+          if (pane) pane.hidden = k !== name;
+          if (btn) btn.setAttribute('aria-selected', k === name ? 'true' : 'false');
+        });
+        try { localStorage.setItem('dashTab', name); } catch (e) {}
+      }
+      (function() { try { var t = localStorage.getItem('dashTab'); if (t && t !== 'tasks') showTab(t); } catch (e) {} })();
+    </script>`;
+}
+
+export const SIDE_PANEL_CSS = `
+    .side { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif; }
+    .tabs { display: flex; gap: 2px; position: sticky; top: 0; background: var(--bg); z-index: 1; padding: 12px 16px 0; border-bottom: 1px solid var(--line); }
+    .tab { flex: 1; background: none; border: none; border-bottom: 2px solid transparent; padding: 8px 4px 9px; margin-bottom: -1px; font: 600 13px -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif; color: var(--muted); cursor: pointer; }
+    .tab:hover { color: var(--fg); }
+    .tab[aria-selected="true"] { color: var(--fg); border-bottom-color: var(--fg); }
+    .tab:focus-visible, .switch:focus-visible { outline: 2px solid #2980b9; outline-offset: 2px; }
+    .tab-pane { padding: 8px 16px 24px; }
+    .tab-pane ul { list-style: none; }
+    .pane-empty { color: var(--muted); font-size: 13px; line-height: 1.5; padding: 12px 0; }
+    .pane-note { color: var(--muted); font-size: 12px; line-height: 1.5; padding: 10px 0 0; }
+    .pane-link { display: block; font-size: 12px; color: var(--muted); text-decoration: none; padding: 12px 0 0; }
+    .pane-link:hover { color: var(--fg); text-decoration: underline; }
+    .pane-group { margin-top: 10px; }
+    .pane-group > summary { cursor: pointer; font-size: 12px; font-weight: 600; color: var(--muted); padding: 6px 0; user-select: none; }
+    .pane-group > summary:hover { color: var(--fg); }
+    .task-row, .doc-row { display: flex; align-items: center; gap: 8px; justify-content: space-between; padding: 7px 8px; margin: 0 -8px; border-radius: 6px; color: var(--fg); text-decoration: none; font-size: 13px; line-height: 1.35; }
+    .task-row:hover, .doc-row:hover { background: var(--hover); }
+    .task-title { min-width: 0; overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; word-break: break-word; }
+    .task-row .badge { flex: none; }
+    .doc-row { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .doc-folder { margin-top: 10px; }
+    .doc-folder-name { font-size: 12px; font-weight: 600; color: var(--muted); padding: 4px 0; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+    .doc-folder .doc-row, .pane-group .doc-row { padding-left: 18px; }
+    .routine-row { display: flex; align-items: center; gap: 12px; padding: 10px 0; border-bottom: 1px solid var(--line-soft); }
+    .routine-row:last-child { border-bottom: none; }
+    .routine-main { flex: 1; min-width: 0; }
+    .routine-title { color: var(--fg); text-decoration: none; font-size: 13px; font-weight: 600; line-height: 1.35; word-break: break-word; }
+    .routine-title:hover { text-decoration: underline; }
+    .routine-when { font-size: 12px; color: var(--muted); margin-top: 2px; }
+    .routine-row.is-paused .routine-title { color: var(--muted); }
+    .switch { flex: none; position: relative; width: 40px; height: 24px; border-radius: 12px; border: none; background: var(--switch-off); cursor: pointer; transition: background 0.2s; padding: 0; }
+    .switch[aria-checked="true"] { background: #34c759; }
+    .switch:disabled { opacity: 0.6; cursor: default; }
+    .switch-knob { position: absolute; top: 2px; left: 2px; width: 20px; height: 20px; border-radius: 50%; background: #fff; box-shadow: 0 1px 3px rgba(0,0,0,0.3); transition: transform 0.2s; }
+    .switch[aria-checked="true"] .switch-knob { transform: translateX(16px); }
+    @media (prefers-reduced-motion: reduce) { .switch, .switch-knob { transition: none; } }`;
+
+// Browser code (ES5, no template literals). Uses COMPANY_ID and
+// refreshDashboard() from the dashboard script. sideEsc() escapes exactly
+// like escapeHtml() on the server, so both renderers give the same HTML.
+export const SIDE_PANEL_SCRIPT = String.raw`
+    function sideEsc(v) {
+      return String(v == null ? '' : v).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+    }
+    var SIDE_STATUS = { todo: 'To do', in_progress: 'Running', failed: 'Failed', completed: 'Done', rejected: 'Rejected' };
+    var SIDE_EVERY = { hourly: 'Every hour', daily: 'Every day', weekly: 'Every week' };
+    function sideDone(s) { return s === 'completed' || s === 'rejected'; }
+    function sideTaskRow(t, cId) {
+      var s = String(t.status || '');
+      return '<li><a class="task-row" href="/dashboard/' + cId + '/tasks#' + sideEsc(t.id) + '"><span class="task-title">' + sideEsc(t.title) + '</span><span class="badge badge-' + sideEsc(s) + '">' + sideEsc(SIDE_STATUS[s] || s.replace(/_/g, ' ')) + '</span></a></li>';
+    }
+    function renderTasksPane(tasks, cId) {
+      var list = (tasks || []).filter(function(t) { return !t.recurrence; });
+      var active = list.filter(function(t) { return !sideDone(String(t.status)); });
+      var done = list.filter(function(t) { return sideDone(String(t.status)); });
+      var row = function(t) { return sideTaskRow(t, cId); };
+      var html = '';
+      if (!list.length) {
+        html += '<div class="pane-empty">No tasks yet. Ask in the chat and they show up here.</div>';
+      } else {
+        html += active.length
+          ? '<ul class="task-list">' + active.map(row).join('') + '</ul>'
+          : '<div class="pane-empty">Nothing in progress right now.</div>';
+        if (done.length) {
+          html += '<details class="pane-group" data-key="tasks-done"><summary>Completed (' + done.length + ')</summary><ul class="task-list">' + done.slice(0, 50).map(row).join('') + '</ul>'
+            + (done.length > 50 ? '<a class="pane-link" href="/dashboard/' + cId + '/tasks">All ' + done.length + ' on the tasks page →</a>' : '') + '</details>';
+        }
+      }
+      return html + '<a class="pane-link" href="/dashboard/' + cId + '/tasks">Open the tasks page →</a>';
+    }
+    function sideRoutineRow(t, cId) {
+      var id = sideEsc(t.id);
+      var paused = Number(t.paused) === 1;
+      var at = t.next_run_at ? String(t.next_run_at) : '';
+      var when = paused
+        ? 'Paused'
+        : t.status === 'in_progress'
+          ? 'Running now'
+          : at
+            ? 'next: <span class="local-time" data-at="' + sideEsc(at) + '">' + sideEsc(at.slice(0, 16).replace('T', ' ')) + ' UTC</span>'
+            : 'next: soon';
+      return '<li class="routine-row' + (paused ? ' is-paused' : '') + '" id="routine-' + id + '"><div class="routine-main"><a class="routine-title" href="/dashboard/' + cId + '/tasks#' + id + '">' + sideEsc(t.title) + '</a>'
+        + '<div class="routine-when">' + sideEsc(SIDE_EVERY[t.recurrence] || t.recurrence) + ' &middot; ' + when + '</div><div class="card-error" id="routine-error-' + id + '" style="display:none"></div></div>'
+        + '<button type="button" class="switch" role="switch" aria-checked="' + (paused ? 'false' : 'true') + '" aria-label="' + sideEsc(t.title) + '" title="' + (paused ? 'Off: click to turn on' : 'On: click to pause') + '" data-task="' + id + '" onclick="toggleRoutine(this)"><span class="switch-knob"></span></button></li>';
+    }
+    function renderRoutinesPane(tasks, cId) {
+      var list = (tasks || []).filter(function(t) { return t.recurrence; });
+      if (!list.length) return '<div class="pane-empty">No routines yet. Ask in the chat, for example: every Monday, send me a short update.</div>';
+      return '<ul class="routine-list">' + list.map(function(t) { return sideRoutineRow(t, cId); }).join('') + '</ul><div class="pane-note">A routine that is off doesn&#39;t run and uses no credits.</div>';
+    }
+    function sideIsImage(title) { return /\.(jpe?g|png|webp)$/i.test(title); }
+    function sideDocFolder(title) {
+      if (sideIsImage(title)) return 'images';
+      var parts = title.split('/');
+      if (parts[0] === 'apps' && parts.length > 2) return 'apps/' + parts[1] + '/';
+      return parts.length > 1 && parts[0] ? parts[0] + '/' : '';
+    }
+    function sideFolderRank(f) { return f === '' ? 0 : f === 'website/' ? 1 : f.indexOf('apps/') === 0 ? 2 : f === 'images' ? 9 : 5; }
+    function sideCmp(a, b) { return a < b ? -1 : a > b ? 1 : 0; }
+    function renderDocumentsPane(documents, cId) {
+      var docs = documents || [];
+      if (!docs.length) return '<div class="pane-empty">No documents yet.</div><a class="pane-link" href="/dashboard/' + cId + '/documents">Open documents →</a>';
+      var groups = {};
+      docs.forEach(function(d) { var f = sideDocFolder(String(d.title)); (groups[f] = groups[f] || []).push(d); });
+      var folders = Object.keys(groups).sort(function(a, b) { return sideFolderRank(a) - sideFolderRank(b) || sideCmp(a, b); });
+      var html = folders.map(function(f) {
+        var items = groups[f].map(function(d) {
+          var title = String(d.title);
+          return { d: d, name: f === 'images' ? title.slice(title.lastIndexOf('/') + 1) : title.slice(f.length) };
+        }).sort(function(a, b) { return sideCmp(a.name.toLowerCase(), b.name.toLowerCase()) || sideCmp(a.name, b.name); })
+          .map(function(x) { return '<li><a class="doc-row" href="/dashboard/' + cId + '/documents#' + sideEsc(x.d.id) + '" title="' + sideEsc(x.d.title) + '">' + sideEsc(x.name) + '</a></li>'; })
+          .join('');
+        var ul = '<ul class="doc-list">' + items + '</ul>';
+        if (f === '') return ul;
+        if (f === 'images') return '<details class="pane-group" data-key="docs-images"><summary>Images (' + groups[f].length + ')</summary>' + ul + '</details>';
+        return '<div class="doc-folder"><div class="doc-folder-name">' + sideEsc(f) + '</div>' + ul + '</div>';
+      }).join('');
+      return html + '<a class="pane-link" href="/dashboard/' + cId + '/documents">Open documents →</a>';
+    }
+
+    // Re-render the three panes, keeping folded groups as the founder left them
+    function paintSidePanel(data) {
+      var side = document.getElementById('side-panel');
+      if (!side) return;
+      var open = {};
+      side.querySelectorAll('details[data-key]').forEach(function(d) { if (d.open) open[d.getAttribute('data-key')] = true; });
+      var panes = { tasks: renderTasksPane(data.tasks, COMPANY_ID), routines: renderRoutinesPane(data.tasks, COMPANY_ID), documents: renderDocumentsPane(data.documents, COMPANY_ID) };
+      Object.keys(panes).forEach(function(k) { var p = document.getElementById('tab-' + k); if (p) p.innerHTML = panes[k]; });
+      side.querySelectorAll('details[data-key]').forEach(function(d) { if (open[d.getAttribute('data-key')]) d.open = true; });
+      paintLocalTimes(side);
+    }
+
+    // "next: Mon 30 Nov 09:00" in the founder's own time zone
+    var SIDE_DAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+    var SIDE_MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+    function localTimeText(iso) {
+      var d = new Date(iso);
+      if (isNaN(d.getTime())) return '';
+      if (d.getTime() <= Date.now()) return 'soon';
+      var p = function(n) { return (n < 10 ? '0' : '') + n; };
+      return SIDE_DAYS[d.getDay()] + ' ' + d.getDate() + ' ' + SIDE_MONTHS[d.getMonth()] + ' ' + p(d.getHours()) + ':' + p(d.getMinutes());
+    }
+    function paintLocalTimes(root) {
+      (root || document).querySelectorAll('.local-time[data-at]').forEach(function(el) {
+        var text = localTimeText(el.getAttribute('data-at'));
+        if (text) el.textContent = text;
+      });
+    }
+
+    function routineError(id, text) {
+      var e = document.getElementById('routine-error-' + id);
+      if (!e) return;
+      e.textContent = text || '';
+      e.style.display = text ? '' : 'none';
+    }
+    // The on/off switch of a routine: flips at once, back on an error
+    function toggleRoutine(btn) {
+      var id = btn.getAttribute('data-task');
+      if (!id || !COMPANY_ID || btn.disabled) return;
+      var wasOn = btn.getAttribute('aria-checked') === 'true';
+      btn.setAttribute('aria-checked', wasOn ? 'false' : 'true');
+      btn.disabled = true;
+      routineError(id, '');
+      var undo = function(msg) { btn.setAttribute('aria-checked', wasOn ? 'true' : 'false'); btn.disabled = false; routineError(id, msg); };
+      fetch('/api/company/' + COMPANY_ID + '/tasks/' + encodeURIComponent(id) + '/toggle', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        body: JSON.stringify({ paused: wasOn })
+      }).then(function(r) { return r.json().catch(function() { return {}; }).then(function(j) { return { ok: r.ok, j: j }; }); })
+        .then(function(res) {
+          if (!res.ok) { undo((res.j && res.j.error) || 'Something went wrong, please try again.'); return; }
+          btn.disabled = false;
+          refreshDashboard();
+        })
+        .catch(function() { undo('Network error, please try again.'); });
+    }
+    paintLocalTimes(document.getElementById('side-panel'));
+`;
