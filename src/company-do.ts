@@ -411,6 +411,13 @@ export class CompanyDO extends DurableObject<Env> {
       return Response.json({ ok: true });
     }
 
+    // Internal (blocked in the owner proxy): the company became active, or
+    // the owner left the subscription; start what waits (setup, routines)
+    if (url.pathname === "/wake" && request.method === "POST") {
+      await this.ensureAlarm();
+      return Response.json({ ok: true });
+    }
+
     // Create a one-off task and start it (admin only)
     if (url.pathname === "/tasks" && request.method === "POST") {
       const b = await request.json<{ title: string; description?: string }>();
@@ -831,7 +838,7 @@ export class CompanyDO extends DurableObject<Env> {
       // Block chat for companies over the subscription limit
       if (request.headers.get("x-company-over-limit") === "1") {
         return Response.json(
-          { error: "This company exceeds your subscription limit. Upgrade your plan to enable chat for more companies." },
+          { error: "This company is inactive, so the chat is off. Make it active on the dashboard to use it again." },
           { status: 403 }
         );
       }
@@ -865,7 +872,7 @@ export class CompanyDO extends DurableObject<Env> {
     // chat turn like one typed on the dashboard, answered by email.
     // Internal: blocked in the owner proxy.
     if (url.pathname === "/inbound/founder-email" && request.method === "POST") {
-      const b = await request.json<{ content: string; subject: string; messageId?: string; references?: string; overLimit?: boolean }>();
+      const b = await request.json<{ content: string; subject: string; messageId?: string; references?: string; inactive?: boolean }>();
       // Awaited, so the inbound email request keeps the object alive
       return Response.json(await this.founderEmailTurn(b));
     }
@@ -1047,7 +1054,7 @@ export class CompanyDO extends DurableObject<Env> {
    *  reads the stream, so read it here), then email the reply back in the
    *  same thread. The reply stays in the chat even when the email can't go
    *  out (daily limit). */
-  private async founderEmailTurn(b: { content: string; subject: string; messageId?: string; references?: string; overLimit?: boolean }): Promise<{ ok: boolean; emailed?: boolean; error?: string }> {
+  private async founderEmailTurn(b: { content: string; subject: string; messageId?: string; references?: string; inactive?: boolean }): Promise<{ ok: boolean; emailed?: boolean; error?: string }> {
     const sql = this.ctx.storage.sql;
     try {
       const companyId = ((await this.ctx.storage.get("companyId")) as string) || "";
@@ -1063,8 +1070,9 @@ export class CompanyDO extends DurableObject<Env> {
       const content = `${subject && subject !== "(no subject)" ? `Subject: ${subject}\n\n` : ""}${String(b.content || "").slice(0, 4000)}`;
 
       let reply = "";
-      if (b.overLimit) {
-        reply = "This company exceeds your subscription limit, so I can't act on it. Upgrade your plan to enable it again.";
+      if (b.inactive) {
+        // No AI call for an inactive company: a short fixed reply
+        reply = "This company is inactive, so I can't work on it right now. Its website and apps stay online. Make it active on your dashboard (or add a company to your plan) and I'll pick up from there.";
         const now = Date.now();
         sql.exec(
           "INSERT INTO chat_message (id, role, content, source, created_at) VALUES (?, 'user', ?, 'email', ?)",
@@ -1264,8 +1272,8 @@ export class CompanyDO extends DurableObject<Env> {
 
     // Fetch billing status
     const companyRow = await this.env.DB.prepare(
-      `SELECT user_id FROM company WHERE id = ?`
-    ).bind(companyId).first<{ user_id: string }>();
+      `SELECT user_id, active FROM company WHERE id = ?`
+    ).bind(companyId).first<{ user_id: string; active: number | null }>();
 
     const billingRow = companyRow ? await this.env.DB.prepare(
       `SELECT task_credits, tasks_used, subscription_status FROM user_billing WHERE user_id = ?`
@@ -1273,6 +1281,11 @@ export class CompanyDO extends DurableObject<Env> {
 
     const subscriptionActive = billingRow?.subscription_status === "active";
     const taskCreditsRemaining = (billingRow?.task_credits ?? 50) - (billingRow?.tasks_used ?? 0);
+
+    // A subscriber's inactive company (see plan.ts): nothing runs, no AI
+    // call, no credit, and no new alarm. Making it active (or leaving the
+    // subscription) wakes it through /wake.
+    if (subscriptionActive && companyRow && companyRow.active !== 1) return;
 
     // A redone setup only runs after the owner came back (see /data). Setup
     // tasks restarted without that go back to failed, without an AI call.

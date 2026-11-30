@@ -456,17 +456,17 @@ export async function connectDomain(
 }
 
 /** Daily: release domains of deleted companies, of companies no longer
- *  covered by an active subscription (or over the subscribed company
- *  count), and domains that never went live within 7 days. */
+ *  covered by an active subscription, and domains that never went live
+ *  within 7 days. A subscriber's inactive company (see plan.ts) keeps its
+ *  domain: its website stays online, and it can't connect a new one. */
 export async function sweepDomains(env: Env): Promise<void> {
   const { results } = await env.DB.prepare(
-    `SELECT d.*, c.user_id AS owner_id, b.subscription_status AS sub_status, b.subscribed_company_count AS sub_count
+    `SELECT d.*, c.user_id AS owner_id, b.subscription_status AS sub_status
      FROM custom_domain d
      LEFT JOIN "company" c ON c.id = d.company_id
      LEFT JOIN user_billing b ON b.user_id = c.user_id`
-  ).all<CustomDomainRow & { owner_id: string | null; sub_status: string | null; sub_count: number | null }>();
+  ).all<CustomDomainRow & { owner_id: string | null; sub_status: string | null }>();
 
-  const orderCache = new Map<string, string[]>();
   let released = 0;
   for (const row of results) {
     let target: CustomDomainRow = row;
@@ -475,17 +475,6 @@ export async function sweepDomains(env: Env): Promise<void> {
     // past_due: Stripe is still retrying the payment, keep the domain until
     // the subscription is really deleted (that webhook releases it)
     else if (row.sub_status !== "active" && row.sub_status !== "past_due") reason = "not subscribed";
-    else {
-      let order = orderCache.get(row.owner_id);
-      if (!order) {
-        const { results: owned } = await env.DB.prepare(`SELECT id FROM "company" WHERE user_id = ? ORDER BY created_at ASC`)
-          .bind(row.owner_id)
-          .all<{ id: string }>();
-        order = owned.map((c) => c.id);
-        orderCache.set(row.owner_id, order);
-      }
-      if (order.indexOf(row.company_id) >= (row.sub_count ?? 0)) reason = "over company limit";
-    }
     if (!reason && !row.active_at && Date.now() - Date.parse(row.created_at) > PENDING_MAX_MS) {
       // Re-read first: the stored status may be older than the real one
       const fresh = await refreshDomain(env, row, true);

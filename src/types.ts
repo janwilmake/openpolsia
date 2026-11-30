@@ -33,6 +33,8 @@ export interface Company {
   method: string;
   source_input: string | null;
   created_at: string;
+  /** 1 = covered by the owner's subscription (see plan.ts); ignored without one */
+  active?: number | null;
 }
 
 export function escapeHtml(str: string) {

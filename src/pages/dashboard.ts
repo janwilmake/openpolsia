@@ -39,7 +39,7 @@ function domainStatus(d: any): { label: string; badge: string } {
 
 /** "Use your own domain" part of the Website card. The client re-renders it
  *  with renderDomainBox() (keep both in sync). */
-function domainBox(domain: any, eligible: boolean): string {
+function domainBox(domain: any, eligible: boolean, inactive = false): string {
   const btn = "font-size:12px;color:#666;cursor:pointer;text-decoration:underline;margin-right:12px";
   let inner: string;
   if (domain) {
@@ -62,14 +62,16 @@ function domainBox(domain: any, eligible: boolean): string {
     inner += (domain.errors || []).map((e: string) => `<div class="item-meta" style="color:#c0392b">${escapeHtml(e)}</div>`).join("");
     inner += `<div style="margin-top:6px"><a onclick="checkDomain()" style="${btn}">Check again</a><a onclick="removeDomain()" style="${btn}">Remove</a></div>`;
   } else if (!eligible) {
-    inner = `<div class="item-meta">Use your own domain: available on the Company plan. <a href="/pricing" style="color:inherit">See pricing</a></div>`;
+    inner = inactive
+      ? `<div class="item-meta">Use your own domain: available once this company is active.</div>`
+      : `<div class="item-meta">Use your own domain: available on the Company plan. <a href="/pricing" style="color:inherit">See pricing</a></div>`;
   } else {
     inner = `<a onclick="toggleDomainForm()" style="${btn}">Use your own domain</a>`;
   }
   return inner + `<div id="domain-msg" class="item-meta" style="color:#c0392b"></div>`;
 }
 
-function websiteCard(site: any, href: string, label: string, companyId: string, domain?: any, domainEligible?: boolean): string {
+function websiteCard(site: any, href: string, label: string, companyId: string, domain?: any, domainEligible?: boolean, inactive = false): string {
   const s = site || { visitors: 0, views: 0, signups: 0, totalLeads: 0, referrers: [], recentLeads: [] };
   const stat = (n: number, l: string) =>
     `<div style="flex:1"><div style="font-size:20px;font-weight:700">${n}</div><div style="font-size:11px;color:#888">${l}</div></div>`;
@@ -88,7 +90,7 @@ function websiteCard(site: any, href: string, label: string, companyId: string, 
   const csv = s.totalLeads > 0 ? `<a href="/api/company/${companyId}/site/leads.csv" class="show-all">Download all (${s.totalLeads}) →</a>` : "";
   return `<div class="section website-card"><h3>Website ${csv}</h3>
     <div class="section-item"><a href="${href}" target="_blank" class="item-link">${label}</a></div>
-    <div class="section-item" id="domain-box" data-eligible="${domainEligible ? "1" : "0"}" data-domain="${escapeHtml(JSON.stringify(domain || null))}">${domainBox(domain || null, !!domainEligible)}</div>
+    <div class="section-item" id="domain-box" data-eligible="${domainEligible ? "1" : "0"}" data-inactive="${inactive ? "1" : "0"}" data-domain="${escapeHtml(JSON.stringify(domain || null))}">${domainBox(domain || null, !!domainEligible, inactive)}</div>
     <div class="section-item"><div style="display:flex;gap:8px;text-align:center">${stat(s.visitors, "visitors")}${stat(s.views, "page views")}${stat(s.signups, "sign-ups")}</div><div class="item-meta" style="text-align:center;margin-top:4px">last 7 days</div>${refs}</div>
     ${leads || `<div class="section-item" style="color:#aaa">No sign-ups yet. Share your website to get the first ones.</div>`}
   </div>`;
@@ -99,7 +101,11 @@ export interface BillingData {
   taskCredits: number;
   tasksUsed: number;
   subscribedCompanyCount: number;
+  /** When the founder can next swap their active company (ISO), or null */
+  nextSwitchAt?: string | null;
 }
+
+const plural = (n: number) => `${n} ${n === 1 ? "company" : "companies"}`;
 
 export function dashboardHTML(
   userName: string,
@@ -114,30 +120,56 @@ export function dashboardHTML(
   const protocol = isLocal ? "http" : "https";
   const eName = escapeHtml(userName);
 
-  // Determine if selected company is over the subscription limit
-  // Companies ordered by created_at ASC; index >= subscribedCompanyCount means over limit
+  // Subscribers choose which companies their plan covers (company.active,
+  // see plan.ts). An inactive company keeps its website and apps online,
+  // but the AI doesn't work on it and the chat is off. Free plan: n/a.
   const subscribedCount = billing?.subscribedCompanyCount ?? 0;
   const isSubscribed = billing?.hasActiveSubscription ?? false;
-  let selectedCompanyOverLimit = false;
-  if (isSubscribed && selectedCompany) {
-    const sortedByCreation = [...companies].sort(
-      (a, b) => a.created_at.localeCompare(b.created_at)
-    );
-    const idx = sortedByCreation.findIndex((c) => c.id === selectedCompany.id);
-    selectedCompanyOverLimit = idx >= subscribedCount;
-  }
+  const selectedInactive = isSubscribed && !!selectedCompany && selectedCompany.active !== 1;
+  const activeCompanies = companies.filter((c) => c.active === 1);
+  const freeSlot = activeCompanies.length < subscribedCount;
+  const nextSwitch = billing?.nextSwitchAt || null;
 
-  const atCompanyLimit = isSubscribed && companies.length >= subscribedCount;
   const companySwitcher =
     companies.length > 0
-      ? `<select id="company-select" onchange="switchCompany(this.value)">
-        ${companies.map((c) => `<option value="${escapeHtml(c.id)}" ${selectedCompany && c.id === selectedCompany.id ? "selected" : ""}>${escapeHtml(c.name)}</option>`).join("")}
+      ? `<select id="company-select" onchange="switchCompany(this.value)" aria-label="Company">
+        ${companies.map((c) => `<option value="${escapeHtml(c.id)}" ${selectedCompany && c.id === selectedCompany.id ? "selected" : ""}>${isSubscribed ? (c.active === 1 ? "● " : "○ ") : ""}${escapeHtml(c.name)}${isSubscribed && c.active !== 1 ? " (inactive)" : ""}</option>`).join("")}
       </select>
-      ${atCompanyLimit
-        ? `<a onclick="openBillingModal()" class="topbar-btn" title="Upgrade to add more companies">+ New</a>`
-        : `<a href="/new" class="topbar-btn" title="New company">+ New</a>`}
+      <a href="/new" class="topbar-btn" title="New company">+ New</a>
       <a onclick="deleteCompany()" class="topbar-btn topbar-delete" title="Delete company">&times;</a>`
       : "";
+
+  const setupWaiting = selectedInactive && (companyData?.tasks || []).some((t: any) => t.setup === 1 && t.status === "todo");
+  const eSelName = selectedCompany ? escapeHtml(selectedCompany.name) : "";
+  const inactiveBanner = selectedInactive
+    ? `<div class="inactive-banner" role="status">
+    <div class="inactive-text"><strong>This company is inactive.</strong> Your plan covers ${plural(subscribedCount)}.${setupWaiting ? " Its setup starts when you make it active." : ""} Its website and apps stay online; the AI doesn&#39;t work on it and the chat is off.</div>
+    <div class="inactive-actions"><button type="button" class="billing-btn billing-btn-sm" onclick="openActivateModal()">Make active</button><button type="button" class="card-btn" onclick="openBillingModal()">Add a company to my plan</button></div>
+  </div>`
+    : "";
+  const localTime = (iso: string) => `<span class="local-time" data-at="${escapeHtml(iso)}">${escapeHtml(iso.slice(0, 16).replace("T", " "))} UTC</span>`;
+  const activateModal = selectedInactive
+    ? `<div class="modal-overlay" id="activate-modal" style="display:none" onclick="if(event.target===this)closeActivateModal()">
+    <div class="modal-box">
+      <div class="modal-header">
+        <h2 style="font-family:Georgia,serif;font-size:22px;font-weight:700">Make ${eSelName} active</h2>
+        <button class="chat-close" onclick="closeActivateModal()" aria-label="Close">&times;</button>
+      </div>
+      <div class="modal-body">
+        ${freeSlot
+          ? `<p class="modal-text">Your plan has a free slot: ${eSelName} becomes active right away and the AI starts working on it.</p>`
+          : `<p class="modal-text">Your plan covers ${plural(subscribedCount)} and ${subscribedCount === 1 ? "it is" : "they are all"} active. Pick one to pause; its website and apps stay online.</p>
+        <div class="activate-list">${activeCompanies
+          .map((c, i) => `<label><input type="radio" name="replace-company" value="${escapeHtml(c.id)}"${i === 0 ? " checked" : ""}${nextSwitch ? " disabled" : ""}> ${escapeHtml(c.name)}</label>`)
+          .join("")}</div>
+        <p class="modal-note">You can switch once a day. ${nextSwitch ? `Next switch possible: ${localTime(nextSwitch)}.` : "After this switch, the next one is possible in 24 hours."}</p>`}
+        <button type="button" id="activate-btn" class="billing-btn" style="width:100%;padding:12px" onclick="submitActivate()"${!freeSlot && nextSwitch ? " disabled" : ""}>Make active</button>
+        <div id="activate-msg" class="card-error" style="display:none"></div>
+        <div class="modal-note" style="text-align:center">Or <a onclick="closeActivateModal();openBillingModal()" style="cursor:pointer;text-decoration:underline">add a company to your plan</a>.</div>
+      </div>
+    </div>
+  </div>`
+    : "";
 
   const cIdSafe = selectedCompany ? escapeHtml(selectedCompany.id) : "";
 
@@ -152,7 +184,7 @@ export function dashboardHTML(
     <main class="mid" id="dashboard-content">
       <div class="mid-box" id="needs-you-box">${needsYouBoxHTML(companyData.cards)}</div>
       <div class="mid-box" id="cards-box">
-              ${websiteCard(companyData.site, `${protocol}://${escapeHtml(selectedCompany.slug)}.${baseDomain}`, `${escapeHtml(selectedCompany.slug)}.${baseDomain}`, cIdSafe, companyData.customDomain, !!billing?.hasActiveSubscription && !selectedCompanyOverLimit)}
+              ${websiteCard(companyData.site, `${protocol}://${escapeHtml(selectedCompany.slug)}.${baseDomain}`, `${escapeHtml(selectedCompany.slug)}.${baseDomain}`, cIdSafe, companyData.customDomain, isSubscribed && !selectedInactive, selectedInactive)}
               ${appsCardHTML(companyData.apps, protocol, baseDomain, selectedCompany.slug)}
               ${reposHTML(companyData.repos)}
               ${billing && !billing.hasActiveSubscription ? `
@@ -189,9 +221,9 @@ export function dashboardHTML(
       <button class="chat-close" onclick="toggleChat()" aria-label="Close chat">&times;</button>
     </div>
     <div class="chat-messages" id="chat-messages"></div>
-    ${selectedCompanyOverLimit ? `
-    <div style="padding:12px 20px;border-top:1px solid #ddd;font-size:13px;color:#888;text-align:center">
-      Chat disabled — this company exceeds your subscription limit. <a onclick="manageSubscription()" style="color:inherit;cursor:pointer;text-decoration:underline">Upgrade</a>
+    ${selectedInactive ? `
+    <div class="chat-input-area">
+      <div class="chat-inactive">This company is inactive, so the chat is off. <a onclick="openActivateModal()">Make it active</a> or <a onclick="openBillingModal()">add a company to your plan</a>.</div>
     </div>` : `
     <div class="chat-input-area">
       <div class="chat-input-wrap">
@@ -460,6 +492,8 @@ export function dashboardHTML(
       .chat-header { padding: 12px 16px; }
       .chat-header .chat-close { display: inline-block; }
       .topbar { padding: 10px 16px; }
+      .topbar h1 { font-size: 22px; }
+      .topbar-right span { display: none; }
     }
     .chat-close {
       background: none;
@@ -680,6 +714,21 @@ export function dashboardHTML(
 ${NEEDS_YOU_CSS}
 ${REPOS_CSS}
 ${SIDE_PANEL_CSS}
+    .inactive-banner { flex: none; display: flex; align-items: center; justify-content: space-between; gap: 12px 20px; flex-wrap: wrap; padding: 10px 24px; background: #fff4e5; color: #5c3b00; border-bottom: 1px solid #f0d9b5; font: 13px/1.5 -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif; }
+    .inactive-text { flex: 1 1 320px; }
+    .inactive-actions { display: flex; gap: 8px; flex-wrap: wrap; }
+    .inactive-actions .card-btn { padding: 6px 12px; }
+    .chat-inactive { width: 100%; max-width: 780px; margin: 0 auto; padding: 12px 16px; border: 1px solid #f0d9b5; border-radius: 12px; background: #fff4e5; color: #5c3b00; font: 14px/1.5 -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif; }
+    .chat-inactive a { color: inherit; font-weight: 600; text-decoration: underline; cursor: pointer; }
+    .modal-text { font-size: 14px; line-height: 1.5; margin-bottom: 14px; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif; }
+    .modal-note { font-size: 12px; color: var(--muted); line-height: 1.5; margin: 10px 0; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif; }
+    .activate-list { display: flex; flex-direction: column; gap: 8px; margin-bottom: 8px; font: 14px -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif; }
+    .activate-list label { display: flex; gap: 8px; align-items: center; padding: 8px 10px; border: 1px solid var(--line); border-radius: 6px; cursor: pointer; }
+    .billing-btn:disabled { opacity: 0.5; cursor: default; }
+    @media (max-width: 899px) { .inactive-banner { padding: 10px 16px; } }
+    @media (prefers-color-scheme: dark) {
+      .inactive-banner, .chat-inactive { background: #2b2113; color: #f3d9a4; border-color: #4a3a1f; }
+    }
   </style>
 </head>
 <body${hasLayout ? ' class="has-layout"' : ""}>
@@ -694,11 +743,13 @@ ${SIDE_PANEL_CSS}
     </div>
   </div>
 
+  ${inactiveBanner}
   ${hasLayout ? `<div class="layout" id="layout">
     ${companySection}
     ${chatHTML}
   </div>` : `<div class="container">${companySection}</div>`}
 
+${activateModal}
   <!-- Billing Modal -->
   <div class="modal-overlay" id="billing-modal" style="display:none" onclick="if(event.target===this)closeBillingModal()">
     <div class="modal-box">
@@ -729,12 +780,12 @@ ${SIDE_PANEL_CSS}
       </div>
       <div class="modal-body" id="billing-modal-upgrade" style="display:none">
         <div style="margin-bottom:16px">
-          <div style="font-size:15px;margin-bottom:8px"><strong>Company limit reached</strong></div>
-          <div style="font-size:13px;color:#666;margin-bottom:12px">You're subscribed to <strong>${subscribedCount}</strong> ${subscribedCount === 1 ? 'company' : 'companies'} but have <strong>${companies.length}</strong>. Increase your plan to add more.</div>
+          <div style="font-size:15px;margin-bottom:8px"><strong>Add a company to your plan</strong></div>
+          <div style="font-size:13px;color:#666;margin-bottom:12px">Your plan covers <strong>${plural(subscribedCount)}</strong> and you have <strong>${companies.length}</strong>.${selectedInactive ? ` The new slot goes to ${eSelName}.` : ""} $50/mo per company.</div>
           <div style="display:flex;align-items:center;gap:12px">
             <label style="font-size:13px">New company count:</label>
             <select id="upgrade-qty" style="padding:6px 10px;border:1px solid #ccc;border-radius:4px;font-size:14px">
-              ${[2, 3, 5, 10, 15, 20].filter(n => n > subscribedCount).map(n => `<option value="${n}"${n === companies.length + 1 ? ' selected' : ''}>${n} companies</option>`).join('')}
+              ${Array.from({ length: 10 }, (_, i) => subscribedCount + 1 + i).filter((n) => n <= 100).map((n) => `<option value="${n}"${n === subscribedCount + 1 ? ' selected' : ''}>${n} companies</option>`).join('')}
             </select>
           </div>
         </div>
@@ -754,7 +805,7 @@ ${SIDE_PANEL_CSS}
     var COMPANY_SLUG = '${selectedCompany ? escapeHtml(selectedCompany.slug) : ""}';
     var BASE_DOMAIN = '${baseDomain}';
     var PROTOCOL = '${protocol}';
-    var COMPANY_OVER_LIMIT = ${selectedCompanyOverLimit ? "true" : "false"};
+    var COMPANY_INACTIVE = ${selectedInactive ? "true" : "false"};
 
     // Desktop: the chat is always visible. Small screens: the Chat button
     // opens it full screen, the close button hides it again.
@@ -801,12 +852,12 @@ ${SIDE_PANEL_CSS}
     }
 
     var IS_SUBSCRIBED = ${isSubscribed ? "true" : "false"};
-    var AT_COMPANY_LIMIT = ${atCompanyLimit ? "true" : "false"};
+
 
     function openBillingModal() {
       document.getElementById('billing-modal').style.display = 'flex';
-      if (IS_SUBSCRIBED && AT_COMPANY_LIMIT) {
-        document.getElementById('billing-modal-title').textContent = 'Upgrade your plan';
+      if (IS_SUBSCRIBED) {
+        document.getElementById('billing-modal-title').textContent = 'Add a company to your plan';
         document.getElementById('billing-modal-new').style.display = 'none';
         document.getElementById('billing-modal-upgrade').style.display = 'block';
       } else {
@@ -879,7 +930,7 @@ ${SIDE_PANEL_CSS}
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         credentials: 'include',
-        body: JSON.stringify({ quantity: qty }),
+        body: JSON.stringify({ quantity: qty, activateCompanyId: COMPANY_INACTIVE ? COMPANY_ID : undefined }),
       }).then(function(r) { return r.json(); })
         .then(function(data) {
           if (data.ok) {
@@ -894,6 +945,46 @@ ${SIDE_PANEL_CSS}
           btn.disabled = false;
           alert('Network error');
         });
+    }
+
+    // --- Active / inactive company (see plan.ts) ---
+    function openActivateModal() {
+      var m = document.getElementById('activate-modal');
+      if (m) m.style.display = 'flex';
+    }
+    function closeActivateModal() {
+      var m = document.getElementById('activate-modal');
+      if (m) m.style.display = 'none';
+    }
+    function activateMsg(html) {
+      var e = document.getElementById('activate-msg');
+      if (!e) return;
+      e.innerHTML = html || '';
+      e.style.display = html ? '' : 'none';
+      paintLocalTimes(e);
+    }
+    function submitActivate() {
+      var btn = document.getElementById('activate-btn');
+      var picked = document.querySelector('input[name="replace-company"]:checked');
+      if (!btn || !COMPANY_ID) return;
+      btn.disabled = true;
+      btn.textContent = 'Working...';
+      activateMsg('');
+      fetch('/api/companies/' + COMPANY_ID + '/activate', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        body: JSON.stringify(picked ? { replaceCompanyId: picked.value } : {})
+      }).then(function(r) { return r.json().catch(function() { return {}; }).then(function(j) { return { ok: r.ok, j: j }; }); })
+        .then(function(res) {
+          if (res.ok) { window.location.reload(); return; }
+          btn.disabled = false;
+          btn.textContent = 'Make active';
+          var j = res.j || {};
+          activateMsg(sideEsc(j.error || 'Something went wrong, please try again.')
+            + (j.nextSwitchAt ? ' Next switch possible: <span class="local-time" data-at="' + sideEsc(j.nextSwitchAt) + '">' + sideEsc(String(j.nextSwitchAt).slice(0, 16).replace('T', ' ')) + ' UTC</span>.' : ''));
+        })
+        .catch(function() { btn.disabled = false; btn.textContent = 'Make active'; activateMsg('Network error, please try again.'); });
     }
 
     function manageSubscription() {
@@ -987,7 +1078,7 @@ ${SIDE_PANEL_CSS}
     var isSending = false;
 
     function sendMessage() {
-      if (COMPANY_OVER_LIMIT) return;
+      if (COMPANY_INACTIVE) return;
       var input = document.getElementById('chat-input');
       var text = input.value.trim();
       if (!text || !COMPANY_ID || isSending) return;
@@ -1188,7 +1279,7 @@ ${SIDE_PANEL_SCRIPT}
       var box = document.getElementById('domain-box');
       var d = null;
       try { d = box ? JSON.parse(box.getAttribute('data-domain') || 'null') : null; } catch (e) {}
-      return { eligible: !!box && box.getAttribute('data-eligible') === '1', domain: d, formOpen: false, busy: false, msg: '' };
+      return { eligible: !!box && box.getAttribute('data-eligible') === '1', inactive: !!box && box.getAttribute('data-inactive') === '1', domain: d, formOpen: false, busy: false, msg: '' };
     })();
 
     function domainStatus(d) {
@@ -1224,7 +1315,9 @@ ${SIDE_PANEL_SCRIPT}
         html += '<div style="margin-top:6px">' + (s.busy ? '<span class="item-meta">Working...</span>'
           : '<a onclick="checkDomain()" style="' + btn + '">Check again</a><a onclick="removeDomain()" style="' + btn + '">Remove</a>') + '</div>';
       } else if (!s.eligible) {
-        html = '<div class="item-meta">Use your own domain: available on the Company plan. <a href="/pricing" style="color:inherit">See pricing</a></div>';
+        html = s.inactive
+          ? '<div class="item-meta">Use your own domain: available once this company is active.</div>'
+          : '<div class="item-meta">Use your own domain: available on the Company plan. <a href="/pricing" style="color:inherit">See pricing</a></div>';
       } else if (s.formOpen) {
         html = '<div style="font-size:13px;margin-bottom:6px">Use your own domain</div>'
           + '<div style="display:flex;gap:6px"><input id="domain-input" type="text" placeholder="www.mybusiness.com" maxlength="253" autocomplete="off" spellcheck="false"'
@@ -1380,6 +1473,7 @@ ${SIDE_PANEL_SCRIPT}
       };
     }
 
+    paintLocalTimes(document.getElementById('activate-modal'));
     loadChat();
     connectSSE();
   </script>
