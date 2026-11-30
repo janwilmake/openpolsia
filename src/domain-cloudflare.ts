@@ -11,15 +11,23 @@
 //    for the domain are that zone's nameservers: anyone can add any domain
 //    to their own Cloudflare account as a pending zone, so having the zone
 //    alone proves nothing. Then look at the records at the website address
-//    and the bare domain. Records of ours are kept; any other A/AAAA/CNAME
-//    there is NOT replaced silently: the token goes into a new 10-minute
-//    state row (AES-GCM encrypted) and the founder sees what's there and
-//    decides (Replace, or Keep: then only the names that are free get ours).
+//    and the bare domain. Records of ours are kept. A read-only record (a
+//    Worker's custom domain: Cloudflare manages it, meta.read_only) is never
+//    touched: that name is "locked" and the founder is told where to remove
+//    it. Any other A/AAAA/CNAME there is NOT replaced silently: the token
+//    goes into a new 10-minute state row (AES-GCM encrypted) and the founder
+//    sees what's there and decides (Replace, or Keep: then only the names
+//    that are free get ours).
 // 3. Create CNAME www -> fallback.openpolsia.com and CNAME @ -> the same
 //    (Cloudflare flattens it), DNS only, comment "OpenPolsia"; when
 //    replacing, the old record goes only right before ours is made, and comes
 //    back if ours fails. Mark the domain proven, create the custom hostnames
-//    (www and the bare domain, which redirects to www).
+//    (www and the bare domain, which redirects to www; a bare domain whose
+//    record stays someone else's is not used).
+// 4. When Cloudflare refuses (or a name is locked), the founder sees
+//    Cloudflare's own words (cleaned, short) and "Try again": the token waits
+//    encrypted in a "retry" state row (10 minutes), so trying again needs no
+//    new sign-in; after that a new sign-in.
 // The token is never stored in plain text, logged or returned; it's revoked
 // (best effort) when the records are done or the state row expires.
 // OAuth access tokens are sent like API tokens (Authorization: Bearer) to
@@ -30,7 +38,7 @@ import { CNAME_TARGET } from "./domain-guide";
 import { findZone } from "./domain-dns";
 import { detectProvider } from "./domain-guide";
 import { refreshDomain } from "./domains";
-import { addBareDomain, appOf, bareOf, envOf, getAppDomain, markAliasVerified, getAlias, type DomainEnv, type DomainRow } from "./domain-setup";
+import { addBareDomain, appOf, bareOf, envOf, getAppDomain, markAliasVerified, getAlias, releaseAlias, type DomainEnv, type DomainRow } from "./domain-setup";
 
 const AUTHORIZE_URL = "https://dash.cloudflare.com/oauth2/auth";
 const TOKEN_URL = "https://dash.cloudflare.com/oauth2/token";
@@ -39,7 +47,7 @@ const API = "https://api.cloudflare.com/client/v4";
 const SCOPES = "zone.read dns.write";
 const STATE_TTL_MS = 10 * 60_000;
 
-/** Result codes in the redirect back to the dashboard (the panel has the words). */
+/** Result codes in the redirect back to the domain page (the page has the words). */
 export type CfResultCode =
   | "done"
   | "kept"
@@ -51,7 +59,14 @@ export type CfResultCode =
   | "zone_not_active"
   | "token_failed"
   | "records_failed"
+  /** The website address is attached to a Worker (read-only record): nothing changed */
+  | "worker_domain"
+  /** The website address is done; the bare domain is attached to a Worker */
+  | "worker_bare"
   | "failed";
+
+/** Results after which "Try again" can reuse the token (a "retry" state). */
+const RETRYABLE = new Set<CfResultCode>(["records_failed", "worker_domain", "worker_bare"]);
 
 // --- Small crypto helpers ---
 
@@ -116,10 +131,18 @@ function origin(env: Env): string {
 export function redirectUri(env: Env): string {
   return origin(env) + "/api/domains/cloudflare/callback";
 }
-function backToDashboard(env: Env, companyId: string, app: string, domainEnv: DomainEnv, code: CfResultCode, state?: string): string {
-  const q = new URLSearchParams({ domain_cf: code, app, env: domainEnv });
+/** The app's domain page, with the result (and a waiting question's state). */
+export function domainPageUrl(base: string, companyId: string, app: string, domainEnv: DomainEnv, code?: CfResultCode, state?: string): string {
+  const q = new URLSearchParams({ app });
+  if (code) {
+    q.set("env", domainEnv);
+    q.set("domain_cf", code);
+  }
   if (state) q.set("state", state);
-  return `${origin(env)}/dashboard/${encodeURIComponent(companyId)}?${q}`;
+  return `${base}/dashboard/${encodeURIComponent(companyId)}/domain?${q}`;
+}
+function backToDashboard(env: Env, companyId: string, app: string, domainEnv: DomainEnv, code: CfResultCode, state?: string): string {
+  return domainPageUrl(origin(env), companyId, app, domainEnv, code, state);
 }
 
 // --- State rows ---
@@ -131,7 +154,9 @@ interface StateRow {
   app_name: string;
   env: DomainEnv;
   hostname: string;
-  purpose: "authorize" | "replace";
+  /** authorize: before Cloudflare; replace: asking the founder; retry:
+   *  Cloudflare refused, the token waits for "Try again" */
+  purpose: "authorize" | "replace" | "retry";
   verifier: string | null;
   token_enc: string | null;
   data: string | null;
@@ -201,6 +226,9 @@ interface DnsRecord {
   content: string;
   proxied?: boolean;
   ttl?: number;
+  /** Set by Cloudflare: read_only for records another product manages (a
+   *  Worker's custom domain has origin_worker_id too) */
+  meta?: { read_only?: boolean; origin_worker_id?: string } | null;
 }
 
 /** A record at one of our names that is in the way (shown to the founder;
@@ -224,10 +252,36 @@ interface Plan {
   /** Our records that are proxied (orange cloud): set to DNS only */
   unproxy: string[];
   conflicts: Conflict[];
+  /** Names with a read-only record (a Worker's custom domain): never touched */
+  locked?: string[];
 }
 
 const isOurs = (r: DnsRecord) => r.type === "CNAME" && r.content.toLowerCase().replace(/\.$/, "") === CNAME_TARGET;
+const isAddress = (r: { type: string }) => r.type === "A" || r.type === "AAAA" || r.type === "CNAME";
 const cleanNs = (n: string) => String(n || "").trim().toLowerCase().replace(/\.$/, "");
+
+/** A record Cloudflare doesn't let anyone edit or delete (a Worker's custom
+ *  domain, or another product's): we leave it and say where it comes from. */
+export function isLockedRecord(r: { meta?: { read_only?: boolean; origin_worker_id?: string } | null }): boolean {
+  return !!r.meta && (r.meta.read_only === true || (typeof r.meta.origin_worker_id === "string" && r.meta.origin_worker_id !== ""));
+}
+
+/** Cloudflare's refusal says the record is read-only or managed elsewhere
+ *  (a Worker's custom domain). */
+export function isLockedError(message: string): boolean {
+  return /read[\s_-]?only|managed by|origin[\s_]worker|workers? custom domain/i.test(message || "");
+}
+
+/** Cloudflare's error text, safe to show: one line, no markup or control
+ *  characters, at most 160 characters. Still untrusted (escaped on render). */
+export function cleanCfMessage(message: unknown): string {
+  return String(message ?? "")
+    .replace(/<[^>]*>/g, " ")
+    .replace(/[\u0000-\u001f\u007f-\u009f<>]/g, " ")
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, 160);
+}
 
 /** The domain really runs on this zone: the zone is active, and every
  *  nameserver the internet uses for the domain (over DNS-over-HTTPS) is one
@@ -245,7 +299,7 @@ export async function usesCloudflare(hostname: string): Promise<boolean> {
   return z.found && detectProvider(z.nameservers) === "cloudflare";
 }
 
-async function planRecords(token: string, row: DomainRow): Promise<{ ok: true; plan: Plan } | { ok: false; code: CfResultCode }> {
+async function planRecords(token: string, row: DomainRow): Promise<{ ok: true; plan: Plan } | { ok: false; code: CfResultCode; error?: string }> {
   const live = await findZone(row.zone || row.hostname);
   const zone = live.zone;
   const zones = await cfApi<{ id: string; name: string; status?: string; name_servers?: string[] }[]>(
@@ -253,17 +307,17 @@ async function planRecords(token: string, row: DomainRow): Promise<{ ok: true; p
     "GET",
     `/zones?name=${encodeURIComponent(zone)}&per_page=5`
   );
-  if (!zones.ok) return { ok: false, code: zones.status === 401 || zones.status === 403 ? "zone_not_found" : "failed" };
+  if (!zones.ok) return { ok: false, code: zones.status === 401 || zones.status === 403 ? "zone_not_found" : "failed", error: cleanCfMessage(zones.message) };
   const z = zones.result.find((x) => String(x.name).toLowerCase() === zone);
   if (!z) return { ok: false, code: "zone_not_found" };
   // In the account, but not what the internet uses: nothing is created
   if (!live.found || !zoneIsProof(z, live.nameservers)) return { ok: false, code: "zone_not_active" };
   const bare = bareOf({ hostname: row.hostname, zone, env: row.env });
   const names = bare ? [row.hostname, bare] : [row.hostname];
-  const plan: Plan = { zoneId: z.id, zone, names, done: [], unproxy: [], conflicts: [] };
+  const plan: Plan = { zoneId: z.id, zone, names, done: [], unproxy: [], conflicts: [], locked: [] };
   for (const name of names) {
     const recs = await cfApi<DnsRecord[]>(token, "GET", `/zones/${encodeURIComponent(z.id)}/dns_records?name=${encodeURIComponent(name)}&per_page=50`);
-    if (!recs.ok) return { ok: false, code: "failed" };
+    if (!recs.ok) return { ok: false, code: "failed", error: cleanCfMessage(recs.message) };
     const atName = recs.result.filter((r) => String(r.name).toLowerCase() === name);
     const ours = atName.find(isOurs);
     if (ours) {
@@ -272,8 +326,14 @@ async function planRecords(token: string, row: DomainRow): Promise<{ ok: true; p
       // Our CNAME plus a leftover A/AAAA can't both exist; nothing else to do
       continue;
     }
+    // A Worker's custom domain (read-only): not ours to replace, not even
+    // with the founder's yes. They remove it in Cloudflare first.
+    if (atName.some((r) => isAddress(r) && isLockedRecord(r))) {
+      plan.locked!.push(name);
+      continue;
+    }
     for (const r of atName) {
-      if (r.type === "A" || r.type === "AAAA" || r.type === "CNAME") {
+      if (isAddress(r)) {
         plan.conflicts.push({
           id: String(r.id).slice(0, 64),
           type: r.type,
@@ -290,63 +350,94 @@ async function planRecords(token: string, row: DomainRow): Promise<{ ok: true; p
 
 const ourRecord = (name: string) => ({ type: "CNAME", name, content: CNAME_TARGET, proxied: false, ttl: 1, comment: "OpenPolsia" });
 
+/** What applyPlan did: the result, Cloudflare's own words when it refused,
+ *  and the names that are locked (a Worker's custom domain). */
+interface Applied {
+  code: CfResultCode;
+  error?: string;
+  locked: string[];
+}
+
 /** Make the records. mode "ask": stop when something is in the way;
  *  "replace": replace what's in the way (the old record is deleted right
  *  before ours is made, and put back if ours fails); "keep": leave what's in
- *  the way and only fill the free names. */
-async function applyPlan(env: Env, token: string, row: DomainRow, plan: Plan, mode: "ask" | "replace" | "keep"): Promise<CfResultCode> {
-  if (plan.conflicts.length && mode === "ask") return "replace";
+ *  the way and only fill the free names. Locked names are never touched:
+ *  the website address locked means nothing is done; the bare domain locked
+ *  means www is done without it. */
+async function applyPlan(env: Env, token: string, row: DomainRow, plan: Plan, mode: "ask" | "replace" | "keep"): Promise<Applied> {
+  const locked = new Set((plan.locked || []).map((n) => n.toLowerCase()));
+  const out = (code: CfResultCode, error?: string): Applied => ({ code, error: error || undefined, locked: [...locked] });
+  if (locked.has(row.hostname)) return out("worker_domain");
+  if (plan.conflicts.length && mode === "ask") return out("replace");
   const zid = encodeURIComponent(plan.zoneId);
   for (const id of plan.unproxy || []) {
     const r = await cfApi(token, "PATCH", `/zones/${zid}/dns_records/${encodeURIComponent(id)}`, { proxied: false });
-    if (!r.ok) return "records_failed";
+    if (!r.ok) return out("records_failed", cleanCfMessage(r.message));
   }
   const ready = new Set(plan.done);
+  const names = plan.names.filter((n) => !locked.has(n));
   const inTheWay = (name: string) => plan.conflicts.filter((c) => c.name.toLowerCase() === name);
+  /** Cloudflare refused for `name`: a read-only record there makes the name
+   *  locked (null: go on without it); anything else is Cloudflare's words. */
+  const refused = (name: string, message: string): string | null => {
+    if (!isLockedError(message)) return cleanCfMessage(message) || "Cloudflare refused the change.";
+    locked.add(name);
+    return null;
+  };
   // Free names first: nothing to undo there
-  for (const name of plan.names) {
+  for (const name of names) {
     if (ready.has(name) || inTheWay(name).length) continue;
     const r = await cfApi(token, "POST", `/zones/${zid}/dns_records`, ourRecord(name));
-    if (!r.ok) return "records_failed";
-    ready.add(name);
+    if (r.ok) {
+      ready.add(name);
+      continue;
+    }
+    const why = refused(name, r.message);
+    if (why !== null) return out("records_failed", why);
+    if (name === row.hostname) return out("worker_domain");
   }
   if (mode === "replace") {
-    for (const name of plan.names) {
+    for (const name of names) {
       const old = inTheWay(name);
-      if (ready.has(name) || !old.length) continue;
+      if (ready.has(name) || locked.has(name) || !old.length) continue;
       // A CNAME can't sit next to other records with the same name, so the
       // old ones go first; when ours then fails, they come back
       const deleted: Conflict[] = [];
-      let failed = false;
+      let failure: string | null = null;
       for (const c of old) {
         const d = await cfApi(token, "DELETE", `/zones/${zid}/dns_records/${encodeURIComponent(c.id)}`);
         if (!d.ok && d.status !== 404) {
-          failed = true;
+          failure = d.message;
           break;
         }
         deleted.push(c);
       }
-      if (!failed) {
+      if (failure === null) {
         const r = await cfApi(token, "POST", `/zones/${zid}/dns_records`, ourRecord(name));
-        failed = !r.ok;
+        if (!r.ok) failure = r.message;
       }
-      if (failed) {
+      if (failure !== null) {
         for (const c of deleted) {
           const back = await cfApi(token, "POST", `/zones/${zid}/dns_records`, { type: c.type, name: c.name, content: c.content, proxied: !!c.proxied, ttl: c.ttl || 1 });
           if (!back.ok) console.log("cloudflare connect: putting an old record back failed", c.type);
         }
-        return "records_failed";
+        const why = refused(name, failure);
+        if (why !== null) return out("records_failed", why);
+        if (name === row.hostname) return out("worker_domain");
+        continue;
       }
       ready.add(name);
     }
   }
   await finish(env, row, plan.zone, ready);
-  return ready.has(row.hostname) && plan.names.every((n) => ready.has(n)) ? "done" : ready.size ? "kept" : "denied";
+  if (ready.has(row.hostname) && names.every((n) => ready.has(n) || locked.has(n))) return out(locked.size ? "worker_bare" : "done");
+  return out(ready.size ? "kept" : "denied");
 }
 
 /** The zone check passed (proof of ownership); the records that point to us
  *  are in `ready`. Mark the domain proven, create or refresh its custom
- *  hostname, and the bare domain's when its record is ours. */
+ *  hostname, and the bare domain's when its record is ours. A bare domain
+ *  whose record stays someone else's (kept, or a Worker's) is not used. */
 async function finish(env: Env, row: DomainRow, zone: string, ready: Set<string>) {
   const now = new Date().toISOString();
   await env.DB.prepare(
@@ -357,11 +448,14 @@ async function finish(env: Env, row: DomainRow, zone: string, ready: Set<string>
   const fresh = (await env.DB.prepare(`SELECT * FROM custom_domain WHERE hostname = ?`).bind(row.hostname).first<DomainRow>())!;
   const refreshed = ((await refreshDomain(env, fresh, true)) as DomainRow | null) || fresh;
   const bare = bareOf({ hostname: refreshed.hostname, zone, env: refreshed.env });
-  if (bare && ready.has(bare)) {
-    const existing = await getAlias(env.DB, refreshed.hostname);
+  if (!bare) return;
+  const existing = await getAlias(env.DB, refreshed.hostname);
+  if (ready.has(bare)) {
     if (existing && !existing.verified_at) await markAliasVerified(env.DB, existing.hostname);
     const r = await addBareDomain(env, { ...refreshed, zone }, { verified: true });
     if (!r.ok) console.log("bare domain after cloudflare connect failed", r.status);
+  } else if (existing && existing.hostname === bare) {
+    await releaseAlias(env, existing, true);
   }
 }
 
@@ -464,38 +558,92 @@ export async function handleCallback(env: Env, url: URL, userId: string): Promis
   }
   if (!token) return back("token_failed");
 
-  const p = await planRecords(token, row);
-  if (!p.ok) {
-    await revokeToken(env, token);
-    return back(p.code);
-  }
-  if (p.plan.conflicts.length) {
-    // Ask first. The token waits (encrypted) for at most 10 minutes.
-    const state = await newState(env, {
-      user_id: userId,
-      company_id: st.company_id,
-      app_name: st.app_name,
-      env: st.env,
-      hostname: row.hostname,
-      purpose: "replace",
-      verifier: null,
-      token_enc: await encryptToken(env, token),
-      data: JSON.stringify(p.plan),
-    });
-    return back("replace", state);
-  }
-  const result = await applyPlan(env, token, row, p.plan, "ask");
-  await revokeToken(env, token);
-  return back(result);
+  const o = await proceed(env, st, token, { mode: "ask" });
+  return back(o.result, o.state);
 }
 
-/** GET /api/domains/cloudflare/replace?state=: what's in the way (no token). */
-export async function replaceInfo(env: Env, userId: string, state: string): Promise<{ hostname: string; conflicts: Conflict[] } | null> {
-  const st = await peekState(env, state, "replace", userId);
+/** What a Cloudflare attempt ended with: the result, and the state of a
+ *  question that waits (replace) or of a "Try again" that can reuse the token. */
+export interface CfOutcome {
+  result: CfResultCode;
+  state?: string;
+  /** Cloudflare's own words (cleaned) when it refused */
+  error?: string;
+  /** Names attached to a Worker (read-only records) */
+  locked?: string[];
+}
+
+type Ctx = Pick<StateRow, "user_id" | "company_id" | "app_name" | "env" | "hostname">;
+
+/** With the founder's token: plan (unless the plan is given), make the
+ *  records, and either keep the token for the next question (replace, or a
+ *  retry after Cloudflare refused) or revoke it. */
+async function proceed(env: Env, ctx: Ctx, token: string, opts: { plan?: Plan; mode: "ask" | "replace" | "keep" }): Promise<CfOutcome> {
+  let keepToken = false;
+  const wait = async (purpose: "replace" | "retry", data: unknown) => {
+    keepToken = true;
+    return newState(env, {
+      user_id: ctx.user_id,
+      company_id: ctx.company_id,
+      app_name: ctx.app_name,
+      env: ctx.env,
+      hostname: ctx.hostname,
+      purpose,
+      verifier: null,
+      token_enc: await encryptToken(env, token),
+      data: JSON.stringify(data),
+    });
+  };
+  try {
+    // The domain must still be this founder's, for the same app
+    const row = await getAppDomain(env.DB, ctx.company_id, ctx.app_name, ctx.env);
+    if (!row || row.hostname !== ctx.hostname) return { result: "expired" };
+    let plan = opts.plan;
+    if (!plan) {
+      const p = await planRecords(token, row);
+      // Cloudflare refused to show the zone or its records: its own words,
+      // and Try again with the same token (a zone problem needs a new sign-in)
+      if (!p.ok && p.code === "failed") {
+        const state = await wait("retry", { result: "failed", error: p.error || null, locked: [] });
+        return { result: "failed", state, error: p.error };
+      }
+      if (!p.ok) return { result: p.code };
+      plan = p.plan;
+    }
+    const applied = await applyPlan(env, token, row, plan, opts.mode);
+    // Ask first. The token waits (encrypted) for at most 10 minutes.
+    if (applied.code === "replace") return { result: "replace", state: await wait("replace", plan) };
+    if (RETRYABLE.has(applied.code)) {
+      const state = await wait("retry", { result: applied.code, error: applied.error || null, locked: applied.locked });
+      return { result: applied.code, state, error: applied.error, locked: applied.locked };
+    }
+    return { result: applied.code };
+  } finally {
+    if (!keepToken) await revokeToken(env, token);
+  }
+}
+
+/** GET /api/domains/cloudflare/pending?state=: the waiting question (no
+ *  token): what's in the way (replace), or what Cloudflare said (retry). */
+export async function pendingInfo(
+  env: Env,
+  userId: string,
+  state: string
+): Promise<{ purpose: "replace" | "retry"; hostname: string; conflicts: Conflict[]; locked: string[]; result?: CfResultCode; error?: string | null } | null> {
+  const st = (await peekState(env, state, "replace", userId)) || (await peekState(env, state, "retry", userId));
   if (!st) return null;
   try {
-    const plan = JSON.parse(st.data || "{}") as Plan;
-    return { hostname: st.hostname, conflicts: (plan.conflicts || []).map(({ type, name, content }) => ({ id: "", type, name, content })) };
+    if (st.purpose === "replace") {
+      const plan = JSON.parse(st.data || "{}") as Plan;
+      return {
+        purpose: "replace",
+        hostname: st.hostname,
+        conflicts: (plan.conflicts || []).map(({ type, name, content }) => ({ id: "", type, name, content })),
+        locked: plan.locked || [],
+      };
+    }
+    const d = JSON.parse(st.data || "{}") as { result?: CfResultCode; error?: string | null; locked?: string[] };
+    return { purpose: "retry", hostname: st.hostname, conflicts: [], locked: d.locked || [], result: d.result || "records_failed", error: d.error ? cleanCfMessage(d.error) : null };
   } catch {
     return null;
   }
@@ -503,23 +651,31 @@ export async function replaceInfo(env: Env, userId: string, state: string): Prom
 
 /** POST /api/domains/cloudflare/replace {state, replace}: the founder's
  *  answer: Replace, or Keep (then only the free names get our record).
- *  Single use: the state (and the token, revoked) are gone afterwards. */
-export async function confirmReplace(env: Env, userId: string, state: string, replace: boolean): Promise<CfResultCode> {
+ *  Single use: the state is gone afterwards (the token is revoked, or waits
+ *  in a new retry state when Cloudflare refused). */
+export async function confirmReplace(env: Env, userId: string, state: string, replace: boolean): Promise<CfOutcome> {
   const st = await takeState(env, state, "replace", userId);
-  if (!st) return "expired";
+  if (!st) return { result: "expired" };
   const token = st.token_enc ? await decryptToken(env, st.token_enc) : null;
-  if (!token) return "expired";
+  if (!token) return { result: "expired" };
+  let plan: Plan;
   try {
-    const row = await getAppDomain(env.DB, st.company_id, st.app_name, st.env);
-    if (!row || row.hostname !== st.hostname) return "expired";
-    let plan: Plan;
-    try {
-      plan = JSON.parse(st.data || "") as Plan;
-    } catch {
-      return "failed";
-    }
-    return await applyPlan(env, token, row, plan, replace ? "replace" : "keep");
-  } finally {
+    plan = JSON.parse(st.data || "") as Plan;
+  } catch {
     await revokeToken(env, token);
+    return { result: "failed" };
   }
+  return proceed(env, st, token, { plan, mode: replace ? "replace" : "keep" });
+}
+
+/** POST /api/domains/cloudflare/retry {state}: "Try again" after Cloudflare
+ *  refused, with the waiting token (no new sign-in). Looks at the records
+ *  afresh, so what the founder changed in Cloudflare counts. "expired": the
+ *  token is gone; the page then starts a new sign-in. */
+export async function retryConnect(env: Env, userId: string, state: string): Promise<CfOutcome> {
+  const st = await takeState(env, state, "retry", userId);
+  if (!st) return { result: "expired" };
+  const token = st.token_enc ? await decryptToken(env, st.token_enc) : null;
+  if (!token) return { result: "expired" };
+  return proceed(env, st, token, { mode: "ask" });
 }

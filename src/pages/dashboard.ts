@@ -2,7 +2,6 @@ import { MARKDOWN_SCRIPT, MARKDOWN_CSS } from "./markdown";
 import { Company, escapeHtml } from "../types";
 import { needsYouHTML, pendingCount, NEEDS_YOU_CSS, NEEDS_YOU_SCRIPT } from "./needs-you";
 import { appsColumnHTML, APPS_SCRIPT, APPS_CSS, type AppsColumnInput } from "./apps-card";
-import { DOMAIN_PANEL_SCRIPT, DOMAIN_PANEL_CSS } from "./domain-panel";
 import { emailBoxHTML, EMAIL_BOX_SCRIPT } from "./email-box";
 import { reposHTML, REPOS_CSS, REPOS_SCRIPT } from "./repos";
 import { sidePanelHTML, SIDE_PANEL_CSS, SIDE_PANEL_SCRIPT } from "./side-panel";
@@ -673,7 +672,6 @@ ${NEEDS_YOU_CSS}
 ${REPOS_CSS}
 ${SECRETS_CSS}
 ${APPS_CSS}
-${DOMAIN_PANEL_CSS}
 ${SIDE_PANEL_CSS}
     .inactive-banner { flex: none; display: flex; align-items: center; justify-content: space-between; gap: 12px 20px; flex-wrap: wrap; padding: 10px 24px; background: #fff4e5; color: #5c3b00; border-bottom: 1px solid #f0d9b5; font: 13px/1.5 -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif; }
     .inactive-text { flex: 1 1 320px; }
@@ -1185,8 +1183,6 @@ ${MARKDOWN_SCRIPT}
 ${NEEDS_YOU_SCRIPT}
     // --- Apps ---
 ${APPS_SCRIPT}
-    // --- Own-domain panels in the app cards ---
-${DOMAIN_PANEL_SCRIPT}
     // --- Email box ---
 ${EMAIL_BOX_SCRIPT}
     // --- Git repos ("Code") ---
@@ -1254,6 +1250,7 @@ ${SIDE_PANEL_SCRIPT}
     paintLocalTimes(document.getElementById('activate-modal'));
     paintLocalTimes(document.getElementById('cards-box'));
     mountAnalyticsPanels(document.getElementById('cards-box'));
+    appsPollDomains();
     loadChat();
     connectSSE();
   </script>

@@ -9,8 +9,10 @@
 //   POST   /api/company/:id/domains/:app/:env/share     -> {url, text}
 //   GET    /api/domains/cloudflare/start?company=&app=&env=
 //   GET    /api/domains/cloudflare/callback
-//   GET    /api/domains/cloudflare/replace?state=       (what's in the way)
-//   POST   /api/domains/cloudflare/replace              {state, replace}
+//   GET    /api/domains/cloudflare/pending?state=       (what's in the way, or what Cloudflare said)
+//   POST   /api/domains/cloudflare/replace              {state, replace} -> {result, state?}
+//   POST   /api/domains/cloudflare/retry                {state} -> {result, state?} (Try again, same token)
+//   GET    /dashboard/:id/domain?app=                   the domain page (domainPage, called by worker.ts)
 // Public (no login; shows only the steps):
 //   GET    /domain-steps/:token, /domain-steps/:token/check
 // :env is "production" or "preview".
@@ -32,12 +34,25 @@ import {
   rowByShareToken,
   shareToken,
   shareView,
+  storedDomainStatuses,
+  type DomainEnv,
   type DomainRow,
 } from "./domain-setup";
 import { guideText } from "./domain-guide";
 import { removeAppDomain } from "./domains";
-import { cloudflareConnectAvailable, confirmReplace, handleCallback, replaceInfo, startConnect, usesCloudflare } from "./domain-cloudflare";
+import {
+  cloudflareConnectAvailable,
+  confirmReplace,
+  domainPageUrl,
+  handleCallback,
+  pendingInfo,
+  retryConnect,
+  startConnect,
+  usesCloudflare,
+  type CfResultCode,
+} from "./domain-cloudflare";
 import { domainStepsNotFound, domainStepsPage } from "./pages/domain-steps";
+import { domainPageHTML } from "./pages/domain-page";
 import { reserveDailyCap, reserveDailyLimit } from "./caps";
 
 type Auth = ReturnType<typeof createAuth>;
@@ -135,22 +150,23 @@ async function cloudflareRoutes(request: Request, env: Env, url: URL, auth: Auth
     return json({ error: "Unauthorized" }, 401);
   }
   const available = cloudflareConnectAvailable(env, session.user.email);
-  const dashboard = (id?: string, code = "failed", app = "site", domainEnv = "production") =>
-    Response.redirect(`${url.origin}/dashboard${id ? "/" + encodeURIComponent(id) : ""}?${new URLSearchParams({ domain_cf: code, app, env: domainEnv })}`, 302);
+  // Back to the app's domain page with the result (the dashboard without a company)
+  const back = (id?: string, code: CfResultCode = "failed", app = "site", domainEnv: DomainEnv = "production") =>
+    Response.redirect(id ? domainPageUrl(url.origin, id, app, domainEnv, code) : `${url.origin}/dashboard?${new URLSearchParams({ domain_cf: code })}`, 302);
 
   if (p === "/api/domains/cloudflare/start" && request.method === "GET") {
     const companyId = url.searchParams.get("company") || "";
     const app = cleanAppName(url.searchParams.get("app"));
     const domainEnv = cleanEnv(url.searchParams.get("env"));
-    if (!app || !domainEnv) return dashboard(companyId);
+    if (!app || !domainEnv) return back();
     const company = await env.DB.prepare(`SELECT * FROM "company" WHERE id = ? AND user_id = ?`).bind(companyId, session.user.id).first<Company>();
-    if (!company) return dashboard();
+    if (!company) return back();
     const plan = await getPlan(env, session.user.id);
-    if (!available || !plan.subscribed || isInactive(plan, company)) return dashboard(company.id, "failed", app, domainEnv);
+    if (!available || !plan.subscribed || isInactive(plan, company)) return back(company.id, "failed", app, domainEnv);
     const row = await getAppDomain(env.DB, company.id, app, domainEnv);
-    if (!row) return dashboard(company.id, "expired", app, domainEnv);
+    if (!row) return back(company.id, "expired", app, domainEnv);
     // Only for domains whose nameservers are Cloudflare's (what the internet uses)
-    if (!(await usesCloudflare(row.zone || row.hostname))) return dashboard(company.id, "not_cloudflare", app, domainEnv);
+    if (!(await usesCloudflare(row.zone || row.hostname))) return back(company.id, "not_cloudflare", app, domainEnv);
     return startConnect(env, session.user.id, row);
   }
   if (p === "/api/domains/cloudflare/callback" && request.method === "GET") {
@@ -158,16 +174,55 @@ async function cloudflareRoutes(request: Request, env: Env, url: URL, auth: Auth
     // is finished (or refused) by handleCallback's own checks
     return Response.redirect(await handleCallback(env, url, session.user.id), 302);
   }
-  if (p === "/api/domains/cloudflare/replace" && request.method === "GET") {
-    const info = await replaceInfo(env, session.user.id, url.searchParams.get("state") || "");
+  // The waiting question (replace) or "Try again" (retry); /replace is the old name
+  if ((p === "/api/domains/cloudflare/pending" || p === "/api/domains/cloudflare/replace") && request.method === "GET") {
+    const info = await pendingInfo(env, session.user.id, url.searchParams.get("state") || "");
     return info ? json(info) : json({ error: "This question expired. Please connect with Cloudflare again." }, 404);
   }
   if (p === "/api/domains/cloudflare/replace" && request.method === "POST") {
     const body = await request.json<{ state?: unknown; replace?: unknown }>().catch(() => ({}) as { state?: unknown; replace?: unknown });
-    const result = await confirmReplace(env, session.user.id, typeof body.state === "string" ? body.state : "", body.replace === true);
-    return json({ result });
+    return json(await confirmReplace(env, session.user.id, typeof body.state === "string" ? body.state : "", body.replace === true));
+  }
+  if (p === "/api/domains/cloudflare/retry" && request.method === "POST") {
+    const body = await request.json<{ state?: unknown }>().catch(() => ({}) as { state?: unknown });
+    return json(await retryConnect(env, session.user.id, typeof body.state === "string" ? body.state : ""));
   }
   return json({ error: "Not found" }, 404);
+}
+
+/** GET /dashboard/:id/domain?app=<name>: the domain page of one app (the
+ *  whole setup: connect, steps, Connect with Cloudflare, preview address,
+ *  share, remove). The caller (worker.ts) has checked the session and that
+ *  the company is this founder's. Unknown app: back to the dashboard. */
+export async function domainPage(env: Env, url: URL, user: { id: string; email?: string | null }, company: Company): Promise<Response> {
+  const app = cleanAppName(url.searchParams.get("app"));
+  const dashboard = Response.redirect(`${url.origin}/dashboard/${encodeURIComponent(company.id)}`, 302);
+  if (!app) return dashboard;
+  const list = (await env.COMPANY_DO.get(env.COMPANY_DO.idFromName(company.id))
+    .fetch(new Request("https://do/apps"))
+    .then((r) => r.json())
+    .catch(() => ({ apps: [] }))) as { apps?: { name: string; kind?: string | null; preview?: unknown }[] };
+  const info = (list.apps || []).find((a) => a && a.name === app) || null;
+  const [production, preview] = await Promise.all([getAppDomain(env.DB, company.id, app, "production"), getAppDomain(env.DB, company.id, app, "preview")]);
+  // Only apps that exist (the website always has its page), or a domain left
+  if (!info && app !== MAIN_APP && !production && !preview) return dashboard;
+  const plan = await getPlan(env, user.id);
+  const inactive = plan.subscribed && isInactive(plan, company);
+  const statuses = (await storedDomainStatuses(env.DB, company.id)).filter((s) => s.app === app);
+  const html = domainPageHTML({
+    company: { id: company.id, name: company.name },
+    app,
+    eligible: plan.subscribed && !inactive,
+    inactive,
+    cloudflare: cloudflareConnectAvailable(env, user.email),
+    production: statuses.find((s) => s.env === "production") || null,
+    preview: statuses.find((s) => s.env === "preview") || null,
+    // A preview address once the app has a preview (or one is connected)
+    showPreview: !!preview || (!!info?.kind && !!info.preview),
+  });
+  return new Response(html, {
+    headers: { "Content-Type": "text/html;charset=utf-8", "Cache-Control": "no-store", "X-Frame-Options": "DENY", "Referrer-Policy": "same-origin" },
+  });
 }
 
 function nonce(): string {
