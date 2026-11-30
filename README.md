@@ -16,6 +16,15 @@ What we build next, and why: [ROADMAP.md](ROADMAP.md).
 
 Known tension: until OpenPolsia handles payments itself (Stripe Connect), founders create their own payment link (Stripe, Gumroad or Lemon Squeezy) and paste it in the chat. That breaks principle 4 a little, but it keeps the path to first revenue to minutes instead of months.
 
+## Git repos (Cloudflare Artifacts)
+
+A company can keep a folder of its files (for example `apps/booking`) in a Git repo: the AI commits after meaningful changes, a restore ("undo") is a card the founder approves, and the dashboard makes read-only clone links that expire. The company's documents stay the source of truth. See `src/repos.ts` and `src/git-pack.ts`.
+
+- One Artifacts namespace, `openpolsia-companies` (the `ARTIFACTS` binding); repo names are `<companyId>--<name>`.
+- Commits are pushed over Git smart HTTP by a small pack writer (`src/git-pack.ts`), because the binding and REST API can read repos but not write files.
+- Limits: 2 repos per free company, 25 per paid company; at most 24 MB and 5,000 files per commit (Artifacts allows 64 MiB per push and 1 GB per repo); clone links last at most 30 days.
+- `wrangler dev` uses the local Artifacts simulator (`"remote": false`, needs Git 2.32+), never the deployed repos.
+
 ## Notes
 
 What makes Polsia so good:

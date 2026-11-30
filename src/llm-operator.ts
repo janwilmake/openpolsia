@@ -55,12 +55,15 @@ import {
 } from "./cards";
 import { addressIn } from "./mail";
 import { generateImage, imageSummary, isImageTitle, IMAGE_TITLE_SQL, MONTHLY_IMAGE_LIMIT } from "./images";
+import { repoTools, reposPromptSection, isRestoreCard, REPO_WRITE_TOOLS } from "./repos";
 
 export interface OperatorContext {
   sql: any;
   db: D1Database;
   /** Workers AI binding, for generateImage */
   ai?: Ai;
+  /** Artifacts binding, for Git repos (see repos.ts) */
+  artifacts?: Artifacts;
   companyId: string;
   companySlug: string;
   resendApiKey: string;
@@ -152,6 +155,8 @@ Any form on the company website with an email field saves sign-ups automatically
 You can create images (logo, website hero, product covers, images for social posts) with generateImage, at most ${MONTHLY_IMAGE_LIMIT} a month: each is saved as website/images/<name>.jpg, so use it on the website as <img src="/images/<name>.jpg"> and give the founder its full URL for posts.
 
 ${cardsPromptSection(sql)}
+
+${reposPromptSection(sql, ctx.paidSubscriber)}
 
 How to help the founder:
 - Only say you did something (posted, published, listed, sent, registered, messaged, deployed) when one of your tool calls actually did it. If the founder has to do it, say so plainly and give them what they need.
@@ -496,6 +501,9 @@ function createTools(ctx: OperatorContext) {
           .optional()
       }),
       execute: async ({ id, action, answer, edits }) => {
+        if (isRestoreCard(sql, id)) {
+          return { error: "The founder approves or rejects a restore on the dashboard (it replaces files)." };
+        }
         const origin = ([...sql.exec("SELECT origin FROM card WHERE id = ?", id)][0] as any)?.origin;
         if (origin === "customer_email" && action === "approve") {
           return { error: "The founder approves customer replies on the dashboard (they were drafted from untrusted email)." };
@@ -715,6 +723,9 @@ function createTools(ctx: OperatorContext) {
         };
       }
     }),
+
+    // Git repos: createRepo, commitFolder, repoHistory, restoreFromRepo, repoCloneLink
+    ...repoTools(ctx, ctx.onDataChange),
   };
 }
 
@@ -778,7 +789,7 @@ export function runOperator(
       );
       // Free plan: a chat reply that changed something costs 1 credit
       if (ctx.chatChargesCredit && ctx.onTaskCreditUsed) {
-        const writes = new Set(["writeFile", "createTask", "editTask", "sendMail", "updateCompany", "sendMessage", "generateImage", "proposeCard", "decideCard", "draftReply", "markNoReply"]);
+        const writes = new Set(["writeFile", "createTask", "editTask", "sendMail", "updateCompany", "sendMessage", "generateImage", "proposeCard", "decideCard", "draftReply", "markNoReply", ...REPO_WRITE_TOOLS]);
         if (event.steps.some((st) => (st.toolCalls || []).some((tc: any) => writes.has(tc.toolName)))) {
           await ctx.onTaskCreditUsed();
         }
