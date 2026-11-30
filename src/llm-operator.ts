@@ -168,8 +168,36 @@ export const TOOL_SCOPES = {
 /** Methods testApp may use in the admin_read scope. */
 const READ_ONLY_TEST_METHODS = new Set(["GET", "HEAD"]);
 
+/** Tools that only look outside the company: safe to run side by side. */
+const PARALLEL_TOOLS = new Set(["webSearch", "webFetch", "generateImage"]);
+
+/** The model may call several tools in one step, and the SDK runs them at
+ *  the same time. A deployApp and a testApp of the same app in one step
+ *  then race (the test starts before the deploy is saved). Every other tool
+ *  of a run waits for the ones called before it, in the order called. */
+function inCallOrder(tools: Record<string, any>): Record<string, any> {
+  let chain: Promise<unknown> = Promise.resolve();
+  const out: Record<string, any> = {};
+  for (const [name, t] of Object.entries(tools)) {
+    if (PARALLEL_TOOLS.has(name) || typeof t?.execute !== "function") {
+      out[name] = t;
+      continue;
+    }
+    const run = t.execute;
+    out[name] = {
+      ...t,
+      execute: (input: unknown, opts: unknown) => {
+        const result = chain.then(() => run(input, opts));
+        chain = result.catch(() => {});
+        return result;
+      }
+    };
+  }
+  return out;
+}
+
 export function scopedTools(ctx: OperatorContext) {
-  const all = createTools(ctx) as Record<string, any>;
+  const all = inCallOrder(createTools(ctx) as Record<string, any>);
   if (!ctx.toolScope) return all;
   const keep: readonly string[] = TOOL_SCOPES[ctx.toolScope];
   const out = Object.fromEntries(Object.entries(all).filter(([name]) => keep.includes(name)));
