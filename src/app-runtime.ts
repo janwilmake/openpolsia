@@ -233,9 +233,11 @@ const NO_SCHEDULED_HANDLER = "This app has crons but no scheduled handler: expor
 /** The scheduled operation inside the app's sandbox (both wrappers): the
  *  body {name, cron, scheduledTime} becomes the event ({name,
  *  scheduledTime, cron, type, noRetry()}); `call` runs the app's handler
- *  (null: there is none). Answers {ok} or {ok: false, error}, with the
- *  console lines of the run; a throw is logged as an exception, like a
- *  request's. */
+ *  (null: there is none) and gets a waitUntil: work handed to a plain
+ *  app's ctx.waitUntil is awaited as part of the run (within its time
+ *  limit; a rejection fails the run). Answers {ok} or {ok: false, error},
+ *  with the console lines of the run; a throw is logged as an exception,
+ *  like a request's. */
 const SCHEDULED_JS = `async function __scheduled(request, call) {
   let body = {};
   try { body = await request.json(); } catch (e) {}
@@ -243,8 +245,13 @@ const SCHEDULED_JS = `async function __scheduled(request, call) {
   let out;
   if (typeof call !== "function") out = { ok: false, error: ${JSON.stringify(NO_SCHEDULED_HANDLER)}, noHandler: true };
   else {
+    const pending = [];
+    const waitUntil = function (p) { pending.push(Promise.resolve(p)); };
     try {
-      await call(event);
+      await call(event, waitUntil);
+      while (pending.length) {
+        for (const r of await Promise.allSettled(pending.splice(0))) if (r.status === "rejected") throw r.reason;
+      }
       out = { ok: true };
     } catch (e) {
       let text = "Error";
@@ -279,7 +286,7 @@ if (typeof target === "function") {
 } else {
   Main = {
     async fetch(request, env, ctx) {
-      if (request.headers.get("${OP_HEADER}") === "${SCHEDULED_OP}") return __scheduled(request, target && typeof target.scheduled === "function" ? (event) => target.scheduled(event, env, ctx) : null);
+      if (request.headers.get("${OP_HEADER}") === "${SCHEDULED_OP}") return __scheduled(request, target && typeof target.scheduled === "function" ? (event, waitUntil) => target.scheduled(event, env, { waitUntil, passThroughOnException() {}, props: ctx && ctx.props }) : null);
       let res;
       try {
         if (!target || typeof target.fetch !== "function") throw new Error("index.js has no fetch handler: export default { async fetch(request) { ... } }");

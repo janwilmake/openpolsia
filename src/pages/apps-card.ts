@@ -112,7 +112,8 @@ function scriptsHTML(a: any): string {
 }
 
 /** The live crons (app-crons.ts), one line each: the last result (a pill,
- *  when it ran), name, schedule and next run. Same as the browser's
+ *  when it ran), name, schedule and next run, or why they are paused (the
+ *  app is off, the plan, today's limit). Same as the browser's
  *  appsCrons(). */
 function cronsHTML(a: any): string {
   const crons = Array.isArray(a.crons) ? a.crons : [];
@@ -122,7 +123,7 @@ function cronsHTML(a: any): string {
       const r = c.lastRun;
       const pill = !r ? null : r.status === "ok" ? ["completed", "OK"] : r.status === "failed" ? ["failed", "Failed"] : r.status === "running" ? ["in_progress", "Running"] : ["todo", "Unknown"];
       const last = pill ? `<span class="badge badge-${pill[0]}" title="Last run ${e(String(r.startedAt || "").slice(0, 16).replace("T", " "))} UTC">${pill[1]}</span>` : "";
-      const next = c.nextRunAt ? `next ${localTime(String(c.nextRunAt))}` : "paused";
+      const next = c.nextRunAt ? `next ${localTime(String(c.nextRunAt))}` : c.paused === "plan" ? "paused (plan)" : c.paused === "limit" ? "paused (daily limit)" : "paused";
       return `<div class="app-row app-cron">${last}<span class="app-cron-name">${e(c.name)}</span><span class="item-meta app-inline">${e(c.schedule)} · ${next}</span></div>`;
     })
     .join("")}</div>`;
@@ -301,7 +302,7 @@ export const APPS_SCRIPT = ANALYTICS_PANEL_SCRIPT + String.raw`
         var r = c.lastRun;
         var pill = !r ? null : r.status === 'ok' ? ['completed', 'OK'] : r.status === 'failed' ? ['failed', 'Failed'] : r.status === 'running' ? ['in_progress', 'Running'] : ['todo', 'Unknown'];
         var last = pill ? '<span class="badge badge-' + pill[0] + '" title="Last run ' + e(String(r.startedAt || '').slice(0, 16).replace('T', ' ')) + ' UTC">' + pill[1] + '</span>' : '';
-        var next = c.nextRunAt ? 'next ' + appsLocalTime(String(c.nextRunAt)) : 'paused';
+        var next = c.nextRunAt ? 'next ' + appsLocalTime(String(c.nextRunAt)) : c.paused === 'plan' ? 'paused (plan)' : c.paused === 'limit' ? 'paused (daily limit)' : 'paused';
         return '<div class="app-row app-cron">' + last + '<span class="app-cron-name">' + e(c.name) + '</span><span class="item-meta app-inline">' + e(c.schedule) + ' · ' + next + '</span></div>';
       }).join('') + '</div>';
     }

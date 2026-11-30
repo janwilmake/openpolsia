@@ -83,6 +83,8 @@ This daily task only runs when emails are waiting, while the company has an acti
 export class CompanyDO extends DurableObject<Env> {
   private initialized = false;
   private alarmsChecked = false;
+  /** ensureInit runs from the alarm handler (see alarm) */
+  private inAlarm = false;
   private _apps?: CompanyApps;
 
   /** The company's apps (see apps.ts). */
@@ -375,7 +377,9 @@ export class CompanyDO extends DurableObject<Env> {
         await this.ctx.storage.setAlarm(new Date(future.next_run_at).getTime());
       }
     }
-    // ... or for the next cron of an app, when that comes first
+    // ... or for the next cron of an app, when that comes first (not inside
+    // the alarm handler, which sets it after the due crons ran)
+    if (this.inAlarm) return;
     const cron = earlierAlarm(await this.ctx.storage.getAlarm(), this.apps.nextCronAt());
     if (cron !== null) await this.ctx.storage.setAlarm(cron);
   }
@@ -459,6 +463,8 @@ export class CompanyDO extends DurableObject<Env> {
     }
 
     if (url.pathname === "/wake" && request.method === "POST") {
+      // Crons paused for the plan get another look (app-crons.ts)
+      this.apps.resumeCrons();
       await this.ensureAlarm();
       return Response.json({ ok: true });
     }
@@ -1396,7 +1402,14 @@ export class CompanyDO extends DurableObject<Env> {
   }
 
   async alarm() {
-    await this.ensureInit();
+    // A fresh instance's ensureInit leaves the cron alarm to this handler
+    // (it would set a past one: the cron that is due right now)
+    this.inAlarm = true;
+    try {
+      await this.ensureInit();
+    } finally {
+      this.inAlarm = false;
+    }
     // Counted visits are written, and old numbers removed (once a day); so
     // are app log lines
     this.flushAnalytics();

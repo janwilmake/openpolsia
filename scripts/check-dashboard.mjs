@@ -117,7 +117,7 @@ const cases = {
       ], crons: [
         { name: "newsletter", schedule: "0 9 * * 1", nextRunAt: t, lastRun: { status: "ok", startedAt: t, ms: 120, manual: false, env: "production" } },
         { name: "cleanup", schedule: "*/15 * * * *", nextRunAt: t, lastRun: { status: "failed", startedAt: t, ms: 30000, manual: true, env: "production" } },
-        { name: "fresh", schedule: EVIL, nextRunAt: null, lastRun: null }
+        { name: "fresh", schedule: EVIL, nextRunAt: null, paused: "off", lastRun: null }
       ] }),
       app({ name: "site", main: true, kind: "worker", database: true, production: version("p1"), preview: version("v1"), previewToken: "tok12345", previewAhead: true, canRollback: true }),
       app({ name: "calc", production: version("p3"), disabled: { at: t, reason: "x" } }),
@@ -199,6 +199,11 @@ check("logs fold is closed and empty in the render", !/<details class="section-i
   );
   check("crons: never run and paused (app off) say so, schedule escaped", main.includes('<div class="app-row app-cron"><span class="app-cron-name">fresh</span>') && main.includes(" · paused</span>") && !/app-cron[^]*<script>alert/.test(main.slice(main.indexOf("app-crons"), main.indexOf("app-crons") + 2000)));
   check("no crons: no section", !m.appsColumnHTML(cases["not eligible"]).includes("app-crons"));
+  for (const [paused, text] of [["plan", "paused (plan)"], ["limit", "paused (daily limit)"]]) {
+    const input = { ...cases["not eligible"], apps: [app({ name: "news", kind: "worker", production: version("p9"), crons: [{ name: "digest", schedule: "0 9 * * 1", nextRunAt: null, paused, lastRun: null }] })] };
+    const s = m.appsColumnHTML(input);
+    check(`crons paused (${paused}): parity and text`, s === client.renderAppsColumn(input) && s.includes(`0 9 * * 1 · ${text}</span>`), s);
+  }
 }
 check("no old 7-day numbers in the cards", !main.includes("app-stats") && !main.includes("last 7 days"));
 const day = (d, o = {}) => ({ day: d, views: 0, visitors: 0, forms: 0, ai: 0, bots: 0, e4: 0, e5: 0, exc: 0, ...o });

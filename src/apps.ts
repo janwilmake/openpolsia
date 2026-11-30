@@ -106,11 +106,14 @@ import {
   APP_CRON_SQL,
   CRON_LIMITS,
   parseCrons,
+  lenientCrons,
   nextRunOf,
   hasScheduledHandler,
   cronRunView,
   type CronSpec,
-  type CronRunRow
+  type CronRunRow,
+  type CronPause,
+  type CronTick
 } from "./app-crons";
 import {
   APP_SCRIPT_RUN_SQL,
@@ -618,6 +621,23 @@ export function parseAppSettings(content: string): { secrets: string[]; crons: C
   return { secrets: names, crons };
 }
 
+/** openpolsia.json of a deployed version, read leniently: what is valid
+ *  is used, what isn't is left out, never an error. deployApp checked it
+ *  strictly, but a rule can become stricter later: a cron entry that no
+ *  longer passes must never take the app's secrets with it. */
+function runtimeSettings(content: string): { secrets: string[]; crons: CronSpec[] } {
+  let j: any;
+  try {
+    j = JSON.parse(content);
+  } catch {
+    return { secrets: [], crons: [] };
+  }
+  if (!j || typeof j !== "object" || Array.isArray(j)) return { secrets: [], crons: [] };
+  const list: unknown[] = Array.isArray(j.secrets) ? j.secrets : [];
+  const secrets = [...new Set(list.filter((x): x is string => typeof x === "string").map((x) => x.trim()))].filter((n) => !secretNameError(n)).slice(0, MAX_SECRETS);
+  return { secrets, crons: lenientCrons(j.crons) };
+}
+
 /** Every string in a value (an object, an array, a string) passed through
  *  f; a number too (an all-digit key stored as INTEGER), which becomes the
  *  masked string only when f changed it. */
@@ -787,8 +807,12 @@ export interface AppView {
 export interface CronView {
   name: string;
   schedule: string;
-  /** null while the app is turned off */
+  /** null while paused */
   nextRunAt: string | null;
+  /** Why it doesn't run now: "off" (the app is turned off), "plan" (no
+   *  active trial or subscription, or the company is inactive), "limit"
+   *  (today's runs are used up) */
+  paused: "off" | "plan" | "limit" | null;
   lastRun: { status: string; startedAt: string; ms: number | null; manual: boolean; env: string } | null;
 }
 
@@ -901,6 +925,8 @@ export class CompanyApps {
   private logTimer: ReturnType<typeof setTimeout> | null = null;
   /** Cron runs in progress: app:env:name -> run id (one at a time) */
   private cronBusy = new Map<string, string>();
+  /** The look at the due crons in progress (one at a time) */
+  private dueTick: Promise<CronTick> | null = null;
 
   constructor(private o: AppsHostOptions) {}
 
@@ -950,21 +976,19 @@ export class CompanyApps {
     return text;
   }
 
-  /** The secrets a version lists in its settings file (checked at deploy). */
+  /** The secrets a version lists in its settings file (checked at deploy;
+   *  read leniently here, see runtimeSettings). */
   private secretsOf(v: VersionRow): string[] {
     const f = this.file(v, APP_SETTINGS_FILE);
-    if (!f) return [];
-    const parsed = parseAppSettings(f.content);
-    return "secrets" in parsed ? parsed.secrets : [];
+    return f ? runtimeSettings(f.content).secrets : [];
   }
 
-  /** The crons a version lists in its settings file (checked at deploy). */
+  /** The crons a version lists in its settings file (checked at deploy;
+   *  read leniently here, see runtimeSettings). */
   private cronsOf(v: VersionRow): CronSpec[] {
     if (v.kind !== "worker") return [];
     const f = this.file(v, APP_SETTINGS_FILE);
-    if (!f) return [];
-    const parsed = parseAppSettings(f.content);
-    return "crons" in parsed ? parsed.crons : [];
+    return f ? runtimeSettings(f.content).crons : [];
   }
 
   // ----- Logs (app-logs.ts) -----
@@ -1085,9 +1109,10 @@ export class CompanyApps {
       }
       const was = this.paidCache?.value;
       this.paidCache = { value, at: Date.now() };
-      // Back on a trial or subscription: crons were skipped without an
-      // alarm (app-crons.ts), so the DO schedules them again
-      if (value && was === false) this.o.onCronsChanged?.();
+      // Seen on a trial or subscription: crons paused for the plan resume
+      // (app-crons.ts), and the DO schedules them again
+      // (also on a new instance: a pause from before it ends here, once)
+      if (value && was !== true && this.resumeCrons()) this.o.onCronsChanged?.();
     }
     return this.paidCache.value ? "paid" : "free";
   }
@@ -1204,7 +1229,7 @@ export class CompanyApps {
   Keys: list the names in apps/<name>/openpolsia.json, {"secrets": ["RESEND_KEY"]}, and read env.RESEND_KEY (fetch(request, env), or this.env in class App); never write a key into a file, a response or a log. Missing key: requestSecret.
   The app sees the full request URL. It has no access to company data or email, and fetch() only reaches public https:// addresses (not openpolsia.com), plus the images API (POST https://openpolsia.com/api/images/transform?width=400&format=webp with an image as the body; the same options as in bash). Each request has limited CPU time and at most ${APP_LIMITS.subRequests} fetches. Read its database with queryAppDb (read-only).
   Changing data (an app with a database): read it with queryAppDb; change it only with a script, never by hand or with temporary app code. Write apps/<name>/scripts/<what>.sql (statements) or .js (export default async function (db, env) { db.exec("UPDATE ...") }) and run it with runAppScript: always env "preview" first and check the result, then the same script on "production". Each run is one transaction. On production, small fixes can run directly; big changes (deleting data, many rows, schema changes on live data) only after the founder agreed (chat or a decision card); tell the founder afterwards. A production run makes a restore point; restoreAppDb asks the founder to put the database back. Leave the _openpolsia_* tables alone (restore points).
-  Scheduled jobs (like Cloudflare cron triggers): list them in apps/<name>/openpolsia.json, {"secrets": [...], "crons": [{"name": "newsletter", "schedule": "0 9 * * 1"}]} (standard 5-field cron in UTC: minute hour day-of-month month day-of-week, 0 or SUN = Sunday; at most ${CRON_LIMITS.perApp} per app, at most every ${CRON_LIMITS.minIntervalMinutes} minutes), and export the handler: export default { async fetch(request, env) {...}, async scheduled(event, env, ctx) {...} }, or in class App a method async scheduled(event) { ... } (this.ctx.storage.sql, this.env). event = {name, scheduledTime, cron}. Only the live version runs on schedule (after promoteApp); each run has ${CRON_LIMITS.timeoutMs / 1000} s and the limits of a request, at most ${CRON_LIMITS.perDay} runs a day for all apps. Test with runAppCron env "preview", then read appLogs (lines start with "cron <name>:"); a failed run sets the app's last error.
+  Scheduled jobs (like Cloudflare cron triggers): list them in apps/<name>/openpolsia.json, {"secrets": [...], "crons": [{"name": "newsletter", "schedule": "0 9 * * 1"}]} (standard 5-field cron in UTC: minute hour day-of-month month day-of-week, 0 or SUN = Sunday; at most ${CRON_LIMITS.perApp} per app, at most every ${CRON_LIMITS.minIntervalMinutes} minutes), and export the handler: export default { async fetch(request, env) {...}, async scheduled(event, env, ctx) {...} }, or in class App a method async scheduled(event) { ... } (this.ctx.storage.sql, this.env). event = {name, scheduledTime, cron}. Only the live version runs on schedule (after promoteApp); each run has ${CRON_LIMITS.timeoutMs / 1000} s (ctx.waitUntil work included) and the limits of a request, at most ${CRON_LIMITS.perDay} runs a day for all apps. Test with runAppCron env "preview", then read appLogs (lines start with "cron <name>:"); a failed run sets the app's last error.
   Debugging: console.log (info, warn, error) in the app ends up in its logs, with uncaught exceptions (and their stack) and one line per request, yours included. When testApp or a visitor gets an error, read appLogs (env "preview" for the preview) before changing code; add console.log lines to find a bug, and remove noisy ones afterwards. Never log keys or passwords.
 - Sign-ups (waitlist, early access, contact form): a form saves nothing on its own. Make the app a worker with exactly this apps/<name>/index.js, and let every form post to /signup:
 ${SIGNUP_WORKER_TEMPLATE.replace(/^/gm, "    ").trimEnd()}
@@ -2586,49 +2611,132 @@ Current apps:${lines ? "\n" + lines : " (none yet: the website appears here afte
       );
       changed = true;
     }
-    if (changed) this.o.onCronsChanged?.();
+    if (!changed) return;
+    // A changed schedule is worth another look at the plan
+    this.resumeCrons(now);
+    this.o.onCronsChanged?.();
   }
 
-  /** The earliest next run (ms) of the live crons of apps that are on, or null. */
-  nextCronAt(): number | null {
+  /** Why the company's crons are paused now (app_cron_state), or null. A
+   *  daily-limit pause of an earlier UTC day ends here: every cron then
+   *  starts at its next time from that day's end (no catch-up of the
+   *  runs it skipped). */
+  cronPause(now = Date.now()): CronPause | null {
+    const row = [...this.sql.exec("SELECT value FROM app_cron_state WHERE key = 'pause'")][0] as { value: string } | undefined;
+    if (!row) return null;
+    let pause: CronPause | null = null;
+    try {
+      pause = JSON.parse(row.value);
+    } catch {}
+    if (!pause || (pause.reason !== "plan" && pause.reason !== "limit")) {
+      this.sql.exec("DELETE FROM app_cron_state WHERE key = 'pause'");
+      return null;
+    }
+    const today = new Date(now).toISOString().slice(0, 10);
+    if (pause.reason === "limit" && pause.day < today) {
+      this.sql.exec("DELETE FROM app_cron_state WHERE key = 'pause'");
+      this.restartCrons(Date.parse(pause.day + "T00:00:00Z") + 86400_000 - 1);
+      return null;
+    }
+    return pause;
+  }
+
+  private pauseCrons(reason: CronPause["reason"], now = Date.now()) {
+    const value = JSON.stringify({ reason, day: new Date(now).toISOString().slice(0, 10) });
+    this.sql.exec("INSERT INTO app_cron_state (key, value) VALUES ('pause', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value", value);
+  }
+
+  /** End a pause for the plan (the DO's /wake, a changed schedule, the
+   *  plan seen paid again; the daily limit stays until the next UTC day):
+   *  every cron starts at its next time from now, so runs missed while
+   *  paused don't catch up. False when nothing was paused for the plan. */
+  resumeCrons(now = Date.now()): boolean {
+    if (this.cronPause(now)?.reason !== "plan") return false;
+    this.sql.exec("DELETE FROM app_cron_state WHERE key = 'pause'");
+    this.restartCrons(now);
+    return true;
+  }
+
+  private restartCrons(after: number) {
+    for (const c of [...this.sql.exec("SELECT app, name, schedule FROM app_cron")] as { app: string; name: string; schedule: string }[]) {
+      const next = nextRunOf(c.schedule, after);
+      if (next === null) this.sql.exec("DELETE FROM app_cron WHERE app = ? AND name = ?", c.app, c.name);
+      else this.sql.exec("UPDATE app_cron SET next_at = ? WHERE app = ? AND name = ?", next, c.app, c.name);
+    }
+  }
+
+  /** When the DO's alarm must wake for crons (ms): the earliest next run of
+   *  the live crons of apps that are on; null when there are none or they
+   *  are paused for the plan; not before the next UTC day while today's
+   *  runs are used up. */
+  nextCronAt(now = Date.now()): number | null {
+    const pause = this.cronPause(now);
+    if (pause?.reason === "plan") return null;
     const r = [...this.sql.exec(
       "SELECT MIN(c.next_at) AS at FROM app_cron c JOIN app a ON a.name = c.app WHERE a.disabled_at IS NULL AND a.production_version IS NOT NULL"
     )][0] as { at: number | null } | undefined;
-    return r && r.at !== null && r.at !== undefined ? Number(r.at) : null;
+    const at = r && r.at !== null && r.at !== undefined ? Number(r.at) : null;
+    if (at === null || pause?.reason !== "limit") return at;
+    return Math.max(at, Date.parse(pause.day + "T00:00:00Z") + 86400_000);
   }
 
   /**
    * The company DO's alarm (alarmWithCrons): run the live crons that are
-   * due. Each first moves to its next time after now, so a cron missed
-   * while the DO was down runs once (never a backlog) and a second wake
-   * can't start it again. Then `allowed` (an active trial or subscription,
-   * and an active company: the gating of routines) decides; when it says
-   * no, the due runs are skipped and false is returned. Resolves when the
-   * runs finished (each at most cronTimeoutMs).
+   * due, one look at a time (a second call while one runs gets its
+   * result). `allowed` (an active trial or subscription, and an active
+   * company: the gating of routines) is asked first:
+   * - no: the crons pause ("plan": no alarm and no look at them until
+   *   resumeCrons);
+   * - it failed (D1): "retry", nothing changes (the alarm comes back in
+   *   CRON_LIMITS.retryMs);
+   * - yes: each due cron moves to its next time after now and runs, so a
+   *   cron missed while the DO was down runs once (never a backlog).
+   * While today's runs are used up ("limit" pause) nothing is looked at.
+   * Resolves when the runs finished (each at most cronTimeoutMs).
    */
-  async runDueCrons(allowed: () => Promise<boolean>, now = Date.now()): Promise<boolean> {
+  runDueCrons(allowed: () => Promise<boolean>, now = Date.now()): Promise<CronTick> {
+    if (this.dueTick) return this.dueTick;
+    const tick = this.runDue(allowed, now);
+    this.dueTick = tick;
+    const done = () => {
+      if (this.dueTick === tick) this.dueTick = null;
+    };
+    tick.then(done, done);
+    return tick;
+  }
+
+  private async runDue(allowed: () => Promise<boolean>, now: number): Promise<CronTick> {
+    // Paused (plan or today's limit): nothing is looked at, no plan check
+    if (this.cronPause(now)) return "ok";
     const due = [...this.sql.exec(
       "SELECT c.app, c.name, c.schedule, c.next_at FROM app_cron c JOIN app a ON a.name = c.app WHERE c.next_at <= ? AND a.disabled_at IS NULL AND a.production_version IS NOT NULL ORDER BY c.next_at",
       now
     )] as { app: string; name: string; schedule: string; next_at: number }[];
-    if (!due.length) return true;
-    for (const c of due) {
-      const next = nextRunOf(c.schedule, now);
-      if (next === null) this.sql.exec("DELETE FROM app_cron WHERE app = ? AND name = ?", c.app, c.name);
-      else this.sql.exec("UPDATE app_cron SET next_at = ? WHERE app = ? AND name = ?", next, c.app, c.name);
-    }
-    let ok = false;
+    if (!due.length) return "ok";
+    let ok: boolean;
     try {
       ok = await allowed();
     } catch (e) {
-      console.error("apps: cron check failed", String(e).slice(0, 200));
+      console.error("apps: cron check failed, trying again later", String(e).slice(0, 200));
+      return "retry";
     }
     if (!ok) {
+      this.pauseCrons("plan", now);
       this.o.onChange?.();
-      return false;
+      return "ok";
     }
+    // Each to its next time, unless something changed it meanwhile (then
+    // it isn't run here)
+    const claimed = due.filter((c) => {
+      const next = nextRunOf(c.schedule, now);
+      if (next === null) {
+        this.sql.exec("DELETE FROM app_cron WHERE app = ? AND name = ? AND next_at = ?", c.app, c.name, c.next_at);
+        return false;
+      }
+      return [...this.sql.exec("UPDATE app_cron SET next_at = ? WHERE app = ? AND name = ? AND next_at = ? RETURNING name", next, c.app, c.name, c.next_at)].length > 0;
+    });
     await Promise.all(
-      due.map(async (c) => {
+      claimed.map(async (c) => {
         const a = this.app(c.app);
         const v = a && this.version(a.production_version);
         if (!a || !v || a.disabled_at) return;
@@ -2641,7 +2749,7 @@ Current apps:${lines ? "\n" + lines : " (none yet: the website appears here afte
         }
       })
     );
-    return true;
+    return "ok";
   }
 
   /**
@@ -2671,6 +2779,8 @@ Current apps:${lines ? "\n" + lines : " (none yet: the website appears here afte
       return { ok: false, skipped: true, error: `The previous run of ${spec.name} is still running; this one was skipped.`, logs };
     }
     if (!reserveDailyCount(this.sql, "app_cron", CRON_LIMITS.perDay)) {
+      // No alarm for crons until the next UTC day (nextCronAt)
+      this.pauseCrons("limit");
       await this.recordLogs(a.name, env, [{ at: Date.now(), level: "warn", text: `${tag}skipped: ${CRON_LIMITS.perDay} cron runs today for all apps (the daily limit)` }]);
       return { ok: false, skipped: true, error: `The company's ${CRON_LIMITS.perDay} cron runs for today are used up; crons run again tomorrow (UTC).`, logs };
     }
@@ -2794,6 +2904,10 @@ Current apps:${lines ? "\n" + lines : " (none yet: the website appears here afte
   /** The live crons of an app with their next run and last live result. */
   private cronViews(a: AppRow): CronView[] {
     const rows = [...this.sql.exec("SELECT name, schedule, next_at FROM app_cron WHERE app = ? ORDER BY name", a.name)] as { name: string; schedule: string; next_at: number }[];
+    if (!rows.length) return [];
+    // The plan as last seen (tier is cached) or a pause the alarm stored
+    const pause = this.cronPause();
+    const paused: CronView["paused"] = a.disabled_at ? "off" : pause?.reason === "plan" || this.paidCache?.value === false ? "plan" : pause?.reason === "limit" ? "limit" : null;
     return rows.map((r) => {
       const last = [...this.sql.exec("SELECT * FROM app_cron_run WHERE app = ? AND name = ? AND env = 'production' ORDER BY started_at DESC LIMIT 1", a.name, r.name)][0] as
         | CronRunRow
@@ -2802,7 +2916,8 @@ Current apps:${lines ? "\n" + lines : " (none yet: the website appears here afte
       return {
         name: String(r.name),
         schedule: String(r.schedule),
-        nextRunAt: a.disabled_at ? null : new Date(Number(r.next_at)).toISOString(),
+        nextRunAt: paused ? null : new Date(Number(r.next_at)).toISOString(),
+        paused,
         lastRun: lv ? { status: lv.status, startedAt: lv.startedAt, ms: lv.ms, manual: lv.manual, env: lv.env } : null
       };
     });

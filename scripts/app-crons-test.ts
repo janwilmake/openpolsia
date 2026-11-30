@@ -319,7 +319,7 @@ await test("a due cron runs once in the live sandbox: event, env, ctx, log marke
     c.sql.exec("UPDATE app_cron SET next_at = ? WHERE app = 'news'", due);
     const now = due + 2_000;
     let asked = 0;
-    assert.equal(await c.apps.runDueCrons(async () => (asked++, true), now), true);
+    assert.equal(await c.apps.runDueCrons(async () => (asked++, true), now), "ok");
     assert.equal(asked, 1);
     const r = c.runs();
     assert.equal(r.length, 1);
@@ -336,7 +336,7 @@ await test("a due cron runs once in the live sandbox: event, env, ctx, log marke
     assert.ok(lines.some((l) => /^info cron newsletter: ran in \d+ms \(scheduled 2026-11-30 09:00 UTC, run [0-9a-f]{8}\)$/.test(l)), lines.join("\n"));
     assert.ok(!lines.some((l) => l.startsWith("request")), "no request line for the internal operation");
     // Nothing due anymore: no second run, no gating check
-    assert.equal(await c.apps.runDueCrons(async () => (asked++, true), now + 1000), true);
+    assert.equal(await c.apps.runDueCrons(async () => (asked++, true), now + 1000), "ok");
     assert.equal(c.runs().length, 1);
     assert.equal(asked, 1);
     // The preview never runs on schedule
@@ -360,38 +360,165 @@ await test("catch-up once: a cron missed for days runs one time, never a backlog
   }
 });
 
-await test("gating: a company without trial/subscription or inactive skips due runs (and says so); turned-off apps aren't due", async () => {
+await test("gating: a company that may not run crons pauses them: no run, no alarm, no further checks", async () => {
+  const c = await setup();
+  try {
+    const now = Date.now();
+    const stale = now - 1000;
+    c.sql.exec("UPDATE app_cron SET next_at = ? WHERE app = 'news'", stale);
+    let asked = 0;
+    assert.equal(await c.apps.runDueCrons(async () => (asked++, false), now), "ok");
+    assert.equal(c.runs().length, 0, "nothing ran");
+    assert.deepEqual(c.apps.cronPause(now), { reason: "plan", day: new Date(now).toISOString().slice(0, 10) });
+    assert.equal(c.apps.nextCronAt(now), null, "no alarm for crons while paused");
+    await c.apps.runDueCrons(async () => (asked++, true), now + 60_000);
+    assert.equal(asked, 1, "while paused, a wake for a task doesn't look at crons (no D1 read)");
+    assert.equal(c.runs().length, 0);
+    const view = c.apps.list("acme").find((a) => a.name === "news")!.crons[0];
+    assert.equal(view.paused, "plan");
+    assert.equal(view.nextRunAt, null);
+    // /wake (the DO) resumes: from now, no catch-up of what was missed
+    assert.equal(c.apps.resumeCrons(now), true);
+    assert.equal(c.apps.cronPause(now), null);
+    assert.ok(c.cronRow().next_at > now);
+    assert.equal(c.apps.nextCronAt(now), c.cronRow().next_at);
+    assert.equal(c.apps.resumeCrons(now), false, "nothing to resume");
+  } finally {
+    c.cleanup();
+  }
+});
+
+await test("gating: paused crons resume on a changed schedule and when the plan is seen paid again", async () => {
+  const c = await setup();
+  try {
+    const pause = async () => {
+      c.sql.exec("UPDATE app_cron SET next_at = ? WHERE app = 'news'", Date.now() - 1000);
+      await c.apps.runDueCrons(async () => false);
+      assert.equal(c.apps.cronPause()?.reason, "plan");
+    };
+    await pause();
+    c.write("apps/news/openpolsia.json", settings([{ name: "newsletter", schedule: "0 10 * * 1" }]));
+    await c.apps.deploy({ name: "news", goLive: true }, "acme");
+    assert.equal(c.apps.cronPause(), null, "promote with a changed schedule");
+    await pause();
+    // Free plan (no trial or subscription): runAppCron refuses; the card says why
+    (c.apps as any).paidCache = { value: false, at: Date.now() };
+    assert.match(String((await c.apps.runCronNow({ app: "news", name: "newsletter", env: "preview" })).error), /need the trial or subscription/);
+    assert.equal(c.apps.list("acme").find((a) => a.name === "news")!.crons[0].paused, "plan");
+    // Seen on a trial or subscription again: resumed, and the DO told
+    const changes = c.cronChanges();
+    (c.apps as any).paidCache = { value: false, at: 0 };
+    assert.equal(await c.apps.tier(), "paid");
+    assert.equal(c.apps.cronPause(), null);
+    assert.equal(c.cronChanges(), changes + 1);
+    // A new instance (nothing cached) that sees paid resumes too, once
+    await pause();
+    (c.apps as any).paidCache = null;
+    await c.apps.tier();
+    assert.equal(c.apps.cronPause(), null);
+    (c.apps as any).paidCache = { value: true, at: 0 };
+    const before = c.cronChanges();
+    await c.apps.tier();
+    assert.equal(c.cronChanges(), before, "paid before and after: nothing to do");
+  } finally {
+    c.cleanup();
+  }
+});
+
+await test("gating: a failed plan check (D1) is retried: no pause, the due runs stay due", async () => {
   const c = await setup();
   try {
     const now = Date.now();
     c.sql.exec("UPDATE app_cron SET next_at = ? WHERE app = 'news'", now - 1000);
-    assert.equal(await c.apps.runDueCrons(async () => false, now), false);
-    assert.equal(c.runs().length, 0, "nothing ran");
-    assert.ok(c.cronRow().next_at > now, "skipped: moved to its next time");
-    // A failing check counts as closed
-    c.sql.exec("UPDATE app_cron SET next_at = ? WHERE app = 'news'", now - 1000);
-    assert.equal(await c.apps.runDueCrons(async () => { throw new Error("D1 down"); }, now), false);
+    assert.equal(await c.apps.runDueCrons(async () => { throw new Error("D1 down"); }, now), "retry");
     assert.equal(c.runs().length, 0);
-    // Turned off: not due, not in the alarm; back on: from its next time (no catch-up)
+    assert.equal(c.apps.cronPause(now), null);
+    assert.equal(c.cronRow().next_at, now - 1000, "still due");
+    assert.equal(await c.apps.runDueCrons(async () => true, now + 1), "ok");
+    assert.equal(c.runs().length, 1, "runs once the check works");
+  } finally {
+    c.cleanup();
+  }
+});
+
+await test("one look at a time: a second wake while the plan check runs gets the same result (no double run)", async () => {
+  const c = await setup();
+  try {
+    const now = Date.now();
+    c.sql.exec("UPDATE app_cron SET next_at = ? WHERE app = 'news'", now - 1000);
+    let release!: (v: boolean) => void;
+    const slow = new Promise<boolean>((r) => (release = r));
+    let asked = 0;
+    const a = c.apps.runDueCrons(() => (asked++, slow), now);
+    const b = c.apps.runDueCrons(async () => (asked++, true), now);
+    release(true);
+    assert.deepEqual(await Promise.all([a, b]), ["ok", "ok"]);
+    assert.equal(asked, 1);
+    assert.equal(c.runs().length, 1);
+  } finally {
+    c.cleanup();
+  }
+});
+
+await test("turned-off apps aren't due; turned back on they start at their next time", async () => {
+  const c = await setup();
+  try {
+    const now = Date.now();
     c.sql.exec("UPDATE app_cron SET next_at = ? WHERE app = 'news'", now - 1000);
     c.apps.setDisabled("news", true, "test");
     assert.equal(c.apps.nextCronAt(), null);
-    assert.equal(await c.apps.runDueCrons(async () => true, now), true);
+    assert.equal(await c.apps.runDueCrons(async () => true, now), "ok");
     assert.equal(c.runs().length, 0);
-    assert.equal(c.apps.list("acme").find((a) => a.name === "news")!.crons[0].nextRunAt, null);
+    const view = c.apps.list("acme").find((a) => a.name === "news")!.crons[0];
+    assert.equal(view.nextRunAt, null);
+    assert.equal(view.paused, "off");
     assert.match(String((await c.apps.runCronNow({ app: "news", name: "newsletter", env: "production" })).error), /turned off/);
     c.apps.setDisabled("news", false);
     assert.ok(c.cronRow().next_at > now);
     assert.equal(c.apps.nextCronAt(), c.cronRow().next_at);
-    // Free plan (no trial or subscription): runAppCron refuses too
-    (c.apps as any).paidCache = { value: false, at: Date.now() };
-    assert.match(String((await c.apps.runCronNow({ app: "news", name: "newsletter", env: "preview" })).error), /need the trial or subscription/);
-    // Back on a trial or subscription (seen when the plan is read again):
-    // the DO is told, so it sets the cron alarm again
-    const changes = c.cronChanges();
-    (c.apps as any).paidCache = { value: false, at: 0 };
-    assert.equal(await c.apps.tier(), "paid");
-    assert.equal(c.cronChanges(), changes + 1);
+  } finally {
+    c.cleanup();
+  }
+});
+
+await test("openpolsia.json is read leniently at run time: an entry that no longer passes never drops the secrets", async () => {
+  const c = await setup({ secrets: ["MAIL_KEY"], crons: [{ name: "newsletter", schedule: "0 9 * * 1" }] });
+  try {
+    // As if the rules got stricter after this version was deployed
+    const v = (c.sql.exec("SELECT production_version FROM app WHERE name = 'news'").toArray()[0] as any).production_version;
+    const src = (c.sql.exec("SELECT source_version FROM app_version WHERE id = ?", v).toArray()[0] as any).source_version;
+    c.sql.exec(
+      "UPDATE app_file SET content = ? WHERE version_id = ? AND path = 'openpolsia.json'",
+      JSON.stringify({ secrets: ["MAIL_KEY"], crons: [{ name: "newsletter", schedule: "0 9 * * 1" }, { name: "often", schedule: "*/5 * * * *" }, { name: "BAD" }] }),
+      src
+    );
+    assert.equal("error" in parseAppSettings(JSON.stringify({ crons: [{ name: "often", schedule: "*/5 * * * *" }] })), true, "deploy stays strict");
+    const out = await c.apps.runCronNow({ app: "news", name: "newsletter", env: "production" });
+    assert.equal(out.ok, true);
+    assert.ok(c.logs().some((l) => l.includes('"key":"string"')), "env.MAIL_KEY still there");
+    assert.match(String((await c.apps.runCronNow({ app: "news", name: "often", env: "production" })).error), /has no cron "often"; it has "newsletter"/);
+  } finally {
+    c.cleanup();
+  }
+});
+
+await test("ctx.waitUntil work in a plain app's handler is part of the run (awaited; a rejection fails it)", async () => {
+  const WAIT = `export default {
+  async fetch() { return new Response("x"); },
+  async scheduled(event, env, ctx) {
+    ctx.waitUntil(new Promise((r) => setTimeout(() => { console.log("later " + event.name); r(); }, 40)));
+    if (event.name === "bad") ctx.waitUntil(Promise.reject(new Error("waitUntil broke")));
+  }
+};
+`;
+  const c = await setup({ index: WAIT, crons: [{ name: "good", schedule: "0 9 * * 1" }, { name: "bad", schedule: "0 9 * * 1" }] });
+  try {
+    const good = await c.apps.runCronNow({ app: "news", name: "good", env: "production" });
+    assert.equal(good.ok, true);
+    assert.match(String(good.logs), /later good/, "its lines come with the run");
+    const bad = await c.apps.runCronNow({ app: "news", name: "bad", env: "production" });
+    assert.equal(bad.ok, false);
+    assert.match(String(bad.error), /waitUntil broke/);
   } finally {
     c.cleanup();
   }
@@ -512,6 +639,20 @@ await test("daily cap: past the company's cron runs for today, runs are skipped"
     assert.match(String(out.error), /300 cron runs for today are used up/);
     assert.equal(c.runs().length, 0);
     assert.ok(c.logs().some((l) => l.includes("cron newsletter: skipped: 300 cron runs today")));
+    // No alarm for crons until the next UTC day, then from that midnight
+    const today = new Date().toISOString().slice(0, 10);
+    const midnight = Date.parse(today + "T00:00:00Z") + 86400_000;
+    assert.equal(c.apps.cronPause()?.reason, "limit");
+    assert.equal(c.apps.nextCronAt(), Math.max(c.cronRow().next_at, midnight));
+    c.sql.exec("UPDATE app_cron SET next_at = ? WHERE app = 'news'", Date.now() - 1000);
+    let asked = 0;
+    await c.apps.runDueCrons(async () => (asked++, true));
+    assert.equal(asked, 0, "nothing looked at for the rest of the day");
+    assert.equal(c.apps.list("acme").find((a) => a.name === "news")!.crons[0].paused, "limit");
+    assert.equal(c.apps.resumeCrons(), false, "a wake doesn't end the daily limit");
+    // The next day: the pause ends; crons start from that midnight
+    assert.equal(c.apps.cronPause(midnight + 5000), null);
+    assert.equal(c.cronRow().next_at, nextCronTime(P("0 9 * * 1"), midnight - 1));
   } finally {
     c.cleanup();
   }
@@ -576,7 +717,7 @@ await test("earlierAlarm: only ever moves the alarm earlier", () => {
   assert.equal(earlierAlarm(100, null), null);
 });
 
-function fakeHost(o: { tasks?: () => Promise<void>; allowed?: boolean; cronAt: () => number | null; taskAlarm?: number | null }) {
+function fakeHost(o: { tasks?: () => Promise<void>; tick?: "ok" | "retry"; cronAt: () => number | null; taskAlarm?: number | null }) {
   const calls: string[] = [];
   let alarm: number | null = null;
   const host = {
@@ -584,9 +725,9 @@ function fakeHost(o: { tasks?: () => Promise<void>; allowed?: boolean; cronAt: (
     get alarm() {
       return alarm;
     },
-    runDueCrons: async () => {
+    runDueCrons: async (): Promise<"ok" | "retry"> => {
       calls.push("crons");
-      return o.allowed !== false;
+      return o.tick ?? "ok";
     },
     nextCronAt: () => o.cronAt(),
     runTasks: async () => {
@@ -620,10 +761,34 @@ await test("alarm: crons and the task both run; the alarm ends at the earlier of
   assert.equal(empty.alarm, null, "nothing to wait for");
 });
 
-await test("alarm: when crons aren't allowed, no alarm is set for them", async () => {
-  const h = fakeHost({ allowed: false, cronAt: () => Date.now() + 60_000, taskAlarm: null });
+await test("alarm: paused crons (nextCronAt null) get no alarm", async () => {
+  const h = fakeHost({ cronAt: () => null, taskAlarm: null });
   await alarmWithCrons(h);
   assert.equal(h.alarm, null);
+});
+
+await test("alarm: after a failed plan check the cron alarm comes back in 5 minutes, not at once", async () => {
+  const h = fakeHost({ tick: "retry", cronAt: () => Date.now() - 1000, taskAlarm: null });
+  const t = Date.now();
+  await alarmWithCrons(h);
+  assert.ok(h.alarm! >= t + CRON_LIMITS.retryMs && h.alarm! < t + CRON_LIMITS.retryMs + 5000, String(h.alarm! - t));
+  assert.equal(h.calls.filter((c) => c === "crons").length, 1, "no in-memory retries meanwhile");
+});
+
+await test("alarm: when the task part throws, cron runs are awaited and the alarm is left to the platform's retry", async () => {
+  let cronDone = false;
+  const h = fakeHost({ cronAt: () => Date.now() + 60_000, taskAlarm: null });
+  h.runDueCrons = async () => {
+    await new Promise((r) => setTimeout(r, 30));
+    cronDone = true;
+    return "ok";
+  };
+  h.runTasks = async () => {
+    throw new Error("D1 hiccup");
+  };
+  await assert.rejects(alarmWithCrons(h), /D1 hiccup/);
+  assert.ok(cronDone);
+  assert.equal(h.alarm, null, "untouched");
 });
 
 await test("alarm: a cron that comes due while a long task runs runs on time (in-memory timer)", async () => {

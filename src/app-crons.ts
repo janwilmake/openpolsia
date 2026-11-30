@@ -22,9 +22,11 @@
 // app's wrapper as an internal operation (SCHEDULED_OP in app-runtime.ts),
 // inside the app's own sandbox or database facet, with its normal env,
 // secrets, FILES and limits. Catch-up: a cron that is due runs once and its
-// next time is computed from now, so missed runs never pile up. Preview
-// crons never run on schedule: runAppCron runs one by hand (preview to
-// test, production for a small fix).
+// next time is computed from now, so missed runs never pile up. Gating
+// (an active trial or subscription, an active company) and the daily cap
+// pause the crons (app_cron_state, CronPause): no alarm for them while
+// paused. Preview crons never run on schedule: runAppCron runs one by hand
+// (preview to test, production for a small fix).
 //
 // This file has no imports, so the tests can run it in Node.
 
@@ -40,6 +42,8 @@ export const CRON_LIMITS = {
   /** Runs per company per UTC day, scheduled and manual together (worker
    *  apps are paid-only, so this is the paid number) */
   perDay: 300,
+  /** The plan check failed (D1): the due runs wait this long and try again */
+  retryMs: 5 * 60_000,
   /** Length of a cron name */
   nameChars: 40
 } as const;
@@ -72,7 +76,22 @@ export const APP_CRON_SQL = `
     manual INTEGER NOT NULL DEFAULT 0
   );
   CREATE INDEX IF NOT EXISTS app_cron_run_by_app ON app_cron_run (app, started_at);
+  CREATE TABLE IF NOT EXISTS app_cron_state (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+  );
 `;
+
+/** Why the crons of a company don't run now (app_cron_state "pause"):
+ *  "plan" (no active trial or subscription, or the company is inactive:
+ *  until /wake, a promote or the plan seen paid again) or "limit" (the
+ *  day's runs are used up: until the next UTC day). While paused no alarm
+ *  is set for crons. */
+export interface CronPause {
+  reason: "plan" | "limit";
+  /** UTC day it was set (YYYY-MM-DD) */
+  day: string;
+}
 
 // ---------- Cron expressions ----------
 
@@ -271,6 +290,22 @@ export function parseCrons(raw: unknown, file = "openpolsia.json"): CronSpec[] |
   return out;
 }
 
+/** "crons" of a deployed version's openpolsia.json, read leniently at run
+ *  time: every entry that is valid on its own is kept (the first
+ *  CRON_LIMITS.perApp, unique names), the rest is left out; never an error
+ *  (deployApp is the strict check). */
+export function lenientCrons(raw: unknown): CronSpec[] {
+  if (!Array.isArray(raw)) return [];
+  const out: CronSpec[] = [];
+  for (const x of raw) {
+    if (out.length >= CRON_LIMITS.perApp) break;
+    const one = parseCrons([x]);
+    if ("error" in one || !one.length || out.some((c) => c.name === one[0].name)) continue;
+    out.push(one[0]);
+  }
+  return out;
+}
+
 /** The next run of a schedule after `after`, or null (bad or never). */
 export function nextRunOf(schedule: string, after: number): number | null {
   const c = parseCron(schedule);
@@ -332,12 +367,16 @@ export function earlierAlarm(current: number | null, want: number | null): numbe
   return current === null || current > want ? want : null;
 }
 
+/** What one look at the due crons came to: "retry" when the plan check
+ *  failed (D1), so the due runs wait CRON_LIMITS.retryMs and try again. */
+export type CronTick = "ok" | "retry";
+
 export interface CronAlarmHost {
-  /** Run the production crons that are due (each advanced to its next time
-   *  first, so none runs twice); resolves when they finished. False: the
-   *  company may not run crons now (they were skipped). */
-  runDueCrons(): Promise<boolean>;
-  /** The earliest next run of all live crons (ms), or null */
+  /** Run the production crons that are due; resolves when they finished.
+   *  When the company may not run crons, they pause (nextCronAt is then
+   *  null, or the next day for the daily limit). */
+  runDueCrons(): Promise<CronTick>;
+  /** The time the alarm must wake for crons (ms), or null (none, or paused) */
   nextCronAt(): number | null;
   /** The task part of the alarm (sets its own next alarm) */
   runTasks(): Promise<void>;
@@ -350,25 +389,28 @@ export interface CronAlarmHost {
  * task (an AI task can take minutes, and the alarm doesn't fire again while
  * it runs, so crons that come due meanwhile run on an in-memory timer).
  * Afterwards the alarm is moved earlier for the next cron if the task part
- * set a later one (or none). When the company may not run crons, no alarm is
- * set for them (the next wake, deploy or task schedules them again).
+ * set a later one (or none); after a failed plan check, no earlier than
+ * CRON_LIMITS.retryMs from now. When the task part throws, the cron runs
+ * are awaited and the error rethrown without touching the alarm (the
+ * platform retries the alarm).
  */
-export async function alarmWithCrons(h: CronAlarmHost, opts: { minTimerMs?: number } = {}): Promise<void> {
-  const runs: Promise<boolean>[] = [];
-  let allowed = true;
+export async function alarmWithCrons(h: CronAlarmHost, opts: { minTimerMs?: number; retryMs?: number } = {}): Promise<void> {
+  const runs: Promise<CronTick>[] = [];
+  let retry = false;
   const tick = () => {
-    const p = h.runDueCrons().catch((e) => {
+    const p = h.runDueCrons().catch((e): CronTick => {
       console.error("crons: run failed", String(e).slice(0, 200));
-      return true;
+      return "retry";
     });
-    runs.push(p.then((ok) => (ok ? true : ((allowed = false), false))));
-    return p;
+    runs.push(p);
+    return p.then((r) => {
+      if (r === "retry") retry = true;
+    });
   };
-  tick();
   let timer: ReturnType<typeof setTimeout> | undefined;
   let stopped = false;
   const arm = () => {
-    if (stopped || !allowed) return;
+    if (stopped || retry) return;
     let at: number | null = null;
     try {
       at = h.nextCronAt();
@@ -378,16 +420,20 @@ export async function alarmWithCrons(h: CronAlarmHost, opts: { minTimerMs?: numb
       if (!stopped) tick().then(arm);
     }, Math.max(opts.minTimerMs ?? 1000, at - Date.now()));
   };
-  arm();
+  tick().then(arm);
+  let tasksDone = false;
   try {
     await h.runTasks();
+    tasksDone = true;
   } finally {
     stopped = true;
     clearTimeout(timer);
     await Promise.all(runs);
-    if (allowed) {
+    if (tasksDone) {
       try {
-        const want = earlierAlarm(await h.getAlarm(), h.nextCronAt());
+        let at = h.nextCronAt();
+        if (retry && at !== null) at = Math.max(at, Date.now() + (opts.retryMs ?? CRON_LIMITS.retryMs));
+        const want = earlierAlarm(await h.getAlarm(), at);
         if (want !== null) await h.setAlarm(want);
       } catch (e) {
         console.error("crons: alarm not set", String(e).slice(0, 200));
