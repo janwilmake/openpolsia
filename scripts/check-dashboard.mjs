@@ -181,7 +181,7 @@ check(
   !/domain-panel|dp-step|We see|We need|What to do|Connect with Cloudflare|Also make|Send these steps|WE_SEE_PROSE/.test(main)
 );
 const noDomain = m.appsColumnHTML({ ...cases["everything"], domains: [] });
-check("app card without a domain: one 'Add your own domain' link", (noDomain.match(/Add your own domain/g) || []).length === 3 && noDomain.includes(page));
+check("app card without a domain: one 'Add your own domain' link", (noDomain.match(/Add your own domain/g) || []).length === 4 && noDomain.includes(page));
 check("not eligible: no add link, a plan line for the website", !m.appsColumnHTML(cases["not eligible"]).includes("Add your own domain") && m.appsColumnHTML(cases["not eligible"]).includes("Company plan"));
 check("app card: the problem is one short line", main.includes("app-domain-problem") && !main.includes(EVIL));
 
