@@ -365,7 +365,12 @@ export async function decideCard(
     const run = actions?.[cardAction];
     if (!run || action !== "approve") return { error: "Only the founder can decide this card, on the dashboard (approve or reject)." };
     if (!move("pending", "approved", reply || null)) return raced();
-    const out = run(next.payload);
+    let out: { result: string } | { error: string };
+    try {
+      out = run(next.payload);
+    } catch (e) {
+      out = { error: `That didn't work: ${String((e as Error)?.message || e).slice(0, 300)}` };
+    }
     if ("error" in out) {
       move("approved", "pending", out.error.slice(0, 1000));
       return { error: out.error, card: card() };

@@ -401,6 +401,18 @@ export async function handleAdmin(request: Request, env: Env, auth: Auth, url: U
       );
     }
     if (sub === "/site-reset" && method === "POST") return stub.fetch(new Request("https://do/site/reset", { method: "POST" }));
+    // App kill switch: POST /admin/api/company/:id/apps/:name/disable {reason?} (or /enable)
+    const appToggle = sub.match(/^\/apps\/([a-z0-9-]{2,30})\/(disable|enable)$/);
+    if (appToggle && method === "POST") {
+      return stub.fetch(
+        new Request(`https://do/apps/${appToggle[1]}/${appToggle[2]}`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: (await request.text()) || "{}"
+        })
+      );
+    }
+    if (sub === "/apps" && method === "GET") return json(await doGet("/apps"));
     return json({ error: "Not found" }, 404);
   }
 

@@ -21,7 +21,7 @@ import { reserveDailyCap } from "./caps";
 const CONFIRMATIONS_PER_IP_PER_DAY = 2;
 import { acquireAiSlot, releaseAiSlot, isRateLimitError, slotRetryDelayMs, RATE_LIMIT_BACKOFF_MS } from "./slots";
 import { DOC_LIST_COLUMNS } from "./images";
-import { CompanyApps, ensureAppTables, APP_PROMOTE_ACTION } from "./apps";
+import { CompanyApps, ensureAppTables, validAppName } from "./apps";
 
 const WEEKLY_UPDATE_TITLE = "Weekly update for the founder";
 // The first version, without cards: unchanged copies are updated in ensureInit
@@ -307,6 +307,13 @@ export class CompanyDO extends DurableObject<Env> {
     if (url.pathname === "/apps" && request.method === "GET") {
       return Response.json({ apps: this.apps.list(await this.slug(request)) });
     }
+    // Admin kill switch (internal: the admin API calls it, the owner proxy blocks /apps/)
+    const appToggle = url.pathname.match(/^\/apps\/([^/]+)\/(disable|enable)$/);
+    if (appToggle && request.method === "POST" && validAppName(appToggle[1])) {
+      const b = await request.json<{ reason?: string }>().catch(() => ({}) as { reason?: string });
+      const out = this.apps.setDisabled(appToggle[1], appToggle[2] === "disable", b.reason);
+      return Response.json(out, { status: out.error ? 404 : 200 });
+    }
 
     // --- Company website: visitor counts and sign-ups (called by the worker
     // for public requests on the company subdomain; no raw IPs are stored,
@@ -587,7 +594,7 @@ export class CompanyDO extends DurableObject<Env> {
         edits,
         typeof b.answer === "string" ? b.answer : undefined,
         // Only the founder's own decisions can run card actions
-        { [APP_PROMOTE_ACTION]: (p) => this.apps.promoteFromCard(p) }
+        this.apps.cardActions()
       );
       if ("error" in out) {
         if (out.card) this.notifySSE("update", { type: "card" });
@@ -966,6 +973,8 @@ export class CompanyDO extends DurableObject<Env> {
     );
     this.notifySSE("update", { type: "chat" });
 
+    // The apps prompt shows the same plan limits that deploys enforce
+    await this.apps.tier();
     return { response: runOperator(opCtx, history, streamMsgId), streamMsgId };
   }
 
@@ -1280,6 +1289,7 @@ export class CompanyDO extends DurableObject<Env> {
       model: subscriptionActive ? PAID_MODEL : FREE_MODEL,
     };
     try {
+      await this.apps.tier();
       await executeOperatorTask(opCtx, task.id, task.title, task.description);
 
       const intervalMs = this.getRecurrenceMs(task.recurrence);

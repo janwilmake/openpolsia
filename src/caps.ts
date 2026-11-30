@@ -1,6 +1,7 @@
 // Platform-wide daily caps (across all companies), stored in D1: a guard
 // against one bad day costing a lot, for things that start without the
-// founder (sign-up confirmations).
+// founder (sign-up confirmations). reserveDailyLimit is the same counter
+// for any key, e.g. per company (outgoing fetches of apps, see apps.ts).
 
 export const DAILY_CAPS = {
   /** Sign-up confirmation emails, all companies together. */
@@ -13,6 +14,12 @@ const CREATE = `CREATE TABLE IF NOT EXISTS daily_cap (day TEXT NOT NULL, kind TE
 /** Take one place of today's cap. False when the cap is reached or D1 fails
  *  (these are optional extras, so they stop rather than run unbounded). */
 export async function reserveDailyCap(db: D1Database, kind: CapKind): Promise<boolean> {
+  return reserveDailyLimit(db, kind, DAILY_CAPS[kind]);
+}
+
+/** Take one of today's `limit` places for `key` (UTC day). False when they
+ *  are used up or D1 fails. */
+export async function reserveDailyLimit(db: D1Database, key: string, limit: number): Promise<boolean> {
   const day = new Date().toISOString().slice(0, 10);
   const reserve = () =>
     db
@@ -21,7 +28,7 @@ export async function reserveDailyCap(db: D1Database, kind: CapKind): Promise<bo
          ON CONFLICT(day, kind) DO UPDATE SET n = n + 1 WHERE n < ?3
          RETURNING n`
       )
-      .bind(day, kind, DAILY_CAPS[kind])
+      .bind(day, key, limit)
       .first();
   try {
     return !!(await reserve());

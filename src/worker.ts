@@ -71,6 +71,25 @@ async function isCompanyOverLimit(env: Env, userId: string, companyId: string): 
  *  envelope sender and the From address must both be exactly the owner's
  *  address, and SPF or DKIM must pass for the owner's domain. Anything else
  *  is treated as a normal (untrusted) email. */
+/**
+ * A request that changes something (not GET/HEAD) on /api/* or /admin/*
+ * that another site started. Company websites and apps are subdomains of
+ * openpolsia.com, so they are same-site: SameSite cookies don't stop them.
+ * Browsers send Sec-Fetch-Site; without it, an Origin header (when sent)
+ * must be this origin. Exempt: the Stripe webhook (server to server). Better
+ * Auth's cross-site step, the Google OAuth callback, is a GET.
+ */
+function isCrossSiteWrite(request: Request, url: URL): boolean {
+  if (request.method === "GET" || request.method === "HEAD") return false;
+  const p = url.pathname;
+  if (!(p.startsWith("/api/") || p === "/admin" || p.startsWith("/admin/"))) return false;
+  if (p === "/api/webhooks/stripe") return false;
+  const site = request.headers.get("sec-fetch-site");
+  if (site) return site !== "same-origin";
+  const origin = request.headers.get("origin");
+  return !!origin && origin !== url.origin;
+}
+
 function isFromOwner(message: ForwardableEmailMessage, ownerEmail: string): boolean {
   const envelope = (message.from || "").trim().toLowerCase();
   const fromHeader = (message.headers.get("from") || "").toLowerCase();
@@ -216,6 +235,11 @@ export default {
         .first<Company>();
       if (!company) return new Response("Not found", { status: 404 });
       return serveCompanySite(request, env, ctx, company);
+    }
+
+    // Main host from here on: no state-changing requests from other sites
+    if (isCrossSiteWrite(request, url)) {
+      return Response.json({ error: "Cross-site request blocked" }, { status: 403 });
     }
 
     // Favicon (main domain only; company subdomains are handled above)
@@ -535,6 +559,7 @@ export default {
         (doPath === "/tasks" && request.method === "POST") ||
         doPath.startsWith("/inbound/") ||
         doPath.startsWith("/app-serve") ||
+        doPath.startsWith("/apps/") ||
         (doPath.startsWith("/site/") && doPath !== "/site/stats" && doPath !== "/site/leads.csv")
       ) {
         return Response.json({ error: "Not found" }, { status: 404 });
