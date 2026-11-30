@@ -70,7 +70,7 @@ const client = new Function(
    ${m.SECRETS_SCRIPT}
    ${m.NEEDS_YOU_SCRIPT}
    ${m.REPOS_SCRIPT}
-   return { renderAnalyticsPanel: renderAnalyticsPanel, renderAppsColumn: renderAppsColumn, renderEmailBox: renderEmailBox, renderTasksPane: renderTasksPane, renderRoutinesPane: renderRoutinesPane, renderDocumentsPane: renderDocumentsPane, renderFilesSection: renderFilesSection, sideFileName: sideFileName, renderSecrets: renderSecrets, renderNeedsYou: renderNeedsYou, sideReposLogin: sideReposLogin };`
+   return { renderAnalyticsPanel: renderAnalyticsPanel, renderAppsColumn: renderAppsColumn, renderAppLogs: renderAppLogs, renderEmailBox: renderEmailBox, renderTasksPane: renderTasksPane, renderRoutinesPane: renderRoutinesPane, renderDocumentsPane: renderDocumentsPane, renderFilesSection: renderFilesSection, sideFileName: sideFileName, renderSecrets: renderSecrets, renderNeedsYou: renderNeedsYou, sideReposLogin: sideReposLogin };`
 )();
 
 const EVIL = `"><script>alert(1)</script><img src=x onerror=alert(2)>'`;
@@ -148,6 +148,28 @@ check(
     !main.includes('data-app="tool-pdf" data-env') && !main.includes('<div class="an-host" data-app="tool-pdf">')
 );
 check("tool app put live: a normal card", main.includes('<div class="an-host" data-app="tool-live">') && !main.includes('app-tool" data-app="tool-live"'));
+// Logs (app-logs.ts): a closed fold per worker app, nothing for static apps
+// or the AI's tool apps; the lines are loaded only when it is opened
+const logsFold = (n) => `<details class="section-item app-logs" data-app="${n}" ontoggle="appLogsToggle(this)"><summary class="app-logs-sum">Logs</summary><div class="app-logs-body"></div></details>`;
+check("logs fold for worker apps (website and apps)", main.includes(logsFold("site")) && main.includes(logsFold("booking")));
+check("no logs fold for static apps or tool apps", !main.includes('app-logs" data-app="calc"') && !main.includes('app-logs" data-app="tool-pdf"') && !main.includes('app-logs" data-app="tool-live"'));
+check("logs fold is closed and empty in the render", !/<details class="section-item app-logs"[^>]* open/.test(main));
+{
+  const lines = [
+    { at: t, level: "request", status: 500, text: `POST /x?email=… 500 3ms` },
+    { at: t, level: "exception", status: null, text: `TypeError: ${EVIL}\n    at fetch (index.js:3:9)` },
+    { at: t, level: "log", status: null, text: EVIL },
+    { at: t, level: "warn", status: null, text: "slow" }
+  ];
+  const html = client.renderAppLogs({ app: "booking", env: "production", lines }, "production");
+  check("logs: app output escaped", !html.includes("<script>alert") && !html.includes("<img src=x") && html.includes("&lt;script&gt;alert(1)"), html);
+  check("logs: errors and 5xx requests stand out", (html.match(/app-log-bad/g) || []).length === 2 && html.includes("app-log-warn"));
+  check("logs: live/preview switch and refresh", html.includes('data-env="production" aria-pressed="true"') && html.includes('data-env="preview" aria-pressed="false"') && html.includes(">Refresh<"));
+  const empty = client.renderAppLogs({ app: "booking", env: "preview", lines: [] }, "preview");
+  check("logs: empty preview says so", empty.includes("No log lines yet") && empty.includes("preview") && empty.includes('data-env="preview" aria-pressed="true"'));
+  const err = client.renderAppLogs({ error: EVIL }, "production");
+  check("logs: an error is escaped", !err.includes("<script>alert"));
+}
 check("no old 7-day numbers in the cards", !main.includes("app-stats") && !main.includes("last 7 days"));
 const day = (d, o = {}) => ({ day: d, views: 0, visitors: 0, forms: 0, ai: 0, bots: 0, e4: 0, e5: 0, exc: 0, ...o });
 const zero = { views: 0, visitors: 0, forms: 0, api: 0, ai: 0, search: 0, bots: 0, e4: 0, e5: 0, berr: 0, exc: 0 };
