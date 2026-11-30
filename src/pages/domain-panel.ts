@@ -16,12 +16,19 @@
 // per problem, the share link, remove, and after Connect with Cloudflare the
 // replace question or Cloudflare's own words with "Try again" (the token
 // waits on the server, so no new sign-in; else a new sign-in). Names a
-// Worker has: "Move to OpenPolsia" (a new sign-in with the Workers scope,
-// then the replace question names the Worker) or Keep. All text from
-// the server (DNS answers and Cloudflare's errors included) is escaped.
+// Worker has: a guided step (we never change a Worker): which names are on
+// which Worker (when known), a link to Cloudflare's dashboard, how to remove
+// them, and a warning that the Worker stops serving them. While it shows,
+// the page polls /check (3 s, then 1.5x up to 15 s, for at most 10 minutes,
+// paused while the tab is hidden) and, once a name is free, calls Try
+// again itself: the normal flow adds our records with the waiting token.
+// "Find the Worker" (optional) is a new sign-in with a read-only Workers
+// scope that names the Worker. All text from the server (DNS answers,
+// Worker names and Cloudflare's errors included) is escaped, and links
+// only go to dash.cloudflare.com.
 //
 // API (src/domain-routes.ts): /api/company/:id/domains/:app/:env/{status,connect,bare,share},
-// /api/domains/cloudflare/{start,pending,replace,retry}.
+// /api/domains/cloudflare/{start,pending,replace,retry,check}.
 
 import { escapeHtml } from "../types";
 import { TABLE_STEP } from "../domain-guide";
@@ -92,7 +99,9 @@ export const DOMAIN_PANEL_SCRIPT = `
 (function() {
   var PANELS = {};
   var TABLE_STEP = ${TABLE_STEP};
-  var WORKER_WHERE = 'Workers & Pages, your Worker, Settings, Domains & Routes';
+  var WORKERS_HOME = 'https://dash.cloudflare.com/?to=/:account/workers-and-pages';
+  /** Watching a Worker let go of the names: first wait, backoff, longest wait, how long in all */
+  var WATCH_FIRST = 3000, WATCH_GROW = 1.5, WATCH_MAX = 15000, WATCH_FOR = 10 * 60000;
   var PILLS = { live: 'Live', setting_up: 'Setting up', action: 'Needs action' };
 
   function e(s) {
@@ -179,29 +188,16 @@ export const DOMAIN_PANEL_SCRIPT = `
 
   // --- After "Connect with Cloudflare": the words for each result ---
   function plural(names) { return names.length > 1 ? names.slice(0, -1).join(', ') + ' and ' + names[names.length - 1] + ' are' : names[0] + ' is'; }
-  /** { text, bad, again: 'retry' (same token) | 'restart' (new sign-in) | '',
-   *  move: offer "Move to OpenPolsia" (a Worker has the names) } */
+  function joined(names) { return names.length > 1 ? names.slice(0, -1).join(', ') + ' and ' + names[names.length - 1] : names[0]; }
+  /** { text, bad, again: 'retry' (same token) | 'restart' (new sign-in) | '' }
+   *  (names on a Worker: workerBox) */
   function cfWords(p, n) {
     var d = p.status || {}, host = d.hostname || 'your domain', bare = d.bare && d.bare.hostname;
-    var locked = (n.locked || []).filter(function(h) { return typeof h === 'string' && h; });
     var again = n.state ? 'retry' : 'restart';
-    // After the Move sign-in (canMove false) moving won't help: remove it by hand
-    var move = n.canMove !== false;
-    var them = function(names) { return names.length > 1 ? 'them' : 'it'; };
     switch (n.code) {
       case 'done': return { text: 'Done: the records are in Cloudflare. Now the padlock, usually a few minutes.', bad: false, again: '' };
       case 'kept': return { text: 'We left your existing records alone and only added ours where nothing was in the way.', bad: false, again: '' };
       case 'denied': return { text: 'Nothing was changed in Cloudflare.', bad: false, again: '' };
-      case 'worker_domain':
-        if (!locked.length) locked = [host];
-        return move
-          ? { text: plural(locked) + ' managed by another Cloudflare product, probably a Worker. Move ' + them(locked) + ' to OpenPolsia?', bad: true, again: again, move: true, names: locked }
-          : { text: plural(locked) + ' managed by another Cloudflare product, probably a Worker, and we can\\'t move ' + them(locked) + '. Remove ' + them(locked) + ' in Cloudflare (' + WORKER_WHERE + '), then click Try again.', bad: true, again: again };
-      case 'worker_bare':
-        var b = locked[0] || bare || 'The domain without www';
-        return move
-          ? { text: 'Done for ' + host + '. ' + b + ' is managed by another Cloudflare product, probably a Worker. Move it to OpenPolsia too?', bad: true, again: again, move: true, names: [b] }
-          : { text: 'Done for ' + host + '. ' + b + ' is managed by another Cloudflare product, probably a Worker, and we can\\'t move it. Remove it in Cloudflare (' + WORKER_WHERE + '), then click Try again.', bad: true, again: again };
       case 'bare_failed':
         return { text: 'Done for ' + host + '. Cloudflare refused the record for ' + (bare || 'the domain without www') + (n.error ? ': "' + n.error + '"' : '.') + ' Fix that in Cloudflare, then click Try again to use it too.', bad: true, again: again };
       case 'records_failed':
@@ -215,19 +211,58 @@ export const DOMAIN_PANEL_SCRIPT = `
     }
   }
 
-  function noticeBox(p) {
-    var w = cfWords(p, p.notice);
+  /** A link into Cloudflare's dashboard (only there; else just the words) */
+  function dashLink(url, text) {
+    return /^https:\\/\\/dash\\.cloudflare\\.com\\//.test(url || '') ? '<a href="' + e(url) + '" target="_blank" rel="noopener" style="color:inherit">' + e(text) + '</a>' : e(text);
+  }
+
+  function isWorkerCode(code) { return code === 'worker_domain' || code === 'worker_bare'; }
+
+  /** Names a Worker holds: the guided step. We never change a Worker: the
+   *  founder removes the names in Cloudflare, the page sees it (watch) and
+   *  goes on by itself. */
+  function workerBox(p, n) {
+    var d = p.status || {}, host = d.hostname || 'your domain', bare = d.bare && d.bare.hostname;
+    var str = function(x) { return typeof x === 'string' && x; };
+    var locked = (n.locked || []).filter(str);
+    if (!locked.length) locked = [n.code === 'worker_bare' ? (bare || 'the domain without www') : host];
+    var h = n.help || {};
+    var workers = (h.workers || []).filter(function(w) { return w && str(w.service) && Array.isArray(w.hostnames) && w.hostnames.filter(str).length; });
+    var named = {};
+    workers.forEach(function(w) { w.hostnames.forEach(function(x) { named[x] = 1; }); });
+    var rest = locked.filter(function(x) { return !named[x]; });
+    var them = locked.length > 1 ? 'them' : 'it', are = locked.length > 1 ? 'are' : 'is';
+    var home = h.workersUrl || WORKERS_HOME;
     var dis = p.busy ? ' disabled' : '';
-    // A Worker has the names: Move (a new sign-in that may detach them, after
-    // the founder sees which Worker) or Keep; Try again after removing it by hand
-    if (w.move) {
-      var it = w.names.length > 1 ? 'them' : 'it';
-      return '<div class="dp-box dp-warn">' + e(w.text)
-        + '<div class="dp-actions"><button type="button" class="dp-btn" data-dp="cf-move"' + dis + '>Move to OpenPolsia</button>'
-        + '<button type="button" class="dp-btn dp-btn-ghost" data-dp="dismiss">Keep ' + it + '</button></div>'
-        + '<div class="dp-muted">Move asks you to sign in to Cloudflare once more. Then we show what has ' + it + ', and nothing changes until you say yes. '
-        + 'Or remove ' + it + ' in Cloudflare yourself, then <button type="button" class="dp-link" data-dp="cf-again"' + dis + '>Try again</button>.</div></div>';
-    }
+    var says = workers.map(function(w) { return e(plural(w.hostnames.filter(str))) + ' attached to your Worker <b>' + e(w.service) + '</b>.'; });
+    if (rest.length) says.push(e(plural(rest)) + ' attached to a Worker in your Cloudflare account.');
+    var open = workers.length
+      ? 'Open ' + workers.map(function(w) { return dashLink(w.url, w.service + ' in Cloudflare'); }).join(' and ') + (rest.length ? ' (for ' + e(joined(rest)) + ': ' + dashLink(home, 'Workers & Pages') + ', then your Worker)' : '') + ' and go to Domains.'
+      : 'Open ' + dashLink(home, 'Workers & Pages in Cloudflare') + ', click your Worker, then go to Domains.';
+    var w = p.watch;
+    var watch = !!(h.watch && n.state);
+    var status = '';
+    if (w && w.stopped === 'expired') status = 'Your Cloudflare sign-in has run out of time. Once you have removed ' + them + ', click Try again: you sign in once more.';
+    else if (w && w.stopped === 'cap') status = 'We stopped checking. Once you have removed ' + them + ', click Try again.';
+    else if (w && w.stopped === 'continuing') status = 'Removed. Adding our records…';
+    else if (watch) status = 'Checking every few seconds' + (w && w.checkedAt ? ' (last check ' + when(w.checkedAt) + ')' : '') + '…';
+    return '<div class="dp-box dp-warn">'
+      + '<div>' + (n.code === 'worker_bare' ? e('Done for ' + host + '. ') : '') + says.join(' ') + ' To use ' + them + ' for your OpenPolsia site, remove ' + them + ' from the Worker in Cloudflare. We never change your Workers.</div>'
+      + '<ol><li>' + open + '</li>'
+      + '<li>Next to ' + e(joined(locked)) + ', click the ... menu, then Remove.</li>'
+      + '<li>' + (watch ? 'Come back here. When ' + them + ' ' + are + ' gone, we add our records by ourselves.' : 'Come back here and click Try again.') + '</li></ol>'
+      + '<div>Once removed, your Worker stops serving ' + e(joined(locked)) + ', and ' + (locked.length > 1 ? 'those addresses show' : 'that address shows') + ' your OpenPolsia site. The Worker itself keeps running.</div>'
+      + (status ? '<div class="dp-muted" style="margin-top:6px">' + e(status) + '</div>' : '')
+      + '<div class="dp-actions"><button type="button" class="dp-btn" data-dp="cf-again"' + dis + '>' + (p.busy ? 'Checking…' : watch && !(w && w.stopped) ? 'Check now' : 'Try again') + '</button>'
+      + (h.canFind && !workers.length && n.state ? '<button type="button" class="dp-btn dp-btn-ghost" data-dp="cf-find"' + dis + '>Find the Worker for me</button>' : '')
+      + '<button type="button" class="dp-link" data-dp="dismiss">Not now</button></div>'
+      + (h.canFind && !workers.length && n.state ? '<div class="dp-muted">Find the Worker asks you to sign in to Cloudflare once more, so we can see which Worker has ' + them + '. We only look; nothing changes.</div>' : '')
+      + '</div>';
+  }
+
+  function noticeBox(p) {
+    if (isWorkerCode(p.notice.code)) return workerBox(p, p.notice);
+    var w = cfWords(p, p.notice);
     return '<div class="dp-box' + (w.bad ? ' dp-warn' : '') + '">' + e(w.text)
       + '<div class="dp-actions">' + (w.again ? '<button type="button" class="dp-btn" data-dp="cf-again"' + (p.busy ? ' disabled' : '') + '>' + (p.busy ? 'Trying…' : 'Try again') + '</button>' : '')
       + '<button type="button" class="dp-link" data-dp="dismiss">OK</button></div></div>';
@@ -236,20 +271,13 @@ export const DOMAIN_PANEL_SCRIPT = `
   function renderReplace(p) {
     var r = p.replace;
     if (!r.info) return '<div class="dp-box">Loading what Cloudflare has…</div>';
-    var workers = r.info.workers || [];
-    var list = workers.map(function(w) {
-      return '<li>' + e(w.hostname) + ' is served by your Worker <b>' + e(w.service) + '</b></li>';
-    }).join('') + r.info.conflicts.map(function(c) {
+    var list = (r.info.conflicts || []).map(function(c) {
       return '<li>' + e(c.name) + (c.type === 'CNAME' ? ' points to ' + e(c.content) : ' has the address ' + e(c.content)) + '</li>';
     }).join('');
     var locked = (r.info.locked || []).length ? '<div class="dp-muted">' + e(plural(r.info.locked)) + ' attached to a Worker: we leave ' + (r.info.locked.length > 1 ? 'them' : 'it') + ' alone.</div>' : '';
-    var onlyWorkers = workers.length && !r.info.conflicts.length;
-    var ask = onlyWorkers
-      ? 'Move ' + (workers.length > 1 ? 'them' : 'it') + ' to OpenPolsia? We take ' + (workers.length > 1 ? 'these names' : 'this name') + ' off your Worker; the Worker itself stays.'
-      : 'Replace them with your OpenPolsia website? The old website stops showing there.' + (workers.length ? ' A Worker keeps running, without these names.' : '');
-    return '<div class="dp-box dp-warn"><div>' + (onlyWorkers ? 'In your Cloudflare account now:' : 'Cloudflare already has records here:') + '</div><ul>' + list + '</ul>'
-      + '<div>' + e(ask) + ' Email is not affected.</div>' + locked
-      + '<div class="dp-actions"><button type="button" class="dp-btn" data-dp="replace-yes"' + (p.busy ? ' disabled' : '') + '>' + (onlyWorkers ? 'Move to OpenPolsia' : 'Replace') + '</button>'
+    return '<div class="dp-box dp-warn"><div>Cloudflare already has records here:</div><ul>' + list + '</ul>'
+      + '<div>Replace them with your OpenPolsia website? The old website stops showing there. Email is not affected.</div>' + locked
+      + '<div class="dp-actions"><button type="button" class="dp-btn" data-dp="replace-yes"' + (p.busy ? ' disabled' : '') + '>Replace</button>'
       + '<button type="button" class="dp-btn dp-btn-ghost" data-dp="replace-no"' + (p.busy ? ' disabled' : '') + '>Keep them</button>'
       + '<span class="dp-muted">Expires after 10 minutes.</span></div></div>';
   }
@@ -351,6 +379,64 @@ export const DOMAIN_PANEL_SCRIPT = `
     p.el.innerHTML = renderDomainPanel(p);
     var again = p.el.querySelector('[data-dp-input]');
     if (again && p.focus) { again.focus(); p.focus = false; }
+    syncWatch(p);
+  }
+
+  // --- Names on a Worker: watch for the founder to remove them ---
+  /** Watch while the notice is a Worker step the server can check */
+  function shouldWatch(p) {
+    var n = p.notice;
+    return !!(n && n.state && isWorkerCode(n.code) && n.help && n.help.watch);
+  }
+  function stopWatch(p) {
+    if (p.watch) clearTimeout(p.watch.timer);
+    p.watch = null;
+  }
+  /** Start, keep or stop the watch for the current notice (called on every paint) */
+  function syncWatch(p) {
+    if (!shouldWatch(p)) { stopWatch(p); p.watchSince = 0; return; }
+    if (p.watch && p.watch.state === p.notice.state) return;
+    stopWatch(p);
+    // One time budget across the states a watch goes through (each Try again makes a new one)
+    if (!p.watchSince) p.watchSince = Date.now();
+    p.watch = { state: p.notice.state, wait: WATCH_FIRST, timer: null, stopped: '', checkedAt: '' };
+    nextWatch(p);
+  }
+  function nextWatch(p) {
+    var w = p.watch;
+    if (!w || w.stopped) return;
+    if (Date.now() - p.watchSince > WATCH_FOR) { w.stopped = 'cap'; paint(p); return; }
+    w.timer = setTimeout(function() {
+      if (p.watch !== w) return;
+      if (!p.el || !document.body.contains(p.el)) { stopWatch(p); return; }
+      // Not while the tab is hidden or the founder is doing something
+      if (document.hidden || p.busy) { nextWatch(p); return; }
+      req('GET', '/api/domains/cloudflare/check?state=' + encodeURIComponent(w.state)).then(function(data) {
+        if (p.watch !== w) return;
+        w.checkedAt = new Date().toISOString();
+        if (data.expired) { w.stopped = 'expired'; return paint(p); }
+        if (data.watch === false) { w.stopped = 'cap'; return paint(p); }
+        if (Array.isArray(data.free) && data.free.length) return goOn(p, w);
+        w.wait = Math.min(Math.round(w.wait * WATCH_GROW), WATCH_MAX);
+        paint(p);
+        nextWatch(p);
+      }, function() {
+        if (p.watch !== w) return;
+        w.wait = Math.min(Math.round(w.wait * WATCH_GROW), WATCH_MAX);
+        nextWatch(p);
+      });
+    }, w.wait);
+  }
+  /** A name is free: Try again with the waiting token (the normal flow adds our records) */
+  function goOn(p, w) {
+    w.stopped = 'continuing';
+    p.busy = true; p.msg = ''; paint(p);
+    req('POST', '/api/domains/cloudflare/retry', { state: w.state }).then(function(data) {
+      p.busy = false;
+      if (data.error && !data.result) { p.msg = data.error; return paint(p); }
+      takeOutcome(p, data);
+      paint(p);
+    }, function() { p.busy = false; p.msg = 'Something went wrong. Please try again.'; w.stopped = 'cap'; paint(p); });
   }
 
   function setStatus(p, data) {
@@ -395,19 +481,19 @@ export const DOMAIN_PANEL_SCRIPT = `
     req('GET', '/api/domains/cloudflare/pending?state=' + encodeURIComponent(state)).then(function(data) {
       if (data.error || !data.purpose) { p.replace = null; p.notice = { code: 'expired' }; }
       else if (data.purpose === 'replace') p.replace = { state: state, info: data };
-      else p.notice = { code: data.result, state: state, error: data.error, locked: data.locked, canMove: data.canMove };
+      else p.notice = { code: data.result, state: state, error: data.error, locked: data.locked, help: data.help || null };
       paint(p);
     }, function() { p.replace = null; p.notice = { code: 'failed' }; paint(p); });
   }
 
-  /** The answer of /replace or /retry: {result, state?, error?, locked?} */
+  /** The answer of /replace or /retry: {result, state?, error?, locked?, help?} */
   function takeOutcome(p, data) {
     p.replace = null;
     if (data.result === 'replace' && data.state) {
       p.notice = null; p.replace = { state: data.state, info: null };
       loadPending(p, data.state);
     } else {
-      p.notice = { code: data.result, state: data.state || null, error: data.error || null, locked: data.locked || null, canMove: data.canMove };
+      p.notice = { code: data.result, state: data.state || null, error: data.error || null, locked: data.locked || null, help: data.help || null };
     }
     refresh(p, false);
   }
@@ -426,14 +512,17 @@ export const DOMAIN_PANEL_SCRIPT = `
         paint(p);
       }, function() { p.busy = false; p.msg = 'Something went wrong. Please try again.'; paint(p); });
     };
-    if (what === 'cf-move') {
-      // A new sign-in with the Workers scope; the waiting token is revoked
+    if (what === 'cf-find') {
+      // A new sign-in that may also read Worker domains; the waiting token is revoked
       var drop = p.notice && p.notice.state;
-      location.href = startUrl(p) + '&move=1' + (drop ? '&drop=' + encodeURIComponent(drop) : '');
+      stopWatch(p);
+      location.href = startUrl(p) + '&find=1' + (drop ? '&drop=' + encodeURIComponent(drop) : '');
       return;
     }
     if (what === 'cf-again') {
-      var w = p.notice ? cfWords(p, p.notice) : null;
+      var w = p.notice ? (isWorkerCode(p.notice.code) ? { again: 'retry' } : cfWords(p, p.notice)) : null;
+      // The founder asked: a fresh time budget for watching
+      p.watchSince = 0;
       // The token still waits on the server: no new sign-in. Else a new one.
       if (w && w.again === 'retry' && p.notice.state) {
         return run('POST', '/api/domains/cloudflare/retry', { state: p.notice.state }, function(data) {

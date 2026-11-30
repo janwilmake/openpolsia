@@ -539,7 +539,7 @@ await test("Connect with Cloudflare (mail): creates only free records, never del
   assert.ok(calls.some((c) => c.method === "POST" && c.body?.type === "MX" && c.body?.name === "acme.com"));
 });
 
-await test("Connect with Cloudflare (mail): the sign-in asks only zone.read dns.write, never the Move scope", async () => {
+await test("Connect with Cloudflare (mail): the sign-in asks only zone.read dns.write, never the Workers scope", async () => {
   const db = setupDb();
   const { env } = envFor(db, { CF_OAUTH_CLIENT_ID: "client" });
   const res = await startMailConnect(env, "u1", "c1", "acme.com");
