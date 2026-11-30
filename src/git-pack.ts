@@ -13,6 +13,11 @@
 // gitprotocol-http.txt / gitprotocol-pack.txt (pkt-line, receive-pack).
 // Limits (Artifacts): 64 MiB per push, 50,000 objects per push, 32 MiB per
 // file; callers keep well below them (see repos.ts).
+//
+// Memory: the pack is never joined into one buffer. Each object is hashed
+// without copying (crypto.DigestStream), deflated on its own, and the push
+// body is a Blob of those parts, with the pack's SHA-1 trailer computed
+// incrementally over them.
 
 export const ZERO_SHA = "0".repeat(40);
 
@@ -43,8 +48,16 @@ function hexToBytes(hex: string): Bytes {
   return out;
 }
 
-async function sha1(data: Uint8Array): Promise<string> {
-  return toHex(await crypto.subtle.digest("SHA-1", data as Bytes));
+/** SHA-1 of several parts, without joining them (crypto.DigestStream in
+ *  Workers; one joined buffer where that isn't available, e.g. in Node). */
+async function sha1Parts(parts: Uint8Array[]): Promise<ArrayBuffer> {
+  const DS = (crypto as any).DigestStream;
+  if (typeof DS !== "function") return crypto.subtle.digest("SHA-1", concat(parts));
+  const ds = new DS("SHA-1");
+  const w = ds.getWriter();
+  for (const p of parts) await w.write(p);
+  await w.close();
+  return ds.digest;
 }
 
 async function deflate(data: Uint8Array): Promise<Bytes> {
@@ -65,7 +78,7 @@ export interface GitObject {
 
 export async function gitObject(type: GitObjectType, body: Uint8Array): Promise<GitObject> {
   const b = body as Bytes;
-  const sha = await sha1(concat([enc.encode(`${type} ${b.length}\0`), b]));
+  const sha = toHex(await sha1Parts([enc.encode(`${type} ${b.length}\0`), b]));
   return { type, body: b, sha };
 }
 
@@ -152,8 +165,9 @@ export async function buildCommit(opts: {
   return gitObject("commit", enc.encode(lines.join("\n")));
 }
 
-/** A version 2 pack of these objects, undeltified (every object whole). */
-export async function buildPack(all: GitObject[]): Promise<Bytes> {
+/** A version 2 pack of these objects, undeltified (every object whole), as a
+ *  Blob of parts (see Memory above). */
+export async function buildPack(all: GitObject[]): Promise<Blob> {
   // The same content twice (two equal files or folders) is one object
   const seen = new Set<string>();
   const objects = all.filter((o) => !seen.has(o.sha) && !!seen.add(o.sha));
@@ -177,9 +191,8 @@ export async function buildPack(all: GitObject[]): Promise<Bytes> {
     h.push(byte);
     parts.push(new Uint8Array(h), await deflate(o.body));
   }
-  const pack = concat(parts);
-  const trailer = hexToBytes(await sha1(pack));
-  return concat([pack, trailer]);
+  const trailer = new Uint8Array(await sha1Parts(parts));
+  return new Blob([...(parts as Bytes[]), trailer]);
 }
 
 // ---------- pkt-line and the smart HTTP protocol ----------
@@ -220,7 +233,10 @@ function gitHeaders(t: PushTarget, extra: Record<string, string> = {}): Record<s
 
 /** Refs and capabilities the server advertises for a push. */
 export async function advertisedRefs(t: PushTarget): Promise<{ refs: Map<string, string>; caps: Set<string> }> {
-  const res = await fetch(`${t.remote}/info/refs?service=git-receive-pack`, { headers: gitHeaders(t) });
+  const res = await fetch(`${t.remote}/info/refs?service=git-receive-pack`, {
+    headers: gitHeaders(t),
+    signal: AbortSignal.timeout(30_000)
+  });
   if (!res.ok) throw new Error(`Git server refused to list refs (HTTP ${res.status})`);
   const lines = readPktLines(new Uint8Array(await res.arrayBuffer()));
   const refs = new Map<string, string>();
@@ -241,16 +257,17 @@ export async function advertisedRefs(t: PushTarget): Promise<{ refs: Map<string,
  * server's reason when the push is refused (for example when the branch moved
  * since oldSha was read: Git then refuses the update instead of losing work).
  */
-export async function pushPack(t: PushTarget, ref: string, oldSha: string, newSha: string, pack: Uint8Array, caps: Set<string>): Promise<void> {
+export async function pushPack(t: PushTarget, ref: string, oldSha: string, newSha: string, pack: Blob, caps: Set<string>): Promise<void> {
   const want = ["report-status", "agent=openpolsia"].filter((c) => c.startsWith("agent=") || caps.has(c));
-  const body = concat([pktLine(`${oldSha} ${newSha} ${ref}\0${want.join(" ")}\n`), FLUSH, pack]);
+  const body = new Blob([pktLine(`${oldSha} ${newSha} ${ref}\0${want.join(" ")}\n`), FLUSH, pack]);
   const res = await fetch(`${t.remote}/git-receive-pack`, {
     method: "POST",
     headers: gitHeaders(t, {
       "Content-Type": "application/x-git-receive-pack-request",
       Accept: "application/x-git-receive-pack-result"
     }),
-    body
+    body,
+    signal: AbortSignal.timeout(60_000)
   });
   const out = new Uint8Array(await res.arrayBuffer());
   if (!res.ok) throw new Error(`Git push failed (HTTP ${res.status}): ${dec.decode(out.subarray(0, 200))}`);

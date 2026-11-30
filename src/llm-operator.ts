@@ -55,7 +55,7 @@ import {
 } from "./cards";
 import { addressIn } from "./mail";
 import { generateImage, imageSummary, isImageTitle, IMAGE_TITLE_SQL, MONTHLY_IMAGE_LIMIT } from "./images";
-import { repoTools, reposPromptSection, isRestoreCard, REPO_WRITE_TOOLS } from "./repos";
+import { repoTools, reposPromptSection, isRepoCard, redactSecrets, REPO_WRITE_TOOLS } from "./repos";
 
 export interface OperatorContext {
   sql: any;
@@ -501,8 +501,8 @@ function createTools(ctx: OperatorContext) {
           .optional()
       }),
       execute: async ({ id, action, answer, edits }) => {
-        if (isRestoreCard(sql, id)) {
-          return { error: "The founder approves or rejects a restore on the dashboard (it replaces files)." };
+        if (isRepoCard(sql, id)) {
+          return { error: "The founder approves or rejects restores and clone links on the dashboard." };
         }
         const origin = ([...sql.exec("SELECT origin FROM card WHERE id = ?", id)][0] as any)?.origin;
         if (origin === "customer_email" && action === "approve") {
@@ -773,7 +773,8 @@ export function runOperator(
               crypto.randomUUID(),
               "assistant",
               "tool_result",
-              JSON.stringify({ tool: tr.toolName, result: tr.output }),
+              // No clone-link tokens in stored results (see repos.ts)
+              redactSecrets(JSON.stringify({ tool: tr.toolName, result: tr.output })),
               new Date(now + seq).toISOString()
             );
             seq++;
@@ -836,7 +837,7 @@ export function runOperator(
           } else if (event.type === "tool-call") {
             send(JSON.stringify({ t: "c", tool: event.toolName, input: event.input }));
           } else if (event.type === "tool-result") {
-            send(JSON.stringify({ t: "r", tool: event.toolName, result: event.output }));
+            send(redactSecrets(JSON.stringify({ t: "r", tool: event.toolName, result: event.output })));
           } else if (event.type === "finish") {
             console.log("operator chat finished", model, JSON.stringify(event.totalUsage?.inputTokenDetails ?? {}));
             await recordAiUsage(ctx.db, ctx.companyId, "chat", model, event.totalUsage);
@@ -971,7 +972,8 @@ export async function executeOperatorTask(
           crypto.randomUUID(),
           "assistant",
           "tool_result",
-          JSON.stringify({ tool: tr.toolName, result: tr.output }),
+          // No clone-link tokens in stored results (see repos.ts)
+          redactSecrets(JSON.stringify({ tool: tr.toolName, result: tr.output })),
           taskId,
           new Date().toISOString()
         );
