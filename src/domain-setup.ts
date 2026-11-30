@@ -169,8 +169,6 @@ export async function connectAppDomain(
 ): Promise<{ ok: true; row: DomainRow | null } | { ok: false; error: string; status: number }> {
   const c = await canonicalHostname(input, domainEnv);
   if ("error" in c) return { ok: false, error: c.error, status: 400 };
-  // A bare domain already used as another website's "without www" address
-  if (await getAliasByHostname(env.DB, c.hostname)) return { ok: false, error: `${c.hostname} is already connected on OpenPolsia.`, status: 409 };
   const r = await connectDomain(env, companyId, c.hostname, { app, env: domainEnv });
   if (!r.ok) return r;
   await saveZone(env.DB, c.hostname, c.zone, c.provider);
@@ -192,7 +190,7 @@ export function bareOf(row: { hostname: string; zone?: string | null; env?: stri
 
 const SERVE_STATUSES = new Set(["active", "pending", "active_redeploying", "provisioned", "pending_provisioned"]);
 
-/** Visitors of a connected bare domain go to its www address (301), keeping
+/** Visitors of a connected bare domain go to its www address (302, not cached: it can change), keeping
  *  path and query. null when the hostname is not a bare domain we serve.
  *  For the custom hostname routing in worker.ts. */
 export async function aliasRedirect(env: Env, hostname: string, url: URL): Promise<Response | null> {
@@ -201,8 +199,8 @@ export async function aliasRedirect(env: Env, hostname: string, url: URL): Promi
   const primary = await getRow(env.DB, alias.primary_hostname);
   if (!primary) return null;
   return new Response(null, {
-    status: 301,
-    headers: { Location: `https://${primary.hostname}${url.pathname}${url.search}`, "Cache-Control": "public, max-age=3600" },
+    status: 302,
+    headers: { Location: `https://${primary.hostname}${url.pathname}${url.search}`, "Cache-Control": "no-store" },
   });
 }
 
@@ -584,8 +582,10 @@ async function founderOf(db: D1Database, companyId: string) {
     .first<{ email: string; user_name: string | null; company_name: string }>();
 }
 
-/** Claim the email (set the column once), then send. A claimed email that
- *  fails to send is not retried (better one email too few than a stream). */
+/** Send an email once: the column is claimed first (so two checks at the
+ *  same time don't both send), and set back to NULL when the email isn't
+ *  sent (daily cap, no address, Resend failed), so the column always means
+ *  "really sent" and the next check tries again. */
 async function emailOnce(
   env: Env,
   row: DomainRow,
@@ -593,22 +593,30 @@ async function emailOnce(
   subject: string,
   body: (name: string, company: string) => string
 ): Promise<boolean> {
+  const at = new Date().toISOString();
   const claimed = await env.DB.prepare(`UPDATE custom_domain SET ${column} = ? WHERE hostname = ? AND ${column} IS NULL RETURNING hostname`)
-    .bind(new Date().toISOString(), row.hostname)
+    .bind(at, row.hostname)
     .first();
   if (!claimed) return false;
-  const f = await founderOf(env.DB, row.company_id);
-  if (!f?.email) return false;
-  if (!(await reserveDailyCap(env.DB, "domain_email"))) {
-    console.log("domain email skipped: daily cap");
-    return false;
+  let sent = false;
+  try {
+    const f = await founderOf(env.DB, row.company_id);
+    if (!f?.email) console.log("domain email skipped: no address");
+    else if (!(await reserveDailyCap(env.DB, "domain_email"))) console.log("domain email skipped: daily cap");
+    else {
+      const first = (f.user_name || "").trim().split(/\s+/)[0] || "there";
+      sent = await sendPlatformEmail(
+        env.RESEND_API_KEY,
+        { to: f.email, subject, text: body(first, f.company_name) },
+        `domain-${column}-${row.hostname}-${row.created_at}`
+      );
+    }
+  } finally {
+    if (!sent) {
+      await env.DB.prepare(`UPDATE custom_domain SET ${column} = NULL WHERE hostname = ? AND ${column} = ?`).bind(row.hostname, at).run();
+    }
   }
-  const first = (f.user_name || "").trim().split(/\s+/)[0] || "there";
-  return sendPlatformEmail(
-    env.RESEND_API_KEY,
-    { to: f.email, subject, text: body(first, f.company_name) },
-    `domain-${column}-${row.hostname}-${row.created_at}`
-  );
+  return sent;
 }
 
 function dashboardUrl(env: Env, row: DomainRow): string {
@@ -645,11 +653,11 @@ async function shareUrl(env: Env, row: DomainRow): Promise<string> {
 // --- The check every 15 minutes ---
 
 /** Pending domains: refresh, diagnose, email (live / stuck / warning) and,
- *  only after a warning and a grace period, release. Also cleans up bare
- *  domains whose www domain is gone and expired Cloudflare sign-ins. */
+ *  only after a sent warning and a grace period, release. Also cleans up
+ *  bare domains whose www domain is gone. (Expired Cloudflare sign-ins:
+ *  cleanupOAuthStates in domain-cloudflare.ts.) */
 export async function checkPendingDomains(env: Env): Promise<void> {
   const now = Date.now();
-  await env.DB.prepare(`DELETE FROM domain_oauth_state WHERE expires_at < ?`).bind(new Date(now).toISOString()).run();
 
   // Bare domains left without their www domain (removed, released, company deleted)
   const { results: orphans } = await env.DB.prepare(
@@ -667,17 +675,20 @@ export async function checkPendingDomains(env: Env): Promise<void> {
 
   if (!cfConfigured(env)) return;
 
-  // Never live yet: of covered companies (others are handled by sweepDomains)
+  // Never live yet, of subscribers (the rest is sweepDomains'). An inactive
+  // company's domain can't be finished, so it only gets the warning and,
+  // later, the release.
   const { results } = await env.DB.prepare(
-    `SELECT d.* FROM custom_domain d
+    `SELECT d.*, COALESCE(c.active, 1) AS company_active FROM custom_domain d
      JOIN "company" c ON c.id = d.company_id
      JOIN user_billing b ON b.user_id = c.user_id
-     WHERE d.active_at IS NULL AND b.subscription_status IN ('active', 'past_due') AND COALESCE(c.active, 1) = 1
+     WHERE d.active_at IS NULL AND b.subscription_status IN ('active', 'past_due')
      ORDER BY COALESCE(d.dns_checked_at, '') ASC LIMIT 20`
-  ).all<DomainRow>();
+  ).all<DomainRow & { company_active: number }>();
   for (const row of results) {
     try {
-      await checkOne(env, row, now);
+      const { company_active, ...domain } = row;
+      await checkOne(env, domain, now, company_active === 1);
     } catch (e) {
       console.log("domain check failed", String(e).slice(0, 120));
     }
@@ -694,8 +705,9 @@ export async function checkPendingDomains(env: Env): Promise<void> {
   }
 }
 
-async function checkOne(env: Env, row: DomainRow, now: number) {
-  const fresh = (await refreshDomain(env, row, true)) as DomainRow | null;
+async function checkOne(env: Env, row: DomainRow, now: number, companyActive: boolean) {
+  // An inactive company's domain isn't moved forward at Cloudflare (as on the dashboard)
+  const fresh = companyActive ? ((await refreshDomain(env, row, true)) as DomainRow | null) : row;
   if (!fresh) return;
   if (isLive(fresh)) return maybeEmailLive(env, fresh);
   const alias = await getAlias(env.DB, fresh.hostname);
@@ -704,11 +716,12 @@ async function checkOne(env: Env, row: DomainRow, now: number) {
   const why = diagnosisText(diagnosis);
   const dash = dashboardUrl(env, r);
 
-  // Warned 7 days ago and still not live: release, and say so
+  // The warning was sent 7 days ago and it's still not live: release, then
+  // say so (the email is the last step: a failed email doesn't keep the domain)
   if (r.expiry_warned_at && now - Date.parse(r.expiry_warned_at) > RELEASE_GRACE_MS) {
     await releaseDomain(env, r, true); // its bare domain goes with it
     console.log("custom domain released: not live after warning");
-    const f = await founderOf(env.DB, r.company_id);
+    const f = await founderOf(env.DB, r.company_id).catch(() => null);
     if (f?.email && (await reserveDailyCap(env.DB, "domain_email"))) {
       const first = (f.user_name || "").trim().split(/\s+/)[0] || "there";
       await sendPlatformEmail(
@@ -733,21 +746,20 @@ async function checkOne(env: Env, row: DomainRow, now: number) {
     return;
   }
 
-  // 7 days: warn first (this email also covers "stuck")
+  // 7 days: warn first (this email also covers "stuck"). Not sent (cap,
+  // failure): expiry_warned_at stays NULL, so nothing is released yet.
   if (age > WARN_AFTER_MS && !r.expiry_warned_at) {
     const share = await shareUrl(env, r);
     const releaseDate = new Date(now + RELEASE_GRACE_MS).toUTCString().slice(0, 16);
-    await env.DB.prepare(`UPDATE custom_domain SET stuck_emailed_at = COALESCE(stuck_emailed_at, ?) WHERE hostname = ?`)
-      .bind(new Date(now).toISOString(), r.hostname)
-      .run();
-    await emailOnce(env, r, "expiry_warned_at", `${r.hostname} isn't connected yet`, (name, company) =>
+    const sent = await emailOnce(env, r, "expiry_warned_at", `${r.hostname} isn't connected yet`, (name, company) =>
       [
         `Hi ${name},`,
         "",
         `${r.hostname} still doesn't reach ${company}'s website. If it isn't connected by ${releaseDate}, we'll remove it from your company (you can add it again later).`,
         "",
-        "What we see right now:",
-        why,
+        ...(companyActive
+          ? ["What we see right now:", why]
+          : [`${company} isn't active on your plan right now, so the domain can't be finished. Make the company active on your dashboard first.`]),
         "",
         `Your dashboard: ${dash}`,
         `Steps to send to whoever manages your domain: ${share}`,
@@ -755,11 +767,16 @@ async function checkOne(env: Env, row: DomainRow, now: number) {
         "OpenPolsia",
       ].join("\n")
     );
+    if (sent) {
+      await env.DB.prepare(`UPDATE custom_domain SET stuck_emailed_at = COALESCE(stuck_emailed_at, ?) WHERE hostname = ?`)
+        .bind(new Date(now).toISOString(), r.hostname)
+        .run();
+    }
     return;
   }
 
-  // 48 hours: what's wrong, once
-  if (age > STUCK_AFTER_MS && !r.stuck_emailed_at) {
+  // 48 hours: what's wrong, once (not for an inactive company: it can't act on it)
+  if (companyActive && age > STUCK_AFTER_MS && !r.stuck_emailed_at) {
     const share = await shareUrl(env, r);
     await emailOnce(env, r, "stuck_emailed_at", `${r.hostname}: one step left`, (name, company) =>
       [

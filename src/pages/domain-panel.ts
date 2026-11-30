@@ -119,6 +119,9 @@ export const DOMAIN_PANEL_SCRIPT = `
     denied: 'Nothing was changed in Cloudflare.',
     expired: 'That took too long or the link was already used. Please try again.',
     zone_not_found: 'We could not find this domain in the Cloudflare account you picked. Sign in with the account that has it, or add the record by hand (steps below).',
+    zone_not_active: 'This domain is added to your Cloudflare account but not active yet. Change your nameservers at your registrar (where you bought the domain) to the ones Cloudflare shows first, then try again. We did not change anything.',
+    not_cloudflare: 'Your domain does not use Cloudflare\\'s nameservers, so Connect with Cloudflare does not work for it. Add the record by hand (steps below).',
+    kept: 'We left your existing records alone and only added ours where nothing was in the way. Change the others in Cloudflare when you are ready (steps below).',
     token_failed: 'Cloudflare did not let us in. Please try again.',
     records_failed: 'Cloudflare did not accept the new record. Another record with the same name may be in the way. Remove it in Cloudflare and try again, or add the record by hand.',
     failed: 'Something went wrong with Cloudflare. Please try again, or add the record by hand.'
@@ -394,7 +397,7 @@ export const DOMAIN_PANEL_SCRIPT = `
       return run('POST', '/api/domains/cloudflare/replace', { state: state, replace: what === 'replace-yes' }, function(data) {
         p.replace = null;
         p.notice = CF_MESSAGES[data.result] || CF_MESSAGES.failed;
-        p.noticeBad = data.result !== 'done' && data.result !== 'denied';
+        p.noticeBad = data.result !== 'done' && data.result !== 'denied' && data.result !== 'kept';
         refresh(p, false);
       });
     }
@@ -448,7 +451,7 @@ export const DOMAIN_PANEL_SCRIPT = `
       });
     } else {
       p.notice = CF_MESSAGES[code] || CF_MESSAGES.failed;
-      p.noticeBad = code !== 'done' && code !== 'denied';
+      p.noticeBad = code !== 'done' && code !== 'denied' && code !== 'kept';
     }
     q.delete('domain_cf'); q.delete('state'); q.delete('app'); q.delete('env');
     var rest = q.toString();

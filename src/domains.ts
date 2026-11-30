@@ -488,6 +488,17 @@ export async function connectDomain(
   const hostname = n.hostname;
   if (!cfConfigured(env)) return { ok: false, error: "Custom domains are not configured on this server.", status: 503 };
 
+  // A bare domain that already sends its visitors on to a www address
+  // (domain_alias, see domain-setup.ts)
+  const alias = await env.DB.prepare(`SELECT company_id, primary_hostname FROM domain_alias WHERE hostname = ?`)
+    .bind(hostname)
+    .first<{ company_id: string; primary_hostname: string }>();
+  if (alias) {
+    return alias.company_id === companyId
+      ? { ok: false, error: `${hostname} already sends visitors to ${alias.primary_hostname}. Stop using it there first.`, status: 409 }
+      : { ok: false, error: "That domain is already connected to another company.", status: 409 };
+  }
+
   const taken = await getDomainByHostname(env, hostname);
   if (taken && taken.company_id === companyId) {
     const t = targetOf(taken);

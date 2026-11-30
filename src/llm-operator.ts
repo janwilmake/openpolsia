@@ -39,6 +39,7 @@ import { Bash } from "just-bash";
 import { z } from "zod/v4";
 import { siteSummary } from "./site";
 import { checkDomainForAi } from "./domain-setup";
+import { isReservedSlug } from "./slugs";
 import { sendCompanyEmail } from "./mail";
 import {
   CARD_KINDS,
@@ -724,6 +725,10 @@ function createTools(ctx: OperatorContext) {
               error: "Invalid slug. Use only lowercase letters, numbers, and underscores (max 15 chars).",
               suggested: sanitized,
             };
+          }
+
+          if (isReservedSlug(slug)) {
+            return { error: `The slug "${slug}" is reserved for OpenPolsia's own addresses. Pick another one.` };
           }
 
           const existing = await ctx.db

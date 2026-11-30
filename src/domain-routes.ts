@@ -21,6 +21,7 @@ import { getPlan, isInactive } from "./plan";
 import {
   addBareDomain,
   cleanAppName,
+  MAIN_APP,
   cleanEnv,
   connectAppDomain,
   domainStatus,
@@ -35,7 +36,7 @@ import {
 } from "./domain-setup";
 import { guideText } from "./domain-guide";
 import { removeAppDomain } from "./domains";
-import { cloudflareConnectAvailable, confirmReplace, handleCallback, replaceInfo, startConnect } from "./domain-cloudflare";
+import { cloudflareConnectAvailable, confirmReplace, handleCallback, replaceInfo, startConnect, usesCloudflare } from "./domain-cloudflare";
 import { domainStepsNotFound, domainStepsPage } from "./pages/domain-steps";
 import { reserveDailyCap, reserveDailyLimit } from "./caps";
 
@@ -84,6 +85,14 @@ export async function handleDomainRoutes(request: Request, env: Env, url: URL, a
   }
   if (action === "connect" && request.method === "POST") {
     if (!eligible) return notEligible();
+    // Only apps that exist (the website always does)
+    if (app !== MAIN_APP) {
+      const list = (await env.COMPANY_DO.get(env.COMPANY_DO.idFromName(company.id))
+        .fetch(new Request("https://do/apps"))
+        .then((r) => r.json())
+        .catch(() => ({ apps: [] }))) as { apps?: { name: string }[] };
+      if (!(list.apps || []).some((a) => a.name === app)) return json({ error: `There is no app called ${app}.` }, 404);
+    }
     const body = await request.json<{ hostname?: unknown }>().catch(() => ({}) as { hostname?: unknown });
     const r = await connectAppDomain(env, company.id, app, domainEnv, body.hostname);
     if (!r.ok) return json({ error: r.error }, r.status);
@@ -140,6 +149,8 @@ async function cloudflareRoutes(request: Request, env: Env, url: URL, auth: Auth
     if (!available || !plan.subscribed || isInactive(plan, company)) return dashboard(company.id, "failed", app, domainEnv);
     const row = await getAppDomain(env.DB, company.id, app, domainEnv);
     if (!row) return dashboard(company.id, "expired", app, domainEnv);
+    // Only for domains whose nameservers are Cloudflare's (what the internet uses)
+    if (!(await usesCloudflare(row.zone || row.hostname))) return dashboard(company.id, "not_cloudflare", app, domainEnv);
     return startConnect(env, session.user.id, row);
   }
   if (p === "/api/domains/cloudflare/callback" && request.method === "GET") {
