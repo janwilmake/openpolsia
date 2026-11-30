@@ -21,6 +21,7 @@ import { reserveDailyCap } from "./caps";
 const CONFIRMATIONS_PER_IP_PER_DAY = 2;
 import { acquireAiSlot, releaseAiSlot, isRateLimitError, slotRetryDelayMs, RATE_LIMIT_BACKOFF_MS } from "./slots";
 import { DOC_LIST_COLUMNS } from "./images";
+import { REPO_TABLE_SQL, listRepos, cloneLink, revokeCloneLinks, isRepoCard, decideRepoCard, resetInterruptedRepoCards, deleteAllRepos, type RepoCtx } from "./repos";
 
 const WEEKLY_UPDATE_TITLE = "Weekly update for the founder";
 // The first version, without cards: unchanged copies are updated in ensureInit
@@ -157,6 +158,7 @@ export class CompanyDO extends DurableObject<Env> {
       );
     `);
     sql.exec(CARD_TABLE_SQL);
+    sql.exec(REPO_TABLE_SQL);
     sql.exec(MAIL_QUOTA_TABLE_SQL);
     sql.exec(`CREATE TABLE IF NOT EXISTS signup_ip (
       day TEXT NOT NULL,
@@ -234,6 +236,8 @@ export class CompanyDO extends DurableObject<Env> {
       );
       await this.ctx.storage.put("emailOriginBackfilled", true);
     }
+    // Git repo cards interrupted by the restart (see repos.ts)
+    resetInterruptedRepoCards(sql);
     // A reply that was being sent when the object restarted: back to the
     // founder (the email table shows whether it went out)
     sql.exec(
@@ -279,6 +283,8 @@ export class CompanyDO extends DurableObject<Env> {
       sql.exec("DELETE FROM card");
       sql.exec("DELETE FROM mail_quota");
       sql.exec("DELETE FROM signup_ip");
+      // Its Git repos go too (Artifacts storage is billed)
+      await deleteAllRepos(sql, this.env.ARTIFACTS);
       await this.ctx.storage.deleteAll();
       return Response.json({ ok: true });
     }
@@ -531,7 +537,8 @@ export class CompanyDO extends DurableObject<Env> {
       const logs = [...sql.exec("SELECT * FROM chat_message WHERE type IN ('tool_call', 'tool_result') ORDER BY created_at DESC")];
       const site = siteSummary(sql, 7, 5);
       const cards = listCards(sql, await this.slug(request));
-      return Response.json({ documents, tasks, chat, emails, logs, site, cards });
+      const repos = listRepos(sql);
+      return Response.json({ documents, tasks, chat, emails, logs, site, cards, repos });
     }
 
     // --- "Needs you" cards (see cards.ts) ---
@@ -543,6 +550,16 @@ export class CompanyDO extends DurableObject<Env> {
     if (cardMatch && request.method === "POST") {
       const b = await request.json<{ action?: string; edits?: CardEdits; answer?: string }>().catch(() => ({}) as any);
       const edits = b.edits && typeof b.edits === "object" ? b.edits : undefined;
+      // Git repo cards (restore, clone link; see repos.ts): decided here,
+      // without the AI. A clone link is in this response only, never stored.
+      if (isRepoCard(sql, cardMatch[1])) {
+        if (cardMatch[2] === "edit") return Response.json({ error: "This card can't be edited." }, { status: 400 });
+        const out = await decideRepoCard(await this.repoCtx(request), cardMatch[1], String(b.action || ""));
+        this.notifySSE("update", { type: "card" });
+        if ("error" in out) return Response.json(out, { status: 400 });
+        this.notifySSE("update", { type: "document" });
+        return Response.json(out);
+      }
       if (cardMatch[2] === "edit") {
         const out = editCard(sql, await this.slug(request), cardMatch[1], edits || {});
         if ("error" in out) return Response.json(out, { status: 400 });
@@ -570,6 +587,30 @@ export class CompanyDO extends DurableObject<Env> {
       // The AI acts on the founder's decision in a follow-up task
       if (out.followUp) await this.addTask(out.followUp.title, out.followUp.description);
       return Response.json({ card: out.card });
+    }
+
+    // --- Git repos (see repos.ts): the AI creates and commits; the owner
+    // lists them and makes read-only clone links ---
+    if (url.pathname === "/repos" && request.method === "GET") {
+      return Response.json({ repos: listRepos(sql) });
+    }
+    const repoMatch = url.pathname.match(/^\/repos\/([^/]+)\/(clone-link|revoke-links)$/);
+    if (repoMatch && request.method === "POST") {
+      let repo: string;
+      try {
+        repo = decodeURIComponent(repoMatch[1]);
+      } catch {
+        return Response.json({ error: "Invalid repo name" }, { status: 400 });
+      }
+      const repoCtx = await this.repoCtx(request);
+      let out;
+      if (repoMatch[2] === "revoke-links") {
+        out = await revokeCloneLinks(repoCtx, { repo });
+      } else {
+        const b = await request.json<{ expiresInDays?: unknown }>().catch(() => ({}) as { expiresInDays?: unknown });
+        out = await cloneLink(repoCtx, { repo, expiresInDays: typeof b.expiresInDays === "number" ? b.expiresInDays : 7 });
+      }
+      return Response.json(out, { status: "error" in out ? 400 : 200 });
     }
 
     // GET /admin-data — what /data returns, but bounded so very large
@@ -819,6 +860,18 @@ export class CompanyDO extends DurableObject<Env> {
   }
 
   /** The company slug: from the owner proxy's header, else the stored one. */
+  /** What repos.ts needs, for owner requests (not for creating repos). */
+  private async repoCtx(request: Request): Promise<RepoCtx> {
+    return {
+      sql: this.ctx.storage.sql,
+      db: this.env.DB,
+      artifacts: this.env.ARTIFACTS,
+      companyId: request.headers.get("x-company-id") || ((await this.ctx.storage.get("companyId")) as string) || "unknown",
+      companySlug: await this.slug(request),
+      companyName: request.headers.get("x-company-name") || ((await this.ctx.storage.get("companyName")) as string) || undefined
+    };
+  }
+
   private async slug(request: Request): Promise<string> {
     return request.headers.get("x-company-slug") || ((await this.ctx.storage.get("companySlug")) as string) || "unknown";
   }
@@ -905,6 +958,7 @@ export class CompanyDO extends DurableObject<Env> {
       sql,
       db: this.env.DB,
       ai: this.env.AI,
+      artifacts: this.env.ARTIFACTS,
       companyId: meta.companyId,
       companySlug: meta.companySlug,
       companyName: meta.companyName,
@@ -1219,6 +1273,7 @@ export class CompanyDO extends DurableObject<Env> {
       sql,
       db: this.env.DB,
       ai: this.env.AI,
+      artifacts: this.env.ARTIFACTS,
       companyId,
       companySlug,
       companyName,

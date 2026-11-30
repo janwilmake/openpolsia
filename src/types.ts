@@ -3,6 +3,8 @@ export interface Env {
   COMPANY_DO: DurableObjectNamespace;
   /** Workers AI: image generation (see images.ts) */
   AI: Ai;
+  /** Cloudflare Artifacts: Git repos for company folders (see repos.ts) */
+  ARTIFACTS?: Artifacts;
   BETTER_AUTH_URL: string;
   BETTER_AUTH_SECRET: string;
   GOOGLE_CLIENT_ID: string;

@@ -3,6 +3,7 @@
 // holds the same renderer for the browser (refreshDashboard) plus the button
 // handlers. Keep the two renderers in sync.
 import { escapeHtml } from "../types";
+import { isRepoCardKind, repoCardInner } from "./repos";
 
 const short = (s: string, n: number) => (s.length > n ? s.slice(0, n) + "…" : s);
 
@@ -47,6 +48,8 @@ function cardHTML(c: any): string {
       <div class="card-edit" id="card-edit-${id}" style="display:none"><textarea class="card-input" id="card-text-${id}" data-card-input rows="6">${escapeHtml(String(p.text || ""))}</textarea>
         <div class="card-actions">${btn(c.id, "save", "Save", true)}${btn(c.id, "edit", "Cancel")}</div></div>
       <div class="card-actions" id="card-links-${id}">${links}${btn(c.id, "copy", "Copy text")}${btn(c.id, "edit", "Edit")}${btn(c.id, "done", "Mark as posted", true)}${btn(c.id, "reject", "Reject")}</div>`;
+  } else if (isRepoCardKind(c.kind)) {
+    inner = repoCardInner(c, btn);
   } else {
     inner = `${payloadHTML(p)}<div class="card-edit" id="card-edit-${id}" style="display:none"><textarea class="card-input" id="card-text-${id}" data-card-input rows="4">${escapeHtml(String(c.body || ""))}</textarea></div>
       <textarea class="card-input" id="card-answer-${id}" data-card-input rows="2" placeholder="Your answer (optional)"></textarea>
@@ -139,6 +142,8 @@ export const NEEDS_YOU_SCRIPT = String.raw`
           + '<div class="card-edit" id="card-edit-' + id + '" style="display:none"><textarea class="card-input" id="card-text-' + id + '" data-card-input rows="6">' + cardEsc(p.text) + '</textarea>'
           + '<div class="card-actions">' + cardBtn(c.id, 'save', 'Save', true) + cardBtn(c.id, 'edit', 'Cancel') + '</div></div>'
           + '<div class="card-actions" id="card-links-' + id + '">' + links + cardBtn(c.id, 'copy', 'Copy text') + cardBtn(c.id, 'edit', 'Edit') + cardBtn(c.id, 'done', 'Mark as posted', true) + cardBtn(c.id, 'reject', 'Reject') + '</div>';
+      } else if (isRepoCardKind(c.kind)) {
+        inner = renderRepoCardInner(c);
       } else {
         inner = cardPayload(p) + '<div class="card-edit" id="card-edit-' + id + '" style="display:none"><textarea class="card-input" id="card-text-' + id + '" data-card-input rows="4">' + cardEsc(c.body) + '</textarea></div>'
           + '<textarea class="card-input" id="card-answer-' + id + '" data-card-input rows="2" placeholder="Your answer (optional)"></textarea>'
@@ -230,6 +235,8 @@ export const NEEDS_YOU_SCRIPT = String.raw`
         if (picked) req.edits.payload.to = picked.value;
         var toText = picked ? picked.value : ((item.querySelector('.item-meta') || {}).textContent || '').replace(/^To: /, '');
         if (action === 'approve' && !confirm('Send this email to ' + (toText || 'the customer') + '?')) return;
+      } else if (isRepoCardKind(kind)) {
+        if (action === 'approve' && !confirm(repoCardConfirmText(kind))) return;
       } else if (kind === 'post') {
         if (cardEditing(id) && textBox) req.edits = { payload: { text: textBox.value } };
       } else {
@@ -241,6 +248,7 @@ export const NEEDS_YOU_SCRIPT = String.raw`
 
       cardError(id, '');
       setCardBusy(id, true);
+      if (isRepoCardKind(kind) && action === 'approve') repoCardBusy(btn, kind);
       fetch('/api/company/' + COMPANY_ID + '/cards/' + encodeURIComponent(id) + '/' + path, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -248,10 +256,11 @@ export const NEEDS_YOU_SCRIPT = String.raw`
         body: JSON.stringify(req)
       }).then(function(r) { return r.json().then(function(j) { return { ok: r.ok, j: j }; }); })
         .then(function(res) {
-          if (!res.ok) { setCardBusy(id, false); cardError(id, (res.j && res.j.error) || 'Something went wrong, please try again.'); return; }
+          if (!res.ok) { setCardBusy(id, false); repoCardIdle(btn); cardError(id, (res.j && res.j.error) || 'Something went wrong, please try again.'); return; }
           if (path === 'edit') { var ta = document.getElementById('card-text-' + id); if (ta) ta.defaultValue = ta.value; setCardEditing(id, false); }
+          if (res.j && res.j.link) repoShowLink(res.j.link);
           refreshDashboard();
         })
-        .catch(function() { setCardBusy(id, false); cardError(id, 'Network error, please try again.'); });
+        .catch(function() { setCardBusy(id, false); repoCardIdle(btn); cardError(id, 'Network error, please try again.'); });
     }
 `;

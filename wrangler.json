@@ -29,6 +29,9 @@
     "logs": { "enabled": false, "invocation_logs": true }
   },
   "ai": { "binding": "AI" },
+  "artifacts": [
+    { "binding": "ARTIFACTS", "namespace": "openpolsia-companies", "remote": false }
+  ],
 
   "env": {
     "prod": {
@@ -43,6 +46,9 @@
         "logs": { "enabled": false, "invocation_logs": true }
       },
       "ai": { "binding": "AI" },
+      "artifacts": [
+        { "binding": "ARTIFACTS", "namespace": "openpolsia-companies" }
+      ],
       "d1_databases": [
         {
           "binding": "DB",
