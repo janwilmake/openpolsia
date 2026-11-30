@@ -237,6 +237,23 @@ export function tasksPageHTML(company: Company) {
       word-break: break-word;
       font-size: 14px;
     }
+    .chat-tool { margin-bottom: 6px; font-size: 12px; border-radius: 6px; overflow: hidden; }
+    .chat-tool-header { padding: 6px 10px; cursor: pointer; display: flex; align-items: center; gap: 6px; user-select: none; }
+    .chat-tool-call .chat-tool-header { background: #f0f4ff; color: #004085; }
+    .chat-tool-result .chat-tool-header { background: #f0faf0; color: #155724; }
+    .chat-tool-toggle { font-size: 10px; transition: transform 0.15s; }
+    .chat-tool.open .chat-tool-toggle { transform: rotate(90deg); }
+    .chat-tool-name { font-weight: 600; }
+    .chat-tool-body { display: none; padding: 6px 10px; font-family: 'SF Mono', Monaco, Consolas, monospace; font-size: 11px; line-height: 1.4; max-height: 300px; overflow-y: auto; white-space: pre-wrap; word-break: break-word; }
+    .chat-tool-call .chat-tool-body { background: #f7f9ff; color: #333; }
+    .chat-tool-result .chat-tool-body { background: #f7fdf7; color: #333; }
+    .chat-tool.open .chat-tool-body { display: block; }
+    @media (prefers-color-scheme: dark) {
+      .chat-tool-call .chat-tool-header { background: #1a2233; color: #6fa8dc; }
+      .chat-tool-result .chat-tool-header { background: #1a2a1a; color: #6fcf6f; }
+      .chat-tool-call .chat-tool-body { background: #141c2a; color: #ccc; }
+      .chat-tool-result .chat-tool-body { background: #142014; color: #ccc; }
+    }
 ${MARKDOWN_CSS}
     .task-msg .msg-tool {
       font-weight: 600;
@@ -459,18 +476,11 @@ ${MARKDOWN_CSS}
             if (msg.type === 'tool_call') {
               var parsed = {};
               try { parsed = JSON.parse(msg.content); } catch(e) {}
-              html += '<div class="task-msg task-msg-call">'
-                + '<div class="msg-label">Tool Call</div>'
-                + '<div class="msg-tool">' + esc(parsed.tool || 'unknown') + '</div>'
-                + '<div class="msg-detail">' + esc(JSON.stringify(parsed.input || {}, null, 2)) + '</div>'
-                + '</div>';
+              html += toolBlock('chat-tool-call', 'Called', parsed.tool || 'unknown', JSON.stringify(parsed.input || {}, null, 2));
             } else if (msg.type === 'tool_result') {
               var parsed = {};
               try { parsed = JSON.parse(msg.content); } catch(e) {}
-              html += '<div class="task-msg task-msg-result">'
-                + '<div class="msg-label">Result — ' + esc(parsed.tool || '') + '</div>'
-                + '<div class="msg-detail">' + esc(JSON.stringify(parsed.result || {}, null, 2)) + '</div>'
-                + '</div>';
+              html += toolBlock('chat-tool-result', 'Result', parsed.tool || '', JSON.stringify(parsed.result || {}, null, 2));
             } else {
               html += '<div class="task-msg task-msg-text">'
                 + '<div class="msg-label">Assistant</div>'
@@ -493,6 +503,13 @@ ${MARKDOWN_CSS}
     }
 
 ${MARKDOWN_SCRIPT}
+    // Tool steps as collapsible lines, like in the chat
+    function toolBlock(cls, label, toolName, body) {
+      return '<div class="chat-tool ' + cls + '" onclick="this.classList.toggle(&quot;open&quot;)">'
+        + '<div class="chat-tool-header"><span class="chat-tool-toggle">▶</span>'
+        + '<span class="chat-tool-name">' + esc(label + ': ' + toolName) + '</span></div>'
+        + '<div class="chat-tool-body">' + esc(body) + '</div></div>';
+    }
     function esc(s) {
       var d = document.createElement('div');
       d.textContent = s;
