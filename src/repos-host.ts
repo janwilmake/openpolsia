@@ -2,8 +2,11 @@
 // (<slug>-repos.localhost.localhost in wrangler dev).
 //
 //   /                 the company's repos (anyone: the public ones; the owner: all)
-//   /<repo>           a repo page: folder, last commit, files, recent commits,
-//                     how to clone it (/<repo>.git is the same page)
+//   /<repo>           a repo page: its top folder, README, About, how to clone
+//                     it (/<repo>.git is the same page)
+//   /<repo>/tree/<path>, /<repo>/blob/<path>   a folder, a file
+//   /<repo>/raw/<path>   the file itself, never as active content (rawFileResponse)
+//   /<repo>/commits   the last commits
 //   /<repo>/info/refs?service=git-upload-pack, POST /<repo>/git-upload-pack
 //                     the read-only clone proxy for PUBLIC repos (below)
 //   /_/login, /_/auth, POST /_/logout   owner sign-in (below)
@@ -43,8 +46,9 @@ import type { Env } from "./types";
 import type { createAuth } from "./auth";
 import { faviconResponse } from "./brand";
 import { reserveDailyCap, reserveDailyLimit } from "./caps";
-import { reposListPageHTML, repoPageHTML, reposMessagePageHTML, type ReposPageCtx } from "./pages/repos-host";
-import type { HostRepo, HostRepoPage } from "./repos";
+import { reposListPageHTML, repoTreePageHTML, repoBlobPageHTML, repoCommitsPageHTML, reposMessagePageHTML, type ReposPageCtx } from "./pages/repos-host";
+import { decodeText, encodePath, isRasterImage } from "./pages/repo-markdown";
+import type { HostBlobPage, HostCommit, HostRedirect, HostRepo, HostRepoPage } from "./repos";
 
 type Auth = ReturnType<typeof createAuth>;
 
@@ -72,11 +76,79 @@ export function reposOrigin(slug: string, protocol = "https", baseDomain = "open
   return `${protocol}://${slug}-repos.${baseDomain}`;
 }
 
-/** A path on the repos host to come back to after signing in: only simple
- *  local paths (no "//", no scheme, no odd characters). */
+/** A path on the repos host to come back to after signing in: only "/",
+ *  "/<repo>", "/<repo>/commits" and "/<repo>/(tree|blob)/<path>" with
+ *  percent-encoded segments (no "//", no scheme, no "\", nothing odd). */
 export function safeReturnPath(r: string | null | undefined): string {
   const p = String(r || "/");
-  return /^\/(?:[a-z0-9][a-z0-9._-]{0,40})?$/.test(p) ? p : "/";
+  const seg = "[A-Za-z0-9._~%!$&()*+,;=:@-]+";
+  const re = new RegExp(`^/(?:[a-z0-9][a-z0-9._-]{0,40}(?:/commits|/(?:tree|blob)/${seg}(?:/${seg})*)?)?$`);
+  return p.length <= 1024 && re.test(p) ? p : "/";
+}
+
+/** The file path of a /<repo>/(tree|blob|raw)/<path> URL: each segment
+ *  percent-decoded; "", ".", "..", ".git", a "/" inside a segment (%2F) or
+ *  control characters make it invalid (null). "" is the top folder. */
+export function repoUrlPath(rest: string | undefined): string | null {
+  if (!rest) return "";
+  const out: string[] = [];
+  for (const raw of rest.replace(/\/$/, "").split("/")) {
+    let seg: string;
+    try {
+      seg = decodeURIComponent(raw);
+    } catch {
+      return null;
+    }
+    if (!seg || seg === "." || seg === ".." || seg.toLowerCase() === ".git" || seg.includes("/") || /[\0-\x1f\x7f]/.test(seg)) return null;
+    out.push(seg);
+  }
+  const path = out.join("/");
+  return path.length <= 1024 ? path : null;
+}
+
+const RAW_IMAGE_TYPES: Record<string, string> = {
+  png: "image/png",
+  jpg: "image/jpeg",
+  jpeg: "image/jpeg",
+  gif: "image/gif",
+  webp: "image/webp",
+  avif: "image/avif",
+  bmp: "image/bmp",
+  ico: "image/x-icon"
+};
+
+/** A file from /<repo>/raw/<path>. This host carries the owner's cookie, so
+ *  nothing here is ever active content: raster images keep their image
+ *  type; every other text file (HTML, SVG and JavaScript included) is
+ *  text/plain; anything else is a download. SVG is text, not an image: as
+ *  image/svg+xml a browser runs its scripts when the file is opened
+ *  directly, and the sandbox CSP below is a second line, not the only one.
+ *  Always: nosniff, a sandbox CSP that allows nothing, same-origin only. */
+export function rawFileResponse(path: string, bytes: Uint8Array, extra: Record<string, string> = {}): Response {
+  const name = path.split("/").pop() || "file";
+  const ext = (name.match(/\.([A-Za-z0-9]+)$/)?.[1] || "").toLowerCase();
+  let type = RAW_IMAGE_TYPES[ext];
+  let disposition = "inline";
+  if (!type) {
+    if (decodeText(bytes) !== null) type = "text/plain; charset=utf-8";
+    else {
+      type = "application/octet-stream";
+      disposition = "attachment";
+    }
+  }
+  const ascii = name.replace(/[^\x20-\x7e]|["\\;]/g, "_");
+  const utf8 = encodeURIComponent(name).replace(/['()*]/g, (c) => "%" + c.charCodeAt(0).toString(16).toUpperCase());
+  return new Response(bytes as Uint8Array<ArrayBuffer>, {
+    status: 200,
+    headers: {
+      ...SECURITY_HEADERS,
+      ...extra,
+      "Content-Type": type,
+      "Content-Disposition": `${disposition}; filename="${ascii}"; filename*=UTF-8''${utf8}`,
+      "Content-Security-Policy": "sandbox; default-src 'none'",
+      "Cross-Origin-Resource-Policy": "same-origin"
+    }
+  });
 }
 
 // ---------- Signed tokens (handoff and owner cookie) ----------
@@ -407,6 +479,8 @@ function html(status: number, body: string, nonce?: string, extra: Record<string
 }
 
 const REPO_SEGMENT = /^\/([a-z0-9][a-z0-9._-]{0,40})(\/?)$/;
+/** /<repo>/tree/<path>, /<repo>/blob/<path>, /<repo>/raw/<path>, /<repo>/commits */
+const REPO_SUBPAGE = /^\/([a-z0-9][a-z0-9._-]{0,40})\/(tree|blob|raw|commits)(?:\/(.*))?$/;
 
 /** Everything on <slug>-repos.openpolsia.com. */
 export async function handleReposHost(request: Request, env: Env, host: ReposHost): Promise<Response> {
@@ -518,14 +592,51 @@ export async function handleReposHost(request: Request, env: Env, host: ReposHos
     return html(200, reposListPageHTML(ctx, repos), nonce);
   }
   const m = p.match(REPO_SEGMENT);
-  if (m) {
-    if (m[2]) return Response.redirect(origin + "/" + m[1], 301);
-    const res = await callDO("repo?name=" + encodeURIComponent(m[1]), owner);
-    if (res.ok) {
-      const page = (await res.json()) as HostRepoPage;
-      // /<repo>.git: the page lives at /<repo>
-      if (page.repo.name !== m[1]) return Response.redirect(origin + "/" + page.repo.name, 301);
-      return html(200, repoPageHTML(ctx, page), nonce);
+  const sub = m ? null : p.match(REPO_SUBPAGE);
+  const name = m ? m[1] : sub ? sub[1] : "";
+  const kind = m ? "tree" : sub ? sub[2] : "";
+  // Private repos (and paths that aren't there) answer the 404 below, like a missing repo
+  const path = sub && kind !== "commits" ? repoUrlPath(sub[3]) : sub && sub[3] ? null : "";
+  if (m && m[2]) return Response.redirect(origin + "/" + m[1], 301);
+  if (kind === "tree" && sub && path === "") return Response.redirect(origin + "/" + name, 301);
+  if (name && path !== null && !(kind !== "tree" && kind !== "commits" && !path)) {
+    const q = `name=${encodeURIComponent(name)}&path=${encodeURIComponent(path)}`;
+    // The canonical address: the repo's own name (not <repo>.git), the right kind
+    const to = (k: string, repo: string) => (!path ? `${origin}/${repo}` : `${origin}/${repo}/${k}/${encodePath(path)}`);
+    if (kind === "tree") {
+      const res = await callDO("repo?" + q, owner);
+      if (res.ok) {
+        const page = (await res.json()) as HostRepoPage | HostRedirect;
+        if ("redirect" in page) return Response.redirect(to(page.redirect, page.repo), 301);
+        if (page.repo.name !== name) return Response.redirect(to("tree", page.repo.name), 301);
+        return html(200, repoTreePageHTML(ctx, page), nonce);
+      }
+    } else if (kind === "blob") {
+      // Images are shown from /raw/; other files come with their content
+      const res = await callDO(`blob?${q}&content=${isRasterImage(path) ? "0" : "1"}`, owner);
+      if (res.ok) {
+        const page = (await res.json()) as HostBlobPage | HostRedirect;
+        if ("redirect" in page) return Response.redirect(to(page.redirect, page.repo), 301);
+        if (page.repo.name !== name) return Response.redirect(to("blob", page.repo.name), 301);
+        return html(200, repoBlobPageHTML(ctx, page, { plain: url.searchParams.get("plain") === "1" }), nonce);
+      }
+    } else if (kind === "raw") {
+      const res = await callDO("raw?" + q, owner);
+      if (res.ok) return rawFileResponse(path, new Uint8Array(await res.arrayBuffer()));
+      if (res.status === 413 || res.status === 503) {
+        const text = res.status === 413 ? "This file is too large to download here. Clone the repository to get it." : "This file can't be read right now. Please try again in a moment.";
+        return new Response(text + "\n", {
+          status: res.status,
+          headers: { ...SECURITY_HEADERS, "Content-Type": "text/plain; charset=utf-8", "Content-Security-Policy": "sandbox; default-src 'none'" }
+        });
+      }
+    } else if (kind === "commits") {
+      const res = await callDO("commits?" + q, owner);
+      if (res.ok) {
+        const data = (await res.json()) as { repo: HostRepo; commits: HostCommit[] | null; commitsMore: boolean };
+        if (data.repo.name !== name) return Response.redirect(`${origin}/${data.repo.name}/commits`, 301);
+        return html(200, repoCommitsPageHTML(ctx, data), nonce);
+      }
     }
   }
   return html(404, reposMessagePageHTML("Not found", "There is no repository at this address.", owner ? undefined : { href: `/_/login?r=${encodeURIComponent(safeReturnPath(p))}`, label: "Owner? Sign in" }));

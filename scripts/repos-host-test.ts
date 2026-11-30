@@ -24,7 +24,9 @@ import {
 } from "../src/repos-host";
 import { REPO_TABLE_SQL, REPO_HANDOFF_TABLE_SQL, REPO_PROXY_TOKEN_TABLE_SQL, handleRepoHostRoute, reposPromptSection, repoTools, type RepoCtx } from "../src/repos";
 import { MAIL_QUOTA_TABLE_SQL } from "../src/mail";
-import { reposListPageHTML, repoPageHTML } from "../src/pages/repos-host";
+import { reposListPageHTML, repoTreePageHTML, repoBlobPageHTML, repoCommitsPageHTML } from "../src/pages/repos-host";
+import { renderRepoMarkdown, mdHref, mdImageSrc } from "../src/pages/repo-markdown";
+import { repoUrlPath, rawFileResponse } from "../src/repos-host";
 
 let passed = 0;
 let failed = 0;
@@ -84,16 +86,58 @@ function fakeArtifacts() {
       return false;
     },
     listTokens: async () => ({ tokens: tokens.map(({ plaintext, ...t }) => t), total: tokens.length }),
-    log: async () => [{ hash: "c".repeat(40), message: `Add ${EVIL}\nmore`, committedAt: 1764500000, author: { name: "x" } }],
+    log: async () => [{ hash: "c".repeat(40), message: `Add ${EVIL}\nmore`, committedAt: 1764500000, author: { name: `Acme ${EVIL}` } }],
+    readBlob: async (sha: string) => (BLOBS.has(sha) ? new Blob([BLOBS.get(sha)!]) : null),
     [Symbol.dispose]() {}
   });
-  const calls = { log: 0 };
+  const calls = { log: 0, readBlob: 0 };
   const wrapped = (name: string) => {
     const r = repo(name);
-    return { ...r, log: async () => (calls.log++, r.log()) };
+    return { ...r, log: async () => (calls.log++, r.log()), readBlob: async (sha: string) => (calls.readBlob++, r.readBlob(sha)) };
   };
   return { tokens, calls, artifacts: { get: async (name: string) => wrapped(name) } as any };
 }
+
+// Blob contents by sha (shared by every setup(): content-addressed)
+const BLOBS = new Map<string, Uint8Array>();
+let blobN = 0;
+function blob(content: string | Uint8Array): string {
+  const sha = (++blobN).toString(16).padStart(40, "0");
+  BLOBS.set(sha, typeof content === "string" ? new TextEncoder().encode(content) : content);
+  return sha;
+}
+const PNG = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13]);
+const README = [
+  "# Booking app",
+  "",
+  `Hello ${EVIL} <b onmouseover=alert(3)>bold</b> <!-- hidden -->`,
+  "",
+  "[js](javascript:alert(1)) [JS2]( JaVaScRiPt:alert(1)) [tab](java\tscript:alert(1)) [data](data:text/html,<script>alert(1)</script>) [vb](vbscript:msgbox) [mail](mailto:a@b.c) [proto](//evil.com/x)",
+  '[ok](https://example.com/a?b=1&c="2") [rel](docs/setup.md#Run-it) [up](../../../../etc/passwd) [top](/Mission) [anchor](#booking-app) [enc](..%2F..%2Fsecret)',
+  "",
+  '![logo](apps/site/logo.png) ![svg](apps/site/icon.svg) ![remote](https://tracker.example/p.png) ![x" onerror="alert(1)](apps/site/logo.png)',
+  "",
+  "| a | b |",
+  "|---|:-:|",
+  "| `<i>` | **x** |",
+  "",
+  "```html",
+  "<script>alert(4)</script>",
+  "```",
+  "",
+  "> quote",
+  "",
+  "- one",
+  "  - nested",
+  "- [x] done",
+  "",
+  "1. first",
+  "2. second",
+  "",
+  "---",
+  "",
+  "## link out"
+].join("\n");
 
 function setup() {
   const sql = doSql();
@@ -101,16 +145,26 @@ function setup() {
   sql.exec(REPO_HANDOFF_TABLE_SQL);
   sql.exec(REPO_PROXY_TOKEN_TABLE_SQL);
   sql.exec(MAIL_QUOTA_TABLE_SQL);
-  const files = (paths: string[]) => JSON.stringify(Object.fromEntries(paths.map((p) => [p, "b".repeat(40)])));
-  const add = (name: string, folder: string, isPublic: number, commit: string | null, paths: string[] = []) =>
+  const files = (f: Record<string, string | Uint8Array>) => JSON.stringify(Object.fromEntries(Object.entries(f).map(([p, c]) => [p, blob(c)])));
+  const add = (name: string, folder: string, isPublic: number, commit: string | null, f: Record<string, string | Uint8Array> = {}) =>
     sql.exec(
       "INSERT INTO repo (name, artifact_name, folder, remote, created_at, last_commit, last_commit_at, last_message, tree_sha, files, public) VALUES (?, ?, ?, '', ?, ?, ?, ?, NULL, ?, ?)",
-      name, `c1--${name}`, folder, "2026-11-30T10:00:00.000Z", commit, commit ? "2026-11-30T10:00:00.000Z" : null, commit ? `msg ${EVIL}` : null, files(paths), isPublic
+      name, `c1--${name}`, folder, "2026-11-30T10:00:00.000Z", commit, commit ? "2026-11-30T10:00:00.000Z" : null, commit ? `msg ${EVIL}` : null, files(f), isPublic
     );
-  add("secret", "apps/booking", 0, "a".repeat(40), ["index.js", `${EVIL}.txt`]);
-  add("open", "", 1, "b".repeat(40), ["apps/site/index.html", "Mission"]);
+  add("secret", "apps/booking", 0, "a".repeat(40), { "index.js": "SECRET-CODE", [`${EVIL}.txt`]: "x", "README.md": "# Secret readme" });
+  add("open", "", 1, "b".repeat(40), {
+    "README.md": README,
+    "Mission": `Our mission ${EVIL}`,
+    "apps/site/index.html": "<script>alert(5)</script>",
+    "apps/site/logo.png": PNG,
+    "apps/site/icon.svg": '<svg xmlns="http://www.w3.org/2000/svg" onload="alert(6)"/>',
+    "apps/site/app.js": "alert(7)",
+    "apps/site/README.md": "# Site\n\n![logo](logo.png) [home](index.html) [up](..)",
+    "data.bin": new Uint8Array([1, 0, 2, 255]),
+    "big.txt": "x".repeat(600 * 1024)
+  });
   add("empty", "website", 1, null);
-  add("everything", "", 0, "d".repeat(40), ["Mission"]);
+  add("everything", "", 0, "d".repeat(40), { "Mission": "m" });
   const db = d1();
   db.raw.prepare("INSERT INTO company VALUES ('c1', 'acme', ?, 'u1')").run(`Acme ${EVIL}`);
   db.raw.prepare("INSERT INTO session VALUES ('s1', 'u1', ?)").run(new Date(Date.now() + 86400000).toISOString());
@@ -334,8 +388,13 @@ await test("visitor: a public repo page, escaped, with the permanent clone addre
   const html = await res.text();
   assert.equal(res.status, 200);
   assert.ok(html.includes('value="git clone https://acme-repos.openpolsia.com/open"'));
-  assert.ok(html.includes("apps/site/index.html") && html.includes("Mission"), "file list");
-  assert.ok(html.includes("<code>ccccccc</code>"), "recent commits");
+  assert.ok(html.includes('href="/open/tree/apps"') && html.includes('href="/open/blob/Mission"'), "top-level file list");
+  assert.ok(html.indexOf('href="/open/tree/apps"') < html.indexOf('href="/open/blob/Mission"'), "folders first");
+  assert.ok(html.includes('id="readme"') && html.includes('<h1 id="md-booking-app">Booking app</h1>'), "README rendered");
+  assert.ok(html.includes("About") && html.includes("Mirrors all of Acme"), "About");
+  const commits = await (await handleReposHost(req("/open/commits"), env, host)).text();
+  assert.ok(commits.includes(">ccccccc</code>") && commits.includes("Commits on"), "commits page");
+  assert.ok(!commits.includes("<script>alert") && !commits.includes("<img src=x"), "commits escaped");
   assert.ok(!html.includes("<script>alert") && !html.includes("<img src=x"), "escaped");
   assert.ok(!html.includes('data-act="clone-link"') && !html.includes('data-act="public"') && !html.includes("Revoke"), "no owner controls");
   const csp = res.headers.get("content-security-policy") || "";
@@ -537,16 +596,227 @@ await test("unknown company: 404 for pages and Git", async () => {
   assert.equal((await handleReposHost(req("/x/info/refs?service=git-upload-pack"), env, { slug: "nobody", local: false })).status, 404);
 });
 
+// ---------- Folders, files, raw, commits ----------
+
+const SUBPAGES = ["/secret/tree/x", "/secret/blob/index.js", "/secret/raw/index.js", "/secret/commits", "/secret/blob/README.md", "/secret/raw/README.md"];
+
+await test("private repo: tree, blob, raw and commits 404 for visitors, exactly like a missing repo", async () => {
+  const { env, fa } = setup();
+  const reads = fa.calls.readBlob;
+  for (const p of SUBPAGES) {
+    const priv = await handleReposHost(req(p), env, host);
+    const missing = await handleReposHost(req(p.replace("/secret/", "/nothere/")), env, host);
+    assert.equal(priv.status, 404, p);
+    assert.equal(missing.status, 404, p);
+    const a = (await priv.text()).replace(/secret/g, "X");
+    const b = (await missing.text()).replace(/nothere/g, "X");
+    assert.equal(a, b, p + ": same answer as a repo that doesn't exist");
+    assert.ok(!a.includes("SECRET-CODE") && !a.includes("Secret readme"));
+  }
+  assert.equal(fa.calls.readBlob, reads, "nothing read from Artifacts for a visitor");
+  // Other cookies are visitors too
+  for (const p of SUBPAGES) {
+    assert.equal((await handleReposHost(req(p, { headers: { Cookie: await ownerCookie({ u: "u2" }) } }), env, host)).status, 404, p);
+  }
+  // The owner sees them
+  const cookie = await ownerCookie();
+  const get = (p: string) => handleReposHost(req(p, { headers: { Cookie: cookie } }), env, host);
+  assert.equal((await get("/secret/blob/index.js")).status, 200);
+  assert.ok((await (await get("/secret/raw/index.js")).text()) === "SECRET-CODE");
+  assert.equal((await get("/secret/commits")).status, 200);
+  assert.ok((await (await get("/secret")).text()).includes("Secret readme"), "README of a private repo for the owner");
+});
+
+await test("folders and files: listing, redirects, text with line numbers, images, binary, too large", async () => {
+  const { env } = setup();
+  const get = (p: string) => handleReposHost(req(p), env, host);
+  const tree = await get("/open/tree/apps/site");
+  const html = await tree.text();
+  assert.equal(tree.status, 200);
+  assert.ok(html.includes('href="/open/blob/apps/site/index.html"') && html.includes('href="/open/tree/apps"'), "files and the parent");
+  assert.ok(html.includes('<img src="/open/raw/apps/site/logo.png" alt="logo"'), "the folder's README, images via raw");
+  assert.ok(html.includes('href="/open/blob/apps/site/index.html"') && html.includes('href="/open"'), "README links resolve in the folder");
+  // A folder at /blob/ and a file at /tree/ go to the right place; /tree alone is the repo
+  assert.equal((await get("/open/blob/apps")).headers.get("location"), "https://acme-repos.openpolsia.com/open/tree/apps");
+  assert.equal((await get("/open/tree/Mission")).headers.get("location"), "https://acme-repos.openpolsia.com/open/blob/Mission");
+  assert.equal((await get("/open/tree")).headers.get("location"), "https://acme-repos.openpolsia.com/open");
+  assert.equal((await get("/open.git/blob/Mission")).headers.get("location"), "https://acme-repos.openpolsia.com/open/blob/Mission");
+  // Missing paths: 404
+  for (const p of ["/open/blob/nope", "/open/tree/nope", "/open/raw/nope", "/open/raw/apps", "/open/blob", "/open/raw", "/open/commits/x"]) assert.equal((await get(p)).status, 404, p);
+  // A text file: escaped, with line numbers
+  const text = await (await get("/open/blob/apps/site/index.html")).text();
+  assert.ok(text.includes('<td class="ln" data-n="1"></td><td class="lc">&lt;script&gt;alert(5)&lt;/script&gt;</td>'), "escaped code");
+  assert.ok(!text.includes("<script>alert(5)"));
+  assert.ok(text.includes('href="/open/raw/apps/site/index.html"'), "Raw button");
+  // SVG is shown as its source
+  const svgPage = await (await get("/open/blob/apps/site/icon.svg")).text();
+  assert.ok(svgPage.includes("&lt;svg") && !svgPage.includes('<img src="/open/raw/apps/site/icon.svg"'));
+  // An image, a binary file, a large file
+  assert.ok((await (await get("/open/blob/apps/site/logo.png")).text()).includes('<img src="/open/raw/apps/site/logo.png"'));
+  assert.ok((await (await get("/open/blob/data.bin")).text()).includes("Binary file, 4 Bytes"));
+  assert.ok((await (await get("/open/blob/big.txt")).text()).includes("too large to show (600 KB)"));
+  // Markdown: rendered, or its code with ?plain=1
+  const md = await (await get("/open/blob/apps/site/README.md")).text();
+  assert.ok(md.includes('<h1 id="md-site">Site</h1>') && md.includes(">Preview</a>"));
+  const plainMd = await (await get("/open/blob/apps/site/README.md?plain=1")).text();
+  assert.ok(plainMd.includes('<td class="lc"># Site</td>'));
+});
+
+await test("raw: never HTML, SVG or script as active content", async () => {
+  const { env } = setup();
+  const get = (p: string) => handleReposHost(req(p), env, host);
+  const want: Record<string, [string, string]> = {
+    "/open/raw/apps/site/index.html": ["text/plain; charset=utf-8", "inline"],
+    "/open/raw/apps/site/icon.svg": ["text/plain; charset=utf-8", "inline"],
+    "/open/raw/apps/site/app.js": ["text/plain; charset=utf-8", "inline"],
+    "/open/raw/README.md": ["text/plain; charset=utf-8", "inline"],
+    "/open/raw/apps/site/logo.png": ["image/png", "inline"],
+    "/open/raw/data.bin": ["application/octet-stream", "attachment"]
+  };
+  for (const [p, [type, disp]] of Object.entries(want)) {
+    const res = await get(p);
+    assert.equal(res.status, 200, p);
+    const ct = res.headers.get("content-type") || "";
+    assert.equal(ct, type, p);
+    assert.ok(!/html|svg|javascript|xml/i.test(ct), p + " is never active");
+    assert.equal(res.headers.get("x-content-type-options"), "nosniff", p);
+    assert.equal(res.headers.get("content-security-policy"), "sandbox; default-src 'none'", p);
+    assert.equal(res.headers.get("cross-origin-resource-policy"), "same-origin", p);
+    assert.ok((res.headers.get("content-disposition") || "").startsWith(disp + ";"), p);
+  }
+  assert.equal(await (await get("/open/raw/apps/site/index.html")).text(), "<script>alert(5)</script>", "the bytes as they are");
+  assert.deepEqual(new Uint8Array(await (await get("/open/raw/apps/site/logo.png")).arrayBuffer()), PNG);
+  // A file name can't break the header
+  const odd = rawFileResponse(`a"b;\r\nX-Evil: 1.png`, PNG);
+  assert.equal(odd.headers.get("x-evil"), null);
+  assert.ok(!/[\r\n]/.test(odd.headers.get("content-disposition") || ""));
+  // Even a .png that holds HTML is served as an image, with nosniff and the sandbox
+  const fake = rawFileResponse("x.png", new TextEncoder().encode("<html><script>alert(1)</script>"));
+  assert.equal(fake.headers.get("content-type"), "image/png");
+  assert.equal(fake.headers.get("x-content-type-options"), "nosniff");
+});
+
+await test("paths: .., encoded slashes and dots are refused", async () => {
+  const { env, ctx } = setup();
+  for (const r of ["..", "a/../b", "a/./b", "a//b", "..%2Fsecret", "a%2Fb", "%2e%2e", ".git/config", "a%00b", "%E0%A4%A"]) assert.equal(repoUrlPath(r), null, r);
+  assert.equal(repoUrlPath("apps/site/index.html"), "apps/site/index.html");
+  assert.equal(repoUrlPath("a%20b/c%23d"), "a b/c#d");
+  assert.equal(repoUrlPath("apps/"), "apps", "a trailing slash on a folder");
+  for (const p of [
+    "/open/blob/..%2Fsecret%2Findex.js",
+    "/open/raw/..%2F..%2Fsecret/index.js",
+    "/open/raw/apps%2Fsite%2Findex.html",
+    "/open/blob/apps/%2e%2e%2F%2e%2e%2Fsecret",
+    "/open/raw/%2E%2E/secret/index.js",
+    "/open/tree/apps/..%5C..%5Csecret",
+    "/open/raw/.git/config",
+    "/open/raw/apps/site/index.html%00.png"
+  ]) {
+    const res = await handleReposHost(req(p), env, host);
+    assert.ok(res.status === 404 || res.status === 301, `${p}: ${res.status}`);
+    if (res.status === 301) assert.ok(!String(res.headers.get("location")).includes("secret"), p);
+    assert.ok(!(await res.text()).includes("SECRET-CODE"), p);
+  }
+  // The DO itself only finds exact paths of the repo's file list
+  for (const path of ["../secret/index.js", "apps/../Mission", "/Mission", "Mission/", ".git"]) {
+    for (const route of ["blob", "raw", "repo"]) {
+      const r = await handleRepoHostRoute(ctx, new Request(`https://do/repos-host/${route}?name=open&path=${encodeURIComponent(path)}`, { headers: { "x-repos-owner": "1" } }), new URL(`https://do/repos-host/${route}?name=open&path=${encodeURIComponent(path)}`));
+      assert.equal(r.status, 404, `${route} ${path}`);
+    }
+  }
+});
+
+await test("README: Markdown rendered safely (no HTML, no script links, images only from the repo)", () => {
+  const html = renderRepoMarkdown(README, { repo: "open", dir: "" });
+  for (const bad of ["<script", "<b onmouseover", "<img src=x", "javascript:", "JaVaScRiPt", "data:text", "vbscript", "mailto:", "//evil.com", 'src="https://tracker', "hidden", "onerror=\"", "/etc/passwd", "..%2F"]) {
+    assert.ok(!html.includes(bad), `${bad} in\n${html}`);
+  }
+  assert.ok(html.includes("&lt;b onmouseover=alert(3)&gt;bold&lt;/b&gt;"), "HTML shown as text");
+  assert.ok(html.includes('&quot;&gt;&lt;script&gt;alert(1)&lt;/script&gt;'), "text escaped");
+  assert.ok(html.includes('<a href="https://example.com/a?b=1&amp;c=%222%22" rel="nofollow noopener noreferrer">ok</a>'), "http(s) links");
+  assert.ok(html.includes('<a href="/open/blob/docs/setup.md#md-run-it"'), "relative links stay in the repo");
+  assert.ok(html.includes('<a href="/open/blob/Mission"'), "/ is the repo root");
+  assert.ok(html.includes('<a href="#md-booking-app"'), "anchors");
+  assert.ok(html.includes("</a> up <a") && !html.includes('">up</a>'), "a link above the repo is text");
+  assert.ok(html.includes('<img src="/open/raw/apps/site/logo.png" alt="logo" loading="lazy">'), "images via raw");
+  assert.ok(html.includes('<a href="/open/blob/apps/site/icon.svg"') && !html.includes('src="/open/raw/apps/site/icon.svg"'), "an SVG is a link, not an image");
+  assert.ok(html.includes('<a href="https://tracker.example/p.png"') && !html.includes('src="https://'), "outside images are links");
+  assert.ok(html.includes('alt="x&quot; onerror=&quot;alert(1)"'), "alt escaped");
+  assert.ok(html.includes("<table>") && html.includes('<th align="center">b</th>') && html.includes("<code>&lt;i&gt;</code>") && html.includes("<strong>x</strong>"), "table");
+  assert.ok(html.includes('<pre data-lang="html"><code>&lt;script&gt;alert(4)&lt;/script&gt;</code></pre>'), "code block");
+  assert.ok(html.includes("<blockquote>") && html.includes("<hr>") && html.includes("<ol>") && html.includes('<input type="checkbox" disabled checked>'), "blocks");
+  assert.ok(/<li>one\n<ul>\n<li>nested/.test(html), "nested list");
+  assert.ok(html.includes('<h2 id="md-link-out">'), "ids are prefixed: a README can't take the page's ids");
+  // Link rules on their own
+  const L = { repo: "r", dir: "a/b" };
+  for (const bad of ["javascript:alert(1)", " javascript:alert(1)", "java\nscript:alert(1)", "JAVASCRIPT:x", "data:x", "file:///etc/passwd", "//evil.com", "\\\\evil.com", "../../../x", "%2e%2e/%2e%2e/%2e%2e/x", "a%2Fb", "%zz"]) assert.equal(mdHref(bad, L), null, bad);
+  assert.equal(mdHref("../c.md", L), "/r/blob/a/c.md");
+  assert.equal(mdHref("../../", L), "/r");
+  assert.equal(mdHref("x y.md?q=1#Top", L), "/r/blob/a/b/x%20y.md#md-top");
+  assert.equal(mdImageSrc("pic.svg", L), null);
+  assert.equal(mdImageSrc("https://x.example/a.png", L), null);
+  assert.equal(mdImageSrc("pic.PNG", L), "/r/raw/a/b/pic.PNG");
+  // Long or odd input stays fast and closed
+  const t = Date.now();
+  renderRepoMarkdown("*a ".repeat(60000) + "[".repeat(20000) + "`".repeat(5000) + "_x ".repeat(20000), L);
+  renderRepoMarkdown("[a](".repeat(30000), L);
+  renderRepoMarkdown("line  \n".repeat(50000), L);
+  assert.ok(Date.now() - t < 3000, `pathological input renders quickly (${Date.now() - t} ms)`);
+  assert.ok(!renderRepoMarkdown("<script>alert(1)</script>\n\n<img src=x onerror=alert(1)>", L).includes("<script"));
+});
+
+await test("owner page: confirmations are inline (no confirm() or prompt()), on the page only for the owner", async () => {
+  const { env } = setup();
+  const cookie = await ownerCookie();
+  for (const p of ["/everything", "/secret", "/open", "/open/tree/apps", "/open/blob/Mission", "/open/commits"]) {
+    const html = await (await handleReposHost(req(p, { headers: { Cookie: cookie } }), env, host)).text();
+    const script = html.match(/<script nonce="[^"]+">([\s\S]*?)<\/script>/)?.[1] || "";
+    new Function(script);
+    assert.ok(!/(^|[^\w$.])(confirm|prompt|alert)\s*\(/.test(script) && !/window\.(confirm|prompt|alert)/.test(script), p + ": no browser dialogs");
+  }
+  const all = await (await handleReposHost(req("/everything", { headers: { Cookie: cookie } }), env, host)).text();
+  assert.ok(all.includes('id="public-confirm" hidden') && all.includes('id="public-name"') && all.includes("Type <code>everything</code> to make it public"), "type the name of the all-documents repo");
+  assert.ok(all.includes('id="revoke-confirm" hidden') && all.includes('id="revoke-go"'), "revoke asks inline");
+  const folder = await (await handleReposHost(req("/secret", { headers: { Cookie: cookie } }), env, host)).text();
+  assert.ok(folder.includes('id="public-confirm"') && !folder.includes('id="public-name"'), "a folder repo: a confirm button, no name to type");
+  assert.ok(folder.includes("whole Git history"));
+  // Visitors get none of it
+  const visitor = await (await handleReposHost(req("/open"), env, host)).text();
+  assert.ok(!visitor.includes("public-confirm") && !visitor.includes("revoke-confirm") && !visitor.includes("/_/api/"));
+  assert.ok(visitor.includes("Owner? Sign in") && visitor.includes('<span class="pill">Public</span>'));
+});
+
+await test("file contents are read once (cached by blob)", async () => {
+  const { env, fa } = setup();
+  const before = fa.calls.readBlob;
+  for (let i = 0; i < 3; i++) await handleReposHost(req("/open/raw/apps/site/app.js"), env, host);
+  assert.equal(fa.calls.readBlob - before, 1);
+});
+
+await test("return paths after sign-in: deeper repo pages, nothing else", () => {
+  for (const ok of ["/open/commits", "/open/tree/apps/site", "/open/blob/apps/site/a%20b.md"]) assert.equal(safeReturnPath(ok), ok);
+  for (const bad of ["/open/tree//evil.com", "/open/blob/a\\b", "/open/raw/x", "/open/tree/", "/open/blob/a b", "//open/commits", "/open/commits/x"]) assert.equal(safeReturnPath(bad), "/", bad);
+});
+
 // ---------- Pages: escaping of everything untrusted ----------
 
 await test("pages escape names, folders, paths, messages and the company name", () => {
   const ctx = { companyName: EVIL, slug: "acme", base: "https://acme-repos.openpolsia.com", owner: true, nonce: "n0nce", path: "/" + EVIL };
   const repo = { name: EVIL, folder: EVIL, public: true, created_at: "", last_commit: EVIL, last_commit_at: EVIL, last_message: EVIL, files: 2 };
+  const commits = [{ commit: EVIL, message: EVIL, at: EVIL, author: EVIL }];
+  const entries = [{ name: EVIL, dir: true }, { name: EVIL, dir: false }];
+  const b64 = Buffer.from(EVIL).toString("base64");
   for (const html of [
     reposListPageHTML(ctx, [repo]),
     reposListPageHTML({ ...ctx, owner: false }, [repo]),
-    repoPageHTML(ctx, { repo, files: [EVIL, "a/" + EVIL], fileTotal: 3, commits: [{ commit: EVIL, message: EVIL, at: EVIL }] }),
-    repoPageHTML({ ...ctx, owner: false }, { repo: { ...repo, public: false }, files: [], fileTotal: 0, commits: null })
+    repoTreePageHTML(ctx, { repo, path: "", entries, entryTotal: 3, readme: { path: "README.md", size: 1, text: EVIL }, commits, commitsMore: false }),
+    repoTreePageHTML(ctx, { repo: { ...repo, folder: "" }, path: EVIL + "/" + EVIL, entries, entryTotal: 2, readme: { path: EVIL + "/README", size: 1, text: EVIL }, commits, commitsMore: true }),
+    repoTreePageHTML({ ...ctx, owner: false }, { repo: { ...repo, public: false }, path: "", entries: [], entryTotal: 0, readme: null, commits: null, commitsMore: false }),
+    repoBlobPageHTML(ctx, { repo, path: EVIL + "/" + EVIL, size: 9, content: b64 }),
+    repoBlobPageHTML(ctx, { repo, path: EVIL + ".md", size: 9, content: b64 }),
+    repoBlobPageHTML(ctx, { repo, path: EVIL + ".md", size: 9, content: b64 }, { plain: true }),
+    repoBlobPageHTML(ctx, { repo, path: EVIL + ".png", size: 9, content: null }),
+    repoCommitsPageHTML(ctx, { repo, commits, commitsMore: true })
   ]) {
     assert.ok(!html.includes("<script>alert") && !html.includes("<img src=x") && !html.includes(`"><script`), html.slice(0, 400));
   }
@@ -560,6 +830,7 @@ await test("AI: points to the repo page and the permanent URL; can't make a repo
   assert.ok(p.includes("https://acme-repos.openpolsia.com/<repo>") && p.includes("git clone https://acme-repos.openpolsia.com/<repo>"));
   assert.ok(p.includes("open (all files, public)") && p.includes("secret (apps/booking, private)"));
   assert.ok(/only the founder flips the Public switch/.test(p));
+  assert.ok(/A README\.md in the repo's folder is shown on that page: when you create a repo for an app, add one/.test(p), "README hint");
   assert.ok(p.includes("Committing to a public repo publishes that content at once") && p.includes("Give customers a repo page link only for a public repo"));
   const tools = repoTools(ctx) as any;
   assert.ok(!Object.keys(tools).some((k) => /public/i.test(k)), "no tool flips the switch");
