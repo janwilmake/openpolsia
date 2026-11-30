@@ -195,13 +195,13 @@ export const DOMAIN_PANEL_SCRIPT = `
       case 'worker_domain':
         if (!locked.length) locked = [host];
         return move
-          ? { text: plural(locked) + ' used by a Worker in your Cloudflare account. Move ' + them(locked) + ' to OpenPolsia? Your Worker then stops serving ' + them(locked) + '.', bad: true, again: again, move: true }
-          : { text: plural(locked) + ' used by a Worker or another Cloudflare product, and we can\\'t move ' + them(locked) + '. Remove ' + them(locked) + ' in Cloudflare (' + WORKER_WHERE + '), then click Try again.', bad: true, again: again };
+          ? { text: plural(locked) + ' managed by another Cloudflare product, probably a Worker. Move ' + them(locked) + ' to OpenPolsia?', bad: true, again: again, move: true, names: locked }
+          : { text: plural(locked) + ' managed by another Cloudflare product, probably a Worker, and we can\\'t move ' + them(locked) + '. Remove ' + them(locked) + ' in Cloudflare (' + WORKER_WHERE + '), then click Try again.', bad: true, again: again };
       case 'worker_bare':
         var b = locked[0] || bare || 'The domain without www';
         return move
-          ? { text: 'Done for ' + host + '. ' + b + ' is used by a Worker in your Cloudflare account. Move it to OpenPolsia too? Your Worker then stops serving it.', bad: true, again: again, move: true }
-          : { text: 'Done for ' + host + '. ' + b + ' is used by a Worker or another Cloudflare product, and we can\\'t move it. Remove it in Cloudflare (' + WORKER_WHERE + '), then click Try again.', bad: true, again: again };
+          ? { text: 'Done for ' + host + '. ' + b + ' is managed by another Cloudflare product, probably a Worker. Move it to OpenPolsia too?', bad: true, again: again, move: true, names: [b] }
+          : { text: 'Done for ' + host + '. ' + b + ' is managed by another Cloudflare product, probably a Worker, and we can\\'t move it. Remove it in Cloudflare (' + WORKER_WHERE + '), then click Try again.', bad: true, again: again };
       case 'bare_failed':
         return { text: 'Done for ' + host + '. Cloudflare refused the record for ' + (bare || 'the domain without www') + (n.error ? ': "' + n.error + '"' : '.') + ' Fix that in Cloudflare, then click Try again to use it too.', bad: true, again: again };
       case 'records_failed':
@@ -221,11 +221,12 @@ export const DOMAIN_PANEL_SCRIPT = `
     // A Worker has the names: Move (a new sign-in that may detach them, after
     // the founder sees which Worker) or Keep; Try again after removing it by hand
     if (w.move) {
+      var it = w.names.length > 1 ? 'them' : 'it';
       return '<div class="dp-box dp-warn">' + e(w.text)
         + '<div class="dp-actions"><button type="button" class="dp-btn" data-dp="cf-move"' + dis + '>Move to OpenPolsia</button>'
-        + '<button type="button" class="dp-btn dp-btn-ghost" data-dp="dismiss">Keep ' + ((p.notice.locked || []).length > 1 ? 'them' : 'it') + '</button></div>'
-        + '<div class="dp-muted">You sign in to Cloudflare once more and see which Worker it is before anything changes. '
-        + 'Or remove it from the Worker yourself, then <button type="button" class="dp-link" data-dp="cf-again"' + dis + '>Try again</button>.</div></div>';
+        + '<button type="button" class="dp-btn dp-btn-ghost" data-dp="dismiss">Keep ' + it + '</button></div>'
+        + '<div class="dp-muted">Move asks you to sign in to Cloudflare once more. Then we show what has ' + it + ', and nothing changes until you say yes. '
+        + 'Or remove ' + it + ' in Cloudflare yourself, then <button type="button" class="dp-link" data-dp="cf-again"' + dis + '>Try again</button>.</div></div>';
     }
     return '<div class="dp-box' + (w.bad ? ' dp-warn' : '') + '">' + e(w.text)
       + '<div class="dp-actions">' + (w.again ? '<button type="button" class="dp-btn" data-dp="cf-again"' + (p.busy ? ' disabled' : '') + '>' + (p.busy ? 'Trying…' : 'Try again') + '</button>' : '')
@@ -244,9 +245,9 @@ export const DOMAIN_PANEL_SCRIPT = `
     var locked = (r.info.locked || []).length ? '<div class="dp-muted">' + e(plural(r.info.locked)) + ' attached to a Worker: we leave ' + (r.info.locked.length > 1 ? 'them' : 'it') + ' alone.</div>' : '';
     var onlyWorkers = workers.length && !r.info.conflicts.length;
     var ask = onlyWorkers
-      ? 'Move ' + (workers.length > 1 ? 'them' : 'it') + ' to OpenPolsia? We take ' + (workers.length > 1 ? 'these names' : 'this name') + ' off your Worker; the Worker itself stays. If something fails, we put ' + (workers.length > 1 ? 'them' : 'it') + ' back.'
+      ? 'Move ' + (workers.length > 1 ? 'them' : 'it') + ' to OpenPolsia? We take ' + (workers.length > 1 ? 'these names' : 'this name') + ' off your Worker; the Worker itself stays.'
       : 'Replace them with your OpenPolsia website? The old website stops showing there.' + (workers.length ? ' A Worker keeps running, without these names.' : '');
-    return '<div class="dp-box dp-warn"><div>Cloudflare already has ' + (onlyWorkers ? 'this' : 'records') + ' here:</div><ul>' + list + '</ul>'
+    return '<div class="dp-box dp-warn"><div>' + (onlyWorkers ? 'In your Cloudflare account now:' : 'Cloudflare already has records here:') + '</div><ul>' + list + '</ul>'
       + '<div>' + e(ask) + ' Email is not affected.</div>' + locked
       + '<div class="dp-actions"><button type="button" class="dp-btn" data-dp="replace-yes"' + (p.busy ? ' disabled' : '') + '>' + (onlyWorkers ? 'Move to OpenPolsia' : 'Replace') + '</button>'
       + '<button type="button" class="dp-btn dp-btn-ghost" data-dp="replace-no"' + (p.busy ? ' disabled' : '') + '>Keep them</button>'

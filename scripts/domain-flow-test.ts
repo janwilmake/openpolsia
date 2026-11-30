@@ -61,6 +61,12 @@ let detachLag = 0;
 const detaching = new Map<string, number>();
 /** The scopes the token response says were granted (undefined: not said) */
 let grantedScope: string | undefined;
+/** Worker domains API: listing is forbidden (403), re-attaching fails, these detaches are refused */
+let workersForbidden = false;
+let failPut = false;
+const refuseDetach = new Set<string>();
+/** The token stops working right after a detach (401 from then on) */
+let expireOnDetach = false;
 let cfRecords: { id: string; type: string; name: string; content: string; proxied?: boolean; meta?: { read_only?: boolean; origin_worker_id?: string } }[] = [];
 let resendFails = false;
 /** Names whose CNAME creation fails (to test putting the old record back) */
@@ -104,14 +110,19 @@ globalThis.fetch = (async (input: any, init: any = {}) => {
   const wd = url.match(/^https:\/\/api\.cloudflare\.com\/client\/v4\/accounts\/acct1\/workers\/domains(?:\/([^?]+))?(?:\?|$)/);
   if (wd) {
     if (auth !== "Bearer cf_tok_SECRET") return j({ success: false, errors: [{ code: 10000, message: "auth" }] }, 403);
+    if (tokenExpired) return j({ success: false, errors: [{ code: 10000, message: "Authentication error" }] }, 401);
+    if (method === "GET" && workersForbidden) return j({ success: false, errors: [{ code: 10000, message: "Authentication error" }] }, 403);
     if (method === "GET") return j({ success: true, result: workerDomains });
     if (method === "DELETE") {
       const d = workerDomains.find((x) => x.id === wd[1]);
       if (!d) return j({ success: false, errors: [{ code: 100117, message: "not found" }] }, 404);
+      if (refuseDetach.has(d.id)) return j({ success: false, errors: [{ code: 100100, message: "Could not detach the domain" }] }, 400);
       workerDomains = workerDomains.filter((x) => x !== d);
       detaching.set(d.hostname, detachLag);
+      if (expireOnDetach) tokenExpired = true;
       return j({ success: true });
     }
+    if (method === "PUT" && failPut) return j({ success: false, errors: [{ code: 100101, message: "Could not attach the domain" }] }, 500);
     if (method === "PUT") {
       const b = JSON.parse(body);
       const d = { id: "dom" + nextId++, hostname: b.hostname, service: b.service, environment: b.environment, zone_id: b.zone_id };
@@ -678,7 +689,7 @@ async function main() {
   ok(pend.data.canMove === true && pend.data.locked.length === 2, "pending: Move is offered for both names");
   const stNow = (await call("GET", "/api/company/c1/domains/site/production/status")).data.domain;
   const choice = win.renderDomainPanel({ id: "dpm", company: "c1", app: "site", env: "production", status: stNow, eligible: true, cf: true, copy: {}, seq: 0, notice: { code: "worker_domain", state: rs.state, locked: pend.data.locked, canMove: true } });
-  ok(choice.includes('data-dp="cf-move"') && choice.includes("Move to OpenPolsia") && choice.includes("Keep them") && choice.includes('data-dp="cf-again"') && choice.includes("used by a Worker"), "locked names: the choice is shown (Move to OpenPolsia, Keep them, or Try again)");
+  ok(choice.includes('data-dp="cf-move"') && choice.includes("Move to OpenPolsia") && choice.includes("Keep them") && choice.includes('data-dp="cf-again"') && choice.includes("managed by another Cloudflare product, probably a Worker") && choice.includes("Or remove them in Cloudflare yourself"), "locked names: the choice is shown (Move to OpenPolsia, Keep them, or Try again)");
   const noMove = win.renderDomainPanel({ id: "dpn", company: "c1", app: "site", env: "production", status: stNow, eligible: true, cf: true, copy: {}, seq: 0, notice: { code: "worker_domain", state: rs.state, locked: ["www.example.com"], canMove: false } });
   ok(!noMove.includes('data-dp="cf-move"') && noMove.includes("Remove it in Cloudflare"), "after a Move sign-in that can't help: no Move, remove it by hand");
 
@@ -743,11 +754,80 @@ async function main() {
   mv = await moveSignIn();
   grantedScope = undefined;
   ok(mv.code === "worker_domain" && workersCalls().length === gets0, "scope declined at Cloudflare: the Worker domains API isn't called, still locked");
+  pend = await call("GET", "/api/domains/cloudflare/pending?state=" + encodeURIComponent(mv.state!));
+  ok(pend.data.canMove === false, "scope declined: Move isn't offered again (remove it by hand)");
+  r = await call("POST", "/api/domains/cloudflare/retry", { state: mv.state });
+  ok(r.data.result === "worker_domain" && r.data.canMove === false, "and Try again keeps it that way");
+  workersForbidden = true;
+  gets0 = workersCalls().length;
+  mv = await moveSignIn(r.data.state);
+  workersForbidden = false;
+  pend = await call("GET", "/api/domains/cloudflare/pending?state=" + encodeURIComponent(mv.state || ""));
+  ok(mv.code === "worker_domain" && workersCalls().length === gets0 + 1 && pend.data.canMove === false && workerDomains.length === 1, "scope not said and the list is forbidden (403): locked, remove it by hand (not a failing Try again)");
   cfZones = [{ id: "zone1", name: "example.com", status: "pending", name_servers: ["kate.ns.cloudflare.com", "rob.ns.cloudflare.com"], account: { id: "acct1" } }];
   gets0 = workersCalls().length;
   mv = await moveSignIn();
   cfZones = [{ id: "zone1", name: "example.com", status: "active", name_servers: liveNs, account: { id: "acct1" } }];
   ok(mv.code === "zone_not_active" && workersCalls().length === gets0 && workerDomains.length === 1, "zone not proven: the Worker domains aren't even listed");
+
+  console.log("\n# Move: the bare domain stopped while the question waited");
+  await reconnect();
+  cfRecords = [wkRec("wk1", "www.example.com"), wkRec("wk2", "example.com")];
+  workerDomains = [
+    { id: "dom-www", hostname: "www.example.com", service: "my-site", zone_id: "zone1" },
+    { id: "dom-apex", hostname: "example.com", service: "my-site", zone_id: "zone1" },
+  ];
+  mv = await moveSignIn();
+  ok(mv.code === "replace", "the question names both");
+  await call("DELETE", "/api/company/c1/domains/site/production/bare");
+  const del0 = workersCalls().filter((l) => l.method === "DELETE").length;
+  r = await call("POST", "/api/domains/cloudflare/replace", { state: mv.state, replace: true });
+  const dels = workersCalls().filter((l) => l.method === "DELETE").slice(del0).map((l) => l.url.split("/").pop());
+  ok(r.data.result === "done" && JSON.stringify(dels) === '["dom-www"]' && workerDomains.some((d) => d.id === "dom-apex") && cfRecords.some((x) => x.id === "wk2"), "only www is moved; the bare domain stays on the Worker");
+
+  console.log("\n# Move: the second detach is refused");
+  await reconnect();
+  cfRecords = [wkRec("wk1", "www.example.com"), wkRec("wk2", "example.com")];
+  workerDomains = [
+    { id: "dom-www", hostname: "www.example.com", service: "my-site", zone_id: "zone1" },
+    { id: "dom-apex", hostname: "example.com", service: "my-site", zone_id: "zone1" },
+  ];
+  mv = await moveSignIn();
+  refuseDetach.add("dom-apex");
+  const puts0 = workersCalls().filter((l) => l.method === "PUT").length;
+  r = await call("POST", "/api/domains/cloudflare/replace", { state: mv.state, replace: true });
+  refuseDetach.clear();
+  ok(r.data.result === "bare_failed" && r.data.error === "Could not detach the domain" && !!r.data.state, "www moved, the bare domain refused: bare_failed with Cloudflare's words and Try again");
+  ok(cfRecords.some((x) => x.name === "www.example.com" && x.content === "fallback.openpolsia.com") && workerDomains.some((d) => d.id === "dom-apex") && cfRecords.some((x) => x.id === "wk2"), "www is ours; the bare domain still on its Worker");
+  ok(workersCalls().filter((l) => l.method === "PUT").length === puts0, "nothing to attach again (the refused one was never detached)");
+
+  console.log("\n# Move: attaching again fails too: the founder is told");
+  await reconnect();
+  await call("DELETE", "/api/company/c1/domains/site/production/bare");
+  cfRecords = [wkRec("wk1", "www.example.com")];
+  workerDomains = [{ id: "dom-www", hostname: "www.example.com", service: "my-site", zone_id: "zone1" }];
+  mv = await moveSignIn();
+  failCreate.add("www.example.com");
+  failPut = true;
+  r = await call("POST", "/api/domains/cloudflare/replace", { state: mv.state, replace: true });
+  failCreate.clear();
+  failPut = false;
+  ok(r.data.result === "records_failed" && /^We couldn't put www\.example\.com back on your Worker my-site: add it there again\./.test(r.data.error || ""), "records_failed says which name to put back on which Worker: " + r.data.error);
+  pend = await call("GET", "/api/domains/cloudflare/pending?state=" + encodeURIComponent(r.data.state));
+  ok(String(pend.data.error).startsWith("We couldn't put www.example.com back on your Worker my-site"), "and pending keeps that message");
+
+  console.log("\n# Move: the token stops working after the detach (401)");
+  await reconnect();
+  await call("DELETE", "/api/company/c1/domains/site/production/bare");
+  cfRecords = [wkRec("wk1", "www.example.com")];
+  workerDomains = [{ id: "dom-www", hostname: "www.example.com", service: "my-site", zone_id: "zone1" }];
+  mv = await moveSignIn();
+  expireOnDetach = true;
+  r = await call("POST", "/api/domains/cloudflare/replace", { state: mv.state, replace: true });
+  expireOnDetach = false;
+  tokenExpired = false;
+  ok(r.data.result === "records_failed" && /^We couldn't put www\.example\.com back on your Worker my-site/.test(r.data.error || ""), "401 and the attach fails too: not a bare 'expired', the founder is told what to put back");
+
   workerDomains = [];
   cfRecords = [];
   sqlite.exec(`DELETE FROM domain_oauth_state`);
