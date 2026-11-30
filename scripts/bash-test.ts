@@ -813,7 +813,7 @@ async function main() {
   );
   ok(!freeGuide.includes("esm.sh") && freeGuide.includes("don't try") && freeGuide.includes("webSearch") && freeGuide.includes("trial"), "file guide (free): no tool apps, external APIs or the trial", freeGuide);
   const words = (s: string) => s.split(/\s+/).filter(Boolean).length;
-  ok(words(paidGuide) <= 260 && words(freeGuide) <= 120, `file guide stays short (${words(paidGuide)} and ${words(freeGuide)} words)`);
+  ok(words(paidGuide) <= 290 && words(freeGuide) <= 135, `file guide stays short (${words(paidGuide)} and ${words(freeGuide)} words)`);
 
   console.log("images API options");
   const opt = (q: string) => parseTransformOptions(new URLSearchParams(q));

@@ -35,6 +35,7 @@
   "artifacts": [
     { "binding": "ARTIFACTS", "namespace": "openpolsia-companies", "remote": false }
   ],
+  "r2_buckets": [{ "binding": "FILES", "bucket_name": "openpolsia-files-dev" }],
 
   "env": {
     "prod": {
@@ -56,6 +57,7 @@
       "artifacts": [
         { "binding": "ARTIFACTS", "namespace": "openpolsia-companies" }
       ],
+      "r2_buckets": [{ "binding": "FILES", "bucket_name": "openpolsia-files" }],
       "d1_databases": [
         {
           "binding": "DB",

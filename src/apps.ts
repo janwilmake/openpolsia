@@ -19,7 +19,9 @@
 // Each deploy is a snapshot (app_version + app_file): editing the documents
 // afterwards changes nothing until the next deploy. Apps get no bindings;
 // their fetch() goes through AppGateway (public https only, plus the
-// OpenPolsia images API, see image-transform.ts).
+// OpenPolsia images API, see image-transform.ts). A worker app gets
+// env.FILES: its own folder of files in R2 for its environment (AppFiles,
+// app-files.ts and files.ts).
 //
 // Secrets (secrets.ts): a worker app gets the company secrets named in its
 // settings file, apps/<app>/openpolsia.json {"secrets": ["RESEND_KEY"]}, as
@@ -46,6 +48,8 @@ import { handleImageTransform, isImageTransformUrl } from "./image-transform";
 import { NET_LIMITS, makeMasker } from "./net-guard";
 import { secretNameError, secretNames, secretsVersion, secretValues, maskValues, maskVersion, MAX_SECRETS } from "./secrets";
 import { MAX_SAVED_DOC_BYTES } from "./bash-sandbox";
+import type { AppFilesProps } from "./app-files";
+import { MAX_FILE_BYTES, FILES_API_PATH, filesCleanupPending } from "./files";
 import {
   RUNTIME_VERSION,
   WRAPPER_MODULE,
@@ -151,7 +155,7 @@ interface Facets {
 /** What a DurableObjectState has at runtime for apps (facets; exports with enable_ctx_exports). */
 interface AppState {
   facets?: Facets;
-  exports?: { AppGateway?: (opts: { props: GatewayProps }) => Fetcher };
+  exports?: { AppGateway?: (opts: { props: GatewayProps }) => Fetcher; AppFiles?: (opts: { props: AppFilesProps }) => Fetcher };
 }
 
 declare module "./types" {
@@ -573,15 +577,16 @@ function mapStrings(v: unknown, f: (s: string) => string): unknown {
 export function fileWorkGuide(paid: boolean, slug: string): string {
   const mb = (n: number) => `${Math.round((n / 1024 / 1024) * 10) / 10} MB`;
   const research = "find an external API with webSearch and suggest 1-3 concrete options to the founder (what it costs, which API key it needs), ask for the key with requestSecret, then do it with curl";
+  const forFounder = `A file for the founder (PDF, zip, spreadsheet) goes to company files, shown on their dashboard: curl -sS -T /tmp/report.pdf https://openpolsia.com${FILES_API_PATH}/reports/report.pdf; tell them it is there (no preview link).`;
   if (!paid) {
     return `Working on files (do it without asking first when it fits):
-1. bash (sed, awk, jq, base64, curl) and, for images, the images API.
+1. bash (sed, awk, jq, base64, curl) and, for images, the images API. ${forFounder}
 2. Heavier jobs (make a PDF, read a .docx or .xlsx, zip, convert formats) need a tool app, which is a worker app: on this plan don't try. ${research[0].toUpperCase() + research.slice(1)}, or mention that the 3-day trial lets you build such tools.
 3. Otherwise tell the founder plainly what can't be done.`;
   }
   return `Working on files (do it without asking first when it fits):
-1. bash (sed, awk, jq, base64, curl) and, for images, the images API.
-2. Anything else (make a PDF, read a .docx or .xlsx, zip, convert formats, heavy parsing): build a private tool app, a tiny worker app named tool-<what> (reuse one that fits). deployApp it, but never put it live or link it on the website; call its preview address with curl from bash, e.g. curl -sS -X POST -T /tmp/in.xlsx '${appUrl("tool-xlsx", slug, "preview")}/csv' -o /docs/data/in.csv (not counted as visits). Only text and .png/.jpg/.webp files are saved under /docs: keep other binary files in /tmp. A PDF or zip for the founder: the tool app serves it on a GET of its preview address; give them that link.
+1. bash (sed, awk, jq, base64, curl) and, for images, the images API. ${forFounder}
+2. Anything else (make a PDF, read a .docx or .xlsx, zip, convert formats, heavy parsing): build a private tool app, a tiny worker app named tool-<what> (reuse one that fits). deployApp it, but never put it live or link it on the website; call its preview address with curl from bash, e.g. curl -sS -X POST -T /tmp/in.xlsx '${appUrl("tool-xlsx", slug, "preview")}/csv' -o /docs/data/in.csv (not counted as visits). Only text and .png/.jpg/.webp files are saved under /docs: keep other binary files in /tmp. Its output for the founder: curl it -o /tmp/report.pdf, upload as in 1 (over 10 MB: env.FILES.put in the tool app, then -X PUT -H 'X-Copy-From: apps/tool-<what>/preview/report.pdf').
    Libraries: an esm.sh bundle at an exact version. curl -sS 'https://esm.sh/<pkg>@<version>?bundle&target=es2022' prints the bundle's path; save https://esm.sh<path> as /docs/apps/tool-<what>/lib/<pkg>.js and import "./lib/<pkg>.js". Files it imports itself ("/node/buffer.mjs"): save each at that path in the app folder (deployApp lists missing ones).
    Limits per request: ${APP_LIMITS.cpuMs} ms CPU, 128 MB memory, ${APP_LIMITS.subRequests} fetches; curl uploads up to ${mb(NET_LIMITS.maxRequestBytes)}, answers up to ${mb(NET_LIMITS.maxResponseBytes)}; ${mb(MAX_APP_BYTES)} per app, ${mb(MAX_SAVED_DOC_BYTES)} per file.
 3. Too heavy, or it needs a program, a browser, OCR or video: ${research}.
@@ -935,6 +940,7 @@ export class CompanyApps {
   Needs to store data? Export a class App instead; every request then goes to it, and it has its own SQLite database (at most ${MAX_APP_DB_BYTES / 1024 / 1024} MB):
   import { DurableObject } from "cloudflare:workers";
   export class App extends DurableObject { async fetch(request) { this.ctx.storage.sql.exec("CREATE TABLE IF NOT EXISTS ..."); const rows = this.ctx.storage.sql.exec("SELECT ...").toArray(); ... } }
+  Files (PDF, zip, docx, xlsx, audio, video, uploads; up to ${MAX_FILE_BYTES / 1024 / 1024} MB each): env.FILES is the app's own folder (preview and live apart; this.env.FILES in class App; the second argument of fetch(request, env)): await env.FILES.put(path, textOrBytes, { contentType }) (a stream: put(path, request.body, { size })), get(path) gives { body, size, contentType } or null, head(path), list({ prefix }), delete(path). Nothing is public; to serve one: const f = await env.FILES.get("videos/intro.mp4"); if (!f) return new Response("Not found", { status: 404 }); return new Response(f.body, { headers: { "Content-Type": f.contentType } });
   Images in the folder (images/<name>.jpg) are always served as files, before the app runs. import { serveFiles } from "./__openpolsia.js" gives a function that serves the other files of the folder like a static app (serveFiles(request)); .js files with import/export are never served.
   Keys: list the names in apps/<name>/openpolsia.json, {"secrets": ["RESEND_KEY"]}, and read env.RESEND_KEY (fetch(request, env), or this.env in class App); never write a key into a file, a response or a log. Missing key: requestSecret.
   The app sees the full request URL. It has no access to company data or email, and fetch() only reaches public https:// addresses (not openpolsia.com), plus the images API (POST https://openpolsia.com/api/images/transform?width=400&format=webp with an image as the body; the same options as in bash). Each request has limited CPU time and at most ${APP_LIMITS.subRequests} fetches. Read its database with queryAppDb (read-only).
@@ -973,6 +979,10 @@ Current apps:${lines ? "\n" + lines : " (none yet: the website appears here afte
       return { error: `${MAIN_APP_FOLDER} is the website's folder. Deploy it as the app "${MAIN_APP}", or use another folder for "${name}".` };
     }
     const tier = await this.tier();
+
+    if (!existing && !main && (await filesCleanupPending(this.o.env?.DB, await this.o.companyId(), name))) {
+      return { error: `The files of an earlier app named "${name}" are still being deleted. Try again in a few minutes, or pick another name.` };
+    }
 
     if (!existing && !main) {
       const count = ([...this.sql.exec("SELECT COUNT(*) AS n FROM app WHERE name != ?", MAIN_APP)][0] as any).n as number;
@@ -1647,7 +1657,8 @@ Current apps:${lines ? "\n" + lines : " (none yet: the website appears here afte
         compatibilityDate: APP_COMPAT_DATE,
         mainModule: v.has_app_class ? WRAPPER_MODULE : "index.js",
         modules,
-        env: { ...secretEnv },
+        // env.FILES is always the files binding (a secret named FILES doesn't replace it)
+        env: { ...secretEnv, ...this.filesEnv(companyId, name, env, tier) },
         globalOutbound: this.gateway(companyId, name, tier),
         limits: { ...APP_LIMITS }
       };
@@ -1714,6 +1725,15 @@ Current apps:${lines ? "\n" + lines : " (none yet: the website appears here afte
       return null;
     }
     return make({ props: { companyId, app, tier } });
+  }
+
+  /** env.FILES for one app environment: an RPC stub whose props fix the
+   *  company, app and environment (the loader id has all three, so a cached
+   *  sandbox always has its own). Empty when files aren't set up here. */
+  private filesEnv(companyId: string, app: string, env: AppEnv, tier: Tier): { FILES?: Fetcher } {
+    const make = this.state.exports?.AppFiles;
+    if (!make || !this.o.env.FILES) return {};
+    return { FILES: make({ props: { companyId, app, env, tier } }) };
   }
 
   private async recordError(name: string, env: AppEnv, raw: string) {

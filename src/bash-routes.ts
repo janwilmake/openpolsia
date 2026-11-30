@@ -3,6 +3,8 @@
 // to the real world through the guard (net-guard.ts):
 //
 //   https://openpolsia.com/api/images/transform   in-process, this company
+//   https://openpolsia.com/api/files/...          in-process, this company's
+//                                                  files (files.ts)
 //   the company's own apps (<slug>.openpolsia.com, <app>--<slug>...,
 //     previews with their token, its own domains)  in-process, not counted
 //     as visits
@@ -23,6 +25,7 @@ import { DocsSandbox, type DocStore, type FolderLimit, type SavedFile } from "./
 import { secretNames, secretsVersion, secretValues, maskValues, recordSecretUse } from "./secrets";
 import { reserveDailyLimit } from "./caps";
 import { handleImageTransform, IMAGE_TRANSFORM_PATH } from "./image-transform";
+import { handleFilesApi, FILES_API_PATH } from "./files";
 import { parseAppHost, resolveAppHost, forwardToApp, MAIN_APP, MAX_APP_BYTES, MAX_APP_FILES, MAX_MAIN_APP_BYTES, MAX_MAIN_APP_FILES, type AppTarget, type CompanyApps } from "./apps";
 import { getDomainByHostname, isServable, targetOf } from "./domains";
 
@@ -187,6 +190,8 @@ export interface CompanyBashOptions {
   tier: "free" | "paid";
   apps?: CompanyApps;
   onSaved?: (files: SavedFile[]) => void;
+  /** Company files changed through the files API (the dashboard refreshes) */
+  onFilesChanged?: () => void;
 }
 
 export interface CompanyBash {
@@ -221,7 +226,14 @@ export function createCompanyBash(o: CompanyBashOptions): CompanyBash {
       if (u.pathname === IMAGE_TRANSFORM_PATH) {
         return { kind: "internal", label: "images", handle: (req) => handleImageTransform(env, { companyId, tier, source: "bash" }, req) };
       }
-      return { kind: "blocked", reason: `OpenPolsia's own pages and APIs aren't reachable from bash (except ${IMAGE_TRANSFORM_PATH})` };
+      if (u.pathname === FILES_API_PATH || u.pathname.startsWith(FILES_API_PATH + "/")) {
+        return {
+          kind: "internal",
+          label: "files",
+          handle: (req) => handleFilesApi(env, { companyId, tier, hasApp: (name) => !!apps?.hasApp(name), onChange: o.onFilesChanged }, req)
+        };
+      }
+      return { kind: "blocked", reason: `OpenPolsia's own pages and APIs aren't reachable from bash (except ${IMAGE_TRANSFORM_PATH} and ${FILES_API_PATH}/)` };
     }
     if (host.endsWith(".openpolsia.com")) {
       const t = await platformTarget(env, u);

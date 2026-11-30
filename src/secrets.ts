@@ -75,6 +75,7 @@ export interface SecretInfo {
 export function secretNameError(name: string): string | null {
   if (!/^[A-Z][A-Z0-9_]{1,63}$/.test(name)) return "Use 2-64 capital letters, digits and underscores, starting with a letter, e.g. RESEND_KEY.";
   if (RESERVED.has(name) || name.startsWith("BASH") || name.startsWith("OPSECRET")) return `${name} is a name the shell uses itself; pick another name.`;
+  if (name === "FILES") return "FILES is the name of an app's files (env.FILES); pick another name.";
   return null;
 }
 

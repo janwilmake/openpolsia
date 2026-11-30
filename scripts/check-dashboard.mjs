@@ -2,7 +2,7 @@
 // - Server and browser renderers give byte-identical HTML for the same data:
 //   the Apps column (apps-card.ts, with one line per own domain), the Email
 //   box (email-box.ts) and the left panel panes (side-panel.ts), the
-//   Documents list with its repo links included.
+//   Documents list with its repo links and its Files section included.
 // - The app card stays compact: one line per domain with a Configure link
 //   to the domain page, no setup inline.
 // - The domain page (domain-page.ts) and its panel renderer
@@ -70,7 +70,7 @@ const client = new Function(
    ${m.SECRETS_SCRIPT}
    ${m.NEEDS_YOU_SCRIPT}
    ${m.REPOS_SCRIPT}
-   return { renderAnalyticsPanel: renderAnalyticsPanel, renderAppsColumn: renderAppsColumn, renderEmailBox: renderEmailBox, renderTasksPane: renderTasksPane, renderRoutinesPane: renderRoutinesPane, renderDocumentsPane: renderDocumentsPane, renderSecrets: renderSecrets, renderNeedsYou: renderNeedsYou, sideReposLogin: sideReposLogin };`
+   return { renderAnalyticsPanel: renderAnalyticsPanel, renderAppsColumn: renderAppsColumn, renderEmailBox: renderEmailBox, renderTasksPane: renderTasksPane, renderRoutinesPane: renderRoutinesPane, renderDocumentsPane: renderDocumentsPane, renderFilesSection: renderFilesSection, sideFileName: sideFileName, renderSecrets: renderSecrets, renderNeedsYou: renderNeedsYou, sideReposLogin: sideReposLogin };`
 )();
 
 const EVIL = `"><script>alert(1)</script><img src=x onerror=alert(2)>'`;
@@ -422,6 +422,64 @@ check("documents pane: no documents, still the Repos link", m.documentsPaneHTML(
 // The live refresh paints the same pane from /data (repos included)
 check("documents pane: the side panel passes the repos", m.sidePanelHTML({ documents, tasks: [], repos }, "c1", BASE).includes(`href="${href("booking")}"`));
 
+// Files (files.ts): the company's files with download links to the owner
+// route, upload and delete; each live app's live files; same HTML on both
+// sides, names escaped (and %-encoded in links)
+const fileRow = (path, size, day = t) => ({ path, size, uploaded: day });
+const filesData = {
+  company: [fileRow("reports/q3 plan.pdf", 1536000), fileRow(EVIL + ".pdf", 12), fileRow("uploads/Café menu (v2).docx", 2048)],
+  companyTruncated: false,
+  usedBytes: 52428800,
+  quotaBytes: 1073741824,
+  maxFileBytes: 104857600,
+  apps: [{ app: "booking", files: [fileRow("videos/intro.mp4", 5242880), fileRow(EVIL, 1)], truncated: true }]
+};
+const filesCases = {
+  "not available": [documents, null],
+  "empty": [documents, { ...filesData, company: [], apps: [], usedBytes: 0 }],
+  "files and app files": [documents, filesData],
+  "truncated": [documents, { ...filesData, companyTruncated: true }],
+  "no documents, files": [[], filesData]
+};
+for (const [name, [docs, files]] of Object.entries(filesCases)) {
+  const s = m.documentsPaneHTML(docs, "c1", repos, BASE, files);
+  const c = client.renderDocumentsPane(docs, "c1", repos, BASE, files);
+  check(`side panel parity: documents pane with files, ${name}`, s === c, s === c ? "" : firstDiff(s, c));
+  check(`files section escaping: ${name}`, !s.includes("<script>alert") && !s.includes("<img src=x") && !s.includes(`"><script`), s);
+}
+const fs1 = m.filesSectionHTML(filesData, "c1");
+check("files section: parity of the section alone", fs1 === client.renderFilesSection(filesData, "c1"));
+check("files section: nothing without a summary (no FILES binding)", m.filesSectionHTML(null, "c1") === "" && !m.documentsPaneHTML(documents, "c1").includes("files-box"));
+check(
+  "files section: download links to the owner route, each part %-encoded",
+  fs1.includes('href="/api/company/c1/files/reports/q3%20plan.pdf" download') &&
+    fs1.includes('href="/api/company/c1/files/uploads/Caf%C3%A9%20menu%20(v2).docx" download') &&
+    fs1.includes('href="/api/company/c1/files/apps/booking/production/videos/intro.mp4" download')
+);
+check("files section: size, date and usage", fs1.includes("1.5 MB &middot; 2026-11-30") && fs1.includes("12 B") && fs1.includes("50 MB of 1 GB"));
+check("files section: delete for company files only, upload button", (fs1.match(/class="file-del"/g) || []).length === 3 && fs1.includes('onchange="uploadCompanyFile(this)"'));
+check("files section: a live app's files folded, with a count (+ when there are more)", fs1.includes('<details class="pane-group file-app" data-key="files-app-booking"><summary>booking: live files (2+)</summary>'));
+check("files section: empty note", m.filesSectionHTML({ ...filesData, company: [], apps: [] }, "c1").includes("No files yet."));
+check("files section: truncated note", m.filesSectionHTML({ ...filesData, companyTruncated: true }, "c1").includes("Showing the first 3."));
+check("files section: inside the documents pane, before the documents page link", (() => {
+  const pane = m.documentsPaneHTML(documents, "c1", [], BASE, filesData);
+  return pane.indexOf('id="files-box"') > pane.indexOf("doc-list") && pane.indexOf('id="files-box"') < pane.indexOf("Open documents");
+})());
+check("files section: an EVIL name is escaped in the link text, title and data-path", fs1.includes("&quot;&gt;&lt;script&gt;alert(1)&lt;/script&gt;") && fs1.includes("%22%3E%3Cscript%3Ealert(1)%3C/script%3E%3Cimg"));
+check(
+  "upload: a file name becomes a safe path part",
+  client.sideFileName("Q3 report <final>.pdf") === "Q3 report _final_.pdf" && client.sideFileName("../../etc/passwd") === "_.._etc_passwd" && client.sideFileName("") === "file" && client.sideFileName("Café.docx") === "Café.docx",
+  [client.sideFileName("Q3 report <final>.pdf"), client.sideFileName("../../etc/passwd")]
+);
+check(
+  "upload: no leading dot or space after cutting, no half characters, NFC",
+  client.sideFileName(" .env") === "env" && client.sideFileName("x".repeat(130) + ".pdf").length === 120 && client.sideFileName("𝒜".repeat(130)) === "𝒜".repeat(120) &&
+    client.sideFileName("Cafe\u0301.txt") === "Caf\u00e9.txt" && client.sideFileName("." + "a".repeat(119) + " ") === "a".repeat(119),
+  [client.sideFileName(" .env"), client.sideFileName("Cafe\u0301.txt")]
+);
+check("upload: never replaces silently (?rename=1)", m.SIDE_PANEL_SCRIPT.includes("'?rename=1'"));
+check("files script: upload and delete go to the owner route with the size limit", m.SIDE_PANEL_SCRIPT.includes("var FILES_MAX_BYTES = 104857600") && m.SIDE_PANEL_SCRIPT.includes("'/api/company/' + COMPANY_ID + '/files/'") && m.SIDE_PANEL_SCRIPT.includes("filesSend('PUT', path, f"));
+
 // The Secrets card: same HTML on both sides, escaped, never a value
 const NOW = Date.parse(t);
 const secretList = [
@@ -456,7 +514,7 @@ check("add-key card: saves to the Secrets endpoint", /function secretCardSave[\s
 // The whole page: every inline script parses
 const company = { id: "c1", user_id: "u1", name: "Acme </script>", slug: "acme", description: null, method: "describe", source_input: null, created_at: t, active: 1 };
 for (const [label, sub] of [["subscribed", true], ["free", false]]) {
-  const data = { documents, tasks, chat: [], emails, logs: [], site, cards: keyCards, repos: [{ name: "booking", folder: "apps/booking", last_commit: "a".repeat(40), last_message: "x", last_commit_at: t, public: false }], apps: cases.everything.apps, signups: cases.everything.signups, customDomains: cases.everything.domains, secrets: secretList };
+  const data = { documents, tasks, chat: [], emails, logs: [], site, cards: keyCards, repos: [{ name: "booking", folder: "apps/booking", last_commit: "a".repeat(40), last_message: "x", last_commit_at: t, public: false }], apps: cases.everything.apps, signups: cases.everything.signups, customDomains: cases.everything.domains, secrets: secretList, files: filesData };
   const html = m.dashboardHTML("Jane", [company], company, data, "openpolsia.com", { hasActiveSubscription: sub, taskCredits: 50, tasksUsed: 0, subscribedCompanyCount: 1, nextSwitchAt: null });
   const scripts = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)].map((x) => x[1]);
   let ok = scripts.length > 0;
@@ -477,6 +535,7 @@ for (const [label, sub] of [["subscribed", true], ["free", false]]) {
     !html.includes('id="repos"') && !html.includes("<h3>Code</h3>") && !html.includes("Create clone link for a customer") && !html.includes("renderRepos(") &&
       html.includes('<a class="doc-repos-link" href="/repos-login?slug=acme&amp;r=%2F">Repos</a>') && html.includes('href="/repos-login?slug=acme&amp;r=%2Fbooking"')
   );
+  check(`dashboard (${label}): the Files section in the Documents tab`, html.includes('id="files-box"') && html.indexOf('id="files-box"') < html.indexOf('id="dashboard-content"'));
   check(`dashboard (${label}): a box for an approved customer link`, html.includes('id="repo-link-box" hidden') && html.includes("function repoShowLink"));
 }
 
