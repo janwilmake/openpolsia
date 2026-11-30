@@ -43,6 +43,15 @@
 // running database facet is restarted for it). Values are masked in what
 // OpenPolsia keeps or shows of an app: the last error, the failure metric,
 // testApp and queryAppDb results. The settings file is never served.
+//
+// Payments (stripe-apps.ts): openpolsia.json "stripe": true, or {"webhook":
+// "/path", "events": [...]}, gives a worker app env.STRIPE_KEY (its own
+// OpenPolsia key: test mode in the preview, live in production once live
+// payments are on), env.STRIPE_API_HOST and, with a webhook,
+// env.STRIPE_WEBHOOK_SECRET. Its fetch to stripe.openpolsia.com is answered
+// in-process by AppGateway (stripe-proxy.ts); Stripe's events for the
+// company are sent to the webhook path (deliverStripeEvent), test events to
+// the preview, live ones to production.
 
 import { WorkerEntrypoint } from "cloudflare:workers";
 import { tool } from "ai";
@@ -56,7 +65,10 @@ import { reserveDailyCount } from "./mail";
 import { reserveDailyLimit } from "./caps";
 import { handleImageTransform, isImageTransformUrl } from "./image-transform";
 import { NET_LIMITS, makeMasker } from "./net-guard";
-import { secretNameError, secretNames, secretsVersion, secretValues, maskValues, maskVersion, MAX_SECRETS } from "./secrets";
+import { secretNameError, secretNames, secretsVersion, secretValues, maskValues, maskVersion, MAX_SECRETS, PAYMENT_ENV_NAMES } from "./secrets";
+import { CompanyStripe, STRIPE_LOCAL_SQL, STRIPE_TEST_TRIGGERS, parseStripeSettings, lenientStripeSettings, eventMatches, appHolder, type StripeAppSettings } from "./stripe-apps";
+import { isStripeApiUrl, handleStripeApi } from "./stripe-proxy";
+import { platformCall, getAccount, recordManualDelivery, liveEnabled, type StripeMode } from "./stripe-connect";
 import { MAX_SAVED_DOC_BYTES } from "./bash-sandbox";
 import type { AppFilesProps } from "./app-files";
 import { MAX_FILE_BYTES, FILES_API_PATH, filesCleanupPending } from "./files";
@@ -378,6 +390,13 @@ export class AppGateway extends WorkerEntrypoint<Env, GatewayProps> {
     const log = (status: number | string) =>
       console.log(JSON.stringify({ app_fetch: host, method: request.method, status, company: props.companyId, app: props.app }));
 
+    // OpenPolsia's Stripe API, answered here: only this company's keys work
+    // (its own rate limits, see stripe-proxy.ts)
+    if (isStripeApiUrl(request.url)) {
+      log("stripe");
+      if (!props.companyId) return new Response("Blocked by OpenPolsia: no company.", { status: 403 });
+      return handleStripeApi(request, this.env, { via: "app", companyId: props.companyId, waitUntil: (p) => this.ctx?.waitUntil?.(p) });
+    }
     // The OpenPolsia images API, answered here for the app's company (its
     // own daily cap, see image-transform.ts)
     if (isImageTransformUrl(request.url)) {
@@ -460,6 +479,8 @@ export function ensureAppTables(sql: any) {
   sql.exec(APP_LOG_TABLE_SQL);
   sql.exec(APP_SCRIPT_RUN_SQL);
   sql.exec(APP_CRON_SQL);
+  // Payment keys of the apps and the AI (stripe-apps.ts)
+  sql.exec(STRIPE_LOCAL_SQL);
   // Later columns: same probe pattern as ensureInit (read the cursor, so it
   // doesn't block the ALTER TABLE)
   const columns: [string, string, string][] = [
@@ -596,10 +617,11 @@ export function missingImports(files: { path: string; content: string }[]): { fi
 }
 
 /** apps/<app>/openpolsia.json: {"secrets": ["NAME", ...], "crons":
- *  [{"name", "schedule"}]} (the secrets the app gets in its env, its
- *  scheduled jobs, see app-crons.ts). Only these keys are read; anything
- *  else is refused, so a typo doesn't pass silently. */
-export function parseAppSettings(content: string): { secrets: string[]; crons: CronSpec[] } | { error: string } {
+ *  [{"name", "schedule"}], "stripe": ...} (the secrets the app gets in its
+ *  env, its scheduled jobs, see app-crons.ts, and payments, see
+ *  stripe-apps.ts). Only these keys are read; anything else is refused, so
+ *  a typo doesn't pass silently. */
+export function parseAppSettings(content: string): { secrets: string[]; crons: CronSpec[]; stripe?: StripeAppSettings } | { error: string } {
   const example = `{"secrets": ["RESEND_KEY"]}`;
   let j: unknown;
   try {
@@ -608,8 +630,8 @@ export function parseAppSettings(content: string): { secrets: string[]; crons: C
     return { error: `${APP_SETTINGS_FILE} is not valid JSON. Write it like ${example}.` };
   }
   if (!j || typeof j !== "object" || Array.isArray(j)) return { error: `${APP_SETTINGS_FILE} must be an object, like ${example}.` };
-  const extra = Object.keys(j).filter((k) => k !== "secrets" && k !== "crons");
-  if (extra.length) return { error: `${APP_SETTINGS_FILE} has unknown keys (${extra.slice(0, 5).join(", ")}); only "secrets" and "crons" are read, like ${example}.` };
+  const extra = Object.keys(j).filter((k) => k !== "secrets" && k !== "crons" && k !== "stripe");
+  if (extra.length) return { error: `${APP_SETTINGS_FILE} has unknown keys (${extra.slice(0, 5).join(", ")}); only "secrets", "crons" and "stripe" are read, like ${example}.` };
   const list = (j as { secrets?: unknown }).secrets ?? [];
   if (!Array.isArray(list) || list.some((x) => typeof x !== "string")) return { error: `"secrets" in ${APP_SETTINGS_FILE} must be a list of secret names, like ${example}.` };
   const names = [...new Set(list.map((x: string) => x.trim()))];
@@ -618,24 +640,30 @@ export function parseAppSettings(content: string): { secrets: string[]; crons: C
   if (names.length > MAX_SECRETS) return { error: `${APP_SETTINGS_FILE} lists ${names.length} secrets; at most ${MAX_SECRETS}.` };
   const crons = parseCrons((j as { crons?: unknown }).crons, APP_SETTINGS_FILE);
   if ("error" in crons) return crons;
-  return { secrets: names, crons };
+  const rawStripe = (j as { stripe?: unknown }).stripe;
+  if (rawStripe === undefined) return { secrets: names, crons };
+  const stripe = parseStripeSettings(rawStripe, APP_SETTINGS_FILE);
+  if ("error" in stripe) return stripe;
+  const clash = names.filter((n) => PAYMENT_ENV_NAMES.includes(n));
+  if (clash.length) return { error: `${APP_SETTINGS_FILE} asks for "stripe", which sets ${PAYMENT_ENV_NAMES.join(", ")} itself: remove ${clash.join(", ")} from "secrets".` };
+  return { secrets: names, crons, stripe };
 }
 
 /** openpolsia.json of a deployed version, read leniently: what is valid
  *  is used, what isn't is left out, never an error. deployApp checked it
  *  strictly, but a rule can become stricter later: a cron entry that no
  *  longer passes must never take the app's secrets with it. */
-function runtimeSettings(content: string): { secrets: string[]; crons: CronSpec[] } {
+function runtimeSettings(content: string): { secrets: string[]; crons: CronSpec[]; stripe: StripeAppSettings | null } {
   let j: any;
   try {
     j = JSON.parse(content);
   } catch {
-    return { secrets: [], crons: [] };
+    return { secrets: [], crons: [], stripe: null };
   }
-  if (!j || typeof j !== "object" || Array.isArray(j)) return { secrets: [], crons: [] };
+  if (!j || typeof j !== "object" || Array.isArray(j)) return { secrets: [], crons: [], stripe: null };
   const list: unknown[] = Array.isArray(j.secrets) ? j.secrets : [];
   const secrets = [...new Set(list.filter((x): x is string => typeof x === "string").map((x) => x.trim()))].filter((n) => !secretNameError(n)).slice(0, MAX_SECRETS);
-  return { secrets, crons: lenientCrons(j.crons) };
+  return { secrets, crons: lenientCrons(j.crons), stripe: lenientStripeSettings(j.stripe) };
 }
 
 /** Every string in a value (an object, an array, a string) passed through
@@ -928,23 +956,28 @@ export class CompanyApps {
   /** The look at the due crons in progress (one at a time) */
   private dueTick: Promise<CronTick> | null = null;
 
-  constructor(private o: AppsHostOptions) {}
+  /** Payment keys of the apps and the AI (stripe-apps.ts) */
+  readonly stripe: CompanyStripe;
+
+  constructor(private o: AppsHostOptions) {
+    this.stripe = new CompanyStripe({ sql: o.sql, env: o.env, companyId: o.companyId });
+  }
 
   /** Masks the company's secret values (all of them, in their usual
-   *  encodings, and values replaced or deleted in the last 30 days) in text
-   *  OpenPolsia keeps or shows from an app. Take it after the app answered,
-   *  so a key changed meanwhile is in it. */
+   *  encodings, and values replaced or deleted in the last 30 days) and its
+   *  payment keys in text OpenPolsia keeps or shows from an app. Take it
+   *  after the app answered, so a key changed meanwhile is in it. */
   async masker(): Promise<(text: string) => string> {
     let version = "";
     try {
-      version = maskVersion(this.sql);
+      version = maskVersion(this.sql) + "|" + this.stripe.version();
     } catch {}
-    if (!version || version === "|") return (t) => t;
+    if (!version || version === "||") return (t) => t;
     if (this.maskCache?.version === version) return this.maskCache.mask;
     let mask: (text: string) => string = (t) => t;
     let values: string[] = [];
     try {
-      const all = await maskValues(this.sql, this.o.env.BETTER_AUTH_SECRET, await this.o.companyId());
+      const all = { ...(await this.stripe.maskValues()), ...(await maskValues(this.sql, this.o.env.BETTER_AUTH_SECRET, await this.o.companyId())) };
       values = Object.values(all);
       mask = makeMasker(all);
     } catch (e) {
@@ -989,6 +1022,14 @@ export class CompanyApps {
     if (v.kind !== "worker") return [];
     const f = this.file(v, APP_SETTINGS_FILE);
     return f ? runtimeSettings(f.content).crons : [];
+  }
+
+  /** Whether a version asks for payments (worker apps only; read
+   *  leniently, see runtimeSettings). */
+  private stripeOf(v: VersionRow): StripeAppSettings | null {
+    if (v.kind !== "worker") return null;
+    const f = this.file(v, APP_SETTINGS_FILE);
+    return f ? runtimeSettings(f.content).stripe : null;
   }
 
   // ----- Logs (app-logs.ts) -----
@@ -1332,12 +1373,17 @@ Current apps:${lines ? "\n" + lines : " (none yet: the website appears here afte
     // its crons
     let appSecrets: string[] = [];
     let appCrons: CronSpec[] = [];
+    let appStripe: StripeAppSettings | null = null;
     const settings = byPath.get(APP_SETTINGS_FILE);
     if (settings !== undefined) {
       const parsed = parseAppSettings(settings);
       if ("error" in parsed) return { error: `${prefix}${parsed.error}` };
       appSecrets = parsed.secrets;
       appCrons = parsed.crons;
+      appStripe = parsed.stripe || null;
+      if (appStripe && kind !== "worker") {
+        return { error: `${prefix}${APP_SETTINGS_FILE} asks for "stripe", but only worker apps (index.js) get a key: a static app's files are public. Make it a worker app, or remove "stripe".` };
+      }
       if (appCrons.length && kind !== "worker") {
         return { error: `${prefix}${APP_SETTINGS_FILE} lists crons, but only worker apps (index.js) run code. Make it a worker app with a scheduled handler, or remove "crons".` };
       }
@@ -1457,11 +1503,29 @@ Current apps:${lines ? "\n" + lines : " (none yet: the website appears here afte
     this.restartFacet(name, "preview");
     this.prune(name);
     this.o.onChange?.();
+    // No longer asks for "stripe": its preview key stops working
+    await this.syncStripeKeys(name);
+    // Payments: the preview's test key (and account, webhook) now, so a
+    // problem shows here; the first request tries again otherwise
+    let payments: Record<string, unknown> = {};
+    if (appStripe) {
+      const set = await this.stripe.ensureApp(name, "preview", appStripe);
+      payments = set.error
+        ? { paymentsError: set.error }
+        : {
+            payments: {
+              preview: "test mode",
+              production: liveEnabled(this.o.env) ? "live mode once the founder connected Stripe" : "not yet: live payments are coming soon",
+              env: ["STRIPE_KEY", "STRIPE_API_HOST", ...(appStripe.webhook ? ["STRIPE_WEBHOOK_SECRET"] : [])]
+            }
+          };
+    }
     const out: Record<string, unknown> = {
       name,
       kind,
       database: hasAppClass,
       ...scriptsNote(scripts),
+      ...payments,
       ...(appSecrets.length ? { secrets: appSecrets, secretsNote: "In the app's env as plain strings (env.NAME); a replaced key takes effect without a deploy." } : {}),
       ...(appCrons.length
         ? { crons: appCrons, cronsNote: "Crons run on the live version only, once it is promoted. Test one now with runAppCron (env \"preview\") and check appLogs." }
@@ -1502,6 +1566,7 @@ Current apps:${lines ? "\n" + lines : " (none yet: the website appears here afte
     this.prune(name);
     this.invalidateSignups(name);
     this.syncCrons(name);
+    this.syncStripeKeysLater(name);
     this.o.onChange?.();
     return now;
   }
@@ -1566,6 +1631,7 @@ Current apps:${lines ? "\n" + lines : " (none yet: the website appears here afte
     this.restartFacet(name, "production");
     this.invalidateSignups(name);
     this.syncCrons(name);
+    this.syncStripeKeysLater(name);
     this.o.onChange?.();
     return {
       name,
@@ -1679,8 +1745,27 @@ Current apps:${lines ? "\n" + lines : " (none yet: the website appears here afte
       // runs missed while it was off)
       this.syncCrons(name, { restart: true });
     }
+    // Turned off: its payment keys stop working (made again once it is on)
+    this.syncStripeKeysLater(name);
     this.o.onChange?.();
     return { name, disabled };
+  }
+
+  /** Payment keys of an app environment that no longer asks for "stripe"
+   *  (or a turned-off app) are revoked. */
+  async syncStripeKeys(name: string): Promise<void> {
+    const a = this.app(name);
+    const drop: string[] = [];
+    for (const env of ["preview", "production"] as const) {
+      const v = a && !a.disabled_at ? this.version(env === "preview" ? a.preview_version : a.production_version) : undefined;
+      if (!(v && this.stripeOf(v)) && this.stripe.tag(appHolder(name, env))) drop.push(appHolder(name, env));
+    }
+    if (drop.length) await this.stripe.revoke(drop);
+  }
+
+  /** syncStripeKeys from a synchronous step (in the background). */
+  private syncStripeKeysLater(name: string) {
+    this.syncStripeKeys(name).catch((e) => console.error("apps: payment keys not revoked", String(e).slice(0, 200)));
   }
 
   /** Keep the newest versions (and every version a kept one needs). */
@@ -1788,6 +1873,99 @@ Current apps:${lines ? "\n" + lines : " (none yet: the website appears here afte
     if (target.env === "preview" && target.via !== "custom-domain" && (!a.preview_token || target.token !== a.preview_token)) return notFound();
     const { response } = await this.serve(name, target.env, request);
     return adjustHeaders(response, target.env === "preview" ? { "X-Robots-Tag": "noindex, nofollow" } : {});
+  }
+
+  // ----- Stripe events (stripe-connect.ts sends them here) -----
+
+  /** The app environments that take a Stripe event of this type: test
+   *  events go to previews, live ones to production, each to the version
+   *  there now, when its openpolsia.json lists the type. */
+  stripeWebhookTargets(mode: StripeMode, type: string): { app: string; env: AppEnv }[] {
+    const env: AppEnv = mode === "test" ? "preview" : "production";
+    const out: { app: string; env: AppEnv }[] = [];
+    for (const a of [...this.sql.exec("SELECT * FROM app ORDER BY name")] as AppRow[]) {
+      if (a.disabled_at) continue;
+      const v = this.version(env === "preview" ? a.preview_version : a.production_version);
+      const s = v ? this.stripeOf(v) : null;
+      if (s?.webhook && eventMatches(s.events, type)) out.push({ app: a.name, env });
+    }
+    return out;
+  }
+
+  /** Send one Stripe event to an app environment's webhook path, signed in
+   *  Stripe's format with the app's own secret (env.STRIPE_WEBHOOK_SECRET),
+   *  through the same door as the AI's requests (a preview with its token).
+   *  The answer's status, or 0 and why. */
+  async deliverStripeEvent(name: string, env: AppEnv, payload: string, slug: string): Promise<{ status: number; error?: string }> {
+    const a = validAppName(name) ? this.app(name) : undefined;
+    if (!a) return { status: 0, error: "The app no longer exists." };
+    const v = this.version(env === "preview" ? a.preview_version : a.production_version);
+    const s = v ? this.stripeOf(v) : null;
+    if (!s?.webhook) return { status: 0, error: "The app no longer takes Stripe events here." };
+    const signature = await this.stripe.signature(name, env, payload);
+    if (!signature) return { status: 0, error: "The app has no webhook secret yet." };
+    const request = new Request(appUrl(name, slug, env, a.preview_token) + s.webhook, {
+      method: "POST",
+      headers: { "content-type": "application/json; charset=utf-8", "stripe-signature": signature, "user-agent": "Stripe/1.0 (+https://stripe.com/docs/webhooks)" },
+      body: payload
+    });
+    try {
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const res = await Promise.race([
+        this.serveForCompany({ app: name, env, token: a.preview_token || undefined, via: "app-host" }, request),
+        new Promise<never>((_, reject) => (timer = setTimeout(() => reject(new Error("no answer within 15 seconds")), 15_000)))
+      ]).finally(() => clearTimeout(timer));
+      res.body?.cancel().catch(() => {});
+      return res.status >= 200 && res.status < 300 ? { status: res.status } : { status: res.status, error: `The app answered ${res.status}.` };
+    } catch (e) {
+      return { status: 0, error: (await this.masker())(String((e as Error)?.message || e)).slice(0, 300) };
+    }
+  }
+
+  /** Send a test event to an app's preview (for the AI): a recent real test
+   *  event of this company (by id, or the newest of a type), or, when there
+   *  is none, make Stripe send one by creating a test object (STRIPE_TEST_TRIGGERS). */
+  async stripeTestEvent(input: { app: string; type?: string; eventId?: string }, slug: string): Promise<Record<string, unknown>> {
+    const name = String(input.app || "").trim();
+    const a = validAppName(name) ? this.app(name) : undefined;
+    const v = a ? this.version(a.preview_version) : undefined;
+    if (!a || !v) return { error: `No app named "${name}" with a preview. Deploy it first with deployApp.` };
+    const s = this.stripeOf(v);
+    if (!s?.webhook) return { error: `${name}'s preview takes no Stripe events: add "stripe": {"webhook": "/stripe/webhook", "events": [...]} to its openpolsia.json and deploy.` };
+    const type = String(input.type || "").trim();
+    const eventId = String(input.eventId || "").trim();
+    if (!type && !eventId) return { error: "Give the event type (e.g. checkout.session.completed) or the id of a recent event." };
+    const db = this.o.env.DB;
+    const companyId = await this.o.companyId();
+    const ev = eventId
+      ? await db.prepare("SELECT id, type, payload FROM stripe_event WHERE id = ? AND company_id = ? AND mode = 'test'").bind(eventId, companyId).first<{ id: string; type: string; payload: string }>()
+      : await db
+          .prepare("SELECT id, type, payload FROM stripe_event WHERE company_id = ? AND mode = 'test' AND type = ? ORDER BY received_at DESC LIMIT 1")
+          .bind(companyId, type)
+          .first<{ id: string; type: string; payload: string }>();
+    if (ev) {
+      if (!eventMatches(s.events, ev.type)) return { error: `${name} doesn't list ${ev.type} in its events (${s.events.join(", ")}).` };
+      const r = await this.deliverStripeEvent(name, "preview", ev.payload, slug);
+      await recordManualDelivery(db, { eventId: ev.id, companyId, app: name, env: "preview", type: ev.type }, r);
+      return { sent: ev.id, type: ev.type, status: r.status, ...(r.error ? { error: r.error } : {}), note: "appLogs (env preview) shows what the app did with it." };
+    }
+    if (eventId) return { error: `No test event ${eventId} of this company in the last 7 days.` };
+    const trigger = STRIPE_TEST_TRIGGERS[type];
+    if (!trigger) {
+      return {
+        error: `No ${type} test event in the last 7 days, and it can't be made here. Make it happen first (for a checkout: open a test Checkout and pay with card 4242 4242 4242 4242), then send it again.`
+      };
+    }
+    if (!eventMatches(s.events, type)) return { error: `${name} doesn't list ${type} in its events (${s.events.join(", ")}).` };
+    const set = await this.stripe.ensureApp(name, "preview", s);
+    const account = await getAccount(db, companyId, "test");
+    if (set.error || !account) return { error: set.error || "Payments aren't set up yet." };
+    try {
+      await platformCall(this.o.env, "test", "POST", trigger.path, trigger.params, { account: account.account_id });
+    } catch (e) {
+      return { error: `Stripe refused the test object: ${String((e as Error)?.message || e).slice(0, 200)}` };
+    }
+    return { triggered: type, note: "Stripe sends the event within seconds; it reaches the preview like any other event." };
   }
 
   /** Serve a request with the app's current version for this environment.
@@ -1946,16 +2124,22 @@ Current apps:${lines ? "\n" + lines : " (none yet: the website appears here afte
     const name = a.name;
     const companyId = await this.o.companyId();
     const tier = await this.tier();
+    // Payments: its key is made on first use (stripe-apps.ts; a failure
+    // leaves the key out and is tried again a minute later)
+    const payments = this.stripeOf(v);
+    if (payments) await this.stripe.ensureApp(name, env, payments);
     // The secrets it gets: their dates (hashed) are part of the id, so a
-    // replaced or deleted secret starts a new sandbox
+    // replaced or deleted secret starts a new sandbox; so does a new
+    // payment key
     // Synchronous from here to the facet's check-and-set below, so two
     // requests around a secret change can't restart it back and forth
     const wanted = this.secretsOf(v);
     const secretsTag = wanted.length ? `:s${syncHash([secretsVersion(this.sql, wanted)])}` : "";
+    const paymentsTag = payments ? `:p${this.stripe.tag(appHolder(name, env))}` : "";
     // One sandbox per company, app, environment, version, plan, runtime and
     // secrets: preview and live never share memory, and a plan change gets
     // new gateway limits
-    const id = `${companyId}:${name}:${env}:${v.hash}:${tier}:${RUNTIME_VERSION}${secretsTag}${script ? `:script:${script.hash}` : ""}`;
+    const id = `${companyId}:${name}:${env}:${v.hash}:${tier}:${RUNTIME_VERSION}${secretsTag}${paymentsTag}${script ? `:script:${script.hash}` : ""}`;
     const worker = loader.get(id, async () => {
       const files = this.files(v);
       const modules: AppWorkerCode["modules"] = {};
@@ -1974,6 +2158,9 @@ Current apps:${lines ? "\n" + lines : " (none yet: the website appears here afte
       if (script) modules[script.path] = { js: script.source };
       // Decrypted only here, for this sandbox (a deleted one is left out)
       const secretEnv = wanted.length ? await secretValues(this.sql, this.o.env.BETTER_AUTH_SECRET, companyId, wanted) : {};
+      // STRIPE_KEY and friends (an app that asks for "stripe" can't also
+      // list secrets of those names: deployApp refuses it)
+      if (payments) Object.assign(secretEnv, await this.stripe.appEnv(name, env, payments));
       // env.FILES is always the files binding (a secret named FILES doesn't replace it)
       const appEnv: Record<string, unknown> = { ...secretEnv, ...this.filesEnv(companyId, name, env, tier) };
       return {

@@ -106,6 +106,8 @@ export class CompanyDO extends DurableObject<Env> {
       },
       onAppDeleted: (name) => {
         this.releaseAppDomains(name);
+        // Its payment keys stop working (stripe-apps.ts)
+        this.ctx.waitUntil(this.apps.stripe.revokeApp(name).catch((e) => console.error("app payment keys revoke failed", String(e).slice(0, 200))));
         // Its files (both environments) in R2, in the background; queued in
         // D1 first, so the cron finishes what this doesn't (files.ts)
         this.ctx.waitUntil(
@@ -429,6 +431,19 @@ export class CompanyDO extends DurableObject<Env> {
     }
     if (url.pathname === "/apps" && request.method === "GET") {
       return Response.json({ apps: this.apps.list(await this.slug(request)) });
+    }
+    // --- Stripe events for the company's apps (internal: the worker calls
+    // them for the Connect webhook, see stripe-connect.ts; the owner proxy
+    // blocks /stripe/) ---
+    if (url.pathname === "/stripe/targets" && request.method === "POST") {
+      const b = await request.json<{ mode?: string; type?: string }>().catch(() => ({}) as { mode?: string; type?: string });
+      const mode = b.mode === "live" ? "live" : "test";
+      return Response.json({ targets: typeof b.type === "string" ? this.apps.stripeWebhookTargets(mode, b.type) : [] });
+    }
+    if (url.pathname === "/stripe/deliver" && request.method === "POST") {
+      const b = await request.json<{ app?: string; env?: string; payload?: string }>().catch(() => ({}) as { app?: string; env?: string; payload?: string });
+      if (typeof b.app !== "string" || typeof b.payload !== "string") return Response.json({ error: "app and payload are required" }, { status: 400 });
+      return Response.json(await this.apps.deliverStripeEvent(b.app, b.env === "production" ? "production" : "preview", b.payload, await this.slug(request)));
     }
     // GET /app-logs?app=<name>&env=production|preview&limit=50 — the last
     // log lines of one app environment, for its Logs fold on the dashboard

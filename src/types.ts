@@ -23,6 +23,12 @@ export interface Env {
   STRIPE_WEBHOOK_SECRET: string;
   STRIPE_PRICE_COMPANY: string;
   STRIPE_PRICE_TASK: string;
+  /** Test-mode secret key of the same Stripe account (Stripe Connect for
+   *  companies in test mode: previews and the AI, see stripe-connect.ts) */
+  STRIPE_TEST_SECRET_KEY?: string;
+  /** "true" turns on live payments for companies (live connected accounts,
+   *  live keys, onboarding); anything else keeps them off */
+  STRIPE_CONNECT_LIVE?: string;
   /** Comma-separated emails allowed to open /admin/metrics */
   ADMIN_EMAILS?: string;
   /** Cloudflare API token (Zone SSL and Certificates: Edit) for custom hostnames (see domains.ts) */

@@ -163,7 +163,7 @@ await test("openpolsia.json: secrets and crons together; other keys refused", ()
   assert.deepEqual(s, { secrets: ["RESEND_KEY"], crons: [{ name: "newsletter", schedule: "0 9 * * 1" }] });
   assert.deepEqual(parseAppSettings('{"secrets": []}'), { secrets: [], crons: [] });
   const bad = parseAppSettings('{"cron": []}') as { error: string };
-  assert.match(bad.error, /unknown keys \(cron\); only "secrets" and "crons" are read/);
+  assert.match(bad.error, /unknown keys \(cron\); only "secrets", "crons" and "stripe" are read/);
 });
 
 await test("hasScheduledHandler: method, property, shorthand; not just the word", () => {
@@ -282,6 +282,9 @@ await test("promote keeps an unchanged cron's next time, reschedules a changed o
     assert.equal(new Date(c.cronRow("cleanup").next_at).getUTCHours(), 4, "changed: rescheduled");
     assert.ok(c.cronRow("digest"), "new: scheduled");
     c.write("apps/news/openpolsia.json", settings([{ name: "digest", schedule: "0 12 * * *" }]));
+    // Live versions are ordered by created_at (milliseconds): two in the same
+    // millisecond would leave rollback nothing earlier to go back to
+    await new Promise((r) => setTimeout(r, 5));
     await c.apps.deploy({ name: "news", goLive: true }, "acme");
     assert.equal(c.cronRow("newsletter"), undefined, "removed from openpolsia.json: unscheduled");
     assert.equal(c.cronRow("cleanup"), undefined);

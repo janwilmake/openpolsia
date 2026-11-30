@@ -1,0 +1,331 @@
+// Payments in a company's apps and the AI's bash (the company DO's side of
+// stripe-connect.ts).
+//
+// An app asks for payments in apps/<app>/openpolsia.json:
+//   "stripe": true
+//   "stripe": {"webhook": "/stripe/webhook", "events": ["checkout.session.completed"]}
+// and gets, as plain strings in its env (worker apps only):
+//   env.STRIPE_KEY             its own key: test mode in the preview; live in
+//                              production once live payments are on and the
+//                              founder onboarded (until then LIVE_OFF_KEY,
+//                              which the API answers with a clear error)
+//   env.STRIPE_API_HOST        "stripe.openpolsia.com" (new Stripe(key, {host}))
+//   env.STRIPE_WEBHOOK_SECRET  with "webhook": the whsec_... its events are
+//                              signed with (stripe.webhooks.constructEvent)
+// The AI's bash has $STRIPE_KEY, a test key, filled in only for requests to
+// stripe.openpolsia.com (net-guard.ts) and masked in everything it sees.
+//
+// Keys and accounts are made on first use (a deploy or a request of an app
+// that asks, the AI's first request with $STRIPE_KEY), one at a time per
+// holder. The values are kept here, encrypted like company secrets
+// (stripe_local_key); D1 has only their hash (stripe_key), for the API.
+
+import type { Env } from "./types";
+import { seal, open } from "./secrets";
+import {
+  STRIPE_API_HOST,
+  LIVE_OFF_KEY,
+  liveEnabled,
+  platformKey,
+  getAccount,
+  ensureTestAccount,
+  ensureConnectWebhook,
+  newApiKey,
+  newWebhookSecret,
+  registerKey,
+  revokeKeys,
+  stripeSignatureHeader,
+  type StripeMode
+} from "./stripe-connect";
+
+export const STRIPE_LOCAL_SQL = `CREATE TABLE IF NOT EXISTS stripe_local_key (
+  holder TEXT PRIMARY KEY,
+  key_id TEXT NOT NULL,
+  mode TEXT NOT NULL,
+  key_enc TEXT NOT NULL,
+  whsec_enc TEXT,
+  created_at TEXT NOT NULL
+)`;
+
+export const AI_HOLDER = "ai";
+export const appHolder = (app: string, env: "preview" | "production") => `app:${app}:${env}`;
+/** Preview and the AI test; production is live. */
+export const modeOfEnv = (env: "preview" | "production"): StripeMode => (env === "preview" ? "test" : "live");
+
+// ---------- openpolsia.json "stripe" ----------
+
+export interface StripeAppSettings {
+  /** Path of the app that takes Stripe's events, or null */
+  webhook: string | null;
+  /** Event types ("checkout.session.completed", "invoice.*", "*") */
+  events: string[];
+}
+
+const EVENT_RE = /^(\*|[a-z0-9_]+(\.[a-z0-9_]+)*(\.\*)?)$/;
+const MAX_EVENTS = 50;
+
+/** "stripe" of openpolsia.json, checked strictly (deployApp). */
+export function parseStripeSettings(v: unknown, file: string): StripeAppSettings | { error: string } {
+  const example = `"stripe": {"webhook": "/stripe/webhook", "events": ["checkout.session.completed"]}`;
+  if (v === true) return { webhook: null, events: [] };
+  if (!v || typeof v !== "object" || Array.isArray(v)) return { error: `"stripe" in ${file} must be true, or like ${example}.` };
+  const extra = Object.keys(v).filter((k) => k !== "webhook" && k !== "events");
+  if (extra.length) return { error: `"stripe" in ${file} has unknown keys (${extra.slice(0, 5).join(", ")}); only "webhook" and "events", like ${example}.` };
+  const o = v as { webhook?: unknown; events?: unknown };
+  if (o.webhook === undefined) {
+    if (o.events !== undefined) return { error: `"stripe" in ${file} lists events but no "webhook" path to send them to, like ${example}.` };
+    return { webhook: null, events: [] };
+  }
+  if (typeof o.webhook !== "string" || !/^\/[A-Za-z0-9._~\/-]{0,199}$/.test(o.webhook) || o.webhook.includes("//") || /(^|\/)\.\.?(\/|$)/.test(o.webhook)) {
+    return { error: `"webhook" in ${file} must be a path of the app, like "/stripe/webhook" (no query).` };
+  }
+  if (!Array.isArray(o.events) || !o.events.length || o.events.some((e) => typeof e !== "string" || !EVENT_RE.test(e))) {
+    return { error: `"events" in ${file} must list Stripe event types, like ["checkout.session.completed", "invoice.paid"].` };
+  }
+  if (o.events.length > MAX_EVENTS) return { error: `"events" in ${file} lists ${o.events.length} types; at most ${MAX_EVENTS}.` };
+  return { webhook: o.webhook, events: [...new Set(o.events as string[])] };
+}
+
+/** The same, read leniently from a deployed version: null when absent or
+ *  no longer valid. */
+export function lenientStripeSettings(v: unknown): StripeAppSettings | null {
+  if (v === undefined) return null;
+  const s = parseStripeSettings(v, "openpolsia.json");
+  return "error" in s ? null : s;
+}
+
+export function eventMatches(events: string[], type: string): boolean {
+  return events.some((e) => e === "*" || e === type || (e.endsWith(".*") && type.startsWith(e.slice(0, -1))));
+}
+
+/** Test events that can be made on request (CompanyApps.stripeTestEvent):
+ *  a test object on the company's test account, whose event Stripe then
+ *  sends like any other. A checkout can't be completed by API. */
+const TEST_PAYMENT = {
+  path: "/v1/payment_intents",
+  params: {
+    amount: 1000,
+    currency: "eur",
+    payment_method: "pm_card_visa",
+    confirm: true,
+    automatic_payment_methods: { enabled: true, allow_redirects: "never" },
+    description: "OpenPolsia test event"
+  }
+};
+export const STRIPE_TEST_TRIGGERS: Record<string, { path: string; params: Record<string, unknown> }> = {
+  "payment_intent.created": TEST_PAYMENT,
+  "payment_intent.succeeded": TEST_PAYMENT,
+  "charge.succeeded": TEST_PAYMENT,
+  "customer.created": { path: "/v1/customers", params: { name: "Test customer", email: "test@example.com", description: "OpenPolsia test event" } },
+  "product.created": { path: "/v1/products", params: { name: "Test product (OpenPolsia test event)" } }
+};
+
+// ---------- Keys of this company ----------
+
+interface LocalKeyRow {
+  holder: string;
+  key_id: string;
+  mode: StripeMode;
+  key_enc: string;
+  whsec_enc: string | null;
+  created_at: string;
+}
+
+const RETRY_AFTER_FAILURE_MS = 60_000;
+const NO_LIVE_ACCOUNT_MEMO_MS = 60_000;
+
+export class CompanyStripe {
+  /** One setup at a time for the whole company (the AI and an app asking at
+   *  once share one account creation) */
+  private queue: Promise<void> = Promise.resolve();
+  /** Live payments on but the company not onboarded: not looked up again
+   *  in D1 before this time (every production request asks) */
+  private noLiveAccountUntil = 0;
+  /** A holder whose setup failed is tried again only after a minute */
+  private failedAt = new Map<string, number>();
+  /** Modes whose Connect webhook endpoint was checked by this instance */
+  private webhookReady = new Set<StripeMode>();
+
+  constructor(private o: { sql: any; env: Env; companyId: () => Promise<string> }) {}
+
+  /** Payments can work here (OpenPolsia's test key and D1 are set). */
+  available(): boolean {
+    return !!(this.o.env && platformKey(this.o.env, "test") && this.o.env.DB);
+  }
+
+  private row(holder: string): LocalKeyRow | undefined {
+    try {
+      return [...this.o.sql.exec("SELECT * FROM stripe_local_key WHERE holder = ?", holder)][0] as LocalKeyRow | undefined;
+    } catch {
+      return undefined;
+    }
+  }
+
+  /** Changes when a holder's key changes (part of an app's sandbox id, so
+   *  a new or revoked key applies on the next request). Synchronous. */
+  tag(holder: string): string {
+    const r = this.row(holder);
+    return r ? `${r.key_id}${r.whsec_enc ? "w" : ""}` : "";
+  }
+
+  /** Changes when any key changes (for maskers). */
+  version(): string {
+    try {
+      return ([...this.o.sql.exec("SELECT holder, key_id FROM stripe_local_key ORDER BY holder")] as any[]).map((r) => `${r.holder}@${r.key_id}`).join(",");
+    } catch {
+      return "";
+    }
+  }
+
+  private async values(r: LocalKeyRow): Promise<{ key: string | null; whsec: string | null }> {
+    const companyId = await this.o.companyId();
+    const secret = this.o.env.BETTER_AUTH_SECRET;
+    return {
+      key: await open(secret, companyId, `stripe:${r.holder}:key`, r.key_enc),
+      whsec: r.whsec_enc ? await open(secret, companyId, `stripe:${r.holder}:whsec`, r.whsec_enc) : null
+    };
+  }
+
+  /** Every key and signing secret of this company, to mask them wherever
+   *  they could come back (app logs, errors, bash output). */
+  async maskValues(): Promise<Record<string, string>> {
+    const out: Record<string, string> = {};
+    let rows: LocalKeyRow[] = [];
+    try {
+      rows = [...this.o.sql.exec("SELECT * FROM stripe_local_key")] as LocalKeyRow[];
+    } catch {
+      return out;
+    }
+    for (const r of rows) {
+      const v = await this.values(r);
+      const name = r.holder === AI_HOLDER ? "STRIPE_KEY" : `STRIPE_KEY of ${r.holder.split(":").slice(1).join(" ")}`;
+      if (v.key) out[name] = v.key;
+      if (v.whsec) out[name.replace("STRIPE_KEY", "STRIPE_WEBHOOK_SECRET")] = v.whsec;
+    }
+    return out;
+  }
+
+  /** A key (and, with `whsec`, a signing secret) for this holder exists:
+   *  made with the company's account in that mode (the test account is
+   *  made here too; a live one only by the founder's onboarding). Nothing
+   *  happens for live while live payments are off. */
+  async ensure(holder: string, mode: StripeMode, whsec: boolean): Promise<void> {
+    const have = this.row(holder);
+    if (have && (!whsec || have.whsec_enc)) return;
+    if (mode === "live" && (!liveEnabled(this.o.env) || Date.now() < this.noLiveAccountUntil)) return;
+    const p = this.queue.then(() => this.make(holder, mode, whsec));
+    this.queue = p.catch(() => {});
+    return p;
+  }
+
+  private async make(holder: string, mode: StripeMode, whsec: boolean): Promise<void> {
+    const have = this.row(holder);
+    if (have && (!whsec || have.whsec_enc)) return;
+    const companyId = await this.o.companyId();
+    const secret = this.o.env.BETTER_AUTH_SECRET;
+    if (have) {
+      // The key stays; a signing secret is added (the app now takes webhooks)
+      this.o.sql.exec(
+        "UPDATE stripe_local_key SET whsec_enc = ? WHERE holder = ?",
+        await seal(secret, companyId, `stripe:${holder}:whsec`, newWebhookSecret()),
+        holder
+      );
+      return;
+    }
+    const account = mode === "test" ? await ensureTestAccount(this.o.env, companyId) : await getAccount(this.o.env.DB, companyId, "live");
+    if (!account) {
+      this.noLiveAccountUntil = Date.now() + NO_LIVE_ACCOUNT_MEMO_MS;
+      return;
+    }
+    const key = newApiKey(mode);
+    const id = crypto.randomUUID();
+    const keyEnc = await seal(secret, companyId, `stripe:${holder}:key`, key);
+    const whsecEnc = whsec ? await seal(secret, companyId, `stripe:${holder}:whsec`, newWebhookSecret()) : null;
+    await registerKey(this.o.env.DB, { id, key, companyId, mode, holder });
+    try {
+      this.o.sql.exec(
+        "INSERT INTO stripe_local_key (holder, key_id, mode, key_enc, whsec_enc, created_at) VALUES (?, ?, ?, ?, ?, ?)",
+        holder,
+        id,
+        mode,
+        keyEnc,
+        whsecEnc,
+        new Date().toISOString()
+      );
+    } catch (e) {
+      // Not kept here: the key must not work either
+      await revokeKeys(this.o.env.DB, companyId, { id });
+      throw e;
+    }
+  }
+
+  /** An app environment that asks for payments has what it needs (its key,
+   *  its signing secret, the platform's Connect webhook). Errors are
+   *  returned, and the next try waits a minute. */
+  async ensureApp(app: string, env: "preview" | "production", settings: StripeAppSettings): Promise<{ error?: string }> {
+    if (!this.available()) return { error: "Payments aren't available on this server." };
+    const holder = appHolder(app, env);
+    const mode = modeOfEnv(env);
+    if (mode === "live" && !liveEnabled(this.o.env)) return {};
+    const have = this.row(holder);
+    if (have && (!settings.webhook || (have.whsec_enc && this.webhookReady.has(mode)))) return {};
+    const failed = this.failedAt.get(holder);
+    if (failed && Date.now() - failed < RETRY_AFTER_FAILURE_MS) return { error: "Setting up payments failed a moment ago; it is tried again in a minute." };
+    try {
+      await this.ensure(holder, mode, !!settings.webhook);
+      // The platform's endpoint for that mode, once there is a key to send to
+      if (settings.webhook && this.row(holder)) {
+        await ensureConnectWebhook(this.o.env, mode);
+        this.webhookReady.add(mode);
+      }
+      this.failedAt.delete(holder);
+      return {};
+    } catch (e) {
+      this.failedAt.set(holder, Date.now());
+      console.error("stripe: app setup failed", String((e as Error)?.message || e).slice(0, 200));
+      return { error: `Setting up payments failed: ${String((e as Error)?.message || e).slice(0, 200)}` };
+    }
+  }
+
+  /** The env an app environment gets for payments. */
+  async appEnv(app: string, env: "preview" | "production", settings: StripeAppSettings): Promise<Record<string, string>> {
+    const out: Record<string, string> = { STRIPE_API_HOST };
+    const r = this.row(appHolder(app, env));
+    const v = r ? await this.values(r) : null;
+    if (v?.key) out.STRIPE_KEY = v.key;
+    else if (env === "production") out.STRIPE_KEY = LIVE_OFF_KEY;
+    if (settings.webhook && v?.whsec) out.STRIPE_WEBHOOK_SECRET = v.whsec;
+    return out;
+  }
+
+  /** Stripe-Signature for an event sent to this app environment, or null
+   *  without a signing secret. */
+  async signature(app: string, env: "preview" | "production", payload: string): Promise<string | null> {
+    const r = this.row(appHolder(app, env));
+    const v = r ? await this.values(r) : null;
+    return v?.whsec ? stripeSignatureHeader(payload, v.whsec) : null;
+  }
+
+  /** The AI's test key, made on first use when `make` (its first request
+   *  with $STRIPE_KEY), else only when it exists. */
+  async aiKey(make: boolean): Promise<string | null> {
+    if (make && this.available()) await this.ensure(AI_HOLDER, "test", false);
+    const r = this.row(AI_HOLDER);
+    return r ? (await this.values(r)).key : null;
+  }
+
+  /** Revoke keys and forget them (a deleted app: both environments). */
+  async revoke(holders: string[]): Promise<void> {
+    const companyId = await this.o.companyId();
+    for (const holder of holders) {
+      if (this.o.env?.DB) await revokeKeys(this.o.env.DB, companyId, { holder });
+      try {
+        this.o.sql.exec("DELETE FROM stripe_local_key WHERE holder = ?", holder);
+      } catch {}
+    }
+  }
+
+  revokeApp(app: string): Promise<void> {
+    return this.revoke([appHolder(app, "preview"), appHolder(app, "production")]);
+  }
+}

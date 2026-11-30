@@ -71,6 +71,17 @@ export interface SecretInfo {
   apps: string[];
 }
 
+/** Names OpenPolsia sets itself for payments (an app's env, $STRIPE_KEY in
+ *  bash; see stripe-apps.ts). A new secret can't take one; a secret that
+ *  already has one stays the founder's (in bash it then wins). */
+export const PAYMENT_ENV_NAMES = ["STRIPE_KEY", "STRIPE_API_HOST", "STRIPE_WEBHOOK_SECRET"];
+
+/** secretNameError for a secret that doesn't exist yet. */
+export function newSecretNameError(name: string): string | null {
+  if (PAYMENT_ENV_NAMES.includes(name)) return `${name} is set by OpenPolsia for payments; pick another name.`;
+  return secretNameError(name);
+}
+
 export function secretNameError(name: string): string | null {
   if (!/^[A-Z][A-Z0-9_]{1,63}$/.test(name)) return "Use 2-64 capital letters, digits and underscores, starting with a letter, e.g. RESEND_KEY.";
   if (RESERVED.has(name) || name.startsWith("BASH") || name.startsWith("OPSECRET")) return `${name} is a name the shell uses itself; pick another name.`;
@@ -103,14 +114,18 @@ async function secretKey(authSecret: string): Promise<CryptoKey> {
 }
 const aad = (companyId: string, name: string) => enc.encode(`${companyId}\u0000${name}`);
 
-async function seal(authSecret: string, companyId: string, name: string, value: string): Promise<string> {
+/** Encrypt a value for one owner (a company id) and name; both are bound to
+ *  the ciphertext. Also used for OpenPolsia's own payment keys and signing
+ *  secrets (stripe-apps.ts, stripe-connect.ts), whose names are lowercase
+ *  with colons, so they never meet a secret name. */
+export async function seal(authSecret: string, companyId: string, name: string, value: string): Promise<string> {
   const iv = crypto.getRandomValues(new Uint8Array(12));
   const ct = new Uint8Array(
     await crypto.subtle.encrypt({ name: "AES-GCM", iv, additionalData: aad(companyId, name) }, await secretKey(authSecret), enc.encode(value))
   );
   return "v1." + b64url(iv) + "." + b64url(ct);
 }
-async function open(authSecret: string, companyId: string, name: string, sealed: string): Promise<string | null> {
+export async function open(authSecret: string, companyId: string, name: string, sealed: string): Promise<string | null> {
   try {
     const [v, iv, ct] = sealed.split(".");
     if (v !== "v1") return null;
@@ -195,7 +210,7 @@ export async function saveSecret(
   input: { name?: unknown; value?: unknown }
 ): Promise<{ secret: { name: string; setAt: string } } | { error: string }> {
   const name = String(input.name ?? "").trim().toUpperCase();
-  const bad = secretNameError(name);
+  const bad = [...sql.exec("SELECT 1 FROM company_secret WHERE name = ?", name)][0] ? secretNameError(name) : newSecretNameError(name);
   if (bad) return { error: bad };
   const value = typeof input.value === "string" ? input.value.trim() : "";
   if (!value) return { error: "Paste the key's value." };
@@ -339,7 +354,7 @@ export function requestSecret(
   from: { taskId?: string } = {}
 ): { card: Card; note: string } | { error: string } {
   const name = String(input.name ?? "").trim().toUpperCase();
-  const bad = secretNameError(name);
+  const bad = [...sql.exec("SELECT 1 FROM company_secret WHERE name = ?", name)][0] ? secretNameError(name) : newSecretNameError(name);
   if (bad) return { error: bad };
   const why = String(input.why ?? "").trim().slice(0, 300);
   if (!why) return { error: "why is required: one or two lines on what the key is for (which service, what you will do with it)." };

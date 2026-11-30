@@ -36,6 +36,19 @@ import { IMAGE_TRANSFORM_PATH, publicImageTransformResponse } from "./image-tran
 import { parseReposHost, handleReposHost, handleReposLogin } from "./repos-host";
 import { pruneDailyCaps } from "./caps";
 import { FILES_API_PATH, publicFilesResponse, handleOwnerFilesRoute, cleanupFiles, cleanupPrefix, sweepFileCleanups, reconcileFileUsage } from "./files";
+import {
+  STRIPE_API_HOST,
+  CONNECT_WEBHOOK_PATH,
+  handleConnectWebhook,
+  retryStripeDeliveries,
+  checkConnectWebhooks,
+  pruneStripeData,
+  removeCompanyStripe,
+  startLiveOnboarding,
+  refreshAccount,
+  getAccount
+} from "./stripe-connect";
+import { handleStripeApi } from "./stripe-proxy";
 
 const DAILY_REPORT_CRON = "0 7 * * *";
 const DOMAIN_CHECK_CRON = "*/15 * * * *";
@@ -144,7 +157,13 @@ export default {
       // ... and email domains (mail-domain.ts), and old inbound webhook ids
       ctx.waitUntil(sweepMailDomains(env).catch((e) => console.log("mail domain sweep failed", String(e).slice(0, 120))));
       ctx.waitUntil(pruneInboundSeen(env.DB).catch((e) => console.log("inbound prune failed", String(e).slice(0, 120))));
+      // Old Stripe events, deliveries and API log lines (stripe-connect.ts)
+      ctx.waitUntil(pruneStripeData(env).catch((e) => console.log("stripe prune failed", String(e).slice(0, 120))));
     } else if (controller.cron === DOMAIN_CHECK_CRON) {
+      // Stripe events that apps didn't take yet (stripe-connect.ts)
+      ctx.waitUntil(retryStripeDeliveries(env).catch((e) => console.log("stripe delivery retry failed", String(e).slice(0, 120))));
+      // ... and the Connect webhook endpoints, checked at Stripe hourly
+      ctx.waitUntil(checkConnectWebhooks(env).catch((e) => console.log("stripe webhook check failed", String(e).slice(0, 120))));
       ctx.waitUntil(checkPendingDomains(env).catch((e) => console.log("custom domain check failed", String(e).slice(0, 120))));
       ctx.waitUntil(cleanupOAuthStates(env).catch((e) => console.log("oauth state cleanup failed", String(e).slice(0, 120))));
       // Email domains that aren't verified yet (mail-domain.ts)
@@ -162,6 +181,13 @@ export default {
     const url = new URL(request.url);
 
     const hostname = url.hostname.toLowerCase().replace(/\.$/, "");
+
+    // --- OpenPolsia's Stripe API for companies (stripe-proxy.ts): refused from the
+    // internet (apps and the AI are answered in-process). "stripe" is a
+    // reserved slug (slugs.ts), so no company has this host ---
+    if (hostname === STRIPE_API_HOST || (env.LOCAL_DEV === "1" && hostname === "stripe.localhost.localhost")) {
+      return handleStripeApi(request, env, { via: "public", waitUntil: (p) => ctx.waitUntil(p) });
+    }
 
     // --- A company's Git repos: <slug>-repos.openpolsia.com (repos-host.ts).
     // Before the company hosts: "<slug>-repos" is no company slug (slugs
@@ -223,6 +249,39 @@ export default {
     // --- Stripe webhook (no auth, signature verified) ---
     if (url.pathname === "/api/webhooks/stripe" && request.method === "POST") {
       return handleWebhook(env, request);
+    }
+    // --- Stripe Connect webhook: events of companies' accounts, forwarded
+    // to their apps (no auth, signature verified; stripe-connect.ts) ---
+    const connectHook = url.pathname.match(new RegExp(`^${CONNECT_WEBHOOK_PATH}/(test|live)$`));
+    if (connectHook && request.method === "POST") {
+      return handleConnectWebhook(request, env, connectHook[1] as "test" | "live", (p) => ctx.waitUntil(p));
+    }
+
+    // --- Live payments: the founder onboards with Stripe (owner only).
+    // POST {country} makes the account and answers an onboarding link; GET
+    // (Stripe's return and refresh address) makes a new link, or goes back
+    // to the dashboard once onboarding is done ---
+    const onboardMatch = url.pathname.match(/^\/api\/company\/([^/]+)\/stripe\/onboard$/);
+    if (onboardMatch && (request.method === "POST" || request.method === "GET")) {
+      const session = await auth.api.getSession({ headers: request.headers });
+      if (!session) return Response.json({ error: "Unauthorized" }, { status: 401 });
+      const company = await env.DB.prepare(`SELECT id FROM "company" WHERE id = ? AND user_id = ?`).bind(onboardMatch[1], session.user.id).first<{ id: string }>();
+      if (!company) return Response.json({ error: "Not found" }, { status: 404 });
+      const dashboard = `${url.origin}/dashboard/${company.id}`;
+      const links = { returnUrl: `${url.origin}/api/company/${company.id}/stripe/onboard`, refreshUrl: `${url.origin}/api/company/${company.id}/stripe/onboard` };
+      if (request.method === "GET") {
+        const acct = await getAccount(env.DB, company.id, "live");
+        if (!acct) return Response.redirect(dashboard, 302);
+        const fresh = await refreshAccount(env, company.id, "live").catch(() => acct);
+        if (fresh?.details_submitted) return Response.redirect(`${dashboard}?payments=connected`, 302);
+        const r = await startLiveOnboarding(env, company.id, links).catch((e) => ({ error: String((e as Error)?.message || e).slice(0, 200), status: 502 }));
+        return "url" in r ? Response.redirect(r.url, 302) : Response.redirect(`${dashboard}?payments=error`, 302);
+      }
+      const body = await request.json<{ country?: unknown }>().catch(() => ({}) as { country?: unknown });
+      const r = await startLiveOnboarding(env, company.id, { ...links, country: typeof body.country === "string" ? body.country : undefined, email: session.user.email || undefined }).catch(
+        (e) => ({ error: `Stripe isn't available right now: ${String((e as Error)?.message || e).slice(0, 200)}`, status: 502 })
+      );
+      return "url" in r ? Response.json({ url: r.url }) : Response.json({ error: r.error }, { status: r.status });
     }
 
     // --- Billing API ---
@@ -440,6 +499,10 @@ export default {
       await removeMailDomain(env, companyId, true).catch((e) =>
         console.log("mail domain release on company delete failed", String(e).slice(0, 120))
       );
+      // ... and its payment keys, test account and Stripe rows
+      await removeCompanyStripe(env, companyId).catch((e) =>
+        console.log("stripe cleanup on company delete failed", String(e).slice(0, 120))
+      );
 
       await env.DB.prepare(`DELETE FROM "company" WHERE id = ? AND user_id = ?`)
         .bind(companyId, session.user.id)
@@ -488,7 +551,9 @@ export default {
         doPath.startsWith("/apps/") ||
         doPath.startsWith("/analytics/") ||
         doPath.startsWith("/repos-host") ||
-        doPath.startsWith("/files-changed")
+        doPath.startsWith("/files-changed") ||
+        // Stripe event delivery to apps (stripe-connect.ts)
+        doPath.startsWith("/stripe/")
       ) {
         return Response.json({ error: "Not found" }, { status: 404 });
       }
