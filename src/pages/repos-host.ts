@@ -380,6 +380,25 @@ const OWNER_SCRIPT = String.raw`
       say('revoke-note', j.revoked ? 'Revoked ' + j.revoked + ' link' + (j.revoked === 1 ? '' : 's') + '.' : 'There were no active links.');
     }).catch(function() { busy(rgo, false); say('revoke-note', 'Network error, please try again.', true); });
   });
+
+  // Delete the repository: only with its name typed (the server checks it too)
+  var del = $('delete-open');
+  var dname = $('delete-name');
+  var dgo = $('delete-go');
+  function dsync() { if (dgo) dgo.disabled = !dname || dname.value.trim() !== repo; }
+  opener(del, 'delete-confirm', function() {
+    say('delete-error', '');
+    if (dname) { dname.value = ''; dname.focus(); }
+    dsync();
+  });
+  if (dname) dname.addEventListener('input', dsync);
+  if (dgo) dgo.addEventListener('click', function() {
+    busy(dgo, true, 'Deleting…');
+    post('delete', { confirmName: dname ? dname.value.trim() : '' }).then(function(res) {
+      if (!res.ok || (res.j && res.j.error)) { busy(dgo, false); dsync(); say('delete-error', fail(res.j), true); return; }
+      location.href = '/';
+    }).catch(function() { busy(dgo, false); dsync(); say('delete-error', 'Network error, please try again.', true); });
+  });
 })();
 `;
 
@@ -552,6 +571,8 @@ ${r.last_commit ? `<li>${ICON.history}<a href="${esc(repoHref(r.name))}/commits"
 <div class="setting"><div><strong>Clone links</strong><div class="note">Revoke ends every clone link made for you or a customer.${r.public ? " The public address keeps working." : ""}</div></div><button type="button" class="btn btn-sm" id="revoke-open" data-act="revoke-links" aria-expanded="false" aria-controls="revoke-confirm">Revoke all links</button></div>
 <div class="confirm-box" id="revoke-confirm" hidden><p><strong>Revoke all clone links for ${name}?</strong></p><p>Everyone who has one (you and customers) loses access.</p><div class="confirm-actions"><button type="button" class="btn btn-sm btn-danger" id="revoke-go">Revoke all links</button><button type="button" class="btn btn-sm" data-cancel>Cancel</button></div></div>
 <div id="revoke-note" class="note" hidden></div>
+<div class="setting"><div><strong>Delete repository</strong><div class="note">Deletes the repository and its whole history for good. Your documents stay.</div></div><button type="button" class="btn btn-sm btn-danger" id="delete-open" aria-expanded="false" aria-controls="delete-confirm">Delete</button></div>
+<div class="confirm-box" id="delete-confirm" hidden><p><strong>Delete ${name}?</strong></p><p>Its whole Git history is deleted for good, and every clone link${r.public ? " and its public address" : ""} stops working at once. Copies people already cloned stay out there. Your documents aren&#39;t touched.</p><label for="delete-name">Type <code>${name}</code> to delete it</label><input id="delete-name" autocomplete="off" autocapitalize="off" spellcheck="false"><div class="confirm-actions"><button type="button" class="btn btn-sm btn-danger" id="delete-go" disabled>Delete this repository</button><button type="button" class="btn btn-sm" data-cancel>Cancel</button></div><div id="delete-error" class="error" hidden></div></div>
 </section>`;
   return `<aside class="side">${about}${settings}</aside>`;
 }

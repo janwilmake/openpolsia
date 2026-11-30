@@ -211,14 +211,6 @@ export function tasksPageHTML(company: Company) {
       font-size: 13px;
       line-height: 1.5;
     }
-    .task-msg-call {
-      background: #f0f4ff;
-      border-left: 3px solid #4a90d9;
-    }
-    .task-msg-result {
-      background: #f0faf0;
-      border-left: 3px solid #5cb85c;
-    }
     .task-msg-text {
       background: #fff;
       border: 1px solid #e0e0e0;
@@ -230,8 +222,6 @@ export function tasksPageHTML(company: Company) {
       letter-spacing: 0.5px;
       margin-bottom: 2px;
     }
-    .task-msg-call .msg-label { color: #4a90d9; }
-    .task-msg-result .msg-label { color: #5cb85c; }
     .task-msg-text .msg-label { color: #888; }
     .task-msg .msg-body {
       word-break: break-word;
@@ -255,16 +245,6 @@ export function tasksPageHTML(company: Company) {
       .chat-tool-result .chat-tool-body { background: #142014; color: #ccc; }
     }
 ${MARKDOWN_CSS}
-    .task-msg .msg-tool {
-      font-weight: 600;
-    }
-    .task-msg .msg-detail {
-      color: #555;
-      font-family: 'SF Mono', Monaco, Consolas, monospace;
-      font-size: 12px;
-      max-height: 120px;
-      overflow-y: auto;
-    }
     .task-messages-loading {
       color: #999;
       font-size: 13px;
@@ -292,10 +272,7 @@ ${MARKDOWN_CSS}
       .retry-btn:hover { background: #555; }
       .task-description { color: #ccc; }
       .task-messages { border-top-color: #333; }
-      .task-msg-call { background: #1a2233; border-left-color: #4a90d9; }
-      .task-msg-result { background: #1a2a1a; border-left-color: #5cb85c; }
       .task-msg-text { background: #1e1e1e; border-color: #333; }
-      .task-msg .msg-detail { color: #aaa; }
       .empty-list { color: #777; }
     }
   </style>

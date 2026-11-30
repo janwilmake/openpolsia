@@ -1,20 +1,17 @@
 // Sending email from a company address (<slug>@openpolsia.com) through
 // Resend. Used by the AI's sendMail tool, approved email_reply cards and the
-// sign-up confirmation. Every sent email is stored in the company's email
-// table.
+// replies to the founder's own emails. Every sent email is stored in the
+// company's email table.
 //
-// Daily limits are reserved in the company's SQLite before the send (one
+// The daily limit is reserved in the company's SQLite before the send (one
 // synchronous UPDATE ... WHERE n < limit), so two sends running at the same
 // time can't both take the last place. A failed send gives its place back.
+// The same table (mail_quota) holds other daily per-company counts (app
+// visits, Git commits and links).
 
 /** Max emails a day per company (AI email and approved replies), to protect
  *  deliverability for all. */
 export const DAILY_EMAIL_LIMIT = 20;
-/** Sign-up confirmations have their own small budget, outside the 20. */
-export const DAILY_SIGNUP_CONFIRMATION_LIMIT = 5;
-
-export type MailQuota = "mail" | "signup";
-const LIMITS: Record<MailQuota, number> = { mail: DAILY_EMAIL_LIMIT, signup: DAILY_SIGNUP_CONFIRMATION_LIMIT };
 
 export const MAIL_QUOTA_TABLE_SQL = `CREATE TABLE IF NOT EXISTS mail_quota (
   day TEXT NOT NULL,
@@ -104,31 +101,12 @@ export function releaseDailyCount(sql: any, kind: string) {
   sql.exec("UPDATE mail_quota SET n = n - 1 WHERE day = ? AND kind = ? AND n > 0", today(), kind);
 }
 
-/** Take one place of today's email budget; false when it is used up. */
-export function reserveMailQuota(sql: any, kind: MailQuota, fromAddr: string): boolean {
-  const day = today();
+/** Take one place of today's email budget (and drop rows older than a
+ *  week); false when it is used up. */
+function reserveMailQuota(sql: any): boolean {
   sql.exec("DELETE FROM mail_quota WHERE day < ?", new Date(Date.now() - 7 * 86400000).toISOString().slice(0, 10));
-  // With no quota rows yet (first use, e.g. the day this shipped), count the
-  // emails already sent today, so the budget doesn't start over
-  sql.exec(
-    `INSERT INTO mail_quota (day, kind, n)
-     VALUES (?1, ?2, CASE WHEN ?2 = 'mail' AND (SELECT COUNT(*) FROM mail_quota) = 0
-                          THEN (SELECT COUNT(*) FROM email WHERE from_addr = ?3 AND created_at >= ?1) ELSE 0 END)
-     ON CONFLICT(day, kind) DO NOTHING`,
-    day,
-    kind,
-    fromAddr
-  );
-  return reserveDailyCount(sql, kind, LIMITS[kind]);
+  return reserveDailyCount(sql, "mail", DAILY_EMAIL_LIMIT);
 }
-
-/** Places left today (for a quick check before other work). */
-export function mailQuotaLeft(sql: any, kind: MailQuota): number {
-  const row = [...sql.exec("SELECT n FROM mail_quota WHERE day = ? AND kind = ?", today(), kind)][0] as any;
-  return LIMITS[kind] - (row?.n ?? 0);
-}
-
-const releaseMailQuota = releaseDailyCount;
 
 /** A short stable hash, e.g. for Resend idempotency keys. */
 export async function shortHash(text: string): Promise<string> {
@@ -139,18 +117,15 @@ export async function shortHash(text: string): Promise<string> {
 export async function sendCompanyEmail(
   from: MailSender,
   mail: { to: string; subject: string; body: string },
-  opts: { quota?: MailQuota; headers?: Record<string, string>; idempotencyKey?: string } = {}
+  opts: { headers?: Record<string, string>; idempotencyKey?: string } = {}
 ): Promise<SendResult> {
   const sql = from.sql;
-  const quota = opts.quota || "mail";
   const fromAddr = `${from.companySlug}@openpolsia.com`;
 
   const to = singleAddress(mail.to);
   if (!to) return { error: "Not sent: give exactly one valid recipient address." };
-  if (!reserveMailQuota(sql, quota, fromAddr)) {
-    return quota === "mail"
-      ? { error: `Not sent: this company already sent ${DAILY_EMAIL_LIMIT} emails today (the daily limit). Try again tomorrow.` }
-      : { error: "Not sent: daily limit for sign-up confirmations reached." };
+  if (!reserveMailQuota(sql)) {
+    return { error: `Not sent: this company already sent ${DAILY_EMAIL_LIMIT} emails today (the daily limit). Try again tomorrow.` };
   }
 
   let resendRes: Response;
@@ -172,12 +147,12 @@ export async function sendCompanyEmail(
       })
     });
   } catch (e) {
-    releaseMailQuota(sql, quota);
+    releaseDailyCount(sql, "mail");
     return { error: "Failed to send email", details: String(e).slice(0, 300) };
   }
 
   if (!resendRes.ok) {
-    releaseMailQuota(sql, quota);
+    releaseDailyCount(sql, "mail");
     const err = await resendRes.text();
     return { error: "Failed to send email", details: err.slice(0, 500) };
   }

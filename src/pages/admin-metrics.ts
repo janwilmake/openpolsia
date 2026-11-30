@@ -178,7 +178,7 @@ ${subs ? `<div class="kpis">
 <div class="box"><table><thead><tr><th>Week of</th><th>Sign-ups</th><th>Tasks run</th><th>Revenue</th><th>AI cost</th><th>Parallel</th><th>Margin</th></tr></thead><tbody>${rows || '<tr><td colspan="7">No data yet</td></tr>'}</tbody></table></div>
 <h2>Task outcomes (last 7 days)</h2>
 <p class="note">Final outcome of each task run: setup steps one by one, then all other tasks together. Runs the AI provider turned away and that succeeded on a later retry count once, as completed. Also at /admin/api/task-outcomes.</p>
-<div class="box"><table><thead><tr><th>Task</th><th>Runs</th><th>Completed</th><th>Failed</th><th>Failure %</th></tr></thead><tbody>${outcomeRows || `<tr><td colspan="5">${outcomes ? "No task runs yet" : "Not available (run migration 0012)"}</td></tr>`}</tbody></table></div>
+<div class="box"><table><thead><tr><th>Task</th><th>Runs</th><th>Completed</th><th>Failed</th><th>Failure %</th></tr></thead><tbody>${outcomeRows || `<tr><td colspan="5">${outcomes ? "No task runs yet" : "Not available right now"}</td></tr>`}</tbody></table></div>
 <h2>Funnel by sign-up month</h2>
 <p class="note">Clicked trial = opened Stripe checkout. Started trial = completed checkout (card added). Paid = a recorded payment; that only exists since tracking started on 29 Nov 2026, earlier payers aren't linked to users. Active now includes trials.</p>
 <div class="box"><table><thead><tr><th>Month</th><th>Sign-ups</th><th>Made a company</th><th>Clicked trial</th><th>Started trial</th><th>Paid</th><th>Active now</th></tr></thead><tbody>${funnelRows || '<tr><td colspan="7">No data</td></tr>'}</tbody></table></div>

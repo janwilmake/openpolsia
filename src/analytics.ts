@@ -24,7 +24,7 @@
 //               <path>"), human requests that crashed the app (exc). At most
 //               MAX_KEYS_PER_DAY keys per app, env, day and kind; the rest is
 //               counted under OTHER.
-//   an_visitor  today's anonymous visitor hashes (see visitorHash in site.ts:
+//   an_visitor  today's anonymous visitor hashes (see visitorHash below:
 //               salted with the day, so they can't be linked across days),
 //               only to count unique visitors; older days are deleted.
 // No IP address, user agent or cookie is stored. Paths are stored without
@@ -291,45 +291,32 @@ function setMeta(sql: Sql, k: string, v: string) {
   sql.exec("INSERT INTO an_meta (k, v) VALUES (?, ?) ON CONFLICT(k) DO UPDATE SET v = excluded.v", k, v);
 }
 
-/** Create the tables, and once move the website's earlier numbers
- *  (site_day views and visitors, site_ref sources, today's site_visitor
- *  hashes) into them as app "site", then clear them there, so nothing older
- *  than the retention stays. site_day keeps its sign-up column. */
-export function ensureAnalytics(sql: Sql, now = Date.now()) {
+/** Create the tables. */
+export function ensureAnalytics(sql: Sql) {
   sql.exec(ANALYTICS_TABLES_SQL);
-  if (meta(sql, "migrated_site")) return;
-  const have = new Set(
-    sql.exec("SELECT name FROM sqlite_master WHERE type = 'table' AND name IN ('site_day', 'site_ref', 'site_visitor')").toArray().map((r: any) => r.name)
-  );
-  const since = dayBefore(now, DAILY_RETENTION_DAYS - 1);
-  if (have.has("site_day")) {
-    sql.exec(
-      `INSERT INTO an_day (app, env, day, views, visitors) SELECT ?, 'production', day, views, visitors FROM site_day WHERE day >= ? AND (views > 0 OR visitors > 0)
-       ON CONFLICT(app, env, day) DO UPDATE SET views = views + excluded.views, visitors = visitors + excluded.visitors`,
-      MAIN_APP,
-      since
-    );
-    sql.exec("UPDATE site_day SET views = 0, visitors = 0 WHERE views != 0 OR visitors != 0");
-  }
-  if (have.has("site_ref")) {
-    sql.exec(
-      `INSERT INTO an_dim (app, env, day, kind, key, n) SELECT ?, 'production', day, 'src', host, n FROM site_ref WHERE day >= ?
-       ON CONFLICT(app, env, day, kind, key) DO UPDATE SET n = n + excluded.n`,
-      MAIN_APP,
-      since
-    );
-    sql.exec("DELETE FROM site_ref");
-  }
-  // Today's visitors stay counted once
-  if (have.has("site_visitor")) {
-    sql.exec(
-      "INSERT INTO an_visitor (app, env, day, hash) SELECT ?, 'production', day, hash FROM site_visitor WHERE day = ? ON CONFLICT DO NOTHING",
-      MAIN_APP,
-      isoDay(now)
-    );
-    sql.exec("DELETE FROM site_visitor");
-  }
-  setMeta(sql, "migrated_site", new Date(now).toISOString());
+}
+
+/** Anonymous visitor id: a hash of IP + browser that changes every day, so
+ *  visits can be counted without cookies and can't be linked across days. */
+export async function visitorHash(request: Request, companyId: string, pepper: string): Promise<string> {
+  const ip = request.headers.get("cf-connecting-ip") || "";
+  const ua = request.headers.get("user-agent") || "";
+  const day = new Date().toISOString().slice(0, 10);
+  const data = new TextEncoder().encode(`${pepper}|${companyId}|${day}|${ip}|${ua}`);
+  const digest = await crypto.subtle.digest("SHA-256", data);
+  return [...new Uint8Array(digest)].slice(0, 16).map((b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+/** The headline numbers of one app's live version for the last `days` days
+ *  (UTC, today included), for the AI's prompt: the totals, the top 5
+ *  sources and the top 3 AI crawlers. */
+export function recentTotals(sql: Sql, app: string, days: number, now = Date.now()) {
+  const from = dayBefore(now, days - 1);
+  return {
+    ...totals(sql, app, "production", from, isoDay(now)),
+    sources: top(sql, app, "production", "src", from, 5),
+    aiCrawlers: top(sql, app, "production", "ai", from, 3)
+  };
 }
 
 /** Drop what is past retention (at most once per UTC day, unless forced). */

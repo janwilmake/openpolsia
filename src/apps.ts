@@ -8,8 +8,8 @@
 // environment.
 //
 // The company website is the main app, "site" (folder apps/site/), served at
-// the company subdomain itself (site-migration.ts made it from the old
-// website documents, and deletes those afterwards):
+// the company subdomain itself (until its first deploy the subdomain says
+// "Not live yet"):
 //
 //   https://<slug>.openpolsia.com                           main app, production
 //   https://<app>--<slug>.openpolsia.com                    production
@@ -451,8 +451,9 @@ export function ensureAppTables(sql: any) {
     ["app", "disabled_reason", "TEXT"],
     ["app", "db_bytes_preview", "INTEGER NOT NULL DEFAULT 0"],
     ["app", "db_bytes_production", "INTEGER NOT NULL DEFAULT 0"],
-    // The name of the app's databases (Durable Object facets); differs from
-    // the app name only after a rename (site-migration.ts), so data stays
+    // The name of the app's databases (Durable Object facets) when it isn't
+    // the app name: apps renamed by the earlier website move kept their data
+    // under the old name (see freeFacetKey)
     ["app", "facet_key", "TEXT"]
   ];
   for (const [table, col, def] of columns) {
@@ -730,9 +731,6 @@ export interface AppsHostOptions {
   onServed?: (info: ServedInfo) => void;
   /** An app stored a new sign-up (its response carried SIGNUP_HEADER). */
   onSignup?: (app: string, env: AppEnv) => void;
-  /** Make sure the website has become the main app (site-migration.ts);
-   *  synchronous and idempotent. */
-  ensureMainApp?: () => void;
   /** An app was deleted: release what lives outside this DO (its custom
    *  domains). */
   onAppDeleted?: (name: string) => void;
@@ -1166,8 +1164,6 @@ Current apps:${lines ? "\n" + lines : " (none yet: the website appears here afte
       return { error: "Invalid name: use 2-30 lowercase letters, digits and single hyphens (no '--', not starting or ending with '-'), e.g. \"booking\"." };
     }
     const main = name === MAIN_APP;
-    // The website becomes the main app before anything changes it
-    if (main) this.o.ensureMainApp?.();
     const existing = this.app(name);
     if (existing?.disabled_at) return { error: `${name} was turned off by OpenPolsia${existing.disabled_reason ? ` (${existing.disabled_reason})` : ""}. It can't be deployed.` };
     let folder = String(input.folder || existing?.folder || (main ? MAIN_APP_FOLDER : `apps/${name}`)).trim().replace(/^\.?\/+/, "").replace(/\/+$/, "");
@@ -1407,7 +1403,6 @@ Current apps:${lines ? "\n" + lines : " (none yet: the website appears here afte
    *  founder first for big changes). Cards for this app that still wait
    *  for "Put live?" are closed. */
   promote(name: string, slug: string): Record<string, unknown> {
-    if (name === MAIN_APP) this.o.ensureMainApp?.();
     const a = this.app(name);
     if (!a) return { error: `No app named "${name}". Deploy it first with deployApp.` };
     if (a.disabled_at) return { error: `${name} was turned off by OpenPolsia, so it can't go live.` };
@@ -1539,77 +1534,10 @@ Current apps:${lines ? "\n" + lines : " (none yet: the website appears here afte
     this.logBuffer.reset();
   }
 
-  // ----- Used by the website migration (site-migration.ts); synchronous -----
-
-  /** Rename an app. Its versions, preview link token and databases (the
-   *  facet key keeps the old name) stay; waiting cards are closed. The
-   *  folder follows when it was the default apps/<old>. */
-  renameApp(from: string, to: string) {
-    if (!this.app(from) || this.app(to)) return;
-    this.sql.exec(
-      "UPDATE app SET name = ?, facet_key = COALESCE(facet_key, ?), folder = CASE WHEN folder = ? THEN ? ELSE folder END WHERE name = ?",
-      to,
-      from,
-      `apps/${from}`,
-      `apps/${to}`,
-      from
-    );
-    this.sql.exec("UPDATE app_version SET app = ? WHERE app = ?", to, from);
-    this.flushLogs();
-    this.sql.exec("UPDATE app_log SET app = ? WHERE app = ?", to, from);
-    this.sql.exec("UPDATE app_script_run SET app = ? WHERE app = ?", to, from);
-    this.logBuffer.reset();
-    this.closeCards(this.waitingCards(from), `The app was renamed to ${to}.`);
-  }
-
-  /** Create an app that is live right away with these files (a preview
-   *  version and a production version of it), as the migration does for
-   *  the website. Static apps only. */
-  createLiveApp(name: string, folder: string, files: { path: string; content: string }[], opts: { facetKey?: string } = {}) {
-    const now = new Date().toISOString();
-    const previewId = crypto.randomUUID();
-    const sorted = [...files].sort((a, b) => (a.path < b.path ? -1 : 1));
-    const sizes = sorted.map((f) => ({ path: f.path, bytes: utf8Bytes(f.content) }));
-    const bytes = sizes.reduce((n, f) => n + f.bytes, 0);
-    const hash = syncHash(sorted.flatMap((f) => [f.path, f.content]));
-    this.sql.exec(
-      "INSERT INTO app_version (id, app, env, kind, hash, has_app_class, file_count, bytes, files, created_at) VALUES (?, ?, 'preview', 'static', ?, 0, ?, ?, ?, ?)",
-      previewId,
-      name,
-      hash,
-      sorted.length,
-      bytes,
-      JSON.stringify(sizes),
-      now
-    );
-    for (const f of sorted) this.sql.exec("INSERT INTO app_file (version_id, path, content) VALUES (?, ?, ?)", previewId, f.path, f.content);
-    const prodId = crypto.randomUUID();
-    this.sql.exec(
-      "INSERT INTO app_version (id, app, env, kind, hash, source_version, has_app_class, file_count, bytes, files, created_at) VALUES (?, ?, 'production', 'static', ?, ?, 0, ?, ?, ?, ?)",
-      prodId,
-      name,
-      hash,
-      previewId,
-      sorted.length,
-      bytes,
-      JSON.stringify(sizes),
-      now
-    );
-    this.sql.exec(
-      "INSERT INTO app (name, folder, kind, created_at, preview_version, production_version, preview_token, facet_key) VALUES (?, ?, 'static', ?, ?, ?, ?, ?)",
-      name,
-      folder,
-      now,
-      previewId,
-      prodId,
-      newPreviewToken(),
-      opts.facetKey || this.freeFacetKey(name)
-    );
-  }
-
   /** The facet key for a new app: its own name (stored as NULL), unless an
-   *  app renamed away from that name still uses it for its databases (see
-   *  renameApp); then "_<name>" (app names can't start with "_"). */
+   *  app renamed away from that name (by the earlier website move) still
+   *  uses it for its databases; then "_<name>" (app names can't start with
+   *  "_"). */
   private freeFacetKey(name: string): string | null {
     const taken = [...this.sql.exec("SELECT 1 FROM app WHERE facet_key = ? OR (name = ? AND facet_key IS NULL) LIMIT 1", name, name)][0];
     return taken ? `_${name}` : null;
@@ -1683,7 +1611,6 @@ Current apps:${lines ? "\n" + lines : " (none yet: the website appears here afte
     const country = request.headers.get("x-app-country") || undefined;
     if (!validAppName(name) || !/^https?:\/\//.test(rawUrl)) return notFound();
     const main = name === MAIN_APP;
-    if (main) this.o.ensureMainApp?.();
     const a = this.app(name);
     if (!a) return main ? page(404, "Not live yet", "This website isn't live yet. Please come back soon.") : notFound();
     // A preview is only reachable with its secret token (or on the preview
@@ -1736,7 +1663,6 @@ Current apps:${lines ? "\n" + lines : " (none yet: the website appears here afte
   async serveForCompany(target: Pick<AppTarget, "app" | "env" | "token" | "via">, request: Request): Promise<Response> {
     const name = target.app;
     if (!validAppName(name)) return notFound();
-    if (name === MAIN_APP) this.o.ensureMainApp?.();
     const a = this.app(name);
     if (!a) return name === MAIN_APP ? page(404, "Not live yet", "This website isn't live yet. Please come back soon.") : notFound();
     if (target.env === "preview" && target.via !== "custom-domain" && (!a.preview_token || target.token !== a.preview_token)) return notFound();

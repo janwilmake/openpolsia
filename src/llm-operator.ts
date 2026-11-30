@@ -43,10 +43,9 @@ import { BASH_DAILY_REQUESTS, NET_LIMITS } from "./net-guard";
 import { listSecrets, requestSecret } from "./secrets";
 import { IMAGE_TRANSFORM_DAILY, MAX_IMAGE_INPUT_BYTES } from "./image-transform";
 import { FILES_API_PATH, MAX_FILE_BYTES, FILE_QUOTA_BYTES, sizeLabel } from "./files";
-import { siteSummary } from "./site";
 import { checkDomainForAi } from "./domain-setup";
 import { isReservedSlug } from "./slugs";
-import { analyticsSummary, validAnalyticsApp } from "./analytics";
+import { analyticsSummary, recentTotals, validAnalyticsApp } from "./analytics";
 import { sendCompanyEmail } from "./mail";
 import {
   CARD_KINDS,
@@ -66,7 +65,7 @@ import {
   waitingReplyEmails
 } from "./cards";
 import { addressIn } from "./mail";
-import { appTools, APP_WRITE_TOOLS, MAIN_APP, MAIN_APP_FOLDER, type CompanyApps } from "./apps";
+import { appTools, APP_WRITE_TOOLS, MAIN_APP, type CompanyApps } from "./apps";
 import { generateImage, imageSummary, isImageTitle, publicUrl, MONTHLY_IMAGE_LIMIT } from "./images";
 import { repoTools, reposPromptSection, redactSecrets, REPO_WRITE_TOOLS } from "./repos";
 
@@ -158,8 +157,8 @@ function buildSystemPrompt(ctx: OperatorContext): string {
     )
   ];
 
-  const site = siteSummary(sql, 7);
-  const siteLine = `Website (last 7 days): ${site.visitors} visitors, ${site.views} page views, ${site.signups} new sign-ups.${site.aiRequests ? ` AI crawlers read it ${site.aiRequests} times (${site.aiCrawlers.map((a: any) => a.name).join(", ")}).` : ""}${site.referrers.length ? "\nTop sources (link tags and referring sites, set by visitors):\n" + wrapUntrusted("website traffic sources", site.referrers.map((r: any) => `${r.host} (${r.n})`).join(", ")) : ""}`;
+  const site = recentTotals(sql, MAIN_APP, 7);
+  const siteLine = `Website (last 7 days): ${site.visitors} visitors, ${site.views} page views, ${site.forms} form submissions.${site.ai ? ` AI crawlers read it ${site.ai} times (${site.aiCrawlers.map((a) => a.key).join(", ")}).` : ""}${site.sources.length ? "\nTop sources (link tags and referring sites, set by visitors):\n" + wrapUntrusted("website traffic sources", site.sources.map((r) => `${r.key} (${r.n})`).join(", ")) : ""}`;
 
   const fileTree =
     docs.map((d: any) => `  ${d.title} (${d.id})`).join("\n") || "  (empty)";
@@ -201,7 +200,7 @@ ${emailList}${waitingLine}
 ${UNTRUSTED_RULE}
 
 ${siteLine}
-A form saves sign-ups only when its app uses the sign-up recipe (see the apps section below); the founder sees them on the dashboard. Use getWebsiteStats for the website's numbers and newest sign-ups, and queryAppDb to read an app's sign-ups or other data (for example to email the list). Use getAnalytics for the traffic of the website (app "site") or any app: visitors, sources, pages, countries, form submissions, which AI crawlers read it, and errors such as pages that return 404.
+A form saves sign-ups only when its app uses the sign-up recipe (see the apps section below); the founder sees them on the dashboard. Use queryAppDb to read an app's sign-ups or other data (for example to email the list), and getAnalytics for the traffic of the website (app "site") or any app: visitors, sources, pages, countries, form submissions, which AI crawlers read it, and errors such as pages that return 404.
 You can create images (logo, website hero, product covers, images for social posts) with generateImage, at most ${MONTHLY_IMAGE_LIMIT} a month: each is saved as apps/site/images/<name>.jpg, so use it on the website as <img src="/images/<name>.jpg">. It is online once the website is deployed again (deployApp "site"); give the founder its full URL for posts only after that.
 ${ctx.toolScope ? "" : filesAndApisSection(sql)}
 
@@ -292,9 +291,6 @@ function createTools(ctx: OperatorContext) {
       execute: async ({ id, title, content }) => {
         if (isImageTitle(title)) {
           return { error: "Images can't be written as text. Use generateImage to create or replace an image." };
-        }
-        if (/^website\//i.test(title.trim())) {
-          return { error: `The website is the app "site" now: write ${MAIN_APP_FOLDER}/${title.trim().slice("website/".length)} instead, then deployApp "site".` };
         }
         if (id) {
           const existing = [...sql.exec("SELECT * FROM document WHERE id = ?", id)][0] as any;
@@ -783,40 +779,9 @@ function createTools(ctx: OperatorContext) {
       execute: async ({ app, env }) => checkDomainForAi(ctx.db, ctx.companyId, app, env)
     }),
 
-    getWebsiteStats: tool({
-      description:
-        "Visitors, page views, new sign-ups and traffic sources of the company website (the app \"site\") for the last N days, plus the newest sign-ups of its signups table " +
-        "(email, date, whether they left a message; the founder sees the messages on the dashboard). For other apps, or more columns, use queryAppDb.",
-      inputSchema: z.object({
-        days: z.number().int().min(1).max(90).default(30).describe("Period in days"),
-        limit: z.number().int().min(0).max(200).default(20).describe("How many recent sign-ups to include")
-      }),
-      // Sign-up names and messages are typed by visitors (untrusted): the AI
-      // gets the email address and whether there is a message, not its text
-      execute: async ({ days, limit }) => {
-        const s = siteSummary(sql, days);
-        let signupList: Record<string, unknown> = { recentSignups: [], note: "The website saves no sign-ups (it doesn't use the sign-up recipe)." };
-        if (ctx.apps && limit > 0) {
-          const out = await ctx.apps.queryDb({
-            name: MAIN_APP,
-            env: "production",
-            sql: `SELECT email, created_at, message IS NOT NULL AS has_message, (SELECT COUNT(*) FROM signups) AS total FROM signups ORDER BY id DESC LIMIT ${Math.floor(limit)}`
-          });
-          if (Array.isArray(out.rows)) {
-            const rows = out.rows as any[];
-            signupList = {
-              totalSignups: Number(rows[0]?.total) || 0,
-              recentSignups: rows.map((r) => ({ email: r.email, created_at: r.created_at, has_message: !!r.has_message }))
-            };
-          }
-        }
-        return { ...s, ...signupList };
-      }
-    }),
-
     getAnalytics: tool({
       description:
-        'Real traffic numbers of the company website (app "site") or one of its apps, for the last 7 or 30 days (UTC days, today included), with the same numbers for the period before: page views, unique visitors, form submissions and API calls (per path), top sources, top pages, countries, which AI crawlers and assistants read it and which pages, search engines, other bots, the errors visitors got (4xx such as 404s, and 5xx, per path) and app crashes. Use it when the founder asks how the website or an app is doing, and for updates. The sign-ups themselves: getWebsiteStats (website) or queryAppDb. Never invent or estimate numbers: if there is no traffic, say so.',
+        'Real traffic numbers of the company website (app "site") or one of its apps, for the last 7 or 30 days (UTC days, today included), with the same numbers for the period before: page views, unique visitors, form submissions and API calls (per path), top sources, top pages, countries, which AI crawlers and assistants read it and which pages, search engines, other bots, the errors visitors got (4xx such as 404s, and 5xx, per path) and app crashes. Use it when the founder asks how the website or an app is doing, and for updates. The sign-ups themselves: queryAppDb. Never invent or estimate numbers: if there is no traffic, say so.',
       inputSchema: z.object({
         app: z.string().default(MAIN_APP).describe('App name; "site" is the company website'),
         range: z.enum(["7d", "30d"]).default("7d"),

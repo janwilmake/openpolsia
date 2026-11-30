@@ -17,9 +17,9 @@
 //   released (a warning after 7 days, release 7 days after that)
 //
 // Every domain belongs to one app of a company and one of its versions:
-// (company_id, app_name, env). app_name NULL or "site" is the company's main
-// app (the website); env NULL or "production" is the live version, "preview"
-// the latest preview (e.g. preview.example.com). Only a production www
+// (company_id, app_name, env). app_name "site" is the company's main app
+// (the website); env "production" is the live version, "preview" the latest
+// preview (e.g. preview.example.com). Only a production www
 // address has a bare domain.
 
 import type { Env } from "./types";
@@ -91,12 +91,7 @@ export interface AliasRow {
   updated_at: string;
 }
 
-/** The app a domain row belongs to ("site" for NULL). */
-export function appOf(row: { app_name?: string | null }): string {
-  return row.app_name || MAIN_APP;
-}
-
-/** The version a domain row serves ("production" for NULL). */
+/** The version a domain row serves. */
 export function envOf(row: { env?: string | null }): DomainEnv {
   return row.env === "preview" ? "preview" : "production";
 }
@@ -119,7 +114,7 @@ export function cleanAppName(input: unknown): string | null {
 export async function getAppDomain(db: D1Database, companyId: string, app: string, env: DomainEnv = "production"): Promise<DomainRow | null> {
   return db
     .prepare(
-      `SELECT * FROM custom_domain WHERE company_id = ? AND COALESCE(app_name, 'site') = ? AND COALESCE(env, 'production') = ? ORDER BY created_at LIMIT 1`
+      `SELECT * FROM custom_domain WHERE company_id = ? AND app_name = ? AND env = ? ORDER BY created_at LIMIT 1`
     )
     .bind(companyId, app, env)
     .first<DomainRow>();
@@ -530,7 +525,7 @@ function statusOf(r: DomainRow, alias: AliasRow | null, diagnosis: Diagnosis | n
   return {
     badge,
     problem,
-    app: appOf(r),
+    app: r.app_name,
     env: envOf(r),
     hostname: r.hostname,
     zone: r.zone || r.hostname,
@@ -703,7 +698,7 @@ async function emailOnce(
 /** The domain page of the row's app (steps, live checks, Connect with Cloudflare). */
 function dashboardUrl(env: Env, row: DomainRow): string {
   const base = (env.BETTER_AUTH_URL || "https://openpolsia.com").replace(/\/$/, "");
-  return `${base}/dashboard/${row.company_id}/domain?app=${encodeURIComponent(appOf(row))}`;
+  return `${base}/dashboard/${row.company_id}/domain?app=${encodeURIComponent(row.app_name)}`;
 }
 
 /** "Your domain is live" (once, for domains that went live recently). */
