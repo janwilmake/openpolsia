@@ -34,6 +34,9 @@ export const APP_LOG_LIMITS = {
   lineChars: 2000,
   /** Lines taken from one response (the wrapper sends at most ~16 KB) */
   linesPerResponse: 100,
+  /** LOG_HEADER / EXC_HEADER read at most (the wrapper's 16 KB cap runs in
+   *  the app's sandbox, so the DO checks again before decoding) */
+  maxHeaderChars: 24 * 1024,
   /** Lines older than this are deleted (once a day) */
   retentionDays: 7,
   /** Lines held in memory before they are written at once */
@@ -97,6 +100,10 @@ export function capLine(text: string, max: number = APP_LOG_LIMITS.lineChars): s
  */
 export function parseLogHeader(value: string | null | undefined, now = Date.now()): { at: number; level: AppLogLevel; text: string }[] {
   if (!value) return [];
+  // Checked before anything is decoded: the sandbox may ignore its own cap
+  if (value.length > APP_LOG_LIMITS.maxHeaderChars) {
+    return [{ at: now, level: "warn", text: `(log lines from the app were dropped: ${value.length} characters in one response, at most ${APP_LOG_LIMITS.maxHeaderChars})` }];
+  }
   let raw: unknown;
   try {
     raw = JSON.parse(decodeURIComponent(value));
@@ -122,13 +129,58 @@ export function parseLogHeader(value: string | null | undefined, now = Date.now(
   return out;
 }
 
-/** Text of an exception the wrapper sent in EXC_HEADER (URI-encoded). */
+/** Text of an exception the wrapper sent in EXC_HEADER (URI-encoded), read
+ *  up to maxHeaderChars (a longer header is cut before decoding, at a
+ *  whole escape, and says so). */
 export function decodeHeaderText(value: string): string {
-  try {
-    return decodeURIComponent(value);
-  } catch {
-    return value;
+  let v = value;
+  let note = "";
+  if (v.length > APP_LOG_LIMITS.maxHeaderChars) {
+    v = v.slice(0, APP_LOG_LIMITS.maxHeaderChars).replace(/%[0-9A-Fa-f]?$/, "");
+    note = `... (${value.length} characters)`;
   }
+  let text: string;
+  try {
+    text = decodeURIComponent(v);
+  } catch {
+    // A cut inside a multi-byte character: drop trailing escapes until it
+    // decodes (anything else that doesn't decode stays as it came)
+    text = v;
+    for (let i = 0; note && i < 4 && /%[0-9A-Fa-f]{2}$/.test(v); i++) {
+      v = v.slice(0, -3);
+      try {
+        text = decodeURIComponent(v);
+        break;
+      } catch {}
+    }
+  }
+  return capLine(text, 8000) + note;
+}
+
+/** The markers that say a line was cut ("... (N characters)" here and in the
+ *  sandbox, and the wrapper's "... (cut: too long for one response)"). */
+const CUT_MARKER = /\.\.\. \((?:\d+ characters|cut: too long for one response)\)/g;
+
+/**
+ * A secret value cut in half by a line limit: the part right before a cut
+ * marker that is the start (4+ characters) of one of `values` is masked,
+ * since the whole value is no longer there for the usual masking to find.
+ */
+export function maskCutSecrets(text: string, values: string[]): string {
+  const vals = values.filter((v) => v && v.length > 4);
+  if (!vals.length || !CUT_MARKER.test(text)) return text;
+  CUT_MARKER.lastIndex = 0;
+  return text.replace(
+    /([\s\S]*?)(\.\.\. \((?:\d+ characters|cut: too long for one response)\))/g,
+    (_m: string, head: string, marker: string) => {
+      for (const v of vals) {
+        for (let n = Math.min(v.length - 1, head.length); n >= 4; n--) {
+          if (head.endsWith(v.slice(0, n))) return head.slice(0, -n) + "[secret]" + marker;
+        }
+      }
+      return head + marker;
+    }
+  );
 }
 
 const MASK = "[masked]";
@@ -155,16 +207,30 @@ const TOKEN_PATTERNS: RegExp[] = [
 export function maskObviousSecrets(text: string): string {
   let s = String(text ?? "");
   for (const re of TOKEN_PATTERNS) s = s.replace(re, MASK);
+  // A cookie header (request or response): every value in it
+  s = s.replace(/((?:set-)?cookie["']?\s*[:=]\s*["']?)([^\n"'\]}]+)/gi, (_m, k: string, v: string) => (v.startsWith("[masked") ? k + v : k + MASK));
   s = s.replace(
-    /((?:api[_-]?key|apikey|access[_-]?token|auth[_-]?token|refresh[_-]?token|id[_-]?token|client[_-]?secret|secret[_-]?key|private[_-]?key|token|secret|password|passwd|pwd|authorization|x-api-key)["']?\s*[:=]\s*["']?)((?:(?:Bearer|Basic|Token)\s+)?[^\s"'&,;}]{4,})/gi,
+    /((?:api[_-]?key|apikey|access[_-]?token|auth[_-]?token|refresh[_-]?token|id[_-]?token|client[_-]?secret|secret[_-]?key|private[_-]?key|session[_-]?id|session[_-]?token|sessionid|session|sid|token|secret|password|passwd|pwd|authorization|x-api-key)["']?\s*[:=]\s*["']?)((?:(?:Bearer|Basic|Token)\s+)?[^\s"'&,;}]{4,})/gi,
     (_m, k: string, v: string) => (v.startsWith("[masked") ? k + v : k + MASK)
   );
   s = s.replace(/\b(Bearer|Basic|Token)\s+(?!\[masked)[A-Za-z0-9._~+/=-]{8,}/gi, `$1 ${MASK}`);
   return s;
 }
 
-/** A request URL for a log line: the path (at most 200 characters) and the
- *  query's names with their values masked (?email=…&ref=…). */
+/** A path segment that looks like a token or key rather than a page: long,
+ *  with letters and digits mixed, or a long hex string. */
+function tokenLike(segment: string): boolean {
+  let s = segment;
+  try {
+    s = decodeURIComponent(segment);
+  } catch {}
+  if (/^[0-9a-f]{32,}$/i.test(s)) return true;
+  return s.length >= 24 && /^[A-Za-z0-9._~+=-]+$/.test(s) && /[A-Za-z]/.test(s) && /\d/.test(s) && !/^[a-z0-9]+(?:-[a-z0-9]+)+$/.test(s);
+}
+
+/** A request URL for a log line: the path (at most 200 characters, token-like
+ *  segments masked) and the query's names with their values masked
+ *  (?email=…&ref=…). */
 export function logPath(url: string): string {
   let u: URL;
   try {
@@ -172,7 +238,10 @@ export function logPath(url: string): string {
   } catch {
     return "/";
   }
-  let path = u.pathname || "/";
+  let path = (u.pathname || "/")
+    .split("/")
+    .map((seg) => (seg && tokenLike(seg) ? "[masked]" : seg))
+    .join("/");
   if (path.length > 200) path = path.slice(0, 199) + "…";
   const names: string[] = [];
   for (const k of u.searchParams.keys()) if (names.length < 10) names.push(k.slice(0, 40));
@@ -218,7 +287,7 @@ export class AppLogBuffer {
   }
 
   /** Write everything buffered; returns how many lines were written. */
-  flush(sql: LogSql, now = Date.now()): number {
+  flush(sql: LogSql, now = Date.now(), appExists?: (app: string) => boolean): number {
     const day = new Date(now).toISOString().slice(0, 10);
     if (this.prunedDay !== day) {
       sql.exec("DELETE FROM app_log WHERE at < ?", now - APP_LOG_LIMITS.retentionDays * 86400_000);
@@ -229,7 +298,16 @@ export class AppLogBuffer {
     const lines = this.lines;
     this.lines = [];
     const touched = new Set<string>();
+    // Lines that arrived late for an app that was deleted or renamed since
+    // are dropped (they would outlive the app's cleared logs)
+    const exists = new Map<string, boolean>();
+    const keep = (app: string) => {
+      if (!appExists) return true;
+      if (!exists.has(app)) exists.set(app, appExists(app));
+      return exists.get(app)!;
+    };
     for (const l of lines) {
+      if (!keep(l.app)) continue;
       const key = l.app + SEP + l.env;
       const st = this.stat(sql, l.app, l.env);
       const text = capLine(l.text, APP_LOG_LIMITS.lineChars + 64);
@@ -356,5 +434,7 @@ export function parseSince(since: unknown, now = Date.now()): number | undefined
 
 /** Lines as text, one per line, newest first, like a terminal tail. */
 export function formatLogLines(rows: AppLogRow[]): string {
-  return rows.map((r) => `${r.at} ${r.level.toUpperCase().padEnd(9)} ${r.text}`).join("\n");
+  // Continuation lines are indented: app output can't start a line that
+  // looks like another entry (a forged REQUEST or EXCEPTION line)
+  return rows.map((r) => `${r.at} ${r.level.toUpperCase().padEnd(9)} ${r.text.replace(/\r\n?|\n/g, "\n    | ")}`).join("\n");
 }

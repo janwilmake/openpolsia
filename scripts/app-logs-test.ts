@@ -18,7 +18,10 @@ import {
   requestLogText,
   readAppLogs,
   parseSince,
-  capLine
+  capLine,
+  decodeHeaderText,
+  maskCutSecrets,
+  formatLogLines
 } from "../src/app-logs";
 import { LOG_HEADER, EXC_HEADER } from "../src/app-runtime";
 import { appTools } from "../src/apps";
@@ -120,6 +123,46 @@ await test("parseLogHeader: levels, caps, times; an app can't send request lines
   assert.match(cut[cut.length - 1].text, /50 more log lines/);
 });
 
+await test("the DO caps the headers itself, before decoding", () => {
+  const now = Date.now();
+  const huge = encodeURIComponent(JSON.stringify([{ t: now, l: "log", m: "z".repeat(30_000) }]));
+  const lines = parseLogHeader(huge, now);
+  assert.equal(lines.length, 1);
+  assert.equal(lines[0].level, "warn");
+  assert.match(lines[0].text, /dropped: \d+ characters in one response/);
+  // An exception header over the cap: cut at a whole escape, said so, never throws
+  const exc = encodeURIComponent("Error: " + "é".repeat(20_000));
+  const text = decodeHeaderText(exc);
+  assert.ok(text.length < 8200, String(text.length));
+  assert.match(text, /\(\d+ characters\)$/);
+  assert.equal(decodeHeaderText("%E0%A4"), "%E0%A4", "garbage stays as it is");
+});
+
+await test("a secret cut in half by a line limit is masked", () => {
+  const v = "plainlookingvalue9876";
+  assert.equal(maskCutSecrets("key plainlooking... (2100 characters)", [v]), "key [secret]... (2100 characters)");
+  assert.equal(maskCutSecrets("xx plai... (cut: too long for one response)", [v]), "xx [secret]... (cut: too long for one response)");
+  assert.equal(maskCutSecrets("ends with pla... (99 characters)", [v]), "ends with pla... (99 characters)", "3 characters are too few to tell");
+  assert.equal(maskCutSecrets("no marker plainlooking", [v]), "no marker plainlooking");
+});
+
+await test("log text can't forge entries: continuation lines are indented", () => {
+  const out = formatLogLines([{ at: "2026-11-30T10:00:00.000Z", level: "log", status: null, text: "hi\n2026-11-30T10:00:01.000Z REQUEST   GET /admin 200 1ms" }]);
+  const lines = out.split("\n");
+  assert.equal(lines.length, 2);
+  assert.match(lines[1], /^    \| 2026/);
+});
+
+await test("late lines of a deleted or renamed app are dropped at flush", () => {
+  const { sql } = logDb();
+  const b = new AppLogBuffer();
+  b.add({ app: "gone", env: "production", at: Date.now(), level: "log", text: "late" });
+  b.add({ app: "here", env: "production", at: Date.now(), level: "log", text: "kept" });
+  b.flush(sql as any, Date.now(), (app) => app === "here");
+  assert.equal(count(sql, "gone", "production"), 0);
+  assert.equal(count(sql, "here", "production"), 1);
+});
+
 await test("masking: key formats, Bearer, key=value; ordinary text stays", () => {
   const cases: [string, string][] = [
     ["Authorization: Bearer abcdefghijklmnop123", "Authorization: [masked]"],
@@ -130,7 +173,10 @@ await test("masking: key formats, Bearer, key=value; ordinary text stays", () =>
     ['{"password":"hunter2!","user":"ann"}', '{"password":"[masked]","user":"ann"}'],
     ["https://x.example/cb?api_key=XYZ12345&ok=1", "https://x.example/cb?api_key=[masked]&ok=1"],
     ["jwt eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0In0.c2lnbmF0dXJlLXNpZw", "jwt [masked]"],
-    ["AKIAABCDEFGHIJKLMNOP", "[masked]"]
+    ["AKIAABCDEFGHIJKLMNOP", "[masked]"],
+    ["Cookie: sid=abc123; theme=dark", "Cookie: [masked]"],
+    ['{"set-cookie":"session=xyz789; Path=/; HttpOnly"}', '{"set-cookie":"[masked]"}'],
+    ["sessionid=QWERTY99&x=1", "sessionid=[masked]&x=1"]
   ];
   for (const [input, want] of cases) assert.equal(maskObviousSecrets(input), want, input);
   for (const plain of ["GET /api/items 200", "token count: 12", "user ann@example.com signed up", "skip this"]) assert.equal(maskObviousSecrets(plain), plain);
@@ -140,6 +186,8 @@ await test("request line: query values masked, path kept", () => {
   assert.equal(logPath("https://a.example/signup?email=ann@x.com&ref=tw"), "/signup?email=…&ref=…");
   assert.equal(requestLogText("post", "https://a.example/x?token=abc", 201, 12.4), "POST /x?token=… 201 12ms");
   assert.equal(logPath("https://a.example/"), "/");
+  assert.equal(logPath("https://a.example/reset/aB3dE5fG7hJ9kL1mN3pQ5rS7tU/done"), "/reset/[masked]/done");
+  assert.equal(logPath("https://a.example/blog/how-to-build-a-waitlist-in-2026"), "/blog/how-to-build-a-waitlist-in-2026", "a slug stays");
 });
 
 await test("capLine never leaves half a surrogate pair", () => {
@@ -335,7 +383,10 @@ await test("the company's own secret values (env.NAME) are masked in logs, also 
   try {
     await saveSecret(c.sql, "test-auth-secret", "c1", { name: "SHOP_KEY", value: "plainlookingvalue9876" });
     c.write("apps/booking/openpolsia.json", JSON.stringify({ secrets: ["SHOP_KEY"] }));
-    c.write("apps/booking/index.js", `export default { fetch(request, env) { console.log("key is " + env.SHOP_KEY); if (new URL(request.url).pathname === "/x") throw new Error("bad " + env.SHOP_KEY); return new Response("ok"); } };`);
+    c.write(
+      "apps/booking/index.js",
+      `export default { fetch(request, env) { console.log("key is " + env.SHOP_KEY); console.log("x".repeat(1990) + env.SHOP_KEY); if (new URL(request.url).pathname === "/x") throw new Error("bad " + env.SHOP_KEY); return new Response("ok"); } };`
+    );
     const out = await c.apps.deploy({ name: "booking" }, "acme");
     assert.ok(!out.error, String(out.error));
     await c.apps.serve("booking", "preview", req("/"));
@@ -345,6 +396,9 @@ await test("the company's own secret values (env.NAME) are masked in logs, also 
     assert.ok(!all.includes("plainlookingvalue9876"), all);
     assert.match(all, /key is \[secret SHOP_KEY\]/);
     assert.match(all, /Error: bad \[secret SHOP_KEY\]/);
+    // Cut at 2,000 characters in the sandbox: the half that is left is masked
+    assert.ok(!all.includes("plainlooki"), "no start of the key before a cut");
+    assert.match(all, /x\[secret\]\.\.\. \(2011 characters\)/);
   } finally {
     c.cleanup();
   }

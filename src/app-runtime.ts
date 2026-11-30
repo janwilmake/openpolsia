@@ -170,6 +170,13 @@ function __enc(line) {
 }
 function __takeLogs() {
   if (!__pending.length && !__dropped) return null;
+  // Exceptions go first, so they fit in this response's budget
+  if (__pending.some(function (l) { return l.l === "exception"; })) {
+    const exc = __pending.filter(function (l) { return l.l === "exception"; });
+    const rest = __pending.filter(function (l) { return l.l !== "exception"; });
+    __pending.length = 0;
+    for (const l of exc.concat(rest)) __pending.push(l);
+  }
   const parts = [];
   let size = 6;
   if (__dropped) {
@@ -207,7 +214,7 @@ function __withLogs(res) {
 function __crash(e) {
   let text = "Error";
   try { text = __str(e); } catch (x) {}
-  if (text.length > 4000) text = text.slice(0, 4000);
+  if (text.length > 4000) text = text.slice(0, 4000) + "... (" + text.length + " characters)";
   try { __push("exception", text); } catch (x) {}
   const res = new Response("This app ran into an error.", { status: 500, headers: { "content-type": "text/plain;charset=utf-8" } });
   __attachLogs(res);

@@ -86,6 +86,7 @@ import {
   decodeHeaderText,
   requestLogText,
   maskObviousSecrets,
+  maskCutSecrets,
   readAppLogs,
   clearAppLogs,
   parseSince,
@@ -865,7 +866,9 @@ export class CompanyApps {
    *  Bearer, password=...). */
   private async logMask(): Promise<(text: string) => string> {
     const secrets = await this.masker();
-    return (text) => maskObviousSecrets(secrets(text));
+    const values = this.maskCache?.values || [];
+    // Whole values first, then a value cut in half by a line limit
+    return (text) => maskObviousSecrets(maskCutSecrets(secrets(text), values));
   }
 
   /** Keep log lines of one app environment (masked), and hand them to
@@ -892,7 +895,7 @@ export class CompanyApps {
     if (this.logTimer) clearTimeout(this.logTimer);
     this.logTimer = null;
     try {
-      this.logBuffer.flush(this.sql);
+      this.logBuffer.flush(this.sql, Date.now(), (app) => !!this.app(app));
     } catch (e) {
       console.error("apps: log flush failed", String(e).slice(0, 200));
     }
