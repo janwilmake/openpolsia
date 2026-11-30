@@ -483,6 +483,7 @@ export default {
         (doPath === "/tasks" && request.method === "POST") ||
         doPath.startsWith("/inbound/") ||
         doPath === "/wake" ||
+        doPath.startsWith("/old-signups-export") ||
         doPath.startsWith("/app-serve") ||
         doPath.startsWith("/apps/") ||
         doPath.startsWith("/site-migrate") ||
