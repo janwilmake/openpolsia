@@ -226,6 +226,9 @@ export async function forwardToApp(request: Request, env: Env, target: AppTarget
   headers.set("x-app-url", request.url);
   headers.set("x-app-via", target.via);
   if (target.token) headers.set("x-app-preview-token", target.token);
+  // For analytics (the DO doesn't see request.cf)
+  const country = String((request as any).cf?.country || "");
+  if (/^[A-Z0-9]{2}$/.test(country)) headers.set("x-app-country", country);
   const stub = env.COMPANY_DO.get(env.COMPANY_DO.idFromName(target.companyId));
   return stub.fetch(
     new Request("https://do/app-serve", {
@@ -538,6 +541,10 @@ export interface ServedInfo {
   /** The visitor's request (full public URL, visitor headers) */
   request: Request;
   response: Response;
+  /** The visitor's country (two letters), when the edge knew it */
+  country?: string;
+  /** The app threw an uncaught exception (the response is the 500 page) */
+  exception?: boolean;
 }
 
 export interface AppsHostOptions {
@@ -587,7 +594,8 @@ export interface SignupSummary {
   recent: { email: string; created_at: string }[];
 }
 
-type ServeResult = { response: Response; error?: string; kind?: "static" | "worker" | null };
+/** exception: the app threw (counted in analytics) */
+type ServeResult = { response: Response; error?: string; kind?: "static" | "worker" | null; exception?: boolean };
 
 const SIGNUP_CACHE_MS = 60_000;
 
@@ -1226,6 +1234,7 @@ Current apps:${lines ? "\n" + lines : " (none yet: the website appears here afte
     const env: AppEnv = request.headers.get("x-app-env") === "preview" ? "preview" : "production";
     const via = request.headers.get("x-app-via") || "app-host";
     const rawUrl = request.headers.get("x-app-url") || "";
+    const country = request.headers.get("x-app-country") || undefined;
     if (!validAppName(name) || !/^https?:\/\//.test(rawUrl)) return notFound();
     const main = name === MAIN_APP;
     if (main) this.o.ensureMainApp?.();
@@ -1264,10 +1273,10 @@ Current apps:${lines ? "\n" + lines : " (none yet: the website appears here afte
       body: request.method === "GET" || request.method === "HEAD" ? undefined : request.body,
       redirect: "manual"
     });
-    const { response, kind } = await this.serve(name, env, appRequest);
+    const { response, kind, exception } = await this.serve(name, env, appRequest);
     const out = adjustHeaders(response, env === "preview" ? { "X-Robots-Tag": "noindex, nofollow" } : {});
     try {
-      this.o.onServed?.({ app: name, env, via, kind: kind ?? null, request: appRequest, response: out });
+      this.o.onServed?.({ app: name, env, via, kind: kind ?? null, request: appRequest, response: out, country, exception });
     } catch (e) {
       console.error("apps: onServed failed", String(e).slice(0, 200));
     }
@@ -1310,7 +1319,7 @@ Current apps:${lines ? "\n" + lines : " (none yet: the website appears here afte
     } catch (e) {
       const message = String((e as Error)?.stack || (e as Error)?.message || e).slice(0, 1000);
       await this.recordError(name, env, message);
-      return { response: page(500, "This app ran into an error", "Something went wrong in this app. Please try again later."), error: message, kind: v.kind };
+      return { response: page(500, "This app ran into an error", "Something went wrong in this app. Please try again later."), error: message, kind: v.kind, exception: true };
     }
   }
 

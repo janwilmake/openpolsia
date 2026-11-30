@@ -1,10 +1,9 @@
 // The Apps column of the dashboard: one card per app, the website (the main
 // app "site") first. Each card has the app's address, whether it is live,
 // its version (and Roll back), its own-domain panels (live and preview,
-// domain-panel.ts), and a
-// slot for its numbers (.app-analytics[data-app]): for the website the
-// 7-day visitors, page views and sign-ups, for other apps empty until
-// per-app analytics fill it.
+// domain-panel.ts), and its analytics panel (.app-analytics[data-app], see
+// analytics-panel.ts: the browser loads the numbers into it with
+// mountAnalyticsPanels).
 //
 // appsColumnHTML renders it on the server; APPS_SCRIPT holds the same
 // renderer for the browser (renderAppsColumn, used by refreshDashboard and
@@ -12,6 +11,7 @@
 // give the same HTML for the same input (scripts/check-dashboard.mjs).
 import { escapeHtml } from "../types";
 import { domainPanelsHTML, DOMAIN_PANELS_CLIENT } from "./domain-panel";
+import { analyticsPanelHost, ANALYTICS_PANEL_CSS, ANALYTICS_PANEL_SCRIPT } from "./analytics-panel";
 
 export const MAIN_APP = "site";
 
@@ -61,15 +61,6 @@ function domainsHTML(i: AppsColumnInput, app: any, exists: boolean, main: boolea
   return domainPanelsHTML({ companyId: i.companyId, app: name, eligible: i.eligible, inactive: i.inactive, cloudflare: i.cloudflare, production, preview, showProduction, showPreview });
 }
 
-function statsHTML(site: any): string {
-  const s = site || { visitors: 0, views: 0, signups: 0, referrers: [] };
-  const stat = (n: unknown, l: string) => `<div class="app-stat"><div class="app-stat-n">${e(Number(n) || 0)}</div><div class="app-stat-l">${l}</div></div>`;
-  const refs = (s.referrers || []).length
-    ? `<div class="item-meta">From: ${(s.referrers || []).map((r: any) => `${e(r.host)} (${e(r.n)})`).join(", ")}</div>`
-    : "";
-  return `<div class="app-stats">${stat(s.visitors, "visitors")}${stat(s.views, "page views")}${stat(s.signups, "sign-ups")}</div><div class="item-meta app-center">last 7 days</div>${refs}`;
-}
-
 function signupsHTML(i: AppsColumnInput, app: any): string {
   const s = (i.signups || {})[String(app.name)];
   if (s && s.recent && s.recent.length) {
@@ -112,8 +103,9 @@ function appCard(i: AppsColumnInput, a: any): string {
     : "";
   const notYet = !exists ? `<div class="item-meta">The AI builds your website and puts it here.</div>` : "";
   const domains = domainsHTML(i, a, exists, main);
-  const analytics = main
-    ? `<div class="section-item app-analytics"${attrs}>${statsHTML(i.site)}</div>`
+  // Its numbers (the website's also before it exists: its earlier visits)
+  const analytics = exists || main
+    ? `<div class="section-item app-analytics"${attrs}>${analyticsPanelHost(name, !!a.preview)}</div>`
     : `<div class="app-analytics"${attrs}></div>`;
   return `<div class="section app-card${main ? " app-main" : ""}"${attrs}><h3>${title}</h3>`
     + (address ? `<div class="section-item">${address}</div>` : "")
@@ -146,19 +138,14 @@ export const APPS_CSS = `
     .app-help code { word-break: break-all; }
     .app-error { color: #c0392b; }
     .app-muted { color: #999; }
-    .app-stats { display: flex; gap: 8px; text-align: center; }
-    .app-stat { flex: 1; }
-    .app-stat-n { font-size: 20px; font-weight: 700; }
-    .app-stat-l { font-size: 11px; color: #888; }
-    .app-center { text-align: center; }
     .app-signup { justify-content: space-between; flex-wrap: nowrap; font-size: 12px; }
     .app-signup-email { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-`;
+` + ANALYTICS_PANEL_CSS;
 
 /** Browser version of appsColumnHTML (ES5), plus the handlers of the Apps
- *  column. Uses COMPANY_ID, paintLocalTimes() and refreshDashboard() of the
- *  dashboard. APPS_STATE holds the last data. */
-export const APPS_SCRIPT = String.raw`
+ *  column and the analytics panel. Uses COMPANY_ID, paintLocalTimes() and
+ *  refreshDashboard() of the dashboard. APPS_STATE holds the last data. */
+export const APPS_SCRIPT = ANALYTICS_PANEL_SCRIPT + String.raw`
     var APPS_MAIN = 'site';
     function appsEsc(v) {
       return String(v == null ? '' : v).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
@@ -181,14 +168,6 @@ ${DOMAIN_PANELS_CLIENT}
       var showPreview = !!preview || (i.eligible && exists && !!app.preview);
       if (!showProduction && !showPreview) return '';
       return domainPanelsHTML({ companyId: i.companyId, app: name, eligible: i.eligible, inactive: i.inactive, cloudflare: i.cloudflare, production: production, preview: preview, showProduction: showProduction, showPreview: showPreview });
-    }
-    function appsStats(site) {
-      var e = appsEsc, s = site || { visitors: 0, views: 0, signups: 0, referrers: [] };
-      var stat = function(n, l) { return '<div class="app-stat"><div class="app-stat-n">' + e(Number(n) || 0) + '</div><div class="app-stat-l">' + l + '</div></div>'; };
-      var refs = (s.referrers || []).length
-        ? '<div class="item-meta">From: ' + (s.referrers || []).map(function(r) { return e(r.host) + ' (' + e(r.n) + ')'; }).join(', ') + '</div>'
-        : '';
-      return '<div class="app-stats">' + stat(s.visitors, 'visitors') + stat(s.views, 'page views') + stat(s.signups, 'sign-ups') + '</div><div class="item-meta app-center">last 7 days</div>' + refs;
     }
     function appsSignups(i, app) {
       var e = appsEsc, s = (i.signups || {})[String(app.name)];
@@ -230,8 +209,8 @@ ${DOMAIN_PANELS_CLIENT}
         : '';
       var notYet = !exists ? '<div class="item-meta">The AI builds your website and puts it here.</div>' : '';
       var domains = appsDomains(i, a, exists, main);
-      var analytics = main
-        ? '<div class="section-item app-analytics"' + attrs + '>' + appsStats(i.site) + '</div>'
+      var analytics = exists || main
+        ? '<div class="section-item app-analytics"' + attrs + '>' + anHost(name, !!a.preview) + '</div>'
         : '<div class="app-analytics"' + attrs + '></div>';
       return '<div class="section app-card' + (main ? ' app-main' : '') + '"' + attrs + '><h3>' + title + '</h3>'
         + (address ? '<div class="section-item">' + address + '</div>' : '')
@@ -262,6 +241,7 @@ ${DOMAIN_PANELS_CLIENT}
       var again = document.getElementById('apps-cards');
       if (!again) return;
       paintLocalTimes(again);
+      mountAnalyticsPanels(again);
     }
     function appRollback(el) {
       var app = el.getAttribute('data-app');

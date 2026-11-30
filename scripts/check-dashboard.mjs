@@ -53,7 +53,7 @@ const client = new Function(
    ${m.APPS_SCRIPT}
    ${m.EMAIL_BOX_SCRIPT}
    ${m.SIDE_PANEL_SCRIPT}
-   return { renderAppsColumn: renderAppsColumn, renderEmailBox: renderEmailBox, renderTasksPane: renderTasksPane, renderRoutinesPane: renderRoutinesPane, renderDocumentsPane: renderDocumentsPane };`
+   return { renderAnalyticsPanel: renderAnalyticsPanel, renderAppsColumn: renderAppsColumn, renderEmailBox: renderEmailBox, renderTasksPane: renderTasksPane, renderRoutinesPane: renderRoutinesPane, renderDocumentsPane: renderDocumentsPane };`
 )();
 
 const EVIL = `"><script>alert(1)</script><img src=x onerror=alert(2)>'`;
@@ -117,6 +117,34 @@ for (const [name, input] of Object.entries(cases)) {
 const main = m.appsColumnHTML(cases.everything);
 check("website card comes first", main.indexOf('data-app="site"') < main.indexOf('data-app="booking"'));
 check("analytics slot per app", ['site', 'booking', 'calc'].every((n) => main.includes(`app-analytics" data-app="${n}"`) || main.includes(`app-analytics" data-app="${n}"`)));
+// The analytics panel (analytics-panel.ts): one host per app, the
+// live/preview switch only for apps with a preview, and the website's
+// panel also before it exists
+check(
+  "analytics panel host per app",
+  main.includes('<div class="an-host" data-app="site" data-preview="1">') &&
+    main.includes('<div class="an-host" data-app="booking" data-preview="1">') &&
+    main.includes('<div class="an-host" data-app="calc" data-preview="0">')
+);
+check("analytics panel for the website placeholder", m.appsColumnHTML(cases["no apps yet (website placeholder)"]).includes('data-app="site" data-preview="0"'));
+check("no old 7-day numbers in the cards", !main.includes("app-stats") && !main.includes("last 7 days"));
+const day = (d, o = {}) => ({ day: d, views: 0, visitors: 0, forms: 0, ai: 0, bots: 0, e4: 0, e5: 0, exc: 0, ...o });
+const zero = { views: 0, visitors: 0, forms: 0, ai: 0, bots: 0, e4: 0, e5: 0, exc: 0 };
+const summary = {
+  app: "site", env: "production", days: 7, from: "2026-11-24", to: "2026-11-30",
+  totals: { ...zero, views: 40, visitors: 12, forms: 3, ai: 5, bots: 2, e4: 4, e5: 1, exc: 1 },
+  previous: { ...zero, views: 20, visitors: 6 },
+  series: ["24", "25", "26", "27", "28", "29", "30"].map((d, i) => day("2026-11-" + d, { visitors: i, views: 2 * i })),
+  hourly: [],
+  sources: [{ key: EVIL, n: 3 }], pages: [{ key: "/" + EVIL, n: 9 }], countries: [{ key: "NL", n: 4 }], forms: [{ key: "/signup" + EVIL, n: 3 }],
+  ai: [{ name: EVIL, what: EVIL, n: 5, pages: [{ path: EVIL, n: 2 }] }], bots: [{ key: EVIL, n: 2 }],
+  errors: [{ status: 404, path: EVIL, n: 4 }], exceptions: [{ key: EVIL, n: 1 }]
+};
+const panel = client.renderAnalyticsPanel(summary, { hasPreview: true });
+check("analytics panel escaping", !panel.includes("<script>alert") && !panel.includes("<img src=x") && !panel.includes(`"><script`), panel);
+check("analytics panel: chart, switches, lists", panel.includes("Visitors per day") && panel.includes('data-an-set="env"') && panel.includes('data-an-set="days"') && panel.includes("Read by AI"));
+const empty = client.renderAnalyticsPanel({ ...summary, totals: zero, sources: [], pages: [], countries: [], forms: [], ai: [], bots: [], errors: [], exceptions: [] }, {});
+check("analytics panel: empty state, no preview switch", empty.includes("No visits") && !empty.includes('data-an-set="env"'));
 
 check("domain panels in app cards", main.includes('class="domain-panel" data-company="c1" data-app="site" data-env="production"') && main.includes('data-app="booking" data-env="preview"'));
 check("not eligible: no preview panel", !m.appsColumnHTML(cases["not eligible"]).includes('data-env="preview"'));
