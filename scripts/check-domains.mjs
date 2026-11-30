@@ -1,7 +1,8 @@
 // Own-domain checks (no Cloudflare needed): node scripts/check-domains.mjs
 // Bundles scripts/domain-flow-test.ts (connect, the bare domain with www,
 // the domain page, Connect with Cloudflare with stubbed Cloudflare: replace,
-// keep, read-only Worker records, Try again, Cloudflare's own words, the
+// keep, read-only Worker records, Move to OpenPolsia (detach a Worker's
+// custom domains, attach them again on failure), Try again, Cloudflare's own words, the
 // ownership-proof attack, emails and release) and runs it with Node's
 // built-in SQLite as D1. DNS is real (DNS-over-HTTPS), so it needs internet.
 import { build } from "esbuild";

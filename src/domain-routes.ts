@@ -7,7 +7,8 @@
 //   DELETE /api/company/:id/domains/:app/:env
 //   POST   /api/company/:id/domains/:app/:env/bare      (DELETE: stop using it)
 //   POST   /api/company/:id/domains/:app/:env/share     -> {url, text}
-//   GET    /api/domains/cloudflare/start?company=&app=&env=
+//   GET    /api/domains/cloudflare/start?company=&app=&env=[&move=1&drop=<state>]
+//          (move: "Move to OpenPolsia", a sign-in with the Workers scope; drop: the waiting token to revoke)
 //   GET    /api/domains/cloudflare/callback
 //   GET    /api/domains/cloudflare/pending?state=       (what's in the way, or what Cloudflare said)
 //   POST   /api/domains/cloudflare/replace              {state, replace} -> {result, state?}
@@ -44,6 +45,7 @@ import {
   cloudflareConnectAvailable,
   confirmReplace,
   domainPageUrl,
+  dropWaiting,
   handleCallback,
   pendingInfo,
   retryConnect,
@@ -168,7 +170,10 @@ async function cloudflareRoutes(request: Request, env: Env, url: URL, auth: Auth
     if (!row) return back(company.id, "expired", app, domainEnv);
     // Only for domains whose nameservers are Cloudflare's (what the internet uses)
     if (!(await usesCloudflare(row.zone || row.hostname))) return back(company.id, "not_cloudflare", app, domainEnv);
-    return startConnect(env, session.user.id, row);
+    // "Move to OpenPolsia": the token that waited for Try again isn't needed anymore
+    const drop = url.searchParams.get("drop");
+    if (drop) await dropWaiting(env, session.user.id, drop);
+    return startConnect(env, session.user.id, row, { move: url.searchParams.get("move") === "1" });
   }
   if (p === "/api/domains/cloudflare/callback" && request.method === "GET") {
     // Even when the button is off for this user now, a state they started

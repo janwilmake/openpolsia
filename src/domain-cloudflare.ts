@@ -12,12 +12,12 @@
 //    to their own Cloudflare account as a pending zone, so having the zone
 //    alone proves nothing. Then look at the records at the website address
 //    and the bare domain. Records of ours are kept. A read-only record (a
-//    Worker's custom domain: Cloudflare manages it, meta.read_only) is never
-//    touched: that name is "locked" and the founder is told where to remove
-//    it. Any other A/AAAA/CNAME there is NOT replaced silently: the token
-//    goes into a new 10-minute state row (AES-GCM encrypted) and the founder
-//    sees what's there and decides (Replace, or Keep: then only the names
-//    that are free get ours).
+//    Worker's custom domain: Cloudflare manages it, meta.read_only) is
+//    "locked": the founder is asked whether to move it to OpenPolsia (see 5)
+//    or keep it. Any other A/AAAA/CNAME there is NOT replaced silently: the
+//    token goes into a new 10-minute state row (AES-GCM encrypted) and the
+//    founder sees what's there and decides (Replace, or Keep: then only the
+//    names that are free get ours).
 // 3. Create CNAME www -> fallback.openpolsia.com and CNAME @ -> the same
 //    (Cloudflare flattens it), DNS only, comment "OpenPolsia"; when
 //    replacing, the old record goes only right before ours is made, and comes
@@ -28,6 +28,19 @@
 //    Cloudflare's own words (cleaned, short) and "Try again": the token waits
 //    encrypted in a "retry" state row (10 minutes), so trying again needs no
 //    new sign-in; after that a new sign-in.
+// 5. "Move to OpenPolsia" (only when the founder picks it on a locked name):
+//    the waiting token is revoked and a new sign-in asks for one more scope,
+//    workers-scripts.write (Workers Scripts Write: list, detach and re-attach
+//    Workers Custom Domains). The first sign-in never asks for it. After the
+//    same zone checks, we list the account's Worker domains
+//    (GET /accounts/{account}/workers/domains, the account from the zone)
+//    and keep only those whose hostname is one of this setup's names in this
+//    zone. The founder sees them (hostname, Worker) in the replace question.
+//    On yes: detach (DELETE .../workers/domains/{id}), wait a few seconds at
+//    most for Cloudflare to remove its record, make ours; if ours fails, the
+//    Worker domain is attached again (PUT .../workers/domains, same
+//    hostname, Worker, environment, zone). What was there is kept with the
+//    token: sealed (AES-GCM) in the state row.
 // The token is never stored in plain text, logged or returned; it's revoked
 // (best effort) when the records are done or the state row expires.
 // OAuth access tokens are sent like API tokens (Authorization: Bearer) to
@@ -45,6 +58,14 @@ const TOKEN_URL = "https://dash.cloudflare.com/oauth2/token";
 const REVOKE_URL = "https://dash.cloudflare.com/oauth2/revoke";
 const API = "https://api.cloudflare.com/client/v4";
 const SCOPES = "zone.read dns.write";
+/** Only for "Move to OpenPolsia": Workers Scripts Write (Cloudflare's OAuth
+ *  scope id; Wrangler's own client calls it workers_scripts:write). The
+ *  OAuth client must list it among its scopes. */
+export const WORKERS_SCOPE = "workers-scripts.write";
+/** After detaching a Worker domain: look this many times, this far apart,
+ *  for its record to be gone (a few seconds at most), then make ours anyway. */
+const DETACH_TRIES = 6;
+const DETACH_WAIT_MS = 500;
 const STATE_TTL_MS = 10 * 60_000;
 
 /** Result codes in the redirect back to the domain page (the page has the words). */
@@ -257,8 +278,24 @@ interface Plan {
   /** Our records that are proxied (orange cloud): set to DNS only */
   unproxy: string[];
   conflicts: Conflict[];
-  /** Names with a read-only record (a Worker's custom domain): never touched */
+  /** Names with a read-only record we can't move: never touched */
   locked?: string[];
+  /** The token may manage Worker domains (the Move sign-in) */
+  move?: boolean;
+  /** The account of the zone (for the Worker domains API) */
+  accountId?: string;
+  /** Worker custom domains on our names, to move (founder's yes first) */
+  workers?: WorkerDomain[];
+}
+
+/** A Workers Custom Domain on one of our names: what we detach, and what we
+ *  attach again when making our record fails. */
+export interface WorkerDomain {
+  id: string;
+  hostname: string;
+  service: string;
+  environment?: string;
+  zone_id: string;
 }
 
 const isOurs = (r: DnsRecord) => r.type === "CNAME" && r.content.toLowerCase().replace(/\.$/, "") === CNAME_TARGET;
@@ -307,10 +344,17 @@ export async function usesCloudflare(hostname: string): Promise<boolean> {
 /** `withBare`: the bare domain is ours to point (added for this address);
  *  else only the website address is planned (a bare domain that was stopped
  *  or is in use elsewhere is never touched). */
-async function planRecords(token: string, row: DomainRow, withBare: boolean): Promise<{ ok: true; plan: Plan } | { ok: false; code: CfResultCode; error?: string }> {
+async function planRecords(
+  token: string,
+  row: DomainRow,
+  withBare: boolean,
+  /** The token may manage Worker domains: a locked name that is a Worker's
+   *  custom domain becomes movable (the founder still says yes first) */
+  move = false
+): Promise<{ ok: true; plan: Plan } | { ok: false; code: CfResultCode; error?: string }> {
   const live = await findZone(row.zone || row.hostname);
   const zone = live.zone;
-  const zones = await cfApi<{ id: string; name: string; status?: string; name_servers?: string[] }[]>(
+  const zones = await cfApi<{ id: string; name: string; status?: string; name_servers?: string[]; account?: { id?: string } }[]>(
     token,
     "GET",
     `/zones?name=${encodeURIComponent(zone)}&per_page=5`
@@ -323,7 +367,7 @@ async function planRecords(token: string, row: DomainRow, withBare: boolean): Pr
   if (!live.found || !zoneIsProof(z, live.nameservers)) return { ok: false, code: "zone_not_active" };
   const bare = withBare ? bareOf({ hostname: row.hostname, zone, env: row.env }) : null;
   const names = bare ? [row.hostname, bare] : [row.hostname];
-  const plan: Plan = { zoneId: z.id, zone, names, done: [], unproxy: [], conflicts: [], locked: [] };
+  const plan: Plan = { zoneId: z.id, zone, names, done: [], unproxy: [], conflicts: [], locked: [], move, accountId: z.account?.id ? String(z.account.id).slice(0, 64) : undefined };
   for (const name of names) {
     const recs = await cfApi<DnsRecord[]>(token, "GET", `/zones/${encodeURIComponent(z.id)}/dns_records?name=${encodeURIComponent(name)}&per_page=50`);
     if (!recs.ok) return { ok: false, code: recs.status === 401 ? "expired" : "failed", error: cleanCfMessage(recs.message) };
@@ -335,8 +379,8 @@ async function planRecords(token: string, row: DomainRow, withBare: boolean): Pr
       // Our CNAME plus a leftover A/AAAA can't both exist; nothing else to do
       continue;
     }
-    // A Worker's custom domain (read-only): not ours to replace, not even
-    // with the founder's yes. They remove it in Cloudflare first.
+    // A Worker's custom domain (read-only): its DNS record can't be touched.
+    // Only the Worker domains API can move it (the Move sign-in, below).
     if (atName.some((r) => isAddress(r) && isLockedRecord(r))) {
       plan.locked!.push(name);
       continue;
@@ -354,7 +398,54 @@ async function planRecords(token: string, row: DomainRow, withBare: boolean): Pr
       }
     }
   }
+  if (move && plan.locked!.length) {
+    const w = await workerDomainsOn(token, plan, plan.locked!);
+    if (!w.ok) return { ok: false, code: w.status === 401 ? "expired" : "failed", error: cleanCfMessage(w.message) };
+    plan.workers = w.result;
+    const moving = new Set(w.result.map((d) => d.hostname));
+    plan.locked = plan.locked!.filter((n) => !moving.has(n));
+  }
   return { ok: true, plan };
+}
+
+/** The Worker custom domains on exactly these names of this zone. Anything
+ *  else the account has is skipped, so it is never touched. */
+async function workerDomainsOn(token: string, plan: Plan, names: string[]): Promise<ApiResult<WorkerDomain[]>> {
+  const out: WorkerDomain[] = [];
+  if (!plan.accountId) return { ok: true, result: out };
+  for (const name of names) {
+    const q = new URLSearchParams({ hostname: name, zone_id: plan.zoneId });
+    const r = await cfApi<{ id?: unknown; hostname?: unknown; service?: unknown; environment?: unknown; zone_id?: unknown }[]>(
+      token,
+      "GET",
+      `/accounts/${encodeURIComponent(plan.accountId)}/workers/domains?${q}`
+    );
+    if (!r.ok) return r;
+    for (const d of r.result || []) {
+      if (String(d.hostname || "").toLowerCase() !== name || d.zone_id !== plan.zoneId || typeof d.id !== "string" || !d.id || typeof d.service !== "string") continue;
+      out.push({
+        id: d.id.slice(0, 64),
+        hostname: name,
+        service: d.service.slice(0, 100),
+        environment: typeof d.environment === "string" && d.environment ? d.environment.slice(0, 100) : undefined,
+        zone_id: plan.zoneId,
+      });
+    }
+  }
+  return { ok: true, result: out };
+}
+
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+/** After a Worker domain is detached: wait (a few seconds at most) until
+ *  no read-only address record is left at `name`. Then go on either way:
+ *  making our record says whether it's gone. */
+async function recordGone(token: string, zid: string, name: string): Promise<void> {
+  for (let i = 0; i < DETACH_TRIES; i++) {
+    const recs = await cfApi<DnsRecord[]>(token, "GET", `/zones/${zid}/dns_records?name=${encodeURIComponent(name)}&per_page=50`);
+    if (recs.ok && !recs.result.some((r) => String(r.name).toLowerCase() === name && isAddress(r) && isLockedRecord(r))) return;
+    await sleep(DETACH_WAIT_MS);
+  }
 }
 
 const ourRecord = (name: string) => ({ type: "CNAME", name, content: CNAME_TARGET, proxied: false, ttl: 1, comment: "OpenPolsia" });
@@ -378,8 +469,11 @@ async function applyPlan(env: Env, token: string, row: DomainRow, plan: Plan, mo
   const locked = new Set((plan.locked || []).map((n) => n.toLowerCase()));
   const out = (code: CfResultCode, error?: string): Applied => ({ code, error: error || undefined, locked: [...locked] });
   if (locked.has(row.hostname)) return out("worker_domain");
-  if (plan.conflicts.length && mode === "ask") return out("replace");
+  const workers = plan.workers || [];
+  if ((plan.conflicts.length || workers.length) && mode === "ask") return out("replace");
   const zid = encodeURIComponent(plan.zoneId);
+  const workersApi = `/accounts/${encodeURIComponent(plan.accountId || "")}/workers/domains`;
+  const onWorker = (name: string) => workers.filter((w) => w.hostname === name);
   for (const id of plan.unproxy || []) {
     const r = await cfApi(token, "PATCH", `/zones/${zid}/dns_records/${encodeURIComponent(id)}`, { proxied: false });
     if (!r.ok) return r.status === 401 ? out("expired") : out("records_failed", cleanCfMessage(r.message) || "Cloudflare refused the change.");
@@ -405,7 +499,7 @@ async function applyPlan(env: Env, token: string, row: DomainRow, plan: Plan, mo
   };
   // Free names first: nothing to undo there
   for (const name of names) {
-    if (ready.has(name) || inTheWay(name).length) continue;
+    if (ready.has(name) || inTheWay(name).length || onWorker(name).length) continue;
     const r = await cfApi(token, "POST", `/zones/${zid}/dns_records`, ourRecord(name));
     if (r.ok) {
       ready.add(name);
@@ -417,12 +511,26 @@ async function applyPlan(env: Env, token: string, row: DomainRow, plan: Plan, mo
   if (mode === "replace") {
     for (const name of names) {
       const old = inTheWay(name);
-      if (ready.has(name) || locked.has(name) || !old.length) continue;
+      const moving = onWorker(name);
+      if (ready.has(name) || locked.has(name) || (!old.length && !moving.length)) continue;
       // A CNAME can't sit next to other records with the same name, so the
-      // old ones go first; when ours then fails, they come back
+      // old ones go first (a Worker's domain: detached from the Worker);
+      // when ours then fails, they come back
       const deleted: Conflict[] = [];
+      const detached: WorkerDomain[] = [];
       let failure: { status: number; message: string } | null = null;
-      for (const c of old) {
+      for (const w of moving) {
+        const d = await cfApi(token, "DELETE", `${workersApi}/${encodeURIComponent(w.id)}`);
+        // 404: already gone (nothing of theirs to put back later)
+        if (d.ok) detached.push(w);
+        else if (d.status !== 404) {
+          failure = d;
+          break;
+        }
+      }
+      // Cloudflare removes the Worker's record itself, not always at once
+      if (failure === null && detached.length) await recordGone(token, zid, name);
+      for (const c of failure === null ? old : []) {
         const d = await cfApi(token, "DELETE", `/zones/${zid}/dns_records/${encodeURIComponent(c.id)}`);
         if (!d.ok && d.status !== 404) {
           failure = d;
@@ -432,12 +540,21 @@ async function applyPlan(env: Env, token: string, row: DomainRow, plan: Plan, mo
       }
       if (failure === null) {
         const r = await cfApi(token, "POST", `/zones/${zid}/dns_records`, ourRecord(name));
-        if (!r.ok) failure = r;
+        // Still the Worker's read-only record: say so plainly (not "locked":
+        // it was just detached, and is attached again below)
+        if (!r.ok) failure = detached.length && isLockedError(r.message) ? { status: r.status, message: "Cloudflare was still removing it from your Worker. Try again in a minute." } : r;
       }
       if (failure !== null) {
         for (const c of deleted) {
           const back = await cfApi(token, "POST", `/zones/${zid}/dns_records`, { type: c.type, name: c.name, content: c.content, proxied: !!c.proxied, ttl: c.ttl || 1 });
           if (!back.ok) console.log("cloudflare connect: putting an old record back failed", c.type);
+        }
+        for (const w of detached) {
+          const back = await cfApi(token, "PUT", workersApi, { hostname: w.hostname, service: w.service, zone_id: w.zone_id, ...(w.environment ? { environment: w.environment } : {}) });
+          if (!back.ok) {
+            console.log("cloudflare connect: attaching a Worker domain again failed", back.status, back.code);
+            failure = { status: failure.status, message: `We couldn't put ${w.hostname} back on your Worker ${w.service}: add it there again. ${failure.message}` };
+          }
         }
         const stop = refused(name, failure);
         if (stop) return stop;
@@ -515,8 +632,10 @@ export async function cleanupOAuthStates(env: Env): Promise<void> {
 
 // --- Routes ---
 
-/** GET /api/domains/cloudflare/start?company=&app= (the owner, checked by the caller). */
-export async function startConnect(env: Env, userId: string, row: DomainRow): Promise<Response> {
+/** GET /api/domains/cloudflare/start?company=&app=[&move=1] (the owner,
+ *  checked by the caller). `move`: the founder chose "Move to OpenPolsia",
+ *  so this sign-in also asks for the Workers scope. */
+export async function startConnect(env: Env, userId: string, row: DomainRow, opts: { move?: boolean } = {}): Promise<Response> {
   const verifier = randomB64(48);
   const challenge = await sha256(verifier);
   const state = await newState(env, {
@@ -528,13 +647,13 @@ export async function startConnect(env: Env, userId: string, row: DomainRow): Pr
     purpose: "authorize",
     verifier,
     token_enc: null,
-    data: null,
+    data: opts.move ? JSON.stringify({ move: true }) : null,
   });
   const q = new URLSearchParams({
     response_type: "code",
     client_id: env.CF_OAUTH_CLIENT_ID!,
     redirect_uri: redirectUri(env),
-    scope: SCOPES,
+    scope: opts.move ? `${SCOPES} ${WORKERS_SCOPE}` : SCOPES,
     state,
     code_challenge: challenge,
     code_challenge_method: "S256",
@@ -558,6 +677,8 @@ export async function handleCallback(env: Env, url: URL, userId: string): Promis
   if (!owner) return back("expired");
 
   let token: string | null = null;
+  /** The scopes Cloudflare granted, when it says (a founder may decline some) */
+  let granted: string[] | null = null;
   try {
     const res = await fetch(TOKEN_URL, {
       method: "POST",
@@ -571,15 +692,22 @@ export async function handleCallback(env: Env, url: URL, userId: string): Promis
         code_verifier: st.verifier || "",
       }),
     });
-    const data = (await res.json().catch(() => null)) as { access_token?: unknown } | null;
+    const data = (await res.json().catch(() => null)) as { access_token?: unknown; scope?: unknown } | null;
     if (res.ok && typeof data?.access_token === "string") token = data.access_token;
     else console.log("cloudflare oauth token exchange failed", res.status);
+    if (typeof data?.scope === "string") granted = data.scope.split(/[\s,]+/);
+    else if (Array.isArray(data?.scope)) granted = data.scope.map(String);
   } catch (e) {
     console.log("cloudflare oauth token exchange failed", String(e).slice(0, 80));
   }
   if (!token) return back("token_failed");
 
-  const o = await proceed(env, st, token, { mode: "ask" });
+  // The Move sign-in: Worker domains only when the scope was granted
+  let move = false;
+  try {
+    move = JSON.parse(st.data || "{}")?.move === true && (granted === null || granted.includes(WORKERS_SCOPE));
+  } catch {}
+  const o = await proceed(env, { ...st, move }, token, { mode: "ask" });
   return back(o.result, o.state);
 }
 
@@ -592,13 +720,41 @@ export interface CfOutcome {
   error?: string;
   /** Names attached to a Worker (read-only records) */
   locked?: string[];
+  /** false: the token could already manage Worker domains, so "Move to
+   *  OpenPolsia" would not help (not a Worker's custom domain, or the
+   *  founder declined the scope) */
+  canMove?: boolean;
 }
 
 type Ctx = Pick<StateRow, "user_id" | "company_id" | "app_name" | "env" | "hostname"> & {
   /** The deadline of the token's first wait: a question or a Try again
    *  never holds the token longer than 10 minutes in all */
   deadline?: string;
+  /** The token may manage Worker domains (the Move sign-in) */
+  move?: boolean;
 };
+
+/** A plan as kept in a state row: the Worker domains sealed (AES-GCM, like
+ *  the token), so what we may detach and attach again isn't stored openly. */
+async function sealPlan(env: Env, plan: Plan): Promise<unknown> {
+  if (!plan.workers?.length) return plan;
+  const { workers, ...rest } = plan;
+  return { ...rest, workers_enc: await encryptToken(env, JSON.stringify(workers)) };
+}
+async function openPlan(env: Env, data: string | null): Promise<Plan | null> {
+  try {
+    const p = JSON.parse(data || "") as Plan & { workers_enc?: string };
+    if (p.workers_enc) {
+      const w = await decryptToken(env, p.workers_enc);
+      if (!w) return null;
+      p.workers = JSON.parse(w) as WorkerDomain[];
+      delete p.workers_enc;
+    }
+    return p;
+  } catch {
+    return null;
+  }
+}
 
 /** With the founder's token: plan (unless the plan is given), make the
  *  records, and either keep the token for the next question (replace, or a
@@ -630,11 +786,11 @@ async function proceed(env: Env, ctx: Ctx, token: string, opts: { plan?: Plan; m
     let plan = opts.plan;
     if (!plan) {
       // The bare domain only when it's ours to point (added for this address)
-      const p = await planRecords(token, row, !!(await getAlias(env.DB, row.hostname)));
+      const p = await planRecords(token, row, !!(await getAlias(env.DB, row.hostname)), !!ctx.move);
       // Cloudflare refused to show the zone or its records: its own words,
       // and Try again with the same token (a zone problem needs a new sign-in)
       if (!p.ok && p.code === "failed") {
-        const state = await wait("retry", { result: "failed", error: p.error || null, locked: [] });
+        const state = await wait("retry", { result: "failed", error: p.error || null, locked: [], move: !!ctx.move });
         return { result: "failed", state, error: p.error };
       }
       if (!p.ok) return { result: p.code };
@@ -642,10 +798,10 @@ async function proceed(env: Env, ctx: Ctx, token: string, opts: { plan?: Plan; m
     }
     const applied = await applyPlan(env, token, row, plan, opts.mode);
     // Ask first. The token waits (encrypted) for at most 10 minutes.
-    if (applied.code === "replace") return { result: "replace", state: await wait("replace", plan) };
+    if (applied.code === "replace") return { result: "replace", state: await wait("replace", await sealPlan(env, plan)) };
     if (RETRYABLE.has(applied.code)) {
-      const state = await wait("retry", { result: applied.code, error: applied.error || null, locked: applied.locked });
-      return { result: applied.code, state, error: applied.error, locked: applied.locked };
+      const state = await wait("retry", { result: applied.code, error: applied.error || null, locked: applied.locked, move: !!ctx.move });
+      return { result: applied.code, state, error: applied.error, locked: applied.locked, canMove: !ctx.move };
     }
     return { result: applied.code };
   } finally {
@@ -659,21 +815,41 @@ export async function pendingInfo(
   env: Env,
   userId: string,
   state: string
-): Promise<{ purpose: "replace" | "retry"; hostname: string; conflicts: Conflict[]; locked: string[]; result?: CfResultCode; error?: string | null } | null> {
+): Promise<{
+  purpose: "replace" | "retry";
+  hostname: string;
+  conflicts: Conflict[];
+  locked: string[];
+  /** Worker custom domains we'd move (replace): the name and the Worker */
+  workers?: { hostname: string; service: string }[];
+  result?: CfResultCode;
+  error?: string | null;
+  canMove?: boolean;
+} | null> {
   const st = (await peekState(env, state, "replace", userId)) || (await peekState(env, state, "retry", userId));
   if (!st) return null;
   try {
     if (st.purpose === "replace") {
-      const plan = JSON.parse(st.data || "{}") as Plan;
+      const plan = await openPlan(env, st.data);
+      if (!plan) return null;
       return {
         purpose: "replace",
         hostname: st.hostname,
         conflicts: (plan.conflicts || []).map(({ type, name, content }) => ({ id: "", type, name, content })),
         locked: plan.locked || [],
+        workers: (plan.workers || []).map(({ hostname, service }) => ({ hostname, service })),
       };
     }
-    const d = JSON.parse(st.data || "{}") as { result?: CfResultCode; error?: string | null; locked?: string[] };
-    return { purpose: "retry", hostname: st.hostname, conflicts: [], locked: d.locked || [], result: d.result || "records_failed", error: d.error ? cleanCfMessage(d.error) : null };
+    const d = JSON.parse(st.data || "{}") as { result?: CfResultCode; error?: string | null; locked?: string[]; move?: boolean };
+    return {
+      purpose: "retry",
+      hostname: st.hostname,
+      conflicts: [],
+      locked: d.locked || [],
+      result: d.result || "records_failed",
+      error: d.error ? cleanCfMessage(d.error) : null,
+      canMove: !d.move,
+    };
   } catch {
     return null;
   }
@@ -705,14 +881,12 @@ async function takeWaiting(env: Env, userId: string, state: string, purpose: "re
 export async function confirmReplace(env: Env, userId: string, state: string, replace: boolean, allowed: CfAllowed): Promise<CfOutcome> {
   const w = await takeWaiting(env, userId, state, "replace", allowed);
   if (!w) return { result: "expired" };
-  let plan: Plan;
-  try {
-    plan = JSON.parse(w.st.data || "") as Plan;
-  } catch {
+  const plan = await openPlan(env, w.st.data);
+  if (!plan) {
     await revokeToken(env, w.token);
     return { result: "failed" };
   }
-  return proceed(env, { ...w.st, deadline: w.st.expires_at }, w.token, { plan, mode: replace ? "replace" : "keep" });
+  return proceed(env, { ...w.st, deadline: w.st.expires_at, move: !!plan.move }, w.token, { plan, mode: replace ? "replace" : "keep" });
 }
 
 /** POST /api/domains/cloudflare/retry {state}: "Try again" after Cloudflare
@@ -723,5 +897,17 @@ export async function confirmReplace(env: Env, userId: string, state: string, re
 export async function retryConnect(env: Env, userId: string, state: string, allowed: CfAllowed): Promise<CfOutcome> {
   const w = await takeWaiting(env, userId, state, "retry", allowed);
   if (!w) return { result: "expired" };
-  return proceed(env, { ...w.st, deadline: w.st.expires_at }, w.token, { mode: "ask" });
+  let move = false;
+  try {
+    move = JSON.parse(w.st.data || "{}")?.move === true;
+  } catch {}
+  return proceed(env, { ...w.st, deadline: w.st.expires_at, move }, w.token, { mode: "ask" });
+}
+
+/** "Move to OpenPolsia" starts a new sign-in (with the Workers scope): the
+ *  token waiting for Try again (this founder's) is revoked right away. */
+export async function dropWaiting(env: Env, userId: string, state: string): Promise<void> {
+  const st = await takeState(env, state, "retry", userId);
+  const token = st?.token_enc ? await decryptToken(env, st.token_enc) : null;
+  if (token) await revokeToken(env, token);
 }
