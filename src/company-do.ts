@@ -52,16 +52,17 @@ import { SECRET_TABLE_SQL, listSecrets, saveSecret, deleteSecret, closeSecretReq
 import { NET_LOG_TABLE_SQL, DOC_REV_SQL, recentNetLog } from "./bash-routes";
 import { GROWTH_ROUTINE, addGrowthRoutine, growthRunContext, trialOrPaidOnly } from "./growth";
 import { filesSummary, cleanupFiles, cleanupPrefix } from "./files";
+import { stripeCardActions } from "./stripe-tools";
 
 const FILES_CACHE_MS = 30_000;
 
 const WEEKLY_UPDATE_TITLE = "Weekly update for the founder";
 const WEEKLY_UPDATE_DESCRIPTION = `Send the founder a short update email from the company address to the founder's email address. First propose the actions of point 4 as cards (proposeCard; check listCards so you don't repeat cards that are still waiting), then write the email. Include:
 1. Lead with growth: the latest week of the document "Growth log" (the Weekly growth routine writes it a few hours earlier), in one or two lines: "Tried X, result Y". Then, if cards are waiting for the founder, "You have N things waiting for you" (N = the number of cards waiting, including the new ones), name each in one line, and link to their dashboard.
-2. Results of the last 7 days, only from real numbers: getAnalytics (range 7d) for the website (app "site") and each live app (visitors, the top sources and pages, form submissions, which AI crawlers read it, and pages that gave visitors errors, such as 404s worth fixing), compared with the week before; queryAppDb for new sign-ups of apps that save them. Keep it to a few lines. When there was no traffic, say so in one line and suggest how to get the first visitors; never invent or estimate numbers.
+2. Results of the last 7 days, only from real numbers: getAnalytics (range 7d) for the website (app "site") and each live app (visitors, the top sources and pages, form submissions, which AI crawlers read it, and pages that gave visitors errors, such as 404s worth fixing), compared with the week before; queryAppDb for new sign-ups of apps that save them; payments and revenue with stripeStatus. Keep it to a few lines. When there was no traffic, say so in one line and suggest how to get the first visitors; never invent or estimate numbers.
 3. What you did since the last update, in a few bullets.
 4. One to three things the founder can do this week in under 15 minutes each, each as a ready-to-use card: a post with the exact text (kind post) or a decision only they can make (decision).
-5. If the website has sign-ups but no way to pay yet, propose a concrete pre-order offer (what the buyer gets, when, for how much) as a decision card, and ask the founder for a payment link.
+5. If the website has sign-ups but no way to pay yet, propose a concrete pre-order offer (what the buyer gets, when, for how much) as a decision card; once the founder agrees, build the checkout with OpenPolsia's payments (see Payments).
 Keep it short and specific, and end with a link to their dashboard: https://openpolsia.com/dashboard
 This weekly task runs while the company has an active trial or subscription; the founder can change or delete it.`;
 
@@ -775,7 +776,12 @@ export class CompanyDO extends DurableObject<Env> {
         typeof b.answer === "string" ? b.answer : undefined,
         // Founder-only card actions (payload._action): only this handler,
         // the founder's own decision, passes them
-        { ...this.apps.cardActions(), ...repoCardActions(await this.repoCtx(request)) }
+        {
+          ...this.apps.cardActions(),
+          ...repoCardActions(await this.repoCtx(request)),
+          // Live payments: an approved request runs once; Stripe's verification opens (stripe-tools.ts)
+          ...stripeCardActions({ env: this.env, companyId: async () => ((await this.ctx.storage.get("companyId")) as string) || this.ctx.id.toString(), stripe: this.apps.stripe })
+        }
       );
       if ("error" in out) {
         if (out.card) this.notifySSE("update", { type: "card" });

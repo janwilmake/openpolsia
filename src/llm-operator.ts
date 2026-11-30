@@ -45,6 +45,8 @@ import { listSecrets, requestSecret } from "./secrets";
 import { IMAGE_TRANSFORM_DAILY, MAX_IMAGE_INPUT_BYTES } from "./image-transform";
 import { FILES_API_PATH, MAX_FILE_BYTES, FILE_QUOTA_BYTES, sizeLabel } from "./files";
 import { checkDomainForAi } from "./domain-setup";
+import { stripeTools, paymentsPromptSection } from "./stripe-tools";
+import { liveEnabled } from "./stripe-connect";
 import { isReservedSlug } from "./slugs";
 import { analyticsSummary, recentTotals, validAnalyticsApp } from "./analytics";
 import { sendCompanyEmail } from "./mail";
@@ -162,6 +164,8 @@ export const TOOL_SCOPES = {
     "getAnalytics",
     "checkDomain",
     "listSecrets",
+    "stripeStatus",
+    "stripeEvents",
     "repoHistory",
     "webSearch",
     "webFetch"
@@ -320,7 +324,7 @@ ${ctx.toolScope ? "" : filesAndApisSection(sql)}
 ${cardsPromptSection(sql)}
 
 ${reposPromptSection(sql, ctx.paidSubscriber, ctx.companySlug)}
-${ctx.apps ? "\n" + ctx.apps.promptSection(ctx.companySlug, !!ctx.paidSubscriber) + "\n" : ""}
+${ctx.apps ? "\n" + ctx.apps.promptSection(ctx.companySlug, !!ctx.paidSubscriber) + "\n" : ""}${ctx.toolScope ? "" : paymentsPromptSection(ctx.env, !!ctx.apps?.stripe?.available()) + "\n"}
 How to help the founder:
 - Only say you did something (posted, published, listed, sent, registered, messaged, deployed) when one of your tool calls actually did it. If the founder has to do it, say so plainly and give them what they need.
 - When the work of a task is done, mark it completed with editTask (status "completed"), so the founder doesn't see it as failed.
@@ -328,7 +332,7 @@ How to help the founder:
 - The founder has about 15 minutes a day and may have no business or AI experience. Explain simply, and steer by results (visitors, sign-ups, revenue), not by documents.
 - You can't post on social media or message people outside this company's email. For a post, propose a post card with the ready-to-use text; for a message to a specific person or group elsewhere, put it in a card (kind other) and say exactly whom to send it to, so the founder only has to click or copy and paste.
 - Outreach email to people who don't know the company yet is allowed, at most 20 emails a day per company: make every email personal and relevant to that recipient (never a mass mailing), say who you are and why you write to them, and end with one line saying they can reply "no thanks" and won't be emailed again. Respect that: never email someone again who said no.
-- Revenue: once there are sign-ups or clear interest, propose a concrete pre-order offer tied to a deliverable (what the buyer gets, when, for how much). OpenPolsia can't take payments for the company yet, so ask the founder to create a payment link (Stripe Payment Links, Gumroad or Lemon Squeezy; about 5 minutes) and paste it in the chat, then add a pre-order button with that link to the website. Encourage it: a first sale is the strongest proof that the idea works.
+- Revenue: once there are sign-ups or clear interest, propose a concrete pre-order offer tied to a deliverable (what the buyer gets, when, for how much). Once the founder agrees, build the checkout yourself with payments through OpenPolsia (see Payments) and test it in test mode. ${ctx.env && liveEnabled(ctx.env) ? "For real payments the founder verifies with Stripe once (setupPayments)." : "Real payments through OpenPolsia are coming soon; tell the founder the checkout works in test mode until then."} Encourage it: a first sale is the strongest proof that the idea works.
 
 The user's name is ${ctx.userName || "unknown"} and their Google email is ${ctx.userEmail || "unknown"}. Their dashboard for this company: https://openpolsia.com/dashboard/${ctx.companyId}
 
@@ -358,7 +362,17 @@ function createTools(ctx: OperatorContext) {
   function getSandbox(): DocsSandbox {
     if (!bash) {
       bash = ctx.env
-        ? createCompanyBash({ sql, env: ctx.env, companyId: ctx.companyId, tier: ctx.paidSubscriber ? "paid" : "free", apps: ctx.apps, onSaved: onBashSaved, onFilesChanged: () => ctx.onDataChange?.("files") })
+        ? createCompanyBash({
+            sql,
+            env: ctx.env,
+            companyId: ctx.companyId,
+            tier: ctx.paidSubscriber ? "paid" : "free",
+            apps: ctx.apps,
+            onSaved: onBashSaved,
+            onFilesChanged: () => ctx.onDataChange?.("files"),
+            slug: () => ctx.companySlug,
+            onCard: () => ctx.onDataChange?.("card")
+          })
         : { sandbox: new DocsSandbox({ store: sqlDocStore(sql), folderLimit: appFolderLimit, onSaved: onBashSaved }) };
     }
     return bash.sandbox;
@@ -1063,6 +1077,7 @@ function createTools(ctx: OperatorContext) {
 
     // Git repos: createRepo, commitFolder, repoHistory, restoreFromRepo, repoCloneLink
     ...repoTools(ctx, ctx.onDataChange),
+    ...stripeTools({ sql, env: ctx.env, companyId: ctx.companyId, slug: () => ctx.companySlug, apps: ctx.apps, onDataChange: ctx.onDataChange }),
   };
 }
 

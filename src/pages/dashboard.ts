@@ -6,6 +6,7 @@ import { emailBoxHTML, EMAIL_BOX_SCRIPT } from "./email-box";
 import { REPOS_CSS, REPOS_SCRIPT } from "./repos";
 import { sidePanelHTML, SIDE_PANEL_CSS, SIDE_PANEL_SCRIPT } from "./side-panel";
 import { secretsHTML, SECRETS_CSS, SECRETS_SCRIPT } from "./secrets-card";
+import { paymentsHTML, PAYMENTS_CSS, PAYMENTS_SCRIPT } from "./payments-panel";
 
 const NEEDS_YOU_EMPTY = `<div class="section needs-you needs-you-empty"><h3>Needs you</h3><div class="section-item pane-empty">Nothing needs you right now. When the AI prepares a post, an email reply or a decision for you, it shows up here.</div></div>`;
 
@@ -157,6 +158,7 @@ export function dashboardHTML(
               </div>` : ''}
               ${appsColumnHTML(appsInput!)}
       </div>
+      <div class="mid-box" id="payments-box">${paymentsHTML(companyData.payments, selectedCompany.id)}</div>
       <div class="mid-box" id="secrets-box">${secretsHTML(companyData.secrets)}</div>
     </section>`
       : `<p class="empty">No companies yet. <a href="/new">Create your first company</a></p>`;
@@ -671,6 +673,7 @@ ${MARKDOWN_CSS}
 ${NEEDS_YOU_CSS}
 ${REPOS_CSS}
 ${SECRETS_CSS}
+${PAYMENTS_CSS}
 ${APPS_CSS}
 ${SIDE_PANEL_CSS}
     .inactive-banner { flex: none; display: flex; align-items: center; justify-content: space-between; gap: 12px 20px; flex-wrap: wrap; padding: 10px 24px; background: #fff4e5; color: #5c3b00; border-bottom: 1px solid #f0d9b5; font: 13px/1.5 -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif; }
@@ -1189,6 +1192,8 @@ ${EMAIL_BOX_SCRIPT}
 ${REPOS_SCRIPT}
     // --- Secrets (API keys for the AI's bash) ---
 ${SECRETS_SCRIPT}
+    // --- Payments (payments-panel.ts) ---
+${PAYMENTS_SCRIPT}
     // --- Left panel: Tasks | Routines | Documents ---
 ${SIDE_PANEL_SCRIPT}
     var NEEDS_YOU_EMPTY = ${JSON.stringify(NEEDS_YOU_EMPTY)};
@@ -1222,6 +1227,16 @@ ${SIDE_PANEL_SCRIPT}
             cards.innerHTML = billingCardHtml + renderAppsColumn(appsInput());
             paintLocalTimes(cards);
             mountAnalyticsPanels(cards);
+          }
+          // Payments, keeping the country the founder picked
+          var payBox = document.getElementById('payments-box');
+          if (payBox && data.payments !== undefined) {
+            var paySel = document.getElementById('pay-country');
+            var payPicked = paySel ? paySel.value : null;
+            payBox.innerHTML = renderPayments(data.payments);
+            var paySel2 = document.getElementById('pay-country');
+            if (paySel2 && payPicked) paySel2.value = payPicked;
+            paintLocalTimes(payBox);
           }
         });
     }

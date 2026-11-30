@@ -74,20 +74,36 @@ function cardHTML(c: any): string {
     const del = p._action === "delete_app";
     // Put an app's live database back to a restore point (apps.ts)
     const restore = p._action === "restore_app_db";
+    // A live Stripe request the AI wants to send (stripe-tools.ts)
+    const liveRequest = p._action === "stripe_live_request";
     const confirm = del
       ? ' data-confirm="Delete this app and everything it stored? This can\'t be undone."'
       : restore
         ? ' data-confirm="Put the live database back? Everything saved since that script ran is lost."'
-        : "";
+        : liveRequest
+          ? ' data-confirm="Send this to your live Stripe account? It uses real money or real prices."'
+          : "";
     inner = c.status === "sending"
       ? `${payloadHTML(p)}<div class="item-meta card-sending">Working…</div>`
-      : `${payloadHTML(p)}<div class="card-actions">${btn(c.id, "approve", del ? "Delete" : restore ? "Restore" : p._action === "allow_script_without_undo" ? "Allow" : "Put live", true, confirm)}${btn(c.id, "reject", "Reject")}</div>`;
+      : `${payloadHTML(p)}<div class="card-actions">${btn(c.id, "approve", actionLabel(p._action), true, confirm)}${btn(c.id, "reject", p._action === "stripe_onboard" ? "Not now" : "Reject")}</div>`;
   } else {
     inner = `${payloadHTML(p)}<div class="card-edit" id="card-edit-${id}" style="display:none"><textarea class="card-input" id="card-text-${id}" data-card-input rows="4">${escapeHtml(String(c.body || ""))}</textarea></div>
       <textarea class="card-input" id="card-answer-${id}" data-card-input rows="2" placeholder="Your answer (optional)"></textarea>
       <div class="card-actions">${btn(c.id, "approve", "Approve", true)}${btn(c.id, "edit", "Edit")}${btn(c.id, "reject", "Reject")}</div>`;
   }
   return `<div class="section-item card-item" id="card-${id}" data-kind="${escapeHtml(String(c.kind))}"><strong>${escapeHtml(String(c.title))}</strong>${origin}${body}${inner}<div class="card-error" id="card-error-${id}" style="display:none"></div>${error}</div>`;
+}
+
+/** The approve button of a founder-only card. */
+function actionLabel(action: string): string {
+  const labels: Record<string, string> = {
+    delete_app: "Delete",
+    restore_app_db: "Restore",
+    allow_script_without_undo: "Allow",
+    stripe_live_request: "Approve",
+    stripe_onboard: "Verify with Stripe"
+  };
+  return labels[action] || "Put live";
 }
 
 const isOpen = (c: any) => c.status === "pending" || c.status === "sending";
@@ -136,6 +152,10 @@ export const NEEDS_YOU_SCRIPT = String.raw`
     function cardEsc(s) {
       return String(s == null ? '' : s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
     }
+    function cardActionLabel(a) {
+      var labels = { delete_app: 'Delete', restore_app_db: 'Restore', allow_script_without_undo: 'Allow', stripe_live_request: 'Approve', stripe_onboard: 'Verify with Stripe' };
+      return labels[a] || 'Put live';
+    }
     function cardShort(s, n) { s = String(s || ''); return s.length > n ? s.slice(0, n) + '…' : s; }
     function cardBtn(id, action, label, primary, extra) {
       return '<button type="button" class="card-btn' + (primary ? ' card-btn-primary' : '') + '" data-card="' + cardEsc(id) + '" data-action="' + action + '" onclick="cardAction(this)"' + (extra || '') + '>' + label + '</button>';
@@ -181,14 +201,17 @@ export const NEEDS_YOU_SCRIPT = String.raw`
       } else if (p._action) {
         var del = p._action === 'delete_app';
         var restore = p._action === 'restore_app_db';
+        var liveRequest = p._action === 'stripe_live_request';
         var confirm = del
           ? ' data-confirm="Delete this app and everything it stored? This can&#39;t be undone."'
           : restore
             ? ' data-confirm="Put the live database back? Everything saved since that script ran is lost."'
-            : '';
+            : liveRequest
+              ? ' data-confirm="Send this to your live Stripe account? It uses real money or real prices."'
+              : '';
         inner = c.status === 'sending'
           ? cardPayload(p) + '<div class="item-meta card-sending">Working…</div>'
-          : cardPayload(p) + '<div class="card-actions">' + cardBtn(c.id, 'approve', del ? 'Delete' : restore ? 'Restore' : p._action === 'allow_script_without_undo' ? 'Allow' : 'Put live', true, confirm) + cardBtn(c.id, 'reject', 'Reject') + '</div>';
+          : cardPayload(p) + '<div class="card-actions">' + cardBtn(c.id, 'approve', cardActionLabel(p._action), true, confirm) + cardBtn(c.id, 'reject', p._action === 'stripe_onboard' ? 'Not now' : 'Reject') + '</div>';
       } else {
         inner = cardPayload(p) + '<div class="card-edit" id="card-edit-' + id + '" style="display:none"><textarea class="card-input" id="card-text-' + id + '" data-card-input rows="4">' + cardEsc(c.body) + '</textarea></div>'
           + '<textarea class="card-input" id="card-answer-' + id + '" data-card-input rows="2" placeholder="Your answer (optional)"></textarea>'
@@ -342,6 +365,8 @@ export const NEEDS_YOU_SCRIPT = String.raw`
           if (!res.ok) { setCardBusy(id, false); repoCardIdle(btn); cardError(id, (res.j && res.j.error) || 'Something went wrong, please try again.'); return; }
           if (path === 'edit') { var ta = document.getElementById('card-text-' + id); if (ta) ta.defaultValue = ta.value; setCardEditing(id, false); }
           if (res.j && res.j.link) repoShowLink(res.j.link);
+          // Stripe's verification (setupPayments): the founder goes there now
+          if (res.j && typeof res.j.url === 'string' && /^https:\/\/connect\.stripe\.com\//.test(res.j.url)) { window.location.href = res.j.url; return; }
           refreshDashboard();
         })
         .catch(function() { setCardBusy(id, false); repoCardIdle(btn); cardError(id, 'Network error, please try again.'); });

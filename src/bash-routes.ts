@@ -8,7 +8,10 @@
 //   https://stripe.openpolsia.com/v1/...          in-process, Stripe's API for
 //                                                  this company (stripe-proxy.ts);
 //                                                  $STRIPE_KEY is a test key
-//                                                  sent only there
+//                                                  sent only there; with live
+//                                                  payments on, $STRIPE_LIVE_KEY
+//                                                  (money-moving calls wait for
+//                                                  the founder, stripe-tools.ts)
 //   the company's own apps (<slug>.openpolsia.com, <app>--<slug>...,
 //     previews with their token, its own domains)  in-process, not counted
 //     as visits
@@ -32,9 +35,9 @@ import { handleImageTransform, IMAGE_TRANSFORM_PATH } from "./image-transform";
 import { handleFilesApi, FILES_API_PATH } from "./files";
 import { parseAppHost, resolveAppHost, forwardToApp, MAIN_APP, MAX_APP_BYTES, MAX_APP_FILES, MAX_MAIN_APP_BYTES, MAX_MAIN_APP_FILES, type AppTarget, type CompanyApps } from "./apps";
 import { getDomainByHostname, isServable, targetOf } from "./domains";
-import { STRIPE_API_HOST } from "./stripe-connect";
-import { handleStripeApi } from "./stripe-proxy";
-import { AI_HOLDER } from "./stripe-apps";
+import { STRIPE_API_HOST, liveEnabled } from "./stripe-connect";
+import { AI_HOLDER, AI_LIVE_HOLDER } from "./stripe-apps";
+import { aiStripeHandler } from "./stripe-tools";
 
 export const NET_LOG_KEEP = 500;
 
@@ -199,6 +202,10 @@ export interface CompanyBashOptions {
   onSaved?: (files: SavedFile[]) => void;
   /** Company files changed through the files API (the dashboard refreshes) */
   onFilesChanged?: () => void;
+  /** The company slug now (cards for live payments the founder approves) */
+  slug?: () => string;
+  /** A card was added (the dashboard refreshes) */
+  onCard?: () => void;
 }
 
 export interface CompanyBash {
@@ -219,11 +226,16 @@ export function createCompanyBash(o: CompanyBashOptions): CompanyBash {
   // secret of that name (added before) stays the founder's.
   const stripe = apps?.stripe?.available() && !secrets.some((s) => s.name === "STRIPE_KEY") ? apps.stripe : null;
   if (stripe) secrets.push({ name: "STRIPE_KEY", placeholder: makePlaceholder("STRIPE_KEY", suffix), onlyRoute: "stripe", onlyHost: `https://${STRIPE_API_HOST}` });
+  // $STRIPE_LIVE_KEY: while live payments are on (made once the founder has a live account)
+  const live = !!stripe && liveEnabled(env);
+  if (live) secrets.push({ name: "STRIPE_LIVE_KEY", placeholder: makePlaceholder("STRIPE_LIVE_KEY", suffix), onlyRoute: "stripe", onlyHost: `https://${STRIPE_API_HOST}` });
+  const pinnedNames = [...(stripe ? ["STRIPE_KEY"] : []), ...(live ? ["STRIPE_LIVE_KEY"] : [])];
   // Not secret: where $STRIPE_KEY works
   const plainEnv: Record<string, string> = stripe ? { STRIPE_API_HOST } : {};
   const stripeKeyValue = async (): Promise<Record<string, string>> => {
     const key = stripe ? await stripe.aiKey(false) : null;
-    return key ? { STRIPE_KEY: key } : {};
+    const liveKey = live ? await stripe!.aiLiveKey(false) : null;
+    return { ...(key ? { STRIPE_KEY: key } : {}), ...(liveKey ? { STRIPE_LIVE_KEY: liveKey } : {}) };
   };
   const dns = new Map<string, Promise<string[]>>();
   const limit = BASH_DAILY_REQUESTS[tier];
@@ -242,7 +254,7 @@ export function createCompanyBash(o: CompanyBashOptions): CompanyBash {
     const host = u.hostname.toLowerCase().replace(/\.$/, "");
     // OpenPolsia's Stripe API: only this company's keys work here
     if (host === STRIPE_API_HOST) {
-      return { kind: "internal", label: "stripe", handle: (req) => handleStripeApi(req, env, { via: "ai", companyId }) };
+      return { kind: "internal", label: "stripe", handle: aiStripeHandler({ env, companyId, sql, slug: o.slug || (() => ""), stripe, onCard: o.onCard }) };
     }
     if (host === "openpolsia.com" || host === "www.openpolsia.com") {
       if (u.pathname === IMAGE_TRANSFORM_PATH) {
@@ -297,8 +309,8 @@ export function createCompanyBash(o: CompanyBashOptions): CompanyBash {
     // noticed within the run
     // (and $STRIPE_KEY once it is made)
     secretState: () => ({
-      version: secretsVersion(sql) + (stripe ? "|" + stripe.tag(AI_HOLDER) : ""),
-      names: [...secretNames(sql), ...(stripe ? ["STRIPE_KEY"] : [])]
+      version: secretsVersion(sql) + (stripe ? "|" + stripe.tag(AI_HOLDER) + "|" + stripe.tag(AI_LIVE_HOLDER) : ""),
+      names: [...secretNames(sql), ...pinnedNames]
     }),
     secretValues: async () => ({ ...(await secretValues(sql, env.BETTER_AUTH_SECRET, companyId)), ...(await stripeKeyValue()) }),
     // Replaced or deleted values (last 30 days) are masked too, and every
@@ -307,8 +319,12 @@ export function createCompanyBash(o: CompanyBashOptions): CompanyBash {
     // Where each secret went (host only), for the Secrets card
     onSecretUse: (names, host) => recordSecretUse(sql, names, host),
     // $STRIPE_KEY: the company's test account and the AI's key, on first use
-    preparePinned: async () => {
-      if (stripe) await stripe.aiKey(true);
+    preparePinned: async (names) => {
+      if (!stripe) return;
+      if (names.includes("STRIPE_KEY")) await stripe.aiKey(true);
+      if (names.includes("STRIPE_LIVE_KEY") && !(await stripe.aiLiveKey(true))) {
+        throw new Error("live payments aren't set up for this company yet: the founder verifies with Stripe first (setupPayments)");
+      }
     },
     binary,
     origins

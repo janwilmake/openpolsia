@@ -48,6 +48,10 @@ export const STRIPE_LOCAL_SQL = `CREATE TABLE IF NOT EXISTS stripe_local_key (
 )`;
 
 export const AI_HOLDER = "ai";
+/** The AI's live key ($STRIPE_LIVE_KEY): only while live payments are on
+ *  and the company has a live account; its money-moving calls wait for the
+ *  founder's approval (stripe-tools.ts). */
+export const AI_LIVE_HOLDER = "ai_live";
 export const appHolder = (app: string, env: "preview" | "production") => `app:${app}:${env}`;
 /** Preview and the AI test; production is live. */
 export const modeOfEnv = (env: "preview" | "production"): StripeMode => (env === "preview" ? "test" : "live");
@@ -198,7 +202,7 @@ export class CompanyStripe {
     }
     for (const r of rows) {
       const v = await this.values(r);
-      const name = r.holder === AI_HOLDER ? "STRIPE_KEY" : `STRIPE_KEY of ${r.holder.split(":").slice(1).join(" ")}`;
+      const name = r.holder === AI_HOLDER ? "STRIPE_KEY" : r.holder === AI_LIVE_HOLDER ? "STRIPE_LIVE_KEY" : `STRIPE_KEY of ${r.holder.split(":").slice(1).join(" ")}`;
       if (v.key) out[name] = v.key;
       if (v.whsec) out[name.replace("STRIPE_KEY", "STRIPE_WEBHOOK_SECRET")] = v.whsec;
     }
@@ -311,6 +315,19 @@ export class CompanyStripe {
   async aiKey(make: boolean): Promise<string | null> {
     if (make && this.available()) await this.ensure(AI_HOLDER, "test", false);
     const r = this.row(AI_HOLDER);
+    return r ? (await this.values(r)).key : null;
+  }
+
+  /** The AI's live key: made on first use once live payments are on and
+   *  the founder has a live account; none otherwise (also while live is
+   *  off, even if one was made before). */
+  async aiLiveKey(make: boolean): Promise<string | null> {
+    if (!liveEnabled(this.o.env)) return null;
+    if (make && this.available()) {
+      this.noLiveAccountUntil = 0;
+      await this.ensure(AI_LIVE_HOLDER, "live", false);
+    }
+    const r = this.row(AI_LIVE_HOLDER);
     return r ? (await this.values(r)).key : null;
   }
 

@@ -51,6 +51,10 @@ import {
 } from "../src/stripe-connect";
 import { handleStripeApi, checkParams, isStripeApiUrl, STRIPE_PROXY_LIMITS } from "../src/stripe-proxy";
 import { AI_HOLDER, appHolder, parseStripeSettings } from "../src/stripe-apps";
+import { normalizeCurlArgs } from "../src/bash-sandbox";
+import { stripeTools, stripeCardActions, paymentsPromptSection, liveNeedsApproval, STRIPE_LIVE_REQUEST_ACTION, STRIPE_ONBOARD_ACTION } from "../src/stripe-tools";
+import { paymentsSummary, refreshStaleAccounts } from "../src/stripe-connect";
+import { paymentsHTML } from "../src/pages/payments-panel";
 
 let passed = 0;
 let failed = 0;
@@ -88,11 +92,14 @@ function fakeD1(db: DatabaseSync) {
 
 const d1db = new DatabaseSync(":memory:");
 d1db.exec(`
-  CREATE TABLE company (id TEXT PRIMARY KEY, user_id TEXT NOT NULL, name TEXT, slug TEXT, active INTEGER, created_at TEXT);
+  CREATE TABLE company (id TEXT PRIMARY KEY, user_id TEXT NOT NULL, name TEXT, slug TEXT, description TEXT, active INTEGER, created_at TEXT);
+  CREATE TABLE "user" (id TEXT PRIMARY KEY, email TEXT, name TEXT);
+  INSERT INTO "user" (id, email, name) VALUES ('u1', 'founder@acme.example', 'Ada Founder');
   CREATE TABLE daily_cap (day TEXT NOT NULL, kind TEXT NOT NULL, n INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (day, kind));
   CREATE TABLE custom_domain (hostname TEXT PRIMARY KEY, company_id TEXT NOT NULL, app_name TEXT, env TEXT NOT NULL DEFAULT 'production', status TEXT, ssl_status TEXT, active_at TEXT);
 `);
 d1db.exec(readFileSync(join(ROOT, "migrations/0027_stripe_connect.sql"), "utf8"));
+d1db.exec(readFileSync(join(ROOT, "migrations/0028_stripe_revenue.sql"), "utf8"));
 d1db.prepare("INSERT INTO company (id, user_id, name, slug, created_at) VALUES ('c1', 'u1', 'Acme Shop', 'acme', '2026-01-01')").run();
 d1db.prepare("INSERT INTO company (id, user_id, name, slug, created_at) VALUES ('c2', 'u2', 'Beta Co', 'beta', '2026-01-01')").run();
 const DB = fakeD1(d1db);
@@ -110,6 +117,8 @@ const calls: StripeCall[] = [];
 const accounts = new Map<string, any>();
 const idem = new Map<string, any>();
 const endpoints: { id: string; url: string; mode: string; secret: string; params: URLSearchParams; metadata: Record<string, string | undefined>; status?: string }[] = [];
+/** Files uploaded to files.stripe.com (branding) */
+const uploads: { purpose: string; account: string | null; auth: string | null; name?: string; size?: number; type?: string }[] = [];
 /** The next account listing comes back empty (Stripe has the account, the lookup misses it) */
 let hideAccountsOnce = false;
 /** The next account creation answers 409 (the same creation still running) */
@@ -198,6 +207,13 @@ function fakeStripe(c: StripeCall): Response {
     if (i >= 0) endpoints.splice(i, 1);
     return Response.json({ id: seg[1], deleted: true });
   }
+  if (c.path === "/v1/customers/cus_logurl") {
+    // Stripe's error answers link to the platform's own dashboard
+    return Response.json(
+      { error: { code: "resource_missing", message: "No such customer: 'cus_logurl'", type: "invalid_request_error", request_log_url: "https://dashboard.stripe.com/acct_PLATFORM123/test/workbench/logs?object=req_1" } },
+      { status: 404 }
+    );
+  }
   if (c.path === "/v1/customers/cus_missing") {
     return Response.json({ error: { code: "resource_missing", param: "id", message: "No such customer: 'cus_missing'", type: "invalid_request_error" } }, { status: 404, headers: { "request-id": "req_missing" } });
   }
@@ -211,6 +227,12 @@ globalThis.fetch = (async (input: any, init?: any) => {
   const req = new Request(input, init);
   const u = new URL(req.url);
   if (u.hostname === "cloudflare-dns.com") return Response.json({ Status: 0, Answer: [{ type: 1, data: "93.184.216.34" }] });
+  if (u.hostname === "files.stripe.com") {
+    const form = await req.formData();
+    const file = form.get("file") as File;
+    uploads.push({ purpose: String(form.get("purpose")), account: req.headers.get("stripe-account"), auth: req.headers.get("authorization"), name: file?.name, size: file?.size, type: file?.type });
+    return Response.json({ id: `file_${uploads.length}`, object: "file", purpose: form.get("purpose") });
+  }
   if (u.hostname !== "api.stripe.com") throw new Error("no internet in tests: " + u.hostname);
   const call: StripeCall = {
     method: req.method,
@@ -1089,6 +1111,242 @@ await test("keys are revoked when an app no longer asks for stripe, or is turned
   await c1.apps.syncStripeKeys("shop");
   assert.equal((await api("GET", "/v1/products", { key: s })).status, 401);
   c1.apps.setDisabled("shop", false);
+});
+
+// ===================== Part 2: payments for the AI and the founder =====================
+
+await test("bash curl: repeated -d are joined with & (as real curl), -G puts them in the query", async () => {
+  assert.deepEqual(normalizeCurlArgs(["-sS", "https://x/v1/prices", "-d", "product=prod_1", "-d", "unit_amount=8500", "--data", "currency=eur"]), [
+    "-sS",
+    "https://x/v1/prices",
+    "--data-raw",
+    "product=prod_1&unit_amount=8500&currency=eur"
+  ]);
+  assert.deepEqual(normalizeCurlArgs(["https://x/a", "-dname=A", "--data-raw=b=2", "--data-urlencode", "description=a b&c"]), ["https://x/a", "--data-raw", "name=A&b=2&description=a%20b%26c"]);
+  assert.deepEqual(normalizeCurlArgs(["-G", "https://x/v1/charges?x=1", "-d", "limit=3", "-d", "expand[]=data.customer"]), ["https://x/v1/charges?x=1&limit=3&expand[]=data.customer"]);
+  assert.deepEqual(normalizeCurlArgs(["-sG", "https://x/v1/charges", "-d", "limit=3"]), ["-s", "https://x/v1/charges?limit=3"]);
+  assert.deepEqual(normalizeCurlArgs(["-H", "X: -d", "-u", "k:", "https://x", "-d", "a=1"]), ["-H", "X: -d", "-u", "k:", "https://x", "-d", "a=1"], "one part: as it was");
+  assert.deepEqual(normalizeCurlArgs(["https://x", "-d", "@/tmp/f", "-d", "a=1"]), ["https://x", "-d", "@/tmp/f", "-d", "a=1"], "a file: left to curl");
+  assert.deepEqual(normalizeCurlArgs(["-XGET", "https://x", "--data-binary", "a", "-d", "b"]), ["-XGET", "https://x", "--data-binary", "a&b"]);
+  // Through the AI's real bash: every parameter reaches Stripe
+  const bash = createCompanyBash({ sql: c1.sql, env, companyId: "c1", tier: "paid", apps: c1.apps, slug: () => "acme" });
+  let r = await bash.sandbox.exec(`curl -sS https://${STRIPE_API_HOST}/v1/prices -u "$STRIPE_KEY:" -d product=prod_1 -d unit_amount=8500 -d currency=eur`);
+  assert.equal(r.exitCode, 0, r.stderr);
+  assert.deepEqual(Object.fromEntries(lastCall().body), { product: "prod_1", unit_amount: "8500", currency: "eur" });
+  r = await bash.sandbox.exec(`curl -sS -G https://${STRIPE_API_HOST}/v1/charges -u "$STRIPE_KEY:" -d limit=3 -d "expand[]=data.customer"`);
+  assert.equal(r.exitCode, 0, r.stderr);
+  assert.equal(lastCall().method, "GET");
+  assert.equal(lastCall().query.get("limit"), "3");
+  assert.equal(lastCall().query.get("expand[]"), "data.customer");
+});
+
+await test("answers lose links to OpenPolsia's own Stripe dashboard (request_log_url names the platform account)", async () => {
+  const k = (await appEnv(c1, "shop", "preview")).key!;
+  const res = await api("GET", "/v1/customers/cus_logurl", { key: k });
+  assert.equal(res.status, 404);
+  const text = await res.text();
+  assert.ok(!text.includes("dashboard.stripe.com") && !text.includes("acct_PLATFORM123"), text);
+  const j = JSON.parse(text);
+  assert.equal(j.error.code, "resource_missing");
+  assert.equal(j.error.request_log_url, undefined);
+});
+
+await test("the Connect endpoint is made with the first account of a mode, and by the cron when missing; stale rows are read again", async () => {
+  d1db.prepare("DELETE FROM stripe_connect_webhook").run();
+  d1db.prepare("INSERT INTO company (id, user_id, name, slug, created_at) VALUES ('c5', 'u5', 'Echo', 'echo', '2026-05-01T00:00:00.000Z')").run();
+  const c5 = makeCompany("c5", "echo");
+  await c5.apps.stripe.aiKey(true);
+  const row = d1db.prepare("SELECT * FROM stripe_connect_webhook WHERE mode = 'test'").get() as any;
+  assert.ok(row && row.endpoint_id.startsWith("we_"), "made with the first test account, no app with a webhook needed");
+  // Read again right after it was filled: Stripe's status, not the creation's
+  const a5 = acctOf("c5", "test");
+  assert.ok(calls.some((c) => c.method === "GET" && c.path === `/v1/accounts/${a5}`));
+  assert.equal((d1db.prepare("SELECT charges_enabled FROM stripe_account WHERE account_id = ?").get(a5) as any).charges_enabled, 1);
+  // Missing (lost): the cron makes it again while accounts of that mode exist
+  d1db.prepare("DELETE FROM stripe_connect_webhook WHERE mode = 'test'").run();
+  await checkConnectWebhooks(env);
+  assert.ok((d1db.prepare("SELECT endpoint_id FROM stripe_connect_webhook WHERE mode = 'test'").get() as any)?.endpoint_id.startsWith("we_"));
+  // A row behind Stripe (charges on at Stripe, not here): the cron reads it again
+  d1db.prepare("UPDATE stripe_account SET charges_enabled = 0, updated_at = ? WHERE account_id = ?").run(new Date(Date.now() - 20 * 60_000).toISOString(), a5);
+  d1db.prepare("UPDATE stripe_account SET created_at = ? WHERE account_id = ?").run(new Date().toISOString(), a5);
+  await refreshStaleAccounts(env);
+  assert.equal((d1db.prepare("SELECT charges_enabled FROM stripe_account WHERE account_id = ?").get(a5) as any).charges_enabled, 1);
+});
+
+await test("revenue from events: payments, refunds, OpenPolsia's 20% and the founder's net, per mode and currency, each event once", async () => {
+  const a = acctOf("c1", "test");
+  d1db.prepare("UPDATE stripe_account SET charges_enabled = 1, requirements_due = '[]', disabled_reason = NULL WHERE account_id = ?").run(a);
+  const charge = (id: string, extra: Record<string, unknown> = {}) => ({ id, object: "charge", amount: 2900, currency: "eur", description: "Starter box", created: Math.floor(Date.now() / 1000), ...extra });
+  await sendEvent("test", { id: "evt_pay1", type: "charge.succeeded", account: a, livemode: false, data: { object: charge("ch_1") } });
+  await sendEvent("test", { id: "evt_pay1", type: "charge.succeeded", account: a, livemode: false, data: { object: charge("ch_1") } });
+  await sendEvent("test", { id: "evt_pay2", type: "charge.succeeded", account: a, livemode: false, data: { object: charge("ch_2", { amount: 1000, description: null }) } });
+  await sendEvent("test", { id: "evt_ref1", type: "charge.refunded", account: a, livemode: false, data: { object: charge("ch_1", { amount_refunded: 900 }), previous_attributes: { amount_refunded: 0 } } });
+  await sendEvent("test", { id: "evt_ref2", type: "charge.refunded", account: a, livemode: false, data: { object: charge("ch_1", { amount_refunded: 1200 }), previous_attributes: { amount_refunded: 900 } } });
+  const s = await paymentsSummary(env, "c1");
+  assert.deepEqual(s.revenue.test, [{ currency: "eur", payments: 2, gross: 3900, refunds: 1200, fee: 780, net: 1920 }]);
+  assert.deepEqual(s.revenue.live, []);
+  assert.equal(s.recent[0].amount, 1000);
+  const first = s.recent.find((p) => p.description === "Starter box")!;
+  assert.equal(first.refunded, 1200);
+  assert.equal(first.mode, "test");
+  // The dashboard's Payments section
+  const html = paymentsHTML(s, "c1");
+  assert.match(html, /Test mode<\/span><span>Ready/);
+  assert.match(html, /Live payments<\/span><span>Coming soon/);
+  assert.match(html, /Test revenue \(no real money\)/);
+  assert.match(html, /€39\.00 paid \(2\) · €12\.00 refunded · €7\.80 OpenPolsia fee · <strong>€19\.20 for you<\/strong>/);
+  assert.ok(!html.includes("Take payments live"), "no button while live payments are off");
+  env.STRIPE_CONNECT_LIVE = "true";
+  try {
+    const on = paymentsHTML(await paymentsSummary(env, "c1"), "c1");
+    assert.ok(/Live payments<\/span><span>(Verification not finished|Taking payments|Stripe is checking)/.test(on), on);
+  } finally {
+    env.STRIPE_CONNECT_LIVE = undefined;
+  }
+});
+
+/** The AI's payment tools for c1, run as the model would. */
+const tools = () => stripeTools({ sql: c1.sql, env, companyId: "c1", slug: () => "acme", apps: c1.apps }) as any;
+const run = (t: any, input: unknown = {}) => t.execute(input, { toolCallId: "t", messages: [] });
+
+await test("stripeStatus: test and live state (a row behind Stripe is read again), keys, apps that take payments, revenue", async () => {
+  d1db.prepare("UPDATE stripe_account SET charges_enabled = 0, updated_at = ? WHERE company_id = 'c1' AND mode = 'test'").run(new Date(Date.now() - 5 * 60_000).toISOString());
+  const s = await run(tools().stripeStatus);
+  assert.equal(s.testMode, "ready");
+  assert.match(s.liveMode, /coming soon/);
+  assert.deepEqual(Object.keys(s.keys), ["STRIPE_KEY"]);
+  assert.ok(s.apps.some((a: any) => a.app === "shop" && a.preview && a.webhook === "/stripe/webhook"));
+  assert.equal(s.revenue.test[0].net, 1920);
+});
+
+await test("setupPayments: says live payments come soon while they are off; with them on, a founder-only card that opens Stripe with only what is due", async () => {
+  const off = await run(tools().setupPayments, { country: "NL" });
+  assert.equal(off.liveComingSoon, true);
+  assert.equal([...c1.sql.exec("SELECT * FROM card WHERE json_extract(payload, '$._action') = ?", STRIPE_ONBOARD_ACTION)].length, 0);
+  env.STRIPE_CONNECT_LIVE = "true";
+  try {
+    // c1 has a live account from an earlier test, not verified yet in the fake
+    d1db.prepare("UPDATE stripe_account SET charges_enabled = 0 WHERE company_id = 'c1' AND mode = 'live'").run();
+    assert.match(String((await run(tools().setupPayments, { country: "Netherlands" })).error), /two letters/);
+    const out = await run(tools().setupPayments, { country: "nl" });
+    assert.ok(out.cardId, JSON.stringify(out));
+    const card = [...c1.sql.exec("SELECT * FROM card WHERE id = ?", out.cardId)][0] as any;
+    assert.match(card.title, /Take payments: verify with Stripe \(about 5 minutes\)/);
+    assert.equal(JSON.parse(card.payload).country, "NL");
+    assert.match(String((await run(tools().setupPayments, { country: "NL" })).error), /already waiting/);
+    // The founder approves: Stripe's verification opens, asking only what is due now
+    const actions = stripeCardActions({ env, companyId: async () => "c1", stripe: c1.apps.stripe });
+    const done = (await actions[STRIPE_ONBOARD_ACTION](JSON.parse(card.payload))) as any;
+    assert.match(done.reply.url, /^https:\/\/connect\.stripe\.com\//);
+    const link = lastCall();
+    assert.equal(link.path, "/v1/account_links");
+    assert.equal(link.body.get("collection_options[fields]"), "currently_due");
+    assert.equal(link.body.get("return_url"), "https://openpolsia.com/api/company/c1/stripe/onboard");
+    c1.sql.exec("UPDATE card SET status = 'approved' WHERE id = ?", out.cardId);
+  } finally {
+    env.STRIPE_CONNECT_LIVE = undefined;
+  }
+});
+
+await test("stripeEvents and stripeTestEvent: recent events with each app's delivery, and a test event to a preview", async () => {
+  const ev = await run(tools().stripeEvents, { app: "shop", limit: 10 });
+  assert.ok(ev.events.some((e: any) => e.id === "evt_pay1" && e.mode === "test"));
+  assert.ok(ev.deliveries.length && ev.deliveries.every((d: any) => d.app === "shop"));
+  assert.ok(ev.deliveries.some((d: any) => d.httpStatus === 200 && d.status === "delivered"));
+  const t = await run(tools().stripeTestEvent, { app: "shop", type: "charge.succeeded" });
+  assert.equal(t.sent, "evt_pay2");
+  assert.equal(t.status, 200);
+});
+
+await test("stripeBranding: name, icon from an image document, colours and statement descriptor on the account; bad values refused", async () => {
+  c1.write("apps/site/images/logo.png", Buffer.from("\x89PNG fake image bytes").toString("base64"));
+  assert.match(String((await run(tools().stripeBranding, { primaryColor: "blue" })).error), /colour/);
+  assert.match(String((await run(tools().stripeBranding, { statementDescriptor: "AB" })).error), /5-22/);
+  assert.match(String((await run(tools().stripeBranding, { icon: "nope.png" })).error), /No image named/);
+  const out = await run(tools().stripeBranding, { businessName: "Acme Shop", icon: "apps/site/images/logo.png", primaryColor: "#112233", statementDescriptor: "ACME SHOP" });
+  assert.equal(out.results.test, "updated");
+  assert.equal(out.results.live, undefined, "live only while live payments are on");
+  const up = uploads[uploads.length - 1];
+  assert.equal(up.purpose, "business_icon");
+  assert.equal(up.account, acctOf("c1", "test"));
+  assert.equal(up.type, "image/png");
+  const c = lastCall();
+  assert.equal(c.path, `/v1/accounts/${acctOf("c1", "test")}`);
+  assert.equal(c.body.get("settings[branding][icon]"), `file_${uploads.length}`);
+  assert.equal(c.body.get("settings[branding][primary_color]"), "#112233");
+  assert.equal(c.body.get("settings[payments][statement_descriptor]"), "ACME SHOP");
+  assert.equal(c.body.get("business_profile[name]"), "Acme Shop");
+});
+
+await test("live approval: the AI's live key reads and makes products freely; refunds and other money moves become a founder card, sent once on approval", async () => {
+  assert.equal(liveNeedsApproval("GET", "/v1/charges"), false);
+  assert.equal(liveNeedsApproval("POST", "/v1/products"), false);
+  assert.equal(liveNeedsApproval("POST", "/v1/checkout/sessions"), false);
+  for (const [m, p] of [["POST", "/v1/refunds"], ["POST", "/v1/prices/price_1"], ["POST", "/v1/coupons"], ["DELETE", "/v1/subscriptions/sub_1"], ["POST", "/v1/invoices/in_1/void"], ["POST", "/v1/payment_links"], ["POST", "/v1/promotion_codes"]]) {
+    assert.equal(liveNeedsApproval(m, p), true, `${m} ${p}`);
+  }
+  // Live off: no $STRIPE_LIVE_KEY at all
+  let bash = createCompanyBash({ sql: c1.sql, env, companyId: "c1", tier: "paid", apps: c1.apps, slug: () => "acme" });
+  let r = await bash.sandbox.exec('echo "[$STRIPE_LIVE_KEY]"');
+  assert.equal(r.stdout.trim(), "[]");
+  env.STRIPE_CONNECT_LIVE = "true";
+  try {
+    bash = createCompanyBash({ sql: c1.sql, env, companyId: "c1", tier: "paid", apps: c1.apps, slug: () => "acme" });
+    const liveAcct = acctOf("c1", "live");
+    r = await bash.sandbox.exec(`curl -sS https://${STRIPE_API_HOST}/v1/charges -u "$STRIPE_LIVE_KEY:"`);
+    assert.equal(r.exitCode, 0, r.stderr);
+    assert.equal(lastCall().headers.authorization, "Bearer sk_live_platform");
+    assert.equal(lastCall().headers["stripe-account"], liveAcct);
+    r = await bash.sandbox.exec(`curl -sS https://${STRIPE_API_HOST}/v1/products -u "$STRIPE_LIVE_KEY:" -d name=Box`);
+    assert.equal(lastCall().path, "/v1/products", "a free live write goes through");
+    const before = calls.length;
+    r = await bash.sandbox.exec(`curl -sS https://${STRIPE_API_HOST}/v1/refunds -u "$STRIPE_LIVE_KEY:" -d payment_intent=pi_1 -d amount=500`);
+    assert.equal(calls.length, before, "not sent to Stripe");
+    assert.match(r.stdout, /approval_required/);
+    const cardId = r.stdout.match(/card \(([0-9a-f-]{36})\)/)?.[1];
+    assert.ok(cardId, r.stdout);
+    // The same request again: the same card
+    r = await bash.sandbox.exec(`curl -sS https://${STRIPE_API_HOST}/v1/refunds -u "$STRIPE_LIVE_KEY:" -d payment_intent=pi_1 -d amount=500`);
+    assert.ok(r.stdout.includes(cardId!));
+    assert.equal([...c1.sql.exec("SELECT * FROM card WHERE json_extract(payload, '$._action') = ? AND status = 'pending'", STRIPE_LIVE_REQUEST_ACTION)].length, 1);
+    const card = [...c1.sql.exec("SELECT * FROM card WHERE id = ?", cardId)][0] as any;
+    const p = JSON.parse(card.payload);
+    assert.equal(p.request, "POST /v1/refunds");
+    assert.match(p.parameters, /payment_intent = pi_1\namount = 500/);
+    assert.ok(!card.payload.includes("opsk_"), "no key on the card");
+    // The test key isn't gated
+    r = await bash.sandbox.exec(`curl -sS https://${STRIPE_API_HOST}/v1/refunds -u "$STRIPE_KEY:" -d payment_intent=pi_1`);
+    assert.equal(lastCall().headers.authorization, "Bearer sk_test_platform");
+    // The founder approves: sent once, live, with its own idempotency key
+    const actions = stripeCardActions({ env, companyId: async () => "c1", stripe: c1.apps.stripe });
+    const done = (await actions[STRIPE_LIVE_REQUEST_ACTION](p)) as any;
+    assert.match(done.result, /Done in live mode/);
+    const sent = lastCall();
+    assert.equal(sent.path, "/v1/refunds");
+    assert.equal(sent.headers.authorization, "Bearer sk_live_platform");
+    assert.equal(sent.headers["stripe-account"], liveAcct);
+    assert.deepEqual(Object.fromEntries(sent.body), { payment_intent: "pi_1", amount: "500" });
+    assert.match(sent.headers["idempotency-key"], new RegExp(`:approval-${p._ref}$`));
+    // A blocked request never becomes a card
+    r = await bash.sandbox.exec(`curl -sS https://${STRIPE_API_HOST}/v1/transfers -u "$STRIPE_LIVE_KEY:" -d amount=1`);
+    assert.match(r.stdout, /Moving money/);
+  } finally {
+    env.STRIPE_CONNECT_LIVE = undefined;
+  }
+});
+
+await test("the prompt teaches payments: $STRIPE_KEY in bash, apps, test card, never a key from the founder; live says what it is", () => {
+  const off = paymentsPromptSection(env, true);
+  for (const s of ['$STRIPE_KEY', `https://${STRIPE_API_HOST}`, 'curl -sS', '-u "$STRIPE_KEY:"', "never use requestSecret", "4242 4242 4242 4242", '"stripe": true', "env.STRIPE_API_HOST", "constructEventAsync", "createSubtleCryptoProvider", "coming soon"]) {
+    assert.ok(off.includes(s), s);
+  }
+  assert.ok(!off.includes("$STRIPE_LIVE_KEY"));
+  const on = paymentsPromptSection({ ...env, STRIPE_CONNECT_LIVE: "true" }, true);
+  assert.ok(on.includes("$STRIPE_LIVE_KEY") && on.includes("setupPayments") && on.includes("approval"));
+  assert.equal(paymentsPromptSection(env, false), "");
+  // No old texts about payment links the founder makes
+  const src = readFileSync(join(ROOT, "src/llm-operator.ts"), "utf8") + readFileSync(join(ROOT, "src/growth.ts"), "utf8") + readFileSync(join(ROOT, "src/company-do.ts"), "utf8");
+  assert.ok(!/can't take payments|ask the founder for a payment link|founder's own payment link/i.test(src));
 });
 
 cleanup();

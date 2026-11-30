@@ -27,6 +27,12 @@
 // bytes (BinaryStrings remembers which strings are binary) and reads binary
 // files as such, so `curl -o x.png`, `cat a.png > b.png` and `curl -T x.png`
 // keep every byte.
+//
+// curl: just-bash's curl (2.14.0) keeps only the last -d/--data/
+// --data-raw/--data-binary and has no -G, while real curl joins every data
+// part with "&" (and -G puts them in the query). Stripe's docs (and most
+// API docs) use many -d, so curl runs behind normalizeCurlArgs. (Worth
+// reporting upstream to just-bash.)
 
 import { Bash, InMemoryFs } from "just-bash";
 import { BinaryStrings, ResponseOrigins, bytesToLatin1, latin1ToBytes } from "./net-guard";
@@ -36,6 +42,101 @@ export const DOCS_ROOT = "/docs";
  *  2 MB per value); an image counts as its base64 text. */
 export const MAX_SAVED_DOC_BYTES = 1_900_000;
 export const MAX_SAVED_FILES_PER_COMMAND = 50;
+
+// ---------- curl, as real curl reads data options ----------
+
+/** Options of just-bash's curl that take the next argument as their value. */
+const CURL_VALUE_OPTS = new Set([
+  "-X", "--request", "-H", "--header", "-F", "--form", "-u", "--user", "-A", "--user-agent", "-e", "--referer",
+  "-b", "--cookie", "-c", "--cookie-jar", "-T", "--upload-file", "-m", "--max-time", "--connect-timeout",
+  "-o", "--output", "--max-redirs", "-w", "--write-out"
+]);
+/** Short options that carry their value attached (-XPOST, -uuser:pass). */
+const CURL_ATTACHED = /^-[XuAeb]./;
+const CURL_DATA_OPTS: Record<string, "raw" | "binary" | "urlencode"> = {
+  "-d": "raw",
+  "--data": "raw",
+  "--data-raw": "raw",
+  "--data-ascii": "raw",
+  "--data-binary": "binary",
+  "--data-urlencode": "urlencode"
+};
+
+/** --data-urlencode's forms: "content", "=content", "name=content". */
+function curlUrlencode(v: string): string {
+  const i = v.indexOf("=");
+  if (i < 0) return encodeURIComponent(v);
+  return (i > 0 ? v.slice(0, i) + "=" : "") + encodeURIComponent(v.slice(i + 1));
+}
+
+/** curl's arguments with every data part joined by "&" into one
+ *  --data-raw (or --data-binary), in order, and with -G/--get the data
+ *  appended to the URL's query instead (a GET). Arguments are returned as
+ *  they are when there is nothing to join, or a part reads a file (@file),
+ *  which just-bash handles itself. */
+export function normalizeCurlArgs(args: string[]): string[] {
+  const out: string[] = [];
+  const data: { kind: "raw" | "binary" | "urlencode"; value: string }[] = [];
+  const urls: number[] = [];
+  let get = false;
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i];
+    if (a === "--") {
+      out.push(a);
+      for (const rest of args.slice(i + 1)) {
+        urls.push(out.length);
+        out.push(rest);
+      }
+      break;
+    }
+    if (a === "-G" || a === "--get") {
+      get = true;
+      continue;
+    }
+    if (CURL_DATA_OPTS[a]) {
+      data.push({ kind: CURL_DATA_OPTS[a], value: args[++i] ?? "" });
+      continue;
+    }
+    const eq = a.indexOf("=");
+    if (a.startsWith("--") && eq > 0 && CURL_DATA_OPTS[a.slice(0, eq)]) {
+      data.push({ kind: CURL_DATA_OPTS[a.slice(0, eq)], value: a.slice(eq + 1) });
+      continue;
+    }
+    if (/^-d./.test(a)) {
+      data.push({ kind: "raw", value: a.slice(2) });
+      continue;
+    }
+    if (CURL_VALUE_OPTS.has(a)) {
+      out.push(a);
+      if (i + 1 < args.length) out.push(args[++i]);
+      continue;
+    }
+    if (CURL_ATTACHED.test(a)) {
+      out.push(a);
+      continue;
+    }
+    // Combined flags (-sSG): G taken out
+    if (/^-[sSfLIiOvG]+$/.test(a) && a.includes("G")) {
+      get = true;
+      const rest = a.replace(/G/g, "");
+      if (rest !== "-") out.push(rest);
+      continue;
+    }
+    if (!a.startsWith("-") || a === "-") urls.push(out.length);
+    out.push(a);
+  }
+  const readsFile = data.some((d) => (d.kind === "urlencode" ? /^[^=]*@/.test(d.value) : d.value.startsWith("@")));
+  if (readsFile) return args;
+  // -G alone: just without the flag just-bash doesn't know
+  if (!data.length) return get ? out : args;
+  if (!get && data.length === 1) return args;
+  const joined = data.map((d) => (d.kind === "urlencode" ? curlUrlencode(d.value) : d.value)).join("&");
+  if (get) {
+    for (const i of urls) out[i] += (out[i].includes("?") ? "&" : "?") + joined;
+    return out;
+  }
+  return [...out, data.some((d) => d.kind === "binary") ? "--data-binary" : "--data-raw", joined];
+}
 const MAX_TITLE = 300;
 const OTHER = "_other";
 
@@ -321,6 +422,11 @@ export class DocsSandbox {
       env: o.env || {},
       executionLimits: { maxStringLength: 40 * 1024 * 1024, maxOutputSize: 40 * 1024 * 1024 }
     });
+    // curl reads data options as real curl does (normalizeCurlArgs)
+    const builtinCurl = (this.bash as any).commands?.get?.("curl");
+    if (builtinCurl?.execute) {
+      this.bash.registerCommand({ name: "curl", execute: (args: string[], ctx: any) => builtinCurl.execute(normalizeCurlArgs(args), ctx) } as any);
+    }
   }
 
   /** A document changed through another tool: load it again before the next command. */

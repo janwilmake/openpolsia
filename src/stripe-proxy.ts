@@ -37,6 +37,9 @@
 //   (original_source), aren't on the allowlist.
 // - An Idempotency-Key is sent as "<key id>:<key>", so keys of different
 //   callers never meet at Stripe (the answer shows the caller's own).
+// - Links into OpenPolsia's own Stripe dashboard (an error's
+//   request_log_url, which names the platform account) are taken out of
+//   answers.
 // - A light rate limit per key (per minute in memory, per day in D1), and a
 //   log line per call per company (D1 stripe_api_log: method, path, status,
 //   ms; never bodies, queries or keys).
@@ -442,7 +445,36 @@ export async function handleStripeApi(request: Request, env: Env, caller: Stripe
   const echoed = out.get("idempotency-key");
   if (echoed?.startsWith(idemPrefix)) out.set("idempotency-key", echoed.slice(idemPrefix.length));
   if (stripped.length) out.set("openpolsia-stripped-params", stripped.join(", ").slice(0, 500));
-  return logged(env, caller, k, method, path, new Response(res.body, { status: res.status, headers: out }), started);
+  return logged(env, caller, k, method, path, new Response(await withoutPlatformLinks(res), { status: res.status, headers: out }), started);
+}
+
+/** Stripe's answer, without links into OpenPolsia's own Stripe dashboard
+ *  (an error's request_log_url names the platform account): every string
+ *  value that points to dashboard.stripe.com is dropped. Bodies are small
+ *  JSON; anything else passes as it is. */
+async function withoutPlatformLinks(res: Response): Promise<BodyInit | null> {
+  if (!/json/i.test(res.headers.get("content-type") || "") || !res.body) return res.body;
+  const text = await res.text();
+  if (!text.includes("dashboard.stripe.com")) return text;
+  let j: unknown;
+  try {
+    j = JSON.parse(text);
+  } catch {
+    return text.replace(/https?:\/\/dashboard\.stripe\.com[^"\s]*/g, "");
+  }
+  const clean = (v: unknown): unknown => {
+    if (Array.isArray(v)) return v.map(clean);
+    if (v && typeof v === "object") {
+      const o: Record<string, unknown> = {};
+      for (const [k, x] of Object.entries(v)) {
+        if (typeof x === "string" && x.includes("dashboard.stripe.com")) continue;
+        o[k] = clean(x);
+      }
+      return o;
+    }
+    return v;
+  };
+  return JSON.stringify(clean(j), null, 2);
 }
 
 /** One line per call in the company's log (D1), then the answer as is. */

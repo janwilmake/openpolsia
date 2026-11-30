@@ -153,13 +153,13 @@ async function main() {
   console.log("read scope (admin_read)");
   const READ = [
     "appLogs", "appScriptRuns", "checkDomain", "getAnalytics", "listApps", "listCards", "listMail", "listSecrets", "listTasks",
-    "queryAppDb", "readFile", "readMail", "repoHistory", "testApp", "webFetch", "webSearch"
+    "queryAppDb", "readFile", "readMail", "repoHistory", "testApp", "webFetch", "webSearch", "stripeStatus", "stripeEvents"
   ];
   // Everything else: writes, sends, deploys, deletes, cards, company changes,
   // bash
   const NOT_READ = [
     "writeFile", "justBash", "createTask", "editTask", "sendMail", "sendMessage", "proposeCard", "draftReply", "markNoReply",
-    "decideCard", "updateCompany", "generateImage", "requestSecret", ...APP_WRITE_TOOLS, ...REPO_WRITE_TOOLS
+    "decideCard", "updateCompany", "generateImage", "requestSecret", "setupPayments", "stripeTestEvent", "stripeBranding", ...APP_WRITE_TOOLS, ...REPO_WRITE_TOOLS
   ];
   const readTools = toolNamesFor("admin_read");
   const allTools = toolNamesFor();

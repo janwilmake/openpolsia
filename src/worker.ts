@@ -42,11 +42,13 @@ import {
   handleConnectWebhook,
   retryStripeDeliveries,
   checkConnectWebhooks,
+  refreshStaleAccounts,
   pruneStripeData,
   removeCompanyStripe,
   startLiveOnboarding,
   refreshAccount,
-  getAccount
+  getAccount,
+  paymentsSummary
 } from "./stripe-connect";
 import { handleStripeApi } from "./stripe-proxy";
 
@@ -72,7 +74,9 @@ export type { Env } from "./types";
  *  The whole setup is on the domain page (/dashboard/:id/domain?app=). */
 async function dashboardDomains(env: Env, companyId: string, userEmail: string | null | undefined) {
   const customDomains = await storedDomainSummaries(env.DB, companyId).catch(() => []);
-  return { customDomains, domainCloudflare: cloudflareConnectAvailable(env, userEmail) };
+  // The Payments section (payments-panel.ts), when payments are set up here
+  const payments = env.STRIPE_TEST_SECRET_KEY ? await paymentsSummary(env, companyId).catch(() => null) : null;
+  return { customDomains, domainCloudflare: cloudflareConnectAvailable(env, userEmail), payments };
 }
 
 function generateId() {
@@ -164,6 +168,8 @@ export default {
       ctx.waitUntil(retryStripeDeliveries(env).catch((e) => console.log("stripe delivery retry failed", String(e).slice(0, 120))));
       // ... and the Connect webhook endpoints, checked at Stripe hourly
       ctx.waitUntil(checkConnectWebhooks(env).catch((e) => console.log("stripe webhook check failed", String(e).slice(0, 120))));
+      // ... and new accounts whose status may be behind Stripe
+      ctx.waitUntil(refreshStaleAccounts(env).catch((e) => console.log("stripe account refresh failed", String(e).slice(0, 120))));
       ctx.waitUntil(checkPendingDomains(env).catch((e) => console.log("custom domain check failed", String(e).slice(0, 120))));
       ctx.waitUntil(cleanupOAuthStates(env).catch((e) => console.log("oauth state cleanup failed", String(e).slice(0, 120))));
       // Email domains that aren't verified yet (mail-domain.ts)

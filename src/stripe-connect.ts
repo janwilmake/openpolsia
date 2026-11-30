@@ -120,6 +120,30 @@ export async function platformCall(
   return json;
 }
 
+/** Upload a file (an icon or logo for branding) to a connected account, at
+ *  files.stripe.com as OpenPolsia. */
+export async function platformUpload(
+  env: Env,
+  mode: StripeMode,
+  account: string,
+  input: { purpose: string; bytes: Uint8Array; filename: string; type: string }
+): Promise<any> {
+  const key = platformKey(env, mode);
+  if (!key) throw new StripeApiError(503, { error: { message: `Stripe (${mode} mode) isn't configured on this server.` } });
+  const form = new FormData();
+  form.append("purpose", input.purpose);
+  form.append("file", new Blob([input.bytes as BlobPart], { type: input.type }), input.filename);
+  const res = await fetch("https://files.stripe.com/v1/files", {
+    method: "POST",
+    headers: { authorization: `Bearer ${key}`, "stripe-version": STRIPE_API_VERSION, "stripe-account": account, "user-agent": "OpenPolsia-Connect/1.0" },
+    body: form,
+    signal: AbortSignal.timeout(30_000)
+  });
+  const json = await res.json().catch(() => ({}));
+  if (!res.ok) throw new StripeApiError(res.status, json);
+  return json;
+}
+
 // ---------- Connected accounts ----------
 
 export interface StripeAccountRow {
@@ -165,9 +189,10 @@ interface CompanyInfo {
   slug: string;
   user_id: string;
   created_at: string;
+  description: string | null;
 }
 async function companyInfo(db: D1Database, companyId: string): Promise<CompanyInfo> {
-  const c = await db.prepare(`SELECT name, slug, user_id, created_at FROM "company" WHERE id = ?`).bind(companyId).first<CompanyInfo>();
+  const c = await db.prepare(`SELECT name, slug, user_id, created_at, description FROM "company" WHERE id = ?`).bind(companyId).first<CompanyInfo>();
   if (!c) throw new Error("Unknown company.");
   return c;
 }
@@ -325,7 +350,12 @@ export async function ensureTestAccount(env: Env, companyId: string): Promise<St
   const c = await companyInfo(env.DB, companyId);
   let acct = await createAccount(env, "test", companyId, testAccountParams(companyId, c), `openpolsia-account-${companyId}-test`);
   acct = await fillTestRequirements(env, acct, c);
+  // Stripe turns charges on a moment after the last requirement: read the
+  // account again for the row (account.updated and the cron keep it after)
+  acct = await platformCall(env, "test", "GET", `/v1/accounts/${acct.id}`).catch(() => acct);
   await saveAccountStatus(env.DB, acct.id, acct);
+  // The first account of a mode: its events need the Connect endpoint
+  await ensureConnectWebhook(env, "test").catch((e) => console.log("stripe connect webhook setup failed", String(e).slice(0, 200)));
   const row = await getAccount(env.DB, companyId, "test");
   if (!row) throw new Error("The test account wasn't saved.");
   return row;
@@ -358,13 +388,33 @@ async function onTestAccountUpdated(env: Env, companyId: string, acct: any, befo
   if (filled !== acct) await saveAccountStatus(env.DB, filled.id, filled);
 }
 
-/** Read an account's status from Stripe again (after onboarding). */
+/** Read an account's status from Stripe again (after onboarding, or when
+ *  the row may be behind); a test account also gets what it still needs. */
 export async function refreshAccount(env: Env, companyId: string, mode: StripeMode): Promise<StripeAccountRow | null> {
   const row = await getAccount(env.DB, companyId, mode);
   if (!row) return null;
-  const acct = await platformCall(env, mode, "GET", `/v1/accounts/${row.account_id}`);
+  let acct = await platformCall(env, mode, "GET", `/v1/accounts/${row.account_id}`);
+  if (mode === "test") acct = await fillTestRequirements(env, acct, await companyInfo(env.DB, companyId));
   await saveAccountStatus(env.DB, row.account_id, acct);
   return getAccount(env.DB, companyId, mode);
+}
+
+/** A row that may be behind Stripe: charges not on yet and not updated for
+ *  `staleMs` (events normally keep it current). */
+export const isStale = (row: StripeAccountRow, staleMs: number, now = Date.now()) => !row.charges_enabled && now - Date.parse(row.updated_at) > staleMs;
+
+/** The 15-minute cron: accounts made in the last 3 days whose charges
+ *  aren't on, not updated for 10 minutes, are read again (a few per run). */
+export async function refreshStaleAccounts(env: Env, now = Date.now()): Promise<void> {
+  const { results } = await env.DB.prepare(
+    "SELECT company_id, mode FROM stripe_account WHERE charges_enabled = 0 AND updated_at < ? AND created_at > ? ORDER BY updated_at LIMIT 20"
+  )
+    .bind(new Date(now - 10 * 60_000).toISOString(), new Date(now - 3 * 86400000).toISOString())
+    .all<{ company_id: string; mode: StripeMode }>();
+  for (const r of results) {
+    if (r.mode === "live" && !liveEnabled(env)) continue;
+    await refreshAccount(env, r.company_id, r.mode).catch((e) => console.log("stripe account refresh failed", String(e).slice(0, 160)));
+  }
 }
 
 /** A live Express account (Stripe carries losses, OpenPolsia pays Stripe's
@@ -395,20 +445,28 @@ export async function startLiveOnboarding(
           requirement_collection: "stripe"
         },
         capabilities: { card_payments: { requested: true }, transfers: { requested: true } },
-        business_profile: { name: String(c.name || c.slug).slice(0, 100), url: `https://${c.slug}.openpolsia.com` },
+        // Known already, so the founder doesn't type it: what the company sells
+        business_profile: {
+          name: String(c.name || c.slug).slice(0, 100),
+          url: `https://${c.slug}.openpolsia.com`,
+          ...(c.description ? { product_description: String(c.description).slice(0, 500) } : {})
+        },
         metadata: { openpolsia_company: companyId, openpolsia_mode: "live" }
       },
       `openpolsia-account-${companyId}-live-${country}`
     );
     await saveAccountStatus(env.DB, acct.id, acct);
+    await ensureConnectWebhook(env, "live").catch((e) => console.log("stripe connect webhook setup failed", String(e).slice(0, 200)));
     row = await getAccount(env.DB, companyId, "live");
     if (!row) return { error: "Stripe isn't available right now. Try again in a minute.", status: 503 };
   }
+  // Only what is due now: the shortest onboarding (more comes later, when needed)
   const link = await platformCall(env, "live", "POST", "/v1/account_links", {
     account: row.account_id,
     type: "account_onboarding",
     return_url: input.returnUrl,
-    refresh_url: input.refreshUrl
+    refresh_url: input.refreshUrl,
+    collection_options: { fields: "currently_due" }
   });
   return { url: String(link.url) };
 }
@@ -641,7 +699,13 @@ export async function checkConnectWebhooks(env: Env, now = Date.now()): Promise<
   for (const mode of STRIPE_MODES) {
     if (mode === "live" && !liveEnabled(env)) continue;
     const row = await env.DB.prepare("SELECT * FROM stripe_connect_webhook WHERE mode = ?").bind(mode).first<WebhookRow>();
-    if (!row || row.endpoint_id === PENDING) continue;
+    // None yet while accounts of this mode exist: made now
+    if (!row) {
+      const any = await env.DB.prepare("SELECT 1 AS x FROM stripe_account WHERE mode = ? LIMIT 1").bind(mode).first();
+      if (any) await ensureConnectWebhook(env, mode);
+      continue;
+    }
+    if (row.endpoint_id === PENDING) continue;
     const claimed = await env.DB.prepare("UPDATE stripe_connect_webhook SET checked_at = ? WHERE mode = ? AND endpoint_id = ? AND (checked_at IS NULL OR checked_at < ?)")
       .bind(new Date(now).toISOString(), mode, row.endpoint_id, new Date(now - WEBHOOK_CHECK_EVERY_MS).toISOString())
       .run();
@@ -727,8 +791,144 @@ export async function handleConnectWebhook(request: Request, env: Env, mode: Str
     .bind(event.id, acct.company_id, mode, event.type.slice(0, 100), payload, new Date().toISOString())
     .run();
   // Seen before (Stripe sends again when an answer was lost): done already
-  if (stored.meta?.changes) waitUntil(fanOutEvent(env, event.id).catch((e) => console.log("stripe event fan-out failed", String(e).slice(0, 200))));
+  if (stored.meta?.changes) {
+    await addRevenue(env.DB, acct.company_id, mode, event).catch((e) => console.log("stripe revenue not counted", String(e).slice(0, 200)));
+    waitUntil(fanOutEvent(env, event.id).catch((e) => console.log("stripe event fan-out failed", String(e).slice(0, 200))));
+  }
   return Response.json({ received: true });
+}
+
+// ---------- Revenue (the founder's dashboard) ----------
+
+/** OpenPolsia's share of each payment (the Platform pricing tool's scheme,
+ *  set in the Stripe dashboard); shown as an estimate. */
+export const PLATFORM_FEE_SHARE = 0.2;
+
+/** A payment or a refund, added up per company, mode and currency (each
+ *  event counts once: it is only called for a newly stored event). */
+export async function addRevenue(db: D1Database, companyId: string, mode: StripeMode, event: any): Promise<void> {
+  const o = event?.data?.object;
+  const currency = typeof o?.currency === "string" ? o.currency.toLowerCase().slice(0, 10) : "";
+  if (!currency) return;
+  let payments = 0;
+  let gross = 0;
+  let refunds = 0;
+  if (event.type === "charge.succeeded" && Number.isInteger(o.amount)) {
+    payments = 1;
+    gross = o.amount;
+  } else if (event.type === "charge.refunded" && Number.isInteger(o.amount_refunded)) {
+    // Cumulative on the charge: only what this refund added
+    const before = Number(event.data?.previous_attributes?.amount_refunded) || 0;
+    refunds = Math.max(0, o.amount_refunded - before);
+  }
+  if (!payments && !refunds) return;
+  await db
+    .prepare(
+      `INSERT INTO stripe_revenue (company_id, mode, currency, payments, gross, refunds, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)
+       ON CONFLICT(company_id, mode, currency) DO UPDATE SET payments = payments + excluded.payments, gross = gross + excluded.gross,
+       refunds = refunds + excluded.refunds, updated_at = excluded.updated_at`
+    )
+    .bind(companyId, mode, currency, payments, gross, refunds, new Date().toISOString())
+    .run();
+}
+
+export interface AccountView {
+  /** none: no account; setting_up: requirements left; ready: charges on */
+  state: "none" | "setting_up" | "ready";
+  chargesEnabled: boolean;
+  payoutsEnabled: boolean;
+  detailsSubmitted: boolean;
+  /** What Stripe still needs (requirement names) */
+  due: string[];
+  disabledReason: string | null;
+}
+
+export function accountView(row: StripeAccountRow | null): AccountView {
+  let due: string[] = [];
+  try {
+    due = row?.requirements_due ? JSON.parse(row.requirements_due) : [];
+  } catch {}
+  return {
+    state: !row ? "none" : row.charges_enabled ? "ready" : "setting_up",
+    chargesEnabled: !!row?.charges_enabled,
+    payoutsEnabled: !!row?.payouts_enabled,
+    detailsSubmitted: !!row?.details_submitted,
+    due,
+    disabledReason: row?.disabled_reason ?? null
+  };
+}
+
+export interface RevenueLine {
+  currency: string;
+  payments: number;
+  gross: number;
+  refunds: number;
+  /** OpenPolsia's fee (PLATFORM_FEE_SHARE of gross, estimated) */
+  fee: number;
+  net: number;
+}
+export interface RecentPayment {
+  mode: StripeMode;
+  amount: number;
+  currency: string;
+  description: string | null;
+  at: string;
+  refunded: number;
+}
+export interface PaymentsSummary {
+  liveEnabled: boolean;
+  test: AccountView;
+  live: AccountView;
+  revenue: Record<StripeMode, RevenueLine[]>;
+  /** The newest payments of the last 7 days (events are kept 7 days) */
+  recent: RecentPayment[];
+}
+
+/** For the dashboard's Payments section and the AI's stripeStatus. */
+export async function paymentsSummary(env: Env, companyId: string): Promise<PaymentsSummary> {
+  const [test, live] = await Promise.all([getAccount(env.DB, companyId, "test"), getAccount(env.DB, companyId, "live")]);
+  const { results: rows } = await env.DB.prepare("SELECT mode, currency, payments, gross, refunds FROM stripe_revenue WHERE company_id = ? ORDER BY gross DESC")
+    .bind(companyId)
+    .all<{ mode: StripeMode; currency: string; payments: number; gross: number; refunds: number }>();
+  const revenue: Record<StripeMode, RevenueLine[]> = { test: [], live: [] };
+  for (const r of rows) {
+    const fee = Math.round(r.gross * PLATFORM_FEE_SHARE);
+    revenue[r.mode === "live" ? "live" : "test"].push({ currency: r.currency, payments: r.payments, gross: r.gross, refunds: r.refunds, fee, net: r.gross - r.refunds - fee });
+  }
+  const { results: events } = await env.DB.prepare(
+    "SELECT mode, type, payload, received_at FROM stripe_event WHERE company_id = ? AND type IN ('charge.succeeded', 'charge.refunded') ORDER BY received_at DESC LIMIT 100"
+  )
+    .bind(companyId)
+    .all<{ mode: StripeMode; type: string; payload: string; received_at: string }>();
+  const charges: { id: string; p: RecentPayment }[] = [];
+  const refunded = new Map<string, number>();
+  for (const e of events) {
+    let o: any;
+    try {
+      o = JSON.parse(e.payload)?.data?.object;
+    } catch {
+      continue;
+    }
+    if (!o?.id) continue;
+    if (e.type === "charge.refunded") {
+      refunded.set(o.id, Math.max(refunded.get(o.id) || 0, Number(o.amount_refunded) || 0));
+      continue;
+    }
+    if (charges.length >= 10) continue;
+    charges.push({
+      id: o.id,
+      p: {
+        mode: e.mode,
+        amount: Number(o.amount) || 0,
+        currency: String(o.currency || ""),
+        description: typeof o.description === "string" ? o.description.slice(0, 120) : null,
+        at: typeof o.created === "number" ? new Date(o.created * 1000).toISOString() : e.received_at,
+        refunded: 0
+      }
+    });
+  }
+  const recent = charges.map(({ id, p }) => ({ ...p, refunded: refunded.get(id) || 0 }));
+  return { liveEnabled: liveEnabled(env), test: accountView(test), live: accountView(live), revenue, recent };
 }
 
 const companyStub = (env: Env, companyId: string) => env.COMPANY_DO.get(env.COMPANY_DO.idFromName(companyId));
@@ -931,4 +1131,5 @@ export async function removeCompanyStripe(env: Env, companyId: string): Promise<
   await env.DB.prepare("DELETE FROM stripe_event WHERE company_id = ?").bind(companyId).run();
   await env.DB.prepare("DELETE FROM stripe_delivery WHERE company_id = ?").bind(companyId).run();
   await env.DB.prepare("DELETE FROM stripe_api_log WHERE company_id = ?").bind(companyId).run();
+  await env.DB.prepare("DELETE FROM stripe_revenue WHERE company_id = ?").bind(companyId).run();
 }

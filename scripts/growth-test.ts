@@ -130,7 +130,7 @@ test("only trial and paid companies run it (and the weekly update); other routin
   assert.equal(trialOrPaidOnly(undefined), false);
 });
 
-test("the procedure: look back, experiments with goals, ?ref= tags, cards, no posting claims, outreach rules, payment link, log, verdict", () => {
+test("the procedure: look back, experiments with goals, ?ref= tags, cards, no posting claims, outreach rules, checkout through payments, log, verdict", () => {
   const d = GROWTH_DESCRIPTION;
   const words = d.split(/\s+/).length;
   assert.ok(words >= 200 && words <= 340, `concise (${words} words)`);
@@ -146,7 +146,8 @@ test("the procedure: look back, experiments with goals, ?ref= tags, cards, no po
     "email_reply",
     "at most 20 a day",
     "no thanks",
-    "payment link",
+    "checkout on the site through OpenPolsia's payments",
+    "stripeStatus",
     "decision",
     "hypothesis, action, goal metric, result",
     "Tried X, result Y",
