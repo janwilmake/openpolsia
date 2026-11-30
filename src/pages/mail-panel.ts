@@ -36,6 +36,7 @@ const CF_WORDS: Record<string, { text: string; bad: boolean }> = {
   zone_not_active: { text: "This domain is in your Cloudflare account but not active yet. Nothing was changed.", bad: true },
   token_failed: { text: "Cloudflare did not let us in.", bad: true },
   records_failed: { text: "Cloudflare refused a record. Try again, or add the rest by hand.", bad: true },
+  claim_failed: { text: "We couldn't set up email on that domain. Please try again.", bad: true },
   failed: { text: "Something went wrong with Cloudflare.", bad: true },
 };
 
@@ -150,7 +151,19 @@ export const MAIL_PANEL_SCRIPT = `
   var el = document.querySelector('.mail-panel');
   if (!el) return;
   var api = '/api/company/' + encodeURIComponent(el.getAttribute('data-company') || '') + '/mail-domain';
-  function fail(msg) { var x = el.querySelector('[data-mp-err]'); if (x) x.textContent = msg || 'Something went wrong. Please try again.'; busy(false); }
+  function fail(msg, takeover) {
+    var x = el.querySelector('[data-mp-err]');
+    if (x) {
+      x.textContent = msg || 'Something went wrong. Please try again.';
+      // Another company's unverified claim: prove the domain with Cloudflare
+      if (takeover && takeover.indexOf('/api/domains/cloudflare/mail-claim?') === 0) {
+        var a = document.createElement('a');
+        a.className = 'dp-btn dp-btn-cf'; a.href = takeover; a.textContent = 'Prove it with Cloudflare';
+        var d = document.createElement('div'); d.style.marginTop = '6px'; d.appendChild(a); x.appendChild(d);
+      }
+    }
+    busy(false);
+  }
   function busy(on) { var b = el.querySelectorAll('button'); for (var i = 0; i < b.length; i++) b[i].disabled = on; }
   function reload() {
     var q = new URLSearchParams(location.search); q.delete('mail_cf');
@@ -160,7 +173,7 @@ export const MAIL_PANEL_SCRIPT = `
     busy(true);
     fetch(api + path, { method: method, credentials: 'include', headers: body ? { 'Content-Type': 'application/json' } : {}, body: body ? JSON.stringify(body) : undefined })
       .then(function(r) { return r.json().catch(function() { return { error: 'Something went wrong.' }; }); })
-      .then(function(d) { if (d && d.error) fail(d.error); else reload(); }, function() { fail(); });
+      .then(function(d) { if (d && d.error) fail(d.error, d.takeover); else reload(); }, function() { fail(); });
   }
   function val(sel) { var x = el.querySelector(sel); return x ? x.value.trim() : ''; }
   el.addEventListener('click', function(ev) {

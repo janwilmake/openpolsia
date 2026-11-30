@@ -52,6 +52,9 @@
 // never the domain's own MX or SPF, nothing deleted or detached), comment
 // "OpenPolsia", and asks Resend to verify. No replace question and no Move
 // there: what's in the way is left, and the domain page lists the records.
+// A "mail" sign-in may also be a claim (mail-claim): the zone check proves
+// the domain is the founder's, so another company's unverified claim on it
+// is taken over (createMailDomain with proven) before the records are made.
 // The token is never stored in plain text, logged or returned; it's revoked
 // (best effort) when the records are done or the state row expires.
 // OAuth access tokens are sent like API tokens (Authorization: Bearer) to
@@ -63,7 +66,7 @@ import { findZone } from "./domain-dns";
 import { detectProvider } from "./domain-guide";
 import { refreshDomain } from "./domains";
 import { addBareDomain, bareOf, envOf, getAppDomain, markAliasVerified, getAlias, releaseAlias, MAIN_APP, type DomainEnv, type DomainRow } from "./domain-setup";
-import { getMailDomain, planMailRecords, startVerify, storedRecords, type ExistingRecord } from "./mail-domain";
+import { createMailDomain, getMailDomain, planMailRecords, startVerify, storedRecords, type ExistingRecord } from "./mail-domain";
 
 const AUTHORIZE_URL = "https://dash.cloudflare.com/oauth2/auth";
 const TOKEN_URL = "https://dash.cloudflare.com/oauth2/token";
@@ -756,7 +759,7 @@ async function exchangeCode(env: Env, code: string, verifier: string | null): Pr
 // --- Email on the founder's own domain (purpose "mail") ---
 
 /** Result codes in the redirect back to the domain page (mail_cf=...). */
-export type MailCfCode = "done" | "partial" | "denied" | "expired" | "not_cloudflare" | "zone_not_found" | "zone_not_active" | "token_failed" | "records_failed" | "failed";
+export type MailCfCode = "done" | "partial" | "denied" | "expired" | "not_cloudflare" | "claim_failed" | "zone_not_found" | "zone_not_active" | "token_failed" | "records_failed" | "failed";
 
 export function mailPageUrl(base: string, companyId: string, code?: MailCfCode): string {
   const q = new URLSearchParams({ app: MAIN_APP });
@@ -766,7 +769,7 @@ export function mailPageUrl(base: string, companyId: string, code?: MailCfCode):
 
 /** GET /api/domains/cloudflare/mail-start?company= (the owner and the plan
  *  checked by the caller). */
-export async function startMailConnect(env: Env, userId: string, companyId: string, domain: string): Promise<Response> {
+export async function startMailConnect(env: Env, userId: string, companyId: string, domain: string, opts: { claim?: { localPart: string } } = {}): Promise<Response> {
   const verifier = randomB64(48);
   const state = await newState(env, {
     user_id: userId,
@@ -777,7 +780,8 @@ export async function startMailConnect(env: Env, userId: string, companyId: stri
     purpose: "mail",
     verifier,
     token_enc: null,
-    data: null,
+    // A claim: take over another company's unverified claim once the zone proves the domain is this founder's
+    data: opts.claim ? JSON.stringify({ claim: true, localPart: opts.claim.localPart }) : null,
   });
   const q = new URLSearchParams({
     response_type: "code",
@@ -801,10 +805,34 @@ async function mailCallback(env: Env, url: URL, st: StateRow, userId: string): P
   const { token } = await exchangeCode(env, code, st.verifier);
   if (!token) return back("token_failed");
   try {
+    let claim: { claim?: unknown; localPart?: unknown } = {};
+    try {
+      claim = JSON.parse(st.data || "{}") || {};
+    } catch {}
+    if (claim.claim === true) {
+      // The same zone check as for the records, before anything changes
+      const z = await mailZone(token, st.hostname);
+      if (!z.ok) return back(z.code);
+      const made = await createMailDomain(env, st.company_id, { domain: st.hostname, localPart: claim.localPart }, { proven: true });
+      if (!made.ok) return back("claim_failed");
+    }
     return back((await applyMailRecords(env, token, st.company_id, st.hostname)).code);
   } finally {
     await revokeToken(env, token);
   }
+}
+
+/** The founder's zone for the email domain, only when it proves the domain
+ *  is theirs: active, and the nameservers the internet uses are its own
+ *  (zoneIsProof, as for website domains). */
+async function mailZone(token: string, domain: string): Promise<{ ok: true; id: string } | { ok: false; code: MailCfCode; error?: string }> {
+  const live = await findZone(domain);
+  const zones = await cfApi<{ id: string; name: string; status?: string; name_servers?: string[] }[]>(token, "GET", `/zones?name=${encodeURIComponent(domain)}&per_page=5`);
+  if (!zones.ok) return { ok: false, code: zones.status === 401 ? "expired" : zones.status === 403 ? "zone_not_found" : "failed", error: cleanCfMessage(zones.message) };
+  const z = zones.result.find((x) => String(x.name).toLowerCase() === domain);
+  if (!z) return { ok: false, code: "zone_not_found" };
+  if (!live.found || live.zone !== domain || !zoneIsProof(z, live.nameservers)) return { ok: false, code: "zone_not_active" };
+  return { ok: true, id: z.id };
 }
 
 /** With the founder's token: the zone must be the email domain and really
@@ -813,12 +841,8 @@ async function mailCallback(env: Env, url: URL, st: StateRow, userId: string): P
 export async function applyMailRecords(env: Env, token: string, companyId: string, domain: string): Promise<{ code: MailCfCode; left: number; error?: string }> {
   const row = await getMailDomain(env.DB, companyId);
   if (!row || row.domain !== domain || row.status === "failed" || !row.resend_domain_id) return { code: "expired", left: 0 };
-  const live = await findZone(domain);
-  const zones = await cfApi<{ id: string; name: string; status?: string; name_servers?: string[] }[]>(token, "GET", `/zones?name=${encodeURIComponent(domain)}&per_page=5`);
-  if (!zones.ok) return { code: zones.status === 401 ? "expired" : zones.status === 403 ? "zone_not_found" : "failed", left: 0, error: cleanCfMessage(zones.message) };
-  const z = zones.result.find((x) => String(x.name).toLowerCase() === domain);
-  if (!z) return { code: "zone_not_found", left: 0 };
-  if (!live.found || live.zone !== domain || !zoneIsProof(z, live.nameservers)) return { code: "zone_not_active", left: 0 };
+  const z = await mailZone(token, domain);
+  if (!z.ok) return { code: z.code, left: 0, error: z.error };
   const zid = encodeURIComponent(z.id);
   const wanted = storedRecords(row);
   const existing = new Map<string, ExistingRecord[]>();

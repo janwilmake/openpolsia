@@ -8,8 +8,10 @@
 // 1. The email is stored in the company's inbox (the AI sees mail from
 //    outside only inside untrusted markers).
 // 2. An email from the founder (isFromOwner: the address and the
-//    sender's authentication must match) is an instruction: a chat turn,
-//    answered by email in the same thread (/inbound/founder-email).
+//    sender's authentication must match; through Resend that means DMARC
+//    pass) is an instruction: a chat turn, answered by email in the same
+//    thread (/inbound/founder-email; from the webhook the company runs it in
+//    the background, so the webhook answers right away).
 // 3. Automated mail (auto-replies, bounces, lists, and the company's own
 //    addresses: <slug>@openpolsia.com and its own-domain address) is never
 //    answered and never waits for a reply, so nothing can loop.
@@ -18,7 +20,9 @@
 // svix-signature; RESEND_WEBHOOK_SECRET, whsec_...) is checked with
 // WebCrypto, timestamps older than 5 minutes are refused. Only
 // email.received counts. The payload has no body or headers, so the email
-// is fetched from Resend's receiving API. Resend retries webhooks: the
+// is fetched from Resend's receiving API. Routing uses only the To and Cc
+// addresses (not Bcc or received_for, which come from forgeable Received
+// headers); each company addressed gets the email once. Resend retries webhooks: the
 // email id is claimed in D1 (mail_inbound_seen) first, so it's handled once;
 // when something fails before it's stored, the claim is given back and the
 // webhook answers 5xx, so Resend tries again.
@@ -54,19 +58,20 @@ export interface InboundMail {
 
 /** True only when an inbound email really comes from the founder: the
  *  envelope sender and the From address must both be exactly the owner's
- *  address, and SPF or DKIM must pass for the owner's domain (Resend: DKIM
- *  or DMARC pass, which are aligned with the From domain, or SPF pass for
- *  that envelope). Anything else is treated as a normal (untrusted) email. */
+ *  address, and the sender must be authenticated for the owner's domain.
+ *  Cloudflare: DKIM (header.d) or SPF (smtp.mailfrom) pass for that domain
+ *  in Authentication-Results. Resend: DMARC must pass. Resend's spf and dkim
+ *  results don't say for which domain they passed (a valid signature of any
+ *  domain is "pass"), so only DMARC, which is aligned with the From domain,
+ *  proves it. Anything else (a founder's domain without a DMARC policy too)
+ *  is treated as a normal, untrusted email. */
 export function isFromOwner(mail: Pick<InboundMail, "from" | "envelopeFrom" | "headers" | "authentication">, ownerEmail: string): boolean {
   const owner = ownerEmail.trim().toLowerCase();
   const envelope = (mail.envelopeFrom || "").trim().toLowerCase();
   const fromHeader = (mail.from || "").toLowerCase();
   const fromAddr = (fromHeader.match(/<([^<>\s]+@[^<>\s]+)>/)?.[1] || fromHeader.trim()).replace(/^mailto:/, "");
   if (!owner || envelope !== owner || fromAddr !== owner) return false;
-  if (mail.authentication) {
-    const a = mail.authentication;
-    return a.dkim === "pass" || a.dmarc === "pass" || a.spf === "pass";
-  }
+  if (mail.authentication) return mail.authentication.dmarc === "pass";
   const domain = owner.split("@")[1];
   const auth = [mail.headers.get("authentication-results"), mail.headers.get("arc-authentication-results")]
     .filter(Boolean)
@@ -93,14 +98,15 @@ export async function ownAddresses(db: D1Database, company: Pick<Company, "id" |
 }
 
 /** Store the email in the company's inbox and, when the founder wrote it,
- *  run it as a chat turn answered by email. `defer`: the chat turn runs
- *  after the caller answered (the webhook, which Resend gives a short
- *  time); without it, it's awaited (Cloudflare's email handler). */
+ *  run it as a chat turn answered by email. `background`: the company takes
+ *  the turn and runs it itself (ctx.waitUntil in the Durable Object), so
+ *  the caller (the webhook, which Resend gives a short time) answers right
+ *  away; without it, the turn is awaited (Cloudflare's email handler). */
 export async function handleInboundMail(
   env: Pick<Env, "DB" | "COMPANY_DO">,
   company: Pick<Company, "id" | "slug" | "user_id">,
   mail: InboundMail,
-  opts: { defer?: (p: Promise<unknown>) => void } = {}
+  opts: { background?: boolean } = {}
 ): Promise<{ fromFounder: boolean; automated: boolean }> {
   const stub = env.COMPANY_DO.get(env.COMPANY_DO.idFromName(company.id));
   const owner = await env.DB.prepare(`SELECT email FROM "user" WHERE id = ?`).bind(company.user_id).first<{ email: string }>();
@@ -108,7 +114,8 @@ export async function handleInboundMail(
   const fromFounder = !!ownerEmail && isFromOwner(mail, ownerEmail);
   // Auto-replies, bounces and the company's own mail are never answered:
   // that would loop (an out-of-office reply to our reply, and so on)
-  const automated = isAutomatedEmail(mail.headers, mail.envelopeFrom, await ownAddresses(env.DB, company), mail.subject);
+  // Without an envelope sender (Resend without a Return-Path), the From address
+  const automated = isAutomatedEmail(mail.headers, mail.envelopeFrom || addressIn(mail.from), await ownAddresses(env.DB, company), mail.subject);
   const body = mail.text || "(empty)";
 
   // A customer email a person wrote waits for a reply: the daily routine
@@ -136,22 +143,22 @@ export async function handleInboundMail(
     // A chat turn, answered by email in the same thread. Drop the quoted
     // earlier conversation.
     const fresh = body.split(/\r?\n(?:On .{5,200} wrote:|-{2,} ?Original Message|>)/)[0].trim().slice(0, 4000) || body.slice(0, 4000);
-    const turn = (async () =>
-      stub.fetch(
-        new Request("https://do/inbound/founder-email", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            content: fresh,
-            subject: mail.subject,
-            messageId: mail.messageId,
-            references: mail.references,
-            inactive: await isCompanyInactive(env as Env, company.user_id, company.id)
-          })
+    const turn = await stub.fetch(
+      new Request("https://do/inbound/founder-email", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          content: fresh,
+          subject: mail.subject,
+          messageId: mail.messageId,
+          references: mail.references,
+          inactive: await isCompanyInactive(env as Env, company.user_id, company.id),
+          ...(opts.background ? { background: true } : {})
         })
-      ))();
-    if (opts.defer) opts.defer(turn.catch((e) => console.log("founder email turn failed", String(e).slice(0, 120))));
-    else await turn;
+      })
+    ).catch(() => null);
+    // The email is stored already: a retry would store it twice, so this is only logged
+    if (!turn?.ok) console.log("founder email turn failed", turn?.status ?? "unreachable");
   }
   return { fromFounder, automated };
 }
@@ -295,7 +302,7 @@ export function fromResend(e: ResendReceivedEmail, to: string): InboundMail {
 const MAX_WEBHOOK_BYTES = 256 * 1024;
 
 /** POST /webhooks/resend-inbound (no session: the signature is the proof). */
-export async function handleResendInbound(request: Request, env: Env, ctx: Pick<ExecutionContext, "waitUntil">): Promise<Response> {
+export async function handleResendInbound(request: Request, env: Env): Promise<Response> {
   const json = (data: unknown, status = 200) => Response.json(data, { status });
   if (!env.RESEND_WEBHOOK_SECRET || !env.RESEND_API_KEY) return json({ error: "not configured" }, 503);
   const body = await request.text();
@@ -313,7 +320,9 @@ export async function handleResendInbound(request: Request, env: Env, ctx: Pick<
 
   const list = (v: unknown) => (Array.isArray(v) ? v : typeof v === "string" ? [v] : []).map((x) => addressIn(String(x))).filter(Boolean);
   const d = event.data;
-  const targets = await companiesForRecipients(env.DB, [...list(d.to), ...list(d.cc), ...list(d.bcc), ...list(d.received_for)]);
+  // To and Cc only: Bcc and received_for come from Received headers, which
+  // anyone can write
+  const targets = await companiesForRecipients(env.DB, [...list(d.to), ...list(d.cc)]);
   // Not (or no longer) a receiving domain of a company: nothing to do
   if (!targets.length) return json({ ignored: true });
 
@@ -347,7 +356,7 @@ export async function handleResendInbound(request: Request, env: Env, ctx: Pick<
     try {
       const company = await env.DB.prepare(`SELECT id, slug, user_id FROM "company" WHERE id = ?`).bind(t.company_id).first<Company>();
       if (!company) continue;
-      await handleInboundMail(env, company, fromResend(email, t.address), { defer: (p) => ctx.waitUntil(p) });
+      await handleInboundMail(env, company, fromResend(email, t.address), { background: true });
     } catch (e) {
       console.log("resend inbound failed", String(e).slice(0, 120));
       await unclaim(t.company_id);

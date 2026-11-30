@@ -5,7 +5,13 @@
 //    domain itself (example.com; www. is dropped, other subdomains are
 //    refused) and the part before the @ (hello by default). The row is
 //    claimed in D1 first (one per company, one company per domain), then the
-//    domain is created at Resend. Receiving is asked for only when the
+//    domain is created at Resend (when Resend timed out or says the domain
+//    is registered already, a domain of that name in our own Resend account
+//    that no row owns is adopted, or deleted and made again; nothing is left
+//    at Resend without a row). Another company's claim that never got
+//    verified can be taken over by a company that proves the domain: its
+//    website runs on it, or Connect with Cloudflare shows the zone is theirs
+//    (the old claim is deleted at Resend). Receiving is asked for only when the
 //    domain has no MX records at all: a domain with its own mail (Google
 //    Workspace, ...) keeps it, and replies reach the AI through Reply-To
 //    (<slug>@openpolsia.com, see mailIdentity in mail.ts).
@@ -21,7 +27,9 @@
 //    Resend plan too), marked failed, and the founder gets an email.
 // 4. Plan ended or company deleted: deleted at Resend and here
 //    (releaseUserMailDomains, sweepMailDomains, removeMailDomain); the
-//    company falls back to <slug>@openpolsia.com.
+//    company falls back to <slug>@openpolsia.com. After a plan ended the
+//    founder gets an email, naming the MX record to remove (mail to the
+//    domain bounces while it points to Resend).
 // 5. Resend's domain limit reached: the founder sees "temporarily
 //    unavailable", the owner gets an alert (owner-alert.ts).
 // Inbound mail on these domains: inbound-mail.ts (Resend webhook).
@@ -108,7 +116,8 @@ async function resendApi<T>(key: string, method: string, path: string, body?: un
     const res = await fetch(RESEND + path, {
       method,
       headers: { Authorization: `Bearer ${key}`, "Content-Type": "application/json" },
-      body: body === undefined ? undefined : JSON.stringify(body)
+      body: body === undefined ? undefined : JSON.stringify(body),
+      signal: AbortSignal.timeout(15_000)
     });
     const data = (await res.json().catch(() => null)) as any;
     if (!res.ok) {
@@ -235,28 +244,111 @@ const ELIGIBLE_SQL = `EXISTS (SELECT 1 FROM "company" c JOIN user_billing b ON b
 
 type Fail = { ok: false; error: string; status: number };
 
+type CreateFail = Fail & {
+  /** Another company's unverified claim: this company may take it over by
+   *  proving the domain (Connect with Cloudflare) */
+  takeover?: boolean;
+};
+
+/** This company's website runs on the domain (its own address is live there),
+ *  which proves it controls the domain's DNS. */
+async function websiteOnDomain(db: D1Database, companyId: string, domain: string): Promise<boolean> {
+  const r = await db
+    .prepare(
+      `SELECT 1 AS ok FROM custom_domain WHERE company_id = ?1 AND active_at IS NOT NULL
+         AND (hostname = ?2 OR substr(hostname, -length(?2) - 1) = '.' || ?2)
+       UNION ALL SELECT 1 FROM domain_alias WHERE company_id = ?1 AND active_at IS NOT NULL AND hostname = ?2
+       LIMIT 1`
+    )
+    .bind(companyId, domain)
+    .first()
+    .catch(() => null);
+  return !!r;
+}
+
+/** The domain of that name in our own Resend account, if there is one. */
+async function findAtResend(key: string, domain: string): Promise<ResendDomain | null> {
+  const list = await resendApi<{ data?: ResendDomain[] }>(key, "GET", "/domains");
+  if (!list.ok) return null;
+  return (list.data?.data || []).find((d) => String(d?.name || "").toLowerCase() === domain && typeof d.id === "string") || null;
+}
+
+/** Create the domain at Resend. When Resend timed out or says it's
+ *  registered already, the domain may be in our own account (an earlier
+ *  attempt): adopt it when no row owns it and it receives as wanted, else
+ *  delete it and create it again. */
+async function createAtResend(
+  env: Pick<Env, "DB" | "RESEND_API_KEY">,
+  domain: string,
+  receive: boolean
+): Promise<{ ok: true; data: ResendDomain } | { ok: false; status: number; message: string }> {
+  const body = { name: domain, capabilities: { sending: "enabled", receiving: receive ? "enabled" : "disabled" } };
+  const created = await resendApi<ResendDomain>(env.RESEND_API_KEY, "POST", "/domains", body);
+  if (created.ok && created.data?.id) return { ok: true, data: created.data };
+  const status = created.ok ? 502 : created.status;
+  const message = created.ok ? "no domain id" : created.message;
+  const registered = /registered already|already (been )?registered|already exists/i.test(message);
+  if (!(registered || status === 0 || status >= 500)) return { ok: false, status, message };
+  const found = await findAtResend(env.RESEND_API_KEY, domain);
+  if (!found) return { ok: false, status, message };
+  const owned = await env.DB.prepare(`SELECT 1 AS ok FROM mail_domain WHERE resend_domain_id = ?`).bind(found.id).first();
+  if (owned) return { ok: false, status: 409, message: "owned by a row" };
+  if ((found.capabilities?.receiving === "enabled") === receive) {
+    // Ours from an earlier attempt: take it (with its records)
+    const full = await resendApi<ResendDomain>(env.RESEND_API_KEY, "GET", `/domains/${encodeURIComponent(found.id)}`);
+    if (full.ok && full.data?.id) return { ok: true, data: full.data };
+    return { ok: false, status: full.ok ? 502 : full.status, message: full.ok ? "no domain" : full.message };
+  }
+  const del = await resendApi(env.RESEND_API_KEY, "DELETE", `/domains/${encodeURIComponent(found.id)}`);
+  if (!del.ok && del.status !== 404) return { ok: false, status: del.status, message: del.message };
+  const again = await resendApi<ResendDomain>(env.RESEND_API_KEY, "POST", "/domains", body);
+  if (again.ok && again.data?.id) return { ok: true, data: again.data };
+  return { ok: false, status: again.ok ? 502 : again.status, message: again.ok ? "no domain id" : again.message };
+}
+
 /** Add the company's email domain: claim the row, create the domain at
  *  Resend (receiving only when the domain has no MX), start verification.
- *  A failed row of this company is replaced; one of another company frees
- *  the domain (it never got verified). */
+ *  A failed row (this company's or another's) is replaced. Another
+ *  company's pending claim is taken over only when this company proves the
+ *  domain (`proven`: Connect with Cloudflare checked the zone; or its
+ *  website runs on the domain); the old claim is deleted at Resend. */
 export async function createMailDomain(
   env: Pick<Env, "DB" | "RESEND_API_KEY" | "ADMIN_EMAILS">,
   companyId: string,
-  input: { domain?: unknown; localPart?: unknown }
-): Promise<{ ok: true; row: MailDomainRow } | Fail> {
+  input: { domain?: unknown; localPart?: unknown },
+  opts: { proven?: boolean } = {}
+): Promise<{ ok: true; row: MailDomainRow } | CreateFail> {
   const lp = cleanLocalPart(input.localPart);
   if ("error" in lp) return { ok: false, error: lp.error, status: 400 };
   const d = await cleanMailDomain(input.domain);
   if ("error" in d) return { ok: false, error: d.error, status: 400 };
   const domain = d.domain;
   if (!env.RESEND_API_KEY) return { ok: false, error: UNAVAILABLE, status: 503 };
+  const busy = (row: { domain: string }) =>
+    ({ ok: false, error: row.domain === domain ? `Email on ${domain} is already being set up for this company.` : `Remove ${row.domain} first.`, status: 409 }) as const;
 
   const mine = await getMailDomain(env.DB, companyId);
-  if (mine && mine.status !== "failed") return { ok: false, error: `Remove ${mine.domain} first.`, status: 409 };
-  const taken = await env.DB.prepare(`SELECT company_id, status FROM mail_domain WHERE domain = ?`).bind(domain).first<{ company_id: string; status: string }>();
+  if (mine && mine.status !== "failed") return busy(mine);
+  const taken = await env.DB.prepare(`SELECT * FROM mail_domain WHERE domain = ?`).bind(domain).first<MailDomainRow>();
   if (taken && taken.company_id !== companyId) {
-    if (taken.status !== "failed") return { ok: false, error: "That domain is already used for email by another company.", status: 409 };
-    await env.DB.prepare(`DELETE FROM mail_domain WHERE domain = ? AND status = 'failed'`).bind(domain).run();
+    if (taken.status === "verified") return { ok: false, error: "That domain is already used for email by another company.", status: 409 };
+    if (taken.status === "pending") {
+      if (!opts.proven && !(await websiteOnDomain(env.DB, companyId, domain))) {
+        return {
+          ok: false,
+          error: "Another company started setting up email on this domain but never finished. If the domain is yours, prove it: connect it to your website first, or use Connect with Cloudflare.",
+          status: 409,
+          takeover: true
+        };
+      }
+      // Theirs never got verified, and this company proved the domain: their claim goes (at Resend too)
+      if (taken.resend_domain_id) {
+        const del = await resendApi(env.RESEND_API_KEY, "DELETE", `/domains/${encodeURIComponent(taken.resend_domain_id)}`);
+        if (!del.ok && del.status !== 404) return { ok: false, error: "Resend couldn't free the domain right now. Please try again.", status: 502 };
+      }
+      console.log("mail domain claim taken over");
+    }
+    await env.DB.prepare(`DELETE FROM mail_domain WHERE domain = ? AND company_id = ? AND status != 'verified'`).bind(domain, taken.company_id).run();
   }
   if (mine) await env.DB.prepare(`DELETE FROM mail_domain WHERE company_id = ? AND status = 'failed'`).bind(companyId).run();
 
@@ -275,18 +367,17 @@ export async function createMailDomain(
       .run();
     if (!claimed.meta.changes) return { ok: false, error: "Email on your own domain is available for active companies on the Company plan.", status: 403 };
   } catch (e) {
-    if (/UNIQUE|constraint/i.test(String(e))) return { ok: false, error: "That domain is already used for email by another company.", status: 409 };
-    throw e;
+    if (!/UNIQUE|constraint/i.test(String(e))) throw e;
+    // Two set-ups at once: this company's other one won, or another company's
+    const now2 = await getMailDomain(env.DB, companyId);
+    return now2 ? busy(now2) : { ok: false, error: "That domain is already used for email by another company.", status: 409 };
   }
+  const unclaim = () => env.DB.prepare(`DELETE FROM mail_domain WHERE company_id = ? AND resend_domain_id IS NULL AND created_at = ?`).bind(companyId, now).run();
 
-  const created = await resendApi<ResendDomain>(env.RESEND_API_KEY, "POST", "/domains", {
-    name: domain,
-    capabilities: { sending: "enabled", receiving: receive ? "enabled" : "disabled" }
-  });
-  if (!created.ok || !created.data?.id) {
-    await env.DB.prepare(`DELETE FROM mail_domain WHERE company_id = ? AND resend_domain_id IS NULL`).bind(companyId).run();
-    const message = created.ok ? "no domain id" : created.message;
-    const status = created.ok ? 502 : created.status;
+  const created = await createAtResend(env, domain, receive);
+  if (!created.ok) {
+    await unclaim();
+    const { status, message } = created;
     if (isDomainLimitError(status, message)) {
       await alertOwner(
         env,
@@ -297,18 +388,32 @@ export async function createMailDomain(
       return { ok: false, error: UNAVAILABLE, status: 503 };
     }
     console.log("resend domain create failed", status, message.slice(0, 120));
-    if (/registered already|already (been )?registered/i.test(message)) {
-      return { ok: false, error: `${domain} is already set up for email at Resend elsewhere. Remove it there first.`, status: 409 };
+    if (/registered already|already (been )?registered|already exists/i.test(message)) {
+      // Not in our account (we looked): another Resend account has it
+      return { ok: false, error: `${domain} is already used with another Resend account. Remove it from that account first.`, status: 409 };
     }
     return { ok: false, error: "Resend couldn't add the domain right now. Please try again later.", status: 502 };
   }
+  const resendId = String(created.data.id).slice(0, 100);
   const records = parseRecords(domain, created.data);
-  await env.DB.prepare(`UPDATE mail_domain SET resend_domain_id = ?, records = ? WHERE company_id = ?`)
-    .bind(String(created.data.id).slice(0, 100), JSON.stringify(records), companyId)
-    .run();
+  // The row must take the Resend domain; otherwise nothing may stay at Resend
+  const saved = await env.DB.prepare(`UPDATE mail_domain SET resend_domain_id = ?, records = ? WHERE company_id = ? AND domain = ? AND resend_domain_id IS NULL`)
+    .bind(resendId, JSON.stringify(records), companyId, domain)
+    .run()
+    .then((r) => r.meta.changes > 0)
+    .catch((e) => {
+      console.log("mail domain save failed", String(e).slice(0, 120));
+      return false;
+    });
+  if (!saved) {
+    const del = await resendApi(env.RESEND_API_KEY, "DELETE", `/domains/${encodeURIComponent(resendId)}`);
+    if (!del.ok && del.status !== 404) console.log("resend domain delete after failed save failed", del.status);
+    await unclaim().catch(() => null);
+    return { ok: false, error: "Something changed while we set it up. Please try again.", status: 409 };
+  }
   // Start Resend's verification (it stays not_started otherwise); the
   // records usually aren't there yet, the cron starts it again
-  await startVerify(env.RESEND_API_KEY, String(created.data.id));
+  await startVerify(env.RESEND_API_KEY, resendId);
   return { ok: true, row: (await getMailDomain(env.DB, companyId))! };
 }
 
@@ -327,8 +432,15 @@ export async function setLocalPart(db: D1Database, companyId: string, input: unk
 }
 
 /** Delete the company's email domain at Resend and here. `force`: the row
- *  goes even when Resend fails (plan ended, company deleted; logged). */
-export async function removeMailDomain(env: Pick<Env, "DB" | "RESEND_API_KEY">, companyId: string, force = false): Promise<{ ok: true } | Fail> {
+ *  goes even when Resend fails (plan ended, company deleted; logged).
+ *  `planEnded`: the founder gets an email (what changes, and the MX record
+ *  to remove). */
+export async function removeMailDomain(
+  env: Pick<Env, "DB" | "RESEND_API_KEY"> & { BETTER_AUTH_URL?: string },
+  companyId: string,
+  force = false,
+  opts: { planEnded?: boolean } = {}
+): Promise<{ ok: true } | Fail> {
   const row = await getMailDomain(env.DB, companyId);
   if (!row) return { ok: true };
   if (row.resend_domain_id) {
@@ -339,15 +451,16 @@ export async function removeMailDomain(env: Pick<Env, "DB" | "RESEND_API_KEY">, 
     }
   }
   await env.DB.prepare(`DELETE FROM mail_domain WHERE company_id = ? AND domain = ?`).bind(companyId, row.domain).run();
+  if (opts.planEnded && row.status !== "failed") await emailFounder(env, row, "removed");
   return { ok: true };
 }
 
 /** Every email domain of a user's companies (subscription ended). */
-export async function releaseUserMailDomains(env: Pick<Env, "DB" | "RESEND_API_KEY">, userId: string): Promise<number> {
+export async function releaseUserMailDomains(env: Pick<Env, "DB" | "RESEND_API_KEY"> & { BETTER_AUTH_URL?: string }, userId: string): Promise<number> {
   const { results } = await env.DB.prepare(`SELECT m.company_id FROM mail_domain m JOIN "company" c ON c.id = m.company_id WHERE c.user_id = ?`)
     .bind(userId)
     .all<{ company_id: string }>();
-  for (const r of results) await removeMailDomain(env, r.company_id, true);
+  for (const r of results) await removeMailDomain(env, r.company_id, true, { planEnded: true });
   return results.length;
 }
 
@@ -356,14 +469,14 @@ export async function releaseUserMailDomains(env: Pick<Env, "DB" | "RESEND_API_K
  *  the payment; the subscription.deleted webhook releases it), as for
  *  website domains (sweepDomains in domains.ts). A subscriber's inactive
  *  company keeps it too. */
-export async function sweepMailDomains(env: Pick<Env, "DB" | "RESEND_API_KEY">): Promise<number> {
+export async function sweepMailDomains(env: Pick<Env, "DB" | "RESEND_API_KEY"> & { BETTER_AUTH_URL?: string }): Promise<number> {
   const { results } = await env.DB.prepare(
-    `SELECT m.company_id FROM mail_domain m
+    `SELECT m.company_id, c.id IS NOT NULL AS company_exists FROM mail_domain m
      LEFT JOIN "company" c ON c.id = m.company_id
      LEFT JOIN user_billing b ON b.user_id = c.user_id
      WHERE c.id IS NULL OR COALESCE(b.subscription_status, 'none') NOT IN ('active', 'past_due')`
-  ).all<{ company_id: string }>();
-  for (const r of results) await removeMailDomain(env, r.company_id, true);
+  ).all<{ company_id: string; company_exists: number }>();
+  for (const r of results) await removeMailDomain(env, r.company_id, true, { planEnded: r.company_exists === 1 });
   if (results.length) console.log("mail domains released", results.length);
   return results.length;
 }
@@ -441,12 +554,12 @@ export async function checkMailDomains(env: Pick<Env, "DB" | "RESEND_API_KEY" | 
 
 // --- Emails to the founder ---
 
-function domainPageUrl(env: Pick<Env, "BETTER_AUTH_URL">, companyId: string): string {
+function domainPageUrl(env: { BETTER_AUTH_URL?: string }, companyId: string): string {
   const base = (env.BETTER_AUTH_URL || "https://openpolsia.com").replace(/\/$/, "");
   return `${base}/dashboard/${encodeURIComponent(companyId)}/domain?app=site`;
 }
 
-async function emailFounder(env: Pick<Env, "DB" | "RESEND_API_KEY" | "BETTER_AUTH_URL">, row: MailDomainRow, what: "verified" | "failed"): Promise<void> {
+async function emailFounder(env: Pick<Env, "DB" | "RESEND_API_KEY"> & { BETTER_AUTH_URL?: string }, row: MailDomainRow, what: "verified" | "failed" | "removed"): Promise<void> {
   try {
     const f = await env.DB.prepare(
       `SELECT u.email AS email, u.name AS user_name, c.name AS company_name, c.slug AS slug FROM "company" c JOIN "user" u ON u.id = c.user_id WHERE c.id = ?`
@@ -460,8 +573,25 @@ async function emailFounder(env: Pick<Env, "DB" | "RESEND_API_KEY" | "BETTER_AUT
     }
     const first = (f.user_name || "").trim().split(/\s+/)[0] || "there";
     const address = mailIdentity(f.slug, { ...row, status: "verified" }).address;
+    // The MX we asked for at the domain (added by Connect with Cloudflare or by hand)
+    const mx = storedRecords(row).find((r) => isReceivingRecord(r, row.domain));
     const text =
-      what === "verified"
+      what === "removed"
+        ? [
+            `Hi ${first},`,
+            "",
+            `${company(f.company_name)}'s Company plan ended, so we removed email on ${row.domain}. The AI emails from ${f.slug}@openpolsia.com again.`,
+            ...(mx
+              ? [
+                  "",
+                  `If you added this record to the DNS of ${row.domain}, please remove it now, or email to ${row.domain} will bounce:`,
+                  `MX ${row.domain} -> ${mx.value}${typeof mx.priority === "number" ? ` (priority ${mx.priority})` : ""}`
+                ]
+              : []),
+            "",
+            "OpenPolsia"
+          ]
+        : what === "verified"
         ? [
             `Hi ${first},`,
             "",
@@ -485,7 +615,11 @@ async function emailFounder(env: Pick<Env, "DB" | "RESEND_API_KEY" | "BETTER_AUT
           ];
     await sendPlatformEmail(
       env.RESEND_API_KEY,
-      { to: f.email, subject: what === "verified" ? `${address} is ready` : `Email on ${row.domain} isn't set up`, text: text.join("\n") },
+      {
+        to: f.email,
+        subject: what === "verified" ? `${address} is ready` : what === "removed" ? `Email on ${row.domain} was removed` : `Email on ${row.domain} isn't set up`,
+        text: text.join("\n")
+      },
       `mail-domain-${what}-${row.domain}-${row.created_at}`
     );
   } catch (e) {
@@ -553,8 +687,9 @@ const same = (want: MailRecord, r: ExistingRecord) =>
 /** Which of Resend's records to make, which are there already, and which
  *  we leave (something else is at that name). Never touched: the domain's
  *  own records (only the receiving MX goes at the domain, and only when it
- *  has no MX at all), an existing SPF or DKIM value, a CNAME, or an MX at
- *  the send name. Those are left for the founder, with the reason. */
+ *  has no MX at all), an existing SPF, DKIM or DMARC value (never a second
+ *  one), a CNAME, or an MX at the send name. Those are left for the
+ *  founder, with the reason. */
 export function planMailRecords(
   domain: string,
   wanted: MailRecord[],
@@ -579,7 +714,9 @@ export function planMailRecords(
       here.some((r) => r.type.toUpperCase() === "CNAME") ||
       (w.type === "MX" && here.some((r) => r.type.toUpperCase() === "MX")) ||
       (w.type === "TXT" && isSpf(w.value) && here.some((r) => r.type.toUpperCase() === "TXT" && isSpf(txtContent(r.content)))) ||
-      (w.type === "TXT" && /_domainkey\./.test(w.fqdn) && here.some((r) => r.type.toUpperCase() === "TXT"));
+      (w.type === "TXT" && /_domainkey\./.test(w.fqdn) && here.some((r) => r.type.toUpperCase() === "TXT")) ||
+      // One DMARC policy per domain: never a second one
+      (w.type === "TXT" && (/^_dmarc\./.test(w.fqdn) || /^v=DMARC1\b/i.test(w.value)) && here.some((r) => r.type.toUpperCase() === "TXT"));
     if (clash) out.left.push({ record: w, why: `There's already a ${String(here[0]?.type || "DNS").toUpperCase()} record at ${w.fqdn}: we left it.` });
     else out.create.push(w);
   }

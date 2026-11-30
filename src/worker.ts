@@ -217,7 +217,7 @@ export default {
     // --- Resend inbound webhook: email to companies' own domains (no auth,
     // signature verified; see inbound-mail.ts) ---
     if (url.pathname === "/webhooks/resend-inbound" && request.method === "POST") {
-      return handleResendInbound(request, env, ctx);
+      return handleResendInbound(request, env);
     }
 
     // --- Stripe webhook (no auth, signature verified) ---

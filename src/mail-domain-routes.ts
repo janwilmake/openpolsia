@@ -12,6 +12,7 @@
 import type { Env, Company } from "./types";
 import type { createAuth } from "./auth";
 import { getPlan, isInactive } from "./plan";
+import { cloudflareConnectAvailable, usesCloudflare } from "./domain-cloudflare";
 import { checkMailDomain, createMailDomain, getMailDomain, removeMailDomain, setLocalPart } from "./mail-domain";
 
 type Auth = ReturnType<typeof createAuth>;
@@ -45,7 +46,16 @@ export async function handleMailDomainRoutes(request: Request, env: Env, url: UR
     }
     const body = await request.json<{ domain?: unknown; localPart?: unknown }>().catch(() => ({}) as { domain?: unknown; localPart?: unknown });
     const r = await createMailDomain(env, company.id, { domain: body.domain, localPart: body.localPart });
-    return r.ok ? json({ ok: true }) : json({ error: r.error }, r.status);
+    if (r.ok) return json({ ok: true });
+    // Another company's unverified claim: proving the zone with Cloudflare takes it over
+    if (r.takeover && cloudflareConnectAvailable(env, session.user.email) && typeof body.domain === "string") {
+      const domain = body.domain.trim().toLowerCase().replace(/^www\./, "");
+      if (await usesCloudflare(domain)) {
+        const q = new URLSearchParams({ company: company.id, domain, local: typeof body.localPart === "string" ? body.localPart : "" });
+        return json({ error: r.error, takeover: `/api/domains/cloudflare/mail-claim?${q}` }, r.status);
+      }
+    }
+    return json({ error: r.error }, r.status);
   }
   if (action === "" && request.method === "DELETE") {
     const r = await removeMailDomain(env, company.id);

@@ -32,7 +32,7 @@ import {
 } from "../src/mail-domain";
 import { mailIdentity, sendCompanyEmail, MAIL_QUOTA_TABLE_SQL } from "../src/mail";
 import { handleInboundMail, handleResendInbound, isFromOwner, verifyWebhookSignature, fromResend } from "../src/inbound-mail";
-import { applyMailRecords, startMailConnect, WORKERS_SCOPE } from "../src/domain-cloudflare";
+import { applyMailRecords, handleCallback, startMailConnect, WORKERS_SCOPE } from "../src/domain-cloudflare";
 import { mailPanelHTML, MAIL_PANEL_CSS } from "../src/pages/mail-panel";
 import { mailDomainView } from "../src/mail-domain";
 
@@ -92,6 +92,10 @@ function setupDb() {
     CREATE TABLE user_billing (user_id TEXT PRIMARY KEY, subscription_status TEXT, subscribed_company_count INTEGER DEFAULT 1, last_company_switch_at TEXT);
     CREATE TABLE alert_log (kind TEXT PRIMARY KEY, last_sent TEXT NOT NULL);
     CREATE TABLE daily_cap (day TEXT NOT NULL, kind TEXT NOT NULL, n INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (day, kind));
+    CREATE TABLE custom_domain (hostname TEXT PRIMARY KEY, company_id TEXT NOT NULL, zone TEXT, active_at TEXT);
+    CREATE TABLE domain_alias (hostname TEXT PRIMARY KEY, company_id TEXT NOT NULL, active_at TEXT);
+    CREATE TABLE domain_oauth_state (id TEXT PRIMARY KEY, user_id TEXT NOT NULL, company_id TEXT NOT NULL, app_name TEXT NOT NULL, env TEXT NOT NULL DEFAULT 'production',
+      hostname TEXT NOT NULL, purpose TEXT NOT NULL, verifier TEXT, token_enc TEXT, data TEXT, expires_at TEXT NOT NULL, created_at TEXT NOT NULL);
   `);
   db.exec(readFileSync(join(ROOT, "migrations/0026_mail_domain.sql"), "utf8"));
   const add = (id: string, user: string, slug: string, status: string, active = 1) => {
@@ -121,6 +125,8 @@ let dns: Record<string, { name: string; type: number; data: string }[]> = {};
 let resendDomain: any = null;
 let resendCreate: (body: any) => { status: number; json: any } = () => ({ status: 200, json: {} });
 let receivedEmail: any = null;
+/** Resend: GET /domains lists these */
+let resendList: any[] = [];
 /** Cloudflare: existing records by name */
 let cfRecords: Record<string, any[]> = {};
 
@@ -154,11 +160,16 @@ globalThis.fetch = (async (input: any, init: any = {}) => {
       const r = resendCreate(body);
       return json(r.json, r.status);
     }
+    if (url.pathname === "/domains" && method === "GET") return json({ object: "list", has_more: false, data: resendList });
     if (/^\/domains\/[^/]+\/verify$/.test(url.pathname)) return json({ object: "domain", id: "x" });
     if (/^\/domains\/[^/]+$/.test(url.pathname) && method === "GET") return resendDomain ? json(resendDomain) : json({ name: "not_found" }, 404);
     if (/^\/domains\/[^/]+$/.test(url.pathname) && method === "DELETE") return json({ deleted: true });
     if (url.pathname === "/emails" && method === "POST") return json({ id: "sent-" + calls.length });
     if (url.pathname.startsWith("/emails/receiving/")) return receivedEmail ? json(receivedEmail) : json({}, 404);
+  }
+  if (url.hostname === "dash.cloudflare.com") {
+    if (url.pathname === "/oauth2/token") return json({ access_token: "cf-token", scope: "zone.read dns.write" });
+    if (url.pathname === "/oauth2/revoke") return json({});
   }
   if (url.hostname === "api.cloudflare.com") {
     if (url.pathname === "/client/v4/zones") {
@@ -179,6 +190,7 @@ function reset() {
   NS.forEach((n) => record(n.name, n.type, n.data));
   resendDomain = null;
   receivedEmail = null;
+  resendList = [];
   cfRecords = {};
   resendCreate = (body) => ({
     status: 200,
@@ -526,8 +538,6 @@ await test("Connect with Cloudflare (mail): creates only free records, never del
 
 await test("Connect with Cloudflare (mail): the sign-in asks only zone.read dns.write, never the Move scope", async () => {
   const db = setupDb();
-  db.exec(`CREATE TABLE domain_oauth_state (id TEXT PRIMARY KEY, user_id TEXT NOT NULL, company_id TEXT NOT NULL, app_name TEXT NOT NULL, env TEXT NOT NULL DEFAULT 'production',
-    hostname TEXT NOT NULL, purpose TEXT NOT NULL, verifier TEXT, token_enc TEXT, data TEXT, expires_at TEXT NOT NULL, created_at TEXT NOT NULL)`);
   const { env } = envFor(db, { CF_OAUTH_CLIENT_ID: "client" });
   const res = await startMailConnect(env, "u1", "c1", "acme.com");
   const to = new URL(res.headers.get("location")!);
@@ -571,11 +581,9 @@ await test("webhook: stored once per email (Resend retries), bad signature refus
   db.prepare(`INSERT INTO mail_domain (company_id, domain, resend_domain_id, local_part, status, receiving, created_at) VALUES ('c1', 'acme.com', 'rd', 'hello', 'verified', 1, '2026-11-01')`).run();
   receivedEmail = receivedFrom("buyer@shop.example");
   const body = JSON.stringify({ type: "email.received", created_at: "2026-11-30T10:00:00Z", data: { email_id: "e-1", from: "buyer@shop.example", to: ["hello@acme.com"], cc: [], bcc: [], received_for: [] } });
-  const waits: Promise<unknown>[] = [];
-  const ctx = { waitUntil: (p: Promise<unknown>) => waits.push(p) };
-  const first = await handleResendInbound(webhookRequest(body), env, ctx);
+  const first = await handleResendInbound(webhookRequest(body), env);
   assert.equal(first.status, 200);
-  const second = await handleResendInbound(webhookRequest(body, "msg_2"), env, ctx);
+  const second = await handleResendInbound(webhookRequest(body, "msg_2"), env);
   assert.deepEqual(await second.json(), { duplicate: true });
   const stored = doCalls.filter((c) => c.path === "/emails");
   assert.equal(stored.length, 1);
@@ -588,12 +596,12 @@ await test("webhook: stored once per email (Resend retries), bad signature refus
 
   // A wrong signature changes nothing
   const bad = new Request("https://openpolsia.com/webhooks/resend-inbound", { method: "POST", headers: { "svix-id": "x", "svix-timestamp": String(Math.floor(Date.now() / 1000)), "svix-signature": "v1,AAAA" }, body });
-  assert.equal((await handleResendInbound(bad, env, ctx)).status, 401);
+  assert.equal((await handleResendInbound(bad, env)).status, 401);
   // Not a receiving domain of ours: nothing stored, nothing claimed
   const other = JSON.stringify({ type: "email.received", data: { email_id: "e-2", to: ["hi@beta.io"] } });
-  assert.deepEqual(await (await handleResendInbound(webhookRequest(other), env, ctx)).json(), { ignored: true });
+  assert.deepEqual(await (await handleResendInbound(webhookRequest(other), env)).json(), { ignored: true });
   // Another event type
-  assert.deepEqual(await (await handleResendInbound(webhookRequest(JSON.stringify({ type: "email.sent", data: {} })), env, ctx)).json(), { ignored: true });
+  assert.deepEqual(await (await handleResendInbound(webhookRequest(JSON.stringify({ type: "email.sent", data: {} })), env)).json(), { ignored: true });
   assert.equal(doCalls.filter((c) => c.path === "/emails").length, 1);
 });
 
@@ -604,10 +612,9 @@ await test("webhook: when Resend's API fails the claim is given back, so the ret
   db.prepare(`INSERT INTO mail_domain (company_id, domain, resend_domain_id, local_part, status, receiving, created_at) VALUES ('c1', 'acme.com', 'rd', 'hello', 'verified', 1, '2026-11-01')`).run();
   const body = JSON.stringify({ type: "email.received", data: { email_id: "e-9", to: ["hello@acme.com"] } });
   receivedEmail = null; // 404
-  const ctx = { waitUntil: () => {} };
-  assert.equal((await handleResendInbound(webhookRequest(body), env, ctx)).status, 502);
+  assert.equal((await handleResendInbound(webhookRequest(body), env)).status, 502);
   receivedEmail = receivedFrom("buyer@shop.example", { id: "e-9" });
-  assert.equal((await handleResendInbound(webhookRequest(body), env, ctx)).status, 200);
+  assert.equal((await handleResendInbound(webhookRequest(body), env)).status, 200);
   assert.equal(doCalls.filter((c) => c.path === "/emails").length, 1);
 });
 
@@ -617,13 +624,11 @@ await test("inbound: the founder's authenticated email is a chat turn; its own a
   const { env, doCalls } = envFor(db);
   db.prepare(`INSERT INTO mail_domain (company_id, domain, resend_domain_id, local_part, status, receiving, created_at) VALUES ('c1', 'acme.com', 'rd', 'hello', 'verified', 1, '2026-11-01')`).run();
   const company = { id: "c1", slug: "acme", user_id: "u1" };
-  const waits: Promise<unknown>[] = [];
-  // From the founder, DKIM pass: a chat turn (deferred)
+  // From the founder, DMARC pass: a chat turn, which the company runs in the background
   const founder = fromResend(receivedFrom("u1@founder.example"), "hello@acme.com");
-  let r = await handleInboundMail(env, company, founder, { defer: (p) => waits.push(p) });
-  await Promise.all(waits);
+  let r = await handleInboundMail(env, company, founder, { background: true });
   assert.deepEqual(r, { fromFounder: true, automated: false });
-  assert.ok(doCalls.some((c) => c.path === "/inbound/founder-email" && c.body.messageId === "<m1@mail.example>"));
+  assert.ok(doCalls.some((c) => c.path === "/inbound/founder-email" && c.body.messageId === "<m1@mail.example>" && c.body.background === true));
   // The founder's address, but nothing authenticated: an untrusted email
   const forged = fromResend(receivedFrom("u1@founder.example", { authentication: { spf: "fail", dkim: "gray", dmarc: "fail" } }), "hello@acme.com");
   assert.equal(isFromOwner(forged, "u1@founder.example"), false);
@@ -672,6 +677,197 @@ await test("domain page section: upsell, form, steps with Connect with Cloudflar
   assert.doesNotMatch(mailPanelHTML({ ...base, suggest: '"><script>x</script>' }), /<script>x/);
   assert.match(mailPanelHTML({ ...base, result: "partial" }), /we left them/);
   assert.ok(MAIL_PANEL_CSS.includes(".mail-panel .dp-head") && !MAIL_PANEL_CSS.includes(".domain-panel"));
+});
+
+// --- Review fixes ---
+
+await test("founder via Resend needs DMARC pass: DKIM or SPF pass alone, or a forged Return-Path, is not the founder", async () => {
+  const owner = "u1@founder.example";
+  const as = (auth: any, extra: any = {}) => fromResend(receivedFrom(owner, { authentication: auth, ...extra }), "hello@acme.com");
+  assert.equal(isFromOwner(as({ spf: "pass", dkim: "pass", dmarc: "pass" }), owner), true);
+  // A valid signature of the attacker's own domain: dkim pass, DMARC fails
+  assert.equal(isFromOwner(as({ spf: "fail", dkim: "pass", dmarc: "fail" }), owner), false);
+  // SPF pass for some envelope, DMARC fails
+  assert.equal(isFromOwner(as({ spf: "pass", dkim: "gray", dmarc: "fail" }), owner), false);
+  // The founder's domain has no DMARC policy (gray): not proven either
+  assert.equal(isFromOwner(as({ spf: "pass", dkim: "pass", dmarc: "gray" }), owner), false);
+  // A Return-Path header written by the sender, saying the founder: still DMARC fail
+  const forged = as({ spf: "fail", dkim: "pass", dmarc: "fail" }, { headers: { from: owner, "return-path": `<${owner}>`, "message-id": "<f@x>" } });
+  assert.equal(forged.envelopeFrom, owner);
+  assert.equal(isFromOwner(forged, owner), false);
+  // and through the whole handler: an ordinary, untrusted email that waits for a reply
+  reset();
+  const db = setupDb();
+  const { env, doCalls } = envFor(db);
+  const r = await handleInboundMail(env, { id: "c1", slug: "acme", user_id: "u1" }, forged, { background: true });
+  assert.deepEqual(r, { fromFounder: false, automated: false });
+  assert.equal(doCalls.find((c) => c.path === "/emails")!.body.origin, "external");
+  assert.ok(!doCalls.some((c) => c.path === "/inbound/founder-email"));
+});
+
+await test("no Return-Path: the From address counts for the loop guard, so a customer's email still waits for a reply", async () => {
+  reset();
+  const db = setupDb();
+  const { env, doCalls } = envFor(db);
+  const mail = fromResend(receivedFrom("buyer@shop.example", { headers: { from: "Buyer <buyer@shop.example>" } }), "hello@acme.com");
+  assert.equal(mail.envelopeFrom, "");
+  const r = await handleInboundMail(env, { id: "c1", slug: "acme", user_id: "u1" }, mail);
+  assert.equal(r.automated, false);
+  assert.equal(doCalls.find((c) => c.path === "/emails")!.body.needs_reply, true);
+});
+
+await test("routing: To and Cc only (not Bcc or received_for); two companies addressed get it once each", async () => {
+  reset();
+  const db = setupDb();
+  const { env, doCalls } = envFor(db, { RESEND_WEBHOOK_SECRET: SECRET });
+  const ins = db.prepare(`INSERT INTO mail_domain (company_id, domain, resend_domain_id, local_part, status, receiving, created_at) VALUES (?, ?, 'rd', 'hello', 'verified', 1, '2026-11-01')`);
+  ins.run("c1", "acme.com");
+  ins.run("c2", "beta.io");
+  receivedEmail = receivedFrom("buyer@shop.example", { id: "e-5" });
+  const hidden = JSON.stringify({ type: "email.received", data: { email_id: "e-4", to: ["someone@else.example"], bcc: ["hello@acme.com"], received_for: ["hello@beta.io"] } });
+  assert.deepEqual(await (await handleResendInbound(webhookRequest(hidden), env)).json(), { ignored: true });
+  const both = JSON.stringify({ type: "email.received", data: { email_id: "e-5", to: ["hello@acme.com", "sales@acme.com"], cc: ["Beta <hi@beta.io>"] } });
+  assert.equal((await handleResendInbound(webhookRequest(both), env)).status, 200);
+  assert.deepEqual(await (await handleResendInbound(webhookRequest(both, "msg_retry"), env)).json(), { duplicate: true });
+  const stored = doCalls.filter((c) => c.path === "/emails");
+  assert.deepEqual(stored.map((c) => `${c.company} ${c.body.to_addr}`).sort(), ["c1 hello@acme.com", "c2 hi@beta.io"]);
+});
+
+await test("orphans at Resend: a timeout or 'registered already' adopts our own domain no row owns, or deletes and makes it again", async () => {
+  reset();
+  const db = setupDb();
+  const { env } = envFor(db);
+  // POST timed out, but Resend made it: adopted (same receiving)
+  resendCreate = () => {
+    throw new Error("timeout");
+  };
+  resendList = [{ id: "rd-old", name: "acme.com", status: "not_started", capabilities: { sending: "enabled", receiving: "enabled" } }];
+  resendDomain = { id: "rd-old", name: "acme.com", status: "not_started", capabilities: { receiving: "enabled" }, records: resendRecords(true, "not_started") };
+  let r = await createMailDomain(env, "c1", { domain: "acme.com" });
+  assert.ok(r.ok, JSON.stringify(r));
+  assert.equal((await getMailDomain(env.DB, "c1"))!.resend_domain_id, "rd-old");
+  assert.ok(!calls.some((c) => c.method === "DELETE"));
+
+  // "registered already" in our account with other capabilities: deleted and made again
+  reset();
+  record("beta.io", 2, "ns1.example-dns.net.");
+  record("beta.io", 15, "1 smtp.google.com.");
+  let posts = 0;
+  resendCreate = (body) => {
+    posts++;
+    if (posts === 1) return { status: 403, json: { name: "validation_error", message: "The beta.io domain has been registered already." } };
+    return { status: 200, json: { id: "rd-new", name: body.name, capabilities: body.capabilities, records: resendRecords(false, "not_started") } };
+  };
+  resendList = [{ id: "rd-stale", name: "beta.io", capabilities: { sending: "enabled", receiving: "enabled" } }];
+  r = await createMailDomain(env, "c2", { domain: "beta.io" });
+  assert.ok(r.ok, JSON.stringify(r));
+  assert.ok(calls.some((c) => c.method === "DELETE" && c.url.endsWith("/domains/rd-stale")));
+  assert.equal((await getMailDomain(env.DB, "c2"))!.resend_domain_id, "rd-new");
+
+  // Registered in another Resend account (not in our list): said plainly
+  reset();
+  const db2 = setupDb();
+  const e2 = envFor(db2).env;
+  resendCreate = () => ({ status: 403, json: { name: "validation_error", message: "The acme.com domain has been registered already." } });
+  r = await createMailDomain(e2, "c1", { domain: "acme.com" });
+  assert.ok(!r.ok && /another Resend account/.test(r.error), JSON.stringify(r));
+  assert.equal(await getMailDomain(e2.DB, "c1"), null);
+
+  // The row went away while Resend made the domain (removed meanwhile): nothing stays at Resend
+  reset();
+  const db3 = setupDb();
+  const e3 = envFor(db3).env;
+  const make = resendCreate;
+  resendCreate = (body) => {
+    db3.prepare(`DELETE FROM mail_domain WHERE company_id = 'c1'`).run();
+    return make(body);
+  };
+  r = await createMailDomain(e3, "c1", { domain: "acme.com" });
+  assert.ok(!r.ok && r.status === 409);
+  assert.ok(calls.some((c) => c.method === "DELETE" && c.url.endsWith("/domains/rd-acme.com")), "deleted at Resend");
+});
+
+await test("concurrent set-up by the same company: 'already being set up', not 'another company'", async () => {
+  reset();
+  const db = setupDb();
+  const { env } = envFor(db);
+  const [a, b] = await Promise.all([createMailDomain(env, "c1", { domain: "acme.com" }), createMailDomain(env, "c1", { domain: "acme.com" })]);
+  const fails = [a, b].filter((x) => !x.ok) as { error: string }[];
+  assert.equal(fails.length, 1);
+  assert.match(fails[0].error, /already being set up for this company/);
+});
+
+await test("squatting: another company's unverified claim is taken over only with proof (website live on it, or Cloudflare)", async () => {
+  reset();
+  const db = setupDb();
+  const { env } = envFor(db, { CF_OAUTH_CLIENT_ID: "client", CF_OAUTH_CLIENT_SECRET: "secret" });
+  assert.ok((await createMailDomain(env, "c2", { domain: "acme.com" })).ok, "c2 claims first");
+  // c1 without proof: refused, with the way to prove it
+  let r = await createMailDomain(env, "c1", { domain: "acme.com" });
+  assert.ok(!r.ok && (r as any).takeover === true && r.status === 409);
+  // c1's website is live on www.acme.com: takes over, c2's claim deleted at Resend
+  db.prepare(`INSERT INTO custom_domain (hostname, company_id, zone, active_at) VALUES ('www.acme.com', 'c1', 'acme.com', '2026-11-01')`).run();
+  calls = [];
+  r = await createMailDomain(env, "c1", { domain: "acme.com" });
+  assert.ok(r.ok, JSON.stringify(r));
+  assert.ok(calls.some((c) => c.method === "DELETE" && c.url.endsWith("/domains/rd-acme.com")));
+  assert.equal(await getMailDomain(env.DB, "c2"), null);
+  // A verified domain is never taken over
+  db.prepare(`UPDATE mail_domain SET status = 'verified'`).run();
+  db.prepare(`INSERT INTO custom_domain (hostname, company_id, zone, active_at) VALUES ('shop.acme.com', 'c2', 'acme.com', '2026-11-01')`).run();
+  r = await createMailDomain(env, "c2", { domain: "acme.com" });
+  assert.ok(!r.ok && !(r as any).takeover);
+
+  // Through Connect with Cloudflare: the zone check proves it, then the records
+  reset();
+  const db2 = setupDb();
+  const e2 = envFor(db2, { CF_OAUTH_CLIENT_ID: "client", CF_OAUTH_CLIENT_SECRET: "secret" }).env;
+  assert.ok((await createMailDomain(e2, "c2", { domain: "acme.com" })).ok);
+  const start = await startMailConnect(e2, "u1", "c1", "acme.com", { claim: { localPart: "sales" } });
+  const state = new URL(start.headers.get("location")!).searchParams.get("state")!;
+  calls = [];
+  const back = await handleCallback(e2, new URL(`https://openpolsia.com/api/domains/cloudflare/callback?state=${state}&code=abc`), "u1");
+  assert.match(back, /mail_cf=done/);
+  const row = (await getMailDomain(e2.DB, "c1"))!;
+  assert.equal(row.local_part, "sales");
+  assert.equal(await getMailDomain(e2.DB, "c2"), null);
+  assert.ok(calls.some((c) => c.method === "DELETE" && c.url.endsWith("/domains/rd-acme.com")), "old claim deleted at Resend");
+  assert.ok(calls.some((c) => c.method === "POST" && c.url.includes("/dns_records")), "records made");
+  assert.ok(calls.some((c) => c.url.includes("/oauth2/revoke")), "token revoked");
+});
+
+await test("planMailRecords: never a second DMARC or SPF record", () => {
+  const wanted: MailRecord[] = [
+    { purpose: "DMARC", type: "TXT", fqdn: "_dmarc.acme.com", value: "v=DMARC1; p=none;", status: "pending" },
+    { purpose: "SPF", type: "TXT", fqdn: "send.acme.com", value: "v=spf1 include:amazonses.com ~all", status: "pending" }
+  ];
+  const p = planMailRecords("acme.com", wanted, (n) =>
+    ({
+      "_dmarc.acme.com": [{ type: "TXT", name: "_dmarc.acme.com", content: '"v=DMARC1; p=reject"' }],
+      "send.acme.com": [{ type: "TXT", name: "send.acme.com", content: "v=spf1 -all" }]
+    })[n] || []
+  );
+  assert.deepEqual(p.create, []);
+  assert.deepEqual(p.left.map((l) => l.record.fqdn), ["_dmarc.acme.com", "send.acme.com"]);
+  // nothing there: made
+  assert.equal(planMailRecords("acme.com", wanted, () => []).create.length, 2);
+});
+
+await test("plan ended: the founder is emailed, naming the MX record to remove", async () => {
+  reset();
+  const db = setupDb();
+  const { env } = envFor(db);
+  db.prepare(`INSERT INTO mail_domain (company_id, domain, resend_domain_id, local_part, status, receiving, records, created_at) VALUES ('c3', 'gone.dev', 'rd-3', 'hello', 'verified', 1, ?, '2026-11-01')`).run(
+    JSON.stringify(parseRecords("gone.dev", { records: resendRecords(true, "verified") }))
+  );
+  db.prepare(`INSERT INTO mail_domain (company_id, domain, resend_domain_id, local_part, status, receiving, records, created_at) VALUES ('c9', 'deleted.dev', 'rd-9', 'hello', 'verified', 0, '[]', '2026-11-01')`).run();
+  await sweepMailDomains(env);
+  const mails = sent("/emails").filter((c) => c.method === "POST");
+  assert.equal(mails.length, 1, "only the company that still exists");
+  assert.equal(mails[0].body.to[0], "u3@founder.example");
+  assert.match(mails[0].body.subject, /Email on gone\.dev was removed/);
+  assert.match(mails[0].body.text, /MX gone\.dev -> inbound-smtp\.us-east-1\.amazonaws\.com \(priority 10\)/);
+  assert.match(mails[0].body.text, /gone@openpolsia\.com/);
 });
 
 // --- Plan ---

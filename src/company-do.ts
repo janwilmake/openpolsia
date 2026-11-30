@@ -1007,7 +1007,13 @@ export class CompanyDO extends DurableObject<Env> {
     // chat turn like one typed on the dashboard, answered by email.
     // Internal: blocked in the owner proxy.
     if (url.pathname === "/inbound/founder-email" && request.method === "POST") {
-      const b = await request.json<{ content: string; subject: string; messageId?: string; references?: string; inactive?: boolean }>();
+      const b = await request.json<{ content: string; subject: string; messageId?: string; references?: string; inactive?: boolean; background?: boolean }>();
+      // From Resend's webhook: taken now, run here in the background (the
+      // webhook answers right away; the reply goes out by email when done)
+      if (b.background) {
+        this.ctx.waitUntil(this.founderEmailTurn(b).catch((e) => console.error("founder email turn failed", String(e).slice(0, 200))));
+        return Response.json({ ok: true, queued: true }, { status: 202 });
+      }
       // Awaited, so the inbound email request keeps the object alive
       return Response.json(await this.founderEmailTurn(b));
     }

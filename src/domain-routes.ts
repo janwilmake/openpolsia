@@ -14,6 +14,7 @@
 //   POST   /api/domains/cloudflare/replace              {state, replace} -> {result, state?}
 //   POST   /api/domains/cloudflare/retry                {state} -> {result, state?} (Try again, same token)
 //   GET    /api/domains/cloudflare/mail-start?company=  the email records (mail-domain.ts)
+//   GET    /api/domains/cloudflare/mail-claim?company=&domain=&local=  prove the domain, take over an unverified claim
 //   GET    /dashboard/:id/domain?app=                   the domain page (domainPage, called by worker.ts)
 // Public (no login; shows only the steps):
 //   GET    /domain-steps/:token, /domain-steps/:token/check
@@ -60,7 +61,7 @@ import {
 import { domainStepsNotFound, domainStepsPage } from "./pages/domain-steps";
 import { domainPageHTML } from "./pages/domain-page";
 import { reserveDailyCap, reserveDailyLimit } from "./caps";
-import { getMailDomain, mailDomainView } from "./mail-domain";
+import { cleanLocalPart, cleanMailDomain, getMailDomain, mailDomainView } from "./mail-domain";
 import { mailPanelHTML } from "./pages/mail-panel";
 
 type Auth = ReturnType<typeof createAuth>;
@@ -189,6 +190,17 @@ async function cloudflareRoutes(request: Request, env: Env, url: URL, auth: Auth
     if (!row || row.status === "failed" || !row.resend_domain_id) return Response.redirect(mailPageUrl(url.origin, company.id, "expired"), 302);
     if (!(await usesCloudflare(row.domain))) return Response.redirect(mailPageUrl(url.origin, company.id, "not_cloudflare"), 302);
     return startMailConnect(env, session.user.id, company.id, row.domain);
+  }
+  if (p === "/api/domains/cloudflare/mail-claim" && request.method === "GET") {
+    const company = await env.DB.prepare(`SELECT * FROM "company" WHERE id = ? AND user_id = ?`).bind(url.searchParams.get("company") || "", session.user.id).first<Company>();
+    if (!company) return back();
+    const plan = await getPlan(env, session.user.id);
+    if (!available || !plan.subscribed || isInactive(plan, company)) return Response.redirect(mailPageUrl(url.origin, company.id, "failed"), 302);
+    const d = await cleanMailDomain(url.searchParams.get("domain"));
+    const lp = cleanLocalPart(url.searchParams.get("local"));
+    if ("error" in d || "error" in lp) return Response.redirect(mailPageUrl(url.origin, company.id, "claim_failed"), 302);
+    if (!(await usesCloudflare(d.domain))) return Response.redirect(mailPageUrl(url.origin, company.id, "not_cloudflare"), 302);
+    return startMailConnect(env, session.user.id, company.id, d.domain, { claim: { localPart: lp.localPart } });
   }
   if (p === "/api/domains/cloudflare/callback" && request.method === "GET") {
     // Even when the button is off for this user now, a state they started
