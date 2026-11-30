@@ -56,7 +56,7 @@ import {
   waitingReplyEmails
 } from "./cards";
 import { addressIn } from "./mail";
-import { appTools, APP_WRITE_TOOLS, type CompanyApps } from "./apps";
+import { appTools, APP_WRITE_TOOLS, MAIN_APP, MAIN_APP_FOLDER, type CompanyApps } from "./apps";
 import { generateImage, imageSummary, isImageTitle, IMAGE_TITLE_SQL, MONTHLY_IMAGE_LIMIT } from "./images";
 import { repoTools, reposPromptSection, redactSecrets, REPO_WRITE_TOOLS } from "./repos";
 
@@ -113,8 +113,8 @@ function buildSystemPrompt(ctx: OperatorContext): string {
     )
   ];
 
-  const site = siteSummary(sql, 7, 0);
-  const siteLine = `Website (last 7 days): ${site.visitors} visitors, ${site.views} page views, ${site.signups} new sign-ups; ${site.totalLeads} sign-ups in total.${site.referrers.length ? " Top sources: " + site.referrers.map((r: any) => `${r.host} (${r.n})`).join(", ") + "." : ""}`;
+  const site = siteSummary(sql, 7);
+  const siteLine = `Website (last 7 days): ${site.visitors} visitors, ${site.views} page views, ${site.signups} new sign-ups.${site.referrers.length ? " Top sources: " + site.referrers.map((r: any) => `${r.host} (${r.n})`).join(", ") + "." : ""}`;
 
   const fileTree =
     docs.map((d: any) => `  ${d.title} (${d.id})`).join("\n") || "  (empty)";
@@ -156,8 +156,8 @@ ${emailList}${waitingLine}
 ${UNTRUSTED_RULE}
 
 ${siteLine}
-Any form on the company website with an email field saves sign-ups automatically (no extra JavaScript or form action needed), and each new sign-up gets a short confirmation email from the company address; the founder sees them on the dashboard. Use getWebsiteStats for details and the list of sign-ups.
-You can create images (logo, website hero, product covers, images for social posts) with generateImage, at most ${MONTHLY_IMAGE_LIMIT} a month: each is saved as website/images/<name>.jpg, so use it on the website as <img src="/images/<name>.jpg"> and give the founder its full URL for posts.
+A form saves sign-ups only when its app uses the sign-up recipe (see the apps section below); the founder sees them on the dashboard. Use getWebsiteStats for the website's numbers and newest sign-ups, and queryAppDb to read an app's sign-ups or other data (for example to email the list).
+You can create images (logo, website hero, product covers, images for social posts) with generateImage, at most ${MONTHLY_IMAGE_LIMIT} a month: each is saved as apps/site/images/<name>.jpg, so use it on the website as <img src="/images/<name>.jpg">. It is online once the website is deployed again (deployApp "site"); give the founder its full URL for posts only after that.
 
 ${cardsPromptSection(sql)}
 
@@ -237,6 +237,9 @@ function createTools(ctx: OperatorContext) {
         if (isImageTitle(title)) {
           return { error: "Images can't be written as text. Use generateImage to create or replace an image." };
         }
+        if (/^website\//i.test(title.trim())) {
+          return { error: `The website is the app "site" now: write ${MAIN_APP_FOLDER}/${title.trim().slice("website/".length)} instead, then deployApp "site".` };
+        }
         if (id) {
           const existing = [...sql.exec("SELECT * FROM document WHERE id = ?", id)][0] as any;
           if (!existing) return { error: "Document not found" };
@@ -287,8 +290,8 @@ function createTools(ctx: OperatorContext) {
       description:
         `Create an image (logo, website hero, product cover, image for a social post) from a text prompt. ` +
         `The image is square (1024x1024 JPEG); for wide banners, crop it with CSS (object-fit: cover). ` +
-        `It is saved as the document website/images/<name>.jpg (an existing image with that name is replaced) ` +
-        `and served on the company website at /images/<name>.jpg. At most ${MONTHLY_IMAGE_LIMIT} images per month, so reuse images where you can.`,
+        `It is saved as the document apps/site/images/<name>.jpg (an existing image with that name is replaced) ` +
+        `and served on the company website at /images/<name>.jpg after the next deployApp of "site". At most ${MONTHLY_IMAGE_LIMIT} images per month, so reuse images where you can.`,
       inputSchema: z.object({
         prompt: z
           .string()
@@ -630,7 +633,8 @@ function createTools(ctx: OperatorContext) {
 
     getWebsiteStats: tool({
       description:
-        "Visitors, page views, sign-ups and traffic sources of the company website for the last N days, plus the newest sign-ups (email, date, whether they left a message; the founder sees the messages on the dashboard).",
+        "Visitors, page views, new sign-ups and traffic sources of the company website (the app \"site\") for the last N days, plus the newest sign-ups of its signups table " +
+        "(email, date, whether they left a message; the founder sees the messages on the dashboard). For other apps, or more columns, use queryAppDb.",
       inputSchema: z.object({
         days: z.number().int().min(1).max(90).default(30).describe("Period in days"),
         limit: z.number().int().min(0).max(200).default(20).describe("How many recent sign-ups to include")
@@ -638,11 +642,23 @@ function createTools(ctx: OperatorContext) {
       // Sign-up names and messages are typed by visitors (untrusted): the AI
       // gets the email address and whether there is a message, not its text
       execute: async ({ days, limit }) => {
-        const s = siteSummary(sql, days, limit);
-        return {
-          ...s,
-          recentLeads: (s.recentLeads as any[]).map((l) => ({ email: l.email, created_at: l.created_at, has_message: !!l.message }))
-        };
+        const s = siteSummary(sql, days);
+        let signupList: Record<string, unknown> = { recentSignups: [], note: "The website saves no sign-ups (it doesn't use the sign-up recipe)." };
+        if (ctx.apps && limit > 0) {
+          const out = await ctx.apps.queryDb({
+            name: MAIN_APP,
+            env: "production",
+            sql: `SELECT email, created_at, message IS NOT NULL AS has_message, (SELECT COUNT(*) FROM signups) AS total FROM signups ORDER BY id DESC LIMIT ${Math.floor(limit)}`
+          });
+          if (Array.isArray(out.rows)) {
+            const rows = out.rows as any[];
+            signupList = {
+              totalSignups: Number(rows[0]?.total) || 0,
+              recentSignups: rows.map((r) => ({ email: r.email, created_at: r.created_at, has_message: !!r.has_message }))
+            };
+          }
+        }
+        return { ...s, ...signupList };
       }
     }),
 

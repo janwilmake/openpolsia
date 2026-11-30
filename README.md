@@ -16,6 +16,17 @@ What we build next, and why: [ROADMAP.md](ROADMAP.md).
 
 Known tension: until OpenPolsia handles payments itself (Stripe Connect), founders create their own payment link (Stripe, Gumroad or Lemon Squeezy) and paste it in the chat. That breaks principle 4 a little, but it keeps the path to first revenue to minutes instead of months.
 
+## Website and apps
+
+The company website is an app like any other: the main app `site`, with its files in the documents `apps/site/` (`apps/site/index.html` is the home page) and served at `https://<slug>.openpolsia.com`. Other apps live in `apps/<name>/` at `https://<name>--<slug>.openpolsia.com`. See `src/apps.ts`.
+
+- **Static or worker.** A folder with `index.html` is a static app. A folder with `index.js` is a worker app (a plain ES module, run through the Worker Loader; trial and paid companies only), and with `export class App` it gets its own SQLite database per environment.
+- **Publishing.** `deployApp` makes a preview (secret address `<name>--preview-<token>--<slug>`), `promoteApp` (or `deployApp` with `goLive`) puts it live at once. Nothing needs the founder's approval; the AI is told to ask first for big changes. `rollbackApp` and the dashboard's Roll back put the previous live version back.
+- **Sign-ups** are part of the app, not of OpenPolsia: the sign-up recipe (`SIGNUP_WORKER_TEMPLATE` in `src/app-runtime.ts`) is a worker whose forms post to `/signup` and land in the app's own `signups` table. The AI reads app databases with the read-only `queryAppDb` tool.
+- **Own domains** (`src/domains.ts`, migration 0017): per app one production domain and one preview domain (the latest preview, never indexed), for active companies of subscribers.
+- **Traffic**: every app request is resolved to (company, app, env) in `resolveCompanyHost` (worker) and counted in `onServed` (company DO). Today that counts the website's page views and visitors.
+- **The old website.** Until this change the subdomain served `website/*` documents. `src/site-migration.ts` copies what was served into `apps/site/` and makes it live, once per company: inline on the first request that needs the website, and for everyone with `POST /admin/api/migrate-sites {limit, after}` (in batches; repeat with `after` = the returned `next` until it is null). The old documents stay, unused.
+
 ## Git repos (Cloudflare Artifacts)
 
 A company can keep a folder of its files (for example `apps/booking`) in a Git repo: the AI commits after meaningful changes, a restore ("undo") is a card the founder approves, and the dashboard makes read-only clone links that expire (and can revoke them). A link for a customer is a card too: the token is made only when the founder approves, and only the founder sees the link; the AI never gets a token. The company's documents stay the source of truth. See `src/repos.ts` and `src/git-pack.ts`.

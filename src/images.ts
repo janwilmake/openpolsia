@@ -1,8 +1,9 @@
 // AI images (logo, website hero, product covers, images for posts), made
 // with Workers AI through the AI binding, so founders don't connect or pay
-// for anything extra. An image is a document titled website/images/<name>.jpg
-// whose content is the base64 JPEG (no data: prefix); the company subdomain
-// serves it as bytes at /images/<name>.jpg.
+// for anything extra. An image is a document titled apps/site/images/<name>.jpg
+// whose content is the base64 JPEG (no data: prefix); once the website (the
+// main app "site", see apps.ts) is deployed, the company subdomain serves it
+// as bytes at /images/<name>.jpg.
 
 import { recordImageUsage } from "./metrics";
 
@@ -35,10 +36,17 @@ export function base64Bytes(b64: string): number {
   return Math.max(0, Math.floor((s.length * 3) / 4) - pad);
 }
 
-/** Public URL of a website/* document on the company subdomain, or null. */
+/** The website's folder (MAIN_APP_FOLDER in apps.ts; not imported, to keep
+ *  this module free of the apps runtime). */
+const SITE_FOLDER = "apps/site/";
+
+/** Public URL of a document of an app folder once that app is deployed
+ *  (apps/site/x on the company subdomain, apps/<app>/x on the app's host), or null. */
 export function publicUrl(slug: string, title: string): string | null {
-  if (!title.startsWith("website/")) return null;
-  return `https://${slug}.openpolsia.com/${title.slice("website/".length)}`;
+  if (title.startsWith(SITE_FOLDER)) return `https://${slug}.openpolsia.com/${title.slice(SITE_FOLDER.length)}`;
+  const m = title.match(/^apps\/([a-z0-9-]{2,30})\/(.+)$/);
+  if (m && !m[1].includes("--")) return `https://${m[1]}--${slug}.openpolsia.com/${m[2]}`;
+  return null;
 }
 
 /** What the AI sees of an image document instead of its base64 content. */
@@ -129,7 +137,7 @@ export async function generateImage(
   }
   image = image.replace(/^data:[^,]*,/, "");
 
-  const title = `website/images/${name}.jpg`;
+  const title = `${SITE_FOLDER}images/${name}.jpg`;
   let id: string;
   let existing: any;
   try {
@@ -159,6 +167,7 @@ export async function generateImage(
     title,
     url: publicUrl(ctx.companySlug, title),
     path: `/images/${name}.jpg`,
+    note: "Use it on the website as <img src=\"/images/" + name + ".jpg\">; it is online after the next deployApp of \"site\".",
     bytes: base64Bytes(image),
     replaced: !!existing,
     imagesLeftThisMonth: MONTHLY_IMAGE_LIMIT - used - 1

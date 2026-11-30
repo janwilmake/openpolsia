@@ -355,9 +355,9 @@ export function documentsPageHTML(company: Company) {
         btnEdit.style.display = 'none';
         btnSave.style.display = 'none';
         btnCancel.style.display = 'none';
-        var webPath = selectedDoc.title.indexOf('website/') === 0 ? '/' + selectedDoc.title.slice(8) : '';
+        var webPath = selectedDoc.title.indexOf('apps/site/') === 0 ? '/' + selectedDoc.title.slice(10) : '';
         content.innerHTML = '<div class="image-preview"><img id="image-preview" alt="' + esc(selectedDoc.title) + '"></div>'
-          + (webPath ? '<p class="image-note">On the website at <code>' + esc(webPath) + '</code></p>' : '');
+          + (webPath ? '<p class="image-note">On the website at <code>' + esc(webPath) + '</code> (after the next deploy)</p>' : '');
         var shownId = selectedDoc.id;
         fetch(apiUrl('/documents/' + shownId), { credentials: 'include' })
           .then(function(r) { return r.json(); })

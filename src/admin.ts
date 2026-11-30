@@ -372,6 +372,42 @@ export async function handleAdmin(request: Request, env: Env, auth: Auth, url: U
     return json({ companies: results ?? [], limit, offset });
   }
 
+  // The one-time move of company websites into the main app "site"
+  // (site-migration.ts), in small batches after a deploy:
+  // POST /admin/api/migrate-sites {limit?: 1-50 (default 20), after?: companyId}
+  // Companies in id order; `next` is the cursor for the next batch (null at
+  // the end). Each company only runs the migration (no AI, no task alarm);
+  // already migrated companies answer alreadyDone.
+  if (path === "/admin/api/migrate-sites" && method === "POST") {
+    await audit(env, actor, request);
+    const b = await request.json<{ limit?: unknown; after?: unknown }>().catch(() => ({}) as { limit?: unknown; after?: unknown });
+    const limit = Math.max(1, Math.min(50, Math.floor(Number(b.limit) || 20)));
+    const after = typeof b.after === "string" ? b.after : "";
+    const { results } = await env.DB.prepare(`SELECT id, slug FROM "company" WHERE id > ? ORDER BY id LIMIT ?`)
+      .bind(after, limit)
+      .all<{ id: string; slug: string }>();
+    const out: Record<string, unknown>[] = [];
+    // A few at a time: each is one Durable Object wake-up and one transaction
+    for (let i = 0; i < results.length; i += 5) {
+      const chunk = results.slice(i, i + 5);
+      out.push(
+        ...(await Promise.all(
+          chunk.map(async (c) => {
+            try {
+              const r = await env.COMPANY_DO.get(env.COMPANY_DO.idFromName(c.id)).fetch(new Request("https://do/site-migrate", { method: "POST" }));
+              const j = (await r.json().catch(() => ({}))) as any;
+              return { id: c.id, slug: c.slug, ok: r.ok, alreadyDone: !!j.alreadyDone, status: j.state?.status ?? null, files: j.state?.files ?? 0, forms: j.state?.forms ?? 0, renamedApp: j.state?.renamed_app ?? null };
+            } catch (e) {
+              return { id: c.id, slug: c.slug, ok: false, error: String(e).slice(0, 200) };
+            }
+          })
+        ))
+      );
+    }
+    const migrated = out.filter((r) => r.ok && !r.alreadyDone).length;
+    return json({ results: out, migrated, failed: out.filter((r) => !r.ok).length, next: results.length === limit ? results[results.length - 1].id : null });
+  }
+
   // One company: everything
   const m = path.match(/^\/admin\/api\/company\/([^/]+)(\/.*)?$/);
   if (m) {
@@ -394,7 +430,6 @@ export async function handleAdmin(request: Request, env: Env, auth: Auth, url: U
     const msgs = sub.match(/^\/tasks\/([^/]+)\/messages$/);
     if (msgs && method === "GET") return json(await doGet(`/tasks/${msgs[1]}/messages`));
     if (sub === "/chat" && method === "GET") return json(await doGet("/chat"));
-    if (sub === "/leads.csv" && method === "GET") return stub.fetch(new Request("https://do/site/leads.csv"));
     if (sub === "/task" && method === "POST") {
       return stub.fetch(
         new Request("https://do/tasks", { method: "POST", headers: { "Content-Type": "application/json" }, body: await request.text() })

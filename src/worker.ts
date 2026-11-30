@@ -16,22 +16,24 @@ import {
 import { faviconResponse } from "./brand";
 import { handleAdmin } from "./admin";
 import { sendDailyReport, checkHealth } from "./monitor";
-import { SIGNUP_PATH, isCountable, visitorHash, ipHash, referrerHost, injectSignupScript, readSignup, thanksPage } from "./site";
 import { isAutomatedEmail } from "./cards";
 import { addressIn, decodeMimeWords } from "./mail";
-import { isImageTitle, imageResponse } from "./images";
 import {
   isPlatformHost,
   isServable,
   getDomainByHostname,
   getCompanyDomain,
+  getCompanyDomains,
   refreshDomain,
   connectDomain,
-  removeCompanyDomain,
+  removeAppDomain,
+  removeCompanyDomains,
   sweepDomains,
   domainView,
+  targetOf,
+  type DomainTarget,
 } from "./domains";
-import { parseAppHost, serveAppHost } from "./apps";
+import { parseAppHost, resolveAppHost, forwardToApp, validAppName, MAIN_APP, type AppTarget } from "./apps";
 
 const DAILY_REPORT_CRON = "0 7 * * *";
 import indexPageHTML from "../public/index.html";
@@ -45,6 +47,13 @@ export { CompanyDO } from "./company-do";
 // The fetch() gateway of app sandboxes (globalOutbound, via ctx.exports)
 export { AppGateway } from "./apps";
 export type { Env } from "./types";
+
+/** The company's custom domains for the dashboard (as stored), one list
+ *  of domainView()s with app and env. */
+async function dashboardDomains(env: Env, companyId: string) {
+  const rows = await getCompanyDomains(env, companyId).catch(() => []);
+  return { customDomains: rows.map((r) => domainView(r)) };
+}
 
 function generateId() {
   return crypto.randomUUID();
@@ -90,89 +99,50 @@ function isFromOwner(message: ForwardableEmailMessage, ownerEmail: string): bool
   return dkim || spf;
 }
 
-/** Serve a company's website (website/* documents from its DO): sign-up
- *  posts, image bytes, visit counting and the website-home fallback. Used
- *  for <slug>.openpolsia.com and for the company's own custom domain. */
-async function serveCompanySite(request: Request, env: Env, ctx: ExecutionContext, company: Company): Promise<Response> {
-  const url = new URL(request.url);
-  const doId = env.COMPANY_DO.idFromName(company.id);
-  const stub = env.COMPANY_DO.get(doId);
+/**
+ * Which app of which company a public host name serves, or null when it
+ * isn't a company host. Every company and app request is resolved here to
+ * (company, app, env) and then forwarded with forwardToApp:
+ * - <slug>.openpolsia.com: the main app (the website), live
+ * - <app>--<slug>.openpolsia.com, <app>--preview-<token>--<slug>...: see apps.ts
+ * - a custom domain: the app and environment it was connected for
+ */
+async function resolveCompanyHost(request: Request, env: Env, hostname: string): Promise<AppTarget | Response | null> {
+  const appHost = parseAppHost(hostname);
+  if (appHost) return resolveAppHost(request, env, appHost);
 
-  // Sign-ups from the website's forms (the injected script posts JSON;
-  // a plain form post to the page itself works too)
-  if (request.method === "POST") {
-    const signup = await readSignup(request);
-    const visitor = await visitorHash(request, company.id, env.BETTER_AUTH_SECRET);
-    // IP alone (any browser), for the sign-up confirmation limit
-    const ip = await ipHash(request, company.id, env.BETTER_AUTH_SECRET);
-    const res = await stub.fetch(
-      new Request("https://do/site/signup", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ ...signup, visitor, ip })
-      })
-    );
-    const out = (await res.json()) as { ok?: boolean; error?: string };
-    if (signup.json || url.pathname === SIGNUP_PATH) return Response.json(out, { status: res.status });
-    return thanksPage(res.ok, res.ok ? "Thanks! You're on the list." : out.error || "Something went wrong.");
+  const subdomainMatch =
+    hostname.match(/^([a-z0-9_-]+)\.openpolsia\.com$/) ||
+    hostname.match(/^([a-z0-9_-]+)\.localhost\.localhost$/);
+  if (subdomainMatch && subdomainMatch[1] !== "www") {
+    const company = await env.DB.prepare(`SELECT id, slug FROM "company" WHERE slug = ?`)
+      .bind(subdomainMatch[1])
+      .first<{ id: string; slug: string }>();
+    if (!company) return new Response("Company not found", { status: 404 });
+    return { companyId: company.id, slug: company.slug, app: MAIN_APP, env: "production", via: "subdomain" };
   }
 
-  // Determine which document to serve
-  const docPath =
-    url.pathname === "/" ? "website/index.html" : "website" + url.pathname;
-
-  // Fetch the document from the DO (look up by title; the home page
-  // falls back to the best full HTML page)
-  const res = await stub.fetch(
-    new Request(
-      docPath === "website/index.html"
-        ? "https://do/website-home"
-        : "https://do/documents-by-title/" + encodeURIComponent(docPath)
-    )
-  );
-
-  if (res.ok) {
-    const doc = (await res.json()) as {
-      id: string;
-      title: string;
-      content: string;
-    };
-    // Images are stored as base64 and served as bytes (not counted as visits)
-    if (isImageTitle(docPath)) return imageResponse(doc.content, docPath);
-    // Guess content type from the path
-    const contentType = docPath.endsWith(".html")
-      ? "text/html;charset=utf-8"
-      : docPath.endsWith(".css")
-        ? "text/css;charset=utf-8"
-        : docPath.endsWith(".js")
-          ? "application/javascript;charset=utf-8"
-          : docPath.endsWith(".json")
-            ? "application/json;charset=utf-8"
-            : "text/plain;charset=utf-8";
-    if (contentType.startsWith("text/html")) {
-      if (request.method === "GET" && isCountable(request)) {
-        const visitor = await visitorHash(request, company.id, env.BETTER_AUTH_SECRET);
-        ctx.waitUntil(
-          stub.fetch(
-            new Request("https://do/site/hit", {
-              method: "POST",
-              headers: { "Content-Type": "application/json" },
-              body: JSON.stringify({ visitor, referrer: referrerHost(request) })
-            })
-          )
-        );
-      }
-      return new Response(injectSignupScript(doc.content), {
-        headers: { "Content-Type": contentType }
-      });
-    }
-    return new Response(doc.content, {
-      headers: { "Content-Type": contentType }
-    });
+  // Custom domains (Cloudflare for SaaS, see domains.ts): any other hostname
+  // is a company's own domain, or unknown
+  if (!isPlatformHost(hostname, env)) {
+    const domain = await getDomainByHostname(env, hostname);
+    if (!domain || !isServable(domain)) return new Response("Not found", { status: 404 });
+    const company = await env.DB.prepare(`SELECT id, slug FROM "company" WHERE id = ?`)
+      .bind(domain.company_id)
+      .first<{ id: string; slug: string }>();
+    if (!company) return new Response("Not found", { status: 404 });
+    const t = targetOf(domain);
+    return { companyId: company.id, slug: company.slug, app: t.app, env: t.env, via: "custom-domain" };
   }
+  return null;
+}
 
-  // Document not found
-  return new Response("Document not found", { status: 404 });
+/** ?app= and ?env= of the domain API (default: the website, live). */
+function domainTargetFrom(url: URL, body?: { app?: unknown; env?: unknown }): DomainTarget | null {
+  const app = String((body?.app ?? url.searchParams.get("app")) || MAIN_APP);
+  const e = String((body?.env ?? url.searchParams.get("env")) || "production");
+  if (!validAppName(app) || (e !== "production" && e !== "preview")) return null;
+  return { app, env: e };
 }
 
 export default {
@@ -192,33 +162,10 @@ export default {
 
     const hostname = url.hostname.toLowerCase().replace(/\.$/, "");
 
-    // --- Apps: <app>--<slug>.openpolsia.com and <app>--preview--<slug>... (see apps.ts) ---
-    const appHost = parseAppHost(hostname);
-    if (appHost) return serveAppHost(request, env, appHost);
-
-    // --- Subdomain routing: serve website/* documents from the company's DO ---
-    const subdomainMatch =
-      hostname.match(/^([a-z0-9_-]+)\.openpolsia\.com$/) ||
-      hostname.match(/^([a-z0-9_-]+)\.localhost\.localhost$/);
-    if (subdomainMatch && subdomainMatch[1] !== "www") {
-      const company = await env.DB.prepare(`SELECT * FROM "company" WHERE slug = ?`)
-        .bind(subdomainMatch[1])
-        .first<Company>();
-      if (!company) return new Response("Company not found", { status: 404 });
-      return serveCompanySite(request, env, ctx, company);
-    }
-
-    // --- Custom domains (Cloudflare for SaaS, see domains.ts): any other
-    // hostname is a company's own domain, or unknown ---
-    if (!isPlatformHost(hostname, env)) {
-      const domain = await getDomainByHostname(env, hostname);
-      if (!domain || !isServable(domain)) return new Response("Not found", { status: 404 });
-      const company = await env.DB.prepare(`SELECT * FROM "company" WHERE id = ?`)
-        .bind(domain.company_id)
-        .first<Company>();
-      if (!company) return new Response("Not found", { status: 404 });
-      return serveCompanySite(request, env, ctx, company);
-    }
+    // --- Company websites and apps (subdomain, app hosts, custom domains) ---
+    const target = await resolveCompanyHost(request, env, hostname);
+    if (target instanceof Response) return target;
+    if (target) return forwardToApp(request, env, target);
 
     // Main host from here on: no state-changing requests from other sites
     if (isCrossSiteWrite(request, url)) {
@@ -450,9 +397,9 @@ export default {
       const stub = env.COMPANY_DO.get(doId);
       await stub.fetch(new Request("https://do/destroy", { method: "DELETE" }));
 
-      // Release its custom domain (Cloudflare custom hostname + D1 row)
-      // (force: the row goes even if Cloudflare fails; the failure is logged)
-      await removeCompanyDomain(env, companyId, true).catch((e) =>
+      // Release its custom domains (Cloudflare custom hostnames + D1 rows)
+      // (force: the rows go even if Cloudflare fails; the failure is logged)
+      await removeCompanyDomains(env, companyId, true).catch((e) =>
         console.log("custom domain release on company delete failed", String(e).slice(0, 120))
       );
 
@@ -463,7 +410,8 @@ export default {
       return Response.json({ ok: true });
     }
 
-    // --- API: Custom domain (owner only; before the generic DO proxy) ---
+    // --- API: Custom domain of an app (owner only; before the generic DO
+    // proxy). ?app=<name>&env=production|preview, default the website, live ---
     const domainApiMatch = url.pathname.match(/^\/api\/company\/([^/]+)\/domain$/);
     if (domainApiMatch) {
       const session = await auth.api.getSession({ headers: request.headers });
@@ -496,24 +444,35 @@ export default {
         );
 
       if (request.method === "GET") {
-        let row = await getCompanyDomain(env, companyId);
+        const target = domainTargetFrom(url);
+        if (!target) return Response.json({ error: "Invalid app or env" }, { status: 400 });
+        let row = await getCompanyDomain(env, companyId, target);
         // Only covered companies move forward (TXT check, Cloudflare create)
         if (row && eligible) row = await refreshDomain(env, row);
-        return Response.json({ eligible, domain: domainView(row) });
+        return Response.json({ eligible, app: target.app, env: target.env, domain: domainView(row) });
       }
 
       if (request.method === "POST") {
         if (!eligible) return notEligible();
-        const body = await request.json<{ hostname?: unknown }>().catch(() => ({} as { hostname?: unknown }));
-        const r = await connectDomain(env, companyId, body.hostname);
+        const body = await request.json<{ hostname?: unknown; app?: unknown; env?: unknown }>().catch(() => ({} as { hostname?: unknown; app?: unknown; env?: unknown }));
+        const target = domainTargetFrom(url, body);
+        if (!target) return Response.json({ error: "Invalid app or env" }, { status: 400 });
+        // Only apps that exist (the website always does)
+        if (target.app !== MAIN_APP) {
+          const list = (await env.COMPANY_DO.get(env.COMPANY_DO.idFromName(companyId)).fetch(new Request("https://do/apps")).then((r) => r.json()).catch(() => ({ apps: [] }))) as { apps?: { name: string }[] };
+          if (!(list.apps || []).some((a) => a.name === target.app)) return Response.json({ error: `There is no app called ${target.app}.` }, { status: 404 });
+        }
+        const r = await connectDomain(env, companyId, body.hostname, target);
         if (!r.ok) return Response.json({ error: r.error }, { status: r.status });
-        return Response.json({ eligible, domain: domainView(r.row) });
+        return Response.json({ eligible, app: target.app, env: target.env, domain: domainView(r.row) });
       }
 
       if (request.method === "DELETE") {
-        const r = await removeCompanyDomain(env, companyId);
+        const target = domainTargetFrom(url);
+        if (!target) return Response.json({ error: "Invalid app or env" }, { status: 400 });
+        const r = await removeAppDomain(env, companyId, target);
         if (!r.ok) return Response.json({ error: "Couldn't remove the domain: " + r.error }, { status: 502 });
-        return Response.json({ eligible, domain: null });
+        return Response.json({ eligible, app: target.app, env: target.env, domain: null });
       }
 
       return new Response("Method not allowed", { status: 405 });
@@ -537,7 +496,8 @@ export default {
         doPath === "/wake" ||
         doPath.startsWith("/app-serve") ||
         doPath.startsWith("/apps/") ||
-        (doPath.startsWith("/site/") && doPath !== "/site/stats" && doPath !== "/site/leads.csv")
+        doPath.startsWith("/site-migrate") ||
+        (doPath.startsWith("/site/") && doPath !== "/site/stats")
       ) {
         return Response.json({ error: "Not found" }, { status: 404 });
       }
@@ -624,7 +584,7 @@ export default {
       doHeaders.set("x-user-name", session.user.name || "");
       doHeaders.set("x-company-over-limit", companyOverLimit ? "1" : "0");
 
-      return stub.fetch(
+      const doRes = await stub.fetch(
         new Request("https://do" + doPath, {
           method: request.method,
           headers: doHeaders,
@@ -634,6 +594,14 @@ export default {
               : undefined
         })
       );
+      // The dashboard's refresh: the app domains (D1) next to the DO data,
+      // as the server render has them
+      if (doPath === "/data" && request.method === "GET" && doRes.ok) {
+        const data = (await doRes.json()) as Record<string, unknown>;
+        Object.assign(data, await dashboardDomains(env, company.id));
+        return Response.json(data);
+      }
+      return doRes;
     }
 
     // --- Dashboard routes: /dashboard, /dashboard/:id, /dashboard/:id/(documents|emails|tasks) ---
@@ -702,10 +670,12 @@ export default {
       if (selectedCompany) {
         const doId = env.COMPANY_DO.idFromName(selectedCompany.id);
         const stub = env.COMPANY_DO.get(doId);
-        const res = await stub.fetch(new Request("https://do/data"));
+        // The owner's dashboard: the website becomes the main app first, if
+        // it hasn't yet (site-migration.ts)
+        const res = await stub.fetch(new Request("https://do/data", { headers: { "x-owner-dashboard": "1" } }));
         companyData = await res.json();
-        // Custom domain as stored (the dashboard refreshes it from Cloudflare)
-        (companyData as any).customDomain = domainView(await getCompanyDomain(env, selectedCompany.id).catch(() => null));
+        // Custom domains as stored (the dashboard refreshes them from Cloudflare)
+        Object.assign(companyData as any, await dashboardDomains(env, selectedCompany.id));
       }
 
       // Fetch billing status
