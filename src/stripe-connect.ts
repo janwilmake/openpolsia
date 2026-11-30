@@ -64,9 +64,11 @@ export const liveEnabled = (env: Pick<Env, "STRIPE_CONNECT_LIVE">) => env.STRIPE
 export const LIVE_COMING_SOON = "Live payments through OpenPolsia are coming soon. Until then, test with the preview (test mode).";
 export const LIVE_NOT_SET_UP = "Live payments aren't set up for this company yet: the founder connects Stripe on the dashboard first.";
 
-/** OpenPolsia's own secret key for a mode, or null when it isn't set. */
-export function platformKey(env: Pick<Env, "STRIPE_SECRET_KEY" | "STRIPE_TEST_SECRET_KEY">, mode: StripeMode): string | null {
-  return (mode === "live" ? env.STRIPE_SECRET_KEY : env.STRIPE_TEST_SECRET_KEY) || null;
+/** OpenPolsia's own Connect key for a mode, or null when it isn't set. Live
+ *  uses its own restricted key (STRIPE_CONNECT_LIVE_KEY, Connect permissions
+ *  only), not STRIPE_SECRET_KEY, which bills founders' subscriptions (stripe.ts). */
+export function platformKey(env: Pick<Env, "STRIPE_CONNECT_LIVE_KEY" | "STRIPE_TEST_SECRET_KEY">, mode: StripeMode): string | null {
+  return (mode === "live" ? env.STRIPE_CONNECT_LIVE_KEY : env.STRIPE_TEST_SECRET_KEY) || null;
 }
 
 // ---------- Stripe's API as the platform ----------
