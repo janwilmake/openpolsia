@@ -45,6 +45,16 @@
 //    only names the setup still uses count (the bare domain may have been
 //    stopped meanwhile). After a Move sign-in Move isn't offered again
 //    (scope declined, or not a Worker's domain): the founder removes it.
+// Email on the founder's own domain (mail-domain.ts) uses the same sign-in
+// with purpose "mail" (startMailConnect, base scopes only: never the Move
+// scope): the callback runs the same zone checks (zoneIsProof), adds the
+// records Resend asks for (planMailRecords: never over an existing record,
+// never the domain's own MX or SPF, nothing deleted or detached), comment
+// "OpenPolsia", and asks Resend to verify. No replace question and no Move
+// there: what's in the way is left, and the domain page lists the records.
+// A "mail" sign-in may also be a claim (mail-claim): the zone check proves
+// the domain is the founder's, so another company's unverified claim on it
+// is taken over (createMailDomain with proven) before the records are made.
 // The token is never stored in plain text, logged or returned; it's revoked
 // (best effort) when the records are done or the state row expires.
 // OAuth access tokens are sent like API tokens (Authorization: Bearer) to
@@ -55,7 +65,8 @@ import { CNAME_TARGET } from "./domain-guide";
 import { findZone } from "./domain-dns";
 import { detectProvider } from "./domain-guide";
 import { refreshDomain } from "./domains";
-import { addBareDomain, bareOf, envOf, getAppDomain, markAliasVerified, getAlias, releaseAlias, type DomainEnv, type DomainRow } from "./domain-setup";
+import { addBareDomain, bareOf, envOf, getAppDomain, markAliasVerified, getAlias, releaseAlias, MAIN_APP, type DomainEnv, type DomainRow } from "./domain-setup";
+import { createMailDomain, getMailDomain, planMailRecords, startVerify, storedRecords, type ExistingRecord } from "./mail-domain";
 
 const AUTHORIZE_URL = "https://dash.cloudflare.com/oauth2/auth";
 const TOKEN_URL = "https://dash.cloudflare.com/oauth2/token";
@@ -183,7 +194,7 @@ interface StateRow {
   hostname: string;
   /** authorize: before Cloudflare; replace: asking the founder; retry:
    *  Cloudflare refused, the token waits for "Try again" */
-  purpose: "authorize" | "replace" | "retry";
+  purpose: "authorize" | "replace" | "retry" | "mail";
   verifier: string | null;
   token_enc: string | null;
   data: string | null;
@@ -256,6 +267,7 @@ interface DnsRecord {
   content: string;
   proxied?: boolean;
   ttl?: number;
+  priority?: number;
   /** Set by Cloudflare: read_only for records another product manages (a
    *  Worker's custom domain has origin_worker_id too) */
   meta?: { read_only?: boolean; origin_worker_id?: string } | null;
@@ -684,8 +696,11 @@ export async function startConnect(env: Env, userId: string, row: DomainRow, opt
 
 /** GET /api/domains/cloudflare/callback (signed in). Returns where to send the founder. */
 export async function handleCallback(env: Env, url: URL, userId: string): Promise<string> {
-  const st = await takeState(env, url.searchParams.get("state") || "", "authorize", userId);
+  const state = url.searchParams.get("state") || "";
+  const st = (await takeState(env, state, "authorize", userId)) || (await takeState(env, state, "mail", userId));
   if (!st) return `${origin(env)}/dashboard?domain_cf=expired`;
+  // Email records: their own path (no Move, no replace question)
+  if (st.purpose === "mail") return mailCallback(env, url, st, userId);
   const back = (code: CfResultCode, state?: string) => backToDashboard(env, st.company_id, st.app_name, st.env, code, state);
   if (url.searchParams.get("error")) return back("denied");
   const code = url.searchParams.get("code") || "";
@@ -697,30 +712,7 @@ export async function handleCallback(env: Env, url: URL, userId: string): Promis
   const owner = await env.DB.prepare(`SELECT id FROM "company" WHERE id = ? AND user_id = ?`).bind(st.company_id, userId).first();
   if (!owner) return back("expired");
 
-  let token: string | null = null;
-  /** The scopes Cloudflare granted, when it says (a founder may decline some) */
-  let granted: string[] | null = null;
-  try {
-    const res = await fetch(TOKEN_URL, {
-      method: "POST",
-      headers: { "Content-Type": "application/x-www-form-urlencoded", Accept: "application/json" },
-      body: new URLSearchParams({
-        grant_type: "authorization_code",
-        code,
-        redirect_uri: redirectUri(env),
-        client_id: env.CF_OAUTH_CLIENT_ID || "",
-        client_secret: env.CF_OAUTH_CLIENT_SECRET || "",
-        code_verifier: st.verifier || "",
-      }),
-    });
-    const data = (await res.json().catch(() => null)) as { access_token?: unknown; scope?: unknown } | null;
-    if (res.ok && typeof data?.access_token === "string") token = data.access_token;
-    else console.log("cloudflare oauth token exchange failed", res.status);
-    if (typeof data?.scope === "string") granted = data.scope.split(/[\s,]+/);
-    else if (Array.isArray(data?.scope)) granted = data.scope.map(String);
-  } catch (e) {
-    console.log("cloudflare oauth token exchange failed", String(e).slice(0, 80));
-  }
+  const { token, granted } = await exchangeCode(env, code, st.verifier);
   if (!token) return back("token_failed");
 
   // The Move sign-in: Worker domains only when the scope was granted (and
@@ -732,6 +724,151 @@ export async function handleCallback(env: Env, url: URL, userId: string): Promis
   const move = moved && (granted === null || granted.includes(WORKERS_SCOPE));
   const o = await proceed(env, { ...st, move, moved }, token, { mode: "ask" });
   return back(o.result, o.state);
+}
+
+/** The authorization code for an access token (null when Cloudflare
+ *  refused), and the scopes Cloudflare granted when it says (a founder may
+ *  decline some). */
+async function exchangeCode(env: Env, code: string, verifier: string | null): Promise<{ token: string | null; granted: string[] | null }> {
+  let token: string | null = null;
+  let granted: string[] | null = null;
+  try {
+    const res = await fetch(TOKEN_URL, {
+      method: "POST",
+      headers: { "Content-Type": "application/x-www-form-urlencoded", Accept: "application/json" },
+      body: new URLSearchParams({
+        grant_type: "authorization_code",
+        code,
+        redirect_uri: redirectUri(env),
+        client_id: env.CF_OAUTH_CLIENT_ID || "",
+        client_secret: env.CF_OAUTH_CLIENT_SECRET || "",
+        code_verifier: verifier || "",
+      }),
+    });
+    const data = (await res.json().catch(() => null)) as { access_token?: unknown; scope?: unknown } | null;
+    if (res.ok && typeof data?.access_token === "string") token = data.access_token;
+    else console.log("cloudflare oauth token exchange failed", res.status);
+    if (typeof data?.scope === "string") granted = data.scope.split(/[\s,]+/);
+    else if (Array.isArray(data?.scope)) granted = data.scope.map(String);
+  } catch (e) {
+    console.log("cloudflare oauth token exchange failed", String(e).slice(0, 80));
+  }
+  return { token, granted };
+}
+
+// --- Email on the founder's own domain (purpose "mail") ---
+
+/** Result codes in the redirect back to the domain page (mail_cf=...). */
+export type MailCfCode = "done" | "partial" | "denied" | "expired" | "not_cloudflare" | "claim_failed" | "zone_not_found" | "zone_not_active" | "token_failed" | "records_failed" | "failed";
+
+export function mailPageUrl(base: string, companyId: string, code?: MailCfCode): string {
+  const q = new URLSearchParams({ app: MAIN_APP });
+  if (code) q.set("mail_cf", code);
+  return `${base}/dashboard/${encodeURIComponent(companyId)}/domain?${q}`;
+}
+
+/** GET /api/domains/cloudflare/mail-start?company= (the owner and the plan
+ *  checked by the caller). */
+export async function startMailConnect(env: Env, userId: string, companyId: string, domain: string, opts: { claim?: { localPart: string } } = {}): Promise<Response> {
+  const verifier = randomB64(48);
+  const state = await newState(env, {
+    user_id: userId,
+    company_id: companyId,
+    app_name: MAIN_APP,
+    env: "production",
+    hostname: domain,
+    purpose: "mail",
+    verifier,
+    token_enc: null,
+    // A claim: take over another company's unverified claim once the zone proves the domain is this founder's
+    data: opts.claim ? JSON.stringify({ claim: true, localPart: opts.claim.localPart }) : null,
+  });
+  const q = new URLSearchParams({
+    response_type: "code",
+    client_id: env.CF_OAUTH_CLIENT_ID!,
+    redirect_uri: redirectUri(env),
+    scope: SCOPES,
+    state,
+    code_challenge: await sha256(verifier),
+    code_challenge_method: "S256",
+  });
+  return Response.redirect(`${AUTHORIZE_URL}?${q}`, 302);
+}
+
+async function mailCallback(env: Env, url: URL, st: StateRow, userId: string): Promise<string> {
+  const back = (code: MailCfCode) => mailPageUrl(origin(env), st.company_id, code);
+  if (url.searchParams.get("error")) return back("denied");
+  const code = url.searchParams.get("code") || "";
+  if (!code || code.length > 2048) return back("failed");
+  const owner = await env.DB.prepare(`SELECT id FROM "company" WHERE id = ? AND user_id = ?`).bind(st.company_id, userId).first();
+  if (!owner) return back("expired");
+  const { token } = await exchangeCode(env, code, st.verifier);
+  if (!token) return back("token_failed");
+  try {
+    let claim: { claim?: unknown; localPart?: unknown } = {};
+    try {
+      claim = JSON.parse(st.data || "{}") || {};
+    } catch {}
+    if (claim.claim === true) {
+      // The same zone check as for the records, before anything changes
+      const z = await mailZone(token, st.hostname);
+      if (!z.ok) return back(z.code);
+      const made = await createMailDomain(env, st.company_id, { domain: st.hostname, localPart: claim.localPart }, { proven: true });
+      if (!made.ok) return back("claim_failed");
+    }
+    return back((await applyMailRecords(env, token, st.company_id, st.hostname)).code);
+  } finally {
+    await revokeToken(env, token);
+  }
+}
+
+/** The founder's zone for the email domain, only when it proves the domain
+ *  is theirs: active, and the nameservers the internet uses are its own
+ *  (zoneIsProof, as for website domains). */
+async function mailZone(token: string, domain: string): Promise<{ ok: true; id: string } | { ok: false; code: MailCfCode; error?: string }> {
+  const live = await findZone(domain);
+  const zones = await cfApi<{ id: string; name: string; status?: string; name_servers?: string[] }[]>(token, "GET", `/zones?name=${encodeURIComponent(domain)}&per_page=5`);
+  if (!zones.ok) return { ok: false, code: zones.status === 401 ? "expired" : zones.status === 403 ? "zone_not_found" : "failed", error: cleanCfMessage(zones.message) };
+  const z = zones.result.find((x) => String(x.name).toLowerCase() === domain);
+  if (!z) return { ok: false, code: "zone_not_found" };
+  if (!live.found || live.zone !== domain || !zoneIsProof(z, live.nameservers)) return { ok: false, code: "zone_not_active" };
+  return { ok: true, id: z.id };
+}
+
+/** With the founder's token: the zone must be the email domain and really
+ *  in use (zoneIsProof), then the records Resend asks for are made where
+ *  nothing else is (planMailRecords), and Resend is asked to verify. */
+export async function applyMailRecords(env: Env, token: string, companyId: string, domain: string): Promise<{ code: MailCfCode; left: number; error?: string }> {
+  const row = await getMailDomain(env.DB, companyId);
+  if (!row || row.domain !== domain || row.status === "failed" || !row.resend_domain_id) return { code: "expired", left: 0 };
+  const z = await mailZone(token, domain);
+  if (!z.ok) return { code: z.code, left: 0, error: z.error };
+  const zid = encodeURIComponent(z.id);
+  const wanted = storedRecords(row);
+  const existing = new Map<string, ExistingRecord[]>();
+  for (const name of new Set(wanted.map((w) => w.fqdn))) {
+    const recs = await cfApi<DnsRecord[]>(token, "GET", `/zones/${zid}/dns_records?name=${encodeURIComponent(name)}&per_page=100`);
+    if (!recs.ok) return { code: recs.status === 401 ? "expired" : "failed", left: 0, error: cleanCfMessage(recs.message) };
+    existing.set(
+      name,
+      recs.result.map((r) => ({ type: String(r.type), name: String(r.name), content: String(r.content), ...(typeof r.priority === "number" ? { priority: r.priority } : {}) }))
+    );
+  }
+  const plan = planMailRecords(domain, wanted, (n) => existing.get(n) || []);
+  for (const w of plan.create) {
+    const r = await cfApi(token, "POST", `/zones/${zid}/dns_records`, {
+      type: w.type,
+      name: w.fqdn,
+      content: w.value,
+      ttl: 1,
+      comment: "OpenPolsia",
+      ...(w.type === "MX" ? { priority: typeof w.priority === "number" ? w.priority : 10 } : {}),
+      ...(w.type === "CNAME" ? { proxied: false } : {}),
+    });
+    if (!r.ok) return { code: r.status === 401 ? "expired" : "records_failed", left: plan.left.length, error: cleanCfMessage(r.message) };
+  }
+  if (env.RESEND_API_KEY) await startVerify(env.RESEND_API_KEY, row.resend_domain_id);
+  return { code: plan.left.length ? "partial" : "done", left: plan.left.length };
 }
 
 /** What a Cloudflare attempt ended with: the result, and the state of a

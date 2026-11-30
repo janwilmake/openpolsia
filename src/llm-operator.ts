@@ -130,6 +130,9 @@ export interface OperatorContext {
   };
   /** Eval companies: email is stored as sent, never delivered (mail.ts) */
   mailDryRun?: boolean;
+  /** The company's address on its own domain, once verified (mail-domain.ts);
+   *  sendMail uses it by itself */
+  mailFrom?: string;
 }
 
 /** Runs that only get some tools, by routine type (static, not by what the
@@ -295,7 +298,7 @@ function buildSystemPrompt(ctx: OperatorContext): string {
 
   return `You are the AI operator for "${ctx.companyName}" on Open Polsia.
 You manage this company's documents, tasks, emails, and operations.
-Your email address is ${ctx.companySlug}@openpolsia.com.
+Your email address is ${ctx.mailFrom ? `${ctx.mailFrom} (the company's own domain; sendMail sends from it)` : `${ctx.companySlug}@openpolsia.com`}.
 ${ctx.supportRun && !(ctx.supportRun.asFounder && ctx.supportRun.mode === "write") ? "\n" + supportRunSection(ctx.supportRun.mode) + "\n" : ""}
 Current state:
 
@@ -331,7 +334,7 @@ The user's name is ${ctx.userName || "unknown"} and their Google email is ${ctx.
 
 Use the available tools to fulfill the user's requests. Be concise and action-oriented.
 When creating documents, use descriptive titles.
-When sending emails, always use ${ctx.companySlug}@openpolsia.com as the from address.
+When sending emails, always use ${ctx.mailFrom || `${ctx.companySlug}@openpolsia.com`} as the from address.
 You can update the company's name, slug, and description using the updateCompany tool. The slug determines the subdomain (slug.openpolsia.com) and email address (slug@openpolsia.com).${
     ctx.subscriptionActive
       ? ctx.paidSubscriber

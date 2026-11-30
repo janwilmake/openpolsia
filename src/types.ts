@@ -14,6 +14,9 @@ export interface Env {
   GOOGLE_CLIENT_ID: string;
   GOOGLE_CLIENT_SECRET: string;
   RESEND_API_KEY: string;
+  /** Signing secret (whsec_...) of the Resend webhook for inbound email on
+   *  founders' own domains (POST /webhooks/resend-inbound, see inbound-mail.ts) */
+  RESEND_WEBHOOK_SECRET?: string;
   ANTHROPIC_API_KEY: string;
   PARALLEL_API_KEY?: string;
   STRIPE_SECRET_KEY: string;

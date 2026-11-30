@@ -1,26 +1,17 @@
 import type { Env } from "./types";
 import { subscriptionStats } from "./stripe";
 import { customerCompanyFilter, notEvalUser } from "./evals";
+import { sendOwnerEmail } from "./owner-alert";
+import { mailDomainCount, MAIL_DOMAIN_WARN_AT } from "./mail-domain";
 
 // Scheduled monitoring for the owner:
 // - a daily report (revenue vs cost, tasks, failures, sign-ups)
 // - an hourly health check that alerts when the AI fails and nothing succeeds
-// Emails go to ADMIN_EMAILS through Resend.
+// Emails go to ADMIN_EMAILS through Resend (owner-alert.ts).
 
 const DAY = 24 * 3600 * 1000;
 const usd = (n: number | null | undefined) => "$" + (n ?? 0).toFixed(2);
 const pct = (n: number) => (isFinite(n) ? Math.round(n * 100) + "%" : "–");
-
-async function sendOwnerEmail(env: Env, subject: string, html: string): Promise<void> {
-  const to = (env.ADMIN_EMAILS || "").split(",").map((e) => e.trim()).filter(Boolean);
-  if (!to.length || !env.RESEND_API_KEY) return;
-  const res = await fetch("https://api.resend.com/emails", {
-    method: "POST",
-    headers: { Authorization: `Bearer ${env.RESEND_API_KEY}`, "Content-Type": "application/json" },
-    body: JSON.stringify({ from: "OpenPolsia Monitor <monitor@openpolsia.com>", to, subject, html })
-  });
-  if (!res.ok) console.error("monitor email failed", res.status, (await res.text()).slice(0, 300));
-}
 
 /** Customers' numbers leave out eval companies and eval users (evals.ts).
  *  admin_cost: AI runs from the admin API and everything eval companies
@@ -55,6 +46,8 @@ export async function sendDailyReport(env: Env): Promise<void> {
     env.DB.prepare(`SELECT COUNT(*) n FROM user_billing WHERE subscription_status = 'active' AND ${notEvalUser("user_id")}`).first<any>()
   ]);
   const subs = await subscriptionStats(env).catch(() => null);
+  const mail = await mailDomainCount(env.DB).catch(() => null);
+  const mailFull = !!mail && mail.atResend >= MAIL_DOMAIN_WARN_AT;
   const margin = (s: any) => s.revenue - s.ai_cost - s.parallel_cost - s.admin_cost;
   const row = (label: string, a: string, b: string) =>
     `<tr><td style="padding:4px 12px 4px 0;color:#555">${label}</td><td style="padding:4px 12px;text-align:right">${a}</td><td style="padding:4px 0 4px 12px;text-align:right">${b}</td></tr>`;
@@ -75,9 +68,10 @@ ${row("Cache hit rate", pct(d1.cache_read / d1.input_total), pct(d7.cache_read /
 ${row("Sign-ups", String(d1.signups), String(d7.signups))}
 </table>
 <p style="color:#111"><strong>Subscriptions now:</strong> ${subs ? `${subs.paying} paying (${usd(subs.mrr)} MRR), ${subs.trialing} on trial, ${subs.pastDue + subs.unpaid} payment failed. Renewing in 7 days: ${subs.renewNext7Days}; trials ending in 3 days: ${subs.trialsEndNext3Days}.` : "Stripe could not be reached."}</p>
+${mail ? `<p style="color:${mailFull ? "#b00020" : "#111"}"><strong>Email domains at Resend:</strong> ${mail.atResend} (${mail.verified} verified).${mailFull ? " Close to the plan's domain limit (Pro: 10, openpolsia.com included): upgrade Resend or add the domains add-on." : ""}</p>` : ""}
 <p style="color:#555">Active subscriptions in the app (incl. trials): ${active?.n ?? 0}. Details: <a href="https://openpolsia.com/admin/metrics">openpolsia.com/admin/metrics</a></p>
 </div>`;
-  const subject = `${failing ? "⚠️ " : ""}OpenPolsia: ${subs ? `${usd(subs.mrr)} MRR, ` : ""}${usd(d1.revenue)} revenue, ${usd(d1.ai_cost + d1.parallel_cost)} cost in 24 h`;
+  const subject = `${failing || mailFull ? "⚠️ " : ""}OpenPolsia: ${subs ? `${usd(subs.mrr)} MRR, ` : ""}${usd(d1.revenue)} revenue, ${usd(d1.ai_cost + d1.parallel_cost)} cost in 24 h`;
   await sendOwnerEmail(env, subject, html);
 }
 

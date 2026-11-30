@@ -2,6 +2,7 @@ import Stripe from "stripe";
 import type { Env } from "./types";
 import { recordRevenue } from "./metrics";
 import { releaseUserDomains } from "./domains";
+import { releaseUserMailDomains } from "./mail-domain";
 import { planActive, wakeCompany } from "./plan";
 
 export function getStripe(env: Env): Stripe {
@@ -299,13 +300,17 @@ export async function handleWebhook(
 
     case "customer.subscription.deleted": {
       const sub = event.data.object as Stripe.Subscription;
-      // Custom domains are a Company plan feature: release them
+      // Custom domains and email on own domains are Company plan features:
+      // release them (the AI goes back to <slug>@openpolsia.com)
       const owner = await env.DB.prepare(`SELECT user_id FROM user_billing WHERE stripe_subscription_id = ?`)
         .bind(sub.id)
         .first<{ user_id: string }>();
       if (owner?.user_id) {
         await releaseUserDomains(env, owner.user_id).catch((e) =>
           console.log("custom domain release on cancel failed", String(e).slice(0, 120))
+        );
+        await releaseUserMailDomains(env, owner.user_id).catch((e) =>
+          console.log("mail domain release on cancel failed", String(e).slice(0, 120))
         );
       }
       await env.DB.prepare(

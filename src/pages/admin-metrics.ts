@@ -1,6 +1,7 @@
 import type { Env } from "../types";
 import { subscriptionStats } from "../stripe";
 import { customerCompanyFilter, notEvalUser } from "../evals";
+import { mailDomainCount, MAIL_DOMAIN_WARN_AT } from "../mail-domain";
 
 // Customers' numbers leave out eval companies and eval users (evals.ts);
 // AI runs started from the admin API (admin_chat, admin_task, admin_parallel_*,
@@ -123,6 +124,7 @@ export async function adminMetricsResponse(env: Env): Promise<Response> {
         GROUP BY month ORDER BY month DESC`
     )
     .all<any>();
+  const mail = await mailDomainCount(db).catch(() => null);
   const outcomes = await taskOutcomes(db).catch((e) => {
     console.error("task outcomes failed", String(e).slice(0, 200));
     return null;
@@ -197,6 +199,7 @@ ${subs ? `<div class="kpis">
 <div class="kpi">of which admin &amp; evals<b>${usd(totals?.adm)}</b></div>
 <div class="kpi">Margin<b>${usd(margin)}</b></div>
 <div class="kpi">Payments<b>${totals?.payments ?? 0}</b></div>
+${mail ? `<div class="kpi"${mail.atResend >= MAIL_DOMAIN_WARN_AT ? ' style="border-color:#b00020;color:#b00020"' : ""}>Email domains at Resend<b>${mail.atResend}</b><small>${mail.verified} verified${mail.atResend >= MAIL_DOMAIN_WARN_AT ? ", near the plan limit" : ""}</small></div>` : ""}
 </div>
 <h2>Per week</h2>
 <p class="note">AI cost, Parallel, tasks run and sign-ups are customers' only. "Admin &amp; evals": AI runs started from the admin API (support chat turns and tasks) and everything eval companies cost; it counts in the margin.</p>

@@ -28,7 +28,7 @@ import {
   resetInterruptedActionCards,
   type CardEdits
 } from "./cards";
-import { sendCompanyEmail, shortHash, MAIL_QUOTA_TABLE_SQL } from "./mail";
+import { sendCompanyEmail, shortHash, ownDomainAddress, MAIL_QUOTA_TABLE_SQL } from "./mail";
 import { acquireAiSlot, releaseAiSlot, isRateLimitError, slotRetryDelayMs, RATE_LIMIT_BACKOFF_MS } from "./slots";
 import { DOC_LIST_COLUMNS } from "./images";
 import { RUNNABLE_TASK_SQL, recurrenceMs, setRoutinePaused } from "./routines";
@@ -750,7 +750,9 @@ export class CompanyDO extends DurableObject<Env> {
           resendApiKey: this.env.RESEND_API_KEY,
           companySlug: await this.slug(request),
           companyName: request.headers.get("x-company-name") || ((await this.ctx.storage.get("companyName")) as string) || "Open Polsia",
-          mailDryRun: await this.isEvalCompany()
+          mailDryRun: await this.isEvalCompany(),
+          db: this.env.DB,
+          companyId: request.headers.get("x-company-id") || ((await this.ctx.storage.get("companyId")) as string) || undefined
         },
         cardMatch[1],
         String(b.action || ""),
@@ -1005,7 +1007,13 @@ export class CompanyDO extends DurableObject<Env> {
     // chat turn like one typed on the dashboard, answered by email.
     // Internal: blocked in the owner proxy.
     if (url.pathname === "/inbound/founder-email" && request.method === "POST") {
-      const b = await request.json<{ content: string; subject: string; messageId?: string; references?: string; inactive?: boolean }>();
+      const b = await request.json<{ content: string; subject: string; messageId?: string; references?: string; inactive?: boolean; background?: boolean }>();
+      // From Resend's webhook: taken now, run here in the background (the
+      // webhook answers right away; the reply goes out by email when done)
+      if (b.background) {
+        this.ctx.waitUntil(this.founderEmailTurn(b).catch((e) => console.error("founder email turn failed", String(e).slice(0, 200))));
+        return Response.json({ ok: true, queued: true }, { status: 202 });
+      }
       // Awaited, so the inbound email request keeps the object alive
       return Response.json(await this.founderEmailTurn(b));
     }
@@ -1145,6 +1153,7 @@ export class CompanyDO extends DurableObject<Env> {
       apps: this.apps,
       env: this.env,
       mailDryRun: evalCompany,
+      mailFrom: (await ownDomainAddress(this.env.DB, meta.companyId)) || undefined,
     };
 
     // Create a streaming placeholder message
@@ -1213,6 +1222,7 @@ export class CompanyDO extends DurableObject<Env> {
           parallelApiKey: this.env.PARALLEL_API_KEY,
           apps: this.apps,
           env: this.env,
+          mailFrom: (await ownDomainAddress(db, request.companyId)) || undefined,
           onMetadataUpdate: async (updates) => {
             if (updates.slug) await storage.put("companySlug", updates.slug);
             if (updates.name) await storage.put("companyName", updates.name);
@@ -1291,7 +1301,7 @@ export class CompanyDO extends DurableObject<Env> {
       const references = [...String(b.references || "").matchAll(/<[^<>\s]{1,250}>/g)].map((m) => m[0]).slice(-10);
       if (messageId && !references.includes(messageId)) references.push(messageId);
       const out = await sendCompanyEmail(
-        { sql, resendApiKey: this.env.RESEND_API_KEY, companySlug: company.slug, companyName: company.name, mailDryRun: await this.isEvalCompany() },
+        { sql, resendApiKey: this.env.RESEND_API_KEY, companySlug: company.slug, companyName: company.name, mailDryRun: await this.isEvalCompany(), db: this.env.DB, companyId },
         {
           to: company.email,
           subject: !subject || subject === "(no subject)" ? "Re: your email" : /^re:/i.test(subject) ? subject : `Re: ${subject}`,
@@ -1559,6 +1569,7 @@ export class CompanyDO extends DurableObject<Env> {
         : task.routine === EMAIL_REPLIES_ROUTINE ? "email_replies" : undefined,
       supportRun: privilege ? { mode: privilege.mode, asFounder: evalCompany, followUps: privilege.followUps } : undefined,
       mailDryRun: evalCompany,
+      mailFrom: (await ownDomainAddress(this.env.DB, companyId)) || undefined,
       taskCreditsRemaining,
       onMetadataUpdate: async (updates) => {
         if (updates.slug) await storage.put("companySlug", updates.slug);

@@ -11,7 +11,7 @@ const RESOLVERS = {
   google: "https://dns.google/resolve",
 } as const;
 
-const TYPES = { A: 1, NS: 2, CNAME: 5, SOA: 6, TXT: 16, AAAA: 28 } as const;
+const TYPES = { A: 1, NS: 2, CNAME: 5, SOA: 6, MX: 15, TXT: 16, AAAA: 28 } as const;
 
 interface DohAnswer {
   name: string;
@@ -131,6 +131,18 @@ export async function txtValues(name: string, resolver: keyof typeof RESOLVERS =
   return (r?.answers || [])
     .filter((a) => a.type === TYPES.TXT)
     .map((a) => a.data.trim().replace(/"\s+"/g, "").replace(/^"|"$/g, "").trim());
+}
+
+/** The MX hosts of `name` (lowercase, no final dot), e.g. for "does this
+ *  domain have email already?". null when DNS gave no clear answer. */
+export async function mxHosts(name: string, resolver: keyof typeof RESOLVERS = "cf"): Promise<string[] | null> {
+  const r = await doh(name, "MX", resolver);
+  // Only a clear answer (found, or no such name) counts
+  if (!r || (r.status !== 0 && r.status !== 3)) return null;
+  return r.answers
+    .filter((a) => a.type === TYPES.MX && a.name === clean(name))
+    .map((a) => clean(a.data.split(/\s+/).pop() || ""))
+    .filter(Boolean);
 }
 
 /** True when one of the TXT records at `name` is exactly `value`. Asks

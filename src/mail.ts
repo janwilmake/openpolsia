@@ -1,7 +1,13 @@
-// Sending email from a company address (<slug>@openpolsia.com) through
-// Resend. Used by the AI's sendMail tool, approved email_reply cards and the
-// replies to the founder's own emails. Every sent email is stored in the
-// company's email table.
+// Sending email from a company address through Resend. Used by the AI's
+// sendMail tool, approved email_reply cards and the replies to the founder's
+// own emails. Every sent email is stored in the company's email table, with
+// the address it really went out from.
+//
+// The address (mailIdentity): <local>@<their domain> once the company's own
+// email domain is verified at Resend (mail-domain.ts), else
+// <slug>@openpolsia.com. On the own domain without receiving (it has its own
+// mail, e.g. Google Workspace) Reply-To is <slug>@openpolsia.com, so replies
+// still reach the AI; with receiving there is no Reply-To.
 //
 // The daily limit is reserved in the company's SQLite before the send (one
 // synchronous UPDATE ... WHERE n < limit), so two sends running at the same
@@ -28,6 +34,46 @@ export interface MailSender {
   /** Eval companies (evals.ts): the email is stored as sent but never
    *  leaves OpenPolsia */
   mailDryRun?: boolean;
+  /** With both: the company's own email domain is used once verified */
+  db?: D1Database;
+  companyId?: string;
+}
+
+/** The company's own email domain as mail_domain stores it (mail-domain.ts). */
+export interface MailDomainIdentityRow {
+  domain: string;
+  local_part: string;
+  status: string;
+  receiving: number;
+}
+
+/** The From address and Reply-To for a company: the own domain only once
+ *  verified; Reply-To only when replies can't come back to that domain. */
+export function mailIdentity(slug: string, row: MailDomainIdentityRow | null): { address: string; replyTo: string | null } {
+  const platform = `${slug}@openpolsia.com`;
+  if (!row || row.status !== "verified" || !row.domain || !row.local_part) return { address: platform, replyTo: null };
+  return { address: `${row.local_part}@${row.domain}`, replyTo: row.receiving === 1 ? null : platform };
+}
+
+/** The company's verified email domain row, or null (none, not verified,
+ *  no table yet, or D1 failed: then the openpolsia.com address is used). */
+export async function verifiedMailDomain(db: D1Database | undefined, companyId: string | undefined): Promise<MailDomainIdentityRow | null> {
+  if (!db || !companyId) return null;
+  try {
+    return await db
+      .prepare(`SELECT domain, local_part, status, receiving FROM mail_domain WHERE company_id = ? AND status = 'verified'`)
+      .bind(companyId)
+      .first<MailDomainIdentityRow>();
+  } catch {
+    return null;
+  }
+}
+
+/** The company's own address on its own domain once verified, else null
+ *  (for the AI's system prompt). */
+export async function ownDomainAddress(db: D1Database | undefined, companyId: string | undefined): Promise<string | null> {
+  const row = await verifiedMailDomain(db, companyId);
+  return row ? mailIdentity("", row).address : null;
 }
 
 export type SendResult =
@@ -123,7 +169,8 @@ export async function sendCompanyEmail(
   opts: { headers?: Record<string, string>; idempotencyKey?: string } = {}
 ): Promise<SendResult> {
   const sql = from.sql;
-  const fromAddr = `${from.companySlug}@openpolsia.com`;
+  const identity = mailIdentity(from.companySlug, await verifiedMailDomain(from.db, from.companyId));
+  const fromAddr = identity.address;
 
   const to = singleAddress(mail.to);
   if (!to) return { error: "Not sent: give exactly one valid recipient address." };
@@ -160,6 +207,7 @@ export async function sendCompanyEmail(
         to: [to],
         subject: mail.subject,
         text: mail.body,
+        ...(identity.replyTo ? { reply_to: identity.replyTo } : {}),
         ...(opts.headers ? { headers: opts.headers } : {})
       })
     });
