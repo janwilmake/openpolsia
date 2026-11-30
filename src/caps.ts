@@ -10,7 +10,11 @@ export const DAILY_CAPS = {
   /** Git commits pushed to Artifacts (see repos.ts; also 50 per company). */
   repo_commit: 3000,
   /** Read-only clone links made (see repos.ts; also 20 per company). */
-  repo_link: 1000
+  repo_link: 1000,
+  /** Emails to founders about their own domain (live, stuck, released; see domain-setup.ts). */
+  domain_email: 300,
+  /** DNS checks from the public share page (/domain-steps/..., see domain-setup.ts). */
+  domain_share_check: 5000
 } as const;
 export type CapKind = keyof typeof DAILY_CAPS;
 

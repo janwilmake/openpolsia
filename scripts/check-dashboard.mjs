@@ -1,7 +1,9 @@
 // Dashboard checks (no browser needed): node scripts/check-dashboard.mjs
 // - Server and browser renderers give byte-identical HTML for the same data:
-//   the Apps column (apps-card.ts), the Email box (email-box.ts) and the
-//   left panel panes (side-panel.ts).
+//   the Apps column (apps-card.ts, with the own-domain panels of
+//   domain-panel.ts), the Email box (email-box.ts) and the left panel panes
+//   (side-panel.ts).
+// - The domain panel's own renderer (renderDomainPanel) escapes DNS text.
 // - Text from the AI, visitors and email is escaped (no raw <script> or
 //   attribute break-outs).
 // - Every inline <script> of the rendered dashboard parses.
@@ -20,6 +22,7 @@ writeFileSync(
     `export * from ${JSON.stringify(join(root, "src/pages/apps-card.ts"))};`,
     `export * from ${JSON.stringify(join(root, "src/pages/email-box.ts"))};`,
     `export * from ${JSON.stringify(join(root, "src/pages/side-panel.ts"))};`,
+    `export { DOMAIN_PANEL_SCRIPT } from ${JSON.stringify(join(root, "src/pages/domain-panel.ts"))};`,
     `export { dashboardHTML } from ${JSON.stringify(join(root, "src/pages/dashboard.ts"))};`
   ].join("\n")
 );
@@ -61,12 +64,26 @@ const app = (o) => ({
   preview: null, production: null, previewAhead: false, canRollback: false, databaseBytes: { preview: 0, production: 0 },
   disabled: null, lastError: null, ...o
 });
-const domain = (o) => ({
-  hostname: "www.acme.example", app: "site", env: "production", verified: true, txtRequired: false, status: "active",
-  sslStatus: "active", active: true, txt: { name: "_openpolsia.www.acme.example", value: "openpolsia-verify=1" },
-  cname: { name: "www.acme.example", target: "fallback.openpolsia.com" }, errors: [], updatedAt: t, ...o
+// A DomainStatus (domain-setup.ts) as the dashboard gets it
+const guide = (hostname) => ({
+  hostname, zone: "acme.example", provider: { key: "godaddy", name: "GoDaddy", helpUrl: "https://www.godaddy.com/help/add-a-cname-record-19236" },
+  labels: { type: "Type", name: "Name (Host)", value: "Value (Points to)" },
+  records: [{ type: "CNAME", name: "www", value: "fallback.openpolsia.com", fqdn: hostname }], tips: ['Type only "www".'],
+  apex: { hostname: "acme.example", mode: "forward", records: [], forwardHttps: true, text: "Forward it." }
 });
-const base = { slug: "acme", protocol: "https", baseDomain: "openpolsia.com", eligible: true, inactive: false, subscribed: true, ui: {} };
+const domain = (o) => ({
+  app: "site", env: "production", hostname: "www.acme.example", zone: "acme.example", provider: { key: "godaddy", name: "GoDaddy" },
+  live: true, stage: "live", stageLabel: "Live", verified: true, status: "active", sslStatus: "active", setupMethod: null,
+  guide: guide(o.hostname || "www.acme.example"), diagnosis: null,
+  bare: { possible: true, hostname: "acme.example", added: false, live: false, ok: false, mode: "forward" },
+  checkedAt: t, createdAt: t, releaseAt: null, ...o
+});
+const pending = (o) => domain({
+  live: false, stage: "record", stageLabel: "Looking for your record",
+  diagnosis: { stage: "record", summary: EVIL, recordOk: false, checks: [{ ok: false, title: "x", weSee: EVIL, weNeed: EVIL, fix: EVIL }], apex: null },
+  ...o
+});
+const base = { companyId: "c1", cloudflare: false, slug: "acme", protocol: "https", baseDomain: "openpolsia.com", eligible: true, inactive: false, subscribed: true };
 const site = { days: 7, visitors: 12, views: 40, signups: 3, referrers: [{ host: "news.example", n: 5 }, { host: EVIL, n: 1 }] };
 
 const cases = {
@@ -84,10 +101,10 @@ const cases = {
     signups: { site: { total: 7, recent: [{ email: EVIL + "@x.com", created_at: t }, { email: "b@example.com", created_at: t }] }, booking: { total: 0, recent: [] } },
     domains: [
       domain({}),
-      domain({ hostname: "preview.acme.example", env: "preview", verified: false, txtRequired: true, status: "unverified", active: false, errors: [EVIL] }),
-      domain({ hostname: EVIL, app: "booking", status: "pending", sslStatus: "pending_validation", active: false })
+      pending({ hostname: "preview.acme.example", env: "preview", verified: false, status: "unverified", bare: { possible: false, hostname: null, added: false, live: false, ok: false, mode: null } }),
+      pending({ hostname: EVIL, app: "booking", status: "pending", sslStatus: "pending_validation" })
     ],
-    ui: { "calc:production": { formOpen: true, msg: EVIL }, "booking:preview": { busy: true }, "site:production": { busy: true, msg: "Couldn't reach Cloudflare" } }
+    cloudflare: true
   }
 };
 
@@ -100,6 +117,30 @@ for (const [name, input] of Object.entries(cases)) {
 const main = m.appsColumnHTML(cases.everything);
 check("website card comes first", main.indexOf('data-app="site"') < main.indexOf('data-app="booking"'));
 check("analytics slot per app", ['site', 'booking', 'calc'].every((n) => main.includes(`app-analytics" data-app="${n}"`) || main.includes(`app-analytics" data-app="${n}"`)));
+
+check("domain panels in app cards", main.includes('class="domain-panel" data-company="c1" data-app="site" data-env="production"') && main.includes('data-app="booking" data-env="preview"'));
+check("not eligible: no preview panel", !m.appsColumnHTML(cases["not eligible"]).includes('data-env="preview"'));
+
+// The panel's own renderer (what the founder sees), in a stub browser
+const panelWin = {};
+new Function("window", "document", "location", "history", "navigator", "MutationObserver", m.DOMAIN_PANEL_SCRIPT)(
+  panelWin,
+  { readyState: "complete", querySelectorAll: () => [], body: { contains: () => true } },
+  { search: "", pathname: "/dashboard/c1", hash: "" },
+  {},
+  {},
+  undefined
+);
+for (const [name, st, extra] of [
+  ["live", domain({}), {}],
+  ["pending, at Cloudflare", pending({ hostname: EVIL + ".acme.example", provider: { key: "cloudflare", name: "Cloudflare" } }), { cf: true }],
+  ["no domain, form open", null, { formOpen: true, typed: EVIL }],
+  ["not eligible", null, { eligible: false }],
+  ["replace question", pending({}), { replace: { state: "s", info: { hostname: "www.acme.example", conflicts: [{ type: "CNAME", name: EVIL, content: EVIL }] } } }]
+]) {
+  const html = panelWin.renderDomainPanel({ id: "dp", company: "c1", app: "site", env: "production", status: st, eligible: true, copy: {}, seq: 0, ...extra });
+  check(`domain panel renders and escapes: ${name}`, typeof html === "string" && html.length > 20 && !html.includes("<script>alert") && !html.includes("<img src=x"), html);
+}
 
 const emails = [
   { id: "e1", subject: EVIL, from_addr: "x@example.com", to_addr: "acme@openpolsia.com" },

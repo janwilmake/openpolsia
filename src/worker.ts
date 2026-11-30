@@ -34,8 +34,12 @@ import {
   type DomainTarget,
 } from "./domains";
 import { parseAppHost, resolveAppHost, forwardToApp, validAppName, MAIN_APP, type AppTarget } from "./apps";
+import { handleDomainRoutes } from "./domain-routes";
+import { checkPendingDomains, aliasRedirect, storedDomainStatuses } from "./domain-setup";
+import { cloudflareConnectAvailable } from "./domain-cloudflare";
 
 const DAILY_REPORT_CRON = "0 7 * * *";
+const DOMAIN_CHECK_CRON = "*/15 * * * *";
 import indexPageHTML from "../public/index.html";
 import newPageHTML from "../public/new.html";
 import aboutPageHTML from "../public/about.html";
@@ -48,11 +52,12 @@ export { CompanyDO } from "./company-do";
 export { AppGateway } from "./apps";
 export type { Env } from "./types";
 
-/** The company's custom domains for the dashboard (as stored), one list
- *  of domainView()s with app and env. */
-async function dashboardDomains(env: Env, companyId: string) {
-  const rows = await getCompanyDomains(env, companyId).catch(() => []);
-  return { customDomains: rows.map((r) => domainView(r)) };
+/** The company's custom domains for the dashboard (as stored, see
+ *  domain-setup.ts), one list with app and env, and whether "Connect with
+ *  Cloudflare" may be shown to this founder. */
+async function dashboardDomains(env: Env, companyId: string, userEmail: string | null | undefined) {
+  const customDomains = await storedDomainStatuses(env.DB, companyId).catch(() => []);
+  return { customDomains, domainCloudflare: cloudflareConnectAvailable(env, userEmail) };
 }
 
 function generateId() {
@@ -126,6 +131,12 @@ async function resolveCompanyHost(request: Request, env: Env, hostname: string):
   // is a company's own domain, or unknown
   if (!isPlatformHost(hostname, env)) {
     const domain = await getDomainByHostname(env, hostname);
+    // A bare domain (example.com) of a www address: visitors go on to www
+    // (domain_alias, see domain-setup.ts)
+    if (!domain) {
+      const redirect = await aliasRedirect(env, hostname, new URL(request.url));
+      if (redirect) return redirect;
+    }
     if (!domain || !isServable(domain)) return new Response("Not found", { status: 404 });
     const company = await env.DB.prepare(`SELECT id, slug FROM "company" WHERE id = ?`)
       .bind(domain.company_id)
@@ -146,12 +157,15 @@ function domainTargetFrom(url: URL, body?: { app?: unknown; env?: unknown }): Do
 }
 
 export default {
-  // Monitoring: daily report at 07:00 UTC, AI health check every hour.
+  // Monitoring: daily report at 07:00 UTC, AI health check every hour;
+  // custom domains that aren't live yet are checked every 15 minutes.
   async scheduled(controller: ScheduledController, env: Env, ctx: ExecutionContext): Promise<void> {
     if (controller.cron === DAILY_REPORT_CRON) {
       ctx.waitUntil(sendDailyReport(env));
-      // Release custom domains that are no longer covered or never went live
+      // Release custom domains that are no longer covered
       ctx.waitUntil(sweepDomains(env).catch((e) => console.log("custom domain sweep failed", String(e).slice(0, 120))));
+    } else if (controller.cron === DOMAIN_CHECK_CRON) {
+      ctx.waitUntil(checkPendingDomains(env).catch((e) => console.log("custom domain check failed", String(e).slice(0, 120))));
     } else {
       ctx.waitUntil(checkHealth(env));
     }
@@ -187,6 +201,10 @@ export default {
     // --- Owner admin: passkey-protected pages and the admin API (see admin.ts) ---
     const adminRes = await handleAdmin(request, env, auth, url);
     if (adminRes) return adminRes;
+
+    // --- Own domains: status, connect, Connect with Cloudflare, share page (see domain-routes.ts) ---
+    const domainRes = await handleDomainRoutes(request, env, url, auth);
+    if (domainRes) return domainRes;
 
     // --- Stripe webhook (no auth, signature verified) ---
     if (url.pathname === "/api/webhooks/stripe" && request.method === "POST") {
@@ -598,7 +616,7 @@ export default {
       // as the server render has them
       if (doPath === "/data" && request.method === "GET" && doRes.ok) {
         const data = (await doRes.json()) as Record<string, unknown>;
-        Object.assign(data, await dashboardDomains(env, company.id));
+        Object.assign(data, await dashboardDomains(env, company.id, session.user.email));
         return Response.json(data);
       }
       return doRes;
@@ -675,7 +693,7 @@ export default {
         const res = await stub.fetch(new Request("https://do/data", { headers: { "x-owner-dashboard": "1" } }));
         companyData = await res.json();
         // Custom domains as stored (the dashboard refreshes them from Cloudflare)
-        Object.assign(companyData as any, await dashboardDomains(env, selectedCompany.id));
+        Object.assign(companyData as any, await dashboardDomains(env, selectedCompany.id, session.user.email));
       }
 
       // Fetch billing status

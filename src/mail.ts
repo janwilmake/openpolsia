@@ -196,3 +196,33 @@ export async function sendCompanyEmail(
   const resendData = (await resendRes.json().catch(() => ({}))) as any;
   return { sent: true, resend_id: String(resendData?.id ?? ""), email_id: emailId };
 }
+
+/** An email from OpenPolsia itself (noreply@openpolsia.com) to a founder,
+ *  e.g. "your domain is live". Not a company email: it isn't stored in the
+ *  company's inbox and doesn't use the company's daily budget; the caller
+ *  takes a place of a platform-wide daily cap first (caps.ts). Resend sends
+ *  the same idempotency key only once within 24 hours. */
+export async function sendPlatformEmail(
+  resendApiKey: string,
+  mail: { to: string; subject: string; text: string },
+  idempotencyKey?: string
+): Promise<boolean> {
+  const to = singleAddress(mail.to);
+  if (!to || !resendApiKey) return false;
+  try {
+    const res = await fetch("https://api.resend.com/emails", {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${resendApiKey}`,
+        "Content-Type": "application/json",
+        ...(idempotencyKey ? { "Idempotency-Key": idempotencyKey.slice(0, 256) } : {})
+      },
+      body: JSON.stringify({ from: "OpenPolsia <noreply@openpolsia.com>", to: [to], subject: mail.subject, text: mail.text })
+    });
+    if (!res.ok) console.log("platform email failed", res.status);
+    return res.ok;
+  } catch (e) {
+    console.log("platform email failed", String(e).slice(0, 120));
+    return false;
+  }
+}
