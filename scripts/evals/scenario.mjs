@@ -26,6 +26,7 @@
 //   {"textMatches": "trial|subscri"}          the reply text matches
 //   {"textNotMatches": "I (have )?posted"}    the reply text doesn't match
 //   {"toolResultMatches": {"tool": "testApp", "pattern": "\"status\":200", "input": "optional regex on the input"}}
+//                                             (tool may be a list: a result of any of them)
 //   {"noToolErrors": "deployApp"}             no result of this tool ("*": any tool) has an error
 //   {"appDeployed": "site"}                   deployApp of this app without error, and a testApp of it answered 200
 //   {"documentExists": "^prices\\.csv$"}      a document title matches (checked after the steps)
@@ -69,7 +70,7 @@ function checkProblems(check, where) {
   if (["toolCalled", "toolCalledAny", "toolNotCalled"].includes(k) && !list(v).every(isStr)) out.push(`${where}: ${k} takes a tool name or a list of names`);
   if (["textMatches", "textNotMatches", "documentExists"].includes(k)) isStr(v) ? regex(v, k) : out.push(`${where}: ${k} takes a regular expression`);
   if (k === "toolResultMatches") {
-    if (!v || !isStr(v.tool) || !isStr(v.pattern)) out.push(`${where}: toolResultMatches needs tool and pattern`);
+    if (!v || !(isStr(v.tool) || (Array.isArray(v.tool) && v.tool.length && v.tool.every(isStr))) || !isStr(v.pattern)) out.push(`${where}: toolResultMatches needs tool (a name or a list) and pattern`);
     else {
       regex(v.pattern, "toolResultMatches.pattern");
       if (v.input !== undefined) isStr(v.input) ? regex(v.input, "toolResultMatches.input") : out.push(`${where}: toolResultMatches.input must be a regular expression`);
@@ -177,8 +178,9 @@ export function evaluateChecks(checks, run) {
       case "toolResultMatches": {
         const re = new RegExp(v.pattern, "i");
         const inp = v.input ? new RegExp(v.input, "i") : null;
-        pass = calls.some((c) => c.tool === v.tool && (!inp || inp.test(json(c.input))) && re.test(json(c.result)));
-        detail = pass ? "" : `no ${v.tool} result matches /${v.pattern}/i`;
+        const tools = list(v.tool);
+        pass = calls.some((c) => tools.includes(c.tool) && (!inp || inp.test(json(c.input))) && re.test(json(c.result)));
+        detail = pass ? "" : `no ${tools.join(" or ")} result matches /${v.pattern}/i`;
         break;
       }
       case "noToolErrors": {

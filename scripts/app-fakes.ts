@@ -89,6 +89,21 @@ const STUB = `export class DurableObject { constructor(ctx, env) { this.ctx = ct
 export class WorkerEntrypoint { constructor(ctx, env) { this.ctx = ctx; this.env = env; } }
 `;
 
+/** A fetch through a binding, as workerd does it: with redirect "follow"
+ *  (a Request's default) a 3xx is followed, and the next request goes to
+ *  the same worker, whatever host the Location names. */
+async function bindingFetch(request: Request, send: (r: Request) => Promise<Response>): Promise<Response> {
+  let req = request;
+  for (let hops = 0; ; hops++) {
+    const follow = req.redirect === "follow";
+    const res = await send(req);
+    const location = res.headers.get("location");
+    if (!follow || ![301, 302, 303, 307, 308].includes(res.status) || !location || hops >= 20) return res;
+    const toGet = res.status === 303 || ((res.status === 301 || res.status === 302) && req.method === "POST");
+    req = new Request(new URL(location, req.url), { method: toGet ? "GET" : req.method, headers: req.headers, redirect: "follow" });
+  }
+}
+
 /** A Worker Loader that runs the code: each id's modules are written to a
  *  folder ("cloudflare:workers" points to a stub) and imported. */
 export function fakeLoader() {
@@ -133,8 +148,7 @@ export function fakeLoader() {
               const { mod, env } = await ready;
               const d = mod.default;
               const ctx = { waitUntil() {}, passThroughOnException() {} };
-              if (typeof d === "function") return new d(ctx, env).fetch(request);
-              return d.fetch(request, env, ctx);
+              return bindingFetch(request, (r) => (typeof d === "function" ? new d(ctx, env).fetch(r) : d.fetch(r, env, ctx)));
             }
           };
         },
@@ -210,7 +224,7 @@ export function fakeFacets() {
             running.set(name, entry);
           }
           const { inst, life } = entry;
-          return Promise.race([(async () => (await inst).fetch(request))(), life.killed]);
+          return Promise.race([bindingFetch(request, async (r) => (await inst).fetch(r)), life.killed]);
         }
       };
     },

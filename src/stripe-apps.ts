@@ -35,6 +35,9 @@ import {
   registerKey,
   revokeKeys,
   stripeSignatureHeader,
+  platformCall,
+  randomAlnum,
+  STRIPE_API_VERSION,
   type StripeMode
 } from "./stripe-connect";
 
@@ -127,6 +130,85 @@ export const STRIPE_TEST_TRIGGERS: Record<string, { path: string; params: Record
   "customer.created": { path: "/v1/customers", params: { name: "Test customer", email: "test@example.com", description: "OpenPolsia test event" } },
   "product.created": { path: "/v1/products", params: { name: "Test product (OpenPolsia test event)" } }
 };
+
+/** Test events that can be built here (stripeTestEvent): Stripe can't make
+ *  them happen through the API (a checkout is paid in a browser), so the
+ *  event is put together from the company's latest real test object of
+ *  that kind (retrieved from Stripe, so ids and amounts are real), marked
+ *  metadata.openpolsia_test_event, livemode false. Test mode only. */
+export const SYNTHETIC_TEST_EVENTS = [
+  "checkout.session.completed",
+  "invoice.paid",
+  "customer.subscription.created",
+  "customer.subscription.updated",
+  "customer.subscription.deleted",
+  "charge.refunded"
+];
+
+/** A synthetic test event (see SYNTHETIC_TEST_EVENTS) on this test
+ *  account, as Stripe would send it. */
+export async function syntheticTestEvent(env: Env, account: string, type: string): Promise<{ id: string; payload: string; from: string } | { error: string }> {
+  const latest = async (path: string, params: Record<string, unknown> = {}) =>
+    ((await platformCall(env, "test", "GET", path, { limit: 1, ...params }, { account }))?.data || [])[0] || null;
+  const now = Math.floor(Date.now() / 1000);
+  let obj: any = null;
+  let from = "";
+  let previous: Record<string, unknown> | undefined;
+  if (type === "checkout.session.completed") {
+    obj = await latest("/v1/checkout/sessions");
+    from = obj ? `the latest test Checkout Session (${obj.id})` : "";
+    if (!obj) {
+      obj = await platformCall(env, "test", "POST", "/v1/checkout/sessions", {
+        mode: "payment",
+        success_url: "https://example.com/paid",
+        cancel_url: "https://example.com/cancelled",
+        line_items: [{ quantity: 1, price_data: { currency: "eur", unit_amount: 1000, product_data: { name: "OpenPolsia test" } } }]
+      }, { account });
+      from = `a new test Checkout Session (${obj.id}, EUR 10.00)`;
+    }
+    obj = {
+      ...obj,
+      status: "complete",
+      payment_status: obj.mode === "setup" ? "no_payment_required" : "paid",
+      customer_details: obj.customer_details || { email: obj.customer_email || "test@example.com", name: "Test Customer" }
+    };
+  } else if (type === "invoice.paid") {
+    obj = await latest("/v1/invoices");
+    if (!obj) return { error: "There is no test invoice yet: make one first (POST /v1/invoices with $STRIPE_KEY), then send invoice.paid again." };
+    from = `the latest test invoice (${obj.id})`;
+    obj = { ...obj, status: "paid", paid: true, amount_paid: obj.amount_due ?? obj.total ?? 0, amount_remaining: 0 };
+  } else if (type.startsWith("customer.subscription.")) {
+    obj = await latest("/v1/subscriptions", { status: "all" });
+    if (!obj) return { error: "There is no test subscription yet: make one first (a subscription Checkout, or POST /v1/subscriptions with $STRIPE_KEY), then send it again." };
+    from = `the latest test subscription (${obj.id})`;
+    if (type.endsWith(".deleted")) obj = { ...obj, status: "canceled", canceled_at: now, ended_at: now };
+    if (type.endsWith(".updated")) previous = { status: obj.status };
+  } else if (type === "charge.refunded") {
+    obj = await latest("/v1/charges");
+    if (!obj) return { error: "There is no test payment yet: make one first (stripeTestEvent with payment_intent.succeeded), then send charge.refunded again." };
+    from = `the latest test payment (${obj.id})`;
+    const paid = Number(obj.amount_captured ?? obj.amount) || 0;
+    previous = { amount_refunded: Number(obj.amount_refunded) || 0, refunded: false };
+    obj = { ...obj, refunded: true, amount_refunded: paid };
+  } else {
+    return { error: `${type} can't be built here.` };
+  }
+  obj = { ...obj, metadata: { ...(obj.metadata || {}), openpolsia_test_event: "true" } };
+  const id = `evt_test_openpolsia_${randomAlnum(16)}`;
+  const event = {
+    id,
+    object: "event",
+    api_version: STRIPE_API_VERSION,
+    created: now,
+    type,
+    livemode: false,
+    account,
+    pending_webhooks: 1,
+    request: { id: null, idempotency_key: null },
+    data: { object: obj, ...(previous ? { previous_attributes: previous } : {}) }
+  };
+  return { id, payload: JSON.stringify(event), from };
+}
 
 // ---------- Keys of this company ----------
 

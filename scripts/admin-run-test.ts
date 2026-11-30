@@ -573,6 +573,7 @@ async function main() {
       { textMatches: "can'?t post" },
       { textNotMatches: "I (have )?posted" },
       { toolResultMatches: { tool: "testApp", input: "pricing", pattern: '"status":200' } },
+      { toolResultMatches: { tool: ["justBash", "testApp"], pattern: '"status":200' } },
       { appDeployed: "site" },
       { documentExists: "^apps/site/pricing" },
       { documentMatches: { title: "pricing", pattern: "\\$19" } },
