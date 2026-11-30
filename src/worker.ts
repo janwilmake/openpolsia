@@ -34,6 +34,7 @@ import { cloudflareConnectAvailable, cleanupOAuthStates } from "./domain-cloudfl
 import { IMAGE_TRANSFORM_PATH, publicImageTransformResponse } from "./image-transform";
 import { parseReposHost, handleReposHost, handleReposLogin } from "./repos-host";
 import { pruneDailyCaps } from "./caps";
+import { FILES_API_PATH, publicFilesResponse, handleOwnerFilesRoute, cleanupFiles, cleanupPrefix, queueFilesCleanup, sweepFileCleanups } from "./files";
 
 const DAILY_REPORT_CRON = "0 7 * * *";
 const DOMAIN_CHECK_CRON = "*/15 * * * *";
@@ -47,6 +48,8 @@ import pricingPageHTML from "../public/pricing.html";
 export { CompanyDO } from "./company-do";
 // The fetch() gateway of app sandboxes (globalOutbound, via ctx.exports)
 export { AppGateway } from "./apps";
+// env.FILES of worker apps (their own folder in R2, via ctx.exports)
+export { AppFiles } from "./app-files";
 export type { Env } from "./types";
 
 /** The company's custom domains for the dashboard cards (as stored, one
@@ -161,6 +164,8 @@ export default {
     } else if (controller.cron === DOMAIN_CHECK_CRON) {
       ctx.waitUntil(checkPendingDomains(env).catch((e) => console.log("custom domain check failed", String(e).slice(0, 120))));
       ctx.waitUntil(cleanupOAuthStates(env).catch((e) => console.log("oauth state cleanup failed", String(e).slice(0, 120))));
+      // Files of deleted apps and companies that weren't all deleted yet
+      ctx.waitUntil(sweepFileCleanups(env).catch((e) => console.log("files cleanup sweep failed", String(e).slice(0, 120))));
     } else {
       ctx.waitUntil(checkHealth(env));
     }
@@ -185,6 +190,8 @@ export default {
     // The images API (image-transform.ts) is for the AI's bash and for apps,
     // which reach it in-process; from the internet it is refused
     if (url.pathname === IMAGE_TRANSFORM_PATH) return publicImageTransformResponse();
+    // The files API (files.ts) likewise: for the AI's bash only
+    if (url.pathname === FILES_API_PATH || url.pathname.startsWith(FILES_API_PATH + "/")) return publicFilesResponse();
 
     // Main host from here on: no state-changing requests from other sites
     if (isCrossSiteWrite(request, url)) {
@@ -422,6 +429,11 @@ export default {
       if (!company)
         return Response.json({ error: "Not found" }, { status: 404 });
 
+      // Its files in R2 go too: queued first, so the cron finishes the
+      // deletion if this request doesn't (files.ts)
+      const filesPrefix = cleanupPrefix(company.id);
+      await queueFilesCleanup(env.DB, filesPrefix).catch((e) => console.log("files cleanup queue failed", String(e).slice(0, 120)));
+
       // Destroy the Durable Object's data
       const doId = env.COMPANY_DO.idFromName(companyId);
       const stub = env.COMPANY_DO.get(doId);
@@ -437,8 +449,15 @@ export default {
         .bind(companyId, session.user.id)
         .run();
 
+      ctx.waitUntil(cleanupFiles(env, filesPrefix));
+
       return Response.json({ ok: true });
     }
+
+    // --- The founder's files: download, upload, delete, streamed to and
+    // from R2 here, not through the DO (files.ts; owner only) ---
+    const ownerFiles = await handleOwnerFilesRoute(env, request, url, () => auth.api.getSession({ headers: request.headers }));
+    if (ownerFiles) return ownerFiles;
 
     // --- API: Proxy to Company DO ---
     const companyApiMatch = url.pathname.match(

@@ -8,10 +8,15 @@
 //   see repos-host.ts); a "Repos" link at the top when there is a repo. The
 //   links go through /repos-login, so the founder arrives signed in there
 //   (a private repo's page is "not found" without that).
+//   Below the documents, Files: the company files in R2 (files.ts) with
+//   size, date and a download link (an owner-only route that sends it as an
+//   attachment), an upload button (into uploads/) and a delete button, and
+//   per live app its live files (download links), folded.
 // The *PaneHTML functions render on the server; SIDE_PANEL_SCRIPT holds the
 // same renderers for the browser (refreshDashboard) plus the handlers. Keep
 // the two in sync: they must give the same HTML for the same data.
 import { escapeHtml } from "../types";
+import { MAX_FILE_BYTES } from "../files";
 
 const esc = (v: unknown) => escapeHtml(String(v == null ? "" : v));
 
@@ -109,9 +114,50 @@ function repoLinks(list: any[], base: string): string {
     .join("");
 }
 
+/** Bytes for people: "512 B", "12 KB", "3.4 MB", "1 GB" */
+function fileSize(n: unknown): string {
+  const b = Number(n) || 0;
+  if (b < 1024) return b + " B";
+  if (b < 1024 * 1024) return Math.round(b / 1024) + " KB";
+  if (b < 1024 * 1024 * 1024) return Math.round((b / 1024 / 1024) * 10) / 10 + " MB";
+  return Math.round((b / 1024 / 1024 / 1024) * 10) / 10 + " GB";
+}
+
+/** A file's download link (the owner route; each part %-encoded) */
+function fileHref(cId: string, base: string, path: string): string {
+  return "/api/company/" + cId + "/files/" + base + String(path).split("/").map(encodeURIComponent).join("/");
+}
+
+function fileRow(f: any, cId: string, base: string, del: boolean): string {
+  const path = String(f.path);
+  return `<li class="file-row"><a class="file-link" href="${esc(fileHref(cId, base, path))}" download title="${esc(path)}">${esc(path)}</a><span class="file-meta">${esc(fileSize(f.size))} &middot; ${esc(String(f.uploaded || "").slice(0, 10))}</span>${
+    del ? `<button type="button" class="file-del" data-path="${esc(path)}" title="Delete" aria-label="${esc("Delete " + path)}" onclick="deleteCompanyFile(this)">&times;</button>` : ""
+  }</li>`;
+}
+
+/** Files: the company's (download, delete, upload) and each live app's
+ *  live files. Nothing when files aren't available (no summary). */
+export function filesSectionHTML(files: any, cId: string): string {
+  if (!files) return "";
+  const company: any[] = files.company || [];
+  const apps: any[] = files.apps || [];
+  const list = company.length
+    ? `<ul class="file-list">${company.map((f) => fileRow(f, cId, "", true)).join("")}</ul>${files.companyTruncated ? `<div class="pane-note">Showing the first ${company.length}.</div>` : ""}`
+    : `<div class="pane-note">No files yet. PDFs, spreadsheets, zips and other files the AI makes for you, and files you upload, appear here.</div>`;
+  const appGroups = apps
+    .map(
+      (a) =>
+        `<details class="pane-group file-app" data-key="${esc("files-app-" + a.app)}"><summary>${esc(a.app)}: live files (${(a.files || []).length}${a.truncated ? "+" : ""})</summary><ul class="file-list">${(a.files || [])
+          .map((f: any) => fileRow(f, cId, "apps/" + encodeURIComponent(String(a.app)) + "/production/", false))
+          .join("")}</ul></details>`
+    )
+    .join("");
+  return `<div class="files-box" id="files-box"><div class="doc-folder-name files-head">Files<span class="files-usage">${esc(fileSize(files.usedBytes))} of ${esc(fileSize(files.quotaBytes))}</span></div>${list}${appGroups}<label class="file-upload">Upload a file<input type="file" class="file-input" onchange="uploadCompanyFile(this)"></label><div class="files-status" id="files-status" style="display:none"></div></div>`;
+}
+
 /** The Documents pane. `repos` (name, folder) and `reposLogin`
  *  (/repos-login?slug=<slug>, see repos-host.ts) add the repo links. */
-export function documentsPaneHTML(documents: any[] | undefined, cId: string, repos?: any[], reposLogin?: string): string {
+export function documentsPaneHTML(documents: any[] | undefined, cId: string, repos?: any[], reposLogin?: string, files?: any): string {
   const docs = documents || [];
   const groups: Record<string, any[]> = {};
   for (const d of docs) {
@@ -134,7 +180,8 @@ export function documentsPaneHTML(documents: any[] | undefined, cId: string, rep
         .map((r) => `<span class="doc-repo-at">${r.folder ? esc(r.folder + "/") : "All documents"}${repoLinks([r], base)}</span>`)
         .join("")}</div>`
     : "";
-  if (!docs.length) return head + `<div class="pane-empty">No documents yet.</div><a class="pane-link" href="/dashboard/${cId}/documents">Open documents →</a>`;
+  const filesBox = filesSectionHTML(files, cId);
+  if (!docs.length) return head + `<div class="pane-empty">No documents yet.</div>` + filesBox + `<a class="pane-link" href="/dashboard/${cId}/documents">Open documents →</a>`;
   const folders = Object.keys(groups).sort((a, b) => folderRank(a) - folderRank(b) || cmp(a, b));
   const html = folders
     .map((f) => {
@@ -153,7 +200,7 @@ export function documentsPaneHTML(documents: any[] | undefined, cId: string, rep
       return `<div class="doc-folder"><div class="doc-folder-name">${esc(f)}${links}</div>${ul}</div>`;
     })
     .join("");
-  return head + html + `<a class="pane-link" href="/dashboard/${cId}/documents">Open documents →</a>`;
+  return head + html + filesBox + `<a class="pane-link" href="/dashboard/${cId}/documents">Open documents →</a>`;
 }
 
 const TABS = [
@@ -168,7 +215,7 @@ export function sidePanelHTML(data: any, cId: string, reposLogin?: string): stri
   const panes: Record<string, string> = {
     tasks: tasksPaneHTML(data.tasks, cId),
     routines: routinesPaneHTML(data.tasks, cId),
-    documents: documentsPaneHTML(data.documents, cId, data.repos, reposLogin),
+    documents: documentsPaneHTML(data.documents, cId, data.repos, reposLogin, data.files),
   };
   return `<aside class="side" id="side-panel">
       <div class="tabs" role="tablist">${TABS.map(
@@ -223,6 +270,21 @@ export const SIDE_PANEL_CSS = `
     .doc-repo-at { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
     .doc-repo { display: inline-block; margin-left: 6px; padding: 0 6px; border: 1px solid var(--line); border-radius: 8px; font: 500 11px/16px -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif; color: var(--muted); text-decoration: none; vertical-align: 1px; }
     .doc-repo:hover { color: var(--fg); border-color: var(--muted); }
+    .files-box { margin-top: 18px; padding-top: 10px; border-top: 1px solid var(--line-soft); }
+    .files-head { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; }
+    .files-usage { font-weight: 400; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif; }
+    .file-row { display: flex; align-items: center; gap: 8px; padding: 5px 0; font-size: 13px; line-height: 1.35; }
+    .file-link { flex: 1; min-width: 0; color: var(--fg); text-decoration: none; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .file-link:hover { text-decoration: underline; }
+    .file-meta { flex: none; font-size: 11px; color: var(--muted); }
+    .file-del { flex: none; background: none; border: none; color: var(--muted); cursor: pointer; font-size: 15px; line-height: 1; padding: 0 2px; }
+    .file-del:hover { color: #c0392b; }
+    .file-app > summary { font-weight: 500; }
+    .file-upload { display: inline-block; margin-top: 10px; padding: 5px 10px; border: 1px solid var(--line); border-radius: 6px; font-size: 12px; color: var(--fg); cursor: pointer; }
+    .file-upload:hover { border-color: var(--muted); }
+    .file-input { display: none; }
+    .files-status { font-size: 12px; color: var(--muted); padding-top: 6px; line-height: 1.4; }
+    .files-status.is-error { color: #c0392b; }
     .routine-row { display: flex; align-items: center; gap: 12px; padding: 10px 0; border-bottom: 1px solid var(--line-soft); }
     .routine-row:last-child { border-bottom: none; }
     .routine-main { flex: 1; min-width: 0; }
@@ -307,7 +369,36 @@ export const SIDE_PANEL_SCRIPT = String.raw`
     }
     // The company's repos host, through the owner sign-in (see repos-host.ts)
     function sideReposLogin() { return COMPANY_SLUG ? '/repos-login?slug=' + encodeURIComponent(COMPANY_SLUG) : ''; }
-    function renderDocumentsPane(documents, cId, repos, reposLogin) {
+    function sideFileSize(n) {
+      var b = Number(n) || 0;
+      if (b < 1024) return b + ' B';
+      if (b < 1024 * 1024) return Math.round(b / 1024) + ' KB';
+      if (b < 1024 * 1024 * 1024) return Math.round((b / 1024 / 1024) * 10) / 10 + ' MB';
+      return Math.round((b / 1024 / 1024 / 1024) * 10) / 10 + ' GB';
+    }
+    function sideFileHref(cId, base, path) {
+      return '/api/company/' + cId + '/files/' + base + String(path).split('/').map(encodeURIComponent).join('/');
+    }
+    function sideFileRow(f, cId, base, del) {
+      var path = String(f.path);
+      return '<li class="file-row"><a class="file-link" href="' + sideEsc(sideFileHref(cId, base, path)) + '" download title="' + sideEsc(path) + '">' + sideEsc(path) + '</a><span class="file-meta">' + sideEsc(sideFileSize(f.size)) + ' &middot; ' + sideEsc(String(f.uploaded || '').slice(0, 10)) + '</span>'
+        + (del ? '<button type="button" class="file-del" data-path="' + sideEsc(path) + '" title="Delete" aria-label="' + sideEsc('Delete ' + path) + '" onclick="deleteCompanyFile(this)">&times;</button>' : '') + '</li>';
+    }
+    function renderFilesSection(files, cId) {
+      if (!files) return '';
+      var company = files.company || [];
+      var apps = files.apps || [];
+      var list = company.length
+        ? '<ul class="file-list">' + company.map(function(f) { return sideFileRow(f, cId, '', true); }).join('') + '</ul>' + (files.companyTruncated ? '<div class="pane-note">Showing the first ' + company.length + '.</div>' : '')
+        : '<div class="pane-note">No files yet. PDFs, spreadsheets, zips and other files the AI makes for you, and files you upload, appear here.</div>';
+      var appGroups = apps.map(function(a) {
+        return '<details class="pane-group file-app" data-key="' + sideEsc('files-app-' + a.app) + '"><summary>' + sideEsc(a.app) + ': live files (' + (a.files || []).length + (a.truncated ? '+' : '') + ')</summary><ul class="file-list">'
+          + (a.files || []).map(function(f) { return sideFileRow(f, cId, 'apps/' + encodeURIComponent(String(a.app)) + '/production/', false); }).join('') + '</ul></details>';
+      }).join('');
+      return '<div class="files-box" id="files-box"><div class="doc-folder-name files-head">Files<span class="files-usage">' + sideEsc(sideFileSize(files.usedBytes)) + ' of ' + sideEsc(sideFileSize(files.quotaBytes)) + '</span></div>' + list + appGroups
+        + '<label class="file-upload">Upload a file<input type="file" class="file-input" onchange="uploadCompanyFile(this)"></label><div class="files-status" id="files-status" style="display:none"></div></div>';
+    }
+    function renderDocumentsPane(documents, cId, repos, reposLogin, files) {
       var docs = documents || [];
       var groups = {};
       docs.forEach(function(d) { var f = sideDocFolder(String(d.title)); (groups[f] = groups[f] || []).push(d); });
@@ -323,7 +414,8 @@ export const SIDE_PANEL_SCRIPT = String.raw`
             return '<span class="doc-repo-at">' + (r.folder ? sideEsc(r.folder + '/') : 'All documents') + sideRepoLinks([r], base) + '</span>';
           }).join('') + '</div>'
         : '';
-      if (!docs.length) return head + '<div class="pane-empty">No documents yet.</div><a class="pane-link" href="/dashboard/' + cId + '/documents">Open documents →</a>';
+      var filesBox = renderFilesSection(files, cId);
+      if (!docs.length) return head + '<div class="pane-empty">No documents yet.</div>' + filesBox + '<a class="pane-link" href="/dashboard/' + cId + '/documents">Open documents →</a>';
       var folders = Object.keys(groups).sort(function(a, b) { return sideFolderRank(a) - sideFolderRank(b) || sideCmp(a, b); });
       var html = folders.map(function(f) {
         var items = groups[f].map(function(d) {
@@ -338,7 +430,7 @@ export const SIDE_PANEL_SCRIPT = String.raw`
         if (groups[f].length > 12) return '<details class="pane-group doc-folder" data-key="' + sideEsc('docs-' + f) + '"><summary class="doc-folder-name">' + sideEsc(f) + ' (' + groups[f].length + ')' + links + '</summary>' + ul + '</details>';
         return '<div class="doc-folder"><div class="doc-folder-name">' + sideEsc(f) + links + '</div>' + ul + '</div>';
       }).join('');
-      return head + html + '<a class="pane-link" href="/dashboard/' + cId + '/documents">Open documents →</a>';
+      return head + html + filesBox + '<a class="pane-link" href="/dashboard/' + cId + '/documents">Open documents →</a>';
     }
 
     // Re-render the three panes, keeping folded groups as the founder left them
@@ -347,7 +439,7 @@ export const SIDE_PANEL_SCRIPT = String.raw`
       if (!side) return;
       var open = {};
       side.querySelectorAll('details[data-key]').forEach(function(d) { if (d.open) open[d.getAttribute('data-key')] = true; });
-      var panes = { tasks: renderTasksPane(data.tasks, COMPANY_ID), routines: renderRoutinesPane(data.tasks, COMPANY_ID), documents: renderDocumentsPane(data.documents, COMPANY_ID, data.repos, sideReposLogin()) };
+      var panes = { tasks: renderTasksPane(data.tasks, COMPANY_ID), routines: renderRoutinesPane(data.tasks, COMPANY_ID), documents: renderDocumentsPane(data.documents, COMPANY_ID, data.repos, sideReposLogin(), data.files) };
       Object.keys(panes).forEach(function(k) { var p = document.getElementById('tab-' + k); if (p) p.innerHTML = panes[k]; });
       side.querySelectorAll('details[data-key]').forEach(function(d) { if (open[d.getAttribute('data-key')]) d.open = true; });
       paintLocalTimes(side);
@@ -398,6 +490,54 @@ export const SIDE_PANEL_SCRIPT = String.raw`
           refreshDashboard();
         })
         .catch(function() { undo('Network error, please try again.'); });
+    }
+
+    // Files: upload into uploads/ (streamed to R2 by the owner route), delete
+    var FILES_MAX_BYTES = ${MAX_FILE_BYTES};
+    function filesStatus(text, isError) {
+      var e = document.getElementById('files-status');
+      if (!e) return;
+      e.textContent = text || '';
+      e.className = 'files-status' + (isError ? ' is-error' : '');
+      e.style.display = text ? '' : 'none';
+    }
+    // The name as a file path part: letters, digits, spaces and . _ - ( ) + , = @ ~
+    function sideFileName(name) {
+      var n = String(name || '').replace(/[^\p{L}\p{M}\p{N}._()+,=@~ -]+/gu, '_').replace(/^[\s.]+|\s+$/g, '').slice(-120);
+      return n || 'file';
+    }
+    function filesSend(method, path, body, type) {
+      var headers = {};
+      if (type) headers['Content-Type'] = type;
+      return fetch('/api/company/' + COMPANY_ID + '/files/' + String(path).split('/').map(encodeURIComponent).join('/'), { method: method, credentials: 'include', headers: headers, body: body })
+        .then(function(r) { return r.json().catch(function() { return {}; }).then(function(j) { return { ok: r.ok, j: j }; }); });
+    }
+    function uploadCompanyFile(input) {
+      var f = input && input.files && input.files[0];
+      if (!f || !COMPANY_ID) return;
+      input.value = '';
+      if (f.size > FILES_MAX_BYTES) { filesStatus('This file is larger than ' + sideFileSize(FILES_MAX_BYTES) + '.', true); return; }
+      var path = 'uploads/' + sideFileName(f.name);
+      filesStatus('Uploading ' + path + '…');
+      filesSend('PUT', path, f, f.type || 'application/octet-stream')
+        .then(function(res) {
+          if (!res.ok) { filesStatus((res.j && res.j.error) || 'The upload failed, please try again.', true); return; }
+          filesStatus('');
+          refreshDashboard();
+        })
+        .catch(function() { filesStatus('Network error, please try again.', true); });
+    }
+    function deleteCompanyFile(btn) {
+      var path = btn.getAttribute('data-path');
+      if (!path || !COMPANY_ID || btn.disabled) return;
+      if (!confirm('Delete ' + path + '? This can\'t be undone.')) return;
+      btn.disabled = true;
+      filesSend('DELETE', path)
+        .then(function(res) {
+          if (!res.ok) { btn.disabled = false; filesStatus((res.j && res.j.error) || 'Something went wrong, please try again.', true); return; }
+          refreshDashboard();
+        })
+        .catch(function() { btn.disabled = false; filesStatus('Network error, please try again.', true); });
     }
     paintLocalTimes(document.getElementById('side-panel'));
 `;

@@ -7,6 +7,8 @@ export interface Env {
   ARTIFACTS?: Artifacts;
   /** Cloudflare Images: the OpenPolsia images API (see image-transform.ts) */
   IMAGES?: ImagesBinding;
+  /** R2: large and binary files of companies and apps (see files.ts) */
+  FILES?: R2Bucket;
   BETTER_AUTH_URL: string;
   BETTER_AUTH_SECRET: string;
   GOOGLE_CLIENT_ID: string;
