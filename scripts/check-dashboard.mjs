@@ -310,7 +310,7 @@ check(
 );
 check(
   "worker bare: www done, the bare domain's step",
-  panels["worker bare"].includes("Done for www.acme.example.") && panels["worker bare"].includes("acme.example is attached to a Worker") && panels["worker bare"].includes("your Worker stops serving acme.example,") && panels["worker bare"].includes("Check now")
+  panels["worker bare"].includes("Done for www.acme.example.") && panels["worker bare"].includes("acme.example is attached to a Worker") && panels["worker bare"].includes("your Worker stops serving acme.example. It shows your OpenPolsia site a few minutes later") && panels["worker bare"].includes("Keep this page open.") && panels["worker bare"].includes("Check now")
 );
 check(
   "worker named: the Worker's name (escaped) and a link straight to it, no Find",

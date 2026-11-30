@@ -7,8 +7,9 @@
 //   DELETE /api/company/:id/domains/:app/:env
 //   POST   /api/company/:id/domains/:app/:env/bare      (DELETE: stop using it)
 //   POST   /api/company/:id/domains/:app/:env/share     -> {url, text}
-//   GET    /api/domains/cloudflare/start?company=&app=&env=[&find=1&drop=<state>]
-//          (find: "Find the Worker", a sign-in with the read-only Workers scope; drop: the waiting token to revoke)
+//   GET    /api/domains/cloudflare/start?company=&app=&env=[&find=1&keep=<state>]
+//          (find: "Find the Worker", a sign-in with the read-only Workers scope; keep: the guided
+//          step's waiting state, back on cancel, revoked once the new sign-in works)
 //   GET    /api/domains/cloudflare/callback
 //   GET    /api/domains/cloudflare/pending?state=       (what's in the way, or what Cloudflare said)
 //   POST   /api/domains/cloudflare/replace              {state, replace} -> {result, state?}
@@ -49,7 +50,6 @@ import {
   cloudflareConnectAvailable,
   confirmReplace,
   domainPageUrl,
-  dropWaiting,
   handleCallback,
   pendingInfo,
   retryConnect,
@@ -178,10 +178,8 @@ async function cloudflareRoutes(request: Request, env: Env, url: URL, auth: Auth
     if (!row) return back(company.id, "expired", app, domainEnv);
     // Only for domains whose nameservers are Cloudflare's (what the internet uses)
     if (!(await usesCloudflare(row.zone || row.hostname))) return back(company.id, "not_cloudflare", app, domainEnv);
-    // "Find the Worker": the token that waited for Try again isn't needed anymore
-    const drop = url.searchParams.get("drop");
-    if (drop) await dropWaiting(env, session.user.id, drop);
-    return startConnect(env, session.user.id, row, { find: url.searchParams.get("find") === "1" });
+    // "Find the Worker": the guided step's waiting state goes along (back on cancel)
+    return startConnect(env, session.user.id, row, { find: url.searchParams.get("find") === "1", keep: url.searchParams.get("keep") });
   }
   if (p === "/api/domains/cloudflare/mail-start" && request.method === "GET") {
     const company = await env.DB.prepare(`SELECT * FROM "company" WHERE id = ? AND user_id = ?`).bind(url.searchParams.get("company") || "", session.user.id).first<Company>();

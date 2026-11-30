@@ -637,11 +637,16 @@ async function main() {
   const workersCalls = () => log.filter((l) => l.url.includes("/workers/"));
   const revokeCount = () => log.filter((l) => l.url === "https://dash.cloudflare.com/oauth2/revoke").length;
   const wkRec = (id: string, name: string, service = "my-site") => ({ id, type: "AAAA", name, content: "100::", proxied: true, meta: { read_only: true, origin_worker_id: "w-" + service } });
-  const check = (state: string) => call("GET", "/api/domains/cloudflare/check?state=" + encodeURIComponent(state));
-  const findSignIn = async (drop?: string) => {
-    const res = await call("GET", `/api/domains/cloudflare/start?company=c1&app=site&env=production&find=1${drop ? "&drop=" + drop : ""}`);
+  /** Lets the next /check look at Cloudflare (it looks at most once per state every 2 s) */
+  const unthrottle = () => sqlite.exec(`UPDATE domain_oauth_state SET data = json_remove(data, '$.checkedAt') WHERE purpose = 'retry'`);
+  const check = (state: string, throttled = false) => {
+    if (!throttled) unthrottle();
+    return call("GET", "/api/domains/cloudflare/check?state=" + encodeURIComponent(state));
+  };
+  const findSignIn = async (keep?: string, back = "code=good-code") => {
+    const res = await call("GET", `/api/domains/cloudflare/start?company=c1&app=site&env=production&find=1${keep ? "&keep=" + keep : ""}`);
     const authUrl = new URL(res.headers.get("location")!);
-    const cb = await call("GET", `/api/domains/cloudflare/callback?code=good-code&state=${authUrl.searchParams.get("state")}`);
+    const cb = await call("GET", `/api/domains/cloudflare/callback?${back}&state=${authUrl.searchParams.get("state")}`);
     const u = new URL(cb.headers.get("location")!);
     return { scope: authUrl.searchParams.get("scope"), code: u.searchParams.get("domain_cf"), state: u.searchParams.get("state") };
   };
@@ -669,7 +674,7 @@ async function main() {
     generic.includes("www.example.com and example.com are attached to a Worker in your Cloudflare account.") &&
       generic.includes(`href="https://dash.cloudflare.com/${ACCT}/workers-and-pages"`) &&
       generic.includes("click the ... menu, then Remove") &&
-      generic.includes("your Worker stops serving www.example.com and example.com") &&
+      generic.includes("your Worker stops serving www.example.com and example.com. They show your OpenPolsia site a few minutes later, once we've added our records. Keep this page open.") &&
       generic.includes('data-dp="cf-find"') &&
       generic.includes('data-dp="cf-again"') &&
       generic.includes("we add our records by ourselves"),
@@ -690,11 +695,15 @@ async function main() {
   cfRecords = cfRecords.filter((x) => x.id !== "wk1");
   c = await check(rs.state!);
   ok(JSON.stringify(c.data.free) === '["www.example.com"]' && JSON.stringify(c.data.attached) === '["example.com"]', "check: www is free, the bare domain still attached");
+  const looks = () => log.filter((l) => l.url.includes("dns_records?name=")).length;
+  const looks0 = looks();
+  c = await check(rs.state!, true);
+  ok(c.data.error === "too_soon" && c.data.free.length === 0 && c.data.watch === true && looks() === looks0, "a second check within 2 s: too soon, Cloudflare isn't asked (and nothing is free)");
   r = await call("POST", "/api/domains/cloudflare/retry", { state: rs.state });
   ok(r.data.result === "worker_bare" && !!r.data.state && JSON.stringify(r.data.locked) === '["example.com"]' && r.data.help?.watch === true, "the page goes on (Try again, same token): www done, the bare domain still on the Worker");
   ok(cfRecords.some((x) => x.name === "www.example.com" && x.content === "fallback.openpolsia.com") && cfRecords.some((x) => x.id === "wk2"), "our www record made; the bare domain's Worker record untouched");
   const bareStep = panelFor({ code: "worker_bare", state: r.data.state, locked: r.data.locked, help: r.data.help });
-  ok(bareStep.includes("Done for www.example.com.") && bareStep.includes("example.com is attached to a Worker") && bareStep.includes("your Worker stops serving example.com,"), "panel: www done, the bare domain's step");
+  ok(bareStep.includes("Done for www.example.com.") && bareStep.includes("example.com is attached to a Worker") && bareStep.includes("your Worker stops serving example.com. It shows your OpenPolsia site a few minutes later"), "panel: www done, the bare domain's step");
   cfRecords = cfRecords.filter((x) => x.id !== "wk2");
   c = await check(r.data.state);
   ok(JSON.stringify(c.data.free) === '["example.com"]', "check: the bare domain is free too");
@@ -709,9 +718,20 @@ async function main() {
   cfRecords = [wkRec("wk1", "www.example.com"), wkRec("wk2", "example.com"), wkRec("wk3", "blog.example.com", "my-blog")];
   rs = await replaceState();
   let rev0 = revokeCount();
-  let fw = await findSignIn(rs.state!);
+  // Cancelled on Cloudflare's consent screen: the guided step comes back
+  let fw = await findSignIn(rs.state!, "error=access_denied");
+  ok(fw.code === "worker_domain" && fw.state === rs.state && revokeCount() === rev0, "Find the Worker cancelled at Cloudflare: back to the same guided step, its token still waiting");
+  ok((await call("GET", "/api/domains/cloudflare/pending?state=" + encodeURIComponent(rs.state!))).data.result === "worker_domain", "and its state still answers");
+  const startFind = await call("GET", `/api/domains/cloudflare/start?company=c1&app=site&env=production&find=1&keep=${rs.state}`);
+  const authRow = sqlite.prepare(`SELECT data FROM domain_oauth_state WHERE purpose = 'authorize'`).get() as any;
+  ok(authRow && String(authRow.data).includes('"keep"') && !String(authRow.data).includes(rs.state!), "the waiting state goes along sealed, not as sent");
+  sqlite.exec(`DELETE FROM domain_oauth_state WHERE purpose = 'authorize'`);
+  ok(startFind.status === 302, "(start redirected)");
+  fw = await findSignIn("x".repeat(43), "error=access_denied");
+  ok(fw.code === "denied" && !fw.state, "a state that isn't waiting (unknown) isn't brought back: denied");
+  fw = await findSignIn(rs.state!);
   ok(fw.scope === "zone.read dns.write workers-scripts.metadata_read", "Find the Worker: the new sign-in adds only the read-only Workers scope (" + fw.scope + ")");
-  ok(revokeCount() >= rev0 + 1, "the token that waited for Try again is revoked");
+  ok(revokeCount() >= rev0 + 1 && (await call("GET", "/api/domains/cloudflare/pending?state=" + encodeURIComponent(rs.state!))).status === 404, "once it works, the token that waited is revoked and its state gone");
   ok(fw.code === "worker_domain" && !!fw.state, "after it: still the guided step (nothing changed)");
   ok(workersCalls().length === 2 && workersCalls().every((l) => l.method === "GET" && new RegExp(`/accounts/${ACCT}/workers/domains\\?hostname=(www\\.)?example\\.com&zone_id=zone1$`).test(l.url)), "only GETs, only this setup's names in this zone");
   pend = await call("GET", "/api/domains/cloudflare/pending?state=" + encodeURIComponent(fw.state!));
@@ -786,67 +806,188 @@ async function main() {
   sqlite.exec(`DELETE FROM domain_oauth_state`);
 
   console.log("\n# The page watches by itself, then adds our records (browser script, fake timers)");
-  await reconnect();
-  await call("DELETE", "/api/company/c1/domains/site/production/bare");
-  cfRecords = [wkRec("wk1", "www.example.com")];
-  rs = await replaceState();
-  const timers: ({ fn: () => void; ms: number } | null)[] = [];
-  const pageCalls: string[] = [];
-  const el: any = {
-    attrs: { "data-company": "c1", "data-app": "site", "data-env": "production", "data-eligible": "1", "data-inactive": "0", "data-cf": "1", "data-status": "null" } as Record<string, string>,
-    getAttribute(k: string) {
-      return k in this.attrs ? this.attrs[k] : null;
-    },
-    setAttribute(k: string, v: string) {
-      this.attrs[k] = v;
-    },
-    addEventListener() {},
-    querySelector() {
-      return null;
-    },
-    innerHTML: "",
+  /** The domain page's script in a stub browser, back from Connect with this state */
+  const openPage = (state: string, code = "worker_domain") => {
+    let onClick: ((ev: unknown) => void) | null = null;
+    const pg: any = {
+      timers: [] as ({ fn: () => void; ms: number } | null)[],
+      calls: [] as string[],
+      hidden: false,
+      listeners: {} as Record<string, () => void>,
+      /** Hold the page's POST /retry until this resolves */
+      hold: null as Promise<void> | null,
+      /** Canned answers by "METHOD /path" (the server isn't asked) */
+      fake: {} as Record<string, unknown>,
+      loc: { search: `?app=site&env=production&domain_cf=${code}&state=${state}`, pathname: "/dashboard/c1/domain", hash: "" } as any,
+    };
+    pg.el = {
+      attrs: { "data-company": "c1", "data-app": "site", "data-env": "production", "data-eligible": "1", "data-inactive": "0", "data-cf": "1", "data-status": "null" } as Record<string, string>,
+      getAttribute(k: string) {
+        return k in this.attrs ? this.attrs[k] : null;
+      },
+      setAttribute(k: string, v: string) {
+        this.attrs[k] = v;
+      },
+      addEventListener(type: string, fn: (ev: unknown) => void) {
+        if (type === "click") onClick = fn;
+      },
+      contains: () => true,
+      querySelector: () => null,
+      innerHTML: "",
+    };
+    const doc = {
+      readyState: "complete",
+      querySelectorAll: () => [pg.el],
+      body: { contains: () => true },
+      get hidden() {
+        return pg.hidden;
+      },
+      addEventListener(type: string, fn: () => void) {
+        pg.listeners[type] = fn;
+      },
+    };
+    const pageFetch = async (u: string, init: any = {}) => {
+      const key = (init.method || "GET") + " " + u.split("?")[0];
+      pg.calls.push(key);
+      if (key in pg.fake) return { json: async () => pg.fake[key] };
+      if (key === "POST /api/domains/cloudflare/retry" && pg.hold) await pg.hold;
+      // The fake timers run checks back to back: lift the server's 2 s limit
+      if (key === "GET /api/domains/cloudflare/check") unthrottle();
+      const res = await call(init.method || "GET", u, init.body ? JSON.parse(init.body) : undefined);
+      // The server has answered; the answer reaches the page only after this
+      if (key === "GET /api/domains/cloudflare/check" && pg.holdCheck) await pg.holdCheck;
+      return { json: async () => res.data };
+    };
+    new Function("window", "document", "location", "history", "navigator", "MutationObserver", "fetch", "setTimeout", "clearTimeout", DOMAIN_PANEL_SCRIPT)(
+      {},
+      doc,
+      pg.loc,
+      { replaceState() {} },
+      {},
+      undefined,
+      pageFetch,
+      (fn: () => void, ms: number) => pg.timers.push({ fn, ms }),
+      (id: number) => {
+        if (id) pg.timers[id - 1] = null;
+      }
+    );
+    pg.click = (what: string) => onClick!({ target: { closest: () => ({ getAttribute: (k: string) => (k === "data-dp" ? what : null) }) } });
+    /** Take the watch's next timer (the status poll waits 30 s or more) */
+    pg.watchTimer = () => {
+      const i = pg.timers.findIndex((t: any) => t && t.ms <= 15000);
+      const t = i >= 0 ? pg.timers[i] : null;
+      if (i >= 0) pg.timers[i] = null;
+      return t;
+    };
+    pg.hasWatchTimer = (ms?: number) => pg.timers.some((t: any) => t && t.ms <= 15000 && (ms === undefined || t.ms === ms));
+    pg.count = (key: string) => pg.calls.filter((x: string) => x === key).length;
+    return pg;
   };
-  const pageFetch = async (u: string, init: any = {}) => {
-    pageCalls.push((init.method || "GET") + " " + u.split("?")[0]);
-    const res = await call(init.method || "GET", u, init.body ? JSON.parse(init.body) : undefined);
-    return { json: async () => res.data };
-  };
-  new Function("window", "document", "location", "history", "navigator", "MutationObserver", "fetch", "setTimeout", "clearTimeout", DOMAIN_PANEL_SCRIPT)(
-    {},
-    { readyState: "complete", querySelectorAll: () => [el], body: { contains: () => true } },
-    { search: `?app=site&env=production&domain_cf=worker_domain&state=${rs.state}`, pathname: "/dashboard/c1/domain", hash: "" },
-    { replaceState() {} },
-    {},
-    undefined,
-    pageFetch,
-    (fn: () => void, ms: number) => timers.push({ fn, ms }),
-    (id: number) => {
-      if (id) timers[id - 1] = null;
-    }
-  );
   const until = async (cond: () => boolean) => {
     for (let i = 0; i < 400 && !cond(); i++) await new Promise((res) => setTimeout(res, 25));
     return cond();
   };
-  /** The watch's next timer (the status poll waits 30 s or more) */
-  const watchTimer = () => {
-    const i = timers.findIndex((t) => t && t.ms <= 15000);
-    const t = i >= 0 ? timers[i] : null;
-    if (i >= 0) timers[i] = null;
-    return t;
+  /** A fresh guided step: www on a Worker (no bare domain) */
+  const freshStep = async () => {
+    await reconnect();
+    await call("DELETE", "/api/company/c1/domains/site/production/bare");
+    cfRecords = [wkRec("wk1", "www.example.com")];
+    return (await replaceState()).state!;
   };
-  ok(await until(() => el.innerHTML.includes("attached to a Worker") && timers.some((t) => t && t.ms === 3000)), "the step shows and a check is due in 3 s");
-  let t = watchTimer();
-  t!.fn();
-  ok(await until(() => timers.some((x) => x && x.ms === 4500)) && pageCalls.includes("GET /api/domains/cloudflare/check"), "still attached: the next check waits longer (4.5 s)");
-  ok(el.innerHTML.includes("Checking every few seconds (last check"), "the page says it is checking");
+  const CHECK = "GET /api/domains/cloudflare/check";
+  const RETRY = "POST /api/domains/cloudflare/retry";
+
+  let pg = openPage(await freshStep());
+  ok(await until(() => pg.el.innerHTML.includes("attached to a Worker") && pg.hasWatchTimer(3000)), "the step shows and a check is due in 3 s");
+  pg.watchTimer().fn();
+  ok(await until(() => pg.hasWatchTimer(4500)) && pg.count(CHECK) === 1, "still attached: the next check waits longer (4.5 s)");
+  ok(pg.el.innerHTML.includes("Checking every few seconds (last check"), "the page says it is checking");
   cfRecords = [];
   tokens = tokensBefore();
-  watchTimer()!.fn();
-  ok(await until(() => el.innerHTML.includes("Done: the records are in Cloudflare")), "removed in Cloudflare: the page goes on by itself and says done");
-  ok(pageCalls.filter((x) => x === "POST /api/domains/cloudflare/retry").length === 1 && tokensBefore() === tokens, "one Try again with the waiting token, no new sign-in");
+  pg.watchTimer().fn();
+  ok(await until(() => pg.el.innerHTML.includes("Done: the records are in Cloudflare")), "removed in Cloudflare: the page goes on by itself and says done");
+  ok(pg.count(RETRY) === 1 && tokensBefore() === tokens, "one Try again with the waiting token, no new sign-in");
   ok(cfRecords.some((x) => x.name === "www.example.com" && x.content === "fallback.openpolsia.com"), "our record is there");
-  ok(!timers.some((x) => x && x.ms <= 15000), "and the watch stopped");
+  ok(!pg.hasWatchTimer(), "and the watch stopped");
+
+  console.log("\n# The watch: a hidden tab, and back on it");
+  pg = openPage(await freshStep());
+  await until(() => pg.hasWatchTimer(3000));
+  pg.hidden = true;
+  pg.watchTimer().fn();
+  ok(pg.count(CHECK) === 0 && pg.hasWatchTimer(3000), "hidden tab: no check, the next one is scheduled");
+  pg.hidden = false;
+  pg.listeners.visibilitychange();
+  ok(pg.hasWatchTimer(0) && !pg.hasWatchTimer(3000), "back on the tab: a check right away (not after the wait)");
+  pg.watchTimer().fn();
+  ok(await until(() => pg.count(CHECK) === 1), "and it runs");
+
+  console.log("\n# The watch: a click while a check is out never sends a second Try again");
+  pg = openPage(await freshStep());
+  await until(() => pg.hasWatchTimer(3000));
+  cfRecords = [];
+  let releaseCheck!: () => void;
+  pg.holdCheck = new Promise<void>((res) => (releaseCheck = res));
+  const checked = log.filter((l) => l.url.includes("dns_records?name=")).length;
+  pg.watchTimer().fn(); // the check goes out: the server sees www free
+  ok(await until(() => log.filter((l) => l.url.includes("dns_records?name=")).length > checked), "(the server has looked)");
+  let releaseRetry!: () => void;
+  pg.hold = new Promise<void>((res) => (releaseRetry = res));
+  pg.click("cf-again"); // the founder clicks Check now before the answer reaches the page
+  ok(pg.count(RETRY) === 1, "(the founder's Try again is out)");
+  releaseCheck(); // the check's answer ("free") arrives while it is out
+  await new Promise((res) => setTimeout(res, 300));
+  ok(pg.count(RETRY) === 1, "the check's answer doesn't send a second Try again with the same state");
+  releaseRetry();
+  ok(await until(() => pg.el.innerHTML.includes("Done: the records are in Cloudflare")), "the founder's Try again: done");
+  await new Promise((res) => setTimeout(res, 300));
+  ok(pg.count(CHECK) === 1 && pg.count(RETRY) === 1 && !pg.loc.href && pg.el.innerHTML.includes("Done: the records are in Cloudflare"), "one Try again in all, no new sign-in, still done");
+
+  pg = openPage(await freshStep());
+  await until(() => pg.hasWatchTimer(3000));
+  cfRecords = [];
+  let release!: () => void;
+  pg.hold = new Promise<void>((res) => (release = res));
+  pg.watchTimer().fn();
+  ok(await until(() => pg.count(RETRY) === 1 && pg.el.innerHTML.includes("Removed. Adding our records")), "the check found it free: the page's Try again is out");
+  pg.click("cf-again");
+  pg.click("cf-find");
+  ok(pg.count(RETRY) === 1 && !pg.loc.href, "clicks while it runs do nothing (no second Try again, no new sign-in)");
+  release();
+  ok(await until(() => pg.el.innerHTML.includes("Done: the records are in Cloudflare")) && pg.count(RETRY) === 1, "then done, with one Try again");
+
+  console.log("\n# The watch: the 10 minutes are up (expired), and the page's own cap");
+  pg = openPage(await freshStep());
+  await until(() => pg.hasWatchTimer(3000));
+  sqlite.exec(`UPDATE domain_oauth_state SET expires_at = '${ago(1000)}' WHERE purpose = 'retry'`);
+  pg.watchTimer().fn();
+  ok(await until(() => pg.el.innerHTML.includes("Your Cloudflare sign-in has run out of time")) && !pg.hasWatchTimer(), "expired: the page says so and stops checking");
+  ok(pg.el.innerHTML.includes(">Try again</button>"), "with Try again");
+  pg.click("cf-again");
+  ok(await until(() => String(pg.loc.href || "").startsWith("/api/domains/cloudflare/start?company=c1&app=site&env=production")), "Try again then starts a new sign-in");
+  sqlite.exec(`DELETE FROM domain_oauth_state`);
+
+  pg = openPage(await freshStep());
+  await until(() => pg.hasWatchTimer(3000));
+  pg.fake[CHECK] = { attached: ["www.example.com"], free: [], watch: true };
+  const realNow = Date.now;
+  Date.now = () => realNow() + 10 * 60000 + 1000;
+  try {
+    pg.watchTimer().fn();
+    ok(await until(() => pg.el.innerHTML.includes("We stopped checking.")), "after 10 minutes of checking: the page stops and says so");
+  } finally {
+    Date.now = realNow;
+  }
+  ok(!pg.hasWatchTimer() && pg.el.innerHTML.includes(">Try again</button>"), "no more checks; Try again by hand");
+
+  console.log("\n# The watch: the page's Try again fails");
+  pg = openPage(await freshStep());
+  await until(() => pg.hasWatchTimer(3000));
+  cfRecords = [];
+  pg.fake[RETRY] = { error: "Unauthorized" };
+  pg.watchTimer().fn();
+  ok(await until(() => pg.el.innerHTML.includes("Unauthorized")), "the error shows");
+  ok(!pg.el.innerHTML.includes("Removed. Adding our records") && pg.el.innerHTML.includes(">Try again</button>") && !pg.hasWatchTimer(), "without 'Adding our records', with Try again, and the watch stopped");
   sqlite.exec(`DELETE FROM domain_oauth_state`);
   workerDomains = [];
   cfRecords = [];

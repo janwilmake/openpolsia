@@ -43,7 +43,11 @@
 //    /accounts/{account}/workers/domains, the account from the zone), to
 //    name the Worker and link to it. That scope can't change a Worker, and
 //    we make no write call to any Workers endpoint. Declined or refused:
-//    the page shows the same steps with a link to Workers & Pages.
+//    the page shows the same steps with a link to Workers & Pages. The
+//    guided step's waiting state goes along sealed in the new state row:
+//    a cancel at Cloudflare brings the step back (its token still waits),
+//    and it is revoked once the new sign-in works.
+//    /check looks at Cloudflare at most once per state every 2 seconds.
 // Email on the founder's own domain (mail-domain.ts) uses the same sign-in
 // with purpose "mail" (startMailConnect, base scopes only: never the Workers
 // scope): the callback runs the same zone checks (zoneIsProof), adds the
@@ -615,9 +619,25 @@ export async function cleanupOAuthStates(env: Env): Promise<void> {
 /** GET /api/domains/cloudflare/start?company=&app=[&find=1] (the owner,
  *  checked by the caller). `find`: the founder chose "Find the Worker", so
  *  this sign-in also asks for the read-only Workers scope. */
-export async function startConnect(env: Env, userId: string, row: DomainRow, opts: { find?: boolean } = {}): Promise<Response> {
+export async function startConnect(
+  env: Env,
+  userId: string,
+  row: DomainRow,
+  /** keep: with find, the guided step's waiting "retry" state. It goes
+   *  along (sealed) so a cancel at Cloudflare brings the step back; it is
+   *  revoked once the new sign-in works. Only this founder's state for
+   *  this same address is kept. */
+  opts: { find?: boolean; keep?: string | null } = {}
+): Promise<Response> {
   const verifier = randomB64(48);
   const challenge = await sha256(verifier);
+  let data: { find: true; keep?: string } | null = opts.find ? { find: true } : null;
+  if (data && opts.keep) {
+    const prev = await peekState(env, opts.keep, "retry", userId);
+    if (prev && prev.company_id === row.company_id && prev.app_name === row.app_name && prev.env === envOf(row) && prev.hostname === row.hostname) {
+      data.keep = await encryptToken(env, opts.keep);
+    }
+  }
   const state = await newState(env, {
     user_id: userId,
     company_id: row.company_id,
@@ -627,7 +647,7 @@ export async function startConnect(env: Env, userId: string, row: DomainRow, opt
     purpose: "authorize",
     verifier,
     token_enc: null,
-    data: opts.find ? JSON.stringify({ find: true }) : null,
+    data: data ? JSON.stringify(data) : null,
   });
   const q = new URLSearchParams({
     response_type: "code",
@@ -649,26 +669,40 @@ export async function handleCallback(env: Env, url: URL, userId: string): Promis
   // Email records: their own path (no Worker step, no replace question)
   if (st.purpose === "mail") return mailCallback(env, url, st, userId);
   const back = (code: CfResultCode, state?: string) => backToDashboard(env, st.company_id, st.app_name, st.env, code, state);
-  if (url.searchParams.get("error")) return back("denied");
+  let d: { find?: unknown; keep?: unknown } = {};
+  try {
+    d = JSON.parse(st.data || "{}") || {};
+  } catch {}
+  // "Find the Worker": the guided step's state that waits meanwhile
+  const keep = typeof d.keep === "string" ? await decryptToken(env, d.keep) : null;
+  /** Cancelled or refused at Cloudflare: back to the guided step while its
+   *  state still waits (this founder's, not expired), else `code` */
+  const backOr = async (code: CfResultCode) => {
+    const prev = keep ? await peekState(env, keep, "retry", userId) : null;
+    const was = prev ? retryData(prev)?.result : undefined;
+    return prev && was ? back(was, keep!) : back(code);
+  };
+  if (url.searchParams.get("error")) return backOr("denied");
   const code = url.searchParams.get("code") || "";
-  if (!code || code.length > 2048) return back("failed");
+  if (!code || code.length > 2048) return backOr("failed");
 
   // The domain must still be this founder's, for the same app
   const row = await getAppDomain(env.DB, st.company_id, st.app_name, st.env);
-  if (!row || row.hostname !== st.hostname) return back("expired");
-  const owner = await env.DB.prepare(`SELECT id FROM "company" WHERE id = ? AND user_id = ?`).bind(st.company_id, userId).first();
-  if (!owner) return back("expired");
+  const owner = row && row.hostname === st.hostname ? await env.DB.prepare(`SELECT id FROM "company" WHERE id = ? AND user_id = ?`).bind(st.company_id, userId).first() : null;
+  if (!owner) {
+    if (keep) await dropWaiting(env, userId, keep);
+    return back("expired");
+  }
 
   const { token, granted } = await exchangeCode(env, code, st.verifier);
-  if (!token) return back("token_failed");
+  if (!token) return backOr("token_failed");
+  // The new sign-in works: the token that waited isn't needed anymore
+  if (keep) await dropWaiting(env, userId, keep);
 
   // The "Find the Worker" sign-in: the Worker domains are listed only when
   // the scope was granted (and either way it isn't offered again: it would
   // ask the same)
-  let looked = false;
-  try {
-    looked = JSON.parse(st.data || "{}")?.find === true;
-  } catch {}
+  const looked = d.find === true;
   const find = looked && (granted === null || granted.includes(WORKERS_SCOPE));
   const o = await proceed(env, { ...st, find, looked }, token, { mode: "ask" });
   return back(o.result, o.state);
@@ -867,6 +901,8 @@ interface RetryData {
 }
 
 const WORKER_CODES = new Set<CfResultCode>(["worker_domain", "worker_bare"]);
+/** /check: at most one look at Cloudflare per state this often */
+const CHECK_EVERY_MS = 2000;
 
 function workerHelp(d: RetryData): WorkerHelp {
   const locked = d.locked || [];
@@ -1056,6 +1092,17 @@ export async function checkWorker(
   if (!(await allowed(st.company_id))) return expired;
   const token = st.token_enc ? await decryptToken(env, st.token_enc) : null;
   if (!token) return expired;
+  // At most one look per state every 2 s (the page waits 3 s or more), so
+  // a loop or a script can't spend the founder's Cloudflare rate limit.
+  // Claimed atomically in the row: a second request in the window gets
+  // "too soon" and reads nothing.
+  const now = Date.now();
+  const claim = await env.DB.prepare(
+    `UPDATE domain_oauth_state SET data = json_set(data, '$.checkedAt', ?) WHERE id = ? AND purpose = 'retry' AND json_valid(data) AND COALESCE(json_extract(data, '$.checkedAt'), 0) <= ?`
+  )
+    .bind(now, await sha256(state), now - CHECK_EVERY_MS)
+    .run();
+  if (!claim.meta?.changes) return { attached: names, free: [], watch: true, error: "too_soon" };
   const attached: string[] = [];
   const free: string[] = [];
   for (const name of names) {
@@ -1114,9 +1161,10 @@ export async function retryConnect(env: Env, userId: string, state: string, allo
   return proceed(env, { ...w.st, deadline: w.st.expires_at, find: d.find === true, looked: d.looked === true }, w.token, { mode: "ask" });
 }
 
-/** "Find the Worker" starts a new sign-in: the token waiting for Try again
- *  (this founder's) is revoked right away. */
-export async function dropWaiting(env: Env, userId: string, state: string): Promise<void> {
+/** The waiting "retry" state (this founder's) is used up and its token
+ *  revoked: once "Find the Worker" has a working new sign-in, or when the
+ *  domain is gone. */
+async function dropWaiting(env: Env, userId: string, state: string): Promise<void> {
   const st = await takeState(env, state, "retry", userId);
   const token = st?.token_enc ? await decryptToken(env, st.token_enc) : null;
   if (token) await revokeToken(env, token);

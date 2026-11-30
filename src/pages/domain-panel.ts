@@ -20,10 +20,12 @@
 // which Worker (when known), a link to Cloudflare's dashboard, how to remove
 // them, and a warning that the Worker stops serving them. While it shows,
 // the page polls /check (3 s, then 1.5x up to 15 s, for at most 10 minutes,
-// paused while the tab is hidden) and, once a name is free, calls Try
-// again itself: the normal flow adds our records with the waiting token.
-// "Find the Worker" (optional) is a new sign-in with a read-only Workers
-// scope that names the Worker. All text from the server (DNS answers,
+// paused while the tab is hidden, at once when it shows again) and, once a
+// name is free, calls Try again itself: the normal flow adds our records
+// with the waiting token. One Try again at a time (the state is single
+// use): a click stops the watch first, and a check that answers while
+// something runs doesn't go on. "Find the Worker" (optional) is a new
+// sign-in with a read-only Workers scope that names the Worker. All text from the server (DNS answers,
 // Worker names and Cloudflare's errors included) is escaped, and links
 // only go to dash.cloudflare.com.
 //
@@ -245,13 +247,16 @@ export const DOMAIN_PANEL_SCRIPT = `
     if (w && w.stopped === 'expired') status = 'Your Cloudflare sign-in has run out of time. Once you have removed ' + them + ', click Try again: you sign in once more.';
     else if (w && w.stopped === 'cap') status = 'We stopped checking. Once you have removed ' + them + ', click Try again.';
     else if (w && w.stopped === 'continuing') status = 'Removed. Adding our records…';
+    // 'error': the message (p.msg) says what went wrong; Try again
+    else if (w && w.stopped) status = '';
     else if (watch) status = 'Checking every few seconds' + (w && w.checkedAt ? ' (last check ' + when(w.checkedAt) + ')' : '') + '…';
     return '<div class="dp-box dp-warn">'
       + '<div>' + (n.code === 'worker_bare' ? e('Done for ' + host + '. ') : '') + says.join(' ') + ' To use ' + them + ' for your OpenPolsia site, remove ' + them + ' from the Worker in Cloudflare. We never change your Workers.</div>'
       + '<ol><li>' + open + '</li>'
       + '<li>Next to ' + e(joined(locked)) + ', click the ... menu, then Remove.</li>'
       + '<li>' + (watch ? 'Come back here. When ' + them + ' ' + are + ' gone, we add our records by ourselves.' : 'Come back here and click Try again.') + '</li></ol>'
-      + '<div>Once removed, your Worker stops serving ' + e(joined(locked)) + ', and ' + (locked.length > 1 ? 'those addresses show' : 'that address shows') + ' your OpenPolsia site. The Worker itself keeps running.</div>'
+      + '<div>Once removed, your Worker stops serving ' + e(joined(locked)) + '. ' + (locked.length > 1 ? 'They show' : 'It shows') + ' your OpenPolsia site a few minutes later, once we\\'ve added our records'
+      + (watch ? '. Keep this page open.' : ' (after you click Try again).') + ' The Worker itself keeps running.</div>'
       + (status ? '<div class="dp-muted" style="margin-top:6px">' + e(status) + '</div>' : '')
       + '<div class="dp-actions"><button type="button" class="dp-btn" data-dp="cf-again"' + dis + '>' + (p.busy ? 'Checking…' : watch && !(w && w.stopped) ? 'Check now' : 'Try again') + '</button>'
       + (h.canFind && !workers.length && n.state ? '<button type="button" class="dp-btn dp-btn-ghost" data-dp="cf-find"' + dis + '>Find the Worker for me</button>' : '')
@@ -396,36 +401,47 @@ export const DOMAIN_PANEL_SCRIPT = `
   function syncWatch(p) {
     if (!shouldWatch(p)) { stopWatch(p); p.watchSince = 0; return; }
     if (p.watch && p.watch.state === p.notice.state) return;
+    // Not while a Try again runs: it uses up this state and brings a new one
+    if (p.busy) return;
     stopWatch(p);
     // One time budget across the states a watch goes through (each Try again makes a new one)
     if (!p.watchSince) p.watchSince = Date.now();
-    p.watch = { state: p.notice.state, wait: WATCH_FIRST, timer: null, stopped: '', checkedAt: '' };
+    p.watch = { state: p.notice.state, wait: WATCH_FIRST, timer: null, stopped: '', checkedAt: '', inflight: false };
     nextWatch(p);
   }
-  function nextWatch(p) {
+  /** The next check after delay ms (default: the current wait) */
+  function nextWatch(p, delay) {
     var w = p.watch;
     if (!w || w.stopped) return;
     if (Date.now() - p.watchSince > WATCH_FOR) { w.stopped = 'cap'; paint(p); return; }
-    w.timer = setTimeout(function() {
-      if (p.watch !== w) return;
-      if (!p.el || !document.body.contains(p.el)) { stopWatch(p); return; }
-      // Not while the tab is hidden or the founder is doing something
-      if (document.hidden || p.busy) { nextWatch(p); return; }
-      req('GET', '/api/domains/cloudflare/check?state=' + encodeURIComponent(w.state)).then(function(data) {
-        if (p.watch !== w) return;
-        w.checkedAt = new Date().toISOString();
-        if (data.expired) { w.stopped = 'expired'; return paint(p); }
-        if (data.watch === false) { w.stopped = 'cap'; return paint(p); }
-        if (Array.isArray(data.free) && data.free.length) return goOn(p, w);
-        w.wait = Math.min(Math.round(w.wait * WATCH_GROW), WATCH_MAX);
-        paint(p);
-        nextWatch(p);
-      }, function() {
-        if (p.watch !== w) return;
-        w.wait = Math.min(Math.round(w.wait * WATCH_GROW), WATCH_MAX);
-        nextWatch(p);
-      });
-    }, w.wait);
+    clearTimeout(w.timer);
+    w.timer = setTimeout(function() { checkWatch(p, w); }, delay == null ? w.wait : delay);
+  }
+  function checkWatch(p, w) {
+    if (p.watch !== w || w.stopped || w.inflight) return;
+    if (!p.el || !document.body.contains(p.el)) { stopWatch(p); return; }
+    // Not while the tab is hidden (visibilitychange checks at once on return) or the founder is doing something
+    if (document.hidden || p.busy) { nextWatch(p); return; }
+    w.inflight = true;
+    req('GET', '/api/domains/cloudflare/check?state=' + encodeURIComponent(w.state)).then(function(data) {
+      w.inflight = false;
+      // The founder clicked meanwhile (that stopped this watch) or something
+      // else runs: never a second Try again with the same single-use state
+      if (p.watch !== w || w.stopped) return;
+      if (p.busy) { nextWatch(p); return; }
+      w.checkedAt = new Date().toISOString();
+      if (data.expired) { w.stopped = 'expired'; return paint(p); }
+      if (data.watch === false) { w.stopped = 'cap'; return paint(p); }
+      if (Array.isArray(data.free) && data.free.length) return goOn(p, w);
+      w.wait = Math.min(Math.round(w.wait * WATCH_GROW), WATCH_MAX);
+      paint(p);
+      nextWatch(p);
+    }, function() {
+      w.inflight = false;
+      if (p.watch !== w || w.stopped) return;
+      w.wait = Math.min(Math.round(w.wait * WATCH_GROW), WATCH_MAX);
+      nextWatch(p);
+    });
   }
   /** A name is free: Try again with the waiting token (the normal flow adds our records) */
   function goOn(p, w) {
@@ -433,10 +449,20 @@ export const DOMAIN_PANEL_SCRIPT = `
     p.busy = true; p.msg = ''; paint(p);
     req('POST', '/api/domains/cloudflare/retry', { state: w.state }).then(function(data) {
       p.busy = false;
-      if (data.error && !data.result) { p.msg = data.error; return paint(p); }
+      if (data.error && !data.result) { p.msg = data.error; w.stopped = 'error'; return paint(p); }
       takeOutcome(p, data);
       paint(p);
-    }, function() { p.busy = false; p.msg = 'Something went wrong. Please try again.'; w.stopped = 'cap'; paint(p); });
+    }, function() { p.busy = false; p.msg = 'Something went wrong. Please try again.'; w.stopped = 'error'; paint(p); });
+  }
+  // Back on the tab: check at once instead of after the current wait
+  if (document.addEventListener) {
+    document.addEventListener('visibilitychange', function() {
+      if (document.hidden) return;
+      for (var k in PANELS) {
+        var w = PANELS[k].watch;
+        if (w && !w.stopped && !w.inflight) nextWatch(PANELS[k], 0);
+      }
+    });
   }
 
   function setStatus(p, data) {
@@ -513,13 +539,19 @@ export const DOMAIN_PANEL_SCRIPT = `
       }, function() { p.busy = false; p.msg = 'Something went wrong. Please try again.'; paint(p); });
     };
     if (what === 'cf-find') {
-      // A new sign-in that may also read Worker domains; the waiting token is revoked
-      var drop = p.notice && p.notice.state;
+      if (p.busy) return;
+      // A new sign-in that may also read Worker domains. The waiting state
+      // goes with it: back on cancel, revoked once the new sign-in works.
+      var keep = p.notice && p.notice.state;
       stopWatch(p);
-      location.href = startUrl(p) + '&find=1' + (drop ? '&drop=' + encodeURIComponent(drop) : '');
+      location.href = startUrl(p) + '&find=1' + (keep ? '&keep=' + encodeURIComponent(keep) : '');
       return;
     }
     if (what === 'cf-again') {
+      // One Try again at a time: the state is single use
+      if (p.busy) return;
+      // And no check of the watch may start a second one with the same state
+      stopWatch(p);
       var w = p.notice ? (isWorkerCode(p.notice.code) ? { again: 'retry' } : cfWords(p, p.notice)) : null;
       // The founder asked: a fresh time budget for watching
       p.watchSince = 0;
