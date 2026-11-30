@@ -28,6 +28,7 @@ export const MARKDOWN_SCRIPT = String.raw`
         while (/[.,;:!?'\]]$/.test(u) || (/\)$/.test(u) && u.indexOf('(') < 0)) { trail = u.slice(-1) + trail; u = u.slice(0, -1); }
         return keep(mdLink(u, u)) + trail;
       });
+      html = html.replace(/^[ \t]*(?:-{3,}|\*{3,}|_{3,})[ \t]*$/gm, '<hr>');
       html = html.replace(/^### (.+)$/gm, '<h3>$1</h3>');
       html = html.replace(/^## (.+)$/gm, '<h2>$1</h2>');
       html = html.replace(/^# (.+)$/gm, '<h1>$1</h1>');
@@ -50,7 +51,7 @@ export const MARKDOWN_SCRIPT = String.raw`
         var body = rows.slice(sepIdx + 1).map(function(r) { return '<tr>' + cells(r).map(function(c) { return '<td>' + c + '</td>'; }).join('') + '</tr>'; }).join('');
         return '<table>' + head + (body ? '<tbody>' + body + '</tbody>' : '') + '</table>\n';
       });
-      html = html.replace(/^(?!<\/|<(?:h[1-3]|ul|ol|li|table|blockquote|pre)\b|\u0001)(\S.*)$/gm, '<p>$1</p>');
+      html = html.replace(/^(?!<\/|<(?:h[1-3]|ul|ol|li|table|blockquote|pre|hr)\b|\u0001)(\S.*)$/gm, '<p>$1</p>');
       html = html.replace(/\n+/g, '\n');
       for (var n = 0; n < 2; n++) html = html.replace(/[\u0001\u0002](\d+)[\u0001\u0002]/g, function(_, i) { return kept[+i]; });
       return html;
@@ -64,6 +65,7 @@ export const MARKDOWN_CSS = `
     .rendered-md h1 { font-size: 1.3em; } .rendered-md h2 { font-size: 1.15em; } .rendered-md h3 { font-size: 1.05em; }
     .rendered-md ul, .rendered-md ol { margin: 0 0 6px 20px; }
     .rendered-md li { margin: 2px 0; }
+    .rendered-md hr { border: none; border-top: 1px solid rgba(127,127,127,0.3); margin: 10px 0; }
     .rendered-md a { color: inherit; text-decoration: underline; text-underline-offset: 2px; text-decoration-color: rgba(127,127,127,0.7); }
     .rendered-md a:hover { text-decoration-color: currentColor; }
     .rendered-md code { background: rgba(127,127,127,0.15); padding: 1px 4px; border-radius: 4px; font-family: 'SF Mono', Monaco, Consolas, monospace; font-size: 0.9em; }
