@@ -19,6 +19,11 @@ import { sendDailyReport } from "./monitor";
 import { subscriptionStats } from "./stripe";
 import { adminWriteRefusal } from "./admin-guard";
 import { parseExportRequest } from "./old-signups";
+import { parseAdminChat, cutToolCalls, taskLog } from "./admin-run";
+import { EVAL_USER_IDS, EVAL_USER_EMAILS, evalUserStatements, isEvalTier, evalDocuments, hasEvalTable, type EvalTier } from "./evals";
+import { removeCompanyDomains } from "./domains";
+import { cleanupFiles, cleanupPrefix } from "./files";
+import { SUPPORT_SCOPE } from "./support-tasks";
 
 const HOURS = 3600 * 1000;
 const STEPUP_MS = 12 * HOURS;
@@ -90,11 +95,79 @@ async function getActor(request: Request, env: Env, auth: Auth): Promise<Actor |
   return (await hasStepup(request, env, g.userId)) ? { userId: g.userId, label: `web:${g.email}` } : "needs-passkey";
 }
 
-async function audit(env: Env, actor: Actor, request: Request, companyId?: string | null) {
+/** `detail`: what a call that runs the AI or makes an eval company asked
+ *  for (mode, persist, the message or title), kept with the path. */
+async function audit(env: Env, actor: Actor, request: Request, companyId?: string | null, detail?: Record<string, unknown> | null) {
   const url = new URL(request.url);
-  await env.DB.prepare(`INSERT INTO admin_audit (at, actor, method, path, company_id) VALUES (?, ?, ?, ?, ?)`)
-    .bind(nowIso(), actor.label, request.method, url.pathname + url.search, companyId ?? null)
-    .run();
+  const row = [nowIso(), actor.label, request.method, url.pathname + url.search, companyId ?? null] as const;
+  // Before migration 0025 there is no detail column: the call is still
+  // logged, with the detail on the worker log
+  if (auditHasDetail.get(env.DB) !== false) {
+    try {
+      await env.DB.prepare(`INSERT INTO admin_audit (at, actor, method, path, company_id, detail) VALUES (?, ?, ?, ?, ?, ?)`)
+        .bind(...row, detail ? JSON.stringify(detail).slice(0, 4000) : null)
+        .run();
+      auditHasDetail.set(env.DB, true);
+      return;
+    } catch (e) {
+      if (!/detail/i.test(String(e))) throw e;
+      auditHasDetail.set(env.DB, false);
+    }
+  }
+  if (detail) console.log(JSON.stringify({ admin_audit_detail: { path: row[3], detail } }).slice(0, 4000));
+  await env.DB.prepare(`INSERT INTO admin_audit (at, actor, method, path, company_id) VALUES (?, ?, ?, ?, ?)`).bind(...row).run();
+}
+/** Per D1 binding: whether admin_audit has the detail column (not set: not known yet; false lasts for the isolate) */
+const auditHasDetail = new WeakMap<object, boolean>();
+
+/** A JSON body as an object, or null. */
+function jsonObject(text: string): Record<string, any> | null {
+  try {
+    const v = JSON.parse(text || "{}");
+    return v && typeof v === "object" && !Array.isArray(v) ? v : null;
+  } catch {
+    return null;
+  }
+}
+
+/** For the audit log: what a chat turn or task asked for. */
+function runDetail(sub: string, method: string, body: Record<string, any> | null): Record<string, unknown> | null {
+  if (method !== "POST" || !body) return null;
+  if (sub === "/chat") {
+    const mode = body.mode === "write" ? "write" : "read";
+    return { mode, persist: typeof body.persist === "boolean" ? body.persist : mode === "write", message: String(body.message ?? "").slice(0, 2000) };
+  }
+  if (sub === "/task") {
+    return { mode: body.mode === "write" ? "write" : "read", wait: !!body.wait, title: String(body.title ?? "").slice(0, 300), description: String(body.description ?? "").slice(0, 1500) };
+  }
+  return null;
+}
+
+const TASK_WAIT_MS = 5 * 60 * 1000;
+const TASK_POLL_MS = 3000;
+
+/** A task's status and log for the admin API, with the model, tokens and
+ *  cost of its last run (task.run_usage, written by the company DO). */
+function taskReport(taskId: string, data: any, full: boolean, extra: Record<string, unknown> = {}) {
+  const task = data?.task ?? null;
+  const status = task?.status ?? "unknown";
+  let usage: Record<string, any> | null = null;
+  try {
+    usage = task?.run_usage ? JSON.parse(task.run_usage) : null;
+  } catch {}
+  return {
+    id: taskId,
+    status,
+    done: status === "completed" || status === "failed",
+    timedOut: "waitedMs" in extra ? status !== "completed" && status !== "failed" : undefined,
+    mode: task ? (task.scope === SUPPORT_SCOPE.read ? "read" : "write") : undefined,
+    task: task ? { title: task.title, description: task.description, created_at: task.created_at, source: task.source, scope: task.scope } : null,
+    model: usage?.model ?? null,
+    costUsd: usage?.costUsd ?? 0,
+    usage: usage ? { inputTokens: usage.inputTokens, outputTokens: usage.outputTokens, cacheReadTokens: usage.cacheReadTokens, cacheWriteTokens: usage.cacheWriteTokens } : null,
+    ...taskLog(Array.isArray(data?.messages) ? data.messages : [], full),
+    ...extra
+  };
 }
 
 function rp(url: URL) {
@@ -417,7 +490,8 @@ export async function handleAdmin(request: Request, env: Env, auth: Auth, url: U
     const offset = Number(url.searchParams.get("offset") || 0);
     const { results } = await env.DB.prepare(
       `SELECT c.id, c.name, c.slug, c.description, c.method, c.created_at, u.email AS owner_email,
-              COALESCE(b.subscription_status, 'none') AS subscription_status
+              COALESCE(b.subscription_status, 'none') AS subscription_status,
+              ${(await hasEvalTable(env.DB)) ? "EXISTS (SELECT 1 FROM eval_company e WHERE e.id = c.id)" : "0"} AS eval
          FROM company c JOIN "user" u ON u.id = c.user_id LEFT JOIN user_billing b ON b.user_id = c.user_id
         WHERE (c.name LIKE ?1 OR c.slug LIKE ?1 OR u.email LIKE ?1 OR COALESCE(c.description, '') LIKE ?1)
           AND (?2 IS NULL OR COALESCE(b.subscription_status, 'none') = ?2)
@@ -428,6 +502,92 @@ export async function handleAdmin(request: Request, env: Env, auth: Auth, url: U
     return json({ companies: results ?? [], limit, offset });
   }
 
+  // ---------- Eval companies (evals.ts, scripts/eval.mjs) ----------
+  // POST /admin/api/eval/company {name, description?, tier: "free"|"paid", documents?: [{title, content}]}
+  const evalPath = path === "/admin/api/eval/companies" || path === "/admin/api/eval/company" || path.startsWith("/admin/api/eval/company/");
+  if (evalPath && !(await hasEvalTable(env.DB))) return json({ error: "Eval companies need migration 0025 (eval_company)" }, 503);
+  if (path === "/admin/api/eval/company" && method === "POST") {
+    const b = jsonObject(await request.text());
+    const name = typeof b?.name === "string" ? b.name.trim().slice(0, 80) : "";
+    const description = typeof b?.description === "string" ? b.description.trim().slice(0, 2000) : "";
+    if (!name) return json({ error: "name is required" }, 400);
+    if (!isEvalTier(b?.tier)) return json({ error: 'tier must be "free" or "paid"' }, 400);
+    const tier = b!.tier as EvalTier;
+    // Everything checked before anything is made (no half-made companies)
+    const documents = evalDocuments(b?.documents);
+    if ("error" in documents) return json({ error: documents.error }, 400);
+    const id = crypto.randomUUID();
+    const slug = "ev_" + id.replace(/-/g, "").slice(0, 10);
+    const now = nowIso();
+    await audit(env, actor, request, id, { name, tier, documents: documents.list.length });
+    await env.DB.batch([
+      ...evalUserStatements(tier, now).map((s) => env.DB.prepare(s.sql).bind(...s.args)),
+      env.DB.prepare(
+        `INSERT INTO "company" (id, user_id, name, slug, description, method, source_input, created_at, active, activated_at)
+         VALUES (?, ?, ?, ?, ?, 'describe', ?, ?, ?, ?)`
+      ).bind(id, EVAL_USER_IDS[tier], name, slug, description || null, description || null, now, tier === "paid" ? 1 : null, tier === "paid" ? now : null),
+      env.DB.prepare(`INSERT INTO eval_company (id, tier, created_at) VALUES (?, ?, ?)`).bind(id, tier, now)
+    ]);
+    const stub = env.COMPANY_DO.get(env.COMPANY_DO.idFromName(id));
+    let failure = "";
+    try {
+      const res = await stub.fetch(
+        new Request("https://do/admin/eval-init", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ companyId: id, companySlug: slug, companyName: name, userEmail: EVAL_USER_EMAILS[tier], userName: "Eval founder", documents: documents.list })
+        })
+      );
+      if (!res.ok) failure = (await res.text()).slice(0, 300);
+    } catch (e) {
+      failure = String(e).slice(0, 300);
+    }
+    if (failure) {
+      // Undo: no half-made eval company stays behind
+      await stub.fetch(new Request("https://do/destroy", { method: "DELETE" })).catch(() => {});
+      await env.DB.batch([
+        env.DB.prepare(`DELETE FROM "company" WHERE id = ? AND user_id IN (?, ?)`).bind(id, EVAL_USER_IDS.free, EVAL_USER_IDS.paid),
+        env.DB.prepare(`UPDATE eval_company SET deleted_at = ? WHERE id = ?`).bind(nowIso(), id)
+      ]);
+      return json({ error: "eval-init failed (undone): " + failure }, 500);
+    }
+    return json({ id, slug, name, tier, website: `https://${slug}.openpolsia.com` });
+  }
+  // GET /admin/api/eval/companies: the eval companies that still exist
+  if (path === "/admin/api/eval/companies" && method === "GET") {
+    await audit(env, actor, request);
+    const { results } = await env.DB.prepare(
+      `SELECT c.id, c.name, c.slug, e.tier, e.created_at FROM eval_company e JOIN "company" c ON c.id = e.id
+        WHERE e.deleted_at IS NULL ORDER BY e.created_at DESC LIMIT 200`
+    ).all();
+    return json({ companies: results ?? [] });
+  }
+  // DELETE /admin/api/eval/company/<id>: only eval companies, never a customer's
+  const evalDel = path.match(/^\/admin\/api\/eval\/company\/([^/]+)$/);
+  if (evalDel && method === "DELETE") {
+    const row = await env.DB.prepare(
+      `SELECT e.id FROM eval_company e JOIN "company" c ON c.id = e.id WHERE (c.id = ?1 OR c.slug = ?1) AND e.deleted_at IS NULL AND c.user_id IN (?2, ?3)`
+    )
+      .bind(evalDel[1], EVAL_USER_IDS.free, EVAL_USER_IDS.paid)
+      .first<{ id: string }>();
+    await audit(env, actor, request, row?.id ?? null);
+    if (!row) return json({ error: "No eval company with this id (customer companies can't be deleted here)" }, 404);
+    await env.COMPANY_DO.get(env.COMPANY_DO.idFromName(row.id)).fetch(new Request("https://do/destroy", { method: "DELETE" }));
+    await removeCompanyDomains(env, row.id, true).catch((e) => console.log("eval company domain release failed", String(e).slice(0, 120)));
+    await env.DB.batch([
+      env.DB.prepare(`DELETE FROM "company" WHERE id = ? AND user_id IN (?, ?)`).bind(row.id, EVAL_USER_IDS.free, EVAL_USER_IDS.paid),
+      env.DB.prepare(`UPDATE eval_company SET deleted_at = ? WHERE id = ?`).bind(nowIso(), row.id)
+    ]);
+    // Its files in R2, as for a deleted customer company (queued first, so
+    // the cron finishes what this doesn't; files.ts)
+    try {
+      await cleanupFiles(env, cleanupPrefix(row.id));
+    } catch (e) {
+      console.log("eval company files cleanup failed", String(e).slice(0, 120));
+    }
+    return json({ deleted: row.id });
+  }
+
   // One company: everything
   const m = path.match(/^\/admin\/api\/company\/([^/]+)(\/.*)?$/);
   if (m) {
@@ -435,11 +595,87 @@ export async function handleAdmin(request: Request, env: Env, auth: Auth, url: U
     if (!found) return json({ error: "Company not found" }, 404);
     const { company, stub } = found;
     const sub = m[2] || "";
-    await audit(env, actor, request, company.id);
+    // A write's body, read once (the audit keeps what a chat turn or task asked for)
+    const bodyText = method === "POST" ? await request.text() : "";
+    const body = method === "POST" ? jsonObject(bodyText) : null;
+    await audit(env, actor, request, company.id, runDetail(sub, method, body));
+    const full = url.searchParams.get("full") === "1";
     const doGet = async (p: string) => {
       const r = await stub.fetch(new Request("https://do" + p));
       return r.ok ? r.json() : null;
     };
+
+    // POST /admin/api/company/:id/chat {message, mode?: "read"|"write", persist?}
+    // One chat turn of the company AI, answered in full (admin-run.ts).
+    // Tool results are cut to 4,000 characters (?full=1: as is).
+    if (sub === "/chat" && method === "POST") {
+      const p = parseAdminChat(body);
+      if ("error" in p) return json({ error: p.error }, 400);
+      const r = await stub.fetch(
+        new Request("https://do/admin/chat", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            ...p,
+            companyId: company.id,
+            companySlug: company.slug,
+            companyName: company.name,
+            ownerUserId: company.user_id,
+            ownerEmail: company.owner_email,
+            ownerName: company.owner_name
+          })
+        })
+      );
+      const out = (await r.json().catch(() => ({ error: `company returned ${r.status}` }))) as Record<string, any>;
+      if (Array.isArray(out.toolCalls)) out.toolCalls = cutToolCalls(out.toolCalls, full);
+      return json({ company: { id: company.id, slug: company.slug, name: company.name }, ...out }, r.status);
+    }
+
+    // POST /admin/api/company/:id/task {title, description?, mode?: "read"|"write", wait?: boolean}
+    // A one-off task from OpenPolsia support (shown so on the dashboard,
+    // never charged; mode read: only the admin_read tools). wait: up to 5
+    // minutes for it to finish, then its status and log.
+    if (sub === "/task" && method === "POST") {
+      if (!body || typeof body.title !== "string" || !body.title.trim()) return json({ error: "title is required" }, 400);
+      if (body.mode !== undefined && body.mode !== "read" && body.mode !== "write") return json({ error: 'mode must be "read" or "write"' }, 400);
+      const r = await stub.fetch(
+        new Request("https://do/tasks", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ title: body.title, description: body.description, mode: body.mode ?? "read" })
+        })
+      );
+      const created = (await r.json().catch(() => ({}))) as { id?: string; mode?: string; error?: string };
+      if (!r.ok || !created.id || !body.wait) return json(created, r.status);
+      const started = Date.now();
+      let data: any = null;
+      while (Date.now() - started < TASK_WAIT_MS) {
+        await new Promise((res) => setTimeout(res, TASK_POLL_MS));
+        data = await doGet(`/admin/task/${created.id}`);
+        const status = data?.task?.status;
+        if (status === "completed" || status === "failed") break;
+      }
+      return json(taskReport(created.id, data, full, { waitedMs: Date.now() - started }));
+    }
+    // GET /admin/api/company/:id/task/:taskId: a task's status and log
+    const taskGet = sub.match(/^\/task\/([^/]+)$/);
+    if (taskGet && method === "GET") {
+      const data = await doGet(`/admin/task/${encodeURIComponent(taskGet[1])}`);
+      if (!data) return json({ error: "Task not found" }, 404);
+      return json(taskReport(taskGet[1], data, full));
+    }
+    // GET /admin/api/company/:id/apps/:name/logs?env=production|preview&limit=50:
+    // an app's last log lines (as the dashboard's Logs fold has them)
+    const appLogs = sub.match(/^\/apps\/([a-z0-9-]{2,30})\/logs$/);
+    if (appLogs && method === "GET") {
+      const q = new URLSearchParams({
+        app: appLogs[1],
+        env: url.searchParams.get("env") === "preview" ? "preview" : "production",
+        limit: String(Math.max(1, Math.min(200, Number(url.searchParams.get("limit")) || 50)))
+      });
+      const r = await stub.fetch(new Request(`https://do/app-logs?${q}`));
+      return json(await r.json().catch(() => ({ error: `company returned ${r.status}` })), r.status);
+    }
 
     if (sub === "" && method === "GET") {
       // Bounded and side-effect free (see /admin-data in company-do.ts)
@@ -450,11 +686,6 @@ export async function handleAdmin(request: Request, env: Env, auth: Auth, url: U
     const msgs = sub.match(/^\/tasks\/([^/]+)\/messages$/);
     if (msgs && method === "GET") return json(await doGet(`/tasks/${msgs[1]}/messages`));
     if (sub === "/chat" && method === "GET") return json(await doGet("/chat"));
-    if (sub === "/task" && method === "POST") {
-      return stub.fetch(
-        new Request("https://do/tasks", { method: "POST", headers: { "Content-Type": "application/json" }, body: await request.text() })
-      );
-    }
     // App kill switch: POST /admin/api/company/:id/apps/:name/disable {reason?} (or /enable)
     const appToggle = sub.match(/^\/apps\/([a-z0-9-]{2,30})\/(disable|enable)$/);
     if (appToggle && method === "POST") {
@@ -462,7 +693,7 @@ export async function handleAdmin(request: Request, env: Env, auth: Auth, url: U
         new Request(`https://do/apps/${appToggle[1]}/${appToggle[2]}`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: (await request.text()) || "{}"
+          body: bodyText || "{}"
         })
       );
     }

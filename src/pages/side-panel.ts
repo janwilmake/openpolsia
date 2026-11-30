@@ -31,9 +31,12 @@ const isDone = (s: string) => s === "completed" || s === "rejected";
 const EVERY: Record<string, string> = { hourly: "Every hour", daily: "Every day", weekly: "Every week" };
 const MAX_DONE = 50;
 
+/** A task OpenPolsia support made from the admin API (see admin.ts) */
+const SUPPORT_MARK = ' <span class="task-via">via OpenPolsia support</span>';
+
 function taskRow(t: any, cId: string): string {
   const s = String(t.status || "");
-  return `<li><a class="task-row" href="/dashboard/${cId}/tasks#${esc(t.id)}"><span class="task-title">${esc(t.title)}</span><span class="badge badge-${esc(s)}">${esc(STATUS_LABEL[s] || s.replace(/_/g, " "))}</span></a></li>`;
+  return `<li><a class="task-row" href="/dashboard/${cId}/tasks#${esc(t.id)}"><span class="task-title">${esc(t.title)}${t.source === "support" ? SUPPORT_MARK : ""}</span><span class="badge badge-${esc(s)}">${esc(STATUS_LABEL[s] || s.replace(/_/g, " "))}</span></a></li>`;
 }
 
 export function tasksPaneHTML(tasks: any[] | undefined, cId: string): string {
@@ -260,6 +263,7 @@ export const SIDE_PANEL_CSS = `
     .task-row:hover, .doc-row:hover { background: var(--hover); }
     .task-title { min-width: 0; overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; word-break: break-word; }
     .task-row .badge { flex: none; }
+    .task-via { color: var(--muted); font-size: 11px; white-space: nowrap; }
     .doc-row { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
     .doc-folder { margin-top: 10px; }
     .doc-folder-name { font-size: 12px; font-weight: 600; color: var(--muted); padding: 4px 0; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
@@ -311,7 +315,7 @@ export const SIDE_PANEL_SCRIPT = String.raw`
     function sideDone(s) { return s === 'completed' || s === 'rejected'; }
     function sideTaskRow(t, cId) {
       var s = String(t.status || '');
-      return '<li><a class="task-row" href="/dashboard/' + cId + '/tasks#' + sideEsc(t.id) + '"><span class="task-title">' + sideEsc(t.title) + '</span><span class="badge badge-' + sideEsc(s) + '">' + sideEsc(SIDE_STATUS[s] || s.replace(/_/g, ' ')) + '</span></a></li>';
+      return '<li><a class="task-row" href="/dashboard/' + cId + '/tasks#' + sideEsc(t.id) + '"><span class="task-title">' + sideEsc(t.title) + (t.source === 'support' ? ' <span class="task-via">via OpenPolsia support</span>' : '') + '</span><span class="badge badge-' + sideEsc(s) + '">' + sideEsc(SIDE_STATUS[s] || s.replace(/_/g, ' ')) + '</span></a></li>';
     }
     function renderTasksPane(tasks, cId) {
       var list = (tasks || []).filter(function(t) { return !t.recurrence; });

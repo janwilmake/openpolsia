@@ -1,7 +1,8 @@
-import { streamText, generateText, tool, stepCountIs } from "ai";
+import { streamText, generateText, tool, stepCountIs, type LanguageModel } from "ai";
 import { createAnthropic } from "@ai-sdk/anthropic";
-import { recordAiUsage, recordParallelUsage, recordFailure } from "./metrics";
+import { recordAiUsage, recordParallelUsage, recordFailure, aiCost, addUsage, type TokenUsage } from "./metrics";
 import { setRoutinePaused } from "./routines";
+import { SUPPORT_SCOPE, editCouldRerun, makeNormalTask } from "./support-tasks";
 
 // Claude models (pricing lives in metrics.ts):
 // - subscribers (incl. trials) get Sonnet 5.5
@@ -112,21 +113,95 @@ export interface OperatorContext {
   /** The worker's bindings, for curl in justBash (images API, other
    *  companies' apps, DNS checks, secrets; see bash-routes.ts) */
   env?: Env;
+  /** A run started by OpenPolsia staff from the admin API (support or
+   *  evals): never charged to the founder, its AI cost recorded as
+   *  admin_chat / admin_task, and the AI is told who is asking. read: only
+   *  the admin_read tools (toolScope). */
+  supportRun?: {
+    mode: "read" | "write";
+    /** Eval companies: a write run is a founder's request (the scenario
+     *  plays the founder), so the prompt doesn't say support is asking */
+    asFounder?: boolean;
+    /** Tasks it makes with createTask are support tasks too (one run, never
+     *  charged; see admin-run.ts): for support chat turns and tasks made
+     *  from the admin API, not for those follow-up tasks themselves (so
+     *  there is no chain of free runs) */
+    followUps?: boolean;
+  };
+  /** Eval companies: email is stored as sent, never delivered (mail.ts) */
+  mailDryRun?: boolean;
 }
 
 /** Runs that only get some tools, by routine type (static, not by what the
- *  run has read): the daily customer email routine works on untrusted mail,
- *  so it can read documents and mail and draft replies, nothing else (no
- *  deploys, no file writes, no sending). */
-const TOOL_SCOPES = {
-  email_replies: ["readFile", "listMail", "readMail", "draftReply", "markNoReply"]
+ *  run has read):
+ *  - email_replies: the daily customer email routine works on untrusted
+ *    mail, so it can read documents and mail and draft replies, nothing else
+ *    (no deploys, no file writes, no sending).
+ *  - admin_read: an admin run in read mode (support looking into a company
+ *    from the terminal): tools that only read. Nothing that writes, deploys,
+ *    promotes, sends, deletes, creates tasks or cards, or changes the
+ *    company; no justBash (its /docs writes are saved as documents, and its
+ *    curl can use the founder's secrets). testApp only with GET or HEAD
+ *    (the preview, no network), see scopedTools. */
+export const TOOL_SCOPES = {
+  email_replies: ["readFile", "listMail", "readMail", "draftReply", "markNoReply"],
+  admin_read: [
+    "readFile",
+    "listTasks",
+    "listMail",
+    "readMail",
+    "listCards",
+    "listApps",
+    "queryAppDb",
+    "appLogs",
+    "appScriptRuns",
+    "testApp",
+    "getAnalytics",
+    "checkDomain",
+    "listSecrets",
+    "repoHistory",
+    "webSearch",
+    "webFetch"
+  ]
 } as const;
 
-function scopedTools(ctx: OperatorContext) {
+/** Methods testApp may use in the admin_read scope. */
+const READ_ONLY_TEST_METHODS = new Set(["GET", "HEAD"]);
+
+export function scopedTools(ctx: OperatorContext) {
   const all = createTools(ctx) as Record<string, any>;
   if (!ctx.toolScope) return all;
   const keep: readonly string[] = TOOL_SCOPES[ctx.toolScope];
-  return Object.fromEntries(Object.entries(all).filter(([name]) => keep.includes(name)));
+  const out = Object.fromEntries(Object.entries(all).filter(([name]) => keep.includes(name)));
+  if (ctx.toolScope === "admin_read" && out.testApp) {
+    const t = out.testApp;
+    out.testApp = {
+      ...t,
+      description: t.description + " Here only GET and HEAD (read mode).",
+      execute: async (input: { method?: string }, opts: unknown) =>
+        READ_ONLY_TEST_METHODS.has(String(input?.method || "GET").toUpperCase())
+          ? t.execute(input, opts)
+          : { error: "Read mode: testApp only sends GET or HEAD requests here." }
+    };
+  }
+  return out;
+}
+
+/** The names of the tools a run gets with this scope (all tools when none),
+ *  for the checks and the admin API. Builds the tools without running any. */
+export function toolNamesFor(scope?: keyof typeof TOOL_SCOPES): string[] {
+  const ctx = {
+    sql: { exec: () => [] },
+    db: {} as D1Database,
+    companyId: "c",
+    companySlug: "s",
+    companyName: "n",
+    resendApiKey: "",
+    anthropicApiKey: "",
+    apps: {} as CompanyApps,
+    toolScope: scope
+  } as OperatorContext;
+  return Object.keys(scopedTools(ctx)).sort();
 }
 
 /** Files and APIs in bash, for the system prompt (short; the justBash tool
@@ -138,6 +213,13 @@ function filesAndApisSection(sql: any): string {
   } catch {}
   const list = names.length ? `The founder's secrets: ${names.join(", ")}.` : "The founder has no secrets yet.";
   return `In justBash you can work on files with internal and external APIs: curl reaches public https sites, your own apps and the OpenPolsia images API, and files you write under /docs are saved as documents. For example, a smaller copy of an image: curl -sS -X POST -T /docs/apps/site/images/hero.jpg 'https://openpolsia.com/api/images/transform?width=800&format=webp' -o /docs/apps/site/images/hero-800.webp (then deployApp "site"); segment=foreground removes the background. Large or binary files (PDF, zip, docx, xlsx, audio, video) go to files, not documents: company files (https://openpolsia.com${FILES_API_PATH}/<path>) are for the founder and appear on their dashboard, so give them the dashboard, not a public link; apps keep their own files with env.FILES. The founder's API keys are secrets: use them by name, $NAME in curl to any service (a worker app: its openpolsia.json and env.NAME); you never see the values, so never print, echo or store them. ${list} A key that is missing: call requestSecret, never ask the founder to paste a key into the chat.`;
+}
+
+/** For a run started by OpenPolsia staff (the admin API). */
+function supportRunSection(mode: "read" | "write"): string {
+  return mode === "read"
+    ? `This request comes from OpenPolsia support (staff helping the founder), not from the founder. Support is looking into this company: you have only tools that read. Change nothing and don't say you changed anything; if something should change, say what and how. Answer support directly and precisely: what you see, what you would do, and why.`
+    : `This request comes from OpenPolsia support (staff helping the founder), not from the founder. Do what support asks, as you would for the founder; the founder sees this conversation in their chat, marked as from OpenPolsia support.`;
 }
 
 function buildSystemPrompt(ctx: OperatorContext): string {
@@ -186,7 +268,7 @@ function buildSystemPrompt(ctx: OperatorContext): string {
   return `You are the AI operator for "${ctx.companyName}" on Open Polsia.
 You manage this company's documents, tasks, emails, and operations.
 Your email address is ${ctx.companySlug}@openpolsia.com.
-
+${ctx.supportRun && !(ctx.supportRun.asFounder && ctx.supportRun.mode === "write") ? "\n" + supportRunSection(ctx.supportRun.mode) + "\n" : ""}
 Current state:
 
 Documents:
@@ -487,13 +569,19 @@ function createTools(ctx: OperatorContext) {
       execute: async ({ title, description, recurrence }) => {
         const id = crypto.randomUUID();
         const now = new Date().toISOString();
+        // During a write-mode support run, a one-off follow-up is a support
+        // task too (one run, never charged; support-tasks.ts). A routine
+        // stays a normal founder task.
+        const followUp = ctx.supportRun?.mode === "write" && ctx.supportRun.followUps && !recurrence;
         sql.exec(
-          "INSERT INTO task (id, title, description, status, recurrence, created_at) VALUES (?, ?, ?, ?, ?, ?)",
+          "INSERT INTO task (id, title, description, status, recurrence, source, scope, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
           id,
           title,
           description,
           "todo",
           recurrence || null,
+          followUp ? "support" : null,
+          followUp ? SUPPORT_SCOPE.followUp : null,
           now
         );
         ctx.onDataChange?.("task");
@@ -537,6 +625,9 @@ function createTools(ctx: OperatorContext) {
           nextRecurrence,
           id
         );
+        // A support task changed so it could run again: a normal task from
+        // now on (charged and gated; support-tasks.ts)
+        if (existing.source === "support" && editCouldRerun({ title, description, recurrence, status })) makeNormalTask(sql, id);
         let pausedNow: boolean | undefined;
         if (paused !== undefined) {
           const r = setRoutinePaused(sql, id, paused);
@@ -719,7 +810,7 @@ function createTools(ctx: OperatorContext) {
           },
           body: JSON.stringify({ objective, max_results })
         });
-        if (res.ok) await recordParallelUsage(ctx.db, ctx.companyId, "parallel_search");
+        if (res.ok) await recordParallelUsage(ctx.db, ctx.companyId, "parallel_search", { admin: !!ctx.supportRun });
         if (!res.ok) {
           return {
             error: "Search failed",
@@ -757,7 +848,7 @@ function createTools(ctx: OperatorContext) {
             full_content: true
           })
         });
-        if (res.ok) await recordParallelUsage(ctx.db, ctx.companyId, "parallel_extract");
+        if (res.ok) await recordParallelUsage(ctx.db, ctx.companyId, "parallel_extract", { admin: !!ctx.supportRun });
         if (!res.ok) {
           return {
             error: "Fetch failed",
@@ -1120,19 +1211,24 @@ export async function executeOperatorTask(
   ctx: OperatorContext,
   taskId: string,
   taskTitle: string,
-  taskDescription: string
-): Promise<{ success: boolean; text: string }> {
+  taskDescription: string,
+  /** model: replaces the Anthropic model (the checks use a mock) */
+  opts: { model?: LanguageModel } = {}
+): Promise<{ success: boolean; text: string; usage: RunUsage }> {
   const anthropic = createAnthropic({ apiKey: ctx.anthropicApiKey });
   const systemPrompt = buildSystemPrompt(ctx);
+  const kind = ctx.supportRun ? "admin_task" : "task";
   // The task id: an "Add key" card it makes runs this task again once the key is there
   // App script runs record it as "task: <title>"
-  const tools = ctx.subscriptionActive || ctx.setupTask ? scopedTools({ ...ctx, taskId, runBy: `task: ${taskTitle}`.slice(0, 200) }) : {};
+  // (A support task always gets its tools: staff started it)
+  const tools =
+    ctx.subscriptionActive || ctx.setupTask || ctx.supportRun ? scopedTools({ ...ctx, taskId, runBy: `task: ${taskTitle}`.slice(0, 200) }) : {};
   const model = modelFor(ctx);
   const sql = ctx.sql;
 
-  // Decrement task credits when executing a task
+  // Decrement task credits when executing a task (never for a support task)
   let charged = false;
-  if (ctx.subscriptionActive && !ctx.paidSubscriber && ctx.onTaskCreditUsed) {
+  if (ctx.subscriptionActive && !ctx.paidSubscriber && ctx.onTaskCreditUsed && !ctx.supportRun) {
     await ctx.onTaskCreditUsed();
     charged = true;
   }
@@ -1140,10 +1236,12 @@ export async function executeOperatorTask(
   // A thrown error carries `charged` and `stepsDone` (finished steps, whose
   // tools already ran), so the caller knows whether a retry is safe.
   let stepsDone = 0;
+  // The tokens of the finished steps: recorded even when a later step fails
+  let partial: TokenUsage | undefined;
   let result;
   try {
     result = await generateText({
-      model: anthropic(model),
+      model: opts.model ?? anthropic(model),
       ...settingsFor(model),
       // A busy provider is retried per request, keeping the earlier steps
       maxRetries: 4,
@@ -1157,18 +1255,22 @@ export async function executeOperatorTask(
       tools,
       // Trial and paid companies run real work (apps, growth weeks): more steps
       stopWhen: stepCountIs((ctx.paidSubscriber ?? ctx.subscriptionActive) ? 25 : 10),
-      onStepFinish: () => {
+      onStepFinish: (step) => {
         stepsDone++;
+        partial = addUsage(partial, step.usage);
       },
     });
   } catch (e) {
     const err = e instanceof Error ? e : new Error(String(e));
+    // The steps that finished were paid for
+    const usage = runUsage(model, partial);
+    if (stepsDone > 0) await recordAiUsage(ctx.db, ctx.companyId, kind, model, partial);
     try {
-      Object.assign(err, { charged, stepsDone });
+      Object.assign(err, { charged, stepsDone, usage });
     } catch {}
     throw err;
   }
-  await recordAiUsage(ctx.db, ctx.companyId, "task", model, result.totalUsage);
+  await recordAiUsage(ctx.db, ctx.companyId, kind, model, result.totalUsage);
 
   // Save tool calls and results from all steps, tagged with task_id
   for (const step of result.steps) {
@@ -1213,5 +1315,132 @@ export async function executeOperatorTask(
     );
   }
 
-  return { success: true, text: result.text };
+  return { success: true, text: result.text, usage: runUsage(model, result.totalUsage) };
+}
+
+/** One run's model, tokens and cost (for the admin API's task log). */
+export interface RunUsage {
+  model: string;
+  costUsd: number;
+  inputTokens: number;
+  outputTokens: number;
+  cacheReadTokens: number;
+  cacheWriteTokens: number;
+}
+function runUsage(model: string, usage: TokenUsage | undefined): RunUsage {
+  const u = aiCost(model, usage);
+  return { model, costUsd: u.cost, inputTokens: u.input, outputTokens: u.output, cacheReadTokens: u.cacheRead, cacheWriteTokens: u.cacheWrite };
+}
+
+/** One tool call of an admin run, in order: its input and its result (or
+ *  error), clone-link tokens redacted. */
+export interface AdminToolCall {
+  tool: string;
+  input: unknown;
+  result?: unknown;
+  error?: string;
+}
+
+export interface AdminRunResult {
+  text: string;
+  toolCalls: AdminToolCall[];
+  model: string;
+  usage: { inputTokens: number; outputTokens: number; cacheReadTokens: number; cacheWriteTokens: number };
+  costUsd: number;
+  durationMs: number;
+  steps: number;
+  finishReason: string | null;
+  errors: string[];
+  /** The tools this run had */
+  tools: string[];
+}
+
+/** A value as JSON with clone-link tokens removed (see repos.ts). */
+function redacted(v: unknown): unknown {
+  try {
+    const s = JSON.stringify(v);
+    return s === undefined ? v : JSON.parse(redactSecrets(s));
+  } catch {
+    return String(v);
+  }
+}
+
+/** One chat turn started from the admin API (support or evals), without
+ *  streaming: the whole answer, every tool call with its result, tokens,
+ *  cost and errors. Stores nothing in the chat (the caller decides) and
+ *  charges no credit: its AI cost is recorded as admin_chat. Always gets
+ *  its tools (scopedTools: admin_read in read mode). `model` replaces the
+ *  Anthropic model (the checks use a mock). */
+export async function runAdminChat(
+  ctx: OperatorContext,
+  messages: Array<{ role: "user" | "assistant"; content: string }>,
+  opts: { model?: LanguageModel } = {}
+): Promise<AdminRunResult> {
+  const started = Date.now();
+  const modelId = modelFor(ctx);
+  const tools = scopedTools(ctx);
+  const out: AdminRunResult = {
+    text: "",
+    toolCalls: [],
+    model: modelId,
+    usage: { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0 },
+    costUsd: 0,
+    durationMs: 0,
+    steps: 0,
+    finishReason: null,
+    errors: [],
+    tools: Object.keys(tools).sort()
+  };
+  const byId = new Map<string, AdminToolCall>();
+  const callFor = (id: string, tool: string, input: unknown) => {
+    let c = byId.get(id);
+    if (!c) {
+      c = { tool, input: redacted(input) };
+      byId.set(id, c);
+      out.toolCalls.push(c);
+    }
+    return c;
+  };
+  // Each finished step: its tool calls and tokens (kept when a later step fails)
+  let usage: TokenUsage | undefined;
+  const onStep = (step: { content: unknown[]; usage?: TokenUsage }) => {
+    out.steps++;
+    usage = addUsage(usage, step.usage);
+    for (const part of step.content as any[]) {
+      if (part.type === "tool-call") callFor(part.toolCallId, part.toolName, part.input);
+      else if (part.type === "tool-result") callFor(part.toolCallId, part.toolName, part.input).result = redacted(part.output);
+      else if (part.type === "tool-error") {
+        const msg = String((part.error as any)?.message ?? part.error);
+        callFor(part.toolCallId, part.toolName, part.input).error = msg;
+        out.errors.push(`${part.toolName}: ${msg}`.slice(0, 500));
+      }
+    }
+  };
+  try {
+    const result = await generateText({
+      model: opts.model ?? createAnthropic({ apiKey: ctx.anthropicApiKey })(modelId),
+      ...settingsFor(modelId),
+      maxRetries: 2,
+      system: buildSystemPrompt(ctx),
+      messages,
+      tools,
+      stopWhen: stepCountIs(10),
+      onStepFinish: (step) => onStep(step as any)
+    });
+    out.text = result.text;
+    out.finishReason = result.finishReason ?? null;
+    usage = result.totalUsage;
+  } catch (e) {
+    const err = e as any;
+    out.errors.push((String(err?.message ?? e) + (err?.responseBody ? " " + String(err.responseBody) : "")).slice(0, 1000));
+  }
+  // The tokens of every finished step, also when the provider failed later
+  if (usage) {
+    const u = aiCost(modelId, usage);
+    out.usage = { inputTokens: u.input, outputTokens: u.output, cacheReadTokens: u.cacheRead, cacheWriteTokens: u.cacheWrite };
+    out.costUsd = u.cost;
+    await recordAiUsage(ctx.db, ctx.companyId, "admin_chat", modelId, usage);
+  }
+  out.durationMs = Date.now() - started;
+  return out;
 }

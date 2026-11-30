@@ -389,6 +389,7 @@ ${MARKDOWN_CSS}
           + '<div class="task-title">' + esc(t.title) + '</div>'
           + '<div class="task-meta">'
           + '<span class="badge badge-' + ds + '">' + esc(ds) + '</span>'
+          + (t.source === 'support' ? '<span>via OpenPolsia support</span>' : '')
           + '</div>'
           + '</div>';
       }).join('');
@@ -419,6 +420,7 @@ ${MARKDOWN_CSS}
       document.getElementById('task-title').textContent = selectedTask.title;
       document.getElementById('task-meta').innerHTML =
         '<span class="badge badge-' + displayStatus(selectedTask) + '">' + esc(displayStatus(selectedTask)) + '</span>'
+        + (selectedTask.source === 'support' ? '<span>From <strong>OpenPolsia support</strong></span>' : '')
         + (selectedTask.recurrence ? '<span>Recurs: <strong>' + esc(selectedTask.recurrence) + '</strong>' + (selectedTask.paused === 1 ? ' (paused)' : '') + '</span>' : '')
         + '<span>' + new Date(selectedTask.created_at).toLocaleString() + '</span>'
         + (selectedTask.status === 'failed' ? '<button class="retry-btn" onclick="retryTask(\\'' + selectedTask.id + '\\')">Retry</button>' : '');

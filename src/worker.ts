@@ -481,6 +481,8 @@ export default {
       // Internal DO routes that owners can't call directly
       if (
         (doPath === "/tasks" && request.method === "POST") ||
+        // The admin API's chat turns, task logs and eval setup (admin.ts)
+        doPath.startsWith("/admin/") ||
         doPath.startsWith("/inbound/") ||
         doPath === "/wake" ||
         doPath.startsWith("/old-signups-export") ||
