@@ -158,6 +158,8 @@ export function authShape(block: [string, string][]): string {
  *  be read (unbalanced quotes or parentheses, a result that isn't
  *  method=result): then nothing in it counts. */
 export function parseAuthResults(value: string): { id: string; results: { method: string; result: string; props: Map<string, string[]> }[] } | null {
+  // Real ones are well under 1 KB; a huge value is refused, not parsed
+  if (value.length > 8192) return null;
   const toks: string[] = [];
   let cur = "";
   let depth = 0;
@@ -208,7 +210,9 @@ export function parseAuthResults(value: string): { id: string; results: { method
       const e = t.indexOf("=");
       if (e < 1) continue;
       const k = t.slice(0, e).toLowerCase();
-      props.set(k, [...(props.get(k) || []), t.slice(e + 1).toLowerCase()]);
+      const list = props.get(k);
+      if (list) list.push(t.slice(e + 1).toLowerCase());
+      else props.set(k, [t.slice(e + 1).toLowerCase()]);
     }
     results.push({ method: m[1], result: m[2], props });
   }

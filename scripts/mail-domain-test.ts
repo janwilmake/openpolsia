@@ -31,7 +31,7 @@ import {
   type MailRecord
 } from "../src/mail-domain";
 import { mailIdentity, sendCompanyEmail, MAIL_QUOTA_TABLE_SQL } from "../src/mail";
-import { handleInboundMail, handleResendInbound, isFromOwner, verifyWebhookSignature, fromResend, fromCloudflare, strictFromAddress } from "../src/inbound-mail";
+import { handleInboundMail, handleResendInbound, isFromOwner, verifyWebhookSignature, fromResend, fromCloudflare, strictFromAddress, parseAuthResults } from "../src/inbound-mail";
 import { applyMailRecords, handleCallback, startMailConnect, WORKERS_SCOPE } from "../src/domain-cloudflare";
 import { mailPanelHTML, MAIL_PANEL_CSS } from "../src/pages/mail-panel";
 import { mailDomainView } from "../src/mail-domain";
@@ -1107,6 +1107,15 @@ await test("plan ended or company deleted: deleted at Resend and here; past_due 
   assert.ok((await removeMailDomain(env, "c1")).ok);
   assert.equal(await getMailDomain(env.DB, "c1"), null);
   assert.ok(calls.some((c) => c.method === "DELETE" && c.url.endsWith("/domains/rd-1")));
+});
+
+await test("Authentication-Results: a huge value is refused fast, repeated properties are kept", () => {
+  const big = "mx.cloudflare.net; dmarc=pass " + "header.from=owner.com ".repeat(20000);
+  const t0 = Date.now();
+  assert.equal(parseAuthResults(big), null);
+  assert.ok(Date.now() - t0 < 50);
+  const p = parseAuthResults("mx.cloudflare.net; dkim=pass header.d=a.com header.d=b.com");
+  assert.equal(p?.results[0].props.get("header.d")?.join(","), "a.com,b.com");
 });
 
 console.log(`\n${passed} passed, ${failed} failed`);
