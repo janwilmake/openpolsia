@@ -35,7 +35,18 @@ import { RUNNABLE_TASK_SQL, recurrenceMs, setRoutinePaused } from "./routines";
 import { CompanyApps, ensureAppTables, validAppName, MAIN_APP, type ServedInfo, type AppEnv } from "./apps";
 import { ensureSiteMigrationTable, migrateSite, siteMigrationState, markNewCompany, cleanupOldWebsiteDocs } from "./site-migration";
 import { removeAppDomain } from "./domains";
-import { REPO_TABLE_SQL, listRepos, cloneLink, revokeCloneLinks, repoCardActions, migrateRepoCards, deleteAllRepos, type RepoCtx } from "./repos";
+import {
+  REPO_TABLE_SQL,
+  REPO_COLUMN_MIGRATIONS,
+  REPO_HANDOFF_TABLE_SQL,
+  REPO_PROXY_TOKEN_TABLE_SQL,
+  listRepos,
+  repoCardActions,
+  migrateRepoCards,
+  deleteAllRepos,
+  handleRepoHostRoute,
+  type RepoCtx
+} from "./repos";
 import { SECRET_TABLE_SQL, listSecrets, saveSecret, deleteSecret } from "./secrets";
 import { NET_LOG_TABLE_SQL, DOC_REV_SQL, recentNetLog } from "./bash-routes";
 
@@ -330,6 +341,8 @@ export class CompanyDO extends DurableObject<Env> {
     sql.exec(CARD_TABLE_SQL);
     ensureAppTables(sql);
     sql.exec(REPO_TABLE_SQL);
+    sql.exec(REPO_HANDOFF_TABLE_SQL);
+    sql.exec(REPO_PROXY_TOKEN_TABLE_SQL);
     sql.exec(MAIL_QUOTA_TABLE_SQL);
     this.ensureAnalyticsReady();
     ensureSiteMigrationTable(sql);
@@ -356,6 +369,7 @@ export class CompanyDO extends DurableObject<Env> {
       ["email", "needs_reply", "INTEGER NOT NULL DEFAULT 0"],
       ["email", "origin", "TEXT"],
       ["chat_message", "source", "TEXT"],
+      ...REPO_COLUMN_MIGRATIONS,
     ];
     for (const [table, col, def] of migrations) {
       try {
@@ -491,6 +505,7 @@ export class CompanyDO extends DurableObject<Env> {
       sql.exec("DELETE FROM mail_quota");
       sql.exec("DELETE FROM company_secret");
       sql.exec("DELETE FROM bash_net_log");
+      sql.exec("DELETE FROM repo_handoff");
       clearAnalytics(sql);
       this.apps.destroyAll();
       // Its Git repos go too (Artifacts storage is billed)
@@ -817,27 +832,16 @@ export class CompanyDO extends DurableObject<Env> {
     }
 
     // --- Git repos (see repos.ts): the AI creates and commits; the owner
-    // lists them and makes read-only clone links ---
+    // works with them on the repos host (below) ---
     if (url.pathname === "/repos" && request.method === "GET") {
       return Response.json({ repos: listRepos(sql) });
     }
-    const repoMatch = url.pathname.match(/^\/repos\/([^/]+)\/(clone-link|revoke-links)$/);
-    if (repoMatch && request.method === "POST") {
-      let repo: string;
-      try {
-        repo = decodeURIComponent(repoMatch[1]);
-      } catch {
-        return Response.json({ error: "Invalid repo name" }, { status: 400 });
-      }
-      const repoCtx = await this.repoCtx(request);
-      let out;
-      if (repoMatch[2] === "revoke-links") {
-        out = await revokeCloneLinks(repoCtx, { repo });
-      } else {
-        const b = await request.json<{ expiresInDays?: unknown }>().catch(() => ({}) as { expiresInDays?: unknown });
-        out = await cloneLink(repoCtx, { repo, expiresInDays: typeof b.expiresInDays === "number" ? b.expiresInDays : 7 });
-      }
-      return Response.json(out, { status: "error" in out ? 400 : 200 });
+
+    // --- The repos host (<slug>-repos.openpolsia.com, see repos-host.ts).
+    // Internal: only the worker calls these (the owner proxy blocks
+    // /repos-host), after it checked the owner's sign-in ---
+    if (url.pathname.startsWith("/repos-host/")) {
+      return handleRepoHostRoute(await this.repoCtx(request), request, url, () => this.notifySSE("update", { type: "repo" }));
     }
 
     // GET /admin-data — what /data returns, but bounded so very large
@@ -1097,7 +1101,8 @@ export class CompanyDO extends DurableObject<Env> {
       artifacts: this.env.ARTIFACTS,
       companyId: request.headers.get("x-company-id") || ((await this.ctx.storage.get("companyId")) as string) || "unknown",
       companySlug: await this.slug(request),
-      companyName: request.headers.get("x-company-name") || ((await this.ctx.storage.get("companyName")) as string) || undefined
+      companyName: request.headers.get("x-company-name") || ((await this.ctx.storage.get("companyName")) as string) || undefined,
+      authSecret: this.env.BETTER_AUTH_SECRET
     };
   }
 

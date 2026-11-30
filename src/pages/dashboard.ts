@@ -3,7 +3,7 @@ import { Company, escapeHtml } from "../types";
 import { needsYouHTML, pendingCount, NEEDS_YOU_CSS, NEEDS_YOU_SCRIPT } from "./needs-you";
 import { appsColumnHTML, APPS_SCRIPT, APPS_CSS, type AppsColumnInput } from "./apps-card";
 import { emailBoxHTML, EMAIL_BOX_SCRIPT } from "./email-box";
-import { reposHTML, REPOS_CSS, REPOS_SCRIPT } from "./repos";
+import { REPOS_CSS, REPOS_SCRIPT } from "./repos";
 import { sidePanelHTML, SIDE_PANEL_CSS, SIDE_PANEL_SCRIPT } from "./side-panel";
 import { secretsHTML, SECRETS_CSS, SECRETS_SCRIPT } from "./secrets-card";
 
@@ -116,16 +116,18 @@ export function dashboardHTML(
         subscribed: isSubscribed
       }
     : null;
-  // Layout, four columns: left panel (tabs) | Needs you + Email | Business,
-  // Apps (the website first), Code, Secrets | chat. The browser
+  // Layout, four columns: left panel (tabs; its Documents list links to the
+  // repos host) | Needs you + Email | Business, Apps (the website first),
+  // Secrets | chat. The browser
   // re-renders the panes, #needs-you-box, #email-box and #cards-box in
   // refreshDashboard() (keep both in sync); #secrets-box only after its own
   // save or delete, so a key being typed survives the live updates.
   const companySection =
     selectedCompany && companyData
       ? `
-    ${sidePanelHTML(companyData, cIdSafe)}
+    ${sidePanelHTML(companyData, cIdSafe, `/repos-login?slug=${encodeURIComponent(selectedCompany.slug)}`)}
     <main class="mid" id="dashboard-content">
+      <div class="mid-box" id="repo-link-box" hidden></div>
       <div class="mid-box" id="needs-you-box">${needsYouBoxHTML(companyData.cards)}</div>
       <div class="mid-box" id="email-box">${emailBoxHTML(companyData.emails, selectedCompany.id)}</div>
     </main>
@@ -155,7 +157,6 @@ export function dashboardHTML(
                 </div>
               </div>` : ''}
               ${appsColumnHTML(appsInput!)}
-              ${reposHTML(companyData.repos)}
       </div>
       <div class="mid-box" id="secrets-box">${secretsHTML(companyData.secrets)}</div>
     </section>`
@@ -1185,7 +1186,7 @@ ${NEEDS_YOU_SCRIPT}
 ${APPS_SCRIPT}
     // --- Email box ---
 ${EMAIL_BOX_SCRIPT}
-    // --- Git repos ("Code") ---
+    // --- Git repo cards (restore, customer clone link) ---
 ${REPOS_SCRIPT}
     // --- Secrets (API keys for the AI's bash) ---
 ${SECRETS_SCRIPT}
@@ -1220,7 +1221,7 @@ ${SIDE_PANEL_SCRIPT}
             APPS_STATE.signups = data.signups || {};
             if (data.customDomains) APPS_STATE.domains = data.customDomains;
             if (typeof data.domainCloudflare === 'boolean') APPS_STATE.cloudflare = data.domainCloudflare;
-            cards.innerHTML = billingCardHtml + renderAppsColumn(appsInput()) + renderRepos(data.repos);
+            cards.innerHTML = billingCardHtml + renderAppsColumn(appsInput());
             paintLocalTimes(cards);
             mountAnalyticsPanels(cards);
           }

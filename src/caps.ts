@@ -11,6 +11,9 @@ export const DAILY_CAPS = {
   repo_commit: 3000,
   /** Read-only clone links made (see repos.ts; also 20 per company). */
   repo_link: 1000,
+  /** Pack requests (git-upload-pack POSTs) to the public clone proxy (see
+   *  repos-host.ts; every Git request also counts per IP and per company). */
+  repo_clone: 100_000,
   /** Emails to founders about their own domain (live, stuck, released; see domain-setup.ts). */
   domain_email: 300,
   /** DNS checks from the public share page (/domain-steps/..., see domain-setup.ts). */
@@ -52,4 +55,11 @@ export async function reserveDailyLimit(db: D1Database, key: string, limit: numb
       return false;
     }
   }
+}
+
+/** Drop the counters of earlier days (the per-IP ones of the clone proxy add
+ *  rows every day); run by the daily cron. */
+export async function pruneDailyCaps(db: D1Database, keepDays = 7): Promise<void> {
+  const before = new Date(Date.now() - keepDays * 86400000).toISOString().slice(0, 10);
+  await db.prepare("DELETE FROM daily_cap WHERE day < ?").bind(before).run();
 }

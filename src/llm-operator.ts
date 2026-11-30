@@ -204,7 +204,7 @@ ${ctx.toolScope ? "" : filesAndApisSection(sql)}
 
 ${cardsPromptSection(sql)}
 
-${reposPromptSection(sql, ctx.paidSubscriber)}
+${reposPromptSection(sql, ctx.paidSubscriber, ctx.companySlug)}
 ${ctx.apps ? "\n" + ctx.apps.promptSection(ctx.companySlug, !!ctx.paidSubscriber) + "\n" : ""}
 How to help the founder:
 - Only say you did something (posted, published, listed, sent, registered, messaged, deployed) when one of your tool calls actually did it. If the founder has to do it, say so plainly and give them what they need.

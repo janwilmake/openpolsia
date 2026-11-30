@@ -1,7 +1,8 @@
 // Dashboard checks (no browser needed): node scripts/check-dashboard.mjs
 // - Server and browser renderers give byte-identical HTML for the same data:
 //   the Apps column (apps-card.ts, with one line per own domain), the Email
-//   box (email-box.ts) and the left panel panes (side-panel.ts).
+//   box (email-box.ts) and the left panel panes (side-panel.ts), the
+//   Documents list with its repo links included.
 // - The app card stays compact: one line per domain with a Configure link
 //   to the domain page, no setup inline.
 // - The domain page (domain-page.ts) and its panel renderer
@@ -62,7 +63,7 @@ const client = new Function(
    ${m.EMAIL_BOX_SCRIPT}
    ${m.SIDE_PANEL_SCRIPT}
    ${m.SECRETS_SCRIPT}
-   return { renderAnalyticsPanel: renderAnalyticsPanel, renderAppsColumn: renderAppsColumn, renderEmailBox: renderEmailBox, renderTasksPane: renderTasksPane, renderRoutinesPane: renderRoutinesPane, renderDocumentsPane: renderDocumentsPane, renderSecrets: renderSecrets };`
+   return { renderAnalyticsPanel: renderAnalyticsPanel, renderAppsColumn: renderAppsColumn, renderEmailBox: renderEmailBox, renderTasksPane: renderTasksPane, renderRoutinesPane: renderRoutinesPane, renderDocumentsPane: renderDocumentsPane, renderSecrets: renderSecrets, sideReposLogin: sideReposLogin };`
 )();
 
 const EVIL = `"><script>alert(1)</script><img src=x onerror=alert(2)>'`;
@@ -361,6 +362,59 @@ check("documents pane: a title with markup is escaped and not a folder", topLeve
 const wz = m.documentsPaneHTML([{ id: "w", title: "website/index.html" }, { id: "z", title: "zeta/a" }], "c1");
 check("documents pane: website/ is an ordinary folder now (no special place)", wz.indexOf(">website/</div>") >= 0 && wz.indexOf(">website/</div>") < wz.indexOf(">zeta/</div>"), wz);
 
+// Repo links in the Documents list (repos on <slug>-repos.openpolsia.com)
+// The links go through the owner sign-in (/repos-login) to the repos host
+const BASE = "/repos-login?slug=acme";
+const href = (name) => `${BASE.replace("&", "&amp;")}&amp;r=%2F${name}`;
+check("documents pane: the browser builds the same sign-in link", client.sideReposLogin() === BASE);
+const repos = [
+  { name: "all-docs", folder: "" },
+  { name: "booking", folder: "apps/booking" },
+  { name: "site-a", folder: "apps/site" },
+  { name: "site-b", folder: "apps/site" },
+  { name: "deep", folder: "apps/site/images" },
+  { name: "gone", folder: "old" },
+  { name: "x", folder: EVIL }
+];
+const repoCases = {
+  "no repos": [documents, []],
+  "repos": [documents, repos],
+  "repos, big folder": [bigFolder, repos],
+  "repos, no documents": [[], repos],
+  "evil repo names": [[...documents, { id: "e", title: EVIL + "/x" }], [{ name: EVIL, folder: EVIL }, { name: EVIL + "2", folder: "" }]]
+};
+for (const [name, [docs, list]] of Object.entries(repoCases)) {
+  const s = m.documentsPaneHTML(docs, "c1", list, BASE);
+  const c = client.renderDocumentsPane(docs, "c1", list, BASE);
+  check(`side panel parity: documents pane, ${name}`, s === c, s === c ? "" : firstDiff(s, c));
+  check(`documents pane escaping: ${name}`, !s.includes("<script>alert") && !s.includes("<img src=x") && !s.includes(`"><script`), s);
+}
+const withRepos = m.documentsPaneHTML(documents, "c1", repos, BASE);
+check("documents pane: no repos, no Repos link", !m.documentsPaneHTML(documents, "c1", [], BASE).includes("doc-repos") && !m.documentsPaneHTML(documents, "c1").includes("repos-login"));
+check("documents pane: Repos link at the top", withRepos.startsWith(`<div class="doc-repos"><a class="doc-repos-link" href="${href("")}">Repos</a>`));
+check(
+  "documents pane: all documents, deeper and empty folders' repo links at the top",
+  (() => {
+    const head = withRepos.slice(0, withRepos.indexOf("</div>"));
+    return [`href="${href("all-docs")}"`, `href="${href("deep")}"`, `href="${href("gone")}"`].every((h) => head.includes(h)) && head.includes("All documents");
+  })()
+);
+check(
+  "documents pane: a folder's repo link next to its name",
+  withRepos.includes(`<div class="doc-folder-name">apps/booking/<a class="doc-repo" href="${href("booking")}" title="Repo booking">repo</a></div>`)
+);
+check(
+  "documents pane: two repos of one folder are named",
+  withRepos.includes(`<div class="doc-folder-name">apps/site/<a class="doc-repo" href="${href("site-a")}" title="Repo site-a">site-a</a><a class="doc-repo" href="${href("site-b")}" title="Repo site-b">site-b</a></div>`)
+);
+check(
+  "documents pane: repo link in a folded folder",
+  m.documentsPaneHTML(bigFolder, "c1", repos, BASE).includes(`<summary class="doc-folder-name">apps/site/ (14)<a class="doc-repo" href="${href("site-a")}"`)
+);
+check("documents pane: no documents, still the Repos link", m.documentsPaneHTML([], "c1", repos, BASE).startsWith('<div class="doc-repos">'));
+// The live refresh paints the same pane from /data (repos included)
+check("documents pane: the side panel passes the repos", m.sidePanelHTML({ documents, tasks: [], repos }, "c1", BASE).includes(`href="${href("booking")}"`));
+
 // The Secrets card: same HTML on both sides, escaped, never a value
 const secretList = [
   { name: "REMOVEBG_KEY", hosts: ["api.remove.bg"], setAt: t },
@@ -378,7 +432,7 @@ check("secrets card: never a value field in a row", !m.secretsHTML([{ ...secretL
 // The whole page: every inline script parses
 const company = { id: "c1", user_id: "u1", name: "Acme </script>", slug: "acme", description: null, method: "describe", source_input: null, created_at: t, active: 1 };
 for (const [label, sub] of [["subscribed", true], ["free", false]]) {
-  const data = { documents, tasks, chat: [], emails, logs: [], site, cards: [], repos: [], apps: cases.everything.apps, signups: cases.everything.signups, customDomains: cases.everything.domains, secrets: secretList };
+  const data = { documents, tasks, chat: [], emails, logs: [], site, cards: [], repos: [{ name: "booking", folder: "apps/booking", last_commit: "a".repeat(40), last_message: "x", last_commit_at: t, public: false }], apps: cases.everything.apps, signups: cases.everything.signups, customDomains: cases.everything.domains, secrets: secretList };
   const html = m.dashboardHTML("Jane", [company], company, data, "openpolsia.com", { hasActiveSubscription: sub, taskCredits: 50, tasksUsed: 0, subscribedCompanyCount: 1, nextSwitchAt: null });
   const scripts = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)].map((x) => x[1]);
   let ok = scripts.length > 0;
@@ -394,6 +448,12 @@ for (const [label, sub] of [["subscribed", true], ["free", false]]) {
   check(`dashboard (${label}): four columns`, ["side-panel", "needs-you-box", "email-box", "apps-col", "chat-widget"].every((id) => html.includes(`id="${id}"`)));
   check(`dashboard (${label}): Secrets card in the third column, after the apps`, html.indexOf('id="secrets-box"') > html.indexOf('id="cards-box"') && html.indexOf('id="secrets-box"') < html.indexOf('id="chat-widget"') && html.indexOf('id="secrets-box"') > html.indexOf('id="apps-col"'));
   check(`dashboard (${label}): no Website card, no CSV export`, !html.includes("website-card") && !html.includes("leads.csv"));
+  check(
+    `dashboard (${label}): no Code section; repos linked from the Documents list`,
+    !html.includes('id="repos"') && !html.includes("<h3>Code</h3>") && !html.includes("Create clone link for a customer") && !html.includes("renderRepos(") &&
+      html.includes('<a class="doc-repos-link" href="/repos-login?slug=acme&amp;r=%2F">Repos</a>') && html.includes('href="/repos-login?slug=acme&amp;r=%2Fbooking"')
+  );
+  check(`dashboard (${label}): a box for an approved customer link`, html.includes('id="repo-link-box" hidden') && html.includes("function repoShowLink"));
 }
 
 console.log(failures ? `\n${failures} check(s) failed` : "\nall checks passed");
