@@ -797,7 +797,7 @@ function createTools(ctx: OperatorContext) {
       inputSchema: z.object({
         app: z.string().default(MAIN_APP).describe('App name; "site" is the company website'),
         range: z.enum(["7d", "30d"]).default("7d"),
-        env: z.enum(["production", "preview"]).default("production").describe("production = the live app; preview = its test version")
+        env: z.enum(["production", "preview"]).default("production").describe("Keep production: the live app, the numbers the founder sees on the dashboard. preview = its test version; only when the founder asks about the preview")
       }),
       execute: async ({ app, range, env }) => {
         if (!validAnalyticsApp(app)) return { error: `"${app}" isn't a valid app name. Use "site" for the website.` };
