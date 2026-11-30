@@ -35,6 +35,7 @@ export interface Company {
   created_at: string;
   /** 1 = covered by the owner's subscription (see plan.ts); ignored without one */
   active?: number | null;
+  activated_at?: string | null;
 }
 
 export function escapeHtml(str: string) {

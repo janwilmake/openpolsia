@@ -660,9 +660,14 @@ export default {
       const companyIdParam = dashboardMatch[1];
       const subpage = dashboardMatch[2]; // "documents", "emails", "tasks", or undefined
 
-      // /dashboard — pick first company or show empty
-      const selectedId =
-        companyIdParam || (companies.length > 0 ? companies[0].id : null);
+      // /dashboard — the most recently activated active company, else the
+      // newest company (free users: no active flag), or show empty
+      const defaultCompany =
+        companies
+          .filter((c) => c.active === 1)
+          .sort((a, b) => ((b.activated_at || b.created_at || "") > (a.activated_at || a.created_at || "") ? 1 : -1))[0] ||
+        companies[0];
+      const selectedId = companyIdParam || defaultCompany?.id || null;
       const selectedCompany =
         companies.find((c) => c.id === selectedId) || null;
 
