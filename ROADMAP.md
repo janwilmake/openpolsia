@@ -35,17 +35,12 @@ This is the founder's 15 minutes as a queue, and the reason to come back (princi
 
 Needs: a paid sending plan, and a sending limit per company so one company can't hurt deliverability for all.
 
-### 3. A verdict after 14 days
-A scorecard of visitors, sign-up conversion and pre-orders, with an honest conclusion: keep going, adjust, or pivot. A pivot keeps the list and the subdomain.
+### 3. Growth agent and the 14-day verdict (built)
+The default routine "Weekly growth", for trial and paid companies, a few hours before the weekly update: it looks back at visitors, sources (`?ref=` tags) and sign-ups, runs one or two small experiments with a goal, makes small site changes itself and puts posts, outreach emails and offers in cards. It keeps a "Growth log"; the weekly update leads with its results. On day 14, and every 4 weeks after, a verdict: keep going, adjust or pivot. A pivot keeps the list and the subdomain.
+Still to do: a few genuinely useful pages per company for search. Guard the domain: hide pages of inactive companies from search engines (noindex). Thousands of thin AI pages on `*.openpolsia.com` would hurt every company.
 
-### 4. Growth agent with source tracking
-- Finds out where the target group is (specific communities, newsletters, groups, with their rules).
-- Creates "post this, there" cards.
-- Puts a source tag (`?ref=`) on every link it hands out.
-- Shows which channel brings sign-ups, and doubles down on what works.
-- Writes a few genuinely useful pages per company for search.
-
-Guard the domain: hide pages of inactive companies from search engines (noindex). Thousands of thin AI pages on `*.openpolsia.com` would hurt every company.
+### 4. Posting to connected social accounts
+OAuth or Postiz. Approve-to-post cards that really post and return the post link, with `?ref=` per channel. Reddit and marketplaces stay "post this here" cards. Fallback today: the founder posts via the card's buttons.
 
 ### 5. Booking for service companies
 - **Booking page:** each company gets one at `slug.openpolsia.com/book`. The founder sets availability in the dashboard, with no calendar to connect. Invites and reminders come from the company address.
@@ -53,13 +48,8 @@ Guard the domain: hide pages of inactive companies from search engines (noindex)
 - **Before each meeting:** a briefing from the AI.
 - **After each meeting:** the founder pastes or speaks notes. The AI drafts the follow-up, the proposal and the invoice as cards.
 
-### 6. Payments built in (Stripe Connect)
-- **Checkout:** the AI creates products and prices, and checkout runs on the company website. The money goes to the founder's connected account, and the founder completes Stripe's identity check when the first money arrives (to confirm per country).
-- **Platform fee:** OpenPolsia takes a small fee per sale, so OpenPolsia earns more when founders sell.
-- **Sales in the dashboard:** every sale is a result there.
-- **Open questions:** VAT on digital sales (Stripe Tax), terms, abuse prevention.
-
-This is what makes principle 4 (one Google sign-up to first revenue) fully true.
+### 6. Payments in apps via Stripe Connect Express
+The founder onboards in minutes; apps take payments with `env.PAYMENTS.checkout`; webhooks land in the app's database and in the dashboard's revenue; an optional platform fee. It makes "first sale" measurable, and principle 4 (one Google sign-up to first revenue) fully true. Open questions: VAT on digital sales (Stripe Tax), terms, abuse prevention. Fallback today: the founder's own payment link.
 
 ### 7. AI-delivered products
 A customer pays → an order arrives → the AI produces the deliverable (a plan, report, template or guide, one-off or as a subscription) → the founder approves, or it goes out automatically → it's emailed to the customer.
@@ -82,13 +72,13 @@ A few roles that share the company's data, not many bots. All of them put their 
 | Agent | Does | Model |
 |---|---|---|
 | Planner | Weekly priorities based on results | Sonnet |
-| Growth | Where to post, what to post, what works (4) | Haiku |
+| Growth | Weekly experiments, where and what to post, the verdict (3, 4) | Sonnet (trial and paid) |
 | Sales and support | Inbox, list, offers, bookings (2, 5) | Haiku |
 | Fulfilment | Delivers what customers bought (7) | Sonnet for paid work |
 
 ## Not now
 
-- **Connecting X, ad or GitHub accounts:** goes against principle 4, the APIs are fragile, and ads cost founders money.
+- **Connecting ad or GitHub accounts:** goes against principle 4, the APIs are fragile, and ads cost founders money. Social accounts for posting: item 4.
 - **A coding sandbox for "real software":** costly, hard to maintain, and founders without experience can't judge the result.
 - **Outbound calls:** regulated, and they damage trust. Cold email is allowed, but only personal, at most 20 a day per company, with an opt-out line.
 - **More documents at setup:** that's output, not results.
