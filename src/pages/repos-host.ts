@@ -1,15 +1,21 @@
 // Pages of the repos host, <slug>-repos.openpolsia.com (see repos-host.ts):
-// the list of repos and one page per repo. Server-rendered, small, no
-// external assets, light and dark like the dashboard. Repo names, folders,
-// file paths, commit messages and the company name are untrusted: all of it
-// goes through esc(), and the page script only reads data-* attributes and
-// writes with textContent / value (never innerHTML). The pages are served
-// with a CSP that allows only the script carrying this response's nonce.
-import { escapeHtml } from "../types";
-import type { HostRepo, HostRepoPage } from "../repos";
+// the list of repos, and per repo its folders (the repo page is the top
+// one), files, commits. Laid out like a familiar code-hosting repo page, on
+// white (light only), server-rendered, no external assets; icons are our own
+// inline SVGs.
+//
+// Repo names, folders, file paths, file contents, commit messages and
+// authors and the company name are untrusted: all of it goes through esc(),
+// README and .md files through renderRepoMarkdown (repo-markdown.ts: no raw
+// HTML, safe links). The page script only reads data-* attributes and ids it
+// owns and writes with textContent / value (never innerHTML), and asks for
+// confirmation inline (no confirm() / prompt()). The pages are served with a
+// CSP that allows only the script carrying this response's nonce.
+import type { HostCommit, HostRepo, HostRepoPage, HostBlobPage, HostEntry } from "../repos";
 import { FOUNDER_LINK_DAYS, CUSTOMER_LINK_DAYS } from "./repos";
+import { MD_RENDER_MAX, decodeText, escHtml, encodePath, isRasterImage, renderRepoMarkdownCached } from "./repo-markdown";
 
-const esc = (v: unknown) => escapeHtml(String(v == null ? "" : v));
+const esc = escHtml;
 
 export interface ReposPageCtx {
   companyName: string;
@@ -20,76 +26,263 @@ export interface ReposPageCtx {
   /** CSP nonce of this response */
   nonce: string;
   path: string;
+  /** For tests: "now" for relative dates */
+  now?: number;
 }
 
-const when = (iso: string | null | undefined) => (iso ? esc(String(iso).slice(0, 16).replace("T", " ")) + " UTC" : "");
-const folderText = (f: string) => (f ? esc(f) + "/" : "all documents");
+// ---------- Small helpers ----------
+
+const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+const dayText = (d: Date) => `${MONTHS[d.getUTCMonth()]} ${d.getUTCDate()}, ${d.getUTCFullYear()}`;
+
+/** "3 hours ago", "yesterday", "on Nov 3, 2025". */
+export function ago(iso: string | null | undefined, now = Date.now()): string {
+  const t = Date.parse(String(iso || ""));
+  if (!t) return "";
+  const s = Math.max(0, Math.round((now - t) / 1000));
+  const plural = (n: number, w: string) => `${n} ${w}${n === 1 ? "" : "s"} ago`;
+  if (s < 60) return "just now";
+  if (s < 3600) return plural(Math.floor(s / 60), "minute");
+  if (s < 86400) return plural(Math.floor(s / 3600), "hour");
+  if (s < 2 * 86400) return "yesterday";
+  if (s < 30 * 86400) return plural(Math.floor(s / 86400), "day");
+  return "on " + dayText(new Date(t));
+}
+
+function timeTag(iso: string | null | undefined, now?: number): string {
+  if (!iso || !Date.parse(String(iso))) return "";
+  const full = String(iso).slice(0, 16).replace("T", " ") + " UTC";
+  return `<time datetime="${esc(iso)}" title="${esc(full)}">${esc(ago(iso, now))}</time>`;
+}
+
+const kb = (n: number) => (n < 1024 ? `${n} Bytes` : n < 1024 * 1024 ? `${(n / 1024).toFixed(n < 10240 ? 1 : 0)} KB` : `${(n / 1048576).toFixed(1)} MB`);
+const plural = (n: number, w: string) => `${n} ${w}${n === 1 ? "" : "s"}`;
+const repoHref = (name: string) => "/" + encodeURIComponent(name);
+const treeHref = (repo: string, path: string) => (path ? `${repoHref(repo)}/tree/${encodePath(path)}` : repoHref(repo));
+const blobHref = (repo: string, path: string) => `${repoHref(repo)}/blob/${encodePath(path)}`;
+const rawHref = (repo: string, path: string) => `${repoHref(repo)}/raw/${encodePath(path)}`;
+const initial = (s: string) => esc((String(s || "?").trim()[0] || "?").toUpperCase());
+
+// ---------- Icons (our own, 16x16) ----------
+
+const svg = (body: string, cls = "") => `<svg class="ic${cls ? " " + cls : ""}" viewBox="0 0 16 16" width="16" height="16" aria-hidden="true">${body}</svg>`;
+const S = `fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"`;
+const ICON = {
+  repo: svg(`<rect x="2.5" y="1.5" width="11" height="13" rx="1.5" ${S}/><path d="M5.5 1.5v13M8 5h3M8 7.5h3" ${S}/>`),
+  folder: svg(`<path d="M1.5 3.5a1 1 0 0 1 1-1h3.6l1.4 1.6h6a1 1 0 0 1 1 1v7.4a1 1 0 0 1-1 1h-11a1 1 0 0 1-1-1z" fill="currentColor"/>`, "ic-folder"),
+  file: svg(`<path d="M3.5 1.5h5.5l3.5 3.5v9a.5.5 0 0 1-.5.5h-8.5a.5.5 0 0 1-.5-.5v-12a.5.5 0 0 1 .5-.5z" ${S}/><path d="M9 1.5V5h3.5" ${S}/>`, "ic-file"),
+  clock: svg(`<circle cx="8" cy="8" r="6.3" ${S}/><path d="M8 4.5V8l2.3 1.5" ${S}/>`),
+  lock: svg(`<rect x="3" y="7" width="10" height="7.5" rx="1.2" ${S}/><path d="M5.2 7V5a2.8 2.8 0 0 1 5.6 0v2" ${S}/>`),
+  globe: svg(`<circle cx="8" cy="8" r="6.3" ${S}/><path d="M1.7 8h12.6M8 1.7c1.8 1.8 2.6 4 2.6 6.3S9.8 12.5 8 14.3C6.2 12.5 5.4 10.3 5.4 8S6.2 3.5 8 1.7z" ${S}/>`),
+  book: svg(`<path d="M2 3c2-.8 4-.8 6 .6 2-1.4 4-1.4 6-.6v10c-2-.8-4-.8-6 .6-2-1.4-4-1.4-6-.6z" ${S}/><path d="M8 3.6v10" ${S}/>`),
+  code: svg(`<path d="M5.5 4.5 2 8l3.5 3.5M10.5 4.5 14 8l-3.5 3.5" ${S}/>`),
+  caret: svg(`<path d="M4.5 6.5 8 10l3.5-3.5" ${S}/>`, "ic-caret"),
+  history: svg(`<path d="M2.2 8a5.8 5.8 0 1 0 1.7-4.1M2 2.5v3h3" ${S}/><path d="M8 5v3.2l2 1.3" ${S}/>`),
+  commit: svg(`<circle cx="8" cy="8" r="2.6" ${S}/><path d="M1 8h4.4M10.6 8H15" ${S}/>`),
+  files: svg(`<path d="M4.5 1.5h5l3 3v8a.5.5 0 0 1-.5.5h-7.5a.5.5 0 0 1-.5-.5v-10.5a.5.5 0 0 1 .5-.5z" ${S}/><path d="M2.5 4v10a.5.5 0 0 0 .5.5h7" ${S}/>`),
+  terminal: svg(`<rect x="1.5" y="2.5" width="13" height="11" rx="1.5" ${S}/><path d="M4.5 6l2 2-2 2M8.5 10.5h3" ${S}/>`)
+};
+
+// ---------- Styles (light only) ----------
 
 const CSS = `
-  :root { --bg: #fff; --fg: #111; --muted: #777; --line: #ddd; --line-soft: #eee; --hover: #f3f3f3; --code: #f7f7f7; --switch-off: #d1d1d6; }
-  @media (prefers-color-scheme: dark) {
-    :root { --bg: #121212; --fg: #e0e0e0; --muted: #8a8a8a; --line: #333; --line-soft: #262626; --hover: #1f1f1f; --code: #1e1e1e; --switch-off: #48484a; }
-  }
+  :root { --fg: #1f2328; --muted: #59636e; --border: #d0d7de; --border-soft: #e4e8ec; --subtle: #f6f8fa; --link: #0969da; --green: #1f883d; --green-hover: #1a7f37; --danger: #cf222e; --hover: #f3f5f7; color-scheme: light; }
   * { box-sizing: border-box; margin: 0; padding: 0; }
   [hidden] { display: none !important; }
-  body { background: var(--bg); color: var(--fg); font: 14px/1.5 -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif; }
-  a { color: inherit; }
-  .wrap { max-width: 760px; margin: 0 auto; padding: 0 16px 48px; }
-  header { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 16px 0; border-bottom: 1px solid var(--line); margin-bottom: 24px; }
-  .brand { font: 700 18px Georgia, 'Times New Roman', serif; text-decoration: none; overflow-wrap: anywhere; }
-  .who { font-size: 12px; color: var(--muted); display: flex; align-items: center; gap: 8px; flex: none; }
-  h1 { font: 700 24px Georgia, 'Times New Roman', serif; margin-bottom: 6px; overflow-wrap: anywhere; }
-  h2 { font-size: 13px; font-weight: 600; color: var(--muted); text-transform: uppercase; letter-spacing: .04em; margin: 28px 0 8px; }
-  .meta { color: var(--muted); font-size: 13px; overflow-wrap: anywhere; }
-  .note { color: var(--muted); font-size: 12px; margin-top: 6px; }
-  .crumb { font-size: 13px; color: var(--muted); margin-bottom: 8px; }
-  .badge { display: inline-block; font-size: 11px; font-weight: 600; padding: 1px 8px; border-radius: 10px; border: 1px solid var(--line); color: var(--muted); vertical-align: middle; margin-left: 6px; }
-  .badge-public { color: #1e7e34; border-color: #1e7e34; }
-  ul.repos { list-style: none; }
-  ul.repos li { border-bottom: 1px solid var(--line-soft); }
-  ul.repos a.row { display: block; padding: 12px 8px; margin: 0 -8px; border-radius: 6px; text-decoration: none; }
-  ul.repos a.row:hover { background: var(--hover); }
-  .name { font-weight: 600; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; overflow-wrap: anywhere; }
-  code, .mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; }
-  ul.files, ul.commits { list-style: none; border: 1px solid var(--line); border-radius: 6px; }
-  ul.files li, ul.commits li { padding: 6px 10px; border-bottom: 1px solid var(--line-soft); overflow-wrap: anywhere; }
-  ul.files li:last-child, ul.commits li:last-child { border-bottom: none; }
-  ul.commits code { color: var(--muted); margin-right: 8px; }
-  .clone { display: flex; gap: 8px; }
-  .clone input, input.out { flex: 1; min-width: 0; width: 100%; padding: 7px 9px; border: 1px solid var(--line); border-radius: 4px; background: var(--code); color: var(--fg); font: 12px ui-monospace, SFMono-Regular, Menlo, monospace; }
-  .btn { background: var(--bg); color: var(--fg); border: 1px solid var(--line); border-radius: 4px; padding: 6px 12px; font: 600 12px -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif; cursor: pointer; }
-  .btn:hover { background: var(--hover); }
-  .btn:disabled { opacity: .6; cursor: default; }
-  .link-btn { background: none; border: none; color: var(--muted); font: inherit; text-decoration: underline; cursor: pointer; padding: 0; }
-  .actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
-  .out-box { margin-top: 10px; }
-  .error { color: #c0392b; font-size: 13px; margin-top: 8px; }
-  .setting { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 10px 0; border-bottom: 1px solid var(--line-soft); }
-  .switch { flex: none; position: relative; width: 40px; height: 24px; border-radius: 12px; border: none; background: var(--switch-off); cursor: pointer; padding: 0; }
-  .switch[aria-checked="true"] { background: #34c759; }
+  html { background: #fff; }
+  body { background: #fff; color: var(--fg); font: 14px/1.5 -apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif; -webkit-text-size-adjust: 100%; }
+  a { color: var(--link); text-decoration: none; }
+  a:hover { text-decoration: underline; }
+  code, kbd, pre, .mono { font-family: ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace; font-size: 12px; }
+  .ic { display: inline-block; vertical-align: text-bottom; flex: none; color: var(--muted); }
+  .ic-folder { color: #54aeff; }
+  .container { max-width: 1012px; margin: 0 auto; padding: 0 16px; }
+  .top { background: var(--subtle); border-bottom: 1px solid var(--border); }
+  .top-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding-top: 16px; padding-bottom: 12px; flex-wrap: wrap; }
+  .crumbs { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; font-size: 18px; min-width: 0; overflow-wrap: anywhere; }
+  .crumbs .sep { color: var(--muted); }
+  .crumbs strong a { color: var(--fg); }
+  .who { font-size: 12px; color: var(--muted); display: flex; align-items: center; gap: 6px; flex: none; }
+  .who form { display: inline; }
+  .pill { display: inline-block; font-size: 12px; font-weight: 500; line-height: 18px; padding: 0 7px; border: 1px solid var(--border); border-radius: 2em; color: var(--muted); vertical-align: middle; white-space: nowrap; }
+  .tabs { display: flex; gap: 8px; overflow-x: auto; }
+  .tab { display: inline-flex; align-items: center; gap: 6px; padding: 8px 8px 9px; color: var(--fg); border-bottom: 2px solid transparent; white-space: nowrap; }
+  .tab:hover { text-decoration: none; border-bottom-color: var(--border); }
+  .tab.active { font-weight: 600; border-bottom-color: #e5734b; }
+  .tab .count { font-size: 12px; background: rgba(175,184,193,.25); border-radius: 2em; padding: 0 6px; font-weight: 500; }
+  main.container { padding-top: 24px; padding-bottom: 40px; }
+  .layout { display: grid; grid-template-columns: minmax(0, 1fr) 296px; gap: 24px; }
+  @media (max-width: 767px) { .layout { grid-template-columns: minmax(0, 1fr); } }
+  .toolbar { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 16px; flex-wrap: wrap; }
+  .path { font-size: 16px; overflow-wrap: anywhere; min-width: 0; }
+  .path a { font-weight: 600; }
+  .path .sep { color: var(--muted); margin: 0 4px; }
+  .path strong { font-weight: 600; }
+  .branch { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; font-weight: 600; padding: 4px 10px; border: 1px solid var(--border); border-radius: 6px; background: var(--subtle); color: var(--fg); }
+  .btn { display: inline-flex; align-items: center; justify-content: center; gap: 6px; background: var(--subtle); color: var(--fg); border: 1px solid var(--border); border-radius: 6px; padding: 4px 12px; font: 500 14px/20px inherit; font-family: inherit; cursor: pointer; white-space: nowrap; }
+  .btn:hover { background: #eef1f4; text-decoration: none; }
+  .btn:disabled { opacity: .55; cursor: default; }
+  .btn-sm { padding: 2px 10px; font-size: 12px; line-height: 18px; }
+  .btn-primary { background: var(--green); border-color: rgba(31,35,40,.15); color: #fff; font-weight: 600; }
+  .btn-primary:hover { background: var(--green-hover); }
+  .btn-primary .ic { color: #fff; }
+  .btn-danger { color: var(--danger); }
+  .btn-danger:hover { background: var(--danger); border-color: var(--danger); color: #fff; }
+  .link-btn { background: none; border: none; color: var(--link); font: inherit; cursor: pointer; padding: 0; }
+  .link-btn:hover { text-decoration: underline; }
+  .btn:focus-visible, .switch:focus-visible, a:focus-visible, summary:focus-visible, input:focus-visible, .link-btn:focus-visible { outline: 2px solid var(--link); outline-offset: 1px; }
+  details.dd { position: relative; }
+  details.dd > summary { list-style: none; }
+  details.dd > summary::-webkit-details-marker { display: none; }
+  .dd-menu { position: absolute; right: 0; top: calc(100% + 4px); z-index: 10; width: 360px; max-width: calc(100vw - 32px); background: #fff; border: 1px solid var(--border); border-radius: 12px; box-shadow: 0 8px 24px rgba(140,149,159,.25); padding: 16px; }
+  .dd-title { display: flex; align-items: center; gap: 6px; font-weight: 600; margin-bottom: 8px; }
+  .dd-sub { font-size: 12px; font-weight: 600; color: var(--fg); border-bottom: 2px solid #e5734b; display: inline-block; margin-bottom: 8px; }
+  .input-group { display: flex; }
+  .input-group input { flex: 1; min-width: 0; padding: 5px 8px; border: 1px solid var(--border); border-right: none; border-radius: 6px 0 0 6px; background: var(--subtle); color: var(--fg); font: 12px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+  .input-group .btn { border-radius: 0 6px 6px 0; }
+  .dd-actions { display: flex; flex-wrap: wrap; gap: 8px; margin: 8px 0; }
+  .note { color: var(--muted); font-size: 12px; margin-top: 8px; }
+  .error { color: var(--danger); font-size: 12px; margin-top: 8px; }
+  .box { border: 1px solid var(--border); border-radius: 6px; background: #fff; }
+  .box + .box, .box + .readme { margin-top: 16px; }
+  .box-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 8px 16px; background: var(--subtle); border-bottom: 1px solid var(--border); border-radius: 6px 6px 0 0; font-size: 14px; min-height: 48px; }
+  .box-head:last-child { border-bottom: none; border-radius: 6px; }
+  .commit-row { min-width: 0; }
+  .commit-row .left { display: flex; align-items: center; gap: 8px; min-width: 0; }
+  .commit-row .msg { color: var(--fg); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+  .commit-row .msg:hover { color: var(--link); }
+  .commit-row .right { display: flex; align-items: center; gap: 12px; color: var(--muted); font-size: 12px; flex: none; }
+  .commit-row .right a { color: var(--fg); font-weight: 600; display: inline-flex; align-items: center; gap: 4px; }
+  .author { font-weight: 600; white-space: nowrap; }
+  .avatar { display: inline-flex; align-items: center; justify-content: center; width: 20px; height: 20px; border-radius: 50%; background: #eaeef2; color: var(--muted); font-size: 11px; font-weight: 600; flex: none; }
+  .sha { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12px; color: var(--muted) !important; font-weight: 400 !important; }
+  @media (max-width: 543px) { .commit-row .hide-sm { display: none; } }
+  table.files { width: 100%; border-collapse: collapse; }
+  table.files td { padding: 8px 16px; border-top: 1px solid var(--border-soft); vertical-align: middle; }
+  table.files tr:first-child td { border-top: none; }
+  table.files tr:hover td { background: var(--subtle); }
+  table.files td.icon { width: 1%; padding-right: 0; }
+  table.files td.name a { color: var(--fg); overflow-wrap: anywhere; }
+  table.files td.name a:hover { color: var(--link); }
+  .empty { padding: 32px 16px; text-align: center; color: var(--muted); }
+  .empty h3 { color: var(--fg); font-size: 16px; margin-bottom: 4px; }
+  .readme { margin-top: 16px; }
+  .readme .box-head { justify-content: flex-start; gap: 8px; font-weight: 600; }
+  .readme-name { color: inherit; }
+  .md { padding: 24px 32px 32px; font-size: 15px; line-height: 1.6; overflow-wrap: anywhere; }
+  @media (max-width: 543px) { .md { padding: 16px; } }
+  .md > :first-child { margin-top: 0 !important; }
+  .md p, .md ul, .md ol, .md blockquote, .md pre, .md table { margin: 0 0 16px; }
+  .md h1, .md h2, .md h3, .md h4, .md h5, .md h6 { margin: 24px 0 16px; font-weight: 600; line-height: 1.25; }
+  .md h1 { font-size: 2em; padding-bottom: .3em; border-bottom: 1px solid var(--border-soft); }
+  .md h2 { font-size: 1.5em; padding-bottom: .3em; border-bottom: 1px solid var(--border-soft); }
+  .md h3 { font-size: 1.25em; } .md h4 { font-size: 1em; } .md h5 { font-size: .875em; } .md h6 { font-size: .85em; color: var(--muted); }
+  .md ul, .md ol { padding-left: 2em; }
+  .md li + li { margin-top: .25em; }
+  .md li > ul, .md li > ol { margin: .25em 0 0; }
+  .md li.task { list-style: none; margin-left: -1.4em; }
+  .md code { padding: .2em .4em; background: rgba(175,184,193,.2); border-radius: 6px; font-size: 85%; }
+  .md pre { padding: 16px; background: var(--subtle); border-radius: 6px; overflow: auto; line-height: 1.45; }
+  .md pre code { padding: 0; background: none; font-size: 85%; white-space: pre; }
+  .md blockquote { padding: 0 1em; color: var(--muted); border-left: .25em solid var(--border); }
+  .md hr { height: .25em; margin: 24px 0; background: var(--border-soft); border: 0; }
+  .md table { border-collapse: collapse; display: block; width: max-content; max-width: 100%; overflow: auto; }
+  .md th, .md td { padding: 6px 13px; border: 1px solid var(--border); overflow-wrap: normal; }
+  .md td code, .md th code { white-space: nowrap; }
+  .md th { font-weight: 600; }
+  .md tr:nth-child(2n) td { background: var(--subtle); }
+  .md img { max-width: 100%; }
+  .md a:hover { text-decoration: underline; }
+  .plain-readme { padding: 16px; white-space: pre-wrap; font-size: 12px; }
+  .side-sec { padding-bottom: 24px; }
+  .side-sec + .side-sec { border-top: 1px solid var(--border-soft); padding-top: 24px; }
+  .side-h { font-size: 16px; font-weight: 600; margin-bottom: 12px; }
+  .side-desc { margin-bottom: 12px; overflow-wrap: anywhere; }
+  .side-desc code { background: rgba(175,184,193,.2); padding: .1em .35em; border-radius: 6px; }
+  .side-list { list-style: none; }
+  .side-list li { display: flex; align-items: center; gap: 8px; color: var(--muted); margin-top: 8px; }
+  .side-list a { color: var(--muted); }
+  .side-list a:hover { color: var(--link); }
+  .side-list strong { color: var(--fg); }
+  .setting { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; padding: 8px 0; }
+  .setting strong { display: block; }
+  .switch { flex: none; position: relative; width: 40px; height: 22px; margin-top: 2px; border-radius: 11px; border: 1px solid var(--border); background: #eaeef2; cursor: pointer; padding: 0; }
+  .switch[aria-checked="true"] { background: var(--green); border-color: var(--green); }
   .switch:disabled { opacity: .6; cursor: default; }
-  .switch-knob { position: absolute; top: 2px; left: 2px; width: 20px; height: 20px; border-radius: 50%; background: #fff; box-shadow: 0 1px 3px rgba(0,0,0,.3); }
-  .switch[aria-checked="true"] .switch-knob { transform: translateX(16px); }
-  .btn:focus-visible, .switch:focus-visible, a:focus-visible { outline: 2px solid #2980b9; outline-offset: 2px; }
-  .empty { color: var(--muted); padding: 12px 0; }
-  footer { margin-top: 40px; font-size: 12px; color: var(--muted); }
+  .switch-knob { position: absolute; top: 2px; left: 2px; width: 16px; height: 16px; border-radius: 50%; background: #fff; box-shadow: 0 1px 2px rgba(31,35,40,.3); }
+  .switch[aria-checked="true"] .switch-knob { transform: translateX(18px); }
+  .confirm-box { border: 1px solid var(--border); border-radius: 6px; padding: 12px; margin: 4px 0 8px; background: #fff8f8; border-color: #ffcecb; font-size: 13px; }
+  .confirm-box p + p { margin-top: 8px; }
+  .confirm-box label { display: block; margin-top: 8px; font-weight: 600; font-size: 12px; }
+  .confirm-box input { width: 100%; margin-top: 4px; padding: 5px 8px; border: 1px solid var(--border); border-radius: 6px; font: 12px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+  .confirm-actions { display: flex; gap: 8px; margin-top: 12px; flex-wrap: wrap; }
+  .file-head .meta { color: var(--muted); font-size: 12px; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+  .file-head .right { display: flex; gap: 8px; align-items: center; }
+  .seg { display: inline-flex; border: 1px solid var(--border); border-radius: 6px; overflow: hidden; }
+  .seg a { padding: 2px 10px; font-size: 12px; color: var(--fg); }
+  .seg a + a { border-left: 1px solid var(--border); }
+  .seg a.on { background: #fff; font-weight: 600; }
+  .seg a:not(.on) { background: var(--subtle); }
+  .code-view { overflow: auto; }
+  .code-view table { border-collapse: collapse; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12px; line-height: 20px; min-width: 100%; }
+  .code-view td.ln { width: 1%; min-width: 50px; padding: 0 10px 0 16px; text-align: right; color: var(--muted); user-select: none; vertical-align: top; }
+  .code-view td.ln::before { content: attr(data-n); }
+  .code-view td.lc { padding: 0 16px 0 10px; white-space: pre; vertical-align: top; }
+  .img-view { padding: 24px; text-align: center; background: repeating-conic-gradient(#f6f8fa 0% 25%, #fff 0% 50%) 50% / 16px 16px; border-radius: 0 0 6px 6px; }
+  .img-view img { max-width: 100%; }
+  .page-h { font-size: 20px; font-weight: 400; margin-bottom: 16px; }
+  .day { margin-bottom: 16px; }
+  .day-h { display: flex; align-items: center; gap: 8px; font-size: 14px; font-weight: 400; color: var(--muted); margin-bottom: 8px; }
+  ol.commits { list-style: none; }
+  ol.commits li { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 8px 16px; border-top: 1px solid var(--border-soft); }
+  ol.commits li:first-child { border-top: none; }
+  .cm-msg { font-weight: 600; overflow-wrap: anywhere; }
+  .cm-meta { display: flex; align-items: center; gap: 6px; color: var(--muted); font-size: 12px; margin-top: 4px; flex-wrap: wrap; }
+  .sha-box { font-size: 12px; padding: 2px 8px; border: 1px solid var(--border); border-radius: 6px; color: var(--muted); flex: none; }
+  ul.repo-list { list-style: none; border-top: 1px solid var(--border-soft); }
+  ul.repo-list li { padding: 24px 0; border-bottom: 1px solid var(--border-soft); }
+  .repo-title { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin-bottom: 4px; }
+  .repo-title a { font-size: 20px; font-weight: 600; overflow-wrap: anywhere; }
+  .repo-desc { color: var(--muted); margin-bottom: 8px; overflow-wrap: anywhere; }
+  .repo-meta { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 16px; color: var(--muted); font-size: 12px; }
+  .repo-meta span { display: inline-flex; align-items: center; gap: 4px; min-width: 0; overflow-wrap: anywhere; }
+  .intro { color: var(--muted); margin-bottom: 16px; }
+  .msg-page { padding: 48px 0; text-align: center; }
+  .msg-page h1 { font-size: 24px; font-weight: 600; margin-bottom: 8px; }
+  .msg-page p { color: var(--muted); }
+  footer.container { border-top: 1px solid var(--border-soft); padding-top: 24px; padding-bottom: 40px; font-size: 12px; color: var(--muted); }
+  footer a { color: var(--muted); text-decoration: underline; }
 `;
 
-// Browser code (ES5): the Copy buttons
+// ---------- Scripts (ES5) ----------
+
+// Everyone: the Copy buttons; the Code menu closes on Escape or a click outside
 const SCRIPT = String.raw`
 (function() {
   function $(id) { return document.getElementById(id); }
-  function copyFrom(btn) {
-    var input = $(btn.getAttribute('data-copy'));
-    if (!input || !navigator.clipboard) return;
-    navigator.clipboard.writeText(input.value).then(function() { btn.textContent = 'Copied'; setTimeout(function() { btn.textContent = 'Copy'; }, 1500); });
-  }
-  document.querySelectorAll('[data-copy]').forEach(function(b) { b.addEventListener('click', function() { copyFrom(b); }); });
+  document.querySelectorAll('[data-copy]').forEach(function(b) {
+    b.addEventListener('click', function() {
+      var input = $(b.getAttribute('data-copy'));
+      if (!input) return;
+      var done = function() { b.textContent = 'Copied'; setTimeout(function() { b.textContent = 'Copy'; }, 1500); };
+      if (navigator.clipboard) navigator.clipboard.writeText(input.value).then(done, function() { input.select(); });
+      else input.select();
+    });
+  });
+  var menus = document.querySelectorAll('details.dd');
+  document.addEventListener('click', function(e) {
+    menus.forEach(function(d) { if (d.open && !d.contains(e.target)) d.open = false; });
+  });
+  document.addEventListener('keydown', function(e) {
+    if (e.key !== 'Escape') return;
+    menus.forEach(function(d) { if (d.open) { d.open = false; var s = d.querySelector('summary'); if (s) s.focus(); } });
+  });
 })();
 `;
 
 // Only on the owner's repo pages: the buttons call this host's own /_/api
-// (the server checks the owner cookie and the origin)
+// (the server checks the owner cookie and the origin). Confirmations are
+// boxes on the page, never browser dialogs.
 const OWNER_SCRIPT = String.raw`
 (function() {
   function $(id) { return document.getElementById(id); }
@@ -100,136 +293,375 @@ const OWNER_SCRIPT = String.raw`
       method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body || {})
     }).then(function(r) { return r.json().catch(function() { return {}; }).then(function(j) { return { ok: r.ok, j: j }; }); });
   }
-  function show(text, note, isError) {
-    var box = $('link-out');
-    if (!box) return;
-    box.hidden = false;
-    $('link-text').value = text || '';
-    $('link-text').parentNode.hidden = !text;
-    $('link-note').textContent = note || '';
-    $('link-note').className = isError ? 'error' : 'note';
+  var fail = function(j) { return (j && j.error) || 'Something went wrong, please try again.'; };
+  function say(id, text, isError) {
+    var el = $(id);
+    if (!el) return;
+    el.hidden = !text;
+    el.textContent = text || '';
+    el.className = isError ? 'error' : 'note';
   }
   function busy(btn, on, label) {
     if (on) { btn.setAttribute('data-label', btn.textContent); btn.textContent = label; btn.disabled = true; }
     else { btn.textContent = btn.getAttribute('data-label') || btn.textContent; btn.disabled = false; }
   }
-  var fail = function(j) { return (j && j.error) || 'Something went wrong, please try again.'; };
-  document.querySelectorAll('[data-act]').forEach(function(btn) {
+
+  // Clone and Share, in the Code menu
+  function showLink(text, msg, isError) {
+    var box = $('link-out');
+    if (!box) return;
+    box.hidden = false;
+    $('link-text').value = text || '';
+    $('link-row').hidden = !text;
+    say('link-note', msg, isError);
+  }
+  ['clone-link', 'share-link'].forEach(function(act) {
+    var btn = document.querySelector('[data-act="' + act + '"]');
+    if (!btn) return;
     btn.addEventListener('click', function() {
-      var act = btn.getAttribute('data-act');
-      if (act === 'public') {
-        var makePublic = btn.getAttribute('aria-checked') !== 'true';
-        var allDocs = document.body.getAttribute('data-all-docs') === '1';
-        var warning = 'Make ' + repo + ' public?\n\nAnyone can then see its page and clone it without a link: the whole Git history, including files that were deleted or changed since, not only the current files. Every later commit is public as soon as it is made. Switching it back to private stops new clones, but copies already made stay out there.';
-        var body = { public: makePublic };
-        if (makePublic && allDocs) {
-          // The repo of ALL documents: notes, plans, customer emails saved as
-          // documents... everything. Type the name to go on (checked by the server too)
-          var typed = prompt(warning + '\n\nThis repo holds ALL of the company\'s documents (not one folder): everything you or the AI saved, now and later. Type ' + repo + ' to make it public.');
-          if (typed === null) return;
-          body.confirmName = typed.trim();
-        } else if (!confirm(makePublic ? warning : 'Make ' + repo + ' private? Its public address stops working at once.')) return;
-        btn.disabled = true;
-        post('public', body).then(function(res) {
-          if (!res.ok) { btn.disabled = false; show('', fail(res.j), true); return; }
-          location.reload();
-        }).catch(function() { btn.disabled = false; show('', 'Network error, please try again.', true); });
-        return;
-      }
-      if (act === 'revoke-links' && !confirm('Revoke all clone links for ' + repo + '? Everyone who has one (you and customers) loses access.')) return;
-      busy(btn, true, act === 'revoke-links' ? 'Revoking…' : 'Creating link…');
+      busy(btn, true, 'Creating link…');
       post(act).then(function(res) {
         busy(btn, false);
         var j = res.j || {};
-        if (!res.ok || j.error) { show('', fail(j), true); return; }
+        if (!res.ok || j.error) { showLink('', fail(j), true); return; }
         var until = String(j.expiresAt || '').slice(0, 10);
-        if (act === 'revoke-links') show('', j.revoked ? 'Revoked ' + j.revoked + ' link' + (j.revoked === 1 ? '' : 's') + '.' : 'There were no active links.');
-        else if (act === 'clone-link') show(j.command, 'Run this in a terminal to download the code. Read-only, works until ' + until + '.');
-        else show(j.cloneUrl, 'Send this link to your customer. They download the code with: git clone <link>. It only allows reading and works until ' + until + '. Anyone with the link can read the code, so share it only with them; "Revoke all links" ends it.');
-      }).catch(function() { busy(btn, false); show('', 'Network error, please try again.', true); });
+        if (act === 'clone-link') showLink(j.command, 'Run this in a terminal to download the code. Read-only, works until ' + until + '.');
+        else showLink(j.cloneUrl, 'Send this link to your customer. They download the code with: git clone <link>. It only allows reading and works until ' + until + '. Anyone with the link can read the code, so share it only with them; "Revoke all links" ends it.');
+      }).catch(function() { busy(btn, false); showLink('', 'Network error, please try again.', true); });
     });
+  });
+
+  // A button that opens a confirmation box below it
+  function opener(btn, boxId, onOpen) {
+    var box = $(boxId);
+    if (!btn || !box) return;
+    btn.addEventListener('click', function() {
+      box.hidden = !box.hidden;
+      btn.setAttribute('aria-expanded', box.hidden ? 'false' : 'true');
+      if (!box.hidden && onOpen) onOpen();
+    });
+    var cancel = box.querySelector('[data-cancel]');
+    if (cancel) cancel.addEventListener('click', function() { box.hidden = true; btn.setAttribute('aria-expanded', 'false'); btn.focus(); });
+  }
+
+  // The Public switch: the box says what happens; the repo of all
+  // documents needs its name typed (the server checks it too)
+  var sw = document.querySelector('[data-act="public"]');
+  var typed = $('public-name');
+  var go = $('public-go');
+  function sync() { if (go) go.disabled = !!typed && typed.value.trim() !== repo; }
+  opener(sw, 'public-confirm', function() {
+    say('public-error', '');
+    if (typed) { typed.value = ''; typed.focus(); }
+    sync();
+  });
+  if (typed) typed.addEventListener('input', sync);
+  if (go && sw) go.addEventListener('click', function() {
+    var body = { public: sw.getAttribute('aria-checked') !== 'true' };
+    if (typed) body.confirmName = typed.value.trim();
+    busy(go, true, 'Saving…');
+    post('public', body).then(function(res) {
+      if (!res.ok) { busy(go, false); sync(); say('public-error', fail(res.j), true); return; }
+      location.reload();
+    }).catch(function() { busy(go, false); sync(); say('public-error', 'Network error, please try again.', true); });
+  });
+
+  // Revoke all links
+  var rv = $('revoke-open');
+  var rgo = $('revoke-go');
+  opener(rv, 'revoke-confirm', function() { say('revoke-note', ''); });
+  if (rgo) rgo.addEventListener('click', function() {
+    busy(rgo, true, 'Revoking…');
+    post('revoke-links').then(function(res) {
+      busy(rgo, false);
+      $('revoke-confirm').hidden = true;
+      var j = res.j || {};
+      if (!res.ok || j.error) { say('revoke-note', fail(j), true); return; }
+      say('revoke-note', j.revoked ? 'Revoked ' + j.revoked + ' link' + (j.revoked === 1 ? '' : 's') + '.' : 'There were no active links.');
+    }).catch(function() { busy(rgo, false); say('revoke-note', 'Network error, please try again.', true); });
   });
 })();
 `;
 
-function shell(ctx: Pick<ReposPageCtx, "companyName" | "owner" | "nonce" | "path"> | null, title: string, body: string, attrs = ""): string {
+// ---------- The frame ----------
+
+interface ShellOpts {
+  /** The repo this page is about (header breadcrumb, tabs, owner script) */
+  repo?: HostRepo;
+  tab?: "code" | "commits" | "repos";
+  commitCount?: string;
+  /** Extra attributes for <body> */
+  attrs?: string;
+}
+
+function shell(ctx: ReposPageCtx | null, title: string, body: string, o: ShellOpts = {}): string {
   const who = !ctx
     ? ""
     : ctx.owner
-      ? `<span>Signed in as the owner</span><form method="post" action="/_/logout"><button type="submit" class="link-btn">Sign out</button></form>`
-      : `<a href="/_/login?r=${esc(encodeURIComponent(ctx.path))}">Owner sign in</a>`;
-  return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="referrer" content="no-referrer"><title>${esc(title)}</title><link rel="icon" href="/favicon.svg" type="image/svg+xml"><style>${CSS}</style></head>
-<body${attrs}><div class="wrap">
-<header><a class="brand" href="/">${ctx ? esc(ctx.companyName) + " &middot; " : ""}Repos</a><span class="who">${who}</span></header>
-${body}
-<footer>Hosted on <a href="https://openpolsia.com">OpenPolsia</a>.</footer>
-</div>${ctx ? `<script nonce="${esc(ctx.nonce)}">${SCRIPT}${ctx.owner && attrs ? OWNER_SCRIPT : ""}</script>` : ""}</body></html>`;
+      ? `<span>Signed in as the owner</span><span aria-hidden="true">&middot;</span><form method="post" action="/_/logout"><button type="submit" class="link-btn">Sign out</button></form>`
+      : `<a href="/_/login?r=${esc(encodeURIComponent(ctx.path))}">Owner? Sign in</a>`;
+  const r = o.repo;
+  const crumbs = ctx
+    ? `${ICON.repo}<a href="/">${esc(ctx.companyName)}</a>${r ? `<span class="sep">/</span><strong><a href="${esc(repoHref(r.name))}">${esc(r.name)}</a></strong>${pill(!!r.public)}` : ""}`
+    : `${ICON.repo}<span>Repositories</span>`;
+  const tabs = !ctx
+    ? ""
+    : r
+      ? `<nav class="tabs container" aria-label="Repository"><a class="tab${o.tab === "code" ? " active" : ""}" href="${esc(repoHref(r.name))}"${o.tab === "code" ? ' aria-current="page"' : ""}>${ICON.code}Code</a><a class="tab${o.tab === "commits" ? " active" : ""}" href="${esc(repoHref(r.name))}/commits"${o.tab === "commits" ? ' aria-current="page"' : ""}>${ICON.history}Commits${o.commitCount ? ` <span class="count">${esc(o.commitCount)}</span>` : ""}</a></nav>`
+      : `<nav class="tabs container" aria-label="Company"><a class="tab active" href="/" aria-current="page">${ICON.repo}Repositories</a></nav>`;
+  const scripts = ctx ? `<script nonce="${esc(ctx.nonce)}">${SCRIPT}${ctx.owner && r ? OWNER_SCRIPT : ""}</script>` : "";
+  return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="referrer" content="no-referrer"><meta name="color-scheme" content="light"><title>${esc(title)}</title><link rel="icon" href="/favicon.svg" type="image/svg+xml"><style>${CSS}</style></head>
+<body${o.attrs || ""}>
+<header class="top"><div class="container top-row"><nav class="crumbs" aria-label="Breadcrumb">${crumbs}</nav><div class="who">${who}</div></div>${tabs}</header>
+<main class="container">${body}</main>
+<footer class="container">Hosted on <a href="https://openpolsia.com">OpenPolsia</a>. Read-only copies of the company&#39;s documents.</footer>
+${scripts}</body></html>`;
 }
 
-function badge(isPublic: boolean): string {
-  return isPublic ? `<span class="badge badge-public">Public</span>` : `<span class="badge">Private</span>`;
+function pill(isPublic: boolean): string {
+  return `<span class="pill">${isPublic ? "Public" : "Private"}</span>`;
 }
 
-function lastCommitText(r: HostRepo): string {
-  return r.last_commit
-    ? `${esc(r.last_message || "")} &middot; ${when(r.last_commit_at)} &middot; <code>${esc(String(r.last_commit).slice(0, 7))}</code>`
-    : "No commits yet";
-}
+/** "the folder apps/x/ of Acme's documents" or "all of Acme's documents" */
+const mirrorsText = (f: string, company: string) => (f ? `the folder <code>${esc(f)}/</code> of ${esc(company)}&#39;s documents` : `all of ${esc(company)}&#39;s documents`);
+
+// ---------- The repo list ----------
 
 export function reposListPageHTML(ctx: ReposPageCtx, repos: HostRepo[]): string {
   const list = repos.length
-    ? `<ul class="repos">${repos
+    ? `<ul class="repo-list">${repos
         .map(
           (r) =>
-            `<li><a class="row" href="/${esc(encodeURIComponent(r.name))}"><span class="name">${esc(r.name)}</span>${badge(!!r.public)}<div class="meta">${folderText(r.folder)} &middot; ${r.files} file${r.files === 1 ? "" : "s"}</div><div class="meta">${lastCommitText(r)}</div></a></li>`
+            `<li><div class="repo-title"><a href="${esc(repoHref(r.name))}">${esc(r.name)}</a>${pill(!!r.public)}</div><p class="repo-desc">Mirrors ${r.folder ? `<code>${esc(r.folder)}/</code>` : "all documents"} &middot; ${plural(r.files, "file")}</p><div class="repo-meta">${
+              r.last_commit
+                ? `<span>${ICON.commit}${esc(r.last_message || "")}</span><span>Updated ${timeTag(r.last_commit_at, ctx.now)}</span>`
+                : `<span>No commits yet</span>`
+            }</div></li>`
         )
         .join("")}</ul>`
-    : `<p class="empty">${ctx.owner ? "No repos yet. Ask the AI on your dashboard to create one for a folder of your documents." : "No public repositories."}</p>`;
+    : `<div class="box"><div class="empty"><h3>${ctx.owner ? "No repositories yet" : "No public repositories"}</h3><p>${ctx.owner ? "Ask the AI on your dashboard to create one for a folder of your documents." : "There is nothing to see here yet."}</p></div></div>`;
   const intro = ctx.owner
-    ? `<p class="meta">You see all repos because you are signed in as the owner. Visitors only see the public ones; private repos don&#39;t exist for them.</p>`
-    : `<p class="meta">Code of ${esc(ctx.companyName)}, read-only.</p>`;
-  return shell(ctx, `${ctx.companyName} repos`, `<h1>Repositories</h1>${intro}${list}`);
+    ? `<p class="intro">You see all repositories because you are signed in as the owner. Visitors only see the public ones; private repositories don&#39;t exist for them.</p>`
+    : `<p class="intro">Code of ${esc(ctx.companyName)}, read-only.</p>`;
+  return shell(ctx, `${ctx.companyName} · Repositories`, intro + list, { tab: "repos" });
 }
 
-export function repoPageHTML(ctx: ReposPageCtx, page: HostRepoPage): string {
-  const r = page.repo;
-  const name = esc(r.name);
-  const cloneUrl = `${ctx.base}/${r.name}`;
-  let clone: string;
-  if (!r.last_commit) clone = `<p class="empty">Nothing to clone yet: this repo has no commits.</p>`;
+// ---------- A repo: folders ----------
+
+/** "100+" when the history has more than was read. */
+function commitCount(commits: HostCommit[] | null, more: boolean): string {
+  return commits ? `${commits.length}${more ? "+" : ""}` : "";
+}
+
+function codeMenu(ctx: ReposPageCtx, r: HostRepo): string {
+  let inner: string;
+  if (!r.last_commit) inner = `<p class="note">Nothing to clone yet: this repository has no commits.</p>`;
   else if (r.public) {
-    clone = `<div class="clone"><input id="clone-cmd" readonly value="${esc("git clone " + cloneUrl)}" aria-label="Clone command"><button type="button" class="btn" data-copy="clone-cmd">Copy</button></div><p class="note">Read-only. Anyone can clone this repo with this address; it doesn&#39;t expire.</p>`;
-  } else {
-    clone = `<p class="meta">Private: only you can see this page.</p><div class="actions"><button type="button" class="btn" data-act="clone-link">Clone</button><button type="button" class="btn" data-act="share-link">Share a read-only link</button></div><p class="note">Clone makes a read-only command for you (${FOUNDER_LINK_DAYS} days). Share makes a read-only link for a customer (${CUSTOMER_LINK_DAYS} days). Both are shown only once.</p>`;
+    inner = `<div class="dd-sub">HTTPS</div><div class="input-group"><input id="clone-cmd" readonly value="${esc(`git clone ${ctx.base}/${r.name}`)}" aria-label="Clone command"><button type="button" class="btn btn-sm" data-copy="clone-cmd">Copy</button></div><p class="note">Read-only. Anyone can clone this repository with this address; it doesn&#39;t expire.</p>`;
+  } else if (ctx.owner) {
+    inner = `<p class="note">Private: only you can see this repository.</p><div class="dd-actions"><button type="button" class="btn btn-sm" data-act="clone-link">Clone</button><button type="button" class="btn btn-sm" data-act="share-link">Share a read-only link</button></div><p class="note">Clone makes a read-only command for you (${FOUNDER_LINK_DAYS} days). Share makes a read-only link for a customer (${CUSTOMER_LINK_DAYS} days). Both are shown only once.</p><div id="link-out" hidden><div class="input-group" id="link-row"><input id="link-text" readonly aria-label="Link"><button type="button" class="btn btn-sm" data-copy="link-text">Copy</button></div><div id="link-note" class="note"></div></div>`;
+  } else inner = `<p class="note">This repository is private.</p>`;
+  return `<details class="dd"><summary class="btn btn-primary">${ICON.code}Code${ICON.caret}</summary><div class="dd-menu"><div class="dd-title">${ICON.terminal}Clone</div>${inner}</div></details>`;
+}
+
+function commitRow(r: HostRepo, commits: HostCommit[] | null, more: boolean, now?: number): string {
+  if (!r.last_commit) return "";
+  const author = commits?.[0]?.author || "";
+  const href = `${repoHref(r.name)}/commits`;
+  const count = commitCount(commits, more);
+  return `<div class="box-head commit-row"><div class="left">${author ? `<span class="avatar" aria-hidden="true">${initial(author)}</span><span class="author hide-sm">${esc(author)}</span>` : ""}<a class="msg" href="${esc(href)}" title="${esc(r.last_message || "")}">${esc(r.last_message || "")}</a></div><div class="right"><a class="sha hide-sm" href="${esc(href)}">${esc(String(r.last_commit).slice(0, 7))}</a><span class="hide-sm">&middot; ${timeTag(r.last_commit_at, now)}</span><a href="${esc(href)}">${ICON.history}${count ? `${esc(count)} ${count === "1" ? "Commit" : "Commits"}` : "History"}</a></div></div>`;
+}
+
+function pathCrumbs(repo: string, path: string): string {
+  const parts = path ? path.split("/") : [];
+  let acc = "";
+  const out = [`<a href="${esc(repoHref(repo))}">${esc(repo)}</a>`];
+  parts.forEach((p, i) => {
+    acc = acc ? acc + "/" + p : p;
+    out.push(i === parts.length - 1 ? `<strong>${esc(p)}</strong>` : `<a href="${esc(treeHref(repo, acc))}">${esc(p)}</a>`);
+  });
+  return `<nav class="path" aria-label="Path">${out.join('<span class="sep">/</span>')}</nav>`;
+}
+
+function fileTable(r: HostRepo, path: string, entries: HostEntry[], total: number): string {
+  const rows: string[] = [];
+  if (path) {
+    const up = path.includes("/") ? path.slice(0, path.lastIndexOf("/")) : "";
+    rows.push(`<tr><td class="icon">${ICON.folder}</td><td class="name"><a href="${esc(treeHref(r.name, up))}" aria-label="Parent folder">..</a></td></tr>`);
   }
-  const out = ctx.owner
-    ? `<div class="out-box" id="link-out" hidden><div class="clone"><input id="link-text" class="out" readonly aria-label="Link"><button type="button" class="btn" data-copy="link-text">Copy</button></div><div id="link-note" class="note"></div></div>`
-    : "";
-  const settings = ctx.owner
-    ? `<h2>Settings</h2><div class="setting"><div><strong>Public</strong><div class="note">${r.public ? "Anyone can see this page and clone the code with its whole history. Every new commit is public at once." : r.folder ? "Off: only you see this repo. Turn on to let anyone see it and clone it, with its whole history, without a link." : "Off: only you see this repo. It holds all of the company&#39;s documents: making it public publishes all of them, with their whole history."}</div></div><button type="button" class="switch" role="switch" aria-checked="${r.public ? "true" : "false"}" aria-label="Public" data-act="public"><span class="switch-knob"></span></button></div><div class="setting"><div><strong>Clone links</strong><div class="note">Revoke ends every clone link made for you or a customer.${r.public ? " The public address keeps working." : ""}</div></div><button type="button" class="btn" data-act="revoke-links">Revoke all links</button></div>`
-    : "";
-  const more = page.fileTotal > page.files.length ? `<li class="meta">and ${page.fileTotal - page.files.length} more</li>` : "";
-  const files = page.files.length
-    ? `<ul class="files">${page.files.map((f) => `<li class="mono">${esc(f)}</li>`).join("")}${more}</ul>`
-    : `<p class="empty">No files yet.</p>`;
-  const commits =
-    page.commits === null
-      ? `<p class="empty">The history can&#39;t be read right now.</p>`
-      : page.commits.length
-        ? `<ul class="commits">${page.commits.map((c) => `<li><code>${esc(c.commit.slice(0, 7))}</code>${esc(c.message)} <span class="meta">&middot; ${when(c.at)}</span></li>`).join("")}</ul>`
-        : `<p class="empty">No commits yet.</p>`;
-  const body = `<div class="crumb"><a href="/">Repos</a> / ${name}</div>
-<h1>${name}${badge(!!r.public)}</h1>
-<p class="meta">Mirrors ${r.folder ? `the folder <code>${folderText(r.folder)}</code>` : "all documents"} of ${esc(ctx.companyName)}.</p>
-<p class="meta">Last commit: ${lastCommitText(r)}</p>
-<h2>Clone</h2>${clone}${out}
-${settings}
-<h2>Files (${page.fileTotal})</h2>${files}
-<h2>Recent commits</h2>${commits}`;
-  return shell(ctx, `${r.name} · ${ctx.companyName}`, body, ` data-repo="${name}"${r.folder ? "" : ' data-all-docs="1"'}`);
+  for (const e of entries) {
+    const p = path ? `${path}/${e.name}` : e.name;
+    // A name with control characters is a valid Git path, but no page has an
+    // address for it (repoUrlPath refuses them): listed without a link
+    const linked = !/[\0-\x1f\x7f]/.test(e.name);
+    const label = linked ? `<a href="${esc(e.dir ? treeHref(r.name, p) : blobHref(r.name, p))}">${esc(e.name)}</a>` : `<span title="This name can&#39;t be opened here; clone the repository">${esc(e.name)}</span>`;
+    rows.push(`<tr><td class="icon">${e.dir ? ICON.folder : ICON.file}</td><td class="name">${label}</td></tr>`);
+  }
+  if (total > entries.length) rows.push(`<tr><td></td><td class="name"><span class="note">and ${total - entries.length} more; clone the repository to see everything</span></td></tr>`);
+  return `<table class="files"><tbody>${rows.join("")}</tbody></table>`;
+}
+
+function readmeBox(r: HostRepo, readme: NonNullable<HostRepoPage["readme"]>): string {
+  const name = readme.path.split("/").pop() || "README";
+  const dir = readme.path.includes("/") ? readme.path.slice(0, readme.path.lastIndexOf("/")) : "";
+  let content: string;
+  const open = `<a href="${esc(blobHref(r.name, readme.path))}">Open it</a>`;
+  if (readme.text === null) {
+    const why =
+      readme.problem === "large"
+        ? `${esc(name)} is too large to show here (${esc(kb(readme.size))}). ${open}.`
+        : readme.problem === "binary"
+          ? `${esc(name)} isn&#39;t a text file. ${open}.`
+          : `${esc(name)} couldn&#39;t be loaded right now. Please try again in a moment.`;
+    content = `<div class="empty"><p>${why}</p></div>`;
+  } else if (/\.(md|markdown)$/i.test(name) && readme.text.length <= MD_RENDER_MAX) {
+    content = `<article class="md">${renderRepoMarkdownCached(readme.sha, readme.text, { repo: r.name, dir })}</article>`;
+  } else content = `<pre class="plain-readme">${esc(readme.text)}</pre>`;
+  return `<section class="box readme" id="readme" aria-label="README"><div class="box-head">${ICON.book}<a href="${esc(blobHref(r.name, readme.path))}" class="readme-name">${esc(name)}</a></div>${content}</section>`;
+}
+
+function aboutSidebar(ctx: ReposPageCtx, page: HostRepoPage): string {
+  const r = page.repo;
+  const count = commitCount(page.commits, page.commitsMore);
+  const about = `<section class="side-sec"><h2 class="side-h">About</h2><p class="side-desc">Mirrors ${mirrorsText(r.folder, ctx.companyName)}.</p><ul class="side-list">
+<li>${ICON.clock}${r.last_commit ? `<span>Updated ${timeTag(r.last_commit_at, ctx.now)}</span>` : "No commits yet"}</li>
+<li>${ICON.files}<span><strong>${r.files}</strong> ${r.files === 1 ? "file" : "files"}</span></li>
+<li>${r.public ? ICON.globe : ICON.lock}<span>${r.public ? "Public: anyone can see and clone it" : "Private: only the owner sees it"}</span></li>
+${r.last_commit ? `<li>${ICON.history}<a href="${esc(repoHref(r.name))}/commits"><strong>${esc(count || "")}</strong> ${count === "1" ? "commit" : "commits"}</a></li>` : ""}
+</ul></section>`;
+  if (!ctx.owner) return `<aside class="side">${about}</aside>`;
+  const name = esc(r.name);
+  const goingPublic = !r.public;
+  const publicWarning = `Anyone can then see its page and clone it without a link: the whole Git history, including files that were deleted or changed since, not only the current files. Every later commit is public as soon as it is made. Switching it back to private stops new clones, but copies already made stay out there.`;
+  const confirmPublic = goingPublic
+    ? `<p><strong>Make ${name} public?</strong></p><p>${esc(publicWarning)}</p>${
+        r.folder
+          ? ""
+          : `<p>This repository holds <strong>all</strong> of the company&#39;s documents (not one folder): everything you or the AI saved, now and later.</p><label for="public-name">Type <code>${name}</code> to make it public</label><input id="public-name" autocomplete="off" autocapitalize="off" spellcheck="false">`
+      }`
+    : `<p><strong>Make ${name} private?</strong></p><p>Its public address stops working at once. Copies already made stay out there.</p>`;
+  const settings = `<section class="side-sec"><h2 class="side-h">Settings</h2>
+<div class="setting"><div><strong>Public</strong><div class="note">${
+    r.public
+      ? "Anyone can see this page and clone the code with its whole history. Every new commit is public at once."
+      : r.folder
+        ? "Off: only you see this repository. Turn on to let anyone see it and clone it, with its whole history, without a link."
+        : "Off: only you see this repository. It holds all of the company&#39;s documents: making it public publishes all of them, with their whole history."
+  }</div></div><button type="button" class="switch" role="switch" aria-checked="${r.public ? "true" : "false"}" aria-label="Public" aria-expanded="false" aria-controls="public-confirm" data-act="public"><span class="switch-knob"></span></button></div>
+<div class="confirm-box" id="public-confirm" hidden>${confirmPublic}<div class="confirm-actions"><button type="button" class="btn btn-sm btn-danger" id="public-go">${goingPublic ? "Make public" : "Make private"}</button><button type="button" class="btn btn-sm" data-cancel>Cancel</button></div><div id="public-error" class="error" hidden></div></div>
+<div class="setting"><div><strong>Clone links</strong><div class="note">Revoke ends every clone link made for you or a customer.${r.public ? " The public address keeps working." : ""}</div></div><button type="button" class="btn btn-sm" id="revoke-open" data-act="revoke-links" aria-expanded="false" aria-controls="revoke-confirm">Revoke all links</button></div>
+<div class="confirm-box" id="revoke-confirm" hidden><p><strong>Revoke all clone links for ${name}?</strong></p><p>Everyone who has one (you and customers) loses access.</p><div class="confirm-actions"><button type="button" class="btn btn-sm btn-danger" id="revoke-go">Revoke all links</button><button type="button" class="btn btn-sm" data-cancel>Cancel</button></div></div>
+<div id="revoke-note" class="note" hidden></div>
+</section>`;
+  return `<aside class="side">${about}${settings}</aside>`;
+}
+
+const repoAttrs = (r: HostRepo) => ` data-repo="${esc(r.name)}"${r.folder ? "" : ' data-all-docs="1"'}`;
+
+/** A folder of a repo; the top folder (path "") is the repo page, with the About sidebar. */
+export function repoTreePageHTML(ctx: ReposPageCtx, page: HostRepoPage): string {
+  const r = page.repo;
+  const top = !page.path;
+  const toolbar = `<div class="toolbar">${top ? `<span class="branch">${ICON.commit}main</span>` : pathCrumbs(r.name, page.path)}${codeMenu(ctx, r)}</div>`;
+  const box = !r.last_commit
+    ? `<div class="box"><div class="empty"><h3>This repository is empty</h3><p>${ctx.owner ? `Nothing is committed yet. Ask the AI on your dashboard to commit ${r.folder ? `the folder <code>${esc(r.folder)}/</code>` : "the documents"}.` : "Nothing is committed yet."}</p></div></div>`
+    : `<div class="box">${commitRow(r, page.commits, page.commitsMore, ctx.now)}${page.entries.length ? fileTable(r, page.path, page.entries, page.entryTotal) : `<div class="empty"><p>No files.</p></div>`}</div>`;
+  const main = `<div class="main-col">${toolbar}${box}${page.readme ? readmeBox(r, page.readme) : ""}</div>`;
+  const body = top ? `<div class="layout">${main}${aboutSidebar(ctx, page)}</div>` : main;
+  const title = top ? `${r.name} · ${ctx.companyName}` : `${r.name}/${page.path} · ${ctx.companyName}`;
+  return shell(ctx, title, body, { repo: r, tab: "code", commitCount: commitCount(page.commits, page.commitsMore), attrs: repoAttrs(r) });
+}
+
+// ---------- A repo: one file ----------
+
+/** Lines shown on a file page; the rest is behind "Raw". */
+export const MAX_CODE_LINES = 5000;
+
+function codeLines(text: string, raw: string): string {
+  const lines = text.split("\n");
+  if (lines.length > 1 && lines[lines.length - 1] === "") lines.pop();
+  const shown = lines.slice(0, MAX_CODE_LINES);
+  const more =
+    lines.length > shown.length
+      ? `<div class="empty"><p>Showing the first ${MAX_CODE_LINES.toLocaleString("en")} of ${lines.length.toLocaleString("en")} lines. <a href="${esc(raw)}">View raw</a> for the whole file.</p></div>`
+      : "";
+  return `<div class="code-view"><table><tbody>${shown.map((l, i) => `<tr><td class="ln" data-n="${i + 1}"></td><td class="lc">${esc(l)}</td></tr>`).join("")}</tbody></table></div>${more}`;
+}
+
+function fromBase64(b64: string): Uint8Array {
+  const bin = atob(b64);
+  const out = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+  return out;
+}
+
+/** One file: text with line numbers, Markdown rendered (or its code with
+ *  `plain`), an image inline, or "binary file". */
+export function repoBlobPageHTML(ctx: ReposPageCtx, page: HostBlobPage, opts: { plain?: boolean } = {}): string {
+  const r = page.repo;
+  const name = page.path.split("/").pop() || page.path;
+  const dir = page.path.includes("/") ? page.path.slice(0, page.path.lastIndexOf("/")) : "";
+  const raw = rawHref(r.name, page.path);
+  const isMd = /\.(md|markdown)$/i.test(name);
+  let meta = esc(kb(page.size));
+  let view: string;
+  let seg = "";
+  if (page.unavailable) view = `<div class="empty"><p>This file can&#39;t be read right now. Please try again in a moment.</p></div>`;
+  else if (isRasterImage(name)) view = `<div class="img-view"><img src="${esc(raw)}" alt="${esc(name)}"></div>`;
+  else if (page.content === null) view = `<div class="empty"><p>This file is too large to show (${esc(kb(page.size))}). <a href="${esc(raw)}">View raw</a></p></div>`;
+  else {
+    const text = decodeText(fromBase64(page.content));
+    if (text === null) view = `<div class="empty"><p>Binary file, ${esc(kb(page.size))}. <a href="${esc(raw)}">Download</a></p></div>`;
+    else {
+      const n = text ? text.split("\n").length - (text.endsWith("\n") ? 1 : 0) : 0;
+      meta = `${n} ${n === 1 ? "line" : "lines"} &middot; ${esc(kb(page.size))}`;
+      // Markdown is rendered up to MD_RENDER_MAX; longer files are shown as code
+      const renders = isMd && text.length <= MD_RENDER_MAX;
+      if (renders) {
+        const self = blobHref(r.name, page.path);
+        seg = `<span class="seg"><a href="${esc(self)}"${opts.plain ? "" : ' class="on" aria-current="true"'}>Preview</a><a href="${esc(self)}?plain=1"${opts.plain ? ' class="on" aria-current="true"' : ""}>Code</a></span>`;
+      }
+      view = renders && !opts.plain ? `<article class="md">${renderRepoMarkdownCached(page.sha, text, { repo: r.name, dir })}</article>` : codeLines(text, raw);
+    }
+  }
+  const head = `<div class="box-head file-head"><span class="meta">${meta}</span><span class="right">${seg}<a class="btn btn-sm" href="${esc(raw)}">Raw</a></span></div>`;
+  const body = `<div class="toolbar">${pathCrumbs(r.name, page.path)}</div><div class="box">${head}${view}</div>`;
+  return shell(ctx, `${r.name}/${page.path} · ${ctx.companyName}`, body, { repo: r, tab: "code", attrs: repoAttrs(r) });
+}
+
+// ---------- A repo: commits ----------
+
+export function repoCommitsPageHTML(ctx: ReposPageCtx, data: { repo: HostRepo; commits: HostCommit[] | null; commitsMore: boolean }): string {
+  const r = data.repo;
+  let list: string;
+  if (data.commits === null) list = `<div class="box"><div class="empty"><p>The history can&#39;t be read right now. Please try again in a moment.</p></div></div>`;
+  else if (!data.commits.length) list = `<div class="box"><div class="empty"><h3>No commits yet</h3></div></div>`;
+  else {
+    const days: { day: string; items: HostCommit[] }[] = [];
+    for (const c of data.commits) {
+      const t = Date.parse(c.at);
+      const day = t ? dayText(new Date(t)) : "Unknown date";
+      if (days.length && days[days.length - 1].day === day) days[days.length - 1].items.push(c);
+      else days.push({ day, items: [c] });
+    }
+    list = days
+      .map(
+        (d) =>
+          `<section class="day"><h2 class="day-h">${ICON.commit}Commits on ${esc(d.day)}</h2><div class="box"><ol class="commits">${d.items
+            .map(
+              (c) =>
+                `<li id="c-${esc(c.commit.slice(0, 12))}"><div><div class="cm-msg">${esc(c.message)}</div><div class="cm-meta">${c.author ? `<span class="avatar" aria-hidden="true">${initial(c.author)}</span><span class="author">${esc(c.author)}</span> committed` : "Committed"} ${timeTag(c.at, ctx.now)}</div></div><code class="sha-box" title="${esc(c.commit)}">${esc(c.commit.slice(0, 7))}</code></li>`
+            )
+            .join("")}</ol></div></section>`
+      )
+      .join("");
+    if (data.commitsMore) list += `<p class="note">Showing the latest ${data.commits.length} commits. Clone the repository for the whole history.</p>`;
+  }
+  const body = `<h1 class="page-h">Commits</h1>${list}`;
+  return shell(ctx, `Commits · ${r.name} · ${ctx.companyName}`, body, { repo: r, tab: "commits", commitCount: commitCount(data.commits, data.commitsMore), attrs: repoAttrs(r) });
 }
 
 /** A short page: not found, sign in again, ... (no script). */
 export function reposMessagePageHTML(title: string, text: string, link?: { href: string; label: string }): string {
-  return shell(null, title, `<h1>${esc(title)}</h1><p class="meta">${esc(text)}</p>${link ? `<p class="note"><a href="${esc(link.href)}">${esc(link.label)}</a></p>` : ""}`);
+  return shell(null, title, `<div class="msg-page"><h1>${esc(title)}</h1><p>${esc(text)}</p>${link ? `<p class="note"><a href="${esc(link.href)}">${esc(link.label)}</a></p>` : ""}</div>`);
 }
