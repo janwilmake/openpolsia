@@ -1,4 +1,5 @@
 import { Company, escapeHtml } from "../types";
+import { MARKDOWN_SCRIPT, MARKDOWN_CSS } from "./markdown";
 
 export function tasksPageHTML(company: Company) {
   const cId = escapeHtml(company.id);
@@ -234,8 +235,9 @@ export function tasksPageHTML(company: Company) {
     .task-msg-text .msg-label { color: #888; }
     .task-msg .msg-body {
       word-break: break-word;
-      white-space: pre-wrap;
+      font-size: 14px;
     }
+${MARKDOWN_CSS}
     .task-msg .msg-tool {
       font-weight: 600;
     }
@@ -472,7 +474,7 @@ export function tasksPageHTML(company: Company) {
             } else {
               html += '<div class="task-msg task-msg-text">'
                 + '<div class="msg-label">Assistant</div>'
-                + '<div class="msg-body">' + esc(msg.content) + '</div>'
+                + '<div class="msg-body rendered-md">' + renderMarkdown(msg.content) + '</div>'
                 + '</div>';
             }
           });
@@ -490,6 +492,7 @@ export function tasksPageHTML(company: Company) {
       });
     }
 
+${MARKDOWN_SCRIPT}
     function esc(s) {
       var d = document.createElement('div');
       d.textContent = s;
