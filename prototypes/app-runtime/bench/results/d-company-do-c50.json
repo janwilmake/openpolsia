@@ -1,0 +1,20 @@
+{
+  "name": "d-company-do-c50",
+  "url": "<runtime>/co/bench-co/t1",
+  "connections": 50,
+  "seconds": 20,
+  "responses": 12315,
+  "ok": 12315,
+  "rps": 615,
+  "okRps": 615,
+  "p50": 81.4,
+  "p95": 113,
+  "p99": 136.4,
+  "max": 559.9,
+  "codes": {
+    "200": 12315
+  },
+  "errors": 0,
+  "timeouts": 0,
+  "errorSamples": []
+}

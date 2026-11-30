@@ -1,0 +1,20 @@
+{
+  "name": "cal-edge",
+  "url": "<runtime>/s/t1",
+  "connections": 50,
+  "seconds": 5,
+  "responses": 7431,
+  "ok": 7431,
+  "rps": 1480,
+  "okRps": 1480,
+  "p50": 24.2,
+  "p95": 37.8,
+  "p99": 261.8,
+  "max": 503.2,
+  "codes": {
+    "200": 7431
+  },
+  "errors": 0,
+  "timeouts": 0,
+  "errorSamples": []
+}

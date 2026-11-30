@@ -1,0 +1,20 @@
+{
+  "name": "b-single-read-c200",
+  "url": "<runtime>/db/bench-co/t1/single/read",
+  "connections": 200,
+  "seconds": 20,
+  "responses": 24443,
+  "ok": 24443,
+  "rps": 1220,
+  "okRps": 1220,
+  "p50": 154.2,
+  "p95": 214.9,
+  "p99": 238.5,
+  "max": 1837.2,
+  "codes": {
+    "200": 24443
+  },
+  "errors": 0,
+  "timeouts": 0,
+  "errorSamples": []
+}

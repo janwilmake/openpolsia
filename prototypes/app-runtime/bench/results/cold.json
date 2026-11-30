@@ -1,0 +1,72 @@
+{
+  "baseline": {
+    "n": 20,
+    "clientP50": 23.5,
+    "clientP95": 72.3,
+    "serverP50": 0,
+    "serverP95": 0,
+    "loaderCallbackRan": 0,
+    "codeMsP50": 0,
+    "non200": 0
+  },
+  "edgeWarm": {
+    "n": 20,
+    "clientP50": 25.6,
+    "clientP95": 39,
+    "serverP50": 0,
+    "serverP95": 14,
+    "loaderCallbackRan": 0,
+    "codeMsP50": 0,
+    "non200": 0
+  },
+  "edgeColdNewCodeId": {
+    "n": 20,
+    "clientP50": 47.3,
+    "clientP95": 74.9,
+    "serverP50": 21,
+    "serverP95": 42,
+    "loaderCallbackRan": 20,
+    "codeMsP50": 7,
+    "non200": 0
+  },
+  "dbWarm": {
+    "n": 20,
+    "clientP50": 43,
+    "clientP95": 96.6,
+    "serverP50": 20,
+    "serverP95": 23,
+    "loaderCallbackRan": 0,
+    "codeMsP50": 0,
+    "non200": 0
+  },
+  "dbNewObjectSameCode": {
+    "n": 20,
+    "clientP50": 295.5,
+    "clientP95": 380.4,
+    "serverP50": 273,
+    "serverP95": 358,
+    "loaderCallbackRan": 18,
+    "codeMsP50": 7,
+    "non200": 0
+  },
+  "companyWarm": {
+    "n": 20,
+    "clientP50": 33.2,
+    "clientP95": 272.9,
+    "serverP50": 10,
+    "serverP95": 248,
+    "loaderCallbackRan": 1,
+    "codeMsP50": 0,
+    "non200": 0
+  },
+  "companyNewCodeId": {
+    "n": 20,
+    "clientP50": 48.3,
+    "clientP95": 62,
+    "serverP50": 25,
+    "serverP95": 40,
+    "loaderCallbackRan": 20,
+    "codeMsP50": 7,
+    "non200": 0
+  }
+}

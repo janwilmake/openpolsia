@@ -1,0 +1,20 @@
+{
+  "name": "cal-baseline",
+  "url": "<baseline>/",
+  "connections": 50,
+  "seconds": 5,
+  "responses": 6349,
+  "ok": 6349,
+  "rps": 1264,
+  "okRps": 1264,
+  "p50": 22.9,
+  "p95": 183.1,
+  "p99": 285.3,
+  "max": 496.5,
+  "codes": {
+    "200": 6349
+  },
+  "errors": 0,
+  "timeouts": 0,
+  "errorSamples": []
+}

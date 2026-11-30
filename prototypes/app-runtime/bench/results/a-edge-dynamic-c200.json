@@ -1,0 +1,20 @@
+{
+  "name": "a-edge-dynamic-c200",
+  "url": "<runtime>/s/t1",
+  "connections": 200,
+  "seconds": 20,
+  "responses": 86202,
+  "ok": 86202,
+  "rps": 4302,
+  "okRps": 4302,
+  "p50": 41.9,
+  "p95": 52.8,
+  "p99": 85.8,
+  "max": 3143.5,
+  "codes": {
+    "200": 86202
+  },
+  "errors": 0,
+  "timeouts": 0,
+  "errorSamples": []
+}

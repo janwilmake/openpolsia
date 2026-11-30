@@ -1,0 +1,20 @@
+{
+  "name": "b-single-write-c400",
+  "url": "<runtime>/db/bench-co/t1/single/write",
+  "connections": 400,
+  "seconds": 20.1,
+  "responses": 22191,
+  "ok": 22191,
+  "rps": 1105,
+  "okRps": 1105,
+  "p50": 274.5,
+  "p95": 755.2,
+  "p99": 3662.5,
+  "max": 17406,
+  "codes": {
+    "200": 22191
+  },
+  "errors": 77,
+  "timeouts": 0,
+  "errorSamples": []
+}

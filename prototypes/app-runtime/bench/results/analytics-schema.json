@@ -1,0 +1,282 @@
+{
+  "durableObjectsInvocationsAdaptiveGroups": {
+    "avg": [
+      "sampleInterval"
+    ],
+    "confidence": [
+      "level",
+      "sum"
+    ],
+    "dimensions": [
+      "coloCode",
+      "date",
+      "datetime",
+      "datetimeFifteenMinutes",
+      "datetimeFiveMinutes",
+      "datetimeHour",
+      "datetimeMinute",
+      "datetimeSixHours",
+      "environmentName",
+      "isPreview",
+      "name",
+      "namespaceId",
+      "objectId",
+      "previewSlug",
+      "scriptName",
+      "scriptVersion",
+      "status",
+      "type"
+    ],
+    "max": [
+      "datetime",
+      "responseBodySize",
+      "wallTime"
+    ],
+    "min": [
+      "responseBodySize",
+      "wallTime"
+    ],
+    "quantiles": [
+      "cpuTimeP25",
+      "cpuTimeP50",
+      "cpuTimeP75",
+      "cpuTimeP90",
+      "cpuTimeP95",
+      "cpuTimeP99",
+      "cpuTimeP999",
+      "responseBodySizeP25",
+      "responseBodySizeP50",
+      "responseBodySizeP75",
+      "responseBodySizeP90",
+      "responseBodySizeP95",
+      "responseBodySizeP99",
+      "responseBodySizeP999",
+      "wallTimeP25",
+      "wallTimeP50",
+      "wallTimeP75",
+      "wallTimeP90",
+      "wallTimeP95",
+      "wallTimeP99",
+      "wallTimeP999"
+    ],
+    "sum": [
+      "errors",
+      "requests",
+      "responseBodySize",
+      "wallTime"
+    ]
+  },
+  "durableObjectsPeriodicGroups": {
+    "avg": [
+      "sampleInterval"
+    ],
+    "confidence": [
+      "count",
+      "level",
+      "sum"
+    ],
+    "count": "uint64",
+    "dimensions": [
+      "actorMemoryMb",
+      "coloCode",
+      "date",
+      "datetime",
+      "datetimeFifteenMinutes",
+      "datetimeFiveMinutes",
+      "datetimeHour",
+      "datetimeMinute",
+      "datetimeSixHours",
+      "name",
+      "namespaceId",
+      "objectId"
+    ],
+    "max": [
+      "activeWebsocketConnections",
+      "memoryUsageBytes"
+    ],
+    "quantiles": [
+      "memoryUsageBytesP25",
+      "memoryUsageBytesP50",
+      "memoryUsageBytesP75",
+      "memoryUsageBytesP90",
+      "memoryUsageBytesP95",
+      "memoryUsageBytesP99",
+      "memoryUsageBytesP999"
+    ],
+    "sum": [
+      "activeTime",
+      "cpuTime",
+      "duration",
+      "exceededCpuErrors",
+      "exceededMemoryErrors",
+      "fatalInternalErrors",
+      "inboundWebsocketMsgCount",
+      "outboundWebsocketMsgCount",
+      "rowsRead",
+      "rowsWritten",
+      "storageDeletes",
+      "storageReadUnits",
+      "storageWriteUnits",
+      "subrequests"
+    ]
+  },
+  "durableObjectsStorageGroups": {
+    "dimensions": [
+      "date",
+      "datetime",
+      "datetimeFifteenMinutes",
+      "datetimeFiveMinutes",
+      "datetimeHour",
+      "datetimeMinute",
+      "namespaceIds"
+    ],
+    "max": [
+      "storedBytes"
+    ]
+  },
+  "durableObjectsSqlStorageGroups": {
+    "dimensions": [
+      "date",
+      "datetime",
+      "datetimeFifteenMinutes",
+      "datetimeFiveMinutes",
+      "datetimeHour",
+      "datetimeMinute",
+      "datetimeSixHours",
+      "namespaceId"
+    ],
+    "max": [
+      "storedBytes"
+    ]
+  },
+  "workersInvocationsAdaptive": {
+    "avg": [
+      "sampleInterval"
+    ],
+    "confidence": [
+      "level",
+      "sum"
+    ],
+    "dimensions": [
+      "cacheStatus",
+      "coloCode",
+      "date",
+      "datetime",
+      "datetimeFifteenMinutes",
+      "datetimeFiveMinutes",
+      "datetimeHour",
+      "datetimeMinute",
+      "datetimeSixHours",
+      "dispatchNamespaceName",
+      "environmentName",
+      "eventType",
+      "httpResponseStatus",
+      "isDispatcher",
+      "isPreview",
+      "previewSlug",
+      "scriptName",
+      "scriptTag",
+      "scriptVersion",
+      "status",
+      "usageModel"
+    ],
+    "max": [
+      "cpuTime",
+      "duration",
+      "gcTimeUs",
+      "memoryUsageBytes",
+      "requestDuration",
+      "responseBodySize",
+      "startupCpuTimeUs",
+      "wallTime",
+      "wasmMemoryBytes"
+    ],
+    "min": [
+      "cpuTime",
+      "duration",
+      "requestDuration",
+      "responseBodySize",
+      "wallTime"
+    ],
+    "quantiles": [
+      "cpuTimeP25",
+      "cpuTimeP50",
+      "cpuTimeP75",
+      "cpuTimeP90",
+      "cpuTimeP95",
+      "cpuTimeP99",
+      "cpuTimeP999",
+      "durationP25",
+      "durationP50",
+      "durationP75",
+      "durationP90",
+      "durationP95",
+      "durationP99",
+      "durationP999",
+      "gcTimeUsP25",
+      "gcTimeUsP50",
+      "gcTimeUsP75",
+      "gcTimeUsP90",
+      "gcTimeUsP95",
+      "gcTimeUsP99",
+      "gcTimeUsP999",
+      "memoryUsageBytesP25",
+      "memoryUsageBytesP50",
+      "memoryUsageBytesP75",
+      "memoryUsageBytesP90",
+      "memoryUsageBytesP95",
+      "memoryUsageBytesP99",
+      "memoryUsageBytesP999",
+      "requestDurationP25",
+      "requestDurationP50",
+      "requestDurationP75",
+      "requestDurationP90",
+      "requestDurationP95",
+      "requestDurationP99",
+      "requestDurationP999",
+      "responseBodySizeP25",
+      "responseBodySizeP50",
+      "responseBodySizeP75",
+      "responseBodySizeP90",
+      "responseBodySizeP95",
+      "responseBodySizeP99",
+      "responseBodySizeP999",
+      "startupCpuTimeUsP25",
+      "startupCpuTimeUsP50",
+      "startupCpuTimeUsP75",
+      "startupCpuTimeUsP90",
+      "startupCpuTimeUsP95",
+      "startupCpuTimeUsP99",
+      "startupCpuTimeUsP999",
+      "wallTimeP25",
+      "wallTimeP50",
+      "wallTimeP75",
+      "wallTimeP90",
+      "wallTimeP95",
+      "wallTimeP99",
+      "wallTimeP999",
+      "wasmMemoryBytesP25",
+      "wasmMemoryBytesP50",
+      "wasmMemoryBytesP75",
+      "wasmMemoryBytesP90",
+      "wasmMemoryBytesP95",
+      "wasmMemoryBytesP99",
+      "wasmMemoryBytesP999"
+    ],
+    "sum": [
+      "clientDisconnects",
+      "cpuTimeUs",
+      "duration",
+      "errors",
+      "fullGcCount",
+      "gcTimeUs",
+      "requestDuration",
+      "requests",
+      "responseBodySize",
+      "startupCpuTimeUs",
+      "subrequests",
+      "wallTime"
+    ]
+  },
+  "workerLoadersAdaptiveGroups": "not in schema"
+}

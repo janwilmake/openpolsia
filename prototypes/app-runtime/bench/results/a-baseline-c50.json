@@ -1,0 +1,20 @@
+{
+  "name": "a-baseline-c50",
+  "url": "<baseline>/",
+  "connections": 50,
+  "seconds": 20,
+  "responses": 40311,
+  "ok": 40311,
+  "rps": 2013,
+  "okRps": 2013,
+  "p50": 23.3,
+  "p95": 28.8,
+  "p99": 41.8,
+  "max": 465,
+  "codes": {
+    "200": 40311
+  },
+  "errors": 0,
+  "timeouts": 0,
+  "errorSamples": []
+}

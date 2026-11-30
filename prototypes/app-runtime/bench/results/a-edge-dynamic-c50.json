@@ -1,0 +1,20 @@
+{
+  "name": "a-edge-dynamic-c50",
+  "url": "<runtime>/s/t1",
+  "connections": 50,
+  "seconds": 20,
+  "responses": 38798,
+  "ok": 38798,
+  "rps": 1939,
+  "okRps": 1939,
+  "p50": 24.4,
+  "p95": 31.4,
+  "p99": 43.3,
+  "max": 454.3,
+  "codes": {
+    "200": 38798
+  },
+  "errors": 0,
+  "timeouts": 0,
+  "errorSamples": []
+}
