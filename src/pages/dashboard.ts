@@ -117,8 +117,8 @@ export function dashboardHTML(
         subscribed: isSubscribed
       }
     : null;
-  // Layout, four columns: left panel (tabs) | Needs you + Email | Apps
-  // (the website first), Code, Business, Secrets | chat. The browser
+  // Layout, four columns: left panel (tabs) | Needs you + Email | Business,
+  // Apps (the website first), Code, Secrets | chat. The browser
   // re-renders the panes, #needs-you-box, #email-box and #cards-box in
   // refreshDashboard() (keep both in sync); #secrets-box only after its own
   // save or delete, so a key being typed survives the live updates.
@@ -131,8 +131,7 @@ export function dashboardHTML(
       <div class="mid-box" id="email-box">${emailBoxHTML(companyData.emails, selectedCompany.id)}</div>
     </main>
     <section class="apps-col" id="apps-col" aria-label="Apps">
-      <div class="mid-box" id="cards-box">${appsColumnHTML(appsInput!)}
-              ${reposHTML(companyData.repos)}
+      <div class="mid-box" id="cards-box">
               ${billing && !billing.hasActiveSubscription ? `
               <div class="section billing-card">
                 <h3>Business</h3>
@@ -156,6 +155,8 @@ export function dashboardHTML(
                   </div>
                 </div>
               </div>` : ''}
+              ${appsColumnHTML(appsInput!)}
+              ${reposHTML(companyData.repos)}
       </div>
       <div class="mid-box" id="secrets-box">${secretsHTML(companyData.secrets)}</div>
     </section>`
@@ -1223,7 +1224,7 @@ ${SIDE_PANEL_SCRIPT}
             APPS_STATE.signups = data.signups || {};
             if (data.customDomains) APPS_STATE.domains = data.customDomains;
             if (typeof data.domainCloudflare === 'boolean') APPS_STATE.cloudflare = data.domainCloudflare;
-            cards.innerHTML = renderAppsColumn(appsInput()) + renderRepos(data.repos) + billingCardHtml;
+            cards.innerHTML = billingCardHtml + renderAppsColumn(appsInput()) + renderRepos(data.repos);
             paintLocalTimes(cards);
             mountAnalyticsPanels(cards);
           }
