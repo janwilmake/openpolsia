@@ -736,9 +736,14 @@ export default {
       return;
     }
     const mail = await fromCloudflare(message);
-    const r = await handleInboundMail(env, company, mail);
-    // Which authentication headers Email Routing writes (no addresses):
-    // the founder check trusts the topmost Authentication-Results
-    console.log(`inbound auth shape [${mail.authShape}] founder=${r.fromFounder} used=${mail.authUsed}`);
+    let founder: boolean | "error" = "error";
+    try {
+      founder = (await handleInboundMail(env, company, mail)).fromFounder;
+    } finally {
+      // Which authentication headers Email Routing writes (no addresses,
+      // only whether each is by mx.cloudflare.net): the founder check needs
+      // the topmost Authentication-Results and ARC-Authentication-Results
+      console.log(`inbound auth shape [${mail.authShape}] founder=${founder} used=ar+arc`);
+    }
   }
 };

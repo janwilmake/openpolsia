@@ -29,5 +29,7 @@ CREATE TABLE IF NOT EXISTS mail_inbound_seen (
 CREATE TABLE IF NOT EXISTS mail_domain_orphan (
   resend_domain_id TEXT PRIMARY KEY,
   domain TEXT NOT NULL,
-  created_at TEXT NOT NULL
+  created_at TEXT NOT NULL,
+  attempts INTEGER NOT NULL DEFAULT 0,  -- failed deletes so far (an alert at 50)
+  last_tried_at TEXT                    -- the cron tries the least recently tried first
 );

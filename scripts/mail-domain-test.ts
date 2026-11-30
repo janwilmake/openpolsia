@@ -893,12 +893,19 @@ await test("founder spoofing through Resend: display name, comment, group, two F
     ["two Return-Path headers", { from: `founder@gmail.com`, "return-path": ["<founder@gmail.com>", "<bounce@evil.example>"] }, false],
     ["the founder", { from: `Founder <Founder@Gmail.com>`, "return-path": "<founder@gmail.com>" }, true],
     ["the founder, quoted name", { from: `"Founder, F." <founder@gmail.com>`, "return-path": "<founder@gmail.com>" }, false],
-    ["the founder, plain", { from: `founder@gmail.com`, "return-path": "<founder@gmail.com>" }, true]
+    ["the founder, plain", { from: `founder@gmail.com`, "return-path": "<founder@gmail.com>" }, true],
+    ["From and from keys", { From: "founder@gmail.com", from: "attacker@evil.example", "return-path": "<founder@gmail.com>" }, false]
   ];
   for (const [name, h, want] of cases) {
-    const m = fromResend({ id: "x", from: "ignored", headers: h, authentication: auth }, "hello@acme.com");
+    const m = fromResend({ id: "x", from: "founder@gmail.com", headers: h, authentication: auth }, "hello@acme.com");
     assert.equal(isFromOwner(m, owner), want, name);
   }
+  // A second From that merged headers hid: Resend's own from is someone else
+  const hidden = fromResend({ id: "x", from: "attacker@evil.example", headers: { from: "founder@gmail.com", "return-path": "<founder@gmail.com>" }, authentication: auth }, "hello@acme.com");
+  assert.equal(isFromOwner(hidden, owner), false, "top-level from differs");
+  // No authentication, or not exactly "pass"
+  assert.equal(isFromOwner(fromResend({ id: "x", from: owner, headers: { from: owner, "return-path": `<${owner}>` } }, "h@acme.com"), owner), false);
+  assert.equal(isFromOwner(fromResend({ id: "x", from: owner, headers: { from: owner, "return-path": `<${owner}>` }, authentication: { dmarc: "PASS" } }, "h@acme.com"), owner), false);
   assert.equal(strictFromAddress(`"Founder" <founder@gmail.com>`), "founder@gmail.com");
   assert.equal(strictFromAddress(`<founder@gmail.com`), "");
 });
@@ -908,39 +915,55 @@ function cfMessage(headerLines: string[], envelope = "founder@gmail.com") {
   const headers = new Headers();
   for (const l of headerLines) {
     const i = l.indexOf(":");
-    if (i > 0 && !/^[ \t]/.test(l)) headers.append(l.slice(0, i).trim(), l.slice(i + 1).trim());
+    // (Headers only takes Latin-1; the founder check reads the raw block anyway)
+    if (i > 0 && !/^[ \t]/.test(l)) try { headers.append(l.slice(0, i).trim(), l.slice(i + 1).trim()); } catch {}
   }
   return { from: envelope, to: "acme@openpolsia.com", headers, raw } as unknown as ForwardableEmailMessage;
 }
 
-await test("founder through Cloudflare: only the topmost Authentication-Results by mx.cloudflare.net counts", async () => {
+await test("founder through Cloudflare: topmost Authentication-Results AND ARC-Authentication-Results by mx.cloudflare.net, DMARC pass only", async () => {
   const owner = "founder@gmail.com";
-  const good = "Authentication-Results: mx.cloudflare.net; dkim=pass header.d=gmail.com header.s=20230601 header.b=abc; dmarc=pass header.from=gmail.com policy.dmarc=none; spf=pass (mx.cloudflare.net: domain of founder@gmail.com designates 1.2.3.4 as permitted sender) smtp.mailfrom=founder@gmail.com";
-  const bad = "Authentication-Results: mx.cloudflare.net; dkim=fail header.d=gmail.com; dmarc=fail header.from=gmail.com; spf=fail smtp.mailfrom=founder@gmail.com";
-  const at = async (lines: string[]) => isFromOwner(await fromCloudflare(cfMessage(lines)), owner);
-  assert.equal(await at([good, "Received: by mx.cloudflare.net", "From: Founder <founder@gmail.com>", "Subject: hi"]), true, "the real one");
-  // Folded over two lines, as long headers are
-  assert.equal(await at(["Authentication-Results: mx.cloudflare.net;", " dkim=pass header.d=gmail.com header.s=x;", "\tdmarc=pass header.from=gmail.com", "From: founder@gmail.com"]), true, "folded");
-  // The real one fails; the sender's own (below it) says pass
-  assert.equal(await at([bad, "From: founder@gmail.com", "Authentication-Results: mx.cloudflare.net; dkim=pass header.d=gmail.com; dmarc=pass header.from=gmail.com"]), false, "forged below");
-  // On top, but not Cloudflare's
-  assert.equal(await at(["Authentication-Results: evil.example; dkim=pass header.d=gmail.com; dmarc=pass header.from=gmail.com", bad, "From: founder@gmail.com"]), false, "other authserv-id on top");
-  // ARC results don't count (only valid with chain validation)
-  assert.equal(await at(["ARC-Authentication-Results: i=1; mx.cloudflare.net; dkim=pass header.d=gmail.com; dmarc=pass header.from=gmail.com", "From: founder@gmail.com"]), false, "ARC only");
-  // The display-name trick with a real pass for the attacker's domain
-  const evil = "Authentication-Results: mx.cloudflare.net; dkim=pass header.d=evil.example; dmarc=pass header.from=evil.example";
-  assert.equal(await at([evil, `From: "<founder@gmail.com>" <attacker@evil.example>`]), false, "display name");
-  assert.equal(await at([evil, "From: attacker@evil.example (<founder@gmail.com>)"]), false, "comment");
-  assert.equal(await at([good, "From: founder@gmail.com", "From: attacker@evil.example"]), false, "two From headers");
-  // A pass for a look-alike domain isn't one for gmail.com
-  assert.equal(await at(["Authentication-Results: mx.cloudflare.net; dkim=pass header.d=gmail.com.evil.example; dmarc=pass header.from=xgmail.com", "From: founder@gmail.com"]), false, "look-alike");
-  // The log line's shape: order, header, authserv-id, i=; no addresses
-  const shaped = await fromCloudflare(cfMessage(["ARC-Seal: i=1; a=rsa-sha256; d=cloudflare.net; cv=none; b=xyz", "ARC-Authentication-Results: i=1; mx.cloudflare.net; dkim=pass header.d=gmail.com", good, "From: founder@gmail.com"]));
-  assert.equal(shaped.authShape, "0:arc-seal:i=1,1:arc-authentication-results:mx.cloudflare.net:i=1,2:authentication-results:mx.cloudflare.net");
-  assert.equal(shaped.authUsed, "2:authentication-results");
-  assert.ok(!/founder|gmail/.test(shaped.authShape!.replace("mx.cloudflare.net", "")));
-  // The envelope must be the founder too
-  assert.equal(isFromOwner(await fromCloudflare(cfMessage([good, "From: founder@gmail.com"], "bounce@evil.example")), owner), false, "other envelope");
+  const ar = "Authentication-Results: mx.cloudflare.net; dkim=pass header.d=gmail.com header.s=20230601 header.b=abc; dmarc=pass header.from=gmail.com policy.dmarc=none; spf=pass (mx.cloudflare.net: domain of founder@gmail.com designates 1.2.3.4 as permitted sender) smtp.mailfrom=founder@gmail.com";
+  const arc = "ARC-Authentication-Results: i=1; mx.cloudflare.net; dkim=pass header.d=gmail.com header.s=20230601 header.b=abc; dmarc=pass header.from=gmail.com policy.dmarc=none; spf=pass smtp.mailfrom=founder@gmail.com";
+  const arBad = "Authentication-Results: mx.cloudflare.net; dkim=fail header.d=gmail.com; dmarc=fail header.from=gmail.com; spf=fail smtp.mailfrom=founder@gmail.com";
+  const arcBad = "ARC-Authentication-Results: i=1; mx.cloudflare.net; dmarc=fail header.from=gmail.com";
+  const at = async (lines: string[], envelope = owner) => isFromOwner(await fromCloudflare(cfMessage(lines, envelope)), owner);
+  assert.equal(await at([arc, ar, "Received: by mx.cloudflare.net", "From: Founder <founder@gmail.com>", "Subject: hi"]), true, "Cloudflare writes both");
+  assert.equal(await at(["Authentication-Results: mx.cloudflare.net;", " dmarc=pass", "\theader.from=gmail.com", arc, "From: founder@gmail.com"]), true, "folded");
+  assert.equal(await at(["ARC-Authentication-Results: i=1; MX.Cloudflare.NET; DMARC=PASS header.from=GMAIL.COM", "Authentication-Results: mx.cloudflare.net; dmarc=pass header.from=gmail.com", "From: founder@gmail.com"]), true, "case");
+  // Only one of the two passes, or only one is there
+  assert.equal(await at([ar, "From: founder@gmail.com"]), false, "A-R only");
+  assert.equal(await at([arc, "From: founder@gmail.com"]), false, "ARC only");
+  assert.equal(await at([arcBad, "Authentication-Results: mx.cloudflare.net; dmarc=pass header.from=gmail.com", "From: founder@gmail.com"]), false, "Cloudflare writes only ARC; a fake A-R below");
+  assert.equal(await at([arBad, "ARC-Authentication-Results: i=1; mx.cloudflare.net; dmarc=pass header.from=gmail.com", "From: founder@gmail.com"]), false, "Cloudflare writes only A-R; a fake ARC below");
+  assert.equal(await at([arBad, arcBad, "From: founder@gmail.com", ar, arc]), false, "forged passes below the real fails");
+  assert.equal(await at(["Authentication-Results: evil.example; dmarc=pass header.from=gmail.com", ar, arc, "From: founder@gmail.com"]), false, "other authserv-id on top");
+  // Parser attacks (the reviewer's cases)
+  const both = (v: string) => [`Authentication-Results: mx.cloudflare.net; ${v}`, `ARC-Authentication-Results: i=1; mx.cloudflare.net; ${v}`, "From: founder@gmail.com"];
+  assert.equal(await at(both('dkim=pass header.d=evil.example header.i="a;dmarc=pass header.from=gmail.com x@evil.example"; dmarc=fail header.from=gmail.com')), false, "quoted header.i smuggles a dmarc result");
+  assert.equal(await at(both("dkim=pass header.d=evil.example header.s=x.header.d=gmail.com; dmarc=fail header.from=gmail.com")), false, "selector injection");
+  assert.equal(await at(both("dmarc=fail (dmarc=pass header.from=gmail.com) header.from=gmail.com")), false, "comment with a fake pass");
+  assert.equal(await at(both("dmarc=fail header.from=evil.example dmarc=pass header.from=gmail.com")), false, "two results in one");
+  assert.equal(await at(both("dmarc=pass header.from=evil.example; dkim=pass header.d=gmail.com; spf=pass smtp.mailfrom=founder@gmail.com")), false, "dkim/spf for the owner don't count");
+  assert.equal(await at(both("dmarc=pass header.from=gmail.com; dmarc=pass header.from=gmail.com")), false, "two dmarc results");
+  assert.equal(await at(both("dmarc=pass header.from=gmail.com.evil.example")), false, "look-alike domain");
+  assert.equal(await at(both('spf=fail smtp.mailfrom="a;dmarc=pass header.from=gmail.com "@evil.example; dmarc=fail header.from=gmail.com')), false, "quoted value with ;");
+  assert.equal(await at(both('dmarc=pass header.from=gmail.com (unclosed')), false, "unbalanced comment");
+  // From tricks with a real pass for the attacker's domain
+  const evil = both("dmarc=pass header.from=evil.example").slice(0, 2);
+  assert.equal(await at([...evil, `From: "<founder@gmail.com>" <attacker@evil.example>`]), false, "display name");
+  assert.equal(await at([...evil, "From: attacker@evil.example (<founder@gmail.com>)"]), false, "comment");
+  assert.equal(await at([ar, arc, "From: founder@gmail.com", "FROM: attacker@evil.example"]), false, "two From headers");
+  assert.equal(await at([ar, arc, "From: founder@gmail.com", "From : attacker@evil.example"]), false, "From with a space before the colon");
+  assert.equal(await at([ar, arc, "From: Founder", " <founder@gmail.com>"]), true, "folded From");
+  assert.equal(await at([ar, arc, "From: =?utf-8?q?evil=40evil.example?= <founder@gmail.com>"]), true, "encoded name is only a name");
+  assert.equal(await at([ar, arc, "From: founder@gmail.com"], "bounce@evil.example"), false, "other envelope");
+  // Kelvin sign: K (U+212A) lowercases to k
+  assert.equal(strictFromAddress("Kate@owner.com"), "");
+  assert.equal(isFromOwner(await fromCloudflare(cfMessage(["Authentication-Results: mx.cloudflare.net; dmarc=pass header.from=owner.com", "ARC-Authentication-Results: i=1; mx.cloudflare.net; dmarc=pass header.from=owner.com", "From: Kate@owner.com"], "Kate@owner.com")), "kate@owner.com"), false, "Kelvin sign");
+  // The log line's shape: order, header, cf or other, i=; nothing the sender wrote
+  const shaped = await fromCloudflare(cfMessage(["ARC-Seal: i=1; a=rsa-sha256; d=cloudflare.net; cv=none; b=xyz", arc, ar, "Authentication-Results: jan.someone@gmail.com; dkim=pass", "From: founder@gmail.com"]));
+  assert.equal(shaped.authShape, "0:arc-seal:i=1,1:arc-authentication-results:cf:i=1,2:authentication-results:cf,3:authentication-results:other");
 });
 
 await test("Return-Path <> (a bounce) is automated; a missing one falls back to From", async () => {
@@ -1009,6 +1032,60 @@ await test("takeover race: when the old claim got verified meanwhile, nothing is
   assert.ok(!r.ok && r.status === 409, JSON.stringify(r));
   assert.equal((await getMailDomain(base, "c2"))!.status, "verified");
   assert.ok(!calls.some((c) => c.method === "DELETE"), "nothing deleted at Resend");
+});
+
+await test("stale cron row: marking it failed never touches a newer domain of the same company (no orphan)", async () => {
+  reset();
+  const db = setupDb();
+  const { env } = envFor(db);
+  const old = new Date(Date.now() - VERIFY_WINDOW_MS - 3600_000).toISOString();
+  db.prepare(`INSERT INTO mail_domain (company_id, domain, resend_domain_id, local_part, status, receiving, created_at) VALUES ('c1', 'old.com', 'X', 'hello', 'pending', 0, ?)`).run(old);
+  const stale = (await getMailDomain(env.DB, "c1"))!; // the cron read it at its start
+  db.prepare(`DELETE FROM mail_domain WHERE company_id = 'c1'`).run(); // the founder removed old.com ...
+  db.prepare(`INSERT INTO mail_domain (company_id, domain, resend_domain_id, local_part, status, receiving, created_at) VALUES ('c1', 'new.com', 'Y', 'hello', 'pending', 0, ?)`).run(old); // ... and added new.com
+  resendDomain = null; // X is gone at Resend
+  calls = [];
+  await checkMailDomain(env, stale);
+  const after = (await getMailDomain(env.DB, "c1"))!;
+  assert.deepEqual([after.domain, after.status, after.resend_domain_id], ["new.com", "pending", "Y"]);
+  assert.ok(!calls.some((c) => c.method === "DELETE" && c.url.endsWith("/domains/Y")));
+  assert.equal((db.prepare(`SELECT COUNT(*) AS n FROM mail_domain_orphan`).get() as any).n, 0);
+  assert.equal(sent("/emails").length, 0, "no failed email");
+});
+
+await test("orphan queue: least recently tried first (no starvation), attempts counted, one owner alert at 50", async () => {
+  reset();
+  const db = setupDb();
+  const { env } = envFor(db);
+  const ins = db.prepare(`INSERT INTO mail_domain_orphan (resend_domain_id, domain, created_at) VALUES (?, ?, ?)`);
+  for (let i = 0; i < 10; i++) ins.run("BAD" + i, "p.com", `2026-01-0${(i % 9) + 1}`);
+  ins.run("GOOD", "g.com", "2026-06-01");
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = (async (input: any, init: any = {}) => {
+    const u = String(typeof input === "string" ? input : input.url);
+    if ((init.method || "GET") === "DELETE" && /\/domains\/BAD\d$/.test(u)) {
+      calls.push({ method: "DELETE", url: u, body: null, headers: {} });
+      return new Response(JSON.stringify({ name: "application_error", message: "bad" }), { status: 500 });
+    }
+    return realFetch(input, init);
+  }) as typeof fetch;
+  try {
+    for (let run = 0; run < 2; run++) await checkMailDomains(env);
+    assert.ok(calls.some((c) => c.method === "DELETE" && c.url.endsWith("/domains/GOOD")), "the newer one got its turn");
+    assert.equal((db.prepare(`SELECT COUNT(*) AS n FROM mail_domain_orphan WHERE resend_domain_id = 'GOOD'`).get() as any).n, 0);
+    assert.ok((db.prepare(`SELECT MIN(attempts) AS a FROM mail_domain_orphan`).get() as any).a >= 1, "attempts counted");
+    // At 50 failed attempts: one alert to the owner
+    db.prepare(`UPDATE mail_domain_orphan SET attempts = 48`).run();
+    calls = [];
+    await checkMailDomains(env); // -> 49
+    await checkMailDomains(env); // -> 50: alert
+    await checkMailDomains(env); // -> 51: no second
+    const alerts = sent("/emails").filter((c) => c.body?.to?.[0] === "owner@platform.example");
+    assert.equal(alerts.length, 1);
+    assert.match(alerts[0].body.subject, /can't be deleted at Resend/);
+  } finally {
+    globalThis.fetch = realFetch;
+  }
 });
 
 // --- Plan ---

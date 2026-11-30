@@ -13,10 +13,21 @@
 //    answers right away). Strict, and when in doubt it's not the founder:
 //    exactly one From header that is exactly "addr" or "Name <addr>" (no
 //    address, quote, comment, group or list in the name), the envelope
-//    sender the same address, and the sender authenticated for the owner's
-//    domain: through Cloudflare by the topmost Authentication-Results
-//    header only, written by mx.cloudflare.net (a sender can add its own
-//    below it; ARC results are ignored); through Resend by DMARC pass.
+//    sender the same address (Resend: its top-level from too), and DMARC
+//    pass for exactly the owner's domain. Through Resend: its own dmarc
+//    result. Through Cloudflare (cloudflareFounderAuth): BOTH the topmost
+//    Authentication-Results and the topmost ARC-Authentication-Results must
+//    be by mx.cloudflare.net and say exactly one dmarc=pass with header.from
+//    the owner's domain (parsed per RFC 8601, quotes and comments aware).
+//    Cloudflare's MX prepends its headers, so the topmost of a kind is its
+//    own whenever it writes that kind; a sender can only add headers below.
+//    If Cloudflare writes only one of the two kinds, the sender's forged
+//    other one would be topmost of its kind, but both must agree, and the
+//    real one says what Cloudflare saw. Residual case: if Cloudflare writes
+//    neither, a sender could forge both; the "inbound auth shape" log line
+//    (worker.ts) shows what it writes. Founders whose domain has no DMARC
+//    record (through Resend also p=none, which it reports as "gray") can't
+//    give instructions by email; their mail is an ordinary inbox email.
 // 3. Automated mail (auto-replies, bounces, lists, and the company's own
 //    addresses: <slug>@openpolsia.com and its own-domain address) is never
 //    answered and never waits for a reply, so nothing can loop.
@@ -63,16 +74,17 @@ export interface InboundMail {
   headers: HeaderGetter;
   messageId: string;
   references: string;
-  /** Cloudflare: the topmost Authentication-Results header (the one its MX
-   *  added on top; anything below may come from the sender) */
-  authResults?: string | null;
+  /** Cloudflare: the topmost Authentication-Results and the topmost
+   *  ARC-Authentication-Results (its MX adds them on top; anything below
+   *  may come from the sender) */
+  cloudflareAuth?: { ar: string | null; arc: string | null };
   /** Cloudflare: where the authentication headers are (no addresses), for
    *  the "inbound auth shape" log line (authShape) */
   authShape?: string;
-  /** Cloudflare: "<index>:authentication-results" of the header the founder check read, or "none" */
-  authUsed?: string;
   /** Resend: SPF / DKIM / DMARC as its receiving server computed them */
   authentication?: { spf?: string | null; dkim?: string | null; dmarc?: string | null } | null;
+  /** Resend: its own top-level from (must be the founder too) */
+  resendFrom?: string;
 }
 
 /** The authserv-id of Cloudflare Email Routing's MX in its authentication
@@ -87,7 +99,8 @@ const LOCAL_DOMAIN = "[^\\s@<>()\\[\\],:;\"\\\\]+@[^\\s@<>()\\[\\],:;\"\\\\]+";
  *  comment holding an address, a group, a list: not trusted). */
 export function strictFromAddress(value: unknown): string {
   const v = typeof value === "string" ? value.trim() : "";
-  if (!v || v.length > 400) return "";
+  // Printable ASCII only (a Kelvin sign K lowercases to k, and so on)
+  if (!v || v.length > 400 || !/^[\x20-\x7e]+$/.test(v)) return "";
   let m = v.match(new RegExp(`^<?(${LOCAL_DOMAIN})>?$`));
   if (m && (v.startsWith("<") === v.endsWith(">"))) return m[1].toLowerCase();
   m = v.match(new RegExp(`^(?:"([^"@<>(),:;\\\\]*)"|([^"@<>(),:;\\\\]*?))\\s*<(${LOCAL_DOMAIN})>$`));
@@ -99,6 +112,7 @@ export function strictFromAddress(value: unknown): string {
 export function envelopeAddress(value: unknown): string | null {
   const v = typeof value === "string" ? value.trim() : "";
   if (/^<\s*>$/.test(v)) return "";
+  if (!/^[\x20-\x7e]+$/.test(v)) return null;
   const m = v.match(new RegExp(`^<?(${LOCAL_DOMAIN})>?$`));
   return m && v.startsWith("<") === v.endsWith(">") ? m[1].toLowerCase() : null;
 }
@@ -121,8 +135,9 @@ export function rawHeaders(raw: string): [string, string][] {
 
 /** The order and authors of the top 5 Authentication-Results /
  *  ARC-Authentication-Results / ARC-Seal headers, compact and without
- *  addresses: "index:name:authserv-id:i=N". Logged on the Cloudflare path
- *  to see what Email Routing really writes (see CLOUDFLARE_AUTHSERV_ID). */
+ *  anything the sender wrote: "index:name:cf|other:i=N" (cf: the authserv-id
+ *  is mx.cloudflare.net). Logged on the Cloudflare path to see what Email
+ *  Routing really writes (see cloudflareFounderAuth). */
 export function authShape(block: [string, string][]): string {
   const clean = (x: string) => x.toLowerCase().replace(/[^a-z0-9.=-]/g, "").slice(0, 60);
   const out: string[] = [];
@@ -131,45 +146,108 @@ export function authShape(block: [string, string][]): string {
     const parts = value.split(";").map((p) => p.trim());
     const i = parts.find((p) => /^i=\d+$/i.test(p));
     const id = name === "arc-seal" ? "" : (name === "authentication-results" ? parts[0] : parts.find((p) => p && !/^i=/i.test(p)) || "").split(/\s+/)[0];
-    out.push([index, name, clean(id || ""), i ? clean(i) : ""].filter((x) => x !== "").join(":"));
+    const who = name === "arc-seal" ? "" : (id || "").toLowerCase() === CLOUDFLARE_AUTHSERV_ID ? "cf" : "other";
+    out.push([index, name, who, i ? clean(i) : ""].filter((x) => x !== "").join(":"));
   });
   return out.join(",") || "none";
 }
 
-/** One Authentication-Results value passes for `domain` only when it was
- *  written by Cloudflare's MX and, in it, DMARC passed for header.from of
- *  that domain, or DKIM (header.d / header.i) or SPF (smtp.mailfrom) passed
- *  for that domain. Comments in parentheses are ignored. */
-export function cloudflareAuthPasses(value: string | null | undefined, domain: string): boolean {
+/** An Authentication-Results value (RFC 8601): the authserv-id and each
+ *  result as { method, result, props }. Quoted strings stay whole (a ";" in
+ *  them doesn't start a result), comments are dropped. null when it can't
+ *  be read (unbalanced quotes or parentheses, a result that isn't
+ *  method=result): then nothing in it counts. */
+export function parseAuthResults(value: string): { id: string; results: { method: string; result: string; props: Map<string, string[]> }[] } | null {
+  const toks: string[] = [];
+  let cur = "";
+  let depth = 0;
+  let quoted = false;
+  for (let i = 0; i < value.length; i++) {
+    const c = value[i];
+    if (quoted) {
+      if (c === "\\") cur += value[++i] ?? "";
+      else if (c === '"') quoted = false;
+      else cur += c;
+      continue;
+    }
+    if (depth) {
+      if (c === "\\") i++;
+      else if (c === "(") depth++;
+      else if (c === ")") depth--;
+      continue;
+    }
+    if (c === '"') quoted = true;
+    else if (c === "(") {
+      depth++;
+      if (cur) toks.push(cur);
+      cur = "";
+    } else if (c === ";") {
+      if (cur) toks.push(cur);
+      toks.push(";");
+      cur = "";
+    } else if (/\s/.test(c)) {
+      if (cur) toks.push(cur);
+      cur = "";
+    } else cur += c;
+  }
+  if (quoted || depth) return null;
+  if (cur) toks.push(cur);
+  const groups: string[][] = [[]];
+  for (const t of toks) {
+    if (t === ";") groups.push([]);
+    else groups[groups.length - 1].push(t);
+  }
+  const [head, ...rest] = groups;
+  const results: { method: string; result: string; props: Map<string, string[]> }[] = [];
+  for (const g of rest) {
+    if (!g.length) continue;
+    const m = g[0].toLowerCase().match(/^([a-z0-9-]+)=([a-z0-9-]+)$/);
+    if (!m) return null;
+    const props = new Map<string, string[]>();
+    for (const t of g.slice(1)) {
+      const e = t.indexOf("=");
+      if (e < 1) continue;
+      const k = t.slice(0, e).toLowerCase();
+      props.set(k, [...(props.get(k) || []), t.slice(e + 1).toLowerCase()]);
+    }
+    results.push({ method: m[1], result: m[2], props });
+  }
+  return { id: (head[0] || "").toLowerCase(), results };
+}
+
+/** One Cloudflare authentication results value passes for `domain`: by
+ *  mx.cloudflare.net, exactly one dmarc result, "pass", and its header.from
+ *  exactly the domain. ARC: the leading "i=N;" is its instance, not a result. */
+export function cloudflareDmarcPasses(value: string | null | undefined, domain: string, arc = false): boolean {
   if (!value || !domain) return false;
-  let v = value.toLowerCase();
-  for (let i = 0; i < 3; i++) v = v.replace(/\([^()]*\)/g, " ");
-  const parts = v.split(";").map((x) => x.trim());
-  if ((parts[0] || "").split(/\s+/)[0] !== CLOUDFLARE_AUTHSERV_ID) return false;
-  const esc = domain.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  const end = "(?=\\s|$)";
-  return parts.slice(1).some(
-    (r) =>
-      new RegExp(`^dmarc=pass\\b.*\\bheader\\.from=${esc}${end}`).test(r) ||
-      new RegExp(`^dkim=pass\\b.*\\bheader\\.(?:d=${esc}|i=[^\\s@]*@${esc})${end}`).test(r) ||
-      new RegExp(`^spf=pass\\b.*\\bsmtp\\.mailfrom=[^\\s@]*@${esc}${end}`).test(r)
-  );
+  const v = arc ? value.replace(/^\s*i=\d+\s*;/i, "") : value;
+  const p = parseAuthResults(v);
+  if (!p || p.id !== CLOUDFLARE_AUTHSERV_ID) return false;
+  const dmarc = p.results.filter((r) => r.method === "dmarc");
+  const from = dmarc[0]?.props.get("header.from") || [];
+  return dmarc.length === 1 && dmarc[0].result === "pass" && from.length === 1 && from[0] === domain.toLowerCase();
+}
+
+/** The Cloudflare path's proof: both the topmost Authentication-Results and
+ *  the topmost ARC-Authentication-Results pass (see the top of this file). */
+export function cloudflareFounderAuth(auth: { ar: string | null; arc: string | null } | undefined, domain: string): boolean {
+  return !!auth && cloudflareDmarcPasses(auth.ar, domain) && cloudflareDmarcPasses(auth.arc, domain, true);
 }
 
 /** True only when an inbound email really comes from the founder (see the
  *  top of this file): exactly one strict From header and the envelope
- *  sender both exactly the owner's address, and authenticated for the
- *  owner's domain. Resend: DMARC pass (its spf and dkim results don't say
- *  for which domain they passed). Cloudflare: the topmost
- *  Authentication-Results, by mx.cloudflare.net (cloudflareAuthPasses).
- *  Anything else (also a founder's domain without a DMARC policy, through
- *  Resend) is a normal, untrusted email. */
-export function isFromOwner(mail: Pick<InboundMail, "fromHeaders" | "envelopeFrom" | "authResults" | "authentication">, ownerEmail: string): boolean {
+ *  sender both exactly the owner's address (Resend: its top-level from
+ *  too, so a second From can't hide in merged headers), and DMARC pass for
+ *  the owner's domain. Anything else is a normal, untrusted email. */
+export function isFromOwner(
+  mail: Pick<InboundMail, "fromHeaders" | "envelopeFrom" | "cloudflareAuth" | "authentication" | "resendFrom">,
+  ownerEmail: string
+): boolean {
   const owner = ownerEmail.trim().toLowerCase();
   if (!owner || mail.fromHeaders.length !== 1) return false;
   if (strictFromAddress(mail.fromHeaders[0]) !== owner || (mail.envelopeFrom || "").toLowerCase() !== owner) return false;
-  if (mail.authentication !== undefined) return mail.authentication?.dmarc === "pass";
-  return cloudflareAuthPasses(mail.authResults, owner.split("@")[1]);
+  if (mail.authentication !== undefined) return strictFromAddress(mail.resendFrom) === owner && mail.authentication?.dmarc === "pass";
+  return cloudflareFounderAuth(mail.cloudflareAuth, owner.split("@")[1]);
 }
 
 /** The company's own addresses: <slug>@openpolsia.com, and the one on its
@@ -232,7 +310,9 @@ export async function handleInboundMail(
     // A chat turn, answered by email in the same thread. Drop the quoted
     // earlier conversation.
     const fresh = body.split(/\r?\n(?:On .{5,200} wrote:|-{2,} ?Original Message|>)/)[0].trim().slice(0, 4000) || body.slice(0, 4000);
-    // A failed lookup only means "not inactive": a throw would make Resend retry and store it twice
+    // A failed lookup counts as active (fail open on billing: the turn may
+    // run once for an inactive company, which is acceptable); a throw would
+    // make Resend retry and store the email twice
     const inactive = await isCompanyInactive(env as Env, company.user_id, company.id).catch(() => false);
     const turn = await stub.fetch(
       new Request("https://do/inbound/founder-email", {
@@ -311,12 +391,11 @@ export async function fromCloudflare(message: ForwardableEmailMessage): Promise<
     headers: message.headers,
     messageId: message.headers.get("message-id") || "",
     references: message.headers.get("references") || "",
-    authResults: block.find(([n]) => n === "authentication-results")?.[1] ?? null,
-    authShape: authShape(block),
-    authUsed: (() => {
-      const i = block.findIndex(([n]) => n === "authentication-results");
-      return i === -1 ? "none" : `${i}:authentication-results`;
-    })()
+    cloudflareAuth: {
+      ar: block.find(([n]) => n === "authentication-results")?.[1] ?? null,
+      arc: block.find(([n]) => n === "arc-authentication-results")?.[1] ?? null
+    },
+    authShape: authShape(block)
   };
 }
 
@@ -399,7 +478,8 @@ export function fromResend(e: ResendReceivedEmail, to: string): InboundMail {
     headers,
     messageId: String(e.message_id || headers.get("message-id") || ""),
     references: headers.get("references") || "",
-    authentication: e.authentication && typeof e.authentication === "object" ? e.authentication : { spf: null, dkim: null, dmarc: null }
+    authentication: e.authentication && typeof e.authentication === "object" ? e.authentication : { spf: null, dkim: null, dmarc: null },
+    resendFrom: String(e.from || "")
   };
 }
 

@@ -276,25 +276,51 @@ async function findAtResend(key: string, domain: string): Promise<ResendDomain |
   return (list.data?.data || []).find((d) => String(d?.name || "").toLowerCase() === domain && typeof d.id === "string") || null;
 }
 
+/** After this many failed deletes of one domain, the owner gets an alert
+ *  (once for that domain; the cron keeps trying) */
+export const ORPHAN_ALERT_AT = 50;
+
 /** Delete a domain at Resend. When Resend fails it's queued
- *  (mail_domain_orphan) and the cron tries again (retryOrphans); false then. */
-export async function deleteAtResend(env: Pick<Env, "DB" | "RESEND_API_KEY">, id: string, domain: string): Promise<boolean> {
+ *  (mail_domain_orphan, with the attempts) and the cron tries again
+ *  (retryOrphans); false then. */
+export async function deleteAtResend(env: Pick<Env, "DB" | "RESEND_API_KEY" | "ADMIN_EMAILS">, id: string, domain: string): Promise<boolean> {
   const r = await resendApi(env.RESEND_API_KEY, "DELETE", `/domains/${encodeURIComponent(id)}`);
   if (r.ok || r.status === 404) {
     await env.DB.prepare(`DELETE FROM mail_domain_orphan WHERE resend_domain_id = ?`).bind(id).run().catch(() => null);
     return true;
   }
   console.log("resend domain delete failed, queued", r.status);
-  await env.DB.prepare(`INSERT INTO mail_domain_orphan (resend_domain_id, domain, created_at) VALUES (?, ?, ?) ON CONFLICT(resend_domain_id) DO NOTHING`)
-    .bind(id, domain, new Date().toISOString())
-    .run()
-    .catch((e) => console.log("mail domain orphan queue failed", String(e).slice(0, 120)));
+  const now = new Date().toISOString();
+  const q = await env.DB.prepare(
+    `INSERT INTO mail_domain_orphan (resend_domain_id, domain, created_at, attempts, last_tried_at) VALUES (?1, ?2, ?3, 1, ?3)
+     ON CONFLICT(resend_domain_id) DO UPDATE SET attempts = attempts + 1, last_tried_at = excluded.last_tried_at
+     RETURNING attempts`
+  )
+    .bind(id, domain, now)
+    .first<{ attempts: number }>()
+    .catch((e) => {
+      console.log("mail domain orphan queue failed", String(e).slice(0, 120));
+      return null;
+    });
+  if (q?.attempts === ORPHAN_ALERT_AT) {
+    await alertOwner(
+      env,
+      "mail_domain_orphan",
+      "⚠️ A domain can't be deleted at Resend",
+      `<p>Deleting an email domain at Resend failed ${ORPHAN_ALERT_AT} times (id ${escapeText(id)}). Please delete it in the Resend dashboard: no company uses it any more. Resend said: ${escapeText(r.message)}</p>`
+    ).catch(() => null);
+  }
   return false;
 }
 
-/** The cron: deletes at Resend that failed before, again. */
-export async function retryOrphans(env: Pick<Env, "DB" | "RESEND_API_KEY">): Promise<void> {
-  const { results } = await env.DB.prepare(`SELECT resend_domain_id, domain FROM mail_domain_orphan ORDER BY created_at LIMIT 10`).all<{ resend_domain_id: string; domain: string }>();
+/** The cron: deletes at Resend that failed before, again. The least
+ *  recently tried first (each try moves it back), so a few that keep
+ *  failing never keep the others waiting. */
+export async function retryOrphans(env: Pick<Env, "DB" | "RESEND_API_KEY" | "ADMIN_EMAILS">): Promise<void> {
+  const { results } = await env.DB.prepare(`SELECT resend_domain_id, domain FROM mail_domain_orphan ORDER BY COALESCE(last_tried_at, '') ASC, created_at ASC LIMIT 10`).all<{
+    resend_domain_id: string;
+    domain: string;
+  }>();
   for (const o of results) {
     // Never one a row took meanwhile
     const owned = await env.DB.prepare(`SELECT 1 AS ok FROM mail_domain WHERE resend_domain_id = ?`).bind(o.resend_domain_id).first();
@@ -542,9 +568,12 @@ export async function checkMailDomain(env: Pick<Env, "DB" | "RESEND_API_KEY" | "
     }
     // Once (the status moves only from what we read)
     const moved = await env.DB.prepare(
-      `UPDATE mail_domain SET status = 'failed', resend_domain_id = NULL, receiving = 0, records = ?, last_checked_at = ? WHERE company_id = ? AND status = ? RETURNING company_id`
+      `UPDATE mail_domain SET status = 'failed', resend_domain_id = NULL, receiving = 0, records = ?, last_checked_at = ?
+       WHERE company_id = ? AND status = ? AND resend_domain_id = ? RETURNING company_id`
     )
-      .bind(JSON.stringify(records), at, row.company_id, row.status)
+      // The same domain at Resend as we read: a row read earlier by the cron
+      // never marks a domain added since then failed (nor orphans it)
+      .bind(JSON.stringify(records), at, row.company_id, row.status, row.resend_domain_id)
       .first();
     // The founder hears about a setup that ran out of time (not about a
     // domain someone deleted at Resend after it worked)
