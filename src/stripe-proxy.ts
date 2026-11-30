@@ -1,7 +1,10 @@
 // https://stripe.openpolsia.com/v1/...: Stripe's own API for a company's
 // connected account (stripe-connect.ts), with OpenPolsia-issued keys. For
-// the AI's curl (answered in-process, bash-routes.ts), for apps (their
-// fetch, answered in-process by AppGateway, apps.ts) and from the internet.
+// the AI's curl (answered in-process, bash-routes.ts) and for apps (their
+// fetch, answered in-process by AppGateway, apps.ts), each only with its own
+// company's keys. From the internet every call is refused before any key is
+// looked at: the only callers are in-process, so public access would only
+// serve someone holding a leaked key.
 //
 // Same as Stripe: methods, paths, form-encoded bodies, query strings,
 // Idempotency-Key, and Stripe's JSON answers and errors passed through as
@@ -24,6 +27,16 @@
 //   Money-routing parameters (transfer_data, on_behalf_of, reverse_transfer)
 //   are REJECTED (400): dropping them would silently send money somewhere
 //   else than the caller asked.
+// - Objects of the platform account (OpenPolsia's own customers and their
+//   cards) can't be reached: every call carries the company's
+//   Stripe-Account, so ids resolve on the connected account, except
+//   Stripe's documented Connect cloning, which copies a platform customer's
+//   payment method onto a connected account: POST /v1/payment_methods with
+//   "customer" or "payment_method" is refused (REFUSED_ON). The other
+//   cloning doors, POST /v1/tokens (customer) and POST /v1/sources
+//   (original_source), aren't on the allowlist.
+// - An Idempotency-Key is sent as "<key id>:<key>", so keys of different
+//   callers never meet at Stripe (the answer shows the caller's own).
 // - A light rate limit per key (per minute in memory, per day in D1), and a
 //   log line per call per company (D1 stripe_api_log: method, path, status,
 //   ms; never bodies, queries or keys).
@@ -63,6 +76,16 @@ const METHODS = new Set(["GET", "POST", "DELETE"]);
 export const STRIPPED_PARAMS = new Set(["application_fee_amount", "application_fee_percent", "application_fee", "refund_application_fee"]);
 /** ... and those that make the request fail. */
 export const REJECTED_PARAMS = new Set(["transfer_data", "on_behalf_of", "reverse_transfer"]);
+/** Parameters refused on one request (top-level names): Connect's cloning of
+ *  a platform customer's payment method onto the connected account. */
+export const REFUSED_ON: { method: string; path: RegExp; params: string[]; why: string }[] = [
+  {
+    method: "POST",
+    path: /^\/v1\/payment_methods$/,
+    params: ["customer", "payment_method"],
+    why: "copying a payment method from another Stripe account isn't possible here; create it from card details or a token, or with Checkout or a SetupIntent"
+  }
+];
 /** Stripe's answer headers that are passed on. */
 const PASS_HEADERS = ["content-type", "request-id", "idempotency-key", "idempotent-replayed", "original-request", "stripe-should-retry", "retry-after"];
 
@@ -282,6 +305,20 @@ export function checkParams(params: URLSearchParams): { params: URLSearchParams;
   return { params: out, stripped };
 }
 
+/** A parameter refused on this request (REFUSED_ON), by its top-level name. */
+export function refusedParam(method: string, path: string, lists: URLSearchParams[]): { param: string; why: string } | null {
+  for (const r of REFUSED_ON) {
+    if (r.method !== method || !r.path.test(path)) continue;
+    for (const list of lists) {
+      for (const k of list.keys()) {
+        const top = (k.split(/[[\]]+/).find((t) => t.trim()) || "").trim().toLowerCase();
+        if (r.params.includes(top)) return { param: k, why: r.why };
+      }
+    }
+  }
+  return null;
+}
+
 // ---------- Rate limit ----------
 
 const minuteCounts = new Map<string, { minute: number; n: number }>();
@@ -307,6 +344,11 @@ export async function handleStripeApi(request: Request, env: Env, caller: Stripe
   if (!path.startsWith("/v1/")) return stripeError(404, `Unrecognized request URL (${method}: ${path.slice(0, 200)}).`);
   if (!METHODS.has(method)) return stripeError(405, `Unrecognized request method (${method}).`);
 
+  // Only in-process callers (apps, the AI): nothing from the internet,
+  // before any key is looked at
+  if (caller.via === "public" || !caller.companyId) {
+    return stripeError(403, "OpenPolsia's Stripe keys only work from the company's own apps and its AI, not from the internet.");
+  }
   const key = apiKeyFrom(request);
   if (!key) {
     return stripeError(
@@ -316,8 +358,8 @@ export async function handleStripeApi(request: Request, env: Env, caller: Stripe
   }
   if (key === LIVE_OFF_KEY) return stripeError(403, liveEnabled(env) ? LIVE_NOT_SET_UP : LIVE_COMING_SOON);
   const k = await resolveKey(env.DB, key);
-  // An in-process caller (an app, the AI) only ever uses its own company's keys
-  if (!k || (caller.via !== "public" && k.companyId !== caller.companyId)) return stripeError(401, `Invalid API Key provided: ${redact(key)}`);
+  // An app or the AI only ever uses its own company's keys
+  if (!k || k.companyId !== caller.companyId) return stripeError(401, `Invalid API Key provided: ${redact(key)}`);
   if (k.mode === "live" && !liveEnabled(env)) return stripeError(403, LIVE_COMING_SOON);
   if (!k.accountId) return stripeError(403, k.mode === "live" ? LIVE_NOT_SET_UP : "Payments aren't set up for this company yet. Try again in a minute.");
   const secret = platformKey(env, k.mode);
@@ -361,6 +403,8 @@ export async function handleStripeApi(request: Request, env: Env, caller: Stripe
     );
   }
   const stripped = [...query.stripped, ...(bodyCheck?.stripped || [])];
+  const refused = refusedParam(method, path, [query.params, ...(body ? [body] : [])]);
+  if (refused) return logged(env, caller, k, method, path, stripeError(400, `${refused.param} isn't allowed here: ${refused.why}.`, { param: refused.param }), started);
 
   const headers: Record<string, string> = {
     authorization: `Bearer ${secret}`,
@@ -368,8 +412,13 @@ export async function handleStripeApi(request: Request, env: Env, caller: Stripe
     "stripe-version": STRIPE_API_VERSION,
     "user-agent": "OpenPolsia-Connect/1.0"
   };
+  // Namespaced by the key, so keys of different callers never meet at Stripe
   const idem = request.headers.get("idempotency-key");
-  if (idem && idem.length <= 255) headers["idempotency-key"] = idem;
+  const idemPrefix = `${k.keyId}:`;
+  if (idem) {
+    if (idem.length > 255 - idemPrefix.length) return logged(env, caller, k, method, path, stripeError(400, `Idempotency-Key is too long (at most ${255 - idemPrefix.length} characters here).`), started);
+    headers["idempotency-key"] = idemPrefix + idem;
+  }
   if (body) headers["content-type"] = "application/x-www-form-urlencoded";
   const qs = query.params.toString();
   let res: Response;
@@ -390,6 +439,8 @@ export async function handleStripeApi(request: Request, env: Env, caller: Stripe
     if (v !== null) out.set(h, v);
   }
   out.set("stripe-version", STRIPE_API_VERSION);
+  const echoed = out.get("idempotency-key");
+  if (echoed?.startsWith(idemPrefix)) out.set("idempotency-key", echoed.slice(idemPrefix.length));
   if (stripped.length) out.set("openpolsia-stripped-params", stripped.join(", ").slice(0, 500));
   return logged(env, caller, k, method, path, new Response(res.body, { status: res.status, headers: out }), started);
 }

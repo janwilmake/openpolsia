@@ -179,8 +179,9 @@ export default {
 
     const hostname = url.hostname.toLowerCase().replace(/\.$/, "");
 
-    // --- OpenPolsia's Stripe API for companies (stripe-proxy.ts). "stripe"
-    // is a reserved slug (slugs.ts), so no company has this host ---
+    // --- OpenPolsia's Stripe API for companies (stripe-proxy.ts): refused from the
+    // internet (apps and the AI are answered in-process). "stripe" is a
+    // reserved slug (slugs.ts), so no company has this host ---
     if (hostname === STRIPE_API_HOST || (env.LOCAL_DEV === "1" && hostname === "stripe.localhost.localhost")) {
       return handleStripeApi(request, env, { via: "public", waitUntil: (p) => ctx.waitUntil(p) });
     }

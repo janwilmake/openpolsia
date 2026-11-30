@@ -36,12 +36,16 @@ CREATE TABLE IF NOT EXISTS stripe_key (
 );
 CREATE INDEX IF NOT EXISTS stripe_key_company ON stripe_key (company_id, holder);
 
--- The platform's Connect webhook endpoint per mode; its signing secret is
--- encrypted like company secrets (endpoint_id 'pending' while one is made)
+-- This deployment's Connect webhook endpoint per mode (at its own origin);
+-- its signing secret is encrypted like company secrets (endpoint_id
+-- 'pending' while one is made). Signatures that keep failing make it again.
 CREATE TABLE IF NOT EXISTS stripe_connect_webhook (
   mode TEXT PRIMARY KEY,
   endpoint_id TEXT NOT NULL,
   secret_enc TEXT NOT NULL,
+  url TEXT,
+  bad_count INTEGER NOT NULL DEFAULT 0,   -- failed signatures since the last valid one
+  bad_since TEXT,
   created_at TEXT NOT NULL
 );
 

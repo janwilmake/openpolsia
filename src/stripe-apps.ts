@@ -132,10 +132,15 @@ interface LocalKeyRow {
 }
 
 const RETRY_AFTER_FAILURE_MS = 60_000;
+const NO_LIVE_ACCOUNT_MEMO_MS = 60_000;
 
 export class CompanyStripe {
-  /** One setup at a time per holder */
-  private busy = new Map<string, Promise<void>>();
+  /** One setup at a time for the whole company (the AI and an app asking at
+   *  once share one account creation) */
+  private queue: Promise<void> = Promise.resolve();
+  /** Live payments on but the company not onboarded: not looked up again
+   *  in D1 before this time (every production request asks) */
+  private noLiveAccountUntil = 0;
   /** A holder whose setup failed is tried again only after a minute */
   private failedAt = new Map<string, number>();
   /** Modes whose Connect webhook endpoint was checked by this instance */
@@ -207,11 +212,9 @@ export class CompanyStripe {
   async ensure(holder: string, mode: StripeMode, whsec: boolean): Promise<void> {
     const have = this.row(holder);
     if (have && (!whsec || have.whsec_enc)) return;
-    if (mode === "live" && !liveEnabled(this.o.env)) return;
-    const running = this.busy.get(holder);
-    if (running) return running;
-    const p = this.make(holder, mode, whsec).finally(() => this.busy.delete(holder));
-    this.busy.set(holder, p);
+    if (mode === "live" && (!liveEnabled(this.o.env) || Date.now() < this.noLiveAccountUntil)) return;
+    const p = this.queue.then(() => this.make(holder, mode, whsec));
+    this.queue = p.catch(() => {});
     return p;
   }
 
@@ -230,7 +233,10 @@ export class CompanyStripe {
       return;
     }
     const account = mode === "test" ? await ensureTestAccount(this.o.env, companyId) : await getAccount(this.o.env.DB, companyId, "live");
-    if (!account) return;
+    if (!account) {
+      this.noLiveAccountUntil = Date.now() + NO_LIVE_ACCOUNT_MEMO_MS;
+      return;
+    }
     const key = newApiKey(mode);
     const id = crypto.randomUUID();
     const keyEnc = await seal(secret, companyId, `stripe:${holder}:key`, key);

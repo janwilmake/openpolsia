@@ -1503,6 +1503,8 @@ Current apps:${lines ? "\n" + lines : " (none yet: the website appears here afte
     this.restartFacet(name, "preview");
     this.prune(name);
     this.o.onChange?.();
+    // No longer asks for "stripe": its preview key stops working
+    await this.syncStripeKeys(name);
     // Payments: the preview's test key (and account, webhook) now, so a
     // problem shows here; the first request tries again otherwise
     let payments: Record<string, unknown> = {};
@@ -1564,6 +1566,7 @@ Current apps:${lines ? "\n" + lines : " (none yet: the website appears here afte
     this.prune(name);
     this.invalidateSignups(name);
     this.syncCrons(name);
+    this.syncStripeKeysLater(name);
     this.o.onChange?.();
     return now;
   }
@@ -1628,6 +1631,7 @@ Current apps:${lines ? "\n" + lines : " (none yet: the website appears here afte
     this.restartFacet(name, "production");
     this.invalidateSignups(name);
     this.syncCrons(name);
+    this.syncStripeKeysLater(name);
     this.o.onChange?.();
     return {
       name,
@@ -1741,8 +1745,27 @@ Current apps:${lines ? "\n" + lines : " (none yet: the website appears here afte
       // runs missed while it was off)
       this.syncCrons(name, { restart: true });
     }
+    // Turned off: its payment keys stop working (made again once it is on)
+    this.syncStripeKeysLater(name);
     this.o.onChange?.();
     return { name, disabled };
+  }
+
+  /** Payment keys of an app environment that no longer asks for "stripe"
+   *  (or a turned-off app) are revoked. */
+  async syncStripeKeys(name: string): Promise<void> {
+    const a = this.app(name);
+    const drop: string[] = [];
+    for (const env of ["preview", "production"] as const) {
+      const v = a && !a.disabled_at ? this.version(env === "preview" ? a.preview_version : a.production_version) : undefined;
+      if (!(v && this.stripeOf(v)) && this.stripe.tag(appHolder(name, env))) drop.push(appHolder(name, env));
+    }
+    if (drop.length) await this.stripe.revoke(drop);
+  }
+
+  /** syncStripeKeys from a synchronous step (in the background). */
+  private syncStripeKeysLater(name: string) {
+    this.syncStripeKeys(name).catch((e) => console.error("apps: payment keys not revoked", String(e).slice(0, 200)));
   }
 
   /** Keep the newest versions (and every version a kept one needs). */

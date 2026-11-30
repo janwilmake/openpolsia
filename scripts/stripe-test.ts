@@ -42,7 +42,11 @@ import {
   startLiveOnboarding,
   removeCompanyStripe,
   newApiKey,
-  sha256Hex
+  sha256Hex,
+  createDeliveries,
+  ensureTestAccount,
+  setAccountRetryMs,
+  WEBHOOK_HEAL
 } from "../src/stripe-connect";
 import { handleStripeApi, checkParams, isStripeApiUrl, STRIPE_PROXY_LIMITS } from "../src/stripe-proxy";
 import { AI_HOLDER, appHolder, parseStripeSettings } from "../src/stripe-apps";
@@ -104,7 +108,11 @@ interface StripeCall {
 const calls: StripeCall[] = [];
 const accounts = new Map<string, any>();
 const idem = new Map<string, any>();
-const endpoints: { id: string; url: string; mode: string; secret: string; params: URLSearchParams }[] = [];
+const endpoints: { id: string; url: string; mode: string; secret: string; params: URLSearchParams; metadata: Record<string, string | undefined> }[] = [];
+/** The next account listing comes back empty (Stripe has the account, the lookup misses it) */
+let hideAccountsOnce = false;
+/** The next account creation answers 409 (the same creation still running) */
+let conflictOnce = false;
 let nAcct = 0;
 let nEp = 0;
 const PLATFORM_SECRETS: Record<string, string> = { sk_test_platform: "test", sk_live_platform: "live" };
@@ -113,9 +121,35 @@ function fakeStripe(c: StripeCall): Response {
   const mode = PLATFORM_SECRETS[(c.headers.authorization || "").replace(/^Bearer /, "")];
   if (!mode) return Response.json({ error: { type: "invalid_request_error", message: "Invalid API Key provided" } }, { status: 401 });
   const seg = c.path.split("/").slice(2);
+  if (c.method === "GET" && c.path === "/v1/accounts") {
+    if (hideAccountsOnce) {
+      hideAccountsOnce = false;
+      return Response.json({ object: "list", data: [], has_more: false });
+    }
+    const all = [...accounts.values()].filter((a) => a._mode === mode).reverse();
+    const after = c.query.get("starting_after");
+    const from = after ? all.findIndex((a) => a.id === after) + 1 : 0;
+    const limit = Number(c.query.get("limit") || 10);
+    return Response.json({ object: "list", data: all.slice(from, from + limit), has_more: from + limit < all.length });
+  }
   if (c.method === "POST" && c.path === "/v1/accounts") {
+    if (conflictOnce) {
+      conflictOnce = false;
+      return Response.json({ error: { type: "idempotency_error", message: "There is currently another in-progress request using this Idempotent Key." } }, { status: 409 });
+    }
+    // Stripe's rule: the same key with other parameters is an error
     const k = c.headers["idempotency-key"];
-    if (k && idem.has(k)) return Response.json(idem.get(k));
+    const sent = c.body.toString();
+    if (k && idem.has(k)) {
+      const first = idem.get(k);
+      if (first.params !== sent) {
+        return Response.json(
+          { error: { type: "idempotency_error", message: "Keys for idempotent requests can only be used with the same parameters they were first used with." } },
+          { status: 400 }
+        );
+      }
+      return Response.json(first.account);
+    }
     const a = {
       id: `acct_${mode}${++nAcct}`,
       object: "account",
@@ -123,10 +157,11 @@ function fakeStripe(c: StripeCall): Response {
       payouts_enabled: false,
       details_submitted: false,
       requirements: { currently_due: mode === "test" ? ["individual.id_number", "individual.verification.document"] : ["individual.dob.day"] },
+      metadata: { openpolsia_company: c.body.get("metadata[openpolsia_company]"), openpolsia_mode: c.body.get("metadata[openpolsia_mode]") },
       _mode: mode
     };
     accounts.set(a.id, a);
-    if (k) idem.set(k, a);
+    if (k) idem.set(k, { params: sent, account: a });
     return Response.json(a);
   }
   if (seg[0] === "accounts" && seg.length === 2) {
@@ -138,16 +173,17 @@ function fakeStripe(c: StripeCall): Response {
     }
     if (c.method === "POST") {
       const due: string[] = a.requirements.currently_due;
-      if (c.body.get("individual[id_number]")) due.splice(due.indexOf("individual.id_number"), 1);
-      if (c.body.get("individual[verification][document][front]") === "file_identity_document_success") due.splice(due.indexOf("individual.verification.document"), 1);
+      const drop = (r: string) => due.includes(r) && due.splice(due.indexOf(r), 1);
+      if (c.body.get("individual[id_number]")) drop("individual.id_number");
+      if (c.body.get("individual[verification][document][front]") === "file_identity_document_success") drop("individual.verification.document");
       if (!due.length) a.charges_enabled = a.payouts_enabled = a.details_submitted = true;
     }
     return Response.json(a);
   }
   if (c.method === "POST" && c.path === "/v1/account_links") return Response.json({ object: "account_link", url: `https://connect.stripe.com/setup/e/${c.body.get("account")}/x` });
   if (c.path === "/v1/webhook_endpoints") {
-    if (c.method === "GET") return Response.json({ object: "list", data: endpoints.filter((e) => e.mode === mode).map((e) => ({ id: e.id, url: e.url })) });
-    const ep = { id: `we_${++nEp}`, url: c.body.get("url")!, mode, secret: `whsec_platform${mode}${nEp}`, params: c.body };
+    if (c.method === "GET") return Response.json({ object: "list", data: endpoints.filter((e) => e.mode === mode).map((e) => ({ id: e.id, url: e.url, metadata: e.metadata })) });
+    const ep = { id: `we_${++nEp}`, url: c.body.get("url")!, mode, secret: `whsec_platform${mode}${nEp}`, params: c.body, metadata: { openpolsia: c.body.get("metadata[openpolsia]") || undefined } };
     endpoints.push(ep);
     return Response.json({ id: ep.id, object: "webhook_endpoint", url: ep.url, secret: ep.secret });
   }
@@ -188,6 +224,7 @@ const lastCall = () => calls[calls.length - 1];
 const companies = new Map<string, { apps: CompanyApps; sql: any; slug: string; write: (t: string, c: string) => void }>();
 const env: any = {
   DB,
+  BETTER_AUTH_URL: "https://openpolsia.com",
   BETTER_AUTH_SECRET: AUTH,
   STRIPE_SECRET_KEY: "sk_live_platform",
   STRIPE_TEST_SECRET_KEY: "sk_test_platform",
@@ -258,7 +295,8 @@ function api(method: string, path: string, opts: { key?: string; basic?: string;
   if (opts.key) headers.authorization = `Bearer ${opts.key}`;
   if (opts.basic !== undefined) headers.authorization = `Basic ${btoa(opts.basic)}`;
   if (opts.body !== undefined && !headers["content-type"]) headers["content-type"] = "application/x-www-form-urlencoded";
-  return handleStripeApi(new Request(`https://${STRIPE_API_HOST}${path}`, { method, headers, body: opts.body }), env, { via: opts.via || "public", companyId: opts.companyId });
+  // An app of c1 unless said otherwise
+  return handleStripeApi(new Request(`https://${STRIPE_API_HOST}${path}`, { method, headers, body: opts.body }), env, { via: opts.via || "app", companyId: opts.companyId ?? "c1" });
 }
 
 // =====================================================================
@@ -398,7 +436,7 @@ await test("the real stripe SDK works against the API (host, errors), and its St
     host: STRIPE_API_HOST,
     protocol: "https",
     stripeAccount: "acct_someone_else",
-    httpClient: Stripe.createFetchHttpClient((url: any, init: any) => handleStripeApi(new Request(url, init), env, { via: "public" }))
+    httpClient: Stripe.createFetchHttpClient((url: any, init: any) => handleStripeApi(new Request(url, init), env, { via: "app", companyId: "c1" }))
   } as any);
   const p = (await client.products.create({ name: "T-shirt", metadata: { size: "M" } })) as any;
   assert.equal(p.object, "echo");
@@ -420,7 +458,7 @@ await test("cross-company: a key only reaches its own company's account, and in-
   // c1's key with c2's account in the header still goes to c1's account
   await api("POST", "/v1/customers", { key: previewKey, body: "email=a%40b.c", headers: { "stripe-account": a2 } });
   assert.equal(lastCall().headers["stripe-account"], a1);
-  await api("GET", "/v1/customers", { key: k2 });
+  await api("GET", "/v1/customers", { key: k2, companyId: "c2" });
   assert.equal(lastCall().headers["stripe-account"], a2);
   // An app or the AI of c2 can't use c1's key
   assert.equal((await api("GET", "/v1/products", { key: previewKey, via: "app", companyId: "c2" })).status, 401);
@@ -505,8 +543,10 @@ await test("fee parameters are stripped (any depth, not metadata), routing param
     ["line_items[0][price]", "metadata[application_fee_amount]", "mode", "payment_intent_data[metadata][on_behalf_of]"]
   );
   assert.equal(c.query.get("application_fee_percent"), null);
-  assert.equal(c.headers["idempotency-key"], "order-42");
+  // Namespaced by the key at Stripe; the caller sees its own back
+  assert.equal(c.headers["idempotency-key"], `${(await resolveKey(DB, previewKey))!.keyId}:order-42`);
   assert.equal(res.headers.get("idempotency-key"), "order-42");
+  assert.equal((await api("POST", "/v1/customers", { key: previewKey, body: "", headers: { "idempotency-key": "x".repeat(250) } })).status, 400);
   assert.match(res.headers.get("openpolsia-stripped-params")!, /payment_intent_data\[application_fee_amount\]/);
   // Refunds: OpenPolsia's fee isn't refunded (Stripe's default stays)
   await api("POST", "/v1/refunds", { key: previewKey, body: "payment_intent=pi_1&refund_application_fee=true" });
@@ -539,9 +579,9 @@ await test("rate limit per key: Stripe-shaped 429", async () => {
   try {
     const k = newApiKey("test");
     await registerKey(DB, { id: "rl", key: k, companyId: "c2", mode: "test", holder: "ai" });
-    assert.equal((await api("GET", "/v1/products", { key: k })).status, 200);
-    assert.equal((await api("GET", "/v1/products", { key: k })).status, 200);
-    const r = await api("GET", "/v1/products", { key: k });
+    assert.equal((await api("GET", "/v1/products", { key: k, companyId: "c2" })).status, 200);
+    assert.equal((await api("GET", "/v1/products", { key: k, companyId: "c2" })).status, 200);
+    const r = await api("GET", "/v1/products", { key: k, companyId: "c2" });
     assert.equal(r.status, 429);
     assert.equal(((await r.json()) as any).error.code, "rate_limit");
   } finally {
@@ -578,7 +618,8 @@ const settle = async () => {
 };
 async function sendEvent(mode: "test" | "live", event: Record<string, unknown>, opts: { secret?: string; t?: number } = {}) {
   const payload = JSON.stringify({ object: "event", api_version: STRIPE_API_VERSION, created: Math.floor(Date.now() / 1000), data: { object: {} }, ...event });
-  const secret = opts.secret || endpoints.find((e) => e.mode === mode)!.secret;
+  // The newest endpoint OpenPolsia made for this deployment
+  const secret = opts.secret || endpoints.filter((e) => e.mode === mode && e.url.startsWith("https://openpolsia.com/") && e.metadata.openpolsia).pop()!.secret;
   const res = await handleConnectWebhook(
     new Request(`https://openpolsia.com/webhooks/stripe-connect/${mode}`, { method: "POST", headers: { "stripe-signature": await stripeSignatureHeader(payload, secret, opts.t) }, body: payload }),
     env,
@@ -635,10 +676,27 @@ await test("events go only to the company of the account, and only to apps that 
 await test("account.updated keeps the account's status", async () => {
   const a = acctOf("c1", "test");
   await sendEvent("test", { id: "evt_acct", type: "account.updated", account: a, livemode: false, data: { object: { id: a, charges_enabled: false, payouts_enabled: true, details_submitted: true, requirements: { currently_due: ["individual.id_number"], disabled_reason: "requirements.past_due" } } } });
-  const row = d1db.prepare("SELECT * FROM stripe_account WHERE account_id = ?").get(a) as any;
+  // A requirement that came up later is filled with test values, and the
+  // status as Stripe has it afterwards is kept
+  const fill = calls.filter((c) => c.method === "POST" && c.path === `/v1/accounts/${a}`).pop()!;
+  assert.equal(fill.body.get("individual[id_number]"), "000000000");
+  let row = d1db.prepare("SELECT * FROM stripe_account WHERE account_id = ?").get(a) as any;
+  assert.equal(row.charges_enabled, 1);
+  assert.equal(row.requirements_due, "[]");
+  // The same list again (Stripe didn't take the values): not sent again
+  d1db.prepare("UPDATE stripe_account SET requirements_due = ? WHERE account_id = ?").run('["individual.id_number"]', a);
+  const n = calls.length;
+  await sendEvent("test", {
+    id: "evt_acct2",
+    type: "account.updated",
+    account: a,
+    livemode: false,
+    data: { object: { id: a, charges_enabled: false, requirements: { currently_due: ["individual.id_number"], disabled_reason: "requirements.past_due" } } }
+  });
+  assert.equal(calls.length, n);
+  row = d1db.prepare("SELECT * FROM stripe_account WHERE account_id = ?").get(a) as any;
   assert.equal(row.charges_enabled, 0);
   assert.equal(row.disabled_reason, "requirements.past_due");
-  assert.equal(row.requirements_due, '["individual.id_number"]');
 });
 
 await test("a failing app gets retries with backoff, then the delivery fails for good", async () => {
@@ -724,7 +782,7 @@ await test("live payments on: onboarding (Express, Stripe carries losses), a liv
     assert.equal("error" in (await startLiveOnboarding(env, "c1", { returnUrl: "https://r", refreshUrl: "https://f" })), true, "a country is needed");
     const ob = await startLiveOnboarding(env, "c1", { country: "nl", email: "founder@example.com", returnUrl: "https://r", refreshUrl: "https://f" });
     assert.ok("url" in ob, JSON.stringify(ob));
-    const create = calls.find((c) => c.path === "/v1/accounts" && c.headers.authorization === "Bearer sk_live_platform")!;
+    const create = calls.find((c) => c.method === "POST" && c.path === "/v1/accounts" && c.headers.authorization === "Bearer sk_live_platform")!;
     assert.equal(create.body.get("controller[losses][payments]"), "stripe");
     assert.equal(create.body.get("controller[fees][payer]"), "application");
     assert.equal(create.body.get("controller[stripe_dashboard][type]"), "express");
@@ -738,6 +796,7 @@ await test("live payments on: onboarding (Express, Stripe carries losses), a liv
     // Production's next request gets a live key (and the live webhook endpoint is made)
     await new Promise((r) => setTimeout(r, 5));
     (c1.apps as any).stripe.failedAt.clear();
+    (c1.apps as any).stripe.noLiveAccountUntil = 0;
     prod = await appEnv(c1, "shop", "production");
     assert.ok(prod.key!.startsWith("opsk_live_"), String(prod.key));
     assert.match(prod.whsec!, /^whsec_/);
@@ -814,7 +873,7 @@ await test("revoked keys stop working: a deleted app's keys, a deleted company's
   const testAcct = acctOf("c2", "test");
   const k2 = await c2.apps.stripe.aiKey(false);
   await removeCompanyStripe(env, "c2");
-  assert.equal((await api("GET", "/v1/products", { key: k2! })).status, 401);
+  assert.equal((await api("GET", "/v1/products", { key: k2!, companyId: "c2" })).status, 401);
   assert.ok(calls.some((c) => c.method === "DELETE" && c.path === `/v1/accounts/${testAcct}`));
   assert.equal(d1db.prepare("SELECT COUNT(*) AS n FROM stripe_account WHERE company_id = 'c2'").get()!.n, 0);
 });
@@ -827,6 +886,166 @@ await test("ensureConnectWebhook: one endpoint per mode; a stale one with our UR
   await ensureConnectWebhook(env, "test");
   const mine = endpoints.filter((e) => e.mode === "test" && e.url === "https://openpolsia.com/webhooks/stripe-connect/test");
   assert.equal(mine.length, 1, "the old one was deleted");
+});
+
+await test("calls from the internet are refused for every key, before any key is looked up", async () => {
+  const k = (await appEnv(c1, "shop", "preview")).key!;
+  const before = calls.length;
+  for (const key of [k, newApiKey("test"), LIVE_OFF_KEY, undefined]) {
+    const r = await api("GET", "/v1/products", { key, via: "public" });
+    assert.equal(r.status, 403);
+    const j = (await r.json()) as any;
+    assert.equal(j.error.type, "invalid_request_error");
+    assert.match(j.error.message, /only work from the company's own apps and its AI/);
+  }
+  assert.equal(calls.length, before);
+});
+
+await test("a platform customer's payment method can't be cloned onto the account; the other cloning doors are closed", async () => {
+  const k = (await appEnv(c1, "shop", "preview")).key!;
+  const before = calls.length;
+  for (const b of ["customer=cus_platform&payment_method=pm_platform", "payment_method=pm_platform", "customer=cus_platform&type=card", "[customer]=cus_x&type=card", "Customer=cus_x"]) {
+    const r = await api("POST", "/v1/payment_methods", { key: k, body: b });
+    assert.equal(r.status, 400, b);
+    assert.match(((await r.json()) as any).error.message, /copying a payment method from another Stripe account/, b);
+  }
+  assert.equal((await api("POST", "/v1/payment_methods?customer=cus_platform", { key: k, body: "type=card" })).status, 400);
+  assert.equal((await api("POST", "/v1/tokens", { key: k, body: "customer=cus_platform" })).status, 403);
+  assert.equal((await api("POST", "/v1/sources", { key: k, body: "original_source=src_1&customer=cus_platform" })).status, 403);
+  assert.equal(calls.length, before, "none reached Stripe");
+  // Making one from card details, and attaching to the account's own customer, work
+  assert.equal((await api("POST", "/v1/payment_methods", { key: k, body: "type=card&card[token]=tok_visa&metadata[customer]=x" })).status, 200);
+  assert.equal((await api("POST", "/v1/payment_methods/pm_1/attach", { key: k, body: "customer=cus_1" })).status, 200);
+});
+
+await test("account creation: a fixed terms date, one creation when the AI and an app ask at once, found again after a lost row", async () => {
+  setAccountRetryMs(1);
+  d1db.prepare("INSERT INTO company (id, user_id, name, slug, created_at) VALUES ('c3', 'u3', 'Gamma', 'gamma', '2026-03-04T05:06:07.000Z')").run();
+  const c3 = makeCompany("c3", "gamma");
+  c3.write("apps/pay/index.js", SHOP_JS);
+  c3.write("apps/pay/openpolsia.json", JSON.stringify({ stripe: true }));
+  const creates = () => calls.filter((c) => c.method === "POST" && c.path === "/v1/accounts" && c.headers["idempotency-key"] === "openpolsia-account-c3-test");
+  const [, dep] = await Promise.all([c3.apps.stripe.aiKey(true), c3.apps.deploy({ name: "pay" }, "gamma")]);
+  assert.equal(dep.error, undefined);
+  assert.equal(creates().length, 1, "one creation for both");
+  assert.equal(creates()[0].body.get("tos_acceptance[date]"), String(Date.parse("2026-03-04T05:06:07.000Z") / 1000));
+  const acct = acctOf("c3", "test");
+  // Stripe made it but the row is gone: found by its metadata, not made again
+  d1db.prepare("DELETE FROM stripe_account WHERE company_id = 'c3'").run();
+  assert.equal((await ensureTestAccount(env, "c3")).account_id, acct);
+  assert.equal(creates().length, 1);
+  // The lookup misses it and the name changed (Stripe's idempotency error): looked up again
+  d1db.prepare("DELETE FROM stripe_account WHERE company_id = 'c3'").run();
+  d1db.prepare("UPDATE company SET name = 'Gamma Renamed' WHERE id = 'c3'").run();
+  hideAccountsOnce = true;
+  assert.equal((await ensureTestAccount(env, "c3")).account_id, acct);
+  assert.equal(creates().length, 2);
+  assert.equal(accounts.size, [...new Set([...accounts.values()].map((a) => a.id))].length);
+  assert.equal([...accounts.values()].filter((a) => a.metadata?.openpolsia_company === "c3").length, 1, "never two accounts");
+  // A creation still running (409) is waited for
+  d1db.prepare("INSERT INTO company (id, user_id, name, slug, created_at) VALUES ('c4', 'u4', 'Delta', 'delta', '2026-03-04T05:06:07.000Z')").run();
+  conflictOnce = true;
+  const r4 = await ensureTestAccount(env, "c4");
+  assert.match(r4.account_id, /^acct_test/);
+  assert.equal([...accounts.values()].filter((a) => a.metadata?.openpolsia_company === "c4").length, 1);
+});
+
+await test("a delivery whose first try never ran is sent by the cron; a fan-out that never ran too", async () => {
+  const a = acctOf("c1", "test");
+  const ev = (id: string) => JSON.stringify({ id, object: "event", type: "checkout.session.completed", account: a, livemode: false, data: { object: {} } });
+  d1db.prepare("INSERT INTO stripe_event (id, company_id, mode, type, payload, received_at) VALUES (?, 'c1', 'test', 'checkout.session.completed', ?, ?)").run("evt_lost", ev("evt_lost"), new Date().toISOString());
+  // The worker stopped right after making the rows
+  await createDeliveries(env, "evt_lost");
+  let d = (await listDeliveries(DB, "c1")).find((x) => x.event_id === "evt_lost")!;
+  assert.equal(d.attempts, 0);
+  assert.equal(d.status, "pending");
+  const before = hooks().length;
+  await retryStripeDeliveries(env, Date.now());
+  assert.equal(hooks().length, before, "not before its first try had time");
+  await retryStripeDeliveries(env, Date.now() + 6 * 60_000);
+  d = (await listDeliveries(DB, "c1")).find((x) => x.event_id === "evt_lost")!;
+  assert.equal(d.status, "delivered");
+  assert.equal(hooks().length, before + 1);
+  // Stored, but its fan-out never started
+  d1db.prepare("INSERT INTO stripe_event (id, company_id, mode, type, payload, received_at) VALUES (?, 'c1', 'test', 'checkout.session.completed', ?, ?)").run(
+    "evt_lost2",
+    ev("evt_lost2"),
+    new Date(Date.now() - 10 * 60_000).toISOString()
+  );
+  await retryStripeDeliveries(env, Date.now());
+  await retryStripeDeliveries(env, Date.now() + 6 * 60_000);
+  assert.equal((await listDeliveries(DB, "c1")).find((x) => x.event_id === "evt_lost2")?.status, "delivered");
+});
+
+await test("webhook endpoints: each deployment at its own URL; only our marked endpoints are deleted; none without https", async () => {
+  const freshDb = () => {
+    const db = new DatabaseSync(":memory:");
+    db.exec(readFileSync(join(ROOT, "migrations/0027_stripe_connect.sql"), "utf8"));
+    return fakeD1(db);
+  };
+  const PROD = "https://openpolsia.com/webhooks/stripe-connect/test";
+  const STAGING = "https://staging.example.dev/webhooks/stripe-connect/test";
+  // Made by hand in the dashboard: never ours to delete
+  endpoints.push({ id: "we_hand", url: PROD, mode: "test", secret: "whsec_hand", params: new URLSearchParams(), metadata: {} });
+  await ensureConnectWebhook({ ...env, DB: freshDb(), BETTER_AUTH_URL: "https://staging.example.dev/api/auth" }, "test");
+  assert.equal(endpoints.filter((e) => e.url === STAGING && e.metadata.openpolsia === "connect-webhook").length, 1);
+  assert.equal(endpoints.filter((e) => e.url === PROD && e.metadata.openpolsia).length, 1, "prod's endpoint untouched");
+  // Prod makes its own again: the staging one and the hand-made one stay
+  d1db.prepare("DELETE FROM stripe_connect_webhook WHERE mode = 'test'").run();
+  await ensureConnectWebhook(env, "test");
+  assert.equal(endpoints.filter((e) => e.url === PROD && e.metadata.openpolsia).length, 1);
+  assert.ok(endpoints.some((e) => e.id === "we_hand"));
+  assert.equal(endpoints.filter((e) => e.url === STAGING).length, 1);
+  // wrangler dev on http: no endpoint
+  const n = endpoints.length;
+  await ensureConnectWebhook({ ...env, DB: freshDb(), BETTER_AUTH_URL: "http://localhost:8787" }, "test");
+  assert.equal(endpoints.length, n);
+  endpoints.splice(endpoints.findIndex((e) => e.id === "we_hand"), 1);
+});
+
+await test("self-heal: signatures that keep failing (our secret is lost) make the endpoint again; so does a lost row", async () => {
+  const saved = { ...WEBHOOK_HEAL };
+  Object.assign(WEBHOOK_HEAL, { failures: 3, afterMs: 0, minGapMs: 0 });
+  const epId = () => (d1db.prepare("SELECT endpoint_id FROM stripe_connect_webhook WHERE mode = 'test'").get() as any)?.endpoint_id;
+  const event = (id: string) => ({ id, type: "customer.created", account: acctOf("c1", "test"), livemode: false });
+  try {
+    const first = epId();
+    for (let i = 0; i < 2; i++) assert.equal((await sendEvent("test", event(`evt_bad${i}`), { secret: "whsec_not_ours" })).status, 400);
+    // A valid event in between: the count starts again
+    assert.equal((await sendEvent("test", event("evt_good1"))).status, 200);
+    for (let i = 2; i < 4; i++) await sendEvent("test", event(`evt_bad${i}`), { secret: "whsec_not_ours" });
+    assert.equal(epId(), first);
+    await sendEvent("test", event("evt_bad4"), { secret: "whsec_not_ours" });
+    const second = epId();
+    assert.ok(second && second !== first && second !== "pending", "made again");
+    assert.ok(!endpoints.some((e) => e.id === first), "the old one is deleted");
+    assert.equal((await sendEvent("test", event("evt_good2"))).status, 200);
+    // The row is lost: the next event makes the endpoint again
+    d1db.prepare("DELETE FROM stripe_connect_webhook WHERE mode = 'test'").run();
+    assert.equal((await sendEvent("test", event("evt_good3"), { secret: "whsec_not_ours" })).status, 400);
+    const third = epId();
+    assert.ok(third && third !== second && third !== "pending");
+    assert.equal((await sendEvent("test", event("evt_good4"))).status, 200);
+  } finally {
+    Object.assign(WEBHOOK_HEAL, saved);
+  }
+});
+
+await test("keys are revoked when an app no longer asks for stripe, or is turned off", async () => {
+  c1.write("apps/plain/index.js", SHOP_JS);
+  c1.write("apps/plain/openpolsia.json", JSON.stringify({ stripe: true }));
+  assert.equal((await c1.apps.deploy({ name: "plain" }, "acme")).error, undefined);
+  const k = (await appEnv(c1, "plain", "preview")).key!;
+  assert.equal((await api("GET", "/v1/products", { key: k })).status, 200);
+  c1.write("apps/plain/openpolsia.json", JSON.stringify({ secrets: [] }));
+  await c1.apps.deploy({ name: "plain" }, "acme");
+  assert.equal((await api("GET", "/v1/products", { key: k })).status, 401);
+  assert.equal((await appEnv(c1, "plain", "preview")).key, null);
+  const s = (await appEnv(c1, "shop", "preview")).key!;
+  c1.apps.setDisabled("shop", true, "test");
+  await c1.apps.syncStripeKeys("shop");
+  assert.equal((await api("GET", "/v1/products", { key: s })).status, 401);
+  c1.apps.setDisabled("shop", false);
 });
 
 cleanup();
