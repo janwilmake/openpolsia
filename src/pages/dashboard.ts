@@ -458,6 +458,7 @@ export function dashboardHTML(
       letter-spacing: 0.3px;
     }
     .chat-msg.chat-user .chat-role { color: #2980b9; }
+    .chat-via { font-weight: 400; text-transform: none; color: #888; margin-left: 4px; }
     .chat-msg.chat-agent .chat-role { color: #888; }
     .chat-msg .chat-text { color: #222; }
     .chat-msg .chat-text.rendered-md { font-size: 14px; line-height: 1.6; }
@@ -962,7 +963,7 @@ ${NEEDS_YOU_CSS}
         var cls = m.role === 'user' ? 'chat-user' : 'chat-agent';
         var rendered = m.role === 'user' ? esc(m.content) : renderMarkdown(m.content);
         return '<div class="chat-msg ' + cls + '">'
-          + '<div class="chat-role">' + esc(m.role) + '</div>'
+          + '<div class="chat-role">' + esc(m.role) + (m.source === 'email' ? ' <span class="chat-via">via email</span>' : '') + '</div>'
           + '<div class="chat-text rendered-md">' + rendered + '</div>'
           + '</div>';
       }).join('');

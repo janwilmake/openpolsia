@@ -46,6 +46,24 @@ function generateId() {
   return crypto.randomUUID();
 }
 
+/** A subscribed owner with more companies than their plan covers: the
+ *  newest ones (beyond the count) can't use chat. */
+async function isCompanyOverLimit(env: Env, userId: string, companyId: string): Promise<boolean> {
+  const { results: allCompanies } = await env.DB.prepare(
+    `SELECT id FROM "company" WHERE user_id = ? ORDER BY created_at ASC`
+  )
+    .bind(userId)
+    .all<{ id: string }>();
+  const companyIndex = allCompanies.findIndex((c) => c.id === companyId);
+  const userBilling = await env.DB.prepare(
+    `SELECT subscription_status, subscribed_company_count FROM user_billing WHERE user_id = ?`
+  )
+    .bind(userId)
+    .first<{ subscription_status: string; subscribed_company_count: number }>();
+  const subscribedCount = userBilling?.subscribed_company_count ?? 0;
+  return userBilling?.subscription_status === "active" && companyIndex >= subscribedCount;
+}
+
 /** True only when an inbound email really comes from the founder: the
  *  envelope sender and the From address must both be exactly the owner's
  *  address, and SPF or DKIM must pass for the owner's domain. Anything else
@@ -583,23 +601,7 @@ export default {
         return Response.json({ ok: true, resend_id: (resendData as any).id });
       }
 
-      // Compute company index (0-based, ordered by creation date ASC)
-      const { results: allCompanies } = await env.DB.prepare(
-        `SELECT id FROM "company" WHERE user_id = ? ORDER BY created_at ASC`
-      )
-        .bind(session.user.id)
-        .all<{ id: string }>();
-      const companyIndex = allCompanies.findIndex((c) => c.id === companyId);
-
-      // Fetch subscribed company count
-      const userBilling = await env.DB.prepare(
-        `SELECT subscription_status, subscribed_company_count FROM user_billing WHERE user_id = ?`
-      )
-        .bind(session.user.id)
-        .first<{ subscription_status: string; subscribed_company_count: number }>();
-      const subscribedCount = userBilling?.subscribed_company_count ?? 0;
-      const isSubscribed = userBilling?.subscription_status === "active";
-      const companyOverLimit = isSubscribed && companyIndex >= subscribedCount;
+      const companyOverLimit = await isCompanyOverLimit(env, session.user.id, companyId);
 
       // Forward to DO with company metadata headers
       const doHeaders = new Headers(request.headers);
@@ -819,21 +821,31 @@ export default {
     const owner = await env.DB.prepare(`SELECT email FROM "user" WHERE id = ?`).bind(company.user_id).first<{ email: string }>();
     const ownerEmail = (owner?.email || "").toLowerCase();
     const fromFounder = !!ownerEmail && isFromOwner(message, ownerEmail);
-    if (fromFounder) {
-      // Drop the quoted earlier conversation
+    // Auto-replies, bounces and the company's own mail are never answered:
+    // that would loop (an out-of-office reply to our reply, and so on)
+    const automated = isAutomatedEmail(message.headers, message.from, `${company.slug}@openpolsia.com`, subject);
+    if (fromFounder && !automated) {
+      // A chat turn, answered by email in the same thread. Drop the quoted
+      // earlier conversation.
       const fresh = body.split(/\r?\n(?:On .{5,200} wrote:|-{2,} ?Original Message|>)/)[0].trim().slice(0, 4000) || body.slice(0, 4000);
       await stub.fetch(
-        new Request("https://do/tasks", {
+        new Request("https://do/inbound/founder-email", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
-            title: `Founder email: ${subject.replace(/^(re|fwd?):\s*/i, "").slice(0, 80)}`,
-            description: `The founder emailed the company (subject "${subject}"):\n\n${fresh}\n\nDo what they ask if it is clear and possible with your tools (if they answer one of the cards waiting for them, decide it with decideCard). Then reply to the founder by email from the company address: what you did, or one short question if their request is unclear.`
+            content: fresh,
+            subject,
+            messageId: message.headers.get("message-id") || "",
+            references: message.headers.get("references") || "",
+            overLimit: await isCompanyOverLimit(env, company.user_id, company.id)
           })
         })
       );
     }
-    const stored = await stub.fetch(
+    // A customer email a person wrote waits for a reply: the daily routine
+    // (or the founder in chat) drafts one as a card. Automated mail doesn't.
+    const needsReply = !fromFounder && !automated;
+    await stub.fetch(
       new Request("https://do/emails", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -844,23 +856,11 @@ export default {
           from_addr: addressIn(message.headers.get("from")) || message.from,
           to_addr: toAddr,
           reply_to: addressIn(message.headers.get("reply-to")) || undefined,
-          // Only the founder's mail may reach runs with all tools
-          origin: fromFounder ? "founder" : "external"
+          // The AI sees mail from outside only inside untrusted markers
+          origin: fromFounder ? "founder" : "external",
+          needs_reply: needsReply
         })
       })
     );
-
-    // An email from a customer: the AI drafts a reply card for the founder
-    // (trial and paid companies only, limits in the DO; automated mail is skipped)
-    if (!fromFounder && stored.ok && !isAutomatedEmail(message.headers, message.from, `${company.slug}@openpolsia.com`, subject)) {
-      const { id: emailId } = (await stored.json()) as { id: string };
-      await stub.fetch(
-        new Request("https://do/inbound/customer-email", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ emailId })
-        })
-      );
-    }
   }
 };

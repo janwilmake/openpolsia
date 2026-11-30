@@ -1,12 +1,10 @@
 // Platform-wide daily caps (across all companies), stored in D1: a guard
 // against one bad day costing a lot, for things that start without the
-// founder (sign-up confirmations, AI runs for customer emails).
+// founder (sign-up confirmations).
 
 export const DAILY_CAPS = {
   /** Sign-up confirmation emails, all companies together. */
-  signup_confirmation: 200,
-  /** AI runs that draft replies to customer emails, all companies together. */
-  customer_email_run: 300
+  signup_confirmation: 200
 } as const;
 export type CapKind = keyof typeof DAILY_CAPS;
 

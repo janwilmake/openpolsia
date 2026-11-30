@@ -13,7 +13,7 @@ What we steer by: the share of companies with at least one sign-up, and with at 
 - **Admin access for human advisors:** full read access to every company through a passkey-protected admin API (`/admin/api/*`, device login for terminal sessions such as Claude Code via `scripts/opadmin.sh`). Every call is logged. Covered in the Terms (2a).
 - **From the first advisor review (29 Nov):**
   - **Chat with tools for free users** while they have credits, at 1 credit per reply that changes something.
-  - **Founder email becomes a task:** an email from the founder to the company address becomes a task for the AI.
+  - **Founder email is a chat turn:** a verified email from the founder to the company address goes into the chat (marked "via email"), and the AI's reply is emailed back in the same thread.
   - **Task status:** the AI can mark tasks completed.
   - **Best page served:** the website home serves the best HTML page.
   - **No claims without a real action.**
