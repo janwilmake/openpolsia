@@ -30,7 +30,7 @@
 //    new sign-in; after that a new sign-in.
 // 5. "Move to OpenPolsia" (only when the founder picks it on a locked name):
 //    the waiting token is revoked and a new sign-in asks for one more scope,
-//    workers-scripts.write (Workers Scripts Write: list, detach and re-attach
+//    workers-scripts.edit (Workers Editor, the Workers scope the dashboard offers OAuth clients: list, detach and re-attach
 //    Workers Custom Domains). The first sign-in never asks for it. After the
 //    same zone checks, we list the account's Worker domains
 //    (GET /accounts/{account}/workers/domains, the account from the zone)
@@ -76,7 +76,7 @@ const SCOPES = "zone.read dns.write";
 /** Only for "Move to OpenPolsia": Workers Scripts Write (Cloudflare's OAuth
  *  scope id; Wrangler's own client calls it workers_scripts:write). The
  *  OAuth client must list it among its scopes. */
-export const WORKERS_SCOPE = "workers-scripts.write";
+export const WORKERS_SCOPE = "workers-scripts.edit";
 /** After detaching a Worker domain: look this many times, this far apart,
  *  for its record to be gone (a few seconds at most), then make ours anyway. */
 const DETACH_TRIES = 6;
