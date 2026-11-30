@@ -107,7 +107,12 @@ const cases = {
   "everything": {
     ...base,
     apps: [
-      app({ name: "booking", kind: "worker", database: true, preview: version("v2"), previewToken: "abcdefgh12", previewAhead: true, lastError: { env: "preview", at: t, message: EVIL + "\nsecond line" } }),
+      app({ name: "booking", kind: "worker", database: true, preview: version("v2"), previewToken: "abcdefgh12", previewAhead: true, lastError: { env: "preview", at: t, message: EVIL + "\nsecond line" }, scriptRuns: [
+        { id: "r3", env: "production", script: "scripts/fix.sql", status: "ok", rowsChanged: 3, startedAt: t, restoredAt: t },
+        { id: "r2", env: "preview", script: "scripts/" + EVIL + ".js", status: "failed", rowsChanged: 0, startedAt: t, restoredAt: null },
+        { id: "r1", env: "preview", script: "scripts/one.sql", status: "running", rowsChanged: null, startedAt: t, restoredAt: null },
+        { id: "r0", env: "preview", script: "scripts/old.sql", status: "ok", rowsChanged: 1, startedAt: t, restoredAt: null }
+      ] }),
       app({ name: "site", main: true, kind: "worker", database: true, production: version("p1"), preview: version("v1"), previewToken: "tok12345", previewAhead: true, canRollback: true }),
       app({ name: "calc", production: version("p3"), disabled: { at: t, reason: "x" } }),
       // A private tool app of the AI (never live) and one that was put live
@@ -169,6 +174,14 @@ check("logs fold is closed and empty in the render", !/<details class="section-i
   check("logs: empty preview says so", empty.includes("No log lines yet") && empty.includes("preview") && empty.includes('data-env="preview" aria-pressed="true"'));
   const err = client.renderAppLogs({ error: EVIL }, "production");
   check("logs: an error is escaped", !err.includes("<script>alert"));
+}
+// App script runs (app-scripts.ts): the last three, compact, on the card
+{
+  const box = (main.match(/<div class="section-item app-scripts">[\s\S]*?<\/div><\/div><\/div>/) || [""])[0];
+  check("script runs: at most three, newest first", (main.match(/class="app-row app-script"/g) || []).length === 3 && main.indexOf(">fix.sql<") < main.indexOf(">one.sql<") && !main.includes(">old.sql<"), box);
+  check("script runs: status, environment, rows, undone", main.includes('<span class="badge badge-completed">OK</span><span class="app-script-name">fix.sql</span><span class="item-meta app-inline">Live · 3 rows · ') && main.includes(">Undone<") && main.includes('<span class="badge badge-failed">Failed</span>') && main.includes(">Running<"));
+  check("script runs: names escaped", !box.includes("<script>alert"));
+  check("no script runs: no section", !m.appsColumnHTML(cases["not eligible"]).includes("app-scripts"));
 }
 check("no old 7-day numbers in the cards", !main.includes("app-stats") && !main.includes("last 7 days"));
 const day = (d, o = {}) => ({ day: d, views: 0, visitors: 0, forms: 0, ai: 0, bots: 0, e4: 0, e5: 0, exc: 0, ...o });

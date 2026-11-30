@@ -20,7 +20,7 @@
 // removes them, so only the company DO can send an internal operation.
 
 /** Bump when the wrapper or the runtime module changes (part of the loader id). */
-export const RUNTIME_VERSION = "r3";
+export const RUNTIME_VERSION = "r4";
 
 export const WRAPPER_MODULE = "__openpolsia_main.js";
 export const RUNTIME_MODULE = "__openpolsia.js";
@@ -255,13 +255,243 @@ export default Main;
 `;
 }
 
+/** Internal operations of app scripts (OP_HEADER values; see apps.ts
+ *  runScript and app-scripts.ts). */
+export const SCRIPT_OP = "script";
+export const RESTORE_OP = "restore";
+/** Rows of a script's last statement sent back (SCRIPT_LIMITS.resultRows) */
+const SCRIPT_RESULT_ROWS = 20;
+/** Tables of restore points in an app's database: the list, and one copy
+ *  per table and restore point (prefix + id + "_" + n). Apps leave them. */
+export const BACKUP_LIST_TABLE = "_openpolsia_backups";
+export const BACKUP_TABLE_PREFIX = "_openpolsia_backup_";
+
+/**
+ * App scripts inside the app's database facet (class App wrapper):
+ *
+ * - op "script", kind "sql": the statements (split in the DO) in one
+ *   transactionSync; kind "js": the script module's default export
+ *   (db, env), db being this.ctx.storage.sql, in one storage.transaction.
+ *   An error rolls everything back. Rows changed = total_changes() after
+ *   minus before. The last statement's first rows come back (at most 20).
+ * - With `backup` (production runs), first a restore point, in the same
+ *   transaction: older ones are dropped (keep the newest keep-1, none older
+ *   than maxAgeMs), the user data is measured (bytes of every stored
+ *   column, no copy) and refused over maxBytes or when the copy would take
+ *   the database past dbLimit ("NO_BACKUP: ..."; nothing ran), then every
+ *   user table's stored columns are copied (CREATE TABLE AS SELECT, columns
+ *   from PRAGMA table_xinfo without generated ones) and the schema
+ *   (sqlite_master sql of tables, indexes, views, triggers), the columns,
+ *   row counts and sqlite_sequence are listed in _openpolsia_backups.
+ * - After the script, still in its transaction, every restore point must
+ *   be as it was before the script (same copies, same row counts), else the
+ *   run fails and rolls back.
+ * - op "restore": in one transactionSync, the user tables, views and
+ *   triggers of now are dropped and the listed ones recreated from the
+ *   restore point's schema and copies, with explicit column lists
+ *   (foreign keys deferred).
+ * User objects: everything in sqlite_master except sqlite_*, _cf_* (the
+ *   runtime's own, e.g. _cf_KV) and _openpolsia_* (the restore points).
+ */
+const SCRIPT_OPS_JS = `function __q(name) { return '"' + String(name).replace(/"/g, '""') + '"'; }
+function __userObjects(sql) {
+  return sql.exec("SELECT type, name, tbl_name, sql FROM sqlite_master WHERE sql IS NOT NULL AND substr(name, 1, 7) != 'sqlite_' AND substr(name, 1, 4) != '_cf_' AND substr(name, 1, 12) != '_openpolsia_' AND substr(tbl_name, 1, 12) != '_openpolsia_' ORDER BY CASE type WHEN 'table' THEN 0 WHEN 'index' THEN 1 WHEN 'view' THEN 2 ELSE 3 END, rowid").toArray();
+}
+function __exists(sql, name) {
+  return sql.exec("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?", name).toArray().length > 0;
+}
+function __changes(sql) {
+  try { return Number(sql.exec("SELECT total_changes() AS n").toArray()[0].n); } catch (e) { return null; }
+}
+function __mb(n) { return (Math.round((n / 1048576) * 10) / 10) + " MB"; }
+function __dropBackup(sql, row) {
+  let objs = [];
+  try { objs = JSON.parse(row.objects); } catch (e) {}
+  for (const o of objs) if (o.copy) sql.exec("DROP TABLE IF EXISTS " + __q(o.copy));
+  sql.exec("DELETE FROM ${BACKUP_LIST_TABLE} WHERE id = ?", row.id);
+}
+/** The stored columns of a table (generated columns left out: they can't
+ *  be inserted and are computed again). */
+function __columns(sql, table) {
+  try {
+    return sql.exec("PRAGMA table_xinfo(" + __q(table) + ")").toArray().filter((c) => !(Number(c.hidden) >= 2)).map((c) => String(c.name));
+  } catch (e) {
+    return sql.exec("SELECT * FROM " + __q(table) + " LIMIT 0").columnNames || [];
+  }
+}
+function __dataBytes(sql, table, cols) {
+  if (!cols.length) return 0;
+  const sum = cols.map((c) => "COALESCE(length(CAST(" + __q(c) + " AS BLOB)), 0)").join(" + ");
+  const r = sql.exec("SELECT COALESCE(SUM(" + sum + "), 0) AS b, COUNT(*) AS n FROM " + __q(table)).toArray()[0];
+  return Number(r.b) + Number(r.n) * 16;
+}
+function __count(sql, table) {
+  return Number(sql.exec("SELECT COUNT(*) AS n FROM " + __q(table)).toArray()[0].n);
+}
+function __backup(sql, b) {
+  sql.exec("CREATE TABLE IF NOT EXISTS ${BACKUP_LIST_TABLE} (id TEXT PRIMARY KEY, created_at TEXT NOT NULL, objects TEXT NOT NULL, seq TEXT NOT NULL)");
+  const old = sql.exec("SELECT id, objects, created_at FROM ${BACKUP_LIST_TABLE} ORDER BY created_at DESC").toArray();
+  old.forEach((row, i) => { if (i >= b.keep - 1 || Date.parse(row.created_at) < b.now - b.maxAgeMs) __dropBackup(sql, row); });
+  const objs = __userObjects(sql);
+  if (objs.some((o) => /^\\s*CREATE\\s+VIRTUAL\\s+TABLE/i.test(o.sql))) throw new Error("NO_BACKUP: this database has a virtual table (full-text search), which a restore point can't hold.");
+  let bytes = 0;
+  for (const o of objs) {
+    if (o.type !== "table") continue;
+    o.cols = __columns(sql, o.name);
+    bytes += __dataBytes(sql, o.name, o.cols);
+  }
+  if (bytes > b.maxBytes) throw new Error("NO_BACKUP: the data is about " + __mb(bytes) + "; restore points are made up to " + __mb(b.maxBytes) + ".");
+  let size = 0;
+  try { size = sql.databaseSize; } catch (e) {}
+  if (b.dbLimit && size + bytes > b.dbLimit) throw new Error("NO_BACKUP: the database is " + __mb(size) + "; a restore point of " + __mb(bytes) + " would take it past its limit of " + __mb(b.dbLimit) + ".");
+  let i = 0;
+  for (const o of objs) {
+    if (o.type !== "table") continue;
+    o.copy = "${BACKUP_TABLE_PREFIX}" + b.id + "_" + i++;
+    const cols = o.cols.map(__q).join(", ");
+    sql.exec("CREATE TABLE " + __q(o.copy) + " AS SELECT " + (cols || "*") + " FROM " + __q(o.name));
+    o.rows = __count(sql, o.copy);
+  }
+  let seq = [];
+  try { if (__exists(sql, "sqlite_sequence")) seq = sql.exec("SELECT name, seq FROM sqlite_sequence").toArray(); } catch (e) {}
+  sql.exec("INSERT INTO ${BACKUP_LIST_TABLE} (id, created_at, objects, seq) VALUES (?, ?, ?, ?)", b.id, new Date(b.now).toISOString(), JSON.stringify(objs), JSON.stringify(seq));
+  return { id: b.id, tables: i, bytes };
+}
+/** The restore points as they are now: each copy and its row count. */
+function __backupState(sql) {
+  if (!__exists(sql, "${BACKUP_LIST_TABLE}")) return [];
+  const out = [];
+  for (const row of sql.exec("SELECT id, objects FROM ${BACKUP_LIST_TABLE} ORDER BY id").toArray()) {
+    let objs = [];
+    try { objs = JSON.parse(row.objects); } catch (e) {}
+    for (const o of objs) if (o.copy) out.push(row.id + ":" + o.copy + ":" + (__exists(sql, o.copy) ? __count(sql, o.copy) : "gone"));
+  }
+  return out;
+}
+/** After a script, in its transaction: the restore points are unchanged
+ *  (else it throws, and the whole run rolls back). */
+function __checkBackups(sql, before) {
+  const now = __backupState(sql);
+  if (now.length !== before.length || now.some((x, i) => x !== before[i])) {
+    throw new Error("The script changed or removed restore points (_openpolsia_* tables). Leave them alone; nothing was changed.");
+  }
+}
+function __restore(sql, id) {
+  const row = __exists(sql, "${BACKUP_LIST_TABLE}") ? sql.exec("SELECT * FROM ${BACKUP_LIST_TABLE} WHERE id = ?", id).toArray()[0] : null;
+  if (!row) throw new Error("NO_RESTORE_POINT: this restore point doesn't exist anymore (a newer script run or its age replaced it).");
+  const objs = JSON.parse(row.objects);
+  for (const o of objs) if (o.copy && !__exists(sql, o.copy)) throw new Error("NO_RESTORE_POINT: a part of this restore point is missing.");
+  try { sql.exec("PRAGMA defer_foreign_keys = ON"); } catch (e) {}
+  const now = __userObjects(sql);
+  for (const o of now) if (o.type === "trigger") sql.exec("DROP TRIGGER IF EXISTS " + __q(o.name));
+  for (const o of now) if (o.type === "view") sql.exec("DROP VIEW IF EXISTS " + __q(o.name));
+  for (const o of now) if (o.type === "table") sql.exec("DROP TABLE IF EXISTS " + __q(o.name));
+  let rows = 0;
+  for (const o of objs) {
+    if (o.type !== "table") continue;
+    sql.exec(o.sql);
+    const cols = (o.cols || []).map(__q).join(", ");
+    sql.exec(cols ? "INSERT INTO " + __q(o.name) + " (" + cols + ") SELECT " + cols + " FROM " + __q(o.copy) : "INSERT INTO " + __q(o.name) + " SELECT * FROM " + __q(o.copy));
+    rows += __count(sql, o.name);
+  }
+  for (const o of objs) if (o.type !== "table") sql.exec(o.sql);
+  try {
+    if (__exists(sql, "sqlite_sequence")) {
+      sql.exec("DELETE FROM sqlite_sequence");
+      for (const s of JSON.parse(row.seq || "[]")) sql.exec("INSERT INTO sqlite_sequence (name, seq) VALUES (?, ?)", s.name, s.seq);
+    }
+  } catch (e) {}
+  return { tables: objs.filter((o) => o.type === "table").length, rows };
+}
+function __lastRows(cur, out) {
+  const rows = [];
+  let bytes = 0;
+  try {
+    out.columns = cur.columnNames || [];
+    for (const row of cur) {
+      const r = {};
+      for (const k of Object.keys(row)) r[k] = cell(row[k]);
+      const size = JSON.stringify(r).length;
+      if (rows.length >= ${SCRIPT_RESULT_ROWS} || bytes + size > 8000) { out.rowsTruncated = true; break; }
+      rows.push(r);
+      bytes += size;
+    }
+  } catch (e) {}
+  if (rows.length) out.rows = rows;
+}
+async function __scriptOp(ctx, env, op, request) {
+  let body = {};
+  try { body = await request.json(); } catch (e) {}
+  const sql = ctx.storage.sql;
+  const out = { ok: false, rowsChanged: 0 };
+  try {
+    if (op === "${RESTORE_OP}") {
+      out.restored = ctx.storage.transactionSync(() => __restore(sql, String(body.backup || "")));
+      out.ok = true;
+    } else if (body.kind === "sql") {
+      const statements = Array.isArray(body.statements) ? body.statements.map(String) : [];
+      ctx.storage.transactionSync(() => {
+        if (body.backup) out.backup = __backup(sql, body.backup);
+        const points = __backupState(sql);
+        const before = __changes(sql);
+        let written = 0;
+        statements.forEach((s, i) => {
+          const cur = sql.exec(s);
+          if (i === statements.length - 1) __lastRows(cur, out);
+          else cur.toArray();
+          written += Number(cur.rowsWritten) || 0;
+        });
+        const after = __changes(sql);
+        __checkBackups(sql, points);
+        out.rowsChanged = before === null || after === null ? written : after - before;
+        out.statements = statements.length;
+      });
+      out.ok = true;
+    } else if (body.kind === "js") {
+      const fn = __script && __script.default;
+      if (typeof fn !== "function") throw new Error("The script must export a function: export default async function (db, env) { ... }");
+      if (typeof ctx.storage.transaction !== "function") throw new Error("Transactions aren't available for this database.");
+      await ctx.storage.transaction(async () => {
+        if (body.backup) out.backup = __backup(sql, body.backup);
+        const points = __backupState(sql);
+        const before = __changes(sql);
+        const value = await fn(sql, env);
+        const after = __changes(sql);
+        __checkBackups(sql, points);
+        out.rowsChanged = before === null || after === null ? 0 : after - before;
+        if (value !== undefined) {
+          let text = __str(value);
+          if (text.length > 4000) text = text.slice(0, 4000) + "...";
+          out.value = text;
+        }
+      });
+      out.ok = true;
+    } else throw new Error("Unknown script kind.");
+  } catch (e) {
+    out.ok = false;
+    out.rowsChanged = 0;
+    delete out.backup;
+    delete out.rows;
+    delete out.columns;
+    delete out.value;
+    let text = "Error";
+    try { text = __str(e); } catch (x) {}
+    out.error = text.slice(0, 3000);
+    try { __push("error", "Script failed (rolled back): " + text.slice(0, 1500)); } catch (x) {}
+  }
+  return json(out);
+}
+`;
+
 /** The module in front of an App class. It runs in the app's own sandbox, so
  *  the size check is a cost guard, not a security wall; the query rollback
  *  keeps queryAppDb read-only whatever the SQL does. Console lines and
  *  exceptions are captured like in plainWrapperSource. */
-export function wrapperSource(maxDbBytes: number, hardDbBytes: number): string {
+export function wrapperSource(maxDbBytes: number, hardDbBytes: number, scriptPath?: string): string {
   return `import * as user from "./index.js";
+${scriptPath ? `import * as __script from ${JSON.stringify("./" + scriptPath)};` : "const __script = null;"}
 ${LOG_CAPTURE_JS}
+${SCRIPT_OPS_JS}
 const LIMIT = ${maxDbBytes}, HARD = ${hardDbBytes};
 const ROLLBACK = new Error("rollback");
 function json(data, status) {
@@ -304,10 +534,19 @@ export class App extends user.App {
   async fetch(request) {
     let size = -1;
     try { size = this.ctx.storage.sql.databaseSize; } catch {}
-    if (request.headers.get("${OP_HEADER}") === "query") {
+    const op = request.headers.get("${OP_HEADER}");
+    if (op === "query") {
       const res = await readOnlyQuery(this.ctx, request);
       res.headers.set("${DB_BYTES_HEADER}", String(size));
       return res;
+    }
+    // App scripts and restores (runAppScript, restoreAppDb): also when the
+    // database is full, so data can be deleted
+    if (op === "${SCRIPT_OP}" || op === "${RESTORE_OP}") {
+      const res = await __scriptOp(this.ctx, this.env, op, request);
+      try { size = this.ctx.storage.sql.databaseSize; } catch {}
+      res.headers.set("${DB_BYTES_HEADER}", String(size));
+      return __attachLogs(res);
     }
     if (size > HARD || (size > LIMIT && request.method !== "GET" && request.method !== "HEAD")) {
       return new Response(JSON.stringify({ error: "This app's database is full." }), {
