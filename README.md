@@ -40,11 +40,17 @@ The AI's `justBash` tool is how it works on files with internal and external API
 
 ## Git repos (Cloudflare Artifacts)
 
-A company can keep a folder of its files (for example `apps/booking`) in a Git repo: the AI commits after meaningful changes, a restore ("undo") is a card the founder approves, and the dashboard makes read-only clone links that expire (and can revoke them). A link for a customer is a card too: the token is made only when the founder approves, and only the founder sees the link; the AI never gets a token. The company's documents stay the source of truth. See `src/repos.ts` and `src/git-pack.ts`.
+A company can keep a folder of its files (for example `apps/booking`) in a Git repo: the AI commits after meaningful changes, and a restore ("undo") is a card the founder approves. The company's documents stay the source of truth. See `src/repos.ts` and `src/git-pack.ts`.
+
+Repos live on the company's repos host, `https://<slug>-repos.openpolsia.com` (`src/repos-host.ts`, pages in `src/pages/repos-host.ts`): `/` lists them, `/<repo>` shows the folder, last commit, files, recent commits and how to clone. The dashboard's Documents list links there. Repos are private by default: visitors see only public ones, and a private repo answers 404 like one that doesn't exist. The signed-in founder sees all of them, the Public switch (only the founder can flip it; the AI has no tool for it), Clone (a read-only link, 7 days), "Share a read-only link" for a customer (30 days) and "Revoke all links". A link for a customer that the AI proposes is a card: the token is made only when the founder approves, and only the founder sees the link; the AI never gets a token.
+
+- Owner sign-in: the dashboard session cookie stays on openpolsia.com. `/_/login` goes to `openpolsia.com/repos-login`, which checks the session and ownership and hands back a signed, single-use token valid 60 seconds; `/_/auth` turns it into an HttpOnly cookie for the repos host only, checked against the dashboard session on every request (ends with it, at most 7 days). Owner actions must come from the repos host itself (`Sec-Fetch-Site` / `Origin`).
+- Public repos: `git clone https://<slug>-repos.openpolsia.com/<repo>` (also `/<repo>.git`), no token. A read-only smart-HTTP proxy to Artifacts allows only `GET info/refs?service=git-upload-pack` and `POST git-upload-pack`, with a read token kept in the DO's memory; request bodies up to 4 MiB, responses up to 256 MiB, 180 s, 3,000 Git requests per company per day plus a platform-wide cap.
+- Checks: `npm run check:repos`.
 
 - One Artifacts namespace, `openpolsia-companies` (the `ARTIFACTS` binding); repo names are `<companyId>--<name>`.
 - Commits are pushed over Git smart HTTP by a small pack writer (`src/git-pack.ts`), because the binding and REST API can read repos but not write files.
-- Limits: 2 repos per free company, 25 per paid company; at most 16 MB and 5,000 files per commit (Artifacts allows 64 MiB per push and 1 GB per repo); clone links last at most 30 days; per company per day 50 commits and 20 clone links, plus platform-wide daily caps (`src/caps.ts`).
+- Limits: 2 repos per free company, 25 per paid company; at most 16 MB and 5,000 files per commit (Artifacts allows 64 MiB per push and 1 GB per repo); clone links last at most 30 days (owner-made ones: 7 days, 30 for a customer); per company per day 50 commits and 20 clone links, plus platform-wide daily caps (`src/caps.ts`).
 - `wrangler dev` uses the local Artifacts simulator (`"remote": false`, needs Git 2.32+), never the deployed repos.
 
 ## Own domains

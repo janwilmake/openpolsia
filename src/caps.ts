@@ -11,6 +11,8 @@ export const DAILY_CAPS = {
   repo_commit: 3000,
   /** Read-only clone links made (see repos.ts; also 20 per company). */
   repo_link: 1000,
+  /** Git requests to the public clone proxy (see repos-host.ts; also 3000 per company). */
+  repo_clone: 100_000,
   /** Emails to founders about their own domain (live, stuck, released; see domain-setup.ts). */
   domain_email: 300,
   /** DNS checks from the public share page (/domain-steps/..., see domain-setup.ts). */

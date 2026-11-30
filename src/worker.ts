@@ -32,6 +32,7 @@ import { isReservedSlug } from "./slugs";
 import { checkPendingDomains, aliasRedirect, storedDomainSummaries } from "./domain-setup";
 import { cloudflareConnectAvailable, cleanupOAuthStates } from "./domain-cloudflare";
 import { IMAGE_TRANSFORM_PATH, publicImageTransformResponse } from "./image-transform";
+import { parseReposHost, handleReposHost, handleReposLogin } from "./repos-host";
 
 const DAILY_REPORT_CRON = "0 7 * * *";
 const DOMAIN_CHECK_CRON = "*/15 * * * *";
@@ -107,6 +108,8 @@ function isFromOwner(message: ForwardableEmailMessage, ownerEmail: string): bool
  * - <slug>.openpolsia.com: the main app (the website), live
  * - <app>--<slug>.openpolsia.com, <app>--preview-<token>--<slug>...: see apps.ts
  * - a custom domain: the app and environment it was connected for
+ * (<slug>-repos.openpolsia.com, the repos host, is handled before this:
+ * see repos-host.ts)
  */
 async function resolveCompanyHost(request: Request, env: Env, hostname: string): Promise<AppTarget | Response | null> {
   const appHost = parseAppHost(hostname);
@@ -165,6 +168,12 @@ export default {
 
     const hostname = url.hostname.toLowerCase().replace(/\.$/, "");
 
+    // --- A company's Git repos: <slug>-repos.openpolsia.com (repos-host.ts).
+    // Before the company hosts: "<slug>-repos" is no company slug (slugs
+    // have no "-") and no app host (those have "--") ---
+    const reposHost = parseReposHost(hostname);
+    if (reposHost) return handleReposHost(request, env, reposHost);
+
     // --- Company websites and apps (subdomain, app hosts, custom domains) ---
     const target = await resolveCompanyHost(request, env, hostname);
     if (target instanceof Response) return target;
@@ -194,6 +203,11 @@ export default {
     // --- Owner admin: passkey-protected pages and the admin API (see admin.ts) ---
     const adminRes = await handleAdmin(request, env, auth, url);
     if (adminRes) return adminRes;
+
+    // --- Owner sign-in for the repos host: hands the dashboard session over
+    // as a short-lived signed token (see repos-host.ts) ---
+    const reposLogin = await handleReposLogin(request, env, url, auth);
+    if (reposLogin) return reposLogin;
 
     // --- Own domains: status, connect, Connect with Cloudflare, share page (see domain-routes.ts) ---
     const domainRes = await handleDomainRoutes(request, env, url, auth);
@@ -444,6 +458,7 @@ export default {
         doPath.startsWith("/site-migrate") ||
         doPath.startsWith("/site-cleanup") ||
         doPath.startsWith("/analytics/") ||
+        doPath.startsWith("/repos-host") ||
         (doPath.startsWith("/site/") && doPath !== "/site/stats")
       ) {
         return Response.json({ error: "Not found" }, { status: 404 });
