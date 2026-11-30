@@ -2,7 +2,7 @@ import { DurableObject } from "cloudflare:workers";
 import type { Env } from "./types";
 import { runOperator, executeOperatorTask, type OperatorContext, PAID_MODEL, FREE_MODEL } from "./llm-operator";
 import { recordFailure, recordTaskEvent } from "./metrics";
-import { siteSummary } from "./site";
+import { siteSummary, isCountable, visitorHash, referrerHost } from "./site";
 import {
   CARD_TABLE_SQL,
   listCards,
@@ -15,15 +15,13 @@ import {
   resetInterruptedActionCards,
   type CardEdits
 } from "./cards";
-import { sendCompanyEmail, mailQuotaLeft, shortHash, MAIL_QUOTA_TABLE_SQL } from "./mail";
-import { reserveDailyCap } from "./caps";
-
-/** Sign-up confirmations per visitor IP per day (any browser). */
-const CONFIRMATIONS_PER_IP_PER_DAY = 2;
+import { sendCompanyEmail, shortHash, MAIL_QUOTA_TABLE_SQL } from "./mail";
 import { acquireAiSlot, releaseAiSlot, isRateLimitError, slotRetryDelayMs, RATE_LIMIT_BACKOFF_MS } from "./slots";
 import { DOC_LIST_COLUMNS } from "./images";
 import { RUNNABLE_TASK_SQL, recurrenceMs, setRoutinePaused } from "./routines";
-import { CompanyApps, ensureAppTables, validAppName } from "./apps";
+import { CompanyApps, ensureAppTables, validAppName, MAIN_APP, type ServedInfo, type AppEnv } from "./apps";
+import { SITE_MIGRATION_TABLE_SQL, migrateSite, siteMigrationState, markNewCompany } from "./site-migration";
+import { removeAppDomain } from "./domains";
 import { REPO_TABLE_SQL, listRepos, cloneLink, revokeCloneLinks, repoCardActions, migrateRepoCards, deleteAllRepos, type RepoCtx } from "./repos";
 
 const WEEKLY_UPDATE_TITLE = "Weekly update for the founder";
@@ -44,6 +42,17 @@ const WEEKLY_UPDATE_DESCRIPTION = `Send the founder a short update email from th
 Keep it short and specific, and end with a link to their dashboard: https://openpolsia.com/dashboard
 This weekly task runs while the company has an active trial or subscription; the founder can change or delete it.`;
 
+/** The setup task that builds the website, as the main app "site". Older
+ *  companies' waiting copies (website/index.html, sign-ups "saved
+ *  automatically") are rewritten to this in ensureInit. */
+function landingPageDescription(existing: boolean): string {
+  const signupForm = `For the form, follow the sign-up part of the apps section in your instructions (it depends on the plan).`;
+  const heroImage = ` Before writing the page, create one hero image that fits the business with generateImage (name "hero"; describe the scene, style and colours, no text in the image), and use it on the page with <img src="/images/hero.jpg" alt="..."> (style it with CSS, for example width:100% and object-fit:cover). If generateImage returns an error, build the page without an image and don't reference /images/hero.jpg. Then publish it: deployApp with name "site" and goLive true, and check it with testApp.`;
+  return (existing
+    ? `Create the website's home page as the document "apps/site/index.html": a complete, styled HTML page for this existing business's main offer (see "Business Profile"), meant for the people the growth plan targets. Include a clear headline, what the customer gets, social proof if the business has any, and a way to get in touch (a contact form with an email field, a name field and a message, or a mailto: link). ${signupForm} Use inline CSS. It is served at the company's subdomain (check the system prompt for the current slug); the founder can link to it from ads and posts.`
+    : `Create the website's home page as the document "apps/site/index.html": a complete, styled HTML landing page for the company. It should include: a hero section with the company name and tagline, a description of what the company does, key features/benefits, and a call to action: an early-access sign-up form with an email field and a submit button. ${signupForm} Make it look professional with inline CSS. It is served at the company's subdomain (check the system prompt for the current slug).`) + heroImage;
+}
+
 const EMAIL_REPLIES_ROUTINE = "email_replies";
 const EMAIL_REPLIES_TITLE = "Answer customer email";
 const EMAIL_REPLIES_DESCRIPTION = `Answer the customer emails waiting for a reply. List them with listMail (needsReply: true, oldest first), read each one with readMail, and draft a reply card for each with draftReply: short, friendly, in the company's voice. Check the website pages and documents (readFile) for facts. If a question can't be answered from them, leave a clear placeholder for the founder in the draft and say so in the note. If an email needs no answer (spam, a newsletter, a receipt), use markNoReply.
@@ -52,6 +61,12 @@ This daily task only runs when emails are waiting, while the company has an acti
 
 export class CompanyDO extends DurableObject<Env> {
   private initialized = false;
+  private alarmsChecked = false;
+  private siteMigrated = false;
+  /** A failed migration is retried at most every 5 minutes per instance,
+   *  and recorded as a failure once per instance */
+  private siteMigrationFailedAt = 0;
+  private siteMigrationFailureRecorded = false;
   private _apps?: CompanyApps;
 
   /** The company's apps (see apps.ts). */
@@ -62,8 +77,99 @@ export class CompanyDO extends DurableObject<Env> {
       env: this.env,
       companyId: async () => ((await this.ctx.storage.get("companyId")) as string) || this.ctx.id.toString(),
       isPaid: () => this.isTrialOrPaid(),
-      onChange: () => this.notifySSE("update", { type: "app" })
+      onChange: () => this.notifySSE("update", { type: "app" }),
+      onServed: (info) => this.onServed(info),
+      onSignup: (app, env) => this.onSignup(app, env),
+      ensureMainApp: () => this.ensureMainApp(),
+      onAppDeleted: (name) => this.releaseAppDomains(name)
     }));
+  }
+
+  /** The website becomes the main app "site", once (site-migration.ts).
+   *  Synchronous; called by everything that needs the main app. */
+  private ensureMainApp() {
+    if (this.siteMigrated) return;
+    if (this.siteMigrationFailedAt && Date.now() - this.siteMigrationFailedAt < 5 * 60_000) return;
+    try {
+      const row = migrateSite(this.ctx.storage, this.apps);
+      this.siteMigrated = true;
+      this.siteMigrationFailedAt = 0;
+      if (row.status === "migrated" && row.migrated_at > new Date(Date.now() - 5000).toISOString()) {
+        console.log(JSON.stringify({ site_migrated: row.status, files: row.files, forms: row.forms, renamed: row.renamed_app }));
+        this.notifySSE("update", { type: "app" });
+      }
+    } catch (e) {
+      this.siteMigrationFailedAt = Date.now();
+      console.error("site migration failed", String((e as Error)?.stack || e).slice(0, 500));
+      if (!this.siteMigrationFailureRecorded) {
+        this.siteMigrationFailureRecorded = true;
+        this.ctx.waitUntil(
+          (async () => recordFailure(this.env.DB, ((await this.ctx.storage.get("companyId")) as string) || "unknown", "app_failed", "site migration: " + String(e)))().catch(() => {})
+        );
+      }
+    }
+  }
+
+  /** A deleted app's custom domains (Cloudflare hostnames and D1 rows), in
+   *  the background; force: the rows go even when Cloudflare fails. */
+  private releaseAppDomains(name: string) {
+    this.ctx.waitUntil(
+      (async () => {
+        const companyId = (await this.ctx.storage.get("companyId")) as string;
+        if (!companyId) return;
+        for (const env of ["production", "preview"] as const) {
+          await removeAppDomain(this.env, companyId, { app: name, env }, true);
+        }
+      })().catch((e) => console.error("app domain release failed", String(e).slice(0, 200)))
+    );
+  }
+
+  /** Every app request, once resolved to (app, env) and answered: the place
+   *  to count traffic. Today: page views and visitors of the website (main
+   *  app, live), in site_day/site_visitor/site_ref as before. Per-app
+   *  analytics can count here too. */
+  private onServed(info: ServedInfo) {
+    if (info.app !== MAIN_APP || info.env !== "production") return;
+    if (info.request.method !== "GET" || info.response.status !== 200) return;
+    if (!(info.response.headers.get("content-type") || "").startsWith("text/html")) return;
+    if (!isCountable(info.request)) return;
+    const request = info.request;
+    this.ctx.waitUntil(
+      (async () => {
+        const companyId = ((await this.ctx.storage.get("companyId")) as string) || this.ctx.id.toString();
+        const visitor = await visitorHash(request, companyId, this.env.BETTER_AUTH_SECRET);
+        this.recordHit(visitor, referrerHost(request));
+      })().catch((e) => console.error("visit count failed", String(e).slice(0, 200)))
+    );
+  }
+
+  /** An app saved a new sign-up (handleSignup in its sandbox). The
+   *  website's count stays in site_day, as before. */
+  private onSignup(app: string, env: AppEnv) {
+    if (app === MAIN_APP && env === "production") {
+      const day = new Date().toISOString().slice(0, 10);
+      this.ctx.storage.sql.exec("INSERT INTO site_day (day) VALUES (?) ON CONFLICT(day) DO NOTHING", day);
+      this.ctx.storage.sql.exec("UPDATE site_day SET signups = signups + 1 WHERE day = ?", day);
+    }
+    this.notifySSE("update", { type: "site" });
+  }
+
+  /** One page view of the website: views, unique visitors (a daily hash),
+   *  and where the visitor came from. No raw IPs are stored. */
+  private recordHit(visitor: string, referrer: string | null) {
+    const sql = this.ctx.storage.sql;
+    const day = new Date().toISOString().slice(0, 10);
+    sql.exec("INSERT INTO site_day (day) VALUES (?) ON CONFLICT(day) DO NOTHING", day);
+    sql.exec("UPDATE site_day SET views = views + 1 WHERE day = ?", day);
+    const seen = [...sql.exec("SELECT 1 FROM site_visitor WHERE day = ? AND hash = ?", day, visitor)][0];
+    if (!seen) {
+      sql.exec("DELETE FROM site_visitor WHERE day < ?", day);
+      sql.exec("INSERT INTO site_visitor (day, hash) VALUES (?, ?)", day, visitor);
+      sql.exec("UPDATE site_day SET visitors = visitors + 1 WHERE day = ?", day);
+    }
+    if (referrer) {
+      sql.exec("INSERT INTO site_ref (day, host, n) VALUES (?, ?, 1) ON CONFLICT(day, host) DO UPDATE SET n = n + 1", day, referrer.slice(0, 100));
+    }
   }
   private sseWriters = new Set<WritableStreamDefaultWriter>();
 
@@ -112,8 +218,15 @@ export class CompanyDO extends DurableObject<Env> {
     );
   }
 
-  private async ensureInit() {
-    if (this.initialized) return;
+  /** Set up the tables and recover from restarts. `alarms: false` (the
+   *  admin migration batch) leaves the task alarm alone, so waking a company
+   *  for the migration can never start AI work; the next other request
+   *  schedules it. */
+  private async ensureInit(opts: { alarms?: boolean } = {}) {
+    if (this.initialized) {
+      if (opts.alarms !== false && !this.alarmsChecked) await this.scheduleDueAlarm();
+      return;
+    }
     const sql = this.ctx.storage.sql;
 
     sql.exec(`
@@ -146,14 +259,6 @@ export class CompanyDO extends DurableObject<Env> {
         to_addr TEXT NOT NULL,
         created_at TEXT NOT NULL
       );
-      CREATE TABLE IF NOT EXISTS lead (
-        id TEXT PRIMARY KEY,
-        email TEXT NOT NULL UNIQUE,
-        name TEXT,
-        message TEXT,
-        page TEXT,
-        created_at TEXT NOT NULL
-      );
       CREATE TABLE IF NOT EXISTS site_day (
         day TEXT PRIMARY KEY,
         views INTEGER NOT NULL DEFAULT 0,
@@ -177,12 +282,7 @@ export class CompanyDO extends DurableObject<Env> {
     ensureAppTables(sql);
     sql.exec(REPO_TABLE_SQL);
     sql.exec(MAIL_QUOTA_TABLE_SQL);
-    sql.exec(`CREATE TABLE IF NOT EXISTS signup_ip (
-      day TEXT NOT NULL,
-      hash TEXT NOT NULL,
-      n INTEGER NOT NULL DEFAULT 0,
-      PRIMARY KEY (day, hash)
-    )`);
+    sql.exec(SITE_MIGRATION_TABLE_SQL);
 
     // Migrate: add missing columns
     const migrations: [string, string, string][] = [
@@ -223,6 +323,18 @@ export class CompanyDO extends DurableObject<Env> {
       "UPDATE task SET description = ? WHERE routine = 'weekly_update' AND description = ?",
       WEEKLY_UPDATE_DESCRIPTION,
       WEEKLY_UPDATE_DESCRIPTION_V1
+    );
+
+    // Setup tasks that still wait (or failed) with the old website text
+    // (website/index.html, sign-ups saved automatically) build the website
+    // as the app "site" instead
+    sql.exec(
+      "UPDATE task SET description = ? WHERE setup = 1 AND status IN ('todo', 'failed', 'in_progress') AND description LIKE '%website/index.html%' AND description LIKE '%existing business%'",
+      landingPageDescription(true)
+    );
+    sql.exec(
+      "UPDATE task SET description = ? WHERE setup = 1 AND status IN ('todo', 'failed', 'in_progress') AND description LIKE '%website/index.html%'",
+      landingPageDescription(false)
     );
 
     // Drop log table if it exists (replaced by chat_message types)
@@ -266,6 +378,14 @@ export class CompanyDO extends DurableObject<Env> {
     );
     sql.exec("UPDATE chat_message SET type = 'message' WHERE type = 'streaming'");
 
+    this.initialized = true;
+    if (opts.alarms !== false) await this.scheduleDueAlarm();
+  }
+
+  /** After a restart: an alarm for the next runnable task (once per instance). */
+  private async scheduleDueAlarm() {
+    this.alarmsChecked = true;
+    const sql = this.ctx.storage.sql;
     const pending = [...sql.exec(
       `SELECT id FROM task WHERE ${RUNNABLE_TASK_SQL} AND (next_run_at IS NULL OR next_run_at <= ?) LIMIT 1`,
       new Date().toISOString()
@@ -281,13 +401,12 @@ export class CompanyDO extends DurableObject<Env> {
         await this.ctx.storage.setAlarm(new Date(future.next_run_at).getTime());
       }
     }
-
-    this.initialized = true;
   }
 
   async fetch(request: Request): Promise<Response> {
-    await this.ensureInit();
     const url = new URL(request.url);
+    // The admin migration batch never schedules tasks (see ensureInit)
+    await this.ensureInit({ alarms: url.pathname !== "/site-migrate" });
     const sql = this.ctx.storage.sql;
 
     // DELETE /destroy — wipe all DO data
@@ -296,13 +415,11 @@ export class CompanyDO extends DurableObject<Env> {
       sql.exec("DELETE FROM task");
       sql.exec("DELETE FROM chat_message");
       sql.exec("DELETE FROM email");
-      sql.exec("DELETE FROM lead");
       sql.exec("DELETE FROM site_day");
       sql.exec("DELETE FROM site_visitor");
       sql.exec("DELETE FROM site_ref");
       sql.exec("DELETE FROM card");
       sql.exec("DELETE FROM mail_quota");
-      sql.exec("DELETE FROM signup_ip");
       this.apps.destroyAll();
       // Its Git repos go too (Artifacts storage is billed)
       await deleteAllRepos(sql, this.env.ARTIFACTS);
@@ -318,6 +435,20 @@ export class CompanyDO extends DurableObject<Env> {
     if (url.pathname === "/apps" && request.method === "GET") {
       return Response.json({ apps: this.apps.list(await this.slug(request)) });
     }
+    // Internal (admin batch, blocked in the owner proxy): only the website
+    // migration, nothing else (ensureInit skips the task alarm for it)
+    if (url.pathname === "/site-migrate" && request.method === "POST") {
+      const before = siteMigrationState(sql);
+      this.ensureMainApp();
+      const after = siteMigrationState(sql);
+      return Response.json({ ok: !!after, alreadyDone: !!before, state: after }, { status: after ? 200 : 500 });
+    }
+    // The founder rolls an app back from the dashboard (owner route)
+    const rollbackMatch = url.pathname.match(/^\/app-rollback\/([^/]+)$/);
+    if (rollbackMatch && request.method === "POST" && validAppName(rollbackMatch[1])) {
+      const out = this.apps.rollback(rollbackMatch[1], await this.slug(request));
+      return Response.json(out, { status: out.error ? 400 : 200 });
+    }
     // Admin kill switch (internal: the admin API calls it, the owner proxy blocks /apps/)
     const appToggle = url.pathname.match(/^\/apps\/([^/]+)\/(disable|enable)$/);
     if (appToggle && request.method === "POST" && validAppName(appToggle[1])) {
@@ -326,84 +457,8 @@ export class CompanyDO extends DurableObject<Env> {
       return Response.json(out, { status: out.error ? 404 : 200 });
     }
 
-    // --- Company website: visitor counts and sign-ups (called by the worker
-    // for public requests on the company subdomain; no raw IPs are stored,
-    // only a per-day hash that can't be linked across days) ---
-    if (url.pathname === "/site/hit" && request.method === "POST") {
-      const b = await request.json<{ visitor: string; referrer?: string | null }>();
-      const day = new Date().toISOString().slice(0, 10);
-      sql.exec("INSERT INTO site_day (day) VALUES (?) ON CONFLICT(day) DO NOTHING", day);
-      sql.exec("UPDATE site_day SET views = views + 1 WHERE day = ?", day);
-      const seen = [...sql.exec("SELECT 1 FROM site_visitor WHERE day = ? AND hash = ?", day, b.visitor)][0];
-      if (!seen) {
-        sql.exec("DELETE FROM site_visitor WHERE day < ?", day);
-        sql.exec("INSERT INTO site_visitor (day, hash) VALUES (?, ?)", day, b.visitor);
-        sql.exec("UPDATE site_day SET visitors = visitors + 1 WHERE day = ?", day);
-      }
-      if (b.referrer) {
-        sql.exec(
-          "INSERT INTO site_ref (day, host, n) VALUES (?, ?, 1) ON CONFLICT(day, host) DO UPDATE SET n = n + 1",
-          day,
-          b.referrer.slice(0, 100)
-        );
-      }
-      return new Response(null, { status: 204 });
-    }
-
-    if (url.pathname === "/site/signup" && request.method === "POST") {
-      const b = await request.json<{ email?: string; name?: string; message?: string; page?: string; visitor: string; ip?: string }>();
-      const email = String(b.email || "").trim().toLowerCase();
-      if (email.length > 254 || !/^[^\s@<>]+@[^\s@<>]+\.[^\s@<>]{2,}$/.test(email)) {
-        return Response.json({ error: "Please enter a valid email address." }, { status: 400 });
-      }
-      const day = new Date().toISOString().slice(0, 10);
-      sql.exec("INSERT INTO site_day (day) VALUES (?) ON CONFLICT(day) DO NOTHING", day);
-      // At most 5 sign-ups per visitor per day (spam guard)
-      sql.exec("INSERT INTO site_visitor (day, hash) VALUES (?, ?) ON CONFLICT(day, hash) DO NOTHING", day, b.visitor);
-      const v = [...sql.exec("SELECT signups FROM site_visitor WHERE day = ? AND hash = ?", day, b.visitor)][0] as any;
-      if ((v?.signups ?? 0) >= 5) {
-        return Response.json({ error: "Too many sign-ups, please try again tomorrow." }, { status: 429 });
-      }
-      sql.exec("UPDATE site_visitor SET signups = signups + 1 WHERE day = ? AND hash = ?", day, b.visitor);
-      const existing = [...sql.exec("SELECT id FROM lead WHERE email = ?", email)][0];
-      if (!existing) {
-        sql.exec(
-          "INSERT INTO lead (id, email, name, message, page, created_at) VALUES (?, ?, ?, ?, ?, ?)",
-          crypto.randomUUID(),
-          email,
-          (b.name || "").trim().slice(0, 100) || null,
-          (b.message || "").trim().slice(0, 1000) || null,
-          (b.page || "").slice(0, 200) || null,
-          new Date().toISOString()
-        );
-        sql.exec("UPDATE site_day SET signups = signups + 1 WHERE day = ?", day);
-        this.notifySSE("update", { type: "site" });
-        this.ctx.waitUntil(this.sendSignupConfirmation(email, b.ip || b.visitor));
-      }
-      return Response.json({ ok: true });
-    }
-
-    if (url.pathname === "/site/leads.csv" && request.method === "GET") {
-      const cell = (v: any) => {
-        let t = v == null ? "" : String(v);
-        if (/^[=+\-@]/.test(t)) t = "'" + t; // no formulas in spreadsheets
-        return '"' + t.replace(/"/g, '""') + '"';
-      };
-      const rows = [...sql.exec("SELECT email, name, message, page, created_at FROM lead ORDER BY created_at ASC")] as any[];
-      const csv = ["email,name,message,page,signed_up_at"]
-        .concat(rows.map((r) => [r.email, r.name, r.message, r.page, r.created_at].map(cell).join(",")))
-        .join("\n");
-      return new Response(csv, {
-        headers: {
-          "Content-Type": "text/csv; charset=utf-8",
-          "Content-Disposition": 'attachment; filename="signups.csv"'
-        }
-      });
-    }
-
-    // Wipe website numbers and sign-ups (admin only; blocked in the owner proxy)
+    // Wipe the website numbers (admin only; blocked in the owner proxy)
     if (url.pathname === "/site/reset" && request.method === "POST") {
-      sql.exec("DELETE FROM lead");
       sql.exec("DELETE FROM site_day");
       sql.exec("DELETE FROM site_visitor");
       sql.exec("DELETE FROM site_ref");
@@ -436,7 +491,7 @@ export class CompanyDO extends DurableObject<Env> {
     }
 
     if (url.pathname === "/site/stats" && request.method === "GET") {
-      return Response.json(siteSummary(sql, 30, 50));
+      return Response.json({ ...siteSummary(sql, 30), migration: siteMigrationState(sql) });
     }
 
     // POST /init — create initial tasks based on company creation method
@@ -492,12 +547,9 @@ export class CompanyDO extends DurableObject<Env> {
         description: `Research the market for this business. Identify competitors, target demographics, market size, trends, and opportunities. Create a document titled "Market Research" with your findings.`,
       });
 
-      const heroImage = ` Before writing the page, create one hero image that fits the business with generateImage (name "hero"; describe the scene, style and colours, no text in the image), and use it on the page with <img src="/images/hero.jpg" alt="..."> (style it with CSS, for example width:100% and object-fit:cover). If generateImage returns an error, build the page without an image and don't reference /images/hero.jpg.`;
       tasks.push({
         title: "Build the company landing page",
-        description: (body.method === "existing"
-          ? `Create a document titled "website/index.html": a complete, styled HTML page for this existing business's main offer (see "Business Profile"), meant for the people the growth plan targets. Include a clear headline, what the customer gets, social proof if the business has any, and a contact form (a <form> with an <input type="email" name="email">, a name field and a message textarea, and a submit button). Submissions are saved automatically, so don't add your own JavaScript or form action for it. Use inline CSS. It will be served at the company's subdomain (check the system prompt for the current slug); the founder can link to it from ads and posts.`
-          : `Create a document titled "website/index.html" containing a complete, styled HTML landing page for the company. It should include: a hero section with the company name and tagline, a description of what the company does, key features/benefits, and a call to action: an early-access sign-up form (a <form> with an <input type="email" name="email"> and a submit button). Sign-ups from any form with an email field are saved automatically, so don't add your own JavaScript or form action for it. Make it look professional with inline CSS. This page will be served at the company's subdomain (check the system prompt for the current slug).`) + heroImage,
+        description: landingPageDescription(body.method === "existing"),
       });
 
       tasks.push({
@@ -521,6 +573,9 @@ export class CompanyDO extends DurableObject<Env> {
       await this.ctx.storage.put("weeklyRoutineAdded", true);
       this.addEmailReplies(3600 * 1000);
       await this.ctx.storage.put("emailRoutineAdded", true);
+
+      // The website of a new company is the app "site" from the start
+      markNewCompany(sql);
 
       // Persist company metadata so the alarm handler can build OperatorContext
       await this.ctx.storage.put("companyId", body.companyId);
@@ -556,6 +611,9 @@ export class CompanyDO extends DurableObject<Env> {
       // reads (no owner header) never start anything. The welcome email
       // isn't resent.
       const ownerVisit = !!request.headers.get("x-company-user-id");
+      // The owner's dashboard needs the main app (admin reads use
+      // /admin-data and never migrate)
+      if (ownerVisit || request.headers.get("x-owner-dashboard") === "1") this.ensureMainApp();
       if (ownerVisit && !(await this.ctx.storage.get("ownerReturned"))) {
         await this.ctx.storage.put("ownerReturned", true);
         if (!(await this.ctx.storage.get("setupRedoneForOwner"))) {
@@ -579,11 +637,19 @@ export class CompanyDO extends DurableObject<Env> {
       const chat = [...sql.exec("SELECT * FROM chat_message WHERE type = 'message' ORDER BY created_at ASC")];
       const emails = [...sql.exec("SELECT * FROM email ORDER BY created_at DESC")];
       const logs = [...sql.exec("SELECT * FROM chat_message WHERE type IN ('tool_call', 'tool_result') ORDER BY created_at DESC")];
-      const site = siteSummary(sql, 7, 5);
+      const site = siteSummary(sql, 7);
       const cards = listCards(sql, await this.slug(request));
       const apps = this.apps.list(await this.slug(request));
       const repos = listRepos(sql);
-      return Response.json({ documents, tasks, chat, emails, logs, site, cards, repos, apps });
+      // Sign-ups saved by apps with the sign-up recipe (cached, see apps.ts)
+      const signups: Record<string, unknown> = {};
+      await Promise.all(
+        apps.filter((a) => a.database && a.production).map(async (a) => {
+          const s = await this.apps.signupSummary(a.name).catch(() => null);
+          if (s) signups[a.name] = s;
+        })
+      );
+      return Response.json({ documents, tasks, chat, emails, logs, site, cards, repos, apps, signups });
     }
 
     // --- "Needs you" cards (see cards.ts) ---
@@ -672,7 +738,10 @@ export class CompanyDO extends DurableObject<Env> {
         "WHERE type IN ('tool_call', 'tool_result') ORDER BY created_at DESC LIMIT 300"
       );
       const logsTotal = ([...sql.exec("SELECT COUNT(*) AS n FROM chat_message WHERE type IN ('tool_call', 'tool_result')")][0] as any).n;
-      return Response.json({ documents, tasks, chat, emails, logs, logsTotal });
+      // Read-only: the migration state as it is, and the apps without migrating
+      const siteMigration = siteMigrationState(sql);
+      const apps = this.apps.list(await this.slug(request));
+      return Response.json({ documents, tasks, chat, emails, logs, logsTotal, siteMigration, apps });
     }
 
     // GET /sse — Server-Sent Events stream
@@ -703,29 +772,6 @@ export class CompanyDO extends DurableObject<Env> {
     if (url.pathname === "/documents" && request.method === "GET") {
       const documents = [...sql.exec(`SELECT ${DOC_LIST_COLUMNS} FROM document ORDER BY created_at DESC`)];
       return Response.json({ documents });
-    }
-
-    // GET /website-home — the page to serve at "/": website/index.html, or
-    // else the newest full HTML page (some were saved under another title)
-    if (url.pathname === "/website-home" && request.method === "GET") {
-      const doc =
-        [...sql.exec("SELECT * FROM document WHERE title = 'website/index.html' LIMIT 1")][0] ||
-        [...sql.exec(
-          `SELECT * FROM document
-            WHERE lower(substr(ltrim(content), 1, 15)) = '<!doctype html>' OR lower(substr(ltrim(content), 1, 5)) = '<html'
-            ORDER BY (title LIKE 'website/%') DESC, (lower(title) LIKE '%landing%') DESC, created_at DESC LIMIT 1`
-        )][0];
-      if (!doc) return Response.json({ error: "Not found" }, { status: 404 });
-      return Response.json(doc);
-    }
-
-    // GET /documents-by-title/:title — look up document by title
-    const docByTitleMatch = url.pathname.match(/^\/documents-by-title\/(.+)$/);
-    if (docByTitleMatch && request.method === "GET") {
-      const title = decodeURIComponent(docByTitleMatch[1]);
-      const doc = [...sql.exec("SELECT * FROM document WHERE title = ?", title)][0];
-      if (!doc) return Response.json({ error: "Not found" }, { status: 404 });
-      return Response.json(doc);
     }
 
     // GET /documents/:id — single document
@@ -1051,8 +1097,10 @@ export class CompanyDO extends DurableObject<Env> {
     );
     this.notifySSE("update", { type: "chat" });
 
-    // The apps prompt shows the same plan limits that deploys enforce
+    // The apps prompt shows the same plan limits that deploys enforce, and
+    // the AI works on the website as the app "site"
     await this.apps.tier();
+    this.ensureMainApp();
     return { response: runOperator(opCtx, history, streamMsgId), streamMsgId };
   }
 
@@ -1158,49 +1206,6 @@ export class CompanyDO extends DurableObject<Env> {
       .bind(companyId)
       .first<{ subscription_status: string }>();
     return row?.subscription_status === "active";
-  }
-
-  /** A short plain-text confirmation for a new website sign-up, sent from the
-   *  company address without an AI call. Only for trial and paid companies,
-   *  with its own budget (5 a day per company, outside the 20), at most 2 a
-   *  day per visitor IP, and a platform-wide daily cap. Skipped silently
-   *  when any limit is reached. */
-  private async sendSignupConfirmation(to: string, ipHash: string) {
-    const sql = this.ctx.storage.sql;
-    const companySlug = (await this.ctx.storage.get("companySlug")) as string;
-    const companyName = ((await this.ctx.storage.get("companyName")) as string) || "";
-    if (!companySlug || !companyName || !this.env.RESEND_API_KEY) return;
-    try {
-      if (!(await this.isTrialOrPaid())) return;
-      // Per IP (not IP + browser), so one person can't trigger many
-      const day = new Date().toISOString().slice(0, 10);
-      sql.exec("DELETE FROM signup_ip WHERE day < ?", day);
-      sql.exec("INSERT INTO signup_ip (day, hash, n) VALUES (?, ?, 0) ON CONFLICT(day, hash) DO NOTHING", day, ipHash);
-      const ipOk = [...sql.exec(
-        "UPDATE signup_ip SET n = n + 1 WHERE day = ? AND hash = ? AND n < ? RETURNING n",
-        day,
-        ipHash,
-        CONFIRMATIONS_PER_IP_PER_DAY
-      )].length > 0;
-      if (!ipOk || mailQuotaLeft(sql, "signup") <= 0) return;
-      if (!(await reserveDailyCap(this.env.DB, "signup_confirmation"))) return;
-      const out = await sendCompanyEmail(
-        { sql, resendApiKey: this.env.RESEND_API_KEY, companySlug, companyName },
-        {
-          to,
-          subject: `Thanks for signing up for ${companyName}`,
-          body: `Hi,\n\nThanks for signing up for ${companyName}! We'll let you know when there's news.\n\nGot a question? Just reply to this email.\n\n${companyName}`
-        },
-        {
-          quota: "signup",
-          headers: { "Auto-Submitted": "auto-generated" },
-          idempotencyKey: `signup-${companySlug}-${await shortHash(to)}`
-        }
-      );
-      if ("sent" in out) this.notifySSE("update", { type: "email" });
-    } catch (e) {
-      console.error("signup confirmation failed", String(e).slice(0, 200));
-    }
   }
 
   /** All rows of a table with one long text column cut to `max` characters
@@ -1371,6 +1376,8 @@ export class CompanyDO extends DurableObject<Env> {
       subscriptionActive: subscriptionActive || taskCreditsRemaining > 0,
       paidSubscriber: subscriptionActive,
       setupTask: task.setup === 1,
+      // The customer email routine reads untrusted mail: only mail tools
+      toolScope: task.routine === EMAIL_REPLIES_ROUTINE ? "email_replies" : undefined,
       taskCreditsRemaining,
       onMetadataUpdate: async (updates) => {
         if (updates.slug) await storage.put("companySlug", updates.slug);
@@ -1393,6 +1400,7 @@ export class CompanyDO extends DurableObject<Env> {
     };
     try {
       await this.apps.tier();
+      this.ensureMainApp();
       await executeOperatorTask(opCtx, task.id, task.title, task.description);
 
       const intervalMs = this.getRecurrenceMs(task.recurrence);

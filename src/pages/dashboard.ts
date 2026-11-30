@@ -1,7 +1,8 @@
 import { MARKDOWN_SCRIPT, MARKDOWN_CSS } from "./markdown";
 import { Company, escapeHtml } from "../types";
 import { needsYouHTML, pendingCount, NEEDS_YOU_CSS, NEEDS_YOU_SCRIPT } from "./needs-you";
-import { appsCardHTML, APPS_SCRIPT } from "./apps-card";
+import { appsColumnHTML, APPS_SCRIPT, APPS_CSS, type AppsColumnInput } from "./apps-card";
+import { emailBoxHTML, EMAIL_BOX_SCRIPT } from "./email-box";
 import { reposHTML, REPOS_CSS, REPOS_SCRIPT } from "./repos";
 import { sidePanelHTML, SIDE_PANEL_CSS, SIDE_PANEL_SCRIPT } from "./side-panel";
 
@@ -11,90 +12,6 @@ const NEEDS_YOU_EMPTY = `<div class="section needs-you needs-you-empty"><h3>Need
  *  there are none. The browser's renderNeedsYouBox() gives the same HTML. */
 function needsYouBoxHTML(cards: any[] | undefined): string {
   return needsYouHTML(cards) || NEEDS_YOU_EMPTY;
-}
-
-function dataCard(
-  title: string,
-  items: any[],
-  renderItem: (item: any) => string,
-  showAllHref?: string | null
-): string {
-  const showAllLink = showAllHref
-    ? `<a href="${showAllHref}" class="show-all">Manage →</a>`
-    : "";
-  if (!items || items.length === 0) {
-    return `<div class="section"><h3>${title}</h3><div class="section-item" style="color:#aaa">No ${title.replace(/<[^>]*>/g, '').toLowerCase()} yet</div></div>`;
-  }
-  return `<div class="section"><h3>${title} ${showAllLink}</h3>${items.map((item) => `<div class="section-item">${renderItem(item)}</div>`).join("")}</div>`;
-}
-
-/** Status label and badge class of a custom domain (same rules as the
- *  client's domainStatus()). */
-function domainStatus(d: any): { label: string; badge: string } {
-  if (!d.verified) return { label: "Verify ownership", badge: "todo" };
-  if (d.status === "active" && d.sslStatus === "active") return { label: "Active", badge: "completed" };
-  if (d.status === "active") return { label: "SSL pending", badge: "in_progress" };
-  if (!d.status || d.status === "pending") return { label: "Pending", badge: "todo" };
-  return { label: String(d.status).replace(/_/g, " "), badge: "failed" };
-}
-
-/** "Use your own domain" part of the Website card. The client re-renders it
- *  with renderDomainBox() (keep both in sync). */
-function domainBox(domain: any, eligible: boolean, inactive = false): string {
-  const btn = "font-size:12px;color:#666;cursor:pointer;text-decoration:underline;margin-right:12px";
-  let inner: string;
-  if (domain) {
-    const st = domainStatus(domain);
-    const h = escapeHtml(domain.hostname);
-    const target = escapeHtml(domain.cname?.target || "fallback.openpolsia.com");
-    inner = `<div style="font-size:13px;display:flex;justify-content:space-between;gap:8px;align-items:center"><span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${domain.active ? `<a href="https://${h}" target="_blank" class="item-link" style="display:inline">${h}</a>` : h}</span><span class="badge badge-${st.badge}" style="flex:none">${escapeHtml(st.label)}</span></div>`;
-    if (!domain.active) {
-      const code = (v: string) => `<code style="word-break:break-all">${escapeHtml(v)}</code>`;
-      inner += `<div class="item-meta" style="line-height:1.5">Add ${domain.verified ? "this DNS record" : "these DNS records"} at your domain provider:</div>`;
-      if (domain.txtRequired) {
-        inner += `<div class="item-meta" style="line-height:1.5">This domain was used on OpenPolsia before, so please confirm you own it:</div>`;
-        inner += `<div class="item-meta" style="line-height:1.5">TXT ${code(domain.txt?.name || "")} = ${code(domain.txt?.value || "")}</div>`;
-      }
-      inner += `<div class="item-meta" style="line-height:1.5">CNAME <code style="word-break:break-all">${h}</code> &rarr; <code>${target}</code></div>`;
-      inner += `<div class="item-meta" style="line-height:1.5">A subdomain like www is easiest. For a root domain (without www) your DNS provider must support CNAME flattening or an ALIAS record. DNS changes can take up to an hour.</div>`;
-      if (domain.verified && domain.status !== "active") inner += `<div class="item-meta">Waiting for the CNAME record.</div>`;
-      if (domain.status === "active") inner += `<div class="item-meta">DNS found. The certificate is being issued, usually within minutes.</div>`;
-    }
-    inner += (domain.errors || []).map((e: string) => `<div class="item-meta" style="color:#c0392b">${escapeHtml(e)}</div>`).join("");
-    inner += `<div style="margin-top:6px"><a onclick="checkDomain()" style="${btn}">Check again</a><a onclick="removeDomain()" style="${btn}">Remove</a></div>`;
-  } else if (!eligible) {
-    inner = inactive
-      ? `<div class="item-meta">Use your own domain: available once this company is active.</div>`
-      : `<div class="item-meta">Use your own domain: available on the Company plan. <a href="/pricing" style="color:inherit">See pricing</a></div>`;
-  } else {
-    inner = `<a onclick="toggleDomainForm()" style="${btn}">Use your own domain</a>`;
-  }
-  return inner + `<div id="domain-msg" class="item-meta" style="color:#c0392b"></div>`;
-}
-
-function websiteCard(site: any, href: string, label: string, companyId: string, domain?: any, domainEligible?: boolean, inactive = false): string {
-  const s = site || { visitors: 0, views: 0, signups: 0, totalLeads: 0, referrers: [], recentLeads: [] };
-  const stat = (n: number, l: string) =>
-    `<div style="flex:1"><div style="font-size:20px;font-weight:700">${n}</div><div style="font-size:11px;color:#888">${l}</div></div>`;
-  const refs = (s.referrers || []).length
-    ? `<div class="item-meta" style="margin-top:8px">From: ${s.referrers.map((r: any) => `${escapeHtml(r.host)} (${r.n})`).join(", ")}</div>`
-    : "";
-  const leads = (s.recentLeads || []).slice(0, 3).length
-    ? `<div class="section-item" style="font-size:12px;line-height:1.7">${(s.recentLeads || [])
-        .slice(0, 3)
-        .map(
-          (l: any) =>
-            `<div style="display:flex;justify-content:space-between;gap:8px"><span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${escapeHtml(l.email)}</span><span style="color:#888;flex:none">${escapeHtml(String(l.created_at).slice(5, 10))}</span></div>`
-        )
-        .join("")}</div>`
-    : "";
-  const csv = s.totalLeads > 0 ? `<a href="/api/company/${companyId}/site/leads.csv" class="show-all">Download all (${s.totalLeads}) →</a>` : "";
-  return `<div class="section website-card"><h3>Website ${csv}</h3>
-    <div class="section-item"><a href="${href}" target="_blank" class="item-link">${label}</a></div>
-    <div class="section-item" id="domain-box" data-eligible="${domainEligible ? "1" : "0"}" data-inactive="${inactive ? "1" : "0"}" data-domain="${escapeHtml(JSON.stringify(domain || null))}">${domainBox(domain || null, !!domainEligible, inactive)}</div>
-    <div class="section-item"><div style="display:flex;gap:8px;text-align:center">${stat(s.visitors, "visitors")}${stat(s.views, "page views")}${stat(s.signups, "sign-ups")}</div><div class="item-meta" style="text-align:center;margin-top:4px">last 7 days</div>${refs}</div>
-    ${leads || `<div class="section-item" style="color:#aaa">No sign-ups yet. Share your website to get the first ones.</div>`}
-  </div>`;
 }
 
 export interface BillingData {
@@ -107,6 +24,11 @@ export interface BillingData {
 }
 
 const plural = (n: number) => `${n} ${n === 1 ? "company" : "companies"}`;
+
+/** JSON for inside a <script> (no "</script>", no HTML comment openers). */
+function safeJson(v: unknown): string {
+  return JSON.stringify(v).replace(/</g, "\\u003c").replace(/\u2028/g, "\\u2028").replace(/\u2029/g, "\\u2029");
+}
 
 export function dashboardHTML(
   userName: string,
@@ -175,18 +97,37 @@ export function dashboardHTML(
   const cIdSafe = selectedCompany ? escapeHtml(selectedCompany.id) : "";
 
   const hasLayout = !!(selectedCompany && companyData);
-  // Layout: left panel (tabs) | Needs you + compact cards | chat. The
-  // browser re-renders the panes, #needs-you-box and #cards-box in
-  // refreshDashboard() (keep both in sync).
+  // The Apps column's input; the browser keeps the same object (APPS_STATE)
+  // and re-renders it with renderAppsColumn()
+  const appsInput: AppsColumnInput | null = selectedCompany && companyData
+    ? {
+        apps: companyData.apps || [],
+        site: companyData.site || null,
+        signups: companyData.signups || {},
+        domains: companyData.customDomains || [],
+        slug: selectedCompany.slug,
+        protocol,
+        baseDomain,
+        eligible: isSubscribed && !selectedInactive,
+        inactive: selectedInactive,
+        subscribed: isSubscribed,
+        ui: {}
+      }
+    : null;
+  // Layout, four columns: left panel (tabs) | Needs you + Email | Apps
+  // (the website first), Code, Business | chat. The browser re-renders the
+  // panes, #needs-you-box, #email-box and #cards-box in refreshDashboard()
+  // (keep both in sync).
   const companySection =
     selectedCompany && companyData
       ? `
     ${sidePanelHTML(companyData, cIdSafe)}
     <main class="mid" id="dashboard-content">
       <div class="mid-box" id="needs-you-box">${needsYouBoxHTML(companyData.cards)}</div>
-      <div class="mid-box" id="cards-box">
-              ${websiteCard(companyData.site, `${protocol}://${escapeHtml(selectedCompany.slug)}.${baseDomain}`, `${escapeHtml(selectedCompany.slug)}.${baseDomain}`, cIdSafe, companyData.customDomain, isSubscribed && !selectedInactive, selectedInactive)}
-              ${appsCardHTML(companyData.apps, protocol, baseDomain, selectedCompany.slug)}
+      <div class="mid-box" id="email-box">${emailBoxHTML(companyData.emails, selectedCompany.id)}</div>
+    </main>
+    <section class="apps-col" id="apps-col" aria-label="Apps">
+      <div class="mid-box" id="cards-box">${appsColumnHTML(appsInput!)}
               ${reposHTML(companyData.repos)}
               ${billing && !billing.hasActiveSubscription ? `
               <div class="section billing-card">
@@ -211,9 +152,8 @@ export function dashboardHTML(
                   </div>
                 </div>
               </div>` : ''}
-              ${dataCard(`Email`, companyData.emails.slice(0, 3), (e: any) => { const out = e.from_addr.toLowerCase().endsWith('@openpolsia.com'); return `<a href="/dashboard/${cIdSafe}/emails#${escapeHtml(e.id)}" class="item-link"><span class="email-dir">${out ? '→' : '←'}</span> <strong>${escapeHtml(e.subject)}</strong><div class="item-meta">${out ? 'To' : 'From'}: ${escapeHtml(out ? e.to_addr : e.from_addr)}</div></a>`; }, `/dashboard/${cIdSafe}/emails`)}
       </div>
-    </main>`
+    </section>`
       : `<p class="empty">No companies yet. <a href="/new">Create your first company</a></p>`;
 
   const chatHTML = `<section class="chat-widget" id="chat-widget" aria-label="Chat">
@@ -327,9 +267,10 @@ export function dashboardHTML(
     }
     .topbar-right a:hover { color: #111; }
 
-    /* Layout. Desktop: left panel (tabs) | Needs you + cards | chat, each
-       column scrolling on its own under the topbar. Small screens: one
-       column (Needs you, tabs, cards) and the chat full screen behind a
+    /* Layout. Desktop: left panel (tabs) | Needs you + Email | Apps | chat,
+       each column scrolling on its own under the topbar. Medium screens:
+       Needs you + Email above Apps in one column. Small screens: one column
+       (Needs you, tabs, apps, email) and the chat full screen behind a
        floating button. */
     body.has-layout {
       display: flex;
@@ -342,26 +283,34 @@ export function dashboardHTML(
       flex: 1;
       min-height: 0;
       display: grid;
-      grid-template-columns: 300px minmax(340px, 400px) minmax(0, 1fr);
+      grid-template-columns: 280px minmax(300px, 360px) minmax(320px, 420px) minmax(380px, 1fr);
     }
-    .side, .mid {
+    .side, .mid, .apps-col {
       min-height: 0;
       overflow-y: auto;
       border-right: 1px solid var(--line);
     }
     .mid-box { padding: 0 20px; }
-    #needs-you-box { padding-top: 16px; }
-    #cards-box { padding-bottom: 24px; }
+    #needs-you-box, #cards-box { padding-top: 16px; }
+    #cards-box, #email-box { padding-bottom: 24px; }
     .container { padding: 24px; }
-    @media (max-width: 1200px) {
-      .layout { grid-template-columns: 260px 340px minmax(0, 1fr); }
+    @media (min-width: 900px) and (max-width: 1279px) {
+      .layout {
+        grid-template-columns: 240px minmax(300px, 380px) minmax(0, 1fr);
+        grid-template-rows: minmax(0, 2fr) minmax(0, 3fr);
+        grid-template-areas: "side mid chat" "side apps chat";
+      }
+      .side { grid-area: side; }
+      .mid { grid-area: mid; border-bottom: 1px solid var(--line); }
+      .apps-col { grid-area: apps; }
+      .chat-widget { grid-area: chat; }
     }
 
     /* Sections */
     .section {
       margin-bottom: 24px;
     }
-    .mid .section-item { font-size: 14px; padding: 8px 0; }
+    .mid .section-item, .apps-col .section-item { font-size: 14px; padding: 8px 0; }
     .mid .item-link strong { font-size: 14px; }
     .section h3 {
       font-family: Georgia, 'Times New Roman', serif;
@@ -479,11 +428,12 @@ export function dashboardHTML(
       body.has-layout { display: block; height: auto; overflow: visible; }
       body.has-layout.chat-open { overflow: hidden; }
       .layout { display: flex; flex-direction: column; }
-      .mid { display: contents; }
-      .side, .mid { border-right: none; overflow: visible; }
+      .mid, .apps-col { display: contents; }
+      .side, .mid, .apps-col { border-right: none; overflow: visible; }
       #needs-you-box { order: 1; }
+      #email-box { order: 4; padding-bottom: 88px; }
       .side { order: 2; border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); margin-bottom: 16px; }
-      #cards-box { order: 3; padding-bottom: 88px; }
+      #cards-box { order: 3; padding-bottom: 0; }
       .mid-box { padding: 0 16px; }
       .tabs { position: static; padding: 8px 16px 0; }
       .chat-fab { display: block; }
@@ -715,6 +665,7 @@ ${MARKDOWN_CSS}
     }
 ${NEEDS_YOU_CSS}
 ${REPOS_CSS}
+${APPS_CSS}
 ${SIDE_PANEL_CSS}
     .inactive-banner { flex: none; display: flex; align-items: center; justify-content: space-between; gap: 12px 20px; flex-wrap: wrap; padding: 10px 24px; background: #fff4e5; color: #5c3b00; border-bottom: 1px solid #f0d9b5; font: 13px/1.5 -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif; }
     .inactive-text { flex: 1 1 320px; }
@@ -809,6 +760,8 @@ ${activateModal}
     var BASE_DOMAIN = '${baseDomain}';
     var PROTOCOL = '${protocol}';
     var COMPANY_INACTIVE = ${selectedInactive ? "true" : "false"};
+    // The Apps column's data (see apps-card.ts); refreshDashboard updates it
+    var APPS_STATE = ${appsInput ? safeJson(appsInput) : "null"};
 
     // Desktop: the chat is always visible. Small screens: the Chat button
     // opens it full screen, the close button hides it again.
@@ -1224,6 +1177,8 @@ ${MARKDOWN_SCRIPT}
 ${NEEDS_YOU_SCRIPT}
     // --- Apps ---
 ${APPS_SCRIPT}
+    // --- Email box ---
+${EMAIL_BOX_SCRIPT}
     // --- Git repos ("Code") ---
 ${REPOS_SCRIPT}
     // --- Left panel: Tasks | Routines | Documents ---
@@ -1231,138 +1186,6 @@ ${SIDE_PANEL_SCRIPT}
     var NEEDS_YOU_EMPTY = ${JSON.stringify(NEEDS_YOU_EMPTY)};
     function renderNeedsYouBox(cards) { return renderNeedsYou(cards) || NEEDS_YOU_EMPTY; }
     // --- SSE auto-update ---
-    function renderSection(title, items, renderItem, showAllHref) {
-      var showAllLink = showAllHref ? '<a href="' + showAllHref + '" class="show-all">Manage →</a>' : '';
-      if (!items || items.length === 0) {
-        return '<div class="section"><h3>' + esc(title) + '</h3><div class="section-item" style="color:#aaa">No ' + title.toLowerCase() + ' yet</div></div>';
-      }
-      return '<div class="section"><h3>' + title + ' ' + showAllLink + '</h3>' + items.map(function(item) {
-        return '<div class="section-item">' + renderItem(item) + '</div>';
-      }).join('') + '</div>';
-    }
-
-    // --- Custom domain (Website card); mirrors domainBox() on the server ---
-    var DOMAIN_STATE = (function() {
-      var box = document.getElementById('domain-box');
-      var d = null;
-      try { d = box ? JSON.parse(box.getAttribute('data-domain') || 'null') : null; } catch (e) {}
-      return { eligible: !!box && box.getAttribute('data-eligible') === '1', inactive: !!box && box.getAttribute('data-inactive') === '1', domain: d, formOpen: false, busy: false, msg: '' };
-    })();
-
-    function domainStatus(d) {
-      if (!d.verified) return { label: 'Verify ownership', badge: 'todo' };
-      if (d.status === 'active' && d.sslStatus === 'active') return { label: 'Active', badge: 'completed' };
-      if (d.status === 'active') return { label: 'SSL pending', badge: 'in_progress' };
-      if (!d.status || d.status === 'pending') return { label: 'Pending', badge: 'todo' };
-      return { label: String(d.status).replace(/_/g, ' '), badge: 'failed' };
-    }
-
-    function renderDomainBox() {
-      var s = DOMAIN_STATE, d = s.domain;
-      var btn = 'font-size:12px;color:#666;cursor:pointer;text-decoration:underline;margin-right:12px';
-      var html;
-      if (d) {
-        var st = domainStatus(d), h = esc(d.hostname).replace(/"/g, '&quot;'), target = esc((d.cname && d.cname.target) || 'fallback.openpolsia.com');
-        html = '<div style="font-size:13px;display:flex;justify-content:space-between;gap:8px;align-items:center"><span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">'
-          + (d.active ? '<a href="https://' + h + '" target="_blank" class="item-link" style="display:inline">' + h + '</a>' : h)
-          + '</span><span class="badge badge-' + st.badge + '" style="flex:none">' + esc(st.label) + '</span></div>';
-        if (!d.active) {
-          var code = function(v) { return '<code style="word-break:break-all">' + esc(v || '') + '</code>'; };
-          html += '<div class="item-meta" style="line-height:1.5">Add ' + (d.verified ? 'this DNS record' : 'these DNS records') + ' at your domain provider:</div>';
-          if (d.txtRequired) {
-            html += '<div class="item-meta" style="line-height:1.5">This domain was used on OpenPolsia before, so please confirm you own it:</div>';
-            html += '<div class="item-meta" style="line-height:1.5">TXT ' + code(d.txt && d.txt.name) + ' = ' + code(d.txt && d.txt.value) + '</div>';
-          }
-          html += '<div class="item-meta" style="line-height:1.5">CNAME <code style="word-break:break-all">' + h + '</code> &rarr; <code>' + target + '</code></div>';
-          html += '<div class="item-meta" style="line-height:1.5">A subdomain like www is easiest. For a root domain (without www) your DNS provider must support CNAME flattening or an ALIAS record. DNS changes can take up to an hour.</div>';
-          if (d.verified && d.status !== 'active') html += '<div class="item-meta">Waiting for the CNAME record.</div>';
-          if (d.status === 'active') html += '<div class="item-meta">DNS found. The certificate is being issued, usually within minutes.</div>';
-        }
-        html += (d.errors || []).map(function(e) { return '<div class="item-meta" style="color:#c0392b">' + esc(e) + '</div>'; }).join('');
-        html += '<div style="margin-top:6px">' + (s.busy ? '<span class="item-meta">Working...</span>'
-          : '<a onclick="checkDomain()" style="' + btn + '">Check again</a><a onclick="removeDomain()" style="' + btn + '">Remove</a>') + '</div>';
-      } else if (!s.eligible) {
-        html = s.inactive
-          ? '<div class="item-meta">Use your own domain: available once this company is active.</div>'
-          : '<div class="item-meta">Use your own domain: available on the Company plan. <a href="/pricing" style="color:inherit">See pricing</a></div>';
-      } else if (s.formOpen) {
-        html = '<div style="font-size:13px;margin-bottom:6px">Use your own domain</div>'
-          + '<div style="display:flex;gap:6px"><input id="domain-input" type="text" placeholder="www.mybusiness.com" maxlength="253" autocomplete="off" spellcheck="false"'
-          + ' onkeydown="if(event.key===\\'Enter\\')connectDomain()"'
-          + ' style="flex:1;min-width:0;padding:6px 8px;font-size:13px;border:1px solid #ccc;border-radius:4px;background:transparent;color:inherit" />'
-          + '<button onclick="connectDomain()" class="billing-btn billing-btn-sm"' + (s.busy ? ' disabled' : '') + '>' + (s.busy ? 'Connecting...' : 'Connect') + '</button></div>'
-          + '<div class="item-meta" style="line-height:1.5">A subdomain like www.mybusiness.com is easiest. <a onclick="toggleDomainForm()" style="cursor:pointer;text-decoration:underline">Cancel</a></div>';
-      } else {
-        html = '<a onclick="toggleDomainForm()" style="' + btn + '">Use your own domain</a>';
-      }
-      return html + '<div id="domain-msg" class="item-meta" style="color:#c0392b">' + esc(s.msg || '') + '</div>';
-    }
-
-    function paintDomainBox() {
-      var box = document.getElementById('domain-box');
-      if (!box) return;
-      var input = document.getElementById('domain-input');
-      var typed = input ? input.value : '';
-      box.innerHTML = renderDomainBox();
-      var again = document.getElementById('domain-input');
-      if (again && typed) again.value = typed;
-    }
-
-    function toggleDomainForm() {
-      DOMAIN_STATE.formOpen = !DOMAIN_STATE.formOpen;
-      DOMAIN_STATE.msg = '';
-      paintDomainBox();
-      var input = document.getElementById('domain-input');
-      if (input) input.focus();
-    }
-
-    function domainRequest(method, body) {
-      DOMAIN_STATE.busy = true;
-      DOMAIN_STATE.msg = '';
-      paintDomainBox();
-      return fetch('/api/company/' + COMPANY_ID + '/domain', {
-        method: method,
-        credentials: 'include',
-        headers: body ? { 'Content-Type': 'application/json' } : {},
-        body: body ? JSON.stringify(body) : undefined
-      })
-        .then(function(r) { return r.json().catch(function() { return { error: 'Something went wrong.' }; }); })
-        .then(function(data) {
-          DOMAIN_STATE.busy = false;
-          if (data.error) {
-            DOMAIN_STATE.msg = data.error;
-          } else {
-            if (typeof data.eligible === 'boolean') DOMAIN_STATE.eligible = data.eligible;
-            DOMAIN_STATE.domain = data.domain || null;
-            DOMAIN_STATE.formOpen = false;
-          }
-          paintDomainBox();
-        })
-        .catch(function() {
-          DOMAIN_STATE.busy = false;
-          DOMAIN_STATE.msg = 'Something went wrong. Please try again.';
-          paintDomainBox();
-        });
-    }
-
-    function connectDomain() {
-      var input = document.getElementById('domain-input');
-      var hostname = input ? input.value.trim() : '';
-      if (!hostname) { DOMAIN_STATE.msg = 'Enter a domain, for example www.mybusiness.com.'; paintDomainBox(); return; }
-      domainRequest('POST', { hostname: hostname });
-    }
-
-    function checkDomain() { domainRequest('GET'); }
-
-    function removeDomain() {
-      if (!DOMAIN_STATE.domain) return;
-      if (!confirm('Remove ' + DOMAIN_STATE.domain.hostname + '? Your website stays on its openpolsia.com address.')) return;
-      domainRequest('DELETE');
-    }
-
-    // A domain that isn't live yet: refresh its status from Cloudflare once
-    if (DOMAIN_STATE.domain && !DOMAIN_STATE.domain.active) checkDomain();
-
     function refreshDashboard() {
       if (!COMPANY_ID) return;
       fetch('/api/company/' + COMPANY_ID + '/data', { credentials: 'include' })
@@ -1371,52 +1194,29 @@ ${SIDE_PANEL_SCRIPT}
           var el = document.getElementById('dashboard-content');
           if (!el || !data.tasks) return;
 
-          var cId = COMPANY_ID;
           paintSidePanel(data);
 
-          var emailsHtml = renderSection('Email', data.emails.slice(0, 3), function(e) {
-            var out = /@openpolsia\.com$/.test(String(e.from_addr).toLowerCase());
-            return '<a href="/dashboard/' + cId + '/emails#' + sideEsc(e.id) + '" class="item-link">'
-              + '<span class="email-dir">' + (out ? '→' : '←') + '</span> '
-              + '<strong>' + sideEsc(e.subject) + '</strong>'
-              + '<div class="item-meta">' + (out ? 'To' : 'From') + ': ' + sideEsc(out ? e.to_addr : e.from_addr) + '</div>'
-              + '</a>';
-          }, '/dashboard/' + cId + '/emails');
-
-          var typedDomain = (document.getElementById('domain-input') || {}).value || '';
-          var site = data.site || { visitors: 0, views: 0, signups: 0, totalLeads: 0, referrers: [], recentLeads: [] };
-          var stat = function(n, l) { return '<div style="flex:1"><div style="font-size:20px;font-weight:700">' + n + '</div><div style="font-size:11px;color:#888">' + l + '</div></div>'; };
-          var refs = (site.referrers || []).length
-            ? '<div class="item-meta" style="margin-top:8px">From: ' + site.referrers.map(function(r) { return esc(r.host) + ' (' + r.n + ')'; }).join(', ') + '</div>'
-            : '';
-          var recent = (site.recentLeads || []).slice(0, 3);
-          var leads = recent.length ? '<div class="section-item" style="font-size:12px;line-height:1.7">' + recent.map(function(l) {
-            return '<div style="display:flex;justify-content:space-between;gap:8px"><span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">' + esc(l.email) + '</span>'
-              + '<span style="color:#888;flex:none">' + esc(String(l.created_at).slice(5, 10)) + '</span></div>';
-          }).join('') + '</div>' : '';
-          var csv = site.totalLeads > 0 ? '<a href="/api/company/' + cId + '/site/leads.csv" class="show-all">Download all (' + site.totalLeads + ') →</a>' : '';
-          var linksHtml = '<div class="section website-card"><h3>Website ' + csv + '</h3>'
-            + '<div class="section-item"><a href="' + PROTOCOL + '://' + COMPANY_SLUG + '.' + BASE_DOMAIN + '" target="_blank" class="item-link">' + COMPANY_SLUG + '.' + BASE_DOMAIN + '</a></div>'
-            + (document.getElementById('domain-box') ? '<div class="section-item" id="domain-box">' + renderDomainBox() + '</div>' : '')
-            + '<div class="section-item"><div style="display:flex;gap:8px;text-align:center">' + stat(site.visitors, 'visitors') + stat(site.views, 'page views') + stat(site.signups, 'sign-ups') + '</div>'
-            + '<div class="item-meta" style="text-align:center;margin-top:4px">last 7 days</div>' + refs + '</div>'
-            + (leads || '<div class="section-item" style="color:#aaa">No sign-ups yet. Share your website to get the first ones.</div>')
-            + '</div>';
-
-          // Preserve the billing card from the server-rendered HTML
-          var billingCardHtml = '';
-          var existingBillingCard = el.querySelector('.billing-card');
-          if (existingBillingCard) {
-            billingCardHtml = existingBillingCard.outerHTML;
-          }
+          // Billing card as the server rendered it
+          var cards = document.getElementById('cards-box');
+          var existingBillingCard = cards && cards.querySelector('.billing-card');
+          var billingCardHtml = existingBillingCard ? existingBillingCard.outerHTML : '';
 
           var cardState = saveCardState(el);
-
           document.getElementById('needs-you-box').innerHTML = renderNeedsYouBox(data.cards);
-          document.getElementById('cards-box').innerHTML = linksHtml + renderApps(data.apps) + renderRepos(data.repos) + billingCardHtml + emailsHtml;
+          document.getElementById('email-box').innerHTML = renderEmailBox(data.emails, COMPANY_ID);
           restoreCardState(cardState);
-          var domainInput = document.getElementById('domain-input');
-          if (domainInput && typedDomain) domainInput.value = typedDomain;
+
+          if (APPS_STATE && cards) {
+            APPS_STATE.apps = data.apps || [];
+            APPS_STATE.site = data.site || null;
+            APPS_STATE.signups = data.signups || {};
+            if (data.customDomains) APPS_STATE.domains = data.customDomains;
+            var typed = {};
+            cards.querySelectorAll('.app-domain-input').forEach(function(x) { if (x.value) typed[x.getAttribute('data-app') + ':' + x.getAttribute('data-env')] = x.value; });
+            cards.innerHTML = renderAppsColumn(appsInput()) + renderRepos(data.repos) + billingCardHtml;
+            cards.querySelectorAll('.app-domain-input').forEach(function(x) { var k = x.getAttribute('data-app') + ':' + x.getAttribute('data-env'); if (typed[k]) x.value = typed[k]; });
+            paintLocalTimes(cards);
+          }
         });
     }
 
@@ -1441,6 +1241,8 @@ ${SIDE_PANEL_SCRIPT}
     }
 
     paintLocalTimes(document.getElementById('activate-modal'));
+    paintLocalTimes(document.getElementById('cards-box'));
+    if (APPS_STATE) appsCheckPendingDomains();
     loadChat();
     connectSSE();
   </script>

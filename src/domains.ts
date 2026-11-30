@@ -1,5 +1,8 @@
-// Custom domains: a company's website on the founder's own hostname (e.g.
-// www.mybusiness.com) through Cloudflare for SaaS.
+// Custom domains: an app of a company (usually the website, the main app
+// "site") on the founder's own hostname (e.g. www.mybusiness.com) through
+// Cloudflare for SaaS. Per app one production domain (the live version) and
+// one preview domain (the latest preview, e.g. preview.mybusiness.com, never
+// indexed). Only for active companies of subscribers (trial or paid).
 //
 // 1. Only when the hostname was connected on OpenPolsia before by a
 //    different company (see domain_history), the founder first proves
@@ -15,6 +18,14 @@
 // API: https://developers.cloudflare.com/api/resources/custom_hostnames/
 
 import type { Env } from "./types";
+import { MAIN_APP, type AppEnv } from "./apps";
+
+/** Which app and environment a domain serves. */
+export interface DomainTarget {
+  app: string;
+  env: AppEnv;
+}
+export const MAIN_TARGET: DomainTarget = { app: MAIN_APP, env: "production" };
 
 /** Customers point their CNAME here (a proxied AAAA 100:: on the zone). */
 export const CNAME_TARGET = "fallback.openpolsia.com";
@@ -30,6 +41,9 @@ const PENDING_MAX_MS = 7 * 86_400_000;
 export interface CustomDomainRow {
   hostname: string;
   company_id: string;
+  /** NULL: the main app */
+  app_name: string | null;
+  env: string | null;
   token: string;
   verified_at: string | null;
   cf_id: string | null;
@@ -235,8 +249,25 @@ function verificationOf(h: CfCustomHostname) {
 
 // --- D1 ---
 
-export async function getCompanyDomain(env: Env, companyId: string): Promise<CustomDomainRow | null> {
-  return env.DB.prepare(`SELECT * FROM custom_domain WHERE company_id = ?`).bind(companyId).first<CustomDomainRow>();
+/** The app and environment a domain row serves. */
+export function targetOf(row: Pick<CustomDomainRow, "app_name" | "env">): DomainTarget {
+  return { app: row.app_name || MAIN_APP, env: row.env === "preview" ? "preview" : "production" };
+}
+
+/** SQL for "the domain of app ?2, environment ?3" (NULL app_name = main). */
+const SAME_TARGET_SQL = `IFNULL(app_name, '${MAIN_APP}') = ?2 AND IFNULL(env, 'production') = ?3`;
+
+/** The domain of one app environment of a company (default: the website). */
+export async function getCompanyDomain(env: Env, companyId: string, target: DomainTarget = MAIN_TARGET): Promise<CustomDomainRow | null> {
+  return env.DB.prepare(`SELECT * FROM custom_domain WHERE company_id = ?1 AND ${SAME_TARGET_SQL}`)
+    .bind(companyId, target.app, target.env)
+    .first<CustomDomainRow>();
+}
+
+/** Every domain of a company (all apps, both environments). */
+export async function getCompanyDomains(env: Env, companyId: string): Promise<CustomDomainRow[]> {
+  const { results } = await env.DB.prepare(`SELECT * FROM custom_domain WHERE company_id = ? ORDER BY created_at`).bind(companyId).all<CustomDomainRow>();
+  return results || [];
 }
 
 export async function getDomainByHostname(env: Env, hostname: string): Promise<CustomDomainRow | null> {
@@ -304,8 +335,11 @@ export function domainView(row: CustomDomainRow | null) {
   try {
     v = row.verification ? JSON.parse(row.verification) : {};
   } catch {}
+  const t = targetOf(row);
   return {
     hostname: row.hostname,
+    app: t.app,
+    env: t.env,
     verified: !!row.verified_at,
     // Only unverified rows need the TXT record (see needsOwnershipProof)
     txtRequired: !row.verified_at,
@@ -387,10 +421,19 @@ async function releaseDomain(env: Env, row: CustomDomainRow, force: boolean): Pr
   return { ok: true };
 }
 
-/** Remove the company's domain from Cloudflare and D1. */
-export async function removeCompanyDomain(env: Env, companyId: string, force = false): Promise<{ ok: true } | { ok: false; error: string }> {
-  const row = await getCompanyDomain(env, companyId);
+/** Remove the domain of one app environment from Cloudflare and D1. */
+export async function removeAppDomain(env: Env, companyId: string, target: DomainTarget, force = false): Promise<{ ok: true } | { ok: false; error: string }> {
+  const row = await getCompanyDomain(env, companyId, target);
   return row ? releaseDomain(env, row, force) : { ok: true };
+}
+
+/** Remove every domain of a company (company deleted). */
+export async function removeCompanyDomains(env: Env, companyId: string, force = false): Promise<{ ok: true } | { ok: false; error: string }> {
+  for (const row of await getCompanyDomains(env, companyId)) {
+    const r = await releaseDomain(env, row, force);
+    if (!r.ok) return r;
+  }
+  return { ok: true };
 }
 
 /** Release every custom domain of a user's companies (subscription ended). */
@@ -404,18 +447,26 @@ export async function releaseUserDomains(env: Env, userId: string): Promise<numb
   return results.length;
 }
 
-/** Connect a hostname to the company (replacing any domain it had). A new
- *  hostname (or one this company had before) is created at Cloudflare right
- *  away; one that a different company connected before is only created once
- *  the TXT record proves ownership (now, or on a later "Check again"). */
-function domainCapError(allowed: number): string {
-  return `Your plan covers ${allowed} custom ${allowed === 1 ? "domain" : "domains"} (one per company on the plan), and ${allowed === 1 ? "it is" : "they are all"} in use. Remove one from another company, or add a company to your plan.`;
-}
+/** SQL: company ?2 is active and its owner subscribed (trial or paid): the
+ *  rule for custom domains, checked again inside the INSERT. */
+const ELIGIBLE_SQL = `EXISTS (SELECT 1 FROM "company" c JOIN user_billing b ON b.user_id = c.user_id
+  WHERE c.id = ?2 AND c.active = 1 AND b.subscription_status = 'active')`;
 
+const NOT_ELIGIBLE = "Your own domain is available for active companies on the Company plan.";
+
+/**
+ * Connect a hostname to one app environment of the company (replacing the
+ * domain that app environment had). A new hostname (or one this company had
+ * before) is created at Cloudflare right away; one that a different company
+ * connected before is only created once the TXT record proves ownership (now,
+ * or on a later "Check again"). There is no count cap: one production and
+ * one preview domain per app, and the number of apps is limited already.
+ */
 export async function connectDomain(
   env: Env,
   companyId: string,
-  input: unknown
+  input: unknown,
+  target: DomainTarget = MAIN_TARGET
 ): Promise<{ ok: true; row: CustomDomainRow | null } | { ok: false; error: string; status: number }> {
   const n = normalizeHostname(input);
   if ("error" in n) return { ok: false, error: n.error, status: 400 };
@@ -423,7 +474,15 @@ export async function connectDomain(
   if (!cfConfigured(env)) return { ok: false, error: "Custom domains are not configured on this server.", status: 503 };
 
   const taken = await getDomainByHostname(env, hostname);
-  if (taken && taken.company_id === companyId) return { ok: true, row: await refreshDomain(env, taken, true) };
+  if (taken && taken.company_id === companyId) {
+    const t = targetOf(taken);
+    if (t.app === target.app && t.env === target.env) return { ok: true, row: await refreshDomain(env, taken, true) };
+    return {
+      ok: false,
+      error: `That domain is already connected to ${t.app === MAIN_APP ? "your website" : `the app ${t.app}`}${t.env === "preview" ? " (preview)" : ""}. Remove it there first.`,
+      status: 409
+    };
+  }
   if (taken) {
     const owner = await env.DB.prepare(`SELECT id FROM "company" WHERE id = ?`).bind(taken.company_id).first();
     if (owner) return { ok: false, error: "That domain is already connected to another company.", status: 409 };
@@ -432,23 +491,9 @@ export async function connectDomain(
     if (!freed.ok) return { ok: false, error: "That domain is busy, please try again in a minute.", status: 409 };
   }
 
-  // At most one custom domain per company on the plan, counted across all
-  // the owner's companies (an inactive company keeps its domain, and it
-  // counts). This company's own domain is replaced, so it doesn't count.
-  const owner = await env.DB.prepare(`SELECT user_id FROM "company" WHERE id = ?`).bind(companyId).first<{ user_id: string }>();
-  if (!owner) return { ok: false, error: "Not found", status: 404 };
-  const cap = await env.DB.prepare(
-    `SELECT (SELECT COUNT(*) FROM custom_domain d JOIN "company" c ON c.id = d.company_id WHERE c.user_id = ?1 AND d.company_id != ?2) AS used,
-            (SELECT COALESCE(subscribed_company_count, 0) FROM user_billing WHERE user_id = ?1) AS allowed`
-  )
-    .bind(owner.user_id, companyId)
-    .first<{ used: number; allowed: number | null }>();
-  const allowed = cap?.allowed ?? 0;
-  if ((cap?.used ?? 0) >= allowed) return { ok: false, error: domainCapError(allowed), status: 403 };
-
-  // One domain per company: replacing deletes the old one first (and keeps
-  // its token, so a TXT record the founder already added stays valid)
-  const old = await getCompanyDomain(env, companyId);
+  // One domain per app environment: replacing deletes the old one first (and
+  // keeps its token, so a TXT record the founder already added stays valid)
+  const old = await getCompanyDomain(env, companyId, target);
   if (old) {
     const removed = await releaseDomain(env, old, false);
     if (!removed.ok) return { ok: false, error: "Couldn't remove your old domain: " + removed.error, status: 502 };
@@ -458,16 +503,16 @@ export async function connectDomain(
   // No TXT needed: verified from the start (the CNAME is what makes it work)
   const verifiedAt = (await needsOwnershipProof(env, hostname, companyId)) ? null : now;
   try {
-    // The cap again, in the same statement (two connects at once)
+    // The eligibility again, in the same statement (a plan change meanwhile);
+    // the unique index (company, app, env) stops two connects at once
     const inserted = await env.DB.prepare(
-      `INSERT INTO custom_domain (hostname, company_id, token, verified_at, created_at, updated_at)
-       SELECT ?1, ?2, ?3, ?4, ?5, ?5
-       WHERE (SELECT COUNT(*) FROM custom_domain d JOIN "company" c ON c.id = d.company_id WHERE c.user_id = ?6)
-           < (SELECT COALESCE(subscribed_company_count, 0) FROM user_billing WHERE user_id = ?6)`
+      `INSERT INTO custom_domain (hostname, company_id, app_name, env, token, verified_at, created_at, updated_at)
+       SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?7
+       WHERE ${ELIGIBLE_SQL}`
     )
-      .bind(hostname, companyId, old?.token || newToken(), verifiedAt, now, owner.user_id)
+      .bind(hostname, companyId, target.app === MAIN_APP ? null : target.app, target.env, old?.token || newToken(), verifiedAt, now)
       .run();
-    if (!inserted.meta.changes) return { ok: false, error: domainCapError(allowed), status: 403 };
+    if (!inserted.meta.changes) return { ok: false, error: NOT_ELIGIBLE, status: 403 };
   } catch (e) {
     if (/UNIQUE|constraint/i.test(String(e))) {
       return { ok: false, error: "Another domain change is in progress. Please try again.", status: 409 };

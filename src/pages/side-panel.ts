@@ -81,7 +81,7 @@ function docFolder(title: string): string {
 }
 
 function folderRank(f: string): number {
-  return f === "" ? 0 : f === "website/" ? 1 : f.indexOf("apps/") === 0 ? 2 : f === "images" ? 9 : 5;
+  return f === "" ? 0 : f === "apps/site/" ? 1 : f.indexOf("apps/") === 0 ? 2 : f === "website/" ? 8 : f === "images" ? 9 : 5;
 }
 
 const cmp = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
@@ -250,7 +250,7 @@ export const SIDE_PANEL_SCRIPT = String.raw`
       if (parts[0] === 'apps' && parts.length > 2) return 'apps/' + parts[1] + '/';
       return parts.length > 1 && parts[0] ? parts[0] + '/' : '';
     }
-    function sideFolderRank(f) { return f === '' ? 0 : f === 'website/' ? 1 : f.indexOf('apps/') === 0 ? 2 : f === 'images' ? 9 : 5; }
+    function sideFolderRank(f) { return f === '' ? 0 : f === 'apps/site/' ? 1 : f.indexOf('apps/') === 0 ? 2 : f === 'website/' ? 8 : f === 'images' ? 9 : 5; }
     function sideCmp(a, b) { return a < b ? -1 : a > b ? 1 : 0; }
     function renderDocumentsPane(documents, cId) {
       var docs = documents || [];
