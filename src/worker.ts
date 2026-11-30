@@ -22,20 +22,18 @@ import {
   isPlatformHost,
   isServable,
   getDomainByHostname,
-  getCompanyDomain,
-  getCompanyDomains,
-  refreshDomain,
-  connectDomain,
-  removeAppDomain,
   removeCompanyDomains,
   sweepDomains,
-  domainView,
   targetOf,
-  type DomainTarget,
 } from "./domains";
-import { parseAppHost, resolveAppHost, forwardToApp, validAppName, MAIN_APP, type AppTarget } from "./apps";
+import { parseAppHost, resolveAppHost, forwardToApp, MAIN_APP, type AppTarget } from "./apps";
+import { handleDomainRoutes } from "./domain-routes";
+import { isReservedSlug } from "./slugs";
+import { checkPendingDomains, aliasRedirect, storedDomainStatuses } from "./domain-setup";
+import { cloudflareConnectAvailable, cleanupOAuthStates } from "./domain-cloudflare";
 
 const DAILY_REPORT_CRON = "0 7 * * *";
+const DOMAIN_CHECK_CRON = "*/15 * * * *";
 import indexPageHTML from "../public/index.html";
 import newPageHTML from "../public/new.html";
 import aboutPageHTML from "../public/about.html";
@@ -48,11 +46,12 @@ export { CompanyDO } from "./company-do";
 export { AppGateway } from "./apps";
 export type { Env } from "./types";
 
-/** The company's custom domains for the dashboard (as stored), one list
- *  of domainView()s with app and env. */
-async function dashboardDomains(env: Env, companyId: string) {
-  const rows = await getCompanyDomains(env, companyId).catch(() => []);
-  return { customDomains: rows.map((r) => domainView(r)) };
+/** The company's custom domains for the dashboard (as stored, see
+ *  domain-setup.ts), one list with app and env, and whether "Connect with
+ *  Cloudflare" may be shown to this founder. */
+async function dashboardDomains(env: Env, companyId: string, userEmail: string | null | undefined) {
+  const customDomains = await storedDomainStatuses(env.DB, companyId).catch(() => []);
+  return { customDomains, domainCloudflare: cloudflareConnectAvailable(env, userEmail) };
 }
 
 function generateId() {
@@ -126,6 +125,12 @@ async function resolveCompanyHost(request: Request, env: Env, hostname: string):
   // is a company's own domain, or unknown
   if (!isPlatformHost(hostname, env)) {
     const domain = await getDomainByHostname(env, hostname);
+    // A bare domain (example.com) of a www address: visitors go on to www
+    // (domain_alias, see domain-setup.ts)
+    if (!domain || !isServable(domain)) {
+      const redirect = await aliasRedirect(env, hostname, new URL(request.url));
+      if (redirect) return redirect;
+    }
     if (!domain || !isServable(domain)) return new Response("Not found", { status: 404 });
     const company = await env.DB.prepare(`SELECT id, slug FROM "company" WHERE id = ?`)
       .bind(domain.company_id)
@@ -137,21 +142,17 @@ async function resolveCompanyHost(request: Request, env: Env, hostname: string):
   return null;
 }
 
-/** ?app= and ?env= of the domain API (default: the website, live). */
-function domainTargetFrom(url: URL, body?: { app?: unknown; env?: unknown }): DomainTarget | null {
-  const app = String((body?.app ?? url.searchParams.get("app")) || MAIN_APP);
-  const e = String((body?.env ?? url.searchParams.get("env")) || "production");
-  if (!validAppName(app) || (e !== "production" && e !== "preview")) return null;
-  return { app, env: e };
-}
-
 export default {
-  // Monitoring: daily report at 07:00 UTC, AI health check every hour.
+  // Monitoring: daily report at 07:00 UTC, AI health check every hour;
+  // custom domains that aren't live yet are checked every 15 minutes.
   async scheduled(controller: ScheduledController, env: Env, ctx: ExecutionContext): Promise<void> {
     if (controller.cron === DAILY_REPORT_CRON) {
       ctx.waitUntil(sendDailyReport(env));
-      // Release custom domains that are no longer covered or never went live
+      // Release custom domains that are no longer covered
       ctx.waitUntil(sweepDomains(env).catch((e) => console.log("custom domain sweep failed", String(e).slice(0, 120))));
+    } else if (controller.cron === DOMAIN_CHECK_CRON) {
+      ctx.waitUntil(checkPendingDomains(env).catch((e) => console.log("custom domain check failed", String(e).slice(0, 120))));
+      ctx.waitUntil(cleanupOAuthStates(env).catch((e) => console.log("oauth state cleanup failed", String(e).slice(0, 120))));
     } else {
       ctx.waitUntil(checkHealth(env));
     }
@@ -187,6 +188,10 @@ export default {
     // --- Owner admin: passkey-protected pages and the admin API (see admin.ts) ---
     const adminRes = await handleAdmin(request, env, auth, url);
     if (adminRes) return adminRes;
+
+    // --- Own domains: status, connect, Connect with Cloudflare, share page (see domain-routes.ts) ---
+    const domainRes = await handleDomainRoutes(request, env, url, auth);
+    if (domainRes) return domainRes;
 
     // --- Stripe webhook (no auth, signature verified) ---
     if (url.pathname === "/api/webhooks/stripe" && request.method === "POST") {
@@ -299,8 +304,10 @@ export default {
             .replace(/[^a-z0-9]+/g, "_")
             .replace(/^_|_$/g, "")
             .slice(0, 11) || id.slice(0, 8);
-        // Ensure uniqueness by appending short id suffix
-        const finalSlug = slug + "_" + id.slice(0, 4);
+        // Ensure uniqueness by appending short id suffix (never one of the
+        // reserved slugs, see slugs.ts)
+        const suffixed = slug + "_" + id.slice(0, 4);
+        const finalSlug = isReservedSlug(suffixed) ? "co_" + id.slice(0, 8) : suffixed;
 
         // A subscriber's new company is active when their plan has a free
         // slot, else inactive: its setup waits until they make it active
@@ -408,74 +415,6 @@ export default {
         .run();
 
       return Response.json({ ok: true });
-    }
-
-    // --- API: Custom domain of an app (owner only; before the generic DO
-    // proxy). ?app=<name>&env=production|preview, default the website, live ---
-    const domainApiMatch = url.pathname.match(/^\/api\/company\/([^/]+)\/domain$/);
-    if (domainApiMatch) {
-      const session = await auth.api.getSession({ headers: request.headers });
-      if (!session)
-        return Response.json({ error: "Unauthorized" }, { status: 401 });
-
-      const companyId = domainApiMatch[1];
-      const company = await env.DB.prepare(
-        `SELECT * FROM "company" WHERE id = ? AND user_id = ?`
-      )
-        .bind(companyId, session.user.id)
-        .first<Company>();
-      if (!company)
-        return Response.json({ error: "Not found" }, { status: 404 });
-
-      // Only companies covered by an active (trial or paid) subscription
-      // (and active: see plan.ts)
-      const plan = await getPlan(env, session.user.id);
-      const subscribed = plan.subscribed;
-      const eligible = subscribed && !isInactive(plan, company);
-      const notEligible = () =>
-        Response.json(
-          {
-            error: subscribed
-              ? "This company isn't covered by your subscription. Add a company to your plan to use your own domain."
-              : "Your own domain is available on the Company plan. Start the free trial on your dashboard to use it (see /pricing).",
-            eligible: false,
-          },
-          { status: 403 }
-        );
-
-      if (request.method === "GET") {
-        const target = domainTargetFrom(url);
-        if (!target) return Response.json({ error: "Invalid app or env" }, { status: 400 });
-        let row = await getCompanyDomain(env, companyId, target);
-        // Only covered companies move forward (TXT check, Cloudflare create)
-        if (row && eligible) row = await refreshDomain(env, row);
-        return Response.json({ eligible, app: target.app, env: target.env, domain: domainView(row) });
-      }
-
-      if (request.method === "POST") {
-        if (!eligible) return notEligible();
-        const body = await request.json<{ hostname?: unknown; app?: unknown; env?: unknown }>().catch(() => ({} as { hostname?: unknown; app?: unknown; env?: unknown }));
-        const target = domainTargetFrom(url, body);
-        if (!target) return Response.json({ error: "Invalid app or env" }, { status: 400 });
-        // Only apps that exist (the website always does)
-        if (target.app !== MAIN_APP) {
-          const list = (await env.COMPANY_DO.get(env.COMPANY_DO.idFromName(companyId)).fetch(new Request("https://do/apps")).then((r) => r.json()).catch(() => ({ apps: [] }))) as { apps?: { name: string }[] };
-          if (!(list.apps || []).some((a) => a.name === target.app)) return Response.json({ error: `There is no app called ${target.app}.` }, { status: 404 });
-        }
-        const r = await connectDomain(env, companyId, body.hostname, target);
-        if (!r.ok) return Response.json({ error: r.error }, { status: r.status });
-        return Response.json({ eligible, app: target.app, env: target.env, domain: domainView(r.row) });
-      }
-
-      if (request.method === "DELETE") {
-        const target = domainTargetFrom(url);
-        if (!target) return Response.json({ error: "Invalid app or env" }, { status: 400 });
-        const r = await removeAppDomain(env, companyId, target);
-        if (!r.ok) return Response.json({ error: "Couldn't remove the domain: " + r.error }, { status: 502 });
-        return Response.json({ eligible, app: target.app, env: target.env, domain: null });
-      }
-
-      return new Response("Method not allowed", { status: 405 });
     }
 
     // --- API: Proxy to Company DO ---
@@ -598,7 +537,7 @@ export default {
       // as the server render has them
       if (doPath === "/data" && request.method === "GET" && doRes.ok) {
         const data = (await doRes.json()) as Record<string, unknown>;
-        Object.assign(data, await dashboardDomains(env, company.id));
+        Object.assign(data, await dashboardDomains(env, company.id, session.user.email));
         return Response.json(data);
       }
       return doRes;
@@ -675,7 +614,7 @@ export default {
         const res = await stub.fetch(new Request("https://do/data", { headers: { "x-owner-dashboard": "1" } }));
         companyData = await res.json();
         // Custom domains as stored (the dashboard refreshes them from Cloudflare)
-        Object.assign(companyData as any, await dashboardDomains(env, selectedCompany.id));
+        Object.assign(companyData as any, await dashboardDomains(env, selectedCompany.id, session.user.email));
       }
 
       // Fetch billing status

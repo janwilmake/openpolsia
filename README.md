@@ -36,6 +36,17 @@ A company can keep a folder of its files (for example `apps/booking`) in a Git r
 - Limits: 2 repos per free company, 25 per paid company; at most 16 MB and 5,000 files per commit (Artifacts allows 64 MiB per push and 1 GB per repo); clone links last at most 30 days; per company per day 50 commits and 20 clone links, plus platform-wide daily caps (`src/caps.ts`).
 - `wrangler dev` uses the local Artifacts simulator (`"remote": false`, needs Git 2.32+), never the deployed repos.
 
+## Own domains
+
+A founder can put an app (the website is the app "site") on their own domain, and optionally a preview address. Cloudflare for SaaS serves the hostname (`src/domains.ts`); the rest is about making it easy (`src/domain-setup.ts`):
+
+- The address is www by default (typing `example.com` gives `www.example.com`); the bare domain is an extra step: an ALIAS record where the provider has one (it redirects to www), else the registrar's forwarding.
+- The provider is detected from the nameservers, and the steps use that provider's own field names (`src/domain-guide.ts`). Live DNS gives a "we see / we need" diagnosis (`src/domain-dns.ts`), the same in the dashboard, the share page, the emails and the AI's `checkDomain` tool.
+- Domains at Cloudflare get "Connect with Cloudflare" (OAuth, `src/domain-cloudflare.ts`): we add the records, and ask first when something is already there. It counts as proof of ownership only when the zone is active and its nameservers are the ones the internet uses for the domain (anyone can add any domain to their own account as a pending zone); otherwise nothing is created. The token is used once, never stored in plain text, and revoked afterwards. Settings: `CF_OAUTH_CLIENT_ID` (var), `CF_OAUTH_CLIENT_SECRET` (secret), `CF_OAUTH_PUBLIC` ("true" once the OAuth client is public; until then only `ADMIN_EMAILS` see the button).
+- Every 15 minutes a cron checks domains that aren't live: an email when it goes live, one when it's stuck for 48 hours, a warning after 7 days, and release only 7 days after the warning (with an email).
+- `/domain-steps/<token>`: read-only steps to send to whoever manages the domain (no login, nothing about the company).
+- Try the diagnosis on real domains: `npx esbuild scripts/domain-check.ts --bundle --platform=node --outfile=/tmp/dc.js && node /tmp/dc.js www.example.com`. The flows (stubbed Cloudflare and Resend, SQLite as D1): `scripts/domain-flow-test.ts`.
+
 ## Notes
 
 What makes Polsia so good:

@@ -22,6 +22,12 @@ export interface Env {
   CF_SAAS_TOKEN?: string;
   /** Zone id of openpolsia.com, the Cloudflare for SaaS zone */
   CF_ZONE_ID?: string;
+  /** "Connect with Cloudflare" for founders' own domains (see domain-cloudflare.ts):
+   *  OAuth client id (a var) and secret (a secret) */
+  CF_OAUTH_CLIENT_ID?: string;
+  CF_OAUTH_CLIENT_SECRET?: string;
+  /** "true" once the OAuth client is public; until then only ADMIN_EMAILS see the button */
+  CF_OAUTH_PUBLIC?: string;
 }
 
 export interface Company {

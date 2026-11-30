@@ -35,8 +35,6 @@ export const MAX_HOSTNAME_LENGTH = 253;
 const REFRESH_MIN_MS = 30_000;
 /** Active domains are re-read from Cloudflare at most this often. */
 const ACTIVE_REFRESH_MS = 10 * 60_000;
-/** Domains that never went live are released after this long. */
-const PENDING_MAX_MS = 7 * 86_400_000;
 
 export interface CustomDomainRow {
   hostname: string;
@@ -90,7 +88,7 @@ export function isServable(row: CustomDomainRow): boolean {
   return !!row.verified_at && !!row.cf_id && !!row.status && SERVE_STATUSES.has(row.status);
 }
 
-function isLive(row: Pick<CustomDomainRow, "status" | "ssl_status">): boolean {
+export function isLive(row: Pick<CustomDomainRow, "status" | "ssl_status">): boolean {
   return row.status === "active" && row.ssl_status === "active";
 }
 
@@ -147,7 +145,7 @@ export function txtValue(token: string): string {
   return "openpolsia-verify=" + token;
 }
 
-function newToken(): string {
+export function newToken(): string {
   const b = crypto.getRandomValues(new Uint8Array(16));
   return [...b].map((x) => x.toString(16).padStart(2, "0")).join("");
 }
@@ -181,7 +179,7 @@ export async function hasOwnershipTxt(hostname: string, token: string): Promise<
 
 // --- Cloudflare API ---
 
-function cfConfigured(env: Env): boolean {
+export function cfConfigured(env: Env): boolean {
   return !!env.CF_SAAS_TOKEN && !!env.CF_ZONE_ID;
 }
 
@@ -211,7 +209,7 @@ async function cf<T>(env: Env, method: string, path: string, body?: unknown): Pr
   }
 }
 
-function isNotFound(r: { ok: false; error: string; httpStatus: number }): boolean {
+export function isNotFound(r: { ok: false; error: string; httpStatus: number }): boolean {
   return r.httpStatus === 404 || /not found|does not exist/i.test(r.error);
 }
 
@@ -234,7 +232,7 @@ export function deleteCustomHostname(env: Env, id: string) {
 }
 
 /** The validation details worth keeping (and showing) from a Cloudflare result. */
-function verificationOf(h: CfCustomHostname) {
+export function verificationOf(h: CfCustomHostname) {
   return {
     ownership_verification: h.ownership_verification || null,
     ownership_verification_http: h.ownership_verification_http || null,
@@ -299,7 +297,7 @@ async function touch(env: Env, hostname: string, errors?: string[]) {
 // --- Hostname history (permanent; decides whether the TXT proof is needed) ---
 
 /** A hostname was created at Cloudflare for this company. */
-async function recordConnected(env: Env, hostname: string, companyId: string) {
+export async function recordConnected(env: Env, hostname: string, companyId: string) {
   await env.DB.prepare(
     `INSERT INTO domain_history (hostname, last_company_id, first_connected_at) VALUES (?, ?, ?)
      ON CONFLICT(hostname) DO UPDATE SET last_company_id = excluded.last_company_id`
@@ -309,7 +307,7 @@ async function recordConnected(env: Env, hostname: string, companyId: string) {
 }
 
 /** A hostname was released (remove, company delete, sweep, subscription end). */
-async function recordReleased(env: Env, hostname: string) {
+export async function recordReleased(env: Env, hostname: string) {
   await env.DB.prepare(`UPDATE domain_history SET last_released_at = ? WHERE hostname = ?`)
     .bind(new Date().toISOString(), hostname)
     .run();
@@ -319,7 +317,7 @@ async function recordReleased(env: Env, hostname: string) {
  *  on OpenPolsia before by a different company (a CNAME to us may be left
  *  over from them). New hostnames, or ones coming back to the same company,
  *  only need the CNAME. */
-async function needsOwnershipProof(env: Env, hostname: string, companyId: string): Promise<boolean> {
+export async function needsOwnershipProof(env: Env, hostname: string, companyId: string): Promise<boolean> {
   const h = await env.DB.prepare(`SELECT last_company_id FROM domain_history WHERE hostname = ?`)
     .bind(hostname)
     .first<{ last_company_id: string | null }>();
@@ -408,7 +406,7 @@ export async function refreshDomain(env: Env, row: CustomDomainRow, force = fals
 
 /** Delete a domain at Cloudflare and in D1. With `force` the row is removed
  *  even when Cloudflare can't be reached (the failure is logged). */
-async function releaseDomain(env: Env, row: CustomDomainRow, force: boolean): Promise<{ ok: true } | { ok: false; error: string }> {
+export async function releaseDomain(env: Env, row: CustomDomainRow, force: boolean): Promise<{ ok: true } | { ok: false; error: string }> {
   if (row.cf_id) {
     const r = await deleteCustomHostname(env, row.cf_id);
     if (!r.ok && !isNotFound(r)) {
@@ -416,9 +414,26 @@ async function releaseDomain(env: Env, row: CustomDomainRow, force: boolean): Pr
       if (!force) return { ok: false, error: r.error };
     }
   }
+  await releaseBareDomains(env, row.hostname);
   await env.DB.prepare(`DELETE FROM custom_domain WHERE hostname = ?`).bind(row.hostname).run();
   await recordReleased(env, row.hostname);
   return { ok: true };
+}
+
+/** The bare domain (example.com) of a www address goes with it (domain_alias,
+ *  see domain-setup.ts): its Cloudflare hostname and its row. */
+async function releaseBareDomains(env: Env, primaryHostname: string) {
+  const { results } = await env.DB.prepare(`SELECT hostname, cf_id FROM domain_alias WHERE primary_hostname = ?`)
+    .bind(primaryHostname)
+    .all<{ hostname: string; cf_id: string | null }>();
+  for (const a of results || []) {
+    if (a.cf_id) {
+      const r = await deleteCustomHostname(env, a.cf_id);
+      if (!r.ok && !isNotFound(r)) console.log("bare domain delete failed", r.httpStatus, "(row removed anyway)");
+    }
+    await env.DB.prepare(`DELETE FROM domain_alias WHERE hostname = ?`).bind(a.hostname).run();
+    await recordReleased(env, a.hostname);
+  }
 }
 
 /** Remove the domain of one app environment from Cloudflare and D1. */
@@ -473,6 +488,17 @@ export async function connectDomain(
   const hostname = n.hostname;
   if (!cfConfigured(env)) return { ok: false, error: "Custom domains are not configured on this server.", status: 503 };
 
+  // A bare domain that already sends its visitors on to a www address
+  // (domain_alias, see domain-setup.ts)
+  const alias = await env.DB.prepare(`SELECT company_id, primary_hostname FROM domain_alias WHERE hostname = ?`)
+    .bind(hostname)
+    .first<{ company_id: string; primary_hostname: string }>();
+  if (alias) {
+    return alias.company_id === companyId
+      ? { ok: false, error: `${hostname} already sends visitors to ${alias.primary_hostname}. Stop using it there first.`, status: 409 }
+      : { ok: false, error: "That domain is already connected to another company.", status: 409 };
+  }
+
   const taken = await getDomainByHostname(env, hostname);
   if (taken && taken.company_id === companyId) {
     const t = targetOf(taken);
@@ -524,8 +550,8 @@ export async function connectDomain(
 }
 
 /** Daily: release domains of deleted companies, of companies no longer
- *  covered by an active subscription, and domains that never went live
- *  within 7 days. A subscriber's inactive company (see plan.ts) keeps its
+ *  covered by an active subscription. A subscriber's inactive company (see
+ *  plan.ts) keeps its
  *  domain: its website stays online, and it can't connect a new one. */
 export async function sweepDomains(env: Env): Promise<void> {
   const { results } = await env.DB.prepare(
@@ -543,16 +569,9 @@ export async function sweepDomains(env: Env): Promise<void> {
     // past_due: Stripe is still retrying the payment, keep the domain until
     // the subscription is really deleted (that webhook releases it)
     else if (row.sub_status !== "active" && row.sub_status !== "past_due") reason = "not subscribed";
-    if (!reason && !row.active_at && Date.now() - Date.parse(row.created_at) > PENDING_MAX_MS) {
-      // Re-read first: the stored status may be older than the real one
-      const fresh = await refreshDomain(env, row, true);
-      if (!fresh) {
-        released++; // Cloudflare no longer had it; the row is gone
-        continue;
-      }
-      target = fresh;
-      if (!fresh.active_at) reason = "not live after 7 days";
-    }
+    // Domains that never went live are not released here: the domain check
+    // (domain-setup.ts, checkPendingDomains) emails a warning first and
+    // releases only after a further grace period, with a second email.
     if (reason) {
       await releaseDomain(env, target, true);
       console.log("custom domain released:", reason);

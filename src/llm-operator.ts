@@ -38,6 +38,8 @@ const modelFor = (ctx: OperatorContext) =>
 import { Bash } from "just-bash";
 import { z } from "zod/v4";
 import { siteSummary } from "./site";
+import { checkDomainForAi } from "./domain-setup";
+import { isReservedSlug } from "./slugs";
 import { sendCompanyEmail } from "./mail";
 import {
   CARD_KINDS,
@@ -648,6 +650,16 @@ function createTools(ctx: OperatorContext) {
       }
     }),
 
+    checkDomain: tool({
+      description:
+        "Check the founder's own domain (e.g. www.mybusiness.com) for an app: whether it's live, and if not, what DNS shows now and exactly what to change at their domain provider (the same diagnosis as the dashboard). Use it when the founder asks why their domain isn't working or how to connect it. Explain the result in plain words; the founder makes the DNS change, you can't.",
+      inputSchema: z.object({
+        app: z.string().optional().describe('App name; leave out for the main website ("site")'),
+        env: z.enum(["production", "preview"]).optional().describe("production (default) or the app's preview address")
+      }),
+      execute: async ({ app, env }) => checkDomainForAi(ctx.db, ctx.companyId, app, env)
+    }),
+
     getWebsiteStats: tool({
       description:
         "Visitors, page views, new sign-ups and traffic sources of the company website (the app \"site\") for the last N days, plus the newest sign-ups of its signups table " +
@@ -713,6 +725,10 @@ function createTools(ctx: OperatorContext) {
               error: "Invalid slug. Use only lowercase letters, numbers, and underscores (max 15 chars).",
               suggested: sanitized,
             };
+          }
+
+          if (isReservedSlug(slug)) {
+            return { error: `The slug "${slug}" is reserved for OpenPolsia's own addresses. Pick another one.` };
           }
 
           const existing = await ctx.db
