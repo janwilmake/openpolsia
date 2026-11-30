@@ -164,14 +164,47 @@ const PARAM_GATED: { method: string; path: RegExp; when: (parts: string[], value
     path: /^\/v1\/invoiceitems(\/[^/]+)?$/,
     when: (p, v) => p.includes("discounts") || (["amount", "unit_amount", "unit_amount_decimal"].includes(p[p.length - 1]) && v.trim().startsWith("-"))
   },
-  { method: "POST", path: /^\/v1\/invoices(\/[^/]+)?$/, when: (p) => p.includes("discounts") },
-  // Discounts and free trials on subscriptions and their schedules
-  {
-    method: "POST",
-    path: /^\/v1\/(subscriptions|subscription_schedules)(\/[^/]+)?$/,
-    when: (p) => p.some((x) => ["coupon", "discounts", "promotion_code", "trial_end", "trial_period_days"].includes(x))
-  }
+  { method: "POST", path: /^\/v1\/invoices(\/[^/]+)?$/, when: (p) => p.includes("discounts") }
 ];
+
+/** Where customers start paying: subscriptions (and schedules), Checkout
+ *  Sessions and payment links. */
+const SIGNUP_PATHS = /^\/v1\/(subscriptions|subscription_schedules|checkout\/sessions|payment_links)(\/[^/]+)?$/;
+/** The longest free trial an app may give without the founder. */
+export const MAX_APP_TRIAL_DAYS = 30;
+
+/** An app's subscription, Checkout Session or payment link that gives more
+ *  away than a normal sign-up: a trial longer than MAX_APP_TRIAL_DAYS (in
+ *  days, or a trial end further ahead), a schedule phase that is all trial,
+ *  the price's own trial (trial_from_plan), or a billing anchor without
+ *  proration (a free first period). Discounts with existing coupons and
+ *  promotion codes are fine: those were made through the approval. */
+export function appSignupGivesAway(lists: URLSearchParams[], now = Date.now()): boolean {
+  const entries: [string[], string][] = [];
+  for (const l of lists) for (const [k, v] of l) entries.push([paramParts(k), v.trim().toLowerCase()]);
+  const last = (p: string[]) => p[p.length - 1];
+  const limit = Math.floor(now / 1000) + MAX_APP_TRIAL_DAYS * 86400;
+  for (const [p, v] of entries) {
+    if (last(p) === "trial_period_days" && !(/^\d+$/.test(v) && Number(v) <= MAX_APP_TRIAL_DAYS)) return true;
+    if (last(p) === "trial_end" && v !== "now" && !(/^\d+$/.test(v) && Number(v) <= limit)) return true;
+    if ((last(p) === "trial" || last(p) === "trial_from_plan") && v === "true") return true;
+  }
+  const anchored = entries.some(([p]) => p.some((x) => x.startsWith("billing_cycle_anchor")));
+  const noProration = entries.some(([p, v]) => last(p) === "proration_behavior" && v === "none");
+  return anchored && noProration;
+}
+
+/** The AI's live key: a Checkout Session or payment link with a discount,
+ *  a trial or a billing anchor waits for the founder (its checkouts are
+ *  rare and founder-level; everything else it does live waits anyway). */
+function aiSignupParams(lists: URLSearchParams[]): boolean {
+  return anyParam(
+    lists,
+    (p, v) =>
+      p.some((x) => ["discounts", "coupon", "promotion_code", "trial_period_days", "trial_end"].includes(x) || x.startsWith("billing_cycle_anchor")) ||
+      (p[p.length - 1] === "proration_behavior" && v.trim().toLowerCase() === "none")
+  );
+}
 
 /** Does this live request need the founder's approval? (`holder`: whose
  *  key: "ai_live" or "app:<name>:production") */
@@ -179,7 +212,12 @@ export function liveApprovalNeeded(holder: string, method: string, path: string,
   const m = method.toUpperCase();
   if (m === "GET" || m === "HEAD") return false;
   if (PARAM_GATED.some((r) => r.method === m && r.path.test(path) && anyParam(params, r.when))) return true;
-  if (holder.startsWith("app:")) return APP_GATED.some(([gm, re]) => gm === m && re.test(path));
+  const signup = m === "POST" && SIGNUP_PATHS.test(path);
+  if (holder.startsWith("app:")) {
+    if (signup && appSignupGivesAway(params)) return true;
+    return APP_GATED.some(([gm, re]) => gm === m && re.test(path));
+  }
+  if (signup && aiSignupParams(params)) return true;
   return !FREE_AI_LIVE_WRITES.some(([fm, re]) => fm === m && re.test(path));
 }
 
@@ -453,13 +491,19 @@ export function refusedParam(method: string, path: string, lists: URLSearchParam
 /** A parameter sent more than once that isn't a list (Stripe would take
  *  the last; checks here read the first), across query and body: refused. */
 export function duplicateParam(lists: URLSearchParams[]): string | null {
-  const seen = new Set<string>();
+  const single = new Set<string>();
+  const listed = new Set<string>();
   for (const list of lists) {
     for (const k of list.keys()) {
-      if (/\[\s*\]\s*$/.test(k)) continue;
       const key = allParts(k).join("\u0000");
-      if (seen.has(key)) return k;
-      seen.add(key);
+      // A list (x[]) may repeat, but never next to the same name without []
+      if (/\[\s*\]\s*$/.test(k)) {
+        if (single.has(key)) return k;
+        listed.add(key);
+        continue;
+      }
+      if (single.has(key) || listed.has(key)) return k;
+      single.add(key);
     }
   }
   return null;
@@ -708,7 +752,11 @@ async function refundCap(env: Env, k: { companyId: string; accountId: string | n
     }
   } catch {}
   if (!currency || !Number.isFinite(left)) return refuse("this payment couldn't be read.");
-  const given = get("amount");
+  // Every value Stripe could read as the amount: exactly one, written plainly
+  const amounts: [string, string][] = [];
+  for (const l of lists) for (const [key, v] of l) if (paramParts(key).join(".") === "amount") amounts.push([key, v]);
+  if (amounts.length > 1 || (amounts.length === 1 && amounts[0][0].trim() !== "amount")) return refuse("its amount must be given once, as amount=<cents>.");
+  const given = amounts.length ? amounts[0][1] : null;
   const amount = given === null ? left : /^\d+$/.test(given.trim()) ? Number(given) : NaN;
   if (!Number.isFinite(amount)) return refuse("this one has no valid amount.");
   const limit = LIVE_REFUND_CAP.perCurrency[currency] || 0;
