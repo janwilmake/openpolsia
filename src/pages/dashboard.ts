@@ -1228,6 +1228,7 @@ ${SIDE_PANEL_SCRIPT}
         });
     }
 
+    var sseConnectedOnce = false;
     function connectSSE() {
       if (!COMPANY_ID) return;
       var es = new EventSource('/api/company/' + COMPANY_ID + '/sse');
@@ -1241,10 +1242,14 @@ ${SIDE_PANEL_SCRIPT}
         refreshDashboard();
         if (data.type === 'chat' && !isSending) loadChat();
       });
-      es.addEventListener('connected', function() {});
+      // The stream ends every few minutes (see /sse): catch up on a reconnect
+      es.addEventListener('connected', function() {
+        if (sseConnectedOnce) refreshDashboard();
+        sseConnectedOnce = true;
+      });
       es.onerror = function() {
         es.close();
-        setTimeout(connectSSE, 3000);
+        setTimeout(connectSSE, 1000);
       };
     }
 

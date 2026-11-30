@@ -952,9 +952,17 @@ export class CompanyDO extends DurableObject<Env> {
 
       // Clean up on close
       request.signal.addEventListener("abort", () => {
+        clearTimeout(maxAge);
         this.sseWriters.delete(writer);
         writer.close().catch(() => {});
       });
+      // End the stream after a few minutes; the dashboard reconnects at once.
+      // An open stream keeps this object on its old code after a deploy, so
+      // a dashboard left open would otherwise pin the company to old code.
+      const maxAge = setTimeout(() => {
+        this.sseWriters.delete(writer);
+        writer.close().catch(() => {});
+      }, (4 + Math.random() * 2) * 60 * 1000);
 
       return new Response(readable, {
         headers: {
