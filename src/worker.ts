@@ -436,6 +436,7 @@ export default {
         doPath.startsWith("/app-serve") ||
         doPath.startsWith("/apps/") ||
         doPath.startsWith("/site-migrate") ||
+        doPath.startsWith("/analytics/") ||
         (doPath.startsWith("/site/") && doPath !== "/site/stats")
       ) {
         return Response.json({ error: "Not found" }, { status: 404 });
@@ -524,7 +525,8 @@ export default {
       doHeaders.set("x-company-over-limit", companyOverLimit ? "1" : "0");
 
       const doRes = await stub.fetch(
-        new Request("https://do" + doPath, {
+        // GET /analytics takes ?app, env and days
+        new Request("https://do" + doPath + (doPath === "/analytics" ? url.search : ""), {
           method: request.method,
           headers: doHeaders,
           body:

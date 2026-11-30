@@ -1219,6 +1219,7 @@ ${SIDE_PANEL_SCRIPT}
             if (typeof data.domainCloudflare === 'boolean') APPS_STATE.cloudflare = data.domainCloudflare;
             cards.innerHTML = renderAppsColumn(appsInput()) + renderRepos(data.repos) + billingCardHtml;
             paintLocalTimes(cards);
+            mountAnalyticsPanels(cards);
           }
         });
     }
@@ -1245,6 +1246,7 @@ ${SIDE_PANEL_SCRIPT}
 
     paintLocalTimes(document.getElementById('activate-modal'));
     paintLocalTimes(document.getElementById('cards-box'));
+    mountAnalyticsPanels(document.getElementById('cards-box'));
     loadChat();
     connectSSE();
   </script>

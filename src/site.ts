@@ -1,24 +1,8 @@
-// The company website (the main app, slug.openpolsia.com): cookie-free
-// visitor counts. Sign-ups are saved by the app itself (the sign-up recipe in
-// app-runtime.ts), not by OpenPolsia.
-
-const BOT_RE =
-  /bot|crawl|spider|slurp|facebookexternalhit|embedly|preview|curl|wget|python|httpclient|headless|lighthouse|monitor|uptime|scan|fetch/i;
-
-/** Requests that shouldn't count as a visit: bots, prefetches. */
-export function isCountable(request: Request): boolean {
-  const ua = request.headers.get("user-agent") || "";
-  if (!ua || BOT_RE.test(ua)) return false;
-  const purpose = request.headers.get("sec-purpose") || request.headers.get("purpose") || "";
-  if (/prefetch|prerender/i.test(purpose)) return false;
-  // Only top-level page loads (not the dashboard's preview iframe)
-  const dest = request.headers.get("sec-fetch-dest");
-  if (dest && dest !== "document") return false;
-  // The owner opening their site from the OpenPolsia dashboard isn't a visitor
-  const ref = request.headers.get("referer") || "";
-  if (/^https?:\/\/(www\.)?openpolsia\.com(\/|$)/i.test(ref)) return false;
-  return true;
-}
+// The company website (the main app, slug.openpolsia.com): the anonymous
+// visitor hash and the website's 7-day summary. Visits of every app are
+// counted in analytics.ts. Sign-ups are saved by the app itself (the
+// sign-up recipe in app-runtime.ts), not by OpenPolsia.
+import { MAIN_APP } from "./analytics";
 
 /** Anonymous visitor id: a hash of IP + browser that changes every day, so
  *  visits can be counted without cookies and can't be linked across days. */
@@ -52,35 +36,26 @@ export async function ipHash(request: Request, companyId: string, pepper: string
   return [...new Uint8Array(digest)].slice(0, 16).map((b) => b.toString(16).padStart(2, "0")).join("");
 }
 
-/** The site that sent the visitor, or null for direct visits and own pages.
- *  A source tag in the link (?ref=x, added to links in post cards) wins
- *  over the Referer header, which many apps strip. */
-export function referrerHost(request: Request): string | null {
-  const tag = (new URL(request.url).searchParams.get("ref") || "").trim().toLowerCase();
-  if (/^[a-z0-9][a-z0-9._-]{0,39}$/.test(tag)) return tag;
-  const ref = request.headers.get("referer");
-  if (!ref) return null;
-  try {
-    const host = new URL(ref).hostname.replace(/^www\./, "").toLowerCase();
-    if (host === new URL(request.url).hostname.toLowerCase()) return null;
-    return host || null;
-  } catch {
-    return null;
-  }
-}
-
-/** Website numbers for the last `days` days: page views, visitors,
- *  sign-ups (saved by the website's sign-up form, see onSignup in
- *  company-do.ts) and the top sources. */
+/** Website numbers for the last `days` days: page views, visitors, the top
+ *  sources and AI crawlers (analytics of the main app, live), and sign-ups
+ *  (saved by the website's sign-up form, see onSignup in company-do.ts). */
 export function siteSummary(sql: any, days: number) {
   const since = new Date(Date.now() - (days - 1) * 86400000).toISOString().slice(0, 10);
   const totals = [...sql.exec(
-    "SELECT COALESCE(SUM(views), 0) AS views, COALESCE(SUM(visitors), 0) AS visitors, COALESCE(SUM(signups), 0) AS signups FROM site_day WHERE day >= ?",
+    "SELECT COALESCE(SUM(views), 0) AS views, COALESCE(SUM(visitors), 0) AS visitors, COALESCE(SUM(ai), 0) AS ai FROM an_day WHERE app = ? AND env = 'production' AND day >= ?",
+    MAIN_APP,
     since
   )][0] as any;
+  const signups = ([...sql.exec("SELECT COALESCE(SUM(signups), 0) AS n FROM site_day WHERE day >= ?", since)][0] as any).n;
   const referrers = [...sql.exec(
-    "SELECT host, SUM(n) AS n FROM site_ref WHERE day >= ? GROUP BY host ORDER BY n DESC LIMIT 5",
+    "SELECT key AS host, SUM(n) AS n FROM an_dim WHERE app = ? AND env = 'production' AND kind = 'src' AND day >= ? GROUP BY key ORDER BY n DESC LIMIT 5",
+    MAIN_APP,
     since
   )];
-  return { days, views: totals.views, visitors: totals.visitors, signups: totals.signups, referrers };
+  const aiCrawlers = [...sql.exec(
+    "SELECT key AS name, SUM(n) AS n FROM an_dim WHERE app = ? AND env = 'production' AND kind = 'ai' AND day >= ? GROUP BY key ORDER BY n DESC LIMIT 3",
+    MAIN_APP,
+    since
+  )];
+  return { days, views: totals.views, visitors: totals.visitors, signups, referrers, aiRequests: totals.ai, aiCrawlers };
 }

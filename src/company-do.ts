@@ -2,7 +2,20 @@ import { DurableObject } from "cloudflare:workers";
 import type { Env } from "./types";
 import { runOperator, executeOperatorTask, type OperatorContext, PAID_MODEL, FREE_MODEL } from "./llm-operator";
 import { recordFailure, recordTaskEvent } from "./metrics";
-import { siteSummary, isCountable, visitorHash, referrerHost } from "./site";
+import { siteSummary, visitorHash } from "./site";
+import {
+  ensureAnalytics,
+  pruneAnalytics,
+  hitFrom,
+  AnalyticsBuffer,
+  MAX_HITS_PER_BATCH,
+  FLUSH_MS,
+  analyticsSummary,
+  analyticsTotals,
+  clearAnalytics,
+  validAnalyticsApp,
+  validEnv
+} from "./analytics";
 import {
   CARD_TABLE_SQL,
   listCards,
@@ -33,9 +46,18 @@ const WEEKLY_UPDATE_DESCRIPTION_V1 = `Send the founder a short update email from
 4. If the website has sign-ups but no way to pay yet, propose a concrete pre-order offer (what the buyer gets, when, for how much) and ask the founder for a payment link.
 Keep it short and specific, and end with a link to their dashboard: https://openpolsia.com/dashboard
 This weekly task runs while the company has an active trial or subscription; the founder can change or delete it.`;
-const WEEKLY_UPDATE_DESCRIPTION = `Send the founder a short update email from the company address to the founder's email address. First propose the actions of point 4 as cards (proposeCard; check listCards so you don't repeat cards that are still waiting), then write the email. Include:
+// The second version (cards; results from getWebsiteStats only)
+const WEEKLY_UPDATE_DESCRIPTION_V2 = `Send the founder a short update email from the company address to the founder's email address. First propose the actions of point 4 as cards (proposeCard; check listCards so you don't repeat cards that are still waiting), then write the email. Include:
 1. If cards are waiting for the founder, start with "You have N things waiting for you" (N = the number of cards waiting, including the new ones), name each in one line, and link to their dashboard.
 2. Results: website visitors, sign-ups and top traffic sources for the last 7 days (use getWebsiteStats); compare with the week before when you can.
+3. What you did since the last update, in a few bullets.
+4. One to three things the founder can do this week in under 15 minutes each, each as a ready-to-use card: a post with the exact text (kind post) or a decision only they can make (decision).
+5. If the website has sign-ups but no way to pay yet, propose a concrete pre-order offer (what the buyer gets, when, for how much) as a decision card, and ask the founder for a payment link.
+Keep it short and specific, and end with a link to their dashboard: https://openpolsia.com/dashboard
+This weekly task runs while the company has an active trial or subscription; the founder can change or delete it.`;
+const WEEKLY_UPDATE_DESCRIPTION = `Send the founder a short update email from the company address to the founder's email address. First propose the actions of point 4 as cards (proposeCard; check listCards so you don't repeat cards that are still waiting), then write the email. Include:
+1. If cards are waiting for the founder, start with "You have N things waiting for you" (N = the number of cards waiting, including the new ones), name each in one line, and link to their dashboard.
+2. Results of the last 7 days, only from real numbers: getAnalytics (range 7d) for the website (app "site") and each live app (visitors, the top sources and pages, form submissions, which AI crawlers read it, and pages that gave visitors errors, such as 404s worth fixing), compared with the week before; getWebsiteStats for the website's sign-ups. Keep it to a few lines. When there was no traffic, say so in one line and suggest how to get the first visitors; never invent or estimate numbers.
 3. What you did since the last update, in a few bullets.
 4. One to three things the founder can do this week in under 15 minutes each, each as a ready-to-use card: a post with the exact text (kind post) or a decision only they can make (decision).
 5. If the website has sign-ups but no way to pay yet, propose a concrete pre-order offer (what the buyer gets, when, for how much) as a decision card, and ask the founder for a payment link.
@@ -81,7 +103,13 @@ export class CompanyDO extends DurableObject<Env> {
       onServed: (info) => this.onServed(info),
       onSignup: (app, env) => this.onSignup(app, env),
       ensureMainApp: () => this.ensureMainApp(),
-      onAppDeleted: (name) => this.releaseAppDomains(name)
+      onAppDeleted: (name) => {
+        this.releaseAppDomains(name);
+        // Its numbers go too (a new app with this name starts at zero)
+        try {
+          clearAnalytics(this.ctx.storage.sql, name);
+        } catch {}
+      }
     }));
   }
 
@@ -124,23 +152,59 @@ export class CompanyDO extends DurableObject<Env> {
     );
   }
 
-  /** Every app request, once resolved to (app, env) and answered: the place
-   *  to count traffic. Today: page views and visitors of the website (main
-   *  app, live), in site_day/site_visitor/site_ref as before. Per-app
-   *  analytics can count here too. */
+  /** Every app request, once resolved to (app, env) and answered: counted
+   *  here, once, for every app and environment (analytics.ts). After the
+   *  response is known and in the background, in memory first: it never
+   *  delays or fails the response; if counting fails, the visit is just not
+   *  counted. */
   private onServed(info: ServedInfo) {
-    if (info.app !== MAIN_APP || info.env !== "production") return;
-    if (info.request.method !== "GET" || info.response.status !== 200) return;
-    if (!(info.response.headers.get("content-type") || "").startsWith("text/html")) return;
-    if (!isCountable(info.request)) return;
+    const hit = hitFrom(info.request, info.response, info.app, info.env, { exception: info.exception, country: info.country });
+    if (!hit) return;
     const request = info.request;
     this.ctx.waitUntil(
       (async () => {
-        const companyId = ((await this.ctx.storage.get("companyId")) as string) || this.ctx.id.toString();
-        const visitor = await visitorHash(request, companyId, this.env.BETTER_AUTH_SECRET);
-        this.recordHit(visitor, referrerHost(request));
+        if (hit.view) {
+          const companyId = ((await this.ctx.storage.get("companyId")) as string) || this.ctx.id.toString();
+          hit.visitor = await visitorHash(request, companyId, this.env.BETTER_AUTH_SECRET);
+        }
+        if (!this.analyticsBuffer.add(hit)) return;
+        if (this.analyticsBuffer.size >= MAX_HITS_PER_BATCH) this.flushAnalytics();
+        else if (!this.analyticsTimer) this.analyticsTimer = setTimeout(() => this.flushAnalytics(), FLUSH_MS);
       })().catch((e) => console.error("visit count failed", String(e).slice(0, 200)))
     );
+  }
+
+  private analyticsReady = false;
+  private analyticsBuffer = new AnalyticsBuffer();
+  private analyticsTimer: ReturnType<typeof setTimeout> | null = null;
+
+  /** Analytics tables, once the move of the old website numbers (site_day /
+   *  site_ref) into them, and the daily retention cleanup (see analytics.ts).
+   *  Never throws: on failure it is tried again next time. */
+  private ensureAnalyticsReady(): boolean {
+    if (this.analyticsReady) return true;
+    try {
+      ensureAnalytics(this.ctx.storage.sql);
+      pruneAnalytics(this.ctx.storage.sql);
+      this.analyticsReady = true;
+    } catch (e) {
+      console.error("analytics setup failed", String(e).slice(0, 200));
+    }
+    return this.analyticsReady;
+  }
+
+  /** Write the counted hits (and run the daily cleanup). Called by the
+   *  timer, when the buffer is full, on the alarm and before numbers are
+   *  read. Never throws: a failed write loses those counts. */
+  private flushAnalytics() {
+    if (this.analyticsTimer) clearTimeout(this.analyticsTimer);
+    this.analyticsTimer = null;
+    if (!this.ensureAnalyticsReady()) return;
+    try {
+      this.analyticsBuffer.flush(this.ctx.storage.sql);
+    } catch (e) {
+      console.error("analytics flush failed", String(e).slice(0, 200));
+    }
   }
 
   /** An app saved a new sign-up (handleSignup in its sandbox). The
@@ -154,23 +218,6 @@ export class CompanyDO extends DurableObject<Env> {
     this.notifySSE("update", { type: "site" });
   }
 
-  /** One page view of the website: views, unique visitors (a daily hash),
-   *  and where the visitor came from. No raw IPs are stored. */
-  private recordHit(visitor: string, referrer: string | null) {
-    const sql = this.ctx.storage.sql;
-    const day = new Date().toISOString().slice(0, 10);
-    sql.exec("INSERT INTO site_day (day) VALUES (?) ON CONFLICT(day) DO NOTHING", day);
-    sql.exec("UPDATE site_day SET views = views + 1 WHERE day = ?", day);
-    const seen = [...sql.exec("SELECT 1 FROM site_visitor WHERE day = ? AND hash = ?", day, visitor)][0];
-    if (!seen) {
-      sql.exec("DELETE FROM site_visitor WHERE day < ?", day);
-      sql.exec("INSERT INTO site_visitor (day, hash) VALUES (?, ?)", day, visitor);
-      sql.exec("UPDATE site_day SET visitors = visitors + 1 WHERE day = ?", day);
-    }
-    if (referrer) {
-      sql.exec("INSERT INTO site_ref (day, host, n) VALUES (?, ?, 1) ON CONFLICT(day, host) DO UPDATE SET n = n + 1", day, referrer.slice(0, 100));
-    }
-  }
   private sseWriters = new Set<WritableStreamDefaultWriter>();
 
   private notifySSE(event: string, data?: any) {
@@ -282,6 +329,7 @@ export class CompanyDO extends DurableObject<Env> {
     ensureAppTables(sql);
     sql.exec(REPO_TABLE_SQL);
     sql.exec(MAIL_QUOTA_TABLE_SQL);
+    this.ensureAnalyticsReady();
     sql.exec(SITE_MIGRATION_TABLE_SQL);
 
     // Migrate: add missing columns
@@ -318,11 +366,13 @@ export class CompanyDO extends DurableObject<Env> {
       }
     }
 
-    // Weekly updates the founder didn't change now propose cards
+    // Weekly updates the founder didn't change get the current text (cards,
+    // then real analytics numbers)
     sql.exec(
-      "UPDATE task SET description = ? WHERE routine = 'weekly_update' AND description = ?",
+      "UPDATE task SET description = ? WHERE routine = 'weekly_update' AND description IN (?, ?)",
       WEEKLY_UPDATE_DESCRIPTION,
-      WEEKLY_UPDATE_DESCRIPTION_V1
+      WEEKLY_UPDATE_DESCRIPTION_V1,
+      WEEKLY_UPDATE_DESCRIPTION_V2
     );
 
     // Setup tasks that still wait (or failed) with the old website text
@@ -405,9 +455,21 @@ export class CompanyDO extends DurableObject<Env> {
 
   async fetch(request: Request): Promise<Response> {
     const url = new URL(request.url);
+    const sql = this.ctx.storage.sql;
+    // Admin (blocked in the owner proxy): analytics totals per app. Before
+    // ensureInit and read-only: creates nothing, schedules nothing
+    if (url.pathname === "/analytics/totals" && request.method === "GET") {
+      let apps: ReturnType<typeof analyticsTotals> = [];
+      try {
+        apps = analyticsTotals(sql);
+      } catch {}
+      return Response.json({ apps });
+    }
     // The admin migration batch never schedules tasks (see ensureInit)
     await this.ensureInit({ alarms: url.pathname !== "/site-migrate" });
-    const sql = this.ctx.storage.sql;
+    // Counted visits are written before anything (the dashboard, the chat,
+    // the stats routes) reads numbers; serving doesn't wait for it
+    if (url.pathname !== "/app-serve" && this.analyticsBuffer.size) this.flushAnalytics();
 
     // DELETE /destroy — wipe all DO data
     if (url.pathname === "/destroy" && request.method === "DELETE") {
@@ -420,6 +482,7 @@ export class CompanyDO extends DurableObject<Env> {
       sql.exec("DELETE FROM site_ref");
       sql.exec("DELETE FROM card");
       sql.exec("DELETE FROM mail_quota");
+      clearAnalytics(sql);
       this.apps.destroyAll();
       // Its Git repos go too (Artifacts storage is billed)
       await deleteAllRepos(sql, this.env.ARTIFACTS);
@@ -462,6 +525,7 @@ export class CompanyDO extends DurableObject<Env> {
       sql.exec("DELETE FROM site_day");
       sql.exec("DELETE FROM site_visitor");
       sql.exec("DELETE FROM site_ref");
+      clearAnalytics(sql, MAIN_APP);
       this.notifySSE("update", { type: "site" });
       return Response.json({ ok: true });
     }
@@ -492,6 +556,15 @@ export class CompanyDO extends DurableObject<Env> {
 
     if (url.pathname === "/site/stats" && request.method === "GET") {
       return Response.json({ ...siteSummary(sql, 30), migration: siteMigrationState(sql) });
+    }
+
+    // GET /analytics?app=<name>&env=production|preview&days=7|30 — one app's
+    // numbers (the website is app "site"), for its panel on the dashboard
+    if (url.pathname === "/analytics" && request.method === "GET") {
+      const app = url.searchParams.get("app") || MAIN_APP;
+      const env = url.searchParams.get("env") || "production";
+      if (!validAnalyticsApp(app) || !validEnv(env)) return Response.json({ error: "Unknown app" }, { status: 400 });
+      return Response.json(analyticsSummary(sql, app, env, Number(url.searchParams.get("days")) === 30 ? 30 : 7));
     }
 
     // POST /init — create initial tasks based on company creation method
@@ -1252,6 +1325,8 @@ export class CompanyDO extends DurableObject<Env> {
 
   async alarm() {
     await this.ensureInit();
+    // Counted visits are written, and old numbers removed (once a day)
+    this.flushAnalytics();
     const sql = this.ctx.storage.sql;
     const now = new Date().toISOString();
 

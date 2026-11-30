@@ -424,8 +424,8 @@ export async function handleAdmin(request: Request, env: Env, auth: Auth, url: U
     if (sub === "" && method === "GET") {
       // Bounded and side-effect free (see /admin-data in company-do.ts)
       const full = url.searchParams.get("full") === "1" ? "?full=1" : "";
-      const [data, site] = await Promise.all([doGet("/admin-data" + full), doGet("/site/stats")]);
-      return json({ company, ...(data as object), site });
+      const [data, site, analytics] = await Promise.all([doGet("/admin-data" + full), doGet("/site/stats"), doGet("/analytics/totals")]);
+      return json({ company, ...(data as object), site, analytics });
     }
     const msgs = sub.match(/^\/tasks\/([^/]+)\/messages$/);
     if (msgs && method === "GET") return json(await doGet(`/tasks/${msgs[1]}/messages`));
