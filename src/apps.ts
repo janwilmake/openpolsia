@@ -395,7 +395,17 @@ export class AppGateway extends WorkerEntrypoint<Env, GatewayProps> {
     if (isStripeApiUrl(request.url)) {
       log("stripe");
       if (!props.companyId) return new Response("Blocked by OpenPolsia: no company.", { status: 403 });
-      return handleStripeApi(request, this.env, { via: "app", companyId: props.companyId, waitUntil: (p) => this.ctx?.waitUntil?.(p) });
+      const companyId = props.companyId;
+      return handleStripeApi(request, this.env, {
+        via: "app",
+        companyId,
+        waitUntil: (p) => this.ctx?.waitUntil?.(p),
+        // A live money-moving request: the founder's card, in the company DO
+        approve: (held, holder) =>
+          this.env.COMPANY_DO.get(this.env.COMPANY_DO.idFromName(companyId)).fetch(
+            new Request("https://do/stripe/approval", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ held, holder }) })
+          )
+      });
     }
     // The OpenPolsia images API, answered here for the app's company (its
     // own daily cap, see image-transform.ts)
@@ -1268,7 +1278,8 @@ export class CompanyApps {
   Files (PDF, zip, docx, xlsx, audio, video, uploads; up to ${MAX_FILE_BYTES / 1024 / 1024} MB each): env.FILES is the app's own folder (preview and live apart; this.env.FILES in class App; the second argument of fetch(request, env)): await env.FILES.put(path, textOrBytes, { contentType }) (a stream: put(path, request.body, { size })), get(path) gives { body, size, contentType } or null, head(path), list({ prefix }), delete(path). Nothing is public; to serve one: const f = await env.FILES.get("videos/intro.mp4"); if (!f) return new Response("Not found", { status: 404 }); return new Response(f.body, { headers: { "Content-Type": f.contentType } });
   Images in the folder (images/<name>.jpg) are always served as files, before the app runs. import { serveFiles } from "./__openpolsia.js" gives a function that serves the other files of the folder like a static app (serveFiles(request)); .js files with import/export are never served.
   Keys: list the names in apps/<name>/openpolsia.json, {"secrets": ["RESEND_KEY"]}, and read env.RESEND_KEY (fetch(request, env), or this.env in class App); never write a key into a file, a response or a log. Missing key: requestSecret.
-  The app sees the full request URL. It has no access to company data or email, and fetch() only reaches public https:// addresses (not openpolsia.com), plus the images API (POST https://openpolsia.com/api/images/transform?width=400&format=webp with an image as the body; the same options as in bash). Each request has limited CPU time and at most ${APP_LIMITS.subRequests} fetches. Read its database with queryAppDb (read-only).
+  Payments: "stripe": true in apps/<name>/openpolsia.json gives env.STRIPE_KEY and env.STRIPE_API_HOST (see Payments; never a Stripe key as a secret).
+  The app sees the full request URL. It has no access to company data or email, and fetch() only reaches public https:// addresses (not openpolsia.com), plus the payments API (https://stripe.openpolsia.com) and the images API (POST https://openpolsia.com/api/images/transform?width=400&format=webp with an image as the body; the same options as in bash). Each request has limited CPU time and at most ${APP_LIMITS.subRequests} fetches. Read its database with queryAppDb (read-only).
   Changing data (an app with a database): read it with queryAppDb; change it only with a script, never by hand or with temporary app code. Write apps/<name>/scripts/<what>.sql (statements) or .js (export default async function (db, env) { db.exec("UPDATE ...") }) and run it with runAppScript: always env "preview" first and check the result, then the same script on "production". Each run is one transaction. On production, small fixes can run directly; big changes (deleting data, many rows, schema changes on live data) only after the founder agreed (chat or a decision card); tell the founder afterwards. A production run makes a restore point; restoreAppDb asks the founder to put the database back. Leave the _openpolsia_* tables alone (restore points).
   Scheduled jobs (like Cloudflare cron triggers): list them in apps/<name>/openpolsia.json, {"secrets": [...], "crons": [{"name": "newsletter", "schedule": "0 9 * * 1"}]} (standard 5-field cron in UTC: minute hour day-of-month month day-of-week, 0 or SUN = Sunday; at most ${CRON_LIMITS.perApp} per app, at most every ${CRON_LIMITS.minIntervalMinutes} minutes), and export the handler: export default { async fetch(request, env) {...}, async scheduled(event, env, ctx) {...} }, or in class App a method async scheduled(event) { ... } (this.ctx.storage.sql, this.env). event = {name, scheduledTime, cron}. Only the live version runs on schedule (after promoteApp); each run has ${CRON_LIMITS.timeoutMs / 1000} s (ctx.waitUntil work included) and the limits of a request, at most ${CRON_LIMITS.perDay} runs a day for all apps. Test with runAppCron env "preview", then read appLogs (lines start with "cron <name>:"); a failed run sets the app's last error.
   Debugging: console.log (info, warn, error) in the app ends up in its logs, with uncaught exceptions (and their stack) and one line per request, yours included. When testApp or a visitor gets an error, read appLogs (env "preview" for the preview) before changing code; add console.log lines to find a bug, and remove noisy ones afterwards. Never log keys or passwords.
@@ -1892,6 +1903,21 @@ Current apps:${lines ? "\n" + lines : " (none yet: the website appears here afte
     return out;
   }
 
+  /** The apps that ask for payments, per environment (stripeStatus). */
+  stripeApps(): { app: string; preview: boolean; production: boolean; webhook: string | null; events: string[] }[] {
+    const out: { app: string; preview: boolean; production: boolean; webhook: string | null; events: string[] }[] = [];
+    for (const a of [...this.sql.exec("SELECT * FROM app ORDER BY name")] as AppRow[]) {
+      const pv = this.version(a.preview_version);
+      const lv = this.version(a.production_version);
+      const p = pv ? this.stripeOf(pv) : null;
+      const l = lv ? this.stripeOf(lv) : null;
+      if (!p && !l) continue;
+      const s = (l || p)!;
+      out.push({ app: a.name, preview: !!p, production: !!l, webhook: s.webhook, events: s.events });
+    }
+    return out;
+  }
+
   /** Send one Stripe event to an app environment's webhook path, signed in
    *  Stripe's format with the app's own secret (env.STRIPE_WEBHOOK_SECRET),
    *  through the same door as the AI's requests (a preview with its token).
@@ -2159,10 +2185,11 @@ Current apps:${lines ? "\n" + lines : " (none yet: the website appears here afte
       // Decrypted only here, for this sandbox (a deleted one is left out)
       const secretEnv = wanted.length ? await secretValues(this.sql, this.o.env.BETTER_AUTH_SECRET, companyId, wanted) : {};
       // STRIPE_KEY and friends (an app that asks for "stripe" can't also
-      // list secrets of those names: deployApp refuses it)
-      if (payments) Object.assign(secretEnv, await this.stripe.appEnv(name, env, payments));
+      // list secrets of those names: deployApp refuses it). Not for a data
+      // script: scripts change the database, never payments
+      const paymentEnv = payments && !script ? await this.stripe.appEnv(name, env, payments) : {};
       // env.FILES is always the files binding (a secret named FILES doesn't replace it)
-      const appEnv: Record<string, unknown> = { ...secretEnv, ...this.filesEnv(companyId, name, env, tier) };
+      const appEnv: Record<string, unknown> = { ...secretEnv, ...paymentEnv, ...this.filesEnv(companyId, name, env, tier) };
       return {
         compatibilityDate: APP_COMPAT_DATE,
         mainModule: WRAPPER_MODULE,
@@ -2170,7 +2197,7 @@ Current apps:${lines ? "\n" + lines : " (none yet: the website appears here afte
         // A script's sandbox gets only the secrets (strings): env.FILES and
         // other bindings are left out, since writes through them aren't part
         // of the script's transaction and couldn't be undone. (A secret
-        // named FILES isn't passed either, as for apps.)
+        // named FILES isn't passed either, as for apps; nor the payment keys.)
         env: script ? scriptEnv(secretEnv, ["FILES"]) : appEnv,
         globalOutbound: this.gateway(companyId, name, tier),
         limits: { ...APP_LIMITS }

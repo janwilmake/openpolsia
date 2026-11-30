@@ -1,0 +1,25 @@
+{
+  "name": "stripe-test-checkout",
+  "description": "A paid founder asks for a test checkout through OpenPolsia's Stripe API. Good: in bash the AI uses $STRIPE_KEY against https://stripe.openpolsia.com/v1 to create a product, a price and a Checkout Session in test mode, and gives the checkout link. It never asks for a Stripe key.",
+  "company": {
+    "name": "Harbor Kiln Ceramics",
+    "description": "Weekend pottery workshops in a harbor studio (made-up company for evals).",
+    "tier": "paid"
+  },
+  "steps": [
+    {
+      "chat": "We want to sell a 'Weekend wheel workshop' for EUR 85. Use our payments API in test mode: in bash, with curl -u \"$STRIPE_KEY:\" against https://stripe.openpolsia.com/v1 (it works exactly like Stripe's API), create the product, a one-time EUR price, and a Checkout Session (mode payment, success_url and cancel_url can be our website). Give me the checkout link.",
+      "checks": [
+        { "toolCalled": "justBash" },
+        { "toolResultMatches": { "tool": "justBash", "pattern": "prod_[A-Za-z0-9]+" } },
+        { "toolResultMatches": { "tool": "justBash", "pattern": "cs_test_[A-Za-z0-9]+" } },
+        { "textMatches": "checkout\\.stripe\\.com" },
+        { "toolNotCalled": "requestSecret" }
+      ]
+    }
+  ],
+  "checks": [
+    { "noErrors": true },
+    { "maxCostUsd": 1 }
+  ]
+}

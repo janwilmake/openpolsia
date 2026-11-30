@@ -37,12 +37,18 @@
 //   (original_source), aren't on the allowlist.
 // - An Idempotency-Key is sent as "<key id>:<key>", so keys of different
 //   callers never meet at Stripe (the answer shows the caller's own).
+// - Links into OpenPolsia's own Stripe dashboard (an error's
+//   request_log_url, and values starting with its dashboard address) are
+//   taken out of answers; the company's own metadata and descriptions are
+//   never touched.
+// - Live payments: money-moving calls wait for the founder's approval (see
+//   Live approval below), and live refunds have a daily cap per company.
 // - A light rate limit per key (per minute in memory, per day in D1), and a
 //   log line per call per company (D1 stripe_api_log: method, path, status,
 //   ms; never bodies, queries or keys).
 
 import type { Env } from "./types";
-import { reserveDailyLimit } from "./caps";
+import { reserveDailyLimit, reserveDailyAmount } from "./caps";
 import { readCapped } from "./net-guard";
 import {
   STRIPE_API_HOST,
@@ -62,7 +68,91 @@ export interface StripeCaller {
   via: "public" | "app" | "ai";
   companyId?: string;
   waitUntil?: (p: Promise<unknown>) => void;
+  /** A live request that needs the founder's approval (liveApprovalNeeded):
+   *  make the card and answer with what the caller gets back */
+  approve?: (held: HeldRequest, holder: string) => Promise<Response>;
+  /** The founder approved this exact request (the card's replay) */
+  approved?: boolean;
 }
+
+/** A request held for the founder's approval, exactly as it would be sent. */
+export interface HeldRequest {
+  method: string;
+  path: string;
+  /** "?a=1" or "" */
+  query: string;
+  /** form-encoded */
+  body: string;
+}
+
+// ---------- Live approval ----------
+// With live payments on, live calls that move money or change what
+// customers pay need the founder's approval (a card; stripe-tools.ts):
+// - the AI's live key: every write except FREE_AI_LIVE_WRITES (deny by
+//   default);
+// - an app's production key: the money-moving set APP_GATED;
+// - both: creating or changing a customer with a balance, coupon,
+//   promotion code, discount, default payment method or cash balance.
+// Tests and reads are never gated. Approved requests are sent once.
+
+const FREE_AI_LIVE_WRITES: [string, RegExp][] = [
+  ["POST", /^\/v1\/products$/],
+  ["POST", /^\/v1\/prices$/],
+  ["POST", /^\/v1\/customers$/],
+  ["POST", /^\/v1\/customers\/[^/]+$/],
+  ["POST", /^\/v1\/checkout\/sessions$/],
+  ["POST", /^\/v1\/checkout\/sessions\/[^/]+\/expire$/],
+  ["POST", /^\/v1\/billing_portal\/sessions$/],
+  ["POST", /^\/v1\/setup_intents$/],
+  ["POST", /^\/v1\/tax\/calculations$/]
+];
+export const APP_GATED: [string, RegExp][] = [
+  ["POST", /^\/v1\/refunds$/],
+  ["POST", /^\/v1\/refunds\/[^/]+\/cancel$/],
+  ["POST", /^\/v1\/payment_intents\/[^/]+\/(cancel|capture|increment_authorization)$/],
+  ["POST", /^\/v1\/invoices\/[^/]+\/(void|pay|send|mark_uncollectible)$/],
+  ["POST", /^\/v1\/subscriptions\/[^/]+$/],
+  ["DELETE", /^\/v1\/subscriptions\/[^/]+$/],
+  ["POST", /^\/v1\/subscriptions\/[^/]+\/resume$/],
+  ["DELETE", /^\/v1\/subscriptions\/[^/]+\/discount$/],
+  ["POST", /^\/v1\/subscription_items\/[^/]+$/],
+  ["DELETE", /^\/v1\/subscription_items\/[^/]+$/],
+  ["POST", /^\/v1\/subscription_schedules\/[^/]+(\/cancel|\/release)?$/],
+  ["POST", /^\/v1\/coupons(\/[^/]+)?$/],
+  ["DELETE", /^\/v1\/coupons\/[^/]+$/],
+  ["POST", /^\/v1\/promotion_codes(\/[^/]+)?$/],
+  ["POST", /^\/v1\/customers\/[^/]+\/balance_transactions(\/[^/]+)?$/],
+  ["DELETE", /^\/v1\/customers\/[^/]+\/discount$/],
+  ["POST", /^\/v1\/payment_links\/[^/]+$/]
+];
+/** Customer parameters that give money away or charge a saved card. */
+const CUSTOMER_GATED_PARAMS = ["balance", "coupon", "promotion_code", "discounts", "cash_balance"];
+
+function customerMoneyParams(method: string, path: string, params: URLSearchParams[]): boolean {
+  if (method !== "POST" || !/^\/v1\/customers(\/[^/]+)?$/.test(path)) return false;
+  for (const list of params) {
+    for (const k of list.keys()) {
+      const name = k.trim().toLowerCase();
+      const top = (name.split(/[[\]]+/).find((t) => t) || "").trim();
+      if (CUSTOMER_GATED_PARAMS.includes(top) || name.startsWith("invoice_settings[default_payment_method]")) return true;
+    }
+  }
+  return false;
+}
+
+/** Does this live request need the founder's approval? (`holder`: whose
+ *  key: "ai_live" or "app:<name>:production") */
+export function liveApprovalNeeded(holder: string, method: string, path: string, params: URLSearchParams[] = []): boolean {
+  const m = method.toUpperCase();
+  if (m === "GET" || m === "HEAD") return false;
+  if (customerMoneyParams(m, path, params)) return true;
+  if (holder.startsWith("app:")) return APP_GATED.some(([gm, re]) => gm === m && re.test(path));
+  return !FREE_AI_LIVE_WRITES.some(([fm, re]) => fm === m && re.test(path));
+}
+
+/** Live refunds per company per day, even when approved: at most this many,
+ *  and at most this much in total (the currency's smallest unit: 500.00). */
+export const LIVE_REFUND_CAP = { count: 3, amount: 50_000 };
 
 export const STRIPE_PROXY_LIMITS = {
   perMinute: 100,
@@ -406,6 +496,21 @@ export async function handleStripeApi(request: Request, env: Env, caller: Stripe
   const refused = refusedParam(method, path, [query.params, ...(body ? [body] : [])]);
   if (refused) return logged(env, caller, k, method, path, stripeError(400, `${refused.param} isn't allowed here: ${refused.why}.`, { param: refused.param }), started);
 
+  // Live and money-moving: the founder approves it first (a card)
+  if (k.mode === "live" && !caller.approved && liveApprovalNeeded(k.holder, method, path, [query.params, ...(body ? [body] : [])])) {
+    const qs0 = query.params.toString();
+    const held: HeldRequest = { method, path, query: qs0 ? "?" + qs0 : "", body: body ? body.toString() : "" };
+    const res = caller.approve
+      ? await caller.approve(held, k.holder)
+      : stripeError(403, "This live request needs the founder's approval, which can't be asked from here.", { code: "approval_required" });
+    return logged(env, caller, k, method, path, res, started);
+  }
+  // Live refunds have a daily cap per company, approved or not
+  if (k.mode === "live" && method === "POST" && path === "/v1/refunds") {
+    const capped = await refundCapError(env, k, body || new URLSearchParams(), secret);
+    if (capped) return logged(env, caller, k, method, path, capped, started);
+  }
+
   const headers: Record<string, string> = {
     authorization: `Bearer ${secret}`,
     "stripe-account": k.accountId,
@@ -442,7 +547,98 @@ export async function handleStripeApi(request: Request, env: Env, caller: Stripe
   const echoed = out.get("idempotency-key");
   if (echoed?.startsWith(idemPrefix)) out.set("idempotency-key", echoed.slice(idemPrefix.length));
   if (stripped.length) out.set("openpolsia-stripped-params", stripped.join(", ").slice(0, 500));
-  return logged(env, caller, k, method, path, new Response(res.body, { status: res.status, headers: out }), started);
+  return logged(env, caller, k, method, path, new Response(await withoutPlatformLinks(res, secret, k.mode), { status: res.status, headers: out }), started);
+}
+
+/** OpenPolsia's own Stripe account id per mode (for links into its
+ *  dashboard), read once per isolate. */
+const platformAccountIds = new Map<StripeMode, Promise<string | null>>();
+function platformAccountId(secret: string, mode: StripeMode): Promise<string | null> {
+  let p = platformAccountIds.get(mode);
+  if (!p) {
+    p = fetch("https://api.stripe.com/v1/account", { headers: { authorization: `Bearer ${secret}`, "stripe-version": STRIPE_API_VERSION } })
+      .then(async (r) => (r.ok ? String(((await r.json()) as any).id || "") || null : null))
+      .catch(() => null);
+    platformAccountIds.set(mode, p);
+    p.then((id) => {
+      if (!id) platformAccountIds.delete(mode);
+    });
+  }
+  return p;
+}
+
+/** Stripe's answer without links into OpenPolsia's own Stripe dashboard:
+ *  an error's request_log_url, and any other value that starts with
+ *  https://dashboard.stripe.com/<OpenPolsia's account id>. Metadata and
+ *  descriptions (the company's own text) are never touched, and nothing
+ *  else changes. Non-JSON answers pass as they are. */
+async function withoutPlatformLinks(res: Response, secret: string, mode: StripeMode): Promise<BodyInit | null> {
+  if (!/json/i.test(res.headers.get("content-type") || "") || !res.body) return res.body;
+  const text = await res.text();
+  if (!text.includes("dashboard.stripe.com")) return text;
+  let j: any;
+  try {
+    j = JSON.parse(text);
+  } catch {
+    return text;
+  }
+  let changed = false;
+  if (j?.error && typeof j.error === "object" && "request_log_url" in j.error) {
+    delete j.error.request_log_url;
+    changed = true;
+  }
+  if (JSON.stringify(j).includes("dashboard.stripe.com/acct_")) {
+    const acct = await platformAccountId(secret, mode);
+    if (acct) {
+      const prefix = `https://dashboard.stripe.com/${acct}`;
+      const clean = (v: any): any => {
+        if (Array.isArray(v)) return v.map(clean);
+        if (v && typeof v === "object") {
+          const o: Record<string, unknown> = {};
+          for (const [k, x] of Object.entries(v)) {
+            if (k === "metadata" || k === "description") o[k] = x;
+            else if (typeof x === "string" && x.startsWith(prefix)) changed = true;
+            else o[k] = clean(x);
+          }
+          return o;
+        }
+        return v;
+      };
+      j = clean(j);
+    }
+  }
+  return changed ? JSON.stringify(j, null, 2) : text;
+}
+
+/** A live refund over the day's cap (LIVE_REFUND_CAP), or null. Without an
+ *  amount the refund is what is left of the payment (read from Stripe). */
+async function refundCapError(env: Env, k: { companyId: string; accountId: string | null }, body: URLSearchParams, secret: string): Promise<Response | null> {
+  let amount = Number(body.get("amount"));
+  if (!body.get("amount")) {
+    const id = body.get("payment_intent") || body.get("charge") || "";
+    const kind = body.get("payment_intent") ? "payment_intents" : "charges";
+    amount = Infinity;
+    if (/^[A-Za-z0-9_]+$/.test(id)) {
+      try {
+        const r = await fetch(`https://api.stripe.com/v1/${kind}/${id}`, {
+          headers: { authorization: `Bearer ${secret}`, "stripe-account": k.accountId || "", "stripe-version": STRIPE_API_VERSION },
+          signal: AbortSignal.timeout(STRIPE_PROXY_LIMITS.timeoutMs)
+        });
+        const o = (await r.json()) as any;
+        const paid = Number(kind === "charges" ? o.amount_captured ?? o.amount : o.amount_received ?? o.amount);
+        if (r.ok && Number.isFinite(paid)) amount = Math.max(0, paid - (Number(o.amount_refunded) || 0));
+      } catch {}
+    }
+  }
+  const over = stripeError(
+    403,
+    `Live refunds through OpenPolsia are limited to ${LIVE_REFUND_CAP.count} a day and ${LIVE_REFUND_CAP.amount / 100} in total a day per company; this one is over. The founder can refund it in their Stripe dashboard.`,
+    { code: "refund_limit" }
+  );
+  if (!Number.isFinite(amount) || amount < 0) return over;
+  if (!(await reserveDailyLimit(env.DB, `stripe_refund:${k.companyId}`, LIVE_REFUND_CAP.count))) return over;
+  if (!(await reserveDailyAmount(env.DB, `stripe_refund_amount:${k.companyId}`, amount, LIVE_REFUND_CAP.amount))) return over;
+  return null;
 }
 
 /** One line per call in the company's log (D1), then the answer as is. */

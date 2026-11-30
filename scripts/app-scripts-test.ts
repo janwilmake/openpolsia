@@ -337,6 +337,9 @@ await test("restore points: the newest two are kept; preview runs, failed runs a
       const out = await c.run(`scripts/s${n}.sql`, "production");
       assert.equal(out.ok, true);
       ids.push(out.run);
+      // Restore points are ordered by created_at (milliseconds): two in the
+      // same millisecond would leave the newest-two rule a tie
+      await new Promise((r) => setTimeout(r, 5));
     }
     const backups = await c.rows("production", "SELECT id FROM _openpolsia_backups");
     assert.equal(backups.length, BACKUP_LIMITS.keep);

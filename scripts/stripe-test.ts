@@ -51,6 +51,12 @@ import {
 } from "../src/stripe-connect";
 import { handleStripeApi, checkParams, isStripeApiUrl, STRIPE_PROXY_LIMITS } from "../src/stripe-proxy";
 import { AI_HOLDER, appHolder, parseStripeSettings } from "../src/stripe-apps";
+import { normalizeCurlArgs } from "../src/bash-sandbox";
+import { stripeTools, stripeCardActions, paymentsPromptSection, describeHeld, STRIPE_LIVE_REQUEST_ACTION, STRIPE_ONBOARD_ACTION, STRIPE_BRANDING_ACTION } from "../src/stripe-tools";
+import { liveApprovalNeeded, LIVE_REFUND_CAP } from "../src/stripe-proxy";
+import { paymentsSummary, refreshStaleAccounts } from "../src/stripe-connect";
+import { askApproval } from "../src/stripe-tools";
+import { paymentsHTML } from "../src/pages/payments-panel";
 
 let passed = 0;
 let failed = 0;
@@ -88,11 +94,14 @@ function fakeD1(db: DatabaseSync) {
 
 const d1db = new DatabaseSync(":memory:");
 d1db.exec(`
-  CREATE TABLE company (id TEXT PRIMARY KEY, user_id TEXT NOT NULL, name TEXT, slug TEXT, active INTEGER, created_at TEXT);
+  CREATE TABLE company (id TEXT PRIMARY KEY, user_id TEXT NOT NULL, name TEXT, slug TEXT, description TEXT, active INTEGER, created_at TEXT);
+  CREATE TABLE "user" (id TEXT PRIMARY KEY, email TEXT, name TEXT);
+  INSERT INTO "user" (id, email, name) VALUES ('u1', 'founder@acme.example', 'Ada Founder');
   CREATE TABLE daily_cap (day TEXT NOT NULL, kind TEXT NOT NULL, n INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (day, kind));
   CREATE TABLE custom_domain (hostname TEXT PRIMARY KEY, company_id TEXT NOT NULL, app_name TEXT, env TEXT NOT NULL DEFAULT 'production', status TEXT, ssl_status TEXT, active_at TEXT);
 `);
 d1db.exec(readFileSync(join(ROOT, "migrations/0027_stripe_connect.sql"), "utf8"));
+d1db.exec(readFileSync(join(ROOT, "migrations/0028_stripe_revenue.sql"), "utf8"));
 d1db.prepare("INSERT INTO company (id, user_id, name, slug, created_at) VALUES ('c1', 'u1', 'Acme Shop', 'acme', '2026-01-01')").run();
 d1db.prepare("INSERT INTO company (id, user_id, name, slug, created_at) VALUES ('c2', 'u2', 'Beta Co', 'beta', '2026-01-01')").run();
 const DB = fakeD1(d1db);
@@ -110,6 +119,10 @@ const calls: StripeCall[] = [];
 const accounts = new Map<string, any>();
 const idem = new Map<string, any>();
 const endpoints: { id: string; url: string; mode: string; secret: string; params: URLSearchParams; metadata: Record<string, string | undefined>; status?: string }[] = [];
+/** Emails sent through Resend (to founders) */
+const emails: any[] = [];
+/** Files uploaded to files.stripe.com (branding) */
+const uploads: { purpose: string; account: string | null; auth: string | null; name?: string; size?: number; type?: string }[] = [];
 /** The next account listing comes back empty (Stripe has the account, the lookup misses it) */
 let hideAccountsOnce = false;
 /** The next account creation answers 409 (the same creation still running) */
@@ -198,6 +211,27 @@ function fakeStripe(c: StripeCall): Response {
     if (i >= 0) endpoints.splice(i, 1);
     return Response.json({ id: seg[1], deleted: true });
   }
+  if (c.method === "GET" && c.path === "/v1/account" && !c.headers["stripe-account"]) return Response.json({ id: "acct_PLATFORM123", object: "account" });
+  if (c.method === "GET" && /^\/v1\/payment_intents\/pi_[a-z0-9]+$/.test(c.path)) {
+    return Response.json({ id: seg[1], object: "payment_intent", amount: 8000, amount_received: 8000, amount_refunded: 0, currency: "eur", description: "Starter box" });
+  }
+  if (c.path === "/v1/customers/cus_meta") {
+    return Response.json({
+      id: "cus_meta",
+      object: "customer",
+      description: "see https://dashboard.stripe.com/acct_PLATFORM123/notes",
+      metadata: { link: "https://dashboard.stripe.com/acct_PLATFORM123/x" },
+      log: "https://dashboard.stripe.com/acct_PLATFORM123/test/logs/req_1",
+      theirs: "https://dashboard.stripe.com/acct_test1/payments"
+    });
+  }
+  if (c.path === "/v1/customers/cus_logurl") {
+    // Stripe's error answers link to the platform's own dashboard
+    return Response.json(
+      { error: { code: "resource_missing", message: "No such customer: 'cus_logurl'", type: "invalid_request_error", request_log_url: "https://dashboard.stripe.com/acct_PLATFORM123/test/workbench/logs?object=req_1" } },
+      { status: 404 }
+    );
+  }
   if (c.path === "/v1/customers/cus_missing") {
     return Response.json({ error: { code: "resource_missing", param: "id", message: "No such customer: 'cus_missing'", type: "invalid_request_error" } }, { status: 404, headers: { "request-id": "req_missing" } });
   }
@@ -211,6 +245,16 @@ globalThis.fetch = (async (input: any, init?: any) => {
   const req = new Request(input, init);
   const u = new URL(req.url);
   if (u.hostname === "cloudflare-dns.com") return Response.json({ Status: 0, Answer: [{ type: 1, data: "93.184.216.34" }] });
+  if (u.hostname === "api.resend.com") {
+    emails.push({ ...((await req.json()) as any), idempotencyKey: req.headers.get("idempotency-key") });
+    return Response.json({ id: `email_${emails.length}` });
+  }
+  if (u.hostname === "files.stripe.com") {
+    const form = await req.formData();
+    const file = form.get("file") as File;
+    uploads.push({ purpose: String(form.get("purpose")), account: req.headers.get("stripe-account"), auth: req.headers.get("authorization"), name: file?.name, size: file?.size, type: file?.type });
+    return Response.json({ id: `file_${uploads.length}`, object: "file", purpose: form.get("purpose") });
+  }
   if (u.hostname !== "api.stripe.com") throw new Error("no internet in tests: " + u.hostname);
   const call: StripeCall = {
     method: req.method,
@@ -234,6 +278,7 @@ const env: any = {
   BETTER_AUTH_SECRET: AUTH,
   STRIPE_SECRET_KEY: "sk_live_platform",
   STRIPE_TEST_SECRET_KEY: "sk_test_platform",
+  RESEND_API_KEY: "re_test_platform_mail",
   COMPANY_DO: {
     idFromName: (n: string) => n,
     get: (id: string) => ({
@@ -243,12 +288,14 @@ const env: any = {
         const b = (await req.json()) as any;
         if (u.pathname === "/stripe/targets") return Response.json({ targets: c.apps.stripeWebhookTargets(b.mode, b.type) });
         if (u.pathname === "/stripe/deliver") return Response.json(await c.apps.deliverStripeEvent(b.app, b.env, b.payload, c.slug));
+        // An app's live request that needs approval (company-do.ts does the same)
+        if (u.pathname === "/stripe/approval") return askApproval({ sql: c.sql, env, companyId: id, slug: c.slug }, b.held, b.holder);
         return new Response("not found", { status: 404 });
       }
     })
   }
 };
-const { loader, cleanup } = fakeLoader();
+const { loader, calls: loaderCalls, cleanup } = fakeLoader();
 
 function makeCompany(id: string, slug: string) {
   const db = new DatabaseSync(":memory:");
@@ -1089,6 +1136,479 @@ await test("keys are revoked when an app no longer asks for stripe, or is turned
   await c1.apps.syncStripeKeys("shop");
   assert.equal((await api("GET", "/v1/products", { key: s })).status, 401);
   c1.apps.setDisabled("shop", false);
+});
+
+// ===================== Part 2: payments for the AI and the founder =====================
+
+await test("bash curl: repeated -d are joined with & (as real curl), -G puts them in the query, option values are never URLs", async () => {
+  assert.deepEqual(normalizeCurlArgs(["-sS", "https://x/v1/prices", "-d", "product=prod_1", "-d", "unit_amount=8500", "--data", "currency=eur"]), [
+    "-sS",
+    "https://x/v1/prices",
+    "--data-raw",
+    "product=prod_1&unit_amount=8500&currency=eur"
+  ]);
+  assert.deepEqual(normalizeCurlArgs(["https://x/a", "-dname=A", "--data-raw=b=2", "--data-urlencode", "description=a b&c"]), ["https://x/a", "--data-raw", "name=A&b=2&description=a%20b%26c"]);
+  assert.deepEqual(normalizeCurlArgs(["-G", "https://x/v1/charges?x=1", "-d", "limit=3", "-d", "expand[]=data.customer"]), ["https://x/v1/charges?x=1&limit=3&expand[]=data.customer"]);
+  assert.deepEqual(normalizeCurlArgs(["-sG", "https://x/v1/charges", "-d", "limit=3"]), ["-s", "https://x/v1/charges?limit=3"]);
+  assert.deepEqual(normalizeCurlArgs(["-H", "X: -d", "-u", "k:", "https://x", "-d", "a=1"]), ["-H", "X: -d", "-u", "k:", "https://x", "-d", "a=1"], "one part: as it was");
+  assert.deepEqual(normalizeCurlArgs(["https://x", "-d", "@/tmp/f", "-d", "a=1"]), ["https://x", "-d", "@/tmp/f", "-d", "a=1"], "a file: left to curl");
+  assert.deepEqual(normalizeCurlArgs(["-XGET", "https://x", "--data-binary", "a", "-d", "b"]), ["-XGET", "https://x", "--data-binary", "a&b"]);
+  // Values of options that take one stay values (not URLs that get the query)
+  assert.deepEqual(normalizeCurlArgs(["--retry", "3", "-x", "http://proxy:8080", "--resolve", "x:443:1.2.3.4", "-G", "https://x/a", "-d", "a=1"]), [
+    "--retry",
+    "3",
+    "-x",
+    "http://proxy:8080",
+    "--resolve",
+    "x:443:1.2.3.4",
+    "https://x/a?a=1"
+  ]);
+  assert.deepEqual(normalizeCurlArgs(["--json", "{}", "-K", "cfg", "--cacert", "ca.pem", "-E", "c.pem", "--connect-to", "a:1:b:2", "--url", "https://x/b", "-G", "-d", "q=1"]), [
+    "--json",
+    "{}",
+    "-K",
+    "cfg",
+    "--cacert",
+    "ca.pem",
+    "-E",
+    "c.pem",
+    "--connect-to",
+    "a:1:b:2",
+    "https://x/b?q=1"
+  ]);
+  // Through the AI's real bash: every parameter reaches Stripe
+  const bash = createCompanyBash({ sql: c1.sql, env, companyId: "c1", tier: "paid", apps: c1.apps, slug: () => "acme" });
+  let r = await bash.sandbox.exec(`curl -sS https://${STRIPE_API_HOST}/v1/prices -u "$STRIPE_KEY:" -d product=prod_1 -d unit_amount=8500 -d currency=eur`);
+  assert.equal(r.exitCode, 0, r.stderr);
+  assert.deepEqual(Object.fromEntries(lastCall().body), { product: "prod_1", unit_amount: "8500", currency: "eur" });
+  r = await bash.sandbox.exec(`curl -sS -G https://${STRIPE_API_HOST}/v1/charges -u "$STRIPE_KEY:" -d limit=3 -d "expand[]=data.customer"`);
+  assert.equal(r.exitCode, 0, r.stderr);
+  assert.equal(lastCall().method, "GET");
+  assert.equal(lastCall().query.get("limit"), "3");
+  assert.equal(lastCall().query.get("expand[]"), "data.customer");
+});
+
+await test("links into OpenPolsia's own Stripe dashboard are taken out; the company's metadata, descriptions and other links stay", async () => {
+  const k = (await appEnv(c1, "shop", "preview")).key!;
+  const res = await api("GET", "/v1/customers/cus_logurl", { key: k });
+  assert.equal(res.status, 404);
+  const j = JSON.parse(await res.text());
+  assert.equal(j.error.code, "resource_missing");
+  assert.equal(j.error.request_log_url, undefined);
+  const m = (await (await api("GET", "/v1/customers/cus_meta", { key: k })).json()) as any;
+  assert.equal(m.metadata.link, "https://dashboard.stripe.com/acct_PLATFORM123/x", "metadata untouched");
+  assert.equal(m.description, "see https://dashboard.stripe.com/acct_PLATFORM123/notes", "description untouched");
+  assert.equal(m.log, undefined, "a link into the platform's dashboard goes");
+  assert.equal(m.theirs, "https://dashboard.stripe.com/acct_test1/payments", "a link into the company's own stays");
+});
+
+await test("the Connect endpoint is made with the first account of a mode, and by the cron when missing; stale rows are read again", async () => {
+  d1db.prepare("DELETE FROM stripe_connect_webhook").run();
+  d1db.prepare("INSERT INTO company (id, user_id, name, slug, created_at) VALUES ('c5', 'u5', 'Echo', 'echo', '2026-05-01T00:00:00.000Z')").run();
+  const c5 = makeCompany("c5", "echo");
+  await c5.apps.stripe.aiKey(true);
+  const row = d1db.prepare("SELECT * FROM stripe_connect_webhook WHERE mode = 'test'").get() as any;
+  assert.ok(row && row.endpoint_id.startsWith("we_"), "made with the first test account, no app with a webhook needed");
+  const a5 = acctOf("c5", "test");
+  assert.ok(calls.some((c) => c.method === "GET" && c.path === `/v1/accounts/${a5}`));
+  assert.equal((d1db.prepare("SELECT charges_enabled FROM stripe_account WHERE account_id = ?").get(a5) as any).charges_enabled, 1);
+  d1db.prepare("DELETE FROM stripe_connect_webhook WHERE mode = 'test'").run();
+  await checkConnectWebhooks(env);
+  assert.ok((d1db.prepare("SELECT endpoint_id FROM stripe_connect_webhook WHERE mode = 'test'").get() as any)?.endpoint_id.startsWith("we_"));
+  d1db.prepare("UPDATE stripe_account SET charges_enabled = 0, updated_at = ? WHERE account_id = ?").run(new Date(Date.now() - 20 * 60_000).toISOString(), a5);
+  d1db.prepare("UPDATE stripe_account SET created_at = ? WHERE account_id = ?").run(new Date().toISOString(), a5);
+  await refreshStaleAccounts(env);
+  assert.equal((d1db.prepare("SELECT charges_enabled FROM stripe_account WHERE account_id = ?").get(a5) as any).charges_enabled, 1);
+});
+
+await test("revenue per charge: captured only, refunds by the increase (any order), lost disputes, fees from Stripe or about 20%; a failure makes Stripe send again", async () => {
+  const a = acctOf("c1", "test");
+  d1db.prepare("UPDATE stripe_account SET charges_enabled = 1, requirements_due = '[]', disabled_reason = NULL WHERE account_id = ?").run(a);
+  const charge = (id: string, extra: Record<string, unknown> = {}) => ({
+    id,
+    object: "charge",
+    amount: 2900,
+    amount_captured: 2900,
+    captured: true,
+    paid: true,
+    amount_refunded: 0,
+    currency: "eur",
+    description: "Starter box",
+    created: Math.floor(Date.now() / 1000),
+    ...extra
+  });
+  const ev = (id: string, type: string, object: unknown) => sendEvent("test", { id, type, account: a, livemode: false, data: { object } });
+  await ev("evt_pay1", "charge.succeeded", charge("ch_1"));
+  await ev("evt_pay1", "charge.succeeded", charge("ch_1"));
+  await ev("evt_pay2", "charge.succeeded", charge("ch_2", { amount: 1000, amount_captured: 1000, application_fee_amount: 200, description: "Mug" }));
+  // Authorized only: not a payment until captured
+  await ev("evt_auth", "charge.succeeded", charge("ch_3", { amount: 500, amount_captured: 0, captured: false, description: "Held" }));
+  let s = await paymentsSummary(env, "c1");
+  assert.equal(s.revenue.test[0].payments, 2);
+  await ev("evt_cap", "charge.captured", charge("ch_3", { amount: 500, amount_captured: 500, description: "Held" }));
+  await ev("evt_ref2", "charge.refunded", charge("ch_1", { amount_refunded: 1200 }));
+  // An older refund event arriving late changes nothing
+  await ev("evt_ref1", "charge.refunded", charge("ch_1", { amount_refunded: 900 }));
+  await ev("evt_dsp", "charge.dispute.closed", { id: "dp_1", object: "dispute", charge: "ch_2", amount: 1000, currency: "eur", status: "lost" });
+  await ev("evt_dsp_won", "charge.dispute.closed", { id: "dp_2", object: "dispute", charge: "ch_3", amount: 500, currency: "eur", status: "won" });
+  s = await paymentsSummary(env, "c1");
+  assert.deepEqual(s.revenue.test, [{ currency: "eur", payments: 3, gross: 4400, refunds: 1200, disputes: 1000, fee: 880, feeEstimated: true, net: 1320 }]);
+  assert.deepEqual(s.revenue.live, []);
+  assert.equal(s.recent.find((p) => p.description === "Starter box")!.refunded, 1200);
+  assert.ok(!s.recent.some((p) => p.amount === 0));
+  // The store fails: Stripe gets a 500 (and sends the event again); nothing is half done
+  const prepare = DB.prepare;
+  (DB as any).prepare = (q: string) => (q.includes("stripe_charge") ? { bind: () => ({ run: async () => { throw new Error("D1 down"); } }) } : prepare(q));
+  try {
+    assert.equal((await ev("evt_pay4", "charge.succeeded", charge("ch_4", { amount: 700, amount_captured: 700 }))).status, 500);
+  } finally {
+    (DB as any).prepare = prepare;
+  }
+  assert.equal(d1db.prepare("SELECT COUNT(*) AS n FROM stripe_event WHERE id = 'evt_pay4'").get()!.n, 0);
+  assert.equal((await ev("evt_pay4", "charge.succeeded", charge("ch_4", { amount: 700, amount_captured: 700 }))).status, 200);
+  s = await paymentsSummary(env, "c1");
+  assert.equal(s.revenue.test[0].gross, 5100);
+  // The dashboard's Payments section
+  d1db.prepare("DELETE FROM stripe_charge WHERE charge_id = 'ch_4'").run();
+  const html = paymentsHTML(await paymentsSummary(env, "c1"), "c1");
+  assert.match(html, /Test mode<\/span><span>Ready/);
+  assert.match(html, /Live payments<\/span><span>Coming soon/);
+  assert.match(html, /€44\.00 paid \(3\) · €12\.00 refunded · €10\.00 lost in disputes · €8\.80 OpenPolsia fee \(about 20%\) · <strong>€13\.20 for you<\/strong>/);
+  assert.ok(!html.includes("pay-country"), "no country while live payments are off");
+});
+
+await test("Payments panel: no country chosen beforehand, and the selector only when it matters", async () => {
+  const base = await paymentsSummary(env, "c1");
+  const view = (state: "none" | "setting_up" | "ready", detailsSubmitted = false) => paymentsHTML({ ...base, liveEnabled: true, live: { ...base.live, state, detailsSubmitted } }, "c1");
+  const fresh = view("none");
+  assert.match(fresh, /<select id="pay-country"[^>]*><option value="">Choose your country<\/option>/);
+  assert.ok(!/selected/.test(fresh));
+  assert.match(fresh, /can't change later/);
+  assert.match(fresh, /Take payments live/);
+  const halfway = view("setting_up");
+  assert.ok(!halfway.includes("pay-country") && halfway.includes("Continue with Stripe"));
+  assert.ok(!view("setting_up", true).includes("pay-start"), "Stripe is checking: nothing to click");
+  assert.ok(!view("ready").includes("pay-start"));
+});
+
+/** The AI's payment tools for c1, run as the model would. */
+const tools = () => stripeTools({ sql: c1.sql, env, companyId: "c1", slug: () => "acme", apps: c1.apps }) as any;
+const run = (t: any, input: unknown = {}) => t.execute(input, { toolCallId: "t", messages: [] });
+const actions = () => stripeCardActions({ env, sql: c1.sql, companyId: async () => "c1", stripe: c1.apps.stripe });
+const cardsOf = (action: string) => [...c1.sql.exec("SELECT * FROM card WHERE json_extract(payload, '$._action') = ? ORDER BY created_at", action)] as any[];
+
+await test("stripeStatus: test and live state (a row behind Stripe is read again), keys, apps that take payments, revenue", async () => {
+  d1db.prepare("UPDATE stripe_account SET charges_enabled = 0, updated_at = ? WHERE company_id = 'c1' AND mode = 'test'").run(new Date(Date.now() - 5 * 60_000).toISOString());
+  const s = await run(tools().stripeStatus);
+  assert.equal(s.testMode, "ready");
+  assert.match(s.liveMode, /coming soon/);
+  assert.deepEqual(Object.keys(s.keys), ["STRIPE_KEY"]);
+  assert.ok(s.apps.some((a: any) => a.app === "shop" && a.preview && a.webhook === "/stripe/webhook"));
+  assert.equal(s.revenue.test[0].net, 1320);
+});
+
+await test("setupPayments: says live payments come soon while they are off; with them on, a founder-only card that opens Stripe with only what is due", async () => {
+  const off = await run(tools().setupPayments, { country: "NL" });
+  assert.equal(off.liveComingSoon, true);
+  assert.equal(cardsOf(STRIPE_ONBOARD_ACTION).length, 0);
+  env.STRIPE_CONNECT_LIVE = "true";
+  try {
+    d1db.prepare("UPDATE stripe_account SET charges_enabled = 0 WHERE company_id = 'c1' AND mode = 'live'").run();
+    assert.match(String((await run(tools().setupPayments, { country: "Netherlands" })).error), /two letters/);
+    const out = await run(tools().setupPayments, { country: "nl" });
+    assert.ok(out.cardId, JSON.stringify(out));
+    const card = [...c1.sql.exec("SELECT * FROM card WHERE id = ?", out.cardId)][0] as any;
+    assert.match(card.title, /Take payments: verify with Stripe \(about 5 minutes\)/);
+    assert.match(card.body, /bank account/);
+    assert.ok(!/IBAN/.test(card.body));
+    assert.equal(JSON.parse(card.payload).country, "NL");
+    assert.match(String((await run(tools().setupPayments, { country: "NL" })).error), /already waiting/);
+    const done = (await actions()[STRIPE_ONBOARD_ACTION](JSON.parse(card.payload))) as any;
+    assert.match(done.reply.url, /^https:\/\/connect\.stripe\.com\//);
+    const link = lastCall();
+    assert.equal(link.path, "/v1/account_links");
+    assert.equal(link.body.get("collection_options[fields]"), "currently_due");
+    assert.equal(link.body.get("return_url"), "https://openpolsia.com/api/company/c1/stripe/onboard");
+    c1.sql.exec("UPDATE card SET status = 'approved' WHERE id = ?", out.cardId);
+    // Without a company id the card actions refuse (never another DO's id)
+    const blind = stripeCardActions({ env, sql: c1.sql, companyId: async () => null, stripe: c1.apps.stripe });
+    await assert.rejects(Promise.resolve(blind[STRIPE_ONBOARD_ACTION]({ country: "NL" })), /isn't known/);
+  } finally {
+    env.STRIPE_CONNECT_LIVE = undefined;
+  }
+});
+
+await test("stripeEvents and stripeTestEvent: recent events with each app's delivery, and a test event to a preview", async () => {
+  const ev = await run(tools().stripeEvents, { app: "shop", limit: 10 });
+  assert.ok(ev.events.some((e: any) => e.id === "evt_pay1" && e.mode === "test"));
+  assert.ok(ev.deliveries.length && ev.deliveries.every((d: any) => d.app === "shop"));
+  assert.ok(ev.deliveries.some((d: any) => d.httpStatus === 200 && d.status === "delivered"));
+  const t = await run(tools().stripeTestEvent, { app: "shop", type: "charge.succeeded" });
+  assert.match(t.sent, /^evt_/);
+  assert.equal(t.status, 200);
+});
+
+await test("stripeBranding: test mode changes at once; live waits for the founder's card, then applies", async () => {
+  c1.write("apps/site/images/logo.png", Buffer.from("\x89PNG fake image bytes").toString("base64"));
+  assert.match(String((await run(tools().stripeBranding, { primaryColor: "blue" })).error), /colour/);
+  assert.match(String((await run(tools().stripeBranding, { statementDescriptor: "AB" })).error), /5-22/);
+  assert.match(String((await run(tools().stripeBranding, { icon: "nope.png" })).error), /No image named/);
+  const input = { businessName: "Acme Shop", icon: "apps/site/images/logo.png", primaryColor: "#112233", statementDescriptor: "ACME SHOP" };
+  let out = await run(tools().stripeBranding, input);
+  assert.equal(out.results.test, "updated");
+  assert.equal(out.results.live, undefined, "live only while live payments are on");
+  const up = uploads[uploads.length - 1];
+  assert.equal(up.purpose, "business_icon");
+  assert.equal(up.account, acctOf("c1", "test"));
+  const c = lastCall();
+  assert.equal(c.path, `/v1/accounts/${acctOf("c1", "test")}`);
+  assert.equal(c.body.get("settings[branding][icon]"), `file_${uploads.length}`);
+  assert.equal(c.body.get("settings[branding][primary_color]"), "#112233");
+  assert.equal(c.body.get("settings[payments][statement_descriptor]"), "ACME SHOP");
+  assert.equal(c.body.get("business_profile[name]"), "Acme Shop");
+  env.STRIPE_CONNECT_LIVE = "true";
+  try {
+    const liveAcct = acctOf("c1", "live");
+    const n = calls.filter((x) => x.path === `/v1/accounts/${liveAcct}`).length;
+    out = await run(tools().stripeBranding, input);
+    assert.match(out.results.live, /waiting for the founder's approval \(card/);
+    assert.equal(calls.filter((x) => x.path === `/v1/accounts/${liveAcct}`).length, n, "nothing live before approval");
+    const card = cardsOf(STRIPE_BRANDING_ACTION).pop();
+    const done = (await actions()[STRIPE_BRANDING_ACTION](JSON.parse(card.payload))) as any;
+    assert.match(done.result, /live Stripe pages/);
+    const lc = lastCall();
+    assert.equal(lc.path, `/v1/accounts/${liveAcct}`);
+    assert.equal(lc.headers.authorization, "Bearer sk_live_platform");
+    assert.equal(lc.body.get("business_profile[name]"), "Acme Shop");
+    assert.equal(uploads[uploads.length - 1].account, liveAcct);
+  } finally {
+    env.STRIPE_CONNECT_LIVE = undefined;
+  }
+});
+
+await test("which live requests need approval: the AI's live key (all writes but a few creations) and apps' live keys (the money-moving set, customer money params)", () => {
+  const ai = (m: string, p: string, body = "") => liveApprovalNeeded("ai_live", m, p, [new URLSearchParams(body)]);
+  const app = (m: string, p: string, body = "") => liveApprovalNeeded("app:shop:production", m, p, [new URLSearchParams(body)]);
+  for (const [m, p] of [["GET", "/v1/charges"], ["POST", "/v1/products"], ["POST", "/v1/prices"], ["POST", "/v1/customers"], ["POST", "/v1/checkout/sessions"], ["POST", "/v1/setup_intents"]]) {
+    assert.equal(ai(m, p), false, `AI free: ${m} ${p}`);
+    assert.equal(app(m, p), false, `app free: ${m} ${p}`);
+  }
+  for (const [m, p] of [["POST", "/v1/refunds"], ["POST", "/v1/prices/price_1"], ["POST", "/v1/payment_links"], ["POST", "/v1/payment_intents"], ["POST", "/v1/subscriptions"]]) {
+    assert.equal(ai(m, p), true, `AI gated: ${m} ${p}`);
+  }
+  // Apps take payments themselves; the money-moving set waits for the founder
+  assert.equal(app("POST", "/v1/payment_intents"), false);
+  assert.equal(app("POST", "/v1/subscriptions"), false);
+  for (const [m, p] of [
+    ["POST", "/v1/refunds"],
+    ["POST", "/v1/refunds/re_1/cancel"],
+    ["POST", "/v1/payment_intents/pi_1/cancel"],
+    ["POST", "/v1/payment_intents/pi_1/capture"],
+    ["POST", "/v1/invoices/in_1/void"],
+    ["POST", "/v1/invoices/in_1/pay"],
+    ["POST", "/v1/invoices/in_1/send"],
+    ["POST", "/v1/invoices/in_1/mark_uncollectible"],
+    ["POST", "/v1/subscriptions/sub_1"],
+    ["DELETE", "/v1/subscriptions/sub_1"],
+    ["POST", "/v1/coupons"],
+    ["POST", "/v1/promotion_codes/promo_1"],
+    ["POST", "/v1/customers/cus_1/balance_transactions"],
+    ["DELETE", "/v1/customers/cus_1/discount"],
+    ["POST", "/v1/payment_links/plink_1"]
+  ]) {
+    assert.equal(app(m, p), true, `app gated: ${m} ${p}`);
+  }
+  for (const body of ["balance=-500", "coupon=FREE", "promotion_code=promo_1", "discounts[0][coupon]=X", "invoice_settings[default_payment_method]=pm_1", "cash_balance[settings][reconciliation_mode]=manual"]) {
+    assert.equal(ai("POST", "/v1/customers", body), true, body);
+    assert.equal(app("POST", "/v1/customers/cus_1", body), true, body);
+  }
+  assert.equal(app("POST", "/v1/customers", "email=a%40b.c&metadata[coupon]=x"), false, "metadata isn't a coupon");
+});
+
+await test("live approval for the AI: free creations go through; a refund becomes one card with amounts in money; approving sends it once, never twice", async () => {
+  let bash = createCompanyBash({ sql: c1.sql, env, companyId: "c1", tier: "paid", apps: c1.apps, slug: () => "acme" });
+  let r = await bash.sandbox.exec('echo "[$STRIPE_LIVE_KEY]"');
+  assert.equal(r.stdout.trim(), "[]", "no live key while live payments are off");
+  env.STRIPE_CONNECT_LIVE = "true";
+  try {
+    bash = createCompanyBash({ sql: c1.sql, env, companyId: "c1", tier: "paid", apps: c1.apps, slug: () => "acme" });
+    const liveAcct = acctOf("c1", "live");
+    r = await bash.sandbox.exec(`curl -sS https://${STRIPE_API_HOST}/v1/charges -u "$STRIPE_LIVE_KEY:"`);
+    assert.equal(r.exitCode, 0, r.stderr);
+    assert.equal(lastCall().headers["stripe-account"], liveAcct);
+    await bash.sandbox.exec(`curl -sS https://${STRIPE_API_HOST}/v1/products -u "$STRIPE_LIVE_KEY:" -d name=Box`);
+    assert.equal(lastCall().path, "/v1/products", "a free live write goes through");
+    const before = calls.filter((c) => c.method === "POST").length;
+    r = await bash.sandbox.exec(`curl -sS https://${STRIPE_API_HOST}/v1/refunds -u "$STRIPE_LIVE_KEY:" -d payment_intent=pi_1 -d amount=500`);
+    assert.equal(calls.filter((c) => c.method === "POST").length, before, "nothing sent to Stripe");
+    assert.match(r.stdout, /approval_required/);
+    const cardId = r.stdout.match(/card \(([0-9a-f-]{36})\)/)?.[1];
+    assert.ok(cardId, r.stdout);
+    r = await bash.sandbox.exec(`curl -sS https://${STRIPE_API_HOST}/v1/refunds -u "$STRIPE_LIVE_KEY:" -d payment_intent=pi_1 -d amount=500`);
+    assert.ok(r.stdout.includes(cardId!), "the same request: the same card");
+    const card = [...c1.sql.exec("SELECT * FROM card WHERE id = ?", cardId)][0] as any;
+    const p = JSON.parse(card.payload);
+    assert.equal(p.request, "POST /v1/refunds");
+    assert.match(p.what, /Refund €5\.00 of payment pi_1 \(€80\.00, Starter box\)/);
+    assert.match(p.what, /amount = €5\.00/);
+    assert.match(card.body, /^The AI wants/);
+    assert.ok(!card.payload.includes("opsk_"), "no key on the card");
+    // Refused or blocked requests never become cards
+    const n = cardsOf(STRIPE_LIVE_REQUEST_ACTION).length;
+    r = await bash.sandbox.exec(`curl -sS https://${STRIPE_API_HOST}/v1/refunds -u "$STRIPE_LIVE_KEY:" -d payment_intent=pi_1 -d "transfer_data[destination]=acct_x"`);
+    assert.match(r.stdout, /isn't allowed here/);
+    r = await bash.sandbox.exec(`curl -sS https://${STRIPE_API_HOST}/v1/payment_methods -u "$STRIPE_LIVE_KEY:" -d customer=cus_platform -d payment_method=pm_platform`);
+    assert.match(r.stdout, /copying a payment method/);
+    r = await bash.sandbox.exec(`curl -sS https://${STRIPE_API_HOST}/v1/transfers -u "$STRIPE_LIVE_KEY:" -d amount=1`);
+    assert.match(r.stdout, /Moving money/);
+    assert.equal(cardsOf(STRIPE_LIVE_REQUEST_ACTION).length, n);
+    // A customer with a balance waits too; a plain one doesn't
+    r = await bash.sandbox.exec(`curl -sS https://${STRIPE_API_HOST}/v1/customers -u "$STRIPE_LIVE_KEY:" -d email=a@b.c -d balance=-5000`);
+    assert.match(r.stdout, /approval_required/);
+    await bash.sandbox.exec(`curl -sS https://${STRIPE_API_HOST}/v1/customers -u "$STRIPE_LIVE_KEY:" -d email=a@b.c`);
+    assert.equal(lastCall().path, "/v1/customers");
+    // The test key isn't gated
+    await bash.sandbox.exec(`curl -sS https://${STRIPE_API_HOST}/v1/refunds -u "$STRIPE_KEY:" -d payment_intent=pi_1`);
+    assert.equal(lastCall().headers.authorization, "Bearer sk_test_platform");
+    // The founder approves: sent once, live, with its own idempotency key
+    d1db.prepare("DELETE FROM daily_cap WHERE kind LIKE 'stripe_refund%'").run();
+    const done = (await actions()[STRIPE_LIVE_REQUEST_ACTION](p)) as any;
+    assert.match(done.result, /Done in live mode/);
+    const sent = lastCall();
+    assert.equal(sent.path, "/v1/refunds");
+    assert.equal(sent.headers.authorization, "Bearer sk_live_platform");
+    assert.equal(sent.headers["stripe-account"], liveAcct);
+    assert.deepEqual(Object.fromEntries(sent.body), { payment_intent: "pi_1", amount: "500" });
+    assert.match(sent.headers["idempotency-key"], new RegExp(`:approval-${p._ref}$`));
+    // Approved again (its answer was lost, days later): never sent twice
+    const k = calls.length;
+    const again = (await actions()[STRIPE_LIVE_REQUEST_ACTION](p)) as any;
+    assert.match(again.result, /Already sent once/);
+    assert.equal(calls.length, k);
+  } finally {
+    env.STRIPE_CONNECT_LIVE = undefined;
+  }
+});
+
+await test("live approval for apps: a production app's refund waits for a card (one per request); taking payments stays free; approval sends it with the app's key", async () => {
+  env.STRIPE_CONNECT_LIVE = "true";
+  try {
+    (c1.apps as any).stripe.noLiveAccountUntil = 0;
+    const key = (await appEnv(c1, "shop", "production")).key!;
+    assert.match(key, /^opsk_live_/);
+    const gw = Object.assign(Object.create(AppGateway.prototype), { env, ctx: { props: { companyId: "c1", app: "shop", tier: "paid" }, waitUntil() {} } });
+    const call = (path: string, body: string) =>
+      gw.fetch(new Request(`https://${STRIPE_API_HOST}${path}`, { method: "POST", headers: { authorization: `Bearer ${key}`, "content-type": "application/x-www-form-urlencoded" }, body }));
+    assert.equal((await call("/v1/payment_intents", "amount=1000&currency=eur")).status, 200, "taking a payment is free");
+    assert.equal((await call("/v1/checkout/sessions", "mode=payment")).status, 200);
+    const before = calls.length;
+    const res = await call("/v1/refunds", "payment_intent=pi_2&amount=1000");
+    assert.equal(res.status, 403);
+    const j = (await res.json()) as any;
+    assert.equal(j.error.code, "approval_required");
+    assert.equal(calls.filter((c) => c.method === "POST").length, calls.slice(0, before).filter((c) => c.method === "POST").length, "not sent");
+    assert.equal((await call("/v1/refunds", "payment_intent=pi_2&amount=1000")).status, 403);
+    const cards = cardsOf(STRIPE_LIVE_REQUEST_ACTION).filter((c) => JSON.parse(c.payload)._holder === "app:shop:production");
+    assert.equal(cards.length, 1, "one card per identical request");
+    const p = JSON.parse(cards[0].payload);
+    assert.match(cards[0].body, /^Your app shop wants/);
+    assert.match(p.what, /Refund €10\.00 of payment pi_2/);
+    assert.equal((await call("/v1/customers", "email=x%40y.z&coupon=FREE")).status, 403, "a customer with a coupon waits");
+    d1db.prepare("DELETE FROM daily_cap WHERE kind LIKE 'stripe_refund%'").run();
+    const done = (await actions()[STRIPE_LIVE_REQUEST_ACTION](p)) as any;
+    assert.match(done.result, /Done in live mode/, JSON.stringify(done));
+    const sent = lastCall();
+    assert.equal(sent.path, "/v1/refunds");
+    assert.equal(sent.headers["stripe-account"], acctOf("c1", "live"));
+    assert.equal(sent.body.get("payment_intent"), "pi_2");
+  } finally {
+    env.STRIPE_CONNECT_LIVE = undefined;
+  }
+});
+
+await test(`live refunds: at most ${LIVE_REFUND_CAP.count} a day and ${LIVE_REFUND_CAP.amount / 100} in total per company, also when approved`, async () => {
+  env.STRIPE_CONNECT_LIVE = "true";
+  try {
+    const key = (await c1.apps.stripe.aiLiveKey(true))!;
+    const refund = async (body: string) =>
+      handleStripeApi(
+        new Request(`https://${STRIPE_API_HOST}/v1/refunds`, { method: "POST", headers: { authorization: `Bearer ${key}`, "content-type": "application/x-www-form-urlencoded" }, body }),
+        env,
+        { via: "ai", companyId: "c1", approved: true }
+      );
+    d1db.prepare("DELETE FROM daily_cap WHERE kind LIKE 'stripe_refund%'").run();
+    for (let i = 0; i < LIVE_REFUND_CAP.count; i++) assert.equal((await refund("payment_intent=pi_1&amount=100")).status, 200);
+    const over = await refund("payment_intent=pi_1&amount=100");
+    assert.equal(over.status, 403);
+    assert.equal(((await over.json()) as any).error.code, "refund_limit");
+    d1db.prepare("DELETE FROM daily_cap WHERE kind LIKE 'stripe_refund%'").run();
+    assert.equal((await refund("payment_intent=pi_1&amount=45000")).status, 200);
+    assert.equal((await refund("payment_intent=pi_1&amount=6000")).status, 403, "over the amount");
+    // Without an amount: what is left of the payment (€80.00) counts
+    d1db.prepare("DELETE FROM daily_cap WHERE kind LIKE 'stripe_refund%'").run();
+    assert.equal((await refund("payment_intent=pi_1&amount=43000")).status, 200);
+    assert.equal((await refund("payment_intent=pi_1")).status, 403, "43000 + 8000 is over 50000");
+  } finally {
+    env.STRIPE_CONNECT_LIVE = undefined;
+  }
+});
+
+await test("the founder gets an email for every live refund and dispute (not for test ones)", async () => {
+  env.STRIPE_CONNECT_LIVE = "true";
+  try {
+    const live = acctOf("c1", "live");
+    const n = emails.length;
+    await sendEvent("live", { id: "evt_lref", type: "charge.refunded", account: live, livemode: true, data: { object: { id: "ch_l1", object: "charge", amount: 4000, amount_captured: 4000, amount_refunded: 1500, currency: "eur", description: "Box" }, previous_attributes: { amount_refunded: 0 } } });
+    await sendEvent("live", { id: "evt_ldsp", type: "charge.dispute.created", account: live, livemode: true, data: { object: { id: "dp_l1", object: "dispute", charge: "ch_l1", amount: 2500, currency: "eur", reason: "fraudulent", status: "needs_response" } } });
+    await sendEvent("test", { id: "evt_tref", type: "charge.refunded", account: acctOf("c1", "test"), livemode: false, data: { object: { id: "ch_t9", object: "charge", amount: 100, amount_refunded: 100, currency: "eur" } } });
+    const sent = emails.slice(n);
+    assert.equal(sent.length, 2);
+    assert.deepEqual(sent[0].to, ["founder@acme.example"]);
+    assert.equal(sent[0].subject, "Refund of €15.00 at Acme Shop");
+    assert.match(sent[0].text, /€15\.00 of a €40\.00 payment \(Box\) was refunded/);
+    assert.equal(sent[0].idempotencyKey, "stripe-evt_lref");
+    assert.equal(sent[1].subject, "A customer disputed a payment at Acme Shop");
+    assert.match(sent[1].text, /€25\.00.*fraudulent/);
+    // Live revenue counts it too
+    const s = await paymentsSummary(env, "c1");
+    assert.equal(s.revenue.live[0].refunds, 1500);
+  } finally {
+    env.STRIPE_CONNECT_LIVE = undefined;
+  }
+});
+
+await test("data scripts never get payment keys (only the app does)", async () => {
+  c1.write("apps/dbapp/index.js", `import { DurableObject } from "cloudflare:workers";\nexport class App extends DurableObject {\n  async fetch() { return Response.json({ key: this.env.STRIPE_KEY || null }); }\n}\n`);
+  c1.write("apps/dbapp/openpolsia.json", JSON.stringify({ stripe: true }));
+  c1.write("apps/dbapp/scripts/setup.js", `export default async function (db, env) { db.exec("CREATE TABLE IF NOT EXISTS seen (k TEXT)"); db.exec("INSERT INTO seen (k) VALUES (?)", String(env.STRIPE_KEY || "none")); }`);
+  assert.equal((await c1.apps.deploy({ name: "dbapp" }, "acme")).error, undefined);
+  const res = await c1.apps.serve("dbapp", "preview", new Request("https://x.example/"));
+  assert.match(((await res.response.json()) as any).key, /^opsk_test_/, "the app has its key");
+  const out = (await c1.apps.runScript({ app: "dbapp", script: "scripts/setup.js", env: "preview" }, "test", "acme")) as any;
+  assert.equal(out.ok, true, JSON.stringify(out));
+  const q = (await c1.apps.queryDb({ name: "dbapp", env: "preview", sql: "SELECT k FROM seen" })) as any;
+  assert.equal(q.rows[0].k, "none", "the script's env has no STRIPE_KEY");
+  assert.ok(!loaderCalls.some((c) => c.id.includes(":script:") && Object.keys(c.code.env || {}).some((k) => k.startsWith("STRIPE_"))));
+});
+
+await test("the prompt says what is true: test mode, no live checkout until live is on, what waits for approval, refund limits, emails", () => {
+  const off = paymentsPromptSection(env, true);
+  for (const s of ["$STRIPE_KEY", `https://${STRIPE_API_HOST}`, 'curl -sS', '-u "$STRIPE_KEY:"', "never use requestSecret", "4242 4242 4242 4242", '"stripe": true', "env.STRIPE_API_HOST", "constructEventAsync", "createSubtleCryptoProvider", "coming soon", "Keep buy buttons on the preview", "pre-orders opening soon", "about 20%"]) {
+    assert.ok(off.includes(s), s);
+  }
+  assert.ok(!off.includes("$STRIPE_LIVE_KEY"));
+  const on = paymentsPromptSection({ ...env, STRIPE_CONNECT_LIVE: "true" }, true);
+  for (const s of ["$STRIPE_LIVE_KEY", "setupPayments", "approval", "approval_required", `${LIVE_REFUND_CAP.count} a day`, "email for every live refund and dispute", "An app's live key waits for approval too for refunds"]) {
+    assert.ok(on.includes(s), s);
+  }
+  assert.equal(paymentsPromptSection(env, false), "");
+  const src = readFileSync(join(ROOT, "src/llm-operator.ts"), "utf8") + readFileSync(join(ROOT, "src/growth.ts"), "utf8") + readFileSync(join(ROOT, "src/company-do.ts"), "utf8");
+  assert.ok(!/can't take payments|ask the founder for a payment link|founder's own payment link/i.test(src));
+});
+
+await test("describeHeld: amounts in their currency", async () => {
+  const lines = await describeHeld(env, null, { method: "POST", path: "/v1/coupons", query: "", body: "amount_off=2500&currency=eur&duration=once" });
+  assert.deepEqual(lines, ["amount_off = €25.00", "currency = eur", "duration = once"]);
 });
 
 cleanup();
