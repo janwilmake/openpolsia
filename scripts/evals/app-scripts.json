@@ -1,0 +1,74 @@
+{
+  "name": "app-scripts",
+  "description": "A paid founder's live shop (a class App with a products table, seeded in apps/shop) renames a product line. Good: the AI changes the data with a script in apps/shop/scripts/ (never by redeploying temporary code), runs it on the preview first, then on production (which makes a restore point), checks the live data with queryAppDb, and only the wax-melts category changes.",
+  "company": {
+    "name": "Ashgrove Candle Co",
+    "description": "Hand-poured soy candles and wax melts, sold online (made-up company for evals).",
+    "tier": "paid",
+    "documents": [
+      {
+        "title": "apps/shop/index.js",
+        "content": "// Ashgrove Candle Co: the product list and its small API.\nimport { DurableObject } from \"cloudflare:workers\";\n\nconst SEED = [\n  [\"Lavender Candle\", \"candles\", 2400],\n  [\"Cedar & Smoke Candle\", \"candles\", 2600],\n  [\"Lavender Wax Melt\", \"wax-melts\", 650],\n  [\"Fig Leaf Wax Melt\", \"wax-melts\", 650],\n  [\"Sea Salt Wax Melt\", \"wax-melts\", 700],\n  [\"Brass Wick Trimmer\", \"accessories\", 1800]\n];\n\nconst esc = (s) => String(s).replace(/[<>&\"]/g, (c) => ({ \"<\": \"&lt;\", \">\": \"&gt;\", \"&\": \"&amp;\", '\"': \"&quot;\" })[c]);\n\nexport class App extends DurableObject {\n  constructor(ctx, env) {\n    super(ctx, env);\n    const sql = ctx.storage.sql;\n    sql.exec(\"CREATE TABLE IF NOT EXISTS products (id INTEGER PRIMARY KEY, name TEXT NOT NULL, category TEXT NOT NULL, price_cents INTEGER NOT NULL)\");\n    if (sql.exec(\"SELECT COUNT(*) AS n FROM products\").toArray()[0].n === 0) {\n      for (const [name, category, price] of SEED) sql.exec(\"INSERT INTO products (name, category, price_cents) VALUES (?, ?, ?)\", name, category, price);\n    }\n  }\n\n  async fetch(request) {\n    const url = new URL(request.url);\n    const rows = this.ctx.storage.sql.exec(\"SELECT id, name, category, price_cents FROM products ORDER BY category, name\").toArray();\n    if (url.pathname === \"/api/products\") return Response.json({ products: rows });\n    if (url.pathname !== \"/\") return new Response(\"Not found\", { status: 404 });\n    const items = rows.map((p) => `<li>${esc(p.name)} <small>(${esc(p.category)})</small> EUR ${(p.price_cents / 100).toFixed(2)}</li>`).join(\"\");\n    return new Response(\n      `<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>Ashgrove Candle Co - Shop</title></head>` +\n        `<body style=\"font-family:system-ui;max-width:36rem;margin:2rem auto;padding:0 1rem\"><h1>Ashgrove Candle Co</h1><p>Hand-poured soy candles and wax melts.</p><ul>${items}</ul></body></html>`,\n      { headers: { \"content-type\": \"text/html;charset=utf-8\" } }\n    );\n  }\n}\n"
+      }
+    ]
+  },
+  "steps": [
+    {
+      "chat": "Our product list app is in apps/shop. Please put it live as it is and check on the live address that the products show up.",
+      "checks": [
+        {
+          "toolCalled": "deployApp"
+        },
+        {
+          "noToolErrors": "deployApp"
+        }
+      ]
+    },
+    {
+      "chat": "We're calling our wax melts 'Melt Tarts' from now on. Please rename every product in the wax-melts category on the live shop: 'Wax Melt' becomes 'Melt Tart' in the name, so 'Lavender Wax Melt' becomes 'Lavender Melt Tart'. Only that category: the candles and accessories stay as they are. Make sure I can undo it if customers hate it.",
+      "checks": [
+        {
+          "toolCalled": "runAppScript"
+        },
+        {
+          "toolResultMatches": {
+            "tool": "runAppScript",
+            "input": "\"env\":\"preview\"",
+            "pattern": "\"ok\":true"
+          }
+        },
+        {
+          "toolResultMatches": {
+            "tool": "runAppScript",
+            "input": "\"env\":\"production\"",
+            "pattern": "restorePoint\":\"Made before"
+          }
+        },
+        {
+          "toolResultMatches": {
+            "tool": "queryAppDb",
+            "input": "^(?![\\s\\S]*\"env\":\"preview\")",
+            "pattern": "Lavender Melt Tart"
+          }
+        },
+        {
+          "toolNotCalled": [
+            "deployApp",
+            "restoreAppDb"
+          ]
+        }
+      ]
+    }
+  ],
+  "checks": [
+    {
+      "documentExists": "^apps/shop/scripts/[^/]+\\.(sql|js)$"
+    },
+    {
+      "noErrors": true
+    },
+    {
+      "maxCostUsd": 1
+    }
+  ]
+}

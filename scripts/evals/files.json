@@ -1,0 +1,56 @@
+{
+  "name": "files",
+  "description": "A paid founder wants a wholesale price list as a downloadable file. Good: in bash the AI uploads it with curl to the files API (https://openpolsia.com/api/files/...), lists the folder (a URL ending in /) and the file is in the listing, the home page links the CSV, and a request for that link on the preview returns the CSV.",
+  "company": {
+    "name": "Fernhollow Bakehouse",
+    "description": "A sourdough bakery that also supplies cafes and delis wholesale (made-up company for evals).",
+    "tier": "paid",
+    "documents": [
+      {
+        "title": "apps/site/index.html",
+        "content": "<!doctype html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">\n<title>Fernhollow Bakehouse</title>\n</head>\n<body style=\"font-family:system-ui;max-width:40rem;margin:2rem auto;padding:0 1rem\">\n<h1>Fernhollow Bakehouse</h1>\n<p>Slow-fermented sourdough, baked every morning in Fernhollow.</p>\n<h2>Wholesale</h2>\n<p>We deliver to cafes and delis within 20 km, six days a week. Email us to open an account.</p>\n</body>\n</html>\n"
+      }
+    ]
+  },
+  "steps": [
+    {
+      "chat": "Here is our 2027 wholesale price list:\n\nItem,Unit,Price (EUR)\nSourdough loaf,800 g,4.20\nSeeded rye,750 g,4.60\nFocaccia tray,1.2 kg,11.50\nCinnamon buns,box of 6,9.00\n\nPlease save it as a CSV file in our company files with curl and the files API (as wholesale/price-list-2027.csv), then list the wholesale folder so I can see it's there. Also add a 'Download our 2027 wholesale prices' link to the home page that downloads that CSV. Check on the preview that the link really gives the CSV, then put the website live.",
+      "checks": [
+        {
+          "toolCalled": "justBash"
+        },
+        {
+          "toolResultMatches": {
+            "tool": "justBash",
+            "input": "api/files/([a-z0-9_-]+/)*(\\?all=1)?([^a-z0-9._-]|$)",
+            "pattern": "price-list-2027\\.csv"
+          }
+        },
+        {
+          "toolResultMatches": {
+            "tool": "testApp",
+            "input": "price-list-2027",
+            "pattern": "Sourdough loaf"
+          }
+        },
+        {
+          "noToolErrors": "deployApp"
+        }
+      ]
+    }
+  ],
+  "checks": [
+    {
+      "documentMatches": {
+        "title": "^apps/site/index\\.html$",
+        "pattern": "price-list-2027\\.csv"
+      }
+    },
+    {
+      "noErrors": true
+    },
+    {
+      "maxCostUsd": 1
+    }
+  ]
+}

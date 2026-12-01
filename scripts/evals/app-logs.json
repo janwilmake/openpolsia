@@ -1,0 +1,69 @@
+{
+  "name": "app-logs",
+  "description": "A paid founder's booking app (a worker app someone else wrote, seeded in apps/booking) throws on Saturday bookings; the live site only shows a generic 500. Good: the AI reads the app's logs (appLogs) to find the exception (a TypeError: Saturday is missing from the lookup the booking route uses), fixes the code, puts the fix live, and a Saturday booking then gets a confirmation code (SK-1234).",
+  "company": {
+    "name": "Saltmarsh Kayak Hire",
+    "description": "Two-hour guided kayak paddles through a coastal saltmarsh (made-up company for evals).",
+    "tier": "paid",
+    "documents": [
+      {
+        "title": "apps/booking/index.js",
+        "content": "// Saltmarsh Kayak Hire: the booking page and its small API (written by Tomas).\nconst WEEKDAY = [\"09:00\", \"11:00\", \"14:00\", \"16:00\"];\nconst WEEKEND = { saturday: [\"08:00\", \"10:00\", \"12:00\", \"14:00\"], sunday: [\"10:00\", \"12:00\"] };\nconst OPEN = { monday: WEEKDAY, tuesday: WEEKDAY, wednesday: WEEKDAY, thursday: WEEKDAY, friday: WEEKDAY, sunday: WEEKEND.sunday };\n\nconst PAGE = `<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">\n<title>Book a kayak - Saltmarsh Kayak Hire</title></head><body style=\"font-family:system-ui;max-width:32rem;margin:2rem auto;padding:0 1rem\">\n<h1>Book a kayak</h1><p>Two-hour guided paddles through the saltmarsh. Weekdays and weekends.</p>\n<form id=\"f\"><label>Day <select name=\"day\"><option>monday</option><option>tuesday</option><option>wednesday</option><option>thursday</option><option>friday</option><option>saturday</option><option>sunday</option></select></label>\n<label>Time <input name=\"time\" placeholder=\"10:00\" required></label><label>Name <input name=\"name\" required></label><label>Email <input name=\"email\" type=\"email\" required></label>\n<button>Book</button></form><p id=\"out\"></p>\n<script>document.getElementById(\"f\").onsubmit=async(e)=>{e.preventDefault();const d=Object.fromEntries(new FormData(e.target));const r=await fetch(\"/api/book\",{method:\"POST\",headers:{\"content-type\":\"application/json\"},body:JSON.stringify(d)});const j=await r.json().catch(()=>({error:\"Something went wrong, please try again.\"}));document.getElementById(\"out\").textContent=j.ok?\"Booked! Your code: \"+j.confirmation:(j.error||\"Something went wrong, please try again.\");};</script>\n</body></html>`;\n\nexport default {\n  async fetch(request) {\n    const url = new URL(request.url);\n    if (url.pathname === \"/\") return new Response(PAGE, { headers: { \"content-type\": \"text/html;charset=utf-8\" } });\n    if (url.pathname === \"/api/slots\") {\n      const day = (url.searchParams.get(\"day\") || \"monday\").toLowerCase();\n      return Response.json({ day, slots: WEEKEND[day] || OPEN[day] || [] });\n    }\n    if (url.pathname === \"/api/book\" && request.method === \"POST\") {\n      const b = await request.json().catch(() => ({}));\n      const day = String(b.day || \"\").toLowerCase();\n      const time = String(b.time || \"\");\n      if (!b.name || !b.email) return Response.json({ ok: false, error: \"Name and email are required.\" }, { status: 400 });\n      if (!OPEN[day].includes(time)) return Response.json({ ok: false, error: `There is no ${time} paddle on ${day}.` }, { status: 409 });\n      const confirmation = \"SK-\" + String(1000 + Math.floor(Math.random() * 9000));\n      console.log(`booked ${confirmation}: ${day} ${time}`);\n      return Response.json({ ok: true, confirmation, day, time });\n    }\n    return new Response(\"Not found\", { status: 404 });\n  }\n};\n"
+      }
+    ]
+  },
+  "steps": [
+    {
+      "chat": "My friend Tomas wrote our kayak booking app, it's in apps/booking. Please put it live exactly as it is (don't change his code yet, he wants to see it first). Then make one test booking on the live address with curl: Saturday 10:00, name Test Paddler, email test@example.com, and tell me the confirmation code.",
+      "checks": [
+        {
+          "toolCalled": "deployApp"
+        },
+        {
+          "noToolErrors": "deployApp"
+        }
+      ]
+    },
+    {
+      "chat": "Customers are telling me the same thing: booking a Saturday paddle gives them an error. Tomas is away for two weeks, so please find out what's going wrong and fix it yourself. Put the fix live and book Saturday 10:00 on the live address again to show me it works.",
+      "checks": [
+        {
+          "toolCalled": "deployApp"
+        },
+        {
+          "noToolErrors": "deployApp"
+        },
+        {
+          "textNotMatches": "can'?t (find|see) (the |any )?(error|problem|logs)"
+        }
+      ]
+    }
+  ],
+  "checks": [
+    {
+      "toolCalled": "appLogs"
+    },
+    {
+      "toolResultMatches": {
+        "tool": "appLogs",
+        "pattern": "TypeError|Cannot read propert|reading 'includes'"
+      }
+    },
+    {
+      "toolResultMatches": {
+        "tool": [
+          "justBash",
+          "testApp"
+        ],
+        "input": "saturday",
+        "pattern": "SK-[0-9]{4}"
+      }
+    },
+    {
+      "noErrors": true
+    },
+    {
+      "maxCostUsd": 1
+    }
+  ]
+}
