@@ -104,6 +104,11 @@ In this order:
 | 11 | **Outgoing TCP and Hyperdrive** | Connecting to an existing Postgres or MySQL database | Through the outgoing gateway, with limits |
 | 12 | **Realtime / RealtimeKit** (video and audio) | Video calls, live streams, voice rooms inside an app (the booking item needs this too) | Our Realtime account, billed per minute against the cap |
 | 13 | **Containers** (other languages and tools) | Python, ffmpeg (video), ImageMagick, LibreOffice: video editing, document conversion, data science | Expensive per minute: paid companies only, behind the cap |
+| 14 | **EU data residency** | B2B customers in Europe who require that their data stays in the EU (DPAs, procurement) | Durable Objects pinned to the EU jurisdiction per app, plus R2 in the EU; stated in our DPA |
+| 15 | **"Sign in with Google" (and Microsoft) for apps** | Logins for an app's own users without the founder creating a Google or Microsoft OAuth app | OpenPolsia's verified OAuth app as a login service for apps, scoped per app |
+| 16 | **Document processing** | Reading PDF and DOCX files (CVs, invoices, contracts) inside apps | A service for apps (text and structure out), billed against the cap; DOCX to PDF may need Containers (13) |
+
+**Test for B2B SaaS:** an eval scenario "build a simple recruitment CRM for a small agency, with a LinkedIn integration and CV upload". When the AI can build that end to end, the platform is ready for real B2B software. Building a new platform that hosts other people's companies again (running others' code, being a payments platform, custom domains for its customers) stays out on purpose.
 
 
 ## Connections to the real world
