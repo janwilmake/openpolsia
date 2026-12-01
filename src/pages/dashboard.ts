@@ -1254,14 +1254,19 @@ ${SIDE_PANEL_SCRIPT}
           // Business: usage this month
           var useBox = document.getElementById('usage-box');
           if (useBox && data.usage !== undefined) useBox.innerHTML = renderUsage(data.usage);
-          // Business: payments, keeping the country the founder picked
+          // Business: payments, keeping the country the founder picked and
+          // the test mode fold open
           var payBox = document.getElementById('payments-box');
           if (payBox && data.payments !== undefined) {
             var paySel = document.getElementById('pay-country');
             var payPicked = paySel ? paySel.value : null;
+            var payFold = payBox.querySelector('details.pay-test');
+            var payFoldOpen = !!(payFold && payFold.open);
             payBox.innerHTML = renderPayments(data.payments);
             var paySel2 = document.getElementById('pay-country');
             if (paySel2 && payPicked) paySel2.value = payPicked;
+            var payFold2 = payBox.querySelector('details.pay-test');
+            if (payFold2 && payFoldOpen) payFold2.open = true;
             paintLocalTimes(payBox);
           }
         });

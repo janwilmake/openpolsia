@@ -1348,7 +1348,8 @@ await test("revenue per charge: captured only, refunds by the increase (any orde
 
 await test("Payments panel: no country chosen beforehand, and the selector only when it matters", async () => {
   const base = await paymentsSummary(env, "c1");
-  const view = (state: "none" | "setting_up" | "ready", detailsSubmitted = false) => paymentsHTML({ ...base, liveEnabled: true, live: { ...base.live, state, detailsSubmitted } }, "c1");
+  const view = (state: "none" | "setting_up" | "ready", detailsSubmitted = false, due: string[] = base.live.due) =>
+    paymentsHTML({ ...base, liveEnabled: true, live: { ...base.live, state, detailsSubmitted, due } }, "c1");
   const fresh = view("none");
   assert.match(fresh, /<select id="pay-country"[^>]*><option value="">Choose your country<\/option>/);
   assert.ok(!/selected/.test(fresh));
@@ -1357,7 +1358,10 @@ await test("Payments panel: no country chosen beforehand, and the selector only 
   const halfway = view("setting_up");
   assert.ok(!halfway.includes("pay-country") && halfway.includes("Continue with Stripe"));
   assert.ok(!view("setting_up", true).includes("pay-start"), "Stripe is checking: nothing to click");
-  assert.ok(!view("ready").includes("pay-start"));
+  assert.ok(!view("ready", true, []).includes("pay-start"));
+  // Taking payments while Stripe wants more: the one thing to click
+  const due = view("ready", true, ["individual.verification.document"]);
+  assert.ok(due.includes("Live · Stripe needs details") && due.includes("Continue with Stripe") && !due.includes("pay-country"));
 });
 
 /** The AI's payment tools for c1, run as the model would. */
@@ -2314,6 +2318,58 @@ await test("payments without webhook events: stripeStatus reads the latest charg
   } finally {
     env.STRIPE_CONNECT_LIVE = undefined;
     listedCharges.length = 0;
+  }
+});
+
+await test("Payments panel once the live account takes payments: live only (many newer test payments don't hide the live one), test mode in a closed fold", async () => {
+  env.STRIPE_CONNECT_LIVE = "true";
+  const was = d1db.prepare("SELECT charges_enabled, payouts_enabled, details_submitted, requirements_due, updated_at FROM stripe_account WHERE company_id = 'c1' AND mode = 'live'").get() as any;
+  assert.ok(was, "c1 has a live account");
+  // c1's payments so far, put back afterwards
+  const kept = d1db.prepare("SELECT * FROM stripe_charge WHERE company_id = 'c1'").all() as any[];
+  const later = (i: number) => new Date(Date.now() + 60_000 + i * 1000).toISOString();
+  try {
+    d1db.prepare("DELETE FROM stripe_charge WHERE company_id = 'c1'").run();
+    d1db.prepare("INSERT INTO stripe_charge (charge_id, company_id, mode, currency, captured, refunded, fee, description, created_at, updated_at) VALUES ('ch_live_one', 'c1', 'live', 'eur', 2500, 0, 500, 'Bike day', ?, ?)").run(later(0), later(0));
+    for (let i = 1; i <= 12; i++)
+      d1db.prepare("INSERT INTO stripe_charge (charge_id, company_id, mode, currency, captured, refunded, fee, description, created_at, updated_at) VALUES (?, 'c1', 'test', 'usd', 100, 0, 20, ?, ?, ?)").run(`ch_test_${i}`, `Try ${i}`, later(i), later(i));
+    // Stripe still checking: today's view, test and live together
+    d1db.prepare("UPDATE stripe_account SET charges_enabled = 0, details_submitted = 1, updated_at = ? WHERE company_id = 'c1' AND mode = 'live'").run(new Date().toISOString());
+    let s = await paymentsSummary(env, "c1");
+    assert.equal(s.recent.filter((r) => r.mode === "test").length, 10, "the latest 10 test payments");
+    assert.deepEqual(s.recent.filter((r) => r.mode === "live").map((r) => r.description), ["Bike day"], "the older live payment is kept");
+    let html = paymentsHTML(s, "c1");
+    assert.match(html, /Test mode<\/span><span>Ready[\s\S]*Live payments<\/span><span>Stripe is checking/);
+    assert.match(html, /Test revenue \(no real money\)/);
+    assert.ok(!html.includes("<details"), "no fold before live takes payments");
+    assert.ok(!html.includes("Bike day"), "10 newest payments, mixed, as before");
+    // Taking payments: one status line, live revenue and payments only
+    d1db.prepare("UPDATE stripe_account SET charges_enabled = 1, payouts_enabled = 1, requirements_due = '[]', updated_at = ? WHERE company_id = 'c1' AND mode = 'live'").run(new Date().toISOString());
+    s = await paymentsSummary(env, "c1");
+    html = paymentsHTML(s, "c1");
+    const [main, fold] = html.split('<details class="section-item pay-test">');
+    assert.match(main, /<span>Payments<\/span><span>Live<\/span>/);
+    assert.match(main, />Revenue<\/div><div class="pay-line">€25\.00 paid \(1\)/);
+    assert.match(main, /Recent payments<\/div><div class="pay-line">€25\.00 · Bike day · /);
+    assert.ok(!/Test mode|Try \d|no real money|\$1\.00/.test(main), main);
+    assert.ok(fold && fold.startsWith("<summary>Test mode</summary>"), "a closed fold at the bottom");
+    assert.match(fold, /Revenue \(no real money\)<\/div><div class="pay-line">\$12\.00 paid \(12\)/);
+    assert.equal((fold.match(/ · Try \d+ · /g) || []).length, 10);
+    assert.ok(!fold.includes("Bike day"));
+    // The AI still sees both modes
+    const st = await run(tools().stripeStatus);
+    assert.ok(st.recentPayments.some((r: any) => r.mode === "test") && st.recentPayments.some((r: any) => r.mode === "live"));
+    assert.equal(st.revenue.test[0].gross, 1200);
+  } finally {
+    d1db
+      .prepare("UPDATE stripe_account SET charges_enabled = ?, payouts_enabled = ?, details_submitted = ?, requirements_due = ?, updated_at = ? WHERE company_id = 'c1' AND mode = 'live'")
+      .run(was.charges_enabled, was.payouts_enabled, was.details_submitted, was.requirements_due, was.updated_at);
+    d1db.prepare("DELETE FROM stripe_charge WHERE company_id = 'c1'").run();
+    for (const r of kept) {
+      const cols = Object.keys(r);
+      d1db.prepare(`INSERT INTO stripe_charge (${cols.join(", ")}) VALUES (${cols.map(() => "?").join(", ")})`).run(...cols.map((c) => r[c]));
+    }
+    env.STRIPE_CONNECT_LIVE = undefined;
   }
 });
 

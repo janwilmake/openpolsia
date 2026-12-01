@@ -17,7 +17,11 @@
 // - One Business section at the top of the third column: name, description
 //   and plan, then payments (#payments-box) and usage (#usage-box), each
 //   re-rendered by refreshDashboard with the same HTML as the server's; no
-//   Payments or Usage heading of their own.
+//   Payments or Usage heading of their own. Payments before live is set up:
+//   test and live state, test revenue and payments next to live ones; once
+//   live takes payments: one status line, live revenue and payments only,
+//   test mode in a closed fold at the bottom (kept open across live
+//   updates).
 // - The Secrets card (one compact row per key: name, masked value, where it
 //   was used; an empty row to add one; no intro) and the AI's "Add key" card
 //   in "Needs you": same HTML on both sides, the AI's reason escaped, never
@@ -737,6 +741,21 @@ const payCases = {
     refused: []
   }
 };
+// Live set up but Stripe still checking: today's two rows, test info mixed in
+payCases["live checking"] = { ...payCases["taking payments"], live: acct("setting_up") };
+// Live, Stripe wants more details / payouts paused
+payCases["live, details due"] = { ...payCases["taking payments"], live: { ...acct("ready"), due: ["individual.verification.document"] } };
+payCases["live, payouts paused"] = { ...payCases["taking payments"], live: { ...acct("ready"), payoutsEnabled: false } };
+// Live with no payments yet, test mode not used
+payCases["live, nothing yet"] = { ...payCases["live not set up"], test: acct("none"), live: acct("ready") };
+// Many test payments after older live ones: the live ones still show
+payCases["live, more test payments"] = {
+  ...payCases["taking payments"],
+  recent: [
+    ...Array.from({ length: 12 }, (_, i) => ({ mode: "test", amount: 100 + i, currency: "usd", description: `t${i}`, at: t, refunded: 0 })),
+    ...Array.from({ length: 12 }, (_, i) => ({ mode: "live", amount: 200 + i, currency: "eur", description: `l${i}`, at: t, refunded: 0 }))
+  ]
+};
 for (const [label, p] of Object.entries(payCases)) {
   const s = m.paymentsHTML(p, "c1");
   const c = payClient.renderPayments(p);
@@ -745,9 +764,45 @@ for (const [label, p] of Object.entries(payCases)) {
 }
 const payNew = m.paymentsHTML(payCases["live not set up"], "c1");
 const payFull = m.paymentsHTML(payCases["taking payments"], "c1");
-check("payments: test and live state as two rows", payNew.includes('<div class="pay-row"><span>Test mode</span><span>Ready</span></div><div class="pay-row"><span>Live payments</span><span>Not set up</span></div>'));
+const payChecking = m.paymentsHTML(payCases["live checking"], "c1");
+check("payments (before live): test and live state as two rows", payNew.includes('<div class="pay-row"><span>Test mode</span><span>Ready</span></div><div class="pay-row"><span>Live payments</span><span>Not set up</span></div>'));
+check(
+  "payments (before live): test revenue and test payments (marked) next to live ones, no fold",
+  payChecking.includes("Live payments</span><span>Stripe is checking") &&
+    payChecking.includes(">Test revenue (no real money)<") &&
+    payChecking.includes(" · test · ") &&
+    !payChecking.includes("<details")
+);
 check("payments: Take payments live only while live is not set up", payNew.includes(">Take payments live</button>") && !payFull.includes("Take payments live"));
 check("payments: recent payments, escaped", payFull.includes("Recent payments") && !payFull.includes("<script>alert(1)") && !payFull.includes("<img src=x"));
+// Taking live payments: live only, test mode in a closed fold at the bottom
+{
+  const [main, fold] = payFull.split('<details class="section-item pay-test">');
+  check("payments (live): one status line, Payments: Live", main.includes('<div class="section-item"><div class="pay-row"><span>Payments</span><span>Live</span></div></div>') && !main.includes("Test mode") && !main.includes("Live payments") && !main.includes("Taking payments"));
+  check("payments (live): live revenue only", main.includes(">Revenue<") && main.includes("€44.00 paid (3)") && !main.includes("$5.00") && !main.includes("no real money"));
+  check("payments (live): recent payments live only, not marked", main.includes("€20.00 · ") && !main.includes(" · test") && !main.includes("$5.00"));
+  check("payments (live): the app rules stay above the fold", main.includes("Allowed for apps") && !(fold || "").includes("Allowed for apps"));
+  check(
+    "payments (live): a closed Test mode fold last, with the test state, revenue and payments",
+    !!fold &&
+      payFull.endsWith("</details></div>") &&
+      fold.startsWith('<summary>Test mode</summary><div class="pay-row"><span>Account</span><span>Ready</span></div><div class="pay-group"><div class="pay-title">Revenue (no real money)</div>') &&
+      fold.includes("$5.00 paid (1)") &&
+      fold.includes('<div class="pay-group"><div class="pay-title">Recent payments</div><div class="pay-line">$5.00 · $5.00 refunded · ') &&
+      !fold.includes(" · test") &&
+      !fold.includes("€") &&
+      !/<details[^>]* open/.test(payFull)
+  );
+  const due = m.paymentsHTML(payCases["live, details due"], "c1");
+  check("payments (live, details due): the state and Continue with Stripe", due.includes("<span>Payments</span><span>Live · Stripe needs details</span>") && due.includes(">Continue with Stripe</button>"));
+  check("payments (live, payouts paused): the state, nothing to click", m.paymentsHTML(payCases["live, payouts paused"], "c1").includes("<span>Payments</span><span>Live · Payouts paused</span>") && !m.paymentsHTML(payCases["live, payouts paused"], "c1").includes("pay-start"));
+  const empty = m.paymentsHTML(payCases["live, nothing yet"], "c1");
+  check("payments (live, nothing yet): the status line and the fold only", empty === '<div class="payments-card" data-company="c1"><div class="section-item"><div class="pay-row"><span>Payments</span><span>Live</span></div></div><details class="section-item pay-test"><summary>Test mode</summary><div class="pay-row"><span>Account</span><span>Not used yet</span></div></details></div>', empty);
+  const many = m.paymentsHTML(payCases["live, more test payments"], "c1");
+  const [manyMain, manyFold] = many.split("<details");
+  check("payments (live): 10 live payments above, 10 test payments in the fold", (manyMain.match(/class="pay-line">€[^<]* · l\d+ · /g) || []).length === 10 && !/ · t\d+ · /.test(manyMain) && (manyFold.match(/class="pay-line">\$[^<]* · t\d+ · /g) || []).length === 10);
+  check("payments (before live): 10 recent payments, mixed", (m.paymentsHTML({ ...payCases["live, more test payments"], live: acct("setting_up") }, "c1").match(/<div class="pay-line">[^<]* · [lt]\d+/g) || []).length === 10);
+}
 check("payments: nothing without data", m.paymentsHTML(null, "c1") === "" && payClient.renderPayments(null) === "");
 
 // The Business section on the page: one heading; description (the name is in
@@ -788,9 +843,10 @@ check("payments: nothing without data", m.paymentsHTML(null, "c1") === "" && pay
   })());
   const refresh = paid.slice(paid.indexOf("function refreshDashboard()"), paid.indexOf("function connectSSE()"));
   check(
-    "business: live updates paint payments and usage in place, the apps without the old billing card",
+    "business: live updates paint payments (the test mode fold kept open) and usage in place, the apps without the old billing card",
     /getElementById\('usage-box'\)[\s\S]*?innerHTML = renderUsage\(data\.usage\)/.test(refresh) &&
       /getElementById\('payments-box'\)[\s\S]*?innerHTML = renderPayments\(data\.payments\)/.test(refresh) &&
+      /payFoldOpen = !!\(payFold && payFold\.open\);[\s\S]*?innerHTML = renderPayments[\s\S]*?if \(payFold2 && payFoldOpen\) payFold2\.open = true;/.test(refresh) &&
       refresh.includes("cards.innerHTML = renderAppsColumn(appsInput());") && !refresh.includes("billing-card")
   );
 }
