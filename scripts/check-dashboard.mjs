@@ -618,6 +618,12 @@ const envCases = [
     0
   ],
   ["a quote never closed is an error for that line only", 'A_KEY="abcd\nB_KEY=secretB1\nC_KEY="secretC1"', [["A_KEY", "", "Missing closing quote."], ["B_KEY", "secretB1"], ["C_KEY", "secretC1"]], 0],
+  [
+    "a quote never closed is missing when a NAME=value line comes before any closing quote",
+    'A_KEY="abcd\nB_KEY=secretB1\nC_KEY=secretC1\n# see "docs"\nD_KEY=dddd1111',
+    [["A_KEY", "", "Missing closing quote."], ["B_KEY", "secretB1"], ["C_KEY", "secretC1"], ["D_KEY", "dddd1111"]],
+    0
+  ],
   ["other lines are counted, not read", "just some text\nhttps://example.com/?a=b\n1BAD=x\nGOOD=y\n# OFF=z", [["GOOD", "y"]], 3],
   ["a PEM is not a .env (its padded last line looks like one)", "-----BEGIN PRIVATE KEY-----\nMIIEvQIBADANBgkqhkiG9w0BAQEFAASC\nAbCd12EF==\n-----END PRIVATE KEY-----", [["ABCD12EF", "="]], 3],
   ["nothing", "", [], 0]

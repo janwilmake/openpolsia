@@ -182,10 +182,16 @@ export const SECRETS_SCRIPT = String.raw`
           var u = secretUnquote(v.slice(1), q);
           if (u.closed) v = u.value;
           else {
-            // A value over lines ends on a later line with the closing quote
-            // (not a NAME=value line); without one, only this line is read
+            // A value over lines ends on a later line with the closing quote,
+            // with no NAME=value line before it (a base64 line ending in "="
+            // padding, as in a PEM, isn't one); otherwise the quote is
+            // missing and the lines after it are read as usual
             var end = -1;
-            for (var k = i + 1; k < lines.length && end < 0; k++) if (!LINE.test(lines[k]) && secretUnquote(lines[k], q).closed) end = k;
+            for (var k = i + 1; k < lines.length && end < 0; k++) {
+              var km = LINE.exec(lines[k]);
+              if (km && km[2] && km[2].charAt(0) !== '=') break;
+              if (!km && secretUnquote(lines[k], q).closed) end = k;
+            }
             if (end < 0) error = 'Missing closing quote.';
             else { error = SECRET_NO_BREAKS; i = end; }
             v = '';
@@ -336,6 +342,7 @@ export const SECRETS_SCRIPT = String.raw`
         // text over lines is a value with line breaks (a PEM, say)
         ev.preventDefault();
         secretMarkRow(row, env.keys.length >= env.other ? 'Not every line is NAME=value. Paste a .env into a name field.' : SECRET_NO_BREAKS);
+        if (row.querySelector('.secret-name').value) secretTrailingRow();
         return;
       }
       if (!env.keys.length) return;
@@ -391,8 +398,10 @@ export const SECRETS_SCRIPT = String.raw`
       el.textContent = text || '';
     }
     // What is typed and not saved yet: [{ name, value, error, saved }]
+    // A row with something to keep: typed text, or a saved key with an error
+    function secretPending(r) { return !secretRowEmpty(r) || (secretIsSaved(r) && !!secretRowError(r)); }
     function secretDrafts() {
-      return secretRows().filter(function(r) { return !secretRowEmpty(r); }).map(function(r) {
+      return secretRows().filter(secretPending).map(function(r) {
         return { name: secretRowName(r), value: String(r.querySelector('.secret-value').value || ''), error: secretRowError(r), saved: secretIsSaved(r) };
       });
     }
@@ -435,8 +444,8 @@ export const SECRETS_SCRIPT = String.raw`
       // Every row with something typed in it; a saved key only with a new value
       // (a row whose value a paste refused keeps its error and isn't sent)
       var todo = [], failed = [];
-      secretRows().filter(function(r) { return !secretRowEmpty(r); }).forEach(function(r) {
-        var item = { row: r, name: secretRowName(r), value: String(r.querySelector('.secret-value').value || ''), saved: secretIsSaved(r), replace: !!secretReplaces(r), error: secretRowError(r) };
+      secretRows().filter(secretPending).forEach(function(r) {
+        var item = { row: r, name: secretRowName(r), value: String(r.querySelector('.secret-value').value || ''), saved: secretIsSaved(r), replace: secretIsSaved(r) || !!secretReplaces(r), error: secretRowError(r) };
         if (item.error && !item.value) failed.push(item);
         else { item.error = ''; todo.push(item); }
       });
@@ -457,8 +466,11 @@ export const SECRETS_SCRIPT = String.raw`
           rows = rest.map(function(f) { return f.row; });
         }
         var text = [added.length ? 'Added ' + added.map(function(n) { return '$' + n; }).join(', ') + '.' : '', replaced.length ? 'Replaced ' + replaced.map(function(n) { return '$' + n; }).join(', ') + '.' : ''].filter(Boolean).join(' ');
+        var notNew = failed.filter(function(f) { return !f.replace; }).length;
+        var notReplaced = failed.filter(function(f) { return f.replace; }).map(function(f) { return '$' + f.name; });
+        var fails = [notNew ? (notNew === 1 ? 'One key' : notNew + ' keys') + ' not saved.' : '', notReplaced.length ? notReplaced.join(', ') + ' not replaced.' : ''].filter(Boolean).join(' ');
         if (netError) secretMsg((text ? text + ' ' : '') + 'Network error, please try again.', true);
-        else if (failed.length) secretMsg((text ? text + ' ' : '') + (failed.length === 1 ? 'One key' : failed.length + ' keys') + ' not saved.', true);
+        else if (fails) secretMsg((text ? text + ' ' : '') + fails, true);
         else secretMsg(text);
         // The cursor to the first row not saved, else the empty row
         var first = rows[0];
