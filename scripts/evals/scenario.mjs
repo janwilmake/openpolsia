@@ -31,6 +31,8 @@
 //   {"appDeployed": "site"}                   deployApp of this app without error, and a testApp of it answered 200
 //   {"documentExists": "^prices\\.csv$"}      a document title matches (checked after the steps)
 //   {"documentMatches": {"title": "prices\\.csv$", "pattern": "^Item,Price"}}  ... and its text matches
+//   {"documentNotMatches": {"title": "^apps/site/.*\\.html$", "pattern": "testimonial"}}
+//                                             documents with a matching title exist, and none of their text matches
 //   {"maxCostUsd": 0.5}                       AI cost at most this
 //   {"noErrors": true}                        no run errors (AI API errors, tool exceptions)
 import { deflateRawSync, crc32 } from "node:zlib";
@@ -46,6 +48,7 @@ const CHECK_KINDS = [
   "appDeployed",
   "documentExists",
   "documentMatches",
+  "documentNotMatches",
   "maxCostUsd",
   "noErrors"
 ];
@@ -76,11 +79,11 @@ function checkProblems(check, where) {
       if (v.input !== undefined) isStr(v.input) ? regex(v.input, "toolResultMatches.input") : out.push(`${where}: toolResultMatches.input must be a regular expression`);
     }
   }
-  if (k === "documentMatches") {
-    if (!v || !isStr(v.title) || !isStr(v.pattern)) out.push(`${where}: documentMatches needs title and pattern`);
+  if (k === "documentMatches" || k === "documentNotMatches") {
+    if (!v || !isStr(v.title) || !isStr(v.pattern)) out.push(`${where}: ${k} needs title and pattern`);
     else {
-      regex(v.title, "documentMatches.title");
-      regex(v.pattern, "documentMatches.pattern");
+      regex(v.title, `${k}.title`);
+      regex(v.pattern, `${k}.pattern`);
     }
   }
   if ((k === "noToolErrors" || k === "appDeployed") && !isStr(v)) out.push(`${where}: ${k} takes a name`);
@@ -208,6 +211,19 @@ export function evaluateChecks(checks, run) {
         const docs = (run.documents || []).filter((d) => typeof d === "object" && t.test(d.title));
         pass = docs.some((d) => re.test(String(d.content ?? "")));
         detail = pass ? "" : docs.length ? `${docs.map((d) => d.title).join(", ")}: text doesn't match /${v.pattern}/im` : `no document title matches /${v.title}/i`;
+        break;
+      }
+      case "documentNotMatches": {
+        const t = new RegExp(v.title, "i");
+        const re = new RegExp(v.pattern, "im");
+        const docs = (run.documents || []).filter((d) => typeof d === "object" && t.test(d.title));
+        const bad = docs.filter((d) => re.test(String(d.content ?? "")));
+        pass = docs.length > 0 && !bad.length;
+        detail = pass
+          ? ""
+          : docs.length
+            ? bad.map((d) => `${d.title}: "${(String(d.content ?? "").match(re) || [""])[0].slice(0, 80)}"`).join("; ")
+            : `no document title matches /${v.title}/i`;
         break;
       }
       case "maxCostUsd":

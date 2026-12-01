@@ -161,6 +161,7 @@ test("the procedure: look back, experiments with goals, ?ref= tags, cards, no po
     "keeps the sign-up list and the subdomain",
     "day 14",
     "every 4 weeks",
+    "Never invent numbers, reviews or claims",
     "Never invent numbers",
     "active trial or subscription",
     "pause"

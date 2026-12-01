@@ -112,6 +112,7 @@ import { platformCall, getAccount, recordManualDelivery, liveEnabled, type Strip
 import { MAX_SAVED_DOC_BYTES } from "./bash-sandbox";
 import { MAX_FILE_BYTES, FILES_API_PATH, filesCleanupPending } from "./files";
 import { addTrash, inTrash, trashData, TRASH_DAYS, TRASH_SQL, type Trashed, type TrashHandler } from "./trash";
+import { socialProofWarning } from "./social-proof";
 import {
   MAIN_APP,
   APP_COMPAT_DATE,
@@ -282,6 +283,8 @@ const OUTBOUND_MAX_BODY = 1024 * 1024;
 const FAILURE_RECORD_INTERVAL_MS = 60_000;
 const TEST_TIMEOUT_MS = 15_000;
 const TEST_BODY_BYTES = 2048;
+/** How much of an HTML answer testApp reads for the social proof check */
+const TEST_SCAN_BYTES = 256 * 1024;
 
 // ---------- Runtime types not yet in @cloudflare/workers-types (the loader's are in app-serve.ts) ----------
 
@@ -1707,6 +1710,7 @@ ${SIGNUP_WORKER_TEMPLATE.replace(/^/gm, "    ").trimEnd()}
 - Static app: index.html plus its CSS, JavaScript and other files, served as they are ("/" is index.html, "/about" finds about.html, a 404.html is used for missing pages).
 ${worker}
 - Publishing: deployApp makes a preview on a secret address (${appUrl("<name>", slug, "preview")}; share it only with the founder; an app with an active preview domain has that as its one preview address, and deployApp returns it), then testApp the main paths (and a POST if the app takes forms) and fix and deploy again until it works (for a worker app, appLogs shows what went wrong). promoteApp then puts that preview live immediately; deployApp with goLive: true deploys and puts it live in one step. The founder doesn't have to approve, but ask them first (in the chat, or with a decision card) before putting big changes live: a new app, a redesign, a new offer or price, anything that changes what customers get. Small fixes (a typo, a broken link, a style fix) can go live directly; tell the founder afterwards. rollbackApp puts the previous live version back at once. deleteApp deletes an app at once (no card): it goes offline and into the trash for ${TRASH_DAYS} days with its data, files and domain, and restoreFromTrash brings it back; the website can't be deleted.
+- Pages say only what is true: no made-up reviews, testimonials, star ratings, customer logos, customer counts, results or growth numbers, press, awards, badges, registrations, guarantees or payment options. Leave such a section out or put in a clearly marked placeholder (e.g. "[Add a real customer review]"). When deployApp or testApp returns socialProofWarning, remove what the founder didn't give you, or ask them.
 - At most ${max} app${max === 1 ? "" : "s"} besides the website on this plan${paid ? "" : ` (${MAX_APPS_PAID} with the trial or subscription)`}, ${MAX_APP_FILES} files and ${mb(paid ? MAX_APP_BYTES_PAID : MAX_APP_BYTES)} per app (the website: ${MAX_MAIN_APP_FILES} files and ${MAX_MAIN_APP_BYTES / 1024 / 1024} MB), ${paid ? `no daily visit limit: a monthly budget for what the apps cost (${usd(USAGE_CAPS.paid)}; appUsage)` : `${APP_DAILY_REQUESTS.free.toLocaleString("en-US")} app visits a day for all apps together (visits to the website's pages don't count)`}.
 ${fileWorkGuide(paid, slug)}
 Current apps:${lines ? "\n" + lines : " (none yet: the website appears here after the first deployApp of \"" + MAIN_APP + "\")"}`;
@@ -1876,6 +1880,10 @@ Current apps:${lines ? "\n" + lines : " (none yet: the website appears here afte
       }
     }
 
+    // Made-up reviews, ratings, customer counts and the like in its pages:
+    // a nudge in the result, never a block (social-proof.ts)
+    const proofWarning = socialProofWarning(files.filter((f) => /\.html?$/i.test(f.path)).map((f) => [f.path, f.content]));
+    const proof = proofWarning ? { socialProofWarning: proofWarning } : {};
     const hash = await hashFiles(files);
     const current = existing ? this.version(existing.preview_version) : undefined;
     const token = existing?.preview_token || newPreviewToken();
@@ -1886,6 +1894,7 @@ Current apps:${lines ? "\n" + lines : " (none yet: the website appears here afte
         kind,
         unchanged: true,
         ...scriptsNote(scripts),
+        ...proof,
         previewUrl,
         version: { id: current.id, created_at: current.created_at, files: current.file_count, bytes: current.bytes },
         next: "Nothing changed since the last deploy. Test it with testApp, then promoteApp."
@@ -1969,6 +1978,7 @@ Current apps:${lines ? "\n" + lines : " (none yet: the website appears here afte
       kind,
       database: hasAppClass,
       ...scriptsNote(scripts),
+      ...proof,
       ...payments,
       ...(appSecrets.length ? { secrets: appSecrets, secretsNote: "In the app's env as plain strings (env.NAME); a replaced key takes effect without a deploy." } : {}),
       ...(appCrons.length
@@ -4694,9 +4704,14 @@ Current apps:${lines ? "\n" + lines : " (none yet: the website appears here afte
           // by the longest encoded key, mask, then cut, so a key across the
           // cut is masked whole
           const mask = await this.masker();
-          const read = textual ? await readPrefix(response, TEST_BODY_BYTES + this.maskMargin()) : { text: `(binary ${type})`, truncated: false };
+          // An HTML page is read further, for the social proof check
+          const html = /^text\/html/i.test(type);
+          const read = textual
+            ? await readPrefix(response, (html ? TEST_SCAN_BYTES : TEST_BODY_BYTES) + this.maskMargin())
+            : { text: `(binary ${type})`, truncated: false };
           if (!textual) response.body?.cancel().catch(() => {});
           const masked = textual ? mask(read.text) : read.text;
+          const proofWarning = html && response.status < 400 ? socialProofWarning([[path, masked]]) : undefined;
           const body = { text: masked.slice(0, TEST_BODY_BYTES), truncated: read.truncated || masked.length > TEST_BODY_BYTES };
           // What the app returned may echo a secret from its env
           const location = response.headers.get("location");
@@ -4708,6 +4723,7 @@ Current apps:${lines ? "\n" + lines : " (none yet: the website appears here afte
             body: mask(body.text),
             truncated: body.truncated || undefined,
             error: error ? mask(error) : error,
+            ...(proofWarning ? { socialProofWarning: proofWarning } : {}),
             ms: Date.now() - started,
             // What the app logged while answering (console lines, the
             // exception; masked when kept); the request line is left out

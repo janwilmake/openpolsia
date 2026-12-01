@@ -13,6 +13,7 @@ import assert from "node:assert/strict";
 import { AppEdge, EDGE_LIMITS, type EdgeControl } from "../src/app-edge";
 import { APP_LIMITS, APP_DAILY_REQUESTS, MAIN_APP, type AppTarget, type EdgeReport } from "../src/app-serve";
 import { readAppLogs } from "../src/app-logs";
+import { findSocialProof } from "../src/social-proof";
 import { WRAPPER_MODULE } from "../src/app-runtime";
 import { saveSecret } from "../src/secrets";
 import { AnalyticsBuffer, ensureAnalytics, analyticsSummary } from "../src/analytics";
@@ -318,6 +319,57 @@ await test("the AI and the dashboard get the own domain as the address once it i
     await t.c.apps.ownDomains(true);
     assert.equal(t.c.apps.list(SLUG).find((a) => a.name === MAIN_APP)!.liveUrl, "https://acme.openpolsia.com");
     assert.match(t.c.apps.promptSection(SLUG, true), /live at https:\/\/acme\.openpolsia\.com \(once the founder connects an own domain/);
+    await t.settle();
+  } finally {
+    t.cleanup();
+  }
+});
+
+await test("made-up social proof: deployApp and testApp warn (reviews, ratings, counts, growth, press); clean pages, placeholders and limits don't", async () => {
+  const fake = [
+    `<h2>What our customers say</h2><blockquote>“The best flower box we've ever had in the office!”</blockquote><p>— Sarah M., Melbourne</p>`,
+    `<div>&#9733;&#9733;&#9733;&#9733;&#9733;</div>`,
+    `<p>Rated 4.9 out of 5</p>`,
+    `<p>Join thousands of creators</p>`,
+    `<p>Trusted by 10,000+ happy customers</p>`,
+    `<p>Revenue is up 140% since we switched</p>`,
+    `<p>98% customer satisfaction</p>`,
+    `<p>As seen on TechCrunch</p>`,
+    `<p>Lowest prices guaranteed</p>`
+  ];
+  for (const html of fake) assert.ok(findSocialProof(html).length, html);
+  const clean = [
+    `<h1>Bloomcrate</h1><p>Desk $19 a month, Studio $35 a month. 20% off your first box, up to 30% off for teams. 100% recycled packaging.</p>`,
+    `<p>Plans for up to 1,000 subscribers. Free for 500 users. Open 7 days a week, 9 to 5, since 2019.</p>`,
+    `<h2>Reviews</h2><p>[Add a real customer review here]</p>`,
+    `<h2>Testimonials coming soon</h2><p>Be one of our first customers.</p>`,
+    `<p>"Our mission is to put dried flowers on every office desk" - that's what we say.</p>`,
+    `<script>const demo = "★★★★★ 4.9/5";</script><p>Hello</p>`
+  ];
+  for (const html of clean) assert.deepEqual(findSocialProof(html), [], html);
+
+  const t = setup();
+  try {
+    const page = (body: string) => `<!doctype html><html><head><style>body{font-family:sans-serif}</style></head><body><h1>Bloomcrate</h1>${body}</body></html>`;
+    // Past testApp's 2 KB body: the check reads the whole page
+    const long = `<p>${"Fresh dried flowers for your office. ".repeat(100)}</p>`;
+    const site = await t.deploy(MAIN_APP, { "index.html": page(long + fake[0] + fake[4]), "about.html": page("<p>About us</p>") }, false);
+    const warning = String(site.socialProofWarning);
+    assert.match(warning, /^This looks like social proof: index\.html: a quoted review with a name/);
+    assert.match(warning, /a customer count \("Trusted by 10,000\+"\)/);
+    assert.ok(!warning.includes("about.html"), "only the page that has it");
+    assert.match(warning, /remove it, or replace it with a clearly marked placeholder/);
+    const tested = await t.c.apps.test({ name: MAIN_APP, path: "/" }, SLUG);
+    assert.equal(tested.status, 200);
+    assert.match(String(tested.socialProofWarning), /^This looks like social proof: \/: a quoted review/);
+    assert.ok(String(tested.body).length === 2048 && tested.truncated, "the body stays cut at 2 KB");
+    assert.equal((await t.c.apps.test({ name: MAIN_APP, path: "/about" }, SLUG)).socialProofWarning, undefined);
+    const again = await t.deploy(MAIN_APP, { "index.html": page(long + fake[0] + fake[4]), "about.html": page("<p>About us</p>") }, false);
+    assert.ok(again.unchanged && again.socialProofWarning, "an unchanged deploy still says so");
+    const fixed = await t.deploy(MAIN_APP, { "index.html": page(clean[0] + clean[2]) }, false);
+    assert.equal(fixed.socialProofWarning, undefined);
+    assert.equal((await t.c.apps.test({ name: MAIN_APP, path: "/" }, SLUG)).socialProofWarning, undefined);
+    assert.match(t.c.apps.promptSection(SLUG, false), /no made-up reviews, testimonials, star ratings/);
     await t.settle();
   } finally {
     t.cleanup();
