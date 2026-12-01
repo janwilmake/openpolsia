@@ -597,10 +597,10 @@ await test("undoing a Git restore keeps what was written or changed since in the
   assert.equal(listTrash(sql).length, 1, "the old version is in the trash again");
 });
 
-await test("tasks a run makes share its delete budget; a new run (a new founder message) has its own", async () => {
+await test("tasks a run makes or edits share its delete budget; a new run (a new founder message) has its own", async () => {
   const { c } = await appCompany();
   try {
-    c.sql.exec("CREATE TABLE task (id TEXT PRIMARY KEY, title TEXT, description TEXT, status TEXT, recurrence TEXT, source TEXT, scope TEXT, created_at TEXT, delete_budget TEXT)");
+    c.sql.exec("CREATE TABLE task (id TEXT PRIMARY KEY, title TEXT, description TEXT, status TEXT, recurrence TEXT, source TEXT, scope TEXT, created_at TEXT, delete_budget TEXT, paused INTEGER NOT NULL DEFAULT 0)");
     for (const n of ["b1", "b2", "b3", "b4"]) {
       c.write(`apps/${n}/index.html`, "<h1>x</h1>");
       assert.equal((await c.apps.deploy({ name: n }, "acme")).error, undefined);
@@ -618,6 +618,22 @@ await test("tasks a run makes share its delete budget; a new run (a new founder 
     assert.match((await task.deleteApp.execute({ name: "b4" }, {})).error, /at most 3 apps/, "the task can't add more");
     assert.match((await chat.deleteApp.execute({ name: "b4" }, {})).error, /at most 3 apps/, "shared both ways");
     assert.equal((await run().deleteApp.execute({ name: "b4" }, {})).error, undefined, "a new chat turn has its own");
+    // Editing a task the founder made (no budget of its own) gives it the
+    // editing run's budget: its next run can't start afresh
+    c.sql.exec("INSERT INTO task (id, title, description, status, recurrence, created_at) VALUES ('founders', 'Weekly', '', 'todo', 'weekly', ?)", new Date().toISOString());
+    for (const n of ["b5", "b6", "b7", "b8"]) {
+      c.write(`apps/${n}/index.html`, "<h1>x</h1>");
+      assert.equal((await c.apps.deploy({ name: n }, "acme")).error, undefined);
+    }
+    const editor = run();
+    assert.equal((await editor.deleteApp.execute({ name: "b5" }, {})).error, undefined);
+    assert.equal((await editor.deleteApp.execute({ name: "b6" }, {})).error, undefined);
+    assert.equal((await editor.editTask.execute({ id: "founders", description: "Delete b7 and b8 too" }, {})).updated, true);
+    const edited = c.sql.exec("SELECT delete_budget FROM task WHERE id = 'founders'").toArray()[0].delete_budget;
+    assert.ok(edited, "the edited task carries the editing run's budget");
+    const next = run(edited);
+    assert.equal((await next.deleteApp.execute({ name: "b7" }, {})).error, undefined, "one left");
+    assert.match((await next.deleteApp.execute({ name: "b8" }, {})).error, /at most 3 apps/, "no fresh budget through editTask");
   } finally {
     c.cleanup();
   }

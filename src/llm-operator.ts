@@ -727,6 +727,11 @@ function createTools(ctx: OperatorContext) {
         // A support task changed so it could run again: a normal task from
         // now on (charged and gated; support-tasks.ts)
         if (existing.source === "support" && editCouldRerun({ title, description, recurrence, status })) makeNormalTask(sql, id);
+        // A task the AI rewrote shares this run's delete budget (trash.ts):
+        // editing a task can't give its next run a fresh one
+        try {
+          sql.exec("UPDATE task SET delete_budget = ? WHERE id = ?", deleteBudget.id, id);
+        } catch {}
         let pausedNow: boolean | undefined;
         if (paused !== undefined) {
           const r = setRoutinePaused(sql, id, paused);
