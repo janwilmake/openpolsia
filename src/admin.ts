@@ -589,17 +589,23 @@ export async function handleAdmin(request: Request, env: Env, auth: Auth, url: U
       return json(out, "error" in out ? 400 : 200);
     }
 
-    // POST /admin/api/company/:id/stripe/fee-returns {mode?: "live"|"test", apply?: true}:
-    // OpenPolsia's fee on the company's refunds that wasn't returned (refunds
-    // from before fees went back by themselves). A dry run by default: the
-    // charges and how much of each fee would go back; apply: true returns it
-    // (once per refund, whoever runs it). Nothing else touches past refunds.
+    // POST /admin/api/company/:id/stripe/fee-returns {mode?: "live"|"test", apply?: true, after?, limit?}:
+    // OpenPolsia's fee on the company's refunds that didn't go back (refunds
+    // from before fees went back by themselves), one page of up to 100
+    // charges (newest first; pass the answer's `next` as `after` for the
+    // next page). A dry run by default: the charges and how much of each fee
+    // would go back; apply: true returns it (what went back is read from
+    // Stripe first, so never twice). A failure stops the page: the answer
+    // has what went back before it and the error (502). Nothing else
+    // touches past refunds.
     if (sub === "/stripe/fee-returns" && method === "POST") {
       const mode = body?.mode === "test" ? "test" : body?.mode === undefined || body?.mode === "live" ? "live" : null;
       if (!mode) return json({ error: 'mode is "live" (the default) or "test"' }, 400);
+      const after = typeof body?.after === "string" ? body.after : undefined;
+      const limit = typeof body?.limit === "number" ? body.limit : undefined;
       try {
-        const out = await returnPastFees(env, company.id, mode, { apply: body?.apply === true });
-        return json(out, "error" in out ? 400 : 200);
+        const out = await returnPastFees(env, company.id, mode, { apply: body?.apply === true, after, limit });
+        return json(out, "charges" in out ? (out.error ? 502 : 200) : 400);
       } catch (e) {
         return json({ error: e instanceof StripeApiError ? `Stripe answered ${e.status}: ${e.message}` : String((e as Error)?.message || e).slice(0, 300) }, 502);
       }

@@ -7,8 +7,9 @@
 #   scripts/opadmin.sh post /admin/api/company/<id>/task '{"title":"...","description":"...","mode":"read"}'
 #   scripts/opadmin.sh delete /admin/api/eval/company/<id>
 #   scripts/opadmin.sh post /admin/api/company/<id>/stripe/fee-returns '{"mode":"live"}'
-#       OpenPolsia's fee on past refunds: a dry run that lists what would go
-#       back; add "apply":true to return it
+#       OpenPolsia's fee on past refunds, 100 charges a call: a dry run that
+#       lists what would go back; add "apply":true to return it, and
+#       "after":"<next>" for the next page
 #
 # Run the company AI (every call is in the admin audit log, with the message):
 #   scripts/opadmin.sh chat <company> "message" [--write] [--persist] [--json] [--full]

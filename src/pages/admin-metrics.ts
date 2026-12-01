@@ -4,7 +4,7 @@ import { customerCompanyFilter, notEvalUser } from "../evals";
 import { mailDomainCount, MAIL_DOMAIN_WARN_AT } from "../mail-domain";
 import { reconcileReport, RECONCILE } from "../usage-reconcile";
 import { USAGE_METRICS, usageCost, type UsageMetric } from "../usage";
-import { connectWebhookHealth, type WebhookHealth } from "../stripe-connect";
+import { connectWebhookHealth, feeReturnProblems, moneyText, type WebhookHealth, type FeeReturnProblem } from "../stripe-connect";
 
 // Customers' numbers leave out eval companies and eval users (evals.ts);
 // AI runs started from the admin API (admin_chat, admin_task, admin_parallel_*,
@@ -48,6 +48,22 @@ export function webhookWarningsHTML(health: WebhookHealth[]): string {
       return `<p>${head} (the AI and the dashboard read recent charges from Stripe instead).${last}</p>`;
     });
   return lines.length ? `<div class="warn">${lines.join("")}</div>` : "";
+}
+
+/** Refunds that failed or were canceled after OpenPolsia's fee on them
+ *  went back: the company keeps that part of the fee unless it is taken
+ *  back by hand (nothing does it by itself). */
+export function feeReturnWarningsHTML(rows: FeeReturnProblem[]): string {
+  if (!rows.length) return "";
+  const items = rows
+    .map(
+      (r) =>
+        `<li>${esc(r.mode)} · company ${esc(r.company_id)} · refund ${esc(r.refund_id)} (charge ${esc(r.charge_id)}) ${esc(r.status)} · ${
+          r.by_stripe ? "fee returned by Stripe (refund made through the API)" : `${esc(moneyText(Number(r.returned) || 0, r.currency || ""))} returned by OpenPolsia`
+        } · ${esc(String(r.at).slice(0, 16).replace("T", " "))} UTC</li>`
+    )
+    .join("");
+  return `<div class="warn"><p><strong>Fees returned for refunds that didn't go through</strong> (not taken back by themselves):</p><ul>${items}</ul></div>`;
 }
 
 /** Final task outcomes of the last 7 days: one row per setup step (the
@@ -209,6 +225,7 @@ export async function adminMetricsResponse(env: Env): Promise<Response> {
     console.error("stripe webhook health failed", String(e).slice(0, 200));
     return [] as WebhookHealth[];
   });
+  const feeProblems = await feeReturnProblems(db).catch(() => [] as FeeReturnProblem[]);
   const outcomes = await taskOutcomes(db).catch((e) => {
     console.error("task outcomes failed", String(e).slice(0, 200));
     return null;
@@ -273,6 +290,7 @@ td:not(:first-child),th:not(:first-child){text-align:right}
 .warn{border:1px solid #e0b4b4;background:#fff6f6;color:#8a1c1c;border-radius:8px;padding:4px 16px;margin:16px 0;font-size:14px}
 </style></head><body><main>
 ${webhookWarningsHTML(webhooks)}
+${feeReturnWarningsHTML(feeProblems)}
 <h1>Revenue vs cost</h1>
 <p class="note">Live tracking since 29 Nov 2026 (AI cost per call from real token counts; Parallel cost estimated per call). Earlier weeks are backfilled: revenue from Stripe, AI cost estimated. Totals below cover the whole period.</p>
 <h2>Subscriptions now (Stripe)</h2>

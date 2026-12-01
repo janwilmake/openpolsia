@@ -22,10 +22,13 @@
 //   payment_intent_data[application_fee_amount]) are STRIPPED, and the
 //   request goes on (named in the OpenPolsia-Stripped-Params header). They
 //   only decide OpenPolsia's share, so the founder's price and the customer
-//   see no difference. A refund always gets refund_application_fee=true
-//   (set here after the caller's is stripped, so it can't be turned off):
-//   Stripe returns OpenPolsia's fee on the refunded part (terms 2b).
-//   Refunds made elsewhere get it from the webhook (stripe-connect.ts).
+//   see no difference. A refund of a charge with OpenPolsia's fee always
+//   gets refund_application_fee=true (set here after the caller's is
+//   stripped, so it can't be turned off): Stripe returns the fee on the
+//   refunded part (terms 2b). It is marked metadata[openpolsia_fee]=stripe,
+//   which callers can't set, change or remove, so the webhook never
+//   returns that part again. Other refunds get it from the webhook
+//   (stripe-connect.ts: "OpenPolsia's fee on refunds").
 //   Money-routing parameters (transfer_data, on_behalf_of, reverse_transfer)
 //   are REJECTED (400): dropping them would silently send money somewhere
 //   else than the caller asked.
@@ -62,6 +65,8 @@ import {
   platformKey,
   resolveKey,
   moneyText,
+  chargeHasFee,
+  FEE_BY_STRIPE,
   type StripeMode
 } from "./stripe-connect";
 
@@ -380,6 +385,13 @@ export const REJECTED_PARAMS = new Set(["transfer_data", "on_behalf_of", "revers
  *  /v1/refunds is on the allowlist; the others are here in case they are
  *  added. */
 export const FEE_REFUND_PATHS = [/^\/v1\/refunds$/, /^\/v1\/charges\/[^/]+\/refunds?$/];
+/** Where a refund's metadata can be set: the marker (and unsetting all
+ *  metadata, which would drop it) is OpenPolsia's alone there. */
+const REFUND_OBJECT_PATHS = [...FEE_REFUND_PATHS, /^\/v1\/refunds\/[^/]+$/, /^\/v1\/charges\/[^/]+\/refunds\/[^/]+$/];
+const isFeeMarker = (name: string) => {
+  const p = allParts(name);
+  return p[0] === "metadata" && (p.length === 1 || p[1] === "openpolsia_fee");
+};
 /** Parameters refused on one request (top-level names): Connect's cloning of
  *  a platform customer's payment method onto the connected account. */
 export const REFUSED_ON: { method: string; path: RegExp; params: string[]; why: string }[] = [
@@ -727,6 +739,16 @@ export async function handleStripeApi(request: Request, env: Env, caller: Stripe
     );
   }
   const stripped = [...query.stripped, ...(bodyCheck?.stripped || [])];
+  // The fee marker on refunds is OpenPolsia's (set below)
+  if (method === "POST" && REFUND_OBJECT_PATHS.some((re) => re.test(path))) {
+    for (const list of [query.params, ...(body ? [body] : [])]) {
+      for (const name of [...list.keys()]) {
+        if (!isFeeMarker(name)) continue;
+        list.delete(name);
+        if (!stripped.includes(name)) stripped.push(name);
+      }
+    }
+  }
   const lists = [query.params, ...(body ? [body] : [])];
   const refused = refusedParam(method, path, lists);
   if (refused) return logged(env, caller, k, method, path, stripeError(400, `${refused.param} isn't allowed here: ${refused.why}.`, { param: refused.param }), started);
@@ -763,9 +785,15 @@ export async function handleStripeApi(request: Request, env: Env, caller: Stripe
     if (capped) return logged(env, caller, k, method, path, capped, started);
   }
 
-  // A refund returns OpenPolsia's fee on the refunded part, whatever the
-  // caller sent (its own value was stripped above)
-  if (method === "POST" && body && FEE_REFUND_PATHS.some((re) => re.test(path))) body.set("refund_application_fee", "true");
+  // A refund of a charge with OpenPolsia's fee returns the fee on the
+  // refunded part, whatever the caller sent (its own value was stripped
+  // above), marked so the webhook leaves it to Stripe. A charge without a
+  // fee, or one that can't be read, gets neither: the webhook returns what
+  // is owed
+  if (method === "POST" && body && FEE_REFUND_PATHS.some((re) => re.test(path)) && (await refundedChargeHasFee(path, lists, secret, k.accountId))) {
+    body.set("refund_application_fee", "true");
+    body.set("metadata[openpolsia_fee]", FEE_BY_STRIPE);
+  }
 
   const headers: Record<string, string> = {
     authorization: `Bearer ${secret}`,
@@ -920,6 +948,32 @@ async function refundCap(env: Env, k: { companyId: string; accountId: string | n
   if (!(await reserveDailyLimit(env.DB, countKey, LIVE_REFUND_CAP.count))) return refuse("today's are used up.");
   if (!(await reserveDailyAmount(env.DB, amountKey, amount, limit))) return refuse(`this one would go over ${moneyText(limit, currency)} today.`);
   return null;
+}
+
+/** The charge a refund request is for has an application fee: read from
+ *  Stripe (the charge, or the payment intent's latest charge). False when
+ *  it can't be read. */
+async function refundedChargeHasFee(path: string, lists: URLSearchParams[], secret: string, accountId: string): Promise<boolean> {
+  const get = (name: string) => {
+    for (const l of lists) for (const [key, v] of l) if (paramParts(key).join(".") === name) return v;
+    return null;
+  };
+  const fromPath = path.match(/^\/v1\/charges\/([^/]+)\//)?.[1] || null;
+  const pi = fromPath ? null : get("payment_intent");
+  const id = fromPath || pi || get("charge") || "";
+  if (!/^[A-Za-z0-9_]+$/.test(id)) return false;
+  try {
+    const r = await fetch(`https://api.stripe.com/v1/${pi ? `payment_intents/${id}?expand[]=latest_charge` : `charges/${id}`}`, {
+      headers: { authorization: `Bearer ${secret}`, "stripe-account": accountId, "stripe-version": STRIPE_API_VERSION },
+      signal: AbortSignal.timeout(STRIPE_PROXY_LIMITS.timeoutMs)
+    });
+    if (!r.ok) return false;
+    const o = (await r.json()) as any;
+    const ch = pi ? o?.latest_charge : o;
+    return !!ch && typeof ch === "object" && chargeHasFee(ch);
+  } catch {
+    return false;
+  }
 }
 
 /** One line per call in the company's log (D1), then the answer as is. */
