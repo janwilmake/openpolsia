@@ -783,6 +783,7 @@ export default {
         taskCredits: billing?.task_credits ?? 50,
         tasksUsed: billing?.tasks_used ?? 0,
         subscribedCompanyCount: billing?.subscribed_company_count ?? 0,
+        paymentFailed: billing?.subscription_status === "past_due" || billing?.subscription_status === "unpaid",
         nextSwitchAt: nextSwitchAt({
           subscribed: billing?.subscription_status === "active",
           count: billing?.subscribed_company_count ?? 0,
