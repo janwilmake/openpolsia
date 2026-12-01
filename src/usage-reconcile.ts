@@ -32,14 +32,21 @@
 //
 // Delay and sampling: GraphQL data arrives minutes to hours late. A day is
 // "settled" once it ended RECONCILE.settleMs ago; only settled days go to
-// the company DO (whose budget then counts the higher of our cost and the
-// month with Cloudflare's numbers for those days, so a company whose
-// Cloudflare cost passes its budget stops like any other) and count for
-// flags. Later days are stored as a signal only (settled = 0). Every run
-// redoes the whole month (and the previous one until its last day is
-// settled), so late data corrects itself. Flag: a company whose month (its
-// settled days) costs more than RECONCILE.flagRatio times ours and more than
-// RECONCILE.flagUsd dollars more by Cloudflare's numbers.
+// the company DO and count for flags. Later days are stored as a signal
+// only (settled = 0). Every run redoes the last RECONCILE.redoDays complete
+// days (and any a broken run missed), so late data corrects itself. Flag: a
+// company whose month (its settled days) costs more than
+// RECONCILE.flagRatio times ours and more than RECONCILE.flagUsd dollars
+// more by Cloudflare's numbers.
+//
+// The budget: only with RECONCILE_ENFORCE "true" does the company DO count
+// the higher of our cost and the month with Cloudflare's numbers for its
+// settled days (a company whose Cloudflare cost passes its budget stops like
+// any other); until then Cloudflare's numbers are recorded and shown only.
+// Overrides per company (admin API): a month's Cloudflare numbers set aside
+// (POST .../usage/cloud), a budget set whatever the gate (.../usage/budget
+// with force). A run in which some company couldn't be told is "partial"
+// (ok = 2) and doesn't count as a recent reconciliation.
 //
 // The token (CF_ANALYTICS_TOKEN) needs only "Account Analytics: Read" on the
 // account (CF_ACCOUNT_ID); both are Worker secrets.
@@ -56,6 +63,10 @@ declare module "./types" {
     /** "true": owners may raise their apps' budget above the default (usage.ts
      *  raiseAllowed), once reconciliation runs. Default "false". */
     RECONCILE_OK?: string;
+    /** "true": Cloudflare's numbers count toward the budget stop (the higher
+     *  of ours and Cloudflare's, usage.ts cloudEnforced). Default "false":
+     *  they are only recorded and shown on /admin/metrics. */
+    RECONCILE_ENFORCE?: string;
   }
 }
 
@@ -70,8 +81,16 @@ export const RECONCILE = {
   maxPages: 40,
   /** Company DOs asked at once */
   concurrency: 8,
-  /** Days per run at most */
-  maxDays: 62,
+  /** Complete days each run redoes (late data), besides today */
+  redoDays: 3,
+  /** Days per run at most: Cloudflare answers ranges up to 32 days and
+   *  keeps 90 (GraphQL settings: maxDuration 2,764,800 s, notOlderThan
+   *  7,776,000 s for these datasets, checked 1 Dec 2026) */
+  maxDays: 31,
+  /** Drift rows, runs and object ids of deleted companies kept this long */
+  keepDays: 90,
+  /** Waits before retrying a GraphQL call that got a 429, a 5xx or no answer */
+  retryMs: [1_000, 4_000] as readonly number[],
   endpoint: "https://api.cloudflare.com/client/v4/graphql",
   timeoutMs: 30_000
 } as const;
@@ -83,23 +102,43 @@ export type CloudAmounts = Partial<Record<ReconciledMetric, number>>;
 /** A GraphQL call: its data, or an error with Cloudflare's messages. */
 export type GraphQL = (query: string, variables: Record<string, unknown>) => Promise<any>;
 
-export function graphql(token: string, o: { fetch?: typeof fetch; endpoint?: string } = {}): GraphQL {
+/** Cloudflare's GraphQL API with a token. A 429, a 5xx or no answer is
+ *  tried again after each of `retryMs`; other errors (a bad query, no
+ *  access) fail at once. */
+export function graphql(token: string, o: { fetch?: typeof fetch; endpoint?: string; retryMs?: readonly number[] } = {}): GraphQL {
   const f = o.fetch ?? fetch;
+  const waits = o.retryMs ?? RECONCILE.retryMs;
   return async (query, variables) => {
-    const res = await f(o.endpoint ?? RECONCILE.endpoint, {
-      method: "POST",
-      headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
-      body: JSON.stringify({ query, variables }),
-      signal: AbortSignal.timeout(RECONCILE.timeoutMs)
-    });
-    const text = await res.text();
-    let j: any = null;
-    try {
-      j = JSON.parse(text);
-    } catch {}
-    if (!res.ok || !j) throw new Error(`Cloudflare GraphQL: HTTP ${res.status} ${text.slice(0, 200)}`);
-    if (Array.isArray(j.errors) && j.errors.length) throw new Error(`Cloudflare GraphQL: ${j.errors.map((e: any) => String(e?.message)).join("; ").slice(0, 300)}`);
-    return j.data;
+    for (let attempt = 0; ; attempt++) {
+      let res: Response;
+      try {
+        res = await f(o.endpoint ?? RECONCILE.endpoint, {
+          method: "POST",
+          headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+          body: JSON.stringify({ query, variables }),
+          signal: AbortSignal.timeout(RECONCILE.timeoutMs)
+        });
+      } catch (e) {
+        if (attempt < waits.length) {
+          await new Promise((r) => setTimeout(r, waits[attempt]));
+          continue;
+        }
+        throw new Error(`Cloudflare GraphQL: no answer (${String((e as Error)?.message || e).slice(0, 120)})`);
+      }
+      if ((res.status === 429 || res.status >= 500) && attempt < waits.length) {
+        await res.body?.cancel().catch(() => {});
+        await new Promise((r) => setTimeout(r, waits[attempt]));
+        continue;
+      }
+      const text = await res.text();
+      let j: any = null;
+      try {
+        j = JSON.parse(text);
+      } catch {}
+      if (!res.ok || !j) throw new Error(`Cloudflare GraphQL: HTTP ${res.status} ${text.slice(0, 200)}`);
+      if (Array.isArray(j.errors) && j.errors.length) throw new Error(`Cloudflare GraphQL: ${j.errors.map((e: any) => String(e?.message)).join("; ").slice(0, 300)}`);
+      return j.data;
+    }
   };
 }
 
@@ -269,13 +308,25 @@ export function daysBetween(from: string, to: string): string[] {
   return out;
 }
 
-/** The days a run covers: from the start of the month of the last settled
- *  day (so the previous month until its last day is settled) to today. */
-export function runDays(now: number, from?: string): { days: string[]; settled: string } {
+/** The days a run covers, up to today: the last RECONCILE.redoDays
+ *  complete days (data that came late), back to two days before the last
+ *  successful run's last complete day (days a broken run missed), or the
+ *  month of the last complete day when there was no run yet; `from` (the
+ *  admin) overrides. At most RECONCILE.maxDays (Cloudflare's range). */
+export function runDays(now: number, from?: string, lastSettled?: string | null): { days: string[]; settled: string } {
   const settled = settledThrough(now);
   const today = dayOf(now);
-  const start = from && /^\d{4}-\d{2}-\d{2}$/.test(from) ? from : dayOf(monthStart(Date.parse(settled + "T00:00:00Z")));
+  const t = (d: string) => Date.parse(d + "T00:00:00Z");
+  let start: string;
+  if (from && /^\d{4}-\d{2}-\d{2}$/.test(from)) start = from;
+  else if (lastSettled && /^\d{4}-\d{2}-\d{2}$/.test(lastSettled)) start = dayOf(Math.min(t(settled) - (RECONCILE.redoDays - 1) * 86400_000, t(lastSettled) - 2 * 86400_000));
+  else start = dayOf(monthStart(t(settled)));
   return { days: daysBetween(start, today).slice(-RECONCILE.maxDays), settled };
+}
+
+/** A month's days as a range for `day >= ? AND day < ?` (uses the index). */
+export function monthRange(month: string): [string, string] {
+  return [`${month}-01`, `${month}-99`];
 }
 
 /** Sum amounts into a. */
@@ -303,7 +354,7 @@ export function isFlagged(ourUsd: number, cloudUsd: number): boolean {
 
 /** The company DO as reconciliation reaches it (CompanyDO.appUsageCloud). */
 export interface CloudSink {
-  appUsageCloud(input: { at: string; settled: DayAmounts[]; days: string[] }): Promise<CloudAnswer | null>;
+  appUsageCloud(input: { settled: DayAmounts[]; days: string[] }): Promise<CloudAnswer | null>;
 }
 
 export interface ReconcileOptions {
@@ -320,7 +371,10 @@ export interface ReconcileOptions {
 }
 
 export interface ReconcileResult {
+  /** Every company told (a partial run, some not told, is not ok: it
+   *  doesn't count as a recent reconciliation for raising budgets) */
   ok: boolean;
+  partial?: boolean;
   id: string;
   error?: string;
   from?: string;
@@ -333,7 +387,8 @@ export interface ReconcileResult {
   flagged?: { companyId: string; month: string; ours: number; cloud: number }[];
   unmapped?: { objects: number; usd: number; amounts: Record<string, number> };
   sampleInterval?: number;
-  storage?: { day: string; bytes: number }[];
+  storage?: { day: string; bytes: number }[] | null;
+  storageError?: string;
 }
 
 const chunks = <T>(a: T[], n: number): T[][] => Array.from({ length: Math.ceil(a.length / n) }, (_, i) => a.slice(i * n, i * n + n));
@@ -356,17 +411,22 @@ export async function reconcileUsage(env: Env, o: ReconcileOptions = {}): Promis
   const now = o.now ?? Date.now();
   const id = crypto.randomUUID();
   const startedAt = new Date(now).toISOString();
-  const { days, settled } = runDays(now, o.from);
+  const lastOk = await db
+    .prepare("SELECT settled_through FROM usage_reconcile_run WHERE ok = 1 ORDER BY started_at DESC LIMIT 1")
+    .first<{ settled_through: string | null }>()
+    .catch(() => null);
+  const { days, settled } = runDays(now, o.from, lastOk?.settled_through);
   const from = days[0];
   const to = days[days.length - 1];
   const record = async (r: ReconcileResult) => {
-    const { ok, error, companies, flagged, ...rest } = r;
+    const { ok, partial, error, companies, flagged, ...rest } = r;
+    // ok: 1 every company told, 2 partial (some not), 0 failed
     await db
       .prepare(
         `INSERT INTO usage_reconcile_run (id, trigger, started_at, finished_at, ok, from_day, settled_through, to_day, companies, flagged, error, details)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
       )
-      .bind(id, o.trigger || "manual", startedAt, new Date().toISOString(), ok ? 1 : 0, from, settled, to, companies ?? 0, flagged?.length ?? 0, error ?? null, JSON.stringify({ ...rest, flagged }))
+      .bind(id, o.trigger || "manual", startedAt, new Date().toISOString(), ok ? 1 : partial ? 2 : 0, from, settled, to, companies ?? 0, flagged?.length ?? 0, error ?? null, JSON.stringify({ ...rest, flagged }))
       .run()
       .catch((e) => console.error("reconcile: run not recorded", String(e).slice(0, 200)));
     return r;
@@ -376,8 +436,9 @@ export async function reconcileUsage(env: Env, o: ReconcileOptions = {}): Promis
   if (!o.gql && (!account || !token)) return record({ ok: false, id, error: "Not set up: the Worker secrets CF_ANALYTICS_TOKEN and CF_ACCOUNT_ID are missing." });
   const gql = o.gql ?? graphql(token!);
   const acct = account || "";
+  let result: ReconcileResult;
   try {
-    // Companies with object usage these months (their settled days count
+    // Companies with object usage these months (their complete days count
     // as zero at Cloudflare when it has nothing for them)
     const months = [...new Set(days.map((d) => d.slice(0, 7)))];
     const withUsage = (await rowsIn<{ company_id: string }>(db, (m) => `SELECT DISTINCT company_id FROM company_usage WHERE month IN (${m}) AND metric IN ('do_requests', 'do_ms', 'rows_read', 'rows_written', 'ws_messages')`, months)).map((r) => r.company_id);
@@ -393,7 +454,6 @@ export async function reconcileUsage(env: Env, o: ReconcileOptions = {}): Promis
 
     // Cloudflare's numbers per object and day
     const { objects, sampleInterval } = ns ? await fetchObjectDays(gql, acct, ns, days, o.pageSize) : { objects: [] as ObjectDay[], sampleInterval: 1 };
-    const storage = ns ? await fetchStorage(gql, acct, ns, from, to) : [];
 
     // Each object's company: app_host_object, else the name Cloudflare has
     const mapped = new Map<string, string>();
@@ -424,11 +484,9 @@ export async function reconcileUsage(env: Env, o: ReconcileOptions = {}): Promis
 
     // Companies to tell: those Cloudflare measured, and those with usage
     const companies = [...new Set([...byCompany.keys(), ...withUsage])];
-
     const settledDays = days.filter((d) => d <= settled);
     const sink = o.sink ?? ((cid: string) => env.COMPANY_DO.get(env.COMPANY_DO.idFromName(cid)) as unknown as CloudSink);
     const at = new Date(now).toISOString();
-    const flagged: NonNullable<ReconcileResult["flagged"]> = [];
     let failed = 0;
     const drift: D1PreparedStatement[] = [];
     for (const part of chunks(companies, RECONCILE.concurrency)) {
@@ -437,7 +495,7 @@ export async function reconcileUsage(env: Env, o: ReconcileOptions = {}): Promis
           const perDay = byCompany.get(cid) || new Map<string, CloudAmounts>();
           let answer: CloudAnswer | null = null;
           try {
-            answer = await sink(cid).appUsageCloud({ at, settled: settledDays.map((day) => ({ day, m: perDay.get(day) || {} })), days });
+            answer = await sink(cid).appUsageCloud({ settled: settledDays.map((day) => ({ day, m: perDay.get(day) || {} })), days });
           } catch (e) {
             failed++;
             console.error("reconcile: company not told", cid, String(e).slice(0, 200));
@@ -445,15 +503,11 @@ export async function reconcileUsage(env: Env, o: ReconcileOptions = {}): Promis
           }
           if (!answer) return;
           const ours = new Map(answer.ours.map((d) => [d.day, d.m]));
-          const monthCost = new Map<string, { ours: number; cloud: number }>();
           for (const day of days) {
             // The first day counted per day is partial: nothing to compare
             if (!answer.since || day <= answer.since) continue;
-            const o2 = ours.get(day) || {};
-            const c2 = perDay.get(day) || {};
-            const rows = dayDrift(o2, c2);
+            const rows = dayDrift(ours.get(day) || {}, perDay.get(day) || {});
             if (rows.every((r) => !r.ours && !r.cloud)) continue;
-            const isSettled = day <= settled;
             for (const r of rows) {
               drift.push(
                 db
@@ -461,26 +515,29 @@ export async function reconcileUsage(env: Env, o: ReconcileOptions = {}): Promis
                     `INSERT INTO usage_drift (company_id, day, metric, ours, cloud, settled, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)
                      ON CONFLICT(company_id, day, metric) DO UPDATE SET ours = excluded.ours, cloud = excluded.cloud, settled = excluded.settled, updated_at = excluded.updated_at`
                   )
-                  .bind(cid, day, r.metric, r.ours, r.cloud, isSettled ? 1 : 0, at)
+                  .bind(cid, day, r.metric, r.ours, r.cloud, day <= settled ? 1 : 0, at)
               );
             }
-            if (isSettled) {
-              const cost = rows[rows.length - 1];
-              const m = monthCost.get(day.slice(0, 7)) || { ours: 0, cloud: 0 };
-              m.ours += cost.ours;
-              m.cloud += cost.cloud;
-              monthCost.set(day.slice(0, 7), m);
-            }
           }
-          for (const [month, c] of monthCost) if (isFlagged(c.ours, c.cloud)) flagged.push({ companyId: cid, month, ours: c.ours, cloud: c.cloud });
         })
       );
     }
     for (const part of chunks(drift, 50)) await db.batch(part);
 
-    const unmappedUsd = usageCost(unmapped).total;
-    return record({
-      ok: true,
+    // Flags: each month's complete days so far (earlier runs' rows too)
+    const flagged: NonNullable<ReconcileResult["flagged"]> = [];
+    for (const month of months) {
+      const [a, b] = monthRange(month);
+      const sums = await db
+        .prepare(`SELECT company_id, SUM(ours) AS ours, SUM(cloud) AS cloud FROM usage_drift WHERE day >= ? AND day < ? AND metric = 'cost_usd' AND settled = 1 GROUP BY company_id`)
+        .bind(a, b)
+        .all<{ company_id: string; ours: number; cloud: number }>();
+      for (const r of sums.results ?? []) if (isFlagged(Number(r.ours) || 0, Number(r.cloud) || 0)) flagged.push({ companyId: r.company_id, month, ours: Number(r.ours) || 0, cloud: Number(r.cloud) || 0 });
+    }
+
+    result = {
+      ok: failed === 0,
+      ...(failed ? { partial: true, error: `${failed} of ${companies.length} companies couldn't be told; they keep their earlier numbers.` } : {}),
       id,
       from,
       settledThrough: settled,
@@ -490,22 +547,46 @@ export async function reconcileUsage(env: Env, o: ReconcileOptions = {}): Promis
       companies: companies.length,
       failed,
       flagged: flagged.sort((a, b) => b.cloud - b.ours - (a.cloud - a.ours)),
-      unmapped: { objects: unmappedIds.size, usd: unmappedUsd, amounts: unmapped },
-      sampleInterval,
-      storage
-    });
+      unmapped: { objects: unmappedIds.size, usd: usageCost(unmapped).total, amounts: unmapped },
+      sampleInterval
+    };
+    // Storage of the whole namespace: for scale only, so best effort
+    if (ns) {
+      try {
+        result.storage = await fetchStorage(gql, acct, ns, from, to);
+      } catch (e) {
+        result.storage = null;
+        result.storageError = String((e as Error)?.message || e).slice(0, 200);
+      }
+    }
   } catch (e) {
     return record({ ok: false, id, from, settledThrough: settled, to, error: String((e as Error)?.message || e).slice(0, 500) });
   }
+  await prune(db, now);
+  return record(result);
+}
+
+/** Old drift rows and runs, and object ids of companies that no longer
+ *  exist, go after RECONCILE.keepDays. Best effort. */
+async function prune(db: D1Database, now: number) {
+  const before = dayOf(now - RECONCILE.keepDays * 86400_000);
+  await db
+    .batch([
+      db.prepare("DELETE FROM usage_drift WHERE day < ?").bind(before),
+      db.prepare("DELETE FROM usage_reconcile_run WHERE started_at < ?").bind(before),
+      db.prepare("DELETE FROM app_host_object WHERE created_at < ? AND company_id NOT IN (SELECT id FROM company)").bind(before)
+    ])
+    .catch((e) => console.error("reconcile: prune failed", String(e).slice(0, 200)));
 }
 
 /** The last runs and this month's drift, for /admin/metrics and the admin API. */
 export async function reconcileReport(db: D1Database, now = Date.now()) {
   const month = dayOf(now).slice(0, 7);
+  const [a, b] = monthRange(month);
   const runs = await db
     .prepare("SELECT id, trigger, started_at, finished_at, ok, from_day, settled_through, to_day, companies, flagged, error, details FROM usage_reconcile_run ORDER BY started_at DESC LIMIT 5")
     .all<any>()
-    .then((r) => (r.results ?? []).map((x) => ({ ...x, ok: x.ok === 1, details: safeJson(x.details) })))
+    .then((r) => (r.results ?? []).map((x) => ({ ...x, ok: x.ok === 1, partial: x.ok === 2, details: safeJson(x.details) })))
     .catch(() => null);
   if (!runs) return null;
   const perCompany = await db
@@ -514,17 +595,17 @@ export async function reconcileReport(db: D1Database, now = Date.now()) {
               SUM(CASE WHEN d.settled = 0 THEN d.ours ELSE 0 END) AS recent_ours, SUM(CASE WHEN d.settled = 0 THEN d.cloud ELSE 0 END) AS recent_cloud,
               MAX(CASE WHEN d.settled = 1 THEN d.day END) AS through
          FROM usage_drift d LEFT JOIN company c ON c.id = d.company_id
-        WHERE d.metric = 'cost_usd' AND substr(d.day, 1, 7) = ?
+        WHERE d.day >= ? AND d.day < ? AND d.metric = 'cost_usd'
         GROUP BY d.company_id ORDER BY (SUM(CASE WHEN d.settled = 1 THEN d.cloud - d.ours ELSE 0 END)) DESC LIMIT 30`
     )
-    .bind(month)
+    .bind(a, b)
     .all<any>()
     .then((r) => (r.results ?? []).map((x) => ({ ...x, flagged: isFlagged(Number(x.ours) || 0, Number(x.cloud) || 0) })));
   const perMetric = await db
     .prepare(
-      `SELECT metric, settled, SUM(ours) AS ours, SUM(cloud) AS cloud FROM usage_drift WHERE substr(day, 1, 7) = ? GROUP BY metric, settled ORDER BY metric, settled DESC`
+      `SELECT metric, settled, SUM(ours) AS ours, SUM(cloud) AS cloud FROM usage_drift WHERE day >= ? AND day < ? GROUP BY metric, settled ORDER BY metric, settled DESC`
     )
-    .bind(month)
+    .bind(a, b)
     .all<any>()
     .then((r) => r.results ?? []);
   return { month, runs, perCompany, perMetric };

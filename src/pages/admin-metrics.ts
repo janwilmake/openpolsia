@@ -67,15 +67,15 @@ const drift = (ours: number, cloud: number) => (ours > 0 ? `${cloud >= ours ? "+
  *  (usage-reconcile.ts): the last runs, per company (complete days of this
  *  month; later days apart, as a signal), per metric, and what couldn't be
  *  tied to a company. */
-function reconcileSection(r: Awaited<ReturnType<typeof reconcileReport>> | null, raiseOn: boolean): string {
+function reconcileSection(r: Awaited<ReturnType<typeof reconcileReport>> | null, raiseOn: boolean, enforceOn: boolean): string {
   const head = `<h2>Apps' cost: OpenPolsia vs Cloudflare</h2>
-<p class="note">Once a day (07:00 UTC) Cloudflare's GraphQL numbers for every app Durable Object (requests, active time, rows read and written, WebSocket messages) are compared with what OpenPolsia counted, per company and UTC day. Days count once complete at Cloudflare (${RECONCILE.settleMs / 3600_000} hours after they end); later days are only a signal. The budget counts the higher of the two. Flagged: Cloudflare's cost over ours by more than ${Math.round((RECONCILE.flagRatio - 1) * 100)}% and $${RECONCILE.flagUsd}. Budgets above $20: ${raiseOn ? "allowed (RECONCILE_OK)" : "not yet (RECONCILE_OK isn't \"true\")"}. Run now: POST /admin/api/usage/reconcile.</p>`;
+<p class="note">Once a day (07:00 UTC) Cloudflare's GraphQL numbers for every app Durable Object (requests, active time, rows read and written, WebSocket messages) are compared with what OpenPolsia counted, per company and UTC day. Days count once complete at Cloudflare (${RECONCILE.settleMs / 3600_000} hours after they end); later days are only a signal. Budget stop: ${enforceOn ? "counts the higher of the two (RECONCILE_ENFORCE)" : "OpenPolsia's numbers only; Cloudflare's are recorded here (RECONCILE_ENFORCE isn't \"true\")"}. Override per company: POST /admin/api/company/:id/usage/cloud {month, ignore} and /usage/budget {usd, force}. Flagged: Cloudflare's cost over ours by more than ${Math.round((RECONCILE.flagRatio - 1) * 100)}% and $${RECONCILE.flagUsd}. Budgets above $20: ${raiseOn ? "allowed (RECONCILE_OK)" : "not yet (RECONCILE_OK isn't \"true\")"}. Run now: POST /admin/api/usage/reconcile.</p>`;
   if (!r) return head + '<p class="note">Not available (migration 0031 not applied yet?).</p>';
   const last = r.runs[0];
   const runs = r.runs
     .map(
       (x: any) =>
-        `<tr><td>${esc(String(x.started_at).slice(0, 16).replace("T", " "))}</td><td>${esc(x.trigger)}</td><td>${x.ok ? "ok" : `<span style="color:#b00020">${esc(String(x.error || "failed").slice(0, 160))}</span>`}</td><td>${esc(x.settled_through || "")}</td><td>${x.companies ?? 0}</td><td>${x.flagged ?? 0}</td><td>${x.details?.sampleInterval > 1 ? `1 in ${num(x.details.sampleInterval)}` : "no"}</td></tr>`
+        `<tr><td>${esc(String(x.started_at).slice(0, 16).replace("T", " "))}</td><td>${esc(x.trigger)}</td><td>${x.ok ? "ok" : `<span style="color:#b00020">${x.partial ? "partial: " : ""}${esc(String(x.error || "failed").slice(0, 160))}</span>`}</td><td>${esc(x.settled_through || "")}</td><td>${x.companies ?? 0}</td><td>${x.flagged ?? 0}</td><td>${x.details?.sampleInterval > 1 ? `1 in ${num(x.details.sampleInterval)}` : "no"}</td></tr>`
     )
     .join("");
   const companies = r.perCompany
@@ -191,7 +191,7 @@ export async function adminMetricsResponse(env: Env): Promise<Response> {
     console.error("reconcile report failed", String(e).slice(0, 200));
     return null;
   });
-  const reconcileHtml = reconcileSection(reconcile, env.RECONCILE_OK === "true");
+  const reconcileHtml = reconcileSection(reconcile, env.RECONCILE_OK === "true", env.RECONCILE_ENFORCE === "true");
   const pc = (a: number, b: number) => (b ? Math.round((100 * a) / b) + "%" : "–");
   const funnelRows = (funnel.results ?? [])
     .map(

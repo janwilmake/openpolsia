@@ -89,6 +89,7 @@ import {
   usageBuffer,
   usd,
   raiseAllowed,
+  cloudEnforced,
   lastReconciledAt,
   type DayAmounts,
   type CloudAnswer,
@@ -244,6 +245,8 @@ export const APP_DAILY_FETCHES = { free: 200, paid: 100_000 } as const;
 /** The company DO writes its usage to D1 (and reads D1's back) at most this
  *  often (usage.ts mirrorUsage). */
 const USAGE_MIRROR_MS = 5 * 60_000;
+/** D1's last successful reconciliation is read at most this often. */
+const RECONCILED_CHECK_MS = 10 * 60_000;
 /** The budget as computed is reused this long between reports. */
 const USAGE_STATUS_MS = 15_000;
 /** Objects of a company busy at once (a request, call or alarm in the
@@ -1064,7 +1067,8 @@ export class CompanyApps {
     const maxAge = fresh === true ? -1 : fresh === "report" ? 1000 : USAGE_STATUS_MS;
     if (c && c.tier === tier && c.status.month === monthOf(now) && now - c.at < maxAge) return c.status;
     this.seedStorage(now);
-    const status = this.usage.status(tier, now, this.raiseAllowed(tier));
+    await this.refreshReconciled(fresh === true);
+    const status = this.usage.status(tier, now, this.raiseAllowed(tier), cloudEnforced(this.o.env));
     const was = !!c && c.status.month === status.month && c.status.reached;
     this.usageCache = { at: now, tier, status };
     if (was !== status.reached) this.recordsChanged();
@@ -1082,33 +1086,48 @@ export class CompanyApps {
 
   /** The monthly budget is set from the admin API only (CompanyDO
    *  appSetBudget; founders have no field, the AI no tool): above the
-   *  default only while raiseAllowed. */
-  async setBudget(value: unknown): Promise<{ status: UsageStatus } | { error: string }> {
+   *  default only while raiseAllowed, or with `force` (an override, up to
+   *  USAGE_CAPS.raised whatever the gate says). */
+  async setBudget(value: unknown, force = false): Promise<{ status: UsageStatus } | { error: string }> {
     const tier = await this.tier();
-    // This company may not have heard of the last reconciliation (it had
-    // no usage to reconcile): D1 knows
-    if (!this.raiseAllowed(tier) && tier === "paid" && this.o.env.RECONCILE_OK === "true") {
-      this.usage.noteReconciled(await lastReconciledAt(this.o.env.DB as D1Database | undefined));
-    }
-    const out = this.usage.setCap(value, tier, this.raiseAllowed(tier));
+    await this.refreshReconciled(true);
+    const out = this.usage.setCap(value, tier, this.raiseAllowed(tier), force);
     if ("error" in out) return out;
     return { status: await this.usageStatus(true) };
   }
 
+  /** The admin's override: a month's Cloudflare numbers set aside (they no
+   *  longer count and aren't taken again), or taken again. */
+  async ignoreCloud(month: string, ignore = true): Promise<UsageStatus> {
+    this.usage.ignoreCloud(month, ignore);
+    return this.usageStatus(true);
+  }
+
+  /** When the last successful reconciliation finished, from D1 (the run
+   *  record: so a company the run never had to tell keeps a raised budget),
+   *  read at most every RECONCILED_CHECK_MS. */
+  private reconciled: { at: number; checked: number } = { at: 0, checked: 0 };
+  private async refreshReconciled(force = false) {
+    if (this.o.env.RECONCILE_OK !== "true") return;
+    if (!force && Date.now() - this.reconciled.checked < RECONCILED_CHECK_MS) return;
+    this.reconciled = { at: await lastReconciledAt(this.o.env.DB as D1Database | undefined), checked: Date.now() };
+  }
+
   /** Whether the budget may be raised above the plan's default
-   *  (usage.ts raiseAllowed: RECONCILE_OK and a recent reconciliation). */
+   *  (usage.ts raiseAllowed: RECONCILE_OK and a successful reconciliation in
+   *  the last 3 days, by D1's run record). */
   raiseAllowed(tier: Tier): boolean {
-    return raiseAllowed(this.o.env, tier, this.usage.reconciledAt());
+    return raiseAllowed(this.o.env, tier, this.reconciled.at);
   }
 
   /** Reconciliation (usage-reconcile.ts): Cloudflare's numbers for this
-   *  company's complete days. The budget counts the higher of ours and
-   *  the month with Cloudflare's numbers for those days, so this can stop
-   *  the apps like any report; the answer has OpenPolsia's own numbers
-   *  for the days asked, to compare. */
-  async usageCloud(input: { at?: unknown; settled?: unknown; days?: unknown }): Promise<CloudAnswer> {
+   *  company's complete days. With RECONCILE_ENFORCE the budget counts the
+   *  higher of ours and the month with Cloudflare's numbers for those days,
+   *  so this can stop the apps like any report; without, they are only kept
+   *  and reported. The answer has OpenPolsia's own numbers for the days
+   *  asked, to compare. */
+  async usageCloud(input: { settled?: unknown; days?: unknown }): Promise<CloudAnswer> {
     const now = Date.now();
-    const at = Math.min(now, Date.parse(String(input.at)) || now);
     const settled = (Array.isArray(input.settled) ? input.settled : [])
       .slice(0, 62)
       .filter((d: any) => d && typeof d.day === "string")
@@ -1116,9 +1135,10 @@ export class CompanyApps {
     const days = (Array.isArray(input.days) ? input.days : []).filter((d: unknown) => typeof d === "string" && /^\d{4}-\d{2}-\d{2}$/.test(d)).slice(0, 62) as string[];
     // Storage up to now, so today's day row has it
     this.usage.integrate(now);
-    this.usage.noteCloud(settled, at);
+    this.usage.noteCloud(settled);
     const s = await this.usageStatus(true);
-    this.mirrorLater(true);
+    // cloud_usd reaches D1 with the next mirror (at most 5 minutes)
+    this.mirrorLater();
     return {
       since: this.usage.daySinceDay(),
       ours: this.usage.days(days),

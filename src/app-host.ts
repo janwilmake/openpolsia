@@ -107,9 +107,16 @@ export const HOST_LIMITS = {
   /** Log lines of env.OBJECTS requests: sent after this long, or this many */
   logFlushMs: 5_000,
   logFlushLines: 200,
-  /** Usage alone (no log lines) is sent after this long: every busy object
-   *  reports, so not too often (the budget lags by about this much) */
+  /** Usage alone (no log lines) is sent after this long while the object
+   *  is busy: every busy object reports, so not too often (the budget lags
+   *  by about this much) */
   usageFlushMs: 10_000,
+  /** Once the object is idle, what waits is sent at once, unless a report
+   *  went less than this long ago (then after the rest of it). Cloudflare
+   *  bills a Durable Object's duration while a setTimeout is pending (it
+   *  can't hibernate or be evicted), so no timer outlives a request by more
+   *  than this: before, every visit kept its object billed ~10 s. */
+  idleFlushGapMs: 2_000,
   /** An alarm that can't run now (app off, no plan) comes back after this */
   alarmRetryMs: 60 * 60_000,
   /** Reports the company DO didn't take are sent again (same id, counted
@@ -266,6 +273,7 @@ export class AppHost extends DurableObject<Env> {
   private reportedBytes = -1;
   private pendingLines: { spec: HostSpec; lines: CapturedLog[]; errors: string[] } | null = null;
   private logTimer: ReturnType<typeof setTimeout> | null = null;
+  private lastFlushAt = 0;
   // Metering (usage.ts): calls into this object, and the time it was busy
   // with at least one (Cloudflare bills Durable Object duration that way)
   private active = 0;
@@ -678,7 +686,21 @@ export class AppHost extends DurableObject<Env> {
     this.pendingLines.lines.push(...lines);
     if (error) this.pendingLines.errors.push(error.slice(0, 4000));
     if (this.pendingLines.lines.length >= HOST_LIMITS.logFlushLines || error) this.flushLines();
-    else if (!this.logTimer) this.logTimer = setTimeout(() => this.flushLines(), HOST_LIMITS.logFlushMs);
+    else this.flushLater(HOST_LIMITS.logFlushMs);
+  }
+
+  /** What waits goes to the company DO later: while the object is busy
+   *  after `busyMs` (it is billed anyway), once it is idle at once or
+   *  within idleFlushGapMs (a pending timer keeps an idle object billed). */
+  private flushLater(busyMs: number) {
+    if (this.active > 0) {
+      if (!this.logTimer) this.logTimer = setTimeout(() => this.flushLines(), busyMs);
+      return;
+    }
+    const wait = this.lastFlushAt + HOST_LIMITS.idleFlushGapMs - Date.now();
+    if (wait <= 0) return this.flushLines();
+    if (this.logTimer) clearTimeout(this.logTimer);
+    this.logTimer = setTimeout(() => this.flushLines(), wait);
   }
 
   // ----- Metering (usage.ts) -----
@@ -686,13 +708,16 @@ export class AppHost extends DurableObject<Env> {
   /** A call into this object starts: one request, and the object is busy
    *  from the first one at a time to the end of the last. */
   private begin(spec: HostSpec) {
-    this.count(spec, { do_requests: 1 });
+    // Busy first, so the count waits for the end of the call
     if (this.active++ === 0) this.activeSince = Date.now();
+    this.count(spec, { do_requests: 1 });
   }
   private end() {
     if (--this.active > 0) return;
     this.active = 0;
     if (this.usageSpec) this.count(this.usageSpec, { do_ms: Math.max(0, Date.now() - this.activeSince) });
+    // Idle: what waits goes now (no timer keeps the object billed)
+    if (this.pendingLines || Object.keys(this.usage).length) this.flushLater(HOST_LIMITS.usageFlushMs);
   }
 
   /** Add to what goes to the company DO with the next report. */
@@ -705,7 +730,7 @@ export class AppHost extends DurableObject<Env> {
       this.usage[k] = (this.usage[k] || 0) + v;
       any = true;
     }
-    if (any && !this.logTimer) this.logTimer = setTimeout(() => this.flushLines(), HOST_LIMITS.usageFlushMs);
+    if (any) this.flushLater(HOST_LIMITS.usageFlushMs);
   }
 
   /** A place among the company's busy objects (the company DO counts them,
@@ -761,6 +786,7 @@ export class AppHost extends DurableObject<Env> {
   flushLines() {
     if (this.logTimer) clearTimeout(this.logTimer);
     this.logTimer = null;
+    this.lastFlushAt = Date.now();
     const p = this.pendingLines;
     this.pendingLines = null;
     const usage = this.usage;

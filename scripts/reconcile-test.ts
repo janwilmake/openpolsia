@@ -89,6 +89,8 @@ interface FakeObject {
 async function fakeGraphQL(o: { objects: FakeObject[]; ns: string; sampleInterval?: number; storage?: { day: string; bytes: number }[] }) {
   const calls: { query: string; variables: any }[] = [];
   let failWith = "";
+  let http503 = 0;
+  let storageFails = false;
   const server = createServer((req, res) => {
     let body = "";
     req.on("data", (c) => (body += c));
@@ -100,7 +102,13 @@ async function fakeGraphQL(o: { objects: FakeObject[]; ns: string; sampleInterva
       if (req.headers.authorization !== "Bearer test-token") return send({ data: null, errors: [{ message: "not authorized" }] });
       const { query, variables: v } = JSON.parse(body);
       calls.push({ query, variables: v });
+      if (http503 > 0) {
+        http503--;
+        res.writeHead(503, { "content-type": "text/plain" });
+        return res.end("busy");
+      }
       if (failWith) return send({ data: null, errors: [{ message: failWith }] });
+      if (storageFails && query.includes("durableObjectsSqlStorageGroups")) return send({ data: null, errors: [{ message: "storage dataset unavailable" }] });
       if (v.a !== "acct") return send({ data: null, errors: [{ message: "wrong account" }] });
       const rows = (r: unknown[]) => send({ data: { viewer: { accounts: [{ rows: r }] } }, errors: null });
       const page = (all: any[]) => all.filter((r) => r.dimensions.objectId > v.after).sort((a, b) => a.dimensions.objectId.localeCompare(b.dimensions.objectId)).slice(0, v.limit);
@@ -134,6 +142,8 @@ async function fakeGraphQL(o: { objects: FakeObject[]; ns: string; sampleInterva
     endpoint: `http://127.0.0.1:${port}/graphql`,
     calls,
     fail: (m: string) => (failWith = m),
+    busyFor: (n: number) => (http503 = n),
+    failStorage: (on: boolean) => (storageFails = on),
     close: () => new Promise<void>((r) => server.close(() => r()))
   };
 }
@@ -243,7 +253,7 @@ await test("days: amounts count per UTC day too (storage split at midnight); the
   assert.equal(u.cloudOf("2026-12", {}), null);
 });
 
-await test("budget: Cloudflare's numbers replace ours for the days it has complete; the cost is the higher of ours and that; a company whose Cloudflare cost passes its budget is reached", () => {
+await test("budget: with enforcement, Cloudflare's numbers replace ours for the days it has complete and the cost is the higher of ours and that (a company whose Cloudflare cost passes its budget is reached); without, Cloudflare's is only reported", () => {
   const u = usage();
   u.add("shop", { requests: 10 }, at("2026-12-01T10:00:00Z"));
   u.add("shop", { rows_written: 1e6, do_requests: 1000 }, at("2026-12-02T10:00:00Z")); // $1 + tiny
@@ -255,8 +265,13 @@ await test("budget: Cloudflare's numbers replace ours for the days it has comple
   assert.equal(s.cloudCost, null);
   assert.equal(s.reached, false);
   // Cloudflare: 3M rows written on the 2nd (ours said 1M)
-  u.noteCloud([{ day: "2026-12-02", m: { rows_written: 3e6, do_requests: 1100 } }], now);
-  s = u.status("paid", now);
+  u.noteCloud([{ day: "2026-12-02", m: { rows_written: 3e6, do_requests: 1100 } }]);
+  // RECONCILE_ENFORCE off (the default): recorded, not counted
+  const off = u.status("paid", now, false, false);
+  near(off.cost, off.ourCost, "ours counts");
+  assert.ok(off.cloudCost! > 5, "Cloudflare's reported");
+  assert.equal(off.reached, false, "no stop on Cloudflare's numbers yet");
+  s = u.status("paid", now, false, true);
   near(s.ourCost, 3 + 1000 * USAGE_PRICES.do_requests + 10 * USAGE_PRICES.requests, "ours, unchanged");
   near(s.cloudCost!, 5 + 1100 * USAGE_PRICES.do_requests + 10 * USAGE_PRICES.requests, "the 2nd by Cloudflare, the 3rd by us");
   assert.equal(s.cost, s.cloudCost, "the higher one");
@@ -265,13 +280,62 @@ await test("budget: Cloudflare's numbers replace ours for the days it has comple
   assert.equal(s.metrics[0].metric, "rows_written");
   near(s.metrics[0].amount, 5e6, "what costs most, as counted");
   // Cloudflare lower: ours counts
-  u.noteCloud([{ day: "2026-12-02", m: { rows_written: 0 } }], now);
-  s = u.status("paid", now);
+  u.noteCloud([{ day: "2026-12-02", m: { rows_written: 0 } }]);
+  s = u.status("paid", now, false, true);
   near(s.cloudCost!, 2 + 10 * USAGE_PRICES.requests, "zero rows on the 2nd by Cloudflare");
   near(s.cost, s.ourCost, "ours is higher");
   assert.equal(s.reached, false);
   // Another month: nothing of Cloudflare's yet
   assert.equal(u.status("paid", at("2027-01-01T01:00:00Z")).cloudCost, null);
+});
+
+await test("overrides (admin): a month's Cloudflare numbers set aside lift a stop they caused and aren't taken again; a forced budget holds whatever the gate", () => {
+  const u = usage();
+  u.add("shop", { requests: 10 }, at("2026-12-01T10:00:00Z"));
+  u.add("shop", { rows_written: 1e6 }, at("2026-12-02T10:00:00Z"));
+  assert.deepEqual(u.setCap(4), { cap: 4 });
+  const now = at("2026-12-03T12:00:00Z");
+  u.noteCloud([{ day: "2026-12-02", m: { rows_written: 9e6 } }]);
+  assert.equal(u.status("paid", now, false, true).reached, true, "$9 by Cloudflare, of $4");
+  u.ignoreCloud("2026-12");
+  let s = u.status("paid", now, false, true);
+  assert.equal(s.cloudCost, null, "set aside");
+  assert.equal(s.reached, false, "the stop is lifted");
+  assert.equal(u.noteCloud([{ day: "2026-12-02", m: { rows_written: 9e6 } }]), 0, "the next run doesn't bring them back");
+  assert.equal(u.status("paid", now, false, true).reached, false);
+  u.ignoreCloud("2026-12", false);
+  assert.equal(u.noteCloud([{ day: "2026-12-02", m: { rows_written: 9e6 } }]), 1, "taken again on request");
+  // A forced budget: above the default without the gate, kept while raising isn't allowed
+  assert.match(String((u.setCap(50, "paid", false) as any).error), /only be lowered/);
+  assert.deepEqual(u.setCap(50, "paid", false, true), { cap: 50 });
+  s = u.status("paid", now, false, true);
+  assert.equal(s.cap, 50);
+  assert.equal(s.reached, false, "$9 of $50");
+  assert.match(String((u.setCap(501, "paid", false, true) as any).error), /\$500/, "still at most $500");
+  // Set again without force: the gate applies again
+  assert.deepEqual(u.setCap(10, "paid", false), { cap: 10 });
+  assert.equal(u.capForced(), false);
+});
+
+await test("budgets founders lowered under #77 are cleared once (they have no field to raise them again); a budget set afterwards (admin API) stays", () => {
+  const db = new DatabaseSync(":memory:");
+  // A company DO as #77 left it: the founder lowered the budget to $5
+  db.exec("CREATE TABLE usage_setting (k TEXT PRIMARY KEY, v TEXT NOT NULL)");
+  db.exec("INSERT INTO usage_setting (k, v) VALUES ('cap_usd', '5')");
+  const u = new CompanyUsage(sqlShim(db));
+  assert.equal(u.capOf("paid"), 20, "back to the plan's budget");
+  assert.equal(u.status("paid", at("2026-12-03T12:00:00Z")).capSet, false);
+  assert.deepEqual(u.setCap(7), { cap: 7 });
+  assert.equal(new CompanyUsage(sqlShim(db)).capOf("paid"), 7, "kept by the next instance");
+});
+
+await test("days: one usage_day row per day, written once per report however many metrics", () => {
+  const db = new DatabaseSync(":memory:");
+  const u = new CompanyUsage(sqlShim(db));
+  u.add("shop", { requests: 1, cpu_ms: 2, do_requests: 3, rows_written: 4 }, at("2026-12-05T10:00:00Z"));
+  u.add("blog", { requests: 1 }, at("2026-12-05T11:00:00Z"));
+  assert.equal((db.prepare("SELECT COUNT(*) AS n FROM usage_day").get() as any).n, 1);
+  assert.deepEqual(u.days(["2026-12-05"])[0].m, { requests: 2, cpu_ms: 2, do_requests: 3, rows_written: 4 });
 });
 
 // ---------- RECONCILE_OK ----------
@@ -320,6 +384,14 @@ await test("raising (the admin API, CompanyDO.appSetBudget; founders have no fie
     assert.ok(html.includes("Usage this month: <strong>$0.00</strong> of $100") && !/<input|budget/i.test(html), html);
     // The AI hears it, and that nobody changes it from the chat
     assert.match(String((await c.apps.usageReport()).note), /The budget is \$100 a month, the plan's: neither the founder nor you can change it/);
+    // Never told by a run (no usage to reconcile): the raise holds as long
+    // as D1 has a recent successful run, and lapses when it hasn't
+    db.exec("DELETE FROM usage_reconcile_run WHERE id = 'new'");
+    assert.equal((await c.apps.usageStatus(true)).cap, 20, "the last successful run is 5 days old");
+    db.prepare("INSERT INTO usage_reconcile_run (id, trigger, started_at, finished_at, ok) VALUES ('partial', 'cron', ?, ?, 2)").run(new Date().toISOString(), new Date().toISOString());
+    assert.equal((await c.apps.usageStatus(true)).cap, 20, "a partial run doesn't count");
+    db.prepare("INSERT INTO usage_reconcile_run (id, trigger, started_at, finished_at, ok) VALUES ('new2', 'cron', ?, ?, 1)").run(new Date().toISOString(), new Date().toISOString());
+    assert.equal((await c.apps.usageStatus(true)).cap, 100, "a new run: the raise is back without the company being told");
     // RECONCILE_OK off again: back to the default at once
     c.workerEnv.RECONCILE_OK = "false";
     const s = await c.apps.usageStatus(true);
@@ -356,7 +428,7 @@ function scenario() {
   return objects;
 }
 
-async function runSetup(opts: { cap?: number } = {}) {
+async function runSetup(opts: { cap?: number; enforce?: boolean; failFor?: string } = {}) {
   const { d1, db } = fakeD1();
   db.prepare("INSERT INTO company (id, name) VALUES (?, ?)").run(C1, "Acme");
   db.prepare("INSERT INTO app_host_object (object_id, company_id, app, app_key, env, cls, name, created_at) VALUES ('aa01', ?, 'shop', 'shop', 'production', 'App', 'main', 'x')").run(C1);
@@ -366,6 +438,7 @@ async function runSetup(opts: { cap?: number } = {}) {
   db.prepare("INSERT INTO company_usage (company_id, month, app, metric, amount) VALUES ('c3', '2026-12', 'app', 'rows_written', 10)").run();
   const c = fakeCompany();
   c.workerEnv.DB = d1;
+  if (opts.enforce) c.workerEnv.RECONCILE_ENFORCE = "true";
   const told: string[] = [];
   (c.apps as any).o.onBudget = (kind: string) => told.push(kind);
   c.write("apps/shop/index.js", "export default { async fetch() { return new Response('hi') } }");
@@ -378,6 +451,7 @@ async function runSetup(opts: { cap?: number } = {}) {
   const sink = (cid: string) => ({
     appUsageCloud: async (input: any) => {
       (asked[cid] ||= []).push(JSON.parse(JSON.stringify(input)));
+      if (cid === opts.failFor) throw new Error("DO unreachable");
       return cid === C1 ? c.apps.usageCloud(input) : cid === "c3" ? { since: "2026-12-04", ours: input.days.map((day: string) => ({ day, m: day === "2026-12-08" ? { rows_written: 10 } : {} })), status: { cost: 0, ourCost: 0, cloudCost: null, cap: 20, reached: false } } : null;
     }
   });
@@ -426,11 +500,12 @@ await test("run: Cloudflare's numbers per object and day (pages keyed on objectI
     assert.equal(r.flagged![0].companyId, C1);
     assert.equal(r.flagged![0].month, "2026-12");
     assert.ok(r.flagged![0].cloud > 3 && r.flagged![0].ours < 1.01);
-    // The company DO counts Cloudflare's: the signal day (9M rows) not
+    // The company DO keeps Cloudflare's (the signal day's 9M rows not);
+    // RECONCILE_ENFORCE is off, so the budget still counts ours
     const s = await atTime(NOW, () => t.c.apps.usageStatus(true));
     assert.equal(s.cloudThrough, "2026-12-09");
     assert.ok(s.cloudCost! > 3 && s.cloudCost! < 4.1, `cloud ${s.cloudCost}`);
-    assert.equal(s.cost, s.cloudCost);
+    near(s.cost, s.ourCost, "recorded, not counted");
     // Recorded, and on the report
     const run = t.db.prepare("SELECT ok, trigger, companies, flagged, settled_through FROM usage_reconcile_run").get() as any;
     assert.deepEqual({ ...run }, { ok: 1, trigger: "test", companies: 2, flagged: 1, settled_through: "2026-12-09" });
@@ -442,7 +517,10 @@ await test("run: Cloudflare's numbers per object and day (pages keyed on objectI
     const before = t.db.prepare("SELECT COUNT(*) AS n FROM usage_drift").get() as any;
     const r2 = await atTime(NOW, () => reconcileUsage({ DB: t.d1, CF_ACCOUNT_ID: "acct" } as any, { gql: graphql("test-token", { endpoint: gqlServer.endpoint }), sink: t.sink, now: NOW, pageSize: 4 }));
     assert.equal(r2.ok, true, r2.error);
+    assert.equal(r2.from, "2026-12-07", "the next run redoes only the last 3 complete days and today");
+    assert.equal(t.asked[C1][1].settled.length, 3);
     assert.equal((t.db.prepare("SELECT COUNT(*) AS n FROM usage_drift").get() as any).n, before.n);
+    assert.equal(r2.flagged!.length, 1, "flags from the month's rows, earlier runs' too");
     const s2 = await atTime(NOW, () => t.c.apps.usageStatus(true));
     near(s2.cloudCost!, s.cloudCost!, "not added twice");
   } finally {
@@ -451,7 +529,7 @@ await test("run: Cloudflare's numbers per object and day (pages keyed on objectI
   }
 });
 
-await test("run: a company whose Cloudflare cost passes its budget is stopped like today (the owner told, the records say reached)", async () => {
+await test("run: no stop on Cloudflare's numbers while RECONCILE_ENFORCE is off; with it, a company whose Cloudflare cost passes its budget is stopped like today (the owner told, the records say reached); the admin's override lifts it", async () => {
   const gqlServer = await fakeGraphQL({ objects: scenario(), ns: "ns-apphost" });
   const t = await runSetup({ cap: 2 });
   try {
@@ -460,13 +538,36 @@ await test("run: a company whose Cloudflare cost passes its budget is stopped li
     assert.equal((await atTime(NOW, () => t.c.apps.record("shop", "production"))).budget, undefined);
     const r = await atTime(NOW, () => reconcileUsage({ DB: t.d1, CF_ACCOUNT_ID: "acct" } as any, { gql: graphql("test-token", { endpoint: gqlServer.endpoint }), sink: t.sink, now: NOW, pageSize: 4 }));
     assert.equal(r.ok, true, r.error);
-    const s = await atTime(NOW, () => t.c.apps.usageStatus());
+    const off = await atTime(NOW, () => t.c.apps.usageStatus(true));
+    assert.equal(off.reached, false, "RECONCILE_ENFORCE off: Cloudflare's $3 recorded, no stop");
+    assert.ok(off.cloudCost! > 3);
+    assert.deepEqual(t.told, []);
+    assert.equal((await atTime(NOW, () => t.c.apps.record("shop", "production"))).budget, undefined);
+    t.c.workerEnv.RECONCILE_ENFORCE = "true";
+    const s = await atTime(NOW, () => t.c.apps.usageStatus(true));
     assert.equal(s.reached, true, `$${s.cost.toFixed(2)} by Cloudflare's numbers, of $2`);
     assert.ok(t.told.includes("reached"), "the owner hears of it");
     assert.ok((await atTime(NOW, () => t.c.apps.record("shop", "production"))).budget, "no app code runs");
     // The panel: one red line with the cost counted, and paused
     const html = usageHTML(s);
     assert.ok(html.includes('<div class="use-line use-full">Usage this month: <strong>$3.00</strong> of $2.00</div>') && html.includes("Paused for this month"), html);
+    // A wrong stop: the admin sets the month's Cloudflare numbers aside
+    const lifted = await atTime(NOW, () => t.c.apps.ignoreCloud("2026-12"));
+    assert.equal(lifted.reached, false);
+    assert.equal(lifted.cloudCost, null);
+    assert.equal((await atTime(NOW, () => t.c.apps.record("shop", "production"))).budget, undefined, "app code runs again");
+    const again = await atTime(NOW, () => reconcileUsage({ DB: t.d1, CF_ACCOUNT_ID: "acct" } as any, { gql: graphql("test-token", { endpoint: gqlServer.endpoint }), sink: t.sink, now: NOW, pageSize: 4 }));
+    assert.equal(again.ok, true, again.error);
+    assert.equal((await atTime(NOW, () => t.c.apps.usageStatus(true))).reached, false, "the next run doesn't bring them back");
+    // ... or raises the budget whatever the gate (RECONCILE_OK is off here)
+    t.c.apps.ignoreCloud("2026-12", false);
+    await atTime(NOW, () => reconcileUsage({ DB: t.d1, CF_ACCOUNT_ID: "acct" } as any, { gql: graphql("test-token", { endpoint: gqlServer.endpoint }), sink: t.sink, now: NOW, from: "2026-12-01", pageSize: 4 }));
+    assert.equal((await atTime(NOW, () => t.c.apps.usageStatus(true))).reached, true, "taken again: stopped");
+    assert.match(String(((await atTime(NOW, () => t.c.apps.setBudget(30))) as any).error), /only be lowered/);
+    const forced = await atTime(NOW, () => t.c.apps.setBudget(30, true));
+    assert.ok(!("error" in forced), String((forced as any).error));
+    assert.equal((forced as any).status.cap, 30);
+    assert.equal((forced as any).status.reached, false);
   } finally {
     t.c.cleanup();
     await gqlServer.close();
@@ -503,6 +604,80 @@ await test("run: GraphQL errors or no setup record a failed run and tell no comp
   } finally {
     t.c.cleanup();
     await gqlServer.close();
+  }
+});
+
+await test("run: a company that can't be told makes the run partial (ok = 2): recorded, shown, not a recent reconciliation", async () => {
+  const gqlServer = await fakeGraphQL({ objects: scenario(), ns: "ns-apphost" });
+  const t = await runSetup({ failFor: "c3" });
+  try {
+    const r = await atTime(NOW, () => reconcileUsage({ DB: t.d1, CF_ACCOUNT_ID: "acct" } as any, { gql: graphql("test-token", { endpoint: gqlServer.endpoint }), sink: t.sink, now: NOW, pageSize: 4 }));
+    assert.equal(r.ok, false);
+    assert.equal(r.partial, true);
+    assert.equal(r.failed, 1);
+    assert.match(String(r.error), /1 of 2 companies couldn't be told/);
+    assert.equal((t.db.prepare("SELECT ok FROM usage_reconcile_run").get() as any).ok, 2);
+    assert.equal(await lastReconciledAt(t.d1), 0, "not fresh: raising stays off");
+    const report = await reconcileReport(t.d1, NOW);
+    assert.equal(report!.runs[0].partial, true);
+    // c1 was told all the same
+    assert.equal((await atTime(NOW, () => t.c.apps.usageStatus(true))).cloudThrough, "2026-12-09");
+  } finally {
+    t.c.cleanup();
+    await gqlServer.close();
+  }
+});
+
+await test("run: GraphQL 503s are tried again; the storage query failing doesn't fail the run; old rows are pruned after 90 days", async () => {
+  const gqlServer = await fakeGraphQL({ objects: scenario(), ns: "ns-apphost", storage: [{ day: "2026-12-09", bytes: 1e9 }] });
+  const t = await runSetup();
+  try {
+    t.db.exec("INSERT INTO usage_drift (company_id, day, metric, ours, cloud, settled, updated_at) VALUES ('c1', '2026-08-01', 'cost_usd', 1, 1, 1, 'x')");
+    t.db.exec("INSERT INTO usage_reconcile_run (id, trigger, started_at, ok) VALUES ('ancient', 'cron', '2026-08-01T07:00:00Z', 1)");
+    t.db.exec("INSERT INTO app_host_object (object_id, company_id, app, app_key, env, cls, name, created_at) VALUES ('old-gone', 'gone', 'a', 'a', 'production', 'App', 'main', '2026-08-01T00:00:00Z'), ('old-kept', 'c1', 'a', 'a', 'production', 'App', 'main', '2026-08-01T00:00:00Z')");
+    gqlServer.busyFor(2);
+    gqlServer.failStorage(true);
+    const calls = gqlServer.calls.length;
+    const r = await atTime(NOW, () => reconcileUsage({ DB: t.d1, CF_ACCOUNT_ID: "acct" } as any, { gql: graphql("test-token", { endpoint: gqlServer.endpoint, retryMs: [5, 5] }), sink: t.sink, now: NOW, pageSize: 4 }));
+    assert.equal(r.ok, true, r.error);
+    assert.ok(gqlServer.calls.length - calls > 2, "the 503s were asked again");
+    assert.equal(r.storage, null);
+    assert.match(String(r.storageError), /storage dataset unavailable/);
+    assert.equal((t.db.prepare("SELECT COUNT(*) AS n FROM usage_drift WHERE day < '2026-09-01'").get() as any).n, 0, "old drift pruned");
+    assert.equal((t.db.prepare("SELECT COUNT(*) AS n FROM usage_reconcile_run WHERE id = 'ancient'").get() as any).n, 0, "old run pruned");
+    assert.deepEqual((t.db.prepare("SELECT object_id FROM app_host_object WHERE created_at < '2026-09-01'").all() as any[]).map((x) => x.object_id), ["old-kept"], "only ids of deleted companies go");
+    // More 503s than retries: a failed run
+    gqlServer.busyFor(10);
+    const bad = await reconcileUsage({ DB: t.d1, CF_ACCOUNT_ID: "acct" } as any, { gql: graphql("test-token", { endpoint: gqlServer.endpoint, retryMs: [1] }), sink: t.sink, now: NOW });
+    assert.equal(bad.ok, false);
+    assert.match(String(bad.error), /HTTP 503/);
+  } finally {
+    t.c.cleanup();
+    await gqlServer.close();
+  }
+});
+
+await test("AppHost: once idle it reports at once, with no timer left pending (a pending setTimeout keeps a Durable Object billed); while busy it batches", async () => {
+  const c = fakeCompany();
+  try {
+    c.write("apps/shop/index.js", 'import { DurableObject } from "cloudflare:workers";\nexport class App extends DurableObject { async fetch() { return new Response("ok") } }');
+    assert.ok(!(await c.apps.deploy({ name: "shop", goLive: true }, "acme")).error);
+    const month = new Date().toISOString().slice(0, 7);
+    const requests = () => c.apps.usage.rows(month).filter((r) => r.app === "shop" && r.metric === "do_requests").reduce((n, r) => n + r.amount, 0);
+    const before = requests();
+    const r = await c.apps.serve("shop", "production", new Request("https://shop--acme.openpolsia.com/"));
+    assert.equal(await r.response.text(), "ok");
+    const host: any = c.hosts.hosts.get("c1:shop:production:App:main");
+    // A first report goes at once; nothing waits on a timer
+    await new Promise((res) => setTimeout(res, 20));
+    assert.equal(host.logTimer, null, "no pending timer after the request");
+    assert.ok(requests() > before, "counted in the company DO without waiting");
+    // A second request within idleFlushGapMs: one short timer (at most 2 s), not 10 s
+    await c.apps.serve("shop", "production", new Request("https://shop--acme.openpolsia.com/"));
+    assert.ok(host.logTimer, "a short timer, the gap after the last report");
+    assert.ok(host.lastFlushAt > 0);
+  } finally {
+    c.cleanup();
   }
 });
 

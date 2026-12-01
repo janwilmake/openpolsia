@@ -54,7 +54,8 @@
         "CF_OAUTH_CLIENT_ID": "0d2e4c001f426931331326c40de5ee5c",
         "CF_OAUTH_PUBLIC": "false",
         "STRIPE_CONNECT_LIVE": "true",
-        "RECONCILE_OK": "false"
+        "RECONCILE_OK": "false",
+        "RECONCILE_ENFORCE": "false"
       },
       "triggers": {
         "crons": ["0 7 * * *", "15 * * * *", "*/15 * * * *"]

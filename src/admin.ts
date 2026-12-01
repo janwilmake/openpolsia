@@ -571,12 +571,20 @@ export async function handleAdmin(request: Request, env: Env, auth: Auth, url: U
       return r.ok ? r.json() : null;
     };
 
-    // POST /admin/api/company/:id/usage/budget {usd}: the apps' monthly
-    // budget (founders have no field for it). Lower than the plan's default,
-    // or up to $500 for a paid company while raising is allowed
-    // (RECONCILE_OK and a recent reconciliation, usage.ts raiseAllowed).
+    // POST /admin/api/company/:id/usage/budget {usd, force?}: the apps'
+    // monthly budget (founders have no field for it). Lower than the plan's
+    // default, or up to $500 for a paid company while raising is allowed
+    // (RECONCILE_OK and a recent reconciliation, usage.ts raiseAllowed);
+    // force: true sets it up to $500 whatever the gate says (an override)
     if (sub === "/usage/budget" && method === "POST") {
-      const out = await (stub as unknown as { appSetBudget(v: unknown): Promise<{ usage: unknown } | { error: string }> }).appSetBudget(body?.usd);
+      const out = await (stub as unknown as { appSetBudget(v: unknown, force: boolean): Promise<{ usage: unknown } | { error: string }> }).appSetBudget(body?.usd, body?.force === true);
+      return json(out, "error" in out ? 400 : 200);
+    }
+    // POST /admin/api/company/:id/usage/cloud {month: "YYYY-MM", ignore?: true|false}:
+    // set a month's Cloudflare numbers aside for this company (deleted and
+    // not taken again, e.g. after a wrong stop), or take them again
+    if (sub === "/usage/cloud" && method === "POST") {
+      const out = await (stub as unknown as { appIgnoreCloud(m: string, ignore: boolean): Promise<{ usage: unknown } | { error: string }> }).appIgnoreCloud(String(body?.month || ""), body?.ignore !== false);
       return json(out, "error" in out ? 400 : 200);
     }
 

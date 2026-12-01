@@ -248,7 +248,7 @@ export class CompanyDO extends DurableObject<Env> {
 
   /** Reconciliation (usage-reconcile.ts): Cloudflare's numbers for the
    *  complete days; the answer has ours for the days asked. */
-  async appUsageCloud(input: { at?: string; settled?: unknown; days?: unknown }): Promise<CloudAnswer | null> {
+  async appUsageCloud(input: { settled?: unknown; days?: unknown }): Promise<CloudAnswer | null> {
     if (!this.hasApps()) return null;
     await this.ensureInit();
     return this.apps.usageCloud(input || {});
@@ -257,13 +257,24 @@ export class CompanyDO extends DurableObject<Env> {
   /** The apps' monthly budget, set from the admin API only (founders have no
    *  field for it): lower than the plan's default, or above it up to $500
    *  for a paid company while raising is allowed (usage.ts raiseAllowed). */
-  async appSetBudget(value: unknown): Promise<{ usage: UsageStatus } | { error: string }> {
+  async appSetBudget(value: unknown, force = false): Promise<{ usage: UsageStatus } | { error: string }> {
     if (!this.hasApps()) return { error: "This company has no apps." };
     await this.ensureInit();
-    const out = await this.apps.setBudget(value);
+    const out = await this.apps.setBudget(value, force === true);
     if ("error" in out) return out;
     this.notifySSE("update", { type: "app" });
     return { usage: out.status };
+  }
+
+  /** The admin's override of reconciliation: a month's Cloudflare numbers
+   *  set aside (ignore) or taken again. */
+  async appIgnoreCloud(month: string, ignore = true): Promise<{ usage: UsageStatus } | { error: string }> {
+    if (!this.hasApps()) return { error: "This company has no apps." };
+    if (!/^\d{4}-\d{2}$/.test(String(month))) return { error: "month must be YYYY-MM" };
+    await this.ensureInit();
+    const usage = await this.apps.ignoreCloud(String(month), ignore !== false);
+    this.notifySSE("update", { type: "app" });
+    return { usage };
   }
 
   /** An object's database size. */
@@ -1533,7 +1544,8 @@ export class CompanyDO extends DurableObject<Env> {
     // What the founder sees next: the plan's budget is fixed (no field)
     const next = `It starts again on ${resets}. Your dashboard shows what costs most.`;
     // Counted with Cloudflare's own numbers, which were higher than ours
-    const cloud = s.cloudCost !== null && s.cloudCost > s.ourCost
+    // (only while it counts: RECONCILE_ENFORCE)
+    const cloud = s.cloudCost !== null && s.cost > s.ourCost
       ? ` This uses Cloudflare's own measurement of your app databases (through ${new Date(s.cloudThrough + "T00:00:00Z").toLocaleDateString("en-GB", { day: "numeric", month: "long", timeZone: "UTC" })}), which came out higher than OpenPolsia's count (${usd(s.ourCost)}).`
       : "";
     const [title, line] =
