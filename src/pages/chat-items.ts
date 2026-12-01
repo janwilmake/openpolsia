@@ -12,6 +12,13 @@
 // The labels never say what kind of app it is (a site, an app, an app with
 // a database): the founder doesn't need that.
 //
+// A deletion (trash.ts) is one line, "Deleted app shop · Undo", in place of
+// the item of a delete tool (deleteApp, deleteRepo, deleteDocuments) once
+// its result came; other tools that put something in the trash (bash's
+// files, a Git restore, an undo) get the line after their item. Undo is
+// chatUndo (trash-box.ts, the dashboard); without it (the Tasks page) the
+// line has no button.
+//
 // CHAT_ITEMS_SCRIPT is plain ES5 for the browser (the dashboard's chat and
 // the Tasks page); it needs renderMarkdown only for text, not for the tool
 // items. It also has chatFollower: follow the bottom of the list only while
@@ -73,6 +80,9 @@ export const CHAT_ITEMS_CSS = String.raw`
       color: #333;
     }
     .chat-tool-wait { margin-top: 6px; color: #888; font-style: italic; }
+    .chat-trash { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin: 0 0 8px; font: 13px -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif; color: #555; }
+    .chat-trash button { border: none; background: none; padding: 0; color: #2980b9; cursor: pointer; font: inherit; text-decoration: underline; }
+    .chat-trash .chat-trash-error { color: #c0392b; }
     /* "New messages": the reader scrolled up while more came in (chatFollower) */
     .chat-jump {
       position: absolute;
@@ -92,6 +102,8 @@ export const CHAT_ITEMS_CSS = String.raw`
     .chat-jump[hidden] { display: none; }
     @media (prefers-color-scheme: dark) {
       .chat-tool { background: #1c1f24; border-color: #333; }
+      .chat-trash { color: #aaa; }
+      .chat-trash button { color: #6cb4f0; }
       .chat-jump { background: #2a2a2a; color: #eee; border-color: #444; }
       .chat-tool > summary { color: #ddd; }
       .chat-tool-body { background: #15171a; border-top-color: #333; }
@@ -241,6 +253,7 @@ export const CHAT_ITEMS_SCRIPT = String.raw`
       proposeCard: ['Ask you', 'title'], decideCard: ['Decide on a card'], listCards: ['Look at the cards'],
       requestSecret: ['Ask you for a key', 'name'], listSecrets: ['Look at the keys'], updateCompany: ['Update the company details'],
       createRepo: ['Make a Git repo', 'name'], commitFolder: ['Save a version of', 'repo'], repoHistory: ['Look at the history'], restoreFromRepo: ['Restore files'], repoCloneLink: ['Make a clone link'],
+      deleteRepo: ['Delete the repo', 'repo'], deleteDocuments: ['Delete documents', 'folder'], restoreFromTrash: ['Restore from the trash'], listTrash: ['Look at the trash'],
       setupPayments: ['Set up payments'], stripeStatus: ['Check payments'], stripeEvents: ['Check payment events'], stripeBranding: ['Brand the checkout'], stripeTestEvent: ['Test a payment']
     };
     function chatToolLabel(tool, input) {
@@ -279,10 +292,32 @@ export const CHAT_ITEMS_SCRIPT = String.raw`
       return !!result && typeof result === 'object' && !(result instanceof Array) && typeof result.error === 'string';
     }
 
+    /** Trash ids undone from this page: id -> what came back */
+    var CHAT_UNDONE = {};
+    var CHAT_TRASH_TOOLS = { deleteApp: 1, deleteRepo: 1, deleteDocuments: 1 };
+    /** The "Deleted X · Undo" lines of a tool item's result ('' for none). */
+    function chatTrashLines(it) {
+      var r = it.done && it.result && typeof it.result === 'object' ? it.result : null;
+      var list = r && r.trashed instanceof Array ? r.trashed : [];
+      var html = '';
+      for (var i = 0; i < list.length; i++) {
+        var t = list[i] || {};
+        if (typeof t.id !== 'string' || typeof t.line !== 'string') continue;
+        var undo = CHAT_UNDONE[t.id] !== undefined
+          ? '<span>' + chatEsc(CHAT_UNDONE[t.id]) + '</span>'
+          : typeof chatUndo === 'function' ? '<button type="button" data-trash-id="' + chatEsc(t.id) + '" onclick="chatUndo(this)">Undo</button>' : '';
+        html += '<div class="chat-trash"><span>' + chatEsc(t.line) + '</span>' + (undo ? '<span>·</span>' + undo : '') + '</div>';
+      }
+      return html;
+    }
+
     /** One tool item. running: the item's own run is still going (the page
      *  knows which runs run), so a call without a result is waited for
-     *  (spinner); otherwise it stopped before it. */
+     *  (spinner); otherwise it stopped before it. A deletion is one line
+     *  (chatTrashLines). */
     function chatToolHTML(it, running) {
+      var trash = chatTrashLines(it);
+      if (trash && CHAT_TRASH_TOOLS[it.tool]) return trash;
       var state = it.done ? (chatToolFailed(it.result) ? 'failed' : 'done') : running ? 'pending' : 'stopped';
       var icon = state === 'pending' ? '<span class="chat-spin" aria-hidden="true"></span>' : state === 'failed' ? '!' : state === 'stopped' ? '–' : '✓';
       var note = state === 'pending' ? 'working' : state === 'failed' ? "didn't work" : state === 'stopped' ? 'stopped' : '';
@@ -296,6 +331,6 @@ export const CHAT_ITEMS_SCRIPT = String.raw`
         + (CHAT_TOOL_OPEN[it.key] ? ' open' : '') + ' ontoggle="chatToolToggle(this)">'
         + '<summary><span class="chat-tool-state">' + icon + '</span><span class="chat-tool-label">' + chatEsc(chatToolLabel(it.tool, it.input)) + '</span>'
         + (note ? '<span class="chat-tool-note">' + note + '</span>' : '') + '</summary>'
-        + '<div class="chat-tool-body">' + body + '</div></details>';
+        + '<div class="chat-tool-body">' + body + '</div></details>' + trash;
     }
 `;

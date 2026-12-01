@@ -1033,9 +1033,9 @@ await test("owner: Delete repository, only with its name typed; gone everywhere 
     );
   const card = (id: string, kind: string, repo: string) =>
     sql.exec("INSERT INTO card (id, kind, title, payload, status, created_at) VALUES (?, ?, 't', ?, 'pending', '2026-11-30')", id, kind, JSON.stringify({ repo }));
-  card("k1", "restore", "open");
-  card("k2", "clone_link", "open");
-  card("k3", "restore", "secret");
+  card("k1", "clone_link", "open");
+  card("k2", "decision", "open");
+  card("k3", "clone_link", "secret");
   // The public repo in use: a proxy read token, its history and a file in memory
   upstream = () => advert();
   assert.equal((await handleReposHost(req("/open/info/refs?service=git-upload-pack"), env, host)).status, 200);
@@ -1078,15 +1078,15 @@ await test("owner: Delete repository, only with its name typed; gone everywhere 
   assert.ok(!(await (await handleReposHost(req("/", { headers: { Cookie: cookie } }), env, host)).text()).includes('href="/open"'), "not listed");
   assert.equal([...sql.exec("SELECT 1 FROM repo_proxy_token WHERE artifact_name = 'c1--open'")].length, 0, "its proxy tokens are gone");
   const status = (id: string) => ([...sql.exec("SELECT status FROM card WHERE id = ?", id)][0] as any).status;
-  assert.deepEqual([status("k1"), status("k2"), status("k3")], ["rejected", "rejected", "pending"], "its waiting cards close; others stay");
+  assert.deepEqual([status("k1"), status("k2"), status("k3")], ["rejected", "pending", "pending"], "its waiting clone-link cards close; others stay");
   assert.equal((await post("/_/api/open/delete", { confirmName: "open" })).status, 404, "a second delete: not found");
   // Its history isn't served from memory to a new repo with the same name
   sql.exec("INSERT INTO repo (name, artifact_name, folder, remote, created_at, last_commit, files, public) VALUES ('open', 'c1--open', '', '', '2026-11-30', ?, '{}', 1)", "b".repeat(40));
   await handleReposHost(req("/open"), env, host);
   assert.equal(fa.calls.log, logs + 1, "history read again");
 
-  // The AI can't delete repos
-  assert.ok(!Object.keys(repoTools(ctx) as any).some((k) => /delete|remove/i.test(k)), "no tool for it");
+  // The AI deletes repos only into the trash (scripts/trash-test.ts)
+  assert.deepEqual(Object.keys(repoTools(ctx) as any).filter((k) => /delete|remove/i.test(k)), ["deleteRepo"], "its one delete tool");
 });
 
 // The admin API's write guard (admin-guard.ts): the same kind of rule as the

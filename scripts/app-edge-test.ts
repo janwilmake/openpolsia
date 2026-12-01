@@ -16,7 +16,7 @@ import { readAppLogs } from "../src/app-logs";
 import { WRAPPER_MODULE } from "../src/app-runtime";
 import { saveSecret } from "../src/secrets";
 import { AnalyticsBuffer, ensureAnalytics, analyticsSummary } from "../src/analytics";
-import { fakeCompany, fakeLoader, edgeControlOf } from "./app-fakes";
+import { fakeCompany, fakeLoader, edgeControlOf, deleteForGood } from "./app-fakes";
 import { EDGE_CPU_MS, USAGE_CAPS, USAGE_PRICES, CPU_CHARGE_MAX_MS } from "../src/usage";
 
 let passed = 0;
@@ -191,7 +191,7 @@ await test("deploy, promote, rollback, turn-off and delete reach visitors within
     assert.match(await off.text(), /App turned off/);
     t.c.apps.setDisabled("shop", false);
     assert.equal((await t.afterChange("shop")).status, 200, "back on");
-    t.c.apps.deleteFromCard({ app: "shop" });
+    await deleteForGood(t.c, "shop");
     const gone = await t.afterChange("shop");
     // A quiet spell longer than blockMs: the request waits for the check
     await t.deploy("shop", { "index.html": "again" });

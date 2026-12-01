@@ -9,6 +9,7 @@ import { sidePanelHTML, SIDE_PANEL_CSS, SIDE_PANEL_SCRIPT } from "./side-panel";
 import { secretsHTML, SECRETS_CSS, SECRETS_SCRIPT } from "./secrets-card";
 import { paymentsHTML, PAYMENTS_CSS, PAYMENTS_SCRIPT } from "./payments-panel";
 import { usageHTML, USAGE_CSS, USAGE_SCRIPT } from "./usage-panel";
+import { trashBoxHTML, TRASH_CSS, TRASH_SCRIPT } from "./trash-box";
 
 const NEEDS_YOU_EMPTY = `<div class="section needs-you needs-you-empty"><h3>Needs you</h3><div class="section-item pane-empty">Nothing needs you right now. When the AI prepares a post, an email reply or a decision for you, it shows up here.</div></div>`;
 
@@ -158,6 +159,7 @@ export function dashboardHTML(
       <div class="mid-box" id="repo-link-box" hidden></div>
       <div class="mid-box" id="needs-you-box">${needsYouBoxHTML(companyData.cards)}</div>
       <div class="mid-box" id="email-box">${emailBoxHTML(companyData.emails, selectedCompany.id)}</div>
+      <div class="mid-box" id="trash-box">${trashBoxHTML(companyData.trash)}</div>
     </main>
     <section class="apps-col" id="apps-col" aria-label="Apps">
       <div class="mid-box" id="business-box">
@@ -656,6 +658,7 @@ ${CHAT_ITEMS_CSS}
 ${NEEDS_YOU_CSS}
 ${REPOS_CSS}
 ${SECRETS_CSS}
+${TRASH_CSS}
 ${PAYMENTS_CSS}
 ${USAGE_CSS}
 ${APPS_CSS}
@@ -1278,6 +1281,8 @@ ${APPS_SCRIPT}
 ${EMAIL_BOX_SCRIPT}
     // --- Git repo cards (restore, customer clone link) ---
 ${REPOS_SCRIPT}
+    // --- The trash (trash-box.ts): Restore, Delete now, Undo in the chat ---
+${TRASH_SCRIPT}
     // --- Secrets (API keys for the AI's bash) ---
 ${SECRETS_SCRIPT}
     // --- Payments (payments-panel.ts) ---
@@ -1304,6 +1309,8 @@ ${SIDE_PANEL_SCRIPT}
           var cardState = saveCardState(el);
           document.getElementById('needs-you-box').innerHTML = renderNeedsYouBox(data.cards);
           document.getElementById('email-box').innerHTML = renderEmailBox(data.emails, COMPANY_ID);
+          var trashBox = document.getElementById('trash-box');
+          if (trashBox) trashBox.innerHTML = renderTrashBox(data.trash);
           restoreCardState(cardState);
 
           if (APPS_STATE && cards) {

@@ -1,6 +1,7 @@
 import { DurableObject } from "cloudflare:workers";
 import type { Env } from "./types";
-import { runOperator, executeOperatorTask, errorTurn, type OperatorContext, PAID_MODEL, FREE_MODEL } from "./llm-operator";
+import { runOperator, executeOperatorTask, errorTurn, companyTrash, type OperatorContext, PAID_MODEL, FREE_MODEL } from "./llm-operator";
+import { TRASH_SQL, listTrash, type CompanyTrash } from "./trash";
 import { CHAT_INDEX_SQL, ChatTurnLock, chatRowsById, TURN_LOCK_MS, chatAt, chatLast, chatPage, listRow, runningRuns, settleRunning } from "./chat-log";
 
 /** An email from the founder to the company (inbound-mail.ts) */
@@ -429,6 +430,8 @@ export class CompanyDO extends DurableObject<Env> {
     sql.exec(NET_LOG_TABLE_SQL);
     // Document revisions (triggers), so bash notices changes made elsewhere
     sql.exec(DOC_REV_SQL);
+    // What the AI deleted, kept for 7 days (trash.ts)
+    sql.exec(TRASH_SQL);
     // (Dropped on 30 Nov 2026: the tables site_day, site_visitor, site_ref,
     // site_migration, lead and signup_ip; the columns task.assigned_to and
     // company_secret.hosts.)
@@ -457,6 +460,8 @@ export class CompanyDO extends DurableObject<Env> {
       ["task", "scope", "TEXT"],
       // The last run's model, tokens and cost (JSON), for the admin API
       ["task", "run_usage", "TEXT"],
+      // The delete budget it shares with the run that made it (trash.ts)
+      ["task", "delete_budget", "TEXT"],
       ...REPO_COLUMN_MIGRATIONS,
     ];
     for (const [table, col, def] of migrations) {
@@ -487,9 +492,16 @@ export class CompanyDO extends DurableObject<Env> {
 
     // Recover from interrupted deploys: reset stuck in_progress tasks and reschedule alarm
     sql.exec("UPDATE task SET status = 'todo' WHERE status = 'in_progress'");
-    // Founder-only cards (payload._action: apps, Git restores and clone
-    // links) interrupted by the restart can be approved again
+    // Founder-only cards (payload._action: app restore points, clone links,
+    // live payments) interrupted by the restart can be approved again
     resetInterruptedActionCards(sql);
+    // Cards that only approved a deletion, a promotion or a Git restore are
+    // gone: the AI does these itself now (deleting goes to the trash)
+    sql.exec(
+      "UPDATE card SET status = 'rejected', decided_at = ?, result = ? WHERE status IN ('pending', 'sending') AND json_valid(payload) AND json_extract(payload, '$._action') IN ('delete_app', 'promote_app', 'repo_restore')",
+      new Date().toISOString(),
+      "Not needed anymore: the AI does this itself now (a deletion can be undone for 7 days)."
+    );
     // A reply that was being sent when the object restarted: back to the
     // founder (the email table shows whether it went out)
     sql.exec(
@@ -531,6 +543,10 @@ export class CompanyDO extends DurableObject<Env> {
     if (this.inAlarm) return;
     const cron = earlierAlarm(await this.ctx.storage.getAlarm(), this.apps.nextCronAt());
     if (cron !== null) await this.ctx.storage.setAlarm(cron);
+    // ... or for the next purge of the trash
+    const purge = this.nextPurgeAt();
+    const purgeAlarm = purge === null ? null : earlierAlarm(await this.ctx.storage.getAlarm(), Math.max(purge, Date.now() + 1000));
+    if (purgeAlarm !== null) await this.ctx.storage.setAlarm(purgeAlarm);
   }
 
   async fetch(request: Request): Promise<Response> {
@@ -552,6 +568,9 @@ export class CompanyDO extends DurableObject<Env> {
 
     // DELETE /destroy — wipe all DO data
     if (url.pathname === "/destroy" && request.method === "DELETE") {
+      // What is in the trash goes first (apps' objects and repos live
+      // outside this DO)
+      await (await this.trash()).purgeAll();
       sql.exec("DELETE FROM document");
       sql.exec("DELETE FROM task");
       sql.exec("DELETE FROM chat_message");
@@ -911,7 +930,9 @@ export class CompanyDO extends DurableObject<Env> {
       const companyId = request.headers.get("x-company-id") || ((await this.ctx.storage.get("companyId")) as string) || "";
       const files = companyId ? await this.filesForDashboard(companyId, apps.filter((a) => a.production && !a.disabled).map((a) => a.name)) : null;
       const usage = await this.apps.usageStatus().catch(() => null);
-      return Response.json({ documents, tasks, chat, emails, logs, cards, repos, apps, signups, secrets, files, usage });
+      // What the AI deleted (restorable for 7 days)
+      const trash = listTrash(sql);
+      return Response.json({ documents, tasks, chat, emails, logs, cards, repos, apps, signups, secrets, files, usage, trash });
     }
 
     // --- Secrets (see secrets.ts): the owner adds, replaces and deletes
@@ -991,12 +1012,26 @@ export class CompanyDO extends DurableObject<Env> {
       }
       if (out.card.kind === "email_reply") this.notifySSE("update", { type: "email" });
       this.notifySSE("update", { type: "card" });
-      // A restore changed documents
-      if (String(out.card.kind) === "restore") this.notifySSE("update", { type: "document" });
       // The AI acts on the founder's decision in a follow-up task
       if (out.followUp) await this.addTask(out.followUp.title, out.followUp.description);
       // reply: for the founder's browser only (a clone link), never stored
       return Response.json({ card: out.card, ...(out.reply || {}) });
+    }
+
+    // --- The trash (trash.ts): the owner restores what the AI deleted
+    // ("Undo" in the chat, the Trash box), or deletes it for good now ---
+    if (url.pathname === "/trash" && request.method === "GET") {
+      return Response.json({ trash: listTrash(sql) });
+    }
+    const trashMatch = url.pathname.match(/^\/trash\/([0-9a-f-]{36})(\/restore)?$/);
+    if (trashMatch && ((trashMatch[2] && request.method === "POST") || (!trashMatch[2] && request.method === "DELETE"))) {
+      const trash = await this.trash(request);
+      const out = trashMatch[2] ? await trash.restore(trashMatch[1]) : await trash.purge(trashMatch[1]);
+      if ("error" in out) return Response.json(out, { status: 400 });
+      // One refresh covers it (the dashboard reloads everything); files too
+      this.onTaskData("files");
+      this.notifySSE("update", { type: "trash" });
+      return Response.json(out);
     }
 
     // --- Git repos (see repos.ts): the AI creates and commits; the owner
@@ -1306,6 +1341,22 @@ export class CompanyDO extends DurableObject<Env> {
       companyName: request.headers.get("x-company-name") || ((await this.ctx.storage.get("companyName")) as string) || undefined,
       authSecret: this.env.BETTER_AUTH_SECRET
     };
+  }
+
+  /** The company's trash with every kind's handler (trash.ts). */
+  private async trash(request?: Request): Promise<CompanyTrash> {
+    const companyId = request?.headers.get("x-company-id") || ((await this.ctx.storage.get("companyId")) as string) || this.ctx.id.toString();
+    const slug = request ? await this.slug(request) : ((await this.ctx.storage.get("companySlug")) as string) || "unknown";
+    const repo: RepoCtx = {
+      sql: this.ctx.storage.sql,
+      db: this.env.DB,
+      artifacts: this.env.ARTIFACTS,
+      companyId,
+      companySlug: slug,
+      paidSubscriber: (await this.apps.tier()) === "paid",
+      authSecret: this.env.BETTER_AUTH_SECRET
+    };
+    return companyTrash({ sql: this.ctx.storage.sql, env: this.env, companyId, apps: this.apps, repo, slug: () => slug });
   }
 
   private async slug(request: Request): Promise<string> {
@@ -1769,8 +1820,21 @@ export class CompanyDO extends DurableObject<Env> {
     }
     const cronAt = this.apps.nextCronAt();
     if (cronAt !== null && (at === null || cronAt < at)) at = cronAt;
+    // ... or the next purge of the trash
+    const purgeAt = this.nextPurgeAt();
+    if (purgeAt !== null && (at === null || purgeAt < at)) at = Math.max(purgeAt, Date.now() + 1000);
     const want = earlierAlarm(await this.ctx.storage.getAlarm(), at);
     if (want !== null) await this.ctx.storage.setAlarm(want);
+  }
+
+  /** When the next item in the trash is due to be deleted for good (ms), or null. */
+  private nextPurgeAt(): number | null {
+    try {
+      const r = [...this.ctx.storage.sql.exec("SELECT MIN(purge_at) AS at FROM trash")][0] as { at: string | null } | undefined;
+      return r?.at ? Date.parse(r.at) : null;
+    } catch {
+      return null;
+    }
   }
 
   /** Crons of worker apps run like routines: only while the company has an
@@ -1801,7 +1865,8 @@ export class CompanyDO extends DurableObject<Env> {
   private onTaskData(type: string) {
     if (type === "files") this.filesCache = null;
     this.notifySSE("update", { type });
-    if (type === "task") this.ensureAlarm().catch((e) => console.error("ensureAlarm failed", String(e).slice(0, 200)));
+    // A new task, or something deleted into the trash (its purge)
+    if (type === "task" || type === "trash") this.ensureAlarm().catch((e) => console.error("ensureAlarm failed", String(e).slice(0, 200)));
   }
 
   async alarm() {
@@ -1836,6 +1901,18 @@ export class CompanyDO extends DurableObject<Env> {
     // Founder emails still waiting: answered now, and their alarm comes back
     if (((await this.ctx.storage.get("founderEmailQueue")) as unknown[] | undefined)?.length) this.ctx.waitUntil(this.drainFounderEmails());
     await this.keepFounderEmailAlarm();
+    // The trash: what is past its 7 days is deleted for good, and the alarm
+    // comes back for the next one (trash.ts)
+    this.ctx.waitUntil(
+      (async () => {
+        const purgeAt = this.nextPurgeAt();
+        if (purgeAt !== null && purgeAt <= Date.now() && (await (await this.trash()).purgeDue())) {
+          this.onTaskData("files");
+        }
+        const next = earlierAlarm(await this.ctx.storage.getAlarm(), this.nextPurgeAt());
+        if (next !== null) await this.ctx.storage.setAlarm(Math.max(next, Date.now() + 1000));
+      })().catch((e) => console.error("trash purge failed", String(e).slice(0, 200)))
+    );
     // The apps' usage to D1 and back (at most every few minutes)
     this.ctx.waitUntil(this.apps.mirrorUsageNow().catch((e) => console.error("usage mirror failed", String(e).slice(0, 200))));
     // Objects still to stop after the budget was reached (in batches)
@@ -1982,6 +2059,8 @@ export class CompanyDO extends DurableObject<Env> {
       subscriptionActive: support || subscriptionActive || taskCreditsRemaining > 0,
       paidSubscriber: subscriptionActive,
       setupTask: task.setup === 1,
+      // The delete budget of the run that made this task (trash.ts)
+      deleteBudgetId: task.delete_budget || undefined,
       // The customer email routine reads untrusted mail: only mail tools.
       // A support task: the mode it was made with (read: admin_read)
       toolScope: privilege

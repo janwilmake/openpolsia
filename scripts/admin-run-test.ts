@@ -24,6 +24,7 @@ import { MockLanguageModelV3 } from "ai/test";
 import { toolNamesFor, scopedTools, TOOL_SCOPES, executeOperatorTask, type OperatorContext } from "../src/llm-operator";
 import { APP_WRITE_TOOLS } from "../src/apps";
 import { REPO_WRITE_TOOLS } from "../src/repos";
+import { TRASH_WRITE_TOOLS } from "../src/trash";
 import { adminChatTurn, buildChatHistory, parseAdminChat, taskLog, cutResult } from "../src/admin-run";
 import { handleAdmin } from "../src/admin";
 import { adminWriteRefusal } from "../src/admin-guard";
@@ -153,19 +154,19 @@ async function main() {
   console.log("read scope (admin_read)");
   const READ = [
     "appLogs", "appScriptRuns", "appUsage", "checkDomain", "getAnalytics", "listApps", "listCards", "listMail", "listSecrets", "listTasks",
-    "queryAppDb", "readFile", "readMail", "repoHistory", "testApp", "webFetch", "webSearch", "stripeStatus", "stripeEvents"
+    "queryAppDb", "readFile", "readMail", "repoHistory", "testApp", "webFetch", "webSearch", "stripeStatus", "stripeEvents", "listTrash"
   ];
   // Everything else: writes, sends, deploys, deletes, cards, company changes,
   // bash
   const NOT_READ = [
     "writeFile", "justBash", "createTask", "editTask", "sendMail", "sendMessage", "proposeCard", "draftReply", "markNoReply",
-    "decideCard", "updateCompany", "generateImage", "requestSecret", "setupPayments", "stripeTestEvent", "stripeBranding", ...APP_WRITE_TOOLS, ...REPO_WRITE_TOOLS
+    "decideCard", "updateCompany", "generateImage", "requestSecret", "setupPayments", "stripeTestEvent", "stripeBranding", ...APP_WRITE_TOOLS, ...REPO_WRITE_TOOLS, ...TRASH_WRITE_TOOLS
   ];
   const readTools = toolNamesFor("admin_read");
   const allTools = toolNamesFor();
   ok(eq(readTools, [...READ].sort()), "admin_read is exactly the read tools", readTools);
   ok(readTools.every((t) => !NOT_READ.includes(t)), "no write, send, deploy, delete or card tool in admin_read");
-  for (const t of ["deployApp", "promoteApp", "rollbackApp", "deleteApp", "sendMail", "writeFile", "justBash", "proposeCard", "createTask", "updateCompany", "commitFolder"]) {
+  for (const t of ["deployApp", "promoteApp", "rollbackApp", "deleteApp", "deleteRepo", "deleteDocuments", "restoreFromTrash", "sendMail", "writeFile", "justBash", "proposeCard", "createTask", "updateCompany", "commitFolder"]) {
     ok(!readTools.includes(t), `admin_read has no ${t}`);
   }
   const unclassified = allTools.filter((t) => !READ.includes(t) && !NOT_READ.includes(t));

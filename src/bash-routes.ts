@@ -32,7 +32,8 @@ import { DocsSandbox, type DocStore, type FolderLimit, type SavedFile } from "./
 import { secretNames, secretsVersion, secretValues, maskValues, recordSecretUse } from "./secrets";
 import { reserveDailyLimit } from "./caps";
 import { handleImageTransform, IMAGE_TRANSFORM_PATH } from "./image-transform";
-import { handleFilesApi, FILES_API_PATH } from "./files";
+import { handleFilesApi, FILES_API_PATH, trashedFileName } from "./files";
+import { addTrash, type Trashed } from "./trash";
 import { forwardToApp } from "./app-edge";
 import { parseAppHost, resolveAppHost, MAIN_APP, MAX_APP_BYTES_PAID, MAX_APP_FILES, MAX_MAIN_APP_BYTES, MAX_MAIN_APP_FILES, type AppTarget, type CompanyApps } from "./apps";
 import { getDomainByHostname, isServable, targetOf } from "./domains";
@@ -210,6 +211,10 @@ export interface CompanyBashOptions {
   slug?: () => string;
   /** A card was added (the dashboard refreshes) */
   onCard?: () => void;
+  /** A file went to the trash (DELETE on the files API, trash.ts) */
+  onTrashed?: (t: Trashed) => void;
+  /** Why this run may not delete another file now (its budget), or null */
+  trashAllowed?: () => string | null;
 }
 
 export interface CompanyBash {
@@ -268,7 +273,29 @@ export function createCompanyBash(o: CompanyBashOptions): CompanyBash {
         return {
           kind: "internal",
           label: "files",
-          handle: (req) => handleFilesApi(env, { companyId, tier, hasApp: (name) => !!apps?.hasApp(name), onChange: o.onFilesChanged }, req)
+          handle: (req) =>
+            handleFilesApi(
+              env,
+              {
+                companyId,
+                tier,
+                hasApp: (name) => !!apps?.hasApp(name),
+                onChange: o.onFilesChanged,
+                // A DELETE keeps the file in the trash (files.ts, trash.ts)
+                trashAllowed: o.trashAllowed,
+                trash: (f) => {
+                  const item = addTrash(sql, {
+                    id: f.id,
+                    kind: "file",
+                    name: trashedFileName(f),
+                    data: { scope: f.scope, path: f.path, key: f.key, size: f.size, contentType: f.contentType }
+                  });
+                  o.onTrashed?.(item);
+                  return item;
+                }
+              },
+              req
+            )
         };
       }
       return { kind: "blocked", reason: `OpenPolsia's own pages and APIs aren't reachable from bash (except ${IMAGE_TRANSFORM_PATH} and ${FILES_API_PATH}/)` };

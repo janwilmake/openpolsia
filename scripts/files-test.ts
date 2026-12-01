@@ -44,6 +44,7 @@ import { CompanyApps, ensureAppTables, fileWorkGuide } from "../src/apps";
 import { CARD_TABLE_SQL } from "../src/cards";
 import { createCompanyBash, DOC_REV_SQL, NET_LOG_TABLE_SQL, documentSource } from "../src/bash-routes";
 import { SECRET_TABLE_SQL, saveSecret } from "../src/secrets";
+import { TRASH_SQL } from "../src/trash";
 
 let failures = 0;
 function ok(cond: unknown, msg: string, detail?: unknown) {
@@ -396,6 +397,7 @@ console.log("files API from bash");
   sql.exec(DOC_REV_SQL);
   sql.exec(SECRET_TABLE_SQL);
   sql.exec(NET_LOG_TABLE_SQL);
+  sql.exec(TRASH_SQL);
   let changed = 0;
   const appsFake = { hasApp: (n: string) => n === "shop" || n === "tool-pdf", serveForCompany: async () => new Response("app") } as any;
   const { sandbox } = createCompanyBash({ sql, env, companyId: "c1", tier: "paid", apps: appsFake, onFilesChanged: () => changed++ });
@@ -447,8 +449,16 @@ console.log("files API from bash");
   r = await run(`curl -sS -o /docs/notes/copy.txt ${API}/notes/a.txt`);
   ok(r.saved.length === 1 && documentSource(sql, r.saved[0].id) === "openpolsia.com", "a file downloaded into /docs is recorded as downloaded (read back wrapped)", r);
   // Delete
-  r = await run(`curl -sS -X DELETE ${API}/notes/a.txt && curl -sS ${API}/notes/a.txt`);
-  ok(!r2.objects.has("c1/files/notes/a.txt") && /No file notes\/a.txt/.test(r.stdout), "DELETE removes it; a GET then says it's gone", r.stdout);
+  r = await run(`curl -sS -X DELETE ${API}/notes/a.txt`);
+  j = JSON.parse(r.stdout || "{}");
+  const trashId = j.trashed?.[0]?.id;
+  ok(
+    j.deleted === "notes/a.txt" && trashId && r2.text(`c1/trash/${trashId}`) === "hello files" && !r2.objects.has("c1/files/notes/a.txt") && [...sql.exec("SELECT 1 FROM trash WHERE id = ?", trashId)].length === 1,
+    "DELETE moves it to the trash (its id in the answer; trash.ts tests restore and purge)",
+    r.stdout
+  );
+  r = await run(`curl -sS ${API}/notes/a.txt`);
+  ok(/No file notes\/a.txt/.test(r.stdout), "a GET then says it's gone", r.stdout);
   r = await run(`curl -sS -X DELETE ${API}/notes/`);
   ok(/one by one/.test(r.stdout), "a folder can't be deleted at once");
   const log = sql.exec("SELECT host, path, kind, status FROM bash_net_log ORDER BY id") as any[];
