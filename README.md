@@ -163,3 +163,7 @@ The admin API (`src/admin.ts`) is for the owner: Google sign-in as an `ADMIN_EMA
 - Checks (Node, no Cloudflare account needed): `npx tsc --noEmit -p .`, `npm run check:dashboard`, `check:analytics`, `check:bash`, `check:domains` (real DNS, so it needs internet), `check:repos`, `check:growth`, `check:files`, `check:app-edge`, `check:app-host`, `check:app-logs`, `check:app-scripts`, `check:app-crons`, `check:plan-wake`, `check:admin-run`, `check:mail-domain` and `check:stripe`.
 - The app runtime in workerd (real Worker Loader, RPC to Durable Objects, the gateway from `ctx.exports`, apps' Durable Objects with alarms and WebSockets, a database move): `npx wrangler dev -c scripts/app-edge-dev.wrangler.json --port 8798`, then `curl -s http://localhost:8798/__check` and `/__move`.
 - Ideas not on the [roadmap](ROADMAP.md) yet: MCP tools for tasks, a browser tool, more visibility into the task queue.
+
+## License
+
+OpenPolsia is free software under the [GNU Affero General Public License v3.0](LICENSE) (AGPL-3.0-only). You may run, change and share it; if you run a changed version as a service for others, you must publish your changes under the same license. Companies built on OpenPolsia own what they make: the license covers the platform, not the sites, apps and content of the companies on it.
