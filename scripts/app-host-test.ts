@@ -10,7 +10,7 @@
 // (scripts/app-fakes.ts), not workerd. What only Cloudflare can show
 // (alarms in facets, WebSockets with hibernation) was checked there:
 // prototypes/facet-check/RESULTS.md.
-// Run: npm run check:app-host (scripts/check-app-host.mjs bundles this).
+// Run: npm run check:app-host (scripts/check.mjs bundles this).
 import assert from "node:assert/strict";
 import { fakeCompany, fakeLoader, fakeFacets, fakeStorage, deleteForGood } from "./app-fakes";
 import { HOST_LIMITS, AppObjects, withSpec, hostStub } from "../src/app-host";

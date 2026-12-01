@@ -5,7 +5,7 @@
 // founder's restore, limits, and that scripts are never deployed or served.
 // The wrapper really runs (Node imports the generated modules); the Worker
 // Loader, facets and SQLite are fakes (scripts/app-fakes.ts), not workerd.
-// Run: npm run check:app-scripts (scripts/check-app-scripts.mjs bundles it).
+// Run: npm run check:app-scripts (scripts/check.mjs bundles it).
 import assert from "node:assert/strict";
 import { splitSql, forbiddenStatement, scriptPath, isScriptContent, BACKUP_LIMITS, SCRIPT_LIMITS } from "../src/app-scripts";
 import { appTools, APP_RESTORE_DB_ACTION, scriptEnv } from "../src/apps";

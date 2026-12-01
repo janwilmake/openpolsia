@@ -1,0 +1,86 @@
+// Runs one set of checks in Node (no Cloudflare or AI provider needed):
+//   node scripts/check.mjs <name>      (npm run check:<name>)
+// Bundles the set's scripts/<test>.ts with esbuild and runs each in its own
+// process, with Node's built-in SQLite standing in for D1 and the Durable
+// Objects' databases. What each test covers is said at its top.
+// The dashboard's checks are different (no bundle of the Workers code):
+// scripts/check-dashboard.mjs.
+import { build } from "esbuild";
+import { spawnSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { join, dirname } from "node:path";
+import { fileURLToPath } from "node:url";
+
+const TESTS = {
+  "admin-run": ["admin-run-test"],
+  analytics: ["analytics-test"],
+  "app-crons": ["app-crons-test"],
+  "app-edge": ["app-edge-test"],
+  "app-host": ["app-host-test"],
+  "app-logs": ["app-logs-test"],
+  "app-scripts": ["app-scripts-test"],
+  bash: ["bash-test"],
+  chat: ["chat-test", "chat-queue-test"],
+  domains: ["domain-flow-test"], // real DNS, so it needs internet
+  files: ["files-test"],
+  growth: ["growth-test"],
+  "mail-domain": ["mail-domain-test"],
+  "plan-wake": ["plan-wake-test"],
+  reconcile: ["reconcile-test"],
+  repos: ["repos-host-test"],
+  sites: ["sites-domain-test"], // the real worker with a fake D1
+  stripe: ["stripe-test"],
+  trash: ["trash-test"],
+  usage: ["usage-test"]
+};
+
+const name = process.argv[2];
+if (!TESTS[name]) {
+  console.error(`usage: node scripts/check.mjs <${Object.keys(TESTS).join("|")}>`);
+  process.exit(2);
+}
+
+const root = join(dirname(fileURLToPath(import.meta.url)), "..");
+// Inside node_modules, so the bundle finds its packages (just-bash and
+// stripe stay external: Node loads them as they are)
+mkdirSync(join(root, "node_modules/.cache"), { recursive: true });
+const dir = mkdtempSync(join(root, "node_modules/.cache/op-check-"));
+let failed = false;
+try {
+  for (const test of TESTS[name]) {
+    const out = join(dir, test + ".mjs");
+    await build({
+      entryPoints: [join(root, `scripts/${test}.ts`)],
+      bundle: true,
+      format: "esm",
+      platform: "node",
+      outfile: out,
+      logLevel: "error",
+      external: ["just-bash", "stripe"],
+      // The worker imports the public pages as text (src/html.d.ts)
+      loader: { ".html": "text" },
+      // Some bundled CommonJS packages (the AI SDK's) require Node built-ins
+      banner: { js: "import { createRequire as __cr } from 'node:module'; const require = __cr(import.meta.url);" },
+      // The Workers runtime is needed only for its classes: a stub is enough here
+      plugins: [
+        {
+          name: "cloudflare-workers-stub",
+          setup(b) {
+            b.onResolve({ filter: /^cloudflare:workers$/ }, () => ({ path: "cloudflare:workers", namespace: "stub" }));
+            b.onLoad({ filter: /.*/, namespace: "stub" }, () => ({
+              contents: "export class WorkerEntrypoint {}\nexport class DurableObject { constructor(ctx, env) { this.ctx = ctx; this.env = env; } }\n",
+              loader: "js"
+            }));
+          }
+        }
+      ]
+    });
+    // Each test in its own process (some end with process.exit); tests read
+    // migrations/ and src/ from the repo root
+    const r = spawnSync(process.execPath, [out], { stdio: "inherit", cwd: root, env: { ...process.env, OP_ROOT: root } });
+    if (r.status !== 0) failed = true;
+  }
+} finally {
+  rmSync(dir, { recursive: true, force: true });
+}
+process.exit(failed ? 1 : 0);

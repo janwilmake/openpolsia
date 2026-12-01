@@ -7,7 +7,7 @@
 // server (a real HTTP server on localhost, answering like Cloudflare's
 // GraphQL Analytics API: pages keyed on objectId, sampled invocations,
 // errors). D1 and the Durable Objects' SQLite are Node's SQLite.
-// Run: npm run check:reconcile (scripts/check-reconcile.mjs bundles this).
+// Run: npm run check:reconcile (scripts/check.mjs bundles this).
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
 import { DatabaseSync } from "node:sqlite";

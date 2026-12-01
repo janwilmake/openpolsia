@@ -1,5 +1,5 @@
 // Checks for running the company AI from the admin API (no Cloudflare, no
-// AI provider): node scripts/check-admin-run.mjs
+// AI provider): node scripts/check.mjs admin-run
 // - the read scope (admin_read): the exact tool list, and none of the tools
 //   that write, send, deploy, delete or make cards; every tool is classified,
 //   so a new tool must be put on one side; testApp only GET/HEAD there

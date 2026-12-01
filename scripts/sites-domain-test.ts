@@ -1,5 +1,5 @@
 // Checks for the move of company content to openpolsia.app (src/hosts.ts):
-// node scripts/check-sites.mjs. The real worker (src/worker.ts) with a fake
+// node scripts/check.mjs sites. The real worker (src/worker.ts) with a fake
 // D1 that records its queries: company hosts on openpolsia.com serve
 // nothing (404, no lookup), the platform hosts still work, openpolsia.app
 // serves companies and its bare name goes to openpolsia.com; company email

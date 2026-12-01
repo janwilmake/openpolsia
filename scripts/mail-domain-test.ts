@@ -7,7 +7,7 @@
 // Cloudflare and DNS-over-HTTPS are stubbed (no network), Node's SQLite
 // stands in for D1 and for the company's SQLite, and a fake Durable Object
 // namespace records what the company receives.
-// Run: npm run check:mail-domain (scripts/check-mail-domain.mjs bundles it).
+// Run: npm run check:mail-domain (scripts/check.mjs bundles it).
 import assert from "node:assert/strict";
 import { createHmac } from "node:crypto";
 import { readFileSync } from "node:fs";

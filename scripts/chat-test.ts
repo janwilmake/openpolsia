@@ -1,5 +1,5 @@
 // Checks for what a chat turn and a task run store (no Cloudflare, no AI
-// provider): node scripts/check-chat.mjs
+// provider): node scripts/check.mjs chat
 // - a streamed chat turn (runOperator) stores, in the order they came:
 //   each text part (before, between and after tool calls) as its own
 //   message, one row per tool call and one per result, both with the call

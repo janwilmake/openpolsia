@@ -1,4 +1,4 @@
-// Checks for files in R2 (no Cloudflare needed): node scripts/check-files.mjs
+// Checks for files in R2 (no Cloudflare needed): node scripts/check.mjs files
 // - path rules and URL parsing (files.ts)
 // - prefix isolation: an app's env.FILES (AppFiles) reaches only its own
 //   app and environment of its own company; company files can't be under

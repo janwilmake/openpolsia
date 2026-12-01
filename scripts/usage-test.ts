@@ -4,7 +4,7 @@
 // 100% alerts once a month, the D1 side (UsageBuffer, mirrorUsage) on
 // Node's SQLite standing in for D1, and the limits by plan. The edge and
 // the AppHosts are tested in app-edge-test.ts and app-host-test.ts.
-// Run: npm run check:usage (scripts/check-usage.mjs bundles this).
+// Run: npm run check:usage (scripts/check.mjs bundles this).
 import assert from "node:assert/strict";
 import { DatabaseSync } from "node:sqlite";
 import { readFileSync } from "node:fs";

@@ -4,7 +4,7 @@
 // wrapping and the appLogs filters. The wrappers really run (Node imports
 // the generated modules); the Worker Loader, facets and SQLite are fakes
 // (scripts/app-fakes.ts), not workerd.
-// Run: npm run check:app-logs (scripts/check-app-logs.mjs bundles this).
+// Run: npm run check:app-logs (scripts/check.mjs bundles this).
 // The dashboard's Logs fold is checked in scripts/check-dashboard.mjs.
 import { DatabaseSync } from "node:sqlite";
 import assert from "node:assert/strict";

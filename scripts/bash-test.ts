@@ -1,4 +1,4 @@
-// Checks for the AI's bash (no Cloudflare needed): node scripts/check-bash.mjs
+// Checks for the AI's bash (no Cloudflare needed): node scripts/check.mjs bash
 // - the network guard (net-guard.ts): blocked hosts and addresses, redirects
 //   to private addresses, secret placeholders filled in for any public host
 //   (URL, headers, Basic auth, body) but never for internal targets, secret
