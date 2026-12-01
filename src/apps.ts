@@ -549,7 +549,17 @@ const APP_DB_MOVE_COLUMNS: [string, string][] = [
   ["checksum", "TEXT"],
   ["retired_facet", "TEXT"],
   ["retired_until", "TEXT"],
-  ["retired_deleted_at", "TEXT"]
+  ["retired_deleted_at", "TEXT"],
+  // After a failed move: 0 when the rollback couldn't unfreeze the side the
+  // app stays on, or couldn't delete the copy (and of which incarnation);
+  // retried by retryRollbacks until 1 (2: no longer needed, a newer move
+  // or the app's deletion took over)
+  ["unfrozen", "INTEGER"],
+  ["copy_deleted", "INTEGER"],
+  ["incarnation", "TEXT"],
+  // Retries of those failed steps so far, and when the next one is due
+  ["rollback_tries", "INTEGER"],
+  ["rollback_next_at", "TEXT"]
 ];
 
 interface AppRow {
@@ -930,6 +940,16 @@ const MOVE_RETRY_MS = 10 * 60_000;
 const MOVE_MAX_FAILURES = 3;
 /** The old facet is kept this long after a move (an admin can move back) */
 const MOVE_KEEP_DAYS = 7;
+/** Tries of each rollback step (unfreeze, delete the copy) right away, and
+ *  the waits between them; what still fails is retried by the alarm. */
+const ROLLBACK_TRIES_MS = [0, 250, 1000, 3000];
+/** Each try of a rollback step (one RPC) gives up after this */
+const ROLLBACK_STEP_TIMEOUT_MS = 10_000;
+/** The waits before the alarm retries a failed rollback step (10 min, 1 h,
+ *  then every 6 h); after ROLLBACK_MAX_RETRIES only an admin retries it
+ *  (POST move-databases). */
+const ROLLBACK_RETRY_MS = [10 * 60_000, 60 * 60_000, 6 * 60 * 60_000];
+const ROLLBACK_MAX_RETRIES = 5;
 /** The operations a move sends a facet (the only ones while it moves) */
 const MOVE_OPS = new Set([EXPORT_OP, IMPORT_OP, COUNTS_OP, CHECKSUM_OP, FREEZE_OP, UNFREEZE_OP]);
 /** Visitors' requests wait this long for a move in progress (then a GET is
@@ -2216,6 +2236,11 @@ Current apps:${lines ? "\n" + lines : " (none yet: the website appears here afte
 
   /** Moves in progress (either way): app:env -> the move */
   private moves = new Map<string, Promise<Record<string, unknown>>>();
+  /** Failed rollbacks being retried now (app:env): no move starts then */
+  private cleaning = new Set<string>();
+  /** The waits before each try of a rollback step (tests shorten them) */
+  rollbackTries: number[] = ROLLBACK_TRIES_MS;
+  rollbackTimeoutMs = ROLLBACK_STEP_TIMEOUT_MS;
 
   /** Moves start by themselves (next request, deploy) only with
    *  APP_DB_MOVES_AUTO = "true"; until then only from the admin API. */
@@ -2240,6 +2265,7 @@ Current apps:${lines ? "\n" + lines : " (none yet: the website appears here afte
     const k = `${name}:${env}`;
     const running = this.moves.get(k);
     if (running) return running;
+    if (this.cleaning.has(k)) return null;
     const a = this.app(name);
     if (!a || this.homeOf(a, env) !== "company" || !this.o.env.APP_HOST) return null;
     const v = this.version(env === "preview" ? a.preview_version : a.production_version);
@@ -2266,13 +2292,16 @@ Current apps:${lines ? "\n" + lines : " (none yet: the website appears here afte
   }
 
   /** Move every class App database of this company that is still here
-   *  (admin API, `force`); waits for each and returns the results. Old
-   *  facets past their 7 days are deleted first. */
-  async moveAllDatabases(): Promise<Record<string, unknown>[]> {
+   *  (admin API, `force`), or only `only` (one app environment); waits for
+   *  each and returns the results. Old facets past their 7 days are
+   *  deleted first, and failed rollback steps tried again. */
+  async moveAllDatabases(only?: { app: string; env: AppEnv }): Promise<Record<string, unknown>[]> {
     this.sweepRetiredFacets();
+    await this.retryRollbacks({ force: true });
     const out: Record<string, unknown>[] = [];
     for (const a of [...this.sql.exec("SELECT * FROM app ORDER BY name")] as AppRow[]) {
       for (const env of ["preview", "production"] as const) {
+        if (only && (only.app !== a.name || only.env !== env)) continue;
         if (this.homeOf(a, env) !== "company") continue;
         const v = this.version(env === "preview" ? a.preview_version : a.production_version);
         if (!v || !v.has_app_class) continue;
@@ -2376,16 +2405,30 @@ Current apps:${lines ? "\n" + lines : " (none yet: the website appears here afte
     }
     // Roll back: the copy goes (only this incarnation's), the old facet is
     // unfrozen and the app stays there; retried later with backoff
+    // Each step is tried a few times; one that still fails is written down
+    // (unfrozen / copy_deleted = 0, in the result too) and retried by the
+    // alarm (retryRollbacks), never left silent
+    const copyDeleted = await this.deleteCopy(sides.stub, a.created_at);
+    const unfrozen = await this.unfreezeSide(sides.legacy);
     const finished = new Date().toISOString();
-    await sides.stub.destroy(a.created_at).catch(() => {});
-    const thawed = await sides.legacy.send("unfreeze", {}).catch((e) => ({ error: String(e) }));
-    if (!thawed || thawed.error) console.error(JSON.stringify({ app_db_move: "unfreeze failed", company: companyId, app: name, env, error: String(thawed?.error) }));
     this.sql.exec("DELETE FROM app_object WHERE app = ? AND env = ? AND cls = ? AND name = ?", name, env, MAIN_CLASS, MAIN_OBJECT);
     this.sql.exec("UPDATE app SET db_move_error = ?, db_move_at = ?, db_move_failures = COALESCE(db_move_failures, 0) + 1 WHERE name = ?", error, finished, name);
-    this.sql.exec("UPDATE app_db_move SET finished_at = ?, ok = 0, error = ? WHERE id = ?", finished, error, id);
-    console.error(JSON.stringify({ app_db_move: "failed", company: companyId, app: name, env, error }));
+    this.sql.exec(
+      "UPDATE app_db_move SET finished_at = ?, ok = 0, error = ?, unfrozen = ?, copy_deleted = ?, incarnation = ?, rollback_tries = 0, rollback_next_at = ? WHERE id = ?",
+      finished,
+      error,
+      unfrozen ? 1 : 0,
+      copyDeleted ? 1 : 0,
+      a.created_at,
+      unfrozen && copyDeleted ? null : new Date(Date.parse(finished) + ROLLBACK_RETRY_MS[0]).toISOString(),
+      id
+    );
+    if (!unfrozen || !copyDeleted) await this.armRollbackRetry().catch(() => {});
+    console.error(JSON.stringify({ app_db_move: "failed", company: companyId, app: name, env, error, unfrozen, copyDeleted }));
+    if (!unfrozen) console.error(JSON.stringify({ app_db_move: "old facet still frozen", company: companyId, app: name, env }));
+    if (!copyDeleted) console.error(JSON.stringify({ app_db_move: "copy not deleted", company: companyId, app: name, env }));
     this.recordsChanged();
-    return { ok: false, error };
+    return { ok: false, error, unfrozen, copyDeleted };
   }
 
   /** Admin: move an app environment back to its retired old facet (within
@@ -2429,10 +2472,22 @@ Current apps:${lines ? "\n" + lines : " (none yet: the website appears here afte
       }
       if (!result) {
         // The app stays on its AppHost, which takes requests again
-        await sides.host.send("unfreeze", {}).catch(() => {});
+        const unfrozen = await this.unfreezeSide(sides.host);
         await sides.stub.abortApp("The move back failed.").catch(() => {});
-        this.sql.exec("UPDATE app_db_move SET finished_at = ?, ok = 0, error = ? WHERE id = ?", new Date().toISOString(), error, id);
-        return { ok: false, error };
+        this.sql.exec(
+          "UPDATE app_db_move SET finished_at = ?, ok = 0, error = ?, unfrozen = ?, incarnation = ?, rollback_tries = 0, rollback_next_at = ? WHERE id = ?",
+          new Date().toISOString(),
+          error,
+          unfrozen ? 1 : 0,
+          a.created_at,
+          unfrozen ? null : new Date(Date.now() + ROLLBACK_RETRY_MS[0]).toISOString(),
+          id
+        );
+        if (!unfrozen) {
+          console.error(JSON.stringify({ app_db_move: "AppHost still frozen", app: name, env }));
+          await this.armRollbackRetry().catch(() => {});
+        }
+        return { ok: false, error, unfrozen };
       }
       // The old facet is the app's database again (copyDatabase unfroze it
       // once verified); restarted
@@ -2445,6 +2500,156 @@ Current apps:${lines ? "\n" + lines : " (none yet: the website appears here afte
       this.recordsChanged();
       return { ok: true, movedBack: true, tables: result.tables, rows: result.rows, kv: result.kv };
     });
+  }
+
+  /** A step of a rollback, tried once per wait in `tries` (each try
+   *  given up after rollbackTimeoutMs): whether it worked in the end. */
+  private async tryRollbackStep(step: () => Promise<boolean>, tries: number[] = this.rollbackTries): Promise<boolean> {
+    for (const wait of tries) {
+      if (wait) await new Promise((r) => setTimeout(r, wait));
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      try {
+        const late = new Promise<boolean>((r) => (timer = setTimeout(() => r(false), this.rollbackTimeoutMs)));
+        if (await Promise.race([step(), late])) return true;
+      } catch {
+      } finally {
+        clearTimeout(timer);
+      }
+    }
+    return false;
+  }
+
+  /** Unfreeze the side a failed move leaves the app on. */
+  private unfreezeSide(side: MoveSide, tries?: number[]): Promise<boolean> {
+    return this.tryRollbackStep(async () => {
+      const r = await side.send("unfreeze", {});
+      return !!r && !r.error && r.frozen === false;
+    }, tries);
+  }
+
+  /** Delete the copy a failed move made in the AppHost App "main" (only
+   *  that incarnation's: destroy is false, and nothing is there, when the
+   *  AppHost holds no copy of it). */
+  private deleteCopy(stub: ReturnType<typeof hostStub>, incarnation: string, tries?: number[]): Promise<boolean> {
+    return this.tryRollbackStep(async () => {
+      await stub.destroy(incarnation);
+      return true;
+    }, tries);
+  }
+
+  /** The company DO's alarm comes no later than the next rollback retry
+   *  that is due (it may be set later by tasks and crons only). */
+  async armRollbackRetry(): Promise<void> {
+    const row = [...this.sql.exec(
+      "SELECT MIN(rollback_next_at) AS at FROM app_db_move WHERE ok = 0 AND (unfrozen = 0 OR copy_deleted = 0) AND COALESCE(rollback_tries, 0) < ? AND rollback_next_at IS NOT NULL",
+      ROLLBACK_MAX_RETRIES
+    )][0] as any;
+    const at = Date.parse(row?.at || "");
+    const storage = (this.o.state as any)?.storage;
+    if (!Number.isFinite(at) || typeof storage?.getAlarm !== "function") return;
+    const now = await storage.getAlarm();
+    if (now === null || now === undefined || now > at) await storage.setAlarm(Math.max(at, Date.now() + 1000));
+  }
+
+  /** Rollback steps that failed are tried again: an old facet left frozen
+   *  or a copy left in the AppHost (a failed move out), an AppHost left
+   *  frozen (a failed move back). Only for an app environment's latest
+   *  move, while the app (that incarnation) and its database are still
+   *  where the rollback left them, and no move runs. From the alarm (after
+   *  crons and tasks): only rows that are due, one try per step, each row
+   *  backing off (10 min, 1 h, 6 h) up to ROLLBACK_MAX_RETRIES. From the
+   *  admin API (`force`): every row, now, with the full tries. Returns how
+   *  many steps were fixed. */
+  async retryRollbacks(opts: { force?: boolean; now?: number } = {}): Promise<number> {
+    const now = opts.now ?? Date.now();
+    let fixed = 0;
+    const rows = [...this.sql.exec("SELECT * FROM app_db_move WHERE ok = 0 AND (unfrozen = 0 OR copy_deleted = 0) ORDER BY started_at LIMIT 50")] as any[];
+    for (const r of rows) {
+      const tried = Number(r.rollback_tries) || 0;
+      if (!opts.force && (tried >= ROLLBACK_MAX_RETRIES || (r.rollback_next_at && Date.parse(r.rollback_next_at) > now))) continue;
+      const k = `${r.app}:${r.env}`;
+      if (this.moves.has(k) || this.cleaning.has(k)) continue;
+      const latest = [...this.sql.exec("SELECT id FROM app_db_move WHERE app = ? AND env = ? ORDER BY started_at DESC LIMIT 1", r.app, r.env)][0] as any;
+      const a = this.app(r.app);
+      const env = r.env as AppEnv;
+      const back = r.direction === "back";
+      const v = a && this.version(env === "preview" ? a.preview_version : a.production_version);
+      if (!a || !v || !v.has_app_class || latest?.id !== r.id || (r.incarnation && r.incarnation !== a.created_at) || this.homeOf(a, env) !== (back ? "host" : "company")) {
+        // Moot (2): the app or its database is gone or elsewhere, or a
+        // newer move took over (its own copy starts by wiping the AppHost)
+        this.sql.exec("UPDATE app_db_move SET unfrozen = COALESCE(NULLIF(unfrozen, 0), 2), copy_deleted = COALESCE(NULLIF(copy_deleted, 0), 2) WHERE id = ?", r.id);
+        continue;
+      }
+      // No move starts meanwhile (moveLater waits for this): the copy's
+      // deletion must not hit a new move's copy
+      this.cleaning.add(k);
+      const tries = opts.force ? this.rollbackTries : [0];
+      let left = 0;
+      try {
+        const sides = await this.moveSides(a, env, v);
+        if (r.copy_deleted === 0) {
+          if (await this.deleteCopy(sides.stub, r.incarnation || a.created_at, tries)) {
+            this.sql.exec("UPDATE app_db_move SET copy_deleted = 1 WHERE id = ?", r.id);
+            fixed++;
+          } else left++;
+        }
+        // The old facet (out), or the AppHost the app stayed on (back). The
+        // old facet is opened only while the app still exists (legacyFetch
+        // checks right before it): never a new, empty one
+        if (r.unfrozen === 0) {
+          if (await this.unfreezeSide(back ? sides.host : sides.legacy, tries)) {
+            this.sql.exec("UPDATE app_db_move SET unfrozen = 1 WHERE id = ?", r.id);
+            fixed++;
+          } else left++;
+        }
+      } catch (e) {
+        left++;
+        console.error("apps: rollback retry failed", r.app, r.env, String(e).slice(0, 200));
+      } finally {
+        this.cleaning.delete(k);
+      }
+      if (left) {
+        const n = tried + 1;
+        const next = n >= ROLLBACK_MAX_RETRIES ? null : new Date(now + ROLLBACK_RETRY_MS[Math.min(n, ROLLBACK_RETRY_MS.length - 1)]).toISOString();
+        this.sql.exec("UPDATE app_db_move SET rollback_tries = ?, rollback_next_at = ? WHERE id = ?", n, next, r.id);
+        if (!next) console.error(JSON.stringify({ app_db_move: "rollback retries given up (an admin can retry: POST move-databases)", app: r.app, env: r.env, direction: r.direction }));
+      } else {
+        this.sql.exec("UPDATE app_db_move SET rollback_next_at = NULL WHERE id = ?", r.id);
+      }
+    }
+    if (fixed) this.recordsChanged();
+    return fixed;
+  }
+
+  /** Admin: every app environment whose class App database is still a
+   *  facet of this DO, smallest first (to move small ones first): its size
+   *  as last reported by the app (0 when it never reported), the move
+   *  running now, failures so far, the last error, and whether the old
+   *  facet was left frozen or a copy left behind by a failed rollback. */
+  pendingMoves(): Record<string, unknown>[] {
+    const out: { app: string; env: AppEnv; bytes: number; [k: string]: unknown }[] = [];
+    for (const a of [...this.sql.exec("SELECT * FROM app ORDER BY name")] as AppRow[]) {
+      for (const env of ["preview", "production"] as const) {
+        const home = this.homeOf(a, env);
+        if (home === "host") continue;
+        const v = this.version(env === "preview" ? a.preview_version : a.production_version);
+        if (!v || !v.has_app_class) continue;
+        const last = [...this.sql.exec("SELECT unfrozen, copy_deleted, ok FROM app_db_move WHERE app = ? AND env = ? ORDER BY started_at DESC LIMIT 1", a.name, env)][0] as any;
+        const failed = last && last.ok === 0;
+        out.push({
+          app: a.name,
+          env,
+          bytes: Number(env === "preview" ? a.db_bytes_preview : a.db_bytes_production) || 0,
+          moving: home === "moving",
+          failures: Number(a.db_move_failures) || 0,
+          lastError: a.db_move_error || null,
+          lastTryAt: a.db_move_at || null,
+          frozen: !!failed && last.unfrozen === 0,
+          copyLeft: !!failed && last.copy_deleted === 0
+        });
+      }
+    }
+    return out.sort((x, y) => x.bytes - y.bytes || (x.app < y.app ? -1 : x.app > y.app ? 1 : x.env < y.env ? -1 : 1));
   }
 
   /** Old facets retired by a move more than 7 days ago are deleted (when
@@ -2846,6 +3051,9 @@ Current apps:${lines ? "\n" + lines : " (none yet: the website appears here afte
       res.headers.set("Retry-After", "30");
       return res;
     }
+    // The app was deleted (or made anew) while this request waited: its
+    // facet is gone, and opening it would make a new, empty one
+    if (this.app(a.name)?.created_at !== a.created_at) return page(410, "This app is gone", "This app was deleted.");
     // A running facet keeps the class (and env) it started with: restart
     // it when the sandbox changed (e.g. a replaced secret). While a JS
     // script runs in this facet, other requests use its sandbox.

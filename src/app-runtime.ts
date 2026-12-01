@@ -647,40 +647,91 @@ function __counts(sql) {
   for (const o of __tables(sql)) out[o.name] = __count(sql, o.name);
   return out;
 }
-/** How a table's rows are read in a stable order, and whether its hidden
- *  rowid is copied too (a rowid table without an INTEGER PRIMARY KEY). */
+/** How a table's rows are read in a stable order, whether its hidden rowid
+ *  is copied too (a rowid table without an INTEGER PRIMARY KEY), and the
+ *  key the order is by (for keyset pages: WHERE key > the last one). No
+ *  key only for a rowid table whose rowid names are all columns: read by
+ *  offset, in BINARY order of every column. */
 function __orderOf(sql, table, sqlText) {
   const info = sql.exec("PRAGMA table_info(" + __q(table) + ")").toArray();
   const pk = info.filter((c) => Number(c.pk) > 0).sort((a, b) => Number(a.pk) - Number(b.pk));
   if (/\\bWITHOUT\\s+ROWID\\b/i.test(sqlText || "")) {
-    const cols = pk.length ? pk.map((c) => __q(c.name)) : info.map((c) => __q(c.name));
-    return { rowid: null, order: " ORDER BY " + cols.join(", ") };
+    const keys = __pkKeys(sql, table) || pk.map((c) => __q(c.name));
+    return { rowid: null, keys, order: " ORDER BY " + keys.join(", ") };
   }
-  if (pk.length === 1 && String(pk[0].type || "").trim().toUpperCase() === "INTEGER") return { rowid: null, order: " ORDER BY " + __q(pk[0].name) };
+  if (pk.length === 1 && String(pk[0].type || "").trim().toUpperCase() === "INTEGER") return { rowid: null, keys: [__q(pk[0].name)], order: " ORDER BY " + __q(pk[0].name) };
   const names = new Set(info.map((c) => String(c.name).toLowerCase()));
   const rowid = ["rowid", "_rowid_", "oid"].find((n) => !names.has(n)) || null;
-  return { rowid, order: rowid ? " ORDER BY " + rowid : " ORDER BY " + info.map((c) => __q(c.name)).join(", ") };
+  return { rowid, keys: rowid ? [rowid] : null, order: rowid ? " ORDER BY " + rowid : " ORDER BY " + info.map((c) => __q(c.name) + " COLLATE BINARY").join(", ") };
 }
-function __page(sql, table, sqlText, offset, limit) {
+/** A WITHOUT ROWID table's primary key columns, each with the collation of
+ *  the key's own index. It may differ from the column's (a NOCASE column
+ *  with PRIMARY KEY (a COLLATE BINARY) holds both 'A' and 'a'); ordered
+ *  and compared by the column's, the two would tie and a page starting
+ *  after one would skip the other. By the key's, no two rows tie. */
+function __pkKeys(sql, table) {
+  const idx = sql.exec("PRAGMA index_list(" + __q(table) + ")").toArray().find((i) => i.origin === "pk");
+  if (!idx) return null;
+  const cols = sql.exec("PRAGMA index_xinfo(" + __q(idx.name) + ")").toArray().filter((c) => Number(c.key) === 1 && c.name !== null && c.name !== undefined).sort((a, b) => Number(a.seqno) - Number(b.seqno));
+  if (!cols.length) return null;
+  return cols.map((c) => {
+    const coll = String(c.coll || "BINARY");
+    if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(coll)) throw new Error("MOVE: the key of table " + table + " has a collation that can't be used: " + coll);
+    return __q(c.name) + " COLLATE " + coll;
+  });
+}
+/** SELECT parts for expressions with their type (prefix p): value, typeof,
+ *  and an integer past 2^53 as text only (it can't be read as a number;
+ *  __encTyped reads them). */
+function __typedSelect(exprs, p) {
+  return exprs.map((e, i) => {
+    const big = "typeof(" + e + ") = 'integer' AND (" + e + " > 9007199254740991 OR " + e + " < -9007199254740991)";
+    return "CASE WHEN " + big + " THEN NULL ELSE " + e + " END AS __v" + p + i + ", typeof(" + e + ") AS __t" + p + i + ", CASE WHEN " + big + " THEN CAST(" + e + " AS TEXT) END AS __i" + p + i;
+  });
+}
+/** Where a page starts: after the cursor's key (keyset), or at its offset. */
+function __pageFrom(o, cursor) {
+  if (!o.keys || !cursor || !Array.isArray(cursor.k)) return { where: "", args: [], offset: (cursor && Number(cursor.o)) || 0 };
+  // The bound keys have no affinity (a CAST gets "+ 0"), so they compare
+  // with the column's values the way ORDER BY sorts them, type by type
+  const marks = [], args = [];
+  for (const c of cursor.k) {
+    if (c && typeof c === "object" && "$r" in c) { marks.push("(CAST(? AS REAL) + 0)"); args.push(c.$r === "-0" ? "-0.0" : String(c.$r)); }
+    else if (c && typeof c === "object" && "$i" in c) { marks.push("(CAST(? AS INTEGER) + 0)"); args.push(String(c.$i)); }
+    else { marks.push("?"); args.push(__decCell(c)); }
+  }
+  const where = o.keys.length === 1 ? " WHERE " + o.keys[0] + " > " + marks[0] : " WHERE (" + o.keys.join(", ") + ") > (" + marks.join(", ") + ")";
+  return { where, args, offset: 0 };
+}
+/** The cursor after a row: its key (typed), or the offset so far. */
+function __cursorAfter(o, row, from, n) {
+  if (!o.keys) return { o: from.offset + n };
+  const k = [];
+  for (let i = 0; i < o.keys.length; i++) k.push(__encTyped(row, i, "k"));
+  return { k };
+}
+function __page(sql, table, sqlText, cursor, limit) {
   const cols = __columns(sql, table);
   const o = __orderOf(sql, table, sqlText);
   // Each value with SQLite's type of it, and integers past 2^53 as text,
   // so a REAL 1.0 stays REAL and a big integer stays exact (__encTyped)
   const exprs = (o.rowid ? [o.rowid] : []).concat(cols.map(__q));
-  const select = exprs.map((e, i) => e + " AS __v" + i + ", typeof(" + e + ") AS __t" + i + ", CASE WHEN typeof(" + e + ") = 'integer' AND (" + e + " > 9007199254740991 OR " + e + " < -9007199254740991) THEN CAST(" + e + " AS TEXT) END AS __i" + i).join(", ");
-  const cur = sql.exec("SELECT " + (select || "1") + " FROM " + __q(table) + o.order + " LIMIT " + limit + " OFFSET " + offset);
+  const from = __pageFrom(o, cursor);
+  const select = __typedSelect(exprs, "").concat(o.keys ? __typedSelect(o.keys, "k") : []).join(", ");
+  const cur = sql.exec("SELECT " + (select || "1") + " FROM " + __q(table) + from.where + o.order + " LIMIT " + limit + (from.offset ? " OFFSET " + from.offset : ""), ...from.args);
   const names = (o.rowid ? [o.rowid] : []).concat(cols);
-  return { names, rows: cur, count: exprs.length };
+  return { names, rows: cur, count: exprs.length, next: (row, n) => __cursorAfter(o, row, from, n) };
 }
-/** One cell of a page for the copy: an integer as {$i: text}, an integral
- *  REAL as {$r}, else as __encCell. */
-function __encTyped(row, i) {
-  const v = row["__v" + i];
+/** One typed cell (prefix p: "" for values, "k" for keys): an integer as
+ *  {$i: text}, an integral REAL as {$r}, else as __encCell. */
+function __encTyped(row, i, p) {
+  p = p || "";
+  const v = row["__v" + p + i];
   // Integers always as text with a CAST on the way in: a JS number may be
   // bound as REAL (and past 2^53 it isn't exact)
-  if (row["__i" + i] !== null && row["__i" + i] !== undefined) return { $i: String(row["__i" + i]) };
-  if (row["__t" + i] === "integer") return { $i: String(v) };
-  if (row["__t" + i] === "real" && typeof v === "number" && (Number.isInteger(v) || Object.is(v, -0))) return { $r: Object.is(v, -0) ? "-0" : v };
+  if (row["__i" + p + i] !== null && row["__i" + p + i] !== undefined) return { $i: String(row["__i" + p + i]) };
+  if (row["__t" + p + i] === "integer") return { $i: String(v) };
+  if (row["__t" + p + i] === "real" && typeof v === "number" && (Number.isInteger(v) || Object.is(v, -0))) return { $r: Object.is(v, -0) ? "-0" : v };
   return __encCell(v);
 }
 async function __sha(text) {
@@ -689,25 +740,30 @@ async function __sha(text) {
 }
 /** One page of a table's rows as SQLite sees them, for checksums: each row
  *  as quote() of its rowid and stored columns (quote keeps the type: 1,
- *  1.0, '1' and X'01' all differ), in rowid or primary key order. */
-function __rowTexts(sql, table, sqlText, offset, limit) {
+ *  1.0, '1' and X'01' all differ), in rowid or primary key order, from a
+ *  keyset cursor. */
+function __rowTexts(sql, table, sqlText, cursor, limit) {
   const cols = __columns(sql, table);
   const o = __orderOf(sql, table, sqlText);
   const parts = (o.rowid ? ["quote(" + o.rowid + ")"] : []).concat(cols.map((c) => "quote(" + __q(c) + ")"));
   const expr = parts.length ? parts.join(" || ',' || ") : "''";
-  return sql.exec("SELECT " + expr + " AS r FROM " + __q(table) + o.order + " LIMIT " + limit + " OFFSET " + offset).toArray().map((x) => String(x.r));
+  const from = __pageFrom(o, cursor);
+  const select = [expr + " AS r"].concat(o.keys ? __typedSelect(o.keys, "k") : []).join(", ");
+  const rows = sql.exec("SELECT " + select + " FROM " + __q(table) + from.where + o.order + " LIMIT " + limit + (from.offset ? " OFFSET " + from.offset : ""), ...from.args).toArray();
+  return { texts: rows.map((x) => String(x.r)), next: rows.length ? __cursorAfter(o, rows[rows.length - 1], from, rows.length) : null };
 }
 async function __checksum(storage) {
   const sql = storage.sql;
   const tables = {};
   for (const t of __tables(sql).sort((a, b) => (a.name < b.name ? -1 : 1))) {
-    let h = "", n = 0;
-    for (let offset = 0; ; offset += 500) {
-      const rows = __rowTexts(sql, t.name, t.sql, offset, 500);
-      if (!rows.length) break;
-      n += rows.length;
-      h = await __sha(h + "\\n" + rows.join("\\n"));
-      if (rows.length < 500) break;
+    let h = "", n = 0, cursor = null;
+    for (;;) {
+      const page = __rowTexts(sql, t.name, t.sql, cursor, 1000);
+      if (!page.texts.length) break;
+      n += page.texts.length;
+      h = await __sha(h + "\\n" + page.texts.join("\\n"));
+      if (page.texts.length < 1000) break;
+      cursor = page.next;
     }
     tables[t.name] = { rows: n, sha: h };
   }
@@ -745,19 +801,22 @@ async function __moveOp(ctx, op, request) {
       if (typeof body.table === "string") {
         const t = __objects(sql).find((o) => o.type === "table" && o.name === body.table);
         if (!t) throw new Error("MOVE: no table " + body.table);
-        const offset = Math.max(0, Number(body.offset) || 0);
-        const p = __page(sql, t.name, t.sql, offset, 1000);
+        // Keyset pages: after the last row's key, never OFFSET (which reads
+        // and skips every row before the page)
+        const cursor = body.after && typeof body.after === "object" ? body.after : null;
+        const p = __page(sql, t.name, t.sql, cursor, 1000);
         const rows = [];
-        let bytes = 0, more = false;
+        let bytes = 0, more = false, last = null;
         for (const row of p.rows) {
           const r = [];
           for (let i = 0; i < p.count; i++) r.push(__encTyped(row, i));
           bytes += JSON.stringify(r).length;
           rows.push(r);
+          last = row;
           if (bytes > 262144) { more = true; break; }
         }
         if (rows.length === 1000) more = true;
-        return json({ columns: p.names, rows, next: more ? offset + rows.length : null });
+        return json({ columns: p.names, rows, next: more && last ? p.next(last, rows.length) : null });
       }
       const objects = __objects(sql);
       for (const o of objects) if (/^\\s*CREATE\\s+VIRTUAL/i.test(o.sql)) throw new Error("MOVE: this database has a virtual table (full-text search), which can't be copied.");

@@ -650,9 +650,10 @@ export async function handleAdmin(request: Request, env: Env, auth: Auth, url: U
     }
     if (sub === "/apps" && method === "GET") return json(await doGet("/apps"));
     // Apps' databases still in the company DO: POST moves them all to their
-    // own Durable Objects now (app-db-move.ts), GET lists the moves so far
+    // own Durable Objects now, or one with {app, env} (app-db-move.ts); GET
+    // lists the ones still there, smallest first (pending), and the moves
     if (sub === "/apps/move-databases" && method === "POST") {
-      const r = await stub.fetch(new Request("https://do/apps/move-databases", { method: "POST" }));
+      const r = await stub.fetch(new Request("https://do/apps/move-databases", { method: "POST", headers: { "Content-Type": "application/json" }, body: bodyText || "{}" }));
       return json(await r.json(), r.status);
     }
     if (sub === "/apps/move-databases" && method === "GET") return json(await doGet("/apps/move-databases"));

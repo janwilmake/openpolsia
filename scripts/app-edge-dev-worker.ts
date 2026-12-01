@@ -46,6 +46,20 @@ export class App extends DurableObject {
       sql.exec("INSERT INTO a_items VALUES (1, 2), (2, 1)");
       sql.exec("CREATE TABLE IF NOT EXISTS nums (x)");
       sql.exec("INSERT INTO nums VALUES (9e999), (-0.0), (1.0), (1), (9007199254740993)");
+      // Keyset pages (more than one page of 1000): a composite key of mixed
+      // types, and a rowid table with a gap
+      sql.exec("CREATE TABLE IF NOT EXISTS mixed (k, n INTEGER, PRIMARY KEY (k, n)) WITHOUT ROWID");
+      for (let i = 0; i < 1200; i++) sql.exec("INSERT INTO mixed VALUES (?, ?)", i % 4 === 0 ? i : i % 4 === 1 ? i + 0.5 : i % 4 === 2 ? "t" + i : new Uint8Array([i % 256, i >> 8]), i % 2);
+      for (let i = 0; i < 100; i++) sql.exec("INSERT INTO mixed VALUES (CAST(? AS REAL), 0)", String(5000 + i));
+      sql.exec("INSERT INTO mixed VALUES (CAST('9007199254740993' AS INTEGER), 0), (CAST('9007199254740993' AS INTEGER), 1)");
+      sql.exec("CREATE TABLE IF NOT EXISTS many (label TEXT)");
+      for (let i = 0; i < 1500; i++) sql.exec("INSERT INTO many VALUES (?)", "m" + i);
+      sql.exec("DELETE FROM many WHERE rowid = 1000");
+      // A key whose collation differs from its column's: 'k0499' and
+      // 'K0499' tie under NOCASE, across the page boundary
+      sql.exec("CREATE TABLE IF NOT EXISTS ci (a TEXT COLLATE NOCASE, PRIMARY KEY (a COLLATE BINARY)) WITHOUT ROWID");
+      sql.exec("INSERT INTO ci VALUES ('a_first')");
+      for (let i = 0; i < 600; i++) sql.exec("INSERT INTO ci VALUES (?), (?)", "k" + String(i).padStart(4, "0"), "K" + String(i).padStart(4, "0"));
       await this.ctx.storage.put({ typed: new Uint16Array([1, 65535]), map: new Map([["k", new Set([1])]]), re: /a+/g, big: 5n, neg: -0 });
       return new Response("seeded");
     }
