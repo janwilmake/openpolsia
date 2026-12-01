@@ -207,7 +207,8 @@ export function hostStub(env: Pick<Env, "APP_HOST">, spec: Pick<HostSpec, "compa
   return env.APP_HOST.get(env.APP_HOST.idFromName(hostName(spec, cls, name))) as unknown as AppHostStub;
 }
 
-/** What callers use of an AppHost stub. */
+/** What callers use of an AppHost stub. `op` only through hostOp (a
+ *  request by RPC can't carry an AbortSignal). */
 export interface AppHostStub {
   fetch(request: Request): Promise<Response>;
   op(spec: HostSpec, request: Request, opts?: { code?: SandboxCode; bare?: boolean; script?: boolean }): Promise<Response>;
@@ -231,6 +232,29 @@ export function withSpec(request: Request, spec: HostSpec, keepOp = false): Requ
     redirect: "manual",
     duplex: "half"
   } as RequestInit);
+}
+
+/** A request as RPC can pass it (a method of a Durable Object or an
+ *  entrypoint, not fetch): rebuilt without its AbortSignal. RPC can't
+ *  serialize one ("DataCloneError: AbortSignal serialization is not
+ *  enabled"), and a request has one when it was made with a signal (the
+ *  bash guard's timeout, net-guard.ts) or from a request that had one
+ *  (new Request(request, init)). Cancellation stays with the caller: its
+ *  own timeout (the guard's), and the AppHost's limits on the other side. */
+export function rpcRequest(request: Request): Request {
+  return new Request(request.url, {
+    method: request.method,
+    headers: request.headers,
+    body: request.method === "GET" || request.method === "HEAD" ? undefined : request.body,
+    redirect: request.redirect,
+    duplex: "half"
+  } as RequestInit);
+}
+
+/** An operation on an AppHost (AppHost.op, by RPC): every caller goes
+ *  through here, so no request reaches RPC with a signal (rpcRequest). */
+export function hostOp(stub: AppHostStub, spec: HostSpec, request: Request, opts?: { code?: SandboxCode; bare?: boolean; script?: boolean }): Promise<Response> {
+  return stub.op(spec, rpcRequest(request), opts);
 }
 
 /** The company has too many objects busy at once (the company DO said). */

@@ -154,7 +154,7 @@ import {
   validObjectName,
   validClassName
 } from "./app-serve";
-import { hostStub } from "./app-host";
+import { hostOp, hostStub } from "./app-host";
 import { ASSIGN_DAILY_LIMIT, activeOwnDomains, appAddress, ownZones, platformAppUrl, type OwnDomains, type OwnZones } from "./app-address";
 import { LOCAL_SITES_DOMAIN, SITES_MOVED_AT, companyAddress, onPlatformDomain, onSitesDomain, siteLabel, siteHostOf } from "./hosts";
 import { HOST_LABEL_MAX, MAX_NEW_APP_NAME_LENGTH, isValidSlug, previewLabelLength } from "./slugs";
@@ -2998,7 +2998,7 @@ Current apps:${lines ? "\n" + lines : " (none yet: the website appears here afte
       spec,
       stub,
       legacy: { send: async (op, body) => json(await this.legacyFetch(a, env, v, opRequest(op, body))) },
-      host: { send: async (op, body) => json(await stub.op(spec, opRequest(op, body))) }
+      host: { send: async (op, body) => json(await hostOp(stub, spec, opRequest(op, body))) }
     };
   }
 
@@ -3723,10 +3723,10 @@ Current apps:${lines ? "\n" + lines : " (none yet: the website appears here afte
     const companyId = await this.o.companyId();
     const spec = await this.specFor(a, env, v, target.cls, target.name, script);
     const host = this.host(a, env, companyId, target.cls, target.name);
-    if (!script) return host.op(spec, request);
+    if (!script) return hostOp(host, spec, request);
     // A script's sandbox: the app's code plus the script, only the secrets
     const code = await this.sandboxCode(a.name, env, v, companyId, script);
-    return host.op(spec, request, { code: { ...code, env: scriptEnv(code.env, ["FILES"]) }, bare: true, script: true });
+    return hostOp(host, spec, request, { code: { ...code, env: scriptEnv(code.env, ["FILES"]) }, bare: true, script: true });
   }
 
   /** A class App database still in this DO (not moved yet, app-db-move.ts):

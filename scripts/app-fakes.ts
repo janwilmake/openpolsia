@@ -17,6 +17,30 @@ import { SECRET_TABLE_SQL } from "../src/secrets";
 import { MAIL_QUOTA_TABLE_SQL } from "../src/mail";
 import { CompanyTrash, TRASH_SQL } from "../src/trash";
 
+/** RPC in workerd can't pass a Request that has an AbortSignal
+ *  ("DataCloneError: AbortSignal serialization is not enabled"): one made
+ *  with a signal, or from a Request that had one. Node can't tell (every
+ *  Request has a signal there), so Request remembers it, and the fake
+ *  AppHosts' RPC methods refuse such a request as workerd does. */
+const GIVEN_SIGNAL = Symbol("signal given");
+if (!(globalThis.Request as any).__signalTracked) {
+  const Base = globalThis.Request;
+  class TrackedRequest extends Base {
+    constructor(input: RequestInfo | URL, init?: RequestInit) {
+      super(input, init);
+      const given = init && init.signal !== undefined ? !!init.signal : !!(input as any)?.[GIVEN_SIGNAL];
+      if (given) (this as any)[GIVEN_SIGNAL] = true;
+    }
+    static __signalTracked = true;
+  }
+  globalThis.Request = TrackedRequest as typeof Request;
+}
+/** What RPC does with an argument that is a Request (see above). */
+export function rpcArgument<T>(value: T): T {
+  if (value instanceof Request && (value as any)[GIVEN_SIGNAL]) throw new DOMException("AbortSignal serialization is not enabled.", "DataCloneError");
+  return value;
+}
+
 /** The DO's sql.exec on Node's SQLite: rows (iterable, toArray), several
  *  statements at once without arguments, columnNames and rowsWritten. */
 export function sqlShim(db: DatabaseSync) {
@@ -399,6 +423,9 @@ export function fakeAppHosts(o: { loader: any; facets: { get: any; abort: any; d
           COMPANY_DO: { idFromName: (n: string) => n, get: (cid: string) => hostControlOf(o.apps(cid || companyId)) }
         };
         h = new AppHost(ctx as any, hostEnv as any);
+        // op is RPC: its request is copied as workerd copies it (a signal refused)
+        const op = h.op.bind(h);
+        h.op = async (spec: any, request: Request, opts?: any) => op(spec, rpcArgument(request), opts);
         hosts.set(id, h);
       }
       return h;

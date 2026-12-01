@@ -12,12 +12,14 @@
 //   curl -s http://localhost:8798/__move | jq     (a database moved)
 //   curl -s http://localhost:8798/__budget | jq   (the monthly budget stops and resumes apps)
 //   curl -s http://localhost:8798/__usage | jq    (what was metered this month)
+//   curl -s http://localhost:8798/__signal | jq   (a class App: visitor, AI's curl, previews; all 200)
 //   WebSockets: ws://localhost:8798/ws?app=notes (App "main"; /wsplain
 //   without hibernation),
 //   ws://localhost:8798/room/r1?app=notes (a Room through env.OBJECTS)
 import { DurableObject } from "cloudflare:workers";
 import { CompanyApps, ensureAppTables } from "../src/apps";
-import { AppEdge, type EdgeControl } from "../src/app-edge";
+import { AppEdge, forwardToApp, type EdgeControl } from "../src/app-edge";
+import { BinaryStrings, bashClientIp, createGuardedFetch, forAppRequest } from "../src/net-guard";
 import type { AppEnv, AppTarget, EdgeReport } from "../src/app-serve";
 import { CARD_TABLE_SQL } from "../src/cards";
 import { SECRET_TABLE_SQL, saveSecret } from "../src/secrets";
@@ -263,6 +265,45 @@ export class EdgeDevDO extends DurableObject<Env> {
       const okProto = (await this.apps.serve("legacy", "production", new Request("https://legacy/proto-write"))).response.status;
       return Response.json({ deployed: dep.error || "ok", seeded, moved, retired, rows: q.rows, after, types, back, typesBack, again, fullWrite, sneaky, fullRead, okWrite, okProto, log: this.apps.moveLog(4) });
     }
+    // The AI's curl to its own app (bash-routes.ts ownApp): the guarded
+    // fetch (its request carries an AbortSignal for its timeout), the app
+    // request as bash makes it, then serveForCompany; a class App then
+    // runs on its AppHost by RPC (host.op), which can't carry a signal
+    if (url.pathname === "/bash-curl") {
+      const appEnv: AppEnv = url.searchParams.get("env") === "preview" ? "preview" : "production";
+      const a = (this.apps as any).app("notes");
+      const t: AppTarget = { companyId: COMPANY, slug: SLUG, app: "notes", env: appEnv, via: "app-host", token: appEnv === "preview" ? a.preview_token : undefined };
+      const ip = await bashClientIp(COMPANY);
+      const guard = createGuardedFetch({
+        route: async () => ({ kind: "internal", label: "own_app", handle: async (req) => this.apps.serveForCompany(t, forAppRequest(req, ip)) }),
+        publicFetch: async () => new Response("no public fetch here", { status: 599 }),
+        resolve: async () => [],
+        reserve: async () => true,
+        dailyLimit: 1000,
+        log: () => {},
+        secrets: [],
+        secretValues: async () => ({}),
+        binary: new BinaryStrings()
+      });
+      this.apps.flushLogs();
+      const before = Number(([...this.ctx.storage.sql.exec("SELECT COALESCE(MAX(id), 0) AS n FROM app_log")][0] as any).n);
+      const r = await guard.fetch(`https://notes--${SLUG}.openpolsia.com${url.searchParams.get("path") || "/"}`);
+      this.apps.flushLogs();
+      const errors = [...this.ctx.storage.sql.exec("SELECT text FROM app_log WHERE id > ? AND app = 'notes' AND text LIKE '%DataCloneError%'", before)].length;
+      return Response.json({ status: r.status, body: r.body.slice(0, 200), dataCloneErrors: errors });
+    }
+    if (url.pathname === "/notes-token") return Response.json({ token: (this.apps as any).app("notes")?.preview_token || null });
+    // An incoming request (a visitor's, as the DO gets it) passed straight
+    // to an RPC method: whether it carries a signal RPC can't serialize
+    if (url.pathname === "/probe-incoming") {
+      const host = this.env.APP_HOST.get(this.env.APP_HOST.idFromName("probe")) as any;
+      try {
+        await host.op({}, request);
+        return Response.json({ ok: true });
+      } catch (e) {
+        return Response.json({ error: String((e as Error)?.message || e) });
+      }
+    }
     // Metering (usage.ts): this month's rows and status; /budget?on=1 makes
     // the budget reached ($1 and $2 of rows written), on=0 raises it
     if (url.pathname === "/usage") {
@@ -338,6 +379,36 @@ export default {
       await new Promise((r) => setTimeout(r, 5500));
       const usage = await (await stub.fetch("https://do/usage")).json();
       return Response.json({ ...results, reports, usage });
+    }
+    // A class App on its AppHost reached every way: (a) a visitor (this
+    // very request, as workerd hands it to the worker: at the edge, and
+    // through the company DO), (b) the AI's curl, (c) the preview of both.
+    // All 200. The probes: whether an incoming request (worker, DO) can be
+    // passed by RPC at all, and that a request with a signal can't.
+    if (url.pathname === "/__signal") {
+      const setup = await (await stub.fetch("https://do/setup")).json();
+      const { token } = (await (await stub.fetch("https://do/notes-token")).json()) as { token: string };
+      const notes = (appEnv: AppEnv): AppTarget => ({ ...target("notes"), env: appEnv, ...(appEnv === "preview" ? { token } : {}) });
+      const out = async (res: Response) => ({ status: res.status, body: (await res.text()).slice(0, 120) });
+      const probe = async (req: Request) => {
+        try {
+          return { status: (await (env.APP_HOST.get(env.APP_HOST.idFromName("probe")) as any).op({}, req)).status };
+        } catch (e) {
+          return { error: String((e as Error)?.message || e).slice(0, 120) };
+        }
+      };
+      return Response.json({
+        setup,
+        visitor: await out(await edge.serve(request, env, ctx, notes("production"))),
+        visitorViaDO: await out(await forwardToApp(request, env, notes("production"))),
+        visitorPreview: await out(await edge.serve(request, env, ctx, notes("preview"))),
+        visitorPreviewViaDO: await out(await forwardToApp(request, env, notes("preview"))),
+        bashCurl: await (await stub.fetch("https://do/bash-curl?env=production")).json(),
+        bashCurlPreview: await (await stub.fetch("https://do/bash-curl?env=preview")).json(),
+        probeWorkerIncoming: await probe(request),
+        probeDOIncoming: await (await stub.fetch("https://do/probe-incoming")).json(),
+        probeWithSignal: await probe(new Request("https://probe/", { signal: new AbortController().signal }))
+      });
     }
     if (url.pathname === "/__usage") return stub.fetch("https://do/usage");
     // The monthly budget in workerd: reached, apps answer the budget page
