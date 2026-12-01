@@ -4,6 +4,7 @@ import { customerCompanyFilter, notEvalUser } from "../evals";
 import { mailDomainCount, MAIL_DOMAIN_WARN_AT } from "../mail-domain";
 import { reconcileReport, RECONCILE } from "../usage-reconcile";
 import { USAGE_METRICS, usageCost, type UsageMetric } from "../usage";
+import { connectWebhookHealth, type WebhookHealth } from "../stripe-connect";
 
 // Customers' numbers leave out eval companies and eval users (evals.ts);
 // AI runs started from the admin API (admin_chat, admin_task, admin_parallel_*,
@@ -27,6 +28,27 @@ async function usageFilters(db: D1Database) {
 const esc = (s: unknown) =>
   String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]!);
 const usd = (n: number | null | undefined) => "$" + (n ?? 0).toFixed(2);
+
+/** Warnings about Stripe Connect's webhook endpoints: a mode with connected
+ *  accounts but no endpoint gets no payment events (revenue, refunds,
+ *  disputes, apps' webhooks), and the last failure to make one in Stripe's
+ *  words. Empty when all is well. */
+export function webhookWarningsHTML(health: WebhookHealth[]): string {
+  const accounts = (h: WebhookHealth) => `${h.accounts} connected account${h.accounts === 1 ? "" : "s"}`;
+  const lines = health
+    .filter((h) => h.state === "missing" || h.state === "failing" || (h.lastError && h.state !== "ok"))
+    .map((h) => {
+      const head =
+        h.state === "failing"
+          ? `<strong>The Stripe Connect webhook endpoint for ${esc(h.mode)} mode is broken</strong> (gone, disabled or at another address, and making it again failed; ${accounts(h)}): ${esc(h.mode)} payment events may not reach OpenPolsia`
+          : `<strong>No Stripe Connect webhook endpoint for ${esc(h.mode)} mode</strong> while ${accounts(h)} exist${h.accounts === 1 ? "s" : ""}: no ${esc(h.mode)} payment events reach OpenPolsia`;
+      const last = h.lastError
+        ? ` Last attempt to make it (${esc(String(h.lastError.at).slice(0, 16).replace("T", " "))} UTC), in Stripe's words: ${esc(h.lastError.message)}`
+        : " No failure recorded yet; the 15-minute cron tries again.";
+      return `<p>${head} (the AI and the dashboard read recent charges from Stripe instead).${last}</p>`;
+    });
+  return lines.length ? `<div class="warn">${lines.join("")}</div>` : "";
+}
 
 /** Final task outcomes of the last 7 days: one row per setup step (the
  *  website-copy step has the website in its title, so those are grouped), and
@@ -183,6 +205,10 @@ export async function adminMetricsResponse(env: Env): Promise<Response> {
     )
     .all<any>();
   const mail = await mailDomainCount(db).catch(() => null);
+  const webhooks = await connectWebhookHealth(env).catch((e) => {
+    console.error("stripe webhook health failed", String(e).slice(0, 200));
+    return [] as WebhookHealth[];
+  });
   const outcomes = await taskOutcomes(db).catch((e) => {
     console.error("task outcomes failed", String(e).slice(0, 200));
     return null;
@@ -244,7 +270,9 @@ table{border-collapse:collapse;width:100%;font-size:14px}
 th,td{text-align:left;padding:8px 10px;border-bottom:1px solid #eee;white-space:nowrap}
 th{color:#555;font-weight:600}
 td:not(:first-child),th:not(:first-child){text-align:right}
+.warn{border:1px solid #e0b4b4;background:#fff6f6;color:#8a1c1c;border-radius:8px;padding:4px 16px;margin:16px 0;font-size:14px}
 </style></head><body><main>
+${webhookWarningsHTML(webhooks)}
 <h1>Revenue vs cost</h1>
 <p class="note">Live tracking since 29 Nov 2026 (AI cost per call from real token counts; Parallel cost estimated per call). Earlier weeks are backfilled: revenue from Stripe, AI cost estimated. Totals below cover the whole period.</p>
 <h2>Subscriptions now (Stripe)</h2>

@@ -41,8 +41,22 @@ export interface CardEdits {
 
 const str = (v: unknown, max: number) => (typeof v === "string" ? v.trim().slice(0, max) : "");
 
-function siteHost(slug: string) {
-  return `${slug}.openpolsia.com`;
+/** The company website as cards see it: its slug, and its own domain when
+ *  that is active (app-address.ts). A plain slug: the openpolsia.com
+ *  address only. */
+export type SiteRef = string | { slug: string; domain?: string | null };
+
+/** The website's address for links (the own domain when active). */
+function siteHost(site: SiteRef) {
+  return typeof site === "string" ? `${site}.openpolsia.com` : site.domain || `${site.slug}.openpolsia.com`;
+}
+
+/** Every host of the website: the own domain and the openpolsia.com one
+ *  (which redirects there, with ?ref kept). */
+function siteHosts(site: SiteRef): string[] {
+  const slug = typeof site === "string" ? site : site.slug;
+  const own = typeof site === "string" ? null : site.domain;
+  return [...(own ? [own] : []), `${slug}.openpolsia.com`];
 }
 
 // ---------- Payloads ----------
@@ -132,18 +146,18 @@ function tagUrl(url: string, channel: string): string {
 
 /** Add ?ref=<channel> to every link to the company website in a text, so
  *  the website stats can attribute the visits. */
-export function tagSiteLinks(text: string, slug: string, channel: string): string {
-  const host = siteHost(slug).replace(/[.]/g, "\\.");
-  const re = new RegExp(`(?<![a-z0-9_.-])(?:https?://)?${host}(?![a-z0-9_-])(?:[/?#][^\\s<>"')\\]]*)?`, "gi");
+export function tagSiteLinks(text: string, slug: SiteRef, channel: string): string {
+  const host = siteHosts(slug).map((h) => h.replace(/[.]/g, "\\.")).join("|");
+  const re = new RegExp(`(?<![a-z0-9_.-])(?:https?://)?(?:${host})(?![a-z0-9_-])(?:[/?#][^\\s<>"')\\]]*)?`, "gi");
   return text.replace(re, (m) => {
     const trail = m.match(/[.,!?;:]+$/)?.[0] || "";
     return tagUrl(m.slice(0, m.length - trail.length), channel) + trail;
   });
 }
 
-function isSiteUrl(url: string, slug: string) {
+function isSiteUrl(url: string, slug: SiteRef) {
   try {
-    return new URL(url).hostname.toLowerCase() === siteHost(slug).toLowerCase();
+    return siteHosts(slug).includes(new URL(url).hostname.toLowerCase());
   } catch {
     return false;
   }
@@ -151,7 +165,7 @@ function isSiteUrl(url: string, slug: string) {
 
 /** One link per channel that opens the platform with the post filled in. No
  *  account connection needed: the founder checks the text and posts it. */
-export function postLinks(payload: any, slug: string): { channel: Channel; label: string; url: string }[] {
+export function postLinks(payload: any, slug: SiteRef): { channel: Channel; label: string; url: string }[] {
   const text = String(payload?.text || "");
   const rawLink = payload?.link ? String(payload.link) : "";
   const channels: Channel[] = Array.isArray(payload?.channels) && payload.channels.length ? payload.channels : [...POST_CHANNELS];
@@ -186,7 +200,7 @@ export function postLinks(payload: any, slug: string): { channel: Channel; label
 
 // ---------- Reading ----------
 
-export function formatCard(row: any, slug: string) {
+export function formatCard(row: any, slug: SiteRef) {
   let payload: any = {};
   try {
     payload = JSON.parse(row.payload || "{}");
@@ -208,7 +222,7 @@ export function formatCard(row: any, slug: string) {
 export type Card = ReturnType<typeof formatCard>;
 
 /** Open cards first (oldest first), then the 20 newest decided ones. */
-export function listCards(sql: any, slug: string): Card[] {
+export function listCards(sql: any, slug: SiteRef): Card[] {
   const open = [...sql.exec(`SELECT * FROM card WHERE ${OPEN} ORDER BY created_at ASC`)];
   const decided = [...sql.exec(`SELECT * FROM card WHERE NOT ${OPEN} ORDER BY decided_at DESC LIMIT 20`)];
   return [...open, ...decided].map((r) => formatCard(r, slug));
@@ -228,7 +242,7 @@ function getCard(sql: any, id: string) {
 
 export function createCard(
   sql: any,
-  slug: string,
+  slug: SiteRef,
   input: { kind: string; title: string; body?: string; payload?: unknown },
   origin: CardOrigin = "operator",
   opts: { allowAction?: boolean } = {}
@@ -300,7 +314,7 @@ function applyEdits(sql: any, row: any, edits?: CardEdits): { body: string; payl
 }
 
 /** Save edits without deciding (for example a changed post text). */
-export function editCard(sql: any, slug: string, id: string, edits: CardEdits): { card: Card } | { error: string } {
+export function editCard(sql: any, slug: SiteRef, id: string, edits: CardEdits): { card: Card } | { error: string } {
   const row = getCard(sql, id);
   if (!row) return { error: "Card not found" };
   if (row.status !== "pending") return { error: "This card was already handled." };
@@ -455,7 +469,7 @@ export async function decideCard(
  *  with the error (or closes it), a success stores the result. */
 async function decideActionCard(
   sql: any,
-  slug: string,
+  slug: SiteRef,
   row: any,
   name: string,
   action: string,
@@ -643,7 +657,7 @@ function replyBlocked(sql: any, emailId: unknown): string {
  */
 export function draftReply(
   sql: any,
-  slug: string,
+  slug: SiteRef,
   input: { emailId: string; body: string; subject?: string; to?: string; note?: string }
 ): { card: Card } | { error: string } {
   const email = [...sql.exec("SELECT id, from_addr, reply_to, origin, needs_reply FROM email WHERE id = ?", input.emailId)][0] as any;

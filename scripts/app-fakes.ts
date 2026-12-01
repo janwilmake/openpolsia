@@ -423,7 +423,18 @@ export function fakeCompany(opts: { paid?: boolean; onHits?: (hits: unknown[]) =
   ensureAppTables(sql);
   const { loader, calls, cleanup } = fakeLoader();
   const f = fakeFacets();
-  const workerEnv = { LOADER: loader, BETTER_AUTH_SECRET: "test-auth-secret", DB: { prepare: () => ({ bind: () => ({ run: async () => ({}), first: async () => null }) }) } } as any;
+  // D1: nothing stored, except the company's own domains (custom_domain
+  // rows a test puts in ownDomainRows: app-address.ts reads them)
+  const ownDomainRows: any[] = [];
+  const workerEnv = {
+    LOADER: loader,
+    BETTER_AUTH_SECRET: "test-auth-secret",
+    DB: {
+      prepare: (q: string) => ({
+        bind: () => ({ run: async () => ({}), first: async () => null, all: async () => ({ results: /custom_domain/.test(q) ? ownDomainRows.slice() : [] }) })
+      })
+    }
+  } as any;
   // The apps' Durable Objects (AppHosts) on the facets above; the company
   // DO's own facets (class App databases not moved yet) apart
   const hosts = fakeAppHosts({ loader, facets: f.facets, apps: () => apps, workerEnv });
@@ -445,5 +456,5 @@ export function fakeCompany(opts: { paid?: boolean; onHits?: (hits: unknown[]) =
     sql.exec("DELETE FROM document WHERE title = ?", title);
     sql.exec("INSERT INTO document (id, title, content, created_at) VALUES (?, ?, ?, ?)", `d${++n}`, title, content, new Date(Date.now() + n).toISOString());
   };
-  return { db, sql, apps, loader, calls, facets: f, legacyFacets: legacy, write, cleanup, state, workerEnv, hosts };
+  return { db, sql, apps, loader, calls, facets: f, legacyFacets: legacy, write, cleanup, state, workerEnv, hosts, ownDomainRows };
 }

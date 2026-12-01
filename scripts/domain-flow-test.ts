@@ -6,13 +6,15 @@
 import { DatabaseSync } from "node:sqlite";
 import { readFileSync, readdirSync } from "node:fs";
 import { handleDomainRoutes, domainPage } from "../src/domain-routes";
-import { aliasRedirect, canonicalHostname, checkPendingDomains, checkDomainForAi, getAppDomain, storedDomainSummaries } from "../src/domain-setup";
+import { aliasRedirect, canonicalHostname, checkPendingDomains, checkDomainForAi, getAppDomain, storedDomainSummaries, recheckLiveDomains } from "../src/domain-setup";
 import { domainStepsPage } from "../src/pages/domain-steps";
 import { DOMAIN_PANEL_SCRIPT } from "../src/pages/domain-panel";
 import { buildGuide, detectProvider, guideText, PROVIDERS, TABLE_STEP, type ProviderKey } from "../src/domain-guide";
 import { findZone } from "../src/domain-dns";
 import { isReservedSlug } from "../src/slugs";
 import { connectDomain } from "../src/domains";
+import { parseAppHost, resolveAppHost } from "../src/apps";
+import { activeOwnDomains } from "../src/app-address";
 import { cleanCfMessage, cleanupOAuthStates, isLockedError, isLockedRecord, zoneIsProof } from "../src/domain-cloudflare";
 
 let failures = 0;
@@ -1150,6 +1152,80 @@ async function main() {
   r = await call("GET", `/api/domains/cloudflare/callback?code=bad-code&state=${s5}`);
   ok((r.headers.get("location") || "").includes("domain_cf=token_failed"), "bad code: token_failed");
 
+
+  console.log("\n# the openpolsia.com address of an app with an active own domain");
+  sqlite.exec(`DELETE FROM custom_domain WHERE company_id = 'c2'`);
+  const ownRow = (hostname: string, appEnv: string, status: string) =>
+    sqlite
+      .prepare(`INSERT INTO custom_domain (hostname, company_id, app_name, env, token, verified_at, cf_id, status, ssl_status, created_at, updated_at) VALUES (?, 'c2', 'site', ?, 'tok', ?, ?, ?, ?, ?, ?)`)
+      .run(hostname, appEnv, now(), "cf-" + hostname, status, status === "active" ? "active" : "pending_validation", now(), now());
+  ownRow("www.otherco.example", "production", "pending");
+  const liveHost = parseAppHost("site--otherco.openpolsia.com")!;
+  let t = await resolveAppHost(new Request("https://site--otherco.openpolsia.com/menu?x=1"), env, liveHost);
+  ok(t instanceof Response && t.headers.get("location") === "https://otherco.openpolsia.com/menu?x=1", "pending: site--<slug> goes to the subdomain as before");
+  ok(Object.keys(await activeOwnDomains(env.DB, "c2")).length === 0, "pending: no active own domain");
+  sqlite.exec(`UPDATE custom_domain SET status = 'active', ssl_status = 'active' WHERE hostname = 'www.otherco.example'`);
+  t = await resolveAppHost(new Request("https://site--otherco.openpolsia.com/menu?x=1"), env, liveHost);
+  ok(!(t instanceof Response) && t.ownHost === "www.otherco.example" && t.env === "production", "active: the target says where visitors go (the edge redirects, kept with the host)");
+  ownRow("preview.otherco.example", "preview", "active");
+  t = await resolveAppHost(new Request("https://site--preview-abcdefgh12--otherco.openpolsia.com/"), env, parseAppHost("site--preview-abcdefgh12--otherco.openpolsia.com")!);
+  ok(!(t instanceof Response) && t.ownHost === "preview.otherco.example" && t.token === "abcdefgh12", "the secret preview link: the preview domain, after the edge checks the token");
+  // The setup itself works on openpolsia.com as before (status, steps, the domain page)
+  sessionUser = { id: "u2", email: "other@example.org" };
+  const ownStatus = await call("GET", "/api/company/c2/domains/site/production/status");
+  ok(ownStatus.status === 200 && ownStatus.data?.domain?.hostname === "www.otherco.example" && ownStatus.data.domain.live === true, "the domain's status route still answers");
+  sessionUser = { id: "u1", email: "founder@example.org" };
+
+  console.log("\n# a live domain is read again: a lapsed one stops being the address");
+  hostnames.set("cf-www.otherco.example", { hostname: "www.otherco.example", status: "active", ssl: "active" });
+  const ownLive = async () => (await activeOwnDomains(env.DB, "c2")).site?.production;
+  sqlite.exec(`UPDATE custom_domain SET updated_at = '${ago(7 * 3600_000)}', active_at = '${ago(DAY)}' WHERE hostname = 'www.otherco.example'`);
+  ok((await ownLive()) === undefined, "Cloudflare not read for over 6 hours: no longer trusted, the openpolsia.com address serves");
+  const reads = () => log.filter((l) => l.method === "GET" && l.url.endsWith("/custom_hostnames/cf-www.otherco.example")).length;
+  let readsBefore = reads();
+  ok((await recheckLiveDomains(env)) === 0 && reads() === readsBefore + 1, "the cron reads it at Cloudflare: still live");
+  ok((await ownLive()) === "www.otherco.example", "read again: the redirect is back");
+  readsBefore = reads();
+  await recheckLiveDomains(env);
+  ok(reads() === readsBefore, "read within the hour: not read again");
+  const age = (h: number) => sqlite.exec(`UPDATE custom_domain SET updated_at = '${ago(h * 3600_000)}' WHERE hostname = 'www.otherco.example'`);
+  const mails = () => log.filter((l) => l.url.startsWith("https://api.resend.com/")).length;
+  const lapseRow = () => sqlite.prepare(`SELECT lapsed_at, lapse_emailed_at FROM custom_domain WHERE hostname = 'www.otherco.example'`).get() as any;
+  // Cloudflare redeploys it (still served): no email, still the address
+  hostnames.get("cf-www.otherco.example")!.status = "active_redeploying";
+  age(2);
+  let mailsBefore = mails();
+  ok((await recheckLiveDomains(env)) === 0 && mails() === mailsBefore && !lapseRow().lapsed_at, "active_redeploying: still served, nothing noted, no email");
+  ok((await ownLive()) === "www.otherco.example", "active_redeploying: still the address");
+  // The founder deleted the record: Cloudflare says the hostname moved
+  hostnames.get("cf-www.otherco.example")!.status = "moved";
+  age(2);
+  mailsBefore = mails();
+  ok((await recheckLiveDomains(env)) === 0 && mails() === mailsBefore && !!lapseRow().lapsed_at, "the first failed check is only noted (no email yet)");
+  ok((await ownLive()) === undefined, "no longer the address at once");
+  t = await resolveAppHost(new Request("https://site--otherco.openpolsia.com/menu?x=1"), env, liveHost);
+  ok(t instanceof Response && t.headers.get("location") === "https://otherco.openpolsia.com/menu?x=1", "the openpolsia.com address serves the website again");
+  const card = (await storedDomainSummaries(env.DB, "c2")).find((d) => d.hostname === "www.otherco.example");
+  ok(!!card && card.live === false, "the dashboard card agrees: not live");
+  // Checked again within the hour after the first failure: still no email
+  age(2);
+  sqlite.exec(`UPDATE custom_domain SET lapsed_at = '${ago(30 * 60_000)}' WHERE hostname = 'www.otherco.example'`);
+  ok((await recheckLiveDomains(env)) === 0 && mails() === mailsBefore, "a second failure within the hour: no email");
+  // A second failed check an hour or more later: the founder is told, once
+  age(2);
+  sqlite.exec(`UPDATE custom_domain SET lapsed_at = '${ago(2 * 3600_000)}' WHERE hostname = 'www.otherco.example'`);
+  ok((await recheckLiveDomains(env)) === 1, "the second failed check an hour later emails");
+  const lapsedMail = log.filter((l) => l.url.startsWith("https://api.resend.com/")).slice(mailsBefore).map((l) => JSON.parse(l.body));
+  ok(lapsedMail.length === 1 && /www\.otherco\.example stopped working/.test(lapsedMail[0].subject) && JSON.stringify(lapsedMail[0].to).includes("other@example.org"), "one email to the founder");
+  age(2);
+  ok((await recheckLiveDomains(env)) === 0 && mails() === mailsBefore + 1, "never twice");
+  // Fixed: the next check finds it served again, no dashboard visit needed
+  hostnames.get("cf-www.otherco.example")!.status = "active";
+  age(2);
+  await recheckLiveDomains(env);
+  ok(!lapseRow().lapsed_at && !lapseRow().lapse_emailed_at && (await ownLive()) === "www.otherco.example", "recovers by itself: the address again, the lapse cleared");
+  ok((await storedDomainSummaries(env.DB, "c2")).find((d) => d.hostname === "www.otherco.example")?.live === true, "the card says live again");
+  sqlite.exec(`DELETE FROM custom_domain WHERE company_id = 'c2'`);
   console.log(failures ? `\n${failures} FAILED` : "\nall passed");
   process.exit(failures ? 1 : 0);
 }

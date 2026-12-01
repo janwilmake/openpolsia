@@ -1,5 +1,7 @@
 // The Apps column of the dashboard: one card per app, the website (the main
-// app "site") first. Each card has the app's address, whether it is live,
+// app "site") first. Each card has the app's address (its own domain once
+// that is live: then the domain line is the address and the openpolsia.com
+// one, which redirects there, isn't shown; app-address.ts), whether it is live,
 // its version (and Roll back), one line per own domain (live and preview:
 // hostname, status pill, "Configure", which opens the domain page,
 // domain-page.ts; without one an "Add your own domain" link), for a worker
@@ -75,8 +77,15 @@ function domainsHTML(i: AppsColumnInput, app: any, exists: boolean, main: boolea
     if (i.eligible) html += `<div class="app-row"><a href="${e(page)}" class="app-link">Add your own domain</a></div>`;
     else if (main) html += `<div class="item-meta">${i.inactive ? "Own domain: once this company is active." : 'Own domain: on the Company plan. <a href="/pricing" style="color:inherit">See pricing</a>'}</div>`;
   }
-  if (preview) html += line(preview, `<span class="item-meta app-inline">Preview</span>`);
+  // A live preview domain is the one preview address (the secret link redirects there)
+  if (preview) html += line(preview, `<span class="item-meta app-inline">${preview.live && app.previewAhead && app.production ? "Preview (newer)" : "Preview"}</span>`);
   return html ? `<div class="section-item app-domains" data-app="${e(name)}">${html}</div>` : "";
+}
+
+/** The app's own domain of that environment when it is live, or null.
+ *  Same rule as the browser's appsLiveDomain(). */
+function liveDomain(i: AppsColumnInput, name: string, env: string): any {
+  return (i.domains || []).find((x) => x && x.app === name && x.env === env && x.live) || null;
 }
 
 function signupsHTML(i: AppsColumnInput, app: any): string {
@@ -147,7 +156,8 @@ function appCard(i: AppsColumnInput, a: any): string {
   const exists = !!a.kind;
   const title = main ? `Website <span class="item-meta app-inline">${e(name)}</span>` : `${e(name)} <span class="item-meta app-inline">${e(a.kind === "static" ? "static app" : a.database ? "app with database" : "app")}</span>`;
   const host = hostOf(i, name, null);
-  const address = a.production || main
+  // A live own domain is the app's only address: its line below shows it
+  const address = (a.production || main) && !liveDomain(i, name, "production")
     ? `<a href="${e(i.protocol + "://" + host)}" target="_blank" rel="noopener" class="item-link app-address">${e(host)}</a>`
     : "";
   const badge = a.disabled
@@ -158,7 +168,7 @@ function appCard(i: AppsColumnInput, a: any): string {
   let status = badge;
   if (a.production) status += `<span class="item-meta app-inline">Version ${localTime(a.production.created_at)}</span>`;
   if (a.canRollback) status += `<button type="button" class="link-btn app-action"${attrs} onclick="appRollback(this)">Roll back</button>`;
-  if (a.preview && a.previewToken) {
+  if (a.preview && a.previewToken && !liveDomain(i, name, "preview")) {
     status += `<a href="${e(i.protocol + "://" + hostOf(i, name, String(a.previewToken)))}" target="_blank" rel="noopener" class="app-link">${a.previewAhead && a.production ? "Preview (newer)" : "Preview"}</a>`;
   }
   const error = a.lastError && a.lastError.message
@@ -270,8 +280,13 @@ export const APPS_SCRIPT = ANALYTICS_PANEL_SCRIPT + String.raw`
         if (i.eligible) html += '<div class="app-row"><a href="' + e(page) + '" class="app-link">Add your own domain</a></div>';
         else if (main) html += '<div class="item-meta">' + (i.inactive ? 'Own domain: once this company is active.' : 'Own domain: on the Company plan. <a href="/pricing" style="color:inherit">See pricing</a>') + '</div>';
       }
-      if (preview) html += line(preview, '<span class="item-meta app-inline">Preview</span>');
+      if (preview) html += line(preview, '<span class="item-meta app-inline">' + (preview.live && app.previewAhead && app.production ? 'Preview (newer)' : 'Preview') + '</span>');
       return html ? '<div class="section-item app-domains" data-app="' + e(name) + '">' + html + '</div>' : '';
+    }
+    function appsLiveDomain(i, name, env) {
+      var found = null;
+      (i.domains || []).forEach(function(x) { if (x && x.app === name && x.env === env && x.live && !found) found = x; });
+      return found;
     }
     function appsSignups(i, app) {
       var e = appsEsc, s = (i.signups || {})[String(app.name)];
@@ -340,7 +355,7 @@ export const APPS_SCRIPT = ANALYTICS_PANEL_SCRIPT + String.raw`
       var exists = !!a.kind;
       var title = main ? 'Website <span class="item-meta app-inline">' + e(name) + '</span>' : e(name) + ' <span class="item-meta app-inline">' + e(a.kind === 'static' ? 'static app' : a.database ? 'app with database' : 'app') + '</span>';
       var host = appsHost(i, name, null);
-      var address = a.production || main
+      var address = (a.production || main) && !appsLiveDomain(i, name, 'production')
         ? '<a href="' + e(i.protocol + '://' + host) + '" target="_blank" rel="noopener" class="item-link app-address">' + e(host) + '</a>'
         : '';
       var badge = a.disabled
@@ -351,7 +366,7 @@ export const APPS_SCRIPT = ANALYTICS_PANEL_SCRIPT + String.raw`
       var status = badge;
       if (a.production) status += '<span class="item-meta app-inline">Version ' + appsLocalTime(a.production.created_at) + '</span>';
       if (a.canRollback) status += '<button type="button" class="link-btn app-action"' + attrs + ' onclick="appRollback(this)">Roll back</button>';
-      if (a.preview && a.previewToken) {
+      if (a.preview && a.previewToken && !appsLiveDomain(i, name, 'preview')) {
         status += '<a href="' + e(i.protocol + '://' + appsHost(i, name, String(a.previewToken))) + '" target="_blank" rel="noopener" class="app-link">' + (a.previewAhead && a.production ? 'Preview (newer)' : 'Preview') + '</a>';
       }
       var error = a.lastError && a.lastError.message

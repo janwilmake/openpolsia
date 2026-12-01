@@ -233,6 +233,97 @@ await test("previews: only with the token (or on their custom domain), never ind
   }
 });
 
+// ---------- Own domains (app-address.ts) ----------
+
+await test("own domains: once active, the openpolsia.com address sends visitors there (301 for what people open, path and query kept, without asking the DO; a post is answered where it was sent), the secret preview link goes to the preview domain (302, only with its token)", async () => {
+  const t = setup();
+  try {
+    await t.deploy("shop", { "index.html": "live" });
+    await t.deploy("shop", { "index.html": "newer" }, false);
+    await t.deploy("site", { "index.html": "website" });
+    const tok = t.token("shop");
+    const go = (url: string, target: AppTarget, init?: RequestInit) => t.edge.serve(new Request(url, init), t.env, t.ctx, target);
+    const records = t.rpc.record;
+    const live = await go("https://shop--acme.openpolsia.com/pricing?ref=x", t.target("shop", "production", { ownHost: "shop.example.com" }));
+    assert.equal(live.status, 301);
+    assert.equal(live.headers.get("location"), "https://shop.example.com/pricing?ref=x");
+    const head = await go("https://shop--acme.openpolsia.com/", t.target("shop", "production", { ownHost: "shop.example.com" }), { method: "HEAD" });
+    assert.equal(head.status, 301);
+    const site = await go("https://acme.openpolsia.com/about", t.target(MAIN_APP, "production", { ownHost: "mybusiness.example" }));
+    assert.equal(site.status, 301);
+    assert.equal(site.headers.get("location"), "https://mybusiness.example/about");
+    assert.equal(t.rpc.record, records, "no record needed for the live redirect");
+    // A fetch or image load from a page (not a navigation) is answered here
+    const fetched = await go("https://shop--acme.openpolsia.com/", t.target("shop", "production", { ownHost: "shop.example.com" }), { headers: { "sec-fetch-mode": "cors", origin: "https://other.example" } });
+    assert.equal(fetched.status, 200);
+    assert.equal(await fetched.text(), "live");
+    // A post (a form on a page loaded before, a webhook set up with the old
+    // address) is still answered where it was sent: no redirect drops its body
+    const post = await go("https://shop--acme.openpolsia.com/", t.target("shop", "production", { ownHost: "shop.example.com" }), { method: "POST", body: "email=a%40b.c" });
+    assert.equal(post.headers.get("location"), null);
+    assert.notEqual(post.status, 301);
+    // A preview: the token is checked first, so a wrong one still looks like no app
+    const wrong = await go("https://shop--preview-wrongtoken12--acme.openpolsia.com/", t.target("shop", "preview", { token: "wrongtoken12", ownHost: "preview.example.com" }));
+    assert.equal(wrong.status, 404);
+    assert.equal(wrong.headers.get("location"), null);
+    const right = await go(`https://shop--preview-${tok}--acme.openpolsia.com/a?b=1`, t.target("shop", "preview", { token: tok, ownHost: "preview.example.com" }));
+    assert.equal(right.status, 302);
+    assert.equal(right.headers.get("location"), "https://preview.example.com/a?b=1");
+    // The own domains themselves serve the app (they resolve without ownHost)
+    const ownLive = await t.visit("shop", "/", { via: "custom-domain" });
+    assert.equal(await ownLive.text(), "live");
+    const ownPreview = await t.visit("shop", "/", { env: "preview", via: "custom-domain" });
+    assert.equal(await ownPreview.text(), "newer");
+    // No active own domain (pending, failed, none): the openpolsia.com addresses serve as before
+    assert.equal(await (await t.visit("shop", "/")).text(), "live");
+    assert.equal(await (await t.visit("shop", "/", { env: "preview", token: tok })).text(), "newer");
+    await t.settle();
+  } finally {
+    t.cleanup();
+  }
+});
+
+await test("the AI and the dashboard get the own domain as the address once it is active (listApps, deployApp, testApp, promoteApp, rollbackApp, the prompt); a pending one changes nothing", async () => {
+  const t = setup();
+  try {
+    const rows = t.c.ownDomainRows;
+    const active = { verified_at: "2026-11-30T10:00:00Z", cf_id: "cf", status: "active", ssl_status: "active", updated_at: new Date().toISOString() };
+    rows.push({ hostname: "mybusiness.example", app_name: MAIN_APP, env: "production", ...active });
+    rows.push({ hostname: "preview.mybusiness.example", app_name: MAIN_APP, env: "preview", ...active });
+    rows.push({ hostname: "shop.mybusiness.example", app_name: "shop", env: "production", ...active, status: "pending", ssl_status: "pending_validation" });
+    const site = await t.deploy(MAIN_APP, { "index.html": "website" });
+    assert.equal(site.previewUrl, "https://preview.mybusiness.example");
+    assert.equal(site.liveUrl, "https://mybusiness.example");
+    const shop = await t.deploy("shop", { "index.html": "shop" });
+    assert.match(String(shop.previewUrl), /^https:\/\/shop--preview-[a-z0-9]+--acme\.openpolsia\.com$/, "no preview domain: the secret link");
+    assert.equal(shop.liveUrl, "https://shop--acme.openpolsia.com", "a pending domain: the openpolsia.com address");
+    const list = t.c.apps.list(SLUG);
+    const s = list.find((a) => a.name === MAIN_APP)!;
+    assert.equal(s.liveUrl, "https://mybusiness.example");
+    assert.equal(s.previewUrl, "https://preview.mybusiness.example");
+    const tested = await t.c.apps.test({ name: MAIN_APP, path: "/" }, SLUG);
+    assert.equal(tested.url, "https://preview.mybusiness.example/");
+    assert.equal(tested.status, 200);
+    assert.equal(t.c.apps.promote(MAIN_APP, SLUG).liveUrl, "https://mybusiness.example");
+    await t.deploy(MAIN_APP, { "index.html": "website 2" });
+    assert.equal(t.c.apps.rollback(MAIN_APP, SLUG).liveUrl, "https://mybusiness.example");
+    const prompt = t.c.apps.promptSection(SLUG, true);
+    assert.match(prompt, /live at https:\/\/mybusiness\.example, the company's own domain: always give that address/);
+    assert.match(prompt, /https:\/\/acme\.openpolsia\.com only redirects there/);
+    assert.match(prompt, /site \(preview\) at https:\/\/preview\.mybusiness\.example/);
+    assert.ok(!prompt.includes("shop.mybusiness.example"), "a pending domain isn't given out");
+    assert.match(prompt, /site \(the website\) \([^)]*\)[^\n]*live [^\n]* at https:\/\/mybusiness\.example/);
+    // The domain goes (removed, or no longer active): back to openpolsia.com
+    rows.length = 0;
+    await t.c.apps.ownDomains(true);
+    assert.equal(t.c.apps.list(SLUG).find((a) => a.name === MAIN_APP)!.liveUrl, "https://acme.openpolsia.com");
+    assert.match(t.c.apps.promptSection(SLUG, true), /live at https:\/\/acme\.openpolsia\.com \(once the founder connects an own domain/);
+    await t.settle();
+  } finally {
+    t.cleanup();
+  }
+});
+
 // ---------- Worker apps without a database ----------
 
 await test("a worker app runs at the edge with the DO's code, its secrets, env.FILES, the gateway and the limits; warm requests load nothing", async () => {

@@ -29,6 +29,7 @@ import {
 } from "./domains";
 import { parseAppHost, resolveAppHost, MAIN_APP, type AppTarget } from "./apps";
 import { appEdge } from "./app-edge";
+import { activeOwnDomains } from "./app-address";
 import { handleDomainRoutes, domainPage } from "./domain-routes";
 import { isReservedSlug } from "./slugs";
 import { checkPendingDomains, aliasRedirect, storedDomainSummaries } from "./domain-setup";
@@ -81,10 +82,14 @@ export type { Env } from "./types";
  *  line each: see domainSummary in domain-setup.ts), one list with app and
  *  env, and whether "Connect with Cloudflare" may be shown to this founder.
  *  The whole setup is on the domain page (/dashboard/:id/domain?app=). */
-async function dashboardDomains(env: Env, companyId: string, userEmail: string | null | undefined) {
-  const customDomains = await storedDomainSummaries(env.DB, companyId).catch(() => []);
-  // The Payments section (payments-panel.ts), when payments are set up here
-  const payments = env.STRIPE_TEST_SECRET_KEY ? await paymentsSummary(env, companyId).catch(() => null) : null;
+async function dashboardDomains(env: Env, companyId: string, userEmail: string | null | undefined, waitUntil?: (p: Promise<unknown>) => void) {
+  // The Payments section (payments-panel.ts), when payments are set up
+  // here: charges read from Stripe for a mode whose events may not arrive,
+  // waited for at most 1.5 s (the rest lands for the next refresh)
+  const [customDomains, payments] = await Promise.all([
+    storedDomainSummaries(env.DB, companyId).catch(() => []),
+    env.STRIPE_TEST_SECRET_KEY ? paymentsSummary(env, companyId, { fromStripe: true, waitMs: 1_500, waitUntil }).catch(() => null) : Promise.resolve(null)
+  ]);
   return { customDomains, domainCloudflare: cloudflareConnectAvailable(env, userEmail), payments };
 }
 
@@ -119,6 +124,8 @@ function isCrossSiteWrite(request: Request, url: URL): boolean {
  * - <slug>.openpolsia.com: the main app (the website), live
  * - <app>--<slug>.openpolsia.com, <app>--preview-<token>--<slug>...: see apps.ts
  * - a custom domain: the app and environment it was connected for
+ * An openpolsia.com address whose app environment has an active own domain
+ * carries it (ownHost): the edge sends visitors there (app-address.ts).
  * (<slug>-repos.openpolsia.com, the repos host, is handled before this:
  * see repos-host.ts)
  */
@@ -134,7 +141,9 @@ async function resolveCompanyHost(request: Request, env: Env, hostname: string):
       .bind(subdomainMatch[1])
       .first<{ id: string; slug: string }>();
     if (!company) return new Response("Company not found", { status: 404 });
-    return { companyId: company.id, slug: company.slug, app: MAIN_APP, env: "production", via: "subdomain" };
+    // The website on an active own domain: its only address (AppEdge.serve redirects)
+    const ownHost = (await activeOwnDomains(env.DB, company.id))[MAIN_APP]?.production;
+    return { companyId: company.id, slug: company.slug, app: MAIN_APP, env: "production", via: "subdomain", ...(ownHost ? { ownHost } : {}) };
   }
 
   // Custom domains (Cloudflare for SaaS, see domains.ts): any other hostname
@@ -688,7 +697,7 @@ export default {
       // as the server render has them
       if (doPath === "/data" && request.method === "GET" && doRes.ok) {
         const data = (await doRes.json()) as Record<string, unknown>;
-        Object.assign(data, await dashboardDomains(env, company.id, session.user.email));
+        Object.assign(data, await dashboardDomains(env, company.id, session.user.email, (p) => ctx.waitUntil(p)));
         return Response.json(data);
       }
       return doRes;
@@ -768,7 +777,7 @@ export default {
         const res = await stub.fetch(new Request("https://do/data"));
         companyData = await res.json();
         // Custom domains as stored (the dashboard refreshes them from Cloudflare)
-        Object.assign(companyData as any, await dashboardDomains(env, selectedCompany.id, session.user.email));
+        Object.assign(companyData as any, await dashboardDomains(env, selectedCompany.id, session.user.email, (p) => ctx.waitUntil(p)));
       }
 
       // Fetch billing status

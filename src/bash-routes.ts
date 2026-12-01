@@ -36,6 +36,7 @@ import { handleFilesApi, FILES_API_PATH } from "./files";
 import { forwardToApp } from "./app-edge";
 import { parseAppHost, resolveAppHost, MAIN_APP, MAX_APP_BYTES_PAID, MAX_APP_FILES, MAX_MAIN_APP_BYTES, MAX_MAIN_APP_FILES, type AppTarget, type CompanyApps } from "./apps";
 import { getDomainByHostname, isServable, targetOf } from "./domains";
+import { activeOwnDomains, ownDomainRedirect, sentToOwnDomain } from "./app-address";
 import { STRIPE_API_HOST, liveEnabled } from "./stripe-connect";
 import { AI_HOLDER, AI_LIVE_HOLDER } from "./stripe-apps";
 import { aiStripeHandler } from "./stripe-tools";
@@ -190,7 +191,8 @@ async function platformTarget(env: Env, url: URL): Promise<AppTarget | Response 
   if (sub && sub[1] !== "www") {
     const company = await env.DB.prepare(`SELECT id, slug FROM "company" WHERE slug = ?`).bind(sub[1]).first<{ id: string; slug: string }>();
     if (!company) return new Response("Company not found", { status: 404 });
-    return { companyId: company.id, slug: company.slug, app: MAIN_APP, env: "production", via: "subdomain" };
+    const ownHost = (await activeOwnDomains(env.DB, company.id))[MAIN_APP]?.production;
+    return { companyId: company.id, slug: company.slug, app: MAIN_APP, env: "production", via: "subdomain", ...(ownHost ? { ownHost } : {}) };
   }
   return null;
 }
@@ -275,7 +277,16 @@ export function createCompanyBash(o: CompanyBashOptions): CompanyBash {
       const t = await platformTarget(env, u);
       if (!t) return { kind: "blocked", reason: "this OpenPolsia address isn't reachable from bash" };
       if (t instanceof Response) return { kind: "internal", label: "openpolsia", handle: async () => t };
-      return toTarget(t);
+      // Its live app is on an active own domain: what visitors get (a GET is
+      // sent there, curl -L follows it to the own domain, answered below;
+      // other methods are answered here)
+      const route = toTarget(t);
+      if (t.ownHost && t.env === "production" && route.kind === "internal") {
+        const ownHost = t.ownHost;
+        const serve = route.handle;
+        return { kind: "internal", label: route.label, handle: async (req) => (sentToOwnDomain(req) ? ownDomainRedirect(req, ownHost, "production") : serve(req)) };
+      }
+      return route;
     }
     // A company's own domain (Cloudflare for SaaS): answered like the
     // worker answers it, not through a round trip to our own zone

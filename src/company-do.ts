@@ -27,7 +27,8 @@ import {
   MAX_PENDING_CARDS,
   MAX_PENDING_EMAIL_REPLIES,
   resetInterruptedActionCards,
-  type CardEdits
+  type CardEdits,
+  type SiteRef
 } from "./cards";
 import { sendCompanyEmail, sendPlatformEmail, shortHash, ownDomainAddress, MAIL_QUOTA_TABLE_SQL } from "./mail";
 import { reserveDailyCap } from "./caps";
@@ -54,7 +55,8 @@ import {
 } from "./repos";
 import { SECRET_TABLE_SQL, listSecrets, saveSecret, deleteSecret, closeSecretRequests } from "./secrets";
 import { NET_LOG_TABLE_SQL, DOC_REV_SQL, recentNetLog } from "./bash-routes";
-import { GROWTH_ROUTINE, addGrowthRoutine, growthRunContext, trialOrPaidOnly } from "./growth";
+import { GROWTH_ROUTINE, addGrowthRoutine, growthRunContext, routineSiteLine, trialOrPaidOnly } from "./growth";
+import { websiteAddress } from "./app-address";
 import { filesSummary, cleanupFiles, cleanupPrefix } from "./files";
 import { stripeCardActions, askApproval } from "./stripe-tools";
 
@@ -562,7 +564,7 @@ export class CompanyDO extends DurableObject<Env> {
       return this.apps.serveFromWorker(request);
     }
     if (url.pathname === "/apps" && request.method === "GET") {
-      return Response.json({ apps: this.apps.list(await this.slug(request)) });
+      return Response.json({ apps: await this.appsList(request) });
     }
     // --- Stripe events for the company's apps (internal: the worker calls
     // them for the Connect webhook, see stripe-connect.ts; the owner proxy
@@ -607,7 +609,9 @@ export class CompanyDO extends DurableObject<Env> {
     // The founder rolls an app back from the dashboard (owner route)
     const rollbackMatch = url.pathname.match(/^\/app-rollback\/([^/]+)$/);
     if (rollbackMatch && request.method === "POST" && validAppName(rollbackMatch[1])) {
-      const out = this.apps.rollback(rollbackMatch[1], await this.slug(request));
+      const slug = await this.slug(request);
+      await this.apps.ownDomains();
+      const out = this.apps.rollback(rollbackMatch[1], slug);
       return Response.json(out, { status: out.error ? 400 : 200 });
     }
     // Admin (internal: the owner proxy blocks /apps/): move every class App
@@ -873,8 +877,8 @@ export class CompanyDO extends DurableObject<Env> {
       const chat = [...sql.exec("SELECT * FROM chat_message WHERE type = 'message' ORDER BY created_at ASC")];
       const emails = [...sql.exec("SELECT * FROM email ORDER BY created_at DESC")];
       const logs = [...sql.exec("SELECT * FROM chat_message WHERE type IN ('tool_call', 'tool_result') ORDER BY created_at DESC")];
-      const cards = listCards(sql, await this.slug(request));
-      const apps = this.apps.list(await this.slug(request));
+      const cards = listCards(sql, await this.site(request));
+      const apps = await this.appsList(request);
       const repos = listRepos(sql);
       // Sign-ups saved by apps with the sign-up recipe (cached, see apps.ts)
       const signups: Record<string, unknown> = {};
@@ -929,7 +933,7 @@ export class CompanyDO extends DurableObject<Env> {
 
     // --- "Needs you" cards (see cards.ts) ---
     if (url.pathname === "/cards" && request.method === "GET") {
-      return Response.json({ cards: listCards(sql, await this.slug(request)) });
+      return Response.json({ cards: listCards(sql, await this.site(request)) });
     }
 
     const cardMatch = url.pathname.match(/^\/cards\/([^/]+)\/(decide|edit)$/);
@@ -937,7 +941,7 @@ export class CompanyDO extends DurableObject<Env> {
       const b = await request.json<{ action?: string; edits?: CardEdits; answer?: string }>().catch(() => ({}) as any);
       const edits = b.edits && typeof b.edits === "object" ? b.edits : undefined;
       if (cardMatch[2] === "edit") {
-        const out = editCard(sql, await this.slug(request), cardMatch[1], edits || {});
+        const out = editCard(sql, await this.site(request), cardMatch[1], edits || {});
         if ("error" in out) return Response.json(out, { status: 400 });
         this.notifySSE("update", { type: "card" });
         return Response.json(out);
@@ -1010,7 +1014,7 @@ export class CompanyDO extends DurableObject<Env> {
         "WHERE type IN ('tool_call', 'tool_result') ORDER BY created_at DESC LIMIT 300"
       );
       const logsTotal = ([...sql.exec("SELECT COUNT(*) AS n FROM chat_message WHERE type IN ('tool_call', 'tool_result')")][0] as any).n;
-      const apps = this.apps.list(await this.slug(request));
+      const apps = await this.appsList(request);
       // The AI's bash requests (host, path without query, status, bytes)
       // and the secrets' names, dates and recent hosts (never a value)
       const netLog = recentNetLog(sql, 100);
@@ -1274,6 +1278,20 @@ export class CompanyDO extends DurableObject<Env> {
     return request.headers.get("x-company-slug") || ((await this.ctx.storage.get("companySlug")) as string) || "unknown";
   }
 
+  /** The apps with their addresses (an active own domain where there is one). */
+  private async appsList(request: Request) {
+    const slug = await this.slug(request);
+    await this.apps.ownDomains();
+    return this.apps.list(slug);
+  }
+
+  /** The company website for cards and links: its slug and, when active,
+   *  its own domain (cards.ts tags links to either). */
+  private async site(request: Request): Promise<SiteRef> {
+    const slug = await this.slug(request);
+    return { slug, domain: (await this.apps.ownDomains())[MAIN_APP]?.production || null };
+  }
+
   /** Create a one-off task and start the task runner. */
   private async addTask(
     title: string,
@@ -1368,7 +1386,7 @@ export class CompanyDO extends DurableObject<Env> {
     this.notifySSE("update", { type: "chat" });
 
     // The apps prompt shows the same plan limits that deploys enforce
-    await this.apps.tier();
+    await Promise.all([this.apps.tier(), this.apps.ownDomains()]);
     return { response: runOperator(opCtx, history, streamMsgId), streamMsgId };
   }
 
@@ -1413,7 +1431,7 @@ export class CompanyDO extends DurableObject<Env> {
       return { status: 429, body: { error: "All AI slots are busy (slots.ts). Try again in a minute.", retryAfterMs: slotRetryDelayMs() } };
     }
     try {
-      await this.apps.tier();
+      await Promise.all([this.apps.tier(), this.apps.ownDomains()]);
       return await adminChatTurn({
         sql: this.ctx.storage.sql,
         db: this.env.DB,
@@ -1856,7 +1874,7 @@ export class CompanyDO extends DurableObject<Env> {
       model: subscriptionActive ? PAID_MODEL : FREE_MODEL,
     };
     try {
-      await this.apps.tier();
+      await Promise.all([this.apps.tier(), this.apps.ownDomains()]);
       // A growth run gets today's date and its day (for the verdict on day 14)
       let description = task.description as string;
       let growthVerdictDue = false;
@@ -1866,6 +1884,11 @@ export class CompanyDO extends DurableObject<Env> {
         const run = growthRunContext(Date.now(), startedAt, ((await this.ctx.storage.get("growthVerdictAt")) as number | undefined) ?? null);
         description += "\n\n" + run.text;
         growthVerdictDue = run.verdictDue;
+      }
+      // Growth and the weekly update hand out links: the website's address
+      if (trialOrPaidOnly(task.routine as string | null)) {
+        const own = this.apps.knownOwnDomains();
+        description += "\n\n" + routineSiteLine(websiteAddress(companySlug, own), !!own[MAIN_APP]?.production);
       }
       const run = await executeOperatorTask(opCtx, task.id, task.title, description);
       if (growthVerdictDue) await this.ctx.storage.put("growthVerdictAt", Date.now());

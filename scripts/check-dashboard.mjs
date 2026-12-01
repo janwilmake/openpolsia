@@ -258,6 +258,41 @@ check("app card without a domain: one 'Add your own domain' link", (noDomain.mat
 check("not eligible: no add link, a plan line for the website", !m.appsColumnHTML(cases["not eligible"]).includes("Add your own domain") && m.appsColumnHTML(cases["not eligible"]).includes("Company plan"));
 check("app card: the problem is one short line", main.includes("app-domain-problem") && !main.includes(EVIL));
 
+// Own domains (app-address.ts): a live one is the app's only address on the
+// card, a live preview domain its one preview address; pending ones change
+// nothing (the openpolsia.com address is still the one that works)
+{
+  const siteApp = app({ name: "site", main: true, production: version("p1"), preview: version("v1"), previewToken: "tok12345", previewAhead: true });
+  const own = (live) => ({
+    ...base,
+    apps: [siteApp],
+    site,
+    signups: {},
+    domains: [
+      domain({ hostname: "mybusiness.example", live, badge: live ? "live" : "setting_up" }),
+      domain({ hostname: "preview.mybusiness.example", env: "preview", live, badge: live ? "live" : "setting_up" })
+    ].map(toSummary)
+  });
+  const liveCard = m.appsColumnHTML(own(true));
+  check("own domains live: parity", liveCard === client.renderAppsColumn(own(true)), firstDiff(liveCard, client.renderAppsColumn(own(true))));
+  check("own domain live: the openpolsia.com address isn't shown", !liveCard.includes("acme.openpolsia.com") && !liveCard.includes("app-address"), liveCard);
+  check("own domain live: it is the address (a link)", liveCard.includes('<a href="https://mybusiness.example" target="_blank" rel="noopener" class="app-link app-domain-host">mybusiness.example</a>'));
+  check(
+    "one preview address: the preview domain, not the secret link",
+    !liveCard.includes("tok12345") &&
+      (liveCard.match(/preview\.mybusiness\.example<\/a>/g) || []).length === 1 &&
+      liveCard.includes('<span class="item-meta app-inline">Preview (newer)</span><a href="https://preview.mybusiness.example"'),
+    liveCard
+  );
+  const pendingCard = m.appsColumnHTML(own(false));
+  check("own domains pending: parity", pendingCard === client.renderAppsColumn(own(false)), firstDiff(pendingCard, client.renderAppsColumn(own(false))));
+  check(
+    "own domains pending: the openpolsia.com address and the secret preview link stay",
+    pendingCard.includes(">acme.openpolsia.com</a>") && pendingCard.includes("site--preview-tok12345--acme.openpolsia.com") && !pendingCard.includes('href="https://mybusiness.example"'),
+    pendingCard
+  );
+}
+
 // The panel's own renderer (what the founder sees on the domain page), in a stub browser
 const panelWin = {};
 new Function("window", "document", "location", "history", "navigator", "MutationObserver", m.DOMAIN_PANEL_SCRIPT)(
