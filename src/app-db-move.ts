@@ -101,16 +101,20 @@ export async function copyDatabase(src: MoveSide, dst: MoveSide, opts: { beforeS
   await call(dst, "freeze", {}, "freeze the copy");
   let rows = 0;
   for (const t of tables) {
-    let offset: number | null = 0;
-    for (let pages = 0; offset !== null; pages++) {
+    // Keyset pages: each one starts after the last row's key (the cursor
+    // the old side hands back), so no page re-reads the rows before it
+    let cursor: unknown = null;
+    for (let pages = 0; ; pages++) {
       if (pages > 100_000) throw new Error(`export of ${t.name}: too many pages`);
-      const page = await call(src, "export", { table: t.name, offset }, `export of ${t.name}`);
+      const page = await call(src, "export", { table: t.name, after: cursor }, `export of ${t.name}`);
       const got: unknown[] = Array.isArray(page.rows) ? page.rows : [];
       if (got.length) {
         await call(dst, "import", { phase: "rows", table: t.name, columns: page.columns, rows: got }, `import of ${t.name}`);
         rows += got.length;
       }
-      offset = typeof page.next === "number" && page.next > offset ? page.next : null;
+      if (!page.next || typeof page.next !== "object") break;
+      if (JSON.stringify(page.next) === JSON.stringify(cursor)) throw new Error(`export of ${t.name}: the page cursor didn't move`);
+      cursor = page.next;
     }
   }
   let kv = 0;

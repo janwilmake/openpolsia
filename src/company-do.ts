@@ -565,13 +565,20 @@ export class CompanyDO extends DurableObject<Env> {
       return Response.json(out, { status: out.error ? 400 : 200 });
     }
     // Admin (internal: the owner proxy blocks /apps/): move every class App
-    // database still in this DO to its AppHost now, and the moves so far
+    // database still in this DO to its AppHost now (or one: {app, env}),
+    // the ones still here smallest first (pending), and the moves so far
     // (app-db-move.ts)
     if (url.pathname === "/apps/move-databases" && request.method === "POST") {
-      return Response.json({ moves: await this.apps.moveAllDatabases(), log: this.apps.moveLog(50) });
+      const b = await request.json<{ app?: string; env?: string }>().catch(() => ({}) as { app?: string; env?: string });
+      const only = b && typeof b.app === "string" && b.app ? { app: b.app, env: (b.env === "preview" ? "preview" : "production") as "preview" | "production" } : undefined;
+      if (only && !this.apps.pendingMoves().some((p) => p.app === only.app && p.env === only.env)) {
+        return Response.json({ error: `${only.app} (${only.env}) has no database in the company DO to move.`, pending: this.apps.pendingMoves() }, { status: 400 });
+      }
+      const moves = await this.apps.moveAllDatabases(only);
+      return Response.json({ moves, pending: this.apps.pendingMoves(), log: this.apps.moveLog(50) });
     }
     if (url.pathname === "/apps/move-databases" && request.method === "GET") {
-      return Response.json({ log: this.apps.moveLog(50) });
+      return Response.json({ pending: this.apps.pendingMoves(), log: this.apps.moveLog(50) });
     }
     // Admin: back to the old facet kept after a move (within its 7 days)
     if (url.pathname === "/apps/move-back" && request.method === "POST") {
@@ -1572,6 +1579,13 @@ export class CompanyDO extends DurableObject<Env> {
       this.apps.sweepRetiredFacets();
     } catch (e) {
       console.error("retired facets sweep failed", String(e).slice(0, 200));
+    }
+    // Rollback steps of failed moves that didn't work then (an old facet
+    // left frozen, a copy left in an AppHost) are tried again
+    try {
+      await this.apps.retryRollbacks();
+    } catch (e) {
+      console.error("rollback retry failed", String(e).slice(0, 200));
     }
     // The crons of worker apps that are due run beside the task (and ones
     // that come due while it runs, on time); then the alarm is set for
