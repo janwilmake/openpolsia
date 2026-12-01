@@ -1894,6 +1894,17 @@ Current apps:${lines ? "\n" + lines : " (none yet: the website appears here afte
       return out;
     }
 
+    // Checked again with no await until the row is written: an app deleted
+    // (into the trash) while this deploy ran must not come back as a new
+    // app under its name (its storage key: the old data would be wiped)
+    const rowNow = this.app(name);
+    if (existing && (!rowNow || rowNow.created_at !== existing.created_at)) {
+      return { error: `${name} was deleted while this deploy ran, so nothing was deployed. Restore it with restoreFromTrash, or deploy under another name.` };
+    }
+    if (!rowNow && !main) {
+      const t = inTrash(this.sql, "app", name);
+      if (t) return { error: `An app named "${name}" is in the trash (until ${t.purge_at.slice(0, 10)}). Restore it with restoreFromTrash {id: "${t.id}"}, or pick another name.` };
+    }
     const now = new Date().toISOString();
     const id = crypto.randomUUID();
     this.sql.exec(
@@ -2067,11 +2078,13 @@ Current apps:${lines ? "\n" + lines : " (none yet: the website appears here afte
       const t = validAppName(name) ? inTrash(this.sql, "app", name) : undefined;
       return { error: t ? `${name} is already in the trash (id ${t.id}).` : `No app named "${name}".` };
     }
+    if (this.moving(name)) return { error: `${name}'s database is being moved right now. Try again in a minute.` };
     // What stops with it (asked before it goes; a failed check doesn't stop the delete)
     const warnings = await this.deleteWarnings(a).catch(() => [] as string[]);
     // It may have changed while that was checked
     const now = this.app(name);
     if (!now || now.created_at !== a.created_at) return { error: `${name} changed meanwhile; try again.` };
+    if (this.moving(name)) return { error: `${name}'s database is being moved right now. Try again in a minute.` };
     const liveUrl = now.production_version ? this.address(name, slug, "production") : null;
     this.takeOut(now);
     const item = addTrash(this.sql, { kind: "app", name, data: { row: now, liveUrl }, by });
@@ -2136,10 +2149,8 @@ Current apps:${lines ? "\n" + lines : " (none yet: the website appears here afte
       this.facetStartedFrom.delete(this.facetName(a, env));
     }
     this.abortHosts(a, "This app was deleted.");
-    // Not billed for storage while it is in the trash
-    try {
-      this.usage.noteStorage("sqlite", name, 0);
-    } catch {}
+    // Its storage stays counted while it is in the trash (it is still
+    // stored); the purge ends it
     this.invalidateSignups(name);
     this.syncStripeKeysLater(name);
     this.closeCards(this.waitingCards(name), "The app was deleted.");
@@ -2163,29 +2174,58 @@ Current apps:${lines ? "\n" + lines : " (none yet: the website appears here afte
   /** restoreFromTrash for an app: its row comes back as it was (the same
    *  incarnation, so its AppHosts take it as theirs), its crons start at
    *  their next time. */
-  async restoreTrashedApp(data: Record<string, any>, slug: string): Promise<{ restored: string; [k: string]: unknown } | { error: string }> {
+  async restoreTrashedApp(
+    data: Record<string, any>,
+    slug: string,
+    trashId?: string
+  ): Promise<{ restored: string; [k: string]: unknown } | { error: string; keep?: boolean }> {
     const row = data?.row as AppRow | undefined;
     if (!row || typeof row.name !== "string" || !validAppName(row.name)) return { error: "This trash entry has no app." };
     const name = row.name;
-    if (this.app(name)) return { error: `An app named "${name}" exists again; it can't be restored next to it.` };
+    if (this.app(name)) return { error: `An app named "${name}" exists again; it can't be restored next to it. Delete or rename that one first.`, keep: true };
+    const max = (await this.tier()) === "paid" ? MAX_APPS_PAID : MAX_APPS_FREE;
+    // Its custom domains (only released by the purge, unless the founder
+    // removed one meanwhile)
+    let domains: string[] = [];
+    try {
+      const db = this.o.env?.DB;
+      if (db) {
+        const companyId = await this.o.companyId();
+        domains = ((await db.prepare("SELECT hostname FROM custom_domain WHERE company_id = ? AND app_name = ?").bind(companyId, name).all<{ hostname: string }>()).results || []).map((d) => d.hostname);
+      }
+    } catch {}
+    // Its address (an own domain, when it has one)
+    await this.ownDomains().catch(() => ({}));
+    // From here on no await: the app row comes back and the trash row goes
+    // in one step (one atomic write in the Durable Object)
+    if (this.app(name)) return { error: `An app named "${name}" exists again; it can't be restored next to it. Delete or rename that one first.`, keep: true };
     if (name !== MAIN_APP) {
       const count = ([...this.sql.exec("SELECT COUNT(*) AS n FROM app WHERE name != ?", MAIN_APP)][0] as any).n as number;
-      const max = (await this.tier()) === "paid" ? MAX_APPS_PAID : MAX_APPS_FREE;
-      if (count >= max) return { error: `This plan allows ${max} app${max === 1 ? "" : "s"} besides the website, and there ${count === 1 ? "is" : "are"} ${count}: delete one first.` };
+      if (count >= max) {
+        return {
+          error: `Not restored: this plan allows ${max} app${max === 1 ? "" : "s"} besides the website, and there ${count === 1 ? "is" : "are"} ${count}. Delete one first${max === MAX_APPS_FREE ? `, or start the trial (up to ${MAX_APPS_PAID} apps)` : ""}.`,
+          keep: true
+        };
+      }
     }
-    if (this.app(name)) return { error: `An app named "${name}" exists again; it can't be restored next to it.` };
     const have = new Set<string>(this.sql.exec("SELECT * FROM app LIMIT 0").columnNames || []);
     const cols = Object.keys(row).filter((c) => have.has(c));
     this.sql.exec(`INSERT INTO app (${cols.join(", ")}) VALUES (${cols.map(() => "?").join(", ")})`, ...cols.map((c) => (row as any)[c] ?? null));
-    this.syncCrons(name, { restart: true });
-    this.storageChanged(name);
-    this.invalidateSignups(name);
-    this.changed();
+    if (trashId) this.sql.exec("DELETE FROM trash WHERE id = ? AND kind = 'app'", trashId);
+    // The rest can't undo that, and a failure doesn't fail the restore
+    for (const step of [() => this.syncCrons(name, { restart: true }), () => this.storageChanged(name), () => this.invalidateSignups(name), () => this.changed()]) {
+      try {
+        step();
+      } catch (e) {
+        console.error("apps: after restore", String(e).slice(0, 200));
+      }
+    }
     const a = this.app(name)!;
     return {
       restored: `app ${name}`,
-      ...(a.production_version ? { liveUrl: appUrl(name, slug, "production") } : {}),
-      note: "It serves again as before (its data, files and custom domain included). Tell the founder."
+      ...(a.production_version ? { liveUrl: this.address(name, slug, "production") } : {}),
+      ...(domains.length ? { domains } : {}),
+      note: `It serves again as before, with its data and files${domains.length ? ` and its custom domain${domains.length === 1 ? "" : "s"} (${domains.join(", ")})` : ""}. Tell the founder.`
     };
   }
 
@@ -2195,9 +2235,12 @@ Current apps:${lines ? "\n" + lines : " (none yet: the website appears here afte
   purgeTrashedApp(data: Record<string, any>) {
     const row = data?.row as AppRow | undefined;
     if (!row || typeof row.name !== "string" || !validAppName(row.name)) return;
-    if (this.app(row.name)) {
-      // A new app has the name (it can't get it while this is in the
-      // trash): only this incarnation's objects go, nothing shared
+    const live = this.app(row.name);
+    if (live) {
+      // The same app is back (a restore left this row behind): nothing goes
+      if (live.created_at === row.created_at) return;
+      // Another app has the name: only the old incarnation's objects go,
+      // nothing the new one has (versions, logs, files, domains)
       this.destroyHosts(row);
       return;
     }
@@ -2213,9 +2256,14 @@ Current apps:${lines ? "\n" + lines : " (none yet: the website appears here afte
   /** The trash's handler for apps (trash.ts). */
   trashHandler(slug: () => string | Promise<string>): TrashHandler {
     return {
-      restore: async (row) => this.restoreTrashedApp(trashData(row), await slug()),
+      restore: async (row) => this.restoreTrashedApp(trashData(row), await slug(), row.id),
       purge: (row) => this.purgeTrashedApp(trashData(row))
     };
+  }
+
+  /** A database move of this app (either environment) is running. */
+  private moving(name: string): boolean {
+    return ["preview", "production"].some((env) => this.moves.has(`${name}:${env}`) || this.cleaning.has(`${name}:${env}`));
   }
 
   /** This incarnation of the app is in the trash (its objects' alarms wait). */
@@ -2728,18 +2776,19 @@ Current apps:${lines ? "\n" + lines : " (none yet: the website appears here afte
     return hostStub(this.o.env, this.hostRef(a, env, companyId), cls, name);
   }
 
-  /** The AppHosts of a deleted app (all its objects, both environments)
-   *  are wiped, in the background. Each wipes only when it still belongs
-   *  to that incarnation, so a new app of the same name is never touched. */
+  /** The AppHosts of a deleted app (its objects, both environments) are
+   *  wiped, in the background: only the objects registered for this
+   *  incarnation (a.created_at), and each wipes only when it still belongs
+   *  to it, so a new app of the same name is never touched. */
   private destroyHosts(a: AppRow) {
-    const objects = [...this.sql.exec("SELECT app, env, cls, name, incarnation FROM app_object WHERE app = ?", a.name)] as any[];
+    const objects = [...this.sql.exec("SELECT app, env, cls, name, incarnation FROM app_object WHERE app = ? AND incarnation = ?", a.name, a.created_at)] as any[];
     if (!objects.length || !this.o.env.APP_HOST) return;
     const key = a.facet_key || a.name;
     const p = (async () => {
       const companyId = await this.o.companyId();
       for (const o of objects) {
         try {
-          await hostStub(this.o.env, { companyId, key, env: o.env as AppEnv }, o.cls, o.name).destroy(o.incarnation);
+          await hostStub(this.o.env, { companyId, key, env: o.env as AppEnv }, o.cls, o.name).destroy(a.created_at);
         } catch (e) {
           console.error("apps: object not deleted", a.name, o.cls, o.name, String(e).slice(0, 200));
         }
@@ -3183,6 +3232,8 @@ Current apps:${lines ? "\n" + lines : " (none yet: the website appears here afte
     for (const r of rows) {
       const a = this.app(r.app);
       if (a && this.homeOf(a, r.env) !== "host") continue;
+      // In the trash: kept until it is restored or purged
+      if (!a && inTrash(this.sql, "app", r.app)) continue;
       try {
         this.state.facets?.delete(r.retired_facet);
         this.sql.exec("UPDATE app_db_move SET retired_deleted_at = ? WHERE id = ?", new Date(now).toISOString(), r.id);

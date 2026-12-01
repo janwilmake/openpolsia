@@ -1256,13 +1256,17 @@ await test("a retry never opens the old facet of an app deleted meanwhile (no ne
     assert.equal(((await f.apps.moveLater("old", "preview", true)) as any).unfrozen, false);
     assert.ok(f.c.legacyFacets.storages.has("old:preview"));
     f.fails.unfreeze = 0;
-    // The app is deleted right when the retry is about to unfreeze it
+    // The app is deleted for good (the company deleted) right when the
+    // retry is about to unfreeze it; the AI's deleteApp is refused then
     const sides = f.apps.moveSides;
     f.apps.moveSides = async (...args: any[]) => {
       const s = await sides(...args);
       const send = s.legacy.send;
       s.legacy.send = async (op: string, body: any) => {
-        if (op === "unfreeze") await deleteForGood(f.c, "old");
+        if (op === "unfreeze") {
+          assert.match(String((await f.c.apps.deleteApp("old", "s")).error), /being moved/);
+          (f.c.apps as any).removeAppData((f.c.apps as any).app("old"));
+        }
         return send(op, body);
       };
       return s;

@@ -213,6 +213,8 @@ export interface CompanyBashOptions {
   onCard?: () => void;
   /** A file went to the trash (DELETE on the files API, trash.ts) */
   onTrashed?: (t: Trashed) => void;
+  /** Why this run may not delete another file now (its budget), or null */
+  trashAllowed?: () => string | null;
 }
 
 export interface CompanyBash {
@@ -280,6 +282,7 @@ export function createCompanyBash(o: CompanyBashOptions): CompanyBash {
                 hasApp: (name) => !!apps?.hasApp(name),
                 onChange: o.onFilesChanged,
                 // A DELETE keeps the file in the trash (files.ts, trash.ts)
+                trashAllowed: o.trashAllowed,
                 trash: (f) => {
                   const item = addTrash(sql, {
                     id: f.id,

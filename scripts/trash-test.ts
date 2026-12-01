@@ -12,13 +12,18 @@
 // - repos (deleteRepo): the row out, links revoked, the Artifacts repo
 //   kept; restored; purged (Artifacts delete), retried when that fails
 // - one company never sees, restores or purges another's
+// - a purge never touches a live app of the same name; a restore is one
+//   step with its trash row; a deploy that raced a delete deploys nothing;
+//   no delete during a database move; per-run delete limits; a Git
+//   restore's Undo
 // - no delete card is left; the chat shows a deletion as one line with Undo
 // Runs against fakes: Node's SQLite for the Durable Objects and D1, an
 // in-memory R2 and Artifacts, the fake Worker Loader and AppHosts
 // (scripts/app-fakes.ts).
 import assert from "node:assert/strict";
 import { DatabaseSync } from "node:sqlite";
-import { CompanyTrash, DOCUMENT_TRASH, TRASH_SQL, TRASH_DAYS, trashDocuments, trashTools, trashRow, listTrash, trashPromptSection } from "../src/trash";
+import { CompanyTrash, DOCUMENT_TRASH, TRASH_SQL, TRASH_DAYS, trashDocuments, trashTools, trashRow, listTrash, trashPromptSection, newDeleteBudget, spendDeletes } from "../src/trash";
+import { scopedTools } from "../src/llm-operator";
 import { fileTrashHandler, trashFileKey, FILES_API_PATH } from "../src/files";
 import { repoTools, repoTrashHandler, trashRepo, createRepo, REPO_TABLE_SQL, REPO_PROXY_TOKEN_TABLE_SQL, type RepoCtx } from "../src/repos";
 import { appTools } from "../src/apps";
@@ -336,6 +341,222 @@ await test("apps: purged after 7 days: its objects' data, versions, logs and run
   } finally {
     c.cleanup();
   }
+});
+
+await test("apps: a purge never touches a live app of the same name: the same app restored (a trash row left behind), or a new one", async () => {
+  // The same incarnation is back (as if a restore had left its trash row)
+  {
+    const { c, hit, trash } = await appCompany();
+    try {
+      await hit("POST");
+      assert.equal((await hit("POST")).body, "hits 2");
+      const out = await c.apps.deleteApp("shop", "acme");
+      const row = trashRow(c.sql, String(out.trashId))!;
+      const back = await c.apps.restoreTrashedApp(JSON.parse(row.data), "acme");
+      assert.equal((back as any).restored, "app shop");
+      assert.ok(trashRow(c.sql, row.id), "the trash row left behind");
+      assert.equal((await hit("POST")).body, "hits 3", "restored, same data");
+      assert.equal(await trash().purgeDue(LATER), 1);
+      await tick(30);
+      assert.equal((await hit("POST")).body, "hits 4", "the live app keeps its data");
+      assert.ok(c.sql.exec("SELECT COUNT(*) AS n FROM app_version WHERE app = 'shop'").toArray()[0].n > 0, "and its versions");
+    } finally {
+      c.cleanup();
+    }
+  }
+  // Another incarnation took the name (a race), then the old row is purged
+  {
+    const { c, hit, trash } = await appCompany();
+    try {
+      await hit("POST");
+      await hit("POST");
+      const out = await c.apps.deleteApp("shop", "acme");
+      const saved = c.sql.exec("SELECT * FROM trash WHERE id = ?", String(out.trashId)).toArray()[0] as any;
+      c.sql.exec("DELETE FROM trash WHERE id = ?", saved.id);
+      await tick(5);
+      assert.equal((await c.apps.deploy({ name: "shop", goLive: true }, "acme")).error, undefined);
+      c.sql.exec(
+        "INSERT INTO trash (id, kind, name, data, deleted_by, deleted_at, purge_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+        saved.id, saved.kind, saved.name, saved.data, saved.deleted_by, saved.deleted_at, saved.purge_at
+      );
+      assert.equal((await hit("POST")).body, "hits 1", "the new app starts empty");
+      assert.equal((await hit("POST")).body, "hits 2");
+      assert.equal(await trash().purgeDue(LATER), 1);
+      await tick(30);
+      assert.equal((await hit("POST")).body, "hits 3", "the new app is untouched by the old one's purge");
+      assert.ok(c.sql.exec("SELECT COUNT(*) AS n FROM app_version WHERE app = 'shop'").toArray()[0].n > 0, "and keeps its versions");
+    } finally {
+      c.cleanup();
+    }
+  }
+});
+
+await test("apps: a restore puts the app back and removes its trash row in one step; a refused restore keeps it 7 days longer, once, and says so", async () => {
+  const { c, hit, trash } = await appCompany();
+  try {
+    await hit("POST");
+    const out = await c.apps.deleteApp("shop", "acme");
+    const back = (await c.apps.trashHandler(() => "acme").restore(trashRow(c.sql, String(out.trashId))!)) as any;
+    assert.equal(back.restored, "app shop");
+    assert.equal(trashRow(c.sql, String(out.trashId)), undefined, "the trash row went with the restore itself");
+    assert.ok(!/custom domain/.test(back.note), "no domain claimed when it has none");
+    // Refused (an app of that name exists): 7 more days, once
+    const out2 = await c.apps.deleteApp("shop", "acme");
+    const before = Date.parse(trashRow(c.sql, String(out2.trashId))!.purge_at);
+    c.sql.exec("INSERT INTO app (name, folder, kind, created_at) VALUES ('shop', 'apps/shop', 'static', ?)", new Date().toISOString());
+    const r1 = (await trash().restore(String(out2.trashId))) as any;
+    assert.match(r1.error, /exists again.*7 days longer/);
+    const after = Date.parse(trashRow(c.sql, String(out2.trashId))!.purge_at);
+    assert.ok(after - before > 6 * 86400_000, "purge moved by 7 days");
+    const r2 = (await trash().restore(String(out2.trashId))) as any;
+    assert.match(r2.error, /deleted for good on/);
+    assert.equal(Date.parse(trashRow(c.sql, String(out2.trashId))!.purge_at), after, "only once");
+  } finally {
+    c.cleanup();
+  }
+});
+
+await test("apps: a deploy that sees the app deleted while it ran deploys nothing (its data isn't wiped by a new app under the name)", async () => {
+  const { c, hit, trash } = await appCompany();
+  try {
+    await hit("POST");
+    const tier = c.apps.tier.bind(c.apps);
+    let once = true;
+    let trashId = "";
+    (c.apps as any).tier = async () => {
+      if (once) {
+        once = false;
+        trashId = String((await c.apps.deleteApp("shop", "acme")).trashId);
+      }
+      return tier();
+    };
+    c.write("apps/shop/index.js", COUNTER_APP + "\n// v2");
+    const d = await c.apps.deploy({ name: "shop", goLive: true }, "acme");
+    assert.match(String(d.error), /deleted while this deploy ran/);
+    assert.equal(c.apps.hasApp("shop"), false, "not made again");
+    assert.equal(((await trash().restore(trashId)) as any).restored, "app shop");
+    assert.equal((await hit("POST")).body, "hits 2", "its data is intact");
+    // A new name: another run made it and deleted it while this deploy ran
+    once = true;
+    (c.apps as any).tier = async () => {
+      if (once) {
+        once = false;
+        c.write("apps/blog/index.html", "<h1>blog</h1>");
+        assert.equal((await c.apps.deploy({ name: "blog" }, "acme")).error, undefined);
+        await c.apps.deleteApp("blog", "acme");
+      }
+      return tier();
+    };
+    const d2 = await c.apps.deploy({ name: "blog" }, "acme");
+    assert.match(String(d2.error), /is in the trash/);
+  } finally {
+    c.cleanup();
+  }
+});
+
+await test("apps: no delete while its database moves; retired databases of an app in the trash are kept", async () => {
+  const { c } = await appCompany();
+  try {
+    (c.apps as any).moves.set("shop:production", new Promise(() => {}));
+    assert.match(String((await c.apps.deleteApp("shop", "acme")).error), /being moved/);
+    (c.apps as any).moves.delete("shop:production");
+    const past = new Date(Date.now() - 86400_000).toISOString();
+    c.sql.exec("INSERT INTO app_db_move (id, app, env, started_at, ok, retired_facet, retired_until) VALUES ('m1', 'shop', 'production', ?, 1, 'shop:production:old', ?)", past, past);
+    const out = await c.apps.deleteApp("shop", "acme");
+    assert.equal(c.apps.sweepRetiredFacets(), 0, "kept while in the trash");
+    await trash(c).restore(String(out.trashId));
+    assert.equal(c.apps.sweepRetiredFacets(), 1, "swept once the app is back on its AppHost");
+  } finally {
+    c.cleanup();
+  }
+  function trash(c: any) {
+    return new CompanyTrash(c.sql, { app: c.apps.trashHandler(() => "acme") });
+  }
+});
+
+await test("apps: a restore names its custom domain only when it is still connected", async () => {
+  const db = d1(`CREATE TABLE custom_domain (hostname TEXT, company_id TEXT, app_name TEXT, env TEXT, status TEXT, ssl_status TEXT);
+    INSERT INTO custom_domain VALUES ('shop.example.com', 'c1', 'shop', 'production', 'active', 'active');`);
+  const { c, trash } = await appCompany("c1", db);
+  try {
+    const out = await c.apps.deleteApp("shop", "acme");
+    const back = (await trash().restore(String(out.trashId))) as any;
+    assert.deepEqual(back.domains, ["shop.example.com"]);
+    assert.match(back.note, /custom domain \(shop\.example\.com\)/);
+    db.raw.exec("DELETE FROM custom_domain");
+    const out2 = await c.apps.deleteApp("shop", "acme");
+    const back2 = (await trash().restore(String(out2.trashId))) as any;
+    assert.equal(back2.domains, undefined);
+    assert.ok(!/domain/.test(back2.note), "released: not claimed");
+  } finally {
+    c.cleanup();
+  }
+});
+
+await test("one run deletes at most 3 apps, 1 repo, 100 documents and 20 files; past that the tool refuses and says to ask the founder", async () => {
+  const { c } = await appCompany();
+  try {
+    for (const n of ["a1", "a2", "a3", "a4"]) {
+      c.write(`apps/${n}/index.html`, "<h1>x</h1>");
+      assert.equal((await c.apps.deploy({ name: n }, "acme")).error, undefined);
+    }
+    const tools = scopedTools({ sql: c.sql, db: {} as any, companyId: "c1", companySlug: "acme", companyName: "Acme", resendApiKey: "", anthropicApiKey: "", apps: c.apps } as any) as any;
+    assert.match(tools.deleteApp.description, /At most 3 per run/);
+    for (const n of ["a1", "a2", "a3"]) assert.equal((await tools.deleteApp.execute({ name: n }, {})).error, undefined);
+    const fourth = await tools.deleteApp.execute({ name: "a4" }, {});
+    assert.match(fourth.error, /at most 3 apps.*Ask the founder in the chat/);
+    assert.ok(c.apps.hasApp("a4"), "not deleted");
+    // A failed delete doesn't use the budget
+    const fresh = scopedTools({ sql: c.sql, db: {} as any, companyId: "c1", companySlug: "acme", companyName: "Acme", resendApiKey: "", anthropicApiKey: "", apps: c.apps } as any) as any;
+    for (let i = 0; i < 4; i++) assert.match((await fresh.deleteApp.execute({ name: "nope" }, {})).error, /No app/);
+    assert.equal((await fresh.deleteApp.execute({ name: "a4" }, {})).error, undefined, "a new run has its own budget");
+    assert.match(fresh.deleteRepo.description, /At most 1 per run/);
+  } finally {
+    c.cleanup();
+  }
+  // Documents: 100 per run
+  const sql = doSql();
+  for (let i = 0; i < 101; i++) doc(sql, `x${i}`, `notes/${String(i).padStart(3, "0")}.md`);
+  const budget = newDeleteBudget();
+  const tools = trashTools(() => new CompanyTrash(sql, { document: DOCUMENT_TRASH(sql) }), sql, undefined, undefined, budget) as any;
+  assert.match((await tools.deleteDocuments.execute({ folder: "notes" })).error, /101 documents.*at most 100/);
+  assert.equal(titles(sql).length, 101, "nothing deleted");
+  assert.equal((await tools.deleteDocuments.execute({ ids: ["x0", "x1"] })).deleted.length, 2);
+  assert.match((await tools.deleteDocuments.execute({ folder: "notes" })).error, /98 left in this one/);
+  // Files: 20 per run, through the bash files API
+  const r2 = new FakeR2();
+  const fb = newDeleteBudget();
+  const sqlF = doSql();
+  const env = { FILES: r2 as any, DB: d1(), BETTER_AUTH_SECRET: "test" } as any;
+  const { sandbox } = createCompanyBash({ sql: sqlF, env, companyId: "c1", tier: "paid", trashAllowed: () => spendDeletes(fb, "files") });
+  for (let i = 0; i < 21; i++) r2.objects.set(`c1/files/f${i}.txt`, { bytes: new TextEncoder().encode("x") });
+  let ok = 0;
+  let last = "";
+  for (let i = 0; i < 21; i++) {
+    const rr = await sandbox.exec(`curl -sS -X DELETE https://openpolsia.com${FILES_API_PATH}/f${i}.txt`);
+    last = rr.stdout || rr.stderr;
+    if (/"trashed"/.test(last)) ok++;
+  }
+  assert.equal(ok, 20, last);
+  assert.match(last, /at most 20 files/);
+  assert.ok(r2.objects.has("c1/files/f20.txt"), "the 21st stays");
+});
+
+await test("a Git restore's replaced and removed documents are one trash entry: its Undo puts them back and removes what the restore wrote", async () => {
+  const sql = doSql();
+  doc(sql, "old-index", "apps/shop/index.html", "old index");
+  doc(sql, "extra", "apps/shop/extra.html", "added after the commit");
+  doc(sql, "other", "Mission", "untouched");
+  // What restoreRow does: the replaced and removed ones to the trash, then the commit's versions
+  const writes = [{ id: "new-index", title: "apps/shop/index.html", content: "index from the commit" }, { id: "new-about", title: "apps/shop/about.html", content: "about from the commit" }];
+  const t = trashDocuments(sql, { ids: ["old-index", "extra"] }, "ai", { name: "2 documents replaced by restoring shop to 1a2b3c4", replace: true, added: writes.map((w) => w.id) }) as any;
+  for (const w of writes) doc(sql, w.id, w.title, w.content);
+  assert.equal(t.trashed[0].line, "Replaced 2 documents by restoring shop to 1a2b3c4");
+  assert.deepEqual(titles(sql), ["Mission", "apps/shop/about.html", "apps/shop/index.html"]);
+  const back = (await new CompanyTrash(sql, { document: DOCUMENT_TRASH(sql) }).restore(t.trashed[0].id)) as any;
+  assert.match(back.restored, /from before the restore/);
+  assert.deepEqual(titles(sql), ["Mission", "apps/shop/extra.html", "apps/shop/index.html"]);
+  assert.equal(sql.exec("SELECT content FROM document WHERE title = 'apps/shop/index.html'").toArray()[0].content, "old index");
 });
 
 // ---------- Files ----------

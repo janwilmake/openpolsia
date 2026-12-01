@@ -80,9 +80,28 @@ export interface Trashed {
 
 export const newTrashId = () => crypto.randomUUID();
 
-/** "Deleted app shop", "Deleted 3 documents in apps/old/". */
+/** "Deleted app shop", "Deleted 3 documents in apps/old/", "Replaced 2
+ *  documents by restoring shop to 1a2b3c4" (a Git restore, repos.ts). */
 export function trashLine(kind: TrashKind, name: string): string {
+  if (kind === "document" && /^\d+ documents? replaced by /.test(name)) return `Replaced ${name.replace(" replaced by ", " by ")}`;
   return kind === "document" && /^\d+ documents\b/.test(name) ? `Deleted ${name}` : `Deleted ${kind} ${name}`;
+}
+
+/** What one run (a chat turn, a task) may delete before it has to ask the
+ *  founder in chat: a run that read something hostile can't empty the
+ *  company. */
+export const DELETE_LIMITS = { apps: 3, repos: 1, documents: 100, files: 20 } as const;
+export type DeleteBudget = { -readonly [K in keyof typeof DELETE_LIMITS]: number };
+export const newDeleteBudget = (): DeleteBudget => ({ ...DELETE_LIMITS });
+const KIND_WORDS: Record<keyof typeof DELETE_LIMITS, string> = { apps: "apps", repos: "repo", documents: "documents", files: "files" };
+/** Why this run may not delete `n` more of a kind, or null (and counts them). */
+export function spendDeletes(budget: DeleteBudget | undefined, kind: keyof typeof DELETE_LIMITS, n = 1): string | null {
+  if (!budget) return null;
+  if (n > budget[kind]) {
+    return `Not deleted: one run may delete at most ${DELETE_LIMITS[kind]} ${KIND_WORDS[kind]}${budget[kind] < DELETE_LIMITS[kind] ? ` (${budget[kind]} left in this one)` : ""}. Ask the founder in the chat whether to delete more; once they say so in a new message, delete the rest then.`;
+  }
+  budget[kind] -= n;
+  return null;
 }
 
 export function trashRow(sql: any, id: string): TrashRow | undefined {
@@ -154,7 +173,9 @@ export function listTrash(sql: any): TrashView[] {
 
 // ---------- Restore and purge ----------
 
-export type RestoreResult = { restored: string; note?: string; [k: string]: unknown } | { error: string };
+/** keep: refused for a reason that can pass (a plan limit, a name in use):
+ *  the item gets more days in the trash, once. */
+export type RestoreResult = { restored: string; note?: string; [k: string]: unknown } | { error: string; keep?: boolean };
 
 /** What a kind does to come back, or to go for good. A purge that throws
  *  is tried again later (the trash row stays). */
@@ -192,7 +213,17 @@ export class CompanyTrash {
       } catch (e) {
         out = { error: `Restoring failed: ${String((e as Error)?.message || e).slice(0, 300)}` };
       }
-      if ("error" in out) return out;
+      if ("error" in out) {
+        if (!out.keep) return out;
+        // Not lost meanwhile: 7 more days, once (then it goes as planned)
+        const d = trashData(row);
+        if (d.extended) return { error: `${out.error} It is deleted for good on ${row.purge_at.slice(0, 10)}.` };
+        const until = new Date(Math.max(Date.parse(row.purge_at), Date.now()) + TRASH_DAYS * 86400_000).toISOString();
+        this.sql.exec("UPDATE trash SET purge_at = ?, data = ? WHERE id = ?", until, JSON.stringify({ ...d, extended: true }), row.id);
+        return { error: `${out.error} It stays in the trash ${TRASH_DAYS} days longer, until ${until.slice(0, 10)}; tell the founder.` };
+      }
+      // The handler may have removed the row already (an app: in one step
+      // with putting it back)
       this.forget(row.id);
       return { ...out, kind: row.kind, name: row.name };
     } finally {
@@ -265,7 +296,17 @@ function sourceOf(sql: any, id: string): string | null {
 export function trashDocuments(
   sql: any,
   input: { ids?: string[]; folder?: string },
-  by = "ai"
+  by = "ai",
+  opts: {
+    /** The entry's name instead of the titles or the count */
+    name?: string;
+    /** Restoring it replaces the documents that now have these titles, and
+     *  removes the ones in `added` (an undo of a Git restore) */
+    replace?: boolean;
+    added?: string[];
+    /** At most this many (a run's budget) */
+    max?: number;
+  } = {}
 ): { trashed: Trashed[]; deleted: string[]; restoreUntil: string; missing?: string[] } | { error: string } {
   const ids = [...new Set((input.ids || []).map((s) => String(s || "").trim()).filter(Boolean))];
   const folder = String(input.folder || "").trim().replace(/^\/+|\/+$/g, "");
@@ -282,9 +323,10 @@ export function trashDocuments(
   }
   if (!rows.size) return { error: folder ? `No documents in ${folder}/${missing.length ? ` and no document with id ${missing.join(", ")}` : ""}.` : `No document with id ${missing.join(", ")}.` };
   if (rows.size > MAX_TRASH_DOCUMENTS) return { error: `That is ${rows.size} documents; delete at most ${MAX_TRASH_DOCUMENTS} at once.` };
+  if (opts.max !== undefined && rows.size > opts.max) return { error: `That is ${rows.size} documents. ${spendDeletes({ ...DELETE_LIMITS, documents: opts.max }, "documents", rows.size)}` };
   const docs = [...rows.values()].sort((a, b) => (a.title < b.title ? -1 : 1));
   const titles = docs.map((d) => String(d.title));
-  const name = docs.length === 1 ? titles[0] : `${docs.length} documents${folder ? ` in ${folder}/` : ""}`;
+  const name = opts.name || (docs.length === 1 ? titles[0] : `${docs.length} documents${folder ? ` in ${folder}/` : ""}`);
   const id = newTrashId();
   for (const d of docs) {
     sql.exec(
@@ -298,7 +340,13 @@ export function trashDocuments(
     );
     sql.exec("DELETE FROM document WHERE id = ?", d.id);
   }
-  const item = addTrash(sql, { id, kind: "document", name, data: { count: docs.length, titles: titles.slice(0, 20) }, by });
+  const item = addTrash(sql, {
+    id,
+    kind: "document",
+    name,
+    data: { count: docs.length, titles: titles.slice(0, 20), ...(opts.replace ? { replace: true, added: (opts.added || []).slice(0, MAX_TRASH_DOCUMENTS) } : {}) },
+    by
+  });
   return {
     trashed: [{ id: item.id, line: item.line }],
     deleted: titles.slice(0, 50),
@@ -310,6 +358,13 @@ export function trashDocuments(
 export const DOCUMENT_TRASH: (sql: any) => TrashHandler = (sql) => ({
   restore(row) {
     const docs = [...sql.exec("SELECT * FROM trash_document WHERE trash_id = ? ORDER BY title", row.id)] as any[];
+    const data = trashData(row);
+    if (data.replace) {
+      // The undo of a Git restore: the versions it wrote go, the ones it
+      // replaced come back
+      for (const id of Array.isArray(data.added) ? data.added : []) sql.exec("DELETE FROM document WHERE id = ?", String(id));
+      for (const d of docs) sql.exec("DELETE FROM document WHERE title = ? AND id != ?", d.title, d.id);
+    }
     let again = 0;
     for (const d of docs) {
       if ([...sql.exec("SELECT 1 FROM document WHERE id = ?", d.id)][0]) continue;
@@ -322,7 +377,7 @@ export const DOCUMENT_TRASH: (sql: any) => TrashHandler = (sql) => ({
       }
     }
     return {
-      restored: docs.length === 1 ? `document ${docs[0].title}` : `${docs.length} documents`,
+      restored: data.replace ? `the ${docs.length} document${docs.length === 1 ? "" : "s"} from before the restore` : docs.length === 1 ? `document ${docs[0].title}` : `${docs.length} documents`,
       ids: docs.slice(0, 50).map((d) => d.id),
       ...(again
         ? { note: `${again} of them ha${again === 1 ? "s" : "ve"} the same title as a newer document; the newer one wins (for an app folder, on the next deploy). Delete the one you don't want.` }
@@ -346,19 +401,27 @@ export function trashPromptSection(sql: any): string {
   }`;
 }
 
-export function trashTools(trash: () => CompanyTrash, sql: any, onChange?: (type: string) => void, docChanged?: (...titles: string[]) => void) {
+export function trashTools(
+  trash: () => CompanyTrash,
+  sql: any,
+  onChange?: (type: string) => void,
+  docChanged?: (...titles: string[]) => void,
+  /** This run's deletes so far (see DELETE_LIMITS) */
+  budget?: DeleteBudget
+) {
   return {
     deleteDocuments: tool({
       description:
-        `Delete documents: by id, or every document in a folder (e.g. "apps/old-app"). They go to the trash for ${TRASH_DAYS} days together (restoreFromTrash puts them back); no approval needed. ` +
+        `Delete documents: by id, or every document in a folder (e.g. "apps/old-app"). They go to the trash for ${TRASH_DAYS} days together (restoreFromTrash puts them back); no approval needed. At most ${DELETE_LIMITS.documents} per run. ` +
         "Deleting a file in bash (rm) doesn't delete its document: use this.",
       inputSchema: z.object({
         ids: z.array(z.string()).max(MAX_TRASH_DOCUMENTS).optional().describe("Document ids"),
         folder: z.string().optional().describe("Delete every document in this folder, e.g. apps/old-app")
       }),
       execute: async ({ ids, folder }) => {
-        const out = trashDocuments(sql, { ids, folder });
+        const out = trashDocuments(sql, { ids, folder }, "ai", { max: budget?.documents });
         if ("error" in out) return out;
+        if (budget) budget.documents -= out.deleted.length;
         docChanged?.(...out.deleted);
         onChange?.("document");
         onChange?.("trash");

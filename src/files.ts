@@ -512,7 +512,7 @@ export class ScopedFiles {
     const to = trashFileKey(this.o.companyId, id);
     await this.op("write");
     const moved = await moveObject({ FILES: this.o.bucket, DB: this.o.db }, key, to);
-    if (!moved) return null;
+    if (!moved || moved === "taken") return null;
     return {
       id,
       scope: this.o.scope,
@@ -595,6 +595,8 @@ export interface FilesCaller {
   /** DELETE moves the file to the trash, and this records it (trash.ts);
    *  without it a DELETE is immediate */
   trash?: (f: TrashedFile) => { id: string; line: string; purgeAt: string };
+  /** Why another file may not be deleted now (a run's budget), or null */
+  trashAllowed?: () => string | null;
 }
 
 function scoped(env: FilesBindings, caller: { companyId: string; tier: FilesTier }, scope: FileScope): ScopedFiles {
@@ -714,6 +716,9 @@ export async function handleFilesApi(env: FilesBindings, caller: FilesCaller, re
     if (method === "DELETE") {
       if (t.folder) return json(400, { error: "Delete files one by one (give a file path)." });
       if (caller.trash) {
+        if (!(await files.head(t.path))) return json(404, { error: `No file ${t.path}.` });
+        const refused = caller.trashAllowed?.();
+        if (refused) return json(429, { error: refused });
         const moved = await files.trash(t.path, crypto.randomUUID());
         if (!moved) return json(404, { error: `No file ${t.path}.` });
         const item = caller.trash(moved);
@@ -862,11 +867,29 @@ export function trashedFileName(f: Pick<TrashedFile, "scope" | "path">): string 
 /** Move an object to another key of the same company: copy (bytes and
  *  type), the usage row with it (same size, so the quota doesn't change),
  *  then delete the old key. Null when there is nothing at `from`. */
-async function moveObject(env: FilesBindings, from: string, to: string): Promise<R2Object | null> {
+async function moveObject(env: FilesBindings, from: string, to: string, opts: { onlyIfAbsent?: boolean } = {}): Promise<R2Object | null | "taken"> {
   if (!env.FILES) throw new FilesError(503, "Files aren't available right now.");
-  const o = await env.FILES.get(from);
+  const bucket = env.FILES;
+  const o = await bucket.get(from);
   if (!o) return null;
-  const stored = await env.FILES.put(to, exactly((o as R2ObjectBody).body, o.size), { httpMetadata: { contentType: o.httpMetadata?.contentType || guessContentType(from) } });
+  const httpMetadata = { contentType: o.httpMetadata?.contentType || guessContentType(from) };
+  let stored: R2Object | null;
+  if (opts.onlyIfAbsent) {
+    // Never over a file written meanwhile: a conditional put (If-None-Match:
+    // *) returns null when the key exists. Should R2 refuse the condition,
+    // the put goes ahead without it (the check before it still holds)
+    try {
+      stored = await bucket.put(to, exactly((o as R2ObjectBody).body, o.size), { httpMetadata, onlyIf: new Headers({ "If-None-Match": "*" }) });
+    } catch (e) {
+      if (e instanceof FilesError) throw e;
+      const again = await bucket.get(from);
+      if (!again) return null;
+      stored = await bucket.put(to, exactly((again as R2ObjectBody).body, again.size), { httpMetadata });
+    }
+    if (!stored) return "taken";
+  } else {
+    stored = await bucket.put(to, exactly((o as R2ObjectBody).body, o.size), { httpMetadata });
+  }
   try {
     await withTables(env.DB, () => env.DB.prepare("UPDATE OR REPLACE file_object SET key = ?, updated_at = ? WHERE key = ?").bind(to, new Date().toISOString(), from).run());
   } catch (e) {
@@ -906,21 +929,23 @@ export function fileTrashHandler(env: FilesBindings, companyId: string, appKept:
       }
       if (e.scope.kind === "app" && !appKept(e.scope.app)) return { error: `The app ${e.scope.app} doesn't exist anymore, so its file can't come back.` };
       if (!(await env.FILES.head(e.key))) return { error: "The file isn't in the trash anymore." };
-      // Its path, or "name (2).ext" when a file took it meanwhile
-      let path = e.path;
-      for (let n = 2; await env.FILES.head(e.prefix + path); n++) {
-        if (n > 20) return { error: "There are already many files with this name: rename or delete one first." };
-        const slash = e.path.lastIndexOf("/");
-        const name = e.path.slice(slash + 1);
-        const dot = name.lastIndexOf(".");
-        const [base, ext] = dot > 0 ? [name.slice(0, dot), name.slice(dot)] : [name, ""];
-        path = `${e.path.slice(0, slash + 1)}${base} (${n})${ext}`;
+      // Its path, or "name (2).ext" when a file took it meanwhile (also
+      // between the look and the write: the write is conditional)
+      const slash = e.path.lastIndexOf("/");
+      const file = e.path.slice(slash + 1);
+      const dot = file.lastIndexOf(".");
+      const [base, ext] = dot > 0 ? [file.slice(0, dot), file.slice(dot)] : [file, ""];
+      for (let n = 1; n <= 20; n++) {
+        const path = n === 1 ? e.path : `${e.path.slice(0, slash + 1)}${base} (${n})${ext}`;
+        if (new TextEncoder().encode(e.prefix + path).byteLength > MAX_KEY_BYTES) return { error: "The path is too long to restore." };
+        if (await env.FILES.head(e.prefix + path)) continue;
+        const moved = await moveObject(env, e.key, e.prefix + path, { onlyIfAbsent: true });
+        if (moved === "taken") continue;
+        if (!moved) return { error: "The file isn't in the trash anymore." };
+        const name = trashedFileName({ scope: e.scope, path });
+        return { restored: `file ${name}`, path: name, ...(path !== e.path ? { note: `A newer file has the old name, so it came back as ${name}.` } : {}) };
       }
-      if (new TextEncoder().encode(e.prefix + path).byteLength > MAX_KEY_BYTES) return { error: "The path is too long to restore." };
-      const moved = await moveObject(env, e.key, e.prefix + path);
-      if (!moved) return { error: "The file isn't in the trash anymore." };
-      const name = trashedFileName({ scope: e.scope, path });
-      return { restored: `file ${name}`, path: name, ...(path !== e.path ? { note: `A newer file has the old name, so it came back as ${name}.` } : {}) };
+      return { error: "There are already many files with this name: rename or delete one first." };
     },
     async purge(row) {
       if (!env.FILES) throw new Error("Files aren't available right now.");

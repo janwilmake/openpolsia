@@ -75,7 +75,7 @@ import { addressIn } from "./mail";
 import { appTools, APP_WRITE_TOOLS, MAIN_APP, type CompanyApps } from "./apps";
 import { generateImage, imageSummary, isImageTitle, publicUrl, MONTHLY_IMAGE_LIMIT } from "./images";
 import { repoTools, reposPromptSection, redactSecrets, repoTrashHandler, REPO_WRITE_TOOLS, type RepoCtx } from "./repos";
-import { CompanyTrash, DOCUMENT_TRASH, inTrash, trashPromptSection, trashTools, TRASH_WRITE_TOOLS, type Trashed } from "./trash";
+import { CompanyTrash, DOCUMENT_TRASH, inTrash, trashPromptSection, trashTools, TRASH_WRITE_TOOLS, DELETE_LIMITS, newDeleteBudget, spendDeletes, type DeleteBudget, type Trashed } from "./trash";
 import { fileTrashHandler } from "./files";
 import { chatAt, chatRunWriter, toolErrorResult, TURN_MAX_MS } from "./chat-log";
 
@@ -389,6 +389,8 @@ function createTools(ctx: OperatorContext) {
   let bashTainted = false;
   /** Files the current bash command deleted (into the trash) */
   let bashTrashed: Trashed[] = [];
+  /** What this run may still delete (DELETE_LIMITS) */
+  const deleteBudget = newDeleteBudget();
   const onBashSaved = () => ctx.onDataChange?.("document");
   function getSandbox(): DocsSandbox {
     if (!bash) {
@@ -406,7 +408,8 @@ function createTools(ctx: OperatorContext) {
             onTrashed: (t) => {
               bashTrashed.push(t);
               ctx.onDataChange?.("trash");
-            }
+            },
+            trashAllowed: () => spendDeletes(deleteBudget, "files")
           })
         : { sandbox: new DocsSandbox({ store: sqlDocStore(sql), folderLimit: appFolderLimit, onSaved: onBashSaved }) };
     }
@@ -423,7 +426,7 @@ function createTools(ctx: OperatorContext) {
   const site = (): SiteRef => ({ slug: ctx.companySlug, domain: own()[MAIN_APP]?.production || null });
   const transformLimit = IMAGE_TRANSFORM_DAILY[ctx.paidSubscriber ? "paid" : "free"];
 
-  return {
+  return limitDeletes({
     // deployApp, testApp, promoteApp, rollbackApp, listApps (see apps.ts)
     ...(ctx.apps ? appTools(ctx.apps, () => ctx.companySlug, ctx.onDataChange, () => ctx.runBy || "chat") : {}),
     readFile: tool({
@@ -1124,10 +1127,34 @@ function createTools(ctx: OperatorContext) {
       () => companyTrash({ sql, env: ctx.env, companyId: ctx.companyId, apps: ctx.apps, repo: ctx, slug: () => ctx.companySlug }),
       sql,
       ctx.onDataChange,
-      docChanged
+      docChanged,
+      deleteBudget
     ),
     ...stripeTools({ sql, env: ctx.env, companyId: ctx.companyId, slug: () => ctx.companySlug, apps: ctx.apps, onDataChange: ctx.onDataChange }),
+  }, deleteBudget);
+}
+
+/** deleteApp and deleteRepo within this run's budget (DELETE_LIMITS): a
+ *  run that read something hostile can't delete everything; past it the
+ *  AI asks the founder in chat. */
+function limitDeletes<T extends Record<string, any>>(tools: T, budget: DeleteBudget): T {
+  const wrap = (name: string, kind: "apps" | "repos") => {
+    const t = tools[name];
+    if (!t?.execute) return;
+    (tools as any)[name] = {
+      ...t,
+      description: `${t.description} At most ${DELETE_LIMITS[kind]} per run.`,
+      execute: async (input: unknown, opts: unknown) => {
+        if (budget[kind] <= 0) return { error: spendDeletes(budget, kind) };
+        const out = await t.execute(input, opts);
+        if (out && !out.error) spendDeletes(budget, kind);
+        return out;
+      }
+    };
   };
+  wrap("deleteApp", "apps");
+  wrap("deleteRepo", "repos");
+  return tools;
 }
 
 /** A chat turn that couldn't start: the error text stored as its reply
