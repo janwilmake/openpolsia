@@ -10,13 +10,14 @@
 // (scripts/app-fakes.ts), not workerd: no isolates, no CPU limits.
 // Run: npm run check:app-edge (scripts/check-app-edge.mjs bundles this).
 import assert from "node:assert/strict";
-import { AppEdge, EDGE_LIMITS, type EdgeControl } from "../src/app-edge";
+import { AppEdge, EDGE_LIMITS, forwardToApp, type EdgeControl } from "../src/app-edge";
+import { BinaryStrings, bashClientIp, createGuardedFetch, forAppRequest } from "../src/net-guard";
 import { APP_LIMITS, APP_DAILY_REQUESTS, MAIN_APP, type AppTarget, type EdgeReport } from "../src/app-serve";
 import { readAppLogs } from "../src/app-logs";
 import { WRAPPER_MODULE } from "../src/app-runtime";
 import { saveSecret } from "../src/secrets";
 import { AnalyticsBuffer, ensureAnalytics, analyticsSummary } from "../src/analytics";
-import { fakeCompany, fakeLoader, edgeControlOf, deleteForGood } from "./app-fakes";
+import { fakeCompany, fakeLoader, edgeControlOf, deleteForGood, rpcArgument } from "./app-fakes";
 import { EDGE_CPU_MS, USAGE_CAPS, USAGE_PRICES, CPU_CHARGE_MAX_MS } from "../src/usage";
 
 let passed = 0;
@@ -465,6 +466,56 @@ await test("an app with a database (class App) goes from the edge to its own Dur
     const rows = readAppLogs(t.c.sql as any, { app: "notes", env: "production" });
     assert.ok(rows.some((r) => r.text === "notes saw /list") && rows.some((r) => r.level === "request"), "logs and the request line, through the edge's batch");
     assert.equal(t.rpc.reports.at(-1)!.requests, 1, "counted at the edge");
+  } finally {
+    t.cleanup();
+  }
+});
+
+await test("a class App answers a visitor, the AI's curl and both previews (a request by RPC never carries an AbortSignal)", async () => {
+  const t = setup();
+  try {
+    await t.deploy("notes", {
+      "index.js": 'import { DurableObject } from "cloudflare:workers";\nexport class App extends DurableObject { async fetch(request) { return new Response("notes " + new URL(request.url).pathname) } }'
+    });
+    const token = t.token("notes");
+    // The fake RPC refuses what workerd refuses (so this test sees the bug)
+    assert.throws(() => rpcArgument(new Request("https://x/", { signal: new AbortController().signal })), /AbortSignal serialization is not enabled/);
+    const seen: Record<string, string> = {};
+    const say = async (k: string, res: Response | Promise<Response>) => {
+      const r = await res;
+      seen[k] = r.status + " " + (await r.text()).slice(0, 60);
+    };
+    // (a) visitors: at the edge, and through the company DO (/app-serve)
+    await say("visitor", t.visit("notes", "/a"));
+    await say("visitorPreview", t.visit("notes", "/a", { env: "preview", token }));
+    await say("visitorViaDO", forwardToApp(new Request("https://notes--acme.openpolsia.com/a"), t.env, t.target("notes")));
+    await say("visitorPreviewViaDO", forwardToApp(new Request(`https://notes--preview-${token}--acme.openpolsia.com/a`), t.env, t.target("notes", "preview", { token })));
+    // (b) the AI's curl, as bash-routes.ts sends it to its own app: the
+    // guard's request has a signal (its timeout), forAppRequest keeps it
+    const ip = await bashClientIp("c1");
+    const curl = async (appEnv: "preview" | "production") => {
+      const target = t.target("notes", appEnv, appEnv === "preview" ? { token } : {});
+      const guard = createGuardedFetch({
+        route: async () => ({ kind: "internal", label: "own_app", handle: async (req) => t.c.apps.serveForCompany(target, forAppRequest(req, ip)) }),
+        publicFetch: async () => new Response("no public fetch here", { status: 599 }),
+        resolve: async () => [],
+        reserve: async () => true,
+        dailyLimit: 1000,
+        log: () => {},
+        secrets: [],
+        secretValues: async () => ({}),
+        binary: new BinaryStrings()
+      });
+      const r = await guard.fetch(`https://notes--acme.openpolsia.com/a`);
+      return new Response(r.body, { status: r.status });
+    };
+    await say("bashCurl", curl("production"));
+    await say("bashCurlPreview", curl("preview"));
+    for (const [k, v] of Object.entries(seen)) assert.equal(v, "200 notes /a", k + ": " + v);
+    await t.settle();
+    await t.c.hosts.settle();
+    const errors = [...t.c.sql.exec("SELECT text FROM app_log WHERE app = 'notes' AND text LIKE '%DataCloneError%'")];
+    assert.equal(errors.length, 0, JSON.stringify(errors));
   } finally {
     t.cleanup();
   }
