@@ -82,7 +82,7 @@ Ways to close a gap:
 - **B. The founder connects their own account once.** For platforms that forbid accounts run by a platform (social networks, WhatsApp, ad platforms until we have credit with them).
 - **C. Build it ourselves.** No outside account needed.
 
-Researched 30 Nov 2026 against official docs and pricing. Effort: S = under a day, M = 2 to 5 days, L = more than a week. Impact 1 to 5, weighted across the businesses founders start. Sorted by impact per unit of effort.
+Researched 30 Nov 2026 against official docs and pricing; details for credits and hiring in [research/company-credits.md](research/company-credits.md) and [research/hiring-humans.md](research/hiring-humans.md). Effort: S = under a day, M = 2 to 5 days, L = more than a week. Impact 1 to 5, weighted across the businesses founders start. Sorted by impact per unit of effort.
 
 ### Now: small effort, big impact
 
