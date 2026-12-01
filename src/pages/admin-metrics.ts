@@ -75,7 +75,7 @@ function reconcileSection(r: Awaited<ReturnType<typeof reconcileReport>> | null,
   const runs = r.runs
     .map(
       (x: any) =>
-        `<tr><td>${esc(String(x.started_at).slice(0, 16).replace("T", " "))}</td><td>${esc(x.trigger)}</td><td>${x.ok ? "ok" : `<span style="color:#b00020">${x.partial ? "partial: " : ""}${esc(String(x.error || "failed").slice(0, 160))}</span>`}</td><td>${esc(x.settled_through || "")}</td><td>${x.companies ?? 0}</td><td>${x.flagged ?? 0}</td><td>${x.details?.sampleInterval > 1 ? `1 in ${num(x.details.sampleInterval)}` : "no"}</td></tr>`
+        `<tr><td>${esc(String(x.started_at).slice(0, 16).replace("T", " "))}</td><td>${esc(x.trigger)}</td><td>${x.ok ? (x.error ? `ok <small>(${esc(String(x.error).slice(0, 120))} ${esc((x.details?.failedCompanies || []).slice(0, 5).join(", "))})</small>` : "ok") : `<span style="color:#b00020">${x.partial ? "partial: " : ""}${esc(String(x.error || "failed").slice(0, 160))}</span>`}</td><td>${esc(x.settled_through || "")}</td><td>${x.companies ?? 0}</td><td>${x.flagged ?? 0}</td><td>${x.details?.sampleInterval > 1 ? `1 in ${num(x.details.sampleInterval)}` : "no"}</td></tr>`
     )
     .join("");
   const companies = r.perCompany
@@ -91,6 +91,9 @@ function reconcileSection(r: Awaited<ReturnType<typeof reconcileReport>> | null,
       return `<tr><td>${esc(label)}${m.settled ? "" : " <small>(recent, signal)</small>"}</td><td>${fmt(Number(m.ours) || 0)}</td><td>${fmt(Number(m.cloud) || 0)}</td><td>${drift(Number(m.ours) || 0, Number(m.cloud) || 0)}</td></tr>`;
     })
     .join("");
+  const failing = (r.failing || [])
+    .map((f: any) => `<tr style="color:#b00020"><td>${esc(f.name || f.company_id)}</td><td>${f.failed_runs}</td><td>${esc(f.told_through || "never")}</td><td>${esc(String(f.last_error || "").slice(0, 120))}</td></tr>`)
+    .join("");
   const d = last?.details || {};
   const storage = Array.isArray(d.storage) && d.storage.length ? d.storage[d.storage.length - 1] : null;
   const unmapped = d.unmapped && d.unmapped.objects
@@ -98,6 +101,9 @@ function reconcileSection(r: Awaited<ReturnType<typeof reconcileReport>> | null,
     : "";
   return `${head}
 <div class="box"><table><thead><tr><th>Run</th><th>By</th><th>Result</th><th>Complete through</th><th>Companies</th><th>Flagged</th><th>Sampled</th></tr></thead><tbody>${runs || '<tr><td colspan="7">No run yet</td></tr>'}</tbody></table></div>
+${failing ? `<h2>Not told 2 or more runs in a row</h2>
+<p class="note">Their company DO didn't take Cloudflare's numbers (also after a retry at the end of each run); runs redo days from their last told day until they do.</p>
+<div class="box"><table><thead><tr><th>Company</th><th>Runs</th><th>Told through</th><th>Last error</th></tr></thead><tbody>${failing}</tbody></table></div>` : ""}
 <h2>Per company, ${esc(r.month)}</h2>
 <p class="note">Complete days only; the last column is the days since (OpenPolsia / Cloudflare), a signal. Top 30 by how much more Cloudflare counted.</p>
 <div class="box"><table><thead><tr><th>Company</th><th>Through</th><th>OpenPolsia</th><th>Cloudflare</th><th>Drift</th><th>Recent</th></tr></thead><tbody>${companies || '<tr><td colspan="6">No data yet</td></tr>'}</tbody></table></div>

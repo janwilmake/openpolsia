@@ -88,7 +88,7 @@ import {
 } from "./app-serve";
 import { DB_BYTES_HEADER, USAGE_HEADER, OP_HEADER, LOG_HEADER, EXC_HEADER, SIGNUP_HEADER, OBJECT_HEADER, OBJECT_TARGET_HEADER, OBJECT_MODE_HEADER } from "./app-runtime";
 import { parseLogHeader } from "./app-logs";
-import { budgetReachedPage } from "./usage";
+import { budgetReachedPage, dayOf, usageCost, type UsageAmounts } from "./usage";
 
 declare module "./types" {
   interface Env {
@@ -117,6 +117,14 @@ export const HOST_LIMITS = {
    *  can't hibernate or be evicted), so no timer outlives a request by more
    *  than this: before, every visit kept its object billed ~10 s. */
   idleFlushGapMs: 2_000,
+  /** Idle again less than usageFlushMs after the last report, with no log
+   *  lines and less than this much usage waiting (USD): it stays in memory
+   *  and goes with the next report, so a busy-then-idle object reports
+   *  about every 10 s, not every 2 s, without a timer. Not written to the
+   *  object's storage: those writes would be rows Cloudflare bills to the
+   *  company that nothing counts. An object evicted before its next call
+   *  loses at most this much (an idle object stays in memory 10 s or more). */
+  keepUsd: 0.0001,
   /** An alarm that can't run now (app off, no plan) comes back after this */
   alarmRetryMs: 60 * 60_000,
   /** Reports the company DO didn't take are sent again (same id, counted
@@ -274,6 +282,9 @@ export class AppHost extends DurableObject<Env> {
   private pendingLines: { spec: HostSpec; lines: CapturedLog[]; errors: string[] } | null = null;
   private logTimer: ReturnType<typeof setTimeout> | null = null;
   private lastFlushAt = 0;
+  /** When the usage waiting was first counted (reports are dated by it,
+   *  so usage kept across midnight counts on its own day) */
+  private usageSince = 0;
   // Metering (usage.ts): calls into this object, and the time it was busy
   // with at least one (Cloudflare bills Durable Object duration that way)
   private active = 0;
@@ -697,10 +708,25 @@ export class AppHost extends DurableObject<Env> {
       if (!this.logTimer) this.logTimer = setTimeout(() => this.flushLines(), busyMs);
       return;
     }
-    const wait = this.lastFlushAt + HOST_LIMITS.idleFlushGapMs - Date.now();
+    const since = Date.now() - this.lastFlushAt;
+    if (!this.pendingLines && since < HOST_LIMITS.usageFlushMs && this.keepable()) return this.keepUsage();
+    const wait = HOST_LIMITS.idleFlushGapMs - since;
     if (wait <= 0) return this.flushLines();
     if (this.logTimer) clearTimeout(this.logTimer);
     this.logTimer = setTimeout(() => this.flushLines(), wait);
+  }
+
+  /** The usage waiting is small enough to keep in memory until the next
+   *  report. */
+  private keepable(): boolean {
+    if (!this.usageSpec || !Object.keys(this.usage).length) return false;
+    return usageCost(this.usage as UsageAmounts).total < HOST_LIMITS.keepUsd;
+  }
+
+  /** Keep the waiting usage in memory until the next report (no timer). */
+  private keepUsage() {
+    if (this.logTimer) clearTimeout(this.logTimer);
+    this.logTimer = null;
   }
 
   // ----- Metering (usage.ts) -----
@@ -723,6 +749,9 @@ export class AppHost extends DurableObject<Env> {
   /** Add to what goes to the company DO with the next report. */
   private count(spec: HostSpec, m: Record<string, number> | null) {
     if (!m) return;
+    // Usage from another UTC day waits: sent first, on its own day
+    const now = Date.now();
+    if (this.usageSince && dayOf(this.usageSince) !== dayOf(now) && Object.keys(this.usage).length) this.flushLines();
     this.usageSpec = spec;
     let any = false;
     for (const [k, v] of Object.entries(m)) {
@@ -730,6 +759,7 @@ export class AppHost extends DurableObject<Env> {
       this.usage[k] = (this.usage[k] || 0) + v;
       any = true;
     }
+    if (any && !this.usageSince) this.usageSince = now;
     if (any) this.flushLater(HOST_LIMITS.usageFlushMs);
   }
 
@@ -791,6 +821,8 @@ export class AppHost extends DurableObject<Env> {
     this.pendingLines = null;
     const usage = this.usage;
     this.usage = {};
+    const since = this.usageSince;
+    this.usageSince = 0;
     const spec = p?.spec || this.usageSpec;
     if (spec && (p || Object.keys(usage).length)) {
       this.unsent.push({
@@ -798,7 +830,7 @@ export class AppHost extends DurableObject<Env> {
         logs: p && p.lines.length ? [{ app: p.spec.app, env: p.spec.env, lines: p.lines.slice(-1000) }] : [],
         errors: p ? p.errors.slice(-5).map((message) => ({ app: p.spec.app, env: p.spec.env, message })) : [],
         hits: [],
-        ...(Object.keys(usage).length ? { usage: [{ app: spec.app, env: spec.env, m: usage }] } : {}),
+        ...(Object.keys(usage).length ? { usage: [{ app: spec.app, env: spec.env, m: usage, ...(since ? { at: since } : {}) }] } : {}),
         id: crypto.randomUUID()
       });
       while (this.unsent.length > HOST_LIMITS.unsentReports) this.unsent.shift();

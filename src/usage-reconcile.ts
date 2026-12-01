@@ -81,6 +81,12 @@ export const RECONCILE = {
   maxPages: 40,
   /** Company DOs asked at once */
   concurrency: 8,
+  /** A run still counts as successful (ok = 1) when at most this many
+   *  companies, or this share of them, couldn't be told (named in the run's
+   *  details): one company DO that always fails must not keep every raised
+   *  budget at $20 and every run redoing 31 days. More is partial (ok = 2). */
+  failTolerance: 2,
+  failToleranceShare: 0.02,
   /** Complete days each run redoes (late data), besides today */
   redoDays: 3,
   /** Days per run at most: Cloudflare answers ranges up to 32 days and
@@ -384,6 +390,8 @@ export interface ReconcileResult {
   objects?: number;
   companies?: number;
   failed?: number;
+  /** The companies that couldn't be told (at most 50 named) */
+  failedCompanies?: string[];
   flagged?: { companyId: string; month: string; ours: number; cloud: number }[];
   unmapped?: { objects: number; usd: number; amounts: Record<string, number> };
   sampleInterval?: number;
@@ -415,7 +423,13 @@ export async function reconcileUsage(env: Env, o: ReconcileOptions = {}): Promis
     .prepare("SELECT settled_through FROM usage_reconcile_run WHERE ok = 1 ORDER BY started_at DESC LIMIT 1")
     .first<{ settled_through: string | null }>()
     .catch(() => null);
-  const { days, settled } = runDays(now, o.from, lastOk?.settled_through);
+  // A company that couldn't be told catches up from its own last told day
+  const lagging = await db
+    .prepare("SELECT MIN(told_through) AS d FROM usage_reconcile_company WHERE failed_runs > 0 AND told_through IS NOT NULL")
+    .first<{ d: string | null }>()
+    .catch(() => null);
+  const behind = [lastOk?.settled_through, lagging?.d].filter((d): d is string => !!d).sort()[0];
+  const { days, settled } = runDays(now, o.from, behind);
   const from = days[0];
   const to = days[days.length - 1];
   const record = async (r: ReconcileResult) => {
@@ -487,21 +501,22 @@ export async function reconcileUsage(env: Env, o: ReconcileOptions = {}): Promis
     const settledDays = days.filter((d) => d <= settled);
     const sink = o.sink ?? ((cid: string) => env.COMPANY_DO.get(env.COMPANY_DO.idFromName(cid)) as unknown as CloudSink);
     const at = new Date(now).toISOString();
-    let failed = 0;
+    const errors = new Map<string, string>();
     const drift: D1PreparedStatement[] = [];
-    for (const part of chunks(companies, RECONCILE.concurrency)) {
-      await Promise.all(
-        part.map(async (cid) => {
+    // One company: told its complete days, its drift noted. False when it
+    // couldn't be told
+    const tell = async (cid: string): Promise<boolean> => {
           const perDay = byCompany.get(cid) || new Map<string, CloudAmounts>();
           let answer: CloudAnswer | null = null;
           try {
             answer = await sink(cid).appUsageCloud({ settled: settledDays.map((day) => ({ day, m: perDay.get(day) || {} })), days });
           } catch (e) {
-            failed++;
+            errors.set(cid, String((e as Error)?.message || e).slice(0, 200));
             console.error("reconcile: company not told", cid, String(e).slice(0, 200));
-            return;
+            return false;
           }
-          if (!answer) return;
+          errors.delete(cid);
+          if (!answer) return true;
           const ours = new Map(answer.ours.map((d) => [d.day, d.m]));
           for (const day of days) {
             // The first day counted per day is partial: nothing to compare
@@ -519,10 +534,32 @@ export async function reconcileUsage(env: Env, o: ReconcileOptions = {}): Promis
               );
             }
           }
-        })
-      );
-    }
+          return true;
+    };
+    for (const part of chunks(companies, RECONCILE.concurrency)) await Promise.all(part.map(tell));
+    // Those that couldn't be told get one more try, one at a time
+    for (const cid of [...errors.keys()]) await tell(cid);
     for (const part of chunks(drift, 50)) await db.batch(part);
+    const failedIds = [...errors.keys()];
+    const failed = failedIds.length;
+    // Each company's last told day, and failures in a row (best effort:
+    // before migration 0033 there is no table)
+    const told = companies.map((cid) =>
+      errors.has(cid)
+        ? db
+            .prepare(
+              `INSERT INTO usage_reconcile_company (company_id, told_through, told_at, failed_runs, last_error, updated_at) VALUES (?, NULL, NULL, 1, ?, ?)
+               ON CONFLICT(company_id) DO UPDATE SET failed_runs = failed_runs + 1, last_error = excluded.last_error, updated_at = excluded.updated_at`
+            )
+            .bind(cid, errors.get(cid)!, at)
+        : db
+            .prepare(
+              `INSERT INTO usage_reconcile_company (company_id, told_through, told_at, failed_runs, last_error, updated_at) VALUES (?, ?, ?, 0, NULL, ?)
+               ON CONFLICT(company_id) DO UPDATE SET told_through = excluded.told_through, told_at = excluded.told_at, failed_runs = 0, last_error = NULL, updated_at = excluded.updated_at`
+            )
+            .bind(cid, settled, at, at)
+    );
+    for (const part of chunks(told, 50)) await db.batch(part).catch((e) => console.error("reconcile: companies' state not kept", String(e).slice(0, 200)));
 
     // Flags: each month's complete days so far (earlier runs' rows too)
     const flagged: NonNullable<ReconcileResult["flagged"]> = [];
@@ -535,9 +572,11 @@ export async function reconcileUsage(env: Env, o: ReconcileOptions = {}): Promis
       for (const r of sums.results ?? []) if (isFlagged(Number(r.ours) || 0, Number(r.cloud) || 0)) flagged.push({ companyId: r.company_id, month, ours: Number(r.ours) || 0, cloud: Number(r.cloud) || 0 });
     }
 
+    const tolerated = failed <= Math.max(RECONCILE.failTolerance, Math.floor(companies.length * RECONCILE.failToleranceShare));
     result = {
-      ok: failed === 0,
-      ...(failed ? { partial: true, error: `${failed} of ${companies.length} companies couldn't be told; they keep their earlier numbers.` } : {}),
+      ok: tolerated,
+      ...(failed ? { error: `${failed} of ${companies.length} companies couldn't be told; they keep their earlier numbers.`, failedCompanies: failedIds.slice(0, 50) } : {}),
+      ...(failed && !tolerated ? { partial: true } : {}),
       id,
       from,
       settledThrough: settled,
@@ -577,6 +616,10 @@ async function prune(db: D1Database, now: number) {
       db.prepare("DELETE FROM app_host_object WHERE created_at < ? AND company_id NOT IN (SELECT id FROM company)").bind(before)
     ])
     .catch((e) => console.error("reconcile: prune failed", String(e).slice(0, 200)));
+  await db
+    .prepare("DELETE FROM usage_reconcile_company WHERE company_id NOT IN (SELECT id FROM company)")
+    .run()
+    .catch((e) => console.error("reconcile: prune failed", String(e).slice(0, 200)));
 }
 
 /** The last runs and this month's drift, for /admin/metrics and the admin API. */
@@ -608,7 +651,16 @@ export async function reconcileReport(db: D1Database, now = Date.now()) {
     .bind(a, b)
     .all<any>()
     .then((r) => r.results ?? []);
-  return { month, runs, perCompany, perMetric };
+  // Companies that couldn't be told 2 or more runs in a row
+  const failing = await db
+    .prepare(
+      `SELECT r.company_id, c.name, r.failed_runs, r.last_error, r.told_through FROM usage_reconcile_company r LEFT JOIN company c ON c.id = r.company_id
+        WHERE r.failed_runs >= 2 ORDER BY r.failed_runs DESC LIMIT 20`
+    )
+    .all<any>()
+    .then((r) => r.results ?? [])
+    .catch(() => []);
+  return { month, runs, perCompany, perMetric, failing };
 }
 
 function safeJson(s: unknown): any {

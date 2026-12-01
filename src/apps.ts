@@ -247,6 +247,8 @@ export const APP_DAILY_FETCHES = { free: 200, paid: 100_000 } as const;
 const USAGE_MIRROR_MS = 5 * 60_000;
 /** D1's last successful reconciliation is read at most this often. */
 const RECONCILED_CHECK_MS = 10 * 60_000;
+/** ... and again after this when D1 couldn't be asked. */
+const RECONCILED_RETRY_MS = 60_000;
 /** The budget as computed is reused this long between reports. */
 const USAGE_STATUS_MS = 15_000;
 /** Objects of a company busy at once (a request, call or alarm in the
@@ -1110,7 +1112,15 @@ export class CompanyApps {
   private async refreshReconciled(force = false) {
     if (this.o.env.RECONCILE_OK !== "true") return;
     if (!force && Date.now() - this.reconciled.checked < RECONCILED_CHECK_MS) return;
-    this.reconciled = { at: await lastReconciledAt(this.o.env.DB as D1Database | undefined), checked: Date.now() };
+    const at = await lastReconciledAt(this.o.env.DB as D1Database | undefined);
+    if (at === null) {
+      // D1 couldn't be asked: keep what was known (also across a restart:
+      // usage_setting), ask again in a minute
+      this.reconciled = { at: this.reconciled.at || this.usage.seenReconciled(), checked: Date.now() - RECONCILED_CHECK_MS + RECONCILED_RETRY_MS };
+      return;
+    }
+    if (at !== this.usage.seenReconciled()) this.usage.noteSeenReconciled(at);
+    this.reconciled = { at, checked: Date.now() };
   }
 
   /** Whether the budget may be raised above the plan's default
@@ -3043,7 +3053,10 @@ Current apps:${lines ? "\n" + lines : " (none yet: the website appears here afte
     for (const u of metered) {
       const app = typeof u?.app === "string" && validAppName(u.app) ? u.app : "";
       const m = cleanAmounts(u?.m);
-      this.usage.add(app, m);
+      // Dated by when it happened (an AppHost may hold a little a moment)
+      const now = Date.now();
+      const at = Number(u?.at);
+      this.usage.add(app, m, Number.isFinite(at) && at < now && at > now - 3600_000 ? at : now);
       extra += usageCost(m).total;
     }
     const k = Math.min(Math.max(Math.floor(Number(r?.requests) || 0), 0), 1_000_000);
