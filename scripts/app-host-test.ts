@@ -1275,5 +1275,108 @@ await test("a retry never opens the old facet of an app deleted meanwhile (no ne
   }
 });
 
+// ---------- Metering and the monthly budget (usage.ts) ----------
+
+const thisMonth = () => new Date().toISOString().slice(0, 7);
+const usageOf = (c: { apps: { usage: { rows(m: string): { app: string; metric: string; amount: number }[] } } }, app: string) => {
+  const out: Record<string, number> = {};
+  for (const r of c.apps.usage.rows(thisMonth())) if (r.app === app) out[r.metric] = r.amount;
+  return out;
+};
+
+await test("metering in objects: each call is a request, the busy time counts once for calls at the same time, rows read and written (SQL and key-value) come with each answer; one report with an id, sent again when the answer is lost, counted once", async () => {
+  const t = await setup();
+  try {
+    for (let i = 0; i < 3; i++) await t.text("/x", "preview", { method: "POST" });
+    await t.text("/kv", "preview");
+    await t.text("/room/r1?who=a", "preview", { method: "POST" });
+    await t.settle();
+    const u = usageOf(t.c, "objs");
+    assert.ok(u.do_requests >= 6, "App main 4 times, Room twice (fetch from main, RPC join): " + u.do_requests);
+    assert.ok(u.rows_written >= 3 + 1 + 1, "3 INSERTs, a key-value put, a Room INSERT: " + u.rows_written);
+    assert.ok(u.rows_read >= 3, "the COUNT(*) reads: " + u.rows_read);
+    assert.ok(u.requests >= 5, "the company DO served them (testApp path): requests " + u.requests);
+    // A report whose answer is lost: sent again with its id, counted once
+    const apps = t.c.apps as any;
+    const real = apps.edgeReport.bind(apps);
+    let lose = 1;
+    const ids: string[] = [];
+    apps.edgeReport = async (r: any) => {
+      ids.push(r.id);
+      const out = await real(r);
+      if (lose-- > 0) throw new Error("the answer was lost");
+      return out;
+    };
+    const before = usageOf(t.c, "objs").rows_written;
+    await t.text("/x", "preview", { method: "POST" });
+    await t.settle();
+    await t.settle();
+    assert.ok(ids.length >= 2 && ids[0] === ids[1], "the same report again, same id");
+    assert.equal(usageOf(t.c, "objs").rows_written - before, 1 + 0, "one INSERT, counted once (COUNT reads nothing written)");
+  } finally {
+    t.c.cleanup();
+  }
+});
+
+await test("WebSocket messages are counted in the object (no answer carries them: sent through env.OBJECTS every 100); once the budget is reached they close the socket (1013) and writes stop", async () => {
+  const t = await setup();
+  try {
+    await t.text("/x", "preview", { method: "POST" });
+    const inst = await t.c.facets.running.get("objs:preview").inst;
+    const ws = { closed: null as unknown, close(...c: unknown[]) { this.closed = c; } };
+    for (let i = 0; i < 100; i++) await inst.webSocketMessage(ws, "hi");
+    await tick(20);
+    await t.settle();
+    assert.ok(usageOf(t.c, "objs").ws_messages >= 100, "reported by the object itself");
+    assert.equal(ws.closed, null);
+    // The budget is reached: the next report's answer tells the object
+    t.c.apps.usage.setCap(1);
+    t.c.apps.usage.add("objs", { rows_written: 2e6 });
+    await t.c.apps.usageStatus(true);
+    for (let i = 0; i < 100; i++) await inst.webSocketMessage(ws, "hi");
+    await tick(20);
+    await inst.webSocketMessage(ws, "again");
+    assert.deepEqual(ws.closed, [1013, "This app's monthly budget is reached"]);
+    assert.throws(() => inst.ctx.storage.sql.exec("INSERT INTO hits VALUES ('/ws')"), /monthly budget is reached/, "writes stop in the object");
+  } finally {
+    t.c.cleanup();
+  }
+});
+
+await test("the budget in objects: reached, the app's code doesn't run (budget page), the AppHost's next report closes its facet once, alarms wait, crons are skipped; a raised budget runs it again", async () => {
+  const t = await setup();
+  try {
+    assert.match((await t.text("/x", "preview", { method: "POST" })).body, /hits 1/);
+    await t.settle();
+    t.c.apps.usage.setCap(1);
+    t.c.apps.usage.add("objs", { rows_written: 2e6 });
+    const s = await t.c.apps.usageStatus(true);
+    assert.equal(s.reached, true);
+    const paused = await t.text("/x", "preview", { method: "POST" });
+    assert.equal(paused.status, 503);
+    assert.match(paused.body, /used its monthly budget/);
+    // The AppHost hears it with its next report and closes its facet (once)
+    const host = t.c.hosts.hosts.get("c1:objs:preview:App:main");
+    (host as any).count(await t.visitorSpec(), { do_requests: 1 });
+    t.c.facets.aborted.length = 0;
+    await t.settle();
+    assert.equal(t.c.facets.aborted.filter((n: string) => n === "objs:preview").length, 1);
+    await t.settle();
+    assert.equal(t.c.facets.aborted.filter((n: string) => n === "objs:preview").length, 1, "once per budget");
+    // A visitor's request reaching the AppHost (a stale edge record) gets the page
+    const direct = await host.fetch(withSpec(new Request("https://objs--acme.openpolsia.com/x", { method: "POST" }), await t.visitorSpec()));
+    assert.equal(direct.status, 503);
+    // Alarms wait (an hour), crons are skipped
+    const spec = await t.c.apps.hostSpec("objs", "preview", "App", "main", (t.c.apps as any).app("objs").created_at);
+    assert.match(String((spec as any).wait), /monthly budget/);
+    // The owner raises it: runs again
+    const out = await t.c.apps.setBudget(5);
+    assert.ok(!("error" in out) && !out.status.reached);
+    assert.match((await t.text("/x", "preview", { method: "POST" })).body, /hits 2/);
+  } finally {
+    t.c.cleanup();
+  }
+});
+
 console.log(`\n${passed} passed, ${failed} failed`);
 if (failed) process.exit(1);

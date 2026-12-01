@@ -37,7 +37,13 @@ export function sqlShim(db: DatabaseSync) {
         const before = Number((db.prepare("SELECT total_changes() AS n").get() as any).n);
         rows = (st.all(...args) as any[]).map((r) => ({ ...r }));
         written = Number((db.prepare("SELECT total_changes() AS n").get() as any).n) - before;
-      } else written = Number(st.run(...args).changes);
+      } else {
+        // total_changes, not changes: SQLite's changes() keeps the last
+        // INSERT's count through a later CREATE ... IF NOT EXISTS
+        const before = Number((db.prepare("SELECT total_changes() AS n").get() as any).n);
+        st.run(...args);
+        written = Number((db.prepare("SELECT total_changes() AS n").get() as any).n) - before;
+      }
       const columnNames = reader ? st.columns().map((c: any) => c.name) : [];
       return Object.assign(rows, { toArray: () => rows, columnNames, rowsWritten: written, rowsRead: rows.length });
     }
@@ -417,6 +423,8 @@ export function fakeCompany(opts: { paid?: boolean; onHits?: (hits: unknown[]) =
   // DO's own facets (class App databases not moved yet) apart
   const hosts = fakeAppHosts({ loader, facets: f.facets, apps: () => apps, workerEnv });
   workerEnv.APP_HOST = hosts.ns;
+  // The company DO as env.OBJECTS (AppObjects) reaches it: usage reports
+  workerEnv.COMPANY_DO = { idFromName: (n: string) => n, get: () => hostControlOf(apps) };
   const legacy = fakeFacets();
   const state = { facets: legacy.facets, exports: hosts.exports, waitUntil: () => {} } as any;
   const apps: CompanyApps = new CompanyApps({

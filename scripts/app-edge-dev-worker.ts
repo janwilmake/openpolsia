@@ -10,6 +10,8 @@
 //   npx wrangler dev -c scripts/app-edge-dev.wrangler.json --port 8798
 //   curl -s http://localhost:8798/__check | jq    (apps, objects, alarms)
 //   curl -s http://localhost:8798/__move | jq     (a database moved)
+//   curl -s http://localhost:8798/__budget | jq   (the monthly budget stops and resumes apps)
+//   curl -s http://localhost:8798/__usage | jq    (what was metered this month)
 //   WebSockets: ws://localhost:8798/ws?app=notes (App "main"),
 //   ws://localhost:8798/room/r1?app=notes (a Room through env.OBJECTS)
 import { DurableObject } from "cloudflare:workers";
@@ -249,6 +251,19 @@ export class EdgeDevDO extends DurableObject<Env> {
       const okProto = (await this.apps.serve("legacy", "production", new Request("https://legacy/proto-write"))).response.status;
       return Response.json({ deployed: dep.error || "ok", seeded, moved, retired, rows: q.rows, after, types, back, typesBack, again, fullWrite, sneaky, fullRead, okWrite, okProto, log: this.apps.moveLog(4) });
     }
+    // Metering (usage.ts): this month's rows and status; /budget?on=1 makes
+    // the budget reached ($1 and $2 of rows written), on=0 raises it
+    if (url.pathname === "/usage") {
+      const month = new Date().toISOString().slice(0, 7);
+      return Response.json({ rows: this.apps.usage.rows(month), status: await this.apps.usageStatus(true) });
+    }
+    if (url.pathname === "/budget") {
+      if (url.searchParams.get("on") === "1") {
+        this.apps.usage.setCap(1);
+        this.apps.usage.add("notes", { rows_written: 2e6 });
+      } else this.apps.usage.setCap(500);
+      return Response.json({ status: await this.apps.usageStatus(true) });
+    }
     if (url.pathname === "/reports") {
       this.apps.flushLogs();
       const logs = [...this.ctx.storage.sql.exec("SELECT app, env, level, text FROM app_log ORDER BY id")];
@@ -307,7 +322,31 @@ export default {
       await new Promise((r) => setTimeout(r, 600));
       await edge.flushAll(env);
       const reports = await (await stub.fetch("https://do/reports")).json();
-      return Response.json({ ...results, reports });
+      // Give the AppHosts' reports their 5 seconds
+      await new Promise((r) => setTimeout(r, 5500));
+      const usage = await (await stub.fetch("https://do/usage")).json();
+      return Response.json({ ...results, reports, usage });
+    }
+    if (url.pathname === "/__usage") return stub.fetch("https://do/usage");
+    // The monthly budget in workerd: reached, apps answer the budget page
+    // (after the edge's next record check); raised, they run again
+    if (url.pathname === "/__budget") {
+      const visit = async (app: string, path: string) => {
+        const res = await edge.serve(new Request(`https://${app}--${SLUG}.openpolsia.com${path}`), env, ctx, target(app));
+        return { status: res.status, body: (await res.text()).slice(0, 120) };
+      };
+      const before = [await visit("api", "/env"), await visit("notes", "/")];
+      const reached = await (await stub.fetch("https://do/budget?on=1")).json();
+      await new Promise((r) => setTimeout(r, 2100));
+      await visit("api", "/env");
+      await new Promise((r) => setTimeout(r, 300));
+      const during = [await visit("api", "/env"), await visit("notes", "/"), await visit("site", "/")];
+      const raised = await (await stub.fetch("https://do/budget?on=0")).json();
+      await new Promise((r) => setTimeout(r, 2100));
+      await visit("api", "/env");
+      await new Promise((r) => setTimeout(r, 300));
+      const after = [await visit("api", "/env"), await visit("notes", "/")];
+      return Response.json({ before, reached: (reached as any).status.reached, during, raised: (raised as any).status.reached, after });
     }
     // Any other request: served as the app named in ?app= (default site)
     return edge.serve(request, env, ctx, target(url.searchParams.get("app") || "site"));

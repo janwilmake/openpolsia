@@ -17,7 +17,10 @@ export const DAILY_CAPS = {
   /** DNS checks from the public share page (/domain-steps/..., see domain-setup.ts). */
   domain_share_check: 5000,
   /** Emails to founders about live refunds and disputes (stripe-connect.ts). */
-  payment_email: 2000
+  payment_email: 2000,
+  /** Emails to founders about their apps' monthly budget (80%, reached;
+   *  once a month each per company, see usage.ts). */
+  usage_email: 2000
 } as const;
 export type CapKind = keyof typeof DAILY_CAPS;
 

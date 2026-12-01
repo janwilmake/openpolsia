@@ -80,13 +80,15 @@ import {
   type AppWorker,
   type CapturedLog,
   type EdgeReport,
+  type ReportAnswer,
   type HostSpec,
   type ObjectsProps,
   type SandboxCode,
   type SandboxExports
 } from "./app-serve";
-import { DB_BYTES_HEADER, OP_HEADER, LOG_HEADER, EXC_HEADER, SIGNUP_HEADER, OBJECT_HEADER, OBJECT_TARGET_HEADER, OBJECT_MODE_HEADER } from "./app-runtime";
+import { DB_BYTES_HEADER, USAGE_HEADER, OP_HEADER, LOG_HEADER, EXC_HEADER, SIGNUP_HEADER, OBJECT_HEADER, OBJECT_TARGET_HEADER, OBJECT_MODE_HEADER } from "./app-runtime";
 import { parseLogHeader } from "./app-logs";
+import { budgetReachedPage } from "./usage";
 
 declare module "./types" {
   interface Env {
@@ -105,9 +107,27 @@ export const HOST_LIMITS = {
   /** Log lines of env.OBJECTS requests: sent after this long, or this many */
   logFlushMs: 5_000,
   logFlushLines: 200,
+  /** Usage alone (no log lines) is sent after this long: every busy object
+   *  reports, so not too often (the budget lags by about this much) */
+  usageFlushMs: 10_000,
   /** An alarm that can't run now (app off, no plan) comes back after this */
-  alarmRetryMs: 60 * 60_000
+  alarmRetryMs: 60 * 60_000,
+  /** Reports the company DO didn't take are sent again (same id, counted
+   *  once), at most this many kept */
+  unsentReports: 5,
+  /** What the company DO said about the monthly budget holds this long */
+  budgetMs: 30_000
 };
+
+/** The usage.ts metrics an object's answer carries (USAGE_HEADER, a call's
+ *  or an alarm's usage): rows read, rows written, WebSocket messages, and
+ *  the time WebSocket handlers ran. */
+export function usageOfAnswer(raw: unknown): Record<string, number> | null {
+  const parts = Array.isArray(raw) ? raw : typeof raw === "string" ? raw.split(",") : null;
+  if (!parts || parts.length < 4) return null;
+  const [r, w, m, ms] = parts.slice(0, 4).map((x) => Math.max(0, Math.min(Number(x) || 0, 1e12)));
+  return { rows_read: r, rows_written: w, ws_messages: m, do_ms: ms };
+}
 
 /** How the object may write: "ro" (on the free plan, objects besides App
  *  "main" are read-only), "full" (the company's objects are over their
@@ -123,7 +143,7 @@ export interface HostControl {
   appHostSpec(app: string, env: AppEnv, cls: string, name: string, incarnation: string): Promise<{ spec: HostSpec } | { wait: string } | { gone: string }>;
   appObjectRegister(app: string, env: AppEnv, cls: string, name: string, incarnation: string, internal?: boolean): Promise<{ ok: true } | { error: string }>;
   appObjectSize(app: string, env: AppEnv, cls: string, name: string, bytes: number): Promise<void>;
-  appEdgeReport(report: EdgeReport): Promise<{ overLimit: boolean }>;
+  appEdgeReport(report: EdgeReport): Promise<ReportAnswer>;
 }
 
 interface Facets {
@@ -233,6 +253,17 @@ export class AppHost extends DurableObject<Env> {
   private reportedBytes = -1;
   private pendingLines: { spec: HostSpec; lines: CapturedLog[]; errors: string[] } | null = null;
   private logTimer: ReturnType<typeof setTimeout> | null = null;
+  // Metering (usage.ts): calls into this object, and the time it was busy
+  // with at least one (Cloudflare bills Durable Object duration that way)
+  private active = 0;
+  private activeSince = 0;
+  private usage: Record<string, number> = {};
+  private usageSpec: HostSpec | null = null;
+  private unsent: EdgeReport[] = [];
+  /** The company's monthly budget as the company DO last said (reached:
+   *  until when), and the budget whose sockets were closed already */
+  private budget: { until: string; at: number } | null = null;
+  private budgetClosed = "";
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
@@ -285,7 +316,9 @@ export class AppHost extends DurableObject<Env> {
     const s = checkSpec(spec);
     if (!s) throw new Error("Bad call to an app object.");
     if (this.inFlight >= HOST_LIMITS.maxInFlight) throw new Error("This object is busy right now: try again in a moment.");
+    if (this.budgetReached()) throw new Error("This app's monthly budget is reached: try again next month.");
     this.inFlight++;
+    this.begin(s);
     try {
       const facet = await this.start({ ...s, internal: false }, {});
       if (facet instanceof Response) throw new Error(await facet.text());
@@ -295,12 +328,14 @@ export class AppHost extends DurableObject<Env> {
       } catch (e) {
         out = { error: String((e as Error)?.message || e).slice(0, 3000) };
       }
+      this.count(s, usageOfAnswer(out?.usage));
       this.queueLines(s, linesOf(out?.logs, `call ${method}`), out?.error ? `call ${method}: ${out.error}` : null);
       if (typeof out?.bytes === "number") this.noteSize(s, out.bytes);
       if (out?.error) throw new Error(String(out.error));
       return out?.value;
     } finally {
       this.inFlight--;
+      this.end();
     }
   }
 
@@ -310,6 +345,15 @@ export class AppHost extends DurableObject<Env> {
   async alarmOp(spec: HostSpec, op: "set" | "get" | "delete", time: number | null): Promise<number | null> {
     const s = checkSpec(spec);
     if (!s) throw new Error("Bad alarm request.");
+    this.begin(s);
+    try {
+      return await this.alarmOpOf(s, op, time);
+    } finally {
+      this.end();
+    }
+  }
+
+  private async alarmOpOf(s: HostSpec, op: "set" | "get" | "delete", time: number | null): Promise<number | null> {
     const refused = await this.identity(s);
     if (refused) throw new Error(await refused.text());
     if (op === "get") return (await this.host.storage.getAlarm()) ?? null;
@@ -338,12 +382,18 @@ export class AppHost extends DurableObject<Env> {
       return;
     }
     const spec = got.spec;
-    const facet = await this.start({ ...spec, internal: true }, {});
-    if (facet instanceof Response) throw new Error(`The object couldn't start for its alarm (${facet.status}).`);
-    const out: any = await facet.__openpolsiaAlarm({ retryCount: Number(info?.retryCount) || 0, isRetry: !!info?.isRetry }, spec.name, modeOf(spec));
-    this.queueLines(spec, linesOf(out?.logs, "alarm"), out?.ok === false ? `alarm: ${out.error}` : null);
-    if (typeof out?.bytes === "number") this.noteSize(spec, out.bytes);
-    if (out?.ok === false) throw new Error(String(out.error || "The alarm failed."));
+    this.begin(spec);
+    try {
+      const facet = await this.start({ ...spec, internal: true }, {});
+      if (facet instanceof Response) throw new Error(`The object couldn't start for its alarm (${facet.status}).`);
+      const out: any = await facet.__openpolsiaAlarm({ retryCount: Number(info?.retryCount) || 0, isRetry: !!info?.isRetry }, spec.name, modeOf(spec));
+      this.count(spec, usageOfAnswer(out?.usage));
+      this.queueLines(spec, linesOf(out?.logs, "alarm"), out?.ok === false ? `alarm: ${out.error}` : null);
+      if (typeof out?.bytes === "number") this.noteSize(spec, out.bytes);
+      if (out?.ok === false) throw new Error(String(out.error || "The alarm failed."));
+    } finally {
+      this.end();
+    }
   }
 
   /** Stop the facet (a script that ran too long, a cron past its time): its
@@ -476,7 +526,20 @@ export class AppHost extends DurableObject<Env> {
   }
 
   private async serve(spec: HostSpec, request: Request, opts: { code?: SandboxCode; bare?: boolean; script?: boolean }): Promise<Response> {
+    this.begin(spec);
+    try {
+      return await this.serveOne(spec, request, opts);
+    } finally {
+      this.end();
+    }
+  }
+
+  private async serveOne(spec: HostSpec, request: Request, opts: { code?: SandboxCode; bare?: boolean; script?: boolean }): Promise<Response> {
     if (!spec.internal && this.inFlight >= HOST_LIMITS.maxInFlight) return busy();
+    // The company's monthly budget is reached (its last answer): visitors
+    // and env.OBJECTS requests get the budget page; OpenPolsia's own
+    // operations go on
+    if (!spec.internal && this.budgetReached()) return budgetReachedPage(this.budget!.until);
     this.inFlight++;
     try {
       // An object besides App "main" on the free plan (after a downgrade):
@@ -521,6 +584,7 @@ export class AppHost extends DurableObject<Env> {
       } else res = await call();
       const bytes = Number(res.headers.get(DB_BYTES_HEADER));
       if (res.headers.has(DB_BYTES_HEADER) && Number.isFinite(bytes)) this.noteSize(spec, bytes);
+      this.count(spec, usageOfAnswer(res.headers.get(USAGE_HEADER)));
       return res;
     } finally {
       this.inFlight--;
@@ -550,20 +614,94 @@ export class AppHost extends DurableObject<Env> {
     else if (!this.logTimer) this.logTimer = setTimeout(() => this.flushLines(), HOST_LIMITS.logFlushMs);
   }
 
-  /** Send the waiting lines now (also used by tests). */
+  // ----- Metering (usage.ts) -----
+
+  /** A call into this object starts: one request, and the object is busy
+   *  from the first one at a time to the end of the last. */
+  private begin(spec: HostSpec) {
+    this.count(spec, { do_requests: 1 });
+    if (this.active++ === 0) this.activeSince = Date.now();
+  }
+  private end() {
+    if (--this.active > 0) return;
+    this.active = 0;
+    if (this.usageSpec) this.count(this.usageSpec, { do_ms: Math.max(0, Date.now() - this.activeSince) });
+  }
+
+  /** Add to what goes to the company DO with the next report. */
+  private count(spec: HostSpec, m: Record<string, number> | null) {
+    if (!m) return;
+    this.usageSpec = spec;
+    let any = false;
+    for (const [k, v] of Object.entries(m)) {
+      if (!(v > 0)) continue;
+      this.usage[k] = (this.usage[k] || 0) + v;
+      any = true;
+    }
+    if (any && !this.logTimer) this.logTimer = setTimeout(() => this.flushLines(), HOST_LIMITS.usageFlushMs);
+  }
+
+  /** What the company DO last said: the monthly budget is reached. */
+  private budgetReached(): boolean {
+    const b = this.budget;
+    return !!b && Date.now() - b.at < HOST_LIMITS.budgetMs && Date.parse(b.until) > Date.now();
+  }
+
+  /** The company DO's answer to a report: the budget as it is now. When it
+   *  was just reached, the object's facet stops once (its WebSockets, also
+   *  hibernated ones, close: checked on Cloudflare). */
+  private heard(answer: ReportAnswer | undefined) {
+    if (!answer || typeof answer !== "object") return;
+    if (!answer.budget) {
+      this.budget = null;
+      return;
+    }
+    this.budget = { until: answer.budget, at: Date.now() };
+    if (this.budgetClosed !== answer.budget) {
+      this.budgetClosed = answer.budget;
+      void this.abortApp("This app's monthly budget is reached.");
+    }
+  }
+
+  /** Send the waiting lines and usage now (also used by tests). A report
+   *  the company DO didn't take is sent again next time, with its id (the
+   *  DO counts an id once). */
   flushLines() {
     if (this.logTimer) clearTimeout(this.logTimer);
     this.logTimer = null;
     const p = this.pendingLines;
     this.pendingLines = null;
-    if (!p) return;
-    const report: EdgeReport = {
-      requests: 0,
-      logs: p.lines.length ? [{ app: p.spec.app, env: p.spec.env, lines: p.lines.slice(-1000) }] : [],
-      errors: p.errors.slice(-5).map((message) => ({ app: p.spec.app, env: p.spec.env, message })),
-      hits: []
-    };
-    this.waitUntil(this.control(p.spec.companyId).appEdgeReport(report));
+    const usage = this.usage;
+    this.usage = {};
+    const spec = p?.spec || this.usageSpec;
+    if (spec && (p || Object.keys(usage).length)) {
+      this.unsent.push({
+        requests: 0,
+        logs: p && p.lines.length ? [{ app: p.spec.app, env: p.spec.env, lines: p.lines.slice(-1000) }] : [],
+        errors: p ? p.errors.slice(-5).map((message) => ({ app: p.spec.app, env: p.spec.env, message })) : [],
+        hits: [],
+        ...(Object.keys(usage).length ? { usage: [{ app: spec.app, env: spec.env, m: usage }] } : {}),
+        id: crypto.randomUUID()
+      });
+      while (this.unsent.length > HOST_LIMITS.unsentReports) this.unsent.shift();
+    }
+    if (!spec || !this.unsent.length) return;
+    const reports = this.unsent.splice(0);
+    const control = this.control(spec.companyId);
+    this.waitUntil(
+      (async () => {
+        for (let i = 0; i < reports.length; i++) {
+          try {
+            this.heard(await control.appEdgeReport(reports[i]));
+          } catch (e) {
+            // Kept for the next flush (newer ones after it)
+            this.unsent.unshift(...reports.slice(i));
+            while (this.unsent.length > HOST_LIMITS.unsentReports) this.unsent.shift();
+            throw e;
+          }
+        }
+      })()
+    );
   }
 }
 
@@ -601,12 +739,25 @@ export class AppObjects extends WorkerEntrypoint<Env, ObjectsProps> {
     const i = t.indexOf("/");
     const spec = this.target(t.slice(0, i), t.slice(i + 1));
     const res = await hostStub(this.env, spec, spec.cls, spec.name).fetch(withSpec(request, spec));
-    return withoutHeaders(res, [DB_BYTES_HEADER, LOG_HEADER, EXC_HEADER, SIGNUP_HEADER, "x-openpolsia-busy"]);
+    return withoutHeaders(res, [DB_BYTES_HEADER, USAGE_HEADER, LOG_HEADER, EXC_HEADER, SIGNUP_HEADER, "x-openpolsia-busy"]);
   }
   /** Any other method of the object (RPC) */
   async call(cls: string, name: string, method: string, args: unknown[]): Promise<unknown> {
     const spec = this.target(cls, name);
     return hostStub(this.env, spec, cls, name).call(spec, String(method), Array.isArray(args) ? args : []);
+  }
+  /** What an object's WebSocket handlers used (the wrapper sends it every
+   *  100 messages or 10 seconds: there is no answer to carry it), to the
+   *  company DO; the answer says whether the monthly budget is reached. */
+  async reportUsage(cls: string, used: unknown): Promise<{ budget: string | null }> {
+    // The object's name isn't needed (nor always known: a socket can wake
+    // the object before any request names it): the props fix the rest
+    const spec = this.target(cls, MAIN_OBJECT);
+    const m = usageOfAnswer(used);
+    if (!m) return { budget: null };
+    const control = this.env.COMPANY_DO.get(this.env.COMPANY_DO.idFromName(spec.companyId)) as unknown as HostControl;
+    const answer = await control.appEdgeReport({ requests: 0, logs: [], errors: [], hits: [], usage: [{ app: spec.app, env: spec.env, m }], id: crypto.randomUUID() });
+    return { budget: answer?.budget || null };
   }
   /** The object's own alarm (its wrapper calls this; "alarm" itself is a
    *  name RPC doesn't allow) */

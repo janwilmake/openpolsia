@@ -18,6 +18,7 @@ import {
 } from "./analytics";
 import {
   CARD_TABLE_SQL,
+  createCard,
   listCards,
   decideCard,
   editCard,
@@ -28,12 +29,14 @@ import {
   resetInterruptedActionCards,
   type CardEdits
 } from "./cards";
-import { sendCompanyEmail, shortHash, ownDomainAddress, MAIL_QUOTA_TABLE_SQL } from "./mail";
+import { sendCompanyEmail, sendPlatformEmail, shortHash, ownDomainAddress, MAIL_QUOTA_TABLE_SQL } from "./mail";
+import { reserveDailyCap } from "./caps";
+import { USAGE_CAPS, usd, type UsageStatus } from "./usage";
 import { acquireAiSlot, releaseAiSlot, isRateLimitError, slotRetryDelayMs, RATE_LIMIT_BACKOFF_MS } from "./slots";
 import { DOC_LIST_COLUMNS } from "./images";
 import { RUNNABLE_TASK_SQL, recurrenceMs, setRoutinePaused } from "./routines";
 import { CompanyApps, ensureAppTables, validAppName, MAIN_APP, type ServedInfo } from "./apps";
-import { missingRecord, type AppEnv, type AppRecord, type EdgeReport, type HostSpec, type SandboxCode } from "./app-serve";
+import { missingRecord, type AppEnv, type AppRecord, type EdgeReport, type ReportAnswer, type HostSpec, type SandboxCode } from "./app-serve";
 import { alarmWithCrons, earlierAlarm } from "./app-crons";
 import { removeAppDomain } from "./domains";
 import { adminChatTurn, buildChatHistory, parseAdminChat, type AdminChatRequest } from "./admin-run";
@@ -109,6 +112,10 @@ export class CompanyDO extends DurableObject<Env> {
       // Live crons changed: the alarm may have to come earlier (app-crons.ts)
       onCronsChanged: () => {
         this.ensureAlarm().catch((e) => console.error("ensureAlarm failed", String(e).slice(0, 200)));
+      },
+      // The monthly budget: 80% used or reached, once a month each
+      onBudget: (kind, status) => {
+        this.ctx.waitUntil(this.budgetAlert(kind, status).catch((e) => console.error("budget alert failed", String(e).slice(0, 200))));
       },
       onAppDeleted: (name) => {
         this.releaseAppDomains(name);
@@ -203,8 +210,9 @@ export class CompanyDO extends DurableObject<Env> {
     return this.apps.edgeFile(String(filesId), String(path));
   }
 
-  /** A batch of counts, log lines, errors and hits from the edge. */
-  async appEdgeReport(report: EdgeReport): Promise<{ overLimit: boolean }> {
+  /** A batch of counts, usage, log lines, errors and hits from the edge (or
+   *  an AppHost, or an object's WebSocket handlers). */
+  async appEdgeReport(report: EdgeReport): Promise<ReportAnswer> {
     // A deleted company: what the edge counted for it is dropped
     if (!this.hasApps()) return { overLimit: false };
     await this.ensureInit();
@@ -815,6 +823,19 @@ export class CompanyDO extends DurableObject<Env> {
       return Response.json({ weeks, taskStatus });
     }
 
+    // --- The apps' monthly budget (usage.ts): what they cost this month;
+    // only the owner (the dashboard) sets the budget, never the AI ---
+    if (url.pathname === "/usage" && request.method === "GET") {
+      return Response.json({ usage: await this.apps.usageStatus(true) });
+    }
+    if (url.pathname === "/usage/budget" && request.method === "POST") {
+      const b = await request.json<{ usd?: unknown }>().catch(() => ({}) as { usd?: unknown });
+      const out = await this.apps.setBudget(b.usd);
+      if ("error" in out) return Response.json(out, { status: 400 });
+      this.notifySSE("update", { type: "app" });
+      return Response.json({ usage: out.status });
+    }
+
     if (url.pathname === "/data" && request.method === "GET") {
       const documents = [...sql.exec(`SELECT ${DOC_LIST_COLUMNS} FROM document ORDER BY created_at DESC`)];
       const tasks = [...sql.exec("SELECT * FROM task ORDER BY created_at DESC")];
@@ -838,7 +859,8 @@ export class CompanyDO extends DurableObject<Env> {
       // Files in R2 (files.ts): the company's, and each live app's
       const companyId = request.headers.get("x-company-id") || ((await this.ctx.storage.get("companyId")) as string) || "";
       const files = companyId ? await this.filesForDashboard(companyId, apps.filter((a) => a.production && !a.disabled).map((a) => a.name)) : null;
-      return Response.json({ documents, tasks, chat, emails, logs, cards, repos, apps, signups, secrets, files });
+      const usage = await this.apps.usageStatus().catch(() => null);
+      return Response.json({ documents, tasks, chat, emails, logs, cards, repos, apps, signups, secrets, files, usage });
     }
 
     // --- Secrets (see secrets.ts): the owner adds, replaces and deletes
@@ -1479,6 +1501,36 @@ export class CompanyDO extends DurableObject<Env> {
     }
   }
 
+  /** The apps used 80% of this month's budget, or all of it: the owner
+   *  gets an email (platform address, once a month each: usage_alert) and a
+   *  card on the dashboard. */
+  private async budgetAlert(kind: "warn" | "reached", s: UsageStatus) {
+    const sql = this.ctx.storage.sql;
+    const slug = ((await this.ctx.storage.get("companySlug")) as string) || "";
+    const companyId = ((await this.ctx.storage.get("companyId")) as string) || "";
+    const resets = new Date(s.resetsAt).toLocaleDateString("en-GB", { day: "numeric", month: "long", timeZone: "UTC" });
+    const top = s.apps[0] ? ` Most of it: ${s.apps[0].app} (${usd(s.apps[0].usd)})${s.topDriver ? `, mainly ${s.topDriver.toLowerCase()}` : ""}.` : "";
+    const raise = `You can raise the budget (up to ${usd(USAGE_CAPS.max)}) on your dashboard under "Usage this month", or wait until ${resets}, when it starts again.`;
+    const [title, line] =
+      kind === "warn"
+        ? [`Your apps used ${Math.round(s.ratio * 100)}% of this month's budget`, `Your apps cost ${usd(s.cost)} so far this month, of your ${usd(s.cap)} budget.${top} At 100% they pause until next month: visitors see a "paused for this month" page.`]
+        : [`Your apps are paused: this month's budget is used`, `Your apps cost ${usd(s.cost)} this month, your whole ${usd(s.cap)} budget.${top} They don't run until ${resets}: visitors see a "paused for this month" page, scheduled jobs wait. Your website's pages and files stay online.`];
+    try {
+      createCard(sql, slug, { kind: "other", title, body: `${line}\n\n${raise}` });
+      this.notifySSE("update", { type: "card" });
+    } catch (e) {
+      console.error("budget card failed", String(e).slice(0, 200));
+    }
+    const to = (await this.ctx.storage.get("userEmail")) as string;
+    if (!to || !this.env.RESEND_API_KEY || !(await reserveDailyCap(this.env.DB, "usage_email"))) return;
+    const origin = (this.env.BETTER_AUTH_URL || "https://openpolsia.com").replace(/\/$/, "");
+    await sendPlatformEmail(
+      this.env.RESEND_API_KEY,
+      { to, subject: title, text: ["Hi,", "", line, "", raise, "", `Your dashboard: ${origin}/dashboard/${companyId}`, "", "OpenPolsia"].join("\n") },
+      `usage-${kind}-${companyId}-${s.month}`
+    );
+  }
+
   /** The owner has an active trial or paid subscription. */
   private async isTrialOrPaid(): Promise<boolean> {
     const companyId = (await this.ctx.storage.get("companyId")) as string;
@@ -1590,6 +1642,8 @@ export class CompanyDO extends DurableObject<Env> {
       getAlarm: () => this.ctx.storage.getAlarm(),
       setAlarm: (at) => this.ctx.storage.setAlarm(at)
     });
+    // The apps' usage to D1 and back (at most every few minutes)
+    this.ctx.waitUntil(this.apps.mirrorUsageNow().catch((e) => console.error("usage mirror failed", String(e).slice(0, 200))));
     // After the crons and tasks, in the background: rollback steps of
     // failed moves that didn't work then (an old facet or an AppHost left
     // frozen, a copy left in an AppHost) are tried again when due (each

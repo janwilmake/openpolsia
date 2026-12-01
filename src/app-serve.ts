@@ -17,7 +17,7 @@
 
 import { escapeHtml } from "./types";
 import { isImageTitle, imageBytes, imageBytesResponse } from "./images";
-import { LOG_HEADER, EXC_HEADER, DB_BYTES_HEADER, SIGNUP_HEADER, OP_HEADER, isPrivateFile } from "./app-runtime";
+import { LOG_HEADER, EXC_HEADER, DB_BYTES_HEADER, USAGE_HEADER, SIGNUP_HEADER, OP_HEADER, isPrivateFile } from "./app-runtime";
 import { parseLogHeader, decodeHeaderText, requestLogText, type AppLogLine } from "./app-logs";
 
 export type AppEnv = "preview" | "production";
@@ -30,14 +30,23 @@ export const MAIN_APP = "site";
 /** Compatibility date of the app sandboxes (not of OpenPolsia itself). */
 export const APP_COMPAT_DATE = "2026-11-01";
 
-/** Per request to a worker app (worker apps run for trial and paid companies only). */
-export const APP_LIMITS = { cpuMs: 500, subRequests: 50 } as const;
+/** Per request to a worker app (worker apps run for trial and paid
+ *  companies only). Generous: the company's monthly budget (usage.ts) is
+ *  what stops an app that costs too much. */
+export const APP_LIMITS = { cpuMs: 5_000, subRequests: 1_000 } as const;
 
 /** Per company per day (UTC), all apps together. App requests are counted
  *  in the company DO: at the edge in batches (a few seconds late, see
  *  app-edge.ts), on the DO path one by one. Outgoing fetches are counted in
- *  D1 (the gateway runs outside the DO). */
-export const APP_DAILY_REQUESTS = { free: 2_000, paid: 50_000 } as const;
+ *  D1 (the gateway runs outside the DO). Paid companies have no daily cap:
+ *  their monthly budget governs (usage.ts); bursts meet the per-company
+ *  rate limit (APP_RATE). */
+export const APP_DAILY_REQUESTS = { free: 2_000, paid: Number.POSITIVE_INFINITY } as const;
+
+/** The per-company burst limit at the edge (the APP_RATE binding in
+ *  wrangler.json: requests that run app code, per 10 seconds per company and
+ *  Cloudflare location). */
+export const APP_RATE_LIMIT = { requests: 5_000, periodSeconds: 10 } as const;
 
 /** A request resolved to one app of one company (the worker decides this
  *  from the host name: subdomain, app host or custom domain). Every visit
@@ -238,6 +247,9 @@ export interface AppRecord {
   overLimit: boolean;
   /** The company's Durable Objects are over their total size */
   full?: boolean;
+  /** The company's monthly budget is reached (usage.ts): no app code runs
+   *  until this time (ISO: the next month), or until the owner raises it */
+  budget?: string;
   version: RecordVersion | null;
   /** A hash of everything above: the edge asks "still this?" with it */
   stamp: string;
@@ -258,6 +270,17 @@ export interface EdgeReport {
   logs: { app: string; env: AppEnv; lines: CapturedLog[] }[];
   errors: { app: string; env: AppEnv; message: string }[];
   hits: unknown[];
+  /** What the apps used (usage.ts metrics), per app environment */
+  usage?: { app: string; env: AppEnv; m: Record<string, number> }[];
+  /** Counted once: a report sent again with the same id is dropped */
+  id?: string;
+}
+
+/** What the company DO answers a report with: today's visit limit, and the
+ *  monthly budget (the next month's start, ISO) when it is reached. */
+export interface ReportAnswer {
+  overLimit: boolean;
+  budget?: string;
 }
 
 // ---------- Pages and headers ----------
@@ -303,6 +326,7 @@ export function adjustHeaders(res: Response, set: Record<string, string> = {}): 
   const cookies = getSetCookie ? getSetCookie.call(res.headers) : [];
   const headers = new Headers(res.headers);
   headers.delete(DB_BYTES_HEADER);
+  headers.delete(USAGE_HEADER);
   headers.delete(SIGNUP_HEADER);
   headers.delete(LOG_HEADER);
   headers.delete(EXC_HEADER);

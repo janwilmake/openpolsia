@@ -159,6 +159,7 @@ export const TOOL_SCOPES = {
     "listApps",
     "queryAppDb",
     "appLogs",
+    "appUsage",
     "appScriptRuns",
     "testApp",
     "getAnalytics",
