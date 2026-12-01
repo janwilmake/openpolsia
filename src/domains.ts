@@ -289,6 +289,33 @@ async function touch(env: Env, hostname: string, errors?: string[]) {
   }
 }
 
+// --- "*" (domain_wildcard, see domain-wildcard.ts) ---
+
+/** The hostname and every parent domain of it (shop.example.com,
+ *  example.com, com). */
+function suffixesOf(hostname: string): string[] {
+  const labels = hostname.toLowerCase().split(".");
+  return labels.map((_, i) => labels.slice(i).join("."));
+}
+
+/** The company whose "*" holds this hostname's domain (any of its parent
+ *  domains, or the hostname itself): proven, and its record seen at the
+ *  last check. A claim that isn't live now holds nothing (a former owner's
+ *  whose record is gone locks nobody out; the history still asks the next
+ *  company for the TXT proof). A zone held this way belongs to that
+ *  company: no other company gets a hostname in it. */
+export async function wildcardOwner(db: D1Database, hostname: string): Promise<string | null> {
+  const zones = suffixesOf(hostname);
+  const row = await db
+    .prepare(
+      `SELECT company_id FROM domain_wildcard WHERE zone IN (${zones.map(() => "?").join(", ")}) AND verified_at IS NOT NULL AND dns_ok_at IS NOT NULL
+       ORDER BY CASE WHEN proof IN ('txt', 'cloudflare') THEN 0 ELSE 1 END LIMIT 1`
+    )
+    .bind(...zones)
+    .first<{ company_id: string }>();
+  return row?.company_id || null;
+}
+
 // --- Hostname history (permanent; decides whether the TXT proof is needed) ---
 
 /** A hostname was created at Cloudflare for this company. */
@@ -308,15 +335,30 @@ export async function recordReleased(env: Env, hostname: string) {
     .run();
 }
 
-/** The TXT ownership record is needed only when the hostname was connected
- *  on OpenPolsia before by a different company (a CNAME to us may be left
- *  over from them). New hostnames, or ones coming back to the same company,
- *  only need the CNAME. */
+/** The TXT ownership record is needed only when the hostname, or "*" of
+ *  one of its parent domains, was connected on OpenPolsia before by a
+ *  different company (a CNAME to us may be left over from them: a "*"
+ *  record makes every name under it reach us). New hostnames, or ones
+ *  coming back to the same company, only need the CNAME. A company that
+ *  proved a parent domain with a TXT record or Connect with Cloudflare
+ *  ("*", domain-wildcard.ts) needs nothing more for the names under it. */
 export async function needsOwnershipProof(env: Env, hostname: string, companyId: string): Promise<boolean> {
-  const h = await env.DB.prepare(`SELECT last_company_id FROM domain_history WHERE hostname = ?`)
-    .bind(hostname)
-    .first<{ last_company_id: string | null }>();
-  return !!h && h.last_company_id !== companyId;
+  const parents = suffixesOf(hostname).slice(1);
+  if (parents.length) {
+    const proven = await env.DB.prepare(
+      `SELECT 1 FROM domain_wildcard WHERE company_id = ? AND proof IN ('txt', 'cloudflare') AND zone IN (${parents.map(() => "?").join(", ")}) LIMIT 1`
+    )
+      .bind(companyId, ...parents)
+      .first();
+    if (proven) return false;
+  }
+  const names = [hostname.toLowerCase(), ...parents.map((z) => "*." + z)];
+  const h = await env.DB.prepare(
+    `SELECT 1 FROM domain_history WHERE hostname IN (${names.map(() => "?").join(", ")}) AND (last_company_id IS NULL OR last_company_id != ?) LIMIT 1`
+  )
+    .bind(...names, companyId)
+    .first();
+  return !!h;
 }
 
 // --- Lifecycle ---
@@ -416,6 +458,8 @@ export async function removeCompanyDomains(env: Env, companyId: string, force = 
     const r = await releaseDomain(env, row, force);
     if (!r.ok) return r;
   }
+  // "*" (nothing at Cloudflare to delete)
+  await env.DB.prepare(`DELETE FROM domain_wildcard WHERE company_id = ?`).bind(companyId).run();
   return { ok: true };
 }
 
@@ -427,12 +471,13 @@ export async function releaseUserDomains(env: Env, userId: string): Promise<numb
     .bind(userId)
     .all<CustomDomainRow>();
   for (const row of results) await releaseDomain(env, row, true);
+  await env.DB.prepare(`DELETE FROM domain_wildcard WHERE company_id IN (SELECT id FROM "company" WHERE user_id = ?)`).bind(userId).run();
   return results.length;
 }
 
 /** SQL: company ?2 is active and its owner subscribed (trial or paid): the
  *  rule for custom domains, checked again inside the INSERT. */
-const ELIGIBLE_SQL = `EXISTS (SELECT 1 FROM "company" c JOIN user_billing b ON b.user_id = c.user_id
+export const ELIGIBLE_SQL = `EXISTS (SELECT 1 FROM "company" c JOIN user_billing b ON b.user_id = c.user_id
   WHERE c.id = ?2 AND c.active = 1 AND b.subscription_status = 'active')`;
 
 const NOT_ELIGIBLE = "Your own domain is available for active companies on the Company plan.";
@@ -466,6 +511,9 @@ export async function connectDomain(
       ? { ok: false, error: `${hostname} already sends visitors to ${alias.primary_hostname}. Stop using it there first.`, status: 409 }
       : { ok: false, error: "That domain is already connected to another company.", status: 409 };
   }
+
+  const zoneOwner = await wildcardOwner(env.DB, hostname);
+  if (zoneOwner && zoneOwner !== companyId) return { ok: false, error: "That domain is already connected to another company.", status: 409 };
 
   const taken = await getDomainByHostname(env, hostname);
   if (taken && taken.company_id === companyId) {
@@ -547,4 +595,9 @@ export async function sweepDomains(env: Env): Promise<void> {
     }
   }
   if (released) console.log("custom domain sweep released", released);
+  // "*" of deleted companies and of companies no longer subscribed (nothing at Cloudflare to delete)
+  await env.DB.prepare(
+    `DELETE FROM domain_wildcard WHERE company_id NOT IN (
+       SELECT c.id FROM "company" c JOIN user_billing b ON b.user_id = c.user_id WHERE b.subscription_status IN ('active', 'past_due'))`
+  ).run();
 }

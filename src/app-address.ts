@@ -95,6 +95,35 @@ export async function activeOwnDomains(db: D1Database | undefined, companyId: st
   }
 }
 
+/** assignDomain (domain-wildcard.ts): at most this many new addresses a day per company */
+export const ASSIGN_DAILY_LIMIT = 10;
+
+/** The company's own domains for subdomains (the AI's prompt): those with
+ *  a working "*" (assignDomain puts an app on a subdomain there), and
+ *  the other domains of its addresses (the founder ticks "*" once). */
+export interface OwnZones {
+  wildcard: string[];
+  without: string[];
+}
+
+export async function ownZones(db: D1Database | undefined, companyId: string): Promise<OwnZones> {
+  if (!db || !companyId) return { wildcard: [], without: [] };
+  try {
+    const [w, d] = await Promise.all([
+      db.prepare("SELECT zone, verified_at, dns_ok_at FROM domain_wildcard WHERE company_id = ? ORDER BY created_at").bind(companyId).all<{ zone: string; verified_at: string | null; dns_ok_at: string | null }>(),
+      db.prepare("SELECT DISTINCT zone FROM custom_domain WHERE company_id = ? AND zone IS NOT NULL").bind(companyId).all<{ zone: string }>()
+    ]);
+    const all = w.results || [];
+    return {
+      wildcard: all.filter((x) => x.verified_at && x.dns_ok_at).map((x) => x.zone),
+      without: (d.results || []).map((x) => x.zone).filter((z) => !all.some((x) => x.zone === z))
+    };
+  } catch (e) {
+    console.error("own zones not read", String(e).slice(0, 200));
+    return { wildcard: [], without: [] };
+  }
+}
+
 /** The openpolsia.com address of an app environment: the website's live
  *  version is the company subdomain itself; a preview has its secret token
  *  in the host. */

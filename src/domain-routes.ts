@@ -7,7 +7,11 @@
 //   DELETE /api/company/:id/domains/:app/:env
 //   POST   /api/company/:id/domains/:app/:env/bare      (DELETE: stop using it)
 //   POST   /api/company/:id/domains/:app/:env/share     -> {url, text}
-//   GET    /api/domains/cloudflare/start?company=&app=&env=[&find=1&keep=<state>]
+//   POST   /api/company/:id/domains/:app/setup          {domain, bare, www, preview, email, wildcard}
+//          (what the founder ticked, each on its own) -> {zone, errors}
+//   GET    /api/company/:id/wildcard/:zone[?force=1]    "*" of a zone (DELETE: stop using it)
+//   GET    /api/domains/cloudflare/start?company=&app=&env=[&zone=][&find=1&keep=<state>]
+//          (zone: start from "*" of that zone when the app has no address there)
 //          (find: "Find the Worker", a sign-in with the read-only Workers scope; keep: the guided
 //          step's waiting state, back on cancel, revoked once the new sign-in works)
 //   GET    /api/domains/cloudflare/callback
@@ -31,6 +35,7 @@ import {
   MAIN_APP,
   cleanEnv,
   connectAppDomain,
+  setupDomain,
   domainStatus,
   getAlias,
   getAppDomain,
@@ -45,6 +50,7 @@ import {
 } from "./domain-setup";
 import { guideText } from "./domain-guide";
 import { removeAppDomain } from "./domains";
+import { addWildcard, companyWildcards, getWildcard, removeWildcard, wildcardName, wildcardStatus } from "./domain-wildcard";
 import {
   checkWorker,
   cloudflareConnectAvailable,
@@ -71,6 +77,8 @@ type Auth = ReturnType<typeof createAuth>;
 const json = (data: unknown, status = 200) => Response.json(data, { status, headers: { "Cache-Control": "no-store" } });
 
 const OWNER_RE = /^\/api\/company\/([^/]+)\/domains\/([^/]+)\/(production|preview)(?:\/(status|connect|bare|share))?$/;
+const SETUP_RE = /^\/api\/company\/([^/]+)\/domains\/([^/]+)\/setup$/;
+const WILDCARD_RE = /^\/api\/company\/([^/]+)\/wildcard\/([a-z0-9.-]{3,253})$/;
 
 /** The routes above, or null for any other path. Call it on the main host
  *  before the generic /api/company/:id/* proxy. */
@@ -78,6 +86,7 @@ export async function handleDomainRoutes(request: Request, env: Env, url: URL, a
   const p = url.pathname;
   if (p.startsWith("/domain-steps/")) return sharePage(request, env, url);
   if (p.startsWith("/api/domains/cloudflare/")) return cloudflareRoutes(request, env, url, auth);
+  if (SETUP_RE.test(p) || WILDCARD_RE.test(p)) return setupRoutes(request, env, url, auth);
   const m = p.match(OWNER_RE);
   if (!m) return null;
 
@@ -112,13 +121,7 @@ export async function handleDomainRoutes(request: Request, env: Env, url: URL, a
   if (action === "connect" && request.method === "POST") {
     if (!eligible) return notEligible();
     // Only apps that exist (the website always does)
-    if (app !== MAIN_APP) {
-      const list = (await env.COMPANY_DO.get(env.COMPANY_DO.idFromName(company.id))
-        .fetch(new Request("https://do/apps"))
-        .then((r) => r.json())
-        .catch(() => ({ apps: [] }))) as { apps?: { name: string }[] };
-      if (!(list.apps || []).some((a) => a.name === app)) return json({ error: `There is no app called ${app}.` }, 404);
-    }
+    if (!(await appExists(env, company.id, app))) return json({ error: `There is no app called ${app}.` }, 404);
     const body = await request.json<{ hostname?: unknown }>().catch(() => ({}) as { hostname?: unknown });
     const r = await connectAppDomain(env, company.id, app, domainEnv, body.hostname);
     if (!r.ok) return json({ error: r.error }, r.status);
@@ -153,6 +156,54 @@ export async function handleDomainRoutes(request: Request, env: Env, url: URL, a
   return new Response("Method not allowed", { status: 405 });
 }
 
+/** The apps of a company (the website always exists). */
+async function appExists(env: Env, companyId: string, app: string): Promise<boolean> {
+  if (app === MAIN_APP) return true;
+  const list = (await env.COMPANY_DO.get(env.COMPANY_DO.idFromName(companyId))
+    .fetch(new Request("https://do/apps"))
+    .then((r) => r.json())
+    .catch(() => ({ apps: [] }))) as { apps?: { name: string }[] };
+  return (list.apps || []).some((a) => a.name === app);
+}
+
+/** POST .../domains/:app/setup and GET/DELETE .../wildcard/:zone (the owner). */
+async function setupRoutes(request: Request, env: Env, url: URL, auth: Auth): Promise<Response> {
+  const session = await auth.api.getSession({ headers: request.headers });
+  if (!session) return json({ error: "Unauthorized" }, 401);
+  const sm = url.pathname.match(SETUP_RE);
+  const wm = url.pathname.match(WILDCARD_RE);
+  const company = await env.DB.prepare(`SELECT * FROM "company" WHERE id = ? AND user_id = ?`).bind((sm || wm)![1], session.user.id).first<Company>();
+  if (!company) return json({ error: "Not found" }, 404);
+  const plan = await getPlan(env, session.user.id);
+  const eligible = plan.subscribed && !isInactive(plan, company);
+  if (wm) {
+    const row = await getWildcard(env.DB, wm[2], company.id);
+    if (!row) return json({ error: "Not found" }, 404);
+    if (request.method === "DELETE") {
+      await removeWildcard(env.DB, company.id, row.zone);
+      return json({ wildcard: null });
+    }
+    if (request.method !== "GET") return new Response("Method not allowed", { status: 405 });
+    return json({ wildcard: await wildcardStatus(env, row, { refresh: eligible, force: url.searchParams.get("force") === "1" }) });
+  }
+  if (request.method !== "POST") return new Response("Method not allowed", { status: 405 });
+  if (!eligible) return json({ error: "Your own domain is available for active companies on the Company plan." }, 403);
+  const app = cleanAppName(decodeURIComponent(sm![2]));
+  if (!app) return json({ error: "Not found" }, 404);
+  if (!(await appExists(env, company.id, app))) return json({ error: `There is no app called ${app}.` }, 404);
+  const b = await request.json<Record<string, unknown>>().catch(() => ({}) as Record<string, unknown>);
+  const r = await setupDomain(env, company.id, app, b.domain, {
+    bare: b.bare === true,
+    www: b.www === true,
+    preview: b.preview === true,
+    // Email is the company's, set up from the website's page
+    email: b.email === true && app === MAIN_APP,
+    wildcard: b.wildcard === true,
+  });
+  if (!r.ok) return json({ error: r.error }, r.status);
+  return json({ zone: r.zone, errors: r.errors });
+}
+
 async function cloudflareRoutes(request: Request, env: Env, url: URL, auth: Auth): Promise<Response> {
   const session = await auth.api.getSession({ headers: request.headers });
   const p = url.pathname;
@@ -174,7 +225,12 @@ async function cloudflareRoutes(request: Request, env: Env, url: URL, auth: Auth
     if (!company) return back();
     const plan = await getPlan(env, session.user.id);
     if (!available || !plan.subscribed || isInactive(plan, company)) return back(company.id, "failed", app, domainEnv);
-    const row = await getAppDomain(env.DB, company.id, app, domainEnv);
+    // From the "*" panel (zone=): start from "*" itself, so only its record
+    // is made and no address of the app is touched
+    const zone = url.searchParams.get("zone") || "";
+    const w = zone ? await getWildcard(env.DB, zone, company.id) : null;
+    if (zone && !w) return back(company.id, "expired", app, domainEnv);
+    const row = w ? { company_id: company.id, app_name: app, env: domainEnv, hostname: wildcardName(w.zone), zone: w.zone } : await getAppDomain(env.DB, company.id, app, domainEnv);
     if (!row) return back(company.id, "expired", app, domainEnv);
     // Only for domains whose nameservers are Cloudflare's (what the internet uses)
     if (!(await usesCloudflare(row.zone || row.hostname))) return back(company.id, "not_cloudflare", app, domainEnv);
@@ -254,10 +310,15 @@ export async function domainPage(env: Env, url: URL, user: { id: string; email?:
   const plan = await getPlan(env, user.id);
   const inactive = plan.subscribed && isInactive(plan, company);
   const statuses = (await storedDomainStatuses(env.DB, company.id)).filter((s) => s.app === app);
+  // "*" of the company's domains (the zones of this app's addresses first)
+  const wildcards = await Promise.all((await companyWildcards(env.DB, company.id)).map((w) => wildcardStatus(env, w)));
+  const zones = [...new Set([production?.zone, preview?.zone].filter((z): z is string => !!z))];
   // Email from hello@<their domain>: on the website's page only
   let mail: string | null = null;
+  let emailTick = false;
   if (app === MAIN_APP) {
     const row = await getMailDomain(env.DB, company.id).catch(() => null);
+    emailTick = !row || row.status === "failed";
     mail = mailPanelHTML({
       companyId: company.id,
       slug: company.slug,
@@ -281,6 +342,10 @@ export async function domainPage(env: Env, url: URL, user: { id: string; email?:
     // A preview address once the app has a preview (or one is connected)
     showPreview: !!preview || (!!info?.kind && !!info.preview),
     mail,
+    wildcards,
+    emailTick,
+    // Zones of this app's addresses without "*": offered with one tick
+    wildcardOffer: zones.filter((z) => !wildcards.some((w) => w.zone === z)),
   });
   return new Response(html, {
     headers: { "Content-Type": "text/html;charset=utf-8", "Cache-Control": "no-store", "X-Frame-Options": "DENY", "Referrer-Policy": "same-origin" },

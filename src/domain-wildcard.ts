@@ -1,0 +1,492 @@
+// "*" on the domain page: one CNAME *.<zone> -> fallback.openpolsia.com at
+// the founder's DNS. Once it is live (the zone proven for the company and
+// the CNAME seen), the AI puts new apps on subdomains of the zone by itself
+// (assignSubdomain, the AI's assignDomain tool), with no step for the
+// founder: we create the Cloudflare for SaaS custom hostname through our
+// own API (domains.ts, connectDomain) like for any other own domain.
+//
+// Cloudflare for SaaS: a wildcard custom hostname (`wildcard: true`) is for
+// Enterprise plans only and needs TXT certificate validation. We don't use
+// it: each subdomain gets its own custom hostname with HTTP validation,
+// which works as soon as the name resolves to our fallback origin, and the
+// founder's *.<zone> CNAME makes every subdomain do that.
+//
+// Ownership:
+// - "*" only on a registrable domain (example.com, example.co.uk), never on
+//   a public suffix (co.uk, github.io): the Public Suffix List (tldts).
+// - Several companies may tick "*" on a zone; only one row is live. Proven
+//   means: no other company had a hostname or a claim in the zone before
+//   (proof "new", kept only while it is the only claim: a second claim
+//   takes it back from a "new" claim that wasn't seen live yet, and then
+//   only TXT or Cloudflare proves), or the TXT record _openpolsia.<zone>
+//   with the row's token ("txt"), or Connect with Cloudflare's zone check
+//   ("cloudflare"). A TXT or Cloudflare proof shows control of the zone's
+//   DNS now, so the newest one wins: it removes every other company's claim
+//   on the zone (a former owner's too, proven or not, whose record may still
+//   look like it reaches us: a CNAME to us doesn't say whose it is) and
+//   releases the addresses their AI made in the zone (they get an email),
+//   so no claim can lock the real owner out; it also covers every name in
+//   the zone (needsOwnershipProof).
+//   At most MAX_OPEN_CLAIMS claims per company that aren't live; an
+//   unproven claim older than 14 days counts for nothing.
+// - Only a row live now (proven, and its record seen at the last check)
+//   keeps other companies out of the zone (wildcardOwner in domains.ts);
+//   the cron reads live rows again about hourly, so a former owner's row
+//   whose record is gone stops holding the zone.
+// - Once live, "*.<zone>" goes into domain_history like any hostname: after
+//   "*" is removed or dropped, another company needs the TXT proof for the
+//   zone and for every name in it (needsOwnershipProof), so a CNAME the
+//   founder leaves behind can't be used by someone else.
+// - A subdomain that another company had before still needs its own TXT
+//   proof, so the AI can't assign it.
+
+import type { Env } from "./types";
+import { getDomain } from "tldts";
+import {
+  ELIGIBLE_SQL,
+  cfConfigured,
+  connectDomain,
+  getDomainByHostname,
+  getTargetDomain,
+  needsOwnershipProof,
+  newToken,
+  normalizeHostname,
+  releaseDomain,
+  txtName,
+  txtValue,
+  type CustomDomainRow,
+} from "./domains";
+import { cnamesToUs, findZone, hasTxt } from "./domain-dns";
+import { detectProvider, nameField, PROVIDERS, targetValue, type ProviderKey, type RecordRow } from "./domain-guide";
+import { reserveDailyCap, reserveDailyLimit } from "./caps";
+import { sendPlatformEmail } from "./mail";
+import { ASSIGN_DAILY_LIMIT } from "./app-address";
+
+const DAY = 86_400_000;
+/** DNS is checked at most this often per row (the page polls every 30 s) */
+const CHECK_MIN_MS = 20_000;
+/** A live "*" is read again in DNS once its last check is this old (the cron) */
+const LIVE_RECHECK_MS = 60 * 60_000;
+/** "*" whose record was never seen this long after it was ticked: dropped */
+export const WILDCARD_GIVE_UP_MS = 14 * DAY;
+/** The app whose domains assignDomain never touches: the website (MAIN_APP) */
+const WEBSITE = "site";
+
+export interface WildcardRow {
+  zone: string;
+  company_id: string;
+  token: string;
+  verified_at: string | null;
+  proof: string | null;
+  dns_ok_at: string | null;
+  seen_at: string | null;
+  setup_method: string | null;
+  checked_at: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export const wildcardName = (zone: string) => "*." + zone;
+
+/** Proven for the company and its record seen at the last check: the AI may assign subdomains. */
+export function wildcardLive(row: Pick<WildcardRow, "verified_at" | "dns_ok_at">): boolean {
+  return !!row.verified_at && !!row.dns_ok_at;
+}
+
+export async function getWildcard(db: D1Database, zone: string, companyId: string): Promise<WildcardRow | null> {
+  return db.prepare(`SELECT * FROM domain_wildcard WHERE zone = ? AND company_id = ?`).bind(zone.toLowerCase(), companyId).first<WildcardRow>();
+}
+
+export async function companyWildcards(db: D1Database, companyId: string): Promise<WildcardRow[]> {
+  const { results } = await db.prepare(`SELECT * FROM domain_wildcard WHERE company_id = ? ORDER BY created_at`).bind(companyId).all<WildcardRow>();
+  return results || [];
+}
+
+/** Another company's row on the zone that holds it now (proven, and its record seen at the last check). */
+async function heldByOther(db: D1Database, zone: string, companyId: string): Promise<WildcardRow | null> {
+  return db
+    .prepare(`SELECT * FROM domain_wildcard WHERE zone = ? AND company_id != ? AND verified_at IS NOT NULL AND dns_ok_at IS NOT NULL ORDER BY verified_at LIMIT 1`)
+    .bind(zone, companyId)
+    .first<WildcardRow>();
+}
+
+
+/** The zone (example.com) of what the founder typed, when it is a
+ *  registrable domain: never a public suffix (co.uk) or a private one
+ *  (github.io), and not a zone below the registrable domain. */
+export async function zoneOf(input: unknown): Promise<{ zone: string; provider: ProviderKey } | { error: string }> {
+  const n = normalizeHostname(input);
+  if ("error" in n) return n;
+  const z = await findZone(n.hostname);
+  const registrable = getDomain(z.zone, { allowPrivateDomains: true });
+  if (!registrable || registrable !== z.zone) return { error: `"*" works on a domain you own, like example.com (not on ${z.zone}).` };
+  return { zone: z.zone, provider: detectProvider(z.nameservers) };
+}
+
+/** Another company has a hostname in this zone now, other than one its AI
+ *  made under its own "*" (those go when this company proves the zone,
+ *  markWildcardProven). */
+async function usedByOther(db: D1Database, zone: string, companyId: string): Promise<boolean> {
+  const like = "%." + zone;
+  const row = await db
+    .prepare(
+      `SELECT 1 FROM custom_domain WHERE (hostname = ?1 OR hostname LIKE ?2) AND company_id != ?3 AND COALESCE(setup_method, '') != 'wildcard'
+       UNION ALL SELECT 1 FROM domain_alias WHERE (hostname = ?1 OR hostname LIKE ?2) AND company_id != ?3 LIMIT 1`
+    )
+    .bind(zone, like, companyId)
+    .first();
+  return !!row;
+}
+
+/** Other companies' claims on the zone that count: proven ones, and
+ *  unproven ones younger than WILDCARD_GIVE_UP_MS (older ones are about to
+ *  be dropped and change nothing). */
+const OTHER_CLAIMS_SQL = `SELECT 1 FROM domain_wildcard WHERE zone = ?1 AND company_id != ?3 AND (verified_at IS NOT NULL OR created_at > ?4)`;
+
+/** Another company had a hostname (or "*") in this zone before, or claims "*" on it now: the TXT proof is needed. */
+async function zoneNeedsProof(db: D1Database, zone: string, companyId: string): Promise<boolean> {
+  const row = await db
+    .prepare(
+      `SELECT 1 FROM domain_history WHERE (hostname = ?1 OR hostname LIKE ?2) AND (last_company_id IS NULL OR last_company_id != ?3)
+       UNION ALL ${OTHER_CLAIMS_SQL} LIMIT 1`
+    )
+    .bind(zone, "%." + zone, companyId, new Date(Date.now() - WILDCARD_GIVE_UP_MS).toISOString())
+    .first();
+  return !!row;
+}
+
+/** Another company claims "*" on the zone (a claim that counts). */
+async function otherClaims(db: D1Database, zone: string, companyId: string): Promise<boolean> {
+  return !!(await db.prepare(`${OTHER_CLAIMS_SQL} LIMIT 1`).bind(zone, null, companyId, new Date(Date.now() - WILDCARD_GIVE_UP_MS).toISOString()).first());
+}
+
+/** A second claim on the zone: a "new" proof holds only while a claim is
+ *  the only one, so every "new" claim that wasn't seen live yet goes back
+ *  to unproven (from now on only TXT or Cloudflare proves the zone). */
+async function demoteNewClaims(db: D1Database, zone: string, exceptCompanyId: string) {
+  await db
+    .prepare(`UPDATE domain_wildcard SET verified_at = NULL, proof = NULL, dns_ok_at = NULL WHERE zone = ? AND company_id != ? AND proof = 'new' AND seen_at IS NULL`)
+    .bind(zone, exceptCompanyId)
+    .run();
+}
+
+/** A company may have at most this many "*" claims that aren't live. */
+export const MAX_OPEN_CLAIMS = 5;
+
+const NOT_ELIGIBLE = "Your own domain is available for active companies on the Company plan.";
+
+/** Tick "*" for a zone: the row (proven at once only when nobody else had
+ *  or claims the zone; `proven`: Connect with Cloudflare's zone check), then
+ *  a first DNS check. */
+export async function addWildcard(
+  env: Env,
+  companyId: string,
+  input: unknown,
+  opts: { proven?: boolean } = {}
+): Promise<{ ok: true; row: WildcardRow } | { ok: false; error: string; status: number }> {
+  if (!cfConfigured(env)) return { ok: false, error: "Custom domains are not configured on this server.", status: 503 };
+  const z = await zoneOf(input);
+  if ("error" in z) return { ok: false, error: z.error, status: 400 };
+  const zone = z.zone;
+  // Held by another company now: this claim needs a TXT or Cloudflare
+  // proof, which then takes the zone over (markWildcardProven)
+  const held = await heldByOther(env.DB, zone, companyId);
+  const own = await getWildcard(env.DB, zone, companyId);
+  if (own) {
+    if (opts.proven) await markWildcardProven(env, zone, companyId, "cloudflare");
+    return { ok: true, row: await checkWildcard(env, (await getWildcard(env.DB, zone, companyId)) || own, true) };
+  }
+  if (!opts.proven && (await usedByOther(env.DB, zone, companyId))) return { ok: false, error: "That domain is already connected to another company.", status: 409 };
+  const open = await env.DB.prepare(`SELECT COUNT(*) AS n FROM domain_wildcard WHERE company_id = ? AND (verified_at IS NULL OR seen_at IS NULL)`)
+    .bind(companyId)
+    .first<{ n: number }>();
+  if ((open?.n || 0) >= MAX_OPEN_CLAIMS) return { ok: false, error: `Finish or remove one of your other "*" first (at most ${MAX_OPEN_CLAIMS} waiting at a time).`, status: 429 };
+  const now = new Date().toISOString();
+  const proof = opts.proven ? "cloudflare" : held || (await zoneNeedsProof(env.DB, zone, companyId)) ? null : "new";
+  try {
+    const r = await env.DB.prepare(
+      `INSERT INTO domain_wildcard (zone, company_id, token, verified_at, proof, created_at, updated_at)
+       SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?6 WHERE ${ELIGIBLE_SQL}`
+    )
+      .bind(zone, companyId, newToken(), proof ? now : null, proof, now)
+      .run();
+    if (!r.meta.changes) return { ok: false, error: NOT_ELIGIBLE, status: 403 };
+  } catch (e) {
+    if (/UNIQUE|constraint/i.test(String(e))) return { ok: false, error: "Another change is in progress. Please try again.", status: 409 };
+    throw e;
+  }
+  // Now there are two claims: a "new" proof of another company no longer counts
+  await demoteNewClaims(env.DB, zone, companyId);
+  if (opts.proven) await markWildcardProven(env, zone, companyId, "cloudflare");
+  return { ok: true, row: await checkWildcard(env, (await getWildcard(env.DB, zone, companyId))!, true) };
+}
+
+/** A name under the zone that nobody uses: answered by *.<zone> only.
+ *  New each time, so no resolver has an old "no such name" cached. */
+function probeName(zone: string): string {
+  const b = crypto.getRandomValues(new Uint8Array(6));
+  return "op-" + [...b].map((x) => x.toString(16).padStart(2, "0")).join("") + "." + zone;
+}
+
+/** "*.<zone>" in domain_history for this company: from now on another
+ *  company needs the TXT proof for the zone and every name in it. */
+async function recordWildcardConnected(db: D1Database, zone: string, companyId: string) {
+  await db
+    .prepare(
+      `INSERT INTO domain_history (hostname, last_company_id, first_connected_at) VALUES (?, ?, ?)
+       ON CONFLICT(hostname) DO UPDATE SET last_company_id = excluded.last_company_id`
+    )
+    .bind(wildcardName(zone), companyId, new Date().toISOString())
+    .run();
+}
+
+/** The zone is proven for this company with a TXT record or Connect with
+ *  Cloudflare: other companies' claims on it that aren't proven that way
+ *  go, and so do the addresses their AI made in the zone with "*" (at
+ *  Cloudflare too); their founders get an email. */
+export async function markWildcardProven(env: Env, zone: string, companyId: string, kind: "txt" | "cloudflare") {
+  const db = env.DB;
+  const now = new Date().toISOString();
+  await db
+    .prepare(`UPDATE domain_wildcard SET verified_at = COALESCE(verified_at, ?), proof = ?, updated_at = ? WHERE zone = ? AND company_id = ?`)
+    .bind(now, kind, now, zone, companyId)
+    .run();
+  // The newest proof of control wins: every other company's claim goes
+  const { results: gone } = await db
+    .prepare(`DELETE FROM domain_wildcard WHERE zone = ? AND company_id != ? RETURNING company_id`)
+    .bind(zone, companyId)
+    .all<{ company_id: string }>();
+  const losers = [...new Set((gone || []).map((g) => g.company_id))];
+  if (!losers.length) return;
+  const { results: made } = await db
+    .prepare(
+      `SELECT * FROM custom_domain WHERE (hostname = ? OR hostname LIKE ?) AND setup_method = 'wildcard'
+       AND company_id IN (${losers.map(() => "?").join(", ")})`
+    )
+    .bind(zone, "%." + zone, ...losers)
+    .all<CustomDomainRow>();
+  const byCompany = new Map<string, string[]>();
+  for (const row of made || []) {
+    await releaseDomain(env, row, true);
+    byCompany.set(row.company_id, [...(byCompany.get(row.company_id) || []), row.hostname]);
+  }
+  for (const [company, hosts] of byCompany) await emailReleased(env, company, zone, hosts).catch((e) => console.log("wildcard release email failed", String(e).slice(0, 120)));
+}
+
+/** "We removed these addresses": the owner of the domain proved it. */
+async function emailReleased(env: Env, companyId: string, zone: string, hostnames: string[]) {
+  const f = await env.DB.prepare(`SELECT u.email AS email, u.name AS user_name, c.name AS company_name FROM "company" c JOIN "user" u ON u.id = c.user_id WHERE c.id = ?`)
+    .bind(companyId)
+    .first<{ email: string; user_name: string | null; company_name: string }>();
+  if (!f?.email || !env.RESEND_API_KEY || !(await reserveDailyCap(env.DB, "domain_email"))) return;
+  const first = (f.user_name || "").trim().split(/\s+/)[0] || "there";
+  await sendPlatformEmail(
+    env.RESEND_API_KEY,
+    {
+      to: f.email,
+      subject: `We removed ${hostnames.length === 1 ? hostnames[0] : `${hostnames.length} addresses on ${zone}`}`,
+      text: [
+        `Hi ${first},`,
+        "",
+        `The owner of ${zone} proved that the domain is theirs, so ${f.company_name} can't use these addresses anymore:`,
+        ...hostnames.map((h) => `- ${h}`),
+        "",
+        "Your apps keep working on their openpolsia.com addresses.",
+        "",
+        "OpenPolsia",
+      ].join("\n"),
+    },
+    `wildcard-released-${companyId}-${zone}-${hostnames.join(",")}`
+  );
+}
+
+/** Check the TXT proof (until proven) and whether *.<zone> is a CNAME to
+ *  us now. A "new" proof counts only while no other company claims the
+ *  zone (else it goes back to unproven: only TXT or Cloudflare proves it
+ *  then). Only one company's "*" is live on a zone: while another
+ *  company's row holds it, this one isn't counted as seen; an unproven row
+ *  is never counted as seen either. At most every 20 s unless `force`. */
+export async function checkWildcard(env: Env, row: WildcardRow, force = false): Promise<WildcardRow> {
+  const db = env.DB;
+  if (!force && row.checked_at && Date.now() - Date.parse(row.checked_at) < CHECK_MIN_MS) return row;
+  const now = new Date().toISOString();
+  if (row.proof === "new" && !row.seen_at && (await otherClaims(db, row.zone, row.company_id))) {
+    await db.prepare(`UPDATE domain_wildcard SET verified_at = NULL, proof = NULL WHERE zone = ? AND company_id = ?`).bind(row.zone, row.company_id).run();
+    row = { ...row, verified_at: null, proof: null };
+  }
+  if (!row.verified_at && (await hasTxt(txtName(row.zone), txtValue(row.token)))) {
+    await markWildcardProven(env, row.zone, row.company_id, "txt");
+    row = (await getWildcard(db, row.zone, row.company_id)) || row;
+  }
+  const held = await heldByOther(db, row.zone, row.company_id);
+  const dnsOk = row.verified_at && !held && (await cnamesToUs(probeName(row.zone))) ? now : null;
+  await db
+    .prepare(`UPDATE domain_wildcard SET dns_ok_at = ?, seen_at = COALESCE(seen_at, ?), checked_at = ?, updated_at = ? WHERE zone = ? AND company_id = ?`)
+    .bind(dnsOk, dnsOk, now, now, row.zone, row.company_id)
+    .run();
+  if (dnsOk) await recordWildcardConnected(db, row.zone, row.company_id);
+  return { ...row, dns_ok_at: dnsOk, seen_at: row.seen_at || dnsOk, checked_at: now, updated_at: now };
+}
+
+/** Connect with Cloudflare made the record in the founder's proven zone. */
+export async function markWildcardDone(env: Env, zone: string, companyId: string) {
+  await markWildcardProven(env, zone, companyId, "cloudflare");
+  const now = new Date().toISOString();
+  await env.DB
+    .prepare(`UPDATE domain_wildcard SET dns_ok_at = ?, seen_at = COALESCE(seen_at, ?), setup_method = 'cloudflare', checked_at = ?, updated_at = ? WHERE zone = ? AND company_id = ?`)
+    .bind(now, now, now, now, zone, companyId)
+    .run();
+  await recordWildcardConnected(env.DB, zone, companyId);
+}
+
+/** Stop using "*" (the founder, or the cleanup): its history stays, so the
+ *  record left at the founder's DNS can't be used by another company. */
+export async function removeWildcard(db: D1Database, companyId: string, zone: string): Promise<void> {
+  await db.prepare(`DELETE FROM domain_wildcard WHERE zone = ? AND company_id = ?`).bind(zone, companyId).run();
+  await db.prepare(`UPDATE domain_history SET last_released_at = ? WHERE hostname = ? AND last_company_id = ?`).bind(new Date().toISOString(), wildcardName(zone), companyId).run();
+}
+
+/** The records "*" needs at this provider: the CNAME, and the TXT proof while it's needed. */
+export function wildcardRecords(row: Pick<WildcardRow, "zone" | "token" | "verified_at">, provider: ProviderKey): RecordRow[] {
+  const p = PROVIDERS[provider] || PROVIDERS.other;
+  const out: RecordRow[] = [{ type: "CNAME", name: "*", value: targetValue(p), fqdn: wildcardName(row.zone) }];
+  if (!row.verified_at) {
+    out.push({ type: "TXT", name: nameField(txtName(row.zone), row.zone, p), value: txtValue(row.token), fqdn: txtName(row.zone), note: "Needed once: we check that this domain is yours." });
+  }
+  return out;
+}
+
+/** What the domain page shows for "*". */
+export interface WildcardStatus {
+  zone: string;
+  name: string;
+  live: boolean;
+  verified: boolean;
+  pointing: boolean;
+  provider: { key: ProviderKey; name: string };
+  labels: { type: string; name: string; value: string };
+  proxy: boolean;
+  records: RecordRow[];
+  checkedAt: string | null;
+}
+
+export async function wildcardStatus(env: Env, row: WildcardRow, opts: { refresh?: boolean; force?: boolean } = {}): Promise<WildcardStatus> {
+  const r = opts.refresh && !wildcardLive(row) ? await checkWildcard(env, row, !!opts.force) : row;
+  const provider = detectProvider((await findZone(r.zone)).nameservers);
+  const p = PROVIDERS[provider] || PROVIDERS.other;
+  return {
+    zone: r.zone,
+    name: wildcardName(r.zone),
+    live: wildcardLive(r),
+    verified: !!r.verified_at,
+    pointing: !!r.dns_ok_at,
+    provider: { key: provider, name: p.name },
+    labels: p.labels,
+    proxy: provider === "cloudflare",
+    records: wildcardRecords(r, provider),
+    checkedAt: r.checked_at,
+  };
+}
+
+/** The cron: "*" not live is checked again; one whose record was never
+ *  seen within 14 days is dropped (a row seen once stays through a DNS
+ *  hiccup). Nothing at Cloudflare to delete. */
+export async function checkPendingWildcards(env: Env, now = Date.now()): Promise<void> {
+  await env.DB.prepare(`DELETE FROM domain_wildcard WHERE seen_at IS NULL AND created_at < ?`)
+    .bind(new Date(now - WILDCARD_GIVE_UP_MS).toISOString())
+    .run();
+  const { results } = await env.DB.prepare(
+    `SELECT * FROM domain_wildcard WHERE verified_at IS NULL OR dns_ok_at IS NULL ORDER BY COALESCE(checked_at, '') ASC LIMIT 20`
+  ).all<WildcardRow>();
+  // Live ones about hourly: a record that's gone stops holding the zone
+  const { results: live } = await env.DB.prepare(
+    `SELECT * FROM domain_wildcard WHERE verified_at IS NOT NULL AND dns_ok_at IS NOT NULL AND COALESCE(checked_at, '') < ? ORDER BY COALESCE(checked_at, '') ASC LIMIT 50`
+  )
+    .bind(new Date(now - LIVE_RECHECK_MS).toISOString())
+    .all<WildcardRow>();
+  for (const w of [...(results || []), ...(live || [])]) await checkWildcard(env, w, true).catch((e) => console.log("wildcard check failed", String(e).slice(0, 120)));
+}
+
+// --- The AI's assignDomain tool ---
+
+type Assign = { ok: true; hostname: string; app: string; env: "production" | "preview"; live: boolean } | { ok: false; error: string };
+
+/**
+ * Put an app environment (never the website's) on a subdomain of a zone
+ * with "*" (e.g. shop.example.com): the same connect as the domain page
+ * (connectDomain: one domain per app environment, never another company's
+ * hostname), only when "*" is live for this company, the name is a CNAME
+ * to us now (an own record at that name wins over "*"), and the name needs
+ * no TXT proof. `replace` moves only a domain that assignDomain made
+ * itself; any other domain is the founder's to change. At most
+ * ASSIGN_DAILY_LIMIT a day per company.
+ */
+export async function assignSubdomain(
+  env: Env,
+  companyId: string,
+  app: string,
+  domainEnv: "production" | "preview",
+  input: unknown,
+  opts: { replace?: boolean; dashboardUrl?: string } = {}
+): Promise<Assign> {
+  const page = opts.dashboardUrl ? ` (${opts.dashboardUrl})` : "";
+  if (app === WEBSITE) return { ok: false, error: `The website's domains are the founder's to change, on the domain page${page}. Propose it in a decision card if you think it should change.` };
+  const n = normalizeHostname(input);
+  if ("error" in n) return { ok: false, error: n.error };
+  const hostname = n.hostname;
+  const mine = await companyWildcards(env.DB, companyId);
+  const w = mine.filter((x) => hostname.endsWith("." + x.zone)).sort((a, b) => b.zone.length - a.zone.length)[0];
+  if (!w) {
+    const z = await findZone(hostname);
+    const own = await env.DB.prepare(`SELECT 1 FROM custom_domain WHERE company_id = ? AND (zone = ? OR hostname = ? OR hostname LIKE ?) LIMIT 1`)
+      .bind(companyId, z.zone, z.zone, "%." + z.zone)
+      .first();
+    return {
+      ok: false,
+      error: own
+        ? `${z.zone} has no "*" yet. Ask the founder to tick *.${z.zone} on the domain page${page} (one time); after that you can put apps on subdomains of ${z.zone} yourself.`
+        : `${hostname} isn't under one of the company's own domains with "*". The founder adds a domain and ticks "*" on the domain page${page}.`,
+    };
+  }
+  const live = wildcardLive(w) ? w : await checkWildcard(env, w, true);
+  if (!wildcardLive(live)) {
+    return { ok: false, error: `*.${w.zone} isn't set up yet: ${live.verified_at ? "its record doesn't reach us yet" : "the ownership record (TXT) isn't there yet"}. The domain page${page} shows what's needed.` };
+  }
+  const current = await getTargetDomain(env, companyId, { app, env: domainEnv });
+  if (current && current.hostname !== hostname) {
+    const made = (current as { setup_method?: string | null }).setup_method === "wildcard";
+    if (!made) return { ok: false, error: `${app}${domainEnv === "preview" ? " (preview)" : ""} has the domain ${current.hostname}, which the founder set up: only the founder changes it. Propose it in a decision card.` };
+    if (!opts.replace) return { ok: false, error: `${app}${domainEnv === "preview" ? " (preview)" : ""} already has ${current.hostname}. Moving it to ${hostname} needs the founder's yes; then call again with replace: true.` };
+  }
+  const taken = await getDomainByHostname(env, hostname);
+  if (taken && taken.company_id !== companyId) return { ok: false, error: `${hostname} is in use by another company.` };
+  if (!taken && (await needsOwnershipProof(env, hostname, companyId))) {
+    return { ok: false, error: `${hostname} was used on OpenPolsia by someone else before, so the founder has to prove it with a TXT record: pick another name, or let the founder connect it on the domain page${page}.` };
+  }
+  if (!(await cnamesToUs(hostname))) {
+    return { ok: false, error: `${hostname} has a DNS record of its own, so "*" doesn't reach it. Pick another name, or ask the founder to delete that record.` };
+  }
+  // The daily cap: one atomic check-and-count before the address is made,
+  // given back when it isn't made
+  const counts = !(taken && taken.company_id === companyId);
+  const capKey = "assign_domain:" + companyId;
+  const day = new Date().toISOString().slice(0, 10);
+  if (counts && !(await reserveDailyLimit(env.DB, capKey, ASSIGN_DAILY_LIMIT))) {
+    return { ok: false, error: `That's ${ASSIGN_DAILY_LIMIT} new addresses today, the most a day. Try again tomorrow, or let the founder connect it on the domain page${page}.` };
+  }
+  const giveBack = () => env.DB.prepare(`UPDATE daily_cap SET n = n - 1 WHERE day = ? AND kind = ? AND n > 0`).bind(day, capKey).run();
+  const r = await connectDomain(env, companyId, hostname, { app, env: domainEnv }).catch(async (e) => {
+    if (counts) await giveBack();
+    throw e;
+  });
+  if (!r.ok) {
+    if (counts) await giveBack();
+    return { ok: false, error: r.error };
+  }
+  const provider = detectProvider((await findZone(w.zone)).nameservers);
+  await env.DB.prepare(`UPDATE custom_domain SET zone = ?, provider = ?, setup_method = 'wildcard' WHERE hostname = ? AND company_id = ?`)
+    .bind(w.zone, provider, hostname, companyId)
+    .run();
+  const row = r.row;
+  return { ok: true, hostname, app, env: domainEnv, live: !!row && row.status === "active" && row.ssl_status === "active" };
+}

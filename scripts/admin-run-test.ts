@@ -159,7 +159,7 @@ async function main() {
   // Everything else: writes, sends, deploys, deletes, cards, company changes,
   // bash
   const NOT_READ = [
-    "writeFile", "justBash", "createTask", "editTask", "sendMail", "sendMessage", "proposeCard", "draftReply", "markNoReply",
+    "writeFile", "justBash", "createTask", "editTask", "sendMail", "sendMessage", "proposeCard", "draftReply", "markNoReply", "assignDomain",
     "decideCard", "updateCompany", "generateImage", "requestSecret", "setupPayments", "stripeTestEvent", "stripeBranding", ...APP_WRITE_TOOLS, ...REPO_WRITE_TOOLS, ...TRASH_WRITE_TOOLS
   ];
   const readTools = toolNamesFor("admin_read");

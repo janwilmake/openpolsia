@@ -300,10 +300,17 @@ export function buildGuide(opts: {
    *  connected elsewhere): its record stays out of the table and step 2, so
    *  the founder is never told to delete what serves it now */
   bareInTable?: boolean;
+  /** Records of other ticked names of the same domain (the preview
+   *  address, "*"), in the same table */
+  extra?: RecordRow[];
 }): Guide {
   const p = PROVIDERS[opts.provider] || PROVIDERS.other;
   const { hostname, zone } = opts;
-  const records: RecordRow[] = [{ type: "CNAME", name: nameField(hostname, zone, p), value: targetValue(p), fqdn: hostname }];
+  // The bare domain itself as the address: the provider's record type for it
+  const apexAddress = hostname === zone;
+  const records: RecordRow[] = [
+    { type: apexAddress ? p.apexType || "ALIAS" : "CNAME", name: nameField(hostname, zone, p), value: targetValue(p), fqdn: hostname, ...(apexAddress && p.apexNote ? { note: p.apexNote } : {}) },
+  ];
   if (opts.txt) {
     records.push({
       type: "TXT",
@@ -339,11 +346,18 @@ export function buildGuide(opts: {
     }
   }
   const apexRows = apex && opts.bareInTable !== false ? apex.records : [];
-  const table = [records[0], ...apexRows.slice(0, 1), ...records.slice(1), ...apexRows.slice(1)];
-  const who = [`"${records[0].name}"`, ...(apexRows.length ? [p.apexName === "@" ? '"@"' : "the bare domain"] : [])].join(" and ");
+  const extra = opts.extra || [];
+  const extraNames = extra.filter((r) => r.type !== "TXT");
+  const table = [records[0], ...apexRows.slice(0, 1), ...extraNames, ...records.slice(1), ...apexRows.slice(1), ...extra.filter((r) => r.type === "TXT")];
+  const whoList = [
+    `"${records[0].name}"`,
+    ...(apexRows.length ? [p.apexName === "@" ? '"@"' : "the bare domain"] : []),
+    ...extraNames.map((r) => `"${r.name}"`),
+  ];
+  const who = whoList.length > 1 ? whoList.slice(0, -1).join(", ") + " and " + whoList[whoList.length - 1] : whoList[0];
   const steps = [
     `Sign in at ${pname} and open the DNS records of ${zone}${p.open ? ` (${p.open})` : ""}.`,
-    `Delete any A, AAAA or CNAME record for ${who}${p.clean ? ` (${p.clean})` : ""}.${apexRows.length ? " Keep MX and TXT records: they are for email." : ""}`,
+    `Delete any A, AAAA or CNAME record for ${who}${p.clean ? ` (${p.clean})` : ""}.${apexRows.length || apexAddress ? " Keep MX and TXT records: they are for email." : ""}`,
     `Add ${table.length > 1 ? "these records" : "this record"}. Type only "${records[0].name}" in the ${p.labels.name} field, not ${hostname}.${p.add ? " " + p.add : ""}`,
     ...(forwardStep ? [forwardStep] : []),
   ];

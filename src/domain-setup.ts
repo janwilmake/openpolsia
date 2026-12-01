@@ -15,6 +15,11 @@
 // - a check every 15 minutes (checkPendingDomains): emails the founder when
 //   the domain goes live, when it's stuck for 48 hours, and before it's
 //   released (a warning after 7 days, release 7 days after that)
+// - a new address starts with ticks, each on its own (setupDomain): the
+//   bare domain, www, preview, email (mail-domain.ts) and "*"
+//   (domain-wildcard.ts); the address's table also lists the preview's and
+//   "*"'s records while they aren't working (extrasFor), so there is one
+//   place for every record and one Connect with Cloudflare for all
 //
 // Every domain belongs to one app of a company and one of its versions:
 // (company_id, app_name, env). app_name "site" is the company's main app
@@ -43,11 +48,13 @@ import {
   normalizeHostname,
   connectDomain,
 } from "./domains";
-import { buildGuide, detectProvider, diagnose, diagnosisText, guideText, problemLine, PROVIDERS, type Diagnosis, type Guide, type ProviderKey, type Stage } from "./domain-guide";
+import { buildGuide, detectProvider, diagnose, diagnosisText, guideText, nameField, problemLine, PROVIDERS, targetValue, type Diagnosis, type Guide, type ProviderKey, type RecordRow, type Stage } from "./domain-guide";
 import { dnsSnapshot, findZone, hasTxt, pointsToUs } from "./domain-dns";
 import { reserveDailyCap } from "./caps";
 import { sendPlatformEmail } from "./mail";
 import { isActiveDomain } from "./app-address";
+import { addWildcard, checkPendingWildcards, companyWildcards, getWildcard, wildcardLive, wildcardName, wildcardRecords } from "./domain-wildcard";
+import { createMailDomain, getMailDomain } from "./mail-domain";
 
 export const MAIN_APP = "site";
 export type DomainEnv = "production" | "preview";
@@ -170,10 +177,21 @@ export async function connectAppDomain(
   companyId: string,
   app: string,
   domainEnv: DomainEnv,
-  input: unknown
+  input: unknown,
+  /** bare: the bare domain comes along (default); exact: connect the
+   *  hostname as typed (a bare domain stays bare, not www) */
+  opts: { bare?: boolean; exact?: boolean } = {}
 ): Promise<{ ok: true; row: DomainRow | null } | { ok: false; error: string; status: number }> {
-  const c = await canonicalHostname(input, domainEnv);
+  let c = await canonicalHostname(input, domainEnv);
   if ("error" in c) return { ok: false, error: c.error, status: 400 };
+  if (opts.exact && c.bareTyped) {
+    // The bare domain itself as the address: only where the provider can point it to us
+    const p = PROVIDERS[c.provider] || PROVIDERS.other;
+    if (p.apex !== "flatten" && p.apex !== "alias") {
+      return { ok: false, error: `${p.key === "other" ? "Your provider" : p.name} can't point ${c.zone} itself to us. Tick www too.`, status: 400 };
+    }
+    c = { ...c, hostname: c.zone };
+  }
   const r = await connectDomain(env, companyId, c.hostname, { app, env: domainEnv });
   if (!r.ok) return r;
   await saveZone(env.DB, c.hostname, c.zone, c.provider);
@@ -182,7 +200,10 @@ export async function connectAppDomain(
   // can point it to us; addBareDomain keeps its own checks (in use
   // elsewhere, TXT proof when it was another company's). When it can't,
   // the domain page says so in one line.
-  if (row && bareCanPoint(row) && !(await getAlias(env.DB, row.hostname))) {
+  const alias = row ? await getAlias(env.DB, row.hostname) : null;
+  if (opts.bare === false) {
+    if (alias) await releaseAlias(env, alias, true);
+  } else if (row && bareCanPoint(row) && !alias) {
     const b = await addBareDomain(env, row);
     if (!b.ok) console.log("bare domain with www skipped", b.status);
   }
@@ -195,6 +216,62 @@ export async function connectAppDomain(
 export function bareCanPoint(row: { hostname: string; zone?: string | null; env?: string | null; provider?: string | null }): boolean {
   const p = PROVIDERS[(row.provider as ProviderKey) || "other"] || PROVIDERS.other;
   return !!bareOf(row) && (p.apex === "flatten" || p.apex === "alias");
+}
+
+/** What the founder ticked when setting up a domain (each on its own). */
+export interface Ticks {
+  /** example.com itself */
+  bare?: boolean;
+  www?: boolean;
+  /** preview.example.com (the app's latest preview) */
+  preview?: boolean;
+  /** hello@example.com (the company's email, website page only) */
+  email?: boolean;
+  /** *.example.com: the AI puts apps on subdomains by itself */
+  wildcard?: boolean;
+}
+
+/** Set up the ticked parts of one domain for an app. Each part on its own:
+ *  one that fails says why and the others still go ahead. */
+export async function setupDomain(
+  env: Env,
+  companyId: string,
+  app: string,
+  input: unknown,
+  ticks: Ticks
+): Promise<{ ok: true; zone: string; errors: string[] } | { ok: false; error: string; status: number }> {
+  const n = normalizeHostname(input);
+  if ("error" in n) return { ok: false, error: n.error, status: 400 };
+  const c = await canonicalHostname(n.hostname);
+  if ("error" in c) return { ok: false, error: c.error, status: 400 };
+  const zone = c.zone;
+  if (!ticks.bare && !ticks.www && !ticks.preview && !ticks.email && !ticks.wildcard) return { ok: false, error: "Tick what you want to use.", status: 400 };
+  const errors: string[] = [];
+  const note = (r: { ok: boolean; error?: string }) => {
+    if (!r.ok && r.error && !errors.includes(r.error)) errors.push(r.error);
+  };
+  // A subdomain typed (shop.example.com): that name is the address, as
+  // typed, without www or the bare domain; its preview is preview-shop.example.com
+  const sub = n.hostname !== zone && n.hostname !== "www." + zone ? n.hostname : null;
+  if (sub) {
+    if (ticks.bare || ticks.www) note(await connectAppDomain(env, companyId, app, "production", sub));
+  } else if (ticks.www) note(await connectAppDomain(env, companyId, app, "production", "www." + zone, { bare: !!ticks.bare }));
+  else if (ticks.bare) note(await connectAppDomain(env, companyId, app, "production", zone, { exact: true }));
+  if (ticks.preview) note(await connectAppDomain(env, companyId, app, "preview", sub ? previewOf(sub, zone) : "preview." + zone));
+  if (ticks.wildcard) note(await addWildcard(env, companyId, zone));
+  if (ticks.email) {
+    const mine = await getMailDomain(env.DB, companyId);
+    if (!mine || mine.domain !== zone || mine.status === "failed") note(await createMailDomain(env, companyId, { domain: zone }));
+  }
+  return { ok: true, zone, errors };
+}
+
+/** The preview address next to a subdomain address: shop.example.com gets
+ *  preview-shop.example.com (one more label would need its own record under shop). */
+export function previewOf(hostname: string, zone: string): string {
+  const head = hostname.slice(0, -(zone.length + 1));
+  const label = ("preview-" + head.split(".")[0]).slice(0, 63).replace(/-+$/, "");
+  return [label, ...head.split(".").slice(1), zone].join(".");
 }
 
 /** Remember the zone and provider on a new row (connect calls this). */
@@ -367,8 +444,9 @@ function storedDiagnosis(row: DomainRow): Diagnosis | null {
 }
 
 /** The guide for a row (steps for its provider). */
-export function guideFor(row: DomainRow, alias: AliasRow | null): Guide {
+export function guideFor(row: DomainRow, alias: AliasRow | null, extra: RecordRow[] = []): Guide {
   return buildGuide({
+    extra,
     hostname: row.hostname,
     zone: row.zone || row.hostname,
     provider: (row.provider as ProviderKey) || "other",
@@ -380,6 +458,49 @@ export function guideFor(row: DomainRow, alias: AliasRow | null): Guide {
     // added for this address (not stopped, not connected elsewhere)
     bareInTable: !!alias && alias.primary_hostname === row.hostname,
   });
+}
+
+/** The other ticked names of the same domain whose records go in the same
+ *  table as the website address (one place for every record, and one
+ *  Connect with Cloudflare for all): the preview address of the same app,
+ *  and "*", while they aren't working yet. Only for a production address
+ *  that isn't live (once it is, the preview panel and "*" show their own). */
+export interface Extras {
+  records: RecordRow[];
+  /** Email on this domain waits for its records (Connect with Cloudflare adds them too) */
+  email?: boolean;
+  /** The preview address is in this table */
+  preview: string | null;
+  /** "*" is in this table */
+  wildcard: string | null;
+}
+
+export async function extrasFor(db: D1Database, row: DomainRow): Promise<Extras> {
+  const none: Extras = { records: [], preview: null, wildcard: null };
+  if (envOf(row) !== "production" || !row.zone || isActiveDomain(row)) return none;
+  const p = PROVIDERS[(row.provider as ProviderKey) || "other"] || PROVIDERS.other;
+  const out: Extras = { records: [], preview: null, wildcard: null };
+  const pv = await getAppDomain(db, row.company_id, row.app_name, "preview");
+  if (pv && pv.zone === row.zone && !isActiveDomain(pv)) {
+    out.preview = pv.hostname;
+    out.records.push({ type: "CNAME", name: nameField(pv.hostname, row.zone, p), value: targetValue(p), fqdn: pv.hostname });
+    if (!pv.verified_at) out.records.push({ type: "TXT", name: nameField(txtName(pv.hostname), row.zone, p), value: txtValue(pv.token), fqdn: txtName(pv.hostname) });
+  }
+  const mail = await getMailDomain(db, row.company_id).catch(() => null);
+  if (mail && mail.domain === row.zone && mail.status === "pending") out.email = true;
+  const w = await getWildcard(db, row.zone, row.company_id);
+  if (w && !wildcardLive(w)) {
+    out.wildcard = wildcardName(w.zone);
+    out.records.push(...wildcardRecords(w, p.key));
+  }
+  return out;
+}
+
+/** The production address of the same app shows this preview address's records. */
+async function inMainTable(db: D1Database, row: DomainRow): Promise<boolean> {
+  if (envOf(row) !== "preview" || isActiveDomain(row)) return false;
+  const prod = await getAppDomain(db, row.company_id, row.app_name, "production");
+  return !!prod && !!prod.zone && prod.zone === row.zone && !isActiveDomain(prod);
 }
 
 /** Check DNS now (unless checked in the last 20 s, or `force`) and store the
@@ -456,6 +577,11 @@ export interface DomainStatus {
   createdAt: string;
   /** When an unconnected domain will be released (after the warning email) */
   releaseAt: string | null;
+  /** Other names whose records are in this table (production): the preview
+   *  address, "*"; email: Connect with Cloudflare adds the email records too */
+  extra?: { preview: string | null; wildcard: string | null; email?: boolean };
+  /** This (preview) address's record is in the production address's table */
+  inMain?: boolean;
 }
 
 /** Status of a row: refresh from Cloudflare (rate limited in refreshDomain)
@@ -476,7 +602,8 @@ export async function domainStatus(env: Env, row: DomainRow, opts: { refresh?: b
     r = d.row;
     diagnosis = d.diagnosis;
   }
-  const s = statusOf(r, alias, diagnosis);
+  const s = statusOf(r, alias, diagnosis, await extrasFor(env.DB, r));
+  s.inMain = await inMainTable(env.DB, r);
   if (s.bare.possible && !s.bare.added && s.bare.hostname) s.bare.note = await bareNote(env.DB, r, s.bare.hostname);
   return s;
 }
@@ -496,7 +623,11 @@ async function bareNote(db: D1Database, row: DomainRow, bare: string): Promise<s
 export async function storedDomainStatuses(db: D1Database, companyId: string): Promise<DomainStatus[]> {
   const { results } = await db.prepare(`SELECT * FROM custom_domain WHERE company_id = ? ORDER BY created_at`).bind(companyId).all<DomainRow>();
   const out: DomainStatus[] = [];
-  for (const row of results || []) out.push(statusOf(row, await getAlias(db, row.hostname), storedDiagnosis(row)));
+  for (const row of results || []) {
+    const s = statusOf(row, await getAlias(db, row.hostname), storedDiagnosis(row), await extrasFor(db, row));
+    s.inMain = await inMainTable(db, row);
+    out.push(s);
+  }
   return out;
 }
 
@@ -520,15 +651,15 @@ export async function storedDomainSummaries(db: D1Database, companyId: string): 
   return (await storedDomainStatuses(db, companyId)).map(domainSummary);
 }
 
-function statusOf(r: DomainRow, alias: AliasRow | null, diagnosis: Diagnosis | null): DomainStatus {
+function statusOf(r: DomainRow, alias: AliasRow | null, diagnosis: Diagnosis | null, extras?: Extras): DomainStatus {
   // The same rule as the redirect (app-address.ts): the card and the
   // openpolsia.com address agree on whether this is the app's address
   const live = isActiveDomain(r);
   const stage: Stage = live ? "live" : r.verified_at && (r.status === "active" || diagnosis?.recordOk) ? "ssl" : "record";
-  const guide = guideFor(r, alias);
+  const guide = guideFor(r, alias, extras?.records || []);
   const bare = bareOf(r);
   const problem = live ? null : problemLine(diagnosis);
-  const badge: DomainBadge = live ? "live" : stage === "ssl" || (!problem && r.setup_method === "cloudflare") ? "setting_up" : "action";
+  const badge: DomainBadge = live ? "live" : stage === "ssl" || (!problem && (r.setup_method === "cloudflare" || r.setup_method === "wildcard")) ? "setting_up" : "action";
   return {
     badge,
     problem,
@@ -557,6 +688,7 @@ function statusOf(r: DomainRow, alias: AliasRow | null, diagnosis: Diagnosis | n
     checkedAt: r.dns_checked_at || null,
     createdAt: r.created_at,
     releaseAt: r.expiry_warned_at && !r.active_at ? new Date(Date.parse(r.expiry_warned_at) + RELEASE_GRACE_MS).toISOString() : null,
+    extra: extras && (extras.preview || extras.wildcard || extras.email) ? { preview: extras.preview, wildcard: extras.wildcard, email: !!extras.email } : undefined,
   };
 }
 
@@ -628,11 +760,13 @@ export async function checkDomainForAi(db: D1Database, companyId: string, app?: 
   const domainEnv = cleanEnv(env);
   if (!domainEnv) return { error: "env is production or preview." };
   const row = await getAppDomain(db, companyId, appName, domainEnv);
+  const subdomains = await subdomainsNote(db, companyId);
   if (!row) {
     return {
       connected: false,
       app: appName,
       env: domainEnv,
+      subdomains,
       note: "No own domain is connected for this app. The founder can connect one in the dashboard: \"Add your own domain\" in the app's card opens the domain page; type the domain and follow the steps.",
     };
   }
@@ -652,8 +786,24 @@ export async function checkDomainForAi(db: D1Database, companyId: string, app?: 
     bareDomain: s.bare.possible ? { hostname: s.bare.hostname, added: s.bare.added, live: s.bare.live, howTo: s.guide.apex?.text } : undefined,
     steps: s.live ? undefined : guideText(s.guide),
     releaseAt: s.releaseAt || undefined,
+    subdomains,
     note: "Explain in plain words. The founder fixes DNS at their provider; the domain page (\"Configure\" in the app's card on the dashboard) shows the same steps, a 'Connect with Cloudflare' button when the domain is at Cloudflare, and a link to send the steps to whoever manages the domain.",
   };
+}
+
+/** Which of the company's domains have a working "*" (the AI's assignDomain
+ *  works there) and which don't (the founder ticks "*" once). */
+async function subdomainsNote(db: D1Database, companyId: string): Promise<string | undefined> {
+  const w = await companyWildcards(db, companyId);
+  const live = w.filter(wildcardLive).map((x) => x.zone);
+  const pending = w.filter((x) => !wildcardLive(x)).map((x) => x.zone);
+  const { results } = await db.prepare(`SELECT DISTINCT zone FROM custom_domain WHERE company_id = ? AND zone IS NOT NULL`).bind(companyId).all<{ zone: string }>();
+  const without = (results || []).map((r) => r.zone).filter((z) => !w.some((x) => x.zone === z));
+  const out: string[] = [];
+  if (live.length) out.push(`"*" works on ${live.join(", ")}: assignDomain puts an app (not the website) on a subdomain there; without asking only the live version of a new app the founder approved, then tell the founder.`);
+  if (pending.length) out.push(`"*" is ticked on ${pending.join(", ")} but its record isn't working yet (the domain page shows it).`);
+  if (without.length) out.push(`No "*" on ${without.join(", ")}: for subdomains there, ask the founder to tick "*" on the domain page (one time).`);
+  return out.length ? out.join(" ") : undefined;
 }
 
 // --- Emails to the founder ---
@@ -778,6 +928,9 @@ export async function checkPendingDomains(env: Env): Promise<void> {
     }
   }
 
+  // "*" not working yet: checked again (and dropped after 14 days)
+  await checkPendingWildcards(env, now).catch((e) => console.log("wildcard checks failed", String(e).slice(0, 120)));
+
   // Live domains are read again at Cloudflare (each about hourly): one
   // that stopped working is no longer redirected to (app-address.ts)
   await recheckLiveDomains(env, now).catch((e) => console.log("live domain recheck failed", String(e).slice(0, 120)));
@@ -896,6 +1049,7 @@ async function emailLapsed(env: Env, row: DomainRow, fresh: DomainRow | null): P
           ? `${row.hostname} no longer reaches ${f.company_name}'s ${preview ? "preview" : "website"}: its DNS record may have changed, or the domain may have expired.`
           : `${row.hostname} is no longer connected to ${f.company_name}.`,
         `Until it works again, visitors use the openpolsia.com address, which shows the ${preview ? "preview" : "website"} again instead of sending them to ${row.hostname}.`,
+        `If you don't use ${row.hostname} for this anymore, delete its DNS record (the one pointing to fallback.openpolsia.com) at your domain provider, so nobody else can use it.`,
         "",
         ...(fresh ? ["The domain page shows what's needed:", dashboardUrl(env, fresh)] : ["You can connect a domain again any time on your dashboard."]),
         "",
@@ -939,6 +1093,7 @@ async function checkOne(env: Env, row: DomainRow, now: number, companyActive: bo
             `Hi ${first},`,
             "",
             `${r.hostname} never got connected, so we removed it from ${f.company_name}, as we said we would. Your website keeps working on its openpolsia.com address.`,
+            `If you added a DNS record for it (pointing to fallback.openpolsia.com), delete it at your domain provider, so nobody else can use it.`,
             "",
             "You can connect the domain again any time on your dashboard:",
             dash,

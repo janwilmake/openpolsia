@@ -125,6 +125,16 @@ export async function pointsToUs(name: string): Promise<boolean> {
   return false;
 }
 
+/** `name` is a CNAME to our target itself (what "*" and the names under it
+ *  need: addresses that happen to be Cloudflare's, like ours, don't count).
+ *  Asks Cloudflare's resolver, then Google's. */
+export async function cnamesToUs(name: string): Promise<boolean> {
+  for (const r of ["cf", "google"] as const) {
+    if ((await nameDns(name, r)).cname === CNAME_TARGET) return true;
+  }
+  return false;
+}
+
 /** Values of the TXT records at `name` (quotes and splits removed). */
 export async function txtValues(name: string, resolver: keyof typeof RESOLVERS = "cf"): Promise<string[]> {
   const r = await doh(name, "TXT", resolver);
