@@ -31,7 +31,7 @@ import {
 } from "./cards";
 import { sendCompanyEmail, sendPlatformEmail, shortHash, ownDomainAddress, MAIL_QUOTA_TABLE_SQL } from "./mail";
 import { reserveDailyCap } from "./caps";
-import { USAGE_CAPS, usd, type UsageStatus } from "./usage";
+import { usd, type CloudAnswer, type UsageStatus } from "./usage";
 import { acquireAiSlot, releaseAiSlot, isRateLimitError, slotRetryDelayMs, RATE_LIMIT_BACKOFF_MS } from "./slots";
 import { DOC_LIST_COLUMNS } from "./images";
 import { RUNNABLE_TASK_SQL, recurrenceMs, setRoutinePaused } from "./routines";
@@ -244,6 +244,37 @@ export class CompanyDO extends DurableObject<Env> {
     if (!this.hasApps()) return { error: "This company has no apps." };
     await this.ensureInit();
     return this.apps.registerObject(String(app), this.envOf(env), String(cls), String(name), String(incarnation), internal === true);
+  }
+
+  /** Reconciliation (usage-reconcile.ts): Cloudflare's numbers for the
+   *  complete days; the answer has ours for the days asked. */
+  async appUsageCloud(input: { settled?: unknown; days?: unknown }): Promise<CloudAnswer | null> {
+    if (!this.hasApps()) return null;
+    await this.ensureInit();
+    return this.apps.usageCloud(input || {});
+  }
+
+  /** The apps' monthly budget, set from the admin API only (founders have no
+   *  field for it): lower than the plan's default, or above it up to $500
+   *  for a paid company while raising is allowed (usage.ts raiseAllowed). */
+  async appSetBudget(value: unknown, force = false): Promise<{ usage: UsageStatus } | { error: string }> {
+    if (!this.hasApps()) return { error: "This company has no apps." };
+    await this.ensureInit();
+    const out = await this.apps.setBudget(value, force === true);
+    if ("error" in out) return out;
+    this.notifySSE("update", { type: "app" });
+    return { usage: out.status };
+  }
+
+  /** The admin's override of reconciliation: a month's Cloudflare numbers
+   *  set aside (ignore) or taken again. */
+  async appIgnoreCloud(month: string, ignore = true): Promise<{ usage: UsageStatus } | { error: string }> {
+    if (!this.hasApps()) return { error: "This company has no apps." };
+    if (!/^\d{4}-\d{2}$/.test(String(month))) return { error: "month must be YYYY-MM" };
+    await this.ensureInit();
+    const usage = await this.apps.ignoreCloud(String(month), ignore !== false);
+    this.notifySSE("update", { type: "app" });
+    return { usage };
   }
 
   /** An object's database size. */
@@ -830,17 +861,10 @@ export class CompanyDO extends DurableObject<Env> {
       return Response.json({ weeks, taskStatus });
     }
 
-    // --- The apps' monthly budget (usage.ts): what they cost this month;
-    // only the owner (the dashboard) sets the budget, never the AI ---
+    // --- The apps' monthly budget (usage.ts): what they cost this month.
+    // The budget is set server-side only (appSetBudget, the admin API) ---
     if (url.pathname === "/usage" && request.method === "GET") {
       return Response.json({ usage: await this.apps.usageStatus(true) });
-    }
-    if (url.pathname === "/usage/budget" && request.method === "POST") {
-      const b = await request.json<{ usd?: unknown }>().catch(() => ({}) as { usd?: unknown });
-      const out = await this.apps.setBudget(b.usd);
-      if ("error" in out) return Response.json(out, { status: 400 });
-      this.notifySSE("update", { type: "app" });
-      return Response.json({ usage: out.status });
     }
 
     if (url.pathname === "/data" && request.method === "GET") {
@@ -1517,15 +1541,19 @@ export class CompanyDO extends DurableObject<Env> {
     const companyId = ((await this.ctx.storage.get("companyId")) as string) || "";
     const resets = new Date(s.resetsAt).toLocaleDateString("en-GB", { day: "numeric", month: "long", timeZone: "UTC" });
     const top = s.apps[0] ? ` Most of it: ${s.apps[0].app} (${usd(s.apps[0].usd)})${s.topDriver ? `, mainly ${s.topDriver.toLowerCase()}` : ""}.` : "";
-    const raise = s.cap < USAGE_CAPS.paid
-      ? `You can raise your budget again (up to ${usd(USAGE_CAPS.paid)} for now) on your dashboard under "Usage this month", or wait until ${resets}, when it starts again.`
-      : `It starts again on ${resets}. Higher budgets than ${usd(s.cap)} come later; your dashboard shows what costs most under "Usage this month".`;
+    // What the founder sees next: the plan's budget is fixed (no field)
+    const next = `It starts again on ${resets}. Your dashboard shows what costs most.`;
+    // Counted with Cloudflare's own numbers, which were higher than ours
+    // (only while it counts: RECONCILE_ENFORCE)
+    const cloud = s.cloudCost !== null && s.cost > s.ourCost
+      ? ` This uses Cloudflare's own measurement of your app databases (through ${new Date(s.cloudThrough + "T00:00:00Z").toLocaleDateString("en-GB", { day: "numeric", month: "long", timeZone: "UTC" })}), which came out higher than OpenPolsia's count (${usd(s.ourCost)}).`
+      : "";
     const [title, line] =
       kind === "warn"
-        ? [`Your apps used ${Math.round(s.ratio * 100)}% of this month's budget`, `Your apps cost ${usd(s.cost)} so far this month, of your ${usd(s.cap)} budget.${top} At 100% they pause until next month: visitors see a "paused for this month" page.`]
-        : [`Your apps are paused: this month's budget is used`, `Your apps cost ${usd(s.cost)} this month, your whole ${usd(s.cap)} budget.${top} They don't run until ${resets}: visitors see a "paused for this month" page, scheduled jobs wait. Your website's pages and files stay online.`];
+        ? [`Your apps used ${Math.round(s.ratio * 100)}% of this month's budget`, `Your apps cost ${usd(s.cost)} so far this month, of your ${usd(s.cap)} budget.${cloud}${top} At 100% they pause until next month: visitors see a "paused for this month" page.`]
+        : [`Your apps are paused: this month's budget is used`, `Your apps cost ${usd(s.cost)} this month, your whole ${usd(s.cap)} budget.${cloud}${top} They don't run until ${resets}: visitors see a "paused for this month" page, scheduled jobs wait. Your website's pages and files stay online.`];
     try {
-      createCard(sql, slug, { kind: "other", title, body: `${line}\n\n${raise}` });
+      createCard(sql, slug, { kind: "other", title, body: `${line}\n\n${next}` });
       this.notifySSE("update", { type: "card" });
     } catch (e) {
       console.error("budget card failed", String(e).slice(0, 200));
@@ -1535,7 +1563,7 @@ export class CompanyDO extends DurableObject<Env> {
     const origin = (this.env.BETTER_AUTH_URL || "https://openpolsia.com").replace(/\/$/, "");
     await sendPlatformEmail(
       this.env.RESEND_API_KEY,
-      { to, subject: title, text: ["Hi,", "", line, "", raise, "", `Your dashboard: ${origin}/dashboard/${companyId}`, "", "OpenPolsia"].join("\n") },
+      { to, subject: title, text: ["Hi,", "", line, "", next, "", `Your dashboard: ${origin}/dashboard/${companyId}`, "", "OpenPolsia"].join("\n") },
       `usage-${kind}-${companyId}-${s.month}`
     );
   }

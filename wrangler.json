@@ -53,7 +53,9 @@
         "CF_ZONE_ID": "74a9f4465b6280f9a43d14fff5e5f1a2",
         "CF_OAUTH_CLIENT_ID": "0d2e4c001f426931331326c40de5ee5c",
         "CF_OAUTH_PUBLIC": "false",
-        "STRIPE_CONNECT_LIVE": "true"
+        "STRIPE_CONNECT_LIVE": "true",
+        "RECONCILE_OK": "false",
+        "RECONCILE_ENFORCE": "false"
       },
       "triggers": {
         "crons": ["0 7 * * *", "15 * * * *", "*/15 * * * *"]

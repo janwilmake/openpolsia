@@ -107,9 +107,16 @@ export const HOST_LIMITS = {
   /** Log lines of env.OBJECTS requests: sent after this long, or this many */
   logFlushMs: 5_000,
   logFlushLines: 200,
-  /** Usage alone (no log lines) is sent after this long: every busy object
-   *  reports, so not too often (the budget lags by about this much) */
+  /** Usage alone (no log lines) is sent after this long while the object
+   *  is busy: every busy object reports, so not too often (the budget lags
+   *  by about this much) */
   usageFlushMs: 10_000,
+  /** Once the object is idle, what waits is sent at once, unless a report
+   *  went less than this long ago (then after the rest of it). Cloudflare
+   *  bills a Durable Object's duration while a setTimeout is pending (it
+   *  can't hibernate or be evicted), so no timer outlives a request by more
+   *  than this: before, every visit kept its object billed ~10 s. */
+  idleFlushGapMs: 2_000,
   /** An alarm that can't run now (app off, no plan) comes back after this */
   alarmRetryMs: 60 * 60_000,
   /** Reports the company DO didn't take are sent again (same id, counted
@@ -156,6 +163,7 @@ interface Facets {
   delete(name: string): void;
 }
 interface HostState {
+  id?: { toString(): string };
   storage: { sql: any; setAlarm(t: number): Promise<void>; getAlarm(): Promise<number | null>; deleteAlarm(): Promise<void> };
   facets?: Facets;
   exports?: SandboxExports;
@@ -248,7 +256,8 @@ const IDENTITY_SQL = `CREATE TABLE IF NOT EXISTS host_identity (
   cls TEXT NOT NULL,
   name TEXT NOT NULL,
   incarnation TEXT NOT NULL,
-  created_at TEXT NOT NULL
+  created_at TEXT NOT NULL,
+  mapped_at TEXT
 )`;
 
 export class AppHost extends DurableObject<Env> {
@@ -264,6 +273,7 @@ export class AppHost extends DurableObject<Env> {
   private reportedBytes = -1;
   private pendingLines: { spec: HostSpec; lines: CapturedLog[]; errors: string[] } | null = null;
   private logTimer: ReturnType<typeof setTimeout> | null = null;
+  private lastFlushAt = 0;
   // Metering (usage.ts): calls into this object, and the time it was busy
   // with at least one (Cloudflare bills Durable Object duration that way)
   private active = 0;
@@ -278,12 +288,41 @@ export class AppHost extends DurableObject<Env> {
   /** This object's place among the company's busy objects, until when */
   private leaseUntil = 0;
   private leasing: Promise<string | null> | null = null;
+  /** This object's id is in D1 (app_host_object), checked once per instance */
+  private mapped = false;
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
     this.host = ctx as unknown as HostState;
     this.bindings = env;
-    this.host.storage.sql.exec(IDENTITY_SQL);
+    const sql = this.host.storage.sql;
+    sql.exec(IDENTITY_SQL);
+    try {
+      sql.exec("SELECT mapped_at FROM host_identity LIMIT 1").toArray?.();
+    } catch {
+      sql.exec("ALTER TABLE host_identity ADD COLUMN mapped_at TEXT");
+    }
+  }
+
+  /** Reconciliation (usage-reconcile.ts) reads Cloudflare's numbers per
+   *  object id: this object's id goes to D1 with who it is (company, app,
+   *  environment, class, name), once (mapped_at). */
+  private mapObject(spec: HostSpec) {
+    this.mapped = true;
+    const id = this.host.id?.toString();
+    const db = this.bindings.DB as D1Database | undefined;
+    if (!id || !db || typeof db.prepare !== "function") return;
+    const now = new Date().toISOString();
+    this.waitUntil(
+      db
+        .prepare(
+          `INSERT INTO app_host_object (object_id, company_id, app, app_key, env, cls, name, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+           ON CONFLICT(object_id) DO UPDATE SET company_id = excluded.company_id, app = excluded.app, app_key = excluded.app_key, env = excluded.env, cls = excluded.cls, name = excluded.name`
+        )
+        .bind(id, spec.companyId, spec.app, spec.key, spec.env, spec.cls, spec.name, now)
+        .run()
+        .then(() => this.host.storage.sql.exec("UPDATE host_identity SET mapped_at = ? WHERE id = 1", now))
+    );
   }
 
   private control(companyId: string): HostControl {
@@ -463,7 +502,11 @@ export class AppHost extends DurableObject<Env> {
     if (row && (row.company_id !== spec.companyId || row.app !== spec.app || row.app_key !== spec.key || row.env !== spec.env || row.cls !== spec.cls || row.name !== spec.name)) {
       return new Response("This request is for another app object.", { status: 500 });
     }
-    if (row && row.incarnation === spec.incarnation) return null;
+    if (row && row.incarnation === spec.incarnation) {
+      if (!this.mapped && !row.mapped_at) this.mapObject(spec);
+      this.mapped = true;
+      return null;
+    }
     // First the company DO: is this incarnation the app as it is now (and
     // within the limits)? A stale request of an old incarnation stops here
     const r = await this.control(spec.companyId).appObjectRegister(spec.app, spec.env, spec.cls, spec.name, spec.incarnation, !!spec.internal);
@@ -489,6 +532,7 @@ export class AppHost extends DurableObject<Env> {
       spec.incarnation,
       new Date().toISOString()
     );
+    this.mapObject(spec);
     return null;
   }
 
@@ -642,7 +686,21 @@ export class AppHost extends DurableObject<Env> {
     this.pendingLines.lines.push(...lines);
     if (error) this.pendingLines.errors.push(error.slice(0, 4000));
     if (this.pendingLines.lines.length >= HOST_LIMITS.logFlushLines || error) this.flushLines();
-    else if (!this.logTimer) this.logTimer = setTimeout(() => this.flushLines(), HOST_LIMITS.logFlushMs);
+    else this.flushLater(HOST_LIMITS.logFlushMs);
+  }
+
+  /** What waits goes to the company DO later: while the object is busy
+   *  after `busyMs` (it is billed anyway), once it is idle at once or
+   *  within idleFlushGapMs (a pending timer keeps an idle object billed). */
+  private flushLater(busyMs: number) {
+    if (this.active > 0) {
+      if (!this.logTimer) this.logTimer = setTimeout(() => this.flushLines(), busyMs);
+      return;
+    }
+    const wait = this.lastFlushAt + HOST_LIMITS.idleFlushGapMs - Date.now();
+    if (wait <= 0) return this.flushLines();
+    if (this.logTimer) clearTimeout(this.logTimer);
+    this.logTimer = setTimeout(() => this.flushLines(), wait);
   }
 
   // ----- Metering (usage.ts) -----
@@ -650,13 +708,16 @@ export class AppHost extends DurableObject<Env> {
   /** A call into this object starts: one request, and the object is busy
    *  from the first one at a time to the end of the last. */
   private begin(spec: HostSpec) {
-    this.count(spec, { do_requests: 1 });
+    // Busy first, so the count waits for the end of the call
     if (this.active++ === 0) this.activeSince = Date.now();
+    this.count(spec, { do_requests: 1 });
   }
   private end() {
     if (--this.active > 0) return;
     this.active = 0;
     if (this.usageSpec) this.count(this.usageSpec, { do_ms: Math.max(0, Date.now() - this.activeSince) });
+    // Idle: what waits goes now (no timer keeps the object billed)
+    if (this.pendingLines || Object.keys(this.usage).length) this.flushLater(HOST_LIMITS.usageFlushMs);
   }
 
   /** Add to what goes to the company DO with the next report. */
@@ -669,7 +730,7 @@ export class AppHost extends DurableObject<Env> {
       this.usage[k] = (this.usage[k] || 0) + v;
       any = true;
     }
-    if (any && !this.logTimer) this.logTimer = setTimeout(() => this.flushLines(), HOST_LIMITS.usageFlushMs);
+    if (any) this.flushLater(HOST_LIMITS.usageFlushMs);
   }
 
   /** A place among the company's busy objects (the company DO counts them,
@@ -725,6 +786,7 @@ export class AppHost extends DurableObject<Env> {
   flushLines() {
     if (this.logTimer) clearTimeout(this.logTimer);
     this.logTimer = null;
+    this.lastFlushAt = Date.now();
     const p = this.pendingLines;
     this.pendingLines = null;
     const usage = this.usage;

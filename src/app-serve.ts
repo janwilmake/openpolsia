@@ -268,7 +268,7 @@ export interface AppRecord {
   /** The company's Durable Objects are over their total size */
   full?: boolean;
   /** The company's monthly budget is reached (usage.ts): no app code runs
-   *  until this time (ISO: the next month), or until the owner raises it */
+   *  until this time (ISO: the next month), or until the budget is raised (admin API) */
   budget?: string;
   version: RecordVersion | null;
   /** A hash of everything above: the edge asks "still this?" with it */

@@ -54,6 +54,7 @@ import {
   allowRefusedAppKind
 } from "./stripe-connect";
 import { handleStripeApi } from "./stripe-proxy";
+import { reconcileUsage } from "./usage-reconcile";
 
 const DAILY_REPORT_CRON = "0 7 * * *";
 const DOMAIN_CHECK_CRON = "*/15 * * * *";
@@ -172,6 +173,8 @@ export default {
       ctx.waitUntil(pruneInboundSeen(env.DB).catch((e) => console.log("inbound prune failed", String(e).slice(0, 120))));
       // Old Stripe events, deliveries and API log lines (stripe-connect.ts)
       ctx.waitUntil(pruneStripeData(env).catch((e) => console.log("stripe prune failed", String(e).slice(0, 120))));
+      // Apps' cost checked against Cloudflare's own numbers (usage-reconcile.ts)
+      ctx.waitUntil(reconcileUsage(env, { trigger: "cron" }).then((r) => { if (!r.ok) console.log("usage reconcile failed", String(r.error).slice(0, 200)); }));
     } else if (controller.cron === DOMAIN_CHECK_CRON) {
       // Stripe events that apps didn't take yet (stripe-connect.ts)
       ctx.waitUntil(retryStripeDeliveries(env).catch((e) => console.log("stripe delivery retry failed", String(e).slice(0, 120))));

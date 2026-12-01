@@ -23,7 +23,7 @@
 // company DO can send an internal operation.
 
 /** Bump when the wrapper or the runtime module changes (part of the loader id). */
-export const RUNTIME_VERSION = "r7";
+export const RUNTIME_VERSION = "r8";
 
 export const WRAPPER_MODULE = "__openpolsia_main.js";
 export const RUNTIME_MODULE = "__openpolsia.js";
@@ -1188,7 +1188,7 @@ function __writeKinds(q, exists) {
 function __guard(self, kind) {
   if (!kind || !self) return;
   if (self.frozen === true) throw new Error("This app is being upgraded: try again in a minute.");
-  if (self.budget) throw new Error("This app's monthly budget is reached: it can't save data until next month, or until its owner raises the budget.");
+  if (self.budget) throw new Error("This app's monthly budget is reached: it can't save data until next month.");
   if (self.mode === "ro") throw new Error("This object is read-only now: on the free plan, Durable Objects besides the app's main one can only be read.");
   if (kind === "grow" && (self.mode === "full" || __sizeOf(self.ctx) > LIMIT)) throw new Error("This app's database is full: only deleting data works now.");
 }

@@ -15,6 +15,7 @@ import {
 import type { Env } from "./types";
 import type { Auth } from "./auth";
 import { adminMetricsResponse, taskOutcomes } from "./pages/admin-metrics";
+import { reconcileUsage, reconcileReport } from "./usage-reconcile";
 import { sendDailyReport } from "./monitor";
 import { subscriptionStats } from "./stripe";
 import { adminWriteRefusal } from "./admin-guard";
@@ -403,6 +404,20 @@ export async function handleAdmin(request: Request, env: Env, auth: Auth, url: U
     await audit(env, actor, request);
     return json(await subscriptionStats(env));
   }
+  // Apps' cost against Cloudflare's own numbers (usage-reconcile.ts): POST
+  // runs it now ({from?: "YYYY-MM-DD"} redoes days from then), GET shows the
+  // last runs and this month's drift
+  if (path === "/admin/api/usage/reconcile" && method === "POST") {
+    await audit(env, actor, request);
+    const b = jsonObject(await request.text());
+    const from = typeof b?.from === "string" && /^\d{4}-\d{2}-\d{2}$/.test(b.from) ? b.from : undefined;
+    const r = await reconcileUsage(env, { trigger: `admin:${actor.label}`.slice(0, 80), from });
+    return json(r, r.ok ? 200 : 502);
+  }
+  if (path === "/admin/api/usage/reconcile" && method === "GET") {
+    await audit(env, actor, request);
+    return json((await reconcileReport(env.DB)) ?? { error: "Reconciliation needs migration 0031 (usage_reconcile_run)" });
+  }
   if (path === "/admin/send-report" && method === "POST") {
     await audit(env, actor, request);
     await sendDailyReport(env);
@@ -555,6 +570,23 @@ export async function handleAdmin(request: Request, env: Env, auth: Auth, url: U
       const r = await stub.fetch(new Request("https://do" + p));
       return r.ok ? r.json() : null;
     };
+
+    // POST /admin/api/company/:id/usage/budget {usd, force?}: the apps'
+    // monthly budget (founders have no field for it). Lower than the plan's
+    // default, or up to $500 for a paid company while raising is allowed
+    // (RECONCILE_OK and a recent reconciliation, usage.ts raiseAllowed);
+    // force: true sets it up to $500 whatever the gate says (an override)
+    if (sub === "/usage/budget" && method === "POST") {
+      const out = await (stub as unknown as { appSetBudget(v: unknown, force: boolean): Promise<{ usage: unknown } | { error: string }> }).appSetBudget(body?.usd, body?.force === true);
+      return json(out, "error" in out ? 400 : 200);
+    }
+    // POST /admin/api/company/:id/usage/cloud {month: "YYYY-MM", ignore?: true|false}:
+    // set a month's Cloudflare numbers aside for this company (deleted and
+    // not taken again, e.g. after a wrong stop), or take them again
+    if (sub === "/usage/cloud" && method === "POST") {
+      const out = await (stub as unknown as { appIgnoreCloud(m: string, ignore: boolean): Promise<{ usage: unknown } | { error: string }> }).appIgnoreCloud(String(body?.month || ""), body?.ignore !== false);
+      return json(out, "error" in out ? 400 : 200);
+    }
 
     // POST /admin/api/company/:id/chat {message, mode?: "read"|"write", persist?}
     // One chat turn of the company AI, answered in full (admin-run.ts).

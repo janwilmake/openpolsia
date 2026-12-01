@@ -29,21 +29,26 @@
 //   the company DO (the fetch gateway, env.FILES), and sent to the company
 //   DO in batches within seconds (UsageBuffer).
 //
-// Kept in the company DO (usage_month: month, app, metric), which also
-// decides the budget, and mirrored to D1 (company_usage) for reporting.
-// Cloudflare's account-level free allowances are OpenPolsia's: nothing is
-// subtracted per company.
+// Kept in the company DO (usage_month: month, app, metric; usage_day: the
+// same per UTC day for the company as a whole), which also decides the
+// budget, and mirrored to D1 (company_usage) for reporting. Cloudflare's
+// account-level free allowances are OpenPolsia's: nothing is subtracted
+// per company.
 //
 // Trust: rows read and written, WebSocket messages and their time, and
 // database sizes are counted inside the app's own sandbox (the wrapper),
-// so app code that patches the runtime could report less. They are
-// trusted, like the wrapper's write guard (a cost guard, not a security
-// wall). An AppHost can't measure its object's database itself (its own
-// databaseSize leaves out its facet's: checked on Cloudflare,
-// prototypes/facet-check/RESULTS.md); what OpenPolsia measures outside the
-// sandbox (visits, CPU, object requests and busy time, fetches, file
-// operations and sizes) can't be faked by an app. Reconciliation with
-// Cloudflare's own numbers (GraphQL) is the cross-check (a follow-up).
+// so app code that patches the runtime could report less. An AppHost can't
+// measure its object's database itself (its own databaseSize leaves out
+// its facet's: checked on Cloudflare, prototypes/facet-check/RESULTS.md);
+// what OpenPolsia measures outside the sandbox (visits, CPU, object
+// requests and busy time, fetches, file operations and sizes) can't be
+// faked by an app. The cross-check is reconciliation (usage-reconcile.ts):
+// once a day Cloudflare's own numbers for every AppHost (GraphQL Analytics:
+// requests, active time, rows read and written, WebSocket messages) are
+// stored here per complete day (usage_cloud). With RECONCILE_ENFORCE the
+// budget counts whichever is higher: OpenPolsia's count, or the month with
+// Cloudflare's numbers in place of ours for the days Cloudflare has
+// complete; until then Cloudflare's numbers are only recorded and shown.
 
 import type { Tier } from "./app-serve";
 
@@ -109,15 +114,61 @@ export const USAGE_PRICES: Record<UsageMetric, number> = {
   r2_class_b: 0.36 / 1e6
 };
 
-/** The monthly budget (USD): the default per plan, and when the owner
- *  hears about it. Until OpenPolsia's numbers are checked against
- *  Cloudflare's (reconciliation), an owner can only lower it (to `min`);
- *  `later` is the most an owner may set once that exists. */
-export const USAGE_CAPS = { free: 1, paid: 20, min: 1, later: 500, warnAt: 0.8 } as const;
+/** The monthly budget (USD): the plan's, and when the owner hears about
+ *  it. Founders don't set it (no field, no tool); the admin API can lower
+ *  it (to `min`) and, for a paid company, raise it above the default (up
+ *  to `raised`) only once reconciliation with Cloudflare's numbers runs
+ *  (RECONCILE_OK, see raiseAllowed). */
+export const USAGE_CAPS = { free: 1, paid: 20, min: 1, raised: 500, warnAt: 0.8 } as const;
+
+/** The metrics Cloudflare measures per AppHost (usage-reconcile.ts): its
+ *  numbers replace ours for the days it has complete. */
+export const RECONCILED_METRICS = ["do_requests", "do_ms", "rows_read", "rows_written", "ws_messages"] as const satisfies readonly UsageMetric[];
+export type ReconciledMetric = (typeof RECONCILED_METRICS)[number];
+
+/** Raising a budget above the default is allowed while reconciliation
+ *  ran this recently (it runs daily; a broken run for 3 days puts raised
+ *  budgets back to the default). */
+export const RECONCILE_FRESH_MS = 3 * 86400_000;
+
+/** Whether a company's budget may be raised above the default: a
+ *  paid company, RECONCILE_OK "true" (the platform owner turns it on after
+ *  watching the drift for a few days) and a successful reconciliation (all
+ *  companies told: ok = 1 in usage_reconcile_run, D1) in the last 3 days. */
+export function raiseAllowed(env: { RECONCILE_OK?: string }, tier: Tier, reconciledAt: number, now = Date.now()): boolean {
+  return tier === "paid" && env.RECONCILE_OK === "true" && reconciledAt > 0 && now - reconciledAt < RECONCILE_FRESH_MS;
+}
+
+/** Whether Cloudflare's numbers count toward the budget stop
+ *  (RECONCILE_ENFORCE "true"). Until then they are only recorded and shown
+ *  (/admin/metrics): the budget counts OpenPolsia's own numbers. */
+export function cloudEnforced(env: { RECONCILE_ENFORCE?: string }): boolean {
+  return env.RECONCILE_ENFORCE === "true";
+}
+
+/** When the last successful reconciliation finished (ms; 0: none, or no
+ *  table yet). Partial runs (ok = 2) and failed ones don't count. */
+export async function lastReconciledAt(db: D1Database | undefined): Promise<number> {
+  if (!db) return 0;
+  const row = await db
+    .prepare("SELECT MAX(finished_at) AS at FROM usage_reconcile_run WHERE ok = 1")
+    .first<{ at: string | null }>()
+    .catch(() => null);
+  return (row?.at && Date.parse(row.at)) || 0;
+}
 
 /** The calendar month (UTC) of a time: "2026-12". */
 export function monthOf(ms: number): string {
   return new Date(ms).toISOString().slice(0, 7);
+}
+/** The UTC day of a time: "2026-12-01". */
+export function dayOf(ms: number): string {
+  return new Date(ms).toISOString().slice(0, 10);
+}
+/** When the next UTC day starts (ms). */
+export function nextDayStart(ms: number): number {
+  const d = new Date(ms);
+  return Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate() + 1);
 }
 /** When a month starts and the next one does (ms, UTC). */
 export function monthStart(ms: number): number {
@@ -161,8 +212,15 @@ export function usd(n: number): string {
 
 export interface UsageStatus {
   month: string;
-  /** USD this month so far */
+  /** USD this month so far: the higher of ourCost and cloudCost (what the
+   *  budget counts) */
   cost: number;
+  /** USD by OpenPolsia's own count */
+  ourCost: number;
+  /** USD with Cloudflare's numbers for the days it has complete (null:
+   *  none yet this month), and the last such day */
+  cloudCost: number | null;
+  cloudThrough: string | null;
   /** The budget (USD) and whether the owner set it */
   cap: number;
   capSet: boolean;
@@ -182,20 +240,47 @@ export const USAGE_TABLES_SQL = `CREATE TABLE IF NOT EXISTS usage_month (month T
 CREATE TABLE IF NOT EXISTS usage_report (id TEXT PRIMARY KEY, at INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS usage_storage (kind TEXT NOT NULL, app TEXT NOT NULL, bytes REAL NOT NULL, at INTEGER NOT NULL, PRIMARY KEY (kind, app));
 CREATE TABLE IF NOT EXISTS usage_setting (k TEXT PRIMARY KEY, v TEXT NOT NULL);
-CREATE TABLE IF NOT EXISTS usage_alert (month TEXT NOT NULL, kind TEXT NOT NULL, at TEXT NOT NULL, PRIMARY KEY (month, kind));`;
+CREATE TABLE IF NOT EXISTS usage_alert (month TEXT NOT NULL, kind TEXT NOT NULL, at TEXT NOT NULL, PRIMARY KEY (month, kind));
+CREATE TABLE IF NOT EXISTS usage_day (day TEXT PRIMARY KEY, m TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS usage_cloud (day TEXT NOT NULL, metric TEXT NOT NULL, amount REAL NOT NULL DEFAULT 0, PRIMARY KEY (day, metric));`;
 
 /** Report ids are remembered this long (a retried report is counted once). */
 const REPORT_KEEP_MS = 86400_000;
+/** Days kept in usage_day and usage_cloud */
+const DAYS_KEEP_MS = 70 * 86400_000;
+
+/** Amounts of one day (usage_day, usage_cloud). */
+export interface DayAmounts {
+  day: string;
+  m: UsageAmounts;
+}
+
+/** A company DO's answer to reconciliation (CompanyApps.usageCloud): the
+ *  first day it counted per day (that day is partial), its own amounts of
+ *  the days asked, and the budget as it is now. */
+export interface CloudAnswer {
+  since: string;
+  ours: DayAmounts[];
+  status: { cost: number; ourCost: number; cloudCost: number | null; cap: number; reached: boolean };
+}
 
 /** One company's usage in its DO's SQLite. */
 export class CompanyUsage {
   private ready = false;
+  private daySince = "";
   constructor(private sql: any) {}
 
   ensure() {
     if (this.ready) return;
     this.sql.exec(USAGE_TABLES_SQL);
     this.ready = true;
+    // Once: budgets founders lowered on the dashboard (PR #77) are cleared,
+    // since founders no longer have a field to raise them again; from now
+    // on only the admin API sets one
+    if (!this.setting("cap_v2")) {
+      this.sql.exec("DELETE FROM usage_setting WHERE k IN ('cap_usd', 'cap_forced')");
+      this.setSetting("cap_v2", "1");
+    }
   }
 
   /** A report with this id was counted already. */
@@ -239,21 +324,141 @@ export class CompanyUsage {
     return false;
   }
 
-  /** Add amounts to this month (app "" for the company as a whole). */
+  /** Add amounts to this month (app "" for the company as a whole), and to
+   *  the company's day (one row per day: one write however many metrics). */
   add(app: string, m: UsageAmounts, now = Date.now()) {
     this.ensure();
     const month = monthOf(now);
+    const day: UsageAmounts = {};
     for (const k of METRIC_NAMES) {
       const v = Number(m[k]) || 0;
       if (!(v > 0)) continue;
-      this.sql.exec(
-        "INSERT INTO usage_month (month, app, metric, amount) VALUES (?, ?, ?, ?) ON CONFLICT(month, app, metric) DO UPDATE SET amount = amount + excluded.amount",
-        month,
-        app,
-        k,
-        v
-      );
+      this.addMonth(month, app, k, v);
+      day[k] = v;
     }
+    this.addDay(dayOf(now), day);
+  }
+
+  private addMonth(month: string, app: string, metric: UsageMetric, v: number) {
+    this.sql.exec(
+      "INSERT INTO usage_month (month, app, metric, amount) VALUES (?, ?, ?, ?) ON CONFLICT(month, app, metric) DO UPDATE SET amount = amount + excluded.amount",
+      month,
+      app,
+      metric,
+      v
+    );
+  }
+
+  /** Amounts into the company's day (usage_day: the day's metrics as JSON). */
+  private addDay(day: string, m: UsageAmounts) {
+    if (!Object.keys(m).length) return;
+    const have = this.dayRow(day);
+    for (const [k, v] of Object.entries(m)) have[k as UsageMetric] = (have[k as UsageMetric] || 0) + Number(v);
+    this.sql.exec("INSERT INTO usage_day (day, m) VALUES (?, ?) ON CONFLICT(day) DO UPDATE SET m = excluded.m", day, JSON.stringify(have));
+    this.noteDaySince(day);
+  }
+
+  private dayRow(day: string): UsageAmounts {
+    const row = [...this.sql.exec("SELECT m FROM usage_day WHERE day = ?", day)][0] as { m: string } | undefined;
+    if (!row) return {};
+    try {
+      const out: UsageAmounts = {};
+      for (const [k, v] of Object.entries(JSON.parse(row.m) || {})) if (k in USAGE_METRICS && Number(v) > 0) out[k as UsageMetric] = Number(v);
+      return out;
+    } catch {
+      return {};
+    }
+  }
+
+  /** The first day counted per day (that day itself is partial: days are
+   *  compared with Cloudflare's only after it). */
+  private noteDaySince(day: string) {
+    if (this.daySince) return;
+    this.sql.exec("INSERT INTO usage_setting (k, v) VALUES ('day_since', ?) ON CONFLICT(k) DO NOTHING", day);
+    this.daySince = this.setting("day_since") || day;
+    if (Math.random() < 0.01) {
+      const old = dayOf(Date.parse(day + "T00:00:00Z") - DAYS_KEEP_MS);
+      this.sql.exec("DELETE FROM usage_day WHERE day < ?", old);
+      this.sql.exec("DELETE FROM usage_cloud WHERE day < ?", old);
+    }
+  }
+
+  private setting(k: string): string {
+    this.ensure();
+    return (([...this.sql.exec("SELECT v FROM usage_setting WHERE k = ?", k)][0] as { v: string } | undefined)?.v || "");
+  }
+  private setSetting(k: string, v: string) {
+    this.ensure();
+    this.sql.exec("INSERT INTO usage_setting (k, v) VALUES (?, ?) ON CONFLICT(k) DO UPDATE SET v = excluded.v", k, v);
+  }
+
+  /** The first day counted per day ("" before any). */
+  daySinceDay(): string {
+    return this.daySince || this.setting("day_since");
+  }
+
+  /** OpenPolsia's amounts of these days (the company as a whole). */
+  days(days: string[]): DayAmounts[] {
+    this.ensure();
+    return days.map((day) => ({ day, m: this.dayRow(day) }));
+  }
+
+  /** Cloudflare's amounts (RECONCILED_METRICS) of complete days, from
+   *  reconciliation: they replace what was stored for those days. Days not
+   *  after day_since are left out (no full day of ours to compare), and
+   *  months whose Cloudflare numbers the admin set aside (ignoreCloud). */
+  noteCloud(days: DayAmounts[]): number {
+    this.ensure();
+    const since = this.daySinceDay();
+    let n = 0;
+    for (const d of days) {
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(d.day) || !since || d.day <= since || this.cloudIgnored(d.day.slice(0, 7))) continue;
+      // Every metric, zeros too: the day counts as reconciled
+      for (const k of RECONCILED_METRICS) {
+        const v = Number(d.m?.[k]);
+        this.sql.exec(
+          "INSERT INTO usage_cloud (day, metric, amount) VALUES (?, ?, ?) ON CONFLICT(day, metric) DO UPDATE SET amount = excluded.amount",
+          d.day,
+          k,
+          Number.isFinite(v) && v > 0 ? Math.min(v, 1e15) : 0
+        );
+      }
+      n++;
+    }
+    return n;
+  }
+
+  /** The admin's override: a month's Cloudflare numbers set aside (deleted
+   *  and not taken again) or taken again. */
+  ignoreCloud(month: string, ignore = true) {
+    this.ensure();
+    if (!/^\d{4}-\d{2}$/.test(month)) return;
+    if (ignore) {
+      this.sql.exec("DELETE FROM usage_cloud WHERE day >= ? AND day < ?", `${month}-01`, `${month}-99`);
+      this.setSetting(`cloud_ignored:${month}`, "1");
+    } else this.sql.exec("DELETE FROM usage_setting WHERE k = ?", `cloud_ignored:${month}`);
+  }
+  cloudIgnored(month: string): boolean {
+    return this.setting(`cloud_ignored:${month}`) === "1";
+  }
+
+  /** The month with Cloudflare's numbers in place of ours for the days it
+   *  has complete (RECONCILED_METRICS; everything else as we counted it),
+   *  or null when it has none of this month yet. */
+  cloudOf(month: string, total: UsageAmounts): { amounts: UsageAmounts; through: string } | null {
+    this.ensure();
+    const range = [`${month}-01`, `${month}-99`];
+    const days = ([...this.sql.exec("SELECT DISTINCT day FROM usage_cloud WHERE day >= ? AND day < ? ORDER BY day", ...range)] as { day: string }[]).map((r) => r.day);
+    if (!days.length) return null;
+    const cloud: Record<string, number> = {};
+    for (const r of [...this.sql.exec("SELECT metric, SUM(amount) AS n FROM usage_cloud WHERE day >= ? AND day < ? GROUP BY metric", ...range)] as { metric: string; n: number }[]) {
+      cloud[r.metric] = Number(r.n) || 0;
+    }
+    const ours: Record<string, number> = {};
+    for (const day of days) for (const [k, v] of Object.entries(this.dayRow(day))) ours[k] = (ours[k] || 0) + Number(v);
+    const amounts: UsageAmounts = { ...total };
+    for (const k of RECONCILED_METRICS) amounts[k] = Math.max(0, (Number(total[k]) || 0) - (ours[k] || 0)) + (cloud[k] || 0);
+    return { amounts, through: days[days.length - 1] };
   }
 
   /** Set an amount (metrics counted in D1, read back). */
@@ -289,7 +494,7 @@ export class CompanyUsage {
   }
 
   /** Storage up to now: each size times the time it was held, split at
-   *  month starts (byte-ms per month). */
+   *  day starts (byte-ms per month and day). */
   integrate(now = Date.now(), kind?: string, app?: string) {
     this.ensure();
     const rows = (kind ? [...this.sql.exec("SELECT * FROM usage_storage WHERE kind = ? AND app = ?", kind, app)] : [...this.sql.exec("SELECT * FROM usage_storage")]) as {
@@ -303,16 +508,12 @@ export class CompanyUsage {
       if (!(now > from)) continue;
       const metric: UsageMetric = r.kind === "r2" ? "r2_byte_ms" : "storage_byte_ms";
       while (from < now) {
-        const until = Math.min(now, nextMonthStart(from));
+        const until = Math.min(now, nextDayStart(from));
         const v = Number(r.bytes) * (until - from);
-        if (v > 0)
-          this.sql.exec(
-            "INSERT INTO usage_month (month, app, metric, amount) VALUES (?, ?, ?, ?) ON CONFLICT(month, app, metric) DO UPDATE SET amount = amount + excluded.amount",
-            monthOf(from),
-            r.app,
-            metric,
-            v
-          );
+        if (v > 0) {
+          this.addMonth(monthOf(from), r.app, metric, v);
+          this.addDay(dayOf(from), { [metric]: v });
+        }
         from = until;
       }
       this.sql.exec("UPDATE usage_storage SET at = ? WHERE kind = ? AND app = ?", now, r.kind, r.app);
@@ -333,21 +534,43 @@ export class CompanyUsage {
     return row && Number.isFinite(v) && v > 0 ? v : null;
   }
 
-  /** The budget: the owner's, never above the plan's default for now. */
-  capOf(tier: Tier): number {
-    return Math.min(this.capSetting() ?? USAGE_CAPS[tier], USAGE_CAPS[tier]);
+  /** The most the budget may be set to: the plan's default, or USAGE_CAPS.raised
+   *  for a paid company once raising is allowed (reconciliation runs and
+   *  RECONCILE_OK: CompanyApps.raiseAllowed). */
+  static capMax(tier: Tier, raise = false): number {
+    return raise && tier === "paid" ? USAGE_CAPS.raised : USAGE_CAPS[tier];
   }
 
-  /** The owner sets the budget (USD, whole cents): for now only lowered,
-   *  from USAGE_CAPS.min to the plan's default. */
-  setCap(value: unknown, tier: Tier = "paid"): { cap: number } | { error: string } {
+  /** The budget: the one set (admin API), else the plan's, never above
+   *  capMax (a raised budget falls back to the default while raising isn't
+   *  allowed), unless the admin forced it. */
+  capOf(tier: Tier, raise = false): number {
+    const max = this.capForced() ? USAGE_CAPS.raised : CompanyUsage.capMax(tier, raise);
+    return Math.min(this.capSetting() ?? USAGE_CAPS[tier], max);
+  }
+
+  /** The admin set the budget regardless of the gate (force). */
+  capForced(): boolean {
+    return this.setting("cap_forced") === "1";
+  }
+
+  /** Set the budget (USD, whole cents; the admin API): from
+   *  USAGE_CAPS.min to capMax; with `force` up to USAGE_CAPS.raised
+   *  whatever the gate says (an override, e.g. after a wrong stop). */
+  setCap(value: unknown, tier: Tier = "paid", raise = false, force = false): { cap: number } | { error: string } {
     const v = Math.round(Number(value) * 100) / 100;
-    const max = USAGE_CAPS[tier];
+    const max = force ? USAGE_CAPS.raised : CompanyUsage.capMax(tier, raise);
     if (!Number.isFinite(v) || v < USAGE_CAPS.min || v > max) {
-      return { error: `For now the budget can only be lowered: between $${USAGE_CAPS.min} and $${max} a month. Higher budgets come later.` };
+      return {
+        error: max > USAGE_CAPS[tier]
+          ? `The budget can be between $${USAGE_CAPS.min} and $${max} a month.`
+          : `Until raising is allowed (RECONCILE_OK and a recent reconciliation) the budget can only be lowered: between $${USAGE_CAPS.min} and $${max} a month.`
+      };
     }
     this.ensure();
-    this.sql.exec("INSERT INTO usage_setting (k, v) VALUES ('cap_usd', ?) ON CONFLICT(k) DO UPDATE SET v = excluded.v", String(v));
+    this.setSetting("cap_usd", String(v));
+    if (force) this.setSetting("cap_forced", "1");
+    else this.sql.exec("DELETE FROM usage_setting WHERE k = 'cap_forced'");
     return { cap: v };
   }
 
@@ -357,8 +580,11 @@ export class CompanyUsage {
     return [...this.sql.exec("INSERT INTO usage_alert (month, kind, at) VALUES (?, ?, ?) ON CONFLICT(month, kind) DO NOTHING RETURNING kind", month, kind, new Date().toISOString())].length > 0;
   }
 
-  /** This month: cost, budget, the metrics and apps that cost most. */
-  status(tier: Tier, now = Date.now()): UsageStatus {
+  /** This month: cost, budget, the metrics and apps that cost most. With
+   *  `enforce` (RECONCILE_ENFORCE) the cost is the higher of OpenPolsia's
+   *  count and the month with Cloudflare's numbers for the days it has
+   *  complete (cloudOf); without, ours (Cloudflare's is only reported). */
+  status(tier: Tier, now = Date.now(), raise = false, enforce = false): UsageStatus {
     this.integrate(now);
     const month = monthOf(now);
     const total: UsageAmounts = {};
@@ -368,18 +594,27 @@ export class CompanyUsage {
       const c = (Number(r.amount) || 0) * USAGE_PRICES[r.metric];
       if (r.app) perApp.set(r.app, (perApp.get(r.app) || 0) + c);
     }
-    const cost = usageCost(total);
-    const cap = this.capOf(tier);
-    const metrics = METRIC_NAMES.filter((k) => (total[k] || 0) > 0)
-      .map((k) => ({ metric: k, label: USAGE_METRICS[k], amount: total[k] || 0, usd: cost.byMetric[k] || 0 }))
+    const ours = usageCost(total);
+    const cloud = this.cloudOf(month, total);
+    const cloudCost = cloud ? usageCost(cloud.amounts) : null;
+    // What the budget counts: the higher of the two (and its metrics)
+    const useCloud = enforce && !!cloudCost && cloudCost.total > ours.total;
+    const amounts = useCloud ? cloud!.amounts : total;
+    const cost = useCloud ? cloudCost! : ours;
+    const cap = this.capOf(tier, raise);
+    const metrics = METRIC_NAMES.filter((k) => (amounts[k] || 0) > 0)
+      .map((k) => ({ metric: k, label: USAGE_METRICS[k], amount: amounts[k] || 0, usd: cost.byMetric[k] || 0 }))
       .sort((a, b) => b.usd - a.usd);
     const ratio = cap > 0 ? cost.total / cap : 1;
     return {
       month,
       cost: cost.total,
+      ourCost: ours.total,
+      cloudCost: cloudCost ? cloudCost.total : null,
+      cloudThrough: cloud ? cloud.through : null,
       cap,
       capSet: this.capSetting() !== null,
-      capMax: USAGE_CAPS[tier],
+      capMax: CompanyUsage.capMax(tier, raise),
       ratio,
       warn: ratio >= USAGE_CAPS.warnAt,
       reached: ratio >= 1,
@@ -398,7 +633,7 @@ export function budgetReachedPage(resetsAt?: string): Response {
   const html =
     `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Paused for this month</title></head>` +
     `<body style="font-family:system-ui,sans-serif;max-width:560px;margin:15vh auto;padding:0 16px;color:#222"><h1 style="font-size:22px">Paused for this month</h1>` +
-    `<p style="color:#555">This app used its monthly budget. It comes back on ${when}, or sooner when its owner raises the budget.</p></body></html>`;
+    `<p style="color:#555">This app used its monthly budget. It comes back on ${when}.</p></body></html>`;
   return new Response(html, { status: 503, headers: { "Content-Type": "text/html;charset=utf-8", "Cache-Control": "no-store", "Retry-After": "3600", "x-openpolsia-budget": "reached" } });
 }
 
@@ -477,9 +712,11 @@ export const usageBuffer = new UsageBuffer();
  * The company DO's numbers to D1 (company_usage), written as they are (a
  * repeat writes the same value), and the size of the company's files
  * (file_object) from D1. This month, and the last one in the first two
- * days of a month (its last minutes).
+ * days of a month (its last minutes). cost_usd is OpenPolsia's count,
+ * cloud_usd the month with Cloudflare's numbers for its complete days (once
+ * reconciliation has any), cap_usd the budget.
  */
-export async function mirrorUsage(db: D1Database, companyId: string, usage: CompanyUsage, tier: Tier, now = Date.now()): Promise<void> {
+export async function mirrorUsage(db: D1Database, companyId: string, usage: CompanyUsage, tier: Tier, now = Date.now(), raise = false): Promise<void> {
   const files = await db
     .prepare("SELECT COALESCE(SUM(size), 0) AS n FROM file_object WHERE company_id = ?")
     .bind(companyId)
@@ -503,9 +740,11 @@ export async function mirrorUsage(db: D1Database, companyId: string, usage: Comp
         .bind(companyId, month, r.app, r.metric, r.amount, at)
     );
     // The month's cost and budget, for reports across companies
+    const cloud = usage.cloudOf(month, total);
     for (const [metric, amount] of [
       ["cost_usd", usageCost(total).total],
-      ["cap_usd", usage.capOf(tier)]
+      ["cap_usd", usage.capOf(tier, raise)],
+      ...(cloud ? [["cloud_usd", usageCost(cloud.amounts).total] as const] : [])
     ] as const) {
       stmts.push(
         db
