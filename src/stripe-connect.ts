@@ -1381,9 +1381,6 @@ export async function returnPastFees(
   return { mode, apply: opts.apply, charges, total, next };
 }
 
-/** D1's error for a column a migration adds (0035), before it ran. */
-const isMissingColumn = (e: unknown) => /no such column/i.test(String((e as Error)?.message || e));
-
 /** Live events the founder gets an email about, each one. */
 export const PAYMENT_ALERT_EVENTS = ["charge.refunded", "charge.dispute.created", "charge.dispute.closed", "charge.dispute.funds_withdrawn"];
 
@@ -1542,17 +1539,14 @@ export async function syncRecentCharges(
             !(typeof ch.livemode === "boolean" && ch.livemode !== (mode === "live"))
         );
         // Only new or changed charges are written (the AI may ask often)
-        type Known = { charge_id: string; captured: number; refunded: number; fee: number | null; fee_refunded?: number };
+        type Known = { charge_id: string; captured: number; refunded: number; fee: number | null; fee_refunded: number };
         const known = new Map<string, Known>();
         if (charges.length) {
-          const select = (cols: string) =>
-            env.DB.prepare(`SELECT ${cols} FROM stripe_charge WHERE company_id = ? AND charge_id IN (${charges.map(() => "?").join(", ")})`)
-              .bind(companyId, ...charges.map((ch: any) => ch.id))
-              .all<Known>();
-          const { results } = await select("charge_id, captured, refunded, fee, fee_refunded").catch((e) =>
-            // Before migration 0035 (fee_refunded)
-            isMissingColumn(e) ? select("charge_id, captured, refunded, fee") : Promise.reject(e)
-          );
+          const { results } = await env.DB.prepare(
+            `SELECT charge_id, captured, refunded, fee, fee_refunded FROM stripe_charge WHERE company_id = ? AND charge_id IN (${charges.map(() => "?").join(", ")})`
+          )
+            .bind(companyId, ...charges.map((ch: any) => ch.id))
+            .all<Known>();
           for (const r of results || []) known.set(r.charge_id, r);
         }
         const since = await feeReturnsFrom(env);
@@ -1566,7 +1560,7 @@ export async function syncRecentCharges(
             now.refunded > 0 &&
             chargeHasFee(ch) &&
             (now.refunded > (was?.refunded || 0) ||
-              (Number(ch.created) >= since && was?.fee != null && typeof was.fee_refunded === "number" && was.fee_refunded + 1 < feeShare(was.fee, now.captured, now.refunded)));
+              (Number(ch.created) >= since && was?.fee != null && was.fee_refunded + 1 < feeShare(was.fee, now.captured, now.refunded)));
           const unchanged = was && was.captured >= now.captured && was.refunded >= now.refunded && (now.fee === null || was.fee === now.fee);
           if (!unchanged) await addRevenue(env.DB, companyId, mode, { type: "charge.updated", data: { object: ch } });
           if (owed) {
@@ -1621,16 +1615,14 @@ export async function paymentsSummary(
   type Row = { mode: StripeMode; currency: string; payments: number; gross: number; refunds: number; disputes: number; known_fee: number; unknown_base: number };
   const since = await feeReturnsFrom(env);
   const sinceIso = Number.isFinite(since) ? new Date(since * 1000).toISOString() : "9999";
-  const revenueSql = (knownFee: string) =>
+  const { results: rows } = await env.DB.prepare(
     `SELECT mode, currency, SUM(CASE WHEN captured > 0 THEN 1 ELSE 0 END) AS payments, SUM(captured) AS gross, SUM(refunded) AS refunds,
-       SUM(disputed_lost) AS disputes, SUM(${knownFee}) AS known_fee,
+       SUM(disputed_lost) AS disputes, SUM(CASE WHEN fee IS NULL THEN 0 ELSE MAX(0, fee - fee_refunded) END) AS known_fee,
        SUM(CASE WHEN fee IS NOT NULL THEN 0 WHEN created_at >= ? THEN MAX(0, captured - refunded) ELSE captured END) AS unknown_base
-     FROM stripe_charge WHERE company_id = ? GROUP BY mode, currency ORDER BY gross DESC`;
-  const { results: rows } = await env.DB.prepare(revenueSql("CASE WHEN fee IS NULL THEN 0 ELSE MAX(0, fee - fee_refunded) END"))
+     FROM stripe_charge WHERE company_id = ? GROUP BY mode, currency ORDER BY gross DESC`
+  )
     .bind(sinceIso, companyId)
-    .all<Row>()
-    // Before migration 0035 (fee_refunded); any other error stays one
-    .catch((e) => (isMissingColumn(e) ? env.DB.prepare(revenueSql("COALESCE(fee, 0)")).bind(sinceIso, companyId).all<Row>() : Promise.reject(e)));
+    .all<Row>();
   const revenue: Record<StripeMode, RevenueLine[]> = { test: [], live: [] };
   for (const r of rows) {
     const fee = (Number(r.known_fee) || 0) + Math.round((Number(r.unknown_base) || 0) * PLATFORM_FEE_SHARE);

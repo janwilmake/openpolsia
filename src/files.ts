@@ -206,25 +206,6 @@ function contentTypeFor(path: string, given: unknown, strict: boolean): string {
 // written before the R2 put (the reservation) and put back if the put fails;
 // a crash in between is corrected by reconcileFileUsage (cron).
 
-export const FILES_TABLES_SQL = [
-  `CREATE TABLE IF NOT EXISTS file_object (key TEXT PRIMARY KEY, company_id TEXT NOT NULL, size INTEGER NOT NULL, ver TEXT NOT NULL, updated_at TEXT NOT NULL)`,
-  `CREATE INDEX IF NOT EXISTS file_object_company ON file_object (company_id, size)`,
-  `CREATE TABLE IF NOT EXISTS file_cleanup (prefix TEXT PRIMARY KEY, company_id TEXT NOT NULL, created_at TEXT NOT NULL, attempts INTEGER NOT NULL DEFAULT 0, next_at TEXT)`,
-  `CREATE TABLE IF NOT EXISTS file_reconcile (company_id TEXT PRIMARY KEY, checked_at TEXT NOT NULL)`
-];
-
-/** Run a query; the tables come with migrations/0022_files.sql, and are
- *  made here if that hasn't run yet. */
-async function withTables<T>(db: D1Database, fn: () => Promise<T>): Promise<T> {
-  try {
-    return await fn();
-  } catch (e) {
-    if (!/no such table/i.test(String((e as Error)?.message || e))) throw e;
-    for (const q of FILES_TABLES_SQL) await db.prepare(q).run();
-    return fn();
-  }
-}
-
 const newVer = () => [...crypto.getRandomValues(new Uint8Array(8))].map((b) => b.toString(16).padStart(2, "0")).join("");
 
 interface Reservation {
@@ -237,22 +218,20 @@ interface Reservation {
  *  the company stays within its quota. A smaller replacement always fits.
  *  Null: over the quota. Throws when D1 fails (writes stop then). */
 async function reserveObject(db: D1Database, companyId: string, key: string, size: number, quota: number): Promise<Reservation | null> {
-  return withTables(db, async () => {
-    const old = await db.prepare("SELECT size, ver FROM file_object WHERE key = ?").bind(key).first<{ size: number; ver: string }>();
-    const ver = newVer();
-    const row = await db
-      .prepare(
-        `INSERT INTO file_object (key, company_id, size, ver, updated_at)
-         SELECT ?1, ?2, ?3, ?4, ?5
-         WHERE ?3 <= ?6 - (SELECT COALESCE(SUM(size), 0) FROM file_object WHERE company_id = ?2 AND key != ?1)
-            OR ?3 <= COALESCE((SELECT size FROM file_object WHERE key = ?1), -1)
-         ON CONFLICT(key) DO UPDATE SET size = excluded.size, ver = excluded.ver, updated_at = excluded.updated_at
-         RETURNING ver`
-      )
-      .bind(key, companyId, size, ver, new Date().toISOString(), quota)
-      .first<{ ver: string }>();
-    return row ? { key, ver, old: old ? { size: Number(old.size), ver: String(old.ver) } : null } : null;
-  });
+  const old = await db.prepare("SELECT size, ver FROM file_object WHERE key = ?").bind(key).first<{ size: number; ver: string }>();
+  const ver = newVer();
+  const row = await db
+    .prepare(
+      `INSERT INTO file_object (key, company_id, size, ver, updated_at)
+       SELECT ?1, ?2, ?3, ?4, ?5
+       WHERE ?3 <= ?6 - (SELECT COALESCE(SUM(size), 0) FROM file_object WHERE company_id = ?2 AND key != ?1)
+          OR ?3 <= COALESCE((SELECT size FROM file_object WHERE key = ?1), -1)
+       ON CONFLICT(key) DO UPDATE SET size = excluded.size, ver = excluded.ver, updated_at = excluded.updated_at
+       RETURNING ver`
+    )
+    .bind(key, companyId, size, ver, new Date().toISOString(), quota)
+    .first<{ ver: string }>();
+  return row ? { key, ver, old: old ? { size: Number(old.size), ver: String(old.ver) } : null } : null;
 }
 
 /** A put failed: what the key counted before comes back, unless another
@@ -272,7 +251,7 @@ async function rollbackObject(db: D1Database, r: Reservation): Promise<void> {
 /** The key is gone: its row too (only one caller gets it back). */
 async function forgetObject(db: D1Database, key: string): Promise<number> {
   try {
-    const row = await withTables(db, () => db.prepare("DELETE FROM file_object WHERE key = ? RETURNING size").bind(key).first<{ size: number }>());
+    const row = await db.prepare("DELETE FROM file_object WHERE key = ? RETURNING size").bind(key).first<{ size: number }>();
     return Number(row?.size) || 0;
   } catch (e) {
     console.error("files: forget failed", String(e).slice(0, 200));
@@ -285,7 +264,7 @@ async function forgetObjects(db: D1Database, keys: string[]): Promise<void> {
   for (let i = 0; i < keys.length; i += 90) {
     const part = keys.slice(i, i + 90);
     try {
-      await withTables(db, () => db.prepare(`DELETE FROM file_object WHERE key IN (${part.map(() => "?").join(", ")})`).bind(...part).run());
+      await db.prepare(`DELETE FROM file_object WHERE key IN (${part.map(() => "?").join(", ")})`).bind(...part).run();
     } catch (e) {
       console.error("files: forget failed", String(e).slice(0, 200));
     }
@@ -294,7 +273,7 @@ async function forgetObjects(db: D1Database, keys: string[]): Promise<void> {
 
 export async function usedBytes(db: D1Database, companyId: string): Promise<number> {
   try {
-    const row = await withTables(db, () => db.prepare("SELECT COALESCE(SUM(size), 0) AS bytes FROM file_object WHERE company_id = ?").bind(companyId).first<{ bytes: number }>());
+    const row = await db.prepare("SELECT COALESCE(SUM(size), 0) AS bytes FROM file_object WHERE company_id = ?").bind(companyId).first<{ bytes: number }>();
     return Number(row?.bytes) || 0;
   } catch {
     return 0;
@@ -891,7 +870,7 @@ async function moveObject(env: FilesBindings, from: string, to: string, opts: { 
     stored = await bucket.put(to, exactly((o as R2ObjectBody).body, o.size), { httpMetadata });
   }
   try {
-    await withTables(env.DB, () => env.DB.prepare("UPDATE OR REPLACE file_object SET key = ?, updated_at = ? WHERE key = ?").bind(to, new Date().toISOString(), from).run());
+    await env.DB.prepare("UPDATE OR REPLACE file_object SET key = ?, updated_at = ? WHERE key = ?").bind(to, new Date().toISOString(), from).run();
   } catch (e) {
     // The cron's reconcile corrects the row
     console.error("files: usage row not moved", String(e).slice(0, 200));
@@ -1047,9 +1026,7 @@ export async function deleteFilesUnder(env: FilesBindings, prefix: string, opts:
  *  finishes it if this request doesn't. */
 export async function queueFilesCleanup(db: D1Database, prefix: string): Promise<void> {
   if (!CLEANUP_PREFIX.test(prefix)) throw new Error(`files cleanup: refusing prefix ${JSON.stringify(prefix)}`);
-  await withTables(db, () =>
-    db.prepare("INSERT OR IGNORE INTO file_cleanup (prefix, company_id, created_at) VALUES (?, ?, ?)").bind(prefix, prefix.slice(0, prefix.indexOf("/")), new Date().toISOString()).run()
-  );
+  await db.prepare("INSERT OR IGNORE INTO file_cleanup (prefix, company_id, created_at) VALUES (?, ?, ?)").bind(prefix, prefix.slice(0, prefix.indexOf("/")), new Date().toISOString()).run();
 }
 
 /** Is an app's folder still being deleted? Then no new app may take its
@@ -1057,7 +1034,7 @@ export async function queueFilesCleanup(db: D1Database, prefix: string): Promise
 export async function filesCleanupPending(db: D1Database | undefined, companyId: string, app: string): Promise<boolean> {
   if (!db) return false;
   try {
-    return !!(await withTables(db, () => db.prepare("SELECT 1 AS x FROM file_cleanup WHERE prefix = ?").bind(cleanupPrefix(companyId, app)).first()));
+    return !!(await db.prepare("SELECT 1 AS x FROM file_cleanup WHERE prefix = ?").bind(cleanupPrefix(companyId, app)).first());
   } catch (e) {
     console.error("files: cleanup check failed", String(e).slice(0, 200));
     return false;
@@ -1122,9 +1099,7 @@ export async function cleanupFiles(env: FilesBindings, prefix: string): Promise<
  *  failed waits, see cleanupBackoffMs). */
 export async function sweepFileCleanups(env: FilesBindings, maxPrefixes = 20): Promise<void> {
   if (!env.FILES) return;
-  const { results } = await withTables(env.DB, () =>
-    env.DB.prepare("SELECT prefix FROM file_cleanup WHERE next_at IS NULL OR next_at <= ? ORDER BY created_at LIMIT ?").bind(new Date().toISOString(), maxPrefixes).all<{ prefix: string }>()
-  );
+  const { results } = await env.DB.prepare("SELECT prefix FROM file_cleanup WHERE next_at IS NULL OR next_at <= ? ORDER BY created_at LIMIT ?").bind(new Date().toISOString(), maxPrefixes).all<{ prefix: string }>();
   for (const r of results || []) {
     try {
       await runFilesCleanup(env, r.prefix, { maxBatches: 20 });
@@ -1147,14 +1122,12 @@ export async function reconcileFileUsage(env: FilesBindings, opts: { companies?:
   if (!env.FILES) return [];
   const bucket = env.FILES;
   const now = opts.now ?? Date.now();
-  const { results } = await withTables(env.DB, () =>
-    env.DB.prepare(
+  const { results } = await env.DB.prepare(
       `SELECT o.company_id FROM (SELECT DISTINCT company_id FROM file_object) o LEFT JOIN file_reconcile r ON r.company_id = o.company_id
        ORDER BY r.checked_at IS NOT NULL, r.checked_at LIMIT ?`
     )
       .bind(opts.companies ?? 3)
-      .all<{ company_id: string }>()
-  );
+      .all<{ company_id: string }>();
   const out: { company: string; fixed: number }[] = [];
   for (const { company_id: companyId } of results || []) {
     if (!validCompanyId(companyId)) continue;

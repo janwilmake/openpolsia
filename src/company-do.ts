@@ -1570,14 +1570,9 @@ export class CompanyDO extends DurableObject<Env> {
     // object; only a definite answer is kept
     const companyId = (await this.ctx.storage.get("companyId")) as string | undefined;
     if (!companyId) return false;
-    try {
-      const row = await this.env.DB.prepare(`SELECT 1 AS e FROM eval_company WHERE id = ?`).bind(companyId).first();
-      this.evalKnown = !!row;
-      if (row) await this.ctx.storage.put("evalCompany", true);
-    } catch {
-      // No eval_company table yet (migration 0025): no eval companies either
-      return false;
-    }
+    const row = await this.env.DB.prepare(`SELECT 1 AS e FROM eval_company WHERE id = ?`).bind(companyId).first();
+    this.evalKnown = !!row;
+    if (row) await this.ctx.storage.put("evalCompany", true);
     return this.evalKnown;
   }
   private evalKnown: boolean | null = null;

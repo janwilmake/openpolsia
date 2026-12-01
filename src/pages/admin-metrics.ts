@@ -1,6 +1,6 @@
 import type { Env } from "../types";
 import { subscriptionStats } from "../stripe";
-import { customerCompanyFilter, notEvalUser } from "../evals";
+import { notEvalCompany, notEvalUser } from "../evals";
 import { mailDomainCount, MAIL_DOMAIN_WARN_AT } from "../mail-domain";
 import { reconcileReport, RECONCILE } from "../usage-reconcile";
 import { USAGE_METRICS, usageCost, type UsageMetric } from "../usage";
@@ -9,18 +9,10 @@ import { connectWebhookHealth, feeReturnProblems, moneyText, type WebhookHealth,
 // Customers' numbers leave out eval companies and eval users (evals.ts);
 // AI runs started from the admin API (admin_chat, admin_task, admin_parallel_*,
 // admin_image) and everything eval companies cost show as their own column.
-// Total cost and margin include them (it is money spent). Before migration
-// 0025 there is no eval_company table: then nothing is left out.
-async function usageFilters(db: D1Database) {
-  const customer = await customerCompanyFilter(db);
-  const CUSTOMER_USAGE = customer("company_id");
-  return {
-    customer,
-    CUSTOMER_USAGE,
-    CUSTOMER_USAGE_U: customer("u.company_id"),
-    ADMIN_OR_EVAL: `(kind LIKE 'admin%' OR NOT ${CUSTOMER_USAGE})`
-  };
-}
+// Total cost and margin include them (it is money spent).
+const CUSTOMER_USAGE = notEvalCompany("company_id");
+const CUSTOMER_USAGE_U = notEvalCompany("u.company_id");
+const ADMIN_OR_EVAL = `(kind LIKE 'admin%' OR NOT ${CUSTOMER_USAGE})`;
 
 // Revenue vs cost, for the owner only. Usage and revenue are recorded by
 // metrics.ts from the moment that code was deployed; older data isn't here.
@@ -71,7 +63,6 @@ export function feeReturnWarningsHTML(rows: FeeReturnProblem[]): string {
  *  one row for all other tasks. Also served at /admin/api/task-outcomes. */
 export async function taskOutcomes(db: D1Database) {
   const since = new Date(Date.now() - 7 * 24 * 3600 * 1000).toISOString();
-  const { customer } = await usageFilters(db);
   const { results } = await db
     .prepare(
       `SELECT CASE WHEN setup = 1 THEN
@@ -81,7 +72,7 @@ export async function taskOutcomes(db: D1Database) {
               MAX(setup) AS setup, COUNT(*) AS runs,
               SUM(CASE WHEN status = 'completed' THEN 1 ELSE 0 END) AS completed,
               SUM(CASE WHEN status = 'failed' THEN 1 ELSE 0 END) AS failed
-         FROM task_event WHERE created_at >= ? AND ${customer("company_id")}
+         FROM task_event WHERE created_at >= ? AND ${CUSTOMER_USAGE}
         GROUP BY task ORDER BY MAX(setup) DESC, runs DESC`
     )
     .bind(since)
@@ -108,7 +99,7 @@ const drift = (ours: number, cloud: number) => (ours > 0 ? `${cloud >= ours ? "+
 function reconcileSection(r: Awaited<ReturnType<typeof reconcileReport>> | null, raiseOn: boolean, enforceOn: boolean): string {
   const head = `<h2>Apps' cost: OpenPolsia vs Cloudflare</h2>
 <p class="note">Once a day (07:00 UTC) Cloudflare's GraphQL numbers for every app Durable Object (requests, active time, rows read and written, WebSocket messages) are compared with what OpenPolsia counted, per company and UTC day. Days count once complete at Cloudflare (${RECONCILE.settleMs / 3600_000} hours after they end); later days are only a signal. Budget stop: ${enforceOn ? "counts the higher of the two (RECONCILE_ENFORCE)" : "OpenPolsia's numbers only; Cloudflare's are recorded here (RECONCILE_ENFORCE isn't \"true\")"}. Override per company: POST /admin/api/company/:id/usage/cloud {month, ignore} and /usage/budget {usd, force}. Flagged: Cloudflare's cost over ours by more than ${Math.round((RECONCILE.flagRatio - 1) * 100)}% and $${RECONCILE.flagUsd}. Budgets above $20: ${raiseOn ? "allowed (RECONCILE_OK)" : "not yet (RECONCILE_OK isn't \"true\")"}. Run now: POST /admin/api/usage/reconcile.</p>`;
-  if (!r) return head + '<p class="note">Not available (migration 0031 not applied yet?).</p>';
+  if (!r) return head + '<p class="note">Not available (the report failed: see the logs).</p>';
   const last = r.runs[0];
   const runs = r.runs
     .map(
@@ -152,7 +143,6 @@ ${unmapped}${storage ? `<p class="note">Stored in all apps' Durable Objects on $
 
 export async function adminMetricsResponse(env: Env): Promise<Response> {
   const db = env.DB;
-  const { CUSTOMER_USAGE, CUSTOMER_USAGE_U, ADMIN_OR_EVAL } = await usageFilters(db);
   const [weeks, totals, byGroup, topUsers, since] = await Promise.all([
     db
       .prepare(

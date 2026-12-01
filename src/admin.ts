@@ -21,7 +21,7 @@ import { subscriptionStats } from "./stripe";
 import { returnPastFees, StripeApiError, updateBusinessUrls } from "./stripe-connect";
 import { adminWriteRefusal } from "./admin-guard";
 import { parseAdminChat, cutToolCalls, taskLog } from "./admin-run";
-import { EVAL_USER_IDS, EVAL_USER_EMAILS, evalUserStatements, isEvalTier, evalDocuments, hasEvalTable, type EvalTier } from "./evals";
+import { EVAL_USER_IDS, EVAL_USER_EMAILS, evalUserStatements, isEvalTier, evalDocuments, type EvalTier } from "./evals";
 import { removeCompanyDomains } from "./domains";
 import { platformAppUrl } from "./app-address";
 import { removeMailDomain } from "./mail-domain";
@@ -103,25 +103,10 @@ async function getActor(request: Request, env: Env, auth: Auth): Promise<Actor |
 async function audit(env: Env, actor: Actor, request: Request, companyId?: string | null, detail?: Record<string, unknown> | null) {
   const url = new URL(request.url);
   const row = [nowIso(), actor.label, request.method, url.pathname + url.search, companyId ?? null] as const;
-  // Before migration 0025 there is no detail column: the call is still
-  // logged, with the detail on the worker log
-  if (auditHasDetail.get(env.DB) !== false) {
-    try {
-      await env.DB.prepare(`INSERT INTO admin_audit (at, actor, method, path, company_id, detail) VALUES (?, ?, ?, ?, ?, ?)`)
-        .bind(...row, detail ? JSON.stringify(detail).slice(0, 4000) : null)
-        .run();
-      auditHasDetail.set(env.DB, true);
-      return;
-    } catch (e) {
-      if (!/detail/i.test(String(e))) throw e;
-      auditHasDetail.set(env.DB, false);
-    }
-  }
-  if (detail) console.log(JSON.stringify({ admin_audit_detail: { path: row[3], detail } }).slice(0, 4000));
-  await env.DB.prepare(`INSERT INTO admin_audit (at, actor, method, path, company_id) VALUES (?, ?, ?, ?, ?)`).bind(...row).run();
+  await env.DB.prepare(`INSERT INTO admin_audit (at, actor, method, path, company_id, detail) VALUES (?, ?, ?, ?, ?, ?)`)
+    .bind(...row, detail ? JSON.stringify(detail).slice(0, 4000) : null)
+    .run();
 }
-/** Per D1 binding: whether admin_audit has the detail column (not set: not known yet; false lasts for the isolate) */
-const auditHasDetail = new WeakMap<object, boolean>();
 
 /** A JSON body as an object, or null. */
 function jsonObject(text: string): Record<string, any> | null {
@@ -432,7 +417,7 @@ export async function handleAdmin(request: Request, env: Env, auth: Auth, url: U
   }
   if (path === "/admin/api/usage/reconcile" && method === "GET") {
     await audit(env, actor, request);
-    return json((await reconcileReport(env.DB)) ?? { error: "Reconciliation needs migration 0031 (usage_reconcile_run)" });
+    return json(await reconcileReport(env.DB));
   }
   if (path === "/admin/send-report" && method === "POST") {
     await audit(env, actor, request);
@@ -500,7 +485,7 @@ export async function handleAdmin(request: Request, env: Env, auth: Auth, url: U
     const { results } = await env.DB.prepare(
       `SELECT c.id, c.name, c.slug, c.description, c.method, c.created_at, u.email AS owner_email,
               COALESCE(b.subscription_status, 'none') AS subscription_status,
-              ${(await hasEvalTable(env.DB)) ? "EXISTS (SELECT 1 FROM eval_company e WHERE e.id = c.id)" : "0"} AS eval
+              EXISTS (SELECT 1 FROM eval_company e WHERE e.id = c.id) AS eval
          FROM company c JOIN "user" u ON u.id = c.user_id LEFT JOIN user_billing b ON b.user_id = c.user_id
         WHERE (c.name LIKE ?1 OR c.slug LIKE ?1 OR u.email LIKE ?1 OR COALESCE(c.description, '') LIKE ?1)
           AND (?2 IS NULL OR COALESCE(b.subscription_status, 'none') = ?2)
@@ -514,7 +499,6 @@ export async function handleAdmin(request: Request, env: Env, auth: Auth, url: U
   // ---------- Eval companies (evals.ts, scripts/eval.mjs) ----------
   // POST /admin/api/eval/company {name, description?, tier: "free"|"paid", documents?: [{title, content}]}
   const evalPath = path === "/admin/api/eval/companies" || path === "/admin/api/eval/company" || path.startsWith("/admin/api/eval/company/");
-  if (evalPath && !(await hasEvalTable(env.DB))) return json({ error: "Eval companies need migration 0025 (eval_company)" }, 503);
   if (path === "/admin/api/eval/company" && method === "POST") {
     const b = jsonObject(await request.text());
     const name = typeof b?.name === "string" ? b.name.trim().slice(0, 80) : "";

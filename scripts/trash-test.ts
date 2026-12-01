@@ -22,6 +22,7 @@
 // (scripts/app-fakes.ts).
 import assert from "node:assert/strict";
 import { DatabaseSync } from "node:sqlite";
+import { readFileSync } from "node:fs";
 import { CompanyTrash, DOCUMENT_TRASH, TRASH_SQL, TRASH_DAYS, trashDocuments, trashTools, trashRow, listTrash, trashPromptSection, newDeleteBudget, spendDeletes } from "../src/trash";
 import { scopedTools } from "../src/llm-operator";
 import { fileTrashHandler, trashFileKey, FILES_API_PATH } from "../src/files";
@@ -69,6 +70,7 @@ const titles = (sql: any) => (sql.exec("SELECT title FROM document ORDER BY titl
 /** D1 on Node's SQLite. */
 function d1(setup = "") {
   const raw = new DatabaseSync(":memory:");
+  raw.exec(readFileSync("migrations/0022_files.sql", "utf8"));
   if (setup) raw.exec(setup);
   const stmt = (q: string, args: any[] = []) => ({
     bind: (...a: any[]) => stmt(q, a),
