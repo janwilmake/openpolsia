@@ -108,7 +108,7 @@ export const ANALYTICS_PANEL_SCRIPT = String.raw`
         return '<button type="button" data-an-set="days" data-v="' + it[0] + '" aria-label="' + it[2] + '" aria-pressed="' + (String(it[0]) === String(days) ? 'true' : 'false') + '">' + it[1] + '</button>';
       }).join('') + '</span>';
       if (!anAny(t)) {
-        return '<div class="an-panel"><div class="an-line"><span class="an-empty">No visits in the last ' + days + ' days yet. Share the link in a post or an email to get the first ones.</span><span class="an-side">' + seg + '</span></div></div>';
+        return '<div class="an-panel"><div class="an-line"><span class="an-empty">No visits in the last ' + days + ' days.</span><span class="an-side">' + seg + '</span></div></div>';
       }
       var fig = function(n, one, many, prev, plus) {
         var tip = anDelta(n, prev, days);
@@ -197,7 +197,7 @@ export const ANALYTICS_PANEL_SCRIPT = String.raw`
       });
       html += list('Scanner probes (' + anNum(t.probes) + ')', d.probes);
       html += list('Other bots (' + anNum(t.bots) + ' requests' + (t.berr ? ', ' + anNum(t.berr) + ' failed' : '') + ')', d.bots);
-      return html + '<div class="an-note">Counted without cookies; no IP addresses are stored. Bots, AI crawlers, search engines and scanners aren&#39;t counted as visitors. Days in UTC.</div>';
+      return html + '<div class="an-note">No cookies or IP addresses; bots aren&#39;t counted as visitors. Days in UTC.</div>';
     }
 
     /** The placeholder of one app's panel (same HTML as analyticsPanelHost on the server). */

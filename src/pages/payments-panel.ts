@@ -50,7 +50,7 @@ export function paymentsHTML(p: PaymentsSummary | null | undefined, companyId: s
     s.start === "new"
       ? `<div class="pay-start"><select id="pay-country" class="pay-select" aria-label="Country of your business"><option value="">Choose your country</option>${PAYMENT_COUNTRIES.map(
           ([c, n]) => `<option value="${c}">${escapeHtml(n)}</option>`
-        ).join("")}</select><button type="button" class="card-btn card-btn-primary" onclick="paymentsGoLive(this)">Take payments live</button></div><div class="item-meta">About 5 minutes with Stripe: your details and bank account. The country can't change later. OpenPolsia keeps about 20% of each payment.</div><div class="card-error" id="pay-error" style="display:none"></div>`
+        ).join("")}</select><button type="button" class="card-btn card-btn-primary" onclick="paymentsGoLive(this)">Take payments live</button></div><div class="item-meta">The country can't change later. OpenPolsia keeps about 20% of each payment.</div><div class="card-error" id="pay-error" style="display:none"></div>`
       : s.start === "continue"
         ? `<div class="pay-start"><button type="button" class="card-btn card-btn-primary" onclick="paymentsGoLive(this)">Continue with Stripe</button></div><div class="card-error" id="pay-error" style="display:none"></div>`
         : "";
@@ -145,7 +145,7 @@ export const PAYMENTS_SCRIPT = String.raw`
       var start = s.start === 'new'
         ? '<div class="pay-start"><select id="pay-country" class="pay-select" aria-label="Country of your business"><option value="">Choose your country</option>' + PAYMENT_COUNTRIES.map(function(c) { return '<option value="' + c[0] + '">' + payEsc(c[1]) + '</option>'; }).join('')
           + '</select><button type="button" class="card-btn card-btn-primary" onclick="paymentsGoLive(this)">Take payments live</button></div>'
-          + '<div class="item-meta">About 5 minutes with Stripe: your details and bank account. The country can\'t change later. OpenPolsia keeps about 20% of each payment.</div><div class="card-error" id="pay-error" style="display:none"></div>'
+          + '<div class="item-meta">The country can\'t change later. OpenPolsia keeps about 20% of each payment.</div><div class="card-error" id="pay-error" style="display:none"></div>'
         : s.start === 'continue'
           ? '<div class="pay-start"><button type="button" class="card-btn card-btn-primary" onclick="paymentsGoLive(this)">Continue with Stripe</button></div><div class="card-error" id="pay-error" style="display:none"></div>'
           : '';

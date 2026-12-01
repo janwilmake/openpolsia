@@ -45,11 +45,11 @@ export function tasksPaneHTML(tasks: any[] | undefined, cId: string): string {
   const done = list.filter((t) => isDone(String(t.status)));
   let html = "";
   if (!list.length) {
-    html += `<div class="pane-empty">No tasks yet. Ask in the chat and they show up here.</div>`;
+    html += `<div class="pane-empty">No tasks yet.</div>`;
   } else {
     html += active.length
       ? `<ul class="task-list">${active.map((t) => taskRow(t, cId)).join("")}</ul>`
-      : `<div class="pane-empty">Nothing in progress right now.</div>`;
+      : `<div class="pane-empty">Nothing in progress.</div>`;
     if (done.length) {
       html += `<details class="pane-group" data-key="tasks-done"><summary>Completed (${done.length})</summary><ul class="task-list">${done
         .slice(0, MAX_DONE)
@@ -76,8 +76,8 @@ function routineRow(t: any, cId: string): string {
 
 export function routinesPaneHTML(tasks: any[] | undefined, cId: string): string {
   const list = (tasks || []).filter((t) => t.recurrence);
-  if (!list.length) return `<div class="pane-empty">No routines yet. Ask in the chat, for example: every Monday, send me a short update.</div>`;
-  return `<ul class="routine-list">${list.map((t) => routineRow(t, cId)).join("")}</ul><div class="pane-note">A routine that is off doesn&#39;t run and uses no credits.</div>`;
+  if (!list.length) return `<div class="pane-empty">No routines yet.</div>`;
+  return `<ul class="routine-list">${list.map((t) => routineRow(t, cId)).join("")}</ul>`;
 }
 
 /** A folder name: letters (any language), digits, ".", "_" and "-"; no
@@ -146,7 +146,7 @@ export function filesSectionHTML(files: any, cId: string): string {
   const apps: any[] = files.apps || [];
   const list = company.length
     ? `<ul class="file-list">${company.map((f) => fileRow(f, cId, "", true)).join("")}</ul>${files.companyTruncated ? `<div class="pane-note">Showing the first ${company.length}.</div>` : ""}`
-    : `<div class="pane-note">No files yet. PDFs, spreadsheets, zips and other files the AI makes for you, and files you upload, appear here.</div>`;
+    : `<div class="pane-note">No files yet.</div>`;
   const appGroups = apps
     .map(
       (a) =>
@@ -324,11 +324,11 @@ export const SIDE_PANEL_SCRIPT = String.raw`
       var row = function(t) { return sideTaskRow(t, cId); };
       var html = '';
       if (!list.length) {
-        html += '<div class="pane-empty">No tasks yet. Ask in the chat and they show up here.</div>';
+        html += '<div class="pane-empty">No tasks yet.</div>';
       } else {
         html += active.length
           ? '<ul class="task-list">' + active.map(row).join('') + '</ul>'
-          : '<div class="pane-empty">Nothing in progress right now.</div>';
+          : '<div class="pane-empty">Nothing in progress.</div>';
         if (done.length) {
           html += '<details class="pane-group" data-key="tasks-done"><summary>Completed (' + done.length + ')</summary><ul class="task-list">' + done.slice(0, 50).map(row).join('') + '</ul>'
             + (done.length > 50 ? '<a class="pane-link" href="/dashboard/' + cId + '/tasks">All ' + done.length + ' on the tasks page →</a>' : '') + '</details>';
@@ -353,8 +353,8 @@ export const SIDE_PANEL_SCRIPT = String.raw`
     }
     function renderRoutinesPane(tasks, cId) {
       var list = (tasks || []).filter(function(t) { return t.recurrence; });
-      if (!list.length) return '<div class="pane-empty">No routines yet. Ask in the chat, for example: every Monday, send me a short update.</div>';
-      return '<ul class="routine-list">' + list.map(function(t) { return sideRoutineRow(t, cId); }).join('') + '</ul><div class="pane-note">A routine that is off doesn&#39;t run and uses no credits.</div>';
+      if (!list.length) return '<div class="pane-empty">No routines yet.</div>';
+      return '<ul class="routine-list">' + list.map(function(t) { return sideRoutineRow(t, cId); }).join('') + '</ul>';
     }
     var SIDE_FOLDER_SEGMENT = /^[\p{L}\p{N}._-]+$/u;
     function sideDocFolder(title) {
@@ -394,7 +394,7 @@ export const SIDE_PANEL_SCRIPT = String.raw`
       var apps = files.apps || [];
       var list = company.length
         ? '<ul class="file-list">' + company.map(function(f) { return sideFileRow(f, cId, '', true); }).join('') + '</ul>' + (files.companyTruncated ? '<div class="pane-note">Showing the first ' + company.length + '.</div>' : '')
-        : '<div class="pane-note">No files yet. PDFs, spreadsheets, zips and other files the AI makes for you, and files you upload, appear here.</div>';
+        : '<div class="pane-note">No files yet.</div>';
       var appGroups = apps.map(function(a) {
         return '<details class="pane-group file-app" data-key="' + sideEsc('files-app-' + a.app) + '"><summary>' + sideEsc(a.app) + ': live files (' + (a.files || []).length + (a.truncated ? '+' : '') + ')</summary><ul class="file-list">'
           + (a.files || []).map(function(f) { return sideFileRow(f, cId, 'apps/' + encodeURIComponent(String(a.app)) + '/production/', false); }).join('') + '</ul></details>';

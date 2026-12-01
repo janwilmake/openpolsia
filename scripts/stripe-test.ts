@@ -59,7 +59,7 @@ import { normalizeCurlArgs } from "../src/bash-sandbox";
 import { stripeTools, stripeCardActions, paymentsPromptSection, describeHeld, STRIPE_LIVE_REQUEST_ACTION, STRIPE_ONBOARD_ACTION, STRIPE_BRANDING_ACTION, STRIPE_APP_RULE_ACTION } from "../src/stripe-tools";
 import { liveApprovalNeeded, liveApprovalReasons, approvalKind, appSignupReasons, LIVE_REFUND_CAP } from "../src/stripe-proxy";
 import { paymentsSummary, refreshStaleAccounts, revokeAppRules, allowAppKind, refuseAppKind, allowRefusedAppKind } from "../src/stripe-connect";
-import { askApproval } from "../src/stripe-tools";
+import { askApproval, liveModeText } from "../src/stripe-tools";
 import { paymentsHTML } from "../src/pages/payments-panel";
 import { webhookWarningsHTML } from "../src/pages/admin-metrics";
 
@@ -1362,6 +1362,27 @@ await test("Payments panel: no country chosen beforehand, and the selector only 
   // Taking payments while Stripe wants more: the one thing to click
   const due = view("ready", true, ["individual.verification.document"]);
   assert.ok(due.includes("Live · Stripe needs details") && due.includes("Continue with Stripe") && !due.includes("pay-country"));
+});
+
+await test("stripeStatus and the dashboard agree: taking payments, but Stripe needs details or payouts are paused", async () => {
+  const base = await paymentsSummary(env, "c1");
+  const at = (live: Partial<typeof base.live>) => {
+    const p = { ...base, liveEnabled: true, live: { ...base.live, state: "ready" as const, detailsSubmitted: true, payoutsEnabled: true, due: [] as string[], disabledReason: null, ...live } };
+    return { html: paymentsHTML(p, "c1"), ai: liveModeText(p) };
+  };
+  const ok = at({});
+  assert.match(ok.html, /<span>Payments<\/span><span>Live<\/span>/);
+  assert.equal(ok.ai, "taking real payments");
+  const due = at({ due: ["individual.verification.document"] });
+  assert.ok(due.html.includes("Live · Stripe needs details"));
+  assert.match(due.ai, /^taking real payments, but Stripe needs details: individual\.verification\.document\./);
+  assert.match(due.ai, /Continue with Stripe" in the Payments section/);
+  const paused = at({ payoutsEnabled: false, disabledReason: "requirements.past_due" });
+  assert.ok(paused.html.includes("Live · Payouts paused"));
+  assert.match(paused.ai, /^taking real payments, but payouts are paused \(requirements past due\)/);
+  const both = at({ due: ["external_account"], payoutsEnabled: false });
+  assert.ok(both.ai.includes("Stripe needs details: external_account") && both.ai.includes("payouts are paused") && both.ai.includes("adding the details above lifts it"), both.ai);
+  assert.match(liveModeText({ ...base, liveEnabled: false }), /coming soon/);
 });
 
 /** The AI's payment tools for c1, run as the model would. */

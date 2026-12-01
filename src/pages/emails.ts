@@ -273,7 +273,7 @@ export function emailsPageHTML(company: Company) {
         <div class="email-header-meta" id="email-meta"></div>
       </div>
       <div class="main-content" id="main-content">
-        <div class="empty-state">Select an email or compose a new one</div>
+        <div class="empty-state">Select an email</div>
       </div>
     </div>
   </div>
@@ -472,7 +472,7 @@ export function emailsPageHTML(company: Company) {
 
       if (!selectedEmail) {
         header.style.display = 'none';
-        content.innerHTML = '<div class="empty-state">Select an email or compose a new one</div>';
+        content.innerHTML = '<div class="empty-state">Select an email</div>';
         return;
       }
 

@@ -11,7 +11,7 @@ import { paymentsHTML, PAYMENTS_CSS, PAYMENTS_SCRIPT } from "./payments-panel";
 import { usageHTML, USAGE_CSS, USAGE_SCRIPT } from "./usage-panel";
 import { trashBoxHTML, TRASH_CSS, TRASH_SCRIPT } from "./trash-box";
 
-const NEEDS_YOU_EMPTY = `<div class="section needs-you needs-you-empty"><h3>Needs you</h3><div class="section-item pane-empty">Nothing needs you right now. When the AI prepares a post, an email reply or a decision for you, it shows up here.</div></div>`;
+const NEEDS_YOU_EMPTY = `<div class="section needs-you needs-you-empty"><h3>Needs you</h3><div class="section-item pane-empty">Nothing needs you right now.</div></div>`;
 
 /** Top of the middle column: the "Needs you" cards, or a short note when
  *  there are none. The browser's renderNeedsYouBox() gives the same HTML. */

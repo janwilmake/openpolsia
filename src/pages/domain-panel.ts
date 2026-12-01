@@ -296,7 +296,7 @@ export const DOMAIN_PANEL_SCRIPT = `
     var preview = p.env === 'preview', sug = previewSuggestion(p);
     if (preview && !p.formOpen) {
       if (sug) {
-        return '<div class="dp-muted" style="margin-bottom:6px">An address that always shows the latest preview, before you put it live.</div>'
+        return '<div class="dp-muted" style="margin-bottom:6px">Shows the latest preview.</div>'
           + '<button type="button" class="dp-btn dp-btn-ghost" data-dp="suggest"' + (p.busy ? ' disabled' : '') + '>' + (p.busy ? 'Connecting…' : 'Use ' + e(sug.hostname) + (sug.cloudflare ? ' (with Cloudflare)' : '')) + '</button> '
           + '<button type="button" class="dp-link" data-dp="open">Another address</button>' + msg(p);
       }
@@ -305,8 +305,8 @@ export const DOMAIN_PANEL_SCRIPT = `
     return '<div class="dp-form"><input class="dp-input" data-dp-input type="text" inputmode="url" placeholder="' + (preview ? 'preview.mybusiness.com' : 'mybusiness.com') + '" maxlength="253" autocomplete="off" autocapitalize="off" spellcheck="false" aria-label="Your domain" value="' + e(p.typed || '') + '">'
       + '<button type="button" class="dp-btn" data-dp="connect"' + (p.busy ? ' disabled' : '') + '>' + (p.busy ? 'Connecting…' : 'Connect') + '</button></div>'
       + '<div class="dp-muted" style="margin-top:4px">' + (preview
-        ? 'For example preview.mybusiness.com. It shows the latest preview version.'
-        : 'The domain you own, for example mybusiness.com. We set up www.mybusiness.com and mybusiness.com together.')
+        ? 'It shows the latest preview.'
+        : 'With and without www.')
       + (preview ? ' <button type="button" class="dp-link" data-dp="close">Cancel</button>' : '') + '</div>'
       + msg(p);
   }
