@@ -14,7 +14,9 @@
 //
 // CHAT_ITEMS_SCRIPT is plain ES5 for the browser (the dashboard's chat and
 // the Tasks page); it needs renderMarkdown only for text, not for the tool
-// items. scripts/check-dashboard.mjs runs it in Node.
+// items. It also has chatFollower: follow the bottom of the list only while
+// the reader is there, with a "New messages" button otherwise.
+// scripts/check-dashboard.mjs runs it in Node.
 
 export const CHAT_ITEMS_CSS = String.raw`
     .chat-tool {
@@ -71,8 +73,26 @@ export const CHAT_ITEMS_CSS = String.raw`
       color: #333;
     }
     .chat-tool-wait { margin-top: 6px; color: #888; font-style: italic; }
+    /* "New messages": the reader scrolled up while more came in (chatFollower) */
+    .chat-jump {
+      position: absolute;
+      left: 50%;
+      bottom: 12px;
+      transform: translateX(-50%);
+      z-index: 5;
+      border: 1px solid #ccc;
+      background: #fff;
+      color: #111;
+      border-radius: 16px;
+      padding: 5px 12px;
+      font: 13px -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif;
+      cursor: pointer;
+      box-shadow: 0 2px 8px rgba(0, 0, 0, 0.12);
+    }
+    .chat-jump[hidden] { display: none; }
     @media (prefers-color-scheme: dark) {
       .chat-tool { background: #1c1f24; border-color: #333; }
+      .chat-jump { background: #2a2a2a; color: #eee; border-color: #444; }
       .chat-tool > summary { color: #ddd; }
       .chat-tool-body { background: #15171a; border-top-color: #333; }
       .chat-tool-body pre { color: #ccc; }
@@ -87,7 +107,7 @@ export const CHAT_ITEMS_SCRIPT = String.raw`
     /** Whole rows fetched for opened items (the list cuts big inputs and
      *  results: listRow in chat-log.ts). The page sets chatRowsUrl(ids)
      *  and chatOnFull() (paint again). */
-    var CHAT_FULL = {}, CHAT_FULL_LOADING = {};
+    var CHAT_FULL = {}, CHAT_FULL_LOADING = {}, CHAT_FULL_GONE = {};
     var chatRowsUrl = null, chatOnFull = null;
     function chatToolToggle(el) {
       var k = el.getAttribute('data-call');
@@ -97,7 +117,7 @@ export const CHAT_ITEMS_SCRIPT = String.raw`
     }
     function chatLoadFull(ids) {
       var want = [];
-      for (var i = 0; i < ids.length; i++) if (ids[i] && !CHAT_FULL[ids[i]] && !CHAT_FULL_LOADING[ids[i]]) want.push(ids[i]);
+      for (var i = 0; i < ids.length; i++) if (ids[i] && !CHAT_FULL[ids[i]] && !CHAT_FULL_LOADING[ids[i]] && !CHAT_FULL_GONE[ids[i]]) want.push(ids[i]);
       if (!want.length || !chatRowsUrl) return;
       for (var j = 0; j < want.length; j++) CHAT_FULL_LOADING[want[j]] = true;
       var done = function() { for (var k = 0; k < want.length; k++) delete CHAT_FULL_LOADING[want[k]]; };
@@ -106,6 +126,9 @@ export const CHAT_ITEMS_SCRIPT = String.raw`
         .then(function(d) {
           var rows = (d && d.rows) || [];
           for (var k = 0; k < rows.length; k++) CHAT_FULL[rows[k].id] = rows[k].content;
+          // Asked once: a row that didn't come back (deleted, cleared) is
+          // shown as no longer available, never asked for again
+          for (var g = 0; g < want.length; g++) if (!CHAT_FULL[want[g]]) CHAT_FULL_GONE[want[g]] = true;
           done();
           if (chatOnFull) chatOnFull();
         }, done);
@@ -117,6 +140,51 @@ export const CHAT_ITEMS_SCRIPT = String.raw`
       try { var v = JSON.parse(s); return v && typeof v === 'object' ? v : {}; } catch (e) { return {}; }
     }
 
+    /** Follows the bottom of a scrolling list (the chat, a task's log) only
+     *  while the reader is there. A scroll up by the reader stops it, also a
+     *  small one near the bottom; when more comes in then, the button
+     *  (btn, "New messages") shows; scrolling back down to within 80px of
+     *  the bottom, or the button, follows again. Only scrolls right after
+     *  the reader's wheel, touch, key or pointer count, never our own.
+     *  Use: var m = f.mark(); (change the content); f.after(m). */
+    function chatFollower(el, btn, following) {
+      var f = { following: following !== false, last: el.scrollTop, intentAt: 0 };
+      function show(on) { if (btn) btn.hidden = !on; }
+      function intent() { f.intentAt = Date.now(); }
+      f.dist = function() { return el.scrollHeight - el.scrollTop - el.clientHeight; };
+      f.stop = function() { f.following = false; };
+      f.resume = function() { f.following = true; show(false); };
+      f.toBottom = function() { el.scrollTop = el.scrollHeight; f.last = el.scrollTop; };
+      /** The button: down, and follow again */
+      f.jump = function() { f.resume(); f.toBottom(); };
+      /** Not following, no button (another task opened) */
+      f.reset = function(follow) { f.following = !!follow; show(false); f.last = el.scrollTop; };
+      f.mark = function() { return el.scrollHeight; };
+      f.after = function(before) {
+        if (f.following) f.toBottom();
+        else if (el.scrollHeight > before) show(true);
+      };
+      /** Older rows were put above: the rows in view stay in view */
+      f.keep = function(fromBottom) { el.scrollTop = el.scrollHeight - fromBottom; f.last = el.scrollTop; };
+      el.addEventListener('wheel', function(e) { intent(); if (e.deltaY < 0 && el.scrollTop > 0) f.stop(); }, { passive: true });
+      el.addEventListener('touchstart', intent, { passive: true });
+      el.addEventListener('touchmove', intent, { passive: true });
+      el.addEventListener('pointerdown', intent);
+      document.addEventListener('keydown', intent);
+      el.addEventListener('scroll', function() {
+        var top = el.scrollTop;
+        if (Date.now() - f.intentAt < 1000) {
+          // (moved up but now exactly at the bottom: the content got
+          // shorter and the browser moved the view, not the reader)
+          if (top < f.last - 1 && f.dist() > 1) f.stop();
+          else if (f.dist() <= 80) f.resume();
+        }
+        f.last = top;
+      });
+      if (btn) btn.addEventListener('click', f.jump);
+      return f;
+    }
+
     /** Rows (oldest first) as items: {kind:'text', row} or one {kind:'tool'}
      *  per call, with its result when it came. A tool item knows its run
      *  (run_id), its rows, and whether the list cut them (cut). */
@@ -126,10 +194,11 @@ export const CHAT_ITEMS_SCRIPT = String.raw`
         var r = rows[i];
         var full = r.id && CHAT_FULL[r.id];
         var content = full || r.content;
-        var cut = !!r.cut && !full;
+        var cut = !!r.cut && !full && !CHAT_FULL_GONE[r.id];
+        var gone = !!r.cut && !full && !!CHAT_FULL_GONE[r.id];
         if (r.type === 'tool_call') {
           var c = chatParse(content);
-          var it = { kind: 'tool', tool: String(c.tool || ''), input: c.input, callId: c.callId || null, task: r.task_id || null, run: r.run_id || null, rows: r.id ? [r.id] : [], cut: cut, key: String(c.callId || r.id || ('row' + i)), done: false, result: undefined };
+          var it = { kind: 'tool', tool: String(c.tool || ''), input: c.input, callId: c.callId || null, task: r.task_id || null, run: r.run_id || null, rows: r.id ? [r.id] : [], cut: cut, gone: gone, key: String(c.callId || r.id || ('row' + i)), done: false, result: undefined };
           items.push(it);
           open.push(it);
         } else if (r.type === 'tool_result') {
@@ -149,6 +218,7 @@ export const CHAT_ITEMS_SCRIPT = String.raw`
           }
           if (r.id) match.rows.push(r.id);
           if (cut) match.cut = true;
+          if (gone) match.gone = true;
           match.done = true;
           match.result = 'result' in p ? p.result : p;
         } else {
@@ -221,6 +291,7 @@ export const CHAT_ITEMS_SCRIPT = String.raw`
           ? '<div class="chat-tool-part">Result</div><pre>' + chatEsc(chatPretty(it.result)) + '</pre>'
           : '<div class="chat-tool-wait">' + (state === 'pending' ? 'Waiting for the result…' : 'No result: the run stopped before this step finished.') + '</div>');
       if (it.cut) body += '<div class="chat-tool-wait">Loading all of it\u2026</div>';
+      else if (it.gone) body += '<div class="chat-tool-wait">The rest is no longer available.</div>';
       return '<details class="chat-tool chat-tool-' + state + '" data-call="' + chatEsc(it.key) + '"' + (it.cut && it.rows && it.rows.length ? ' data-rows="' + chatEsc(it.rows.join(',')) + '"' : '')
         + (CHAT_TOOL_OPEN[it.key] ? ' open' : '') + ' ontoggle="chatToolToggle(this)">'
         + '<summary><span class="chat-tool-state">' + icon + '</span><span class="chat-tool-label">' + chatEsc(chatToolLabel(it.tool, it.input)) + '</span>'

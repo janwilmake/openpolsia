@@ -34,6 +34,9 @@
 //   after its cursor; rows cut in the list are fetched when opened; a call
 //   waits (spinner) only while its own run runs; no second message while a
 //   turn runs.
+// - Scrolling (chatFollower, dashboard chat and Tasks page): the bottom is
+//   followed only while the reader is there; a scroll up stops it and new
+//   content shows "New messages"; older rows keep the view in place.
 import { build } from "esbuild";
 import { mkdtempSync, writeFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -910,6 +913,97 @@ const row = (id, type, content, extra) => ({ id, role: type === "user" ? "user" 
   delete chat.open[pend.key];
 }
 {
+  // Scrolling (chatFollower): follow the bottom only while the reader is
+  // there; a scroll up stops it, more content then shows "New messages"
+  const follower = new Function("document", `${m.CHAT_ITEMS_SCRIPT}
+    return chatFollower;`)({ addEventListener() {} });
+  const fakeList = () => {
+    const ls = {};
+    let top = 0;
+    return {
+      scrollHeight: 1000,
+      clientHeight: 400,
+      get scrollTop() { return top; },
+      set scrollTop(v) { top = Math.max(0, Math.min(v, this.scrollHeight - this.clientHeight)); },
+      addEventListener: (type, fn) => { ls[type] = fn; },
+      fire: (type, e) => ls[type] && ls[type](e || {})
+    };
+  };
+  const el = fakeList();
+  const btn = { hidden: true, addEventListener(type, fn) { this.click = fn; } };
+  const f = follower(el, btn, true);
+  let mk = f.mark();
+  el.scrollHeight = 1100;
+  f.after(mk);
+  check("scrolling: while following, new text keeps the bottom in view", el.scrollTop === 700 && btn.hidden);
+  // The reader scrolls up only 30px (still within 80px of the bottom)
+  el.fire("wheel", { deltaY: -30 });
+  el.scrollTop = 670;
+  el.fire("scroll");
+  mk = f.mark();
+  el.scrollHeight = 1300;
+  f.after(mk);
+  check("scrolling: after the reader scrolls up (even a little), streaming text doesn't pull them down", !f.following && el.scrollTop === 670);
+  check("scrolling: and a \"New messages\" button shows", btn.hidden === false);
+  // Our own scrolling (no wheel, touch, key or pointer) never resumes following
+  el.scrollTop = 900;
+  el.fire("scroll");
+  el.scrollTop = 670;
+  el.fire("scroll");
+  check("scrolling: scroll events without the reader don't change who leads", !f.following);
+  // Back down to within 80px of the bottom: follows again
+  el.fire("pointerdown");
+  el.scrollTop = el.scrollHeight - el.clientHeight - 50;
+  el.fire("scroll");
+  check("scrolling: back near the bottom, it follows again and the button goes", f.following && btn.hidden);
+  f.stop();
+  btn.hidden = false;
+  btn.click();
+  check("scrolling: the button jumps down and follows again", f.following && btn.hidden && el.scrollTop === el.scrollHeight - el.clientHeight);
+  // Older rows put above: the rows in view stay in view
+  f.stop();
+  el.scrollTop = 300;
+  const fromBottom = el.scrollHeight - el.scrollTop;
+  el.scrollHeight += 500;
+  f.keep(fromBottom);
+  check("scrolling: loading older rows keeps the same rows in view", el.scrollTop === 800 && !f.following);
+  const short = fakeList();
+  short.scrollHeight = 300;
+  const g = follower(short, null, true);
+  short.fire("wheel", { deltaY: -40 });
+  check("scrolling: a wheel up on a list that doesn't scroll keeps following", g.following);
+  // The content gets shorter (the stored reply replaces the streamed one)
+  // right after the reader scrolled down: the browser moves the view up to
+  // the new bottom, which isn't the reader scrolling up
+  const sh = fakeList();
+  const h = follower(sh, null, true);
+  h.toBottom();
+  sh.fire("wheel", { deltaY: 40 });
+  sh.scrollHeight = 900;
+  sh.scrollTop = sh.scrollTop;
+  sh.fire("scroll");
+  check("scrolling: a view moved up only because the content got shorter keeps following", h.following && sh.scrollTop === 500);
+}
+{
+  // A row /chat/rows doesn't return: asked once, then "no longer available"
+  const fetched = [];
+  const gone = new Function("fetch", `${m.CHAT_ITEMS_SCRIPT}
+    chatRowsUrl = function(ids) { return '/rows?ids=' + ids.join(','); };
+    var painted = 0;
+    chatOnFull = function() { painted++; };
+    var rows = [{ id: "c1", type: "tool_call", content: JSON.stringify({ tool: "writeFile", input: { cut: true, start: "x" }, callId: "w1" }), cut: true }];
+    return { load: function() { chatLoadFull(["c1"]); }, html: function() { return chatToolHTML(chatItems(rows)[0], false); }, painted: function() { return painted; } };`)(
+    (url) => { fetched.push(url); return Promise.resolve({ json: () => Promise.resolve({ rows: [] }) }); }
+  );
+  gone.load();
+  await new Promise((r) => setTimeout(r, 10));
+  gone.load();
+  await new Promise((r) => setTimeout(r, 10));
+  const gh = gone.html();
+  check("opened item: a row that didn't come back is asked for once, then shown as no longer available",
+    fetched.length === 1 && gone.painted() === 1 && gh.includes("no longer available") && !gh.includes("data-rows") && !gh.includes("Loading all of it"), { fetched, gh });
+}
+{
   // Rows the list cut (listRow, chat-log.ts): a preview, and the item
   // fetches its whole rows when it is opened
   const cutRows = [
@@ -982,9 +1076,18 @@ const row = (id, type, content, extra) => ({ id, role: type === "user" ? "user" 
   check("dashboard: a reconnect of the update stream loads the chat again", /addEventListener\('connected'[\s\S]{0,300}loadChat\(\)/.test(dash));
   check("dashboard: a running turn is followed (its text so far; new rows when the cursor moved)", dash.includes("data.last !== chatLastMark") && dash.includes("chatApi('/streaming')"));
   check("dashboard: only rows after the cursor are loaded again, merged by id", dash.includes("chatApi('?after=' + encodeURIComponent(chatLastMark))") && dash.includes("function chatMerge("));
-  check("dashboard: the newest page first, older rows when scrolled to the top", dash.includes("chatApi('?limit=150')") && dash.includes("&before=") && dash.includes("loadOlderChat()") && dash.includes("Earlier messages"));
+  check("dashboard: the newest page first, older rows when scrolled to the top (by time and id)", dash.includes("chatApi('?limit=150')") && dash.includes("&before=") && dash.includes("&beforeId=") && dash.includes("loadOlderChat()") && dash.includes("Earlier messages"));
   check("dashboard: a cleared chat loads again from scratch", dash.includes("loadChat(!!data.reset)"));
   check("dashboard: a call waits only while its own run runs", dash.includes("chatToolHTML(it, !!it.run && chatRuns.indexOf(it.run) >= 0)"));
+  check(
+    "dashboard: the chat follows the bottom only through chatFollower, with a New messages button",
+    dash.includes("chatFollow = chatFollower(chatScroller, document.getElementById('chat-jump'), true)") && dash.includes('id="chat-jump" hidden') && dash.includes("New messages") &&
+      !/scrollTop = el\.scrollHeight/.test(dash.replace(/function chatFollower[\s\S]*?return f;\s*\}/, "")) && dash.includes("chatFollow.keep(fromBottom)") && dash.includes("chatFollow.after(mark)")
+  );
+  check(
+    "tasks page: the log follows the bottom only through chatFollower, with a button",
+    tasksPage.includes("chatFollower(document.getElementById('main-content'), document.getElementById('task-jump'), false)") && tasksPage.includes('id="task-jump" hidden') && tasksPage.includes("taskFollow.after(mark)")
+  );
   check("dashboard: while a turn runs, a new message isn't sent (a note says why, the text stays)", dash.includes('id="chat-note"') && /if \(chatRunningNow\) \{\s*chatNote\(/.test(dash) && dash.includes("input.value = text"));
   check("tasks page: opened items fetch their whole rows; a call waits only in the run going on", tasksPage.includes("chatRowsUrl = function") && tasksPage.includes("it.run === last") && tasksPage.indexOf("function chatItems(") < tasksPage.indexOf("chatRowsUrl = function"));
   check("dashboard: a broken stream ends the send and loads the stored chat", /reader\.read\(\)\.then\([\s\S]*?\}, done\)/.test(dash));

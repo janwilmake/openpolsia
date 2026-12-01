@@ -72,7 +72,7 @@ import { addressIn } from "./mail";
 import { appTools, APP_WRITE_TOOLS, MAIN_APP, type CompanyApps } from "./apps";
 import { generateImage, imageSummary, isImageTitle, publicUrl, MONTHLY_IMAGE_LIMIT } from "./images";
 import { repoTools, reposPromptSection, redactSecrets, REPO_WRITE_TOOLS } from "./repos";
-import { chatAt, chatRunWriter, toolErrorResult } from "./chat-log";
+import { chatAt, chatRunWriter, toolErrorResult, TURN_MAX_MS } from "./chat-log";
 
 export interface OperatorContext {
   sql: any;
@@ -1116,11 +1116,16 @@ export function errorTurn(sql: OperatorContext["sql"], runId?: string): { respon
 export function runOperator(
   ctx: OperatorContext,
   messages: Array<{ role: "user" | "assistant"; content: string }>,
-  /** model: replaces the Anthropic model (the checks use a mock) */
-  opts: { model?: LanguageModel; runId?: string } = {}
+  /** model: replaces the Anthropic model (the checks use a mock);
+   *  maxMs: the turn's time limit (TURN_MAX_MS), graceMs: how long after it
+   *  the turn is ended even when the stream doesn't stop */
+  opts: { model?: LanguageModel; runId?: string; maxMs?: number; graceMs?: number } = {}
 ): { response: Response; reply: Promise<string> } {
   const sql = ctx.sql;
   const model = modelFor(ctx);
+  const maxMs = opts.maxMs ?? TURN_MAX_MS;
+  // A turn that takes too long is stopped (so the chat isn't blocked)
+  const abort = new AbortController();
   let result: ReturnType<typeof streamText>;
   try {
     const anthropic = createAnthropic({ apiKey: ctx.anthropicApiKey });
@@ -1133,6 +1138,7 @@ export function runOperator(
       messages,
       tools,
       stopWhen: stepCountIs(10),
+      abortSignal: abort.signal,
       onFinish: async (event) => {
         // Free plan: a chat reply that changed something costs 1 credit
         if (ctx.chatChargesCredit && ctx.onTaskCreditUsed) {
@@ -1179,8 +1185,45 @@ export function runOperator(
         console.error("operator chat stream error", errText.slice(0, 500));
         await recordFailure(ctx.db, ctx.companyId, "chat_failed", errText);
       };
+      // Ends the turn once: the founder always gets an answer (the error
+      // text when the run failed, at once or after a tool call or some
+      // text), no placeholder is left, the dashboard is told
+      let ended = false;
+      const end = () => {
+        if (ended) return;
+        ended = true;
+        clearTimeout(stopTimer);
+        clearTimeout(endTimer);
+        try {
+          if (failed) {
+            log.closeText(false);
+            send(JSON.stringify({ t: "d", v: (log.text ? "\n\n" : "") + CHAT_ERROR_TEXT }));
+            log.textDelta(CHAT_ERROR_TEXT);
+          }
+          log.finish();
+        } catch (e) {
+          console.error("operator chat: storing the end failed", String((e as any)?.message ?? e).slice(0, 300));
+        }
+        if (log.errors.length) console.error("operator chat: rows not stored", log.errors.length, log.errors[0]);
+        resolveReply(log.text);
+        ctx.onDataChange?.("chat");
+        if (clientConnected) {
+          try {
+            controller.close();
+          } catch {}
+        }
+      };
+      // Past the limit the model stream is stopped; if it still doesn't end
+      // (a tool that never returns), the turn is ended anyway
+      const stopTimer = setTimeout(() => abort.abort(new Error("The chat turn took too long")), maxMs);
+      const endTimer = setTimeout(() => {
+        if (ended) return;
+        void fail("chat turn past its time limit");
+        end();
+      }, maxMs + (opts.graceMs ?? 60 * 1000));
       try {
         for await (const event of result.fullStream) {
+          if (ended) break;
           if (event.type === "text-delta") {
             log.textDelta(event.text);
             send(JSON.stringify({ t: "d", v: event.text }));
@@ -1198,32 +1241,14 @@ export function runOperator(
             await recordAiUsage(ctx.db, ctx.companyId, "chat", model, event.totalUsage);
           } else if (event.type === "error") {
             await fail(String((event as any).error?.message ?? (event as any).error) + " " + String((event as any).error?.responseBody ?? ""));
+          } else if (event.type === "abort") {
+            await fail("chat turn stopped: past its time limit");
           }
         }
       } catch (e) {
         await fail(String((e as any)?.message ?? e));
       } finally {
-        // The founder always gets an answer: the error text when the run
-        // failed (at once, or after a tool call or some text)
-        try {
-          if (failed) {
-            log.closeText(false);
-            send(JSON.stringify({ t: "d", v: (log.text ? "\n\n" : "") + CHAT_ERROR_TEXT }));
-            log.textDelta(CHAT_ERROR_TEXT);
-          }
-          log.finish();
-        } catch (e) {
-          console.error("operator chat: storing the end failed", String((e as any)?.message ?? e).slice(0, 300));
-        }
-        if (log.errors.length) console.error("operator chat: rows not stored", log.errors.length, log.errors[0]);
-        resolveReply(log.text);
-        // Tell the dashboard (other tabs, a reload) the turn is stored
-        ctx.onDataChange?.("chat");
-        if (clientConnected) {
-          try {
-            controller.close();
-          } catch {}
-        }
+        end();
       }
     }
   });

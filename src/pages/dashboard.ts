@@ -178,7 +178,10 @@ export function dashboardHTML(
       <span>Chat</span>
       <button class="chat-close" onclick="toggleChat()" aria-label="Close chat">&times;</button>
     </div>
-    <div class="chat-messages" id="chat-messages"></div>
+    <div class="chat-scroll">
+      <div class="chat-messages" id="chat-messages"></div>
+      <button type="button" class="chat-jump" id="chat-jump" hidden>↓ New messages</button>
+    </div>
     ${selectedInactive ? `
     <div class="chat-input-area">
       <div class="chat-inactive">This company is inactive, so the chat is off. <button type="button" class="link-btn" onclick="openActivateModal()">Make it active</button> or <button type="button" class="link-btn" onclick="openBillingModal()">add a company to your plan</button>.</div>
@@ -476,8 +479,10 @@ export function dashboardHTML(
       padding: 0 4px;
     }
     .chat-close:hover { color: #111; }
+    .chat-scroll { position: relative; flex: 1; min-height: 0; display: flex; flex-direction: column; }
     .chat-messages {
       flex: 1;
+      min-height: 0;
       overflow-y: auto;
       padding: 20px 24px;
     }
@@ -776,8 +781,7 @@ ${activateModal}
       if (isOpen) {
         var input = document.getElementById('chat-input');
         if (input) input.focus();
-        var el = document.getElementById('chat-messages');
-        if (el) el.scrollTop = el.scrollHeight;
+        if (chatFollow) chatFollow.jump();
       }
     }
     document.addEventListener('keydown', function(e) {
@@ -968,7 +972,8 @@ ${CHAT_ITEMS_SCRIPT}
     var chatStreamingText = '';
     var chatLoadingOlder = false;
     var chatPollTimer = null;
-    var chatPainted = false;
+    // Follows the bottom only while the founder is there (chatFollower)
+    var chatFollow = null;
 
     function chatApi(q) { return '/api/company/' + COMPANY_ID + '/chat' + (q || ''); }
     chatRowsUrl = function(ids) { return chatApi('/rows?ids=' + ids.map(encodeURIComponent).join(',')); };
@@ -1011,7 +1016,8 @@ ${CHAT_ITEMS_SCRIPT}
     function loadOlderChat() {
       if (!chatMore || chatLoadingOlder || !chatRows.length || isSending) return;
       chatLoadingOlder = true;
-      fetch(chatApi('?limit=150&before=' + encodeURIComponent(chatRows[0].created_at)), { credentials: 'include' })
+      // (rows of an old run can share a time: the id breaks the tie)
+      fetch(chatApi('?limit=150&before=' + encodeURIComponent(chatRows[0].created_at) + '&beforeId=' + encodeURIComponent(chatRows[0].id)), { credentials: 'include' })
         .then(function(r) { return r.json(); })
         .then(function(data) {
           chatLoadingOlder = false;
@@ -1022,7 +1028,7 @@ ${CHAT_ITEMS_SCRIPT}
           var el = document.getElementById('chat-messages');
           var fromBottom = el ? el.scrollHeight - el.scrollTop : 0;
           renderChat(true);
-          if (el) el.scrollTop = el.scrollHeight - fromBottom;
+          if (chatFollow) chatFollow.keep(fromBottom);
         }, function() { chatLoadingOlder = false; });
     }
 
@@ -1058,14 +1064,11 @@ ${CHAT_ITEMS_SCRIPT}
     function showStreamingBubble(text) {
       var el = document.getElementById('chat-messages');
       if (!el) return;
-      var atBottom = chatAtBottom(el);
+      var mark = chatFollow ? chatFollow.mark() : 0;
       var bubble = document.getElementById('streaming-bubble');
       if (bubble) bubble.outerHTML = streamingBubbleHTML(text);
       else el.insertAdjacentHTML('beforeend', streamingBubbleHTML(text));
-      if (atBottom) el.scrollTop = el.scrollHeight;
-    }
-    function chatAtBottom(el) {
-      return !chatPainted || el.scrollHeight - el.scrollTop - el.clientHeight < 80;
+      if (chatFollow) chatFollow.after(mark);
     }
 
     function chatTextHTML(m) {
@@ -1078,11 +1081,12 @@ ${CHAT_ITEMS_SCRIPT}
     }
 
     /** The loaded rows. A call without a result waits (spinner) only while
-     *  its own run is running. keepScroll: don't jump to the bottom. */
+     *  its own run is running. Follows the bottom only while the founder is
+     *  there; keepScroll: leave the scroll alone (older rows, an opened item). */
     function renderChat(keepScroll) {
       var el = document.getElementById('chat-messages');
       if (!el) return;
-      var atBottom = chatAtBottom(el);
+      var mark = chatFollow ? chatFollow.mark() : 0;
       var items = chatItems(chatRows);
       var html = chatMore ? '<div class="chat-more"><button type="button" class="link-btn" onclick="loadOlderChat()">Earlier messages</button></div>' : '';
       var shown = false;
@@ -1099,8 +1103,7 @@ ${CHAT_ITEMS_SCRIPT}
       }
       if (chatRunningNow) { html += streamingBubbleHTML(chatStreamingText); shown = true; }
       el.innerHTML = shown || chatMore ? html : '<div style="color:#999;font-size:14px;padding:8px 0">No messages yet</div>';
-      if (atBottom && !keepScroll) el.scrollTop = el.scrollHeight;
-      chatPainted = true;
+      if (chatFollow && !keepScroll) chatFollow.after(mark);
     }
 
     /** A short line above the input (e.g. the AI is still answering) */
@@ -1146,7 +1149,7 @@ ${CHAT_ITEMS_SCRIPT}
       assistantDiv.innerHTML = '<div class="chat-role">assistant</div><div class="chat-text chat-streaming"></div>';
       el.appendChild(assistantDiv);
       var textEl = assistantDiv.querySelector('.chat-text');
-      el.scrollTop = el.scrollHeight;
+      if (chatFollow) chatFollow.jump();
 
       // The stream ended (or broke off): the stored chat is the truth. A
       // turn that still runs on the server is then followed by polling.
@@ -1245,9 +1248,9 @@ ${CHAT_ITEMS_SCRIPT}
               else if (ev.t === 'c') addCall(ev);
               else if (ev.t === 'r') addResult(ev);
             }
-            var atBottom = chatAtBottom(el);
+            var mark = chatFollow ? chatFollow.mark() : 0;
             textEl.innerHTML = renderBlocks();
-            if (atBottom) el.scrollTop = el.scrollHeight;
+            if (chatFollow) chatFollow.after(mark);
             read();
           }, done);
         }
@@ -1364,8 +1367,9 @@ ${SIDE_PANEL_SCRIPT}
     mountAnalyticsPanels(document.getElementById('cards-box'));
     appsPollDomains();
     appsCfNotice();
-    loadChat();
     var chatScroller = document.getElementById('chat-messages');
+    if (chatScroller) chatFollow = chatFollower(chatScroller, document.getElementById('chat-jump'), true);
+    loadChat();
     if (chatScroller) chatScroller.addEventListener('scroll', function() { if (chatScroller.scrollTop < 60) loadOlderChat(); });
     connectSSE();
   </script>

@@ -1,7 +1,11 @@
 import { DurableObject } from "cloudflare:workers";
 import type { Env } from "./types";
 import { runOperator, executeOperatorTask, errorTurn, type OperatorContext, PAID_MODEL, FREE_MODEL } from "./llm-operator";
-import { CHAT_INDEX_SQL, ChatTurnLock, chatAt, chatLast, chatPage, listRow, runningRuns } from "./chat-log";
+import { CHAT_INDEX_SQL, ChatTurnLock, chatRowsById, TURN_LOCK_MS, chatAt, chatLast, chatPage, listRow, runningRuns, settleRunning } from "./chat-log";
+
+/** An email from the founder to the company (inbound-mail.ts) */
+type FounderEmail = { content: string; subject: string; messageId?: string; references?: string; inactive?: boolean };
+type QueuedFounderEmail = { id: string; runId: string; b: FounderEmail; tries: number };
 
 const CHAT_BUSY_TEXT = "I'm still answering your last message. Send this one when I'm done.";
 import { recordFailure, recordTaskEvent } from "./metrics";
@@ -494,10 +498,9 @@ export class CompanyDO extends DurableObject<Env> {
     );
     // A chat turn cut off by the restart: its text so far stays, an empty
     // placeholder goes
-    sql.exec("DELETE FROM chat_message WHERE type = 'streaming' AND TRIM(content) = ''");
-    for (const r of [...sql.exec("SELECT id FROM chat_message WHERE type = 'streaming'")] as any[]) {
-      sql.exec("UPDATE chat_message SET type = 'message', created_at = ? WHERE id = ?", chatAt(sql), r.id);
-    }
+    settleRunning(sql);
+    // Founder emails that were waiting when the object stopped
+    if (((await this.ctx.storage.get("founderEmailQueue")) as unknown[] | undefined)?.length) this.ctx.waitUntil(this.drainFounderEmails());
 
     this.initialized = true;
     await this.scheduleDueAlarm();
@@ -524,6 +527,7 @@ export class CompanyDO extends DurableObject<Env> {
     }
     // ... or for the next cron of an app, when that comes first (not inside
     // the alarm handler, which sets it after the due crons ran)
+    await this.keepFounderEmailAlarm();
     if (this.inAlarm) return;
     const cron = earlierAlarm(await this.ctx.storage.getAlarm(), this.apps.nextCronAt());
     if (cron !== null) await this.ctx.storage.setAlarm(cron);
@@ -1163,18 +1167,19 @@ export class CompanyDO extends DurableObject<Env> {
     // its text so far
     if (url.pathname === "/chat" && request.method === "GET") {
       return Response.json(
-        chatPage(sql, { after: url.searchParams.get("after"), before: url.searchParams.get("before"), limit: Number(url.searchParams.get("limit")) || undefined })
+        chatPage(sql, {
+          after: url.searchParams.get("after"),
+          before: url.searchParams.get("before"),
+          beforeId: url.searchParams.get("beforeId"),
+          limit: Number(url.searchParams.get("limit")) || undefined
+        })
       );
     }
 
     // GET /chat/rows?ids=a,b — whole rows (a tool item opened on the
-    // dashboard or the Tasks page), at most 10
+    // dashboard or the Tasks page), at most 10, only rows the chat shows
     if (url.pathname === "/chat/rows" && request.method === "GET") {
-      const ids = String(url.searchParams.get("ids") || "").split(",").filter(Boolean).slice(0, 10);
-      const rows = ids.length
-        ? [...sql.exec(`SELECT id, type, content FROM chat_message WHERE id IN (${ids.map(() => "?").join(",")})`, ...ids)]
-        : [];
-      return Response.json({ rows });
+      return Response.json({ rows: chatRowsById(sql, String(url.searchParams.get("ids") || "").split(",")) });
     }
 
     // GET /chat/streaming — polled while a turn runs: the text part being
@@ -1240,12 +1245,18 @@ export class CompanyDO extends DurableObject<Env> {
       const b = await request.json<{ content: string; subject: string; messageId?: string; references?: string; inactive?: boolean; background?: boolean }>();
       // From Resend's webhook: taken now, run here in the background (the
       // webhook answers right away; the reply goes out by email when done)
+      // Queued in storage first: a restart (or eviction while it waits for
+      // a running turn) still answers it (drainFounderEmails)
+      const id = await this.queueFounderEmail(b);
       if (b.background) {
-        this.ctx.waitUntil(this.founderEmailTurn(b).catch((e) => console.error("founder email turn failed", String(e).slice(0, 200))));
+        this.ctx.waitUntil(this.drainFounderEmails());
         return Response.json({ ok: true, queued: true }, { status: 202 });
       }
       // Awaited, so the inbound email request keeps the object alive
-      return Response.json(await this.founderEmailTurn(b));
+      await this.drainFounderEmails();
+      const out = this.founderEmailResults.get(id) ?? { ok: true, queued: true };
+      this.founderEmailResults.delete(id);
+      return Response.json(out);
     }
 
     // GET /emails — list all emails
@@ -1349,10 +1360,28 @@ export class CompanyDO extends DurableObject<Env> {
   private async chatTurn(
     content: string,
     meta: { companyId: string; companySlug: string; companyName: string; userEmail?: string; userName?: string; companyUserId: string },
-    source?: "email"
+    source?: "email",
+    /** An email's turn: its id (from the email queue), so a retry after a
+     *  restart doesn't store the message twice */
+    givenRunId?: string
   ): Promise<{ response: Response; reply: Promise<string>; busy?: true }> {
     const sql = this.ctx.storage.sql;
-    const release = source === "email" ? await this.chatLock.take(10 * 60 * 1000) : this.chatLock.tryTake();
+    const runId = givenRunId || crypto.randomUUID();
+    const storeMessage = () => {
+      const has = [...sql.exec("SELECT 1 FROM chat_message WHERE run_id = ? AND role = 'user' LIMIT 1", runId)].length > 0;
+      if (!has) {
+        sql.exec(
+          "INSERT INTO chat_message (id, role, content, source, run_id, created_at) VALUES (?, ?, ?, ?, ?, ?)",
+          crypto.randomUUID(), "user", content, source || null, runId, chatAt(sql)
+        );
+      }
+    };
+    // An email is in the chat at once, also while it waits for a turn
+    if (source === "email") {
+      storeMessage();
+      this.notifySSE("update", { type: "chat" });
+    }
+    const release = source === "email" ? await this.chatLock.take(TURN_LOCK_MS) : this.chatLock.tryTake();
     if (!release) {
       return {
         busy: true,
@@ -1360,12 +1389,8 @@ export class CompanyDO extends DurableObject<Env> {
         reply: Promise.resolve("")
       };
     }
-    const runId = crypto.randomUUID();
     try {
-      sql.exec(
-        "INSERT INTO chat_message (id, role, content, source, run_id, created_at) VALUES (?, ?, ?, ?, ?, ?)",
-        crypto.randomUUID(), "user", content, source || null, runId, chatAt(sql)
-      );
+      storeMessage();
       const turn = await this.startChatTurn(meta, runId);
       turn.reply.then(release, release);
       return turn;
@@ -1378,7 +1403,12 @@ export class CompanyDO extends DurableObject<Env> {
       return out;
     }
   }
-  private chatLock = new ChatTurnLock();
+  private chatLock = new ChatTurnLock(TURN_LOCK_MS, () => {
+    // A turn past its limit (it hung): its placeholder ends, so the chat
+    // isn't shown as busy
+    settleRunning(this.ctx.storage.sql);
+    this.notifySSE("update", { type: "chat" });
+  });
 
   /** The AI's side of a chat turn (chatTurn stored the message). */
   private async startChatTurn(
@@ -1509,11 +1539,57 @@ export class CompanyDO extends DurableObject<Env> {
     }
   }
 
+  /** The founder's emails waiting for their turn (storage
+   *  "founderEmailQueue"): each answered once, in order, also after a
+   *  restart (ensureInit and the alarm start the queue again; the alarm
+   *  comes back within 2 minutes while it isn't empty). An email whose turn
+   *  was cut off is tried 3 times at most. */
+  private async queueFounderEmail(b: FounderEmail): Promise<string> {
+    const q = ((await this.ctx.storage.get("founderEmailQueue")) as QueuedFounderEmail[] | undefined) || [];
+    const item: QueuedFounderEmail = { id: crypto.randomUUID(), runId: crypto.randomUUID(), b, tries: 0 };
+    q.push(item);
+    await this.ctx.storage.put("founderEmailQueue", q);
+    await this.keepFounderEmailAlarm();
+    return item.id;
+  }
+  private founderEmailResults = new Map<string, { ok: boolean; emailed?: boolean; error?: string }>();
+  private founderEmailDraining: Promise<void> | null = null;
+  private drainFounderEmails(): Promise<void> {
+    if (this.founderEmailDraining) return this.founderEmailDraining;
+    this.founderEmailDraining = (async () => {
+      try {
+        for (;;) {
+          const q = ((await this.ctx.storage.get("founderEmailQueue")) as QueuedFounderEmail[] | undefined) || [];
+          const item = q[0];
+          if (!item) break;
+          item.tries = (item.tries || 0) + 1;
+          await this.ctx.storage.put("founderEmailQueue", q);
+          const out = item.tries > 3 ? { ok: false, error: "gave up after 3 tries" } : await this.founderEmailTurn(item.b, item.runId);
+          this.founderEmailResults.set(item.id, out);
+          const now = ((await this.ctx.storage.get("founderEmailQueue")) as QueuedFounderEmail[] | undefined) || [];
+          await this.ctx.storage.put("founderEmailQueue", now.filter((x) => x.id !== item.id));
+        }
+      } catch (e) {
+        console.error("founder email queue failed", String((e as any)?.message ?? e).slice(0, 200));
+      } finally {
+        this.founderEmailDraining = null;
+      }
+    })();
+    return this.founderEmailDraining;
+  }
+  /** While emails wait: an alarm within 2 minutes (wakes an evicted object). */
+  private async keepFounderEmailAlarm() {
+    const q = (await this.ctx.storage.get("founderEmailQueue")) as QueuedFounderEmail[] | undefined;
+    if (!q || !q.length) return;
+    const at = earlierAlarm(await this.ctx.storage.getAlarm(), Date.now() + 2 * 60 * 1000);
+    if (at !== null) await this.ctx.storage.setAlarm(at);
+  }
+
   /** The founder emailed the company: run it as a chat turn (no browser
    *  reads the stream, so read it here), then email the reply back in the
    *  same thread. The reply stays in the chat even when the email can't go
    *  out (daily limit). */
-  private async founderEmailTurn(b: { content: string; subject: string; messageId?: string; references?: string; inactive?: boolean }): Promise<{ ok: boolean; emailed?: boolean; error?: string }> {
+  private async founderEmailTurn(b: FounderEmail, runId: string): Promise<{ ok: boolean; emailed?: boolean; error?: string }> {
     const sql = this.ctx.storage.sql;
     try {
       const companyId = ((await this.ctx.storage.get("companyId")) as string) || "";
@@ -1532,14 +1608,16 @@ export class CompanyDO extends DurableObject<Env> {
       if (b.inactive) {
         // No AI call for an inactive company: a short fixed reply
         reply = "This company is inactive, so I can't work on it right now. Its website and apps stay online. Make it active on your dashboard (or add a company to your plan) and I'll pick up from there.";
-        sql.exec(
-          "INSERT INTO chat_message (id, role, content, source, created_at) VALUES (?, 'user', ?, 'email', ?)",
-          crypto.randomUUID(), content, chatAt(sql)
-        );
-        sql.exec(
-          "INSERT INTO chat_message (id, role, content, created_at) VALUES (?, 'assistant', ?, ?)",
-          crypto.randomUUID(), reply, chatAt(sql)
-        );
+        if (![...sql.exec("SELECT 1 FROM chat_message WHERE run_id = ? LIMIT 1", runId)].length) {
+          sql.exec(
+            "INSERT INTO chat_message (id, role, content, source, run_id, created_at) VALUES (?, 'user', ?, 'email', ?, ?)",
+            crypto.randomUUID(), content, runId, chatAt(sql)
+          );
+          sql.exec(
+            "INSERT INTO chat_message (id, role, content, run_id, created_at) VALUES (?, 'assistant', ?, ?, ?)",
+            crypto.randomUUID(), reply, runId, chatAt(sql)
+          );
+        }
         this.notifySSE("update", { type: "chat" });
       } else {
         const turn = await this.chatTurn(
@@ -1552,7 +1630,8 @@ export class CompanyDO extends DurableObject<Env> {
             userName: company.user_name || undefined,
             companyUserId: company.user_id
           },
-          "email"
+          "email",
+          runId
         );
         // No browser reads this stream: read it to the end, then take the
         // reply as saved in the chat (every text part of the turn)
@@ -1742,6 +1821,8 @@ export class CompanyDO extends DurableObject<Env> {
       getAlarm: () => this.ctx.storage.getAlarm(),
       setAlarm: (at) => this.ctx.storage.setAlarm(at)
     });
+    // Founder emails still waiting: their alarm comes back
+    await this.keepFounderEmailAlarm();
     // The apps' usage to D1 and back (at most every few minutes)
     this.ctx.waitUntil(this.apps.mirrorUsageNow().catch((e) => console.error("usage mirror failed", String(e).slice(0, 200))));
     // Objects still to stop after the budget was reached (in batches)

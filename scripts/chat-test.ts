@@ -24,12 +24,15 @@
 //   rows cut in the list; one order across writers (M1, L9)
 // - support turns stored in order with call ids; the task log of the last
 //   run, paired by call id (L5, L6)
+// - paging over rows that share a timestamp; a placeholder past the turn
+//   limit isn't running and is ended; a model stream that never ends is
+//   stopped; rows by id are only rows the chat shows
 // Runs with Node's SQLite standing in for D1 and the Durable Object's SQL,
 // and a mock language model (ai/test).
 import { DatabaseSync } from "node:sqlite";
 import { MockLanguageModelV3 } from "ai/test";
 import { runOperator, executeOperatorTask, errorTurn, type OperatorContext } from "../src/llm-operator";
-import { chatAt, chatPage, chatRunWriter, ChatTurnLock, listRow, runningRuns, LIST_VALUE_MAX, STORED_MAX } from "../src/chat-log";
+import { chatAt, chatPage, chatRowsById, chatRunWriter, ChatTurnLock, listRow, runningRuns, settleRunning, LIST_VALUE_MAX, STORED_MAX, TURN_LOCK_MS } from "../src/chat-log";
 import { buildChatHistory, storeAdminTurn, taskLog } from "../src/admin-run";
 import { CARD_TABLE_SQL } from "../src/cards";
 import { REPO_TABLE_SQL } from "../src/repos";
@@ -404,6 +407,74 @@ async function main() {
     ok(!JSON.stringify(log).includes("callId"), "task log: the admin API's shape is unchanged");
   }
 
+
+  console.log("review fixes: tied rows, hung turns, rows by id");
+  {
+    // An old task run stored 6 rows with one timestamp: paging across them
+    // loses none and repeats none
+    const co = companySql();
+    co.sql.exec("INSERT INTO chat_message (id, role, content, created_at) VALUES ('a0', 'user', 'before', '2026-01-01T00:00:00.000Z')");
+    for (let i = 1; i <= 6; i++) co.sql.exec("INSERT INTO chat_message (id, role, content, task_id, created_at) VALUES (?, 'assistant', ?, 't1', '2026-01-01T00:00:01.000Z')", "t" + i, "part " + i);
+    co.sql.exec("INSERT INTO chat_message (id, role, content, created_at) VALUES ('z9', 'user', 'after', '2026-01-01T00:00:02.000Z')");
+    const seen: string[] = [];
+    let page = chatPage(co.sql, { limit: 4 });
+    seen.unshift(...page.messages.map((r: any) => r.id));
+    while (page.more) {
+      const first = page.messages[0] as any;
+      page = chatPage(co.sql, { before: first.created_at, beforeId: first.id, limit: 4 });
+      seen.unshift(...page.messages.map((r: any) => r.id));
+    }
+    ok(eq(seen, ["a0", "t1", "t2", "t3", "t4", "t5", "t6", "z9"]), "paging over 6 rows with one timestamp: every row once, in order", seen);
+  }
+  {
+    // A placeholder past the lock limit counts as not running, and ends
+    const co = companySql();
+    const old = new Date(Date.now() - TURN_LOCK_MS - 60000).toISOString();
+    co.sql.exec("INSERT INTO chat_message (id, role, type, content, run_id, created_at) VALUES ('p1', 'assistant', 'streaming', 'half a reply', 'rh', ?)", old);
+    co.sql.exec("INSERT INTO chat_message (id, role, type, content, run_id, created_at) VALUES ('p2', 'assistant', 'streaming', '', 'rh2', ?)", old);
+    const page = chatPage(co.sql, {});
+    ok(!page.running && page.runs.length === 0, "a placeholder older than the turn limit isn't running (the dashboard can send again)", page);
+    settleRunning(co.sql);
+    const rows = co.db.prepare("SELECT id, type FROM chat_message ORDER BY created_at").all() as any[];
+    ok(eq(rows, [{ id: "p1", type: "message" }]), "ending placeholders: text so far kept as a message, an empty one removed", rows);
+    let expired = 0;
+    const lock = new ChatTurnLock(20, () => void expired++);
+    lock.tryTake();
+    await new Promise((r) => setTimeout(r, 60));
+    ok(expired === 1 && !lock.busy, "a turn past the lock limit: the lock lets go and its placeholders are ended (onExpire)");
+  }
+  {
+    // A model stream that never ends: stopped at the limit, the turn ends
+    const co = companySql();
+    co.sql.exec("INSERT INTO chat_message (id, role, content, run_id, created_at) VALUES ('u1', 'user', 'hi', 'rt', ?)", chatAt(co.sql));
+    const hung = new MockLanguageModelV3({
+      modelId: "mock",
+      doStream: async () => ({
+        stream: new ReadableStream({
+          start(c) {
+            c.enqueue({ type: "stream-start", warnings: [] });
+            c.enqueue({ type: "text-start", id: "t" });
+            c.enqueue({ type: "text-delta", id: "t", delta: "Working on it" });
+          }
+        })
+      }) as any
+    });
+    const ctx = { sql: co.sql, db: d1(mainDb()), companyId: "co1", companySlug: "acme", companyName: "Acme", resendApiKey: "", anthropicApiKey: "", subscriptionActive: true, toolScope: "admin_read" } as unknown as OperatorContext;
+    const t0 = Date.now();
+    const out = runOperator(ctx, [{ role: "user", content: "hi" }], { model: hung, runId: "rt", maxMs: 50, graceMs: 50 });
+    const reply = await Promise.race([out.reply, new Promise<string>((r) => setTimeout(() => r("(still running)"), 3000))]);
+    ok(/Working on it/.test(reply) && /something went wrong/i.test(reply) && Date.now() - t0 < 3000, "a stream that never ends: the turn ends at its limit with the error text", reply);
+    ok(runningRuns(co.sql).length === 0 && !(co.db.prepare("SELECT COUNT(*) AS n FROM chat_message WHERE type = 'streaming'").get() as any).n, "and no placeholder is left");
+  }
+  {
+    const co = companySql();
+    co.sql.exec("INSERT INTO chat_message (id, role, type, content, created_at) VALUES ('m1', 'assistant', 'tool_result', '{}', ?)", chatAt(co.sql));
+    co.sql.exec("INSERT INTO chat_message (id, role, type, content, task_id, created_at) VALUES ('e1', 'assistant', 'error', 'secret stack', 't1', ?)", chatAt(co.sql));
+    co.sql.exec("INSERT INTO chat_message (id, role, type, content, created_at) VALUES ('s1', 'assistant', 'streaming', 'x', ?)", chatAt(co.sql));
+    const got = chatRowsById(co.sql, ["m1", "e1", "s1", "", "nope"]).map((r) => r.id);
+    ok(eq(got, ["m1"]), "rows by id: only rows the chat shows (no error or placeholder rows)", got);
+  }
+
   console.log("a task run");
   {
     const co = companySql();
@@ -426,8 +497,18 @@ async function main() {
   }
 
   console.log(failures ? `\n${failures} check(s) failed` : "\nall chat checks passed");
+  finished = true;
   if (failures) process.exit(1);
 }
+
+// Node ends quietly when nothing is left to wait for: that is a failure here
+let finished = false;
+process.on("exit", (code) => {
+  if (!finished && code === 0) {
+    console.log("FAIL the checks stopped before the end");
+    process.exitCode = 1;
+  }
+});
 
 main().catch((e) => {
   console.error(e);

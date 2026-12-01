@@ -40,7 +40,7 @@ export function chatLast(sql: Sql): string {
 
 /** The runs being written now (they have a placeholder). */
 export function runningRuns(sql: Sql): string[] {
-  return ([...sql.exec("SELECT DISTINCT run_id FROM chat_message WHERE type = 'streaming' AND run_id IS NOT NULL")] as any[]).map((r) => String(r.run_id));
+  return ([...sql.exec("SELECT DISTINCT run_id FROM chat_message WHERE type = 'streaming' AND run_id IS NOT NULL AND created_at > ?", liveSince())] as any[]).map((r) => String(r.run_id));
 }
 
 export const STORED_MAX = 64 * 1024;
@@ -236,29 +236,65 @@ export function listRow<T extends { type?: unknown; content?: unknown }>(r: T): 
 /** Rows the chat shows. */
 export const CHAT_TYPES = "type IN ('message', 'tool_call', 'tool_result')";
 
-/** One page of the chat: the newest `limit` rows (or those before
- *  `before`), or every row after `after` (the dashboard's cursor; `reset`
- *  when there are too many: load the newest page again). Plus whether a
+/** Whole rows by id (GET /chat/rows: an item opened on the dashboard or
+ *  the Tasks page): at most 10, and only rows the chat shows. */
+export function chatRowsById(sql: Sql, ids: string[]): { id: string; type: string; content: string }[] {
+  const want = ids.filter(Boolean).slice(0, 10);
+  if (!want.length) return [];
+  return [...sql.exec(`SELECT id, type, content FROM chat_message WHERE ${CHAT_TYPES} AND id IN (${want.map(() => "?").join(",")})`, ...want)] as any[];
+}
+
+/** The longest a chat turn may take: its model stream is stopped then
+ *  (runOperator), and the turn lock lets go a little later. A placeholder
+ *  older than TURN_LOCK_MS counts as not running (a turn that hung). */
+export const TURN_MAX_MS = 12 * 60 * 1000;
+export const TURN_LOCK_MS = 15 * 60 * 1000;
+
+/** A placeholder younger than the lock limit: its turn still runs. */
+function liveSince(): string {
+  return new Date(Date.now() - TURN_LOCK_MS).toISOString();
+}
+
+/** Ends every placeholder (a restart, or a turn past its limit): its text
+ *  so far stays as a message, an empty one goes. */
+export function settleRunning(sql: Sql) {
+  sql.exec("DELETE FROM chat_message WHERE type = 'streaming' AND TRIM(content) = ''");
+  for (const r of [...sql.exec("SELECT id FROM chat_message WHERE type = 'streaming'")] as any[]) {
+    sql.exec("UPDATE chat_message SET type = 'message', created_at = ? WHERE id = ?", chatAt(sql), r.id);
+  }
+}
+
+/** One page of the chat: the newest `limit` rows, or those before a row
+ *  (`before`: its created_at, `beforeId`: its id; rows of an old run may
+ *  share one created_at, so the id breaks ties), or every row after `after`
+ *  (the dashboard's cursor; `reset` when there are too many: load the
+ *  newest page again). Rows are in (created_at, id) order. Plus whether a
  *  turn runs, its text so far, the running runs and the cursor. */
-export function chatPage(sql: Sql, q: { after?: string | null; before?: string | null; limit?: number }) {
+export function chatPage(sql: Sql, q: { after?: string | null; before?: string | null; beforeId?: string | null; limit?: number }) {
   const limit = Math.max(1, Math.min(500, Math.floor(q.limit || 150)));
   let rows: any[];
   let more = false;
   let reset = false;
   if (q.after) {
-    rows = [...sql.exec(`SELECT * FROM chat_message WHERE ${CHAT_TYPES} AND created_at > ? ORDER BY created_at ASC LIMIT 501`, q.after)];
+    rows = [...sql.exec(`SELECT * FROM chat_message WHERE ${CHAT_TYPES} AND created_at > ? ORDER BY created_at ASC, id ASC LIMIT 501`, q.after)];
     if (rows.length > 500) {
       reset = true;
       rows = [];
     }
   } else {
     rows = q.before
-      ? [...sql.exec(`SELECT * FROM chat_message WHERE ${CHAT_TYPES} AND created_at < ? ORDER BY created_at DESC LIMIT ?`, q.before, limit + 1)]
-      : [...sql.exec(`SELECT * FROM chat_message WHERE ${CHAT_TYPES} ORDER BY created_at DESC LIMIT ?`, limit + 1)];
+      ? [...sql.exec(
+          `SELECT * FROM chat_message WHERE ${CHAT_TYPES} AND (created_at < ? OR (created_at = ? AND id < ?)) ORDER BY created_at DESC, id DESC LIMIT ?`,
+          q.before, q.before, q.beforeId ?? "", limit + 1
+        )]
+      : [...sql.exec(`SELECT * FROM chat_message WHERE ${CHAT_TYPES} ORDER BY created_at DESC, id DESC LIMIT ?`, limit + 1)];
     more = rows.length > limit;
     rows = rows.slice(0, limit).reverse();
   }
-  const streaming = [...sql.exec("SELECT content FROM chat_message WHERE type = 'streaming' ORDER BY created_at DESC LIMIT 1")][0] as any;
+  const streaming = [...sql.exec(
+    "SELECT content FROM chat_message WHERE type = 'streaming' AND created_at > ? ORDER BY created_at DESC LIMIT 1",
+    liveSince()
+  )][0] as any;
   return {
     messages: rows.map(listRow),
     more,
@@ -272,10 +308,10 @@ export function chatPage(sql: Sql, q: { after?: string | null; before?: string |
 
 /** One chat turn at a time per company: a second waits (an email) or is
  *  turned away (the dashboard). A turn that never ends lets go after
- *  `maxHoldMs`. */
+ *  `maxHoldMs`, and onExpire runs (the DO ends its placeholders). */
 export class ChatTurnLock {
   private held: Promise<void> | null = null;
-  constructor(private maxHoldMs = 15 * 60 * 1000) {}
+  constructor(private maxHoldMs = TURN_LOCK_MS, private onExpire?: () => void) {}
   get busy(): boolean {
     return this.held !== null;
   }
@@ -286,7 +322,15 @@ export class ChatTurnLock {
     const held = new Promise<void>((r) => (done = r));
     this.held = held;
     let released = false;
-    const timer: any = setTimeout(() => release(), this.maxHoldMs);
+    const timer: any = setTimeout(() => {
+      if (released) return;
+      release();
+      try {
+        this.onExpire?.();
+      } catch (e) {
+        console.error("chat lock expiry failed", String((e as any)?.message ?? e).slice(0, 200));
+      }
+    }, this.maxHoldMs);
     // (Node: the timer alone doesn't keep the process alive)
     timer?.unref?.();
     const release = () => {
@@ -306,7 +350,9 @@ export class ChatTurnLock {
       if (release) return release;
       const left = until - Date.now();
       if (left <= 0) return null;
-      await Promise.race([this.held, new Promise((r) => setTimeout(r, left))]);
+      let t: any;
+      await Promise.race([this.held, new Promise((r) => (t = setTimeout(r, left)))]);
+      clearTimeout(t);
     }
   }
 }

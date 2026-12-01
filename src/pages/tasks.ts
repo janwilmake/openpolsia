@@ -140,6 +140,7 @@ export function tasksPageHTML(company: Company) {
       display: flex;
       flex-direction: column;
       overflow: hidden;
+      position: relative;
     }
     .task-header {
       padding: 20px 24px;
@@ -286,6 +287,7 @@ ${MARKDOWN_CSS}
       <div class="main-content" id="main-content">
         <div class="empty-state">Select a task</div>
       </div>
+      <button type="button" class="chat-jump" id="task-jump" hidden>↓ New activity</button>
     </div>
   </div>
 
@@ -402,19 +404,16 @@ ${CHAT_ITEMS_SCRIPT}
         return;
       }
 
-      header.style.display = 'block';
-      document.getElementById('task-title').textContent = selectedTask.title;
-      document.getElementById('task-meta').innerHTML =
-        '<span class="badge badge-' + displayStatus(selectedTask) + '">' + esc(displayStatus(selectedTask)) + '</span>'
-        + (selectedTask.source === 'support' ? '<span>From <strong>OpenPolsia support</strong></span>' : '')
-        + (selectedTask.recurrence ? '<span>Recurs: <strong>' + esc(selectedTask.recurrence) + '</strong>' + (selectedTask.paused === 1 ? ' (paused)' : '') + '</span>' : '')
-        + '<span>' + new Date(selectedTask.created_at).toLocaleString() + '</span>'
-        + (selectedTask.status === 'failed' ? '<button class="retry-btn" onclick="retryTask(\\'' + selectedTask.id + '\\')">Retry</button>' : '');
+      renderTaskHeader();
 
       var desc = selectedTask.description
         ? '<div class="task-description">' + esc(selectedTask.description) + '</div>'
         : '';
 
+      // A task opens at its top, not following its log
+      taskFollow.reset(false);
+      taskPainted = null;
+      content.scrollTop = 0;
       content.innerHTML = desc
         + '<div class="task-messages" id="task-messages">'
         + '<h4>Activity</h4>'
@@ -424,10 +423,25 @@ ${CHAT_ITEMS_SCRIPT}
       loadTaskMessages(selectedTask.id);
     }
 
+    function renderTaskHeader() {
+      document.getElementById('task-header').style.display = 'block';
+      document.getElementById('task-title').textContent = selectedTask.title;
+      document.getElementById('task-meta').innerHTML =
+        '<span class="badge badge-' + displayStatus(selectedTask) + '">' + esc(displayStatus(selectedTask)) + '</span>'
+        + (selectedTask.source === 'support' ? '<span>From <strong>OpenPolsia support</strong></span>' : '')
+        + (selectedTask.recurrence ? '<span>Recurs: <strong>' + esc(selectedTask.recurrence) + '</strong>' + (selectedTask.paused === 1 ? ' (paused)' : '') + '</span>' : '')
+        + '<span>' + new Date(selectedTask.created_at).toLocaleString() + '</span>'
+        + (selectedTask.status === 'failed' ? '<button class="retry-btn" onclick="retryTask(\\'' + selectedTask.id + '\\')">Retry</button>' : '');
+    }
+
     // One item per tool call, its result folded in (chat-items.ts). While
     // the task runs, its log (and status) is loaded again every few seconds.
     var taskMsgTimer = null;
     var taskMsgRows = [];
+    // A running task's log: follows the bottom only once the reader went
+    // there (chatFollower); a task opens at its top
+    var taskFollow = chatFollower(document.getElementById('main-content'), document.getElementById('task-jump'), false);
+    var taskPainted = null;
     chatRowsUrl = function(ids) { return apiUrl('/chat/rows?ids=' + ids.map(encodeURIComponent).join(',')); };
     chatOnFull = function() { paintTaskMessages(); };
     function loadTaskMessages(taskId) {
@@ -448,6 +462,8 @@ ${CHAT_ITEMS_SCRIPT}
       if (!container || !selectedTask) return;
       var last = taskMsgRows.length ? taskMsgRows[taskMsgRows.length - 1].run_id || null : null;
       var running = selectedTask.status === 'in_progress';
+      var first = taskPainted !== selectedTask.id;
+      var mark = taskFollow.mark();
       var items = chatItems(taskMsgRows);
       var html = '';
       items.forEach(function(it) {
@@ -463,6 +479,9 @@ ${CHAT_ITEMS_SCRIPT}
       container.innerHTML = html
         ? '<h4>Activity (' + items.length + ')</h4>' + html
         : '<h4>Activity</h4><div style="color:#bbb;font-size:13px">No activity yet</div>';
+      // (the first paint of a task isn't news)
+      if (!first) taskFollow.after(mark);
+      taskPainted = selectedTask.id;
     }
 
     function refreshRunningTask(taskId) {
@@ -478,8 +497,9 @@ ${CHAT_ITEMS_SCRIPT}
           if (!t) return;
           var ended = t.status !== 'in_progress';
           selectedTask = t;
-          if (ended) renderMain();
-          else loadTaskMessages(taskId);
+          // Ended: its status, and its log once more (keeping the scroll)
+          if (ended) renderTaskHeader();
+          loadTaskMessages(taskId);
         });
     }
 
