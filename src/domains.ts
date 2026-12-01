@@ -127,6 +127,8 @@ export function normalizeHostname(input: unknown): { hostname: string } | { erro
   }
   const tld = labels[labels.length - 1];
   if (!/^(?:[a-z]{2,63}|xn--[a-z0-9-]{1,59})$/.test(tld)) return { error: "That doesn't look like a valid domain." };
+  // OpenPolsia's own (hosts.ts): never a founder's domain, "*" zone
+  // (domain-wildcard.ts) or email domain (mail-domain.ts)
   if (onSitesDomain(h)) return { error: `Your website already runs on ${SITES_DOMAIN}. Enter a domain you own.` };
   if (onPlatformDomain(h)) return { error: "That's OpenPolsia's own domain. Enter a domain you own." };
   if (["localhost", "local", "internal", "test", "example", "invalid", "onion"].includes(tld) || h.endsWith(".workers.dev")) {

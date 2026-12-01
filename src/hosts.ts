@@ -45,6 +45,13 @@ export function onSitesDomain(hostname: string): boolean {
   return h === SITES_DOMAIN || h.endsWith("." + SITES_DOMAIN);
 }
 
+/** OpenPolsia's own: openpolsia.com, openpolsia.app or a host under
+ *  either. Never a founder's own domain, "*" zone or email domain
+ *  (domains.ts normalizeHostname, domain-wildcard.ts zoneOf). */
+export function isOpenPolsiaHost(hostname: string): boolean {
+  return onPlatformDomain(hostname) || onSitesDomain(hostname);
+}
+
 /** openpolsia.app itself or www.openpolsia.app: no company's, sent on to
  *  openpolsia.com (worker.ts). */
 export function isSitesApex(hostname: string): boolean {

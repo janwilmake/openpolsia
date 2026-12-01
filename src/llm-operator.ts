@@ -1000,7 +1000,7 @@ function createTools(ctx: OperatorContext) {
           env: r.env,
           note: r.live
             ? `https://${r.hostname} is live.`
-            : `https://${r.hostname} is being secured (padlock), usually a few minutes. Until it is live, the app keeps its openpolsia.com address; check with checkDomain.`
+            : `https://${r.hostname} is being secured (padlock), usually a few minutes. Until it is live, the app keeps its openpolsia.app address; check with checkDomain.`
         };
       }
     }),

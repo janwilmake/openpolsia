@@ -13,6 +13,7 @@ import {
   PLATFORM_DOMAIN,
   SITES_DOMAIN,
   companyAddress,
+  isOpenPolsiaHost,
   isSitesApex,
   onPlatformDomain,
   onSitesDomain,
@@ -22,7 +23,8 @@ import {
 } from "../src/hosts";
 import { platformAppUrl, websiteAddress } from "../src/app-address";
 import { parseAppHost, outboundBlockReason } from "../src/apps";
-import { isPlatformHost, normalizeHostname } from "../src/domains";
+import { connectDomain, isPlatformHost, normalizeHostname } from "../src/domains";
+import { assignSubdomain, zoneOf } from "../src/domain-wildcard";
 import { hostBlockReason } from "../src/net-guard";
 import { parseReposHost } from "../src/repos-host";
 import { mailIdentity } from "../src/mail";
@@ -123,6 +125,25 @@ await test("own domains, outbound fetches and the AI's curl: openpolsia.app is O
   assert.match(String((normalizeHostname("acme.openpolsia.app") as any).error), /already runs on openpolsia\.app/);
   assert.match(String((normalizeHostname("www.openpolsia.com") as any).error), /OpenPolsia's own domain/);
   assert.deepEqual(normalizeHostname("www.mybusiness.nl"), { hostname: "www.mybusiness.nl" });
+});
+
+await test("openpolsia.app and openpolsia.com can never be a founder's own domain, \"*\" zone or AI-assigned subdomain", async () => {
+  const env = { DB: fakeDb([]).db, BETTER_AUTH_URL: "https://openpolsia.com" } as any;
+  for (const h of ["openpolsia.app", "www.openpolsia.app", "acme.openpolsia.app", "shop--acme.openpolsia.app", "OpenPolsia.App.", "openpolsia.com", "fallback.openpolsia.com"]) {
+    assert.equal(isOpenPolsiaHost(h), true, h);
+    assert.ok("error" in normalizeHostname(h), `own domain: ${h}`);
+    assert.ok("error" in (await zoneOf(h)), `"*" zone: ${h}`);
+    const a = await assignSubdomain(env, "c1", "shop", "production", h);
+    assert.equal(a.ok, false, `assignDomain: ${h}`);
+    const c = await connectDomain(env, "c1", h, { app: "site", env: "production" });
+    assert.equal(c.ok, false, `connect: ${h}`);
+  }
+  for (const h of ["*.openpolsia.app", "*.openpolsia.com"]) {
+    assert.ok("error" in normalizeHostname(h), h);
+    assert.ok("error" in (await zoneOf(h)), h);
+  }
+  assert.equal(isOpenPolsiaHost("openpolsia.apple.com"), false);
+  assert.equal(isOpenPolsiaHost("mybusiness.nl"), false);
 });
 
 await test("the repos hosts stay on openpolsia.com (OpenPolsia's pages, the owner's cookie)", () => {
