@@ -18,11 +18,12 @@ import { adminMetricsResponse, taskOutcomes } from "./pages/admin-metrics";
 import { reconcileUsage, reconcileReport } from "./usage-reconcile";
 import { sendDailyReport } from "./monitor";
 import { subscriptionStats } from "./stripe";
-import { returnPastFees, StripeApiError } from "./stripe-connect";
+import { returnPastFees, StripeApiError, updateBusinessUrls } from "./stripe-connect";
 import { adminWriteRefusal } from "./admin-guard";
 import { parseAdminChat, cutToolCalls, taskLog } from "./admin-run";
 import { EVAL_USER_IDS, EVAL_USER_EMAILS, evalUserStatements, isEvalTier, evalDocuments, hasEvalTable, type EvalTier } from "./evals";
 import { removeCompanyDomains } from "./domains";
+import { platformAppUrl } from "./app-address";
 import { removeMailDomain } from "./mail-domain";
 import { cleanupFiles, cleanupPrefix } from "./files";
 import { SUPPORT_SCOPE } from "./support-tasks";
@@ -415,6 +416,20 @@ export async function handleAdmin(request: Request, env: Env, auth: Auth, url: U
     const r = await reconcileUsage(env, { trigger: `admin:${actor.label}`.slice(0, 80), from });
     return json(r, r.ok ? 200 : 502);
   }
+  // POST /admin/api/stripe/business-urls {mode?: "live"|"test", apply?, after?, limit?}:
+  // connected accounts' business_profile.url to the website's address now
+  // (after the move to openpolsia.app). Dry run unless apply is true.
+  if (path === "/admin/api/stripe/business-urls" && method === "POST") {
+    await audit(env, actor, request);
+    const b = jsonObject(await request.text());
+    const mode = b?.mode === "test" ? "test" : "live";
+    const out = await updateBusinessUrls(env, mode, {
+      apply: b?.apply === true,
+      after: typeof b?.after === "string" ? b.after : undefined,
+      limit: typeof b?.limit === "number" ? b.limit : undefined
+    });
+    return json(out);
+  }
   if (path === "/admin/api/usage/reconcile" && method === "GET") {
     await audit(env, actor, request);
     return json((await reconcileReport(env.DB)) ?? { error: "Reconciliation needs migration 0031 (usage_reconcile_run)" });
@@ -483,7 +498,7 @@ export async function handleAdmin(request: Request, env: Env, auth: Auth, url: U
     const documents = evalDocuments(b?.documents);
     if ("error" in documents) return json({ error: documents.error }, 400);
     const id = crypto.randomUUID();
-    const slug = "ev_" + id.replace(/-/g, "").slice(0, 10);
+    const slug = "ev-" + id.replace(/-/g, "").slice(0, 10);
     const now = nowIso();
     await audit(env, actor, request, id, { name, tier, documents: documents.list.length });
     await env.DB.batch([
@@ -517,7 +532,7 @@ export async function handleAdmin(request: Request, env: Env, auth: Auth, url: U
       ]);
       return json({ error: "eval-init failed (undone): " + failure }, 500);
     }
-    return json({ id, slug, name, tier, website: `https://${slug}.openpolsia.com` });
+    return json({ id, slug, name, tier, website: platformAppUrl("site", slug, "production") });
   }
   // GET /admin/api/eval/companies: the eval companies that still exist
   if (path === "/admin/api/eval/companies" && method === "GET") {

@@ -42,6 +42,7 @@
 
 import type { Env } from "./types";
 import { getDomain } from "tldts";
+import { isOpenPolsiaHost } from "./hosts";
 import {
   ELIGIBLE_SQL,
   cfConfigured,
@@ -118,6 +119,9 @@ export async function zoneOf(input: unknown): Promise<{ zone: string; provider: 
   const n = normalizeHostname(input);
   if ("error" in n) return n;
   const z = await findZone(n.hostname);
+  // Never OpenPolsia's own zones (normalizeHostname refused the name
+  // already; this holds whatever DNS says the zone is)
+  if (isOpenPolsiaHost(z.zone)) return { error: `"*" works on a domain you own, like example.com (not on ${z.zone}).` };
   const registrable = getDomain(z.zone, { allowPrivateDomains: true });
   if (!registrable || registrable !== z.zone) return { error: `"*" works on a domain you own, like example.com (not on ${z.zone}).` };
   return { zone: z.zone, provider: detectProvider(z.nameservers) };
@@ -291,7 +295,7 @@ async function emailReleased(env: Env, companyId: string, zone: string, hostname
         `The owner of ${zone} proved that the domain is theirs, so ${f.company_name} can't use these addresses anymore:`,
         ...hostnames.map((h) => `- ${h}`),
         "",
-        "Your apps keep working on their openpolsia.com addresses.",
+        "Your apps keep working on their openpolsia.app addresses.",
         "",
         "OpenPolsia",
       ].join("\n"),

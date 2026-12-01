@@ -1,5 +1,5 @@
 // Inbound email for a company, from two places, handled the same way:
-// - Cloudflare Email Routing: <slug>@openpolsia.com (worker.ts email(),
+// - Cloudflare Email Routing: <slug>@openpolsia.app (worker.ts email(),
 //   fromCloudflare);
 // - Resend: any address at a company's own domain, once that domain is
 //   verified and receiving (mail-domain.ts), through the webhook
@@ -29,7 +29,7 @@
 //    record (through Resend also p=none, which it reports as "gray") can't
 //    give instructions by email; their mail is an ordinary inbox email.
 // 3. Automated mail (auto-replies, bounces, lists, and the company's own
-//    addresses: <slug>@openpolsia.com and its own-domain address) is never
+//    addresses: <slug>@openpolsia.app and its own-domain address) is never
 //    answered and never waits for a reply, so nothing can loop.
 //
 // The webhook: the Svix-style signature (svix-id, svix-timestamp,
@@ -51,6 +51,7 @@ import { isAutomatedEmail } from "./cards";
 import { addressIn, decodeMimeWords } from "./mail";
 import { isCompanyInactive } from "./plan";
 import { companiesForRecipients } from "./mail-domain";
+import { companyAddress } from "./hosts";
 
 export interface HeaderGetter {
   get(name: string): string | null;
@@ -254,10 +255,10 @@ export function isFromOwner(
   return cloudflareFounderAuth(mail.cloudflareAuth, owner.split("@")[1]);
 }
 
-/** The company's own addresses: <slug>@openpolsia.com, and the one on its
+/** The company's own addresses: <slug>@openpolsia.app, and the one on its
  *  own domain when it has one (any state: mail from it is ours too). */
 export async function ownAddresses(db: D1Database, company: Pick<Company, "id" | "slug">): Promise<string[]> {
-  const own = [`${company.slug}@openpolsia.com`];
+  const own = [companyAddress(company.slug)];
   const row = await db
     .prepare(`SELECT domain, local_part FROM mail_domain WHERE company_id = ?`)
     .bind(company.id)

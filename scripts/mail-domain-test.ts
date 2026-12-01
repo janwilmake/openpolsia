@@ -356,7 +356,7 @@ await test("check: pending -> verified emails the founder once; 72 h without -> 
   assert.ok(calls.some((c) => c.method === "DELETE" && c.url.endsWith("/domains/rd-beta.io")), "deleted at Resend");
   const fail = sent("/emails").filter((c) => c.method === "POST");
   assert.equal(fail.length, 1);
-  assert.match(fail[0].body.text, /beta@openpolsia\.com/);
+  assert.match(fail[0].body.text, /beta@openpolsia\.app/);
   // Try again replaces the failed row
   reset();
   record("beta.io", 2, "ns1.example-dns.net.");
@@ -386,11 +386,11 @@ await test("Resend's domain limit: the founder sees 'temporarily unavailable', t
 
 // --- From / Reply-To ---
 
-await test("mailIdentity: openpolsia.com until verified; no Reply-To with receiving, the slug address without", () => {
-  assert.deepEqual(mailIdentity("acme", null), { address: "acme@openpolsia.com", replyTo: null });
-  assert.deepEqual(mailIdentity("acme", { domain: "acme.com", local_part: "hello", status: "pending", receiving: 0 }), { address: "acme@openpolsia.com", replyTo: null });
+await test("mailIdentity: openpolsia.app until verified; no Reply-To with receiving, the slug address without", () => {
+  assert.deepEqual(mailIdentity("acme", null), { address: "acme@openpolsia.app", replyTo: null });
+  assert.deepEqual(mailIdentity("acme", { domain: "acme.com", local_part: "hello", status: "pending", receiving: 0 }), { address: "acme@openpolsia.app", replyTo: null });
   assert.deepEqual(mailIdentity("acme", { domain: "acme.com", local_part: "hello", status: "verified", receiving: 1 }), { address: "hello@acme.com", replyTo: null });
-  assert.deepEqual(mailIdentity("acme", { domain: "acme.com", local_part: "sales", status: "verified", receiving: 0 }), { address: "sales@acme.com", replyTo: "acme@openpolsia.com" });
+  assert.deepEqual(mailIdentity("acme", { domain: "acme.com", local_part: "sales", status: "verified", receiving: 0 }), { address: "sales@acme.com", replyTo: "acme@openpolsia.app" });
 });
 
 function companySql() {
@@ -410,7 +410,7 @@ await test("sendCompanyEmail: From on the own domain once verified, Reply-To onl
   let out = await sendCompanyEmail(sender, { to: "a@customer.example", subject: "Hi", body: "Hello" });
   assert.ok("sent" in out);
   let mail = sent("/emails")[0].body;
-  assert.equal(mail.from, "Acme <acme@openpolsia.com>");
+  assert.equal(mail.from, "Acme <acme@openpolsia.app>");
   assert.equal(mail.reply_to, undefined);
   // Verified, receiving off (own mail): Reply-To the slug address
   db.prepare(`INSERT INTO mail_domain (company_id, domain, resend_domain_id, local_part, status, receiving, created_at) VALUES ('c1', 'acme.com', 'rd', 'hello', 'verified', 0, '2026-11-01')`).run();
@@ -418,7 +418,7 @@ await test("sendCompanyEmail: From on the own domain once verified, Reply-To onl
   out = await sendCompanyEmail(sender, { to: "b@customer.example", subject: "Hi", body: "Hello" });
   mail = sent("/emails")[0].body;
   assert.equal(mail.from, "Acme <hello@acme.com>");
-  assert.equal(mail.reply_to, "acme@openpolsia.com");
+  assert.equal(mail.reply_to, "acme@openpolsia.app");
   // Receiving works: no Reply-To
   db.prepare(`UPDATE mail_domain SET receiving = 1`).run();
   calls = [];
@@ -427,7 +427,7 @@ await test("sendCompanyEmail: From on the own domain once verified, Reply-To onl
   assert.equal(mail.from, "Acme <hello@acme.com>");
   assert.equal(mail.reply_to, undefined);
   const rows = c.db.prepare(`SELECT from_addr, to_addr FROM email ORDER BY to_addr`).all() as any[];
-  assert.deepEqual(rows.map((r) => r.from_addr), ["acme@openpolsia.com", "hello@acme.com", "hello@acme.com"]);
+  assert.deepEqual(rows.map((r) => r.from_addr), ["acme@openpolsia.app", "hello@acme.com", "hello@acme.com"]);
 });
 
 await test("eval company dry run: nothing leaves, the own-domain From is stored", async () => {
@@ -642,8 +642,8 @@ await test("inbound: the founder's authenticated email is a chat turn; its own a
   r = await handleInboundMail(env, company, fromResend(receivedFrom("hello@acme.com"), "hello@acme.com"));
   assert.deepEqual(r, { fromFounder: false, automated: true });
   assert.equal(doCalls.find((c) => c.path === "/emails")!.body.needs_reply, false);
-  // ... and the openpolsia.com address, as before
-  r = await handleInboundMail(env, company, fromResend(receivedFrom("acme@openpolsia.com"), "hello@acme.com"));
+  // ... and the openpolsia.app address, as before
+  r = await handleInboundMail(env, company, fromResend(receivedFrom("acme@openpolsia.app"), "hello@acme.com"));
   assert.equal(r.automated, true);
   // A longer address that only contains ours is a customer
   db.prepare(`UPDATE mail_domain SET local_part = 'hi'`).run();
@@ -660,7 +660,7 @@ await test("domain page section: upsell, form, steps with Connect with Cloudflar
   assert.match(mailPanelHTML({ ...base, eligible: false, inactive: true }), /works once this company is active/);
   const form = mailPanelHTML(base);
   assert.match(form, /value="acme\.com"/);
-  assert.match(form, /instead of acme@openpolsia\.com/);
+  assert.match(form, /instead of acme@openpolsia\.app/);
   const db = setupDb();
   const ins = db.prepare(`INSERT INTO mail_domain (company_id, domain, resend_domain_id, local_part, status, receiving, records, created_at) VALUES (?, ?, 'rd', 'hello', ?, ?, ?, '2026-11-30T00:00:00Z')`);
   ins.run("c1", "acme.com", "pending", 0, JSON.stringify(parseRecords("acme.com", { records: resendRecords(true, "pending") })));
@@ -874,7 +874,7 @@ await test("plan ended: the founder is emailed, naming the MX record to remove",
   assert.equal(mails[0].body.to[0], "u3@founder.example");
   assert.match(mails[0].body.subject, /Email on gone\.dev was removed/);
   assert.match(mails[0].body.text, /MX gone\.dev -> inbound-smtp\.us-east-1\.amazonaws\.com \(priority 10\)/);
-  assert.match(mails[0].body.text, /gone@openpolsia\.com/);
+  assert.match(mails[0].body.text, /gone@openpolsia\.app/);
 });
 
 // --- Second review ---
@@ -918,7 +918,7 @@ function cfMessage(headerLines: string[], envelope = "founder@gmail.com") {
     // (Headers only takes Latin-1; the founder check reads the raw block anyway)
     if (i > 0 && !/^[ \t]/.test(l)) try { headers.append(l.slice(0, i).trim(), l.slice(i + 1).trim()); } catch {}
   }
-  return { from: envelope, to: "acme@openpolsia.com", headers, raw } as unknown as ForwardableEmailMessage;
+  return { from: envelope, to: "acme@openpolsia.app", headers, raw } as unknown as ForwardableEmailMessage;
 }
 
 await test("founder through Cloudflare: topmost Authentication-Results AND ARC-Authentication-Results by mx.cloudflare.net, DMARC pass only", async () => {

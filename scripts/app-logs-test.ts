@@ -96,7 +96,7 @@ async function deployed(files: Record<string, string>, name = "booking") {
   assert.ok(!out.error, String(out.error));
   return c;
 }
-const req = (path: string, init?: RequestInit) => new Request("https://booking--acme.openpolsia.com" + path, init);
+const req = (path: string, init?: RequestInit) => new Request("https://booking--acme.openpolsia.app" + path, init);
 
 // ---------- Pure parts ----------
 
@@ -469,7 +469,7 @@ await test("deleting an app keeps its logs while it is in the trash, its purge d
     assert.equal(count(c.sql, "booking", "preview"), 0);
     c.write("apps/calc/index.html", "<h1>calc</h1>");
     await c.apps.deploy({ name: "calc" }, "acme");
-    await c.apps.serve("calc", "preview", new Request("https://calc--acme.openpolsia.com/"));
+    await c.apps.serve("calc", "preview", new Request("https://calc--acme.openpolsia.app/"));
     const out = c.apps.logs({ app: "calc", env: "preview" });
     assert.match(String(out.note), /Static apps have no logs/);
   } finally {

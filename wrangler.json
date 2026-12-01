@@ -95,6 +95,14 @@
         {
           "zone_name": "openpolsia.com",
           "pattern": "*/*"
+        },
+        {
+          "zone_name": "openpolsia.app",
+          "pattern": "*.openpolsia.app/*"
+        },
+        {
+          "zone_name": "openpolsia.app",
+          "pattern": "openpolsia.app/*"
         }
       ],
       "durable_objects": {

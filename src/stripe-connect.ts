@@ -41,6 +41,7 @@ import { readCapped } from "./net-guard";
 import { reserveDailyCap } from "./caps";
 import { sendPlatformEmail } from "./mail";
 import { activeOwnDomains, websiteAddress } from "./app-address";
+import { companyAddress } from "./hosts";
 
 export const STRIPE_API_HOST = "stripe.openpolsia.com";
 /** Every call and webhook endpoint uses this API version (the one of the
@@ -97,6 +98,55 @@ export function formParams(obj: Record<string, unknown>): URLSearchParams {
   };
   for (const [k, v] of Object.entries(obj)) add(k, v);
   return out;
+}
+
+/** The website address on the connected accounts of one mode
+ *  (business_profile.url, set when an account is made), brought up to date
+ *  after the move to openpolsia.app (hosts.ts) or a new own domain: one
+ *  page of up to 50 accounts (oldest first; `after` is the last page's
+ *  `next`). A dry run (the default) lists what it would change, with what
+ *  Stripe has now; `apply` changes it. Accounts whose address is right are
+ *  left alone; a refusal from Stripe is reported per account and the rest
+ *  go on. */
+export async function updateBusinessUrls(
+  env: Env,
+  mode: StripeMode,
+  opts: { apply?: boolean; after?: string; limit?: number } = {}
+): Promise<{ apply: boolean; accounts: { company_id: string; account_id: string; from: string | null; to: string; status: string }[]; next: string | null }> {
+  const limit = Math.max(1, Math.min(50, Math.floor(opts.limit || 50)));
+  const { results } = await env.DB.prepare(
+    `SELECT a.company_id, a.account_id, c.slug FROM stripe_account a JOIN "company" c ON c.id = a.company_id
+     WHERE a.mode = ? AND a.account_id > ? ORDER BY a.account_id LIMIT ?`
+  )
+    .bind(mode, opts.after || "", limit)
+    .all<{ company_id: string; account_id: string; slug: string }>();
+  const rows = results || [];
+  const accounts: { company_id: string; account_id: string; from: string | null; to: string; status: string }[] = [];
+  for (const r of rows) {
+    const to = websiteAddress(r.slug, await activeOwnDomains(env.DB, r.company_id));
+    let from: string | null = null;
+    try {
+      const acct = await platformCall(env, mode, "GET", `/v1/accounts/${encodeURIComponent(r.account_id)}`);
+      from = acct?.business_profile?.url || null;
+      if (from === to) {
+        accounts.push({ ...r, from, to, status: "already right" });
+        continue;
+      }
+      if (!opts.apply) {
+        accounts.push({ ...r, from, to, status: "would change" });
+        continue;
+      }
+      await platformCall(env, mode, "POST", `/v1/accounts/${encodeURIComponent(r.account_id)}`, { business_profile: { url: to } });
+      accounts.push({ ...r, from, to, status: "changed" });
+    } catch (e) {
+      accounts.push({ ...r, from, to, status: `error: ${String((e as Error)?.message || e).slice(0, 200)}` });
+    }
+  }
+  return {
+    apply: !!opts.apply,
+    accounts: accounts.map(({ company_id, account_id, from, to, status }) => ({ company_id, account_id, from, to, status })),
+    next: rows.length === limit ? rows[rows.length - 1].account_id : null
+  };
 }
 
 /** One call to Stripe as OpenPolsia, on a connected account when `account`
@@ -285,7 +335,7 @@ const tos = (c: { created_at?: string }) => ({ date: Math.floor((Date.parse(c.cr
 
 function testIdentity(c: { name: string; slug: string }) {
   return {
-    email: `${c.slug}@openpolsia.com`,
+    email: companyAddress(c.slug),
     name: String(c.name || c.slug).slice(0, 100),
     first: String(c.name || "Test").slice(0, 50),
     last: "OpenPolsia"

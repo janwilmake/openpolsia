@@ -91,7 +91,7 @@ export default {
       if (u.hostname === "openpolsia.com" && u.pathname === IMAGE_TRANSFORM_PATH) {
         return { kind: "internal", label: "images", handle: (req) => handleImageTransform(env, { companyId: "dev-company", tier: "paid", source: "bash" }, req) };
       }
-      if (u.hostname.endsWith("openpolsia.com")) return { kind: "blocked", reason: "not in this dev worker" };
+      if (u.hostname.endsWith("openpolsia.com") || u.hostname.endsWith("openpolsia.app")) return { kind: "blocked", reason: "not in this dev worker" };
       return { kind: "public" };
     };
     const guard = createGuardedFetch({

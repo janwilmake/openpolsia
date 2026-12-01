@@ -60,7 +60,7 @@ import { normalizeCurlArgs } from "../src/bash-sandbox";
 import { stripeTools, stripeCardActions, paymentsPromptSection, describeHeld, STRIPE_LIVE_REQUEST_ACTION, STRIPE_ONBOARD_ACTION, STRIPE_BRANDING_ACTION, STRIPE_APP_RULE_ACTION } from "../src/stripe-tools";
 import { liveApprovalNeeded, liveApprovalReasons, approvalKind, appSignupReasons, LIVE_REFUND_CAP } from "../src/stripe-proxy";
 import { paymentsSummary, refreshStaleAccounts, revokeAppRules, allowAppKind, refuseAppKind, allowRefusedAppKind } from "../src/stripe-connect";
-import { feeShare, planFeeReturns, returnPastFees, returnRefundedFees, feeReturnsFrom, forgetFeeReturnsFrom } from "../src/stripe-connect";
+import { feeShare, planFeeReturns, returnPastFees, returnRefundedFees, feeReturnsFrom, forgetFeeReturnsFrom, updateBusinessUrls } from "../src/stripe-connect";
 import { feeReturnWarningsHTML } from "../src/pages/admin-metrics";
 import { askApproval, liveModeText } from "../src/stripe-tools";
 import { paymentsHTML } from "../src/pages/payments-panel";
@@ -189,6 +189,7 @@ function fakeStripe(c: StripeCall): Response {
       details_submitted: false,
       requirements: { currently_due: mode === "test" ? ["individual.id_number", "individual.verification.document"] : ["individual.dob.day"] },
       metadata: { openpolsia_company: c.body.get("metadata[openpolsia_company]"), openpolsia_mode: c.body.get("metadata[openpolsia_mode]") },
+      business_profile: { url: c.body.get("business_profile[url]") || null },
       _mode: mode
     };
     accounts.set(a.id, a);
@@ -208,6 +209,7 @@ function fakeStripe(c: StripeCall): Response {
       if (c.body.get("individual[id_number]")) drop("individual.id_number");
       if (c.body.get("individual[verification][document][front]") === "file_identity_document_success") drop("individual.verification.document");
       if (!due.length) a.charges_enabled = a.payouts_enabled = a.details_submitted = true;
+      if (c.body.get("business_profile[url]")) a.business_profile = { ...(a.business_profile || {}), url: c.body.get("business_profile[url]") };
     }
     return Response.json(a);
   }
@@ -525,7 +527,7 @@ await test('the "stripe" label is reserved: no company slug, no app host', () =>
   assert.equal(isStripeApiUrl("https://stripe.openpolsia.com/v1/products"), true);
   assert.equal(isStripeApiUrl("https://stripe.openpolsia.com:8443/v1/products"), false);
   assert.equal(isStripeApiUrl("http://stripe.openpolsia.com/v1/products"), false);
-  assert.equal(isStripeApiUrl("https://stripe--acme.openpolsia.com/v1/products"), false);
+  assert.equal(isStripeApiUrl("https://stripe--acme.openpolsia.app/v1/products"), false);
 });
 
 await test("openpolsia.json \"stripe\": checked strictly, static apps and clashing secrets refused", () => {
@@ -618,7 +620,7 @@ await test("at the edge (app-edge.ts) a visitor's request gets the same payment 
     const edge = new AppEdge({ control: (_e, id) => edgeControlOf(companies.get(id)!.apps), limits: { flushMs: 5 } });
     const token = (c1.sql.exec("SELECT preview_token FROM app WHERE name = 'shop'")[0] as any).preview_token;
     const res = await edge.serve(
-      new Request(`https://shop--preview-${token}--acme.openpolsia.com/env`),
+      new Request(`https://shop--preview-${token}--acme.openpolsia.app/env`),
       { ...env, LOADER: edgeLoader.loader },
       { waitUntil: (p: Promise<unknown>) => void pending.push(p), exports: {} } as any,
       { companyId: "c1", slug: "acme", app: "shop", env: "preview", token, via: "app-host" }
@@ -891,7 +893,7 @@ await test("a test event reaches the app's preview, signed so stripe.webhooks.co
   const h = hooks();
   assert.equal(h.length, 1);
   const token = (c1.sql.exec("SELECT preview_token FROM app WHERE name = 'shop'")[0] as any).preview_token;
-  assert.equal(new URL(h[0].url).hostname, `shop--preview-${token}--acme.openpolsia.com`);
+  assert.equal(new URL(h[0].url).hostname, `shop--preview-${token}--acme.openpolsia.app`);
   assert.equal(new URL(h[0].url).pathname, "/stripe/webhook");
   const ev = new Stripe("sk_test_x").webhooks.constructEvent(h[0].body, h[0].sig, h[0].whsec) as any;
   assert.equal(ev.id, "evt_t1");
@@ -1043,7 +1045,7 @@ await test("live payments on: onboarding (Express, Stripe carries losses), a liv
     assert.equal(create.body.get("controller[requirement_collection]"), "stripe");
     assert.equal(create.body.get("capabilities[card_payments][requested]"), "true");
     assert.equal(create.body.get("country"), "NL");
-    assert.equal(create.body.get("business_profile[url]"), "https://acme.openpolsia.com");
+    assert.equal(create.body.get("business_profile[url]"), "https://acme.openpolsia.app");
     const link = lastCall();
     assert.equal(link.path, "/v1/account_links");
     assert.equal(link.body.get("type"), "account_onboarding");
@@ -1067,7 +1069,7 @@ await test("live payments on: onboarding (Express, Stripe carries losses), a liv
     await sendEvent("live", { id: "evt_l1", type: "checkout.session.completed", account: acctOf("c1", "live"), livemode: true });
     const h = hooks().slice(before);
     assert.equal(h.length, 1);
-    assert.equal(new URL(h[0].url).hostname, "shop--acme.openpolsia.com");
+    assert.equal(new URL(h[0].url).hostname, "shop--acme.openpolsia.app");
     assert.equal((new Stripe("sk_test_x").webhooks.constructEvent(h[0].body, h[0].sig, prod.whsec!) as any).id, "evt_l1");
     // ... and a test event still to the preview only
     await sendEvent("test", { id: "evt_t9", type: "checkout.session.completed", account: acctOf("c1", "test"), livemode: false });
@@ -2379,7 +2381,7 @@ await test("a payment key rotated at the edge: the next record has a new sandbox
     const visit = async () =>
       (await (
         await edge.serve(
-          new Request(`https://rotor--preview-${token}--acme.openpolsia.com/env`),
+          new Request(`https://rotor--preview-${token}--acme.openpolsia.app/env`),
           { ...env, LOADER: edgeLoader.loader },
           { waitUntil: (p: Promise<unknown>) => void pending.push(p), exports: {} } as any,
           { companyId: "c1", slug: "acme", app: "rotor", env: "preview", token, via: "app-host" }
@@ -3058,6 +3060,24 @@ await test("the start of fee returns: the FEE_RETURNS_FROM var, else when migrat
     forgetFeeReturnsFrom();
     console.error = consoleError;
   }
+});
+
+await test("connected accounts' website address after the move to openpolsia.app: a dry run by default, then changed, then left alone", async () => {
+  const live = [...accounts.values()].filter((a) => a._mode === "live");
+  assert.ok(live.length > 0, "a live account from the onboarding test");
+  for (const a of live) a.business_profile = { url: "https://acme.openpolsia.com" };
+  const posts = () => calls.filter((c) => c.method === "POST" && live.some((a) => c.path === `/v1/accounts/${a.id}`)).length;
+  const before = posts();
+  const dry = await updateBusinessUrls(env, "live");
+  assert.equal(dry.apply, false);
+  const mine = dry.accounts.find((x) => x.company_id === "c1")!;
+  assert.deepEqual({ from: mine.from, to: mine.to, status: mine.status }, { from: "https://acme.openpolsia.com", to: "https://acme.openpolsia.app", status: "would change" });
+  assert.equal(posts(), before, "a dry run changes nothing");
+  const done = await updateBusinessUrls(env, "live", { apply: true });
+  assert.equal(done.accounts.find((x) => x.company_id === "c1")!.status, "changed");
+  assert.equal(calls.filter((c) => c.method === "POST" && c.body.get("business_profile[url]") === "https://acme.openpolsia.app").length >= 1, true);
+  const again = await updateBusinessUrls(env, "live", { apply: true });
+  assert.equal(again.accounts.find((x) => x.company_id === "c1")!.status, "already right");
 });
 
 cleanup();

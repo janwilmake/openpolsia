@@ -234,20 +234,27 @@ const advert = () => new Response("001e# service=git-upload-pack\n0000", { heade
 
 await test("repos host: <slug>-repos parses, nothing else does", () => {
   assert.deepEqual(parseReposHost("acme-repos.openpolsia.com"), { slug: "acme", local: false });
-  assert.deepEqual(parseReposHost("acme_co_1a2b-repos.openpolsia.com"), { slug: "acme_co_1a2b", local: false });
+  // Slugs have single hyphens now (slugs.ts): the last "-repos" is cut off
+  assert.deepEqual(parseReposHost("acme-co-1a2b-repos.openpolsia.com"), { slug: "acme-co-1a2b", local: false });
+  assert.deepEqual(parseReposHost("a-b-repos.openpolsia.com"), { slug: "a-b", local: false });
+  assert.deepEqual(parseReposHost("acme-repos-repos.openpolsia.com"), { slug: "acme-repos", local: false });
   assert.equal(parseReposHost("acme-repos.localhost.localhost"), null, "dev hosts only in wrangler dev");
   assert.deepEqual(parseReposHost("acme-repos.localhost.localhost", true), { slug: "acme", local: true });
-  for (const h of ["acme.openpolsia.com", "repos.openpolsia.com", "-repos.openpolsia.com", "site--acme-repos.openpolsia.com", "acme--repos.openpolsia.com", "a-b-repos.openpolsia.com", "acme-repos.example.com", "acme-repos.openpolsia.com.evil.com", "x.acme-repos.openpolsia.com", "acme-reposx.openpolsia.com"]) {
+  // A slug from before migration 0037 parses: it only gets the redirect to its new name
+  assert.deepEqual(parseReposHost("acme_co_1a2b-repos.openpolsia.com"), { slug: "acme_co_1a2b", local: false });
+  for (const h of ["acme.openpolsia.com", "repos.openpolsia.com", "-repos.openpolsia.com", "site--acme-repos.openpolsia.com", "acme--repos.openpolsia.com", "acme_co-x-repos.openpolsia.com", "acme-repos.example.com", "acme-repos.openpolsia.com.evil.com", "x.acme-repos.openpolsia.com", "acme-reposx.openpolsia.com", "acme-repos.openpolsia.app"]) {
     assert.equal(parseReposHost(h), null, h);
   }
 });
 
 await test("repos host is never an app host or a company slug", () => {
+  // The repos host is on openpolsia.com, where no app host exists any more
   assert.equal(parseAppHost("acme-repos.openpolsia.com"), null);
-  assert.equal(parseAppHost("site--acme-repos.openpolsia.com"), null, "slug with '-' is refused");
-  assert.equal(/^[a-z0-9_]+$/.test("acme-repos"), false, "slugs have no '-'");
-  // and app hosts stay app hosts
-  assert.deepEqual(parseAppHost("booking--acme.openpolsia.com"), { app: "booking", slug: "acme", env: "production" });
+  assert.equal(parseAppHost("site--acme-repos.openpolsia.com"), null, "no app host on openpolsia.com");
+  assert.equal(parseAppHost("booking--acme.openpolsia.com"), null, "no app host on openpolsia.com");
+  // and app hosts stay app hosts, on openpolsia.app
+  assert.deepEqual(parseAppHost("booking--acme.openpolsia.app"), { app: "booking", slug: "acme", env: "production" });
+  assert.deepEqual(parseAppHost("booking--my-shop.openpolsia.app"), { app: "booking", slug: "my-shop", env: "production" });
 });
 
 await test("return paths after sign-in stay on the host", () => {
@@ -558,7 +565,7 @@ await test("owner: sees private repos and the controls; the switch needs this ho
     handleReposHost(req(path, { method: "POST", body: JSON.stringify(body), headers: { Cookie: cookie, "Content-Type": "application/json", ...headers } }), env, host);
   assert.equal((await post("/_/api/secret/public", { public: true })).status, 403, "no Sec-Fetch-Site / Origin");
   assert.equal((await post("/_/api/secret/public", { public: true }, { "Sec-Fetch-Site": "same-site" })).status, 403, "another subdomain");
-  assert.equal((await post("/_/api/secret/public", { public: true }, { Origin: "https://evil--acme.openpolsia.com" })).status, 403);
+  assert.equal((await post("/_/api/secret/public", { public: true }, { Origin: "https://evil--acme.openpolsia.app" })).status, 403);
   const flip = await post("/_/api/secret/public", { public: true }, { "Sec-Fetch-Site": "same-origin" });
   assert.equal(flip.status, 200, await flip.clone().text());
   // Now anyone sees it and can clone it
@@ -1053,7 +1060,7 @@ await test("owner: Delete repository, only with its name typed; gone everywhere 
   // Refused: visitors, other origins, no or a wrong name, Artifacts down
   assert.equal((await post("/_/api/open/delete", { confirmName: "open" }, { "Sec-Fetch-Site": "same-origin" }, false)).status, 403, "not signed in");
   assert.equal((await post("/_/api/open/delete", { confirmName: "open" }, { "Sec-Fetch-Site": "same-site" })).status, 403, "another subdomain");
-  assert.equal((await post("/_/api/open/delete", { confirmName: "open" }, { Origin: "https://evil--acme.openpolsia.com" })).status, 403);
+  assert.equal((await post("/_/api/open/delete", { confirmName: "open" }, { Origin: "https://evil--acme.openpolsia.app" })).status, 403);
   assert.equal((await handleReposHost(req("/_/api/open/delete", { method: "POST", body: "confirmName=open", headers: { Cookie: cookie, "Content-Type": "application/x-www-form-urlencoded", "Sec-Fetch-Site": "same-origin" } }), env, host)).status, 403, "a form post");
   assert.equal((await handleReposHost(req("/_/api/open/delete", { headers: { Cookie: cookie } }), env, host)).status, 405, "GET");
   assert.equal((await post("/_/api/open/delete", {})).status, 400, "no name typed");
@@ -1104,7 +1111,7 @@ await test("admin writes: own origin or a bearer without Origin, JSON only", () 
   assert.equal(req("GET", "/admin/api/companies"), null, "GET: no check");
   assert.equal(req("POST", W, { ...OWN, ...JSON_CT }), null, "the admin page (own origin, JSON): allowed");
   assert.equal(req("POST", W, { ...BEARER, ...JSON_CT }), null, "opadmin.sh (bearer, no Origin, JSON): allowed");
-  assert.equal(req("POST", W, { origin: "https://acme.openpolsia.com", ...JSON_CT, ...BEARER })?.status, 403, "a company site (same site): 403, even with a bearer header");
+  assert.equal(req("POST", W, { origin: "https://acme.openpolsia.app", ...JSON_CT, ...BEARER })?.status, 403, "a company site (openpolsia.app): 403, even with a bearer header");
   assert.equal(req("POST", W, { origin: "null", ...JSON_CT })?.status, 403, "Origin null: 403");
   assert.equal(req("POST", W, { origin: "https://evil.example", ...JSON_CT })?.status, 403, "another site: 403");
   assert.equal(req("POST", W, JSON_CT)?.status, 403, "no Origin and no bearer token: 403");
@@ -1116,7 +1123,7 @@ await test("admin writes: own origin or a bearer without Origin, JSON only", () 
   assert.equal(req("POST", "/admin/api/device/start", {}), null, "device login start (opadmin.sh login: no Origin, no body): allowed");
   assert.equal(req("POST", "/admin/api/device/token", JSON_CT), null, "device login token (no token yet, JSON): allowed");
   assert.equal(req("POST", "/admin/api/device/token", {})?.status, 415, "device login token without JSON: 415");
-  assert.equal(req("POST", "/admin/api/device/start", { origin: "https://acme.openpolsia.com" })?.status, 403, "device login from a company site: 403");
+  assert.equal(req("POST", "/admin/api/device/start", { origin: "https://acme.openpolsia.app" })?.status, 403, "device login from a company site: 403");
   assert.ok(
     req("POST", "/admin/passkey/auth/verify", { origin: "http://localhost:8787", ...JSON_CT }, "http://localhost:8787") === null &&
       req("POST", "/admin/passkey/auth/verify", { origin: "http://localhost:8787", ...JSON_CT })?.status === 403,

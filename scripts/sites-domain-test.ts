@@ -1,0 +1,413 @@
+// Checks for the move of company content to openpolsia.app (src/hosts.ts):
+// node scripts/check-sites.mjs. The real worker (src/worker.ts) with a fake
+// D1 that records its queries: company hosts on openpolsia.com serve
+// nothing (404, no lookup), the platform hosts still work, openpolsia.app
+// serves companies and its bare name goes to openpolsia.com; company email
+// on openpolsia.app only; slugs as host name labels (slugs.ts) and
+// migration 0037 that rewrites the old ones, run on Node's SQLite.
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { DatabaseSync } from "node:sqlite";
+import worker from "../src/worker";
+import {
+  PLATFORM_DOMAIN,
+  SITES_DOMAIN,
+  companyAddress,
+  isOpenPolsiaHost,
+  isSitesApex,
+  onPlatformDomain,
+  onSitesDomain,
+  siteHostOf,
+  siteLabel,
+  slugOfCompanyAddress
+} from "../src/hosts";
+import { platformAppUrl, websiteAddress } from "../src/app-address";
+import { parseAppHost, outboundBlockReason } from "../src/apps";
+import { connectDomain, isPlatformHost, normalizeHostname } from "../src/domains";
+import { assignSubdomain, zoneOf } from "../src/domain-wildcard";
+import { hostBlockReason } from "../src/net-guard";
+import { parseReposHost } from "../src/repos-host";
+import { mailIdentity } from "../src/mail";
+import { HOST_LABEL_MAX, MAX_NEW_APP_NAME_LENGTH, MAX_SLUG_LENGTH, RESERVED_SLUGS, isReservedSlug, isValidSlug, newCompanySlug, previewLabelLength, toSlug } from "../src/slugs";
+
+let passed = 0;
+let failed = 0;
+async function test(name: string, fn: () => unknown | Promise<unknown>) {
+  try {
+    await fn();
+    passed++;
+    console.log("ok   " + name);
+  } catch (e) {
+    failed++;
+    console.log("FAIL " + name + "\n  " + String((e as Error)?.stack || e).split("\n").slice(0, 6).join("\n  "));
+  }
+}
+
+// ---------- A fake D1 that records every query ----------
+
+interface Query {
+  sql: string;
+  args: unknown[];
+}
+function fakeDb(companies: { id: string; slug: string }[], domains: Record<string, unknown>[] = []) {
+  const queries: Query[] = [];
+  const stmt = (sql: string, args: unknown[] = []) => ({
+    bind: (...a: unknown[]) => stmt(sql, a),
+    first: async () => {
+      queries.push({ sql, args });
+      if (/FROM "company" WHERE slug = \?/.test(sql)) return companies.find((c) => c.slug === args[0]) || null;
+      if (/FROM "company" WHERE id = \?/.test(sql)) return companies.find((c) => c.id === args[0]) || null;
+      return null;
+    },
+    all: async () => {
+      queries.push({ sql, args });
+      if (/FROM custom_domain WHERE company_id = \?/.test(sql)) return { results: domains.filter((d) => d.company_id === args[0]) };
+      return { results: [] };
+    },
+    run: async () => {
+      queries.push({ sql, args });
+      return { success: true, meta: {} };
+    }
+  });
+  return { queries, db: { prepare: (sql: string) => stmt(sql), batch: async () => [] } };
+}
+
+const ctx = { waitUntil: () => {}, passThroughOnException: () => {} } as unknown as ExecutionContext;
+function envWith(db: ReturnType<typeof fakeDb>) {
+  return { DB: db.db, BETTER_AUTH_URL: "https://openpolsia.com", BETTER_AUTH_SECRET: "x".repeat(32) } as any;
+}
+const get = (env: any, url: string, init?: RequestInit) => worker.fetch(new Request(url, { redirect: "manual", ...init }), env, ctx);
+const companyLookups = (q: Query[]) => q.filter((x) => /FROM "company"/.test(x.sql));
+
+// ---------- The two domains ----------
+
+await test("one value per domain: openpolsia.com is the platform, openpolsia.app the companies'", () => {
+  assert.equal(PLATFORM_DOMAIN, "openpolsia.com");
+  assert.equal(SITES_DOMAIN, "openpolsia.app");
+  assert.equal(siteHostOf("acme"), "acme.openpolsia.app");
+  assert.equal(platformAppUrl("site", "acme", "production"), "https://acme.openpolsia.app");
+  assert.equal(platformAppUrl("shop", "my-shop", "production"), "https://shop--my-shop.openpolsia.app");
+  assert.equal(platformAppUrl("shop", "acme", "preview", "tok12345"), "https://shop--preview-tok12345--acme.openpolsia.app");
+  assert.equal(websiteAddress("acme", {}), "https://acme.openpolsia.app");
+  assert.ok(onPlatformDomain("openpolsia.com") && onPlatformDomain("acme.openpolsia.com") && !onPlatformDomain("acme.openpolsia.app") && !onPlatformDomain("xopenpolsia.com"));
+  assert.ok(onSitesDomain("openpolsia.app") && onSitesDomain("acme.openpolsia.app") && onSitesDomain("ACME.openpolsia.app.") && !onSitesDomain("openpolsia.apple.com") && !onSitesDomain("acme.openpolsia.com"));
+  assert.ok(isSitesApex("openpolsia.app") && isSitesApex("www.openpolsia.app") && !isSitesApex("acme.openpolsia.app"));
+  assert.equal(siteLabel("acme.openpolsia.app"), "acme");
+  assert.equal(siteLabel("shop--acme.openpolsia.app"), "shop--acme");
+  assert.equal(siteLabel("acme.localhost.localhost"), "acme");
+  for (const h of ["acme.openpolsia.com", "a.b.openpolsia.app", "openpolsia.app", "acme.openpolsia.app.evil.com", "acme.example.com"]) assert.equal(siteLabel(h), null, h);
+});
+
+await test("app hosts exist on openpolsia.app only, with hyphenated slugs and never '--' inside a slug", () => {
+  assert.deepEqual(parseAppHost("shop--acme.openpolsia.app"), { app: "shop", slug: "acme", env: "production" });
+  assert.deepEqual(parseAppHost("shop--my-shop.openpolsia.app"), { app: "shop", slug: "my-shop", env: "production" });
+  assert.deepEqual(parseAppHost("shop--preview-abcdefgh12--my-shop.openpolsia.app"), { app: "shop", slug: "my-shop", env: "preview", token: "abcdefgh12" });
+  assert.deepEqual(parseAppHost("site--acme.localhost.localhost"), { app: "site", slug: "acme", env: "production" });
+  for (const h of [
+    "shop--acme.openpolsia.com",
+    "shop--preview-abcdefgh12--acme.openpolsia.com",
+    "shop--acme_co.openpolsia.app",
+    "shop---acme.openpolsia.app",
+    "shop--acme-.openpolsia.app",
+    "shop--a--b.openpolsia.app",
+    "shop--preview-abc--acme.openpolsia.app"
+  ]) assert.equal(parseAppHost(h), null, h);
+});
+
+await test("own domains, outbound fetches and the AI's curl: openpolsia.app is OpenPolsia's too", () => {
+  const env = { BETTER_AUTH_URL: "https://openpolsia.com" } as any;
+  for (const h of ["openpolsia.app", "acme.openpolsia.app", "openpolsia.com", "acme.openpolsia.com"]) {
+    assert.equal(isPlatformHost(h, env), true, h);
+    assert.ok(hostBlockReason(h), h);
+    assert.ok(outboundBlockReason(`https://${h}/`), h);
+  }
+  assert.equal(isPlatformHost("www.mybusiness.example", env), false);
+  assert.match(String((normalizeHostname("acme.openpolsia.app") as any).error), /already runs on openpolsia\.app/);
+  assert.match(String((normalizeHostname("www.openpolsia.com") as any).error), /OpenPolsia's own domain/);
+  assert.deepEqual(normalizeHostname("www.mybusiness.nl"), { hostname: "www.mybusiness.nl" });
+});
+
+await test("openpolsia.app and openpolsia.com can never be a founder's own domain, \"*\" zone or AI-assigned subdomain", async () => {
+  const env = { DB: fakeDb([]).db, BETTER_AUTH_URL: "https://openpolsia.com" } as any;
+  for (const h of ["openpolsia.app", "www.openpolsia.app", "acme.openpolsia.app", "shop--acme.openpolsia.app", "OpenPolsia.App.", "openpolsia.com", "fallback.openpolsia.com"]) {
+    assert.equal(isOpenPolsiaHost(h), true, h);
+    assert.ok("error" in normalizeHostname(h), `own domain: ${h}`);
+    assert.ok("error" in (await zoneOf(h)), `"*" zone: ${h}`);
+    const a = await assignSubdomain(env, "c1", "shop", "production", h);
+    assert.equal(a.ok, false, `assignDomain: ${h}`);
+    const c = await connectDomain(env, "c1", h, { app: "site", env: "production" });
+    assert.equal(c.ok, false, `connect: ${h}`);
+  }
+  for (const h of ["*.openpolsia.app", "*.openpolsia.com"]) {
+    assert.ok("error" in normalizeHostname(h), h);
+    assert.ok("error" in (await zoneOf(h)), h);
+  }
+  assert.equal(isOpenPolsiaHost("openpolsia.apple.com"), false);
+  assert.equal(isOpenPolsiaHost("mybusiness.nl"), false);
+});
+
+await test("the repos hosts stay on openpolsia.com (OpenPolsia's pages, the owner's cookie)", () => {
+  assert.deepEqual(parseReposHost("my-shop-repos.openpolsia.com"), { slug: "my-shop", local: false });
+  assert.equal(parseReposHost("acme-repos.openpolsia.app"), null);
+});
+
+// ---------- The worker ----------
+
+await test("a company host on openpolsia.com serves nothing: 404, no redirect, not even a lookup", async () => {
+  const d = fakeDb([{ id: "c1", slug: "acme" }]);
+  const env = envWith(d);
+  for (const url of [
+    "https://acme.openpolsia.com/",
+    "https://acme.openpolsia.com/pricing?ref=x",
+    "https://shop--acme.openpolsia.com/",
+    "https://site--acme.openpolsia.com/",
+    "https://shop--preview-abcdefgh12--acme.openpolsia.com/",
+    "https://unknown.openpolsia.com/dashboard",
+    "https://fallback.openpolsia.com/"
+  ]) {
+    for (const method of ["GET", "POST"]) {
+      const r = await get(env, url, { method, ...(method === "POST" ? { body: "email=a%40b.c" } : {}) });
+      assert.equal(r.status, 404, `${method} ${url}`);
+      assert.equal(r.headers.get("location"), null, url);
+      assert.equal(await r.text(), "Not found", url);
+    }
+  }
+  assert.equal(companyLookups(d.queries).length, 0, "no company was looked up");
+});
+
+await test("openpolsia.app serves the companies: the website, app hosts and their redirects", async () => {
+  const fresh = new Date().toISOString();
+  const d = fakeDb(
+    [{ id: "c1", slug: "acme" }, { id: "c2", slug: "my-shop" }],
+    [{ company_id: "c2", hostname: "www.myshop.example", app_name: "site", env: "production", verified_at: fresh, cf_id: "cf", status: "active", ssl_status: "active", updated_at: fresh }]
+  );
+  const env = envWith(d);
+  // Unknown company on the sites domain: the company 404, after a lookup by slug
+  let r = await get(env, "https://nobody.openpolsia.app/");
+  assert.equal(r.status, 404);
+  assert.equal(await r.text(), "Company not found");
+  assert.deepEqual(companyLookups(d.queries).at(-1)!.args, ["nobody"]);
+  // The website of a company with an active own domain: sent there (so served from here)
+  r = await get(env, "https://my-shop.openpolsia.app/menu?x=1");
+  assert.equal(r.status, 301);
+  assert.equal(r.headers.get("location"), "https://www.myshop.example/menu?x=1");
+  // site--<slug> is the website: to the subdomain, on openpolsia.app
+  r = await get(env, "https://site--acme.openpolsia.app/about?y=2");
+  assert.equal(r.status, 301);
+  assert.equal(r.headers.get("location"), "https://acme.openpolsia.app/about?y=2");
+});
+
+await test("openpolsia.app itself goes to openpolsia.com; deeper names are nothing", async () => {
+  const d = fakeDb([]);
+  const env = envWith(d);
+  for (const [url, to] of [
+    ["https://openpolsia.app/", "https://openpolsia.com/"],
+    ["https://openpolsia.app/pricing?x=1", "https://openpolsia.com/pricing?x=1"],
+    ["https://www.openpolsia.app/dashboard", "https://openpolsia.com/dashboard"]
+  ]) {
+    const r = await get(env, url);
+    assert.equal(r.status, 301, url);
+    assert.equal(r.headers.get("location"), to, url);
+  }
+  // Never OpenPolsia's own pages on openpolsia.app
+  for (const url of ["https://a.b.openpolsia.app/", "https://x.acme.openpolsia.app/api/auth/session", "https://a.b.openpolsia.app/pricing"]) {
+    const r = await get(env, url);
+    assert.equal(r.status, 404, url);
+    assert.equal(await r.text(), "Not found", url);
+  }
+});
+
+await test("the platform hosts still work: openpolsia.com, www, stripe.openpolsia.com", async () => {
+  const d = fakeDb([{ id: "c1", slug: "acme" }]);
+  const env = envWith(d);
+  for (const host of ["openpolsia.com", "www.openpolsia.com"]) {
+    let r = await get(env, `https://${host}/pricing`);
+    assert.equal(r.status, 200, host);
+    assert.match(await r.text(), /openpolsia\.app/, "the pricing page names the new address");
+    r = await get(env, `https://${host}/favicon.svg`);
+    assert.equal(r.status, 200, host);
+  }
+  // OpenPolsia's Stripe API: refused from the internet, by its own handler (not the 404 above)
+  const s = await get(env, "https://stripe.openpolsia.com/v1/products");
+  assert.notEqual(await s.clone().text(), "Not found");
+  assert.equal(companyLookups(d.queries).length, 0);
+});
+
+await test("a repos host under a slug from before migration 0037 sends Git and visitors on (301), path and query kept", async () => {
+  const d = fakeDb([{ id: "c2", slug: "operate-ai" }]);
+  const db = d.db as any;
+  const prepare = db.prepare;
+  db.prepare = (sql: string) =>
+    /FROM slug_rename/.test(sql) ? { bind: (old: string) => ({ first: async () => (old === "operate_ai" ? { slug: "operate-ai" } : null) }) } : prepare(sql);
+  const env = envWith(d);
+  let r = await get(env, "https://operate_ai-repos.openpolsia.com/site.git/info/refs?service=git-upload-pack");
+  assert.equal(r.status, 301);
+  assert.equal(r.headers.get("location"), "https://operate-ai-repos.openpolsia.com/site.git/info/refs?service=git-upload-pack");
+  r = await get(env, "https://gone_co-repos.openpolsia.com/");
+  assert.equal(r.status, 404, "no rename: nothing there");
+});
+
+await test("the dashboard API refuses writes started on a company site (openpolsia.app is another site)", async () => {
+  const env = envWith(fakeDb([]));
+  for (const headers of [{ "sec-fetch-site": "cross-site", origin: "https://acme.openpolsia.app" }, { origin: "https://acme.openpolsia.app" }, { "sec-fetch-site": "same-site" }]) {
+    const r = await get(env, "https://openpolsia.com/api/company/c1/stripe/onboard", { method: "POST", headers, body: "{}" });
+    assert.equal(r.status, 403, JSON.stringify(headers));
+  }
+});
+
+// ---------- Email ----------
+
+await test("company email: <slug>@openpolsia.app only; openpolsia.com company addresses receive nothing", async () => {
+  assert.equal(companyAddress("my-shop"), "my-shop@openpolsia.app");
+  assert.equal(slugOfCompanyAddress("My-Shop@OpenPolsia.app"), "my-shop");
+  for (const a of ["acme@openpolsia.com", "acme@x.openpolsia.app", "acme@openpolsia.app.evil.com", "@openpolsia.app", "openpolsia.app"]) assert.equal(slugOfCompanyAddress(a), null, a);
+  assert.deepEqual(mailIdentity("acme", null), { address: "acme@openpolsia.app", replyTo: null });
+  assert.deepEqual(mailIdentity("acme", { domain: "acme.com", local_part: "hi", status: "verified", receiving: 0 }), { address: "hi@acme.com", replyTo: "acme@openpolsia.app" });
+
+  const d = fakeDb([]);
+  const env = envWith(d);
+  const message = (to: string) => {
+    const m = { to, from: "x@example.org", rejected: "" as string, setReject(r: string) { m.rejected = r; } };
+    return m;
+  };
+  // An old address: refused, nothing forwarded, the bounce names the new one
+  const old = message("acme@openpolsia.com");
+  await worker.email(old as any, env);
+  assert.equal(old.rejected, "Unknown recipient", "no such company");
+  const moved = fakeDb([{ id: "c1", slug: "acme" }, { id: "c2", slug: "operate-ai" }]);
+  const renamed = { c2: "operate_ai" } as Record<string, string>;
+  const movedDb = moved.db as any;
+  const prepare = movedDb.prepare;
+  movedDb.prepare = (sql: string) =>
+    /FROM slug_rename/.test(sql)
+      ? { bind: (old: string) => ({ first: async () => { const id = Object.keys(renamed).find((k) => renamed[k] === old); return id ? { slug: "operate-ai" } : null; } }) }
+      : prepare(sql);
+  const movedEnv = envWith(moved);
+  for (const [to, now] of [["acme@openpolsia.com", "acme@openpolsia.app"], ["Operate_AI@openpolsia.com", "operate-ai@openpolsia.app"]]) {
+    const m = message(to);
+    await worker.email(m as any, movedEnv);
+    assert.equal(m.rejected, `This address has moved. Please write to ${now}`, to);
+  }
+  const stranger = message("someone@openpolsia.com");
+  await worker.email(stranger as any, movedEnv);
+  assert.equal(stranger.rejected, "Unknown recipient");
+  assert.equal(companyLookups(d.queries).length, 1, "the old address was looked up only for the bounce text");
+  const unknown = message("nobody@openpolsia.app");
+  await worker.email(unknown as any, env);
+  assert.equal(unknown.rejected, "Unknown recipient");
+  assert.deepEqual(companyLookups(d.queries).at(-1)!.args, ["nobody"], "an openpolsia.app address is");
+});
+
+// ---------- Slugs ----------
+
+await test("slugs are host name labels: single hyphens, no underscore, no '--', no hyphen at the ends", () => {
+  for (const s of ["acme", "my-shop", "a1-b2-c3", "x"]) assert.equal(isValidSlug(s), true, s);
+  for (const s of ["", "acme_co", "-acme", "acme-", "a--b", "Acme", "a.b", "a b", "x".repeat(20)]) assert.equal(isValidSlug(s), false, s);
+  assert.equal(toSlug("Operate_AI"), "operate-ai");
+  assert.equal(toSlug("  Joe's --- Pizza!! "), "joe-s-pizza");
+  assert.equal(toSlug("abcdefghij-klm", 11), "abcdefghij", "a cut never leaves a hyphen at the end");
+  assert.equal(toSlug("___"), "");
+  assert.equal(isReservedSlug("no-reply"), true);
+  assert.equal(isReservedSlug("No_Reply"), true);
+  assert.equal(isReservedSlug("acme"), false);
+});
+
+await test("new companies get a hyphenated slug from their name and id", () => {
+  const id = "1a2b3c4d-0000-4000-8000-000000000000";
+  assert.equal(newCompanySlug("Acme Co.", id), "acme-co-1a2b");
+  assert.equal(newCompanySlug("Joe's Super Pizza Place", id), "joe-s-super-1a2b");
+  assert.equal(newCompanySlug("!!!", id), "1a2b3c4d-1a2b");
+  assert.equal(newCompanySlug("Surprise Co. #1a2b", id), "surprise-co-1a2b");
+  for (const name of ["Acme", "a_b c-d", "x".repeat(40), "  ", "Über Café", "no reply"]) {
+    const s = newCompanySlug(name, id);
+    assert.ok(isValidSlug(s) && !isReservedSlug(s), `${name} -> ${s}`);
+    assert.equal(parseAppHost(`shop--${s}.openpolsia.app`)?.slug, s, "always an app host's slug");
+  }
+});
+
+await test("migration 0037 rewrites old slugs to hyphens, keeps them unique, and can run again", () => {
+  const db = new DatabaseSync(":memory:");
+  db.exec(`CREATE TABLE "company" (id TEXT PRIMARY KEY, slug TEXT, name TEXT, created_at TEXT)`);
+  db.exec(`CREATE UNIQUE INDEX "company_slug_unique" ON "company" ("slug")`);
+  const add = db.prepare(`INSERT INTO "company" (id, slug, name, created_at) VALUES (?, ?, ?, ?)`);
+  const rows: [string, string, string][] = [
+    ["c01", "operate_ai", "2026-01-01"],
+    ["c02", "acme_co_1a2b", "2026-01-02"],
+    ["c03", "plain", "2026-01-03"],
+    // "a_b" and "a__b" both become "a-b": the older one gets it
+    ["c04", "a__b", "2026-01-05"],
+    ["c05", "a_b", "2026-01-04"],
+    // a company that already has the hyphenated slug keeps it
+    ["c06", "taken-one", "2026-01-01"],
+    ["c07", "taken_one", "2026-01-06"],
+    // "x_2" becomes "x-2", which the second "x" would get as a number
+    ["c08", "x_", "2026-01-07"],
+    ["c09", "_x", "2026-01-08"],
+    ["c10", "x_2", "2026-01-09"],
+    ["c11", "__", "2026-01-10"],
+    ["c12", "pizza_place_", "2026-01-11"],
+    // never a reserved slug (RESERVED_SLUGS)
+    ["c13", "www_", "2026-01-12"],
+    ["c14", "help__", "2026-01-13"],
+    // at most 19 characters, cut at a hyphen-free end, numbers included
+    ["c15", "a_very_long_slug_name_x", "2026-01-14"],
+    ["c16", "abcdefghijklmnopqrs_", "2026-01-15"],
+    ["c17", "abcdefghijklmnopqrs__", "2026-01-16"]
+  ];
+  for (const [id, slug, at] of rows) add.run(id, slug, id, at);
+  const sql = readFileSync("migrations/0037_hyphen_slugs.sql", "utf8");
+  db.exec(sql);
+  const slugs = () => Object.fromEntries((db.prepare(`SELECT id, slug FROM "company" ORDER BY id`).all() as { id: string; slug: string }[]).map((r) => [r.id, r.slug]));
+  const after = slugs();
+  assert.deepEqual(after, {
+    c01: "operate-ai",
+    c02: "acme-co-1a2b",
+    c03: "plain",
+    c04: "a-b-2",
+    c05: "a-b",
+    c06: "taken-one",
+    c07: "taken-one-2",
+    c08: "x",
+    c09: "x-c09",
+    c10: "x-2",
+    c11: "co-c11",
+    c12: "pizza-place",
+    c13: "www-2",
+    c14: "help-2",
+    c15: "a-very-long-slug-na",
+    c16: "abcdefghijklmnopqrs",
+    c17: "abcdefghijklmnopq-2"
+  });
+  for (const s of Object.values(after)) assert.ok(isValidSlug(s), s);
+  // old -> new is kept for support
+  const log = db.prepare(`SELECT company_id, old_slug, new_slug FROM slug_rename WHERE company_id = 'c01'`).get() as any;
+  assert.deepEqual({ ...log }, { company_id: "c01", old_slug: "operate_ai", new_slug: "operate-ai" });
+  assert.equal((db.prepare(`SELECT COUNT(*) AS n FROM slug_rename`).get() as any).n, 15, "only the slugs that needed it");
+  // Again: nothing changes
+  db.exec(sql);
+  assert.deepEqual(slugs(), after);
+  // A run that stopped half way left a stale new slug ("plain" is c03's
+  // now): the next run works it out again instead of writing it
+  add.run("c18", "late_one", "c18", "2026-01-20");
+  add.run("c19", "plain_", "c19", "2026-01-21");
+  db.exec(`INSERT INTO slug_rename (company_id, old_slug, base, n, new_slug) VALUES ('c18', 'late_one', 'late-one', 0, 'plain'), ('c19', 'plain_', 'plain', 0, 'plain')`);
+  db.exec(sql);
+  const repaired = slugs();
+  assert.equal(repaired.c18, "late-one");
+  assert.equal(repaired.c19, "plain-2");
+  assert.equal(repaired.c03, "plain");
+  for (const s of Object.values(repaired)) assert.ok(isValidSlug(s) && !isReservedSlug(s), s);
+  assert.equal(new Set(Object.values(repaired)).size, Object.keys(repaired).length);
+});
+
+await test("the migration's reserved slugs are RESERVED_SLUGS, and every new slug fits a preview host", () => {
+  const sql = readFileSync("migrations/0037_hyphen_slugs.sql", "utf8");
+  const list = sql.match(/base IN \(([\s\S]*?)\)/)![1].match(/'([^']+)'/g)!.map((s) => s.slice(1, -1));
+  assert.deepEqual([...list].sort(), [...RESERVED_SLUGS].sort());
+  assert.equal(MAX_SLUG_LENGTH, 19);
+  assert.equal(previewLabelLength("x".repeat(MAX_NEW_APP_NAME_LENGTH), "y".repeat(MAX_SLUG_LENGTH)), HOST_LABEL_MAX);
+  assert.ok(!isValidSlug("y".repeat(MAX_SLUG_LENGTH + 1)));
+});
+
+console.log(`\n${passed} passed, ${failed} failed`);
+if (failed) process.exit(1);

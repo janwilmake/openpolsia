@@ -4,7 +4,7 @@
 //   POST   /api/company/:id/mail-domain              {domain, localPart?}  set up (Company plan)
 //   POST   /api/company/:id/mail-domain/check        check at Resend now
 //   POST   /api/company/:id/mail-domain/local-part   {localPart}
-//   DELETE /api/company/:id/mail-domain              remove (back to <slug>@openpolsia.com)
+//   DELETE /api/company/:id/mail-domain              remove (back to <slug>@openpolsia.app)
 // Connect with Cloudflare for the records: /api/domains/cloudflare/mail-start
 // (domain-routes.ts). The section itself is on the domain page of the
 // website (pages/mail-panel.ts).

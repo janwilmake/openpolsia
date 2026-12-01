@@ -452,7 +452,7 @@ async function main() {
 
   // Eval companies
   const made = await call("POST", "/admin/api/eval/company", { body: { name: "Kettle & Kiln", description: "Made-up pottery studio", tier: "paid", documents: [{ title: "a.md", content: "x" }] } });
-  ok(made.status === 200 && /^ev_[0-9a-f]{10}$/.test(made.data.slug), "eval company made", made);
+  ok(made.status === 200 && /^ev-[0-9a-f]{10}$/.test(made.data.slug), "eval company made", made);
   const evalRow = main.prepare(`SELECT c.user_id, c.active, e.tier FROM "company" c JOIN eval_company e ON e.id = c.id WHERE c.id = ?`).get(made.data.id) as any;
   ok(evalRow?.user_id === EVAL_USER_IDS.paid && evalRow.active === 1 && evalRow.tier === "paid", "eval company: owned by the paid eval user, active", evalRow);
   const evalBilling = main.prepare(`SELECT subscription_status, stripe_customer_id FROM user_billing WHERE user_id = ?`).get(EVAL_USER_IDS.paid) as any;

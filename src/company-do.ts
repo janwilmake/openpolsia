@@ -1353,7 +1353,7 @@ export class CompanyDO extends DurableObject<Env> {
   /** The company's trash with every kind's handler (trash.ts). */
   private async trash(request?: Request): Promise<CompanyTrash> {
     const companyId = request?.headers.get("x-company-id") || ((await this.ctx.storage.get("companyId")) as string) || this.ctx.id.toString();
-    const slug = request ? await this.slug(request) : ((await this.ctx.storage.get("companySlug")) as string) || "unknown";
+    const slug = request ? await this.slug(request) : (await this.storedSlug()) || "unknown";
     const repo: RepoCtx = {
       sql: this.ctx.storage.sql,
       db: this.env.DB,
@@ -1367,7 +1367,30 @@ export class CompanyDO extends DurableObject<Env> {
   }
 
   private async slug(request: Request): Promise<string> {
-    return request.headers.get("x-company-slug") || ((await this.ctx.storage.get("companySlug")) as string) || "unknown";
+    return request.headers.get("x-company-slug") || (await this.storedSlug()) || "unknown";
+  }
+
+  /** The company slug for work without a request (alarms, budget alerts,
+   *  admin runs): D1 is the truth, since a slug can change (updateCompany,
+   *  or migration 0037 that turned "_" into "-"); the copy in storage is
+   *  the fallback and is refreshed when it differs. "" when neither has one.
+   *  D1 is read once per instance: a slug changed later (updateCompany) is
+   *  written to storage too, so storage is right from then on. */
+  private slugChecked = false;
+  private async storedSlug(): Promise<string> {
+    const stored = ((await this.ctx.storage.get("companySlug")) as string) || "";
+    if (this.slugChecked) return stored;
+    const companyId = (await this.ctx.storage.get("companyId")) as string | undefined;
+    if (!companyId || !this.env.DB) return stored;
+    try {
+      const row = await this.env.DB.prepare(`SELECT slug FROM "company" WHERE id = ?`).bind(companyId).first<{ slug: string }>();
+      this.slugChecked = true;
+      if (!row?.slug) return stored;
+      if (row.slug !== stored) await this.ctx.storage.put("companySlug", row.slug);
+      return row.slug;
+    } catch {
+      return stored;
+    }
   }
 
   /** The apps with their addresses (an active own domain where there is one). */
@@ -1563,7 +1586,7 @@ export class CompanyDO extends DurableObject<Env> {
     const request: AdminChatRequest = {
       ...b,
       companyId: b.companyId || ((await storage.get("companyId")) as string) || "unknown",
-      companySlug: b.companySlug || ((await storage.get("companySlug")) as string) || "unknown",
+      companySlug: b.companySlug || (await this.storedSlug()) || "unknown",
       companyName: b.companyName || ((await storage.get("companyName")) as string) || "Unknown Company",
       ownerEmail: b.ownerEmail || ((await storage.get("userEmail")) as string) || undefined,
       ownerName: b.ownerName || ((await storage.get("userName")) as string) || undefined
@@ -1749,7 +1772,7 @@ export class CompanyDO extends DurableObject<Env> {
    *  card on the dashboard. */
   private async budgetAlert(kind: "warn" | "reached", s: UsageStatus) {
     const sql = this.ctx.storage.sql;
-    const slug = ((await this.ctx.storage.get("companySlug")) as string) || "";
+    const slug = await this.storedSlug();
     const companyId = ((await this.ctx.storage.get("companyId")) as string) || "";
     const resets = new Date(s.resetsAt).toLocaleDateString("en-GB", { day: "numeric", month: "long", timeZone: "UTC" });
     const top = s.apps[0] ? ` Most of it: ${s.apps[0].app} (${usd(s.apps[0].usd)})${s.topDriver ? `, mainly ${s.topDriver.toLowerCase()}` : ""}.` : "";
@@ -1969,7 +1992,7 @@ export class CompanyDO extends DurableObject<Env> {
     }
 
     const companyId = (await this.ctx.storage.get("companyId")) as string || "unknown";
-    const companySlug = (await this.ctx.storage.get("companySlug")) as string || "unknown";
+    const companySlug = (await this.storedSlug()) || "unknown";
     const companyName = (await this.ctx.storage.get("companyName")) as string || "Unknown Company";
     const userEmail = (await this.ctx.storage.get("userEmail")) as string || undefined;
     const userName = (await this.ctx.storage.get("userName")) as string || undefined;

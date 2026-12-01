@@ -187,7 +187,7 @@ await test("mapping: an AppHost writes its object id and who it is to D1 when re
     c.workerEnv.DB = d1;
     c.write("apps/shop/index.js", 'import { DurableObject } from "cloudflare:workers";\nexport class App extends DurableObject { async fetch() { this.ctx.storage.sql.exec("CREATE TABLE IF NOT EXISTS t (x)"); return new Response("ok") } }');
     assert.ok(!(await c.apps.deploy({ name: "shop", goLive: true }, "acme")).error);
-    const r = await c.apps.serve("shop", "production", new Request("https://shop--acme.openpolsia.com/"));
+    const r = await c.apps.serve("shop", "production", new Request("https://shop--acme.openpolsia.app/"));
     assert.equal(await r.response.text(), "ok");
     await c.hosts.settle();
     const rows = () => db.prepare("SELECT object_id, company_id, app, app_key, env, cls, name FROM app_host_object").all().map((x: any) => ({ ...x }));
@@ -198,13 +198,13 @@ await test("mapping: an AppHost writes its object id and who it is to D1 when re
     assert.ok(mappedAt(), "noted in the object");
     // Once: a second request writes nothing
     db.exec("DELETE FROM app_host_object");
-    await c.apps.serve("shop", "production", new Request("https://shop--acme.openpolsia.com/"));
+    await c.apps.serve("shop", "production", new Request("https://shop--acme.openpolsia.app/"));
     await c.hosts.settle();
     assert.equal(rows().length, 0);
     // An object from before (no mapped_at), in a new instance: written on first use
     c.hosts.storages.get("c1:shop:production:App:main").sql.exec("UPDATE host_identity SET mapped_at = NULL");
     (host as any).mapped = false;
-    await c.apps.serve("shop", "production", new Request("https://shop--acme.openpolsia.com/"));
+    await c.apps.serve("shop", "production", new Request("https://shop--acme.openpolsia.app/"));
     await c.hosts.settle();
     assert.equal(rows().length, 1);
   } finally {
@@ -800,7 +800,7 @@ await test("AppHost: once idle it reports at once, with no timer left pending (a
     const month = new Date().toISOString().slice(0, 7);
     const requests = () => c.apps.usage.rows(month).filter((r) => r.app === "shop" && r.metric === "do_requests").reduce((n, r) => n + r.amount, 0);
     const before = requests();
-    const r = await c.apps.serve("shop", "production", new Request("https://shop--acme.openpolsia.com/"));
+    const r = await c.apps.serve("shop", "production", new Request("https://shop--acme.openpolsia.app/"));
     assert.equal(await r.response.text(), "ok");
     const host: any = c.hosts.hosts.get("c1:shop:production:App:main");
     const storage = c.hosts.storages.get("c1:shop:production:App:main");
@@ -812,7 +812,7 @@ await test("AppHost: once idle it reports at once, with no timer left pending (a
     // timer, no report, and nothing written to the object's storage, which
     // Cloudflare would bill as rows written that nothing counts)
     const afterFirst = requests();
-    await c.apps.serve("shop", "production", new Request("https://shop--acme.openpolsia.com/"));
+    await c.apps.serve("shop", "production", new Request("https://shop--acme.openpolsia.app/"));
     await new Promise((res) => setTimeout(res, 20));
     assert.equal(host.logTimer, null, "no timer");
     assert.equal(requests(), afterFirst, "not reported yet");
@@ -820,7 +820,7 @@ await test("AppHost: once idle it reports at once, with no timer left pending (a
     assert.equal(storage.sql.exec("SELECT name FROM sqlite_master WHERE name = 'host_pending'").toArray().length, 0, "no table for it");
     // Once the last report is usageFlushMs old, the next idle reports both
     host.lastFlushAt = Date.now() - 11_000;
-    await c.apps.serve("shop", "production", new Request("https://shop--acme.openpolsia.com/"));
+    await c.apps.serve("shop", "production", new Request("https://shop--acme.openpolsia.app/"));
     await new Promise((res) => setTimeout(res, 20));
     assert.equal(requests(), afterFirst + 2, "the kept one and this one");
     // Rows written are never kept, however few: reported when idle

@@ -1,7 +1,9 @@
 // Which state-changing admin requests are let through (admin.ts), before any
-// authentication. Company websites are on *.openpolsia.com, the same site
-// as the admin, so SameSite cookies alone don't stop a page there from
-// posting to /admin. A write (POST, PUT, PATCH, DELETE) under /admin must:
+// authentication. Company websites are on *.openpolsia.app (hosts.ts),
+// another site than the admin, so SameSite cookies already keep the
+// session out of their requests; these checks are the second line (and
+// cover any other subdomain of openpolsia.com, which is same-site). A
+// write (POST, PUT, PATCH, DELETE) under /admin must:
 // - come from the admin's own origin (https://openpolsia.com, the
 //   configured BETTER_AUTH_URL, or the local dev server), or
 // - carry no Origin header and an admin bearer token (scripts/opadmin.sh:

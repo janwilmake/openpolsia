@@ -12,12 +12,12 @@
 //                                                  payments on, $STRIPE_LIVE_KEY
 //                                                  (money-moving calls wait for
 //                                                  the founder, stripe-tools.ts)
-//   the company's own apps (<slug>.openpolsia.com, <app>--<slug>...,
+//   the company's own apps (<slug>.openpolsia.app, <app>--<slug>...,
 //     previews with their token, its own domains)  in-process, not counted
 //     as visits
-//   other companies' apps (their openpolsia.com addresses and domains)
+//   other companies' apps (their openpolsia.app addresses and domains)
 //                                                  as for any visitor
-//   other openpolsia.com addresses                 blocked
+//   other openpolsia.com and openpolsia.app addresses   blocked
 //   everything else                                the public internet, if
 //                                                  the guard allows it
 //
@@ -38,6 +38,8 @@ import { forwardToApp } from "./app-edge";
 import { parseAppHost, resolveAppHost, MAIN_APP, MAX_APP_BYTES_PAID, MAX_APP_FILES, MAX_MAIN_APP_BYTES, MAX_MAIN_APP_FILES, type AppTarget, type CompanyApps } from "./apps";
 import { getDomainByHostname, isServable, targetOf } from "./domains";
 import { activeOwnDomains, ownDomainRedirect, sentToOwnDomain } from "./app-address";
+import { PLATFORM_DOMAIN, onSitesDomain, siteLabel } from "./hosts";
+import { isValidSlug } from "./slugs";
 import { STRIPE_API_HOST, liveEnabled } from "./stripe-connect";
 import { AI_HOLDER, AI_LIVE_HOLDER } from "./stripe-apps";
 import { aiStripeHandler } from "./stripe-tools";
@@ -182,15 +184,16 @@ export const appFolderLimit: FolderLimit = (title) => {
   return { folder: `apps/${m[1]}`, maxFiles: main ? MAX_MAIN_APP_FILES : MAX_APP_FILES, maxBytes: main ? MAX_MAIN_APP_BYTES : MAX_APP_BYTES_PAID };
 };
 
-/** Which company app an openpolsia.com host serves (as the worker decides
+/** Which company app an openpolsia.app host serves (as the worker decides
  *  it for visitors, see resolveCompanyHost in worker.ts), a redirect, or null. */
 async function platformTarget(env: Env, url: URL): Promise<AppTarget | Response | null> {
   const host = url.hostname.toLowerCase().replace(/\.$/, "");
+  if (!onSitesDomain(host)) return null;
   const appHost = parseAppHost(host);
   if (appHost) return resolveAppHost(new Request(url.href), env, appHost);
-  const sub = host.match(/^([a-z0-9_]+)\.openpolsia\.com$/);
-  if (sub && sub[1] !== "www") {
-    const company = await env.DB.prepare(`SELECT id, slug FROM "company" WHERE slug = ?`).bind(sub[1]).first<{ id: string; slug: string }>();
+  const sub = siteLabel(host);
+  if (sub && isValidSlug(sub) && sub !== "www") {
+    const company = await env.DB.prepare(`SELECT id, slug FROM "company" WHERE slug = ?`).bind(sub).first<{ id: string; slug: string }>();
     if (!company) return new Response("Company not found", { status: 404 });
     const ownHost = (await activeOwnDomains(env.DB, company.id))[MAIN_APP]?.production;
     return { companyId: company.id, slug: company.slug, app: MAIN_APP, env: "production", via: "subdomain", ...(ownHost ? { ownHost } : {}) };
@@ -265,7 +268,7 @@ export function createCompanyBash(o: CompanyBashOptions): CompanyBash {
     if (host === STRIPE_API_HOST) {
       return { kind: "internal", label: "stripe", handle: aiStripeHandler({ env, companyId, sql, slug: o.slug || (() => ""), onCard: o.onCard }) };
     }
-    if (host === "openpolsia.com" || host === "www.openpolsia.com") {
+    if (host === PLATFORM_DOMAIN || host === "www." + PLATFORM_DOMAIN) {
       if (u.pathname === IMAGE_TRANSFORM_PATH) {
         return { kind: "internal", label: "images", handle: (req) => handleImageTransform(env, { companyId, tier, source: "bash" }, req) };
       }
@@ -300,7 +303,9 @@ export function createCompanyBash(o: CompanyBashOptions): CompanyBash {
       }
       return { kind: "blocked", reason: `OpenPolsia's own pages and APIs aren't reachable from bash (except ${IMAGE_TRANSFORM_PATH} and ${FILES_API_PATH}/)` };
     }
-    if (host.endsWith(".openpolsia.com")) {
+    // Company hosts (openpolsia.app); openpolsia.com hosts other than the
+    // APIs above are blocked by the guard (hostBlockReason)
+    if (onSitesDomain(host)) {
       const t = await platformTarget(env, u);
       if (!t) return { kind: "blocked", reason: "this OpenPolsia address isn't reachable from bash" };
       if (t instanceof Response) return { kind: "internal", label: "openpolsia", handle: async () => t };

@@ -301,7 +301,7 @@ export async function handleWebhook(
     case "customer.subscription.deleted": {
       const sub = event.data.object as Stripe.Subscription;
       // Custom domains and email on own domains are Company plan features:
-      // release them (the AI goes back to <slug>@openpolsia.com)
+      // release them (the AI goes back to <slug>@openpolsia.app)
       const owner = await env.DB.prepare(`SELECT user_id FROM user_billing WHERE stripe_subscription_id = ?`)
         .bind(sub.id)
         .first<{ user_id: string }>();

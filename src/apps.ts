@@ -23,10 +23,14 @@
 // the company subdomain itself (until its first deploy the subdomain says
 // "Not live yet"):
 //
-//   https://<slug>.openpolsia.com                           main app, production
-//   https://<app>--<slug>.openpolsia.com                    production
-//   https://<app>--preview-<token>--<slug>.openpolsia.com   preview (secret link)
+//   https://<slug>.openpolsia.app                           main app, production
+//   https://<app>--<slug>.openpolsia.app                    production
+//   https://<app>--preview-<token>--<slug>.openpolsia.app   preview (secret link)
 //   a custom domain (domains.ts)                            production or preview
+//
+// (openpolsia.app is SITES_DOMAIN, hosts.ts: a registrable domain of its own,
+// so company code is cross-site to the dashboard on openpolsia.com. Company
+// hosts on openpolsia.com serve nothing.)
 //
 // Logs (app-logs.ts): a worker app's console lines, uncaught exceptions and
 // one line per request are captured in its sandbox (the wrapper module in
@@ -152,6 +156,8 @@ import {
 } from "./app-serve";
 import { hostStub } from "./app-host";
 import { ASSIGN_DAILY_LIMIT, activeOwnDomains, appAddress, ownZones, platformAppUrl, type OwnDomains, type OwnZones } from "./app-address";
+import { LOCAL_SITES_DOMAIN, SITES_MOVED_AT, companyAddress, onPlatformDomain, onSitesDomain, siteLabel, siteHostOf } from "./hosts";
+import { HOST_LABEL_MAX, MAX_NEW_APP_NAME_LENGTH, isValidSlug, previewLabelLength } from "./slugs";
 import { copyDatabase, type MoveSide, type MoveResult } from "./app-db-move";
 import {
   RUNTIME_VERSION,
@@ -306,7 +312,10 @@ declare module "./types" {
 // ---------- Names and hosts ----------
 
 /** Lowercase letters, digits and single hyphens, 2-30 characters, no "--"
- *  (that separates app, environment and company in the host name). */
+ *  (that separates app, environment and company in the host name). A new
+ *  app's name is at most MAX_NEW_APP_NAME_LENGTH (slugs.ts), so its preview
+ *  host stays within a host name label's 63 characters; older apps keep
+ *  their names. */
 export function validAppName(name: string): boolean {
   return /^[a-z0-9-]{2,30}$/.test(name) && !name.includes("--") && !name.startsWith("-") && !name.endsWith("-");
 }
@@ -319,22 +328,24 @@ export interface AppHost {
   token?: string;
 }
 
-/** <app>--<slug>.openpolsia.com or <app>--preview-<token>--<slug>.openpolsia.com
- *  (also .localhost.localhost for wrangler dev). Slugs have no hyphens. */
+/** <app>--<slug>.openpolsia.app or <app>--preview-<token>--<slug>.openpolsia.app
+ *  (also .localhost.localhost for wrangler dev). App names and slugs have
+ *  single hyphens only, never "--", so the parts split cleanly. The same
+ *  names on openpolsia.com are no app host (hosts.ts). */
 export function parseAppHost(hostname: string): AppHost | null {
-  const m = hostname.match(/^([a-z0-9_-]+)\.(?:openpolsia\.com|localhost\.localhost)$/);
-  if (!m || !m[1].includes("--")) return null;
-  const parts = m[1].split("--");
+  const label = siteLabel(hostname);
+  if (!label || !label.includes("--")) return null;
+  const parts = label.split("--");
   let host: AppHost;
   if (parts.length === 2) host = { app: parts[0], slug: parts[1], env: "production" };
   else if (parts.length === 3 && /^preview-[a-z0-9]{8,32}$/.test(parts[1])) {
     host = { app: parts[0], slug: parts[2], env: "preview", token: parts[1].slice("preview-".length) };
   } else return null;
-  if (!validAppName(host.app) || !/^[a-z0-9_]+$/.test(host.slug)) return null;
+  if (!validAppName(host.app) || !isValidSlug(host.slug)) return null;
   return host;
 }
 
-/** The openpolsia.com address of an app; the main app's production is the
+/** The openpolsia.app address of an app; the main app's production is the
  *  company subdomain itself. What people are given is appAddress
  *  (app-address.ts): the own domain once it is active. */
 export function appUrl(name: string, slug: string, env: AppEnv, token?: string | null): string {
@@ -357,9 +368,9 @@ export async function resolveAppHost(request: Request, env: Env, host: AppHost):
   const ownHost = (await activeOwnDomains(env.DB, company.id))[host.app]?.[host.env];
   if (host.app === MAIN_APP && host.env === "production" && !ownHost) {
     const u = new URL(request.url);
-    const base = u.hostname.endsWith(".localhost.localhost")
-      ? `${u.protocol}//${host.slug}.localhost.localhost${u.port ? ":" + u.port : ""}`
-      : `https://${host.slug}.openpolsia.com`;
+    const base = u.hostname.endsWith("." + LOCAL_SITES_DOMAIN)
+      ? `${u.protocol}//${host.slug}.${LOCAL_SITES_DOMAIN}${u.port ? ":" + u.port : ""}`
+      : `https://${siteHostOf(host.slug)}`;
     return Response.redirect(base + u.pathname + u.search, 301);
   }
   return { companyId: company.id, slug: host.slug, app: host.app, env: host.env, token: host.token, via: "app-host", ...(ownHost ? { ownHost } : {}) };
@@ -377,7 +388,7 @@ const PRIVATE_TLDS = new Set(["localhost", "local", "internal", "intranet", "lan
 
 /** Why an app may not fetch this URL, or null when it may: https on the
  *  default port, a public host name (no IP addresses, no private names),
- *  and nothing on openpolsia.com or workers.dev. */
+ *  and nothing on openpolsia.com, openpolsia.app or workers.dev. */
 export function outboundBlockReason(raw: string): string | null {
   let u: URL;
   try {
@@ -396,7 +407,7 @@ export function outboundBlockReason(raw: string): string | null {
   // The URL parser turns every numeric host (127.1, 0x7f.1, ...) into a dotted IPv4 address
   if (!/^(?:[a-z]{2,63}|xn--[a-z0-9-]{1,59})$/.test(tld)) return "IP addresses aren't allowed";
   if (PRIVATE_TLDS.has(tld)) return "private host names aren't allowed";
-  if (host === "openpolsia.com" || host.endsWith(".openpolsia.com")) return "OpenPolsia's own addresses aren't allowed";
+  if (onPlatformDomain(host) || onSitesDomain(host)) return "OpenPolsia's own addresses aren't allowed";
   // Workers (OpenPolsia's own among them) on their default domain
   if (host === "workers.dev" || host.endsWith(".workers.dev")) return "workers.dev addresses aren't allowed";
   return null;
@@ -1040,6 +1051,8 @@ export class CompanyApps {
   private ownCache: { at: number; value: OwnDomains } | null = null;
   /** The company's domains with and without a working "*", read with ownCache */
   private zonesCache: OwnZones | null = null;
+  /** Made before the move to openpolsia.app (SITES_MOVED_AT), read once with ownCache */
+  private madeBeforeMove: boolean | null = null;
   private failureRecordedAt = new Map<string, number>();
   private signupCache = new Map<string, { at: number; value: SignupSummary | null }>();
   /** Database facet -> the sandbox id it was started from: a new id (a
@@ -1542,6 +1555,14 @@ export class CompanyApps {
         : [{}, { wildcard: [], without: [] }];
       this.ownCache = { at: Date.now(), value };
       this.zonesCache = zones;
+      if (this.madeBeforeMove === null && companyId && this.o.env?.DB) {
+        try {
+          const c = await this.o.env.DB.prepare(`SELECT created_at FROM "company" WHERE id = ?`).bind(companyId).first<{ created_at: string | null }>();
+          if (c?.created_at) this.madeBeforeMove = Date.parse(c.created_at) < Date.parse(SITES_MOVED_AT);
+        } catch {
+          // not known: no "moved" line
+        }
+      }
     }
     return this.ownCache.value;
   }
@@ -1557,7 +1578,7 @@ export class CompanyApps {
   }
 
   /** Where people find an app environment: its active own domain, else its
-   *  openpolsia.com address (from the domains last read, see ownDomains). */
+   *  openpolsia.app address (from the domains last read, see ownDomains). */
   address(name: string, slug: string, env: AppEnv, token?: string | null): string {
     return appAddress(name, slug, env, token, this.ownCache?.value);
   }
@@ -1711,7 +1732,7 @@ ${SIGNUP_WORKER_TEMPLATE.replace(/^/gm, "    ").trimEnd()}
       : `live at ${siteAt} (once the founder connects an own domain and it is active, that becomes its address)`;
     const ownOthers = Object.entries(own)
       .flatMap(([app, envs]) => (["production", "preview"] as const).filter((e) => envs[e] && !(app === MAIN_APP && e === "production")).map((e) => `${app}${e === "preview" ? " (preview)" : ""} at https://${envs[e]}`));
-    const ownLine = ownOthers.length ? `\n- Own domains that are active (each is that app's only address; its openpolsia.com address redirects there): ${ownOthers.join(", ")}.` : "";
+    const ownLine = ownOthers.length ? `\n- Own domains that are active (each is that app's only address; its openpolsia.app address redirects there): ${ownOthers.join(", ")}.` : "";
     const zones = this.zonesCache || { wildcard: [], without: [] };
     const zoneLine =
       (zones.wildcard.length
@@ -1720,9 +1741,13 @@ ${SIGNUP_WORKER_TEMPLATE.replace(/^/gm, "    ").trimEnd()}
       (zones.without.length
         ? `\n- ${zones.without.join(", ")} ${zones.without.length === 1 ? "has" : "have"} no "*" yet: for an app on a subdomain there, ask the founder to tick "*" on the domain page (one time: their dashboard, "Configure" next to the domain); after that you assign subdomains yourself.`
         : "");
+    // Company addresses moved from openpolsia.com to openpolsia.app (hosts.ts);
+    // the old ones answer 404, so links the AI wrote before must be fixed
+    // (only for companies made before the move)
+    const movedLine = !this.madeBeforeMove ? "" : `\n- The website, the apps and the company email are on openpolsia.app (${appUrl(MAIN_APP, slug, "production")}, ${appUrl("<name>", slug, "production")}, ${companyAddress(slug)}). The old addresses on openpolsia.com (${slug}.openpolsia.com, <name>--${slug}.openpolsia.com, ${slug}@openpolsia.com; an older slug may have had "_" where it now has "-") no longer work: when a file, email draft or post still has one, change it to the openpolsia.app address.`;
     return `The website and apps:
-- The company website is the main app "${MAIN_APP}": its files are the documents ${MAIN_APP_FOLDER}/... (${MAIN_APP_FOLDER}/index.html is the home page, ${MAIN_APP_FOLDER}/about.html is /about), ${siteLine}.${ownLine}${zoneLine} Images from generateImage are saved in ${MAIN_APP_FOLDER}/images/ and shown with <img src="/images/<name>.jpg">.${formsLine}
-- Besides the website you can build small web apps (a booking or order form, a calculator, a waitlist with its own database, a small API), each on its own address, ${appUrl("<name>", slug, "production")}. Put the app's files in the folder apps/<name>/ with writeFile (document titles like apps/<name>/index.html). <name>: lowercase letters, digits and single hyphens, 2-30 characters.
+- The company website is the main app "${MAIN_APP}": its files are the documents ${MAIN_APP_FOLDER}/... (${MAIN_APP_FOLDER}/index.html is the home page, ${MAIN_APP_FOLDER}/about.html is /about), ${siteLine}.${ownLine}${zoneLine}${movedLine} Images from generateImage are saved in ${MAIN_APP_FOLDER}/images/ and shown with <img src="/images/<name>.jpg">.${formsLine}
+- Besides the website you can build small web apps (a booking or order form, a calculator, a waitlist with its own database, a small API), each on its own address, ${appUrl("<name>", slug, "production")}. Put the app's files in the folder apps/<name>/ with writeFile (document titles like apps/<name>/index.html). <name>: lowercase letters, digits and single hyphens, 2-20 characters.
 - Static app: index.html plus its CSS, JavaScript and other files, served as they are ("/" is index.html, "/about" finds about.html, a 404.html is used for missing pages).
 ${worker}
 - Publishing: deployApp makes a preview on a secret address (${appUrl("<name>", slug, "preview")}; share it only with the founder; an app with an active preview domain has that as its one preview address, and deployApp returns it), then testApp the main paths (and a POST if the app takes forms) and fix and deploy again until it works (for a worker app, appLogs shows what went wrong). promoteApp then puts that preview live immediately; deployApp with goLive: true deploys and puts it live in one step. The founder doesn't have to approve, but ask them first (in the chat, or with a decision card) before putting big changes live: a new app, a redesign, a new offer or price, anything that changes what customers get. Small fixes (a typo, a broken link, a style fix) can go live directly; tell the founder afterwards. rollbackApp puts the previous live version back at once. deleteApp deletes an app at once (no card): it goes offline and into the trash for ${TRASH_DAYS} days with its data, files and domain, and restoreFromTrash brings it back; the website can't be deleted.
@@ -1758,6 +1783,10 @@ Current apps:${lines ? "\n" + lines : " (none yet: the website appears here afte
     }
     if (!existing && !main && (await filesCleanupPending(this.o.env?.DB, await this.o.companyId(), name))) {
       return { error: `The files of an earlier app named "${name}" are still being deleted. Try again in a few minutes, or pick another name.` };
+    }
+
+    if (!existing && !main && (name.length > MAX_NEW_APP_NAME_LENGTH || previewLabelLength(name, slug) > HOST_LABEL_MAX)) {
+      return { error: `A new app's name is at most ${MAX_NEW_APP_NAME_LENGTH} characters (its preview address must fit in a host name). Pick a shorter name.` };
     }
 
     if (!existing && !main) {
@@ -4759,7 +4788,7 @@ export function appTools(apps: CompanyApps, slug: () => string, onDataChange?: (
         "else index.html makes a static app. A worker app gets the secrets named in openpolsia.json ({\"secrets\": [\"RESEND_KEY\"]}) as env.NAME. The files are copied: later edits need another deploy. Without goLive it never changes the live version: " +
         "test with testApp, then promoteApp. goLive: true puts it live right away (for small fixes, or after the founder agreed).",
       inputSchema: z.object({
-        name: z.string().describe("App name: 2-30 lowercase letters, digits and single hyphens, e.g. \"booking\"; \"site\" is the website"),
+        name: z.string().describe("App name: 2-20 lowercase letters, digits and single hyphens, e.g. \"booking\"; \"site\" is the website"),
         folder: z.string().optional().describe("Folder of documents to deploy (default apps/<name>)"),
         goLive: z.boolean().optional().describe("Also put this version live at once (default false)")
       }),

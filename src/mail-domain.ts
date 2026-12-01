@@ -17,7 +17,7 @@
 //    (the old claim is deleted at Resend). Receiving is asked for only when the
 //    domain has no MX records at all: a domain with its own mail (Google
 //    Workspace, ...) keeps it, and replies reach the AI through Reply-To
-//    (<slug>@openpolsia.com, see mailIdentity in mail.ts).
+//    (<slug>@openpolsia.app, see mailIdentity in mail.ts).
 // 2. The records Resend asks for (DKIM, the SPF records of the send
 //    subdomain, and the MX at the domain when receiving) are added with
 //    Connect with Cloudflare (purpose "mail", domain-cloudflare.ts; never over
@@ -30,7 +30,7 @@
 //    Resend plan too), marked failed, and the founder gets an email.
 // 4. Plan ended or company deleted: deleted at Resend and here
 //    (releaseUserMailDomains, sweepMailDomains, removeMailDomain); the
-//    company falls back to <slug>@openpolsia.com. After a plan ended the
+//    company falls back to <slug>@openpolsia.app. After a plan ended the
 //    founder gets an email, naming the MX record to remove (mail to the
 //    domain bounces while it points to Resend).
 // 5. Resend's domain limit reached: the founder sees "temporarily
@@ -643,7 +643,7 @@ async function emailFounder(env: Pick<Env, "DB" | "RESEND_API_KEY"> & { BETTER_A
         ? [
             `Hi ${first},`,
             "",
-            `${company(f.company_name)}'s Company plan ended, so we removed email on ${row.domain}. The AI emails from ${f.slug}@openpolsia.com again.`,
+            `${company(f.company_name)}'s Company plan ended, so we removed email on ${row.domain}. The AI emails from ${f.slug}@openpolsia.app again.`,
             ...(mx
               ? [
                   "",
@@ -670,7 +670,7 @@ async function emailFounder(env: Pick<Env, "DB" | "RESEND_API_KEY"> & { BETTER_A
         : [
             `Hi ${first},`,
             "",
-            `We couldn't find the email records for ${row.domain} within 72 hours, so we stopped setting it up. ${company(f.company_name)}'s AI keeps emailing from ${f.slug}@openpolsia.com.`,
+            `We couldn't find the email records for ${row.domain} within 72 hours, so we stopped setting it up. ${company(f.company_name)}'s AI keeps emailing from ${f.slug}@openpolsia.app.`,
             "",
             `You can try again on your domain page: ${domainPageUrl(env, row.company_id)}`,
             "",

@@ -49,7 +49,7 @@ async function setup(files: Record<string, string> = {}) {
   assert.ok(!out.error, String(out.error));
   for (const env of ["preview", "production"] as const) {
     for (const email of ["a@x.com", "b@x.com"]) {
-      const r = await c.apps.serve("booking", env, new Request(`https://booking--acme.openpolsia.com/?email=${email}&name=${env}`, { method: "POST" }));
+      const r = await c.apps.serve("booking", env, new Request(`https://booking--acme.openpolsia.app/?email=${email}&name=${env}`, { method: "POST" }));
       assert.equal(r.response.status, 200, String(r.error));
     }
   }
@@ -114,9 +114,9 @@ await test("scripts are never deployed or served; browser scripts in scripts/ st
     c.write("apps/calc/scripts/seed.sql", "SELECT 1");
     c.write("apps/calc/scripts/app.js", "document.title = 'x'");
     await c.apps.deploy({ name: "calc" }, "acme");
-    const res = await c.apps.serve("calc", "preview", new Request("https://calc--acme.openpolsia.com/scripts/seed.sql"));
+    const res = await c.apps.serve("calc", "preview", new Request("https://calc--acme.openpolsia.app/scripts/seed.sql"));
     assert.equal(res.response.status, 404);
-    const js = await c.apps.serve("calc", "preview", new Request("https://calc--acme.openpolsia.com/scripts/app.js"));
+    const js = await c.apps.serve("calc", "preview", new Request("https://calc--acme.openpolsia.app/scripts/app.js"));
     assert.equal(js.response.status, 200);
     // Nothing ran on deploy
     assert.equal((await c.rows("preview")).length, 2);
@@ -221,7 +221,7 @@ await test("JS script: db is the app's sql, env has its secrets, console output 
     c.write("apps/booking/index.js", APP);
     c.write("apps/booking/openpolsia.json", JSON.stringify({ secrets: ["SALT"] }));
     await c.apps.deploy({ name: "booking" }, "acme");
-    await c.apps.serve("booking", "preview", new Request("https://booking--acme.openpolsia.com/?email=a@x.com", { method: "POST" }));
+    await c.apps.serve("booking", "preview", new Request("https://booking--acme.openpolsia.app/?email=a@x.com", { method: "POST" }));
     c.write(
       "apps/booking/scripts/backfill.js",
       `export default async function (db, env) {
@@ -245,7 +245,7 @@ await test("JS script: db is the app's sql, env has its secrets, console output 
     assert.ok(!c.facets.running.has("booking:preview"));
     const db = await c.apps.queryDb({ name: "booking", env: "preview", sql: "SELECT name FROM signups" });
     assert.equal((db.rows as any[])[0].name, "a-17");
-    const visit = await c.apps.serve("booking", "preview", new Request("https://booking--acme.openpolsia.com/"));
+    const visit = await c.apps.serve("booking", "preview", new Request("https://booking--acme.openpolsia.app/"));
     assert.equal(visit.response.status, 200);
     // A throwing script changes nothing
     c.write("apps/booking/scripts/boom.js", `export default async function (db) { db.exec("DELETE FROM signups"); throw new Error("stop here"); }`);
@@ -293,7 +293,7 @@ await test("restore: a founder card puts the live database back, schema and data
     const prod = await c.run("scripts/migrate.sql", "production");
     assert.equal(prod.ok, true, JSON.stringify(prod));
     // A visitor signs up after the run
-    await c.apps.serve("booking", "production", new Request("https://booking--acme.openpolsia.com/?email=late@x.com", { method: "POST" }));
+    await c.apps.serve("booking", "production", new Request("https://booking--acme.openpolsia.app/?email=late@x.com", { method: "POST" }));
     assert.deepEqual((await c.rows("production", "SELECT email, plan FROM signups ORDER BY id")).map((r: any) => r.email), ["a@x.com", "late@x.com"]);
     // The AI can't restore by itself: it asks with a card
     const asked = c.tools.restoreAppDb.execute({ app: "booking", run: prod.run.slice(0, 8) }, {} as any);
@@ -315,7 +315,7 @@ await test("restore: a founder card puts the live database back, schema and data
     const idx = await c.rows("production", "SELECT name FROM sqlite_master WHERE type = 'index' AND name = 'signups_plan'");
     assert.equal(idx.length, 0);
     // The autoincrement counter is back too: the next id is 3 again
-    await c.apps.serve("booking", "production", new Request("https://booking--acme.openpolsia.com/?email=new@x.com", { method: "POST" }));
+    await c.apps.serve("booking", "production", new Request("https://booking--acme.openpolsia.app/?email=new@x.com", { method: "POST" }));
     assert.equal((await c.rows("production", "SELECT id FROM signups WHERE email = 'new@x.com'"))[0].id, 3);
     // Recorded, and not twice
     const runs = (c.apps.scriptRuns("booking") as any).runs;
@@ -508,7 +508,7 @@ await test("env.FILES (R2) reaches the app but never a script", async () => {
     c.state.exports.AppFiles = () => ({ put() {} });
     c.write("apps/booking/index.js", APP.replace("const url = new URL(request.url);", "const url = new URL(request.url); if (url.pathname === '/files') return new Response(typeof this.env.FILES);"));
     await c.apps.deploy({ name: "booking" }, "acme");
-    const app = await c.apps.serve("booking", "preview", new Request("https://booking--acme.openpolsia.com/files"));
+    const app = await c.apps.serve("booking", "preview", new Request("https://booking--acme.openpolsia.app/files"));
     assert.equal(await app.response.text(), "object", "the app has its files binding");
     c.write("apps/booking/scripts/probe.js", `export default async function (db, env) { return Object.keys(env).join(",") + "|" + typeof env.FILES; }`);
     const out = await appTools(c.apps, () => "acme").runAppScript.execute({ app: "booking", script: "probe.js", env: "preview" }, {} as any) as any;

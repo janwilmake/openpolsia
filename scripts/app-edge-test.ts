@@ -94,7 +94,7 @@ function setup(opts: { paid?: boolean; control?: (inner: EdgeControl) => EdgeCon
     ...more
   });
   const host = (app: string, appEnv: "preview" | "production", token?: string | null) =>
-    app === MAIN_APP && appEnv === "production" ? `https://${SLUG}.openpolsia.com` : `https://${app}${appEnv === "preview" ? `--preview-${token}` : ""}--${SLUG}.openpolsia.com`;
+    app === MAIN_APP && appEnv === "production" ? `https://${SLUG}.openpolsia.app` : `https://${app}${appEnv === "preview" ? `--preview-${token}` : ""}--${SLUG}.openpolsia.app`;
   const visit = (app: string, path = "/", o: { env?: "preview" | "production"; token?: string | null; via?: AppTarget["via"]; init?: RequestInit; country?: string } = {}) => {
     const appEnv = o.env || "production";
     const req = new Request(host(app, appEnv, o.token) + path, o.init);
@@ -235,7 +235,7 @@ await test("previews: only with the token (or on their custom domain), never ind
 
 // ---------- Own domains (app-address.ts) ----------
 
-await test("own domains: once active, the openpolsia.com address sends visitors there (301 for what people open, path and query kept, without asking the DO; a post is answered where it was sent), the secret preview link goes to the preview domain (302, only with its token)", async () => {
+await test("own domains: once active, the openpolsia.app address sends visitors there (301 for what people open, path and query kept, without asking the DO; a post is answered where it was sent), the secret preview link goes to the preview domain (302, only with its token)", async () => {
   const t = setup();
   try {
     await t.deploy("shop", { "index.html": "live" });
@@ -244,29 +244,29 @@ await test("own domains: once active, the openpolsia.com address sends visitors 
     const tok = t.token("shop");
     const go = (url: string, target: AppTarget, init?: RequestInit) => t.edge.serve(new Request(url, init), t.env, t.ctx, target);
     const records = t.rpc.record;
-    const live = await go("https://shop--acme.openpolsia.com/pricing?ref=x", t.target("shop", "production", { ownHost: "shop.example.com" }));
+    const live = await go("https://shop--acme.openpolsia.app/pricing?ref=x", t.target("shop", "production", { ownHost: "shop.example.com" }));
     assert.equal(live.status, 301);
     assert.equal(live.headers.get("location"), "https://shop.example.com/pricing?ref=x");
-    const head = await go("https://shop--acme.openpolsia.com/", t.target("shop", "production", { ownHost: "shop.example.com" }), { method: "HEAD" });
+    const head = await go("https://shop--acme.openpolsia.app/", t.target("shop", "production", { ownHost: "shop.example.com" }), { method: "HEAD" });
     assert.equal(head.status, 301);
-    const site = await go("https://acme.openpolsia.com/about", t.target(MAIN_APP, "production", { ownHost: "mybusiness.example" }));
+    const site = await go("https://acme.openpolsia.app/about", t.target(MAIN_APP, "production", { ownHost: "mybusiness.example" }));
     assert.equal(site.status, 301);
     assert.equal(site.headers.get("location"), "https://mybusiness.example/about");
     assert.equal(t.rpc.record, records, "no record needed for the live redirect");
     // A fetch or image load from a page (not a navigation) is answered here
-    const fetched = await go("https://shop--acme.openpolsia.com/", t.target("shop", "production", { ownHost: "shop.example.com" }), { headers: { "sec-fetch-mode": "cors", origin: "https://other.example" } });
+    const fetched = await go("https://shop--acme.openpolsia.app/", t.target("shop", "production", { ownHost: "shop.example.com" }), { headers: { "sec-fetch-mode": "cors", origin: "https://other.example" } });
     assert.equal(fetched.status, 200);
     assert.equal(await fetched.text(), "live");
     // A post (a form on a page loaded before, a webhook set up with the old
     // address) is still answered where it was sent: no redirect drops its body
-    const post = await go("https://shop--acme.openpolsia.com/", t.target("shop", "production", { ownHost: "shop.example.com" }), { method: "POST", body: "email=a%40b.c" });
+    const post = await go("https://shop--acme.openpolsia.app/", t.target("shop", "production", { ownHost: "shop.example.com" }), { method: "POST", body: "email=a%40b.c" });
     assert.equal(post.headers.get("location"), null);
     assert.notEqual(post.status, 301);
     // A preview: the token is checked first, so a wrong one still looks like no app
-    const wrong = await go("https://shop--preview-wrongtoken12--acme.openpolsia.com/", t.target("shop", "preview", { token: "wrongtoken12", ownHost: "preview.example.com" }));
+    const wrong = await go("https://shop--preview-wrongtoken12--acme.openpolsia.app/", t.target("shop", "preview", { token: "wrongtoken12", ownHost: "preview.example.com" }));
     assert.equal(wrong.status, 404);
     assert.equal(wrong.headers.get("location"), null);
-    const right = await go(`https://shop--preview-${tok}--acme.openpolsia.com/a?b=1`, t.target("shop", "preview", { token: tok, ownHost: "preview.example.com" }));
+    const right = await go(`https://shop--preview-${tok}--acme.openpolsia.app/a?b=1`, t.target("shop", "preview", { token: tok, ownHost: "preview.example.com" }));
     assert.equal(right.status, 302);
     assert.equal(right.headers.get("location"), "https://preview.example.com/a?b=1");
     // The own domains themselves serve the app (they resolve without ownHost)
@@ -274,7 +274,7 @@ await test("own domains: once active, the openpolsia.com address sends visitors 
     assert.equal(await ownLive.text(), "live");
     const ownPreview = await t.visit("shop", "/", { env: "preview", via: "custom-domain" });
     assert.equal(await ownPreview.text(), "newer");
-    // No active own domain (pending, failed, none): the openpolsia.com addresses serve as before
+    // No active own domain (pending, failed, none): the openpolsia.app addresses serve as before
     assert.equal(await (await t.visit("shop", "/")).text(), "live");
     assert.equal(await (await t.visit("shop", "/", { env: "preview", token: tok })).text(), "newer");
     await t.settle();
@@ -295,8 +295,8 @@ await test("the AI and the dashboard get the own domain as the address once it i
     assert.equal(site.previewUrl, "https://preview.mybusiness.example");
     assert.equal(site.liveUrl, "https://mybusiness.example");
     const shop = await t.deploy("shop", { "index.html": "shop" });
-    assert.match(String(shop.previewUrl), /^https:\/\/shop--preview-[a-z0-9]+--acme\.openpolsia\.com$/, "no preview domain: the secret link");
-    assert.equal(shop.liveUrl, "https://shop--acme.openpolsia.com", "a pending domain: the openpolsia.com address");
+    assert.match(String(shop.previewUrl), /^https:\/\/shop--preview-[a-z0-9]+--acme\.openpolsia\.app$/, "no preview domain: the secret link");
+    assert.equal(shop.liveUrl, "https://shop--acme.openpolsia.app", "a pending domain: the openpolsia.app address");
     const list = t.c.apps.list(SLUG);
     const s = list.find((a) => a.name === MAIN_APP)!;
     assert.equal(s.liveUrl, "https://mybusiness.example");
@@ -309,15 +309,15 @@ await test("the AI and the dashboard get the own domain as the address once it i
     assert.equal(t.c.apps.rollback(MAIN_APP, SLUG).liveUrl, "https://mybusiness.example");
     const prompt = t.c.apps.promptSection(SLUG, true);
     assert.match(prompt, /live at https:\/\/mybusiness\.example, the company's own domain: always give that address/);
-    assert.match(prompt, /https:\/\/acme\.openpolsia\.com only redirects there/);
+    assert.match(prompt, /https:\/\/acme\.openpolsia\.app only redirects there/);
     assert.match(prompt, /site \(preview\) at https:\/\/preview\.mybusiness\.example/);
     assert.ok(!prompt.includes("shop.mybusiness.example"), "a pending domain isn't given out");
     assert.match(prompt, /site \(the website\) \([^)]*\)[^\n]*live [^\n]* at https:\/\/mybusiness\.example/);
-    // The domain goes (removed, or no longer active): back to openpolsia.com
+    // The domain goes (removed, or no longer active): back to openpolsia.app
     rows.length = 0;
     await t.c.apps.ownDomains(true);
-    assert.equal(t.c.apps.list(SLUG).find((a) => a.name === MAIN_APP)!.liveUrl, "https://acme.openpolsia.com");
-    assert.match(t.c.apps.promptSection(SLUG, true), /live at https:\/\/acme\.openpolsia\.com \(once the founder connects an own domain/);
+    assert.equal(t.c.apps.list(SLUG).find((a) => a.name === MAIN_APP)!.liveUrl, "https://acme.openpolsia.app");
+    assert.match(t.c.apps.promptSection(SLUG, true), /live at https:\/\/acme\.openpolsia\.app \(once the founder connects an own domain/);
     await t.settle();
   } finally {
     t.cleanup();
@@ -509,7 +509,7 @@ await test("the daily request limit (free plan; paid companies have none, their 
     assert.equal((await t.visit(MAIN_APP, "/")).status, 200, "the website stays readable");
     // Another isolate learns it from its next record check
     const other = new AppEdge({ now: () => Date.now(), control: () => edgeControlOf(t.c.apps), limits: { flushMs: 5 } });
-    assert.equal((await other.serve(new Request("https://api--acme.openpolsia.com/"), t.env, t.ctx, t.target("api"))).status, 429);
+    assert.equal((await other.serve(new Request("https://api--acme.openpolsia.app/"), t.env, t.ctx, t.target("api"))).status, 429);
     await t.settle();
   } finally {
     t.cleanup();
@@ -602,9 +602,9 @@ await test("host names are resolved once per hostMs (no D1 query per request); r
   await edge.target("shop.example.com", resolve);
   assert.equal(calls, 2, "a removed domain stops resolving within hostMs");
   let misses = 0;
-  const redirect = async () => (misses++, Response.redirect("https://acme.openpolsia.com/", 301));
-  await edge.target("site--acme.openpolsia.com", redirect);
-  await edge.target("site--acme.openpolsia.com", redirect);
+  const redirect = async () => (misses++, Response.redirect("https://acme.openpolsia.app/", 301));
+  await edge.target("site--acme.openpolsia.app", redirect);
+  await edge.target("site--acme.openpolsia.app", redirect);
   assert.equal(misses, 2);
 });
 
@@ -927,7 +927,7 @@ await test("the monthly budget: reached, this isolate stops running app code at 
     assert.ok(rec.budget && Date.parse(rec.budget) > Date.now(), "the record says until when");
     // Another isolate: its first record check
     const other = new AppEdge({ now: () => Date.now(), control: () => edgeControlOf(t.c.apps), limits: { flushMs: 5 } });
-    assert.equal((await other.serve(new Request("https://api--acme.openpolsia.com/x"), t.env, t.ctx, t.target("api"))).status, 503);
+    assert.equal((await other.serve(new Request("https://api--acme.openpolsia.app/x"), t.env, t.ctx, t.target("api"))).status, 503);
     // The owner raises the budget: the next record check runs it again
     const raised = await t.c.apps.setBudget(10);
     assert.ok(!("error" in raised) && !raised.status.reached);
@@ -986,7 +986,7 @@ await test("CPU at the edge: timed to the end of the response body, charged at m
     const ctx: any = { ...t.ctx, waitUntil: (p: Promise<unknown>) => void pending.push(p) };
     const cpuOf = async (path: string) => {
       reports.length = 0;
-      const res = await real.serve(new Request("https://api--acme.openpolsia.com" + path), t.env, ctx, t.target("api"));
+      const res = await real.serve(new Request("https://api--acme.openpolsia.app" + path), t.env, ctx, t.target("api"));
       await res.text();
       while (pending.length) await Promise.all(pending.splice(0));
       await real.flushAll(t.env);

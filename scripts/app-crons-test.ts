@@ -627,7 +627,7 @@ await test("time limit: a run that hangs is stopped and its database facet abort
     assert.match(c.lastError().last_error, /cron hang: Stopped after/);
     // The cron is free again, and the app answers (its facet restarted)
     c.apps.cronTimeoutMs = 30_000;
-    const res = await c.apps.serve("news", "production", new Request("https://news--acme.openpolsia.com/"));
+    const res = await c.apps.serve("news", "production", new Request("https://news--acme.openpolsia.app/"));
     assert.equal(res.response.status, 200);
   } finally {
     c.cleanup();

@@ -1,27 +1,30 @@
 // Where an app is for people: its own domain once that domain is active,
-// else its openpolsia.com address.
+// else its openpolsia.app address (SITES_DOMAIN, hosts.ts).
 //
 // An app environment (production or preview) has at most one own domain
 // (custom_domain, see domains.ts and domain-setup.ts). Once it is active
 // (proven, created at Cloudflare, and Cloudflare said within the last
 // ACTIVE_TRUSTED_MS that the hostname and its certificate are active; the
 // cron reads live domains again hourly) it is the app's only address:
-// - the openpolsia.com address of that app environment redirects there,
+// - the openpolsia.app address of that app environment redirects there,
 //   path and query kept (app-edge.ts: 301 for the live app, 302 for a
 //   preview, and a preview only after its secret token was checked; only
 //   GET and HEAD, see sentToOwnDomain);
 // - the dashboard, the AI's prompt, tool results, cards and emails name
-//   the own domain, not the openpolsia.com address.
-// While the domain is pending or failed, nothing changes: the openpolsia.com
+//   the own domain, not the openpolsia.app address.
+// While the domain is pending or failed, nothing changes: the openpolsia.app
 // address keeps working and is the one shown. The domain setup itself
 // (Cloudflare's checks, the domain page, DNS) never goes through the
-// openpolsia.com address of the app, so the redirect doesn't touch it.
+// openpolsia.app address of the app, so the redirect doesn't touch it.
 //
-// No imports: the pages, images.ts and the tests use it as it is.
+// Only hosts.ts is imported (it has no imports itself): the pages,
+// images.ts and the tests use it as it is.
+
+import { SITES_DOMAIN } from "./hosts";
 
 export type AddressEnv = "production" | "preview";
 
-/** The main app: the website, live at <slug>.openpolsia.com (MAIN_APP in apps.ts). */
+/** The main app: the website, live at <slug>.openpolsia.app (MAIN_APP in apps.ts). */
 const WEBSITE = "site";
 
 /** The fields of a custom_domain row that say whether it is active. */
@@ -78,7 +81,7 @@ export function ownDomainsOf(rows: DomainLike[], now = Date.now()): OwnDomains {
 }
 
 /** A company's active own domains (empty when D1 can't be read: the
- *  openpolsia.com addresses are used then). */
+ *  openpolsia.app addresses are used then). */
 export async function activeOwnDomains(db: D1Database | undefined, companyId: string): Promise<OwnDomains> {
   if (!db || !companyId) return {};
   try {
@@ -124,16 +127,17 @@ export async function ownZones(db: D1Database | undefined, companyId: string): P
   }
 }
 
-/** The openpolsia.com address of an app environment: the website's live
- *  version is the company subdomain itself; a preview has its secret token
- *  in the host. */
+/** The OpenPolsia address of an app environment, on openpolsia.app: the
+ *  website's live version is the company subdomain itself; a preview has
+ *  its secret token in the host. (openpolsia.com serves no company content:
+ *  see hosts.ts.) */
 export function platformAppUrl(name: string, slug: string, env: AddressEnv, token?: string | null): string {
-  if (name === WEBSITE && env === "production") return `https://${slug}.openpolsia.com`;
-  return `https://${name}${env === "preview" ? `--preview-${token || "<token>"}` : ""}--${slug}.openpolsia.com`;
+  if (name === WEBSITE && env === "production") return `https://${slug}.${SITES_DOMAIN}`;
+  return `https://${name}${env === "preview" ? `--preview-${token || "<token>"}` : ""}--${slug}.${SITES_DOMAIN}`;
 }
 
 /** Where people find this app environment: its own domain when active,
- *  else its openpolsia.com address. */
+ *  else its openpolsia.app address. */
 export function appAddress(name: string, slug: string, env: AddressEnv, token?: string | null, own?: OwnDomains | null): string {
   const host = own?.[name]?.[env];
   return host ? `https://${host}` : platformAppUrl(name, slug, env, token);
@@ -144,7 +148,7 @@ export function websiteAddress(slug: string, own?: OwnDomains | null): string {
   return appAddress(WEBSITE, slug, "production", null, own);
 }
 
-/** Which requests to an openpolsia.com address are sent to the own domain:
+/** Which requests to an openpolsia.app address are sent to the own domain:
  *  page loads (GET or HEAD; a browser's navigation, or a client that says
  *  nothing, like curl or a crawler). Everything else is still answered
  *  there: a form posted from a page loaded before, a third-party webhook
@@ -163,7 +167,7 @@ export function sentToOwnDomain(request: Request): boolean {
   return !mode || mode === "navigate";
 }
 
-/** The redirect from an openpolsia.com address to the own domain, path and
+/** The redirect from an openpolsia.app address to the own domain, path and
  *  query kept: 301 for a live app (its one address from now on; cached by
  *  browsers for 5 minutes, so removing the domain takes effect soon), 302
  *  for a preview (a preview domain is often removed again). */
