@@ -264,6 +264,15 @@ await test("a worker app runs at the edge with the DO's code, its secrets, env.F
     assert.equal(((await (await t.afterChange("api", "/env")).json()) as any).key, "re_second_value_99999");
     assert.equal(t.rpc.code, 2);
     assert.notEqual(t.edgeLoader.calls.at(-1)!.id, load.id);
+    // The code (with the secret) of the old sandbox isn't kept any more
+    const codes = (t.edge as any).codes;
+    assert.ok(codes.has(t.edgeLoader.calls.at(-1)!.id) && !codes.has(load.id), "the superseded sandbox's code was dropped");
+    // ... and the code is kept codeTtlMs at most
+    const fetched = t.rpc.code;
+    t.clock.advance(EDGE_LIMITS.codeTtlMs);
+    t.c.apps.recordsChanged();
+    await t.afterChange("api", "/x");
+    assert.equal(t.rpc.code, fetched + 1, "fetched again after codeTtlMs");
     // The DO answers checks from its kept record
     const r1 = await t.c.apps.record("api", "production");
     assert.equal(await t.c.apps.record("api", "production"), r1, "unchanged: the same record, not built again");
@@ -581,15 +590,16 @@ await test("a sandbox whose load failed is replaced on a later request (a fresh 
   }
 });
 
-await test("a slow record check doesn't hold visitors; a hung one is cut off and the last record used (or a 503 without one)", async () => {
+await test("a slow record check doesn't hold visitors; a hung one is cut off and the last record used (or, after firstWaitMs, a 503 without one)", async () => {
   let delay = 0;
   let hang = false;
+  const held: (() => void)[] = [];
   const t = setup({
-    limits: { rpcTimeoutMs: 50 },
+    limits: { rpcTimeoutMs: 50, firstWaitMs: 100 },
     control: (inner) => ({
       ...inner,
       appEdgeRecord: async (...a) => {
-        if (hang) return new Promise(() => {});
+        if (hang) await new Promise<void>((r) => held.push(r));
         if (delay) await new Promise((r) => setTimeout(r, delay));
         return inner.appEdgeRecord(...a);
       }
@@ -610,10 +620,59 @@ await test("a slow record check doesn't hold visitors; a hung one is cut off and
     assert.equal(await (await t.visit("shop")).text(), "v1", "a hung check: the last record (under staleMs)");
     assert.ok(Date.now() - s2 < 1000, "cut off after rpcTimeoutMs");
     const fresh = await t.visit("other");
-    assert.equal(fresh.status, 503, "no record at all: 503");
+    assert.equal(fresh.status, 503, "no record at all: 503 after firstWaitMs");
+    hang = false;
+    for (const r of held.splice(0)) r();
     await t.settle();
   } finally {
     t.cleanup();
+  }
+});
+
+await test("a slow DO with no record yet (3 s): the request waits and is served; an answer after the wait is kept for the next request", async () => {
+  let delay = 0;
+  const t = setup({
+    control: (inner) => ({
+      ...inner,
+      appEdgeRecord: async (...a) => {
+        if (delay) await new Promise((r) => setTimeout(r, delay));
+        return inner.appEdgeRecord(...a);
+      }
+    })
+  });
+  try {
+    await t.deploy("shop", { "index.html": "v1" });
+    delay = 3_000;
+    const started = Date.now();
+    const res = await t.visit("shop");
+    assert.equal(res.status, 200, "waited for the waking DO (under firstWaitMs)");
+    assert.ok(Date.now() - started >= 2_900);
+    await t.settle();
+  } finally {
+    t.cleanup();
+  }
+  // The answer comes after the request stopped waiting: kept anyway
+  const t2 = setup({
+    limits: { firstWaitMs: 50 },
+    control: (inner) => ({
+      ...inner,
+      appEdgeRecord: async (...a) => {
+        await new Promise((r) => setTimeout(r, 200));
+        return inner.appEdgeRecord(...a);
+      }
+    })
+  });
+  try {
+    await t2.deploy("shop", { "index.html": "v1" });
+    assert.equal((await t2.visit("shop")).status, 503, "gave up after firstWaitMs");
+    await t2.settle();
+    assert.equal(t2.rpc.record, 1);
+    const next = await t2.visit("shop");
+    assert.equal(next.status, 200, "the late answer was kept");
+    assert.equal(t2.rpc.record, 1, "no new check needed");
+    await t2.settle();
+  } finally {
+    t2.cleanup();
   }
 });
 

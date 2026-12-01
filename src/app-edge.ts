@@ -25,13 +25,19 @@
 // - then answers with it while asking the DO "still this stamp?" in the
 //   background (stale-while-revalidate; one check per key at a time; the
 //   answer is "unchanged" or the new record);
-// - waits for the check only when its record is older than blockMs (10 s),
-//   at most rpcTimeoutMs (1.5 s); when the DO doesn't answer, a record up to
-//   staleMs (60 s) old is still used, and without one the visitor gets a 503.
+// - waits for the check only when its record is older than blockMs (10 s):
+//   at most rpcTimeoutMs (1.5 s), then a record up to staleMs (60 s) old is
+//   still used; without any record it waits up to firstWaitMs (10 s), and
+//   only then the visitor gets a 503. A check's answer is kept whenever it
+//   arrives, also after a waiting request gave up (a slow or waking DO), so
+//   the next request has it; a check that never answers is given up after
+//   checkGiveUpMs and the next request asks again.
 // So with steady traffic a deploy, promote, rollback, turn-off, a replaced
-// secret or payment key, a plan change or a used-up limit reaches visitors
-// within about 2 seconds plus a round trip; the first request after a quiet
-// spell of 2-10 s may still get the previous state once. Nothing is
+// secret or payment key or a used-up limit reaches visitors within about 2
+// seconds plus a round trip; the first request after a quiet spell of 2-10
+// s may still get the previous state once (a turned-off app can answer that
+// one request up to ~10 s after it was turned off). A plan change also
+// waits for the DO's plan cache (up to 5 minutes, as before). Nothing is
 // invalidated by hand: whatever changes the record changes its stamp.
 //
 // The sandbox id includes the company, app, environment, content hash,
@@ -39,7 +45,9 @@
 // so a new id means new code or env, and the Worker Loader keeps each id's
 // sandbox loaded. The code and env strings (secrets decrypted in the DO) are
 // fetched from the DO BEFORE LOADER.get (one fetch per id at a time, kept in
-// a byte-bounded cache): the loader caches a callback that failed, so the
+// a byte-bounded cache for at most codeTtlMs, and dropped once a newer id of
+// the same app environment is loaded, so decrypted secrets of a rotated key
+// don't linger): the loader caches a callback that failed, so the
 // callback only hands over code already here and never fails. When the
 // code can't be fetched, the visitor gets a 503 and the app gets no error.
 // env.FILES and the fetch gateway come from this worker's ctx.exports: the
@@ -99,8 +107,12 @@ export const EDGE_LIMITS = {
   freshMs: 2_000,
   /** ... then while the DO is asked in the background, up to this age ... */
   blockMs: 10_000,
-  /** ... then requests wait for the DO's answer, at most this long */
+  /** ... then requests wait for the DO's answer, at most this long ... */
   rpcTimeoutMs: 1_500,
+  /** ... or this long when there is no record at all (a waking DO) */
+  firstWaitMs: 10_000,
+  /** A check that never answers is given up after this (the next asks again) */
+  checkGiveUpMs: 30_000,
   /** When the DO doesn't answer, a record this old at most is still used */
   staleMs: 60_000,
   /** Fetching an app's code from the DO, at most this long */
@@ -117,6 +129,8 @@ export const EDGE_LIMITS = {
   fileCacheBytes: 24 * 1024 * 1024,
   fileMaxBytes: 2 * 1024 * 1024,
   codeCacheBytes: 32 * 1024 * 1024,
+  /** App code (with decrypted secrets) is kept at most this long */
+  codeTtlMs: 10 * 60_000,
   /** A company's batch is sent this long after its first item ... */
   flushMs: 5_000,
   /** ... or once it holds this many counted requests, log lines or hits */
@@ -152,16 +166,42 @@ function withTimeout<T>(p: Promise<T>, ms: number, what: string): Promise<T> {
 /** Least recently used values up to a number of bytes; loads are shared
  *  (one per key at a time). */
 class ByteCache<V> {
-  private items = new Map<string, { value: V; bytes: number }>();
+  private items = new Map<string, { value: V; bytes: number; at: number }>();
   private loading = new Map<string, Promise<V>>();
   private total = 0;
-  constructor(private maxBytes: number, private maxItemBytes: number, private size: (v: V) => number) {}
+  /** ttl: an item is dropped this long after it was loaded */
+  constructor(
+    private maxBytes: number,
+    private maxItemBytes: number,
+    private size: (v: V) => number,
+    private o: { ttlMs?: number; now?: () => number } = {}
+  ) {}
+  private now(): number {
+    return this.o.now ? this.o.now() : Date.now();
+  }
   get(key: string): V | undefined {
     const hit = this.items.get(key);
     if (!hit) return undefined;
+    if (this.o.ttlMs !== undefined && this.now() - hit.at >= this.o.ttlMs) {
+      this.delete(key);
+      return undefined;
+    }
     this.items.delete(key);
     this.items.set(key, hit);
     return hit.value;
+  }
+  delete(key: string) {
+    const hit = this.items.get(key);
+    if (!hit) return;
+    this.items.delete(key);
+    this.total -= hit.bytes;
+  }
+  /** Drop every kept item whose key passes `test`. */
+  deleteWhere(test: (key: string) => boolean) {
+    for (const k of [...this.items.keys()]) if (test(k)) this.delete(k);
+  }
+  has(key: string): boolean {
+    return this.items.has(key);
   }
   async load(key: string, load: () => Promise<V>, keep: (v: V) => boolean = () => true): Promise<V> {
     const hit = this.get(key);
@@ -172,7 +212,7 @@ class ByteCache<V> {
         const value = await load();
         const bytes = keep(value) ? this.size(value) : Infinity;
         if (bytes <= this.maxItemBytes && !this.items.has(key)) {
-          this.items.set(key, { value, bytes });
+          this.items.set(key, { value, bytes, at: this.now() });
           this.total += bytes;
           while (this.total > this.maxBytes && this.items.size) {
             const [k, old] = this.items.entries().next().value!;
@@ -246,7 +286,7 @@ export class AppEdge {
     this.limits = { ...EDGE_LIMITS, ...o.limits };
     const L = this.limits;
     this.files = new ByteCache(L.fileCacheBytes, L.fileMaxBytes, (v) => (v === null ? 0 : typeof v === "string" ? stringBytes(v) : v.byteLength));
-    this.codes = new ByteCache(L.codeCacheBytes, L.codeCacheBytes / 4, (c) => stringBytes(JSON.stringify(c)));
+    this.codes = new ByteCache(L.codeCacheBytes, L.codeCacheBytes / 4, (c) => stringBytes(JSON.stringify(c)), { ttlMs: L.codeTtlMs, now: () => this.now() });
   }
 
   private now(): number {
@@ -286,13 +326,13 @@ export class AppEdge {
     const age = hit ? this.now() - hit.at : Infinity;
     if (hit && age < this.limits.freshMs) return hit.rec;
     const check = this.check(control, key, app, env, hit);
-    if (hit && age < this.limits.blockMs) {
-      const bg = check.catch((e) => console.error("app edge: record check failed", String(e).slice(0, 200)));
-      waitUntil?.(bg);
-      return hit.rec;
-    }
+    // The check goes on (and its answer is kept) even when this request
+    // stops waiting for it
+    const bg = check.catch((e) => console.error("app edge: record check failed", String(e).slice(0, 200)));
+    waitUntil?.(bg);
+    if (hit && age < this.limits.blockMs) return hit.rec;
     try {
-      return await check;
+      return await withTimeout(check, hit ? this.limits.rpcTimeoutMs : this.limits.firstWaitMs, "record check");
     } catch (e) {
       if (hit && age < this.limits.staleMs) {
         console.error("app edge: record check failed, using the last one", String(e).slice(0, 200));
@@ -306,7 +346,10 @@ export class AppEdge {
   private check(control: EdgeControl, key: string, app: string, env: AppEnv, hit: { rec: AppRecord } | undefined): Promise<AppRecord> {
     let p = this.loading.get(key);
     if (!p) {
-      p = withTimeout(control.appEdgeRecord(app, env, hit?.rec.stamp), this.limits.rpcTimeoutMs, "record check")
+      // The answer is stored when it comes, however late; a check that
+      // never answers stops blocking new checks after checkGiveUpMs
+      const mine: Promise<AppRecord> = control
+        .appEdgeRecord(app, env, hit?.rec.stamp)
         .then((got) => {
           const rec = (got as { unchanged?: boolean }).unchanged && hit ? hit.rec : (got as AppRecord);
           this.records.delete(key);
@@ -314,7 +357,14 @@ export class AppEdge {
           while (this.records.size > this.limits.records) this.records.delete(this.records.keys().next().value!);
           return rec;
         })
-        .finally(() => this.loading.delete(key));
+        .finally(() => {
+          clearTimeout(giveUp);
+          if (this.loading.get(key) === mine) this.loading.delete(key);
+        });
+      const giveUp = setTimeout(() => {
+        if (this.loading.get(key) === mine) this.loading.delete(key);
+      }, this.limits.checkGiveUpMs);
+      p = mine;
       this.loading.set(key, p);
     }
     return p;
@@ -349,7 +399,14 @@ export class AppEdge {
     const base = v.loaderId;
     let code: SandboxCode;
     try {
+      const fresh = !this.codes.has(base);
       code = await this.codes.load(base, () => withTimeout(control.appEdgeCode(app, appEnv, v.id), this.limits.codeTimeoutMs, "app code"));
+      // A newer sandbox of this app environment: the older ones' code (and
+      // secrets) go (sandbox ids start with company:app:env:)
+      if (fresh) {
+        const prefix = `${companyId}:${app}:${appEnv}:`;
+        this.codes.deleteWhere((k) => k !== base && k.startsWith(prefix));
+      }
     } catch (e) {
       throw new NotTheApp(`The app's code couldn't be fetched: ${String((e as Error)?.message || e).slice(0, 200)}`);
     }
