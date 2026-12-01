@@ -108,7 +108,7 @@ async function runScenario(s) {
     }
     // Documents only when a check needs them (one admin read)
     let documents = [];
-    if (s.checks.some((c) => "documentExists" in c || "documentMatches" in c)) {
+    if (s.checks.some((c) => "documentExists" in c || "documentMatches" in c || "documentNotMatches" in c)) {
       const co = await api("GET", `/admin/api/company/${out.companyId}`);
       documents = (co.data?.documents || []).map((d) => ({ title: d.title, content: d.content }));
     }

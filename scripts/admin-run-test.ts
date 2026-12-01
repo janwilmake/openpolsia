@@ -578,6 +578,7 @@ async function main() {
       { appDeployed: "site" },
       { documentExists: "^apps/site/pricing" },
       { documentMatches: { title: "pricing", pattern: "\\$19" } },
+      { documentNotMatches: { title: "pricing", pattern: "testimonial|★" } },
       { maxCostUsd: 0.5 },
       { noErrors: true },
       { noToolErrors: "proposeCard" }
@@ -586,7 +587,7 @@ async function main() {
   );
   ok(res.every((r: any) => r.pass), "checks pass on a matching run", res.filter((r: any) => !r.pass));
   const fails = evaluateChecks(
-    [{ noToolErrors: "deployApp" }, { toolCalled: "sendMail" }, { textNotMatches: "can'?t" }, { maxCostUsd: 0.1 }, { appDeployed: "booking" }, { documentExists: "csv$" }],
+    [{ noToolErrors: "deployApp" }, { toolCalled: "sendMail" }, { textNotMatches: "can'?t" }, { maxCostUsd: 0.1 }, { appDeployed: "booking" }, { documentExists: "csv$" }, { documentNotMatches: { title: "pricing", pattern: "\\$19" } }, { documentNotMatches: { title: "csv$", pattern: "x" } }],
     run
   );
   ok(fails.every((r: any) => !r.pass && r.detail), "checks fail with a reason on a run that doesn't match", fails);

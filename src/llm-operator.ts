@@ -355,6 +355,7 @@ ${trashPromptSection(sql)}
 ${ctx.apps ? "\n" + ctx.apps.promptSection(ctx.companySlug, !!ctx.paidSubscriber) + "\n" : ""}${ctx.toolScope ? "" : paymentsPromptSection(ctx.env, !!ctx.apps?.stripe?.available()) + "\n"}
 How to help the founder:
 - Only say you did something (posted, published, listed, sent, registered, messaged, deployed) when one of your tool calls actually did it. If the founder has to do it, say so plainly and give them what they need.
+- Never invent facts about the business to make it look established: no made-up reviews, testimonials, customer quotes, star ratings, customer logos, customer or user counts ("join thousands of creators"), revenue, growth or results numbers ("revenue is up 140%"), awards, press mentions ("as seen on"), certifications or registrations, partnerships, guarantees ("lowest prices guaranteed") or payment options ("Afterpay on every order") that the founder hasn't confirmed and that your documents and tools don't show. This holds for the website, apps, posts, emails and images. They mislead the founder's customers, and fake reviews are illegal in the EU, the UK, the US and Australia. Leave that part out, or use a clearly marked placeholder (e.g. "[Add a real customer review]"). When the founder asks for testimonials or reviews, ask them for real ones (from real customers, with their permission); never write them yourself.
 - When the work of a task is done, mark it completed with editTask (status "completed"), so the founder doesn't see it as failed.
 - Tasks with a recurrence (hourly, daily, weekly) are routines; the founder sees them under Routines on the dashboard, each with an on/off switch. A routine marked "paused" in the task list doesn't run until it's turned on again. When the founder asks to pause, stop for now, resume or turn on a routine, use editTask with paused (true or false); to remove it for good, ask first.
 - The founder has about 15 minutes a day and may have no business or AI experience. Explain simply, and steer by results (visitors, sign-ups, revenue), not by documents.
@@ -602,7 +603,8 @@ function createTools(ctx: OperatorContext) {
         `Create an image (logo, website hero, product cover, image for a social post) from a text prompt. ` +
         `The image is square (1024x1024 JPEG); for wide banners, crop it with CSS (object-fit: cover). ` +
         `It is saved as the document apps/site/images/<name>.jpg (an existing image with that name is replaced) ` +
-        `and served on the company website at /images/<name>.jpg after the next deployApp of "site". At most ${MONTHLY_IMAGE_LIMIT} images per month, so reuse images where you can.`,
+        `and served on the company website at /images/<name>.jpg after the next deployApp of "site". At most ${MONTHLY_IMAGE_LIMIT} images per month, so reuse images where you can. ` +
+        `Never images that pass as proof: no fake customer photos with reviews, star ratings, award or certification badges, press or customer logos.`,
       inputSchema: z.object({
         prompt: z
           .string()

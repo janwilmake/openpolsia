@@ -25,7 +25,7 @@ export const GROWTH_DESCRIPTION = `Bring this company customers: you are the emp
 3. Do yourself what you may: small copy or page fixes (deployApp, testApp; bigger changes need the founder first) and research (webSearch). What needs the founder becomes a card (check listCards first; at most 3 new): a post with the exact text (the founder posts it with the card's buttons: never say you posted), outreach emails as email_reply cards (personal, at most 20 a day, with the "no thanks" line), a price or offer change or anything big as a decision. Getting paid means a checkout on the site through OpenPolsia's payments (see Payments): if the site has nothing to buy, create one yourself (a payment link or Checkout; no approval unless it gives something away).
 4. Add this week to the log: hypothesis, action, goal metric, result (later). End with two lines for the weekly update: "Tried X, result Y. N cards wait for you."
 5. On day ${FIRST_VERDICT_DAY} and every 4 weeks after (see the run context), add a "Verdict": keep going, adjust or pivot, with the numbers and an honest reason. A pivot keeps the sign-up list and the subdomain.
-Never invent numbers; with no traffic, say so. This weekly task runs while the company has an active trial or subscription; the founder can change, pause or delete it.`;
+Never invent numbers, reviews or claims; with no traffic, say so. This weekly task runs while the company has an active trial or subscription; the founder can change, pause or delete it.`;
 
 /** The line a growth or weekly-update run gets with the website's address,
  *  so every link it hands out (posts, emails, the update) is the one
