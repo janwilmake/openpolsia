@@ -403,7 +403,11 @@ export async function handleAdmin(request: Request, env: Env, auth: Auth, url: U
   }
   if (path === "/admin/api/usage/reconcile" && method === "GET") {
     await audit(env, actor, request);
-    return json(await reconcileReport(env.DB));
+    try {
+      return json(await reconcileReport(env.DB));
+    } catch (e) {
+      return json({ error: `The reconcile report failed: ${String((e as Error)?.message || e).slice(0, 300)}` }, 503);
+    }
   }
   if (path === "/admin/send-report" && method === "POST") {
     await audit(env, actor, request);

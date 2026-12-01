@@ -565,7 +565,8 @@ export async function reconcileUsage(env: Env, o: ReconcileOptions = {}): Promis
     for (const part of chunks(drift, 50)) await db.batch(part);
     const failedIds = [...errors.keys()];
     const failed = failedIds.length;
-    // Each company's last told day, and failures in a row
+    // Each company's last told day, and failures in a row (best effort: a
+    // write that fails doesn't fail the run)
     const told = companies.map((cid) =>
       errors.has(cid)
         ? db
@@ -581,7 +582,7 @@ export async function reconcileUsage(env: Env, o: ReconcileOptions = {}): Promis
             )
             .bind(cid, settled, at, at)
     );
-    for (const part of chunks(told, 50)) await db.batch(part);
+    for (const part of chunks(told, 50)) await db.batch(part).catch((e) => console.error("reconcile: companies' state not kept", String(e).slice(0, 200)));
 
     // Flags: each month's complete days so far (earlier runs' rows too)
     const flagged: NonNullable<ReconcileResult["flagged"]> = [];
