@@ -462,6 +462,34 @@ export async function handleAdmin(request: Request, env: Env, auth: Auth, url: U
     return json(await taskOutcomes(env.DB));
   }
 
+  // GET /admin/api/apps/unmoved-databases?offset=0&limit=100: every company
+  // DO (a page of them, oldest first) asked for class App databases that may
+  // still be only in the company DO (apps.ts unmovedDatabases), also of
+  // apps in the trash. Read-only; `next` is the offset of the next page.
+  if (path === "/admin/api/apps/unmoved-databases" && method === "GET") {
+    await audit(env, actor, request);
+    const offset = Math.max(0, Math.floor(Number(url.searchParams.get("offset")) || 0));
+    const limit = Math.min(Math.max(1, Math.floor(Number(url.searchParams.get("limit")) || 100)), 500);
+    const { results } = await env.DB.prepare(`SELECT id, slug FROM company ORDER BY created_at, id LIMIT ? OFFSET ?`).bind(limit, offset).all<{ id: string; slug: string }>();
+    const companies = results ?? [];
+    const found: Record<string, unknown>[] = [];
+    const failed: { companyId: string; slug: string; error: string }[] = [];
+    for (let i = 0; i < companies.length; i += 10) {
+      await Promise.all(
+        companies.slice(i, i + 10).map(async (c) => {
+          try {
+            const res = await env.COMPANY_DO.get(env.COMPANY_DO.idFromName(c.id)).fetch(new Request("https://do/apps/unmoved-databases"));
+            const { unmoved } = (await res.json()) as { unmoved: Record<string, unknown>[] };
+            for (const u of unmoved || []) found.push({ companyId: c.id, slug: c.slug, ...u });
+          } catch (e) {
+            failed.push({ companyId: c.id, slug: c.slug, error: String((e as Error)?.message || e).slice(0, 200) });
+          }
+        })
+      );
+    }
+    return json({ checked: companies.length, next: companies.length === limit ? offset + limit : null, unmoved: found, failed });
+  }
+
   // Company list
   if (path === "/admin/api/companies" && method === "GET") {
     await audit(env, actor, request);

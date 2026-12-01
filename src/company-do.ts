@@ -44,7 +44,7 @@ import { usd, type CloudAnswer, type UsageStatus } from "./usage";
 import { acquireAiSlot, releaseAiSlot, isRateLimitError, slotRetryDelayMs, RATE_LIMIT_BACKOFF_MS } from "./slots";
 import { DOC_LIST_COLUMNS } from "./images";
 import { RUNNABLE_TASK_SQL, recurrenceMs, setRoutinePaused } from "./routines";
-import { CompanyApps, ensureAppTables, validAppName, MAIN_APP, type ServedInfo } from "./apps";
+import { CompanyApps, ensureAppTables, unmovedDatabases, validAppName, MAIN_APP, type ServedInfo } from "./apps";
 import { missingRecord, type AppEnv, type AppRecord, type EdgeReport, type ReportAnswer, type HostSpec, type SandboxCode } from "./app-serve";
 import { alarmWithCrons, earlierAlarm } from "./app-crons";
 import { removeAppDomain } from "./domains";
@@ -567,6 +567,12 @@ export class CompanyDO extends DurableObject<Env> {
         apps = analyticsTotals(sql);
       } catch {}
       return Response.json({ apps });
+    }
+    // Admin (blocked in the owner proxy): class App databases that may
+    // still be only in this DO (apps.ts unmovedDatabases). Before
+    // ensureInit and read-only, like the totals above
+    if (url.pathname === "/apps/unmoved-databases" && request.method === "GET") {
+      return Response.json({ unmoved: unmovedDatabases(sql) });
     }
     await this.ensureInit();
     // Counted visits are written before anything (the dashboard, the chat,

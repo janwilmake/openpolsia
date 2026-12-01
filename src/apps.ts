@@ -583,6 +583,53 @@ export function ensureAppTables(sql: any) {
   }
 }
 
+/** Admin, before the old database path goes: every app environment, also
+ *  of apps in the trash, whose class App database may still be only in
+ *  this DO. Not on its AppHost (db_home NULL) and either a size noted or a
+ *  version of that environment that exports class App. pendingMoves (and
+ *  so the move route) covers only apps in the app table whose current
+ *  version exports class App; this also lists the rest. Read-only, works
+ *  before ensureInit (missing tables or columns count as nothing). */
+export function unmovedDatabases(sql: any): Record<string, unknown>[] {
+  const rows = (q: string, ...b: unknown[]): any[] => {
+    try {
+      return [...sql.exec(q, ...b)];
+    } catch {
+      return [];
+    }
+  };
+  const apps: { a: any; trashId: string | null }[] = [
+    ...rows("SELECT * FROM app ORDER BY name").map((a) => ({ a, trashId: null })),
+    ...rows("SELECT id, data FROM trash WHERE kind = 'app' ORDER BY deleted_at").map((t) => ({ a: trashData<{ row?: any }>(t).row, trashId: String(t.id) }))
+  ];
+  const out: Record<string, unknown>[] = [];
+  for (const { a, trashId } of apps) {
+    if (!a?.name) continue;
+    for (const env of ["preview", "production"] as const) {
+      if (a[`db_home_${env}`] === "host") continue;
+      const bytes = Number(a[`db_bytes_${env}`]) || 0;
+      const current = rows("SELECT has_app_class FROM app_version WHERE id = ?", env === "preview" ? a.preview_version : a.production_version)[0];
+      const ever = rows("SELECT COUNT(*) AS n FROM app_version WHERE app = ? AND env = ? AND has_app_class = 1", a.name, env)[0];
+      const currentHasClass = !!current?.has_app_class;
+      const everHadClass = Number(ever?.n) > 0;
+      if (!bytes && !everHadClass) continue;
+      out.push({
+        app: a.name,
+        env,
+        bytes,
+        currentHasClass,
+        everHadClass,
+        trashed: !!trashId,
+        ...(trashId ? { trashId } : {}),
+        incarnation: a.created_at ?? null,
+        moveFailures: Number(a.db_move_failures) || 0,
+        lastMoveError: a.db_move_error || null
+      });
+    }
+  }
+  return out;
+}
+
 /** The Durable Objects of apps (AppHosts, app-host.ts), registered when
  *  first used (the limits count them), with their database size; and the
  *  moves of old databases out of this DO (app-db-move.ts). */
