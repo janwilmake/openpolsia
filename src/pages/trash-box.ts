@@ -37,7 +37,6 @@ export const TRASH_CSS = `
     .chat-trash { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; font-size: 13px; color: #555; margin: 4px 0; }
     .chat-trash button { border: none; background: none; padding: 0; color: #2980b9; cursor: pointer; font: inherit; text-decoration: underline; }
     .chat-trash .chat-trash-error { color: #c0392b; }
-    @media (max-width: 899px) { #trash-box { order: 5; } }
     @media (prefers-color-scheme: dark) {
       .chat-trash { color: #aaa; }
       .chat-trash button { color: #6cb4f0; }

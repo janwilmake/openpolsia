@@ -559,6 +559,83 @@ await test("a Git restore's replaced and removed documents are one trash entry: 
   assert.equal(sql.exec("SELECT content FROM document WHERE title = 'apps/shop/index.html'").toArray()[0].content, "old index");
 });
 
+await test("the document limit counts every document of a call (not only the titles it lists); a Git restore's documents count too", async () => {
+  const sql = doSql();
+  for (let i = 0; i < 160; i++) doc(sql, "d" + i, `f/a${String(i).padStart(3, "0")}`);
+  const budget = newDeleteBudget();
+  const tools = trashTools(() => new CompanyTrash(sql, { document: DOCUMENT_TRASH(sql) }), sql, undefined, undefined, budget) as any;
+  const ids = (from: number, n: number) => Array.from({ length: n }, (_, i) => "d" + (from + i));
+  const a = await tools.deleteDocuments.execute({ ids: ids(0, 100) });
+  assert.equal(a.count, 100);
+  assert.equal(a.deleted.length, 50, "the answer lists 50 titles");
+  const b = await tools.deleteDocuments.execute({ ids: ids(100, 50) });
+  assert.match(b.error, /at most 100 documents/, "a run can't delete more than 100");
+  assert.equal(titles(sql).length, 60);
+  // restoreFromRepo takes from the same budget (repos.ts, restoreRow)
+  assert.match(String(spendDeletes(budget, "documents", 1)), /at most 100 documents/);
+});
+
+await test("undoing a Git restore keeps what was written or changed since in the trash, with its own Undo", async () => {
+  const sql = doSql();
+  doc(sql, "old-index", "apps/shop/index.html", "old index");
+  const writes = [{ id: "new-index", title: "apps/shop/index.html", content: "index from the commit" }];
+  const t = trashDocuments(sql, { ids: ["old-index"] }, "ai", { name: "1 document replaced by restoring shop to 1a2b3c4", replace: true, added: writes.map((w) => w.id) }) as any;
+  for (const w of writes) doc(sql, w.id, w.title, w.content);
+  sql.exec("UPDATE document SET content = 'a day of new work' WHERE id = 'new-index'");
+  doc(sql, "later", "apps/shop/index.html", "even newer");
+  const trash = new CompanyTrash(sql, { document: DOCUMENT_TRASH(sql) });
+  const back = (await trash.restore(t.trashed[0].id)) as any;
+  assert.deepEqual(titles(sql), ["apps/shop/index.html"]);
+  assert.equal(sql.exec("SELECT content FROM document").toArray()[0].content, "old index");
+  assert.equal(back.trashed.length, 1, "an inverse entry");
+  assert.equal(back.trashed[0].line, "Replaced 2 documents by the undo of restoring shop to 1a2b3c4");
+  assert.equal(sql.exec("SELECT COUNT(*) AS n FROM trash_document WHERE content IN ('a day of new work', 'even newer')").toArray()[0].n, 2, "the later work is kept");
+  // Its Undo redoes the restore, later work included
+  const redo = (await trash.restore(back.trashed[0].id)) as any;
+  assert.ok(!("error" in redo), JSON.stringify(redo));
+  assert.deepEqual((sql.exec("SELECT content FROM document ORDER BY content").toArray() as any[]).map((r) => r.content), ["a day of new work", "even newer"]);
+  assert.equal(listTrash(sql).length, 1, "the old version is in the trash again");
+});
+
+await test("tasks a run makes share its delete budget; a new run (a new founder message) has its own", async () => {
+  const { c } = await appCompany();
+  try {
+    c.sql.exec("CREATE TABLE task (id TEXT PRIMARY KEY, title TEXT, description TEXT, status TEXT, recurrence TEXT, source TEXT, scope TEXT, created_at TEXT, delete_budget TEXT)");
+    for (const n of ["b1", "b2", "b3", "b4"]) {
+      c.write(`apps/${n}/index.html`, "<h1>x</h1>");
+      assert.equal((await c.apps.deploy({ name: n }, "acme")).error, undefined);
+    }
+    const run = (deleteBudgetId?: string) =>
+      scopedTools({ sql: c.sql, db: {} as any, companyId: "c1", companySlug: "acme", companyName: "Acme", resendApiKey: "", anthropicApiKey: "", apps: c.apps, deleteBudgetId } as any) as any;
+    const chat = run();
+    assert.equal((await chat.deleteApp.execute({ name: "b1" }, {})).error, undefined);
+    assert.equal((await chat.deleteApp.execute({ name: "b2" }, {})).error, undefined);
+    assert.equal((await chat.createTask.execute({ title: "Clean up", description: "" }, {})).created, true);
+    const budgetId = c.sql.exec("SELECT delete_budget FROM task").toArray()[0].delete_budget;
+    assert.ok(budgetId, "the task carries the run's budget");
+    const task = run(budgetId);
+    assert.equal((await task.deleteApp.execute({ name: "b3" }, {})).error, undefined, "one left");
+    assert.match((await task.deleteApp.execute({ name: "b4" }, {})).error, /at most 3 apps/, "the task can't add more");
+    assert.match((await chat.deleteApp.execute({ name: "b4" }, {})).error, /at most 3 apps/, "shared both ways");
+    assert.equal((await run().deleteApp.execute({ name: "b4" }, {})).error, undefined, "a new chat turn has its own");
+  } finally {
+    c.cleanup();
+  }
+});
+
+await test("a deploy and a delete of the same app at the same time: exactly one of a live app or a trash entry", async () => {
+  const { c, hit } = await appCompany();
+  try {
+    await hit("POST");
+    c.write("apps/shop/index.js", COUNTER_APP + "\n// v2");
+    const [dep, del] = await Promise.all([c.apps.deploy({ name: "shop", goLive: true }, "acme"), c.apps.deleteApp("shop", "acme")]);
+    assert.ok(!!dep.error !== !!del.error || (del.deleted && dep.error), JSON.stringify({ dep: dep.error, del: del.error }));
+    assert.equal(c.sql.exec("SELECT COUNT(*) AS n FROM app WHERE name = 'shop'").toArray()[0].n + listTrash(c.sql).length, 1);
+  } finally {
+    c.cleanup();
+  }
+});
+
 // ---------- Files ----------
 
 function filesCompany(companyId: string, r2: FakeR2, db: any) {

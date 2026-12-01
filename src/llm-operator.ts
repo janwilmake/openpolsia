@@ -130,6 +130,9 @@ export interface OperatorContext {
   toolScope?: keyof typeof TOOL_SCOPES;
   /** The task this run works on (none: the chat) */
   taskId?: string;
+  /** The delete budget this run shares (the one of the run that made its
+   *  task); none: its own (trash.ts DELETE_LIMITS) */
+  deleteBudgetId?: string;
   /** Who uses the tools, recorded with app script runs: "chat" (default) or "task: <title>" */
   runBy?: string;
   /** The worker's bindings, for curl in justBash (images API, other
@@ -389,8 +392,8 @@ function createTools(ctx: OperatorContext) {
   let bashTainted = false;
   /** Files the current bash command deleted (into the trash) */
   let bashTrashed: Trashed[] = [];
-  /** What this run may still delete (DELETE_LIMITS) */
-  const deleteBudget = newDeleteBudget();
+  /** What this run (and the tasks it makes) may still delete (DELETE_LIMITS) */
+  const deleteBudget = newDeleteBudget(sql, ctx.deleteBudgetId);
   const onBashSaved = () => ctx.onDataChange?.("document");
   function getSandbox(): DocsSandbox {
     if (!bash) {
@@ -675,6 +678,11 @@ function createTools(ctx: OperatorContext) {
           followUp ? SUPPORT_SCOPE.followUp : null,
           now
         );
+        // It shares this run's delete budget (trash.ts): making tasks
+        // doesn't make more deletes
+        try {
+          sql.exec("UPDATE task SET delete_budget = ? WHERE id = ?", deleteBudget.id, id);
+        } catch {}
         ctx.onDataChange?.("task");
         return { id, title, status: "todo", recurrence: recurrence || null, created: true };
       }
@@ -1121,7 +1129,7 @@ function createTools(ctx: OperatorContext) {
     }),
 
     // Git repos: createRepo, commitFolder, repoHistory, restoreFromRepo, repoCloneLink, deleteRepo
-    ...repoTools(ctx, ctx.onDataChange),
+    ...repoTools(ctx, ctx.onDataChange, deleteBudget),
     // The trash: deleteDocuments, listTrash, restoreFromTrash (trash.ts)
     ...trashTools(
       () => companyTrash({ sql, env: ctx.env, companyId: ctx.companyId, apps: ctx.apps, repo: ctx, slug: () => ctx.companySlug }),
@@ -1145,7 +1153,7 @@ function limitDeletes<T extends Record<string, any>>(tools: T, budget: DeleteBud
       ...t,
       description: `${t.description} At most ${DELETE_LIMITS[kind]} per run.`,
       execute: async (input: unknown, opts: unknown) => {
-        if (budget[kind] <= 0) return { error: spendDeletes(budget, kind) };
+        if (budget.left(kind) <= 0) return { error: spendDeletes(budget, kind) };
         const out = await t.execute(input, opts);
         if (out && !out.error) spendDeletes(budget, kind);
         return out;

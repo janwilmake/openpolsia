@@ -31,7 +31,7 @@ import { z } from "zod/v4";
 import { ZERO_SHA, advertisedRefs, blobSha, buildCommit, buildPack, buildTrees, gitObject, isValidGitPath, pushPack, type GitObject } from "./git-pack";
 import { isImageTitle } from "./images";
 import { MAX_PENDING_CARDS, formatCard, pendingCardCount, type Card, type CardActions } from "./cards";
-import { addTrash, inTrash, trashData, trashDocuments, TRASH_DAYS, type TrashHandler, type Trashed } from "./trash";
+import { addTrash, inTrash, trashData, trashDocuments, spendDeletes, TRASH_DAYS, type DeleteBudget, type TrashHandler, type Trashed } from "./trash";
 import { reserveDailyCount, releaseDailyCount } from "./mail";
 import { reserveDailyCap } from "./caps";
 import { FOUNDER_LINK_DAYS, CUSTOMER_LINK_DAYS } from "./pages/repos";
@@ -521,13 +521,13 @@ async function commitFiles(repo: ArtifactsRepo, treeHash: string): Promise<Map<s
 /** restoreFromRepo: put a repo's folder back to an earlier commit, now.
  *  The current version is committed first, so this can be undone the
  *  same way (restoring to that commit). */
-export async function restoreFromRepo(ctx: RepoCtx, input: { repo: string; commit: string }): Promise<{ restored: string; undo?: string; trashed?: Trashed[] } | Err> {
+export async function restoreFromRepo(ctx: RepoCtx, input: { repo: string; commit: string }, budget?: DeleteBudget): Promise<{ restored: string; undo?: string; trashed?: Trashed[] } | Err> {
   if (!ctx.artifacts) return fail(NO_BINDING);
   const row = getRow(ctx.sql, input.repo);
   if (!row) return fail(`No repo named "${input.repo}".`);
   const hash = String(input.commit || "").trim().toLowerCase();
   if (!/^[0-9a-f]{40}$/.test(hash)) return fail("commit must be a full 40-character commit hash from repoHistory.");
-  const out = await serialized(row.artifact_name, () => restoreRow(ctx, row.name, hash));
+  const out = await serialized(row.artifact_name, () => restoreRow(ctx, row.name, hash, budget));
   if ("error" in out) return out;
   return {
     restored: out.summary,
@@ -591,7 +591,7 @@ export function repoCardActions(ctx: RepoCtx): CardActions {
   };
 }
 
-async function restoreRow(ctx: RepoCtx, name: string, hash: string): Promise<{ summary: string; before?: string; trashed?: Trashed[] } | Err> {
+async function restoreRow(ctx: RepoCtx, name: string, hash: string, budget?: DeleteBudget): Promise<{ summary: string; before?: string; trashed?: Trashed[] } | Err> {
   if (!ctx.artifacts) return fail(NO_BINDING);
   const sql = ctx.sql;
   const row = getRow(sql, name);
@@ -660,6 +660,9 @@ async function restoreRow(ctx: RepoCtx, name: string, hash: string): Promise<{ s
   const ids: string[] = [];
   for (const title of replaced) for (const d of [...sql.exec("SELECT id FROM document WHERE title = ?", title)] as any[]) ids.push(String(d.id));
   let trashed: Trashed[] | undefined;
+  // What it replaces or removes counts like deleting documents (this run's budget)
+  const refused = ids.length ? spendDeletes(budget, "documents", ids.length) : null;
+  if (refused) return fail(`Didn't restore: it would replace or remove ${ids.length} documents. ${refused}`);
   if (ids.length) {
     const t = trashDocuments(sql, { ids }, "ai", {
       name: `${ids.length} document${ids.length === 1 ? "" : "s"} replaced by restoring ${row.name} to ${short}`,
@@ -1382,7 +1385,7 @@ Every repo has a page: ${reposHostUrl(slug)}/<repo> (all repos: ${reposHostUrl(s
 Repos: ${repos.length ? "\n" + list : "none yet"}`;
 }
 
-export function repoTools(ctx: RepoCtx, onChange?: (type: string) => void) {
+export function repoTools(ctx: RepoCtx, onChange?: (type: string) => void, budget?: DeleteBudget) {
   return {
     createRepo: tool({
       description:
@@ -1430,7 +1433,7 @@ export function repoTools(ctx: RepoCtx, onChange?: (type: string) => void) {
         commit: z.string().describe("Full commit hash from repoHistory")
       }),
       execute: async ({ repo, commit }) => {
-        const out = await restoreFromRepo(ctx, { repo, commit });
+        const out = await restoreFromRepo(ctx, { repo, commit }, budget);
         if (!("error" in out)) {
           onChange?.("document");
           onChange?.("repo");

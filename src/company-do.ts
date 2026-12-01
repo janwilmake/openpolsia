@@ -460,6 +460,8 @@ export class CompanyDO extends DurableObject<Env> {
       ["task", "scope", "TEXT"],
       // The last run's model, tokens and cost (JSON), for the admin API
       ["task", "run_usage", "TEXT"],
+      // The delete budget it shares with the run that made it (trash.ts)
+      ["task", "delete_budget", "TEXT"],
       ...REPO_COLUMN_MIGRATIONS,
     ];
     for (const [table, col, def] of migrations) {
@@ -2057,6 +2059,8 @@ export class CompanyDO extends DurableObject<Env> {
       subscriptionActive: support || subscriptionActive || taskCreditsRemaining > 0,
       paidSubscriber: subscriptionActive,
       setupTask: task.setup === 1,
+      // The delete budget of the run that made this task (trash.ts)
+      deleteBudgetId: task.delete_budget || undefined,
       // The customer email routine reads untrusted mail: only mail tools.
       // A support task: the mode it was made with (read: admin_read)
       toolScope: privilege
