@@ -63,7 +63,8 @@ import {
 } from "./repos";
 import { SECRET_TABLE_SQL, listSecrets, saveSecret, deleteSecret, closeSecretRequests } from "./secrets";
 import { NET_LOG_TABLE_SQL, DOC_REV_SQL, recentNetLog } from "./bash-routes";
-import { GROWTH_ROUTINE, addGrowthRoutine, growthRunContext, routineSiteLine, trialOrPaidOnly } from "./growth";
+import { GROWTH_DESCRIPTION, GROWTH_ROUTINE, addGrowthRoutine, growthRunContext, routineSiteLine, trialOrPaidOnly } from "./growth";
+import { refreshRoutineTexts } from "./routine-texts";
 import { websiteAddress } from "./app-address";
 import { filesSummary, cleanupFiles, cleanupPrefix } from "./files";
 import { stripeCardActions, askApproval } from "./stripe-tools";
@@ -474,6 +475,12 @@ export class CompanyDO extends DurableObject<Env> {
       }
     }
     sql.exec(CHAT_INDEX_SQL);
+    // Weekly update and growth routines still on an earlier default text get
+    // the current one, once (a text the founder or the AI changed stays)
+    if (!(await this.ctx.storage.get("routineTexts93"))) {
+      refreshRoutineTexts(sql, { weekly_update: WEEKLY_UPDATE_DESCRIPTION, [GROWTH_ROUTINE]: GROWTH_DESCRIPTION });
+      await this.ctx.storage.put("routineTexts93", true);
+    }
     // Existing companies get the weekly founder update once (first run in a day)
     if (!(await this.ctx.storage.get("weeklyRoutineAdded")) && (await this.ctx.storage.get("companyId"))) {
       this.addWeeklyUpdate(24 * 3600 * 1000);
