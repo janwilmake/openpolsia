@@ -5,8 +5,13 @@
 //   Documents list with its repo links and its Files section included.
 // - The app card's crons: one compact line each (last result, name,
 //   schedule, next run).
-// - The app card stays compact: one line per domain with a Configure link
-//   to the domain page, no setup inline.
+// - The app card stays calm: one head line (status dot, address, "updated",
+//   a ⋯ menu with the preview, Domains, Logs and Roll back), a line with
+//   Configure only for a domain that isn't live yet, no setup inline; one
+//   line of numbers (visitors, page views, form submissions, sparkline,
+//   7d/30d) with the errors visitors hit in red only when there are any;
+//   sign-ups (three, "All N"); everything else, the footnote included, in
+//   Details.
 // - The domain page (domain-page.ts) and its panel renderer
 //   (renderDomainPanel, domain-panel.ts): short steps with one record table
 //   (www and the bare domain together), Connect with Cloudflare, the "Try
@@ -100,7 +105,7 @@ const client = new Function(
    ${m.NEEDS_YOU_SCRIPT}
    ${m.REPOS_SCRIPT}
    ${m.USAGE_SCRIPT}
-   return { renderUsage: renderUsage, renderAnalyticsPanel: renderAnalyticsPanel, renderAppsColumn: renderAppsColumn, renderAppLogs: renderAppLogs, renderEmailBox: renderEmailBox, renderTasksPane: renderTasksPane, renderRoutinesPane: renderRoutinesPane, renderDocumentsPane: renderDocumentsPane, renderFilesSection: renderFilesSection, sideFileName: sideFileName, renderSecrets: renderSecrets, secretParseEnv: secretParseEnv, renderNeedsYou: renderNeedsYou, sideReposLogin: sideReposLogin };`
+   return { renderUsage: renderUsage, renderAnalyticsPanel: renderAnalyticsPanel, renderAnalyticsDetails: renderAnalyticsDetails, localTimeText: localTimeText, renderAppsColumn: renderAppsColumn, renderAppLogs: renderAppLogs, renderEmailBox: renderEmailBox, renderTasksPane: renderTasksPane, renderRoutinesPane: renderRoutinesPane, renderDocumentsPane: renderDocumentsPane, renderFilesSection: renderFilesSection, sideFileName: sideFileName, renderSecrets: renderSecrets, secretParseEnv: secretParseEnv, renderNeedsYou: renderNeedsYou, sideReposLogin: sideReposLogin };`
 )();
 
 const EVIL = `"><script>alert(1)</script><img src=x onerror=alert(2)>'`;
@@ -234,48 +239,131 @@ check("logs fold is closed and empty in the render", !/<details class="section-i
   }
 }
 check("no old 7-day numbers in the cards", !main.includes("app-stats") && !main.includes("last 7 days"));
-const day = (d, o = {}) => ({ day: d, views: 0, visitors: 0, forms: 0, ai: 0, bots: 0, e4: 0, e5: 0, exc: 0, ...o });
-const zero = { views: 0, visitors: 0, forms: 0, api: 0, ai: 0, search: 0, bots: 0, e4: 0, e5: 0, berr: 0, exc: 0 };
+const day = (d, o = {}) => ({ day: d, views: 0, visitors: 0, forms: 0, ai: 0, bots: 0, e4: 0, e5: 0, exc: 0, probes: 0, ...o });
+const zero = { views: 0, visitors: 0, forms: 0, api: 0, ai: 0, search: 0, bots: 0, e4: 0, e5: 0, berr: 0, exc: 0, probes: 0 };
 const summary = {
   app: "site", env: "production", days: 7, from: "2026-11-24", to: "2026-11-30",
-  totals: { ...zero, views: 40, visitors: 20000, forms: 3, api: 2, ai: 5, search: 3, bots: 2, e4: 4, e5: 1, berr: 2, exc: 1 },
+  totals: { ...zero, views: 40, visitors: 20000, forms: 3, api: 2, ai: 5, search: 3, bots: 2, e4: 4, e5: 1, berr: 2, exc: 1, probes: 1380 },
   previous: { ...zero, views: 20, visitors: 6 },
   visitorsCapped: true,
   series: ["24", "25", "26", "27", "28", "29", "30"].map((d, i) => day("2026-11-" + d, { visitors: i, views: 2 * i })),
   sources: [{ key: EVIL, n: 3 }], pages: [{ key: "/" + EVIL, n: 9 }], countries: [{ key: "NL", n: 4 }], forms: [{ key: "/signup" + EVIL, n: 3 }],
   apiCalls: [{ key: "POST /" + EVIL, n: 2 }], search: [{ name: EVIL, what: EVIL, n: 3 }],
   ai: [{ name: EVIL, what: EVIL, n: 5, pages: [{ path: EVIL, n: 2 }] }], bots: [{ key: EVIL, n: 2 }],
-  errors: [{ status: 404, path: EVIL, n: 4 }], exceptions: [{ key: EVIL, n: 1 }]
+  errors: [{ status: 404, path: EVIL, n: 4 }, { status: 500, path: "/signup", n: 1 }], exceptions: [{ key: EVIL, n: 1 }],
+  probes: [{ key: "/.env", n: 900 }, { key: "/wp-admin/" + EVIL, n: 480 }]
 };
 const panel = client.renderAnalyticsPanel(summary);
-check("analytics panel escaping", !panel.includes("<script>alert") && !panel.includes("<img src=x") && !panel.includes(`"><script`), panel);
+const details = client.renderAnalyticsDetails(summary);
+check("analytics panel escaping", [panel, details].every((h) => !h.includes("<script>alert") && !h.includes("<img src=x") && !h.includes(`"><script`)), panel + details);
+// The card shows one line: visitors · page views · form submissions, a
+// sparkline and a small 7d/30d switch; the rest is in Details
 check(
-  "analytics panel: chart, period switch only, lists, search engines and API calls apart, capped visitors",
-  panel.includes("Visitors per day") && !panel.includes('data-an-set="env"') && !panel.includes("Preview") && panel.includes('data-an-set="days"') && panel.includes("Read by AI") &&
-    panel.includes("Search engines") && panel.includes("API calls") && panel.includes("search engine requests") && panel.includes("20,000+")
+  "analytics on the card: one line of visitors, page views and form submissions, a sparkline, a small period switch",
+  panel.includes("<b>20,000+</b> visitors") && panel.includes("<b>40</b> page views") && panel.includes("<b>3</b> form submissions") &&
+    panel.includes('class="an-spark"') && panel.includes('data-an-set="days" data-v="7" aria-label="7 days" aria-pressed="true">7d<') && panel.includes(">30d<") &&
+    !panel.includes('data-an-set="env"') && !panel.includes("Preview"),
+  panel
 );
-const empty = client.renderAnalyticsPanel({ ...summary, totals: zero, visitorsCapped: false, sources: [], pages: [], countries: [], forms: [], apiCalls: [], search: [], ai: [], bots: [], errors: [], exceptions: [] });
-check("analytics panel: empty state, no preview switch", empty.includes("No visits") && !empty.includes('data-an-set="env"'));
+check(
+  "analytics on the card: no chart, crawlers, search engines, sources or footnote (those are in Details)",
+  !/an-chart|<svg viewBox="0 -12|AI crawler|search engine|Read by AI|Where visitors|Counted without cookies|an-stat/.test(panel),
+  panel
+);
+check(
+  "analytics Details: chart and table, every number with its change, lists, search engines and API calls apart",
+  details.includes("Visitors per day") && details.includes("Show as table") && details.includes("Read by AI") && details.includes("Search engines") &&
+    details.includes("API calls") && details.includes("search engine requests") && details.includes("AI crawler requests") && details.includes("20,000+") &&
+    details.includes("↑ 100% vs previous 7 days") && details.includes("Where visitors come from") && details.includes("Top pages") && details.includes("Countries"),
+  details
+);
+check("analytics Details: how it is counted, once, at the bottom", details.endsWith('<div class="an-note">Counted without cookies; no IP addresses are stored. Bots, AI crawlers, search engines and scanners aren&#39;t counted as visitors. Days in UTC.</div>'));
+// Errors: only what visitors really hit (5xx, crashes included), in red,
+// only when there are any; missing pages and scanners' probes are in Details
+check("errors on the card: the 5xx visitors hit, in red, opening Details", panel.includes('<button type="button" class="an-err" data-an-open="more">1 error for visitors</button>'), panel);
+const many = client.renderAnalyticsPanel({ ...summary, totals: { ...summary.totals, e5: 3 } });
+check("errors on the card: plural", many.includes(">3 errors for visitors</button>"));
+const noErrors = client.renderAnalyticsPanel({ ...summary, totals: { ...summary.totals, e4: 1395, e5: 0, exc: 0 } });
+check("errors on the card: none without 5xx, however many 404s and probes", !noErrors.includes("an-err") && !/error/i.test(noErrors), noErrors);
+check(
+  "analytics Details: errors visitors hit (red), app crashes, pages not found, scanner probes, other bots",
+  details.includes('<h4>Errors for visitors</h4><ul class="an-list an-bad"><li><span class="an-k" title="500 /signup">500 /signup</span>') &&
+    details.includes("<h4>App crashes</h4>") && details.includes("<h4>Pages not found</h4>") && details.includes("404 ") &&
+    details.includes("<h4>Scanner probes (1,380)</h4>") && details.includes(">/.env<") && details.includes("Other bots (2 requests, 2 failed)"),
+  details
+);
+check("analytics Details: errors before missing pages", details.indexOf("Errors for visitors") < details.indexOf("Pages not found"));
+const emptyData = { ...summary, totals: zero, visitorsCapped: false, sources: [], pages: [], countries: [], forms: [], apiCalls: [], search: [], ai: [], bots: [], errors: [], exceptions: [], probes: [] };
+const empty = client.renderAnalyticsPanel(emptyData);
+check("analytics panel: empty state, no preview switch", empty.includes("No visits") && !empty.includes('data-an-set="env"') && empty.includes('data-an-set="days"'));
+check("analytics Details: nothing (and stays hidden) without numbers", client.renderAnalyticsDetails(emptyData) === "");
+check("analytics panel: no form submissions without any", !client.renderAnalyticsPanel({ ...summary, totals: { ...summary.totals, forms: 0 } }).includes("form submission"));
+check("analytics panel: an older summary without probes still renders", client.renderAnalyticsDetails({ ...summary, probes: undefined, totals: { ...summary.totals, probes: undefined } }).includes("Visitors per day"));
 
-// The app card: one line per domain (hostname, pill, Configure), no setup inline
+// The app card, calm: one head line (status dot, address, "updated", ⋯ menu),
+// the numbers, sign-ups, Details; no LIVE pills, no Configure for a domain
+// that works, Roll back, Logs, preview and domains in the menu
+const cardOf = (html, n) => {
+  const at = html.indexOf(`<div class="section app-card${n === "site" ? " app-main" : ""}" data-app="${n}">`);
+  const next = html.indexOf('<div class="section app-card', at + 10);
+  const tool = html.indexOf('<details class="section app-card', at + 10);
+  const ends = [next, tool].filter((x) => x > at);
+  return html.slice(at, ends.length ? Math.min(...ends) : html.length);
+};
+const siteCard = cardOf(main, "site");
+check(
+  "app card: one head line with a status dot, the address, when it was updated and a ⋯ menu",
+  siteCard.includes('<div class="section-item app-head"><div class="app-row app-head-row"><span class="app-dot app-dot-live" role="img" aria-label="Live" title="Live"></span><a href="https://www.acme.example" target="_blank" rel="noopener" class="app-link app-address">www.acme.example</a><span class="item-meta app-inline app-updated">updated <span class="local-time" data-at="2026-11-30T10:15:00.000Z" data-short>') &&
+    siteCard.includes('<details class="app-menu"><summary class="app-menu-btn" aria-label="More">⋯</summary>') && (siteCard.match(/class="app-dot /g) || []).length === 1,
+  siteCard
+);
+check("app card: no LIVE pills (the dot says it) and no 'Version'", !/badge-completed">Live|>Version /.test(main));
+const menuOf = (card) => (card.match(/<div class="app-menu-list">[\s\S]*?<\/div><\/details>/) || [""])[0];
+const siteMenu = menuOf(siteCard);
+check(
+  "app card: Roll back, Logs, the preview and the domains only in the ⋯ menu",
+  siteMenu.includes('<button type="button" class="app-menu-item" data-app="site" onclick="appRollback(this)">Roll back</button>') &&
+    siteMenu.includes('<button type="button" class="app-menu-item" data-app="site" onclick="appLogsOpen(this)">Logs</button>') &&
+    siteMenu.includes('href="https://site--preview-tok12345--acme.openpolsia.com" target="_blank" rel="noopener" class="app-menu-item">Preview (newer)</a>') &&
+    siteMenu.includes(`<a href="/dashboard/c1/domain?app=site" class="app-menu-item">Domains<span class="app-menu-meta">www.acme.example, preview.acme.example</span></a>`) &&
+    (main.match(/appRollback\(this\)/g) || []).length === (siteMenu.match(/appRollback\(this\)/g) || []).length,
+  siteMenu
+);
+check("app card: the Logs fold shows only once opened from the menu", m.APPS_CSS.includes(".app-logs:not([open]) { display: none; }") && m.APPS_SCRIPT.includes("function appLogsOpen(btn)"));
+check("app card: the ⋯ menu closes on a choice, a click elsewhere or Escape", /details\.app-menu\[open\][\s\S]*?closest\('\.app-menu-item'\)[\s\S]*?Escape/.test(m.APPS_SCRIPT));
+check(
+  "app card: order: head, pending domains, numbers, sign-ups, scripts and crons, Details last",
+  ["app-head", "app-domains", "app-analytics", "app-signups", "an-fold"].map((x) => siteCard.indexOf(x)).every((i, k, a) => i > 0 && (k === 0 || i > a[k - 1])) &&
+    siteCard.endsWith('<details class="section-item an-fold" data-app="site" data-an-key="more" hidden><summary>Details</summary><div class="an-details"></div></details></div>'),
+  siteCard
+);
+{
+  const booking = cardOf(main, "booking");
+  check("app card: a script runs and crons before Details", booking.indexOf("app-scripts") < booking.indexOf("an-fold") && booking.indexOf("app-crons") < booking.indexOf("an-fold") && booking.indexOf("app-analytics") < booking.indexOf("app-scripts"));
+  check("app card not live yet: a grey dot and the words", booking.includes('<span class="app-dot app-dot-todo" role="img" aria-label="Not live yet" title="Not live yet"></span><span class="item-meta app-inline app-state">Not live yet</span>'), booking);
+  const calc = cardOf(main, "calc");
+  check("app card turned off: a red dot and the words", calc.includes('app-dot app-dot-off" role="img" aria-label="Turned off"') && calc.includes('<span class="item-meta app-inline app-state">Turned off</span>'), calc);
+}
+
+// Own domains: only the ones that aren't live yet get a line (hostname,
+// pill, Configure, the problem); a live one is the address
 const page = "/dashboard/c1/domain?app=site";
 check(
-  "app card: one line per domain with a Configure link to the domain page",
-  main.includes('class="section-item app-domains" data-app="site"') &&
-    main.includes(`href="${page.replace(/&/g, "&amp;")}" class="app-link app-action">Configure</a>`) &&
-    main.includes("/dashboard/c1/domain?app=booking") &&
-    main.includes('<span class="badge badge-completed">Live</span>') &&
-    main.includes("Needs action") &&
-    main.includes("Setting up") &&
-    main.includes('<span class="item-meta app-inline">Preview</span>')
+  "app card: a line (pill, Configure) only for a domain that isn't live yet",
+  siteCard.includes('<div class="section-item app-domains" data-app="site"><div class="app-row app-domain"><span class="item-meta app-inline">Preview</span><span class="app-domain-host">preview.acme.example</span><span class="badge badge-action">Needs action</span>') &&
+    siteCard.includes(`href="${page}" class="app-link app-action">Configure</a>`) && (siteCard.match(/>Configure</g) || []).length === 1 &&
+    main.includes("/dashboard/c1/domain?app=booking") && main.includes("Setting up"),
+  siteCard
 );
 check(
   "app card: no setup inline (steps, Cloudflare box, bare domain step, share, panels)",
   !/domain-panel|dp-step|We see|We need|What to do|Connect with Cloudflare|Also make|Send these steps|WE_SEE_PROSE/.test(main)
 );
 const noDomain = m.appsColumnHTML({ ...cases["everything"], domains: [] });
-check("app card without a domain: one 'Add your own domain' link", (noDomain.match(/Add your own domain/g) || []).length === 4 && noDomain.includes(page));
-check("not eligible: no add link, a plan line for the website", !m.appsColumnHTML(cases["not eligible"]).includes("Add your own domain") && m.appsColumnHTML(cases["not eligible"]).includes("Company plan"));
+check("app card without a domain: 'Add your own domain' in the menu", (noDomain.match(/<a href="[^"]*" class="app-menu-item">Add your own domain<\/a>/g) || []).length === 4 && noDomain.includes(page) && !noDomain.includes("app-domains"));
+const notEligible = m.appsColumnHTML(cases["not eligible"]);
+check("not eligible: no add link, the plan in the website's menu", !notEligible.includes("Add your own domain") && notEligible.includes('<a href="/pricing" class="app-menu-item">Own domain<span class="app-menu-meta">On the Company plan</span></a>'));
+check("inactive company: the own domain waits, said in the menu", m.appsColumnHTML(cases["inactive company"]).includes("Own domain: once this company is active"));
 check("app card: the problem is one short line", main.includes("app-domain-problem") && !main.includes(EVIL));
 
 // Own domains (app-address.ts): a live one is the app's only address on the
@@ -295,22 +383,50 @@ check("app card: the problem is one short line", main.includes("app-domain-probl
   });
   const liveCard = m.appsColumnHTML(own(true));
   check("own domains live: parity", liveCard === client.renderAppsColumn(own(true)), firstDiff(liveCard, client.renderAppsColumn(own(true))));
-  check("own domain live: the openpolsia.com address isn't shown", !liveCard.includes("acme.openpolsia.com") && !liveCard.includes("app-address"), liveCard);
-  check("own domain live: it is the address (a link)", liveCard.includes('<a href="https://mybusiness.example" target="_blank" rel="noopener" class="app-link app-domain-host">mybusiness.example</a>'));
+  check("own domain live: the openpolsia.com address isn't shown", !liveCard.includes("acme.openpolsia.com"), liveCard);
+  check("own domain live: it is the address (a link), no domain lines", liveCard.includes('<a href="https://mybusiness.example" target="_blank" rel="noopener" class="app-link app-address">mybusiness.example</a>') && !liveCard.includes("app-domains") && !liveCard.includes("Configure"));
   check(
     "one preview address: the preview domain, not the secret link",
     !liveCard.includes("tok12345") &&
-      (liveCard.match(/preview\.mybusiness\.example<\/a>/g) || []).length === 1 &&
-      liveCard.includes('<span class="item-meta app-inline">Preview (newer)</span><a href="https://preview.mybusiness.example"'),
+      liveCard.includes('<a href="https://preview.mybusiness.example" target="_blank" rel="noopener" class="app-menu-item">Preview (newer)<span class="app-menu-meta">preview.mybusiness.example</span></a>'),
     liveCard
   );
   const pendingCard = m.appsColumnHTML(own(false));
   check("own domains pending: parity", pendingCard === client.renderAppsColumn(own(false)), firstDiff(pendingCard, client.renderAppsColumn(own(false))));
   check(
     "own domains pending: the openpolsia.com address and the secret preview link stay",
-    pendingCard.includes(">acme.openpolsia.com</a>") && pendingCard.includes("site--preview-tok12345--acme.openpolsia.com") && !pendingCard.includes('href="https://mybusiness.example"'),
+    pendingCard.includes(">acme.openpolsia.com</a>") && pendingCard.includes("site--preview-tok12345--acme.openpolsia.com") && !pendingCard.includes('href="https://mybusiness.example"') &&
+      (pendingCard.match(/>Configure</g) || []).length === 2,
     pendingCard
   );
+}
+
+// Sign-ups: the newest three, the rest in "All N"
+{
+  const recent = ["a", "b", "c", "d", "e"].map((x, k) => ({ email: x + "@example.com", created_at: `2026-11-2${k}T10:00:00Z` }));
+  const input = { ...cases["not eligible"], signups: { site: { total: 60, recent } } };
+  const s = m.appsColumnHTML(input);
+  const box = (s.match(/<div class="section-item app-signups">[\s\S]*?<\/details><\/div>/) || [""])[0];
+  check("sign-ups: parity", s === client.renderAppsColumn(input), firstDiff(s, client.renderAppsColumn(input)));
+  check(
+    "sign-ups: the newest three, then 'All N' with the rest and how many more",
+    box.startsWith('<div class="section-item app-signups"><div class="app-signups-title">Sign-ups <span class="item-meta app-inline">60</span></div>') &&
+      box.indexOf("c@example.com") < box.indexOf('<details class="app-signups-all"><summary>All 60</summary>') &&
+      box.indexOf("d@example.com") > box.indexOf("All 60") && box.includes('<div class="item-meta">and 55 more</div></details>') &&
+      box.includes('data-at="2026-11-20T10:00:00Z" data-short>'),
+    box
+  );
+  const few = m.appsColumnHTML({ ...input, signups: { site: { total: 2, recent: recent.slice(0, 2) } } });
+  check("sign-ups: two of two, no fold", few.includes("b@example.com") && !few.includes("app-signups-all") && !few.includes("more</div>"));
+  check("sign-ups: emails escaped", !main.includes(EVIL + "@x.com") && main.includes("&lt;script&gt;alert(1)&lt;/script&gt;"));
+}
+// Times on the card: "updated 21:42" today, "28 Nov" before
+{
+  const now = Date.now();
+  const today = client.localTimeText(new Date(now - 60000).toISOString(), false, true);
+  const before = client.localTimeText("2025-11-28T12:00:00Z", false, true);
+  check("short times: the time today, the date before (with the year when it isn't this one)", /^\d\d:\d\d$/.test(today) && /^2[78] Nov 2025$/.test(before), today + " / " + before);
+  check("long times unchanged", /^[A-Z][a-z]{2} \d+ [A-Z][a-z]{2} \d\d:\d\d$/.test(client.localTimeText("2026-11-28T12:00:00Z")));
 }
 
 // The panel's own renderer (what the founder sees on the domain page), in a stub browser
@@ -1103,7 +1219,7 @@ const row = (id, type, content, extra) => ({ id, role: type === "user" ? "user" 
   check("app cards: no kind of app (static app, app with database)", !/static app|app with database/i.test(html) && !/<h3>[^<]*<span/.test(html), html.match(/<h3>[^]*?<\/h3>/g));
   check(
     "app cards: the website and each app by name, with address and status",
-    html.includes("<h3>Website</h3>") && html.includes("<h3>booking</h3>") && html.includes("<h3>calc</h3>") && html.includes("acme.openpolsia.com") && html.includes(">Live<") && html.includes(">Preview (newer)<")
+    html.includes("<h3>Website</h3>") && html.includes("<h3>booking</h3>") && html.includes("<h3>calc</h3>") && html.includes("acme.openpolsia.com") && html.includes('aria-label="Live"') && html.includes(">Preview (newer)<")
   );
 }
 {

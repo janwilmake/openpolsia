@@ -4637,7 +4637,8 @@ Current apps:${lines ? "\n" + lines : " (none yet: the website appears here afte
     const out = await this.queryDb({
       name,
       env: "production",
-      sql: "SELECT email, created_at, (SELECT COUNT(*) FROM signups) AS total FROM signups ORDER BY id DESC LIMIT 3"
+      // The card shows three; "All N" the rest of these
+      sql: "SELECT email, created_at, (SELECT COUNT(*) FROM signups) AS total FROM signups ORDER BY id DESC LIMIT 50"
     });
     if (Array.isArray(out.rows)) {
       const rows = out.rows as any[];

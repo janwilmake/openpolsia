@@ -18,13 +18,16 @@
 // Storage (company DO SQLite), aggregates only, kept DAILY_RETENTION_DAYS:
 //   an_day      per app, env and UTC day: human page views, unique visitors,
 //               form submissions, API calls, AI crawler, search engine and
-//               other bot requests, human 4xx and 5xx, bot errors, app crashes
+//               other bot requests, human 4xx and 5xx, bot errors, app
+//               crashes, scanner probes (requests for /.env, /wp-admin and
+//               the like: never visitors, views or errors, see probeRequest)
 //   an_dim      per app, env, day, kind and key a count: sources (src), pages
 //               (page), countries (country), form submissions (form, path),
 //               API calls (api, "<METHOD> <path>"), AI crawlers (ai) and the
 //               pages each read (aipage, "<name> <path>"), search engines
 //               (search), other bots (bot), human errors (err, "<status>
-//               <path>"), human requests that crashed the app (exc). At most
+//               <path>"), human requests that crashed the app (exc), probed
+//               paths (probe). At most
 //               MAX_KEYS_PER_DAY keys per app, env, day and kind; the rest is
 //               counted under OTHER.
 //   an_visitor  today's anonymous visitor hashes (see visitorHash below:
@@ -177,6 +180,25 @@ function pageLike(path: string): boolean {
   return !last.includes(".") || /\.html?$/i.test(last);
 }
 
+/** Paths only vulnerability scanners ask for on an OpenPolsia app (no app
+ *  here runs PHP, WordPress or a CGI, and dotfiles are never served):
+ *  dotfiles and folders (/.env, /.git/config; /.well-known is real),
+ *  WordPress, PHP, ASP, JSP and CGI paths, phpMyAdmin. */
+const PROBE_ALWAYS =
+  /(^|\/)\.(?!well-known(\/|$))[^/]|(^|\/)(wp-admin|wp-login|wp-content|wp-includes|wp-json|wordpress|cgi-bin|phpmyadmin)(\/|$|\.)|\.(php\d?|phtml|aspx?|ashx|jsp|jspa|cgi)$/i;
+/** Paths scanners ask for that an app could in theory serve: a probe only
+ *  when the app answered 4xx or 5xx (config files, backups, admin consoles of
+ *  other software). */
+const PROBE_FAILED =
+  /\.(sql|bak|old|orig|swp|save|log|ya?ml|ini|conf|cfg|config|env|tar|t?gz|zip|rar|7z|py|sh|rb|pem|key)$|(^|\/)(vendor|actuator|server-status|server-info|owa|ecp|autodiscover|boaform|hnap1|solr|telescope|_ignition|_profiler|pma|myadmin|mysql|adminer|setup-config|remote\/login|geoserver|hudson|jenkins|manager\/html|console|druid|webui|sitecore|magento_version|cgi)(\/|$|\.)/i;
+
+/** A scanner looking for a weak spot (not a visitor, not an error a visitor
+ *  got): a request for a path in PROBE_ALWAYS, or one in PROBE_FAILED that
+ *  failed. */
+export function probeRequest(path: string, status: number): boolean {
+  return PROBE_ALWAYS.test(path) || (status >= 400 && PROBE_FAILED.test(path));
+}
+
 /** The site that sent the visitor, or null for direct visits and own pages.
  *  A source tag in the link (?ref=x, added to links in post cards, or
  *  ?utm_source=x) wins over the Referer header, which many apps strip. */
@@ -209,6 +231,10 @@ export function referrerHost(request: Request): string | null {
  *   calls; 4xx and 5xx are errors (per path); anything else isn't counted;
  * - AI crawlers, search engines and other bots: GET and HEAD are counted
  *   per name (never as visitors); their errors only as one number;
+ * - scanners (probeRequest: /.env, /wp-admin, ...; any method, any status,
+ *   whatever the user agent says, AI crawlers and search engines aside) are
+ *   counted as probes per path: never a view, a visitor, a bot request or
+ *   an error a visitor got;
  * - an app crash is always counted.
  */
 export function hitFrom(
@@ -233,6 +259,7 @@ export function hitFrom(
   if (name) hit.name = name;
   if (exception) hit.exception = true;
 
+  if (agent !== "ai" && agent !== "search" && probeRequest(path, status)) return hit;
   if (agent !== "human") {
     // Crawlers' reads; other bot requests only when they fail hard
     return read || status >= 500 || exception ? hit : null;
@@ -271,7 +298,7 @@ export interface Sql {
   exec(query: string, ...bindings: any[]): Iterable<any> & { toArray(): any[] };
 }
 
-const COUNTERS = ["views", "visitors", "forms", "api", "ai", "search", "bots", "e4", "e5", "berr", "exc"] as const;
+const COUNTERS = ["views", "visitors", "forms", "api", "ai", "search", "bots", "e4", "e5", "berr", "exc", "probes"] as const;
 export type Counter = (typeof COUNTERS)[number];
 export type Counters = Record<Counter, number>;
 const COUNTER_COLS = COUNTERS.map((c) => `${c} INTEGER NOT NULL DEFAULT 0`).join(", ");
@@ -294,9 +321,17 @@ function setMeta(sql: Sql, k: string, v: string) {
   sql.exec("INSERT INTO an_meta (k, v) VALUES (?, ?) ON CONFLICT(k) DO UPDATE SET v = excluded.v", k, v);
 }
 
-/** Create the tables. */
+/** Create the tables, and add counters that came later to an_day. */
 export function ensureAnalytics(sql: Sql) {
   sql.exec(ANALYTICS_TABLES_SQL);
+  for (const c of COUNTERS) {
+    try {
+      // Read the result: an open cursor would block the ALTER TABLE
+      sql.exec(`SELECT ${c} FROM an_day LIMIT 1`).toArray();
+    } catch {
+      sql.exec(`ALTER TABLE an_day ADD COLUMN ${c} INTEGER NOT NULL DEFAULT 0`);
+    }
+  }
 }
 
 /** Anonymous visitor id: a hash of IP + browser that changes every day, so
@@ -398,12 +433,17 @@ export class AnalyticsBuffer {
     const day = isoDay(h.at);
     const group = h.app + SEP + h.env + SEP + day;
     let c = this.counters.get(group);
-    if (!c) this.counters.set(group, (c = { views: 0, visitors: 0, forms: 0, api: 0, ai: 0, search: 0, bots: 0, e4: 0, e5: 0, berr: 0, exc: 0 }));
+    if (!c) this.counters.set(group, (c = { views: 0, visitors: 0, forms: 0, api: 0, ai: 0, search: 0, bots: 0, e4: 0, e5: 0, berr: 0, exc: 0, probes: 0 }));
     const dim = (kind: string, key: string) => {
       const k = group + SEP + kind + SEP + key;
       this.dims.set(k, (this.dims.get(k) || 0) + 1);
     };
     if (h.exception) c.exc++;
+    if (h.agent !== "ai" && h.agent !== "search" && probeRequest(h.path, h.status)) {
+      c.probes++;
+      dim("probe", h.path);
+      return true;
+    }
     if (h.agent !== "human") {
       c[h.agent === "ai" ? "ai" : h.agent === "search" ? "search" : "bots"]++;
       if (h.status >= 400) c.berr++;
@@ -563,8 +603,13 @@ export interface AnalyticsSummary {
   ai: { name: string; what: string; n: number; pages: { path: string; n: number }[] }[];
   search: { name: string; what: string; n: number }[];
   bots: { key: string; n: number }[];
-  /** Errors people got (bots' errors are only counted: totals.berr) */
+  /** Errors people got, 4xx and 5xx per path (bots' errors are only
+   *  counted: totals.berr; scanners' probes are never errors). The errors
+   *  that matter are the 5xx (totals.e5, crashes included: a crash is a
+   *  500); a 4xx is mostly a missing page. */
   errors: { status: number | null; path: string; n: number }[];
+  /** Paths scanners probed (probeRequest), with totals.probes */
+  probes: { key: string; n: number }[];
   /** Paths where a person's request crashed the app */
   exceptions: { key: string; n: number }[];
 }
@@ -613,11 +658,17 @@ export function analyticsSummary(sql: Sql, app: string, env: AppEnv, days: numbe
     ai: top(sql, app, env, "ai", from, 30).map((r) => ({ name: r.key, what: aiAgentWhat(r.key), n: r.n, pages: aiPages.get(r.key) || [] })),
     search: top(sql, app, env, "search", from, 10).map((r) => ({ name: r.key, what: aiAgentWhat(r.key), n: r.n })),
     bots: top(sql, app, env, "bot", from, limit),
-    errors: top(sql, app, env, "err", from, limit).map((r) => {
-      const m = r.key.match(/^(\d{3}) (.*)$/);
-      return m ? { status: Number(m[1]), path: m[2], n: r.n } : { status: null, path: r.key, n: r.n };
-    }),
-    exceptions: top(sql, app, env, "exc", from, limit)
+    // Days counted before probes were told apart have probes among the
+    // errors: left out here
+    errors: top(sql, app, env, "err", from, limit * 3)
+      .map((r) => {
+        const m = r.key.match(/^(\d{3}) (.*)$/);
+        return m ? { status: Number(m[1]), path: m[2], n: r.n } : { status: null, path: r.key, n: r.n };
+      })
+      .filter((e) => !probeRequest(e.path, e.status ?? 400))
+      .slice(0, limit),
+    exceptions: top(sql, app, env, "exc", from, limit),
+    probes: top(sql, app, env, "probe", from, limit)
   };
 }
 
