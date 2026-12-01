@@ -13,9 +13,10 @@
 // CSP that allows only the script carrying this response's nonce.
 import type { HostCommit, HostRepo, HostRepoPage, HostBlobPage, HostEntry } from "../repos";
 import { FOUNDER_LINK_DAYS, CUSTOMER_LINK_DAYS } from "./repos";
-import { MD_RENDER_MAX, decodeText, escHtml, encodePath, isRasterImage, renderRepoMarkdownCached } from "./repo-markdown";
+import { MD_RENDER_MAX, decodeText, encodePath, isRasterImage, renderRepoMarkdownCached } from "./repo-markdown";
+import { escapeHtml } from "../types";
 
-const esc = escHtml;
+const esc = escapeHtml;
 
 export interface ReposPageCtx {
   companyName: string;

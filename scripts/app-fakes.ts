@@ -474,7 +474,7 @@ export function fakeCompany(opts: { paid?: boolean; onHits?: (hits: unknown[]) =
     }
   } as any;
   // The apps' Durable Objects (AppHosts) on the facets above; the company
-  // DO's own facets (class App databases not moved yet) apart
+  // DO's own facets (the old database copies until the sweep) apart
   const hosts = fakeAppHosts({ loader, facets: f.facets, apps: () => apps, workerEnv });
   workerEnv.APP_HOST = hosts.ns;
   // The company DO as env.OBJECTS (AppObjects) reaches it: usage reports

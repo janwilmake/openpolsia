@@ -9,7 +9,7 @@
 // Loader, facets and SQLite are fakes (scripts/app-fakes.ts), not workerd,
 // and the company DO itself (D1 gating, its storage alarm) isn't run here:
 // alarmWithCrons gets a fake host.
-// Run: npm run check:app-crons (scripts/check-app-crons.mjs bundles it).
+// Run: npm run check:app-crons (scripts/check.mjs bundles it).
 import assert from "node:assert/strict";
 import {
   parseCron,

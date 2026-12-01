@@ -10,15 +10,12 @@
 //   POST   /api/company/:id/domains/:app/setup          {domain, bare, www, preview, email, wildcard}
 //          (what the founder ticked, each on its own) -> {zone, errors}
 //   GET    /api/company/:id/wildcard/:zone[?force=1]    "*" of a zone (DELETE: stop using it)
-//   GET    /api/domains/cloudflare/start?company=&app=&env=[&zone=][&find=1&keep=<state>]
+//   GET    /api/domains/cloudflare/start?company=&app=&env=[&zone=]
 //          (zone: start from "*" of that zone when the app has no address there)
-//          (find: "Find the Worker", a sign-in with the read-only Workers scope; keep: the guided
-//          step's waiting state, back on cancel, revoked once the new sign-in works)
 //   GET    /api/domains/cloudflare/callback
 //   GET    /api/domains/cloudflare/pending?state=       (what's in the way, or what Cloudflare said)
 //   POST   /api/domains/cloudflare/replace              {state, replace} -> {result, state?}
 //   POST   /api/domains/cloudflare/retry                {state} -> {result, state?} (Try again, same token)
-//   GET    /api/domains/cloudflare/check?state=         -> {attached, watch, expired?} (names still on a Worker; read only)
 //   GET    /api/domains/cloudflare/mail-start?company=  the email records (mail-domain.ts)
 //   GET    /api/domains/cloudflare/mail-claim?company=&domain=&local=  prove the domain, take over an unverified claim
 //   GET    /dashboard/:id/domain?app=                   the domain page (domainPage, called by worker.ts)
@@ -26,7 +23,7 @@
 //   GET    /domain-steps/:token, /domain-steps/:token/check
 // :env is "production" or "preview".
 
-import type { Env, Company } from "./types";
+import { noStoreJson as json, type Env, type Company } from "./types";
 import type { createAuth } from "./auth";
 import { getPlan, isInactive } from "./plan";
 import {
@@ -52,7 +49,6 @@ import { guideText } from "./domain-guide";
 import { removeAppDomain } from "./domains";
 import { addWildcard, companyWildcards, getWildcard, removeWildcard, wildcardName, wildcardStatus } from "./domain-wildcard";
 import {
-  checkWorker,
   cloudflareConnectAvailable,
   confirmReplace,
   domainPageUrl,
@@ -74,7 +70,6 @@ import { mailPanelHTML } from "./pages/mail-panel";
 
 type Auth = ReturnType<typeof createAuth>;
 
-const json = (data: unknown, status = 200) => Response.json(data, { status, headers: { "Cache-Control": "no-store" } });
 
 const OWNER_RE = /^\/api\/company\/([^/]+)\/domains\/([^/]+)\/(production|preview)(?:\/(status|connect|bare|share))?$/;
 const SETUP_RE = /^\/api\/company\/([^/]+)\/domains\/([^/]+)\/setup$/;
@@ -100,7 +95,7 @@ export async function handleDomainRoutes(request: Request, env: Env, url: URL, a
 
   const plan = await getPlan(env, session.user.id);
   const eligible = plan.subscribed && !isInactive(plan, company);
-  const cloudflare = cloudflareConnectAvailable(env, session.user.email);
+  const cloudflare = cloudflareConnectAvailable(env);
   const action = m[4] || "";
   const notEligible = () =>
     json(
@@ -211,7 +206,7 @@ async function cloudflareRoutes(request: Request, env: Env, url: URL, auth: Auth
     if (request.method === "GET" && (p.endsWith("/start") || p.endsWith("/callback"))) return Response.redirect(url.origin + "/dashboard", 302);
     return json({ error: "Unauthorized" }, 401);
   }
-  const available = cloudflareConnectAvailable(env, session.user.email);
+  const available = cloudflareConnectAvailable(env);
   // Back to the app's domain page with the result (the dashboard without a company)
   const back = (id?: string, code: CfResultCode = "failed", app = "site", domainEnv: DomainEnv = "production") =>
     Response.redirect(id ? domainPageUrl(url.origin, id, app, domainEnv, code) : `${url.origin}/dashboard?${new URLSearchParams({ domain_cf: code })}`, 302);
@@ -234,8 +229,7 @@ async function cloudflareRoutes(request: Request, env: Env, url: URL, auth: Auth
     if (!row) return back(company.id, "expired", app, domainEnv);
     // Only for domains whose nameservers are Cloudflare's (what the internet uses)
     if (!(await usesCloudflare(row.zone || row.hostname))) return back(company.id, "not_cloudflare", app, domainEnv);
-    // "Find the Worker": the guided step's waiting state goes along (back on cancel)
-    return startConnect(env, session.user.id, row, { find: url.searchParams.get("find") === "1", keep: url.searchParams.get("keep") });
+    return startConnect(env, session.user.id, row);
   }
   if (p === "/api/domains/cloudflare/mail-start" && request.method === "GET") {
     const company = await env.DB.prepare(`SELECT * FROM "company" WHERE id = ? AND user_id = ?`).bind(url.searchParams.get("company") || "", session.user.id).first<Company>();
@@ -263,8 +257,8 @@ async function cloudflareRoutes(request: Request, env: Env, url: URL, auth: Auth
     // is finished (or refused) by handleCallback's own checks
     return Response.redirect(await handleCallback(env, url, session.user.id), 302);
   }
-  // The waiting question (replace) or "Try again" (retry); /replace is the old name
-  if ((p === "/api/domains/cloudflare/pending" || p === "/api/domains/cloudflare/replace") && request.method === "GET") {
+  // The waiting question (replace) or "Try again" (retry)
+  if (p === "/api/domains/cloudflare/pending" && request.method === "GET") {
     const info = await pendingInfo(env, session.user.id, url.searchParams.get("state") || "");
     return info ? json(info) : json({ error: "This question expired. Please connect with Cloudflare again." }, 404);
   }
@@ -279,10 +273,6 @@ async function cloudflareRoutes(request: Request, env: Env, url: URL, auth: Auth
   if (p === "/api/domains/cloudflare/replace" && request.method === "POST") {
     const body = await request.json<{ state?: unknown; replace?: unknown }>().catch(() => ({}) as { state?: unknown; replace?: unknown });
     return json(await confirmReplace(env, session.user.id, typeof body.state === "string" ? body.state : "", body.replace === true, allowed));
-  }
-  // While the founder removes names from their Worker: which are still there
-  if (p === "/api/domains/cloudflare/check" && request.method === "GET") {
-    return json(await checkWorker(env, session.user.id, url.searchParams.get("state") || "", allowed));
   }
   if (p === "/api/domains/cloudflare/retry" && request.method === "POST") {
     const body = await request.json<{ state?: unknown }>().catch(() => ({}) as { state?: unknown });
@@ -324,7 +314,7 @@ export async function domainPage(env: Env, url: URL, user: { id: string; email?:
       slug: company.slug,
       eligible: plan.subscribed && !inactive,
       inactive,
-      cloudflare: cloudflareConnectAvailable(env, user.email),
+      cloudflare: cloudflareConnectAvailable(env),
       // Suggested: the domain of the website's own address
       suggest: production?.zone || null,
       view: row ? await mailDomainView(row, company.slug) : null,
@@ -336,7 +326,7 @@ export async function domainPage(env: Env, url: URL, user: { id: string; email?:
     app,
     eligible: plan.subscribed && !inactive,
     inactive,
-    cloudflare: cloudflareConnectAvailable(env, user.email),
+    cloudflare: cloudflareConnectAvailable(env),
     production: statuses.find((s) => s.env === "production") || null,
     preview: statuses.find((s) => s.env === "preview") || null,
     // A preview address once the app has a preview (or one is connected)

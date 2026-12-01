@@ -857,20 +857,6 @@ ${activateModal}
         .then(function(data) { if (data.url) window.location.href = data.url; });
     }
 
-    function buyTasks() {
-      var qty = prompt('How many task credits to purchase? ($1 each)', '10');
-      if (!qty) return;
-      var n = parseInt(qty, 10);
-      if (!n || n < 1) return;
-      fetch('/api/billing/buy-tasks', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        credentials: 'include',
-        body: JSON.stringify({ quantity: n }),
-      }).then(function(r) { return r.json(); })
-        .then(function(data) { if (data.url) window.location.href = data.url; });
-    }
-
     function updateUpgradeSummary() {
       var el = document.getElementById('upgrade-qty');
       var summary = document.getElementById('upgrade-summary');

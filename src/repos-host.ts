@@ -48,6 +48,7 @@
 // the git-upload-pack POSTs only (the requests that send packs).
 
 import type { Env } from "./types";
+import { b64url, fromB64url, sha256 } from "./encode";
 import type { createAuth } from "./auth";
 import { faviconResponse } from "./brand";
 import { LOCAL_SITES_DOMAIN, PLATFORM_DOMAIN } from "./hosts";
@@ -187,11 +188,6 @@ export const RAW_LIMITS = { perIpPerDay: 2000, perCompanyPerDay: 20000 } as cons
 
 const enc = new TextEncoder();
 const dec = new TextDecoder();
-const b64url = (bytes: Uint8Array) => btoa(String.fromCharCode(...bytes)).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
-const fromB64url = (s: string) => {
-  const b = atob(s.replace(/-/g, "+").replace(/_/g, "/") + "===".slice((s.length + 3) % 4));
-  return Uint8Array.from(b, (c) => c.charCodeAt(0));
-};
 
 export const HANDOFF_PURPOSE = "openpolsia-repos-handoff-v1";
 export const OWNER_PURPOSE = "openpolsia-repos-owner-v1";
@@ -398,8 +394,7 @@ export async function ipLimitKey(ip: string | null, prefix = "repo_clone_ip"): P
     const full = tail === undefined ? h : [...h, ...Array(Math.max(0, 8 - h.length - t.length)).fill("0"), ...t];
     k = full.slice(0, 4).map((x) => x.replace(/^0+(?=.)/, "") || "0").join(":") + "::/64";
   }
-  const d = new Uint8Array(await crypto.subtle.digest("SHA-256", enc.encode("openpolsia-repo-clone-ip|" + k)));
-  return prefix + ":" + b64url(d.subarray(0, 12));
+  return prefix + ":" + b64url((await sha256("openpolsia-repo-clone-ip|" + k)).subarray(0, 12));
 }
 
 /** A stream that fails once more than `max` bytes went through. */

@@ -1,5 +1,5 @@
 import { DurableObject } from "cloudflare:workers";
-import type { Env } from "./types";
+import { TASK_CREDITS, type Env } from "./types";
 import { runOperator, executeOperatorTask, errorTurn, companyTrash, type OperatorContext, PAID_MODEL, FREE_MODEL } from "./llm-operator";
 import { TRASH_SQL, listTrash, type CompanyTrash } from "./trash";
 import { CHAT_INDEX_SQL, ChatTurnLock, chatRowsById, TURN_LOCK_MS, chatAt, chatLast, chatPage, listRow, runningRuns, settleRunning } from "./chat-log";
@@ -44,7 +44,7 @@ import { usd, type CloudAnswer, type UsageStatus } from "./usage";
 import { acquireAiSlot, releaseAiSlot, isRateLimitError, slotRetryDelayMs, RATE_LIMIT_BACKOFF_MS } from "./slots";
 import { DOC_LIST_COLUMNS } from "./images";
 import { RUNNABLE_TASK_SQL, recurrenceMs, setRoutinePaused } from "./routines";
-import { CompanyApps, ensureAppTables, unmovedDatabases, validAppName, MAIN_APP, type ServedInfo } from "./apps";
+import { CompanyApps, ensureAppTables, validAppName, MAIN_APP, type ServedInfo } from "./apps";
 import { missingRecord, type AppEnv, type AppRecord, type EdgeReport, type ReportAnswer, type HostSpec, type SandboxCode } from "./app-serve";
 import { alarmWithCrons, earlierAlarm } from "./app-crons";
 import { removeAppDomain } from "./domains";
@@ -251,10 +251,10 @@ export class CompanyDO extends DurableObject<Env> {
   }
 
   /** An object is used for the first time (the limits count it). */
-  async appObjectRegister(app: string, env: AppEnv, cls: string, name: string, incarnation: string, internal?: boolean): Promise<{ ok: true } | { error: string }> {
+  async appObjectRegister(app: string, env: AppEnv, cls: string, name: string, incarnation: string): Promise<{ ok: true } | { error: string }> {
     if (!this.hasApps()) return { error: "This company has no apps." };
     await this.ensureInit();
-    return this.apps.registerObject(String(app), this.envOf(env), String(cls), String(name), String(incarnation), internal === true);
+    return this.apps.registerObject(String(app), this.envOf(env), String(cls), String(name), String(incarnation));
   }
 
   /** Reconciliation (usage-reconcile.ts): Cloudflare's numbers for the
@@ -568,12 +568,6 @@ export class CompanyDO extends DurableObject<Env> {
       } catch {}
       return Response.json({ apps });
     }
-    // Admin (blocked in the owner proxy): class App databases that may
-    // still be only in this DO (apps.ts unmovedDatabases). Before
-    // ensureInit and read-only, like the totals above
-    if (url.pathname === "/apps/unmoved-databases" && request.method === "GET") {
-      return Response.json({ unmoved: unmovedDatabases(sql) });
-    }
     await this.ensureInit();
     // Counted visits are written before anything (the dashboard, the chat,
     // the stats routes) reads numbers; serving doesn't wait for it
@@ -660,29 +654,6 @@ export class CompanyDO extends DurableObject<Env> {
       await this.apps.ownDomains();
       const out = this.apps.rollback(rollbackMatch[1], slug);
       return Response.json(out, { status: out.error ? 400 : 200 });
-    }
-    // Admin (internal: the owner proxy blocks /apps/): move every class App
-    // database still in this DO to its AppHost now (or one: {app, env}),
-    // the ones still here smallest first (pending), and the moves so far
-    // (app-db-move.ts)
-    if (url.pathname === "/apps/move-databases" && request.method === "POST") {
-      const b = await request.json<{ app?: string; env?: string }>().catch(() => ({}) as { app?: string; env?: string });
-      const only = b && typeof b.app === "string" && b.app ? { app: b.app, env: (b.env === "preview" ? "preview" : "production") as "preview" | "production" } : undefined;
-      if (only && !this.apps.pendingMoves().some((p) => p.app === only.app && p.env === only.env)) {
-        return Response.json({ error: `${only.app} (${only.env}) has no database in the company DO to move.`, pending: this.apps.pendingMoves() }, { status: 400 });
-      }
-      const moves = await this.apps.moveAllDatabases(only);
-      return Response.json({ moves, pending: this.apps.pendingMoves(), log: this.apps.moveLog(50) });
-    }
-    if (url.pathname === "/apps/move-databases" && request.method === "GET") {
-      return Response.json({ pending: this.apps.pendingMoves(), log: this.apps.moveLog(50) });
-    }
-    // Admin: back to the old facet kept after a move (within its 7 days)
-    if (url.pathname === "/apps/move-back" && request.method === "POST") {
-      const b = await request.json<{ app?: string; env?: string }>().catch(() => ({}) as { app?: string; env?: string });
-      const out = this.apps.moveBack(String(b.app || ""), b.env === "preview" ? "preview" : "production");
-      const result = "error" in out ? out : await out;
-      return Response.json(result, { status: (result as any).error ? 400 : 200 });
     }
     // Admin kill switch (internal: the admin API calls it, the owner proxy blocks /apps/)
     const appToggle = url.pathname.match(/^\/apps\/([^/]+)\/(disable|enable)$/);
@@ -1518,7 +1489,7 @@ export class CompanyDO extends DurableObject<Env> {
     ).bind(companyUserId).first<{ task_credits: number; tasks_used: number; subscription_status: string }>() : null;
 
     const paid = billingRow?.subscription_status === "active";
-    const taskCreditsRemaining = (billingRow?.task_credits ?? 50) - (billingRow?.tasks_used ?? 0);
+    const taskCreditsRemaining = (billingRow?.task_credits ?? TASK_CREDITS) - (billingRow?.tasks_used ?? 0);
     // Free users can use the chat with tools while they have credits left
     const subscriptionActive = paid || taskCreditsRemaining > 0;
 
@@ -1570,14 +1541,9 @@ export class CompanyDO extends DurableObject<Env> {
     // object; only a definite answer is kept
     const companyId = (await this.ctx.storage.get("companyId")) as string | undefined;
     if (!companyId) return false;
-    try {
-      const row = await this.env.DB.prepare(`SELECT 1 AS e FROM eval_company WHERE id = ?`).bind(companyId).first();
-      this.evalKnown = !!row;
-      if (row) await this.ctx.storage.put("evalCompany", true);
-    } catch {
-      // No eval_company table yet (migration 0025): no eval companies either
-      return false;
-    }
+    const row = await this.env.DB.prepare(`SELECT 1 AS e FROM eval_company WHERE id = ?`).bind(companyId).first();
+    this.evalKnown = !!row;
+    if (row) await this.ctx.storage.put("evalCompany", true);
     return this.evalKnown;
   }
   private evalKnown: boolean | null = null;
@@ -1918,7 +1884,7 @@ export class CompanyDO extends DurableObject<Env> {
     // are app log lines
     this.flushAnalytics();
     this.apps.flushLogs();
-    // Old app database facets past their days after a move (app-db-move.ts)
+    // Old app database copies past their days after the move (apps.ts)
     try {
       this.apps.sweepRetiredFacets();
     } catch (e) {
@@ -1953,20 +1919,6 @@ export class CompanyDO extends DurableObject<Env> {
     this.ctx.waitUntil(this.apps.mirrorUsageNow().catch((e) => console.error("usage mirror failed", String(e).slice(0, 200))));
     // Objects still to stop after the budget was reached (in batches)
     this.ctx.waitUntil(this.apps.stopObjects());
-    // After the crons and tasks, in the background: rollback steps of
-    // failed moves that didn't work then (an old facet or an AppHost left
-    // frozen, a copy left in an AppHost) are tried again when due (each
-    // with its own backoff), and the alarm comes back for the next one
-    this.ctx.waitUntil(
-      (async () => {
-        try {
-          await this.apps.retryRollbacks();
-          await this.apps.armRollbackRetry();
-        } catch (e) {
-          console.error("rollback retry failed", String(e).slice(0, 200));
-        }
-      })()
-    );
   }
 
   /** The task part of the alarm: the next due task, if any. */
@@ -2013,7 +1965,7 @@ export class CompanyDO extends DurableObject<Env> {
     ).bind(companyRow.user_id).first<{ task_credits: number; tasks_used: number; subscription_status: string }>() : null;
 
     const subscriptionActive = billingRow?.subscription_status === "active";
-    const taskCreditsRemaining = (billingRow?.task_credits ?? 50) - (billingRow?.tasks_used ?? 0);
+    const taskCreditsRemaining = (billingRow?.task_credits ?? TASK_CREDITS) - (billingRow?.tasks_used ?? 0);
     // A task from OpenPolsia support (admin API) on its one privileged run
     // (support-tasks.ts): runs whatever the plan, credits or active flag
     // say, and is never charged to the founder. After that run, or once the

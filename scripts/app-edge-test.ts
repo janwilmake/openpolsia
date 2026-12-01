@@ -8,7 +8,7 @@
 // The worker apps really run (Node imports the generated modules); the
 // Worker Loader, facets, SQLite and the DO's RPC are fakes
 // (scripts/app-fakes.ts), not workerd: no isolates, no CPU limits.
-// Run: npm run check:app-edge (scripts/check-app-edge.mjs bundles this).
+// Run: npm run check:app-edge (scripts/check.mjs bundles this).
 import assert from "node:assert/strict";
 import { AppEdge, EDGE_LIMITS, forwardToApp, type EdgeControl } from "../src/app-edge";
 import { BinaryStrings, bashClientIp, createGuardedFetch, forAppRequest } from "../src/net-guard";

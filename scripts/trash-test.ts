@@ -1,4 +1,4 @@
-// Checks for the trash (no Cloudflare needed): node scripts/check-trash.mjs
+// Checks for the trash (no Cloudflare needed): node scripts/check.mjs trash
 // What the AI deletes goes to the trash for 7 days, without a card, and
 // comes back with restoreFromTrash or the founder's Undo (trash.ts):
 // - documents (deleteDocuments): by id and by folder, restored with their
@@ -22,6 +22,7 @@
 // (scripts/app-fakes.ts).
 import assert from "node:assert/strict";
 import { DatabaseSync } from "node:sqlite";
+import { readFileSync } from "node:fs";
 import { CompanyTrash, DOCUMENT_TRASH, TRASH_SQL, TRASH_DAYS, trashDocuments, trashTools, trashRow, listTrash, trashPromptSection, newDeleteBudget, spendDeletes } from "../src/trash";
 import { scopedTools } from "../src/llm-operator";
 import { fileTrashHandler, trashFileKey, FILES_API_PATH } from "../src/files";
@@ -69,6 +70,7 @@ const titles = (sql: any) => (sql.exec("SELECT title FROM document ORDER BY titl
 /** D1 on Node's SQLite. */
 function d1(setup = "") {
   const raw = new DatabaseSync(":memory:");
+  raw.exec(readFileSync("migrations/0022_files.sql", "utf8"));
   if (setup) raw.exec(setup);
   const stmt = (q: string, args: any[] = []) => ({
     bind: (...a: any[]) => stmt(q, a),
@@ -304,7 +306,6 @@ await test("apps: deleteApp still deletes an app with a live custom domain or li
     INSERT INTO stripe_account VALUES ('c1', 'live', 'acct_1', 1);`);
   const { c } = await appCompany("c1", db);
   try {
-    c.workerEnv.STRIPE_CONNECT_LIVE = "true";
     // Its live version asks for payments
     const v = c.sql.exec("SELECT production_version FROM app WHERE name = 'shop'").toArray()[0].production_version;
     const files = c.sql.exec("SELECT source_version FROM app_version WHERE id = ?", v).toArray()[0].source_version || v;
@@ -455,18 +456,15 @@ await test("apps: a deploy that sees the app deleted while it ran deploys nothin
   }
 });
 
-await test("apps: no delete while its database moves; retired databases of an app in the trash are kept", async () => {
+await test("apps: the old database copies of an app in the trash are kept", async () => {
   const { c } = await appCompany();
   try {
-    (c.apps as any).moves.set("shop:production", new Promise(() => {}));
-    assert.match(String((await c.apps.deleteApp("shop", "acme")).error), /being moved/);
-    (c.apps as any).moves.delete("shop:production");
     const past = new Date(Date.now() - 86400_000).toISOString();
     c.sql.exec("INSERT INTO app_db_move (id, app, env, started_at, ok, retired_facet, retired_until) VALUES ('m1', 'shop', 'production', ?, 1, 'shop:production:old', ?)", past, past);
     const out = await c.apps.deleteApp("shop", "acme");
     assert.equal(c.apps.sweepRetiredFacets(), 0, "kept while in the trash");
     await trash(c).restore(String(out.trashId));
-    assert.equal(c.apps.sweepRetiredFacets(), 1, "swept once the app is back on its AppHost");
+    assert.equal(c.apps.sweepRetiredFacets(), 1, "swept once the app is back");
   } finally {
     c.cleanup();
   }

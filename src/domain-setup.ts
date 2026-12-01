@@ -28,6 +28,7 @@
 // address has a bare domain.
 
 import type { Env } from "./types";
+import { b64url } from "./encode";
 import {
   type CustomDomainRow,
   cfConfigured,
@@ -695,8 +696,7 @@ function statusOf(r: DomainRow, alias: AliasRow | null, diagnosis: Diagnosis | n
 // --- Share link (read-only steps for whoever manages the domain) ---
 
 function randomToken(bytes = 24): string {
-  const b = crypto.getRandomValues(new Uint8Array(bytes));
-  return btoa(String.fromCharCode(...b)).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+  return b64url(crypto.getRandomValues(new Uint8Array(bytes)));
 }
 
 const SHARE_TOKEN_RE = /^[A-Za-z0-9_-]{32}$/;

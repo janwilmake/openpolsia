@@ -14,8 +14,7 @@
 //   OpenPolsia on first use (a custom-like account the platform onboards
 //   through the API with Stripe's test values), for previews and the AI.
 //   LIVE accounts are Express accounts where Stripe carries losses; the
-//   founder onboards through an Account Link. Live stays off (no accounts,
-//   keys or onboarding) until STRIPE_CONNECT_LIVE is "true".
+//   founder onboards through an Account Link.
 // - Keys: OpenPolsia-issued opsk_test_... / opsk_live_..., 32 random bytes,
 //   stored as a SHA-256 hash (D1 stripe_key) for stripe.openpolsia.com, and
 //   encrypted in the company DO to put in an app's env or the AI's bash
@@ -36,6 +35,7 @@
 //   cron.
 
 import type { Env } from "./types";
+import { sha256Hex, timingSafeEqual } from "./encode";
 import { seal, open } from "./secrets";
 import { readCapped } from "./net-guard";
 import { reserveDailyCap } from "./caps";
@@ -64,9 +64,6 @@ export const MAX_DELIVERY_ATTEMPTS = RETRY_DELAYS_MS.length + 1;
 const MAX_EVENT_BYTES = 1024 * 1024;
 const SIGNATURE_TOLERANCE_S = 300;
 
-export const liveEnabled = (env: Pick<Env, "STRIPE_CONNECT_LIVE">) => env.STRIPE_CONNECT_LIVE === "true";
-
-export const LIVE_COMING_SOON = "Live payments through OpenPolsia are coming soon. Until then, test with the preview (test mode).";
 export const LIVE_NOT_SET_UP = "Live payments aren't set up for this company yet: the founder connects Stripe on the dashboard first.";
 
 /** OpenPolsia's own Connect key for a mode, or null when it isn't set. Live
@@ -478,20 +475,18 @@ export async function refreshStaleAccounts(env: Env, now = Date.now()): Promise<
     .bind(new Date(now - 10 * 60_000).toISOString(), new Date(now - 3 * 86400000).toISOString())
     .all<{ company_id: string; mode: StripeMode }>();
   for (const r of results) {
-    if (r.mode === "live" && !liveEnabled(env)) continue;
     await refreshAccount(env, r.company_id, r.mode).catch((e) => console.log("stripe account refresh failed", String(e).slice(0, 160)));
   }
 }
 
 /** A live Express account (Stripe carries losses, OpenPolsia pays Stripe's
  *  fees, Stripe collects requirements) and an onboarding link for the
- *  founder. Only with STRIPE_CONNECT_LIVE. The country can't change later. */
+ *  founder. The country can't change later. */
 export async function startLiveOnboarding(
   env: Env,
   companyId: string,
   input: { country?: string; email?: string; returnUrl: string; refreshUrl: string }
 ): Promise<{ url: string } | { error: string; status: number }> {
-  if (!liveEnabled(env)) return { error: LIVE_COMING_SOON, status: 403 };
   let row = await getAccount(env.DB, companyId, "live");
   if (!row) {
     const country = String(input.country || "").toUpperCase();
@@ -559,11 +554,6 @@ export const newApiKey = (mode: StripeMode) => `opsk_${mode}_${randomAlnum(43)}`
 /** An app's webhook signing secret, shaped like Stripe's. */
 export const newWebhookSecret = () => `whsec_${randomAlnum(40)}`;
 
-export async function sha256Hex(s: string): Promise<string> {
-  const d = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(s));
-  return [...new Uint8Array(d)].map((b) => b.toString(16).padStart(2, "0")).join("");
-}
-
 export async function registerKey(db: D1Database, k: { id: string; key: string; companyId: string; mode: StripeMode; holder: string }): Promise<void> {
   await db
     .prepare("INSERT INTO stripe_key (id, key_hash, company_id, mode, holder, created_at) VALUES (?, ?, ?, ?, ?, ?)")
@@ -613,14 +603,6 @@ async function hmacHex(secret: string, data: string): Promise<string> {
   const key = await crypto.subtle.importKey("raw", new TextEncoder().encode(secret), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
   const sig = await crypto.subtle.sign("HMAC", key, new TextEncoder().encode(data));
   return [...new Uint8Array(sig)].map((b) => b.toString(16).padStart(2, "0")).join("");
-}
-
-/** Constant time for strings of the same length. */
-export function timingSafeEqual(a: string, b: string): boolean {
-  if (a.length !== b.length) return false;
-  let diff = 0;
-  for (let i = 0; i < a.length; i++) diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
-  return diff === 0;
 }
 
 /** Stripe-Signature: "t=<unix seconds>,v1=<hex HMAC-SHA256(secret, t.payload)>". */
@@ -694,7 +676,6 @@ interface WebhookRow {
  *  with OpenPolsia's key). One maker at a time: a 'pending' row is the
  *  lock (taken over after 5 minutes, if its maker died). */
 export async function ensureConnectWebhook(env: Env, mode: StripeMode): Promise<void> {
-  if (mode === "live" && !liveEnabled(env)) return;
   const origin = webhookOrigin(env);
   if (!origin) return;
   const row = await env.DB.prepare("SELECT endpoint_id, created_at FROM stripe_connect_webhook WHERE mode = ?").bind(mode).first<{ endpoint_id: string; created_at: string }>();
@@ -826,7 +807,6 @@ export async function checkConnectWebhooks(env: Env, now = Date.now()): Promise<
   const origin = webhookOrigin(env);
   if (!origin) return;
   for (const mode of STRIPE_MODES) {
-    if (mode === "live" && !liveEnabled(env)) continue;
     const row = await env.DB.prepare("SELECT * FROM stripe_connect_webhook WHERE mode = ?").bind(mode).first<WebhookRow>();
     // None yet while accounts of this mode exist: made now
     if (!row) {
@@ -1389,9 +1369,6 @@ export async function returnPastFees(
   return { mode, apply: opts.apply, charges, total, next };
 }
 
-/** D1's error for a column a migration adds (0035), before it ran. */
-const isMissingColumn = (e: unknown) => /no such column/i.test(String((e as Error)?.message || e));
-
 /** Live events the founder gets an email about, each one. */
 export const PAYMENT_ALERT_EVENTS = ["charge.refunded", "charge.dispute.created", "charge.dispute.closed", "charge.dispute.funds_withdrawn"];
 
@@ -1488,7 +1465,6 @@ export interface RecentPayment {
   refunded: number;
 }
 export interface PaymentsSummary {
-  liveEnabled: boolean;
   test: AccountView;
   live: AccountView;
   revenue: Record<StripeMode, RevenueLine[]>;
@@ -1523,7 +1499,6 @@ export async function syncRecentCharges(
   // The modes at once (each its own call to Stripe)
   await Promise.all(
     STRIPE_MODES.map(async (mode) => {
-      if (mode === "live" && !liveEnabled(env)) return;
       if (!platformKey(env, mode)) return;
       try {
         const acct = await getAccount(env.DB, companyId, mode);
@@ -1552,17 +1527,14 @@ export async function syncRecentCharges(
             !(typeof ch.livemode === "boolean" && ch.livemode !== (mode === "live"))
         );
         // Only new or changed charges are written (the AI may ask often)
-        type Known = { charge_id: string; captured: number; refunded: number; fee: number | null; fee_refunded?: number };
+        type Known = { charge_id: string; captured: number; refunded: number; fee: number | null; fee_refunded: number };
         const known = new Map<string, Known>();
         if (charges.length) {
-          const select = (cols: string) =>
-            env.DB.prepare(`SELECT ${cols} FROM stripe_charge WHERE company_id = ? AND charge_id IN (${charges.map(() => "?").join(", ")})`)
-              .bind(companyId, ...charges.map((ch: any) => ch.id))
-              .all<Known>();
-          const { results } = await select("charge_id, captured, refunded, fee, fee_refunded").catch((e) =>
-            // Before migration 0035 (fee_refunded)
-            isMissingColumn(e) ? select("charge_id, captured, refunded, fee") : Promise.reject(e)
-          );
+          const { results } = await env.DB.prepare(
+            `SELECT charge_id, captured, refunded, fee, fee_refunded FROM stripe_charge WHERE company_id = ? AND charge_id IN (${charges.map(() => "?").join(", ")})`
+          )
+            .bind(companyId, ...charges.map((ch: any) => ch.id))
+            .all<Known>();
           for (const r of results || []) known.set(r.charge_id, r);
         }
         const since = await feeReturnsFrom(env);
@@ -1576,7 +1548,7 @@ export async function syncRecentCharges(
             now.refunded > 0 &&
             chargeHasFee(ch) &&
             (now.refunded > (was?.refunded || 0) ||
-              (Number(ch.created) >= since && was?.fee != null && typeof was.fee_refunded === "number" && was.fee_refunded + 1 < feeShare(was.fee, now.captured, now.refunded)));
+              (Number(ch.created) >= since && was?.fee != null && was.fee_refunded + 1 < feeShare(was.fee, now.captured, now.refunded)));
           const unchanged = was && was.captured >= now.captured && was.refunded >= now.refunded && (now.fee === null || was.fee === now.fee);
           if (!unchanged) await addRevenue(env.DB, companyId, mode, { type: "charge.updated", data: { object: ch } });
           if (owed) {
@@ -1631,16 +1603,14 @@ export async function paymentsSummary(
   type Row = { mode: StripeMode; currency: string; payments: number; gross: number; refunds: number; disputes: number; known_fee: number; unknown_base: number };
   const since = await feeReturnsFrom(env);
   const sinceIso = Number.isFinite(since) ? new Date(since * 1000).toISOString() : "9999";
-  const revenueSql = (knownFee: string) =>
+  const { results: rows } = await env.DB.prepare(
     `SELECT mode, currency, SUM(CASE WHEN captured > 0 THEN 1 ELSE 0 END) AS payments, SUM(captured) AS gross, SUM(refunded) AS refunds,
-       SUM(disputed_lost) AS disputes, SUM(${knownFee}) AS known_fee,
+       SUM(disputed_lost) AS disputes, SUM(CASE WHEN fee IS NULL THEN 0 ELSE MAX(0, fee - fee_refunded) END) AS known_fee,
        SUM(CASE WHEN fee IS NOT NULL THEN 0 WHEN created_at >= ? THEN MAX(0, captured - refunded) ELSE captured END) AS unknown_base
-     FROM stripe_charge WHERE company_id = ? GROUP BY mode, currency ORDER BY gross DESC`;
-  const { results: rows } = await env.DB.prepare(revenueSql("CASE WHEN fee IS NULL THEN 0 ELSE MAX(0, fee - fee_refunded) END"))
+     FROM stripe_charge WHERE company_id = ? GROUP BY mode, currency ORDER BY gross DESC`
+  )
     .bind(sinceIso, companyId)
-    .all<Row>()
-    // Before migration 0035 (fee_refunded); any other error stays one
-    .catch((e) => (isMissingColumn(e) ? env.DB.prepare(revenueSql("COALESCE(fee, 0)")).bind(sinceIso, companyId).all<Row>() : Promise.reject(e)));
+    .all<Row>();
   const revenue: Record<StripeMode, RevenueLine[]> = { test: [], live: [] };
   for (const r of rows) {
     const fee = (Number(r.known_fee) || 0) + Math.round((Number(r.unknown_base) || 0) * PLATFORM_FEE_SHARE);
@@ -1668,7 +1638,7 @@ export async function paymentsSummary(
     .bind(companyId)
     .all<{ mode: StripeMode; currency: string; captured: number; refunded: number; description: string | null; created_at: string }>();
   const recent = charges.map((c) => ({ mode: c.mode, amount: c.captured, currency: c.currency, description: c.description, at: c.created_at, refunded: c.refunded }));
-  return { liveEnabled: liveEnabled(env), test: accountView(test), live: accountView(live), revenue, recent, ...(await appRules(env.DB, companyId)) };
+  return { test: accountView(test), live: accountView(live), revenue, recent, ...(await appRules(env.DB, companyId)) };
 }
 
 export interface AppRule {

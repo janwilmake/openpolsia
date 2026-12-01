@@ -11,10 +11,6 @@ export interface Env {
   FILES?: R2Bucket;
   BETTER_AUTH_URL: string;
   BETTER_AUTH_SECRET: string;
-  /** "true": class App databases still in company DOs move to their own
-   *  AppHost by themselves (next request, deploy); otherwise only from the
-   *  admin API (app-db-move.ts) */
-  APP_DB_MOVES_AUTO?: string;
   /** Per-company burst limit at the edge (rate limiting binding, see
    *  APP_RATE_LIMIT in app-serve.ts) */
   APP_RATE?: { limit(o: { key: string }): Promise<{ success: boolean }> };
@@ -32,13 +28,9 @@ export interface Env {
   STRIPE_CONNECT_LIVE_KEY?: string;
   STRIPE_WEBHOOK_SECRET: string;
   STRIPE_PRICE_COMPANY: string;
-  STRIPE_PRICE_TASK: string;
   /** Test-mode secret key of the same Stripe account (Stripe Connect for
    *  companies in test mode: previews and the AI, see stripe-connect.ts) */
   STRIPE_TEST_SECRET_KEY?: string;
-  /** "true" turns on live payments for companies (live connected accounts,
-   *  live keys, onboarding); anything else keeps them off */
-  STRIPE_CONNECT_LIVE?: string;
   /** From when (ISO time, the deploy) refunds get OpenPolsia's fee back by
    *  themselves (stripe-connect.ts: feeReturnsFrom); unset: when migration
    *  0035 ran */
@@ -53,8 +45,6 @@ export interface Env {
    *  OAuth client id (a var) and secret (a secret) */
   CF_OAUTH_CLIENT_ID?: string;
   CF_OAUTH_CLIENT_SECRET?: string;
-  /** "true" once the OAuth client is public; until then only ADMIN_EMAILS see the button */
-  CF_OAUTH_PUBLIC?: string;
   /** "1" in wrangler dev only (top-level vars in wrangler.json; the prod env
    *  has its own vars): allows the *.localhost.localhost hosts of the repos host */
   LOCAL_DEV?: string;
@@ -74,10 +64,24 @@ export interface Company {
   activated_at?: string | null;
 }
 
-export function escapeHtml(str: string) {
-  return str
+/** Text for HTML (element content and double-quoted attributes); null and
+ *  undefined are empty. The dashboard's browser renderers escape the same
+ *  characters, so the server's HTML matches theirs. */
+export function escapeHtml(v: unknown): string {
+  return String(v ?? "")
     .replace(/&/g, "&amp;")
     .replace(/</g, "&lt;")
     .replace(/>/g, "&gt;")
     .replace(/"/g, "&quot;");
 }
+
+/** The owner's addresses (ADMIN_EMAILS, comma-separated), lowercase. */
+export function adminEmails(env: Pick<Env, "ADMIN_EMAILS">): string[] {
+  return (env.ADMIN_EMAILS || "").split(",").map((e) => e.trim().toLowerCase()).filter(Boolean);
+}
+
+/** A JSON answer that is never cached. */
+export const noStoreJson = (data: unknown, status = 200) => Response.json(data, { status, headers: { "Cache-Control": "no-store" } });
+
+/** Task credits of a user without a user_billing row (the column's default). */
+export const TASK_CREDITS = 50;

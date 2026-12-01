@@ -19,6 +19,7 @@
 import type { LanguageModel } from "ai";
 import { runAdminChat, type AdminRunResult, type OperatorContext } from "./llm-operator";
 import { chatAt, chatRunWriter, type ChatTurnLock } from "./chat-log";
+import { TASK_CREDITS } from "./types";
 
 export type AdminMode = "read" | "write";
 
@@ -190,7 +191,7 @@ export function adminContext(p: {
   onDataChange: (type: string) => void;
 }): OperatorContext {
   const paid = p.billing?.subscription_status === "active";
-  const taskCreditsRemaining = (p.billing?.task_credits ?? 50) - (p.billing?.tasks_used ?? 0);
+  const taskCreditsRemaining = (p.billing?.task_credits ?? TASK_CREDITS) - (p.billing?.tasks_used ?? 0);
   return {
     ...p.base,
     sql: p.sql,

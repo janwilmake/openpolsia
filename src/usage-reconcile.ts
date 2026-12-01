@@ -565,8 +565,8 @@ export async function reconcileUsage(env: Env, o: ReconcileOptions = {}): Promis
     for (const part of chunks(drift, 50)) await db.batch(part);
     const failedIds = [...errors.keys()];
     const failed = failedIds.length;
-    // Each company's last told day, and failures in a row (best effort:
-    // before migration 0033 there is no table)
+    // Each company's last told day, and failures in a row (best effort: a
+    // write that fails doesn't fail the run)
     const told = companies.map((cid) =>
       errors.has(cid)
         ? db
@@ -652,9 +652,7 @@ export async function reconcileReport(db: D1Database, now = Date.now()) {
   const runs = await db
     .prepare("SELECT id, trigger, started_at, finished_at, ok, from_day, settled_through, to_day, companies, flagged, error, details FROM usage_reconcile_run ORDER BY started_at DESC LIMIT 5")
     .all<any>()
-    .then((r) => (r.results ?? []).map((x) => ({ ...x, ok: x.ok === 1, partial: x.ok === 2, details: safeJson(x.details) })))
-    .catch(() => null);
-  if (!runs) return null;
+    .then((r) => (r.results ?? []).map((x) => ({ ...x, ok: x.ok === 1, partial: x.ok === 2, details: safeJson(x.details) })));
   const perCompany = await db
     .prepare(
       `SELECT d.company_id, c.name, SUM(CASE WHEN d.settled = 1 THEN d.ours ELSE 0 END) AS ours, SUM(CASE WHEN d.settled = 1 THEN d.cloud ELSE 0 END) AS cloud,

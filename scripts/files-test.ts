@@ -1,4 +1,4 @@
-// Checks for files in R2 (no Cloudflare needed): node scripts/check-files.mjs
+// Checks for files in R2 (no Cloudflare needed): node scripts/check.mjs files
 // - path rules and URL parsing (files.ts)
 // - prefix isolation: an app's env.FILES (AppFiles) reaches only its own
 //   app and environment of its own company; company files can't be under
@@ -16,6 +16,7 @@
 // and the Durable Object. Not run in workerd: R2 itself, FixedLengthStream,
 // and RPC between an app and AppFiles are not exercised here.
 import { DatabaseSync } from "node:sqlite";
+import { readFileSync } from "node:fs";
 import {
   ScopedFiles,
   FilesError,
@@ -136,6 +137,7 @@ function d1() {
     CREATE TABLE user_billing (user_id TEXT, subscription_status TEXT);
     INSERT INTO company VALUES ('c1', 'acme', 'Acme', 'u1'), ('c2', 'other', 'Other', 'u2');
     INSERT INTO user_billing VALUES ('u1', 'active'), ('u2', 'canceled');`);
+  raw.exec(readFileSync("migrations/0022_files.sql", "utf8"));
   const stmt = (q: string, args: any[] = []) => ({
     bind: (...a: any[]) => stmt(q, a),
     first: async <T = any>() => ((raw.prepare(q).get(...args) as T) ?? null),

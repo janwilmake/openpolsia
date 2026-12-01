@@ -12,7 +12,8 @@ import {
   generateAuthenticationOptions,
   verifyAuthenticationResponse
 } from "@simplewebauthn/server";
-import type { Env } from "./types";
+import { adminEmails, escapeHtml, noStoreJson as json, type Env } from "./types";
+import { b64url, fromB64url, sha256Hex } from "./encode";
 import type { Auth } from "./auth";
 import { adminMetricsResponse, taskOutcomes } from "./pages/admin-metrics";
 import { reconcileUsage, reconcileReport } from "./usage-reconcile";
@@ -21,7 +22,7 @@ import { subscriptionStats } from "./stripe";
 import { returnPastFees, StripeApiError, updateBusinessUrls } from "./stripe-connect";
 import { adminWriteRefusal } from "./admin-guard";
 import { parseAdminChat, cutToolCalls, taskLog } from "./admin-run";
-import { EVAL_USER_IDS, EVAL_USER_EMAILS, evalUserStatements, isEvalTier, evalDocuments, hasEvalTable, type EvalTier } from "./evals";
+import { EVAL_USER_IDS, EVAL_USER_EMAILS, evalUserStatements, isEvalTier, evalDocuments, type EvalTier } from "./evals";
 import { removeCompanyDomains } from "./domains";
 import { platformAppUrl } from "./app-address";
 import { removeMailDomain } from "./mail-domain";
@@ -38,29 +39,14 @@ type Actor = { userId: string; label: string };
 
 // --- small helpers ---
 const enc = new TextEncoder();
-const b64url = (bytes: Uint8Array) =>
-  btoa(String.fromCharCode(...bytes)).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
-const fromB64url = (s: string) => {
-  const b = atob(s.replace(/-/g, "+").replace(/_/g, "/") + "===".slice((s.length + 3) % 4));
-  return Uint8Array.from(b, (c) => c.charCodeAt(0));
-};
 const randomToken = (bytes: number) => b64url(crypto.getRandomValues(new Uint8Array(bytes)));
-async function sha256hex(s: string) {
-  const d = await crypto.subtle.digest("SHA-256", enc.encode(s));
-  return [...new Uint8Array(d)].map((b) => b.toString(16).padStart(2, "0")).join("");
-}
 async function hmac(secret: string, data: string) {
   const key = await crypto.subtle.importKey("raw", enc.encode(secret), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
   return b64url(new Uint8Array(await crypto.subtle.sign("HMAC", key, enc.encode(data))));
 }
 const nowIso = () => new Date().toISOString();
-const json = (data: unknown, status = 200) =>
-  Response.json(data, { status, headers: { "Cache-Control": "no-store" } });
 const notFound = () => new Response("Not found", { status: 404 });
 
-function adminEmails(env: Env) {
-  return (env.ADMIN_EMAILS || "").split(",").map((e) => e.trim().toLowerCase()).filter(Boolean);
-}
 
 /** The Google-signed-in admin, without the passkey check. */
 async function googleAdmin(request: Request, env: Env, auth: Auth) {
@@ -89,7 +75,7 @@ async function getActor(request: Request, env: Env, auth: Auth): Promise<Actor |
   const bearer = (request.headers.get("authorization") || "").match(/^Bearer\s+(opa_[A-Za-z0-9_-]+)$/);
   if (bearer) {
     const row = await env.DB.prepare(`SELECT id, user_id FROM admin_token WHERE token_hash = ? AND expires_at > ?`)
-      .bind(await sha256hex(bearer[1]), nowIso())
+      .bind(await sha256Hex(bearer[1]), nowIso())
       .first<{ id: string; user_id: string }>();
     return row ? { userId: row.user_id, label: `token:${row.id}` } : null;
   }
@@ -103,25 +89,10 @@ async function getActor(request: Request, env: Env, auth: Auth): Promise<Actor |
 async function audit(env: Env, actor: Actor, request: Request, companyId?: string | null, detail?: Record<string, unknown> | null) {
   const url = new URL(request.url);
   const row = [nowIso(), actor.label, request.method, url.pathname + url.search, companyId ?? null] as const;
-  // Before migration 0025 there is no detail column: the call is still
-  // logged, with the detail on the worker log
-  if (auditHasDetail.get(env.DB) !== false) {
-    try {
-      await env.DB.prepare(`INSERT INTO admin_audit (at, actor, method, path, company_id, detail) VALUES (?, ?, ?, ?, ?, ?)`)
-        .bind(...row, detail ? JSON.stringify(detail).slice(0, 4000) : null)
-        .run();
-      auditHasDetail.set(env.DB, true);
-      return;
-    } catch (e) {
-      if (!/detail/i.test(String(e))) throw e;
-      auditHasDetail.set(env.DB, false);
-    }
-  }
-  if (detail) console.log(JSON.stringify({ admin_audit_detail: { path: row[3], detail } }).slice(0, 4000));
-  await env.DB.prepare(`INSERT INTO admin_audit (at, actor, method, path, company_id) VALUES (?, ?, ?, ?, ?)`).bind(...row).run();
+  await env.DB.prepare(`INSERT INTO admin_audit (at, actor, method, path, company_id, detail) VALUES (?, ?, ?, ?, ?, ?)`)
+    .bind(...row, detail ? JSON.stringify(detail).slice(0, 4000) : null)
+    .run();
 }
-/** Per D1 binding: whether admin_audit has the detail column (not set: not known yet; false lasts for the isolate) */
-const auditHasDetail = new WeakMap<object, boolean>();
 
 /** A JSON body as an object, or null. */
 function jsonObject(text: string): Record<string, any> | null {
@@ -374,7 +345,7 @@ export async function handleAdmin(request: Request, env: Env, auth: Auth, url: U
           .run();
         if (res.meta.changes) {
           await env.DB.prepare(`INSERT INTO admin_token (id, token_hash, user_id, created_at, expires_at) VALUES (?, ?, ?, ?, ?)`)
-            .bind(randomToken(8), await sha256hex(token), g.userId, nowIso(), expires)
+            .bind(randomToken(8), await sha256Hex(token), g.userId, nowIso(), expires)
             .run();
           approved = true;
         }
@@ -432,7 +403,11 @@ export async function handleAdmin(request: Request, env: Env, auth: Auth, url: U
   }
   if (path === "/admin/api/usage/reconcile" && method === "GET") {
     await audit(env, actor, request);
-    return json((await reconcileReport(env.DB)) ?? { error: "Reconciliation needs migration 0031 (usage_reconcile_run)" });
+    try {
+      return json(await reconcileReport(env.DB));
+    } catch (e) {
+      return json({ error: `The reconcile report failed: ${String((e as Error)?.message || e).slice(0, 300)}` }, 503);
+    }
   }
   if (path === "/admin/send-report" && method === "POST") {
     await audit(env, actor, request);
@@ -462,34 +437,6 @@ export async function handleAdmin(request: Request, env: Env, auth: Auth, url: U
     return json(await taskOutcomes(env.DB));
   }
 
-  // GET /admin/api/apps/unmoved-databases?offset=0&limit=100: every company
-  // DO (a page of them, oldest first) asked for class App databases that may
-  // still be only in the company DO (apps.ts unmovedDatabases), also of
-  // apps in the trash. Read-only; `next` is the offset of the next page.
-  if (path === "/admin/api/apps/unmoved-databases" && method === "GET") {
-    await audit(env, actor, request);
-    const offset = Math.max(0, Math.floor(Number(url.searchParams.get("offset")) || 0));
-    const limit = Math.min(Math.max(1, Math.floor(Number(url.searchParams.get("limit")) || 100)), 500);
-    const { results } = await env.DB.prepare(`SELECT id, slug FROM company ORDER BY created_at, id LIMIT ? OFFSET ?`).bind(limit, offset).all<{ id: string; slug: string }>();
-    const companies = results ?? [];
-    const found: Record<string, unknown>[] = [];
-    const failed: { companyId: string; slug: string; error: string }[] = [];
-    for (let i = 0; i < companies.length; i += 10) {
-      await Promise.all(
-        companies.slice(i, i + 10).map(async (c) => {
-          try {
-            const res = await env.COMPANY_DO.get(env.COMPANY_DO.idFromName(c.id)).fetch(new Request("https://do/apps/unmoved-databases"));
-            const { unmoved } = (await res.json()) as { unmoved: Record<string, unknown>[] };
-            for (const u of unmoved || []) found.push({ companyId: c.id, slug: c.slug, ...u });
-          } catch (e) {
-            failed.push({ companyId: c.id, slug: c.slug, error: String((e as Error)?.message || e).slice(0, 200) });
-          }
-        })
-      );
-    }
-    return json({ checked: companies.length, next: companies.length === limit ? offset + limit : null, unmoved: found, failed });
-  }
-
   // Company list
   if (path === "/admin/api/companies" && method === "GET") {
     await audit(env, actor, request);
@@ -500,7 +447,7 @@ export async function handleAdmin(request: Request, env: Env, auth: Auth, url: U
     const { results } = await env.DB.prepare(
       `SELECT c.id, c.name, c.slug, c.description, c.method, c.created_at, u.email AS owner_email,
               COALESCE(b.subscription_status, 'none') AS subscription_status,
-              ${(await hasEvalTable(env.DB)) ? "EXISTS (SELECT 1 FROM eval_company e WHERE e.id = c.id)" : "0"} AS eval
+              EXISTS (SELECT 1 FROM eval_company e WHERE e.id = c.id) AS eval
          FROM company c JOIN "user" u ON u.id = c.user_id LEFT JOIN user_billing b ON b.user_id = c.user_id
         WHERE (c.name LIKE ?1 OR c.slug LIKE ?1 OR u.email LIKE ?1 OR COALESCE(c.description, '') LIKE ?1)
           AND (?2 IS NULL OR COALESCE(b.subscription_status, 'none') = ?2)
@@ -513,8 +460,6 @@ export async function handleAdmin(request: Request, env: Env, auth: Auth, url: U
 
   // ---------- Eval companies (evals.ts, scripts/eval.mjs) ----------
   // POST /admin/api/eval/company {name, description?, tier: "free"|"paid", documents?: [{title, content}]}
-  const evalPath = path === "/admin/api/eval/companies" || path === "/admin/api/eval/company" || path.startsWith("/admin/api/eval/company/");
-  if (evalPath && !(await hasEvalTable(env.DB))) return json({ error: "Eval companies need migration 0025 (eval_company)" }, 503);
   if (path === "/admin/api/eval/company" && method === "POST") {
     const b = jsonObject(await request.text());
     const name = typeof b?.name === "string" ? b.name.trim().slice(0, 80) : "";
@@ -747,19 +692,6 @@ export async function handleAdmin(request: Request, env: Env, auth: Auth, url: U
       );
     }
     if (sub === "/apps" && method === "GET") return json(await doGet("/apps"));
-    // Apps' databases still in the company DO: POST moves them all to their
-    // own Durable Objects now, or one with {app, env} (app-db-move.ts); GET
-    // lists the ones still there, smallest first (pending), and the moves
-    if (sub === "/apps/move-databases" && method === "POST") {
-      const r = await stub.fetch(new Request("https://do/apps/move-databases", { method: "POST", headers: { "Content-Type": "application/json" }, body: bodyText || "{}" }));
-      return json(await r.json(), r.status);
-    }
-    if (sub === "/apps/move-databases" && method === "GET") return json(await doGet("/apps/move-databases"));
-    // Back to the old facet kept after a move: POST {app, env} (within 7 days)
-    if (sub === "/apps/move-back" && method === "POST") {
-      const r = await stub.fetch(new Request("https://do/apps/move-back", { method: "POST", headers: { "Content-Type": "application/json" }, body: bodyText || "{}" }));
-      return json(await r.json(), r.status);
-    }
     return json({ error: "Not found" }, 404);
   }
 
@@ -783,7 +715,7 @@ function accessPage(p: {
   requestedAt: string;
   next: string;
 }) {
-  const esc = (s: string) => s.replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]!);
+  const esc = escapeHtml;
   const body = p.code
     ? `<h2>Approve API login</h2>
        <p>A client asks for admin access to all companies for 12 hours.</p>

@@ -40,7 +40,7 @@ import { getDomainByHostname, isServable, targetOf } from "./domains";
 import { activeOwnDomains, ownDomainRedirect, sentToOwnDomain } from "./app-address";
 import { PLATFORM_DOMAIN, onSitesDomain, siteLabel } from "./hosts";
 import { isValidSlug } from "./slugs";
-import { STRIPE_API_HOST, liveEnabled } from "./stripe-connect";
+import { STRIPE_API_HOST } from "./stripe-connect";
 import { AI_HOLDER, AI_LIVE_HOLDER } from "./stripe-apps";
 import { aiStripeHandler } from "./stripe-tools";
 
@@ -238,8 +238,8 @@ export function createCompanyBash(o: CompanyBashOptions): CompanyBash {
   // secret of that name (added before) stays the founder's.
   const stripe = apps?.stripe?.available() && !secrets.some((s) => s.name === "STRIPE_KEY") ? apps.stripe : null;
   if (stripe) secrets.push({ name: "STRIPE_KEY", placeholder: makePlaceholder("STRIPE_KEY", suffix), onlyRoute: "stripe", onlyHost: `https://${STRIPE_API_HOST}` });
-  // $STRIPE_LIVE_KEY: while live payments are on (made once the founder has a live account)
-  const live = !!stripe && liveEnabled(env);
+  // $STRIPE_LIVE_KEY: made once the founder has a live account
+  const live = !!stripe;
   if (live) secrets.push({ name: "STRIPE_LIVE_KEY", placeholder: makePlaceholder("STRIPE_LIVE_KEY", suffix), onlyRoute: "stripe", onlyHost: `https://${STRIPE_API_HOST}` });
   const pinnedNames = [...(stripe ? ["STRIPE_KEY"] : []), ...(live ? ["STRIPE_LIVE_KEY"] : [])];
   // Not secret: where $STRIPE_KEY works

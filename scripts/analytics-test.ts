@@ -1,6 +1,6 @@
 // Tests for src/analytics.ts (classification, aggregation, retention), with
 // Node's built-in SQLite (Node 22.5+) standing in for the Durable Object's.
-// Run: npm run check:analytics (scripts/check-analytics.mjs bundles this).
+// Run: npm run check:analytics (scripts/check.mjs bundles this).
 // The panel's place in the dashboard is checked in scripts/check-dashboard.mjs.
 import { DatabaseSync } from "node:sqlite";
 import assert from "node:assert/strict";

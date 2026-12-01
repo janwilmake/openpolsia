@@ -56,16 +56,7 @@ const log: { url: string; method: string; body: string; auth: string; failed?: b
 const hostnames = new Map<string, { hostname: string; status: string; ssl: string }>();
 let nextId = 1;
 // Filled in main() with the nameservers the internet really uses for example.com
-let cfZones: { id: string; name: string; status: string; name_servers: string[]; account?: { id: string } }[] = [];
-/** The founder's Cloudflare account (ids are 32 hex characters) */
-const ACCT = "0123456789abcdef0123456789abcdef";
-/** Workers Custom Domains in the founder's account (all of them: the stub
- *  ignores the list filters, so our own filter is what's tested) */
-let workerDomains: { id: string; hostname: string; service: string; environment?: string; zone_id: string; zone_name?: string }[] = [];
-/** The scopes the token response says were granted (undefined: not said) */
-let grantedScope: string | undefined;
-/** Worker domains API: listing is forbidden (403) */
-let workersForbidden = false;
+let cfZones: { id: string; name: string; status: string; name_servers: string[] }[] = [];
 let cfRecords: { id: string; type: string; name: string; content: string; proxied?: boolean; meta?: { read_only?: boolean; origin_worker_id?: string } }[] = [];
 let resendFails = false;
 /** Names whose CNAME creation fails (to test putting the old record back) */
@@ -125,15 +116,7 @@ globalThis.fetch = (async (input: any, init: any = {}) => {
   if (url === "https://dash.cloudflare.com/oauth2/token") {
     const p = new URLSearchParams(body);
     if (p.get("client_secret") !== "oauth-secret" || !p.get("code_verifier") || p.get("code") !== "good-code") return j({ error: "invalid_grant" }, 400);
-    return j({ access_token: "cf_tok_SECRET", token_type: "bearer", expires_in: 3600, ...(grantedScope !== undefined ? { scope: grantedScope } : {}) });
-  }
-  if (url.startsWith(`https://api.cloudflare.com/client/v4/accounts/${ACCT}/workers/domains`)) {
-    if (auth !== "Bearer cf_tok_SECRET") return j({ success: false, errors: [{ code: 10000, message: "auth" }] }, 403);
-    if (tokenExpired) return j({ success: false, errors: [{ code: 10000, message: "Authentication error" }] }, 401);
-    // Like Cloudflare with the read-only scope: listing only
-    if (method !== "GET") return j({ success: false, errors: [{ code: 10000, message: "Authentication error" }] }, 403);
-    if (workersForbidden) return j({ success: false, errors: [{ code: 10000, message: "Authentication error" }] }, 403);
-    return j({ success: true, result: workerDomains });
+    return j({ access_token: "cf_tok_SECRET", token_type: "bearer", expires_in: 3600 });
   }
   const saas = url.match(/^https:\/\/api\.cloudflare\.com\/client\/v4\/zones\/saaszone\/custom_hostnames(?:\/([^?]+))?/);
   if (saas) {
@@ -194,8 +177,6 @@ const env: any = {
   BETTER_AUTH_SECRET: "test-secret-test-secret",
   CF_OAUTH_CLIENT_ID: "client-id",
   CF_OAUTH_CLIENT_SECRET: "oauth-secret",
-  CF_OAUTH_PUBLIC: "false",
-  ADMIN_EMAILS: "admin@example.org",
   // The company's apps (the connect route checks the app exists)
   COMPANY_DO: { idFromName: (n: string) => n, get: () => ({ fetch: async () => Response.json({ apps: [{ name: "site" }, { name: "shop" }] }) }) },
 };
@@ -228,7 +209,7 @@ async function main() {
   sqlite.exec(`INSERT INTO user_billing (user_id, subscription_status, subscribed_company_count) VALUES ('u2', 'active', 1)`);
   const liveNs = (await findZone("example.com")).nameservers;
   console.log("example.com nameservers (live):", liveNs.join(", "));
-  cfZones = [{ id: "zone1", name: "example.com", status: "active", name_servers: liveNs, account: { id: ACCT } }];
+  cfZones = [{ id: "zone1", name: "example.com", status: "active", name_servers: liveNs }];
 
   console.log("\n# reserved slugs");
   ok(isReservedSlug("noreply") && isReservedSlug("No_Reply") && isReservedSlug("polsia") && !isReservedSlug("bakery"), "noreply, no_reply, polsia reserved; others not");
@@ -274,7 +255,7 @@ async function main() {
   ok(r.data.domain?.bare?.possible && r.data.domain?.bare?.hostname === "example.com", "bare domain is part of it");
   ok(r.data.domain?.provider?.key !== "cloudflare" || (r.data.domain?.bare?.added && !!sqlite.prepare(`SELECT 1 FROM domain_alias WHERE hostname = 'example.com' AND primary_hostname = 'www.example.com'`).get()), "the bare domain is set up together with www (no extra step)");
   ok(r.data.domain?.guide?.table?.some((x: any) => x.fqdn === "example.com") && r.data.domain?.guide?.steps?.length <= 4 && !/Also make/.test(JSON.stringify(r.data.domain?.guide)), "one table with www and the bare domain, at most 4 steps");
-  ok(r.data.cloudflare === false, "Connect with Cloudflare hidden for non-admins while CF_OAUTH_PUBLIC is false");
+  ok(r.data.cloudflare === true, "Connect with Cloudflare shown");
   ok(log.some((l) => l.method === "POST" && l.url.endsWith("/custom_hostnames") && l.body.includes("www.example.com")), "Cloudflare custom hostname created for www.example.com");
 
   r = await call("GET", "/api/company/c1/domains/site/production/status");
@@ -454,11 +435,6 @@ async function main() {
   r = await call("POST", "/api/company/c1/domains/site/production/connect", { hostname: "example.com" });
   sessionUser = { id: "u1", email: "founder@example.org" };
   r = await call("GET", "/api/domains/cloudflare/start?company=c1&app=site&env=production");
-  ok(r.status === 302 && (r.headers.get("location") || "").includes("domain_cf=failed"), "start refused while the button is hidden for this user");
-  env.ADMIN_EMAILS = "founder@example.org";
-  r = await call("GET", "/api/company/c1/domains/site/production/status");
-  ok(r.data.cloudflare === true, "admin sees Connect with Cloudflare");
-  r = await call("GET", "/api/domains/cloudflare/start?company=c1&app=site&env=production");
   const authz = new URL(r.headers.get("location") || "https://x/");
   ok(r.status === 302 && authz.origin + authz.pathname === "https://dash.cloudflare.com/oauth2/auth", "start redirects to Cloudflare");
   ok(authz.searchParams.get("scope") === "zone.read dns.write" && authz.searchParams.get("code_challenge_method") === "S256" && authz.searchParams.get("redirect_uri") === "https://openpolsia.com/api/domains/cloudflare/callback", "scopes, PKCE S256, exact redirect URI");
@@ -488,7 +464,7 @@ async function main() {
   const stored = sqlite.prepare(`SELECT token_enc FROM domain_oauth_state WHERE purpose = 'replace'`).get() as any;
   ok(stored && stored.token_enc && !String(stored.token_enc).includes("cf_tok_SECRET"), "token kept only encrypted");
   ok(!cfRecords.some((x) => x.content === "fallback.openpolsia.com"), "nothing changed before the founder says yes");
-  r = await call("GET", "/api/domains/cloudflare/replace?state=" + encodeURIComponent(rstate));
+  r = await call("GET", "/api/domains/cloudflare/pending?state=" + encodeURIComponent(rstate));
   ok(r.data.conflicts?.length === 2 && r.data.conflicts.some((c: any) => c.content === "old-host.wixdns.net") && !JSON.stringify(r.data).includes("cf_tok"), "replace info lists what's there (A and CNAME, not MX), no token");
   r = await call("POST", "/api/domains/cloudflare/replace", { state: rstate, replace: true });
   ok(r.data.result === "done", "replace: done");
@@ -611,7 +587,7 @@ async function main() {
   ok(log.filter((l) => l.method === "POST" && l.url.includes("/dns_records")).length === recsBefore && cfRecords.length === 0, "no DNS records created");
   ok(log.filter((l) => l.method === "POST" && l.url.endsWith("/custom_hostnames")).length === hostsBefore, "no custom hostname created");
   ok(!zoneIsProof({ status: "active", name_servers: ["a.ns.cloudflare.com"] }, []) && zoneIsProof({ status: "active", name_servers: ["A.ns.cloudflare.com."] }, ["a.ns.cloudflare.com"]), "zoneIsProof: needs live nameservers, ignores case and the final dot");
-  cfZones = [{ id: "zone1", name: "example.com", status: "active", name_servers: liveNs, account: { id: ACCT } }];
+  cfZones = [{ id: "zone1", name: "example.com", status: "active", name_servers: liveNs }];
   rs = await replaceState();
   ok(rs.code === "done" && !!(await getAppDomain(DB, "c1", "site") as any)?.verified_at, "the real (active, same nameservers) zone proves it");
 
@@ -658,363 +634,18 @@ async function main() {
   ok(!!sqlite.prepare(`SELECT 1 FROM domain_alias WHERE hostname = 'example.com' AND verified_at IS NOT NULL AND cf_id IS NOT NULL`).get(), "bare domain proven and its Cloudflare hostname made");
   ok(tokensBefore() === tokens && !sqlite.prepare(`SELECT 1 FROM domain_oauth_state`).get(), "no new sign-in needed; no state rows left");
 
-  console.log("\n# Names on a Worker: the guided step (we never change a Worker)");
-  const workersCalls = () => log.filter((l) => l.url.includes("/workers/"));
-  const revokeCount = () => log.filter((l) => l.url === "https://dash.cloudflare.com/oauth2/revoke").length;
-  const wkRec = (id: string, name: string, service = "my-site") => ({ id, type: "AAAA", name, content: "100::", proxied: true, meta: { read_only: true, origin_worker_id: "w-" + service } });
-  /** Lets the next /check look at Cloudflare (it looks at most once per state every 2 s) */
-  const unthrottle = () => sqlite.exec(`UPDATE domain_oauth_state SET data = json_remove(data, '$.checkedAt') WHERE purpose = 'retry'`);
-  const check = (state: string, throttled = false) => {
-    if (!throttled) unthrottle();
-    return call("GET", "/api/domains/cloudflare/check?state=" + encodeURIComponent(state));
-  };
-  const findSignIn = async (keep?: string, back = "code=good-code") => {
-    const res = await call("GET", `/api/domains/cloudflare/start?company=c1&app=site&env=production&find=1${keep ? "&keep=" + keep : ""}`);
-    const authUrl = new URL(res.headers.get("location")!);
-    const cb = await call("GET", `/api/domains/cloudflare/callback?${back}&state=${authUrl.searchParams.get("state")}`);
-    const u = new URL(cb.headers.get("location")!);
-    return { scope: authUrl.searchParams.get("scope"), code: u.searchParams.get("domain_cf"), state: u.searchParams.get("state") };
-  };
-  const panelFor = (notice: unknown) => win.renderDomainPanel({ id: "dpw", company: "c1", app: "site", env: "production", status: stNow, eligible: true, cf: true, copy: {}, seq: 0, notice });
-  await reconnect();
-  cfRecords = [wkRec("wk1", "www.example.com"), wkRec("wk2", "example.com"), wkRec("wk3", "blog.example.com", "my-blog"), { id: "mx9", type: "MX", name: "example.com", content: "mx.mail.example" }];
-  workerDomains = [
-    { id: "dom-www", hostname: "www.example.com", service: "my-site", environment: "production", zone_id: "zone1", zone_name: "example.com" },
-    { id: "dom-apex", hostname: "example.com", service: "my-site", environment: "production", zone_id: "zone1", zone_name: "example.com" },
-    // Not this setup's names (another hostname; the same name in another zone)
-    { id: "dom-blog", hostname: "blog.example.com", service: "my-blog", zone_id: "zone1", zone_name: "example.com" },
-    { id: "dom-elsewhere", hostname: "www.example.com", service: "elsewhere", zone_id: "zone9", zone_name: "example.com" },
-  ];
-  tokens = tokensBefore();
-  rs = await replaceState();
-  ok(rs.code === "worker_domain" && !!rs.state && workersCalls().length === 0, "first sign-in: names locked, the Workers API not called (no scope for it)");
-  pend = await call("GET", "/api/domains/cloudflare/pending?state=" + encodeURIComponent(rs.state!));
-  ok(
-    pend.data.help?.canFind === true && pend.data.help?.watch === true && pend.data.help?.workers?.length === 0 && pend.data.help?.workersUrl === `https://dash.cloudflare.com/${ACCT}/workers-and-pages`,
-    "pending: no Worker named yet, Find the Worker offered, a link to Workers & Pages in their account, watchable"
-  );
+  console.log("\n# Names on a Worker: one line in the panel (we never change a Worker)");
   const stNow = (await call("GET", "/api/company/c1/domains/site/production/status")).data.domain;
-  const generic = panelFor({ code: "worker_domain", state: rs.state, locked: pend.data.locked, help: pend.data.help });
+  const panelFor = (notice: unknown) => win.renderDomainPanel({ id: "dpw", company: "c1", app: "site", env: "production", status: stNow, eligible: true, cf: true, copy: {}, seq: 0, notice });
+  const workerLine = panelFor({ code: "worker_domain", state: "x".repeat(43), locked: ["www.example.com", "example.com"] });
   ok(
-    generic.includes("www.example.com and example.com are attached to a Worker in your Cloudflare account.") &&
-      generic.includes(`href="https://dash.cloudflare.com/${ACCT}/workers-and-pages"`) &&
-      generic.includes("click the ... menu, then Remove") &&
-      generic.includes("your Worker stops serving www.example.com and example.com. They show your OpenPolsia site a few minutes later, once we've added our records. Keep this page open.") &&
-      generic.includes('data-dp="cf-find"') &&
-      generic.includes('data-dp="cf-again"') &&
-      generic.includes("we add our records by ourselves"),
-    "panel without the Worker's name: the names, Workers & Pages, the steps, the warning, Find the Worker"
+    workerLine.includes("Remove the Worker&#39;s custom domain www.example.com and example.com in Cloudflare, then Try again.") && workerLine.includes('data-dp="cf-again"') && !workerLine.includes("cf-find"),
+    "worker_domain: one line and Try again"
   );
-
-  // The page's watch: read only, the state is not used up
-  let c = await check(rs.state!);
-  ok(c.data.watch === true && JSON.stringify(c.data.attached) === '["www.example.com","example.com"]' && c.data.free.length === 0, "check: both still attached");
-  ok(!!sqlite.prepare(`SELECT 1 FROM domain_oauth_state WHERE purpose = 'retry'`).get(), "check doesn't use up the Try again state");
-  sessionUser = { id: "u2", email: "other@example.org" };
-  c = await check(rs.state!);
-  sessionUser = { id: "u1", email: "founder@example.org" };
-  ok(c.data.expired === true && c.data.attached.length === 0, "another user can't check the founder's state");
-  const lastCheck = log.filter((l) => l.url.includes("dns_records?name=")).slice(-2);
-  ok(lastCheck.every((l) => l.method === "GET" && l.url.includes("/zones/zone1/") && /name=(www\.)?example\.com&/.test(l.url)), "check reads only this setup's names in the proven zone");
-  // The founder removes www in Cloudflare (Cloudflare deletes the Worker's record)
-  cfRecords = cfRecords.filter((x) => x.id !== "wk1");
-  c = await check(rs.state!);
-  ok(JSON.stringify(c.data.free) === '["www.example.com"]' && JSON.stringify(c.data.attached) === '["example.com"]', "check: www is free, the bare domain still attached");
-  const looks = () => log.filter((l) => l.url.includes("dns_records?name=")).length;
-  const looks0 = looks();
-  c = await check(rs.state!, true);
-  ok(c.data.error === "too_soon" && c.data.free.length === 0 && c.data.watch === true && looks() === looks0, "a second check within 2 s: too soon, Cloudflare isn't asked (and nothing is free)");
-  r = await call("POST", "/api/domains/cloudflare/retry", { state: rs.state });
-  ok(r.data.result === "worker_bare" && !!r.data.state && JSON.stringify(r.data.locked) === '["example.com"]' && r.data.help?.watch === true, "the page goes on (Try again, same token): www done, the bare domain still on the Worker");
-  ok(cfRecords.some((x) => x.name === "www.example.com" && x.content === "fallback.openpolsia.com") && cfRecords.some((x) => x.id === "wk2"), "our www record made; the bare domain's Worker record untouched");
-  const bareStep = panelFor({ code: "worker_bare", state: r.data.state, locked: r.data.locked, help: r.data.help });
-  ok(bareStep.includes("Done for www.example.com.") && bareStep.includes("example.com is attached to a Worker") && bareStep.includes("your Worker stops serving example.com. It shows your OpenPolsia site a few minutes later"), "panel: www done, the bare domain's step");
-  cfRecords = cfRecords.filter((x) => x.id !== "wk2");
-  c = await check(r.data.state);
-  ok(JSON.stringify(c.data.free) === '["example.com"]', "check: the bare domain is free too");
-  r = await call("POST", "/api/domains/cloudflare/retry", { state: r.data.state });
-  ok(r.data.result === "done" && !r.data.state, "and the page finishes it: done");
-  ok(cfRecords.filter((x) => x.content === "fallback.openpolsia.com").length === 2 && cfRecords.some((x) => x.id === "mx9") && cfRecords.some((x) => x.id === "wk3"), "both records ours; MX and the other Worker's name kept");
-  ok(tokensBefore() === tokens + 1 && !sqlite.prepare(`SELECT 1 FROM domain_oauth_state`).get(), "one sign-in in all; no state rows left");
-  ok(workersCalls().length === 0, "the Workers API was never called");
-
-  console.log("\n# Find the Worker (optional, read only)");
-  await reconnect();
-  cfRecords = [wkRec("wk1", "www.example.com"), wkRec("wk2", "example.com"), wkRec("wk3", "blog.example.com", "my-blog")];
-  rs = await replaceState();
-  let rev0 = revokeCount();
-  // Cancelled on Cloudflare's consent screen: the guided step comes back
-  let fw = await findSignIn(rs.state!, "error=access_denied");
-  ok(fw.code === "worker_domain" && fw.state === rs.state && revokeCount() === rev0, "Find the Worker cancelled at Cloudflare: back to the same guided step, its token still waiting");
-  ok((await call("GET", "/api/domains/cloudflare/pending?state=" + encodeURIComponent(rs.state!))).data.result === "worker_domain", "and its state still answers");
-  const startFind = await call("GET", `/api/domains/cloudflare/start?company=c1&app=site&env=production&find=1&keep=${rs.state}`);
-  const authRow = sqlite.prepare(`SELECT data FROM domain_oauth_state WHERE purpose = 'authorize'`).get() as any;
-  ok(authRow && String(authRow.data).includes('"keep"') && !String(authRow.data).includes(rs.state!), "the waiting state goes along sealed, not as sent");
-  sqlite.exec(`DELETE FROM domain_oauth_state WHERE purpose = 'authorize'`);
-  ok(startFind.status === 302, "(start redirected)");
-  fw = await findSignIn("x".repeat(43), "error=access_denied");
-  ok(fw.code === "denied" && !fw.state, "a state that isn't waiting (unknown) isn't brought back: denied");
-  fw = await findSignIn(rs.state!);
-  ok(fw.scope === "zone.read dns.write workers-scripts.metadata_read", "Find the Worker: the new sign-in adds only the read-only Workers scope (" + fw.scope + ")");
-  ok(revokeCount() >= rev0 + 1 && (await call("GET", "/api/domains/cloudflare/pending?state=" + encodeURIComponent(rs.state!))).status === 404, "once it works, the token that waited is revoked and its state gone");
-  ok(fw.code === "worker_domain" && !!fw.state, "after it: still the guided step (nothing changed)");
-  ok(workersCalls().length === 2 && workersCalls().every((l) => l.method === "GET" && new RegExp(`/accounts/${ACCT}/workers/domains\\?hostname=(www\\.)?example\\.com&zone_id=zone1$`).test(l.url)), "only GETs, only this setup's names in this zone");
-  pend = await call("GET", "/api/domains/cloudflare/pending?state=" + encodeURIComponent(fw.state!));
-  const myUrl = `https://dash.cloudflare.com/${ACCT}/workers/services/view/my-site/production/settings#domains`;
-  ok(
-    JSON.stringify(pend.data.help?.workers) === JSON.stringify([{ service: "my-site", hostnames: ["www.example.com", "example.com"], url: myUrl }]) && pend.data.help?.canFind === false,
-    "pending names the Worker, exactly the two names (not blog, not the other zone), with a link to its domains; Find isn't offered again"
-  );
-  const named = panelFor({ code: "worker_domain", state: fw.state, locked: pend.data.locked, help: pend.data.help });
-  ok(
-    named.includes("www.example.com and example.com are attached to your Worker <b>my-site</b>.") && named.includes(`href="${myUrl}"`) && !named.includes("cf-find") && named.includes("click the ... menu, then Remove"),
-    "panel names the Worker and links straight to it"
-  );
-  ok(workerDomains.length === 4, "Worker domains untouched");
-  cfRecords = cfRecords.filter((x) => x.id !== "wk1" && x.id !== "wk2");
-  r = await call("POST", "/api/domains/cloudflare/retry", { state: fw.state });
-  ok(r.data.result === "done" && workersCalls().every((l) => l.method === "GET"), "once removed: done, and no write to any Workers endpoint");
-
-  console.log("\n# Find the Worker: two Workers, a declined scope, a refused list, a zone that isn't proof");
-  await reconnect();
-  cfRecords = [wkRec("wk1", "www.example.com"), wkRec("wk2", "example.com", "other-site")];
-  workerDomains = [
-    { id: "dom-www", hostname: "www.example.com", service: "my-site", zone_id: "zone1" },
-    { id: "dom-apex", hostname: "example.com", service: "other-site", zone_id: "zone1" },
-    // A name we would never put in a link
-    { id: "dom-evil", hostname: "www.example.com", service: '"><script>alert(1)</script>', zone_id: "zone1" },
-  ];
-  fw = await findSignIn();
-  pend = await call("GET", "/api/domains/cloudflare/pending?state=" + encodeURIComponent(fw.state!));
-  ok(JSON.stringify((pend.data.help?.workers || []).map((w: any) => [w.service, w.hostnames])) === '[["my-site",["www.example.com"]],["other-site",["example.com"]]]', "two Workers: each with its own names (an odd Worker name is left out)");
-  const two = panelFor({ code: "worker_domain", state: fw.state, locked: pend.data.locked, help: pend.data.help });
-  ok(two.includes("www.example.com is attached to your Worker <b>my-site</b>. example.com is attached to your Worker <b>other-site</b>.") && !two.includes("<script>alert"), "panel: one sentence per Worker");
-  grantedScope = "zone.read dns.write";
-  let gets0 = workersCalls().length;
-  fw = await findSignIn(fw.state!);
-  grantedScope = undefined;
-  pend = await call("GET", "/api/domains/cloudflare/pending?state=" + encodeURIComponent(fw.state!));
-  ok(fw.code === "worker_domain" && workersCalls().length === gets0 && pend.data.help?.workers?.length === 0 && pend.data.help?.canFind === false, "scope declined at Cloudflare: the Workers API isn't called; the general link, Find not offered again");
-  workersForbidden = true;
-  gets0 = workersCalls().length;
-  fw = await findSignIn(fw.state!);
-  workersForbidden = false;
-  pend = await call("GET", "/api/domains/cloudflare/pending?state=" + encodeURIComponent(fw.state || ""));
-  ok(fw.code === "worker_domain" && workersCalls().length === gets0 + 1 && pend.data.help?.workers?.length === 0 && pend.data.help?.watch === true, "scope not said and the list refused (403): still the guided step (not a failure)");
-  cfZones = [{ id: "zone1", name: "example.com", status: "pending", name_servers: ["kate.ns.cloudflare.com", "rob.ns.cloudflare.com"], account: { id: ACCT } }];
-  gets0 = workersCalls().length;
-  fw = await findSignIn(fw.state!);
-  cfZones = [{ id: "zone1", name: "example.com", status: "active", name_servers: liveNs, account: { id: ACCT } }];
-  ok(fw.code === "zone_not_active" && workersCalls().length === gets0, "zone not proven: the Worker domains aren't even listed");
-  ok(workersCalls().every((l) => l.method === "GET") && workerDomains.length === 3, "never a write to the Workers API");
-
-  console.log("\n# The watch: expiry, rights, and what can't be watched");
+  const bareLine = panelFor({ code: "worker_bare", state: "x".repeat(43), locked: ["example.com"] });
+  ok(bareLine.includes("Done for " + stNow.hostname + ". Remove the Worker&#39;s custom domain example.com in Cloudflare, then Try again."), "worker_bare: www done, the bare domain's line");
+  ok(!JSON.stringify(log).includes("/workers/"), "the Workers API is never called");
   sqlite.exec(`DELETE FROM domain_oauth_state`);
-  await reconnect();
-  cfRecords = [wkRec("wk1", "www.example.com")];
-  rs = await replaceState();
-  sqlite.exec(`UPDATE "company" SET active = 0 WHERE id = 'c1'`);
-  c = await check(rs.state!);
-  sqlite.exec(`UPDATE "company" SET active = 1 WHERE id = 'c1'`);
-  ok(c.data.expired === true, "inactive company: check says expired (the page stops)");
-  tokenExpired = true;
-  c = await check(rs.state!);
-  tokenExpired = false;
-  ok(c.data.expired === true, "token no longer works (401): expired");
-  sqlite.exec(`UPDATE domain_oauth_state SET expires_at = '${ago(1000)}'`);
-  c = await check(rs.state!);
-  ok(c.data.expired === true && !!sqlite.prepare(`SELECT 1 FROM domain_oauth_state`).get(), "after the 10 minutes: expired (the row stays for the cron)");
-  r = await call("POST", "/api/domains/cloudflare/retry", { state: rs.state });
-  ok(r.data.result === "expired", "and Try again then needs a new sign-in");
-  const stale = panelFor({ code: "worker_domain", state: rs.state, locked: ["www.example.com"], help: { workers: [], workersUrl: "javascript:alert(1)", canFind: false, watch: false } });
-  ok(!stale.includes("javascript:") && stale.includes("Workers &amp; Pages in Cloudflare") && stale.includes("click Try again"), "a link that isn't Cloudflare's dashboard isn't made; without a watch: Try again by hand");
-  sqlite.exec(`DELETE FROM domain_oauth_state`);
-
-  console.log("\n# The page watches by itself, then adds our records (browser script, fake timers)");
-  /** The domain page's script in a stub browser, back from Connect with this state */
-  const openPage = (state: string, code = "worker_domain") => {
-    let onClick: ((ev: unknown) => void) | null = null;
-    const pg: any = {
-      timers: [] as ({ fn: () => void; ms: number } | null)[],
-      calls: [] as string[],
-      hidden: false,
-      listeners: {} as Record<string, () => void>,
-      /** Hold the page's POST /retry until this resolves */
-      hold: null as Promise<void> | null,
-      /** Canned answers by "METHOD /path" (the server isn't asked) */
-      fake: {} as Record<string, unknown>,
-      loc: { search: `?app=site&env=production&domain_cf=${code}&state=${state}`, pathname: "/dashboard/c1/domain", hash: "" } as any,
-    };
-    pg.el = {
-      attrs: { "data-company": "c1", "data-app": "site", "data-env": "production", "data-eligible": "1", "data-inactive": "0", "data-cf": "1", "data-status": "null" } as Record<string, string>,
-      getAttribute(k: string) {
-        return k in this.attrs ? this.attrs[k] : null;
-      },
-      setAttribute(k: string, v: string) {
-        this.attrs[k] = v;
-      },
-      addEventListener(type: string, fn: (ev: unknown) => void) {
-        if (type === "click") onClick = fn;
-      },
-      contains: () => true,
-      querySelector: () => null,
-      innerHTML: "",
-    };
-    const doc = {
-      readyState: "complete",
-      querySelectorAll: () => [pg.el],
-      body: { contains: () => true },
-      get hidden() {
-        return pg.hidden;
-      },
-      addEventListener(type: string, fn: () => void) {
-        pg.listeners[type] = fn;
-      },
-    };
-    const pageFetch = async (u: string, init: any = {}) => {
-      const key = (init.method || "GET") + " " + u.split("?")[0];
-      pg.calls.push(key);
-      if (key in pg.fake) return { json: async () => pg.fake[key] };
-      if (key === "POST /api/domains/cloudflare/retry" && pg.hold) await pg.hold;
-      // The fake timers run checks back to back: lift the server's 2 s limit
-      if (key === "GET /api/domains/cloudflare/check") unthrottle();
-      const res = await call(init.method || "GET", u, init.body ? JSON.parse(init.body) : undefined);
-      // The server has answered; the answer reaches the page only after this
-      if (key === "GET /api/domains/cloudflare/check" && pg.holdCheck) await pg.holdCheck;
-      return { json: async () => res.data };
-    };
-    new Function("window", "document", "location", "history", "navigator", "MutationObserver", "fetch", "setTimeout", "clearTimeout", DOMAIN_PANEL_SCRIPT)(
-      {},
-      doc,
-      pg.loc,
-      { replaceState() {} },
-      {},
-      undefined,
-      pageFetch,
-      (fn: () => void, ms: number) => pg.timers.push({ fn, ms }),
-      (id: number) => {
-        if (id) pg.timers[id - 1] = null;
-      }
-    );
-    pg.click = (what: string) => onClick!({ target: { closest: () => ({ getAttribute: (k: string) => (k === "data-dp" ? what : null) }) } });
-    /** Take the watch's next timer (the status poll waits 30 s or more) */
-    pg.watchTimer = () => {
-      const i = pg.timers.findIndex((t: any) => t && t.ms <= 15000);
-      const t = i >= 0 ? pg.timers[i] : null;
-      if (i >= 0) pg.timers[i] = null;
-      return t;
-    };
-    pg.hasWatchTimer = (ms?: number) => pg.timers.some((t: any) => t && t.ms <= 15000 && (ms === undefined || t.ms === ms));
-    pg.count = (key: string) => pg.calls.filter((x: string) => x === key).length;
-    return pg;
-  };
-  const until = async (cond: () => boolean) => {
-    for (let i = 0; i < 400 && !cond(); i++) await new Promise((res) => setTimeout(res, 25));
-    return cond();
-  };
-  /** A fresh guided step: www on a Worker (no bare domain) */
-  const freshStep = async () => {
-    await reconnect();
-    await call("DELETE", "/api/company/c1/domains/site/production/bare");
-    cfRecords = [wkRec("wk1", "www.example.com")];
-    return (await replaceState()).state!;
-  };
-  const CHECK = "GET /api/domains/cloudflare/check";
-  const RETRY = "POST /api/domains/cloudflare/retry";
-
-  let pg = openPage(await freshStep());
-  ok(await until(() => pg.el.innerHTML.includes("attached to a Worker") && pg.hasWatchTimer(3000)), "the step shows and a check is due in 3 s");
-  pg.watchTimer().fn();
-  ok(await until(() => pg.hasWatchTimer(4500)) && pg.count(CHECK) === 1, "still attached: the next check waits longer (4.5 s)");
-  ok(pg.el.innerHTML.includes("Checking every few seconds (last check"), "the page says it is checking");
-  cfRecords = [];
-  tokens = tokensBefore();
-  pg.watchTimer().fn();
-  ok(await until(() => pg.el.innerHTML.includes("Done: the records are in Cloudflare")), "removed in Cloudflare: the page goes on by itself and says done");
-  ok(pg.count(RETRY) === 1 && tokensBefore() === tokens, "one Try again with the waiting token, no new sign-in");
-  ok(cfRecords.some((x) => x.name === "www.example.com" && x.content === "fallback.openpolsia.com"), "our record is there");
-  ok(!pg.hasWatchTimer(), "and the watch stopped");
-
-  console.log("\n# The watch: a hidden tab, and back on it");
-  pg = openPage(await freshStep());
-  await until(() => pg.hasWatchTimer(3000));
-  pg.hidden = true;
-  pg.watchTimer().fn();
-  ok(pg.count(CHECK) === 0 && pg.hasWatchTimer(3000), "hidden tab: no check, the next one is scheduled");
-  pg.hidden = false;
-  pg.listeners.visibilitychange();
-  ok(pg.hasWatchTimer(0) && !pg.hasWatchTimer(3000), "back on the tab: a check right away (not after the wait)");
-  pg.watchTimer().fn();
-  ok(await until(() => pg.count(CHECK) === 1), "and it runs");
-
-  console.log("\n# The watch: a click while a check is out never sends a second Try again");
-  pg = openPage(await freshStep());
-  await until(() => pg.hasWatchTimer(3000));
-  cfRecords = [];
-  let releaseCheck!: () => void;
-  pg.holdCheck = new Promise<void>((res) => (releaseCheck = res));
-  const checked = log.filter((l) => l.url.includes("dns_records?name=")).length;
-  pg.watchTimer().fn(); // the check goes out: the server sees www free
-  ok(await until(() => log.filter((l) => l.url.includes("dns_records?name=")).length > checked), "(the server has looked)");
-  let releaseRetry!: () => void;
-  pg.hold = new Promise<void>((res) => (releaseRetry = res));
-  pg.click("cf-again"); // the founder clicks Check now before the answer reaches the page
-  ok(pg.count(RETRY) === 1, "(the founder's Try again is out)");
-  releaseCheck(); // the check's answer ("free") arrives while it is out
-  await new Promise((res) => setTimeout(res, 300));
-  ok(pg.count(RETRY) === 1, "the check's answer doesn't send a second Try again with the same state");
-  releaseRetry();
-  ok(await until(() => pg.el.innerHTML.includes("Done: the records are in Cloudflare")), "the founder's Try again: done");
-  await new Promise((res) => setTimeout(res, 300));
-  ok(pg.count(CHECK) === 1 && pg.count(RETRY) === 1 && !pg.loc.href && pg.el.innerHTML.includes("Done: the records are in Cloudflare"), "one Try again in all, no new sign-in, still done");
-
-  pg = openPage(await freshStep());
-  await until(() => pg.hasWatchTimer(3000));
-  cfRecords = [];
-  let release!: () => void;
-  pg.hold = new Promise<void>((res) => (release = res));
-  pg.watchTimer().fn();
-  ok(await until(() => pg.count(RETRY) === 1 && pg.el.innerHTML.includes("Removed. Adding our records")), "the check found it free: the page's Try again is out");
-  pg.click("cf-again");
-  pg.click("cf-find");
-  ok(pg.count(RETRY) === 1 && !pg.loc.href, "clicks while it runs do nothing (no second Try again, no new sign-in)");
-  release();
-  ok(await until(() => pg.el.innerHTML.includes("Done: the records are in Cloudflare")) && pg.count(RETRY) === 1, "then done, with one Try again");
-
-  console.log("\n# The watch: the 10 minutes are up (expired), and the page's own cap");
-  pg = openPage(await freshStep());
-  await until(() => pg.hasWatchTimer(3000));
-  sqlite.exec(`UPDATE domain_oauth_state SET expires_at = '${ago(1000)}' WHERE purpose = 'retry'`);
-  pg.watchTimer().fn();
-  ok(await until(() => pg.el.innerHTML.includes("Your Cloudflare sign-in has run out of time")) && !pg.hasWatchTimer(), "expired: the page says so and stops checking");
-  ok(pg.el.innerHTML.includes(">Try again</button>"), "with Try again");
-  pg.click("cf-again");
-  ok(await until(() => String(pg.loc.href || "").startsWith("/api/domains/cloudflare/start?company=c1&app=site&env=production")), "Try again then starts a new sign-in");
-  sqlite.exec(`DELETE FROM domain_oauth_state`);
-
-  pg = openPage(await freshStep());
-  await until(() => pg.hasWatchTimer(3000));
-  pg.fake[CHECK] = { attached: ["www.example.com"], free: [], watch: true };
-  const realNow = Date.now;
-  Date.now = () => realNow() + 10 * 60000 + 1000;
-  try {
-    pg.watchTimer().fn();
-    ok(await until(() => pg.el.innerHTML.includes("We stopped checking.")), "after 10 minutes of checking: the page stops and says so");
-  } finally {
-    Date.now = realNow;
-  }
-  ok(!pg.hasWatchTimer() && pg.el.innerHTML.includes(">Try again</button>"), "no more checks; Try again by hand");
-
-  console.log("\n# The watch: the page's Try again fails");
-  pg = openPage(await freshStep());
-  await until(() => pg.hasWatchTimer(3000));
-  cfRecords = [];
-  pg.fake[RETRY] = { error: "Unauthorized" };
-  pg.watchTimer().fn();
-  ok(await until(() => pg.el.innerHTML.includes("Unauthorized")), "the error shows");
-  ok(!pg.el.innerHTML.includes("Removed. Adding our records") && pg.el.innerHTML.includes(">Try again</button>") && !pg.hasWatchTimer(), "without 'Adding our records', with Try again, and the watch stopped");
-  sqlite.exec(`DELETE FROM domain_oauth_state`);
-  workerDomains = [];
   cfRecords = [];
 
   console.log("\n# Read-only, said only in Cloudflare's refusal (no meta on the record)");
@@ -1025,7 +656,6 @@ async function main() {
   ok(rs.code === "replace", "looks like an ordinary record: asks first");
   r = await call("POST", "/api/domains/cloudflare/replace", { state: rs.state, replace: true });
   ok(r.data.result === "worker_domain" && !!r.data.state && cfRecords.some((x) => x.id === "ro1"), "the DELETE is refused as read-only: worker_domain, the record still there");
-  ok(r.data.help?.watch === false && (await check(r.data.state)).data.watch === false, "a name refused as read-only without a Worker's mark isn't watched (Try again by hand, no loop)");
   refuseDelete.clear();
   r = await call("POST", "/api/domains/cloudflare/retry", { state: r.data.state });
   ok(r.data.result === "replace", "Try again after removing it from the Worker: asks again");
@@ -1271,14 +901,12 @@ async function ticksAndWildcard() {
   };
   sqlite.exec(`UPDATE user_billing SET subscription_status = 'active'`);
   sqlite.exec(`UPDATE "company" SET active = 1 WHERE id IN ('c1', 'c2')`);
-  cfZones = [{ id: "zone1", name: "example.com", status: "active", name_servers: (await findZone("example.com")).nameservers, account: { id: ACCT } }];
+  cfZones = [{ id: "zone1", name: "example.com", status: "active", name_servers: (await findZone("example.com")).nameservers }];
   tokenExpired = false;
   failListWith = "";
   failCreate.clear();
   failCreateWith.clear();
   refuseDelete.clear();
-  workerDomains = [];
-  env.ADMIN_EMAILS = "founder@example.org,other@example.org";
   sessionUser = { id: "u1", email: "founder@example.org" };
   const setup = (body: Record<string, unknown>, app = "site") => call("POST", `/api/company/c1/domains/${app}/setup`, body);
   const rows = () => (sqlite.prepare(`SELECT hostname, app_name, env FROM custom_domain WHERE company_id = 'c1' ORDER BY hostname`).all() as any[]).map((r) => `${r.hostname}:${r.app_name}:${r.env}`);
@@ -1529,7 +1157,7 @@ async function reviewRegressions() {
   fresh();
   await setup("c2", { domain: "example.com", wildcard: true });
   await setup("c1", { domain: "example.com", www: true });
-  cfZones = [{ id: "zone1", name: "example.com", status: "active", name_servers: (await findZone("example.com")).nameservers, account: { id: ACCT } }];
+  cfZones = [{ id: "zone1", name: "example.com", status: "active", name_servers: (await findZone("example.com")).nameservers }];
   as("u1");
   await call("POST", "/api/company/c1/domains/site/setup", { domain: "example.com", wildcard: true });
   const st = new URL((await call("GET", "/api/domains/cloudflare/start?company=c1&app=site&env=production&zone=example.com")).headers.get("location")!).searchParams.get("state");

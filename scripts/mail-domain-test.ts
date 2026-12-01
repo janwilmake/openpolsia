@@ -7,7 +7,7 @@
 // Cloudflare and DNS-over-HTTPS are stubbed (no network), Node's SQLite
 // stands in for D1 and for the company's SQLite, and a fake Durable Object
 // namespace records what the company receives.
-// Run: npm run check:mail-domain (scripts/check-mail-domain.mjs bundles it).
+// Run: npm run check:mail-domain (scripts/check.mjs bundles it).
 import assert from "node:assert/strict";
 import { createHmac } from "node:crypto";
 import { readFileSync } from "node:fs";
@@ -32,7 +32,7 @@ import {
 } from "../src/mail-domain";
 import { mailIdentity, sendCompanyEmail, MAIL_QUOTA_TABLE_SQL } from "../src/mail";
 import { handleInboundMail, handleResendInbound, isFromOwner, verifyWebhookSignature, fromResend, fromCloudflare, strictFromAddress, parseAuthResults } from "../src/inbound-mail";
-import { applyMailRecords, handleCallback, startMailConnect, WORKERS_SCOPE } from "../src/domain-cloudflare";
+import { applyMailRecords, handleCallback, startMailConnect } from "../src/domain-cloudflare";
 import { mailPanelHTML, MAIL_PANEL_CSS } from "../src/pages/mail-panel";
 import { mailDomainView } from "../src/mail-domain";
 
@@ -539,13 +539,12 @@ await test("Connect with Cloudflare (mail): creates only free records, never del
   assert.ok(calls.some((c) => c.method === "POST" && c.body?.type === "MX" && c.body?.name === "acme.com"));
 });
 
-await test("Connect with Cloudflare (mail): the sign-in asks only zone.read dns.write, never the Workers scope", async () => {
+await test("Connect with Cloudflare (mail): the sign-in asks only zone.read dns.write", async () => {
   const db = setupDb();
   const { env } = envFor(db, { CF_OAUTH_CLIENT_ID: "client" });
   const res = await startMailConnect(env, "u1", "c1", "acme.com");
   const to = new URL(res.headers.get("location")!);
   assert.equal(to.searchParams.get("scope"), "zone.read dns.write");
-  assert.ok(!to.searchParams.get("scope")!.includes(WORKERS_SCOPE));
   const st = db.prepare(`SELECT purpose, data, hostname FROM domain_oauth_state`).get() as any;
   assert.deepEqual({ ...st }, { purpose: "mail", data: null, hostname: "acme.com" });
 });

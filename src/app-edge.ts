@@ -14,9 +14,7 @@
 //
 // Apps with a database (`class App`) are answered by their own Durable
 // Object, the AppHost of App "main" (app-host.ts), with the same record,
-// sandbox id, limits and batching; only a class App whose database is still
-// in the company DO (moved on its next request, app-db-move.ts) goes to the
-// company DO (forwardToApp, /app-serve).
+// sandbox id, limits and batching.
 //
 // The record (CompanyApps.record in apps.ts; served by app-serve.ts) says
 // everything serving needs: is the app there, is it turned off, the preview
@@ -262,10 +260,6 @@ interface Batch {
   hits: unknown[];
 }
 
-/** Worker side: send a visit of an app to the company's DO (internal route
- *  /app-serve; the owner proxy blocks it): a class App whose database
- *  hasn't moved to its AppHost yet, and other companies' AI (bash-routes.ts).
- *  The DO serves and counts it (CompanyApps.serveFromWorker and onServed). */
 /** A burst over the company's rate limit (APP_RATE_LIMIT). */
 function tooManyAtOnce(): Response {
   const res = page(429, "Too many visits at once", "This app gets too many visits right now. Please try again in a few seconds.");
@@ -273,6 +267,10 @@ function tooManyAtOnce(): Response {
   return res;
 }
 
+/** Worker side: send a visit of an app to the company's DO (internal route
+ *  /app-serve; the owner proxy blocks it): other companies' AI
+ *  (bash-routes.ts). The DO serves and counts it (CompanyApps.serveFromWorker
+ *  and onServed). */
 export async function forwardToApp(request: Request, env: Env, target: AppTarget): Promise<Response> {
   const headers = new Headers(request.headers);
   for (const k of [...headers.keys()]) if (k.startsWith("x-app-") || k.startsWith("x-openpolsia-")) headers.delete(k);
@@ -495,9 +493,6 @@ export class AppEdge {
     // preview address, so it goes there (after the token was checked, so a
     // wrong token still looks like no app at all)
     if (target.ownHost && sentToOwnDomain(request)) return ownDomainRedirect(request, target.ownHost, target.env);
-    // A class App whose database is still in the company DO (moved on its
-    // next request there, app-db-move.ts) is served by the company DO
-    if (rec.version?.database && rec.version.home !== "host") return forwardToApp(request, env, target);
     if (gate.counted && rec.overLimit) return tooManyVisits();
     // Bursts: a per-company limit on requests that run app code
     if (gate.counted && !rec.budget && !(await this.rateOk(env, target.companyId))) return tooManyAtOnce();

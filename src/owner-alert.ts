@@ -2,10 +2,10 @@
 // report and alerts (monitor.ts), and alerts from features such as email on
 // own domains (mail-domain.ts). An alert of one kind goes out at most once
 // per interval (alert_log, migration 0010).
-import type { Env } from "./types";
+import { adminEmails, type Env } from "./types";
 
 export async function sendOwnerEmail(env: Pick<Env, "ADMIN_EMAILS" | "RESEND_API_KEY">, subject: string, html: string): Promise<void> {
-  const to = (env.ADMIN_EMAILS || "").split(",").map((e) => e.trim()).filter(Boolean);
+  const to = adminEmails(env);
   if (!to.length || !env.RESEND_API_KEY) return;
   const res = await fetch("https://api.resend.com/emails", {
     method: "POST",

@@ -1,5 +1,5 @@
 // The founder's email queue and chat turns in the company DO (from the
-// review of PR #81), run by node scripts/check-chat.mjs:
+// review of PR #81), run by node scripts/check.mjs chat:
 // - two drains on one instance answer a queued email once
 // - after a restart a new instance tries again with the same run id; after
 //   3 cut-off tries the founder is told it couldn't be answered

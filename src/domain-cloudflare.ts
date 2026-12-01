@@ -27,35 +27,17 @@
 //    Cloudflare's own words (cleaned, short) and "Try again": the token waits
 //    encrypted in a "retry" state row (10 minutes), so trying again needs no
 //    new sign-in; after that a new sign-in.
-// 5. A locked name (a Worker's custom domain) is a guided manual step: we
-//    never change anything in the founder's Workers. The page says which
-//    names are attached to a Worker, links to Cloudflare's dashboard, and
-//    asks the founder to remove them there. Meanwhile it polls checkWorker
-//    (GET /api/domains/cloudflare/check?state=): with the waiting token,
-//    only the DNS records at the locked names of the proven zone are read.
-//    Once a name is free the page calls "Try again" (same token, no new
-//    sign-in) and the normal flow above adds our records. When the 10
-//    minutes are up, Try again starts a new sign-in.
-//    "Find the Worker" (optional, the founder's choice): a new sign-in that
-//    also asks for workers-scripts.metadata_read (Workers Metadata
-//    Read-Only). After the same zone checks we list the account's Worker
-//    domains for exactly the locked names of this zone (GET
-//    /accounts/{account}/workers/domains, the account from the zone), to
-//    name the Worker and link to it. That scope can't change a Worker, and
-//    we make no write call to any Workers endpoint. Declined or refused:
-//    the page shows the same steps with a link to Workers & Pages. The
-//    guided step's waiting state goes along sealed in the new state row:
-//    a cancel at Cloudflare brings the step back (its token still waits),
-//    and it is revoked once the new sign-in works.
-//    /check looks at Cloudflare at most once per state every 2 seconds.
+// 5. A locked name (a Worker's custom domain): we never change anything in
+//    the founder's Workers. The page names it and says to remove the
+//    Worker's custom domain in Cloudflare, then Try again (same token
+//    within the 10 minutes, as in 4).
 // One sign-in for everything the founder ticked on the domain (the setup,
 // see Setup below): the website address (and its bare domain), the preview
 // address of the same app, "*" (domain-wildcard.ts) and, when email on the
 // domain is waiting for its records, those too (applyMailRecords, after the
 // zone check). With only "*" ticked the sign-in starts from "*" itself.
 // Email on the founder's own domain (mail-domain.ts) uses the same sign-in
-// with purpose "mail" (startMailConnect, base scopes only: never the Workers
-// scope): the callback runs the same zone checks (zoneIsProof), adds the
+// with purpose "mail" (startMailConnect): the callback runs the same zone checks (zoneIsProof), adds the
 // records Resend asks for (planMailRecords: never over an existing record,
 // never the domain's own MX or SPF, nothing deleted), comment "OpenPolsia",
 // and asks Resend to verify. No replace question and no Worker step there:
@@ -69,6 +51,7 @@
 // https://api.cloudflare.com/client/v4, as Wrangler does with its OAuth tokens.
 
 import type { Env } from "./types";
+import { b64url, fromB64url, sha256 } from "./encode";
 import { CNAME_TARGET } from "./domain-guide";
 import { findZone } from "./domain-dns";
 import { detectProvider } from "./domain-guide";
@@ -83,13 +66,6 @@ const TOKEN_URL = "https://dash.cloudflare.com/oauth2/token";
 const REVOKE_URL = "https://dash.cloudflare.com/oauth2/revoke";
 const API = "https://api.cloudflare.com/client/v4";
 const SCOPES = "zone.read dns.write";
-/** Only for "Find the Worker" (optional): Workers Metadata Read-Only, the
- *  scope id as Cloudflare's scope catalogue lists it. It lets us list which
- *  Worker holds a hostname; it can't change a Worker. The OAuth client must
- *  list it among its scopes. */
-export const WORKERS_SCOPE = "workers-scripts.metadata_read";
-/** Cloudflare's dashboard (links for the founder; never called by us) */
-const DASH = "https://dash.cloudflare.com";
 const STATE_TTL_MS = 10 * 60_000;
 
 /** Result codes in the redirect back to the domain page (the page has the words). */
@@ -119,18 +95,12 @@ const RETRYABLE = new Set<CfResultCode>(["records_failed", "worker_domain", "wor
 
 const enc = new TextEncoder();
 
-function b64url(bytes: Uint8Array): string {
-  return btoa(String.fromCharCode(...bytes)).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
-}
-function fromB64url(s: string): Uint8Array<ArrayBuffer> {
-  const b = atob(s.replace(/-/g, "+").replace(/_/g, "/") + "===".slice((s.length + 3) % 4));
-  return Uint8Array.from(b, (c) => c.charCodeAt(0));
-}
 function randomB64(bytes = 32): string {
   return b64url(crypto.getRandomValues(new Uint8Array(bytes)));
 }
-async function sha256(s: string): Promise<string> {
-  return b64url(new Uint8Array(await crypto.subtle.digest("SHA-256", enc.encode(s))));
+/** SHA-256 as base64url (state ids, the PKCE challenge). */
+async function sha256b64(s: string): Promise<string> {
+  return b64url(await sha256(s));
 }
 
 async function tokenKey(env: Env): Promise<CryptoKey> {
@@ -158,17 +128,9 @@ async function decryptToken(env: Env, sealed: string): Promise<string | null> {
   }
 }
 
-// --- Availability ---
-
-function isAdminEmail(env: Env, email: string | null | undefined): boolean {
-  const e = (email || "").trim().toLowerCase();
-  return !!e && (env.ADMIN_EMAILS || "").split(",").map((x) => x.trim().toLowerCase()).includes(e);
-}
-
-/** Show the button: configured, and the OAuth client is public (or this is an admin, for testing). */
-export function cloudflareConnectAvailable(env: Env, userEmail: string | null | undefined): boolean {
-  if (!env.CF_OAUTH_CLIENT_ID || !env.CF_OAUTH_CLIENT_SECRET || !env.BETTER_AUTH_SECRET) return false;
-  return env.CF_OAUTH_PUBLIC === "true" || isAdminEmail(env, userEmail);
+/** Show the button: the OAuth client is configured. */
+export function cloudflareConnectAvailable(env: Env): boolean {
+  return !!env.CF_OAUTH_CLIENT_ID && !!env.CF_OAUTH_CLIENT_SECRET && !!env.BETTER_AUTH_SECRET;
 }
 
 function origin(env: Env): string {
@@ -273,7 +235,7 @@ async function newState(
     `INSERT INTO domain_oauth_state (id, user_id, company_id, app_name, env, hostname, purpose, verifier, token_enc, data, expires_at, created_at)
      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
   )
-    .bind(await sha256(state), s.user_id, s.company_id, s.app_name, s.env, s.hostname, s.purpose, s.verifier, s.token_enc, s.data, expires, new Date(now).toISOString())
+    .bind(await sha256b64(state), s.user_id, s.company_id, s.app_name, s.env, s.hostname, s.purpose, s.verifier, s.token_enc, s.data, expires, new Date(now).toISOString())
     .run();
   return state;
 }
@@ -285,13 +247,13 @@ async function newState(
 async function takeState(env: Env, state: string, purpose: StateRow["purpose"], userId: string): Promise<StateRow | null> {
   if (!/^[A-Za-z0-9_-]{43}$/.test(state)) return null;
   return env.DB.prepare(`DELETE FROM domain_oauth_state WHERE id = ? AND purpose = ? AND user_id = ? AND expires_at > ? RETURNING *`)
-    .bind(await sha256(state), purpose, userId, new Date().toISOString())
+    .bind(await sha256b64(state), purpose, userId, new Date().toISOString())
     .first<StateRow>();
 }
 
 async function peekState(env: Env, state: string, purpose: StateRow["purpose"], userId: string): Promise<StateRow | null> {
   if (!/^[A-Za-z0-9_-]{43}$/.test(state)) return null;
-  const row = await env.DB.prepare(`SELECT * FROM domain_oauth_state WHERE id = ? AND purpose = ?`).bind(await sha256(state), purpose).first<StateRow>();
+  const row = await env.DB.prepare(`SELECT * FROM domain_oauth_state WHERE id = ? AND purpose = ?`).bind(await sha256b64(state), purpose).first<StateRow>();
   if (!row || row.user_id !== userId || Date.parse(row.expires_at) < Date.now()) return null;
   return row;
 }
@@ -355,17 +317,6 @@ interface Plan {
   conflicts: Conflict[];
   /** Names with a read-only record (a Worker's custom domain): never touched */
   locked?: string[];
-  /** The account of the zone (for the dashboard links and the Worker list) */
-  accountId?: string;
-  /** Which Worker holds which locked name (only after "Find the Worker") */
-  workers?: WorkerName[];
-}
-
-/** A Workers Custom Domain on one of our names: the hostname and the
- *  Worker's name. Only read, to tell the founder where to remove it. */
-export interface WorkerName {
-  hostname: string;
-  service: string;
 }
 
 const isOurs = (r: DnsRecord) => r.type === "CNAME" && r.content.toLowerCase().replace(/\.$/, "") === CNAME_TARGET;
@@ -418,14 +369,11 @@ async function planRecords(
   env: Env,
   token: string,
   setup: Setup,
-  withBare: boolean,
-  /** The token may read Worker domains ("Find the Worker"): name the Worker
-   *  that holds a locked name (read only, nothing is changed) */
-  findWorkers = false
+  withBare: boolean
 ): Promise<{ ok: true; plan: Plan } | { ok: false; code: CfResultCode; error?: string }> {
   const live = await findZone(setup.zone || setup.primary.replace(/^\*\./, ""));
   const zone = live.zone;
-  const zones = await cfApi<{ id: string; name: string; status?: string; name_servers?: string[]; account?: { id?: string } }[]>(
+  const zones = await cfApi<{ id: string; name: string; status?: string; name_servers?: string[] }[]>(
     token,
     "GET",
     `/zones?name=${encodeURIComponent(zone)}&per_page=5`
@@ -437,8 +385,7 @@ async function planRecords(
   // In the account, but not what the internet uses: nothing is created
   if (!live.found || !zoneIsProof(z, live.nameservers)) return { ok: false, code: "zone_not_active" };
   const names = await namesFor(env, setup, zone, withBare);
-  const accountId = typeof z.account?.id === "string" && ACCOUNT_RE.test(z.account.id) ? z.account.id : undefined;
-  const plan: Plan = { zoneId: z.id, zone, names, done: [], unproxy: [], conflicts: [], locked: [], accountId };
+  const plan: Plan = { zoneId: z.id, zone, names, done: [], unproxy: [], conflicts: [], locked: [] };
   for (const name of names) {
     const recs = await cfApi<DnsRecord[]>(token, "GET", `/zones/${encodeURIComponent(z.id)}/dns_records?name=${encodeURIComponent(name)}&per_page=50`);
     if (!recs.ok) return { ok: false, code: recs.status === 401 ? "expired" : "failed", error: cleanCfMessage(recs.message) };
@@ -451,7 +398,7 @@ async function planRecords(
       continue;
     }
     // A Worker's custom domain (read-only): its DNS record can't be touched.
-    // The founder removes it from the Worker (the guided step, see 5).
+    // The founder removes it from the Worker (see 5).
     if (atName.some((r) => isAddress(r) && isLockedRecord(r))) {
       plan.locked!.push(name);
       continue;
@@ -469,50 +416,7 @@ async function planRecords(
       }
     }
   }
-  if (findWorkers && plan.locked!.length) {
-    const w = await workerNamesOn(token, plan, plan.locked!);
-    if (!w.ok && w.status === 401) return { ok: false, code: "expired" };
-    // Refused (the scope wasn't granted after all) or any other error: the
-    // Worker stays unnamed, the founder gets the same steps with a general link
-    if (w.ok) plan.workers = w.result;
-  }
   return { ok: true, plan };
-}
-
-/** Cloudflare account ids: 32 hex characters (anything else: no link to it) */
-const ACCOUNT_RE = /^[0-9a-f]{32}$/;
-/** Worker names Cloudflare allows (anything else isn't named or linked) */
-const WORKER_NAME_RE = /^[A-Za-z0-9_-]{1,100}$/;
-
-/** Read only: the Worker custom domains on exactly these names of this
- *  zone, as hostname and Worker name; anything else the account has is
- *  skipped. GET only: no Workers endpoint is ever written to. */
-async function workerNamesOn(token: string, plan: Plan, names: string[]): Promise<ApiResult<WorkerName[]>> {
-  const out: WorkerName[] = [];
-  if (!plan.accountId) return { ok: true, result: out };
-  for (const name of names) {
-    const q = new URLSearchParams({ hostname: name, zone_id: plan.zoneId });
-    const r = await cfApi<{ hostname?: unknown; service?: unknown; zone_id?: unknown }[]>(token, "GET", `/accounts/${encodeURIComponent(plan.accountId)}/workers/domains?${q}`);
-    if (!r.ok) return r;
-    for (const d of r.result || []) {
-      if (String(d.hostname || "").toLowerCase() !== name || d.zone_id !== plan.zoneId || typeof d.service !== "string" || !WORKER_NAME_RE.test(d.service)) continue;
-      if (!out.some((x) => x.hostname === name && x.service === d.service)) out.push({ hostname: name, service: d.service });
-    }
-  }
-  return { ok: true, result: out };
-}
-
-/** The dashboard page with a Worker's domains, where the founder removes
- *  them: the Worker's settings (the #domains fragment is only a hint; the
- *  page opens either way). */
-export function workerDomainsUrl(accountId: string, service: string): string {
-  return `${DASH}/${encodeURIComponent(accountId)}/workers/services/view/${encodeURIComponent(service)}/production/settings#domains`;
-}
-
-/** Workers & Pages in the founder's account; without a known account, the
- *  dashboard's own account picker (?to=/:account/..., as Cloudflare's docs link it). */
-export function workersHomeUrl(accountId?: string): string {
-  return accountId && ACCOUNT_RE.test(accountId) ? `${DASH}/${accountId}/workers-and-pages` : `${DASH}/?to=/:account/workers-and-pages`;
 }
 
 const ourRecord = (name: string) => ({ type: "CNAME", name, content: CNAME_TARGET, proxied: false, ttl: 1, comment: "OpenPolsia" });
@@ -697,29 +601,15 @@ export async function cleanupOAuthStates(env: Env): Promise<void> {
 
 // --- Routes ---
 
-/** GET /api/domains/cloudflare/start?company=&app=[&find=1] (the owner,
- *  checked by the caller). `find`: the founder chose "Find the Worker", so
- *  this sign-in also asks for the read-only Workers scope. */
+/** GET /api/domains/cloudflare/start?company=&app= (the owner, checked by the caller). */
 export async function startConnect(
   env: Env,
   userId: string,
   /** The address it starts from: a domain row, or "*.<zone>" (hostname) when only "*" was ticked */
-  row: Pick<DomainRow, "company_id" | "app_name" | "env" | "hostname">,
-  /** keep: with find, the guided step's waiting "retry" state. It goes
-   *  along (sealed) so a cancel at Cloudflare brings the step back; it is
-   *  revoked once the new sign-in works. Only this founder's state for
-   *  this same address is kept. */
-  opts: { find?: boolean; keep?: string | null } = {}
+  row: Pick<DomainRow, "company_id" | "app_name" | "env" | "hostname">
 ): Promise<Response> {
   const verifier = randomB64(48);
-  const challenge = await sha256(verifier);
-  let data: { find: true; keep?: string } | null = opts.find ? { find: true } : null;
-  if (data && opts.keep) {
-    const prev = await peekState(env, opts.keep, "retry", userId);
-    if (prev && prev.company_id === row.company_id && prev.app_name === row.app_name && prev.env === envOf(row) && prev.hostname === row.hostname) {
-      data.keep = await encryptToken(env, opts.keep);
-    }
-  }
+  const challenge = await sha256b64(verifier);
   const state = await newState(env, {
     user_id: userId,
     company_id: row.company_id,
@@ -729,13 +619,13 @@ export async function startConnect(
     purpose: "authorize",
     verifier,
     token_enc: null,
-    data: data ? JSON.stringify(data) : null,
+    data: null,
   });
   const q = new URLSearchParams({
     response_type: "code",
     client_id: env.CF_OAUTH_CLIENT_ID!,
     redirect_uri: redirectUri(env),
-    scope: opts.find ? `${SCOPES} ${WORKERS_SCOPE}` : SCOPES,
+    scope: SCOPES,
     state,
     code_challenge: challenge,
     code_challenge_method: "S256",
@@ -750,52 +640,25 @@ export async function handleCallback(env: Env, url: URL, userId: string): Promis
   if (!st) return `${origin(env)}/dashboard?domain_cf=expired`;
   // Email records: their own path (no Worker step, no replace question)
   if (st.purpose === "mail") return mailCallback(env, url, st, userId);
-  const back = (code: CfResultCode, state?: string) => backToDashboard(env, st.company_id, st.app_name, st.env, code, state);
-  let d: { find?: unknown; keep?: unknown } = {};
-  try {
-    d = JSON.parse(st.data || "{}") || {};
-  } catch {}
-  // "Find the Worker": the guided step's state that waits meanwhile
-  const keep = typeof d.keep === "string" ? await decryptToken(env, d.keep) : null;
-  /** Cancelled or refused at Cloudflare: back to the guided step while its
-   *  state still waits (this founder's, not expired), else `code` */
-  const backOr = async (code: CfResultCode) => {
-    const prev = keep ? await peekState(env, keep, "retry", userId) : null;
-    const was = prev ? retryData(prev)?.result : undefined;
-    return prev && was ? back(was, keep!) : back(code);
-  };
-  if (url.searchParams.get("error")) return backOr("denied");
+  const back = (code: CfResultCode) => backToDashboard(env, st.company_id, st.app_name, st.env, code);
+  if (url.searchParams.get("error")) return back("denied");
   const code = url.searchParams.get("code") || "";
-  if (!code || code.length > 2048) return backOr("failed");
+  if (!code || code.length > 2048) return back("failed");
 
   // The address must still be this founder's, for the same app
   const setup = await setupOf(env, st);
   const owner = setup ? await env.DB.prepare(`SELECT id FROM "company" WHERE id = ? AND user_id = ?`).bind(st.company_id, userId).first() : null;
-  if (!owner) {
-    if (keep) await dropWaiting(env, userId, keep);
-    return back("expired");
-  }
+  if (!owner) return back("expired");
 
-  const { token, granted } = await exchangeCode(env, code, st.verifier);
-  if (!token) return backOr("token_failed");
-  // The new sign-in works: the token that waited isn't needed anymore
-  if (keep) await dropWaiting(env, userId, keep);
-
-  // The "Find the Worker" sign-in: the Worker domains are listed only when
-  // the scope was granted (and either way it isn't offered again: it would
-  // ask the same)
-  const looked = d.find === true;
-  const find = looked && (granted === null || granted.includes(WORKERS_SCOPE));
-  const o = await proceed(env, { ...st, find, looked }, token, { mode: "ask" });
+  const token = await exchangeCode(env, code, st.verifier);
+  if (!token) return back("token_failed");
+  const o = await proceed(env, st, token, { mode: "ask" });
   return backToDashboard(env, st.company_id, st.app_name, st.env, o.result, o.state, o.mail);
 }
 
-/** The authorization code for an access token (null when Cloudflare
- *  refused), and the scopes Cloudflare granted when it says (a founder may
- *  decline some). */
-async function exchangeCode(env: Env, code: string, verifier: string | null): Promise<{ token: string | null; granted: string[] | null }> {
+/** The authorization code for an access token (null when Cloudflare refused). */
+async function exchangeCode(env: Env, code: string, verifier: string | null): Promise<string | null> {
   let token: string | null = null;
-  let granted: string[] | null = null;
   try {
     const res = await fetch(TOKEN_URL, {
       method: "POST",
@@ -809,15 +672,13 @@ async function exchangeCode(env: Env, code: string, verifier: string | null): Pr
         code_verifier: verifier || "",
       }),
     });
-    const data = (await res.json().catch(() => null)) as { access_token?: unknown; scope?: unknown } | null;
+    const data = (await res.json().catch(() => null)) as { access_token?: unknown } | null;
     if (res.ok && typeof data?.access_token === "string") token = data.access_token;
     else console.log("cloudflare oauth token exchange failed", res.status);
-    if (typeof data?.scope === "string") granted = data.scope.split(/[\s,]+/);
-    else if (Array.isArray(data?.scope)) granted = data.scope.map(String);
   } catch (e) {
     console.log("cloudflare oauth token exchange failed", String(e).slice(0, 80));
   }
-  return { token, granted };
+  return token;
 }
 
 // --- Email on the founder's own domain (purpose "mail") ---
@@ -853,7 +714,7 @@ export async function startMailConnect(env: Env, userId: string, companyId: stri
     redirect_uri: redirectUri(env),
     scope: SCOPES,
     state,
-    code_challenge: await sha256(verifier),
+    code_challenge: await sha256b64(verifier),
     code_challenge_method: "S256",
   });
   return Response.redirect(`${AUTHORIZE_URL}?${q}`, 302);
@@ -866,7 +727,7 @@ async function mailCallback(env: Env, url: URL, st: StateRow, userId: string): P
   if (!code || code.length > 2048) return back("failed");
   const owner = await env.DB.prepare(`SELECT id FROM "company" WHERE id = ? AND user_id = ?`).bind(st.company_id, userId).first();
   if (!owner) return back("expired");
-  const { token } = await exchangeCode(env, code, st.verifier);
+  const token = await exchangeCode(env, code, st.verifier);
   if (!token) return back("token_failed");
   try {
     let claim: { claim?: unknown; localPart?: unknown } = {};
@@ -944,80 +805,25 @@ export interface CfOutcome {
   error?: string;
   /** Names attached to a Worker (read-only records) */
   locked?: string[];
-  /** worker_domain / worker_bare: what the page needs for the guided step */
-  help?: WorkerHelp;
   /** bare_failed: the name Cloudflare refused */
   name?: string;
   /** The email records were added too: their result */
   mail?: MailCfCode;
 }
 
-/** The guided step when names are attached to a Worker: which Worker (when
- *  known), where to remove them in Cloudflare's dashboard, and whether the
- *  page can watch for them to be removed. */
-export interface WorkerHelp {
-  /** Only after "Find the Worker": each Worker with its locked names and a
-   *  link to its domains in the dashboard */
-  workers: { service: string; hostnames: string[]; url: string }[];
-  /** Workers & Pages in the founder's account (always shown) */
-  workersUrl: string;
-  /** "Find the Worker" may be offered (this token didn't come from it) */
-  canFind: boolean;
-  /** The page may poll /check: these names were seen as a Worker's records
-   *  (a name refused as read-only without that mark can't be watched) */
-  watch: boolean;
-}
-
-/** What a "retry" state keeps besides the token (no secrets: names, ids of
- *  the founder's own zone and account, and Worker names to show them) */
+/** What a "retry" state keeps besides the token (no secrets) */
 interface RetryData {
   result?: CfResultCode;
   error?: string | null;
   /** bare_failed: the name Cloudflare refused */
   name?: string;
   locked?: string[];
-  /** The proven zone, for /check */
-  zoneId?: string;
-  accountId?: string;
-  workers?: WorkerName[];
-  /** Locked names whose Worker record we saw: /check watches these */
-  watch?: string[];
-  /** The token may read Worker domains ("Find the Worker", scope granted) */
-  find?: boolean;
-  /** The token came from "Find the Worker" (scope granted or not) */
-  looked?: boolean;
-}
-
-const WORKER_CODES = new Set<CfResultCode>(["worker_domain", "worker_bare"]);
-/** /check: at most one look at Cloudflare per state this often */
-const CHECK_EVERY_MS = 2000;
-
-function workerHelp(d: RetryData): WorkerHelp {
-  const locked = d.locked || [];
-  const groups = new Map<string, string[]>();
-  for (const w of d.workers || []) {
-    if (!locked.includes(w.hostname) || !WORKER_NAME_RE.test(w.service)) continue;
-    const list = groups.get(w.service) || [];
-    if (!list.includes(w.hostname)) list.push(w.hostname);
-    groups.set(w.service, list);
-  }
-  const account = d.accountId && ACCOUNT_RE.test(d.accountId) ? d.accountId : undefined;
-  return {
-    workers: [...groups].map(([service, hostnames]) => ({ service, hostnames, url: account ? workerDomainsUrl(account, service) : workersHomeUrl() })),
-    workersUrl: workersHomeUrl(account),
-    canFind: !d.looked,
-    watch: (d.watch || []).some((n) => locked.includes(n)),
-  };
 }
 
 type Ctx = Pick<StateRow, "user_id" | "company_id" | "app_name" | "env" | "hostname"> & {
   /** The deadline of the token's first wait: a question or a Try again
    *  never holds the token longer than 10 minutes in all */
   deadline?: string;
-  /** The token may read Worker domains ("Find the Worker", scope granted) */
-  find?: boolean;
-  /** The token came from "Find the Worker" (scope granted or not) */
-  looked?: boolean;
 };
 
 /** At confirm time, only the names this setup still uses: the founder may
@@ -1031,7 +837,6 @@ async function stillUsed(env: Env, setup: Setup, plan: Plan): Promise<Plan> {
     done: plan.done.filter(used),
     conflicts: plan.conflicts.filter((c) => used(c.name)),
     locked: (plan.locked || []).filter(used),
-    workers: (plan.workers || []).filter((w) => used(w.hostname)),
   };
 }
 
@@ -1063,14 +868,13 @@ async function proceed(env: Env, ctx: Ctx, token: string, opts: { plan?: Plan; m
     const setup = await setupOf(env, ctx);
     if (!setup) return { result: "expired" };
     let plan = opts.plan ? await stillUsed(env, setup, opts.plan) : undefined;
-    const flags = { find: !!ctx.find, looked: !!ctx.looked };
     if (!plan) {
       // The bare domain only when it's ours to point (added for this address)
-      const p = await planRecords(env, token, setup, !!setup.row && !!(await getAlias(env.DB, setup.row.hostname)), !!ctx.find);
+      const p = await planRecords(env, token, setup, !!setup.row && !!(await getAlias(env.DB, setup.row.hostname)));
       // Cloudflare refused to show the zone or its records: its own words,
       // and Try again with the same token (a zone problem needs a new sign-in)
       if (!p.ok && p.code === "failed") {
-        const state = await wait("retry", { result: "failed", error: p.error || null, locked: [], ...flags } satisfies RetryData);
+        const state = await wait("retry", { result: "failed", error: p.error || null, locked: [] } satisfies RetryData);
         return { result: "failed", state, error: p.error };
       }
       if (!p.ok) return { result: p.code };
@@ -1078,24 +882,14 @@ async function proceed(env: Env, ctx: Ctx, token: string, opts: { plan?: Plan; m
     }
     const applied = await applyPlan(env, token, setup, plan, opts.mode);
     // Ask first. The token waits (encrypted) for at most 10 minutes.
-    if (applied.code === "replace") return { result: "replace", state: await wait("replace", { ...plan, ...flags }) };
+    if (applied.code === "replace") return { result: "replace", state: await wait("replace", plan) };
     // Email on this domain waiting for its records: the same sign-in adds
     // them (not when Cloudflare refused or the token stopped working)
     const mail = MAIL_SKIP.has(applied.code) ? undefined : await mailToo(env, token, ctx.company_id, plan.zone);
     if (RETRYABLE.has(applied.code)) {
-      const data: RetryData = {
-        result: applied.code,
-        error: applied.error || null,
-        name: applied.name,
-        locked: applied.locked,
-        zoneId: plan.zoneId,
-        accountId: plan.accountId,
-        workers: (plan.workers || []).filter((w) => applied.locked.includes(w.hostname)),
-        watch: (plan.locked || []).filter((n) => applied.locked.includes(n)),
-        ...flags,
-      };
+      const data: RetryData = { result: applied.code, error: applied.error || null, name: applied.name, locked: applied.locked };
       const state = await wait("retry", data);
-      return { result: applied.code, state, error: applied.error, locked: applied.locked, name: applied.name, mail, ...(WORKER_CODES.has(applied.code) ? { help: workerHelp(data) } : {}) };
+      return { result: applied.code, state, error: applied.error, locked: applied.locked, name: applied.name, mail };
     }
     return { result: applied.code, mail };
   } finally {
@@ -1137,7 +931,6 @@ export async function pendingInfo(
   result?: CfResultCode;
   error?: string | null;
   name?: string;
-  help?: WorkerHelp;
 } | null> {
   const st = (await peekState(env, state, "replace", userId)) || (await peekState(env, state, "retry", userId));
   if (!st) return null;
@@ -1162,7 +955,6 @@ export async function pendingInfo(
       result,
       error: d.error ? cleanCfMessage(d.error) : null,
       name: typeof d.name === "string" ? d.name : undefined,
-      ...(WORKER_CODES.has(result) ? { help: workerHelp(d) } : {}),
     };
   } catch {
     return null;
@@ -1173,53 +965,6 @@ export async function pendingInfo(
  *  (owner, active company of a subscriber, the button shown to them)? The
  *  routes check it again for a waiting question, as start does. */
 export type CfAllowed = (companyId: string) => Promise<boolean>;
-
-/** GET /api/domains/cloudflare/check?state=: while the founder removes
- *  names from their Worker, which of the watched names are still attached.
- *  Light and read only: the state is not used up, and with the waiting
- *  token we only read the DNS records at those names in the zone that was
- *  proven when the state was made. `expired`: the state or token is gone,
- *  or the founder isn't allowed anymore (Try again then starts a new
- *  sign-in). `watch: false`: nothing to watch (Try again by hand). */
-export async function checkWorker(
-  env: Env,
-  userId: string,
-  state: string,
-  allowed: CfAllowed
-): Promise<{ attached: string[]; free: string[]; watch: boolean; expired?: boolean; error?: string }> {
-  const expired = { attached: [], free: [], watch: false, expired: true };
-  const st = await peekState(env, state, "retry", userId);
-  if (!st) return expired;
-  const d = retryData(st);
-  if (!d) return expired;
-  const names = (d.watch || []).filter((n) => (d.locked || []).includes(n));
-  if (!d.zoneId || !names.length) return { attached: [], free: [], watch: false };
-  if (!(await allowed(st.company_id))) return expired;
-  const token = st.token_enc ? await decryptToken(env, st.token_enc) : null;
-  if (!token) return expired;
-  // At most one look per state every 2 s (the page waits 3 s or more), so
-  // a loop or a script can't spend the founder's Cloudflare rate limit.
-  // Claimed atomically in the row: a second request in the window gets
-  // "too soon" and reads nothing.
-  const now = Date.now();
-  const claim = await env.DB.prepare(
-    `UPDATE domain_oauth_state SET data = json_set(data, '$.checkedAt', ?) WHERE id = ? AND purpose = 'retry' AND json_valid(data) AND COALESCE(json_extract(data, '$.checkedAt'), 0) <= ?`
-  )
-    .bind(now, await sha256(state), now - CHECK_EVERY_MS)
-    .run();
-  if (!claim.meta?.changes) return { attached: names, free: [], watch: true, error: "too_soon" };
-  const attached: string[] = [];
-  const free: string[] = [];
-  for (const name of names) {
-    const recs = await cfApi<DnsRecord[]>(token, "GET", `/zones/${encodeURIComponent(d.zoneId)}/dns_records?name=${encodeURIComponent(name)}&per_page=50`);
-    if (!recs.ok && recs.status === 401) return expired;
-    // Couldn't look this time: still attached as far as we know
-    if (!recs.ok) return { attached: names, free: [], watch: true, error: cleanCfMessage(recs.message) };
-    if (recs.result.some((r) => String(r.name).toLowerCase() === name && isAddress(r) && isLockedRecord(r))) attached.push(name);
-    else free.push(name);
-  }
-  return { attached, free, watch: true };
-}
 
 /** A waiting state that may be answered: taken (single use), its token
  *  decrypted, and the founder still allowed. Otherwise the token is revoked. */
@@ -1242,7 +987,7 @@ async function takeWaiting(env: Env, userId: string, state: string, purpose: "re
 export async function confirmReplace(env: Env, userId: string, state: string, replace: boolean, allowed: CfAllowed): Promise<CfOutcome> {
   const w = await takeWaiting(env, userId, state, "replace", allowed);
   if (!w) return { result: "expired" };
-  let plan: (Plan & { find?: boolean; looked?: boolean }) | null = null;
+  let plan: Plan | null = null;
   try {
     plan = JSON.parse(w.st.data || "");
   } catch {}
@@ -1250,11 +995,11 @@ export async function confirmReplace(env: Env, userId: string, state: string, re
     await revokeToken(env, w.token);
     return { result: "failed" };
   }
-  return proceed(env, { ...w.st, deadline: w.st.expires_at, find: plan.find === true, looked: plan.looked === true }, w.token, { plan, mode: replace ? "replace" : "keep" });
+  return proceed(env, { ...w.st, deadline: w.st.expires_at }, w.token, { plan, mode: replace ? "replace" : "keep" });
 }
 
 /** POST /api/domains/cloudflare/retry {state}: "Try again" after Cloudflare
- *  refused (or once a Worker let go of the names), with the waiting token
+ *  refused (or once the founder removed a Worker's custom domain), with the waiting token
  *  (no new sign-in), within the 10 minutes of the first wait. Looks at the
  *  records afresh, so what the founder changed in Cloudflare counts.
  *  "expired": the token is gone or no longer works; the page then starts a
@@ -1262,15 +1007,5 @@ export async function confirmReplace(env: Env, userId: string, state: string, re
 export async function retryConnect(env: Env, userId: string, state: string, allowed: CfAllowed): Promise<CfOutcome> {
   const w = await takeWaiting(env, userId, state, "retry", allowed);
   if (!w) return { result: "expired" };
-  const d = retryData(w.st) || {};
-  return proceed(env, { ...w.st, deadline: w.st.expires_at, find: d.find === true, looked: d.looked === true }, w.token, { mode: "ask" });
-}
-
-/** The waiting "retry" state (this founder's) is used up and its token
- *  revoked: once "Find the Worker" has a working new sign-in, or when the
- *  domain is gone. */
-async function dropWaiting(env: Env, userId: string, state: string): Promise<void> {
-  const st = await takeState(env, state, "retry", userId);
-  const token = st?.token_enc ? await decryptToken(env, st.token_enc) : null;
-  if (token) await revokeToken(env, token);
+  return proceed(env, { ...w.st, deadline: w.st.expires_at }, w.token, { mode: "ask" });
 }

@@ -1,6 +1,6 @@
 import type { Env } from "./types";
 import { subscriptionStats } from "./stripe";
-import { customerCompanyFilter, notEvalUser } from "./evals";
+import { notEvalCompany, notEvalUser } from "./evals";
 import { sendOwnerEmail } from "./owner-alert";
 import { mailDomainCount, MAIL_DOMAIN_WARN_AT } from "./mail-domain";
 
@@ -10,14 +10,14 @@ import { mailDomainCount, MAIL_DOMAIN_WARN_AT } from "./mail-domain";
 // Emails go to ADMIN_EMAILS through Resend (owner-alert.ts).
 
 const DAY = 24 * 3600 * 1000;
-const usd = (n: number | null | undefined) => "$" + (n ?? 0).toFixed(2);
+export const usd = (n: number | null | undefined) => "$" + (n ?? 0).toFixed(2);
 const pct = (n: number) => (isFinite(n) ? Math.round(n * 100) + "%" : "–");
 
 /** Customers' numbers leave out eval companies and eval users (evals.ts).
  *  admin_cost: AI runs from the admin API and everything eval companies
  *  cost (money spent, so it counts in the margin). */
 export async function windowStats(env: Pick<Env, "DB">, sinceIso: string) {
-  const customer = (await customerCompanyFilter(env.DB))("company_id");
+  const customer = notEvalCompany("company_id");
   return env.DB.prepare(
     `SELECT
        (SELECT COALESCE(SUM(amount_usd), 0) FROM revenue_event WHERE created_at >= ?1) AS revenue,
@@ -82,7 +82,7 @@ export async function checkHealth(env: Env): Promise<void> {
   const s = await env.DB.prepare(
     `SELECT COALESCE(SUM(CASE WHEN kind IN ('task','chat') THEN 1 END), 0) ok,
             COALESCE(SUM(CASE WHEN kind IN ('task_failed','chat_failed') THEN 1 END), 0) failed
-       FROM usage_event WHERE created_at >= ? AND estimated = 0 AND ${(await customerCompanyFilter(env.DB))("company_id")}`
+       FROM usage_event WHERE created_at >= ? AND estimated = 0 AND ${notEvalCompany("company_id")}`
   )
     .bind(since)
     .first<any>();

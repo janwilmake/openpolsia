@@ -38,7 +38,8 @@
 // stored here can come from a visitor (paths, referrers): escape it when
 // rendering, and wrap it as untrusted for the AI.
 //
-// This file has no imports, so scripts/analytics-test.ts can run it in Node.
+// Its only import (encode.ts) has none, so scripts/analytics-test.ts can run it in Node.
+import { sha256Hex } from "./encode";
 
 export const DAILY_RETENTION_DAYS = 90;
 /** Distinct keys per app, env, day and kind (sources, pages, ...) */
@@ -340,9 +341,7 @@ export async function visitorHash(request: Request, companyId: string, pepper: s
   const ip = request.headers.get("cf-connecting-ip") || "";
   const ua = request.headers.get("user-agent") || "";
   const day = new Date().toISOString().slice(0, 10);
-  const data = new TextEncoder().encode(`${pepper}|${companyId}|${day}|${ip}|${ua}`);
-  const digest = await crypto.subtle.digest("SHA-256", data);
-  return [...new Uint8Array(digest)].slice(0, 16).map((b) => b.toString(16).padStart(2, "0")).join("");
+  return (await sha256Hex(`${pepper}|${companyId}|${day}|${ip}|${ua}`)).slice(0, 32);
 }
 
 /** The headline numbers of one app's live version for the last `days` days

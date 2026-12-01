@@ -6,7 +6,7 @@
 // and inactive companies aren't. The webhook runs with a real Stripe
 // signature (stripe's test header helper) on Node's SQLite standing in for
 // D1 and a fake Durable Object namespace that records /wake.
-// Run: npm run check:plan-wake (scripts/check-plan-wake.mjs bundles it).
+// Run: npm run check:plan-wake (scripts/check.mjs bundles it).
 import assert from "node:assert/strict";
 import { DatabaseSync } from "node:sqlite";
 import Stripe from "stripe";

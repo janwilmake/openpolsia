@@ -3,13 +3,13 @@
 // worker's fetch handler, sandboxes with the AppGateway from the worker's
 // ctx.exports, RPC from the worker to Durable Objects (records, code, files,
 // reports), a class App on its own AppHost with env.OBJECTS (fetch, RPC,
-// WebSockets), alarms forwarded from the facet to its AppHost, and moving a
-// database out of the company DO. The company DO is stood in for by
+// WebSockets), alarms forwarded from the facet to its AppHost, and the
+// write guard in a class App's database. The company DO is stood in for by
 // EdgeDevDO: CompanyApps (apps.ts) on the DO's own SQLite with a paid plan,
 // no AI, no D1 tables. Run:
 //   npx wrangler dev -c scripts/app-edge-dev.wrangler.json --port 8798
 //   curl -s http://localhost:8798/__check | jq    (apps, objects, alarms)
-//   curl -s http://localhost:8798/__move | jq     (a database moved)
+//   curl -s http://localhost:8798/__guard | jq    (the write guard: a full company)
 //   curl -s http://localhost:8798/__budget | jq   (the monthly budget stops and resumes apps)
 //   curl -s http://localhost:8798/__usage | jq    (what was metered this month)
 //   curl -s http://localhost:8798/__signal | jq   (a class App: visitor, AI's curl, previews; all 200)
@@ -32,7 +32,7 @@ export { AppHost, AppObjects } from "../src/app-host";
 
 const COMPANY = "devco";
 
-const LEGACY_APP = `import { DurableObject } from "cloudflare:workers";
+const GUARD_APP = `import { DurableObject } from "cloudflare:workers";
 export class App extends DurableObject {
   async fetch(request) {
     const sql = this.ctx.storage.sql;
@@ -227,43 +227,27 @@ export class EdgeDevDO extends DurableObject<Env> {
       this.failCodeOnce = true;
       return Response.json({ deployed: out.error || "ok" });
     }
-    // Moving a database out of this DO, on real facets: an app whose
-    // database is still a facet here gets rows and key-value pairs, then
-    // moves to its AppHost (app-db-move.ts)
-    if (url.pathname === "/move-check") {
-      const apps = this.apps as any;
+    // The write guard in a class App's database, on its AppHost
+    if (url.pathname === "/guard-check") {
       const sql = this.ctx.storage.sql;
-      sql.exec("DELETE FROM document WHERE title = 'apps/legacy/index.js'");
-      sql.exec("INSERT INTO document (id, title, content, created_at) VALUES (?, 'apps/legacy/index.js', ?, ?)", "l" + Date.now(), LEGACY_APP, new Date().toISOString());
-      const dep = await this.apps.deploy({ name: "legacy", goLive: true }, SLUG);
-      sql.exec("UPDATE app SET db_home_production = NULL WHERE name = 'legacy'");
-      this.apps.recordsChanged();
-      const a = apps.app("legacy");
-      const v = apps.version(a.production_version);
+      sql.exec("DELETE FROM document WHERE title = 'apps/guard/index.js'");
+      sql.exec("INSERT INTO document (id, title, content, created_at) VALUES (?, 'apps/guard/index.js', ?, ?)", "g" + Date.now(), GUARD_APP, new Date().toISOString());
+      const dep = await this.apps.deploy({ name: "guard", goLive: true }, SLUG);
       const seeded = [];
-      for (let i = 0; i < 3; i++) seeded.push(await (await apps.legacyFetch(a, "production", v, new Request("https://legacy/add", { method: "POST" }))).text());
-      seeded.push(await (await apps.legacyFetch(a, "production", v, new Request("https://legacy/seed"))).text());
-      const moved = await this.apps.moveLater("legacy", "production", true);
-      // The retired old facet is frozen: a request to it is refused
-      const retired = (await apps.legacyFetch(apps.app("legacy"), "production", v, new Request("https://legacy/", { method: "POST" }))).status;
-      const q = await this.apps.queryDb({ name: "legacy", env: "production", sql: "SELECT COUNT(*) AS n FROM items" });
-      const after = await (await this.apps.serve("legacy", "production", new Request("https://legacy/kv"))).response.text();
-      const types = await (await this.apps.serve("legacy", "production", new Request("https://legacy/types"))).response.text();
-      // Back to the old facet, then out again
-      const backOut = this.apps.moveBack("legacy", "production");
-      const back = "error" in backOut ? backOut : await backOut;
-      const typesBack = await (await this.apps.serve("legacy", "production", new Request("https://legacy/types"))).response.text();
-      const again = await this.apps.moveLater("legacy", "production", true);
-      // The write guard in the facet: the company "full", a write refused, a read fine
-      this.apps.noteObjectSize("legacy", "production", "App", "main", 60 * 1024 ** 3);
-      const fullWrite = (await this.apps.serve("legacy", "production", new Request("https://legacy/", { method: "POST" }))).response.status;
+      for (let i = 0; i < 3; i++) seeded.push(await (await this.apps.serve("guard", "production", new Request("https://guard/add", { method: "POST" }))).response.text());
+      seeded.push(await (await this.apps.serve("guard", "production", new Request("https://guard/seed"))).response.text());
+      const q = await this.apps.queryDb({ name: "guard", env: "production", sql: "SELECT COUNT(*) AS n FROM items" });
+      const types = await (await this.apps.serve("guard", "production", new Request("https://guard/types"))).response.text();
+      // The company "full": a write refused, a read fine
+      this.apps.noteObjectSize("guard", "production", "App", "main", 60 * 1024 ** 3);
+      const fullWrite = (await this.apps.serve("guard", "production", new Request("https://guard/", { method: "POST" }))).response.status;
       const sneaky: Record<string, number> = {};
-      for (const p of ["/proto-write", "/multi", "/txn", "/pragma"]) sneaky[p] = (await this.apps.serve("legacy", "production", new Request("https://legacy" + p))).response.status;
-      const fullRead = (await this.apps.serve("legacy", "production", new Request("https://legacy/types"))).response.status;
-      this.apps.noteObjectSize("legacy", "production", "App", "main", 16384);
-      const okWrite = (await this.apps.serve("legacy", "production", new Request("https://legacy/", { method: "POST" }))).response.status;
-      const okProto = (await this.apps.serve("legacy", "production", new Request("https://legacy/proto-write"))).response.status;
-      return Response.json({ deployed: dep.error || "ok", seeded, moved, retired, rows: q.rows, after, types, back, typesBack, again, fullWrite, sneaky, fullRead, okWrite, okProto, log: this.apps.moveLog(4) });
+      for (const p of ["/proto-write", "/multi", "/txn", "/pragma"]) sneaky[p] = (await this.apps.serve("guard", "production", new Request("https://guard" + p))).response.status;
+      const fullRead = (await this.apps.serve("guard", "production", new Request("https://guard/types"))).response.status;
+      this.apps.noteObjectSize("guard", "production", "App", "main", 16384);
+      const okWrite = (await this.apps.serve("guard", "production", new Request("https://guard/", { method: "POST" }))).response.status;
+      const okProto = (await this.apps.serve("guard", "production", new Request("https://guard/proto-write"))).response.status;
+      return Response.json({ deployed: dep.error || "ok", seeded, rows: q.rows, types, fullWrite, sneaky, fullRead, okWrite, okProto });
     }
     // The AI's curl to its own app (bash-routes.ts ownApp): the guarded
     // fetch (its request carries an AbortSignal for its timeout), the app
@@ -333,7 +317,7 @@ export default {
     const url = new URL(request.url);
     const stub = env.COMPANY_DO.get(env.COMPANY_DO.idFromName(COMPANY));
     const target = (app: string): AppTarget => ({ companyId: COMPANY, slug: SLUG, app, env: "production", via: app === "site" ? "subdomain" : "app-host" });
-    if (url.pathname === "/__move") return stub.fetch("https://do/move-check");
+    if (url.pathname === "/__guard") return stub.fetch("https://do/guard-check");
     if (url.pathname === "/__check") {
       const setup = await (await stub.fetch("https://do/setup")).json();
       const visit = async (app: string, path: string) => {

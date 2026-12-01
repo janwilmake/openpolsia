@@ -68,29 +68,6 @@ export async function createCheckoutSession(
   return session.url!;
 }
 
-export async function createTaskPurchaseSession(
-  env: Env,
-  customerId: string,
-  quantity: number,
-  returnUrl: string
-): Promise<string> {
-  const stripe = getStripe(env);
-  const session = await stripe.checkout.sessions.create({
-    customer: customerId,
-    mode: "payment",
-    line_items: [
-      {
-        price: env.STRIPE_PRICE_TASK,
-        quantity,
-      },
-    ],
-    metadata: { type: "task_credits", quantity: String(quantity) },
-    success_url: `${returnUrl}?billing=tasks-success`,
-    cancel_url: `${returnUrl}?billing=cancelled`,
-  });
-  return session.url!;
-}
-
 export async function createPortalSession(
   env: Env,
   customerId: string,
@@ -203,37 +180,6 @@ export async function handleWebhook(
             // The plan's companies become active (oldest first), and every
             // active company hears that the plan is on (paused app crons)
             await planActive(env, billing.user_id, quantity);
-          }
-        }
-      } else if (session.mode === "payment") {
-        // Task credit purchase
-        const quantity = parseInt(session.metadata?.quantity || "0", 10);
-        const customerId =
-          typeof session.customer === "string"
-            ? session.customer
-            : session.customer?.id;
-
-        if (customerId && quantity > 0) {
-          const billing = await env.DB.prepare(
-            `SELECT user_id FROM user_billing WHERE stripe_customer_id = ?`
-          )
-            .bind(customerId)
-            .first<{ user_id: string }>();
-
-          if (billing) {
-            await env.DB.prepare(
-              `UPDATE user_billing SET task_credits = task_credits + ? WHERE user_id = ?`
-            )
-              .bind(quantity, billing.user_id)
-              .run();
-            await recordRevenue(env.DB, {
-              id: session.id,
-              createdAt: new Date(event.created * 1000).toISOString(),
-              userId: billing.user_id,
-              stripeCustomerId: customerId,
-              amountUsd: (session.amount_total ?? 0) / 100,
-              kind: "task_credits"
-            });
           }
         }
       }

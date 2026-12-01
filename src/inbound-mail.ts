@@ -47,6 +47,7 @@
 // webhook answers 5xx, so Resend tries again.
 
 import type { Env, Company } from "./types";
+import { timingSafeEqual } from "./encode";
 import { isAutomatedEmail } from "./cards";
 import { addressIn, decodeMimeWords } from "./mail";
 import { isCompanyInactive } from "./plan";
@@ -412,14 +413,6 @@ function b64(bytes: Uint8Array): string {
   return btoa(String.fromCharCode(...bytes));
 }
 
-/** Equal strings, in time that doesn't depend on where they differ. */
-function sameString(a: string, b: string): boolean {
-  if (a.length !== b.length) return false;
-  let d = 0;
-  for (let i = 0; i < a.length; i++) d |= a.charCodeAt(i) ^ b.charCodeAt(i);
-  return d === 0;
-}
-
 /** Resend's (Svix) webhook signature: HMAC-SHA256 over "id.timestamp.body"
  *  with the base64 key after "whsec_", base64, in svix-signature as one or
  *  more space-separated "v1,<signature>". The timestamp (seconds) must be
@@ -443,7 +436,7 @@ export async function verifyWebhookSignature(secret: string, headers: HeaderGett
   return sig
     .split(" ")
     .map((p) => p.split(","))
-    .some(([v, s]) => v === "v1" && !!s && sameString(s, expected));
+    .some(([v, s]) => v === "v1" && !!s && timingSafeEqual(s, expected));
 }
 
 /** A received email as Resend's receiving API returns it (the fields we use). */

@@ -1,5 +1,5 @@
 // Checks for running the company AI from the admin API (no Cloudflare, no
-// AI provider): node scripts/check-admin-run.mjs
+// AI provider): node scripts/check.mjs admin-run
 // - the read scope (admin_read): the exact tool list, and none of the tools
 //   that write, send, deploy, delete or make cards; every tool is classified,
 //   so a new tool must be put on one side; testApp only GET/HEAD there
@@ -88,7 +88,7 @@ function d1(db: DatabaseSync): D1Database {
 }
 
 /** The D1 tables these checks touch. */
-function mainDb(migrated = true) {
+function mainDb() {
   const db = new DatabaseSync(":memory:");
   db.exec(`
     CREATE TABLE "user" (id TEXT PRIMARY KEY, name TEXT NOT NULL, email TEXT NOT NULL UNIQUE, emailVerified INTEGER NOT NULL DEFAULT 0, image TEXT, createdAt TEXT NOT NULL, updatedAt TEXT NOT NULL);
@@ -101,7 +101,7 @@ function mainDb(migrated = true) {
     CREATE TABLE admin_token (id TEXT PRIMARY KEY, token_hash TEXT NOT NULL UNIQUE, user_id TEXT NOT NULL, created_at TEXT NOT NULL, expires_at TEXT NOT NULL);
     CREATE TABLE admin_audit (id INTEGER PRIMARY KEY AUTOINCREMENT, at TEXT NOT NULL, actor TEXT NOT NULL, method TEXT NOT NULL, path TEXT NOT NULL, company_id TEXT);
   `);
-  if (migrated) db.exec(readFileSync(join(ROOT, "migrations/0025_admin_runs.sql"), "utf8"));
+  db.exec(readFileSync(join(ROOT, "migrations/0025_admin_runs.sql"), "utf8"));
   return db;
 }
 
@@ -480,31 +480,6 @@ async function main() {
   ok(del.status === 200 && (main.prepare(`SELECT COUNT(*) AS n FROM "company" WHERE id = ?`).get(made.data.id) as any).n === 0, "DELETE removes an eval company");
   ok((main.prepare(`SELECT deleted_at FROM eval_company WHERE id = ?`).get(made.data.id) as any).deleted_at, "the eval_company row stays (marked deleted)");
   ok((await call("DELETE", `/admin/api/eval/company/${made.data.id}`)).status === 404, "deleting it again: not found");
-
-  // ---------- Deployed before migration 0025 ----------
-  console.log("before migration 0025");
-  const pre = mainDb(false);
-  const preDB = d1(pre);
-  pre.prepare(`INSERT INTO admin_token (id, token_hash, user_id, created_at, expires_at) VALUES ('tk1', ?, 'admin1', '2026-11-01', '2999-01-01')`).run(await sha256hex(TOKEN));
-  pre.prepare(`INSERT INTO "user" (id, name, email, createdAt, updatedAt) VALUES ('u1', 'Founder', 'founder@example.com', '2026-11-01', '2026-11-01')`).run();
-  pre.prepare(`INSERT INTO "company" (id, user_id, name, slug, created_at) VALUES ('co1', 'u1', 'Acme Kites', 'acme', '2026-11-01')`).run();
-  pre.prepare(`INSERT INTO usage_event (id, created_at, company_id, kind, cost_usd) VALUES ('p1', ?, 'co1', 'chat', 1.5)`).run(new Date().toISOString());
-  const preEnv = { ...env, DB: preDB };
-  const preCall = async (method: string, path: string, body?: unknown) => {
-    const url = new URL("https://openpolsia.com" + path);
-    const headers: Record<string, string> = { authorization: `Bearer ${TOKEN}` };
-    if (method !== "GET") headers["content-type"] = "application/json";
-    const res = (await handleAdmin(new Request(url, { method, headers, body: method === "GET" ? undefined : JSON.stringify(body ?? {}) }), preEnv, auth, url))!;
-    return { status: res.status, data: (await res.json().catch(() => null)) as any };
-  };
-  const preChat = await preCall("POST", "/admin/api/company/acme/chat", { message: "Hello" });
-  ok(preChat.status === 200, "admin calls work without admin_audit.detail", preChat);
-  ok((pre.prepare("SELECT COUNT(*) AS n FROM admin_audit WHERE path LIKE '%/chat'").get() as any).n === 1, "... and are still in the audit log (without the detail)");
-  ok((await preCall("GET", "/admin/api/companies")).status === 200, "the company list works without eval_company");
-  ok((await preCall("POST", "/admin/api/eval/company", { name: "x", tier: "free" })).status === 503, "eval companies answer 503 until the migration");
-  const preWin = (await windowStats({ DB: preDB } as any, new Date(Date.now() - 3600_000).toISOString())) as any;
-  ok(preWin.ai_cost === 1.5, "daily report numbers work without eval_company (nothing left out)", preWin);
-  ok(Array.isArray((await taskOutcomes(preDB)).tasks), "task outcomes work without eval_company");
 
   // ---------- Metrics leave eval companies out ----------
   console.log("metrics");

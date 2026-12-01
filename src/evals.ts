@@ -58,28 +58,6 @@ export function evalDocuments(v: unknown): { list: { title: string; content: str
   return { list };
 }
 
-/** Whether eval_company exists yet (migration 0025): checked once per
- *  isolate (again after a minute while it doesn't), so a deploy before the
- *  migration keeps the metrics, the daily report and the health check
- *  working (there are no eval companies then anyway). */
-const evalTable = new WeakMap<object, { ok: boolean; at: number }>();
-export async function hasEvalTable(db: D1Database): Promise<boolean> {
-  const known = evalTable.get(db);
-  if (known && (known.ok || Date.now() - known.at < 60_000)) return known.ok;
-  let ok = false;
-  try {
-    await db.prepare("SELECT 1 FROM eval_company LIMIT 1").first();
-    ok = true;
-  } catch {}
-  evalTable.set(db, { ok, at: Date.now() });
-  return ok;
-}
-
-/** notEvalCompany when eval_company exists, else always true ("1"). */
-export async function customerCompanyFilter(db: D1Database): Promise<(col: string) => string> {
-  return (await hasEvalTable(db)) ? notEvalCompany : () => "1";
-}
-
 /** Usage kinds of AI runs started from the admin API (chat turns and tasks
  *  on any company): never charged to the founder, and kept out of the
  *  customers' chat and task numbers. */

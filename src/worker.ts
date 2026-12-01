@@ -1,6 +1,6 @@
 import { createAuth } from "./auth";
 import { getPlan, isInactive, activateCompany, syncActiveCompanies, setPreferredActivation, nextSwitchAt, NEW_COMPANY_ACTIVE_SQL } from "./plan";
-import { type Env, type Company } from "./types";
+import { TASK_CREDITS, type Env, type Company } from "./types";
 import { dashboardHTML } from "./pages/dashboard";
 import { documentsPageHTML } from "./pages/documents";
 import { tasksPageHTML } from "./pages/tasks";
@@ -8,7 +8,6 @@ import { emailsPageHTML } from "./pages/emails";
 import {
   createOrGetCustomer,
   createCheckoutSession,
-  createTaskPurchaseSession,
   createPortalSession,
   updateSubscriptionQuantity,
   handleWebhook,
@@ -81,9 +80,9 @@ export type { Env } from "./types";
 
 /** The company's custom domains for the dashboard cards (as stored, one
  *  line each: see domainSummary in domain-setup.ts), one list with app and
- *  env, and whether "Connect with Cloudflare" may be shown to this founder.
+ *  env, and whether "Connect with Cloudflare" may be shown.
  *  The whole setup is on the domain page (/dashboard/:id/domain?app=). */
-async function dashboardDomains(env: Env, companyId: string, userEmail: string | null | undefined, waitUntil?: (p: Promise<unknown>) => void) {
+async function dashboardDomains(env: Env, companyId: string, waitUntil?: (p: Promise<unknown>) => void) {
   // The Payments section (payments-panel.ts), when payments are set up
   // here: charges read from Stripe for a mode whose events may not arrive,
   // waited for at most 1.5 s (the rest lands for the next refresh)
@@ -91,7 +90,7 @@ async function dashboardDomains(env: Env, companyId: string, userEmail: string |
     storedDomainSummaries(env.DB, companyId).catch(() => []),
     env.STRIPE_TEST_SECRET_KEY ? paymentsSummary(env, companyId, { fromStripe: true, waitMs: 1_500, waitUntil }).catch(() => null) : Promise.resolve(null)
   ]);
-  return { customDomains, domainCloudflare: cloudflareConnectAvailable(env, userEmail), payments };
+  return { customDomains, domainCloudflare: cloudflareConnectAvailable(env), payments };
 }
 
 function generateId() {
@@ -383,14 +382,6 @@ export default {
         return Response.json({ url: checkoutUrl });
       }
 
-      if (url.pathname === "/api/billing/buy-tasks" && request.method === "POST") {
-        const body = await request.json<{ quantity?: number }>();
-        const quantity = body.quantity || 10;
-        const customerId = await createOrGetCustomer(env, session.user.id, session.user.email);
-        const checkoutUrl = await createTaskPurchaseSession(env, customerId, quantity, returnUrl);
-        return Response.json({ url: checkoutUrl });
-      }
-
       if (url.pathname === "/api/billing/portal" && request.method === "POST") {
         const customerId = await createOrGetCustomer(env, session.user.id, session.user.email);
         const portalUrl = await createPortalSession(env, customerId, returnUrl);
@@ -414,21 +405,6 @@ export default {
         }
         await syncActiveCompanies(env, session.user.id, quantity);
         return Response.json({ ok: true, quantity });
-      }
-
-      if (url.pathname === "/api/billing/status" && request.method === "GET") {
-        const billing = await env.DB.prepare(
-          `SELECT task_credits, tasks_used, subscription_status, subscribed_company_count FROM user_billing WHERE user_id = ?`
-        )
-          .bind(session.user.id)
-          .first<{ task_credits: number; tasks_used: number; subscription_status: string; subscribed_company_count: number }>();
-
-        return Response.json({
-          hasActiveSubscription: billing?.subscription_status === "active",
-          taskCredits: billing?.task_credits ?? 50,
-          tasksUsed: billing?.tasks_used ?? 0,
-          subscribedCompanyCount: billing?.subscribed_company_count ?? 0,
-        });
       }
 
       return new Response("Not found", { status: 404 });
@@ -732,7 +708,7 @@ export default {
       // as the server render has them
       if (doPath === "/data" && request.method === "GET" && doRes.ok) {
         const data = (await doRes.json()) as Record<string, unknown>;
-        Object.assign(data, await dashboardDomains(env, company.id, session.user.email, (p) => ctx.waitUntil(p)));
+        Object.assign(data, await dashboardDomains(env, company.id, (p) => ctx.waitUntil(p)));
         return Response.json(data);
       }
       return doRes;
@@ -812,7 +788,7 @@ export default {
         const res = await stub.fetch(new Request("https://do/data"));
         companyData = await res.json();
         // Custom domains as stored (the dashboard refreshes them from Cloudflare)
-        Object.assign(companyData as any, await dashboardDomains(env, selectedCompany.id, session.user.email, (p) => ctx.waitUntil(p)));
+        Object.assign(companyData as any, await dashboardDomains(env, selectedCompany.id, (p) => ctx.waitUntil(p)));
       }
 
       // Fetch billing status
@@ -824,7 +800,7 @@ export default {
 
       const billingData = {
         hasActiveSubscription: billing?.subscription_status === "active",
-        taskCredits: billing?.task_credits ?? 50,
+        taskCredits: billing?.task_credits ?? TASK_CREDITS,
         tasksUsed: billing?.tasks_used ?? 0,
         subscribedCompanyCount: billing?.subscribed_company_count ?? 0,
         paymentFailed: billing?.subscription_status === "past_due" || billing?.subscription_status === "unpaid",

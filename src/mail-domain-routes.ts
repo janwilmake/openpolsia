@@ -9,7 +9,7 @@
 // (domain-routes.ts). The section itself is on the domain page of the
 // website (pages/mail-panel.ts).
 
-import type { Env, Company } from "./types";
+import { noStoreJson as json, type Env, type Company } from "./types";
 import type { createAuth } from "./auth";
 import { getPlan, isInactive } from "./plan";
 import { cloudflareConnectAvailable, usesCloudflare } from "./domain-cloudflare";
@@ -17,7 +17,6 @@ import { checkMailDomain, createMailDomain, getMailDomain, removeMailDomain, set
 
 type Auth = ReturnType<typeof createAuth>;
 
-const json = (data: unknown, status = 200) => Response.json(data, { status, headers: { "Cache-Control": "no-store" } });
 
 const ROUTE_RE = /^\/api\/company\/([^/]+)\/mail-domain(?:\/(check|local-part))?$/;
 
@@ -48,7 +47,7 @@ export async function handleMailDomainRoutes(request: Request, env: Env, url: UR
     const r = await createMailDomain(env, company.id, { domain: body.domain, localPart: body.localPart });
     if (r.ok) return json({ ok: true });
     // Another company's unverified claim: proving the zone with Cloudflare takes it over
-    if (r.takeover && cloudflareConnectAvailable(env, session.user.email) && typeof body.domain === "string") {
+    if (r.takeover && cloudflareConnectAvailable(env) && typeof body.domain === "string") {
       const domain = body.domain.trim().toLowerCase().replace(/^www\./, "");
       if (await usesCloudflare(domain)) {
         const q = new URLSearchParams({ company: company.id, domain, local: typeof body.localPart === "string" ? body.localPart : "" });

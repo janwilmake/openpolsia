@@ -16,6 +16,7 @@
 // This file must not import apps.ts (apps.ts imports it).
 
 import { escapeHtml } from "./types";
+import { sha256Hex, timingSafeEqual } from "./encode";
 import { isImageTitle, imageBytes, imageBytesResponse } from "./images";
 import { LOG_HEADER, EXC_HEADER, DB_BYTES_HEADER, USAGE_HEADER, SIGNUP_HEADER, OP_HEADER, isPrivateFile } from "./app-runtime";
 import { parseLogHeader, decodeHeaderText, requestLogText, type AppLogLine } from "./app-logs";
@@ -240,10 +241,6 @@ export interface RecordVersion {
   kind: "static" | "worker";
   /** Exports class App: requests go to its object "main" (AppHost) */
   database: boolean;
-  /** class App: where its database is. "host": the AppHosts; "company" or
-   *  "moving": still in the company DO (app-db-move.ts), so requests go
-   *  there until the move is done */
-  home?: "host" | "company" | "moving";
   /** A worker: its AppHost key and incarnation (HostRef), and the Durable
    *  Object classes it exports (env.OBJECTS) */
   host?: { key: string; incarnation: string; classes: string[] };
@@ -402,18 +399,12 @@ export function visitorRequest(request: Request, url: string): Request {
 
 /** Two secrets are equal (both non-empty), compared in constant time. */
 export function sameSecret(given: string | null | undefined, expected: string | null | undefined): boolean {
-  if (!given || !expected) return false;
-  const a = new TextEncoder().encode(given);
-  const b = new TextEncoder().encode(expected);
-  let diff = a.length ^ b.length;
-  for (let i = 0; i < b.length; i++) diff |= (a[i] ?? 0) ^ b[i];
-  return diff === 0;
+  return !!given && !!expected && timingSafeEqual(given, expected);
 }
 
 /** A record's stamp: SHA-256 of its content, 32 hex characters. */
 export async function recordStamp(content: unknown): Promise<string> {
-  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(JSON.stringify(content)));
-  return [...new Uint8Array(digest)].slice(0, 16).map((b) => b.toString(16).padStart(2, "0")).join("");
+  return (await sha256Hex(JSON.stringify(content))).slice(0, 32);
 }
 
 /** Before an app is served to a visitor: a missing app or a preview without

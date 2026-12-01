@@ -4,7 +4,7 @@
 // escaping and Delete repository; also the admin API's write guard. Node's
 // built-in SQLite stands in for the Durable Object's and for D1; Artifacts
 // and the upstream Git server are fakes.
-// Run: npm run check:repos (scripts/check-repos.mjs bundles this).
+// Run: npm run check:repos (scripts/check.mjs bundles this).
 // The Documents list's repo links are checked in scripts/check-dashboard.mjs.
 import { DatabaseSync } from "node:sqlite";
 import assert from "node:assert/strict";

@@ -6,9 +6,9 @@
 //   "stripe": {"webhook": "/stripe/webhook", "events": ["checkout.session.completed"]}
 // and gets, as plain strings in its env (worker apps only):
 //   env.STRIPE_KEY             its own key: test mode in the preview; live in
-//                              production once live payments are on and the
-//                              founder onboarded (until then LIVE_OFF_KEY,
-//                              which the API answers with a clear error)
+//                              production once the founder onboarded (until
+//                              then LIVE_OFF_KEY, which the API answers with
+//                              a clear error)
 //   env.STRIPE_API_HOST        "stripe.openpolsia.com" (new Stripe(key, {host}))
 //   env.STRIPE_WEBHOOK_SECRET  with "webhook": the whsec_... its events are
 //                              signed with (stripe.webhooks.constructEvent)
@@ -25,7 +25,6 @@ import { seal, open } from "./secrets";
 import {
   STRIPE_API_HOST,
   LIVE_OFF_KEY,
-  liveEnabled,
   platformKey,
   getAccount,
   ensureTestAccount,
@@ -300,12 +299,11 @@ export class CompanyStripe {
 
   /** A key (and, with `whsec`, a signing secret) for this holder exists:
    *  made with the company's account in that mode (the test account is
-   *  made here too; a live one only by the founder's onboarding). Nothing
-   *  happens for live while live payments are off. */
+   *  made here too; a live one only by the founder's onboarding). */
   async ensure(holder: string, mode: StripeMode, whsec: boolean): Promise<void> {
     const have = this.row(holder);
     if (have && (!whsec || have.whsec_enc)) return;
-    if (mode === "live" && (!liveEnabled(this.o.env) || Date.now() < this.noLiveAccountUntil)) return;
+    if (mode === "live" && Date.now() < this.noLiveAccountUntil) return;
     const p = this.queue.then(() => this.make(holder, mode, whsec));
     this.queue = p.catch(() => {});
     return p;
@@ -361,7 +359,6 @@ export class CompanyStripe {
     if (!this.available()) return { error: "Payments aren't available on this server." };
     const holder = appHolder(app, env);
     const mode = modeOfEnv(env);
-    if (mode === "live" && !liveEnabled(this.o.env)) return {};
     const have = this.row(holder);
     if (have && (!settings.webhook || (have.whsec_enc && this.webhookReady.has(mode)))) return {};
     const failed = this.failedAt.get(holder);
@@ -416,11 +413,9 @@ export class CompanyStripe {
     return r ? (await this.values(r)).key : null;
   }
 
-  /** The AI's live key: made on first use once live payments are on and
-   *  the founder has a live account; none otherwise (also while live is
-   *  off, even if one was made before). */
+  /** The AI's live key: made on first use once the founder has a live
+   *  account; none otherwise. */
   async aiLiveKey(make: boolean): Promise<string | null> {
-    if (!liveEnabled(this.o.env)) return null;
     if (make && this.available()) {
       this.noLiveAccountUntil = 0;
       await this.ensure(AI_LIVE_HOLDER, "live", false);

@@ -6,12 +6,12 @@
 // refused; Bearer and Basic auth; the real stripe SDK against the API;
 // webhook signatures both ways with the real stripe package; routing of
 // events to the right company and app (preview for test, production for
-// live), replays, retries; live payments off; the reserved "stripe" label;
+// live), replays, retries; the marker key before onboarding; the reserved "stripe" label;
 // the AI's $STRIPE_KEY in bash; OpenPolsia's fee returned on refunds (through the
 // API, the webhook, charges read from Stripe, the admin route for past ones).
 // Stripe is faked (no network); Node's SQLite stands in for D1 and the
 // company DO; app code really runs (scripts/app-fakes.ts).
-// Run: npm run check:stripe (scripts/check-stripe.mjs bundles it).
+// Run: npm run check:stripe (scripts/check.mjs bundles it).
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -44,7 +44,6 @@ import {
   startLiveOnboarding,
   removeCompanyStripe,
   newApiKey,
-  sha256Hex,
   createDeliveries,
   ensureTestAccount,
   setAccountRetryMs,
@@ -54,6 +53,7 @@ import {
   checkConnectWebhooks,
   WEBHOOK_CHECK_EVERY_MS
 } from "../src/stripe-connect";
+import { sha256Hex } from "../src/encode";
 import { handleStripeApi, checkParams, isStripeApiUrl, STRIPE_PROXY_LIMITS } from "../src/stripe-proxy";
 import { AI_HOLDER, appHolder, parseStripeSettings } from "../src/stripe-apps";
 import { normalizeCurlArgs } from "../src/bash-sandbox";
@@ -1000,7 +1000,7 @@ await test("the test-event helper re-sends a recent test event to the preview (r
   assert.match(String((await c1.apps.stripeTestEvent({ app: "beta" }, "acme")).error), /No app named/);
 });
 
-await test("live payments off: production gets a marker key the API answers clearly; no live account, key or onboarding", async () => {
+await test("before the founder onboards: production gets a marker key the API answers clearly", async () => {
   const promoted = c1.apps.promote("shop", "acme");
   assert.equal(promoted.live, true);
   const prod = await appEnv(c1, "shop", "production");
@@ -1008,17 +1008,9 @@ await test("live payments off: production gets a marker key the API answers clea
   assert.equal(prod.whsec, null);
   const r = await api("GET", "/v1/products", { key: LIVE_OFF_KEY });
   assert.equal(r.status, 403);
-  assert.match(((await r.json()) as any).error.message, /coming soon/);
-  const onboarding = await startLiveOnboarding(env, "c1", { country: "NL", returnUrl: "https://openpolsia.com/x", refreshUrl: "https://openpolsia.com/x" });
-  assert.ok("error" in onboarding && /coming soon/.test(onboarding.error));
+  assert.match(((await r.json()) as any).error.message, /connects Stripe on the dashboard/);
   assert.equal(calls.filter((c) => c.headers.authorization === "Bearer sk_live_platform").length, 0, "nothing in live mode at Stripe");
   assert.equal(d1db.prepare("SELECT COUNT(*) AS n FROM stripe_key WHERE mode = 'live'").get()!.n, 0);
-  // A live key (made while live was on) stops working when it is off again
-  const live = newApiKey("live");
-  await registerKey(DB, { id: "lk", key: live, companyId: "c1", mode: "live", holder: "ai" });
-  const lr = await api("GET", "/v1/products", { key: live });
-  assert.equal(lr.status, 403);
-  await revokeKeys(DB, "c1", { id: "lk" });
 });
 
 await test("modes stay apart: a key's prefix must match its mode, and test clocks need a test key", async () => {
@@ -1029,59 +1021,54 @@ await test("modes stay apart: a key's prefix must match its mode, and test clock
 });
 
 await test("live payments on: onboarding (Express, Stripe carries losses), a live key for production, live events to production", async () => {
-  env.STRIPE_CONNECT_LIVE = "true";
-  try {
-    // Before onboarding: production still has no live key, and says so
-    let prod = await appEnv(c1, "shop", "production");
-    assert.equal(prod.key, LIVE_OFF_KEY);
-    assert.match(((await (await api("GET", "/v1/products", { key: LIVE_OFF_KEY })).json()) as any).error.message, /connects Stripe on the dashboard/);
-    assert.equal("error" in (await startLiveOnboarding(env, "c1", { returnUrl: "https://r", refreshUrl: "https://f" })), true, "a country is needed");
-    const ob = await startLiveOnboarding(env, "c1", { country: "nl", email: "founder@example.com", returnUrl: "https://r", refreshUrl: "https://f" });
-    assert.ok("url" in ob, JSON.stringify(ob));
-    const create = calls.find((c) => c.method === "POST" && c.path === "/v1/accounts" && c.headers.authorization === "Bearer sk_live_platform")!;
-    assert.equal(create.body.get("controller[losses][payments]"), "stripe");
-    assert.equal(create.body.get("controller[fees][payer]"), "application");
-    assert.equal(create.body.get("controller[stripe_dashboard][type]"), "express");
-    assert.equal(create.body.get("controller[requirement_collection]"), "stripe");
-    assert.equal(create.body.get("capabilities[card_payments][requested]"), "true");
-    assert.equal(create.body.get("country"), "NL");
-    assert.equal(create.body.get("business_profile[url]"), "https://acme.openpolsia.app");
-    const link = lastCall();
-    assert.equal(link.path, "/v1/account_links");
-    assert.equal(link.body.get("type"), "account_onboarding");
-    // Production's next request gets a live key (and the live webhook endpoint is made)
-    await new Promise((r) => setTimeout(r, 5));
-    (c1.apps as any).stripe.failedAt.clear();
-    (c1.apps as any).stripe.noLiveAccountUntil = 0;
-    prod = await appEnv(c1, "shop", "production");
-    assert.ok(prod.key!.startsWith("opsk_live_"), String(prod.key));
-    assert.match(prod.whsec!, /^whsec_/);
-    assert.notEqual(prod.whsec, shopWhsec);
-    const liveEp = endpoints.find((e) => e.mode === "live")!;
-    assert.equal(liveEp.url, "https://openpolsia.com/webhooks/stripe-connect/live");
-    const lr = await api("POST", "/v1/products", { key: prod.key!, body: "name=Live" });
-    assert.equal(lr.status, 200);
-    assert.equal(lastCall().headers.authorization, "Bearer sk_live_platform");
-    assert.equal(lastCall().headers["stripe-account"], acctOf("c1", "live"));
-    assert.equal((await api("POST", "/v1/test_helpers/test_clocks", { key: prod.key!, body: "" })).status, 403);
-    // A live event goes to production, not to the preview
-    const before = hooks().length;
-    await sendEvent("live", { id: "evt_l1", type: "checkout.session.completed", account: acctOf("c1", "live"), livemode: true });
-    const h = hooks().slice(before);
-    assert.equal(h.length, 1);
-    assert.equal(new URL(h[0].url).hostname, "shop--acme.openpolsia.app");
-    assert.equal((new Stripe("sk_test_x").webhooks.constructEvent(h[0].body, h[0].sig, prod.whsec!) as any).id, "evt_l1");
-    // ... and a test event still to the preview only
-    await sendEvent("test", { id: "evt_t9", type: "checkout.session.completed", account: acctOf("c1", "test"), livemode: false });
-    const h2 = hooks().slice(before + 1);
-    assert.equal(h2.length, 1);
-    assert.match(new URL(h2[0].url).hostname, /--preview-/);
-    // The test account's event can't come in on the live endpoint
-    assert.equal((await sendEvent("live", { id: "evt_x", type: "checkout.session.completed", account: acctOf("c1", "test"), livemode: true })).status, 200);
-    assert.equal(hooks().length, before + 2);
-  } finally {
-    env.STRIPE_CONNECT_LIVE = undefined;
-  }
+  // Before onboarding: production still has no live key, and says so
+  let prod = await appEnv(c1, "shop", "production");
+  assert.equal(prod.key, LIVE_OFF_KEY);
+  assert.match(((await (await api("GET", "/v1/products", { key: LIVE_OFF_KEY })).json()) as any).error.message, /connects Stripe on the dashboard/);
+  assert.equal("error" in (await startLiveOnboarding(env, "c1", { returnUrl: "https://r", refreshUrl: "https://f" })), true, "a country is needed");
+  const ob = await startLiveOnboarding(env, "c1", { country: "nl", email: "founder@example.com", returnUrl: "https://r", refreshUrl: "https://f" });
+  assert.ok("url" in ob, JSON.stringify(ob));
+  const create = calls.find((c) => c.method === "POST" && c.path === "/v1/accounts" && c.headers.authorization === "Bearer sk_live_platform")!;
+  assert.equal(create.body.get("controller[losses][payments]"), "stripe");
+  assert.equal(create.body.get("controller[fees][payer]"), "application");
+  assert.equal(create.body.get("controller[stripe_dashboard][type]"), "express");
+  assert.equal(create.body.get("controller[requirement_collection]"), "stripe");
+  assert.equal(create.body.get("capabilities[card_payments][requested]"), "true");
+  assert.equal(create.body.get("country"), "NL");
+  assert.equal(create.body.get("business_profile[url]"), "https://acme.openpolsia.app");
+  const link = lastCall();
+  assert.equal(link.path, "/v1/account_links");
+  assert.equal(link.body.get("type"), "account_onboarding");
+  // Production's next request gets a live key (and the live webhook endpoint is made)
+  await new Promise((r) => setTimeout(r, 5));
+  (c1.apps as any).stripe.failedAt.clear();
+  (c1.apps as any).stripe.noLiveAccountUntil = 0;
+  prod = await appEnv(c1, "shop", "production");
+  assert.ok(prod.key!.startsWith("opsk_live_"), String(prod.key));
+  assert.match(prod.whsec!, /^whsec_/);
+  assert.notEqual(prod.whsec, shopWhsec);
+  const liveEp = endpoints.find((e) => e.mode === "live")!;
+  assert.equal(liveEp.url, "https://openpolsia.com/webhooks/stripe-connect/live");
+  const lr = await api("POST", "/v1/products", { key: prod.key!, body: "name=Live" });
+  assert.equal(lr.status, 200);
+  assert.equal(lastCall().headers.authorization, "Bearer sk_live_platform");
+  assert.equal(lastCall().headers["stripe-account"], acctOf("c1", "live"));
+  assert.equal((await api("POST", "/v1/test_helpers/test_clocks", { key: prod.key!, body: "" })).status, 403);
+  // A live event goes to production, not to the preview
+  const before = hooks().length;
+  await sendEvent("live", { id: "evt_l1", type: "checkout.session.completed", account: acctOf("c1", "live"), livemode: true });
+  const h = hooks().slice(before);
+  assert.equal(h.length, 1);
+  assert.equal(new URL(h[0].url).hostname, "shop--acme.openpolsia.app");
+  assert.equal((new Stripe("sk_test_x").webhooks.constructEvent(h[0].body, h[0].sig, prod.whsec!) as any).id, "evt_l1");
+  // ... and a test event still to the preview only
+  await sendEvent("test", { id: "evt_t9", type: "checkout.session.completed", account: acctOf("c1", "test"), livemode: false });
+  const h2 = hooks().slice(before + 1);
+  assert.equal(h2.length, 1);
+  assert.match(new URL(h2[0].url).hostname, /--preview-/);
+  // The test account's event can't come in on the live endpoint
+  assert.equal((await sendEvent("live", { id: "evt_x", type: "checkout.session.completed", account: acctOf("c1", "test"), livemode: true })).status, 200);
+  assert.equal(hooks().length, before + 2);
 });
 
 await test("the AI's $STRIPE_KEY: a placeholder in bash, made on first use, sent only to stripe.openpolsia.com, masked", async () => {
@@ -1476,15 +1463,13 @@ await test("revenue per charge: captured only, refunds by the increase (any orde
   d1db.prepare("DELETE FROM stripe_charge WHERE charge_id = 'ch_4'").run();
   const html = paymentsHTML(await paymentsSummary(env, "c1"), "c1");
   assert.match(html, /Test mode<\/span><span>Ready/);
-  assert.match(html, /Live payments<\/span><span>Coming soon/);
   assert.match(html, /€44\.00 paid \(3\) · €12\.00 refunded · €10\.00 lost in disputes · €6\.40 OpenPolsia fee \(about 20%\) · <strong>€15\.60 for you<\/strong>/);
-  assert.ok(!html.includes("pay-country"), "no country while live payments are off");
 });
 
 await test("Payments panel: no country chosen beforehand, and the selector only when it matters", async () => {
   const base = await paymentsSummary(env, "c1");
   const view = (state: "none" | "setting_up" | "ready", detailsSubmitted = false, due: string[] = base.live.due) =>
-    paymentsHTML({ ...base, liveEnabled: true, live: { ...base.live, state, detailsSubmitted, due } }, "c1");
+    paymentsHTML({ ...base, live: { ...base.live, state, detailsSubmitted, due } }, "c1");
   const fresh = view("none");
   assert.match(fresh, /<select id="pay-country"[^>]*><option value="">Choose your country<\/option>/);
   assert.ok(!/selected/.test(fresh));
@@ -1502,7 +1487,7 @@ await test("Payments panel: no country chosen beforehand, and the selector only 
 await test("stripeStatus and the dashboard agree: taking payments, but Stripe needs details or payouts are paused", async () => {
   const base = await paymentsSummary(env, "c1");
   const at = (live: Partial<typeof base.live>) => {
-    const p = { ...base, liveEnabled: true, live: { ...base.live, state: "ready" as const, detailsSubmitted: true, payoutsEnabled: true, due: [] as string[], disabledReason: null, ...live } };
+    const p = { ...base, live: { ...base.live, state: "ready" as const, detailsSubmitted: true, payoutsEnabled: true, due: [] as string[], disabledReason: null, ...live } };
     return { html: paymentsHTML(p, "c1"), ai: liveModeText(p) };
   };
   const ok = at({});
@@ -1517,7 +1502,6 @@ await test("stripeStatus and the dashboard agree: taking payments, but Stripe ne
   assert.match(paused.ai, /^taking real payments, but payouts are paused \(requirements past due\)/);
   const both = at({ due: ["external_account"], payoutsEnabled: false });
   assert.ok(both.ai.includes("Stripe needs details: external_account") && both.ai.includes("payouts are paused") && both.ai.includes("adding the details above lifts it"), both.ai);
-  assert.match(liveModeText({ ...base, liveEnabled: false }), /coming soon/);
 });
 
 /** The AI's payment tools for c1, run as the model would. */
@@ -1530,41 +1514,33 @@ await test("stripeStatus: test and live state (a row behind Stripe is read again
   d1db.prepare("UPDATE stripe_account SET charges_enabled = 0, updated_at = ? WHERE company_id = 'c1' AND mode = 'test'").run(new Date(Date.now() - 5 * 60_000).toISOString());
   const s = await run(tools().stripeStatus);
   assert.equal(s.testMode, "ready");
-  assert.match(s.liveMode, /coming soon/);
-  assert.deepEqual(Object.keys(s.keys), ["STRIPE_KEY"]);
+  assert.deepEqual(Object.keys(s.keys), ["STRIPE_KEY", "STRIPE_LIVE_KEY"]);
   assert.ok(s.apps.some((a: any) => a.app === "shop" && a.preview && a.webhook === "/stripe/webhook"));
   assert.equal(s.revenue.test[0].net, 1560);
 });
 
-await test("setupPayments: says live payments come soon while they are off; with them on, a founder-only card that opens Stripe with only what is due", async () => {
-  const off = await run(tools().setupPayments, { country: "NL" });
-  assert.equal(off.liveComingSoon, true);
+await test("setupPayments: a founder-only card that opens Stripe with only what is due", async () => {
   assert.equal(cardsOf(STRIPE_ONBOARD_ACTION).length, 0);
-  env.STRIPE_CONNECT_LIVE = "true";
-  try {
-    d1db.prepare("UPDATE stripe_account SET charges_enabled = 0 WHERE company_id = 'c1' AND mode = 'live'").run();
-    assert.match(String((await run(tools().setupPayments, { country: "Netherlands" })).error), /two letters/);
-    const out = await run(tools().setupPayments, { country: "nl" });
-    assert.ok(out.cardId, JSON.stringify(out));
-    const card = [...c1.sql.exec("SELECT * FROM card WHERE id = ?", out.cardId)][0] as any;
-    assert.match(card.title, /Take payments: verify with Stripe \(about 5 minutes\)/);
-    assert.match(card.body, /bank account/);
-    assert.ok(!/IBAN/.test(card.body));
-    assert.equal(JSON.parse(card.payload).country, "NL");
-    assert.match(String((await run(tools().setupPayments, { country: "NL" })).error), /already waiting/);
-    const done = (await actions()[STRIPE_ONBOARD_ACTION](JSON.parse(card.payload))) as any;
-    assert.match(done.reply.url, /^https:\/\/connect\.stripe\.com\//);
-    const link = lastCall();
-    assert.equal(link.path, "/v1/account_links");
-    assert.equal(link.body.get("collection_options[fields]"), "currently_due");
-    assert.equal(link.body.get("return_url"), "https://openpolsia.com/api/company/c1/stripe/onboard");
-    c1.sql.exec("UPDATE card SET status = 'approved' WHERE id = ?", out.cardId);
-    // Without a company id the card actions refuse (never another DO's id)
-    const blind = stripeCardActions({ env, sql: c1.sql, companyId: async () => null, stripe: c1.apps.stripe });
-    await assert.rejects(Promise.resolve(blind[STRIPE_ONBOARD_ACTION]({ country: "NL" })), /isn't known/);
-  } finally {
-    env.STRIPE_CONNECT_LIVE = undefined;
-  }
+  d1db.prepare("UPDATE stripe_account SET charges_enabled = 0 WHERE company_id = 'c1' AND mode = 'live'").run();
+  assert.match(String((await run(tools().setupPayments, { country: "Netherlands" })).error), /two letters/);
+  const out = await run(tools().setupPayments, { country: "nl" });
+  assert.ok(out.cardId, JSON.stringify(out));
+  const card = [...c1.sql.exec("SELECT * FROM card WHERE id = ?", out.cardId)][0] as any;
+  assert.match(card.title, /Take payments: verify with Stripe \(about 5 minutes\)/);
+  assert.match(card.body, /bank account/);
+  assert.ok(!/IBAN/.test(card.body));
+  assert.equal(JSON.parse(card.payload).country, "NL");
+  assert.match(String((await run(tools().setupPayments, { country: "NL" })).error), /already waiting/);
+  const done = (await actions()[STRIPE_ONBOARD_ACTION](JSON.parse(card.payload))) as any;
+  assert.match(done.reply.url, /^https:\/\/connect\.stripe\.com\//);
+  const link = lastCall();
+  assert.equal(link.path, "/v1/account_links");
+  assert.equal(link.body.get("collection_options[fields]"), "currently_due");
+  assert.equal(link.body.get("return_url"), "https://openpolsia.com/api/company/c1/stripe/onboard");
+  c1.sql.exec("UPDATE card SET status = 'approved' WHERE id = ?", out.cardId);
+  // Without a company id the card actions refuse (never another DO's id)
+  const blind = stripeCardActions({ env, sql: c1.sql, companyId: async () => null, stripe: c1.apps.stripe });
+  await assert.rejects(Promise.resolve(blind[STRIPE_ONBOARD_ACTION]({ country: "NL" })), /isn't known/);
 });
 
 await test("stripeEvents and stripeTestEvent: recent events with each app's delivery, and a test event to a preview", async () => {
@@ -1583,9 +1559,12 @@ await test("stripeBranding: test mode changes at once; live waits for the founde
   assert.match(String((await run(tools().stripeBranding, { statementDescriptor: "AB" })).error), /5-22/);
   assert.match(String((await run(tools().stripeBranding, { icon: "nope.png" })).error), /No image named/);
   const input = { businessName: "Acme Shop", icon: "apps/site/images/logo.png", primaryColor: "#112233", statementDescriptor: "ACME SHOP" };
-  let out = await run(tools().stripeBranding, input);
+  const liveAcct = acctOf("c1", "live");
+  const n = calls.filter((x) => x.path === `/v1/accounts/${liveAcct}`).length;
+  const out = await run(tools().stripeBranding, input);
   assert.equal(out.results.test, "updated");
-  assert.equal(out.results.live, undefined, "live only while live payments are on");
+  assert.match(out.results.live, /waiting for the founder's approval \(card/);
+  assert.equal(calls.filter((x) => x.path === `/v1/accounts/${liveAcct}`).length, n, "nothing live before approval");
   const up = uploads[uploads.length - 1];
   assert.equal(up.purpose, "business_icon");
   assert.equal(up.account, acctOf("c1", "test"));
@@ -1595,24 +1574,14 @@ await test("stripeBranding: test mode changes at once; live waits for the founde
   assert.equal(c.body.get("settings[branding][primary_color]"), "#112233");
   assert.equal(c.body.get("settings[payments][statement_descriptor]"), "ACME SHOP");
   assert.equal(c.body.get("business_profile[name]"), "Acme Shop");
-  env.STRIPE_CONNECT_LIVE = "true";
-  try {
-    const liveAcct = acctOf("c1", "live");
-    const n = calls.filter((x) => x.path === `/v1/accounts/${liveAcct}`).length;
-    out = await run(tools().stripeBranding, input);
-    assert.match(out.results.live, /waiting for the founder's approval \(card/);
-    assert.equal(calls.filter((x) => x.path === `/v1/accounts/${liveAcct}`).length, n, "nothing live before approval");
-    const card = cardsOf(STRIPE_BRANDING_ACTION).pop();
-    const done = (await actions()[STRIPE_BRANDING_ACTION](JSON.parse(card.payload))) as any;
-    assert.match(done.result, /live Stripe pages/);
-    const lc = lastCall();
-    assert.equal(lc.path, `/v1/accounts/${liveAcct}`);
-    assert.equal(lc.headers.authorization, "Bearer sk_live_platform");
-    assert.equal(lc.body.get("business_profile[name]"), "Acme Shop");
-    assert.equal(uploads[uploads.length - 1].account, liveAcct);
-  } finally {
-    env.STRIPE_CONNECT_LIVE = undefined;
-  }
+  const card = cardsOf(STRIPE_BRANDING_ACTION).pop();
+  const done = (await actions()[STRIPE_BRANDING_ACTION](JSON.parse(card.payload))) as any;
+  assert.match(done.result, /live Stripe pages/);
+  const lc = lastCall();
+  assert.equal(lc.path, `/v1/accounts/${liveAcct}`);
+  assert.equal(lc.headers.authorization, "Bearer sk_live_platform");
+  assert.equal(lc.body.get("business_profile[name]"), "Acme Shop");
+  assert.equal(uploads[uploads.length - 1].account, liveAcct);
 });
 
 await test("which live requests need approval: the AI's live key (all writes but a few creations) and apps' live keys (the money-moving set, customer money params)", () => {
@@ -1656,68 +1625,60 @@ await test("which live requests need approval: the AI's live key (all writes but
 });
 
 await test("live approval for the AI: free creations go through; a refund becomes one card with amounts in money; approving sends it once, never twice", async () => {
-  let bash = createCompanyBash({ sql: c1.sql, env, companyId: "c1", tier: "paid", apps: c1.apps, slug: () => "acme" });
-  let r = await bash.sandbox.exec('echo "[$STRIPE_LIVE_KEY]"');
-  assert.equal(r.stdout.trim(), "[]", "no live key while live payments are off");
-  env.STRIPE_CONNECT_LIVE = "true";
-  try {
-    bash = createCompanyBash({ sql: c1.sql, env, companyId: "c1", tier: "paid", apps: c1.apps, slug: () => "acme" });
-    const liveAcct = acctOf("c1", "live");
-    r = await bash.sandbox.exec(`curl -sS https://${STRIPE_API_HOST}/v1/charges -u "$STRIPE_LIVE_KEY:"`);
-    assert.equal(r.exitCode, 0, r.stderr);
-    assert.equal(lastCall().headers["stripe-account"], liveAcct);
-    await bash.sandbox.exec(`curl -sS https://${STRIPE_API_HOST}/v1/products -u "$STRIPE_LIVE_KEY:" -d name=Box`);
-    assert.equal(lastCall().path, "/v1/products", "a free live write goes through");
-    const before = calls.filter((c) => c.method === "POST").length;
-    r = await bash.sandbox.exec(`curl -sS https://${STRIPE_API_HOST}/v1/refunds -u "$STRIPE_LIVE_KEY:" -d payment_intent=pi_1 -d amount=500`);
-    assert.equal(calls.filter((c) => c.method === "POST").length, before, "nothing sent to Stripe");
-    assert.match(r.stdout, /approval_required/);
-    const cardId = r.stdout.match(/card \(([0-9a-f-]{36})\)/)?.[1];
-    assert.ok(cardId, r.stdout);
-    r = await bash.sandbox.exec(`curl -sS https://${STRIPE_API_HOST}/v1/refunds -u "$STRIPE_LIVE_KEY:" -d payment_intent=pi_1 -d amount=500`);
-    assert.ok(r.stdout.includes(cardId!), "the same request: the same card");
-    const card = [...c1.sql.exec("SELECT * FROM card WHERE id = ?", cardId)][0] as any;
-    const p = JSON.parse(card.payload);
-    assert.equal(p.request, "POST /v1/refunds");
-    assert.match(p.what, /Refund €5\.00 of payment pi_1 \(€80\.00, Starter box\)/);
-    assert.match(p.what, /amount = €5\.00/);
-    assert.match(card.body, /^The AI wants/);
-    assert.ok(!card.payload.includes("opsk_"), "no key on the card");
-    // Refused or blocked requests never become cards
-    const n = cardsOf(STRIPE_LIVE_REQUEST_ACTION).length;
-    r = await bash.sandbox.exec(`curl -sS https://${STRIPE_API_HOST}/v1/refunds -u "$STRIPE_LIVE_KEY:" -d payment_intent=pi_1 -d "transfer_data[destination]=acct_x"`);
-    assert.match(r.stdout, /isn't allowed here/);
-    r = await bash.sandbox.exec(`curl -sS https://${STRIPE_API_HOST}/v1/payment_methods -u "$STRIPE_LIVE_KEY:" -d customer=cus_platform -d payment_method=pm_platform`);
-    assert.match(r.stdout, /copying a payment method/);
-    r = await bash.sandbox.exec(`curl -sS https://${STRIPE_API_HOST}/v1/transfers -u "$STRIPE_LIVE_KEY:" -d amount=1`);
-    assert.match(r.stdout, /Moving money/);
-    assert.equal(cardsOf(STRIPE_LIVE_REQUEST_ACTION).length, n);
-    // A customer with a balance waits too; a plain one doesn't
-    r = await bash.sandbox.exec(`curl -sS https://${STRIPE_API_HOST}/v1/customers -u "$STRIPE_LIVE_KEY:" -d email=a@b.c -d balance=-5000`);
-    assert.match(r.stdout, /approval_required/);
-    await bash.sandbox.exec(`curl -sS https://${STRIPE_API_HOST}/v1/customers -u "$STRIPE_LIVE_KEY:" -d email=a@b.c`);
-    assert.equal(lastCall().path, "/v1/customers");
-    // The test key isn't gated
-    await bash.sandbox.exec(`curl -sS https://${STRIPE_API_HOST}/v1/refunds -u "$STRIPE_KEY:" -d payment_intent=pi_1`);
-    assert.equal(lastCall().headers.authorization, "Bearer sk_test_platform");
-    // The founder approves: sent once, live, with its own idempotency key
-    d1db.prepare("DELETE FROM daily_cap WHERE kind LIKE 'stripe_refund%'").run();
-    const done = (await actions()[STRIPE_LIVE_REQUEST_ACTION](p)) as any;
-    assert.match(done.result, /Done in live mode/);
-    const sent = lastCall();
-    assert.equal(sent.path, "/v1/refunds");
-    assert.equal(sent.headers.authorization, "Bearer sk_live_platform");
-    assert.equal(sent.headers["stripe-account"], liveAcct);
-    assert.deepEqual(Object.fromEntries(sent.body), { payment_intent: "pi_1", amount: "500" }, "no fee on this payment: no flag");
-    assert.match(sent.headers["idempotency-key"], new RegExp(`:approval-${p._ref}$`));
-    // Approved again (its answer was lost, days later): never sent twice
-    const k = calls.length;
-    const again = (await actions()[STRIPE_LIVE_REQUEST_ACTION](p)) as any;
-    assert.match(again.result, /Already sent once/);
-    assert.equal(calls.length, k);
-  } finally {
-    env.STRIPE_CONNECT_LIVE = undefined;
-  }
+  const bash = createCompanyBash({ sql: c1.sql, env, companyId: "c1", tier: "paid", apps: c1.apps, slug: () => "acme" });
+  const liveAcct = acctOf("c1", "live");
+  let r = await bash.sandbox.exec(`curl -sS https://${STRIPE_API_HOST}/v1/charges -u "$STRIPE_LIVE_KEY:"`);
+  assert.equal(r.exitCode, 0, r.stderr);
+  assert.equal(lastCall().headers["stripe-account"], liveAcct);
+  await bash.sandbox.exec(`curl -sS https://${STRIPE_API_HOST}/v1/products -u "$STRIPE_LIVE_KEY:" -d name=Box`);
+  assert.equal(lastCall().path, "/v1/products", "a free live write goes through");
+  const before = calls.filter((c) => c.method === "POST").length;
+  r = await bash.sandbox.exec(`curl -sS https://${STRIPE_API_HOST}/v1/refunds -u "$STRIPE_LIVE_KEY:" -d payment_intent=pi_1 -d amount=500`);
+  assert.equal(calls.filter((c) => c.method === "POST").length, before, "nothing sent to Stripe");
+  assert.match(r.stdout, /approval_required/);
+  const cardId = r.stdout.match(/card \(([0-9a-f-]{36})\)/)?.[1];
+  assert.ok(cardId, r.stdout);
+  r = await bash.sandbox.exec(`curl -sS https://${STRIPE_API_HOST}/v1/refunds -u "$STRIPE_LIVE_KEY:" -d payment_intent=pi_1 -d amount=500`);
+  assert.ok(r.stdout.includes(cardId!), "the same request: the same card");
+  const card = [...c1.sql.exec("SELECT * FROM card WHERE id = ?", cardId)][0] as any;
+  const p = JSON.parse(card.payload);
+  assert.equal(p.request, "POST /v1/refunds");
+  assert.match(p.what, /Refund €5\.00 of payment pi_1 \(€80\.00, Starter box\)/);
+  assert.match(p.what, /amount = €5\.00/);
+  assert.match(card.body, /^The AI wants/);
+  assert.ok(!card.payload.includes("opsk_"), "no key on the card");
+  // Refused or blocked requests never become cards
+  const n = cardsOf(STRIPE_LIVE_REQUEST_ACTION).length;
+  r = await bash.sandbox.exec(`curl -sS https://${STRIPE_API_HOST}/v1/refunds -u "$STRIPE_LIVE_KEY:" -d payment_intent=pi_1 -d "transfer_data[destination]=acct_x"`);
+  assert.match(r.stdout, /isn't allowed here/);
+  r = await bash.sandbox.exec(`curl -sS https://${STRIPE_API_HOST}/v1/payment_methods -u "$STRIPE_LIVE_KEY:" -d customer=cus_platform -d payment_method=pm_platform`);
+  assert.match(r.stdout, /copying a payment method/);
+  r = await bash.sandbox.exec(`curl -sS https://${STRIPE_API_HOST}/v1/transfers -u "$STRIPE_LIVE_KEY:" -d amount=1`);
+  assert.match(r.stdout, /Moving money/);
+  assert.equal(cardsOf(STRIPE_LIVE_REQUEST_ACTION).length, n);
+  // A customer with a balance waits too; a plain one doesn't
+  r = await bash.sandbox.exec(`curl -sS https://${STRIPE_API_HOST}/v1/customers -u "$STRIPE_LIVE_KEY:" -d email=a@b.c -d balance=-5000`);
+  assert.match(r.stdout, /approval_required/);
+  await bash.sandbox.exec(`curl -sS https://${STRIPE_API_HOST}/v1/customers -u "$STRIPE_LIVE_KEY:" -d email=a@b.c`);
+  assert.equal(lastCall().path, "/v1/customers");
+  // The test key isn't gated
+  await bash.sandbox.exec(`curl -sS https://${STRIPE_API_HOST}/v1/refunds -u "$STRIPE_KEY:" -d payment_intent=pi_1`);
+  assert.equal(lastCall().headers.authorization, "Bearer sk_test_platform");
+  // The founder approves: sent once, live, with its own idempotency key
+  d1db.prepare("DELETE FROM daily_cap WHERE kind LIKE 'stripe_refund%'").run();
+  const done = (await actions()[STRIPE_LIVE_REQUEST_ACTION](p)) as any;
+  assert.match(done.result, /Done in live mode/);
+  const sent = lastCall();
+  assert.equal(sent.path, "/v1/refunds");
+  assert.equal(sent.headers.authorization, "Bearer sk_live_platform");
+  assert.equal(sent.headers["stripe-account"], liveAcct);
+  assert.deepEqual(Object.fromEntries(sent.body), { payment_intent: "pi_1", amount: "500" }, "no fee on this payment: no flag");
+  assert.match(sent.headers["idempotency-key"], new RegExp(`:approval-${p._ref}$`));
+  // Approved again (its answer was lost, days later): never sent twice
+  const k = calls.length;
+  const again = (await actions()[STRIPE_LIVE_REQUEST_ACTION](p)) as any;
+  assert.match(again.result, /Already sent once/);
+  assert.equal(calls.length, k);
 });
 
 const shopGateway = async () => {
@@ -1747,64 +1708,59 @@ const shopGateway = async () => {
 };
 
 await test("live approval for apps: a kind of request, not each visitor's: 50 requests make 1 card; approved, that kind passes; another kind asks; revoked, it asks again", async () => {
-  env.STRIPE_CONNECT_LIVE = "true";
-  try {
-    const { call, trial, ruleCards, pending, decide, reset } = await shopGateway();
-    reset();
-    assert.equal((await call("/v1/payment_intents", "amount=1000&currency=eur")).status, 200, "taking a payment is free");
-    const posts = calls.filter((c) => c.method === "POST").length;
-    // 50 visitors, each a sign-up with a 60-day trial (a different customer email each)
-    for (let i = 0; i < 50; i++) {
-      const r = await trial(i);
-      assert.equal(r.status, 403);
-      const j = (await r.json()) as any;
-      assert.equal(j.error.code, "approval_required");
-      if (i === 0) assert.match(j.error.message, /would let shop give free trials of up to 60 days, for every customer/);
-    }
-    assert.equal(calls.filter((c) => c.method === "POST").length, posts, "nothing sent to Stripe");
-    assert.equal(ruleCards().length, 1, "one card for the kind, not one per visitor");
-    const card = ruleCards()[0];
-    const p = JSON.parse(card.payload);
-    assert.equal(p.asked, 50);
-    assert.equal(card.title, "Your app shop wants to give free trials of up to 60 days");
-    assert.equal(p.allows, "give free trials of up to 60 days");
-    assert.match(card.body, /^Allow shop to give free trials of up to 60 days, for every customer\? This is for this app, including future versions of it, until you revoke it in the Payments section/);
-    assert.match(p.example, /^POST \/v1\/checkout\/sessions\n/);
-    assert.match(p.example, /subscription_data\[trial_period_days\] = 60/);
-    assert.equal(cardsOf(STRIPE_LIVE_REQUEST_ACTION).filter((c) => JSON.parse(c.payload)._holder === "app:shop:production").length, 0, "no replay cards for apps");
-    // The founder allows it: that kind goes through from now on, nothing replayed
-    const done = (await decide(card.id, "approve")) as any;
-    assert.match(done.card.result, /shop can send this kind/);
-    assert.equal(calls.filter((c) => c.method === "POST").length, posts, "approving sends nothing");
-    assert.equal((await trial(51)).status, 200);
-    assert.equal(lastCall().path, "/v1/checkout/sessions");
-    assert.equal(lastCall().headers["stripe-account"], acctOf("c1", "live"));
-    // Another kind still asks: a longer trial, a refund
-    assert.equal((await trial(52, 365)).status, 403);
-    assert.equal((await call("/v1/refunds", "payment_intent=pi_2&amount=1000")).status, 403);
-    assert.equal(pending().length, 2);
-    assert.ok(pending().some((c) => JSON.parse(c.payload).allows === "give free trials of up to 365 days"));
-    const refund = pending().find((c) => /refund/.test(c.title))!;
-    assert.equal(refund.title, "Your app shop wants to refund any payment, in full or in part, up to the daily refund limit");
-    assert.match(JSON.parse(refund.payload).example, /Refund €10\.00 of payment pi_2/);
-    // The Payments section shows the rule, with Revoke
-    const s = await paymentsSummary(env, "c1");
-    const rule = s.rules.find((r) => r.app === "shop")!;
-    assert.equal(rule.allows, "give free trials of up to 60 days");
-    assert.equal(rule.request, "POST /v1/checkout/sessions");
-    assert.match(paymentsHTML(s, "c1"), /Allowed for apps[\s\S]*<strong>shop<\/strong> may give free trials of up to 60 days <span class="pay-sub">POST \/v1\/checkout\/sessions<\/span>[\s\S]*Revoke/);
-    // Revoked: that kind asks again (a new card)
-    assert.equal(await revokeAppRules(DB, "c1", { id: rule.id }), 1);
-    assert.equal((await trial(53)).status, 403);
-    assert.equal(pending().filter((c) => JSON.parse(c.payload).allows === "give free trials of up to 60 days").length, 1);
-    // A deleted app's rules go
-    await allowAppKind(DB, "c1", "shop", rule.kind);
-    await c1.apps.stripe.revokeApp("shop");
-    assert.equal((await paymentsSummary(env, "c1")).rules.filter((r) => r.app === "shop").length, 0);
-    reset();
-  } finally {
-    env.STRIPE_CONNECT_LIVE = undefined;
+  const { call, trial, ruleCards, pending, decide, reset } = await shopGateway();
+  reset();
+  assert.equal((await call("/v1/payment_intents", "amount=1000&currency=eur")).status, 200, "taking a payment is free");
+  const posts = calls.filter((c) => c.method === "POST").length;
+  // 50 visitors, each a sign-up with a 60-day trial (a different customer email each)
+  for (let i = 0; i < 50; i++) {
+    const r = await trial(i);
+    assert.equal(r.status, 403);
+    const j = (await r.json()) as any;
+    assert.equal(j.error.code, "approval_required");
+    if (i === 0) assert.match(j.error.message, /would let shop give free trials of up to 60 days, for every customer/);
   }
+  assert.equal(calls.filter((c) => c.method === "POST").length, posts, "nothing sent to Stripe");
+  assert.equal(ruleCards().length, 1, "one card for the kind, not one per visitor");
+  const card = ruleCards()[0];
+  const p = JSON.parse(card.payload);
+  assert.equal(p.asked, 50);
+  assert.equal(card.title, "Your app shop wants to give free trials of up to 60 days");
+  assert.equal(p.allows, "give free trials of up to 60 days");
+  assert.match(card.body, /^Allow shop to give free trials of up to 60 days, for every customer\? This is for this app, including future versions of it, until you revoke it in the Payments section/);
+  assert.match(p.example, /^POST \/v1\/checkout\/sessions\n/);
+  assert.match(p.example, /subscription_data\[trial_period_days\] = 60/);
+  assert.equal(cardsOf(STRIPE_LIVE_REQUEST_ACTION).filter((c) => JSON.parse(c.payload)._holder === "app:shop:production").length, 0, "no replay cards for apps");
+  // The founder allows it: that kind goes through from now on, nothing replayed
+  const done = (await decide(card.id, "approve")) as any;
+  assert.match(done.card.result, /shop can send this kind/);
+  assert.equal(calls.filter((c) => c.method === "POST").length, posts, "approving sends nothing");
+  assert.equal((await trial(51)).status, 200);
+  assert.equal(lastCall().path, "/v1/checkout/sessions");
+  assert.equal(lastCall().headers["stripe-account"], acctOf("c1", "live"));
+  // Another kind still asks: a longer trial, a refund
+  assert.equal((await trial(52, 365)).status, 403);
+  assert.equal((await call("/v1/refunds", "payment_intent=pi_2&amount=1000")).status, 403);
+  assert.equal(pending().length, 2);
+  assert.ok(pending().some((c) => JSON.parse(c.payload).allows === "give free trials of up to 365 days"));
+  const refund = pending().find((c) => /refund/.test(c.title))!;
+  assert.equal(refund.title, "Your app shop wants to refund any payment, in full or in part, up to the daily refund limit");
+  assert.match(JSON.parse(refund.payload).example, /Refund €10\.00 of payment pi_2/);
+  // The Payments section shows the rule, with Revoke
+  const s = await paymentsSummary(env, "c1");
+  const rule = s.rules.find((r) => r.app === "shop")!;
+  assert.equal(rule.allows, "give free trials of up to 60 days");
+  assert.equal(rule.request, "POST /v1/checkout/sessions");
+  assert.match(paymentsHTML(s, "c1"), /Allowed for apps[\s\S]*<strong>shop<\/strong> may give free trials of up to 60 days <span class="pay-sub">POST \/v1\/checkout\/sessions<\/span>[\s\S]*Revoke/);
+  // Revoked: that kind asks again (a new card)
+  assert.equal(await revokeAppRules(DB, "c1", { id: rule.id }), 1);
+  assert.equal((await trial(53)).status, 403);
+  assert.equal(pending().filter((c) => JSON.parse(c.payload).allows === "give free trials of up to 60 days").length, 1);
+  // A deleted app's rules go
+  await allowAppKind(DB, "c1", "shop", rule.kind);
+  await c1.apps.stripe.revokeApp("shop");
+  assert.equal((await paymentsSummary(env, "c1")).rules.filter((r) => r.app === "shop").length, 0);
+  reset();
 });
 
 await test("live approval for apps: each gated request says plainly everything an approval allows", async () => {
@@ -1851,100 +1807,90 @@ await test("live approval for apps: each gated request says plainly everything a
 });
 
 await test("live approval for apps: trials are whole days, approved by bucket (up to 60/90/180/365 days, then any length); trial_end counts from now", async () => {
-  env.STRIPE_CONNECT_LIVE = "true";
-  try {
-    const { call, trial, pending, decide, reset } = await shopGateway();
-    reset();
-    // Not a number of days: refused outright (test mode too), never a kind
-    for (const [param, v] of [
-      ["trial_period_days", "sixty"],
-      ["trial_period_days", "45.5"],
-      ["trial_end", "tomorrow"],
-      ["trial_end", "-5"]
-    ]) {
-      const r = await trial(1, v, param);
-      assert.equal(r.status, 400, `${param}=${v}`);
-      assert.equal(((await r.json()) as any).error.param, `subscription_data[${param}]`);
-    }
-    const testKey = (await appEnv(c1, "shop", "preview")).key!;
-    const t = await api("POST", "/v1/subscriptions", { key: testKey, via: "app", companyId: "c1", body: "customer=cus_1&items[0][price]=price_1&trial_end=soon" });
-    assert.equal(t.status, 400);
-    assert.match(((await t.json()) as any).error.message, /trial_end must be a Unix timestamp or "now"/);
-    assert.equal(pending().length, 0);
-    // Buckets
-    const sig = (body: string) => appSignupReasons([new URLSearchParams(body)]);
-    assert.deepEqual(sig("trial_period_days=30"), []);
-    assert.deepEqual(sig("trial_period_days=31"), ["give free trials of up to 60 days"]);
-    assert.deepEqual(sig("trial_period_days=60"), ["give free trials of up to 60 days"]);
-    assert.deepEqual(sig("trial_period_days=61"), ["give free trials of up to 90 days"]);
-    assert.deepEqual(sig("trial_period_days=365"), ["give free trials of up to 365 days"]);
-    assert.deepEqual(sig("trial_period_days=366"), ["give free trials longer than a year (of any length)"]);
-    assert.deepEqual(sig("trial_end=now"), []);
-    const inDays = (d: number) => Math.floor(Date.now() / 1000) + d * 86400;
-    assert.deepEqual(sig(`trial_end=${inDays(50)}`), ["give free trials of up to 60 days"]);
-    // trial_end a day later still lands in the same bucket (the kind is stable over time)
-    assert.deepEqual(appSignupReasons([new URLSearchParams(`trial_end=${inDays(50)}`)], Date.now() + 86400000), ["give free trials of up to 60 days"]);
-    // An approved bucket allows anything up to it, not past it
-    assert.equal((await trial(2, 75)).status, 403);
-    const c90 = pending()[0];
-    assert.equal(JSON.parse(c90.payload).allows, "give free trials of up to 90 days");
-    await decide(c90.id, "approve");
-    assert.equal((await trial(3, 45)).status, 200, "45 days: within the 90-day rule");
-    assert.equal((await trial(4, 90)).status, 200);
-    assert.equal((await trial(5, inDays(80), "trial_end")).status, 200, "a trial_end 80 days ahead");
-    assert.equal((await trial(6, 120)).status, 403, "past the bucket asks");
-    assert.equal(JSON.parse(pending()[0].payload).allows, "give free trials of up to 180 days");
-    assert.equal((await trial(7, 1000)).status, 403);
-    assert.ok(pending().some((c) => JSON.parse(c.payload).allows === "give free trials longer than a year (of any length)"));
-    reset();
-    void call;
-  } finally {
-    env.STRIPE_CONNECT_LIVE = undefined;
+  const { call, trial, pending, decide, reset } = await shopGateway();
+  reset();
+  // Not a number of days: refused outright (test mode too), never a kind
+  for (const [param, v] of [
+    ["trial_period_days", "sixty"],
+    ["trial_period_days", "45.5"],
+    ["trial_end", "tomorrow"],
+    ["trial_end", "-5"]
+  ]) {
+    const r = await trial(1, v, param);
+    assert.equal(r.status, 400, `${param}=${v}`);
+    assert.equal(((await r.json()) as any).error.param, `subscription_data[${param}]`);
   }
+  const testKey = (await appEnv(c1, "shop", "preview")).key!;
+  const t = await api("POST", "/v1/subscriptions", { key: testKey, via: "app", companyId: "c1", body: "customer=cus_1&items[0][price]=price_1&trial_end=soon" });
+  assert.equal(t.status, 400);
+  assert.match(((await t.json()) as any).error.message, /trial_end must be a Unix timestamp or "now"/);
+  assert.equal(pending().length, 0);
+  // Buckets
+  const sig = (body: string) => appSignupReasons([new URLSearchParams(body)]);
+  assert.deepEqual(sig("trial_period_days=30"), []);
+  assert.deepEqual(sig("trial_period_days=31"), ["give free trials of up to 60 days"]);
+  assert.deepEqual(sig("trial_period_days=60"), ["give free trials of up to 60 days"]);
+  assert.deepEqual(sig("trial_period_days=61"), ["give free trials of up to 90 days"]);
+  assert.deepEqual(sig("trial_period_days=365"), ["give free trials of up to 365 days"]);
+  assert.deepEqual(sig("trial_period_days=366"), ["give free trials longer than a year (of any length)"]);
+  assert.deepEqual(sig("trial_end=now"), []);
+  const inDays = (d: number) => Math.floor(Date.now() / 1000) + d * 86400;
+  assert.deepEqual(sig(`trial_end=${inDays(50)}`), ["give free trials of up to 60 days"]);
+  // trial_end a day later still lands in the same bucket (the kind is stable over time)
+  assert.deepEqual(appSignupReasons([new URLSearchParams(`trial_end=${inDays(50)}`)], Date.now() + 86400000), ["give free trials of up to 60 days"]);
+  // An approved bucket allows anything up to it, not past it
+  assert.equal((await trial(2, 75)).status, 403);
+  const c90 = pending()[0];
+  assert.equal(JSON.parse(c90.payload).allows, "give free trials of up to 90 days");
+  await decide(c90.id, "approve");
+  assert.equal((await trial(3, 45)).status, 200, "45 days: within the 90-day rule");
+  assert.equal((await trial(4, 90)).status, 200);
+  assert.equal((await trial(5, inDays(80), "trial_end")).status, 200, "a trial_end 80 days ahead");
+  assert.equal((await trial(6, 120)).status, 403, "past the bucket asks");
+  assert.equal(JSON.parse(pending()[0].payload).allows, "give free trials of up to 180 days");
+  assert.equal((await trial(7, 1000)).status, 403);
+  assert.ok(pending().some((c) => JSON.parse(c.payload).allows === "give free trials longer than a year (of any length)"));
+  reset();
+  void call;
 });
 
 await test("live approval for apps: after a no the kind isn't asked again for 7 days; the Payments section shows it with Allow, the 403 and stripeStatus say so", async () => {
-  env.STRIPE_CONNECT_LIVE = "true";
-  try {
-    const { trial, ruleCards, pending, decide, reset } = await shopGateway();
-    reset();
-    assert.equal((await trial(1)).status, 403);
-    const card = pending()[0];
-    await decide(card.id, "reject");
-    const n = ruleCards().length;
-    const r = await trial(2);
-    assert.equal(r.status, 403);
-    const msg = ((await r.json()) as any).error.message as string;
-    const until = new Date(Date.now() + 7 * 86400000).toLocaleDateString("en-GB", { day: "numeric", month: "long", year: "numeric", timeZone: "UTC" });
-    assert.match(msg, new RegExp(`said no to this kind of request; it isn't asked about again until ${until}`));
-    assert.match(msg, /allow it in the Payments section/);
-    assert.equal(ruleCards().length, n, "no new card");
-    // Payments section and stripeStatus
-    const s = await paymentsSummary(env, "c1");
-    assert.equal(s.refused.length, 1);
-    assert.match(paymentsHTML(s, "c1"), new RegExp(`Refused for apps[\\s\\S]*<strong>shop</strong> may not give free trials of up to 60 days \\(until ${until}\\)[\\s\\S]*paymentsAllow[\\s\\S]*>Allow<`));
-    const st = await run(tools().stripeStatus);
-    assert.match(st.appApprovals.refused[0], new RegExp(`^shop may not give free trials of up to 60 days \\(POST /v1/checkout/sessions\\); not asked again until ${until}`));
-    // A rejection hook can't be approved as a card of its own
-    const hook = createCard(c1.sql, "acme", { kind: "decision", title: "x", body: "y", payload: { _action: STRIPE_APP_RULE_ACTION + CARD_REJECTED, _app: "shop", _kind: "k" } }, "operator", { allowAction: true }) as any;
-    assert.match(((await decide(hook.card.id, "approve")) as any).error, /can't be approved here/);
-    c1.sql.exec("DELETE FROM card WHERE id = ?", hook.card.id);
-    // The founder allows it from the Payments section
-    assert.equal(await allowRefusedAppKind(DB, "c2", s.refused[0].id), false, "another company's refusal: not found");
-    assert.equal(await allowRefusedAppKind(DB, "c1", s.refused[0].id), true);
-    const after = await paymentsSummary(env, "c1");
-    assert.equal(after.refused.length, 0);
-    assert.equal(after.rules[0].allows, "give free trials of up to 60 days");
-    assert.equal((await trial(3)).status, 200);
-    // An expired refusal asks again
-    reset();
-    await refuseAppKind(DB, "c1", "shop", after.rules[0].kind, new Date(Date.now() - 1000));
-    assert.equal((await trial(4)).status, 403);
-    assert.equal(pending().length, 1);
-    reset();
-  } finally {
-    env.STRIPE_CONNECT_LIVE = undefined;
-  }
+  const { trial, ruleCards, pending, decide, reset } = await shopGateway();
+  reset();
+  assert.equal((await trial(1)).status, 403);
+  const card = pending()[0];
+  await decide(card.id, "reject");
+  const n = ruleCards().length;
+  const r = await trial(2);
+  assert.equal(r.status, 403);
+  const msg = ((await r.json()) as any).error.message as string;
+  const until = new Date(Date.now() + 7 * 86400000).toLocaleDateString("en-GB", { day: "numeric", month: "long", year: "numeric", timeZone: "UTC" });
+  assert.match(msg, new RegExp(`said no to this kind of request; it isn't asked about again until ${until}`));
+  assert.match(msg, /allow it in the Payments section/);
+  assert.equal(ruleCards().length, n, "no new card");
+  // Payments section and stripeStatus
+  const s = await paymentsSummary(env, "c1");
+  assert.equal(s.refused.length, 1);
+  assert.match(paymentsHTML(s, "c1"), new RegExp(`Refused for apps[\\s\\S]*<strong>shop</strong> may not give free trials of up to 60 days \\(until ${until}\\)[\\s\\S]*paymentsAllow[\\s\\S]*>Allow<`));
+  const st = await run(tools().stripeStatus);
+  assert.match(st.appApprovals.refused[0], new RegExp(`^shop may not give free trials of up to 60 days \\(POST /v1/checkout/sessions\\); not asked again until ${until}`));
+  // A rejection hook can't be approved as a card of its own
+  const hook = createCard(c1.sql, "acme", { kind: "decision", title: "x", body: "y", payload: { _action: STRIPE_APP_RULE_ACTION + CARD_REJECTED, _app: "shop", _kind: "k" } }, "operator", { allowAction: true }) as any;
+  assert.match(((await decide(hook.card.id, "approve")) as any).error, /can't be approved here/);
+  c1.sql.exec("DELETE FROM card WHERE id = ?", hook.card.id);
+  // The founder allows it from the Payments section
+  assert.equal(await allowRefusedAppKind(DB, "c2", s.refused[0].id), false, "another company's refusal: not found");
+  assert.equal(await allowRefusedAppKind(DB, "c1", s.refused[0].id), true);
+  const after = await paymentsSummary(env, "c1");
+  assert.equal(after.refused.length, 0);
+  assert.equal(after.rules[0].allows, "give free trials of up to 60 days");
+  assert.equal((await trial(3)).status, 200);
+  // An expired refusal asks again
+  reset();
+  await refuseAppKind(DB, "c1", "shop", after.rules[0].kind, new Date(Date.now() - 1000));
+  assert.equal((await trial(4)).status, 403);
+  assert.equal(pending().length, 1);
+  reset();
 });
 
 await test("live approval for apps: one live rule per kind, also when approved twice at once; a revoked one can be allowed again", async () => {
@@ -1978,54 +1924,44 @@ await test("coupon and promotion code cards say what they give and that, without
 });
 
 await test(`live refunds: at most ${LIVE_REFUND_CAP.count} a day per company and about €500 a day per currency, also when approved`, async () => {
-  env.STRIPE_CONNECT_LIVE = "true";
-  try {
-    const key = (await c1.apps.stripe.aiLiveKey(true))!;
-    const refund = async (body: string) =>
-      handleStripeApi(
-        new Request(`https://${STRIPE_API_HOST}/v1/refunds`, { method: "POST", headers: { authorization: `Bearer ${key}`, "content-type": "application/x-www-form-urlencoded" }, body }),
-        env,
-        { via: "ai", companyId: "c1", approved: true }
-      );
-    d1db.prepare("DELETE FROM daily_cap WHERE kind LIKE 'stripe_refund%'").run();
-    for (let i = 0; i < LIVE_REFUND_CAP.count; i++) assert.equal((await refund("payment_intent=pi_1&amount=100")).status, 200);
-    const over = await refund("payment_intent=pi_1&amount=100");
-    assert.equal(over.status, 403);
-    assert.equal(((await over.json()) as any).error.code, "refund_limit");
-    d1db.prepare("DELETE FROM daily_cap WHERE kind LIKE 'stripe_refund%'").run();
-    assert.equal((await refund("payment_intent=pi_1&amount=45000")).status, 200);
-    assert.equal((await refund("payment_intent=pi_1&amount=6000")).status, 403, "over the amount");
-    // Without an amount: what is left of the payment (€80.00) counts
-    d1db.prepare("DELETE FROM daily_cap WHERE kind LIKE 'stripe_refund%'").run();
-    assert.equal((await refund("payment_intent=pi_1&amount=43000")).status, 200);
-    assert.equal((await refund("payment_intent=pi_1")).status, 403, "43000 + 8000 is over 50000");
-  } finally {
-    env.STRIPE_CONNECT_LIVE = undefined;
-  }
+  const key = (await c1.apps.stripe.aiLiveKey(true))!;
+  const refund = async (body: string) =>
+    handleStripeApi(
+      new Request(`https://${STRIPE_API_HOST}/v1/refunds`, { method: "POST", headers: { authorization: `Bearer ${key}`, "content-type": "application/x-www-form-urlencoded" }, body }),
+      env,
+      { via: "ai", companyId: "c1", approved: true }
+    );
+  d1db.prepare("DELETE FROM daily_cap WHERE kind LIKE 'stripe_refund%'").run();
+  for (let i = 0; i < LIVE_REFUND_CAP.count; i++) assert.equal((await refund("payment_intent=pi_1&amount=100")).status, 200);
+  const over = await refund("payment_intent=pi_1&amount=100");
+  assert.equal(over.status, 403);
+  assert.equal(((await over.json()) as any).error.code, "refund_limit");
+  d1db.prepare("DELETE FROM daily_cap WHERE kind LIKE 'stripe_refund%'").run();
+  assert.equal((await refund("payment_intent=pi_1&amount=45000")).status, 200);
+  assert.equal((await refund("payment_intent=pi_1&amount=6000")).status, 403, "over the amount");
+  // Without an amount: what is left of the payment (€80.00) counts
+  d1db.prepare("DELETE FROM daily_cap WHERE kind LIKE 'stripe_refund%'").run();
+  assert.equal((await refund("payment_intent=pi_1&amount=43000")).status, 200);
+  assert.equal((await refund("payment_intent=pi_1")).status, 403, "43000 + 8000 is over 50000");
 });
 
 await test("the founder gets an email for every live refund and dispute (not for test ones)", async () => {
-  env.STRIPE_CONNECT_LIVE = "true";
-  try {
-    const live = acctOf("c1", "live");
-    const n = emails.length;
-    await sendEvent("live", { id: "evt_lref", type: "charge.refunded", account: live, livemode: true, data: { object: { id: "ch_l1", object: "charge", amount: 4000, amount_captured: 4000, amount_refunded: 1500, currency: "eur", description: "Box" }, previous_attributes: { amount_refunded: 0 } } });
-    await sendEvent("live", { id: "evt_ldsp", type: "charge.dispute.created", account: live, livemode: true, data: { object: { id: "dp_l1", object: "dispute", charge: "ch_l1", amount: 2500, currency: "eur", reason: "fraudulent", status: "needs_response" } } });
-    await sendEvent("test", { id: "evt_tref", type: "charge.refunded", account: acctOf("c1", "test"), livemode: false, data: { object: { id: "ch_t9", object: "charge", amount: 100, amount_refunded: 100, currency: "eur" } } });
-    const sent = emails.slice(n);
-    assert.equal(sent.length, 2);
-    assert.deepEqual(sent[0].to, ["founder@acme.example"]);
-    assert.equal(sent[0].subject, "Refund of €15.00 at Acme Shop");
-    assert.match(sent[0].text, /€15\.00 of a €40\.00 payment \(Box\) was refunded/);
-    assert.equal(sent[0].idempotencyKey, "stripe-evt_lref");
-    assert.equal(sent[1].subject, "A customer disputed a payment at Acme Shop");
-    assert.match(sent[1].text, /€25\.00.*fraudulent/);
-    // Live revenue counts it too
-    const s = await paymentsSummary(env, "c1");
-    assert.equal(s.revenue.live[0].refunds, 1500);
-  } finally {
-    env.STRIPE_CONNECT_LIVE = undefined;
-  }
+  const live = acctOf("c1", "live");
+  const n = emails.length;
+  await sendEvent("live", { id: "evt_lref", type: "charge.refunded", account: live, livemode: true, data: { object: { id: "ch_l1", object: "charge", amount: 4000, amount_captured: 4000, amount_refunded: 1500, currency: "eur", description: "Box" }, previous_attributes: { amount_refunded: 0 } } });
+  await sendEvent("live", { id: "evt_ldsp", type: "charge.dispute.created", account: live, livemode: true, data: { object: { id: "dp_l1", object: "dispute", charge: "ch_l1", amount: 2500, currency: "eur", reason: "fraudulent", status: "needs_response" } } });
+  await sendEvent("test", { id: "evt_tref", type: "charge.refunded", account: acctOf("c1", "test"), livemode: false, data: { object: { id: "ch_t9", object: "charge", amount: 100, amount_refunded: 100, currency: "eur" } } });
+  const sent = emails.slice(n);
+  assert.equal(sent.length, 2);
+  assert.deepEqual(sent[0].to, ["founder@acme.example"]);
+  assert.equal(sent[0].subject, "Refund of €15.00 at Acme Shop");
+  assert.match(sent[0].text, /€15\.00 of a €40\.00 payment \(Box\) was refunded/);
+  assert.equal(sent[0].idempotencyKey, "stripe-evt_lref");
+  assert.equal(sent[1].subject, "A customer disputed a payment at Acme Shop");
+  assert.match(sent[1].text, /€25\.00.*fraudulent/);
+  // Live revenue counts it too
+  const s = await paymentsSummary(env, "c1");
+  assert.equal(s.revenue.live[0].refunds, 1500);
 });
 
 await test("data scripts have the app's payment env (the app's own requests run in that sandbox while a script runs); their live calls are the app's", async () => {
@@ -2234,73 +2170,63 @@ await test("sign-ups: apps give existing discounts and trials up to 30 days free
 });
 
 await test("the AI's live key makes a payment link without a card; one with a promotion code becomes a card", async () => {
-  env.STRIPE_CONNECT_LIVE = "true";
-  try {
-    const key = (await c1.apps.stripe.aiLiveKey(true))!;
-    const cardsBefore = cardsOf(STRIPE_LIVE_REQUEST_ACTION).length;
-    const send = (body: string) =>
-      handleStripeApi(
-        new Request(`https://${STRIPE_API_HOST}/v1/payment_links`, { method: "POST", headers: { authorization: `Bearer ${key}`, "content-type": "application/x-www-form-urlencoded" }, body }),
-        env,
-        { via: "ai", companyId: "c1", approve: (held, holder) => askApproval({ sql: c1.sql, env, companyId: "c1", slug: "acme" }, held, holder) }
-      );
-    const n = calls.length;
-    const plain = await send("line_items[0][price]=price_1&line_items[0][quantity]=1");
-    assert.equal(plain.status, 200, "sent to Stripe at once");
-    assert.equal(calls.length, n + 1);
-    assert.equal(lastCall().path, "/v1/payment_links");
-    assert.equal(cardsOf(STRIPE_LIVE_REQUEST_ACTION).length, cardsBefore, "no card for the founder");
-    const promo = await send("line_items[0][price]=price_1&line_items[0][quantity]=1&allow_promotion_codes=true");
-    assert.equal(promo.status, 403);
-    assert.equal(((await promo.json()) as any).error.code, "approval_required");
-    assert.equal(calls.length, n + 1, "not sent");
-    assert.equal(cardsOf(STRIPE_LIVE_REQUEST_ACTION).length, cardsBefore + 1);
-  } finally {
-    env.STRIPE_CONNECT_LIVE = undefined;
-  }
+  const key = (await c1.apps.stripe.aiLiveKey(true))!;
+  const cardsBefore = cardsOf(STRIPE_LIVE_REQUEST_ACTION).length;
+  const send = (body: string) =>
+    handleStripeApi(
+      new Request(`https://${STRIPE_API_HOST}/v1/payment_links`, { method: "POST", headers: { authorization: `Bearer ${key}`, "content-type": "application/x-www-form-urlencoded" }, body }),
+      env,
+      { via: "ai", companyId: "c1", approve: (held, holder) => askApproval({ sql: c1.sql, env, companyId: "c1", slug: "acme" }, held, holder) }
+    );
+  const n = calls.length;
+  const plain = await send("line_items[0][price]=price_1&line_items[0][quantity]=1");
+  assert.equal(plain.status, 200, "sent to Stripe at once");
+  assert.equal(calls.length, n + 1);
+  assert.equal(lastCall().path, "/v1/payment_links");
+  assert.equal(cardsOf(STRIPE_LIVE_REQUEST_ACTION).length, cardsBefore, "no card for the founder");
+  const promo = await send("line_items[0][price]=price_1&line_items[0][quantity]=1&allow_promotion_codes=true");
+  assert.equal(promo.status, 403);
+  assert.equal(((await promo.json()) as any).error.code, "approval_required");
+  assert.equal(calls.length, n + 1, "not sent");
+  assert.equal(cardsOf(STRIPE_LIVE_REQUEST_ACTION).length, cardsBefore + 1);
 });
 
 await test("live refund limits per currency, checked before a card is made", async () => {
-  env.STRIPE_CONNECT_LIVE = "true";
-  try {
-    const key = (await c1.apps.stripe.aiLiveKey(true))!;
-    const send = (body: string, approved: boolean, query = "") =>
-      handleStripeApi(
-        new Request(`https://${STRIPE_API_HOST}/v1/refunds${query}`, { method: "POST", headers: { authorization: `Bearer ${key}`, "content-type": "application/x-www-form-urlencoded" }, body }),
-        env,
-        { via: "ai", companyId: "c1", approved, approve: (held, holder) => askApproval({ sql: c1.sql, env, companyId: "c1", slug: "acme" }, held, holder) }
-      );
-    d1db.prepare("DELETE FROM daily_cap WHERE kind LIKE 'stripe_refund%'").run();
-    assert.equal((await send("payment_intent=pi_1&amount=45000", true)).status, 200, "€450");
-    assert.equal((await send("payment_intent=pi_usd_1&amount=45000", true)).status, 200, "$450: another currency's own limit");
-    const over = await send("payment_intent=pi_1&amount=6000", true);
-    assert.equal(over.status, 403);
-    assert.match(((await over.json()) as any).error.message, /€500\.00/);
-    // The amount once, written plainly: a list form next to it, or twice, is refused
-    for (const body of ["payment_intent=pi_1&amount[]=1&amount=90000", "payment_intent=pi_1&amount=1&amount[]=90000", "payment_intent=pi_1&[amount]=90000", "payment_intent=pi_1&amount[]=90000"]) {
-      const r = await send(body, true);
-      assert.ok([400, 403].includes(r.status), body);
-    }
-    assert.equal(((await (await send("payment_intent=pi_1&amount[]=90000", true)).json()) as any).error.code, "refund_limit");
-    // An amount only in the query counts too
-    d1db.prepare("DELETE FROM daily_cap WHERE kind LIKE 'stripe_refund%'").run();
-    const q = await send("payment_intent=pi_big_1", true, "?amount=90000");
-    assert.equal(q.status, 403, "amount in the query, over the limit");
-    // A currency without a limit here: refused (the founder's dashboard)
-    assert.equal((await send("payment_intent=pi_xts_1&amount=100", true)).status, 403);
-    // Not yet approved and over the limit: no card
-    const n = cardsOf(STRIPE_LIVE_REQUEST_ACTION).length;
-    const r = await send("payment_intent=pi_big_1", false);
-    assert.equal(r.status, 403);
-    assert.equal(((await r.json()) as any).error.code, "refund_limit");
-    assert.equal(cardsOf(STRIPE_LIVE_REQUEST_ACTION).length, n, "no card for a refund that couldn't be sent");
-    // Within the limit: a card (nothing counted until it is sent)
-    const ok = await send("payment_intent=pi_1&amount=300", false);
-    assert.equal(((await ok.json()) as any).error.code, "approval_required");
-    assert.equal(cardsOf(STRIPE_LIVE_REQUEST_ACTION).length, n + 1);
-  } finally {
-    env.STRIPE_CONNECT_LIVE = undefined;
+  const key = (await c1.apps.stripe.aiLiveKey(true))!;
+  const send = (body: string, approved: boolean, query = "") =>
+    handleStripeApi(
+      new Request(`https://${STRIPE_API_HOST}/v1/refunds${query}`, { method: "POST", headers: { authorization: `Bearer ${key}`, "content-type": "application/x-www-form-urlencoded" }, body }),
+      env,
+      { via: "ai", companyId: "c1", approved, approve: (held, holder) => askApproval({ sql: c1.sql, env, companyId: "c1", slug: "acme" }, held, holder) }
+    );
+  d1db.prepare("DELETE FROM daily_cap WHERE kind LIKE 'stripe_refund%'").run();
+  assert.equal((await send("payment_intent=pi_1&amount=45000", true)).status, 200, "€450");
+  assert.equal((await send("payment_intent=pi_usd_1&amount=45000", true)).status, 200, "$450: another currency's own limit");
+  const over = await send("payment_intent=pi_1&amount=6000", true);
+  assert.equal(over.status, 403);
+  assert.match(((await over.json()) as any).error.message, /€500\.00/);
+  // The amount once, written plainly: a list form next to it, or twice, is refused
+  for (const body of ["payment_intent=pi_1&amount[]=1&amount=90000", "payment_intent=pi_1&amount=1&amount[]=90000", "payment_intent=pi_1&[amount]=90000", "payment_intent=pi_1&amount[]=90000"]) {
+    const r = await send(body, true);
+    assert.ok([400, 403].includes(r.status), body);
   }
+  assert.equal(((await (await send("payment_intent=pi_1&amount[]=90000", true)).json()) as any).error.code, "refund_limit");
+  // An amount only in the query counts too
+  d1db.prepare("DELETE FROM daily_cap WHERE kind LIKE 'stripe_refund%'").run();
+  const q = await send("payment_intent=pi_big_1", true, "?amount=90000");
+  assert.equal(q.status, 403, "amount in the query, over the limit");
+  // A currency without a limit here: refused (the founder's dashboard)
+  assert.equal((await send("payment_intent=pi_xts_1&amount=100", true)).status, 403);
+  // Not yet approved and over the limit: no card
+  const n = cardsOf(STRIPE_LIVE_REQUEST_ACTION).length;
+  const r = await send("payment_intent=pi_big_1", false);
+  assert.equal(r.status, 403);
+  assert.equal(((await r.json()) as any).error.code, "refund_limit");
+  assert.equal(cardsOf(STRIPE_LIVE_REQUEST_ACTION).length, n, "no card for a refund that couldn't be sent");
+  // Within the limit: a card (nothing counted until it is sent)
+  const ok = await send("payment_intent=pi_1&amount=300", false);
+  assert.equal(((await ok.json()) as any).error.code, "approval_required");
+  assert.equal(cardsOf(STRIPE_LIVE_REQUEST_ACTION).length, n + 1);
 });
 
 await test("synthetic test events: checkout.session.completed built from the app's own latest test Checkout Session, signed for the preview, recorded; test mode only", async () => {
@@ -2342,14 +2268,9 @@ await test("synthetic test events: checkout.session.completed built from the app
   assert.ok(calls.filter((c) => c.path === "/v1/checkout/sessions" && c.method === "GET").every((c) => c.headers.authorization === "Bearer sk_test_platform"));
 });
 
-await test("the prompt says what is true: test mode, no live checkout until live is on, what waits for approval, refund limits, emails", () => {
-  const off = paymentsPromptSection(env, true);
-  for (const s of ["$STRIPE_KEY", `https://${STRIPE_API_HOST}`, 'curl -sS', '-u "$STRIPE_KEY:"', "never use requestSecret", "4242 4242 4242 4242", '"stripe": true', "env.STRIPE_API_HOST", "constructEventAsync", "createSubtleCryptoProvider", "coming soon", "Keep buy buttons on the preview", "pre-orders opening soon", "about 20%"]) {
-    assert.ok(off.includes(s), s);
-  }
-  assert.ok(!off.includes("$STRIPE_LIVE_KEY"));
-  const on = paymentsPromptSection({ ...env, STRIPE_CONNECT_LIVE: "true" }, true);
-  for (const s of ["$STRIPE_LIVE_KEY", "setupPayments", "approval", "approval_required", `${LIVE_REFUND_CAP.count} a day`, "email for every live refund and dispute", "An app's live key waits for approval too for refunds"]) {
+await test("the prompt says what is true: test mode, live payments after the founder verifies, what waits for approval, refund limits, emails", () => {
+  const on = paymentsPromptSection(env, true);
+  for (const s of ["$STRIPE_KEY", `https://${STRIPE_API_HOST}`, 'curl -sS', '-u "$STRIPE_KEY:"', "never use requestSecret", "4242 4242 4242 4242", '"stripe": true', "env.STRIPE_API_HOST", "constructEventAsync", "createSubtleCryptoProvider", "about 20%", "$STRIPE_LIVE_KEY", "setupPayments", "approval", "approval_required", `${LIVE_REFUND_CAP.count} a day`, "email for every live refund and dispute", "An app's live key waits for approval too for refunds"]) {
     assert.ok(on.includes(s), s);
   }
   assert.equal(paymentsPromptSection(env, false), "");
@@ -2412,7 +2333,6 @@ await test("a payment key rotated at the edge: the next record has a new sandbox
 });
 
 await test("payments without webhook events: stripeStatus reads the latest charges from Stripe (a $1 live payment with its $0.20 fee), the Payments panel too when a mode has no endpoint", async () => {
-  env.STRIPE_CONNECT_LIVE = "true";
   try {
     const live = await DB.prepare("SELECT account_id FROM stripe_account WHERE company_id = 'c1' AND mode = 'live'").first<{ account_id: string }>();
     assert.ok(live, "c1 has a live account");
@@ -2472,13 +2392,11 @@ await test("payments without webhook events: stripeStatus reads the latest charg
       if (saved) d1db.prepare("INSERT OR REPLACE INTO stripe_connect_webhook (mode, endpoint_id, secret_enc, url, checked_at, created_at) VALUES (?, ?, ?, ?, ?, ?)").run(saved.mode, saved.endpoint_id, saved.secret_enc, saved.url, saved.checked_at, saved.created_at);
     }
   } finally {
-    env.STRIPE_CONNECT_LIVE = undefined;
     listedCharges.length = 0;
   }
 });
 
 await test("Payments panel once the live account takes payments: live only (many newer test payments don't hide the live one), test mode in a closed fold", async () => {
-  env.STRIPE_CONNECT_LIVE = "true";
   const was = d1db.prepare("SELECT charges_enabled, payouts_enabled, details_submitted, requirements_due, updated_at FROM stripe_account WHERE company_id = 'c1' AND mode = 'live'").get() as any;
   assert.ok(was, "c1 has a live account");
   // c1's payments so far, put back afterwards
@@ -2525,12 +2443,10 @@ await test("Payments panel once the live account takes payments: live only (many
       const cols = Object.keys(r);
       d1db.prepare(`INSERT INTO stripe_charge (${cols.join(", ")}) VALUES (${cols.map(() => "?").join(", ")})`).run(...cols.map((c) => r[c]));
     }
-    env.STRIPE_CONNECT_LIVE = undefined;
   }
 });
 
 await test("a Connect webhook endpoint Stripe refuses to make: Stripe's words are logged and kept, /admin/metrics warns while accounts have no endpoint, and it clears once one is made", async () => {
-  env.STRIPE_CONNECT_LIVE = "true";
   const saved = d1db.prepare("SELECT * FROM stripe_connect_webhook WHERE mode = 'live'").get() as any;
   const errors: string[] = [];
   const consoleError = console.error;
@@ -2560,13 +2476,11 @@ await test("a Connect webhook endpoint Stripe refuses to make: Stripe's words ar
   } finally {
     console.error = consoleError;
     endpointError = null;
-    env.STRIPE_CONNECT_LIVE = undefined;
     if (saved) d1db.prepare("INSERT OR REPLACE INTO stripe_connect_webhook (mode, endpoint_id, secret_enc, url, checked_at, created_at) VALUES (?, ?, ?, ?, ?, ?)").run(saved.mode, saved.endpoint_id, saved.secret_enc, saved.url, saved.checked_at, saved.created_at);
   }
 });
 
 await test("healing a broken endpoint that Stripe refuses (its API version limit): a warning, not 'ok', and the dashboard reads charges from Stripe meanwhile", async () => {
-  env.STRIPE_CONNECT_LIVE = "true";
   const consoleError = console.error;
   const errors: string[] = [];
   console.error = (...a: unknown[]) => void errors.push(a.map(String).join(" "));
@@ -2602,12 +2516,10 @@ await test("healing a broken endpoint that Stripe refuses (its API version limit
   } finally {
     console.error = consoleError;
     endpointError = null;
-    env.STRIPE_CONNECT_LIVE = undefined;
   }
 });
 
 await test("charges read from Stripe again: unchanged ones aren't written again", async () => {
-  env.STRIPE_CONNECT_LIVE = "true";
   try {
     const acct = (await DB.prepare("SELECT account_id FROM stripe_account WHERE company_id = 'c1' AND mode = 'live'").first<{ account_id: string }>())!;
     listedCharges.push({
@@ -2627,7 +2539,6 @@ await test("charges read from Stripe again: unchanged ones aren't written again"
     await syncRecentCharges(env, "c1", {});
     assert.equal((d1db.prepare("SELECT refunded FROM stripe_charge WHERE charge_id = 'ch_live_again'").get() as any).refunded, 100, "a change is written");
   } finally {
-    env.STRIPE_CONNECT_LIVE = undefined;
     listedCharges.length = 0;
   }
 });
@@ -2970,7 +2881,6 @@ await test("charges read from Stripe (no event): the fee on a refund goes back, 
 });
 
 await test("refunds from before fees went back: the webhook leaves them; the admin route lists them (a dry run, 100 charges a page), returns them once, and says what went back before a failure", async () => {
-  env.STRIPE_CONNECT_LIVE = "true";
   const consoleError = console.error;
   console.error = () => {};
   const long = FEE_START - 86400;
@@ -3023,7 +2933,6 @@ await test("refunds from before fees went back: the webhook leaves them; the adm
     assert.match(((await returnPastFees(env, "nope", "live", { apply: false })) as any).error, /no live Stripe account/);
     assert.match(((await returnPastFees(env, "c9", "live", { apply: false, after: "x/y" })) as any).error, /charge id/);
   } finally {
-    env.STRIPE_CONNECT_LIVE = undefined;
     listedCharges.length = 0;
     feeRefundFail = null;
     feeRefundFailFees.clear();

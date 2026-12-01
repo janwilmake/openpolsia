@@ -40,7 +40,8 @@
 // Object, not for one facet's database, and the company DO's own data must
 // never be rolled back with an app's.
 //
-// This file has no imports, so the tests can run it in Node.
+// Its only import (encode.ts) has none, so the tests can run it in Node.
+import { sha256Hex } from "./encode";
 
 export const SCRIPT_LIMITS = {
   /** Size of one script file */
@@ -190,8 +191,7 @@ export function forbiddenStatement(statements: string[]): string | null {
 /** SHA-256 of a script's content (hex, 32 characters): what a preview run
  *  proves for production. */
 export async function scriptHash(content: string): Promise<string> {
-  const d = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(content));
-  return [...new Uint8Array(d)].map((b) => b.toString(16).padStart(2, "0")).join("").slice(0, 32);
+  return (await sha256Hex(content)).slice(0, 32);
 }
 
 /** What a successful preview run proves for production: the kind, path and
