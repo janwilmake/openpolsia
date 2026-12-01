@@ -73,6 +73,39 @@ This makes "a company that runs while you sleep" literal.
 
 AI-led meetings come later, and only for services explicitly sold as AI. Never for regulated advice (legal, financial, medical).
 
+## App platform
+
+Founders' apps should be able to do what a developer can do on Cloudflare, without anyone creating a Cloudflare account. Proven by a prototype (`prototypes/app-runtime/`, PR #67): apps running directly at the edge are as fast as plain Workers, and databases as their own Durable Objects scale with their number.
+
+### The runtime (in progress)
+
+1. **Edge serving (done, 1 Dec 2026):** static apps and worker apps without `class App` are served by the edge Worker through the Worker Loader, no longer through the company's Durable Object. Logs, counts and analytics go to it in batches.
+2. **Durable Objects for apps:** every object an app uses is its own Durable Object (`AppHost`), reached directly from the edge. Several classes per app (`App`, `Room`, …) and unlimited named objects per class, each with its own code, memory, SQLite, storage and alarms; WebSockets being checked. Free: only the main object, 10 MB. Paid: 10 GB per object. Existing app databases are moved over.
+3. **Cost metering and a $20/month cap per company:** usage measured per company (requests, CPU, written rows, storage, time awake), an email at 80%, apps answer "budget reached" at the cap.
+
+Apps already have: code at the edge, R2 storage (`env.FILES`, a folder per app and environment), secrets, payments (`env.STRIPE_KEY`), crons, custom domains.
+
+### What's still missing, compared to full Cloudflare
+
+In this order:
+
+| # | Missing | What it blocks today | How |
+|---|---|---|---|
+| 1 | **Higher limits for paid companies.** Now 50,000 visits a day for all apps together, 5,000 outgoing requests a day, 500 ms CPU and 50 fetches per request, 2 MB of code per app | Busy shops and SaaS apps; heavy work per request (exports, image editing); integrations that call many APIs | Our own limits: lift them for paid companies once the $20 cap exists |
+| 2 | **Email from apps** | Password resets, order confirmations, an app's own newsletter (only the AI can send email now) | Our Resend account, from the company's own address, with limits and unsubscribe handling |
+| 3 | **AI for apps** (Workers AI, Vectorize) | "Chat with your documents", semantic search, image generation, transcription, without the founder adding an API key | Our Workers AI and Vectorize, billed against the cap |
+| 4 | **Queues and Workflows** | Reliable background jobs with retries ("process 10,000 orders"), multi-step processes that run for days | Partly possible with crons and alarms today, but clumsy |
+| 5 | **Browser Rendering** (headless Chrome) | Screenshots, PDFs from HTML (invoices), scraping sites that need JavaScript | Our Browser Rendering, billed against the cap |
+| 6 | **Apps calling each other** | Direct calls between a company's apps (microservices); now only via public https | A binding per app, scoped to the company |
+| 7 | **KV and the Cache API** | Content that must load fast worldwide without one central place (Durable Objects live in one place) | Cache API or KV per app |
+| 8 | **Turnstile and Access** | Bot protection on forms; login behind Cloudflare Access (own login works fine) | Turnstile keys per app from our account |
+| 9 | **Analytics Engine** | Custom metrics and charts inside an app | A dataset per company |
+| 10 | **Email Routing** (receiving mail per app) | An app with its own inbox, such as a support desk | Builds on the company's inbound mail |
+| 11 | **Outgoing TCP and Hyperdrive** | Connecting to an existing Postgres or MySQL database | Through the outgoing gateway, with limits |
+| 12 | **Realtime / RealtimeKit** (video and audio) | Video calls, live streams, voice rooms inside an app (the booking item needs this too) | Our Realtime account, billed per minute against the cap |
+| 13 | **Containers** (other languages and tools) | Python, ffmpeg (video), ImageMagick, LibreOffice: video editing, document conversion, data science | Expensive per minute: paid companies only, behind the cap |
+
+
 ## Connections to the real world
 
 OpenPolsia is one account for everything: it holds the accounts with outside services and gives each company and its agents limited access, so nobody has to sign up, verify or paste keys. Human steps aren't skipped. OpenPolsia does each one once, for everyone, and stands behind what the agents do. Where a service allows it, each company gets its own identity under our account (its own Stripe account, email domain, Cloudflare hostname, phone sub-account), so one bad company can't get everyone banned.
@@ -166,7 +199,7 @@ A few roles that share the company's data, not many bots. All of them put their 
 ## Not now
 
 - **Connecting founders' own ad or GitHub accounts:** goes against principle 4 and the APIs are fragile. Ads come later through OpenPolsia's own agency account (see "Connections to the real world"); social accounts for posting: item 3.
-- **A coding sandbox for "real software":** costly, hard to maintain, and founders without experience can't judge the result.
+- **A general coding sandbox for founders:** costly, hard to maintain, and founders without experience can't judge the result. Containers for specific app needs (video, documents) are on the App platform list (13), later.
 - **Outbound calls:** regulated, and they damage trust. Cold email is allowed, but only personal, at most 20 a day per company, with an opt-out line.
 - **More documents at setup:** that's output, not results.
 
