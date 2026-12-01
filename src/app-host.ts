@@ -118,7 +118,8 @@ export const HOST_LIMITS = {
    *  than this: before, every visit kept its object billed ~10 s. */
   idleFlushGapMs: 2_000,
   /** Idle again less than usageFlushMs after the last report, with no log
-   *  lines and less than this much usage waiting (USD): it stays in memory
+   *  lines, no rows written and less than this much usage waiting (USD;
+   *  KEEPABLE_METRICS only): it stays in memory
    *  and goes with the next report, so a busy-then-idle object reports
    *  about every 10 s, not every 2 s, without a timer. Not written to the
    *  object's storage: those writes would be rows Cloudflare bills to the
@@ -254,6 +255,10 @@ function crash(e: unknown): Response {
   res.headers.set(EXC_HEADER, encodeURIComponent(text));
   return res;
 }
+
+/** Metrics that may wait in memory for the next report (HOST_LIMITS.keepUsd):
+ *  requests, busy time, rows read, WebSocket messages. */
+const KEEPABLE_METRICS = new Set(["do_requests", "do_ms", "rows_read", "ws_messages"]);
 
 const IDENTITY_SQL = `CREATE TABLE IF NOT EXISTS host_identity (
   id INTEGER PRIMARY KEY CHECK (id = 1),
@@ -719,7 +724,11 @@ export class AppHost extends DurableObject<Env> {
   /** The usage waiting is small enough to keep in memory until the next
    *  report. */
   private keepable(): boolean {
-    if (!this.usageSpec || !Object.keys(this.usage).length) return false;
+    const keys = Object.keys(this.usage);
+    if (!this.usageSpec || !keys.length) return false;
+    // Only the cheap metrics wait (lost if the object is evicted first);
+    // rows written, the expensive one, are always reported when idle
+    if (!keys.every((k) => KEEPABLE_METRICS.has(k))) return false;
     return usageCost(this.usage as UsageAmounts).total < HOST_LIMITS.keepUsd;
   }
 

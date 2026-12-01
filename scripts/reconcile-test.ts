@@ -700,13 +700,29 @@ await test("run: a few companies that can't be told (at most 2, or 2%) are named
     assert.equal(state("c3").failed_runs, 3);
     assert.equal(state("c3").told_through, "2026-12-10", "its last told day stays");
     assert.equal(r2.from, "2026-12-08", "from two days before c3's last told day, so it catches up");
+    assert.equal(t.asked.c3.at(-1).days[0], "2026-12-08", "c3 gets the long window");
+    assert.equal(t.asked.c1.at(-1).days[0], "2026-12-10", "the others only the normal one (3 complete days back from the last run)");
     const listed = (await reconcileReport(t.d1, NOW))!.failing;
     assert.deepEqual(listed.map((f: any) => [f.company_id, f.failed_runs]), [["c3", 3]], "on /admin/metrics after 2 or more runs in a row");
     t.failing.delete("c3");
     await go(NOW + 5 * 86400_000);
     assert.deepEqual(state("c3"), { told_through: "2026-12-14", failed_runs: 0, last_error: null }, "caught up");
     assert.equal((await reconcileReport(t.d1, NOW))!.failing.length, 0);
+    // A company that failed before it was ever told catches up from the
+    // start of the month
+    t.db.exec("UPDATE usage_reconcile_company SET told_through = NULL, failed_runs = 1 WHERE company_id = 'c3'");
+    const r4 = await go(NOW + 6 * 86400_000);
+    assert.equal(r4.from, "2026-12-01");
+    assert.equal(t.asked.c3.at(-1).days[0], "2026-12-01");
+    assert.equal(t.asked.c1.at(-1).days[0], "2026-12-12", "the others: the normal window");
+    // After RECONCILE.lagRuns failed runs in a row: the normal window only
+    // (still listed on /admin/metrics)
+    t.db.exec("UPDATE usage_reconcile_company SET told_through = '2026-12-05', failed_runs = 5 WHERE company_id = 'c3'");
     t.failing.add("c3");
+    const r5 = await go(NOW + 7 * 86400_000);
+    assert.equal(r5.from, "2026-12-13", "not from c3's last told day");
+    assert.equal(t.asked.c3.at(-1).days[0], "2026-12-13");
+    assert.deepEqual((await reconcileReport(t.d1, NOW))!.failing.map((f: any) => [f.company_id, f.failed_runs]), [["c3", 6]]);
     // More than the tolerance: partial
     for (const id of ["c4", "c5"]) t.db.prepare("INSERT INTO company_usage (company_id, month, app, metric, amount) VALUES (?, '2026-12', 'app', 'rows_written', 10)").run(id);
     t.failing.add("c4");
@@ -807,6 +823,12 @@ await test("AppHost: once idle it reports at once, with no timer left pending (a
     await c.apps.serve("shop", "production", new Request("https://shop--acme.openpolsia.com/"));
     await new Promise((res) => setTimeout(res, 20));
     assert.equal(requests(), afterFirst + 2, "the kept one and this one");
+    // Rows written are never kept, however few: reported when idle
+    host.lastFlushAt = Date.now() - 3_000; // within usageFlushMs: cheap metrics would wait
+    host.count({ ...host.usageSpec }, { rows_written: 3 });
+    await new Promise((res) => setTimeout(res, 20));
+    assert.deepEqual(host.usage, {}, "reported at once");
+    assert.equal(c.apps.usage.rows(month).filter((r) => r.app === "shop" && r.metric === "rows_written").reduce((n, r) => n + r.amount, 0), 3);
     // More than a little: reported (after at most idleFlushGapMs), not kept
     host.count({ ...host.usageSpec }, { rows_written: 1_000_000 });
     assert.ok(host.logTimer, "a short timer: the last report was just now");
