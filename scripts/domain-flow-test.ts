@@ -1253,6 +1253,7 @@ async function main() {
   await ticksAndWildcard();
   await reviewRegressions();
   await claimRace();
+  await formerOwner();
   console.log(failures ? `\n${failures} FAILED` : "\nall passed");
   process.exit(failures ? 1 : 0);
 }
@@ -1709,6 +1710,94 @@ async function claimRace() {
   ok(!sqlite.prepare(`SELECT 1 FROM daily_cap WHERE kind = 'assign_domain:c1'`).get(), "refused assignments use none of the cap");
   await assignSubdomain(env, "c1", "shop", "production", "shop.example.com");
   ok((sqlite.prepare(`SELECT n FROM daily_cap WHERE kind = 'assign_domain:c1'`).get() as any)?.n === 1, "one made: one counted");
+  fresh();
+  as("c1");
+}
+
+/** Follow-up review: a former owner's "*" and the atomic daily cap. */
+async function formerOwner() {
+  const fresh = () => {
+    for (const t of ["custom_domain", "domain_alias", "domain_wildcard", "mail_domain", "domain_oauth_state", "daily_cap"]) sqlite.exec(`DELETE FROM ${t}`);
+    sqlite.exec(`DELETE FROM domain_history`);
+    cfRecords = [];
+    wildcardDns = false;
+    wildcardAsAddresses = null;
+    ownRecordNames.clear();
+    txtAnswers.clear();
+    sqlite.exec(`UPDATE "company" SET active = 1 WHERE id IN ('c1', 'c2')`);
+  };
+  const as = (c: "c1" | "c2") => (sessionUser = c === "c1" ? { id: "u1", email: "founder@example.org" } : { id: "u2", email: "other@example.org" });
+  const setup = (c: "c1" | "c2", body: Record<string, unknown>) => {
+    as(c);
+    return call("POST", `/api/company/${c}/domains/site/setup`, body);
+  };
+  const wildOf = (c: string) => sqlite.prepare(`SELECT * FROM domain_wildcard WHERE zone = 'example.com' AND company_id = ?`).get(c) as any;
+  const check = async (c: "c1" | "c2") => {
+    as(c);
+    return (await call("GET", `/api/company/${c}/wildcard/example.com?force=1`)).data.wildcard;
+  };
+  /** Company A owned example.com: "*" proven with TXT, live, and its AI made shop.example.com */
+  const formerTenant = async () => {
+    fresh();
+    sqlite.exec(`INSERT INTO domain_history (hostname, last_company_id, first_connected_at) VALUES ('old.example.com', 'c2', '${now()}')`);
+    await setup("c1", { domain: "example.com", wildcard: true });
+    txtAnswers.set("_openpolsia.example.com", "openpolsia-verify=" + wildOf("c1").token);
+    wildcardDns = true;
+    ok((await check("c1")).live === true && wildOf("c1").proof === "txt", "company A's * is live, proven with TXT");
+    ok((await assignSubdomain(env, "c1", "shop", "production", "shop.example.com")).ok, "A's AI made shop.example.com");
+  };
+  // Emails sent (Resend calls with a "to"; domain calls have no body or no "to")
+  const mails = () => log.filter((l) => l.url.startsWith("https://api.resend.com/") && !l.failed && l.body).map((l) => JSON.parse(l.body)).filter((b) => b.to);
+
+  console.log("\n# a former owner's * whose record is gone locks nobody out");
+  await formerTenant();
+  // The domain is sold: its DNS no longer points to us. The cron's hourly look sees it.
+  wildcardDns = false;
+  txtAnswers.clear();
+  sqlite.exec(`UPDATE domain_wildcard SET checked_at = '${ago(2 * 3600_000)}'`);
+  await checkPendingDomains(env);
+  ok(!wildOf("c1").dns_ok_at && !!wildOf("c1").verified_at, "the cron reads the live * again: its record is gone (still proven)");
+  as("c2");
+  let r = await call("POST", "/api/company/c2/domains/site/production/connect", { hostname: "www.example.com" });
+  ok(r.status === 200 && !(sqlite.prepare(`SELECT verified_at FROM custom_domain WHERE hostname = 'www.example.com'`).get() as any).verified_at, "the new owner (company B) can connect www.example.com (no 409; the TXT proof is asked, as A had the zone)");
+  r = await setup("c2", { domain: "example.com", wildcard: true });
+  ok(r.status === 200 && r.data.errors.length === 0 && !!wildOf("c2") && !wildOf("c2").verified_at, "and tick * (needs the TXT proof)");
+  const before = mails().length;
+  txtAnswers.set("_openpolsia.example.com", "openpolsia-verify=" + wildOf("c2").token);
+  await check("c2");
+  ok(!!wildOf("c2")?.verified_at && wildOf("c2").proof === "txt" && !wildOf("c1"), "B's TXT proof wins: A's old claim is gone");
+  ok(!sqlite.prepare(`SELECT 1 FROM custom_domain WHERE hostname = 'shop.example.com'`).get(), "A's AI-made shop.example.com is released");
+  const m = mails().slice(before);
+  ok(m.length === 1 && JSON.stringify(m[0].to).includes("founder@example.org") && m[0].text.includes("shop.example.com"), "A's founder gets an email naming it");
+  wildcardDns = true;
+  ok((await check("c2")).live === true, "B's record: B's * is live");
+  ok((await assignSubdomain(env, "c2", "shop", "production", "shop.example.com")).ok, "B's AI can use shop.example.com");
+
+  console.log("\n# a newer TXT proof wins even while the old record still looks like it reaches us");
+  await formerTenant();
+  r = await setup("c2", { domain: "example.com", wildcard: true });
+  ok(r.data.errors.length === 0 && !wildOf("c2").verified_at, "company B's claim waits for its TXT proof (A stays live)");
+  ok((await check("c2")).live === false && !!wildOf("c1")?.dns_ok_at, "without the proof B isn't live, A still is");
+  txtAnswers.set("_openpolsia.example.com", "openpolsia-verify=" + wildOf("c2").token);
+  ok((await check("c2")).live === true && !wildOf("c1") && !sqlite.prepare(`SELECT 1 FROM custom_domain WHERE hostname = 'shop.example.com'`).get(), "B's TXT (control of the DNS now): B is live, A's claim and its address gone");
+
+  console.log("\n# the daily cap: checked and counted in one step");
+  fresh();
+  await setup("c1", { domain: "example.com", wildcard: true });
+  wildcardDns = true;
+  await check("c1");
+  const today = new Date().toISOString().slice(0, 10);
+  sqlite.exec(`INSERT INTO daily_cap (day, kind, n) VALUES ('${today}', 'assign_domain:c1', 9)`);
+  const results = await Promise.all(
+    [["shop", "shop.example.com"], ["blog", "blog.example.com"], ["docs", "docs.example.com"]].map(([app, host]) => assignSubdomain(env, "c1", app, "production", host))
+  );
+  const capN = () => (sqlite.prepare(`SELECT n FROM daily_cap WHERE kind = 'assign_domain:c1'`).get() as any)?.n;
+  ok(results.filter((x) => x.ok).length === 1 && capN() === 10, "three at once with one left: exactly one made (" + results.map((x) => (x.ok ? "ok" : "refused")).join(", ") + "), the cap at 10");
+  sqlite.exec(`UPDATE daily_cap SET n = 5 WHERE kind = 'assign_domain:c1'`);
+  sqlite.exec(`UPDATE "company" SET active = 0 WHERE id = 'c1'`);
+  const failed = await assignSubdomain(env, "c1", "blog", "production", "blog.example.com");
+  sqlite.exec(`UPDATE "company" SET active = 1 WHERE id = 'c1'`);
+  ok(!failed.ok && capN() === 5, "an address that isn't made (company inactive) is given back to the cap");
   fresh();
   as("c1");
 }

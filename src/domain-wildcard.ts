@@ -20,14 +20,19 @@
 //   takes it back from a "new" claim that wasn't seen live yet, and then
 //   only TXT or Cloudflare proves), or the TXT record _openpolsia.<zone>
 //   with the row's token ("txt"), or Connect with Cloudflare's zone check
-//   ("cloudflare"). A TXT or Cloudflare proof removes the other companies'
-//   claims that aren't proven that way, and releases the addresses their
-//   AI made in the zone (they get an email), so a claim can't lock the real
-//   owner out; it also covers every name in the zone (needsOwnershipProof).
+//   ("cloudflare"). A TXT or Cloudflare proof shows control of the zone's
+//   DNS now, so the newest one wins: it removes every other company's claim
+//   on the zone (a former owner's too, proven or not, whose record may still
+//   look like it reaches us: a CNAME to us doesn't say whose it is) and
+//   releases the addresses their AI made in the zone (they get an email),
+//   so no claim can lock the real owner out; it also covers every name in
+//   the zone (needsOwnershipProof).
 //   At most MAX_OPEN_CLAIMS claims per company that aren't live; an
 //   unproven claim older than 14 days counts for nothing.
-// - Only a live row (proven and seen in DNS) keeps other companies out of
-//   the zone (wildcardOwner in domains.ts).
+// - Only a row live now (proven, and its record seen at the last check)
+//   keeps other companies out of the zone (wildcardOwner in domains.ts);
+//   the cron reads live rows again about hourly, so a former owner's row
+//   whose record is gone stops holding the zone.
 // - Once live, "*.<zone>" goes into domain_history like any hostname: after
 //   "*" is removed or dropped, another company needs the TXT proof for the
 //   zone and for every name in it (needsOwnershipProof), so a CNAME the
@@ -60,6 +65,8 @@ import { ASSIGN_DAILY_LIMIT } from "./app-address";
 const DAY = 86_400_000;
 /** DNS is checked at most this often per row (the page polls every 30 s) */
 const CHECK_MIN_MS = 20_000;
+/** A live "*" is read again in DNS once its last check is this old (the cron) */
+const LIVE_RECHECK_MS = 60 * 60_000;
 /** "*" whose record was never seen this long after it was ticked: dropped */
 export const WILDCARD_GIVE_UP_MS = 14 * DAY;
 /** The app whose domains assignDomain never touches: the website (MAIN_APP) */
@@ -95,15 +102,14 @@ export async function companyWildcards(db: D1Database, companyId: string): Promi
   return results || [];
 }
 
-/** Another company's row on the zone that holds it (proven and seen once). */
+/** Another company's row on the zone that holds it now (proven, and its record seen at the last check). */
 async function heldByOther(db: D1Database, zone: string, companyId: string): Promise<WildcardRow | null> {
   return db
-    .prepare(`SELECT * FROM domain_wildcard WHERE zone = ? AND company_id != ? AND verified_at IS NOT NULL AND seen_at IS NOT NULL ORDER BY verified_at LIMIT 1`)
+    .prepare(`SELECT * FROM domain_wildcard WHERE zone = ? AND company_id != ? AND verified_at IS NOT NULL AND dns_ok_at IS NOT NULL ORDER BY verified_at LIMIT 1`)
     .bind(zone, companyId)
     .first<WildcardRow>();
 }
 
-const strong = (proof: string | null | undefined) => proof === "txt" || proof === "cloudflare";
 
 /** The zone (example.com) of what the founder typed, when it is a
  *  registrable domain: never a public suffix (co.uk) or a private one
@@ -182,10 +188,9 @@ export async function addWildcard(
   const z = await zoneOf(input);
   if ("error" in z) return { ok: false, error: z.error, status: 400 };
   const zone = z.zone;
+  // Held by another company now: this claim needs a TXT or Cloudflare
+  // proof, which then takes the zone over (markWildcardProven)
   const held = await heldByOther(env.DB, zone, companyId);
-  // Held with a strong proof: theirs. Held with only "new": a TXT or
-  // Cloudflare proof of this company still takes it over (below).
-  if (held && strong(held.proof)) return { ok: false, error: "That domain is already connected to another company.", status: 409 };
   const own = await getWildcard(env.DB, zone, companyId);
   if (own) {
     if (opts.proven) await markWildcardProven(env, zone, companyId, "cloudflare");
@@ -246,8 +251,9 @@ export async function markWildcardProven(env: Env, zone: string, companyId: stri
     .prepare(`UPDATE domain_wildcard SET verified_at = COALESCE(verified_at, ?), proof = ?, updated_at = ? WHERE zone = ? AND company_id = ?`)
     .bind(now, kind, now, zone, companyId)
     .run();
+  // The newest proof of control wins: every other company's claim goes
   const { results: gone } = await db
-    .prepare(`DELETE FROM domain_wildcard WHERE zone = ? AND company_id != ? AND NOT (COALESCE(proof, '') IN ('txt', 'cloudflare') AND seen_at IS NOT NULL) RETURNING company_id`)
+    .prepare(`DELETE FROM domain_wildcard WHERE zone = ? AND company_id != ? RETURNING company_id`)
     .bind(zone, companyId)
     .all<{ company_id: string }>();
   const losers = [...new Set((gone || []).map((g) => g.company_id))];
@@ -392,7 +398,13 @@ export async function checkPendingWildcards(env: Env, now = Date.now()): Promise
   const { results } = await env.DB.prepare(
     `SELECT * FROM domain_wildcard WHERE verified_at IS NULL OR dns_ok_at IS NULL ORDER BY COALESCE(checked_at, '') ASC LIMIT 20`
   ).all<WildcardRow>();
-  for (const w of results || []) await checkWildcard(env, w, true).catch((e) => console.log("wildcard check failed", String(e).slice(0, 120)));
+  // Live ones about hourly: a record that's gone stops holding the zone
+  const { results: live } = await env.DB.prepare(
+    `SELECT * FROM domain_wildcard WHERE verified_at IS NOT NULL AND dns_ok_at IS NOT NULL AND COALESCE(checked_at, '') < ? ORDER BY COALESCE(checked_at, '') ASC LIMIT 50`
+  )
+    .bind(new Date(now - LIVE_RECHECK_MS).toISOString())
+    .all<WildcardRow>();
+  for (const w of [...(results || []), ...(live || [])]) await checkWildcard(env, w, true).catch((e) => console.log("wildcard check failed", String(e).slice(0, 120)));
 }
 
 // --- The AI's assignDomain tool ---
@@ -454,18 +466,23 @@ export async function assignSubdomain(
   if (!(await cnamesToUs(hostname))) {
     return { ok: false, error: `${hostname} has a DNS record of its own, so "*" doesn't reach it. Pick another name, or ask the founder to delete that record.` };
   }
-  // The daily cap: checked now, counted only when the address is made
+  // The daily cap: one atomic check-and-count before the address is made,
+  // given back when it isn't made
   const counts = !(taken && taken.company_id === companyId);
   const capKey = "assign_domain:" + companyId;
-  if (counts) {
-    const used = await env.DB.prepare(`SELECT n FROM daily_cap WHERE day = ? AND kind = ?`).bind(new Date().toISOString().slice(0, 10), capKey).first<{ n: number }>();
-    if ((used?.n || 0) >= ASSIGN_DAILY_LIMIT) {
-      return { ok: false, error: `That's ${ASSIGN_DAILY_LIMIT} new addresses today, the most a day. Try again tomorrow, or let the founder connect it on the domain page${page}.` };
-    }
+  const day = new Date().toISOString().slice(0, 10);
+  if (counts && !(await reserveDailyLimit(env.DB, capKey, ASSIGN_DAILY_LIMIT))) {
+    return { ok: false, error: `That's ${ASSIGN_DAILY_LIMIT} new addresses today, the most a day. Try again tomorrow, or let the founder connect it on the domain page${page}.` };
   }
-  const r = await connectDomain(env, companyId, hostname, { app, env: domainEnv });
-  if (!r.ok) return { ok: false, error: r.error };
-  if (counts) await reserveDailyLimit(env.DB, capKey, ASSIGN_DAILY_LIMIT);
+  const giveBack = () => env.DB.prepare(`UPDATE daily_cap SET n = n - 1 WHERE day = ? AND kind = ? AND n > 0`).bind(day, capKey).run();
+  const r = await connectDomain(env, companyId, hostname, { app, env: domainEnv }).catch(async (e) => {
+    if (counts) await giveBack();
+    throw e;
+  });
+  if (!r.ok) {
+    if (counts) await giveBack();
+    return { ok: false, error: r.error };
+  }
   const provider = detectProvider((await findZone(w.zone)).nameservers);
   await env.DB.prepare(`UPDATE custom_domain SET zone = ?, provider = ?, setup_method = 'wildcard' WHERE hostname = ? AND company_id = ?`)
     .bind(w.zone, provider, hostname, companyId)

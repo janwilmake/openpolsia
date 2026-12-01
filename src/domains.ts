@@ -299,14 +299,16 @@ function suffixesOf(hostname: string): string[] {
 }
 
 /** The company whose "*" holds this hostname's domain (any of its parent
- *  domains, or the hostname itself): proven and seen in DNS. A claim that
- *  isn't live holds nothing. A zone held this way belongs to that company:
- *  no other company gets a hostname in it. */
+ *  domains, or the hostname itself): proven, and its record seen at the
+ *  last check. A claim that isn't live now holds nothing (a former owner's
+ *  whose record is gone locks nobody out; the history still asks the next
+ *  company for the TXT proof). A zone held this way belongs to that
+ *  company: no other company gets a hostname in it. */
 export async function wildcardOwner(db: D1Database, hostname: string): Promise<string | null> {
   const zones = suffixesOf(hostname);
   const row = await db
     .prepare(
-      `SELECT company_id FROM domain_wildcard WHERE zone IN (${zones.map(() => "?").join(", ")}) AND verified_at IS NOT NULL AND seen_at IS NOT NULL
+      `SELECT company_id FROM domain_wildcard WHERE zone IN (${zones.map(() => "?").join(", ")}) AND verified_at IS NOT NULL AND dns_ok_at IS NOT NULL
        ORDER BY CASE WHEN proof IN ('txt', 'cloudflare') THEN 0 ELSE 1 END LIMIT 1`
     )
     .bind(...zones)
