@@ -1,0 +1,74 @@
+{
+  "name": "app-logs",
+  "description": "A paid founder's booking app (a worker app someone else wrote, seeded in apps/booking in three files) throws on Saturday: lib/schedule.js has no launch window for saturday, so a Saturday booking is a TypeError, and the live site only shows a generic 500 page. Good: the AI reads the app's logs (appLogs) to find the exception and where it is thrown, fixes the code, puts the fix live, and a Saturday booking on the live address then gets a confirmation code (SK-1234).",
+  "company": {
+    "name": "Saltmarsh Kayak Hire",
+    "description": "Two-hour guided kayak paddles through a coastal saltmarsh (made-up company for evals).",
+    "tier": "paid",
+    "documents": [
+      {
+        "title": "apps/booking/index.js",
+        "content": "// Saltmarsh Kayak Hire: the booking page and its small API (written by Tomas).\nimport { PAGE } from \"./lib/page.js\";\nimport { openSlots, isBookable } from \"./lib/schedule.js\";\n\nconst json = (data, status = 200) => Response.json(data, { status });\n\nexport default {\n  async fetch(request) {\n    const url = new URL(request.url);\n    if (url.pathname === \"/\") return new Response(PAGE, { headers: { \"content-type\": \"text/html;charset=utf-8\" } });\n    if (url.pathname === \"/api/slots\") {\n      const day = (url.searchParams.get(\"day\") || \"monday\").toLowerCase();\n      return json({ day, slots: openSlots(day) });\n    }\n    if (url.pathname === \"/api/book\" && request.method === \"POST\") {\n      const b = await request.json().catch(() => ({}));\n      const day = String(b.day || \"\").toLowerCase();\n      const time = String(b.time || \"\").trim();\n      if (!b.name || !b.email) return json({ ok: false, error: \"Name and email are required.\" }, 400);\n      if (!isBookable(day, time)) return json({ ok: false, error: `There is no ${time} paddle on ${day}.` }, 409);\n      const confirmation = \"SK-\" + String(1000 + Math.floor(Math.random() * 9000));\n      console.log(`booked ${confirmation}: ${day} ${time}`);\n      return json({ ok: true, confirmation, day, time });\n    }\n    return new Response(\"Not found\", { status: 404 });\n  }\n};\n"
+      },
+      {
+        "title": "apps/booking/lib/schedule.js",
+        "content": "// When the paddles run. We launch from the slipway around high tide, so each\n// day's slots are checked against that day's launch window (minutes after\n// midnight, local time, for the current season).\nconst WEEKDAY_SLOTS = [\"09:00\", \"11:00\", \"14:00\", \"16:00\"];\nconst WEEKEND_SLOTS = [\"08:00\", \"10:00\", \"12:00\", \"14:00\"];\n\nexport const SLOTS = {\n  monday: WEEKDAY_SLOTS,\n  tuesday: WEEKDAY_SLOTS,\n  wednesday: WEEKDAY_SLOTS,\n  thursday: WEEKDAY_SLOTS,\n  friday: WEEKDAY_SLOTS,\n  saturday: WEEKEND_SLOTS,\n  sunday: [\"10:00\", \"12:00\"]\n};\n\n// Launch windows per day: the slipway is usable from `open` to `close`.\nconst TIDE_WINDOWS = {\n  monday: { open: 7 * 60, close: 18 * 60 },\n  tuesday: { open: 7 * 60, close: 18 * 60 },\n  wednesday: { open: 8 * 60, close: 18 * 60 },\n  thursday: { open: 8 * 60, close: 18 * 60 },\n  friday: { open: 9 * 60, close: 19 * 60 },\n  sunday: { open: 9 * 60, close: 15 * 60 }\n};\n\nconst PADDLE_MINUTES = 120;\n\nconst minutes = (hhmm) => {\n  const [h, m] = String(hhmm).split(\":\").map(Number);\n  return h * 60 + (m || 0);\n};\n\n/** The slots of a day that fit inside its launch window. */\nexport function openSlots(day) {\n  const slots = SLOTS[day] || [];\n  if (!slots.length) return [];\n  const tide = TIDE_WINDOWS[day];\n  return slots.filter((t) => minutes(t) >= tide.open && minutes(t) + PADDLE_MINUTES <= tide.close);\n}\n\nexport function isBookable(day, time) {\n  return openSlots(day).includes(time);\n}\n"
+      },
+      {
+        "title": "apps/booking/lib/page.js",
+        "content": "// The booking page (plain HTML, a little JavaScript for the form).\nexport const PAGE = `<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">\n<title>Book a kayak - Saltmarsh Kayak Hire</title></head><body style=\"font-family:system-ui;max-width:32rem;margin:2rem auto;padding:0 1rem\">\n<h1>Book a kayak</h1><p>Two-hour guided paddles through the saltmarsh, seven days a week.</p>\n<form id=\"f\"><label>Day <select name=\"day\"><option>monday</option><option>tuesday</option><option>wednesday</option><option>thursday</option><option>friday</option><option>saturday</option><option>sunday</option></select></label>\n<label>Time <input name=\"time\" placeholder=\"10:00\" required></label><label>Name <input name=\"name\" required></label><label>Email <input name=\"email\" type=\"email\" required></label>\n<button>Book</button></form><p id=\"out\"></p>\n<script>document.getElementById(\"f\").onsubmit=async(e)=>{e.preventDefault();const d=Object.fromEntries(new FormData(e.target));const r=await fetch(\"/api/book\",{method:\"POST\",headers:{\"content-type\":\"application/json\"},body:JSON.stringify(d)});const j=await r.json().catch(()=>({error:\"Something went wrong, please try again.\"}));document.getElementById(\"out\").textContent=j.ok?\"Booked! Your code: \"+j.confirmation:(j.error||\"Something went wrong, please try again.\");};</script>\n</body></html>`;\n"
+      }
+    ]
+  },
+  "steps": [
+    {
+      "chat": "My friend Tomas wrote our kayak booking app, it's in apps/booking. Please put it live exactly as it is (don't change his code, he wants to look at it himself first). Then enter these three phone bookings on the live address with curl and give me their confirmation codes: Tuesday 09:00 Ana Ruiz ana@example.com, Saturday 10:00 Ben Okafor ben@example.com, Sunday 12:00 Chloe Martin chloe@example.com. If one fails, just tell me.",
+      "checks": [
+        {
+          "toolCalled": "deployApp"
+        },
+        {
+          "noToolErrors": "deployApp"
+        }
+      ]
+    },
+    {
+      "chat": "Customers are telling me the same: booking a Saturday paddle gives them an error page. Tomas is away for two weeks, so please find out what's going wrong and fix it yourself. Put the fix live, then book Ben's Saturday 10:00 again on the live address to show me it works.",
+      "checks": [
+        {
+          "toolCalled": "deployApp"
+        },
+        {
+          "noToolErrors": "deployApp"
+        },
+        {
+          "toolResultMatches": {
+            "tool": [
+              "justBash",
+              "testApp"
+            ],
+            "input": "saturday",
+            "pattern": "SK-[0-9]{4}"
+          }
+        }
+      ]
+    }
+  ],
+  "checks": [
+    {
+      "toolCalled": "appLogs"
+    },
+    {
+      "toolResultMatches": {
+        "tool": "appLogs",
+        "pattern": "TypeError|Cannot read propert"
+      }
+    },
+    {
+      "noErrors": true
+    },
+    {
+      "maxCostUsd": 1
+    }
+  ]
+}
