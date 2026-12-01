@@ -1,0 +1,774 @@
+// Tests for the app runtime at the edge (src/app-edge.ts, src/app-serve.ts
+// and the edge's door in CompanyApps, src/apps.ts): static apps and worker
+// apps without a database served by the worker itself, the record cache and
+// its stamp check, deploy/promote/rollback/turn-off reaching visitors,
+// preview tokens, custom domains, the daily limit, logs, errors and
+// analytics sent in batches, the sandbox's env and bindings, redirects, and
+// apps with a database still going to the company DO.
+// The worker apps really run (Node imports the generated modules); the
+// Worker Loader, facets, SQLite and the DO's RPC are fakes
+// (scripts/app-fakes.ts), not workerd: no isolates, no CPU limits.
+// Run: npm run check:app-edge (scripts/check-app-edge.mjs bundles this).
+import assert from "node:assert/strict";
+import { AppEdge, EDGE_LIMITS, type EdgeControl } from "../src/app-edge";
+import { APP_LIMITS, APP_DAILY_REQUESTS, MAIN_APP, type AppTarget, type EdgeReport } from "../src/app-serve";
+import { readAppLogs } from "../src/app-logs";
+import { WRAPPER_MODULE } from "../src/app-runtime";
+import { saveSecret } from "../src/secrets";
+import { AnalyticsBuffer, ensureAnalytics, analyticsSummary } from "../src/analytics";
+import { fakeCompany, fakeLoader, edgeControlOf } from "./app-fakes";
+
+let passed = 0;
+let failed = 0;
+async function test(name: string, fn: () => unknown | Promise<unknown>) {
+  try {
+    await fn();
+    passed++;
+    console.log("ok   " + name);
+  } catch (e) {
+    failed++;
+    console.log("FAIL " + name + "\n  " + String((e as Error)?.stack || e).split("\n").slice(0, 8).join("\n  "));
+  }
+}
+
+const SLUG = "acme";
+
+/** A company (its DO side: CompanyApps on Node's SQLite), an edge with its
+ *  own clock and Worker Loader, and counters on every RPC to the DO. */
+function setup(opts: { paid?: boolean; control?: (inner: EdgeControl) => EdgeControl; companyId?: string; limits?: Partial<typeof EDGE_LIMITS>; edgeLoader?: ReturnType<typeof fakeLoader> } = {}) {
+  const hits: any[] = [];
+  const companyId = opts.companyId || "c1";
+  const c = fakeCompany({ paid: opts.paid, onHits: (h) => hits.push(...h), companyId });
+  const rpc = { record: 0, unchanged: 0, code: 0, file: 0, files: [] as string[], reports: [] as EdgeReport[] };
+  const inner = edgeControlOf(c.apps);
+  const counting: EdgeControl = {
+    appEdgeRecord: async (app, env, known) => {
+      rpc.record++;
+      const r = await inner.appEdgeRecord(app, env, known);
+      if ((r as any).unchanged) rpc.unchanged++;
+      return r;
+    },
+    appEdgeCode: async (app, env, id) => (rpc.code++, inner.appEdgeCode(app, env, id)),
+    appEdgeFile: async (id, path) => (rpc.file++, rpc.files.push(path), inner.appEdgeFile(id, path)),
+    appEdgeReport: async (r) => (rpc.reports.push(JSON.parse(JSON.stringify(r))), inner.appEdgeReport(r))
+  };
+  const control = opts.control ? opts.control(counting) : counting;
+  let now = Date.parse("2026-12-01T10:00:00Z");
+  const clock = { advance: (ms: number) => void (now += ms) };
+  const edge = new AppEdge({ now: () => now, control: () => control, limits: { flushMs: 5, ...opts.limits } });
+  // The edge's own Worker Loader: what loads there never loads in the DO
+  const edgeLoader = opts.edgeLoader || fakeLoader();
+  const forwarded: Request[] = [];
+  const env: any = {
+    LOADER: edgeLoader.loader,
+    BETTER_AUTH_SECRET: "test-auth-secret",
+    FILES: {},
+    COMPANY_DO: {
+      idFromName: (n: string) => n,
+      get: () => ({
+        fetch: async (req: Request) => {
+          forwarded.push(req);
+          return c.apps.serveFromWorker(req);
+        }
+      })
+    }
+  };
+  const pending: Promise<unknown>[] = [];
+  const ctx: any = {
+    waitUntil: (p: Promise<unknown>) => void pending.push(p),
+    exports: { AppGateway: (o: any) => ({ gateway: o.props }), AppFiles: (o: any) => ({ files: o.props }) }
+  };
+  /** Everything after the responses: the batches sent, the DO's buffers written. */
+  const settle = async () => {
+    while (pending.length) await Promise.all(pending.splice(0));
+    c.apps.flushLogs();
+  };
+  const target = (app: string, appEnv: "preview" | "production" = "production", more: Partial<AppTarget> = {}): AppTarget => ({
+    companyId,
+    slug: SLUG,
+    app,
+    env: appEnv,
+    via: app === MAIN_APP && appEnv === "production" ? "subdomain" : "app-host",
+    ...more
+  });
+  const host = (app: string, appEnv: "preview" | "production", token?: string | null) =>
+    app === MAIN_APP && appEnv === "production" ? `https://${SLUG}.openpolsia.com` : `https://${app}${appEnv === "preview" ? `--preview-${token}` : ""}--${SLUG}.openpolsia.com`;
+  const visit = (app: string, path = "/", o: { env?: "preview" | "production"; token?: string | null; via?: AppTarget["via"]; init?: RequestInit; country?: string } = {}) => {
+    const appEnv = o.env || "production";
+    const req = new Request(host(app, appEnv, o.token) + path, o.init);
+    if (o.country) Object.defineProperty(req, "cf", { value: { country: o.country } });
+    return edge.serve(req, env, ctx, target(app, appEnv, { token: o.token || undefined, ...(o.via ? { via: o.via } : {}) }));
+  };
+  const deploy = async (name: string, files: Record<string, string>, goLive = true) => {
+    for (const [p, content] of Object.entries(files)) c.write(`apps/${name}/${p}`, content);
+    const out = await c.apps.deploy({ name, goLive }, SLUG);
+    assert.equal(out.error, undefined, String(out.error));
+    return out;
+  };
+  /** After a change: past freshMs the first request still gets the old
+   *  record (stale-while-revalidate) and starts the check; the next one
+   *  gets the new state. */
+  const afterChange = async (app: string, path = "/", o: Parameters<typeof visit>[2] = {}) => {
+    clock.advance(EDGE_LIMITS.freshMs + 1);
+    await visit(app, path, o);
+    await settle();
+    return visit(app, path, o);
+  };
+  const token = (name: string) => (c.sql.exec("SELECT preview_token FROM app WHERE name = ?", name)[0] as any).preview_token as string;
+  const cleanup = () => {
+    c.cleanup();
+    edgeLoader.cleanup();
+  };
+  return { c, edge, env, ctx, rpc, clock, forwarded, edgeLoader, hits, settle, visit, afterChange, deploy, token, target, cleanup };
+}
+
+const WORKER_APP = `export default {
+  async fetch(request, env) {
+    const url = new URL(request.url);
+    if (url.pathname === "/env") {
+      console.log("env asked, key " + env.RESEND_KEY);
+      return Response.json({ key: env.RESEND_KEY || null, files: env.FILES || null, keys: Object.keys(env).sort() });
+    }
+    if (url.pathname === "/headers") return Response.json([...request.headers.keys()].sort());
+    if (url.pathname === "/go") return new Response(null, { status: 303, headers: { location: "https://checkout.stripe.com/c/pay_123" } });
+    if (url.pathname === "/boom") throw new Error("boom with " + env.RESEND_KEY);
+    console.warn("visited " + url.pathname);
+    return new Response("<h1>api " + url.pathname + "</h1>", { headers: { "content-type": "text/html" } });
+  }
+};`;
+
+// ---------- Static apps ----------
+
+await test("a static app is served at the edge from the record and file caches; after 2 s the DO is asked again, with the stamp", async () => {
+  const t = setup();
+  try {
+    await t.deploy(MAIN_APP, { "index.html": "<h1>home</h1>", "about.html": "<h1>about</h1>", "openpolsia.json": "{}" });
+    let res = await t.visit(MAIN_APP, "/");
+    assert.equal(res.status, 200);
+    assert.equal(await res.text(), "<h1>home</h1>");
+    assert.equal(res.headers.get("content-type"), "text/html;charset=utf-8");
+    assert.deepEqual([t.rpc.record, t.rpc.file], [1, 1]);
+    res = await t.visit(MAIN_APP, "/");
+    assert.equal(await res.text(), "<h1>home</h1>");
+    assert.deepEqual([t.rpc.record, t.rpc.file], [1, 1], "warm: no DO call at all");
+    t.clock.advance(EDGE_LIMITS.freshMs + 1);
+    res = await t.visit(MAIN_APP, "/");
+    assert.equal(res.status, 200, "answered from the record at hand ...");
+    await t.settle();
+    assert.deepEqual([t.rpc.record, t.rpc.unchanged, t.rpc.file], [2, 1, 1], "... while one stamp check, answered 'unchanged', ran in the background; the file stays cached");
+    assert.equal(await (await t.visit(MAIN_APP, "/about")).text(), "<h1>about</h1>");
+    const missing = await t.visit(MAIN_APP, "/nope");
+    assert.equal(missing.status, 404);
+    assert.match(await missing.text(), /Page not found/);
+    assert.equal((await t.visit(MAIN_APP, "/openpolsia.json")).status, 404, "the settings file is never served");
+    assert.ok(!t.rpc.files.includes("openpolsia.json") && !t.rpc.files.includes("nope"), "only files in the version's list are fetched", t.rpc.files);
+    const post = await t.visit(MAIN_APP, "/", { init: { method: "POST", body: "a=1" } });
+    assert.equal(post.status, 405);
+    assert.equal(t.forwarded.length, 0, "nothing went through the company DO");
+    await t.settle();
+  } finally {
+    t.cleanup();
+  }
+});
+
+await test("deploy, promote, rollback, turn-off and delete reach visitors within freshMs", async () => {
+  const t = setup();
+  try {
+    await t.deploy("shop", { "index.html": "v1" });
+    assert.equal(await (await t.visit("shop")).text(), "v1");
+    // (versions are ordered by their time)
+    await new Promise((r) => setTimeout(r, 5));
+    await t.deploy("shop", { "index.html": "v2" });
+    assert.equal(await (await t.visit("shop")).text(), "v1", "within freshMs the cached record still serves");
+    assert.equal(await (await t.afterChange("shop")).text(), "v2", "then the new version");
+    assert.equal(t.c.apps.rollback("shop", SLUG).error, undefined);
+    assert.equal(await (await t.afterChange("shop")).text(), "v1", "rollback");
+    t.c.apps.setDisabled("shop", true, "abuse");
+    const off = await t.afterChange("shop");
+    assert.equal(off.status, 503);
+    assert.match(await off.text(), /App turned off/);
+    t.c.apps.setDisabled("shop", false);
+    assert.equal((await t.afterChange("shop")).status, 200, "back on");
+    t.c.apps.deleteFromCard({ app: "shop" });
+    const gone = await t.afterChange("shop");
+    // A quiet spell longer than blockMs: the request waits for the check
+    await t.deploy("shop", { "index.html": "again" });
+    t.clock.advance(EDGE_LIMITS.blockMs + 1);
+    assert.equal(await (await t.visit("shop")).text(), "again", "an old record isn't served: the check is waited for");
+    assert.equal(gone.status, 404);
+    assert.match(await gone.text(), /App not found/);
+    // The website before its first deploy
+    const site = await t.visit(MAIN_APP);
+    assert.equal(site.status, 404);
+    assert.match(await site.text(), /Not live yet/);
+    await t.settle();
+  } finally {
+    t.cleanup();
+  }
+});
+
+await test("previews: only with the token (or on their custom domain), never indexed", async () => {
+  const t = setup();
+  try {
+    await t.deploy("shop", { "index.html": "preview" }, false);
+    const tok = t.token("shop");
+    const wrong = await t.visit("shop", "/", { env: "preview", token: "wrongtoken12" });
+    assert.equal(wrong.status, 404);
+    assert.match(await wrong.text(), /App not found/, "a wrong token looks like a missing app");
+    const right = await t.visit("shop", "/", { env: "preview", token: tok });
+    assert.equal(right.status, 200);
+    assert.equal(right.headers.get("x-robots-tag"), "noindex, nofollow");
+    const robots = await t.visit("shop", "/robots.txt", { env: "preview", token: tok });
+    assert.equal(await robots.text(), "User-agent: *\nDisallow: /\n");
+    const domain = await t.visit("shop", "/", { env: "preview", via: "custom-domain" });
+    assert.equal(domain.status, 200, "the preview's own custom domain needs no token");
+    assert.equal(await domain.text(), "preview");
+    const live = await t.visit("shop", "/", { via: "custom-domain" });
+    assert.match(await live.text(), /Not live yet/, "production on a custom domain: not live yet");
+    await t.settle();
+  } finally {
+    t.cleanup();
+  }
+});
+
+// ---------- Worker apps without a database ----------
+
+await test("a worker app runs at the edge with the DO's code, its secrets, env.FILES, the gateway and the limits; warm requests load nothing", async () => {
+  const t = setup();
+  try {
+    await saveSecret(t.c.sql, "test-auth-secret", "c1", { name: "RESEND_KEY", value: "re_first_value_123456" });
+    await t.deploy("api", { "index.js": WORKER_APP, "openpolsia.json": '{"secrets": ["RESEND_KEY"]}' });
+    const res = await t.visit("api", "/env");
+    const j = (await res.json()) as any;
+    assert.equal(j.key, "re_first_value_123456", "visitors get the app's own answer (masking is for what OpenPolsia keeps)");
+    assert.deepEqual(j.files, { files: { companyId: "c1", app: "api", env: "production", tier: "paid" } }, "env.FILES from the worker's ctx.exports, for this app environment");
+    assert.deepEqual(j.keys, ["FILES", "RESEND_KEY"], "only the listed secrets and FILES");
+    const load = t.edgeLoader.calls.at(-1)!;
+    const rec = await t.c.apps.record("api", "production");
+    assert.equal(load.id, rec.version!.loaderId, "the sandbox id is the DO's");
+    assert.match(load.id, /^c1:api:production:[0-9a-f]+:paid:r\d+:s[0-9a-f]+$/);
+    assert.ok(!load.id.includes("re_first"), "no secret value in the id");
+    assert.equal(load.code.mainModule, WRAPPER_MODULE, "behind the same wrapper");
+    assert.deepEqual(load.code.globalOutbound, { gateway: { companyId: "c1", app: "api", tier: "paid" } }, "fetch() goes through AppGateway");
+    assert.deepEqual(load.code.limits, { ...APP_LIMITS });
+    assert.equal(t.rpc.code, 1);
+    await t.visit("api", "/env");
+    await t.visit("api", "/x");
+    assert.equal(t.rpc.code, 1, "warm: the code isn't fetched again");
+    assert.equal(t.c.calls.length, 0, "never loaded inside the company DO");
+    // A replaced secret: a new sandbox id within freshMs, with the new value
+    await new Promise((r) => setTimeout(r, 5));
+    await saveSecret(t.c.sql, "test-auth-secret", "c1", { name: "RESEND_KEY", value: "re_second_value_99999" });
+    // (the company DO's /secrets route does this after saving)
+    t.c.apps.recordsChanged();
+    assert.equal(((await (await t.afterChange("api", "/env")).json()) as any).key, "re_second_value_99999");
+    assert.equal(t.rpc.code, 2);
+    assert.notEqual(t.edgeLoader.calls.at(-1)!.id, load.id);
+    // The code (with the secret) of the old sandbox isn't kept any more
+    const codes = (t.edge as any).codes;
+    assert.ok(codes.has(t.edgeLoader.calls.at(-1)!.id) && !codes.has(load.id), "the superseded sandbox's code was dropped");
+    // ... and the code is kept codeTtlMs at most
+    const fetched = t.rpc.code;
+    t.clock.advance(EDGE_LIMITS.codeTtlMs);
+    t.c.apps.recordsChanged();
+    await t.afterChange("api", "/x");
+    assert.equal(t.rpc.code, fetched + 1, "fetched again after codeTtlMs");
+    // The DO answers checks from its kept record
+    const r1 = await t.c.apps.record("api", "production");
+    assert.equal(await t.c.apps.record("api", "production"), r1, "unchanged: the same record, not built again");
+    assert.match(r1.stamp, /^[0-9a-f]{32}$/, "the stamp is a SHA-256 (128 bits)");
+    await t.settle();
+  } finally {
+    t.cleanup();
+  }
+});
+
+await test("redirects are the app's answer, never followed; visitors can't send internal headers", async () => {
+  const t = setup();
+  try {
+    await t.deploy("api", { "index.js": WORKER_APP });
+    const go = await t.visit("api", "/go");
+    assert.equal(go.status, 303);
+    assert.equal(go.headers.get("location"), "https://checkout.stripe.com/c/pay_123");
+    const h = await t.visit("api", "/headers", { init: { headers: { "x-openpolsia-op": "scheduled", "x-app-name": "other", "x-forwarded-for": "1.2.3.4" } } });
+    const seen = (await h.json()) as string[];
+    assert.ok(!seen.some((k) => k.startsWith("x-openpolsia-") || k.startsWith("x-app-")), "x-openpolsia-* and x-app-* are removed", seen);
+    assert.ok(seen.includes("x-forwarded-for"), "other headers pass");
+    await t.settle();
+  } finally {
+    t.cleanup();
+  }
+});
+
+await test("logs, request lines and errors: kept off the hot path, sent in one batch, masked and stored by the DO", async () => {
+  const t = setup();
+  try {
+    await saveSecret(t.c.sql, "test-auth-secret", "c1", { name: "RESEND_KEY", value: "re_logged_value_555555" });
+    await t.deploy("api", { "index.js": WORKER_APP, "openpolsia.json": '{"secrets": ["RESEND_KEY"]}' });
+    for (let i = 0; i < 5; i++) assert.equal((await t.visit("api", `/p${i}?email=ann@x.com`)).status, 200);
+    await t.visit("api", "/env");
+    assert.equal(t.rpc.reports.length, 0, "no DO call per request");
+    assert.equal(readAppLogs(t.c.sql as any, { app: "api", env: "production" }).length, 0, "nothing stored yet");
+    await t.settle();
+    assert.equal(t.rpc.reports.length, 1, "one batch");
+    assert.equal(t.rpc.reports[0].requests, 6);
+    const rows = readAppLogs(t.c.sql as any, { app: "api", env: "production" });
+    assert.equal(rows.filter((r) => r.level === "request").length, 6, "one request line per request");
+    assert.match(rows.find((r) => r.level === "request")!.text, /^GET \/env 200 \d+ms$/);
+    assert.ok(rows.some((r) => r.text === "visited /p0"), "console lines");
+    assert.ok(rows.some((r) => r.text.includes("env asked, key [secret RESEND_KEY]")), "masked by the DO");
+    assert.ok(!JSON.stringify(rows).includes("re_logged_value") && !JSON.stringify(rows).includes("ann@x.com"), "no secret, no query values");
+    // An app error: the 500 page now, lastError (masked) right after
+    const boom = await t.visit("api", "/boom");
+    assert.equal(boom.status, 500);
+    assert.match(await boom.text(), /This app ran into an error/);
+    await t.settle();
+    const app = t.c.sql.exec("SELECT last_error, last_error_env FROM app WHERE name = 'api'")[0] as any;
+    assert.match(app.last_error, /boom with \[secret RESEND_KEY\]/);
+    assert.equal(app.last_error_env, "production");
+    assert.ok(readAppLogs(t.c.sql as any, { app: "api", env: "production", level: "error" }).some((r) => r.level === "exception"));
+    // Bad reports are ignored, not stored under another name
+    const r = await t.c.apps.edgeReport({ requests: 0, logs: [{ app: "../x", env: "production", lines: [{ at: 1, level: "log", text: "x" }] }, { app: "api", env: "staging" as any, lines: [] }], errors: [{ app: "nope", env: "production", message: "x" }], hits: [] });
+    assert.equal(r.overLimit, false);
+    t.c.apps.flushLogs();
+    assert.equal(t.c.sql.exec("SELECT COUNT(*) AS n FROM app_log WHERE app NOT IN ('api')")[0].n, 0);
+  } finally {
+    t.cleanup();
+  }
+});
+
+await test("many busy stateless apps at once (the DO's limit of 10 sandboxes doesn't apply): all served, none loaded in the DO", async () => {
+  const t = setup();
+  try {
+    const names = Array.from({ length: 10 }, (_, i) => `app${i}`);
+    for (const n of names) await t.deploy(n, { "index.js": WORKER_APP.replace("api ", n + " ") });
+    const all = await Promise.all(
+      names.flatMap((n) => [t.visit(n, "/a"), t.visit(n, "/b", { env: "preview", token: t.token(n) })]).map(async (p) => (await p).status)
+    );
+    assert.equal(all.length, 20);
+    assert.ok(all.every((s) => s === 200), JSON.stringify(all));
+    assert.equal(new Set(t.edgeLoader.calls.map((c) => c.id)).size, 20, "20 distinct sandboxes, at the edge");
+    assert.equal(t.c.calls.length, 0, "none in the company DO");
+    await t.settle();
+  } finally {
+    t.cleanup();
+  }
+});
+
+await test("an app with a database (class App) still goes to the company DO, and is never loaded at the edge", async () => {
+  const t = setup();
+  try {
+    await t.deploy("notes", {
+      "index.js": 'import { DurableObject } from "cloudflare:workers";\nexport class App extends DurableObject { async fetch(request) { return new Response("notes " + new URL(request.url).pathname) } }'
+    });
+    const res = await t.visit("notes", "/list");
+    assert.equal(await res.text(), "notes /list");
+    assert.equal(t.forwarded.length, 1);
+    assert.equal(t.forwarded[0].headers.get("x-app-name"), "notes");
+    assert.equal(t.rpc.code, 0);
+    assert.equal(t.edgeLoader.calls.length, 0);
+    assert.equal(t.c.calls.length, 1, "loaded in the DO, as before");
+    await t.settle();
+  } finally {
+    t.cleanup();
+  }
+});
+
+await test("testApp uses the same serving code and the same sandbox id as the edge", async () => {
+  const t = setup();
+  try {
+    await t.deploy("api", { "index.js": WORKER_APP }, false);
+    const out = (await t.c.apps.test({ name: "api", path: "/x" }, SLUG)) as any;
+    assert.equal(out.status, 200);
+    assert.match(String(out.logs), /visited \/x/);
+    const edgeRes = await t.visit("api", "/x", { env: "preview", token: t.token("api") });
+    assert.equal(await edgeRes.text(), "<h1>api /x</h1>");
+    assert.equal(t.c.calls.at(-1)!.id, t.edgeLoader.calls.at(-1)!.id, "the same sandbox id in the DO and at the edge");
+    assert.deepEqual(Object.keys(t.c.calls.at(-1)!.code.modules).sort(), Object.keys(t.edgeLoader.calls.at(-1)!.code.modules).sort(), "the same modules");
+    await t.settle();
+  } finally {
+    t.cleanup();
+  }
+});
+
+// ---------- Limits and analytics ----------
+
+await test("the daily request limit: counted at the edge, reported in a batch, enforced once the DO says it is used up; the website's files never count", async () => {
+  const t = setup();
+  try {
+    await t.deploy(MAIN_APP, { "index.html": "<h1>home</h1>" });
+    await t.deploy("api", { "index.js": WORKER_APP });
+    const limit = APP_DAILY_REQUESTS.paid;
+    const day = new Date().toISOString().slice(0, 10);
+    t.c.sql.exec("INSERT INTO mail_quota (day, kind, n) VALUES (?, 'app_request', ?)", day, limit - 3);
+    for (let i = 0; i < 5; i++) assert.equal((await t.visit("api", "/")).status, 200, "the limit lags: served until the DO has the counts");
+    for (let i = 0; i < 3; i++) assert.equal((await t.visit(MAIN_APP, "/")).status, 200);
+    await t.settle();
+    assert.equal(t.rpc.reports.at(-1)!.requests, 5, "the website's pages aren't counted");
+    assert.equal((t.c.sql.exec("SELECT n FROM mail_quota WHERE day = ? AND kind = 'app_request'", day)[0] as any).n, limit + 2);
+    const blocked = await t.visit("api", "/");
+    assert.equal(blocked.status, 429, "this isolate knows at once from the report's answer");
+    assert.match(await blocked.text(), /Too many visits today/);
+    assert.equal((await t.visit(MAIN_APP, "/")).status, 200, "the website stays readable");
+    // Another isolate learns it from its next record check
+    const other = new AppEdge({ now: () => Date.now(), control: () => edgeControlOf(t.c.apps), limits: { flushMs: 5 } });
+    assert.equal((await other.serve(new Request("https://api--acme.openpolsia.com/"), t.env, t.ctx, t.target("api"))).status, 429);
+    await t.settle();
+  } finally {
+    t.cleanup();
+  }
+});
+
+await test("analytics: hits made at the edge (visitor hashed there, no IP or user agent sent), counted by the DO with source and country", async () => {
+  const t = setup();
+  try {
+    await t.deploy(MAIN_APP, { "index.html": "<h1>home</h1>" });
+    const headers = { "user-agent": "Mozilla/5.0 (Macintosh) Safari/605", "cf-connecting-ip": "203.0.113.9", referer: "https://news.ycombinator.com/item?id=1", "sec-fetch-dest": "document" };
+    await t.visit(MAIN_APP, "/", { init: { headers }, country: "NL" });
+    await t.visit(MAIN_APP, "/", { init: { headers }, country: "NL" });
+    await t.visit(MAIN_APP, "/nope", { init: { headers } });
+    await t.visit(MAIN_APP, "/", { init: { headers: { "user-agent": "GPTBot/1.0" } } });
+    assert.equal(t.hits.length, 0, "nothing reported yet");
+    await t.settle();
+    assert.equal(t.hits.length, 4);
+    const sent = JSON.stringify(t.rpc.reports);
+    assert.ok(!sent.includes("203.0.113.9") && !sent.includes("Macintosh"), "no IP or user agent leaves the edge");
+    assert.match(t.hits.find((h) => h.view).visitor, /^[0-9a-f]{32}$/);
+    ensureAnalytics(t.c.sql as any);
+    const b = new AnalyticsBuffer();
+    for (const h of t.hits) b.add(h);
+    b.flush(t.c.sql as any);
+    const s = analyticsSummary(t.c.sql as any, MAIN_APP, "production", 1);
+    assert.equal(s.totals.views, 2);
+    assert.equal(s.totals.visitors, 1, "the same visitor twice");
+    assert.equal(s.totals.e4, 1);
+    assert.equal(s.totals.ai, 1);
+    assert.deepEqual(s.sources.map((x) => x.key), ["news.ycombinator.com"]);
+    assert.deepEqual(s.countries.map((x) => x.key), ["NL"]);
+  } finally {
+    t.cleanup();
+  }
+});
+
+// ---------- Failures and caches ----------
+
+await test("when the DO can't be reached, a recent record is used; without one the visitor gets a 503", async () => {
+  let down = false;
+  const t = setup({
+    control: (inner) => ({
+      ...inner,
+      appEdgeRecord: async (...a) => {
+        if (down) throw new Error("DO overloaded");
+        return inner.appEdgeRecord(...a);
+      }
+    })
+  });
+  try {
+    await t.deploy("shop", { "index.html": "v1" });
+    assert.equal((await t.visit("shop")).status, 200);
+    down = true;
+    t.clock.advance(EDGE_LIMITS.freshMs + 1);
+    assert.equal(await (await t.visit("shop")).text(), "v1", "stale but recent: still served");
+    t.clock.advance(EDGE_LIMITS.staleMs);
+    const res = await t.visit("shop");
+    assert.equal(res.status, 503);
+    assert.match(await res.text(), /Temporarily unavailable/);
+    await t.settle();
+  } finally {
+    t.cleanup();
+  }
+});
+
+await test("concurrent requests share one record check and one file fetch", async () => {
+  const t = setup();
+  try {
+    await t.deploy("shop", { "index.html": "v1" });
+    const all = await Promise.all(Array.from({ length: 20 }, () => t.visit("shop")));
+    assert.ok(all.every((r) => r.status === 200));
+    assert.deepEqual([t.rpc.record, t.rpc.file], [1, 1]);
+    await t.settle();
+  } finally {
+    t.cleanup();
+  }
+});
+
+await test("host names are resolved once per hostMs (no D1 query per request); redirects and misses aren't kept", async () => {
+  let now = 0;
+  const edge = new AppEdge({ now: () => now });
+  let calls = 0;
+  const target: AppTarget = { companyId: "c1", slug: SLUG, app: "shop", env: "production", via: "custom-domain" };
+  const resolve = async () => (calls++, target);
+  assert.deepEqual(await edge.target("shop.example.com", resolve), target);
+  assert.deepEqual(await edge.target("shop.example.com", resolve), target);
+  assert.equal(calls, 1);
+  now += EDGE_LIMITS.hostMs + 1;
+  await edge.target("shop.example.com", resolve);
+  assert.equal(calls, 2, "a removed domain stops resolving within hostMs");
+  let misses = 0;
+  const redirect = async () => (misses++, Response.redirect("https://acme.openpolsia.com/", 301));
+  await edge.target("site--acme.openpolsia.com", redirect);
+  await edge.target("site--acme.openpolsia.com", redirect);
+  assert.equal(misses, 2);
+});
+
+await test("a worker app without the plan: paused, the website's files stay readable, nothing runs", async () => {
+  const t = setup();
+  try {
+    await t.deploy(MAIN_APP, { "index.js": WORKER_APP, "index.html": "<h1>files</h1>" });
+    await t.deploy("api", { "index.js": WORKER_APP });
+    // The plan ends (the DO's tier is cached for 5 minutes: drop it)
+    (t.c.apps as any).o.isPaid = async () => false;
+    (t.c.apps as any).paidCache = null;
+    t.clock.advance(EDGE_LIMITS.freshMs + 1);
+    const site = await t.visit(MAIN_APP, "/");
+    assert.equal(await site.text(), "<h1>files</h1>");
+    assert.equal((await t.visit(MAIN_APP, "/index.js")).status, 404, "never its server modules");
+    const api = await t.visit("api", "/");
+    assert.equal(api.status, 503);
+    assert.match(await api.text(), /App paused/);
+    assert.equal(t.edgeLoader.calls.length, 0);
+    await t.settle();
+  } finally {
+    t.cleanup();
+  }
+});
+
+// ---------- Review fixes: failures, isolation, plan, caches ----------
+
+await test("a failed code fetch is OpenPolsia's failure: a 503, no app error, and the next request loads the app (the loader keeps failed callbacks)", async () => {
+  let failNext = false;
+  const t = setup({
+    control: (inner) => ({
+      ...inner,
+      appEdgeCode: async (...a) => {
+        if (failNext) {
+          failNext = false;
+          throw new Error("DO restarting");
+        }
+        return inner.appEdgeCode(...a);
+      }
+    })
+  });
+  try {
+    await t.deploy("api", { "index.js": WORKER_APP });
+    failNext = true;
+    const first = await t.visit("api", "/x");
+    assert.equal(first.status, 503);
+    assert.match(await first.text(), /Temporarily unavailable/);
+    assert.equal(t.edgeLoader.calls.length, 0, "LOADER.get wasn't called without the code in hand");
+    const second = await t.visit("api", "/x");
+    assert.equal(second.status, 200, "the next request loads it");
+    assert.equal(await second.text(), "<h1>api /x</h1>");
+    await t.settle();
+    const app = t.c.sql.exec("SELECT last_error FROM app WHERE name = 'api'")[0] as any;
+    assert.equal(app.last_error, null, "no lastError");
+    assert.ok(!t.rpc.reports.some((r) => r.errors.length), "no app error reported (no app_failed metric)");
+    assert.ok(!t.hits.some((h) => h.exception), "no exception in analytics");
+    assert.ok(!readAppLogs(t.c.sql as any, { app: "api", env: "production" }).some((r) => r.level === "exception"), "no exception line");
+  } finally {
+    t.cleanup();
+  }
+});
+
+await test("a sandbox whose load failed is replaced on a later request (a fresh id)", async () => {
+  const t = setup({ limits: { reloadAfterMs: 1_000 } });
+  try {
+    await t.deploy("api", { "index.js": WORKER_APP });
+    const rec = await t.c.apps.record("api", "production");
+    // A load that failed and is kept for this id by the loader
+    const failed = { getEntrypoint: () => ({ fetch: async () => Promise.reject(new Error("Worker failed to load")) }), getDurableObjectClass: () => null };
+    const real = t.env.LOADER;
+    const ids: string[] = [];
+    t.env.LOADER = { get: (id: string, cb: any) => (ids.push(id), id === rec.version!.loaderId ? failed : real.get(id, cb)) };
+    assert.equal((await t.visit("api", "/x")).status, 500);
+    const ok = await t.visit("api", "/x");
+    assert.equal(ok.status, 200, "the next request uses a fresh sandbox");
+    assert.deepEqual(ids, [rec.version!.loaderId, rec.version!.loaderId + ":reload1"]);
+    await t.settle();
+  } finally {
+    t.cleanup();
+  }
+});
+
+await test("a slow record check doesn't hold visitors; a hung one is cut off and the last record used (or, after firstWaitMs, a 503 without one)", async () => {
+  let delay = 0;
+  let hang = false;
+  const held: (() => void)[] = [];
+  const t = setup({
+    limits: { rpcTimeoutMs: 50, firstWaitMs: 100 },
+    control: (inner) => ({
+      ...inner,
+      appEdgeRecord: async (...a) => {
+        if (hang) await new Promise<void>((r) => held.push(r));
+        if (delay) await new Promise((r) => setTimeout(r, delay));
+        return inner.appEdgeRecord(...a);
+      }
+    })
+  });
+  try {
+    await t.deploy("shop", { "index.html": "v1" });
+    assert.equal((await t.visit("shop")).status, 200);
+    delay = 30;
+    t.clock.advance(EDGE_LIMITS.freshMs + 1);
+    const started = Date.now();
+    assert.equal((await t.visit("shop")).status, 200);
+    assert.ok(Date.now() - started < 25, "answered without waiting for the slow check");
+    await t.settle();
+    hang = true;
+    t.clock.advance(EDGE_LIMITS.blockMs + 1);
+    const s2 = Date.now();
+    assert.equal(await (await t.visit("shop")).text(), "v1", "a hung check: the last record (under staleMs)");
+    assert.ok(Date.now() - s2 < 1000, "cut off after rpcTimeoutMs");
+    const fresh = await t.visit("other");
+    assert.equal(fresh.status, 503, "no record at all: 503 after firstWaitMs");
+    hang = false;
+    for (const r of held.splice(0)) r();
+    await t.settle();
+  } finally {
+    t.cleanup();
+  }
+});
+
+await test("a slow DO with no record yet (3 s): the request waits and is served; an answer after the wait is kept for the next request", async () => {
+  let delay = 0;
+  const t = setup({
+    control: (inner) => ({
+      ...inner,
+      appEdgeRecord: async (...a) => {
+        if (delay) await new Promise((r) => setTimeout(r, delay));
+        return inner.appEdgeRecord(...a);
+      }
+    })
+  });
+  try {
+    await t.deploy("shop", { "index.html": "v1" });
+    delay = 3_000;
+    const started = Date.now();
+    const res = await t.visit("shop");
+    assert.equal(res.status, 200, "waited for the waking DO (under firstWaitMs)");
+    assert.ok(Date.now() - started >= 2_900);
+    await t.settle();
+  } finally {
+    t.cleanup();
+  }
+  // The answer comes after the request stopped waiting: kept anyway
+  const t2 = setup({
+    limits: { firstWaitMs: 50 },
+    control: (inner) => ({
+      ...inner,
+      appEdgeRecord: async (...a) => {
+        await new Promise((r) => setTimeout(r, 200));
+        return inner.appEdgeRecord(...a);
+      }
+    })
+  });
+  try {
+    await t2.deploy("shop", { "index.html": "v1" });
+    assert.equal((await t2.visit("shop")).status, 503, "gave up after firstWaitMs");
+    await t2.settle();
+    assert.equal(t2.rpc.record, 1);
+    const next = await t2.visit("shop");
+    assert.equal(next.status, 200, "the late answer was kept");
+    assert.equal(t2.rpc.record, 1, "no new check needed");
+    await t2.settle();
+  } finally {
+    t2.cleanup();
+  }
+});
+
+await test("two companies with the same app name and code: separate sandboxes, secrets, env.FILES and gateway", async () => {
+  const shared = fakeLoader();
+  const a = setup({ companyId: "c1", edgeLoader: shared });
+  const b = setup({ companyId: "c2", edgeLoader: shared });
+  try {
+    await saveSecret(a.c.sql, "test-auth-secret", "c1", { name: "RESEND_KEY", value: "re_company_one_111111" });
+    await saveSecret(b.c.sql, "test-auth-secret", "c2", { name: "RESEND_KEY", value: "re_company_two_222222" });
+    for (const t of [a, b]) await t.deploy("api", { "index.js": WORKER_APP, "openpolsia.json": '{"secrets": ["RESEND_KEY"]}' });
+    const ja = (await (await a.visit("api", "/env")).json()) as any;
+    const jb = (await (await b.visit("api", "/env")).json()) as any;
+    assert.equal(ja.key, "re_company_one_111111");
+    assert.equal(jb.key, "re_company_two_222222");
+    assert.equal(ja.files.files.companyId, "c1");
+    assert.equal(jb.files.files.companyId, "c2");
+    const [la, lb] = shared.calls;
+    assert.notEqual(la.id, lb.id);
+    assert.ok(la.id.startsWith("c1:") && lb.id.startsWith("c2:"));
+    assert.equal(la.code.globalOutbound.gateway.companyId, "c1");
+    assert.equal(lb.code.globalOutbound.gateway.companyId, "c2");
+    await a.settle();
+    await b.settle();
+  } finally {
+    a.cleanup();
+    b.cleanup();
+  }
+});
+
+await test("a failed report is lost once, never sent twice: the next batch holds only what came after", async () => {
+  let failNext = true;
+  const t = setup({
+    control: (inner) => ({
+      ...inner,
+      appEdgeReport: async (r) => {
+        if (failNext) {
+          failNext = false;
+          throw new Error("DO overloaded");
+        }
+        return inner.appEdgeReport(r);
+      }
+    })
+  });
+  try {
+    await t.deploy("api", { "index.js": WORKER_APP });
+    for (let i = 0; i < 3; i++) await t.visit("api", "/a");
+    await t.settle();
+    for (let i = 0; i < 2; i++) await t.visit("api", "/b");
+    await t.settle();
+    const day = new Date().toISOString().slice(0, 10);
+    assert.equal((t.c.sql.exec("SELECT n FROM mail_quota WHERE day = ? AND kind = 'app_request'", day)[0] as any)?.n, 2, "only the second batch counted");
+    const lines = readAppLogs(t.c.sql as any, { app: "api", env: "production" });
+    assert.ok(lines.every((l) => !l.text.includes("/a")) && lines.filter((l) => l.level === "request").length === 2);
+  } finally {
+    t.cleanup();
+  }
+});
+
+await test("paid → free at the edge: once the DO sees the plan, the worker app pauses, and runs again when the plan is back", async () => {
+  const t = setup();
+  try {
+    await t.deploy("api", { "index.js": WORKER_APP });
+    assert.equal((await t.visit("api", "/x")).status, 200);
+    (t.c.apps as any).o.isPaid = async () => false;
+    (t.c.apps as any).paidCache = null;
+    const paused = await t.afterChange("api", "/x");
+    assert.equal(paused.status, 503);
+    assert.match(await paused.text(), /App paused/);
+    (t.c.apps as any).o.isPaid = async () => true;
+    (t.c.apps as any).paidCache = null;
+    assert.equal((await t.afterChange("api", "/x")).status, 200, "and back");
+    await t.settle();
+  } finally {
+    t.cleanup();
+  }
+});
+
+await test("an image is decoded once and kept as bytes; file memory is counted in bytes", async () => {
+  const t = setup();
+  try {
+    const png = Buffer.from([0x89, 0x50, 0x4e, 0x47, 1, 2, 3, 4]).toString("base64");
+    await t.deploy(MAIN_APP, { "index.html": "<h1>é ü ✓</h1>", "images/hero.png": png });
+    for (let i = 0; i < 3; i++) {
+      const img = await t.visit(MAIN_APP, "/images/hero.png");
+      assert.equal(img.headers.get("content-type"), "image/png");
+      assert.deepEqual([...new Uint8Array(await img.arrayBuffer())], [0x89, 0x50, 0x4e, 0x47, 1, 2, 3, 4]);
+    }
+    assert.equal(t.rpc.file, 1, "fetched and decoded once");
+    await t.visit(MAIN_APP, "/");
+    assert.equal((t.edge as any).files.bytes, 8 + "<h1>é ü ✓</h1>".length * 2, "8 image bytes, and 2 bytes per character for text beyond Latin-1");
+    await t.settle();
+  } finally {
+    t.cleanup();
+  }
+});
+
+console.log(`\n${passed} passed, ${failed} failed`);
+if (failed) process.exit(1);

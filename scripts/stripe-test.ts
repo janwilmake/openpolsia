@@ -16,7 +16,8 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import Stripe from "stripe";
-import { sqlShim, fakeLoader, fakeFacets } from "./app-fakes";
+import { sqlShim, fakeLoader, fakeFacets, edgeControlOf } from "./app-fakes";
+import { AppEdge } from "../src/app-edge";
 import { CompanyApps, ensureAppTables, parseAppSettings, parseAppHost, AppGateway } from "../src/apps";
 import { CARD_TABLE_SQL, CARD_REJECTED, createCard, decideCard } from "../src/cards";
 import { SECRET_TABLE_SQL, saveSecret } from "../src/secrets";
@@ -472,6 +473,30 @@ await test("keys are stored hashed in D1 and encrypted in the company DO, never 
   await c1.apps.deploy({ name: "shop" }, "acme");
   assert.equal(calls.filter((c) => c.path === "/v1/accounts").length, before);
   assert.equal((await appEnv(c1, "shop", "preview")).key, previewKey);
+});
+
+await test("at the edge (app-edge.ts) a visitor's request gets the same payment env and sandbox as in the company DO", async () => {
+  const pending: Promise<unknown>[] = [];
+  const edgeLoader = fakeLoader();
+  try {
+    const edge = new AppEdge({ control: (_e, id) => edgeControlOf(companies.get(id)!.apps), limits: { flushMs: 5 } });
+    const token = (c1.sql.exec("SELECT preview_token FROM app WHERE name = 'shop'")[0] as any).preview_token;
+    const res = await edge.serve(
+      new Request(`https://shop--preview-${token}--acme.openpolsia.com/env`),
+      { ...env, LOADER: edgeLoader.loader },
+      { waitUntil: (p: Promise<unknown>) => void pending.push(p), exports: {} } as any,
+      { companyId: "c1", slug: "acme", app: "shop", env: "preview", token, via: "app-host" }
+    );
+    const j = (await res.json()) as any;
+    assert.deepEqual(j, { key: previewKey, host: STRIPE_API_HOST, whsec: shopWhsec });
+    const rec = await c1.apps.record("shop", "preview");
+    assert.equal(edgeLoader.calls.at(-1)!.id, rec.version!.loaderId);
+    assert.match(rec.version!.loaderId!, /:p[^:]+$/, "the payment key is part of the sandbox id");
+    while (pending.length) await Promise.all(pending.splice(0));
+    c1.apps.flushLogs();
+  } finally {
+    edgeLoader.cleanup();
+  }
 });
 
 await test("a key resolves to its company, mode and account; Stripe-Account and Stripe-Version are set here", async () => {
@@ -2111,6 +2136,49 @@ await test("describeHeld: amounts in their currency", async () => {
     "currency = eur",
     "duration = once"
   ]);
+});
+
+await test("a payment key rotated at the edge: the next record has a new sandbox id and the app the new key", async () => {
+  const pending: Promise<unknown>[] = [];
+  const edgeLoader = fakeLoader();
+  try {
+    c1.write("apps/rotor/index.js", SHOP_JS);
+    c1.write("apps/rotor/openpolsia.json", SHOP_SETTINGS);
+    assert.equal((await c1.apps.deploy({ name: "rotor" }, "acme")).error, undefined);
+    let now = Date.now();
+    const edge = new AppEdge({ now: () => now, control: (_e, id) => edgeControlOf(companies.get(id)!.apps), limits: { flushMs: 5 } });
+    const token = (c1.sql.exec("SELECT preview_token FROM app WHERE name = 'rotor'")[0] as any).preview_token;
+    const visit = async () =>
+      (await (
+        await edge.serve(
+          new Request(`https://rotor--preview-${token}--acme.openpolsia.com/env`),
+          { ...env, LOADER: edgeLoader.loader },
+          { waitUntil: (p: Promise<unknown>) => void pending.push(p), exports: {} } as any,
+          { companyId: "c1", slug: "acme", app: "rotor", env: "preview", token, via: "app-host" }
+        )
+      ).json()) as any;
+    const settle = async () => {
+      while (pending.length) await Promise.all(pending.splice(0));
+    };
+    const before = await visit();
+    assert.match(before.key, KEY_PATTERN);
+    const idBefore = edgeLoader.calls.at(-1)!.id;
+    // Rotate: the old key is revoked, a new one made (CompanyStripe onChange
+    // marks the records changed)
+    await c1.apps.stripe.revoke([appHolder("rotor", "preview")]);
+    await c1.apps.stripe.ensureApp("rotor", "preview", parseStripeSettings(JSON.parse(SHOP_SETTINGS).stripe, "f") as any);
+    now += 2_001;
+    await visit();
+    await settle();
+    const after = await visit();
+    assert.match(after.key, KEY_PATTERN);
+    assert.notEqual(after.key, before.key, "the new key");
+    assert.notEqual(edgeLoader.calls.at(-1)!.id, idBefore, "in a new sandbox");
+    await settle();
+    c1.apps.flushLogs();
+  } finally {
+    edgeLoader.cleanup();
+  }
 });
 
 cleanup();

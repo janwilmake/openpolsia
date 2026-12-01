@@ -27,7 +27,8 @@ import {
   sweepDomains,
   targetOf,
 } from "./domains";
-import { parseAppHost, resolveAppHost, forwardToApp, MAIN_APP, type AppTarget } from "./apps";
+import { parseAppHost, resolveAppHost, MAIN_APP, type AppTarget } from "./apps";
+import { appEdge } from "./app-edge";
 import { handleDomainRoutes, domainPage } from "./domain-routes";
 import { isReservedSlug } from "./slugs";
 import { checkPendingDomains, aliasRedirect, storedDomainSummaries } from "./domain-setup";
@@ -107,7 +108,8 @@ function isCrossSiteWrite(request: Request, url: URL): boolean {
 /**
  * Which app of which company a public host name serves, or null when it
  * isn't a company host. Every company and app request is resolved here to
- * (company, app, env) and then forwarded with forwardToApp:
+ * (company, app, env) (kept for a few seconds per isolate, see
+ * AppEdge.target) and then served at the edge (app-edge.ts):
  * - <slug>.openpolsia.com: the main app (the website), live
  * - <app>--<slug>.openpolsia.com, <app>--preview-<token>--<slug>...: see apps.ts
  * - a custom domain: the app and environment it was connected for
@@ -203,10 +205,12 @@ export default {
     const reposHost = parseReposHost(hostname, env.LOCAL_DEV === "1");
     if (reposHost) return handleReposHost(request, env, reposHost);
 
-    // --- Company websites and apps (subdomain, app hosts, custom domains) ---
-    const target = await resolveCompanyHost(request, env, hostname);
+    // --- Company websites and apps (subdomain, app hosts, custom domains):
+    // static apps and worker apps without a database are answered here,
+    // apps with a database by the company DO (app-edge.ts) ---
+    const target = await appEdge.target(hostname, () => resolveCompanyHost(request, env, hostname));
     if (target instanceof Response) return target;
-    if (target) return forwardToApp(request, env, target);
+    if (target) return appEdge.serve(request, env, ctx, target);
 
     // The images API (image-transform.ts) is for the AI's bash and for apps,
     // which reach it in-process; from the internet it is refused

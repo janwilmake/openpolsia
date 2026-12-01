@@ -54,17 +54,29 @@ export function imageSummary(doc: { id: string; title: string; content: string }
   return { id: doc.id, title: doc.title, url: publicUrl(slug, doc.title), bytes: base64Bytes(doc.content) };
 }
 
-/** The response for an image document on the company website. */
-export function imageResponse(content: string, path: string): Response {
-  let bytes: Uint8Array<ArrayBuffer>;
+/** The bytes of an image document (its base64 content), or null when it
+ *  isn't valid base64. */
+export function imageBytes(content: string): Uint8Array<ArrayBuffer> | null {
   try {
     const bin = atob(content.replace(/\s/g, ""));
-    bytes = new Uint8Array(bin.length);
+    const bytes = new Uint8Array(bin.length);
     for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+    return bytes;
   } catch {
-    return new Response("Image not found", { status: 404 });
+    return null;
   }
-  return new Response(bytes, {
+}
+
+/** The response for an image document on the company website. */
+export function imageResponse(content: string, path: string): Response {
+  return imageBytesResponse(imageBytes(content), path);
+}
+
+/** The same from bytes decoded before (a copy is sent, so they can be
+ *  kept and sent again). */
+export function imageBytesResponse(bytes: Uint8Array<ArrayBuffer> | null, path: string): Response {
+  if (!bytes) return new Response("Image not found", { status: 404 });
+  return new Response(bytes.slice(), {
     headers: {
       "Content-Type": imageContentType(path),
       // Short, so a replaced image (same name) shows up quickly

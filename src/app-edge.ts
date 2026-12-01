@@ -1,0 +1,546 @@
+// The app runtime at the edge (phase 1): visitors of static apps and of
+// worker apps without `class App` are answered by the worker that received
+// the request, with no Durable Object on the way. Until now every app
+// request went through the company DO (one per company), which capped a
+// company at ~600-750 requests a second for all its apps together and
+// failed requests with 503 once more than 10 different app sandboxes were
+// busy in it (see prototypes/app-runtime/RESULTS.md, PR #67).
+//
+//   visitor ─ worker: host → (company, app, env)          host cache, HOST_MS
+//               │      record of the app environment       record cache, see below
+//               │      static file                          file cache (LRU, bytes)
+//               │      worker app: LOADER.get(sandbox id)   code from the DO on a cold load
+//               └─ after the response, in batches ─────────▶ company DO (edgeReport)
+//
+// Apps with a database (`class App`) are still served by the company DO
+// (forwardToApp, /app-serve) until phase 2.
+//
+// The record (CompanyApps.record in apps.ts; served by app-serve.ts) says
+// everything serving needs: is the app there, is it turned off, the preview
+// token, the plan, whether today's request limit is used up, and the version
+// with its file list and sandbox id. It carries a stamp, a SHA-256 over all
+// of it. The DO keeps it built until something in it changes, so its answer
+// to a check is cheap. Each isolate:
+// - uses its record without asking for EDGE_LIMITS.freshMs (2 s);
+// - then answers with it while asking the DO "still this stamp?" in the
+//   background (stale-while-revalidate; one check per key at a time; the
+//   answer is "unchanged" or the new record);
+// - waits for the check only when its record is older than blockMs (10 s):
+//   at most rpcTimeoutMs (1.5 s), then a record up to staleMs (60 s) old is
+//   still used; without any record it waits up to firstWaitMs (10 s), and
+//   only then the visitor gets a 503. A check's answer is kept whenever it
+//   arrives, also after a waiting request gave up (a slow or waking DO), so
+//   the next request has it; a check that never answers is given up after
+//   checkGiveUpMs and the next request asks again.
+// So with steady traffic a deploy, promote, rollback, turn-off, a replaced
+// secret or payment key or a used-up limit reaches visitors within about 2
+// seconds plus a round trip; the first request after a quiet spell of 2-10
+// s may still get the previous state once (a turned-off app can answer that
+// one request up to ~10 s after it was turned off). A plan change also
+// waits for the DO's plan cache (up to 5 minutes, as before). Nothing is
+// invalidated by hand: whatever changes the record changes its stamp.
+//
+// The sandbox id includes the company, app, environment, content hash,
+// plan, runtime version and the dates of the app's secrets and payment key,
+// so a new id means new code or env, and the Worker Loader keeps each id's
+// sandbox loaded. The code and env strings (secrets decrypted in the DO) are
+// fetched from the DO BEFORE LOADER.get (one fetch per id at a time, kept in
+// a byte-bounded cache for at most codeTtlMs, and dropped once a newer id of
+// the same app environment is loaded, so decrypted secrets of a rotated key
+// don't linger): the loader caches a callback that failed, so the
+// callback only hands over code already here and never fails. When the
+// code can't be fetched, the visitor gets a 503 and the app gets no error.
+// env.FILES and the fetch gateway come from this worker's ctx.exports: the
+// same env, limits and outbound rules as in the DO. If a sandbox throws
+// outside the app's own code (a load that failed), the next request after
+// reloadAfterMs uses a fresh sandbox (the id with a suffix).
+//
+// Off the hot path: what a request counts (toward APP_DAILY_REQUESTS), the
+// app's log lines and request line, its errors and the analytics hit
+// (visitor hash made here, so no IP or user agent leaves the edge) go into
+// a batch per company in this isolate's memory. A batch is sent to the
+// company DO with ctx.waitUntil when it holds flushRequests requests,
+// flushLines lines or flushHits hits, after an app error (at most once a
+// second), or flushMs after the first item. Costs of this:
+// - the daily request limit lags: every isolate serves until the DO has its
+//   counts and the next record check sees the limit (a few seconds), so a
+//   busy company can pass its limit by what its isolates served meanwhile;
+// - an isolate that is evicted, or a report that fails, loses those
+//   seconds of counts, lines and hits (the DO's own buffers already could);
+// - logs and lastError show up a few seconds after the request.
+
+import type { Env } from "./types";
+import {
+  APP_LIMITS,
+  adjustHeaders,
+  visitorRequest,
+  visitGate,
+  serveRecord,
+  sandboxBindings,
+  withBindings,
+  page,
+  tooManyVisits,
+  type AppEnv,
+  type AppRecord,
+  type AppTarget,
+  type CapturedLog,
+  type EdgeReport,
+  type RecordVersion,
+  type SandboxCode,
+  type ServeOutcome,
+  NotTheApp
+} from "./app-serve";
+import { imageBytes } from "./images";
+import { hitFrom, visitorHash } from "./analytics";
+
+/** The company DO as the edge uses it: RPC methods of CompanyDO
+ *  (company-do.ts), which hand over to CompanyApps (apps.ts). */
+export interface EdgeControl {
+  appEdgeRecord(app: string, env: AppEnv, known?: string): Promise<AppRecord | { unchanged: true; stamp: string }>;
+  appEdgeCode(app: string, env: AppEnv, versionId: string): Promise<SandboxCode>;
+  appEdgeFile(filesId: string, path: string): Promise<string | null>;
+  appEdgeReport(report: EdgeReport): Promise<{ overLimit: boolean }>;
+}
+
+export const EDGE_LIMITS = {
+  /** A record is used this long without asking the DO ... */
+  freshMs: 2_000,
+  /** ... then while the DO is asked in the background, up to this age ... */
+  blockMs: 10_000,
+  /** ... then requests wait for the DO's answer, at most this long ... */
+  rpcTimeoutMs: 1_500,
+  /** ... or this long when there is no record at all (a waking DO) */
+  firstWaitMs: 10_000,
+  /** A check that never answers is given up after this (the next asks again) */
+  checkGiveUpMs: 30_000,
+  /** When the DO doesn't answer, a record this old at most is still used */
+  staleMs: 60_000,
+  /** Fetching an app's code from the DO, at most this long */
+  codeTimeoutMs: 5_000,
+  /** A sandbox that threw outside the app's code is replaced, at most this often */
+  reloadAfterMs: 30_000,
+  /** Records kept per isolate (least recently used go first) */
+  records: 2_000,
+  /** Host name → company and app, kept this long (D1 isn't asked meanwhile) */
+  hostMs: 10_000,
+  hosts: 5_000,
+  /** Static files (images decoded) and app code kept per isolate, in bytes,
+   *  and the largest file kept */
+  fileCacheBytes: 24 * 1024 * 1024,
+  fileMaxBytes: 2 * 1024 * 1024,
+  codeCacheBytes: 32 * 1024 * 1024,
+  /** App code (with decrypted secrets) is kept at most this long */
+  codeTtlMs: 10 * 60_000,
+  /** A company's batch is sent this long after its first item ... */
+  flushMs: 5_000,
+  /** ... or once it holds this many counted requests, log lines or hits */
+  flushRequests: 100,
+  flushLines: 200,
+  flushHits: 100,
+  /** After an app error, at once, but at most once per this */
+  errorFlushGapMs: 1_000,
+  /** At most this many lines and errors wait per company (the oldest go) */
+  maxLines: 1_000,
+  maxErrors: 5
+};
+type EdgeLimits = typeof EDGE_LIMITS;
+
+const SEP = "\u0001";
+
+/** Memory a string takes in V8 (one byte per character when all are
+ *  Latin-1, else two). */
+function stringBytes(s: string): number {
+  return /[^\u0000-\u00ff]/.test(s) ? s.length * 2 : s.length;
+}
+
+/** OpenPolsia couldn't serve the app right now (not the app's fault). */
+const unavailable = () => page(503, "Temporarily unavailable", "This app can't be reached right now. Please try again in a moment.");
+
+/** A promise that fails after ms (the timer is cleared either way). */
+function withTimeout<T>(p: Promise<T>, ms: number, what: string): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const late = new Promise<never>((_, reject) => (timer = setTimeout(() => reject(new Error(`${what}: no answer within ${ms} ms`)), ms)));
+  return Promise.race([p, late]).finally(() => clearTimeout(timer));
+}
+
+/** Least recently used values up to a number of bytes; loads are shared
+ *  (one per key at a time). */
+class ByteCache<V> {
+  private items = new Map<string, { value: V; bytes: number; at: number }>();
+  private loading = new Map<string, Promise<V>>();
+  private total = 0;
+  /** ttl: an item is dropped this long after it was loaded */
+  constructor(
+    private maxBytes: number,
+    private maxItemBytes: number,
+    private size: (v: V) => number,
+    private o: { ttlMs?: number; now?: () => number } = {}
+  ) {}
+  private now(): number {
+    return this.o.now ? this.o.now() : Date.now();
+  }
+  get(key: string): V | undefined {
+    const hit = this.items.get(key);
+    if (!hit) return undefined;
+    if (this.o.ttlMs !== undefined && this.now() - hit.at >= this.o.ttlMs) {
+      this.delete(key);
+      return undefined;
+    }
+    this.items.delete(key);
+    this.items.set(key, hit);
+    return hit.value;
+  }
+  delete(key: string) {
+    const hit = this.items.get(key);
+    if (!hit) return;
+    this.items.delete(key);
+    this.total -= hit.bytes;
+  }
+  /** Drop every kept item whose key passes `test`. */
+  deleteWhere(test: (key: string) => boolean) {
+    for (const k of [...this.items.keys()]) if (test(k)) this.delete(k);
+  }
+  has(key: string): boolean {
+    return this.items.has(key);
+  }
+  async load(key: string, load: () => Promise<V>, keep: (v: V) => boolean = () => true): Promise<V> {
+    const hit = this.get(key);
+    if (hit !== undefined) return hit;
+    let p = this.loading.get(key);
+    if (!p) {
+      p = (async () => {
+        const value = await load();
+        const bytes = keep(value) ? this.size(value) : Infinity;
+        if (bytes <= this.maxItemBytes && !this.items.has(key)) {
+          this.items.set(key, { value, bytes, at: this.now() });
+          this.total += bytes;
+          while (this.total > this.maxBytes && this.items.size) {
+            const [k, old] = this.items.entries().next().value!;
+            this.items.delete(k);
+            this.total -= old.bytes;
+          }
+        }
+        return value;
+      })().finally(() => this.loading.delete(key));
+      this.loading.set(key, p);
+    }
+    return p;
+  }
+  get bytes(): number {
+    return this.total;
+  }
+}
+
+interface Batch {
+  requests: number;
+  logs: Map<string, { app: string; env: AppEnv; lines: CapturedLog[] }>;
+  lineCount: number;
+  errors: { app: string; env: AppEnv; message: string }[];
+  hits: unknown[];
+}
+
+/** Worker side: send a visit of an app to the company's DO (internal route
+ *  /app-serve; the owner proxy blocks it): apps with a database (class App,
+ *  until phase 2) and other companies' AI (bash-routes.ts). The DO serves
+ *  and counts it (CompanyApps.serveFromWorker and the onServed hook). */
+export async function forwardToApp(request: Request, env: Env, target: AppTarget): Promise<Response> {
+  const headers = new Headers(request.headers);
+  for (const k of [...headers.keys()]) if (k.startsWith("x-app-") || k.startsWith("x-openpolsia-")) headers.delete(k);
+  headers.set("x-app-name", target.app);
+  headers.set("x-app-env", target.env);
+  headers.set("x-app-url", request.url);
+  headers.set("x-app-via", target.via);
+  if (target.token) headers.set("x-app-preview-token", target.token);
+  // For analytics (the DO doesn't see request.cf)
+  const country = String((request as any).cf?.country || "");
+  if (/^[A-Z0-9]{2}$/.test(country)) headers.set("x-app-country", country);
+  const stub = env.COMPANY_DO.get(env.COMPANY_DO.idFromName(target.companyId));
+  return stub.fetch(
+    new Request("https://do/app-serve", {
+      method: request.method,
+      headers,
+      body: request.method === "GET" || request.method === "HEAD" ? undefined : request.body,
+      redirect: "manual"
+    })
+  );
+}
+
+/** One isolate's caches and batches. The worker uses the module-level
+ *  `appEdge`; tests make their own with a clock, a fake DO and limits. */
+export class AppEdge {
+  readonly limits: EdgeLimits;
+  private records = new Map<string, { rec: AppRecord; at: number }>();
+  private loading = new Map<string, Promise<AppRecord>>();
+  /** Static files: text content, images decoded ("img" keys) */
+  private files: ByteCache<string | Uint8Array<ArrayBuffer> | null>;
+  /** Sandbox code and env strings per sandbox id */
+  private codes: ByteCache<SandboxCode>;
+  /** Sandbox ids whose sandbox threw outside the app: a suffix and when */
+  private reloads = new Map<string, { n: number; at: number }>();
+  private hosts = new Map<string, { target: AppTarget; at: number }>();
+  private batches = new Map<string, Batch>();
+  private lastFlush = new Map<string, number>();
+  private timer: Promise<void> | null = null;
+
+  constructor(private o: { now?: () => number; control?: (env: Env, companyId: string) => EdgeControl; limits?: Partial<EdgeLimits> } = {}) {
+    this.limits = { ...EDGE_LIMITS, ...o.limits };
+    const L = this.limits;
+    this.files = new ByteCache(L.fileCacheBytes, L.fileMaxBytes, (v) => (v === null ? 0 : typeof v === "string" ? stringBytes(v) : v.byteLength));
+    this.codes = new ByteCache(L.codeCacheBytes, L.codeCacheBytes / 4, (c) => stringBytes(JSON.stringify(c)), { ttlMs: L.codeTtlMs, now: () => this.now() });
+  }
+
+  private now(): number {
+    return this.o.now ? this.o.now() : Date.now();
+  }
+
+  /** The company DO's RPC stub (made per use: a stub belongs to the request
+   *  that made it). */
+  private control(env: Env, companyId: string): EdgeControl {
+    if (this.o.control) return this.o.control(env, companyId);
+    return env.COMPANY_DO.get(env.COMPANY_DO.idFromName(companyId)) as unknown as EdgeControl;
+  }
+
+  /** Host name → app target, kept hostMs: the worker's D1 lookups (company
+   *  slug, custom domain) leave the hot path. A removed custom domain or a
+   *  deleted company stops resolving within hostMs. Redirects and errors
+   *  aren't kept. */
+  async target(hostname: string, resolve: () => Promise<AppTarget | Response | null>): Promise<AppTarget | Response | null> {
+    const hit = this.hosts.get(hostname);
+    if (hit && this.now() - hit.at < this.limits.hostMs) return hit.target;
+    const t = await resolve();
+    if (t && !(t instanceof Response)) {
+      this.hosts.delete(hostname);
+      this.hosts.set(hostname, { target: t, at: this.now() });
+      while (this.hosts.size > this.limits.hosts) this.hosts.delete(this.hosts.keys().next().value!);
+    }
+    return t;
+  }
+
+  /** The record of one app environment (see the top of this file): fresh
+   *  from memory, then stale while the DO is asked in the background, and
+   *  only when it is older than blockMs (or missing) waited for, with a
+   *  timeout and the stale record as fallback. */
+  async record(control: EdgeControl, companyId: string, app: string, env: AppEnv, waitUntil?: (p: Promise<unknown>) => void): Promise<AppRecord> {
+    const key = companyId + SEP + app + SEP + env;
+    const hit = this.records.get(key);
+    const age = hit ? this.now() - hit.at : Infinity;
+    if (hit && age < this.limits.freshMs) return hit.rec;
+    const check = this.check(control, key, app, env, hit);
+    // The check goes on (and its answer is kept) even when this request
+    // stops waiting for it
+    const bg = check.catch((e) => console.error("app edge: record check failed", String(e).slice(0, 200)));
+    waitUntil?.(bg);
+    if (hit && age < this.limits.blockMs) return hit.rec;
+    try {
+      return await withTimeout(check, hit ? this.limits.rpcTimeoutMs : this.limits.firstWaitMs, "record check");
+    } catch (e) {
+      if (hit && age < this.limits.staleMs) {
+        console.error("app edge: record check failed, using the last one", String(e).slice(0, 200));
+        return hit.rec;
+      }
+      throw e;
+    }
+  }
+
+  /** Ask the DO about one record (one question per key at a time). */
+  private check(control: EdgeControl, key: string, app: string, env: AppEnv, hit: { rec: AppRecord } | undefined): Promise<AppRecord> {
+    let p = this.loading.get(key);
+    if (!p) {
+      // The answer is stored when it comes, however late; a check that
+      // never answers stops blocking new checks after checkGiveUpMs
+      const mine: Promise<AppRecord> = control
+        .appEdgeRecord(app, env, hit?.rec.stamp)
+        .then((got) => {
+          const rec = (got as { unchanged?: boolean }).unchanged && hit ? hit.rec : (got as AppRecord);
+          this.records.delete(key);
+          this.records.set(key, { rec, at: this.now() });
+          while (this.records.size > this.limits.records) this.records.delete(this.records.keys().next().value!);
+          return rec;
+        })
+        .finally(() => {
+          clearTimeout(giveUp);
+          if (this.loading.get(key) === mine) this.loading.delete(key);
+        });
+      const giveUp = setTimeout(() => {
+        if (this.loading.get(key) === mine) this.loading.delete(key);
+      }, this.limits.checkGiveUpMs);
+      p = mine;
+      this.loading.set(key, p);
+    }
+    return p;
+  }
+
+  /** One file of a version (immutable per filesId), from memory or the DO. */
+  private async file(control: EdgeControl, companyId: string, v: RecordVersion, path: string): Promise<string | null> {
+    const got = await this.files.load(companyId + SEP + v.filesId + SEP + path, async () => {
+      const c = await control.appEdgeFile(v.filesId, path);
+      return typeof c === "string" ? c : null;
+    });
+    return typeof got === "string" ? got : null;
+  }
+
+  /** An image file's bytes, decoded once and kept (not its base64 text). */
+  private async image(control: EdgeControl, companyId: string, v: RecordVersion, path: string): Promise<Uint8Array<ArrayBuffer> | null> {
+    const got = await this.files.load("img" + SEP + companyId + SEP + v.filesId + SEP + path, async () => {
+      const c = await control.appEdgeFile(v.filesId, path);
+      return typeof c === "string" ? imageBytes(c) : null;
+    });
+    return got instanceof Uint8Array ? got : null;
+  }
+
+  /** The version's sandbox (Worker Loader) answers. Its code is in hand
+   *  before LOADER.get, so the callback can't fail (see the top). */
+  private async run(env: Env, ctx: ExecutionContext, control: EdgeControl, target: AppTarget, rec: AppRecord, request: Request): Promise<Response> {
+    const v = rec.version;
+    if (!v?.loaderId) throw new NotTheApp("This app can't run at the edge.");
+    if (!env.LOADER) throw new NotTheApp("Worker apps aren't available here (no LOADER binding).");
+    const { companyId, app } = target;
+    const appEnv = target.env;
+    const base = v.loaderId;
+    let code: SandboxCode;
+    try {
+      const fresh = !this.codes.has(base);
+      code = await this.codes.load(base, () => withTimeout(control.appEdgeCode(app, appEnv, v.id), this.limits.codeTimeoutMs, "app code"));
+      // A newer sandbox of this app environment: the older ones' code (and
+      // secrets) go (sandbox ids start with company:app:env:)
+      if (fresh) {
+        const prefix = `${companyId}:${app}:${appEnv}:`;
+        this.codes.deleteWhere((k) => k !== base && k.startsWith(prefix));
+      }
+    } catch (e) {
+      throw new NotTheApp(`The app's code couldn't be fetched: ${String((e as Error)?.message || e).slice(0, 200)}`);
+    }
+    const reload = this.reloads.get(base);
+    const id = reload ? `${base}:reload${reload.n}` : base;
+    const worker = env.LOADER.get(id, () => withBindings(code, sandboxBindings((ctx as any).exports, !!env.FILES, { companyId, app, env: appEnv, tier: rec.tier })));
+    try {
+      return await worker.getEntrypoint(null, { limits: { ...APP_LIMITS } }).fetch(request);
+    } catch (e) {
+      // Thrown outside the app's own code (the wrapper reports the app's
+      // exceptions as a response): maybe a load that failed, which the
+      // loader would keep for this id. Next time a fresh sandbox, at most
+      // once per reloadAfterMs.
+      if (!reload || this.now() - reload.at >= this.limits.reloadAfterMs) {
+        this.reloads.set(base, { n: (reload?.n || 0) + 1, at: this.now() });
+        if (this.reloads.size > this.limits.records) this.reloads.delete(this.reloads.keys().next().value!);
+      }
+      throw e;
+    }
+  }
+
+  /** A visit to a company app (worker.ts, after the host was resolved). */
+  async serve(request: Request, env: Env, ctx: ExecutionContext, target: AppTarget): Promise<Response> {
+    const control = this.control(env, target.companyId);
+    let rec: AppRecord;
+    try {
+      rec = await this.record(control, target.companyId, target.app, target.env, (p) => ctx.waitUntil(p));
+    } catch (e) {
+      console.error("app edge: no record", target.companyId, target.app, String(e).slice(0, 200));
+      return unavailable();
+    }
+    const url = new URL(request.url);
+    const gate = visitGate(rec, { url, method: request.method, via: target.via, token: target.token });
+    if ("response" in gate) return gate.response;
+    // Apps with a database are served by the company DO (until phase 2)
+    if (rec.version?.database) return forwardToApp(request, env, target);
+    if (gate.counted && rec.overLimit) return tooManyVisits();
+    const appRequest = visitorRequest(request, request.url);
+    let out: ServeOutcome;
+    try {
+      out = await serveRecord(rec, appRequest, {
+        file: (v, path) => this.file(control, target.companyId, v, path),
+        image: (v, path) => this.image(control, target.companyId, v, path),
+        run: (req) => this.run(env, ctx, control, target, rec, req)
+      });
+    } catch (e) {
+      // A file or the app's code couldn't be read from the DO: OpenPolsia's
+      // failure, not the app's (no lastError, no failure metric)
+      console.error("app edge: not served", target.companyId, target.app, String(e).slice(0, 200));
+      return unavailable();
+    }
+    const response = adjustHeaders(out.response, target.env === "preview" ? { "X-Robots-Tag": "noindex, nofollow" } : {});
+    const country = String((request as any).cf?.country || "");
+    ctx.waitUntil(
+      this.after(env, target, { counted: gate.counted, out, request: appRequest, response, country }).catch((e) =>
+        console.error("app edge: not counted", String(e).slice(0, 200))
+      )
+    );
+    return response;
+  }
+
+  /** After the response: count, keep the lines, the error and the hit in
+   *  the company's batch, and send it when it is due. */
+  private async after(
+    env: Env,
+    target: AppTarget,
+    s: { counted: boolean; out: ServeOutcome; request: Request; response: Response; country: string }
+  ): Promise<void> {
+    const { companyId, app } = target;
+    const appEnv = target.env;
+    const hit = hitFrom(s.request, s.response, app, appEnv, { exception: s.out.exception, country: s.country });
+    if (hit?.view) hit.visitor = await visitorHash(s.request, companyId, env.BETTER_AUTH_SECRET || "");
+    // Synchronous from here: the batch can't be sent in between
+    let b = this.batches.get(companyId);
+    if (!b) this.batches.set(companyId, (b = { requests: 0, logs: new Map(), lineCount: 0, errors: [], hits: [] }));
+    if (s.counted) b.requests++;
+    if (s.out.lines.length) {
+      const k = app + SEP + appEnv;
+      let g = b.logs.get(k);
+      if (!g) b.logs.set(k, (g = { app, env: appEnv, lines: [] }));
+      g.lines.push(...s.out.lines);
+      b.lineCount += s.out.lines.length;
+      // Too many waiting: the oldest lines go
+      while (b.lineCount > this.limits.maxLines) {
+        const first = [...b.logs.values()].find((x) => x.lines.length)!;
+        first.lines.shift();
+        b.lineCount--;
+      }
+    }
+    if (s.out.exception) {
+      b.errors.push({ app, env: appEnv, message: String(s.out.error || "Error").slice(0, 4000) });
+      if (b.errors.length > this.limits.maxErrors) b.errors.shift();
+    }
+    if (hit) b.hits.push(hit);
+    const L = this.limits;
+    const full = b.requests >= L.flushRequests || b.lineCount >= L.flushLines || b.hits.length >= L.flushHits;
+    const urgent = !!s.out.exception && this.now() - (this.lastFlush.get(companyId) || 0) >= L.errorFlushGapMs;
+    if (full || urgent) return this.flush(env, companyId);
+    if (!this.timer) {
+      // This request's waitUntil keeps the timer (and the flush) alive
+      const timer = new Promise<void>((resolve) => setTimeout(resolve, L.flushMs)).then(() => {
+        this.timer = null;
+        return this.flushAll(env);
+      });
+      this.timer = timer;
+      return timer;
+    }
+  }
+
+  /** Send one company's batch (RPC edgeReport). A failed send loses it. */
+  async flush(env: Env, companyId: string): Promise<void> {
+    const b = this.batches.get(companyId);
+    if (!b) return;
+    this.batches.delete(companyId);
+    if (this.lastFlush.size > this.limits.hosts) this.lastFlush.clear();
+    this.lastFlush.set(companyId, this.now());
+    const report: EdgeReport = { requests: b.requests, logs: [...b.logs.values()].filter((g) => g.lines.length), errors: b.errors, hits: b.hits };
+    if (!report.requests && !report.logs.length && !report.errors.length && !report.hits.length) return;
+    try {
+      const r = await this.control(env, companyId).appEdgeReport(report);
+      // The limit as the DO counts it now, for this isolate's records of
+      // the company at once (their stamps then differ from the DO's, so the
+      // next check brings the whole record)
+      for (const [key, c] of this.records) if (key.startsWith(companyId + SEP)) c.rec.overLimit = !!r?.overLimit;
+    } catch (e) {
+      console.error("app edge: report lost", companyId, String(e).slice(0, 200));
+    }
+  }
+
+  /** Send every waiting batch. */
+  async flushAll(env: Env): Promise<void> {
+    await Promise.all([...this.batches.keys()].map((id) => this.flush(env, id)));
+  }
+}
+
+/** This isolate's edge (worker.ts). */
+export const appEdge = new AppEdge();

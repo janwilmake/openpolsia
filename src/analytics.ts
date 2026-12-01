@@ -1,15 +1,18 @@
 // Analytics for company apps (the company website is the main app, "site"),
 // on by default and cookie-less.
 //
-// One counting path: the worker resolves every company request to (app, env)
+// Counting: the worker resolves every company request to (app, env)
 // (resolveCompanyHost: the subdomain is app "site", <app>--<slug> hosts and
-// custom domains their app) and forwards it to the company DO, which serves
-// it and then reports it to onServed (company-do.ts). There, after the
-// response is known, it becomes a Hit (hitFrom) and goes into an in-memory
-// AnalyticsBuffer; the buffer is written as one upsert per counter and key
-// (+k) every FLUSH_MS, every MAX_HITS_PER_BATCH hits, on the alarm and
-// before numbers are read. A DO evicted in between loses at most those
-// seconds of counts. Everything is keyed by app name and environment
+// custom domains their app). After the response is known, it becomes a Hit
+// (hitFrom): at the edge for static apps and worker apps without a
+// database (app-edge.ts; the visitor hash is made there, so no IP or user
+// agent leaves the edge, and hits go to the DO in batches every few
+// seconds), in the company DO for apps with a database (onServed in
+// company-do.ts). In the DO, hits go into an in-memory AnalyticsBuffer; the
+// buffer is written as one upsert per counter and key (+k) every FLUSH_MS,
+// every MAX_HITS_PER_BATCH hits, on the alarm and before numbers are read.
+// An edge isolate or DO evicted in between loses at most those seconds of
+// counts. Everything is keyed by app name and environment
 // (production, preview).
 //
 // Storage (company DO SQLite), aggregates only, kept DAILY_RETENTION_DAYS:

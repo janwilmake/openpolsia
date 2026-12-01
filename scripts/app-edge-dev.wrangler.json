@@ -1,0 +1,11 @@
+{
+  "$schema": "../node_modules/wrangler/config-schema.json",
+  "name": "openpolsia-app-edge-dev",
+  "main": "app-edge-dev-worker.ts",
+  "compatibility_date": "2024-12-01",
+  "compatibility_flags": ["nodejs_compat", "enable_ctx_exports"],
+  "vars": { "BETTER_AUTH_SECRET": "dev-only-secret", "LOCAL_DEV": "1" },
+  "worker_loaders": [{ "binding": "LOADER" }],
+  "durable_objects": { "bindings": [{ "name": "COMPANY_DO", "class_name": "EdgeDevDO" }] },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["EdgeDevDO"] }]
+}
