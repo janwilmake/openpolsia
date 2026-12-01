@@ -39,7 +39,7 @@ function fakeD1() {
   const db = new DatabaseSync(":memory:");
   db.exec(readFileSync(join(process.cwd(), "migrations/0030_company_usage.sql"), "utf8"));
   db.exec(readFileSync(join(process.cwd(), "migrations/0031_usage_reconcile.sql"), "utf8"));
-  db.exec(readFileSync(join(process.cwd(), "migrations/0032_reconcile_company.sql"), "utf8"));
+  db.exec(readFileSync(join(process.cwd(), "migrations/0033_reconcile_company.sql"), "utf8"));
   db.exec("CREATE TABLE company (id TEXT PRIMARY KEY, name TEXT)");
   const stmt = (q: string, args: unknown[] = []) => ({
     bind: (...a: unknown[]) => stmt(q, a),

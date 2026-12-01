@@ -543,7 +543,7 @@ export async function reconcileUsage(env: Env, o: ReconcileOptions = {}): Promis
     const failedIds = [...errors.keys()];
     const failed = failedIds.length;
     // Each company's last told day, and failures in a row (best effort:
-    // before migration 0032 there is no table)
+    // before migration 0033 there is no table)
     const told = companies.map((cid) =>
       errors.has(cid)
         ? db
