@@ -486,6 +486,9 @@ export class CompanyDO extends DurableObject<Env> {
       "UPDATE card SET status = 'pending', result = ? WHERE status = 'sending'",
       "May already have been sent: check Emails before sending again."
     );
+    // A chat turn cut off by the restart: its text so far stays, an empty
+    // placeholder goes
+    sql.exec("DELETE FROM chat_message WHERE type = 'streaming' AND TRIM(content) = ''");
     sql.exec("UPDATE chat_message SET type = 'message' WHERE type = 'streaming'");
 
     this.initialized = true;
@@ -1145,21 +1148,23 @@ export class CompanyDO extends DurableObject<Env> {
       return Response.json(r);
     }
 
-    // GET /chat — list all chat messages including tool calls/results
+    // GET /chat — the chat: messages, tool calls and their results (a
+    // result goes with its call by callId); running: a turn is still being
+    // written (streaming: its text so far); seen: changes whenever a
+    // row is added or finished (the dashboard polls /chat/streaming while a
+    // turn runs and reloads when it changes)
     if (url.pathname === "/chat" && request.method === "GET") {
       const messages = [...sql.exec("SELECT * FROM chat_message WHERE type IN ('message', 'tool_call', 'tool_result') ORDER BY created_at ASC")];
-      return Response.json({ messages });
+      const streaming = [...sql.exec("SELECT content FROM chat_message WHERE type = 'streaming' ORDER BY created_at DESC LIMIT 1")][0] as any;
+      return Response.json({ messages, running: !!streaming, streaming: streaming ? String(streaming.content || "") : "", seen: this.chatSeen() });
     }
 
-    // GET /chat/streaming — get the currently streaming message (if any)
+    // GET /chat/streaming — the text part being written now (if any)
     if (url.pathname === "/chat/streaming" && request.method === "GET") {
       const streaming = [...sql.exec(
         "SELECT * FROM chat_message WHERE type = 'streaming' ORDER BY created_at DESC LIMIT 1"
       )][0];
-      if (streaming) {
-        return Response.json({ message: streaming });
-      }
-      return Response.json({ message: null });
+      return Response.json({ message: streaming || null, seen: this.chatSeen() });
     }
 
     // POST /chat — send a message
@@ -1316,6 +1321,14 @@ export class CompanyDO extends DurableObject<Env> {
     return id;
   }
 
+  /** Changes whenever a chat row is added or a text part is finished. */
+  private chatSeen(): string {
+    const r = [...this.ctx.storage.sql.exec(
+      "SELECT COUNT(*) AS n, MAX(created_at) AS at FROM chat_message WHERE type IN ('message', 'tool_call', 'tool_result')"
+    )][0] as any;
+    return `${r?.n ?? 0}|${r?.at ?? ""}`;
+  }
+
   /** One chat turn: save the founder's message, build the history (last 20
    *  messages) and stream the AI's reply. Typed on the dashboard, or sent by
    *  email (source "email"). Same tools and credit rules either way. */
@@ -1323,7 +1336,7 @@ export class CompanyDO extends DurableObject<Env> {
     content: string,
     meta: { companyId: string; companySlug: string; companyName: string; userEmail?: string; userName?: string; companyUserId: string },
     source?: "email"
-  ): Promise<{ response: Response; streamMsgId: string }> {
+  ): Promise<{ response: Response; reply: Promise<string> }> {
     const sql = this.ctx.storage.sql;
     sql.exec(
       "INSERT INTO chat_message (id, role, content, source, created_at) VALUES (?, ?, ?, ?, ?)",
@@ -1387,7 +1400,7 @@ export class CompanyDO extends DurableObject<Env> {
 
     // The apps prompt shows the same plan limits that deploys enforce
     await Promise.all([this.apps.tier(), this.apps.ownDomains()]);
-    return { response: runOperator(opCtx, history, streamMsgId), streamMsgId };
+    return runOperator(opCtx, history, streamMsgId);
   }
 
   /** An eval company (evals.ts, made by POST /admin/api/eval/company). */
@@ -1505,16 +1518,9 @@ export class CompanyDO extends DurableObject<Env> {
           "email"
         );
         // No browser reads this stream: read it to the end, then take the
-        // reply as saved in the chat (one source for the chat and the email)
+        // reply as saved in the chat (every text part of the turn)
         await turn.response.text();
-        for (let i = 0; i < 40; i++) {
-          const row = [...sql.exec("SELECT type, content FROM chat_message WHERE id = ?", turn.streamMsgId)][0] as any;
-          if (row && row.type === "message") {
-            reply = String(row.content || "");
-            break;
-          }
-          await new Promise((r) => setTimeout(r, 250));
-        }
+        reply = await turn.reply;
       }
       if (!reply.trim()) reply = "Done. You can see what changed on your dashboard.";
 

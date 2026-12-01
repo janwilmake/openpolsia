@@ -50,7 +50,8 @@ export function parseAdminChat(b: { message?: unknown; mode?: unknown; persist?:
 
 /** The chat history for the AI: the last 20 chat messages (task runs left
  *  out: they would give consecutive assistant messages, which break the
- *  alternating roles), starting with a user message, same roles merged.
+ *  alternating roles), same roles merged first (a reply's text parts are
+ *  one message), starting with a user message.
  *  `extra`: a message that isn't stored (an admin turn), added at the end.
  *  Messages by email and from OpenPolsia support are labelled for the AI;
  *  in eval companies support messages aren't (the scenario plays the
@@ -74,16 +75,17 @@ export function buildChatHistory(
     .map((m) => ({ role: (m.role === "user" ? "user" : "assistant") as "user" | "assistant", content: label(m) }))
     // Empty replies (e.g. from the outage, or a run that only used tools)
     // are rejected by the API and would break every later chat.
-    .filter((m) => m.content.trim() !== "")
-    .slice(-20);
-  // The conversation must start with a user message
-  while (raw.length && raw[0].role !== "user") raw.shift();
-  // Merge consecutive same-role messages as a safety net
-  const history: Array<{ role: "user" | "assistant"; content: string }> = [];
+    .filter((m) => m.content.trim() !== "");
+  // Merge consecutive same-role messages: a reply is stored as one message
+  // per text part (before, between and after tool calls)
+  const merged: Array<{ role: "user" | "assistant"; content: string }> = [];
   for (const msg of raw) {
-    if (history.length && history[history.length - 1].role === msg.role) history[history.length - 1].content += "\n\n" + msg.content;
-    else history.push({ ...msg });
+    if (merged.length && merged[merged.length - 1].role === msg.role) merged[merged.length - 1].content += "\n\n" + msg.content;
+    else merged.push({ ...msg });
   }
+  const history = merged.slice(-20);
+  // The conversation must start with a user message
+  while (history.length && history[0].role !== "user") history.shift();
   return history;
 }
 
