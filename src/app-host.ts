@@ -44,7 +44,7 @@
 // deleteAlarm here (alarmOp): this AppHost sets its own alarm and, when it
 // fires, calls the object's alarm(info) through the wrapper; an error is
 // thrown again, so Cloudflare retries it as it would any alarm. An alarm that
-// can't run now (app turned off, no plan, database not moved yet) comes back
+// can't run now (app turned off, no plan) comes back
 // an hour later; a deleted app's alarm is dropped.
 //
 // Limits: the wrapper refuses writes over the object's soft limit and
@@ -160,7 +160,7 @@ function modeOf(spec: HostSpec): "" | "full" | "ro" {
 export interface HostControl {
   appHostCode(app: string, env: AppEnv, versionId: string): Promise<SandboxCode>;
   appHostSpec(app: string, env: AppEnv, cls: string, name: string, incarnation: string): Promise<{ spec: HostSpec } | { wait: string } | { gone: string }>;
-  appObjectRegister(app: string, env: AppEnv, cls: string, name: string, incarnation: string, internal?: boolean): Promise<{ ok: true } | { error: string }>;
+  appObjectRegister(app: string, env: AppEnv, cls: string, name: string, incarnation: string): Promise<{ ok: true } | { error: string }>;
   appObjectSize(app: string, env: AppEnv, cls: string, name: string, bytes: number): Promise<void>;
   appObjectLease(app: string, env: AppEnv, cls: string, name: string): Promise<{ ok: true; ms: number } | { error: string }>;
   appEdgeReport(report: EdgeReport): Promise<ReportAnswer>;
@@ -394,7 +394,7 @@ export class AppHost extends DurableObject<Env> {
   }
 
   /** An operation from the company DO (crons, scripts, queries, testApp,
-   *  webhooks, moving a database in): never shed. `code`: the sandbox's code
+   *  webhooks): never shed. `code`: the sandbox's code
    *  when the caller has it (an app script's sandbox); `bare`: no bindings
    *  (a script's env is only its secrets). */
   async op(spec: HostSpec, request: Request, opts: { code?: SandboxCode; bare?: boolean; script?: boolean } = {}): Promise<Response> {
@@ -472,7 +472,7 @@ export class AppHost extends DurableObject<Env> {
     const got = await this.control(row.company_id).appHostSpec(row.app, row.env, row.cls, row.name, row.incarnation);
     // The app is gone: the alarm goes with it
     if ("gone" in got) return;
-    // Turned off, without the plan, not moved yet: the alarm comes back later
+    // Turned off or without the plan: the alarm comes back later
     if ("wait" in got) {
       await this.host.storage.setAlarm(Date.now() + HOST_LIMITS.alarmRetryMs);
       return;
@@ -549,7 +549,7 @@ export class AppHost extends DurableObject<Env> {
     }
     // First the company DO: is this incarnation the app as it is now (and
     // within the limits)? A stale request of an old incarnation stops here
-    const r = await this.control(spec.companyId).appObjectRegister(spec.app, spec.env, spec.cls, spec.name, spec.incarnation, !!spec.internal);
+    const r = await this.control(spec.companyId).appObjectRegister(spec.app, spec.env, spec.cls, spec.name, spec.incarnation);
     if ("error" in r) return new Response(JSON.stringify({ error: r.error }), { status: 403, headers: { "content-type": "application/json" } });
     // A new app under an old name (the old one was deleted): start empty;
     // if the old data can't be deleted, the new app doesn't get this object

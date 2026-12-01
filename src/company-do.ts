@@ -44,7 +44,7 @@ import { usd, type CloudAnswer, type UsageStatus } from "./usage";
 import { acquireAiSlot, releaseAiSlot, isRateLimitError, slotRetryDelayMs, RATE_LIMIT_BACKOFF_MS } from "./slots";
 import { DOC_LIST_COLUMNS } from "./images";
 import { RUNNABLE_TASK_SQL, recurrenceMs, setRoutinePaused } from "./routines";
-import { CompanyApps, ensureAppTables, unmovedDatabases, validAppName, MAIN_APP, type ServedInfo } from "./apps";
+import { CompanyApps, ensureAppTables, validAppName, MAIN_APP, type ServedInfo } from "./apps";
 import { missingRecord, type AppEnv, type AppRecord, type EdgeReport, type ReportAnswer, type HostSpec, type SandboxCode } from "./app-serve";
 import { alarmWithCrons, earlierAlarm } from "./app-crons";
 import { removeAppDomain } from "./domains";
@@ -251,10 +251,10 @@ export class CompanyDO extends DurableObject<Env> {
   }
 
   /** An object is used for the first time (the limits count it). */
-  async appObjectRegister(app: string, env: AppEnv, cls: string, name: string, incarnation: string, internal?: boolean): Promise<{ ok: true } | { error: string }> {
+  async appObjectRegister(app: string, env: AppEnv, cls: string, name: string, incarnation: string): Promise<{ ok: true } | { error: string }> {
     if (!this.hasApps()) return { error: "This company has no apps." };
     await this.ensureInit();
-    return this.apps.registerObject(String(app), this.envOf(env), String(cls), String(name), String(incarnation), internal === true);
+    return this.apps.registerObject(String(app), this.envOf(env), String(cls), String(name), String(incarnation));
   }
 
   /** Reconciliation (usage-reconcile.ts): Cloudflare's numbers for the
@@ -568,12 +568,6 @@ export class CompanyDO extends DurableObject<Env> {
       } catch {}
       return Response.json({ apps });
     }
-    // Admin (blocked in the owner proxy): class App databases that may
-    // still be only in this DO (apps.ts unmovedDatabases). Before
-    // ensureInit and read-only, like the totals above
-    if (url.pathname === "/apps/unmoved-databases" && request.method === "GET") {
-      return Response.json({ unmoved: unmovedDatabases(sql) });
-    }
     await this.ensureInit();
     // Counted visits are written before anything (the dashboard, the chat,
     // the stats routes) reads numbers; serving doesn't wait for it
@@ -660,29 +654,6 @@ export class CompanyDO extends DurableObject<Env> {
       await this.apps.ownDomains();
       const out = this.apps.rollback(rollbackMatch[1], slug);
       return Response.json(out, { status: out.error ? 400 : 200 });
-    }
-    // Admin (internal: the owner proxy blocks /apps/): move every class App
-    // database still in this DO to its AppHost now (or one: {app, env}),
-    // the ones still here smallest first (pending), and the moves so far
-    // (app-db-move.ts)
-    if (url.pathname === "/apps/move-databases" && request.method === "POST") {
-      const b = await request.json<{ app?: string; env?: string }>().catch(() => ({}) as { app?: string; env?: string });
-      const only = b && typeof b.app === "string" && b.app ? { app: b.app, env: (b.env === "preview" ? "preview" : "production") as "preview" | "production" } : undefined;
-      if (only && !this.apps.pendingMoves().some((p) => p.app === only.app && p.env === only.env)) {
-        return Response.json({ error: `${only.app} (${only.env}) has no database in the company DO to move.`, pending: this.apps.pendingMoves() }, { status: 400 });
-      }
-      const moves = await this.apps.moveAllDatabases(only);
-      return Response.json({ moves, pending: this.apps.pendingMoves(), log: this.apps.moveLog(50) });
-    }
-    if (url.pathname === "/apps/move-databases" && request.method === "GET") {
-      return Response.json({ pending: this.apps.pendingMoves(), log: this.apps.moveLog(50) });
-    }
-    // Admin: back to the old facet kept after a move (within its 7 days)
-    if (url.pathname === "/apps/move-back" && request.method === "POST") {
-      const b = await request.json<{ app?: string; env?: string }>().catch(() => ({}) as { app?: string; env?: string });
-      const out = this.apps.moveBack(String(b.app || ""), b.env === "preview" ? "preview" : "production");
-      const result = "error" in out ? out : await out;
-      return Response.json(result, { status: (result as any).error ? 400 : 200 });
     }
     // Admin kill switch (internal: the admin API calls it, the owner proxy blocks /apps/)
     const appToggle = url.pathname.match(/^\/apps\/([^/]+)\/(disable|enable)$/);
@@ -1913,7 +1884,7 @@ export class CompanyDO extends DurableObject<Env> {
     // are app log lines
     this.flushAnalytics();
     this.apps.flushLogs();
-    // Old app database facets past their days after a move (app-db-move.ts)
+    // Old app database copies past their days after the move (apps.ts)
     try {
       this.apps.sweepRetiredFacets();
     } catch (e) {
@@ -1948,20 +1919,6 @@ export class CompanyDO extends DurableObject<Env> {
     this.ctx.waitUntil(this.apps.mirrorUsageNow().catch((e) => console.error("usage mirror failed", String(e).slice(0, 200))));
     // Objects still to stop after the budget was reached (in batches)
     this.ctx.waitUntil(this.apps.stopObjects());
-    // After the crons and tasks, in the background: rollback steps of
-    // failed moves that didn't work then (an old facet or an AppHost left
-    // frozen, a copy left in an AppHost) are tried again when due (each
-    // with its own backoff), and the alarm comes back for the next one
-    this.ctx.waitUntil(
-      (async () => {
-        try {
-          await this.apps.retryRollbacks();
-          await this.apps.armRollbackRetry();
-        } catch (e) {
-          console.error("rollback retry failed", String(e).slice(0, 200));
-        }
-      })()
-    );
   }
 
   /** The task part of the alarm: the next due task, if any. */

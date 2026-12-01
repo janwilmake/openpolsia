@@ -456,18 +456,15 @@ await test("apps: a deploy that sees the app deleted while it ran deploys nothin
   }
 });
 
-await test("apps: no delete while its database moves; retired databases of an app in the trash are kept", async () => {
+await test("apps: the old database copies of an app in the trash are kept", async () => {
   const { c } = await appCompany();
   try {
-    (c.apps as any).moves.set("shop:production", new Promise(() => {}));
-    assert.match(String((await c.apps.deleteApp("shop", "acme")).error), /being moved/);
-    (c.apps as any).moves.delete("shop:production");
     const past = new Date(Date.now() - 86400_000).toISOString();
     c.sql.exec("INSERT INTO app_db_move (id, app, env, started_at, ok, retired_facet, retired_until) VALUES ('m1', 'shop', 'production', ?, 1, 'shop:production:old', ?)", past, past);
     const out = await c.apps.deleteApp("shop", "acme");
     assert.equal(c.apps.sweepRetiredFacets(), 0, "kept while in the trash");
     await trash(c).restore(String(out.trashId));
-    assert.equal(c.apps.sweepRetiredFacets(), 1, "swept once the app is back on its AppHost");
+    assert.equal(c.apps.sweepRetiredFacets(), 1, "swept once the app is back");
   } finally {
     c.cleanup();
   }

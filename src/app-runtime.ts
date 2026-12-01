@@ -23,7 +23,7 @@
 // company DO can send an internal operation.
 
 /** Bump when the wrapper or the runtime module changes (part of the loader id). */
-export const RUNTIME_VERSION = "r8";
+export const RUNTIME_VERSION = "r9";
 
 export const WRAPPER_MODULE = "__openpolsia_main.js";
 export const RUNTIME_MODULE = "__openpolsia.js";
@@ -508,409 +508,6 @@ async function __scriptOp(ctx, env, op, request) {
 }
 `;
 
-/** Moving an app database (app-db-move.ts): the operations OpenPolsia
- *  sends a database facet to copy it out of the company DO into its
- *  AppHost. Internal only (OP_HEADER; visitors' requests never carry it). */
-export const EXPORT_OP = "export";
-export const IMPORT_OP = "import";
-export const COUNTS_OP = "counts";
-export const CHECKSUM_OP = "checksum";
-/** Before a move copies an object, it is frozen (a table in its own
- *  database, _openpolsia_frozen): it takes nothing but these operations;
- *  unfrozen only when the move rolls back. */
-export const FREEZE_OP = "freeze";
-export const UNFREEZE_OP = "unfreeze";
-
-/**
- * Inside the facet (the object wrapper):
- * - "export" {}: the database's objects (sqlite_master: tables, indexes,
- *   views, triggers; not sqlite_* or the runtime's _cf_* tables; restore
- *   points included), each table's row count and the tables it references
- *   (foreign keys), sqlite_sequence, and how many key-value pairs there are.
- *   {table, offset}: up to ~256 KB of that table's rows in rowid (or
- *   primary key) order, with the hidden rowid of a rowid table (so gaps and
- *   references to it survive), blobs as {"$b64"}; the next offset or null.
- *   {kv: true, after}: up to 128 key-value pairs after a key, each value
- *   with its type (__encValue): Date, Map, Set, RegExp, BigInt, typed
- *   arrays by kind, ArrayBuffer, DataView, NaN/Infinity/-0, undefined, and
- *   nested arrays and objects. Anything else (an Error, a class instance,
- *   a circular value, a sparse array) refuses the move with its key.
- * - "import" {phase: "begin", objects}: everything here is deleted, then the
- *   tables are created (in the order given: referenced tables first).
- *   {phase: "rows", table, columns, rows} in one transaction with foreign
- *   keys deferred; {phase: "kv", entries}; {phase: "end", objects, seq}:
- *   indexes, views and triggers last, sqlite_sequence, then PRAGMA
- *   foreign_key_check (a violation fails the move).
- * - "counts": row counts per table and the number of keys.
- * - "checksum": per table its row count and a SHA-256 over its rows in
- *   rowid (or primary key) order, each row's cells encoded as for the copy
- *   (with the rowid); and the same over the key-value pairs. Both sides
- *   compute it; a move switches only when they are equal.
- * While a move or script operation runs, the write guard is off for it.
- */
-const MOVE_OPS_JS = `function __objects(sql) {
-  return sql.exec("SELECT type, name, tbl_name, sql FROM sqlite_master WHERE sql IS NOT NULL AND substr(name, 1, 7) != 'sqlite_' AND substr(name, 1, 4) != '_cf_' AND name != '_openpolsia_frozen' ORDER BY CASE type WHEN 'table' THEN 0 WHEN 'index' THEN 1 WHEN 'view' THEN 2 ELSE 3 END, rowid").toArray();
-}
-function __b64(buf) {
-  const bytes = new Uint8Array(buf);
-  let s = "";
-  for (let i = 0; i < bytes.length; i += 32768) s += String.fromCharCode.apply(null, bytes.subarray(i, i + 32768));
-  return btoa(s);
-}
-function __unb64(s) {
-  const bin = atob(s);
-  const out = new Uint8Array(bin.length);
-  for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
-  return out.buffer;
-}
-function __viewBytes(v) {
-  return v.buffer.slice(v.byteOffset, v.byteOffset + v.byteLength);
-}
-function __encCell(v) {
-  if (v instanceof ArrayBuffer) return { $b64: __b64(v) };
-  if (ArrayBuffer.isView(v)) return { $b64: __b64(__viewBytes(v)) };
-  // Infinity, -Infinity, NaN and -0 don't survive JSON as numbers
-  if (typeof v === "number" && (!Number.isFinite(v) || Object.is(v, -0))) return { $n: Object.is(v, -0) ? "-0" : String(v) };
-  return v;
-}
-function __decCell(v) {
-  if (v && typeof v === "object" && typeof v.$b64 === "string") return __unb64(v.$b64);
-  if (v && typeof v === "object" && typeof v.$n === "string") return v.$n === "-0" ? -0 : Number(v.$n);
-  return v;
-}
-const __TYPED = ["Int8Array", "Uint8Array", "Uint8ClampedArray", "Int16Array", "Uint16Array", "Int32Array", "Uint32Array", "Float32Array", "Float64Array", "BigInt64Array", "BigUint64Array"];
-function __kind(v) {
-  try { return (v && v.constructor && v.constructor.name) || Object.prototype.toString.call(v); } catch (e) { return "object"; }
-}
-/** A stored value with its type, for JSON; throws for what can't be moved. */
-function __encValue(v, seen) {
-  if (v === null || typeof v === "string" || typeof v === "boolean") return v;
-  if (typeof v === "number") return Number.isFinite(v) && !Object.is(v, -0) ? v : { $n: Object.is(v, -0) ? "-0" : String(v) };
-  if (v === undefined) return { $u: 1 };
-  if (typeof v === "bigint") return { $big: v.toString() };
-  if (typeof v !== "object") throw new Error("a value of type " + typeof v);
-  seen = seen || new Set();
-  if (seen.has(v)) throw new Error("a value that refers to itself");
-  seen.add(v);
-  try {
-    if (v instanceof Date) return { $d: isNaN(v.getTime()) ? null : v.toISOString() };
-    if (v instanceof ArrayBuffer) return { $ab: __b64(v) };
-    if (v instanceof DataView) return { $dv: __b64(__viewBytes(v)) };
-    if (ArrayBuffer.isView(v)) {
-      const k = __kind(v);
-      if (!__TYPED.includes(k)) throw new Error("a " + k);
-      return { $ta: k, b: __b64(__viewBytes(v)) };
-    }
-    if (v instanceof Map) return { $map: [...v].map(([k, x]) => [__encValue(k, seen), __encValue(x, seen)]) };
-    if (v instanceof Set) return { $set: [...v].map((x) => __encValue(x, seen)) };
-    if (v instanceof RegExp) return { $re: v.source, f: v.flags };
-    if (Array.isArray(v)) {
-      if (Object.keys(v).length !== v.length) throw new Error("an array with holes or extra properties");
-      return { $a: v.map((x) => __encValue(x, seen)) };
-    }
-    const proto = Object.getPrototypeOf(v);
-    if (proto === Object.prototype || proto === null) {
-      const o = {};
-      for (const k of Object.keys(v)) o[k] = __encValue(v[k], seen);
-      return proto === null ? { $o: o, np: 1 } : { $o: o };
-    }
-    throw new Error("a " + __kind(v));
-  } finally {
-    seen.delete(v);
-  }
-}
-function __decValue(v) {
-  if (v === null || typeof v !== "object") return v;
-  if ("$n" in v) return v.$n === "-0" ? -0 : Number(v.$n);
-  if ("$u" in v) return undefined;
-  if ("$big" in v) return BigInt(v.$big);
-  if ("$d" in v) return new Date(v.$d === null ? NaN : v.$d);
-  if ("$ab" in v) return __unb64(v.$ab);
-  if ("$dv" in v) return new DataView(__unb64(v.$dv));
-  if ("$ta" in v) {
-    const C = globalThis[v.$ta];
-    if (!__TYPED.includes(v.$ta) || typeof C !== "function") throw new Error("unknown array kind " + v.$ta);
-    return new C(__unb64(v.b));
-  }
-  if ("$map" in v) return new Map(v.$map.map(([k, x]) => [__decValue(k), __decValue(x)]));
-  if ("$set" in v) return new Set(v.$set.map(__decValue));
-  if ("$re" in v) return new RegExp(v.$re, v.f);
-  if ("$a" in v) return v.$a.map(__decValue);
-  if ("$o" in v) {
-    const o = v.np ? Object.create(null) : {};
-    for (const k of Object.keys(v.$o)) o[k] = __decValue(v.$o[k]);
-    return o;
-  }
-  throw new Error("an unknown stored value");
-}
-async function __kvCount(storage) {
-  if (typeof storage.list !== "function") return 0;
-  let n = 0, after;
-  for (;;) {
-    const page = await storage.list(after === undefined ? { limit: 1000 } : { startAfter: after, limit: 1000 });
-    if (!page.size) return n;
-    n += page.size;
-    for (const k of page.keys()) after = k;
-  }
-}
-function __tables(sql) {
-  return __objects(sql).filter((o) => o.type === "table" && !/^\\s*CREATE\\s+VIRTUAL/i.test(o.sql));
-}
-function __counts(sql) {
-  const out = {};
-  for (const o of __tables(sql)) out[o.name] = __count(sql, o.name);
-  return out;
-}
-/** How a table's rows are read in a stable order, whether its hidden rowid
- *  is copied too (a rowid table without an INTEGER PRIMARY KEY), and the
- *  key the order is by (for keyset pages: WHERE key > the last one). No
- *  key only for a rowid table whose rowid names are all columns: read by
- *  offset, in BINARY order of every column. */
-function __orderOf(sql, table, sqlText) {
-  const info = sql.exec("PRAGMA table_info(" + __q(table) + ")").toArray();
-  const pk = info.filter((c) => Number(c.pk) > 0).sort((a, b) => Number(a.pk) - Number(b.pk));
-  if (/\\bWITHOUT\\s+ROWID\\b/i.test(sqlText || "")) {
-    const keys = __pkKeys(sql, table) || pk.map((c) => __q(c.name));
-    return { rowid: null, keys, order: " ORDER BY " + keys.join(", ") };
-  }
-  if (pk.length === 1 && String(pk[0].type || "").trim().toUpperCase() === "INTEGER") return { rowid: null, keys: [__q(pk[0].name)], order: " ORDER BY " + __q(pk[0].name) };
-  const names = new Set(info.map((c) => String(c.name).toLowerCase()));
-  const rowid = ["rowid", "_rowid_", "oid"].find((n) => !names.has(n)) || null;
-  return { rowid, keys: rowid ? [rowid] : null, order: rowid ? " ORDER BY " + rowid : " ORDER BY " + info.map((c) => __q(c.name) + " COLLATE BINARY").join(", ") };
-}
-/** A WITHOUT ROWID table's primary key columns, each with the collation of
- *  the key's own index. It may differ from the column's (a NOCASE column
- *  with PRIMARY KEY (a COLLATE BINARY) holds both 'A' and 'a'); ordered
- *  and compared by the column's, the two would tie and a page starting
- *  after one would skip the other. By the key's, no two rows tie. */
-function __pkKeys(sql, table) {
-  const idx = sql.exec("PRAGMA index_list(" + __q(table) + ")").toArray().find((i) => i.origin === "pk");
-  if (!idx) return null;
-  const cols = sql.exec("PRAGMA index_xinfo(" + __q(idx.name) + ")").toArray().filter((c) => Number(c.key) === 1 && c.name !== null && c.name !== undefined).sort((a, b) => Number(a.seqno) - Number(b.seqno));
-  if (!cols.length) return null;
-  return cols.map((c) => {
-    const coll = String(c.coll || "BINARY");
-    if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(coll)) throw new Error("MOVE: the key of table " + table + " has a collation that can't be used: " + coll);
-    return __q(c.name) + " COLLATE " + coll;
-  });
-}
-/** SELECT parts for expressions with their type (prefix p): value, typeof,
- *  and an integer past 2^53 as text only (it can't be read as a number;
- *  __encTyped reads them). */
-function __typedSelect(exprs, p) {
-  return exprs.map((e, i) => {
-    const big = "typeof(" + e + ") = 'integer' AND (" + e + " > 9007199254740991 OR " + e + " < -9007199254740991)";
-    return "CASE WHEN " + big + " THEN NULL ELSE " + e + " END AS __v" + p + i + ", typeof(" + e + ") AS __t" + p + i + ", CASE WHEN " + big + " THEN CAST(" + e + " AS TEXT) END AS __i" + p + i;
-  });
-}
-/** Where a page starts: after the cursor's key (keyset), or at its offset. */
-function __pageFrom(o, cursor) {
-  if (!o.keys || !cursor || !Array.isArray(cursor.k)) return { where: "", args: [], offset: (cursor && Number(cursor.o)) || 0 };
-  // The bound keys have no affinity (a CAST gets "+ 0"), so they compare
-  // with the column's values the way ORDER BY sorts them, type by type
-  const marks = [], args = [];
-  for (const c of cursor.k) {
-    if (c && typeof c === "object" && "$r" in c) { marks.push("(CAST(? AS REAL) + 0)"); args.push(c.$r === "-0" ? "-0.0" : String(c.$r)); }
-    else if (c && typeof c === "object" && "$i" in c) { marks.push("(CAST(? AS INTEGER) + 0)"); args.push(String(c.$i)); }
-    else { marks.push("?"); args.push(__decCell(c)); }
-  }
-  const where = o.keys.length === 1 ? " WHERE " + o.keys[0] + " > " + marks[0] : " WHERE (" + o.keys.join(", ") + ") > (" + marks.join(", ") + ")";
-  return { where, args, offset: 0 };
-}
-/** The cursor after a row: its key (typed), or the offset so far. */
-function __cursorAfter(o, row, from, n) {
-  if (!o.keys) return { o: from.offset + n };
-  const k = [];
-  for (let i = 0; i < o.keys.length; i++) k.push(__encTyped(row, i, "k"));
-  return { k };
-}
-function __page(sql, table, sqlText, cursor, limit) {
-  const cols = __columns(sql, table);
-  const o = __orderOf(sql, table, sqlText);
-  // Each value with SQLite's type of it, and integers past 2^53 as text,
-  // so a REAL 1.0 stays REAL and a big integer stays exact (__encTyped)
-  const exprs = (o.rowid ? [o.rowid] : []).concat(cols.map(__q));
-  const from = __pageFrom(o, cursor);
-  const select = __typedSelect(exprs, "").concat(o.keys ? __typedSelect(o.keys, "k") : []).join(", ");
-  const cur = sql.exec("SELECT " + (select || "1") + " FROM " + __q(table) + from.where + o.order + " LIMIT " + limit + (from.offset ? " OFFSET " + from.offset : ""), ...from.args);
-  const names = (o.rowid ? [o.rowid] : []).concat(cols);
-  return { names, rows: cur, count: exprs.length, next: (row, n) => __cursorAfter(o, row, from, n) };
-}
-/** One typed cell (prefix p: "" for values, "k" for keys): an integer as
- *  {$i: text}, an integral REAL as {$r}, else as __encCell. */
-function __encTyped(row, i, p) {
-  p = p || "";
-  const v = row["__v" + p + i];
-  // Integers always as text with a CAST on the way in: a JS number may be
-  // bound as REAL (and past 2^53 it isn't exact)
-  if (row["__i" + p + i] !== null && row["__i" + p + i] !== undefined) return { $i: String(row["__i" + p + i]) };
-  if (row["__t" + p + i] === "integer") return { $i: String(v) };
-  if (row["__t" + p + i] === "real" && typeof v === "number" && (Number.isInteger(v) || Object.is(v, -0))) return { $r: Object.is(v, -0) ? "-0" : v };
-  return __encCell(v);
-}
-async function __sha(text) {
-  const d = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text));
-  return [...new Uint8Array(d)].map((b) => b.toString(16).padStart(2, "0")).join("");
-}
-/** One page of a table's rows as SQLite sees them, for checksums: each row
- *  as quote() of its rowid and stored columns (quote keeps the type: 1,
- *  1.0, '1' and X'01' all differ), in rowid or primary key order, from a
- *  keyset cursor. */
-function __rowTexts(sql, table, sqlText, cursor, limit) {
-  const cols = __columns(sql, table);
-  const o = __orderOf(sql, table, sqlText);
-  const parts = (o.rowid ? ["quote(" + o.rowid + ")"] : []).concat(cols.map((c) => "quote(" + __q(c) + ")"));
-  const expr = parts.length ? parts.join(" || ',' || ") : "''";
-  const from = __pageFrom(o, cursor);
-  const select = [expr + " AS r"].concat(o.keys ? __typedSelect(o.keys, "k") : []).join(", ");
-  const rows = sql.exec("SELECT " + select + " FROM " + __q(table) + from.where + o.order + " LIMIT " + limit + (from.offset ? " OFFSET " + from.offset : ""), ...from.args).toArray();
-  return { texts: rows.map((x) => String(x.r)), next: rows.length ? __cursorAfter(o, rows[rows.length - 1], from, rows.length) : null };
-}
-async function __checksum(storage) {
-  const sql = storage.sql;
-  const tables = {};
-  for (const t of __tables(sql).sort((a, b) => (a.name < b.name ? -1 : 1))) {
-    let h = "", n = 0, cursor = null;
-    for (;;) {
-      const page = __rowTexts(sql, t.name, t.sql, cursor, 1000);
-      if (!page.texts.length) break;
-      n += page.texts.length;
-      h = await __sha(h + "\\n" + page.texts.join("\\n"));
-      if (page.texts.length < 1000) break;
-      cursor = page.next;
-    }
-    tables[t.name] = { rows: n, sha: h };
-  }
-  let kh = "", kn = 0, after;
-  if (typeof storage.list === "function") {
-    for (;;) {
-      const page = await storage.list(after === undefined ? { limit: 500 } : { startAfter: after, limit: 500 });
-      if (!page.size) break;
-      const entries = [];
-      for (const [k, v] of page) { entries.push([k, __encValue(v)]); after = k; }
-      kn += entries.length;
-      kh = await __sha(kh + "\\n" + JSON.stringify(entries));
-    }
-  }
-  return { tables, kv: { n: kn, sha: kh } };
-}
-async function __moveOp(ctx, op, request) {
-  let body = {};
-  try { body = await request.json(); } catch (e) {}
-  const sql = ctx.storage.sql;
-  try {
-    if (op === "${COUNTS_OP}") return json({ counts: __counts(sql), kv: await __kvCount(ctx.storage) });
-    if (op === "${CHECKSUM_OP}") return json(await __checksum(ctx.storage));
-    if (op === "${EXPORT_OP}") {
-      if (body.kv) {
-        const page = await ctx.storage.list(body.after === undefined || body.after === null ? { limit: 128 } : { startAfter: String(body.after), limit: 128 });
-        const entries = [];
-        let last = null;
-        for (const [k, v] of page) {
-          try { entries.push([k, __encValue(v)]); } catch (e) { throw new Error("MOVE: the stored value of key " + JSON.stringify(k).slice(0, 100) + " can't be moved: " + e.message + "."); }
-          last = k;
-        }
-        return json({ entries, next: page.size === 128 ? last : null });
-      }
-      if (typeof body.table === "string") {
-        const t = __objects(sql).find((o) => o.type === "table" && o.name === body.table);
-        if (!t) throw new Error("MOVE: no table " + body.table);
-        // Keyset pages: after the last row's key, never OFFSET (which reads
-        // and skips every row before the page)
-        const cursor = body.after && typeof body.after === "object" ? body.after : null;
-        const p = __page(sql, t.name, t.sql, cursor, 1000);
-        const rows = [];
-        let bytes = 0, more = false, last = null;
-        for (const row of p.rows) {
-          const r = [];
-          for (let i = 0; i < p.count; i++) r.push(__encTyped(row, i));
-          bytes += JSON.stringify(r).length;
-          rows.push(r);
-          last = row;
-          if (bytes > 262144) { more = true; break; }
-        }
-        if (rows.length === 1000) more = true;
-        return json({ columns: p.names, rows, next: more && last ? p.next(last, rows.length) : null });
-      }
-      const objects = __objects(sql);
-      for (const o of objects) if (/^\\s*CREATE\\s+VIRTUAL/i.test(o.sql)) throw new Error("MOVE: this database has a virtual table (full-text search), which can't be copied.");
-      const deps = {};
-      for (const o of objects) {
-        if (o.type !== "table") continue;
-        try { deps[o.name] = [...new Set(sql.exec("PRAGMA foreign_key_list(" + __q(o.name) + ")").toArray().map((f) => String(f.table)))]; } catch (e) { deps[o.name] = []; }
-      }
-      let seq = [];
-      try { if (__exists(sql, "sqlite_sequence")) seq = sql.exec("SELECT name, seq FROM sqlite_sequence").toArray(); } catch (e) {}
-      let size = 0;
-      try { size = sql.databaseSize; } catch (e) {}
-      return json({ objects, deps, counts: __counts(sql), seq, kv: await __kvCount(ctx.storage), bytes: size });
-    }
-    if (op === "${IMPORT_OP}") {
-      if (body.phase === "begin") {
-        if (typeof ctx.storage.deleteAll === "function") await ctx.storage.deleteAll();
-        // Whatever is left, dropped in one transaction (foreign keys
-        // checked at its end, when nothing refers to anything anymore)
-        ctx.storage.transactionSync(() => {
-          try { sql.exec("PRAGMA defer_foreign_keys = ON"); } catch (e) {}
-          for (const o of __objects(sql).reverse()) {
-            const kind = o.type === "table" ? "TABLE" : o.type === "index" ? "INDEX" : o.type === "view" ? "VIEW" : "TRIGGER";
-            try { sql.exec("DROP " + kind + " IF EXISTS " + __q(o.name)); } catch (e) {}
-          }
-        });
-        for (const o of body.objects || []) if (o.type === "table") sql.exec(o.sql);
-        return json({ ok: true });
-      }
-      if (body.phase === "rows") {
-        const cols = (body.columns || []).map(String);
-        if (!cols.length || !Array.isArray(body.rows) || !body.rows.length) return json({ ok: true, rows: 0 });
-        const head = "INSERT INTO " + __q(body.table) + " (" + cols.map((c) => (/^(rowid|_rowid_|oid)$/i.test(c) && !__columns(sql, body.table).includes(c) ? c : __q(c))).join(", ") + ") VALUES (";
-        // A REAL or big integer keeps its type (CAST), per row
-        const queries = new Map();
-        ctx.storage.transactionSync(() => {
-          try { sql.exec("PRAGMA defer_foreign_keys = ON"); } catch (e) {}
-          for (const r of body.rows) {
-            const marks = [], args = [];
-            for (const c of r) {
-              if (c && typeof c === "object" && "$r" in c) { marks.push("CAST(? AS REAL)"); args.push(c.$r === "-0" ? "-0.0" : c.$r); }
-              else if (c && typeof c === "object" && "$i" in c) { marks.push("CAST(? AS INTEGER)"); args.push(String(c.$i)); }
-              else { marks.push("?"); args.push(__decCell(c)); }
-            }
-            const key = marks.join(",");
-            let q = queries.get(key);
-            if (!q) queries.set(key, (q = head + key + ")"));
-            sql.exec(q, ...args);
-          }
-        });
-        return json({ ok: true, rows: body.rows.length });
-      }
-      if (body.phase === "kv") {
-        const entries = {};
-        for (const [k, v] of body.entries || []) entries[k] = __decValue(v);
-        if (Object.keys(entries).length) await ctx.storage.put(entries);
-        return json({ ok: true });
-      }
-      if (body.phase === "end") {
-        for (const o of body.objects || []) if (o.type !== "table") sql.exec(o.sql);
-        try {
-          if (__exists(sql, "sqlite_sequence")) {
-            sql.exec("DELETE FROM sqlite_sequence");
-            for (const s of body.seq || []) sql.exec("INSERT INTO sqlite_sequence (name, seq) VALUES (?, ?)", s.name, s.seq);
-          }
-        } catch (e) {}
-        let bad = [];
-        let fkCheck = "ok";
-        try { bad = sql.exec("PRAGMA foreign_key_check").toArray(); } catch (e) { fkCheck = "unavailable: " + String((e && e.message) || e).slice(0, 100); }
-        if (bad.length) throw new Error("MOVE: foreign keys don't hold in the copy: " + bad.slice(0, 3).map((b) => b.table + " row " + b.rowid + " -> " + b.parent).join("; "));
-        return json({ ok: true, fkCheck, counts: __counts(sql), kv: await __kvCount(ctx.storage) });
-      }
-    }
-    throw new Error("Unknown move operation.");
-  } catch (e) {
-    return json({ error: String((e && e.message) || e).slice(0, 1000) }, 500);
-  }
-}
-`;
-
 /** The header with which an AppHost tells its facet which object it is (its
  *  name; the class is known): for alarms, set before the name is known,
  *  and the next request's identity. */
@@ -1178,16 +775,14 @@ function __writeKinds(q, exists) {
   }
   return kind;
 }
-/** Writes the object may not make now: none while frozen (a move) or in
- *  read-only mode, nothing that grows the database over its soft limit or
+/** Writes the object may not make now: none in read-only mode, nothing that grows the database over its soft limit or
  *  while the company is full (deleting always works). For every way in:
  *  requests, GET handlers, RPC methods, alarms, WebSocket handlers, every
  *  statement of an exec, a transaction's put. OpenPolsia's own operations
- *  (scripts, moves) use the unguarded originals (__rawCtx), never this.
+ *  (scripts) use the unguarded originals (__rawCtx), never this.
  *  It runs inside the app's own sandbox: a cost guard, not a security wall. */
 function __guard(self, kind) {
   if (!kind || !self) return;
-  if (self.frozen === true) throw new Error("This app is being upgraded: try again in a minute.");
   if (self.budget) throw new Error("This app's monthly budget is reached: it can't save data until next month.");
   if (self.mode === "ro") throw new Error("This object is read-only now: on the free plan, Durable Objects besides the app's main one can only be read.");
   if (kind === "grow" && (self.mode === "full" || __sizeOf(self.ctx) > LIMIT)) throw new Error("This app's database is full: only deleting data works now.");
@@ -1301,7 +896,7 @@ function __patchStorage(ctx, env, self) {
     return orig.call(this, owner ? (txn) => fn(__guardTxn(owner, txn)) : fn, ...rest);
   });
 }
-/** The ctx OpenPolsia's own operations (app scripts, restores, moves) use:
+/** The ctx OpenPolsia's own operations (app scripts, restores) use:
  *  the same storage, with the runtime's unguarded methods. A script's own
  *  calls go through it; ordinary requests running meanwhile stay guarded. */
 function __rawCtx(ctx) {
@@ -1327,22 +922,6 @@ function __rawCtx(ctx) {
   });
   return { storage };
 }
-/** The table that marks an object frozen (a move copies it): not copied,
- *  not counted, never the app's. */
-const __FROZEN = "_openpolsia_frozen";
-function __isFrozen(self) {
-  if (self.frozen === undefined) self.frozen = __hasObject(self.ctx.storage.sql, __FROZEN);
-  return self.frozen === true;
-}
-function __setFrozen(self, on) {
-  const sql = self.ctx.storage.sql;
-  if (on) {
-    __rawExec(sql, "CREATE TABLE IF NOT EXISTS " + __FROZEN + " (at TEXT NOT NULL)");
-    __rawExec(sql, "INSERT INTO " + __FROZEN + " (at) VALUES (?)", new Date().toISOString());
-  } else __rawExec(sql, "DROP TABLE IF EXISTS " + __FROZEN);
-  self.frozen = !!on;
-}
-const __frozenResponse = () => new Response("This app is being upgraded. Please try again in a minute.", { status: 503, headers: { "content-type": "text/plain;charset=utf-8", "retry-after": "30" } });
 function __sizeOf(ctx) {
   try { return ctx.storage.sql.databaseSize; } catch (e) { return -1; }
 }
@@ -1381,14 +960,6 @@ function __wrapObject(Base, cls) {
       // A request that reached the object passed the budget (the edge and
       // the AppHost stop the others); OpenPolsia's own operations say nothing
       if (self && !op) self.budget = null;
-      // Moving the database (app-db-move.ts): freeze, copy out, copy in,
-      // verify; the only operations a frozen object takes
-      if (op === "${FREEZE_OP}" || op === "${UNFREEZE_OP}") {
-        __setFrozen(self, op === "${FREEZE_OP}");
-        return json({ ok: true, frozen: self.frozen });
-      }
-      if (op === "${EXPORT_OP}" || op === "${IMPORT_OP}" || op === "${COUNTS_OP}" || op === "${CHECKSUM_OP}") return __moveOp(__rawCtx(this.ctx), op, request);
-      if (self && __isFrozen(self)) return __frozenResponse();
       if (op === "query") {
         const res = await readOnlyQuery(this.ctx, request);
         res.headers.set("${DB_BYTES_HEADER}", String(size));
@@ -1433,7 +1004,6 @@ function __wrapObject(Base, cls) {
     async __openpolsiaCallOf(method, args, name, mode) {
       this.__openpolsiaIdentify(name);
       if (this.__openpolsia) this.__openpolsia.mode = mode || "";
-      if (this.__openpolsia && __isFrozen(this.__openpolsia)) return { error: "This app is being upgraded: try again in a minute.", logs: __takeLogs() };
       const size = __sizeOf(this.ctx);
       if (typeof method !== "string" || method.startsWith("_") || __RESERVED.includes(method) || typeof this[method] !== "function") {
         return { error: "This object has no method " + JSON.stringify(String(method)).slice(0, 80) + " to call.", logs: __takeLogs(), bytes: size };
@@ -1460,8 +1030,6 @@ function __wrapObject(Base, cls) {
     async __openpolsiaAlarmOf(info, name, mode) {
       this.__openpolsiaIdentify(name);
       if (this.__openpolsia) this.__openpolsia.mode = mode || "";
-      // Frozen (moved away): its alarms belong to where it moved
-      if (this.__openpolsia && __isFrozen(this.__openpolsia)) return { ok: true, paused: "frozen", logs: __takeLogs() };
       if (__sizeOf(this.ctx) > LIMIT) return { ok: true, paused: "full", logs: __takeLogs() };
       if (typeof this.alarm !== "function") return { ok: true, none: true, logs: __takeLogs() };
       try {
@@ -1474,14 +1042,9 @@ function __wrapObject(Base, cls) {
         return { ok: false, error: __wf(text).slice(0, 3000), logs: __takeLogs() };
       }
     }
-    // WebSocket handlers (Hibernation API): a frozen object takes nothing,
-    // so a socket opened before a move can't write during or after it
+    // WebSocket handlers (Hibernation API)
     async webSocketMessage(ws, message) {
       const self = this.__openpolsia;
-      if (self && __isFrozen(self)) {
-        try { ws.close(1012, "This app is being upgraded"); } catch (e) {}
-        return;
-      }
       // The company's monthly budget is reached: the socket closes (the
       // visitor's page can try again later)
       if (self && self.budget) {
@@ -1498,13 +1061,9 @@ function __wrapObject(Base, cls) {
       }
     }
     async webSocketClose(ws, code, reason, wasClean) {
-      const self = this.__openpolsia;
-      if (self && __isFrozen(self)) return;
       if (typeof super.webSocketClose === "function") return super.webSocketClose(ws, code, reason, wasClean);
     }
     async webSocketError(ws, error) {
-      const self = this.__openpolsia;
-      if (self && __isFrozen(self)) return;
       if (typeof super.webSocketError === "function") return super.webSocketError(ws, error);
     }
   };
@@ -1577,7 +1136,6 @@ ${o.scriptPath ? `import * as __script from ${JSON.stringify("./" + o.scriptPath
 ${LOG_CAPTURE_JS}
 ${SCHEDULED_JS}
 ${SCRIPT_OPS_JS}
-${MOVE_OPS_JS}
 const LIMIT = ${o.soft}, HARD = ${o.hard};
 const ROLLBACK = new Error("rollback");
 function json(data, status) {

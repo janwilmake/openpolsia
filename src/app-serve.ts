@@ -240,10 +240,6 @@ export interface RecordVersion {
   kind: "static" | "worker";
   /** Exports class App: requests go to its object "main" (AppHost) */
   database: boolean;
-  /** class App: where its database is. "host": the AppHosts; "company" or
-   *  "moving": still in the company DO (app-db-move.ts), so requests go
-   *  there until the move is done */
-  home?: "host" | "company" | "moving";
   /** A worker: its AppHost key and incarnation (HostRef), and the Durable
    *  Object classes it exports (env.OBJECTS) */
   host?: { key: string; incarnation: string; classes: string[] };

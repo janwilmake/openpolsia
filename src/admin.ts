@@ -447,34 +447,6 @@ export async function handleAdmin(request: Request, env: Env, auth: Auth, url: U
     return json(await taskOutcomes(env.DB));
   }
 
-  // GET /admin/api/apps/unmoved-databases?offset=0&limit=100: every company
-  // DO (a page of them, oldest first) asked for class App databases that may
-  // still be only in the company DO (apps.ts unmovedDatabases), also of
-  // apps in the trash. Read-only; `next` is the offset of the next page.
-  if (path === "/admin/api/apps/unmoved-databases" && method === "GET") {
-    await audit(env, actor, request);
-    const offset = Math.max(0, Math.floor(Number(url.searchParams.get("offset")) || 0));
-    const limit = Math.min(Math.max(1, Math.floor(Number(url.searchParams.get("limit")) || 100)), 500);
-    const { results } = await env.DB.prepare(`SELECT id, slug FROM company ORDER BY created_at, id LIMIT ? OFFSET ?`).bind(limit, offset).all<{ id: string; slug: string }>();
-    const companies = results ?? [];
-    const found: Record<string, unknown>[] = [];
-    const failed: { companyId: string; slug: string; error: string }[] = [];
-    for (let i = 0; i < companies.length; i += 10) {
-      await Promise.all(
-        companies.slice(i, i + 10).map(async (c) => {
-          try {
-            const res = await env.COMPANY_DO.get(env.COMPANY_DO.idFromName(c.id)).fetch(new Request("https://do/apps/unmoved-databases"));
-            const { unmoved } = (await res.json()) as { unmoved: Record<string, unknown>[] };
-            for (const u of unmoved || []) found.push({ companyId: c.id, slug: c.slug, ...u });
-          } catch (e) {
-            failed.push({ companyId: c.id, slug: c.slug, error: String((e as Error)?.message || e).slice(0, 200) });
-          }
-        })
-      );
-    }
-    return json({ checked: companies.length, next: companies.length === limit ? offset + limit : null, unmoved: found, failed });
-  }
-
   // Company list
   if (path === "/admin/api/companies" && method === "GET") {
     await audit(env, actor, request);
@@ -498,7 +470,6 @@ export async function handleAdmin(request: Request, env: Env, auth: Auth, url: U
 
   // ---------- Eval companies (evals.ts, scripts/eval.mjs) ----------
   // POST /admin/api/eval/company {name, description?, tier: "free"|"paid", documents?: [{title, content}]}
-  const evalPath = path === "/admin/api/eval/companies" || path === "/admin/api/eval/company" || path.startsWith("/admin/api/eval/company/");
   if (path === "/admin/api/eval/company" && method === "POST") {
     const b = jsonObject(await request.text());
     const name = typeof b?.name === "string" ? b.name.trim().slice(0, 80) : "";
@@ -731,19 +702,6 @@ export async function handleAdmin(request: Request, env: Env, auth: Auth, url: U
       );
     }
     if (sub === "/apps" && method === "GET") return json(await doGet("/apps"));
-    // Apps' databases still in the company DO: POST moves them all to their
-    // own Durable Objects now, or one with {app, env} (app-db-move.ts); GET
-    // lists the ones still there, smallest first (pending), and the moves
-    if (sub === "/apps/move-databases" && method === "POST") {
-      const r = await stub.fetch(new Request("https://do/apps/move-databases", { method: "POST", headers: { "Content-Type": "application/json" }, body: bodyText || "{}" }));
-      return json(await r.json(), r.status);
-    }
-    if (sub === "/apps/move-databases" && method === "GET") return json(await doGet("/apps/move-databases"));
-    // Back to the old facet kept after a move: POST {app, env} (within 7 days)
-    if (sub === "/apps/move-back" && method === "POST") {
-      const r = await stub.fetch(new Request("https://do/apps/move-back", { method: "POST", headers: { "Content-Type": "application/json" }, body: bodyText || "{}" }));
-      return json(await r.json(), r.status);
-    }
     return json({ error: "Not found" }, 404);
   }
 

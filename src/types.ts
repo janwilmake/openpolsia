@@ -11,10 +11,6 @@ export interface Env {
   FILES?: R2Bucket;
   BETTER_AUTH_URL: string;
   BETTER_AUTH_SECRET: string;
-  /** "true": class App databases still in company DOs move to their own
-   *  AppHost by themselves (next request, deploy); otherwise only from the
-   *  admin API (app-db-move.ts) */
-  APP_DB_MOVES_AUTO?: string;
   /** Per-company burst limit at the edge (rate limiting binding, see
    *  APP_RATE_LIMIT in app-serve.ts) */
   APP_RATE?: { limit(o: { key: string }): Promise<{ success: boolean }> };
