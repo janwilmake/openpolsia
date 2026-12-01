@@ -1,4 +1,5 @@
 import { MARKDOWN_SCRIPT, MARKDOWN_CSS } from "./markdown";
+import { CHAT_ITEMS_CSS, CHAT_ITEMS_SCRIPT } from "./chat-items";
 import { Company, escapeHtml } from "../types";
 import { needsYouHTML, pendingCount, NEEDS_YOU_CSS, NEEDS_YOU_SCRIPT } from "./needs-you";
 import { appsColumnHTML, APPS_SCRIPT, APPS_CSS, type AppsColumnInput } from "./apps-card";
@@ -177,12 +178,16 @@ export function dashboardHTML(
       <span>Chat</span>
       <button class="chat-close" onclick="toggleChat()" aria-label="Close chat">&times;</button>
     </div>
-    <div class="chat-messages" id="chat-messages"></div>
+    <div class="chat-scroll">
+      <div class="chat-messages" id="chat-messages"></div>
+      <button type="button" class="chat-jump" id="chat-jump" hidden>↓ New messages</button>
+    </div>
     ${selectedInactive ? `
     <div class="chat-input-area">
       <div class="chat-inactive">This company is inactive, so the chat is off. <button type="button" class="link-btn" onclick="openActivateModal()">Make it active</button> or <button type="button" class="link-btn" onclick="openBillingModal()">add a company to your plan</button>.</div>
     </div>` : `
     <div class="chat-input-area">
+      <div class="chat-note" id="chat-note" role="status" hidden></div>
       <div class="chat-input-wrap">
         <input type="text" id="chat-input" placeholder="Ask Polsia anything..." onkeydown="if(event.key==='Enter')sendMessage()" />
         <button class="chat-send" onclick="sendMessage()" aria-label="Send">→</button>
@@ -474,8 +479,10 @@ export function dashboardHTML(
       padding: 0 4px;
     }
     .chat-close:hover { color: #111; }
+    .chat-scroll { position: relative; flex: 1; min-height: 0; display: flex; flex-direction: column; }
     .chat-messages {
       flex: 1;
+      min-height: 0;
       overflow-y: auto;
       padding: 20px 24px;
     }
@@ -550,42 +557,11 @@ ${MARKDOWN_CSS}
     }
     @keyframes blink { 50% { opacity: 0; } }
 
-    /* Tool call/result in chat */
-    .chat-tool {
-      margin-bottom: 8px;
-      font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif;
-      font-size: 12px;
-      border-radius: 6px;
-      overflow: hidden;
-    }
-    .chat-tool-header {
-      padding: 6px 10px;
-      cursor: pointer;
-      display: flex;
-      align-items: center;
-      gap: 6px;
-      user-select: none;
-    }
-    .chat-tool-call .chat-tool-header { background: #f0f4ff; color: #004085; }
-    .chat-tool-result .chat-tool-header { background: #f0faf0; color: #155724; }
-    .chat-tool-toggle { font-size: 10px; transition: transform 0.15s; }
-    .chat-tool.open .chat-tool-toggle { transform: rotate(90deg); }
-    .chat-tool-name { font-weight: 600; }
-    .chat-tool-body {
-      display: none;
-      padding: 6px 10px;
-      font-family: 'SF Mono', Monaco, Consolas, monospace;
-      font-size: 11px;
-      line-height: 1.4;
-      max-height: 150px;
-      overflow-y: auto;
-      white-space: pre-wrap;
-      word-break: break-word;
-    }
-    .chat-tool-call .chat-tool-body { background: #f7f9ff; color: #333; }
-    .chat-tool-result .chat-tool-body { background: #f7fdf7; color: #333; }
-    .chat-tool.open .chat-tool-body { display: block; }
-
+    .chat-note { font-size: 13px; color: #8a6100; margin: 0 auto 6px; max-width: 780px; }
+    .chat-more { text-align: center; font-size: 13px; color: #888; padding: 0 0 10px; }
+    @media (prefers-color-scheme: dark) { .chat-note { color: #e0b252; } }
+    /* Tool calls in chat: one item per call (chat-items.ts) */
+${CHAT_ITEMS_CSS}
     /* Billing modal */
     .modal-overlay {
       position: fixed;
@@ -671,10 +647,6 @@ ${MARKDOWN_CSS}
       .chat-close { color: #888; }
       .chat-close:hover { color: #e0e0e0; }
       .chat-msg .chat-text { color: #ccc; }
-      .chat-tool-call .chat-tool-header { background: #1a2233; color: #6fa8dc; }
-      .chat-tool-result .chat-tool-header { background: #1a2a1a; color: #6fcf6f; }
-      .chat-tool-call .chat-tool-body { background: #141c2a; color: #ccc; }
-      .chat-tool-result .chat-tool-body { background: #142014; color: #ccc; }
       .chat-input-area input { color: #e0e0e0; }
       .chat-send { color: #e0e0e0; }
       .chat-send:hover { color: #999; }
@@ -809,8 +781,7 @@ ${activateModal}
       if (isOpen) {
         var input = document.getElementById('chat-input');
         if (input) input.focus();
-        var el = document.getElementById('chat-messages');
-        if (el) el.scrollTop = el.scrollHeight;
+        if (chatFollow) chatFollow.jump();
       }
     }
     document.addEventListener('keydown', function(e) {
@@ -985,83 +956,161 @@ ${activateModal}
         .then(function(data) { if (data.url) window.location.href = data.url; });
     }
 
-    var streamingPollTimer = null;
+    // --- Chat ---
+    // One item per tool call, its result folded in (chat-items.ts). The
+    // newest rows are loaded first (older ones when scrolled to the top),
+    // then only rows after the cursor (last). While a turn runs that this
+    // tab didn't send (another tab, an email, or after a reload),
+    // /chat/streaming (indexes only) is polled for the text so far, and new
+    // rows are loaded when the cursor moved.
+${CHAT_ITEMS_SCRIPT}
+    var chatRows = [];
+    var chatLastMark = null;
+    var chatMore = false;
+    var chatRuns = [];
+    var chatRunningNow = false;
+    var chatStreamingText = '';
+    var chatLoadingOlder = false;
+    var chatPollTimer = null;
+    // Follows the bottom only while the founder is there (chatFollower)
+    var chatFollow = null;
 
-    function loadChat() {
+    function chatApi(q) { return '/api/company/' + COMPANY_ID + '/chat' + (q || ''); }
+    chatRowsUrl = function(ids) { return chatApi('/rows?ids=' + ids.map(encodeURIComponent).join(',')); };
+    chatOnFull = function() { renderChat(true); };
+
+    function chatTake(data) {
+      chatRuns = data.runs || [];
+      chatRunningNow = !!data.running;
+      chatStreamingText = data.streaming || '';
+      if (data.last) chatLastMark = data.last;
+    }
+    /** Rows after the cursor are the newest: a row seen before (a message
+     *  moved to the end, e.g. an email that waited for its turn) moves too */
+    function chatMerge(rows) {
+      var fresh = {};
+      for (var j = 0; j < rows.length; j++) fresh[rows[j].id] = true;
+      chatRows = chatRows.filter(function(r) { return !fresh[r.id]; }).concat(rows);
+    }
+
+    /** reset: the newest page again (a first load, or the chat was cleared) */
+    function loadChat(reset) {
       if (!COMPANY_ID) return;
-      fetch('/api/company/' + COMPANY_ID + '/chat', { credentials: 'include' })
+      var incremental = !reset && chatLastMark !== null;
+      fetch(incremental ? chatApi('?after=' + encodeURIComponent(chatLastMark)) : chatApi('?limit=150'), { credentials: 'include' })
         .then(function(r) { return r.json(); })
         .then(function(data) {
-          renderChat(data.messages);
-          checkStreaming();
+          // The open stream paints the turn this tab sent
+          if (isSending) return;
+          if (data.reset) { chatLastMark = null; loadChat(true); return; }
+          if (incremental) chatMerge(data.messages || []);
+          else { chatRows = data.messages || []; chatMore = !!data.more; }
+          chatTake(data);
+          renderChat();
+          if (data.running) chatPollSoon();
+          else stopChatPoll();
         });
     }
 
-    function checkStreaming() {
-      if (!COMPANY_ID) return;
-      fetch('/api/company/' + COMPANY_ID + '/chat/streaming', { credentials: 'include' })
+    function loadOlderChat() {
+      if (!chatMore || chatLoadingOlder || !chatRows.length || isSending) return;
+      chatLoadingOlder = true;
+      // (rows of an old run can share a time: the id breaks the tie)
+      fetch(chatApi('?limit=150&before=' + encodeURIComponent(chatRows[0].created_at) + '&beforeId=' + encodeURIComponent(chatRows[0].id)), { credentials: 'include' })
         .then(function(r) { return r.json(); })
         .then(function(data) {
-          if (data.message && data.message.content !== undefined) {
-            showStreamingBubble(data.message.content);
-            // Poll for updates
-            if (streamingPollTimer) clearTimeout(streamingPollTimer);
-            streamingPollTimer = setTimeout(checkStreaming, 500);
-          } else {
-            // Streaming done — reload chat to get final message
-            removeStreamingBubble();
-            if (streamingPollTimer) {
-              clearTimeout(streamingPollTimer);
-              streamingPollTimer = null;
-              // Reload to pick up the finalized message
-              fetch('/api/company/' + COMPANY_ID + '/chat', { credentials: 'include' })
-                .then(function(r) { return r.json(); })
-                .then(function(d) { renderChat(d.messages); });
-            }
-          }
-        });
+          chatLoadingOlder = false;
+          var known = {};
+          for (var i = 0; i < chatRows.length; i++) known[chatRows[i].id] = true;
+          chatRows = (data.messages || []).filter(function(r) { return !known[r.id]; }).concat(chatRows);
+          chatMore = !!data.more;
+          var el = document.getElementById('chat-messages');
+          var fromBottom = el ? el.scrollHeight - el.scrollTop : 0;
+          renderChat(true);
+          if (chatFollow) chatFollow.keep(fromBottom);
+        }, function() { chatLoadingOlder = false; });
     }
 
+    function stopChatPoll() {
+      if (chatPollTimer) clearTimeout(chatPollTimer);
+      chatPollTimer = null;
+    }
+    function chatPollSoon() {
+      stopChatPoll();
+      chatPollTimer = setTimeout(chatPoll, 700);
+    }
+    function chatPoll() {
+      chatPollTimer = null;
+      if (isSending || !COMPANY_ID) return;
+      fetch(chatApi('/streaming'), { credentials: 'include' })
+        .then(function(r) { return r.json(); })
+        .then(function(data) {
+          if (isSending) return;
+          chatRuns = data.runs || [];
+          // A step was stored, or the turn ended: the new rows
+          if (!data.message || data.last !== chatLastMark) { loadChat(); return; }
+          chatStreamingText = data.message.content || '';
+          showStreamingBubble(chatStreamingText);
+          chatPollSoon();
+        })
+        .catch(function() { if (!isSending) chatPollSoon(); });
+    }
+
+    function streamingBubbleHTML(text) {
+      return '<div id="streaming-bubble" class="chat-msg chat-agent"><div class="chat-role">assistant</div>'
+        + '<div class="chat-text rendered-md chat-streaming">' + (text ? renderMarkdown(text) : '') + '</div></div>';
+    }
     function showStreamingBubble(text) {
       var el = document.getElementById('chat-messages');
       if (!el) return;
+      var mark = chatFollow ? chatFollow.mark() : 0;
       var bubble = document.getElementById('streaming-bubble');
-      if (!bubble) {
-        bubble = document.createElement('div');
-        bubble.id = 'streaming-bubble';
-        bubble.className = 'chat-msg chat-agent';
-        el.appendChild(bubble);
-      }
-      var rendered = text ? renderMarkdown(text) : '';
-      bubble.innerHTML = '<div class="chat-role">assistant</div>'
-        + '<div class="chat-text rendered-md chat-streaming">' + rendered + '</div>';
-      el.scrollTop = el.scrollHeight;
+      if (bubble) bubble.outerHTML = streamingBubbleHTML(text);
+      else el.insertAdjacentHTML('beforeend', streamingBubbleHTML(text));
+      if (chatFollow) chatFollow.after(mark);
     }
 
-    function removeStreamingBubble() {
-      var bubble = document.getElementById('streaming-bubble');
-      if (bubble) bubble.remove();
+    function chatTextHTML(m) {
+      var cls = m.role === 'user' ? 'chat-user' : 'chat-agent';
+      var rendered = m.role === 'user' ? esc(m.content) : renderMarkdown(m.content);
+      return '<div class="chat-msg ' + cls + '">'
+        + '<div class="chat-role">' + esc(m.role) + (m.source === 'email' ? ' <span class="chat-via">via email</span>' : m.source === 'support' ? ' <span class="chat-via">via OpenPolsia support</span>' : '') + '</div>'
+        + '<div class="chat-text rendered-md">' + rendered + '</div>'
+        + '</div>';
     }
 
-    function renderChat(messages) {
+    /** The loaded rows. A call without a result waits (spinner) only while
+     *  its own run is running. Follows the bottom only while the founder is
+     *  there; keepScroll: leave the scroll alone (older rows, an opened item). */
+    function renderChat(keepScroll) {
       var el = document.getElementById('chat-messages');
       if (!el) return;
-      if (!messages || messages.length === 0) {
-        el.innerHTML = '<div style="color:#999;font-size:14px;padding:8px 0">No messages yet</div>';
-        return;
-      }
-      el.innerHTML = messages.map(function(m) {
-        if (m.type === 'tool_call' || m.type === 'tool_result') {
-          return renderToolMsg(m);
+      var mark = chatFollow ? chatFollow.mark() : 0;
+      var items = chatItems(chatRows);
+      var html = chatMore ? '<div class="chat-more"><button type="button" class="link-btn" onclick="loadOlderChat()">Earlier messages</button></div>' : '';
+      var shown = false;
+      for (var k = 0; k < items.length; k++) {
+        var it = items[k];
+        if (it.kind === 'tool') {
+          html += chatToolHTML(it, !!it.run && chatRuns.indexOf(it.run) >= 0);
+          shown = true;
+        } else if (it.row.role === 'user' || String(it.row.content || '').trim()) {
+          // (an empty reply, from before, shows nothing)
+          html += chatTextHTML(it.row);
+          shown = true;
         }
-        var cls = m.role === 'user' ? 'chat-user' : 'chat-agent';
-        var rendered = m.role === 'user' ? esc(m.content) : renderMarkdown(m.content);
-        return '<div class="chat-msg ' + cls + '">'
-          + '<div class="chat-role">' + esc(m.role) + (m.source === 'email' ? ' <span class="chat-via">via email</span>' : m.source === 'support' ? ' <span class="chat-via">via OpenPolsia support</span>' : '') + '</div>'
-          + '<div class="chat-text rendered-md">' + rendered + '</div>'
-          + '</div>';
-      }).join('');
-      el.scrollTop = el.scrollHeight;
+      }
+      if (chatRunningNow) { html += streamingBubbleHTML(chatStreamingText); shown = true; }
+      el.innerHTML = shown || chatMore ? html : '<div style="color:#999;font-size:14px;padding:8px 0">No messages yet</div>';
+      if (chatFollow && !keepScroll) chatFollow.after(mark);
+    }
+
+    /** A short line above the input (e.g. the AI is still answering) */
+    function chatNote(text) {
+      var note = document.getElementById('chat-note');
+      if (!note) return;
+      note.textContent = text || '';
+      note.hidden = !text;
     }
 
     var isSending = false;
@@ -1071,12 +1120,19 @@ ${activateModal}
       var input = document.getElementById('chat-input');
       var text = input.value.trim();
       if (!text || !COMPANY_ID || isSending) return;
+      // One turn at a time (the server turns a second one away too)
+      if (chatRunningNow) {
+        chatNote("I'm still answering your last message. Send this one when I'm done.");
+        return;
+      }
+      chatNote('');
       input.value = '';
       isSending = true;
 
-      // Stop any active streaming poll and remove its bubble
-      if (streamingPollTimer) { clearTimeout(streamingPollTimer); streamingPollTimer = null; }
-      removeStreamingBubble();
+      // This tab's stream paints the turn from now on
+      stopChatPoll();
+      var oldBubble = document.getElementById('streaming-bubble');
+      if (oldBubble) oldBubble.remove();
 
       var el = document.getElementById('chat-messages');
 
@@ -1092,7 +1148,16 @@ ${activateModal}
       assistantDiv.innerHTML = '<div class="chat-role">assistant</div><div class="chat-text chat-streaming"></div>';
       el.appendChild(assistantDiv);
       var textEl = assistantDiv.querySelector('.chat-text');
-      el.scrollTop = el.scrollHeight;
+      if (chatFollow) chatFollow.jump();
+
+      // The stream ended (or broke off): the stored chat is the truth. A
+      // turn that still runs on the server is then followed by polling.
+      function done() {
+        if (!isSending) return;
+        isSending = false;
+        textEl.classList.remove('chat-streaming');
+        loadChat();
+      }
 
       fetch('/api/company/' + COMPANY_ID + '/chat/stream', {
         method: 'POST',
@@ -1100,39 +1165,60 @@ ${activateModal}
         credentials: 'include',
         body: JSON.stringify({ content: text }),
       }).then(function(response) {
+        if (!response.ok) {
+          // Not taken (e.g. a turn still runs): the message goes back in the box
+          return response.json().catch(function() { return {}; }).then(function(d) {
+            isSending = false;
+            userDiv.remove();
+            assistantDiv.remove();
+            if (!input.value) input.value = text;
+            chatNote((d && d.error) || 'Something went wrong. Please try again.');
+            loadChat();
+          });
+        }
         var reader = response.body.getReader();
         var decoder = new TextDecoder();
-        var contentBlocks = []; // {type:'text',content:''} | {type:'tool_call',...} | {type:'tool_result',...}
+        // In order: {kind:'text', content} and one {kind:'tool'} per call
+        var blocks = [];
         var currentText = null;
+        var calls = {};
         var ndjsonBuf = '';
 
         function addTextDelta(delta) {
           if (!currentText) {
-            currentText = { type: 'text', content: '' };
-            contentBlocks.push(currentText);
+            currentText = { kind: 'text', content: '' };
+            blocks.push(currentText);
           }
           currentText.content += delta;
         }
-
-        function addToolEvent(ev) {
+        function addCall(ev) {
           currentText = null;
-          contentBlocks.push(ev);
+          var it = { kind: 'tool', tool: String(ev.tool || ''), input: ev.input, callId: ev.id || null, key: String(ev.id || ('live' + blocks.length)), done: false };
+          blocks.push(it);
+          if (ev.id) calls[ev.id] = it;
+        }
+        function addResult(ev) {
+          var it = ev.id ? calls[ev.id] : null;
+          if (!it) {
+            for (var i = 0; i < blocks.length; i++) {
+              if (blocks[i].kind === 'tool' && !blocks[i].done && !blocks[i].callId && blocks[i].tool === ev.tool) { it = blocks[i]; break; }
+            }
+          }
+          if (!it) {
+            currentText = null;
+            it = { kind: 'tool', tool: String(ev.tool || ''), input: undefined, callId: ev.id || null, key: String(ev.id || ('live' + blocks.length)), done: false };
+            blocks.push(it);
+          }
+          it.done = true;
+          it.result = ev.result;
         }
 
         function renderBlocks() {
           var html = '';
-          for (var i = 0; i < contentBlocks.length; i++) {
-            var block = contentBlocks[i];
-            if (block.type === 'text') {
-              html += '<div class="rendered-md">' + renderMarkdown(block.content) + '</div>';
-            } else {
-              html += renderToolMsg({
-                type: block.type,
-                content: JSON.stringify(block.type === 'tool_call'
-                  ? { tool: block.tool, input: block.input }
-                  : { tool: block.tool, result: block.result })
-              });
-            }
+          for (var i = 0; i < blocks.length; i++) {
+            var block = blocks[i];
+            if (block.kind === 'text') html += '<div class="rendered-md">' + renderMarkdown(block.content) + '</div>';
+            else html += chatToolHTML(block, true);
           }
           return html;
         }
@@ -1140,12 +1226,8 @@ ${activateModal}
         function read() {
           reader.read().then(function(result) {
             if (result.done) {
-              isSending = false;
-              textEl.classList.remove('chat-streaming');
               textEl.innerHTML = renderBlocks();
-              el.scrollTop = el.scrollHeight;
-              // Reload from DB to get canonical ordering
-              loadChat();
+              done();
               return;
             }
             ndjsonBuf += decoder.decode(result.value, { stream: true });
@@ -1154,49 +1236,31 @@ ${activateModal}
             for (var i = 0; i < lines.length; i++) {
               var line = lines[i].trim();
               if (!line) continue;
+              var ev;
               try {
-                var ev = JSON.parse(line);
-                if (ev.t === 'd') {
-                  addTextDelta(ev.v);
-                } else if (ev.t === 'c') {
-                  addToolEvent({ type: 'tool_call', tool: ev.tool, input: ev.input });
-                } else if (ev.t === 'r') {
-                  addToolEvent({ type: 'tool_result', tool: ev.tool, result: ev.result });
-                }
+                ev = JSON.parse(line);
               } catch(e) {
                 addTextDelta(line);
+                continue;
               }
+              if (ev.t === 'd') addTextDelta(ev.v);
+              else if (ev.t === 'c') addCall(ev);
+              else if (ev.t === 'r') addResult(ev);
             }
+            var mark = chatFollow ? chatFollow.mark() : 0;
             textEl.innerHTML = renderBlocks();
-            el.scrollTop = el.scrollHeight;
+            if (chatFollow) chatFollow.after(mark);
             read();
-          });
+          }, done);
         }
         read();
       }).catch(function(err) {
+        // The request didn't go through
+        if (!isSending) return;
         isSending = false;
         textEl.classList.remove('chat-streaming');
         textEl.textContent = 'Error: ' + err.message;
       });
-    }
-
-    function renderToolMsg(m) {
-      var isCall = m.type === 'tool_call';
-      var cls = isCall ? 'chat-tool-call' : 'chat-tool-result';
-      var parsed = {};
-      try { parsed = JSON.parse(m.content); } catch(e) {}
-      var toolName = parsed.tool || 'unknown';
-      var label = isCall ? 'Called' : 'Result';
-      var body = isCall
-        ? JSON.stringify(parsed.input || {}, null, 2)
-        : JSON.stringify(parsed.result || parsed, null, 2);
-      return '<div class="chat-tool ' + cls + '" onclick="this.classList.toggle(&quot;open&quot;)">'
-        + '<div class="chat-tool-header">'
-        + '<span class="chat-tool-toggle">▶</span>'
-        + '<span class="chat-tool-name">' + esc(label + ': ' + toolName) + '</span>'
-        + '</div>'
-        + '<div class="chat-tool-body">' + esc(body) + '</div>'
-        + '</div>';
     }
 
 ${MARKDOWN_SCRIPT}
@@ -1279,11 +1343,15 @@ ${SIDE_PANEL_SCRIPT}
           return;
         }
         refreshDashboard();
-        if (data.type === 'chat' && !isSending) loadChat();
+        if (data.type === 'chat' && !isSending) loadChat(!!data.reset);
       });
       // The stream ends every few minutes (see /sse): catch up on a reconnect
       es.addEventListener('connected', function() {
-        if (sseConnectedOnce) refreshDashboard();
+        if (sseConnectedOnce) {
+          refreshDashboard();
+          // A reply stored while the stream was down would otherwise wait for a reload
+          if (!isSending) loadChat();
+        }
         sseConnectedOnce = true;
       });
       es.onerror = function() {
@@ -1298,7 +1366,10 @@ ${SIDE_PANEL_SCRIPT}
     mountAnalyticsPanels(document.getElementById('cards-box'));
     appsPollDomains();
     appsCfNotice();
+    var chatScroller = document.getElementById('chat-messages');
+    if (chatScroller) chatFollow = chatFollower(chatScroller, document.getElementById('chat-jump'), true);
     loadChat();
+    if (chatScroller) chatScroller.addEventListener('scroll', function() { if (chatScroller.scrollTop < 60) loadOlderChat(); });
     connectSSE();
   </script>
 </body>

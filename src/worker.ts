@@ -683,8 +683,9 @@ export default {
       doHeaders.set("x-company-over-limit", companyOverLimit ? "1" : "0");
 
       const doRes = await stub.fetch(
-        // GET /analytics takes ?app, env and days; GET /app-logs ?app, env and limit
-        new Request("https://do" + doPath + (doPath === "/analytics" || doPath === "/app-logs" ? url.search : ""), {
+        // GET /analytics takes ?app, env and days; GET /app-logs ?app, env and limit;
+        // GET /chat ?after, before and limit; GET /chat/rows ?ids
+        new Request("https://do" + doPath + (["/analytics", "/app-logs", "/chat", "/chat/rows"].includes(doPath) ? url.search : ""), {
           method: request.method,
           headers: doHeaders,
           body:

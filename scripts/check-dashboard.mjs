@@ -22,7 +22,21 @@
 //   was used; an empty row to add one; no intro) and the AI's "Add key" card
 //   in "Needs you": same HTML on both sides, the AI's reason escaped, never
 //   a value. Its .env parser (pasting a .env fills one row per key).
-// - Every inline <script> of the rendered dashboard parses.
+// - Every inline <script> of the rendered dashboard (and the Tasks page)
+//   parses.
+// - Tool calls in the chat and the task log (chat-items.ts): one item per
+//   call, its result folded in by call id (older rows: the first open call
+//   of the same tool), a spinner while a running turn waits for it, plain
+//   labels, escaped; the dashboard and the Tasks page use it.
+// - No kind of app ("static app", "app with database") on the app cards or
+//   in the tool labels.
+// - The chat loads the newest page, older pages on scroll, then only rows
+//   after its cursor; rows cut in the list are fetched when opened; a call
+//   waits (spinner) only while its own run runs; no second message while a
+//   turn runs.
+// - Scrolling (chatFollower, dashboard chat and Tasks page): the bottom is
+//   followed only while the reader is there; a scroll up stops it and new
+//   content shows "New messages"; older rows keep the view in place.
 import { build } from "esbuild";
 import { mkdtempSync, writeFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -46,7 +60,9 @@ writeFileSync(
     `export { needsYouHTML, NEEDS_YOU_SCRIPT } from ${JSON.stringify(join(root, "src/pages/needs-you.ts"))};`,
     `export { REPOS_SCRIPT } from ${JSON.stringify(join(root, "src/pages/repos.ts"))};`,
     `export { dashboardHTML } from ${JSON.stringify(join(root, "src/pages/dashboard.ts"))};`,
-    `export { usageHTML, USAGE_SCRIPT } from ${JSON.stringify(join(root, "src/pages/usage-panel.ts"))};`
+    `export { usageHTML, USAGE_SCRIPT } from ${JSON.stringify(join(root, "src/pages/usage-panel.ts"))};`,
+    `export { CHAT_ITEMS_SCRIPT } from ${JSON.stringify(join(root, "src/pages/chat-items.ts"))};`,
+    `export { tasksPageHTML } from ${JSON.stringify(join(root, "src/pages/tasks.ts"))};`
   ].join("\n")
 );
 await build({ entryPoints: [entry], bundle: true, format: "esm", platform: "neutral", outfile: join(dir, "out.mjs"), logLevel: "error" });
@@ -822,6 +838,259 @@ for (const [label, sub] of [["subscribed", true], ["free", false]]) {
   check(`dashboard (${label}): the usage panel in the third column`, html.includes('id="usage-box"') && html.includes("Usage this month") && html.indexOf('id="usage-box"') > html.indexOf('id="apps-col"'));
   check(`dashboard (${label}): the Files section in the Documents tab`, html.includes('id="files-box"') && html.indexOf('id="files-box"') < html.indexOf('id="dashboard-content"'));
   check(`dashboard (${label}): a box for an approved customer link`, html.includes('id="repo-link-box" hidden') && html.includes("function repoShowLink"));
+}
+
+// ---------- Tool calls: one item per call (chat-items.ts) ----------
+const chat = new Function(`${m.CHAT_ITEMS_SCRIPT}
+  return { chatItems: chatItems, chatToolHTML: chatToolHTML, chatToolLabel: chatToolLabel, CHAT_TOOL_WORDS: CHAT_TOOL_WORDS, open: CHAT_TOOL_OPEN };`)();
+const row = (id, type, content, extra) => ({ id, role: type === "user" ? "user" : "assistant", type: type === "user" ? "message" : type, content: typeof content === "string" ? content : JSON.stringify(content), ...extra });
+{
+  // Two calls in one step (results in the other order), with text before and after
+  const rows = [
+    row("u", "user", "Make a booking app"),
+    row("a1", "message", "I'll build it."),
+    row("c1", "tool_call", { tool: "deployApp", input: { name: "booking", goLive: true }, callId: "x1" }),
+    row("c2", "tool_call", { tool: "testApp", input: { name: "booking", path: "/" }, callId: "x2" }),
+    row("r2", "tool_result", { tool: "testApp", result: { status: 200 }, callId: "x2" }),
+    row("r1", "tool_result", { tool: "deployApp", result: { ok: true, url: "https://booking--acme.openpolsia.com" }, callId: "x1" }),
+    row("a2", "message", "It's live.")
+  ];
+  const items = chat.chatItems(rows);
+  check(
+    "chat items: one item per tool call, results folded in by call id",
+    items.length === 5 && items.filter((i) => i.kind === "tool").length === 2 &&
+      items[2].tool === "deployApp" && items[2].done && items[2].result.ok === true &&
+      items[3].tool === "testApp" && items[3].done && items[3].result.status === 200,
+    JSON.stringify(items)
+  );
+  check("chat items: text before and after the calls stays in place", items[1].kind === "text" && items[1].row.content === "I'll build it." && items[4].row.content === "It's live.");
+  const html = items.filter((i) => i.kind === "tool").map((i) => chat.chatToolHTML(i, false)).join("");
+  check(
+    "chat items: one <details> per call, nothing separate for the result",
+    (html.match(/<details /g) || []).length === 2 && !/Called:|Result:/.test(html) && html.includes("chat-tool-done") && html.includes("Result</div>") && html.includes("booking--acme.openpolsia.com"),
+    html
+  );
+  check("chat items: a plain label", html.includes(">Publish and put live booking<") && html.includes(">Test booking<"), html);
+}
+{
+  // Older rows without call ids: each result goes with the first open call of the same tool
+  const rows = [
+    row("c1", "tool_call", { tool: "readFile", input: { path: "a.md" } }),
+    row("c2", "tool_call", { tool: "readFile", input: { path: "b.md" } }),
+    row("c3", "tool_call", { tool: "listTasks", input: {} }),
+    row("r1", "tool_result", { tool: "readFile", result: "A" }),
+    row("r3", "tool_result", { tool: "listTasks", result: { tasks: [] } }),
+    row("r2", "tool_result", { tool: "readFile", result: "B" })
+  ];
+  const items = chat.chatItems(rows);
+  check(
+    "chat items: older rows (no call id) paired with the first open call of the same tool",
+    items.length === 3 && items[0].result === "A" && items[0].input.path === "a.md" && items[1].result === "B" && items[2].done,
+    JSON.stringify(items)
+  );
+  const mixed = chat.chatItems([row("c1", "tool_call", { tool: "readFile", input: {} }), row("r1", "tool_result", { tool: "readFile", result: "T" }, { task_id: "t1" })]);
+  check("chat items: a task's result never goes with a chat call", mixed.length === 2 && !mixed[0].done && mixed[1].done);
+}
+{
+  // A call without its result: a spinner while the run goes on, "stopped" after
+  const [pend] = chat.chatItems([row("c1", "tool_call", { tool: "webSearch", input: { objective: "kite shops" }, callId: "p1" })]);
+  const running = chat.chatToolHTML(pend, true);
+  const stopped = chat.chatToolHTML(pend, false);
+  check(
+    "chat items: a spinner while the result hasn't arrived",
+    running.includes("chat-tool-pending") && running.includes('class="chat-spin"') && running.includes("Waiting for the result") && !running.includes("Result</div>"),
+    running
+  );
+  check("chat items: a call the run never finished says so, without a spinner", stopped.includes("chat-tool-stopped") && !stopped.includes("chat-spin"), stopped);
+  const [failed] = chat.chatItems([
+    row("c1", "tool_call", { tool: "noSuchTool", input: {}, callId: "f1" }),
+    row("r1", "tool_result", { tool: "noSuchTool", result: { error: "No such tool" }, callId: "f1" })
+  ]);
+  const fh = chat.chatToolHTML(failed, false);
+  check("chat items: a failed tool shows its error in the same item", fh.includes("chat-tool-failed") && fh.includes("No such tool"), fh);
+  chat.open[pend.key] = true;
+  check("chat items: an opened item stays open when the chat is painted again", chat.chatToolHTML(pend, true).includes(" open "));
+  delete chat.open[pend.key];
+}
+{
+  // Scrolling (chatFollower): follow the bottom only while the reader is
+  // there; a scroll up stops it, more content then shows "New messages"
+  const follower = new Function("document", `${m.CHAT_ITEMS_SCRIPT}
+    return chatFollower;`)({ addEventListener() {} });
+  const fakeList = () => {
+    const ls = {};
+    let top = 0;
+    return {
+      scrollHeight: 1000,
+      clientHeight: 400,
+      get scrollTop() { return top; },
+      set scrollTop(v) { top = Math.max(0, Math.min(v, this.scrollHeight - this.clientHeight)); },
+      addEventListener: (type, fn) => { ls[type] = fn; },
+      fire: (type, e) => ls[type] && ls[type](e || {})
+    };
+  };
+  const el = fakeList();
+  const btn = { hidden: true, addEventListener(type, fn) { this.click = fn; } };
+  const f = follower(el, btn, true);
+  let mk = f.mark();
+  el.scrollHeight = 1100;
+  f.after(mk);
+  check("scrolling: while following, new text keeps the bottom in view", el.scrollTop === 700 && btn.hidden);
+  // The reader scrolls up only 30px (still within 80px of the bottom)
+  el.fire("wheel", { deltaY: -30 });
+  el.scrollTop = 670;
+  el.fire("scroll");
+  mk = f.mark();
+  el.scrollHeight = 1300;
+  f.after(mk);
+  check("scrolling: after the reader scrolls up (even a little), streaming text doesn't pull them down", !f.following && el.scrollTop === 670);
+  check("scrolling: and a \"New messages\" button shows", btn.hidden === false);
+  // Our own scrolling (no wheel, touch, key or pointer) never resumes following
+  el.scrollTop = 900;
+  el.fire("scroll");
+  el.scrollTop = 670;
+  el.fire("scroll");
+  check("scrolling: scroll events without the reader don't change who leads", !f.following);
+  // Back down to within 80px of the bottom: follows again
+  el.fire("pointerdown");
+  el.scrollTop = el.scrollHeight - el.clientHeight - 50;
+  el.fire("scroll");
+  check("scrolling: back near the bottom, it follows again and the button goes", f.following && btn.hidden);
+  f.stop();
+  btn.hidden = false;
+  btn.click();
+  check("scrolling: the button jumps down and follows again", f.following && btn.hidden && el.scrollTop === el.scrollHeight - el.clientHeight);
+  // Older rows put above: the rows in view stay in view
+  f.stop();
+  el.scrollTop = 300;
+  const fromBottom = el.scrollHeight - el.scrollTop;
+  el.scrollHeight += 500;
+  f.keep(fromBottom);
+  check("scrolling: loading older rows keeps the same rows in view", el.scrollTop === 800 && !f.following);
+  const short = fakeList();
+  short.scrollHeight = 300;
+  const g = follower(short, null, true);
+  short.fire("wheel", { deltaY: -40 });
+  check("scrolling: a wheel up on a list that doesn't scroll keeps following", g.following);
+  // The content gets shorter (the stored reply replaces the streamed one)
+  // right after the reader scrolled down: the browser moves the view up to
+  // the new bottom, which isn't the reader scrolling up
+  const sh = fakeList();
+  const h = follower(sh, null, true);
+  h.toBottom();
+  sh.fire("wheel", { deltaY: 40 });
+  sh.scrollHeight = 900;
+  sh.scrollTop = sh.scrollTop;
+  sh.fire("scroll");
+  check("scrolling: a view moved up only because the content got shorter keeps following", h.following && sh.scrollTop === 500);
+}
+{
+  // A row /chat/rows doesn't return: asked once, then "no longer available"
+  const fetched = [];
+  const gone = new Function("fetch", `${m.CHAT_ITEMS_SCRIPT}
+    chatRowsUrl = function(ids) { return '/rows?ids=' + ids.join(','); };
+    var painted = 0;
+    chatOnFull = function() { painted++; };
+    var rows = [{ id: "c1", type: "tool_call", content: JSON.stringify({ tool: "writeFile", input: { cut: true, start: "x" }, callId: "w1" }), cut: true }];
+    return { load: function() { chatLoadFull(["c1"]); }, html: function() { return chatToolHTML(chatItems(rows)[0], false); }, painted: function() { return painted; } };`)(
+    (url) => { fetched.push(url); return Promise.resolve({ json: () => Promise.resolve({ rows: [] }) }); }
+  );
+  gone.load();
+  await new Promise((r) => setTimeout(r, 10));
+  gone.load();
+  await new Promise((r) => setTimeout(r, 10));
+  const gh = gone.html();
+  check("opened item: a row that didn't come back is asked for once, then shown as no longer available",
+    fetched.length === 1 && gone.painted() === 1 && gh.includes("no longer available") && !gh.includes("data-rows") && !gh.includes("Loading all of it"), { fetched, gh });
+}
+{
+  // Rows the list cut (listRow, chat-log.ts): a preview, and the item
+  // fetches its whole rows when it is opened
+  const cutRows = [
+    { id: "c1", type: "tool_call", run_id: "r1", content: JSON.stringify({ tool: "writeFile", input: { cut: true, start: '{"path":"a.md","content":"aaaa' }, callId: "w1" }), cut: true },
+    { id: "r1", type: "tool_result", run_id: "r1", content: JSON.stringify({ tool: "writeFile", result: { ok: true }, callId: "w1" }) }
+  ];
+  const [cutItem] = chat.chatItems(cutRows);
+  const ch = chat.chatToolHTML(cutItem, false);
+  check("chat items: a cut row shows its start, and the item names its rows to fetch", cutItem.cut && cutItem.run === "r1" && ch.includes('data-rows="c1,r1"') && ch.includes("aaaa") && ch.includes("Loading all of it"), ch);
+  const full = new Function(`${m.CHAT_ITEMS_SCRIPT}
+    CHAT_FULL.c1 = ${JSON.stringify(JSON.stringify({ tool: "writeFile", input: { path: "a.md", content: "whole" }, callId: "w1" }))};
+    return chatToolHTML(chatItems(${JSON.stringify(cutRows)})[0], false);`)();
+  check("chat items: once fetched, the whole row is shown", full.includes("whole") && !full.includes("data-rows") && !full.includes("Loading all of it"), full);
+  const stored = chat.chatToolHTML(chat.chatItems([{ id: "x", type: "tool_result", content: JSON.stringify({ tool: "listTasks", result: { truncated: true, length: 3000000, start: "{tasks" }, callId: "t" }) }])[0], false);
+  check("chat items: a result cut when stored (over 64 KB) says so", stored.includes("too long to keep"), stored);
+}
+{
+  const [evil] = chat.chatItems([
+    row("c1", "tool_call", { tool: EVIL, input: { name: EVIL, path: EVIL, x: EVIL }, callId: EVIL }),
+    row("r1", "tool_result", { tool: EVIL, result: { html: EVIL }, callId: EVIL })
+  ]);
+  const h = chat.chatToolHTML(evil, true);
+  check("chat items: tool names, inputs, results and ids escaped", !h.includes("<script>alert") && !h.includes("<img src=x") && h.includes('data-call="&quot;&gt;'), h);
+}
+{
+  // Labels: the website and apps by name, never a kind of app
+  const L = chat.chatToolLabel;
+  const got = [L("deployApp", { name: "site" }), L("promoteApp", { name: "booking" }), L("runAppScript", { app: "booking", script: "scripts/x.sql" }), L("checkDomain", {})];
+  check("tool labels: the website and apps by name", JSON.stringify(got) === JSON.stringify(["Publish the website", "Put live booking", "Run a data script on booking", "Check the domain of the website"]), got);
+  const got2 = [L("readFile", { path: "docs/plan.md" }), L("webSearch", { objective: "kite shops" }), L("someNewTool", {})];
+  check("tool labels: plain words for other tools", JSON.stringify(got2) === JSON.stringify(["Read docs/plan.md", "Search the web: kite shops", "Some new tool"]), got2);
+  const kinds = /static|worker|database|\bdb\b/i;
+  const all = Object.keys(chat.CHAT_TOOL_WORDS).map((tool) =>
+    L(tool, { name: "booking", app: "booking", path: "a.md", title: "x", objective: "y", subject: "z", url: "https://x.example", repo: "r" })
+  );
+  check("tool labels: no kind of app in any label", all.every((l) => !kinds.test(l)), all.filter((l) => kinds.test(l)));
+}
+{
+  // App cards: name, address, live/preview and status; no kind of app
+  const html = m.appsColumnHTML(cases.everything);
+  check("app cards: no kind of app (static app, app with database)", !/static app|app with database/i.test(html) && !/<h3>[^<]*<span/.test(html), html.match(/<h3>[^]*?<\/h3>/g));
+  check(
+    "app cards: the website and each app by name, with address and status",
+    html.includes("<h3>Website</h3>") && html.includes("<h3>booking</h3>") && html.includes("<h3>calc</h3>") && html.includes("acme.openpolsia.com") && html.includes(">Live<") && html.includes(">Preview (newer)<")
+  );
+}
+{
+  // The dashboard and the Tasks page use the items, no "Called:" / "Result:" lines
+  const co = { id: "c1", user_id: "u1", name: "Acme </script>", slug: "acme", description: null, method: "describe", source_input: null, created_at: t, active: 1 };
+  const dash = m.dashboardHTML("Jane", [co], co, { documents: [], tasks: [], chat: [], emails: [], logs: [], site, cards: [], repos: [], apps: [], signups: {}, customDomains: [], secrets: [], files: null, usage: null }, "openpolsia.com", { hasActiveSubscription: true, taskCredits: 50, tasksUsed: 0, subscribedCompanyCount: 1, nextSwitchAt: null });
+  const tasksPage = m.tasksPageHTML(co);
+  for (const [label, html] of [["dashboard", dash], ["tasks page", tasksPage]]) {
+    check(
+      `${label}: tool calls as one item each (chatItems, chatToolHTML)`,
+      html.includes("function chatItems(") && html.includes("chatToolHTML(") && !html.includes("Called") && !html.includes("function renderToolMsg") && !html.includes("function toolBlock")
+    );
+    const scripts = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)].map((x) => x[1]);
+    let parsed = scripts.length > 0;
+    for (const src of scripts) {
+      try {
+        new Function(src);
+      } catch (e) {
+        parsed = false;
+        console.log(String(e));
+      }
+    }
+    check(`${label}: inline scripts parse`, parsed);
+  }
+  check("dashboard: the live stream folds a result into its call by id", dash.includes("calls[ev.id]") && dash.includes("ev.t === 'r'"));
+  check("dashboard: a reconnect of the update stream loads the chat again", /addEventListener\('connected'[\s\S]{0,300}loadChat\(\)/.test(dash));
+  check("dashboard: a running turn is followed (its text so far; new rows when the cursor moved)", dash.includes("data.last !== chatLastMark") && dash.includes("chatApi('/streaming')"));
+  check("dashboard: only rows after the cursor are loaded again, merged by id", dash.includes("chatApi('?after=' + encodeURIComponent(chatLastMark))") && dash.includes("function chatMerge("));
+  check("dashboard: the newest page first, older rows when scrolled to the top (by time and id)", dash.includes("chatApi('?limit=150')") && dash.includes("&before=") && dash.includes("&beforeId=") && dash.includes("loadOlderChat()") && dash.includes("Earlier messages"));
+  check("dashboard: a cleared chat loads again from scratch", dash.includes("loadChat(!!data.reset)"));
+  check("dashboard: a call waits only while its own run runs", dash.includes("chatToolHTML(it, !!it.run && chatRuns.indexOf(it.run) >= 0)"));
+  check(
+    "dashboard: the chat follows the bottom only through chatFollower, with a New messages button",
+    dash.includes("chatFollow = chatFollower(chatScroller, document.getElementById('chat-jump'), true)") && dash.includes('id="chat-jump" hidden') && dash.includes("New messages") &&
+      !/scrollTop = el\.scrollHeight/.test(dash.replace(/function chatFollower[\s\S]*?return f;\s*\}/, "")) && dash.includes("chatFollow.keep(fromBottom)") && dash.includes("chatFollow.after(mark)")
+  );
+  check(
+    "tasks page: the log follows the bottom only through chatFollower, with a button",
+    tasksPage.includes("chatFollower(document.getElementById('main-content'), document.getElementById('task-jump'), false)") && tasksPage.includes('id="task-jump" hidden') && tasksPage.includes("taskFollow.after(mark)")
+  );
+  check("dashboard: while a turn runs, a new message isn't sent (a note says why, the text stays)", dash.includes('id="chat-note"') && /if \(chatRunningNow\) \{\s*chatNote\(/.test(dash) && dash.includes("input.value = text"));
+  check("tasks page: opened items fetch their whole rows; a call waits only in the run going on", tasksPage.includes("chatRowsUrl = function") && tasksPage.includes("it.run === last") && tasksPage.indexOf("function chatItems(") < tasksPage.indexOf("chatRowsUrl = function"));
+  check("dashboard: a broken stream ends the send and loads the stored chat", /reader\.read\(\)\.then\([\s\S]*?\}, done\)/.test(dash));
 }
 
 console.log(failures ? `\n${failures} check(s) failed` : "\nall checks passed");

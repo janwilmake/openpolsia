@@ -1,5 +1,6 @@
 import { Company, escapeHtml } from "../types";
 import { MARKDOWN_SCRIPT, MARKDOWN_CSS } from "./markdown";
+import { CHAT_ITEMS_CSS, CHAT_ITEMS_SCRIPT } from "./chat-items";
 
 export function tasksPageHTML(company: Company) {
   const cId = escapeHtml(company.id);
@@ -139,6 +140,7 @@ export function tasksPageHTML(company: Company) {
       display: flex;
       flex-direction: column;
       overflow: hidden;
+      position: relative;
     }
     .task-header {
       padding: 20px 24px;
@@ -227,23 +229,7 @@ export function tasksPageHTML(company: Company) {
       word-break: break-word;
       font-size: 14px;
     }
-    .chat-tool { margin-bottom: 6px; font-size: 12px; border-radius: 6px; overflow: hidden; }
-    .chat-tool-header { padding: 6px 10px; cursor: pointer; display: flex; align-items: center; gap: 6px; user-select: none; }
-    .chat-tool-call .chat-tool-header { background: #f0f4ff; color: #004085; }
-    .chat-tool-result .chat-tool-header { background: #f0faf0; color: #155724; }
-    .chat-tool-toggle { font-size: 10px; transition: transform 0.15s; }
-    .chat-tool.open .chat-tool-toggle { transform: rotate(90deg); }
-    .chat-tool-name { font-weight: 600; }
-    .chat-tool-body { display: none; padding: 6px 10px; font-family: 'SF Mono', Monaco, Consolas, monospace; font-size: 11px; line-height: 1.4; max-height: 300px; overflow-y: auto; white-space: pre-wrap; word-break: break-word; }
-    .chat-tool-call .chat-tool-body { background: #f7f9ff; color: #333; }
-    .chat-tool-result .chat-tool-body { background: #f7fdf7; color: #333; }
-    .chat-tool.open .chat-tool-body { display: block; }
-    @media (prefers-color-scheme: dark) {
-      .chat-tool-call .chat-tool-header { background: #1a2233; color: #6fa8dc; }
-      .chat-tool-result .chat-tool-header { background: #1a2a1a; color: #6fcf6f; }
-      .chat-tool-call .chat-tool-body { background: #141c2a; color: #ccc; }
-      .chat-tool-result .chat-tool-body { background: #142014; color: #ccc; }
-    }
+${CHAT_ITEMS_CSS}
 ${MARKDOWN_CSS}
     .task-messages-loading {
       color: #999;
@@ -301,10 +287,12 @@ ${MARKDOWN_CSS}
       <div class="main-content" id="main-content">
         <div class="empty-state">Select a task</div>
       </div>
+      <button type="button" class="chat-jump" id="task-jump" hidden>↓ New activity</button>
     </div>
   </div>
 
   <script>
+${CHAT_ITEMS_SCRIPT}
     var COMPANY_ID = '${cId}';
     var allTasks = [];
     var filteredTasks = [];
@@ -416,19 +404,16 @@ ${MARKDOWN_CSS}
         return;
       }
 
-      header.style.display = 'block';
-      document.getElementById('task-title').textContent = selectedTask.title;
-      document.getElementById('task-meta').innerHTML =
-        '<span class="badge badge-' + displayStatus(selectedTask) + '">' + esc(displayStatus(selectedTask)) + '</span>'
-        + (selectedTask.source === 'support' ? '<span>From <strong>OpenPolsia support</strong></span>' : '')
-        + (selectedTask.recurrence ? '<span>Recurs: <strong>' + esc(selectedTask.recurrence) + '</strong>' + (selectedTask.paused === 1 ? ' (paused)' : '') + '</span>' : '')
-        + '<span>' + new Date(selectedTask.created_at).toLocaleString() + '</span>'
-        + (selectedTask.status === 'failed' ? '<button class="retry-btn" onclick="retryTask(\\'' + selectedTask.id + '\\')">Retry</button>' : '');
+      renderTaskHeader();
 
       var desc = selectedTask.description
         ? '<div class="task-description">' + esc(selectedTask.description) + '</div>'
         : '';
 
+      // A task opens at its top, not following its log
+      taskFollow.reset(false);
+      taskPainted = null;
+      content.scrollTop = 0;
       content.innerHTML = desc
         + '<div class="task-messages" id="task-messages">'
         + '<h4>Activity</h4>'
@@ -438,37 +423,83 @@ ${MARKDOWN_CSS}
       loadTaskMessages(selectedTask.id);
     }
 
+    function renderTaskHeader() {
+      document.getElementById('task-header').style.display = 'block';
+      document.getElementById('task-title').textContent = selectedTask.title;
+      document.getElementById('task-meta').innerHTML =
+        '<span class="badge badge-' + displayStatus(selectedTask) + '">' + esc(displayStatus(selectedTask)) + '</span>'
+        + (selectedTask.source === 'support' ? '<span>From <strong>OpenPolsia support</strong></span>' : '')
+        + (selectedTask.recurrence ? '<span>Recurs: <strong>' + esc(selectedTask.recurrence) + '</strong>' + (selectedTask.paused === 1 ? ' (paused)' : '') + '</span>' : '')
+        + '<span>' + new Date(selectedTask.created_at).toLocaleString() + '</span>'
+        + (selectedTask.status === 'failed' ? '<button class="retry-btn" onclick="retryTask(\\'' + selectedTask.id + '\\')">Retry</button>' : '');
+    }
+
+    // One item per tool call, its result folded in (chat-items.ts). While
+    // the task runs, its log (and status) is loaded again every few seconds.
+    var taskMsgTimer = null;
+    var taskMsgRows = [];
+    // A running task's log: follows the bottom only once the reader went
+    // there (chatFollower); a task opens at its top
+    var taskFollow = chatFollower(document.getElementById('main-content'), document.getElementById('task-jump'), false);
+    var taskPainted = null;
+    chatRowsUrl = function(ids) { return apiUrl('/chat/rows?ids=' + ids.map(encodeURIComponent).join(',')); };
+    chatOnFull = function() { paintTaskMessages(); };
     function loadTaskMessages(taskId) {
+      if (taskMsgTimer) { clearTimeout(taskMsgTimer); taskMsgTimer = null; }
       fetch(apiUrl('/tasks/' + taskId + '/messages'), { credentials: 'include' })
         .then(function(r) { return r.json(); })
         .then(function(data) {
-          var container = document.getElementById('task-messages');
-          if (!container || !selectedTask || selectedTask.id !== taskId) return;
+          if (!selectedTask || selectedTask.id !== taskId) return;
+          taskMsgRows = data.messages || [];
+          if (selectedTask.status === 'in_progress') taskMsgTimer = setTimeout(function() { refreshRunningTask(taskId); }, 4000);
+          paintTaskMessages();
+        });
+    }
 
-          if (!data.messages || data.messages.length === 0) {
-            container.innerHTML = '<h4>Activity</h4><div style="color:#bbb;font-size:13px">No activity yet</div>';
-            return;
-          }
+    /** A call without a result waits (spinner) only in the run going on now */
+    function paintTaskMessages() {
+      var container = document.getElementById('task-messages');
+      if (!container || !selectedTask) return;
+      var last = taskMsgRows.length ? taskMsgRows[taskMsgRows.length - 1].run_id || null : null;
+      var running = selectedTask.status === 'in_progress';
+      var first = taskPainted !== selectedTask.id;
+      var mark = taskFollow.mark();
+      var items = chatItems(taskMsgRows);
+      var html = '';
+      items.forEach(function(it) {
+        if (it.kind === 'tool') {
+          html += chatToolHTML(it, running && !!it.run && it.run === last);
+        } else if (String(it.row.content || '').trim()) {
+          html += '<div class="task-msg task-msg-text">'
+            + '<div class="msg-label">Assistant</div>'
+            + '<div class="msg-body rendered-md">' + renderMarkdown(it.row.content) + '</div>'
+            + '</div>';
+        }
+      });
+      container.innerHTML = html
+        ? '<h4>Activity (' + items.length + ')</h4>' + html
+        : '<h4>Activity</h4><div style="color:#bbb;font-size:13px">No activity yet</div>';
+      // (the first paint of a task isn't news)
+      if (!first) taskFollow.after(mark);
+      taskPainted = selectedTask.id;
+    }
 
-          var html = '<h4>Activity (' + data.messages.length + ')</h4>';
-          data.messages.forEach(function(msg) {
-            if (msg.type === 'tool_call') {
-              var parsed = {};
-              try { parsed = JSON.parse(msg.content); } catch(e) {}
-              html += toolBlock('chat-tool-call', 'Called', parsed.tool || 'unknown', JSON.stringify(parsed.input || {}, null, 2));
-            } else if (msg.type === 'tool_result') {
-              var parsed = {};
-              try { parsed = JSON.parse(msg.content); } catch(e) {}
-              html += toolBlock('chat-tool-result', 'Result', parsed.tool || '', JSON.stringify(parsed.result || {}, null, 2));
-            } else {
-              html += '<div class="task-msg task-msg-text">'
-                + '<div class="msg-label">Assistant</div>'
-                + '<div class="msg-body rendered-md">' + renderMarkdown(msg.content) + '</div>'
-                + '</div>';
-            }
-          });
-
-          container.innerHTML = html;
+    function refreshRunningTask(taskId) {
+      taskMsgTimer = null;
+      fetch(apiUrl('/tasks'), { credentials: 'include' })
+        .then(function(r) { return r.json(); })
+        .then(function(data) {
+          if (!selectedTask || selectedTask.id !== taskId) return;
+          allTasks = data.tasks || [];
+          updateCounts();
+          applyFilter();
+          var t = allTasks.find(function(x) { return x.id === taskId; });
+          if (!t) return;
+          var ended = t.status !== 'in_progress';
+          selectedTask = t;
+          // Ended: its status, and its log once more (keeping the scroll)
+          if (ended) renderTaskHeader();
+          loadTaskMessages(taskId);
         });
     }
 
@@ -482,13 +513,6 @@ ${MARKDOWN_CSS}
     }
 
 ${MARKDOWN_SCRIPT}
-    // Tool steps as collapsible lines, like in the chat
-    function toolBlock(cls, label, toolName, body) {
-      return '<div class="chat-tool ' + cls + '" onclick="this.classList.toggle(&quot;open&quot;)">'
-        + '<div class="chat-tool-header"><span class="chat-tool-toggle">▶</span>'
-        + '<span class="chat-tool-name">' + esc(label + ': ' + toolName) + '</span></div>'
-        + '<div class="chat-tool-body">' + esc(body) + '</div></div>';
-    }
     function esc(s) {
       var d = document.createElement('div');
       d.textContent = s;

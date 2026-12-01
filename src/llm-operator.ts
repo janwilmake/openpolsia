@@ -11,6 +11,9 @@ import { SUPPORT_SCOPE, editCouldRerun, makeNormalTask } from "./support-tasks";
 export const PAID_MODEL = "claude-sonnet-5-5";
 const CHAT_ERROR_TEXT =
   "Sorry, something went wrong on our side. Please try again in a minute.";
+/** After a chat turn's time limit (TURN_MAX_MS): what was done stays above it */
+const CHAT_TIMEOUT_TEXT =
+  "This took too long, so I stopped here. Ask me to go on if you want me to finish it.";
 export const FREE_MODEL = "claude-haiku-5-5";
 
 // Request settings:
@@ -72,6 +75,7 @@ import { addressIn } from "./mail";
 import { appTools, APP_WRITE_TOOLS, MAIN_APP, type CompanyApps } from "./apps";
 import { generateImage, imageSummary, isImageTitle, publicUrl, MONTHLY_IMAGE_LIMIT } from "./images";
 import { repoTools, reposPromptSection, redactSecrets, REPO_WRITE_TOOLS } from "./repos";
+import { chatAt, chatRunWriter, toolErrorResult, TURN_MAX_MS } from "./chat-log";
 
 export interface OperatorContext {
   sql: any;
@@ -832,13 +836,12 @@ function createTools(ctx: OperatorContext) {
       }),
       execute: async ({ content }) => {
         const id = crypto.randomUUID();
-        const now = new Date().toISOString();
         sql.exec(
           "INSERT INTO chat_message (id, role, content, created_at) VALUES (?, ?, ?, ?)",
           id,
           "assistant",
           content,
-          now
+          chatAt(sql)
         );
         ctx.onDataChange?.("chat");
         return { id, sent: true };
@@ -1092,85 +1095,80 @@ function createTools(ctx: OperatorContext) {
   };
 }
 
+/** A chat turn that couldn't start: the error text stored as its reply
+ *  (so the founder sees one, and nothing is left running), and a stream
+ *  that says the same. */
+export function errorTurn(sql: OperatorContext["sql"], runId?: string): { response: Response; reply: Promise<string> } {
+  const log = chatRunWriter(sql, { runId });
+  log.addText(CHAT_ERROR_TEXT);
+  return {
+    response: new Response(JSON.stringify({ t: "d", v: CHAT_ERROR_TEXT }) + "\n", { headers: { "Content-Type": "text/plain; charset=utf-8" } }),
+    reply: Promise.resolve(CHAT_ERROR_TEXT)
+  };
+}
+
+/** One chat turn, streamed to the dashboard as NDJSON: {"t":"d","v"} for
+ *  text, {"t":"c","id","tool","input"} for a tool call and
+ *  {"t":"r","id","tool","result"} for its result (a failed tool: result
+ *  {error}). Everything is stored as it arrives (chatRunWriter, chat-log.ts),
+ *  so a reload, another tab and the email reply see the same turn. Its
+ *  placeholder is stored only once the run has started, and always removed
+ *  at the end. `reply`: every text part of the turn once it ended (what a
+ *  founder who emailed the company gets back). `runId`: the turn's id (the
+ *  founder's message has it too). */
 export function runOperator(
   ctx: OperatorContext,
   messages: Array<{ role: "user" | "assistant"; content: string }>,
-  streamMsgId: string,
-): Response {
-  const anthropic = createAnthropic({ apiKey: ctx.anthropicApiKey });
-  const systemPrompt = buildSystemPrompt(ctx);
-  const tools = ctx.subscriptionActive ? scopedTools(ctx) : {};
+  /** model: replaces the Anthropic model (the checks use a mock);
+   *  maxMs: the turn's time limit (TURN_MAX_MS), graceMs: how long after it
+   *  the turn is ended even when the stream doesn't stop */
+  opts: { model?: LanguageModel; runId?: string; maxMs?: number; graceMs?: number } = {}
+): { response: Response; reply: Promise<string> } {
   const sql = ctx.sql;
   const model = modelFor(ctx);
-
-  const result = streamText({
-    model: anthropic(model),
-    ...settingsFor(model),
-    system: systemPrompt,
-    messages,
-    tools,
-    stopWhen: stepCountIs(10),
-    onFinish: async (event) => {
-      // Save all tool calls and results with sequential timestamps
-      // so they sort BEFORE the final text message
-      const now = Date.now();
-      let seq = 0;
-      for (const step of event.steps) {
-        if (step.toolCalls) {
-          for (const tc of step.toolCalls) {
-            sql.exec(
-              "INSERT INTO chat_message (id, role, type, content, created_at) VALUES (?, ?, ?, ?, ?)",
-              crypto.randomUUID(),
-              "assistant",
-              "tool_call",
-              JSON.stringify({ tool: tc.toolName, input: tc.input }),
-              new Date(now + seq).toISOString()
-            );
-            seq++;
-          }
-        }
-        if (step.toolResults) {
-          for (const tr of step.toolResults as any[]) {
-            sql.exec(
-              "INSERT INTO chat_message (id, role, type, content, created_at) VALUES (?, ?, ?, ?, ?)",
-              crypto.randomUUID(),
-              "assistant",
-              "tool_result",
-              // No clone-link tokens in stored results (see repos.ts)
-              redactSecrets(JSON.stringify({ tool: tr.toolName, result: tr.output })),
-              new Date(now + seq).toISOString()
-            );
-            seq++;
+  const maxMs = opts.maxMs ?? TURN_MAX_MS;
+  // A turn that takes too long is stopped (so the chat isn't blocked)
+  const abort = new AbortController();
+  let result: ReturnType<typeof streamText>;
+  try {
+    const anthropic = createAnthropic({ apiKey: ctx.anthropicApiKey });
+    const systemPrompt = buildSystemPrompt(ctx);
+    const tools = ctx.subscriptionActive ? scopedTools(ctx) : {};
+    result = streamText({
+      model: opts.model ?? anthropic(model),
+      ...settingsFor(model),
+      system: systemPrompt,
+      messages,
+      tools,
+      stopWhen: stepCountIs(10),
+      abortSignal: abort.signal,
+      onFinish: async (event) => {
+        // Free plan: a chat reply that changed something costs 1 credit
+        if (ctx.chatChargesCredit && ctx.onTaskCreditUsed) {
+          const writes = new Set(["writeFile", "createTask", "editTask", "sendMail", "updateCompany", "sendMessage", "generateImage", "proposeCard", "decideCard", "draftReply", "markNoReply", "requestSecret", ...REPO_WRITE_TOOLS, ...APP_WRITE_TOOLS]);
+          // justBash changes something when it saved files
+          const bashSaved = event.steps.some((st) => (st.toolResults || []).some((tr: any) => tr.toolName === "justBash" && Array.isArray(tr.output?.saved) && tr.output.saved.length > 0));
+          if (bashSaved || event.steps.some((st) => (st.toolCalls || []).some((tc: any) => writes.has(tc.toolName)))) {
+            await ctx.onTaskCreditUsed();
           }
         }
       }
-      // Finalize the streaming message with timestamp after all tool events
-      sql.exec(
-        "UPDATE chat_message SET type = 'message', content = ?, created_at = ? WHERE id = ?",
-        event.text || "",
-        new Date(now + seq + 1).toISOString(),
-        streamMsgId
-      );
-      // Free plan: a chat reply that changed something costs 1 credit
-      if (ctx.chatChargesCredit && ctx.onTaskCreditUsed) {
-        const writes = new Set(["writeFile", "createTask", "editTask", "sendMail", "updateCompany", "sendMessage", "generateImage", "proposeCard", "decideCard", "draftReply", "markNoReply", "requestSecret", ...REPO_WRITE_TOOLS, ...APP_WRITE_TOOLS]);
-        // justBash changes something when it saved files
-        const bashSaved = event.steps.some((st) => (st.toolResults || []).some((tr: any) => tr.toolName === "justBash" && Array.isArray(tr.output?.saved) && tr.output.saved.length > 0));
-        if (bashSaved || event.steps.some((st) => (st.toolCalls || []).some((tc: any) => writes.has(tc.toolName)))) {
-          await ctx.onTaskCreditUsed();
-        }
-      }
-      // Notify SSE clients so chat updates without needing a refresh
-      ctx.onDataChange?.("chat");
-    }
-  });
+    });
+  } catch (e) {
+    console.error("operator chat failed to start", String((e as any)?.message ?? e).slice(0, 300));
+    void recordFailure(ctx.db, ctx.companyId, "chat_failed", String((e as any)?.message ?? e));
+    const out = errorTurn(sql, opts.runId);
+    ctx.onDataChange?.("chat");
+    return out;
+  }
 
-  // Create a custom stream that saves partial text to DB as it arrives
-  // Sends NDJSON events: {"t":"d","v":"..."} for text, {"t":"c",...} for tool calls, {"t":"r",...} for results
   const encoder = new TextEncoder();
-  let accumulated = "";
-  let lastSaveLen = 0;
+  const log = chatRunWriter(sql, { runId: opts.runId });
+  log.start();
+  ctx.onDataChange?.("chat");
   let clientConnected = true;
+  let resolveReply: (s: string) => void = () => {};
+  const reply = new Promise<string>((r) => (resolveReply = r));
 
   const stream = new ReadableStream({
     async start(controller) {
@@ -1183,85 +1181,92 @@ export function runOperator(
         }
       }
 
-      let chatFailureRecorded = false;
-      try {
-        for await (const event of result.fullStream) {
-          if (event.type === "text-delta") {
-            accumulated += event.text;
-            send(JSON.stringify({ t: "d", v: event.text }));
-
-            // Save to DB every 200 chars
-            if (accumulated.length - lastSaveLen >= 200) {
-              sql.exec(
-                "UPDATE chat_message SET content = ? WHERE id = ?",
-                accumulated,
-                streamMsgId
-              );
-              lastSaveLen = accumulated.length;
-            }
-          } else if (event.type === "tool-call") {
-            send(JSON.stringify({ t: "c", tool: event.toolName, input: event.input }));
-          } else if (event.type === "tool-result") {
-            send(redactSecrets(JSON.stringify({ t: "r", tool: event.toolName, result: event.output })));
-          } else if (event.type === "finish") {
-            console.log("operator chat finished", model, JSON.stringify(event.totalUsage?.inputTokenDetails ?? {}));
-            await recordAiUsage(ctx.db, ctx.companyId, "chat", model, event.totalUsage);
-          } else if (event.type === "error") {
-            const errText = String((event as any).error?.message ?? (event as any).error) + " " + String((event as any).error?.responseBody ?? "");
-            console.error("operator chat stream error", errText.slice(0, 500));
-            if (!chatFailureRecorded) {
-              chatFailureRecorded = true;
-              await recordFailure(ctx.db, ctx.companyId, "chat_failed", errText);
-            }
-            if (!accumulated) {
-              accumulated = CHAT_ERROR_TEXT;
-              send(JSON.stringify({ t: "d", v: CHAT_ERROR_TEXT }));
-              sql.exec("UPDATE chat_message SET content = ?, type = 'message' WHERE id = ?", accumulated, streamMsgId);
-              lastSaveLen = accumulated.length;
-            }
+      let failed = false;
+      const fail = async (errText: string) => {
+        if (failed) return;
+        failed = true;
+        console.error("operator chat stream error", errText.slice(0, 500));
+        await recordFailure(ctx.db, ctx.companyId, "chat_failed", errText);
+      };
+      // Ends the turn once: the founder always gets an answer (the error
+      // text when the run failed, at once or after a tool call or some
+      // text), no placeholder is left, the dashboard is told
+      let ended = false;
+      const end = () => {
+        if (ended) return;
+        ended = true;
+        clearTimeout(stopTimer);
+        clearTimeout(endTimer);
+        try {
+          if (failed) {
+            const text = timedOut ? CHAT_TIMEOUT_TEXT : CHAT_ERROR_TEXT;
+            log.closeText(false);
+            send(JSON.stringify({ t: "d", v: (log.text ? "\n\n" : "") + text }));
+            log.textDelta(text);
           }
+          log.finish();
+        } catch (e) {
+          console.error("operator chat: storing the end failed", String((e as any)?.message ?? e).slice(0, 300));
         }
-
-        // Final partial save (onFinish handles the real finalization)
-        if (accumulated.length > lastSaveLen) {
-          sql.exec(
-            "UPDATE chat_message SET content = ? WHERE id = ?",
-            accumulated,
-            streamMsgId
-          );
-        }
-      } catch (e) {
-        if (!chatFailureRecorded) {
-          chatFailureRecorded = true;
-          await recordFailure(ctx.db, ctx.companyId, "chat_failed", String((e as any)?.message ?? e));
-        }
-        if (!accumulated) {
-          accumulated = CHAT_ERROR_TEXT;
-          send(JSON.stringify({ t: "d", v: CHAT_ERROR_TEXT }));
-          sql.exec("UPDATE chat_message SET content = ?, type = 'message' WHERE id = ?", accumulated, streamMsgId);
-          lastSaveLen = accumulated.length;
-        }
-        // Save what we have on error
-        if (accumulated.length > lastSaveLen) {
-          sql.exec(
-            "UPDATE chat_message SET content = ? WHERE id = ?",
-            accumulated,
-            streamMsgId
-          );
-        }
-      } finally {
+        if (log.errors.length) console.error("operator chat: rows not stored", log.errors.length, log.errors[0]);
+        resolveReply(log.text);
+        ctx.onDataChange?.("chat");
         if (clientConnected) {
           try {
             controller.close();
           } catch {}
         }
+      };
+      // Past the limit the model stream is stopped; if it still doesn't end
+      // (a tool that never returns), the turn is ended anyway. The founder
+      // then reads that it took too long, after what was done so far.
+      let timedOut = false;
+      const stopTimer = setTimeout(() => {
+        timedOut = true;
+        abort.abort(new Error("The chat turn took too long"));
+      }, maxMs);
+      const endTimer = setTimeout(() => {
+        if (ended) return;
+        timedOut = true;
+        void fail("chat turn past its time limit");
+        end();
+      }, maxMs + (opts.graceMs ?? 60 * 1000));
+      try {
+        for await (const event of result.fullStream) {
+          if (ended) break;
+          if (event.type === "text-delta") {
+            log.textDelta(event.text);
+            send(JSON.stringify({ t: "d", v: event.text }));
+          } else if (event.type === "tool-call") {
+            const input = log.toolCall(event.toolCallId, event.toolName, event.input);
+            send(JSON.stringify({ t: "c", id: event.toolCallId, tool: event.toolName, input }));
+          } else if (event.type === "tool-result") {
+            const r = log.toolResult(event.toolCallId, event.toolName, event.output);
+            send(JSON.stringify({ t: "r", id: event.toolCallId, tool: event.toolName, result: r }));
+          } else if (event.type === "tool-error") {
+            const r = log.toolResult(event.toolCallId, event.toolName, toolErrorResult(event.error));
+            send(JSON.stringify({ t: "r", id: event.toolCallId, tool: event.toolName, result: r }));
+          } else if (event.type === "finish") {
+            console.log("operator chat finished", model, JSON.stringify(event.totalUsage?.inputTokenDetails ?? {}));
+            await recordAiUsage(ctx.db, ctx.companyId, "chat", model, event.totalUsage);
+          } else if (event.type === "error") {
+            await fail(String((event as any).error?.message ?? (event as any).error) + " " + String((event as any).error?.responseBody ?? ""));
+          } else if (event.type === "abort") {
+            await fail("chat turn stopped: past its time limit");
+          }
+        }
+      } catch (e) {
+        await fail(String((e as any)?.message ?? e));
+      } finally {
+        end();
       }
-    },
+    }
   });
 
-  return new Response(stream, {
-    headers: { "Content-Type": "text/plain; charset=utf-8" },
-  });
+  return {
+    response: new Response(stream, { headers: { "Content-Type": "text/plain; charset=utf-8" } }),
+    reply
+  };
 }
 
 export async function executeOperatorTask(
@@ -1295,6 +1300,10 @@ export async function executeOperatorTask(
   let stepsDone = 0;
   // The tokens of the finished steps: recorded even when a later step fails
   let partial: TokenUsage | undefined;
+  // Each finished step is stored at once (its text, tool calls and
+  // results, in order, tagged with task_id): the task log fills while it
+  // runs, and keeps what a failed run did
+  const log = chatRunWriter(sql, { taskId });
   let result;
   try {
     result = await generateText({
@@ -1315,6 +1324,7 @@ export async function executeOperatorTask(
       onStepFinish: (step) => {
         stepsDone++;
         partial = addUsage(partial, step.usage);
+        log.step(step.content);
       },
     });
   } catch (e) {
@@ -1323,56 +1333,14 @@ export async function executeOperatorTask(
     const usage = runUsage(model, partial);
     if (stepsDone > 0) await recordAiUsage(ctx.db, ctx.companyId, kind, model, partial);
     try {
-      Object.assign(err, { charged, stepsDone, usage });
+      Object.assign(err, { charged, stepsDone, usage, runId: log.runId });
     } catch {}
     throw err;
   }
   await recordAiUsage(ctx.db, ctx.companyId, kind, model, result.totalUsage);
 
-  // Save tool calls and results from all steps, tagged with task_id
-  for (const step of result.steps) {
-    if (step.toolCalls) {
-      for (const tc of step.toolCalls) {
-        sql.exec(
-          "INSERT INTO chat_message (id, role, type, content, task_id, created_at) VALUES (?, ?, ?, ?, ?, ?)",
-          crypto.randomUUID(),
-          "assistant",
-          "tool_call",
-          JSON.stringify({ tool: tc.toolName, input: tc.input }),
-          taskId,
-          new Date().toISOString()
-        );
-      }
-    }
-    if (step.toolResults) {
-      for (const tr of step.toolResults as any[]) {
-        sql.exec(
-          "INSERT INTO chat_message (id, role, type, content, task_id, created_at) VALUES (?, ?, ?, ?, ?, ?)",
-          crypto.randomUUID(),
-          "assistant",
-          "tool_result",
-          // No clone-link tokens in stored results (see repos.ts)
-          redactSecrets(JSON.stringify({ tool: tr.toolName, result: tr.output })),
-          taskId,
-          new Date().toISOString()
-        );
-      }
-    }
-  }
-
-  // Save the final assistant text as a chat message
-  if (result.text.trim()) {
-    sql.exec(
-      "INSERT INTO chat_message (id, role, content, task_id, created_at) VALUES (?, ?, ?, ?, ?)",
-      crypto.randomUUID(),
-      "assistant",
-      result.text,
-      taskId,
-      new Date().toISOString()
-    );
-  }
-
-  return { success: true, text: result.text, usage: runUsage(model, result.totalUsage) };
+  if (log.errors.length) console.error("task run: rows not stored", taskId, log.errors.length, log.errors[0]);
+  return { success: true, text: log.text, usage: runUsage(model, result.totalUsage) };
 }
 
 /** One run's model, tokens and cost (for the admin API's task log). */
@@ -1410,6 +1378,9 @@ export interface AdminRunResult {
   errors: string[];
   /** The tools this run had */
   tools: string[];
+  /** Each finished step's parts in order (text, tool calls and results),
+   *  to store the turn in the chat (storeAdminTurn); not in the API answer */
+  parts?: unknown[][];
 }
 
 /** A value as JSON with clone-link tokens removed (see repos.ts). */
@@ -1460,9 +1431,16 @@ export async function runAdminChat(
   };
   // Each finished step: its tool calls and tokens (kept when a later step fails)
   let usage: TokenUsage | undefined;
+  // Every step's text (text before and between tool calls too, not only
+  // the last step's)
+  const texts: string[] = [];
   const onStep = (step: { content: unknown[]; usage?: TokenUsage }) => {
     out.steps++;
     usage = addUsage(usage, step.usage);
+    let text = "";
+    for (const part of step.content as any[]) if (part.type === "text") text += part.text;
+    if (text.trim()) texts.push(text);
+    (out.parts ??= []).push(step.content as unknown[]);
     for (const part of step.content as any[]) {
       if (part.type === "tool-call") callFor(part.toolCallId, part.toolName, part.input);
       else if (part.type === "tool-result") callFor(part.toolCallId, part.toolName, part.input).result = redacted(part.output);
@@ -1484,7 +1462,7 @@ export async function runAdminChat(
       stopWhen: stepCountIs(10),
       onStepFinish: (step) => onStep(step as any)
     });
-    out.text = result.text;
+    out.text = texts.join("\n\n");
     out.finishReason = result.finishReason ?? null;
     usage = result.totalUsage;
   } catch (e) {

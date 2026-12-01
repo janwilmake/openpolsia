@@ -5,6 +5,7 @@
   "scripts": {
     "dev": "wrangler dev",
     "check:dashboard": "node scripts/check-dashboard.mjs",
+    "check:chat": "node scripts/check-chat.mjs",
     "check:analytics": "node scripts/check-analytics.mjs",
     "check:bash": "node scripts/check-bash.mjs",
     "check:domains": "node scripts/check-domains.mjs",

@@ -1,7 +1,8 @@
 // The Apps column of the dashboard: one card per app, the website (the main
-// app "site") first. Each card has the app's address (its own domain once
-// that is live: then the domain line is the address and the openpolsia.com
-// one, which redirects there, isn't shown; app-address.ts), whether it is live,
+// app "site") first. Each card has the app's name (never its kind: static,
+// worker or with a database), its address (its own domain once that is
+// live: then the domain line is the address and the openpolsia.com one,
+// which redirects there, isn't shown; app-address.ts), whether it is live,
 // its version (and Roll back), one line per own domain (live and preview:
 // hostname, status pill, "Configure", which opens the domain page,
 // domain-page.ts; without one an "Add your own domain" link), for a worker
@@ -154,7 +155,9 @@ function appCard(i: AppsColumnInput, a: any): string {
   const attrs = ` data-app="${e(name)}"`;
   if (/^tool-/.test(name) && a.kind && !a.production) return toolCard(a, attrs);
   const exists = !!a.kind;
-  const title = main ? `Website <span class="item-meta app-inline">${e(name)}</span>` : `${e(name)} <span class="item-meta app-inline">${e(a.kind === "static" ? "static app" : a.database ? "app with database" : "app")}</span>`;
+  // Its name only: whether it is a site, an app or an app with a database
+  // is the AI's business, not the founder's
+  const title = main ? "Website" : e(name);
   const host = hostOf(i, name, null);
   // A live own domain is the app's only address: its line below shows it
   const address = (a.production || main) && !liveDomain(i, name, "production")
@@ -353,7 +356,7 @@ export const APPS_SCRIPT = ANALYTICS_PANEL_SCRIPT + String.raw`
       var attrs = ' data-app="' + e(name) + '"';
       if (/^tool-/.test(name) && a.kind && !a.production) return appsToolCard(a, attrs);
       var exists = !!a.kind;
-      var title = main ? 'Website <span class="item-meta app-inline">' + e(name) + '</span>' : e(name) + ' <span class="item-meta app-inline">' + e(a.kind === 'static' ? 'static app' : a.database ? 'app with database' : 'app') + '</span>';
+      var title = main ? 'Website' : e(name);
       var host = appsHost(i, name, null);
       var address = (a.production || main) && !appsLiveDomain(i, name, 'production')
         ? '<a href="' + e(i.protocol + '://' + host) + '" target="_blank" rel="noopener" class="item-link app-address">' + e(host) + '</a>'
