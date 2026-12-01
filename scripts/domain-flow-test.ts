@@ -1179,7 +1179,7 @@ async function main() {
   console.log("\n# a live domain is read again: a lapsed one stops being the address");
   hostnames.set("cf-www.otherco.example", { hostname: "www.otherco.example", status: "active", ssl: "active" });
   const ownLive = async () => (await activeOwnDomains(env.DB, "c2")).site?.production;
-  sqlite.exec(`UPDATE custom_domain SET updated_at = '${ago(7 * 3600_000)}' WHERE hostname = 'www.otherco.example'`);
+  sqlite.exec(`UPDATE custom_domain SET updated_at = '${ago(7 * 3600_000)}', active_at = '${ago(DAY)}' WHERE hostname = 'www.otherco.example'`);
   ok((await ownLive()) === undefined, "Cloudflare not read for over 6 hours: no longer trusted, the openpolsia.com address serves");
   const reads = () => log.filter((l) => l.method === "GET" && l.url.endsWith("/custom_hostnames/cf-www.otherco.example")).length;
   let readsBefore = reads();
@@ -1188,16 +1188,43 @@ async function main() {
   readsBefore = reads();
   await recheckLiveDomains(env);
   ok(reads() === readsBefore, "read within the hour: not read again");
+  const age = (h: number) => sqlite.exec(`UPDATE custom_domain SET updated_at = '${ago(h * 3600_000)}' WHERE hostname = 'www.otherco.example'`);
+  const mails = () => log.filter((l) => l.url.startsWith("https://api.resend.com/")).length;
+  const lapseRow = () => sqlite.prepare(`SELECT lapsed_at, lapse_emailed_at FROM custom_domain WHERE hostname = 'www.otherco.example'`).get() as any;
+  // Cloudflare redeploys it (still served): no email, still the address
+  hostnames.get("cf-www.otherco.example")!.status = "active_redeploying";
+  age(2);
+  let mailsBefore = mails();
+  ok((await recheckLiveDomains(env)) === 0 && mails() === mailsBefore && !lapseRow().lapsed_at, "active_redeploying: still served, nothing noted, no email");
+  ok((await ownLive()) === "www.otherco.example", "active_redeploying: still the address");
   // The founder deleted the record: Cloudflare says the hostname moved
   hostnames.get("cf-www.otherco.example")!.status = "moved";
-  sqlite.exec(`UPDATE custom_domain SET updated_at = '${ago(2 * 3600_000)}' WHERE hostname = 'www.otherco.example'`);
-  const mailsBefore = log.filter((l) => l.url.startsWith("https://api.resend.com/")).length;
-  ok((await recheckLiveDomains(env)) >= 1, "the cron notices it");
-  ok((await ownLive()) === undefined, "no longer the address");
+  age(2);
+  mailsBefore = mails();
+  ok((await recheckLiveDomains(env)) === 0 && mails() === mailsBefore && !!lapseRow().lapsed_at, "the first failed check is only noted (no email yet)");
+  ok((await ownLive()) === undefined, "no longer the address at once");
   t = await resolveAppHost(new Request("https://site--otherco.openpolsia.com/menu?x=1"), env, liveHost);
   ok(t instanceof Response && t.headers.get("location") === "https://otherco.openpolsia.com/menu?x=1", "the openpolsia.com address serves the website again");
+  const card = (await storedDomainSummaries(env.DB, "c2")).find((d) => d.hostname === "www.otherco.example");
+  ok(!!card && card.live === false, "the dashboard card agrees: not live");
+  // Checked again within the hour after the first failure: still no email
+  age(2);
+  sqlite.exec(`UPDATE custom_domain SET lapsed_at = '${ago(30 * 60_000)}' WHERE hostname = 'www.otherco.example'`);
+  ok((await recheckLiveDomains(env)) === 0 && mails() === mailsBefore, "a second failure within the hour: no email");
+  // A second failed check an hour or more later: the founder is told, once
+  age(2);
+  sqlite.exec(`UPDATE custom_domain SET lapsed_at = '${ago(2 * 3600_000)}' WHERE hostname = 'www.otherco.example'`);
+  ok((await recheckLiveDomains(env)) === 1, "the second failed check an hour later emails");
   const lapsedMail = log.filter((l) => l.url.startsWith("https://api.resend.com/")).slice(mailsBefore).map((l) => JSON.parse(l.body));
-  ok(lapsedMail.some((m) => m.to?.includes?.("other@example.org") || m.to === "other@example.org") && lapsedMail.some((m) => /www\.otherco\.example stopped working/.test(m.subject)), "the founder gets an email");
+  ok(lapsedMail.length === 1 && /www\.otherco\.example stopped working/.test(lapsedMail[0].subject) && JSON.stringify(lapsedMail[0].to).includes("other@example.org"), "one email to the founder");
+  age(2);
+  ok((await recheckLiveDomains(env)) === 0 && mails() === mailsBefore + 1, "never twice");
+  // Fixed: the next check finds it served again, no dashboard visit needed
+  hostnames.get("cf-www.otherco.example")!.status = "active";
+  age(2);
+  await recheckLiveDomains(env);
+  ok(!lapseRow().lapsed_at && !lapseRow().lapse_emailed_at && (await ownLive()) === "www.otherco.example", "recovers by itself: the address again, the lapse cleared");
+  ok((await storedDomainSummaries(env.DB, "c2")).find((d) => d.hostname === "www.otherco.example")?.live === true, "the card says live again");
   sqlite.exec(`DELETE FROM custom_domain WHERE company_id = 'c2'`);
   console.log(failures ? `\n${failures} FAILED` : "\nall passed");
   process.exit(failures ? 1 : 0);

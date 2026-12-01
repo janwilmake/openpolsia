@@ -46,6 +46,11 @@ export const ACTIVE_TRUSTED_MS = 6 * 60 * 60_000;
 /** The own domains that are active, by app and environment. */
 export type OwnDomains = Record<string, Partial<Record<AddressEnv, string>>>;
 
+/** Cloudflare hostname statuses of a live domain: active, and active while
+ *  Cloudflare redeploys it (still served). Pending ones serve too, but
+ *  aren't live yet. */
+export const LIVE_STATUSES = ["active", "active_redeploying"];
+
 /** Active: proven, created at Cloudflare, hostname and certificate active
  *  (the same "live" as the domain page and the dashboard pill), and
  *  Cloudflare said so within ACTIVE_TRUSTED_MS. */
@@ -54,7 +59,7 @@ export function isActiveDomain(row: DomainLike, now = Date.now()): boolean {
   return (
     !!row.verified_at &&
     !!row.cf_id &&
-    row.status === "active" &&
+    LIVE_STATUSES.includes(row.status || "") &&
     row.ssl_status === "active" &&
     Number.isFinite(checked) &&
     now - checked < ACTIVE_TRUSTED_MS
@@ -79,7 +84,7 @@ export async function activeOwnDomains(db: D1Database | undefined, companyId: st
   try {
     const { results } = await db
       .prepare(
-        "SELECT hostname, app_name, env, verified_at, cf_id, status, ssl_status, updated_at FROM custom_domain WHERE company_id = ? AND status = 'active' AND ssl_status = 'active' ORDER BY created_at"
+        "SELECT hostname, app_name, env, verified_at, cf_id, status, ssl_status, updated_at FROM custom_domain WHERE company_id = ? AND status IN ('active', 'active_redeploying') AND ssl_status = 'active' ORDER BY created_at"
       )
       .bind(companyId)
       .all<DomainLike>();
