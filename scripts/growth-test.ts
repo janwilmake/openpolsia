@@ -8,6 +8,8 @@
 //   payment link, the Growth log and the verdict
 // - the run context: today's date, the day, and when the verdict is due
 // - ?ref= and utm_source tags count as sources in getAnalytics
+// - routines still on an earlier default text get the current one, once
+//   (src/routine-texts.ts); texts the founder or the AI changed stay
 import { DatabaseSync } from "node:sqlite";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
@@ -28,6 +30,7 @@ import {
 import { hitFrom, applyHits, ensureAnalytics, analyticsSummary } from "../src/analytics";
 import { appAddress, isActiveDomain, ownDomainRedirect, ownDomainsOf, platformAppUrl, sentToOwnDomain, websiteAddress } from "../src/app-address";
 import { postLinks, tagSiteLinks } from "../src/cards";
+import { OLD_ROUTINE_TEXTS, refreshRoutineTexts } from "../src/routine-texts";
 
 function db(): Sql {
   const raw = new DatabaseSync(":memory:");
@@ -257,6 +260,54 @@ test("company-do: the weekly founder update leads with the growth results", () =
   assert.ok(/nothing to buy yet, create the checkout yourself/.test(m![1]) && !/as a decision card; once the founder agrees/.test(m![1]), "makes the checkout itself");
 });
 
+
+test("existing routines on an earlier default text get the current one, once; changed texts stay", () => {
+  const weekly = doSrc.match(/const WEEKLY_UPDATE_DESCRIPTION = `([^`]*)`/)![1];
+  const current: Record<string, string> = { weekly_update: weekly, [GROWTH_ROUTINE]: GROWTH_DESCRIPTION };
+  assert.ok(OLD_ROUTINE_TEXTS.weekly_update.length >= 1 && OLD_ROUTINE_TEXTS[GROWTH_ROUTINE].length >= 1);
+  const sql = db();
+  const add = (id: string, routine: string | null, description: string) =>
+    sql.exec("INSERT INTO task (id, title, description, routine, created_at) VALUES (?, 't', ?, ?, ?)", id, description, routine, new Date(NOW).toISOString());
+  const olds: [string, string][] = [];
+  for (const [routine, texts] of Object.entries(OLD_ROUTINE_TEXTS)) {
+    assert.ok(!texts.includes(current[routine]), `${routine}: the current text is not an old one`);
+    texts.forEach((t, i) => {
+      assert.ok(!t.includes("${"), `${routine} ${i}: stored text, no template left`);
+      add(`${routine}-${i}`, routine, t);
+      olds.push([`${routine}-${i}`, routine]);
+    });
+  }
+  // The texts as PR #93 left them behind (the last old default of each)
+  assert.ok(/propose a concrete pre-order offer[^\n]*as a decision card; once the founder agrees/.test(OLD_ROUTINE_TEXTS.weekly_update.at(-1)!));
+  assert.ok(/if there is none, propose one\./.test(OLD_ROUTINE_TEXTS[GROWTH_ROUTINE].at(-1)!));
+  const oldWeekly = OLD_ROUTINE_TEXTS.weekly_update.at(-1)!;
+  const oldGrowth = OLD_ROUTINE_TEXTS[GROWTH_ROUTINE].at(-1)!;
+  add("weekly-edited", "weekly_update", oldWeekly + "\nAlso mention the newsletter.");
+  add("growth-edited", GROWTH_ROUTINE, "Only LinkedIn this month.");
+  add("growth-current", GROWTH_ROUTINE, GROWTH_DESCRIPTION);
+  add("plain-task", null, oldGrowth);
+  add("other-routine", "email_replies", oldWeekly);
+  add("swapped", GROWTH_ROUTINE, oldWeekly);
+
+  assert.equal(refreshRoutineTexts(sql, current), olds.length);
+  const desc = (id: string) => rows(sql, "SELECT description FROM task WHERE id = ?", id)[0].description;
+  for (const [id, routine] of olds) assert.equal(desc(id), current[routine], id);
+  assert.equal(desc("weekly-edited"), oldWeekly + "\nAlso mention the newsletter.", "changed by the founder or the AI: stays");
+  assert.equal(desc("growth-edited"), "Only LinkedIn this month.");
+  assert.equal(desc("growth-current"), GROWTH_DESCRIPTION);
+  assert.equal(desc("plain-task"), oldGrowth, "a task that is not the growth routine");
+  assert.equal(desc("other-routine"), oldWeekly, "another routine");
+  assert.equal(desc("swapped"), oldWeekly, "only its own routine's old texts");
+  assert.equal(refreshRoutineTexts(sql, current), 0, "nothing left on a second run");
+
+  // In company-do.ts: in ensureInit, once per company (a storage flag), with the current texts
+  const once = doSrc.match(/if \(!\(await this\.ctx\.storage\.get\("(routineTexts\w+)"\)\)\) \{\s*refreshRoutineTexts\(sql, \{ weekly_update: WEEKLY_UPDATE_DESCRIPTION, \[GROWTH_ROUTINE\]: GROWTH_DESCRIPTION \}\);\s*await this\.ctx\.storage\.put\("(routineTexts\w+)", true\);/);
+  assert.ok(once, "behind a flag, with both current texts");
+  assert.equal(once![1], once![2], "the same flag");
+  const init = doSrc.indexOf("private async ensureInit()");
+  assert.ok(init > -1 && once!.index! > init && once!.index! < doSrc.indexOf("this.initialized = true;", init), "in ensureInit");
+  assert.ok(once!.index! > doSrc.indexOf('["task", "routine", "TEXT"]'), "after the routine column exists");
+});
 
 // ---------- The website's address in links (app-address.ts) ----------
 
