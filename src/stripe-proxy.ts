@@ -22,8 +22,10 @@
 //   payment_intent_data[application_fee_amount]) are STRIPPED, and the
 //   request goes on (named in the OpenPolsia-Stripped-Params header). They
 //   only decide OpenPolsia's share, so the founder's price and the customer
-//   see no difference. Stripping refund_application_fee keeps Stripe's
-//   default on refunds: OpenPolsia's fee isn't refunded.
+//   see no difference. A refund always gets refund_application_fee=true
+//   (set here after the caller's is stripped, so it can't be turned off):
+//   Stripe returns OpenPolsia's fee on the refunded part (terms 2b).
+//   Refunds made elsewhere get it from the webhook (stripe-connect.ts).
 //   Money-routing parameters (transfer_data, on_behalf_of, reverse_transfer)
 //   are REJECTED (400): dropping them would silently send money somewhere
 //   else than the caller asked.
@@ -373,6 +375,11 @@ const METHODS = new Set(["GET", "POST", "DELETE"]);
 export const STRIPPED_PARAMS = new Set(["application_fee_amount", "application_fee_percent", "application_fee", "refund_application_fee"]);
 /** ... and those that make the request fail. */
 export const REJECTED_PARAMS = new Set(["transfer_data", "on_behalf_of", "reverse_transfer"]);
+/** Requests that refund a payment: Stripe returns OpenPolsia's fee on the
+ *  refunded part with them (refund_application_fee=true, always). Only
+ *  /v1/refunds is on the allowlist; the others are here in case they are
+ *  added. */
+export const FEE_REFUND_PATHS = [/^\/v1\/refunds$/, /^\/v1\/charges\/[^/]+\/refunds?$/];
 /** Parameters refused on one request (top-level names): Connect's cloning of
  *  a platform customer's payment method onto the connected account. */
 export const REFUSED_ON: { method: string; path: RegExp; params: string[]; why: string }[] = [
@@ -755,6 +762,10 @@ export async function handleStripeApi(request: Request, env: Env, caller: Stripe
     const capped = await refundCap(env, k, lists, secret, true);
     if (capped) return logged(env, caller, k, method, path, capped, started);
   }
+
+  // A refund returns OpenPolsia's fee on the refunded part, whatever the
+  // caller sent (its own value was stripped above)
+  if (method === "POST" && body && FEE_REFUND_PATHS.some((re) => re.test(path))) body.set("refund_application_fee", "true");
 
   const headers: Record<string, string> = {
     authorization: `Bearer ${secret}`,

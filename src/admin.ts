@@ -18,6 +18,7 @@ import { adminMetricsResponse, taskOutcomes } from "./pages/admin-metrics";
 import { reconcileUsage, reconcileReport } from "./usage-reconcile";
 import { sendDailyReport } from "./monitor";
 import { subscriptionStats } from "./stripe";
+import { returnPastFees, StripeApiError } from "./stripe-connect";
 import { adminWriteRefusal } from "./admin-guard";
 import { parseAdminChat, cutToolCalls, taskLog } from "./admin-run";
 import { EVAL_USER_IDS, EVAL_USER_EMAILS, evalUserStatements, isEvalTier, evalDocuments, hasEvalTable, type EvalTier } from "./evals";
@@ -586,6 +587,22 @@ export async function handleAdmin(request: Request, env: Env, auth: Auth, url: U
     if (sub === "/usage/cloud" && method === "POST") {
       const out = await (stub as unknown as { appIgnoreCloud(m: string, ignore: boolean): Promise<{ usage: unknown } | { error: string }> }).appIgnoreCloud(String(body?.month || ""), body?.ignore !== false);
       return json(out, "error" in out ? 400 : 200);
+    }
+
+    // POST /admin/api/company/:id/stripe/fee-returns {mode?: "live"|"test", apply?: true}:
+    // OpenPolsia's fee on the company's refunds that wasn't returned (refunds
+    // from before fees went back by themselves). A dry run by default: the
+    // charges and how much of each fee would go back; apply: true returns it
+    // (once per refund, whoever runs it). Nothing else touches past refunds.
+    if (sub === "/stripe/fee-returns" && method === "POST") {
+      const mode = body?.mode === "test" ? "test" : body?.mode === undefined || body?.mode === "live" ? "live" : null;
+      if (!mode) return json({ error: 'mode is "live" (the default) or "test"' }, 400);
+      try {
+        const out = await returnPastFees(env, company.id, mode, { apply: body?.apply === true });
+        return json(out, "error" in out ? 400 : 200);
+      } catch (e) {
+        return json({ error: e instanceof StripeApiError ? `Stripe answered ${e.status}: ${e.message}` : String((e as Error)?.message || e).slice(0, 300) }, 502);
+      }
     }
 
     // POST /admin/api/company/:id/chat {message, mode?: "read"|"write", persist?}
