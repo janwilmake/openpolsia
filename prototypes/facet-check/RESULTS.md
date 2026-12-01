@@ -19,8 +19,12 @@ holding one facet of a class loaded with the Worker Loader) and
 | WebSocket in the facet, `server.accept()` (no hibernation), upgrade passed through the parent's `fetch` | Works (messages echoed, state kept) |
 | WebSocket Hibernation API in the facet (`ctx.acceptWebSocket`, `webSocketMessage`) through the parent | Works, also for a message sent after 15 s idle; `getWebSockets()` counts them |
 | (`AlarmInvocationInfo` can't be stored or sent as it is) | Copy `retryCount`/`isRetry` into a plain object |
+| `ctx.facets.delete(name)`, then the same facet name opened again (same request, and a later one) | **Wiped**: no tables, no keys (only what the new instance's constructor wrote), database 12 KB instead of 16 KB; writing again works. Checked a second time on 2026-12-01 (route `/wipe`, `/count-later`) |
 
 What this means for the runtime:
+- An AppHost can wipe its object with `facets.delete` (an app deleted and
+  made again under the same name starts empty). If the delete throws, the
+  AppHost keeps its old identity and refuses the new one.
 - Alarms are forwarded: the wrapper replaces `ctx.storage.setAlarm`,
   `getAlarm` and `deleteAlarm` in the facet with calls to its AppHost,
   which sets its own alarm and, when it fires, calls the wrapper's

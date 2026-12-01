@@ -197,8 +197,10 @@ export async function scriptHash(content: string): Promise<string> {
 /** What a successful preview run proves for production: the kind, path and
  *  content, and for a JS script the app version it can import from (its
  *  deployed hash), since that code runs too. */
-export function proofHash(kind: "sql" | "js", path: string, content: string, versionHash: string): Promise<string> {
-  return scriptHash(`${kind}\u0000${path}\u0000${kind === "js" ? versionHash : ""}\u0000${content}`);
+export function proofHash(kind: "sql" | "js", path: string, content: string, versionHash: string, object?: string | null): Promise<string> {
+  // The object it ran on ("Class/name"); App "main" adds nothing, so proofs
+  // made before objects existed still count
+  return scriptHash(`${kind}\u0000${path}\u0000${kind === "js" ? versionHash : ""}\u0000${content}${object && object !== "App/main" ? `\u0000${object}` : ""}`);
 }
 
 /** A CREATE TRIGGER statement so far still has an open BEGIN (or none yet):

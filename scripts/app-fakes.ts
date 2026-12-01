@@ -47,6 +47,8 @@ export function sqlShim(db: DatabaseSync) {
 /** A Durable Object storage (facet or company DO) on its own database. */
 export function fakeStorage() {
   const db = new DatabaseSync(":memory:");
+  // Durable Objects' SQLite enforces foreign keys
+  db.exec("PRAGMA foreign_keys = ON");
   const sql = sqlShim(db) as any;
   Object.defineProperty(sql, "databaseSize", { get: () => Number((db.prepare("SELECT page_count * page_size AS n FROM pragma_page_count(), pragma_page_size()").get() as any).n) });
   let depth = 0;
@@ -115,9 +117,12 @@ export function fakeStorage() {
     async deleteAll() {
       kv.clear();
       alarm = null;
+      // The whole storage at once (as the runtime does), foreign keys or not
+      db.exec("PRAGMA foreign_keys = OFF");
       for (const r of db.prepare("SELECT type, name FROM sqlite_master WHERE type IN ('table', 'view') AND name NOT LIKE 'sqlite_%'").all() as any[]) {
         db.exec(`DROP ${r.type === "view" ? "VIEW" : "TABLE"} IF EXISTS "${String(r.name).replace(/"/g, '""')}"`);
       }
+      db.exec("PRAGMA foreign_keys = ON");
     },
     async setAlarm(t: number) {
       alarm = Number(t);

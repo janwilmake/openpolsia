@@ -14,10 +14,10 @@
 import assert from "node:assert/strict";
 import { fakeCompany, fakeLoader, fakeFacets, fakeStorage } from "./app-fakes";
 import { HOST_LIMITS, AppObjects, withSpec, hostStub } from "../src/app-host";
-import { APP_OBJECT_LIMITS, MAIN_CLASS, MAIN_OBJECT, type HostSpec } from "../src/app-serve";
+import { APP_OBJECT_LIMITS, MAIN_CLASS, MAIN_OBJECT, adjustHeaders, type HostSpec } from "../src/app-serve";
 import { wrapperSource, WRAPPER_MODULE, OP_HEADER, SCHEDULED_OP, exportedClasses } from "../src/app-runtime";
 import { readAppLogs } from "../src/app-logs";
-import { copyDatabase } from "../src/app-db-move";
+import { copyDatabase, foreignKeyOrder } from "../src/app-db-move";
 
 let passed = 0;
 let failed = 0;
@@ -242,10 +242,14 @@ await test("limits: each object's database (free 10 MB, paid 10 GB) is in the wr
     const app = `import { DurableObject } from "cloudflare:workers";
 export class App extends DurableObject {
   async fetch(request) {
+    const u = new URL(request.url);
     this.ctx.storage.sql.exec("CREATE TABLE IF NOT EXISTS b (x BLOB)");
-    if (request.method === "POST") this.ctx.storage.sql.exec("INSERT INTO b VALUES (randomblob(70000))");
+    if (request.method === "POST" || u.pathname === "/get-write") this.ctx.storage.sql.exec("INSERT INTO b VALUES (randomblob(70000))");
+    if (u.pathname === "/get-delete") this.ctx.storage.sql.exec("DELETE FROM b WHERE rowid IN (SELECT rowid FROM b LIMIT 1)");
+    if (u.pathname === "/kv") await this.ctx.storage.put("k", "v");
     return new Response("ok");
   }
+  async add() { this.ctx.storage.sql.exec("INSERT INTO b VALUES (randomblob(10))"); return "added"; }
   async scheduled() {}
 }`;
     const worker = loader.get("lim", () => ({ compatibilityDate: "2026-11-01", mainModule: WRAPPER_MODULE, modules: { "index.js": { js: app }, [WRAPPER_MODULE]: { js: wrapperSource({ soft: 100_000, hard: 300_000, classes: ["App"], appClass: true }) } }, env: {} }));
@@ -255,9 +259,16 @@ export class App extends DurableObject {
     let status = 200;
     for (let i = 0; i < 4 && status === 200; i++) status = (await post()).status;
     assert.equal(status, 507, "over the soft limit: writes refused");
-    assert.equal((await f.fetch(new Request("https://x/"))).status, 200, "reads still served");
+    assert.equal((await f.fetch(new Request("https://x/"))).status, 200, "reads still served (CREATE TABLE IF NOT EXISTS of a table that exists is no write)");
     const cron = await f.fetch(new Request("https://x/", { method: "POST", headers: { [OP_HEADER]: SCHEDULED_OP }, body: "{}" }));
     assert.match(JSON.stringify(await cron.json()), /crons pause/);
+    // The soft limit holds for every way in: a GET handler that writes, the
+    // key-value API, an RPC method; deleting works
+    assert.equal((await f.fetch(new Request("https://x/get-write"))).status, 500, "a GET that writes fails");
+    assert.equal((await f.fetch(new Request("https://x/kv"))).status, 500, "a key-value put too");
+    const call = await (f as any).__openpolsiaCall("add", [], "lim", "");
+    assert.match(String(call.error), /database is full/, "an RPC method that writes");
+    assert.equal((await f.fetch(new Request("https://x/get-delete"))).status, 200, "deleting works");
   } finally {
     cleanup();
   }
@@ -365,111 +376,353 @@ await test("deleting an app deletes its objects; a new app of the same name star
 // ---------- Moving old databases out of the company DO ----------
 
 /** An app whose preview database is still a facet of the company DO, with
- *  rows, restore points and key-value pairs in it. */
-async function legacy(opts: { kv?: Record<string, unknown> } = {}) {
+ *  rows (rowid gaps, a table referenced by a foreign key that sorts after
+ *  the table referencing it, blobs), restore points and key-value pairs of
+ *  many types in it. */
+async function legacy(opts: { kv?: Record<string, unknown>; auto?: boolean } = {}) {
   const t = await setup({ name: "old" });
+  if (opts.auto) t.c.workerEnv.APP_DB_MOVES_AUTO = "true";
   const storage = fakeStorage();
   t.c.legacyFacets.storages.set("old:preview", storage);
-  storage.sql.exec("CREATE TABLE hits (path TEXT)");
-  storage.sql.exec("CREATE TABLE notes (id INTEGER PRIMARY KEY AUTOINCREMENT, body TEXT, data BLOB)");
-  storage.sql.exec("CREATE INDEX notes_body ON notes (body)");
-  for (let i = 0; i < 2500; i++) storage.sql.exec("INSERT INTO notes (body, data) VALUES (?, randomblob(40))", "note " + i);
-  storage.sql.exec("INSERT INTO hits VALUES ('/old')");
-  storage.sql.exec("CREATE TABLE _openpolsia_backups (id TEXT PRIMARY KEY, created_at TEXT NOT NULL, objects TEXT NOT NULL, seq TEXT NOT NULL)");
-  await storage.put({ settings: { theme: "dark", since: new Date(5) }, counter: 7, ...(opts.kv || {}) });
+  const sql = storage.sql;
+  sql.exec("CREATE TABLE hits (path TEXT)");
+  sql.exec("CREATE TABLE notes (id INTEGER PRIMARY KEY AUTOINCREMENT, body TEXT, data BLOB)");
+  sql.exec("CREATE INDEX notes_body ON notes (body)");
+  for (let i = 0; i < 2500; i++) sql.exec("INSERT INTO notes (body, data) VALUES (?, randomblob(40))", "note " + i);
+  sql.exec("INSERT INTO hits VALUES ('/old')");
+  // A rowid table (no INTEGER PRIMARY KEY) with gaps; another table refers
+  // to its rowids by value
+  sql.exec("CREATE TABLE tags (label TEXT)");
+  for (let i = 0; i < 6; i++) sql.exec("INSERT INTO tags (label) VALUES (?)", "t" + i);
+  sql.exec("DELETE FROM tags WHERE rowid IN (2, 4)");
+  // Foreign keys: "a_items" references "z_lists" (created later, sorts later)
+  sql.exec("CREATE TABLE z_lists (id INTEGER PRIMARY KEY, name TEXT)");
+  sql.exec("CREATE TABLE a_items (id INTEGER PRIMARY KEY, list INTEGER NOT NULL REFERENCES z_lists(id), what TEXT)");
+  sql.exec("INSERT INTO z_lists VALUES (1, 'groceries'), (2, 'chores')");
+  sql.exec("INSERT INTO a_items VALUES (1, 2, 'sweep'), (2, 1, 'milk')");
+  sql.exec("CREATE TABLE _openpolsia_backups (id TEXT PRIMARY KEY, created_at TEXT NOT NULL, objects TEXT NOT NULL, seq TEXT NOT NULL)");
+  await storage.put({
+    settings: { theme: "dark", since: new Date(5), nested: [1, { deep: new Map([["k", new Set([1, 2])]]) }] },
+    counter: 7,
+    typed: new Uint16Array([1, 2, 65535]),
+    buf: new Uint8Array([9, 8, 7]).buffer,
+    re: /ab+c/gi,
+    big: 12345678901234567890n,
+    odd: { negZero: -0, nan: NaN, inf: -Infinity, nothing: undefined },
+    ...(opts.kv || {})
+  });
   t.c.sql.exec("UPDATE app SET db_home_preview = NULL WHERE name = 'old'");
   t.c.apps.recordsChanged();
   return { ...t, storage };
 }
 
-await test("move: an old database is copied (tables, indexes, sequence, blobs, key-value pairs, restore points), verified, switched, and the old facet deleted", async () => {
+await test("move (admin): copied with rowids, foreign key order and typed key-value pairs, verified by checksums on both sides, switched; the old facet is kept 7 days, then swept", async () => {
   const t = await legacy();
   try {
-    const move = t.c.apps.moveLater("old", "preview")!;
-    assert.equal((await t.c.apps.record("old", "preview")).version!.home, "moving", "the edge's record says so (requests go to the company DO)");
-    const out = (await move) as any;
+    const out = (await t.c.apps.moveLater("old", "preview", true)) as any;
     assert.equal(out.ok, true, JSON.stringify(out));
-    assert.deepEqual([out.tables, out.rows, out.kv], [3, 2501, 2]);
+    assert.deepEqual([out.tables, out.rows, out.kv], [6, 2509, 7]);
+    assert.match(out.checksum, /^[0-9a-f]{64}$/);
     assert.equal(t.c.sql.exec("SELECT db_home_preview FROM app WHERE name = 'old'").toArray()[0].db_home_preview, "host");
     assert.equal((await t.c.apps.record("old", "preview")).version!.home, "host");
     const moved = t.c.facets.storages.get("old:preview");
     assert.equal(moved.sql.exec("SELECT COUNT(*) AS n FROM notes").toArray()[0].n, 2500);
-    assert.equal(moved.sql.exec("SELECT length(data) AS n FROM notes LIMIT 1").toArray()[0].n, 40, "blobs as bytes");
+    assert.deepEqual(moved.sql.exec("SELECT rowid AS r, label FROM tags ORDER BY rowid").toArray().map((r: any) => `${r.r}:${r.label}`), ["1:t0", "3:t2", "5:t4", "6:t5"], "rowids (with their gaps) kept");
+    assert.deepEqual(moved.sql.exec("SELECT what FROM a_items ORDER BY id").toArray().map((r: any) => r.what), ["sweep", "milk"], "rows referencing a later table");
     assert.equal(moved.sql.exec("SELECT COUNT(*) AS n FROM sqlite_master WHERE name = 'notes_body'").toArray()[0].n, 1, "indexes");
     assert.equal(Number(moved.sql.exec("SELECT seq FROM sqlite_sequence WHERE name = 'notes'").toArray()[0].seq), 2500, "the sequence");
-    assert.ok((await moved.get("settings")).since instanceof Date, "key-value pairs with their types");
-    assert.equal(await moved.get("counter"), 7);
-    assert.ok(!t.c.legacyFacets.storages.has("old:preview"), "the old facet is deleted once verified");
+    const settings = await moved.get("settings");
+    assert.ok(settings.since instanceof Date && settings.nested[1].deep instanceof Map && settings.nested[1].deep.get("k") instanceof Set, "Date, Map, Set, nested");
+    const typed = await moved.get("typed");
+    assert.ok(typed instanceof Uint16Array && typed[2] === 65535, "a typed array keeps its kind");
+    assert.ok((await moved.get("buf")) instanceof ArrayBuffer);
+    const re = await moved.get("re");
+    assert.ok(re instanceof RegExp && re.flags === "gi" && re.source === "ab+c");
+    assert.equal(await moved.get("big"), 12345678901234567890n);
+    const odd = await moved.get("odd");
+    assert.ok(Object.is(odd.negZero, -0) && Number.isNaN(odd.nan) && odd.inf === -Infinity && "nothing" in odd && odd.nothing === undefined);
+    // The old facet is kept (retired), deleted by the sweep after 7 days
+    assert.ok(t.c.legacyFacets.storages.has("old:preview"), "kept for now");
+    assert.equal(t.c.apps.sweepRetiredFacets(), 0);
+    assert.equal(t.c.apps.sweepRetiredFacets(Date.now() + 8 * 86400_000), 1);
+    assert.ok(!t.c.legacyFacets.storages.has("old:preview"), "deleted after 7 days");
     assert.match((await t.text("/x", "preview", { method: "POST" })).body, /hits 2/, "the app goes on with its data, on its AppHost");
-    const log = t.c.apps.moveLog() as any[];
-    assert.equal(log[0].ok, 1);
-    assert.equal(log[0].rows_copied, 2501);
-    // Idempotent: nothing left to move
-    assert.deepEqual(await t.c.apps.moveAllDatabases(), []);
+    assert.equal((t.c.apps.moveLog() as any[])[0].ok, 1);
+    assert.deepEqual(await t.c.apps.moveAllDatabases(), [], "idempotent: nothing left to move");
   } finally {
     t.c.cleanup();
   }
 });
 
-await test("move on the app's next request: it waits for the copy and is answered from the AppHost", async () => {
+await test("move: automatic moves are off until APP_DB_MOVES_AUTO; until then the app runs on its old facet; with it, a request starts the move", async () => {
   const t = await legacy();
   try {
-    const r = await t.text("/y", "preview", { method: "POST" });
-    assert.match(r.body, /app \/y hits 2/, r.body);
+    assert.equal((await t.c.apps.record("old", "preview")).version!.home, "company", "a record doesn't start a move");
+    assert.match((await t.text("/y", "preview", { method: "POST" })).body, /app \/y hits 2/, "served by the old facet");
+    assert.equal(t.c.sql.exec("SELECT db_home_preview FROM app WHERE name = 'old'").toArray()[0].db_home_preview, null);
+    assert.equal((t.c.apps.moveLog() as any[]).length, 0);
+    t.c.workerEnv.APP_DB_MOVES_AUTO = "true";
+    const r = await t.text("/z", "preview", { method: "POST" });
+    assert.equal(r.status, 503, "the request that started it waits outside");
+    assert.match(r.body, /being upgraded/);
+    await (t.c.apps as any).moves.get("old:preview");
     assert.equal(t.c.sql.exec("SELECT db_home_preview FROM app WHERE name = 'old'").toArray()[0].db_home_preview, "host");
   } finally {
     t.c.cleanup();
   }
 });
 
-await test("move: while it copies, reads are answered from the old facet and writes get a 503; the company DO's operations wait for it", async () => {
+await test("move: while it copies, every visitor request (GET too) gets a 503 with Retry-After; the company DO's operations wait for it", async () => {
   const t = await legacy();
   try {
-    t.c.apps.moveWaitMs = 20;
     const apps = t.c.apps as any;
     const real = apps.legacyFetch.bind(apps);
-    let slow = true;
     apps.legacyFetch = async (...a: any[]) => {
-      if (slow && a[3].headers.get(OP_HEADER) === "export") await tick(150);
+      if (a[3].headers.get(OP_HEADER) === "export") await tick(100);
       return real(...a);
     };
-    const move = t.c.apps.moveLater("old", "preview")!;
-    const w = await t.text("/z", "preview", { method: "POST" });
-    assert.equal(w.status, 503);
-    assert.match(w.body, /being upgraded/);
-    const r = await t.text("/z");
-    assert.match(r.body, /app \/z hits 1/, "a read from the old facet (still one row)");
+    const move = t.c.apps.moveLater("old", "preview", true)!;
+    for (const init of [{ method: "POST" }, { method: "GET" }, { method: "HEAD" }, { method: "GET", headers: { upgrade: "websocket" } }]) {
+      const r = await t.get("/z", "preview", init);
+      assert.equal(r.response.status, 503, init.method);
+      assert.equal(r.response.headers.get("retry-after"), "30");
+    }
+    assert.equal((await t.c.apps.record("old", "preview")).version!.home, "moving", "the edge's record sends visitors to the company DO meanwhile");
     const q = (await t.c.apps.queryDb({ name: "old", env: "preview", sql: "SELECT COUNT(*) AS n FROM notes" })) as any;
     assert.equal(q.rows[0].n, 2500, "the query waited for the move, then ran on the AppHost");
-    slow = false;
     assert.equal(((await move) as any).ok, true);
+    const legacyRows = t.storage.sql.exec("SELECT COUNT(*) AS n FROM hits").toArray()[0].n;
+    assert.equal(legacyRows, 1, "nothing was written to the old facet during the copy");
   } finally {
     t.c.cleanup();
   }
 });
 
-await test("move fails: everything rolls back (the app stays on its old facet, the copy goes), logged, tried again only later or from the admin API", async () => {
-  const t = await legacy({ kv: { bad: new Map([["a", 1]]) } });
+await test("move: a checksum that differs aborts it and rolls back (the copy is deleted, the app stays on its old facet)", async () => {
+  const t = await legacy();
   try {
+    const apps = t.c.apps as any;
+    const realSides = apps.moveSides.bind(apps);
+    apps.moveSides = async (...a: any[]) => {
+      const s = await realSides(...a);
+      const send = s.host.send;
+      s.host.send = async (op: string, body: any) => {
+        // A row changes in the copy after the import (as a lost write would)
+        if (op === "checksum") t.c.facets.storages.get("old:preview").sql.exec("UPDATE notes SET body = 'changed' WHERE id = 7");
+        return send(op, body);
+      };
+      return s;
+    };
     const out = (await t.c.apps.moveLater("old", "preview", true)) as any;
     assert.equal(out.ok, false);
-    assert.match(out.error, /can't be moved/);
-    const row = t.c.sql.exec("SELECT db_home_preview, db_move_error FROM app WHERE name = 'old'").toArray()[0] as any;
-    assert.equal(row.db_home_preview, null);
-    assert.match(row.db_move_error, /can't be moved/);
-    assert.ok(t.c.legacyFacets.storages.has("old:preview"), "the old database is untouched");
-    assert.equal(t.c.hosts.storages.get("c1:old:preview:App:main").sql.exec("SELECT COUNT(*) AS n FROM host_identity").toArray()[0].n, 0, "the copy is deleted");
-    assert.equal(t.c.sql.exec("SELECT COUNT(*) AS n FROM app_object WHERE app = 'old'").toArray()[0].n, 0);
-    assert.equal(t.c.apps.moveLater("old", "preview"), null, "not again at once");
+    assert.match(out.error, /notes differs from the original \(checksum\)/);
+    assert.equal(t.c.sql.exec("SELECT db_home_preview FROM app WHERE name = 'old'").toArray()[0].db_home_preview, null);
+    assert.ok(!t.c.facets.storages.has("old:preview"), "the copy is deleted");
+    assert.equal(t.storage.sql.exec("SELECT body FROM notes WHERE id = 7").toArray()[0].body, "note 6", "the original untouched");
     assert.match((await t.text("/w", "preview", { method: "POST" })).body, /app \/w hits 2/, "the app keeps working on its old facet");
-    assert.equal((t.c.apps.moveLog() as any[])[0].ok, 0);
-    // A failed verify rolls back the same way (copyDatabase checks the counts)
-    const src = { send: async (op: string, b: any) => (op === "export" && !b.table && !b.kv ? { objects: [{ type: "table", name: "t", sql: "CREATE TABLE t (x)" }], counts: { t: 2 }, kv: 0 } : op === "export" && b.table ? { columns: ["x"], rows: [[1]], next: null } : { entries: [], next: null }) };
-    const dst = { send: async (op: string) => (op === "counts" ? { counts: { t: 1 }, kv: 0 } : { ok: true }) };
-    await assert.rejects(copyDatabase(src as any, dst as any), /verify: table t has 1 rows in the copy, 2 in the original/);
   } finally {
     t.c.cleanup();
   }
+});
+
+await test("move: a key-value value that can't be copied exactly (an Error, a value that refers to itself) is refused with its key, and rolled back", async () => {
+  const loop: any = { a: 1 };
+  loop.self = loop;
+  for (const bad of [new Error("x"), loop]) {
+    const t = await legacy({ kv: { bad } });
+    try {
+      const out = (await t.c.apps.moveLater("old", "preview", true)) as any;
+      assert.equal(out.ok, false);
+      assert.match(out.error, /key "bad" can't be moved: (a Error|a value that refers to itself)/);
+      assert.ok(t.c.legacyFacets.storages.has("old:preview"));
+    } finally {
+      t.c.cleanup();
+    }
+  }
+});
+
+await test("move fails: retries back off (10, 20 min) and stop after 3 failures until an admin moves it; never from visitors while automatic moves are off", async () => {
+  const t = await legacy({ kv: { bad: new Error("x") }, auto: true });
+  try {
+    const failures = () => t.c.sql.exec("SELECT db_move_failures AS n FROM app WHERE name = 'old'").toArray()[0].n;
+    const back = (min: number) => t.c.sql.exec("UPDATE app SET db_move_at = ? WHERE name = 'old'", new Date(Date.now() - min * 60_000).toISOString());
+    assert.equal(((await t.c.apps.moveLater("old", "preview")) as any).ok, false);
+    assert.equal(failures(), 1);
+    assert.equal(t.c.apps.moveLater("old", "preview"), null, "not again at once");
+    back(11);
+    assert.equal(((await t.c.apps.moveLater("old", "preview")!) as any).ok, false);
+    assert.equal(failures(), 2);
+    back(11);
+    assert.equal(t.c.apps.moveLater("old", "preview"), null, "20 minutes after the second");
+    back(21);
+    await t.c.apps.moveLater("old", "preview");
+    assert.equal(failures(), 3);
+    back(10_000);
+    assert.equal(t.c.apps.moveLater("old", "preview"), null, "stopped after 3 failures");
+    assert.match((await t.text("/v", "preview", { method: "POST" })).body, /hits 2/, "visitors are served by the old facet, no move started");
+    assert.ok(t.c.apps.moveLater("old", "preview", true), "an admin can still move it");
+  } finally {
+    t.c.cleanup();
+  }
+});
+
+await test("move back (admin): the AppHost's data is copied back over the kept old facet and verified; automatic moves stop for it", async () => {
+  const t = await legacy();
+  try {
+    assert.equal(((await t.c.apps.moveLater("old", "preview", true)) as any).ok, true);
+    await t.text("/after-move", "preview", { method: "POST" });
+    const back = t.c.apps.moveBack("old", "preview");
+    const out = ("error" in back ? back : await back) as any;
+    assert.equal(out.ok, true, JSON.stringify(out));
+    assert.equal(t.c.sql.exec("SELECT db_home_preview FROM app WHERE name = 'old'").toArray()[0].db_home_preview, null);
+    assert.match((await t.text("/x", "preview", { method: "POST" })).body, /hits 3/, "on the old facet, with what was written on the AppHost");
+    t.c.workerEnv.APP_DB_MOVES_AUTO = "true";
+    assert.equal(t.c.apps.moveLater("old", "preview"), null, "no automatic move again");
+    assert.match(String((t.c.apps.moveBack("old", "preview") as any).error), /isn't on its AppHost/);
+  } finally {
+    t.c.cleanup();
+  }
+});
+
+await test("copyDatabase: tables in foreign key order; a verify mismatch throws", async () => {
+  assert.deepEqual(foreignKeyOrder(["a_items", "m", "z_lists"], { a_items: ["z_lists"], m: ["m"], z_lists: [] }), ["m", "z_lists", "a_items"]);
+  assert.deepEqual(foreignKeyOrder(["a", "b"], { a: ["b"], b: ["a"] }), ["a", "b"], "a cycle keeps the order");
+  const src = {
+    send: async (op: string, b: any) =>
+      op === "export" && !b.table && !b.kv
+        ? { objects: [{ type: "table", name: "t", sql: "CREATE TABLE t (x)" }], deps: {}, counts: { t: 2 }, kv: 0 }
+        : op === "export" && b.table
+          ? { columns: ["x"], rows: [[1]], next: null }
+          : op === "checksum"
+            ? { tables: { t: { rows: 2, sha: "a" } }, kv: { n: 0, sha: "" } }
+            : { entries: [], next: null }
+  };
+  const dst = { send: async (op: string) => (op === "checksum" ? { tables: { t: { rows: 1, sha: "b" } }, kv: { n: 0, sha: "" } } : { ok: true }) };
+  await assert.rejects(copyDatabase(src as any, dst as any), /verify: table t has 1 rows in the copy, 2 in the original/);
+});
+
+// ---------- Review fixes: incarnations, proofs, limits, alarms ----------
+
+await test("a re-created app is never wiped by a stale request of the old app or by a sweep of its delete", async () => {
+  const t = await setup();
+  try {
+    await t.text("/a", "preview", { method: "POST" });
+    const oldSpec = await t.visitorSpec();
+    t.c.apps.deleteFromCard({ app: "objs" });
+    await tick(20);
+    await new Promise((r) => setTimeout(r, 5));
+    t.c.write("apps/objs/index.js", OBJECTS_APP);
+    await t.c.apps.deploy({ name: "objs", goLive: true }, "acme");
+    assert.match((await t.text("/b", "preview", { method: "POST" })).body, /hits 1$/);
+    const host = hostStub(t.c.workerEnv, oldSpec, MAIN_CLASS, MAIN_OBJECT);
+    // A request of the old incarnation (in flight from before the delete)
+    const stale = await host.fetch(withSpec(new Request("https://objs--acme.openpolsia.com/c", { method: "POST" }), oldSpec));
+    assert.equal(stale.status, 403, "refused: the company DO says that app is gone");
+    // A sweep of the old app's objects
+    assert.equal(await host.destroy(oldSpec.incarnation), false, "no-op: the AppHost belongs to the new app");
+    assert.match((await t.text("/d", "preview", { method: "POST" })).body, /hits 2$/, "the new app's data is intact");
+    // A sweep of its own incarnation does wipe
+    const now = await t.visitorSpec();
+    assert.equal(await host.destroy(now.incarnation), true);
+  } finally {
+    t.c.cleanup();
+  }
+});
+
+await test("a facet that can't be deleted keeps the old identity: the new incarnation isn't registered on that object", async () => {
+  const t = await setup();
+  try {
+    await t.text("/a", "preview", { method: "POST" });
+    const spec = await t.visitorSpec();
+    const id = `c1:objs:preview:App:main`;
+    const host = t.c.hosts.hosts.get(id);
+    // The app is deleted and made again; deleting the old facet fails once
+    (host as any).host.facets.delete = () => {
+      throw new Error("facet delete failed");
+    };
+    t.c.sql.exec("UPDATE app SET created_at = '2030-01-01T00:00:00.000Z' WHERE name = 'objs'");
+    t.c.apps.recordsChanged();
+    const res = await host.op({ ...spec, incarnation: "2030-01-01T00:00:00.000Z" }, new Request("https://x/"));
+    assert.equal(res.status, 500);
+    assert.match(await res.text(), /old data couldn't be deleted/);
+    const row = t.c.hosts.storages.get(id).sql.exec("SELECT incarnation FROM host_identity").toArray()[0] as any;
+    assert.equal(row.incarnation, spec.incarnation, "the old identity stays");
+  } finally {
+    t.c.cleanup();
+  }
+});
+
+await test("a script's proof is per object: a preview run on Room r1 doesn't let production run it on Room r2", async () => {
+  const t = await setup();
+  try {
+    await t.text("/room/r1?who=a", "preview", { method: "POST" });
+    await t.text("/room/r1?who=a", "production", { method: "POST" });
+    await t.text("/room/r2?who=b", "production", { method: "POST" });
+    t.c.write("apps/objs/scripts/upper.sql", "UPDATE people SET who = upper(who);");
+    const pre = (await t.c.apps.runScript({ app: "objs", script: "scripts/upper.sql", env: "preview", className: "Room", objectName: "r1" }, "t", "acme")) as any;
+    assert.equal(pre.ok, true);
+    const other = (await t.c.apps.runScript({ app: "objs", script: "scripts/upper.sql", env: "production", className: "Room", objectName: "r2" }, "t", "acme")) as any;
+    assert.equal(other.preview_required, true, JSON.stringify(other));
+    const same = (await t.c.apps.runScript({ app: "objs", script: "scripts/upper.sql", env: "production", className: "Room", objectName: "r1" }, "t", "acme")) as any;
+    assert.equal(same.ok, true, JSON.stringify(same));
+  } finally {
+    t.c.cleanup();
+  }
+});
+
+await test("the company's total: past it the objects are \"full\" (only deleting works, also through RPC), no new objects; read-only objects on the free plan refuse writes through RPC too", async () => {
+  const t = await setup();
+  try {
+    await t.text("/room/r1?who=a", "preview", { method: "POST" });
+    const app = t.c.sql.exec("SELECT created_at FROM app WHERE name = 'objs'").toArray()[0] as any;
+    t.c.apps.noteObjectSize("objs", "preview", "Room", "r1", APP_OBJECT_LIMITS.paid.total + 1);
+    const rec = await t.c.apps.record("objs", "preview");
+    assert.equal(rec.full, true);
+    assert.match(String(((await t.c.apps.registerObject("objs", "preview", "Room", "new", app.created_at)) as any).error), /together, the limit/);
+    const r = await t.text("/room/r1?who=b", "preview", { method: "POST" });
+    assert.match(r.body, /This app ran into an error/, "a write through RPC is refused");
+    await t.settle();
+    assert.ok(readAppLogs(t.c.sql as any, { app: "objs", env: "preview" }).some((l) => /database is full/.test(l.text)));
+    assert.deepEqual(JSON.parse((await t.text("/room/r1")).body).people, ["a"], "reads work");
+    t.c.apps.noteObjectSize("objs", "preview", "Room", "r1", 1000);
+    assert.equal((await t.c.apps.record("objs", "preview")).full, undefined, "below the total again");
+    // Free plan: a Room is read-only, also through RPC
+    const spec = await t.visitorSpec();
+    const room = hostStub(t.c.workerEnv, spec, "Room", "r1");
+    await assert.rejects(room.call({ ...spec, cls: "Room", name: "r1", tier: "free" }, "join", ["c"]), /read-only/);
+    assert.equal(await room.call({ ...spec, cls: "Room", name: "r1", tier: "paid" }, "join", ["c"]), 2, "paid again: writes work");
+  } finally {
+    t.c.cleanup();
+  }
+});
+
+await test("an alarm that can't run now (no plan, turned off) comes back in an hour; a deleted app's alarm is dropped", async () => {
+  const t = await setup();
+  try {
+    await t.text("/alarm");
+    const id = "c1:objs:preview:App:main";
+    const host = t.c.hosts.hosts.get(id);
+    const storage = t.c.hosts.storages.get(id);
+    t.c.apps.setDisabled("objs", true);
+    const before = Date.now();
+    await host.alarm({ retryCount: 0 });
+    assert.ok(Number(await storage.getAlarm()) >= before + 3_590_000, "rescheduled about an hour later");
+    t.c.apps.setDisabled("objs", false);
+    assert.deepEqual(JSON.parse((await t.text("/fired")).body), { fired: 0 }, "it didn't run");
+    await storage.deleteAlarm();
+    t.c.apps.deleteFromCard({ app: "objs" });
+    await tick(20);
+    await host.alarm({ retryCount: 0 });
+    assert.equal(await storage.getAlarm(), null, "dropped");
+  } finally {
+    t.c.cleanup();
+  }
+});
+
+await test("the AppHost's busy header never reaches a visitor", async () => {
+  const res = adjustHeaders(new Response("busy", { status: 503, headers: { "x-openpolsia-busy": "1", "retry-after": "1" } }));
+  assert.equal(res.headers.get("x-openpolsia-busy"), null);
+  assert.equal(res.headers.get("retry-after"), "1");
 });
 
 console.log(`\n${passed} passed, ${failed} failed`);

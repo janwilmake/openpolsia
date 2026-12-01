@@ -92,14 +92,17 @@ export interface SandboxExports {
 // ---------- Durable Objects of apps (AppHost, app-host.ts) ----------
 
 /** Per object (one AppHost each, with its own SQLite database): over `soft`
- *  only GET and HEAD reach it and its crons pause (data can still be
- *  deleted with a script); over `hard` nothing does. `objects`: objects
- *  per company besides each app's App "main" (free: none). Cloudflare's own
- *  limit for one Durable Object is 10 GB; each AppHost holds exactly one
- *  facet. */
+ *  nothing that grows the database works (requests other than GET and HEAD
+ *  get a 507, crons and alarms pause, writes from any handler throw; data
+ *  can still be deleted, also with a script); over `hard` no request
+ *  reaches it. `objects`: objects per company besides each app's App
+ *  "main" (free: none). `total`: all the company's objects together (by
+ *  their last size reports): past it, only deleting works and no new
+ *  objects are made. Cloudflare's own limit for one Durable Object is
+ *  10 GB; each AppHost holds exactly one facet. */
 export const APP_OBJECT_LIMITS = {
-  free: { soft: 10 * 1024 * 1024, hard: 12 * 1024 * 1024, objects: 0 },
-  paid: { soft: 9.5 * 1024 * 1024 * 1024, hard: 10 * 1024 * 1024 * 1024, objects: 10_000 }
+  free: { soft: 10 * 1024 * 1024, hard: 12 * 1024 * 1024, objects: 0, total: 10 * 1024 * 1024 },
+  paid: { soft: 9.5 * 1024 * 1024 * 1024, hard: 10 * 1024 * 1024 * 1024, objects: 10_000, total: 50 * 1024 * 1024 * 1024 }
 } as const;
 
 /** The object visitors' requests go to: class App, name "main". */
@@ -150,6 +153,9 @@ export interface HostSpec extends HostRef {
   capture?: boolean;
   /** Internal operations (scripts, crons, queries): never shed */
   internal?: boolean;
+  /** "full": the company's objects are over their total (only deleting
+   *  works); the AppHost adds "ro" for objects that are read-only */
+  mode?: "" | "full";
 }
 
 export const HOST_SPEC_HEADER = "x-openpolsia-host";
@@ -230,6 +236,8 @@ export interface AppRecord {
   tier: Tier;
   /** Today's APP_DAILY_REQUESTS of the company are used up */
   overLimit: boolean;
+  /** The company's Durable Objects are over their total size */
+  full?: boolean;
   version: RecordVersion | null;
   /** A hash of everything above: the edge asks "still this?" with it */
   stamp: string;
@@ -298,6 +306,7 @@ export function adjustHeaders(res: Response, set: Record<string, string> = {}): 
   headers.delete(SIGNUP_HEADER);
   headers.delete(LOG_HEADER);
   headers.delete(EXC_HEADER);
+  headers.delete("x-openpolsia-busy");
   headers.delete("set-cookie");
   for (const c of cookies) if (!/;\s*domain\s*=/i.test(c)) headers.append("set-cookie", c);
   for (const [k, v] of Object.entries(set)) headers.set(k, v);

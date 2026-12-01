@@ -35,6 +35,22 @@ export class App extends DurableObject {
       sql.exec("INSERT INTO items (body, data) VALUES (?, randomblob(16))", "item");
       await this.ctx.storage.put("last", { at: new Date(), n: sql.exec("SELECT COUNT(*) AS n FROM items").one().n });
     }
+    if (new URL(request.url).pathname === "/seed") {
+      // A rowid table with gaps, foreign keys to a later table, typed values
+      sql.exec("CREATE TABLE IF NOT EXISTS tags (label TEXT)");
+      for (let i = 0; i < 6; i++) sql.exec("INSERT INTO tags (label) VALUES (?)", "t" + i);
+      sql.exec("DELETE FROM tags WHERE rowid IN (2, 4)");
+      sql.exec("CREATE TABLE IF NOT EXISTS z_lists (id INTEGER PRIMARY KEY, name TEXT)");
+      sql.exec("CREATE TABLE IF NOT EXISTS a_items (id INTEGER PRIMARY KEY, list INTEGER NOT NULL REFERENCES z_lists(id))");
+      sql.exec("INSERT INTO z_lists VALUES (1, 'x'), (2, 'y')");
+      sql.exec("INSERT INTO a_items VALUES (1, 2), (2, 1)");
+      await this.ctx.storage.put({ typed: new Uint16Array([1, 65535]), map: new Map([["k", new Set([1])]]), re: /a+/g, big: 5n, neg: -0 });
+      return new Response("seeded");
+    }
+    if (new URL(request.url).pathname === "/types") {
+      const t = await this.ctx.storage.get("typed"), m = await this.ctx.storage.get("map"), re = await this.ctx.storage.get("re");
+      return Response.json({ typed: t instanceof Uint16Array && t[1] === 65535, map: m instanceof Map && m.get("k") instanceof Set, re: re instanceof RegExp && re.flags === "g", big: (await this.ctx.storage.get("big")) === 5n, neg: Object.is(await this.ctx.storage.get("neg"), -0), rowids: sql.exec("SELECT rowid AS r FROM tags ORDER BY rowid").toArray().map((r) => r.r) });
+    }
     const last = await this.ctx.storage.get("last");
     return Response.json({ n: sql.exec("SELECT COUNT(*) AS n FROM items").one().n, last: last ? last.n : null, date: last ? last.at instanceof Date : null });
   }
@@ -185,10 +201,23 @@ export class EdgeDevDO extends DurableObject<Env> {
       const v = apps.version(a.production_version);
       const seeded = [];
       for (let i = 0; i < 3; i++) seeded.push(await (await apps.legacyFetch(a, "production", v, new Request("https://legacy/add", { method: "POST" }))).text());
+      seeded.push(await (await apps.legacyFetch(a, "production", v, new Request("https://legacy/seed"))).text());
       const moved = await this.apps.moveLater("legacy", "production", true);
       const q = await this.apps.queryDb({ name: "legacy", env: "production", sql: "SELECT COUNT(*) AS n FROM items" });
       const after = await (await this.apps.serve("legacy", "production", new Request("https://legacy/kv"))).response.text();
-      return Response.json({ deployed: dep.error || "ok", seeded, moved, rows: q.rows, after, log: this.apps.moveLog(3) });
+      const types = await (await this.apps.serve("legacy", "production", new Request("https://legacy/types"))).response.text();
+      // Back to the old facet, then out again
+      const backOut = this.apps.moveBack("legacy", "production");
+      const back = "error" in backOut ? backOut : await backOut;
+      const typesBack = await (await this.apps.serve("legacy", "production", new Request("https://legacy/types"))).response.text();
+      const again = await this.apps.moveLater("legacy", "production", true);
+      // The write guard in the facet: the company "full", a write refused, a read fine
+      this.apps.noteObjectSize("legacy", "production", "App", "main", 60 * 1024 ** 3);
+      const fullWrite = (await this.apps.serve("legacy", "production", new Request("https://legacy/", { method: "POST" }))).response.status;
+      const fullRead = (await this.apps.serve("legacy", "production", new Request("https://legacy/types"))).response.status;
+      this.apps.noteObjectSize("legacy", "production", "App", "main", 16384);
+      const okWrite = (await this.apps.serve("legacy", "production", new Request("https://legacy/", { method: "POST" }))).response.status;
+      return Response.json({ deployed: dep.error || "ok", seeded, moved, rows: q.rows, after, types, back, typesBack, again, fullWrite, fullRead, okWrite, log: this.apps.moveLog(4) });
     }
     if (url.pathname === "/reports") {
       this.apps.flushLogs();

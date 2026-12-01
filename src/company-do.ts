@@ -225,8 +225,8 @@ export class CompanyDO extends DurableObject<Env> {
   }
 
   /** The current spec of an object, for its alarm (null: do nothing). */
-  async appHostSpec(app: string, env: AppEnv, cls: string, name: string, incarnation: string): Promise<HostSpec | null> {
-    if (!this.hasApps()) return null;
+  async appHostSpec(app: string, env: AppEnv, cls: string, name: string, incarnation: string): Promise<{ spec: HostSpec } | { wait: string } | { gone: string }> {
+    if (!this.hasApps()) return { gone: "This company has no apps." };
     await this.ensureInit();
     return this.apps.hostSpec(String(app), this.envOf(env), String(cls), String(name), String(incarnation));
   }
@@ -572,6 +572,13 @@ export class CompanyDO extends DurableObject<Env> {
     }
     if (url.pathname === "/apps/move-databases" && request.method === "GET") {
       return Response.json({ log: this.apps.moveLog(50) });
+    }
+    // Admin: back to the old facet kept after a move (within its 7 days)
+    if (url.pathname === "/apps/move-back" && request.method === "POST") {
+      const b = await request.json<{ app?: string; env?: string }>().catch(() => ({}) as { app?: string; env?: string });
+      const out = this.apps.moveBack(String(b.app || ""), b.env === "preview" ? "preview" : "production");
+      const result = "error" in out ? out : await out;
+      return Response.json(result, { status: (result as any).error ? 400 : 200 });
     }
     // Admin kill switch (internal: the admin API calls it, the owner proxy blocks /apps/)
     const appToggle = url.pathname.match(/^\/apps\/([^/]+)\/(disable|enable)$/);
@@ -1560,6 +1567,12 @@ export class CompanyDO extends DurableObject<Env> {
     // are app log lines
     this.flushAnalytics();
     this.apps.flushLogs();
+    // Old app database facets past their days after a move (app-db-move.ts)
+    try {
+      this.apps.sweepRetiredFacets();
+    } catch (e) {
+      console.error("retired facets sweep failed", String(e).slice(0, 200));
+    }
     // The crons of worker apps that are due run beside the task (and ones
     // that come due while it runs, on time); then the alarm is set for
     // whichever is next, a task or a cron (app-crons.ts)

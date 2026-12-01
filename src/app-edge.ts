@@ -406,7 +406,7 @@ export class AppEdge {
     // A class App: its object "main" answers, on its AppHost (app-host.ts)
     if (v.database) {
       if (!host) throw new NotTheApp("This app's object isn't set up.");
-      const spec: HostSpec = { companyId, app, key: host.key, env: appEnv, incarnation: host.incarnation, cls: MAIN_CLASS, name: MAIN_OBJECT, versionId: v.id, loaderId: v.loaderId, tier: rec.tier, classes: host.classes };
+      const spec: HostSpec = { companyId, app, key: host.key, env: appEnv, incarnation: host.incarnation, cls: MAIN_CLASS, name: MAIN_OBJECT, versionId: v.id, loaderId: v.loaderId, tier: rec.tier, classes: host.classes, mode: rec.full ? "full" : "" };
       try {
         return await hostStub(env, spec, MAIN_CLASS, MAIN_OBJECT).fetch(withSpec(request, spec));
       } catch (e) {
@@ -433,7 +433,7 @@ export class AppEdge {
     const reload = this.reloads.get(base);
     const id = reload ? `${base}:reload${reload.n}` : base;
     // Durable Object classes it exports: env.OBJECTS (their AppHosts)
-    const objects = host && host.classes.length ? { companyId, app, key: host.key, env: appEnv, incarnation: host.incarnation, versionId: v.id, loaderId: v.loaderId, tier: rec.tier, classes: host.classes } : undefined;
+    const objects = host && host.classes.length ? { companyId, app, key: host.key, env: appEnv, incarnation: host.incarnation, versionId: v.id, loaderId: v.loaderId, tier: rec.tier, classes: host.classes, mode: rec.full ? ("full" as const) : ("" as const) } : undefined;
     const worker = env.LOADER.get(id, () => withBindings(code, sandboxBindings((ctx as any).exports, !!env.FILES, { companyId, app, env: appEnv, tier: rec.tier }, objects)));
     try {
       return await worker.getEntrypoint(null, { limits: { ...APP_LIMITS } }).fetch(request);

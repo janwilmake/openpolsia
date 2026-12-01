@@ -500,21 +500,34 @@ async function __scriptOp(ctx, env, op, request) {
 export const EXPORT_OP = "export";
 export const IMPORT_OP = "import";
 export const COUNTS_OP = "counts";
+export const CHECKSUM_OP = "checksum";
 
 /**
- * Inside the facet (class App wrapper):
+ * Inside the facet (the object wrapper):
  * - "export" {}: the database's objects (sqlite_master: tables, indexes,
  *   views, triggers; not sqlite_* or the runtime's _cf_* tables; restore
- *   points included), each table's stored columns and row count,
- *   sqlite_sequence, and how many keys the key-value API holds.
- *   {table, offset}: up to ~256 KB of that table's rows from offset (blobs
- *   as {"$b64"}), and the next offset or null. {kv: true, after}: up to 128
- *   key-value pairs after a key (values tagged so they survive JSON).
+ *   points included), each table's row count and the tables it references
+ *   (foreign keys), sqlite_sequence, and how many key-value pairs there are.
+ *   {table, offset}: up to ~256 KB of that table's rows in rowid (or
+ *   primary key) order, with the hidden rowid of a rowid table (so gaps and
+ *   references to it survive), blobs as {"$b64"}; the next offset or null.
+ *   {kv: true, after}: up to 128 key-value pairs after a key, each value
+ *   with its type (__encValue): Date, Map, Set, RegExp, BigInt, typed
+ *   arrays by kind, ArrayBuffer, DataView, NaN/Infinity/-0, undefined, and
+ *   nested arrays and objects. Anything else (an Error, a class instance,
+ *   a circular value, a sparse array) refuses the move with its key.
  * - "import" {phase: "begin", objects}: everything here is deleted, then the
- *   tables are created. {phase: "rows", table, columns, rows}, {phase:
- *   "kv", entries}, {phase: "end", objects, seq}: indexes, views and
- *   triggers last, then sqlite_sequence.
- * - "counts": row counts per table and the number of keys (to verify a copy).
+ *   tables are created (in the order given: referenced tables first).
+ *   {phase: "rows", table, columns, rows} in one transaction with foreign
+ *   keys deferred; {phase: "kv", entries}; {phase: "end", objects, seq}:
+ *   indexes, views and triggers last, sqlite_sequence, then PRAGMA
+ *   foreign_key_check (a violation fails the move).
+ * - "counts": row counts per table and the number of keys.
+ * - "checksum": per table its row count and a SHA-256 over its rows in
+ *   rowid (or primary key) order, each row's cells encoded as for the copy
+ *   (with the rowid); and the same over the key-value pairs. Both sides
+ *   compute it; a move switches only when they are equal.
+ * While a move or script operation runs, the write guard is off for it.
  */
 const MOVE_OPS_JS = `function __objects(sql) {
   return sql.exec("SELECT type, name, tbl_name, sql FROM sqlite_master WHERE sql IS NOT NULL AND substr(name, 1, 7) != 'sqlite_' AND substr(name, 1, 4) != '_cf_' ORDER BY CASE type WHEN 'table' THEN 0 WHEN 'index' THEN 1 WHEN 'view' THEN 2 ELSE 3 END, rowid").toArray();
@@ -531,39 +544,81 @@ function __unb64(s) {
   for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
   return out.buffer;
 }
+function __viewBytes(v) {
+  return v.buffer.slice(v.byteOffset, v.byteOffset + v.byteLength);
+}
 function __encCell(v) {
   if (v instanceof ArrayBuffer) return { $b64: __b64(v) };
-  if (ArrayBuffer.isView(v)) return { $b64: __b64(v.buffer.slice(v.byteOffset, v.byteOffset + v.byteLength)) };
+  if (ArrayBuffer.isView(v)) return { $b64: __b64(__viewBytes(v)) };
   return v;
 }
 function __decCell(v) {
   return v && typeof v === "object" && typeof v.$b64 === "string" ? __unb64(v.$b64) : v;
 }
-function __encValue(v) {
+const __TYPED = ["Int8Array", "Uint8Array", "Uint8ClampedArray", "Int16Array", "Uint16Array", "Int32Array", "Uint32Array", "Float32Array", "Float64Array", "BigInt64Array", "BigUint64Array"];
+function __kind(v) {
+  try { return (v && v.constructor && v.constructor.name) || Object.prototype.toString.call(v); } catch (e) { return "object"; }
+}
+/** A stored value with its type, for JSON; throws for what can't be moved. */
+function __encValue(v, seen) {
   if (v === null || typeof v === "string" || typeof v === "boolean") return v;
-  if (typeof v === "number") return Number.isFinite(v) ? v : { $n: String(v) };
+  if (typeof v === "number") return Number.isFinite(v) && !Object.is(v, -0) ? v : { $n: Object.is(v, -0) ? "-0" : String(v) };
   if (v === undefined) return { $u: 1 };
   if (typeof v === "bigint") return { $big: v.toString() };
-  if (v instanceof Date) return { $d: v.toISOString() };
-  if (v instanceof ArrayBuffer || ArrayBuffer.isView(v)) return __encCell(v);
-  if (Array.isArray(v)) return v.map(__encValue);
-  if (Object.getPrototypeOf(v) === Object.prototype || Object.getPrototypeOf(v) === null) {
-    const o = {};
-    for (const k of Object.keys(v)) o[k] = __encValue(v[k]);
-    return { $o: o };
+  if (typeof v !== "object") throw new Error("a value of type " + typeof v);
+  seen = seen || new Set();
+  if (seen.has(v)) throw new Error("a value that refers to itself");
+  seen.add(v);
+  try {
+    if (v instanceof Date) return { $d: isNaN(v.getTime()) ? null : v.toISOString() };
+    if (v instanceof ArrayBuffer) return { $ab: __b64(v) };
+    if (v instanceof DataView) return { $dv: __b64(__viewBytes(v)) };
+    if (ArrayBuffer.isView(v)) {
+      const k = __kind(v);
+      if (!__TYPED.includes(k)) throw new Error("a " + k);
+      return { $ta: k, b: __b64(__viewBytes(v)) };
+    }
+    if (v instanceof Map) return { $map: [...v].map(([k, x]) => [__encValue(k, seen), __encValue(x, seen)]) };
+    if (v instanceof Set) return { $set: [...v].map((x) => __encValue(x, seen)) };
+    if (v instanceof RegExp) return { $re: v.source, f: v.flags };
+    if (Array.isArray(v)) {
+      if (Object.keys(v).length !== v.length) throw new Error("an array with holes or extra properties");
+      return { $a: v.map((x) => __encValue(x, seen)) };
+    }
+    const proto = Object.getPrototypeOf(v);
+    if (proto === Object.prototype || proto === null) {
+      const o = {};
+      for (const k of Object.keys(v)) o[k] = __encValue(v[k], seen);
+      return proto === null ? { $o: o, np: 1 } : { $o: o };
+    }
+    throw new Error("a " + __kind(v));
+  } finally {
+    seen.delete(v);
   }
-  throw new Error("MOVE: a stored value of this kind can't be moved (" + (v && v.constructor && v.constructor.name) + ").");
 }
 function __decValue(v) {
   if (v === null || typeof v !== "object") return v;
-  if (Array.isArray(v)) return v.map(__decValue);
-  if ("$b64" in v) return __unb64(v.$b64);
-  if ("$n" in v) return Number(v.$n);
+  if ("$n" in v) return v.$n === "-0" ? -0 : Number(v.$n);
   if ("$u" in v) return undefined;
   if ("$big" in v) return BigInt(v.$big);
-  if ("$d" in v) return new Date(v.$d);
-  if ("$o" in v) { const o = {}; for (const k of Object.keys(v.$o)) o[k] = __decValue(v.$o[k]); return o; }
-  return v;
+  if ("$d" in v) return new Date(v.$d === null ? NaN : v.$d);
+  if ("$ab" in v) return __unb64(v.$ab);
+  if ("$dv" in v) return new DataView(__unb64(v.$dv));
+  if ("$ta" in v) {
+    const C = globalThis[v.$ta];
+    if (!__TYPED.includes(v.$ta) || typeof C !== "function") throw new Error("unknown array kind " + v.$ta);
+    return new C(__unb64(v.b));
+  }
+  if ("$map" in v) return new Map(v.$map.map(([k, x]) => [__decValue(k), __decValue(x)]));
+  if ("$set" in v) return new Set(v.$set.map(__decValue));
+  if ("$re" in v) return new RegExp(v.$re, v.f);
+  if ("$a" in v) return v.$a.map(__decValue);
+  if ("$o" in v) {
+    const o = v.np ? Object.create(null) : {};
+    for (const k of Object.keys(v.$o)) o[k] = __decValue(v.$o[k]);
+    return o;
+  }
+  throw new Error("an unknown stored value");
 }
 async function __kvCount(storage) {
   if (typeof storage.list !== "function") return 0;
@@ -575,10 +630,69 @@ async function __kvCount(storage) {
     for (const k of page.keys()) after = k;
   }
 }
+function __tables(sql) {
+  return __objects(sql).filter((o) => o.type === "table" && !/^\\s*CREATE\\s+VIRTUAL/i.test(o.sql));
+}
 function __counts(sql) {
   const out = {};
-  for (const o of __objects(sql)) if (o.type === "table" && !/^\\s*CREATE\\s+VIRTUAL/i.test(o.sql)) out[o.name] = __count(sql, o.name);
+  for (const o of __tables(sql)) out[o.name] = __count(sql, o.name);
   return out;
+}
+/** How a table's rows are read in a stable order, and whether its hidden
+ *  rowid is copied too (a rowid table without an INTEGER PRIMARY KEY). */
+function __orderOf(sql, table, sqlText) {
+  const info = sql.exec("PRAGMA table_info(" + __q(table) + ")").toArray();
+  const pk = info.filter((c) => Number(c.pk) > 0).sort((a, b) => Number(a.pk) - Number(b.pk));
+  if (/\\bWITHOUT\\s+ROWID\\b/i.test(sqlText || "")) {
+    const cols = pk.length ? pk.map((c) => __q(c.name)) : info.map((c) => __q(c.name));
+    return { rowid: null, order: " ORDER BY " + cols.join(", ") };
+  }
+  if (pk.length === 1 && String(pk[0].type || "").trim().toUpperCase() === "INTEGER") return { rowid: null, order: " ORDER BY " + __q(pk[0].name) };
+  const names = new Set(info.map((c) => String(c.name).toLowerCase()));
+  const rowid = ["rowid", "_rowid_", "oid"].find((n) => !names.has(n)) || null;
+  return { rowid, order: rowid ? " ORDER BY " + rowid : " ORDER BY " + info.map((c) => __q(c.name)).join(", ") };
+}
+function __page(sql, table, sqlText, offset, limit) {
+  const cols = __columns(sql, table);
+  const o = __orderOf(sql, table, sqlText);
+  const select = (o.rowid ? [o.rowid + " AS __openpolsia_rowid"] : []).concat(cols.length ? cols.map(__q) : ["*"]).join(", ");
+  const cur = sql.exec("SELECT " + select + " FROM " + __q(table) + o.order + " LIMIT " + limit + " OFFSET " + offset);
+  const names = (o.rowid ? [o.rowid] : []).concat(cols);
+  const keys = (o.rowid ? ["__openpolsia_rowid"] : []).concat(cols);
+  return { names, rows: cur, keys };
+}
+async function __sha(text) {
+  const d = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text));
+  return [...new Uint8Array(d)].map((b) => b.toString(16).padStart(2, "0")).join("");
+}
+async function __checksum(storage) {
+  const sql = storage.sql;
+  const tables = {};
+  for (const t of __tables(sql).sort((a, b) => (a.name < b.name ? -1 : 1))) {
+    let h = "", n = 0;
+    for (let offset = 0; ; offset += 500) {
+      const p = __page(sql, t.name, t.sql, offset, 500);
+      const rows = [];
+      for (const row of p.rows) rows.push(p.keys.map((k) => __encCell(row[k])));
+      if (!rows.length) break;
+      n += rows.length;
+      h = await __sha(h + "\\n" + JSON.stringify(rows));
+      if (rows.length < 500) break;
+    }
+    tables[t.name] = { rows: n, sha: h };
+  }
+  let kh = "", kn = 0, after;
+  if (typeof storage.list === "function") {
+    for (;;) {
+      const page = await storage.list(after === undefined ? { limit: 500 } : { startAfter: after, limit: 500 });
+      if (!page.size) break;
+      const entries = [];
+      for (const [k, v] of page) { entries.push([k, __encValue(v)]); after = k; }
+      kn += entries.length;
+      kh = await __sha(kh + "\\n" + JSON.stringify(entries));
+    }
+  }
+  return { tables, kv: { n: kn, sha: kh } };
 }
 async function __moveOp(ctx, op, request) {
   let body = {};
@@ -586,52 +700,70 @@ async function __moveOp(ctx, op, request) {
   const sql = ctx.storage.sql;
   try {
     if (op === "${COUNTS_OP}") return json({ counts: __counts(sql), kv: await __kvCount(ctx.storage) });
+    if (op === "${CHECKSUM_OP}") return json(await __checksum(ctx.storage));
     if (op === "${EXPORT_OP}") {
       if (body.kv) {
         const page = await ctx.storage.list(body.after === undefined || body.after === null ? { limit: 128 } : { startAfter: String(body.after), limit: 128 });
         const entries = [];
         let last = null;
-        for (const [k, v] of page) { entries.push([k, __encValue(v)]); last = k; }
+        for (const [k, v] of page) {
+          try { entries.push([k, __encValue(v)]); } catch (e) { throw new Error("MOVE: the stored value of key " + JSON.stringify(k).slice(0, 100) + " can't be moved: " + e.message + "."); }
+          last = k;
+        }
         return json({ entries, next: page.size === 128 ? last : null });
       }
       if (typeof body.table === "string") {
-        const cols = __columns(sql, body.table);
+        const t = __objects(sql).find((o) => o.type === "table" && o.name === body.table);
+        if (!t) throw new Error("MOVE: no table " + body.table);
         const offset = Math.max(0, Number(body.offset) || 0);
-        const cur = sql.exec("SELECT " + (cols.length ? cols.map(__q).join(", ") : "*") + " FROM " + __q(body.table) + " LIMIT 1000 OFFSET " + offset);
+        const p = __page(sql, t.name, t.sql, offset, 1000);
         const rows = [];
         let bytes = 0, more = false;
-        for (const row of cur) {
-          const r = cols.map((c) => __encCell(row[c]));
+        for (const row of p.rows) {
+          const r = p.keys.map((k) => __encCell(row[k]));
           bytes += JSON.stringify(r).length;
           rows.push(r);
           if (bytes > 262144) { more = true; break; }
         }
         if (rows.length === 1000) more = true;
-        return json({ columns: cols, rows, next: more ? offset + rows.length : null });
+        return json({ columns: p.names, rows, next: more ? offset + rows.length : null });
       }
       const objects = __objects(sql);
       for (const o of objects) if (/^\\s*CREATE\\s+VIRTUAL/i.test(o.sql)) throw new Error("MOVE: this database has a virtual table (full-text search), which can't be copied.");
+      const deps = {};
+      for (const o of objects) {
+        if (o.type !== "table") continue;
+        try { deps[o.name] = [...new Set(sql.exec("PRAGMA foreign_key_list(" + __q(o.name) + ")").toArray().map((f) => String(f.table)))]; } catch (e) { deps[o.name] = []; }
+      }
       let seq = [];
       try { if (__exists(sql, "sqlite_sequence")) seq = sql.exec("SELECT name, seq FROM sqlite_sequence").toArray(); } catch (e) {}
       let size = 0;
       try { size = sql.databaseSize; } catch (e) {}
-      return json({ objects, counts: __counts(sql), seq, kv: await __kvCount(ctx.storage), bytes: size });
+      return json({ objects, deps, counts: __counts(sql), seq, kv: await __kvCount(ctx.storage), bytes: size });
     }
     if (op === "${IMPORT_OP}") {
       if (body.phase === "begin") {
         if (typeof ctx.storage.deleteAll === "function") await ctx.storage.deleteAll();
-        for (const o of __objects(sql).reverse()) {
-          const kind = o.type === "table" ? "TABLE" : o.type === "index" ? "INDEX" : o.type === "view" ? "VIEW" : "TRIGGER";
-          try { sql.exec("DROP " + kind + " IF EXISTS " + __q(o.name)); } catch (e) {}
-        }
+        // Whatever is left, dropped in one transaction (foreign keys
+        // checked at its end, when nothing refers to anything anymore)
+        ctx.storage.transactionSync(() => {
+          try { sql.exec("PRAGMA defer_foreign_keys = ON"); } catch (e) {}
+          for (const o of __objects(sql).reverse()) {
+            const kind = o.type === "table" ? "TABLE" : o.type === "index" ? "INDEX" : o.type === "view" ? "VIEW" : "TRIGGER";
+            try { sql.exec("DROP " + kind + " IF EXISTS " + __q(o.name)); } catch (e) {}
+          }
+        });
         for (const o of body.objects || []) if (o.type === "table") sql.exec(o.sql);
         return json({ ok: true });
       }
       if (body.phase === "rows") {
         const cols = (body.columns || []).map(String);
         if (!cols.length || !Array.isArray(body.rows) || !body.rows.length) return json({ ok: true, rows: 0 });
-        const q = "INSERT INTO " + __q(body.table) + " (" + cols.map(__q).join(", ") + ") VALUES (" + cols.map(() => "?").join(", ") + ")";
-        ctx.storage.transactionSync(() => { for (const r of body.rows) sql.exec(q, ...r.map(__decCell)); });
+        const q = "INSERT INTO " + __q(body.table) + " (" + cols.map((c) => (/^(rowid|_rowid_|oid)$/i.test(c) && !__columns(sql, body.table).includes(c) ? c : __q(c))).join(", ") + ") VALUES (" + cols.map(() => "?").join(", ") + ")";
+        ctx.storage.transactionSync(() => {
+          try { sql.exec("PRAGMA defer_foreign_keys = ON"); } catch (e) {}
+          for (const r of body.rows) sql.exec(q, ...r.map(__decCell));
+        });
         return json({ ok: true, rows: body.rows.length });
       }
       if (body.phase === "kv") {
@@ -648,7 +780,11 @@ async function __moveOp(ctx, op, request) {
             for (const s of body.seq || []) sql.exec("INSERT INTO sqlite_sequence (name, seq) VALUES (?, ?)", s.name, s.seq);
           }
         } catch (e) {}
-        return json({ ok: true, counts: __counts(sql), kv: await __kvCount(ctx.storage) });
+        let bad = [];
+        let fkCheck = "ok";
+        try { bad = sql.exec("PRAGMA foreign_key_check").toArray(); } catch (e) { fkCheck = "unavailable: " + String((e && e.message) || e).slice(0, 100); }
+        if (bad.length) throw new Error("MOVE: foreign keys don't hold in the copy: " + bad.slice(0, 3).map((b) => b.table + " row " + b.rowid + " -> " + b.parent).join("; "));
+        return json({ ok: true, fkCheck, counts: __counts(sql), kv: await __kvCount(ctx.storage) });
       }
     }
     throw new Error("Unknown move operation.");
@@ -665,6 +801,10 @@ export const OBJECT_HEADER = "x-openpolsia-object";
 /** The header with which env.OBJECTS' stub says which object a fetch is for
  *  (AppObjects.fetch, app-host.ts); never reaches the object. */
 export const OBJECT_TARGET_HEADER = "x-openpolsia-object-target";
+/** How the AppHost lets an object write now: "" (normally), "full" (the
+ *  company's objects are over their total: only deleting data), "ro"
+ *  (read-only: an object besides App "main" on the free plan). */
+export const OBJECT_MODE_HEADER = "x-openpolsia-mode";
 
 /** Method names an app's object can't be called by through env.OBJECTS
  *  (runtime handlers, OpenPolsia's own). */
@@ -725,9 +865,36 @@ function __envOf(env) {
   }
   return out;
 }
-function __patchAlarms(ctx, env, self) {
+/** What a SQL statement does to the database's size: "grow", "shrink" or
+ *  nothing (a read). A look at its first word, as far as possible. */
+function __writeKind(q, exists) {
+  const s = String(q || "").replace(/^(\\s|--[^\\n]*(\\n|$)|\\/\\*[\\s\\S]*?\\*\\/)+/, "");
+  const m = s.match(/^([A-Za-z]+)/);
+  const w = m ? m[1].toUpperCase() : "";
+  if (w === "CREATE") {
+    // CREATE ... IF NOT EXISTS of something that exists changes nothing
+    const c = s.match(/^CREATE\\s+(?:TEMP(?:ORARY)?\\s+)?(?:UNIQUE\\s+)?(?:TABLE|INDEX|VIEW|TRIGGER)\\s+IF\\s+NOT\\s+EXISTS\\s+(?:"([^"]+)"|\\[([^\\]]+)\\]|\`([^\`]+)\`|([A-Za-z0-9_$]+))/i);
+    if (c && exists && exists(c[1] || c[2] || c[3] || c[4])) return null;
+    return "grow";
+  }
+  if (w === "INSERT" || w === "REPLACE" || w === "UPDATE" || w === "ALTER") return "grow";
+  if (w === "DELETE" || w === "DROP") return "shrink";
+  if (w === "WITH") return /\\b(INSERT|REPLACE|UPDATE)\\b/i.test(s) ? "grow" : /\\bDELETE\\b/i.test(s) ? "shrink" : null;
+  return null;
+}
+/** Writes the object may not make now: none in read-only mode, nothing
+ *  that grows the database over its soft limit or while the company is
+ *  full (deleting always works). For every way in: requests, GET handlers,
+ *  RPC methods, alarms, WebSocket handlers. OpenPolsia's own operations
+ *  (scripts, moves) aren't guarded. */
+function __guard(self, ctx, kind) {
+  if (!kind || self.bypass > 0) return;
+  if (self.mode === "ro") throw new Error("This object is read-only now: on the free plan, Durable Objects besides the app's main one can only be read.");
+  if (kind === "grow" && (self.mode === "full" || __sizeOf(ctx) > LIMIT)) throw new Error("This app's database is full: only deleting data works now.");
+}
+function __patchStorage(ctx, env, self) {
   // The runtime's DurableObject wants the real ctx (a Proxy fails its
-  // check), so its storage's alarm methods are replaced in place
+  // check), so its storage's methods are replaced in place
   const binding = env && env.__OBJECTS;
   const alarm = (op, time) => {
     if (!binding) return Promise.reject(new Error("Alarms aren't available here."));
@@ -741,13 +908,33 @@ function __patchAlarms(ctx, env, self) {
   };
   const s = ctx && ctx.storage;
   if (!s) return;
-  const put = (k, f) => {
-    try { s[k] = f; } catch (e) {}
-    if (s[k] !== f) { try { Object.defineProperty(s, k, { value: f, configurable: true, writable: true }); } catch (e) {} }
+  const put = (obj, k, f) => {
+    try { obj[k] = f; } catch (e) {}
+    if (obj[k] !== f) { try { Object.defineProperty(obj, k, { value: f, configurable: true, writable: true }); } catch (e) {} }
   };
-  put("setAlarm", (time) => alarm("set", time));
-  put("getAlarm", () => alarm("get"));
-  put("deleteAlarm", () => alarm("delete"));
+  put(s, "setAlarm", (time) => alarm("set", time));
+  put(s, "getAlarm", () => alarm("get"));
+  put(s, "deleteAlarm", () => alarm("delete"));
+  // The write guard (__guard), on SQL and the key-value API
+  const sql = s.sql;
+  if (sql && typeof sql.exec === "function") {
+    const exec = sql.exec.bind(sql);
+    const exists = (name) => { try { return exec("SELECT 1 FROM sqlite_master WHERE name = ?", name).toArray().length > 0; } catch (e) { return false; } };
+    put(sql, "exec", (q, ...b) => { __guard(self, ctx, __writeKind(q, exists)); return exec(q, ...b); });
+  }
+  if (typeof s.put === "function") {
+    const kvPut = s.put.bind(s);
+    put(s, "put", (...a) => { try { __guard(self, ctx, "grow"); } catch (e) { return Promise.reject(e); } return kvPut(...a); });
+  }
+  if (typeof s.delete === "function") {
+    const kvDelete = s.delete.bind(s);
+    put(s, "delete", (...a) => { try { __guard(self, ctx, "shrink"); } catch (e) { return Promise.reject(e); } return kvDelete(...a); });
+  }
+}
+/** Run OpenPolsia's own operation without the write guard. */
+async function __unguarded(self, fn) {
+  self.bypass++;
+  try { return await fn(); } finally { self.bypass--; }
 }
 function __sizeOf(ctx) {
   try { return ctx.storage.sql.databaseSize; } catch (e) { return -1; }
@@ -756,8 +943,8 @@ function __wrapObject(Base, cls) {
   if (typeof Base !== "function") return Base;
   return class extends Base {
     constructor(ctx, env) {
-      const self = { cls, name: null, pending: null, env };
-      __patchAlarms(ctx, env, self);
+      const self = { cls, name: null, pending: null, env, mode: "", bypass: 0 };
+      __patchStorage(ctx, env, self);
       super(ctx, __envOf(env));
       this.__openpolsia = self;
     }
@@ -773,9 +960,12 @@ function __wrapObject(Base, cls) {
     }
     async fetch(request) {
       this.__openpolsiaIdentify(request.headers.get("${OBJECT_HEADER}"));
-      if (request.headers.has("${OBJECT_HEADER}")) {
+      const self = this.__openpolsia;
+      if (self) self.mode = request.headers.get("${OBJECT_MODE_HEADER}") || "";
+      if (request.headers.has("${OBJECT_HEADER}") || request.headers.has("${OBJECT_MODE_HEADER}")) {
         const h = new Headers(request.headers);
         h.delete("${OBJECT_HEADER}");
+        h.delete("${OBJECT_MODE_HEADER}");
         request = new Request(request, { headers: h });
       }
       let size = __sizeOf(this.ctx);
@@ -786,11 +976,11 @@ function __wrapObject(Base, cls) {
         return res;
       }
       // Moving the database to its AppHost (copy out, copy in, verify)
-      if (op === "${EXPORT_OP}" || op === "${IMPORT_OP}" || op === "${COUNTS_OP}") return __moveOp(this.ctx, op, request);
+      if (op === "${EXPORT_OP}" || op === "${IMPORT_OP}" || op === "${COUNTS_OP}" || op === "${CHECKSUM_OP}") return __unguarded(self, () => __moveOp(this.ctx, op, request));
       // App scripts and restores (runAppScript, restoreAppDb): also when the
       // database is full, so data can be deleted
       if (op === "${SCRIPT_OP}" || op === "${RESTORE_OP}") {
-        const res = await __scriptOp(this.ctx, this.env, op, request);
+        const res = await __unguarded(self, () => __scriptOp(this.ctx, this.env, op, request));
         res.headers.set("${DB_BYTES_HEADER}", String(__sizeOf(this.ctx)));
         return __attachLogs(res);
       }
@@ -818,8 +1008,9 @@ function __wrapObject(Base, cls) {
     }
     /** A method called through env.OBJECTS: its value, or its error as
      *  text, with the console lines so far and the database size. */
-    async __openpolsiaCall(method, args, name) {
+    async __openpolsiaCall(method, args, name, mode) {
       this.__openpolsiaIdentify(name);
+      if (this.__openpolsia) this.__openpolsia.mode = mode || "";
       const size = __sizeOf(this.ctx);
       if (typeof method !== "string" || method.startsWith("_") || __RESERVED.includes(method) || typeof this[method] !== "function") {
         return { error: "This object has no method " + JSON.stringify(String(method)).slice(0, 80) + " to call.", logs: __takeLogs(), bytes: size };
@@ -838,8 +1029,9 @@ function __wrapObject(Base, cls) {
     /** The AppHost's alarm, for this object's alarm(info). A full database
      *  pauses it (no retry); an error is returned (the AppHost throws, so
      *  Cloudflare retries). */
-    async __openpolsiaAlarm(info, name) {
+    async __openpolsiaAlarm(info, name, mode) {
       this.__openpolsiaIdentify(name);
+      if (this.__openpolsia) this.__openpolsia.mode = mode || "";
       if (__sizeOf(this.ctx) > LIMIT) return { ok: true, paused: "full", logs: __takeLogs() };
       if (typeof this.alarm !== "function") return { ok: true, none: true, logs: __takeLogs() };
       try {

@@ -1,31 +1,40 @@
 // Moving an app's database out of the company DO (phase 2 of the app
 // runtime). Until now a class App's database was a facet of the company DO;
 // now it is the facet of its own AppHost, App "main" (app-host.ts). Each app
-// environment is moved once (CompanyApps.moveDatabase in apps.ts), started
-// by its next request or deploy, or for a whole company from the admin API:
+// environment is moved once (CompanyApps.moveDatabase in apps.ts). For the
+// first rollout moves start only from the admin API (POST
+// /admin/api/company/:id/apps/move-databases); with APP_DB_MOVES_AUTO =
+// "true" they also start on an app's next request or deploy.
 //
-//   1. the app environment is marked "moving": visitors' GET and HEAD are
-//      still answered from the old facet, anything else gets a 503 ("being
-//      upgraded, try again in a minute"), crons, scripts and queries wait;
+//   1. the app environment is marked "moving": every visitor request (GET,
+//      HEAD and WebSocket upgrades too) gets a 503 with Retry-After, and
+//      crons, scripts and queries wait, so nothing can write while it is
+//      copied;
 //   2. the old facet is restarted (requests in flight end), then copied:
-//      its tables, indexes, views, triggers, restore points (_openpolsia_*),
-//      sqlite_sequence and the key-value API's pairs (copyDatabase below,
-//      through the wrapper's export/import operations, app-runtime.ts);
-//   3. verified: every table's row count and the number of keys must be the
-//      same on both sides;
-//   4. switched: the app's record says "host", so the edge sends requests
-//      to the AppHost; then the old facet is deleted.
+//      its tables (in foreign key order, rows in rowid or primary key order,
+//      with the hidden rowid of rowid tables), indexes, views, triggers,
+//      restore points (_openpolsia_*), sqlite_sequence and the key-value
+//      pairs with their types (copyDatabase below, through the wrapper's
+//      export/import operations, app-runtime.ts); foreign keys are checked
+//      in the copy;
+//   3. verified, still with traffic blocked: per table the row count and a
+//      SHA-256 over all its rows in order, and the same over the key-value
+//      pairs, computed in both the old and the new facet, must be equal;
+//   4. switched: the app's record says "host", so the edge sends requests to
+//      the AppHost. The old facet is kept, retired, for 7 days (the admin
+//      API can move the app back to it), then deleted by a sweep.
 // Any failure rolls back: the AppHost's copy is deleted, the app stays on
-// the old facet as before, and the move is tried again after 10 minutes
-// (or at once from the admin API). Every attempt is logged (app_db_move).
-// Not copied: an alarm the old facet set (facets can't set alarms) and
-// virtual tables (full-text search: the move is refused and the app stays).
+// the old facet as before. Retries back off (10 min, 20, 40) and stop after
+// 3 failures until an admin moves it. Every attempt is logged (app_db_move).
+// Refused (the app stays): virtual tables (full-text search), and stored
+// key-value values that can't be copied exactly (an Error, a class
+// instance, a value that refers to itself).
 
 /** One side of a move: send a move operation (EXPORT_OP, IMPORT_OP,
- *  COUNTS_OP) with a JSON body, get its JSON answer (an `error` field, or
- *  a thrown error, fails the move). */
+ *  COUNTS_OP, CHECKSUM_OP) with a JSON body, get its JSON answer (an
+ *  `error` field, or a thrown error, fails the move). */
 export interface MoveSide {
-  send(op: "export" | "import" | "counts", body: Record<string, unknown>): Promise<any>;
+  send(op: "export" | "import" | "counts" | "checksum", body: Record<string, unknown>): Promise<any>;
 }
 
 export interface MoveResult {
@@ -33,23 +42,54 @@ export interface MoveResult {
   rows: number;
   kv: number;
   bytes: number;
+  /** The verified checksum of the whole database (both sides) */
+  checksum: string;
+  /** PRAGMA foreign_key_check in the copy: "ok", or why it couldn't run */
+  fkCheck: string;
 }
 
-async function call(side: MoveSide, op: "export" | "import" | "counts", body: Record<string, unknown>, what: string): Promise<any> {
+async function call(side: MoveSide, op: "export" | "import" | "counts" | "checksum", body: Record<string, unknown>, what: string): Promise<any> {
   const out = await side.send(op, body);
   if (!out || typeof out !== "object") throw new Error(`${what}: no answer`);
   if (out.error) throw new Error(`${what}: ${String(out.error).slice(0, 500)}`);
   return out;
 }
 
+/** Tables with the ones they reference (foreign keys) first; a cycle keeps
+ *  the original order for what is left. */
+export function foreignKeyOrder(tables: string[], deps: Record<string, string[]>): string[] {
+  const out: string[] = [];
+  const left = new Set(tables);
+  while (left.size) {
+    const ready = [...left].filter((t) => !(deps[t] || []).some((p) => p !== t && left.has(p)));
+    const next = ready.length ? ready : [...left].slice(0, 1);
+    for (const t of tables) if (next.includes(t)) {
+      out.push(t);
+      left.delete(t);
+    }
+  }
+  return out;
+}
+
+/** The checksums of one side, as one comparable value. */
+function summary(c: any): { tables: Record<string, { rows: number; sha: string }>; kv: { n: number; sha: string } } {
+  return { tables: c?.tables || {}, kv: c?.kv || { n: 0, sha: "" } };
+}
+
 /** Copy one database from `src` (the old facet) to `dst` (the AppHost's
- *  facet), and verify it. Throws when anything differs. */
+ *  facet), and verify it: row counts and checksums of every table and of
+ *  the key-value pairs must be equal on both sides. Throws otherwise. */
 export async function copyDatabase(src: MoveSide, dst: MoveSide): Promise<MoveResult> {
   const meta = await call(src, "export", {}, "export");
-  const objects: { type: string; name: string; sql: string }[] = Array.isArray(meta.objects) ? meta.objects : [];
+  const all: { type: string; name: string; sql: string }[] = Array.isArray(meta.objects) ? meta.objects : [];
+  const order = foreignKeyOrder(
+    all.filter((o) => o.type === "table").map((o) => o.name),
+    meta.deps || {}
+  );
+  const tables = order.map((n) => all.find((o) => o.type === "table" && o.name === n)!);
+  const objects = [...tables, ...all.filter((o) => o.type !== "table")];
   await call(dst, "import", { phase: "begin", objects }, "import");
   let rows = 0;
-  const tables = objects.filter((o) => o.type === "table");
   for (const t of tables) {
     let offset: number | null = 0;
     for (let pages = 0; offset !== null; pages++) {
@@ -76,14 +116,25 @@ export async function copyDatabase(src: MoveSide, dst: MoveSide): Promise<MoveRe
     if (typeof page.next !== "string") break;
     after = page.next;
   }
-  await call(dst, "import", { phase: "end", objects, seq: meta.seq || [] }, "import");
-  // Verify: the same rows in every table, the same number of keys
-  const there = await call(dst, "counts", {}, "verify");
-  const want: Record<string, number> = meta.counts || {};
-  const have: Record<string, number> = there.counts || {};
-  for (const [name, n] of Object.entries(want)) {
-    if (Number(have[name]) !== Number(n)) throw new Error(`verify: table ${name} has ${have[name] ?? "no"} rows in the copy, ${n} in the original`);
+  const end = await call(dst, "import", { phase: "end", objects, seq: meta.seq || [] }, "import");
+  // Verify: the same rows, in the same order, with the same values, in
+  // every table; the same key-value pairs with the same types
+  const want = summary(await call(src, "checksum", {}, "checksum of the original"));
+  const have = summary(await call(dst, "checksum", {}, "checksum of the copy"));
+  for (const [name, w] of Object.entries(want.tables)) {
+    const h = have.tables[name];
+    if (!h) throw new Error(`verify: table ${name} is missing in the copy`);
+    if (h.rows !== w.rows) throw new Error(`verify: table ${name} has ${h.rows} rows in the copy, ${w.rows} in the original`);
+    if (h.sha !== w.sha) throw new Error(`verify: table ${name} differs from the original (checksum)`);
   }
-  if (Number(there.kv) !== Number(meta.kv || 0)) throw new Error(`verify: ${there.kv} key-value pairs in the copy, ${meta.kv} in the original`);
-  return { tables: tables.length, rows, kv, bytes: Number(meta.bytes) || 0 };
+  for (const name of Object.keys(have.tables)) if (!want.tables[name]) throw new Error(`verify: the copy has a table ${name} the original hasn't`);
+  if (have.kv.n !== want.kv.n) throw new Error(`verify: ${have.kv.n} key-value pairs in the copy, ${want.kv.n} in the original`);
+  if (have.kv.sha !== want.kv.sha) throw new Error("verify: the key-value pairs differ from the original (checksum)");
+  const checksum = JSON.stringify(want);
+  return { tables: tables.length, rows, kv, bytes: Number(meta.bytes) || 0, checksum: checksum.length > 64 ? await sha(checksum) : checksum, fkCheck: String(end.fkCheck || "ok") };
+}
+
+async function sha(text: string): Promise<string> {
+  const d = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text));
+  return [...new Uint8Array(d)].map((b) => b.toString(16).padStart(2, "0")).join("");
 }

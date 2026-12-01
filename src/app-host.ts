@@ -22,8 +22,11 @@
 // object it is for and which sandbox to run (HostSpec, app-serve.ts). The
 // first time, the AppHost registers with the company DO (appObjectRegister:
 // the object limits, APP_OBJECT_LIMITS) and keeps who it is; a request for
-// another identity is refused, and a newer incarnation of the app (deleted
-// and made again) wipes it first.
+// another identity is refused. A newer incarnation of the app (deleted and
+// made again) is registered with the company DO first (a stale request of
+// the old one is refused there) and only then wipes the old data; if that
+// delete fails, the new incarnation doesn't get the object. destroy() (a
+// sweep after a delete) wipes only its own incarnation.
 //
 // The sandbox: its code and env strings come from the company DO
 // (appHostCode) before LOADER.get, once per sandbox id and AppHost (the
@@ -40,12 +43,17 @@
 // currently cannot set alarms"), so the wrapper sends setAlarm/getAlarm/
 // deleteAlarm here (alarmOp): this AppHost sets its own alarm and, when it
 // fires, calls the object's alarm(info) through the wrapper; an error is
-// thrown again, so Cloudflare retries it as it would any alarm.
+// thrown again, so Cloudflare retries it as it would any alarm. An alarm that
+// can't run now (app turned off, no plan, database not moved yet) comes back
+// an hour later; a deleted app's alarm is dropped.
 //
 // Limits: the wrapper refuses writes over the object's soft limit and
-// everything over the hard one (APP_OBJECT_LIMITS: free 10 MB, paid 10 GB).
-// On the free plan an object other than App "main" is read-only (after a
-// downgrade: kept, not deleted). Load shedding: more than maxInFlight
+// everything over the hard one (APP_OBJECT_LIMITS: free 10 MB, paid 10 GB),
+// for every way in (its write guard on SQL and the key-value API). Each
+// request, method call and alarm carries a mode (modeOf): "ro" for objects
+// other than App "main" on the free plan (after a downgrade: kept, can be
+// read, not written), "full" when the company's objects are over their
+// total (only deleting works). Load shedding: more than maxInFlight
 // requests waiting in one object get a 503 at once (with Retry-After)
 // instead of queueing for seconds. The database size goes to the company
 // DO when it moved by 64 KB or crossed a limit (appObjectSize). Requests
@@ -77,7 +85,7 @@ import {
   type SandboxCode,
   type SandboxExports
 } from "./app-serve";
-import { DB_BYTES_HEADER, OP_HEADER, LOG_HEADER, EXC_HEADER, SIGNUP_HEADER, OBJECT_HEADER, OBJECT_TARGET_HEADER } from "./app-runtime";
+import { DB_BYTES_HEADER, OP_HEADER, LOG_HEADER, EXC_HEADER, SIGNUP_HEADER, OBJECT_HEADER, OBJECT_TARGET_HEADER, OBJECT_MODE_HEADER } from "./app-runtime";
 import { parseLogHeader } from "./app-logs";
 
 declare module "./types" {
@@ -96,13 +104,23 @@ export const HOST_LIMITS = {
   sizeStep: 64 * 1024,
   /** Log lines of env.OBJECTS requests: sent after this long, or this many */
   logFlushMs: 5_000,
-  logFlushLines: 200
+  logFlushLines: 200,
+  /** An alarm that can't run now (app off, no plan) comes back after this */
+  alarmRetryMs: 60 * 60_000
 };
+
+/** How the object may write: "ro" (on the free plan, objects besides App
+ *  "main" are read-only), "full" (the company's objects are over their
+ *  total), or normally. */
+function modeOf(spec: HostSpec): "" | "full" | "ro" {
+  if (spec.tier !== "paid" && !(spec.cls === MAIN_CLASS && spec.name === MAIN_OBJECT)) return "ro";
+  return spec.mode === "full" ? "full" : "";
+}
 
 /** The company DO's RPC methods an AppHost uses (company-do.ts). */
 export interface HostControl {
   appHostCode(app: string, env: AppEnv, versionId: string): Promise<SandboxCode>;
-  appHostSpec(app: string, env: AppEnv, cls: string, name: string, incarnation: string): Promise<HostSpec | null>;
+  appHostSpec(app: string, env: AppEnv, cls: string, name: string, incarnation: string): Promise<{ spec: HostSpec } | { wait: string } | { gone: string }>;
   appObjectRegister(app: string, env: AppEnv, cls: string, name: string, incarnation: string): Promise<{ ok: true } | { error: string }>;
   appObjectSize(app: string, env: AppEnv, cls: string, name: string, bytes: number): Promise<void>;
   appEdgeReport(report: EdgeReport): Promise<{ overLimit: boolean }>;
@@ -155,7 +173,7 @@ export interface AppHostStub {
   call(spec: HostSpec, method: string, args: unknown[]): Promise<unknown>;
   alarmOp(spec: HostSpec, op: "set" | "get" | "delete", time: number | null): Promise<number | null>;
   abortApp(reason: string): Promise<void>;
-  destroy(): Promise<void>;
+  destroy(incarnation: string): Promise<boolean>;
 }
 
 /** A request with the spec header added (and any internal header a
@@ -273,7 +291,7 @@ export class AppHost extends DurableObject<Env> {
       if (facet instanceof Response) throw new Error(await facet.text());
       let out: any;
       try {
-        out = await facet.__openpolsiaCall(method, args, s.name);
+        out = await facet.__openpolsiaCall(method, args, s.name, modeOf(s));
       } catch (e) {
         out = { error: String((e as Error)?.message || e).slice(0, 3000) };
       }
@@ -311,11 +329,18 @@ export class AppHost extends DurableObject<Env> {
   async alarm(info?: { retryCount?: number; isRetry?: boolean }): Promise<void> {
     const row = [...this.host.storage.sql.exec("SELECT * FROM host_identity WHERE id = 1")][0] as any;
     if (!row) return;
-    const spec = await this.control(row.company_id).appHostSpec(row.app, row.env, row.cls, row.name, row.incarnation);
-    if (!spec) return;
+    const got = await this.control(row.company_id).appHostSpec(row.app, row.env, row.cls, row.name, row.incarnation);
+    // The app is gone: the alarm goes with it
+    if ("gone" in got) return;
+    // Turned off, without the plan, not moved yet: the alarm comes back later
+    if ("wait" in got) {
+      await this.host.storage.setAlarm(Date.now() + HOST_LIMITS.alarmRetryMs);
+      return;
+    }
+    const spec = got.spec;
     const facet = await this.start({ ...spec, internal: true }, {});
     if (facet instanceof Response) throw new Error(`The object couldn't start for its alarm (${facet.status}).`);
-    const out: any = await facet.__openpolsiaAlarm({ retryCount: Number(info?.retryCount) || 0, isRetry: !!info?.isRetry }, spec.name);
+    const out: any = await facet.__openpolsiaAlarm({ retryCount: Number(info?.retryCount) || 0, isRetry: !!info?.isRetry }, spec.name, modeOf(spec));
     this.queueLines(spec, linesOf(out?.logs, "alarm"), out?.ok === false ? `alarm: ${out.error}` : null);
     if (typeof out?.bytes === "number") this.noteSize(spec, out.bytes);
     if (out?.ok === false) throw new Error(String(out.error || "The alarm failed."));
@@ -333,12 +358,23 @@ export class AppHost extends DurableObject<Env> {
     }
   }
 
-  /** The app (or this object) is gone: its database, alarm and identity go. */
-  async destroy(): Promise<void> {
+  /** The app (or this object) is gone: its database, alarm and identity go,
+   *  but only when this AppHost still belongs to that incarnation of the
+   *  app (a sweep after a delete never wipes a new app of the same name).
+   *  True when it was wiped. */
+  async destroy(incarnation: string): Promise<boolean> {
+    const row = [...this.host.storage.sql.exec("SELECT incarnation FROM host_identity WHERE id = 1")][0] as any;
+    if (!row || !incarnation || row.incarnation !== incarnation) return false;
+    await this.wipe();
+    return true;
+  }
+
+  /** Delete the facet's database (facets.delete: checked on Cloudflare to
+   *  leave nothing, prototypes/facet-check), the alarm and the identity.
+   *  Throws when the facet can't be deleted (the identity is kept then). */
+  private async wipe(): Promise<void> {
     await this.abortApp("This app object was deleted.");
-    try {
-      this.host.facets?.delete("obj");
-    } catch {}
+    if (this.host.facets) this.host.facets.delete("obj");
     try {
       await this.host.storage.deleteAlarm();
     } catch {}
@@ -356,10 +392,20 @@ export class AppHost extends DurableObject<Env> {
       return new Response("This request is for another app object.", { status: 500 });
     }
     if (row && row.incarnation === spec.incarnation) return null;
-    // A new app under an old name (the old one was deleted): start empty
-    if (row) await this.destroy();
+    // First the company DO: is this incarnation the app as it is now (and
+    // within the limits)? A stale request of an old incarnation stops here
     const r = await this.control(spec.companyId).appObjectRegister(spec.app, spec.env, spec.cls, spec.name, spec.incarnation);
     if ("error" in r) return new Response(JSON.stringify({ error: r.error }), { status: 403, headers: { "content-type": "application/json" } });
+    // A new app under an old name (the old one was deleted): start empty;
+    // if the old data can't be deleted, the new app doesn't get this object
+    if (row) {
+      try {
+        await this.wipe();
+      } catch (e) {
+        console.error("app host: old data not deleted", String(e).slice(0, 200));
+        return new Response(JSON.stringify({ error: "This object's old data couldn't be deleted; try again later." }), { status: 500, headers: { "content-type": "application/json" } });
+      }
+    }
     sql.exec(
       "INSERT OR REPLACE INTO host_identity (id, company_id, app, app_key, env, cls, name, incarnation, created_at) VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?)",
       spec.companyId,
@@ -445,9 +491,11 @@ export class AppHost extends DurableObject<Env> {
       }
       const facet = await this.start(spec, opts);
       if (facet instanceof Response) return facet;
-      // The object learns its name (for alarms set in its constructor)
+      // The object learns its name (for alarms set in its constructor) and
+      // how it may write now
       const headers = new Headers(request.headers);
       headers.set(OBJECT_HEADER, spec.name);
+      headers.set(OBJECT_MODE_HEADER, modeOf(spec));
       const inner = new Request(request, { headers });
       const call = async () => {
         try {

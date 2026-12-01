@@ -50,6 +50,11 @@ export class App extends DurableObject {
       return new Response(null, { status: 101, webSocket: pair[0] });
     }
     if (p === "/sockets") return Response.json({ n: this.ctx.getWebSockets().length });
+    if (p === "/count") {
+      const tables = this.ctx.storage.sql.exec("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE '_cf_%' AND name NOT LIKE 'sqlite_%'").toArray().map((r) => r.name);
+      const keys = [...(await this.ctx.storage.list()).keys()];
+      return Response.json({ tables, keys, size: this.ctx.storage.sql.databaseSize });
+    }
     return new Response("App " + p);
   }
   async webSocketMessage(ws, message) {
@@ -83,7 +88,7 @@ interface Env {
 
 export class Host extends DurableObject<Env> {
   private facet(cls: string): any {
-    const worker = this.env.LOADER.get("facet-check-v2", () => ({
+    const worker = this.env.LOADER.get("facet-check-v3", () => ({
       compatibilityDate: "2026-11-01",
       mainModule: "child.js",
       modules: { "child.js": { js: CHILD } },
@@ -105,6 +110,22 @@ export class Host extends DurableObject<Env> {
       }
     }
     // The parent's own alarm, forwarded to the facet's alarm() by RPC
+    // facets.delete: is the facet's data gone when it is opened again?
+    if (u.pathname.endsWith("/wipe")) {
+      const base = u.origin + u.pathname.replace(/\/wipe$/, "");
+      const before = await (await facet.fetch(new Request(base + "/kv"))).json();
+      const counted = await (await facet.fetch(new Request(base + "/count"))).json();
+      let deleted: unknown = "ok";
+      try {
+        (this.ctx as any).facets.delete("f");
+      } catch (e) {
+        deleted = String(e);
+      }
+      const after = await (await this.facet(cls).fetch(new Request(base + "/count"))).json();
+      return Response.json({ before, counted, deleted, after });
+    }
+    // The same, in a later request (the facet opened fresh)
+    if (u.pathname.endsWith("/count-later")) return this.facet(cls).fetch(new Request(u.origin + u.pathname.replace(/\/count-later$/, "/count")));
     if (u.pathname.endsWith("/parent-alarm")) return Response.json((await this.ctx.storage.get("parentAlarm")) || null);
     if (u.pathname.endsWith("/alarm-forward") || u.pathname.endsWith("/alarm-forward2")) {
       await this.ctx.storage.put("how", u.pathname.endsWith("2") ? "method" : "alarm");
