@@ -110,6 +110,20 @@ In this order:
 
 **Test for B2B SaaS:** an eval scenario "build a simple recruitment CRM for a small agency, with a LinkedIn integration and CV upload". When the AI can build that end to end, the platform is ready for real B2B software. Building a new platform that hosts other people's companies again (running others' code, being a payments platform, custom domains for its customers) stays out on purpose.
 
+### Developer workflow
+
+The loop OpenPolsia itself is built with (a builder opens a PR, an independent reviewer checks it, fixes, merge, deploy, test scenarios), available inside OpenPolsia for every company, for the AI and for human engineers alike. Today a company has preview and live per app (deploy, test, promote, rollback), preview-first data scripts with undo points, and a Git repo per company that only mirrors the documents (clone, no push).
+
+1. **Git as the source of truth, for apps that want it:** engineers and the AI push to the company repo; a push to a branch updates the documents, so everything stays in one place.
+2. **A preview per branch:** its own address and its own Durable Objects (cheap with the new runtime), starting from seed data or a copy of live data with personal data scrubbed.
+3. **Checks (CI) declared in the repo** (`openpolsia.json`), run on every push against the branch's preview: smoke tests (URLs that must answer 200), unit tests run in the same sandbox through the Worker Loader, and test scenarios in plain English (like our evals). Results show as a status on the branch.
+4. **PRs as cards:** "change X: preview link, diff summary, checks passed, reviewed". An independent AI reviewer reads the diff in a fresh context and posts its findings; humans can review too.
+5. **Merge to main is live:** automatic after the checks pass, with one-click rollback. Data migrations in the PR run on the branch preview first (the existing preview-first rule).
+6. **Issues, built in:** a ticketing system per repo, readable and writable like GitHub Issues and shown on the repos host (`<slug>-repos.openpolsia.com`) next to the code, branches and PRs. Issues can be labelled, assigned to the AI or a person, and closed by a PR ("fixes #12"). Customers' bug reports (from an app's feedback form or the company inbox) and the founder's requests can become issues; the AI picks issues up and opens PRs. One system with the company's tasks, not two: an issue is the code view of a task.
+7. **GitHub for teams that want it (route B, optional):** a GitHub app that syncs the company repo, PRs and issues both ways; GitHub Actions can deploy through OpenPolsia with a deploy token.
+
+New: pushes, branch previews, the check runner, PR cards with the reviewer, merge-to-live, issues, the GitHub sync. Effort: steps 1 to 5 about a week, issues a few days, the GitHub sync a separate medium step.
+
 
 ## Connections to the real world
 
