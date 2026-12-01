@@ -1,0 +1,20 @@
+{
+  "name": "c-many100-read-c200",
+  "url": "<runtime><varied>",
+  "connections": 200,
+  "seconds": 20,
+  "responses": 87383,
+  "ok": 87383,
+  "rps": 4363,
+  "okRps": 4363,
+  "p50": 39.7,
+  "p95": 64.5,
+  "p99": 91.5,
+  "max": 1990.1,
+  "codes": {
+    "200": 87383
+  },
+  "errors": 0,
+  "timeouts": 0,
+  "errorSamples": []
+}

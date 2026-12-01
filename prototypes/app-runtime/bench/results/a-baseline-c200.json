@@ -1,0 +1,20 @@
+{
+  "name": "a-baseline-c200",
+  "url": "<baseline>/",
+  "connections": 200,
+  "seconds": 20,
+  "responses": 77881,
+  "ok": 77881,
+  "rps": 3887,
+  "okRps": 3887,
+  "p50": 44.8,
+  "p95": 72,
+  "p99": 125.6,
+  "max": 2637.2,
+  "codes": {
+    "200": 77881
+  },
+  "errors": 0,
+  "timeouts": 0,
+  "errorSamples": []
+}

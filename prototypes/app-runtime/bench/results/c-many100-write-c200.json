@@ -1,0 +1,20 @@
+{
+  "name": "c-many100-write-c200",
+  "url": "<runtime><varied>",
+  "connections": 200,
+  "seconds": 20,
+  "responses": 84383,
+  "ok": 84383,
+  "rps": 4214,
+  "okRps": 4214,
+  "p50": 42.1,
+  "p95": 66.9,
+  "p99": 83.4,
+  "max": 1737.7,
+  "codes": {
+    "200": 84383
+  },
+  "errors": 0,
+  "timeouts": 0,
+  "errorSamples": []
+}

@@ -1,0 +1,269 @@
+{
+  "target": 1342177280,
+  "requests": 40,
+  "failed": null,
+  "finalFacet": {
+    "ok": true,
+    "size": 1345585152,
+    "blobs": 1280
+  },
+  "parent": {
+    "ok": true,
+    "parentSize": 4096
+  },
+  "cleared": {
+    "ok": true,
+    "size": 1658880
+  },
+  "deleted": {
+    "ok": true,
+    "parentSizeAfter": 4096
+  },
+  "after": {
+    "ok": true,
+    "size": 16384,
+    "blobs": 0
+  },
+  "log": [
+    {
+      "status": 200,
+      "size": 33656832,
+      "ms": 0,
+      "clientMs": 821
+    },
+    {
+      "status": 200,
+      "size": 67297280,
+      "ms": 0,
+      "clientMs": 430.2
+    },
+    {
+      "status": 200,
+      "size": 100933632,
+      "ms": 0,
+      "clientMs": 393.3
+    },
+    {
+      "status": 200,
+      "size": 134574080,
+      "ms": 0,
+      "clientMs": 593
+    },
+    {
+      "status": 200,
+      "size": 168214528,
+      "ms": 0,
+      "clientMs": 521.5
+    },
+    {
+      "status": 200,
+      "size": 201850880,
+      "ms": 0,
+      "clientMs": 450.3
+    },
+    {
+      "status": 200,
+      "size": 235491328,
+      "ms": 0,
+      "clientMs": 501
+    },
+    {
+      "status": 200,
+      "size": 269131776,
+      "ms": 0,
+      "clientMs": 346.2
+    },
+    {
+      "status": 200,
+      "size": 302768128,
+      "ms": 0,
+      "clientMs": 377.2
+    },
+    {
+      "status": 200,
+      "size": 336408576,
+      "ms": 0,
+      "clientMs": 422.1
+    },
+    {
+      "status": 200,
+      "size": 370049024,
+      "ms": 0,
+      "clientMs": 360.7
+    },
+    {
+      "status": 200,
+      "size": 403685376,
+      "ms": 0,
+      "clientMs": 380.3
+    },
+    {
+      "status": 200,
+      "size": 437325824,
+      "ms": 0,
+      "clientMs": 410
+    },
+    {
+      "status": 200,
+      "size": 470966272,
+      "ms": 0,
+      "clientMs": 396
+    },
+    {
+      "status": 200,
+      "size": 504602624,
+      "ms": 0,
+      "clientMs": 483.7
+    },
+    {
+      "status": 200,
+      "size": 538243072,
+      "ms": 0,
+      "clientMs": 402.8
+    },
+    {
+      "status": 200,
+      "size": 571883520,
+      "ms": 0,
+      "clientMs": 438
+    },
+    {
+      "status": 200,
+      "size": 605519872,
+      "ms": 0,
+      "clientMs": 609.9
+    },
+    {
+      "status": 200,
+      "size": 639160320,
+      "ms": 0,
+      "clientMs": 507.2
+    },
+    {
+      "status": 200,
+      "size": 672800768,
+      "ms": 0,
+      "clientMs": 488.4
+    },
+    {
+      "status": 200,
+      "size": 706437120,
+      "ms": 0,
+      "clientMs": 357.6
+    },
+    {
+      "status": 200,
+      "size": 740077568,
+      "ms": 0,
+      "clientMs": 420.9
+    },
+    {
+      "status": 200,
+      "size": 773718016,
+      "ms": 0,
+      "clientMs": 403.2
+    },
+    {
+      "status": 200,
+      "size": 807354368,
+      "ms": 0,
+      "clientMs": 411.7
+    },
+    {
+      "status": 200,
+      "size": 840994816,
+      "ms": 0,
+      "clientMs": 591.6
+    },
+    {
+      "status": 200,
+      "size": 874635264,
+      "ms": 0,
+      "clientMs": 379.4
+    },
+    {
+      "status": 200,
+      "size": 908271616,
+      "ms": 0,
+      "clientMs": 455.1
+    },
+    {
+      "status": 200,
+      "size": 941912064,
+      "ms": 0,
+      "clientMs": 433
+    },
+    {
+      "status": 200,
+      "size": 975552512,
+      "ms": 0,
+      "clientMs": 580.1
+    },
+    {
+      "status": 200,
+      "size": 1009188864,
+      "ms": 0,
+      "clientMs": 403.9
+    },
+    {
+      "status": 200,
+      "size": 1042829312,
+      "ms": 0,
+      "clientMs": 423.6
+    },
+    {
+      "status": 200,
+      "size": 1076473856,
+      "ms": 0,
+      "clientMs": 322.5
+    },
+    {
+      "status": 200,
+      "size": 1110110208,
+      "ms": 0,
+      "clientMs": 395.2
+    },
+    {
+      "status": 200,
+      "size": 1143750656,
+      "ms": 0,
+      "clientMs": 413.1
+    },
+    {
+      "status": 200,
+      "size": 1177391104,
+      "ms": 0,
+      "clientMs": 368.8
+    },
+    {
+      "status": 200,
+      "size": 1211027456,
+      "ms": 0,
+      "clientMs": 427.6
+    },
+    {
+      "status": 200,
+      "size": 1244667904,
+      "ms": 0,
+      "clientMs": 600.2
+    },
+    {
+      "status": 200,
+      "size": 1278308352,
+      "ms": 0,
+      "clientMs": 386.6
+    },
+    {
+      "status": 200,
+      "size": 1311944704,
+      "ms": 0,
+      "clientMs": 429.6
+    },
+    {
+      "status": 200,
+      "size": 1345585152,
+      "ms": 0,
+      "clientMs": 441.9
+    }
+  ]
+}

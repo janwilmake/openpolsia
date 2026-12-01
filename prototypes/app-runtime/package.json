@@ -1,0 +1,14 @@
+{
+  "name": "openpolsia-proto-runtime",
+  "private": true,
+  "type": "module",
+  "description": "Prototype app runtime (edge Worker Loader + AppHost DO facets) and its load tests. Not production code.",
+  "scripts": {
+    "deploy": "wrangler deploy -c wrangler.json && wrangler deploy -c baseline/wrangler.json",
+    "bench": "node bench/run.mjs"
+  },
+  "devDependencies": {
+    "autocannon": "8.0.0",
+    "wrangler": "4.163.0"
+  }
+}

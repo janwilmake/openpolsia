@@ -1,0 +1,20 @@
+{
+  "name": "b-single-write-c50",
+  "url": "<runtime>/db/bench-co/t1/single/write",
+  "connections": 50,
+  "seconds": 20,
+  "responses": 18365,
+  "ok": 18365,
+  "rps": 917,
+  "okRps": 917,
+  "p50": 49.2,
+  "p95": 92,
+  "p99": 148.6,
+  "max": 295.2,
+  "codes": {
+    "200": 18365
+  },
+  "errors": 0,
+  "timeouts": 0,
+  "errorSamples": []
+}
