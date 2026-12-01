@@ -18,8 +18,9 @@
 //   signups table. SIGNUP_WORKER_TEMPLATE is the standard index.js that
 //   uses both (the "add a sign-up form" recipe the AI gets).
 //
-// Requests from visitors never carry x-openpolsia-* headers: serveFromWorker
-// removes them, so only the company DO can send an internal operation.
+// Requests from visitors never carry x-openpolsia-* headers: visitorRequest
+// (app-serve.ts) removes them at the edge and in the company DO, so only the
+// company DO can send an internal operation.
 
 /** Bump when the wrapper or the runtime module changes (part of the loader id). */
 export const RUNTIME_VERSION = "r5";

@@ -33,7 +33,8 @@ import { secretNames, secretsVersion, secretValues, maskValues, recordSecretUse 
 import { reserveDailyLimit } from "./caps";
 import { handleImageTransform, IMAGE_TRANSFORM_PATH } from "./image-transform";
 import { handleFilesApi, FILES_API_PATH } from "./files";
-import { parseAppHost, resolveAppHost, forwardToApp, MAIN_APP, MAX_APP_BYTES, MAX_APP_FILES, MAX_MAIN_APP_BYTES, MAX_MAIN_APP_FILES, type AppTarget, type CompanyApps } from "./apps";
+import { forwardToApp } from "./app-edge";
+import { parseAppHost, resolveAppHost, MAIN_APP, MAX_APP_BYTES, MAX_APP_FILES, MAX_MAIN_APP_BYTES, MAX_MAIN_APP_FILES, type AppTarget, type CompanyApps } from "./apps";
 import { getDomainByHostname, isServable, targetOf } from "./domains";
 import { STRIPE_API_HOST, liveEnabled } from "./stripe-connect";
 import { AI_HOLDER, AI_LIVE_HOLDER } from "./stripe-apps";

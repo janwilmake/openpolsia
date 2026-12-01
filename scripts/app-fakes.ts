@@ -10,6 +10,7 @@ import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
 import { pathToFileURL } from "node:url";
 import { CompanyApps, ensureAppTables } from "../src/apps";
+import type { EdgeControl } from "../src/app-edge";
 import { CARD_TABLE_SQL } from "../src/cards";
 import { SECRET_TABLE_SQL } from "../src/secrets";
 import { MAIL_QUOTA_TABLE_SQL } from "../src/mail";
@@ -242,9 +243,21 @@ export function fakeFacets() {
   return { facets, storages, aborted, running };
 }
 
+/** The company DO's RPC door for the edge (CompanyDO.appEdge*), straight
+ *  to CompanyApps. Arguments and results are copied, as RPC does. */
+export function edgeControlOf(apps: CompanyApps): EdgeControl {
+  const copy = <T>(x: T): T => (x === undefined || x === null ? x : JSON.parse(JSON.stringify(x)));
+  return {
+    appEdgeRecord: async (app, env, known) => copy(await apps.edgeRecord(app, env, known)),
+    appEdgeCode: async (app, env, versionId) => copy(await apps.edgeCode(app, env, versionId)),
+    appEdgeFile: async (filesId, path) => apps.edgeFile(filesId, path),
+    appEdgeReport: async (report) => copy(await apps.edgeReport(copy(report)))
+  };
+}
+
 /** A company with apps: its DO storage, documents, a paid plan, the fake
- *  loader and facets. */
-export function fakeCompany(opts: { paid?: boolean } = {}) {
+ *  loader and facets. `onHits`: what the edge reports for analytics. */
+export function fakeCompany(opts: { paid?: boolean; onHits?: (hits: unknown[]) => void } = {}) {
   const db = new DatabaseSync(":memory:");
   const sql = sqlShim(db);
   db.exec("CREATE TABLE document (id TEXT PRIMARY KEY, title TEXT NOT NULL, content TEXT NOT NULL, created_at TEXT NOT NULL)");
@@ -261,7 +274,8 @@ export function fakeCompany(opts: { paid?: boolean } = {}) {
     state,
     env: workerEnv,
     companyId: async () => "c1",
-    isPaid: async () => opts.paid !== false
+    isPaid: async () => opts.paid !== false,
+    onHits: opts.onHits
   });
   let n = 0;
   const write = (title: string, content: string) => {

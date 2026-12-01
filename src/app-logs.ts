@@ -4,17 +4,20 @@
 //
 // How a line travels: the wrapper module in front of every worker app
 // (app-runtime.ts) patches console.* inside the app's own sandbox and keeps
-// the lines in memory there; it hands them to the company DO on the next
-// response it returns, in the LOG_HEADER response header (JSON, URI-encoded,
-// at most ~16 KB per response; the rest waits for the next response). An
-// uncaught exception becomes a 500 response with EXC_HEADER, which the DO
-// turns back into the error it always was (same 500 page, lastError). The DO
-// (CompanyApps.runWorker) strips both headers, adds one request line
-// (method, path with query values masked, status, duration), masks secret
-// values, and puts the lines in an AppLogBuffer that is written every few
-// seconds (no write per request). Lines are attributed to the app and
-// environment the DO called, never to what the sandbox claims: an app can
-// only write its own lines.
+// the lines in memory there; it hands them to whoever called it (the edge
+// worker, or the company DO for apps with a database, testApp, crons and
+// scripts) with the next response it returns, in the LOG_HEADER response
+// header (JSON, URI-encoded, at most ~16 KB per response; the rest waits for
+// the next response). An uncaught exception becomes a 500 response with
+// EXC_HEADER, which the caller turns back into the error it always was
+// (same 500 page, lastError). runCaptured (app-serve.ts) strips both
+// headers and adds one request line (method, path with query values
+// masked, status, duration). At the edge (app-edge.ts) the lines wait in a
+// batch per company and reach the DO every few seconds (edgeReport); the DO
+// masks secret values and puts them in an AppLogBuffer that is written
+// every few seconds (no write per request). Lines are attributed to the app
+// and environment that was called, never to what the sandbox claims: an
+// app can only write its own lines.
 //
 // Storage: app_log in the company DO, a ring buffer per app and environment
 // of at most APP_LOG_LIMITS.linesPerEnv lines or bytesPerEnv bytes

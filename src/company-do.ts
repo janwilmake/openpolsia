@@ -33,6 +33,7 @@ import { acquireAiSlot, releaseAiSlot, isRateLimitError, slotRetryDelayMs, RATE_
 import { DOC_LIST_COLUMNS } from "./images";
 import { RUNNABLE_TASK_SQL, recurrenceMs, setRoutinePaused } from "./routines";
 import { CompanyApps, ensureAppTables, validAppName, MAIN_APP, type ServedInfo } from "./apps";
+import type { AppEnv, AppRecord, EdgeReport, SandboxCode } from "./app-serve";
 import { alarmWithCrons, earlierAlarm } from "./app-crons";
 import { removeAppDomain } from "./domains";
 import { adminChatTurn, buildChatHistory, parseAdminChat, type AdminChatRequest } from "./admin-run";
@@ -98,6 +99,10 @@ export class CompanyDO extends DurableObject<Env> {
       isPaid: () => this.isTrialOrPaid(),
       onChange: () => this.notifySSE("update", { type: "app" }),
       onServed: (info) => this.onServed(info),
+      // What the edge counted (app-edge.ts): hits with the visitor already hashed
+      onHits: (hits) => {
+        for (const hit of hits) this.countHit(hit);
+      },
       // A new sign-up: open dashboards refresh (the counts come from the
       // app's own signups table)
       onSignup: () => this.notifySSE("update", { type: "app" }),
@@ -155,11 +160,43 @@ export class CompanyDO extends DurableObject<Env> {
           const companyId = ((await this.ctx.storage.get("companyId")) as string) || this.ctx.id.toString();
           hit.visitor = await visitorHash(request, companyId, this.env.BETTER_AUTH_SECRET);
         }
-        if (!this.analyticsBuffer.add(hit)) return;
-        if (this.analyticsBuffer.size >= MAX_HITS_PER_BATCH) this.flushAnalytics();
-        else if (!this.analyticsTimer) this.analyticsTimer = setTimeout(() => this.flushAnalytics(), FLUSH_MS);
+        this.countHit(hit);
       })().catch((e) => console.error("visit count failed", String(e).slice(0, 200)))
     );
+  }
+
+  /** One hit into the analytics buffer (written in batches). */
+  private countHit(hit: unknown) {
+    if (!this.analyticsBuffer.add(hit)) return;
+    if (this.analyticsBuffer.size >= MAX_HITS_PER_BATCH) this.flushAnalytics();
+    else if (!this.analyticsTimer) this.analyticsTimer = setTimeout(() => this.flushAnalytics(), FLUSH_MS);
+  }
+
+  // --- The edge's door (RPC from the worker, app-edge.ts): only the worker
+  // calls these; the owner proxy forwards fetch requests, never RPC ---
+
+  /** The record of one app environment, or "unchanged" for this stamp. */
+  async appEdgeRecord(app: string, env: AppEnv, known?: string): Promise<AppRecord | { unchanged: true; stamp: string }> {
+    await this.ensureInit();
+    return this.apps.edgeRecord(String(app), env === "preview" ? "preview" : "production", typeof known === "string" ? known : undefined);
+  }
+
+  /** A worker version's code and env strings, for a cold load at the edge. */
+  async appEdgeCode(app: string, env: AppEnv, versionId: string): Promise<SandboxCode> {
+    await this.ensureInit();
+    return this.apps.edgeCode(String(app), env === "preview" ? "preview" : "production", String(versionId));
+  }
+
+  /** One file of a version, for the edge's file cache. */
+  async appEdgeFile(filesId: string, path: string): Promise<string | null> {
+    await this.ensureInit();
+    return this.apps.edgeFile(String(filesId), String(path));
+  }
+
+  /** A batch of counts, log lines, errors and hits from the edge. */
+  async appEdgeReport(report: EdgeReport): Promise<{ overLimit: boolean }> {
+    await this.ensureInit();
+    return this.apps.edgeReport(report);
   }
 
   private analyticsReady = false;
@@ -426,7 +463,9 @@ export class CompanyDO extends DurableObject<Env> {
     }
 
     // --- Apps (see apps.ts). /app-serve is internal: the worker forwards
-    // requests for <app>--<slug>.openpolsia.com; the owner proxy blocks it ---
+    // visits of apps with a database (class App) and other companies' AI
+    // requests (app-edge.ts); the owner proxy blocks it. Everything else is
+    // served at the edge, which reaches this DO by RPC (appEdge* above) ---
     if (url.pathname === "/app-serve") {
       return this.apps.serveFromWorker(request);
     }

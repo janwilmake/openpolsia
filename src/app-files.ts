@@ -1,5 +1,6 @@
 // env.FILES of a worker app: an RPC stub of this entrypoint (from the
-// company DO's ctx.exports, see runWorker in apps.ts), made with props
+// ctx.exports of the edge worker or of the company DO, see sandboxBindings
+// in app-serve.ts), made with props
 // { companyId, app, env, tier } that the app can't see or change. Every call
 // goes through ScopedFiles (files.ts) for <companyId>/apps/<app>/<env>/, so
 // an app only ever reaches its own folder of its own environment:

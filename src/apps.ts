@@ -7,6 +7,14 @@
 // Durable Object facet of the company DO, with its own SQLite database per
 // environment.
 //
+// Serving (app-serve.ts, app-edge.ts): visitors of static apps and of worker
+// apps without class App are answered at the edge, by the worker that got
+// the request, from a record of the app environment that this DO builds
+// (record) and the edge keeps for a few seconds; worker code is loaded
+// there through the Worker Loader with the same sandbox id, code and env as
+// here. Apps with class App, the AI's requests (testApp, curl), webhook
+// deliveries, crons and scripts run here, through the same serving code.
+//
 // The company website is the main app, "site" (folder apps/site/), served at
 // the company subdomain itself (until its first deploy the subdomain says
 // "Not live yet"):
@@ -18,8 +26,9 @@
 //
 // Logs (app-logs.ts): a worker app's console lines, uncaught exceptions and
 // one line per request are captured in its sandbox (the wrapper module in
-// app-runtime.ts), handed to the DO with each response, and kept per app and
-// environment (appLogs for the AI, the Logs fold on the dashboard).
+// app-runtime.ts), handed to the caller with each response (the edge sends
+// them here in batches), and kept per app and environment (appLogs for the
+// AI, the Logs fold on the dashboard).
 //
 // Crons (app-crons.ts): openpolsia.json {"crons": [{"name", "schedule"}]}
 // and a scheduled handler; the live version's crons run on the company DO's
@@ -57,11 +66,9 @@ import { WorkerEntrypoint } from "cloudflare:workers";
 import { tool } from "ai";
 import { z } from "zod/v4";
 import type { Env } from "./types";
-import { escapeHtml } from "./types";
-import { isImageTitle, imageResponse } from "./images";
 import { recordFailure } from "./metrics";
 import { createCard, wrapUntrusted, type CardActions } from "./cards";
-import { reserveDailyCount } from "./mail";
+import { reserveDailyCount, dailyCount, addDailyCount } from "./mail";
 import { reserveDailyLimit } from "./caps";
 import { handleImageTransform, isImageTransformUrl } from "./image-transform";
 import { NET_LIMITS, makeMasker } from "./net-guard";
@@ -70,16 +77,42 @@ import { CompanyStripe, STRIPE_LOCAL_SQL, STRIPE_TEST_TRIGGERS, SYNTHETIC_TEST_E
 import { isStripeApiUrl, handleStripeApi } from "./stripe-proxy";
 import { platformCall, getAccount, recordManualDelivery, liveEnabled, type StripeMode } from "./stripe-connect";
 import { MAX_SAVED_DOC_BYTES } from "./bash-sandbox";
-import type { AppFilesProps } from "./app-files";
 import { MAX_FILE_BYTES, FILES_API_PATH, filesCleanupPending } from "./files";
+import {
+  MAIN_APP,
+  APP_COMPAT_DATE,
+  APP_LIMITS,
+  APP_DAILY_REQUESTS,
+  page,
+  notFound,
+  websiteNotLive,
+  tooManyVisits,
+  adjustHeaders,
+  visitorRequest,
+  visitGate,
+  serveRecord,
+  runCaptured,
+  sandboxBindings,
+  withBindings,
+  type AppEnv,
+  type Tier,
+  type AppLoader,
+  type AppWorker,
+  type AppWorkerCode,
+  type SandboxCode,
+  type SandboxExports,
+  type AppRecord,
+  type RecordVersion,
+  type CapturedLog,
+  type AppTarget,
+  type EdgeReport
+} from "./app-serve";
 import {
   RUNTIME_VERSION,
   WRAPPER_MODULE,
   RUNTIME_MODULE,
   DB_BYTES_HEADER,
   OP_HEADER,
-  LOG_HEADER,
-  EXC_HEADER,
   SCRIPT_OP,
   RESTORE_OP,
   SCHEDULED_OP,
@@ -92,7 +125,6 @@ import {
   servableFiles,
   readOnlyQueryError,
   isServerModule,
-  isPrivateFile,
   APP_SETTINGS_FILE,
   signupFormCount,
   syncHash,
@@ -102,9 +134,7 @@ import {
   APP_LOG_TABLE_SQL,
   APP_LOG_LIMITS,
   AppLogBuffer,
-  parseLogHeader,
-  decodeHeaderText,
-  requestLogText,
+  capLine,
   maskObviousSecrets,
   maskCutSecrets,
   readAppLogs,
@@ -142,9 +172,9 @@ import {
   type ScriptRunRow
 } from "./app-scripts";
 
-/** The main app: the company website, at <slug>.openpolsia.com. The name is
- *  reserved for it. */
-export const MAIN_APP = "site";
+/** The main app (the company website) and the serving basics live in
+ *  app-serve.ts, shared with the edge; re-exported here for the rest. */
+export { MAIN_APP, APP_COMPAT_DATE, APP_LIMITS, APP_DAILY_REQUESTS, type AppEnv, type AppLoader, type AppTarget, type CapturedLog } from "./app-serve";
 export const MAIN_APP_FOLDER = "apps/site";
 
 // ---------- Limits ----------
@@ -162,24 +192,14 @@ export const MAX_MAIN_APP_BYTES = 8 * 1024 * 1024;
 const KEEP_PREVIEW_VERSIONS = 5;
 const KEEP_PRODUCTION_VERSIONS = 10;
 
-/** Compatibility date of the app sandboxes (not of OpenPolsia itself). */
-export const APP_COMPAT_DATE = "2026-11-01";
-
-/** Per request to a worker app (worker apps run for trial and paid companies only). */
-export const APP_LIMITS = { cpuMs: 500, subRequests: 50 } as const;
-
-/** Per company per day (UTC), all apps together. Requests are counted in the
- *  company DO (every app request passes through it anyway); outgoing
- *  fetches in D1 (the gateway doesn't run in the DO). */
-export const APP_DAILY_REQUESTS = { free: 2_000, paid: 50_000 } as const;
+/** Outgoing fetches per company per day, all apps together (counted in D1:
+ *  the gateway runs outside the DO). App requests: APP_DAILY_REQUESTS. */
 export const APP_DAILY_FETCHES = { free: 200, paid: 5_000 } as const;
 
 /** Database of one app environment: past this, only GET and HEAD reach the
  *  app; past the hard limit, nothing does. */
 export const MAX_APP_DB_BYTES = 50 * 1024 * 1024;
 const HARD_APP_DB_BYTES = 60 * 1024 * 1024;
-
-type Tier = "free" | "paid";
 
 const OUTBOUND_TIMEOUT_MS = 10_000;
 const OUTBOUND_MAX_BODY = 1024 * 1024;
@@ -194,30 +214,8 @@ const TEST_BODY_BYTES = 2048;
 export const APP_PROMOTE_ACTION = "promote_app";
 export const APP_DELETE_ACTION = "delete_app";
 
-export type AppEnv = "preview" | "production";
+// ---------- Runtime types not yet in @cloudflare/workers-types (the loader's are in app-serve.ts) ----------
 
-// ---------- Runtime types not yet in @cloudflare/workers-types 4.20260317 ----------
-
-interface AppLimits {
-  cpuMs?: number;
-  subRequests?: number;
-}
-interface AppWorkerCode {
-  compatibilityDate: string;
-  compatibilityFlags?: string[];
-  mainModule: string;
-  modules: Record<string, string | { js?: string; text?: string; json?: unknown }>;
-  env?: Record<string, unknown>;
-  globalOutbound?: Fetcher | null;
-  limits?: AppLimits;
-}
-interface AppWorker {
-  getEntrypoint(name?: string | null, options?: { props?: unknown; limits?: AppLimits }): Fetcher;
-  getDurableObjectClass(name: string): unknown;
-}
-export interface AppLoader {
-  get(id: string, getCode: () => AppWorkerCode | Promise<AppWorkerCode>): AppWorker;
-}
 interface Facets {
   get(name: string, getStartupOptions: () => { class: unknown } | Promise<{ class: unknown }>): Fetcher;
   abort(name: string, reason: unknown): void;
@@ -226,7 +224,7 @@ interface Facets {
 /** What a DurableObjectState has at runtime for apps (facets; exports with enable_ctx_exports). */
 interface AppState {
   facets?: Facets;
-  exports?: { AppGateway?: (opts: { props: GatewayProps }) => Fetcher; AppFiles?: (opts: { props: AppFilesProps }) => Fetcher };
+  exports?: SandboxExports;
 }
 
 declare module "./types" {
@@ -279,20 +277,6 @@ function newPreviewToken(): string {
   return [...crypto.getRandomValues(new Uint8Array(12))].map((b) => alphabet[b % alphabet.length]).join("");
 }
 
-/** A request resolved to one app of one company (the worker decides this
- *  from the host name: subdomain, app host or custom domain). Every app
- *  request passes through forwardToApp with one of these. */
-export interface AppTarget {
-  companyId: string;
-  slug: string;
-  app: string;
-  env: AppEnv;
-  /** Preview through its secret host: the token to check */
-  token?: string;
-  /** How the host was resolved ("custom-domain" previews need no token) */
-  via: "subdomain" | "app-host" | "custom-domain";
-}
-
 /** Worker side: an <app>--<slug> host to a target, or a redirect (the main
  *  app's production lives on the subdomain itself), or a 404 page. */
 export async function resolveAppHost(request: Request, env: Env, host: AppHost): Promise<AppTarget | Response> {
@@ -306,31 +290,6 @@ export async function resolveAppHost(request: Request, env: Env, host: AppHost):
     return Response.redirect(base + u.pathname + u.search, 301);
   }
   return { companyId: company.id, slug: host.slug, app: host.app, env: host.env, token: host.token, via: "app-host" };
-}
-
-/** Worker side: send a request for an app to the company's DO (internal
- *  route /app-serve; the owner proxy blocks it). The DO serves and counts it
- *  (CompanyApps.serveFromWorker and the onServed hook). */
-export async function forwardToApp(request: Request, env: Env, target: AppTarget): Promise<Response> {
-  const headers = new Headers(request.headers);
-  for (const k of [...headers.keys()]) if (k.startsWith("x-app-") || k.startsWith("x-openpolsia-")) headers.delete(k);
-  headers.set("x-app-name", target.app);
-  headers.set("x-app-env", target.env);
-  headers.set("x-app-url", request.url);
-  headers.set("x-app-via", target.via);
-  if (target.token) headers.set("x-app-preview-token", target.token);
-  // For analytics (the DO doesn't see request.cf)
-  const country = String((request as any).cf?.country || "");
-  if (/^[A-Z0-9]{2}$/.test(country)) headers.set("x-app-country", country);
-  const stub = env.COMPANY_DO.get(env.COMPANY_DO.idFromName(target.companyId));
-  return stub.fetch(
-    new Request("https://do/app-serve", {
-      method: request.method,
-      headers,
-      body: request.method === "GET" || request.method === "HEAD" ? undefined : request.body,
-      redirect: "manual"
-    })
-  );
 }
 
 // ---------- Outbound gateway ----------
@@ -549,34 +508,6 @@ interface VersionRow {
 
 const utf8Bytes = (s: string) => new TextEncoder().encode(s).length;
 
-function contentType(path: string): string {
-  const ext = (path.match(/\.([a-z0-9]+)$/i)?.[1] || "").toLowerCase();
-  const types: Record<string, string> = {
-    html: "text/html;charset=utf-8",
-    htm: "text/html;charset=utf-8",
-    css: "text/css;charset=utf-8",
-    js: "application/javascript;charset=utf-8",
-    mjs: "application/javascript;charset=utf-8",
-    json: "application/json;charset=utf-8",
-    webmanifest: "application/manifest+json;charset=utf-8",
-    svg: "image/svg+xml",
-    xml: "application/xml;charset=utf-8",
-    txt: "text/plain;charset=utf-8",
-    md: "text/markdown;charset=utf-8",
-    csv: "text/csv;charset=utf-8"
-  };
-  return types[ext] || "text/plain;charset=utf-8";
-}
-
-function page(status: number, title: string, text: string): Response {
-  return new Response(
-    `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${escapeHtml(title)}</title></head>` +
-      `<body style="font-family:system-ui,sans-serif;max-width:560px;margin:15vh auto;padding:0 16px;color:#222"><h1 style="font-size:22px">${escapeHtml(title)}</h1><p style="color:#555">${escapeHtml(text)}</p></body></html>`,
-    { status, headers: { "Content-Type": "text/html;charset=utf-8", "Cache-Control": "no-store" } }
-  );
-}
-const notFound = () => page(404, "App not found", "There is no app at this address.");
-
 /** The module specifiers a JavaScript file imports (static, export ... from,
  *  and, with `dynamic`, import("...") with a string). */
 function importSpecifiers(src: string, dynamic = true): string[] {
@@ -752,28 +683,6 @@ async function readPrefix(res: Response, max: number): Promise<{ text: string; t
   return { text, truncated: !done || total > max };
 }
 
-/**
- * A response with headers changed: cookies for a whole domain (Domain=...)
- * dropped (an app may only set cookies for its own host, never for
- * openpolsia.com), our internal header removed, and `set` added. A
- * WebSocket upgrade (101) is rebuilt with its webSocket.
- */
-function adjustHeaders(res: Response, set: Record<string, string> = {}): Response {
-  const getSetCookie = (res.headers as any).getSetCookie as undefined | (() => string[]);
-  const cookies = getSetCookie ? getSetCookie.call(res.headers) : [];
-  const headers = new Headers(res.headers);
-  headers.delete(DB_BYTES_HEADER);
-  headers.delete(SIGNUP_HEADER);
-  headers.delete(LOG_HEADER);
-  headers.delete(EXC_HEADER);
-  headers.delete("set-cookie");
-  for (const c of cookies) if (!/;\s*domain\s*=/i.test(c)) headers.append("set-cookie", c);
-  for (const [k, v] of Object.entries(set)) headers.set(k, v);
-  const ws = (res as any).webSocket;
-  if (ws || res.status === 101) return new Response(null, { status: 101, headers, webSocket: ws } as ResponseInit);
-  return new Response(res.body, { status: res.status, statusText: res.statusText, headers });
-}
-
 /** The first line of an app error, short (for the system prompt). */
 function errorHeadline(message: string): string {
   return String(message || "").split("\n")[0].slice(0, 120);
@@ -807,6 +716,9 @@ export interface AppsHostOptions {
   onChange?: () => void;
   /** A request was resolved to (app, env) and answered: count it here. */
   onServed?: (info: ServedInfo) => void;
+  /** Analytics hits the edge counted (analytics.ts Hit, checked again
+   *  when added). */
+  onHits?: (hits: unknown[]) => void;
   /** An app stored a new sign-up (its response carried SIGNUP_HEADER). */
   onSignup?: (app: string, env: AppEnv) => void;
   /** An app was deleted: release what lives outside this DO (its custom
@@ -861,29 +773,6 @@ export interface SignupSummary {
 
 /** exception: the app threw (counted in analytics) */
 type ServeResult = { response: Response; error?: string; kind?: "static" | "worker" | null; exception?: boolean };
-
-/** A response without some headers (a copy when it had them). */
-function withoutHeaders(res: Response, names: string[]): Response {
-  if (!names.some((n) => res.headers.has(n))) return res;
-  const headers = new Headers(res.headers);
-  for (const n of names) headers.delete(n);
-  const ws = (res as any).webSocket;
-  if (ws || res.status === 101) return new Response(null, { status: 101, headers, webSocket: ws } as ResponseInit);
-  return new Response(res.body, { status: res.status, statusText: res.statusText, headers });
-}
-
-/** An app's uncaught exception as the wrapper reported it: an Error whose
- *  stack is the app's own text (message and stack from inside the sandbox). */
-function appException(text: string): Error {
-  const err = new Error(text.split("\n")[0].slice(0, 300) || "Error");
-  try {
-    err.stack = text;
-  } catch {}
-  return err;
-}
-
-/** What one request left in the app's logs (CompanyApps.serve with logs). */
-export type CapturedLog = Pick<AppLogLine, "at" | "level" | "text" | "status">;
 
 /** A JS app script loaded into the app's sandbox (see runInSandbox). */
 interface SandboxScript {
@@ -942,6 +831,9 @@ function cronLogs(app: string, env: AppEnv, logs: CapturedLog[]): { logs?: strin
 }
 
 const SIGNUP_CACHE_MS = 60_000;
+/** Log lines taken per app environment from one edge report */
+const EDGE_REPORT_LINES = 1000;
+const EDGE_LOG_LEVELS = new Set(["debug", "log", "info", "warn", "error", "exception", "request"]);
 /** A cron run of an app without a database that passed its time limit
  *  keeps the cron busy until it ends, at most this long. */
 const CRON_HOLD_MS = 5 * 60_000;
@@ -1272,7 +1164,7 @@ export class CompanyApps {
       : "";
     const worker = paid
       ? `- Worker app: apps/<name>/index.js, a plain JavaScript ES module: no npm packages, no TypeScript, no build step. It can import other files of its folder with relative paths ("./lib.js"; a .html or .txt file is imported as a string). Use: export default { async fetch(request) { return new Response("...") } }
-  Needs to store data? Export a class App instead; every request then goes to it, and it has its own SQLite database (at most ${MAX_APP_DB_BYTES / 1024 / 1024} MB):
+  Needs to store data? Export a class App instead; every request then goes to it, and it has its own SQLite database (at most ${MAX_APP_DB_BYTES / 1024 / 1024} MB). Without class App an app runs next to each visitor and handles much more traffic, so add class App only when the app has to store data:
   import { DurableObject } from "cloudflare:workers";
   export class App extends DurableObject { async fetch(request) { this.ctx.storage.sql.exec("CREATE TABLE IF NOT EXISTS ..."); const rows = this.ctx.storage.sql.exec("SELECT ...").toArray(); ... } }
   Files (PDF, zip, docx, xlsx, audio, video, uploads; up to ${MAX_FILE_BYTES / 1024 / 1024} MB each): env.FILES is the app's own folder (preview and live apart; this.env.FILES in class App; the second argument of fetch(request, env)): await env.FILES.put(path, textOrBytes, { contentType }) (a stream: put(path, request.body, { size })), get(path) gives { body, size, contentType } or null, head(path), list({ prefix }), delete(path). Nothing is public; to serve one: const f = await env.FILES.get("videos/intro.mp4"); if (!f) return new Response("Not found", { status: 404 }); return new Response(f.body, { headers: { "Content-Type": f.contentType } });
@@ -1816,9 +1708,205 @@ Current apps:${lines ? "\n" + lines : " (none yet: the website appears here afte
     this.sql.exec("DELETE FROM app_cron_run");
   }
 
-  // ----- Serving -----
+  // ----- Serving (app-serve.ts) -----
+  //
+  // Visitors of static apps and of worker apps without class App are
+  // served at the edge (app-edge.ts): the edge asks this DO for the
+  // record of an app environment (edgeRecord, again every few seconds
+  // with its stamp), for a worker's code on a cold load (edgeCode) and for
+  // files it hasn't cached (edgeFile), and reports what it counted and
+  // captured in batches (edgeReport). Apps with a database come here
+  // through /app-serve (serveFromWorker), and so do the AI's own requests,
+  // testApp and webhook deliveries (serve, serveForCompany).
 
-  /** /app-serve: a request the worker resolved to (app, env) and forwarded. */
+  /** Per version (versions never change): its file paths and server
+   *  modules. Keyed by where the files are (filesId). */
+  private versionMeta = new Map<string, { files: string[]; serverModules: string[] }>();
+
+  private metaOf(v: VersionRow): { files: string[]; serverModules: string[] } {
+    const filesId = v.source_version || v.id;
+    let m = this.versionMeta.get(filesId);
+    if (!m) {
+      const rows = [...this.sql.exec(
+        "SELECT path, CASE WHEN path LIKE '%.js' OR path LIKE '%.mjs' THEN content END AS content FROM app_file WHERE version_id = ? ORDER BY path",
+        filesId
+      )] as { path: string; content: string | null }[];
+      m = { files: rows.map((r) => r.path), serverModules: rows.filter((r) => r.content !== null && isServerModule(r.path, r.content)).map((r) => r.path) };
+      if (this.versionMeta.size >= 100) this.versionMeta.clear();
+      this.versionMeta.set(filesId, m);
+    }
+    return m;
+  }
+
+  /** The content of one file of a version (by where its files are). The
+   *  settings file is never handed out. */
+  private fileContent(filesId: string, path: string): string | null {
+    if (path === APP_SETTINGS_FILE) return null;
+    const row = [...this.sql.exec("SELECT content FROM app_file WHERE version_id = ? AND path = ?", filesId, path)][0] as { content: string } | undefined;
+    return row ? row.content : null;
+  }
+
+  /** The sandbox id (Worker Loader) of a version: one sandbox per company,
+   *  app, environment, version content, plan, runtime, secrets and payment
+   *  key. Preview and live never share memory, a plan change gets new
+   *  gateway limits, and a replaced or deleted secret (their dates are
+   *  hashed in) or a new payment key starts a new sandbox. Synchronous;
+   *  call after stripe.ensureApp. */
+  private sandboxId(companyId: string, name: string, env: AppEnv, v: VersionRow, tier: Tier, script?: SandboxScript): string {
+    const wanted = this.secretsOf(v);
+    const secretsTag = wanted.length ? `:s${syncHash([secretsVersion(this.sql, wanted)])}` : "";
+    const paymentsTag = this.stripeOf(v) ? `:p${this.stripe.tag(appHolder(name, env))}` : "";
+    return `${companyId}:${name}:${env}:${v.hash}:${tier}:${RUNTIME_VERSION}${secretsTag}${paymentsTag}${script ? `:script:${script.hash}` : ""}`;
+  }
+
+  /** A version's sandbox without its bindings: its modules (behind the
+   *  wrapper, app-runtime.ts), and its secrets and payment keys as env
+   *  strings, decrypted only here (a deleted secret is left out). The same
+   *  for the edge (edgeCode) and this DO (runInSandbox). */
+  private async sandboxCode(name: string, env: AppEnv, v: VersionRow, companyId: string, script?: SandboxScript): Promise<SandboxCode> {
+    const files = this.files(v);
+    const modules: AppWorkerCode["modules"] = {};
+    for (const f of files) {
+      if (/\.m?js$/i.test(f.path)) modules[f.path] = { js: f.content };
+      else if (/\.json$/i.test(f.path)) modules[f.path] = { json: JSON.parse(f.content) };
+      else modules[f.path] = { text: f.content };
+    }
+    // The helper module (serveFiles, handleSignup), only when imported
+    if (files.some((f) => /\.m?js$/i.test(f.path) && f.content.includes(RUNTIME_MODULE))) {
+      modules[RUNTIME_MODULE] = { js: runtimeModuleSource(servableFiles(files)) };
+    }
+    // Every worker app runs behind a wrapper (database guard for class App,
+    // log capture for all, see app-runtime.ts)
+    modules[WRAPPER_MODULE] = { js: v.has_app_class ? wrapperSource(MAX_APP_DB_BYTES, HARD_APP_DB_BYTES, script?.path) : plainWrapperSource() };
+    if (script) modules[script.path] = { js: script.source };
+    const wanted = this.secretsOf(v);
+    const secretEnv = wanted.length ? await secretValues(this.sql, this.o.env.BETTER_AUTH_SECRET, companyId, wanted) : {};
+    // STRIPE_KEY and friends (an app that asks for "stripe" can't also
+    // list secrets of those names: deployApp refuses it). A data script's
+    // sandbox has them too: while a script runs, the app's own requests
+    // run in that sandbox. Its live calls are the app's (the same key),
+    // so they wait for approval exactly like the app's (stripe-proxy.ts)
+    const payments = this.stripeOf(v);
+    const paymentEnv = payments ? await this.stripe.appEnv(name, env, payments) : {};
+    return { compatibilityDate: APP_COMPAT_DATE, mainModule: WRAPPER_MODULE, modules, env: { ...secretEnv, ...paymentEnv } };
+  }
+
+  /** What serving one app environment needs (app-serve.ts): on or off, the
+   *  preview token, the plan, today's limit, the version with its files and
+   *  sandbox id, and a stamp over all of it. The edge keeps it for a few
+   *  seconds and then asks again with the stamp (edgeRecord); this DO
+   *  builds one for each request it serves itself. */
+  async record(name: string, env: AppEnv): Promise<AppRecord> {
+    const tier = await this.tier();
+    const companyId = await this.o.companyId();
+    const valid = validAppName(name);
+    // Payments: the key is made on first use (stripe-apps.ts; a failure
+    // leaves it out and is tried again a minute later, and the sandbox id
+    // changes once it is there)
+    const first = valid ? this.app(name) : undefined;
+    const fv = first && !first.disabled_at && tier === "paid" ? this.version(env === "preview" ? first.preview_version : first.production_version) : undefined;
+    const payments = fv && fv.kind === "worker" && !fv.has_app_class ? this.stripeOf(fv) : null;
+    if (payments) await this.stripe.ensureApp(name, env, payments);
+    // Synchronous from here: one consistent view of the app
+    const a = valid ? this.app(name) : undefined;
+    let used = 0;
+    try {
+      used = dailyCount(this.sql, "app_request");
+    } catch {
+      // No counts table (it comes with the company DO): nothing counted
+    }
+    const base = { app: name, env, main: name === MAIN_APP, tier, overLimit: used >= APP_DAILY_REQUESTS[tier] };
+    let rec: Omit<AppRecord, "stamp">;
+    if (!a) rec = { ...base, found: false, disabled: false, previewToken: null, version: null };
+    else {
+      const v = this.version(env === "preview" ? a.preview_version : a.production_version);
+      let version: RecordVersion | null = null;
+      if (v) {
+        const meta = this.metaOf(v);
+        const database = v.kind === "worker" && !!v.has_app_class;
+        const stateless = v.kind === "worker" && !database && tier === "paid" && !a.disabled_at;
+        version = {
+          id: v.id,
+          filesId: v.source_version || v.id,
+          hash: v.hash,
+          kind: v.kind,
+          database,
+          files: meta.files,
+          serverModules: meta.serverModules,
+          loaderId: stateless ? this.sandboxId(companyId, name, env, v, tier) : null
+        };
+      }
+      rec = { ...base, found: true, disabled: !!a.disabled_at, previewToken: a.preview_token, version };
+    }
+    return { ...rec, stamp: syncHash([JSON.stringify(rec)]) };
+  }
+
+  /** The edge's record of an app environment, or "unchanged" when it still
+   *  has this stamp (app-edge.ts asks every few seconds). */
+  async edgeRecord(name: string, env: AppEnv, known?: string): Promise<AppRecord | { unchanged: true; stamp: string }> {
+    const rec = await this.record(name, env);
+    return known && rec.stamp === known ? { unchanged: true, stamp: rec.stamp } : rec;
+  }
+
+  /** A worker version's sandbox for the edge's Worker Loader, on a cold
+   *  load: its modules and env strings (secrets, payment keys); the edge
+   *  adds env.FILES and the gateway. Only for the version the edge's record
+   *  named: a stateless worker of this app environment, not turned off. */
+  async edgeCode(name: string, env: AppEnv, versionId: string): Promise<SandboxCode> {
+    const a = validAppName(name) ? this.app(name) : undefined;
+    const v = this.version(versionId);
+    if (!a || !v || v.app !== name || v.env !== env) throw new Error("This version of the app doesn't exist (anymore).");
+    if (a.disabled_at) throw new Error("This app was turned off by OpenPolsia.");
+    if (v.kind !== "worker" || v.has_app_class) throw new Error("Only worker apps without a database run at the edge.");
+    return this.sandboxCode(name, env, v, await this.o.companyId());
+  }
+
+  /** One file of a version for the edge (null when it isn't there). */
+  edgeFile(filesId: string, path: string): string | null {
+    return this.fileContent(String(filesId || ""), String(path || ""));
+  }
+
+  /** What the edge counted and captured since its last report
+   *  (app-edge.ts): requests toward today's limit, log lines (masked and
+   *  kept here, attributed to the app the edge served), app errors (last
+   *  error, failure metric) and analytics hits (onHits). Returns whether
+   *  today's limit is used up now. */
+  async edgeReport(r: EdgeReport): Promise<{ overLimit: boolean }> {
+    const tier = await this.tier();
+    const k = Math.min(Math.max(Math.floor(Number(r?.requests) || 0), 0), 1_000_000);
+    const n = k ? addDailyCount(this.sql, "app_request", k) : dailyCount(this.sql, "app_request");
+    const envOf = (e: unknown): AppEnv | null => (e === "preview" || e === "production" ? e : null);
+    for (const g of (Array.isArray(r?.logs) ? r.logs : []).slice(0, 100)) {
+      const env = envOf(g?.env);
+      if (!env || typeof g.app !== "string" || !validAppName(g.app) || !Array.isArray(g.lines)) continue;
+      const lines: CapturedLog[] = [];
+      for (const l of g.lines.slice(-EDGE_REPORT_LINES)) {
+        if (!l || typeof l.text !== "string" || !EDGE_LOG_LEVELS.has(l.level)) continue;
+        const status = Number(l.status);
+        lines.push({ at: Number(l.at) || Date.now(), level: l.level, text: capLine(l.text), status: Number.isInteger(status) ? status : null });
+      }
+      await this.recordLogs(g.app, env, lines);
+    }
+    for (const e of (Array.isArray(r?.errors) ? r.errors : []).slice(-5)) {
+      const env = envOf(e?.env);
+      if (!env || typeof e.app !== "string" || !this.app(e.app)) continue;
+      // The app's own text: it may hold a secret from its env
+      await this.recordError(e.app, env, (await this.masker())(String(e.message || "Error")).slice(0, 1000));
+    }
+    const hits = Array.isArray(r?.hits) ? r.hits.slice(0, 2000) : [];
+    if (hits.length) {
+      try {
+        this.o.onHits?.(hits);
+      } catch (e) {
+        console.error("apps: onHits failed", String(e).slice(0, 200));
+      }
+    }
+    return { overLimit: n >= APP_DAILY_REQUESTS[tier] };
+  }
+
+  /** /app-serve: a visit the worker resolved to (app, env) and forwarded:
+   *  apps with a database (class App), and visits from other companies'
+   *  AI (bash). Counted here one by one, with analytics (onServed). */
   async serveFromWorker(request: Request): Promise<Response> {
     const name = request.headers.get("x-app-name") || "";
     const env: AppEnv = request.headers.get("x-app-env") === "preview" ? "preview" : "production";
@@ -1826,43 +1914,12 @@ Current apps:${lines ? "\n" + lines : " (none yet: the website appears here afte
     const rawUrl = request.headers.get("x-app-url") || "";
     const country = request.headers.get("x-app-country") || undefined;
     if (!validAppName(name) || !/^https?:\/\//.test(rawUrl)) return notFound();
-    const main = name === MAIN_APP;
-    const a = this.app(name);
-    if (!a) return main ? page(404, "Not live yet", "This website isn't live yet. Please come back soon.") : notFound();
-    // A preview is only reachable with its secret token (or on the preview
-    // custom domain the founder connected); anything else looks exactly like
-    // a missing app
-    if (env === "preview" && via !== "custom-domain" && (!a.preview_token || request.headers.get("x-app-preview-token") !== a.preview_token)) return notFound();
-    if (env === "preview" && new URL(rawUrl).pathname === "/robots.txt") {
-      return new Response("User-agent: *\nDisallow: /\n", { headers: { "Content-Type": "text/plain;charset=utf-8", "X-Robots-Tag": "noindex, nofollow" } });
-    }
-
-    const tier = await this.tier();
-    // Visits to the website's pages don't count toward the daily app limit
-    // (the website never had one) when they are served from its files: a
-    // static website, its images, or the files of a worker website without
-    // the subscription. Requests that run worker code count.
-    const read = request.method === "GET" || request.method === "HEAD";
-    const v = this.version(env === "preview" ? a.preview_version : a.production_version);
-    const fromFiles =
-      !!v &&
-      (v.kind === "static" ||
-        (/\.(jpe?g|png|webp)$/i.test(new URL(rawUrl).pathname) && !!this.staticFile(v, new URL(rawUrl).pathname)) ||
-        tier !== "paid");
-    const counted = !(main && read && fromFiles);
-    if (counted && !reserveDailyCount(this.sql, "app_request", APP_DAILY_REQUESTS[tier])) {
-      return page(429, "Too many visits today", "This app had too many visits today. Please come back tomorrow.");
-    }
-
-    const headers = new Headers(request.headers);
-    for (const k of [...headers.keys()]) if (k.startsWith("x-app-") || k.startsWith("x-openpolsia-")) headers.delete(k);
-    const appRequest = new Request(rawUrl, {
-      method: request.method,
-      headers,
-      body: request.method === "GET" || request.method === "HEAD" ? undefined : request.body,
-      redirect: "manual"
-    });
-    const { response, kind, exception } = await this.serve(name, env, appRequest);
+    const rec = await this.record(name, env);
+    const gate = visitGate(rec, { url: new URL(rawUrl), method: request.method, via, token: request.headers.get("x-app-preview-token") });
+    if ("response" in gate) return gate.response;
+    if (gate.counted && !reserveDailyCount(this.sql, "app_request", APP_DAILY_REQUESTS[rec.tier])) return tooManyVisits();
+    const appRequest = visitorRequest(request, rawUrl);
+    const { response, kind, exception } = await this.serve(name, env, appRequest, {}, rec);
     const out = adjustHeaders(response, env === "preview" ? { "X-Robots-Tag": "noindex, nofollow" } : {});
     try {
       this.o.onServed?.({ app: name, env, via, kind: kind ?? null, request: appRequest, response: out, country, exception });
@@ -1880,12 +1937,11 @@ Current apps:${lines ? "\n" + lines : " (none yet: the website appears here afte
     const name = target.app;
     if (!validAppName(name)) return notFound();
     const a = this.app(name);
-    if (!a) return name === MAIN_APP ? page(404, "Not live yet", "This website isn't live yet. Please come back soon.") : notFound();
+    if (!a) return name === MAIN_APP ? websiteNotLive() : notFound();
     if (target.env === "preview" && target.via !== "custom-domain" && (!a.preview_token || target.token !== a.preview_token)) return notFound();
     const { response } = await this.serve(name, target.env, request);
     return adjustHeaders(response, target.env === "preview" ? { "X-Robots-Tag": "noindex, nofollow" } : {});
   }
-
   // ----- Stripe events (stripe-connect.ts sends them here) -----
 
   /** The app environments that take a Stripe event of this type: test
@@ -2019,154 +2075,51 @@ Current apps:${lines ? "\n" + lines : " (none yet: the website appears here afte
     return { triggered: type, note: "Stripe sends the event within seconds; it reaches the preview like any other event." };
   }
 
-  /** Serve a request with the app's current version for this environment.
-   *  `opts.logs` receives the log lines this request produced (testApp). */
-  async serve(name: string, env: AppEnv, request: Request, opts: { logs?: CapturedLog[] } = {}): Promise<ServeResult> {
+  /** Serve a request with the app's current version for this environment,
+   *  through the same code as the edge (serveRecord, app-serve.ts): a
+   *  stateless worker runs in the same sandbox (same id, same code) as it
+   *  does for visitors, only loaded here. `opts.logs` receives the log
+   *  lines this request produced (testApp). `given`: the record the caller
+   *  already built for this request. */
+  async serve(name: string, env: AppEnv, request: Request, opts: { logs?: CapturedLog[] } = {}, given?: AppRecord): Promise<ServeResult> {
+    const rec = given || (await this.record(name, env));
+    // Synchronous from the record to the run: the version it names
     const a = this.app(name);
-    if (!a) return { response: notFound() };
-    if (a.disabled_at) return { response: page(503, "App turned off", "This app is turned off."), error: "This app was turned off by OpenPolsia." };
-    const v = this.version(env === "preview" ? a.preview_version : a.production_version);
-    if (!v) {
-      return {
-        response: env === "production"
-          ? page(404, "Not live yet", "This app isn't live yet. Come back soon.")
-          : page(404, "No preview", "This app has no preview version.")
-      };
-    }
-    try {
-      if (v.kind === "static") return { response: this.serveStatic(v, request, { main: name === MAIN_APP }), kind: "static" };
-      // Images of a worker app are served as files, before the app runs
-      if ((request.method === "GET" || request.method === "HEAD") && /\.(jpe?g|png|webp)$/i.test(new URL(request.url).pathname)) {
-        const img = this.staticFile(v, new URL(request.url).pathname);
-        if (img) return { response: img, kind: "worker" };
-      }
-      if ((await this.tier()) !== "paid") {
-        // The website stays readable without the subscription: its files
-        // are served as a static app would (forms and APIs pause)
-        if (name === MAIN_APP && (request.method === "GET" || request.method === "HEAD") && this.file(v, "index.html")) {
-          return { response: this.serveStatic(v, request, { main: true, filesOnly: true }), kind: "static", error: "Worker apps need the trial or subscription: served as static files." };
-        }
-        return {
-          response: page(503, "App paused", "This app is paused. Please come back later."),
-          error: "Worker apps need the trial or subscription; this company has neither now.",
-          kind: "worker"
-        };
-      }
-      return { response: await this.runWorker(a, env, v, request, opts.logs), kind: "worker" };
-    } catch (e) {
-      // The app's own text: it may hold a secret from its env
-      const message = (await this.masker())(String((e as Error)?.stack || (e as Error)?.message || e)).slice(0, 1000);
-      await this.recordError(name, env, message);
-      return { response: page(500, "This app ran into an error", "Something went wrong in this app. Please try again later."), error: message, kind: v.kind, exception: true };
-    }
-  }
-
-  /** One file of a version by its URL path, as an image response (or null). */
-  private staticFile(v: VersionRow, pathname: string): Response | null {
-    let path: string;
-    try {
-      path = decodeURIComponent(pathname).replace(/^\/+/, "");
-    } catch {
-      return null;
-    }
-    const f = this.file(v, path);
-    if (!f || !isImageTitle(f.path)) return null;
-    const img = imageResponse(f.content, f.path);
-    img.headers.set("X-Content-Type-Options", "nosniff");
-    return img;
-  }
-
-  /** Serve a version's files. `filesOnly`: a worker version served as files
-   *  (never its server modules). `main`: the website, where an old GET
-   *  sign-up form (?email=...) gets a notice instead of the page. */
-  private serveStatic(v: VersionRow, request: Request, opts: { main?: boolean; filesOnly?: boolean } = {}): Response {
-    if (request.method !== "GET" && request.method !== "HEAD") {
-      // A form on a static page can't be sent anywhere
-      const res = page(405, "This form can't be sent", "This page can't receive forms yet. Please try again later.");
-      res.headers.set("Allow", "GET, HEAD");
-      return res;
-    }
-    let path: string;
-    try {
-      path = decodeURIComponent(new URL(request.url).pathname).replace(/^\/+/, "");
-    } catch {
-      return page(400, "Bad request", "This address isn't valid.");
-    }
-    const candidates = !path || path.endsWith("/") ? [path + "index.html"] : [path, path + ".html", path + "/index.html"];
-    const servable = (f: { path: string; content: string } | undefined) =>
-      !f || isPrivateFile(f.path) || (opts.filesOnly && isServerModule(f.path, f.content)) ? undefined : f;
-    let file: { path: string; content: string } | undefined;
-    for (const c of candidates) if ((file = servable(this.file(v, c)))) break;
-    // A form of the old website that sends with GET (no method): the email
-    // would only end up in the address bar, so say it wasn't sent. The query
-    // isn't logged or counted.
-    if (opts.main && file && /\.html?$/i.test(file.path) && new URL(request.url).searchParams.has("email")) {
-      const res = page(200, "This form can't be sent", "This form can't be sent yet. Your email address was not saved; please try again later.");
-      res.headers.set("X-Robots-Tag", "noindex, nofollow");
-      return res;
-    }
-    let status = 200;
-    if (!file) {
-      file = servable(this.file(v, "404.html"));
-      status = 404;
-      if (!file) return page(404, "Page not found", "This page doesn't exist.");
-    }
-    if (isImageTitle(file.path)) {
-      const img = imageResponse(file.content, file.path);
-      img.headers.set("X-Content-Type-Options", "nosniff");
-      return img;
-    }
-    return new Response(request.method === "HEAD" ? null : file.content, {
-      status,
-      headers: {
-        "Content-Type": contentType(file.path),
-        "Cache-Control": "public, max-age=60",
-        "X-Content-Type-Options": "nosniff"
+    const v = rec.version ? this.version(rec.version.id) : undefined;
+    const out = await serveRecord(rec, request, {
+      file: async (rv, path) => this.fileContent(rv.filesId, path),
+      run: (req) => {
+        if (!a || !v) throw new Error("This version of the app doesn't exist anymore.");
+        return this.runInSandbox(a, env, v, req);
       }
     });
+    await this.recordLogs(name, env, out.lines, opts.logs);
+    if (out.exception) {
+      // The app's own text: it may hold a secret from its env
+      const message = (await this.masker())(out.error || "Error").slice(0, 1000);
+      await this.recordError(name, env, message);
+      return { response: out.response, error: message, kind: out.kind, exception: true };
+    }
+    return { response: out.response, error: out.error, kind: out.kind };
   }
 
-  /** Run a request in the app's sandbox, and keep what it logged: the
-   *  console lines and exception the wrapper sent with the response (taken
-   *  off it here), plus one request line (not for internal operations such
-   *  as queryAppDb). An exception the wrapper reported is thrown again as
-   *  the app's error, so serve() answers as it always did. `tag` starts
-   *  every line (a cron run's "cron <name>: "). */
+  /** Run a request in the app's sandbox, and keep what it logged (see
+   *  runCaptured in app-serve.ts): crons, app scripts and queryAppDb.
+   *  `tag` starts every line (a cron run's "cron <name>: "). */
   private async runWorker(a: AppRow, env: AppEnv, v: VersionRow, request: Request, capture?: CapturedLog[], script?: SandboxScript, tag?: string): Promise<Response> {
-    const started = Date.now();
     const lines: CapturedLog[] = [];
-    let status = 0;
     try {
-      let res = await this.runInSandbox(a, env, v, request, script);
-      const logHeader = res.headers.get(LOG_HEADER);
-      const exc = res.headers.get(EXC_HEADER);
-      if (logHeader !== null || exc !== null) {
-        lines.push(...parseLogHeader(logHeader));
-        res = withoutHeaders(res, [LOG_HEADER, EXC_HEADER]);
-      }
-      if (exc !== null) {
-        status = 500;
-        throw appException(decodeHeaderText(exc));
-      }
-      status = res.status;
-      return res;
-    } catch (e) {
-      // Thrown outside the app's code (it didn't load, ran out of CPU, ...)
-      if (!status) {
-        status = 500;
-        lines.push({ at: Date.now(), level: "exception", text: String((e as Error)?.stack || (e as Error)?.message || e).slice(0, 4000) });
-      }
-      throw e;
+      return await runCaptured(() => this.runInSandbox(a, env, v, request, script), request, lines);
     } finally {
-      if (!request.headers.get(OP_HEADER)) {
-        lines.push({ at: started, level: "request", text: requestLogText(request.method, request.url, status, Date.now() - started), status });
-      }
       if (tag) for (const l of lines) l.text = tag + l.text;
       await this.recordLogs(a.name, env, lines, capture);
     }
   }
 
-  /** `script`: a sandbox of this version plus a JS app script (runScript),
+  /** The app's sandbox, loaded in this DO, answers: a worker without a
+   *  database through its entrypoint (testApp, the AI's curl, webhook
+   *  deliveries, crons), an App class as this environment's database facet.
+   *  `script`: a sandbox of this version plus a JS app script (runScript),
    *  started as the same database facet; the next normal request restarts
    *  the facet with the normal sandbox (its id differs). */
   private async runInSandbox(a: AppRow, env: AppEnv, v: VersionRow, incoming: Request, script?: SandboxScript): Promise<Response> {
@@ -2185,56 +2138,17 @@ Current apps:${lines ? "\n" + lines : " (none yet: the website appears here afte
     // leaves the key out and is tried again a minute later)
     const payments = this.stripeOf(v);
     if (payments) await this.stripe.ensureApp(name, env, payments);
-    // The secrets it gets: their dates (hashed) are part of the id, so a
-    // replaced or deleted secret starts a new sandbox; so does a new
-    // payment key
     // Synchronous from here to the facet's check-and-set below, so two
     // requests around a secret change can't restart it back and forth
-    const wanted = this.secretsOf(v);
-    const secretsTag = wanted.length ? `:s${syncHash([secretsVersion(this.sql, wanted)])}` : "";
-    const paymentsTag = payments ? `:p${this.stripe.tag(appHolder(name, env))}` : "";
-    // One sandbox per company, app, environment, version, plan, runtime and
-    // secrets: preview and live never share memory, and a plan change gets
-    // new gateway limits
-    const id = `${companyId}:${name}:${env}:${v.hash}:${tier}:${RUNTIME_VERSION}${secretsTag}${paymentsTag}${script ? `:script:${script.hash}` : ""}`;
+    const id = this.sandboxId(companyId, name, env, v, tier, script);
     const worker = loader.get(id, async () => {
-      const files = this.files(v);
-      const modules: AppWorkerCode["modules"] = {};
-      for (const f of files) {
-        if (/\.m?js$/i.test(f.path)) modules[f.path] = { js: f.content };
-        else if (/\.json$/i.test(f.path)) modules[f.path] = { json: JSON.parse(f.content) };
-        else modules[f.path] = { text: f.content };
-      }
-      // The helper module (serveFiles, handleSignup), only when imported
-      if (files.some((f) => /\.m?js$/i.test(f.path) && f.content.includes(RUNTIME_MODULE))) {
-        modules[RUNTIME_MODULE] = { js: runtimeModuleSource(servableFiles(files)) };
-      }
-      // Every worker app runs behind a wrapper (database guard for class App,
-      // log capture for all, see app-runtime.ts)
-      modules[WRAPPER_MODULE] = { js: v.has_app_class ? wrapperSource(MAX_APP_DB_BYTES, HARD_APP_DB_BYTES, script?.path) : plainWrapperSource() };
-      if (script) modules[script.path] = { js: script.source };
-      // Decrypted only here, for this sandbox (a deleted one is left out)
-      const secretEnv = wanted.length ? await secretValues(this.sql, this.o.env.BETTER_AUTH_SECRET, companyId, wanted) : {};
-      // STRIPE_KEY and friends (an app that asks for "stripe" can't also
-      // list secrets of those names: deployApp refuses it). A data script's
-      // sandbox has them too: while a script runs, the app's own requests
-      // run in that sandbox. Its live calls are the app's (the same key),
-      // so they wait for approval exactly like the app's (stripe-proxy.ts)
-      const paymentEnv = payments ? await this.stripe.appEnv(name, env, payments) : {};
-      // env.FILES is always the files binding (a secret named FILES doesn't replace it)
-      const appEnv: Record<string, unknown> = { ...secretEnv, ...paymentEnv, ...this.filesEnv(companyId, name, env, tier) };
-      return {
-        compatibilityDate: APP_COMPAT_DATE,
-        mainModule: WRAPPER_MODULE,
-        modules,
-        // A script's sandbox gets only the secrets (strings): env.FILES and
-        // other bindings are left out, since writes through them aren't part
-        // of the script's transaction and couldn't be undone. (A secret
-        // named FILES isn't passed either, as for apps.)
-        env: script ? scriptEnv({ ...secretEnv, ...paymentEnv }, ["FILES"]) : appEnv,
-        globalOutbound: this.gateway(companyId, name, tier),
-        limits: { ...APP_LIMITS }
-      };
+      const code = await this.sandboxCode(name, env, v, companyId, script);
+      const bindings = sandboxBindings(this.state.exports, !!this.o.env.FILES, { companyId, app: name, env, tier });
+      // A script's sandbox gets only the secrets (strings): env.FILES and
+      // other bindings are left out, since writes through them aren't part
+      // of the script's transaction and couldn't be undone. (A secret
+      // named FILES isn't passed either, as for apps.)
+      return script ? { ...withBindings(code, { files: {}, gateway: bindings.gateway }), env: scriptEnv(code.env, ["FILES"]) } : withBindings(code, bindings);
     });
 
     let res: Response;
@@ -2280,7 +2194,6 @@ Current apps:${lines ? "\n" + lines : " (none yet: the website appears here afte
     }
     return res;
   }
-
   /** Remember the database size an App reported (written only when it moved
    *  by 64 KB or crossed the limit, to keep writes rare). */
   private noteDbBytes(a: AppRow, env: AppEnv, bytes: number) {
@@ -2298,26 +2211,6 @@ Current apps:${lines ? "\n" + lines : " (none yet: the website appears here afte
         a.name
       );
     }
-  }
-
-  /** The fetch() gateway for one app, or null (no network at all) when
-   *  ctx.exports isn't there. */
-  private gateway(companyId: string, app: string, tier: Tier): Fetcher | null {
-    const make = this.state.exports?.AppGateway;
-    if (!make) {
-      console.error("apps: AppGateway not in ctx.exports; app runs without network");
-      return null;
-    }
-    return make({ props: { companyId, app, tier } });
-  }
-
-  /** env.FILES for one app environment: an RPC stub whose props fix the
-   *  company, app and environment (the loader id has all three, so a cached
-   *  sandbox always has its own). Empty when files aren't set up here. */
-  private filesEnv(companyId: string, app: string, env: AppEnv, tier: Tier): { FILES?: Fetcher } {
-    const make = this.state.exports?.AppFiles;
-    if (!make || !this.o.env.FILES) return {};
-    return { FILES: make({ props: { companyId, app, env, tier } }) };
   }
 
   private async recordError(name: string, env: AppEnv, raw: string) {

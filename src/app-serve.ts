@@ -1,0 +1,474 @@
+// How one request to an app is answered, the same wherever it runs:
+//
+// - at the edge (app-edge.ts): visitors of static apps and of worker apps
+//   without `class App`, straight from the worker that received them;
+// - in the company DO (apps.ts, CompanyApps.serve): testApp, the AI's own
+//   curl, Stripe webhook deliveries, and every app with a database
+//   (`class App`, a Durable Object facet of the company DO until phase 2).
+//
+// Both build an AppRecord (what the company DO knows about one app
+// environment: on or off, the preview token, the plan, the version and its
+// file list, the sandbox id) and call serveRecord with their own way to read
+// a file and to run the app's sandbox. So a test from the AI goes through
+// the same code, the same wrapper and the same sandbox id as a visitor at
+// the edge; only where the sandbox is loaded differs.
+//
+// This file must not import apps.ts (apps.ts imports it).
+
+import { escapeHtml } from "./types";
+import { isImageTitle, imageResponse } from "./images";
+import { LOG_HEADER, EXC_HEADER, DB_BYTES_HEADER, SIGNUP_HEADER, OP_HEADER, isPrivateFile } from "./app-runtime";
+import { parseLogHeader, decodeHeaderText, requestLogText, type AppLogLine } from "./app-logs";
+
+export type AppEnv = "preview" | "production";
+export type Tier = "free" | "paid";
+
+/** The main app: the company website, at <slug>.openpolsia.com. The name is
+ *  reserved for it. */
+export const MAIN_APP = "site";
+
+/** Compatibility date of the app sandboxes (not of OpenPolsia itself). */
+export const APP_COMPAT_DATE = "2026-11-01";
+
+/** Per request to a worker app (worker apps run for trial and paid companies only). */
+export const APP_LIMITS = { cpuMs: 500, subRequests: 50 } as const;
+
+/** Per company per day (UTC), all apps together. App requests are counted
+ *  in the company DO: at the edge in batches (a few seconds late, see
+ *  app-edge.ts), on the DO path one by one. Outgoing fetches are counted in
+ *  D1 (the gateway runs outside the DO). */
+export const APP_DAILY_REQUESTS = { free: 2_000, paid: 50_000 } as const;
+
+/** A request resolved to one app of one company (the worker decides this
+ *  from the host name: subdomain, app host or custom domain). Every visit
+ *  is served with one of these (AppEdge.serve in app-edge.ts). */
+export interface AppTarget {
+  companyId: string;
+  slug: string;
+  app: string;
+  env: AppEnv;
+  /** Preview through its secret host: the token to check */
+  token?: string;
+  /** How the host was resolved ("custom-domain" previews need no token) */
+  via: "subdomain" | "app-host" | "custom-domain";
+}
+
+// ---------- Runtime types not yet in @cloudflare/workers-types ----------
+
+export interface AppLimits {
+  cpuMs?: number;
+  subRequests?: number;
+}
+export interface AppWorkerCode {
+  compatibilityDate: string;
+  compatibilityFlags?: string[];
+  mainModule: string;
+  modules: Record<string, string | { js?: string; text?: string; json?: unknown }>;
+  env?: Record<string, unknown>;
+  globalOutbound?: Fetcher | null;
+  limits?: AppLimits;
+}
+export interface AppWorker {
+  getEntrypoint(name?: string | null, options?: { props?: unknown; limits?: AppLimits }): Fetcher;
+  getDurableObjectClass(name: string): unknown;
+}
+export interface AppLoader {
+  get(id: string, getCode: () => AppWorkerCode | Promise<AppWorkerCode>): AppWorker;
+}
+
+/** A sandbox's code without its bindings: the modules and the env strings
+ *  (secrets, payment keys). The caller adds env.FILES and the fetch gateway
+ *  from its own ctx.exports (sandboxBindings). */
+export type SandboxCode = Pick<AppWorkerCode, "compatibilityDate" | "mainModule" | "modules"> & { env: Record<string, string> };
+
+/** ctx.exports of the worker or the company DO (enable_ctx_exports): the
+ *  entrypoints a sandbox gets as bindings. */
+export interface SandboxExports {
+  AppGateway?: (opts: { props: { companyId: string; app: string; tier: Tier } }) => Fetcher;
+  AppFiles?: (opts: { props: { companyId: string; app: string; env: AppEnv; tier: Tier } }) => Fetcher;
+}
+
+/** env.FILES (when files are set up) and the fetch gateway of one app
+ *  environment. The props fix company, app, environment and plan; all four
+ *  are part of the sandbox id, so a cached sandbox always has its own. */
+export function sandboxBindings(
+  exports: SandboxExports | undefined,
+  hasFiles: boolean,
+  p: { companyId: string; app: string; env: AppEnv; tier: Tier }
+): { files: { FILES?: Fetcher }; gateway: Fetcher | null } {
+  if (!exports?.AppGateway) console.error("apps: AppGateway not in ctx.exports; app runs without network");
+  const gateway = exports?.AppGateway ? exports.AppGateway({ props: { companyId: p.companyId, app: p.app, tier: p.tier } }) : null;
+  const files = exports?.AppFiles && hasFiles ? { FILES: exports.AppFiles({ props: p }) } : {};
+  return { files, gateway };
+}
+
+/** The full code for the Worker Loader: the sandbox's own env strings, then
+ *  env.FILES (a secret named FILES never replaces it), no other bindings,
+ *  fetch() through the gateway, and the per-request limits. */
+export function withBindings(code: SandboxCode, b: { files: { FILES?: Fetcher }; gateway: Fetcher | null }): AppWorkerCode {
+  return {
+    compatibilityDate: code.compatibilityDate,
+    mainModule: code.mainModule,
+    modules: code.modules,
+    env: { ...code.env, ...b.files },
+    globalOutbound: b.gateway,
+    limits: { ...APP_LIMITS }
+  };
+}
+
+// ---------- What the company DO knows about one app environment ----------
+
+/** One version as the serving code needs it. Versions never change after
+ *  deploy, so everything here except the sandbox id is fixed per id. */
+export interface RecordVersion {
+  /** app_version id */
+  id: string;
+  /** Where its files are (a live version uses its preview's files) */
+  filesId: string;
+  hash: string;
+  kind: "static" | "worker";
+  /** Exports class App: served by the company DO (phase 1) */
+  database: boolean;
+  /** Every file path of the version */
+  files: string[];
+  /** .js files with import/export: never served as files */
+  serverModules: string[];
+  /** The sandbox id (Worker Loader) of a worker without class App on a
+   *  paid plan: company, app, environment, content hash, plan, runtime,
+   *  and the dates of its secrets and payment key. Anything that changes
+   *  the sandbox's code or env changes it. */
+  loaderId: string | null;
+}
+
+export interface AppRecord {
+  app: string;
+  env: AppEnv;
+  /** The app exists */
+  found: boolean;
+  main: boolean;
+  disabled: boolean;
+  previewToken: string | null;
+  tier: Tier;
+  /** Today's APP_DAILY_REQUESTS of the company are used up */
+  overLimit: boolean;
+  version: RecordVersion | null;
+  /** A hash of everything above: the edge asks "still this?" with it */
+  stamp: string;
+}
+
+/** What the edge sends the company DO in one batch (app-edge.ts,
+ *  CompanyApps.edgeReport): requests that count toward today's limit, the
+ *  log lines of worker apps per app environment, app errors (their own
+ *  text, masked in the DO) and analytics hits (visitor already hashed). */
+export interface EdgeReport {
+  requests: number;
+  logs: { app: string; env: AppEnv; lines: CapturedLog[] }[];
+  errors: { app: string; env: AppEnv; message: string }[];
+  hits: unknown[];
+}
+
+// ---------- Pages and headers ----------
+
+export function page(status: number, title: string, text: string): Response {
+  return new Response(
+    `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${escapeHtml(title)}</title></head>` +
+      `<body style="font-family:system-ui,sans-serif;max-width:560px;margin:15vh auto;padding:0 16px;color:#222"><h1 style="font-size:22px">${escapeHtml(title)}</h1><p style="color:#555">${escapeHtml(text)}</p></body></html>`,
+    { status, headers: { "Content-Type": "text/html;charset=utf-8", "Cache-Control": "no-store" } }
+  );
+}
+export const notFound = () => page(404, "App not found", "There is no app at this address.");
+export const websiteNotLive = () => page(404, "Not live yet", "This website isn't live yet. Please come back soon.");
+export const tooManyVisits = () => page(429, "Too many visits today", "This app had too many visits today. Please come back tomorrow.");
+
+export function contentType(path: string): string {
+  const ext = (path.match(/\.([a-z0-9]+)$/i)?.[1] || "").toLowerCase();
+  const types: Record<string, string> = {
+    html: "text/html;charset=utf-8",
+    htm: "text/html;charset=utf-8",
+    css: "text/css;charset=utf-8",
+    js: "application/javascript;charset=utf-8",
+    mjs: "application/javascript;charset=utf-8",
+    json: "application/json;charset=utf-8",
+    webmanifest: "application/manifest+json;charset=utf-8",
+    svg: "image/svg+xml",
+    xml: "application/xml;charset=utf-8",
+    txt: "text/plain;charset=utf-8",
+    md: "text/markdown;charset=utf-8",
+    csv: "text/csv;charset=utf-8"
+  };
+  return types[ext] || "text/plain;charset=utf-8";
+}
+
+/**
+ * A response with headers changed: cookies for a whole domain (Domain=...)
+ * dropped (an app may only set cookies for its own host, never for
+ * openpolsia.com), our internal headers removed, and `set` added. A
+ * WebSocket upgrade (101) is rebuilt with its webSocket.
+ */
+export function adjustHeaders(res: Response, set: Record<string, string> = {}): Response {
+  const getSetCookie = (res.headers as any).getSetCookie as undefined | (() => string[]);
+  const cookies = getSetCookie ? getSetCookie.call(res.headers) : [];
+  const headers = new Headers(res.headers);
+  headers.delete(DB_BYTES_HEADER);
+  headers.delete(SIGNUP_HEADER);
+  headers.delete(LOG_HEADER);
+  headers.delete(EXC_HEADER);
+  headers.delete("set-cookie");
+  for (const c of cookies) if (!/;\s*domain\s*=/i.test(c)) headers.append("set-cookie", c);
+  for (const [k, v] of Object.entries(set)) headers.set(k, v);
+  const ws = (res as any).webSocket;
+  if (ws || res.status === 101) return new Response(null, { status: 101, headers, webSocket: ws } as ResponseInit);
+  return new Response(res.body, { status: res.status, statusText: res.statusText, headers });
+}
+
+/** A response without some headers (a copy when it had them). */
+export function withoutHeaders(res: Response, names: string[]): Response {
+  if (!names.some((n) => res.headers.has(n))) return res;
+  const headers = new Headers(res.headers);
+  for (const n of names) headers.delete(n);
+  const ws = (res as any).webSocket;
+  if (ws || res.status === 101) return new Response(null, { status: 101, headers, webSocket: ws } as ResponseInit);
+  return new Response(res.body, { status: res.status, statusText: res.statusText, headers });
+}
+
+/** The request an app gets from a visitor: the public URL, the visitor's
+ *  headers without any x-app-* or x-openpolsia-* (only OpenPolsia sends
+ *  internal operations), the body as it comes, and redirect "manual". An
+ *  app's redirect is its answer, never followed: a fetch through a binding
+ *  follows redirects when the request says "follow" (the default), and
+ *  sends the next request to the same app. */
+export function visitorRequest(request: Request, url: string): Request {
+  const headers = new Headers(request.headers);
+  for (const k of [...headers.keys()]) if (k.startsWith("x-app-") || k.startsWith("x-openpolsia-")) headers.delete(k);
+  return new Request(url, {
+    method: request.method,
+    headers,
+    body: request.method === "GET" || request.method === "HEAD" ? undefined : request.body,
+    redirect: "manual",
+    // A streamed body (the fetch standard asks for it; Workers don't need it)
+    duplex: "half"
+  } as RequestInit);
+}
+
+// ---------- The visitor's way in ----------
+
+/** Before an app is served to a visitor: a missing app or a preview without
+ *  its token look exactly alike (404), a preview's robots.txt says no, and
+ *  whether this request counts toward the daily limit. Visits to the
+ *  website's pages don't count (the website never had a limit) when they
+ *  are served from its files: a static website, its images, or the files
+ *  of a worker website without the subscription. Requests that run worker
+ *  code count. */
+export function visitGate(
+  rec: AppRecord,
+  req: { url: URL; method: string; via: string; token?: string | null }
+): { response: Response } | { counted: boolean } {
+  if (!rec.found) return { response: rec.main ? websiteNotLive() : notFound() };
+  // A preview is only reachable with its secret token (or on the preview
+  // custom domain the founder connected)
+  if (rec.env === "preview" && req.via !== "custom-domain" && (!rec.previewToken || req.token !== rec.previewToken)) return { response: notFound() };
+  if (rec.env === "preview" && req.url.pathname === "/robots.txt") {
+    return { response: new Response("User-agent: *\nDisallow: /\n", { headers: { "Content-Type": "text/plain;charset=utf-8", "X-Robots-Tag": "noindex, nofollow" } }) };
+  }
+  const v = rec.version;
+  const read = req.method === "GET" || req.method === "HEAD";
+  const fromFiles = !!v && (v.kind === "static" || (isImagePath(req.url.pathname) && !!fileAt(v, req.url.pathname)) || rec.tier !== "paid");
+  return { counted: !(rec.main && read && fromFiles) };
+}
+
+// ---------- Serving ----------
+
+/** What one request left in the app's logs. */
+export type CapturedLog = Pick<AppLogLine, "at" | "level" | "text" | "status">;
+
+export interface ServeDeps {
+  /** The content of one file of a version (a path from its file list). */
+  file(v: RecordVersion, path: string): Promise<string | null>;
+  /** The version's sandbox answers the request (worker apps). */
+  run(request: Request): Promise<Response>;
+}
+
+export interface ServeOutcome {
+  response: Response;
+  kind: "static" | "worker" | null;
+  /** Why it isn't the app's own answer; for an exception the app's own
+   *  text (not masked yet: it may hold a secret from the app's env) */
+  error?: string;
+  /** The app threw (counted in analytics) */
+  exception?: boolean;
+  /** Log lines of a worker app's request (console, exception, the request line) */
+  lines: CapturedLog[];
+}
+
+const isImagePath = (pathname: string) => /\.(jpe?g|png|webp)$/i.test(pathname);
+
+/** The version's file at a URL path (decoded, without the leading /), or null. */
+function fileAt(v: RecordVersion, pathname: string): string | null {
+  let path: string;
+  try {
+    path = decodeURIComponent(pathname).replace(/^\/+/, "");
+  } catch {
+    return null;
+  }
+  return v.files.includes(path) ? path : null;
+}
+
+/** An app's uncaught exception as the wrapper reported it: an Error whose
+ *  stack is the app's own text (message and stack from inside the sandbox). */
+function appException(text: string): Error {
+  const err = new Error(text.split("\n")[0].slice(0, 300) || "Error");
+  try {
+    err.stack = text;
+  } catch {}
+  return err;
+}
+
+/** One image file of a version by its URL path, or null. */
+async function imageFile(v: RecordVersion, pathname: string, deps: ServeDeps): Promise<Response | null> {
+  const path = fileAt(v, pathname);
+  if (!path || !isImageTitle(path)) return null;
+  const content = await deps.file(v, path);
+  if (content === null) return null;
+  const img = imageResponse(content, path);
+  img.headers.set("X-Content-Type-Options", "nosniff");
+  return img;
+}
+
+/** Serve a version's files. `filesOnly`: a worker version served as files
+ *  (never its server modules). `main`: the website, where an old GET
+ *  sign-up form (?email=...) gets a notice instead of the page. */
+async function serveFiles(v: RecordVersion, request: Request, deps: ServeDeps, opts: { main?: boolean; filesOnly?: boolean } = {}): Promise<Response> {
+  if (request.method !== "GET" && request.method !== "HEAD") {
+    // A form on a static page can't be sent anywhere
+    const res = page(405, "This form can't be sent", "This page can't receive forms yet. Please try again later.");
+    res.headers.set("Allow", "GET, HEAD");
+    return res;
+  }
+  let path: string;
+  try {
+    path = decodeURIComponent(new URL(request.url).pathname).replace(/^\/+/, "");
+  } catch {
+    return page(400, "Bad request", "This address isn't valid.");
+  }
+  const candidates = !path || path.endsWith("/") ? [path + "index.html"] : [path, path + ".html", path + "/index.html"];
+  const servable = (p: string) => v.files.includes(p) && !isPrivateFile(p) && !(opts.filesOnly && v.serverModules.includes(p));
+  let file = candidates.find(servable) || null;
+  // A form of the old website that sends with GET (no method): the email
+  // would only end up in the address bar, so say it wasn't sent. The query
+  // isn't logged or counted.
+  if (opts.main && file && /\.html?$/i.test(file) && new URL(request.url).searchParams.has("email")) {
+    const res = page(200, "This form can't be sent", "This form can't be sent yet. Your email address was not saved; please try again later.");
+    res.headers.set("X-Robots-Tag", "noindex, nofollow");
+    return res;
+  }
+  let status = 200;
+  if (!file) {
+    file = servable("404.html") ? "404.html" : null;
+    status = 404;
+    if (!file) return page(404, "Page not found", "This page doesn't exist.");
+  }
+  const content = await deps.file(v, file);
+  if (content === null) return page(404, "Page not found", "This page doesn't exist.");
+  if (isImageTitle(file)) {
+    const img = imageResponse(content, file);
+    img.headers.set("X-Content-Type-Options", "nosniff");
+    return img;
+  }
+  return new Response(request.method === "HEAD" ? null : content, {
+    status,
+    headers: {
+      "Content-Type": contentType(file),
+      "Cache-Control": "public, max-age=60",
+      "X-Content-Type-Options": "nosniff"
+    }
+  });
+}
+
+/**
+ * Run a request in an app's sandbox and collect what it logged: the
+ * console lines and exception the wrapper sent with the response (taken off
+ * it here), plus one request line (not for internal operations such as
+ * queryAppDb). An exception the wrapper reported is thrown again as the
+ * app's error. `lines` is filled even when it throws.
+ */
+export async function runCaptured(run: () => Promise<Response>, request: Request, lines: CapturedLog[]): Promise<Response> {
+  const started = Date.now();
+  let status = 0;
+  try {
+    let res = await run();
+    const logHeader = res.headers.get(LOG_HEADER);
+    const exc = res.headers.get(EXC_HEADER);
+    if (logHeader !== null || exc !== null) {
+      lines.push(...parseLogHeader(logHeader));
+      res = withoutHeaders(res, [LOG_HEADER, EXC_HEADER]);
+    }
+    if (exc !== null) {
+      status = 500;
+      throw appException(decodeHeaderText(exc));
+    }
+    status = res.status;
+    return res;
+  } catch (e) {
+    // Thrown outside the app's code (it didn't load, ran out of CPU, ...)
+    if (!status) {
+      status = 500;
+      lines.push({ at: Date.now(), level: "exception", text: String((e as Error)?.stack || (e as Error)?.message || e).slice(0, 4000) });
+    }
+    throw e;
+  } finally {
+    if (!request.headers.get(OP_HEADER)) {
+      lines.push({ at: started, level: "request", text: requestLogText(request.method, request.url, status, Date.now() - started), status });
+    }
+  }
+}
+
+/** Serve a request with the record's version: turned off, not live, a
+ *  static app, a worker app's images, a worker app without the plan (the
+ *  website's files stay readable), or the app's sandbox. An app error is
+ *  the 500 page; its text is returned (the caller masks it). */
+export async function serveRecord(rec: AppRecord, request: Request, deps: ServeDeps): Promise<ServeOutcome> {
+  if (!rec.found) return { response: notFound(), kind: null, lines: [] };
+  if (rec.disabled) return { response: page(503, "App turned off", "This app is turned off."), error: "This app was turned off by OpenPolsia.", kind: null, lines: [] };
+  const v = rec.version;
+  if (!v) {
+    return {
+      response: rec.env === "production" ? page(404, "Not live yet", "This app isn't live yet. Come back soon.") : page(404, "No preview", "This app has no preview version."),
+      kind: null,
+      lines: []
+    };
+  }
+  const lines: CapturedLog[] = [];
+  // Reading files can only fail on OpenPolsia's side (the caller answers
+  // that); errors while the app runs are the app's
+  if (v.kind === "static") return { response: await serveFiles(v, request, deps, { main: rec.main }), kind: "static", lines };
+  const read = request.method === "GET" || request.method === "HEAD";
+  // Images of a worker app are served as files, before the app runs
+  if (read && isImagePath(new URL(request.url).pathname)) {
+    const img = await imageFile(v, new URL(request.url).pathname, deps);
+    if (img) return { response: img, kind: "worker", lines };
+  }
+  if (rec.tier !== "paid") {
+    // The website stays readable without the subscription: its files are
+    // served as a static app would (forms and APIs pause)
+    if (rec.main && read && v.files.includes("index.html")) {
+      return { response: await serveFiles(v, request, deps, { main: true, filesOnly: true }), kind: "static", error: "Worker apps need the trial or subscription: served as static files.", lines };
+    }
+    return {
+      response: page(503, "App paused", "This app is paused. Please come back later."),
+      error: "Worker apps need the trial or subscription; this company has neither now.",
+      kind: "worker",
+      lines
+    };
+  }
+  try {
+    return { response: await runCaptured(() => deps.run(request), request, lines), kind: "worker", lines };
+  } catch (e) {
+    return {
+      response: page(500, "This app ran into an error", "Something went wrong in this app. Please try again later."),
+      error: String((e as Error)?.stack || (e as Error)?.message || e),
+      kind: v.kind,
+      exception: true,
+      lines
+    };
+  }
+}

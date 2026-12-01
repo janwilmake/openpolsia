@@ -145,6 +145,22 @@ export function reserveDailyCount(sql: any, kind: string, limit: number): boolea
   return [...sql.exec("UPDATE mail_quota SET n = n + 1 WHERE day = ? AND kind = ? AND n < ? RETURNING n", day, kind, limit)].length > 0;
 }
 
+/** Today's count of this kind. */
+export function dailyCount(sql: any, kind: string): number {
+  const row = [...sql.exec("SELECT n FROM mail_quota WHERE day = ? AND kind = ?", today(), kind)][0] as { n: number } | undefined;
+  return Number(row?.n) || 0;
+}
+
+/** Add k to today's count (counted after the fact, e.g. app requests
+ *  served at the edge, see app-edge.ts) and return the new count; unlike
+ *  reserveDailyCount it may pass the limit. */
+export function addDailyCount(sql: any, kind: string, k: number): number {
+  const day = today();
+  sql.exec("INSERT INTO mail_quota (day, kind, n) VALUES (?, ?, 0) ON CONFLICT(day, kind) DO NOTHING", day, kind);
+  const row = [...sql.exec("UPDATE mail_quota SET n = n + ? WHERE day = ? AND kind = ? RETURNING n", k, day, kind)][0] as { n: number } | undefined;
+  return Number(row?.n) || 0;
+}
+
 /** Give back a place taken with reserveDailyCount. */
 export function releaseDailyCount(sql: any, kind: string) {
   sql.exec("UPDATE mail_quota SET n = n - 1 WHERE day = ? AND kind = ? AND n > 0", today(), kind);
