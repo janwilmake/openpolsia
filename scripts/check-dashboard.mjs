@@ -210,7 +210,7 @@ check("logs fold is closed and empty in the render", !/<details class="section-i
   check("logs: errors and 5xx requests stand out", (html.match(/app-log-bad/g) || []).length === 2 && html.includes("app-log-warn"));
   check("logs: live/preview switch and refresh", html.includes('data-env="production" aria-pressed="true"') && html.includes('data-env="preview" aria-pressed="false"') && html.includes(">Refresh<"));
   const empty = client.renderAppLogs({ app: "booking", env: "preview", lines: [] }, "preview");
-  check("logs: empty preview says so", empty.includes("No log lines yet") && empty.includes("preview") && empty.includes('data-env="preview" aria-pressed="true"'));
+  check("logs: empty preview says so", empty.includes("No log lines yet.") && empty.includes('data-env="preview" aria-pressed="true"'));
   const err = client.renderAppLogs({ error: EVIL }, "production");
   check("logs: an error is escaped", !err.includes("<script>alert"));
 }
@@ -267,7 +267,7 @@ check(
 );
 check(
   "analytics on the card: no chart, crawlers, search engines, sources or footnote (those are in Details)",
-  !/an-chart|<svg viewBox="0 -12|AI crawler|search engine|Read by AI|Where visitors|Counted without cookies|an-stat/.test(panel),
+  !/an-chart|<svg viewBox="0 -12|AI crawler|search engine|Read by AI|Where visitors|No cookies|an-stat/.test(panel),
   panel
 );
 check(
@@ -277,7 +277,7 @@ check(
     details.includes("↑ 100% vs previous 7 days") && details.includes("Where visitors come from") && details.includes("Top pages") && details.includes("Countries"),
   details
 );
-check("analytics Details: how it is counted, once, at the bottom", details.endsWith('<div class="an-note">Counted without cookies; no IP addresses are stored. Bots, AI crawlers, search engines and scanners aren&#39;t counted as visitors. Days in UTC.</div>'));
+check("analytics Details: how it is counted, once, at the bottom", details.endsWith('<div class="an-note">No cookies or IP addresses; bots aren&#39;t counted as visitors. Days in UTC.</div>'));
 // Errors: only what visitors really hit (5xx, crashes included), in red,
 // only when there are any; missing pages and scanners' probes are in Details
 check("errors on the card: the 5xx visitors hit, in red, opening Details", panel.includes('<button type="button" class="an-err" data-an-open="more">1 error for visitors</button>'), panel);
@@ -477,7 +477,7 @@ check(
 const godaddy = panels["pending, GoDaddy"];
 check("domain panel steps at GoDaddy: forwarding is a step, no Proxy column, no extra bare-domain step", godaddy.includes("Forward acme.example (without www)") && !godaddy.includes("<th>Proxy</th>") && (godaddy.match(/<li>/g) || []).length === 4 && !godaddy.includes("Also make"));
 check("domain panel: what's wrong in one line (no we see / we need prose)", godaddy.includes('<div class="dp-problem">') && !godaddy.includes("WE_SEE_PROSE"));
-check("domain panel without a domain: the form says www and the bare domain come together", panels["no domain, form"].includes("together") && panels["no domain, form"].includes("data-dp=\"connect\""));
+check("domain panel without a domain: the form says www and the bare domain come together", panels["no domain, form"].includes("With and without www.") && panels["no domain, form"].includes("data-dp=\"connect\""));
 check(
   "worker domain: the names, a link to Workers & Pages, how to remove them, the warning, Find the Worker",
   panels["worker domain"].includes("attached to a Worker in your Cloudflare account.") &&
@@ -567,6 +567,15 @@ for (const [name, s, c] of [
 ]) {
   check(`side panel parity: ${name}`, s === c, s === c ? "" : firstDiff(s, c));
 }
+// Empty panes say so in a few words, without explaining (both renderers)
+check(
+  "side panel: empty states in a few words",
+  m.tasksPaneHTML([], "c1").startsWith('<div class="pane-empty">No tasks yet.</div>') &&
+    client.renderTasksPane([], "c1") === m.tasksPaneHTML([], "c1") &&
+    m.routinesPaneHTML([], "c1") === '<div class="pane-empty">No routines yet.</div>' &&
+    client.renderRoutinesPane([], "c1") === m.routinesPaneHTML([], "c1") &&
+    !m.routinesPaneHTML(tasks, "c1").includes("pane-note")
+);
 // Images sit in their own folder like any document; a big folder folds
 const docsPane = m.documentsPaneHTML([...documents, { id: "d6", title: "logo.png" }], "c1");
 const inFolder = (html, folder, name) => {
@@ -710,7 +719,7 @@ check(
 check("files section: size, date and usage", fs1.includes("1.5 MB &middot; 2026-11-30") && fs1.includes("12 B") && fs1.includes("50 MB of 1 GB"));
 check("files section: delete for company files only, upload button", (fs1.match(/class="file-del"/g) || []).length === 3 && fs1.includes('onchange="uploadCompanyFile(this)"'));
 check("files section: a live app's files folded, with a count (+ when there are more)", fs1.includes('<details class="pane-group file-app" data-key="files-app-booking"><summary>booking: live files (2+)</summary>'));
-check("files section: empty note", m.filesSectionHTML({ ...filesData, company: [], apps: [] }, "c1").includes("No files yet."));
+check("files section: empty note, a few words", m.filesSectionHTML({ ...filesData, company: [], apps: [] }, "c1").includes('<div class="pane-note">No files yet.</div>'));
 check("files section: truncated note", m.filesSectionHTML({ ...filesData, companyTruncated: true }, "c1").includes("Showing the first 3."));
 check("files section: inside the documents pane, before the documents page link", (() => {
   const pane = m.documentsPaneHTML(documents, "c1", [], BASE, filesData);
@@ -1227,6 +1236,7 @@ const row = (id, type, content, extra) => ({ id, role: type === "user" ? "user" 
   const co = { id: "c1", user_id: "u1", name: "Acme </script>", slug: "acme", description: null, method: "describe", source_input: null, created_at: t, active: 1 };
   const dash = m.dashboardHTML("Jane", [co], co, { documents: [], tasks: [], chat: [], emails: [], logs: [], site, cards: [], repos: [], apps: [], signups: {}, customDomains: [], secrets: [], files: null, usage: null }, "openpolsia.com", { hasActiveSubscription: true, taskCredits: 50, tasksUsed: 0, subscribedCompanyCount: 1, nextSwitchAt: null });
   const tasksPage = m.tasksPageHTML(co);
+  check("dashboard: Needs you when empty is one short line", dash.includes('<div class="section-item pane-empty">Nothing needs you right now.</div>') && !dash.includes("it shows up here"));
   for (const [label, html] of [["dashboard", dash], ["tasks page", tasksPage]]) {
     check(
       `${label}: tool calls as one item each (chatItems, chatToolHTML)`,

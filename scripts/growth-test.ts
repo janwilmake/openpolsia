@@ -136,7 +136,7 @@ test("only trial and paid companies run it (and the weekly update); other routin
 test("the procedure: look back, experiments with goals, ?ref= tags, cards, no posting claims, outreach rules, checkout through payments, log, verdict", () => {
   const d = GROWTH_DESCRIPTION;
   const words = d.split(/\s+/).length;
-  assert.ok(words >= 200 && words <= 340, `concise (${words} words)`);
+  assert.ok(words >= 200 && words <= 360, `concise (${words} words)`);
   for (const s of [
     "Growth log",
     "getAnalytics",
@@ -165,6 +165,10 @@ test("the procedure: look back, experiments with goals, ?ref= tags, cards, no po
     assert.ok(d.includes(s), `mentions ${JSON.stringify(s)}`);
   }
   assert.ok(/10 sign-ups from LinkedIn/.test(d) && /2% to 4%/.test(d), "concrete goal examples");
+  // Sign-ups wherever the site keeps form submissions, not only a signups table
+  assert.ok(/enquiries, contacts, leads/.test(d) && /email column/.test(d), "every table of form submissions");
+  // The AI makes the checkout itself (payment links need no approval)
+  assert.ok(/nothing to buy, create one yourself/.test(d) && !/propose one/.test(d), "creates the checkout itself");
 });
 
 test("run context: today, the day since the start, and the verdict on day 14 then every 4 weeks", () => {
@@ -249,6 +253,8 @@ test("company-do: the weekly founder update leads with the growth results", () =
   assert.ok(first.startsWith("Lead with growth") && first.includes("Growth log") && first.includes("Tried X, result Y"), first.slice(0, 200));
   assert.ok(/You have N things waiting for you/.test(first), "then the cards waiting");
   assert.ok(!m![1].includes("getWebsiteStats"), "sign-ups from queryAppDb (getWebsiteStats is gone)");
+  assert.ok(/enquiries, contacts, leads/.test(m![1]), "sign-ups from every table of form submissions");
+  assert.ok(/nothing to buy yet, create the checkout yourself/.test(m![1]) && !/as a decision card; once the founder agrees/.test(m![1]), "makes the checkout itself");
 });
 
 

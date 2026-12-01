@@ -458,9 +458,9 @@ export function reposListPageHTML(ctx: ReposPageCtx, repos: HostRepo[]): string 
             }</div></li>`
         )
         .join("")}</ul>`
-    : `<div class="box"><div class="empty"><h3>${ctx.owner ? "No repositories yet" : "No public repositories"}</h3><p>${ctx.owner ? "Ask the AI on your dashboard to create one for a folder of your documents." : "There is nothing to see here yet."}</p></div></div>`;
+    : `<div class="box"><div class="empty"><h3>${ctx.owner ? "No repositories yet" : "No public repositories"}</h3></div></div>`;
   const intro = ctx.owner
-    ? `<p class="intro">You see all repositories because you are signed in as the owner. Visitors only see the public ones; private repositories don&#39;t exist for them.</p>`
+    ? `<p class="intro">Visitors see only the public ones.</p>`
     : `<p class="intro">Code of ${esc(ctx.companyName)}, read-only.</p>`;
   return shell(ctx, `${ctx.companyName} · Repositories`, intro + list, { tab: "repos" });
 }
@@ -585,7 +585,7 @@ export function repoTreePageHTML(ctx: ReposPageCtx, page: HostRepoPage): string 
   const top = !page.path;
   const toolbar = `<div class="toolbar">${top ? `<span class="branch">${ICON.commit}main</span>` : pathCrumbs(r.name, page.path)}${codeMenu(ctx, r)}</div>`;
   const box = !r.last_commit
-    ? `<div class="box"><div class="empty"><h3>This repository is empty</h3><p>${ctx.owner ? `Nothing is committed yet. Ask the AI on your dashboard to commit ${r.folder ? `the folder <code>${esc(r.folder)}/</code>` : "the documents"}.` : "Nothing is committed yet."}</p></div></div>`
+    ? `<div class="box"><div class="empty"><h3>This repository is empty</h3><p>Nothing is committed yet.</p></div></div>`
     : `<div class="box">${commitRow(r, page.commits, page.commitsMore, ctx.now)}${page.entries.length ? fileTable(r, page.path, page.entries, page.entryTotal) : `<div class="empty"><p>No files.</p></div>`}</div>`;
   const main = `<div class="main-col">${toolbar}${box}${page.readme ? readmeBox(r, page.readme) : ""}</div>`;
   const body = top ? `<div class="layout">${main}${aboutSidebar(ctx, page)}</div>` : main;

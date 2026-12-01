@@ -175,7 +175,7 @@ function toolCard(a: any, attrs: string): string {
     ? `<div class="item-meta app-error">Last error: ${e(String(a.lastError.message).split("\n")[0].slice(0, 120))}</div>`
     : "";
   return `<details class="section app-card app-tool"${attrs}><summary class="app-tool-name">${e(a.name)} <span class="item-meta app-inline">Tool</span></summary>`
-    + `<div class="section-item app-muted">A private tool the AI uses to work on files. It isn't on your website.</div>${error}</details>`;
+    + `<div class="section-item app-muted">Not on your website.</div>${error}</details>`;
 }
 
 function appCard(i: AppsColumnInput, a: any): string {
@@ -202,7 +202,6 @@ function appCard(i: AppsColumnInput, a: any): string {
   const error = a.lastError && a.lastError.message
     ? `<div class="item-meta app-error">Last error: ${e(String(a.lastError.message).split("\n")[0].slice(0, 120))}</div>`
     : "";
-  const notYet = !exists ? `<div class="item-meta">The AI builds your website and puts it here.</div>` : "";
   // Its numbers (the website's also before it exists: its earlier visits):
   // one line here, the rest in Details at the bottom
   const numbers = exists || main;
@@ -210,7 +209,7 @@ function appCard(i: AppsColumnInput, a: any): string {
     ? `<div class="section-item app-analytics"${attrs}>${analyticsPanelHost(name)}</div>`
     : `<div class="app-analytics"${attrs}></div>`;
   return `<div class="section app-card${main ? " app-main" : ""}"${attrs}><h3>${title}</h3>`
-    + `<div class="section-item app-head"><div class="app-row app-head-row">${head}</div>${error}${notYet}</div>`
+    + `<div class="section-item app-head"><div class="app-row app-head-row">${head}</div>${error}</div>`
     + domainsHTML(i, a)
     + logsHTML(a, attrs)
     + analytics
@@ -395,7 +394,7 @@ export const APPS_SCRIPT = ANALYTICS_PANEL_SCRIPT + String.raw`
       }).join('') + '</span><button type="button" class="link-btn app-action" data-env="' + e(env) + '" onclick="appLogsSet(this)">Refresh</button></div>';
       if (!d || d.error) return bar + '<div class="item-meta">' + e((d && d.error) || 'No logs.') + '</div>';
       var lines = d.lines || [];
-      if (!lines.length) return bar + '<div class="item-meta">No log lines yet. They appear after requests to the ' + (env === 'preview' ? 'preview' : 'live app') + '.</div>';
+      if (!lines.length) return bar + '<div class="item-meta">No log lines yet.</div>';
       return bar + '<div class="app-logs-lines">' + lines.map(function(l) {
         var lvl = String(l.level || 'log');
         var cls = lvl === 'error' || lvl === 'exception' || (lvl === 'request' && Number(l.status) >= 500) ? ' app-log-bad' : lvl === 'warn' ? ' app-log-warn' : lvl === 'request' ? ' app-log-req' : '';
@@ -411,7 +410,7 @@ export const APPS_SCRIPT = ANALYTICS_PANEL_SCRIPT + String.raw`
         ? '<div class="item-meta app-error">Last error: ' + e(String(a.lastError.message).split('\n')[0].slice(0, 120)) + '</div>'
         : '';
       return '<details class="section app-card app-tool"' + attrs + '><summary class="app-tool-name">' + e(a.name) + ' <span class="item-meta app-inline">Tool</span></summary>'
-        + '<div class="section-item app-muted">A private tool the AI uses to work on files. It isn\'t on your website.</div>' + error + '</details>';
+        + '<div class="section-item app-muted">Not on your website.</div>' + error + '</details>';
     }
     function appsCard(i, a) {
       var e = appsEsc, name = String(a.name), main = name === APPS_MAIN;
@@ -432,13 +431,12 @@ export const APPS_SCRIPT = ANALYTICS_PANEL_SCRIPT + String.raw`
       var error = a.lastError && a.lastError.message
         ? '<div class="item-meta app-error">Last error: ' + e(String(a.lastError.message).split('\n')[0].slice(0, 120)) + '</div>'
         : '';
-      var notYet = !exists ? '<div class="item-meta">The AI builds your website and puts it here.</div>' : '';
       var numbers = exists || main;
       var analytics = numbers
         ? '<div class="section-item app-analytics"' + attrs + '>' + anHost(name) + '</div>'
         : '<div class="app-analytics"' + attrs + '></div>';
       return '<div class="section app-card' + (main ? ' app-main' : '') + '"' + attrs + '><h3>' + title + '</h3>'
-        + '<div class="section-item app-head"><div class="app-row app-head-row">' + head + '</div>' + error + notYet + '</div>'
+        + '<div class="section-item app-head"><div class="app-row app-head-row">' + head + '</div>' + error + '</div>'
         + appsDomains(i, a)
         + appsLogs(a, attrs)
         + analytics

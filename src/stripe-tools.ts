@@ -30,6 +30,7 @@ import {
   refreshAccount,
   isStale,
   paymentsSummary,
+  accountView,
   syncRecentCharges,
   listDeliveries,
   platformCall,
@@ -39,7 +40,8 @@ import {
   allowAppKind,
   refuseAppKind,
   appKindRefusedUntil,
-  type StripeMode
+  type StripeMode,
+  type PaymentsSummary
 } from "./stripe-connect";
 import { handleStripeApi, stripeError, LIVE_REFUND_CAP, type HeldRequest, type ApprovalKind } from "./stripe-proxy";
 import { isImageTitle } from "./images";
@@ -408,6 +410,22 @@ async function applyBranding(sql: any, env: Env, companyId: string, mode: Stripe
 
 // ---------- Tools ----------
 
+/** The live account for the AI, in the same states as the dashboard's
+ *  Payments section: taking payments can still mean "Live · Stripe needs
+ *  details" or "Live · Payouts paused" (payments-panel.ts statusLine). */
+export function liveModeText(s: Pick<PaymentsSummary, "liveEnabled" | "live">): string {
+  if (!s.liveEnabled) return LIVE_COMING_SOON;
+  const { state, due, payoutsEnabled, disabledReason } = s.live;
+  if (state === "none") return "not set up: setupPayments makes the card for the founder";
+  if (state !== "ready") return `verifying with Stripe; still needed: ${due.join(", ") || "Stripe is checking"}`;
+  const issues: string[] = [];
+  if (due.length)
+    issues.push(`Stripe needs details: ${due.join(", ")}. Ask the founder to add them with "Continue with Stripe" in the Payments section of the dashboard (the dashboard shows "Live · Stripe needs details"); until then Stripe may pause payments or payouts`);
+  if (!payoutsEnabled)
+    issues.push(`payouts are paused${disabledReason ? ` (${disabledReason.replace(/[._]/g, " ")})` : ""}: Stripe keeps the money until it pays out again (the dashboard shows "Live · Payouts paused")${due.length ? "; adding the details above lifts it" : "; usually while Stripe checks the account, and Stripe emails the founder if it needs anything"}`);
+  return issues.length ? `taking real payments, but ${issues.join("; and ")}.` : "taking real payments";
+}
+
 export interface StripeToolsContext {
   sql: any;
   env?: Env;
@@ -438,16 +456,9 @@ export function stripeTools(c: StripeToolsContext) {
         // arrived (a missing endpoint), and the AI is asked "did it come in?"
         const fromStripe = await syncRecentCharges(env, c.companyId, { minAgeMs: 15_000, timeoutMs: 5_000 });
         const s = await paymentsSummary(env, c.companyId);
-        const live = s.liveEnabled
-          ? s.live.state === "none"
-            ? "not set up: setupPayments makes the card for the founder"
-            : s.live.state === "ready"
-              ? "taking real payments"
-              : `verifying with Stripe; still needed: ${s.live.due.join(", ") || "Stripe is checking"}`
-          : LIVE_COMING_SOON;
         return {
           testMode: s.test.state === "none" ? "made on first use ($STRIPE_KEY or an app with \"stripe\")" : s.test.state === "ready" ? "ready" : `setting up (${s.test.due.join(", ") || "Stripe is checking"})`,
-          liveMode: live,
+          liveMode: liveModeText(s),
           keys: { STRIPE_KEY: "test mode", ...(s.liveEnabled && s.live.state !== "none" ? { STRIPE_LIVE_KEY: "live mode; money-moving changes wait for the founder's approval" } : {}) },
           apps: c.apps!.stripeApps(),
           revenue: s.revenue,
@@ -476,7 +487,11 @@ export function stripeTools(c: StripeToolsContext) {
         const cc = String(country || "").trim().toUpperCase();
         if (!/^[A-Z]{2}$/.test(cc)) return { error: "country must be two letters, like NL." };
         const row = await getAccount(env.DB, c.companyId, "live");
-        if (row?.charges_enabled) return { done: true, note: "This company already takes real payments." };
+        if (row?.charges_enabled) {
+          // Taking payments, but Stripe may still need details: no new card, the founder continues in the Payments section
+          const live = liveModeText({ liveEnabled: true, live: accountView(row) });
+          return { done: true, note: live === "taking real payments" ? "This company already takes real payments." : `This company is ${live}` };
+        }
         const open = [...c.sql.exec(`SELECT id FROM card WHERE status IN ('pending', 'sending') AND json_extract(payload, '$._action') = ?`, STRIPE_ONBOARD_ACTION)][0] as any;
         if (open) return { error: `The card is already waiting for the founder (${open.id}).` };
         const out = createCard(

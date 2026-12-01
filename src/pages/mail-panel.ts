@@ -136,7 +136,7 @@ function panelBody(i: MailPanelInput): string {
     + `<div class="dp-line">Waiting for the records. <span class="dp-muted">${v.checkedAt ? "Checked " + e(when(v.checkedAt)) + ". " : ""}</span><button type="button" class="dp-link" data-mp="check">Check now</button></div>`;
   if (cfHere) {
     html += `<div class="dp-box"><div class="dp-actions" style="margin-top:0"><a class="dp-btn dp-btn-cf" href="/api/domains/cloudflare/mail-start?company=${encodeURIComponent(i.companyId)}">Connect with Cloudflare</a>`
-      + `<span class="dp-muted">We add the email records for you. Records that are already there stay as they are.</span></div></div>`
+      + `<span class="dp-muted">Records you already have stay as they are.</span></div></div>`
       + (steps(v) ? `<div class="dp-muted">Or add them by hand:</div>` : "");
   }
   html += steps(v) + receivingLine(v, i.slug);

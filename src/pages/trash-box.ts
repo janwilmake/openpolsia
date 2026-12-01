@@ -28,12 +28,11 @@ export function trashBoxHTML(items: TrashItem[] | undefined): string {
         `<div class="card-error" style="display:none"></div></div>`
     )
     .join("");
-  return `<div class="section trash-box"><h3>Trash</h3><div class="item-meta trash-note">What the AI deleted stays here for 7 days.</div>${rows}</div>`;
+  return `<div class="section trash-box"><h3>Trash</h3>${rows}</div>`;
 }
 
 export const TRASH_CSS = `
     #trash-box { padding-bottom: 24px; }
-    .trash-note { margin-bottom: 4px; }
 `;
 
 // Browser code (ES5, no template literals). Uses COMPANY_ID,
@@ -41,7 +40,7 @@ export const TRASH_CSS = `
 export const TRASH_SCRIPT = String.raw`
     function renderTrashBox(items) {
       if (!items || !items.length) return '';
-      return '<div class="section trash-box"><h3>Trash</h3><div class="item-meta trash-note">What the AI deleted stays here for 7 days.</div>'
+      return '<div class="section trash-box"><h3>Trash</h3>'
         + items.map(function(t) {
           return '<div class="section-item trash-item" data-trash="' + cardEsc(t.id) + '"><div>' + cardEsc(t.line) + '</div>'
             + '<div class="item-meta">Deleted for good on ' + cardEsc(String(t.purgeAt || '').slice(0, 10)) + '</div>'
