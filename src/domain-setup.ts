@@ -771,6 +771,10 @@ export async function checkPendingDomains(env: Env): Promise<void> {
     }
   }
 
+  // Live domains are read again at Cloudflare (each about hourly): one
+  // that stopped working is no longer redirected to (app-address.ts)
+  await recheckLiveDomains(env, now).catch((e) => console.log("live domain recheck failed", String(e).slice(0, 120)));
+
   // Bare domains that never went live within 7 days of being added (the
   // founder never pointed them): stop (the page then offers "Use it too")
   const { results: stale } = await env.DB.prepare(`SELECT * FROM domain_alias WHERE active_at IS NULL AND created_at < ? LIMIT 20`)
@@ -792,6 +796,72 @@ export async function checkPendingDomains(env: Env): Promise<void> {
     const primary = await getRow(env.DB, a.primary_hostname);
     if (primary) await refreshAlias(env, a, primary, true).catch(() => null);
   }
+}
+
+/** Live domains are read again at Cloudflare once older than this. A row's
+ *  updated_at is the last time Cloudflare was read for it (a failed read
+ *  leaves it), and an "active" row older than ACTIVE_TRUSTED_MS in
+ *  app-address.ts is no longer redirected to, so these must keep up. */
+export const LIVE_RECHECK_MS = 60 * 60_000;
+/** Live domains read per 15-minute run (about 200 an hour). */
+const LIVE_RECHECK_BATCH = 50;
+
+/** The cron's look at live domains: the hostname and its certificate as
+ *  Cloudflare sees them now. One that is no longer active (a deleted
+ *  record, a lapsed domain, a certificate that failed) or gone at
+ *  Cloudflare stops being the app's address at once (the openpolsia.com
+ *  address serves again), and the founder gets an email. */
+export async function recheckLiveDomains(env: Env, now = Date.now()): Promise<number> {
+  if (!cfConfigured(env)) return 0;
+  const { results } = await env.DB.prepare(
+    `SELECT * FROM custom_domain WHERE status = 'active' AND ssl_status = 'active' AND cf_id IS NOT NULL AND COALESCE(updated_at, '') < ?
+     ORDER BY COALESCE(updated_at, '') ASC LIMIT ?`
+  )
+    .bind(new Date(now - LIVE_RECHECK_MS).toISOString(), LIVE_RECHECK_BATCH)
+    .all<DomainRow>();
+  let lapsed = 0;
+  for (const row of results) {
+    try {
+      // Still live, or Cloudflare couldn't be read (the row is handed back
+      // as it was and ages: see ACTIVE_TRUSTED_MS)
+      const fresh = (await refreshDomain(env, row, true)) as DomainRow | null;
+      if (fresh && isLive(fresh)) continue;
+      lapsed++;
+      console.log(`custom domain no longer live: ${fresh ? `${fresh.status}/${fresh.ssl_status}` : "gone at Cloudflare"}`);
+      await emailLapsed(env, row, fresh);
+    } catch (e) {
+      console.log("live domain recheck failed", String(e).slice(0, 120));
+    }
+  }
+  return lapsed;
+}
+
+/** "Your domain stopped working": the openpolsia.com address serves again. */
+async function emailLapsed(env: Env, row: DomainRow, fresh: DomainRow | null): Promise<void> {
+  const f = await founderOf(env.DB, row.company_id).catch(() => null);
+  if (!f?.email || !env.RESEND_API_KEY || !(await reserveDailyCap(env.DB, "domain_email"))) return;
+  const first = (f.user_name || "").trim().split(/\s+/)[0] || "there";
+  const preview = envOf(row) === "preview";
+  await sendPlatformEmail(
+    env.RESEND_API_KEY,
+    {
+      to: f.email,
+      subject: `${row.hostname} stopped working`,
+      text: [
+        `Hi ${first},`,
+        "",
+        fresh
+          ? `${row.hostname} no longer reaches ${f.company_name}'s ${preview ? "preview" : "website"}: its DNS record may have changed, or the domain may have expired.`
+          : `${row.hostname} is no longer connected to ${f.company_name}.`,
+        `Until it works again, visitors use the openpolsia.com address, which shows the ${preview ? "preview" : "website"} again instead of sending them to ${row.hostname}.`,
+        "",
+        ...(fresh ? ["The domain page shows what's needed:", dashboardUrl(env, fresh)] : ["You can connect a domain again any time on your dashboard."]),
+        "",
+        "OpenPolsia",
+      ].join("\n"),
+    },
+    `domain-lapsed-${row.hostname}-${row.updated_at}`
+  ).catch((e) => console.log("lapsed domain email failed", String(e).slice(0, 120)));
 }
 
 async function checkOne(env: Env, row: DomainRow, now: number, companyActive: boolean) {

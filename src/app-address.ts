@@ -3,8 +3,9 @@
 //
 // An app environment (production or preview) has at most one own domain
 // (custom_domain, see domains.ts and domain-setup.ts). Once it is active
-// (proven, created at Cloudflare, and Cloudflare says the hostname and its
-// certificate are active) it is the app's only address:
+// (proven, created at Cloudflare, and Cloudflare said within the last
+// ACTIVE_TRUSTED_MS that the hostname and its certificate are active; the
+// cron reads live domains again hourly) it is the app's only address:
 // - the openpolsia.com address of that app environment redirects there,
 //   path and query kept (app-edge.ts: 301 for the live app, 302 for a
 //   preview, and a preview only after its secret token was checked; only
@@ -32,21 +33,38 @@ export interface DomainLike {
   cf_id: string | null;
   status: string | null;
   ssl_status: string | null;
+  /** When Cloudflare was last read for it (a failed read leaves it) */
+  updated_at?: string | null;
 }
+
+/** An "active" row is trusted this long after Cloudflare last said so. The
+ *  cron reads live domains again about hourly (recheckLiveDomains in
+ *  domain-setup.ts); when it can't, the redirect stops after this rather
+ *  than send visitors to a host that may be dead. */
+export const ACTIVE_TRUSTED_MS = 6 * 60 * 60_000;
 
 /** The own domains that are active, by app and environment. */
 export type OwnDomains = Record<string, Partial<Record<AddressEnv, string>>>;
 
 /** Active: proven, created at Cloudflare, hostname and certificate active
- *  (the same "live" as the domain page and the dashboard pill). */
-export function isActiveDomain(row: DomainLike): boolean {
-  return !!row.verified_at && !!row.cf_id && row.status === "active" && row.ssl_status === "active";
+ *  (the same "live" as the domain page and the dashboard pill), and
+ *  Cloudflare said so within ACTIVE_TRUSTED_MS. */
+export function isActiveDomain(row: DomainLike, now = Date.now()): boolean {
+  const checked = Date.parse(row.updated_at || "");
+  return (
+    !!row.verified_at &&
+    !!row.cf_id &&
+    row.status === "active" &&
+    row.ssl_status === "active" &&
+    Number.isFinite(checked) &&
+    now - checked < ACTIVE_TRUSTED_MS
+  );
 }
 
-export function ownDomainsOf(rows: DomainLike[]): OwnDomains {
+export function ownDomainsOf(rows: DomainLike[], now = Date.now()): OwnDomains {
   const out: OwnDomains = {};
   for (const r of rows) {
-    if (!isActiveDomain(r)) continue;
+    if (!isActiveDomain(r, now)) continue;
     const app = r.app_name || WEBSITE;
     const env: AddressEnv = r.env === "preview" ? "preview" : "production";
     (out[app] ||= {})[env] ||= r.hostname;
@@ -61,7 +79,7 @@ export async function activeOwnDomains(db: D1Database | undefined, companyId: st
   try {
     const { results } = await db
       .prepare(
-        "SELECT hostname, app_name, env, verified_at, cf_id, status, ssl_status FROM custom_domain WHERE company_id = ? AND status = 'active' AND ssl_status = 'active' ORDER BY created_at"
+        "SELECT hostname, app_name, env, verified_at, cf_id, status, ssl_status, updated_at FROM custom_domain WHERE company_id = ? AND status = 'active' AND ssl_status = 'active' ORDER BY created_at"
       )
       .bind(companyId)
       .all<DomainLike>();
@@ -93,12 +111,22 @@ export function websiteAddress(slug: string, own?: OwnDomains | null): string {
 }
 
 /** Which requests to an openpolsia.com address are sent to the own domain:
- *  what people open (GET, HEAD). Others (a form posted from a page loaded
- *  before, a third-party webhook set up with the old address) are still
- *  answered there: most webhook senders don't follow redirects, and a 301
- *  turns a browser's POST into a GET without its body. */
+ *  page loads (GET or HEAD; a browser's navigation, or a client that says
+ *  nothing, like curl or a crawler). Everything else is still answered
+ *  there: a form posted from a page loaded before, a third-party webhook
+ *  set up with the old address (most webhook senders don't follow
+ *  redirects, and a 301 turns a POST into a GET without its body), a
+ *  WebSocket, an API call with credentials (Authorization) or from another
+ *  page (Origin; a redirect would drop the header or need CORS), and a
+ *  browser's fetch, image or script load (Sec-Fetch-Mode other than
+ *  navigate). */
 export function sentToOwnDomain(request: Request): boolean {
-  return request.method === "GET" || request.method === "HEAD";
+  if (request.method !== "GET" && request.method !== "HEAD") return false;
+  const h = request.headers;
+  if ((h.get("upgrade") || "").toLowerCase() === "websocket") return false;
+  if (h.has("authorization") || h.has("origin")) return false;
+  const mode = h.get("sec-fetch-mode");
+  return !mode || mode === "navigate";
 }
 
 /** The redirect from an openpolsia.com address to the own domain, path and
@@ -108,5 +136,13 @@ export function sentToOwnDomain(request: Request): boolean {
 export function ownDomainRedirect(request: Request, hostname: string, env: AddressEnv): Response {
   const u = new URL(request.url);
   const status = env === "production" ? 301 : 302;
-  return new Response(null, { status, headers: { Location: `https://${hostname}${u.pathname}${u.search}`, "Cache-Control": env === "production" ? "public, max-age=300" : "no-store" } });
+  return new Response(null, {
+    status,
+    headers: {
+      Location: `https://${hostname}${u.pathname}${u.search}`,
+      "Cache-Control": env === "production" ? "public, max-age=300" : "no-store",
+      // A client that doesn't say it navigates may be a script: it can follow
+      "Access-Control-Allow-Origin": "*"
+    }
+  });
 }

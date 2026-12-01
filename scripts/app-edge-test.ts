@@ -253,6 +253,10 @@ await test("own domains: once active, the openpolsia.com address sends visitors 
     assert.equal(site.status, 301);
     assert.equal(site.headers.get("location"), "https://mybusiness.example/about");
     assert.equal(t.rpc.record, records, "no record needed for the live redirect");
+    // A fetch or image load from a page (not a navigation) is answered here
+    const fetched = await go("https://shop--acme.openpolsia.com/", t.target("shop", "production", { ownHost: "shop.example.com" }), { headers: { "sec-fetch-mode": "cors", origin: "https://other.example" } });
+    assert.equal(fetched.status, 200);
+    assert.equal(await fetched.text(), "live");
     // A post (a form on a page loaded before, a webhook set up with the old
     // address) is still answered where it was sent: no redirect drops its body
     const post = await go("https://shop--acme.openpolsia.com/", t.target("shop", "production", { ownHost: "shop.example.com" }), { method: "POST", body: "email=a%40b.c" });
@@ -283,7 +287,7 @@ await test("the AI and the dashboard get the own domain as the address once it i
   const t = setup();
   try {
     const rows = t.c.ownDomainRows;
-    const active = { verified_at: "2026-11-30T10:00:00Z", cf_id: "cf", status: "active", ssl_status: "active" };
+    const active = { verified_at: "2026-11-30T10:00:00Z", cf_id: "cf", status: "active", ssl_status: "active", updated_at: new Date().toISOString() };
     rows.push({ hostname: "mybusiness.example", app_name: MAIN_APP, env: "production", ...active });
     rows.push({ hostname: "preview.mybusiness.example", app_name: MAIN_APP, env: "preview", ...active });
     rows.push({ hostname: "shop.mybusiness.example", app_name: "shop", env: "production", ...active, status: "pending", ssl_status: "pending_validation" });

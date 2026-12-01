@@ -34,14 +34,19 @@ const usd = (n: number | null | undefined) => "$" + (n ?? 0).toFixed(2);
  *  disputes, apps' webhooks), and the last failure to make one in Stripe's
  *  words. Empty when all is well. */
 export function webhookWarningsHTML(health: WebhookHealth[]): string {
+  const accounts = (h: WebhookHealth) => `${h.accounts} connected account${h.accounts === 1 ? "" : "s"}`;
   const lines = health
-    .filter((h) => h.state === "missing" || (h.lastError && h.state !== "ok"))
-    .map(
-      (h) =>
-        `<p><strong>No Stripe Connect webhook endpoint for ${esc(h.mode)} mode</strong> while ${h.accounts} connected account${h.accounts === 1 ? "" : "s"} exist${h.accounts === 1 ? "s" : ""}: no ${esc(h.mode)} payment events reach OpenPolsia (the AI and the dashboard read recent charges from Stripe instead).${
-          h.lastError ? ` Last attempt to make it (${esc(String(h.lastError.at).slice(0, 16).replace("T", " "))} UTC): ${esc(h.lastError.message)}` : " No failure recorded yet; the 15-minute cron tries again."
-        }</p>`
-    );
+    .filter((h) => h.state === "missing" || h.state === "failing" || (h.lastError && h.state !== "ok"))
+    .map((h) => {
+      const head =
+        h.state === "failing"
+          ? `<strong>The Stripe Connect webhook endpoint for ${esc(h.mode)} mode is broken</strong> (gone, disabled or at another address, and making it again failed; ${accounts(h)}): ${esc(h.mode)} payment events may not reach OpenPolsia`
+          : `<strong>No Stripe Connect webhook endpoint for ${esc(h.mode)} mode</strong> while ${accounts(h)} exist${h.accounts === 1 ? "s" : ""}: no ${esc(h.mode)} payment events reach OpenPolsia`;
+      const last = h.lastError
+        ? ` Last attempt to make it (${esc(String(h.lastError.at).slice(0, 16).replace("T", " "))} UTC), in Stripe's words: ${esc(h.lastError.message)}`
+        : " No failure recorded yet; the 15-minute cron tries again.";
+      return `<p>${head} (the AI and the dashboard read recent charges from Stripe instead).${last}</p>`;
+    });
   return lines.length ? `<div class="warn">${lines.join("")}</div>` : "";
 }
 

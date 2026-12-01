@@ -6,7 +6,7 @@
 import { DatabaseSync } from "node:sqlite";
 import { readFileSync, readdirSync } from "node:fs";
 import { handleDomainRoutes, domainPage } from "../src/domain-routes";
-import { aliasRedirect, canonicalHostname, checkPendingDomains, checkDomainForAi, getAppDomain, storedDomainSummaries } from "../src/domain-setup";
+import { aliasRedirect, canonicalHostname, checkPendingDomains, checkDomainForAi, getAppDomain, storedDomainSummaries, recheckLiveDomains } from "../src/domain-setup";
 import { domainStepsPage } from "../src/pages/domain-steps";
 import { DOMAIN_PANEL_SCRIPT } from "../src/pages/domain-panel";
 import { buildGuide, detectProvider, guideText, PROVIDERS, TABLE_STEP, type ProviderKey } from "../src/domain-guide";
@@ -1175,6 +1175,29 @@ async function main() {
   const ownStatus = await call("GET", "/api/company/c2/domains/site/production/status");
   ok(ownStatus.status === 200 && ownStatus.data?.domain?.hostname === "www.otherco.example" && ownStatus.data.domain.live === true, "the domain's status route still answers");
   sessionUser = { id: "u1", email: "founder@example.org" };
+
+  console.log("\n# a live domain is read again: a lapsed one stops being the address");
+  hostnames.set("cf-www.otherco.example", { hostname: "www.otherco.example", status: "active", ssl: "active" });
+  const ownLive = async () => (await activeOwnDomains(env.DB, "c2")).site?.production;
+  sqlite.exec(`UPDATE custom_domain SET updated_at = '${ago(7 * 3600_000)}' WHERE hostname = 'www.otherco.example'`);
+  ok((await ownLive()) === undefined, "Cloudflare not read for over 6 hours: no longer trusted, the openpolsia.com address serves");
+  const reads = () => log.filter((l) => l.method === "GET" && l.url.endsWith("/custom_hostnames/cf-www.otherco.example")).length;
+  let readsBefore = reads();
+  ok((await recheckLiveDomains(env)) === 0 && reads() === readsBefore + 1, "the cron reads it at Cloudflare: still live");
+  ok((await ownLive()) === "www.otherco.example", "read again: the redirect is back");
+  readsBefore = reads();
+  await recheckLiveDomains(env);
+  ok(reads() === readsBefore, "read within the hour: not read again");
+  // The founder deleted the record: Cloudflare says the hostname moved
+  hostnames.get("cf-www.otherco.example")!.status = "moved";
+  sqlite.exec(`UPDATE custom_domain SET updated_at = '${ago(2 * 3600_000)}' WHERE hostname = 'www.otherco.example'`);
+  const mailsBefore = log.filter((l) => l.url.startsWith("https://api.resend.com/")).length;
+  ok((await recheckLiveDomains(env)) >= 1, "the cron notices it");
+  ok((await ownLive()) === undefined, "no longer the address");
+  t = await resolveAppHost(new Request("https://site--otherco.openpolsia.com/menu?x=1"), env, liveHost);
+  ok(t instanceof Response && t.headers.get("location") === "https://otherco.openpolsia.com/menu?x=1", "the openpolsia.com address serves the website again");
+  const lapsedMail = log.filter((l) => l.url.startsWith("https://api.resend.com/")).slice(mailsBefore).map((l) => JSON.parse(l.body));
+  ok(lapsedMail.some((m) => m.to?.includes?.("other@example.org") || m.to === "other@example.org") && lapsedMail.some((m) => /www\.otherco\.example stopped working/.test(m.subject)), "the founder gets an email");
   sqlite.exec(`DELETE FROM custom_domain WHERE company_id = 'c2'`);
   console.log(failures ? `\n${failures} FAILED` : "\nall passed");
   process.exit(failures ? 1 : 0);

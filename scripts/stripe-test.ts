@@ -49,6 +49,7 @@ import {
   setAccountRetryMs,
   forgetChargeReads,
   connectWebhookHealth,
+  syncRecentCharges,
   checkConnectWebhooks,
   WEBHOOK_CHECK_EVERY_MS
 } from "../src/stripe-connect";
@@ -107,7 +108,7 @@ d1db.exec(`
 d1db.exec(readFileSync(join(ROOT, "migrations/0027_stripe_connect.sql"), "utf8"));
 d1db.exec(readFileSync(join(ROOT, "migrations/0028_stripe_revenue.sql"), "utf8"));
 d1db.exec(readFileSync(join(ROOT, "migrations/0029_stripe_app_rules.sql"), "utf8"));
-d1db.exec(readFileSync(join(ROOT, "migrations/0030_stripe_webhook_problem.sql"), "utf8"));
+d1db.exec(readFileSync(join(ROOT, "migrations/0032_stripe_webhook_problem.sql"), "utf8"));
 d1db.prepare("INSERT INTO company (id, user_id, name, slug, created_at) VALUES ('c1', 'u1', 'Acme Shop', 'acme', '2026-01-01')").run();
 d1db.prepare("INSERT INTO company (id, user_id, name, slug, created_at) VALUES ('c2', 'u2', 'Beta Co', 'beta', '2026-01-01')").run();
 const DB = fakeD1(d1db);
@@ -135,8 +136,8 @@ const uploads: { purpose: string; account: string | null; auth: string | null; n
 let hideAccountsOnce = false;
 /** The next account creation answers 409 (the same creation still running) */
 let conflictOnce = false;
-/** Making a webhook endpoint answers Stripe's limit error while set */
-let endpointLimitReached = false;
+/** Making a webhook endpoint answers this Stripe error while set */
+let endpointError: string | null = null;
 /** Charges on connected accounts the charge list gives too (after ch_latest) */
 const listedCharges: { account: string; mode: string; charge: any }[] = [];
 let nAcct = 0;
@@ -208,8 +209,8 @@ function fakeStripe(c: StripeCall): Response {
   }
   if (c.method === "POST" && c.path === "/v1/account_links") return Response.json({ object: "account_link", url: `https://connect.stripe.com/setup/e/${c.body.get("account")}/x` });
   if (c.path === "/v1/webhook_endpoints") {
-    if (c.method === "POST" && endpointLimitReached) {
-      return Response.json({ error: { type: "invalid_request_error", message: `You have reached the maximum of 16 ${mode} webhook endpoints.` } }, { status: 400 });
+    if (c.method === "POST" && endpointError) {
+      return Response.json({ error: { type: "invalid_request_error", message: endpointError.replace("<mode>", mode) } }, { status: 400 });
     }
     if (c.method === "GET") return Response.json({ object: "list", data: endpoints.filter((e) => e.mode === mode).map((e) => ({ id: e.id, url: e.url, metadata: e.metadata })) });
     const ep = { id: `we_${++nEp}`, url: c.body.get("url")!, mode, secret: `whsec_platform${mode}${nEp}`, params: c.body, metadata: { openpolsia: c.body.get("metadata[openpolsia]") || undefined } };
@@ -2324,7 +2325,7 @@ await test("a Connect webhook endpoint Stripe refuses to make: Stripe's words ar
   console.error = (...a: unknown[]) => void errors.push(a.map(String).join(" "));
   try {
     d1db.prepare("DELETE FROM stripe_connect_webhook WHERE mode = 'live'").run();
-    endpointLimitReached = true;
+    endpointError = "You have reached the maximum of 16 <mode> webhook endpoints.";
     await assert.rejects(ensureConnectWebhook(env, "live"), /maximum of 16 live webhook endpoints/);
     assert.ok(errors.some((l) => /stripe connect webhook \(live\): making the endpoint failed: Stripe answered 400: invalid_request_error: You have reached the maximum of 16 live webhook endpoints/.test(l)), errors.join("\n"));
     const health = await connectWebhookHealth(env);
@@ -2338,7 +2339,7 @@ await test("a Connect webhook endpoint Stripe refuses to make: Stripe's words ar
     assert.match(warn, /maximum of 16 live webhook endpoints/);
     assert.ok(!/test mode/.test(warn));
     // The cron tries again; once Stripe makes it, the warning goes
-    endpointLimitReached = false;
+    endpointError = null;
     await checkConnectWebhooks(env);
     const after = await connectWebhookHealth(env);
     assert.equal(after.find((h) => h.mode === "live")!.state, "ok");
@@ -2346,9 +2347,76 @@ await test("a Connect webhook endpoint Stripe refuses to make: Stripe's words ar
     assert.equal(webhookWarningsHTML(after), "");
   } finally {
     console.error = consoleError;
-    endpointLimitReached = false;
+    endpointError = null;
     env.STRIPE_CONNECT_LIVE = undefined;
     if (saved) d1db.prepare("INSERT OR REPLACE INTO stripe_connect_webhook (mode, endpoint_id, secret_enc, url, checked_at, created_at) VALUES (?, ?, ?, ?, ?, ?)").run(saved.mode, saved.endpoint_id, saved.secret_enc, saved.url, saved.checked_at, saved.created_at);
+  }
+});
+
+await test("healing a broken endpoint that Stripe refuses (its API version limit): a warning, not 'ok', and the dashboard reads charges from Stripe meanwhile", async () => {
+  env.STRIPE_CONNECT_LIVE = "true";
+  const consoleError = console.error;
+  const errors: string[] = [];
+  console.error = (...a: unknown[]) => void errors.push(a.map(String).join(" "));
+  const VERSION_LIMIT = "Webhook endpoints can only use up to 3 different API versions in live mode.";
+  try {
+    const row = d1db.prepare("SELECT endpoint_id FROM stripe_connect_webhook WHERE mode = 'live'").get() as any;
+    assert.ok(row?.endpoint_id && row.endpoint_id !== "pending");
+    // Disabled at Stripe (or already gone): the hourly check makes it again
+    const ep = endpoints.find((e) => e.id === row.endpoint_id);
+    if (ep) ep.status = "disabled";
+    d1db.prepare("UPDATE stripe_connect_webhook SET checked_at = ? WHERE mode = 'live'").run(new Date(Date.now() - 2 * WEBHOOK_CHECK_EVERY_MS).toISOString());
+    endpointError = VERSION_LIMIT;
+    await assert.rejects(checkConnectWebhooks(env), /3 different API versions/);
+    assert.ok(errors.some((l) => l.includes(`stripe connect webhook (live): making the endpoint failed: Stripe answered 400: invalid_request_error: ${VERSION_LIMIT}`)), errors.join("\n"));
+    const live = (await connectWebhookHealth(env)).find((h) => h.mode === "live")!;
+    assert.equal(live.state, "failing", "the old row is still there, but events may not come");
+    const warn = webhookWarningsHTML(await connectWebhookHealth(env));
+    assert.match(warn, /webhook endpoint for live mode is broken/);
+    assert.ok(warn.includes(VERSION_LIMIT));
+    // The Payments panel reads charges for that mode now
+    forgetChargeReads();
+    const n = calls.length;
+    await paymentsSummary(env, "c1", { fromStripe: true });
+    const acct = (await DB.prepare("SELECT account_id FROM stripe_account WHERE company_id = 'c1' AND mode = 'live'").first<{ account_id: string }>())!;
+    assert.ok(calls.slice(n).some((x) => x.path === "/v1/charges" && x.headers["stripe-account"] === acct.account_id));
+    // Stripe makes it the next time: all clear
+    endpointError = null;
+    d1db.prepare("UPDATE stripe_connect_webhook SET checked_at = ? WHERE mode = 'live'").run(new Date(Date.now() - 2 * WEBHOOK_CHECK_EVERY_MS).toISOString());
+    await checkConnectWebhooks(env);
+    const healed = (await connectWebhookHealth(env)).find((h) => h.mode === "live")!;
+    assert.equal(healed.state, "ok");
+    assert.equal(webhookWarningsHTML(await connectWebhookHealth(env)), "");
+  } finally {
+    console.error = consoleError;
+    endpointError = null;
+    env.STRIPE_CONNECT_LIVE = undefined;
+  }
+});
+
+await test("charges read from Stripe again: unchanged ones aren't written again", async () => {
+  env.STRIPE_CONNECT_LIVE = "true";
+  try {
+    const acct = (await DB.prepare("SELECT account_id FROM stripe_account WHERE company_id = 'c1' AND mode = 'live'").first<{ account_id: string }>())!;
+    listedCharges.push({
+      account: acct.account_id,
+      mode: "live",
+      charge: { id: "ch_live_again", object: "charge", amount: 300, amount_captured: 300, amount_refunded: 0, paid: true, status: "succeeded", livemode: true, currency: "usd", application_fee_amount: 60, created: Math.floor(Date.now() / 1000) }
+    });
+    forgetChargeReads();
+    await syncRecentCharges(env, "c1", {});
+    const first = (d1db.prepare("SELECT updated_at FROM stripe_charge WHERE charge_id = 'ch_live_again'").get() as any).updated_at;
+    await new Promise((r) => setTimeout(r, 5));
+    forgetChargeReads();
+    await syncRecentCharges(env, "c1", {});
+    assert.equal((d1db.prepare("SELECT updated_at FROM stripe_charge WHERE charge_id = 'ch_live_again'").get() as any).updated_at, first, "not written again");
+    listedCharges[listedCharges.length - 1].charge.amount_refunded = 100;
+    forgetChargeReads();
+    await syncRecentCharges(env, "c1", {});
+    assert.equal((d1db.prepare("SELECT refunded FROM stripe_charge WHERE charge_id = 'ch_live_again'").get() as any).refunded, 100, "a change is written");
+  } finally {
+    env.STRIPE_CONNECT_LIVE = undefined;
+    listedCharges.length = 0;
   }
 });
 

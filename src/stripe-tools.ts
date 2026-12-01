@@ -436,7 +436,7 @@ export function stripeTools(c: StripeToolsContext) {
         }
         // Payments straight from Stripe too: webhook events may not have
         // arrived (a missing endpoint), and the AI is asked "did it come in?"
-        const fromStripe = await syncRecentCharges(env, c.companyId, { minAgeMs: 15_000 });
+        const fromStripe = await syncRecentCharges(env, c.companyId, { minAgeMs: 15_000, timeoutMs: 5_000 });
         const s = await paymentsSummary(env, c.companyId);
         const live = s.liveEnabled
           ? s.live.state === "none"

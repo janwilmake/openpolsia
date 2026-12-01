@@ -261,7 +261,7 @@ test("growth and weekly-update runs get the website's address: the own domain on
   );
   assert.ok(routineSiteLine("https://acme.openpolsia.com", false).startsWith("The website's address is https://acme.openpolsia.com."));
   const own = ownDomainsOf([
-    { hostname: "mybusiness.example", app_name: "site", env: "production", verified_at: "x", cf_id: "cf1", status: "active", ssl_status: "active" }
+    { hostname: "mybusiness.example", app_name: "site", env: "production", verified_at: "x", cf_id: "cf1", status: "active", ssl_status: "active", updated_at: new Date().toISOString() }
   ]);
   assert.equal(websiteAddress("acme", own), "https://mybusiness.example");
   assert.equal(websiteAddress("acme", {}), "https://acme.openpolsia.com");
@@ -274,9 +274,9 @@ test("growth and weekly-update runs get the website's address: the own domain on
 });
 
 test("own domains: only active ones count (proven, at Cloudflare, hostname and certificate active)", () => {
-  const row = (o: any) => ({ hostname: "x.example", app_name: "site", env: "production", verified_at: "t", cf_id: "cf", status: "active", ssl_status: "active", ...o });
+  const row = (o: any) => ({ hostname: "x.example", app_name: "site", env: "production", verified_at: "t", cf_id: "cf", status: "active", ssl_status: "active", updated_at: new Date().toISOString(), ...o });
   assert.equal(isActiveDomain(row({})), true);
-  for (const o of [{ verified_at: null }, { cf_id: null }, { status: "pending" }, { ssl_status: "pending_validation" }]) assert.equal(isActiveDomain(row(o)), false, JSON.stringify(o));
+  for (const o of [{ verified_at: null }, { cf_id: null }, { status: "pending" }, { ssl_status: "pending_validation" }, { updated_at: null }, { updated_at: new Date(Date.now() - 7 * 3600_000).toISOString() }]) assert.equal(isActiveDomain(row(o)), false, JSON.stringify(o));
   const own = ownDomainsOf([
     row({ hostname: "mybusiness.example" }),
     row({ hostname: "preview.mybusiness.example", env: "preview" }),
@@ -293,6 +293,18 @@ test("own domains: only active ones count (proven, at Cloudflare, hostname and c
   assert.equal(r.headers.get("location"), "https://mybusiness.example/pricing?ref=x");
   assert.equal(sentToOwnDomain(new Request("https://acme.openpolsia.com/signup", { method: "POST", body: "a=1" })), false, "a form post or webhook is answered where it was sent");
   assert.equal(sentToOwnDomain(new Request("https://acme.openpolsia.com/", { method: "HEAD" })), true);
+  // Only page loads: a browser's navigation, or a client that says nothing (curl, crawlers)
+  const get = (headers: Record<string, string>) => sentToOwnDomain(new Request("https://acme.openpolsia.com/", { headers }));
+  assert.equal(get({}), true);
+  assert.equal(get({ "sec-fetch-mode": "navigate" }), true);
+  for (const h of [
+    { upgrade: "websocket", connection: "Upgrade" },
+    { authorization: "Bearer x" },
+    { origin: "https://other.example" },
+    { "sec-fetch-mode": "cors" },
+    { "sec-fetch-mode": "no-cors" }
+  ]) assert.equal(get(h), false, JSON.stringify(h));
+  assert.equal(r.headers.get("access-control-allow-origin"), "*", "a script that follows the redirect may read it");
   const p = ownDomainRedirect(new Request("https://site--preview-tok12345--acme.openpolsia.com/a?b=1"), "preview.mybusiness.example", "preview");
   assert.equal(p.status, 302);
   assert.equal(p.headers.get("location"), "https://preview.mybusiness.example/a?b=1");

@@ -727,7 +727,10 @@ export interface WebhookHealth {
   /** Connected accounts of this mode */
   accounts: number;
   /** ok, missing (accounts but no endpoint row), making (the 'pending' lock) */
-  state: "ok" | "missing" | "making" | "unused";
+  /** ok; missing: accounts but no endpoint row; failing: a row, but the
+   *  last attempt to make it again (gone, disabled, at another address)
+   *  failed, so it may get no events; making: the 'pending' lock */
+  state: "ok" | "missing" | "failing" | "making" | "unused";
   endpointId: string | null;
   checkedAt: string | null;
   /** The last failure to make it, in Stripe's words */
@@ -747,7 +750,7 @@ export async function connectWebhookHealth(env: Env): Promise<WebhookHealth[]> {
       .first<{ message: string; at: string }>()
       .catch(() => null);
     const accounts = Number(n?.n) || 0;
-    const state: WebhookHealth["state"] = row ? (row.endpoint_id === PENDING ? "making" : "ok") : accounts ? "missing" : "unused";
+    const state: WebhookHealth["state"] = row ? (row.endpoint_id === PENDING ? "making" : problem ? "failing" : "ok") : accounts ? "missing" : "unused";
     out.push({ mode, accounts, state, endpointId: row && row.endpoint_id !== PENDING ? row.endpoint_id : null, checkedAt: row?.checked_at || null, lastError: problem || null });
   }
   return out;
@@ -890,9 +893,7 @@ export async function addRevenue(db: D1Database, companyId: string, mode: Stripe
   const currency = typeof o.currency === "string" ? o.currency.toLowerCase().slice(0, 10) : "";
   if (!currency) return;
   if (/^charge\.(succeeded|captured|refunded|updated)$/.test(event.type) && typeof o.id === "string" && o.object === "charge") {
-    const captured = Number.isInteger(o.amount_captured) ? o.amount_captured : o.captured && o.paid ? Number(o.amount) || 0 : 0;
-    const refunded = Number.isInteger(o.amount_refunded) ? o.amount_refunded : 0;
-    const fee = Number.isInteger(o.application_fee_amount) ? o.application_fee_amount : null;
+    const { captured, refunded, fee } = chargeAmounts(o);
     await db
       .prepare(
         `INSERT INTO stripe_charge (charge_id, company_id, mode, currency, captured, refunded, fee, description, created_at, updated_at)
@@ -927,6 +928,15 @@ export async function addRevenue(db: D1Database, companyId: string, mode: Stripe
       .bind(o.charge, companyId, mode, currency, o.amount, now, now)
       .run();
   }
+}
+
+/** What a charge counts for: captured, refunded, OpenPolsia's fee. */
+function chargeAmounts(o: any): { captured: number; refunded: number; fee: number | null } {
+  return {
+    captured: Number.isInteger(o.amount_captured) ? o.amount_captured : o.captured && o.paid ? Number(o.amount) || 0 : 0,
+    refunded: Number.isInteger(o.amount_refunded) ? o.amount_refunded : 0,
+    fee: Number.isInteger(o.application_fee_amount) ? o.application_fee_amount : null
+  };
 }
 
 /** Live events the founder gets an email about, each one. */
@@ -1056,49 +1066,92 @@ export async function syncRecentCharges(
 ): Promise<{ checked: StripeMode[]; errors: string[] }> {
   const checked: StripeMode[] = [];
   const errors: string[] = [];
-  for (const mode of STRIPE_MODES) {
-    if (mode === "live" && !liveEnabled(env)) continue;
-    if (!platformKey(env, mode)) continue;
-    try {
-      const acct = await getAccount(env.DB, companyId, mode);
-      if (!acct) continue;
-      if (opts.onlyWithoutWebhook) {
-        const hook = await env.DB.prepare("SELECT endpoint_id FROM stripe_connect_webhook WHERE mode = ?").bind(mode).first<{ endpoint_id: string }>();
-        if (hook && hook.endpoint_id !== PENDING) continue;
+  // The modes at once (each its own call to Stripe)
+  await Promise.all(
+    STRIPE_MODES.map(async (mode) => {
+      if (mode === "live" && !liveEnabled(env)) return;
+      if (!platformKey(env, mode)) return;
+      try {
+        const acct = await getAccount(env.DB, companyId, mode);
+        if (!acct) return;
+        // Events arrive: nothing to do (a stored problem means the endpoint
+        // was gone or disabled and making it again failed: they may not)
+        if (opts.onlyWithoutWebhook && !(await webhookMayMissEvents(env, mode))) return;
+        const key = `${companyId}:${mode}`;
+        const last = chargesReadAt.get(key) || 0;
+        if (Date.now() - last < (opts.minAgeMs ?? 60_000)) return;
+        chargesReadAt.set(key, Date.now());
+        const list = platformCall(env, mode, "GET", "/v1/charges", { limit: RECENT_CHARGES }, { account: acct.account_id });
+        list.catch(() => {}); // a late failure after the timeout is no unhandled rejection
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        const res = await (opts.timeoutMs
+          ? Promise.race([list, new Promise<never>((_, reject) => (timer = setTimeout(() => reject(new Error(`no answer within ${opts.timeoutMs} ms`)), opts.timeoutMs)))])
+          : list
+        ).finally(() => clearTimeout(timer));
+        const charges = (Array.isArray(res?.data) ? res.data : []).filter(
+          (ch: any) =>
+            ch &&
+            ch.object === "charge" &&
+            typeof ch.id === "string" &&
+            // Only payments that went through, of this mode
+            (ch.paid === true || ch.status === "succeeded") &&
+            !(typeof ch.livemode === "boolean" && ch.livemode !== (mode === "live"))
+        );
+        // Only new or changed charges are written (the AI may ask often)
+        const known = new Map<string, { captured: number; refunded: number; fee: number | null }>();
+        if (charges.length) {
+          const { results } = await env.DB.prepare(
+            `SELECT charge_id, captured, refunded, fee FROM stripe_charge WHERE company_id = ? AND charge_id IN (${charges.map(() => "?").join(", ")})`
+          )
+            .bind(companyId, ...charges.map((ch: any) => ch.id))
+            .all<{ charge_id: string; captured: number; refunded: number; fee: number | null }>();
+          for (const r of results || []) known.set(r.charge_id, r);
+        }
+        for (const ch of charges) {
+          const now = chargeAmounts(ch);
+          const was = known.get(ch.id);
+          if (was && was.captured >= now.captured && was.refunded >= now.refunded && (now.fee === null || was.fee === now.fee)) continue;
+          await addRevenue(env.DB, companyId, mode, { type: "charge.updated", data: { object: ch } });
+        }
+        checked.push(mode);
+      } catch (e) {
+        const why = e instanceof StripeApiError ? `Stripe answered ${e.status}: ${e.message}` : String((e as Error)?.message || e);
+        console.error(`stripe charges not read (${mode})`, companyId, why.slice(0, 200));
+        errors.push(`${mode}: ${why.slice(0, 200)}`);
       }
-      const key = `${companyId}:${mode}`;
-      const last = chargesReadAt.get(key) || 0;
-      if (Date.now() - last < (opts.minAgeMs ?? 60_000)) continue;
-      chargesReadAt.set(key, Date.now());
-      const list = platformCall(env, mode, "GET", "/v1/charges", { limit: RECENT_CHARGES }, { account: acct.account_id });
-      list.catch(() => {}); // a late failure after the timeout is no unhandled rejection
-      let timer: ReturnType<typeof setTimeout> | undefined;
-      const res = await (opts.timeoutMs
-        ? Promise.race([list, new Promise<never>((_, reject) => (timer = setTimeout(() => reject(new Error(`no answer within ${opts.timeoutMs} ms`)), opts.timeoutMs)))])
-        : list
-      ).finally(() => clearTimeout(timer));
-      for (const ch of Array.isArray(res?.data) ? res.data : []) {
-        if (!ch || ch.object !== "charge" || typeof ch.id !== "string") continue;
-        // Only payments that went through, of this mode
-        if (!(ch.paid === true || ch.status === "succeeded")) continue;
-        if (typeof ch.livemode === "boolean" && ch.livemode !== (mode === "live")) continue;
-        await addRevenue(env.DB, companyId, mode, { type: "charge.updated", data: { object: ch } });
-      }
-      checked.push(mode);
-    } catch (e) {
-      const why = e instanceof StripeApiError ? `Stripe answered ${e.status}: ${e.message}` : String((e as Error)?.message || e);
-      console.error(`stripe charges not read (${mode})`, companyId, why.slice(0, 200));
-      errors.push(`${mode}: ${why.slice(0, 200)}`);
-    }
-  }
+    })
+  );
   return { checked, errors };
+}
+
+/** No endpoint for the mode, or a stored failure to make it again (it was
+ *  gone, disabled or at another address): events may not arrive. */
+async function webhookMayMissEvents(env: Env, mode: StripeMode): Promise<boolean> {
+  const hook = await env.DB.prepare("SELECT endpoint_id FROM stripe_connect_webhook WHERE mode = ?").bind(mode).first<{ endpoint_id: string }>();
+  if (!hook || hook.endpoint_id === PENDING) return true;
+  const problem = await env.DB.prepare("SELECT 1 AS x FROM stripe_webhook_problem WHERE mode = ?")
+    .bind(mode)
+    .first()
+    .catch(() => null);
+  return !!problem;
 }
 
 /** For the dashboard's Payments section and the AI's stripeStatus. With
  *  `fromStripe`, payments are first read from Stripe for a mode whose
- *  webhook events can't arrive (no endpoint; syncRecentCharges). */
-export async function paymentsSummary(env: Env, companyId: string, opts: { fromStripe?: boolean } = {}): Promise<PaymentsSummary> {
-  if (opts.fromStripe) await syncRecentCharges(env, companyId, { onlyWithoutWebhook: true, minAgeMs: 60_000, timeoutMs: 3_000 });
+ *  webhook events may not arrive (syncRecentCharges): the page waits for
+ *  that at most `waitMs`, the rest goes on in the background (`waitUntil`)
+ *  and shows on the next refresh. */
+export async function paymentsSummary(
+  env: Env,
+  companyId: string,
+  opts: { fromStripe?: boolean; waitMs?: number; waitUntil?: (p: Promise<unknown>) => void } = {}
+): Promise<PaymentsSummary> {
+  if (opts.fromStripe) {
+    const sync = syncRecentCharges(env, companyId, { onlyWithoutWebhook: true, minAgeMs: 60_000, timeoutMs: 3_000 }).catch(() => null);
+    opts.waitUntil?.(sync);
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    await Promise.race([sync, new Promise((r) => (timer = setTimeout(r, opts.waitMs ?? 3_000)))]).finally(() => clearTimeout(timer));
+  }
   const [test, live] = await Promise.all([getAccount(env.DB, companyId, "test"), getAccount(env.DB, companyId, "live")]);
   const { results: rows } = await env.DB.prepare(
     `SELECT mode, currency, SUM(CASE WHEN captured > 0 THEN 1 ELSE 0 END) AS payments, SUM(captured) AS gross, SUM(refunded) AS refunds,
