@@ -116,7 +116,10 @@ export const HOST_LIMITS = {
    *  once), at most this many kept */
   unsentReports: 5,
   /** What the company DO said about the monthly budget holds this long */
-  budgetMs: 10_000
+  budgetMs: 10_000,
+  /** A busy lease (the company's limit on objects busy at once) is renewed
+   *  when less than this is left */
+  leaseRenewMs: 2_000
 };
 
 /** The usage.ts metrics an object's answer carries (USAGE_HEADER, a call's
@@ -143,6 +146,7 @@ export interface HostControl {
   appHostSpec(app: string, env: AppEnv, cls: string, name: string, incarnation: string): Promise<{ spec: HostSpec } | { wait: string } | { gone: string }>;
   appObjectRegister(app: string, env: AppEnv, cls: string, name: string, incarnation: string, internal?: boolean): Promise<{ ok: true } | { error: string }>;
   appObjectSize(app: string, env: AppEnv, cls: string, name: string, bytes: number): Promise<void>;
+  appObjectLease(app: string, env: AppEnv, cls: string, name: string): Promise<{ ok: true; ms: number } | { error: string }>;
   appEdgeReport(report: EdgeReport): Promise<ReportAnswer>;
 }
 
@@ -212,6 +216,13 @@ export function withSpec(request: Request, spec: HostSpec, keepOp = false): Requ
   } as RequestInit);
 }
 
+/** The company has too many objects busy at once (the company DO said). */
+function tooManyBusy(text: string): Response {
+  const res = page(503, "This app is busy", text);
+  res.headers.set("Retry-After", "5");
+  return res;
+}
+
 const busy = () => {
   const res = page(503, "This app is busy", "This app is busy right now. Please try again in a moment.");
   res.headers.set("Retry-After", "1");
@@ -264,6 +275,9 @@ export class AppHost extends DurableObject<Env> {
    *  until when), and the stop whose facet was closed already */
   private budget: { until: string; at: number } | null = null;
   private budgetClosed = "";
+  /** This object's place among the company's busy objects, until when */
+  private leaseUntil = 0;
+  private leasing: Promise<string | null> | null = null;
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
@@ -317,6 +331,9 @@ export class AppHost extends DurableObject<Env> {
     if (!s) throw new Error("Bad call to an app object.");
     if (this.inFlight >= HOST_LIMITS.maxInFlight) throw new Error("This object is busy right now: try again in a moment.");
     if (this.budgetReached()) throw new Error("This app's monthly budget is reached: try again next month.");
+    const refused = await this.lease(s);
+    if (refused) throw new Error(refused);
+    if (this.inFlight >= HOST_LIMITS.maxInFlight) throw new Error("This object is busy right now: try again in a moment.");
     this.inFlight++;
     this.begin(s);
     try {
@@ -382,6 +399,11 @@ export class AppHost extends DurableObject<Env> {
       return;
     }
     const spec = got.spec;
+    // Too many of the company's objects busy: the alarm comes back in a minute
+    if (await this.lease(spec)) {
+      await this.host.storage.setAlarm(Date.now() + 60_000);
+      return;
+    }
     this.begin(spec);
     try {
       const facet = await this.start({ ...spec, internal: true }, {});
@@ -543,6 +565,12 @@ export class AppHost extends DurableObject<Env> {
     // budget is open, so a raise lifts the stop here as fast
     if (spec.open) this.budget = null;
     if (!spec.internal && this.budgetReached()) return budgetReachedPage(this.budget!.until);
+    if (!spec.internal) {
+      const refused = await this.lease(spec);
+      if (refused) return tooManyBusy(refused);
+      // Again after the wait, synchronously with taking a place
+      if (this.inFlight >= HOST_LIMITS.maxInFlight) return busy();
+    }
     this.inFlight++;
     try {
       // An object besides App "main" on the free plan (after a downgrade):
@@ -642,6 +670,28 @@ export class AppHost extends DurableObject<Env> {
       any = true;
     }
     if (any && !this.logTimer) this.logTimer = setTimeout(() => this.flushLines(), HOST_LIMITS.usageFlushMs);
+  }
+
+  /** A place among the company's busy objects (the company DO counts them,
+   *  outside the sandbox): kept a few seconds and renewed while this object
+   *  is used. The refusal's text, or null. When the company DO can't be
+   *  asked, the object goes on (the budget still counts it). */
+  private lease(spec: HostSpec): Promise<string | null> {
+    if (Date.now() < this.leaseUntil - HOST_LIMITS.leaseRenewMs) return Promise.resolve(null);
+    if (!this.leasing) {
+      this.leasing = this.control(spec.companyId)
+        .appObjectLease(spec.app, spec.env, spec.cls, spec.name)
+        .then((r) => {
+          if ("error" in r) return r.error;
+          this.leaseUntil = Date.now() + r.ms;
+          return null;
+        })
+        .catch(() => null)
+        .finally(() => {
+          this.leasing = null;
+        });
+    }
+    return this.leasing;
   }
 
   /** What the company DO last said: the monthly budget is reached. */

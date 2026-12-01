@@ -20,10 +20,12 @@ import {
   CPU_CHARGE_MAX_MS,
   mirrorUsage,
   monthOf,
+  usageBuffer,
   usageCost,
   usd
 } from "../src/usage";
-import { APP_LIMITS, APP_DAILY_REQUESTS } from "../src/app-serve";
+import { APP_LIMITS, APP_DAILY_REQUESTS, sandboxBindings, withBindings, tracedCpu } from "../src/app-serve";
+import { cpuOfTraces } from "../src/app-tail";
 import { APP_DAILY_FETCHES, MAX_APP_BYTES, MAX_APP_BYTES_PAID, appTools } from "../src/apps";
 import { FILE_DAILY_OPS } from "../src/files";
 import { FILE_OPS_PER_REQUEST } from "../src/app-runtime";
@@ -154,24 +156,30 @@ await test("the budget: $20 paid and $1 free by default; the owner sets $1-$500;
   assert.equal(u.status("free", now).cap, USAGE_CAPS.free);
   assert.equal(USAGE_CAPS.paid, 20);
   assert.equal(USAGE_CAPS.free, 1);
-  assert.match(String((u.setCap(0.5) as any).error), /between \$1 and \$500/);
-  assert.match(String((u.setCap(501) as any).error), /between/);
+  // Until reconciliation exists, only lower
+  assert.match(String((u.setCap(0.5) as any).error), /only be lowered: between \$1 and \$20/);
+  assert.match(String((u.setCap(21) as any).error), /Higher budgets come later/);
+  assert.match(String((u.setCap(2, "free") as any).error), /between \$1 and \$1/);
   assert.match(String((u.setCap("lots") as any).error), /between/);
-  assert.deepEqual(u.setCap(40), { cap: 40 });
+  assert.deepEqual(u.setCap(15), { cap: 15 });
   let s = u.status("free", now);
-  assert.equal(s.cap, 40, "the owner's budget, whatever the plan");
+  assert.equal(s.cap, 1, "never above the plan's default");
+  assert.equal(s.capMax, 1);
+  s = u.status("paid", now);
+  assert.equal(s.cap, 15, "the owner's lower budget");
   assert.equal(s.capSet, true);
-  u.add("shop", { rows_written: 33e6 }, now); // $33
+  assert.equal(s.capMax, 20);
+  u.add("shop", { rows_written: 12e6 }, now); // $12
   u.add("blog", { requests: 1e6 }, now); // $0.30
   s = u.status("paid", now);
-  near(s.cost, 33.3, "cost");
+  near(s.cost, 12.3, "cost");
   assert.equal(s.warn, true);
   assert.equal(s.reached, false);
   assert.deepEqual(s.apps.map((a) => a.app), ["shop", "blog"]);
   assert.equal(s.topDriver, "Database rows written");
   assert.equal(s.resetsAt, "2027-01-01T00:00:00.000Z");
-  u.add("shop", { rows_written: 7e6 }, now);
-  assert.equal(u.status("paid", now).reached, true, "$40.30 of $40");
+  u.add("shop", { rows_written: 3e6 }, now);
+  assert.equal(u.status("paid", now).reached, true, "$15.30 of $15");
   const next = u.status("paid", at("2027-01-01T00:00:01Z"));
   assert.equal(next.cost, 0);
   assert.equal(next.reached, false, "a new month");
@@ -268,22 +276,24 @@ await test("CompanyApps: 80% and 100% tell the owner once a month (onBudget), th
     (c.apps as any).o.onBudget = (kind: string, s: any) => told.push(`${kind} ${Math.round(s.ratio * 100)}%`);
     c.write("apps/shop/index.js", "export default { async fetch() { return new Response('hi') } }");
     assert.ok(!(await c.apps.deploy({ name: "shop", goLive: true }, "acme")).error);
-    c.apps.usage.add("shop", { rows_written: 16.5e6 }); // $16.50 of $20
+    c.apps.usage.setCap(10);
+    c.apps.usage.add("shop", { rows_written: 8.25e6 }); // $8.25 of $10
     await c.apps.edgeReport({ requests: 0, logs: [], errors: [], hits: [], usage: [{ app: "shop", env: "production", m: { requests: 1 } }], id: "a" });
     assert.deepEqual(told, ["warn 83%"]);
     await c.apps.edgeReport({ requests: 0, logs: [], errors: [], hits: [], usage: [{ app: "shop", env: "production", m: { requests: 1 } }], id: "b" });
     assert.deepEqual(told, ["warn 83%"], "once a month");
-    const answer = await c.apps.edgeReport({ requests: 0, logs: [], errors: [], hits: [], usage: [{ app: "shop", env: "production", m: { rows_written: 4e6 } }], id: "c" });
+    const answer = await c.apps.edgeReport({ requests: 0, logs: [], errors: [], hits: [], usage: [{ app: "shop", env: "production", m: { rows_written: 2e6 } }], id: "c" });
     assert.ok(answer.budget && Date.parse(answer.budget) > Date.now(), "the answer to the report that crossed it says reached, until when (within the second)");
     assert.deepEqual(told, ["warn 83%", "reached 103%"]);
+    assert.match(String(((await c.apps.setBudget(100)) as any).error), /only be lowered/, "not above the default for now");
     assert.ok((await c.apps.record("shop", "production")).budget);
-    const raised = await c.apps.setBudget(100);
+    const raised = await c.apps.setBudget(20);
     assert.ok(!("error" in raised));
     assert.equal((await c.apps.record("shop", "production")).budget, undefined, "lifted at once");
     // The AI sees it, and can't change it
     const tools = appTools(c.apps, () => "acme") as any;
     const report = await tools.appUsage.execute({});
-    assert.equal(report.budget, "$100");
+    assert.equal(report.budget, "$20.00");
     assert.equal(report.apps[0].app, "shop");
     assert.match(report.uses[0].what, /rows written/);
     assert.ok(!Object.keys(tools).some((k) => /budget|cap/i.test(k)), "no tool sets the budget (owner only, on the dashboard)");
@@ -292,12 +302,12 @@ await test("CompanyApps: 80% and 100% tell the owner once a month (onBudget), th
   }
 });
 
-await test("limits by plan: paid companies have no daily visit cap, 100,000 fetches a day, 5 s CPU and 1,000 fetches per request, 10 MB per app; free ones keep theirs", async () => {
+await test("limits by plan: paid companies have no daily visit cap, 100,000 fetches a day, 1 s CPU and 1,000 fetches per request, 10 MB per app; free ones keep theirs", async () => {
   assert.equal(APP_DAILY_REQUESTS.paid, Number.POSITIVE_INFINITY);
   assert.equal(APP_DAILY_REQUESTS.free, 2_000);
   assert.equal(APP_DAILY_FETCHES.paid, 100_000);
   assert.equal(APP_DAILY_FETCHES.free, 200);
-  assert.deepEqual({ ...APP_LIMITS }, { cpuMs: 5_000, subRequests: 1_000 });
+  assert.deepEqual({ ...APP_LIMITS }, { cpuMs: 1_000, subRequests: 1_000 });
   assert.equal(MAX_APP_BYTES, 2 * 1024 * 1024);
   assert.equal(MAX_APP_BYTES_PAID, 10 * 1024 * 1024);
   const big = "x".repeat(1_500_000);
@@ -332,6 +342,45 @@ await test("CPU: an app waiting on I/O is charged at most CPU_CHARGE_MAX_MS per 
     await c.apps.usageStatus(true);
     const out = await c.apps.runScript({ app: "slow", script: "scripts/fix.sql", env: "preview" }, "chat");
     assert.match(String(out.error), /monthly budget for apps is reached/);
+  } finally {
+    c.cleanup();
+  }
+});
+
+await test("real CPU: stateless sandboxes get the AppTail as their tail; its traces charge their cpuTime (facets' left out) to the company and app in props", async () => {
+  // The tail goes into the WorkerCode only for stateless sandboxes
+  const exports = { AppGateway: () => ({}) as any, AppTail: (o: any) => ({ tail: o.props }) as any };
+  const p = { companyId: "c1", app: "shop", env: "production" as const, tier: "paid" as const };
+  const b = sandboxBindings(exports, false, p, undefined, { tail: true });
+  assert.deepEqual(b.tails, [{ tail: { companyId: "c1", app: "shop", env: "production" } }]);
+  assert.equal(withBindings({ compatibilityDate: "x", mainModule: "m.js", modules: {}, env: {} }, b).tails?.length, 1);
+  assert.equal(sandboxBindings(exports, false, p).tails, undefined, "not for objects' facets");
+  assert.equal(tracedCpu(exports), true);
+  assert.equal(tracedCpu({}), false);
+  assert.deepEqual(cpuOfTraces([{ cpuTime: 895 }, { cpuTime: 0 }, { cpuTime: 700, durableObjectId: "abc" }, null]), { cpuMs: 895, invocations: 2 });
+  // Through the buffer to the company DO
+  const c = fakeCompany();
+  try {
+    usageBuffer.add(() => ({ appEdgeReport: (r: any) => c.apps.edgeReport(r) }) as any, "c1", "shop", "cpu_ms", 895);
+    await usageBuffer.flush(() => ({ appEdgeReport: (r: any) => c.apps.edgeReport(r) }) as any);
+    const month = new Date().toISOString().slice(0, 7);
+    assert.equal(c.apps.usage.rows(month).find((r) => r.app === "shop" && r.metric === "cpu_ms")!.amount, 895);
+  } finally {
+    c.cleanup();
+  }
+});
+
+await test("busy objects: at most busyObjectsMax of a company's objects at once (counted in the company DO, outside the sandbox); each place lasts a few seconds and is renewed", () => {
+  const c = fakeCompany();
+  try {
+    c.apps.busyObjectsMax = 2;
+    const t0 = Date.now();
+    assert.ok("ok" in c.apps.objectLease("a", "production", "Room", "r1", t0));
+    assert.ok("ok" in c.apps.objectLease("a", "production", "Room", "r2", t0));
+    assert.ok("ok" in c.apps.objectLease("a", "production", "Room", "r1", t0 + 1000), "renewing your own place");
+    const refused = c.apps.objectLease("a", "production", "Room", "r3", t0 + 1000);
+    assert.match(String((refused as any).error), /2 Durable Objects busy at once/);
+    assert.ok("ok" in c.apps.objectLease("a", "production", "Room", "r3", t0 + 5500), "r2's place ran out");
   } finally {
     c.cleanup();
   }

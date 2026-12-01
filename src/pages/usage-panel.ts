@@ -33,7 +33,7 @@ export function usageHTML(u: UsageStatus | null | undefined): string {
     : "";
   return `<div class="section usage-card"><h3>Usage this month</h3>
     <div class="section-item"><div class="use-row"><span>Cost so far</span><span><strong>${escapeHtml(money(u.cost))}</strong> of ${escapeHtml(money(u.cap))}</span></div><div class="use-bar"><div class="use-fill${state}" style="width:${pct}%"></div></div><div class="item-meta">${note}</div></div>${top}${driver}
-    <div class="section-item"><div class="use-title">Monthly budget</div><div class="use-start"><span>$</span><input type="number" id="usage-budget" class="use-input" min="1" max="${u.capMax}" step="1" value="${u.cap}" aria-label="Monthly budget in dollars"><button type="button" class="card-btn" onclick="usageSaveBudget(this)">Save</button></div><div class="item-meta">What your apps may cost a month, up to $${u.capMax}. Only you can change it.</div><div class="card-error" id="usage-error" style="display:none"></div></div></div>`;
+    <div class="section-item"><div class="use-title">Monthly budget</div><div class="use-start"><span>$</span><input type="number" id="usage-budget" class="use-input" min="1" max="${u.capMax}" step="1" value="${u.cap}" aria-label="Monthly budget in dollars"><button type="button" class="card-btn" onclick="usageSaveBudget(this)">Save</button></div><div class="item-meta">What your apps may cost a month: up to $${u.capMax} for now (higher budgets come later). Only you can change it.</div><div class="card-error" id="usage-error" style="display:none"></div></div></div>`;
 }
 
 export const USAGE_CSS = `
@@ -69,7 +69,7 @@ export const USAGE_SCRIPT = String.raw`
         : '';
       return '<div class="section usage-card"><h3>Usage this month</h3>\n'
         + '    <div class="section-item"><div class="use-row"><span>Cost so far</span><span><strong>' + useEsc(useMoney(u.cost)) + '</strong> of ' + useEsc(useMoney(u.cap)) + '</span></div><div class="use-bar"><div class="use-fill' + state + '" style="width:' + pct + '%"></div></div><div class="item-meta">' + note + '</div></div>' + top + driver + '\n'
-        + '    <div class="section-item"><div class="use-title">Monthly budget</div><div class="use-start"><span>$</span><input type="number" id="usage-budget" class="use-input" min="1" max="' + u.capMax + '" step="1" value="' + u.cap + '" aria-label="Monthly budget in dollars"><button type="button" class="card-btn" onclick="usageSaveBudget(this)">Save</button></div><div class="item-meta">What your apps may cost a month, up to $' + u.capMax + '. Only you can change it.</div><div class="card-error" id="usage-error" style="display:none"></div></div></div>';
+        + '    <div class="section-item"><div class="use-title">Monthly budget</div><div class="use-start"><span>$</span><input type="number" id="usage-budget" class="use-input" min="1" max="' + u.capMax + '" step="1" value="' + u.cap + '" aria-label="Monthly budget in dollars"><button type="button" class="card-btn" onclick="usageSaveBudget(this)">Save</button></div><div class="item-meta">What your apps may cost a month: up to $' + u.capMax + ' for now (higher budgets come later). Only you can change it.</div><div class="card-error" id="usage-error" style="display:none"></div></div></div>';
     }
     function usageSaveBudget(btn) {
       var input = document.getElementById('usage-budget');

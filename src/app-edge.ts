@@ -93,6 +93,7 @@ import {
   withBindings,
   page,
   tooManyVisits,
+  tracedCpu,
   type AppEnv,
   type ReportAnswer,
   type AppRecord,
@@ -457,7 +458,7 @@ export class AppEdge {
     const id = reload ? `${base}:reload${reload.n}` : base;
     // Durable Object classes it exports: env.OBJECTS (their AppHosts)
     const objects = host && host.classes.length ? { companyId, app, key: host.key, env: appEnv, incarnation: host.incarnation, versionId: v.id, loaderId: v.loaderId, tier: rec.tier, classes: host.classes, mode: rec.full ? ("full" as const) : ("" as const) } : undefined;
-    const worker = env.LOADER.get(id, () => withBindings(code, sandboxBindings((ctx as any).exports, !!env.FILES, { companyId, app, env: appEnv, tier: rec.tier }, objects)));
+    const worker = env.LOADER.get(id, () => withBindings(code, sandboxBindings((ctx as any).exports, !!env.FILES, { companyId, app, env: appEnv, tier: rec.tier }, objects, { tail: true })));
     try {
       return await worker.getEntrypoint(null, { limits: { ...APP_LIMITS } }).fetch(request);
     } catch (e) {
@@ -509,10 +510,11 @@ export class AppEdge {
     }
     let response = adjustHeaders(out.response, target.env === "preview" ? { "X-Robots-Tag": "noindex, nofollow" } : {});
     const country = String((request as any).cf?.country || "");
-    // CPU: a stateless worker's run by its wall time to the end of its body,
-    // charged at most CPU_CHARGE_MAX_MS (wall time is mostly waiting);
-    // anything else (files, a request passed on to an AppHost) estimated
-    const ran = out.kind === "worker" && !rec.version?.database && !rec.budget;
+    // CPU: a stateless worker's real CPU comes from its trace (AppTail);
+    // without a tail, its wall time to the end of its body, charged at most
+    // CPU_CHARGE_MAX_MS (wall time is mostly waiting); anything else (files,
+    // a request passed on to an AppHost, this worker's own part) estimated
+    const ran = out.kind === "worker" && !rec.version?.database && !rec.budget && !tracedCpu((ctx as any).exports);
     const cpuMs = ran ? Math.min(Math.max(this.now() - started, 1), CPU_CHARGE_MAX_MS) : EDGE_CPU_MS;
     if (ran && cpuMs < CPU_CHARGE_MAX_MS && response.body && response.status !== 101) {
       const { readable, writable } = new TransformStream();

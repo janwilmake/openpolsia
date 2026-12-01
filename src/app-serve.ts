@@ -31,9 +31,11 @@ export const MAIN_APP = "site";
 export const APP_COMPAT_DATE = "2026-11-01";
 
 /** Per request to a worker app (worker apps run for trial and paid
- *  companies only). Generous: the company's monthly budget (usage.ts) is
- *  what stops an app that costs too much. */
-export const APP_LIMITS = { cpuMs: 5_000, subRequests: 1_000 } as const;
+ *  companies only). The company's monthly budget (usage.ts) is what stops
+ *  an app that costs too much; its CPU is charged as Cloudflare measured it
+ *  (AppTail, app-tail.ts), and this limit bounds what one request can cost
+ *  before that charge arrives. */
+export const APP_LIMITS = { cpuMs: 1_000, subRequests: 1_000 } as const;
 
 /** Per company per day (UTC), all apps together. App requests are counted
  *  in the company DO: at the edge in batches (a few seconds late, see
@@ -76,6 +78,8 @@ export interface AppWorkerCode {
   env?: Record<string, unknown>;
   globalOutbound?: Fetcher | null;
   limits?: AppLimits;
+  /** Tail Workers: each invocation's trace (with its real cpuTime) */
+  tails?: Fetcher[];
 }
 export interface AppWorker {
   getEntrypoint(name?: string | null, options?: { props?: unknown; limits?: AppLimits }): Fetcher;
@@ -96,6 +100,8 @@ export interface SandboxExports {
   AppGateway?: (opts: { props: { companyId: string; app: string; tier: Tier } }) => Fetcher;
   AppFiles?: (opts: { props: { companyId: string; app: string; env: AppEnv; tier: Tier } }) => Fetcher;
   AppObjects?: (opts: { props: ObjectsProps }) => Fetcher;
+  /** The tail of stateless sandboxes: their real CPU (app-tail.ts) */
+  AppTail?: (opts: { props: { companyId: string; app: string; env: AppEnv } }) => Fetcher;
 }
 
 // ---------- Durable Objects of apps (AppHost, app-host.ts) ----------
@@ -183,27 +189,37 @@ export function sandboxBindings(
   exports: SandboxExports | undefined,
   hasFiles: boolean,
   p: { companyId: string; app: string; env: AppEnv; tier: Tier },
-  objects?: ObjectsProps
-): { files: { FILES?: Fetcher; __OBJECTS?: Fetcher }; gateway: Fetcher | null } {
+  objects?: ObjectsProps,
+  opts: { tail?: boolean } = {}
+): { files: { FILES?: Fetcher; __OBJECTS?: Fetcher }; gateway: Fetcher | null; tails?: Fetcher[] } {
   if (!exports?.AppGateway) console.error("apps: AppGateway not in ctx.exports; app runs without network");
   const gateway = exports?.AppGateway ? exports.AppGateway({ props: { companyId: p.companyId, app: p.app, tier: p.tier } }) : null;
   const files: { FILES?: Fetcher; __OBJECTS?: Fetcher } = exports?.AppFiles && hasFiles ? { FILES: exports.AppFiles({ props: p }) } : {};
   // The app's Durable Objects: the wrapper turns this into env.OBJECTS
   if (objects && objects.classes.length && exports?.AppObjects) files.__OBJECTS = exports.AppObjects({ props: objects });
-  return { files, gateway };
+  // A stateless sandbox's real CPU, from its traces (app-tail.ts)
+  const tails = opts.tail && exports?.AppTail ? [exports.AppTail({ props: { companyId: p.companyId, app: p.app, env: p.env } })] : undefined;
+  return { files, gateway, ...(tails ? { tails } : {}) };
+}
+
+/** Whether these exports trace stateless sandboxes' CPU (AppTail): then
+ *  their runs aren't charged an estimate (usage.ts). */
+export function tracedCpu(exports: SandboxExports | undefined): boolean {
+  return !!exports?.AppTail;
 }
 
 /** The full code for the Worker Loader: the sandbox's own env strings, then
  *  env.FILES (a secret named FILES never replaces it), no other bindings,
  *  fetch() through the gateway, and the per-request limits. */
-export function withBindings(code: SandboxCode, b: { files: { FILES?: Fetcher; __OBJECTS?: Fetcher }; gateway: Fetcher | null }): AppWorkerCode {
+export function withBindings(code: SandboxCode, b: { files: { FILES?: Fetcher; __OBJECTS?: Fetcher }; gateway: Fetcher | null; tails?: Fetcher[] }): AppWorkerCode {
   return {
     compatibilityDate: code.compatibilityDate,
     mainModule: code.mainModule,
     modules: code.modules,
     env: { ...code.env, ...b.files },
     globalOutbound: b.gateway,
-    limits: { ...APP_LIMITS }
+    limits: { ...APP_LIMITS },
+    ...(b.tails && b.tails.length ? { tails: b.tails } : {})
   };
 }
 

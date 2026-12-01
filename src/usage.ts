@@ -4,10 +4,13 @@
 // Where each number comes from:
 // - requests, cpu_ms: visits the edge served (app-edge.ts, in its batches)
 //   and the ones the company DO served itself (apps.ts serve), and stateless
-//   crons. CPU can't be read inside a Worker: a run of app code is timed
-//   from the start to the end of its response body, and that wall time is
-//   charged as CPU up to CPU_CHARGE_MAX_MS per request (an app waiting 5 s
-//   on an AI API isn't charged 5 s of CPU); anything else EDGE_CPU_MS.
+//   crons. The CPU of app code is Cloudflare's own measure: every stateless
+//   sandbox has a tail (AppTail, app-tail.ts) that gets each invocation's
+//   trace with its real cpuTime (waiting costs none) and charges it within
+//   seconds; checked on Cloudflare, prototypes/tail-check/RESULTS.md.
+//   OpenPolsia's own part of a visit counts EDGE_CPU_MS. Only where there is
+//   no tail (tests) a run is timed to the end of its body and charged at
+//   most CPU_CHARGE_MAX_MS. Durable Objects aren't billed for CPU.
 // - do_requests, do_ms: every call into an app's AppHost (app-host.ts):
 //   requests, RPC, alarms; and the time an object is busy with at least one
 //   of them (Cloudflare bills Durable Object duration "while active",
@@ -74,11 +77,10 @@ const DO_GB = 0.125;
  *  gateway. An estimate: Workers can't read their own CPU time. */
 export const EDGE_CPU_MS = 1;
 export const FETCH_CPU_MS = 1;
-/** A run of app code is charged its wall time as CPU (to the end of its
- *  response body), but at most this much per request: wall time is mostly
- *  waiting (fetches, the database), which costs no CPU. A CPU-heavy app
- *  can use more than this per request (up to APP_LIMITS.cpuMs) unbilled
- *  here; reconciliation with Cloudflare's numbers shows it. */
+/** Without a tail (AppTail) only: a run of app code is charged its wall
+ *  time as CPU (to the end of its response body), at most this much per
+ *  request (wall time is mostly waiting, which costs no CPU). With the
+ *  tail, its real CPU is charged instead. */
 export const CPU_CHARGE_MAX_MS = 50;
 
 /**
@@ -107,9 +109,11 @@ export const USAGE_PRICES: Record<UsageMetric, number> = {
   r2_class_b: 0.36 / 1e6
 };
 
-/** The monthly budget (USD): the default per plan, the most an owner can
- *  set (until overage is billed), and when the owner hears about it. */
-export const USAGE_CAPS = { free: 1, paid: 20, min: 1, max: 500, warnAt: 0.8 } as const;
+/** The monthly budget (USD): the default per plan, and when the owner
+ *  hears about it. Until OpenPolsia's numbers are checked against
+ *  Cloudflare's (reconciliation), an owner can only lower it (to `min`);
+ *  `later` is the most an owner may set once that exists. */
+export const USAGE_CAPS = { free: 1, paid: 20, min: 1, later: 500, warnAt: 0.8 } as const;
 
 /** The calendar month (UTC) of a time: "2026-12". */
 export function monthOf(ms: number): string {
@@ -329,14 +333,19 @@ export class CompanyUsage {
     return row && Number.isFinite(v) && v > 0 ? v : null;
   }
 
+  /** The budget: the owner's, never above the plan's default for now. */
   capOf(tier: Tier): number {
-    return this.capSetting() ?? USAGE_CAPS[tier];
+    return Math.min(this.capSetting() ?? USAGE_CAPS[tier], USAGE_CAPS[tier]);
   }
 
-  /** The owner sets the budget (USD, whole cents, USAGE_CAPS.min to max). */
-  setCap(value: unknown): { cap: number } | { error: string } {
+  /** The owner sets the budget (USD, whole cents): for now only lowered,
+   *  from USAGE_CAPS.min to the plan's default. */
+  setCap(value: unknown, tier: Tier = "paid"): { cap: number } | { error: string } {
     const v = Math.round(Number(value) * 100) / 100;
-    if (!Number.isFinite(v) || v < USAGE_CAPS.min || v > USAGE_CAPS.max) return { error: `The budget must be between $${USAGE_CAPS.min} and $${USAGE_CAPS.max} a month.` };
+    const max = USAGE_CAPS[tier];
+    if (!Number.isFinite(v) || v < USAGE_CAPS.min || v > max) {
+      return { error: `For now the budget can only be lowered: between $${USAGE_CAPS.min} and $${max} a month. Higher budgets come later.` };
+    }
     this.ensure();
     this.sql.exec("INSERT INTO usage_setting (k, v) VALUES ('cap_usd', ?) ON CONFLICT(k) DO UPDATE SET v = excluded.v", String(v));
     return { cap: v };
@@ -370,7 +379,7 @@ export class CompanyUsage {
       cost: cost.total,
       cap,
       capSet: this.capSetting() !== null,
-      capMax: USAGE_CAPS.max,
+      capMax: USAGE_CAPS[tier],
       ratio,
       warn: ratio >= USAGE_CAPS.warnAt,
       reached: ratio >= 1,

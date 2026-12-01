@@ -587,15 +587,15 @@ check("add-key card: saves to the Secrets endpoint", /function secretCardSave[\s
 
 // The "Usage this month" panel (usage-panel.ts)
 const usageCases = {
-  "early in the month": { month: "2026-12", cost: 0.004, cap: 20, capSet: false, capMax: 500, ratio: 0.0002, warn: false, reached: false, resetsAt: "2027-01-01T00:00:00.000Z", metrics: [], apps: [], topDriver: null },
+  "early in the month": { month: "2026-12", cost: 0.004, cap: 20, capSet: false, capMax: 20, ratio: 0.0002, warn: false, reached: false, resetsAt: "2027-01-01T00:00:00.000Z", metrics: [], apps: [], topDriver: null },
   "80% with apps": {
-    month: "2026-12", cost: 16.5, cap: 20, capSet: false, capMax: 500, ratio: 0.825, warn: true, reached: false, resetsAt: "2027-01-01T00:00:00.000Z",
+    month: "2026-12", cost: 16.5, cap: 20, capSet: false, capMax: 20, ratio: 0.825, warn: true, reached: false, resetsAt: "2027-01-01T00:00:00.000Z",
     metrics: [{ metric: "rows_written", label: "Database rows written", amount: 16e6, usd: 16 }, { metric: "requests", label: "Visits to your apps", amount: 1e6, usd: 0.3 }],
     apps: [{ app: "booking", usd: 15 }, { app: EVIL, usd: 1.2 }, { app: "blog", usd: 0.3 }, { app: "fourth", usd: 0.1 }], topDriver: "Database rows written"
   },
   "reached, owner's budget": {
-    month: "2026-12", cost: 250.4, cap: 200, capSet: true, capMax: 500, ratio: 1.252, warn: true, reached: true, resetsAt: "2027-01-01T00:00:00.000Z",
-    metrics: [{ metric: "do_ms", label: EVIL, amount: 1, usd: 250 }], apps: [{ app: "chat", usd: 250.4 }], topDriver: EVIL
+    month: "2026-12", cost: 25.04, cap: 20, capSet: true, capMax: 20, ratio: 1.252, warn: true, reached: true, resetsAt: "2027-01-01T00:00:00.000Z",
+    metrics: [{ metric: "do_ms", label: EVIL, amount: 1, usd: 250 }], apps: [{ app: "chat", usd: 25.04 }], topDriver: EVIL
   }
 };
 for (const [label, u] of Object.entries(usageCases)) {
@@ -605,7 +605,7 @@ for (const [label, u] of Object.entries(usageCases)) {
   check(`usage panel (${label}): text from apps escaped`, !s.includes("<script>alert(1)") && !s.includes("<img src=x"));
 }
 const reachedHtml = m.usageHTML(usageCases["reached, owner's budget"]);
-check("usage panel: cost of budget, bar capped at 100%, paused until the 1st, a budget field", reachedHtml.includes("<strong>$250</strong> of $200") && reachedHtml.includes("width:100%") && reachedHtml.includes("use-full") && reachedHtml.includes("1 January") && reachedHtml.includes('id="usage-budget"') && reachedHtml.includes('max="500"'));
+check("usage panel: cost of budget, bar capped at 100%, paused until the 1st, a budget field", reachedHtml.includes("<strong>$25.04</strong> of $20.00") && reachedHtml.includes("width:100%") && reachedHtml.includes("use-full") && reachedHtml.includes("1 January") && reachedHtml.includes('id="usage-budget"') && reachedHtml.includes('max="20"') && reachedHtml.includes("higher budgets come later"));
 const warnHtml = m.usageHTML(usageCases["80% with apps"]);
 check("usage panel: top 3 apps and the top cost driver", warnHtml.includes("booking · $15.00") && warnHtml.includes("blog · $0.30") && !warnHtml.includes("fourth") && warnHtml.includes("Database rows written · $16.00") && warnHtml.includes("use-warn"));
 check("usage panel: small amounts in words", m.usageHTML(usageCases["early in the month"]).includes("less than $0.01"));

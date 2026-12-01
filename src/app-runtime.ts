@@ -36,6 +36,12 @@ export const USAGE_HEADER = "x-openpolsia-usage";
  *  Durable Object (where requests interleave): a runaway loop stops here,
  *  long before the company's daily file limits (files.ts). */
 export const FILE_OPS_PER_REQUEST = 100;
+/** Rows an object may write per second (a sliding second, in the write
+ *  guard: past it, writes throw "slow down"), and the rows written after
+ *  which an object reports at once (not waiting for its answer): rows
+ *  written are the most expensive thing an object does ($1 a million). */
+export const ROWS_PER_SECOND = 50_000;
+export const ROWS_REPORT_AT = 50_000;
 /** Internal operation header (request from the DO to the app). */
 export const OP_HEADER = "x-openpolsia-op";
 /** Response header with the app's console lines since its last response
@@ -952,17 +958,37 @@ function __trackCursor(cur) {
   }
   return cur;
 }
+/** Rows a cursor had written when it was made (counted then, at once) */
+const __wBase = new WeakMap();
 function __settleCursors() {
   for (const c of __usage.cursors) {
-    try { __usage.read += Number(c.rowsRead) || 0; __usage.written += Number(c.rowsWritten) || 0; } catch (e) {}
+    try {
+      __usage.read += Number(c.rowsRead) || 0;
+      __usage.written += Math.max(0, (Number(c.rowsWritten) || 0) - (__wBase.get(c) || 0));
+    } catch (e) {}
   }
   __usage.cursors.length = 0;
 }
-function __countKv(a) {
+/** Before a write: at most ${ROWS_PER_SECOND} rows a second per object. */
+function __writeRate(owner) {
+  if (!owner) return;
+  const now = Date.now();
+  if (now - (owner.wAt || 0) >= 1000) { owner.wAt = now; owner.wn = 0; }
+  if ((owner.wn || 0) >= ${ROWS_PER_SECOND}) throw new Error("This object writes too fast: at most ${ROWS_PER_SECOND} rows a second. Slow down (write fewer rows, or spread them out).");
+}
+/** After a write: counted at once; past ${ROWS_REPORT_AT} rows since the last
+ *  report, reported now (from requests, calls, alarms and sockets alike). */
+function __wrote(owner, n) {
+  if (!owner || !(n > 0)) return;
+  __usage.written += n;
+  owner.wn = (owner.wn || 0) + n;
+  if (__usage.written >= ${ROWS_REPORT_AT}) __reportWs(owner, true);
+}
+function __kvRows(a) {
   try {
     const k = a[0];
-    __usage.written += Array.isArray(k) ? k.length : k && typeof k === "object" ? Object.keys(k).length : 1;
-  } catch (e) {}
+    return Array.isArray(k) ? k.length : k && typeof k === "object" ? Object.keys(k).length : 1;
+  } catch (e) { return 1; }
 }
 /** WebSockets accepted without hibernation (ws.accept()) keep the object
  *  in memory, billed as duration, while open: that time counts as busy
@@ -1244,19 +1270,30 @@ function __patchStorage(ctx, env, self) {
     __owners.set(sql, self);
     __replace(sql, "exec", (orig) => function (q, ...b) {
       const owner = __owners.get(this) || (this === sql ? self : null);
-      if (owner) __guard(owner, __writeKinds(q, (name) => __hasObject(this, name)));
+      const kind = owner ? __writeKinds(q, (name) => __hasObject(this, name)) : null;
+      if (owner) {
+        __guard(owner, kind);
+        if (kind) __writeRate(owner);
+      }
       const cur = orig.call(this, q, ...b);
-      return owner ? __trackCursor(cur) : cur;
+      if (!owner) return cur;
+      __trackCursor(cur);
+      let w = 0;
+      try { w = Number(cur && cur.rowsWritten) || 0; } catch (e) {}
+      if (w > 0) { __wBase.set(cur, w); __wrote(owner, w); }
+      return cur;
     });
   }
   __replace(s, "put", (orig) => function (...a) {
-    try { __guard(__owners.get(this), "grow"); } catch (e) { return Promise.reject(e); }
-    __countKv(a);
+    const owner = __owners.get(this);
+    try { __guard(owner, "grow"); __writeRate(owner); } catch (e) { return Promise.reject(e); }
+    __wrote(owner, __kvRows(a));
     return orig.apply(this, a);
   });
   __replace(s, "delete", (orig) => function (...a) {
-    try { __guard(__owners.get(this), "shrink"); } catch (e) { return Promise.reject(e); }
-    __countKv(a);
+    const owner = __owners.get(this);
+    try { __guard(owner, "shrink"); __writeRate(owner); } catch (e) { return Promise.reject(e); }
+    __wrote(owner, __kvRows(a));
     return orig.apply(this, a);
   });
   __replace(s, "transaction", (orig) => function (fn, ...rest) {

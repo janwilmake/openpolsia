@@ -247,6 +247,13 @@ export class CompanyDO extends DurableObject<Env> {
   }
 
   /** An object's database size. */
+  /** An object is busy: its place among the company's busy objects. */
+  async appObjectLease(app: string, env: AppEnv, cls: string, name: string): Promise<{ ok: true; ms: number } | { error: string }> {
+    if (!this.hasApps()) return { error: "This company has no apps." };
+    await this.ensureInit();
+    return this.apps.objectLease(String(app), this.envOf(env), String(cls), String(name));
+  }
+
   async appObjectSize(app: string, env: AppEnv, cls: string, name: string, bytes: number): Promise<void> {
     if (!this.hasApps()) return;
     await this.ensureInit();
@@ -1510,7 +1517,9 @@ export class CompanyDO extends DurableObject<Env> {
     const companyId = ((await this.ctx.storage.get("companyId")) as string) || "";
     const resets = new Date(s.resetsAt).toLocaleDateString("en-GB", { day: "numeric", month: "long", timeZone: "UTC" });
     const top = s.apps[0] ? ` Most of it: ${s.apps[0].app} (${usd(s.apps[0].usd)})${s.topDriver ? `, mainly ${s.topDriver.toLowerCase()}` : ""}.` : "";
-    const raise = `You can raise the budget (up to ${usd(USAGE_CAPS.max)}) on your dashboard under "Usage this month", or wait until ${resets}, when it starts again.`;
+    const raise = s.cap < USAGE_CAPS.paid
+      ? `You can raise your budget again (up to ${usd(USAGE_CAPS.paid)} for now) on your dashboard under "Usage this month", or wait until ${resets}, when it starts again.`
+      : `It starts again on ${resets}. Higher budgets than ${usd(s.cap)} come later; your dashboard shows what costs most under "Usage this month".`;
     const [title, line] =
       kind === "warn"
         ? [`Your apps used ${Math.round(s.ratio * 100)}% of this month's budget`, `Your apps cost ${usd(s.cost)} so far this month, of your ${usd(s.cap)} budget.${top} At 100% they pause until next month: visitors see a "paused for this month" page.`]

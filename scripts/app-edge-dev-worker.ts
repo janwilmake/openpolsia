@@ -25,6 +25,7 @@ import { MAIL_QUOTA_TABLE_SQL } from "../src/mail";
 import type { Env } from "../src/types";
 
 export { AppGateway } from "../src/apps";
+export { AppTail } from "../src/app-tail";
 export { AppHost, AppObjects } from "../src/app-host";
 
 const COMPANY = "devco";
@@ -177,6 +178,9 @@ export class EdgeDevDO extends DurableObject<Env> {
   appObjectRegister(app: string, env: AppEnv, cls: string, name: string, incarnation: string, internal?: boolean) {
     return this.apps.registerObject(app, env, cls, name, incarnation, internal);
   }
+  appObjectLease(app: string, env: AppEnv, cls: string, name: string) {
+    return this.apps.objectLease(app, env, cls, name);
+  }
   appObjectSize(app: string, env: AppEnv, cls: string, name: string, bytes: number) {
     this.apps.noteObjectSize(app, env, cls, name, bytes);
   }
@@ -269,7 +273,7 @@ export class EdgeDevDO extends DurableObject<Env> {
       if (url.searchParams.get("on") === "1") {
         this.apps.usage.setCap(1);
         this.apps.usage.add("notes", { rows_written: 2e6 });
-      } else this.apps.usage.setCap(500);
+      } else this.apps.usage.setCap(20);
       return Response.json({ status: await this.apps.usageStatus(true) });
     }
     if (url.pathname === "/reports") {

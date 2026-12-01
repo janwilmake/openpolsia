@@ -1514,5 +1514,64 @@ await test("env.FILES: at most 100 operations per request in a stateless app, an
   }
 });
 
+await test("rows written: counted at once, reported by the object itself past 50,000 (also from RPC calls), and at most 50,000 a second per object (\"slow down\")", async () => {
+  const t = await setup({
+    files: {
+      "index.js": `import { DurableObject } from "cloudflare:workers";
+export class App extends DurableObject {
+  async fetch(request) { return new Response("ok"); }
+  bulk(n) {
+    const sql = this.ctx.storage.sql;
+    sql.exec("CREATE TABLE IF NOT EXISTS t (x)");
+    let done = 0;
+    try { for (let i = 0; i < n / 1000; i++) { sql.exec("WITH RECURSIVE s(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM s WHERE x < 1000) INSERT INTO t SELECT x FROM s"); done += 1000; } } catch (e) { return done + ": " + e.message; }
+    return done + " written";
+  }
+}`
+    },
+    name: "bulk"
+  });
+  try {
+    await t.text("/", "preview");
+    const spec = await t.visitorSpec();
+    const host = hostStub(t.c.workerEnv, spec, MAIN_CLASS, MAIN_OBJECT);
+    const out = await host.call(spec, "bulk", [60_000]);
+    assert.equal(out, "50000: This object writes too fast: at most 50000 rows a second. Slow down (write fewer rows, or spread them out).");
+    await tick(20);
+    // Reported by the object itself (not waiting for an answer): 50,000
+    const month = new Date().toISOString().slice(0, 7);
+    const written = () => t.c.apps.usage.rows(month).find((r) => r.app === "bulk" && r.metric === "rows_written")?.amount || 0;
+    assert.ok(written() >= 50_000, "reported at once: " + written());
+    await tick(1050);
+    assert.equal(await host.call(spec, "bulk", [3000]), "3000 written", "the next second");
+    await t.settle();
+    assert.ok(written() >= 53_000 && written() < 54_000, "counted once: " + written());
+  } finally {
+    t.c.cleanup();
+  }
+});
+
+await test("busy objects: past the company's limit a new busy object gets a 503 (and an RPC call an error); one already busy goes on", async () => {
+  const t = await setup();
+  try {
+    t.c.apps.busyObjectsMax = 1;
+    await t.text("/x", "preview");
+    const spec = await t.visitorSpec();
+    const first = hostStub(t.c.workerEnv, spec, MAIN_CLASS, MAIN_OBJECT);
+    assert.equal((await first.fetch(withSpec(new Request("https://objs--acme.openpolsia.com/x"), spec))).status, 200, "App main takes the place (a visitor; the company DO's own operations don't need one)");
+    const room = { ...spec, cls: "Room", name: "r9" };
+    const roomHost = hostStub(t.c.workerEnv, room, "Room", "r9");
+    const res = await roomHost.fetch(withSpec(new Request("https://objs--acme.openpolsia.com/"), room));
+    assert.equal(res.status, 503);
+    assert.equal(res.headers.get("retry-after"), "5");
+    assert.match(await res.text(), /1 Durable Objects busy at once/);
+    await assert.rejects(roomHost.call(room, "join", ["x"]), /busy at once/);
+    const main = hostStub(t.c.workerEnv, spec, MAIN_CLASS, MAIN_OBJECT);
+    assert.equal((await main.fetch(withSpec(new Request("https://objs--acme.openpolsia.com/x"), spec))).status, 200, "the busy one goes on");
+  } finally {
+    t.c.cleanup();
+  }
+});
+
 console.log(`\n${passed} passed, ${failed} failed`);
 if (failed) process.exit(1);

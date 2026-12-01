@@ -113,6 +113,7 @@ import {
   serveRecord,
   runCaptured,
   sandboxBindings,
+  tracedCpu,
   withBindings,
   type AppEnv,
   type Tier,
@@ -241,6 +242,13 @@ export const APP_DAILY_FETCHES = { free: 200, paid: 100_000 } as const;
 const USAGE_MIRROR_MS = 5 * 60_000;
 /** The budget as computed is reused this long between reports. */
 const USAGE_STATUS_MS = 15_000;
+/** Objects of a company busy at once (a request, call or alarm in the
+ *  last few seconds), counted here outside the sandbox: past it, a new
+ *  busy object gets a 503 ("busy"); each holds its place BUSY_LEASE_MS,
+ *  renewed while it is used. Rows written in many objects at once are the
+ *  open end of the budget's overshoot; this bounds it. */
+const BUSY_OBJECTS_MAX = 200;
+const BUSY_LEASE_MS = 5_000;
 /** Objects stopped at once when the budget is reached, and per invocation
  *  (the rest goes on from the alarm). */
 const STOP_BATCH = 50;
@@ -1070,7 +1078,7 @@ export class CompanyApps {
 
   /** The owner sets the monthly budget (dashboard; never the AI). */
   async setBudget(value: unknown): Promise<{ status: UsageStatus } | { error: string }> {
-    const out = this.usage.setCap(value);
+    const out = this.usage.setCap(value, await this.tier());
     if ("error" in out) return out;
     return { status: await this.usageStatus(true) };
   }
@@ -1172,6 +1180,29 @@ export class CompanyApps {
     return p;
   }
   private stopping: Promise<void> | null = null;
+
+  /** Objects busy now: app:env:cls:name -> until when (ms) */
+  private leases = new Map<string, number>();
+  busyObjectsMax = BUSY_OBJECTS_MAX;
+
+  /** An AppHost's object is busy: a place among the company's busy
+   *  objects (BUSY_OBJECTS_MAX), for BUSY_LEASE_MS. */
+  objectLease(name: string, env: AppEnv, cls: string, objName: string, now = Date.now()): { ok: true; ms: number } | { error: string } {
+    const key = `${name}:${env}:${cls}:${objName}`;
+    const held = this.leases.get(key);
+    if (held === undefined || held <= now) {
+      let busy = 0;
+      for (const [k, until] of this.leases) {
+        if (until <= now) this.leases.delete(k);
+        else busy++;
+      }
+      if (busy >= this.busyObjectsMax) {
+        return { error: `This company has ${this.busyObjectsMax} Durable Objects busy at once, the most: try again in a few seconds.` };
+      }
+    }
+    this.leases.set(key, now + BUSY_LEASE_MS);
+    return { ok: true, ms: BUSY_LEASE_MS };
+  }
 
   /** Usage to D1 and back (mirrorUsage), at most every USAGE_MIRROR_MS
    *  unless `now` (the alarm, the admin API). */
@@ -1338,7 +1369,7 @@ export class CompanyApps {
       uses: s.metrics.map((m) => ({ what: m.label, amount: amount(m.metric, m.amount), cost: usd(m.usd), price: unit[m.metric] || `$${(USAGE_PRICES[m.metric] * 1e6).toFixed(3)} per million` })),
       note:
         "Cloudflare's list prices for what OpenPolsia counted; CPU of app code is counted by its run time (an upper bound). Outgoing fetches and file operations show up a few minutes late. " +
-        `The budget is ${usd(USAGE_CAPS.paid)} a month by default (up to ${usd(USAGE_CAPS.max)} when the founder raises it on the dashboard).`,
+        `The budget is ${usd(USAGE_CAPS.paid)} a month (the founder can lower it on the dashboard; higher budgets come later).`,
     };
   }
 
@@ -1540,7 +1571,7 @@ export class CompanyApps {
   Keys: list the names in apps/<name>/openpolsia.json, {"secrets": ["RESEND_KEY"]}, and read env.RESEND_KEY (fetch(request, env), or this.env in class App); never write a key into a file, a response or a log. Missing key: requestSecret.
   Payments: "stripe": true in apps/<name>/openpolsia.json gives env.STRIPE_KEY and env.STRIPE_API_HOST (see Payments; never a Stripe key as a secret).
   The app sees the full request URL. It has no access to company data or email, and fetch() only reaches public https:// addresses (not openpolsia.com), plus the payments API (https://stripe.openpolsia.com) and the images API (POST https://openpolsia.com/api/images/transform?width=400&format=webp with an image as the body; the same options as in bash). Each request has at most ${(APP_LIMITS.cpuMs / 1000).toLocaleString("en-US")} s of CPU time and ${APP_LIMITS.subRequests.toLocaleString("en-US")} fetches (at most ${APP_DAILY_FETCHES.paid.toLocaleString("en-US")} a day for all apps). Read its database with queryAppDb (read-only).
-  What costs money (the company's monthly budget, ${usd(USAGE_CAPS.paid)} unless the founder set another; at 100% the apps stop running code until next month or until the founder raises it on the dashboard): every visit, the CPU time of app code, each request to a Durable Object and the time it is busy, database rows written (by far the most per row: $1 per million; reads are 1,000 times cheaper), stored data (databases and files, per GB-month), and outgoing fetches. So: write only rows that change (no write per page view; count in memory or batch), add indexes so queries don't scan whole tables, prefer the WebSocket Hibernation API (this.ctx.acceptWebSocket) over ws.accept() (an object with open non-hibernating sockets is billed the whole time), avoid tight alarms and crons (each run costs), and keep stateless apps stateless (no class App unless they store data). appUsage shows this month's cost per app and what drives it: check it after building something busy.
+  What costs money (the company's monthly budget, ${usd(USAGE_CAPS.paid)} unless the founder set a lower one; at 100% the apps stop running code until next month, or until the founder raises a lowered budget again on the dashboard): every visit, the CPU time of app code, each request to a Durable Object and the time it is busy, database rows written (by far the most per row: $1 per million; reads are 1,000 times cheaper), stored data (databases and files, per GB-month), and outgoing fetches. So: write only rows that change (no write per page view; count in memory or batch), add indexes so queries don't scan whole tables, prefer the WebSocket Hibernation API (this.ctx.acceptWebSocket) over ws.accept() (an object with open non-hibernating sockets is billed the whole time), avoid tight alarms and crons (each run costs), and keep stateless apps stateless (no class App unless they store data). appUsage shows this month's cost per app and what drives it: check it after building something busy.
   Changing data (an app with a database): read it with queryAppDb; change it only with a script, never by hand or with temporary app code. Write apps/<name>/scripts/<what>.sql (statements) or .js (export default async function (db, env) { db.exec("UPDATE ...") }) and run it with runAppScript: always env "preview" first and check the result, then the same script on "production". Each run is one transaction. On production, small fixes can run directly; big changes (deleting data, many rows, schema changes on live data) only after the founder agreed (chat or a decision card); tell the founder afterwards. A production run makes a restore point; restoreAppDb asks the founder to put the database back. Leave the _openpolsia_* tables alone (restore points).
   Scheduled jobs (like Cloudflare cron triggers): list them in apps/<name>/openpolsia.json, {"secrets": [...], "crons": [{"name": "newsletter", "schedule": "0 9 * * 1"}]} (standard 5-field cron in UTC: minute hour day-of-month month day-of-week, 0 or SUN = Sunday; at most ${CRON_LIMITS.perApp} per app, at most every ${CRON_LIMITS.minIntervalMinutes} minutes), and export the handler: export default { async fetch(request, env) {...}, async scheduled(event, env, ctx) {...} }, or in class App a method async scheduled(event) { ... } (this.ctx.storage.sql, this.env). event = {name, scheduledTime, cron}. Only the live version runs on schedule (after promoteApp); each run has ${CRON_LIMITS.timeoutMs / 1000} s (ctx.waitUntil work included) and the limits of a request, at most ${CRON_LIMITS.perDay} runs a day for all apps. Test with runAppCron env "preview", then read appLogs (lines start with "cron <name>:"); a failed run sets the app's last error.
   Debugging: console.log (info, warn, error) in the app ends up in its logs, with uncaught exceptions (and their stack) and one line per request, yours included. When testApp or a visitor gets an error, read appLogs (env "preview" for the preview) before changing code; add console.log lines to find a bug, and remove noisy ones afterwards. Never log keys or passwords.
@@ -3188,7 +3219,7 @@ Current apps:${lines ? "\n" + lines : " (none yet: the website appears here afte
         if (!a || !v) throw new Error("This version of the app doesn't exist anymore.");
         // The company's monthly budget is reached: no app code runs
         if (rec.budget) return Promise.resolve(budgetReachedPage(rec.budget));
-        ran = !v.has_app_class;
+        ran = !v.has_app_class && !tracedCpu(this.state.exports);
         return this.runInSandbox(a, env, v, req);
       }
     });
@@ -3250,7 +3281,7 @@ Current apps:${lines ? "\n" + lines : " (none yet: the website appears here afte
         const code = await this.sandboxCode(name, env, v, companyId, script);
         const classes = this.metaOf(v).classes;
         const objects = classes.length ? { ...this.hostRef(a, env, companyId), versionId: v.id, loaderId: id, tier, classes } : undefined;
-        const bindings = sandboxBindings(this.state.exports, !!this.o.env.FILES, { companyId, app: name, env, tier }, objects);
+        const bindings = sandboxBindings(this.state.exports, !!this.o.env.FILES, { companyId, app: name, env, tier }, objects, { tail: !script });
         // A script's sandbox gets only the secrets (strings): env.FILES and
         // other bindings are left out, since writes through them aren't part
         // of the script's transaction and couldn't be undone. (A secret
@@ -4200,7 +4231,7 @@ Current apps:${lines ? "\n" + lines : " (none yet: the website appears here afte
       clearTimeout(timer);
       // Metered (usage.ts): a stateless app's run (a class App's is metered
       // on its AppHost)
-      if (!v.has_app_class) this.usage.add(a.name, { requests: 1, cpu_ms: Math.min(Math.max(Date.now() - started, 1), CPU_CHARGE_MAX_MS) });
+      if (!v.has_app_class) this.usage.add(a.name, { requests: 1, cpu_ms: tracedCpu(this.state.exports) ? EDGE_CPU_MS : Math.min(Math.max(Date.now() - started, 1), CPU_CHARGE_MAX_MS) });
       if (!data) {
         if (v.has_app_class) {
           // A database facet is aborted (its next request starts it again)
