@@ -715,12 +715,13 @@ check("payments: Take payments live only while live is not set up", payNew.inclu
 check("payments: recent payments, escaped", payFull.includes("Recent payments") && !payFull.includes("<script>alert(1)") && !payFull.includes("<img src=x"));
 check("payments: nothing without data", m.paymentsHTML(null, "c1") === "" && payClient.renderPayments(null) === "");
 
-// The Business section on the page: one heading; name, description and plan,
-// then payments, then usage; live updates paint the two boxes in it
+// The Business section on the page: one heading; description (the name is in
+// the top bar) and plan, then payments, then usage; live updates paint the
+// two boxes in it
 {
   const co = { id: "c1", user_id: "u1", name: "Acme <b>", slug: "acme", description: "Bikes for <rent>", method: "describe", source_input: null, created_at: t, active: 1 };
   const data = { documents: [], tasks: [], chat: [], emails: [], logs: [], site, cards: [], repos: [], apps: [], signups: {}, customDomains: [], secrets: [], files: filesData, usage: usageCases["80% with apps"], payments: payCases["live not set up"] };
-  const page = (sub, d = data, c = co) => m.dashboardHTML("Jane", [c], c, d, "openpolsia.com", { hasActiveSubscription: sub, taskCredits: 50, tasksUsed: 0, subscribedCompanyCount: 2, nextSwitchAt: null });
+  const page = (sub, d = data, c = co, more = {}) => m.dashboardHTML("Jane", [c], c, d, "openpolsia.com", { hasActiveSubscription: sub, taskCredits: 50, tasksUsed: 0, subscribedCompanyCount: 2, nextSwitchAt: null, ...more });
   const biz = (html) => html.slice(html.indexOf('id="business-box"'), html.indexOf('id="cards-box"'));
   const paid = page(true);
   const free = page(false);
@@ -728,12 +729,22 @@ check("payments: nothing without data", m.paymentsHTML(null, "c1") === "" && pay
     const b = biz(html);
     check(`business (${label}): one section at the top of the third column, before the apps`, html.indexOf('id="apps-col"') < html.indexOf('id="business-box"') && html.indexOf('id="business-box"') < html.indexOf('id="cards-box"'));
     check(`business (${label}): one heading, no Payments or Usage heading`, (html.match(/<h3>Business<\/h3>/g) || []).length === 1 && b.includes("<h3>Business</h3>") && !html.includes("<h3>Payments</h3>") && !/<h3>Usage/.test(html));
-    const order = ["Acme &lt;b&gt;", "Bikes for &lt;rent&gt;", "<span>Plan</span>", 'id="payments-box"', "Live payments", 'id="usage-box"', "Usage this month"].map((x) => b.indexOf(x));
-    check(`business (${label}): name and description (escaped), then plan, payments, usage`, order.every((i, k) => i > 0 && (k === 0 || i > order[k - 1])), JSON.stringify(order));
+    const order = ["<h3>Business</h3>", "Bikes for &lt;rent&gt;", "<span>Plan</span>", 'id="payments-box"', "Live payments", 'id="usage-box"', "Usage this month"].map((x) => b.indexOf(x));
+    check(`business (${label}): description (escaped), then plan, payments, usage`, order.every((i, k) => i > 0 && (k === 0 || i > order[k - 1])), JSON.stringify(order));
     check(`business (${label}): payments and usage as the server renders them`, b.includes(`<div id="payments-box">${m.paymentsHTML(data.payments, "c1")}</div>`) && b.includes(`<div id="usage-box">${m.usageHTML(data.usage)}</div>`));
+    check(`business (${label}): no company name (the top bar has it)`, !b.includes("Acme") && !b.includes("biz-name"));
     check(`business (${label}): no marketing copy or old billing card`, !html.includes("billing-card") && !html.includes("Hire Your AI Employee") && !html.includes("Works while you sleep"));
   }
-  check("business (subscribed): Active, the companies the plan covers, Manage", biz(paid).includes('<span class="badge badge-completed">Active</span> 2 companies · <button type="button" class="link-btn" onclick="manageSubscription()">Manage</button>') && !biz(paid).includes("Start free trial"));
+  check("business (subscribed): Active, the companies the plan covers, Manage, Pricing", biz(paid).includes('<span class="badge badge-completed">Active</span> 2 companies · <button type="button" class="link-btn" onclick="manageSubscription()">Manage</button> · <a href="/pricing">Pricing</a>') && !biz(paid).includes("Start free trial"));
+  const inactivePage = biz(page(true, data, { ...co, active: 0 }));
+  check("business (subscribed, this company inactive): paid, what it covers, inactive; no Active badge", inactivePage.includes("<span>Plan</span><span>Paid · covers 2 companies · this one is inactive · ") && inactivePage.includes('onclick="manageSubscription()">Manage</button>') && !inactivePage.includes("badge-completed"));
+  const failedPage = biz(page(false, data, co, { paymentFailed: true }));
+  check("business (payment failed): Payment failed and Fix billing, no free trial", failedPage.includes('<span class="biz-failed">Payment failed</span> · <button type="button" class="link-btn" onclick="manageSubscription()">Fix billing</button>') && !failedPage.includes("Start free trial") && !failedPage.includes("<span>Free</span>"));
+  const longDesc = "x".repeat(400) + " <i>";
+  const longPage = biz(page(true, data, { ...co, description: longDesc }));
+  check("business: the description clamped to two lines, the full text in its title", longPage.includes(`<div class="biz-desc" title="${"x".repeat(400)} &lt;i&gt;">`) && /\.biz-desc \{[^}]*-webkit-line-clamp: 2/.test(paid));
+  check("business: no divider under the plan when payments and usage are empty", paid.includes(".business-card .biz-head:has(+ #payments-box:empty + #usage-box:empty) { border-bottom: none; }"));
+  check("business: local times painted on first load", paid.includes("paintLocalTimes(document.getElementById('business-box'));"));
   check("business (free): Free, Start free trial, its price and the pricing link", biz(free).includes("<span>Plan</span><span>Free</span>") && biz(free).includes('onclick="openBillingModal()">Start free trial</button>') && biz(free).includes("$50/mo") && biz(free).includes('href="/pricing"'));
   check("business: no description line without a description", biz(paid).includes('class="biz-desc"') && !biz(page(true, data, { ...co, description: null })).includes('class="biz-desc"'));
   check("business: empty payments and usage keep their boxes for live updates", (() => {

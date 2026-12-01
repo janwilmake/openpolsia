@@ -24,23 +24,33 @@ export interface BillingData {
   subscribedCompanyCount: number;
   /** When the founder can next swap their active company (ISO), or null */
   nextSwitchAt?: string | null;
+  /** The subscription is past_due or unpaid (Stripe couldn't charge) */
+  paymentFailed?: boolean;
 }
 
 const plural = (n: number) => `${n} ${n === 1 ? "company" : "companies"}`;
 
-/** The top of the Business section: the company's name and one-line
- *  description, then its plan (server-rendered only; a change of plan or
- *  name reloads the page). Payments and usage follow (#payments-box,
- *  #usage-box). */
-function businessHeadHTML(company: Company, billing?: BillingData): string {
-  const desc = company.description ? `<div class="biz-desc">${escapeHtml(company.description)}</div>` : "";
+/** The top of the Business section: the company's one-line description
+ *  (the name is in the top bar), then the plan (server-rendered only; a
+ *  change of plan reloads the page). Payments and usage follow
+ *  (#payments-box, #usage-box). */
+function businessHeadHTML(company: Company, billing: BillingData | undefined, inactive: boolean): string {
+  const d = company.description ? escapeHtml(company.description) : "";
+  const desc = d ? `<div class="biz-desc" title="${d}">${d}</div>` : "";
+  const manage = (label: string) => `<button type="button" class="link-btn" onclick="manageSubscription()">${label}</button>`;
+  const pricing = `<a href="/pricing">Pricing</a>`;
+  const row = (value: string) => `<div class="biz-row"><span>Plan</span><span>${value}</span></div>`;
   const plan = !billing
     ? ""
     : billing.hasActiveSubscription
-      ? `<div class="biz-row"><span>Plan</span><span><span class="badge badge-completed">Active</span> ${plural(billing.subscribedCompanyCount)} · <button type="button" class="link-btn" onclick="manageSubscription()">Manage</button></span></div>`
-      : `<div class="biz-row"><span>Plan</span><span>Free</span></div>
-          <div class="biz-start"><button type="button" class="billing-btn billing-btn-sm" onclick="openBillingModal()">Start free trial</button><span class="item-meta">3 days, then $50/mo · <a href="/pricing">Pricing</a></span></div>`;
-  return `<div class="section-item biz-head"><div class="biz-name">${escapeHtml(company.name)}</div>${desc}${plan}</div>`;
+      ? inactive
+        ? row(`Paid · covers ${plural(billing.subscribedCompanyCount)} · this one is inactive · ${manage("Manage")} · ${pricing}`)
+        : row(`<span class="badge badge-completed">Active</span> ${plural(billing.subscribedCompanyCount)} · ${manage("Manage")} · ${pricing}`)
+      : billing.paymentFailed
+        ? row(`<span class="biz-failed">Payment failed</span> · ${manage("Fix billing")}`)
+        : `${row("Free")}
+          <div class="biz-start"><button type="button" class="billing-btn billing-btn-sm" onclick="openBillingModal()">Start free trial</button><span class="item-meta">3 days, then $50/mo · ${pricing}</span></div>`;
+  return desc || plan ? `<div class="section-item biz-head">${desc}${plan}</div>` : "";
 }
 
 /** JSON for inside a <script> (no "</script>", no HTML comment openers). */
@@ -152,7 +162,7 @@ export function dashboardHTML(
       <div class="mid-box" id="business-box">
         <div class="section business-card">
           <h3>Business</h3>
-          ${businessHeadHTML(selectedCompany, billing)}
+          ${businessHeadHTML(selectedCompany, billing, selectedInactive)}
           <div id="payments-box">${paymentsHTML(companyData.payments, selectedCompany.id)}</div>
           <div id="usage-box">${usageHTML(companyData.usage)}</div>
         </div>
@@ -441,6 +451,7 @@ export function dashboardHTML(
       .side { order: 2; border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); margin-bottom: 16px; }
       #cards-box { order: 3; padding-bottom: 0; }
       #business-box, #secrets-box { order: 3; }
+      #trash-box { order: 4; }
       .mid-box { padding: 0 16px; }
       .tabs { position: static; padding: 8px 16px 0; }
       .chat-fab { display: block; }
@@ -691,13 +702,16 @@ ${SIDE_PANEL_CSS}
     .billing-btn:disabled { opacity: 0.5; cursor: default; }
     /* Business: name and plan, then payments and usage, one list of rows */
     .business-card #payments-box:has(+ #usage-box:not(:empty)) .section-item:last-child { border-bottom: 1px solid var(--line-soft); }
-    .biz-name { font-size: 14px; font-weight: 600; }
-    .biz-desc { font-size: 13px; color: var(--muted); line-height: 1.4; margin: 2px 0 6px; }
+    .business-card .biz-head:has(+ #payments-box:empty + #usage-box:empty) { border-bottom: none; }
+    .biz-desc { font-size: 13px; color: var(--muted); line-height: 1.4; margin-bottom: 6px; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; overflow: hidden; }
     .biz-row { display: flex; justify-content: space-between; gap: 8px; font-size: 13px; padding: 2px 0; }
+    .biz-row > span:first-child { flex: none; }
+    .biz-row > span:last-child { text-align: right; }
     .biz-row .badge { margin-right: 4px; }
     .biz-start { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-top: 6px; }
     .biz-start .item-meta { margin-top: 0; }
-    .biz-start a { color: inherit; }
+    .biz-row a, .biz-start a { color: inherit; }
+    .biz-failed { color: #c33; }
     @media (max-width: 899px) { .inactive-banner { padding: 10px 16px; } }
     @media (prefers-color-scheme: dark) {
       .inactive-banner, .chat-inactive { background: #2b2113; color: #f3d9a4; border-color: #4a3a1f; }
@@ -1280,6 +1294,7 @@ ${SIDE_PANEL_SCRIPT}
 
     paintLocalTimes(document.getElementById('activate-modal'));
     paintLocalTimes(document.getElementById('cards-box'));
+    paintLocalTimes(document.getElementById('business-box'));
     mountAnalyticsPanels(document.getElementById('cards-box'));
     appsPollDomains();
     appsCfNotice();
