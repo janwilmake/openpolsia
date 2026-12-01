@@ -33,6 +33,12 @@ export const SITES_DOMAIN = "openpolsia.app";
 /** wrangler dev: <slug>.localhost.localhost:8787 and so on */
 export const LOCAL_SITES_DOMAIN = "localhost.localhost";
 
+/** Companies made before this had their addresses on openpolsia.com (the AI
+ *  is told the old ones no longer work, apps.ts promptSection). Set a few
+ *  days after the deploy of the move: a company made in between gets one
+ *  harmless line too many. */
+export const SITES_MOVED_AT = "2026-12-08T00:00:00Z";
+
 /** openpolsia.com or a host under it. */
 export function onPlatformDomain(hostname: string): boolean {
   const h = String(hostname || "").toLowerCase().replace(/\.$/, "");

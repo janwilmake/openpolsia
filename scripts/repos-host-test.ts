@@ -240,7 +240,9 @@ await test("repos host: <slug>-repos parses, nothing else does", () => {
   assert.deepEqual(parseReposHost("acme-repos-repos.openpolsia.com"), { slug: "acme-repos", local: false });
   assert.equal(parseReposHost("acme-repos.localhost.localhost"), null, "dev hosts only in wrangler dev");
   assert.deepEqual(parseReposHost("acme-repos.localhost.localhost", true), { slug: "acme", local: true });
-  for (const h of ["acme.openpolsia.com", "repos.openpolsia.com", "-repos.openpolsia.com", "site--acme-repos.openpolsia.com", "acme--repos.openpolsia.com", "acme_co_1a2b-repos.openpolsia.com", "acme-repos.example.com", "acme-repos.openpolsia.com.evil.com", "x.acme-repos.openpolsia.com", "acme-reposx.openpolsia.com", "acme-repos.openpolsia.app"]) {
+  // A slug from before migration 0037 parses: it only gets the redirect to its new name
+  assert.deepEqual(parseReposHost("acme_co_1a2b-repos.openpolsia.com"), { slug: "acme_co_1a2b", local: false });
+  for (const h of ["acme.openpolsia.com", "repos.openpolsia.com", "-repos.openpolsia.com", "site--acme-repos.openpolsia.com", "acme--repos.openpolsia.com", "acme_co-x-repos.openpolsia.com", "acme-repos.example.com", "acme-repos.openpolsia.com.evil.com", "x.acme-repos.openpolsia.com", "acme-reposx.openpolsia.com", "acme-repos.openpolsia.app"]) {
     assert.equal(parseReposHost(h), null, h);
   }
 });

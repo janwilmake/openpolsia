@@ -60,7 +60,7 @@ import { normalizeCurlArgs } from "../src/bash-sandbox";
 import { stripeTools, stripeCardActions, paymentsPromptSection, describeHeld, STRIPE_LIVE_REQUEST_ACTION, STRIPE_ONBOARD_ACTION, STRIPE_BRANDING_ACTION, STRIPE_APP_RULE_ACTION } from "../src/stripe-tools";
 import { liveApprovalNeeded, liveApprovalReasons, approvalKind, appSignupReasons, LIVE_REFUND_CAP } from "../src/stripe-proxy";
 import { paymentsSummary, refreshStaleAccounts, revokeAppRules, allowAppKind, refuseAppKind, allowRefusedAppKind } from "../src/stripe-connect";
-import { feeShare, planFeeReturns, returnPastFees, returnRefundedFees, feeReturnsFrom, forgetFeeReturnsFrom } from "../src/stripe-connect";
+import { feeShare, planFeeReturns, returnPastFees, returnRefundedFees, feeReturnsFrom, forgetFeeReturnsFrom, updateBusinessUrls } from "../src/stripe-connect";
 import { feeReturnWarningsHTML } from "../src/pages/admin-metrics";
 import { askApproval, liveModeText } from "../src/stripe-tools";
 import { paymentsHTML } from "../src/pages/payments-panel";
@@ -189,6 +189,7 @@ function fakeStripe(c: StripeCall): Response {
       details_submitted: false,
       requirements: { currently_due: mode === "test" ? ["individual.id_number", "individual.verification.document"] : ["individual.dob.day"] },
       metadata: { openpolsia_company: c.body.get("metadata[openpolsia_company]"), openpolsia_mode: c.body.get("metadata[openpolsia_mode]") },
+      business_profile: { url: c.body.get("business_profile[url]") || null },
       _mode: mode
     };
     accounts.set(a.id, a);
@@ -208,6 +209,7 @@ function fakeStripe(c: StripeCall): Response {
       if (c.body.get("individual[id_number]")) drop("individual.id_number");
       if (c.body.get("individual[verification][document][front]") === "file_identity_document_success") drop("individual.verification.document");
       if (!due.length) a.charges_enabled = a.payouts_enabled = a.details_submitted = true;
+      if (c.body.get("business_profile[url]")) a.business_profile = { ...(a.business_profile || {}), url: c.body.get("business_profile[url]") };
     }
     return Response.json(a);
   }
@@ -3058,6 +3060,24 @@ await test("the start of fee returns: the FEE_RETURNS_FROM var, else when migrat
     forgetFeeReturnsFrom();
     console.error = consoleError;
   }
+});
+
+await test("connected accounts' website address after the move to openpolsia.app: a dry run by default, then changed, then left alone", async () => {
+  const live = [...accounts.values()].filter((a) => a._mode === "live");
+  assert.ok(live.length > 0, "a live account from the onboarding test");
+  for (const a of live) a.business_profile = { url: "https://acme.openpolsia.com" };
+  const posts = () => calls.filter((c) => c.method === "POST" && live.some((a) => c.path === `/v1/accounts/${a.id}`)).length;
+  const before = posts();
+  const dry = await updateBusinessUrls(env, "live");
+  assert.equal(dry.apply, false);
+  const mine = dry.accounts.find((x) => x.company_id === "c1")!;
+  assert.deepEqual({ from: mine.from, to: mine.to, status: mine.status }, { from: "https://acme.openpolsia.com", to: "https://acme.openpolsia.app", status: "would change" });
+  assert.equal(posts(), before, "a dry run changes nothing");
+  const done = await updateBusinessUrls(env, "live", { apply: true });
+  assert.equal(done.accounts.find((x) => x.company_id === "c1")!.status, "changed");
+  assert.equal(calls.filter((c) => c.method === "POST" && c.body.get("business_profile[url]") === "https://acme.openpolsia.app").length >= 1, true);
+  const again = await updateBusinessUrls(env, "live", { apply: true });
+  assert.equal(again.accounts.find((x) => x.company_id === "c1")!.status, "already right");
 });
 
 cleanup();

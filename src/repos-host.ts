@@ -79,7 +79,9 @@ export function parseReposHost(hostname: string, local = false): ReposHost | nul
   const h = String(hostname || "").toLowerCase();
   for (const [domain, isLocal] of [[PLATFORM_DOMAIN, false], [LOCAL_SITES_DOMAIN, true]] as const) {
     const m = h.endsWith("-repos." + domain) ? h.slice(0, -("-repos." + domain).length) : null;
-    if (m && isValidSlug(m)) return isLocal && !local ? null : { slug: m, local: isLocal };
+    // A slug as it is now, or one from before migration 0037 ("_", no
+    // "-"): that one only gets the redirect to its new name (handleReposHost)
+    if (m && (isValidSlug(m) || /^[a-z0-9_]{1,30}$/.test(m))) return isLocal && !local ? null : { slug: m, local: isLocal };
   }
   return null;
 }
@@ -517,8 +519,25 @@ export async function handleReposHost(request: Request, env: Env, host: ReposHos
   const url = new URL(request.url);
   const p = url.pathname;
   if (p === "/favicon.svg" || p === "/favicon.ico") return faviconResponse();
-  const company = await env.DB.prepare(`SELECT id, slug, name, user_id FROM "company" WHERE slug = ?`).bind(host.slug).first<HostCompany>();
+  const company = isValidSlug(host.slug)
+    ? await env.DB.prepare(`SELECT id, slug, name, user_id FROM "company" WHERE slug = ?`).bind(host.slug).first<HostCompany>()
+    : null;
   if (!company) {
+    // The one address kept from before the move to hyphenated slugs
+    // (migration 0037): clone URLs given to customers. 301 to the company's
+    // repos host under its slug now, path and query kept (Git follows it)
+    let moved: { slug: string } | null = null;
+    try {
+      moved = await env.DB.prepare(`SELECT c.slug FROM slug_rename r JOIN "company" c ON c.id = r.company_id WHERE r.old_slug = ? AND r.renamed_at IS NOT NULL`)
+        .bind(host.slug)
+        .first<{ slug: string }>();
+    } catch {
+      // no slug_rename table (before migration 0037)
+    }
+    if (moved?.slug && moved.slug !== host.slug) {
+      const origin = host.local ? `${url.protocol}//${moved.slug}-repos.${LOCAL_SITES_DOMAIN}${url.port ? ":" + url.port : ""}` : reposOrigin(moved.slug);
+      return new Response(null, { status: 301, headers: { Location: origin + p + url.search, "Cache-Control": "public, max-age=3600" } });
+    }
     if (gitRoute(request.method, p, url.searchParams)) return gitText(404, "Repository not found.");
     return html(404, reposMessagePageHTML("Not found", "There is nothing at this address."));
   }

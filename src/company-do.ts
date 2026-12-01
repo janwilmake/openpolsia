@@ -1373,13 +1373,18 @@ export class CompanyDO extends DurableObject<Env> {
   /** The company slug for work without a request (alarms, budget alerts,
    *  admin runs): D1 is the truth, since a slug can change (updateCompany,
    *  or migration 0037 that turned "_" into "-"); the copy in storage is
-   *  the fallback and is refreshed when it differs. "" when neither has one. */
+   *  the fallback and is refreshed when it differs. "" when neither has one.
+   *  D1 is read once per instance: a slug changed later (updateCompany) is
+   *  written to storage too, so storage is right from then on. */
+  private slugChecked = false;
   private async storedSlug(): Promise<string> {
     const stored = ((await this.ctx.storage.get("companySlug")) as string) || "";
+    if (this.slugChecked) return stored;
     const companyId = (await this.ctx.storage.get("companyId")) as string | undefined;
     if (!companyId || !this.env.DB) return stored;
     try {
       const row = await this.env.DB.prepare(`SELECT slug FROM "company" WHERE id = ?`).bind(companyId).first<{ slug: string }>();
+      this.slugChecked = true;
       if (!row?.slug) return stored;
       if (row.slug !== stored) await this.ctx.storage.put("companySlug", row.slug);
       return row.slug;

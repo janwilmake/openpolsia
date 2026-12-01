@@ -28,7 +28,7 @@ import { assignSubdomain, zoneOf } from "../src/domain-wildcard";
 import { hostBlockReason } from "../src/net-guard";
 import { parseReposHost } from "../src/repos-host";
 import { mailIdentity } from "../src/mail";
-import { isReservedSlug, isValidSlug, newCompanySlug, toSlug } from "../src/slugs";
+import { HOST_LABEL_MAX, MAX_NEW_APP_NAME_LENGTH, MAX_SLUG_LENGTH, RESERVED_SLUGS, isReservedSlug, isValidSlug, newCompanySlug, previewLabelLength, toSlug } from "../src/slugs";
 
 let passed = 0;
 let failed = 0;
@@ -233,6 +233,20 @@ await test("the platform hosts still work: openpolsia.com, www, stripe.openpolsi
   assert.equal(companyLookups(d.queries).length, 0);
 });
 
+await test("a repos host under a slug from before migration 0037 sends Git and visitors on (301), path and query kept", async () => {
+  const d = fakeDb([{ id: "c2", slug: "operate-ai" }]);
+  const db = d.db as any;
+  const prepare = db.prepare;
+  db.prepare = (sql: string) =>
+    /FROM slug_rename/.test(sql) ? { bind: (old: string) => ({ first: async () => (old === "operate_ai" ? { slug: "operate-ai" } : null) }) } : prepare(sql);
+  const env = envWith(d);
+  let r = await get(env, "https://operate_ai-repos.openpolsia.com/site.git/info/refs?service=git-upload-pack");
+  assert.equal(r.status, 301);
+  assert.equal(r.headers.get("location"), "https://operate-ai-repos.openpolsia.com/site.git/info/refs?service=git-upload-pack");
+  r = await get(env, "https://gone_co-repos.openpolsia.com/");
+  assert.equal(r.status, 404, "no rename: nothing there");
+});
+
 await test("the dashboard API refuses writes started on a company site (openpolsia.app is another site)", async () => {
   const env = envWith(fakeDb([]));
   for (const headers of [{ "sec-fetch-site": "cross-site", origin: "https://acme.openpolsia.app" }, { origin: "https://acme.openpolsia.app" }, { "sec-fetch-site": "same-site" }]) {
@@ -256,10 +270,28 @@ await test("company email: <slug>@openpolsia.app only; openpolsia.com company ad
     const m = { to, from: "x@example.org", rejected: "" as string, setReject(r: string) { m.rejected = r; } };
     return m;
   };
+  // An old address: refused, nothing forwarded, the bounce names the new one
   const old = message("acme@openpolsia.com");
   await worker.email(old as any, env);
-  assert.equal(old.rejected, "Unknown recipient");
-  assert.equal(companyLookups(d.queries).length, 0, "an openpolsia.com address isn't looked up");
+  assert.equal(old.rejected, "Unknown recipient", "no such company");
+  const moved = fakeDb([{ id: "c1", slug: "acme" }, { id: "c2", slug: "operate-ai" }]);
+  const renamed = { c2: "operate_ai" } as Record<string, string>;
+  const movedDb = moved.db as any;
+  const prepare = movedDb.prepare;
+  movedDb.prepare = (sql: string) =>
+    /FROM slug_rename/.test(sql)
+      ? { bind: (old: string) => ({ first: async () => { const id = Object.keys(renamed).find((k) => renamed[k] === old); return id ? { slug: "operate-ai" } : null; } }) }
+      : prepare(sql);
+  const movedEnv = envWith(moved);
+  for (const [to, now] of [["acme@openpolsia.com", "acme@openpolsia.app"], ["Operate_AI@openpolsia.com", "operate-ai@openpolsia.app"]]) {
+    const m = message(to);
+    await worker.email(m as any, movedEnv);
+    assert.equal(m.rejected, `This address has moved. Please write to ${now}`, to);
+  }
+  const stranger = message("someone@openpolsia.com");
+  await worker.email(stranger as any, movedEnv);
+  assert.equal(stranger.rejected, "Unknown recipient");
+  assert.equal(companyLookups(d.queries).length, 1, "the old address was looked up only for the bounce text");
   const unknown = message("nobody@openpolsia.app");
   await worker.email(unknown as any, env);
   assert.equal(unknown.rejected, "Unknown recipient");
@@ -270,7 +302,7 @@ await test("company email: <slug>@openpolsia.app only; openpolsia.com company ad
 
 await test("slugs are host name labels: single hyphens, no underscore, no '--', no hyphen at the ends", () => {
   for (const s of ["acme", "my-shop", "a1-b2-c3", "x"]) assert.equal(isValidSlug(s), true, s);
-  for (const s of ["", "acme_co", "-acme", "acme-", "a--b", "Acme", "a.b", "a b", "x".repeat(31)]) assert.equal(isValidSlug(s), false, s);
+  for (const s of ["", "acme_co", "-acme", "acme-", "a--b", "Acme", "a.b", "a b", "x".repeat(20)]) assert.equal(isValidSlug(s), false, s);
   assert.equal(toSlug("Operate_AI"), "operate-ai");
   assert.equal(toSlug("  Joe's --- Pizza!! "), "joe-s-pizza");
   assert.equal(toSlug("abcdefghij-klm", 11), "abcdefghij", "a cut never leaves a hyphen at the end");
@@ -313,7 +345,14 @@ await test("migration 0037 rewrites old slugs to hyphens, keeps them unique, and
     ["c09", "_x", "2026-01-08"],
     ["c10", "x_2", "2026-01-09"],
     ["c11", "__", "2026-01-10"],
-    ["c12", "pizza_place_", "2026-01-11"]
+    ["c12", "pizza_place_", "2026-01-11"],
+    // never a reserved slug (RESERVED_SLUGS)
+    ["c13", "www_", "2026-01-12"],
+    ["c14", "help__", "2026-01-13"],
+    // at most 19 characters, cut at a hyphen-free end, numbers included
+    ["c15", "a_very_long_slug_name_x", "2026-01-14"],
+    ["c16", "abcdefghijklmnopqrs_", "2026-01-15"],
+    ["c17", "abcdefghijklmnopqrs__", "2026-01-16"]
   ];
   for (const [id, slug, at] of rows) add.run(id, slug, id, at);
   const sql = readFileSync("migrations/0037_hyphen_slugs.sql", "utf8");
@@ -332,16 +371,42 @@ await test("migration 0037 rewrites old slugs to hyphens, keeps them unique, and
     c09: "x-c09",
     c10: "x-2",
     c11: "co-c11",
-    c12: "pizza-place"
+    c12: "pizza-place",
+    c13: "www-2",
+    c14: "help-2",
+    c15: "a-very-long-slug-na",
+    c16: "abcdefghijklmnopqrs",
+    c17: "abcdefghijklmnopq-2"
   });
   for (const s of Object.values(after)) assert.ok(isValidSlug(s), s);
   // old -> new is kept for support
   const log = db.prepare(`SELECT company_id, old_slug, new_slug FROM slug_rename WHERE company_id = 'c01'`).get() as any;
   assert.deepEqual({ ...log }, { company_id: "c01", old_slug: "operate_ai", new_slug: "operate-ai" });
-  assert.equal((db.prepare(`SELECT COUNT(*) AS n FROM slug_rename`).get() as any).n, 10, "only the slugs that needed it");
+  assert.equal((db.prepare(`SELECT COUNT(*) AS n FROM slug_rename`).get() as any).n, 15, "only the slugs that needed it");
   // Again: nothing changes
   db.exec(sql);
   assert.deepEqual(slugs(), after);
+  // A run that stopped half way left a stale new slug ("plain" is c03's
+  // now): the next run works it out again instead of writing it
+  add.run("c18", "late_one", "c18", "2026-01-20");
+  add.run("c19", "plain_", "c19", "2026-01-21");
+  db.exec(`INSERT INTO slug_rename (company_id, old_slug, base, n, new_slug) VALUES ('c18', 'late_one', 'late-one', 0, 'plain'), ('c19', 'plain_', 'plain', 0, 'plain')`);
+  db.exec(sql);
+  const repaired = slugs();
+  assert.equal(repaired.c18, "late-one");
+  assert.equal(repaired.c19, "plain-2");
+  assert.equal(repaired.c03, "plain");
+  for (const s of Object.values(repaired)) assert.ok(isValidSlug(s) && !isReservedSlug(s), s);
+  assert.equal(new Set(Object.values(repaired)).size, Object.keys(repaired).length);
+});
+
+await test("the migration's reserved slugs are RESERVED_SLUGS, and every new slug fits a preview host", () => {
+  const sql = readFileSync("migrations/0037_hyphen_slugs.sql", "utf8");
+  const list = sql.match(/base IN \(([\s\S]*?)\)/)![1].match(/'([^']+)'/g)!.map((s) => s.slice(1, -1));
+  assert.deepEqual([...list].sort(), [...RESERVED_SLUGS].sort());
+  assert.equal(MAX_SLUG_LENGTH, 19);
+  assert.equal(previewLabelLength("x".repeat(MAX_NEW_APP_NAME_LENGTH), "y".repeat(MAX_SLUG_LENGTH)), HOST_LABEL_MAX);
+  assert.ok(!isValidSlug("y".repeat(MAX_SLUG_LENGTH + 1)));
 });
 
 console.log(`\n${passed} passed, ${failed} failed`);

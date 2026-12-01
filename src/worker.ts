@@ -170,6 +170,27 @@ async function resolveCompanyHost(request: Request, env: Env, hostname: string):
   return null;
 }
 
+/** The bounce text for mail to a company's old address, <slug>@openpolsia.com
+ *  (also under its slug from before migration 0037): where to write now.
+ *  Nothing is forwarded. null when it isn't one. */
+async function movedAddressNote(env: Env, to: string): Promise<string | null> {
+  const a = String(to || "").trim().toLowerCase();
+  const at = a.lastIndexOf("@");
+  if (at <= 0 || a.slice(at + 1) !== PLATFORM_DOMAIN) return null;
+  const local = a.slice(0, at);
+  if (!/^[a-z0-9_-]{1,64}$/.test(local)) return null;
+  try {
+    const row =
+      (await env.DB.prepare(`SELECT slug FROM "company" WHERE slug = ?`).bind(local).first<{ slug: string }>()) ||
+      (await env.DB.prepare(`SELECT c.slug FROM slug_rename r JOIN "company" c ON c.id = r.company_id WHERE r.old_slug = ? AND r.renamed_at IS NOT NULL`)
+        .bind(local)
+        .first<{ slug: string }>());
+    return row?.slug ? `This address has moved. Please write to ${companyAddress(row.slug)}` : null;
+  } catch {
+    return null;
+  }
+}
+
 export default {
   // Monitoring: daily report at 07:00 UTC, AI health check every hour;
   // custom domains that aren't live yet are checked every 15 minutes.
@@ -219,9 +240,9 @@ export default {
       return handleStripeApi(request, env, { via: "public", waitUntil: (p) => ctx.waitUntil(p) });
     }
 
-    // --- A company's Git repos: <slug>-repos.openpolsia.com (repos-host.ts).
-    // Before the company hosts: "<slug>-repos" is no company slug (slugs
-    // have no "-") and no app host (those have "--") ---
+    // --- A company's Git repos: <slug>-repos.openpolsia.com (repos-host.ts),
+    // on the platform domain, where no company host exists; in wrangler dev
+    // (all on localhost.localhost) it is checked before the company hosts ---
     const reposHost = parseReposHost(hostname, env.LOCAL_DEV === "1");
     if (reposHost) return handleReposHost(request, env, reposHost);
 
@@ -851,7 +872,7 @@ export default {
     const slug = slugOfCompanyAddress(message.to);
     console.log("incoming email", slug);
     if (!slug) {
-      message.setReject("Unknown recipient");
+      message.setReject((await movedAddressNote(env, message.to)) || "Unknown recipient");
       return;
     }
     const company = await env.DB.prepare(`SELECT * FROM "company" WHERE slug = ?`).bind(slug).first<Company>();

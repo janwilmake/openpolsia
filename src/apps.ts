@@ -156,8 +156,8 @@ import {
 } from "./app-serve";
 import { hostStub } from "./app-host";
 import { ASSIGN_DAILY_LIMIT, activeOwnDomains, appAddress, ownZones, platformAppUrl, type OwnDomains, type OwnZones } from "./app-address";
-import { LOCAL_SITES_DOMAIN, companyAddress, onPlatformDomain, onSitesDomain, siteLabel, siteHostOf } from "./hosts";
-import { isValidSlug } from "./slugs";
+import { LOCAL_SITES_DOMAIN, SITES_MOVED_AT, companyAddress, onPlatformDomain, onSitesDomain, siteLabel, siteHostOf } from "./hosts";
+import { HOST_LABEL_MAX, MAX_NEW_APP_NAME_LENGTH, isValidSlug, previewLabelLength } from "./slugs";
 import { copyDatabase, type MoveSide, type MoveResult } from "./app-db-move";
 import {
   RUNTIME_VERSION,
@@ -312,7 +312,10 @@ declare module "./types" {
 // ---------- Names and hosts ----------
 
 /** Lowercase letters, digits and single hyphens, 2-30 characters, no "--"
- *  (that separates app, environment and company in the host name). */
+ *  (that separates app, environment and company in the host name). A new
+ *  app's name is at most MAX_NEW_APP_NAME_LENGTH (slugs.ts), so its preview
+ *  host stays within a host name label's 63 characters; older apps keep
+ *  their names. */
 export function validAppName(name: string): boolean {
   return /^[a-z0-9-]{2,30}$/.test(name) && !name.includes("--") && !name.startsWith("-") && !name.endsWith("-");
 }
@@ -326,8 +329,9 @@ export interface AppHost {
 }
 
 /** <app>--<slug>.openpolsia.app or <app>--preview-<token>--<slug>.openpolsia.app
- *  (also .localhost.localhost for wrangler dev). Slugs have no hyphens.
- *  The same names on openpolsia.com are no app host (hosts.ts). */
+ *  (also .localhost.localhost for wrangler dev). App names and slugs have
+ *  single hyphens only, never "--", so the parts split cleanly. The same
+ *  names on openpolsia.com are no app host (hosts.ts). */
 export function parseAppHost(hostname: string): AppHost | null {
   const label = siteLabel(hostname);
   if (!label || !label.includes("--")) return null;
@@ -1047,6 +1051,8 @@ export class CompanyApps {
   private ownCache: { at: number; value: OwnDomains } | null = null;
   /** The company's domains with and without a working "*", read with ownCache */
   private zonesCache: OwnZones | null = null;
+  /** Made before the move to openpolsia.app (SITES_MOVED_AT), read once with ownCache */
+  private madeBeforeMove: boolean | null = null;
   private failureRecordedAt = new Map<string, number>();
   private signupCache = new Map<string, { at: number; value: SignupSummary | null }>();
   /** Database facet -> the sandbox id it was started from: a new id (a
@@ -1549,6 +1555,14 @@ export class CompanyApps {
         : [{}, { wildcard: [], without: [] }];
       this.ownCache = { at: Date.now(), value };
       this.zonesCache = zones;
+      if (this.madeBeforeMove === null && companyId && this.o.env?.DB) {
+        try {
+          const c = await this.o.env.DB.prepare(`SELECT created_at FROM "company" WHERE id = ?`).bind(companyId).first<{ created_at: string | null }>();
+          if (c?.created_at) this.madeBeforeMove = Date.parse(c.created_at) < Date.parse(SITES_MOVED_AT);
+        } catch {
+          // not known: no "moved" line
+        }
+      }
     }
     return this.ownCache.value;
   }
@@ -1729,10 +1743,11 @@ ${SIGNUP_WORKER_TEMPLATE.replace(/^/gm, "    ").trimEnd()}
         : "");
     // Company addresses moved from openpolsia.com to openpolsia.app (hosts.ts);
     // the old ones answer 404, so links the AI wrote before must be fixed
-    const movedLine = `\n- The website, the apps and the company email are on openpolsia.app (${appUrl(MAIN_APP, slug, "production")}, ${appUrl("<name>", slug, "production")}, ${companyAddress(slug)}). The old addresses on openpolsia.com (${slug}.openpolsia.com, <name>--${slug}.openpolsia.com, ${slug}@openpolsia.com; an older slug may have had "_" where it now has "-") no longer work: when a file, email draft or post still has one, change it to the openpolsia.app address.`;
+    // (only for companies made before the move)
+    const movedLine = !this.madeBeforeMove ? "" : `\n- The website, the apps and the company email are on openpolsia.app (${appUrl(MAIN_APP, slug, "production")}, ${appUrl("<name>", slug, "production")}, ${companyAddress(slug)}). The old addresses on openpolsia.com (${slug}.openpolsia.com, <name>--${slug}.openpolsia.com, ${slug}@openpolsia.com; an older slug may have had "_" where it now has "-") no longer work: when a file, email draft or post still has one, change it to the openpolsia.app address.`;
     return `The website and apps:
 - The company website is the main app "${MAIN_APP}": its files are the documents ${MAIN_APP_FOLDER}/... (${MAIN_APP_FOLDER}/index.html is the home page, ${MAIN_APP_FOLDER}/about.html is /about), ${siteLine}.${ownLine}${zoneLine}${movedLine} Images from generateImage are saved in ${MAIN_APP_FOLDER}/images/ and shown with <img src="/images/<name>.jpg">.${formsLine}
-- Besides the website you can build small web apps (a booking or order form, a calculator, a waitlist with its own database, a small API), each on its own address, ${appUrl("<name>", slug, "production")}. Put the app's files in the folder apps/<name>/ with writeFile (document titles like apps/<name>/index.html). <name>: lowercase letters, digits and single hyphens, 2-30 characters.
+- Besides the website you can build small web apps (a booking or order form, a calculator, a waitlist with its own database, a small API), each on its own address, ${appUrl("<name>", slug, "production")}. Put the app's files in the folder apps/<name>/ with writeFile (document titles like apps/<name>/index.html). <name>: lowercase letters, digits and single hyphens, 2-20 characters.
 - Static app: index.html plus its CSS, JavaScript and other files, served as they are ("/" is index.html, "/about" finds about.html, a 404.html is used for missing pages).
 ${worker}
 - Publishing: deployApp makes a preview on a secret address (${appUrl("<name>", slug, "preview")}; share it only with the founder; an app with an active preview domain has that as its one preview address, and deployApp returns it), then testApp the main paths (and a POST if the app takes forms) and fix and deploy again until it works (for a worker app, appLogs shows what went wrong). promoteApp then puts that preview live immediately; deployApp with goLive: true deploys and puts it live in one step. The founder doesn't have to approve, but ask them first (in the chat, or with a decision card) before putting big changes live: a new app, a redesign, a new offer or price, anything that changes what customers get. Small fixes (a typo, a broken link, a style fix) can go live directly; tell the founder afterwards. rollbackApp puts the previous live version back at once. deleteApp deletes an app at once (no card): it goes offline and into the trash for ${TRASH_DAYS} days with its data, files and domain, and restoreFromTrash brings it back; the website can't be deleted.
@@ -1768,6 +1783,10 @@ Current apps:${lines ? "\n" + lines : " (none yet: the website appears here afte
     }
     if (!existing && !main && (await filesCleanupPending(this.o.env?.DB, await this.o.companyId(), name))) {
       return { error: `The files of an earlier app named "${name}" are still being deleted. Try again in a few minutes, or pick another name.` };
+    }
+
+    if (!existing && !main && (name.length > MAX_NEW_APP_NAME_LENGTH || previewLabelLength(name, slug) > HOST_LABEL_MAX)) {
+      return { error: `A new app's name is at most ${MAX_NEW_APP_NAME_LENGTH} characters (its preview address must fit in a host name). Pick a shorter name.` };
     }
 
     if (!existing && !main) {
@@ -4769,7 +4788,7 @@ export function appTools(apps: CompanyApps, slug: () => string, onDataChange?: (
         "else index.html makes a static app. A worker app gets the secrets named in openpolsia.json ({\"secrets\": [\"RESEND_KEY\"]}) as env.NAME. The files are copied: later edits need another deploy. Without goLive it never changes the live version: " +
         "test with testApp, then promoteApp. goLive: true puts it live right away (for small fixes, or after the founder agreed).",
       inputSchema: z.object({
-        name: z.string().describe("App name: 2-30 lowercase letters, digits and single hyphens, e.g. \"booking\"; \"site\" is the website"),
+        name: z.string().describe("App name: 2-20 lowercase letters, digits and single hyphens, e.g. \"booking\"; \"site\" is the website"),
         folder: z.string().optional().describe("Folder of documents to deploy (default apps/<name>)"),
         goLive: z.boolean().optional().describe("Also put this version live at once (default false)")
       }),

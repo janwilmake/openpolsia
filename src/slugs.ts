@@ -12,9 +12,16 @@
 // repos (Artifacts), analytics and usage are all keyed by the company id, so
 // a slug can change (updateCompany) without moving data.
 
-/** A slug's longest length: a host name label is at most 63 characters and
- *  the slug shares it with "<app>--preview-<token>--" in preview hosts. */
-export const MAX_SLUG_LENGTH = 30;
+/** A host name label is at most 63 characters, and the longest one is a
+ *  preview host: <app>--preview-<token>--<slug> (apps.ts). With a new app's
+ *  name at most MAX_NEW_APP_NAME_LENGTH and the 12-character token:
+ *  20 + 2 + 8 + 12 + 2 + 19 = 63. */
+export const HOST_LABEL_MAX = 63;
+export const PREVIEW_TOKEN_LENGTH = 12;
+/** A new app's name (older apps may have up to 30: validAppName) */
+export const MAX_NEW_APP_NAME_LENGTH = 20;
+/** A slug's longest length (see HOST_LABEL_MAX) */
+export const MAX_SLUG_LENGTH = HOST_LABEL_MAX - MAX_NEW_APP_NAME_LENGTH - "--preview---".length - PREVIEW_TOKEN_LENGTH;
 /** What the AI may choose with updateCompany */
 export const MAX_CHOSEN_SLUG_LENGTH = 15;
 
@@ -37,6 +44,11 @@ export function toSlug(input: string, max = MAX_SLUG_LENGTH): string {
     .replace(/^-+|-+$/g, "")
     .slice(0, max)
     .replace(/-+$/, "");
+}
+
+/** The longest host label of an app: its preview host. */
+export function previewLabelLength(app: string, slug: string): number {
+  return `${app}--preview-${"x".repeat(PREVIEW_TOKEN_LENGTH)}--${slug}`.length;
 }
 
 /** The slug of a new company: its name in slug form (at most 11
