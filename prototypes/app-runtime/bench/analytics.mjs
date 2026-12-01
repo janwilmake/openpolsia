@@ -116,7 +116,7 @@ async function query(since) {
   const until = new Date().toISOString();
   const date = since.slice(0, 10);
   const q = await gql(
-    `query($a: String!, $since: Time!, $until: Time!, $date: Date!, $scripts: [String!]) {
+    `query($a: String!, $since: Time!, $until: Time!, $date: Date!, $scripts: [String!], $ns: [String!]) {
       viewer { accounts(filter: { accountTag: $a }) {
         workers: workersInvocationsAdaptive(limit: 50, filter: { datetime_geq: $since, datetime_leq: $until, scriptName_in: $scripts }) {
           dimensions { scriptName status }
@@ -131,11 +131,11 @@ async function query(since) {
           dimensions { namespaceId objectId name type }
           sum { requests wallTime }
         }
-        doPeriodic: durableObjectsPeriodicGroups(limit: 50, filter: { datetimeMinute_geq: $since, datetimeMinute_leq: $until }) {
+        doPeriodic: durableObjectsPeriodicGroups(limit: 50, filter: { datetimeMinute_geq: $since, datetimeMinute_leq: $until, namespaceId_in: $ns }) {
           dimensions { namespaceId }
           sum { activeTime cpuTime duration exceededCpuErrors exceededMemoryErrors inboundWebsocketMsgCount rowsRead rowsWritten storageDeletes storageReadUnits storageWriteUnits subrequests }
         }
-        doPeriodicByObject: durableObjectsPeriodicGroups(limit: 20, orderBy: [sum_rowsWritten_DESC], filter: { datetimeMinute_geq: $since, datetimeMinute_leq: $until }) {
+        doPeriodicByObject: durableObjectsPeriodicGroups(limit: 20, orderBy: [sum_rowsWritten_DESC], filter: { datetimeMinute_geq: $since, datetimeMinute_leq: $until, namespaceId_in: $ns }) {
           dimensions { namespaceId objectId name }
           sum { activeTime cpuTime duration rowsRead rowsWritten }
         }
@@ -143,13 +143,13 @@ async function query(since) {
           dimensions { datetime namespaceIds }
           max { storedBytes }
         }
-        doSqlStorage: durableObjectsSqlStorageGroups(limit: 300, orderBy: [datetime_ASC], filter: { date_geq: $date }) {
+        doSqlStorage: durableObjectsSqlStorageGroups(limit: 300, orderBy: [datetime_ASC], filter: { date_geq: $date, namespaceId_in: $ns }) {
           dimensions { datetime namespaceId }
           max { storedBytes }
         }
       } }
     }`,
-    { a: ACCOUNT, since, until, date, scripts: SCRIPTS }
+    { a: ACCOUNT, since, until, date, scripts: SCRIPTS, ns: Object.keys(ns) }
   );
   // Keep only the prototype's namespaces, and name them
   const acc = q?.viewer?.accounts?.[0] || {};
@@ -177,11 +177,12 @@ async function raw(since) {
     `query($a: String!, $since: Time!, $until: Time!, $ns: [String!]) { viewer { accounts(filter: { accountTag: $a }) {
       w: workersInvocationsAdaptive(limit: 30, orderBy: [sum_requests_DESC], filter: { datetime_geq: $since, datetime_leq: $until, scriptName: "__unknown__" }) { dimensions { scriptTag eventType isDispatcher dispatchNamespaceName usageModel } sum { requests cpuTimeUs subrequests } }
       d: durableObjectsInvocationsAdaptiveGroups(limit: 20, orderBy: [sum_requests_DESC], filter: { datetime_geq: $since, datetime_leq: $until }) { dimensions { scriptName namespaceId type } sum { requests } }
-      p: durableObjectsPeriodicGroups(limit: 10, orderBy: [sum_rowsWritten_DESC], filter: { datetimeMinute_geq: $since, datetimeMinute_leq: $until }) { dimensions { namespaceId } sum { rowsWritten cpuTime } }
+      p: durableObjectsPeriodicGroups(limit: 10, orderBy: [sum_rowsWritten_DESC], filter: { datetimeMinute_geq: $since, datetimeMinute_leq: $until, namespaceId_in: $ns }) { dimensions { namespaceId } sum { rowsWritten cpuTime } }
       dn: durableObjectsInvocationsAdaptiveGroups(limit: 50, filter: { datetime_geq: $since, datetime_leq: $until, namespaceId_in: $ns }) { dimensions { namespaceId scriptName scriptVersion type status } sum { requests wallTime } }
       dobj: durableObjectsInvocationsAdaptiveGroups(limit: 12, orderBy: [sum_requests_DESC], filter: { datetime_geq: $since, datetime_leq: $until, namespaceId_in: $ns }) { dimensions { name scriptVersion } sum { requests } }
       dmin: durableObjectsInvocationsAdaptiveGroups(limit: 40, orderBy: [datetimeMinute_ASC], filter: { datetime_geq: $since, datetime_leq: $until, namespaceId_in: $ns, scriptVersion: "" }) { dimensions { datetimeMinute namespaceId } sum { requests } }
       st: durableObjectsStorageGroups(limit: 5, orderBy: [datetime_DESC], filter: { datetime_geq: $since }) { dimensions { datetime namespaceIds } max { storedBytes } }
+      sqLatest: durableObjectsSqlStorageGroups(limit: 3, orderBy: [datetime_DESC], filter: { datetime_geq: $since }) { dimensions { datetime } max { storedBytes } }
       sqp: durableObjectsSqlStorageGroups(limit: 50, orderBy: [datetime_DESC], filter: { datetime_geq: $since, namespaceId_in: $ns }) { dimensions { datetime namespaceId } max { storedBytes } }
     } } }`,
     { a: ACCOUNT, since, until: new Date().toISOString(), ns: Object.keys(await namespaces()) }

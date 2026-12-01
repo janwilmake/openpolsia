@@ -156,6 +156,8 @@ starting another.`
   past 1 GB; `databaseSize` in the parent does **not** include its facets, so
   metering has to ask each facet (or the facet must report, as the current
   wrapper does with `x-app-db-bytes`).
+- Verified in analytics (see f): the facet's bytes are counted in the
+  parent's namespace storage total.
 - Not verified: whether the parent and its facets share one 10 GB cap
   (would need writing ~10 GB; outside this test's budget). The design keeps
   one facet per AppHost, so it doesn't matter much either way.
@@ -166,7 +168,7 @@ starting another.`
 
 ### f. Billing / analytics (GraphQL Analytics, wrangler OAuth token)
 
-Queried 22:30-23:35 UTC with `bench/analytics.mjs` (raw output in
+Queried for 22:30 UTC onwards (last run 00:46 UTC) with `bench/analytics.mjs` (raw output in
 `bench/results/analytics.json`, schema in `analytics-schema.json`).
 
 | Dataset | What it showed for the prototype |
@@ -177,7 +179,7 @@ Queried 22:30-23:35 UTC with `bench/analytics.mjs` (raw output in
 | same, `scriptVersion = ""` | Calls into a loaded app *from inside a DO* (facets and `getEntrypoint`) show up as **extra invocations in the parent's namespace and object**: CompanyLike 27,449 (≈1 per request), AppHost 172k. But they are logged late (all bunched under 1-2 minutes, not when they happened), and the hot single-key object's 108k facet calls were **missing** after 35 minutes. Not reliable for metering. |
 | `durableObjectsPeriodicGroups` | Per namespace and per object (`name` included): `rowsRead`, `rowsWritten`, `cpuTime`, `activeTime`, `duration` (GB-s), `subrequests`. **Facet SQL work is attributed to the parent object**: AppHost 152,507 rows written (≈ 148k write requests + 1.5k large rows), `stor:big:fill-…` 2,568 rows written for 1,280 blobs, `bench-co:t1:single` 64,604. Total AppHost duration 243 GB-s, CPU 158 s. Each facet call counts as one subrequest of the parent (280,573). |
 | `durableObjectsStorageGroups` | No rows at all in the window, for any namespace. |
-| `durableObjectsSqlStorageGroups` | Per **namespace only** (no object id), a snapshot about every 1.5 h. The prototype's namespaces had no snapshot yet at 23:35. Pending: whether the 256 MiB kept in a facet shows up under the AppHost namespace (checked at the next snapshot). |
+| `durableObjectsSqlStorageGroups` | Per **namespace only** (no object id), a snapshot about every 1.5 h (23:11, then 00:38 UTC). At 00:38 the AppHost namespace held **269,639,680 bytes** = the 256 MiB facet (269,131,776 bytes by its own `databaseSize`) + ~0.5 MB of parent and small databases. **Facet storage is counted under the parent's namespace**, even though the parent's own `databaseSize` excludes it. The 1.25 GiB test (deleted within minutes) fell between snapshots and never showed up. |
 
 What this means for metering:
 - Per database (= per AppHost object, named `company:app:db`): rows read and
@@ -188,7 +190,9 @@ What this means for metering:
   are counted (and probably billed) but carry no app identity. We must count
   requests and CPU ourselves in the edge Worker.
 - Storage per database: not in analytics (namespace totals only, every
-  ~1.5 h). Use `databaseSize` reported by the facet, as today.
+  ~1.5 h, short-lived data can fall between snapshots). Facet bytes do land
+  in the parent's namespace total, so they are presumably billed like any DO
+  storage. Per database, use `databaseSize` reported by the facet, as today.
 - Billing of facets (DO requests? double-counted invocations?) is not
   documented; the data above suggests a stateful request is 1 DO request +
   1 facet invocation, and an edge request is 2 Worker invocations. Check the
@@ -208,6 +212,8 @@ Verified:
   failure, facets included; not triggered by concurrency to one worker.
 - One facet stores 1.25 GiB; parent `databaseSize` excludes facets; DELETE
   shrinks the file; `facets.delete` removes it.
+- Analytics: facet SQL rows, CPU and GB-s are attributed to the parent object
+  (per `idFromName` name); facet bytes to the parent's namespace storage.
 
 Not verified:
 - Throughput above ~4.3k req/s (client limit); Cloudflare's per-account or

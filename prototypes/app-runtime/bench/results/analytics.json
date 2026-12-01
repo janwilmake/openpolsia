@@ -1,6 +1,6 @@
 {
   "since": "2026-11-30T22:30:00Z",
-  "until": "2026-11-30T23:34:47.576Z",
+  "until": "2026-12-01T00:46:11.300Z",
   "namespaces": {
     "72a6f1f4cf6141f19070a0ef5a358456": "openpolsia-proto-runtime/AppHost",
     "a0e9eeabea7842e88e12dbc8abf78039": "openpolsia-proto-runtime/ControlPlane",
@@ -410,7 +410,7 @@
         "sum": {
           "activeTime": 2267367,
           "cpuTime": 126729,
-          "duration": 0.2902229759999999,
+          "duration": 0.290222976,
           "exceededCpuErrors": 0,
           "exceededMemoryErrors": 0,
           "inboundWebsocketMsgCount": 0,
@@ -450,7 +450,7 @@
         "sum": {
           "activeTime": 1902015707,
           "cpuTime": 158044576,
-          "duration": 243.458010496,
+          "duration": 243.45801049599999,
           "exceededCpuErrors": 0,
           "exceededMemoryErrors": 0,
           "inboundWebsocketMsgCount": 0,
@@ -647,21 +647,6 @@
       },
       {
         "dimensions": {
-          "name": "bench-co:t1:k56",
-          "namespaceId": "72a6f1f4cf6141f19070a0ef5a358456",
-          "objectId": "5c04d1eef3c2760f4581291a32b14a505be600cd22dc78aa9cff1ea01bf75f75"
-        },
-        "sum": {
-          "activeTime": 27676530,
-          "cpuTime": 1789726,
-          "duration": 3.5425958399999997,
-          "rowsRead": 837,
-          "rowsWritten": 889
-        },
-        "ns": "openpolsia-proto-runtime/AppHost"
-      },
-      {
-        "dimensions": {
           "name": "bench-co:t1:k38",
           "namespaceId": "72a6f1f4cf6141f19070a0ef5a358456",
           "objectId": "ab992210a6386a24a050b4563f83c2ea65b8ee8c1ce268572e539a535cd17877"
@@ -671,6 +656,21 @@
           "cpuTime": 1065687,
           "duration": 4.82423616,
           "rowsRead": 848,
+          "rowsWritten": 889
+        },
+        "ns": "openpolsia-proto-runtime/AppHost"
+      },
+      {
+        "dimensions": {
+          "name": "bench-co:t1:k56",
+          "namespaceId": "72a6f1f4cf6141f19070a0ef5a358456",
+          "objectId": "5c04d1eef3c2760f4581291a32b14a505be600cd22dc78aa9cff1ea01bf75f75"
+        },
+        "sum": {
+          "activeTime": 27676530,
+          "cpuTime": 1789726,
+          "duration": 3.5425958399999997,
+          "rowsRead": 837,
           "rowsWritten": 889
         },
         "ns": "openpolsia-proto-runtime/AppHost"
@@ -722,6 +722,21 @@
       },
       {
         "dimensions": {
+          "name": "bench-co:t1:k48",
+          "namespaceId": "72a6f1f4cf6141f19070a0ef5a358456",
+          "objectId": "e5c7719dc73bade7ba703eaeed2756abee21cde385ede9f63a3ccba116b620bc"
+        },
+        "sum": {
+          "activeTime": 22736919,
+          "cpuTime": 992244,
+          "duration": 2.910325632,
+          "rowsRead": 898,
+          "rowsWritten": 880
+        },
+        "ns": "openpolsia-proto-runtime/AppHost"
+      },
+      {
+        "dimensions": {
           "name": "bench-co:t1:k45",
           "namespaceId": "72a6f1f4cf6141f19070a0ef5a358456",
           "objectId": "0148594d9bc628000aca8067b8287ee7cfdd687979c046518f70914b5277781a"
@@ -737,21 +752,52 @@
       },
       {
         "dimensions": {
-          "name": "bench-co:t1:k48",
+          "name": "bench-co:t1:k77",
           "namespaceId": "72a6f1f4cf6141f19070a0ef5a358456",
-          "objectId": "e5c7719dc73bade7ba703eaeed2756abee21cde385ede9f63a3ccba116b620bc"
+          "objectId": "897688009db78cb15db58163a2f6f724dfb7584cf6b4821e5a686074cbfabb3d"
         },
         "sum": {
-          "activeTime": 22736919,
-          "cpuTime": 992244,
-          "duration": 2.910325632,
-          "rowsRead": 898,
+          "activeTime": 13688983,
+          "cpuTime": 936793,
+          "duration": 1.752189824,
+          "rowsRead": 926,
           "rowsWritten": 880
         },
         "ns": "openpolsia-proto-runtime/AppHost"
       }
     ],
     "doStorage": [],
-    "doSqlStorage": []
+    "doSqlStorage": [
+      {
+        "dimensions": {
+          "datetime": "2026-12-01T00:38:13Z",
+          "namespaceId": "d9d4a4ba3dac4f99b61a229a78c51b28"
+        },
+        "max": {
+          "storedBytes": 16384
+        },
+        "ns": "openpolsia-proto-runtime/CompanyLike"
+      },
+      {
+        "dimensions": {
+          "datetime": "2026-12-01T00:38:13Z",
+          "namespaceId": "a0e9eeabea7842e88e12dbc8abf78039"
+        },
+        "max": {
+          "storedBytes": 24576
+        },
+        "ns": "openpolsia-proto-runtime/ControlPlane"
+      },
+      {
+        "dimensions": {
+          "datetime": "2026-12-01T00:38:13Z",
+          "namespaceId": "72a6f1f4cf6141f19070a0ef5a358456"
+        },
+        "max": {
+          "storedBytes": 269639680
+        },
+        "ns": "openpolsia-proto-runtime/AppHost"
+      }
+    ]
   }
 }
