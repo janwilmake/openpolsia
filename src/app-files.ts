@@ -16,7 +16,7 @@
 import { WorkerEntrypoint } from "cloudflare:workers";
 import type { Env } from "./types";
 import { ScopedFiles, FilesError, type FilesTier, type FilesEnv } from "./files";
-import { usageBuffer, type UsageMetric } from "./usage";
+import { usageBuffer, companySink, type UsageMetric } from "./usage";
 
 export interface AppFilesProps {
   companyId: string;
@@ -59,7 +59,7 @@ export class AppFiles extends WorkerEntrypoint<Env, AppFilesProps> {
    *  class A writes and listings, class B reads; deletes are free). */
   private meter(metric: UsageMetric) {
     const p = (this.ctx.props || {}) as Partial<AppFilesProps>;
-    if (p.companyId) usageBuffer.add(this.env.DB, p.companyId, String(p.app || ""), metric, 1, (x) => this.ctx.waitUntil?.(x));
+    if (p.companyId) usageBuffer.add(companySink(this.env), p.companyId, String(p.app || ""), metric, 1, (x) => this.ctx.waitUntil?.(x));
   }
   async get(path: string, options?: { range?: { offset?: number; length?: number; suffix?: number } }) {
     this.meter("r2_class_b");

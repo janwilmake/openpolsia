@@ -1644,6 +1644,8 @@ export class CompanyDO extends DurableObject<Env> {
     });
     // The apps' usage to D1 and back (at most every few minutes)
     this.ctx.waitUntil(this.apps.mirrorUsageNow().catch((e) => console.error("usage mirror failed", String(e).slice(0, 200))));
+    // Objects still to stop after the budget was reached (in batches)
+    this.ctx.waitUntil(this.apps.stopObjects());
     // After the crons and tasks, in the background: rollback steps of
     // failed moves that didn't work then (an old facet or an AppHost left
     // frozen, a copy left in an AppHost) are tried again when due (each

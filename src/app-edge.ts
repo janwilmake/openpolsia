@@ -108,7 +108,7 @@ import {
   MAIN_OBJECT
 } from "./app-serve";
 import { hostStub, withSpec } from "./app-host";
-import { budgetReachedPage, EDGE_CPU_MS } from "./usage";
+import { budgetReachedPage, EDGE_CPU_MS, CPU_CHARGE_MAX_MS } from "./usage";
 import { imageBytes } from "./images";
 import { hitFrom, visitorHash } from "./analytics";
 
@@ -429,7 +429,7 @@ export class AppEdge {
     // A class App: its object "main" answers, on its AppHost (app-host.ts)
     if (v.database) {
       if (!host) throw new NotTheApp("This app's object isn't set up.");
-      const spec: HostSpec = { companyId, app, key: host.key, env: appEnv, incarnation: host.incarnation, cls: MAIN_CLASS, name: MAIN_OBJECT, versionId: v.id, loaderId: v.loaderId, tier: rec.tier, classes: host.classes, mode: rec.full ? "full" : "" };
+      const spec: HostSpec = { companyId, app, key: host.key, env: appEnv, incarnation: host.incarnation, cls: MAIN_CLASS, name: MAIN_OBJECT, versionId: v.id, loaderId: v.loaderId, tier: rec.tier, classes: host.classes, mode: rec.full ? "full" : "", open: true };
       try {
         return await hostStub(env, spec, MAIN_CLASS, MAIN_OBJECT).fetch(withSpec(request, spec));
       } catch (e) {
@@ -507,12 +507,28 @@ export class AppEdge {
       console.error("app edge: not served", target.companyId, target.app, String(e).slice(0, 200));
       return unavailable();
     }
-    const response = adjustHeaders(out.response, target.env === "preview" ? { "X-Robots-Tag": "noindex, nofollow" } : {});
+    let response = adjustHeaders(out.response, target.env === "preview" ? { "X-Robots-Tag": "noindex, nofollow" } : {});
     const country = String((request as any).cf?.country || "");
-    // CPU: a stateless worker's run by its wall time (an upper bound),
+    // CPU: a stateless worker's run by its wall time to the end of its body,
+    // charged at most CPU_CHARGE_MAX_MS (wall time is mostly waiting);
     // anything else (files, a request passed on to an AppHost) estimated
     const ran = out.kind === "worker" && !rec.version?.database && !rec.budget;
-    const cpuMs = ran ? Math.min(Math.max(this.now() - started, 1), APP_LIMITS.cpuMs) : EDGE_CPU_MS;
+    const cpuMs = ran ? Math.min(Math.max(this.now() - started, 1), CPU_CHARGE_MAX_MS) : EDGE_CPU_MS;
+    if (ran && cpuMs < CPU_CHARGE_MAX_MS && response.body && response.status !== 101) {
+      const { readable, writable } = new TransformStream();
+      const sent = response.body.pipeTo(writable).catch(() => {});
+      response = new Response(readable, response);
+      // Waited for at most until the charge can't grow anymore
+      const capped = new Promise<void>((r) => setTimeout(r, Math.max(0, CPU_CHARGE_MAX_MS - (this.now() - started))));
+      ctx.waitUntil(
+        Promise.race([sent, capped])
+          .then(() => {
+            const more = Math.min(Math.max(this.now() - started, 1), CPU_CHARGE_MAX_MS) - cpuMs;
+            if (more > 0) return this.meter(env, target, { cpu_ms: more });
+          })
+          .catch((e) => console.error("app edge: not metered", String(e).slice(0, 200)))
+      );
+    }
     ctx.waitUntil(
       this.after(env, target, { counted: gate.counted, out, request: appRequest, response, country, cpuMs }).catch((e) =>
         console.error("app edge: not counted", String(e).slice(0, 200))
@@ -559,9 +575,28 @@ export class AppEdge {
       if (b.errors.length > this.limits.maxErrors) b.errors.shift();
     }
     if (hit) b.hits.push(hit);
+    return this.due(env, companyId, b, !!s.out.exception);
+  }
+
+  /** More usage for an app environment's batch (the rest of a response
+   *  body's time). */
+  private meter(env: Env, target: AppTarget, m: Record<string, number>): Promise<void> | undefined {
+    const { companyId, app } = target;
+    let b = this.batches.get(companyId);
+    if (!b) this.batches.set(companyId, (b = { requests: 0, usage: new Map(), logs: new Map(), lineCount: 0, errors: [], hits: [] }));
+    const uk = app + SEP + target.env;
+    let u = b.usage.get(uk);
+    if (!u) b.usage.set(uk, (u = { app, env: target.env, m: {} }));
+    for (const [k, v] of Object.entries(m)) u.m[k] = (u.m[k] || 0) + v;
+    return this.due(env, companyId, b, false);
+  }
+
+  /** Send the company's batch now when it is full (or after an error),
+   *  else within flushMs. */
+  private due(env: Env, companyId: string, b: Batch, error: boolean): Promise<void> | undefined {
     const L = this.limits;
     const full = b.requests >= L.flushRequests || b.lineCount >= L.flushLines || b.hits.length >= L.flushHits;
-    const urgent = !!s.out.exception && this.now() - (this.lastFlush.get(companyId) || 0) >= L.errorFlushGapMs;
+    const urgent = error && this.now() - (this.lastFlush.get(companyId) || 0) >= L.errorFlushGapMs;
     if (full || urgent) return this.flush(env, companyId);
     if (!this.timer) {
       // This request's waitUntil keeps the timer (and the flush) alive

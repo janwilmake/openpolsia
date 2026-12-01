@@ -3,16 +3,19 @@
 //
 // Where each number comes from:
 // - requests, cpu_ms: visits the edge served (app-edge.ts, in its batches)
-//   and the ones the company DO served itself (apps.ts serve). CPU can't be
-//   read inside a Worker: a run of app code counts its wall time (capped at
-//   the CPU limit), an upper bound of its CPU; anything else EDGE_CPU_MS.
+//   and the ones the company DO served itself (apps.ts serve), and stateless
+//   crons. CPU can't be read inside a Worker: a run of app code is timed
+//   from the start to the end of its response body, and that wall time is
+//   charged as CPU up to CPU_CHARGE_MAX_MS per request (an app waiting 5 s
+//   on an AI API isn't charged 5 s of CPU); anything else EDGE_CPU_MS.
 // - do_requests, do_ms: every call into an app's AppHost (app-host.ts):
 //   requests, RPC, alarms; and the time an object is busy with at least one
 //   of them (Cloudflare bills Durable Object duration "while active",
 //   shared by the requests in it at once). WebSocket messages
 //   (ws_messages, billed 20:1 as requests) and the time their handlers run
 //   are counted in the object (the wrapper, app-runtime.ts). Hibernated
-//   sockets cost nothing while idle.
+//   sockets cost nothing while idle; while a socket accepted without
+//   hibernation (ws.accept()) is open, the object counts as busy.
 // - rows_read, rows_written: the cursors of the object's SQL (rowsRead,
 //   rowsWritten) and the key-value API's writes, summed in the wrapper and
 //   sent with each answer.
@@ -20,13 +23,24 @@
 //   size reports) and of its files in R2 (file_object in D1), integrated
 //   over time: GB-month pro rata.
 // - fetches, r2_class_a, r2_class_b: counted where they happen, outside
-//   the company DO (the fetch gateway, env.FILES), straight into D1
-//   (UsageBuffer); the company DO reads them back every few minutes.
+//   the company DO (the fetch gateway, env.FILES), and sent to the company
+//   DO in batches within seconds (UsageBuffer).
 //
 // Kept in the company DO (usage_month: month, app, metric), which also
 // decides the budget, and mirrored to D1 (company_usage) for reporting.
 // Cloudflare's account-level free allowances are OpenPolsia's: nothing is
 // subtracted per company.
+//
+// Trust: rows read and written, WebSocket messages and their time, and
+// database sizes are counted inside the app's own sandbox (the wrapper),
+// so app code that patches the runtime could report less. They are
+// trusted, like the wrapper's write guard (a cost guard, not a security
+// wall). An AppHost can't measure its object's database itself (its own
+// databaseSize leaves out its facet's: checked on Cloudflare,
+// prototypes/facet-check/RESULTS.md); what OpenPolsia measures outside the
+// sandbox (visits, CPU, object requests and busy time, fetches, file
+// operations and sizes) can't be faked by an app. Reconciliation with
+// Cloudflare's own numbers (GraphQL) is the cross-check (a follow-up).
 
 import type { Tier } from "./app-serve";
 
@@ -49,10 +63,6 @@ export type UsageMetric = keyof typeof USAGE_METRICS;
 export const METRIC_NAMES = Object.keys(USAGE_METRICS) as UsageMetric[];
 export type UsageAmounts = Partial<Record<UsageMetric, number>>;
 
-/** Counted outside the company DO, in D1 (UsageBuffer): the DO reads them
- *  back, never writes them. */
-export const D1_METRICS: UsageMetric[] = ["fetches", "r2_class_a", "r2_class_b"];
-
 const GB = 1e9;
 /** A month for storage pro rata: 30 days. */
 export const MONTH_MS = 30 * 86400_000;
@@ -64,6 +74,12 @@ const DO_GB = 0.125;
  *  gateway. An estimate: Workers can't read their own CPU time. */
 export const EDGE_CPU_MS = 1;
 export const FETCH_CPU_MS = 1;
+/** A run of app code is charged its wall time as CPU (to the end of its
+ *  response body), but at most this much per request: wall time is mostly
+ *  waiting (fetches, the database), which costs no CPU. A CPU-heavy app
+ *  can use more than this per request (up to APP_LIMITS.cpuMs) unbilled
+ *  here; reconciliation with Cloudflare's numbers shows it. */
+export const CPU_CHARGE_MAX_MS = 50;
 
 /**
  * Cloudflare's list prices (USD), per unit of each metric. Sources:
@@ -178,13 +194,44 @@ export class CompanyUsage {
     this.ready = true;
   }
 
-  /** A report with this id was counted already (else it is now marked). */
-  seen(id: unknown, now = Date.now()): boolean {
+  /** A report with this id was counted already. */
+  isSeen(id: unknown): boolean {
     if (typeof id !== "string" || !id || id.length > 100) return false;
     this.ensure();
-    if ([...this.sql.exec("SELECT 1 FROM usage_report WHERE id = ?", id)].length) return true;
-    this.sql.exec("INSERT INTO usage_report (id, at) VALUES (?, ?)", id, now);
+    return [...this.sql.exec("SELECT 1 FROM usage_report WHERE id = ?", id)].length > 0;
+  }
+
+  /** Remember a report's id: in the same synchronous step as its amounts
+   *  are added (both are written together, or neither). */
+  markSeen(id: unknown, now = Date.now()) {
+    if (typeof id !== "string" || !id || id.length > 100) return;
+    this.ensure();
+    this.sql.exec("INSERT OR IGNORE INTO usage_report (id, at) VALUES (?, ?)", id, now);
     if (Math.random() < 0.01) this.sql.exec("DELETE FROM usage_report WHERE at < ?", now - REPORT_KEEP_MS);
+  }
+
+  /** The budget's stop: whether it is reached now (as last seen) and how
+   *  many times it was reached so far (each new stop closes the objects'
+   *  sockets again, also within one month). */
+  stopState(): { month: string; reached: boolean; stops: number } {
+    this.ensure();
+    const v = (k: string) => (([...this.sql.exec("SELECT v FROM usage_setting WHERE k = ?", k)][0] as { v: string } | undefined)?.v || "");
+    return { month: v("reached_month"), reached: v("reached") === "1", stops: Number(v("stops")) || 0 };
+  }
+
+  /** Note whether the budget is reached now; true when this is a new stop
+   *  (it wasn't reached before), counted. */
+  noteReached(month: string, reached: boolean): boolean {
+    const s = this.stopState();
+    const was = s.reached && s.month === month;
+    if (was === reached && s.month === month) return false;
+    const set = (k: string, v: string) => this.sql.exec("INSERT INTO usage_setting (k, v) VALUES (?, ?) ON CONFLICT(k) DO UPDATE SET v = excluded.v", k, v);
+    set("reached_month", month);
+    set("reached", reached ? "1" : "0");
+    if (reached && !was) {
+      set("stops", String(s.stops + 1));
+      return true;
+    }
     return false;
   }
 
@@ -348,68 +395,80 @@ export function budgetReachedPage(resetsAt?: string): Response {
 
 // ---------- Counted outside the company DO (D1) ----------
 
+/** The company DO as UsageBuffer reaches it (CompanyDO.appEdgeReport). */
+export interface UsageSink {
+  appEdgeReport(report: {
+    requests: number;
+    logs: never[];
+    errors: never[];
+    hits: never[];
+    usage: { app: string; env: "production"; m: Record<string, number> }[];
+    id: string;
+  }): Promise<{ budget?: string } | unknown>;
+}
+
 /** Metrics counted in a worker isolate (the fetch gateway, env.FILES),
- *  added to D1 in batches: after flushMs, or at flushAt items. A failed
- *  write is dropped, never sent twice. */
+ *  sent to each company's DO as a report (with an id) after flushMs, or at
+ *  flushAt items: the budget hears of them within seconds. A failed send
+ *  is dropped, never sent twice. */
 export class UsageBuffer {
-  private amounts = new Map<string, number>();
+  private amounts = new Map<string, Map<string, Record<string, number>>>();
   private items = 0;
   private timer: Promise<void> | null = null;
-  constructor(private o: { flushMs?: number; flushAt?: number; now?: () => number } = {}) {}
+  constructor(private o: { flushMs?: number; flushAt?: number } = {}) {}
 
-  add(db: D1Database | undefined, companyId: string, app: string, metric: UsageMetric, n: number, waitUntil?: (p: Promise<unknown>) => void) {
-    if (!db || !companyId || !(n > 0)) return;
-    const k = companyId + "\u0001" + app + "\u0001" + metric;
-    this.amounts.set(k, (this.amounts.get(k) || 0) + n);
+  add(sink: (companyId: string) => UsageSink | null, companyId: string, app: string, metric: UsageMetric, n: number, waitUntil?: (p: Promise<unknown>) => void) {
+    if (!companyId || !(n > 0)) return;
+    let byApp = this.amounts.get(companyId);
+    if (!byApp) this.amounts.set(companyId, (byApp = new Map()));
+    let m = byApp.get(app);
+    if (!m) byApp.set(app, (m = {}));
+    m[metric] = (m[metric] || 0) + n;
     this.items++;
-    if (this.items >= (this.o.flushAt ?? 200)) {
-      const p = this.flush(db);
-      waitUntil?.(p);
+    if (this.items >= (this.o.flushAt ?? 100)) {
+      waitUntil?.(this.flush(sink));
       return;
     }
     if (!this.timer) {
-      this.timer = new Promise<void>((r) => setTimeout(r, this.o.flushMs ?? 5_000)).then(() => {
+      this.timer = new Promise<void>((r) => setTimeout(r, this.o.flushMs ?? 2_000)).then(() => {
         this.timer = null;
-        return this.flush(db);
+        return this.flush(sink);
       });
       waitUntil?.(this.timer);
     }
   }
 
-  async flush(db: D1Database): Promise<void> {
-    const entries = [...this.amounts.entries()];
+  async flush(sink: (companyId: string) => UsageSink | null): Promise<void> {
+    const all = [...this.amounts.entries()];
     this.amounts.clear();
     this.items = 0;
-    if (!entries.length) return;
-    const month = monthOf(this.o.now ? this.o.now() : Date.now());
-    const at = new Date().toISOString();
-    try {
-      await db.batch(
-        entries.map(([k, n]) => {
-          const [companyId, app, metric] = k.split("\u0001");
-          return db
-            .prepare(
-              `INSERT INTO company_usage (company_id, month, app, metric, amount, updated_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)
-               ON CONFLICT(company_id, month, app, metric) DO UPDATE SET amount = amount + excluded.amount, updated_at = excluded.updated_at`
-            )
-            .bind(companyId, month, app, metric, n, at);
-        })
-      );
-    } catch (e) {
-      console.error("usage: not written to D1", String(e).slice(0, 200));
-    }
+    await Promise.all(
+      all.map(async ([companyId, byApp]) => {
+        try {
+          const to = sink(companyId);
+          if (!to) return;
+          await to.appEdgeReport({ requests: 0, logs: [], errors: [], hits: [], usage: [...byApp.entries()].map(([app, m]) => ({ app, env: "production", m })), id: crypto.randomUUID() });
+        } catch (e) {
+          console.error("usage: report lost", companyId, String(e).slice(0, 200));
+        }
+      })
+    );
   }
+}
+
+/** UsageBuffer's way to a company's DO from a worker or a DO. */
+export function companySink(env: { COMPANY_DO?: DurableObjectNamespace }): (companyId: string) => UsageSink | null {
+  return (companyId) => (env.COMPANY_DO ? (env.COMPANY_DO.get(env.COMPANY_DO.idFromName(companyId)) as unknown as UsageSink) : null);
 }
 
 /** This isolate's buffer (apps.ts AppGateway, app-files.ts). */
 export const usageBuffer = new UsageBuffer();
 
 /**
- * The company DO's numbers to D1 (company_usage), and D1's to the DO: the
- * DO's metrics are written as they are (a repeat writes the same value),
- * the ones counted in D1 (D1_METRICS) are read back, as is the size of the
- * company's files (file_object). This month, and the last one in the first
- * two days of a month (its last minutes).
+ * The company DO's numbers to D1 (company_usage), written as they are (a
+ * repeat writes the same value), and the size of the company's files
+ * (file_object) from D1. This month, and the last one in the first two
+ * days of a month (its last minutes).
  */
 export async function mirrorUsage(db: D1Database, companyId: string, usage: CompanyUsage, tier: Tier, now = Date.now()): Promise<void> {
   const files = await db
@@ -423,12 +482,7 @@ export async function mirrorUsage(db: D1Database, companyId: string, usage: Comp
   if (now - monthStart(now) < 2 * 86400_000) months.push(monthOf(monthStart(now) - 1));
   const at = new Date(now).toISOString();
   for (const month of months) {
-    const fromD1 = await db
-      .prepare(`SELECT app, metric, amount FROM company_usage WHERE company_id = ? AND month = ? AND metric IN (${D1_METRICS.map(() => "?").join(", ")})`)
-      .bind(companyId, month, ...D1_METRICS)
-      .all<{ app: string; metric: UsageMetric; amount: number }>();
-    for (const r of fromD1.results || []) usage.set(month, r.app, r.metric, Number(r.amount) || 0);
-    const rows = usage.rows(month).filter((r) => !D1_METRICS.includes(r.metric));
+    const rows = usage.rows(month);
     const total: UsageAmounts = {};
     for (const r of usage.rows(month)) total[r.metric] = (total[r.metric] || 0) + r.amount;
     const stmts = rows.map((r) =>

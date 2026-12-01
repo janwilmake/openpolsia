@@ -17,7 +17,7 @@ import { WRAPPER_MODULE } from "../src/app-runtime";
 import { saveSecret } from "../src/secrets";
 import { AnalyticsBuffer, ensureAnalytics, analyticsSummary } from "../src/analytics";
 import { fakeCompany, fakeLoader, edgeControlOf } from "./app-fakes";
-import { EDGE_CPU_MS, USAGE_CAPS, USAGE_PRICES } from "../src/usage";
+import { EDGE_CPU_MS, USAGE_CAPS, USAGE_PRICES, CPU_CHARGE_MAX_MS } from "../src/usage";
 
 let passed = 0;
 let failed = 0;
@@ -797,7 +797,7 @@ await test("metering: every visit and its CPU (a worker's run by its wall time, 
     assert.match(String(report.id), /^[0-9a-f-]{36}$/);
     const byApp = Object.fromEntries((report.usage || []).map((u) => [u.app, u.m]));
     assert.equal(byApp.api.requests, 3);
-    assert.ok(byApp.api.cpu_ms >= 3 && byApp.api.cpu_ms <= 3 * APP_LIMITS.cpuMs, "a worker's wall time, capped at the CPU limit");
+    assert.ok(byApp.api.cpu_ms >= 3 && byApp.api.cpu_ms <= 3 * CPU_CHARGE_MAX_MS, "a worker's wall time, capped per request");
     assert.deepEqual(byApp[MAIN_APP], { requests: 2, cpu_ms: 2 * EDGE_CPU_MS }, "the website's files: the estimate");
     assert.equal(usageOf(t, "api").requests, 3);
     assert.equal(usageOf(t, MAIN_APP).requests, 2);
@@ -873,6 +873,37 @@ await test("bursts: requests that run app code meet the company's rate limit (AP
     t.env.APP_RATE = { limit: async () => { throw new Error("down"); } };
     assert.equal((await t.visit("api", "/")).status, 200, "a failing limiter lets requests through");
     await t.settle();
+  } finally {
+    t.cleanup();
+  }
+});
+
+await test("CPU at the edge: timed to the end of the response body, charged at most CPU_CHARGE_MAX_MS (an app waiting 5 s isn't billed 5 s of CPU)", async () => {
+  const t = setup();
+  try {
+    await t.deploy("api", {
+      "index.js": `export default { async fetch(request) {
+        const u = new URL(request.url);
+        if (u.pathname === "/wait") { await new Promise((r) => setTimeout(r, 300)); return new Response("waited"); }
+        const body = new ReadableStream({ async start(c) { c.enqueue(new TextEncoder().encode("a")); await new Promise((r) => setTimeout(r, 30)); c.enqueue(new TextEncoder().encode("b")); c.close(); } });
+        return new Response(body);
+      } };`
+    });
+    const reports: EdgeReport[] = [];
+    const real = new AppEdge({ now: () => Date.now(), control: () => ({ ...edgeControlOf(t.c.apps), appEdgeReport: async (r: EdgeReport) => (reports.push(JSON.parse(JSON.stringify(r))), t.c.apps.edgeReport(r)) }), limits: { flushMs: 5 } });
+    const pending: Promise<unknown>[] = [];
+    const ctx: any = { ...t.ctx, waitUntil: (p: Promise<unknown>) => void pending.push(p) };
+    const cpuOf = async (path: string) => {
+      reports.length = 0;
+      const res = await real.serve(new Request("https://api--acme.openpolsia.com" + path), t.env, ctx, t.target("api"));
+      await res.text();
+      while (pending.length) await Promise.all(pending.splice(0));
+      await real.flushAll(t.env);
+      return reports.flatMap((r) => r.usage || []).filter((u) => u.app === "api").reduce((n, u) => n + (u.m.cpu_ms || 0), 0);
+    };
+    assert.equal(await cpuOf("/wait"), CPU_CHARGE_MAX_MS, "300 ms of waiting: charged the cap");
+    const streamed = await cpuOf("/stream");
+    assert.ok(streamed >= 25 && streamed <= CPU_CHARGE_MAX_MS, "the body's 30 ms count: " + streamed);
   } finally {
     t.cleanup();
   }

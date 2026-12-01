@@ -49,6 +49,11 @@ export class App extends DurableObject {
       pair[1].addEventListener("message", (e) => pair[1].send("plain:" + e.data + ":" + (++this.mem)));
       return new Response(null, { status: 101, webSocket: pair[0] });
     }
+    if (p === "/grow") {
+      this.ctx.storage.sql.exec("CREATE TABLE IF NOT EXISTS big (b)");
+      for (let i = 0; i < 3; i++) this.ctx.storage.sql.exec("INSERT INTO big VALUES (randomblob(1000000))");
+      return Response.json({ size: this.ctx.storage.sql.databaseSize });
+    }
     if (p === "/sockets") return Response.json({ n: this.ctx.getWebSockets().length });
     if (p === "/count") {
       const tables = this.ctx.storage.sql.exec("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE '_cf_%' AND name NOT LIKE 'sqlite_%'").toArray().map((r) => r.name);
@@ -88,7 +93,7 @@ interface Env {
 
 export class Host extends DurableObject<Env> {
   private facet(cls: string): any {
-    const worker = this.env.LOADER.get("facet-check-v4", () => ({
+    const worker = this.env.LOADER.get("facet-check-v5", () => ({
       compatibilityDate: "2026-11-01",
       mainModule: "child.js",
       modules: { "child.js": { js: CHILD } },
@@ -123,6 +128,14 @@ export class Host extends DurableObject<Env> {
       }
       const after = await (await this.facet(cls).fetch(new Request(base + "/count"))).json();
       return Response.json({ before, counted, deleted, after });
+    }
+    // Does the parent's databaseSize include its facet's database?
+    if (u.pathname.endsWith("/sizes")) {
+      const base = u.origin + u.pathname.replace(/\/sizes$/, "");
+      const parentBefore = this.ctx.storage.sql.databaseSize;
+      const grown = await (await facet.fetch(new Request(base + "/grow"))).json();
+      const parentAfter = this.ctx.storage.sql.databaseSize;
+      return Response.json({ parentBefore, facetAfter: grown, parentAfter });
     }
     // facets.abort while a hibernated WebSocket is open (ws-abort.mjs)
     if (u.pathname.endsWith("/abort")) {

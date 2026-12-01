@@ -116,7 +116,7 @@ export const HOST_LIMITS = {
    *  once), at most this many kept */
   unsentReports: 5,
   /** What the company DO said about the monthly budget holds this long */
-  budgetMs: 30_000
+  budgetMs: 10_000
 };
 
 /** The usage.ts metrics an object's answer carries (USAGE_HEADER, a call's
@@ -261,7 +261,7 @@ export class AppHost extends DurableObject<Env> {
   private usageSpec: HostSpec | null = null;
   private unsent: EdgeReport[] = [];
   /** The company's monthly budget as the company DO last said (reached:
-   *  until when), and the budget whose sockets were closed already */
+   *  until when), and the stop whose facet was closed already */
   private budget: { until: string; at: number } | null = null;
   private budgetClosed = "";
 
@@ -539,6 +539,9 @@ export class AppHost extends DurableObject<Env> {
     // The company's monthly budget is reached (its last answer): visitors
     // and env.OBJECTS requests get the budget page; OpenPolsia's own
     // operations go on
+    // A visitor the edge sent: its record (checked every 2 s) says the
+    // budget is open, so a raise lifts the stop here as fast
+    if (spec.open) this.budget = null;
     if (!spec.internal && this.budgetReached()) return budgetReachedPage(this.budget!.until);
     this.inFlight++;
     try {
@@ -657,8 +660,11 @@ export class AppHost extends DurableObject<Env> {
       return;
     }
     this.budget = { until: answer.budget, at: Date.now() };
-    if (this.budgetClosed !== answer.budget) {
-      this.budgetClosed = answer.budget;
+    // Once per stop: a raise and a second stop in the same month closes
+    // the facet again
+    const stop = `${answer.budget}#${answer.stop ?? 0}`;
+    if (this.budgetClosed !== stop) {
+      this.budgetClosed = stop;
       void this.abortApp("This app's monthly budget is reached.");
     }
   }

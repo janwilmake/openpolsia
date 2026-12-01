@@ -58,6 +58,7 @@ export class App extends DurableObject {
       return Response.json({ mem: this.mem, date: v.at instanceof Date });
     }
     if (u.pathname === "/slow") { await new Promise((r) => setTimeout(r, 80)); return new Response("slow"); }
+    if (u.pathname === "/plainws") { const ws = new WebSocket("wss://example.com"); ws.accept(); globalThis.__plainWs = ws; return new Response("open"); }
     if (u.pathname === "/classes") return Response.json(Object.keys(this.env.OBJECTS).sort().concat(this.env.__OBJECTS ? ["__OBJECTS"] : []));
     sql.exec("CREATE TABLE IF NOT EXISTS hits (path TEXT)");
     if (request.method === "POST") sql.exec("INSERT INTO hits VALUES (?)", u.pathname);
@@ -1375,6 +1376,141 @@ await test("the budget in objects: reached, the app's code doesn't run (budget p
     assert.match((await t.text("/x", "preview", { method: "POST" })).body, /hits 2/);
   } finally {
     t.c.cleanup();
+  }
+});
+
+await test("a second stop in one month closes the objects again (each stop, not each month); the company DO reaches every object, in batches", async () => {
+  const t = await setup();
+  try {
+    await t.text("/room/r1?who=a", "preview", { method: "POST" });
+    // Many objects: rows as the company DO keeps them (their AppHosts start on first call)
+    const inc = (t.c.apps as any).app("objs").created_at;
+    for (let i = 0; i < 120; i++) t.c.sql.exec("INSERT INTO app_object (app, env, cls, name, incarnation, bytes, created_at) VALUES ('objs', 'preview', 'Room', ?, ?, 0, ?)", "f" + i, inc, new Date().toISOString());
+    await t.settle();
+    t.c.facets.aborted.length = 0;
+    const aborts = (name: string) => t.c.facets.aborted.filter((n: string) => n === name).length;
+    t.c.apps.usage.setCap(1);
+    t.c.apps.usage.add("objs", { rows_written: 2e6 });
+    await t.c.apps.usageStatus(true);
+    await t.c.apps.stopObjects();
+    assert.equal(aborts("objs:preview"), 1, "App main");
+    assert.equal(aborts("objs:preview:Room:r1"), 1);
+    assert.equal(aborts("objs:preview:Room:f0") + aborts("objs:preview:Room:f119"), 2, "every object, not just the newest");
+    assert.equal(t.c.apps.usage.stopState().stops, 1);
+    // Raised, then reached again in the same month: stopped again
+    await t.c.apps.setBudget(3);
+    t.c.apps.usage.add("objs", { rows_written: 2e6 });
+    await t.c.apps.usageStatus(true);
+    await t.c.apps.stopObjects();
+    assert.equal(t.c.apps.usage.stopState().stops, 2);
+    assert.equal(aborts("objs:preview"), 2, "the second stop closes it again");
+    assert.equal(aborts("objs:preview:Room:f119"), 2);
+    // The AppHost hears the second stop with its next report: once more,
+    // then not again for the same stop
+    const host = t.c.hosts.hosts.get("c1:objs:preview:App:main");
+    (host as any).budgetClosed = `${(await t.c.apps.usageStatus()).resetsAt}#1`;
+    (host as any).count(await t.visitorSpec(), { do_requests: 1 });
+    await t.settle();
+    assert.equal(aborts("objs:preview"), 3, "stop #2 is new to it");
+    (host as any).count(await t.visitorSpec(), { do_requests: 1 });
+    await t.settle();
+    assert.equal(aborts("objs:preview"), 3, "once per stop");
+  } finally {
+    t.c.cleanup();
+  }
+});
+
+await test("lifting: after a raise, an AppHost that remembers the stop serves the edge's visitors at once (their record says open); other callers until its next report", async () => {
+  const t = await setup();
+  try {
+    await t.text("/x", "preview", { method: "POST" });
+    t.c.apps.usage.setCap(1);
+    t.c.apps.usage.add("objs", { rows_written: 2e6 });
+    await t.c.apps.usageStatus(true);
+    const host = t.c.hosts.hosts.get("c1:objs:preview:App:main");
+    (host as any).count(await t.visitorSpec(), { do_requests: 1 });
+    await t.settle();
+    const req = () => new Request("https://objs--acme.openpolsia.com/x");
+    assert.equal((await host.fetch(withSpec(req(), await t.visitorSpec()))).status, 503, "remembers the stop");
+    await t.c.apps.setBudget(10);
+    assert.equal((await host.fetch(withSpec(req(), await t.visitorSpec()))).status, 503, "a caller without the record's word: until the next report");
+    const open = await host.fetch(withSpec(req(), { ...(await t.visitorSpec()), open: true }));
+    assert.equal(open.status, 200, "the edge's record says open: served at once");
+    assert.equal((await host.fetch(withSpec(req(), await t.visitorSpec()))).status, 200, "and so are the others");
+  } finally {
+    t.c.cleanup();
+  }
+});
+
+await test("WebSockets without hibernation (ws.accept()): the object counts as busy while one is open, its messages count, and the budget closes it", async () => {
+  const Real = (globalThis as any).WebSocket;
+  class FakeWS {
+    l: Record<string, ((...a: unknown[]) => void)[]> = {};
+    closed: unknown = null;
+    accept() {}
+    addEventListener(type: string, f: (...a: unknown[]) => void) {
+      (this.l[type] ||= []).push(f);
+    }
+    emit(type: string) {
+      for (const f of this.l[type] || []) f({ data: "x" });
+    }
+    close(code: number, reason: string) {
+      this.closed = [code, reason];
+      this.emit("close");
+    }
+  }
+  (globalThis as any).WebSocket = FakeWS;
+  const t = await setup();
+  try {
+    assert.equal((await t.text("/plainws", "preview")).body, "open");
+    const ws = (globalThis as any).__plainWs as FakeWS;
+    ws.emit("message");
+    ws.emit("message");
+    await tick(80);
+    await t.text("/kv", "preview");
+    await t.settle();
+    const u = usageOf(t.c, "objs");
+    assert.ok(u.do_ms >= 75, "busy while the socket is open: " + u.do_ms);
+    assert.equal(u.ws_messages, 2);
+    // The budget is reached; the object hears it with its next report
+    const inst = await t.c.facets.running.get("objs:preview").inst;
+    t.c.apps.usage.setCap(1);
+    t.c.apps.usage.add("objs", { rows_written: 2e6 });
+    await t.c.apps.usageStatus(true);
+    for (let i = 0; i < 100; i++) await inst.webSocketMessage({ close() {} }, "hi");
+    await tick(20);
+    assert.deepEqual(ws.closed, [1013, "This app's monthly budget is reached"]);
+  } finally {
+    (globalThis as any).WebSocket = Real;
+    t.c.cleanup();
+  }
+});
+
+await test("env.FILES: at most 100 operations per request in a stateless app, and per second in a Durable Object (a runaway loop stops there)", async () => {
+  const LOOP = `let n = 0; try { for (let i = 0; i < 150; i++) { await env.FILES.get("a"); n++; } } catch (e) { return new Response(n + ": " + e.message); } return new Response("all " + n);`;
+  const files = { get: async () => null, head: async () => null, put: async () => ({}), list: async () => ({ objects: [] }), delete: async () => {} };
+  for (const [kind, code] of [
+    ["stateless", `export default { async fetch(request, env) { ${LOOP} } };`],
+    ["object", `import { DurableObject } from "cloudflare:workers";\nexport class App extends DurableObject { async fetch(request) { const env = this.env; ${LOOP} } }`]
+  ] as const) {
+    const c = fakeCompany();
+    try {
+      c.workerEnv.FILES = {};
+      (c.hosts.exports as any).AppFiles = () => files;
+      c.write("apps/fl/index.js", code);
+      assert.ok(!(await c.apps.deploy({ name: "fl", goLive: true }, "acme")).error);
+      const run = async () => (await (await c.apps.serve("fl", "production", new Request("https://fl--acme.openpolsia.com/"))).response.text());
+      const first = await run();
+      assert.match(first, kind === "stateless" ? /^100: At most 100 file operations \(env\.FILES\) per request/ : /^100: At most 100 file operations \(env\.FILES\) per second in a Durable Object/, kind);
+      if (kind === "stateless") assert.match(await run(), /^100: /, "the next request has its own 100");
+      else {
+        assert.match(await run(), /^0: /, "the same second: none left");
+        await tick(1050);
+        assert.match(await run(), /^100: /, "the next second");
+      }
+    } finally {
+      c.cleanup();
+    }
   }
 });
 

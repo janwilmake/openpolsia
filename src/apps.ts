@@ -83,6 +83,8 @@ import {
   cleanAmounts,
   mirrorUsage,
   usageCost,
+  companySink,
+  CPU_CHARGE_MAX_MS,
   monthOf,
   usageBuffer,
   usd,
@@ -239,6 +241,10 @@ export const APP_DAILY_FETCHES = { free: 200, paid: 100_000 } as const;
 const USAGE_MIRROR_MS = 5 * 60_000;
 /** The budget as computed is reused this long between reports. */
 const USAGE_STATUS_MS = 15_000;
+/** Objects stopped at once when the budget is reached, and per invocation
+ *  (the rest goes on from the alarm). */
+const STOP_BATCH = 50;
+const STOP_PER_RUN = 500;
 
 /** Databases of apps' Durable Objects: APP_OBJECT_LIMITS (app-serve.ts). */
 export { APP_OBJECT_LIMITS } from "./app-serve";
@@ -426,7 +432,7 @@ export class AppGateway extends WorkerEntrypoint<Env, GatewayProps> {
       return new Response(`Blocked by OpenPolsia: the daily limit of ${APP_DAILY_FETCHES[tier].toLocaleString("en-US")} outgoing requests is reached.`, { status: 429 });
     }
     // Metered for the company's monthly budget (usage.ts), in batches to D1
-    usageBuffer.add(this.env.DB, props.companyId, String(props.app || ""), "fetches", 1, (p) => this.ctx?.waitUntil?.(p));
+    usageBuffer.add(companySink(this.env), props.companyId, String(props.app || ""), "fetches", 1, (p) => this.ctx?.waitUntil?.(p));
     let body: ArrayBuffer | undefined;
     if (request.method !== "GET" && request.method !== "HEAD") {
       if (Number(request.headers.get("content-length") || 0) > OUTBOUND_MAX_BODY) {
@@ -1051,11 +1057,11 @@ export class CompanyApps {
     this.usageCache = { at: now, tier, status };
     if (was !== status.reached) this.recordsChanged();
     try {
+      // Every new stop (also a second one in a month, after a raise)
+      // closes the objects; the emails go once a month each
+      if (this.usage.noteReached(status.month, status.reached)) this.stopObjects(true);
       if (status.warn && this.usage.claimAlert(status.month, "warn")) this.o.onBudget?.("warn", status);
-      if (status.reached && this.usage.claimAlert(status.month, "reached")) {
-        this.stopObjects();
-        this.o.onBudget?.("reached", status);
-      }
+      if (status.reached && this.usage.claimAlert(status.month, "reached")) this.o.onBudget?.("reached", status);
     } catch (e) {
       console.error("apps: budget alert failed", String(e).slice(0, 200));
     }
@@ -1105,28 +1111,67 @@ export class CompanyApps {
   }
 
   /** The budget was just reached: every object's facet stops (open
-   *  WebSockets close; checked on Cloudflare), in the background. New
-   *  requests get the budget page; alarms and crons wait. */
-  private stopObjects() {
-    if (!this.o.env.APP_HOST) return;
-    // The most recently busy ones (by their size reports); the others stop
-    // when their own next report hears it
-    const objects = [...this.sql.exec("SELECT o.app, o.env, o.cls, o.name, a.facet_key FROM app_object o JOIN app a ON a.name = o.app ORDER BY o.updated_at DESC LIMIT 200")] as any[];
-    if (!objects.length) return;
+   *  WebSockets close, with or without hibernation; checked on
+   *  Cloudflare), in the background, STOP_BATCH at a time; what is left
+   *  after STOP_PER_RUN goes on from the company DO's alarm a second later
+   *  (stop_cursor). New requests get the budget page; alarms and crons
+   *  wait. An AppHost also stops its facet when its own next report hears
+   *  of it. */
+  stopObjects(start = false): Promise<void> {
+    if (!this.o.env.APP_HOST) return Promise.resolve();
+    if (this.stopping) return this.stopping;
+    this.usage.ensure();
+    const set = (v: string) => this.sql.exec("INSERT INTO usage_setting (k, v) VALUES ('stop_cursor', ?) ON CONFLICT(k) DO UPDATE SET v = excluded.v", v);
+    if (start) set("0");
+    const row = [...this.sql.exec("SELECT v FROM usage_setting WHERE k = 'stop_cursor'")][0] as { v: string } | undefined;
+    if (!row || row.v === "") return Promise.resolve();
+    let after = Number(row.v) || 0;
     const p = (async () => {
       const companyId = await this.o.companyId();
-      await Promise.all(
-        objects.map((o) =>
-          hostStub(this.o.env, { companyId, key: o.facet_key || o.app, env: o.env }, o.cls, o.name)
-            .abortApp("This app's monthly budget is reached.")
-            .catch(() => {})
-        )
-      );
-    })();
+      let done = 0;
+      for (;;) {
+        const objects = [...this.sql.exec(
+          "SELECT o.rowid AS rid, o.app, o.env, o.cls, o.name, a.facet_key FROM app_object o JOIN app a ON a.name = o.app WHERE o.rowid > ? ORDER BY o.rowid LIMIT ?",
+          after,
+          STOP_BATCH
+        )] as any[];
+        if (!objects.length) {
+          set("");
+          return;
+        }
+        if (done >= STOP_PER_RUN) {
+          // The rest from the alarm (a fresh invocation, fresh subrequests)
+          const storage = (this.o.state as any)?.storage;
+          if (storage?.setAlarm) {
+            const at = Date.now() + 1000;
+            const cur = await storage.getAlarm();
+            if (cur === null || cur === undefined || cur > at) await storage.setAlarm(at);
+          }
+          return;
+        }
+        await Promise.all(
+          objects.map((o) =>
+            hostStub(this.o.env, { companyId, key: o.facet_key || o.app, env: o.env }, o.cls, o.name)
+              .abortApp("This app's monthly budget is reached.")
+              .catch(() => {})
+          )
+        );
+        after = Number(objects[objects.length - 1].rid);
+        set(String(after));
+        done += objects.length;
+      }
+    })()
+      .catch((e) => console.error("apps: objects not stopped", String(e).slice(0, 200)))
+      .finally(() => {
+        this.stopping = null;
+      });
+    this.stopping = p;
     try {
       this.o.state.waitUntil?.(p);
     } catch {}
+    return p;
   }
+  private stopping: Promise<void> | null = null;
 
   /** Usage to D1 and back (mirrorUsage), at most every USAGE_MIRROR_MS
    *  unless `now` (the alarm, the admin API). */
@@ -2893,9 +2938,9 @@ Current apps:${lines ? "\n" + lines : " (none yet: the website appears here afte
   async edgeReport(r: EdgeReport): Promise<ReportAnswer> {
     const tier = await this.tier();
     // A report sent again (its sender didn't hear back) is counted once
-    if (this.usage.seen(r?.id)) {
+    if (this.usage.isSeen(r?.id)) {
       const st = await this.usageStatus();
-      return { overLimit: dailyCount(this.sql, "app_request") >= APP_DAILY_REQUESTS[tier], ...(st.reached ? { budget: st.resetsAt } : {}) };
+      return { overLimit: dailyCount(this.sql, "app_request") >= APP_DAILY_REQUESTS[tier], ...this.budgetAnswer(st) };
     }
     const metered = Array.isArray(r?.usage) ? r.usage.slice(0, 200) : [];
     let extra = 0;
@@ -2907,6 +2952,9 @@ Current apps:${lines ? "\n" + lines : " (none yet: the website appears here afte
     }
     const k = Math.min(Math.max(Math.floor(Number(r?.requests) || 0), 0), 1_000_000);
     const n = k ? addDailyCount(this.sql, "app_request", k) : dailyCount(this.sql, "app_request");
+    // Its id is kept in the same synchronous step as its counts (written
+    // together): a resend after this is dropped, one before this counts
+    this.usage.markSeen(r?.id);
     const envOf = (e: unknown): AppEnv | null => (e === "preview" || e === "production" ? e : null);
     for (const g of (Array.isArray(r?.logs) ? r.logs : []).slice(0, 100)) {
       const env = envOf(g?.env);
@@ -2940,7 +2988,13 @@ Current apps:${lines ? "\n" + lines : " (none yet: the website appears here afte
     const crosses = !!c && extra > 0 && (projected >= USAGE_CAPS.warnAt !== c.warn || projected >= 1 !== c.reached);
     const st = await this.usageStatus(crosses ? true : metered.length > 0 ? "report" : false);
     this.mirrorLater();
-    return { overLimit: n >= APP_DAILY_REQUESTS[tier], ...(st.reached ? { budget: st.resetsAt } : {}) };
+    return { overLimit: n >= APP_DAILY_REQUESTS[tier], ...this.budgetAnswer(st) };
+  }
+
+  /** The budget part of a report's answer: reached (until when) and which
+   *  stop it is (an AppHost closes its facet once per stop). */
+  private budgetAnswer(st: UsageStatus): Pick<ReportAnswer, "budget" | "stop"> {
+    return st.reached ? { budget: st.resetsAt, stop: this.usage.stopState().stops } : {};
   }
 
   /** /app-serve: a visit the worker resolved to (app, env) and forwarded:
@@ -3140,7 +3194,7 @@ Current apps:${lines ? "\n" + lines : " (none yet: the website appears here afte
     });
     // Metered (usage.ts): the request, and a stateless worker's run by its
     // wall time (an upper bound of its CPU); a class App's on its AppHost
-    this.usage.add(name, { requests: 1, cpu_ms: ran ? Math.min(Math.max(Date.now() - started, 1), APP_LIMITS.cpuMs) : EDGE_CPU_MS });
+    this.usage.add(name, { requests: 1, cpu_ms: ran ? Math.min(Math.max(Date.now() - started, 1), CPU_CHARGE_MAX_MS) : EDGE_CPU_MS });
     await this.recordLogs(name, env, out.lines, opts.logs);
     if (out.exception) {
       // The app's own text: it may hold a secret from its env
@@ -3432,6 +3486,7 @@ Current apps:${lines ? "\n" + lines : " (none yet: the website appears here afte
     const a = this.app(String(input.app || ""));
     if (!a) return { error: `No app named "${input.app}".` };
     if (a.disabled_at) return { error: `${a.name} was turned off by OpenPolsia.` };
+    if ((await this.usageStatus()).reached) return { error: "The company's monthly budget for apps is reached: scripts wait until next month, or until the founder raises the budget on the dashboard." };
     const p = scriptPath(input.script, a.folder);
     if ("error" in p) return p;
     const title = `${a.folder}/${p.path}`;
@@ -4143,6 +4198,9 @@ Current apps:${lines ? "\n" + lines : " (none yet: the website appears here afte
       const timedOut = new Promise<null>((resolve) => (timer = setTimeout(() => resolve(null), this.cronTimeoutMs)));
       let data = await Promise.race([settled, timedOut]);
       clearTimeout(timer);
+      // Metered (usage.ts): a stateless app's run (a class App's is metered
+      // on its AppHost)
+      if (!v.has_app_class) this.usage.add(a.name, { requests: 1, cpu_ms: Math.min(Math.max(Date.now() - started, 1), CPU_CHARGE_MAX_MS) });
       if (!data) {
         if (v.has_app_class) {
           // A database facet is aborted (its next request starts it again)

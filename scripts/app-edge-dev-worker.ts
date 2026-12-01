@@ -12,7 +12,8 @@
 //   curl -s http://localhost:8798/__move | jq     (a database moved)
 //   curl -s http://localhost:8798/__budget | jq   (the monthly budget stops and resumes apps)
 //   curl -s http://localhost:8798/__usage | jq    (what was metered this month)
-//   WebSockets: ws://localhost:8798/ws?app=notes (App "main"),
+//   WebSockets: ws://localhost:8798/ws?app=notes (App "main"; /wsplain
+//   without hibernation),
 //   ws://localhost:8798/room/r1?app=notes (a Room through env.OBJECTS)
 import { DurableObject } from "cloudflare:workers";
 import { CompanyApps, ensureAppTables } from "../src/apps";
@@ -99,6 +100,13 @@ export class App extends DurableObject {
     if (u.pathname === "/ws") {
       const pair = new WebSocketPair();
       this.ctx.acceptWebSocket(pair[1]);
+      return new Response(null, { status: 101, webSocket: pair[0] });
+    }
+    // Without hibernation: the object stays busy while it is open (metered)
+    if (u.pathname === "/wsplain") {
+      const pair = new WebSocketPair();
+      pair[1].accept();
+      pair[1].addEventListener("message", (e) => pair[1].send("plain got " + e.data));
       return new Response(null, { status: 101, webSocket: pair[0] });
     }
     if (u.pathname === "/alarm") { await this.ctx.storage.setAlarm(Date.now() + 1500); return Response.json({ alarm: await this.ctx.storage.getAlarm() }); }

@@ -165,6 +165,10 @@ export interface HostSpec extends HostRef {
   /** "full": the company's objects are over their total (only deleting
    *  works); the AppHost adds "ro" for objects that are read-only */
   mode?: "" | "full";
+  /** The caller's record says the monthly budget isn't reached (the edge,
+   *  serving a visitor): an AppHost that still remembers it as reached
+   *  serves again at once (a raise lifts the stop within the record check) */
+  open?: boolean;
 }
 
 export const HOST_SPEC_HEADER = "x-openpolsia-host";
@@ -281,6 +285,9 @@ export interface EdgeReport {
 export interface ReportAnswer {
   overLimit: boolean;
   budget?: string;
+  /** Which stop of the budget this is (a raise and a second stop in one
+   *  month is another): an AppHost closes its facet once per stop */
+  stop?: number;
 }
 
 // ---------- Pages and headers ----------
