@@ -247,6 +247,8 @@ export const APP_DAILY_FETCHES = { free: 200, paid: 100_000 } as const;
 const USAGE_MIRROR_MS = 5 * 60_000;
 /** D1's last successful reconciliation is read at most this often. */
 const RECONCILED_CHECK_MS = 10 * 60_000;
+/** ... and again after this when D1 couldn't be asked. */
+const RECONCILED_RETRY_MS = 60_000;
 /** The budget as computed is reused this long between reports. */
 const USAGE_STATUS_MS = 15_000;
 /** Objects of a company busy at once (a request, call or alarm in the
@@ -1110,7 +1112,10 @@ export class CompanyApps {
   private async refreshReconciled(force = false) {
     if (this.o.env.RECONCILE_OK !== "true") return;
     if (!force && Date.now() - this.reconciled.checked < RECONCILED_CHECK_MS) return;
-    this.reconciled = { at: await lastReconciledAt(this.o.env.DB as D1Database | undefined), checked: Date.now() };
+    const at = await lastReconciledAt(this.o.env.DB as D1Database | undefined);
+    // D1 couldn't be asked: keep what was known, ask again in a minute
+    if (at === null) this.reconciled = { at: this.reconciled.at, checked: Date.now() - RECONCILED_CHECK_MS + RECONCILED_RETRY_MS };
+    else this.reconciled = { at, checked: Date.now() };
   }
 
   /** Whether the budget may be raised above the plan's default

@@ -81,6 +81,12 @@ export const RECONCILE = {
   maxPages: 40,
   /** Company DOs asked at once */
   concurrency: 8,
+  /** A run still counts as successful (ok = 1) when at most this many
+   *  companies, or this share of them, couldn't be told (named in the run's
+   *  details): one company DO that always fails must not keep every raised
+   *  budget at $20 and every run redoing 31 days. More is partial (ok = 2). */
+  failTolerance: 2,
+  failToleranceShare: 0.02,
   /** Complete days each run redoes (late data), besides today */
   redoDays: 3,
   /** Days per run at most: Cloudflare answers ranges up to 32 days and
@@ -384,6 +390,8 @@ export interface ReconcileResult {
   objects?: number;
   companies?: number;
   failed?: number;
+  /** The companies that couldn't be told (at most 50 named) */
+  failedCompanies?: string[];
   flagged?: { companyId: string; month: string; ours: number; cloud: number }[];
   unmapped?: { objects: number; usd: number; amounts: Record<string, number> };
   sampleInterval?: number;
@@ -488,6 +496,7 @@ export async function reconcileUsage(env: Env, o: ReconcileOptions = {}): Promis
     const sink = o.sink ?? ((cid: string) => env.COMPANY_DO.get(env.COMPANY_DO.idFromName(cid)) as unknown as CloudSink);
     const at = new Date(now).toISOString();
     let failed = 0;
+    const failedIds: string[] = [];
     const drift: D1PreparedStatement[] = [];
     for (const part of chunks(companies, RECONCILE.concurrency)) {
       await Promise.all(
@@ -498,6 +507,7 @@ export async function reconcileUsage(env: Env, o: ReconcileOptions = {}): Promis
             answer = await sink(cid).appUsageCloud({ settled: settledDays.map((day) => ({ day, m: perDay.get(day) || {} })), days });
           } catch (e) {
             failed++;
+            failedIds.push(cid);
             console.error("reconcile: company not told", cid, String(e).slice(0, 200));
             return;
           }
@@ -535,9 +545,11 @@ export async function reconcileUsage(env: Env, o: ReconcileOptions = {}): Promis
       for (const r of sums.results ?? []) if (isFlagged(Number(r.ours) || 0, Number(r.cloud) || 0)) flagged.push({ companyId: r.company_id, month, ours: Number(r.ours) || 0, cloud: Number(r.cloud) || 0 });
     }
 
+    const tolerated = failed <= Math.max(RECONCILE.failTolerance, Math.floor(companies.length * RECONCILE.failToleranceShare));
     result = {
-      ok: failed === 0,
-      ...(failed ? { partial: true, error: `${failed} of ${companies.length} companies couldn't be told; they keep their earlier numbers.` } : {}),
+      ok: tolerated,
+      ...(failed ? { error: `${failed} of ${companies.length} companies couldn't be told; they keep their earlier numbers.`, failedCompanies: failedIds.slice(0, 50) } : {}),
+      ...(failed && !tolerated ? { partial: true } : {}),
       id,
       from,
       settledThrough: settled,

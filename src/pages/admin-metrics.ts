@@ -75,7 +75,7 @@ function reconcileSection(r: Awaited<ReturnType<typeof reconcileReport>> | null,
   const runs = r.runs
     .map(
       (x: any) =>
-        `<tr><td>${esc(String(x.started_at).slice(0, 16).replace("T", " "))}</td><td>${esc(x.trigger)}</td><td>${x.ok ? "ok" : `<span style="color:#b00020">${x.partial ? "partial: " : ""}${esc(String(x.error || "failed").slice(0, 160))}</span>`}</td><td>${esc(x.settled_through || "")}</td><td>${x.companies ?? 0}</td><td>${x.flagged ?? 0}</td><td>${x.details?.sampleInterval > 1 ? `1 in ${num(x.details.sampleInterval)}` : "no"}</td></tr>`
+        `<tr><td>${esc(String(x.started_at).slice(0, 16).replace("T", " "))}</td><td>${esc(x.trigger)}</td><td>${x.ok ? (x.error ? `ok <small>(${esc(String(x.error).slice(0, 120))} ${esc((x.details?.failedCompanies || []).slice(0, 5).join(", "))})</small>` : "ok") : `<span style="color:#b00020">${x.partial ? "partial: " : ""}${esc(String(x.error || "failed").slice(0, 160))}</span>`}</td><td>${esc(x.settled_through || "")}</td><td>${x.companies ?? 0}</td><td>${x.flagged ?? 0}</td><td>${x.details?.sampleInterval > 1 ? `1 in ${num(x.details.sampleInterval)}` : "no"}</td></tr>`
     )
     .join("");
   const companies = r.perCompany

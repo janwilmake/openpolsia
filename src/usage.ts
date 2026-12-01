@@ -146,15 +146,19 @@ export function cloudEnforced(env: { RECONCILE_ENFORCE?: string }): boolean {
   return env.RECONCILE_ENFORCE === "true";
 }
 
-/** When the last successful reconciliation finished (ms; 0: none, or no
- *  table yet). Partial runs (ok = 2) and failed ones don't count. */
-export async function lastReconciledAt(db: D1Database | undefined): Promise<number> {
+/** When the last successful reconciliation finished (ms; 0: none).
+ *  Partial runs (ok = 2) and failed ones don't count. null: D1 couldn't be
+ *  asked (the caller keeps what it knew: a brief D1 error must not drop
+ *  raised budgets). */
+export async function lastReconciledAt(db: D1Database | undefined): Promise<number | null> {
   if (!db) return 0;
-  const row = await db
-    .prepare("SELECT MAX(finished_at) AS at FROM usage_reconcile_run WHERE ok = 1")
-    .first<{ at: string | null }>()
-    .catch(() => null);
-  return (row?.at && Date.parse(row.at)) || 0;
+  try {
+    const row = await db.prepare("SELECT MAX(finished_at) AS at FROM usage_reconcile_run WHERE ok = 1").first<{ at: string | null }>();
+    return (row?.at && Date.parse(row.at)) || 0;
+  } catch (e) {
+    console.error("usage: last reconciliation not read", String(e).slice(0, 200));
+    return null;
+  }
 }
 
 /** The calendar month (UTC) of a time: "2026-12". */
@@ -272,6 +276,16 @@ export class CompanyUsage {
 
   ensure() {
     if (this.ready) return;
+    // usage_day was briefly (day, metric, amount) during development; the
+    // layout is (day, m JSON): an older table is made again (it only feeds
+    // the comparison with Cloudflare; day_since and Cloudflare's days start
+    // over with it, or they would be compared with nothing)
+    const dayCols = ([...this.sql.exec("PRAGMA table_info(usage_day)")] as { name: string }[]).map((c) => c.name);
+    if (dayCols.length && !dayCols.includes("m")) {
+      this.sql.exec("DROP TABLE usage_day");
+      this.sql.exec("DROP TABLE IF EXISTS usage_cloud");
+      this.sql.exec("DELETE FROM usage_setting WHERE k = 'day_since'");
+    }
     this.sql.exec(USAGE_TABLES_SQL);
     this.ready = true;
     // Once: budgets founders lowered on the dashboard (PR #77) are cleared,

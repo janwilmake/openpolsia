@@ -88,7 +88,7 @@ import {
 } from "./app-serve";
 import { DB_BYTES_HEADER, USAGE_HEADER, OP_HEADER, LOG_HEADER, EXC_HEADER, SIGNUP_HEADER, OBJECT_HEADER, OBJECT_TARGET_HEADER, OBJECT_MODE_HEADER } from "./app-runtime";
 import { parseLogHeader } from "./app-logs";
-import { budgetReachedPage } from "./usage";
+import { budgetReachedPage, usageCost, type UsageAmounts } from "./usage";
 
 declare module "./types" {
   interface Env {
@@ -117,6 +117,14 @@ export const HOST_LIMITS = {
    *  can't hibernate or be evicted), so no timer outlives a request by more
    *  than this: before, every visit kept its object billed ~10 s. */
   idleFlushGapMs: 2_000,
+  /** Idle again less than usageFlushMs after the last report, with no log
+   *  lines and less than this much usage waiting (USD, all kept so far
+   *  included): it waits in the object's own SQLite (one row write, cheaper
+   *  than a report: an RPC plus the company DO's writes) and goes with the
+   *  next report. So a busy-then-idle object reports about every 10 s, not
+   *  every 2 s, without a timer. An object that never gets another call
+   *  keeps it, at most this much. */
+  keepUsd: 0.0001,
   /** An alarm that can't run now (app off, no plan) comes back after this */
   alarmRetryMs: 60 * 60_000,
   /** Reports the company DO didn't take are sent again (same id, counted
@@ -247,6 +255,10 @@ function crash(e: unknown): Response {
   return res;
 }
 
+/** Usage kept until the next report (HOST_LIMITS.keepUsd), with the
+ *  spec it belongs to. */
+const PENDING_SQL = `CREATE TABLE IF NOT EXISTS host_pending (id INTEGER PRIMARY KEY CHECK (id = 1), spec TEXT NOT NULL, m TEXT NOT NULL)`;
+
 const IDENTITY_SQL = `CREATE TABLE IF NOT EXISTS host_identity (
   id INTEGER PRIMARY KEY CHECK (id = 1),
   company_id TEXT NOT NULL,
@@ -274,6 +286,8 @@ export class AppHost extends DurableObject<Env> {
   private pendingLines: { spec: HostSpec; lines: CapturedLog[]; errors: string[] } | null = null;
   private logTimer: ReturnType<typeof setTimeout> | null = null;
   private lastFlushAt = 0;
+  /** Usage kept in host_pending (null: not read yet in this instance) */
+  private kept: { spec: HostSpec; m: Record<string, number> } | null | undefined = undefined;
   // Metering (usage.ts): calls into this object, and the time it was busy
   // with at least one (Cloudflare bills Durable Object duration that way)
   private active = 0;
@@ -297,6 +311,7 @@ export class AppHost extends DurableObject<Env> {
     this.bindings = env;
     const sql = this.host.storage.sql;
     sql.exec(IDENTITY_SQL);
+    sql.exec(PENDING_SQL);
     try {
       sql.exec("SELECT mapped_at FROM host_identity LIMIT 1").toArray?.();
     } catch {
@@ -697,10 +712,43 @@ export class AppHost extends DurableObject<Env> {
       if (!this.logTimer) this.logTimer = setTimeout(() => this.flushLines(), busyMs);
       return;
     }
-    const wait = this.lastFlushAt + HOST_LIMITS.idleFlushGapMs - Date.now();
+    const since = Date.now() - this.lastFlushAt;
+    if (!this.pendingLines && since < HOST_LIMITS.usageFlushMs && this.keepable()) return this.keepUsage();
+    const wait = HOST_LIMITS.idleFlushGapMs - since;
     if (wait <= 0) return this.flushLines();
     if (this.logTimer) clearTimeout(this.logTimer);
     this.logTimer = setTimeout(() => this.flushLines(), wait);
+  }
+
+  /** What was kept (host_pending), read once per instance. */
+  private keptUsage(): { spec: HostSpec; m: Record<string, number> } | null {
+    if (this.kept !== undefined) return this.kept;
+    const row = [...this.host.storage.sql.exec("SELECT spec, m FROM host_pending WHERE id = 1")][0] as { spec: string; m: string } | undefined;
+    try {
+      this.kept = row ? { spec: JSON.parse(row.spec), m: JSON.parse(row.m) || {} } : null;
+    } catch {
+      this.kept = null;
+    }
+    return this.kept;
+  }
+
+  /** The usage waiting, with what was kept, is small enough to keep. */
+  private keepable(): boolean {
+    if (!this.usageSpec || !Object.keys(this.usage).length) return false;
+    const all: Record<string, number> = { ...(this.keptUsage()?.m || {}) };
+    for (const [k, v] of Object.entries(this.usage)) all[k] = (all[k] || 0) + v;
+    return usageCost(all as UsageAmounts).total < HOST_LIMITS.keepUsd;
+  }
+
+  /** Keep the waiting usage in host_pending until the next report. */
+  private keepUsage() {
+    if (this.logTimer) clearTimeout(this.logTimer);
+    this.logTimer = null;
+    const m: Record<string, number> = { ...(this.keptUsage()?.m || {}) };
+    for (const [k, v] of Object.entries(this.usage)) m[k] = (m[k] || 0) + v;
+    this.kept = { spec: this.usageSpec!, m };
+    this.usage = {};
+    this.host.storage.sql.exec("INSERT OR REPLACE INTO host_pending (id, spec, m) VALUES (1, ?, ?)", JSON.stringify(this.kept.spec), JSON.stringify(m));
   }
 
   // ----- Metering (usage.ts) -----
@@ -791,7 +839,14 @@ export class AppHost extends DurableObject<Env> {
     this.pendingLines = null;
     const usage = this.usage;
     this.usage = {};
-    const spec = p?.spec || this.usageSpec;
+    // What was kept goes with this report
+    const kept = this.keptUsage();
+    if (kept) {
+      for (const [k, v] of Object.entries(kept.m)) if (Number(v) > 0) usage[k] = (usage[k] || 0) + Number(v);
+      this.host.storage.sql.exec("DELETE FROM host_pending");
+      this.kept = null;
+    }
+    const spec = p?.spec || this.usageSpec || kept?.spec;
     if (spec && (p || Object.keys(usage).length)) {
       this.unsent.push({
         requests: 0,

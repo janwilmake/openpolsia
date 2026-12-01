@@ -403,6 +403,44 @@ await test("raising (the admin API, CompanyDO.appSetBudget; founders have no fie
   }
 });
 
+await test("raising: a D1 error doesn't drop a raised budget (the last known run is kept, asked again a minute later)", async () => {
+  const c = fakeCompany();
+  try {
+    const { d1, db } = fakeD1();
+    c.workerEnv.DB = d1;
+    c.workerEnv.RECONCILE_OK = "true";
+    c.write("apps/shop/index.js", "export default { async fetch() { return new Response('hi') } }");
+    assert.ok(!(await c.apps.deploy({ name: "shop", goLive: true }, "acme")).error);
+    db.prepare("INSERT INTO usage_reconcile_run (id, trigger, started_at, finished_at, ok) VALUES ('new', 'cron', ?, ?, 1)").run(new Date().toISOString(), new Date().toISOString());
+    assert.ok(!("error" in (await c.apps.setBudget(100))));
+    const broken = { prepare: () => { throw new Error("D1 is down"); } } as unknown as D1Database;
+    assert.equal(await lastReconciledAt(broken), null, "an error, not 'never'");
+    c.workerEnv.DB = broken;
+    const s = await c.apps.usageStatus(true);
+    assert.equal(s.cap, 100, "kept");
+    assert.equal(s.capMax, 500);
+    c.workerEnv.DB = d1;
+  } finally {
+    c.cleanup();
+  }
+});
+
+await test("days: a usage_day table of the old layout (day, metric, amount) is made again, with Cloudflare's days and day_since", () => {
+  const db = new DatabaseSync(":memory:");
+  db.exec("CREATE TABLE usage_day (day TEXT NOT NULL, metric TEXT NOT NULL, amount REAL NOT NULL DEFAULT 0, PRIMARY KEY (day, metric))");
+  db.exec("INSERT INTO usage_day VALUES ('2026-12-01', 'requests', 5)");
+  db.exec("CREATE TABLE usage_cloud (day TEXT NOT NULL, metric TEXT NOT NULL, amount REAL NOT NULL DEFAULT 0, PRIMARY KEY (day, metric))");
+  db.exec("INSERT INTO usage_cloud VALUES ('2026-12-02', 'rows_written', 9000000)");
+  db.exec("CREATE TABLE usage_setting (k TEXT PRIMARY KEY, v TEXT NOT NULL)");
+  db.exec("INSERT INTO usage_setting VALUES ('day_since', '2026-12-01'), ('cap_v2', '1')");
+  const u = new CompanyUsage(sqlShim(db));
+  u.add("shop", { requests: 2 }, at("2026-12-03T10:00:00Z"));
+  assert.deepEqual(u.days(["2026-12-03"])[0].m, { requests: 2 });
+  assert.equal(u.daySinceDay(), "2026-12-03", "starts over");
+  assert.equal(u.cloudOf("2026-12", {}), null, "Cloudflare's old days are gone");
+  assert.equal(new CompanyUsage(sqlShim(db)).days(["2026-12-03"])[0].m.requests, 2, "the new layout is kept");
+});
+
 // ---------- The run, against a fake GraphQL server ----------
 
 const C1 = "c1";
@@ -428,7 +466,7 @@ function scenario() {
   return objects;
 }
 
-async function runSetup(opts: { cap?: number; enforce?: boolean; failFor?: string } = {}) {
+async function runSetup(opts: { cap?: number; enforce?: boolean; failFor?: string[] } = {}) {
   const { d1, db } = fakeD1();
   db.prepare("INSERT INTO company (id, name) VALUES (?, ?)").run(C1, "Acme");
   db.prepare("INSERT INTO app_host_object (object_id, company_id, app, app_key, env, cls, name, created_at) VALUES ('aa01', ?, 'shop', 'shop', 'production', 'App', 'main', 'x')").run(C1);
@@ -448,14 +486,15 @@ async function runSetup(opts: { cap?: number; enforce?: boolean; failFor?: strin
   c.apps.usage.add("shop", { rows_written: 1e6, do_requests: 1000, do_ms: 500, rows_read: 100 }, at("2026-12-05T10:00:00Z"));
   if (opts.cap) c.apps.usage.setCap(opts.cap);
   const asked: Record<string, any[]> = {};
+  const failing = new Set(opts.failFor || []);
   const sink = (cid: string) => ({
     appUsageCloud: async (input: any) => {
       (asked[cid] ||= []).push(JSON.parse(JSON.stringify(input)));
-      if (cid === opts.failFor) throw new Error("DO unreachable");
+      if (failing.has(cid)) throw new Error("DO unreachable");
       return cid === C1 ? c.apps.usageCloud(input) : cid === "c3" ? { since: "2026-12-04", ours: input.days.map((day: string) => ({ day, m: day === "2026-12-08" ? { rows_written: 10 } : {} })), status: { cost: 0, ourCost: 0, cloudCost: null, cap: 20, reached: false } } : null;
     }
   });
-  return { d1, db, c, told, asked, sink };
+  return { d1, db, c, told, asked, sink, failing };
 }
 
 await test("run: Cloudflare's numbers per object and day (pages keyed on objectId, WebSocket events apart), tied to companies by app_host_object or the name; drift per company and day in D1; complete days to the company DO, later ones a signal; flags", async () => {
@@ -607,21 +646,40 @@ await test("run: GraphQL errors or no setup record a failed run and tell no comp
   }
 });
 
-await test("run: a company that can't be told makes the run partial (ok = 2): recorded, shown, not a recent reconciliation", async () => {
+await test("run: a few companies that can't be told (at most 2, or 2%) are named and the run still counts; more make it partial (ok = 2): recorded, shown, not a recent reconciliation", async () => {
   const gqlServer = await fakeGraphQL({ objects: scenario(), ns: "ns-apphost" });
-  const t = await runSetup({ failFor: "c3" });
+  const t = await runSetup({ failFor: ["c3"] });
   try {
-    const r = await atTime(NOW, () => reconcileUsage({ DB: t.d1, CF_ACCOUNT_ID: "acct" } as any, { gql: graphql("test-token", { endpoint: gqlServer.endpoint }), sink: t.sink, now: NOW, pageSize: 4 }));
-    assert.equal(r.ok, false);
-    assert.equal(r.partial, true);
+    const go = (now = NOW) => atTime(now, () => reconcileUsage({ DB: t.d1, CF_ACCOUNT_ID: "acct" } as any, { gql: graphql("test-token", { endpoint: gqlServer.endpoint }), sink: t.sink, now, pageSize: 4 }));
+    // One company DO that always fails: named, the run still counts
+    const r = await go();
+    assert.equal(r.ok, true, r.error);
+    assert.equal(r.partial, undefined);
     assert.equal(r.failed, 1);
+    assert.deepEqual(r.failedCompanies, ["c3"]);
     assert.match(String(r.error), /1 of 2 companies couldn't be told/);
+    const row = t.db.prepare("SELECT ok, details FROM usage_reconcile_run").get() as any;
+    assert.equal(row.ok, 1);
+    assert.deepEqual(JSON.parse(row.details).failedCompanies, ["c3"]);
+    assert.ok((await lastReconciledAt(t.d1))! > 0, "fresh: raised budgets hold");
+    // The next run doesn't redo 31 days because of it
+    const r2 = await go(NOW + 86400_000);
+    assert.equal(r2.from, "2026-12-07", "two days before the last successful run's last complete day, not the whole month");
+    // More than the tolerance: partial
+    for (const id of ["c4", "c5"]) t.db.prepare("INSERT INTO company_usage (company_id, month, app, metric, amount) VALUES (?, '2026-12', 'app', 'rows_written', 10)").run(id);
+    t.failing.add("c4");
+    t.failing.add("c5");
+    t.db.exec("DELETE FROM usage_reconcile_run");
+    const r3 = await go();
+    assert.equal(r3.ok, false);
+    assert.equal(r3.partial, true);
+    assert.deepEqual([...r3.failedCompanies!].sort(), ["c3", "c4", "c5"]);
     assert.equal((t.db.prepare("SELECT ok FROM usage_reconcile_run").get() as any).ok, 2);
     assert.equal(await lastReconciledAt(t.d1), 0, "not fresh: raising stays off");
     const report = await reconcileReport(t.d1, NOW);
     assert.equal(report!.runs[0].partial, true);
-    // c1 was told all the same
-    assert.equal((await atTime(NOW, () => t.c.apps.usageStatus(true))).cloudThrough, "2026-12-09");
+    // c1 was told all the same (through the 10th, from the run a day later)
+    assert.equal((await atTime(NOW, () => t.c.apps.usageStatus(true))).cloudThrough, "2026-12-10");
   } finally {
     t.c.cleanup();
     await gqlServer.close();
@@ -672,10 +730,29 @@ await test("AppHost: once idle it reports at once, with no timer left pending (a
     await new Promise((res) => setTimeout(res, 20));
     assert.equal(host.logTimer, null, "no pending timer after the request");
     assert.ok(requests() > before, "counted in the company DO without waiting");
-    // A second request within idleFlushGapMs: one short timer (at most 2 s), not 10 s
+    // A second request soon after: a little usage waits in the object's
+    // own SQLite (no timer, no report)
+    const afterFirst = requests();
     await c.apps.serve("shop", "production", new Request("https://shop--acme.openpolsia.com/"));
-    assert.ok(host.logTimer, "a short timer, the gap after the last report");
-    assert.ok(host.lastFlushAt > 0);
+    await new Promise((res) => setTimeout(res, 20));
+    assert.equal(host.logTimer, null, "no timer");
+    assert.equal(requests(), afterFirst, "not reported yet");
+    const pending = () => c.hosts.storages.get("c1:shop:production:App:main").sql.exec("SELECT m FROM host_pending").toArray() as any[];
+    assert.equal(JSON.parse(pending()[0].m).do_requests, 1, "kept");
+    // A new instance (the object was evicted) still finds it
+    host.kept = undefined;
+    // Once the last report is usageFlushMs old, the next idle reports both
+    host.lastFlushAt = Date.now() - 11_000;
+    await c.apps.serve("shop", "production", new Request("https://shop--acme.openpolsia.com/"));
+    await new Promise((res) => setTimeout(res, 20));
+    assert.equal(requests(), afterFirst + 2, "the kept one and this one");
+    assert.equal(pending().length, 0);
+    // More than a little: reported (after at most idleFlushGapMs), not kept
+    host.count({ ...host.usageSpec }, { rows_written: 1_000_000 });
+    assert.equal(pending().length, 0, "too much to keep");
+    assert.ok(host.logTimer, "a short timer: the last report was just now");
+    clearTimeout(host.logTimer);
+    host.logTimer = null;
   } finally {
     c.cleanup();
   }
