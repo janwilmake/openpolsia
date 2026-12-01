@@ -39,6 +39,10 @@ export interface Env {
   /** "true" turns on live payments for companies (live connected accounts,
    *  live keys, onboarding); anything else keeps them off */
   STRIPE_CONNECT_LIVE?: string;
+  /** From when (ISO time, the deploy) refunds get OpenPolsia's fee back by
+   *  themselves (stripe-connect.ts: feeReturnsFrom); unset: when migration
+   *  0035 ran */
+  FEE_RETURNS_FROM?: string;
   /** Comma-separated emails allowed to open /admin/metrics */
   ADMIN_EMAILS?: string;
   /** Cloudflare API token (Zone SSL and Certificates: Edit) for custom hostnames (see domains.ts) */

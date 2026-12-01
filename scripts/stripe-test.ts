@@ -7,7 +7,8 @@
 // webhook signatures both ways with the real stripe package; routing of
 // events to the right company and app (preview for test, production for
 // live), replays, retries; live payments off; the reserved "stripe" label;
-// the AI's $STRIPE_KEY in bash.
+// the AI's $STRIPE_KEY in bash; OpenPolsia's fee returned on refunds (through the
+// API, the webhook, charges read from Stripe, the admin route for past ones).
 // Stripe is faked (no network); Node's SQLite stands in for D1 and the
 // company DO; app code really runs (scripts/app-fakes.ts).
 // Run: npm run check:stripe (scripts/check-stripe.mjs bundles it).
@@ -59,6 +60,8 @@ import { normalizeCurlArgs } from "../src/bash-sandbox";
 import { stripeTools, stripeCardActions, paymentsPromptSection, describeHeld, STRIPE_LIVE_REQUEST_ACTION, STRIPE_ONBOARD_ACTION, STRIPE_BRANDING_ACTION, STRIPE_APP_RULE_ACTION } from "../src/stripe-tools";
 import { liveApprovalNeeded, liveApprovalReasons, approvalKind, appSignupReasons, LIVE_REFUND_CAP } from "../src/stripe-proxy";
 import { paymentsSummary, refreshStaleAccounts, revokeAppRules, allowAppKind, refuseAppKind, allowRefusedAppKind } from "../src/stripe-connect";
+import { feeShare, planFeeReturns, returnPastFees, returnRefundedFees, feeReturnsFrom, forgetFeeReturnsFrom } from "../src/stripe-connect";
+import { feeReturnWarningsHTML } from "../src/pages/admin-metrics";
 import { askApproval, liveModeText } from "../src/stripe-tools";
 import { paymentsHTML } from "../src/pages/payments-panel";
 import { webhookWarningsHTML } from "../src/pages/admin-metrics";
@@ -109,6 +112,7 @@ d1db.exec(readFileSync(join(ROOT, "migrations/0027_stripe_connect.sql"), "utf8")
 d1db.exec(readFileSync(join(ROOT, "migrations/0028_stripe_revenue.sql"), "utf8"));
 d1db.exec(readFileSync(join(ROOT, "migrations/0029_stripe_app_rules.sql"), "utf8"));
 d1db.exec(readFileSync(join(ROOT, "migrations/0032_stripe_webhook_problem.sql"), "utf8"));
+d1db.exec(readFileSync(join(ROOT, "migrations/0035_stripe_fee_refunded.sql"), "utf8"));
 d1db.prepare("INSERT INTO company (id, user_id, name, slug, created_at) VALUES ('c1', 'u1', 'Acme Shop', 'acme', '2026-01-01')").run();
 d1db.prepare("INSERT INTO company (id, user_id, name, slug, created_at) VALUES ('c2', 'u2', 'Beta Co', 'beta', '2026-01-01')").run();
 const DB = fakeD1(d1db);
@@ -229,6 +233,11 @@ function fakeStripe(c: StripeCall): Response {
   }
   if (c.method === "GET" && c.path === "/v1/account" && !c.headers["stripe-account"]) return Response.json({ id: "acct_PLATFORM123", object: "account" });
   if (c.method === "GET" && /^\/v1\/payment_intents\/pi_[a-z0-9_]+$/.test(c.path)) {
+    const feeCh = [...feeCharges.values()].find((x) => x.payment_intent === seg[1] && x._account === c.headers["stripe-account"]);
+    if (feeCh) {
+      const latest = c.query.getAll("expand[]").includes("latest_charge") ? pubOf(feeCh) : feeCh.id;
+      return Response.json({ id: seg[1], object: "payment_intent", amount: feeCh.amount, amount_received: feeCh.amount, currency: feeCh.currency, latest_charge: latest });
+    }
     // The currency is in the id here: pi_usd_1 is in dollars, pi_xts_1 in a currency without a cap
     const currency = seg[1].includes("usd") ? "usd" : seg[1].includes("xts") ? "xts" : "eur";
     const amount = seg[1].includes("big") ? 900_000 : 8000;
@@ -238,7 +247,11 @@ function fakeStripe(c: StripeCall): Response {
   if (c.method === "GET" && c.path === "/v1/checkout/sessions") return Response.json({ object: "list", data: checkoutSessions.filter((x) => x.account === c.headers["stripe-account"]).slice(-1).map((x) => x.session) });
   if (c.method === "GET" && c.path === "/v1/charges") {
     const mine = listedCharges.filter((x) => x.account === c.headers["stripe-account"] && x.mode === mode).map((x) => x.charge);
-    return Response.json({ object: "list", data: [{ id: "ch_latest", object: "charge", amount: 2500, amount_captured: 2500, amount_refunded: 0, refunded: false, currency: "eur", metadata: {} }, ...mine] });
+    const all = [{ id: "ch_latest", object: "charge", amount: 2500, amount_captured: 2500, amount_refunded: 0, refunded: false, currency: "eur", metadata: {} }, ...mine];
+    const after = c.query.get("starting_after");
+    const from = after ? all.findIndex((x) => x.id === after) + 1 : 0;
+    const limit = Number(c.query.get("limit") || 10);
+    return Response.json({ object: "list", data: all.slice(from, from + limit), has_more: from + limit < all.length });
   }
   if (c.method === "GET" && c.path === "/v1/invoices") return Response.json({ object: "list", data: [] });
   if (c.method === "POST" && c.path === "/v1/checkout/sessions") {
@@ -275,11 +288,115 @@ function fakeStripe(c: StripeCall): Response {
   if (c.path === "/v1/customers/cus_missing") {
     return Response.json({ error: { code: "resource_missing", param: "id", message: "No such customer: 'cus_missing'", type: "invalid_request_error" } }, { status: 404, headers: { "request-id": "req_missing" } });
   }
+  const fees = feeFake(c, mode, seg);
+  if (fees) return fees;
   return Response.json(
     { object: "echo", id: "obj_1", method: c.method, path: c.path, account: c.headers["stripe-account"] || null, mode, params: Object.fromEntries(c.body) },
     { headers: { "request-id": "req_123", ...(c.headers["idempotency-key"] ? { "idempotency-key": c.headers["idempotency-key"] } : {}), "set-cookie": "x=1" } }
   );
 }
+
+// Charges with an application fee, their refunds and OpenPolsia's fees (the
+// fee tests): a charge and its refunds on the connected account, the fee
+// on the platform (no Stripe-Account)
+const feeCharges = new Map<string, any>();
+const feeRefunds: any[] = [];
+const appFees = new Map<string, any>();
+const feeIdem = new Map<string, string>();
+/** Fee refunds answer this status while set (a Stripe failure); only for these fees when the set isn't empty */
+let feeRefundFail: number | null = null;
+const feeRefundFailFees = new Set<string>();
+/** Fee calls fail as if Stripe couldn't be reached */
+let feeNetworkDown = false;
+/** Runs once, right after the first read of this charge's refunds or fee (a
+ *  refund made between the two reads) */
+let betweenReads: { charge: string; run: () => void } | null = null;
+let nFeeRefund = 0;
+
+/** A refund on the account; through the API (byStripe) Stripe returns its
+ *  share of the fee (now, or later with stripeLate) and it carries the marker */
+function makeRefund(ch: any, amount: number, opts: { byStripe?: boolean; stripeLate?: boolean; created?: number; id?: string } = {}) {
+  const r: any = {
+    id: opts.id || `re_${ch.id}_${feeRefunds.length + 1}`,
+    object: "refund",
+    amount,
+    charge: ch.id,
+    currency: ch.currency,
+    status: "succeeded",
+    created: opts.created ?? Math.floor(Date.now() / 1000),
+    metadata: opts.byStripe ? { openpolsia_fee: "stripe" } : {},
+    _account: ch._account
+  };
+  feeRefunds.push(r);
+  ch.amount_refunded += amount;
+  ch.refunded = ch.amount_refunded >= ch.amount_captured;
+  if (opts.byStripe && !opts.stripeLate) stripeReturnsFee(ch, amount);
+  return r;
+}
+function stripeReturnsFee(ch: any, amount: number) {
+  const fee = appFees.get(ch.application_fee);
+  if (fee) fee.amount_refunded = Math.min(fee.amount, fee.amount_refunded + Math.round((fee.amount * amount) / ch.amount_captured));
+}
+const metadataOf = (body: URLSearchParams) => Object.fromEntries([...body].filter(([k]) => k.startsWith("metadata[")).map(([k, v]) => [k.slice(9, -1), v]));
+
+function feeFake(c: StripeCall, mode: string, seg: string[]): Response | null {
+  const acct = c.headers["stripe-account"];
+  const err = (status: number, message: string, type = "invalid_request_error") => Response.json({ error: { type, message } }, { status });
+  const between = (charge: string, res: Response) => {
+    if (betweenReads?.charge === charge) {
+      const b = betweenReads;
+      betweenReads = null;
+      b.run();
+    }
+    return res;
+  };
+  if (seg[0] === "charges" && seg.length === 2 && c.method === "GET" && feeCharges.has(seg[1])) {
+    const ch = feeCharges.get(seg[1]);
+    return ch._account === acct ? Response.json(pubOf(ch)) : err(404, "No such charge");
+  }
+  if (c.path === "/v1/refunds" && c.method === "GET" && feeCharges.has(c.query.get("charge") || "")) {
+    const charge = c.query.get("charge")!;
+    return between(charge, Response.json({ object: "list", data: feeRefunds.filter((r) => r.charge === charge && r._account === acct).map(pubOf).reverse(), has_more: false }));
+  }
+  const refundedCharge = c.body.get("charge") || [...feeCharges.values()].find((x) => x.payment_intent && x.payment_intent === c.body.get("payment_intent"))?.id || "";
+  if (c.path === "/v1/refunds" && c.method === "POST" && feeCharges.has(refundedCharge)) {
+    const ch = feeCharges.get(refundedCharge);
+    const amount = Number(c.body.get("amount") || ch.amount_captured - ch.amount_refunded);
+    const r = makeRefund(ch, amount, { id: `re_api${feeRefunds.length + 1}` });
+    r.metadata = metadataOf(c.body);
+    if (c.body.get("refund_application_fee") === "true") stripeReturnsFee(ch, amount);
+    return Response.json(pubOf(r));
+  }
+  if (seg[0] !== "application_fees") return null;
+  if (acct) return err(400, "Application fees are the platform's");
+  if (c.method === "GET" && seg.length === 1) {
+    return Response.json({ object: "list", data: [...appFees.values()].filter((f) => f._mode === mode && f.charge === c.query.get("charge")).map(pubOf), has_more: false });
+  }
+  const fee = appFees.get(seg[1]);
+  if (!fee || fee._mode !== mode) return err(404, "No such application fee");
+  if (c.method === "GET" && seg.length === 2) return between(fee.charge, Response.json(pubOf(fee)));
+  if (c.method === "GET" && seg[2] === "refunds") return Response.json({ object: "list", data: [...fee._refunds].reverse(), has_more: false });
+  if (c.method === "POST" && seg[2] === "refunds") {
+    if (feeRefundFail && (!feeRefundFailFees.size || feeRefundFailFees.has(fee.id))) return err(feeRefundFail, "Stripe had a problem", "api_error");
+    const key = c.headers["idempotency-key"];
+    const sent = c.body.toString();
+    if (key && feeIdem.has(key)) {
+      if (feeIdem.get(key) !== sent) return err(400, "Keys for idempotent requests can only be used with the same parameters they were first used with.", "idempotency_error");
+      return Response.json({ object: "fee_refund", replayed: true });
+    }
+    const amount = Number(c.body.get("amount") || fee.amount - fee.amount_refunded);
+    if (amount > fee.amount - fee.amount_refunded) return err(400, "Refund amount is greater than the unrefunded amount on the fee");
+    if (key) feeIdem.set(key, sent);
+    const fr = { id: `fr_${++nFeeRefund}`, object: "fee_refund", amount, fee: fee.id, metadata: metadataOf(c.body) };
+    fee._refunds.push(fr);
+    fee.amount_refunded += amount;
+    fee.refunded = fee.amount_refunded >= fee.amount;
+    return Response.json(fr);
+  }
+  return null;
+}
+/** As Stripe answers it (without the fake's own fields) */
+const pubOf = (o: any) => Object.fromEntries(Object.entries(o).filter(([k]) => !k.startsWith("_")));
 
 globalThis.fetch = (async (input: any, init?: any) => {
   const req = new Request(input, init);
@@ -296,6 +413,7 @@ globalThis.fetch = (async (input: any, init?: any) => {
     return Response.json({ id: `file_${uploads.length}`, object: "file", purpose: form.get("purpose") });
   }
   if (u.hostname !== "api.stripe.com") throw new Error("no internet in tests: " + u.hostname);
+  if (feeNetworkDown && u.pathname.startsWith("/v1/application_fees")) throw new TypeError("fetch failed");
   const call: StripeCall = {
     method: req.method,
     path: u.pathname,
@@ -320,6 +438,7 @@ const env: any = {
   STRIPE_CONNECT_LIVE_KEY: "sk_live_platform",
   STRIPE_TEST_SECRET_KEY: "sk_test_platform",
   RESEND_API_KEY: "re_test_platform_mail",
+  FEE_RETURNS_FROM: "2026-12-01T21:00:00Z",
   COMPANY_DO: {
     idFromName: (n: string) => n,
     get: (id: string) => ({
@@ -670,10 +789,23 @@ await test("fee parameters are stripped (any depth, not metadata), routing param
   assert.equal(res.headers.get("idempotency-key"), "order-42");
   assert.equal((await api("POST", "/v1/customers", { key: previewKey, body: "", headers: { "idempotency-key": "x".repeat(250) } })).status, 400);
   assert.match(res.headers.get("openpolsia-stripped-params")!, /payment_intent_data\[application_fee_amount\]/);
-  // Refunds: OpenPolsia's fee isn't refunded (Stripe's default stays)
-  await api("POST", "/v1/refunds", { key: previewKey, body: "payment_intent=pi_1&refund_application_fee=true" });
-  assert.equal(lastCall().body.get("refund_application_fee"), null);
-  assert.equal(lastCall().body.get("payment_intent"), "pi_1");
+  // Refunds: the caller's refund_application_fee and fee marker never reach
+  // Stripe; a payment without OpenPolsia's fee gets neither (the charge is
+  // read first: no flag Stripe could refuse on a charge without a fee)
+  for (const b of ["payment_intent=pi_1", "payment_intent=pi_1&refund_application_fee=false", "payment_intent=pi_1&refund_application_fee=true", "payment_intent=pi_1&[Refund_Application_Fee]=false&metadata[openpolsia_fee]=stripe"]) {
+    const r = await api("POST", "/v1/refunds?refund_application_fee=false", { key: previewKey, body: b });
+    assert.equal(r.status, 200, b);
+    const sent = lastCall();
+    assert.equal(sent.path, "/v1/refunds");
+    assert.deepEqual([...sent.body.keys()], ["payment_intent"], b);
+    assert.equal(sent.query.get("refund_application_fee"), null, b);
+    assert.ok(calls.some((x) => x.method === "GET" && x.path === "/v1/payment_intents/pi_1" && x.query.getAll("expand[]").includes("latest_charge")), "the payment is read first");
+  }
+  // The marker can't be set, changed or dropped on a refund afterwards (nor all metadata unset)
+  const upd = await api("POST", "/v1/refunds/re_1", { key: previewKey, body: "metadata[x]=1&metadata[openpolsia_fee]=&metadata[ OpenPolsia_Fee ]=x&metadata=" });
+  assert.equal(upd.status, 200);
+  assert.deepEqual([...lastCall().body.entries()], [["metadata[x]", "1"]]);
+  assert.match(upd.headers.get("openpolsia-stripped-params")!, /metadata\[openpolsia_fee\]/);
   const before = calls.length;
   for (const b of ["transfer_data[destination]=acct_x&amount=100", "on_behalf_of=acct_x", "subscription_data[transfer_data][destination]=acct_x", "payment_intent_data[on_behalf_of]=acct_x", "reverse_transfer=true"]) {
     const r = await api("POST", "/v1/payment_intents", { key: previewKey, body: b });
@@ -1321,7 +1453,8 @@ await test("revenue per charge: captured only, refunds by the increase (any orde
   await ev("evt_dsp", "charge.dispute.closed", { id: "dp_1", object: "dispute", charge: "ch_2", amount: 1000, currency: "eur", status: "lost" });
   await ev("evt_dsp_won", "charge.dispute.closed", { id: "dp_2", object: "dispute", charge: "ch_3", amount: 500, currency: "eur", status: "won" });
   s = await paymentsSummary(env, "c1");
-  assert.deepEqual(s.revenue.test, [{ currency: "eur", payments: 3, gross: 4400, refunds: 1200, disputes: 1000, fee: 880, feeEstimated: true, net: 1320 }]);
+  // The estimated fee is on what wasn't refunded: 200 + 20% of (2900 - 1200 + 500)
+  assert.deepEqual(s.revenue.test, [{ currency: "eur", payments: 3, gross: 4400, refunds: 1200, disputes: 1000, fee: 640, feeEstimated: true, net: 1560 }]);
   assert.deepEqual(s.revenue.live, []);
   assert.equal(s.recent.find((p) => p.description === "Starter box")!.refunded, 1200);
   assert.ok(!s.recent.some((p) => p.amount === 0));
@@ -1342,7 +1475,7 @@ await test("revenue per charge: captured only, refunds by the increase (any orde
   const html = paymentsHTML(await paymentsSummary(env, "c1"), "c1");
   assert.match(html, /Test mode<\/span><span>Ready/);
   assert.match(html, /Live payments<\/span><span>Coming soon/);
-  assert.match(html, /€44\.00 paid \(3\) · €12\.00 refunded · €10\.00 lost in disputes · €8\.80 OpenPolsia fee \(about 20%\) · <strong>€13\.20 for you<\/strong>/);
+  assert.match(html, /€44\.00 paid \(3\) · €12\.00 refunded · €10\.00 lost in disputes · €6\.40 OpenPolsia fee \(about 20%\) · <strong>€15\.60 for you<\/strong>/);
   assert.ok(!html.includes("pay-country"), "no country while live payments are off");
 });
 
@@ -1398,7 +1531,7 @@ await test("stripeStatus: test and live state (a row behind Stripe is read again
   assert.match(s.liveMode, /coming soon/);
   assert.deepEqual(Object.keys(s.keys), ["STRIPE_KEY"]);
   assert.ok(s.apps.some((a: any) => a.app === "shop" && a.preview && a.webhook === "/stripe/webhook"));
-  assert.equal(s.revenue.test[0].net, 1320);
+  assert.equal(s.revenue.test[0].net, 1560);
 });
 
 await test("setupPayments: says live payments come soon while they are off; with them on, a founder-only card that opens Stripe with only what is due", async () => {
@@ -1573,7 +1706,7 @@ await test("live approval for the AI: free creations go through; a refund become
     assert.equal(sent.path, "/v1/refunds");
     assert.equal(sent.headers.authorization, "Bearer sk_live_platform");
     assert.equal(sent.headers["stripe-account"], liveAcct);
-    assert.deepEqual(Object.fromEntries(sent.body), { payment_intent: "pi_1", amount: "500" });
+    assert.deepEqual(Object.fromEntries(sent.body), { payment_intent: "pi_1", amount: "500" }, "no fee on this payment: no flag");
     assert.match(sent.headers["idempotency-key"], new RegExp(`:approval-${p._ref}$`));
     // Approved again (its answer was lost, days later): never sent twice
     const k = calls.length;
@@ -2494,6 +2627,436 @@ await test("charges read from Stripe again: unchanged ones aren't written again"
   } finally {
     env.STRIPE_CONNECT_LIVE = undefined;
     listedCharges.length = 0;
+  }
+});
+
+// ===================== OpenPolsia's fee on refunds =====================
+
+d1db.prepare("INSERT INTO company (id, user_id, name, slug, created_at) VALUES ('c9', 'u1', 'Delta', 'delta', '2026-01-01')").run();
+makeCompany("c9", "delta");
+for (const [mode, acct] of [["test", "acct_fee9"], ["live", "acct_fee9live"]]) {
+  const at = new Date().toISOString();
+  d1db
+    .prepare("INSERT INTO stripe_account (company_id, mode, account_id, charges_enabled, payouts_enabled, details_submitted, requirements_due, created_at, updated_at) VALUES ('c9', ?, ?, 1, 1, 1, '[]', ?, ?)")
+    .run(mode, acct, at, at);
+}
+/** When fees started going back by themselves (env.FEE_RETURNS_FROM), and a moment after */
+const FEE_START = Date.parse(env.FEE_RETURNS_FROM) / 1000;
+const NOW_S = Math.max(Math.floor(Date.now() / 1000), FEE_START + 60);
+function feeCharge(id: string, amount: number, fee: number, mode: "test" | "live" = "test", currency = "eur", feeCurrency = currency) {
+  const account = mode === "test" ? "acct_fee9" : "acct_fee9live";
+  const ch: any = {
+    id, object: "charge", amount, amount_captured: amount, amount_refunded: 0, refunded: false, captured: true, paid: true, status: "succeeded", currency,
+    description: "Fee box", application_fee: `fee_${id}`, application_fee_amount: fee, payment_intent: `pi_${id}`, created: NOW_S, livemode: mode === "live", _account: account
+  };
+  feeCharges.set(id, ch);
+  appFees.set(`fee_${id}`, { id: `fee_${id}`, object: "application_fee", account, charge: id, amount: fee, amount_refunded: 0, currency: feeCurrency, refunded: false, _mode: mode, _refunds: [] });
+  return ch;
+}
+/** The founder refunds in their Stripe dashboard: Stripe keeps OpenPolsia's fee */
+const dashRefund = (ch: any, amount: number, created = NOW_S) => makeRefund(ch, amount, { created });
+const feeOf = (ch: any) => appFees.get(ch.application_fee);
+/** What OpenPolsia itself returned of a fee */
+const ourReturns = (ch: any) => feeOf(ch)._refunds.map((r: any) => r.amount);
+const feeEv = (id: string, type: string, object: any, mode: "test" | "live" = "test") =>
+  sendEvent(mode, { id, type, account: mode === "test" ? "acct_fee9" : "acct_fee9live", livemode: mode === "live", data: { object: pubOf(object) } });
+const feePosts = () => calls.filter((c) => c.method === "POST" && /^\/v1\/application_fees\/[^/]+\/refunds$/.test(c.path));
+const c9Key = newApiKey("test");
+await registerKey(DB, { id: "c9ai", key: c9Key, companyId: "c9", mode: "test", holder: "ai" });
+
+await test("the fee's share of refunds: a slice per refund in the order they were made; what went back per refund and Stripe's own returns are left out; never more than the fee", () => {
+  assert.equal(feeShare(200, 1000, 250), 50);
+  assert.equal(feeShare(200, 1000, 1000), 200);
+  assert.equal(feeShare(200, 1000, 5000), 200);
+  assert.equal(feeShare(200, 0, 100), 0);
+  const refunds = [
+    { id: "re_c", amount: 98, created: 3 },
+    { id: "re_a", amount: 1, created: 1 },
+    { id: "re_b", amount: 1, created: 2 }
+  ];
+  const plan = (o: { feeRefunded?: number; returned?: Record<string, number>; since?: number | null; stripe?: string[] } = {}) =>
+    planFeeReturns({
+      fee: 33,
+      feeRefunded: o.feeRefunded || 0,
+      captured: 100,
+      refunds: refunds.map((r) => ({ ...r, byStripe: (o.stripe || []).includes(r.id) })),
+      returned: o.returned,
+      since: o.since ?? null
+    });
+  const amounts = (p: ReturnType<typeof plan>) => p.returns.map((r) => [r.refund, r.amount]);
+  // 33 on 100: rounding never adds up to more than the fee
+  assert.deepEqual(amounts(plan()), [["re_b", 1], ["re_c", 32]]);
+  // Refunded of the fee by someone else: never past the fee's share less that
+  assert.deepEqual(amounts(plan({ feeRefunded: 10 })), [["re_b", 1], ["re_c", 22]]);
+  assert.deepEqual(amounts(plan({ feeRefunded: 40 })), []);
+  // A refund made through the API: Stripe returns its slice, never here
+  assert.deepEqual(amounts(plan({ stripe: ["re_c"], feeRefunded: 32 })), [["re_b", 1]]);
+  assert.deepEqual(amounts(plan({ stripe: ["re_c"], feeRefunded: 0 })), [["re_b", 1]], "also before Stripe returned it");
+  // What went back per refund (our fee refunds' metadata) is subtracted, a top-up only for the rest
+  assert.deepEqual(amounts(plan({ returned: { re_c: 32 }, feeRefunded: 32 })), [["re_b", 1]]);
+  assert.deepEqual(amounts(plan({ returned: { re_c: 20 }, feeRefunded: 20 })), [["re_b", 1], ["re_c", 12]]);
+  // Refunds before `since` are left (skipped), the rest goes back
+  const p = plan({ since: 3 });
+  assert.deepEqual(amounts(p), [["re_c", 32]]);
+  assert.deepEqual(p.skipped.map((r) => [r.refund, r.amount]), [["re_b", 1]]);
+  // Any refunds, any of them through the API, any part returned already:
+  // exactly what is owed, and the fee's total never past its share
+  let seed = 7;
+  const rnd = (n: number) => ((seed = (seed * 48271) % 2147483647), seed % n);
+  for (let i = 0; i < 500; i++) {
+    const captured = 1 + rnd(10_000);
+    const fee = rnd(captured + 1);
+    const list: { id: string; amount: number; created: number; byStripe: boolean }[] = [];
+    let left = captured;
+    for (let j = 0; j < 1 + rnd(5) && left > 0; j++) {
+      const a = 1 + rnd(left);
+      list.push({ id: `re_${j}`, amount: a, created: j, byStripe: rnd(3) === 0 });
+      left -= a;
+    }
+    let total = 0;
+    let feeRefunded = 0;
+    let owed = 0;
+    const returned: Record<string, number> = {};
+    for (const r of list) {
+      const slice = feeShare(fee, captured, total + r.amount) - feeShare(fee, captured, total);
+      total += r.amount;
+      if (r.byStripe) feeRefunded += slice;
+      else {
+        returned[r.id] = rnd(slice + 1);
+        feeRefunded += returned[r.id];
+        owed += slice - returned[r.id];
+      }
+    }
+    const sum = planFeeReturns({ fee, feeRefunded, captured, refunds: list, returned, since: null }).returns.reduce((s, r) => s + r.amount, 0);
+    assert.equal(sum, owed, JSON.stringify({ captured, fee, list, returned }));
+    assert.ok(feeRefunded + sum <= feeShare(fee, captured, total) && feeShare(fee, captured, total) <= fee);
+  }
+});
+
+await test("a refund in the Stripe dashboard: the fee on it goes back once (partial refunds, a second refund, retries, also after Idempotency-Keys expired), never more than the fee; the dashboard shows the fee less it", async () => {
+  const n = feePosts().length;
+  const ch = feeCharge("ch_fee1", 1000, 200);
+  await feeEv("evt_f_pay", "charge.succeeded", ch);
+  assert.equal(feePosts().length, n, "nothing refunded: nothing to do");
+  const r1 = dashRefund(ch, 250);
+  const k0 = calls.length;
+  assert.equal((await feeEv("evt_f_r1", "refund.created", r1)).status, 200);
+  // The refunds are read before the fee
+  const reads = calls.slice(k0).map((c) => `${c.method} ${c.path}`);
+  assert.ok(reads.indexOf("GET /v1/refunds") >= 0 && reads.indexOf("GET /v1/refunds") < reads.indexOf("GET /v1/application_fees/fee_ch_fee1"), reads.join(", "));
+  let posts = feePosts().slice(n);
+  assert.equal(posts.length, 1);
+  assert.equal(posts[0].path, `/v1/application_fees/fee_ch_fee1/refunds`);
+  assert.equal(posts[0].body.get("amount"), "50");
+  assert.equal(posts[0].body.get("metadata[openpolsia_refund]"), r1.id);
+  assert.equal(posts[0].headers["idempotency-key"], `openpolsia-fee-return-${r1.id}-0`);
+  assert.equal(posts[0].headers["stripe-account"], undefined, "as the platform");
+  assert.equal(posts[0].headers.authorization, "Bearer sk_test_platform");
+  assert.equal(feeOf(ch).amount_refunded, 50);
+  // The same refund again: as another event, the same event sent again, and
+  // days later when Stripe forgot the Idempotency-Keys
+  await feeEv("evt_f_r1c", "charge.refunded", ch);
+  await feeEv("evt_f_r1", "refund.created", r1);
+  feeIdem.clear();
+  await feeEv("evt_f_r1u", "refund.updated", r1);
+  assert.deepEqual(ourReturns(ch), [50], "returned once");
+  // A pending refund isn't counted until it goes through
+  const r2 = dashRefund(ch, 750);
+  r2.status = "pending";
+  await feeEv("evt_f_r2p", "refund.created", r2);
+  assert.equal(feeOf(ch).amount_refunded, 50);
+  r2.status = "succeeded";
+  await feeEv("evt_f_r2", "refund.updated", r2);
+  assert.equal(feeOf(ch).amount_refunded, 200, "the rest of the fee");
+  posts = feePosts().slice(n);
+  assert.deepEqual(posts.map((p) => p.body.get("amount")), ["50", "150"]);
+  await feeEv("evt_f_r2c", "charge.refunded", ch);
+  assert.deepEqual(ourReturns(ch), [50, 150]);
+  // Fully refunded: nothing for anyone
+  const s = await paymentsSummary(env, "c9");
+  assert.deepEqual(s.revenue.test, [{ currency: "eur", payments: 1, gross: 1000, refunds: 1000, disputes: 0, fee: 0, feeEstimated: false, net: 0 }]);
+  assert.match(paymentsHTML(s, "c9"), /€10\.00 paid \(1\) · €10\.00 refunded · €0\.00 OpenPolsia fee · <strong>€0\.00 for you<\/strong>/);
+  // A charge without a fee costs no call
+  const k = calls.length;
+  await feeEv("evt_f_nofee", "charge.refunded", { id: "ch_nofee", object: "charge", amount: 500, amount_captured: 500, amount_refunded: 500, currency: "eur", created: NOW_S });
+  assert.equal(calls.length, k);
+});
+
+await test("refunds through the API: refund_application_fee and the marker on a charge with a fee (the caller can't change them); Stripe's part is never returned again, also when Stripe returns it late", async () => {
+  // Two refunds whose events come at once
+  const ch = feeCharge("ch_fee2", 1000, 200);
+  const a = dashRefund(ch, 300);
+  const b = dashRefund(ch, 300, NOW_S + 1);
+  const res = await Promise.all([feeEv("evt_f2_a", "refund.created", a), feeEv("evt_f2_b", "refund.created", b), feeEv("evt_f2_c", "charge.refunded", ch)]);
+  assert.deepEqual(res.map((r) => r.status), [200, 200, 200]);
+  assert.equal(feeOf(ch).amount_refunded, 120);
+  assert.deepEqual(ourReturns(ch), [60, 60]);
+  // Through the API, by charge and by payment intent, whatever the caller sends
+  const ch3 = feeCharge("ch_fee3", 2000, 400);
+  let r = await api("POST", "/v1/refunds", { key: c9Key, body: "charge=ch_fee3&amount=500&refund_application_fee=false&metadata[openpolsia_fee]=no&metadata[order]=7", companyId: "c9" });
+  assert.equal(r.status, 200);
+  let sent = lastCall();
+  assert.deepEqual(sent.body.getAll("refund_application_fee"), ["true"]);
+  assert.deepEqual(sent.body.getAll("metadata[openpolsia_fee]"), ["stripe"]);
+  assert.equal(sent.body.get("metadata[order]"), "7");
+  assert.equal(feeOf(ch3).amount_refunded, 100, "Stripe returned it");
+  r = await api("POST", "/v1/refunds", { key: c9Key, body: "payment_intent=pi_ch_fee3&amount=500", companyId: "c9" });
+  sent = lastCall();
+  assert.equal(sent.body.get("refund_application_fee"), "true");
+  assert.equal(feeOf(ch3).amount_refunded, 200);
+  const n = feePosts().length;
+  for (const x of feeRefunds.filter((x) => x.charge === "ch_fee3")) await feeEv(`evt_f3_${x.id}`, "refund.created", x);
+  await feeEv("evt_f3_b", "charge.refunded", ch3);
+  assert.equal(feePosts().length, n, "Stripe returned it already");
+  // The founder refunds the rest in their dashboard: only that part goes back
+  const rest = dashRefund(ch3, 1000, NOW_S + 5);
+  await feeEv("evt_f3_c", "charge.refunded", ch3);
+  assert.equal(feeOf(ch3).amount_refunded, 400);
+  assert.deepEqual(feePosts().slice(n).map((p) => [p.body.get("amount"), p.headers["idempotency-key"]]), [["200", `openpolsia-fee-return-${rest.id}-0`]]);
+  await feeEv("evt_f3_d", "refund.created", rest);
+  assert.equal(feePosts().length, n + 1);
+  // Stripe returns the fee of an API refund late: its part is still never posted here
+  const ch8 = feeCharge("ch_fee8", 1000, 200);
+  const api8 = makeRefund(ch8, 500, { byStripe: true, stripeLate: true });
+  const dash8 = dashRefund(ch8, 500, NOW_S + 1);
+  await feeEv("evt_f8_a", "refund.created", api8);
+  await feeEv("evt_f8_b", "refund.created", dash8);
+  assert.deepEqual(ourReturns(ch8), [100], "only the dashboard refund's part");
+  stripeReturnsFee(ch8, 500);
+  await feeEv("evt_f8_c", "charge.refunded", ch8);
+  assert.equal(feeOf(ch8).amount_refunded, 200);
+  assert.deepEqual(ourReturns(ch8), [100]);
+});
+
+await test("a refund made through the API between reading the refunds and the fee (an inconsistent snapshot) never gets its part returned twice", async () => {
+  for (const [id, between] of [["ch_snap1", "api"], ["ch_snap2", "dashboard"]] as const) {
+    const ch = feeCharge(id, 1000, 200);
+    const d = dashRefund(ch, 250);
+    // Made right after the first read (the refunds, or the fee in the old order)
+    betweenReads = { charge: id, run: () => (between === "api" ? makeRefund(ch, 250, { byStripe: true }) : dashRefund(ch, 250, NOW_S + 2)) };
+    await feeEv(`evt_${id}_1`, "refund.created", d);
+    assert.equal(betweenReads, null, "it ran");
+    assert.ok(feeOf(ch).amount_refunded <= 100, `${id}: at most the two refunds' share now (${feeOf(ch).amount_refunded})`);
+    // Then the events of the refund made in between
+    const later = feeRefunds.filter((r) => r.charge === id && r.id !== d.id);
+    for (const r of later) await feeEv(`evt_${id}_${r.id}`, "refund.created", r);
+    await feeEv(`evt_${id}_c`, "charge.refunded", ch);
+    assert.equal(feeOf(ch).amount_refunded, 100, `${id}: exactly the two refunds' share`);
+    assert.deepEqual(ourReturns(ch), between === "api" ? [50] : [50, 50]);
+  }
+});
+
+await test("Stripe fails: 500 (also unreachable) and the fee goes back when the event comes again; a refusal or a bug here is logged and answered 200; a used Idempotency-Key isn't an error", async () => {
+  const consoleError = console.error;
+  const errors: string[] = [];
+  console.error = (...a: unknown[]) => void errors.push(a.join(" "));
+  try {
+    const ch = feeCharge("ch_fee4", 1000, 200);
+    dashRefund(ch, 1000);
+    feeRefundFail = 500;
+    assert.equal((await feeEv("evt_f4", "charge.refunded", ch)).status, 500);
+    assert.equal(feeOf(ch).amount_refunded, 0);
+    feeRefundFail = null;
+    feeNetworkDown = true;
+    assert.equal((await feeEv("evt_f4", "charge.refunded", ch)).status, 500, "Stripe can't be reached");
+    feeNetworkDown = false;
+    assert.equal((await feeEv("evt_f4", "charge.refunded", ch)).status, 200, "Stripe sends it again");
+    assert.deepEqual(ourReturns(ch), [200]);
+    // A refusal (e.g. the key may not refund fees): not worth sending again
+    const ch5 = feeCharge("ch_fee5", 1000, 200);
+    dashRefund(ch5, 500);
+    feeRefundFail = 403;
+    assert.equal((await feeEv("evt_f5", "charge.refunded", ch5)).status, 200);
+    assert.ok(errors.some((e) => /fee on a refund not returned \(test\)/.test(e)));
+    feeRefundFail = null;
+    // A bug here (the store throws after the return): logged, 200, not 3 days of retries
+    const ch9 = feeCharge("ch_fee9", 1000, 200);
+    dashRefund(ch9, 1000);
+    const prepare = DB.prepare;
+    let inserts = 0;
+    (DB as any).prepare = (q: string) => {
+      if (q.includes("INSERT INTO stripe_charge") && ++inserts === 2) throw new TypeError("x is undefined");
+      return prepare(q);
+    };
+    try {
+      assert.equal((await feeEv("evt_f9", "charge.refunded", ch9)).status, 200);
+    } finally {
+      (DB as any).prepare = prepare;
+    }
+    assert.ok(errors.some((e) => /x is undefined/.test(e)));
+    // This refund's share was posted just now by another handler (the key with another amount): done
+    const ch6 = feeCharge("ch_fee6", 1000, 200);
+    const r6 = dashRefund(ch6, 500);
+    feeIdem.set(`openpolsia-fee-return-${r6.id}-0`, "amount=7");
+    const out = await returnRefundedFees(env, "test", "c9", "acct_fee9", "ch_fee6", { since: FEE_START, apply: true });
+    assert.deepEqual(out!.returns, []);
+    assert.equal(feeOf(ch6).amount_refunded, 0);
+    // Another account's charge or fee: never
+    assert.equal(await returnRefundedFees(env, "test", "c9", "acct_other", { ...pubOf(ch), id: "ch_fee4" }, { since: null, apply: true }), null);
+  } finally {
+    console.error = consoleError;
+    feeRefundFail = null;
+    feeNetworkDown = false;
+  }
+});
+
+await test("a refund that fails after its fee went back is kept for /admin/metrics (never taken back by itself)", async () => {
+  const consoleError = console.error;
+  console.error = () => {};
+  try {
+    const ch = feeCharge("ch_fail1", 1000, 200);
+    const r = dashRefund(ch, 500);
+    await feeEv("evt_fail1", "refund.created", r);
+    assert.deepEqual(ourReturns(ch), [100]);
+    r.status = "failed";
+    await feeEv("evt_fail2", "refund.updated", r);
+    assert.deepEqual(ourReturns(ch), [100], "nothing taken back");
+    // Through the API: Stripe returned it
+    const viaApi = makeRefund(ch, 200, { byStripe: true });
+    viaApi.status = "canceled";
+    await feeEv("evt_fail3", "refund.updated", viaApi);
+    // A failed refund whose fee never went back: nothing to say
+    const quiet = dashRefund(feeCharge("ch_fail2", 1000, 200), 100);
+    quiet.status = "failed";
+    await feeEv("evt_fail4", "refund.updated", quiet);
+    const rows = d1db.prepare("SELECT refund_id, mode, charge_id, returned, by_stripe, status FROM stripe_fee_return_problem ORDER BY refund_id").all() as any[];
+    assert.deepEqual(
+      rows.map((x) => ({ ...x })),
+      [
+        { refund_id: r.id, mode: "test", charge_id: "ch_fail1", returned: 100, by_stripe: 0, status: "failed" },
+        { refund_id: viaApi.id, mode: "test", charge_id: "ch_fail1", returned: null, by_stripe: 1, status: "canceled" }
+      ].sort((x, y) => (x.refund_id < y.refund_id ? -1 : 1))
+    );
+    const { feeReturnProblems } = await import("../src/stripe-connect");
+    const html = feeReturnWarningsHTML(await feeReturnProblems(DB));
+    assert.match(html, /Fees returned for refunds that didn't go through/);
+    assert.ok(html.includes(r.id) && html.includes("€1.00 returned by OpenPolsia") && html.includes("fee returned by Stripe"));
+    assert.equal(feeReturnWarningsHTML([]), "");
+  } finally {
+    console.error = consoleError;
+  }
+});
+
+await test("charges read from Stripe (no event): the fee on a refund goes back, and is tried again while it is owed", async () => {
+  const consoleError = console.error;
+  console.error = () => {};
+  const ch = feeCharge("ch_fee7", 1000, 200);
+  listedCharges.push({ account: "acct_fee9", mode: "test", charge: ch });
+  try {
+    forgetChargeReads();
+    await syncRecentCharges(env, "c9", {});
+    assert.equal(feeOf(ch).amount_refunded, 0);
+    dashRefund(ch, 400);
+    feeRefundFail = 500;
+    forgetChargeReads();
+    await syncRecentCharges(env, "c9", {});
+    assert.equal(feeOf(ch).amount_refunded, 0, "Stripe failed");
+    feeRefundFail = null;
+    forgetChargeReads();
+    await syncRecentCharges(env, "c9", {});
+    assert.equal(feeOf(ch).amount_refunded, 80, "tried again though the refund amount didn't change");
+    assert.equal((d1db.prepare("SELECT fee_refunded FROM stripe_charge WHERE charge_id = 'ch_fee7'").get() as any).fee_refunded, 80);
+    const n = calls.length;
+    forgetChargeReads();
+    await syncRecentCharges(env, "c9", {});
+    assert.ok(!calls.slice(n).some((c) => c.path.startsWith("/v1/application_fees")), "nothing owed: no fee calls");
+  } finally {
+    listedCharges.length = 0;
+    feeRefundFail = null;
+    console.error = consoleError;
+  }
+});
+
+await test("refunds from before fees went back: the webhook leaves them; the admin route lists them (a dry run, 100 charges a page), returns them once, and says what went back before a failure", async () => {
+  env.STRIPE_CONNECT_LIVE = "true";
+  const consoleError = console.error;
+  console.error = () => {};
+  const long = FEE_START - 86400;
+  try {
+    // Two $1 live payments refunded before: the founder saw -$0.40. A third
+    // in euros whose fee Stripe keeps in dollars
+    const old = [feeCharge("ch_old1", 100, 20, "live", "usd"), feeCharge("ch_old2", 100, 20, "live", "usd"), feeCharge("ch_old3", 100, 25, "live", "eur", "usd")];
+    for (const ch of old) {
+      ch.created = long;
+      dashRefund(ch, 100, long);
+      listedCharges.push({ account: "acct_fee9live", mode: "live", charge: ch });
+    }
+    const n = feePosts().length;
+    await feeEv("evt_old1", "charge.refunded", old[0], "live");
+    await feeEv("evt_old2", "charge.refunded", old[1], "live");
+    assert.equal(feePosts().length, n, "past refunds aren't touched by themselves");
+    let s = await paymentsSummary(env, "c9");
+    assert.deepEqual(s.revenue.live, [{ currency: "usd", payments: 2, gross: 200, refunds: 200, disputes: 0, fee: 40, feeEstimated: false, net: -40 }]);
+    // The dry run, one page at a time: what would go back, nothing sent or stored
+    let dry = (await returnPastFees(env, "c9", "live", { apply: false, limit: 2 })) as any;
+    assert.deepEqual(dry.charges.map((c: any) => [c.charge, c.currency, c.fee, c.feeRefunded, c.returns.map((r: any) => r.amount)]), [["ch_old1", "usd", 20, 0, [20]]]);
+    assert.equal(dry.next, "ch_old1");
+    dry = (await returnPastFees(env, "c9", "live", { apply: false, after: dry.next, limit: 2 })) as any;
+    assert.deepEqual(dry.charges.map((c: any) => c.charge), ["ch_old2", "ch_old3"]);
+    assert.deepEqual(dry.total, { usd: 45 }, "in the fee's currency");
+    assert.equal(dry.next, null);
+    assert.equal(feePosts().length, n);
+    assert.equal(feeOf(old[0]).amount_refunded, 0);
+    // Applied; Stripe fails on the second: what went back before is in the answer
+    feeRefundFail = 500;
+    feeRefundFailFees.add("fee_ch_old2");
+    let done = (await returnPastFees(env, "c9", "live", { apply: true })) as any;
+    assert.equal(done.failedCharge, "ch_old2");
+    assert.match(done.error, /Stripe answered 500/);
+    assert.deepEqual(done.charges.map((c: any) => c.charge), ["ch_old1"]);
+    assert.deepEqual(done.total, { usd: 20 });
+    feeRefundFail = null;
+    feeRefundFailFees.clear();
+    done = (await returnPastFees(env, "c9", "live", { apply: true })) as any;
+    assert.deepEqual(done.charges.map((c: any) => c.charge), ["ch_old2", "ch_old3"], "the first isn't returned again");
+    assert.equal(done.error, undefined);
+    assert.equal(feePosts().length, n + 4, "three returns and the one Stripe failed");
+    assert.ok(feePosts().slice(n).every((p) => p.headers.authorization === "Bearer sk_live_platform" && /^openpolsia-fee-return-re_ch_old\d_\d+-0$/.test(p.headers["idempotency-key"])));
+    s = await paymentsSummary(env, "c9");
+    assert.deepEqual(s.revenue.live.find((l) => l.currency === "usd"), { currency: "usd", payments: 2, gross: 200, refunds: 200, disputes: 0, fee: 0, feeEstimated: false, net: 0 });
+    const again = (await returnPastFees(env, "c9", "live", { apply: true })) as any;
+    assert.deepEqual(again.charges, []);
+    assert.equal(feePosts().length, n + 4, "three returns and the one Stripe failed");
+    assert.deepEqual(await returnPastFees(env, "c1", "test", { apply: false }).then((r: any) => r.charges), []);
+    assert.match(((await returnPastFees(env, "nope", "live", { apply: false })) as any).error, /no live Stripe account/);
+    assert.match(((await returnPastFees(env, "c9", "live", { apply: false, after: "x/y" })) as any).error, /charge id/);
+  } finally {
+    env.STRIPE_CONNECT_LIVE = undefined;
+    listedCharges.length = 0;
+    feeRefundFail = null;
+    feeRefundFailFees.clear();
+    console.error = consoleError;
+  }
+});
+
+await test("the start of fee returns: the FEE_RETURNS_FROM var, else when migration 0035 ran, else none by themselves; the estimate keeps the fee of payments from before", async () => {
+  const saved = env.FEE_RETURNS_FROM;
+  const consoleError = console.error;
+  console.error = () => {};
+  try {
+    assert.equal(await feeReturnsFrom(env), FEE_START);
+    env.FEE_RETURNS_FROM = undefined;
+    forgetFeeReturnsFrom();
+    const migrated = Date.parse((d1db.prepare("SELECT at FROM stripe_fee_return_start WHERE id = 1").get() as any).at) / 1000;
+    assert.equal(await feeReturnsFrom(env), migrated);
+    env.FEE_RETURNS_FROM = "soon";
+    forgetFeeReturnsFrom();
+    assert.equal(await feeReturnsFrom(env), migrated, "not a time: the migration's");
+    forgetFeeReturnsFrom();
+    assert.equal(await feeReturnsFrom({ DB: fakeD1(new DatabaseSync(":memory:")), FEE_RETURNS_FROM: undefined } as any), Infinity, "no migration: never by themselves");
+    // Fee not known from Stripe: about 20% of what wasn't refunded, but of
+    // all of it for a payment from before (its fee was kept)
+    env.FEE_RETURNS_FROM = saved;
+    forgetFeeReturnsFrom();
+    const row = d1db.prepare("INSERT INTO stripe_charge (charge_id, company_id, mode, currency, captured, refunded, fee, created_at, updated_at) VALUES (?, 'c8', 'live', 'eur', 1000, 1000, NULL, ?, ?)");
+    row.run("ch_est_old", "2026-11-01T00:00:00.000Z", "2026-11-01T00:00:00.000Z");
+    row.run("ch_est_new", new Date(NOW_S * 1000).toISOString(), new Date(NOW_S * 1000).toISOString());
+    const s = await paymentsSummary(env, "c8");
+    assert.deepEqual(s.revenue.live, [{ currency: "eur", payments: 2, gross: 2000, refunds: 2000, disputes: 0, fee: 200, feeEstimated: true, net: -200 }]);
+  } finally {
+    env.FEE_RETURNS_FROM = saved;
+    forgetFeeReturnsFrom();
+    console.error = consoleError;
   }
 });
 

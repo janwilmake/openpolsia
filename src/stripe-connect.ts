@@ -6,6 +6,9 @@
 // on its own account. OpenPolsia's fee (20%) comes from the Platform pricing
 // tool in the Stripe dashboard: it applies to payments without an
 // application fee in the request, which is why stripe-proxy.ts strips those.
+// On a refund the fee on the refunded part goes back (refund_application_fee
+// through the API, the webhook for refunds made elsewhere; see "OpenPolsia's
+// fee on refunds" below).
 //
 // - Accounts (this file, D1 stripe_account): the TEST account is made by
 //   OpenPolsia on first use (a custom-like account the platform onboards
@@ -80,6 +83,9 @@ export class StripeApiError extends Error {
   }
 }
 
+/** Stripe couldn't be reached (or didn't answer in time). */
+export class StripeNetworkError extends Error {}
+
 /** Nested values as Stripe's form encoding: a[b][0]=c. */
 export function formParams(obj: Record<string, unknown>): URLSearchParams {
   const out = new URLSearchParams();
@@ -119,7 +125,12 @@ export async function platformCall(
     headers["content-type"] = "application/x-www-form-urlencoded";
     body = form;
   } else if (form) url += "?" + form;
-  const res = await fetch(url, { method, headers, body, signal: AbortSignal.timeout(20_000) });
+  let res: Response;
+  try {
+    res = await fetch(url, { method, headers, body, signal: AbortSignal.timeout(20_000) });
+  } catch (e) {
+    throw new StripeNetworkError(String((e as Error)?.message || e).slice(0, 200));
+  }
   const json = await res.json().catch(() => ({}));
   if (!res.ok) throw new StripeApiError(res.status, json);
   return json;
@@ -874,6 +885,16 @@ export async function handleConnectWebhook(request: Request, env: Env, mode: Str
       waitUntil(emailFounderAboutPayment(env, acct.company_id, event).catch((e) => console.log("stripe payment email failed", String(e).slice(0, 200))));
     }
   }
+  // A refund: OpenPolsia's fee on it goes back (also for an event seen
+  // before: what went back is read from Stripe first). When Stripe or the
+  // network fails, Stripe sends the event again; a refusal or a bug here is
+  // logged (sending it again for days wouldn't help)
+  try {
+    await onRefundEvent(env, mode, acct.company_id, event.account, event);
+  } catch (e) {
+    console.error(`stripe fee on a refund not returned (${mode})`, acct.company_id, String((e as Error)?.message || e).slice(0, 200));
+    if (isTransientStripeError(e)) return Response.json({ error: "Try again" }, { status: 500 });
+  }
   return Response.json({ received: true });
 }
 
@@ -938,6 +959,388 @@ function chargeAmounts(o: any): { captured: number; refunded: number; fee: numbe
     fee: Number.isInteger(o.application_fee_amount) ? o.application_fee_amount : null
   };
 }
+
+// ---------- OpenPolsia's fee on refunds ----------
+// When a company refunds a payment, OpenPolsia's fee on the refunded part
+// goes back to it (terms 2b). Two ways, never both for one refund:
+// - Refunds through the API (stripe-proxy.ts) on a charge with a fee ask
+//   Stripe for it themselves (refund_application_fee=true) and carry the
+//   marker metadata[openpolsia_fee]=stripe (FEE_BY_STRIPE), which callers
+//   can't set, change or remove. Their slice is Stripe's to return, also
+//   when Stripe does that later than the refund: never posted here.
+// - Every other refund (the founder's Stripe Express dashboard) gets it
+//   here, on a refund event or when charges are read from Stripe: its slice
+//   of the fee is refunded as OpenPolsia (POST
+//   /v1/application_fees/<fee>/refunds), with the refund's id in the fee
+//   refund's metadata. What went back for a refund is read from those fee
+//   refunds every time (Stripe's Idempotency-Keys only last 24 hours: they
+//   only keep two handlers at the same moment from both posting), and in
+//   total never more than the fee's share of what was refunded, less what
+//   was refunded of it already. The refunds are read before the fee, so a
+//   refund made in between only makes this return less now (the next event
+//   returns the rest), never twice. Disputes are separate.
+
+/** The marker on refunds made through the API with refund_application_fee
+ *  (metadata[openpolsia_fee]): Stripe returns their fee. */
+export const FEE_BY_STRIPE = "stripe";
+/** Connect events that may mean a refund whose fee isn't returned yet (or,
+ *  failed or canceled, one whose fee went back for nothing). */
+export const FEE_RETURN_EVENTS = ["charge.refunded", "charge.refund.updated", "refund.created", "refund.updated"];
+
+let feeStartCache: number | null = null;
+/** For the tests: read the start again. */
+export const forgetFeeReturnsFrom = () => (feeStartCache = null);
+/** From when (unix seconds) refunds get the fee back by themselves: the
+ *  FEE_RETURNS_FROM var (an ISO time, set to the deploy time), else the
+ *  time migration 0035 ran (the first deploy with it), else the first time
+ *  this is asked. Older refunds only through the admin route
+ *  (returnPastFees), when the owner decides. When none of these can be
+ *  read: never (Infinity), so a past refund is never touched by itself. */
+export async function feeReturnsFrom(env: Pick<Env, "DB" | "FEE_RETURNS_FROM">): Promise<number> {
+  const v = Date.parse(env.FEE_RETURNS_FROM || "");
+  if (Number.isFinite(v)) return v / 1000;
+  if (feeStartCache !== null) return feeStartCache;
+  try {
+    await env.DB.prepare("INSERT INTO stripe_fee_return_start (id, at) VALUES (1, ?) ON CONFLICT DO NOTHING").bind(new Date().toISOString()).run();
+    const row = await env.DB.prepare("SELECT at FROM stripe_fee_return_start WHERE id = 1").first<{ at: string }>();
+    const at = Date.parse(row?.at || "");
+    if (!Number.isFinite(at)) throw new Error("no start time");
+    return (feeStartCache = at / 1000);
+  } catch (e) {
+    console.error("stripe fee returns: no start time (migration 0035?); none go back by themselves", String(e).slice(0, 200));
+    return Infinity;
+  }
+}
+
+/** The part of a fee that goes with `refunded` of `captured`: in proportion,
+ *  and the whole fee for a full refund. Never more than the fee. */
+export function feeShare(fee: number, captured: number, refunded: number): number {
+  if (fee <= 0 || captured <= 0 || refunded <= 0) return 0;
+  if (refunded >= captured) return fee;
+  return Math.min(fee, Math.round((fee * refunded) / captured));
+}
+
+export interface FeeReturn {
+  refund: string;
+  amount: number;
+  /** When the refund was made (ISO) */
+  at: string;
+}
+
+export interface PlanRefund {
+  id: string;
+  amount: number;
+  created: number;
+  /** Made through the API with refund_application_fee: Stripe returns its slice */
+  byStripe?: boolean;
+}
+
+/** What of the fee each refund still gets back. In the order they were
+ *  made, each refund owns a slice of the fee (feeShare of the total up to
+ *  and including it, minus the share of the total before it), so rounding
+ *  never adds up to more than the fee. A refund owes its slice less what
+ *  went back for it already (`returned`, from our fee refunds' metadata);
+ *  refunds Stripe returns the fee for (byStripe) owe nothing here. All
+ *  together never more than the fee's share of what was refunded less
+ *  `feeRefunded` (everything refunded of the fee, by anyone), oldest first.
+ *  Refunds made before `since` (unix seconds) are in `skipped`. */
+export function planFeeReturns(input: {
+  fee: number;
+  feeRefunded: number;
+  captured: number;
+  refunds: PlanRefund[];
+  returned?: Record<string, number>;
+  since: number | null;
+}): { returns: FeeReturn[]; skipped: FeeReturn[] } {
+  const { fee, captured, since } = input;
+  const returned = input.returned || {};
+  const sorted = [...input.refunds].sort((a, b) => a.created - b.created || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+  const returns: FeeReturn[] = [];
+  const skipped: FeeReturn[] = [];
+  const refundedTotal = sorted.reduce((n, r) => n + r.amount, 0);
+  let room = Math.max(0, Math.min(fee, feeShare(fee, captured, refundedTotal)) - Math.max(0, input.feeRefunded));
+  let total = 0;
+  for (const r of sorted) {
+    const before = feeShare(fee, captured, total);
+    total += r.amount;
+    if (r.byStripe) continue;
+    const owed = Math.max(0, feeShare(fee, captured, total) - before - (returned[r.id] || 0));
+    if (owed <= 0) continue;
+    const at = new Date(r.created * 1000).toISOString();
+    if (since !== null && r.created < since) {
+      skipped.push({ refund: r.id, amount: owed, at });
+      continue;
+    }
+    const amount = Math.min(owed, room);
+    if (amount <= 0) continue;
+    returns.push({ refund: r.id, amount, at });
+    room -= amount;
+  }
+  return { returns, skipped };
+}
+
+export interface FeeReturnResult {
+  charge: string;
+  /** The application fee's currency */
+  currency: string;
+  captured: number;
+  refunded: number;
+  fee: number;
+  /** Refunded of the fee, as Stripe says now (after what was returned here) */
+  feeRefunded: number;
+  /** Returned now (or, in a dry run, what would be) */
+  returns: FeeReturn[];
+  /** Refunds before the start whose fee isn't returned (the webhook leaves them) */
+  skipped: FeeReturn[];
+}
+
+/** A fee return that failed part way: what went back before it. */
+export class FeeReturnError extends Error {
+  constructor(public cause: unknown, public done: FeeReturn[]) {
+    super(String((cause as Error)?.message || cause).slice(0, 300));
+  }
+}
+
+/** Worth Stripe sending the event again: Stripe or the network failed (not
+ *  a refusal, not a bug here, which would fail the same way for 3 days). */
+export function isTransientStripeError(e: unknown): boolean {
+  const c = e instanceof FeeReturnError ? e.cause : e;
+  return c instanceof StripeNetworkError || (c instanceof StripeApiError && (c.status >= 500 || c.status === 429 || c.status === 409));
+}
+
+const feeIdOf = (ch: any): string | null => {
+  const f = ch?.application_fee;
+  const id = typeof f === "string" ? f : typeof f?.id === "string" ? f.id : null;
+  return id && /^fee_[A-Za-z0-9_]+$/.test(id) ? id : null;
+};
+/** The charge says it has an application fee (by id or amount). */
+export const chargeHasFee = (ch: any) => !!feeIdOf(ch) || (Number.isInteger(ch?.application_fee_amount) && ch.application_fee_amount > 0);
+
+interface FeeState {
+  ch: any;
+  feeId: string;
+  fee: any;
+  refunds: PlanRefund[];
+  /** Refund id: what went back for it here (our fee refunds' metadata) */
+  returned: Record<string, number>;
+}
+
+/** The charge's refunds (first), then its fee and what we returned of it.
+ *  Null when there is nothing to look at (no fee, nothing refunded, or a
+ *  fee that isn't this account's for this charge). */
+async function readFeeState(env: Env, mode: StripeMode, account: string, charge: any): Promise<FeeState | null> {
+  if (typeof charge === "string") {
+    if (!/^(ch|py)_[A-Za-z0-9_]+$/.test(charge)) return null;
+    charge = await platformCall(env, mode, "GET", `/v1/charges/${charge}`, undefined, { account });
+  }
+  const ch = charge;
+  if (!ch || ch.object !== "charge" || typeof ch.id !== "string") return null;
+  if (!(Number(ch.amount_refunded) > 0) || !chargeHasFee(ch)) return null;
+  // Refunds before the fee: one made in between is then in the fee's
+  // amount_refunded but not in this list (less goes back now, never twice)
+  const refundList = await platformCall(env, mode, "GET", "/v1/refunds", { charge: ch.id, limit: 100 }, { account });
+  const refunds: PlanRefund[] = (Array.isArray(refundList?.data) ? refundList.data : [])
+    .filter((r: any) => r && typeof r.id === "string" && r.status === "succeeded" && Number.isInteger(r.amount) && r.amount > 0)
+    .map((r: any) => ({ id: r.id as string, amount: r.amount as number, created: Number(r.created) || 0, byStripe: r.metadata?.openpolsia_fee === FEE_BY_STRIPE }));
+  let feeId = feeIdOf(ch);
+  if (!feeId) {
+    const list = await platformCall(env, mode, "GET", "/v1/application_fees", { charge: ch.id, limit: 1 });
+    feeId = feeIdOf({ application_fee: list?.data?.[0]?.id });
+    if (!feeId) return null;
+  }
+  const fee = await platformCall(env, mode, "GET", `/v1/application_fees/${feeId}`);
+  // Only a fee on this company's account, for this charge
+  const feeAccount = typeof fee?.account === "string" ? fee.account : fee?.account?.id;
+  const feeCharge = typeof fee?.charge === "string" ? fee.charge : fee?.charge?.id;
+  if ((feeAccount && feeAccount !== account) || (feeCharge && feeCharge !== ch.id) || !Number.isInteger(fee?.amount)) return null;
+  return { ch, feeId, fee, refunds, returned: await returnedHere(env, mode, feeId) };
+}
+
+/** What went back here per refund: the fee's refunds with our metadata. */
+async function returnedHere(env: Env, mode: StripeMode, feeId: string): Promise<Record<string, number>> {
+  const out: Record<string, number> = {};
+  let after: string | undefined;
+  for (let page = 0; page < 5; page++) {
+    const list = await platformCall(env, mode, "GET", `/v1/application_fees/${feeId}/refunds`, { limit: 100, ...(after ? { starting_after: after } : {}) });
+    const data: any[] = Array.isArray(list?.data) ? list.data : [];
+    for (const fr of data) {
+      const r = fr?.metadata?.openpolsia_refund;
+      if (typeof r === "string" && Number.isInteger(fr.amount)) out[r] = (out[r] || 0) + fr.amount;
+    }
+    if (!list?.has_more || !data.length) break;
+    after = data[data.length - 1].id;
+  }
+  return out;
+}
+
+/** Return OpenPolsia's fee on a charge's refunds (see the top of this
+ *  part). `charge`: the charge object (from an event or a list) or its id.
+ *  `since`: only refunds made from then on (null: all, the admin route).
+ *  `apply: false` only says what it would do (and stores nothing). Null
+ *  when there is nothing to look at. Throws StripeApiError or
+ *  StripeNetworkError when Stripe can't be read, and FeeReturnError (with
+ *  what went back before) when a return fails. */
+export async function returnRefundedFees(
+  env: Env,
+  mode: StripeMode,
+  companyId: string,
+  account: string,
+  charge: any,
+  opts: { since: number | null; apply: boolean }
+): Promise<FeeReturnResult | null> {
+  const st = await readFeeState(env, mode, account, charge);
+  if (!st) return null;
+  const { ch, feeId, refunds, returned } = st;
+  let fee = st.fee;
+  const captured = Number.isInteger(ch.amount_captured) && ch.amount_captured > 0 ? ch.amount_captured : Number(ch.amount) || 0;
+  const plan = planFeeReturns({ fee: fee.amount, feeRefunded: Number(fee.amount_refunded) || 0, captured, refunds, returned, since: opts.since });
+  const done: FeeReturn[] = [];
+  if (opts.apply) {
+    for (const r of plan.returns) {
+      try {
+        await platformCall(
+          env,
+          mode,
+          "POST",
+          `/v1/application_fees/${feeId}/refunds`,
+          { amount: r.amount, metadata: { openpolsia_refund: r.refund, openpolsia_charge: ch.id } },
+          // Two handlers at the same moment post once; a later top-up (after
+          // a return capped by the fee's room) has its own key
+          { idempotencyKey: `openpolsia-fee-return-${r.refund}-${returned[r.refund] || 0}` }
+        );
+        done.push(r);
+      } catch (e) {
+        // The same key with another amount: another handler returned it just now
+        if (e instanceof StripeApiError && e.body?.error?.type === "idempotency_error") continue;
+        throw new FeeReturnError(e, done);
+      }
+    }
+    if (plan.returns.length) fee = await platformCall(env, mode, "GET", `/v1/application_fees/${feeId}`).catch(() => fee);
+    // The dashboard's row: the charge as Stripe has it, and the fee net of what was refunded of it
+    await addRevenue(env.DB, companyId, mode, { type: "charge.updated", data: { object: ch } });
+    await env.DB.prepare("UPDATE stripe_charge SET fee = COALESCE(fee, ?), fee_refunded = MAX(fee_refunded, ?), updated_at = ? WHERE charge_id = ? AND company_id = ?")
+      .bind(fee.amount, Number(fee.amount_refunded) || 0, new Date().toISOString(), ch.id, companyId)
+      .run()
+      .catch((e: unknown) => console.error("stripe fee refunded not stored", String(e).slice(0, 200)));
+  }
+  return {
+    charge: ch.id,
+    currency: String(fee.currency || ch.currency || "").toLowerCase(),
+    captured,
+    refunded: Number(ch.amount_refunded) || 0,
+    fee: fee.amount,
+    feeRefunded: Number(fee.amount_refunded) || 0,
+    returns: opts.apply ? done : plan.returns,
+    skipped: plan.skipped
+  };
+}
+
+/** A refund that failed or was canceled after its fee went back (by us,
+ *  or by Stripe for one made through the API): kept for /admin/metrics,
+ *  never taken back by itself. */
+async function flagFailedRefund(env: Env, mode: StripeMode, companyId: string, account: string, refund: any): Promise<void> {
+  const byStripe = refund.metadata?.openpolsia_fee === FEE_BY_STRIPE;
+  let returned: number | null = null;
+  let currency: string | null = typeof refund.currency === "string" ? refund.currency : null;
+  if (!byStripe) {
+    if (!/^(ch|py)_[A-Za-z0-9_]+$/.test(String(refund.charge))) return;
+    const ch = await platformCall(env, mode, "GET", `/v1/charges/${refund.charge}`, undefined, { account });
+    const feeId = feeIdOf(ch);
+    if (!feeId) return;
+    returned = (await returnedHere(env, mode, feeId))[refund.id] || 0;
+    if (!returned) return;
+  }
+  console.error(`stripe fee returned for a refund that ${refund.status === "canceled" ? "was canceled" : "failed"} (${mode})`, companyId, refund.id);
+  await env.DB.prepare(
+    `INSERT INTO stripe_fee_return_problem (refund_id, company_id, mode, charge_id, currency, returned, by_stripe, status, at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+     ON CONFLICT(refund_id) DO UPDATE SET status = excluded.status, returned = excluded.returned, at = excluded.at`
+  )
+    .bind(refund.id, companyId, mode, String(refund.charge), currency, returned, byStripe ? 1 : 0, String(refund.status).slice(0, 20), new Date().toISOString())
+    .run();
+}
+
+/** A Connect event about a refund: the fee on it returned (or, for one
+ *  that failed after its fee went back, flagged). */
+async function onRefundEvent(env: Env, mode: StripeMode, companyId: string, account: string, event: any): Promise<void> {
+  if (!FEE_RETURN_EVENTS.includes(event?.type)) return;
+  const o = event.data?.object;
+  if (o?.object === "refund" && typeof o.charge === "string" && (o.status === "failed" || o.status === "canceled")) {
+    await flagFailedRefund(env, mode, companyId, account, o);
+    return;
+  }
+  let charge: any = null;
+  if (o?.object === "charge") charge = o;
+  else if (o?.object === "refund" && o.status === "succeeded" && typeof o.charge === "string") charge = o.charge;
+  if (!charge) return;
+  await returnRefundedFees(env, mode, companyId, account, charge, { since: await feeReturnsFrom(env), apply: true });
+}
+
+export interface FeeReturnProblem {
+  refund_id: string;
+  company_id: string;
+  mode: StripeMode;
+  charge_id: string;
+  currency: string | null;
+  returned: number | null;
+  by_stripe: number;
+  status: string;
+  at: string;
+}
+/** Refunds that failed after their fee went back (for /admin/metrics). */
+export async function feeReturnProblems(db: D1Database): Promise<FeeReturnProblem[]> {
+  const { results } = await db.prepare("SELECT * FROM stripe_fee_return_problem ORDER BY at DESC LIMIT 50").all<FeeReturnProblem>();
+  return results;
+}
+
+/** The admin route (admin.ts): the fee on a company's refunds that didn't
+ *  go back (those from before the start), for one mode, one page of up to
+ *  100 charges at a time (newest first; `after` is the last page's `next`).
+ *  A dry run (the default) lists what it would return; `apply` returns it,
+ *  per refund, with what went back read from Stripe first, so nothing goes
+ *  back twice. A failure stops the page: what went back before it is in
+ *  the answer, with the error. */
+export async function returnPastFees(
+  env: Env,
+  companyId: string,
+  mode: StripeMode,
+  opts: { apply: boolean; after?: string; limit?: number }
+): Promise<
+  | { mode: StripeMode; apply: boolean; charges: FeeReturnResult[]; total: Record<string, number>; next: string | null; error?: string; failedCharge?: string }
+  | { error: string }
+> {
+  const acct = await getAccount(env.DB, companyId, mode);
+  if (!acct) return { error: `This company has no ${mode} Stripe account.` };
+  if (opts.after !== undefined && !/^(ch|py)_[A-Za-z0-9_]+$/.test(opts.after)) return { error: "after is a charge id (the last answer's next)." };
+  const limit = Math.max(1, Math.min(100, Math.floor(opts.limit || 100)));
+  const charges: FeeReturnResult[] = [];
+  const total: Record<string, number> = {};
+  const add = (r: FeeReturnResult, returns: FeeReturn[]) => {
+    if (!returns.length) return;
+    charges.push({ ...r, returns });
+    for (const x of returns) total[r.currency] = (total[r.currency] || 0) + x.amount;
+  };
+  const list = await platformCall(env, mode, "GET", "/v1/charges", { limit, ...(opts.after ? { starting_after: opts.after } : {}) }, { account: acct.account_id });
+  const data: any[] = Array.isArray(list?.data) ? list.data : [];
+  for (const ch of data) {
+    if (!(Number(ch?.amount_refunded) > 0) || !chargeHasFee(ch)) continue;
+    try {
+      const r = await returnRefundedFees(env, mode, companyId, acct.account_id, ch, { since: null, apply: opts.apply });
+      if (r) add(r, r.returns);
+    } catch (e) {
+      const cause = e instanceof FeeReturnError ? e.cause : e;
+      if (e instanceof FeeReturnError && e.done.length) {
+        add({ charge: ch.id, currency: String(ch.currency || "").toLowerCase(), captured: 0, refunded: Number(ch.amount_refunded) || 0, fee: 0, feeRefunded: 0, returns: [], skipped: [] }, e.done);
+      }
+      const why = cause instanceof StripeApiError ? `Stripe answered ${cause.status}: ${cause.message}` : String((cause as Error)?.message || cause).slice(0, 300);
+      return { mode, apply: opts.apply, charges, total, next: null, error: why, failedCharge: String(ch.id) };
+    }
+  }
+  const next = list?.has_more && data.length ? String(data[data.length - 1].id) : null;
+  return { mode, apply: opts.apply, charges, total, next };
+}
+
+/** D1's error for a column a migration adds (0035), before it ran. */
+const isMissingColumn = (e: unknown) => /no such column/i.test(String((e as Error)?.message || e));
 
 /** Live events the founder gets an email about, each one. */
 export const PAYMENT_ALERT_EVENTS = ["charge.refunded", "charge.dispute.created", "charge.dispute.closed", "charge.dispute.funds_withdrawn"];
@@ -1019,7 +1422,8 @@ export interface RevenueLine {
   refunds: number;
   /** lost disputes */
   disputes: number;
-  /** OpenPolsia's fee: from Stripe where the charge says it, else about 20% */
+  /** OpenPolsia's fee, less what was refunded of it: from Stripe where the
+   *  charge says it, else about 20% of what wasn't refunded */
   fee: number;
   /** some of the fee is the about-20% estimate */
   feeEstimated: boolean;
@@ -1098,20 +1502,38 @@ export async function syncRecentCharges(
             !(typeof ch.livemode === "boolean" && ch.livemode !== (mode === "live"))
         );
         // Only new or changed charges are written (the AI may ask often)
-        const known = new Map<string, { captured: number; refunded: number; fee: number | null }>();
+        type Known = { charge_id: string; captured: number; refunded: number; fee: number | null; fee_refunded?: number };
+        const known = new Map<string, Known>();
         if (charges.length) {
-          const { results } = await env.DB.prepare(
-            `SELECT charge_id, captured, refunded, fee FROM stripe_charge WHERE company_id = ? AND charge_id IN (${charges.map(() => "?").join(", ")})`
-          )
-            .bind(companyId, ...charges.map((ch: any) => ch.id))
-            .all<{ charge_id: string; captured: number; refunded: number; fee: number | null }>();
+          const select = (cols: string) =>
+            env.DB.prepare(`SELECT ${cols} FROM stripe_charge WHERE company_id = ? AND charge_id IN (${charges.map(() => "?").join(", ")})`)
+              .bind(companyId, ...charges.map((ch: any) => ch.id))
+              .all<Known>();
+          const { results } = await select("charge_id, captured, refunded, fee, fee_refunded").catch((e) =>
+            // Before migration 0035 (fee_refunded)
+            isMissingColumn(e) ? select("charge_id, captured, refunded, fee") : Promise.reject(e)
+          );
           for (const r of results || []) known.set(r.charge_id, r);
         }
+        const since = await feeReturnsFrom(env);
         for (const ch of charges) {
           const now = chargeAmounts(ch);
           const was = known.get(ch.id);
-          if (was && was.captured >= now.captured && was.refunded >= now.refunded && (now.fee === null || was.fee === now.fee)) continue;
-          await addRevenue(env.DB, companyId, mode, { type: "charge.updated", data: { object: ch } });
+          // A refund no event told about, or one whose fee is still owed (a
+          // return that failed before): the fee goes back too. One unit of
+          // rounding (Stripe's own share on API refunds) isn't owed
+          const owed =
+            now.refunded > 0 &&
+            chargeHasFee(ch) &&
+            (now.refunded > (was?.refunded || 0) ||
+              (Number(ch.created) >= since && was?.fee != null && typeof was.fee_refunded === "number" && was.fee_refunded + 1 < feeShare(was.fee, now.captured, now.refunded)));
+          const unchanged = was && was.captured >= now.captured && was.refunded >= now.refunded && (now.fee === null || was.fee === now.fee);
+          if (!unchanged) await addRevenue(env.DB, companyId, mode, { type: "charge.updated", data: { object: ch } });
+          if (owed) {
+            await returnRefundedFees(env, mode, companyId, acct.account_id, ch, { since, apply: true }).catch((e) =>
+              console.error(`stripe fee on a refund not returned (${mode})`, companyId, String((e as Error)?.message || e).slice(0, 200))
+            );
+          }
         }
         checked.push(mode);
       } catch (e) {
@@ -1153,13 +1575,22 @@ export async function paymentsSummary(
     await Promise.race([sync, new Promise((r) => (timer = setTimeout(r, opts.waitMs ?? 3_000)))]).finally(() => clearTimeout(timer));
   }
   const [test, live] = await Promise.all([getAccount(env.DB, companyId, "test"), getAccount(env.DB, companyId, "live")]);
-  const { results: rows } = await env.DB.prepare(
+  // The fee net of what was refunded of it (on refunds it goes back); where
+  // Stripe didn't say the fee, about 20% of what wasn't refunded, but of all
+  // of it for payments from before fees went back (their fee was kept)
+  type Row = { mode: StripeMode; currency: string; payments: number; gross: number; refunds: number; disputes: number; known_fee: number; unknown_base: number };
+  const since = await feeReturnsFrom(env);
+  const sinceIso = Number.isFinite(since) ? new Date(since * 1000).toISOString() : "9999";
+  const revenueSql = (knownFee: string) =>
     `SELECT mode, currency, SUM(CASE WHEN captured > 0 THEN 1 ELSE 0 END) AS payments, SUM(captured) AS gross, SUM(refunded) AS refunds,
-       SUM(disputed_lost) AS disputes, SUM(COALESCE(fee, 0)) AS known_fee, SUM(CASE WHEN fee IS NULL THEN captured ELSE 0 END) AS unknown_base
-     FROM stripe_charge WHERE company_id = ? GROUP BY mode, currency ORDER BY gross DESC`
-  )
-    .bind(companyId)
-    .all<{ mode: StripeMode; currency: string; payments: number; gross: number; refunds: number; disputes: number; known_fee: number; unknown_base: number }>();
+       SUM(disputed_lost) AS disputes, SUM(${knownFee}) AS known_fee,
+       SUM(CASE WHEN fee IS NOT NULL THEN 0 WHEN created_at >= ? THEN MAX(0, captured - refunded) ELSE captured END) AS unknown_base
+     FROM stripe_charge WHERE company_id = ? GROUP BY mode, currency ORDER BY gross DESC`;
+  const { results: rows } = await env.DB.prepare(revenueSql("CASE WHEN fee IS NULL THEN 0 ELSE MAX(0, fee - fee_refunded) END"))
+    .bind(sinceIso, companyId)
+    .all<Row>()
+    // Before migration 0035 (fee_refunded); any other error stays one
+    .catch((e) => (isMissingColumn(e) ? env.DB.prepare(revenueSql("COALESCE(fee, 0)")).bind(sinceIso, companyId).all<Row>() : Promise.reject(e)));
   const revenue: Record<StripeMode, RevenueLine[]> = { test: [], live: [] };
   for (const r of rows) {
     const fee = (Number(r.known_fee) || 0) + Math.round((Number(r.unknown_base) || 0) * PLATFORM_FEE_SHARE);
