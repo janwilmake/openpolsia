@@ -291,7 +291,9 @@ export interface EdgeReport {
   errors: { app: string; env: AppEnv; message: string }[];
   hits: unknown[];
   /** What the apps used (usage.ts metrics), per app environment */
-  usage?: { app: string; env: AppEnv; m: Record<string, number> }[];
+  /** at: when the usage happened (ms; the sender held it a moment), so it
+   *  counts on its own day and month; at most an hour back */
+  usage?: { app: string; env: AppEnv; m: Record<string, number>; at?: number }[];
   /** Counted once: a report sent again with the same id is dropped */
   id?: string;
 }

@@ -39,6 +39,7 @@ function fakeD1() {
   const db = new DatabaseSync(":memory:");
   db.exec(readFileSync(join(process.cwd(), "migrations/0030_company_usage.sql"), "utf8"));
   db.exec(readFileSync(join(process.cwd(), "migrations/0031_usage_reconcile.sql"), "utf8"));
+  db.exec(readFileSync(join(process.cwd(), "migrations/0032_reconcile_company.sql"), "utf8"));
   db.exec("CREATE TABLE company (id TEXT PRIMARY KEY, name TEXT)");
   const stmt = (q: string, args: unknown[] = []) => ({
     bind: (...a: unknown[]) => stmt(q, a),
@@ -425,6 +426,28 @@ await test("raising: a D1 error doesn't drop a raised budget (the last known run
   }
 });
 
+await test("raising: after a restart, a D1 error on the first read keeps the last run this company read (usage_setting), not 'never'", async () => {
+  const c = fakeCompany();
+  try {
+    const { d1, db } = fakeD1();
+    c.workerEnv.DB = d1;
+    c.workerEnv.RECONCILE_OK = "true";
+    c.write("apps/shop/index.js", "export default { async fetch() { return new Response('hi') } }");
+    assert.ok(!(await c.apps.deploy({ name: "shop", goLive: true }, "acme")).error);
+    db.prepare("INSERT INTO usage_reconcile_run (id, trigger, started_at, finished_at, ok) VALUES ('new', 'cron', ?, ?, 1)").run(new Date().toISOString(), new Date().toISOString());
+    assert.ok(!("error" in (await c.apps.setBudget(100))));
+    assert.ok(c.apps.usage.seenReconciled() > 0, "kept in the company DO");
+    // The company DO restarts (memory gone), and D1 is down on its first read
+    (c.apps as any).reconciled = { at: 0, checked: 0 };
+    c.workerEnv.DB = { prepare: () => { throw new Error("D1 is down"); } } as unknown as D1Database;
+    const s = await c.apps.usageStatus(true);
+    assert.equal(s.cap, 100, "the raise holds");
+    c.workerEnv.DB = d1;
+  } finally {
+    c.cleanup();
+  }
+});
+
 await test("days: a usage_day table of the old layout (day, metric, amount) is made again, with Cloudflare's days and day_since", () => {
   const db = new DatabaseSync(":memory:");
   db.exec("CREATE TABLE usage_day (day TEXT NOT NULL, metric TEXT NOT NULL, amount REAL NOT NULL DEFAULT 0, PRIMARY KEY (day, metric))");
@@ -662,14 +685,34 @@ await test("run: a few companies that can't be told (at most 2, or 2%) are named
     assert.equal(row.ok, 1);
     assert.deepEqual(JSON.parse(row.details).failedCompanies, ["c3"]);
     assert.ok((await lastReconciledAt(t.d1))! > 0, "fresh: raised budgets hold");
-    // The next run doesn't redo 31 days because of it
-    const r2 = await go(NOW + 86400_000);
-    assert.equal(r2.from, "2026-12-07", "two days before the last successful run's last complete day, not the whole month");
+    assert.equal(t.asked.c3.length, 2, "tried again once at the end of the run");
+    const state = (id: string) => ({ ...(t.db.prepare("SELECT told_through, failed_runs, last_error FROM usage_reconcile_company WHERE company_id = ?").get(id) as any) });
+    assert.deepEqual(state("c1"), { told_through: "2026-12-09", failed_runs: 0, last_error: null });
+    assert.deepEqual(state("c3"), { told_through: null, failed_runs: 1, last_error: "DO unreachable" });
+    // c3 told once, then down for days: runs redo days from its last told day
+    t.failing.delete("c3");
+    await go(NOW + 86400_000);
+    assert.equal(state("c3").told_through, "2026-12-10");
+    t.failing.add("c3");
+    await go(NOW + 2 * 86400_000);
+    await go(NOW + 3 * 86400_000);
+    const r2 = await go(NOW + 4 * 86400_000);
+    assert.equal(state("c3").failed_runs, 3);
+    assert.equal(state("c3").told_through, "2026-12-10", "its last told day stays");
+    assert.equal(r2.from, "2026-12-08", "from two days before c3's last told day, so it catches up");
+    const listed = (await reconcileReport(t.d1, NOW))!.failing;
+    assert.deepEqual(listed.map((f: any) => [f.company_id, f.failed_runs]), [["c3", 3]], "on /admin/metrics after 2 or more runs in a row");
+    t.failing.delete("c3");
+    await go(NOW + 5 * 86400_000);
+    assert.deepEqual(state("c3"), { told_through: "2026-12-14", failed_runs: 0, last_error: null }, "caught up");
+    assert.equal((await reconcileReport(t.d1, NOW))!.failing.length, 0);
+    t.failing.add("c3");
     // More than the tolerance: partial
     for (const id of ["c4", "c5"]) t.db.prepare("INSERT INTO company_usage (company_id, month, app, metric, amount) VALUES (?, '2026-12', 'app', 'rows_written', 10)").run(id);
     t.failing.add("c4");
     t.failing.add("c5");
     t.db.exec("DELETE FROM usage_reconcile_run");
+    t.db.exec("DELETE FROM usage_reconcile_company");
     const r3 = await go();
     assert.equal(r3.ok, false);
     assert.equal(r3.partial, true);
@@ -678,8 +721,26 @@ await test("run: a few companies that can't be told (at most 2, or 2%) are named
     assert.equal(await lastReconciledAt(t.d1), 0, "not fresh: raising stays off");
     const report = await reconcileReport(t.d1, NOW);
     assert.equal(report!.runs[0].partial, true);
-    // c1 was told all the same (through the 10th, from the run a day later)
-    assert.equal((await atTime(NOW, () => t.c.apps.usageStatus(true))).cloudThrough, "2026-12-10");
+    // c1 was told all the same
+    assert.ok((await atTime(NOW, () => t.c.apps.usageStatus(true))).cloudThrough! >= "2026-12-09");
+  } finally {
+    t.c.cleanup();
+    await gqlServer.close();
+  }
+});
+
+await test("run: a company DO that fails once is tried again at the end of the run and counts as told", async () => {
+  const gqlServer = await fakeGraphQL({ objects: scenario(), ns: "ns-apphost" });
+  const t = await runSetup();
+  try {
+    let calls = 0;
+    const flaky = (cid: string) => (cid === C1 ? { appUsageCloud: async (i: any) => { if (++calls === 1) throw new Error("overloaded"); return t.c.apps.usageCloud(i); } } : t.sink(cid));
+    const r = await atTime(NOW, () => reconcileUsage({ DB: t.d1, CF_ACCOUNT_ID: "acct" } as any, { gql: graphql("test-token", { endpoint: gqlServer.endpoint }), sink: flaky, now: NOW, pageSize: 4 }));
+    assert.equal(r.ok, true, r.error);
+    assert.equal(r.failed, 0);
+    assert.equal(r.error, undefined);
+    assert.equal(calls, 2);
+    assert.equal((t.db.prepare("SELECT failed_runs FROM usage_reconcile_company WHERE company_id = ?").get(C1) as any).failed_runs, 0);
   } finally {
     t.c.cleanup();
     await gqlServer.close();
@@ -715,7 +776,7 @@ await test("run: GraphQL 503s are tried again; the storage query failing doesn't
   }
 });
 
-await test("AppHost: once idle it reports at once, with no timer left pending (a pending setTimeout keeps a Durable Object billed); while busy it batches", async () => {
+await test("AppHost: once idle it reports at once, with no timer left pending (a pending setTimeout keeps a Durable Object billed); a little usage soon after waits in memory only (no storage writes); usage from another UTC day goes first, dated by its day", async () => {
   const c = fakeCompany();
   try {
     c.write("apps/shop/index.js", 'import { DurableObject } from "cloudflare:workers";\nexport class App extends DurableObject { async fetch() { return new Response("ok") } }');
@@ -726,33 +787,49 @@ await test("AppHost: once idle it reports at once, with no timer left pending (a
     const r = await c.apps.serve("shop", "production", new Request("https://shop--acme.openpolsia.com/"));
     assert.equal(await r.response.text(), "ok");
     const host: any = c.hosts.hosts.get("c1:shop:production:App:main");
+    const storage = c.hosts.storages.get("c1:shop:production:App:main");
     // A first report goes at once; nothing waits on a timer
     await new Promise((res) => setTimeout(res, 20));
     assert.equal(host.logTimer, null, "no pending timer after the request");
     assert.ok(requests() > before, "counted in the company DO without waiting");
-    // A second request soon after: a little usage waits in the object's
-    // own SQLite (no timer, no report)
+    // A second request soon after: a little usage waits in memory (no
+    // timer, no report, and nothing written to the object's storage, which
+    // Cloudflare would bill as rows written that nothing counts)
     const afterFirst = requests();
     await c.apps.serve("shop", "production", new Request("https://shop--acme.openpolsia.com/"));
     await new Promise((res) => setTimeout(res, 20));
     assert.equal(host.logTimer, null, "no timer");
     assert.equal(requests(), afterFirst, "not reported yet");
-    const pending = () => c.hosts.storages.get("c1:shop:production:App:main").sql.exec("SELECT m FROM host_pending").toArray() as any[];
-    assert.equal(JSON.parse(pending()[0].m).do_requests, 1, "kept");
-    // A new instance (the object was evicted) still finds it
-    host.kept = undefined;
+    assert.equal(host.usage.do_requests, 1, "kept in memory");
+    assert.equal(storage.sql.exec("SELECT name FROM sqlite_master WHERE name = 'host_pending'").toArray().length, 0, "no table for it");
     // Once the last report is usageFlushMs old, the next idle reports both
     host.lastFlushAt = Date.now() - 11_000;
     await c.apps.serve("shop", "production", new Request("https://shop--acme.openpolsia.com/"));
     await new Promise((res) => setTimeout(res, 20));
     assert.equal(requests(), afterFirst + 2, "the kept one and this one");
-    assert.equal(pending().length, 0);
     // More than a little: reported (after at most idleFlushGapMs), not kept
     host.count({ ...host.usageSpec }, { rows_written: 1_000_000 });
-    assert.equal(pending().length, 0, "too much to keep");
     assert.ok(host.logTimer, "a short timer: the last report was just now");
     clearTimeout(host.logTimer);
-    host.logTimer = null;
+    host.flushLines();
+    await new Promise((res) => setTimeout(res, 20));
+    // Usage kept since 23:59:30: sent first when the next day's comes (at
+    // 00:00:20), dated by its own day
+    const midnight = Date.parse(new Date().toISOString().slice(0, 10) + "T00:00:00Z");
+    const yesterday = new Date(midnight - 1).toISOString().slice(0, 10);
+    await atTime(midnight + 20_000, async () => {
+      host.usage = { do_requests: 3 };
+      host.usageSince = midnight - 30_000;
+      host.lastFlushAt = Date.now();
+      host.count({ ...host.usageSpec }, { do_requests: 1 });
+      await new Promise((res) => setTimeout(res, 20));
+    });
+    assert.equal(c.apps.usage.days([yesterday])[0].m.do_requests, 3, "on its own day");
+    assert.deepEqual(host.usage, { do_requests: 1 }, "the new day's waits apart");
+    // The company DO takes a report's time within the last hour, not older
+    const today = new Date().toISOString().slice(0, 10);
+    await c.apps.edgeReport({ requests: 0, logs: [], errors: [], hits: [], usage: [{ app: "shop", env: "production", m: { rows_read: 7 }, at: Date.now() - 2 * 3600_000 }], id: "old-at" } as any);
+    assert.equal(c.apps.usage.days([today])[0].m.rows_read! >= 7, true, "older than an hour: dated now");
   } finally {
     c.cleanup();
   }

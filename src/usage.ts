@@ -406,6 +406,16 @@ export class CompanyUsage {
     this.sql.exec("INSERT INTO usage_setting (k, v) VALUES (?, ?) ON CONFLICT(k) DO UPDATE SET v = excluded.v", k, v);
   }
 
+  /** The last successful reconciliation this company DO read from D1
+   *  (ms), kept so a D1 error right after a restart doesn't drop a raised
+   *  budget. */
+  seenReconciled(): number {
+    return Number(this.setting("reconciled_seen")) || 0;
+  }
+  noteSeenReconciled(at: number) {
+    this.setSetting("reconciled_seen", String(Math.max(0, Math.round(at))));
+  }
+
   /** The first day counted per day ("" before any). */
   daySinceDay(): string {
     return this.daySince || this.setting("day_since");
