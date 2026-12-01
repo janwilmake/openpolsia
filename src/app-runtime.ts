@@ -1772,18 +1772,6 @@ export class App extends DurableObject {
 }
 `;
 
-/** A form with an email field (what a sign-up form looks like). */
-const EMAIL_INPUT_RE = /<input\b[^>]*?(?:\btype\s*=\s*["']?email\b|\b(?:name|id|placeholder)\s*=\s*["'][^"']*email)[^>]*>/i;
-
-/** Forms with an email field in an HTML page. */
-export function signupFormCount(html: string): number {
-  let n = 0;
-  const re = /<form\b[^>]*>([\s\S]*?)(?:<\/form\s*>|$)/gi;
-  let m: RegExpExecArray | null;
-  while ((m = re.exec(html))) if (EMAIL_INPUT_RE.test(m[1])) n++;
-  return n;
-}
-
 /** A small synchronous hash (FNV-1a, 64 bits as hex) for content that is
  *  hashed inside a storage transaction (no await there). */
 export function syncHash(parts: string[]): string {

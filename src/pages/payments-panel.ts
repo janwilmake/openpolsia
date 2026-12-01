@@ -23,7 +23,6 @@ export const PAYMENT_COUNTRIES: [string, string][] = [
 
 function statusLine(p: PaymentsSummary): { test: string; live: string; start: "" | "new" | "continue" } {
   const test = p.test.state === "ready" ? "Ready" : p.test.state === "setting_up" ? "Setting up" : "Not used yet";
-  if (!p.liveEnabled) return { test, live: "Coming soon", start: "" };
   // Taking payments: the state only when it needs the founder
   if (p.live.state === "ready")
     return p.live.due.length ? { test, live: "Live · Stripe needs details", start: "continue" } : { test, live: p.live.payoutsEnabled ? "Live" : "Live · Payouts paused", start: "" };
@@ -32,7 +31,7 @@ function statusLine(p: PaymentsSummary): { test: string; live: string; start: ""
 }
 
 /** The live account takes payments: test mode goes in its fold. */
-const liveOnly = (p: PaymentsSummary) => p.liveEnabled && p.live.state === "ready";
+const liveOnly = (p: PaymentsSummary) => p.live.state === "ready";
 /** Recent payments shown per list (paymentsSummary has the latest of each mode). */
 const RECENT_SHOWN = 10;
 
@@ -127,7 +126,6 @@ export const PAYMENTS_SCRIPT = String.raw`
     }
     function payStatus(p) {
       var test = p.test.state === 'ready' ? 'Ready' : p.test.state === 'setting_up' ? 'Setting up' : 'Not used yet';
-      if (!p.liveEnabled) return { test: test, live: 'Coming soon', start: '' };
       if (p.live.state === 'ready')
         return p.live.due.length ? { test: test, live: 'Live · Stripe needs details', start: 'continue' } : { test: test, live: p.live.payoutsEnabled ? 'Live' : 'Live · Payouts paused', start: '' };
       if (p.live.state === 'none') return { test: test, live: 'Not set up', start: 'new' };
@@ -149,7 +147,7 @@ export const PAYMENTS_SCRIPT = String.raw`
         : s.start === 'continue'
           ? '<div class="pay-start"><button type="button" class="card-btn card-btn-primary" onclick="paymentsGoLive(this)">Continue with Stripe</button></div><div class="card-error" id="pay-error" style="display:none"></div>'
           : '';
-      var live = p.liveEnabled && p.live.state === 'ready';
+      var live = p.live.state === 'ready';
       function revenueBlock(title, lines, cls) {
         if (!lines.length) return '';
         return '<div class="' + (cls || 'section-item') + '"><div class="pay-title">' + title + '</div>' + lines.map(function(r) {

@@ -32,13 +32,9 @@ export interface Env {
   STRIPE_CONNECT_LIVE_KEY?: string;
   STRIPE_WEBHOOK_SECRET: string;
   STRIPE_PRICE_COMPANY: string;
-  STRIPE_PRICE_TASK: string;
   /** Test-mode secret key of the same Stripe account (Stripe Connect for
    *  companies in test mode: previews and the AI, see stripe-connect.ts) */
   STRIPE_TEST_SECRET_KEY?: string;
-  /** "true" turns on live payments for companies (live connected accounts,
-   *  live keys, onboarding); anything else keeps them off */
-  STRIPE_CONNECT_LIVE?: string;
   /** From when (ISO time, the deploy) refunds get OpenPolsia's fee back by
    *  themselves (stripe-connect.ts: feeReturnsFrom); unset: when migration
    *  0035 ran */

@@ -4,8 +4,7 @@
 //
 // - The prompt's Payments section (paymentsPromptSection).
 // - Tools: stripeStatus (where payments stand, revenue), setupPayments (a
-//   founder-only card that opens Stripe's verification, only while
-//   STRIPE_CONNECT_LIVE is on), stripeEvents (recent events and their
+//   founder-only card that opens Stripe's verification), stripeEvents (recent events and their
 //   deliveries to apps), stripeTestEvent (a test event to a preview),
 //   stripeBranding (name, icon, logo, colours, statement descriptor: test
 //   directly, live through a founder card).
@@ -23,9 +22,7 @@ import type { Env } from "./types";
 import { createCard, CARD_REJECTED, type CardActions } from "./cards";
 import {
   STRIPE_API_HOST,
-  LIVE_COMING_SOON,
   STRIPE_MODES,
-  liveEnabled,
   getAccount,
   refreshAccount,
   isStale,
@@ -62,18 +59,13 @@ export const ONBOARDING_MINUTES = 5;
 
 export function paymentsPromptSection(env: Env | undefined, available: boolean): string {
   if (!available || !env) return "";
-  const live = liveEnabled(env);
   return `Payments (Stripe through OpenPolsia: no Stripe account or key to ask for):
 - In justBash, $STRIPE_KEY is this company's Stripe key in test mode, for https://${STRIPE_API_HOST} only. It is Stripe's own API (same paths and parameters as Stripe's docs): curl -sS https://${STRIPE_API_HOST}/v1/products -u "$STRIPE_KEY:" -d name="Workshop". Never ask the founder for a Stripe key; never use requestSecret for one.
 - Test payments: card 4242 4242 4242 4242, any future date, any CVC.
 - A worker app takes payments with "stripe": true in apps/<app>/openpolsia.json, or {"stripe": {"webhook": "/stripe/webhook", "events": ["checkout.session.completed"]}} to get Stripe's events. It gets env.STRIPE_KEY and env.STRIPE_API_HOST: fetch("https://" + env.STRIPE_API_HOST + "/v1/checkout/sessions", {method: "POST", headers: {Authorization: "Bearer " + env.STRIPE_KEY, "Content-Type": "application/x-www-form-urlencoded"}, body: new URLSearchParams({...})}), or the stripe library (an esm.sh bundle): new Stripe(env.STRIPE_KEY, {host: env.STRIPE_API_HOST, httpClient: Stripe.createFetchHttpClient()}). Check events with await stripe.webhooks.constructEventAsync(body, request.headers.get("stripe-signature"), env.STRIPE_WEBHOOK_SECRET, undefined, Stripe.createSubtleCryptoProvider()) (or the same HMAC with crypto.subtle).
 - There: products, prices, customers, Checkout, payment links, payment and setup intents, subscriptions, invoices, coupons, promotion codes, refunds, the billing portal, events. Not: accounts, transfers, payouts, application fees, credit notes, webhook endpoints (use openpolsia.json). OpenPolsia keeps about 20% of each payment by itself: never set an application fee. When a payment is refunded, OpenPolsia's fee on the refunded part goes back to the founder by itself.
-- ${
-    live
-      ? `Real payments: the founder verifies with Stripe once (setupPayments makes the card, about ${ONBOARDING_MINUTES} minutes). Then an app's live version takes real payments with a live key, and in justBash $STRIPE_LIVE_KEY is the live key. With your live key, reads and making products, prices, payment links and Checkout Sessions go straight through (no card, no approval: create a payment link yourself when the founder wants one), as long as they give nothing away: no discount, coupon or promotion code (allow_promotion_codes too), no trial over 30 days, no price's own trial (trial_from_plan) and no billing anchor without proration. So do customers (without a balance, coupon, discount or default card), billing portal sessions, setup intents and tax calculations. Everything else, and those with a giveaway, waits for the founder's approval as a card. An app's live key waits for approval too for refunds, cancelling or capturing payments, voiding, paying or sending invoices, changing invoice lines, changing or cancelling subscriptions, coupons, promotion codes, customer balances and discounts, changing payment links, credits and discounts on invoices, trials longer than 30 days and a billing anchor without proration (a free first period); sign-ups with existing coupons or promotion codes and trials up to 30 days go straight through. The app gets a 403 "approval_required" saying what approving would allow; the founder approves such a kind of request once for the app (one card, however many customers ask, revocable in the Payments section), and nothing that was refused is sent later. Longer trials are approved by bucket (up to 60, 90, 180 or 365 days, or longer); trial_period_days and trial_end must be whole numbers (trial_end may be "now"). After a "no" that kind isn't asked about for 7 days; stripeStatus lists what is allowed and refused. Coupons and promotion codes without max_redemptions can be used on any number of sign-ups once approved. Live refunds are at most ${LIVE_REFUND_CAP.count} a day per company and about €500 a day per currency, also when approved (a refund over that never becomes a card); the founder can refund more in their Stripe dashboard. The founder gets an email for every live refund and dispute. Send a request once and tell the founder what is waiting.`
-      : `Real payments through OpenPolsia are coming soon: until then everything is test mode (no real money), and an app's live version can't take payments (its checkout fails). Keep buy buttons on the preview, or show "pre-orders opening soon" on the live site. A founder who wants to sell for real before then can paste their own payment link (Stripe Payment Links, Gumroad, Lemon Squeezy) and you put it on the site.`
-  }
-- Did a payment come in? Check before you answer, never say you can't see it: stripeStatus reads the latest charges straight from Stripe (recentPayments, with OpenPolsia's fee), also when no webhook event arrived. In justBash: curl -sS "https://${STRIPE_API_HOST}/v1/charges?limit=10" -u "${live ? "$STRIPE_LIVE_KEY" : "$STRIPE_KEY"}:" for payments${live ? " (live; $STRIPE_KEY for test mode)" : ""}, and "https://${STRIPE_API_HOST}/v1/checkout/sessions?status=complete&limit=10" for completed checkouts and payment links (payment_link says which).
+- Real payments: the founder verifies with Stripe once (setupPayments makes the card, about ${ONBOARDING_MINUTES} minutes). Then an app's live version takes real payments with a live key, and in justBash $STRIPE_LIVE_KEY is the live key. With your live key, reads and making products, prices, payment links and Checkout Sessions go straight through (no card, no approval: create a payment link yourself when the founder wants one), as long as they give nothing away: no discount, coupon or promotion code (allow_promotion_codes too), no trial over 30 days, no price's own trial (trial_from_plan) and no billing anchor without proration. So do customers (without a balance, coupon, discount or default card), billing portal sessions, setup intents and tax calculations. Everything else, and those with a giveaway, waits for the founder's approval as a card. An app's live key waits for approval too for refunds, cancelling or capturing payments, voiding, paying or sending invoices, changing invoice lines, changing or cancelling subscriptions, coupons, promotion codes, customer balances and discounts, changing payment links, credits and discounts on invoices, trials longer than 30 days and a billing anchor without proration (a free first period); sign-ups with existing coupons or promotion codes and trials up to 30 days go straight through. The app gets a 403 "approval_required" saying what approving would allow; the founder approves such a kind of request once for the app (one card, however many customers ask, revocable in the Payments section), and nothing that was refused is sent later. Longer trials are approved by bucket (up to 60, 90, 180 or 365 days, or longer); trial_period_days and trial_end must be whole numbers (trial_end may be "now"). After a "no" that kind isn't asked about for 7 days; stripeStatus lists what is allowed and refused. Coupons and promotion codes without max_redemptions can be used on any number of sign-ups once approved. Live refunds are at most ${LIVE_REFUND_CAP.count} a day per company and about €500 a day per currency, also when approved (a refund over that never becomes a card); the founder can refund more in their Stripe dashboard. The founder gets an email for every live refund and dispute. Send a request once and tell the founder what is waiting.
+- Did a payment come in? Check before you answer, never say you can't see it: stripeStatus reads the latest charges straight from Stripe (recentPayments, with OpenPolsia's fee), also when no webhook event arrived. In justBash: curl -sS "https://${STRIPE_API_HOST}/v1/charges?limit=10" -u "$STRIPE_LIVE_KEY:" for payments (live; $STRIPE_KEY for test mode), and "https://${STRIPE_API_HOST}/v1/checkout/sessions?status=complete&limit=10" for completed checkouts and payment links (payment_link says which).
 - stripeStatus shows where payments stand and the revenue; stripeEvents and stripeTestEvent help test an app's webhook.`;
 }
 
@@ -281,7 +273,6 @@ export function stripeCardActions(o: { env: Env; sql: any; companyId: () => Prom
       // Sent before (an approval whose answer was lost): never again
       const sent = [...o.sql.exec("SELECT at FROM stripe_sent_request WHERE ref = ?", ref)][0] as any;
       if (sent) return { result: `Already sent once (${String(sent.at).slice(0, 16)} UTC); not sent again. Check your Stripe dashboard.` };
-      if (!liveEnabled(o.env)) return { error: "Live payments are off, so this can't run now.", close: true };
       const key = await o.stripe.keyOf(holder);
       if (!key) return { error: "The key that asked for this no longer exists (the app or live payments changed).", close: true };
       o.sql.exec("INSERT INTO stripe_sent_request (ref, at) VALUES (?, ?)", ref, new Date().toISOString());
@@ -335,7 +326,6 @@ export function stripeCardActions(o: { env: Env; sql: any; companyId: () => Prom
     // Live branding the founder approved
     [STRIPE_BRANDING_ACTION]: async (p) => {
       const companyId = await company();
-      if (!liveEnabled(o.env)) return { error: "Live payments are off, so this can't run now.", close: true };
       const row = await getAccount(o.env.DB, companyId, "live");
       if (!row) return { error: "Live payments aren't set up yet.", close: true };
       const r = await applyBranding(o.sql, o.env, companyId, "live", row.account_id, p as BrandingInput);
@@ -413,8 +403,7 @@ async function applyBranding(sql: any, env: Env, companyId: string, mode: Stripe
 /** The live account for the AI, in the same states as the dashboard's
  *  Payments section: taking payments can still mean "Live · Stripe needs
  *  details" or "Live · Payouts paused" (payments-panel.ts statusLine). */
-export function liveModeText(s: Pick<PaymentsSummary, "liveEnabled" | "live">): string {
-  if (!s.liveEnabled) return LIVE_COMING_SOON;
+export function liveModeText(s: Pick<PaymentsSummary, "live">): string {
   const { state, due, payoutsEnabled, disabledReason } = s.live;
   if (state === "none") return "not set up: setupPayments makes the card for the founder";
   if (state !== "ready") return `verifying with Stripe; still needed: ${due.join(", ") || "Stripe is checking"}`;
@@ -450,7 +439,7 @@ export function stripeTools(c: StripeToolsContext) {
         // A row may be behind Stripe (charges switch on a moment later)
         for (const mode of STRIPE_MODES) {
           const row = await getAccount(env.DB, c.companyId, mode);
-          if (row && isStale(row, 60_000) && (mode === "test" || liveEnabled(env))) await refreshAccount(env, c.companyId, mode).catch(() => null);
+          if (row && isStale(row, 60_000)) await refreshAccount(env, c.companyId, mode).catch(() => null);
         }
         // Payments straight from Stripe too: webhook events may not have
         // arrived (a missing endpoint), and the AI is asked "did it come in?"
@@ -459,7 +448,7 @@ export function stripeTools(c: StripeToolsContext) {
         return {
           testMode: s.test.state === "none" ? "made on first use ($STRIPE_KEY or an app with \"stripe\")" : s.test.state === "ready" ? "ready" : `setting up (${s.test.due.join(", ") || "Stripe is checking"})`,
           liveMode: liveModeText(s),
-          keys: { STRIPE_KEY: "test mode", ...(s.liveEnabled && s.live.state !== "none" ? { STRIPE_LIVE_KEY: "live mode; money-moving changes wait for the founder's approval" } : {}) },
+          keys: { STRIPE_KEY: "test mode", ...(s.live.state !== "none" ? { STRIPE_LIVE_KEY: "live mode; money-moving changes wait for the founder's approval" } : {}) },
           apps: c.apps!.stripeApps(),
           revenue: s.revenue,
           feeNote: "fee: OpenPolsia's share (read from Stripe where it says so, else about 20%), less what went back on refunds; net is what goes to the founder.",
@@ -476,20 +465,19 @@ export function stripeTools(c: StripeToolsContext) {
     }),
 
     setupPayments: tool({
-      description: `Ask the founder to verify their business with Stripe so the live apps take real payments: a card in their inbox that opens Stripe's verification (about ${ONBOARDING_MINUTES} minutes: name, date of birth, address, phone, bank account, what they sell). Only when live payments are on; otherwise it says they come soon.`,
+      description: `Ask the founder to verify their business with Stripe so the live apps take real payments: a card in their inbox that opens Stripe's verification (about ${ONBOARDING_MINUTES} minutes: name, date of birth, address, phone, bank account, what they sell).`,
       inputSchema: z.object({
         country: z.string().describe("Two-letter country of the founder's business (e.g. NL, DE, US); it can't change later. Ask the founder when you don't know it.")
       }),
       execute: async ({ country }) => {
         if (!ready()) return off;
         const env = c.env!;
-        if (!liveEnabled(env)) return { liveComingSoon: true, note: `${LIVE_COMING_SOON} Nothing for the founder to do yet.` };
         const cc = String(country || "").trim().toUpperCase();
         if (!/^[A-Z]{2}$/.test(cc)) return { error: "country must be two letters, like NL." };
         const row = await getAccount(env.DB, c.companyId, "live");
         if (row?.charges_enabled) {
           // Taking payments, but Stripe may still need details: no new card, the founder continues in the Payments section
-          const live = liveModeText({ liveEnabled: true, live: accountView(row) });
+          const live = liveModeText({ live: accountView(row) });
           return { done: true, note: live === "taking real payments" ? "This company already takes real payments." : `This company is ${live}` };
         }
         const open = [...c.sql.exec(`SELECT id FROM card WHERE status IN ('pending', 'sending') AND json_extract(payload, '$._action') = ?`, STRIPE_ONBOARD_ACTION)][0] as any;
@@ -588,7 +576,7 @@ export function stripeTools(c: StripeToolsContext) {
           const r = await applyBranding(c.sql, env, c.companyId, "test", test.account_id, input);
           results.test = r.ok ? "updated" : r.error;
         }
-        if (liveEnabled(env) && (await getAccount(env.DB, c.companyId, "live"))) {
+        if ((await getAccount(env.DB, c.companyId, "live"))) {
           const out = createCard(
             c.sql,
             c.slug(),

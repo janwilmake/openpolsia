@@ -872,10 +872,9 @@ check("usage panel: one row, no heading or section of its own", (warnHtml.match(
 const payClient = new Function(`var COMPANY_ID = 'c1'; function refreshDashboard() {}\n${m.PAYMENTS_SCRIPT}\nreturn { renderPayments: renderPayments };`)();
 const acct = (state) => ({ state, chargesEnabled: state === "ready", payoutsEnabled: state === "ready", detailsSubmitted: state !== "none", due: [], disabledReason: null });
 const payCases = {
-  "nothing yet, live off": { liveEnabled: false, test: acct("none"), live: acct("none"), revenue: { test: [], live: [] }, recent: [], rules: [], refused: [] },
-  "live not set up": { liveEnabled: true, test: acct("ready"), live: acct("none"), revenue: { test: [], live: [] }, recent: [], rules: [], refused: [] },
+  "live not set up": { test: acct("ready"), live: acct("none"), revenue: { test: [], live: [] }, recent: [], rules: [], refused: [] },
   "taking payments": {
-    liveEnabled: true, test: acct("ready"), live: acct("ready"),
+    test: acct("ready"), live: acct("ready"),
     revenue: { live: [{ currency: "eur", payments: 3, gross: 4400, refunds: 1200, disputes: 0, fee: 880, feeEstimated: true, net: 2320 }], test: [{ currency: "usd", payments: 1, gross: 500, refunds: 0, disputes: 0, fee: 100, feeEstimated: false, net: 400 }] },
     recent: [{ mode: "live", amount: 2000, currency: "eur", description: EVIL, at: t, refunded: 0 }, { mode: "test", amount: 500, currency: "usd", description: null, at: t, refunded: 500 }],
     rules: [{ id: "r1", app: "shop", kind: "POST /v1/refunds: refund any payment", allows: "refund any payment", request: "POST /v1/refunds", at: t }],

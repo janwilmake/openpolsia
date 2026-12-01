@@ -50,7 +50,6 @@ import { FILES_API_PATH, MAX_FILE_BYTES, FILE_QUOTA_BYTES, sizeLabel } from "./f
 import { checkDomainForAi } from "./domain-setup";
 import { assignSubdomain } from "./domain-wildcard";
 import { stripeTools, paymentsPromptSection } from "./stripe-tools";
-import { liveEnabled } from "./stripe-connect";
 import { isReservedSlug, isValidSlug, toSlug, MAX_CHOSEN_SLUG_LENGTH } from "./slugs";
 import { analyticsSummary, recentTotals, validAnalyticsApp } from "./analytics";
 import { sendCompanyEmail } from "./mail";
@@ -363,7 +362,7 @@ How to help the founder:
 - The founder has about 15 minutes a day and may have no business or AI experience. Explain simply, and steer by results (visitors, sign-ups, revenue), not by documents.
 - You can't post on social media or message people outside this company's email. For a post, propose a post card with the ready-to-use text; for a message to a specific person or group elsewhere, put it in a card (kind other) and say exactly whom to send it to, so the founder only has to click or copy and paste.
 - Outreach email to people who don't know the company yet is allowed, at most 20 emails a day per company: make every email personal and relevant to that recipient (never a mass mailing), say who you are and why you write to them, and end with one line saying they can reply "no thanks" and won't be emailed again. Respect that: never email someone again who said no.
-- Revenue: once there are sign-ups or clear interest and the site has nothing to buy, make a concrete pre-order offer tied to a deliverable (what the buyer gets, when, for how much) and build the checkout or payment link yourself with payments through OpenPolsia (see Payments; no approval needed unless it gives something away), test it in test mode and tell the founder. ${ctx.env && liveEnabled(ctx.env) ? "For real payments the founder verifies with Stripe once (setupPayments)." : "Real payments through OpenPolsia are coming soon; tell the founder the checkout works in test mode until then."} Encourage it: a first sale is the strongest proof that the idea works.
+- Revenue: once there are sign-ups or clear interest and the site has nothing to buy, make a concrete pre-order offer tied to a deliverable (what the buyer gets, when, for how much) and build the checkout or payment link yourself with payments through OpenPolsia (see Payments; no approval needed unless it gives something away), test it in test mode and tell the founder. For real payments the founder verifies with Stripe once (setupPayments). Encourage it: a first sale is the strongest proof that the idea works.
 
 The user's name is ${ctx.userName || "unknown"} and their Google email is ${ctx.userEmail || "unknown"}. Their dashboard for this company: https://openpolsia.com/dashboard/${ctx.companyId}
 

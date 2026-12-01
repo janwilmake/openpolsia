@@ -59,9 +59,7 @@ import {
   STRIPE_API_HOST,
   STRIPE_API_VERSION,
   LIVE_OFF_KEY,
-  LIVE_COMING_SOON,
   LIVE_NOT_SET_UP,
-  liveEnabled,
   platformKey,
   resolveKey,
   moneyText,
@@ -692,11 +690,10 @@ export async function handleStripeApi(request: Request, env: Env, caller: Stripe
       "You did not provide an API key. Provide it in the Authorization header, using Bearer auth (e.g. 'Authorization: Bearer YOUR_SECRET_KEY') or Basic auth with the key as the user name."
     );
   }
-  if (key === LIVE_OFF_KEY) return stripeError(403, liveEnabled(env) ? LIVE_NOT_SET_UP : LIVE_COMING_SOON);
+  if (key === LIVE_OFF_KEY) return stripeError(403, LIVE_NOT_SET_UP);
   const k = await resolveKey(env.DB, key);
   // An app or the AI only ever uses its own company's keys
   if (!k || k.companyId !== caller.companyId) return stripeError(401, `Invalid API Key provided: ${redact(key)}`);
-  if (k.mode === "live" && !liveEnabled(env)) return stripeError(403, LIVE_COMING_SOON);
   if (!k.accountId) return stripeError(403, k.mode === "live" ? LIVE_NOT_SET_UP : "Payments aren't set up for this company yet. Try again in a minute.");
   const secret = platformKey(env, k.mode);
   if (!secret) return stripeError(503, "Payments aren't available on this server right now.", { type: "api_error" });

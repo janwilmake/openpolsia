@@ -14,8 +14,7 @@
 //   OpenPolsia on first use (a custom-like account the platform onboards
 //   through the API with Stripe's test values), for previews and the AI.
 //   LIVE accounts are Express accounts where Stripe carries losses; the
-//   founder onboards through an Account Link. Live stays off (no accounts,
-//   keys or onboarding) until STRIPE_CONNECT_LIVE is "true".
+//   founder onboards through an Account Link.
 // - Keys: OpenPolsia-issued opsk_test_... / opsk_live_..., 32 random bytes,
 //   stored as a SHA-256 hash (D1 stripe_key) for stripe.openpolsia.com, and
 //   encrypted in the company DO to put in an app's env or the AI's bash
@@ -64,9 +63,6 @@ export const MAX_DELIVERY_ATTEMPTS = RETRY_DELAYS_MS.length + 1;
 const MAX_EVENT_BYTES = 1024 * 1024;
 const SIGNATURE_TOLERANCE_S = 300;
 
-export const liveEnabled = (env: Pick<Env, "STRIPE_CONNECT_LIVE">) => env.STRIPE_CONNECT_LIVE === "true";
-
-export const LIVE_COMING_SOON = "Live payments through OpenPolsia are coming soon. Until then, test with the preview (test mode).";
 export const LIVE_NOT_SET_UP = "Live payments aren't set up for this company yet: the founder connects Stripe on the dashboard first.";
 
 /** OpenPolsia's own Connect key for a mode, or null when it isn't set. Live
@@ -478,20 +474,18 @@ export async function refreshStaleAccounts(env: Env, now = Date.now()): Promise<
     .bind(new Date(now - 10 * 60_000).toISOString(), new Date(now - 3 * 86400000).toISOString())
     .all<{ company_id: string; mode: StripeMode }>();
   for (const r of results) {
-    if (r.mode === "live" && !liveEnabled(env)) continue;
     await refreshAccount(env, r.company_id, r.mode).catch((e) => console.log("stripe account refresh failed", String(e).slice(0, 160)));
   }
 }
 
 /** A live Express account (Stripe carries losses, OpenPolsia pays Stripe's
  *  fees, Stripe collects requirements) and an onboarding link for the
- *  founder. Only with STRIPE_CONNECT_LIVE. The country can't change later. */
+ *  founder. The country can't change later. */
 export async function startLiveOnboarding(
   env: Env,
   companyId: string,
   input: { country?: string; email?: string; returnUrl: string; refreshUrl: string }
 ): Promise<{ url: string } | { error: string; status: number }> {
-  if (!liveEnabled(env)) return { error: LIVE_COMING_SOON, status: 403 };
   let row = await getAccount(env.DB, companyId, "live");
   if (!row) {
     const country = String(input.country || "").toUpperCase();
@@ -694,7 +688,6 @@ interface WebhookRow {
  *  with OpenPolsia's key). One maker at a time: a 'pending' row is the
  *  lock (taken over after 5 minutes, if its maker died). */
 export async function ensureConnectWebhook(env: Env, mode: StripeMode): Promise<void> {
-  if (mode === "live" && !liveEnabled(env)) return;
   const origin = webhookOrigin(env);
   if (!origin) return;
   const row = await env.DB.prepare("SELECT endpoint_id, created_at FROM stripe_connect_webhook WHERE mode = ?").bind(mode).first<{ endpoint_id: string; created_at: string }>();
@@ -826,7 +819,6 @@ export async function checkConnectWebhooks(env: Env, now = Date.now()): Promise<
   const origin = webhookOrigin(env);
   if (!origin) return;
   for (const mode of STRIPE_MODES) {
-    if (mode === "live" && !liveEnabled(env)) continue;
     const row = await env.DB.prepare("SELECT * FROM stripe_connect_webhook WHERE mode = ?").bind(mode).first<WebhookRow>();
     // None yet while accounts of this mode exist: made now
     if (!row) {
@@ -1488,7 +1480,6 @@ export interface RecentPayment {
   refunded: number;
 }
 export interface PaymentsSummary {
-  liveEnabled: boolean;
   test: AccountView;
   live: AccountView;
   revenue: Record<StripeMode, RevenueLine[]>;
@@ -1523,7 +1514,6 @@ export async function syncRecentCharges(
   // The modes at once (each its own call to Stripe)
   await Promise.all(
     STRIPE_MODES.map(async (mode) => {
-      if (mode === "live" && !liveEnabled(env)) return;
       if (!platformKey(env, mode)) return;
       try {
         const acct = await getAccount(env.DB, companyId, mode);
@@ -1668,7 +1658,7 @@ export async function paymentsSummary(
     .bind(companyId)
     .all<{ mode: StripeMode; currency: string; captured: number; refunded: number; description: string | null; created_at: string }>();
   const recent = charges.map((c) => ({ mode: c.mode, amount: c.captured, currency: c.currency, description: c.description, at: c.created_at, refunded: c.refunded }));
-  return { liveEnabled: liveEnabled(env), test: accountView(test), live: accountView(live), revenue, recent, ...(await appRules(env.DB, companyId)) };
+  return { test: accountView(test), live: accountView(live), revenue, recent, ...(await appRules(env.DB, companyId)) };
 }
 
 export interface AppRule {

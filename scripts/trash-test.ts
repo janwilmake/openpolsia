@@ -1,4 +1,4 @@
-// Checks for the trash (no Cloudflare needed): node scripts/check-trash.mjs
+// Checks for the trash (no Cloudflare needed): node scripts/check.mjs trash
 // What the AI deletes goes to the trash for 7 days, without a card, and
 // comes back with restoreFromTrash or the founder's Undo (trash.ts):
 // - documents (deleteDocuments): by id and by folder, restored with their
@@ -304,7 +304,6 @@ await test("apps: deleteApp still deletes an app with a live custom domain or li
     INSERT INTO stripe_account VALUES ('c1', 'live', 'acct_1', 1);`);
   const { c } = await appCompany("c1", db);
   try {
-    c.workerEnv.STRIPE_CONNECT_LIVE = "true";
     // Its live version asks for payments
     const v = c.sql.exec("SELECT production_version FROM app WHERE name = 'shop'").toArray()[0].production_version;
     const files = c.sql.exec("SELECT source_version FROM app_version WHERE id = ?", v).toArray()[0].source_version || v;

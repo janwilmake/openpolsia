@@ -8,7 +8,6 @@ import { emailsPageHTML } from "./pages/emails";
 import {
   createOrGetCustomer,
   createCheckoutSession,
-  createTaskPurchaseSession,
   createPortalSession,
   updateSubscriptionQuantity,
   handleWebhook,
@@ -383,14 +382,6 @@ export default {
         return Response.json({ url: checkoutUrl });
       }
 
-      if (url.pathname === "/api/billing/buy-tasks" && request.method === "POST") {
-        const body = await request.json<{ quantity?: number }>();
-        const quantity = body.quantity || 10;
-        const customerId = await createOrGetCustomer(env, session.user.id, session.user.email);
-        const checkoutUrl = await createTaskPurchaseSession(env, customerId, quantity, returnUrl);
-        return Response.json({ url: checkoutUrl });
-      }
-
       if (url.pathname === "/api/billing/portal" && request.method === "POST") {
         const customerId = await createOrGetCustomer(env, session.user.id, session.user.email);
         const portalUrl = await createPortalSession(env, customerId, returnUrl);
@@ -414,21 +405,6 @@ export default {
         }
         await syncActiveCompanies(env, session.user.id, quantity);
         return Response.json({ ok: true, quantity });
-      }
-
-      if (url.pathname === "/api/billing/status" && request.method === "GET") {
-        const billing = await env.DB.prepare(
-          `SELECT task_credits, tasks_used, subscription_status, subscribed_company_count FROM user_billing WHERE user_id = ?`
-        )
-          .bind(session.user.id)
-          .first<{ task_credits: number; tasks_used: number; subscription_status: string; subscribed_company_count: number }>();
-
-        return Response.json({
-          hasActiveSubscription: billing?.subscription_status === "active",
-          taskCredits: billing?.task_credits ?? 50,
-          tasksUsed: billing?.tasks_used ?? 0,
-          subscribedCompanyCount: billing?.subscribed_company_count ?? 0,
-        });
       }
 
       return new Response("Not found", { status: 404 });
