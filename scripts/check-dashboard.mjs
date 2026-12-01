@@ -450,9 +450,8 @@ const panels = {
   "no domain, form": render(null, { typed: EVIL }),
   "not eligible": render(null, { eligible: false }),
   "replace question": render(pending({}), { replace: { state: "s", info: { hostname: "www.acme.example", conflicts: [{ type: "CNAME", name: EVIL, content: EVIL }], locked: [EVIL] } } }),
-  "worker domain": render(atCf, { cf: true, notice: { code: "worker_domain", state: "x".repeat(43), locked: ["www.acme.example", EVIL], help: { workers: [], workersUrl: "https://dash.cloudflare.com/?to=/:account/workers-and-pages", canFind: true, watch: true } } }),
-  "worker bare": render(atCf, { cf: true, notice: { code: "worker_bare", state: "x".repeat(43), locked: ["acme.example"], help: { workers: [], workersUrl: "https://dash.cloudflare.com/?to=/:account/workers-and-pages", canFind: true, watch: true } } }),
-  "worker named": render(atCf, { cf: true, notice: { code: "worker_domain", state: "x".repeat(43), locked: ["www.acme.example", "acme.example"], help: { workers: [{ service: EVIL, hostnames: ["www.acme.example", "acme.example"], url: "https://dash.cloudflare.com/x/workers/services/view/" + encodeURIComponent(EVIL) + "/production/settings#domains" }], workersUrl: "https://dash.cloudflare.com/x/workers-and-pages", canFind: false, watch: true } } }),
+  "worker domain": render(atCf, { cf: true, notice: { code: "worker_domain", state: "x".repeat(43), locked: ["www.acme.example", EVIL] } }),
+  "worker bare": render(atCf, { cf: true, notice: { code: "worker_bare", state: "x".repeat(43), locked: ["acme.example"] } }),
   "cloudflare refused": render(atCf, { cf: true, notice: { code: "records_failed", state: "x".repeat(43), error: EVIL } }),
   "expired": render(atCf, { cf: true, notice: { code: "expired" } })
 };
@@ -479,24 +478,13 @@ check("domain panel steps at GoDaddy: forwarding is a step, no Proxy column, no 
 check("domain panel: what's wrong in one line (no we see / we need prose)", godaddy.includes('<div class="dp-problem">') && !godaddy.includes("WE_SEE_PROSE"));
 check("domain panel without a domain: the form says www and the bare domain come together", panels["no domain, form"].includes("With and without www.") && panels["no domain, form"].includes("data-dp=\"connect\""));
 check(
-  "worker domain: the names, a link to Workers & Pages, how to remove them, the warning, Find the Worker",
-  panels["worker domain"].includes("attached to a Worker in your Cloudflare account.") &&
-    panels["worker domain"].includes('href="https://dash.cloudflare.com/?to=/:account/workers-and-pages"') &&
-    panels["worker domain"].includes("click the ... menu, then Remove") &&
-    panels["worker domain"].includes("your Worker stops serving") &&
-    panels["worker domain"].includes('data-dp="cf-find"') &&
-    panels["worker domain"].includes('data-dp="cf-again"')
+  "worker domain: one line (remove the Worker's custom domain in Cloudflare, then Try again)",
+  panels["worker domain"].includes("Remove the Worker&#39;s custom domain www.acme.example and ") && panels["worker domain"].includes(" in Cloudflare, then Try again.") && panels["worker domain"].includes('data-dp="cf-again"') && !panels["worker domain"].includes("<ol>")
 );
 check(
-  "worker bare: www done, the bare domain's step",
-  panels["worker bare"].includes("Done for www.acme.example.") && panels["worker bare"].includes("acme.example is attached to a Worker") && panels["worker bare"].includes("your Worker stops serving acme.example. It shows your OpenPolsia site a few minutes later") && panels["worker bare"].includes("Keep this page open.") && panels["worker bare"].includes("Check now")
+  "worker bare: www done, the bare domain's line",
+  panels["worker bare"].includes("Done for www.acme.example. Remove the Worker&#39;s custom domain acme.example in Cloudflare, then Try again.")
 );
-check(
-  "worker named: the Worker's name (escaped) and a link straight to it, no Find",
-  panels["worker named"].includes("www.acme.example and acme.example are attached to your Worker <b>") && panels["worker named"].includes('href="https://dash.cloudflare.com/x/workers/services/view/') && !panels["worker named"].includes("cf-find")
-);
-const noWatch = render(atCf, { cf: true, notice: { code: "worker_domain", state: "x".repeat(43), locked: ["www.acme.example"], help: { workers: [], workersUrl: "javascript:alert(1)", canFind: false, watch: false } } });
-check("worker domain without a watch: Try again by hand; only Cloudflare's dashboard is linked", noWatch.includes("Come back here and click Try again.") && noWatch.includes(">Try again</button>") && !noWatch.includes("javascript:") && !noWatch.includes("cf-find"));
 check("cloudflare refused: Cloudflare's own words (escaped) and Try again", panels["cloudflare refused"].includes("Cloudflare refused the change: &quot;&quot;&gt;&lt;script&gt;") && panels["cloudflare refused"].includes("Try again"));
 const atCfNoBare = render({ ...atCf, bare: { ...atCf.bare, added: false } }, { cf: true });
 check("Cloudflare box without the bare domain added: only www is promised", atCfNoBare.includes("We add the record for www.acme.example.") && !atCfNoBare.includes("in one go"));

@@ -48,7 +48,7 @@ export async function handleMailDomainRoutes(request: Request, env: Env, url: UR
     const r = await createMailDomain(env, company.id, { domain: body.domain, localPart: body.localPart });
     if (r.ok) return json({ ok: true });
     // Another company's unverified claim: proving the zone with Cloudflare takes it over
-    if (r.takeover && cloudflareConnectAvailable(env, session.user.email) && typeof body.domain === "string") {
+    if (r.takeover && cloudflareConnectAvailable(env) && typeof body.domain === "string") {
       const domain = body.domain.trim().toLowerCase().replace(/^www\./, "");
       if (await usesCloudflare(domain)) {
         const q = new URLSearchParams({ company: company.id, domain, local: typeof body.localPart === "string" ? body.localPart : "" });

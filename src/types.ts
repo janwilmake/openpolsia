@@ -49,8 +49,6 @@ export interface Env {
    *  OAuth client id (a var) and secret (a secret) */
   CF_OAUTH_CLIENT_ID?: string;
   CF_OAUTH_CLIENT_SECRET?: string;
-  /** "true" once the OAuth client is public; until then only ADMIN_EMAILS see the button */
-  CF_OAUTH_PUBLIC?: string;
   /** "1" in wrangler dev only (top-level vars in wrangler.json; the prod env
    *  has its own vars): allows the *.localhost.localhost hosts of the repos host */
   LOCAL_DEV?: string;

@@ -80,9 +80,9 @@ export type { Env } from "./types";
 
 /** The company's custom domains for the dashboard cards (as stored, one
  *  line each: see domainSummary in domain-setup.ts), one list with app and
- *  env, and whether "Connect with Cloudflare" may be shown to this founder.
+ *  env, and whether "Connect with Cloudflare" may be shown.
  *  The whole setup is on the domain page (/dashboard/:id/domain?app=). */
-async function dashboardDomains(env: Env, companyId: string, userEmail: string | null | undefined, waitUntil?: (p: Promise<unknown>) => void) {
+async function dashboardDomains(env: Env, companyId: string, waitUntil?: (p: Promise<unknown>) => void) {
   // The Payments section (payments-panel.ts), when payments are set up
   // here: charges read from Stripe for a mode whose events may not arrive,
   // waited for at most 1.5 s (the rest lands for the next refresh)
@@ -90,7 +90,7 @@ async function dashboardDomains(env: Env, companyId: string, userEmail: string |
     storedDomainSummaries(env.DB, companyId).catch(() => []),
     env.STRIPE_TEST_SECRET_KEY ? paymentsSummary(env, companyId, { fromStripe: true, waitMs: 1_500, waitUntil }).catch(() => null) : Promise.resolve(null)
   ]);
-  return { customDomains, domainCloudflare: cloudflareConnectAvailable(env, userEmail), payments };
+  return { customDomains, domainCloudflare: cloudflareConnectAvailable(env), payments };
 }
 
 function generateId() {
@@ -708,7 +708,7 @@ export default {
       // as the server render has them
       if (doPath === "/data" && request.method === "GET" && doRes.ok) {
         const data = (await doRes.json()) as Record<string, unknown>;
-        Object.assign(data, await dashboardDomains(env, company.id, session.user.email, (p) => ctx.waitUntil(p)));
+        Object.assign(data, await dashboardDomains(env, company.id, (p) => ctx.waitUntil(p)));
         return Response.json(data);
       }
       return doRes;
@@ -788,7 +788,7 @@ export default {
         const res = await stub.fetch(new Request("https://do/data"));
         companyData = await res.json();
         // Custom domains as stored (the dashboard refreshes them from Cloudflare)
-        Object.assign(companyData as any, await dashboardDomains(env, selectedCompany.id, session.user.email, (p) => ctx.waitUntil(p)));
+        Object.assign(companyData as any, await dashboardDomains(env, selectedCompany.id, (p) => ctx.waitUntil(p)));
       }
 
       // Fetch billing status
