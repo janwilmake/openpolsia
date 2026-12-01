@@ -390,6 +390,10 @@ export function fakeAppHosts(o: { loader: any; facets: { get: any; abort: any; d
         const hostEnv = {
           LOADER: o.loader,
           FILES: o.workerEnv.FILES,
+          // D1 as the worker has it (a test may swap it in)
+          get DB() {
+            return o.workerEnv.DB;
+          },
           APP_HOST: ns,
           COMPANY_DO: { idFromName: (n: string) => n, get: (cid: string) => hostControlOf(o.apps(cid || companyId)) }
         };

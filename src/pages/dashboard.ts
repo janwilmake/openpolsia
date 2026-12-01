@@ -1233,9 +1233,9 @@ ${SIDE_PANEL_SCRIPT}
             paintLocalTimes(cards);
             mountAnalyticsPanels(cards);
           }
-          // Usage this month, unless the owner is typing a budget
+          // Usage this month
           var useBox = document.getElementById('usage-box');
-          if (useBox && data.usage !== undefined && document.activeElement !== document.getElementById('usage-budget')) useBox.innerHTML = renderUsage(data.usage);
+          if (useBox && data.usage !== undefined) useBox.innerHTML = renderUsage(data.usage);
           // Payments, keeping the country the founder picked
           var payBox = document.getElementById('payments-box');
           if (payBox && data.payments !== undefined) {

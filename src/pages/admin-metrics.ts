@@ -2,6 +2,8 @@ import type { Env } from "../types";
 import { subscriptionStats } from "../stripe";
 import { customerCompanyFilter, notEvalUser } from "../evals";
 import { mailDomainCount, MAIL_DOMAIN_WARN_AT } from "../mail-domain";
+import { reconcileReport, RECONCILE } from "../usage-reconcile";
+import { USAGE_METRICS, usageCost, type UsageMetric } from "../usage";
 
 // Customers' numbers leave out eval companies and eval users (evals.ts);
 // AI runs started from the admin API (admin_chat, admin_task, admin_parallel_*,
@@ -52,6 +54,56 @@ export async function taskOutcomes(db: D1Database) {
     failure_pct: r.runs ? Math.round((1000 * r.failed) / r.runs) / 10 : 0
   }));
   return { since, tasks };
+}
+
+const cents = (n: number | null | undefined) => {
+  const v = Number(n) || 0;
+  return Math.abs(v) >= 0.01 || v === 0 ? "$" + v.toFixed(2) : "$" + v.toFixed(4);
+};
+const num = (n: number) => (Math.abs(n) >= 100 ? Math.round(n).toLocaleString("en-US") : String(Math.round(n * 100) / 100));
+const drift = (ours: number, cloud: number) => (ours > 0 ? `${cloud >= ours ? "+" : ""}${Math.round(((cloud - ours) / ours) * 100)}%` : cloud > 0 ? "new" : "–");
+
+/** Apps' cost by OpenPolsia's count against Cloudflare's own numbers
+ *  (usage-reconcile.ts): the last runs, per company (complete days of this
+ *  month; later days apart, as a signal), per metric, and what couldn't be
+ *  tied to a company. */
+function reconcileSection(r: Awaited<ReturnType<typeof reconcileReport>> | null, raiseOn: boolean): string {
+  const head = `<h2>Apps' cost: OpenPolsia vs Cloudflare</h2>
+<p class="note">Once a day (07:00 UTC) Cloudflare's GraphQL numbers for every app Durable Object (requests, active time, rows read and written, WebSocket messages) are compared with what OpenPolsia counted, per company and UTC day. Days count once complete at Cloudflare (${RECONCILE.settleMs / 3600_000} hours after they end); later days are only a signal. The budget counts the higher of the two. Flagged: Cloudflare's cost over ours by more than ${Math.round((RECONCILE.flagRatio - 1) * 100)}% and $${RECONCILE.flagUsd}. Budgets above $20: ${raiseOn ? "allowed (RECONCILE_OK)" : "not yet (RECONCILE_OK isn't \"true\")"}. Run now: POST /admin/api/usage/reconcile.</p>`;
+  if (!r) return head + '<p class="note">Not available (migration 0031 not applied yet?).</p>';
+  const last = r.runs[0];
+  const runs = r.runs
+    .map(
+      (x: any) =>
+        `<tr><td>${esc(String(x.started_at).slice(0, 16).replace("T", " "))}</td><td>${esc(x.trigger)}</td><td>${x.ok ? "ok" : `<span style="color:#b00020">${esc(String(x.error || "failed").slice(0, 160))}</span>`}</td><td>${esc(x.settled_through || "")}</td><td>${x.companies ?? 0}</td><td>${x.flagged ?? 0}</td><td>${x.details?.sampleInterval > 1 ? `1 in ${num(x.details.sampleInterval)}` : "no"}</td></tr>`
+    )
+    .join("");
+  const companies = r.perCompany
+    .map(
+      (c: any) =>
+        `<tr${c.flagged ? ' style="color:#b00020;font-weight:600"' : ""}><td>${esc(c.name || c.company_id)}${c.flagged ? " (flagged)" : ""}</td><td>${esc(c.through || "–")}</td><td>${cents(c.ours)}</td><td>${cents(c.cloud)}</td><td>${drift(Number(c.ours) || 0, Number(c.cloud) || 0)}</td><td>${cents(c.recent_ours)} / ${cents(c.recent_cloud)}</td></tr>`
+    )
+    .join("");
+  const metrics = r.perMetric
+    .map((m: any) => {
+      const label = m.metric === "cost_usd" ? "Cost (USD)" : USAGE_METRICS[m.metric as UsageMetric] || m.metric;
+      const fmt = m.metric === "cost_usd" ? cents : num;
+      return `<tr><td>${esc(label)}${m.settled ? "" : " <small>(recent, signal)</small>"}</td><td>${fmt(Number(m.ours) || 0)}</td><td>${fmt(Number(m.cloud) || 0)}</td><td>${drift(Number(m.ours) || 0, Number(m.cloud) || 0)}</td></tr>`;
+    })
+    .join("");
+  const d = last?.details || {};
+  const storage = Array.isArray(d.storage) && d.storage.length ? d.storage[d.storage.length - 1] : null;
+  const unmapped = d.unmapped && d.unmapped.objects
+    ? `<p class="note">Not tied to a company (objects of deleted companies, or unknown): ${d.unmapped.objects} objects, ${cents(d.unmapped.usd ?? usageCost(d.unmapped.amounts || {}).total)} over the last run's days.</p>`
+    : "";
+  return `${head}
+<div class="box"><table><thead><tr><th>Run</th><th>By</th><th>Result</th><th>Complete through</th><th>Companies</th><th>Flagged</th><th>Sampled</th></tr></thead><tbody>${runs || '<tr><td colspan="7">No run yet</td></tr>'}</tbody></table></div>
+<h2>Per company, ${esc(r.month)}</h2>
+<p class="note">Complete days only; the last column is the days since (OpenPolsia / Cloudflare), a signal. Top 30 by how much more Cloudflare counted.</p>
+<div class="box"><table><thead><tr><th>Company</th><th>Through</th><th>OpenPolsia</th><th>Cloudflare</th><th>Drift</th><th>Recent</th></tr></thead><tbody>${companies || '<tr><td colspan="6">No data yet</td></tr>'}</tbody></table></div>
+<h2>Per metric, ${esc(r.month)}</h2>
+<div class="box"><table><thead><tr><th>Metric</th><th>OpenPolsia</th><th>Cloudflare</th><th>Drift</th></tr></thead><tbody>${metrics || '<tr><td colspan="4">No data yet</td></tr>'}</tbody></table></div>
+${unmapped}${storage ? `<p class="note">Stored in all apps' Durable Objects on ${esc(storage.day)}: ${(storage.bytes / 1e9).toFixed(3)} GB (Cloudflare has no size per object, so storage isn't compared per company).</p>` : ""}`;
 }
 
 export async function adminMetricsResponse(env: Env): Promise<Response> {
@@ -135,6 +187,11 @@ export async function adminMetricsResponse(env: Env): Promise<Response> {
         `<tr><td>${t.setup ? esc(t.task) : `<em>${esc(t.task)}</em>`}</td><td>${t.runs}</td><td>${t.completed}</td><td>${t.failed}</td><td>${t.failure_pct}%</td></tr>`
     )
     .join("");
+  const reconcile = await reconcileReport(db).catch((e) => {
+    console.error("reconcile report failed", String(e).slice(0, 200));
+    return null;
+  });
+  const reconcileHtml = reconcileSection(reconcile, env.RECONCILE_OK === "true");
   const pc = (a: number, b: number) => (b ? Math.round((100 * a) / b) + "%" : "–");
   const funnelRows = (funnel.results ?? [])
     .map(
@@ -208,6 +265,7 @@ ${mail ? `<div class="kpi"${mail.atResend >= MAIL_DOMAIN_WARN_AT ? ' style="bord
 <h2>Task outcomes (last 7 days)</h2>
 <p class="note">Final outcome of each task run: setup steps one by one, then all other tasks together. Runs the AI provider turned away and that succeeded on a later retry count once, as completed. Also at /admin/api/task-outcomes.</p>
 <div class="box"><table><thead><tr><th>Task</th><th>Runs</th><th>Completed</th><th>Failed</th><th>Failure %</th></tr></thead><tbody>${outcomeRows || `<tr><td colspan="5">${outcomes ? "No task runs yet" : "Not available right now"}</td></tr>`}</tbody></table></div>
+${reconcileHtml}
 <h2>Funnel by sign-up month</h2>
 <p class="note">Clicked trial = opened Stripe checkout. Started trial = completed checkout (card added). Paid = a recorded payment; that only exists since tracking started on 29 Nov 2026, earlier payers aren't linked to users. Active now includes trials.</p>
 <div class="box"><table><thead><tr><th>Month</th><th>Sign-ups</th><th>Made a company</th><th>Clicked trial</th><th>Started trial</th><th>Paid</th><th>Active now</th></tr></thead><tbody>${funnelRows || '<tr><td colspan="7">No data</td></tr>'}</tbody></table></div>

@@ -593,6 +593,10 @@ const usageCases = {
     metrics: [{ metric: "rows_written", label: "Database rows written", amount: 16e6, usd: 16 }, { metric: "requests", label: "Visits to your apps", amount: 1e6, usd: 0.3 }],
     apps: [{ app: "booking", usd: 15 }, { app: EVIL, usd: 1.2 }, { app: "blog", usd: 0.3 }, { app: "fourth", usd: 0.1 }], topDriver: "Database rows written"
   },
+  "raised, Cloudflare's numbers higher": {
+    month: "2026-12", cost: 120.5, ourCost: 80.25, cloudCost: 120.5, cloudThrough: "2026-12-09", cap: 150, capSet: true, capMax: 500, ratio: 0.803, warn: true, reached: false, resetsAt: "2027-01-01T00:00:00.000Z",
+    metrics: [{ metric: "rows_written", label: "Database rows written", amount: 120e6, usd: 120 }], apps: [{ app: "chat", usd: 80.25 }], topDriver: "Database rows written"
+  },
   "reached, owner's budget": {
     month: "2026-12", cost: 25.04, cap: 20, capSet: true, capMax: 20, ratio: 1.252, warn: true, reached: true, resetsAt: "2027-01-01T00:00:00.000Z",
     metrics: [{ metric: "do_ms", label: EVIL, amount: 1, usd: 250 }], apps: [{ app: "chat", usd: 25.04 }], topDriver: EVIL
@@ -605,7 +609,13 @@ for (const [label, u] of Object.entries(usageCases)) {
   check(`usage panel (${label}): text from apps escaped`, !s.includes("<script>alert(1)") && !s.includes("<img src=x"));
 }
 const reachedHtml = m.usageHTML(usageCases["reached, owner's budget"]);
-check("usage panel: cost of budget, bar capped at 100%, paused until the 1st, a budget field", reachedHtml.includes("<strong>$25.04</strong> of $20.00") && reachedHtml.includes("width:100%") && reachedHtml.includes("use-full") && reachedHtml.includes("1 January") && reachedHtml.includes('id="usage-budget"') && reachedHtml.includes('max="20"') && reachedHtml.includes("higher budgets come later"));
+check("usage panel: one red line, cost of the plan's budget, and paused", reachedHtml.includes('<div class="use-line use-full">Usage this month: <strong>$25.04</strong> of $20.00</div>') && reachedHtml.includes('<div class="use-line use-full">Paused for this month</div>'));
+check("usage panel: no budget field, no explanation", !/<input|<button|usage-budget|budget|Starts again|higher budgets/i.test(reachedHtml) && !/usageSaveBudget|usage\/budget/.test(m.USAGE_SCRIPT));
+const earlyHtml = m.usageHTML(usageCases["early in the month"]);
+check("usage panel: plain line below 80%, not paused", earlyHtml.includes('<div class="use-line">Usage this month: <strong>less than $0.01</strong> of $20.00</div>') && !earlyHtml.includes("Paused"));
+const raisedHtml = m.usageHTML(usageCases["raised, Cloudflare's numbers higher"]);
+check("usage panel: the cost counted (the higher of ours and Cloudflare's) against the budget set, amber near it", raisedHtml.includes('<div class="use-line use-warn">Usage this month: <strong>$121</strong> of $150</div>'));
+check("usage panel: no Cloudflare line while ours is higher or there is none", !reachedHtml.includes("Cloudflare"));
 const warnHtml = m.usageHTML(usageCases["80% with apps"]);
 check("usage panel: top 3 apps and the top cost driver", warnHtml.includes("booking · $15.00") && warnHtml.includes("blog · $0.30") && !warnHtml.includes("fourth") && warnHtml.includes("Database rows written · $16.00") && warnHtml.includes("use-warn"));
 check("usage panel: small amounts in words", m.usageHTML(usageCases["early in the month"]).includes("less than $0.01"));

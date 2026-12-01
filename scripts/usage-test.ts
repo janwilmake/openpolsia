@@ -149,7 +149,7 @@ await test("a report id counts once; amounts add up per app and month", () => {
   assert.equal(u.isSeen(undefined), false, "no id: nothing to remember");
 });
 
-await test("the budget: $20 paid and $1 free by default; the owner sets $1-$500; 80% warns, 100% is reached; a new month starts at zero", () => {
+await test("the budget: $20 paid and $1 free by default; set by the admin API, lower only until raising is allowed; 80% warns, 100% is reached; a new month starts at zero", () => {
   const u = usage();
   const now = at("2026-12-10T10:00:00Z");
   assert.equal(u.status("paid", now).cap, USAGE_CAPS.paid);
@@ -158,7 +158,7 @@ await test("the budget: $20 paid and $1 free by default; the owner sets $1-$500;
   assert.equal(USAGE_CAPS.free, 1);
   // Until reconciliation exists, only lower
   assert.match(String((u.setCap(0.5) as any).error), /only be lowered: between \$1 and \$20/);
-  assert.match(String((u.setCap(21) as any).error), /Higher budgets come later/);
+  assert.match(String((u.setCap(21) as any).error), /RECONCILE_OK/);
   assert.match(String((u.setCap(2, "free") as any).error), /between \$1 and \$1/);
   assert.match(String((u.setCap("lots") as any).error), /between/);
   assert.deepEqual(u.setCap(15), { cap: 15 });
@@ -269,7 +269,7 @@ await test("mirrorUsage: the DO's numbers written as they are (a repeat writes t
 
 // ---------- Through CompanyApps ----------
 
-await test("CompanyApps: 80% and 100% tell the owner once a month (onBudget), the records say reached, alarms wait; the owner's raise lifts it at once", async () => {
+await test("CompanyApps: 80% and 100% tell the owner once a month (onBudget), the records say reached, alarms wait; a raise (admin API) lifts it at once", async () => {
   const c = fakeCompany();
   try {
     const told: string[] = [];

@@ -88,6 +88,10 @@ import {
   monthOf,
   usageBuffer,
   usd,
+  raiseAllowed,
+  lastReconciledAt,
+  type DayAmounts,
+  type CloudAnswer,
   type UsageStatus
 } from "./usage";
 import { handleImageTransform, isImageTransformUrl } from "./image-transform";
@@ -1060,7 +1064,7 @@ export class CompanyApps {
     const maxAge = fresh === true ? -1 : fresh === "report" ? 1000 : USAGE_STATUS_MS;
     if (c && c.tier === tier && c.status.month === monthOf(now) && now - c.at < maxAge) return c.status;
     this.seedStorage(now);
-    const status = this.usage.status(tier, now);
+    const status = this.usage.status(tier, now, this.raiseAllowed(tier));
     const was = !!c && c.status.month === status.month && c.status.reached;
     this.usageCache = { at: now, tier, status };
     if (was !== status.reached) this.recordsChanged();
@@ -1076,11 +1080,50 @@ export class CompanyApps {
     return status;
   }
 
-  /** The owner sets the monthly budget (dashboard; never the AI). */
+  /** The monthly budget is set from the admin API only (CompanyDO
+   *  appSetBudget; founders have no field, the AI no tool): above the
+   *  default only while raiseAllowed. */
   async setBudget(value: unknown): Promise<{ status: UsageStatus } | { error: string }> {
-    const out = this.usage.setCap(value, await this.tier());
+    const tier = await this.tier();
+    // This company may not have heard of the last reconciliation (it had
+    // no usage to reconcile): D1 knows
+    if (!this.raiseAllowed(tier) && tier === "paid" && this.o.env.RECONCILE_OK === "true") {
+      this.usage.noteReconciled(await lastReconciledAt(this.o.env.DB as D1Database | undefined));
+    }
+    const out = this.usage.setCap(value, tier, this.raiseAllowed(tier));
     if ("error" in out) return out;
     return { status: await this.usageStatus(true) };
+  }
+
+  /** Whether the budget may be raised above the plan's default
+   *  (usage.ts raiseAllowed: RECONCILE_OK and a recent reconciliation). */
+  raiseAllowed(tier: Tier): boolean {
+    return raiseAllowed(this.o.env, tier, this.usage.reconciledAt());
+  }
+
+  /** Reconciliation (usage-reconcile.ts): Cloudflare's numbers for this
+   *  company's complete days. The budget counts the higher of ours and
+   *  the month with Cloudflare's numbers for those days, so this can stop
+   *  the apps like any report; the answer has OpenPolsia's own numbers
+   *  for the days asked, to compare. */
+  async usageCloud(input: { at?: unknown; settled?: unknown; days?: unknown }): Promise<CloudAnswer> {
+    const now = Date.now();
+    const at = Math.min(now, Date.parse(String(input.at)) || now);
+    const settled = (Array.isArray(input.settled) ? input.settled : [])
+      .slice(0, 62)
+      .filter((d: any) => d && typeof d.day === "string")
+      .map((d: any) => ({ day: String(d.day), m: cleanAmounts(d.m) })) as DayAmounts[];
+    const days = (Array.isArray(input.days) ? input.days : []).filter((d: unknown) => typeof d === "string" && /^\d{4}-\d{2}-\d{2}$/.test(d)).slice(0, 62) as string[];
+    // Storage up to now, so today's day row has it
+    this.usage.integrate(now);
+    this.usage.noteCloud(settled, at);
+    const s = await this.usageStatus(true);
+    this.mirrorLater(true);
+    return {
+      since: this.usage.daySinceDay(),
+      ours: this.usage.days(days),
+      status: { cost: s.cost, ourCost: s.ourCost, cloudCost: s.cloudCost, cap: s.cap, reached: s.reached }
+    };
   }
 
   /** Bytes of an app's databases: its objects (by their reports) and a
@@ -1212,16 +1255,17 @@ export class CompanyApps {
     if (!force && Date.now() - this.mirroredAt < USAGE_MIRROR_MS) return;
     this.mirroredAt = Date.now();
     try {
-      await mirrorUsage(db, await this.o.companyId(), this.usage, await this.tier());
+      const tier = await this.tier();
+      await mirrorUsage(db, await this.o.companyId(), this.usage, tier, Date.now(), this.raiseAllowed(tier));
       await this.usageStatus(true);
     } catch (e) {
       console.error("apps: usage not mirrored", String(e).slice(0, 200));
     }
   }
 
-  private mirrorLater() {
-    if (Date.now() - this.mirroredAt < USAGE_MIRROR_MS) return;
-    const p = this.mirrorUsageNow();
+  private mirrorLater(force = false) {
+    if (!force && Date.now() - this.mirroredAt < USAGE_MIRROR_MS) return;
+    const p = this.mirrorUsageNow(force);
     try {
       this.o.state.waitUntil?.(p);
     } catch {}
@@ -1361,15 +1405,16 @@ export class CompanyApps {
       month: s.month,
       cost: usd(s.cost),
       budget: usd(s.cap),
-      budgetSetByFounder: s.capSet,
       used: `${Math.round(s.ratio * 100)}%`,
       reached: s.reached,
       resetsAt: s.resetsAt,
       apps: s.apps.slice(0, 20).map((a) => ({ app: a.app, cost: usd(a.usd) })),
       uses: s.metrics.map((m) => ({ what: m.label, amount: amount(m.metric, m.amount), cost: usd(m.usd), price: unit[m.metric] || `$${(USAGE_PRICES[m.metric] * 1e6).toFixed(3)} per million` })),
+      ...(s.cloudCost !== null ? { costByCloudflare: usd(s.cloudCost), costByOpenPolsia: usd(s.ourCost), cloudflareThrough: s.cloudThrough } : {}),
       note:
         "Cloudflare's list prices for what OpenPolsia counted; CPU of app code is counted by its run time (an upper bound). Outgoing fetches and file operations show up a few minutes late. " +
-        `The budget is ${usd(USAGE_CAPS.paid)} a month (the founder can lower it on the dashboard; higher budgets come later).`,
+        "Once a day OpenPolsia checks its count of the apps' databases against Cloudflare's own numbers for the complete days; the cost is the higher of the two. " +
+        `The budget is ${usd(s.cap)} a month, the plan's: neither the founder nor you can change it. The dashboard shows "Usage this month: ${usd(s.cost)} of ${usd(s.cap)}".`,
     };
   }
 
@@ -1571,7 +1616,7 @@ export class CompanyApps {
   Keys: list the names in apps/<name>/openpolsia.json, {"secrets": ["RESEND_KEY"]}, and read env.RESEND_KEY (fetch(request, env), or this.env in class App); never write a key into a file, a response or a log. Missing key: requestSecret.
   Payments: "stripe": true in apps/<name>/openpolsia.json gives env.STRIPE_KEY and env.STRIPE_API_HOST (see Payments; never a Stripe key as a secret).
   The app sees the full request URL. It has no access to company data or email, and fetch() only reaches public https:// addresses (not openpolsia.com), plus the payments API (https://stripe.openpolsia.com) and the images API (POST https://openpolsia.com/api/images/transform?width=400&format=webp with an image as the body; the same options as in bash). Each request has at most ${(APP_LIMITS.cpuMs / 1000).toLocaleString("en-US")} s of CPU time and ${APP_LIMITS.subRequests.toLocaleString("en-US")} fetches (at most ${APP_DAILY_FETCHES.paid.toLocaleString("en-US")} a day for all apps). Read its database with queryAppDb (read-only).
-  What costs money (the company's monthly budget, ${usd(USAGE_CAPS.paid)} unless the founder set a lower one; at 100% the apps stop running code until next month, or until the founder raises a lowered budget again on the dashboard): every visit, the CPU time of app code, each request to a Durable Object and the time it is busy, database rows written (by far the most per row: $1 per million; reads are 1,000 times cheaper), stored data (databases and files, per GB-month), and outgoing fetches. So: write only rows that change (no write per page view; count in memory or batch), add indexes so queries don't scan whole tables, prefer the WebSocket Hibernation API (this.ctx.acceptWebSocket) over ws.accept() (an object with open non-hibernating sockets is billed the whole time), avoid tight alarms and crons (each run costs), and keep stateless apps stateless (no class App unless they store data). appUsage shows this month's cost per app and what drives it: check it after building something busy.
+  What costs money (the company's monthly budget: ${usd(USAGE_CAPS.paid)} with the trial or subscription, ${usd(USAGE_CAPS.free)} on the free plan; at 100% the apps stop running code until next month): every visit, the CPU time of app code, each request to a Durable Object and the time it is busy, database rows written (by far the most per row: $1 per million; reads are 1,000 times cheaper), stored data (databases and files, per GB-month), and outgoing fetches. So: write only rows that change (no write per page view; count in memory or batch), add indexes so queries don't scan whole tables, prefer the WebSocket Hibernation API (this.ctx.acceptWebSocket) over ws.accept() (an object with open non-hibernating sockets is billed the whole time), avoid tight alarms and crons (each run costs), and keep stateless apps stateless (no class App unless they store data). appUsage shows this month's cost per app and what drives it: check it after building something busy.
   Changing data (an app with a database): read it with queryAppDb; change it only with a script, never by hand or with temporary app code. Write apps/<name>/scripts/<what>.sql (statements) or .js (export default async function (db, env) { db.exec("UPDATE ...") }) and run it with runAppScript: always env "preview" first and check the result, then the same script on "production". Each run is one transaction. On production, small fixes can run directly; big changes (deleting data, many rows, schema changes on live data) only after the founder agreed (chat or a decision card); tell the founder afterwards. A production run makes a restore point; restoreAppDb asks the founder to put the database back. Leave the _openpolsia_* tables alone (restore points).
   Scheduled jobs (like Cloudflare cron triggers): list them in apps/<name>/openpolsia.json, {"secrets": [...], "crons": [{"name": "newsletter", "schedule": "0 9 * * 1"}]} (standard 5-field cron in UTC: minute hour day-of-month month day-of-week, 0 or SUN = Sunday; at most ${CRON_LIMITS.perApp} per app, at most every ${CRON_LIMITS.minIntervalMinutes} minutes), and export the handler: export default { async fetch(request, env) {...}, async scheduled(event, env, ctx) {...} }, or in class App a method async scheduled(event) { ... } (this.ctx.storage.sql, this.env). event = {name, scheduledTime, cron}. Only the live version runs on schedule (after promoteApp); each run has ${CRON_LIMITS.timeoutMs / 1000} s (ctx.waitUntil work included) and the limits of a request, at most ${CRON_LIMITS.perDay} runs a day for all apps. Test with runAppCron env "preview", then read appLogs (lines start with "cron <name>:"); a failed run sets the app's last error.
   Debugging: console.log (info, warn, error) in the app ends up in its logs, with uncaught exceptions (and their stack) and one line per request, yours included. When testApp or a visitor gets an error, read appLogs (env "preview" for the preview) before changing code; add console.log lines to find a bug, and remove noisy ones afterwards. Never log keys or passwords.
@@ -1585,7 +1630,7 @@ ${SIGNUP_WORKER_TEMPLATE.replace(/^/gm, "    ").trimEnd()}
 - Static app: index.html plus its CSS, JavaScript and other files, served as they are ("/" is index.html, "/about" finds about.html, a 404.html is used for missing pages).
 ${worker}
 - Publishing: deployApp makes a preview on a secret address (${appUrl("<name>", slug, "preview")}; share it only with the founder), then testApp the main paths (and a POST if the app takes forms) and fix and deploy again until it works (for a worker app, appLogs shows what went wrong). promoteApp then puts that preview live immediately; deployApp with goLive: true deploys and puts it live in one step. The founder doesn't have to approve, but ask them first (in the chat, or with a decision card) before putting big changes live: a new app, a redesign, a new offer or price, anything that changes what customers get. Small fixes (a typo, a broken link, a style fix) can go live directly; tell the founder afterwards. rollbackApp puts the previous live version back at once. deleteApp asks the founder (a card) to delete an app; the website can't be deleted.
-- At most ${max} app${max === 1 ? "" : "s"} besides the website on this plan${paid ? "" : ` (${MAX_APPS_PAID} with the trial or subscription)`}, ${MAX_APP_FILES} files and ${mb(paid ? MAX_APP_BYTES_PAID : MAX_APP_BYTES)} per app (the website: ${MAX_MAIN_APP_FILES} files and ${MAX_MAIN_APP_BYTES / 1024 / 1024} MB), ${paid ? `no daily visit limit: a monthly budget for what the apps cost (${usd(USAGE_CAPS.paid)} unless the founder set another; appUsage)` : `${APP_DAILY_REQUESTS.free.toLocaleString("en-US")} app visits a day for all apps together (visits to the website's pages don't count)`}.
+- At most ${max} app${max === 1 ? "" : "s"} besides the website on this plan${paid ? "" : ` (${MAX_APPS_PAID} with the trial or subscription)`}, ${MAX_APP_FILES} files and ${mb(paid ? MAX_APP_BYTES_PAID : MAX_APP_BYTES)} per app (the website: ${MAX_MAIN_APP_FILES} files and ${MAX_MAIN_APP_BYTES / 1024 / 1024} MB), ${paid ? `no daily visit limit: a monthly budget for what the apps cost (${usd(USAGE_CAPS.paid)}; appUsage)` : `${APP_DAILY_REQUESTS.free.toLocaleString("en-US")} app visits a day for all apps together (visits to the website's pages don't count)`}.
 ${fileWorkGuide(paid, slug)}
 Current apps:${lines ? "\n" + lines : " (none yet: the website appears here after the first deployApp of \"" + MAIN_APP + "\")"}`;
   }
@@ -3517,7 +3562,7 @@ Current apps:${lines ? "\n" + lines : " (none yet: the website appears here afte
     const a = this.app(String(input.app || ""));
     if (!a) return { error: `No app named "${input.app}".` };
     if (a.disabled_at) return { error: `${a.name} was turned off by OpenPolsia.` };
-    if ((await this.usageStatus()).reached) return { error: "The company's monthly budget for apps is reached: scripts wait until next month, or until the founder raises the budget on the dashboard." };
+    if ((await this.usageStatus()).reached) return { error: "The company's monthly budget for apps is reached: scripts wait until next month." };
     const p = scriptPath(input.script, a.folder);
     if ("error" in p) return p;
     const title = `${a.folder}/${p.path}`;
@@ -4566,7 +4611,7 @@ export function appTools(apps: CompanyApps, slug: () => string, onDataChange?: (
     appUsage: tool({
       description:
         "What the company's apps cost on Cloudflare this month (calendar month, UTC) against the monthly budget: the total, the budget, each app, and each kind of use (visits, CPU, Durable Object requests and busy time, database rows read and written, storage, outgoing fetches, files) with its amount and price. " +
-        "At 100% no app code runs until the month ends or the founder raises the budget on the dashboard (only the founder can): visitors get a 'paused for this month' page, crons and alarms wait. Use it after building something busy, when an app seems paused, or when the founder asks what the apps cost; explain it in plain words.",
+        "At 100% no app code runs until the month ends (the budget is the plan's; nobody can change it from the chat or the dashboard): visitors get a 'paused for this month' page, crons and alarms wait. Use it after building something busy, when an app seems paused, or when the founder asks what the apps cost; explain it in plain words.",
       inputSchema: z.object({}),
       execute: async () => apps.usageReport()
     }),

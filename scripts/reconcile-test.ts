@@ -1,0 +1,526 @@
+// Tests for reconciliation with Cloudflare's own numbers
+// (src/usage-reconcile.ts, its parts in src/usage.ts, src/apps.ts and
+// src/app-host.ts): mapping AppHost object ids to companies, days that are
+// complete at Cloudflare, the drift math and the flags, the budget counting
+// the higher of our cost and Cloudflare's (and stopping the apps), the
+// RECONCILE_OK gate on raising budgets, and the run against a fake GraphQL
+// server (a real HTTP server on localhost, answering like Cloudflare's
+// GraphQL Analytics API: pages keyed on objectId, sampled invocations,
+// errors). D1 and the Durable Objects' SQLite are Node's SQLite.
+// Run: npm run check:reconcile (scripts/check-reconcile.mjs bundles this).
+import assert from "node:assert/strict";
+import { createServer } from "node:http";
+import { DatabaseSync } from "node:sqlite";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import { CompanyUsage, USAGE_CAPS, USAGE_PRICES, RECONCILE_FRESH_MS, raiseAllowed, lastReconciledAt, usageCost } from "../src/usage";
+import { RECONCILE, dayDrift, daysBetween, graphql, isFlagged, parseHostName, reconcileReport, reconcileUsage, runDays, settledThrough } from "../src/usage-reconcile";
+import { usageHTML } from "../src/pages/usage-panel";
+import { fakeCompany, sqlShim } from "./app-fakes";
+
+let passed = 0;
+let failed = 0;
+async function test(name: string, fn: () => unknown | Promise<unknown>) {
+  try {
+    await fn();
+    passed++;
+    console.log("ok   " + name);
+  } catch (e) {
+    failed++;
+    console.log("FAIL " + name + "\n  " + String((e as Error)?.stack || e).split("\n").slice(0, 8).join("\n  "));
+  }
+}
+const near = (a: number, b: number, what: string) => assert.ok(Math.abs(a - b) < 1e-9 * Math.max(1, Math.abs(b)), `${what}: ${a} vs ${b}`);
+const at = (iso: string) => Date.parse(iso);
+const usage = () => new CompanyUsage(sqlShim(new DatabaseSync(":memory:")));
+
+/** D1 on Node's SQLite with the migrations' tables and companies. */
+function fakeD1() {
+  const db = new DatabaseSync(":memory:");
+  db.exec(readFileSync(join(process.cwd(), "migrations/0030_company_usage.sql"), "utf8"));
+  db.exec(readFileSync(join(process.cwd(), "migrations/0031_usage_reconcile.sql"), "utf8"));
+  db.exec("CREATE TABLE company (id TEXT PRIMARY KEY, name TEXT)");
+  const stmt = (q: string, args: unknown[] = []) => ({
+    bind: (...a: unknown[]) => stmt(q, a),
+    first: async <T>() => ((db.prepare(q).get(...(args as any[])) as T) ?? null),
+    all: async <T>() => ({ results: (db.prepare(q).all(...(args as any[])) as T[]).map((r: any) => ({ ...r })) }),
+    run: async () => (db.prepare(q).run(...(args as any[])), { success: true }),
+    q,
+    args
+  });
+  const d1 = {
+    prepare: (q: string) => stmt(q),
+    batch: async (list: any[]) => {
+      db.exec("BEGIN");
+      try {
+        for (const s of list) db.prepare(s.q).run(...(s.args as any[]));
+        db.exec("COMMIT");
+      } catch (e) {
+        db.exec("ROLLBACK");
+        throw e;
+      }
+      return [];
+    }
+  };
+  return { d1: d1 as unknown as D1Database, db };
+}
+
+/** Date.now at a fixed time while fn runs (the company DO reads the clock). */
+async function atTime<T>(ms: number, fn: () => Promise<T>): Promise<T> {
+  const real = Date.now;
+  Date.now = () => ms;
+  try {
+    return await fn();
+  } finally {
+    Date.now = real;
+  }
+}
+
+// ---------- A fake Cloudflare GraphQL Analytics API ----------
+
+interface FakeObject {
+  objectId: string;
+  name: string;
+  /** Per day: periodic sums (activeTime µs, rows, WebSocket messages) and
+   *  invocations per type */
+  days: Record<string, { activeTime?: number; rowsRead?: number; rowsWritten?: number; ws?: number; inv?: Record<string, number> }>;
+}
+
+async function fakeGraphQL(o: { objects: FakeObject[]; ns: string; sampleInterval?: number; storage?: { day: string; bytes: number }[] }) {
+  const calls: { query: string; variables: any }[] = [];
+  let failWith = "";
+  const server = createServer((req, res) => {
+    let body = "";
+    req.on("data", (c) => (body += c));
+    req.on("end", () => {
+      const send = (x: unknown) => {
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(JSON.stringify(x));
+      };
+      if (req.headers.authorization !== "Bearer test-token") return send({ data: null, errors: [{ message: "not authorized" }] });
+      const { query, variables: v } = JSON.parse(body);
+      calls.push({ query, variables: v });
+      if (failWith) return send({ data: null, errors: [{ message: failWith }] });
+      if (v.a !== "acct") return send({ data: null, errors: [{ message: "wrong account" }] });
+      const rows = (r: unknown[]) => send({ data: { viewer: { accounts: [{ rows: r }] } }, errors: null });
+      const page = (all: any[]) => all.filter((r) => r.dimensions.objectId > v.after).sort((a, b) => a.dimensions.objectId.localeCompare(b.dimensions.objectId)).slice(0, v.limit);
+      if (query.includes("objectId_in")) return rows(o.objects.some((x) => (v.ids || []).includes(x.objectId)) ? [{ dimensions: { namespaceId: o.ns } }] : []);
+      if (query.includes("name_like")) return rows(o.objects.some((x) => x.name.startsWith(String(v.like).replace("%", ""))) ? [{ dimensions: { namespaceId: o.ns } }] : []);
+      if (query.includes("durableObjectsSqlStorageGroups")) return rows((o.storage || []).map((s) => ({ dimensions: { date: s.day }, max: { storedBytes: s.bytes } })));
+      if (v.ns !== o.ns) return rows([]);
+      if (query.includes("durableObjectsPeriodicGroups")) {
+        return rows(
+          page(
+            o.objects
+              .filter((x) => x.days[v.day])
+              .map((x) => {
+                const d = x.days[v.day];
+                return { dimensions: { objectId: x.objectId, name: x.name }, sum: { activeTime: d.activeTime || 0, rowsRead: d.rowsRead || 0, rowsWritten: d.rowsWritten || 0, inboundWebsocketMsgCount: d.ws || 0 } };
+              })
+          )
+        );
+      }
+      if (query.includes("durableObjectsInvocationsAdaptiveGroups")) {
+        const all: any[] = [];
+        for (const x of o.objects) for (const [type, n] of Object.entries(x.days[v.day]?.inv || {})) all.push({ dimensions: { objectId: x.objectId, type }, sum: { requests: n }, avg: { sampleInterval: o.sampleInterval || 1 } });
+        return rows(page(all));
+      }
+      return send({ data: null, errors: [{ message: "unknown query" }] });
+    });
+  });
+  await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
+  const port = (server.address() as any).port;
+  return {
+    endpoint: `http://127.0.0.1:${port}/graphql`,
+    calls,
+    fail: (m: string) => (failWith = m),
+    close: () => new Promise<void>((r) => server.close(() => r()))
+  };
+}
+
+// ---------- Days and mapping ----------
+
+await test("days: a day is complete 6 hours after it ends; a run covers the month of the last complete day up to today", () => {
+  assert.equal(settledThrough(at("2026-12-10T07:00:00Z")), "2026-12-09");
+  assert.equal(settledThrough(at("2026-12-10T05:59:00Z")), "2026-12-08", "yesterday isn't complete before 06:00");
+  assert.deepEqual(daysBetween("2026-11-29", "2026-12-02"), ["2026-11-29", "2026-11-30", "2026-12-01", "2026-12-02"]);
+  const dec10 = runDays(at("2026-12-10T07:00:00Z"));
+  assert.equal(dec10.days[0], "2026-12-01");
+  assert.equal(dec10.days.at(-1), "2026-12-10");
+  // On the 1st, the last month is redone (its last day just became complete)
+  const dec1 = runDays(at("2026-12-01T07:00:00Z"));
+  assert.equal(dec1.settled, "2026-11-30");
+  assert.equal(dec1.days[0], "2026-11-01");
+  assert.equal(dec1.days.at(-1), "2026-12-01");
+  assert.equal(runDays(at("2026-12-10T07:00:00Z"), "2026-12-08").days[0], "2026-12-08", "from, for a backfill");
+});
+
+await test("mapping: an AppHost's name gives its company; anything else is not a name", () => {
+  assert.deepEqual(parseHostName("0b7e3c1a-1111-4abc-9def-123456789abc:counter:production:App:main"), {
+    companyId: "0b7e3c1a-1111-4abc-9def-123456789abc",
+    key: "counter",
+    env: "production",
+    cls: "App",
+    name: "main"
+  });
+  assert.equal(parseHostName("c1:shop:staging:App:main"), null, "environment");
+  assert.equal(parseHostName("a:b"), null);
+  assert.equal(parseHostName(""), null);
+  assert.equal(parseHostName("c/1:shop:production:App:main"), null, "not a company id");
+});
+
+await test("mapping: an AppHost writes its object id and who it is to D1 when registered, once; an object registered before writes it on first use", async () => {
+  const c = fakeCompany();
+  try {
+    const { d1, db } = fakeD1();
+    c.workerEnv.DB = d1;
+    c.write("apps/shop/index.js", 'import { DurableObject } from "cloudflare:workers";\nexport class App extends DurableObject { async fetch() { this.ctx.storage.sql.exec("CREATE TABLE IF NOT EXISTS t (x)"); return new Response("ok") } }');
+    assert.ok(!(await c.apps.deploy({ name: "shop", goLive: true }, "acme")).error);
+    const r = await c.apps.serve("shop", "production", new Request("https://shop--acme.openpolsia.com/"));
+    assert.equal(await r.response.text(), "ok");
+    await c.hosts.settle();
+    const rows = () => db.prepare("SELECT object_id, company_id, app, app_key, env, cls, name FROM app_host_object").all().map((x: any) => ({ ...x }));
+    // The fake's object ids are the names they were made from
+    assert.deepEqual(rows(), [{ object_id: "c1:shop:production:App:main", company_id: "c1", app: "shop", app_key: "shop", env: "production", cls: "App", name: "main" }]);
+    const host = c.hosts.hosts.get("c1:shop:production:App:main");
+    const mappedAt = () => (c.hosts.storages.get("c1:shop:production:App:main").sql.exec("SELECT mapped_at FROM host_identity").toArray()[0] as any).mapped_at;
+    assert.ok(mappedAt(), "noted in the object");
+    // Once: a second request writes nothing
+    db.exec("DELETE FROM app_host_object");
+    await c.apps.serve("shop", "production", new Request("https://shop--acme.openpolsia.com/"));
+    await c.hosts.settle();
+    assert.equal(rows().length, 0);
+    // An object from before (no mapped_at), in a new instance: written on first use
+    c.hosts.storages.get("c1:shop:production:App:main").sql.exec("UPDATE host_identity SET mapped_at = NULL");
+    (host as any).mapped = false;
+    await c.apps.serve("shop", "production", new Request("https://shop--acme.openpolsia.com/"));
+    await c.hosts.settle();
+    assert.equal(rows().length, 1);
+  } finally {
+    c.cleanup();
+  }
+});
+
+// ---------- Drift and flags ----------
+
+await test("drift: per metric ours and Cloudflare's, and the day's cost with Cloudflare's numbers in place of ours (other metrics as we counted them)", () => {
+  const rows = dayDrift({ requests: 1e6, rows_written: 1e6, do_requests: 1000 }, { rows_written: 3e6, do_requests: 1200, do_ms: 10_000 });
+  const by = Object.fromEntries(rows.map((r) => [r.metric, r]));
+  assert.deepEqual(Object.keys(by), ["do_requests", "do_ms", "rows_read", "rows_written", "ws_messages", "cost_usd"]);
+  assert.deepEqual([by.rows_written.ours, by.rows_written.cloud], [1e6, 3e6]);
+  assert.deepEqual([by.do_ms.ours, by.do_ms.cloud], [0, 10_000]);
+  near(by.cost_usd.ours, 0.3 + 1 + 1000 * USAGE_PRICES.do_requests, "ours");
+  near(by.cost_usd.cloud, 0.3 + 3 + 1200 * USAGE_PRICES.do_requests + 10_000 * USAGE_PRICES.do_ms, "Cloudflare's: visits still ours");
+});
+
+await test("flags: Cloudflare's cost over ours by more than 25% and more than $1, both", () => {
+  assert.equal(RECONCILE.flagRatio, 1.25);
+  assert.equal(RECONCILE.flagUsd, 1);
+  assert.equal(isFlagged(1, 3), true);
+  assert.equal(isFlagged(0, 1.01), true, "nothing counted by us, over $1 by Cloudflare");
+  assert.equal(isFlagged(0, 0.99), false, "not $1 more");
+  assert.equal(isFlagged(10, 12), false, "only 20% more");
+  assert.equal(isFlagged(10, 12.6), true, "26% and $2.60 more");
+  assert.equal(isFlagged(2, 2.9), false, "45% but only $0.90 more");
+  assert.equal(isFlagged(5, 4), false, "Cloudflare lower");
+});
+
+// ---------- The budget: the higher of ours and Cloudflare's ----------
+
+await test("days: amounts count per UTC day too (storage split at midnight); the first day is partial, so Cloudflare's numbers for it and before are left out", () => {
+  const u = usage();
+  u.add("shop", { rows_written: 10 }, at("2026-12-03T23:00:00Z"));
+  u.add("blog", { rows_written: 5, requests: 2 }, at("2026-12-04T01:00:00Z"));
+  u.noteStorage("sqlite", "shop", 1e9, at("2026-12-04T12:00:00Z"));
+  u.integrate(at("2026-12-05T12:00:00Z"));
+  const [d3, d4, d5] = u.days(["2026-12-03", "2026-12-04", "2026-12-05"]);
+  assert.deepEqual(d3.m, { rows_written: 10 });
+  assert.equal(d4.m.rows_written, 5, "both apps of the company, per day");
+  near(d4.m.storage_byte_ms!, 1e9 * 12 * 3600_000, "12 hours on the 4th");
+  near(d5.m.storage_byte_ms!, 1e9 * 12 * 3600_000, "12 hours on the 5th");
+  assert.equal(u.daySinceDay(), "2026-12-03");
+  assert.equal(u.noteCloud([{ day: "2026-12-03", m: { rows_written: 1e9 } }, { day: "2026-12-02", m: { rows_written: 1e9 } }]), 0, "not after the first day");
+  assert.equal(u.cloudOf("2026-12", {}), null);
+});
+
+await test("budget: Cloudflare's numbers replace ours for the days it has complete; the cost is the higher of ours and that; a company whose Cloudflare cost passes its budget is reached", () => {
+  const u = usage();
+  u.add("shop", { requests: 10 }, at("2026-12-01T10:00:00Z"));
+  u.add("shop", { rows_written: 1e6, do_requests: 1000 }, at("2026-12-02T10:00:00Z")); // $1 + tiny
+  u.add("shop", { rows_written: 2e6 }, at("2026-12-03T10:00:00Z")); // $2, today
+  assert.deepEqual(u.setCap(4), { cap: 4 });
+  const now = at("2026-12-03T12:00:00Z");
+  let s = u.status("paid", now);
+  near(s.cost, 3 + 1000 * USAGE_PRICES.do_requests + 10 * USAGE_PRICES.requests, "ours");
+  assert.equal(s.cloudCost, null);
+  assert.equal(s.reached, false);
+  // Cloudflare: 3M rows written on the 2nd (ours said 1M)
+  u.noteCloud([{ day: "2026-12-02", m: { rows_written: 3e6, do_requests: 1100 } }], now);
+  s = u.status("paid", now);
+  near(s.ourCost, 3 + 1000 * USAGE_PRICES.do_requests + 10 * USAGE_PRICES.requests, "ours, unchanged");
+  near(s.cloudCost!, 5 + 1100 * USAGE_PRICES.do_requests + 10 * USAGE_PRICES.requests, "the 2nd by Cloudflare, the 3rd by us");
+  assert.equal(s.cost, s.cloudCost, "the higher one");
+  assert.equal(s.cloudThrough, "2026-12-02");
+  assert.equal(s.reached, true, "$5 of $4: stopped like today");
+  assert.equal(s.metrics[0].metric, "rows_written");
+  near(s.metrics[0].amount, 5e6, "what costs most, as counted");
+  // Cloudflare lower: ours counts
+  u.noteCloud([{ day: "2026-12-02", m: { rows_written: 0 } }], now);
+  s = u.status("paid", now);
+  near(s.cloudCost!, 2 + 10 * USAGE_PRICES.requests, "zero rows on the 2nd by Cloudflare");
+  near(s.cost, s.ourCost, "ours is higher");
+  assert.equal(s.reached, false);
+  // Another month: nothing of Cloudflare's yet
+  assert.equal(u.status("paid", at("2027-01-01T01:00:00Z")).cloudCost, null);
+});
+
+// ---------- RECONCILE_OK ----------
+
+await test("raising: only for paid companies, with RECONCILE_OK \"true\" and a reconciliation in the last 3 days", () => {
+  const now = at("2026-12-10T08:00:00Z");
+  const ok = { RECONCILE_OK: "true" };
+  assert.equal(raiseAllowed(ok, "paid", now - 3600_000, now), true);
+  assert.equal(raiseAllowed({ RECONCILE_OK: "false" }, "paid", now - 3600_000, now), false);
+  assert.equal(raiseAllowed({}, "paid", now - 3600_000, now), false, "default off");
+  assert.equal(raiseAllowed(ok, "free", now - 3600_000, now), false);
+  assert.equal(raiseAllowed(ok, "paid", 0, now), false, "never reconciled");
+  assert.equal(raiseAllowed(ok, "paid", now - RECONCILE_FRESH_MS - 1, now), false, "stale: the job broke");
+  const u = usage();
+  assert.match(String((u.setCap(100, "paid", false) as any).error), /only be lowered: between \$1 and \$20/);
+  assert.deepEqual(u.setCap(100, "paid", true), { cap: 100 });
+  assert.match(String((u.setCap(501, "paid", true) as any).error), /between \$1 and \$500/);
+  assert.match(String((u.setCap(2, "free", true) as any).error), /between \$1 and \$1/, "free stays at its default");
+  assert.equal(u.capOf("paid", true), 100);
+  assert.equal(u.capOf("paid", false), USAGE_CAPS.paid, "a raised budget falls back to the default while raising isn't allowed");
+  assert.equal(u.status("paid", now, true).capMax, 500);
+  assert.equal(u.status("paid", now, false).capMax, 20);
+});
+
+await test("raising (the admin API, CompanyDO.appSetBudget; founders have no field): refused while RECONCILE_OK is off or no run is known; allowed after a run (the company hears of it from D1 when it had nothing to reconcile); turning RECONCILE_OK off puts it back to $20", async () => {
+  const c = fakeCompany();
+  try {
+    const { d1, db } = fakeD1();
+    c.workerEnv.DB = d1;
+    c.write("apps/shop/index.js", "export default { async fetch() { return new Response('hi') } }");
+    assert.ok(!(await c.apps.deploy({ name: "shop", goLive: true }, "acme")).error);
+    assert.match(String(((await c.apps.setBudget(100)) as any).error), /only be lowered/, "RECONCILE_OK off");
+    c.workerEnv.RECONCILE_OK = "true";
+    assert.equal(await lastReconciledAt(d1), 0);
+    assert.match(String(((await c.apps.setBudget(100)) as any).error), /only be lowered/, "no run yet");
+    db.prepare("INSERT INTO usage_reconcile_run (id, trigger, started_at, finished_at, ok) VALUES ('old', 'cron', ?, ?, 1)").run(new Date(Date.now() - 5 * 86400_000).toISOString(), new Date(Date.now() - 5 * 86400_000).toISOString());
+    assert.match(String(((await c.apps.setBudget(100)) as any).error), /only be lowered/, "the last run is 5 days old");
+    db.prepare("INSERT INTO usage_reconcile_run (id, trigger, started_at, finished_at, ok) VALUES ('new', 'cron', ?, ?, 1)").run(new Date(Date.now() - 3600_000).toISOString(), new Date(Date.now() - 3600_000).toISOString());
+    db.prepare("INSERT INTO usage_reconcile_run (id, trigger, started_at, finished_at, ok) VALUES ('bad', 'cron', ?, ?, 0)").run(new Date().toISOString(), new Date().toISOString());
+    const out = await c.apps.setBudget(100);
+    assert.ok(!("error" in out), String((out as any).error));
+    assert.equal((out as any).status.cap, 100);
+    assert.equal((out as any).status.capMax, 500);
+    // The founder sees the budget in one line, with nothing to set
+    const html = usageHTML((out as any).status);
+    assert.ok(html.includes("Usage this month: <strong>$0.00</strong> of $100") && !/<input|budget/i.test(html), html);
+    // The AI hears it, and that nobody changes it from the chat
+    assert.match(String((await c.apps.usageReport()).note), /The budget is \$100 a month, the plan's: neither the founder nor you can change it/);
+    // RECONCILE_OK off again: back to the default at once
+    c.workerEnv.RECONCILE_OK = "false";
+    const s = await c.apps.usageStatus(true);
+    assert.equal(s.cap, 20);
+    assert.equal(s.capMax, 20);
+    assert.match(String((await c.apps.usageReport()).note), /The budget is \$20\.00 a month/);
+  } finally {
+    c.cleanup();
+  }
+});
+
+// ---------- The run, against a fake GraphQL server ----------
+
+const C1 = "c1";
+const NOW = at("2026-12-10T08:00:00Z");
+function scenario() {
+  const objects: FakeObject[] = [
+    // c1's shop, known in app_host_object (object ids are opaque at Cloudflare)
+    {
+      objectId: "aa01",
+      name: "c1:shop:production:App:main",
+      days: {
+        "2026-12-05": { activeTime: 20_000_000, rowsRead: 100, rowsWritten: 3e6, ws: 40, inv: { http: 600, jsrpc: 410, hibernation: 40 } },
+        // Not complete yet: a signal, not for the budget
+        "2026-12-10": { rowsWritten: 9e6, inv: { http: 5 } }
+      }
+    },
+    // c1's room, only known by the name Cloudflare reports
+    { objectId: "aa02", name: "c1:shop:production:Room:r1", days: { "2026-12-06": { rowsRead: 1e6, inv: { jsrpc: 3 } } } },
+    // A company that doesn't exist anymore, and an object without a name
+    { objectId: "aa03", name: "gone-company-0000:x:production:App:main", days: { "2026-12-05": { rowsWritten: 5e5, inv: { http: 2 } } } },
+    { objectId: "aa04", name: "", days: { "2026-12-07": { rowsWritten: 1e5 } } }
+  ];
+  return objects;
+}
+
+async function runSetup(opts: { cap?: number } = {}) {
+  const { d1, db } = fakeD1();
+  db.prepare("INSERT INTO company (id, name) VALUES (?, ?)").run(C1, "Acme");
+  db.prepare("INSERT INTO app_host_object (object_id, company_id, app, app_key, env, cls, name, created_at) VALUES ('aa01', ?, 'shop', 'shop', 'production', 'App', 'main', 'x')").run(C1);
+  // c1's usage in D1 (the mirror), and c3: usage but no objects at Cloudflare
+  db.prepare("INSERT INTO company_usage (company_id, month, app, metric, amount) VALUES (?, '2026-12', 'shop', 'do_requests', 1000)").run(C1);
+  db.prepare("INSERT INTO company (id, name) VALUES ('c3', 'Quiet')").run();
+  db.prepare("INSERT INTO company_usage (company_id, month, app, metric, amount) VALUES ('c3', '2026-12', 'app', 'rows_written', 10)").run();
+  const c = fakeCompany();
+  c.workerEnv.DB = d1;
+  const told: string[] = [];
+  (c.apps as any).o.onBudget = (kind: string) => told.push(kind);
+  c.write("apps/shop/index.js", "export default { async fetch() { return new Response('hi') } }");
+  assert.ok(!(await c.apps.deploy({ name: "shop", goLive: true }, "acme")).error);
+  // Ours: counted per day since the 3rd; 1M rows written on the 5th ($1)
+  c.apps.usage.add("shop", { requests: 1 }, at("2026-12-03T10:00:00Z"));
+  c.apps.usage.add("shop", { rows_written: 1e6, do_requests: 1000, do_ms: 500, rows_read: 100 }, at("2026-12-05T10:00:00Z"));
+  if (opts.cap) c.apps.usage.setCap(opts.cap);
+  const asked: Record<string, any[]> = {};
+  const sink = (cid: string) => ({
+    appUsageCloud: async (input: any) => {
+      (asked[cid] ||= []).push(JSON.parse(JSON.stringify(input)));
+      return cid === C1 ? c.apps.usageCloud(input) : cid === "c3" ? { since: "2026-12-04", ours: input.days.map((day: string) => ({ day, m: day === "2026-12-08" ? { rows_written: 10 } : {} })), status: { cost: 0, ourCost: 0, cloudCost: null, cap: 20, reached: false } } : null;
+    }
+  });
+  return { d1, db, c, told, asked, sink };
+}
+
+await test("run: Cloudflare's numbers per object and day (pages keyed on objectId, WebSocket events apart), tied to companies by app_host_object or the name; drift per company and day in D1; complete days to the company DO, later ones a signal; flags", async () => {
+  const gqlServer = await fakeGraphQL({ objects: scenario(), ns: "ns-apphost", sampleInterval: 2, storage: [{ day: "2026-12-09", bytes: 2.5e9 }] });
+  const t = await runSetup();
+  try {
+    const r = await atTime(NOW, () =>
+      reconcileUsage({ DB: t.d1, CF_ACCOUNT_ID: "acct", CF_ANALYTICS_TOKEN: "test-token" } as any, { trigger: "test", gql: graphql("test-token", { endpoint: gqlServer.endpoint }), sink: t.sink, now: NOW, pageSize: 4 })
+    );
+    assert.equal(r.ok, true, r.error);
+    assert.equal(r.namespace, "ns-apphost", "found from a known object id");
+    assert.equal(r.settledThrough, "2026-12-09");
+    assert.equal(r.from, "2026-12-01");
+    assert.equal(r.to, "2026-12-10");
+    assert.equal(r.sampleInterval, 2, "sampled invocations noted");
+    assert.deepEqual(r.storage, [{ day: "2026-12-09", bytes: 2.5e9 }]);
+    // Pages: a small page size splits aa01's invocation rows; none lost
+    assert.ok(gqlServer.calls.some((x) => x.variables.day === "2026-12-05" && x.variables.after === "aa01"), "a second page after aa01 (aa03 was cut from the first)");
+    // Unmapped: the gone company and the nameless object
+    assert.equal(r.unmapped!.objects, 2);
+    assert.equal(r.unmapped!.amounts.rows_written, 6e5);
+    near(r.unmapped!.usd, 0.6 + 2 * USAGE_PRICES.do_requests, "their cost");
+    // c1 and c3 asked (c3: usage, nothing at Cloudflare); the gone company not
+    assert.deepEqual(Object.keys(t.asked).sort(), ["c1", "c3"]);
+    const input = t.asked[C1][0];
+    assert.deepEqual(input.settled.map((d: any) => d.day), daysBetween("2026-12-01", "2026-12-09"), "complete days only");
+    const dec5 = input.settled.find((d: any) => d.day === "2026-12-05").m;
+    assert.deepEqual(dec5, { do_requests: 1010, do_ms: 20_000, rows_read: 100, rows_written: 3e6, ws_messages: 40 }, "http+jsrpc, not the WebSocket events; activeTime µs to ms");
+    assert.deepEqual(input.settled.find((d: any) => d.day === "2026-12-06").m, { rows_read: 1e6, do_requests: 3 }, "the room, tied by its name");
+    assert.equal(input.days.at(-1), "2026-12-10", "ours asked for today too");
+    // Drift rows: per metric, settled or a signal
+    const drift = (day: string, metric: string) => t.db.prepare("SELECT ours, cloud, settled FROM usage_drift WHERE company_id = ? AND day = ? AND metric = ?").get(C1, day, metric) as any;
+    assert.deepEqual({ ...drift("2026-12-05", "rows_written") }, { ours: 1e6, cloud: 3e6, settled: 1 });
+    assert.deepEqual({ ...drift("2026-12-05", "do_requests") }, { ours: 1000, cloud: 1010, settled: 1 });
+    near(drift("2026-12-05", "cost_usd").cloud, usageCost({ rows_written: 3e6, do_requests: 1010, do_ms: 20_000, rows_read: 100, ws_messages: 40 }).total, "the day's cost by Cloudflare");
+    assert.deepEqual({ ...drift("2026-12-10", "rows_written") }, { ours: 0, cloud: 9e6, settled: 0 }, "today: a signal");
+    assert.equal(drift("2026-12-03", "rows_written"), undefined, "the first day counted per day is partial: no drift");
+    assert.equal(drift("2026-12-04", "rows_written"), undefined, "nothing either side: no rows");
+    assert.equal((t.db.prepare("SELECT ours, cloud FROM usage_drift WHERE company_id = 'c3' AND day = '2026-12-08' AND metric = 'rows_written'").get() as any).ours, 10, "ours with nothing at Cloudflare");
+    // Flag: $3+ by Cloudflare against $1 by us (complete days)
+    assert.equal(r.flagged!.length, 1);
+    assert.equal(r.flagged![0].companyId, C1);
+    assert.equal(r.flagged![0].month, "2026-12");
+    assert.ok(r.flagged![0].cloud > 3 && r.flagged![0].ours < 1.01);
+    // The company DO counts Cloudflare's: the signal day (9M rows) not
+    const s = await atTime(NOW, () => t.c.apps.usageStatus(true));
+    assert.equal(s.cloudThrough, "2026-12-09");
+    assert.ok(s.cloudCost! > 3 && s.cloudCost! < 4.1, `cloud ${s.cloudCost}`);
+    assert.equal(s.cost, s.cloudCost);
+    // Recorded, and on the report
+    const run = t.db.prepare("SELECT ok, trigger, companies, flagged, settled_through FROM usage_reconcile_run").get() as any;
+    assert.deepEqual({ ...run }, { ok: 1, trigger: "test", companies: 2, flagged: 1, settled_through: "2026-12-09" });
+    const report = await reconcileReport(t.d1, NOW);
+    assert.equal(report!.perCompany[0].company_id, C1);
+    assert.equal(report!.perCompany[0].flagged, true);
+    assert.equal(report!.perCompany[0].name, "Acme");
+    // Again: the same numbers (upserts), nothing twice
+    const before = t.db.prepare("SELECT COUNT(*) AS n FROM usage_drift").get() as any;
+    const r2 = await atTime(NOW, () => reconcileUsage({ DB: t.d1, CF_ACCOUNT_ID: "acct" } as any, { gql: graphql("test-token", { endpoint: gqlServer.endpoint }), sink: t.sink, now: NOW, pageSize: 4 }));
+    assert.equal(r2.ok, true, r2.error);
+    assert.equal((t.db.prepare("SELECT COUNT(*) AS n FROM usage_drift").get() as any).n, before.n);
+    const s2 = await atTime(NOW, () => t.c.apps.usageStatus(true));
+    near(s2.cloudCost!, s.cloudCost!, "not added twice");
+  } finally {
+    t.c.cleanup();
+    await gqlServer.close();
+  }
+});
+
+await test("run: a company whose Cloudflare cost passes its budget is stopped like today (the owner told, the records say reached)", async () => {
+  const gqlServer = await fakeGraphQL({ objects: scenario(), ns: "ns-apphost" });
+  const t = await runSetup({ cap: 2 });
+  try {
+    const before = await atTime(NOW, () => t.c.apps.usageStatus(true));
+    assert.equal(before.reached, false, "$1 by our count, of $2");
+    assert.equal((await atTime(NOW, () => t.c.apps.record("shop", "production"))).budget, undefined);
+    const r = await atTime(NOW, () => reconcileUsage({ DB: t.d1, CF_ACCOUNT_ID: "acct" } as any, { gql: graphql("test-token", { endpoint: gqlServer.endpoint }), sink: t.sink, now: NOW, pageSize: 4 }));
+    assert.equal(r.ok, true, r.error);
+    const s = await atTime(NOW, () => t.c.apps.usageStatus());
+    assert.equal(s.reached, true, `$${s.cost.toFixed(2)} by Cloudflare's numbers, of $2`);
+    assert.ok(t.told.includes("reached"), "the owner hears of it");
+    assert.ok((await atTime(NOW, () => t.c.apps.record("shop", "production"))).budget, "no app code runs");
+    // The panel: one red line with the cost counted, and paused
+    const html = usageHTML(s);
+    assert.ok(html.includes('<div class="use-line use-full">Usage this month: <strong>$3.00</strong> of $2.00</div>') && html.includes("Paused for this month"), html);
+  } finally {
+    t.c.cleanup();
+    await gqlServer.close();
+  }
+});
+
+await test("run: GraphQL errors or no setup record a failed run and tell no company; a namespace that can't be found while objects were used fails too", async () => {
+  const gqlServer = await fakeGraphQL({ objects: scenario(), ns: "ns-apphost" });
+  const t = await runSetup();
+  try {
+    const noSetup = await reconcileUsage({ DB: t.d1 } as any, { now: NOW, sink: t.sink });
+    assert.equal(noSetup.ok, false);
+    assert.match(String(noSetup.error), /CF_ANALYTICS_TOKEN and CF_ACCOUNT_ID/);
+    gqlServer.fail("rate limited");
+    const r = await reconcileUsage({ DB: t.d1, CF_ACCOUNT_ID: "acct" } as any, { gql: graphql("test-token", { endpoint: gqlServer.endpoint }), sink: t.sink, now: NOW });
+    assert.equal(r.ok, false);
+    assert.match(String(r.error), /rate limited/);
+    gqlServer.fail("");
+    const wrongToken = await reconcileUsage({ DB: t.d1, CF_ACCOUNT_ID: "acct" } as any, { gql: graphql("other-token", { endpoint: gqlServer.endpoint }), sink: t.sink, now: NOW });
+    assert.match(String(wrongToken.error), /not authorized/);
+    // No known object answers and no name matches: nothing reconciled
+    t.db.exec("DELETE FROM app_host_object");
+    t.db.exec("UPDATE company_usage SET company_id = 'zz-not-at-cloudflare'");
+    const lost = await reconcileUsage({ DB: t.d1, CF_ACCOUNT_ID: "acct" } as any, { gql: graphql("test-token", { endpoint: gqlServer.endpoint }), sink: t.sink, now: NOW });
+    assert.equal(lost.ok, false);
+    assert.match(String(lost.error), /namespace not found/);
+    assert.deepEqual(t.asked, {}, "no company told anything");
+    const runs = t.db.prepare("SELECT ok, error FROM usage_reconcile_run ORDER BY started_at").all() as any[];
+    assert.equal(runs.length, 4);
+    assert.ok(runs.every((x) => x.ok === 0 && x.error));
+    assert.equal(await lastReconciledAt(t.d1), 0, "failed runs don't allow raising");
+    // The token never ends up in what is stored
+    assert.ok(!JSON.stringify(t.db.prepare("SELECT * FROM usage_reconcile_run").all()).includes("test-token"));
+  } finally {
+    t.c.cleanup();
+    await gqlServer.close();
+  }
+});
+
+await test("run: the namespace is also found by company name before AppHosts wrote their ids", async () => {
+  const gqlServer = await fakeGraphQL({ objects: scenario(), ns: "ns-apphost" });
+  const t = await runSetup();
+  try {
+    t.db.exec("DELETE FROM app_host_object");
+    const r = await reconcileUsage({ DB: t.d1, CF_ACCOUNT_ID: "acct" } as any, { gql: graphql("test-token", { endpoint: gqlServer.endpoint }), sink: t.sink, now: NOW });
+    assert.equal(r.ok, true, r.error);
+    assert.equal(r.namespace, "ns-apphost");
+    assert.ok(gqlServer.calls.some((x) => x.variables.like === "c1:%"));
+    assert.equal(r.unmapped!.objects, 2, "aa01 tied by its name now");
+  } finally {
+    t.c.cleanup();
+    await gqlServer.close();
+  }
+});
+
+console.log(`\n${passed} passed, ${failed} failed`);
+if (failed) process.exit(1);
