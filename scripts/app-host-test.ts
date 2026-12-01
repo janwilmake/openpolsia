@@ -12,7 +12,7 @@
 // prototypes/facet-check/RESULTS.md.
 // Run: npm run check:app-host (scripts/check-app-host.mjs bundles this).
 import assert from "node:assert/strict";
-import { fakeCompany, fakeLoader, fakeFacets, fakeStorage } from "./app-fakes";
+import { fakeCompany, fakeLoader, fakeFacets, fakeStorage, deleteForGood } from "./app-fakes";
 import { HOST_LIMITS, AppObjects, withSpec, hostStub } from "../src/app-host";
 import { APP_OBJECT_LIMITS, MAIN_CLASS, MAIN_OBJECT, adjustHeaders, type HostSpec } from "../src/app-serve";
 import { wrapperSource, WRAPPER_MODULE, OP_HEADER, SCHEDULED_OP, exportedClasses } from "../src/app-runtime";
@@ -360,7 +360,7 @@ await test("deleting an app deletes its objects; a new app of the same name star
   try {
     await t.text("/a", "preview", { method: "POST" });
     await t.text("/room/r1?who=ann", "preview", { method: "POST" });
-    t.c.apps.deleteFromCard({ app: "objs" });
+    await deleteForGood(t.c, "objs");
     await tick(20);
     assert.equal(t.c.hosts.storages.get("c1:objs:preview:App:main").sql.exec("SELECT COUNT(*) AS n FROM host_identity").toArray()[0].n, 0);
     assert.ok(!t.c.facets.storages.has("objs:preview") && !t.c.facets.storages.has("objs:preview:Room:r1"), "their databases are gone");
@@ -609,7 +609,7 @@ await test("a re-created app is never wiped by a stale request of the old app or
   try {
     await t.text("/a", "preview", { method: "POST" });
     const oldSpec = await t.visitorSpec();
-    t.c.apps.deleteFromCard({ app: "objs" });
+    await deleteForGood(t.c, "objs");
     await tick(20);
     await new Promise((r) => setTimeout(r, 5));
     t.c.write("apps/objs/index.js", OBJECTS_APP);
@@ -711,7 +711,7 @@ await test("an alarm that can't run now (no plan, turned off) comes back in an h
     t.c.apps.setDisabled("objs", false);
     assert.deepEqual(JSON.parse((await t.text("/fired")).body), { fired: 0 }, "it didn't run");
     await storage.deleteAlarm();
-    t.c.apps.deleteFromCard({ app: "objs" });
+    await deleteForGood(t.c, "objs");
     await tick(20);
     await host.alarm({ retryCount: 0 });
     assert.equal(await storage.getAlarm(), null, "dropped");
@@ -1262,7 +1262,7 @@ await test("a retry never opens the old facet of an app deleted meanwhile (no ne
       const s = await sides(...args);
       const send = s.legacy.send;
       s.legacy.send = async (op: string, body: any) => {
-        if (op === "unfreeze") f.c.apps.deleteFromCard({ app: "old" });
+        if (op === "unfreeze") await deleteForGood(f.c, "old");
         return send(op, body);
       };
       return s;

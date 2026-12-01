@@ -26,6 +26,12 @@
 // files and apps' files: one D1 file_object row per file, see Usage below),
 // FILE_DAILY_OPS per company per day (D1 daily_cap, caps.ts).
 //
+// Trash (trash.ts): a file the AI deletes (DELETE on the files API) is
+// moved to <companyId>/trash/<trash id> and kept for TRASH_DAYS, still
+// counted in the quota; restoring moves it back (to "name (2).ext" when
+// the path was taken meanwhile), purging deletes it. The founder's delete
+// on the dashboard and an app's own env.FILES.delete are immediate.
+//
 // Cleanup: a deleted app's folder (both envs) and a deleted company's whole
 // prefix are deleted in batches; the prefix waits in D1 file_cleanup until
 // it is empty, so an interrupted cleanup is resumed by the cron. A new app
@@ -33,6 +39,7 @@
 
 import { reserveDailyLimit } from "./caps";
 import { readCapped } from "./net-guard";
+import type { TrashHandler } from "./trash";
 
 const MB = 1024 * 1024;
 
@@ -475,7 +482,7 @@ export class ScopedFiles {
     }
     if (!r) {
       cancel();
-      throw new FilesError(507, `The files of this company would be over ${sizeLabel(quota)}: delete files first.`);
+      throw new FilesError(507, `The files of this company would be over ${sizeLabel(quota)}: delete files first (deleted files count until they leave the trash after 7 days; the founder can delete them for good in the Trash box).`);
     }
     let stored: R2Object;
     try {
@@ -496,6 +503,24 @@ export class ScopedFiles {
     // Whoever deletes first removes the row; a stale row goes too
     await forgetObject(this.o.db, key);
     return !!old;
+  }
+
+  /** Move a file to the trash (trashFileKey): the same bytes, type and
+   *  usage row under the trash key. Null when there is no such file. */
+  async trash(path: string, id: string): Promise<TrashedFile | null> {
+    const key = this.key(path);
+    const to = trashFileKey(this.o.companyId, id);
+    await this.op("write");
+    const moved = await moveObject({ FILES: this.o.bucket, DB: this.o.db }, key, to);
+    if (!moved) return null;
+    return {
+      id,
+      scope: this.o.scope,
+      path: key.slice(this.prefix.length),
+      key: to,
+      size: moved.size,
+      contentType: moved.httpMetadata?.contentType || guessContentType(key)
+    };
   }
 
   /** Copy a file of the same company (another scope may be the source):
@@ -567,6 +592,9 @@ export interface FilesCaller {
   hasApp?: (name: string) => boolean;
   /** Company files changed (the dashboard refreshes) */
   onChange?: () => void;
+  /** DELETE moves the file to the trash, and this records it (trash.ts);
+   *  without it a DELETE is immediate */
+  trash?: (f: TrashedFile) => { id: string; line: string; purgeAt: string };
 }
 
 function scoped(env: FilesBindings, caller: { companyId: string; tier: FilesTier }, scope: FileScope): ScopedFiles {
@@ -685,6 +713,17 @@ export async function handleFilesApi(env: FilesBindings, caller: FilesCaller, re
     }
     if (method === "DELETE") {
       if (t.folder) return json(400, { error: "Delete files one by one (give a file path)." });
+      if (caller.trash) {
+        const moved = await files.trash(t.path, crypto.randomUUID());
+        if (!moved) return json(404, { error: `No file ${t.path}.` });
+        const item = caller.trash(moved);
+        if (t.scope.kind === "company") caller.onChange?.();
+        return json(200, {
+          deleted: trashedFileName(moved),
+          trashed: [{ id: item.id, line: item.line }],
+          note: `In the trash until ${item.purgeAt.slice(0, 10)} (it still counts toward the files quota until then); restoreFromTrash {id: "${item.id}"} puts it back.`
+        });
+      }
       const deleted = await files.delete(t.path);
       if (!deleted) return json(404, { error: `No file ${t.path}.` });
       if (t.scope.kind === "company") caller.onChange?.();
@@ -792,6 +831,110 @@ async function freePath(files: ScopedFiles, path: string): Promise<string> {
     if (!(await files.head(candidate))) return candidate;
   }
   throw new FilesError(409, "There are already many files with this name: rename the file first.");
+}
+
+// ---------- Trash (trash.ts) ----------
+
+export interface TrashedFile {
+  id: string;
+  scope: FileScope;
+  /** The path in its scope */
+  path: string;
+  /** Where it is kept: trashFileKey */
+  key: string;
+  size: number;
+  contentType: string;
+}
+
+const TRASH_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+
+/** Where a trashed file is kept: <companyId>/trash/<trash id>. */
+export function trashFileKey(companyId: string, id: string): string {
+  if (!validCompanyId(companyId) || !TRASH_ID.test(id)) throw new FilesError(500, "Files: invalid trash entry.");
+  return `${companyId}/trash/${id}`;
+}
+
+/** "reports/q3.pdf", "apps/shop/production/img/a.png" (as the files API names it). */
+export function trashedFileName(f: Pick<TrashedFile, "scope" | "path">): string {
+  return (f.scope.kind === "app" ? `apps/${f.scope.app}/${f.scope.env}/` : "") + f.path;
+}
+
+/** Move an object to another key of the same company: copy (bytes and
+ *  type), the usage row with it (same size, so the quota doesn't change),
+ *  then delete the old key. Null when there is nothing at `from`. */
+async function moveObject(env: FilesBindings, from: string, to: string): Promise<R2Object | null> {
+  if (!env.FILES) throw new FilesError(503, "Files aren't available right now.");
+  const o = await env.FILES.get(from);
+  if (!o) return null;
+  const stored = await env.FILES.put(to, exactly((o as R2ObjectBody).body, o.size), { httpMetadata: { contentType: o.httpMetadata?.contentType || guessContentType(from) } });
+  try {
+    await withTables(env.DB, () => env.DB.prepare("UPDATE OR REPLACE file_object SET key = ?, updated_at = ? WHERE key = ?").bind(to, new Date().toISOString(), from).run());
+  } catch (e) {
+    // The cron's reconcile corrects the row
+    console.error("files: usage row not moved", String(e).slice(0, 200));
+  }
+  await env.FILES.delete(from);
+  return stored;
+}
+
+/** The trash's handler for files (trash.ts). Every key it touches is this
+ *  company's: the entry's own trash key, and a path in a scope of this
+ *  company. `appKept`: the app still exists, or is in the trash itself. */
+export function fileTrashHandler(env: FilesBindings, companyId: string, appKept: (name: string) => boolean): TrashHandler {
+  const entry = (row: { id: string; data: string }) => {
+    let d: any = {};
+    try {
+      d = JSON.parse(row.data || "{}");
+    } catch {}
+    const key = trashFileKey(companyId, row.id);
+    if (d.key !== key) throw new FilesError(400, "This trash entry isn't a file of this company.");
+    const scope = d.scope as FileScope;
+    const prefix = scopePrefix(companyId, scope);
+    const path = String(d.path || "");
+    const bad = filePathError(path);
+    if (bad) throw new FilesError(400, bad);
+    return { key, scope, prefix, path };
+  };
+  return {
+    async restore(row) {
+      if (!env.FILES) return { error: "Files aren't available right now." };
+      let e;
+      try {
+        e = entry(row);
+      } catch (err) {
+        return { error: String((err as Error)?.message || err) };
+      }
+      if (e.scope.kind === "app" && !appKept(e.scope.app)) return { error: `The app ${e.scope.app} doesn't exist anymore, so its file can't come back.` };
+      if (!(await env.FILES.head(e.key))) return { error: "The file isn't in the trash anymore." };
+      // Its path, or "name (2).ext" when a file took it meanwhile
+      let path = e.path;
+      for (let n = 2; await env.FILES.head(e.prefix + path); n++) {
+        if (n > 20) return { error: "There are already many files with this name: rename or delete one first." };
+        const slash = e.path.lastIndexOf("/");
+        const name = e.path.slice(slash + 1);
+        const dot = name.lastIndexOf(".");
+        const [base, ext] = dot > 0 ? [name.slice(0, dot), name.slice(dot)] : [name, ""];
+        path = `${e.path.slice(0, slash + 1)}${base} (${n})${ext}`;
+      }
+      if (new TextEncoder().encode(e.prefix + path).byteLength > MAX_KEY_BYTES) return { error: "The path is too long to restore." };
+      const moved = await moveObject(env, e.key, e.prefix + path);
+      if (!moved) return { error: "The file isn't in the trash anymore." };
+      const name = trashedFileName({ scope: e.scope, path });
+      return { restored: `file ${name}`, path: name, ...(path !== e.path ? { note: `A newer file has the old name, so it came back as ${name}.` } : {}) };
+    },
+    async purge(row) {
+      if (!env.FILES) throw new Error("Files aren't available right now.");
+      let key: string;
+      try {
+        key = entry(row).key;
+      } catch {
+        // Not a file of this company: nothing of ours to delete
+        return;
+      }
+      await env.FILES.delete(key);
+      await forgetObject(env.DB, key);
+    }
+  };
 }
 
 // ---------- What the dashboard shows ----------

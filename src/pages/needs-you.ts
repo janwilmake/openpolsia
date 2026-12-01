@@ -69,20 +69,17 @@ function cardHTML(c: any): string {
   } else if (c.kind === "secret_request") {
     inner = secretRequestInner(c, btn);
   } else if (p._action) {
-    // Founder-only actions of apps (put live, delete): what it does, then
-    // approve or reject; no editing (see decideCard)
-    const del = p._action === "delete_app";
+    // Founder-only actions (cards.ts): what it does, then approve or
+    // reject; no editing (see decideCard)
     // Put an app's live database back to a restore point (apps.ts)
     const restore = p._action === "restore_app_db";
     // A live Stripe request the AI wants to send (stripe-tools.ts)
     const liveRequest = p._action === "stripe_live_request";
-    const confirm = del
-      ? ' data-confirm="Delete this app and everything it stored? This can\'t be undone."'
-      : restore
-        ? ' data-confirm="Put the live database back? Everything saved since that script ran is lost."'
-        : liveRequest
-          ? ' data-confirm="Send this to your live Stripe account? It uses real money or real prices."'
-          : "";
+    const confirm = restore
+      ? ' data-confirm="Put the live database back? Everything saved since that script ran is lost."'
+      : liveRequest
+        ? ' data-confirm="Send this to your live Stripe account? It uses real money or real prices."'
+        : "";
     inner = c.status === "sending"
       ? `${payloadHTML(p)}<div class="item-meta card-sending">Working…</div>`
       : `${payloadHTML(p)}<div class="card-actions">${btn(c.id, "approve", actionLabel(p._action), true, confirm)}${btn(c.id, "reject", p._action === "stripe_onboard" ? "Not now" : "Reject")}</div>`;
@@ -97,7 +94,6 @@ function cardHTML(c: any): string {
 /** The approve button of a founder-only card. */
 function actionLabel(action: string): string {
   const labels: Record<string, string> = {
-    delete_app: "Delete",
     restore_app_db: "Restore",
     allow_script_without_undo: "Allow",
     stripe_live_request: "Approve",
@@ -105,7 +101,7 @@ function actionLabel(action: string): string {
     stripe_app_rule: "Allow",
     stripe_onboard: "Verify with Stripe"
   };
-  return labels[action] || "Put live";
+  return labels[action] || "Approve";
 }
 
 const isOpen = (c: any) => c.status === "pending" || c.status === "sending";
@@ -155,8 +151,8 @@ export const NEEDS_YOU_SCRIPT = String.raw`
       return String(s == null ? '' : s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
     }
     function cardActionLabel(a) {
-      var labels = { delete_app: 'Delete', restore_app_db: 'Restore', allow_script_without_undo: 'Allow', stripe_live_request: 'Approve', stripe_branding_live: 'Approve', stripe_app_rule: 'Allow', stripe_onboard: 'Verify with Stripe' };
-      return labels[a] || 'Put live';
+      var labels = { restore_app_db: 'Restore', allow_script_without_undo: 'Allow', stripe_live_request: 'Approve', stripe_branding_live: 'Approve', stripe_app_rule: 'Allow', stripe_onboard: 'Verify with Stripe' };
+      return labels[a] || 'Approve';
     }
     function cardShort(s, n) { s = String(s || ''); return s.length > n ? s.slice(0, n) + '…' : s; }
     function cardBtn(id, action, label, primary, extra) {
@@ -201,16 +197,13 @@ export const NEEDS_YOU_SCRIPT = String.raw`
       } else if (c.kind === 'secret_request') {
         inner = renderSecretRequestInner(c);
       } else if (p._action) {
-        var del = p._action === 'delete_app';
         var restore = p._action === 'restore_app_db';
         var liveRequest = p._action === 'stripe_live_request';
-        var confirm = del
-          ? ' data-confirm="Delete this app and everything it stored? This can&#39;t be undone."'
-          : restore
-            ? ' data-confirm="Put the live database back? Everything saved since that script ran is lost."'
-            : liveRequest
-              ? ' data-confirm="Send this to your live Stripe account? It uses real money or real prices."'
-              : '';
+        var confirm = restore
+          ? ' data-confirm="Put the live database back? Everything saved since that script ran is lost."'
+          : liveRequest
+            ? ' data-confirm="Send this to your live Stripe account? It uses real money or real prices."'
+            : '';
         inner = c.status === 'sending'
           ? cardPayload(p) + '<div class="item-meta card-sending">Working…</div>'
           : cardPayload(p) + '<div class="card-actions">' + cardBtn(c.id, 'approve', cardActionLabel(p._action), true, confirm) + cardBtn(c.id, 'reject', p._action === 'stripe_onboard' ? 'Not now' : 'Reject') + '</div>';
@@ -343,7 +336,7 @@ export const NEEDS_YOU_SCRIPT = String.raw`
       } else if (isRepoCardKind(kind)) {
         if (action === 'approve' && !confirm(repoCardConfirmText(kind))) return;
       } else if (btn.getAttribute('data-confirm')) {
-        // A founder-only app card that deletes something: confirm first
+        // A founder-only card that can't be undone: confirm first
         if (action === 'approve' && !confirm(btn.getAttribute('data-confirm'))) return;
       } else if (kind === 'post') {
         if (cardEditing(id) && textBox) req.edits = { payload: { text: textBox.value } };

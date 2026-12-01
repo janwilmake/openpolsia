@@ -249,9 +249,9 @@ export function createCard(
 ): { card: Card } | { error: string } {
   const kind = input.kind as CardKind;
   // payload._action makes approving the card do something (see CardActions):
-  // only code may set it (promoteApp), never a proposeCard call
+  // only code may set it, never a proposeCard call
   if (!opts.allowAction && input.payload && typeof input.payload === "object" && "_action" in input.payload) {
-    return { error: "payload._action is reserved: use the tool for it (promoteApp, deleteApp, restoreFromRepo, repoCloneLink)." };
+    return { error: "payload._action is reserved: use the tool for it (restoreAppDb, repoCloneLink, requestSecret, setupPayments)." };
   }
   if (!CARD_KINDS.includes(kind)) return { error: `kind must be one of ${CARD_KINDS.join(", ")}` };
   if (origin === "customer_email" && kind !== "email_reply") return { error: "In this task you can only propose email_reply cards." };
@@ -335,12 +335,16 @@ export function editCard(sql: any, slug: SiteRef, id: string, edits: CardEdits):
  * followUp is set when the AI should act on the founder's decision.
  */
 // ---------- Founder-only cards (payload._action) ----------
-// A card whose approval does something only the founder may start: put an
-// app live or delete it (apps.ts), restore a folder from Git or create a
-// clone link (repos.ts). The code that makes the card sets payload._action
-// (proposeCard can't); decideCard runs it only when it is given `actions`,
-// which only the founder's dashboard handler passes. So the AI can't decide
-// these cards at all, and they can't be edited.
+// A card whose approval does something only the founder may start. Cards
+// are for what can't be undone: what leaves the company (a customer's clone
+// link, repos.ts), live money (stripe-tools.ts), Stripe's identity check,
+// a key only the founder has (secrets.ts), and an app database change
+// without undo (apps.ts: a restore point put back, a script without one).
+// What the AI can undo it does itself (deleting goes to the trash,
+// trash.ts). The code that makes the card sets payload._action (proposeCard
+// can't); decideCard runs it only when it is given `actions`, which only
+// the founder's dashboard handler passes. So the AI can't decide these
+// cards at all, and they can't be edited.
 
 export interface CardActionDone {
   /** Stored with the card (shown to the founder and the AI) */

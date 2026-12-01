@@ -26,7 +26,7 @@ import {
 import { LOG_HEADER, EXC_HEADER } from "../src/app-runtime";
 import { appTools } from "../src/apps";
 import { saveSecret } from "../src/secrets";
-import { sqlShim, fakeCompany } from "./app-fakes";
+import { sqlShim, fakeCompany, deleteForGood } from "./app-fakes";
 
 let passed = 0;
 let failed = 0;
@@ -456,13 +456,16 @@ await test("testApp returns the request's logs wrapped as untrusted; appLogs too
   }
 });
 
-await test("deleting an app deletes its logs; static apps say they have none", async () => {
+await test("deleting an app keeps its logs while it is in the trash, its purge deletes them; static apps say they have none", async () => {
   const c = await deployed({ "index.js": PLAIN_APP });
   try {
     await c.apps.serve("booking", "preview", req("/"));
     c.apps.flushLogs();
     assert.ok(count(c.sql, "booking", "preview") > 0);
-    c.apps.deleteFromCard({ app: "booking" });
+    const kept = count(c.sql, "booking", "preview");
+    await c.apps.deleteApp("booking", "acme");
+    assert.equal(count(c.sql, "booking", "preview"), kept, "kept in the trash");
+    await c.apps.purgeTrashedApp({ row: { ...(c.sql.exec("SELECT data FROM trash").toArray().map((r: any) => JSON.parse(r.data).row)[0]) } });
     assert.equal(count(c.sql, "booking", "preview"), 0);
     c.write("apps/calc/index.html", "<h1>calc</h1>");
     await c.apps.deploy({ name: "calc" }, "acme");

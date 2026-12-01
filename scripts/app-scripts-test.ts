@@ -12,7 +12,7 @@ import { appTools, APP_RESTORE_DB_ACTION, scriptEnv } from "../src/apps";
 import { decideCard } from "../src/cards";
 import { saveSecret } from "../src/secrets";
 import { readAppLogs } from "../src/app-logs";
-import { fakeCompany } from "./app-fakes";
+import { fakeCompany, deleteForGood } from "./app-fakes";
 
 let passed = 0;
 let failed = 0;
@@ -519,12 +519,12 @@ await test("env.FILES (R2) reaches the app but never a script", async () => {
   }
 });
 
-await test("deleting an app deletes its runs", async () => {
+await test("deleting an app for good (its purge from the trash) deletes its runs", async () => {
   const c = await setup();
   try {
     c.write("apps/booking/scripts/x.sql", "UPDATE signups SET name = 'x'");
     await c.run("scripts/x.sql", "preview");
-    c.apps.deleteFromCard({ app: "booking" });
+    await deleteForGood(c, "booking");
     assert.equal(c.sql.exec("SELECT COUNT(*) AS n FROM app_script_run").toArray()[0].n, 0);
   } finally {
     c.cleanup();

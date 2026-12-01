@@ -39,6 +39,14 @@
 // alarm, inside the app's sandbox or database facet (runCron), and
 // runAppCron runs one by hand (preview to test).
 //
+// Deleting (deleteApp, trash.ts): the AI deletes an app itself, no card.
+// The app row goes to the trash for TRASH_DAYS; everything else (versions,
+// logs, databases on AppHosts and facets, files in R2, custom domain rows,
+// live-payment rules) stays where it is, so restoreTrashedApp brings the app
+// back as it was. Without its row nothing serves it, no cron runs and an
+// object's alarm waits; its name stays taken. purgeTrashedApp (after
+// TRASH_DAYS) deletes all of it for good.
+//
 // Each deploy is a snapshot (app_version + app_file): editing the documents
 // afterwards changes nothing until the next deploy. Apps get no bindings;
 // their fetch() goes through AppGateway (public https only, plus the
@@ -103,6 +111,7 @@ import { isStripeApiUrl, handleStripeApi } from "./stripe-proxy";
 import { platformCall, getAccount, recordManualDelivery, liveEnabled, type StripeMode } from "./stripe-connect";
 import { MAX_SAVED_DOC_BYTES } from "./bash-sandbox";
 import { MAX_FILE_BYTES, FILES_API_PATH, filesCleanupPending } from "./files";
+import { addTrash, inTrash, trashData, TRASH_DAYS, TRASH_SQL, type Trashed, type TrashHandler } from "./trash";
 import {
   MAIN_APP,
   APP_COMPAT_DATE,
@@ -273,12 +282,6 @@ const OUTBOUND_MAX_BODY = 1024 * 1024;
 const FAILURE_RECORD_INTERVAL_MS = 60_000;
 const TEST_TIMEOUT_MS = 15_000;
 const TEST_BODY_BYTES = 2048;
-
-/** Card actions (see decideCard in cards.ts): founder-only. New "Put live?"
- *  cards aren't made anymore (the AI promotes directly); the action stays so
- *  cards that were already waiting still work. */
-export const APP_PROMOTE_ACTION = "promote_app";
-export const APP_DELETE_ACTION = "delete_app";
 
 // ---------- Runtime types not yet in @cloudflare/workers-types (the loader's are in app-serve.ts) ----------
 
@@ -520,6 +523,8 @@ export function ensureAppTables(sql: any) {
   sql.exec(APP_LOG_TABLE_SQL);
   sql.exec(APP_SCRIPT_RUN_SQL);
   sql.exec(APP_CRON_SQL);
+  // Deleted apps wait in the trash (trash.ts)
+  sql.exec(TRASH_SQL);
   // Payment keys of the apps and the AI (stripe-apps.ts)
   sql.exec(STRIPE_LOCAL_SQL);
   // Later columns: same probe pattern as ensureInit (read the cursor, so it
@@ -876,8 +881,9 @@ export interface AppsHostOptions {
   onHits?: (hits: unknown[]) => void;
   /** An app stored a new sign-up (its response carried SIGNUP_HEADER). */
   onSignup?: (app: string, env: AppEnv) => void;
-  /** An app was deleted: release what lives outside this DO (its custom
-   *  domains). */
+  /** An app was deleted for good (purged from the trash): release what
+   *  lives outside this DO (its custom domains, payment keys and rules,
+   *  files in R2, analytics). */
   onAppDeleted?: (name: string) => void;
   /** The live crons changed (the next alarm may have to come earlier). */
   onCronsChanged?: () => void;
@@ -1575,13 +1581,14 @@ export class CompanyApps {
     }
   }
 
-  /** Cards still waiting for the founder about this app (any action). */
-  private waitingCards(name: string, action?: string): string[] {
+  /** Founder-only cards still waiting about this app (a restore point, a
+   *  script without one). */
+  private waitingCards(name: string): string[] {
     return ([...this.sql.exec("SELECT id, payload FROM card WHERE status = 'pending' AND kind = 'decision'")] as any[])
       .filter((c) => {
         try {
           const p = JSON.parse(c.payload || "{}");
-          return p.app === name && (action ? p._action === action : p._action === APP_PROMOTE_ACTION || p._action === APP_DELETE_ACTION);
+          return p.app === name && typeof p._action === "string";
         } catch {
           return false;
         }
@@ -1699,7 +1706,7 @@ ${SIGNUP_WORKER_TEMPLATE.replace(/^/gm, "    ").trimEnd()}
 - Besides the website you can build small web apps (a booking or order form, a calculator, a waitlist with its own database, a small API), each on its own address, ${appUrl("<name>", slug, "production")}. Put the app's files in the folder apps/<name>/ with writeFile (document titles like apps/<name>/index.html). <name>: lowercase letters, digits and single hyphens, 2-30 characters.
 - Static app: index.html plus its CSS, JavaScript and other files, served as they are ("/" is index.html, "/about" finds about.html, a 404.html is used for missing pages).
 ${worker}
-- Publishing: deployApp makes a preview on a secret address (${appUrl("<name>", slug, "preview")}; share it only with the founder; an app with an active preview domain has that as its one preview address, and deployApp returns it), then testApp the main paths (and a POST if the app takes forms) and fix and deploy again until it works (for a worker app, appLogs shows what went wrong). promoteApp then puts that preview live immediately; deployApp with goLive: true deploys and puts it live in one step. The founder doesn't have to approve, but ask them first (in the chat, or with a decision card) before putting big changes live: a new app, a redesign, a new offer or price, anything that changes what customers get. Small fixes (a typo, a broken link, a style fix) can go live directly; tell the founder afterwards. rollbackApp puts the previous live version back at once. deleteApp asks the founder (a card) to delete an app; the website can't be deleted.
+- Publishing: deployApp makes a preview on a secret address (${appUrl("<name>", slug, "preview")}; share it only with the founder; an app with an active preview domain has that as its one preview address, and deployApp returns it), then testApp the main paths (and a POST if the app takes forms) and fix and deploy again until it works (for a worker app, appLogs shows what went wrong). promoteApp then puts that preview live immediately; deployApp with goLive: true deploys and puts it live in one step. The founder doesn't have to approve, but ask them first (in the chat, or with a decision card) before putting big changes live: a new app, a redesign, a new offer or price, anything that changes what customers get. Small fixes (a typo, a broken link, a style fix) can go live directly; tell the founder afterwards. rollbackApp puts the previous live version back at once. deleteApp deletes an app at once (no card): it goes offline and into the trash for ${TRASH_DAYS} days with its data, files and domain, and restoreFromTrash brings it back; the website can't be deleted.
 - At most ${max} app${max === 1 ? "" : "s"} besides the website on this plan${paid ? "" : ` (${MAX_APPS_PAID} with the trial or subscription)`}, ${MAX_APP_FILES} files and ${mb(paid ? MAX_APP_BYTES_PAID : MAX_APP_BYTES)} per app (the website: ${MAX_MAIN_APP_FILES} files and ${MAX_MAIN_APP_BYTES / 1024 / 1024} MB), ${paid ? `no daily visit limit: a monthly budget for what the apps cost (${usd(USAGE_CAPS.paid)}; appUsage)` : `${APP_DAILY_REQUESTS.free.toLocaleString("en-US")} app visits a day for all apps together (visits to the website's pages don't count)`}.
 ${fileWorkGuide(paid, slug)}
 Current apps:${lines ? "\n" + lines : " (none yet: the website appears here after the first deployApp of \"" + MAIN_APP + "\")"}`;
@@ -1726,6 +1733,10 @@ Current apps:${lines ? "\n" + lines : " (none yet: the website appears here afte
     }
     const tier = await this.tier();
 
+    const trashed = !existing && !main ? inTrash(this.sql, "app", name) : undefined;
+    if (trashed) {
+      return { error: `An app named "${name}" is in the trash (until ${trashed.purge_at.slice(0, 10)}). Restore it with restoreFromTrash {id: "${trashed.id}"}, or pick another name.` };
+    }
     if (!existing && !main && (await filesCleanupPending(this.o.env?.DB, await this.o.companyId(), name))) {
       return { error: `The files of an earlier app named "${name}" are still being deleted. Try again in a few minutes, or pick another name.` };
     }
@@ -1995,8 +2006,7 @@ Current apps:${lines ? "\n" + lines : " (none yet: the website appears here afte
   }
 
   /** Put the current preview live, right away (the AI decides; it asks the
-   *  founder first for big changes). Cards for this app that still wait
-   *  for "Put live?" are closed. */
+   *  founder first for big changes). */
   promote(name: string, slug: string): Record<string, unknown> {
     const a = this.app(name);
     if (!a) return { error: `No app named "${name}". Deploy it first with deployApp.` };
@@ -2007,7 +2017,6 @@ Current apps:${lines ? "\n" + lines : " (none yet: the website appears here afte
     const live = this.version(a.production_version);
     if (live && (live.source_version || live.id) === v.id) return { live: true, alreadyLive: true, liveUrl };
     const at = this.makeLive(name, v);
-    this.closeCards(this.waitingCards(name, APP_PROMOTE_ACTION), "Put live directly.");
     const crons = this.cronViews(this.app(name)!);
     return {
       live: true,
@@ -2016,25 +2025,6 @@ Current apps:${lines ? "\n" + lines : " (none yet: the website appears here afte
       ...(crons.length ? { crons: crons.map((c) => ({ name: c.name, schedule: c.schedule, nextRunAt: c.nextRunAt })) } : {}),
       note: "It is live now. Tell the founder what changed; rollbackApp brings the previous version back if something is wrong."
     };
-  }
-
-  /** The founder approved a "Put <name> live?" card made before promotion
-   *  became direct. Synchronous, like makeLive. */
-  promoteFromCard(payload: Record<string, unknown>): { result: string } | { error: string } {
-    const name = String(payload.app || "");
-    const versionId = String(payload._versionId || "");
-    const a = this.app(name);
-    if (!a) return { error: "This app doesn't exist anymore." };
-    if (a.disabled_at) return { error: "This app was turned off by OpenPolsia." };
-    if (a.preview_version !== versionId) {
-      return { error: "The preview changed after this card was made, so this isn't the version you saw. Reject this card and ask for a new one." };
-    }
-    const v = this.version(versionId);
-    if (!v) return { error: "This version doesn't exist anymore." };
-    const live = this.version(a.production_version);
-    if (live && (live.source_version || live.id) === v.id) return { result: "Already live." };
-    const at = this.makeLive(name, v);
-    return { result: `Live since ${at.slice(0, 16).replace("T", " ")} UTC${payload.live ? `: ${payload.live}` : ""}` };
   }
 
   /** Put the live version before the current one back (immediately: it was
@@ -2065,67 +2055,197 @@ Current apps:${lines ? "\n" + lines : " (none yet: the website appears here afte
     };
   }
 
-  /** Ask the founder to delete an app (its versions and both databases). */
-  requestDelete(name: string, slug: string): Record<string, unknown> {
+  /** deleteApp: the app goes to the trash (trash.ts), no card. It stops
+   *  serving at once (no row in app: visitors, crons and the edge find
+   *  nothing; running code is stopped); everything it has stays until
+   *  purgeTrashedApp. Returns what the AI tells the founder: an active custom
+   *  domain or live payments are named. */
+  async deleteApp(name: string, slug: string, by = "ai"): Promise<Record<string, unknown>> {
     if (name === MAIN_APP) return { error: "The website can't be deleted. Deploy new files to change it." };
     const a = this.app(name);
-    if (!a) return { error: `No app named "${name}".` };
-    if (this.waitingCards(name, APP_DELETE_ACTION).length) return { error: "A card to delete this app is already waiting for the founder." };
-    const out = createCard(
-      this.sql,
-      slug,
-      {
-        kind: "decision",
-        title: `Delete the app ${name}?`,
-        body: `This removes ${name}${a.production_version ? ` (live at ${this.address(name, slug, "production")})` : ""}, all its versions and the data it stored. This can't be undone.`,
-        payload: { app: name, _action: APP_DELETE_ACTION }
-      },
-      "operator",
-      { allowAction: true }
-    );
-    if ("error" in out) return out;
-    this.changed();
-    return { cardId: out.card.id, note: "The founder decides in their \"Needs you\" inbox. The app stays until they approve." };
+    if (!a) {
+      const t = validAppName(name) ? inTrash(this.sql, "app", name) : undefined;
+      return { error: t ? `${name} is already in the trash (id ${t.id}).` : `No app named "${name}".` };
+    }
+    // What stops with it (asked before it goes; a failed check doesn't stop the delete)
+    const warnings = await this.deleteWarnings(a).catch(() => [] as string[]);
+    // It may have changed while that was checked
+    const now = this.app(name);
+    if (!now || now.created_at !== a.created_at) return { error: `${name} changed meanwhile; try again.` };
+    const liveUrl = now.production_version ? this.address(name, slug, "production") : null;
+    this.takeOut(now);
+    const item = addTrash(this.sql, { kind: "app", name, data: { row: now, liveUrl }, by });
+    const trashed: Trashed[] = [{ id: item.id, line: item.line }];
+    return {
+      deleted: name,
+      trashId: item.id,
+      trashed,
+      restoreUntil: item.purgeAt,
+      ...(warnings.length ? { warnings } : {}),
+      note:
+        `${name} is offline now and in the trash until ${item.purgeAt.slice(0, 10)}: its code, data and files are kept, and restoreFromTrash {id: "${item.id}"} brings it back as it was. ` +
+        `After ${TRASH_DAYS} days it is deleted for good. Tell the founder in one line${warnings.length ? ", and tell them what the warnings say" : ""}.`
+    };
   }
 
-  /** The founder approved deleting an app. Synchronous, like makeLive. */
-  deleteFromCard(payload: Record<string, unknown>): { result: string } | { error: string } {
-    const name = String(payload.app || "");
-    if (name === MAIN_APP) return { error: "The website can't be deleted." };
-    if (!this.app(name)) return { result: "Already deleted." };
-    this.removeApp(name);
+  /** What stops when this app goes, for the founder: a live custom domain,
+   *  live payments. */
+  private async deleteWarnings(a: AppRow): Promise<string[]> {
+    const out: string[] = [];
+    const db = this.o.env?.DB;
+    if (!db) return out;
+    const companyId = await this.o.companyId();
+    const domains =
+      (
+        await db
+          .prepare("SELECT hostname, env, status FROM custom_domain WHERE company_id = ? AND app_name = ?")
+          .bind(companyId, a.name)
+          .all<{ hostname: string; env: string; status: string | null }>()
+      ).results || [];
+    for (const d of domains) {
+      if (d.status !== "active") continue;
+      out.push(
+        `Its custom domain ${d.hostname} (${d.env}) was live and now shows nothing. It stays connected to ${a.name} while the app is in the trash: restoring brings it back; after ${TRASH_DAYS} days the domain is released.`
+      );
+    }
+    const v = this.version(a.production_version);
+    if (v && this.stripeOf(v) && liveEnabled(this.o.env)) {
+      const live = await getAccount(db, companyId, "live").catch(() => null);
+      if (live?.charges_enabled) {
+        out.push("It took live payments: its checkout and payment webhooks stopped, so customers can't pay through it now. Restoring brings payments back.");
+      }
+    }
+    return out;
+  }
+
+  /** Set an app aside for the trash: its row goes (the record, the edge and
+   *  crons find nothing), running code stops, its payment keys are revoked
+   *  (made again when it serves after a restore). Its data stays.
+   *  Synchronous, except for stopping its objects (in the background). */
+  private takeOut(a: AppRow) {
+    const name = a.name;
+    this.flushLogs();
+    this.sql.exec("DELETE FROM app WHERE name = ?", name);
+    // Its schedule (rebuilt from the live version by a restore)
+    this.sql.exec("DELETE FROM app_cron WHERE app = ?", name);
+    this.o.onCronsChanged?.();
+    for (const env of ["preview", "production"] as const) {
+      try {
+        this.state.facets?.abort(this.facetName(a, env), new Error("This app was deleted."));
+      } catch {}
+      this.facetStartedFrom.delete(this.facetName(a, env));
+    }
+    this.abortHosts(a, "This app was deleted.");
+    // Not billed for storage while it is in the trash
     try {
-      this.o.onAppDeleted?.(name);
+      this.usage.noteStorage("sqlite", name, 0);
+    } catch {}
+    this.invalidateSignups(name);
+    this.syncStripeKeysLater(name);
+    this.closeCards(this.waitingCards(name), "The app was deleted.");
+    this.changed();
+  }
+
+  /** Stop every object of an app on its AppHost (open sockets close; data
+   *  stays), in the background. */
+  private abortHosts(a: AppRow, reason: string) {
+    const objects = [...this.sql.exec("SELECT env, cls, name FROM app_object WHERE app = ?", a.name)] as { env: AppEnv; cls: string; name: string }[];
+    if (!objects.length || !this.o.env?.APP_HOST) return;
+    const p = (async () => {
+      const companyId = await this.o.companyId();
+      for (const o of objects) await this.host(a, o.env, companyId, o.cls, o.name).abortApp(reason).catch(() => {});
+    })().catch((e) => console.error("apps: objects not stopped", String(e).slice(0, 200)));
+    try {
+      this.o.state.waitUntil?.(p);
+    } catch {}
+  }
+
+  /** restoreFromTrash for an app: its row comes back as it was (the same
+   *  incarnation, so its AppHosts take it as theirs), its crons start at
+   *  their next time. */
+  async restoreTrashedApp(data: Record<string, any>, slug: string): Promise<{ restored: string; [k: string]: unknown } | { error: string }> {
+    const row = data?.row as AppRow | undefined;
+    if (!row || typeof row.name !== "string" || !validAppName(row.name)) return { error: "This trash entry has no app." };
+    const name = row.name;
+    if (this.app(name)) return { error: `An app named "${name}" exists again; it can't be restored next to it.` };
+    if (name !== MAIN_APP) {
+      const count = ([...this.sql.exec("SELECT COUNT(*) AS n FROM app WHERE name != ?", MAIN_APP)][0] as any).n as number;
+      const max = (await this.tier()) === "paid" ? MAX_APPS_PAID : MAX_APPS_FREE;
+      if (count >= max) return { error: `This plan allows ${max} app${max === 1 ? "" : "s"} besides the website, and there ${count === 1 ? "is" : "are"} ${count}: delete one first.` };
+    }
+    if (this.app(name)) return { error: `An app named "${name}" exists again; it can't be restored next to it.` };
+    const have = new Set<string>(this.sql.exec("SELECT * FROM app LIMIT 0").columnNames || []);
+    const cols = Object.keys(row).filter((c) => have.has(c));
+    this.sql.exec(`INSERT INTO app (${cols.join(", ")}) VALUES (${cols.map(() => "?").join(", ")})`, ...cols.map((c) => (row as any)[c] ?? null));
+    this.syncCrons(name, { restart: true });
+    this.storageChanged(name);
+    this.invalidateSignups(name);
+    this.changed();
+    const a = this.app(name)!;
+    return {
+      restored: `app ${name}`,
+      ...(a.production_version ? { liveUrl: appUrl(name, slug, "production") } : {}),
+      note: "It serves again as before (its data, files and custom domain included). Tell the founder."
+    };
+  }
+
+  /** The trash's purge of an app: everything it kept goes for good (its
+   *  objects' data, facets, versions, logs, runs; then, outside this DO, its
+   *  domains, payment keys and rules, files, analytics: onAppDeleted). */
+  purgeTrashedApp(data: Record<string, any>) {
+    const row = data?.row as AppRow | undefined;
+    if (!row || typeof row.name !== "string" || !validAppName(row.name)) return;
+    if (this.app(row.name)) {
+      // A new app has the name (it can't get it while this is in the
+      // trash): only this incarnation's objects go, nothing shared
+      this.destroyHosts(row);
+      return;
+    }
+    this.removeAppData(row);
+    try {
+      this.o.onAppDeleted?.(row.name);
     } catch (e) {
       console.error("apps: onAppDeleted failed", String(e).slice(0, 200));
     }
-    this.closeCards(this.waitingCards(name), "The app was deleted.");
     this.changed();
-    return { result: `Deleted ${name}.` };
+  }
+
+  /** The trash's handler for apps (trash.ts). */
+  trashHandler(slug: () => string | Promise<string>): TrashHandler {
+    return {
+      restore: async (row) => this.restoreTrashedApp(trashData(row), await slug()),
+      purge: (row) => this.purgeTrashedApp(trashData(row))
+    };
+  }
+
+  /** This incarnation of the app is in the trash (its objects' alarms wait). */
+  private trashedIncarnation(name: string, incarnation: string): boolean {
+    const t = inTrash(this.sql, "app", name);
+    return !!t && trashData(t).row?.created_at === incarnation;
   }
 
   /** The founder-only card actions of apps (passed to decideCard). */
   cardActions(): CardActions {
     return {
-      [APP_PROMOTE_ACTION]: (p) => this.promoteFromCard(p),
-      [APP_DELETE_ACTION]: (p) => this.deleteFromCard(p),
       [APP_RESTORE_DB_ACTION]: (p) => this.restoreFromCard(p),
       [APP_SCRIPT_NO_UNDO_ACTION]: (p) => this.allowNoUndoFromCard(p)
     };
   }
 
-  private removeApp(name: string) {
+  /** Everything an app has in this DO and its AppHosts, for good (a purge
+   *  from the trash, the company deleted). */
+  private removeAppData(a: AppRow) {
+    const name = a.name;
     this.recordsChanged();
     // Its Durable Objects (AppHosts) and their data go, in the background
-    this.destroyHosts(name);
+    this.destroyHosts(a);
     this.sql.exec("DELETE FROM app_object WHERE app = ?", name);
     try {
       this.usage.noteStorage("sqlite", name, 0);
     } catch {}
-    const a = this.app(name);
     for (const env of ["preview", "production"] as const) {
       try {
-        if (a) this.state.facets?.delete(this.facetName(a, env));
+        this.state.facets?.delete(this.facetName(a, env));
       } catch (e) {
         console.error("apps: facet delete failed", String(e).slice(0, 200));
       }
@@ -2169,7 +2289,6 @@ Current apps:${lines ? "\n" + lines : " (none yet: the website appears here afte
           this.state.facets?.abort(this.facetName(a, env), new Error("This app was turned off."));
         } catch {}
       }
-      this.closeCards(this.waitingCards(name, APP_PROMOTE_ACTION), "The app was turned off by OpenPolsia.");
     } else if (a.disabled_at) {
       // Back on: its crons start at their next time (no catch-up of the
       // runs missed while it was off)
@@ -2221,8 +2340,7 @@ Current apps:${lines ? "\n" + lines : " (none yet: the website appears here afte
   /** Company deleted: drop every app database and all app data. */
   destroyAll() {
     this.recordsChanged();
-    const names = ([...this.sql.exec("SELECT name FROM app")] as any[]).map((r) => r.name as string);
-    for (const n of names) this.removeApp(n);
+    for (const a of [...this.sql.exec("SELECT * FROM app")] as AppRow[]) this.removeAppData(a);
     this.sql.exec("DELETE FROM app_file");
     this.sql.exec("DELETE FROM app_version");
     this.sql.exec("DELETE FROM app");
@@ -2523,6 +2641,8 @@ Current apps:${lines ? "\n" + lines : " (none yet: the website appears here afte
    *  its database still in this DO, the alarm comes back later. */
   async hostSpec(name: string, env: AppEnv, cls: string, objName: string, incarnation: string): Promise<{ spec: HostSpec } | { wait: string } | { gone: string }> {
     const a = validAppName(name) ? this.app(name) : undefined;
+    // Deleted, but in the trash: its alarm waits (a restore brings it back)
+    if (!a && validAppName(name) && this.trashedIncarnation(name, incarnation)) return { wait: "The app is in the trash." };
     if (!a || a.created_at !== incarnation) return { gone: "This app doesn't exist anymore." };
     const v = this.version(env === "preview" ? a.preview_version : a.production_version);
     const has = !!v && v.kind === "worker" && this.metaOf(v).classes.includes(cls);
@@ -2611,10 +2731,9 @@ Current apps:${lines ? "\n" + lines : " (none yet: the website appears here afte
   /** The AppHosts of a deleted app (all its objects, both environments)
    *  are wiped, in the background. Each wipes only when it still belongs
    *  to that incarnation, so a new app of the same name is never touched. */
-  private destroyHosts(name: string) {
-    const a = this.app(name);
-    const objects = [...this.sql.exec("SELECT app, env, cls, name, incarnation FROM app_object WHERE app = ?", name)] as any[];
-    if (!a || !objects.length || !this.o.env.APP_HOST) return;
+  private destroyHosts(a: AppRow) {
+    const objects = [...this.sql.exec("SELECT app, env, cls, name, incarnation FROM app_object WHERE app = ?", a.name)] as any[];
+    if (!objects.length || !this.o.env.APP_HOST) return;
     const key = a.facet_key || a.name;
     const p = (async () => {
       const companyId = await this.o.companyId();
@@ -2622,7 +2741,7 @@ Current apps:${lines ? "\n" + lines : " (none yet: the website appears here afte
         try {
           await hostStub(this.o.env, { companyId, key, env: o.env as AppEnv }, o.cls, o.name).destroy(o.incarnation);
         } catch (e) {
-          console.error("apps: object not deleted", name, o.cls, o.name, String(e).slice(0, 200));
+          console.error("apps: object not deleted", a.name, o.cls, o.name, String(e).slice(0, 200));
         }
       }
     })();
@@ -2970,6 +3089,8 @@ Current apps:${lines ? "\n" + lines : " (none yet: the website appears here afte
       if (this.moves.has(k) || this.cleaning.has(k)) continue;
       const latest = [...this.sql.exec("SELECT id FROM app_db_move WHERE app = ? AND env = ? ORDER BY started_at DESC LIMIT 1", r.app, r.env)][0] as any;
       const a = this.app(r.app);
+      // In the trash: left as it is until it is restored or purged
+      if (!a && inTrash(this.sql, "app", r.app)) continue;
       const env = r.env as AppEnv;
       const back = r.direction === "back";
       const v = a && this.version(env === "preview" ? a.preview_version : a.production_version);
@@ -4617,12 +4738,16 @@ export function appTools(apps: CompanyApps, slug: () => string, onDataChange?: (
     }),
     deleteApp: tool({
       description:
-        "Ask the founder to delete an app: creates a card; when they approve, the app, its versions and its data are removed for good. The website (\"site\") can't be deleted.",
+        `Delete an app now, no approval needed: it stops serving at once and goes to the trash for ${TRASH_DAYS} days with its code, data, files and custom domain, then it is deleted for good. ` +
+        "restoreFromTrash with the returned id brings it back as it was. The result warns when a live custom domain or live payments stop: tell the founder. The website (\"site\") can't be deleted.",
       inputSchema: z.object({ name: z.string().describe("App name") }),
       execute: async ({ name }) => {
         await apps.ownDomains();
-        const out = apps.requestDelete(name, slug());
-        if (!out.error) onDataChange?.("card");
+        const out = await apps.deleteApp(name, slug());
+        if (!out.error) {
+          changed();
+          onDataChange?.("trash");
+        }
         return out;
       }
     }),

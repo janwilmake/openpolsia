@@ -15,6 +15,7 @@ import { AppHost, AppObjects } from "../src/app-host";
 import { CARD_TABLE_SQL } from "../src/cards";
 import { SECRET_TABLE_SQL } from "../src/secrets";
 import { MAIL_QUOTA_TABLE_SQL } from "../src/mail";
+import { CompanyTrash, TRASH_SQL } from "../src/trash";
 
 /** The DO's sql.exec on Node's SQLite: rows (iterable, toArray), several
  *  statements at once without arguments, columnNames and rowsWritten. */
@@ -411,6 +412,15 @@ export function fakeAppHosts(o: { loader: any; facets: { get: any; abort: any; d
   return { ns, hosts, storages, exports, settle };
 }
 
+/** Delete an app (deleteApp: into the trash) and purge it from the trash
+ *  at once: what happens to it after 7 days (trash.ts). */
+export async function deleteForGood(c: { sql: any; apps: CompanyApps }, name: string): Promise<void> {
+  const out = await c.apps.deleteApp(name, "s");
+  if (out.error) throw new Error(String(out.error));
+  const purged = await new CompanyTrash(c.sql, { app: c.apps.trashHandler(() => "s") }).purge(String(out.trashId));
+  if ("error" in purged) throw new Error(purged.error);
+}
+
 /** A company with apps: its DO storage, documents, a paid plan, the fake
  *  loader and facets. `onHits`: what the edge reports for analytics. */
 export function fakeCompany(opts: { paid?: boolean; onHits?: (hits: unknown[]) => void; companyId?: string } = {}) {
@@ -420,6 +430,7 @@ export function fakeCompany(opts: { paid?: boolean; onHits?: (hits: unknown[]) =
   sql.exec(CARD_TABLE_SQL);
   sql.exec(SECRET_TABLE_SQL);
   sql.exec(MAIL_QUOTA_TABLE_SQL);
+  sql.exec(TRASH_SQL);
   ensureAppTables(sql);
   const { loader, calls, cleanup } = fakeLoader();
   const f = fakeFacets();

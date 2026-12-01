@@ -24,7 +24,7 @@ import {
 import { appTools, parseAppSettings } from "../src/apps";
 import { saveSecret } from "../src/secrets";
 import { readAppLogs } from "../src/app-logs";
-import { fakeCompany } from "./app-fakes";
+import { fakeCompany, deleteForGood } from "./app-fakes";
 
 let passed = 0;
 let failed = 0;
@@ -305,7 +305,7 @@ await test("deleting an app removes its schedule and runs", async () => {
     await c.apps.runCronNow({ app: "news", name: "newsletter", env: "production" });
     assert.equal(c.runs().length, 1);
     const changes = c.cronChanges();
-    c.apps.deleteFromCard({ app: "news" });
+    await deleteForGood(c, "news");
     assert.ok(c.cronChanges() > changes, "the DO is told");
     assert.equal(c.sql.exec("SELECT COUNT(*) AS n FROM app_cron").toArray()[0].n, 0);
     assert.equal(c.sql.exec("SELECT COUNT(*) AS n FROM app_cron_run").toArray()[0].n, 0);
