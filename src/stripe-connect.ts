@@ -1177,8 +1177,12 @@ export async function paymentsSummary(
       net: gross - refunds - disputes - fee
     });
   }
+  // The latest 10 of each mode, so many test payments never hide live ones
   const { results: charges } = await env.DB.prepare(
-    "SELECT mode, currency, captured, refunded, description, created_at FROM stripe_charge WHERE company_id = ? AND captured > 0 ORDER BY created_at DESC LIMIT 10"
+    `SELECT mode, currency, captured, refunded, description, created_at FROM (
+       SELECT mode, currency, captured, refunded, description, created_at, ROW_NUMBER() OVER (PARTITION BY mode ORDER BY created_at DESC) AS n
+       FROM stripe_charge WHERE company_id = ? AND captured > 0
+     ) WHERE n <= 10 ORDER BY created_at DESC`
   )
     .bind(companyId)
     .all<{ mode: StripeMode; currency: string; captured: number; refunded: number; description: string | null; created_at: string }>();
