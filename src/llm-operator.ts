@@ -11,6 +11,9 @@ import { SUPPORT_SCOPE, editCouldRerun, makeNormalTask } from "./support-tasks";
 export const PAID_MODEL = "claude-sonnet-5-5";
 const CHAT_ERROR_TEXT =
   "Sorry, something went wrong on our side. Please try again in a minute.";
+/** After a chat turn's time limit (TURN_MAX_MS): what was done stays above it */
+const CHAT_TIMEOUT_TEXT =
+  "This took too long, so I stopped here. Ask me to go on if you want me to finish it.";
 export const FREE_MODEL = "claude-haiku-5-5";
 
 // Request settings:
@@ -1196,9 +1199,10 @@ export function runOperator(
         clearTimeout(endTimer);
         try {
           if (failed) {
+            const text = timedOut ? CHAT_TIMEOUT_TEXT : CHAT_ERROR_TEXT;
             log.closeText(false);
-            send(JSON.stringify({ t: "d", v: (log.text ? "\n\n" : "") + CHAT_ERROR_TEXT }));
-            log.textDelta(CHAT_ERROR_TEXT);
+            send(JSON.stringify({ t: "d", v: (log.text ? "\n\n" : "") + text }));
+            log.textDelta(text);
           }
           log.finish();
         } catch (e) {
@@ -1214,10 +1218,16 @@ export function runOperator(
         }
       };
       // Past the limit the model stream is stopped; if it still doesn't end
-      // (a tool that never returns), the turn is ended anyway
-      const stopTimer = setTimeout(() => abort.abort(new Error("The chat turn took too long")), maxMs);
+      // (a tool that never returns), the turn is ended anyway. The founder
+      // then reads that it took too long, after what was done so far.
+      let timedOut = false;
+      const stopTimer = setTimeout(() => {
+        timedOut = true;
+        abort.abort(new Error("The chat turn took too long"));
+      }, maxMs);
       const endTimer = setTimeout(() => {
         if (ended) return;
+        timedOut = true;
         void fail("chat turn past its time limit");
         end();
       }, maxMs + (opts.graceMs ?? 60 * 1000));

@@ -985,13 +985,12 @@ ${CHAT_ITEMS_SCRIPT}
       chatStreamingText = data.streaming || '';
       if (data.last) chatLastMark = data.last;
     }
+    /** Rows after the cursor are the newest: a row seen before (a message
+     *  moved to the end, e.g. an email that waited for its turn) moves too */
     function chatMerge(rows) {
-      var at = {};
-      for (var i = 0; i < chatRows.length; i++) at[chatRows[i].id] = i;
-      for (var j = 0; j < rows.length; j++) {
-        if (at[rows[j].id] !== undefined) chatRows[at[rows[j].id]] = rows[j];
-        else chatRows.push(rows[j]);
-      }
+      var fresh = {};
+      for (var j = 0; j < rows.length; j++) fresh[rows[j].id] = true;
+      chatRows = chatRows.filter(function(r) { return !fresh[r.id]; }).concat(rows);
     }
 
     /** reset: the newest page again (a first load, or the chat was cleared) */

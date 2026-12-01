@@ -463,7 +463,7 @@ async function main() {
     const t0 = Date.now();
     const out = runOperator(ctx, [{ role: "user", content: "hi" }], { model: hung, runId: "rt", maxMs: 50, graceMs: 50 });
     const reply = await Promise.race([out.reply, new Promise<string>((r) => setTimeout(() => r("(still running)"), 3000))]);
-    ok(/Working on it/.test(reply) && /something went wrong/i.test(reply) && Date.now() - t0 < 3000, "a stream that never ends: the turn ends at its limit with the error text", reply);
+    ok(/Working on it/.test(reply) && /took too long, so I stopped here/.test(reply) && !/something went wrong/i.test(reply) && Date.now() - t0 < 3000, "a stream that never ends: stopped at its limit; what it wrote stays, then \"This took too long, so I stopped here\"", reply);
     ok(runningRuns(co.sql).length === 0 && !(co.db.prepare("SELECT COUNT(*) AS n FROM chat_message WHERE type = 'streaming'").get() as any).n, "and no placeholder is left");
   }
   {
