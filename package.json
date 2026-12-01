@@ -13,6 +13,7 @@
     "check:files": "node scripts/check-files.mjs",
     "check:app-logs": "node scripts/check-app-logs.mjs",
     "check:app-edge": "node scripts/check-app-edge.mjs",
+    "check:app-host": "node scripts/check-app-host.mjs",
     "check:app-scripts": "node scripts/check-app-scripts.mjs",
     "check:admin-run": "node scripts/check-admin-run.mjs",
     "check:app-crons": "node scripts/check-app-crons.mjs",

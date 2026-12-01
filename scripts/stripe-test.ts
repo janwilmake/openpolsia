@@ -16,7 +16,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import Stripe from "stripe";
-import { sqlShim, fakeLoader, fakeFacets, edgeControlOf } from "./app-fakes";
+import { sqlShim, fakeLoader, fakeFacets, edgeControlOf, fakeAppHosts } from "./app-fakes";
 import { AppEdge } from "../src/app-edge";
 import { CompanyApps, ensureAppTables, parseAppSettings, parseAppHost, AppGateway } from "../src/apps";
 import { CARD_TABLE_SQL, CARD_REJECTED, createCard, decideCard } from "../src/cards";
@@ -298,7 +298,7 @@ const lastCall = () => calls[calls.length - 1];
 
 // ---------- Companies (DO side) ----------
 
-const companies = new Map<string, { apps: CompanyApps; sql: any; slug: string; write: (t: string, c: string) => void }>();
+const companies = new Map<string, { apps: CompanyApps; sql: any; slug: string; write: (t: string, c: string) => void; hosts: ReturnType<typeof fakeAppHosts> }>();
 const env: any = {
   DB,
   BETTER_AUTH_URL: "https://openpolsia.com",
@@ -336,13 +336,17 @@ function makeCompany(id: string, slug: string) {
   sql.exec(DOC_REV_SQL);
   ensureAppTables(sql);
   const f = fakeFacets();
-  const apps = new CompanyApps({ sql, state: { facets: f.facets, exports: { AppGateway: () => null } } as any, env: Object.assign(env, { LOADER: loader }), companyId: async () => id, isPaid: async () => true });
+  // Each company's Durable Objects (AppHosts) on its own facets; env.APP_HOST
+  // finds the company by the AppHost name
+  const hosts = fakeAppHosts({ loader, facets: f.facets, apps: () => apps, workerEnv: env });
+  env.APP_HOST = { idFromName: (n: string) => n, get: (hid: string) => companies.get(hid.split(":")[0])!.hosts.ns.get(hid) };
+  const apps: CompanyApps = new CompanyApps({ sql, state: { facets: f.facets, exports: hosts.exports } as any, env: Object.assign(env, { LOADER: loader }), companyId: async () => id, isPaid: async () => true });
   let n = 0;
   const write = (title: string, content: string) => {
     sql.exec("DELETE FROM document WHERE title = ?", title);
     sql.exec("INSERT INTO document (id, title, content, created_at) VALUES (?, ?, ?, ?)", `d${++n}`, title, content, new Date(Date.now() + n).toISOString());
   };
-  const c = { apps, sql, slug, write };
+  const c = { apps, sql, slug, write, hosts };
   companies.set(id, c);
   return c;
 }

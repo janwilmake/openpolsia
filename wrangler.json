@@ -10,6 +10,10 @@
       {
         "name": "COMPANY_DO",
         "class_name": "CompanyDO"
+      },
+      {
+        "name": "APP_HOST",
+        "class_name": "AppHost"
       }
     ]
   },
@@ -17,6 +21,10 @@
     {
       "tag": "v1",
       "new_sqlite_classes": ["CompanyDO"]
+    },
+    {
+      "tag": "v2",
+      "new_sqlite_classes": ["AppHost"]
     }
   ],
   "d1_databases": [
@@ -89,6 +97,10 @@
           {
             "name": "COMPANY_DO",
             "class_name": "CompanyDO"
+          },
+          {
+            "name": "APP_HOST",
+            "class_name": "AppHost"
           }
         ]
       },
@@ -96,6 +108,10 @@
         {
           "tag": "v1",
           "new_sqlite_classes": ["CompanyDO"]
+        },
+        {
+          "tag": "v2",
+          "new_sqlite_classes": ["AppHost"]
         }
       ]
     }

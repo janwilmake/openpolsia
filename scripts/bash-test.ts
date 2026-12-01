@@ -23,6 +23,7 @@ import { parseTransformOptions } from "../src/image-transform";
 import { DOC_REV_SQL, sqlDocStore, documentSource, recordDocumentSources } from "../src/bash-routes";
 import { badImports, missingImports, fileWorkGuide, parseAppSettings, ensureAppTables, CompanyApps } from "../src/apps";
 import { servableFiles } from "../src/app-runtime";
+import { fakeAppHosts } from "./app-fakes";
 
 /** The Durable Object's sql.exec on Node's SQLite (one statement at a time). */
 function shim(db: DatabaseSync) {
@@ -349,7 +350,10 @@ async function appsChecks(db: DatabaseSync, sql: ReturnType<typeof shim>, AUTH: 
     BETTER_AUTH_SECRET: AUTH,
     DB: { prepare: () => ({ bind: (...a: any[]) => ({ run: async () => failures.push(String(a[4])) }) }) }
   };
-  const apps = new CompanyApps({ sql, state: { facets, exports: { AppGateway: () => ({}) } } as any, env, companyId: async () => "c1", isPaid: async () => true });
+  // A class App runs on its own Durable Object (AppHost), with these facets
+  const hosts = fakeAppHosts({ loader, facets, apps: () => apps, workerEnv: env });
+  env.APP_HOST = hosts.ns;
+  const apps: CompanyApps = new CompanyApps({ sql, state: { facets, exports: hosts.exports } as any, env, companyId: async () => "c1", isPaid: async () => true });
   write("apps/mailer/index.js", "export default { async fetch(request, env) { return new Response('ok') } }");
   write("apps/mailer/openpolsia.json", '{"secrets": ["RESEND_KEY", "MISSING_KEY"]}');
   let out = await apps.deploy({ name: "mailer" }, "acme");

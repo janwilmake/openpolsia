@@ -23,7 +23,7 @@
 // company DO can send an internal operation.
 
 /** Bump when the wrapper or the runtime module changes (part of the loader id). */
-export const RUNTIME_VERSION = "r5";
+export const RUNTIME_VERSION = "r6";
 
 export const WRAPPER_MODULE = "__openpolsia_main.js";
 export const RUNTIME_MODULE = "__openpolsia.js";
@@ -266,41 +266,6 @@ const SCHEDULED_JS = `async function __scheduled(request, call) {
 }
 `;
 
-/** The module in front of a worker app without class App (index.js with
- *  export default { fetch }, or a WorkerEntrypoint class): the same fetch,
- *  with its console lines and exceptions captured (LOG_CAPTURE_JS). */
-export function plainWrapperSource(): string {
-  return `import * as user from "./index.js";
-${LOG_CAPTURE_JS}
-${SCHEDULED_JS}
-const target = user.default;
-let Main;
-if (typeof target === "function") {
-  Main = class extends target {
-    async fetch(request) {
-      if (request.headers.get("${OP_HEADER}") === "${SCHEDULED_OP}") return __scheduled(request, typeof this.scheduled === "function" ? (event) => this.scheduled(event) : null);
-      let res;
-      try { res = await super.fetch(request); } catch (e) { return __crash(e); }
-      return __withLogs(res);
-    }
-  };
-} else {
-  Main = {
-    async fetch(request, env, ctx) {
-      if (request.headers.get("${OP_HEADER}") === "${SCHEDULED_OP}") return __scheduled(request, target && typeof target.scheduled === "function" ? (event, waitUntil) => target.scheduled(event, env, { waitUntil, passThroughOnException() {}, props: ctx && ctx.props }) : null);
-      let res;
-      try {
-        if (!target || typeof target.fetch !== "function") throw new Error("index.js has no fetch handler: export default { async fetch(request) { ... } }");
-        res = await target.fetch(request, env, ctx);
-      } catch (e) { return __crash(e); }
-      return __withLogs(res);
-    }
-  };
-}
-export default Main;
-`;
-}
-
 /** Internal operations of app scripts (OP_HEADER values; see apps.ts
  *  runScript and app-scripts.ts). */
 export const SCRIPT_OP = "script";
@@ -529,17 +494,435 @@ async function __scriptOp(ctx, env, op, request) {
 }
 `;
 
-/** The module in front of an App class. It runs in the app's own sandbox, so
- *  the size check is a cost guard, not a security wall; the query rollback
- *  keeps queryAppDb read-only whatever the SQL does. Console lines and
- *  exceptions are captured like in plainWrapperSource. */
-export function wrapperSource(maxDbBytes: number, hardDbBytes: number, scriptPath?: string): string {
+/** Moving an app database (app-db-move.ts): the operations OpenPolsia
+ *  sends a database facet to copy it out of the company DO into its
+ *  AppHost. Internal only (OP_HEADER; visitors' requests never carry it). */
+export const EXPORT_OP = "export";
+export const IMPORT_OP = "import";
+export const COUNTS_OP = "counts";
+
+/**
+ * Inside the facet (class App wrapper):
+ * - "export" {}: the database's objects (sqlite_master: tables, indexes,
+ *   views, triggers; not sqlite_* or the runtime's _cf_* tables; restore
+ *   points included), each table's stored columns and row count,
+ *   sqlite_sequence, and how many keys the key-value API holds.
+ *   {table, offset}: up to ~256 KB of that table's rows from offset (blobs
+ *   as {"$b64"}), and the next offset or null. {kv: true, after}: up to 128
+ *   key-value pairs after a key (values tagged so they survive JSON).
+ * - "import" {phase: "begin", objects}: everything here is deleted, then the
+ *   tables are created. {phase: "rows", table, columns, rows}, {phase:
+ *   "kv", entries}, {phase: "end", objects, seq}: indexes, views and
+ *   triggers last, then sqlite_sequence.
+ * - "counts": row counts per table and the number of keys (to verify a copy).
+ */
+const MOVE_OPS_JS = `function __objects(sql) {
+  return sql.exec("SELECT type, name, tbl_name, sql FROM sqlite_master WHERE sql IS NOT NULL AND substr(name, 1, 7) != 'sqlite_' AND substr(name, 1, 4) != '_cf_' ORDER BY CASE type WHEN 'table' THEN 0 WHEN 'index' THEN 1 WHEN 'view' THEN 2 ELSE 3 END, rowid").toArray();
+}
+function __b64(buf) {
+  const bytes = new Uint8Array(buf);
+  let s = "";
+  for (let i = 0; i < bytes.length; i += 32768) s += String.fromCharCode.apply(null, bytes.subarray(i, i + 32768));
+  return btoa(s);
+}
+function __unb64(s) {
+  const bin = atob(s);
+  const out = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+  return out.buffer;
+}
+function __encCell(v) {
+  if (v instanceof ArrayBuffer) return { $b64: __b64(v) };
+  if (ArrayBuffer.isView(v)) return { $b64: __b64(v.buffer.slice(v.byteOffset, v.byteOffset + v.byteLength)) };
+  return v;
+}
+function __decCell(v) {
+  return v && typeof v === "object" && typeof v.$b64 === "string" ? __unb64(v.$b64) : v;
+}
+function __encValue(v) {
+  if (v === null || typeof v === "string" || typeof v === "boolean") return v;
+  if (typeof v === "number") return Number.isFinite(v) ? v : { $n: String(v) };
+  if (v === undefined) return { $u: 1 };
+  if (typeof v === "bigint") return { $big: v.toString() };
+  if (v instanceof Date) return { $d: v.toISOString() };
+  if (v instanceof ArrayBuffer || ArrayBuffer.isView(v)) return __encCell(v);
+  if (Array.isArray(v)) return v.map(__encValue);
+  if (Object.getPrototypeOf(v) === Object.prototype || Object.getPrototypeOf(v) === null) {
+    const o = {};
+    for (const k of Object.keys(v)) o[k] = __encValue(v[k]);
+    return { $o: o };
+  }
+  throw new Error("MOVE: a stored value of this kind can't be moved (" + (v && v.constructor && v.constructor.name) + ").");
+}
+function __decValue(v) {
+  if (v === null || typeof v !== "object") return v;
+  if (Array.isArray(v)) return v.map(__decValue);
+  if ("$b64" in v) return __unb64(v.$b64);
+  if ("$n" in v) return Number(v.$n);
+  if ("$u" in v) return undefined;
+  if ("$big" in v) return BigInt(v.$big);
+  if ("$d" in v) return new Date(v.$d);
+  if ("$o" in v) { const o = {}; for (const k of Object.keys(v.$o)) o[k] = __decValue(v.$o[k]); return o; }
+  return v;
+}
+async function __kvCount(storage) {
+  if (typeof storage.list !== "function") return 0;
+  let n = 0, after;
+  for (;;) {
+    const page = await storage.list(after === undefined ? { limit: 1000 } : { startAfter: after, limit: 1000 });
+    if (!page.size) return n;
+    n += page.size;
+    for (const k of page.keys()) after = k;
+  }
+}
+function __counts(sql) {
+  const out = {};
+  for (const o of __objects(sql)) if (o.type === "table" && !/^\\s*CREATE\\s+VIRTUAL/i.test(o.sql)) out[o.name] = __count(sql, o.name);
+  return out;
+}
+async function __moveOp(ctx, op, request) {
+  let body = {};
+  try { body = await request.json(); } catch (e) {}
+  const sql = ctx.storage.sql;
+  try {
+    if (op === "${COUNTS_OP}") return json({ counts: __counts(sql), kv: await __kvCount(ctx.storage) });
+    if (op === "${EXPORT_OP}") {
+      if (body.kv) {
+        const page = await ctx.storage.list(body.after === undefined || body.after === null ? { limit: 128 } : { startAfter: String(body.after), limit: 128 });
+        const entries = [];
+        let last = null;
+        for (const [k, v] of page) { entries.push([k, __encValue(v)]); last = k; }
+        return json({ entries, next: page.size === 128 ? last : null });
+      }
+      if (typeof body.table === "string") {
+        const cols = __columns(sql, body.table);
+        const offset = Math.max(0, Number(body.offset) || 0);
+        const cur = sql.exec("SELECT " + (cols.length ? cols.map(__q).join(", ") : "*") + " FROM " + __q(body.table) + " LIMIT 1000 OFFSET " + offset);
+        const rows = [];
+        let bytes = 0, more = false;
+        for (const row of cur) {
+          const r = cols.map((c) => __encCell(row[c]));
+          bytes += JSON.stringify(r).length;
+          rows.push(r);
+          if (bytes > 262144) { more = true; break; }
+        }
+        if (rows.length === 1000) more = true;
+        return json({ columns: cols, rows, next: more ? offset + rows.length : null });
+      }
+      const objects = __objects(sql);
+      for (const o of objects) if (/^\\s*CREATE\\s+VIRTUAL/i.test(o.sql)) throw new Error("MOVE: this database has a virtual table (full-text search), which can't be copied.");
+      let seq = [];
+      try { if (__exists(sql, "sqlite_sequence")) seq = sql.exec("SELECT name, seq FROM sqlite_sequence").toArray(); } catch (e) {}
+      let size = 0;
+      try { size = sql.databaseSize; } catch (e) {}
+      return json({ objects, counts: __counts(sql), seq, kv: await __kvCount(ctx.storage), bytes: size });
+    }
+    if (op === "${IMPORT_OP}") {
+      if (body.phase === "begin") {
+        if (typeof ctx.storage.deleteAll === "function") await ctx.storage.deleteAll();
+        for (const o of __objects(sql).reverse()) {
+          const kind = o.type === "table" ? "TABLE" : o.type === "index" ? "INDEX" : o.type === "view" ? "VIEW" : "TRIGGER";
+          try { sql.exec("DROP " + kind + " IF EXISTS " + __q(o.name)); } catch (e) {}
+        }
+        for (const o of body.objects || []) if (o.type === "table") sql.exec(o.sql);
+        return json({ ok: true });
+      }
+      if (body.phase === "rows") {
+        const cols = (body.columns || []).map(String);
+        if (!cols.length || !Array.isArray(body.rows) || !body.rows.length) return json({ ok: true, rows: 0 });
+        const q = "INSERT INTO " + __q(body.table) + " (" + cols.map(__q).join(", ") + ") VALUES (" + cols.map(() => "?").join(", ") + ")";
+        ctx.storage.transactionSync(() => { for (const r of body.rows) sql.exec(q, ...r.map(__decCell)); });
+        return json({ ok: true, rows: body.rows.length });
+      }
+      if (body.phase === "kv") {
+        const entries = {};
+        for (const [k, v] of body.entries || []) entries[k] = __decValue(v);
+        if (Object.keys(entries).length) await ctx.storage.put(entries);
+        return json({ ok: true });
+      }
+      if (body.phase === "end") {
+        for (const o of body.objects || []) if (o.type !== "table") sql.exec(o.sql);
+        try {
+          if (__exists(sql, "sqlite_sequence")) {
+            sql.exec("DELETE FROM sqlite_sequence");
+            for (const s of body.seq || []) sql.exec("INSERT INTO sqlite_sequence (name, seq) VALUES (?, ?)", s.name, s.seq);
+          }
+        } catch (e) {}
+        return json({ ok: true, counts: __counts(sql), kv: await __kvCount(ctx.storage) });
+      }
+    }
+    throw new Error("Unknown move operation.");
+  } catch (e) {
+    return json({ error: String((e && e.message) || e).slice(0, 1000) }, 500);
+  }
+}
+`;
+
+/** The header with which an AppHost tells its facet which object it is (its
+ *  name; the class is known): for alarms, set before the name is known,
+ *  and the next request's identity. */
+export const OBJECT_HEADER = "x-openpolsia-object";
+/** The header with which env.OBJECTS' stub says which object a fetch is for
+ *  (AppObjects.fetch, app-host.ts); never reaches the object. */
+export const OBJECT_TARGET_HEADER = "x-openpolsia-object-target";
+
+/** Method names an app's object can't be called by through env.OBJECTS
+ *  (runtime handlers, OpenPolsia's own). */
+const RESERVED_METHODS = ["fetch", "alarm", "webSocketMessage", "webSocketClose", "webSocketError", "constructor", "then"];
+
+/**
+ * The app's Durable Objects inside its sandbox (both wrappers):
+ * - env.OBJECTS.<Class>.get(name) (also getByName, idFromName gives the
+ *   name back) is a stub: fetch(request) and any other method, which is
+ *   called by RPC; both go through env.__OBJECTS (AppObjects, app-host.ts)
+ *   to the object's AppHost. env.__OBJECTS itself is taken out of env.
+ * - Every exported Durable Object class is wrapped (__wrapObject): size
+ *   guard, internal operations, logs, and alarms: a facet can't set alarms
+ *   of its own ("Facets currently cannot set alarms"), so ctx.storage
+ *   setAlarm/getAlarm/deleteAlarm go to the object's AppHost, which sets
+ *   its own and, when it fires, calls __openpolsiaAlarm (alarm() itself
+ *   can't be called by RPC). An alarm set before the object knows its name
+ *   (in the constructor) waits for its first request.
+ */
+const OBJECTS_JS = `const __CLASSES = __CLASS_LIST__;
+const __RESERVED = ${JSON.stringify(RESERVED_METHODS)};
+const __envs = new WeakMap();
+function __objectsOf(binding) {
+  const ns = {};
+  for (const cls of __CLASSES) {
+    const stubOf = (name) => {
+      name = String(name);
+      const target = {
+        name,
+        // Through the binding's fetch (not RPC), so WebSocket upgrades pass
+        fetch(input, init) {
+          const req = new Request(input, init);
+          const h = new Headers(req.headers);
+          h.set("${OBJECT_TARGET_HEADER}", cls + "/" + name);
+          return binding.fetch(new Request(req, { headers: h }));
+        }
+      };
+      return new Proxy(target, {
+        get(t, p) {
+          if (p in t) return t[p];
+          if (typeof p !== "string" || __RESERVED.includes(p)) return undefined;
+          return (...args) => binding.call(cls, name, p, args);
+        }
+      });
+    };
+    ns[cls] = Object.freeze({ idFromName: (n) => String(n), get: stubOf, getByName: stubOf });
+  }
+  return Object.freeze(ns);
+}
+function __envOf(env) {
+  if (!env || typeof env !== "object" || !env.__OBJECTS) return env;
+  let out = __envs.get(env);
+  if (!out) {
+    out = Object.assign({}, env);
+    delete out.__OBJECTS;
+    out.OBJECTS = __objectsOf(env.__OBJECTS);
+    __envs.set(env, out);
+  }
+  return out;
+}
+function __patchAlarms(ctx, env, self) {
+  // The runtime's DurableObject wants the real ctx (a Proxy fails its
+  // check), so its storage's alarm methods are replaced in place
+  const binding = env && env.__OBJECTS;
+  const alarm = (op, time) => {
+    if (!binding) return Promise.reject(new Error("Alarms aren't available here."));
+    const t = time === undefined || time === null ? null : Number(time instanceof Date ? time.getTime() : time);
+    if (!self.name) {
+      if (op === "get") return Promise.resolve(self.pending && self.pending.op === "set" ? self.pending.time : null);
+      self.pending = { op, time: t };
+      return Promise.resolve();
+    }
+    return binding.setAlarmOf(self.cls, self.name, op, t);
+  };
+  const s = ctx && ctx.storage;
+  if (!s) return;
+  const put = (k, f) => {
+    try { s[k] = f; } catch (e) {}
+    if (s[k] !== f) { try { Object.defineProperty(s, k, { value: f, configurable: true, writable: true }); } catch (e) {} }
+  };
+  put("setAlarm", (time) => alarm("set", time));
+  put("getAlarm", () => alarm("get"));
+  put("deleteAlarm", () => alarm("delete"));
+}
+function __sizeOf(ctx) {
+  try { return ctx.storage.sql.databaseSize; } catch (e) { return -1; }
+}
+function __wrapObject(Base, cls) {
+  if (typeof Base !== "function") return Base;
+  return class extends Base {
+    constructor(ctx, env) {
+      const self = { cls, name: null, pending: null, env };
+      __patchAlarms(ctx, env, self);
+      super(ctx, __envOf(env));
+      this.__openpolsia = self;
+    }
+    __openpolsiaIdentify(name) {
+      const self = this.__openpolsia;
+      if (!self || self.name || !name) return;
+      self.name = String(name);
+      const p = self.pending;
+      self.pending = null;
+      if (p && self.env && self.env.__OBJECTS) {
+        try { self.env.__OBJECTS.setAlarmOf(self.cls, self.name, p.op, p.time).catch(function () {}); } catch (e) {}
+      }
+    }
+    async fetch(request) {
+      this.__openpolsiaIdentify(request.headers.get("${OBJECT_HEADER}"));
+      if (request.headers.has("${OBJECT_HEADER}")) {
+        const h = new Headers(request.headers);
+        h.delete("${OBJECT_HEADER}");
+        request = new Request(request, { headers: h });
+      }
+      let size = __sizeOf(this.ctx);
+      const op = request.headers.get("${OP_HEADER}");
+      if (op === "query") {
+        const res = await readOnlyQuery(this.ctx, request);
+        res.headers.set("${DB_BYTES_HEADER}", String(size));
+        return res;
+      }
+      // Moving the database to its AppHost (copy out, copy in, verify)
+      if (op === "${EXPORT_OP}" || op === "${IMPORT_OP}" || op === "${COUNTS_OP}") return __moveOp(this.ctx, op, request);
+      // App scripts and restores (runAppScript, restoreAppDb): also when the
+      // database is full, so data can be deleted
+      if (op === "${SCRIPT_OP}" || op === "${RESTORE_OP}") {
+        const res = await __scriptOp(this.ctx, this.env, op, request);
+        res.headers.set("${DB_BYTES_HEADER}", String(__sizeOf(this.ctx)));
+        return __attachLogs(res);
+      }
+      // A cron run (app-crons.ts): like a request that writes, it pauses
+      // while the database is full
+      if (op === "${SCHEDULED_OP}") {
+        let res;
+        if (size > LIMIT) res = json({ ok: false, error: "This app's database is full: its crons pause until data is deleted (runAppScript)." });
+        else res = await __scheduled(request, typeof this.scheduled === "function" ? (event) => this.scheduled(event) : null);
+        res.headers.set("${DB_BYTES_HEADER}", String(__sizeOf(this.ctx)));
+        return res;
+      }
+      if (size > HARD || (size > LIMIT && request.method !== "GET" && request.method !== "HEAD")) {
+        return new Response(JSON.stringify({ error: "This app's database is full." }), {
+          status: 507, headers: { "content-type": "application/json", "${DB_BYTES_HEADER}": String(size) }
+        });
+      }
+      let res;
+      try { res = await super.fetch(request); } catch (e) { return __crash(e); }
+      if (!res || !(res instanceof Response) || res.webSocket || res.status === 101) return res;
+      let out;
+      try { out = new Response(res.body, res); } catch (e) { return res; }
+      out.headers.set("${DB_BYTES_HEADER}", String(__sizeOf(this.ctx)));
+      return __attachLogs(out);
+    }
+    /** A method called through env.OBJECTS: its value, or its error as
+     *  text, with the console lines so far and the database size. */
+    async __openpolsiaCall(method, args, name) {
+      this.__openpolsiaIdentify(name);
+      const size = __sizeOf(this.ctx);
+      if (typeof method !== "string" || method.startsWith("_") || __RESERVED.includes(method) || typeof this[method] !== "function") {
+        return { error: "This object has no method " + JSON.stringify(String(method)).slice(0, 80) + " to call.", logs: __takeLogs(), bytes: size };
+      }
+      if (size > HARD) return { error: "This app's database is full.", logs: __takeLogs(), bytes: size };
+      try {
+        const value = await this[method](...(Array.isArray(args) ? args : []));
+        return { value, logs: __takeLogs(), bytes: __sizeOf(this.ctx) };
+      } catch (e) {
+        let text = "Error";
+        try { text = __str(e); } catch (x) {}
+        try { __push("exception", text.slice(0, 4000)); } catch (x) {}
+        return { error: __wf(text).slice(0, 3000), logs: __takeLogs(), bytes: __sizeOf(this.ctx) };
+      }
+    }
+    /** The AppHost's alarm, for this object's alarm(info). A full database
+     *  pauses it (no retry); an error is returned (the AppHost throws, so
+     *  Cloudflare retries). */
+    async __openpolsiaAlarm(info, name) {
+      this.__openpolsiaIdentify(name);
+      if (__sizeOf(this.ctx) > LIMIT) return { ok: true, paused: "full", logs: __takeLogs() };
+      if (typeof this.alarm !== "function") return { ok: true, none: true, logs: __takeLogs() };
+      try {
+        await this.alarm(info || { retryCount: 0, isRetry: false });
+        return { ok: true, logs: __takeLogs(), bytes: __sizeOf(this.ctx) };
+      } catch (e) {
+        let text = "Error";
+        try { text = __str(e); } catch (x) {}
+        try { __push("exception", "alarm: " + text.slice(0, 4000)); } catch (x) {}
+        return { ok: false, error: __wf(text).slice(0, 3000), logs: __takeLogs() };
+      }
+    }
+  };
+}
+`;
+
+/** The default export of a worker without class App (export default {
+ *  fetch }, or a WorkerEntrypoint class): the same fetch, with its console
+ *  lines and exceptions captured, and env.OBJECTS. */
+const PLAIN_MAIN_JS = `const target = user.default;
+let Main;
+if (typeof target === "function") {
+  Main = class extends target {
+    constructor(ctx, env) { super(ctx, __envOf(env)); }
+    async fetch(request) {
+      if (request.headers.get("${OP_HEADER}") === "${SCHEDULED_OP}") return __scheduled(request, typeof this.scheduled === "function" ? (event) => this.scheduled(event) : null);
+      let res;
+      try { res = await super.fetch(request); } catch (e) { return __crash(e); }
+      return __withLogs(res);
+    }
+  };
+} else {
+  Main = {
+    async fetch(request, env, ctx) {
+      const e = __envOf(env);
+      if (request.headers.get("${OP_HEADER}") === "${SCHEDULED_OP}") return __scheduled(request, target && typeof target.scheduled === "function" ? (event, waitUntil) => target.scheduled(event, e, { waitUntil, passThroughOnException() {}, props: ctx && ctx.props }) : null);
+      let res;
+      try {
+        if (!target || typeof target.fetch !== "function") throw new Error("index.js has no fetch handler: export default { async fetch(request) { ... } }");
+        res = await target.fetch(request, e, ctx);
+      } catch (err) { return __crash(err); }
+      return __withLogs(res);
+    }
+  };
+}
+export default Main;
+`;
+
+/** The classes a worker app's index.js exports (class X, export { X, Y as
+ *  Z }): each may be a Durable Object class (env.OBJECTS.X, an AppHost
+ *  each). A static look at the code; a name that isn't a class at run time
+ *  is left alone. */
+export function exportedClasses(indexJs: string): string[] {
+  const out = new Set<string>();
+  for (const m of indexJs.matchAll(/\bexport\s+class\s+([A-Za-z_$][A-Za-z0-9_$]*)/g)) out.add(m[1]);
+  for (const m of indexJs.matchAll(/\bexport\s*\{([^}]*)\}(?!\s*from)/g)) {
+    for (const part of m[1].split(",")) {
+      const p = part.trim().split(/\s+as\s+/);
+      const name = (p[1] || p[0] || "").trim();
+      if (/^[A-Za-z_$][A-Za-z0-9_$]*$/.test(name) && name !== "default") out.add(name);
+    }
+  }
+  return [...out].filter((n) => n !== "default").sort();
+}
+
+/**
+ * The module in front of every worker app (WRAPPER_MODULE). It runs in the
+ * app's own sandbox, so the size check is a cost guard, not a security
+ * wall; the query rollback keeps queryAppDb read-only whatever the SQL
+ * does. Console lines and exceptions are captured (LOG_CAPTURE_JS).
+ * `classes`: the Durable Object classes it exports (env.OBJECTS), each
+ * wrapped; `appClass`: requests go to class App (no default export of its
+ * own); else the default export is the app's fetch handler.
+ */
+export function wrapperSource(o: { soft: number; hard: number; classes: string[]; appClass: boolean; scriptPath?: string }): string {
+  const classes = o.classes.filter((c) => /^[A-Za-z_$][A-Za-z0-9_$]*$/.test(c) && c !== "default" && c !== "Main");
   return `import * as user from "./index.js";
-${scriptPath ? `import * as __script from ${JSON.stringify("./" + scriptPath)};` : "const __script = null;"}
+${o.scriptPath ? `import * as __script from ${JSON.stringify("./" + o.scriptPath)};` : "const __script = null;"}
 ${LOG_CAPTURE_JS}
 ${SCHEDULED_JS}
 ${SCRIPT_OPS_JS}
-const LIMIT = ${maxDbBytes}, HARD = ${hardDbBytes};
+${MOVE_OPS_JS}
+const LIMIT = ${o.soft}, HARD = ${o.hard};
 const ROLLBACK = new Error("rollback");
 function json(data, status) {
   return new Response(JSON.stringify(data), { status: status || 200, headers: { "content-type": "application/json" } });
@@ -577,49 +960,9 @@ async function readOnlyQuery(ctx, request) {
   }
   return json({ columns, rows, truncated });
 }
-export class App extends user.App {
-  async fetch(request) {
-    let size = -1;
-    try { size = this.ctx.storage.sql.databaseSize; } catch {}
-    const op = request.headers.get("${OP_HEADER}");
-    if (op === "query") {
-      const res = await readOnlyQuery(this.ctx, request);
-      res.headers.set("${DB_BYTES_HEADER}", String(size));
-      return res;
-    }
-    // App scripts and restores (runAppScript, restoreAppDb): also when the
-    // database is full, so data can be deleted
-    if (op === "${SCRIPT_OP}" || op === "${RESTORE_OP}") {
-      const res = await __scriptOp(this.ctx, this.env, op, request);
-      try { size = this.ctx.storage.sql.databaseSize; } catch {}
-      res.headers.set("${DB_BYTES_HEADER}", String(size));
-      return __attachLogs(res);
-    }
-    // A cron run (app-crons.ts): like a request that writes, it pauses
-    // while the database is full
-    if (op === "${SCHEDULED_OP}") {
-      let res;
-      if (size > LIMIT) res = json({ ok: false, error: "This app's database is full: its crons pause until data is deleted (runAppScript)." });
-      else res = await __scheduled(request, typeof this.scheduled === "function" ? (event) => this.scheduled(event) : null);
-      try { size = this.ctx.storage.sql.databaseSize; } catch {}
-      res.headers.set("${DB_BYTES_HEADER}", String(size));
-      return res;
-    }
-    if (size > HARD || (size > LIMIT && request.method !== "GET" && request.method !== "HEAD")) {
-      return new Response(JSON.stringify({ error: "This app's database is full." }), {
-        status: 507, headers: { "content-type": "application/json", "${DB_BYTES_HEADER}": String(size) }
-      });
-    }
-    let res;
-    try { res = await super.fetch(request); } catch (e) { return __crash(e); }
-    if (!res || !(res instanceof Response) || res.webSocket || res.status === 101) return res;
-    try { size = this.ctx.storage.sql.databaseSize; } catch {}
-    let out;
-    try { out = new Response(res.body, res); } catch (e) { return res; }
-    out.headers.set("${DB_BYTES_HEADER}", String(size));
-    return __attachLogs(out);
-  }
-}
+${OBJECTS_JS.replace("__CLASS_LIST__", JSON.stringify(classes))}
+${o.appClass ? "" : PLAIN_MAIN_JS}
+${classes.map((c) => `export const ${c} = __wrapObject(user.${c}, ${JSON.stringify(c)});`).join("\n")}
 `;
 }
 

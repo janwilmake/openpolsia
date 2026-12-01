@@ -63,6 +63,7 @@ function setup(opts: { paid?: boolean; control?: (inner: EdgeControl) => EdgeCon
     LOADER: edgeLoader.loader,
     BETTER_AUTH_SECRET: "test-auth-secret",
     FILES: {},
+    APP_HOST: c.workerEnv.APP_HOST,
     COMPANY_DO: {
       idFromName: (n: string) => n,
       get: () => ({
@@ -355,20 +356,23 @@ await test("many busy stateless apps at once (the DO's limit of 10 sandboxes doe
   }
 });
 
-await test("an app with a database (class App) still goes to the company DO, and is never loaded at the edge", async () => {
+await test("an app with a database (class App) goes from the edge to its own Durable Object (AppHost App \"main\"), never through the company DO", async () => {
   const t = setup();
   try {
     await t.deploy("notes", {
-      "index.js": 'import { DurableObject } from "cloudflare:workers";\nexport class App extends DurableObject { async fetch(request) { return new Response("notes " + new URL(request.url).pathname) } }'
+      "index.js": 'import { DurableObject } from "cloudflare:workers";\nexport class App extends DurableObject { async fetch(request) { console.log("notes saw " + new URL(request.url).pathname); return new Response("notes " + new URL(request.url).pathname) } }'
     });
     const res = await t.visit("notes", "/list");
     assert.equal(await res.text(), "notes /list");
-    assert.equal(t.forwarded.length, 1);
-    assert.equal(t.forwarded[0].headers.get("x-app-name"), "notes");
-    assert.equal(t.rpc.code, 0);
-    assert.equal(t.edgeLoader.calls.length, 0);
-    assert.equal(t.c.calls.length, 1, "loaded in the DO, as before");
+    assert.equal(t.forwarded.length, 0, "not through the company DO");
+    assert.equal(t.edgeLoader.calls.length, 0, "not loaded at the edge");
+    assert.ok(t.c.hosts.hosts.has("c1:notes:production:App:main"), "its AppHost");
+    assert.ok(t.c.facets.running.has("notes:production"), "the App runs as the AppHost's facet");
     await t.settle();
+    await t.c.hosts.settle();
+    const rows = readAppLogs(t.c.sql as any, { app: "notes", env: "production" });
+    assert.ok(rows.some((r) => r.text === "notes saw /list") && rows.some((r) => r.level === "request"), "logs and the request line, through the edge's batch");
+    assert.equal(t.rpc.reports.at(-1)!.requests, 1, "counted at the edge");
   } finally {
     t.cleanup();
   }

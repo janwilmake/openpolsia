@@ -649,6 +649,13 @@ export async function handleAdmin(request: Request, env: Env, auth: Auth, url: U
       );
     }
     if (sub === "/apps" && method === "GET") return json(await doGet("/apps"));
+    // Apps' databases still in the company DO: POST moves them all to their
+    // own Durable Objects now (app-db-move.ts), GET lists the moves so far
+    if (sub === "/apps/move-databases" && method === "POST") {
+      const r = await stub.fetch(new Request("https://do/apps/move-databases", { method: "POST" }));
+      return json(await r.json(), r.status);
+    }
+    if (sub === "/apps/move-databases" && method === "GET") return json(await doGet("/apps/move-databases"));
     return json({ error: "Not found" }, 404);
   }
 

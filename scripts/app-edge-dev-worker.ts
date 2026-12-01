@@ -1,14 +1,17 @@
-// A small worker that runs the app runtime at the edge (app-edge.ts) in
+// A small worker that runs the app runtime (app-edge.ts, app-host.ts) in
 // workerd, for what Node can't check: the real Worker Loader called from a
-// worker's fetch handler, env.FILES-less sandboxes with the AppGateway from
-// the worker's ctx.exports, RPC from the worker to a Durable Object (records,
-// code, files, reports), and a class App app going to the DO. The company DO
-// is stood in for by EdgeDevDO: CompanyApps (apps.ts) on the DO's own SQLite
-// with a paid plan, no AI, no D1 tables. Run:
+// worker's fetch handler, sandboxes with the AppGateway from the worker's
+// ctx.exports, RPC from the worker to Durable Objects (records, code, files,
+// reports), a class App on its own AppHost with env.OBJECTS (fetch, RPC,
+// WebSockets), alarms forwarded from the facet to its AppHost, and moving a
+// database out of the company DO. The company DO is stood in for by
+// EdgeDevDO: CompanyApps (apps.ts) on the DO's own SQLite with a paid plan,
+// no AI, no D1 tables. Run:
 //   npx wrangler dev -c scripts/app-edge-dev.wrangler.json --port 8798
-//   curl -s http://localhost:8798/__check | jq
-// /__check deploys a static app, a worker app and a class App app, sends
-// requests to them through AppEdge.serve and reports what came back.
+//   curl -s http://localhost:8798/__check | jq    (apps, objects, alarms)
+//   curl -s http://localhost:8798/__move | jq     (a database moved)
+//   WebSockets: ws://localhost:8798/ws?app=notes (App "main"),
+//   ws://localhost:8798/room/r1?app=notes (a Room through env.OBJECTS)
 import { DurableObject } from "cloudflare:workers";
 import { CompanyApps, ensureAppTables } from "../src/apps";
 import { AppEdge, type EdgeControl } from "../src/app-edge";
@@ -19,8 +22,69 @@ import { MAIL_QUOTA_TABLE_SQL } from "../src/mail";
 import type { Env } from "../src/types";
 
 export { AppGateway } from "../src/apps";
+export { AppHost, AppObjects } from "../src/app-host";
 
 const COMPANY = "devco";
+
+const LEGACY_APP = `import { DurableObject } from "cloudflare:workers";
+export class App extends DurableObject {
+  async fetch(request) {
+    const sql = this.ctx.storage.sql;
+    sql.exec("CREATE TABLE IF NOT EXISTS items (id INTEGER PRIMARY KEY AUTOINCREMENT, body TEXT, data BLOB)");
+    if (request.method === "POST") {
+      sql.exec("INSERT INTO items (body, data) VALUES (?, randomblob(16))", "item");
+      await this.ctx.storage.put("last", { at: new Date(), n: sql.exec("SELECT COUNT(*) AS n FROM items").one().n });
+    }
+    const last = await this.ctx.storage.get("last");
+    return Response.json({ n: sql.exec("SELECT COUNT(*) AS n FROM items").one().n, last: last ? last.n : null, date: last ? last.at instanceof Date : null });
+  }
+}
+`;
+
+/** A class App with another Durable Object class (env.OBJECTS), alarms,
+ *  the key-value API and a WebSocket (hibernation) */
+const NOTES_APP = `import { DurableObject } from "cloudflare:workers";
+export class App extends DurableObject {
+  async fetch(request) {
+    const u = new URL(request.url);
+    const sql = this.ctx.storage.sql;
+    if (u.pathname.startsWith("/room/")) {
+      const room = this.env.OBJECTS.Room.get(u.pathname.split("/")[2]);
+      if (request.method === "POST") return Response.json({ n: await room.join("ann") });
+      return room.fetch(request);
+    }
+    if (u.pathname === "/ws") {
+      const pair = new WebSocketPair();
+      this.ctx.acceptWebSocket(pair[1]);
+      return new Response(null, { status: 101, webSocket: pair[0] });
+    }
+    if (u.pathname === "/alarm") { await this.ctx.storage.setAlarm(Date.now() + 1500); return Response.json({ alarm: await this.ctx.storage.getAlarm() }); }
+    if (u.pathname === "/fired") return Response.json({ fired: (await this.ctx.storage.get("fired")) || 0 });
+    if (u.pathname === "/kv") { this.mem = (this.mem || 0) + 1; await this.ctx.storage.put("d", new Date(0)); return Response.json({ mem: this.mem, date: (await this.ctx.storage.get("d")) instanceof Date }); }
+    sql.exec("CREATE TABLE IF NOT EXISTS t (x)");
+    sql.exec("INSERT INTO t VALUES (1)");
+    return new Response("notes " + sql.exec("SELECT COUNT(*) AS n FROM t").one().n);
+  }
+  async alarm(info) { await this.ctx.storage.put("fired", ((await this.ctx.storage.get("fired")) || 0) + 1); }
+  async webSocketMessage(ws, message) { ws.send("app got " + message + " (" + this.ctx.getWebSockets().length + " open)"); }
+}
+export class Room extends DurableObject {
+  async join(who) {
+    this.ctx.storage.sql.exec("CREATE TABLE IF NOT EXISTS p (who)");
+    this.ctx.storage.sql.exec("INSERT INTO p VALUES (?)", who);
+    return this.ctx.storage.sql.exec("SELECT COUNT(*) AS n FROM p").one().n;
+  }
+  async fetch(request) {
+    if (request.headers.get("upgrade") === "websocket") {
+      const pair = new WebSocketPair();
+      this.ctx.acceptWebSocket(pair[1]);
+      return new Response(null, { status: 101, webSocket: pair[0] });
+    }
+    return new Response("room " + new URL(request.url).pathname);
+  }
+  async webSocketMessage(ws, message) { ws.send("room got " + message); }
+}
+`;
 const SLUG = "acme";
 
 export class EdgeDevDO extends DurableObject<Env> {
@@ -52,6 +116,19 @@ export class EdgeDevDO extends DurableObject<Env> {
   appEdgeFile(filesId: string, path: string) {
     return this.apps.edgeFile(filesId, path);
   }
+  // The AppHosts' door (as CompanyDO's)
+  appHostCode(app: string, env: AppEnv, versionId: string) {
+    return this.apps.edgeCode(app, env, versionId);
+  }
+  appHostSpec(app: string, env: AppEnv, cls: string, name: string, incarnation: string) {
+    return this.apps.hostSpec(app, env, cls, name, incarnation);
+  }
+  appObjectRegister(app: string, env: AppEnv, cls: string, name: string, incarnation: string) {
+    return this.apps.registerObject(app, env, cls, name, incarnation);
+  }
+  appObjectSize(app: string, env: AppEnv, cls: string, name: string, bytes: number) {
+    this.apps.noteObjectSize(app, env, cls, name, bytes);
+  }
   async appEdgeReport(report: EdgeReport) {
     this.reports.push(report);
     return this.apps.edgeReport(report);
@@ -80,7 +157,7 @@ export class EdgeDevDO extends DurableObject<Env> {
         return Response.json({ key: env.DEV_KEY || null, keys: Object.keys(env).sort() });
       } };`);
       write("apps/api/openpolsia.json", '{"secrets": ["DEV_KEY"]}');
-      write("apps/notes/index.js", 'import { DurableObject } from "cloudflare:workers";\nexport class App extends DurableObject { async fetch(request) { this.ctx.storage.sql.exec("CREATE TABLE IF NOT EXISTS t (x)"); this.ctx.storage.sql.exec("INSERT INTO t VALUES (1)"); return new Response("notes " + this.ctx.storage.sql.exec("SELECT COUNT(*) AS n FROM t").one().n) } }');
+      write("apps/notes/index.js", NOTES_APP);
       const out: Record<string, unknown> = {};
       for (const name of ["site", "api", "notes"]) out[name] = (await this.apps.deploy({ name, goLive: true }, SLUG)).error || "ok";
       return Response.json(out);
@@ -92,6 +169,26 @@ export class EdgeDevDO extends DurableObject<Env> {
       const out = await this.apps.deploy({ name: "api", goLive: true }, SLUG);
       this.failCodeOnce = true;
       return Response.json({ deployed: out.error || "ok" });
+    }
+    // Moving a database out of this DO, on real facets: an app whose
+    // database is still a facet here gets rows and key-value pairs, then
+    // moves to its AppHost (app-db-move.ts)
+    if (url.pathname === "/move-check") {
+      const apps = this.apps as any;
+      const sql = this.ctx.storage.sql;
+      sql.exec("DELETE FROM document WHERE title = 'apps/legacy/index.js'");
+      sql.exec("INSERT INTO document (id, title, content, created_at) VALUES (?, 'apps/legacy/index.js', ?, ?)", "l" + Date.now(), LEGACY_APP, new Date().toISOString());
+      const dep = await this.apps.deploy({ name: "legacy", goLive: true }, SLUG);
+      sql.exec("UPDATE app SET db_home_production = NULL WHERE name = 'legacy'");
+      this.apps.recordsChanged();
+      const a = apps.app("legacy");
+      const v = apps.version(a.production_version);
+      const seeded = [];
+      for (let i = 0; i < 3; i++) seeded.push(await (await apps.legacyFetch(a, "production", v, new Request("https://legacy/add", { method: "POST" }))).text());
+      const moved = await this.apps.moveLater("legacy", "production", true);
+      const q = await this.apps.queryDb({ name: "legacy", env: "production", sql: "SELECT COUNT(*) AS n FROM items" });
+      const after = await (await this.apps.serve("legacy", "production", new Request("https://legacy/kv"))).response.text();
+      return Response.json({ deployed: dep.error || "ok", seeded, moved, rows: q.rows, after, log: this.apps.moveLog(3) });
     }
     if (url.pathname === "/reports") {
       this.apps.flushLogs();
@@ -109,6 +206,7 @@ export default {
     const url = new URL(request.url);
     const stub = env.COMPANY_DO.get(env.COMPANY_DO.idFromName(COMPANY));
     const target = (app: string): AppTarget => ({ companyId: COMPANY, slug: SLUG, app, env: "production", via: app === "site" ? "subdomain" : "app-host" });
+    if (url.pathname === "/__move") return stub.fetch("https://do/move-check");
     if (url.pathname === "/__check") {
       const setup = await (await stub.fetch("https://do/setup")).json();
       const visit = async (app: string, path: string) => {
@@ -125,6 +223,17 @@ export default {
         apiFetch: await visit("api", "/fetch"),
         notes1: await visit("notes", "/"),
         notes2: await visit("notes", "/"),
+        roomJoin: await (async () => {
+          const res = await edge.serve(new Request(`https://notes--${SLUG}.openpolsia.com/room/r1`, { method: "POST" }), env, ctx, target("notes"));
+          return { status: res.status, body: await res.text() };
+        })(),
+        roomFetch: await visit("notes", "/room/r1"),
+        kv: [await visit("notes", "/kv"), await visit("notes", "/kv")],
+        alarmSet: await visit("notes", "/alarm"),
+        alarmFired: await (async () => {
+          await new Promise((r) => setTimeout(r, 4000));
+          return visit("notes", "/fired");
+        })(),
         // The Worker Loader keeps a callback that failed: the edge fetches
         // the code first, so a failed fetch is one 503 and the next works
         apiV2: await stub.fetch("https://do/api-v2").then((r) => r.json()),

@@ -1,0 +1,570 @@
+// Durable Objects for apps (phase 2 of the app runtime). A worker app's
+// exported Durable Object classes (class App, and any others: Room,
+// Counter, ...) run as real Durable Objects: every object is its own
+// AppHost, a Durable Object of OpenPolsia named
+// `${companyId}:${appKey}:${env}:${class}:${name}`, holding exactly ONE
+// facet, "obj": the app's class, loaded with the Worker Loader, with its own
+// SQLite database (and key-value storage), its own memory, alarms and
+// WebSockets. Before, an app's database was a facet of the company DO, so
+// one DO carried all of a company's app traffic (~600-750 requests a second
+// in all) and failed requests once more than 10 app sandboxes were busy in
+// it (PR #67). Now each object does ~1,000 requests a second and more
+// objects add capacity.
+//
+//   visitor ─ edge (app-edge.ts) ─ AppHost App:"main" ─ facet (class App)
+//   company DO (crons, scripts, queries, testApp, webhooks) ─ AppHost ─ facet
+//   the app: env.OBJECTS.Room.get("room-42").fetch(...) / .anyMethod(...)
+//            ─ AppObjects (this worker) ─ AppHost Room:"room-42" ─ facet
+//
+// Who may call: only OpenPolsia's code holds the APP_HOST binding (the
+// edge, the company DO, and AppObjects below, whose props the app can't
+// change: its own company, app and environment). Each request says which
+// object it is for and which sandbox to run (HostSpec, app-serve.ts). The
+// first time, the AppHost registers with the company DO (appObjectRegister:
+// the object limits, APP_OBJECT_LIMITS) and keeps who it is; a request for
+// another identity is refused, and a newer incarnation of the app (deleted
+// and made again) wipes it first.
+//
+// The sandbox: its code and env strings come from the company DO
+// (appHostCode) before LOADER.get, once per sandbox id and AppHost (the
+// loader keeps a callback that failed). The bindings are made here:
+// env.FILES, the fetch gateway and env.OBJECTS (as __OBJECTS; the wrapper
+// in app-runtime.ts makes env.OBJECTS of it). A running facet keeps the
+// class it started with, so a new sandbox id (a deploy, a replaced secret,
+// a plan change) restarts it; while an app script runs, other requests use
+// the script's sandbox (the same app code plus the script).
+//
+// What a facet can do was checked on Cloudflare (prototypes/facet-check):
+// memory, blockConcurrencyWhile, the key-value API next to SQL, RPC methods
+// and WebSockets (also the Hibernation API) work. Alarms don't ("Facets
+// currently cannot set alarms"), so the wrapper sends setAlarm/getAlarm/
+// deleteAlarm here (alarmOp): this AppHost sets its own alarm and, when it
+// fires, calls the object's alarm(info) through the wrapper; an error is
+// thrown again, so Cloudflare retries it as it would any alarm.
+//
+// Limits: the wrapper refuses writes over the object's soft limit and
+// everything over the hard one (APP_OBJECT_LIMITS: free 10 MB, paid 10 GB).
+// On the free plan an object other than App "main" is read-only (after a
+// downgrade: kept, not deleted). Load shedding: more than maxInFlight
+// requests waiting in one object get a 503 at once (with Retry-After)
+// instead of queueing for seconds. The database size goes to the company
+// DO when it moved by 64 KB or crossed a limit (appObjectSize). Requests
+// and calls through env.OBJECTS have their log lines captured here and sent
+// to the company DO in batches; for every other request the caller captures
+// them (the edge, the company DO).
+
+import { DurableObject, WorkerEntrypoint } from "cloudflare:workers";
+import type { Env } from "./types";
+import {
+  APP_OBJECT_LIMITS,
+  MAIN_CLASS,
+  MAIN_OBJECT,
+  HOST_SPEC_HEADER,
+  validObjectName,
+  validClassName,
+  hostName,
+  sandboxBindings,
+  withBindings,
+  withoutHeaders,
+  runCaptured,
+  page,
+  type AppEnv,
+  type AppWorker,
+  type CapturedLog,
+  type EdgeReport,
+  type HostSpec,
+  type ObjectsProps,
+  type SandboxCode,
+  type SandboxExports
+} from "./app-serve";
+import { DB_BYTES_HEADER, OP_HEADER, LOG_HEADER, EXC_HEADER, SIGNUP_HEADER, OBJECT_HEADER, OBJECT_TARGET_HEADER } from "./app-runtime";
+import { parseLogHeader } from "./app-logs";
+
+declare module "./types" {
+  interface Env {
+    /** Apps' Durable Objects: one AppHost per object (app-host.ts) */
+    APP_HOST?: DurableObjectNamespace;
+  }
+}
+
+export const HOST_LIMITS = {
+  /** Requests in one object at once before new ones get a 503 */
+  maxInFlight: 100,
+  /** Sandboxes' code kept per AppHost */
+  codes: 4,
+  /** Size reports: when the size moved by this much */
+  sizeStep: 64 * 1024,
+  /** Log lines of env.OBJECTS requests: sent after this long, or this many */
+  logFlushMs: 5_000,
+  logFlushLines: 200
+};
+
+/** The company DO's RPC methods an AppHost uses (company-do.ts). */
+export interface HostControl {
+  appHostCode(app: string, env: AppEnv, versionId: string): Promise<SandboxCode>;
+  appHostSpec(app: string, env: AppEnv, cls: string, name: string, incarnation: string): Promise<HostSpec | null>;
+  appObjectRegister(app: string, env: AppEnv, cls: string, name: string, incarnation: string): Promise<{ ok: true } | { error: string }>;
+  appObjectSize(app: string, env: AppEnv, cls: string, name: string, bytes: number): Promise<void>;
+  appEdgeReport(report: EdgeReport): Promise<{ overLimit: boolean }>;
+}
+
+interface Facets {
+  get(name: string, getStartupOptions: () => { class: unknown } | Promise<{ class: unknown }>): any;
+  abort(name: string, reason: unknown): void;
+  delete(name: string): void;
+}
+interface HostState {
+  storage: { sql: any; setAlarm(t: number): Promise<void>; getAlarm(): Promise<number | null>; deleteAlarm(): Promise<void> };
+  facets?: Facets;
+  exports?: SandboxExports;
+  waitUntil?: (p: Promise<unknown>) => void;
+}
+
+/** A spec in a header (JSON, URI-encoded). */
+export function encodeSpec(spec: HostSpec): string {
+  return encodeURIComponent(JSON.stringify(spec));
+}
+export function decodeSpec(raw: string | null): HostSpec | null {
+  if (!raw) return null;
+  try {
+    return checkSpec(JSON.parse(decodeURIComponent(raw)));
+  } catch {
+    return null;
+  }
+}
+function checkSpec(s: any): HostSpec | null {
+  if (!s || typeof s !== "object") return null;
+  for (const k of ["companyId", "app", "key", "env", "incarnation", "cls", "name", "versionId", "loaderId", "tier"]) if (typeof s[k] !== "string" || !s[k]) return null;
+  if (s.env !== "preview" && s.env !== "production") return null;
+  if (s.tier !== "free" && s.tier !== "paid") return null;
+  if (!validClassName(s.cls) || !validObjectName(s.name)) return null;
+  if (!Array.isArray(s.classes) || !s.classes.includes(s.cls)) return null;
+  return s as HostSpec;
+}
+
+/** The AppHost of one object. */
+export function hostStub(env: Pick<Env, "APP_HOST">, spec: Pick<HostSpec, "companyId" | "key" | "env">, cls: string, name: string): AppHostStub {
+  if (!env.APP_HOST) throw new Error("Apps' Durable Objects aren't available here (no APP_HOST binding).");
+  return env.APP_HOST.get(env.APP_HOST.idFromName(hostName(spec, cls, name))) as unknown as AppHostStub;
+}
+
+/** What callers use of an AppHost stub. */
+export interface AppHostStub {
+  fetch(request: Request): Promise<Response>;
+  op(spec: HostSpec, request: Request, opts?: { code?: SandboxCode; bare?: boolean; script?: boolean }): Promise<Response>;
+  call(spec: HostSpec, method: string, args: unknown[]): Promise<unknown>;
+  alarmOp(spec: HostSpec, op: "set" | "get" | "delete", time: number | null): Promise<number | null>;
+  abortApp(reason: string): Promise<void>;
+  destroy(): Promise<void>;
+}
+
+/** A request with the spec header added (and any internal header a
+ *  visitor sent removed, except an internal operation from OpenPolsia),
+ *  body streamed, redirects not followed. */
+export function withSpec(request: Request, spec: HostSpec, keepOp = false): Request {
+  const headers = new Headers(request.headers);
+  for (const k of [...headers.keys()]) if (k.startsWith("x-app-") || (k.startsWith("x-openpolsia-") && !(keepOp && k === OP_HEADER))) headers.delete(k);
+  headers.set(HOST_SPEC_HEADER, encodeSpec(spec));
+  return new Request(request.url, {
+    method: request.method,
+    headers,
+    body: request.method === "GET" || request.method === "HEAD" ? undefined : request.body,
+    redirect: "manual",
+    duplex: "half"
+  } as RequestInit);
+}
+
+const busy = () => {
+  const res = page(503, "This app is busy", "This app is busy right now. Please try again in a moment.");
+  res.headers.set("Retry-After", "1");
+  res.headers.set("x-openpolsia-busy", "1");
+  return res;
+};
+
+/** An error inside the facet (it didn't load, ran out of CPU, ...) as the
+ *  wrapper reports an app's exception: the caller counts it as the app's. */
+function crash(e: unknown): Response {
+  const text = String((e as Error)?.stack || (e as Error)?.message || e).slice(0, 4000);
+  const res = new Response("This app ran into an error.", { status: 500, headers: { "content-type": "text/plain;charset=utf-8" } });
+  res.headers.set(EXC_HEADER, encodeURIComponent(text));
+  return res;
+}
+
+const IDENTITY_SQL = `CREATE TABLE IF NOT EXISTS host_identity (
+  id INTEGER PRIMARY KEY CHECK (id = 1),
+  company_id TEXT NOT NULL,
+  app TEXT NOT NULL,
+  app_key TEXT NOT NULL,
+  env TEXT NOT NULL,
+  cls TEXT NOT NULL,
+  name TEXT NOT NULL,
+  incarnation TEXT NOT NULL,
+  created_at TEXT NOT NULL
+)`;
+
+export class AppHost extends DurableObject<Env> {
+  private host: HostState;
+  private bindings: Env;
+  private codes = new Map<string, SandboxCode>();
+  private codeLoading = new Map<string, Promise<SandboxCode>>();
+  /** The sandbox id the running facet was started from */
+  private startedFrom: string | null = null;
+  /** While an app script runs: its sandbox (other requests use it too) */
+  private scriptRun: { id: string; worker: AppWorker } | null = null;
+  private inFlight = 0;
+  private reportedBytes = -1;
+  private pendingLines: { spec: HostSpec; lines: CapturedLog[]; errors: string[] } | null = null;
+  private logTimer: ReturnType<typeof setTimeout> | null = null;
+
+  constructor(ctx: DurableObjectState, env: Env) {
+    super(ctx, env);
+    this.host = ctx as unknown as HostState;
+    this.bindings = env;
+    this.host.storage.sql.exec(IDENTITY_SQL);
+  }
+
+  private control(companyId: string): HostControl {
+    return this.bindings.COMPANY_DO.get(this.bindings.COMPANY_DO.idFromName(companyId)) as unknown as HostControl;
+  }
+
+  private waitUntil(p: Promise<unknown>) {
+    const q = p.catch((e) => console.error("app host:", String(e).slice(0, 200)));
+    try {
+      this.host.waitUntil?.(q);
+    } catch {}
+  }
+
+  /** A visit (from the edge) or a request through env.OBJECTS: the spec is
+   *  in its header. */
+  async fetch(request: Request): Promise<Response> {
+    const spec = decodeSpec(request.headers.get(HOST_SPEC_HEADER));
+    if (!spec) return new Response("Bad request to an app object.", { status: 400 });
+    const headers = new Headers(request.headers);
+    headers.delete(HOST_SPEC_HEADER);
+    const req = new Request(request.url, {
+      method: request.method,
+      headers,
+      body: request.method === "GET" || request.method === "HEAD" ? undefined : request.body,
+      redirect: "manual",
+      duplex: "half"
+    } as RequestInit);
+    return this.serve({ ...spec, internal: false }, req, {});
+  }
+
+  /** An operation from the company DO (crons, scripts, queries, testApp,
+   *  webhooks, moving a database in): never shed. `code`: the sandbox's code
+   *  when the caller has it (an app script's sandbox); `bare`: no bindings
+   *  (a script's env is only its secrets). */
+  async op(spec: HostSpec, request: Request, opts: { code?: SandboxCode; bare?: boolean; script?: boolean } = {}): Promise<Response> {
+    const s = checkSpec(spec);
+    if (!s) return new Response("Bad request to an app object.", { status: 400 });
+    return this.serve({ ...s, internal: true }, request, opts);
+  }
+
+  /** A method of the object called through env.OBJECTS (RPC): its value, or
+   *  its error thrown again. */
+  async call(spec: HostSpec, method: string, args: unknown[]): Promise<unknown> {
+    const s = checkSpec(spec);
+    if (!s) throw new Error("Bad call to an app object.");
+    if (this.inFlight >= HOST_LIMITS.maxInFlight) throw new Error("This object is busy right now: try again in a moment.");
+    this.inFlight++;
+    try {
+      const facet = await this.start({ ...s, internal: false }, {});
+      if (facet instanceof Response) throw new Error(await facet.text());
+      let out: any;
+      try {
+        out = await facet.__openpolsiaCall(method, args, s.name);
+      } catch (e) {
+        out = { error: String((e as Error)?.message || e).slice(0, 3000) };
+      }
+      this.queueLines(s, linesOf(out?.logs, `call ${method}`), out?.error ? `call ${method}: ${out.error}` : null);
+      if (typeof out?.bytes === "number") this.noteSize(s, out.bytes);
+      if (out?.error) throw new Error(String(out.error));
+      return out?.value;
+    } finally {
+      this.inFlight--;
+    }
+  }
+
+  /** The object's alarm (the wrapper's setAlarm/getAlarm/deleteAlarm; a
+   *  facet can't have its own). Only for this object: the spec must match
+   *  who this AppHost is. */
+  async alarmOp(spec: HostSpec, op: "set" | "get" | "delete", time: number | null): Promise<number | null> {
+    const s = checkSpec(spec);
+    if (!s) throw new Error("Bad alarm request.");
+    const refused = await this.identity(s);
+    if (refused) throw new Error(await refused.text());
+    if (op === "get") return (await this.host.storage.getAlarm()) ?? null;
+    if (op === "delete") {
+      await this.host.storage.deleteAlarm();
+      return null;
+    }
+    const t = Number(time);
+    if (!Number.isFinite(t)) throw new Error("setAlarm needs a time (ms since 1970, or a Date).");
+    await this.host.storage.setAlarm(t);
+    return null;
+  }
+
+  /** This AppHost's alarm: the object's alarm(info), with the app's current
+   *  sandbox (asked from the company DO; a deleted, turned-off or paused
+   *  app's alarm is dropped). An error is thrown again: Cloudflare retries. */
+  async alarm(info?: { retryCount?: number; isRetry?: boolean }): Promise<void> {
+    const row = [...this.host.storage.sql.exec("SELECT * FROM host_identity WHERE id = 1")][0] as any;
+    if (!row) return;
+    const spec = await this.control(row.company_id).appHostSpec(row.app, row.env, row.cls, row.name, row.incarnation);
+    if (!spec) return;
+    const facet = await this.start({ ...spec, internal: true }, {});
+    if (facet instanceof Response) throw new Error(`The object couldn't start for its alarm (${facet.status}).`);
+    const out: any = await facet.__openpolsiaAlarm({ retryCount: Number(info?.retryCount) || 0, isRetry: !!info?.isRetry }, spec.name);
+    this.queueLines(spec, linesOf(out?.logs, "alarm"), out?.ok === false ? `alarm: ${out.error}` : null);
+    if (typeof out?.bytes === "number") this.noteSize(spec, out.bytes);
+    if (out?.ok === false) throw new Error(String(out.error || "The alarm failed."));
+  }
+
+  /** Stop the facet (a script that ran too long, a cron past its time): its
+   *  open transaction rolls back, the next request starts it again. */
+  async abortApp(reason: string): Promise<void> {
+    this.startedFrom = null;
+    this.scriptRun = null;
+    try {
+      this.host.facets?.abort("obj", new Error(reason || "Stopped."));
+    } catch (e) {
+      console.error("app host: abort failed", String(e).slice(0, 200));
+    }
+  }
+
+  /** The app (or this object) is gone: its database, alarm and identity go. */
+  async destroy(): Promise<void> {
+    await this.abortApp("This app object was deleted.");
+    try {
+      this.host.facets?.delete("obj");
+    } catch {}
+    try {
+      await this.host.storage.deleteAlarm();
+    } catch {}
+    this.codes.clear();
+    this.reportedBytes = -1;
+    this.host.storage.sql.exec("DELETE FROM host_identity");
+  }
+
+  /** Who this AppHost is, checked against the spec; registered with the
+   *  company DO the first time. A Response when it may not serve. */
+  private async identity(spec: HostSpec): Promise<Response | null> {
+    const sql = this.host.storage.sql;
+    const row = [...sql.exec("SELECT * FROM host_identity WHERE id = 1")][0] as any;
+    if (row && (row.company_id !== spec.companyId || row.app !== spec.app || row.app_key !== spec.key || row.env !== spec.env || row.cls !== spec.cls || row.name !== spec.name)) {
+      return new Response("This request is for another app object.", { status: 500 });
+    }
+    if (row && row.incarnation === spec.incarnation) return null;
+    // A new app under an old name (the old one was deleted): start empty
+    if (row) await this.destroy();
+    const r = await this.control(spec.companyId).appObjectRegister(spec.app, spec.env, spec.cls, spec.name, spec.incarnation);
+    if ("error" in r) return new Response(JSON.stringify({ error: r.error }), { status: 403, headers: { "content-type": "application/json" } });
+    sql.exec(
+      "INSERT OR REPLACE INTO host_identity (id, company_id, app, app_key, env, cls, name, incarnation, created_at) VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?)",
+      spec.companyId,
+      spec.app,
+      spec.key,
+      spec.env,
+      spec.cls,
+      spec.name,
+      spec.incarnation,
+      new Date().toISOString()
+    );
+    return null;
+  }
+
+  /** The sandbox's code: kept, or from the company DO (one fetch per id at
+   *  a time). */
+  private async code(spec: HostSpec): Promise<SandboxCode> {
+    const hit = this.codes.get(spec.loaderId);
+    if (hit) return hit;
+    let p = this.codeLoading.get(spec.loaderId);
+    if (!p) {
+      p = this.control(spec.companyId)
+        .appHostCode(spec.app, spec.env, spec.versionId)
+        .then((c) => {
+          this.codes.set(spec.loaderId, c);
+          while (this.codes.size > HOST_LIMITS.codes) this.codes.delete(this.codes.keys().next().value!);
+          return c;
+        })
+        .finally(() => this.codeLoading.delete(spec.loaderId));
+      this.codeLoading.set(spec.loaderId, p);
+    }
+    return p;
+  }
+
+  /** The facet, started from the spec's sandbox (or a Response why not). */
+  private async start(spec: HostSpec, opts: { code?: SandboxCode; bare?: boolean; script?: boolean }): Promise<any> {
+    const refused = await this.identity(spec);
+    if (refused) return refused;
+    if (!this.bindings.LOADER) return new Response("Worker apps aren't available here (no LOADER binding).", { status: 503 });
+    const facets = this.host.facets;
+    if (!facets) return new Response("App objects need Durable Object facets.", { status: 503 });
+    let code: SandboxCode;
+    try {
+      code = opts.code || (await this.code(spec));
+    } catch (e) {
+      console.error("app host: no code", spec.app, String(e).slice(0, 200));
+      return page(503, "Temporarily unavailable", "This app can't be reached right now. Please try again in a moment.");
+    }
+    const bindings = sandboxBindings(this.host.exports, !!this.bindings.FILES, { companyId: spec.companyId, app: spec.app, env: spec.env, tier: spec.tier }, objectsProps(spec));
+    const worker: AppWorker = this.bindings.LOADER.get(spec.loaderId, () => (opts.bare ? withBindings(code, { files: {}, gateway: bindings.gateway }) : withBindings(code, bindings)));
+    // A running facet keeps the class (and env) it started with: restart it
+    // when the sandbox changed. While a script runs, other requests use its
+    // sandbox, so they don't restart the facet under it.
+    const busyScript = opts.script ? null : this.scriptRun;
+    const useId = busyScript ? busyScript.id : spec.loaderId;
+    const useWorker = busyScript ? busyScript.worker : worker;
+    if (this.startedFrom !== null && this.startedFrom !== useId) {
+      try {
+        facets.abort("obj", new Error("This app's code or settings changed."));
+      } catch (e) {
+        console.error("app host: abort failed", String(e).slice(0, 200));
+      }
+    }
+    this.startedFrom = useId;
+    if (opts.script) this.scriptRun = { id: spec.loaderId, worker };
+    const cls = spec.cls;
+    return facets.get("obj", () => ({ class: useWorker.getDurableObjectClass(cls) }));
+  }
+
+  private async serve(spec: HostSpec, request: Request, opts: { code?: SandboxCode; bare?: boolean; script?: boolean }): Promise<Response> {
+    if (!spec.internal && this.inFlight >= HOST_LIMITS.maxInFlight) return busy();
+    this.inFlight++;
+    try {
+      // An object besides App "main" on the free plan (after a downgrade):
+      // kept, read-only
+      const op = request.headers.get(OP_HEADER);
+      const reads = request.method === "GET" || request.method === "HEAD" || op === "query" || op === "counts" || op === "export";
+      if (spec.tier !== "paid" && !(spec.cls === MAIN_CLASS && spec.name === MAIN_OBJECT) && !reads) {
+        return new Response(JSON.stringify({ error: "This object is read-only on the free plan (Durable Objects besides the app's main one need the trial or subscription)." }), {
+          status: 403,
+          headers: { "content-type": "application/json" }
+        });
+      }
+      const facet = await this.start(spec, opts);
+      if (facet instanceof Response) return facet;
+      // The object learns its name (for alarms set in its constructor)
+      const headers = new Headers(request.headers);
+      headers.set(OBJECT_HEADER, spec.name);
+      const inner = new Request(request, { headers });
+      const call = async () => {
+        try {
+          return (await facet.fetch(inner)) as Response;
+        } catch (e) {
+          return crash(e);
+        } finally {
+          if (opts.script && this.scriptRun?.id === spec.loaderId) this.scriptRun = null;
+        }
+      };
+      let res: Response;
+      if (spec.capture) {
+        // A request through env.OBJECTS: its lines are kept here
+        const lines: CapturedLog[] = [];
+        let error: string | null = null;
+        try {
+          res = await runCaptured(call, request, lines);
+        } catch (e) {
+          error = String((e as Error)?.stack || (e as Error)?.message || e);
+          res = new Response("This app ran into an error.", { status: 500, headers: { "content-type": "text/plain;charset=utf-8" } });
+        }
+        this.queueLines(spec, lines.map((l) => ({ ...l, text: `${spec.cls} ${spec.name}: ${l.text}` })), error);
+      } else res = await call();
+      const bytes = Number(res.headers.get(DB_BYTES_HEADER));
+      if (res.headers.has(DB_BYTES_HEADER) && Number.isFinite(bytes)) this.noteSize(spec, bytes);
+      return res;
+    } finally {
+      this.inFlight--;
+    }
+  }
+
+  /** The database size, to the company DO when it moved by sizeStep or
+   *  crossed a limit. */
+  private noteSize(spec: HostSpec, bytes: number) {
+    if (!(bytes >= 0)) return;
+    const lim = APP_OBJECT_LIMITS[spec.tier];
+    const prev = this.reportedBytes;
+    const crossed = (prev > lim.soft) !== (bytes > lim.soft) || (prev > lim.hard) !== (bytes > lim.hard);
+    if (prev >= 0 && Math.abs(bytes - prev) < HOST_LIMITS.sizeStep && !crossed) return;
+    this.reportedBytes = bytes;
+    this.waitUntil(this.control(spec.companyId).appObjectSize(spec.app, spec.env, spec.cls, spec.name, bytes));
+  }
+
+  /** Log lines of env.OBJECTS requests and calls and of alarms, sent to the
+   *  company DO in batches. */
+  private queueLines(spec: HostSpec, lines: CapturedLog[], error: string | null) {
+    if (!lines.length && !error) return;
+    if (!this.pendingLines) this.pendingLines = { spec, lines: [], errors: [] };
+    this.pendingLines.lines.push(...lines);
+    if (error) this.pendingLines.errors.push(error.slice(0, 4000));
+    if (this.pendingLines.lines.length >= HOST_LIMITS.logFlushLines || error) this.flushLines();
+    else if (!this.logTimer) this.logTimer = setTimeout(() => this.flushLines(), HOST_LIMITS.logFlushMs);
+  }
+
+  /** Send the waiting lines now (also used by tests). */
+  flushLines() {
+    if (this.logTimer) clearTimeout(this.logTimer);
+    this.logTimer = null;
+    const p = this.pendingLines;
+    this.pendingLines = null;
+    if (!p) return;
+    const report: EdgeReport = {
+      requests: 0,
+      logs: p.lines.length ? [{ app: p.spec.app, env: p.spec.env, lines: p.lines.slice(-1000) }] : [],
+      errors: p.errors.slice(-5).map((message) => ({ app: p.spec.app, env: p.spec.env, message })),
+      hits: []
+    };
+    this.waitUntil(this.control(p.spec.companyId).appEdgeReport(report));
+  }
+}
+
+/** The lines the wrapper sent with a call or an alarm, tagged. */
+function linesOf(raw: unknown, tag: string): CapturedLog[] {
+  if (typeof raw !== "string" || !raw) return [];
+  return parseLogHeader(raw).map((l) => ({ ...l, text: `${tag}: ${l.text}` }));
+}
+
+/** env.__OBJECTS of the app's sandbox, made by the AppHost that runs it. */
+function objectsProps(spec: HostSpec): ObjectsProps {
+  const { cls: _c, name: _n, capture: _cap, internal: _i, ...rest } = spec;
+  return rest;
+}
+
+/**
+ * env.__OBJECTS of an app's sandbox (the wrapper makes env.OBJECTS of it):
+ * the app's own Durable Objects, of its company, app and environment only
+ * (the props are fixed by OpenPolsia) and of the classes its version
+ * exports. A new name makes a new object (the company's limit applies:
+ * none besides App "main" on the free plan).
+ */
+export class AppObjects extends WorkerEntrypoint<Env, ObjectsProps> {
+  private target(cls: unknown, name: unknown): HostSpec {
+    const p = (this.ctx as any).props as ObjectsProps;
+    if (!p || !p.companyId) throw new Error("env.OBJECTS isn't set up for this app.");
+    if (!validClassName(cls) || !p.classes.includes(cls)) throw new Error(`This app has no Durable Object class ${JSON.stringify(String(cls)).slice(0, 80)} (it exports: ${p.classes.join(", ") || "none"}).`);
+    if (!validObjectName(name)) throw new Error(`Invalid object name ${JSON.stringify(String(name)).slice(0, 80)}: use 1-64 letters, digits, "-", "_" and "." (starting with a letter or digit).`);
+    return { ...p, cls, name, capture: true };
+  }
+  /** fetch(request) on an object: the wrapper's stub says which in a
+   *  header (a fetch, not an RPC method, so a WebSocket upgrade passes) */
+  async fetch(request: Request): Promise<Response> {
+    const t = request.headers.get(OBJECT_TARGET_HEADER) || "";
+    const i = t.indexOf("/");
+    const spec = this.target(t.slice(0, i), t.slice(i + 1));
+    const res = await hostStub(this.env, spec, spec.cls, spec.name).fetch(withSpec(request, spec));
+    return withoutHeaders(res, [DB_BYTES_HEADER, LOG_HEADER, EXC_HEADER, SIGNUP_HEADER, "x-openpolsia-busy"]);
+  }
+  /** Any other method of the object (RPC) */
+  async call(cls: string, name: string, method: string, args: unknown[]): Promise<unknown> {
+    const spec = this.target(cls, name);
+    return hostStub(this.env, spec, cls, name).call(spec, String(method), Array.isArray(args) ? args : []);
+  }
+  /** The object's own alarm (its wrapper calls this; "alarm" itself is a
+   *  name RPC doesn't allow) */
+  async setAlarmOf(cls: string, name: string, op: "set" | "get" | "delete", time: number | null): Promise<number | null> {
+    const spec = this.target(cls, name);
+    if (op !== "set" && op !== "get" && op !== "delete") throw new Error("Unknown alarm operation.");
+    return hostStub(this.env, spec, cls, name).alarmOp(spec, op, time);
+  }
+}

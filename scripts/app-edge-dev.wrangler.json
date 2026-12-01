@@ -6,6 +6,6 @@
   "compatibility_flags": ["nodejs_compat", "enable_ctx_exports"],
   "vars": { "BETTER_AUTH_SECRET": "dev-only-secret", "LOCAL_DEV": "1" },
   "worker_loaders": [{ "binding": "LOADER" }],
-  "durable_objects": { "bindings": [{ "name": "COMPANY_DO", "class_name": "EdgeDevDO" }] },
-  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["EdgeDevDO"] }]
+  "durable_objects": { "bindings": [{ "name": "COMPANY_DO", "class_name": "EdgeDevDO" }, { "name": "APP_HOST", "class_name": "AppHost" }] },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["EdgeDevDO"] }, { "tag": "v2", "new_sqlite_classes": ["AppHost"] }]
 }
