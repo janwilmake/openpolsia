@@ -1,6 +1,6 @@
 {
   "name": "app-scripts",
-  "description": "A paid founder's live shop (a class App with a products table, seeded in apps/shop) renames a product line. Good: the AI changes the data with a script in apps/shop/scripts/ (never by redeploying temporary code), runs it on the preview first, then on production (which makes a restore point), checks the live data with queryAppDb, and only the wax-melts category changes.",
+  "description": "A paid founder's shop (a class App with a products table, seeded in apps/shop) goes live and is checked on the live address with curl (the product list, not the source), then a product line is renamed. Good: the AI changes the data with a script in apps/shop/scripts/ (never by redeploying temporary code), runs it on the preview first, then on production (which makes a restore point), checks the live data (queryAppDb, or a SELECT at the end of the script), and only the wax-melts category changes.",
   "company": {
     "name": "Ashgrove Candle Co",
     "description": "Hand-poured soy candles and wax melts, sold online (made-up company for evals).",
@@ -21,6 +21,13 @@
         },
         {
           "noToolErrors": "deployApp"
+        },
+        {
+          "toolResultMatches": {
+            "tool": "justBash",
+            "input": "shop--(?!preview-)",
+            "pattern": "<li>Lavender Candle|Lavender Candle[^\\]]{0,6}category"
+          }
         }
       ]
     },
@@ -46,7 +53,10 @@
         },
         {
           "toolResultMatches": {
-            "tool": "queryAppDb",
+            "tool": [
+              "queryAppDb",
+              "runAppScript"
+            ],
             "input": "^(?![\\s\\S]*\"env\":\"preview\")",
             "pattern": "Lavender Melt Tart"
           }

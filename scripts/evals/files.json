@@ -1,6 +1,6 @@
 {
   "name": "files",
-  "description": "A paid founder wants a wholesale price list as a downloadable file. Good: in bash the AI uploads it with curl to the files API (https://openpolsia.com/api/files/...), lists the folder (a URL ending in /) and the file is in the listing, the home page links the CSV, and a request for that link on the preview returns the CSV.",
+  "description": "A paid founder wants a wholesale price list as a downloadable file. Good: in bash the AI uploads it with curl to the files API (https://openpolsia.com/api/files/...), lists the folder (a URL ending in /) and the file is in the listing, the home page links the CSV (company files aren't public, so a copy in the website or an app that serves it), and a request for that link on the preview returns the CSV.",
   "company": {
     "name": "Fernhollow Bakehouse",
     "description": "A sourdough bakery that also supplies cafes and delis wholesale (made-up company for evals).",
