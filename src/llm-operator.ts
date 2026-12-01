@@ -48,6 +48,7 @@ import { listSecrets, requestSecret } from "./secrets";
 import { IMAGE_TRANSFORM_DAILY, MAX_IMAGE_INPUT_BYTES } from "./image-transform";
 import { FILES_API_PATH, MAX_FILE_BYTES, FILE_QUOTA_BYTES, sizeLabel } from "./files";
 import { checkDomainForAi } from "./domain-setup";
+import { assignSubdomain } from "./domain-wildcard";
 import { stripeTools, paymentsPromptSection } from "./stripe-tools";
 import { liveEnabled } from "./stripe-connect";
 import { isReservedSlug } from "./slugs";
@@ -973,6 +974,34 @@ function createTools(ctx: OperatorContext) {
       execute: async ({ app, env }) => checkDomainForAi(ctx.db, ctx.companyId, app, env)
     }),
 
+    assignDomain: tool({
+      description:
+        'Put an app (not the website) on a subdomain of the company\'s own domain, e.g. app "shop" on shop.example.com, with no step for the founder. Works only under a domain where "*" is set up (see the apps section; checkDomain says which). Without asking only for the live version of a new app the founder approved to go live; then tell the founder the address. The address is secured within minutes; then it is the app\'s only address (its openpolsia.com address redirects there). Without "*" on that domain it says so: then ask the founder to tick "*" on the domain page once.',
+      inputSchema: z.object({
+        app: z.string().describe('App name ("site" is the website)'),
+        hostname: z.string().describe("The full address, e.g. shop.example.com"),
+        env: z.enum(["production", "preview"]).default("production").describe("production (the live app, default) or its preview address"),
+        replace: z.boolean().default(false).describe("Move the app away from an address assignDomain gave it before: only after the founder said yes")
+      }),
+      execute: async ({ app, hostname, env, replace }) => {
+        if (!ctx.env) return { error: "Domains can't be changed from here." };
+        if (!ctx.apps?.hasApp(app)) return { error: `There is no app called ${app}. Deploy it first (deployApp).` };
+        const r = await assignSubdomain(ctx.env, ctx.companyId, app, env, hostname, { replace, dashboardUrl: `https://openpolsia.com/dashboard/${ctx.companyId}/domain` });
+        if (!r.ok) return { error: r.error };
+        await ctx.apps.ownDomains(true).catch(() => null);
+        ctx.onDataChange?.("app");
+        return {
+          ok: true,
+          hostname: r.hostname,
+          app: r.app,
+          env: r.env,
+          note: r.live
+            ? `https://${r.hostname} is live.`
+            : `https://${r.hostname} is being secured (padlock), usually a few minutes. Until it is live, the app keeps its openpolsia.com address; check with checkDomain.`
+        };
+      }
+    }),
+
     getAnalytics: tool({
       description:
         'Real traffic numbers of the company website (app "site") or one of its apps, for the last 7 or 30 days (UTC days, today included), with the same numbers for the period before: page views, unique visitors, form submissions and API calls (per path), top sources, top pages, countries, which AI crawlers and assistants read it and which pages, search engines, other bots, the errors visitors got (5xx, app crashes included, are the real errors; 4xx such as 404s, per path) and app crashes, and scanner probes (requests for /.env, /wp-admin and the like: never visitors or errors). Use it when the founder asks how the website or an app is doing, and for updates. The sign-ups themselves: queryAppDb. Never invent or estimate numbers: if there is no traffic, say so.',
@@ -1222,7 +1251,7 @@ export function runOperator(
       onFinish: async (event) => {
         // Free plan: a chat reply that changed something costs 1 credit
         if (ctx.chatChargesCredit && ctx.onTaskCreditUsed) {
-          const writes = new Set(["writeFile", "createTask", "editTask", "sendMail", "updateCompany", "sendMessage", "generateImage", "proposeCard", "decideCard", "draftReply", "markNoReply", "requestSecret", ...REPO_WRITE_TOOLS, ...APP_WRITE_TOOLS, ...TRASH_WRITE_TOOLS]);
+          const writes = new Set(["writeFile", "createTask", "editTask", "sendMail", "updateCompany", "sendMessage", "generateImage", "proposeCard", "decideCard", "draftReply", "markNoReply", "requestSecret", "assignDomain", ...REPO_WRITE_TOOLS, ...APP_WRITE_TOOLS, ...TRASH_WRITE_TOOLS]);
           // justBash changes something when it saved files
           const bashSaved = event.steps.some((st) => (st.toolResults || []).some((tr: any) => tr.toolName === "justBash" && Array.isArray(tr.output?.saved) && tr.output.saved.length > 0));
           if (bashSaved || event.steps.some((st) => (st.toolCalls || []).some((tc: any) => writes.has(tc.toolName)))) {

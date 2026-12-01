@@ -10,12 +10,14 @@ import { aliasRedirect, canonicalHostname, checkPendingDomains, checkDomainForAi
 import { domainStepsPage } from "../src/pages/domain-steps";
 import { DOMAIN_PANEL_SCRIPT } from "../src/pages/domain-panel";
 import { buildGuide, detectProvider, guideText, PROVIDERS, TABLE_STEP, type ProviderKey } from "../src/domain-guide";
-import { findZone } from "../src/domain-dns";
+import { doh, findZone } from "../src/domain-dns";
 import { isReservedSlug } from "../src/slugs";
 import { connectDomain } from "../src/domains";
 import { parseAppHost, resolveAppHost } from "../src/apps";
 import { activeOwnDomains } from "../src/app-address";
 import { cleanCfMessage, cleanupOAuthStates, isLockedError, isLockedRecord, zoneIsProof } from "../src/domain-cloudflare";
+import { assignSubdomain, getWildcard } from "../src/domain-wildcard";
+import { ownZones } from "../src/app-address";
 
 let failures = 0;
 function ok(cond: unknown, msg: string) {
@@ -78,6 +80,15 @@ let failListWith = "";
 let apexPointsToUs = false;
 /** The founder's Cloudflare token no longer works (401) */
 let tokenExpired = false;
+/** DNS: *.example.com points to us (every name under example.com but these) */
+let wildcardDns = false;
+/** DNS: *.example.com answers with our addresses (A/AAAA, as a flattened
+ *  record or Cloudflare's anycast would), not with a CNAME to us */
+let wildcardAsAddresses: { a: string[]; aaaa: string[] } | null = null;
+/** DNS: names under example.com with a record of their own (an A record) */
+const ownRecordNames = new Set<string>();
+/** DNS: TXT answers by name */
+const txtAnswers = new Map<string, string>();
 const realFetch = globalThis.fetch;
 globalThis.fetch = (async (input: any, init: any = {}) => {
   const url = String(input instanceof Request ? input.url : input);
@@ -88,6 +99,18 @@ globalThis.fetch = (async (input: any, init: any = {}) => {
   if (url.includes("dns-query") || url.includes("dns.google")) {
     // The founder added the bare domain's record (flattened CNAME to us)
     const q = new URL(url);
+    const qn = (q.searchParams.get("name") || "").toLowerCase().replace(/\.$/, "");
+    const qt = q.searchParams.get("type") || "";
+    const dnsJson = (answer: unknown[]) => new Response(JSON.stringify({ Status: 0, AD: false, Answer: answer }), { headers: { "content-type": "application/dns-json" } });
+    if (qt === "TXT" && txtAnswers.has(qn)) return dnsJson([{ name: qn + ".", type: 16, data: `"${txtAnswers.get(qn)}"` }]);
+    if (wildcardAsAddresses && qn.endsWith(".example.com") && !qn.startsWith("_") && (qt === "A" || qt === "AAAA")) {
+      const ips = qt === "A" ? wildcardAsAddresses.a : wildcardAsAddresses.aaaa;
+      return dnsJson(ips.map((ip) => ({ name: qn + ".", type: qt === "A" ? 1 : 28, data: ip })));
+    }
+    if (wildcardDns && qn.endsWith(".example.com") && !qn.startsWith("_") && (qt === "A" || qt === "AAAA")) {
+      if (ownRecordNames.has(qn)) return dnsJson(qt === "A" ? [{ name: qn + ".", type: 1, data: "192.0.2.55" }] : []);
+      return dnsJson([{ name: qn + ".", type: 5, data: "fallback.openpolsia.com." }]);
+    }
     if (apexPointsToUs && q.searchParams.get("name") === "example.com" && ["A", "AAAA"].includes(q.searchParams.get("type") || "")) {
       return new Response(JSON.stringify({ Status: 0, AD: false, Answer: [{ name: "example.com.", type: 5, data: "fallback.openpolsia.com." }] }), { headers: { "content-type": "application/dns-json" } });
     }
@@ -1226,9 +1249,470 @@ async function main() {
   ok(!lapseRow().lapsed_at && !lapseRow().lapse_emailed_at && (await ownLive()) === "www.otherco.example", "recovers by itself: the address again, the lapse cleared");
   ok((await storedDomainSummaries(env.DB, "c2")).find((d) => d.hostname === "www.otherco.example")?.live === true, "the card says live again");
   sqlite.exec(`DELETE FROM custom_domain WHERE company_id = 'c2'`);
+
+  await ticksAndWildcard();
+  await reviewRegressions();
+  await claimRace();
   console.log(failures ? `\n${failures} FAILED` : "\nall passed");
   process.exit(failures ? 1 : 0);
 }
+/** The ticks on the domain page, one Connect with Cloudflare for all of
+ *  them, "*" and the AI's assignDomain (example.com is on Cloudflare's
+ *  nameservers, as the internet sees it). */
+async function ticksAndWildcard() {
+  const fresh = () => {
+    for (const t of ["custom_domain", "domain_alias", "domain_wildcard", "mail_domain", "domain_oauth_state"]) sqlite.exec(`DELETE FROM ${t}`);
+    sqlite.exec(`DELETE FROM domain_history`);
+    cfRecords = [];
+    wildcardDns = false;
+    ownRecordNames.clear();
+    txtAnswers.clear();
+  };
+  sqlite.exec(`UPDATE user_billing SET subscription_status = 'active'`);
+  sqlite.exec(`UPDATE "company" SET active = 1 WHERE id IN ('c1', 'c2')`);
+  cfZones = [{ id: "zone1", name: "example.com", status: "active", name_servers: (await findZone("example.com")).nameservers, account: { id: ACCT } }];
+  tokenExpired = false;
+  failListWith = "";
+  failCreate.clear();
+  failCreateWith.clear();
+  refuseDelete.clear();
+  workerDomains = [];
+  env.ADMIN_EMAILS = "founder@example.org,other@example.org";
+  sessionUser = { id: "u1", email: "founder@example.org" };
+  const setup = (body: Record<string, unknown>, app = "site") => call("POST", `/api/company/c1/domains/${app}/setup`, body);
+  const rows = () => (sqlite.prepare(`SELECT hostname, app_name, env FROM custom_domain WHERE company_id = 'c1' ORDER BY hostname`).all() as any[]).map((r) => `${r.hostname}:${r.app_name}:${r.env}`);
+  const aliases = () => (sqlite.prepare(`SELECT hostname FROM domain_alias`).all() as any[]).map((r) => r.hostname);
+  const wild = () => sqlite.prepare(`SELECT * FROM domain_wildcard WHERE zone = 'example.com'`).get() as any;
+  const mailRow = () => sqlite.prepare(`SELECT * FROM mail_domain WHERE company_id = 'c1'`).get() as any;
+  const prodStatus = async () => (await call("GET", "/api/company/c1/domains/site/production/status")).data.domain;
+
+  console.log("\n# ticks: each on its own");
+  fresh();
+  let r = await setup({ domain: "example.com" });
+  ok(r.status === 400 && /Tick/.test(r.data.error), "nothing ticked: refused");
+  r = await setup({ domain: "https://www.Example.com/", bare: true, www: true });
+  ok(r.status === 200 && r.data.zone === "example.com" && rows().join() === "www.example.com:site:production" && aliases().join() === "example.com", "example.com + www: www is the address, the bare domain comes along");
+  fresh();
+  await setup({ domain: "example.com", www: true });
+  ok(rows().join() === "www.example.com:site:production" && aliases().length === 0, "www only: no bare domain");
+  fresh();
+  r = await setup({ domain: "example.com", bare: true });
+  let st = await prodStatus();
+  ok(rows().join() === "example.com:site:production" && aliases().length === 0, "example.com only: the bare domain itself is the address");
+  ok(st.guide.table[0].name === "@" && st.guide.table[0].type === "CNAME" && st.guide.table[0].value === "fallback.openpolsia.com", "its record is @ (Cloudflare flattens the CNAME)");
+  fresh();
+  await setup({ domain: "example.com", preview: true });
+  ok(rows().join() === "preview.example.com:site:preview", "preview only: preview.example.com for the preview");
+  fresh();
+  r = await setup({ domain: "example.com", wildcard: true });
+  ok(r.status === 200 && rows().length === 0 && wild()?.company_id === "c1" && wild()?.verified_at && !wild()?.dns_ok_at, "* only: proven (new zone), waiting for its record");
+  fresh();
+  r = await setup({ domain: "example.com", email: true });
+  ok(r.status === 200 && rows().length === 0 && mailRow()?.domain === "example.com" && mailRow()?.status === "pending", "email only: email on example.com is set up");
+  r = await call("POST", "/api/company/c1/domains/shop/setup", { domain: "example.com", email: true });
+  ok(r.status === 400, "email can't be ticked on another app's page (only the website's)");
+  fresh();
+  r = await setup({ domain: "example.com", bare: true, www: true, preview: true, email: true, wildcard: true });
+  ok(r.status === 200 && r.data.errors.length === 0, "everything ticked at once");
+  ok(rows().join() === "preview.example.com:site:preview,www.example.com:site:production" && aliases().join() === "example.com" && !!wild() && !!mailRow(), "www, the bare domain, preview, * and email");
+  st = await prodStatus();
+  const names = st.guide.table.map((x: any) => x.name).join(",");
+  ok(names === "www,@,preview,*", "one table with every record: " + names);
+  ok(st.extra?.preview === "preview.example.com" && st.extra?.wildcard === "*.example.com", "the address's status says which others are in its table");
+  ok(/"www", "@", "preview" and "\*"/.test(st.guide.steps[1]), "step 2 names them all: " + st.guide.steps[1]);
+  const pv = (await call("GET", "/api/company/c1/domains/site/preview/status")).data.domain;
+  ok(pv.inMain === true, "the preview panel points to that table");
+
+  console.log("\n# one Connect with Cloudflare for everything ticked");
+  sqlite.exec(`UPDATE mail_domain SET records = '${JSON.stringify([{ purpose: "DKIM", type: "TXT", fqdn: "resend._domainkey.example.com", value: "p=MIGfMA0", status: "not_started" }])}' WHERE company_id = 'c1'`);
+  let start = await call("GET", "/api/domains/cloudflare/start?company=c1&app=site&env=production");
+  let state = new URL(start.headers.get("location")!).searchParams.get("state")!;
+  r = await call("GET", `/api/domains/cloudflare/callback?code=good-code&state=${state}`);
+  let back = new URL(r.headers.get("location") || "https://x/");
+  ok(back.searchParams.get("domain_cf") === "done" && back.searchParams.get("mail_cf") === "done", "one sign-in: done, email records too (" + back.search + ")");
+  const ours = cfRecords.filter((x) => x.content === "fallback.openpolsia.com").map((x) => x.name).sort().join(",");
+  ok(ours === "*.example.com,example.com,preview.example.com,www.example.com", "CNAMEs for www, @, preview and * : " + ours);
+  ok(cfRecords.some((x) => x.type === "TXT" && x.name === "resend._domainkey.example.com"), "and the email record");
+  ok(wild()?.dns_ok_at && wild()?.setup_method === "cloudflare", "* is ready");
+  const pvRow: any = sqlite.prepare(`SELECT * FROM custom_domain WHERE hostname = 'preview.example.com'`).get();
+  ok(pvRow.setup_method === "cloudflare" && pvRow.cf_id, "the preview address is set up with Cloudflare and created at Cloudflare");
+  ok(!sqlite.prepare(`SELECT 1 FROM domain_oauth_state`).get(), "no token left");
+
+  console.log("\n# a record in the way of *: asked first, as for www");
+  fresh();
+  await setup({ domain: "example.com", www: true, wildcard: true });
+  cfRecords = [{ id: "oldstar", type: "A", name: "*.example.com", content: "192.0.2.9" }];
+  start = await call("GET", "/api/domains/cloudflare/start?company=c1&app=site&env=production");
+  r = await call("GET", `/api/domains/cloudflare/callback?code=good-code&state=${new URL(start.headers.get("location")!).searchParams.get("state")}`);
+  back = new URL(r.headers.get("location") || "https://x/");
+  ok(back.searchParams.get("domain_cf") === "replace" && cfRecords.some((x) => x.id === "oldstar"), "the * A record: asks before replacing, nothing changed yet");
+  r = await call("POST", "/api/domains/cloudflare/replace", { state: back.searchParams.get("state"), replace: false });
+  ok(r.data.result === "kept" && cfRecords.some((x) => x.id === "oldstar") && cfRecords.some((x) => x.name === "www.example.com") && !wild()?.dns_ok_at && wild()?.verified_at, "Keep: www done, * left alone (still proven)");
+
+  console.log("\n# * only: Connect with Cloudflare starts from *");
+  fresh();
+  await setup({ domain: "example.com", wildcard: true });
+  start = await call("GET", "/api/domains/cloudflare/start?company=c1&app=shop&env=production&zone=example.com");
+  ok(start.status === 302 && (start.headers.get("location") || "").startsWith("https://dash.cloudflare.com/oauth2/auth"), "start from * (the app has no address there)");
+  r = await call("GET", `/api/domains/cloudflare/callback?code=good-code&state=${new URL(start.headers.get("location")!).searchParams.get("state")}`);
+  back = new URL(r.headers.get("location") || "https://x/");
+  ok(back.searchParams.get("domain_cf") === "done" && cfRecords.length === 1 && cfRecords[0].name === "*.example.com" && wild()?.dns_ok_at, "only the * record made: " + back.searchParams.get("domain_cf"));
+  r = await call("GET", "/api/domains/cloudflare/start?company=c1&app=shop&env=production&zone=example.org");
+  ok((r.headers.get("location") || "").includes("domain_cf=expired"), "start from a * the company doesn't have: refused");
+
+  console.log("\n# * by hand: its status, DNS and the TXT proof");
+  fresh();
+  await setup({ domain: "example.com", wildcard: true });
+  r = await call("GET", "/api/company/c1/wildcard/example.com");
+  ok(r.status === 200 && r.data.wildcard.live === false && r.data.wildcard.records.length === 1 && r.data.wildcard.records[0].name === "*" && r.data.wildcard.provider.key === "cloudflare", "not live yet; one record: * CNAME");
+  wildcardDns = true;
+  r = await call("GET", "/api/company/c1/wildcard/example.com?force=1");
+  ok(r.data.wildcard.live === true, "its record reaches us: live");
+  sessionUser = { id: "u2", email: "other@example.org" };
+  r = await call("GET", "/api/company/c1/wildcard/example.com");
+  ok(r.status === 404, "another founder can't see it");
+  sessionUser = { id: "u1", email: "founder@example.org" };
+  fresh();
+  sqlite.exec(`INSERT INTO domain_history (hostname, last_company_id, first_connected_at) VALUES ('old.example.com', 'c2', '${now()}')`);
+  await setup({ domain: "example.com", wildcard: true });
+  wildcardDns = true;
+  r = await call("GET", "/api/company/c1/wildcard/example.com?force=1");
+  ok(r.data.wildcard.live === false && r.data.wildcard.verified === false && r.data.wildcard.records.some((x: any) => x.type === "TXT" && x.name === "_openpolsia"), "another company had a hostname here before: the TXT proof is needed first");
+  txtAnswers.set("_openpolsia.example.com", "openpolsia-verify=" + wild().token);
+  r = await call("GET", "/api/company/c1/wildcard/example.com?force=1");
+  ok(r.data.wildcard.live === true, "TXT found: live");
+
+  console.log("\n# the AI puts apps on subdomains (assignDomain)");
+  fresh();
+  sqlite.exec(`INSERT INTO custom_domain (hostname, company_id, app_name, env, token, verified_at, zone, created_at, updated_at) VALUES ('www.example.com', 'c1', 'site', 'production', 't', '${now()}', 'example.com', '${now()}', '${now()}')`);
+  let a = await assignSubdomain(env, "c1", "shop", "production", "shop.example.com", { dashboardUrl: "https://openpolsia.com/dashboard/c1/domain" });
+  ok(!a.ok && /tick \*\.example\.com on the domain page/.test(a.error), "no * yet: ask the founder to tick it (" + (!a.ok && a.error) + ")");
+  ok((await ownZones(DB, "c1")).without.join() === "example.com", "the AI's prompt: example.com has no *");
+  await setup({ domain: "example.com", wildcard: true });
+  a = await assignSubdomain(env, "c1", "shop", "production", "shop.example.com");
+  ok(!a.ok && /isn't set up yet/.test(a.error), "* not live yet: says so");
+  wildcardDns = true;
+  const posts = () => log.filter((l) => l.method === "POST" && l.url.endsWith("/custom_hostnames")).map((l) => JSON.parse(l.body).hostname);
+  const postsBefore = posts().length;
+  a = await assignSubdomain(env, "c1", "shop", "production", "Shop.Example.com");
+  ok(a.ok && a.hostname === "shop.example.com", "* live: shop.example.com assigned");
+  ok(posts().slice(postsBefore).join() === "shop.example.com", "one custom hostname created at Cloudflare (our API, no founder token)");
+  const shopRow: any = sqlite.prepare(`SELECT * FROM custom_domain WHERE hostname = 'shop.example.com'`).get();
+  ok(shopRow.company_id === "c1" && shopRow.app_name === "shop" && shopRow.env === "production" && shopRow.verified_at && shopRow.setup_method === "wildcard" && shopRow.zone === "example.com", "the row: app shop, production, proven, set up with *");
+  ok((await ownZones(DB, "c1")).wildcard.join() === "example.com", "the AI's prompt: example.com has *");
+  a = await assignSubdomain(env, "c1", "shop", "preview", "shop-preview.example.com");
+  ok(a.ok && a.env === "preview", "the preview of an app on its own subdomain");
+  a = await assignSubdomain(env, "c1", "shop", "production", "store.example.com");
+  ok(!a.ok && /replace: true/.test(a.error), "the app has a domain already: moved only with replace");
+  a = await assignSubdomain(env, "c1", "shop", "production", "store.example.com", { replace: true });
+  ok(a.ok && !sqlite.prepare(`SELECT 1 FROM custom_domain WHERE hostname = 'shop.example.com'`).get(), "replace: moved to store.example.com, shop.example.com released");
+  a = await assignSubdomain(env, "c1", "blog", "production", "www.example.com");
+  ok(!a.ok, "a name another app of the company has: refused (" + (!a.ok && a.error) + ")");
+  ownRecordNames.add("mail.example.com");
+  a = await assignSubdomain(env, "c1", "blog", "production", "mail.example.com");
+  ok(!a.ok && /record of its own/.test(a.error), "a name with its own record (not reached by *): refused");
+  sqlite.exec(`INSERT INTO domain_history (hostname, last_company_id, first_connected_at) VALUES ('old.example.com', 'c2', '${now()}')`);
+  a = await assignSubdomain(env, "c1", "blog", "production", "old.example.com");
+  ok(!a.ok && /prove it with a TXT record/.test(a.error), "a name another company had before: needs the founder's TXT proof");
+  a = await assignSubdomain(env, "c1", "blog", "production", "blog.example.org");
+  ok(!a.ok, "a name outside the company's domains: refused");
+  const ai: any = await checkDomainForAi(DB, "c1", "blog");
+  ok(/assignDomain/.test(ai.subdomains || ""), "checkDomain tells the AI where it can assign: " + ai.subdomains);
+
+  console.log("\n# another company can't use a domain with *");
+  sessionUser = { id: "u2", email: "other@example.org" };
+  r = await call("POST", "/api/company/c2/domains/site/production/connect", { hostname: "blog.example.com" });
+  ok(r.status === 409, "company B can't connect a subdomain of company A's *: " + r.data.error);
+  r = await call("POST", "/api/company/c2/domains/site/setup", { domain: "example.com", wildcard: true });
+  ok(r.status === 200 && r.data.errors.some((x: string) => /another company/.test(x)) && wild().company_id === "c1", "nor tick * on it");
+  a = await assignSubdomain(env, "c2", "site", "production", "blog.example.com");
+  ok(!a.ok && !sqlite.prepare(`SELECT 1 FROM custom_domain WHERE hostname = 'blog.example.com'`).get(), "nor assign under it");
+  sessionUser = { id: "u1", email: "founder@example.org" };
+  sqlite.exec(`DELETE FROM domain_wildcard`);
+  sqlite.exec(`INSERT INTO custom_domain (hostname, company_id, app_name, env, token, verified_at, zone, created_at, updated_at) VALUES ('www.other-zone.example.com', 'c2', 'site', 'production', 't', '${now()}', 'example.com', '${now()}', '${now()}')`);
+  r = await setup({ domain: "example.com", wildcard: true });
+  ok(r.data.errors?.some((x: string) => /another company/.test(x)) && !wild(), "company A can't tick * where company B has a hostname");
+  sqlite.exec(`DELETE FROM custom_domain WHERE company_id = 'c2'`);
+  await setup({ domain: "example.com", wildcard: true });
+  // (old.example.com was another company's: the founder proves the zone with the TXT record)
+  txtAnswers.set("_openpolsia.example.com", "openpolsia-verify=" + wild().token);
+  await call("GET", "/api/company/c1/wildcard/example.com?force=1");
+  ok(!!wild().verified_at && !!wild().dns_ok_at, "* proven again with the TXT record");
+  // A hostname company B had before company A ticked * (left from earlier)
+  sqlite.prepare(`INSERT INTO custom_domain (hostname, company_id, app_name, env, token, verified_at, created_at, updated_at) VALUES ('legacy.example.com', 'c2', 'site', 'preview', 't', ?, ?, ?)`).run(now(), now(), now());
+  a = await assignSubdomain(env, "c1", "blog", "production", "legacy.example.com");
+  ok(!a.ok && /another company/.test(a.error), "a hostname another company has: never taken over (" + (!a.ok && a.error) + ")");
+
+  console.log("\n# the page: ticks and the * panel");
+  fresh();
+  const company = sqlite.prepare(`SELECT * FROM "company" WHERE id = 'c1'`).get() as any;
+  let html = await (await domainPage(env, new URL("https://openpolsia.com/dashboard/c1/domain?app=site"), { id: "u1", email: "founder@example.org" }, company)).text();
+  ok(html.includes('data-ticks="bare,www,preview,email,wildcard"'), "website page: five ticks");
+  html = await (await domainPage(env, new URL("https://openpolsia.com/dashboard/c1/domain?app=shop"), { id: "u1", email: "founder@example.org" }, company)).text();
+  ok(html.includes('data-ticks="bare,www,preview,wildcard"') && !html.includes('class="domain-panel wildcard-panel"'), "another app: no email tick, no * panel without a domain");
+  await setup({ domain: "example.com", www: true });
+  html = await (await domainPage(env, new URL("https://openpolsia.com/dashboard/c1/domain?app=site"), { id: "u1", email: "founder@example.org" }, company)).text();
+  ok(html.includes("wildcard-panel") && html.includes("data-offer=\"[&quot;example.com&quot;]\""), "an address without *: the * tick is offered");
+  const win: any = {};
+  const doc: any = { readyState: "complete", querySelectorAll: () => [], documentElement: {}, body: { contains: () => true }, createElement: () => ({}) };
+  new Function("window", "document", "location", "history", "navigator", "MutationObserver", DOMAIN_PANEL_SCRIPT)(win, doc, { search: "", pathname: "/dashboard/c1/domain", hash: "" }, {}, {}, undefined);
+  const empty = win.renderDomainPanel({ id: "dp9", company: "c1", app: "site", env: "production", status: null, eligible: true, cf: false, copy: {}, seq: 0, ticks: ["bare", "www", "preview", "email", "wildcard"], typed: "mybiz.com" });
+  ok((empty.match(/data-dp-tick=/g) || []).length === 5 && empty.includes("*.mybiz.com") && empty.includes("hello@mybiz.com") && empty.includes('data-dp="setup"'), "the form: five ticks named after the typed domain");
+  const wp = win.renderWildcardPanel({ company: "c1", app: "site", eligible: true, cf: true, status: [{ zone: "example.com", name: "*.example.com", live: false, provider: { key: "cloudflare" }, labels: { type: "Type", name: "Name", value: "Target" }, proxy: true, records: [{ type: "CNAME", name: "*", value: "fallback.openpolsia.com" }] }], offer: [] });
+  ok(wp.includes("zone=example.com") && wp.includes("<code>*</code>") && wp.includes("Connect with Cloudflare"), "* panel: its record and Connect with Cloudflare");
+  fresh();
+}
+
+/** Regression tests from the review of "*" (each names its finding). */
+async function reviewRegressions() {
+  const fresh = () => {
+    for (const t of ["custom_domain", "domain_alias", "domain_wildcard", "mail_domain", "domain_oauth_state", "daily_cap"]) sqlite.exec(`DELETE FROM ${t}`);
+    sqlite.exec(`DELETE FROM domain_history`);
+    cfRecords = [];
+    wildcardDns = false;
+    wildcardAsAddresses = null;
+    ownRecordNames.clear();
+    txtAnswers.clear();
+    failCreateWith.clear();
+  };
+  const as = (u: "u1" | "u2") => (sessionUser = u === "u1" ? { id: "u1", email: "founder@example.org" } : { id: "u2", email: "other@example.org" });
+  const setup = (company: "c1" | "c2", body: Record<string, unknown>, app = "site") => {
+    as(company === "c1" ? "u1" : "u2");
+    return call("POST", `/api/company/${company}/domains/${app}/setup`, body);
+  };
+  const wildOf = (c: string) => sqlite.prepare(`SELECT * FROM domain_wildcard WHERE zone = 'example.com' AND company_id = ?`).get(c) as any;
+  const check = async (c: "c1" | "c2") => {
+    as(c === "c1" ? "u1" : "u2");
+    return (await call("GET", `/api/company/${c}/wildcard/example.com?force=1`)).data.wildcard;
+  };
+  const posts = () => log.filter((l) => l.method === "POST" && l.url.endsWith("/custom_hostnames")).map((l) => JSON.parse(l.body).hostname);
+
+  console.log("\n# B1: a * removed (its record left behind) can't be used by another company");
+  fresh();
+  await setup("c1", { domain: "example.com", wildcard: true });
+  wildcardDns = true;
+  ok((await check("c1")).live === true, "company A's * is live");
+  ok((sqlite.prepare(`SELECT last_company_id FROM domain_history WHERE hostname = '*.example.com'`).get() as any)?.last_company_id === "c1", "*.example.com is in the history once live");
+  as("u1");
+  await call("DELETE", "/api/company/c1/wildcard/example.com");
+  ok(!wildOf("c1"), "company A stops using * (the record stays at the DNS provider)");
+  let r = await setup("c2", { domain: "example.com", wildcard: true });
+  let w2 = await check("c2");
+  ok(r.status === 200 && w2.live === false && w2.verified === false && w2.records.some((x: any) => x.type === "TXT"), "company B's * needs the TXT proof");
+  const before = posts().length;
+  as("u2");
+  r = await call("POST", "/api/company/c2/domains/site/production/connect", { hostname: "shop.example.com" });
+  const shop: any = sqlite.prepare(`SELECT * FROM custom_domain WHERE hostname = 'shop.example.com'`).get();
+  ok(r.status === 200 && shop && !shop.verified_at && posts().length === before, "company B connecting a name under the old * needs the TXT proof; nothing created at Cloudflare");
+  ok(!(await assignSubdomain(env, "c2", "shop", "production", "blog.example.com")).ok, "nor can company B's AI assign one");
+  const sweepBefore = sqlite.prepare(`SELECT COUNT(*) AS n FROM domain_history WHERE hostname = '*.example.com'`).get() as any;
+  ok(sweepBefore.n === 1, "the history row stays after removal");
+  as("u1");
+  const page = await (await domainPage(env, new URL("https://openpolsia.com/dashboard/c1/domain?app=site"), { id: "u1", email: "founder@example.org" }, sqlite.prepare(`SELECT * FROM "company" WHERE id = 'c1'`).get() as any)).text();
+  ok(/delete the \* record at your provider/.test(DOMAIN_PANEL_SCRIPT) && /delete its DNS record at your provider/.test(DOMAIN_PANEL_SCRIPT) && page.length > 0, "Remove asks the founder to delete the DNS record too");
+
+  console.log("\n# B2: a claim that isn't live locks nobody out; public suffixes refused");
+  fresh();
+  await setup("c2", { domain: "example.com", wildcard: true }); // the squatter: first, no DNS
+  ok(wildOf("c2")?.proof === "new" && !wildOf("c2")?.seen_at, "company B claims * first (proven as new, never seen)");
+  as("u1");
+  r = await call("POST", "/api/company/c1/domains/site/production/connect", { hostname: "www.example.com" });
+  ok(r.status === 200, "company B's claim doesn't block company A's www.example.com");
+  r = await setup("c1", { domain: "example.com", wildcard: true });
+  ok(r.status === 200 && r.data.errors.length === 0 && !!wildOf("c1") && !wildOf("c1").verified_at, "company A can tick * too (needs the TXT proof: someone else claims it)");
+  txtAnswers.set("_openpolsia.example.com", "openpolsia-verify=" + wildOf("c1").token);
+  wildcardDns = true;
+  const w1 = await check("c1");
+  ok(w1.live === true && wildOf("c1").proof === "txt" && !wildOf("c2"), "TXT proof: company A's * is live and company B's claim is gone");
+  ok(!(await assignSubdomain(env, "c2", "shop", "production", "shop.example.com")).ok, "company B can't assign under it");
+  fresh();
+  await setup("c2", { domain: "example.com", wildcard: true });
+  await setup("c1", { domain: "example.com", www: true });
+  cfZones = [{ id: "zone1", name: "example.com", status: "active", name_servers: (await findZone("example.com")).nameservers, account: { id: ACCT } }];
+  as("u1");
+  await call("POST", "/api/company/c1/domains/site/setup", { domain: "example.com", wildcard: true });
+  const st = new URL((await call("GET", "/api/domains/cloudflare/start?company=c1&app=site&env=production&zone=example.com")).headers.get("location")!).searchParams.get("state");
+  r = await call("GET", `/api/domains/cloudflare/callback?code=good-code&state=${st}`);
+  ok(new URL(r.headers.get("location")!).searchParams.get("domain_cf") === "done" && wildOf("c1")?.proof === "cloudflare" && !wildOf("c2"), "Connect with Cloudflare's zone proof takes it over too");
+  r = await setup("c1", { domain: "co.uk", wildcard: true });
+  ok(r.status === 200 && r.data.errors.some((x: string) => /domain you own/.test(x)) && !sqlite.prepare(`SELECT 1 FROM domain_wildcard WHERE zone = 'co.uk'`).get(), "* on a public suffix (co.uk): refused");
+  r = await setup("c1", { domain: "github.io", wildcard: true });
+  ok(r.data.errors?.some((x: string) => /domain you own/.test(x)) && !sqlite.prepare(`SELECT 1 FROM domain_wildcard WHERE zone = 'github.io'`).get(), "* on a private public suffix (github.io): refused");
+
+  console.log("\n# B3: a subdomain typed is the address itself");
+  fresh();
+  r = await setup("c1", { domain: "shop.example.com", bare: true, www: false, preview: true });
+  const names = (sqlite.prepare(`SELECT hostname, env FROM custom_domain WHERE company_id = 'c1' ORDER BY env`).all() as any[]).map((x) => `${x.hostname}:${x.env}`).join();
+  ok(r.status === 200 && names === "preview-shop.example.com:preview,shop.example.com:production" && !sqlite.prepare(`SELECT 1 FROM domain_alias`).get(), "shop.example.com typed: shop.example.com (and preview-shop.example.com), no www or bare domain: " + names);
+  fresh();
+  await setup("c1", { domain: "shop.example.com", bare: true, www: true });
+  ok((sqlite.prepare(`SELECT hostname FROM custom_domain WHERE company_id = 'c1'`).all() as any[]).map((x) => x.hostname).join() === "shop.example.com", "www ticked too: still only shop.example.com");
+  const win: any = {};
+  new Function("window", "document", "location", "history", "navigator", "MutationObserver", DOMAIN_PANEL_SCRIPT)(win, { readyState: "complete", querySelectorAll: () => [], body: { contains: () => true } }, { search: "", pathname: "/", hash: "" }, {}, {}, undefined);
+  const form = win.renderDomainPanel({ id: "dpx", company: "c1", app: "site", env: "production", status: null, eligible: true, copy: {}, seq: 0, ticks: ["bare", "www", "preview", "wildcard"], typed: "shop.example.com" });
+  ok(form.includes(">shop.example.com<") && form.includes("preview-shop.example.com") && /data-dp-tickrow="www" style="display:none"/.test(form), "the form names shop.example.com and hides www");
+
+  console.log("\n# B4: the AI never takes an address away");
+  fresh();
+  await setup("c1", { domain: "example.com", www: true, wildcard: true });
+  wildcardDns = true;
+  await check("c1");
+  let a = await assignSubdomain(env, "c1", "site", "production", "new.example.com", { replace: true });
+  ok(!a.ok && /founder/.test(a.error) && !!sqlite.prepare(`SELECT 1 FROM custom_domain WHERE hostname = 'www.example.com'`).get(), "the website: never, not even with replace (www.example.com stays)");
+  sqlite.exec(`INSERT INTO custom_domain (hostname, company_id, app_name, env, token, verified_at, zone, created_at, updated_at) VALUES ('booking.example.com', 'c1', 'shop', 'production', 't', '${now()}', 'example.com', '${now()}', '${now()}')`);
+  a = await assignSubdomain(env, "c1", "shop", "production", "store.example.com", { replace: true });
+  ok(!a.ok && /decision card/.test(a.error) && !!sqlite.prepare(`SELECT 1 FROM custom_domain WHERE hostname = 'booking.example.com'`).get(), "an address the founder set up: not replaced, even with replace");
+  sqlite.exec(`DELETE FROM custom_domain WHERE hostname = 'booking.example.com'`);
+  ok((await assignSubdomain(env, "c1", "shop", "production", "shop.example.com")).ok, "an address assignDomain made...");
+  a = await assignSubdomain(env, "c1", "shop", "production", "store.example.com", { replace: true });
+  ok(a.ok, "...can be moved with replace");
+
+  console.log("\n# M5: a * seen once survives a DNS hiccup; one never seen is dropped");
+  fresh();
+  await setup("c1", { domain: "example.com", wildcard: true });
+  await setup("c2", { domain: "example.org", wildcard: true });
+  sqlite.exec(`UPDATE domain_wildcard SET created_at = '${ago(20 * DAY)}', seen_at = '${ago(19 * DAY)}', dns_ok_at = NULL WHERE company_id = 'c1'`);
+  sqlite.exec(`UPDATE domain_wildcard SET created_at = '${ago(20 * DAY)}' WHERE company_id = 'c2'`);
+  await checkPendingDomains(env);
+  ok(!!wildOf("c1") && !sqlite.prepare(`SELECT 1 FROM domain_wildcard WHERE company_id = 'c2'`).get(), "seen before: kept; never seen within 14 days: dropped");
+
+  console.log("\n# M6: Connect with Cloudflare from the * panel touches only *");
+  fresh();
+  await setup("c1", { domain: "example.com", www: true, preview: true, wildcard: true });
+  cfRecords = [{ id: "wwwlive", type: "CNAME", name: "www.example.com", content: "fallback.openpolsia.com", proxied: true }];
+  sqlite.exec(`UPDATE custom_domain SET setup_method = 'manual-test' WHERE hostname = 'www.example.com'`);
+  as("u1");
+  const st6 = new URL((await call("GET", "/api/domains/cloudflare/start?company=c1&app=site&env=production&zone=example.com")).headers.get("location")!).searchParams.get("state");
+  const patches = log.filter((l) => l.method === "PATCH").length;
+  r = await call("GET", `/api/domains/cloudflare/callback?code=good-code&state=${st6}`);
+  ok(new URL(r.headers.get("location")!).searchParams.get("domain_cf") === "done", "done");
+  ok(cfRecords.filter((x) => x.content === "fallback.openpolsia.com").map((x) => x.name).sort().join() === "*.example.com,www.example.com" && log.filter((l) => l.method === "PATCH").length === patches, "only the * record made; www's proxied record untouched, no preview record");
+  ok((sqlite.prepare(`SELECT setup_method FROM custom_domain WHERE hostname = 'www.example.com'`).get() as any).setup_method === "manual-test", "www's row untouched");
+
+  console.log("\n# M7: * needs the CNAME itself, not our addresses");
+  fresh();
+  const ours = { a: ((await doh("fallback.openpolsia.com", "A"))?.answers || []).filter((x) => x.type === 1).map((x) => x.data), aaaa: ((await doh("fallback.openpolsia.com", "AAAA"))?.answers || []).filter((x) => x.type === 28).map((x) => x.data) };
+  ok(ours.a.length > 0, "our addresses: " + ours.a.join(", "));
+  await setup("c1", { domain: "example.com", wildcard: true });
+  wildcardAsAddresses = ours;
+  ok((await check("c1")).live === false, "*.example.com answering with our addresses (no CNAME): not live");
+  sqlite.exec(`UPDATE domain_wildcard SET dns_ok_at = '${now()}', seen_at = '${now()}' WHERE company_id = 'c1'`);
+  a = await assignSubdomain(env, "c1", "shop", "production", "shop.example.com");
+  ok(!a.ok && /record of its own/.test(a.error), "assignDomain needs the name's CNAME to us too");
+
+  console.log("\n# M8: at most 10 new addresses a day per company");
+  fresh();
+  await setup("c1", { domain: "example.com", wildcard: true });
+  wildcardDns = true;
+  await check("c1");
+  const today = new Date().toISOString().slice(0, 10);
+  sqlite.exec(`INSERT INTO daily_cap (day, kind, n) VALUES ('${today}', 'assign_domain:c1', 10)`);
+  a = await assignSubdomain(env, "c1", "shop", "production", "shop.example.com");
+  ok(!a.ok && /10 new addresses today/.test(a.error) && !sqlite.prepare(`SELECT 1 FROM custom_domain WHERE hostname = 'shop.example.com'`).get(), "the 11th today: refused");
+  sqlite.exec(`DELETE FROM daily_cap`);
+  ok((await assignSubdomain(env, "c1", "shop", "production", "shop.example.com")).ok, "under the cap: fine");
+
+  console.log("\n# email: named in the Cloudflare text, not tried after Cloudflare refused");
+  fresh();
+  await setup("c1", { domain: "example.com", www: true, email: true });
+  sqlite.exec(`UPDATE mail_domain SET records = '${JSON.stringify([{ purpose: "DKIM", type: "TXT", fqdn: "resend._domainkey.example.com", value: "p=MIGfMA0", status: "not_started" }])}'`);
+  as("u1");
+  const stE = (await call("GET", "/api/company/c1/domains/site/production/status")).data.domain;
+  ok(stE.extra?.email === true, "the address's status says the email records come along");
+  ok(DOMAIN_PANEL_SCRIPT.includes("'the email records'"), "the Connect with Cloudflare text names them");
+  failCreateWith.set("www.example.com", "Record quota exceeded");
+  const stF = new URL((await call("GET", "/api/domains/cloudflare/start?company=c1&app=site&env=production")).headers.get("location")!).searchParams.get("state");
+  r = await call("GET", `/api/domains/cloudflare/callback?code=good-code&state=${stF}`);
+  const backF = new URL(r.headers.get("location")!);
+  ok(backF.searchParams.get("domain_cf") === "records_failed" && !backF.searchParams.get("mail_cf") && !cfRecords.some((x) => x.name === "resend._domainkey.example.com"), "records_failed: the email records aren't tried");
+  failCreateWith.clear();
+  fresh();
+  as("u1");
+}
+
+/** The re-review: a squatter's "new" proof and the real owner's claim. */
+async function claimRace() {
+  const fresh = () => {
+    for (const t of ["custom_domain", "domain_alias", "domain_wildcard", "mail_domain", "domain_oauth_state", "daily_cap"]) sqlite.exec(`DELETE FROM ${t}`);
+    sqlite.exec(`DELETE FROM domain_history`);
+    cfRecords = [];
+    wildcardDns = false;
+    wildcardAsAddresses = null;
+    ownRecordNames.clear();
+    txtAnswers.clear();
+  };
+  const as = (c: "c1" | "c2") => (sessionUser = c === "c1" ? { id: "u1", email: "founder@example.org" } : { id: "u2", email: "other@example.org" });
+  const setup = (c: "c1" | "c2", body: Record<string, unknown>) => {
+    as(c);
+    return call("POST", `/api/company/${c}/domains/site/setup`, body);
+  };
+  const wildOf = (c: string, zone = "example.com") => sqlite.prepare(`SELECT * FROM domain_wildcard WHERE zone = ? AND company_id = ?`).get(zone, c) as any;
+  const check = async (c: "c1" | "c2") => {
+    as(c);
+    return (await call("GET", `/api/company/${c}/wildcard/example.com?force=1`)).data.wildcard;
+  };
+
+  console.log("\n# race: a squatter's * claimed first never goes live on the owner's record");
+  fresh();
+  await setup("c2", { domain: "example.com", wildcard: true });
+  ok(wildOf("c2")?.proof === "new", "company B claims * first (proven as new while it's the only claim)");
+  await setup("c1", { domain: "example.com", wildcard: true });
+  ok(!wildOf("c2")?.verified_at && !wildOf("c1")?.verified_at, "company A claims too: B's new proof is taken back, A needs the TXT proof");
+  wildcardDns = true; // the owner adds the * CNAME
+  ok((await check("c2")).live === false && !wildOf("c2").seen_at, "B's next check sees the CNAME but isn't live (unproven: not even counted as seen)");
+  await checkPendingDomains(env);
+  ok(!wildOf("c2")?.verified_at && !wildOf("c2")?.dns_ok_at, "nor through the cron");
+  const a = await assignSubdomain(env, "c2", "shop", "production", "login.example.com");
+  ok(!a.ok && !sqlite.prepare(`SELECT 1 FROM custom_domain WHERE hostname = 'login.example.com'`).get(), "B's AI can't assign login.example.com");
+  txtAnswers.set("_openpolsia.example.com", "openpolsia-verify=" + wildOf("c1").token);
+  ok((await check("c1")).live === true && !wildOf("c2"), "A's TXT: A is live, B's claim gone");
+  ok((await assignSubdomain(env, "c1", "shop", "production", "login.example.com")).ok, "A's AI assigns login.example.com");
+
+  console.log("\n# a live squatter's addresses go when the owner proves the domain");
+  fresh();
+  wildcardDns = true; // a * record already there before anyone claimed
+  await setup("c2", { domain: "example.com", wildcard: true });
+  ok((await check("c2")).live === true && wildOf("c2").proof === "new", "company B's * went live on proof new");
+  const deletes = () => log.filter((l) => l.method === "DELETE" && l.url.includes("/custom_hostnames/")).length;
+  ok((await assignSubdomain(env, "c2", "shop", "production", "login.example.com")).ok, "B's AI assigned login.example.com");
+  const cfId = (sqlite.prepare(`SELECT cf_id FROM custom_domain WHERE hostname = 'login.example.com'`).get() as any).cf_id;
+  let r = await setup("c1", { domain: "example.com", wildcard: true });
+  ok(r.data.errors.length === 0 && !wildOf("c1").verified_at, "company A (the owner) can still claim * (needs the TXT proof)");
+  const mailsBefore = log.filter((l) => l.url.startsWith("https://api.resend.com/") && !l.failed).length;
+  const delBefore = deletes();
+  txtAnswers.set("_openpolsia.example.com", "openpolsia-verify=" + wildOf("c1").token);
+  ok((await check("c1")).live === true && !wildOf("c2"), "A's TXT proof: A is live, B's claim gone");
+  ok(!sqlite.prepare(`SELECT 1 FROM custom_domain WHERE hostname = 'login.example.com'`).get() && deletes() === delBefore + 1 && !hostnames.has(cfId), "B's login.example.com released, its Cloudflare hostname deleted");
+  const mail = log.filter((l) => l.url.startsWith("https://api.resend.com/") && !l.failed).slice(mailsBefore).map((l) => JSON.parse(l.body));
+  ok(mail.length === 1 && JSON.stringify(mail[0].to).includes("other@example.org") && mail[0].text.includes("login.example.com"), "B's founder gets an email naming it");
+  const b = await assignSubdomain(env, "c1", "shop", "production", "login.example.com");
+  ok(b.ok, "A can use login.example.com now (the zone's TXT proof covers names B had): " + (!b.ok ? b.error : ""));
+
+  console.log("\n# open claims: at most 5 per company; old unproven ones don't count");
+  fresh();
+  sqlite.exec(`INSERT INTO domain_wildcard (zone, company_id, token, created_at, updated_at) VALUES ${["a", "b", "c", "d", "e"].map((x) => `('${x}-claim.example', 'c2', 't', '${now()}', '${now()}')`).join(", ")}`);
+  r = await setup("c2", { domain: "example.com", wildcard: true });
+  ok(r.data.errors.some((x: string) => /at most 5/.test(x)) && !wildOf("c2"), "the 6th open claim: refused");
+  sqlite.exec(`DELETE FROM domain_wildcard`);
+  sqlite.exec(`INSERT INTO domain_wildcard (zone, company_id, token, created_at, updated_at) VALUES ('example.com', 'c2', 't', '${ago(15 * DAY)}', '${ago(15 * DAY)}')`);
+  await setup("c1", { domain: "example.com", wildcard: true });
+  ok(wildOf("c1")?.proof === "new", "an unproven claim older than 14 days doesn't make the next one need proof");
+
+  console.log("\n# the daily cap counts only addresses made");
+  fresh();
+  await setup("c1", { domain: "example.com", wildcard: true });
+  wildcardDns = true;
+  await check("c1");
+  ownRecordNames.add("taken.example.com");
+  await assignSubdomain(env, "c1", "shop", "production", "taken.example.com");
+  await assignSubdomain(env, "c1", "site", "production", "x.example.com");
+  ok(!sqlite.prepare(`SELECT 1 FROM daily_cap WHERE kind = 'assign_domain:c1'`).get(), "refused assignments use none of the cap");
+  await assignSubdomain(env, "c1", "shop", "production", "shop.example.com");
+  ok((sqlite.prepare(`SELECT n FROM daily_cap WHERE kind = 'assign_domain:c1'`).get() as any)?.n === 1, "one made: one counted");
+  fresh();
+  as("c1");
+}
+
 main().catch((e) => {
   console.error(e);
   process.exit(1);

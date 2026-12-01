@@ -48,6 +48,11 @@
 //    a cancel at Cloudflare brings the step back (its token still waits),
 //    and it is revoked once the new sign-in works.
 //    /check looks at Cloudflare at most once per state every 2 seconds.
+// One sign-in for everything the founder ticked on the domain (the setup,
+// see Setup below): the website address (and its bare domain), the preview
+// address of the same app, "*" (domain-wildcard.ts) and, when email on the
+// domain is waiting for its records, those too (applyMailRecords, after the
+// zone check). With only "*" ticked the sign-in starts from "*" itself.
 // Email on the founder's own domain (mail-domain.ts) uses the same sign-in
 // with purpose "mail" (startMailConnect, base scopes only: never the Workers
 // scope): the callback runs the same zone checks (zoneIsProof), adds the
@@ -69,6 +74,8 @@ import { findZone } from "./domain-dns";
 import { detectProvider } from "./domain-guide";
 import { refreshDomain } from "./domains";
 import { addBareDomain, bareOf, envOf, getAppDomain, markAliasVerified, getAlias, releaseAlias, MAIN_APP, type DomainEnv, type DomainRow } from "./domain-setup";
+import { getWildcard, markWildcardDone, markWildcardProven, wildcardName } from "./domain-wildcard";
+import { isActiveDomain } from "./app-address";
 import { createMailDomain, getMailDomain, planMailRecords, startVerify, storedRecords, type ExistingRecord } from "./mail-domain";
 
 const AUTHORIZE_URL = "https://dash.cloudflare.com/oauth2/auth";
@@ -172,17 +179,67 @@ export function redirectUri(env: Env): string {
   return origin(env) + "/api/domains/cloudflare/callback";
 }
 /** The app's domain page, with the result (and a waiting question's state). */
-export function domainPageUrl(base: string, companyId: string, app: string, domainEnv: DomainEnv, code?: CfResultCode, state?: string): string {
+export function domainPageUrl(base: string, companyId: string, app: string, domainEnv: DomainEnv, code?: CfResultCode, state?: string, mail?: MailCfCode): string {
   const q = new URLSearchParams({ app });
   if (code) {
     q.set("env", domainEnv);
     q.set("domain_cf", code);
   }
   if (state) q.set("state", state);
+  if (mail) q.set("mail_cf", mail);
   return `${base}/dashboard/${encodeURIComponent(companyId)}/domain?${q}`;
 }
-function backToDashboard(env: Env, companyId: string, app: string, domainEnv: DomainEnv, code: CfResultCode, state?: string): string {
-  return domainPageUrl(origin(env), companyId, app, domainEnv, code, state);
+function backToDashboard(env: Env, companyId: string, app: string, domainEnv: DomainEnv, code: CfResultCode, state?: string, mail?: MailCfCode): string {
+  return domainPageUrl(origin(env), companyId, app, domainEnv, code, state, mail);
+}
+
+/** What one sign-in sets up: the address it started from (`primary`: a
+ *  domain row's hostname, or "*.<zone>" when only "*" was ticked) and the
+ *  other ticked names of the same domain (namesFor). */
+interface Setup {
+  companyId: string;
+  app: string;
+  env: DomainEnv;
+  primary: string;
+  /** The domain row of the primary address (null: the primary is "*") */
+  row: DomainRow | null;
+  /** The zone when known (always for "*") */
+  zone: string | null;
+}
+
+/** The setup a state row stands for, while it is still this company's;
+ *  null when the address is gone or changed. */
+async function setupOf(env: Env, st: Pick<StateRow, "company_id" | "app_name" | "env" | "hostname">): Promise<Setup | null> {
+  if (st.hostname.startsWith("*.")) {
+    const zone = st.hostname.slice(2);
+    const w = await getWildcard(env.DB, zone, st.company_id);
+    if (!w) return null;
+    return { companyId: st.company_id, app: st.app_name, env: st.env, primary: st.hostname, row: null, zone };
+  }
+  const row = await getAppDomain(env.DB, st.company_id, st.app_name, st.env);
+  if (!row || row.hostname !== st.hostname) return null;
+  return { companyId: st.company_id, app: st.app_name, env: st.env, primary: row.hostname, row, zone: row.zone || null };
+}
+
+/** Every name this sign-in points to us in `zone`: the primary address,
+ *  its bare domain (`withBare`), the preview address of the same app and
+ *  "*" while they aren't working yet. */
+async function namesFor(env: Env, s: Setup, zone: string, withBare: boolean): Promise<string[]> {
+  const names: string[] = [];
+  const add = (n: string | null | undefined) => {
+    if (n && !names.includes(n)) names.push(n);
+  };
+  if (s.row) {
+    add(s.row.hostname);
+    if (withBare) add(bareOf({ hostname: s.row.hostname, zone, env: s.row.env }));
+    if (envOf(s.row) === "production") {
+      const pv = await getAppDomain(env.DB, s.companyId, s.app, "preview");
+      if (pv && pv.zone === zone && !isActiveDomain(pv)) add(pv.hostname);
+    }
+  }
+  const w = await getWildcard(env.DB, zone, s.companyId);
+  if (w && (!s.row || !w.dns_ok_at || !w.verified_at)) add(wildcardName(zone));
+  return names;
 }
 
 // --- State rows ---
@@ -358,14 +415,15 @@ export async function usesCloudflare(hostname: string): Promise<boolean> {
  *  else only the website address is planned (a bare domain that was stopped
  *  or is in use elsewhere is never touched). */
 async function planRecords(
+  env: Env,
   token: string,
-  row: DomainRow,
+  setup: Setup,
   withBare: boolean,
   /** The token may read Worker domains ("Find the Worker"): name the Worker
    *  that holds a locked name (read only, nothing is changed) */
   findWorkers = false
 ): Promise<{ ok: true; plan: Plan } | { ok: false; code: CfResultCode; error?: string }> {
-  const live = await findZone(row.zone || row.hostname);
+  const live = await findZone(setup.zone || setup.primary.replace(/^\*\./, ""));
   const zone = live.zone;
   const zones = await cfApi<{ id: string; name: string; status?: string; name_servers?: string[]; account?: { id?: string } }[]>(
     token,
@@ -378,8 +436,7 @@ async function planRecords(
   if (!z) return { ok: false, code: "zone_not_found" };
   // In the account, but not what the internet uses: nothing is created
   if (!live.found || !zoneIsProof(z, live.nameservers)) return { ok: false, code: "zone_not_active" };
-  const bare = withBare ? bareOf({ hostname: row.hostname, zone, env: row.env }) : null;
-  const names = bare ? [row.hostname, bare] : [row.hostname];
+  const names = await namesFor(env, setup, zone, withBare);
   const accountId = typeof z.account?.id === "string" && ACCOUNT_RE.test(z.account.id) ? z.account.id : undefined;
   const plan: Plan = { zoneId: z.id, zone, names, done: [], unproxy: [], conflicts: [], locked: [], accountId };
   for (const name of names) {
@@ -466,6 +523,8 @@ interface Applied {
   code: CfResultCode;
   error?: string;
   locked: string[];
+  /** bare_failed: the name Cloudflare refused */
+  name?: string;
 }
 
 /** Make the records. mode "ask": stop when something is in the way;
@@ -475,10 +534,13 @@ interface Applied {
  *  the website address locked means nothing is done; the bare domain locked
  *  means www is done without it. When only the bare domain is refused, www
  *  is still finished (proven, its hostname made) and the result says so. */
-async function applyPlan(env: Env, token: string, row: DomainRow, plan: Plan, mode: "ask" | "replace" | "keep"): Promise<Applied> {
+async function applyPlan(env: Env, token: string, setup: Setup, plan: Plan, mode: "ask" | "replace" | "keep"): Promise<Applied> {
+  const primary = setup.primary;
   const locked = new Set((plan.locked || []).map((n) => n.toLowerCase()));
-  const out = (code: CfResultCode, error?: string): Applied => ({ code, error: error || undefined, locked: [...locked] });
-  if (locked.has(row.hostname)) return out("worker_domain");
+  const out = (code: CfResultCode, error?: string): Applied => ({ code, error: error || undefined, locked: [...locked], ...(failedName ? { name: failedName } : {}) });
+  /** The other name Cloudflare refused (not read-only) */
+  let failedName: string | null = null;
+  if (locked.has(primary)) return out("worker_domain");
   if (plan.conflicts.length && mode === "ask") return out("replace");
   const zid = encodeURIComponent(plan.zoneId);
   for (const id of plan.unproxy || []) {
@@ -497,11 +559,12 @@ async function applyPlan(env: Env, token: string, row: DomainRow, plan: Plan, mo
     if (res.status === 401) return out("expired");
     if (isLockedError(res.message)) {
       locked.add(name);
-      return name === row.hostname ? out("worker_domain") : null;
+      return name === primary ? out("worker_domain") : null;
     }
     const why = cleanCfMessage(res.message) || "Cloudflare refused the change.";
-    if (name === row.hostname) return out("records_failed", why);
+    if (name === primary) return out("records_failed", why);
     bareError = why;
+    failedName ||= name;
     return null;
   };
   // Free names first: nothing to undo there
@@ -547,8 +610,8 @@ async function applyPlan(env: Env, token: string, row: DomainRow, plan: Plan, mo
       ready.add(name);
     }
   }
-  await finish(env, row, plan.zone, ready, mode);
-  if (ready.has(row.hostname) && names.every((n) => ready.has(n) || locked.has(n) || (n !== row.hostname && bareError !== null))) {
+  await finish(env, setup, plan.zone, ready, mode);
+  if (ready.has(primary) && names.every((n) => ready.has(n) || locked.has(n) || (n !== primary && bareError !== null))) {
     if (bareError !== null) return out("bare_failed", bareError);
     return out(locked.size ? "worker_bare" : "done");
   }
@@ -559,15 +622,33 @@ async function applyPlan(env: Env, token: string, row: DomainRow, plan: Plan, mo
  *  are in `ready`. Mark the domain proven, create or refresh its custom
  *  hostname, and the bare domain's when its record is ours. When the founder
  *  chose to keep the bare domain's own records, it is not used. */
-async function finish(env: Env, row: DomainRow, zone: string, ready: Set<string>, mode: "ask" | "replace" | "keep") {
+async function finish(env: Env, setup: Setup, zone: string, ready: Set<string>, mode: "ask" | "replace" | "keep") {
   const now = new Date().toISOString();
-  await env.DB.prepare(
-    `UPDATE custom_domain SET setup_method = 'cloudflare', zone = COALESCE(zone, ?), provider = 'cloudflare', verified_at = COALESCE(verified_at, ?), updated_at = ? WHERE hostname = ?`
-  )
-    .bind(zone, now, now, row.hostname)
-    .run();
-  const fresh = (await env.DB.prepare(`SELECT * FROM custom_domain WHERE hostname = ?`).bind(row.hostname).first<DomainRow>())!;
-  const refreshed = ((await refreshDomain(env, fresh, true)) as DomainRow | null) || fresh;
+  /** A domain row of this company in the proven zone: proven, set up with Cloudflare, followed at Cloudflare */
+  const prove = async (hostname: string) => {
+    await env.DB.prepare(
+      `UPDATE custom_domain SET setup_method = 'cloudflare', zone = COALESCE(zone, ?), provider = 'cloudflare', verified_at = COALESCE(verified_at, ?), updated_at = ? WHERE hostname = ? AND company_id = ?`
+    )
+      .bind(zone, now, now, hostname, setup.companyId)
+      .run();
+    const fresh = await env.DB.prepare(`SELECT * FROM custom_domain WHERE hostname = ? AND company_id = ?`).bind(hostname, setup.companyId).first<DomainRow>();
+    return fresh ? ((await refreshDomain(env, fresh, true)) as DomainRow | null) || fresh : null;
+  };
+  // "*": made now, or at least the zone is proven for this company
+  const w = await getWildcard(env.DB, zone, setup.companyId);
+  if (w) {
+    if (ready.has(wildcardName(zone))) await markWildcardDone(env, zone, setup.companyId);
+    else await markWildcardProven(env, zone, setup.companyId, "cloudflare");
+  }
+  // The preview address of the same app, when its record was made now
+  if (setup.row && envOf(setup.row) === "production") {
+    const pv = await getAppDomain(env.DB, setup.companyId, setup.app, "preview");
+    if (pv && ready.has(pv.hostname)) await prove(pv.hostname);
+  }
+  if (!setup.row) return;
+  const row = setup.row;
+  const refreshed = await prove(row.hostname);
+  if (!refreshed) return;
   const bare = bareOf({ hostname: refreshed.hostname, zone, env: refreshed.env });
   if (!bare) return;
   const existing = await getAlias(env.DB, refreshed.hostname);
@@ -622,7 +703,8 @@ export async function cleanupOAuthStates(env: Env): Promise<void> {
 export async function startConnect(
   env: Env,
   userId: string,
-  row: DomainRow,
+  /** The address it starts from: a domain row, or "*.<zone>" (hostname) when only "*" was ticked */
+  row: Pick<DomainRow, "company_id" | "app_name" | "env" | "hostname">,
   /** keep: with find, the guided step's waiting "retry" state. It goes
    *  along (sealed) so a cancel at Cloudflare brings the step back; it is
    *  revoked once the new sign-in works. Only this founder's state for
@@ -686,9 +768,9 @@ export async function handleCallback(env: Env, url: URL, userId: string): Promis
   const code = url.searchParams.get("code") || "";
   if (!code || code.length > 2048) return backOr("failed");
 
-  // The domain must still be this founder's, for the same app
-  const row = await getAppDomain(env.DB, st.company_id, st.app_name, st.env);
-  const owner = row && row.hostname === st.hostname ? await env.DB.prepare(`SELECT id FROM "company" WHERE id = ? AND user_id = ?`).bind(st.company_id, userId).first() : null;
+  // The address must still be this founder's, for the same app
+  const setup = await setupOf(env, st);
+  const owner = setup ? await env.DB.prepare(`SELECT id FROM "company" WHERE id = ? AND user_id = ?`).bind(st.company_id, userId).first() : null;
   if (!owner) {
     if (keep) await dropWaiting(env, userId, keep);
     return back("expired");
@@ -705,7 +787,7 @@ export async function handleCallback(env: Env, url: URL, userId: string): Promis
   const looked = d.find === true;
   const find = looked && (granted === null || granted.includes(WORKERS_SCOPE));
   const o = await proceed(env, { ...st, find, looked }, token, { mode: "ask" });
-  return back(o.result, o.state);
+  return backToDashboard(env, st.company_id, st.app_name, st.env, o.result, o.state, o.mail);
 }
 
 /** The authorization code for an access token (null when Cloudflare
@@ -864,6 +946,10 @@ export interface CfOutcome {
   locked?: string[];
   /** worker_domain / worker_bare: what the page needs for the guided step */
   help?: WorkerHelp;
+  /** bare_failed: the name Cloudflare refused */
+  name?: string;
+  /** The email records were added too: their result */
+  mail?: MailCfCode;
 }
 
 /** The guided step when names are attached to a Worker: which Worker (when
@@ -887,6 +973,8 @@ export interface WorkerHelp {
 interface RetryData {
   result?: CfResultCode;
   error?: string | null;
+  /** bare_failed: the name Cloudflare refused */
+  name?: string;
   locked?: string[];
   /** The proven zone, for /check */
   zoneId?: string;
@@ -934,9 +1022,9 @@ type Ctx = Pick<StateRow, "user_id" | "company_id" | "app_name" | "env" | "hostn
 
 /** At confirm time, only the names this setup still uses: the founder may
  *  have stopped using the bare domain while the question waited. */
-async function stillUsed(env: Env, row: DomainRow, plan: Plan): Promise<Plan> {
-  const bare = (await getAlias(env.DB, row.hostname)) ? bareOf({ hostname: row.hostname, zone: plan.zone, env: row.env }) : null;
-  const used = (n: string) => n.toLowerCase() === row.hostname || (!!bare && n.toLowerCase() === bare);
+async function stillUsed(env: Env, setup: Setup, plan: Plan): Promise<Plan> {
+  const now = await namesFor(env, setup, plan.zone, !!setup.row && !!(await getAlias(env.DB, setup.row.hostname)));
+  const used = (n: string) => now.includes(n.toLowerCase());
   return {
     ...plan,
     names: plan.names.filter(used),
@@ -971,14 +1059,14 @@ async function proceed(env: Env, ctx: Ctx, token: string, opts: { plan?: Plan; m
     );
   };
   try {
-    // The domain must still be this founder's, for the same app
-    const row = await getAppDomain(env.DB, ctx.company_id, ctx.app_name, ctx.env);
-    if (!row || row.hostname !== ctx.hostname) return { result: "expired" };
-    let plan = opts.plan ? await stillUsed(env, row, opts.plan) : undefined;
+    // The address must still be this founder's, for the same app
+    const setup = await setupOf(env, ctx);
+    if (!setup) return { result: "expired" };
+    let plan = opts.plan ? await stillUsed(env, setup, opts.plan) : undefined;
     const flags = { find: !!ctx.find, looked: !!ctx.looked };
     if (!plan) {
       // The bare domain only when it's ours to point (added for this address)
-      const p = await planRecords(token, row, !!(await getAlias(env.DB, row.hostname)), !!ctx.find);
+      const p = await planRecords(env, token, setup, !!setup.row && !!(await getAlias(env.DB, setup.row.hostname)), !!ctx.find);
       // Cloudflare refused to show the zone or its records: its own words,
       // and Try again with the same token (a zone problem needs a new sign-in)
       if (!p.ok && p.code === "failed") {
@@ -988,13 +1076,17 @@ async function proceed(env: Env, ctx: Ctx, token: string, opts: { plan?: Plan; m
       if (!p.ok) return { result: p.code };
       plan = p.plan;
     }
-    const applied = await applyPlan(env, token, row, plan, opts.mode);
+    const applied = await applyPlan(env, token, setup, plan, opts.mode);
     // Ask first. The token waits (encrypted) for at most 10 minutes.
     if (applied.code === "replace") return { result: "replace", state: await wait("replace", { ...plan, ...flags }) };
+    // Email on this domain waiting for its records: the same sign-in adds
+    // them (not when Cloudflare refused or the token stopped working)
+    const mail = MAIL_SKIP.has(applied.code) ? undefined : await mailToo(env, token, ctx.company_id, plan.zone);
     if (RETRYABLE.has(applied.code)) {
       const data: RetryData = {
         result: applied.code,
         error: applied.error || null,
+        name: applied.name,
         locked: applied.locked,
         zoneId: plan.zoneId,
         accountId: plan.accountId,
@@ -1003,12 +1095,23 @@ async function proceed(env: Env, ctx: Ctx, token: string, opts: { plan?: Plan; m
         ...flags,
       };
       const state = await wait("retry", data);
-      return { result: applied.code, state, error: applied.error, locked: applied.locked, ...(WORKER_CODES.has(applied.code) ? { help: workerHelp(data) } : {}) };
+      return { result: applied.code, state, error: applied.error, locked: applied.locked, name: applied.name, mail, ...(WORKER_CODES.has(applied.code) ? { help: workerHelp(data) } : {}) };
     }
-    return { result: applied.code };
+    return { result: applied.code, mail };
   } finally {
     if (!keepToken) await revokeToken(env, token);
   }
+}
+
+/** After these the email records aren't tried (the token or Cloudflare said no). */
+const MAIL_SKIP = new Set<CfResultCode>(["expired", "records_failed", "failed"]);
+
+/** The email records of the company's email domain when it is this zone
+ *  and still waiting for them (the zone check runs again in applyMailRecords). */
+async function mailToo(env: Env, token: string, companyId: string, zone: string): Promise<MailCfCode | undefined> {
+  const row = await getMailDomain(env.DB, companyId).catch(() => null);
+  if (!row || row.domain !== zone || row.status !== "pending" || !row.resend_domain_id) return undefined;
+  return (await applyMailRecords(env, token, companyId, zone)).code;
 }
 
 function retryData(st: StateRow): RetryData | null {
@@ -1033,6 +1136,7 @@ export async function pendingInfo(
   locked: string[];
   result?: CfResultCode;
   error?: string | null;
+  name?: string;
   help?: WorkerHelp;
 } | null> {
   const st = (await peekState(env, state, "replace", userId)) || (await peekState(env, state, "retry", userId));
@@ -1057,6 +1161,7 @@ export async function pendingInfo(
       locked: d.locked || [],
       result,
       error: d.error ? cleanCfMessage(d.error) : null,
+      name: typeof d.name === "string" ? d.name : undefined,
       ...(WORKER_CODES.has(result) ? { help: workerHelp(d) } : {}),
     };
   } catch {

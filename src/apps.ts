@@ -151,7 +151,7 @@ import {
   validClassName
 } from "./app-serve";
 import { hostStub } from "./app-host";
-import { activeOwnDomains, appAddress, platformAppUrl, type OwnDomains } from "./app-address";
+import { ASSIGN_DAILY_LIMIT, activeOwnDomains, appAddress, ownZones, platformAppUrl, type OwnDomains, type OwnZones } from "./app-address";
 import { copyDatabase, type MoveSide, type MoveResult } from "./app-db-move";
 import {
   RUNTIME_VERSION,
@@ -1038,6 +1038,8 @@ export class CompanyApps {
    *  most every OWN_DOMAINS_MS; what list(), the prompt and the tool
    *  results name as an app's address */
   private ownCache: { at: number; value: OwnDomains } | null = null;
+  /** The company's domains with and without a working "*", read with ownCache */
+  private zonesCache: OwnZones | null = null;
   private failureRecordedAt = new Map<string, number>();
   private signupCache = new Map<string, { at: number; value: SignupSummary | null }>();
   /** Database facet -> the sandbox id it was started from: a new id (a
@@ -1535,9 +1537,18 @@ export class CompanyApps {
   async ownDomains(force = false): Promise<OwnDomains> {
     if (force || !this.ownCache || Date.now() - this.ownCache.at > OWN_DOMAINS_MS) {
       const companyId = await this.o.companyId().catch(() => null);
-      this.ownCache = { at: Date.now(), value: companyId ? await activeOwnDomains(this.o.env?.DB, companyId) : {} };
+      const [value, zones] = companyId
+        ? await Promise.all([activeOwnDomains(this.o.env?.DB, companyId), ownZones(this.o.env?.DB, companyId)])
+        : [{}, { wildcard: [], without: [] }];
+      this.ownCache = { at: Date.now(), value };
+      this.zonesCache = zones;
     }
     return this.ownCache.value;
+  }
+
+  /** The company's domains with and without a working "*", as last read (ownDomains). */
+  knownZones(): OwnZones {
+    return this.zonesCache || { wildcard: [], without: [] };
   }
 
   /** The active own domains as last read (ownDomains), without waiting. */
@@ -1701,8 +1712,16 @@ ${SIGNUP_WORKER_TEMPLATE.replace(/^/gm, "    ").trimEnd()}
     const ownOthers = Object.entries(own)
       .flatMap(([app, envs]) => (["production", "preview"] as const).filter((e) => envs[e] && !(app === MAIN_APP && e === "production")).map((e) => `${app}${e === "preview" ? " (preview)" : ""} at https://${envs[e]}`));
     const ownLine = ownOthers.length ? `\n- Own domains that are active (each is that app's only address; its openpolsia.com address redirects there): ${ownOthers.join(", ")}.` : "";
+    const zones = this.zonesCache || { wildcard: [], without: [] };
+    const zoneLine =
+      (zones.wildcard.length
+        ? `\n- Subdomains of ${zones.wildcard.join(", ")} can be used for apps ("*" is set up). Without asking, only this: when the founder approved a new app (not the website) to go live, give its live version an address there with assignDomain (e.g. assignDomain app "shop", hostname "shop.${zones.wildcard[0]}"), then tell the founder the address. Anything else (a preview address, moving an app to another address, the website) only when the founder asks; never replace an address without the founder's yes. At most ${ASSIGN_DAILY_LIMIT} new addresses a day.`
+        : "") +
+      (zones.without.length
+        ? `\n- ${zones.without.join(", ")} ${zones.without.length === 1 ? "has" : "have"} no "*" yet: for an app on a subdomain there, ask the founder to tick "*" on the domain page (one time: their dashboard, "Configure" next to the domain); after that you assign subdomains yourself.`
+        : "");
     return `The website and apps:
-- The company website is the main app "${MAIN_APP}": its files are the documents ${MAIN_APP_FOLDER}/... (${MAIN_APP_FOLDER}/index.html is the home page, ${MAIN_APP_FOLDER}/about.html is /about), ${siteLine}.${ownLine} Images from generateImage are saved in ${MAIN_APP_FOLDER}/images/ and shown with <img src="/images/<name>.jpg">.${formsLine}
+- The company website is the main app "${MAIN_APP}": its files are the documents ${MAIN_APP_FOLDER}/... (${MAIN_APP_FOLDER}/index.html is the home page, ${MAIN_APP_FOLDER}/about.html is /about), ${siteLine}.${ownLine}${zoneLine} Images from generateImage are saved in ${MAIN_APP_FOLDER}/images/ and shown with <img src="/images/<name>.jpg">.${formsLine}
 - Besides the website you can build small web apps (a booking or order form, a calculator, a waitlist with its own database, a small API), each on its own address, ${appUrl("<name>", slug, "production")}. Put the app's files in the folder apps/<name>/ with writeFile (document titles like apps/<name>/index.html). <name>: lowercase letters, digits and single hyphens, 2-30 characters.
 - Static app: index.html plus its CSS, JavaScript and other files, served as they are ("/" is index.html, "/about" finds about.html, a 404.html is used for missing pages).
 ${worker}

@@ -4,7 +4,10 @@
 // keep, read-only Worker records and the guided step for them (the page's
 // check and its own Try again, "Find the Worker" with the read-only scope,
 // never a write to the Workers API), Try again, Cloudflare's own words, the
-// ownership-proof attack, emails and release) and runs it with Node's
+// ownership-proof attack, emails and release, the ticks of a new address
+// (each on its own and all together, one Connect with Cloudflare for all of
+// them, email included), "*" (its record, the TXT proof, the AI's
+// assignDomain, and no other company using a domain with it) and runs it with Node's
 // built-in SQLite as D1. DNS is real (DNS-over-HTTPS), so it needs internet.
 import { build } from "esbuild";
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
