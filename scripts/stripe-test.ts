@@ -2138,6 +2138,49 @@ await test("describeHeld: amounts in their currency", async () => {
   ]);
 });
 
+await test("a payment key rotated at the edge: the next record has a new sandbox id and the app the new key", async () => {
+  const pending: Promise<unknown>[] = [];
+  const edgeLoader = fakeLoader();
+  try {
+    c1.write("apps/rotor/index.js", SHOP_JS);
+    c1.write("apps/rotor/openpolsia.json", SHOP_SETTINGS);
+    assert.equal((await c1.apps.deploy({ name: "rotor" }, "acme")).error, undefined);
+    let now = Date.now();
+    const edge = new AppEdge({ now: () => now, control: (_e, id) => edgeControlOf(companies.get(id)!.apps), limits: { flushMs: 5 } });
+    const token = (c1.sql.exec("SELECT preview_token FROM app WHERE name = 'rotor'")[0] as any).preview_token;
+    const visit = async () =>
+      (await (
+        await edge.serve(
+          new Request(`https://rotor--preview-${token}--acme.openpolsia.com/env`),
+          { ...env, LOADER: edgeLoader.loader },
+          { waitUntil: (p: Promise<unknown>) => void pending.push(p), exports: {} } as any,
+          { companyId: "c1", slug: "acme", app: "rotor", env: "preview", token, via: "app-host" }
+        )
+      ).json()) as any;
+    const settle = async () => {
+      while (pending.length) await Promise.all(pending.splice(0));
+    };
+    const before = await visit();
+    assert.match(before.key, KEY_PATTERN);
+    const idBefore = edgeLoader.calls.at(-1)!.id;
+    // Rotate: the old key is revoked, a new one made (CompanyStripe onChange
+    // marks the records changed)
+    await c1.apps.stripe.revoke([appHolder("rotor", "preview")]);
+    await c1.apps.stripe.ensureApp("rotor", "preview", parseStripeSettings(JSON.parse(SHOP_SETTINGS).stripe, "f") as any);
+    now += 2_001;
+    await visit();
+    await settle();
+    const after = await visit();
+    assert.match(after.key, KEY_PATTERN);
+    assert.notEqual(after.key, before.key, "the new key");
+    assert.notEqual(edgeLoader.calls.at(-1)!.id, idBefore, "in a new sandbox");
+    await settle();
+    c1.apps.flushLogs();
+  } finally {
+    edgeLoader.cleanup();
+  }
+});
+
 cleanup();
 console.log(`\n${passed} passed, ${failed} failed`);
 if (failed) process.exit(1);

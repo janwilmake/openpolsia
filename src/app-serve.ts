@@ -16,7 +16,7 @@
 // This file must not import apps.ts (apps.ts imports it).
 
 import { escapeHtml } from "./types";
-import { isImageTitle, imageResponse } from "./images";
+import { isImageTitle, imageBytes, imageBytesResponse } from "./images";
 import { LOG_HEADER, EXC_HEADER, DB_BYTES_HEADER, SIGNUP_HEADER, OP_HEADER, isPrivateFile } from "./app-runtime";
 import { parseLogHeader, decodeHeaderText, requestLogText, type AppLogLine } from "./app-logs";
 
@@ -156,6 +156,12 @@ export interface AppRecord {
   stamp: string;
 }
 
+/** The record of an app that isn't there (a company without apps, e.g. a
+ *  deleted one whose DO was wiped). */
+export function missingRecord(app: string, env: AppEnv): AppRecord {
+  return { app, env, found: false, main: app === MAIN_APP, disabled: false, previewToken: null, tier: "free", overLimit: false, version: null, stamp: "missing" };
+}
+
 /** What the edge sends the company DO in one batch (app-edge.ts,
  *  CompanyApps.edgeReport): requests that count toward today's limit, the
  *  log lines of worker apps per app environment, app errors (their own
@@ -252,6 +258,22 @@ export function visitorRequest(request: Request, url: string): Request {
 
 // ---------- The visitor's way in ----------
 
+/** Two secrets are equal (both non-empty), compared in constant time. */
+export function sameSecret(given: string | null | undefined, expected: string | null | undefined): boolean {
+  if (!given || !expected) return false;
+  const a = new TextEncoder().encode(given);
+  const b = new TextEncoder().encode(expected);
+  let diff = a.length ^ b.length;
+  for (let i = 0; i < b.length; i++) diff |= (a[i] ?? 0) ^ b[i];
+  return diff === 0;
+}
+
+/** A record's stamp: SHA-256 of its content, 32 hex characters. */
+export async function recordStamp(content: unknown): Promise<string> {
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(JSON.stringify(content)));
+  return [...new Uint8Array(digest)].slice(0, 16).map((b) => b.toString(16).padStart(2, "0")).join("");
+}
+
 /** Before an app is served to a visitor: a missing app or a preview without
  *  its token look exactly alike (404), a preview's robots.txt says no, and
  *  whether this request counts toward the daily limit. Visits to the
@@ -266,7 +288,7 @@ export function visitGate(
   if (!rec.found) return { response: rec.main ? websiteNotLive() : notFound() };
   // A preview is only reachable with its secret token (or on the preview
   // custom domain the founder connected)
-  if (rec.env === "preview" && req.via !== "custom-domain" && (!rec.previewToken || req.token !== rec.previewToken)) return { response: notFound() };
+  if (rec.env === "preview" && req.via !== "custom-domain" && !sameSecret(req.token, rec.previewToken)) return { response: notFound() };
   if (rec.env === "preview" && req.url.pathname === "/robots.txt") {
     return { response: new Response("User-agent: *\nDisallow: /\n", { headers: { "Content-Type": "text/plain;charset=utf-8", "X-Robots-Tag": "noindex, nofollow" } }) };
   }
@@ -278,12 +300,20 @@ export function visitGate(
 
 // ---------- Serving ----------
 
+/** A failure on OpenPolsia's side while starting an app (its code couldn't
+ *  be fetched): serveRecord passes it on instead of counting it as the
+ *  app's error (no lastError, no failure metric, no exception hit). */
+export class NotTheApp extends Error {}
+
 /** What one request left in the app's logs. */
 export type CapturedLog = Pick<AppLogLine, "at" | "level" | "text" | "status">;
 
 export interface ServeDeps {
   /** The content of one file of a version (a path from its file list). */
   file(v: RecordVersion, path: string): Promise<string | null>;
+  /** An image file's bytes (the edge keeps them decoded); by default its
+   *  content decoded from base64 on each request. */
+  image?(v: RecordVersion, path: string): Promise<Uint8Array<ArrayBuffer> | null>;
   /** The version's sandbox answers the request (worker apps). */
   run(request: Request): Promise<Response>;
 }
@@ -327,9 +357,18 @@ function appException(text: string): Error {
 async function imageFile(v: RecordVersion, pathname: string, deps: ServeDeps): Promise<Response | null> {
   const path = fileAt(v, pathname);
   if (!path || !isImageTitle(path)) return null;
-  const content = await deps.file(v, path);
-  if (content === null) return null;
-  const img = imageResponse(content, path);
+  return imageOf(v, path, deps);
+}
+
+/** An image file as a response (404 when it isn't there or isn't valid). */
+async function imageOf(v: RecordVersion, path: string, deps: ServeDeps): Promise<Response> {
+  let bytes: Uint8Array<ArrayBuffer> | null;
+  if (deps.image) bytes = await deps.image(v, path);
+  else {
+    const content = await deps.file(v, path);
+    bytes = content === null ? null : imageBytes(content);
+  }
+  const img = imageBytesResponse(bytes, path);
   img.headers.set("X-Content-Type-Options", "nosniff");
   return img;
 }
@@ -367,13 +406,9 @@ async function serveFiles(v: RecordVersion, request: Request, deps: ServeDeps, o
     status = 404;
     if (!file) return page(404, "Page not found", "This page doesn't exist.");
   }
+  if (isImageTitle(file)) return imageOf(v, file, deps);
   const content = await deps.file(v, file);
   if (content === null) return page(404, "Page not found", "This page doesn't exist.");
-  if (isImageTitle(file)) {
-    const img = imageResponse(content, file);
-    img.headers.set("X-Content-Type-Options", "nosniff");
-    return img;
-  }
   return new Response(request.method === "HEAD" ? null : content, {
     status,
     headers: {
@@ -463,6 +498,8 @@ export async function serveRecord(rec: AppRecord, request: Request, deps: ServeD
   try {
     return { response: await runCaptured(() => deps.run(request), request, lines), kind: "worker", lines };
   } catch (e) {
+    // OpenPolsia couldn't start the app (the caller answers that): not the app's error
+    if (e instanceof NotTheApp) throw e;
     return {
       response: page(500, "This app ran into an error", "Something went wrong in this app. Please try again later."),
       error: String((e as Error)?.stack || (e as Error)?.message || e),

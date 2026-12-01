@@ -237,7 +237,9 @@ export class CompanyStripe {
   /** Modes whose Connect webhook endpoint was checked by this instance */
   private webhookReady = new Set<StripeMode>();
 
-  constructor(private o: { sql: any; env: Env; companyId: () => Promise<string> }) {}
+  /** onChange: a key or signing secret was added or removed (an app's
+   *  sandbox id and the edge's record depend on it, see apps.ts). */
+  constructor(private o: { sql: any; env: Env; companyId: () => Promise<string>; onChange?: () => void }) {}
 
   /** Payments can work here (OpenPolsia's test key and D1 are set). */
   available(): boolean {
@@ -321,6 +323,7 @@ export class CompanyStripe {
         await seal(secret, companyId, `stripe:${holder}:whsec`, newWebhookSecret()),
         holder
       );
+      this.o.onChange?.();
       return;
     }
     const account = mode === "test" ? await ensureTestAccount(this.o.env, companyId) : await getAccount(this.o.env.DB, companyId, "live");
@@ -343,6 +346,7 @@ export class CompanyStripe {
         whsecEnc,
         new Date().toISOString()
       );
+      this.o.onChange?.();
     } catch (e) {
       // Not kept here: the key must not work either
       await revokeKeys(this.o.env.DB, companyId, { id });
@@ -434,6 +438,7 @@ export class CompanyStripe {
         this.o.sql.exec("DELETE FROM stripe_local_key WHERE holder = ?", holder);
       } catch {}
     }
+    if (holders.length) this.o.onChange?.();
   }
 
   /** A deleted app: its keys and the kinds of live requests allowed for it. */

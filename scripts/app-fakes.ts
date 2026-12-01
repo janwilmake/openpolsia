@@ -257,7 +257,7 @@ export function edgeControlOf(apps: CompanyApps): EdgeControl {
 
 /** A company with apps: its DO storage, documents, a paid plan, the fake
  *  loader and facets. `onHits`: what the edge reports for analytics. */
-export function fakeCompany(opts: { paid?: boolean; onHits?: (hits: unknown[]) => void } = {}) {
+export function fakeCompany(opts: { paid?: boolean; onHits?: (hits: unknown[]) => void; companyId?: string } = {}) {
   const db = new DatabaseSync(":memory:");
   const sql = sqlShim(db);
   db.exec("CREATE TABLE document (id TEXT PRIMARY KEY, title TEXT NOT NULL, content TEXT NOT NULL, created_at TEXT NOT NULL)");
@@ -273,7 +273,7 @@ export function fakeCompany(opts: { paid?: boolean; onHits?: (hits: unknown[]) =
     sql,
     state,
     env: workerEnv,
-    companyId: async () => "c1",
+    companyId: async () => opts.companyId || "c1",
     isPaid: async () => opts.paid !== false,
     onHits: opts.onHits
   });

@@ -105,7 +105,8 @@ import {
   type RecordVersion,
   type CapturedLog,
   type AppTarget,
-  type EdgeReport
+  type EdgeReport,
+  recordStamp
 } from "./app-serve";
 import {
   RUNTIME_VERSION,
@@ -831,6 +832,8 @@ function cronLogs(app: string, env: AppEnv, logs: CapturedLog[]): { logs?: strin
 }
 
 const SIGNUP_CACHE_MS = 60_000;
+/** A kept record (CompanyApps.record) is built again after this at the latest */
+const RECORD_REBUILD_MS = 60_000;
 /** Log lines taken per app environment from one edge report */
 const EDGE_REPORT_LINES = 1000;
 const EDGE_LOG_LEVELS = new Set(["debug", "log", "info", "warn", "error", "exception", "request"]);
@@ -862,7 +865,7 @@ export class CompanyApps {
   readonly stripe: CompanyStripe;
 
   constructor(private o: AppsHostOptions) {
-    this.stripe = new CompanyStripe({ sql: o.sql, env: o.env, companyId: o.companyId });
+    this.stripe = new CompanyStripe({ sql: o.sql, env: o.env, companyId: o.companyId, onChange: () => this.recordsChanged() });
   }
 
   /** Masks the company's secret values (all of them, in their usual
@@ -1405,7 +1408,7 @@ Current apps:${lines ? "\n" + lines : " (none yet: the website appears here afte
     }
     this.restartFacet(name, "preview");
     this.prune(name);
-    this.o.onChange?.();
+    this.changed();
     // No longer asks for "stripe": its preview key stops working
     await this.syncStripeKeys(name);
     // Payments: the preview's test key (and account, webhook) now, so a
@@ -1470,7 +1473,7 @@ Current apps:${lines ? "\n" + lines : " (none yet: the website appears here afte
     this.invalidateSignups(name);
     this.syncCrons(name);
     this.syncStripeKeysLater(name);
-    this.o.onChange?.();
+    this.changed();
     return now;
   }
 
@@ -1535,7 +1538,7 @@ Current apps:${lines ? "\n" + lines : " (none yet: the website appears here afte
     this.invalidateSignups(name);
     this.syncCrons(name);
     this.syncStripeKeysLater(name);
-    this.o.onChange?.();
+    this.changed();
     return {
       name,
       liveUrl: appUrl(name, slug, "production"),
@@ -1564,7 +1567,7 @@ Current apps:${lines ? "\n" + lines : " (none yet: the website appears here afte
       { allowAction: true }
     );
     if ("error" in out) return out;
-    this.o.onChange?.();
+    this.changed();
     return { cardId: out.card.id, note: "The founder decides in their \"Needs you\" inbox. The app stays until they approve." };
   }
 
@@ -1580,7 +1583,7 @@ Current apps:${lines ? "\n" + lines : " (none yet: the website appears here afte
       console.error("apps: onAppDeleted failed", String(e).slice(0, 200));
     }
     this.closeCards(this.waitingCards(name), "The app was deleted.");
-    this.o.onChange?.();
+    this.changed();
     return { result: `Deleted ${name}.` };
   }
 
@@ -1595,6 +1598,7 @@ Current apps:${lines ? "\n" + lines : " (none yet: the website appears here afte
   }
 
   private removeApp(name: string) {
+    this.recordsChanged();
     const a = this.app(name);
     for (const env of ["preview", "production"] as const) {
       try {
@@ -1650,7 +1654,7 @@ Current apps:${lines ? "\n" + lines : " (none yet: the website appears here afte
     }
     // Turned off: its payment keys stop working (made again once it is on)
     this.syncStripeKeysLater(name);
-    this.o.onChange?.();
+    this.changed();
     return { name, disabled };
   }
 
@@ -1693,6 +1697,7 @@ Current apps:${lines ? "\n" + lines : " (none yet: the website appears here afte
 
   /** Company deleted: drop every app database and all app data. */
   destroyAll() {
+    this.recordsChanged();
     const names = ([...this.sql.exec("SELECT name FROM app")] as any[]).map((r) => r.name as string);
     for (const n of names) this.removeApp(n);
     this.sql.exec("DELETE FROM app_file");
@@ -1791,31 +1796,55 @@ Current apps:${lines ? "\n" + lines : " (none yet: the website appears here afte
     return { compatibilityDate: APP_COMPAT_DATE, mainModule: WRAPPER_MODULE, modules, env: { ...secretEnv, ...paymentEnv } };
   }
 
+  /** Built records per app environment, with what they were built from
+   *  (recordGen, plan, limit): the edge's check every 2 s is answered from
+   *  here without SQL beyond today's count, and never calls Stripe. */
+  private recordCache = new Map<string, { key: string; rec: AppRecord; at: number }>();
+  private recordGen = 0;
+  /** Payment keys being made in the background (record never waits) */
+  private paymentsPending = new Set<string>();
+
+  /** Something a record holds changed: a deploy, promote, rollback, turn
+   *  off or on, a deleted app, a secret, a payment key (CompanyStripe's
+   *  onChange). Every record is built again on its next check. (The plan
+   *  and today's limit are part of the cache key.) */
+  recordsChanged() {
+    this.recordGen++;
+    this.recordCache.clear();
+  }
+
+  /** onChange for the dashboard, and the records are built again. */
+  private changed() {
+    this.recordsChanged();
+    this.o.onChange?.();
+  }
+
   /** What serving one app environment needs (app-serve.ts): on or off, the
    *  preview token, the plan, today's limit, the version with its files and
-   *  sandbox id, and a stamp over all of it. The edge keeps it for a few
-   *  seconds and then asks again with the stamp (edgeRecord); this DO
-   *  builds one for each request it serves itself. */
+   *  sandbox id, and a stamp (SHA-256) over all of it. Kept until something
+   *  in it changes (recordsChanged, the plan, the limit); the edge asks
+   *  with its stamp every few seconds (edgeRecord), this DO uses it for
+   *  each request it serves itself. */
   async record(name: string, env: AppEnv): Promise<AppRecord> {
     const tier = await this.tier();
     const companyId = await this.o.companyId();
-    const valid = validAppName(name);
-    // Payments: the key is made on first use (stripe-apps.ts; a failure
-    // leaves it out and is tried again a minute later, and the sandbox id
-    // changes once it is there)
-    const first = valid ? this.app(name) : undefined;
-    const fv = first && !first.disabled_at && tier === "paid" ? this.version(env === "preview" ? first.preview_version : first.production_version) : undefined;
-    const payments = fv && fv.kind === "worker" && !fv.has_app_class ? this.stripeOf(fv) : null;
-    if (payments) await this.stripe.ensureApp(name, env, payments);
-    // Synchronous from here: one consistent view of the app
-    const a = valid ? this.app(name) : undefined;
     let used = 0;
     try {
       used = dailyCount(this.sql, "app_request");
     } catch {
       // No counts table (it comes with the company DO): nothing counted
     }
-    const base = { app: name, env, main: name === MAIN_APP, tier, overLimit: used >= APP_DAILY_REQUESTS[tier] };
+    const overLimit = used >= APP_DAILY_REQUESTS[tier];
+    const key = `${this.recordGen}|${tier}|${overLimit}|${companyId}`;
+    const ck = name + "\u0001" + env;
+    const hit = this.recordCache.get(ck);
+    // Rebuilt at least every RECORD_REBUILD_MS anyway: a change that
+    // forgot to call recordsChanged can't stay unseen for long
+    if (hit && hit.key === key && Date.now() - hit.at < RECORD_REBUILD_MS) return hit.rec;
+    const gen = this.recordGen;
+    // Synchronous from here to the stamp: one consistent view of the app
+    const a = validAppName(name) ? this.app(name) : undefined;
+    const base = { app: name, env, main: name === MAIN_APP, tier, overLimit };
     let rec: Omit<AppRecord, "stamp">;
     if (!a) rec = { ...base, found: false, disabled: false, previewToken: null, version: null };
     else {
@@ -1825,6 +1854,10 @@ Current apps:${lines ? "\n" + lines : " (none yet: the website appears here afte
         const meta = this.metaOf(v);
         const database = v.kind === "worker" && !!v.has_app_class;
         const stateless = v.kind === "worker" && !database && tier === "paid" && !a.disabled_at;
+        // Payments: the key is made on first use, in the background
+        // (stripe-apps.ts); once it is there the sandbox id changes
+        const payments = stateless ? this.stripeOf(v) : null;
+        if (payments) this.ensurePaymentsLater(name, env, payments);
         version = {
           id: v.id,
           filesId: v.source_version || v.id,
@@ -1838,7 +1871,24 @@ Current apps:${lines ? "\n" + lines : " (none yet: the website appears here afte
       }
       rec = { ...base, found: true, disabled: !!a.disabled_at, previewToken: a.preview_token, version };
     }
-    return { ...rec, stamp: syncHash([JSON.stringify(rec)]) };
+    const out = { ...rec, stamp: await recordStamp(rec) };
+    if (this.recordGen === gen) this.recordCache.set(ck, { key, rec: out, at: Date.now() });
+    return out;
+  }
+
+  /** Make an app environment's payment key if it has none (Stripe), without
+   *  waiting for it; a new key changes the records (CompanyStripe onChange). */
+  private ensurePaymentsLater(name: string, env: AppEnv, settings: StripeAppSettings) {
+    const k = name + ":" + env;
+    if (this.paymentsPending.has(k)) return;
+    this.paymentsPending.add(k);
+    const p = this.stripe
+      .ensureApp(name, env, settings)
+      .catch((e) => console.error("apps: payment key not made", String(e).slice(0, 200)))
+      .finally(() => this.paymentsPending.delete(k));
+    try {
+      this.o.state.waitUntil?.(p);
+    } catch {}
   }
 
   /** The edge's record of an app environment, or "unchanged" when it still
@@ -2407,7 +2457,7 @@ Current apps:${lines ? "\n" + lines : " (none yet: the website appears here afte
     const timedOut = new Promise<null>((resolve) => (timer = setTimeout(() => resolve(null), this.scriptTimeoutMs)));
     const done = await Promise.race([settled, timedOut]);
     clearTimeout(timer);
-    this.o.onChange?.();
+    this.changed();
     if (!done) {
       // Stop it: the facet is aborted, so its transaction rolls back (while
       // it ran, the app's other requests waited)
@@ -2490,7 +2540,7 @@ Current apps:${lines ? "\n" + lines : " (none yet: the website appears here afte
       { allowAction: true }
     );
     if ("error" in out) return out;
-    this.o.onChange?.();
+    this.changed();
     return {
       error: "Running without a restore point needs the founder's OK: a card asks them now. Tell them what the script changes and why; once they approve, run it again with withoutUndo: true.",
       cardId: out.card.id,
@@ -2524,7 +2574,7 @@ Current apps:${lines ? "\n" + lines : " (none yet: the website appears here afte
       { at: Date.now(), level: ok ? "info" : "error", text: `Script ${path} ${ok ? `ran: ${rowsChanged} row${rowsChanged === 1 ? "" : "s"} changed` : "failed and was rolled back"} (${ms}ms, run ${id.slice(0, 8)})` }
     ]);
     if (ok) this.invalidateSignups(app);
-    this.o.onChange?.();
+    this.changed();
     const out: Record<string, unknown> = { ok, rowsChanged };
     if (ok && Number.isFinite(Number(data.statements))) out.statements = Number(data.statements);
     if (ok && Array.isArray(data.rows)) {
@@ -2652,7 +2702,7 @@ Current apps:${lines ? "\n" + lines : " (none yet: the website appears here afte
       { allowAction: true }
     );
     if ("error" in out) return out;
-    this.o.onChange?.();
+    this.changed();
     return { cardId: out.card.id, note: "The founder decides in their \"Needs you\" inbox; nothing changes until they approve. Tell them why you propose it." };
   }
 
@@ -2706,7 +2756,7 @@ Current apps:${lines ? "\n" + lines : " (none yet: the website appears here afte
     this.stopFacet(a, "production");
     this.invalidateSignups(a.name);
     await this.recordLogs(a.name, "production", [{ at: Date.now(), level: "info", text: `Database put back to before ${run.path} ran (run ${run.id.slice(0, 8)}), approved by the founder` }]);
-    this.o.onChange?.();
+    this.changed();
     const r = data.restored || {};
     return { result: `Put back to before ${run.path} ran (${run.started_at.slice(0, 16).replace("T", " ")} UTC): ${Number(r.tables) || 0} tables, ${Number(r.rows) || 0} rows.` };
   }
@@ -2862,7 +2912,7 @@ Current apps:${lines ? "\n" + lines : " (none yet: the website appears here afte
     }
     if (!ok) {
       this.pauseCrons("plan", now);
-      this.o.onChange?.();
+      this.changed();
       return "ok";
     }
     // Each to its next time, unless something changed it meanwhile (then
@@ -2993,7 +3043,7 @@ Current apps:${lines ? "\n" + lines : " (none yet: the website appears here afte
       };
       if (holdUntil) holdUntil.then(release, release);
       else release();
-      this.o.onChange?.();
+      this.changed();
     }
   }
 

@@ -33,7 +33,7 @@ import { acquireAiSlot, releaseAiSlot, isRateLimitError, slotRetryDelayMs, RATE_
 import { DOC_LIST_COLUMNS } from "./images";
 import { RUNNABLE_TASK_SQL, recurrenceMs, setRoutinePaused } from "./routines";
 import { CompanyApps, ensureAppTables, validAppName, MAIN_APP, type ServedInfo } from "./apps";
-import type { AppEnv, AppRecord, EdgeReport, SandboxCode } from "./app-serve";
+import { missingRecord, type AppEnv, type AppRecord, type EdgeReport, type SandboxCode } from "./app-serve";
 import { alarmWithCrons, earlierAlarm } from "./app-crons";
 import { removeAppDomain } from "./domains";
 import { adminChatTurn, buildChatHistory, parseAdminChat, type AdminChatRequest } from "./admin-run";
@@ -175,26 +175,38 @@ export class CompanyDO extends DurableObject<Env> {
   // --- The edge's door (RPC from the worker, app-edge.ts): only the worker
   // calls these; the owner proxy forwards fetch requests, never RPC ---
 
+  /** Whether this DO has apps at all. A deleted company's DO is wiped
+   *  (/destroy): the edge's checks must not bring it back (ensureInit would
+   *  make its tables again), so without the app table nothing is served. */
+  private hasApps(): boolean {
+    return this.ctx.storage.sql.exec("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'app'").toArray().length > 0;
+  }
+
   /** The record of one app environment, or "unchanged" for this stamp. */
   async appEdgeRecord(app: string, env: AppEnv, known?: string): Promise<AppRecord | { unchanged: true; stamp: string }> {
+    if (!this.hasApps()) return missingRecord(String(app), env === "preview" ? "preview" : "production");
     await this.ensureInit();
     return this.apps.edgeRecord(String(app), env === "preview" ? "preview" : "production", typeof known === "string" ? known : undefined);
   }
 
   /** A worker version's code and env strings, for a cold load at the edge. */
   async appEdgeCode(app: string, env: AppEnv, versionId: string): Promise<SandboxCode> {
+    if (!this.hasApps()) throw new Error("This company has no apps.");
     await this.ensureInit();
     return this.apps.edgeCode(String(app), env === "preview" ? "preview" : "production", String(versionId));
   }
 
   /** One file of a version, for the edge's file cache. */
   async appEdgeFile(filesId: string, path: string): Promise<string | null> {
+    if (!this.hasApps()) return null;
     await this.ensureInit();
     return this.apps.edgeFile(String(filesId), String(path));
   }
 
   /** A batch of counts, log lines, errors and hits from the edge. */
   async appEdgeReport(report: EdgeReport): Promise<{ overLimit: boolean }> {
+    // A deleted company: what the edge counted for it is dropped
+    if (!this.hasApps()) return { overLimit: false };
     await this.ensureInit();
     return this.apps.edgeReport(report);
   }
@@ -785,6 +797,8 @@ export class CompanyDO extends DurableObject<Env> {
       // Only the name and the value; anything else is ignored
       const out = await saveSecret(sql, this.env.BETTER_AUTH_SECRET, companyId, { name: b.name, value: b.value });
       if ("error" in out) return Response.json(out, { status: 400 });
+      // Apps that get it start a new sandbox (their records change)
+      this.apps.recordsChanged();
       // The AI's "Add key" cards for this name are done, and the AI that
       // asked is woken (its task runs again, or a note for the chat)
       const woke = closeSecretRequests(sql, out.secret.name);
@@ -799,6 +813,7 @@ export class CompanyDO extends DurableObject<Env> {
     const secretDel = url.pathname.match(/^\/secrets\/([A-Z0-9_]{1,64})$/);
     if (secretDel && request.method === "DELETE") {
       const deleted = deleteSecret(sql, secretDel[1]);
+      this.apps.recordsChanged();
       return Response.json({ deleted, secrets: listSecrets(sql) });
     }
 

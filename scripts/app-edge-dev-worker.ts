@@ -41,7 +41,12 @@ export class EdgeDevDO extends DurableObject<Env> {
   appEdgeRecord(app: string, env: AppEnv, known?: string) {
     return this.apps.edgeRecord(app, env, known);
   }
+  private failCodeOnce = false;
   appEdgeCode(app: string, env: AppEnv, versionId: string) {
+    if (this.failCodeOnce) {
+      this.failCodeOnce = false;
+      throw new Error("code fetch failed (dev check)");
+    }
     return this.apps.edgeCode(app, env, versionId);
   }
   appEdgeFile(filesId: string, path: string) {
@@ -80,6 +85,14 @@ export class EdgeDevDO extends DurableObject<Env> {
       for (const name of ["site", "api", "notes"]) out[name] = (await this.apps.deploy({ name, goLive: true }, SLUG)).error || "ok";
       return Response.json(out);
     }
+    // A new version of api, and its next code fetch fails once
+    if (url.pathname === "/api-v2") {
+      const sql = this.ctx.storage.sql;
+      sql.exec("UPDATE document SET content = content || ? WHERE title = 'apps/api/index.js'", "\n// v2");
+      const out = await this.apps.deploy({ name: "api", goLive: true }, SLUG);
+      this.failCodeOnce = true;
+      return Response.json({ deployed: out.error || "ok" });
+    }
     if (url.pathname === "/reports") {
       this.apps.flushLogs();
       const logs = [...this.ctx.storage.sql.exec("SELECT app, env, level, text FROM app_log ORDER BY id")];
@@ -111,7 +124,16 @@ export default {
         apiBoom: await visit("api", "/boom"),
         apiFetch: await visit("api", "/fetch"),
         notes1: await visit("notes", "/"),
-        notes2: await visit("notes", "/")
+        notes2: await visit("notes", "/"),
+        // The Worker Loader keeps a callback that failed: the edge fetches
+        // the code first, so a failed fetch is one 503 and the next works
+        apiV2: await stub.fetch("https://do/api-v2").then((r) => r.json()),
+        apiAfterFailedFetch: await (async () => {
+          await new Promise((r) => setTimeout(r, 2100));
+          await visit("api", "/env");
+          await new Promise((r) => setTimeout(r, 300));
+          return [await visit("api", "/env"), await visit("api", "/env")];
+        })()
       };
       // Let the batch go (flushMs), then read what the DO kept
       await new Promise((r) => setTimeout(r, 600));

@@ -18,23 +18,34 @@
 // The record (CompanyApps.record in apps.ts; served by app-serve.ts) says
 // everything serving needs: is the app there, is it turned off, the preview
 // token, the plan, whether today's request limit is used up, and the version
-// with its file list and sandbox id. It carries a stamp, a hash over all of
-// it. Each isolate keeps a record for EDGE_LIMITS.freshMs (2 s) and then asks
-// the DO "still this stamp?": the answer is "unchanged" or the new record.
-// So a deploy, promote, rollback, turn-off, a replaced secret or payment key,
-// a plan change or a used-up limit reaches every visitor within about 2
-// seconds plus one round trip to the DO. Nothing has to be invalidated by
-// hand: whatever changes the record changes its stamp. Concurrent requests
-// share one check. When the DO can't be reached, a record up to
-// EDGE_LIMITS.staleMs old is used; older, the visitor gets a 503.
+// with its file list and sandbox id. It carries a stamp, a SHA-256 over all
+// of it. The DO keeps it built until something in it changes, so its answer
+// to a check is cheap. Each isolate:
+// - uses its record without asking for EDGE_LIMITS.freshMs (2 s);
+// - then answers with it while asking the DO "still this stamp?" in the
+//   background (stale-while-revalidate; one check per key at a time; the
+//   answer is "unchanged" or the new record);
+// - waits for the check only when its record is older than blockMs (10 s),
+//   at most rpcTimeoutMs (1.5 s); when the DO doesn't answer, a record up to
+//   staleMs (60 s) old is still used, and without one the visitor gets a 503.
+// So with steady traffic a deploy, promote, rollback, turn-off, a replaced
+// secret or payment key, a plan change or a used-up limit reaches visitors
+// within about 2 seconds plus a round trip; the first request after a quiet
+// spell of 2-10 s may still get the previous state once. Nothing is
+// invalidated by hand: whatever changes the record changes its stamp.
 //
 // The sandbox id includes the company, app, environment, content hash,
 // plan, runtime version and the dates of the app's secrets and payment key,
 // so a new id means new code or env, and the Worker Loader keeps each id's
-// sandbox loaded. The loader's callback (only on a cold load) asks the DO
-// for the code and the env strings (secrets decrypted there) and adds
-// env.FILES and the fetch gateway from this worker's ctx.exports: the same
-// env, limits and outbound rules as in the DO.
+// sandbox loaded. The code and env strings (secrets decrypted in the DO) are
+// fetched from the DO BEFORE LOADER.get (one fetch per id at a time, kept in
+// a byte-bounded cache): the loader caches a callback that failed, so the
+// callback only hands over code already here and never fails. When the
+// code can't be fetched, the visitor gets a 503 and the app gets no error.
+// env.FILES and the fetch gateway come from this worker's ctx.exports: the
+// same env, limits and outbound rules as in the DO. If a sandbox throws
+// outside the app's own code (a load that failed), the next request after
+// reloadAfterMs uses a fresh sandbox (the id with a suffix).
 //
 // Off the hot path: what a request counts (toward APP_DAILY_REQUESTS), the
 // app's log lines and request line, its errors and the analytics hit
@@ -68,8 +79,10 @@ import {
   type EdgeReport,
   type RecordVersion,
   type SandboxCode,
-  type ServeOutcome
+  type ServeOutcome,
+  NotTheApp
 } from "./app-serve";
+import { imageBytes } from "./images";
 import { hitFrom, visitorHash } from "./analytics";
 
 /** The company DO as the edge uses it: RPC methods of CompanyDO
@@ -82,18 +95,28 @@ export interface EdgeControl {
 }
 
 export const EDGE_LIMITS = {
-  /** A record is used this long without asking the DO */
+  /** A record is used this long without asking the DO ... */
   freshMs: 2_000,
-  /** When the DO can't be asked, a record this old at most is still used */
+  /** ... then while the DO is asked in the background, up to this age ... */
+  blockMs: 10_000,
+  /** ... then requests wait for the DO's answer, at most this long */
+  rpcTimeoutMs: 1_500,
+  /** When the DO doesn't answer, a record this old at most is still used */
   staleMs: 60_000,
+  /** Fetching an app's code from the DO, at most this long */
+  codeTimeoutMs: 5_000,
+  /** A sandbox that threw outside the app's code is replaced, at most this often */
+  reloadAfterMs: 30_000,
   /** Records kept per isolate (least recently used go first) */
   records: 2_000,
   /** Host name → company and app, kept this long (D1 isn't asked meanwhile) */
   hostMs: 10_000,
   hosts: 5_000,
-  /** Static file contents kept per isolate, and the largest one kept */
+  /** Static files (images decoded) and app code kept per isolate, in bytes,
+   *  and the largest file kept */
   fileCacheBytes: 24 * 1024 * 1024,
   fileMaxBytes: 2 * 1024 * 1024,
+  codeCacheBytes: 32 * 1024 * 1024,
   /** A company's batch is sent this long after its first item ... */
   flushMs: 5_000,
   /** ... or once it holds this many counted requests, log lines or hits */
@@ -109,6 +132,64 @@ export const EDGE_LIMITS = {
 type EdgeLimits = typeof EDGE_LIMITS;
 
 const SEP = "\u0001";
+
+/** Memory a string takes in V8 (one byte per character when all are
+ *  Latin-1, else two). */
+function stringBytes(s: string): number {
+  return /[^\u0000-\u00ff]/.test(s) ? s.length * 2 : s.length;
+}
+
+/** OpenPolsia couldn't serve the app right now (not the app's fault). */
+const unavailable = () => page(503, "Temporarily unavailable", "This app can't be reached right now. Please try again in a moment.");
+
+/** A promise that fails after ms (the timer is cleared either way). */
+function withTimeout<T>(p: Promise<T>, ms: number, what: string): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const late = new Promise<never>((_, reject) => (timer = setTimeout(() => reject(new Error(`${what}: no answer within ${ms} ms`)), ms)));
+  return Promise.race([p, late]).finally(() => clearTimeout(timer));
+}
+
+/** Least recently used values up to a number of bytes; loads are shared
+ *  (one per key at a time). */
+class ByteCache<V> {
+  private items = new Map<string, { value: V; bytes: number }>();
+  private loading = new Map<string, Promise<V>>();
+  private total = 0;
+  constructor(private maxBytes: number, private maxItemBytes: number, private size: (v: V) => number) {}
+  get(key: string): V | undefined {
+    const hit = this.items.get(key);
+    if (!hit) return undefined;
+    this.items.delete(key);
+    this.items.set(key, hit);
+    return hit.value;
+  }
+  async load(key: string, load: () => Promise<V>, keep: (v: V) => boolean = () => true): Promise<V> {
+    const hit = this.get(key);
+    if (hit !== undefined) return hit;
+    let p = this.loading.get(key);
+    if (!p) {
+      p = (async () => {
+        const value = await load();
+        const bytes = keep(value) ? this.size(value) : Infinity;
+        if (bytes <= this.maxItemBytes && !this.items.has(key)) {
+          this.items.set(key, { value, bytes });
+          this.total += bytes;
+          while (this.total > this.maxBytes && this.items.size) {
+            const [k, old] = this.items.entries().next().value!;
+            this.items.delete(k);
+            this.total -= old.bytes;
+          }
+        }
+        return value;
+      })().finally(() => this.loading.delete(key));
+      this.loading.set(key, p);
+    }
+    return p;
+  }
+  get bytes(): number {
+    return this.total;
+  }
+}
 
 interface Batch {
   requests: number;
@@ -150,9 +231,12 @@ export class AppEdge {
   readonly limits: EdgeLimits;
   private records = new Map<string, { rec: AppRecord; at: number }>();
   private loading = new Map<string, Promise<AppRecord>>();
-  private files = new Map<string, string>();
-  private fileLoading = new Map<string, Promise<string | null>>();
-  private fileBytes = 0;
+  /** Static files: text content, images decoded ("img" keys) */
+  private files: ByteCache<string | Uint8Array<ArrayBuffer> | null>;
+  /** Sandbox code and env strings per sandbox id */
+  private codes: ByteCache<SandboxCode>;
+  /** Sandbox ids whose sandbox threw outside the app: a suffix and when */
+  private reloads = new Map<string, { n: number; at: number }>();
   private hosts = new Map<string, { target: AppTarget; at: number }>();
   private batches = new Map<string, Batch>();
   private lastFlush = new Map<string, number>();
@@ -160,6 +244,9 @@ export class AppEdge {
 
   constructor(private o: { now?: () => number; control?: (env: Env, companyId: string) => EdgeControl; limits?: Partial<EdgeLimits> } = {}) {
     this.limits = { ...EDGE_LIMITS, ...o.limits };
+    const L = this.limits;
+    this.files = new ByteCache(L.fileCacheBytes, L.fileMaxBytes, (v) => (v === null ? 0 : typeof v === "string" ? stringBytes(v) : v.byteLength));
+    this.codes = new ByteCache(L.codeCacheBytes, L.codeCacheBytes / 4, (c) => stringBytes(JSON.stringify(c)));
   }
 
   private now(): number {
@@ -189,29 +276,25 @@ export class AppEdge {
     return t;
   }
 
-  /** The record of one app environment: from memory while fresh, else
-   *  checked with the DO by its stamp (one check per key at a time). */
-  async record(control: EdgeControl, companyId: string, app: string, env: AppEnv): Promise<AppRecord> {
+  /** The record of one app environment (see the top of this file): fresh
+   *  from memory, then stale while the DO is asked in the background, and
+   *  only when it is older than blockMs (or missing) waited for, with a
+   *  timeout and the stale record as fallback. */
+  async record(control: EdgeControl, companyId: string, app: string, env: AppEnv, waitUntil?: (p: Promise<unknown>) => void): Promise<AppRecord> {
     const key = companyId + SEP + app + SEP + env;
     const hit = this.records.get(key);
-    const now = this.now();
-    if (hit && now - hit.at < this.limits.freshMs) return hit.rec;
-    let p = this.loading.get(key);
-    if (!p) {
-      p = (async () => {
-        const got = await control.appEdgeRecord(app, env, hit?.rec.stamp);
-        const rec = (got as { unchanged?: boolean }).unchanged && hit ? hit.rec : (got as AppRecord);
-        this.records.delete(key);
-        this.records.set(key, { rec, at: this.now() });
-        while (this.records.size > this.limits.records) this.records.delete(this.records.keys().next().value!);
-        return rec;
-      })().finally(() => this.loading.delete(key));
-      this.loading.set(key, p);
+    const age = hit ? this.now() - hit.at : Infinity;
+    if (hit && age < this.limits.freshMs) return hit.rec;
+    const check = this.check(control, key, app, env, hit);
+    if (hit && age < this.limits.blockMs) {
+      const bg = check.catch((e) => console.error("app edge: record check failed", String(e).slice(0, 200)));
+      waitUntil?.(bg);
+      return hit.rec;
     }
     try {
-      return await p;
+      return await check;
     } catch (e) {
-      if (hit && now - hit.at < this.limits.staleMs) {
+      if (hit && age < this.limits.staleMs) {
         console.error("app edge: record check failed, using the last one", String(e).slice(0, 200));
         return hit.rec;
       }
@@ -219,49 +302,73 @@ export class AppEdge {
     }
   }
 
-  /** One file of a version (immutable per filesId), from memory or the DO. */
-  private async file(control: EdgeControl, companyId: string, v: RecordVersion, path: string): Promise<string | null> {
-    const key = companyId + SEP + v.filesId + SEP + path;
-    const hit = this.files.get(key);
-    if (hit !== undefined) {
-      this.files.delete(key);
-      this.files.set(key, hit);
-      return hit;
-    }
-    let p = this.fileLoading.get(key);
+  /** Ask the DO about one record (one question per key at a time). */
+  private check(control: EdgeControl, key: string, app: string, env: AppEnv, hit: { rec: AppRecord } | undefined): Promise<AppRecord> {
+    let p = this.loading.get(key);
     if (!p) {
-      p = (async () => {
-        const content = await control.appEdgeFile(v.filesId, path);
-        if (typeof content === "string" && content.length <= this.limits.fileMaxBytes && !this.files.has(key)) {
-          this.files.set(key, content);
-          this.fileBytes += content.length;
-          while (this.fileBytes > this.limits.fileCacheBytes && this.files.size) {
-            const [k, c] = this.files.entries().next().value!;
-            this.files.delete(k);
-            this.fileBytes -= c.length;
-          }
-        }
-        return typeof content === "string" ? content : null;
-      })().finally(() => this.fileLoading.delete(key));
-      this.fileLoading.set(key, p);
+      p = withTimeout(control.appEdgeRecord(app, env, hit?.rec.stamp), this.limits.rpcTimeoutMs, "record check")
+        .then((got) => {
+          const rec = (got as { unchanged?: boolean }).unchanged && hit ? hit.rec : (got as AppRecord);
+          this.records.delete(key);
+          this.records.set(key, { rec, at: this.now() });
+          while (this.records.size > this.limits.records) this.records.delete(this.records.keys().next().value!);
+          return rec;
+        })
+        .finally(() => this.loading.delete(key));
+      this.loading.set(key, p);
     }
     return p;
   }
 
-  /** The version's sandbox (Worker Loader) answers. The callback runs only
-   *  on a cold load: the code from the DO, the bindings from this worker. */
-  private run(env: Env, ctx: ExecutionContext, control: EdgeControl, target: AppTarget, rec: AppRecord, request: Request): Promise<Response> {
+  /** One file of a version (immutable per filesId), from memory or the DO. */
+  private async file(control: EdgeControl, companyId: string, v: RecordVersion, path: string): Promise<string | null> {
+    const got = await this.files.load(companyId + SEP + v.filesId + SEP + path, async () => {
+      const c = await control.appEdgeFile(v.filesId, path);
+      return typeof c === "string" ? c : null;
+    });
+    return typeof got === "string" ? got : null;
+  }
+
+  /** An image file's bytes, decoded once and kept (not its base64 text). */
+  private async image(control: EdgeControl, companyId: string, v: RecordVersion, path: string): Promise<Uint8Array<ArrayBuffer> | null> {
+    const got = await this.files.load("img" + SEP + companyId + SEP + v.filesId + SEP + path, async () => {
+      const c = await control.appEdgeFile(v.filesId, path);
+      return typeof c === "string" ? imageBytes(c) : null;
+    });
+    return got instanceof Uint8Array ? got : null;
+  }
+
+  /** The version's sandbox (Worker Loader) answers. Its code is in hand
+   *  before LOADER.get, so the callback can't fail (see the top). */
+  private async run(env: Env, ctx: ExecutionContext, control: EdgeControl, target: AppTarget, rec: AppRecord, request: Request): Promise<Response> {
     const v = rec.version;
-    if (!v?.loaderId) throw new Error("This app can't run at the edge.");
-    if (!env.LOADER) throw new Error("Worker apps aren't available here (no LOADER binding).");
+    if (!v?.loaderId) throw new NotTheApp("This app can't run at the edge.");
+    if (!env.LOADER) throw new NotTheApp("Worker apps aren't available here (no LOADER binding).");
     const { companyId, app } = target;
     const appEnv = target.env;
-    const tier = rec.tier;
-    const worker = env.LOADER.get(v.loaderId, async () => {
-      const code = await control.appEdgeCode(app, appEnv, v.id);
-      return withBindings(code, sandboxBindings((ctx as any).exports, !!env.FILES, { companyId, app, env: appEnv, tier }));
-    });
-    return worker.getEntrypoint(null, { limits: { ...APP_LIMITS } }).fetch(request);
+    const base = v.loaderId;
+    let code: SandboxCode;
+    try {
+      code = await this.codes.load(base, () => withTimeout(control.appEdgeCode(app, appEnv, v.id), this.limits.codeTimeoutMs, "app code"));
+    } catch (e) {
+      throw new NotTheApp(`The app's code couldn't be fetched: ${String((e as Error)?.message || e).slice(0, 200)}`);
+    }
+    const reload = this.reloads.get(base);
+    const id = reload ? `${base}:reload${reload.n}` : base;
+    const worker = env.LOADER.get(id, () => withBindings(code, sandboxBindings((ctx as any).exports, !!env.FILES, { companyId, app, env: appEnv, tier: rec.tier })));
+    try {
+      return await worker.getEntrypoint(null, { limits: { ...APP_LIMITS } }).fetch(request);
+    } catch (e) {
+      // Thrown outside the app's own code (the wrapper reports the app's
+      // exceptions as a response): maybe a load that failed, which the
+      // loader would keep for this id. Next time a fresh sandbox, at most
+      // once per reloadAfterMs.
+      if (!reload || this.now() - reload.at >= this.limits.reloadAfterMs) {
+        this.reloads.set(base, { n: (reload?.n || 0) + 1, at: this.now() });
+        if (this.reloads.size > this.limits.records) this.reloads.delete(this.reloads.keys().next().value!);
+      }
+      throw e;
+    }
   }
 
   /** A visit to a company app (worker.ts, after the host was resolved). */
@@ -269,10 +376,10 @@ export class AppEdge {
     const control = this.control(env, target.companyId);
     let rec: AppRecord;
     try {
-      rec = await this.record(control, target.companyId, target.app, target.env);
+      rec = await this.record(control, target.companyId, target.app, target.env, (p) => ctx.waitUntil(p));
     } catch (e) {
       console.error("app edge: no record", target.companyId, target.app, String(e).slice(0, 200));
-      return page(503, "Temporarily unavailable", "This app can't be reached right now. Please try again in a moment.");
+      return unavailable();
     }
     const url = new URL(request.url);
     const gate = visitGate(rec, { url, method: request.method, via: target.via, token: target.token });
@@ -285,12 +392,14 @@ export class AppEdge {
     try {
       out = await serveRecord(rec, appRequest, {
         file: (v, path) => this.file(control, target.companyId, v, path),
+        image: (v, path) => this.image(control, target.companyId, v, path),
         run: (req) => this.run(env, ctx, control, target, rec, req)
       });
     } catch (e) {
-      // A file couldn't be read from the DO: OpenPolsia's failure, not the app's
-      console.error("app edge: file not read", target.companyId, target.app, String(e).slice(0, 200));
-      return page(503, "Temporarily unavailable", "This app can't be reached right now. Please try again in a moment.");
+      // A file or the app's code couldn't be read from the DO: OpenPolsia's
+      // failure, not the app's (no lastError, no failure metric)
+      console.error("app edge: not served", target.companyId, target.app, String(e).slice(0, 200));
+      return unavailable();
     }
     const response = adjustHeaders(out.response, target.env === "preview" ? { "X-Robots-Tag": "noindex, nofollow" } : {});
     const country = String((request as any).cf?.country || "");
