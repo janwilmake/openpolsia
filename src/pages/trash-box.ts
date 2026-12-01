@@ -1,6 +1,6 @@
 // The trash on the dashboard (see trash.ts): what the AI deleted, for 7
-// days, each with Restore and "Delete now"; and in the chat, a deletion as
-// one line, "Deleted app shop · Undo" (any tool result with `trashed`).
+// days, each with Restore and "Delete now"; and the Undo of the chat's
+// "Deleted app shop · Undo" line (the line itself: chat-items.ts).
 // trashBoxHTML renders on the server; TRASH_SCRIPT holds the same renderer
 // for the browser plus the handlers. Keep the two in sync.
 
@@ -34,13 +34,7 @@ export function trashBoxHTML(items: TrashItem[] | undefined): string {
 export const TRASH_CSS = `
     #trash-box { padding-bottom: 24px; }
     .trash-note { margin-bottom: 4px; }
-    .chat-trash { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; font-size: 13px; color: #555; margin: 4px 0; }
-    .chat-trash button { border: none; background: none; padding: 0; color: #2980b9; cursor: pointer; font: inherit; text-decoration: underline; }
-    .chat-trash .chat-trash-error { color: #c0392b; }
-    @media (prefers-color-scheme: dark) {
-      .chat-trash { color: #aaa; }
-      .chat-trash button { color: #6cb4f0; }
-    }`;
+`;
 
 // Browser code (ES5, no template literals). Uses COMPANY_ID,
 // refreshDashboard() and cardEsc() from the dashboard and "Needs you" scripts.
@@ -80,19 +74,8 @@ export const TRASH_SCRIPT = String.raw`
       if (!confirm('Delete this for good now? This can\'t be undone.')) return;
       trashSend(btn, 'DELETE', '', function(err) { trashItemError(btn, err); });
     }
-    // The chat: a deletion is one line with Undo. Returns { only: true } for
-    // a delete tool's call and result (shown instead of them), else the
-    // lines to put before the usual block (bash: files it deleted).
-    var TRASH_TOOLS = { deleteApp: 1, deleteRepo: 1, deleteDocuments: 1 };
-    function chatTrash(m, parsed) {
-      var r = (parsed && parsed.result) || {};
-      var items = m.type === 'tool_result' && r && Array.isArray(r.trashed) ? r.trashed : [];
-      var html = items.map(function(t) {
-        return '<div class="chat-trash"><span>' + cardEsc(t.line) + '</span><span>·</span><button type="button" data-trash-id="' + cardEsc(t.id) + '" onclick="chatUndo(this)">Undo</button></div>';
-      }).join('');
-      if (parsed && TRASH_TOOLS[parsed.tool] && (m.type === 'tool_call' || items.length)) return { only: true, html: html };
-      return { only: false, html: html };
-    }
+    // Undo on the chat's line (chatTrashLines, chat-items.ts): it stays
+    // "Restored ..." when the chat paints again
     function chatUndo(btn) {
       trashSend(btn, 'POST', '/restore', function(err, j) {
         var line = btn.parentNode;
@@ -103,7 +86,9 @@ export const TRASH_SCRIPT = String.raw`
           line.appendChild(e);
           return;
         }
-        line.innerHTML = '<span>' + cardEsc('Restored ' + (j.restored || '')) + '</span>';
+        var text = 'Restored ' + (j.restored || '');
+        if (typeof CHAT_UNDONE === 'object') CHAT_UNDONE[btn.getAttribute('data-trash-id')] = text;
+        line.innerHTML = '<span>' + cardEsc(line.firstChild ? line.firstChild.textContent : '') + '</span><span>·</span><span>' + cardEsc(text) + '</span>';
       });
     }
 `;
