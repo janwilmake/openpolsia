@@ -18,6 +18,7 @@ import { APP_OBJECT_LIMITS, MAIN_CLASS, MAIN_OBJECT, adjustHeaders, type HostSpe
 import { wrapperSource, WRAPPER_MODULE, OP_HEADER, SCHEDULED_OP, exportedClasses } from "../src/app-runtime";
 import { readAppLogs } from "../src/app-logs";
 import { copyDatabase, foreignKeyOrder } from "../src/app-db-move";
+import { unmovedDatabases } from "../src/apps";
 
 let passed = 0;
 let failed = 0;
@@ -1160,6 +1161,34 @@ await test("pendingMoves: the app environments whose database is still in the co
     } finally {
       other.c.cleanup();
     }
+  } finally {
+    t.c.cleanup();
+  }
+});
+
+await test("unmovedDatabases: also an environment whose current version has no class App (a rollback would reach it) and apps in the trash; not what is on its AppHost", async () => {
+  const t = await legacy();
+  try {
+    const list = () => (unmovedDatabases(t.c.sql) as any[]).map((u) => [u.app, u.env, u.currentHasClass, u.everHadClass, u.trashed]);
+    assert.deepEqual(list(), [["old", "preview", true, true, false]], "production is on its AppHost");
+    // A preview without class App: the move route doesn't see it, this does
+    t.c.write("apps/old/index.js", "export default { async fetch() { return new Response('plain'); } }");
+    assert.equal((await t.c.apps.deploy({ name: "old" }, "acme")).error, undefined);
+    assert.deepEqual(t.c.apps.pendingMoves(), []);
+    assert.deepEqual(list(), [["old", "preview", false, true, false]]);
+    // In the trash: still listed, with its trash id
+    const out = await t.c.apps.deleteApp("old", "acme");
+    assert.ok(out.trashId, JSON.stringify(out));
+    assert.deepEqual(list(), [["old", "preview", false, true, true]]);
+    assert.equal((unmovedDatabases(t.c.sql) as any[])[0].trashId, out.trashId);
+    // An app on its AppHost isn't listed; a DO without apps answers nothing
+    const other = await setup({ name: "objs" });
+    try {
+      assert.deepEqual(unmovedDatabases(other.c.sql), []);
+    } finally {
+      other.c.cleanup();
+    }
+    assert.deepEqual(unmovedDatabases({ exec: () => { throw new Error("no such table: app"); } }), []);
   } finally {
     t.c.cleanup();
   }
