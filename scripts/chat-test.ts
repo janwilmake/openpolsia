@@ -14,12 +14,23 @@
 //   turn's history has it as one message
 // - a task run (executeOperatorTask) stores its text parts and tool rows
 //   in the same order
+// - a turn that can't start leaves nothing running and answers with the
+//   error text (M2)
+// - one chat turn at a time (ChatTurnLock), and the history only has
+//   finished turns (L3)
+// - sizes: a 3 MB tool result is stored cut to 64 KB and marked; a write
+//   that fails is logged and the run goes on (L8)
+// - the chat list: newest page, older pages, rows after the cursor, tool
+//   rows cut in the list; one order across writers (M1, L9)
+// - support turns stored in order with call ids; the task log of the last
+//   run, paired by call id (L5, L6)
 // Runs with Node's SQLite standing in for D1 and the Durable Object's SQL,
 // and a mock language model (ai/test).
 import { DatabaseSync } from "node:sqlite";
 import { MockLanguageModelV3 } from "ai/test";
-import { runOperator, executeOperatorTask, type OperatorContext } from "../src/llm-operator";
-import { buildChatHistory } from "../src/admin-run";
+import { runOperator, executeOperatorTask, errorTurn, type OperatorContext } from "../src/llm-operator";
+import { chatAt, chatPage, chatRunWriter, ChatTurnLock, listRow, runningRuns, LIST_VALUE_MAX, STORED_MAX } from "../src/chat-log";
+import { buildChatHistory, storeAdminTurn, taskLog } from "../src/admin-run";
 import { CARD_TABLE_SQL } from "../src/cards";
 import { REPO_TABLE_SQL } from "../src/repos";
 import { SECRET_TABLE_SQL } from "../src/secrets";
@@ -80,7 +91,7 @@ function companySql() {
     CREATE TABLE document (id TEXT PRIMARY KEY, title TEXT NOT NULL, content TEXT NOT NULL, created_at TEXT NOT NULL);
     CREATE TABLE task (id TEXT PRIMARY KEY, title TEXT NOT NULL, description TEXT NOT NULL DEFAULT '', status TEXT NOT NULL DEFAULT 'todo', created_at TEXT NOT NULL,
       recurrence TEXT, next_run_at TEXT, setup INTEGER NOT NULL DEFAULT 0, routine TEXT, attempts INTEGER NOT NULL DEFAULT 0, paused INTEGER NOT NULL DEFAULT 0, source TEXT, scope TEXT);
-    CREATE TABLE chat_message (id TEXT PRIMARY KEY, role TEXT NOT NULL, type TEXT NOT NULL DEFAULT 'message', content TEXT NOT NULL, created_at TEXT NOT NULL, task_id TEXT, source TEXT);
+    CREATE TABLE chat_message (id TEXT PRIMARY KEY, role TEXT NOT NULL, type TEXT NOT NULL DEFAULT 'message', content TEXT NOT NULL, created_at TEXT NOT NULL, task_id TEXT, source TEXT, run_id TEXT);
     CREATE TABLE email (id TEXT PRIMARY KEY, subject TEXT NOT NULL, body TEXT NOT NULL, from_addr TEXT NOT NULL, to_addr TEXT NOT NULL, created_at TEXT NOT NULL, reply_to TEXT, needs_reply INTEGER NOT NULL DEFAULT 0, origin TEXT);
   `);
   db.exec(CARD_TABLE_SQL);
@@ -136,29 +147,33 @@ function streamModel(steps: Part[][]) {
 }
 
 /** A chat turn as the company DO starts it (chatTurn): the founder's
- *  message, the streaming placeholder, then runOperator. Returns the NDJSON
- *  events, the stored chat and the reply. */
-async function chatTurn(steps: Part[][]) {
+ *  message with the turn's run id, then runOperator (which stores its
+ *  placeholder). Returns the NDJSON events, the stored chat, the reply, and
+ *  what was there right after the turn started. `setup` runs first (e.g.
+ *  a big task); `sql` replaces the DO's SQL as the AI sees it. */
+async function chatTurn(steps: Part[][], o: { setup?: (co: ReturnType<typeof companySql>) => void; sql?: (s: any) => any; ctx?: Record<string, unknown> } = {}) {
   const co = companySql();
+  o.setup?.(co);
   const db = d1(mainDb());
-  const userAt = new Date(Date.now() - 1000).toISOString();
-  co.sql.exec("INSERT INTO chat_message (id, role, content, created_at) VALUES ('u1', 'user', 'How are my tasks?', ?)", userAt);
-  co.sql.exec("INSERT INTO chat_message (id, role, type, content, created_at) VALUES ('s1', 'assistant', 'streaming', '', ?)", new Date().toISOString());
+  co.sql.exec("INSERT INTO chat_message (id, role, content, run_id, created_at) VALUES ('u1', 'user', 'How are my tasks?', 'r1', ?)", chatAt(co.sql));
   let chatUpdates = 0;
   const ctx = {
-    sql: co.sql, db, companyId: "co1", companySlug: "acme", companyName: "Acme Kites", resendApiKey: "", anthropicApiKey: "",
+    sql: o.sql ? o.sql(co.sql) : co.sql, db, companyId: "co1", companySlug: "acme", companyName: "Acme Kites", resendApiKey: "", anthropicApiKey: "",
     subscriptionActive: true, paidSubscriber: true, taskCreditsRemaining: 50, toolScope: "admin_read",
     onDataChange: (t: string) => void (t === "chat" && chatUpdates++)
   } as unknown as OperatorContext;
-  const out = runOperator(ctx, [{ role: "user", content: "How are my tasks?" }], "s1", { model: streamModel(steps) });
+  // (getters kept as getters: one may throw when the AI's prompt is built)
+  if (o.ctx) Object.defineProperties(ctx, Object.getOwnPropertyDescriptors(o.ctx));
+  const out = runOperator(ctx, [{ role: "user", content: "How are my tasks?" }], { model: streamModel(steps), runId: "r1" });
+  const atStart = { running: runningRuns(co.sql), history: buildChatHistory(co.sql) };
   const body = await out.response.text();
   const reply = await out.reply;
   const events = body.split("\n").filter(Boolean).map((l) => JSON.parse(l));
-  const rows = co.db.prepare("SELECT id, role, type, content FROM chat_message WHERE task_id IS NULL ORDER BY created_at ASC, rowid ASC").all() as any[];
+  const rows = co.db.prepare("SELECT id, role, type, content, run_id FROM chat_message WHERE task_id IS NULL ORDER BY created_at ASC, rowid ASC").all() as any[];
   const shown = rows
     .filter((r) => r.type !== "streaming")
     .map((r) => (r.type === "message" ? `${r.role}: ${r.content}` : `${r.type} ${JSON.parse(r.content).tool} ${JSON.parse(r.content).callId ?? "-"}`));
-  return { events, rows, shown, reply, chatUpdates, co };
+  return { events, rows, shown, reply, chatUpdates, co, atStart };
 }
 
 async function main() {
@@ -248,6 +263,145 @@ async function main() {
       "no empty message when the turn starts with a tool call",
       t.shown
     );
+  }
+
+  console.log("one turn at a time, history from finished turns (L3)");
+  {
+    const t = await chatTurn([[{ text: "Done." }]]);
+    ok(eq(t.atStart.running, ["r1"]), "a running turn has its placeholder (its run is running)", t.atStart);
+    ok(t.atStart.history.length === 0, "a turn that still runs is left out of the history, its founder message included", t.atStart.history);
+    ok(eq(buildChatHistory(t.co.sql), [{ role: "user", content: "How are my tasks?" }, { role: "assistant", content: "Done." }]), "once it ended it is in the history");
+    ok(t.rows.every((r) => r.run_id === "r1"), "every row of the turn carries its run id", t.rows);
+    const lock = new ChatTurnLock();
+    const first = lock.tryTake();
+    ok(!!first && lock.busy && lock.tryTake() === null, "the chat lock: a second turn is turned away while one runs");
+    const t0 = Date.now();
+    ok((await lock.take(50)) === null && Date.now() - t0 >= 40, "an email turn waits, and gives up after its wait");
+    const waiting = lock.take(5000);
+    setTimeout(() => first!(), 30);
+    const second = await waiting;
+    ok(!!second && lock.busy, "a waiting turn starts once the running one ends");
+    second!();
+    second!();
+    ok(!lock.busy && !!lock.tryTake(), "letting go twice is harmless; then the chat is free");
+    const quick = new ChatTurnLock(30);
+    quick.tryTake();
+    await new Promise((r) => setTimeout(r, 60));
+    ok(!quick.busy, "a turn that never ends lets go after its maximum time");
+  }
+
+  console.log("a turn that can't start (M2)");
+  {
+    const t = await chatTurn([[{ text: "never" }]], {
+      ctx: {
+        get companyName(): string {
+          throw new Error("prompt failed");
+        }
+      }
+    });
+    ok(!t.rows.some((r) => r.type === "streaming"), "nothing is left running", t.rows);
+    ok(t.shown[t.shown.length - 1].startsWith("assistant: Sorry, something went wrong") && /something went wrong/i.test(t.reply), "the founder gets the error text as reply", t.shown);
+    ok(t.events.length === 1 && /something went wrong/i.test(t.events[0].v), "and the stream says so", t.events);
+    ok(t.rows.every((r) => r.run_id === "r1"), "the error reply belongs to the turn", t.rows);
+    const co = companySql();
+    const e = errorTurn(co.sql, "r9");
+    ok((await e.reply).startsWith("Sorry") && runningRuns(co.sql).length === 0 && (co.db.prepare("SELECT COUNT(*) AS n FROM chat_message WHERE run_id = 'r9' AND type = 'message'").get() as any).n === 1, "errorTurn: one finished reply, nothing running");
+  }
+
+  console.log("sizes and failed writes (L8)");
+  {
+    const big = "x".repeat(3 * 1024 * 1024);
+    const t = await chatTurn([[{ call: "c1", tool: "listTasks" }], [{ text: "That's a long one." }]], {
+      setup: (co) => co.sql.exec("INSERT INTO task (id, title, description, created_at) VALUES ('t1', 'Big', ?, '2026-11-30')", big)
+    });
+    const res = t.rows.find((r) => r.type === "tool_result");
+    const parsed = res ? JSON.parse(res.content) : null;
+    ok(res && res.content.length <= STORED_MAX + 1024 && parsed.result.truncated === true && parsed.result.length > 3e6 && parsed.callId === "c1", "a 3 MB tool result is stored cut to 64 KB, marked truncated", res && res.content.length);
+    const r = t.events.find((e) => e.t === "r");
+    ok(r && r.result.truncated === true && JSON.stringify(r).length < STORED_MAX + 1024, "the stream sends it cut the same way");
+    ok(t.reply === "That's a long one.", "the run goes on");
+    const list = listRow(res);
+    ok((list as any).cut === true && list.content.length < 2 * LIST_VALUE_MAX && JSON.parse(list.content).callId === "c1", "the chat list cuts it further; the row says so (the dashboard fetches it when opened)", list.content.length);
+  }
+  {
+    // A write that fails: logged, a short row instead, and the run goes on
+    let failedOnce = false;
+    const t = await chatTurn([[{ text: "Let me look." }, { call: "c1", tool: "listTasks" }], [{ text: "Nothing to do." }]], {
+      sql: (s) => ({
+        exec(q: string, ...args: any[]) {
+          if (!failedOnce && /INSERT INTO chat_message/.test(q) && args.includes("tool_result")) {
+            failedOnce = true;
+            throw new Error("SQLITE_TOOBIG");
+          }
+          return s.exec(q, ...args);
+        }
+      })
+    });
+    const res = t.rows.find((r) => r.type === "tool_result");
+    ok(failedOnce && res && JSON.parse(res.content).result.error && JSON.parse(res.content).callId === "c1", "a failed write: the call still gets a result row (saying it couldn't be stored)", t.rows);
+    ok(t.reply === "Let me look.\n\nNothing to do." && !t.rows.some((r) => r.type === "streaming"), "and the run finishes normally", t.reply);
+  }
+
+  console.log("the chat list (M1)");
+  {
+    const co = companySql();
+    for (let i = 0; i < 12; i++) co.sql.exec("INSERT INTO chat_message (id, role, content, created_at) VALUES (?, 'user', ?, ?)", "m" + i, "message " + i, chatAt(co.sql));
+    const first = chatPage(co.sql, { limit: 5 });
+    ok(eq(first.messages.map((r: any) => r.id), ["m7", "m8", "m9", "m10", "m11"]) && first.more && !first.running, "the newest page first, and whether there is more", first.messages.map((r: any) => r.id));
+    const older = chatPage(co.sql, { before: first.messages[0].created_at, limit: 5 });
+    ok(eq(older.messages.map((r: any) => r.id), ["m2", "m3", "m4", "m5", "m6"]) && older.more, "older rows before the first one shown");
+    co.sql.exec("INSERT INTO chat_message (id, role, content, created_at) VALUES ('m12', 'user', 'new', ?)", chatAt(co.sql));
+    const after = chatPage(co.sql, { after: first.last });
+    ok(eq(after.messages.map((r: any) => r.id), ["m12"]) && after.last > first.last, "after the cursor: only the new row", after.messages);
+    ok(chatPage(co.sql, { after: after.last }).messages.length === 0, "nothing new: nothing sent");
+    // A text part finished after the cursor shows up after it, though its placeholder was older
+    const log = chatRunWriter(co.sql, { runId: "rx" });
+    log.start();
+    const mid = chatPage(co.sql, { after: after.last });
+    ok(mid.running && eq(mid.runs, ["rx"]) && mid.messages.length === 0, "a running turn: running, its run, no rows yet");
+    log.textDelta("Hello");
+    log.finish();
+    const end = chatPage(co.sql, { after: mid.last });
+    ok(end.messages.length === 1 && end.messages[0].content === "Hello" && !end.running, "its finished text comes after the cursor", end);
+  }
+  {
+    // One order across writers: a task and a chat turn writing in the same millisecond
+    const co = companySql();
+    const a = chatRunWriter(co.sql, { runId: "a", taskId: "t1" });
+    const b = chatRunWriter(co.sql, { runId: "b" });
+    for (let i = 0; i < 20; i++) (i % 2 ? a : b).addText("x" + i);
+    const ats = (co.db.prepare("SELECT created_at FROM chat_message ORDER BY rowid").all() as any[]).map((r) => r.created_at);
+    ok(ats.every((v, i) => i === 0 || v > ats[i - 1]), "every row is after the one stored before it, whoever wrote it (L9)");
+  }
+
+  console.log("support turns and task logs (L5, L6)");
+  {
+    const co = companySql();
+    storeAdminTurn(co.sql, "Check the site", {
+      text: "Looking.\n\nAll good.", toolCalls: [], model: "m", usage: { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0 }, costUsd: 0, durationMs: 0, steps: 2,
+      finishReason: "stop", errors: [], tools: [],
+      parts: [
+        [{ type: "text", text: "Looking." }, { type: "tool-call", toolCallId: "s1", toolName: "listApps", input: {} }, { type: "tool-result", toolCallId: "s1", toolName: "listApps", output: { apps: [] } }],
+        [{ type: "text", text: "All good." }]
+      ]
+    } as any);
+    const rows = co.db.prepare("SELECT role, type, content, source, run_id FROM chat_message ORDER BY created_at").all() as any[];
+    const shown = rows.map((r) => (r.type === "message" ? `${r.role}: ${r.content}` : `${r.type} ${JSON.parse(r.content).callId}`));
+    ok(eq(shown, ["user: Check the site", "assistant: Looking.", "tool_call s1", "tool_result s1", "assistant: All good."]) && rows.every((r) => r.source === "support" && r.run_id === rows[0].run_id), "a stored support turn: in order, call ids, one run, marked support", shown);
+  }
+  {
+    const row = (type: string, content: unknown, run_id: string | null) => ({ type, content: typeof content === "string" ? content : JSON.stringify(content), run_id });
+    const log = taskLog([
+      row("tool_call", { tool: "readFile", input: { path: "old" } }, null),
+      row("message", "Old run.", null),
+      row("tool_call", { tool: "readFile", input: { path: "a" }, callId: "k1" }, "run2"),
+      row("tool_call", { tool: "readFile", input: { path: "b" }, callId: "k2" }, "run2"),
+      row("tool_result", { tool: "readFile", result: "B", callId: "k2" }, "run2"),
+      row("tool_result", { tool: "readFile", result: "A", callId: "k1" }, "run2"),
+      row("message", "New run.", "run2")
+    ]);
+    ok(log.text === "New run." && log.toolCalls.length === 2 && (log.toolCalls[0].input as any).path === "a" && log.toolCalls[0].result === "A" && log.toolCalls[1].result === "B", "task log: the last run only, results paired by call id", log);
+    ok(!JSON.stringify(log).includes("callId"), "task log: the admin API's shape is unchanged");
   }
 
   console.log("a task run");

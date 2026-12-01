@@ -290,6 +290,7 @@ ${MARKDOWN_CSS}
   </div>
 
   <script>
+${CHAT_ITEMS_SCRIPT}
     var COMPANY_ID = '${cId}';
     var allTasks = [];
     var filteredTasks = [];
@@ -426,34 +427,42 @@ ${MARKDOWN_CSS}
     // One item per tool call, its result folded in (chat-items.ts). While
     // the task runs, its log (and status) is loaded again every few seconds.
     var taskMsgTimer = null;
+    var taskMsgRows = [];
+    chatRowsUrl = function(ids) { return apiUrl('/chat/rows?ids=' + ids.map(encodeURIComponent).join(',')); };
+    chatOnFull = function() { paintTaskMessages(); };
     function loadTaskMessages(taskId) {
       if (taskMsgTimer) { clearTimeout(taskMsgTimer); taskMsgTimer = null; }
       fetch(apiUrl('/tasks/' + taskId + '/messages'), { credentials: 'include' })
         .then(function(r) { return r.json(); })
         .then(function(data) {
-          var container = document.getElementById('task-messages');
-          if (!container || !selectedTask || selectedTask.id !== taskId) return;
-          var running = selectedTask.status === 'in_progress';
-          if (running) taskMsgTimer = setTimeout(function() { refreshRunningTask(taskId); }, 4000);
-
-          var items = chatItems(data.messages || []);
-          var html = '';
-          items.forEach(function(it) {
-            if (it.kind === 'tool') {
-              html += chatToolHTML(it, running);
-            } else if (String(it.row.content || '').trim()) {
-              html += '<div class="task-msg task-msg-text">'
-                + '<div class="msg-label">Assistant</div>'
-                + '<div class="msg-body rendered-md">' + renderMarkdown(it.row.content) + '</div>'
-                + '</div>';
-            }
-          });
-          if (!html) {
-            container.innerHTML = '<h4>Activity</h4><div style="color:#bbb;font-size:13px">No activity yet</div>';
-            return;
-          }
-          container.innerHTML = '<h4>Activity (' + items.length + ')</h4>' + html;
+          if (!selectedTask || selectedTask.id !== taskId) return;
+          taskMsgRows = data.messages || [];
+          if (selectedTask.status === 'in_progress') taskMsgTimer = setTimeout(function() { refreshRunningTask(taskId); }, 4000);
+          paintTaskMessages();
         });
+    }
+
+    /** A call without a result waits (spinner) only in the run going on now */
+    function paintTaskMessages() {
+      var container = document.getElementById('task-messages');
+      if (!container || !selectedTask) return;
+      var last = taskMsgRows.length ? taskMsgRows[taskMsgRows.length - 1].run_id || null : null;
+      var running = selectedTask.status === 'in_progress';
+      var items = chatItems(taskMsgRows);
+      var html = '';
+      items.forEach(function(it) {
+        if (it.kind === 'tool') {
+          html += chatToolHTML(it, running && !!it.run && it.run === last);
+        } else if (String(it.row.content || '').trim()) {
+          html += '<div class="task-msg task-msg-text">'
+            + '<div class="msg-label">Assistant</div>'
+            + '<div class="msg-body rendered-md">' + renderMarkdown(it.row.content) + '</div>'
+            + '</div>';
+        }
+      });
+      container.innerHTML = html
+        ? '<h4>Activity (' + items.length + ')</h4>' + html
+        : '<h4>Activity</h4><div style="color:#bbb;font-size:13px">No activity yet</div>';
     }
 
     function refreshRunningTask(taskId) {
@@ -484,7 +493,6 @@ ${MARKDOWN_CSS}
     }
 
 ${MARKDOWN_SCRIPT}
-${CHAT_ITEMS_SCRIPT}
     function esc(s) {
       var d = document.createElement('div');
       d.textContent = s;

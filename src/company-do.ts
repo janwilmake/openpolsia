@@ -1,6 +1,9 @@
 import { DurableObject } from "cloudflare:workers";
 import type { Env } from "./types";
-import { runOperator, executeOperatorTask, type OperatorContext, PAID_MODEL, FREE_MODEL } from "./llm-operator";
+import { runOperator, executeOperatorTask, errorTurn, type OperatorContext, PAID_MODEL, FREE_MODEL } from "./llm-operator";
+import { CHAT_INDEX_SQL, ChatTurnLock, chatAt, chatLast, chatPage, listRow, runningRuns } from "./chat-log";
+
+const CHAT_BUSY_TEXT = "I'm still answering your last message. Send this one when I'm done.";
 import { recordFailure, recordTaskEvent } from "./metrics";
 import {
   visitorHash,
@@ -442,6 +445,8 @@ export class CompanyDO extends DurableObject<Env> {
       ["email", "needs_reply", "INTEGER NOT NULL DEFAULT 0"],
       ["email", "origin", "TEXT"],
       ["chat_message", "source", "TEXT"],
+      // The run a row belongs to (a chat turn, a task run: chat-log.ts)
+      ["chat_message", "run_id", "TEXT"],
       // 'support': made from the admin API (shown as "via OpenPolsia
       // support"); scope: its tool scope (admin_read), NULL for all tools
       ["task", "source", "TEXT"],
@@ -459,6 +464,7 @@ export class CompanyDO extends DurableObject<Env> {
         sql.exec(`ALTER TABLE ${table} ADD COLUMN ${col} ${def}`);
       }
     }
+    sql.exec(CHAT_INDEX_SQL);
     // Existing companies get the weekly founder update once (first run in a day)
     if (!(await this.ctx.storage.get("weeklyRoutineAdded")) && (await this.ctx.storage.get("companyId"))) {
       this.addWeeklyUpdate(24 * 3600 * 1000);
@@ -489,7 +495,9 @@ export class CompanyDO extends DurableObject<Env> {
     // A chat turn cut off by the restart: its text so far stays, an empty
     // placeholder goes
     sql.exec("DELETE FROM chat_message WHERE type = 'streaming' AND TRIM(content) = ''");
-    sql.exec("UPDATE chat_message SET type = 'message' WHERE type = 'streaming'");
+    for (const r of [...sql.exec("SELECT id FROM chat_message WHERE type = 'streaming'")] as any[]) {
+      sql.exec("UPDATE chat_message SET type = 'message', created_at = ? WHERE id = ?", chatAt(sql), r.id);
+    }
 
     this.initialized = true;
     await this.scheduleDueAlarm();
@@ -704,7 +712,7 @@ export class CompanyDO extends DurableObject<Env> {
     if (adminTask && request.method === "GET") {
       const task = [...sql.exec("SELECT * FROM task WHERE id = ?", adminTask[1])][0];
       if (!task) return Response.json({ error: "Task not found" }, { status: 404 });
-      const messages = [...sql.exec("SELECT id, role, type, content, created_at FROM chat_message WHERE task_id = ? ORDER BY created_at ASC", adminTask[1])];
+      const messages = [...sql.exec("SELECT id, role, type, content, run_id, created_at FROM chat_message WHERE task_id = ? ORDER BY created_at ASC", adminTask[1])];
       return Response.json({ task, messages });
     }
     // POST /admin/eval-init: an eval company (evals.ts): its metadata and
@@ -860,7 +868,8 @@ export class CompanyDO extends DurableObject<Env> {
                 SUM(CASE WHEN type = 'tool_call' AND task_id IS NOT NULL THEN 1 ELSE 0 END) AS task_tool_calls,
                 SUM(CASE WHEN type = 'tool_call' AND task_id IS NULL THEN 1 ELSE 0 END) AS chat_tool_calls,
                 COUNT(DISTINCT CASE WHEN task_id IS NOT NULL THEN task_id || substr(created_at, 1, 13) END) AS task_runs,
-                SUM(CASE WHEN type = 'message' AND role = 'assistant' AND task_id IS NULL THEN 1 ELSE 0 END) AS chat_replies,
+                -- one per turn (a reply is stored as one row per text part)
+                COUNT(DISTINCT CASE WHEN type = 'message' AND role = 'assistant' AND task_id IS NULL THEN COALESCE(run_id, id) END) AS chat_replies,
                 SUM(CASE WHEN type = 'message' AND role = 'user' THEN 1 ELSE 0 END) AS user_messages
            FROM chat_message GROUP BY wk`
       )];
@@ -1110,7 +1119,7 @@ export class CompanyDO extends DurableObject<Env> {
         // (a support task's error rows are for the admin API only)
         "SELECT * FROM chat_message WHERE task_id = ? AND type != 'error' ORDER BY created_at ASC",
         taskId
-      )];
+      )].map(listRow);
       return Response.json({ messages });
     }
 
@@ -1148,33 +1157,42 @@ export class CompanyDO extends DurableObject<Env> {
       return Response.json(r);
     }
 
-    // GET /chat — the chat: messages, tool calls and their results (a
-    // result goes with its call by callId); running: a turn is still being
-    // written (streaming: its text so far); seen: changes whenever a
-    // row is added or finished (the dashboard polls /chat/streaming while a
-    // turn runs and reloads when it changes)
+    // GET /chat — the chat (chatPage, chat-log.ts): the newest rows, or
+    // those before ?before=, or every row after ?after= (the dashboard's
+    // cursor: `last`), tool rows cut in the list; whether a turn runs and
+    // its text so far
     if (url.pathname === "/chat" && request.method === "GET") {
-      const messages = [...sql.exec("SELECT * FROM chat_message WHERE type IN ('message', 'tool_call', 'tool_result') ORDER BY created_at ASC")];
-      const streaming = [...sql.exec("SELECT content FROM chat_message WHERE type = 'streaming' ORDER BY created_at DESC LIMIT 1")][0] as any;
-      return Response.json({ messages, running: !!streaming, streaming: streaming ? String(streaming.content || "") : "", seen: this.chatSeen() });
+      return Response.json(
+        chatPage(sql, { after: url.searchParams.get("after"), before: url.searchParams.get("before"), limit: Number(url.searchParams.get("limit")) || undefined })
+      );
     }
 
-    // GET /chat/streaming — the text part being written now (if any)
+    // GET /chat/rows?ids=a,b — whole rows (a tool item opened on the
+    // dashboard or the Tasks page), at most 10
+    if (url.pathname === "/chat/rows" && request.method === "GET") {
+      const ids = String(url.searchParams.get("ids") || "").split(",").filter(Boolean).slice(0, 10);
+      const rows = ids.length
+        ? [...sql.exec(`SELECT id, type, content FROM chat_message WHERE id IN (${ids.map(() => "?").join(",")})`, ...ids)]
+        : [];
+      return Response.json({ rows });
+    }
+
+    // GET /chat/streaming — polled while a turn runs: the text part being
+    // written, the running runs and the cursor (all from indexes)
     if (url.pathname === "/chat/streaming" && request.method === "GET") {
       const streaming = [...sql.exec(
-        "SELECT * FROM chat_message WHERE type = 'streaming' ORDER BY created_at DESC LIMIT 1"
+        "SELECT content FROM chat_message WHERE type = 'streaming' ORDER BY created_at DESC LIMIT 1"
       )][0];
-      return Response.json({ message: streaming || null, seen: this.chatSeen() });
+      return Response.json({ message: streaming || null, runs: runningRuns(sql), last: chatLast(sql) });
     }
 
     // POST /chat — send a message
     if (url.pathname === "/chat" && request.method === "POST") {
       const body = await request.json<{ content: string }>();
       const id = crypto.randomUUID();
-      const now = new Date().toISOString();
       sql.exec(
         "INSERT INTO chat_message (id, role, content, created_at) VALUES (?, ?, ?, ?)",
-        id, "user", body.content, now
+        id, "user", body.content, chatAt(sql)
       );
       const msg = sql.exec("SELECT * FROM chat_message WHERE id = ?", id).one();
       return Response.json(msg);
@@ -1199,7 +1217,7 @@ export class CompanyDO extends DurableObject<Env> {
       // /clear command: wipe chat history (not task messages) and return
       if (body.content.trim().toLowerCase() === "/clear") {
         sql.exec("DELETE FROM chat_message WHERE task_id IS NULL");
-        this.notifySSE("update", { type: "chat" });
+        this.notifySSE("update", { type: "chat", reset: true });
         return new Response("Chat history cleared.", {
           headers: { "Content-Type": "text/plain; charset=utf-8" },
         });
@@ -1321,27 +1339,53 @@ export class CompanyDO extends DurableObject<Env> {
     return id;
   }
 
-  /** Changes whenever a chat row is added or a text part is finished. */
-  private chatSeen(): string {
-    const r = [...this.ctx.storage.sql.exec(
-      "SELECT COUNT(*) AS n, MAX(created_at) AS at FROM chat_message WHERE type IN ('message', 'tool_call', 'tool_result')"
-    )][0] as any;
-    return `${r?.n ?? 0}|${r?.at ?? ""}`;
-  }
-
   /** One chat turn: save the founder's message, build the history (last 20
    *  messages) and stream the AI's reply. Typed on the dashboard, or sent by
-   *  email (source "email"). Same tools and credit rules either way. */
+   *  email (source "email"). Same tools and credit rules either way. One
+   *  turn at a time (chatLock): a dashboard message while one runs is
+   *  turned away (`busy`, nothing stored), an email waits for it. Whatever
+   *  fails before the AI starts, the founder gets the error text as reply
+   *  and nothing is left running. */
   private async chatTurn(
     content: string,
     meta: { companyId: string; companySlug: string; companyName: string; userEmail?: string; userName?: string; companyUserId: string },
     source?: "email"
+  ): Promise<{ response: Response; reply: Promise<string>; busy?: true }> {
+    const sql = this.ctx.storage.sql;
+    const release = source === "email" ? await this.chatLock.take(10 * 60 * 1000) : this.chatLock.tryTake();
+    if (!release) {
+      return {
+        busy: true,
+        response: Response.json({ error: CHAT_BUSY_TEXT }, { status: 409 }),
+        reply: Promise.resolve("")
+      };
+    }
+    const runId = crypto.randomUUID();
+    try {
+      sql.exec(
+        "INSERT INTO chat_message (id, role, content, source, run_id, created_at) VALUES (?, ?, ?, ?, ?, ?)",
+        crypto.randomUUID(), "user", content, source || null, runId, chatAt(sql)
+      );
+      const turn = await this.startChatTurn(meta, runId);
+      turn.reply.then(release, release);
+      return turn;
+    } catch (e) {
+      release();
+      console.error("chat turn failed to start", String((e as any)?.message ?? e).slice(0, 300));
+      await recordFailure(this.env.DB, meta.companyId, "chat_failed", String((e as any)?.message ?? e));
+      const out = errorTurn(sql, runId);
+      this.notifySSE("update", { type: "chat" });
+      return out;
+    }
+  }
+  private chatLock = new ChatTurnLock();
+
+  /** The AI's side of a chat turn (chatTurn stored the message). */
+  private async startChatTurn(
+    meta: { companyId: string; companySlug: string; companyName: string; userEmail?: string; userName?: string; companyUserId: string },
+    runId: string
   ): Promise<{ response: Response; reply: Promise<string> }> {
     const sql = this.ctx.storage.sql;
-    sql.exec(
-      "INSERT INTO chat_message (id, role, content, source, created_at) VALUES (?, ?, ?, ?, ?)",
-      crypto.randomUUID(), "user", content, source || null, new Date().toISOString()
-    );
 
     const evalCompany = await this.isEvalCompany();
     const history = buildChatHistory(sql, undefined, evalCompany);
@@ -1390,17 +1434,10 @@ export class CompanyDO extends DurableObject<Env> {
       mailFrom: (await ownDomainAddress(this.env.DB, meta.companyId)) || undefined,
     };
 
-    // Create a streaming placeholder message
-    const streamMsgId = crypto.randomUUID();
-    sql.exec(
-      "INSERT INTO chat_message (id, role, type, content, created_at) VALUES (?, ?, ?, ?, ?)",
-      streamMsgId, "assistant", "streaming", "", new Date().toISOString()
-    );
-    this.notifySSE("update", { type: "chat" });
-
     // The apps prompt shows the same plan limits that deploys enforce
     await Promise.all([this.apps.tier(), this.apps.ownDomains()]);
-    return runOperator(opCtx, history, streamMsgId);
+    // (runOperator stores the turn's placeholder once the AI run started)
+    return runOperator(opCtx, history, { runId });
   }
 
   /** An eval company (evals.ts, made by POST /admin/api/eval/company). */
@@ -1464,7 +1501,8 @@ export class CompanyDO extends DurableObject<Env> {
         },
         request,
         evalCompany: await this.isEvalCompany(),
-        notify: (type) => this.onTaskData(type)
+        notify: (type) => this.onTaskData(type),
+        lock: this.chatLock
       });
     } finally {
       await releaseAiSlot(db, slot);
@@ -1494,14 +1532,13 @@ export class CompanyDO extends DurableObject<Env> {
       if (b.inactive) {
         // No AI call for an inactive company: a short fixed reply
         reply = "This company is inactive, so I can't work on it right now. Its website and apps stay online. Make it active on your dashboard (or add a company to your plan) and I'll pick up from there.";
-        const now = Date.now();
         sql.exec(
           "INSERT INTO chat_message (id, role, content, source, created_at) VALUES (?, 'user', ?, 'email', ?)",
-          crypto.randomUUID(), content, new Date(now).toISOString()
+          crypto.randomUUID(), content, chatAt(sql)
         );
         sql.exec(
           "INSERT INTO chat_message (id, role, content, created_at) VALUES (?, 'assistant', ?, ?)",
-          crypto.randomUUID(), reply, new Date(now + 1).toISOString()
+          crypto.randomUUID(), reply, chatAt(sql)
         );
         this.notifySSE("update", { type: "chat" });
       } else {
@@ -1520,7 +1557,9 @@ export class CompanyDO extends DurableObject<Env> {
         // No browser reads this stream: read it to the end, then take the
         // reply as saved in the chat (every text part of the turn)
         await turn.response.text();
-        reply = await turn.reply;
+        reply = turn.busy
+          ? "I was still working on an earlier message and couldn't get to this one. Please send it again in a few minutes."
+          : await turn.reply;
       }
       if (!reply.trim()) reply = "Done. You can see what changed on your dashboard.";
 
@@ -1951,8 +1990,8 @@ export class CompanyDO extends DurableObject<Env> {
         // that finished, and its privileged run is used up
         if (support) {
           sql.exec(
-            "INSERT INTO chat_message (id, role, type, content, task_id, created_at) VALUES (?, 'assistant', 'error', ?, ?, ?)",
-            crypto.randomUUID(), String((e as any)?.message ?? e).slice(0, 1000), task.id, new Date().toISOString()
+            "INSERT INTO chat_message (id, role, type, content, task_id, run_id, created_at) VALUES (?, 'assistant', 'error', ?, ?, ?, ?)",
+            crypto.randomUUID(), String((e as any)?.message ?? e).slice(0, 1000), task.id, (e as any)?.runId ?? null, chatAt(sql)
           );
           const usage = (e as any)?.usage;
           if (usage) sql.exec("UPDATE task SET run_usage = ? WHERE id = ?", JSON.stringify(usage), task.id);

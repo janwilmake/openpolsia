@@ -19,6 +19,7 @@
 // last MAX_SECRET_USES per secret) and shown on the Secrets card, so the
 // founder can notice odd use.
 
+import { chatAt } from "./chat-at";
 import { formatCard, pendingCardCount, MAX_PENDING_CARDS, type Card } from "./cards";
 import { APP_SETTINGS_FILE } from "./app-runtime";
 
@@ -425,7 +426,7 @@ export function closeSecretRequests(sql: any, name: string): { cards: number; ta
           "INSERT INTO chat_message (id, role, content, created_at) VALUES (?, 'assistant', ?, ?)",
           crypto.randomUUID(),
           `(Note: the founder added the key ${name}. It can be used now as $${name}.)`,
-          now
+          chatAt(sql)
         );
         out.chat = true;
       }

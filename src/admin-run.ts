@@ -18,6 +18,7 @@
 //   support tasks (one run, never charged; support-tasks.ts).
 import type { LanguageModel } from "ai";
 import { runAdminChat, type AdminRunResult, type OperatorContext } from "./llm-operator";
+import { chatAt, chatRunWriter, type ChatTurnLock } from "./chat-log";
 
 export type AdminMode = "read" | "write";
 
@@ -48,10 +49,10 @@ export function parseAdminChat(b: { message?: unknown; mode?: unknown; persist?:
   return { message: b.message.trim(), mode, persist: typeof b.persist === "boolean" ? b.persist : mode === "write" };
 }
 
-/** The chat history for the AI: the last 20 chat messages (task runs left
- *  out: they would give consecutive assistant messages, which break the
- *  alternating roles), same roles merged first (a reply's text parts are
- *  one message), starting with a user message.
+/** The chat history for the AI: the last 20 chat messages of finished
+ *  turns (task runs left out: they would give consecutive assistant
+ *  messages, which break the alternating roles), same roles merged first
+ *  (a reply's text parts are one message), starting with a user message.
  *  `extra`: a message that isn't stored (an admin turn), added at the end.
  *  Messages by email and from OpenPolsia support are labelled for the AI;
  *  in eval companies support messages aren't (the scenario plays the
@@ -67,8 +68,12 @@ export function buildChatHistory(
       : m.role === "user" && m.source === "support" && m.content && !evalCompany
         ? `(OpenPolsia support wrote this, not the founder.)\n${m.content}`
         : m.content || "";
+  // Finished turns only: the rows of a turn that is still running (it has
+  // a placeholder) are left out, its founder message included
   const rows = [...sql.exec(
-    "SELECT role, content, source FROM chat_message WHERE type = 'message' AND task_id IS NULL ORDER BY created_at ASC"
+    `SELECT role, content, source FROM chat_message WHERE type = 'message' AND task_id IS NULL
+       AND (run_id IS NULL OR run_id NOT IN (SELECT run_id FROM chat_message WHERE type = 'streaming' AND run_id IS NOT NULL))
+     ORDER BY created_at ASC`
   )] as any[];
   if (extra) rows.push({ role: "user", content: extra.content, source: extra.source });
   const raw = rows
@@ -90,40 +95,29 @@ export function buildChatHistory(
 }
 
 /** Store an admin turn in the founder's chat, marked as from support: the
- *  message, then each tool call and result, then the reply. */
-export function storeAdminTurn(sql: any, message: string, result: AdminRunResult, startedAt: number) {
+ *  message, then the run in the order it happened (text parts, each tool
+ *  call and its result with the call id: chatRunWriter), as one run. */
+export function storeAdminTurn(sql: any, message: string, result: AdminRunResult) {
+  const runId = crypto.randomUUID();
   sql.exec(
-    "INSERT INTO chat_message (id, role, content, source, created_at) VALUES (?, 'user', ?, 'support', ?)",
+    "INSERT INTO chat_message (id, role, content, source, run_id, created_at) VALUES (?, 'user', ?, 'support', ?, ?)",
     crypto.randomUUID(),
     message,
-    new Date(startedAt).toISOString()
+    runId,
+    chatAt(sql)
   );
-  const end = Math.max(Date.now(), startedAt + 1);
-  let k = 0;
-  const at = () => new Date(end + k++).toISOString();
-  for (const c of result.toolCalls) {
-    sql.exec(
-      "INSERT INTO chat_message (id, role, type, content, source, created_at) VALUES (?, 'assistant', 'tool_call', ?, 'support', ?)",
-      crypto.randomUUID(),
-      JSON.stringify({ tool: c.tool, input: c.input }),
-      at()
-    );
-    sql.exec(
-      "INSERT INTO chat_message (id, role, type, content, source, created_at) VALUES (?, 'assistant', 'tool_result', ?, 'support', ?)",
-      crypto.randomUUID(),
-      JSON.stringify({ tool: c.tool, result: c.error ? { error: c.error } : c.result }),
-      at()
-    );
+  const log = chatRunWriter(sql, { source: "support", runId });
+  if (result.parts?.length) {
+    for (const content of result.parts) log.step(content);
+  } else {
+    result.toolCalls.forEach((c, i) => {
+      const id = `support-${i}`;
+      log.toolCall(id, c.tool, c.input);
+      log.toolResult(id, c.tool, c.error ? { error: c.error } : c.result);
+    });
+    log.addText(result.text);
   }
-  const reply = result.text.trim() || (result.errors.length ? "Sorry, something went wrong on our side." : "");
-  if (reply) {
-    sql.exec(
-      "INSERT INTO chat_message (id, role, content, source, created_at) VALUES (?, 'assistant', ?, 'support', ?)",
-      crypto.randomUUID(),
-      reply,
-      at()
-    );
-  }
+  if (!log.text.trim() && result.errors.length) log.addText("Sorry, something went wrong on our side.");
 }
 
 const RESULT_MAX = 4000;
@@ -141,11 +135,13 @@ export function cutToolCalls<T extends { result?: unknown }>(calls: T[], full = 
 }
 
 /** A task's stored rows (company DO /admin/task/:id) as one log: the tool
- *  calls with their results, the final text and errors. Calls and results
- *  are stored in order per step; each result goes with the first open call
- *  of the same tool. */
-export function taskLog(messages: { type: string; content: string }[], full = false) {
-  const toolCalls: { tool: string; input: unknown; result?: unknown }[] = [];
+ *  calls with their results, the text and errors, of its last run only (a
+ *  recurring task has rows of every run; rows from before run ids count as
+ *  one run). A result goes with its call by call id, or (older rows) with
+ *  the first open call of the same tool. */
+export function taskLog(messages: { type: string; content: string; run_id?: string | null }[], full = false) {
+  type Call = { tool: string; input: unknown; result?: unknown; callId?: string };
+  const toolCalls: Call[] = [];
   const texts: string[] = [];
   const errors: string[] = [];
   const parse = (s: string) => {
@@ -155,13 +151,17 @@ export function taskLog(messages: { type: string; content: string }[], full = fa
       return { raw: s };
     }
   };
+  const lastRun = messages.length ? (messages[messages.length - 1].run_id ?? null) : null;
   for (const m of messages) {
+    if ((m.run_id ?? null) !== lastRun) continue;
     if (m.type === "tool_call") {
       const c = parse(m.content);
-      toolCalls.push({ tool: String(c.tool ?? "?"), input: c.input });
+      const call: Call = { tool: String(c.tool ?? "?"), input: c.input };
+      if (c.callId) Object.defineProperty(call, "callId", { value: String(c.callId), enumerable: false });
+      toolCalls.push(call);
     } else if (m.type === "tool_result") {
       const r = parse(m.content);
-      const open = toolCalls.find((c) => c.tool === r.tool && !("result" in c));
+      const open = toolCalls.find((c) => !("result" in c) && (r.callId ? c.callId === String(r.callId) : !c.callId && c.tool === r.tool));
       if (open) open.result = cutResult(r.result, full);
       else toolCalls.push({ tool: String(r.tool ?? "?"), input: undefined, result: cutResult(r.result, full) });
     } else if (m.type === "message") texts.push(String(m.content || ""));
@@ -226,6 +226,9 @@ export async function adminChatTurn(p: {
   notify: (type: string) => void;
   /** Replaces the Anthropic model (the checks) */
   model?: LanguageModel;
+  /** The company's chat lock: a stored turn waits for a running chat turn
+   *  (at most 2 minutes), so the two never mix */
+  lock?: ChatTurnLock;
 }): Promise<{ status: number; body: Record<string, unknown> }> {
   const parsed = parseAdminChat(p.request);
   if ("error" in parsed) return { status: 400, body: { error: parsed.error } };
@@ -254,12 +257,18 @@ export async function adminChatTurn(p: {
       p.notify(type);
     }
   });
-  const startedAt = Date.now();
-  const history = buildChatHistory(p.sql, { content: message, source: "support" }, p.evalCompany);
-  const result = await runAdminChat(ctx, history, { model: p.model });
-  if (persist) {
-    storeAdminTurn(p.sql, message, result, startedAt);
-    p.notify("chat");
+  const release = persist && p.lock ? await p.lock.take(2 * 60 * 1000) : () => {};
+  if (!release) return { status: 409, body: { error: "The company's chat is answering another message. Try again in a minute." } };
+  try {
+    const history = buildChatHistory(p.sql, { content: message, source: "support" }, p.evalCompany);
+    const result = await runAdminChat(ctx, history, { model: p.model });
+    if (persist) {
+      storeAdminTurn(p.sql, message, result);
+      p.notify("chat");
+    }
+    const { parts: _parts, ...shown } = result;
+    return { status: 200, body: { ...shown, mode, persist, eval: p.evalCompany } };
+  } finally {
+    release();
   }
-  return { status: 200, body: { ...result, mode, persist, eval: p.evalCompany } };
 }

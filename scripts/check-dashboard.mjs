@@ -30,6 +30,10 @@
 //   labels, escaped; the dashboard and the Tasks page use it.
 // - No kind of app ("static app", "app with database") on the app cards or
 //   in the tool labels.
+// - The chat loads the newest page, older pages on scroll, then only rows
+//   after its cursor; rows cut in the list are fetched when opened; a call
+//   waits (spinner) only while its own run runs; no second message while a
+//   turn runs.
 import { build } from "esbuild";
 import { mkdtempSync, writeFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -906,6 +910,23 @@ const row = (id, type, content, extra) => ({ id, role: type === "user" ? "user" 
   delete chat.open[pend.key];
 }
 {
+  // Rows the list cut (listRow, chat-log.ts): a preview, and the item
+  // fetches its whole rows when it is opened
+  const cutRows = [
+    { id: "c1", type: "tool_call", run_id: "r1", content: JSON.stringify({ tool: "writeFile", input: { cut: true, start: '{"path":"a.md","content":"aaaa' }, callId: "w1" }), cut: true },
+    { id: "r1", type: "tool_result", run_id: "r1", content: JSON.stringify({ tool: "writeFile", result: { ok: true }, callId: "w1" }) }
+  ];
+  const [cutItem] = chat.chatItems(cutRows);
+  const ch = chat.chatToolHTML(cutItem, false);
+  check("chat items: a cut row shows its start, and the item names its rows to fetch", cutItem.cut && cutItem.run === "r1" && ch.includes('data-rows="c1,r1"') && ch.includes("aaaa") && ch.includes("Loading all of it"), ch);
+  const full = new Function(`${m.CHAT_ITEMS_SCRIPT}
+    CHAT_FULL.c1 = ${JSON.stringify(JSON.stringify({ tool: "writeFile", input: { path: "a.md", content: "whole" }, callId: "w1" }))};
+    return chatToolHTML(chatItems(${JSON.stringify(cutRows)})[0], false);`)();
+  check("chat items: once fetched, the whole row is shown", full.includes("whole") && !full.includes("data-rows") && !full.includes("Loading all of it"), full);
+  const stored = chat.chatToolHTML(chat.chatItems([{ id: "x", type: "tool_result", content: JSON.stringify({ tool: "listTasks", result: { truncated: true, length: 3000000, start: "{tasks" }, callId: "t" }) }])[0], false);
+  check("chat items: a result cut when stored (over 64 KB) says so", stored.includes("too long to keep"), stored);
+}
+{
   const [evil] = chat.chatItems([
     row("c1", "tool_call", { tool: EVIL, input: { name: EVIL, path: EVIL, x: EVIL }, callId: EVIL }),
     row("r1", "tool_result", { tool: EVIL, result: { html: EVIL }, callId: EVIL })
@@ -959,7 +980,13 @@ const row = (id, type, content, extra) => ({ id, role: type === "user" ? "user" 
   }
   check("dashboard: the live stream folds a result into its call by id", dash.includes("calls[ev.id]") && dash.includes("ev.t === 'r'"));
   check("dashboard: a reconnect of the update stream loads the chat again", /addEventListener\('connected'[\s\S]{0,300}loadChat\(\)/.test(dash));
-  check("dashboard: a running turn is followed (its text so far, the chat again when a step was stored)", dash.includes("data.seen !== chatSeenMark") && dash.includes("/chat/streaming"));
+  check("dashboard: a running turn is followed (its text so far; new rows when the cursor moved)", dash.includes("data.last !== chatLastMark") && dash.includes("chatApi('/streaming')"));
+  check("dashboard: only rows after the cursor are loaded again, merged by id", dash.includes("chatApi('?after=' + encodeURIComponent(chatLastMark))") && dash.includes("function chatMerge("));
+  check("dashboard: the newest page first, older rows when scrolled to the top", dash.includes("chatApi('?limit=150')") && dash.includes("&before=") && dash.includes("loadOlderChat()") && dash.includes("Earlier messages"));
+  check("dashboard: a cleared chat loads again from scratch", dash.includes("loadChat(!!data.reset)"));
+  check("dashboard: a call waits only while its own run runs", dash.includes("chatToolHTML(it, !!it.run && chatRuns.indexOf(it.run) >= 0)"));
+  check("dashboard: while a turn runs, a new message isn't sent (a note says why, the text stays)", dash.includes('id="chat-note"') && /if \(chatRunningNow\) \{\s*chatNote\(/.test(dash) && dash.includes("input.value = text"));
+  check("tasks page: opened items fetch their whole rows; a call waits only in the run going on", tasksPage.includes("chatRowsUrl = function") && tasksPage.includes("it.run === last") && tasksPage.indexOf("function chatItems(") < tasksPage.indexOf("chatRowsUrl = function"));
   check("dashboard: a broken stream ends the send and loads the stored chat", /reader\.read\(\)\.then\([\s\S]*?\}, done\)/.test(dash));
 }
 

@@ -84,9 +84,31 @@ export const CHAT_ITEMS_CSS = String.raw`
 
 export const CHAT_ITEMS_SCRIPT = String.raw`
     var CHAT_TOOL_OPEN = {};
+    /** Whole rows fetched for opened items (the list cuts big inputs and
+     *  results: listRow in chat-log.ts). The page sets chatRowsUrl(ids)
+     *  and chatOnFull() (paint again). */
+    var CHAT_FULL = {}, CHAT_FULL_LOADING = {};
+    var chatRowsUrl = null, chatOnFull = null;
     function chatToolToggle(el) {
       var k = el.getAttribute('data-call');
       if (k) CHAT_TOOL_OPEN[k] = el.open;
+      var ids = el.getAttribute('data-rows');
+      if (el.open && ids) chatLoadFull(ids.split(','));
+    }
+    function chatLoadFull(ids) {
+      var want = [];
+      for (var i = 0; i < ids.length; i++) if (ids[i] && !CHAT_FULL[ids[i]] && !CHAT_FULL_LOADING[ids[i]]) want.push(ids[i]);
+      if (!want.length || !chatRowsUrl) return;
+      for (var j = 0; j < want.length; j++) CHAT_FULL_LOADING[want[j]] = true;
+      var done = function() { for (var k = 0; k < want.length; k++) delete CHAT_FULL_LOADING[want[k]]; };
+      fetch(chatRowsUrl(want), { credentials: 'include' })
+        .then(function(r) { return r.json(); })
+        .then(function(d) {
+          var rows = (d && d.rows) || [];
+          for (var k = 0; k < rows.length; k++) CHAT_FULL[rows[k].id] = rows[k].content;
+          done();
+          if (chatOnFull) chatOnFull();
+        }, done);
     }
     function chatEsc(s) {
       return String(s == null ? '' : s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
@@ -96,18 +118,22 @@ export const CHAT_ITEMS_SCRIPT = String.raw`
     }
 
     /** Rows (oldest first) as items: {kind:'text', row} or one {kind:'tool'}
-     *  per call, with its result when it came. */
+     *  per call, with its result when it came. A tool item knows its run
+     *  (run_id), its rows, and whether the list cut them (cut). */
     function chatItems(rows) {
       var items = [], open = [];
       for (var i = 0; i < (rows || []).length; i++) {
         var r = rows[i];
+        var full = r.id && CHAT_FULL[r.id];
+        var content = full || r.content;
+        var cut = !!r.cut && !full;
         if (r.type === 'tool_call') {
-          var c = chatParse(r.content);
-          var it = { kind: 'tool', tool: String(c.tool || ''), input: c.input, callId: c.callId || null, task: r.task_id || null, key: String(c.callId || r.id || ('row' + i)), done: false, result: undefined };
+          var c = chatParse(content);
+          var it = { kind: 'tool', tool: String(c.tool || ''), input: c.input, callId: c.callId || null, task: r.task_id || null, run: r.run_id || null, rows: r.id ? [r.id] : [], cut: cut, key: String(c.callId || r.id || ('row' + i)), done: false, result: undefined };
           items.push(it);
           open.push(it);
         } else if (r.type === 'tool_result') {
-          var p = chatParse(r.content);
+          var p = chatParse(content);
           var match = null;
           for (var j = 0; j < open.length; j++) {
             var o = open[j];
@@ -118,9 +144,11 @@ export const CHAT_ITEMS_SCRIPT = String.raw`
             }
           }
           if (!match) {
-            match = { kind: 'tool', tool: String(p.tool || ''), input: undefined, callId: p.callId || null, task: r.task_id || null, key: String(p.callId || r.id || ('row' + i)), done: false };
+            match = { kind: 'tool', tool: String(p.tool || ''), input: undefined, callId: p.callId || null, task: r.task_id || null, run: r.run_id || null, rows: [], cut: false, key: String(p.callId || r.id || ('row' + i)), done: false };
             items.push(match);
           }
+          if (r.id) match.rows.push(r.id);
+          if (cut) match.cut = true;
           match.done = true;
           match.result = 'result' in p ? p.result : p;
         } else {
@@ -166,6 +194,11 @@ export const CHAT_ITEMS_SCRIPT = String.raw`
     }
 
     function chatPretty(v) {
+      // Cut in the list (the whole value comes when the item is opened), or
+      // cut when stored (over 64 KB)
+      if (v && typeof v === 'object' && typeof v.start === 'string' && (v.cut === true || v.truncated === true)) {
+        return v.start + '\n…' + (v.truncated === true ? ' (too long to keep: cut here)' : '');
+      }
       var s;
       if (typeof v === 'string') s = v;
       else { try { s = JSON.stringify(v, null, 2); } catch (e) { s = String(v); } }
@@ -176,8 +209,9 @@ export const CHAT_ITEMS_SCRIPT = String.raw`
       return !!result && typeof result === 'object' && !(result instanceof Array) && typeof result.error === 'string';
     }
 
-    /** One tool item. running: the run is still going, so a call without a
-     *  result is waited for (spinner); otherwise it stopped before it. */
+    /** One tool item. running: the item's own run is still going (the page
+     *  knows which runs run), so a call without a result is waited for
+     *  (spinner); otherwise it stopped before it. */
     function chatToolHTML(it, running) {
       var state = it.done ? (chatToolFailed(it.result) ? 'failed' : 'done') : running ? 'pending' : 'stopped';
       var icon = state === 'pending' ? '<span class="chat-spin" aria-hidden="true"></span>' : state === 'failed' ? '!' : state === 'stopped' ? '–' : '✓';
@@ -186,7 +220,9 @@ export const CHAT_ITEMS_SCRIPT = String.raw`
         + (it.done
           ? '<div class="chat-tool-part">Result</div><pre>' + chatEsc(chatPretty(it.result)) + '</pre>'
           : '<div class="chat-tool-wait">' + (state === 'pending' ? 'Waiting for the result…' : 'No result: the run stopped before this step finished.') + '</div>');
-      return '<details class="chat-tool chat-tool-' + state + '" data-call="' + chatEsc(it.key) + '"' + (CHAT_TOOL_OPEN[it.key] ? ' open' : '') + ' ontoggle="chatToolToggle(this)">'
+      if (it.cut) body += '<div class="chat-tool-wait">Loading all of it\u2026</div>';
+      return '<details class="chat-tool chat-tool-' + state + '" data-call="' + chatEsc(it.key) + '"' + (it.cut && it.rows && it.rows.length ? ' data-rows="' + chatEsc(it.rows.join(',')) + '"' : '')
+        + (CHAT_TOOL_OPEN[it.key] ? ' open' : '') + ' ontoggle="chatToolToggle(this)">'
         + '<summary><span class="chat-tool-state">' + icon + '</span><span class="chat-tool-label">' + chatEsc(chatToolLabel(it.tool, it.input)) + '</span>'
         + (note ? '<span class="chat-tool-note">' + note + '</span>' : '') + '</summary>'
         + '<div class="chat-tool-body">' + body + '</div></details>';
