@@ -100,7 +100,9 @@ export async function copyDatabase(src: MoveSide, dst: MoveSide, opts: { beforeS
   // went with the wipe above)
   await call(dst, "freeze", {}, "freeze the copy");
   let rows = 0;
+  const copied: Record<string, number> = {};
   for (const t of tables) {
+    copied[t.name] = 0;
     // Keyset pages: each one starts after the last row's key (the cursor
     // the old side hands back), so no page re-reads the rows before it
     let cursor: unknown = null;
@@ -111,6 +113,7 @@ export async function copyDatabase(src: MoveSide, dst: MoveSide, opts: { beforeS
       if (got.length) {
         await call(dst, "import", { phase: "rows", table: t.name, columns: page.columns, rows: got }, `import of ${t.name}`);
         rows += got.length;
+        copied[t.name] += got.length;
       }
       if (!page.next || typeof page.next !== "object") break;
       if (JSON.stringify(page.next) === JSON.stringify(cursor)) throw new Error(`export of ${t.name}: the page cursor didn't move`);
@@ -142,6 +145,18 @@ export async function copyDatabase(src: MoveSide, dst: MoveSide, opts: { beforeS
     if (h.sha !== w.sha) throw new Error(`verify: table ${name} differs from the original (checksum)`);
   }
   for (const name of Object.keys(have.tables)) if (!want.tables[name]) throw new Error(`verify: the copy has a table ${name} the original hasn't`);
+  // The checksums read every table in pages too: a page that skipped rows
+  // would skip them on both sides alike. So the rows must also be as many
+  // as COUNT(*) of the original says, as were copied, and as COUNT(*) of
+  // the copy says
+  const srcCounts = meta.counts || {};
+  const dstCounts = end.counts || {};
+  for (const t of tables) {
+    const n = [Number(srcCounts[t.name]), want.tables[t.name]?.rows, copied[t.name], Number(dstCounts[t.name])];
+    if (!n.every((x) => x === n[0])) {
+      throw new Error(`verify: table ${t.name} has ${n[0]} rows in the original, ${n[1]} read by its checksum, ${n[2]} copied, ${n[3]} in the copy`);
+    }
+  }
   if (have.kv.n !== want.kv.n) throw new Error(`verify: ${have.kv.n} key-value pairs in the copy, ${want.kv.n} in the original`);
   if (have.kv.sha !== want.kv.sha) throw new Error("verify: the key-value pairs differ from the original (checksum)");
   // Verified: the copy takes requests again (writes to it from now on are

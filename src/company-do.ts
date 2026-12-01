@@ -1580,13 +1580,6 @@ export class CompanyDO extends DurableObject<Env> {
     } catch (e) {
       console.error("retired facets sweep failed", String(e).slice(0, 200));
     }
-    // Rollback steps of failed moves that didn't work then (an old facet
-    // left frozen, a copy left in an AppHost) are tried again
-    try {
-      await this.apps.retryRollbacks();
-    } catch (e) {
-      console.error("rollback retry failed", String(e).slice(0, 200));
-    }
     // The crons of worker apps that are due run beside the task (and ones
     // that come due while it runs, on time); then the alarm is set for
     // whichever is next, a task or a cron (app-crons.ts)
@@ -1597,6 +1590,20 @@ export class CompanyDO extends DurableObject<Env> {
       getAlarm: () => this.ctx.storage.getAlarm(),
       setAlarm: (at) => this.ctx.storage.setAlarm(at)
     });
+    // After the crons and tasks, in the background: rollback steps of
+    // failed moves that didn't work then (an old facet or an AppHost left
+    // frozen, a copy left in an AppHost) are tried again when due (each
+    // with its own backoff), and the alarm comes back for the next one
+    this.ctx.waitUntil(
+      (async () => {
+        try {
+          await this.apps.retryRollbacks();
+          await this.apps.armRollbackRetry();
+        } catch (e) {
+          console.error("rollback retry failed", String(e).slice(0, 200));
+        }
+      })()
+    );
   }
 
   /** The task part of the alarm: the next due task, if any. */

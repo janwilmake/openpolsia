@@ -649,19 +649,36 @@ function __counts(sql) {
 }
 /** How a table's rows are read in a stable order, whether its hidden rowid
  *  is copied too (a rowid table without an INTEGER PRIMARY KEY), and the
- *  key the order is by (for keyset pages: WHERE key > the last one; none
- *  only for a WITHOUT ROWID table without a primary key, read by offset). */
+ *  key the order is by (for keyset pages: WHERE key > the last one). No
+ *  key only for a rowid table whose rowid names are all columns: read by
+ *  offset, in BINARY order of every column. */
 function __orderOf(sql, table, sqlText) {
   const info = sql.exec("PRAGMA table_info(" + __q(table) + ")").toArray();
   const pk = info.filter((c) => Number(c.pk) > 0).sort((a, b) => Number(a.pk) - Number(b.pk));
   if (/\\bWITHOUT\\s+ROWID\\b/i.test(sqlText || "")) {
-    const cols = pk.length ? pk.map((c) => __q(c.name)) : info.map((c) => __q(c.name));
-    return { rowid: null, keys: pk.length ? cols : null, order: " ORDER BY " + cols.join(", ") };
+    const keys = __pkKeys(sql, table) || pk.map((c) => __q(c.name));
+    return { rowid: null, keys, order: " ORDER BY " + keys.join(", ") };
   }
   if (pk.length === 1 && String(pk[0].type || "").trim().toUpperCase() === "INTEGER") return { rowid: null, keys: [__q(pk[0].name)], order: " ORDER BY " + __q(pk[0].name) };
   const names = new Set(info.map((c) => String(c.name).toLowerCase()));
   const rowid = ["rowid", "_rowid_", "oid"].find((n) => !names.has(n)) || null;
-  return { rowid, keys: rowid ? [rowid] : null, order: rowid ? " ORDER BY " + rowid : " ORDER BY " + info.map((c) => __q(c.name)).join(", ") };
+  return { rowid, keys: rowid ? [rowid] : null, order: rowid ? " ORDER BY " + rowid : " ORDER BY " + info.map((c) => __q(c.name) + " COLLATE BINARY").join(", ") };
+}
+/** A WITHOUT ROWID table's primary key columns, each with the collation of
+ *  the key's own index. It may differ from the column's (a NOCASE column
+ *  with PRIMARY KEY (a COLLATE BINARY) holds both 'A' and 'a'); ordered
+ *  and compared by the column's, the two would tie and a page starting
+ *  after one would skip the other. By the key's, no two rows tie. */
+function __pkKeys(sql, table) {
+  const idx = sql.exec("PRAGMA index_list(" + __q(table) + ")").toArray().find((i) => i.origin === "pk");
+  if (!idx) return null;
+  const cols = sql.exec("PRAGMA index_xinfo(" + __q(idx.name) + ")").toArray().filter((c) => Number(c.key) === 1 && c.name !== null && c.name !== undefined).sort((a, b) => Number(a.seqno) - Number(b.seqno));
+  if (!cols.length) return null;
+  return cols.map((c) => {
+    const coll = String(c.coll || "BINARY");
+    if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(coll)) throw new Error("MOVE: the key of table " + table + " has a collation that can't be used: " + coll);
+    return __q(c.name) + " COLLATE " + coll;
+  });
 }
 /** SELECT parts for expressions with their type (prefix p): value, typeof,
  *  and an integer past 2^53 as text only (it can't be read as a number;

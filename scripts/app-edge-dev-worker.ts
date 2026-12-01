@@ -55,6 +55,11 @@ export class App extends DurableObject {
       sql.exec("CREATE TABLE IF NOT EXISTS many (label TEXT)");
       for (let i = 0; i < 1500; i++) sql.exec("INSERT INTO many VALUES (?)", "m" + i);
       sql.exec("DELETE FROM many WHERE rowid = 1000");
+      // A key whose collation differs from its column's: 'k0499' and
+      // 'K0499' tie under NOCASE, across the page boundary
+      sql.exec("CREATE TABLE IF NOT EXISTS ci (a TEXT COLLATE NOCASE, PRIMARY KEY (a COLLATE BINARY)) WITHOUT ROWID");
+      sql.exec("INSERT INTO ci VALUES ('a_first')");
+      for (let i = 0; i < 600; i++) sql.exec("INSERT INTO ci VALUES (?), (?)", "k" + String(i).padStart(4, "0"), "K" + String(i).padStart(4, "0"));
       await this.ctx.storage.put({ typed: new Uint16Array([1, 65535]), map: new Map([["k", new Set([1])]]), re: /a+/g, big: 5n, neg: -0 });
       return new Response("seeded");
     }

@@ -990,7 +990,7 @@ await test("move: pages by key (WHERE key > the last one, never OFFSET); composi
     const dump = (s: any) => s.sql.exec("SELECT quote(k) AS k, n, typeof(k) AS t, v FROM mixed ORDER BY k, n").toArray().map((r: any) => `${r.k}|${r.n}|${r.t}|${r.v}`);
     assert.deepEqual(dump(moved), dump(t.storage), "every key with its type");
     assert.equal(moved.sql.exec("SELECT COUNT(*) AS n FROM mixed WHERE typeof(k) = 'real' AND v = 'whole real'").toArray()[0].n, 100, "a whole REAL key stays REAL");
-    const paged = seen.filter((q) => / FROM "mixed" WHERE \("k", "n"\) > /.test(q));
+    const paged = seen.filter((q) => / FROM "mixed" WHERE \("k" COLLATE BINARY, "n" COLLATE BINARY\) > /.test(q));
     assert.ok(paged.length >= 2, "the export and the checksum page mixed by key: " + paged.length);
     assert.ok(seen.some((q) => / FROM "notes" WHERE "id" > /.test(q)), "an INTEGER PRIMARY KEY table by its key");
     assert.ok(seen.some((q) => / FROM "plain" WHERE rowid > /.test(q)), "a rowid table by rowid");
@@ -1011,12 +1011,14 @@ async function failingMove(opts: { unfreezeFails?: number; destroyFails?: number
   apps.rollbackTries = [0, 0, 0];
   const tries = { unfreeze: 0, destroy: 0 };
   const fails = { unfreeze: opts.unfreezeFails || 0, destroy: opts.destroyFails || 0 };
+  const hang = { unfreeze: false };
   const realSides = apps.moveSides.bind(apps);
   apps.moveSides = async (...args: any[]) => {
     const s = await realSides(...args);
     const send = s.legacy.send;
     s.legacy.send = async (op: string, body: any) => {
-      if (op === "unfreeze" && ++tries.unfreeze && (fails.unfreeze < 0 || tries.unfreeze <= fails.unfreeze)) throw new Error("the old facet is unreachable");
+      if (op === "unfreeze" && ++tries.unfreeze && hang.unfreeze) return new Promise(() => {});
+      if (op === "unfreeze" && (fails.unfreeze < 0 || tries.unfreeze <= fails.unfreeze)) throw new Error("the old facet is unreachable");
       return send(op, body);
     };
     const stub = s.stub;
@@ -1030,7 +1032,7 @@ async function failingMove(opts: { unfreezeFails?: number; destroyFails?: number
     };
     return s;
   };
-  return { ...t, apps, tries, fails };
+  return { ...t, apps, tries, fails, hang };
 }
 
 await test("a rollback that can't unfreeze the old facet tries a few times, then says so (unfrozen: false in the result, the move log and the pending list); retried until it works", async () => {
@@ -1055,13 +1057,39 @@ await test("a rollback that can't unfreeze the old facet tries a few times, then
     assert.deepEqual([log.ok, log.unfrozen, log.copy_deleted], [0, 0, 1]);
     assert.deepEqual(f.apps.pendingMoves().map((p: any) => [p.app, p.env, p.frozen, p.copyLeft]), [["old", "preview", true, false]]);
     assert.equal((await f.text("/w", "preview", { method: "POST" })).status, 503, "still frozen: refused, not written");
-    // The alarm (and the admin API) tries again
+    // The alarm tries again when due: 10 minutes later, once per alarm,
+    // then after 1 h, 6 h, ... and gives up after 5 retries
+    const row = () => f.c.sql.exec("SELECT rollback_tries AS n, rollback_next_at AS at FROM app_db_move").toArray()[0] as any;
+    assert.ok(Math.abs(Date.parse(row().at) - Date.now() - 10 * 60_000) < 5000, "due in 10 minutes");
+    assert.equal(await f.apps.retryRollbacks(), 0);
+    assert.equal(f.tries.unfreeze, 3, "not due yet: not tried");
+    let now = Date.now() + 11 * 60_000;
+    assert.equal(await f.apps.retryRollbacks({ now }), 0);
+    assert.equal(f.tries.unfreeze, 4, "one try per alarm");
+    assert.equal(row().n, 1);
+    assert.ok(Math.abs(Date.parse(row().at) - now - 60 * 60_000) < 1000, "then in an hour");
+    // Each try gives up after its timeout (an RPC that never answers)
+    f.apps.rollbackTimeoutMs = 20;
+    f.hang.unfreeze = true;
+    const started = Date.now();
+    now += 2 * 60 * 60_000;
+    assert.equal(await f.apps.retryRollbacks({ now }), 0);
+    assert.ok(Date.now() - started < 1000, "timed out");
+    assert.ok(Math.abs(Date.parse(row().at) - now - 6 * 60 * 60_000) < 1000, "then in 6 hours");
+    f.hang.unfreeze = false;
+    for (let i = 0; i < 5; i++) await f.apps.retryRollbacks({ now: (now += 7 * 60 * 60_000) });
+    assert.deepEqual([row().n, row().at], [5, null], "given up after 5 retries");
+    const tried = f.tries.unfreeze;
     f.fails.unfreeze = 0;
-    assert.equal(await f.apps.retryRollbacks(), 1);
+    assert.equal(await f.apps.retryRollbacks({ now: now + 86400_000 }), 0);
+    assert.equal(f.tries.unfreeze, tried, "the alarm doesn't try any more");
+    assert.equal((f.apps.moveLog() as any[])[0].unfrozen, 0);
+    // An admin does (POST move-databases), whatever the backoff
+    assert.equal(await f.apps.retryRollbacks({ force: true }), 1);
     assert.equal((f.apps.moveLog() as any[])[0].unfrozen, 1);
     assert.equal(f.apps.pendingMoves()[0].frozen, false);
     assert.match((await f.text("/w", "preview", { method: "POST" })).body, /hits 2/, "the app works on its old facet again");
-    assert.equal(await f.apps.retryRollbacks(), 0, "nothing left to retry");
+    assert.equal(await f.apps.retryRollbacks({ force: true }), 0, "nothing left to retry");
   } finally {
     f.c.cleanup();
   }
@@ -1091,11 +1119,11 @@ await test("a rollback retries deleting the AppHost copy (only that incarnation'
     let release!: () => void;
     f.apps.moves.set("old:preview", new Promise<Record<string, unknown>>((r) => (release = () => r({}))));
     f.fails.destroy = 0;
-    assert.equal(await f.apps.retryRollbacks(), 0, "skipped during a move");
+    assert.equal(await f.apps.retryRollbacks({ force: true }), 0, "skipped during a move");
     assert.equal((f.apps.moveLog() as any[])[0].copy_deleted, 0);
     f.apps.moves.delete("old:preview");
     release();
-    assert.equal(await f.apps.retryRollbacks(), 1);
+    assert.equal(await f.apps.retryRollbacks({ now: Date.now() + 11 * 60_000 }), 1);
     assert.ok(!f.c.facets.storages.has("old:preview"), "deleted by the retry");
     assert.equal((f.apps.moveLog() as any[])[0].copy_deleted, 1);
     // A newer move makes an older failed rollback moot (2)
@@ -1103,7 +1131,7 @@ await test("a rollback retries deleting the AppHost copy (only that incarnation'
     f.fails.destroy = -1;
     await f.apps.moveLater("old", "preview", true);
     f.fails.destroy = 0;
-    await f.apps.retryRollbacks();
+    await f.apps.retryRollbacks({ now: Date.now() + 11 * 60_000 });
     const rows = f.c.sql.exec("SELECT copy_deleted FROM app_db_move ORDER BY started_at").toArray().map((r: any) => r.copy_deleted);
     assert.deepEqual(rows, [2, 1], "the older one is no longer needed, the newer one retried");
   } finally {
@@ -1133,6 +1161,117 @@ await test("pendingMoves: the app environments whose database is still in the co
     }
   } finally {
     t.c.cleanup();
+  }
+});
+
+await test("move: a WITHOUT ROWID key whose collation differs from its column's (NOCASE column, BINARY key) pages by the key's own collation: 'A' and 'a' are both copied", async () => {
+  const t = await legacy();
+  try {
+    const sql = t.storage.sql;
+    sql.exec("CREATE TABLE ci (a TEXT COLLATE NOCASE, b INTEGER, PRIMARY KEY (a COLLATE BINARY)) WITHOUT ROWID");
+    // One row first, so the page boundary (1000) falls inside a pair that
+    // ties under NOCASE ('k0499' / 'K0499')
+    sql.exec("INSERT INTO ci VALUES ('a_first', 0)");
+    for (let i = 0; i < 600; i++) {
+      const s = String(i).padStart(4, "0");
+      sql.exec("INSERT INTO ci VALUES (?, ?), (?, ?)", "k" + s, i, "K" + s, -i);
+    }
+    const seen: string[] = [];
+    const db = (t.storage as any).db;
+    const prepare = db.prepare.bind(db);
+    db.prepare = (q: string) => {
+      seen.push(q);
+      return prepare(q);
+    };
+    const out = (await t.c.apps.moveLater("old", "preview", true)) as any;
+    db.prepare = prepare;
+    assert.equal(out.ok, true, JSON.stringify(out));
+    const moved = t.c.facets.storages.get("old:preview");
+    const dump = (s: any) => s.sql.exec("SELECT a, b FROM ci ORDER BY a COLLATE BINARY").toArray().map((r: any) => `${r.a}:${r.b}`);
+    assert.equal(dump(moved).length, 1201);
+    assert.deepEqual(dump(moved), dump(t.storage));
+    assert.ok(seen.some((q) => / FROM "ci" WHERE "a" COLLATE BINARY > .* ORDER BY "a" COLLATE BINARY/.test(q)), "ordered and compared by the key's collation");
+  } finally {
+    t.c.cleanup();
+  }
+});
+
+await test("copyDatabase: rows that pages skipped on both sides alike (equal checksums) still fail the move: the original's COUNT(*), the checksum's rows, the rows copied and the copy's COUNT(*) must be equal", async () => {
+  const src = {
+    send: async (op: string, b: any) =>
+      op === "export" && !b.table && !b.kv
+        ? { objects: [{ type: "table", name: "t", sql: "CREATE TABLE t (x)" }], deps: {}, counts: { t: 3 }, kv: 0 }
+        : op === "export" && b.table
+          ? { columns: ["x"], rows: [[1], [2]], next: null }
+          : op === "checksum"
+            ? { tables: { t: { rows: 2, sha: "a" } }, kv: { n: 0, sha: "" } }
+            : { entries: [], next: null }
+  };
+  const dst = {
+    send: async (op: string, b: any) =>
+      op === "checksum" ? { tables: { t: { rows: 2, sha: "a" } }, kv: { n: 0, sha: "" } } : op === "import" && b.phase === "end" ? { ok: true, counts: { t: 2 } } : { ok: true }
+  };
+  let switched = false;
+  await assert.rejects(copyDatabase(src as any, dst as any, { beforeSwitch: () => (switched = true) }), /verify: table t has 3 rows in the original, 2 read by its checksum, 2 copied, 2 in the copy/);
+  assert.equal(switched, false);
+});
+
+await test("a failed move back that can't unfreeze the AppHost says so, and the retry unfreezes it while the database is still there", async () => {
+  const t = await legacy();
+  try {
+    assert.equal(((await t.c.apps.moveLater("old", "preview", true)) as any).ok, true);
+    const apps = t.c.apps as any;
+    apps.rollbackTries = [0, 0];
+    const fail = { checksum: true, unfreeze: true };
+    const realSides = apps.moveSides.bind(apps);
+    apps.moveSides = async (...args: any[]) => {
+      const s = await realSides(...args);
+      const legacySend = s.legacy.send;
+      s.legacy.send = async (op: string, body: any) => (op === "checksum" && fail.checksum ? { error: "the old facet can't be read" } : legacySend(op, body));
+      const hostSend = s.host.send;
+      s.host.send = async (op: string, body: any) => {
+        if (op === "unfreeze" && fail.unfreeze) throw new Error("the AppHost is unreachable");
+        return hostSend(op, body);
+      };
+      return s;
+    };
+    const back = await apps.moveBack("old", "preview");
+    assert.deepEqual([back.ok, back.unfrozen], [false, false]);
+    const row = (apps.moveLog() as any[])[0];
+    assert.deepEqual([row.direction, row.ok, row.unfrozen, row.incarnation], ["back", 0, 0, apps.app("old").created_at]);
+    assert.equal((await t.text("/w", "preview", { method: "POST" })).status, 503, "the AppHost is still frozen");
+    fail.unfreeze = false;
+    assert.equal(await apps.retryRollbacks({ now: Date.now() + 11 * 60_000 }), 1);
+    assert.equal((apps.moveLog() as any[])[0].unfrozen, 1);
+    assert.match((await t.text("/w", "preview", { method: "POST" })).body, /hits 2/, "the app works on its AppHost again");
+  } finally {
+    t.c.cleanup();
+  }
+});
+
+await test("a retry never opens the old facet of an app deleted meanwhile (no new, empty facet); its row is then no longer needed", async () => {
+  const f = await failingMove({ unfreezeFails: -1 });
+  try {
+    assert.equal(((await f.apps.moveLater("old", "preview", true)) as any).unfrozen, false);
+    assert.ok(f.c.legacyFacets.storages.has("old:preview"));
+    f.fails.unfreeze = 0;
+    // The app is deleted right when the retry is about to unfreeze it
+    const sides = f.apps.moveSides;
+    f.apps.moveSides = async (...args: any[]) => {
+      const s = await sides(...args);
+      const send = s.legacy.send;
+      s.legacy.send = async (op: string, body: any) => {
+        if (op === "unfreeze") f.c.apps.deleteFromCard({ app: "old" });
+        return send(op, body);
+      };
+      return s;
+    };
+    assert.equal(await f.apps.retryRollbacks({ now: Date.now() + 11 * 60_000 }), 0);
+    assert.ok(!f.c.legacyFacets.storages.has("old:preview"), "no facet made for the deleted app");
+    await f.apps.retryRollbacks({ force: true });
+    assert.equal(f.c.sql.exec("SELECT unfrozen FROM app_db_move").toArray()[0].unfrozen, 2, "moot");
+  } finally {
+    f.c.cleanup();
   }
 });
 
