@@ -86,6 +86,10 @@ export const RECONCILE = {
    *  details): one company DO that always fails must not keep every raised
    *  budget at $20 and every run redoing 31 days. More is partial (ok = 2). */
   failTolerance: 2,
+  /** A company that couldn't be told catches up (its own longer window)
+   *  for fewer than this many failed runs in a row; after that it gets the
+   *  normal window only (still listed on /admin/metrics) */
+  lagRuns: 5,
   failToleranceShare: 0.02,
   /** Complete days each run redoes (late data), besides today */
   redoDays: 3,
@@ -423,13 +427,32 @@ export async function reconcileUsage(env: Env, o: ReconcileOptions = {}): Promis
     .prepare("SELECT settled_through FROM usage_reconcile_run WHERE ok = 1 ORDER BY started_at DESC LIMIT 1")
     .first<{ settled_through: string | null }>()
     .catch(() => null);
-  // A company that couldn't be told catches up from its own last told day
+  const normal = runDays(now, o.from, lastOk?.settled_through);
+  // A company that couldn't be told (fewer than RECONCILE.lagRuns runs in
+  // a row) catches up from two days before its own last told day, or from
+  // the start of the month if it was never told; only it gets the longer
+  // window. Cloudflare is asked for the longest one
   const lagging = await db
-    .prepare("SELECT MIN(told_through) AS d FROM usage_reconcile_company WHERE failed_runs > 0 AND told_through IS NOT NULL")
-    .first<{ d: string | null }>()
-    .catch(() => null);
-  const behind = [lastOk?.settled_through, lagging?.d].filter((d): d is string => !!d).sort()[0];
-  const { days, settled } = runDays(now, o.from, behind);
+    .prepare("SELECT company_id, told_through FROM usage_reconcile_company WHERE failed_runs > 0 AND failed_runs < ?")
+    .bind(RECONCILE.lagRuns)
+    .all<{ company_id: string; told_through: string | null }>()
+    .then((r) => r.results ?? [])
+    .catch(() => [] as { company_id: string; told_through: string | null }[]);
+  const dayMs = (d: string) => Date.parse(d + "T00:00:00Z");
+  const startOf = new Map<string, string>();
+  if (!o.from) {
+    for (const l of lagging) {
+      const start = l.told_through ? dayOf(dayMs(l.told_through) - 2 * 86400_000) : dayOf(monthStart(dayMs(normal.settled)));
+      if (start < normal.days[0]) startOf.set(l.company_id, start);
+    }
+  }
+  const earliest = [...startOf.values()].sort()[0];
+  const { days, settled } = earliest ? runDays(now, earliest) : normal;
+  /** The days a company is told and compared: the normal window, or its own longer one */
+  const daysOf = (cid: string) => {
+    const start = startOf.get(cid) ?? normal.days[0];
+    return days.filter((d) => d >= start);
+  };
   const from = days[0];
   const to = days[days.length - 1];
   const record = async (r: ReconcileResult) => {
@@ -497,8 +520,7 @@ export async function reconcileUsage(env: Env, o: ReconcileOptions = {}): Promis
     }
 
     // Companies to tell: those Cloudflare measured, and those with usage
-    const companies = [...new Set([...byCompany.keys(), ...withUsage])];
-    const settledDays = days.filter((d) => d <= settled);
+    const companies = [...new Set([...byCompany.keys(), ...withUsage, ...startOf.keys()])];
     const sink = o.sink ?? ((cid: string) => env.COMPANY_DO.get(env.COMPANY_DO.idFromName(cid)) as unknown as CloudSink);
     const at = new Date(now).toISOString();
     const errors = new Map<string, string>();
@@ -507,9 +529,10 @@ export async function reconcileUsage(env: Env, o: ReconcileOptions = {}): Promis
     // couldn't be told
     const tell = async (cid: string): Promise<boolean> => {
           const perDay = byCompany.get(cid) || new Map<string, CloudAmounts>();
+          const cdays = daysOf(cid);
           let answer: CloudAnswer | null = null;
           try {
-            answer = await sink(cid).appUsageCloud({ settled: settledDays.map((day) => ({ day, m: perDay.get(day) || {} })), days });
+            answer = await sink(cid).appUsageCloud({ settled: cdays.filter((d) => d <= settled).map((day) => ({ day, m: perDay.get(day) || {} })), days: cdays });
           } catch (e) {
             errors.set(cid, String((e as Error)?.message || e).slice(0, 200));
             console.error("reconcile: company not told", cid, String(e).slice(0, 200));
@@ -518,7 +541,7 @@ export async function reconcileUsage(env: Env, o: ReconcileOptions = {}): Promis
           errors.delete(cid);
           if (!answer) return true;
           const ours = new Map(answer.ours.map((d) => [d.day, d.m]));
-          for (const day of days) {
+          for (const day of cdays) {
             // The first day counted per day is partial: nothing to compare
             if (!answer.since || day <= answer.since) continue;
             const rows = dayDrift(ours.get(day) || {}, perDay.get(day) || {});
