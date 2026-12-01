@@ -1,6 +1,6 @@
 import { createAuth } from "./auth";
 import { getPlan, isInactive, activateCompany, syncActiveCompanies, setPreferredActivation, nextSwitchAt, NEW_COMPANY_ACTIVE_SQL } from "./plan";
-import { type Env, type Company } from "./types";
+import { TASK_CREDITS, type Env, type Company } from "./types";
 import { dashboardHTML } from "./pages/dashboard";
 import { documentsPageHTML } from "./pages/documents";
 import { tasksPageHTML } from "./pages/tasks";
@@ -800,7 +800,7 @@ export default {
 
       const billingData = {
         hasActiveSubscription: billing?.subscription_status === "active",
-        taskCredits: billing?.task_credits ?? 50,
+        taskCredits: billing?.task_credits ?? TASK_CREDITS,
         tasksUsed: billing?.tasks_used ?? 0,
         subscribedCompanyCount: billing?.subscribed_company_count ?? 0,
         paymentFailed: billing?.subscription_status === "past_due" || billing?.subscription_status === "unpaid",

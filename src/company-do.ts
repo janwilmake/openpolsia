@@ -1,5 +1,5 @@
 import { DurableObject } from "cloudflare:workers";
-import type { Env } from "./types";
+import { TASK_CREDITS, type Env } from "./types";
 import { runOperator, executeOperatorTask, errorTurn, companyTrash, type OperatorContext, PAID_MODEL, FREE_MODEL } from "./llm-operator";
 import { TRASH_SQL, listTrash, type CompanyTrash } from "./trash";
 import { CHAT_INDEX_SQL, ChatTurnLock, chatRowsById, TURN_LOCK_MS, chatAt, chatLast, chatPage, listRow, runningRuns, settleRunning } from "./chat-log";
@@ -1489,7 +1489,7 @@ export class CompanyDO extends DurableObject<Env> {
     ).bind(companyUserId).first<{ task_credits: number; tasks_used: number; subscription_status: string }>() : null;
 
     const paid = billingRow?.subscription_status === "active";
-    const taskCreditsRemaining = (billingRow?.task_credits ?? 50) - (billingRow?.tasks_used ?? 0);
+    const taskCreditsRemaining = (billingRow?.task_credits ?? TASK_CREDITS) - (billingRow?.tasks_used ?? 0);
     // Free users can use the chat with tools while they have credits left
     const subscriptionActive = paid || taskCreditsRemaining > 0;
 
@@ -1965,7 +1965,7 @@ export class CompanyDO extends DurableObject<Env> {
     ).bind(companyRow.user_id).first<{ task_credits: number; tasks_used: number; subscription_status: string }>() : null;
 
     const subscriptionActive = billingRow?.subscription_status === "active";
-    const taskCreditsRemaining = (billingRow?.task_credits ?? 50) - (billingRow?.tasks_used ?? 0);
+    const taskCreditsRemaining = (billingRow?.task_credits ?? TASK_CREDITS) - (billingRow?.tasks_used ?? 0);
     // A task from OpenPolsia support (admin API) on its one privileged run
     // (support-tasks.ts): runs whatever the plan, credits or active flag
     // say, and is never charged to the founder. After that run, or once the

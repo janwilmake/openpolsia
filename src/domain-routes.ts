@@ -23,7 +23,7 @@
 //   GET    /domain-steps/:token, /domain-steps/:token/check
 // :env is "production" or "preview".
 
-import type { Env, Company } from "./types";
+import { noStoreJson as json, type Env, type Company } from "./types";
 import type { createAuth } from "./auth";
 import { getPlan, isInactive } from "./plan";
 import {
@@ -70,7 +70,6 @@ import { mailPanelHTML } from "./pages/mail-panel";
 
 type Auth = ReturnType<typeof createAuth>;
 
-const json = (data: unknown, status = 200) => Response.json(data, { status, headers: { "Cache-Control": "no-store" } });
 
 const OWNER_RE = /^\/api\/company\/([^/]+)\/domains\/([^/]+)\/(production|preview)(?:\/(status|connect|bare|share))?$/;
 const SETUP_RE = /^\/api\/company\/([^/]+)\/domains\/([^/]+)\/setup$/;

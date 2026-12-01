@@ -18,7 +18,7 @@
 import { escapeHtml } from "../types";
 import { MAX_FILE_BYTES } from "../files";
 
-const esc = (v: unknown) => escapeHtml(String(v == null ? "" : v));
+const esc = escapeHtml;
 
 const STATUS_LABEL: Record<string, string> = {
   todo: "To do",

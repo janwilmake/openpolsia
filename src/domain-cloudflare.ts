@@ -51,6 +51,7 @@
 // https://api.cloudflare.com/client/v4, as Wrangler does with its OAuth tokens.
 
 import type { Env } from "./types";
+import { b64url, fromB64url, sha256 } from "./encode";
 import { CNAME_TARGET } from "./domain-guide";
 import { findZone } from "./domain-dns";
 import { detectProvider } from "./domain-guide";
@@ -94,18 +95,12 @@ const RETRYABLE = new Set<CfResultCode>(["records_failed", "worker_domain", "wor
 
 const enc = new TextEncoder();
 
-function b64url(bytes: Uint8Array): string {
-  return btoa(String.fromCharCode(...bytes)).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
-}
-function fromB64url(s: string): Uint8Array<ArrayBuffer> {
-  const b = atob(s.replace(/-/g, "+").replace(/_/g, "/") + "===".slice((s.length + 3) % 4));
-  return Uint8Array.from(b, (c) => c.charCodeAt(0));
-}
 function randomB64(bytes = 32): string {
   return b64url(crypto.getRandomValues(new Uint8Array(bytes)));
 }
-async function sha256(s: string): Promise<string> {
-  return b64url(new Uint8Array(await crypto.subtle.digest("SHA-256", enc.encode(s))));
+/** SHA-256 as base64url (state ids, the PKCE challenge). */
+async function sha256b64(s: string): Promise<string> {
+  return b64url(await sha256(s));
 }
 
 async function tokenKey(env: Env): Promise<CryptoKey> {
@@ -240,7 +235,7 @@ async function newState(
     `INSERT INTO domain_oauth_state (id, user_id, company_id, app_name, env, hostname, purpose, verifier, token_enc, data, expires_at, created_at)
      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
   )
-    .bind(await sha256(state), s.user_id, s.company_id, s.app_name, s.env, s.hostname, s.purpose, s.verifier, s.token_enc, s.data, expires, new Date(now).toISOString())
+    .bind(await sha256b64(state), s.user_id, s.company_id, s.app_name, s.env, s.hostname, s.purpose, s.verifier, s.token_enc, s.data, expires, new Date(now).toISOString())
     .run();
   return state;
 }
@@ -252,13 +247,13 @@ async function newState(
 async function takeState(env: Env, state: string, purpose: StateRow["purpose"], userId: string): Promise<StateRow | null> {
   if (!/^[A-Za-z0-9_-]{43}$/.test(state)) return null;
   return env.DB.prepare(`DELETE FROM domain_oauth_state WHERE id = ? AND purpose = ? AND user_id = ? AND expires_at > ? RETURNING *`)
-    .bind(await sha256(state), purpose, userId, new Date().toISOString())
+    .bind(await sha256b64(state), purpose, userId, new Date().toISOString())
     .first<StateRow>();
 }
 
 async function peekState(env: Env, state: string, purpose: StateRow["purpose"], userId: string): Promise<StateRow | null> {
   if (!/^[A-Za-z0-9_-]{43}$/.test(state)) return null;
-  const row = await env.DB.prepare(`SELECT * FROM domain_oauth_state WHERE id = ? AND purpose = ?`).bind(await sha256(state), purpose).first<StateRow>();
+  const row = await env.DB.prepare(`SELECT * FROM domain_oauth_state WHERE id = ? AND purpose = ?`).bind(await sha256b64(state), purpose).first<StateRow>();
   if (!row || row.user_id !== userId || Date.parse(row.expires_at) < Date.now()) return null;
   return row;
 }
@@ -614,7 +609,7 @@ export async function startConnect(
   row: Pick<DomainRow, "company_id" | "app_name" | "env" | "hostname">
 ): Promise<Response> {
   const verifier = randomB64(48);
-  const challenge = await sha256(verifier);
+  const challenge = await sha256b64(verifier);
   const state = await newState(env, {
     user_id: userId,
     company_id: row.company_id,
@@ -719,7 +714,7 @@ export async function startMailConnect(env: Env, userId: string, companyId: stri
     redirect_uri: redirectUri(env),
     scope: SCOPES,
     state,
-    code_challenge: await sha256(verifier),
+    code_challenge: await sha256b64(verifier),
     code_challenge_method: "S256",
   });
   return Response.redirect(`${AUTHORIZE_URL}?${q}`, 302);

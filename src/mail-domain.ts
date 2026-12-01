@@ -37,7 +37,7 @@
 //    unavailable", the owner gets an alert (owner-alert.ts).
 // Inbound mail on these domains: inbound-mail.ts (Resend webhook).
 
-import type { Env } from "./types";
+import { escapeHtml, type Env } from "./types";
 import { normalizeHostname } from "./domains";
 import { findZone, mxHosts } from "./domain-dns";
 import { detectProvider, nameField, PROVIDERS, type ProviderKey } from "./domain-guide";
@@ -307,7 +307,7 @@ export async function deleteAtResend(env: Pick<Env, "DB" | "RESEND_API_KEY" | "A
       env,
       "mail_domain_orphan",
       "⚠️ A domain can't be deleted at Resend",
-      `<p>Deleting an email domain at Resend failed ${ORPHAN_ALERT_AT} times (id ${escapeText(id)}). Please delete it in the Resend dashboard: no company uses it any more. Resend said: ${escapeText(r.message)}</p>`
+      `<p>Deleting an email domain at Resend failed ${ORPHAN_ALERT_AT} times (id ${escapeHtml(id)}). Please delete it in the Resend dashboard: no company uses it any more. Resend said: ${escapeHtml(r.message)}</p>`
     ).catch(() => null);
   }
   return false;
@@ -440,7 +440,7 @@ export async function createMailDomain(
         env,
         "mail_domain_limit",
         "⚠️ Resend domain limit reached",
-        `<p>A founder tried to set up email on their own domain, but Resend refused: the plan's domains are all used. Upgrade the Resend plan or add the domains add-on.</p><p>Resend said: ${escapeText(message)}</p>`
+        `<p>A founder tried to set up email on their own domain, but Resend refused: the plan's domains are all used. Upgrade the Resend plan or add the domains add-on.</p><p>Resend said: ${escapeHtml(message)}</p>`
       ).catch((e) => console.error("mail domain limit alert failed", String(e).slice(0, 120)));
       return { ok: false, error: UNAVAILABLE, status: 503 };
     }
@@ -692,9 +692,6 @@ async function emailFounder(env: Pick<Env, "DB" | "RESEND_API_KEY"> & { BETTER_A
 
 const company = (name: string) => name || "Your company";
 
-function escapeText(s: string): string {
-  return s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
-}
 
 // --- Inbound: which company a recipient belongs to ---
 

@@ -12,7 +12,8 @@ import {
   generateAuthenticationOptions,
   verifyAuthenticationResponse
 } from "@simplewebauthn/server";
-import type { Env } from "./types";
+import { adminEmails, escapeHtml, noStoreJson as json, type Env } from "./types";
+import { b64url, fromB64url, sha256Hex } from "./encode";
 import type { Auth } from "./auth";
 import { adminMetricsResponse, taskOutcomes } from "./pages/admin-metrics";
 import { reconcileUsage, reconcileReport } from "./usage-reconcile";
@@ -38,29 +39,14 @@ type Actor = { userId: string; label: string };
 
 // --- small helpers ---
 const enc = new TextEncoder();
-const b64url = (bytes: Uint8Array) =>
-  btoa(String.fromCharCode(...bytes)).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
-const fromB64url = (s: string) => {
-  const b = atob(s.replace(/-/g, "+").replace(/_/g, "/") + "===".slice((s.length + 3) % 4));
-  return Uint8Array.from(b, (c) => c.charCodeAt(0));
-};
 const randomToken = (bytes: number) => b64url(crypto.getRandomValues(new Uint8Array(bytes)));
-async function sha256hex(s: string) {
-  const d = await crypto.subtle.digest("SHA-256", enc.encode(s));
-  return [...new Uint8Array(d)].map((b) => b.toString(16).padStart(2, "0")).join("");
-}
 async function hmac(secret: string, data: string) {
   const key = await crypto.subtle.importKey("raw", enc.encode(secret), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
   return b64url(new Uint8Array(await crypto.subtle.sign("HMAC", key, enc.encode(data))));
 }
 const nowIso = () => new Date().toISOString();
-const json = (data: unknown, status = 200) =>
-  Response.json(data, { status, headers: { "Cache-Control": "no-store" } });
 const notFound = () => new Response("Not found", { status: 404 });
 
-function adminEmails(env: Env) {
-  return (env.ADMIN_EMAILS || "").split(",").map((e) => e.trim().toLowerCase()).filter(Boolean);
-}
 
 /** The Google-signed-in admin, without the passkey check. */
 async function googleAdmin(request: Request, env: Env, auth: Auth) {
@@ -89,7 +75,7 @@ async function getActor(request: Request, env: Env, auth: Auth): Promise<Actor |
   const bearer = (request.headers.get("authorization") || "").match(/^Bearer\s+(opa_[A-Za-z0-9_-]+)$/);
   if (bearer) {
     const row = await env.DB.prepare(`SELECT id, user_id FROM admin_token WHERE token_hash = ? AND expires_at > ?`)
-      .bind(await sha256hex(bearer[1]), nowIso())
+      .bind(await sha256Hex(bearer[1]), nowIso())
       .first<{ id: string; user_id: string }>();
     return row ? { userId: row.user_id, label: `token:${row.id}` } : null;
   }
@@ -359,7 +345,7 @@ export async function handleAdmin(request: Request, env: Env, auth: Auth, url: U
           .run();
         if (res.meta.changes) {
           await env.DB.prepare(`INSERT INTO admin_token (id, token_hash, user_id, created_at, expires_at) VALUES (?, ?, ?, ?, ?)`)
-            .bind(randomToken(8), await sha256hex(token), g.userId, nowIso(), expires)
+            .bind(randomToken(8), await sha256Hex(token), g.userId, nowIso(), expires)
             .run();
           approved = true;
         }
@@ -725,7 +711,7 @@ function accessPage(p: {
   requestedAt: string;
   next: string;
 }) {
-  const esc = (s: string) => s.replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]!);
+  const esc = escapeHtml;
   const body = p.code
     ? `<h2>Approve API login</h2>
        <p>A client asks for admin access to all companies for 12 hours.</p>

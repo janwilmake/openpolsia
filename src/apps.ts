@@ -217,6 +217,7 @@ import {
   runView,
   type ScriptRunRow
 } from "./app-scripts";
+import { sha256Hex } from "./encode";
 
 /** The main app (the company website) and the serving basics live in
  *  app-serve.ts, shared with the edge; re-exported here for the rest. */
@@ -786,9 +787,7 @@ function exportsAppClass(src: string): boolean {
 }
 
 async function hashFiles(files: { path: string; content: string }[]): Promise<string> {
-  const data = new TextEncoder().encode(files.map((f) => `${f.path}\u0000${f.content}\u0000`).join(""));
-  const digest = await crypto.subtle.digest("SHA-256", data);
-  return [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, "0")).join("").slice(0, 16);
+  return (await sha256Hex(files.map((f) => `${f.path}\u0000${f.content}\u0000`).join(""))).slice(0, 16);
 }
 
 /** The first bytes of a response body as text (stops reading after max). */

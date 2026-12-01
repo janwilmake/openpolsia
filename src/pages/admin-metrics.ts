@@ -1,4 +1,5 @@
-import type { Env } from "../types";
+import { escapeHtml as esc, type Env } from "../types";
+import { usd } from "../monitor";
 import { subscriptionStats } from "../stripe";
 import { notEvalCompany, notEvalUser } from "../evals";
 import { mailDomainCount, MAIL_DOMAIN_WARN_AT } from "../mail-domain";
@@ -17,9 +18,6 @@ const ADMIN_OR_EVAL = `(kind LIKE 'admin%' OR NOT ${CUSTOMER_USAGE})`;
 // Revenue vs cost, for the owner only. Usage and revenue are recorded by
 // metrics.ts from the moment that code was deployed; older data isn't here.
 
-const esc = (s: unknown) =>
-  String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]!);
-const usd = (n: number | null | undefined) => "$" + (n ?? 0).toFixed(2);
 
 /** Warnings about Stripe Connect's webhook endpoints: a mode with connected
  *  accounts but no endpoint gets no payment events (revenue, refunds,

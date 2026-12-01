@@ -3,7 +3,7 @@
 // documents, the AI included, writes it), so:
 //   - raw HTML is never passed through: it is shown as text (HTML comments
 //     are dropped);
-//   - every piece of text and every attribute goes through escHtml;
+//   - every piece of text and every attribute goes through escapeHtml;
 //   - links are http(s) or paths inside the repo (resolved here, each
 //     segment percent-encoded); anything else (javascript:, data:, mailto:,
 //     "//host", paths above the repo) becomes plain text;
@@ -21,15 +21,8 @@
 // Supported: ATX and setext headings, paragraphs, emphasis, strikethrough,
 // code spans, fenced and indented code, lists (nested, task items),
 // blockquotes, tables, horizontal rules, links, images, autolinks.
+import { escapeHtml } from "../types";
 
-export function escHtml(v: unknown): string {
-  return String(v == null ? "" : v)
-    .replace(/&/g, "&amp;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;")
-    .replace(/"/g, "&quot;")
-    .replace(/'/g, "&#39;");
-}
 
 const RASTER = /\.(png|jpe?g|gif|webp|avif|bmp|ico)$/i;
 export const isRasterImage = (path: string) => RASTER.test(path);
@@ -274,7 +267,7 @@ function urlEnd(s: string, start: number, end: number): number {
   return e;
 }
 
-const linkTag = (href: string, inner: string) => `<a href="${escHtml(href)}" rel="nofollow noopener noreferrer">${inner}</a>`;
+const linkTag = (href: string, inner: string) => `<a href="${escapeHtml(href)}" rel="nofollow noopener noreferrer">${inner}</a>`;
 
 function inline(s: string, st: St, inLink = false, depth = 0): string {
   const o: string[] = [];
@@ -292,7 +285,7 @@ function inline(s: string, st: St, inLink = false, depth = 0): string {
         continue;
       }
       if (i + 1 < n && PUNCT.test(s[i + 1])) {
-        o.push(escHtml(s[i + 1]));
+        o.push(escapeHtml(s[i + 1]));
         i += 2;
         continue;
       }
@@ -315,11 +308,11 @@ function inline(s: string, st: St, inLink = false, depth = 0): string {
       if (close >= 0) {
         let code = s.slice(i + run.length, close).replace(/\n/g, " ");
         if (code.length > 2 && code.startsWith(" ") && code.endsWith(" ") && code.trim()) code = code.slice(1, -1);
-        o.push(`<code>${escHtml(code)}</code>`);
+        o.push(`<code>${escapeHtml(code)}</code>`);
         i = close + run.length;
         continue;
       }
-      o.push(escHtml(run));
+      o.push(escapeHtml(run));
       i += run.length;
       continue;
     }
@@ -329,11 +322,11 @@ function inline(s: string, st: St, inLink = false, depth = 0): string {
       if (l) {
         const alt = plain(l.label);
         const src = mdImageSrc(l.dest, links);
-        if (src) o.push(`<img src="${escHtml(src)}" alt="${escHtml(alt)}" loading="lazy">`);
+        if (src) o.push(`<img src="${escapeHtml(src)}" alt="${escapeHtml(alt)}" loading="lazy">`);
         else {
           // An outside image (blocked by the CSP anyway) or an SVG: a link to it
           const href = inLink ? null : mdHref(l.dest, links);
-          const text = escHtml(alt || l.dest);
+          const text = escapeHtml(alt || l.dest);
           o.push(href ? linkTag(href, text) : text);
         }
         i = l.end;
@@ -356,7 +349,7 @@ function inline(s: string, st: St, inLink = false, depth = 0): string {
       const m = matchAt(AUTOLINK, s, i);
       if (m) {
         const href = inLink ? null : mdHref(m[1], links);
-        o.push(href ? linkTag(href, escHtml(m[1])) : escHtml(m[1]));
+        o.push(href ? linkTag(href, escapeHtml(m[1])) : escapeHtml(m[1]));
         i += m[0].length;
         continue;
       }
@@ -376,7 +369,7 @@ function inline(s: string, st: St, inLink = false, depth = 0): string {
         const e = urlEnd(s, i, i + m[0].length);
         const u = s.slice(i, e);
         const href = inLink ? null : mdHref(u, links);
-        o.push(href ? linkTag(href, escHtml(u)) : escHtml(u));
+        o.push(href ? linkTag(href, escapeHtml(u)) : escapeHtml(u));
         i = e;
         continue;
       }
@@ -415,11 +408,11 @@ function inline(s: string, st: St, inLink = false, depth = 0): string {
       const t = run[0];
       i += t.length;
       // Two or more spaces before a newline: a hard break
-      if (s[i] === "\n" && t.endsWith("  ")) o.push(escHtml(t.trimEnd()), "<br>");
-      else o.push(escHtml(t));
+      if (s[i] === "\n" && t.endsWith("  ")) o.push(escapeHtml(t.trimEnd()), "<br>");
+      else o.push(escapeHtml(t));
       continue;
     }
-    o.push(escHtml(c));
+    o.push(escapeHtml(c));
     i++;
   }
   return o.join("");
@@ -583,7 +576,7 @@ function startsBlock(l: string, next: string | undefined): boolean {
 }
 
 function blocks(lines: string[], ctx: Ctx, tight = false): string {
-  if (ctx.depth > 20) return `<p>${escHtml(lines.join("\n"))}</p>`;
+  if (ctx.depth > 20) return `<p>${escapeHtml(lines.join("\n"))}</p>`;
   ctx.depth++;
   let out = "";
   const add = (h: string) => {
@@ -612,7 +605,7 @@ function blocks(lines: string[], ctx: Ctx, tight = false): string {
         code.push(line.slice(Math.min(fence.ind, indentOf(line))));
       }
       const lang = fence.info.trim().split(/\s+/)[0].replace(/[^\w+#.-]/g, "").slice(0, 40);
-      add(`<pre${lang ? ` data-lang="${escHtml(lang)}"` : ""}><code>${escHtml(code.join("\n"))}</code></pre>\n`);
+      add(`<pre${lang ? ` data-lang="${escapeHtml(lang)}"` : ""}><code>${escapeHtml(code.join("\n"))}</code></pre>\n`);
       continue;
     }
     // Indented code
@@ -623,12 +616,12 @@ function blocks(lines: string[], ctx: Ctx, tight = false): string {
         code.push(line.startsWith("\t") ? line.slice(1) : line.slice(4));
       }
       while (code.length && blank(code[code.length - 1])) code.pop();
-      add(`<pre><code>${escHtml(code.join("\n"))}</code></pre>\n`);
+      add(`<pre><code>${escapeHtml(code.join("\n"))}</code></pre>\n`);
       continue;
     }
     const h = atxHeading(l);
     if (h) {
-      add(`<h${h.lvl} id="${escHtml(headingId(h.text, ctx))}">${inline(h.text, ctx.st)}</h${h.lvl}>\n`);
+      add(`<h${h.lvl} id="${escapeHtml(headingId(h.text, ctx))}">${inline(h.text, ctx.st)}</h${h.lvl}>\n`);
       i++;
       continue;
     }
@@ -747,7 +740,7 @@ function blocks(lines: string[], ctx: Ctx, tight = false): string {
       para.push(line.slice(Math.min(3, indentOf(line))));
     }
     const text = para.join("\n").trimEnd();
-    if (setext) add(`<h${setext} id="${escHtml(headingId(text, ctx))}">${inline(text, ctx.st)}</h${setext}>\n`);
+    if (setext) add(`<h${setext} id="${escapeHtml(headingId(text, ctx))}">${inline(text, ctx.st)}</h${setext}>\n`);
     else add(tight ? inline(text, ctx.st) + "\n" : `<p>${inline(text, ctx.st)}</p>\n`);
   }
   ctx.depth--;

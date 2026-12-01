@@ -35,6 +35,7 @@ import { MAX_PENDING_CARDS, formatCard, pendingCardCount, type Card, type CardAc
 import { addTrash, inTrash, trashData, trashDocuments, spendDeletes, TRASH_DAYS, type DeleteBudget, type TrashHandler, type Trashed } from "./trash";
 import { reserveDailyCount, releaseDailyCount } from "./mail";
 import { reserveDailyCap } from "./caps";
+import { b64url, fromB64url } from "./encode";
 import { FOUNDER_LINK_DAYS, CUSTOMER_LINK_DAYS } from "./pages/repos";
 import { decodeText, looksText } from "./pages/repo-markdown";
 
@@ -1223,8 +1224,6 @@ const PROXY_TOKEN_TTL_S = 6 * 3600;
 const PROXY_TOKEN_MIN_LEFT_MS = 30 * 60 * 1000;
 
 const tokEnc = new TextEncoder();
-const b64u = (bytes: Uint8Array) => btoa(String.fromCharCode(...bytes)).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
-const fromB64u = (v: string) => Uint8Array.from(atob(v.replace(/-/g, "+").replace(/_/g, "/") + "===".slice((v.length + 3) % 4)), (c) => c.charCodeAt(0));
 async function proxyTokenKey(secret: string) {
   const base = await crypto.subtle.importKey("raw", tokEnc.encode(secret), "HKDF", false, ["deriveKey"]);
   return crypto.subtle.deriveKey(
@@ -1238,13 +1237,13 @@ async function proxyTokenKey(secret: string) {
 async function sealToken(secret: string, artifactName: string, token: string): Promise<string> {
   const iv = crypto.getRandomValues(new Uint8Array(12));
   const ct = new Uint8Array(await crypto.subtle.encrypt({ name: "AES-GCM", iv, additionalData: tokEnc.encode(artifactName) }, await proxyTokenKey(secret), tokEnc.encode(token)));
-  return "v1." + b64u(iv) + "." + b64u(ct);
+  return "v1." + b64url(iv) + "." + b64url(ct);
 }
 async function openToken(secret: string, artifactName: string, sealed: string): Promise<string | null> {
   try {
     const [v, iv, ct] = sealed.split(".");
     if (v !== "v1") return null;
-    const pt = await crypto.subtle.decrypt({ name: "AES-GCM", iv: fromB64u(iv), additionalData: tokEnc.encode(artifactName) }, await proxyTokenKey(secret), fromB64u(ct));
+    const pt = await crypto.subtle.decrypt({ name: "AES-GCM", iv: fromB64url(iv), additionalData: tokEnc.encode(artifactName) }, await proxyTokenKey(secret), fromB64url(ct));
     return new TextDecoder().decode(pt);
   } catch {
     return null;

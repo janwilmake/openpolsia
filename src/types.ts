@@ -64,10 +64,24 @@ export interface Company {
   activated_at?: string | null;
 }
 
-export function escapeHtml(str: string) {
-  return str
+/** Text for HTML (element content and double-quoted attributes); null and
+ *  undefined are empty. The dashboard's browser renderers escape the same
+ *  characters, so the server's HTML matches theirs. */
+export function escapeHtml(v: unknown): string {
+  return String(v ?? "")
     .replace(/&/g, "&amp;")
     .replace(/</g, "&lt;")
     .replace(/>/g, "&gt;")
     .replace(/"/g, "&quot;");
 }
+
+/** The owner's addresses (ADMIN_EMAILS, comma-separated), lowercase. */
+export function adminEmails(env: Pick<Env, "ADMIN_EMAILS">): string[] {
+  return (env.ADMIN_EMAILS || "").split(",").map((e) => e.trim().toLowerCase()).filter(Boolean);
+}
+
+/** A JSON answer that is never cached. */
+export const noStoreJson = (data: unknown, status = 200) => Response.json(data, { status, headers: { "Cache-Control": "no-store" } });
+
+/** Task credits of a user without a user_billing row (the column's default). */
+export const TASK_CREDITS = 50;

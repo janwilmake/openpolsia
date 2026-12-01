@@ -9,7 +9,7 @@
 // (domain-routes.ts). The section itself is on the domain page of the
 // website (pages/mail-panel.ts).
 
-import type { Env, Company } from "./types";
+import { noStoreJson as json, type Env, type Company } from "./types";
 import type { createAuth } from "./auth";
 import { getPlan, isInactive } from "./plan";
 import { cloudflareConnectAvailable, usesCloudflare } from "./domain-cloudflare";
@@ -17,7 +17,6 @@ import { checkMailDomain, createMailDomain, getMailDomain, removeMailDomain, set
 
 type Auth = ReturnType<typeof createAuth>;
 
-const json = (data: unknown, status = 200) => Response.json(data, { status, headers: { "Cache-Control": "no-store" } });
 
 const ROUTE_RE = /^\/api\/company\/([^/]+)\/mail-domain(?:\/(check|local-part))?$/;
 

@@ -44,7 +44,6 @@ import {
   startLiveOnboarding,
   removeCompanyStripe,
   newApiKey,
-  sha256Hex,
   createDeliveries,
   ensureTestAccount,
   setAccountRetryMs,
@@ -54,6 +53,7 @@ import {
   checkConnectWebhooks,
   WEBHOOK_CHECK_EVERY_MS
 } from "../src/stripe-connect";
+import { sha256Hex } from "../src/encode";
 import { handleStripeApi, checkParams, isStripeApiUrl, STRIPE_PROXY_LIMITS } from "../src/stripe-proxy";
 import { AI_HOLDER, appHolder, parseStripeSettings } from "../src/stripe-apps";
 import { normalizeCurlArgs } from "../src/bash-sandbox";

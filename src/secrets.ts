@@ -20,6 +20,7 @@
 // founder can notice odd use.
 
 import { chatAt } from "./chat-at";
+import { b64url, fromB64url } from "./encode";
 import { formatCard, pendingCardCount, MAX_PENDING_CARDS, type Card } from "./cards";
 import { APP_SETTINGS_FILE } from "./app-runtime";
 
@@ -93,15 +94,6 @@ export function secretNameError(name: string): string | null {
 // ---------- Encryption ----------
 
 const enc = new TextEncoder();
-function b64url(bytes: Uint8Array): string {
-  let s = "";
-  for (const b of bytes) s += String.fromCharCode(b);
-  return btoa(s).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
-}
-function fromB64url(s: string): Uint8Array<ArrayBuffer> {
-  const b = atob(s.replace(/-/g, "+").replace(/_/g, "/") + "===".slice((s.length + 3) % 4));
-  return Uint8Array.from(b, (c) => c.charCodeAt(0));
-}
 
 async function secretKey(authSecret: string): Promise<CryptoKey> {
   const base = await crypto.subtle.importKey("raw", enc.encode(authSecret), "HKDF", false, ["deriveKey"]);

@@ -14,6 +14,7 @@
 // time can't both take the last place. A failed send gives its place back.
 // The same table (mail_quota) holds other daily per-company counts (app
 // visits, Git commits and links).
+import { sha256Hex } from "./encode";
 
 import { companyAddress } from "./hosts";
 
@@ -177,8 +178,7 @@ function reserveMailQuota(sql: any): boolean {
 
 /** A short stable hash, e.g. for Resend idempotency keys. */
 export async function shortHash(text: string): Promise<string> {
-  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text));
-  return [...new Uint8Array(digest)].slice(0, 12).map((b) => b.toString(16).padStart(2, "0")).join("");
+  return (await sha256Hex(text)).slice(0, 24);
 }
 
 export async function sendCompanyEmail(

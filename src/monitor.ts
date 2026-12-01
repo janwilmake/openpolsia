@@ -10,7 +10,7 @@ import { mailDomainCount, MAIL_DOMAIN_WARN_AT } from "./mail-domain";
 // Emails go to ADMIN_EMAILS through Resend (owner-alert.ts).
 
 const DAY = 24 * 3600 * 1000;
-const usd = (n: number | null | undefined) => "$" + (n ?? 0).toFixed(2);
+export const usd = (n: number | null | undefined) => "$" + (n ?? 0).toFixed(2);
 const pct = (n: number) => (isFinite(n) ? Math.round(n * 100) + "%" : "–");
 
 /** Customers' numbers leave out eval companies and eval users (evals.ts).

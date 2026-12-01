@@ -35,6 +35,7 @@
 //   cron.
 
 import type { Env } from "./types";
+import { sha256Hex, timingSafeEqual } from "./encode";
 import { seal, open } from "./secrets";
 import { readCapped } from "./net-guard";
 import { reserveDailyCap } from "./caps";
@@ -553,11 +554,6 @@ export const newApiKey = (mode: StripeMode) => `opsk_${mode}_${randomAlnum(43)}`
 /** An app's webhook signing secret, shaped like Stripe's. */
 export const newWebhookSecret = () => `whsec_${randomAlnum(40)}`;
 
-export async function sha256Hex(s: string): Promise<string> {
-  const d = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(s));
-  return [...new Uint8Array(d)].map((b) => b.toString(16).padStart(2, "0")).join("");
-}
-
 export async function registerKey(db: D1Database, k: { id: string; key: string; companyId: string; mode: StripeMode; holder: string }): Promise<void> {
   await db
     .prepare("INSERT INTO stripe_key (id, key_hash, company_id, mode, holder, created_at) VALUES (?, ?, ?, ?, ?, ?)")
@@ -607,14 +603,6 @@ async function hmacHex(secret: string, data: string): Promise<string> {
   const key = await crypto.subtle.importKey("raw", new TextEncoder().encode(secret), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
   const sig = await crypto.subtle.sign("HMAC", key, new TextEncoder().encode(data));
   return [...new Uint8Array(sig)].map((b) => b.toString(16).padStart(2, "0")).join("");
-}
-
-/** Constant time for strings of the same length. */
-export function timingSafeEqual(a: string, b: string): boolean {
-  if (a.length !== b.length) return false;
-  let diff = 0;
-  for (let i = 0; i < a.length; i++) diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
-  return diff === 0;
 }
 
 /** Stripe-Signature: "t=<unix seconds>,v1=<hex HMAC-SHA256(secret, t.payload)>". */
