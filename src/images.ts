@@ -69,13 +69,8 @@ export function imageBytes(content: string): Uint8Array<ArrayBuffer> | null {
   }
 }
 
-/** The response for an image document on the company website. */
-export function imageResponse(content: string, path: string): Response {
-  return imageBytesResponse(imageBytes(content), path);
-}
-
-/** The same from bytes decoded before (a copy is sent, so they can be
- *  kept and sent again). */
+/** The response for an image document on the company website, from bytes
+ *  decoded before (a copy is sent, so they can be kept and sent again). */
 export function imageBytesResponse(bytes: Uint8Array<ArrayBuffer> | null, path: string): Response {
   if (!bytes) return new Response("Image not found", { status: 404 });
   return new Response(bytes.slice(), {

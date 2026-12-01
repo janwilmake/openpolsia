@@ -547,11 +547,6 @@ export function parseFilesTarget(rest: string): FilesTarget | { error: string } 
   return { scope, path, folder };
 }
 
-/** A file's address under a base (each part %-encoded). */
-export function filesHref(base: string, path: string): string {
-  return base + path.split("/").map(encodeURIComponent).join("/");
-}
-
 const json = (status: number, data: Record<string, unknown>) =>
   Response.json(data, { status, headers: { "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff" } });
 
