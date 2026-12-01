@@ -975,7 +975,7 @@ function createTools(ctx: OperatorContext) {
 
     getAnalytics: tool({
       description:
-        'Real traffic numbers of the company website (app "site") or one of its apps, for the last 7 or 30 days (UTC days, today included), with the same numbers for the period before: page views, unique visitors, form submissions and API calls (per path), top sources, top pages, countries, which AI crawlers and assistants read it and which pages, search engines, other bots, the errors visitors got (4xx such as 404s, and 5xx, per path) and app crashes. Use it when the founder asks how the website or an app is doing, and for updates. The sign-ups themselves: queryAppDb. Never invent or estimate numbers: if there is no traffic, say so.',
+        'Real traffic numbers of the company website (app "site") or one of its apps, for the last 7 or 30 days (UTC days, today included), with the same numbers for the period before: page views, unique visitors, form submissions and API calls (per path), top sources, top pages, countries, which AI crawlers and assistants read it and which pages, search engines, other bots, the errors visitors got (5xx, app crashes included, are the real errors; 4xx such as 404s, per path) and app crashes, and scanner probes (requests for /.env, /wp-admin and the like: never visitors or errors). Use it when the founder asks how the website or an app is doing, and for updates. The sign-ups themselves: queryAppDb. Never invent or estimate numbers: if there is no traffic, say so.',
       inputSchema: z.object({
         app: z.string().default(MAIN_APP).describe('App name; "site" is the company website'),
         range: z.enum(["7d", "30d"]).default("7d"),
@@ -985,7 +985,7 @@ function createTools(ctx: OperatorContext) {
         if (!validAnalyticsApp(app)) return { error: `"${app}" isn't a valid app name. Use "site" for the website.` };
         const s = analyticsSummary(sql, app, env, range === "30d" ? 30 : 7, Date.now(), 5);
         const t = s.totals;
-        const hasTraffic = t.views + t.forms + t.api + t.ai + t.search + t.bots + t.e4 + t.e5 + t.exc > 0;
+        const hasTraffic = t.views + t.forms + t.api + t.ai + t.search + t.bots + t.e4 + t.e5 + t.exc + t.probes > 0;
         // Paths, sources and bot names are made by visitors: one wrapped
         // block per list ("value: count" lines), cut short
         const cut = (v: string) => String(v).slice(0, 100);
@@ -998,7 +998,7 @@ function createTools(ctx: OperatorContext) {
           to: s.to,
           hasTraffic,
           note:
-            "Visitors are counted without cookies (one per browser per day); bots, AI crawlers and search engines are never counted as visitors. Errors are the ones visitors got." +
+            "Visitors are counted without cookies (one per browser per day); bots, AI crawlers and search engines are never counted as visitors. Errors are the ones visitors got: errors5xx (app crashes included) are the ones that matter; errors4xx are mostly missing pages. Scanner probes (/.env, /wp-admin, ...) are counted apart: they are normal internet noise, not errors and nothing to fix." +
             (hasTraffic ? "" : " Nothing was recorded in this period: say so plainly, don't invent numbers."),
           totals: {
             pageViews: t.views,
@@ -1010,9 +1010,10 @@ function createTools(ctx: OperatorContext) {
             otherBotRequests: t.bots,
             errors4xx: t.e4,
             errors5xx: t.e5,
-            appCrashes: t.exc
+            appCrashes: t.exc,
+            scannerProbes: t.probes
           },
-          previousPeriod: { pageViews: s.previous.views, visitors: s.previous.visitors, formSubmissions: s.previous.forms, aiCrawlerRequests: s.previous.ai, errors: s.previous.e4 + s.previous.e5 },
+          previousPeriod: { pageViews: s.previous.views, visitors: s.previous.visitors, formSubmissions: s.previous.forms, aiCrawlerRequests: s.previous.ai, errors5xx: s.previous.e5 },
           daily: s.series.map((d) => ({ day: d.day, visitors: d.visitors, pageViews: d.views })),
           countries: s.countries.map((r) => ({ country: r.key, count: r.n })),
           aiCrawlers: s.ai.map((a) => ({ name: a.name, what: a.what, requests: a.n })),
@@ -1024,6 +1025,7 @@ function createTools(ctx: OperatorContext) {
           aiCrawlerPages: block("pages AI crawlers read", s.ai.flatMap((a) => a.pages.map((p) => `${a.name} ${cut(p.path)}: ${p.n}`))),
           errors: list("errors visitors got, status and path", s.errors.map((e) => ({ key: `${e.status ?? ""} ${e.path}`.trim(), n: e.n }))),
           appCrashes: list("paths where the app crashed", s.exceptions),
+          scannerProbes: list("paths scanners probed", s.probes),
           otherBots: list("other bot names", s.bots)
         };
       }

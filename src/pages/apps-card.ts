@@ -1,25 +1,32 @@
 // The Apps column of the dashboard: one card per app, the website (the main
 // app "site") first. Each card has the app's name (never its kind: static,
-// worker or with a database), its address (its own domain once that is
-// live: then the domain line is the address and the openpolsia.com one,
-// which redirects there, isn't shown; app-address.ts), whether it is live,
-// its version (and Roll back), one line per own domain (live and preview:
-// hostname, status pill, "Configure", which opens the domain page,
-// domain-page.ts; without one an "Add your own domain" link), for a worker
-// app a closed Logs fold (the last 50 lines of the live app or its preview,
-// loaded from GET /app-logs when opened; renderAppLogs), its live crons
-// (one line each: last result, name, schedule, next run), and its
-// analytics panel (.app-analytics[data-app], see analytics-panel.ts: the
-// browser loads the numbers into it with mountAnalyticsPanels).
+// worker or with a database), then, calm and top to bottom:
+// - one line: a status dot (green when live; "Turned off" and "Not live
+//   yet" also in words), the address (its own domain once that is live,
+//   app-address.ts), "updated <time>" and a ⋯ menu with the preview, the
+//   domains (the domain page, domain-page.ts, or "Add your own domain"),
+//   Logs and Roll back;
+// - own domains that aren't live yet, one line each (hostname, pill,
+//   Configure, the problem): they need the founder;
+// - for a worker app, its Logs fold, hidden until Logs in the menu opens it
+//   (the last 50 lines of the live app or its preview, loaded from GET
+//   /app-logs; renderAppLogs);
+// - its numbers in one line (.app-analytics[data-app], analytics-panel.ts:
+//   the browser loads them with mountAnalyticsPanels), with the errors
+//   visitors hit in red when there are any;
+// - its sign-ups (the last three, "All N" for the rest), data script runs
+//   and live crons (one line each: last result, name, schedule, next run);
+// - Details: everything else about its traffic (analytics-panel.ts).
 //
 // appsColumnHTML renders it on the server; APPS_SCRIPT holds the same
 // renderer for the browser (renderAppsColumn, used by refreshDashboard) plus
 // the handlers, and appsPollDomains (domains that aren't live yet are
-// re-checked every minute, and only their line is repainted). Keep the two
+// re-checked every minute, and only their line is repainted, the whole
+// column once one is live). Keep the two
 // renderers in sync: they must give the same HTML for the same input
 // (scripts/check-dashboard.mjs).
 import { escapeHtml } from "../types";
-import { analyticsPanelHost, ANALYTICS_PANEL_CSS, ANALYTICS_PANEL_SCRIPT } from "./analytics-panel";
+import { analyticsPanelHost, analyticsDetailsHost, ANALYTICS_PANEL_CSS, ANALYTICS_PANEL_SCRIPT } from "./analytics-panel";
 
 export const MAIN_APP = "site";
 
@@ -48,39 +55,55 @@ function hostOf(i: AppsColumnInput, name: string, previewToken: string | null): 
   return name + (previewToken ? "--preview-" + previewToken : "") + "--" + i.slug + "." + i.baseDomain;
 }
 
-function localTime(iso: string): string {
-  return `<span class="local-time" data-at="${e(iso)}">${e(String(iso).slice(0, 16).replace("T", " "))} UTC</span>`;
+function localTime(iso: string, short = false): string {
+  return `<span class="local-time" data-at="${e(iso)}"${short ? " data-short" : ""}>${e(String(iso).slice(0, 16).replace("T", " "))} UTC</span>`;
 }
 
 const PILLS: Record<string, [string, string]> = { live: ["completed", "Live"], setting_up: ["in_progress", "Setting up"], action: ["action", "Needs action"] };
 
-/** The app's own domains, one line each (hostname, pill, Configure); the
- *  whole setup is on the domain page (domain-page.ts). Without a domain one
- *  "Add your own domain" link (the app, or the website placeholder, when
- *  the plan allows it). Same rules as the browser's appsDomains(). */
-function domainsHTML(i: AppsColumnInput, app: any, exists: boolean, main: boolean): string {
+/** The app's own domains that aren't live yet, one line each (hostname,
+ *  pill, Configure, the problem): the only domain lines on the card, since
+ *  they need the founder; live ones are the address and in the ⋯ menu. The
+ *  whole setup is on the domain page (domain-page.ts). Same rules as the
+ *  browser's appsDomains(). */
+function domainsHTML(i: AppsColumnInput, app: any): string {
   const name = String(app.name);
-  const find = (env: string) => (i.domains || []).find((x) => x && x.app === name && x.env === env) || null;
   const page = `/dashboard/${encodeURIComponent(i.companyId)}/domain?app=${encodeURIComponent(name)}`;
-  const line = (d: any, label: string) => {
-    const pill = PILLS[d.badge] || PILLS[d.live ? "live" : "action"];
-    const host = d.live
-      ? `<a href="https://${e(d.hostname)}" target="_blank" rel="noopener" class="app-link app-domain-host">${e(d.hostname)}</a>`
-      : `<span class="app-domain-host">${e(d.hostname)}</span>`;
-    return `<div class="app-row app-domain">${label}${host}<span class="badge badge-${pill[0]}">${pill[1]}</span><a href="${e(page)}" class="app-link app-action">Configure</a></div>`
-      + (d.problem ? `<div class="item-meta app-domain-problem">${e(String(d.problem).slice(0, 140))}</div>` : "");
-  };
-  const production = find("production");
-  const preview = find("preview");
   let html = "";
-  if (production) html += line(production, "");
-  else if (exists || main) {
-    if (i.eligible) html += `<div class="app-row"><a href="${e(page)}" class="app-link">Add your own domain</a></div>`;
-    else if (main) html += `<div class="item-meta">${i.inactive ? "Own domain: once this company is active." : 'Own domain: on the Company plan. <a href="/pricing" style="color:inherit">See pricing</a>'}</div>`;
+  for (const env of ["production", "preview"]) {
+    const d = (i.domains || []).find((x) => x && x.app === name && x.env === env) || null;
+    if (!d || d.live) continue;
+    const pill = PILLS[d.badge] || PILLS.action;
+    html += `<div class="app-row app-domain">${env === "preview" ? `<span class="item-meta app-inline">Preview</span>` : ""}<span class="app-domain-host">${e(d.hostname)}</span><span class="badge badge-${pill[0]}">${pill[1]}</span><a href="${e(page)}" class="app-link app-action">Configure</a></div>`
+      + (d.problem ? `<div class="item-meta app-domain-problem">${e(String(d.problem).slice(0, 140))}</div>` : "");
   }
-  // A live preview domain is the one preview address (the secret link redirects there)
-  if (preview) html += line(preview, `<span class="item-meta app-inline">${preview.live && app.previewAhead && app.production ? "Preview (newer)" : "Preview"}</span>`);
   return html ? `<div class="section-item app-domains" data-app="${e(name)}">${html}</div>` : "";
+}
+
+/** The ⋯ menu: the preview, the domains (or adding one), Logs, Roll back.
+ *  Same as the browser's appsMenu(). */
+function menuHTML(i: AppsColumnInput, a: any, exists: boolean, main: boolean, attrs: string): string {
+  const name = String(a.name);
+  const page = `/dashboard/${encodeURIComponent(i.companyId)}/domain?app=${encodeURIComponent(name)}`;
+  const item = (label: string, meta: string) => `${label}${meta ? `<span class="app-menu-meta">${e(meta)}</span>` : ""}`;
+  let html = "";
+  // A live preview domain is the one preview address (the secret link redirects there)
+  const previewDomain = liveDomain(i, name, "preview");
+  const previewHost = previewDomain ? String(previewDomain.hostname) : a.preview && a.previewToken ? hostOf(i, name, String(a.previewToken)) : "";
+  if (previewHost) {
+    html += `<a href="${e((previewDomain ? "https" : i.protocol) + "://" + previewHost)}" target="_blank" rel="noopener" class="app-menu-item">${item(a.previewAhead && a.production ? "Preview (newer)" : "Preview", previewDomain ? previewHost : "")}</a>`;
+  }
+  const hosts = (i.domains || []).filter((x) => x && x.app === name).map((x) => String(x.hostname));
+  if (hosts.length) html += `<a href="${e(page)}" class="app-menu-item">${item("Domains", hosts.join(", "))}</a>`;
+  else if (exists || main) {
+    if (i.eligible) html += `<a href="${e(page)}" class="app-menu-item">Add your own domain</a>`;
+    else if (main) html += i.inactive
+      ? `<span class="app-menu-item app-menu-note">Own domain: once this company is active</span>`
+      : `<a href="/pricing" class="app-menu-item">${item("Own domain", "On the Company plan")}</a>`;
+  }
+  if (a.kind === "worker") html += `<button type="button" class="app-menu-item"${attrs} onclick="appLogsOpen(this)">Logs</button>`;
+  if (a.canRollback) html += `<button type="button" class="app-menu-item"${attrs} onclick="appRollback(this)">Roll back</button>`;
+  return html ? `<details class="app-menu"><summary class="app-menu-btn" aria-label="More">⋯</summary><div class="app-menu-list">${html}</div></details>` : "";
 }
 
 /** The app's own domain of that environment when it is live, or null.
@@ -89,18 +112,24 @@ function liveDomain(i: AppsColumnInput, name: string, env: string): any {
   return (i.domains || []).find((x) => x && x.app === name && x.env === env && x.live) || null;
 }
 
+/** Sign-ups (the newest first): the last three, the rest in an "All N"
+ *  fold. Same as the browser's appsSignups(). */
 function signupsHTML(i: AppsColumnInput, app: any): string {
   const s = (i.signups || {})[String(app.name)];
-  if (s && s.recent && s.recent.length) {
-    return `<div class="section-item app-signups"><div class="item-meta">Sign-ups: ${e(s.total)}</div>${s.recent
-      .map((l) => `<div class="app-row app-signup"><span class="app-signup-email">${e(l.email)}</span><span class="item-meta app-inline">${e(String(l.created_at).slice(5, 10))}</span></div>`)
-      .join("")}</div>`;
-  }
-  return "";
+  if (!s || !s.recent || !s.recent.length) return "";
+  const total = Number(s.total) || s.recent.length;
+  const row = (l: any) => `<div class="app-row app-signup"><span class="app-signup-email">${e(l.email)}</span><span class="item-meta app-inline">${localTime(String(l.created_at), true)}</span></div>`;
+  const rest = s.recent.slice(3);
+  const unseen = total - s.recent.length;
+  const more = unseen > 0 ? `<div class="item-meta">and ${e(unseen)} more</div>` : "";
+  return `<div class="section-item app-signups"><div class="app-signups-title">Sign-ups <span class="item-meta app-inline">${e(total)}</span></div>${s.recent.slice(0, 3).map(row).join("")}`
+    + (rest.length ? `<details class="app-signups-all"><summary>All ${e(total)}</summary>${rest.map(row).join("")}${more}</details>` : more)
+    + `</div>`;
 }
 
-/** A worker app's Logs fold (closed; the browser loads the last lines when
- *  it is opened, see appLogsToggle). Same as the browser's appsLogs(). */
+/** A worker app's Logs fold: hidden until Logs in the ⋯ menu opens it
+ *  (appLogsOpen; the browser loads the last lines then, see
+ *  appLogsToggle). Same as the browser's appsLogs(). */
 function logsHTML(a: any, attrs: string): string {
   if (a.kind !== "worker") return "";
   return `<details class="section-item app-logs"${attrs} ontoggle="appLogsToggle(this)"><summary class="app-logs-sum">Logs</summary><div class="app-logs-body"></div></details>`;
@@ -158,40 +187,37 @@ function appCard(i: AppsColumnInput, a: any): string {
   // Its name only: whether it is a site, an app or an app with a database
   // is the AI's business, not the founder's
   const title = main ? "Website" : e(name);
-  const host = hostOf(i, name, null);
-  // A live own domain is the app's only address: its line below shows it
-  const address = (a.production || main) && !liveDomain(i, name, "production")
-    ? `<a href="${e(i.protocol + "://" + host)}" target="_blank" rel="noopener" class="item-link app-address">${e(host)}</a>`
+  // One line: status dot, the address (a live own domain is the app's only
+  // address), when it was updated, the ⋯ menu
+  const own = liveDomain(i, name, "production");
+  const host = own ? String(own.hostname) : hostOf(i, name, null);
+  const address = own || a.production || main
+    ? `<a href="${e((own ? "https" : i.protocol) + "://" + host)}" target="_blank" rel="noopener" class="app-link app-address">${e(host)}</a>`
     : "";
-  const badge = a.disabled
-    ? `<span class="badge badge-failed">Turned off</span>`
-    : a.production
-      ? `<span class="badge badge-completed">Live</span>`
-      : `<span class="badge badge-todo">Not live yet</span>`;
-  let status = badge;
-  if (a.production) status += `<span class="item-meta app-inline">Version ${localTime(a.production.created_at)}</span>`;
-  if (a.canRollback) status += `<button type="button" class="link-btn app-action"${attrs} onclick="appRollback(this)">Roll back</button>`;
-  if (a.preview && a.previewToken && !liveDomain(i, name, "preview")) {
-    status += `<a href="${e(i.protocol + "://" + hostOf(i, name, String(a.previewToken)))}" target="_blank" rel="noopener" class="app-link">${a.previewAhead && a.production ? "Preview (newer)" : "Preview"}</a>`;
-  }
+  const state = a.disabled ? ["off", "Turned off"] : a.production ? ["live", "Live"] : ["todo", "Not live yet"];
+  const head = `<span class="app-dot app-dot-${state[0]}" role="img" aria-label="${state[1]}" title="${state[1]}"></span>${address}`
+    + (state[0] === "live" ? "" : `<span class="item-meta app-inline app-state">${state[1]}</span>`)
+    + (a.production ? `<span class="item-meta app-inline app-updated">updated ${localTime(a.production.created_at, true)}</span>` : "")
+    + menuHTML(i, a, exists, main, attrs);
   const error = a.lastError && a.lastError.message
     ? `<div class="item-meta app-error">Last error: ${e(String(a.lastError.message).split("\n")[0].slice(0, 120))}</div>`
     : "";
   const notYet = !exists ? `<div class="item-meta">The AI builds your website and puts it here.</div>` : "";
-  const domains = domainsHTML(i, a, exists, main);
-  // Its numbers (the website's also before it exists: its earlier visits)
-  const analytics = exists || main
+  // Its numbers (the website's also before it exists: its earlier visits):
+  // one line here, the rest in Details at the bottom
+  const numbers = exists || main;
+  const analytics = numbers
     ? `<div class="section-item app-analytics"${attrs}>${analyticsPanelHost(name)}</div>`
     : `<div class="app-analytics"${attrs}></div>`;
   return `<div class="section app-card${main ? " app-main" : ""}"${attrs}><h3>${title}</h3>`
-    + (address ? `<div class="section-item">${address}</div>` : "")
-    + `<div class="section-item"><div class="app-row">${status}</div>${error}${notYet}</div>`
-    + domains
+    + `<div class="section-item app-head"><div class="app-row app-head-row">${head}</div>${error}${notYet}</div>`
+    + domainsHTML(i, a)
     + logsHTML(a, attrs)
-    + scriptsHTML(a)
-    + cronsHTML(a)
     + analytics
     + signupsHTML(i, a)
+    + scriptsHTML(a)
+    + cronsHTML(a)
+    + (numbers ? analyticsDetailsHost(name) : "")
     + `</div>`;
 }
 
@@ -243,7 +269,28 @@ export const APPS_CSS = `
     .app-log-req { color: var(--muted); }
     .app-log-warn .app-log-l { color: #8a6100; }
     .app-log-bad, .app-log-bad .app-log-l { color: #c0392b; }
-    @media (prefers-color-scheme: dark) { .app-domain-problem { color: #e0b252; } }
+    .app-logs:not([open]) { display: none; }
+    .app-head-row { flex-wrap: nowrap; min-width: 0; gap: 8px; }
+    .app-head-row .app-address { min-width: 0; font-size: 14px; }
+    .app-head-row .app-inline { flex: none; }
+    .app-dot { flex: none; width: 8px; height: 8px; border-radius: 50%; background: #9a9a9a; }
+    .app-dot-live { background: #2e9e5b; box-shadow: 0 0 0 3px rgba(46, 158, 91, .18); }
+    .app-dot-off { background: #c0392b; }
+    .app-menu { position: relative; margin-left: auto; flex: none; }
+    .app-menu-btn { list-style: none; cursor: pointer; padding: 0 7px; border-radius: 6px; color: var(--muted); font-size: 16px; line-height: 22px; user-select: none; }
+    .app-menu-btn::-webkit-details-marker { display: none; }
+    .app-menu-btn::marker { content: ''; }
+    .app-menu-btn:hover, .app-menu[open] .app-menu-btn { background: var(--hover, #f3f3f3); color: var(--fg); }
+    .app-menu-list { position: absolute; right: 0; top: calc(100% + 4px); z-index: 20; width: max-content; min-width: 180px; max-width: 260px; padding: 4px; background: var(--bg, #fff); border: 1px solid var(--line, #ddd); border-radius: 8px; box-shadow: 0 6px 24px rgba(0, 0, 0, .12); font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif; }
+    .app-menu-item { display: block; width: 100%; text-align: left; padding: 6px 10px; border: 0; border-radius: 5px; background: none; font: inherit; font-size: 13px; color: var(--fg, #111); text-decoration: none; cursor: pointer; }
+    .app-menu-item:hover { background: var(--hover, #f3f3f3); }
+    .app-menu-meta { display: block; font-size: 11px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .app-menu-note { cursor: default; color: var(--muted); }
+    .app-menu-note:hover { background: none; }
+    .app-signups-title { font-size: 13px; font-weight: 600; margin-bottom: 2px; }
+    .app-signups-all > summary { cursor: pointer; font-size: 12px; color: var(--muted); margin-top: 4px; }
+    .app-signups-all .app-signup { margin-top: 4px; }
+    @media (prefers-color-scheme: dark) { .app-domain-problem { color: #e0b252; } .app-menu-list { box-shadow: 0 6px 24px rgba(0, 0, 0, .5); } }
 ` + ANALYTICS_PANEL_CSS;
 
 /** Browser version of appsColumnHTML (ES5), plus the handlers of the Apps
@@ -258,33 +305,45 @@ export const APPS_SCRIPT = ANALYTICS_PANEL_SCRIPT + String.raw`
       if (name === APPS_MAIN && !token) return i.slug + '.' + i.baseDomain;
       return name + (token ? '--preview-' + token : '') + '--' + i.slug + '.' + i.baseDomain;
     }
-    function appsLocalTime(iso) {
-      return '<span class="local-time" data-at="' + appsEsc(iso) + '">' + appsEsc(String(iso).slice(0, 16).replace('T', ' ')) + ' UTC</span>';
+    function appsLocalTime(iso, short) {
+      return '<span class="local-time" data-at="' + appsEsc(iso) + '"' + (short ? ' data-short' : '') + '>' + appsEsc(String(iso).slice(0, 16).replace('T', ' ')) + ' UTC</span>';
     }
     var APPS_PILLS = { live: ['completed', 'Live'], setting_up: ['in_progress', 'Setting up'], action: ['action', 'Needs action'] };
-    function appsDomains(i, app, exists, main) {
-      var e = appsEsc, name = String(app.name), production = null, preview = null;
-      (i.domains || []).forEach(function(x) {
-        if (x && x.app === name && x.env === 'production' && !production) production = x;
-        if (x && x.app === name && x.env === 'preview' && !preview) preview = x;
-      });
+    function appsDomains(i, app) {
+      var e = appsEsc, name = String(app.name);
       var page = '/dashboard/' + encodeURIComponent(i.companyId) + '/domain?app=' + encodeURIComponent(name);
-      var line = function(d, label) {
-        var pill = APPS_PILLS[d.badge] || APPS_PILLS[d.live ? 'live' : 'action'];
-        var host = d.live
-          ? '<a href="https://' + e(d.hostname) + '" target="_blank" rel="noopener" class="app-link app-domain-host">' + e(d.hostname) + '</a>'
-          : '<span class="app-domain-host">' + e(d.hostname) + '</span>';
-        return '<div class="app-row app-domain">' + label + host + '<span class="badge badge-' + pill[0] + '">' + pill[1] + '</span><a href="' + e(page) + '" class="app-link app-action">Configure</a></div>'
-          + (d.problem ? '<div class="item-meta app-domain-problem">' + e(String(d.problem).slice(0, 140)) + '</div>' : '');
-      };
       var html = '';
-      if (production) html += line(production, '');
-      else if (exists || main) {
-        if (i.eligible) html += '<div class="app-row"><a href="' + e(page) + '" class="app-link">Add your own domain</a></div>';
-        else if (main) html += '<div class="item-meta">' + (i.inactive ? 'Own domain: once this company is active.' : 'Own domain: on the Company plan. <a href="/pricing" style="color:inherit">See pricing</a>') + '</div>';
-      }
-      if (preview) html += line(preview, '<span class="item-meta app-inline">' + (preview.live && app.previewAhead && app.production ? 'Preview (newer)' : 'Preview') + '</span>');
+      ['production', 'preview'].forEach(function(env) {
+        var d = null;
+        (i.domains || []).forEach(function(x) { if (x && x.app === name && x.env === env && !d) d = x; });
+        if (!d || d.live) return;
+        var pill = APPS_PILLS[d.badge] || APPS_PILLS.action;
+        html += '<div class="app-row app-domain">' + (env === 'preview' ? '<span class="item-meta app-inline">Preview</span>' : '') + '<span class="app-domain-host">' + e(d.hostname) + '</span><span class="badge badge-' + pill[0] + '">' + pill[1] + '</span><a href="' + e(page) + '" class="app-link app-action">Configure</a></div>'
+          + (d.problem ? '<div class="item-meta app-domain-problem">' + e(String(d.problem).slice(0, 140)) + '</div>' : '');
+      });
       return html ? '<div class="section-item app-domains" data-app="' + e(name) + '">' + html + '</div>' : '';
+    }
+    function appsMenu(i, a, exists, main, attrs) {
+      var e = appsEsc, name = String(a.name);
+      var page = '/dashboard/' + encodeURIComponent(i.companyId) + '/domain?app=' + encodeURIComponent(name);
+      var item = function(label, meta) { return label + (meta ? '<span class="app-menu-meta">' + e(meta) + '</span>' : ''); };
+      var html = '';
+      var previewDomain = appsLiveDomain(i, name, 'preview');
+      var previewHost = previewDomain ? String(previewDomain.hostname) : a.preview && a.previewToken ? appsHost(i, name, String(a.previewToken)) : '';
+      if (previewHost) {
+        html += '<a href="' + e((previewDomain ? 'https' : i.protocol) + '://' + previewHost) + '" target="_blank" rel="noopener" class="app-menu-item">' + item(a.previewAhead && a.production ? 'Preview (newer)' : 'Preview', previewDomain ? previewHost : '') + '</a>';
+      }
+      var hosts = (i.domains || []).filter(function(x) { return x && x.app === name; }).map(function(x) { return String(x.hostname); });
+      if (hosts.length) html += '<a href="' + e(page) + '" class="app-menu-item">' + item('Domains', hosts.join(', ')) + '</a>';
+      else if (exists || main) {
+        if (i.eligible) html += '<a href="' + e(page) + '" class="app-menu-item">Add your own domain</a>';
+        else if (main) html += i.inactive
+          ? '<span class="app-menu-item app-menu-note">Own domain: once this company is active</span>'
+          : '<a href="/pricing" class="app-menu-item">' + item('Own domain', 'On the Company plan') + '</a>';
+      }
+      if (a.kind === 'worker') html += '<button type="button" class="app-menu-item"' + attrs + ' onclick="appLogsOpen(this)">Logs</button>';
+      if (a.canRollback) html += '<button type="button" class="app-menu-item"' + attrs + ' onclick="appRollback(this)">Roll back</button>';
+      return html ? '<details class="app-menu"><summary class="app-menu-btn" aria-label="More">⋯</summary><div class="app-menu-list">' + html + '</div></details>' : '';
     }
     function appsLiveDomain(i, name, env) {
       var found = null;
@@ -293,12 +352,15 @@ export const APPS_SCRIPT = ANALYTICS_PANEL_SCRIPT + String.raw`
     }
     function appsSignups(i, app) {
       var e = appsEsc, s = (i.signups || {})[String(app.name)];
-      if (s && s.recent && s.recent.length) {
-        return '<div class="section-item app-signups"><div class="item-meta">Sign-ups: ' + e(s.total) + '</div>' + s.recent.map(function(l) {
-          return '<div class="app-row app-signup"><span class="app-signup-email">' + e(l.email) + '</span><span class="item-meta app-inline">' + e(String(l.created_at).slice(5, 10)) + '</span></div>';
-        }).join('') + '</div>';
-      }
-      return '';
+      if (!s || !s.recent || !s.recent.length) return '';
+      var total = Number(s.total) || s.recent.length;
+      var row = function(l) { return '<div class="app-row app-signup"><span class="app-signup-email">' + e(l.email) + '</span><span class="item-meta app-inline">' + appsLocalTime(String(l.created_at), true) + '</span></div>'; };
+      var rest = s.recent.slice(3);
+      var unseen = total - s.recent.length;
+      var more = unseen > 0 ? '<div class="item-meta">and ' + e(unseen) + ' more</div>' : '';
+      return '<div class="section-item app-signups"><div class="app-signups-title">Sign-ups <span class="item-meta app-inline">' + e(total) + '</span></div>' + s.recent.slice(0, 3).map(row).join('')
+        + (rest.length ? '<details class="app-signups-all"><summary>All ' + e(total) + '</summary>' + rest.map(row).join('') + more + '</details>' : more)
+        + '</div>';
     }
     function appsLogs(a, attrs) {
       if (a.kind !== 'worker') return '';
@@ -357,38 +419,33 @@ export const APPS_SCRIPT = ANALYTICS_PANEL_SCRIPT + String.raw`
       if (/^tool-/.test(name) && a.kind && !a.production) return appsToolCard(a, attrs);
       var exists = !!a.kind;
       var title = main ? 'Website' : e(name);
-      var host = appsHost(i, name, null);
-      var address = (a.production || main) && !appsLiveDomain(i, name, 'production')
-        ? '<a href="' + e(i.protocol + '://' + host) + '" target="_blank" rel="noopener" class="item-link app-address">' + e(host) + '</a>'
+      var own = appsLiveDomain(i, name, 'production');
+      var host = own ? String(own.hostname) : appsHost(i, name, null);
+      var address = own || a.production || main
+        ? '<a href="' + e((own ? 'https' : i.protocol) + '://' + host) + '" target="_blank" rel="noopener" class="app-link app-address">' + e(host) + '</a>'
         : '';
-      var badge = a.disabled
-        ? '<span class="badge badge-failed">Turned off</span>'
-        : a.production
-          ? '<span class="badge badge-completed">Live</span>'
-          : '<span class="badge badge-todo">Not live yet</span>';
-      var status = badge;
-      if (a.production) status += '<span class="item-meta app-inline">Version ' + appsLocalTime(a.production.created_at) + '</span>';
-      if (a.canRollback) status += '<button type="button" class="link-btn app-action"' + attrs + ' onclick="appRollback(this)">Roll back</button>';
-      if (a.preview && a.previewToken && !appsLiveDomain(i, name, 'preview')) {
-        status += '<a href="' + e(i.protocol + '://' + appsHost(i, name, String(a.previewToken))) + '" target="_blank" rel="noopener" class="app-link">' + (a.previewAhead && a.production ? 'Preview (newer)' : 'Preview') + '</a>';
-      }
+      var state = a.disabled ? ['off', 'Turned off'] : a.production ? ['live', 'Live'] : ['todo', 'Not live yet'];
+      var head = '<span class="app-dot app-dot-' + state[0] + '" role="img" aria-label="' + state[1] + '" title="' + state[1] + '"></span>' + address
+        + (state[0] === 'live' ? '' : '<span class="item-meta app-inline app-state">' + state[1] + '</span>')
+        + (a.production ? '<span class="item-meta app-inline app-updated">updated ' + appsLocalTime(a.production.created_at, true) + '</span>' : '')
+        + appsMenu(i, a, exists, main, attrs);
       var error = a.lastError && a.lastError.message
         ? '<div class="item-meta app-error">Last error: ' + e(String(a.lastError.message).split('\n')[0].slice(0, 120)) + '</div>'
         : '';
       var notYet = !exists ? '<div class="item-meta">The AI builds your website and puts it here.</div>' : '';
-      var domains = appsDomains(i, a, exists, main);
-      var analytics = exists || main
+      var numbers = exists || main;
+      var analytics = numbers
         ? '<div class="section-item app-analytics"' + attrs + '>' + anHost(name) + '</div>'
         : '<div class="app-analytics"' + attrs + '></div>';
       return '<div class="section app-card' + (main ? ' app-main' : '') + '"' + attrs + '><h3>' + title + '</h3>'
-        + (address ? '<div class="section-item">' + address + '</div>' : '')
-        + '<div class="section-item"><div class="app-row">' + status + '</div>' + error + notYet + '</div>'
-        + domains
+        + '<div class="section-item app-head"><div class="app-row app-head-row">' + head + '</div>' + error + notYet + '</div>'
+        + appsDomains(i, a)
         + appsLogs(a, attrs)
-        + appsScripts(a)
-        + appsCrons(a)
         + analytics
         + appsSignups(i, a)
+        + appsScripts(a)
+        + appsCrons(a)
+        + (numbers ? anDetailsHost(name) : '')
         + '</div>';
     }
     function renderAppsColumn(i) {
@@ -419,6 +476,31 @@ export const APPS_SCRIPT = ANALYTICS_PANEL_SCRIPT + String.raw`
     }
     // Open Logs folds: app -> environment shown (production or preview)
     var APPS_LOGS_OPEN = {};
+    // Logs in the ⋯ menu: opens the card's Logs fold (hidden while closed)
+    function appLogsOpen(btn) {
+      var card = btn.closest('.app-card');
+      var fold = card && card.querySelector('details.app-logs');
+      var menu = btn.closest('details.app-menu');
+      if (menu) menu.open = false;
+      if (!fold) return;
+      fold.open = true;
+      if (fold.scrollIntoView) fold.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+    }
+    // The ⋯ menus close on a choice, a click elsewhere or Escape
+    if (typeof document !== 'undefined' && document.addEventListener) {
+      document.addEventListener('click', function(e) {
+        var menus = document.querySelectorAll('details.app-menu[open]');
+        for (var k = 0; k < menus.length; k++) {
+          var t = e.target;
+          if (!menus[k].contains(t) || (t && t.closest && t.closest('.app-menu-item'))) menus[k].open = false;
+        }
+      });
+      document.addEventListener('keydown', function(e) {
+        if (e.key !== 'Escape') return;
+        var menus = document.querySelectorAll('details.app-menu[open]');
+        for (var k = 0; k < menus.length; k++) menus[k].open = false;
+      });
+    }
     function appLogsToggle(el) {
       var name = el.getAttribute('data-app');
       if (!el.open) { delete APPS_LOGS_OPEN[name]; return; }
@@ -452,7 +534,7 @@ export const APPS_SCRIPT = ANALYTICS_PANEL_SCRIPT + String.raw`
       for (var k = 0; k < cards.length; k++) {
         if (cards[k].getAttribute('data-app') !== name) continue;
         var box = cards[k].querySelector('.app-domains');
-        if (app && box) box.outerHTML = appsDomains(i, app, !!app.kind, name === APPS_MAIN) || '<div class="app-domains"></div>';
+        if (app && box) box.outerHTML = appsDomains(i, app) || '<div class="app-domains"></div>';
       }
     }
     function appsPollDomains() {
@@ -467,7 +549,9 @@ export const APPS_SCRIPT = ANALYTICS_PANEL_SCRIPT + String.raw`
               var x = data.domain;
               APPS_STATE.domains = (APPS_STATE.domains || []).filter(function(y) { return !(y && y.app === d.app && y.env === d.env); });
               if (x) APPS_STATE.domains.push({ app: x.app, env: x.env, hostname: x.hostname, live: x.live, badge: x.badge, problem: x.problem });
-              appsRepaintDomains(d.app);
+              // Live now: it becomes the address (or the preview), the whole card changes
+              if (x && x.live) paintApps();
+              else appsRepaintDomains(d.app);
             })
             .catch(function() {});
         });

@@ -452,17 +452,23 @@ export const SIDE_PANEL_SCRIPT = String.raw`
     // "next: Mon 30 Nov 09:00" in the founder's own time zone
     var SIDE_DAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
     var SIDE_MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
-    // next = a future run time: a time already past shows as "soon"
-    function localTimeText(iso, next) {
+    // next = a future run time: a time already past shows as "soon";
+    // short (data-short): "21:42" today, "28 Nov" this year, else "28 Nov 2025"
+    function localTimeText(iso, next, short) {
       var d = new Date(iso);
       if (isNaN(d.getTime())) return '';
       if (next && d.getTime() <= Date.now()) return 'soon';
       var p = function(n) { return (n < 10 ? '0' : '') + n; };
+      if (short) {
+        var now = new Date(Date.now());
+        if (d.toDateString() === now.toDateString()) return p(d.getHours()) + ':' + p(d.getMinutes());
+        return d.getDate() + ' ' + SIDE_MONTHS[d.getMonth()] + (d.getFullYear() === now.getFullYear() ? '' : ' ' + d.getFullYear());
+      }
       return SIDE_DAYS[d.getDay()] + ' ' + d.getDate() + ' ' + SIDE_MONTHS[d.getMonth()] + ' ' + p(d.getHours()) + ':' + p(d.getMinutes());
     }
     function paintLocalTimes(root) {
       (root || document).querySelectorAll('.local-time[data-at]').forEach(function(el) {
-        var text = localTimeText(el.getAttribute('data-at'), el.hasAttribute('data-next'));
+        var text = localTimeText(el.getAttribute('data-at'), el.hasAttribute('data-next'), el.hasAttribute('data-short'));
         if (text) el.textContent = text;
       });
     }

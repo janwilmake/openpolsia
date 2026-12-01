@@ -9,6 +9,7 @@ import {
   classifyAgent,
   hitFrom,
   referrerHost,
+  probeRequest,
   cleanPath,
   ensureAnalytics,
   applyHits,
@@ -177,12 +178,83 @@ test("errors: per path for people; bots' errors only as a count", () => {
     NOW
   );
   const s = analyticsSummary(sql, "site", "production", 7, NOW);
-  assert.deepEqual([s.totals.e4, s.totals.e5, s.totals.berr, s.totals.exc], [1, 1, 3, 2]);
+  // The scanner's /wp-login.php is a probe, not a bot error
+  assert.deepEqual([s.totals.e4, s.totals.e5, s.totals.berr, s.totals.exc, s.totals.probes], [1, 1, 2, 2, 1]);
   assert.deepEqual(s.errors.map((e) => `${e.status} ${e.path}`).sort(), ["404 /missing", "500 /api"]);
   assert.deepEqual(s.exceptions, [{ key: "/api", n: 1 }]);
   // No per-path rows for bots (only AI crawlers' pages)
-  assert.equal(one(sql, "SELECT COUNT(*) AS c FROM an_dim WHERE key LIKE '%wp-login%' OR key = '/x'").c, 0);
+  assert.equal(one(sql, "SELECT COUNT(*) AS c FROM an_dim WHERE key = '/x'").c, 0);
   assert.equal(one(sql, "SELECT n FROM an_dim WHERE kind = 'aipage'").n, 1);
+});
+
+test("scanner probes: never visitors, views, bot requests or errors visitors got", () => {
+  // Which paths are probes: always (dotfiles, WordPress, PHP, ...), or only
+  // when they failed (config files, backups, other software's consoles)
+  for (const p of ["/.env", "/.git/config", "/.aws/credentials", "/api/.env", "/wp-admin/setup-config.php", "/wp-login.php", "/xmlrpc.php", "/index.php", "/cgi-bin/luci", "/phpmyadmin/", "/owa/auth.aspx"]) {
+    assert.equal(probeRequest(p, 200), true, p);
+  }
+  for (const p of ["/backup.sql", "/config.yml", "/actuator/health", "/server-status", "/vendor/phpunit/x", "/db.zip"]) {
+    assert.equal(probeRequest(p, 404), true, p);
+    assert.equal(probeRequest(p, 200), false, p + " served: the app has it");
+  }
+  for (const p of ["/", "/pricing", "/.well-known/security.txt", "/.well-known/apple-app-site-association", "/blog/what-is-php", "/admin", "/old-page", "/styles.css", "/signup"]) {
+    assert.equal(probeRequest(p, 404), false, p);
+  }
+  // A scanner with a browser user agent: a probe, even when an SPA answers 200 HTML
+  const spa = hitFrom(req("https://a.openpolsia.com/.env"), html(200), "site", "production")!;
+  assert.deepEqual([spa.view, spa.path], [undefined, "/.env"]);
+  const php = hitFrom(req("https://a.openpolsia.com/xmlrpc.php", { "content-type": "text/xml" }, "POST"), plain(404), "site", "production")!;
+  assert.ok(php && !php.api && !php.form);
+  // Any user agent, any method; AI crawlers and search engines are counted as such
+  assert.ok(hitFrom(req("https://a.openpolsia.com/wp-login.php", { "user-agent": "" }, "POST"), plain(404), "site", "production"));
+  assert.equal(hitFrom(req("https://a.openpolsia.com/.env", { "user-agent": "GPTBot/1.2" }), plain(404), "site", "production")!.agent, "ai");
+
+  const { sql } = db();
+  ensureAnalytics(sql);
+  applyHits(
+    sql,
+    [
+      { ...SITE, path: "/", status: 200, agent: "human", view: true, visitor: "aa" },
+      { ...SITE, path: "/.env", status: 404, agent: "human" },
+      { ...SITE, path: "/.env", status: 200, agent: "human", view: true, visitor: "bb" },
+      { ...SITE, path: "/wp-admin/install.php", status: 500, agent: "human" },
+      { ...SITE, path: "/backup.sql", status: 404, agent: "bot", name: "no user agent" },
+      { ...SITE, path: "/xmlrpc.php", status: 500, agent: "bot", name: "scanbot", exception: true },
+      { ...SITE, path: "/old-page", status: 404, agent: "human" },
+      { ...SITE, path: "/signup", status: 500, agent: "human", exception: true },
+      { ...SITE, path: "/.env", status: 404, agent: "ai", name: "GPTBot" }
+    ],
+    NOW
+  );
+  const s = analyticsSummary(sql, "site", "production", 7, NOW);
+  const t = s.totals;
+  // One visitor and view (the /.env "view" isn't one), one real 5xx, one 404;
+  // the AI crawler's 404 is a crawler error (berr)
+  assert.deepEqual([t.views, t.visitors, t.e5, t.e4, t.bots, t.berr, t.ai, t.probes, t.exc], [1, 1, 1, 1, 0, 1, 1, 5, 2]);
+  assert.deepEqual(s.probes, [{ key: "/.env", n: 2 }, { key: "/backup.sql", n: 1 }, { key: "/wp-admin/install.php", n: 1 }, { key: "/xmlrpc.php", n: 1 }]);
+  assert.deepEqual(s.errors.map((e) => `${e.status} ${e.path}`).sort(), ["404 /old-page", "500 /signup"]);
+  assert.deepEqual(s.pages, [{ key: "/", n: 1 }]);
+  assert.deepEqual(s.exceptions, [{ key: "/signup", n: 1 }]);
+});
+
+test("days counted before probes were told apart: their probes aren't listed as errors", () => {
+  const { sql } = db();
+  ensureAnalytics(sql);
+  sql.exec("INSERT INTO an_dim (app, env, day, kind, key, n) VALUES ('site', 'production', '2026-11-29', 'err', '404 /.env', 700), ('site', 'production', '2026-11-29', 'err', '404 /wp-login.php', 300), ('site', 'production', '2026-11-29', 'err', '404 /old-page', 3)");
+  const s = analyticsSummary(sql, "site", "production", 7, NOW);
+  assert.deepEqual(s.errors, [{ status: 404, path: "/old-page", n: 3 }]);
+});
+
+test("an an_day table from before the probes counter gets the column", () => {
+  const { sql } = db();
+  const cols = "views, visitors, forms, api, ai, search, bots, e4, e5, berr, exc";
+  sql.exec(`CREATE TABLE an_day (app TEXT NOT NULL, env TEXT NOT NULL, day TEXT NOT NULL, ${cols.split(", ").map((c) => `${c} INTEGER NOT NULL DEFAULT 0`).join(", ")}, PRIMARY KEY (app, env, day))`);
+  sql.exec(`INSERT INTO an_day (app, env, day, ${cols}) VALUES ('site', 'production', '2026-11-29', 5, 3, 0, 0, 0, 0, 0, 900, 0, 0, 0)`);
+  ensureAnalytics(sql);
+  ensureAnalytics(sql);
+  applyHits(sql, [{ ...SITE, path: "/.env", status: 404, agent: "human" }], NOW);
+  const s = analyticsSummary(sql, "site", "production", 7, NOW);
+  assert.deepEqual([s.totals.views, s.totals.e4, s.totals.probes], [5, 900, 1]);
 });
 
 test("aggregation: views, unique visitors, sources, countries, crawlers, forms, API calls", () => {
@@ -325,7 +397,9 @@ test("retention: 90 days, today's visitor hashes, no hourly table", () => {
 });
 
 test("panel from stored data: escapes visitor-made strings, empty state, switches, N+", () => {
-  const render = new Function(ANALYTICS_PANEL_SCRIPT + "; return renderAnalyticsPanel;")() as (d: any, o?: any) => string;
+  // The card's line and its Details fold, together
+  const r = new Function(ANALYTICS_PANEL_SCRIPT + "; return [renderAnalyticsPanel, renderAnalyticsDetails];")() as ((d: any) => string)[];
+  const render = (d: any) => r[0](d) + r[1](d);
   const { sql } = db();
   ensureAnalytics(sql);
   const evil = '/"><img src=x onerror=alert(1)>';
