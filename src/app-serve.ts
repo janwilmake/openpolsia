@@ -1,10 +1,10 @@
 // How one request to an app is answered, the same wherever it runs:
 //
-// - at the edge (app-edge.ts): visitors of static apps and of worker apps
-//   without `class App`, straight from the worker that received them;
+// - at the edge (app-edge.ts): visitors of every app, straight from the
+//   worker that received them (a class App answers from its own AppHost
+//   Durable Object, app-host.ts);
 // - in the company DO (apps.ts, CompanyApps.serve): testApp, the AI's own
-//   curl, Stripe webhook deliveries, and every app with a database
-//   (`class App`, a Durable Object facet of the company DO until phase 2).
+//   curl and Stripe webhook deliveries (a class App on its AppHost too).
 //
 // Both build an AppRecord (what the company DO knows about one app
 // environment: on or off, the preview token, the plan, the version and its
@@ -86,7 +86,82 @@ export type SandboxCode = Pick<AppWorkerCode, "compatibilityDate" | "mainModule"
 export interface SandboxExports {
   AppGateway?: (opts: { props: { companyId: string; app: string; tier: Tier } }) => Fetcher;
   AppFiles?: (opts: { props: { companyId: string; app: string; env: AppEnv; tier: Tier } }) => Fetcher;
+  AppObjects?: (opts: { props: ObjectsProps }) => Fetcher;
 }
+
+// ---------- Durable Objects of apps (AppHost, app-host.ts) ----------
+
+/** Per object (one AppHost each, with its own SQLite database): over `soft`
+ *  nothing that grows the database works (requests other than GET and HEAD
+ *  get a 507, crons and alarms pause, writes from any handler throw; data
+ *  can still be deleted, also with a script); over `hard` no request
+ *  reaches it. `objects`: objects per company besides each app's App
+ *  "main" (free: none). `total`: all the company's objects together (by
+ *  their last size reports): past it, only deleting works and no new
+ *  objects are made. Cloudflare's own limit for one Durable Object is
+ *  10 GB; each AppHost holds exactly one facet. */
+export const APP_OBJECT_LIMITS = {
+  free: { soft: 10 * 1024 * 1024, hard: 12 * 1024 * 1024, objects: 0, total: 10 * 1024 * 1024 },
+  paid: { soft: 9.5 * 1024 * 1024 * 1024, hard: 10 * 1024 * 1024 * 1024, objects: 10_000, total: 50 * 1024 * 1024 * 1024 }
+} as const;
+
+/** The object visitors' requests go to: class App, name "main". */
+export const MAIN_CLASS = "App";
+export const MAIN_OBJECT = "main";
+
+/** An object name: letters, digits, "-", "_" and ".", 1-64. */
+export function validObjectName(name: unknown): name is string {
+  return typeof name === "string" && /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(name);
+}
+
+/** A class name a module can export. */
+export function validClassName(name: unknown): name is string {
+  return typeof name === "string" && /^[A-Za-z_$][A-Za-z0-9_$]{0,63}$/.test(name);
+}
+
+/** Where one app environment's objects live (an AppHost is named
+ *  `${companyId}:${key}:${env}:${class}:${name}`). `key` is the app's
+ *  storage key (its name, or the facet_key of an app renamed long ago);
+ *  `incarnation` changes when an app is deleted and made again, so a new
+ *  app never sees an old one's data. */
+export interface HostRef {
+  companyId: string;
+  app: string;
+  key: string;
+  env: AppEnv;
+  incarnation: string;
+}
+
+export function hostName(h: Pick<HostRef, "companyId" | "key" | "env">, cls: string, name: string): string {
+  return `${h.companyId}:${h.key}:${h.env}:${cls}:${name}`;
+}
+
+/** What a caller tells an AppHost with each request (header HOST_SPEC_HEADER
+ *  or the op RPC): which object it is, which sandbox to run and the plan.
+ *  Only OpenPolsia's code holds the APP_HOST binding. */
+export interface HostSpec extends HostRef {
+  cls: string;
+  name: string;
+  versionId: string;
+  loaderId: string;
+  tier: Tier;
+  /** The Durable Object classes the version exports (env.OBJECTS) */
+  classes: string[];
+  /** Log lines are captured by the AppHost (requests and calls through
+   *  env.OBJECTS, whose caller is the app itself); otherwise the caller
+   *  captures them */
+  capture?: boolean;
+  /** Internal operations (scripts, crons, queries): never shed */
+  internal?: boolean;
+  /** "full": the company's objects are over their total (only deleting
+   *  works); the AppHost adds "ro" for objects that are read-only */
+  mode?: "" | "full";
+}
+
+export const HOST_SPEC_HEADER = "x-openpolsia-host";
+
+/** The internal binding behind env.OBJECTS (AppObjects in app-host.ts). */
+export type ObjectsProps = Omit<HostSpec, "cls" | "name" | "capture" | "internal">;
 
 /** env.FILES (when files are set up) and the fetch gateway of one app
  *  environment. The props fix company, app, environment and plan; all four
@@ -94,18 +169,21 @@ export interface SandboxExports {
 export function sandboxBindings(
   exports: SandboxExports | undefined,
   hasFiles: boolean,
-  p: { companyId: string; app: string; env: AppEnv; tier: Tier }
-): { files: { FILES?: Fetcher }; gateway: Fetcher | null } {
+  p: { companyId: string; app: string; env: AppEnv; tier: Tier },
+  objects?: ObjectsProps
+): { files: { FILES?: Fetcher; __OBJECTS?: Fetcher }; gateway: Fetcher | null } {
   if (!exports?.AppGateway) console.error("apps: AppGateway not in ctx.exports; app runs without network");
   const gateway = exports?.AppGateway ? exports.AppGateway({ props: { companyId: p.companyId, app: p.app, tier: p.tier } }) : null;
-  const files = exports?.AppFiles && hasFiles ? { FILES: exports.AppFiles({ props: p }) } : {};
+  const files: { FILES?: Fetcher; __OBJECTS?: Fetcher } = exports?.AppFiles && hasFiles ? { FILES: exports.AppFiles({ props: p }) } : {};
+  // The app's Durable Objects: the wrapper turns this into env.OBJECTS
+  if (objects && objects.classes.length && exports?.AppObjects) files.__OBJECTS = exports.AppObjects({ props: objects });
   return { files, gateway };
 }
 
 /** The full code for the Worker Loader: the sandbox's own env strings, then
  *  env.FILES (a secret named FILES never replaces it), no other bindings,
  *  fetch() through the gateway, and the per-request limits. */
-export function withBindings(code: SandboxCode, b: { files: { FILES?: Fetcher }; gateway: Fetcher | null }): AppWorkerCode {
+export function withBindings(code: SandboxCode, b: { files: { FILES?: Fetcher; __OBJECTS?: Fetcher }; gateway: Fetcher | null }): AppWorkerCode {
   return {
     compatibilityDate: code.compatibilityDate,
     mainModule: code.mainModule,
@@ -127,16 +205,23 @@ export interface RecordVersion {
   filesId: string;
   hash: string;
   kind: "static" | "worker";
-  /** Exports class App: served by the company DO (phase 1) */
+  /** Exports class App: requests go to its object "main" (AppHost) */
   database: boolean;
+  /** class App: where its database is. "host": the AppHosts; "company" or
+   *  "moving": still in the company DO (app-db-move.ts), so requests go
+   *  there until the move is done */
+  home?: "host" | "company" | "moving";
+  /** A worker: its AppHost key and incarnation (HostRef), and the Durable
+   *  Object classes it exports (env.OBJECTS) */
+  host?: { key: string; incarnation: string; classes: string[] };
   /** Every file path of the version */
   files: string[];
   /** .js files with import/export: never served as files */
   serverModules: string[];
-  /** The sandbox id (Worker Loader) of a worker without class App on a
-   *  paid plan: company, app, environment, content hash, plan, runtime,
-   *  and the dates of its secrets and payment key. Anything that changes
-   *  the sandbox's code or env changes it. */
+  /** The sandbox id (Worker Loader) of a worker on a paid plan, not turned
+   *  off: company, app, environment, content hash, plan, runtime, and the
+   *  dates of its secrets and payment key. Anything that changes the
+   *  sandbox's code or env changes it. */
   loaderId: string | null;
 }
 
@@ -151,6 +236,8 @@ export interface AppRecord {
   tier: Tier;
   /** Today's APP_DAILY_REQUESTS of the company are used up */
   overLimit: boolean;
+  /** The company's Durable Objects are over their total size */
+  full?: boolean;
   version: RecordVersion | null;
   /** A hash of everything above: the edge asks "still this?" with it */
   stamp: string;
@@ -219,6 +306,7 @@ export function adjustHeaders(res: Response, set: Record<string, string> = {}): 
   headers.delete(SIGNUP_HEADER);
   headers.delete(LOG_HEADER);
   headers.delete(EXC_HEADER);
+  headers.delete("x-openpolsia-busy");
   headers.delete("set-cookie");
   for (const c of cookies) if (!/;\s*domain\s*=/i.test(c)) headers.append("set-cookie", c);
   for (const [k, v] of Object.entries(set)) headers.set(k, v);

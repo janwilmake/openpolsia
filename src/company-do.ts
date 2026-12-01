@@ -33,7 +33,7 @@ import { acquireAiSlot, releaseAiSlot, isRateLimitError, slotRetryDelayMs, RATE_
 import { DOC_LIST_COLUMNS } from "./images";
 import { RUNNABLE_TASK_SQL, recurrenceMs, setRoutinePaused } from "./routines";
 import { CompanyApps, ensureAppTables, validAppName, MAIN_APP, type ServedInfo } from "./apps";
-import { missingRecord, type AppEnv, type AppRecord, type EdgeReport, type SandboxCode } from "./app-serve";
+import { missingRecord, type AppEnv, type AppRecord, type EdgeReport, type HostSpec, type SandboxCode } from "./app-serve";
 import { alarmWithCrons, earlierAlarm } from "./app-crons";
 import { removeAppDomain } from "./domains";
 import { adminChatTurn, buildChatHistory, parseAdminChat, type AdminChatRequest } from "./admin-run";
@@ -209,6 +209,40 @@ export class CompanyDO extends DurableObject<Env> {
     if (!this.hasApps()) return { overLimit: false };
     await this.ensureInit();
     return this.apps.edgeReport(report);
+  }
+
+  // --- The AppHosts' door (RPC from app-host.ts): an app's Durable Objects ---
+
+  private envOf(env: unknown): AppEnv {
+    return env === "preview" ? "preview" : "production";
+  }
+
+  /** A worker version's code and env strings (also class App), for an AppHost. */
+  async appHostCode(app: string, env: AppEnv, versionId: string): Promise<SandboxCode> {
+    if (!this.hasApps()) throw new Error("This company has no apps.");
+    await this.ensureInit();
+    return this.apps.edgeCode(String(app), this.envOf(env), String(versionId));
+  }
+
+  /** The current spec of an object, for its alarm (null: do nothing). */
+  async appHostSpec(app: string, env: AppEnv, cls: string, name: string, incarnation: string): Promise<{ spec: HostSpec } | { wait: string } | { gone: string }> {
+    if (!this.hasApps()) return { gone: "This company has no apps." };
+    await this.ensureInit();
+    return this.apps.hostSpec(String(app), this.envOf(env), String(cls), String(name), String(incarnation));
+  }
+
+  /** An object is used for the first time (the limits count it). */
+  async appObjectRegister(app: string, env: AppEnv, cls: string, name: string, incarnation: string, internal?: boolean): Promise<{ ok: true } | { error: string }> {
+    if (!this.hasApps()) return { error: "This company has no apps." };
+    await this.ensureInit();
+    return this.apps.registerObject(String(app), this.envOf(env), String(cls), String(name), String(incarnation), internal === true);
+  }
+
+  /** An object's database size. */
+  async appObjectSize(app: string, env: AppEnv, cls: string, name: string, bytes: number): Promise<void> {
+    if (!this.hasApps()) return;
+    await this.ensureInit();
+    this.apps.noteObjectSize(String(app), this.envOf(env), String(cls), String(name), Number(bytes));
   }
 
   private analyticsReady = false;
@@ -529,6 +563,22 @@ export class CompanyDO extends DurableObject<Env> {
     if (rollbackMatch && request.method === "POST" && validAppName(rollbackMatch[1])) {
       const out = this.apps.rollback(rollbackMatch[1], await this.slug(request));
       return Response.json(out, { status: out.error ? 400 : 200 });
+    }
+    // Admin (internal: the owner proxy blocks /apps/): move every class App
+    // database still in this DO to its AppHost now, and the moves so far
+    // (app-db-move.ts)
+    if (url.pathname === "/apps/move-databases" && request.method === "POST") {
+      return Response.json({ moves: await this.apps.moveAllDatabases(), log: this.apps.moveLog(50) });
+    }
+    if (url.pathname === "/apps/move-databases" && request.method === "GET") {
+      return Response.json({ log: this.apps.moveLog(50) });
+    }
+    // Admin: back to the old facet kept after a move (within its 7 days)
+    if (url.pathname === "/apps/move-back" && request.method === "POST") {
+      const b = await request.json<{ app?: string; env?: string }>().catch(() => ({}) as { app?: string; env?: string });
+      const out = this.apps.moveBack(String(b.app || ""), b.env === "preview" ? "preview" : "production");
+      const result = "error" in out ? out : await out;
+      return Response.json(result, { status: (result as any).error ? 400 : 200 });
     }
     // Admin kill switch (internal: the admin API calls it, the owner proxy blocks /apps/)
     const appToggle = url.pathname.match(/^\/apps\/([^/]+)\/(disable|enable)$/);
@@ -1517,6 +1567,12 @@ export class CompanyDO extends DurableObject<Env> {
     // are app log lines
     this.flushAnalytics();
     this.apps.flushLogs();
+    // Old app database facets past their days after a move (app-db-move.ts)
+    try {
+      this.apps.sweepRetiredFacets();
+    } catch (e) {
+      console.error("retired facets sweep failed", String(e).slice(0, 200));
+    }
     // The crons of worker apps that are due run beside the task (and ones
     // that come due while it runs, on time); then the alarm is set for
     // whichever is next, a task or a cron (app-crons.ts)

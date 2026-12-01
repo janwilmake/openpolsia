@@ -69,6 +69,9 @@ export { CompanyDO } from "./company-do";
 export { AppGateway } from "./apps";
 // env.FILES of worker apps (their own folder in R2, via ctx.exports)
 export { AppFiles } from "./app-files";
+// Apps' Durable Objects: one AppHost per object, and env.OBJECTS of the
+// app's sandbox (via ctx.exports), see app-host.ts
+export { AppHost, AppObjects } from "./app-host";
 export type { Env } from "./types";
 
 /** The company's custom domains for the dashboard cards (as stored, one

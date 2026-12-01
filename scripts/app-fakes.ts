@@ -11,6 +11,7 @@ import { join, dirname } from "node:path";
 import { pathToFileURL } from "node:url";
 import { CompanyApps, ensureAppTables } from "../src/apps";
 import type { EdgeControl } from "../src/app-edge";
+import { AppHost, AppObjects } from "../src/app-host";
 import { CARD_TABLE_SQL } from "../src/cards";
 import { SECRET_TABLE_SQL } from "../src/secrets";
 import { MAIL_QUOTA_TABLE_SQL } from "../src/mail";
@@ -46,6 +47,8 @@ export function sqlShim(db: DatabaseSync) {
 /** A Durable Object storage (facet or company DO) on its own database. */
 export function fakeStorage() {
   const db = new DatabaseSync(":memory:");
+  // Durable Objects' SQLite enforces foreign keys
+  db.exec("PRAGMA foreign_keys = ON");
   const sql = sqlShim(db) as any;
   Object.defineProperty(sql, "databaseSize", { get: () => Number((db.prepare("SELECT page_count * page_size AS n FROM pragma_page_count(), pragma_page_size()").get() as any).n) });
   let depth = 0;
@@ -83,7 +86,55 @@ export function fakeStorage() {
       }
     }
   };
-  return storage;
+  // The key-value API (values copied as the runtime does) and the alarm
+  const kv = new Map<string, unknown>();
+  let alarm: number | null = null;
+  const sorted = () => [...kv.keys()].sort();
+  Object.assign(storage, {
+    kv,
+    async get(key: string | string[]) {
+      if (Array.isArray(key)) return new Map(key.filter((k) => kv.has(k)).map((k) => [k, structuredClone(kv.get(k))]));
+      return kv.has(key) ? structuredClone(kv.get(key)) : undefined;
+    },
+    async put(key: string | Record<string, unknown>, value?: unknown) {
+      if (typeof key === "string") kv.set(key, structuredClone(value));
+      else for (const [k, v] of Object.entries(key)) kv.set(k, structuredClone(v));
+    },
+    async delete(key: string) {
+      return kv.delete(key);
+    },
+    async list(o: { start?: string; startAfter?: string; limit?: number; prefix?: string } = {}) {
+      const out = new Map<string, unknown>();
+      for (const k of sorted()) {
+        if (o.prefix && !k.startsWith(o.prefix)) continue;
+        if (o.start !== undefined && k < o.start) continue;
+        if (o.startAfter !== undefined && k <= o.startAfter) continue;
+        if (o.limit !== undefined && out.size >= o.limit) break;
+        out.set(k, structuredClone(kv.get(k)));
+      }
+      return out;
+    },
+    async deleteAll() {
+      kv.clear();
+      alarm = null;
+      // The whole storage at once (as the runtime does), foreign keys or not
+      db.exec("PRAGMA foreign_keys = OFF");
+      for (const r of db.prepare("SELECT type, name FROM sqlite_master WHERE type IN ('table', 'view') AND name NOT LIKE 'sqlite_%'").all() as any[]) {
+        db.exec(`DROP ${r.type === "view" ? "VIEW" : "TABLE"} IF EXISTS "${String(r.name).replace(/"/g, '""')}"`);
+      }
+      db.exec("PRAGMA foreign_keys = ON");
+    },
+    async setAlarm(t: number) {
+      alarm = Number(t);
+    },
+    async getAlarm() {
+      return alarm;
+    },
+    async deleteAlarm() {
+      alarm = null;
+    }
+  });
+  return storage as typeof storage & Record<string, any>;
 }
 
 const STUB = `export class DurableObject { constructor(ctx, env) { this.ctx = ctx; this.env = env; } }
@@ -191,8 +242,19 @@ export function fakeFacets() {
         return base.sql.databaseSize;
       }
     };
+    // Facets have the key-value API but no alarms of their own (verified on
+    // Cloudflare: "Facets currently cannot set alarms")
+    const b = base as any;
     return {
       sql,
+      get: (...a: any[]) => (check(), b.get(...a)),
+      put: (...a: any[]) => (check(), b.put(...a)),
+      delete: (...a: any[]) => (check(), b.delete(...a)),
+      list: (...a: any[]) => (check(), b.list(...a)),
+      deleteAll: () => (check(), b.deleteAll()),
+      setAlarm: async () => {
+        throw new Error("Facets currently cannot set alarms.");
+      },
       transactionSync: <T>(fn: () => T) => (check(), base.transactionSync(() => {
         const out = fn();
         check();
@@ -207,27 +269,41 @@ export function fakeFacets() {
   };
   const facets = {
     get(name: string, startup: () => any) {
-      return {
+      const entryOf = () => {
+        let entry = running.get(name);
+        if (!entry) {
+          const life = lifetime();
+          const inst = (async () => {
+            const opts = await startup();
+            const { worker, name: cls } = opts.class;
+            const { mod, env } = await worker.ready;
+            let storage = storages.get(name);
+            if (!storage) storages.set(name, (storage = fakeStorage()));
+            const ctx = { storage: guarded(storage, life), id: { toString: () => "facet:" + name }, waitUntil() {}, abort() {}, blockConcurrencyWhile: (fn: () => any) => fn() };
+            return new mod[cls](ctx, env);
+          })();
+          entry = { inst, life };
+          running.set(name, entry);
+        }
+        return entry;
+      };
+      const target = {
         async fetch(request: Request) {
-          let entry = running.get(name);
-          if (!entry) {
-            const life = lifetime();
-            const inst = (async () => {
-              const opts = await startup();
-              const { worker, name: cls } = opts.class;
-              const { mod, env } = await worker.ready;
-              let storage = storages.get(name);
-              if (!storage) storages.set(name, (storage = fakeStorage()));
-              const ctx = { storage: guarded(storage, life), id: { toString: () => "facet:" + name }, waitUntil() {}, abort() {} };
-              return new mod[cls](ctx, env);
-            })();
-            entry = { inst, life };
-            running.set(name, entry);
-          }
-          const { inst, life } = entry;
+          const { inst, life } = entryOf();
           return Promise.race([bindingFetch(request, async (r) => (await inst).fetch(r)), life.killed]);
         }
       };
+      // RPC: any other method of the instance
+      return new Proxy(target, {
+        get(t: any, p) {
+          if (p in t) return t[p];
+          if (typeof p !== "string" || p === "then") return undefined;
+          return async (...args: any[]) => {
+            const { inst, life } = entryOf();
+            return Promise.race([(async () => structuredClone(await (await inst)[p](...structuredClone(args))))(), life.killed]);
+          };
+        }
+      });
     },
     abort(name: string) {
       aborted.push(name);
@@ -255,6 +331,75 @@ export function edgeControlOf(apps: CompanyApps): EdgeControl {
   };
 }
 
+/** The company DO's RPC door for AppHosts (CompanyDO.appHost*,
+ *  appObject*, appEdgeReport), straight to CompanyApps, copied as RPC does. */
+export function hostControlOf(apps: CompanyApps) {
+  const copy = <T>(x: T): T => (x === undefined || x === null ? x : JSON.parse(JSON.stringify(x)));
+  return {
+    appHostCode: async (app: string, env: any, versionId: string) => copy(await apps.edgeCode(app, env, versionId)),
+    appHostSpec: async (app: string, env: any, cls: string, name: string, incarnation: string) => copy(await apps.hostSpec(app, env, cls, name, incarnation)),
+    appObjectRegister: async (app: string, env: any, cls: string, name: string, incarnation: string, internal?: boolean) => copy(await apps.registerObject(app, env, cls, name, incarnation, internal)),
+    appObjectSize: async (app: string, env: any, cls: string, name: string, bytes: number) => apps.noteObjectSize(app, env, cls, name, bytes),
+    appEdgeReport: async (r: any) => copy(await apps.edgeReport(copy(r)))
+  };
+}
+
+/**
+ * APP_HOST in Node: AppHost objects (app-host.ts) in this process, one per
+ * name, each with its own storage (and alarm), sharing `facets` under the
+ * names the company DO's facets had ("<app>:<env>" for App "main", else
+ * "<app>:<env>:<Class>:<name>"), so tests see one list of facets. ctx.exports
+ * has AppObjects (env.OBJECTS) made with its props; `apps` finds a
+ * company's CompanyApps for the AppHosts' calls back.
+ */
+export function fakeAppHosts(o: { loader: any; facets: { get: any; abort: any; delete: any }; apps: (companyId: string) => CompanyApps; workerEnv: any }) {
+  const hosts = new Map<string, any>();
+  const storages = new Map<string, any>();
+  const pending: Promise<unknown>[] = [];
+  const exports = {
+    AppGateway: () => null,
+    AppObjects: (opts: { props: any }) => {
+      const e = new (AppObjects as any)();
+      e.ctx = { props: opts.props };
+      e.env = o.workerEnv;
+      return e;
+    }
+  };
+  const ns = {
+    idFromName: (n: string) => n,
+    get(id: string) {
+      let h = hosts.get(id);
+      if (!h) {
+        const [companyId, key, env, cls, name] = id.split(":");
+        const facetName = cls === "App" && name === "main" ? `${key}:${env}` : `${key}:${env}:${cls}:${name}`;
+        const view = {
+          get: (_n: string, startup: any) => o.facets.get(facetName, startup),
+          abort: (_n: string, reason: unknown) => o.facets.abort(facetName, reason),
+          delete: (_n: string) => o.facets.delete(facetName)
+        };
+        const storage = fakeStorage();
+        storages.set(id, storage);
+        const ctx = { storage, facets: view, exports, waitUntil: (p: Promise<unknown>) => void pending.push(p), id: { toString: () => id } };
+        const hostEnv = {
+          LOADER: o.loader,
+          FILES: o.workerEnv.FILES,
+          APP_HOST: ns,
+          COMPANY_DO: { idFromName: (n: string) => n, get: (cid: string) => hostControlOf(o.apps(cid || companyId)) }
+        };
+        h = new AppHost(ctx as any, hostEnv as any);
+        hosts.set(id, h);
+      }
+      return h;
+    }
+  };
+  /** Everything the AppHosts started in the background, done (log lines sent). */
+  const settle = async () => {
+    for (const h of hosts.values()) h.flushLines();
+    while (pending.length) await Promise.all(pending.splice(0));
+  };
+  return { ns, hosts, storages, exports, settle };
+}
+
 /** A company with apps: its DO storage, documents, a paid plan, the fake
  *  loader and facets. `onHits`: what the edge reports for analytics. */
 export function fakeCompany(opts: { paid?: boolean; onHits?: (hits: unknown[]) => void; companyId?: string } = {}) {
@@ -267,9 +412,14 @@ export function fakeCompany(opts: { paid?: boolean; onHits?: (hits: unknown[]) =
   ensureAppTables(sql);
   const { loader, calls, cleanup } = fakeLoader();
   const f = fakeFacets();
-  const state = { facets: f.facets, exports: { AppGateway: () => null } } as any;
   const workerEnv = { LOADER: loader, BETTER_AUTH_SECRET: "test-auth-secret", DB: { prepare: () => ({ bind: () => ({ run: async () => ({}), first: async () => null }) }) } } as any;
-  const apps = new CompanyApps({
+  // The apps' Durable Objects (AppHosts) on the facets above; the company
+  // DO's own facets (class App databases not moved yet) apart
+  const hosts = fakeAppHosts({ loader, facets: f.facets, apps: () => apps, workerEnv });
+  workerEnv.APP_HOST = hosts.ns;
+  const legacy = fakeFacets();
+  const state = { facets: legacy.facets, exports: hosts.exports, waitUntil: () => {} } as any;
+  const apps: CompanyApps = new CompanyApps({
     sql,
     state,
     env: workerEnv,
@@ -282,5 +432,5 @@ export function fakeCompany(opts: { paid?: boolean; onHits?: (hits: unknown[]) =
     sql.exec("DELETE FROM document WHERE title = ?", title);
     sql.exec("INSERT INTO document (id, title, content, created_at) VALUES (?, ?, ?, ?)", `d${++n}`, title, content, new Date(Date.now() + n).toISOString());
   };
-  return { db, sql, apps, loader, calls, facets: f, write, cleanup, state, workerEnv };
+  return { db, sql, apps, loader, calls, facets: f, legacyFacets: legacy, write, cleanup, state, workerEnv, hosts };
 }

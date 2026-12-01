@@ -12,8 +12,11 @@
 //               │      worker app: LOADER.get(sandbox id)   code from the DO on a cold load
 //               └─ after the response, in batches ─────────▶ company DO (edgeReport)
 //
-// Apps with a database (`class App`) are still served by the company DO
-// (forwardToApp, /app-serve) until phase 2.
+// Apps with a database (`class App`) are answered by their own Durable
+// Object, the AppHost of App "main" (app-host.ts), with the same record,
+// sandbox id, limits and batching; only a class App whose database is still
+// in the company DO (moved on its next request, app-db-move.ts) goes to the
+// company DO (forwardToApp, /app-serve).
 //
 // The record (CompanyApps.record in apps.ts; served by app-serve.ts) says
 // everything serving needs: is the app there, is it turned off, the preview
@@ -88,8 +91,12 @@ import {
   type RecordVersion,
   type SandboxCode,
   type ServeOutcome,
-  NotTheApp
+  type HostSpec,
+  NotTheApp,
+  MAIN_CLASS,
+  MAIN_OBJECT
 } from "./app-serve";
+import { hostStub, withSpec } from "./app-host";
 import { imageBytes } from "./images";
 import { hitFrom, visitorHash } from "./analytics";
 
@@ -240,9 +247,9 @@ interface Batch {
 }
 
 /** Worker side: send a visit of an app to the company's DO (internal route
- *  /app-serve; the owner proxy blocks it): apps with a database (class App,
- *  until phase 2) and other companies' AI (bash-routes.ts). The DO serves
- *  and counts it (CompanyApps.serveFromWorker and the onServed hook). */
+ *  /app-serve; the owner proxy blocks it): a class App whose database
+ *  hasn't moved to its AppHost yet, and other companies' AI (bash-routes.ts).
+ *  The DO serves and counts it (CompanyApps.serveFromWorker and onServed). */
 export async function forwardToApp(request: Request, env: Env, target: AppTarget): Promise<Response> {
   const headers = new Headers(request.headers);
   for (const k of [...headers.keys()]) if (k.startsWith("x-app-") || k.startsWith("x-openpolsia-")) headers.delete(k);
@@ -393,9 +400,22 @@ export class AppEdge {
   private async run(env: Env, ctx: ExecutionContext, control: EdgeControl, target: AppTarget, rec: AppRecord, request: Request): Promise<Response> {
     const v = rec.version;
     if (!v?.loaderId) throw new NotTheApp("This app can't run at the edge.");
-    if (!env.LOADER) throw new NotTheApp("Worker apps aren't available here (no LOADER binding).");
     const { companyId, app } = target;
     const appEnv = target.env;
+    const host = v.host;
+    // A class App: its object "main" answers, on its AppHost (app-host.ts)
+    if (v.database) {
+      if (!host) throw new NotTheApp("This app's object isn't set up.");
+      const spec: HostSpec = { companyId, app, key: host.key, env: appEnv, incarnation: host.incarnation, cls: MAIN_CLASS, name: MAIN_OBJECT, versionId: v.id, loaderId: v.loaderId, tier: rec.tier, classes: host.classes, mode: rec.full ? "full" : "" };
+      try {
+        return await hostStub(env, spec, MAIN_CLASS, MAIN_OBJECT).fetch(withSpec(request, spec));
+      } catch (e) {
+        // The AppHost answers the app's own errors as responses: a throw is
+        // OpenPolsia's (overloaded, unreachable)
+        throw new NotTheApp(`The app's object couldn't be reached: ${String((e as Error)?.message || e).slice(0, 200)}`);
+      }
+    }
+    if (!env.LOADER) throw new NotTheApp("Worker apps aren't available here (no LOADER binding).");
     const base = v.loaderId;
     let code: SandboxCode;
     try {
@@ -412,7 +432,9 @@ export class AppEdge {
     }
     const reload = this.reloads.get(base);
     const id = reload ? `${base}:reload${reload.n}` : base;
-    const worker = env.LOADER.get(id, () => withBindings(code, sandboxBindings((ctx as any).exports, !!env.FILES, { companyId, app, env: appEnv, tier: rec.tier })));
+    // Durable Object classes it exports: env.OBJECTS (their AppHosts)
+    const objects = host && host.classes.length ? { companyId, app, key: host.key, env: appEnv, incarnation: host.incarnation, versionId: v.id, loaderId: v.loaderId, tier: rec.tier, classes: host.classes, mode: rec.full ? ("full" as const) : ("" as const) } : undefined;
+    const worker = env.LOADER.get(id, () => withBindings(code, sandboxBindings((ctx as any).exports, !!env.FILES, { companyId, app, env: appEnv, tier: rec.tier }, objects)));
     try {
       return await worker.getEntrypoint(null, { limits: { ...APP_LIMITS } }).fetch(request);
     } catch (e) {
@@ -441,8 +463,9 @@ export class AppEdge {
     const url = new URL(request.url);
     const gate = visitGate(rec, { url, method: request.method, via: target.via, token: target.token });
     if ("response" in gate) return gate.response;
-    // Apps with a database are served by the company DO (until phase 2)
-    if (rec.version?.database) return forwardToApp(request, env, target);
+    // A class App whose database is still in the company DO (moved on its
+    // next request there, app-db-move.ts) is served by the company DO
+    if (rec.version?.database && rec.version.home !== "host") return forwardToApp(request, env, target);
     if (gate.counted && rec.overLimit) return tooManyVisits();
     const appRequest = visitorRequest(request, request.url);
     let out: ServeOutcome;

@@ -1,0 +1,113 @@
+{
+  "mem": [
+    {
+      "status": 200,
+      "body": {
+        "mem": 1,
+        "boot": 1
+      }
+    },
+    {
+      "status": 200,
+      "body": {
+        "mem": 2,
+        "boot": 1
+      }
+    }
+  ],
+  "kv": {
+    "status": 200,
+    "body": {
+      "kv": {
+        "a": 1,
+        "d": "1970-01-01T00:00:00.000Z"
+      },
+      "isDate": true,
+      "rows": 1,
+      "list": [
+        "boots",
+        "obj"
+      ]
+    }
+  },
+  "rpcApp": {
+    "status": 200,
+    "body": {
+      "ok": true,
+      "value": "hello parent from App, mem 1"
+    }
+  },
+  "rpcRoom": [
+    {
+      "status": 200,
+      "body": {
+        "ok": true,
+        "value": 1
+      }
+    },
+    {
+      "status": 200,
+      "body": {
+        "ok": true,
+        "value": 2
+      }
+    }
+  ],
+  "room": {
+    "status": 200,
+    "body": "Room /c/Room/r-mx4fxb1g/x"
+  },
+  "alarmNative": {
+    "status": 500,
+    "body": {
+      "ok": false,
+      "where": "facet.fetch",
+      "error": "Error: Facets currently cannot set alarms."
+    }
+  },
+  "alarmForward": {
+    "status": 200,
+    "body": {
+      "ok": true,
+      "parentAlarm": 1796114045354
+    }
+  },
+  "alarmNativeFired": {
+    "status": 200,
+    "body": {
+      "fired": 0,
+      "alarmInfo": null
+    }
+  },
+  "alarmForwardFired": {
+    "status": 200,
+    "body": {
+      "fired": 0,
+      "alarmInfo": null
+    }
+  },
+  "wsPlain": {
+    "got": [
+      "plain:a:1",
+      "plain:b:2"
+    ]
+  },
+  "wsHibernation": {
+    "got": [
+      "hib:a:1",
+      "hib:b:1"
+    ]
+  },
+  "wsHibernationIdle": {
+    "got": [
+      "hib:first:1",
+      "hib:after-15s:1"
+    ]
+  },
+  "sockets": {
+    "status": 200,
+    "body": {
+      "n": 0
+    }
+  }
+}

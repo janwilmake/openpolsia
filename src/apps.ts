@@ -3,17 +3,21 @@
 // The founder doesn't have to approve: the AI asks first for big changes.
 // An app is either static (index.html and friends) or a worker (index.js, a
 // plain ES module run in its own sandbox through the Worker Loader; trial
-// and paid companies only). A worker that exports class App runs as a
-// Durable Object facet of the company DO, with its own SQLite database per
-// environment.
+// and paid companies only). A worker's exported Durable Object classes run
+// as real Durable Objects, each on its own AppHost (app-host.ts): class App
+// "main" gets the app's requests, env.OBJECTS.<Class>.get(name) reaches the
+// others; each has its own SQLite database, memory, alarms and WebSockets.
+// Databases that were still facets of this DO are moved to their AppHost on
+// first use (app-db-move.ts).
 //
 // Serving (app-serve.ts, app-edge.ts): visitors of static apps and of worker
 // apps without class App are answered at the edge, by the worker that got
 // the request, from a record of the app environment that this DO builds
 // (record) and the edge keeps for a few seconds; worker code is loaded
 // there through the Worker Loader with the same sandbox id, code and env as
-// here. Apps with class App, the AI's requests (testApp, curl), webhook
-// deliveries, crons and scripts run here, through the same serving code.
+// here (a class App's requests go on to its AppHost). The AI's requests
+// (testApp, curl), webhook deliveries, crons and scripts start here, through
+// the same serving code, with class App on its AppHost.
 //
 // The company website is the main app, "site" (folder apps/site/), served at
 // the company subdomain itself (until its first deploy the subdomain says
@@ -106,8 +110,16 @@ import {
   type CapturedLog,
   type AppTarget,
   type EdgeReport,
-  recordStamp
+  type HostSpec,
+  recordStamp,
+  APP_OBJECT_LIMITS,
+  MAIN_CLASS,
+  MAIN_OBJECT,
+  validObjectName,
+  validClassName
 } from "./app-serve";
+import { hostStub } from "./app-host";
+import { copyDatabase, type MoveSide, type MoveResult } from "./app-db-move";
 import {
   RUNTIME_VERSION,
   WRAPPER_MODULE,
@@ -121,7 +133,13 @@ import {
   QUERY_MAX_ROWS,
   QUERY_MAX_BYTES,
   wrapperSource,
-  plainWrapperSource,
+  exportedClasses,
+  EXPORT_OP,
+  IMPORT_OP,
+  COUNTS_OP,
+  CHECKSUM_OP,
+  FREEZE_OP,
+  UNFREEZE_OP,
   runtimeModuleSource,
   servableFiles,
   readOnlyQueryError,
@@ -197,10 +215,8 @@ const KEEP_PRODUCTION_VERSIONS = 10;
  *  the gateway runs outside the DO). App requests: APP_DAILY_REQUESTS. */
 export const APP_DAILY_FETCHES = { free: 200, paid: 5_000 } as const;
 
-/** Database of one app environment: past this, only GET and HEAD reach the
- *  app; past the hard limit, nothing does. */
-export const MAX_APP_DB_BYTES = 50 * 1024 * 1024;
-const HARD_APP_DB_BYTES = 60 * 1024 * 1024;
+/** Databases of apps' Durable Objects: APP_OBJECT_LIMITS (app-serve.ts). */
+export { APP_OBJECT_LIMITS } from "./app-serve";
 
 const OUTBOUND_TIMEOUT_MS = 10_000;
 const OUTBOUND_MAX_BODY = 1024 * 1024;
@@ -465,7 +481,17 @@ export function ensureAppTables(sql: any) {
     // The name of the app's databases (Durable Object facets) when it isn't
     // the app name: apps renamed by the earlier website move kept their data
     // under the old name (see freeFacetKey)
-    ["app", "facet_key", "TEXT"]
+    ["app", "facet_key", "TEXT"],
+    // Where an environment's class App database is: 'host' (its AppHost,
+    // app-host.ts), NULL (still a facet of this DO: moved on first use,
+    // app-db-move.ts); new apps start at 'host'
+    ["app", "db_home_preview", "TEXT"],
+    ["app", "db_home_production", "TEXT"],
+    ["app", "db_move_error", "TEXT"],
+    ["app", "db_move_at", "TEXT"],
+    ["app", "db_move_failures", "INTEGER NOT NULL DEFAULT 0"],
+    // The object a script ran on ("Class/name"; NULL: App/main)
+    ["app_script_run", "obj", "TEXT"]
   ];
   for (const [table, col, def] of columns) {
     try {
@@ -474,7 +500,57 @@ export function ensureAppTables(sql: any) {
       sql.exec(`ALTER TABLE ${table} ADD COLUMN ${col} ${def}`);
     }
   }
+  sql.exec(APP_OBJECT_SQL);
+  for (const [table, cols] of [["app_db_move", APP_DB_MOVE_COLUMNS], ["app_object", APP_OBJECT_COLUMNS]] as const) {
+    for (const [col, def] of cols) {
+      try {
+        sql.exec(`SELECT ${col} FROM ${table} LIMIT 1`).toArray();
+      } catch {
+        sql.exec(`ALTER TABLE ${table} ADD COLUMN ${col} ${def}`);
+      }
+    }
+  }
 }
+
+/** The Durable Objects of apps (AppHosts, app-host.ts), registered when
+ *  first used (the limits count them), with their database size; and the
+ *  moves of old databases out of this DO (app-db-move.ts). */
+const APP_OBJECT_SQL = `
+  CREATE TABLE IF NOT EXISTS app_object (
+    app TEXT NOT NULL,
+    env TEXT NOT NULL,
+    cls TEXT NOT NULL,
+    name TEXT NOT NULL,
+    incarnation TEXT NOT NULL,
+    bytes INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL,
+    updated_at TEXT,
+    PRIMARY KEY (app, env, cls, name)
+  );
+  CREATE TABLE IF NOT EXISTS app_db_move (
+    id TEXT PRIMARY KEY,
+    app TEXT NOT NULL,
+    env TEXT NOT NULL,
+    started_at TEXT NOT NULL,
+    finished_at TEXT,
+    ok INTEGER,
+    tables INTEGER,
+    rows_copied INTEGER,
+    kv INTEGER,
+    bytes INTEGER,
+    error TEXT
+  );
+`;
+/** Later columns of app_db_move: which way, the verified checksum, and the
+ *  old facet kept (retired) after a move, until when, and when deleted. */
+const APP_OBJECT_COLUMNS: [string, string][] = [["missing_since", "TEXT"]];
+const APP_DB_MOVE_COLUMNS: [string, string][] = [
+  ["direction", "TEXT"],
+  ["checksum", "TEXT"],
+  ["retired_facet", "TEXT"],
+  ["retired_until", "TEXT"],
+  ["retired_deleted_at", "TEXT"]
+];
 
 interface AppRow {
   name: string;
@@ -492,6 +568,11 @@ interface AppRow {
   db_bytes_preview: number;
   db_bytes_production: number;
   facet_key: string | null;
+  db_home_preview: string | null;
+  db_home_production: string | null;
+  db_move_error: string | null;
+  db_move_at: string | null;
+  db_move_failures: number;
 }
 interface VersionRow {
   id: string;
@@ -508,6 +589,14 @@ interface VersionRow {
 }
 
 const utf8Bytes = (s: string) => new TextEncoder().encode(s).length;
+
+/** One of an app's Durable Objects: its class and name. */
+type ObjectRef = { cls: string; name: string };
+
+/** Bytes as MB or GB, short. */
+function mb(n: number): string {
+  return n >= 1024 * 1024 * 1024 ? `${Math.round((n / 1024 / 1024 / 1024) * 10) / 10} GB` : `${Math.round(n / 1024 / 1024)} MB`;
+}
 
 /** The module specifiers a JavaScript file imports (static, export ... from,
  *  and, with `dynamic`, import("...") with a string). */
@@ -753,6 +842,8 @@ export interface AppView {
   scriptRuns: { id: string; env: string; script: string; status: string; rowsChanged: number | null; startedAt: string; restoredAt: string | null }[];
   /** The live version's crons: next run, last result (app-crons.ts) */
   crons: CronView[];
+  /** Its Durable Objects besides App "main" (class, name, bytes; at most 100 each) */
+  objects: { preview: { cls: string; name: string; bytes: number }[]; production: { cls: string; name: string; bytes: number }[] };
 }
 
 export interface CronView {
@@ -832,6 +923,20 @@ function cronLogs(app: string, env: AppEnv, logs: CapturedLog[]): { logs?: strin
 }
 
 const SIGNUP_CACHE_MS = 60_000;
+/** A failed move of a database out of the company DO is tried again after
+ *  this, doubled for each further failure, and not at all after
+ *  MOVE_MAX_FAILURES (until an admin moves it) */
+const MOVE_RETRY_MS = 10 * 60_000;
+const MOVE_MAX_FAILURES = 3;
+/** The old facet is kept this long after a move (an admin can move back) */
+const MOVE_KEEP_DAYS = 7;
+/** The operations a move sends a facet (the only ones while it moves) */
+const MOVE_OPS = new Set([EXPORT_OP, IMPORT_OP, COUNTS_OP, CHECKSUM_OP, FREEZE_OP, UNFREEZE_OP]);
+/** Visitors' requests wait this long for a move in progress (then a GET is
+ *  answered from the old facet, anything else gets a 503) */
+const MOVE_WAIT_MS = 10_000;
+/** Crons, scripts and queries wait this long for a move in progress */
+const MOVE_OP_WAIT_MS = 60_000;
 /** A kept record (CompanyApps.record) is built again after this at the latest */
 const RECORD_REBUILD_MS = 60_000;
 /** Log lines taken per app environment from one edge report */
@@ -1133,7 +1238,8 @@ export class CompanyApps {
         disabled: a.disabled_at ? { at: a.disabled_at, reason: a.disabled_reason } : null,
         lastError: a.last_error ? { env: a.last_error_env, at: a.last_error_at, message: a.last_error } : null,
         scriptRuns: this.recentRuns(a.name),
-        crons: this.cronViews(a)
+        crons: this.cronViews(a),
+        objects: { preview: this.objectsOf(a.name, "preview"), production: this.objectsOf(a.name, "production") }
       };
     });
   }
@@ -1167,9 +1273,10 @@ export class CompanyApps {
       : "";
     const worker = paid
       ? `- Worker app: apps/<name>/index.js, a plain JavaScript ES module: no npm packages, no TypeScript, no build step. It can import other files of its folder with relative paths ("./lib.js"; a .html or .txt file is imported as a string). Use: export default { async fetch(request) { return new Response("...") } }
-  Needs to store data? Export a class App instead; every request then goes to it, and it has its own SQLite database (at most ${MAX_APP_DB_BYTES / 1024 / 1024} MB). Without class App an app runs next to each visitor and handles much more traffic, so add class App only when the app has to store data:
+  Needs to store data? Export a class App instead; every request then goes to it, and it is a Durable Object (as on Cloudflare) with its own SQLite database (up to ${mb(APP_OBJECT_LIMITS.paid.soft)}), memory, storage get/put, alarms (this.ctx.storage.setAlarm, then async alarm()) and WebSockets (this.ctx.acceptWebSocket). Without class App an app runs next to each visitor and handles much more traffic, so add class App only when the app has to store data:
   import { DurableObject } from "cloudflare:workers";
   export class App extends DurableObject { async fetch(request) { this.ctx.storage.sql.exec("CREATE TABLE IF NOT EXISTS ..."); const rows = this.ctx.storage.sql.exec("SELECT ...").toArray(); ... } }
+  More Durable Objects: export other classes too (export class Room extends DurableObject { ... }) and reach them with env.OBJECTS.Room.get("room-42") (this.env in a class): .fetch(request) or any method of the class (await room.join(name)). Each name is its own object with its own database (one object handles about 1,000 requests a second: split busy data, e.g. one object per customer or room). Visitors' requests go to App "main". At most ${APP_OBJECT_LIMITS.paid.objects.toLocaleString("en-US")} objects per company; queryAppDb and runAppScript take className and objectName.
   Files (PDF, zip, docx, xlsx, audio, video, uploads; up to ${MAX_FILE_BYTES / 1024 / 1024} MB each): env.FILES is the app's own folder (preview and live apart; this.env.FILES in class App; the second argument of fetch(request, env)): await env.FILES.put(path, textOrBytes, { contentType }) (a stream: put(path, request.body, { size })), get(path) gives { body, size, contentType } or null, head(path), list({ prefix }), delete(path). Nothing is public; to serve one: const f = await env.FILES.get("videos/intro.mp4"); if (!f) return new Response("Not found", { status: 404 }); return new Response(f.body, { headers: { "Content-Type": f.contentType } });
   Images in the folder (images/<name>.jpg) are always served as files, before the app runs. import { serveFiles } from "./__openpolsia.js" gives a function that serves the other files of the folder like a static app (serveFiles(request)); .js files with import/export are never served.
   Keys: list the names in apps/<name>/openpolsia.json, {"secrets": ["RESEND_KEY"]}, and read env.RESEND_KEY (fetch(request, env), or this.env in class App); never write a key into a file, a response or a log. Missing key: requestSecret.
@@ -1396,7 +1503,7 @@ Current apps:${lines ? "\n" + lines : " (none yet: the website appears here afte
       );
     } else {
       this.sql.exec(
-        "INSERT INTO app (name, folder, kind, created_at, preview_version, preview_token, facet_key) VALUES (?, ?, ?, ?, ?, ?, ?)",
+        "INSERT INTO app (name, folder, kind, created_at, preview_version, preview_token, facet_key, db_home_preview, db_home_production) VALUES (?, ?, ?, ?, ?, ?, ?, 'host', 'host')",
         name,
         folder,
         kind,
@@ -1409,6 +1516,8 @@ Current apps:${lines ? "\n" + lines : " (none yet: the website appears here afte
     this.restartFacet(name, "preview");
     this.prune(name);
     this.changed();
+    // A database still in this DO moves to its AppHost now (app-db-move.ts)
+    if (hasAppClass) this.moveLater(name, "preview");
     // No longer asks for "stripe": its preview key stops working
     await this.syncStripeKeys(name);
     // Payments: the preview's test key (and account, webhook) now, so a
@@ -1469,6 +1578,7 @@ Current apps:${lines ? "\n" + lines : " (none yet: the website appears here afte
     );
     this.sql.exec("UPDATE app SET production_version = ? WHERE name = ?", id, name);
     this.restartFacet(name, "production");
+    if (v.has_app_class) queueMicrotask(() => this.moveLater(name, "production"));
     this.prune(name);
     this.invalidateSignups(name);
     this.syncCrons(name);
@@ -1599,6 +1709,9 @@ Current apps:${lines ? "\n" + lines : " (none yet: the website appears here afte
 
   private removeApp(name: string) {
     this.recordsChanged();
+    // Its Durable Objects (AppHosts) and their data go, in the background
+    this.destroyHosts(name);
+    this.sql.exec("DELETE FROM app_object WHERE app = ?", name);
     const a = this.app(name);
     for (const env of ["preview", "production"] as const) {
       try {
@@ -1711,24 +1824,29 @@ Current apps:${lines ? "\n" + lines : " (none yet: the website appears here afte
     this.sql.exec("DELETE FROM app_script_run");
     this.sql.exec("DELETE FROM app_cron");
     this.sql.exec("DELETE FROM app_cron_run");
+    this.sql.exec("DELETE FROM app_object");
+    this.sql.exec("DELETE FROM app_db_move");
   }
 
   // ----- Serving (app-serve.ts) -----
   //
-  // Visitors of static apps and of worker apps without class App are
-  // served at the edge (app-edge.ts): the edge asks this DO for the
-  // record of an app environment (edgeRecord, again every few seconds
-  // with its stamp), for a worker's code on a cold load (edgeCode) and for
-  // files it hasn't cached (edgeFile), and reports what it counted and
-  // captured in batches (edgeReport). Apps with a database come here
-  // through /app-serve (serveFromWorker), and so do the AI's own requests,
-  // testApp and webhook deliveries (serve, serveForCompany).
+  // Visitors are served at the edge (app-edge.ts): the edge asks this DO
+  // for the record of an app environment (edgeRecord, again every few
+  // seconds with its stamp), for a worker's code on a cold load (edgeCode)
+  // and for files it hasn't cached (edgeFile), and reports what it counted
+  // and captured in batches (edgeReport). A class App's requests go from the
+  // edge to its AppHost (app-host.ts), which asks here for code
+  // (appHostCode) and to register objects (registerObject). The AI's own
+  // requests, testApp and webhook deliveries are served here (serve,
+  // serveForCompany), with class App on its AppHost too. /app-serve
+  // (serveFromWorker) serves class Apps whose database hasn't moved out of
+  // this DO yet (app-db-move.ts), and other companies' AI.
 
-  /** Per version (versions never change): its file paths and server
-   *  modules. Keyed by where the files are (filesId). */
-  private versionMeta = new Map<string, { files: string[]; serverModules: string[] }>();
+  /** Per version (versions never change): its file paths, server modules
+   *  and exported classes. Keyed by where the files are (filesId). */
+  private versionMeta = new Map<string, { files: string[]; serverModules: string[]; classes: string[] }>();
 
-  private metaOf(v: VersionRow): { files: string[]; serverModules: string[] } {
+  private metaOf(v: VersionRow): { files: string[]; serverModules: string[]; classes: string[] } {
     const filesId = v.source_version || v.id;
     let m = this.versionMeta.get(filesId);
     if (!m) {
@@ -1736,7 +1854,14 @@ Current apps:${lines ? "\n" + lines : " (none yet: the website appears here afte
         "SELECT path, CASE WHEN path LIKE '%.js' OR path LIKE '%.mjs' THEN content END AS content FROM app_file WHERE version_id = ? ORDER BY path",
         filesId
       )] as { path: string; content: string | null }[];
-      m = { files: rows.map((r) => r.path), serverModules: rows.filter((r) => r.content !== null && isServerModule(r.path, r.content)).map((r) => r.path) };
+      const index = rows.find((r) => r.path === "index.js")?.content || "";
+      m = {
+        files: rows.map((r) => r.path),
+        serverModules: rows.filter((r) => r.content !== null && isServerModule(r.path, r.content)).map((r) => r.path),
+        // A worker's exported classes: its Durable Object classes (App
+        // first when it has one), env.OBJECTS
+        classes: v.kind === "worker" ? exportedClasses(index).filter((c) => c !== "Main") : []
+      };
       if (this.versionMeta.size >= 100) this.versionMeta.clear();
       this.versionMeta.set(filesId, m);
     }
@@ -1761,7 +1886,9 @@ Current apps:${lines ? "\n" + lines : " (none yet: the website appears here afte
     const wanted = this.secretsOf(v);
     const secretsTag = wanted.length ? `:s${syncHash([secretsVersion(this.sql, wanted)])}` : "";
     const paymentsTag = this.stripeOf(v) ? `:p${this.stripe.tag(appHolder(name, env))}` : "";
-    return `${companyId}:${name}:${env}:${v.hash}:${tier}:${RUNTIME_VERSION}${secretsTag}${paymentsTag}${script ? `:script:${script.hash}` : ""}`;
+    // Its objects' mode is fixed in env.OBJECTS: a new sandbox when it changes
+    const fullTag = this.metaOf(v).classes.length && this.objectsFull(tier) ? ":full" : "";
+    return `${companyId}:${name}:${env}:${v.hash}:${tier}:${RUNTIME_VERSION}${secretsTag}${paymentsTag}${fullTag}${script ? `:script:${script.hash}` : ""}`;
   }
 
   /** A version's sandbox without its bindings: its modules (behind the
@@ -1780,9 +1907,11 @@ Current apps:${lines ? "\n" + lines : " (none yet: the website appears here afte
     if (files.some((f) => /\.m?js$/i.test(f.path) && f.content.includes(RUNTIME_MODULE))) {
       modules[RUNTIME_MODULE] = { js: runtimeModuleSource(servableFiles(files)) };
     }
-    // Every worker app runs behind a wrapper (database guard for class App,
-    // log capture for all, see app-runtime.ts)
-    modules[WRAPPER_MODULE] = { js: v.has_app_class ? wrapperSource(MAX_APP_DB_BYTES, HARD_APP_DB_BYTES, script?.path) : plainWrapperSource() };
+    // Every worker app runs behind a wrapper (log capture for all; for its
+    // Durable Object classes the database guard, alarms and env.OBJECTS,
+    // see app-runtime.ts)
+    const lim = APP_OBJECT_LIMITS[await this.tier()];
+    modules[WRAPPER_MODULE] = { js: wrapperSource({ soft: lim.soft, hard: lim.hard, classes: this.metaOf(v).classes, appClass: !!v.has_app_class, scriptPath: script?.path }) };
     if (script) modules[script.path] = { js: script.source };
     const wanted = this.secretsOf(v);
     const secretEnv = wanted.length ? await secretValues(this.sql, this.o.env.BETTER_AUTH_SECRET, companyId, wanted) : {};
@@ -1835,7 +1964,7 @@ Current apps:${lines ? "\n" + lines : " (none yet: the website appears here afte
       // No counts table (it comes with the company DO): nothing counted
     }
     const overLimit = used >= APP_DAILY_REQUESTS[tier];
-    const key = `${this.recordGen}|${tier}|${overLimit}|${companyId}`;
+    const key = `${this.recordGen}|${tier}|${overLimit}|${companyId}|${this.objectsFull(tier)}`;
     const ck = name + "\u0001" + env;
     const hit = this.recordCache.get(ck);
     // Rebuilt at least every RECORD_REBUILD_MS anyway: a change that
@@ -1844,7 +1973,8 @@ Current apps:${lines ? "\n" + lines : " (none yet: the website appears here afte
     const gen = this.recordGen;
     // Synchronous from here to the stamp: one consistent view of the app
     const a = validAppName(name) ? this.app(name) : undefined;
-    const base = { app: name, env, main: name === MAIN_APP, tier, overLimit };
+    const full = this.objectsFull(tier);
+    const base = { app: name, env, main: name === MAIN_APP, tier, overLimit, ...(full ? { full } : {}) };
     let rec: Omit<AppRecord, "stamp">;
     if (!a) rec = { ...base, found: false, disabled: false, previewToken: null, version: null };
     else {
@@ -1853,11 +1983,15 @@ Current apps:${lines ? "\n" + lines : " (none yet: the website appears here afte
       if (v) {
         const meta = this.metaOf(v);
         const database = v.kind === "worker" && !!v.has_app_class;
-        const stateless = v.kind === "worker" && !database && tier === "paid" && !a.disabled_at;
+        const runs = v.kind === "worker" && tier === "paid" && !a.disabled_at;
         // Payments: the key is made on first use, in the background
         // (stripe-apps.ts); once it is there the sandbox id changes
-        const payments = stateless ? this.stripeOf(v) : null;
+        const payments = runs ? this.stripeOf(v) : null;
         if (payments) this.ensurePaymentsLater(name, env, payments);
+        // A class App database still in this DO is moved out (in the
+        // background; until then requests come here)
+        const home = database ? this.homeOf(a, env) : undefined;
+        if (database && home !== "host" && runs) this.moveLater(name, env);
         version = {
           id: v.id,
           filesId: v.source_version || v.id,
@@ -1866,7 +2000,9 @@ Current apps:${lines ? "\n" + lines : " (none yet: the website appears here afte
           database,
           files: meta.files,
           serverModules: meta.serverModules,
-          loaderId: stateless ? this.sandboxId(companyId, name, env, v, tier) : null
+          loaderId: runs ? this.sandboxId(companyId, name, env, v, tier) : null,
+          ...(database ? { home: this.homeOf(a, env) } : {}),
+          ...(v.kind === "worker" ? { host: { key: a.facet_key || a.name, incarnation: a.created_at, classes: meta.classes } } : {})
         };
       }
       rec = { ...base, found: true, disabled: !!a.disabled_at, previewToken: a.preview_token, version };
@@ -1907,8 +2043,430 @@ Current apps:${lines ? "\n" + lines : " (none yet: the website appears here afte
     const v = this.version(versionId);
     if (!a || !v || v.app !== name || v.env !== env) throw new Error("This version of the app doesn't exist (anymore).");
     if (a.disabled_at) throw new Error("This app was turned off by OpenPolsia.");
-    if (v.kind !== "worker" || v.has_app_class) throw new Error("Only worker apps without a database run at the edge.");
+    if (v.kind !== "worker") throw new Error("Only worker apps run code.");
     return this.sandboxCode(name, env, v, await this.o.companyId());
+  }
+
+  // ----- Durable Objects of apps (AppHost, app-host.ts) -----
+
+  /** Where an app environment's objects live (the AppHost names). */
+  private hostRef(a: AppRow, env: AppEnv, companyId: string) {
+    return { companyId, app: a.name, key: a.facet_key || a.name, env, incarnation: a.created_at };
+  }
+
+  /** Where an environment's class App database is: being moved (either
+   *  way), its AppHost, or still a facet of this DO (app-db-move.ts). */
+  private homeOf(a: AppRow, env: AppEnv): "host" | "company" | "moving" {
+    if (this.moves.has(`${a.name}:${env}`)) return "moving";
+    return (env === "preview" ? a.db_home_preview : a.db_home_production) === "host" ? "host" : "company";
+  }
+
+  /** Bytes of all the company's objects (their last reports; databases
+   *  still in this DO by the app's own count). */
+  private objectBytes(): number {
+    const hosted = Number(([...this.sql.exec("SELECT COALESCE(SUM(bytes), 0) AS n FROM app_object")][0] as any).n) || 0;
+    let legacy = 0;
+    for (const a of [...this.sql.exec("SELECT * FROM app")] as AppRow[]) {
+      if (a.db_home_preview !== "host") legacy += Number(a.db_bytes_preview) || 0;
+      if (a.db_home_production !== "host") legacy += Number(a.db_bytes_production) || 0;
+    }
+    return hosted + legacy;
+  }
+
+  /** The company's objects are over their total (APP_OBJECT_LIMITS.total):
+   *  only deleting data works, and no new objects are made. */
+  private objectsFull(tier: Tier): boolean {
+    try {
+      return this.objectBytes() > APP_OBJECT_LIMITS[tier].total;
+    } catch {
+      return false;
+    }
+  }
+
+  /** The spec an AppHost gets for one object of an app environment's
+   *  current version (sandbox id as the edge has it). */
+  private async specFor(a: AppRow, env: AppEnv, v: VersionRow, cls: string, name: string, script?: SandboxScript): Promise<HostSpec> {
+    const companyId = await this.o.companyId();
+    const tier = await this.tier();
+    return {
+      ...this.hostRef(a, env, companyId),
+      cls,
+      name,
+      versionId: v.id,
+      loaderId: this.sandboxId(companyId, a.name, env, v, tier, script),
+      tier,
+      classes: this.metaOf(v).classes,
+      mode: this.objectsFull(tier) ? "full" : ""
+    };
+  }
+
+  /** An AppHost asks for its spec when its alarm fires (the app's version
+   *  and plan now). "gone": the app (this incarnation) or the class is
+   *  gone, the alarm is dropped; "wait": turned off, without the plan, or
+   *  its database still in this DO, the alarm comes back later. */
+  async hostSpec(name: string, env: AppEnv, cls: string, objName: string, incarnation: string): Promise<{ spec: HostSpec } | { wait: string } | { gone: string }> {
+    const a = validAppName(name) ? this.app(name) : undefined;
+    if (!a || a.created_at !== incarnation) return { gone: "This app doesn't exist anymore." };
+    const v = this.version(env === "preview" ? a.preview_version : a.production_version);
+    const has = !!v && v.kind === "worker" && this.metaOf(v).classes.includes(cls);
+    const row = [...this.sql.exec("SELECT missing_since FROM app_object WHERE app = ? AND env = ? AND cls = ? AND name = ?", name, env, cls, objName)][0] as { missing_since: string | null } | undefined;
+    if (!has) {
+      // The version doesn't export the class (now): its alarms wait 7 days
+      // (a rollback or a fix brings it back), then go
+      const since = row?.missing_since || new Date().toISOString();
+      if (row && !row.missing_since) this.sql.exec("UPDATE app_object SET missing_since = ? WHERE app = ? AND env = ? AND cls = ? AND name = ?", since, name, env, cls, objName);
+      if (Date.now() - Date.parse(since) >= MOVE_KEEP_DAYS * 86400_000) return { gone: "The app's version hasn't had this class for 7 days." };
+      return { wait: "The app's version has no such class now." };
+    }
+    if (row?.missing_since) this.sql.exec("UPDATE app_object SET missing_since = NULL WHERE app = ? AND env = ? AND cls = ? AND name = ?", name, env, cls, objName);
+    if (!v) return { gone: "No version." };
+    if (a.disabled_at) return { wait: "The app is turned off." };
+    if ((await this.tier()) !== "paid") return { wait: "Worker apps need the trial or subscription." };
+    if (cls === MAIN_CLASS && objName === MAIN_OBJECT && this.homeOf(a, env) !== "host") return { wait: "The app's database is still in the company DO." };
+    const payments = this.stripeOf(v);
+    if (payments) await this.stripe.ensureApp(name, env, payments);
+    return { spec: await this.specFor(a, env, v, cls, objName) };
+  }
+
+  /** An AppHost serves an object for the first time, or for a new
+   *  incarnation of its app: registered only for the app as it is now (an
+   *  AppHost wipes an older incarnation's data only after this said yes),
+   *  and counted against the company's limits (App "main" is free; nothing
+   *  else on the free plan or while the company's objects are full). */
+  async registerObject(name: string, env: AppEnv, cls: string, objName: string, incarnation: string, internal = false): Promise<{ ok: true } | { error: string }> {
+    const a = validAppName(name) ? this.app(name) : undefined;
+    if (!a || a.created_at !== incarnation) return { error: "This app doesn't exist anymore." };
+    if (!validClassName(cls) || !validObjectName(objName)) return { error: "Invalid object." };
+    const have = [...this.sql.exec("SELECT incarnation FROM app_object WHERE app = ? AND env = ? AND cls = ? AND name = ?", name, env, cls, objName)][0] as { incarnation: string } | undefined;
+    if (have && have.incarnation === incarnation) return { ok: true };
+    const main = cls === MAIN_CLASS && objName === MAIN_OBJECT;
+    // App "main" lives on its AppHost only once the database moved there;
+    // before that env.OBJECTS.App.get("main") must not make a second
+    // database (that a move would wipe). While moving, only the move itself
+    // (an internal operation) makes it
+    const home = this.homeOf(a, env);
+    if (main && home !== "host" && !(home === "moving" && internal)) return { error: "This app's main database hasn't moved to its own Durable Object yet." };
+    if (!main) {
+      const tier = await this.tier();
+      const limit = APP_OBJECT_LIMITS[tier].objects;
+      const n = Number(([...this.sql.exec(`SELECT COUNT(*) AS n FROM app_object WHERE NOT (cls = '${MAIN_CLASS}' AND name = '${MAIN_OBJECT}')`)][0] as any).n) || 0;
+      if (n >= limit) {
+        return {
+          error: tier === "paid"
+            ? `This company has ${limit.toLocaleString("en-US")} Durable Objects, the limit: delete data in existing ones or reuse them.`
+            : "Durable Objects besides the app's main one need the trial or subscription."
+        };
+      }
+      if (this.objectsFull(tier)) return { error: `This company's Durable Objects hold more than ${mb(APP_OBJECT_LIMITS[tier].total)} together, the limit: delete data first.` };
+    }
+    this.sql.exec(
+      "INSERT OR REPLACE INTO app_object (app, env, cls, name, incarnation, bytes, created_at) VALUES (?, ?, ?, ?, ?, 0, ?)",
+      name,
+      env,
+      cls,
+      objName,
+      incarnation,
+      new Date().toISOString()
+    );
+    return { ok: true };
+  }
+
+  /** An AppHost reports its object's database size (when it moved by 64 KB
+   *  or crossed a limit). App "main"'s is the app's database size. Crossing
+   *  the company's total changes the records (objects go to "full"). */
+  noteObjectSize(name: string, env: AppEnv, cls: string, objName: string, bytes: number) {
+    const a = validAppName(name) ? this.app(name) : undefined;
+    if (!a || !Number.isFinite(bytes) || bytes < 0) return;
+    const tier: Tier = this.paidCache?.value === false ? "free" : "paid";
+    const before = this.objectsFull(tier);
+    this.sql.exec("UPDATE app_object SET bytes = ?, updated_at = ? WHERE app = ? AND env = ? AND cls = ? AND name = ?", Math.round(bytes), new Date().toISOString(), name, env, cls, objName);
+    if (cls === MAIN_CLASS && objName === MAIN_OBJECT) this.noteDbBytes(a, env, bytes);
+    if (this.objectsFull(tier) !== before) this.recordsChanged();
+  }
+
+  /** The AppHost of one object of an app environment. */
+  private host(a: AppRow, env: AppEnv, companyId: string, cls: string, name: string) {
+    return hostStub(this.o.env, this.hostRef(a, env, companyId), cls, name);
+  }
+
+  /** The AppHosts of a deleted app (all its objects, both environments)
+   *  are wiped, in the background. Each wipes only when it still belongs
+   *  to that incarnation, so a new app of the same name is never touched. */
+  private destroyHosts(name: string) {
+    const a = this.app(name);
+    const objects = [...this.sql.exec("SELECT app, env, cls, name, incarnation FROM app_object WHERE app = ?", name)] as any[];
+    if (!a || !objects.length || !this.o.env.APP_HOST) return;
+    const key = a.facet_key || a.name;
+    const p = (async () => {
+      const companyId = await this.o.companyId();
+      for (const o of objects) {
+        try {
+          await hostStub(this.o.env, { companyId, key, env: o.env as AppEnv }, o.cls, o.name).destroy(o.incarnation);
+        } catch (e) {
+          console.error("apps: object not deleted", name, o.cls, o.name, String(e).slice(0, 200));
+        }
+      }
+    })();
+    try {
+      this.o.state.waitUntil?.(p);
+    } catch {}
+  }
+
+  // ----- Moving class App databases out of this DO (app-db-move.ts) -----
+
+  /** Moves in progress (either way): app:env -> the move */
+  private moves = new Map<string, Promise<Record<string, unknown>>>();
+
+  /** Moves start by themselves (next request, deploy) only with
+   *  APP_DB_MOVES_AUTO = "true"; until then only from the admin API. */
+  private get autoMoves(): boolean {
+    return String(this.o.env.APP_DB_MOVES_AUTO || "") === "true";
+  }
+
+  /** When a failed move may be tried again by itself: 10 minutes after the
+   *  first failure, 20 after the second; never after the third (an admin
+   *  moves it). */
+  private moveAllowedAt(a: AppRow): number | null {
+    const failures = Number(a.db_move_failures) || 0;
+    if (!failures) return 0;
+    if (failures >= MOVE_MAX_FAILURES) return null;
+    return Date.parse(a.db_move_at || "") + MOVE_RETRY_MS * 2 ** (failures - 1);
+  }
+
+  /** Start moving an environment's database when it is still here.
+   *  Automatic (no `force`): only with autoMoves, with backoff after a
+   *  failure. `force` (the admin API): now. Returns the move, or null. */
+  moveLater(name: string, env: AppEnv, force = false): Promise<Record<string, unknown>> | null {
+    const k = `${name}:${env}`;
+    const running = this.moves.get(k);
+    if (running) return running;
+    const a = this.app(name);
+    if (!a || this.homeOf(a, env) !== "company" || !this.o.env.APP_HOST) return null;
+    const v = this.version(env === "preview" ? a.preview_version : a.production_version);
+    if (!v || !v.has_app_class) return null;
+    if (!force) {
+      if (!this.autoMoves) return null;
+      const at = this.moveAllowedAt(a);
+      if (at === null || Date.now() < at) return null;
+    }
+    return this.startMove(k, () => this.moveDatabase(a.name, env));
+  }
+
+  private startMove(k: string, run: () => Promise<Record<string, unknown>>): Promise<Record<string, unknown>> {
+    const p = (async () => run())().finally(() => {
+      this.moves.delete(k);
+      this.recordsChanged();
+    });
+    this.moves.set(k, p);
+    this.recordsChanged();
+    try {
+      this.o.state.waitUntil?.(p);
+    } catch {}
+    return p;
+  }
+
+  /** Move every class App database of this company that is still here
+   *  (admin API, `force`); waits for each and returns the results. Old
+   *  facets past their 7 days are deleted first. */
+  async moveAllDatabases(): Promise<Record<string, unknown>[]> {
+    this.sweepRetiredFacets();
+    const out: Record<string, unknown>[] = [];
+    for (const a of [...this.sql.exec("SELECT * FROM app ORDER BY name")] as AppRow[]) {
+      for (const env of ["preview", "production"] as const) {
+        if (this.homeOf(a, env) !== "company") continue;
+        const v = this.version(env === "preview" ? a.preview_version : a.production_version);
+        if (!v || !v.has_app_class) continue;
+        const p = this.moveLater(a.name, env, true);
+        out.push(p ? { app: a.name, env, ...(await p) } : { app: a.name, env, skipped: true });
+      }
+    }
+    return out;
+  }
+
+  /** The moves logged (admin). */
+  moveLog(limit = 50): Record<string, unknown>[] {
+    return [...this.sql.exec("SELECT * FROM app_db_move ORDER BY started_at DESC LIMIT ?", Math.min(Math.max(limit, 1), 200))] as any[];
+  }
+
+  /** The two sides of a move of one app environment: its old facet here,
+   *  and its AppHost App "main". */
+  private async moveSides(a: AppRow, env: AppEnv, v: VersionRow): Promise<{ legacy: MoveSide; host: MoveSide; spec: HostSpec; stub: ReturnType<typeof hostStub> }> {
+    const opRequest = (op: string, body: Record<string, unknown>) =>
+      new Request("https://openpolsia.internal/__openpolsia/" + op, { method: "POST", headers: { [OP_HEADER]: op, "Content-Type": "application/json" }, body: JSON.stringify(body) });
+    const json = async (res: Response) => {
+      const text = await res.text();
+      try {
+        return JSON.parse(text);
+      } catch {
+        return { error: `${res.status} ${text.slice(0, 200)}` };
+      }
+    };
+    const spec = await this.specFor(a, env, v, MAIN_CLASS, MAIN_OBJECT);
+    const stub = hostStub(this.o.env, spec, MAIN_CLASS, MAIN_OBJECT);
+    return {
+      spec,
+      stub,
+      legacy: { send: async (op, body) => json(await this.legacyFetch(a, env, v, opRequest(op, body))) },
+      host: { send: async (op, body) => json(await stub.op(spec, opRequest(op, body))) }
+    };
+  }
+
+  /** One move: with every request of the app environment held off (503),
+   *  copy the old facet's database into the AppHost App "main", verify the
+   *  checksums of both, switch; the old facet is kept, retired, for 7 days.
+   *  Any failure rolls back (the copy is deleted). */
+  private async moveDatabase(name: string, env: AppEnv): Promise<Record<string, unknown>> {
+    const a = this.app(name)!;
+    const v = this.version(env === "preview" ? a.preview_version : a.production_version)!;
+    const id = crypto.randomUUID();
+    const started = new Date().toISOString();
+    this.sql.exec("INSERT INTO app_db_move (id, app, env, started_at, direction) VALUES (?, ?, ?, ?, 'out')", id, name, env, started);
+    const companyId = await this.o.companyId();
+    const legacyName = this.facetName(a, env);
+    // Requests in flight on the old facet end (also its hibernated
+    // WebSockets: checked on Cloudflare); then it is frozen in its own
+    // storage, so nothing but the move reaches it (requests, sockets,
+    // calls), and stays frozen unless the move rolls back
+    try {
+      this.state.facets?.abort(legacyName, new Error("This app's database is being moved."));
+    } catch {}
+    this.facetStartedFrom.delete(legacyName);
+    const sides = await this.moveSides(a, env, v);
+    let result: MoveResult | null = null;
+    let error: string | null = null;
+    let switchedAt = "";
+    try {
+      const frozen = await sides.legacy.send("freeze", {});
+      if (!frozen || frozen.error || frozen.frozen !== true) throw new Error(`freeze: ${String(frozen?.error || "the old facet couldn't be frozen")}`);
+      result = await copyDatabase(sides.legacy, sides.host, {
+        // Right after the last check of both sides, in the same synchronous
+        // step: the edge's next check sends requests to the AppHost
+        beforeSwitch: () => {
+          switchedAt = new Date().toISOString();
+          this.sql.exec(`UPDATE app SET db_home_${env} = 'host', db_move_error = NULL, db_move_failures = 0, db_move_at = ? WHERE name = ?`, switchedAt, name);
+          this.recordsChanged();
+        }
+      });
+    } catch (e) {
+      error = String((e as Error)?.message || e).slice(0, 1000);
+    }
+    if (result) {
+      // The old facet stays (retired, frozen) for MOVE_KEEP_DAYS: an admin
+      // can move the app back to it; the sweep deletes it afterwards
+      this.sql.exec(
+        "UPDATE app_db_move SET finished_at = ?, ok = 1, tables = ?, rows_copied = ?, kv = ?, bytes = ?, checksum = ?, retired_facet = ?, retired_until = ? WHERE id = ?",
+        switchedAt,
+        result.tables,
+        result.rows,
+        result.kv,
+        result.bytes,
+        result.checksum,
+        legacyName,
+        new Date(Date.now() + MOVE_KEEP_DAYS * 86400_000).toISOString(),
+        id
+      );
+      try {
+        this.state.facets?.abort(legacyName, new Error("This app's database was moved."));
+      } catch {}
+      // The AppHost's facet starts fresh on the copied database
+      await sides.stub.abortApp("The database was moved in.").catch(() => {});
+      console.log(JSON.stringify({ app_db_move: "ok", company: companyId, app: name, env, tables: result.tables, rows: result.rows, kv: result.kv }));
+      this.recordsChanged();
+      return { ok: true, tables: result.tables, rows: result.rows, kv: result.kv, bytes: result.bytes, checksum: result.checksum, fkCheck: result.fkCheck };
+    }
+    // Roll back: the copy goes (only this incarnation's), the old facet is
+    // unfrozen and the app stays there; retried later with backoff
+    const finished = new Date().toISOString();
+    await sides.stub.destroy(a.created_at).catch(() => {});
+    const thawed = await sides.legacy.send("unfreeze", {}).catch((e) => ({ error: String(e) }));
+    if (!thawed || thawed.error) console.error(JSON.stringify({ app_db_move: "unfreeze failed", company: companyId, app: name, env, error: String(thawed?.error) }));
+    this.sql.exec("DELETE FROM app_object WHERE app = ? AND env = ? AND cls = ? AND name = ?", name, env, MAIN_CLASS, MAIN_OBJECT);
+    this.sql.exec("UPDATE app SET db_move_error = ?, db_move_at = ?, db_move_failures = COALESCE(db_move_failures, 0) + 1 WHERE name = ?", error, finished, name);
+    this.sql.exec("UPDATE app_db_move SET finished_at = ?, ok = 0, error = ? WHERE id = ?", finished, error, id);
+    console.error(JSON.stringify({ app_db_move: "failed", company: companyId, app: name, env, error }));
+    this.recordsChanged();
+    return { ok: false, error };
+  }
+
+  /** Admin: move an app environment back to its retired old facet (within
+   *  its 7 days): the AppHost's App "main" is frozen (stale edge records and
+   *  env.OBJECTS calls can't write to it), its database is copied over the
+   *  old facet and verified, then the app runs there again, and the
+   *  AppHost stays frozen. Automatic moves stop for it (an admin moves it
+   *  again). */
+  moveBack(name: string, env: AppEnv): Promise<Record<string, unknown>> | { error: string } {
+    const a = validAppName(name) ? this.app(name) : undefined;
+    if (!a) return { error: `No app named "${name}".` };
+    if (this.homeOf(a, env) !== "host") return { error: `${name} (${env}) isn't on its AppHost.` };
+    const retired = [...this.sql.exec(
+      "SELECT * FROM app_db_move WHERE app = ? AND env = ? AND ok = 1 AND retired_facet IS NOT NULL AND retired_deleted_at IS NULL ORDER BY started_at DESC LIMIT 1",
+      name,
+      env
+    )][0] as any;
+    if (!retired) return { error: `${name} (${env}) has no old facet to go back to (deleted after ${MOVE_KEEP_DAYS} days, or never moved).` };
+    const v = this.version(env === "preview" ? a.preview_version : a.production_version);
+    if (!v || !v.has_app_class) return { error: `${name} (${env}) has no database now.` };
+    return this.startMove(`${name}:${env}`, async () => {
+      const id = crypto.randomUUID();
+      this.sql.exec("INSERT INTO app_db_move (id, app, env, started_at, direction) VALUES (?, ?, ?, ?, 'back')", id, name, env, new Date().toISOString());
+      const sides = await this.moveSides(a, env, v);
+      await sides.stub.abortApp("This app's database is being moved back.").catch(() => {});
+      let error: string | null = null;
+      let result: MoveResult | null = null;
+      let switchedAt = "";
+      try {
+        const frozen = await sides.host.send("freeze", {});
+        if (!frozen || frozen.error || frozen.frozen !== true) throw new Error(`freeze: ${String(frozen?.error || "the AppHost couldn't be frozen")}`);
+        result = await copyDatabase(sides.host, sides.legacy, {
+          beforeSwitch: () => {
+            switchedAt = new Date().toISOString();
+            this.sql.exec(`UPDATE app SET db_home_${env} = NULL, db_move_error = 'Moved back by an admin.', db_move_failures = ?, db_move_at = ? WHERE name = ?`, MOVE_MAX_FAILURES, switchedAt, name);
+            this.recordsChanged();
+          }
+        });
+      } catch (e) {
+        error = String((e as Error)?.message || e).slice(0, 1000);
+      }
+      if (!result) {
+        // The app stays on its AppHost, which takes requests again
+        await sides.host.send("unfreeze", {}).catch(() => {});
+        await sides.stub.abortApp("The move back failed.").catch(() => {});
+        this.sql.exec("UPDATE app_db_move SET finished_at = ?, ok = 0, error = ? WHERE id = ?", new Date().toISOString(), error, id);
+        return { ok: false, error };
+      }
+      // The old facet is the app's database again (copyDatabase unfroze it
+      // once verified); restarted
+      this.sql.exec("UPDATE app_db_move SET retired_until = NULL WHERE id = ?", retired.id);
+      this.sql.exec("UPDATE app_db_move SET finished_at = ?, ok = 1, tables = ?, rows_copied = ?, kv = ?, checksum = ? WHERE id = ?", switchedAt, result.tables, result.rows, result.kv, result.checksum, id);
+      try {
+        this.state.facets?.abort(this.facetName(a, env), new Error("This app's database was moved back."));
+      } catch {}
+      this.facetStartedFrom.delete(this.facetName(a, env));
+      this.recordsChanged();
+      return { ok: true, movedBack: true, tables: result.tables, rows: result.rows, kv: result.kv };
+    });
+  }
+
+  /** Old facets retired by a move more than 7 days ago are deleted (when
+   *  the app is still on its AppHost). From the alarm and the admin API. */
+  sweepRetiredFacets(now = Date.now()): number {
+    let n = 0;
+    const rows = [...this.sql.exec(
+      "SELECT * FROM app_db_move WHERE ok = 1 AND retired_facet IS NOT NULL AND retired_deleted_at IS NULL AND retired_until IS NOT NULL AND retired_until < ?",
+      new Date(now).toISOString()
+    )] as any[];
+    for (const r of rows) {
+      const a = this.app(r.app);
+      if (a && this.homeOf(a, r.env) !== "host") continue;
+      try {
+        this.state.facets?.delete(r.retired_facet);
+        this.sql.exec("UPDATE app_db_move SET retired_deleted_at = ? WHERE id = ?", new Date(now).toISOString(), r.id);
+        n++;
+      } catch (e) {
+        console.error("apps: retired facet not deleted", r.app, r.env, String(e).slice(0, 200));
+      }
+    }
+    return n;
   }
 
   /** One file of a version for the edge (null when it isn't there). */
@@ -2155,24 +2713,25 @@ Current apps:${lines ? "\n" + lines : " (none yet: the website appears here afte
 
   /** Run a request in the app's sandbox, and keep what it logged (see
    *  runCaptured in app-serve.ts): crons, app scripts and queryAppDb.
-   *  `tag` starts every line (a cron run's "cron <name>: "). */
-  private async runWorker(a: AppRow, env: AppEnv, v: VersionRow, request: Request, capture?: CapturedLog[], script?: SandboxScript, tag?: string): Promise<Response> {
+   *  `tag` starts every line (a cron run's "cron <name>: "); `obj`: one of
+   *  the app's Durable Objects (default: App "main" of a class App). */
+  private async runWorker(a: AppRow, env: AppEnv, v: VersionRow, request: Request, capture?: CapturedLog[], script?: SandboxScript, tag?: string, obj?: ObjectRef): Promise<Response> {
     const lines: CapturedLog[] = [];
     try {
-      return await runCaptured(() => this.runInSandbox(a, env, v, request, script), request, lines);
+      return await runCaptured(() => this.runInSandbox(a, env, v, request, script, obj), request, lines);
     } finally {
       if (tag) for (const l of lines) l.text = tag + l.text;
       await this.recordLogs(a.name, env, lines, capture);
     }
   }
 
-  /** The app's sandbox, loaded in this DO, answers: a worker without a
-   *  database through its entrypoint (testApp, the AI's curl, webhook
-   *  deliveries, crons), an App class as this environment's database facet.
-   *  `script`: a sandbox of this version plus a JS app script (runScript),
-   *  started as the same database facet; the next normal request restarts
-   *  the facet with the normal sandbox (its id differs). */
-  private async runInSandbox(a: AppRow, env: AppEnv, v: VersionRow, incoming: Request, script?: SandboxScript): Promise<Response> {
+  /** The app's sandbox answers: a class App (or another of the app's
+   *  Durable Objects, `obj`) on its AppHost; a worker without a database
+   *  loaded here, through its entrypoint (testApp, the AI's curl, webhook
+   *  deliveries, crons). `script`: a sandbox of this version plus a JS app
+   *  script (runScript), started as the same object; the next normal
+   *  request restarts it with the normal sandbox (its id differs). */
+  private async runInSandbox(a: AppRow, env: AppEnv, v: VersionRow, incoming: Request, script?: SandboxScript, obj?: ObjectRef): Promise<Response> {
     const loader = this.o.env.LOADER;
     if (!loader) throw new Error("Worker apps aren't available here (no LOADER binding).");
     // An app's redirect is its answer, never followed here: a fetch through
@@ -2188,51 +2747,23 @@ Current apps:${lines ? "\n" + lines : " (none yet: the website appears here afte
     // leaves the key out and is tried again a minute later)
     const payments = this.stripeOf(v);
     if (payments) await this.stripe.ensureApp(name, env, payments);
-    // Synchronous from here to the facet's check-and-set below, so two
-    // requests around a secret change can't restart it back and forth
-    const id = this.sandboxId(companyId, name, env, v, tier, script);
-    const worker = loader.get(id, async () => {
-      const code = await this.sandboxCode(name, env, v, companyId, script);
-      const bindings = sandboxBindings(this.state.exports, !!this.o.env.FILES, { companyId, app: name, env, tier });
-      // A script's sandbox gets only the secrets (strings): env.FILES and
-      // other bindings are left out, since writes through them aren't part
-      // of the script's transaction and couldn't be undone. (A secret
-      // named FILES isn't passed either, as for apps.)
-      return script ? { ...withBindings(code, { files: {}, gateway: bindings.gateway }), env: scriptEnv(code.env, ["FILES"]) } : withBindings(code, bindings);
-    });
-
+    const target = obj || (v.has_app_class ? { cls: MAIN_CLASS, name: MAIN_OBJECT } : null);
     let res: Response;
-    if (!v.has_app_class) res = await worker.getEntrypoint(null, { limits: { ...APP_LIMITS } }).fetch(request);
+    if (target) res = await this.runOnHost(a, env, v, request, target, script);
     else {
-      const facets = this.state.facets;
-      if (!facets) throw new Error("Apps with a database (class App) aren't available here: Durable Object facets are missing.");
-      // A running facet keeps the class (and env) it started with: restart
-      // it when the sandbox changed (e.g. a replaced secret)
-      const facetName = this.facetName(a, env);
-      // While a JS script runs in this facet, other requests use its
-      // sandbox (the same app code plus the script), so they don't restart
-      // the facet under the script
-      const busy = script ? undefined : this.scriptFacets.get(facetName);
-      const useId = busy ? busy.id : id;
-      const useWorker = busy ? busy.worker : worker;
-      const before = this.facetStartedFrom.get(facetName);
-      if (before !== undefined && before !== useId) {
-        try {
-          facets.abort(facetName, new Error("This app's settings changed."));
-        } catch (e) {
-          console.error("apps: facet abort failed", String(e).slice(0, 200));
-        }
-      }
-      this.facetStartedFrom.set(facetName, useId);
-      if (script) this.scriptFacets.set(facetName, { id, worker });
-      const facet = facets.get(facetName, () => ({ class: useWorker.getDurableObjectClass("App") }));
-      try {
-        res = await facet.fetch(request);
-      } finally {
-        if (script && this.scriptFacets.get(facetName)?.id === id) this.scriptFacets.delete(facetName);
-      }
-      const reported = Number(res.headers.get(DB_BYTES_HEADER));
-      if (Number.isFinite(reported) && reported >= 0) this.noteDbBytes(a, env, reported);
+      const id = this.sandboxId(companyId, name, env, v, tier, script);
+      const worker = loader.get(id, async () => {
+        const code = await this.sandboxCode(name, env, v, companyId, script);
+        const classes = this.metaOf(v).classes;
+        const objects = classes.length ? { ...this.hostRef(a, env, companyId), versionId: v.id, loaderId: id, tier, classes } : undefined;
+        const bindings = sandboxBindings(this.state.exports, !!this.o.env.FILES, { companyId, app: name, env, tier }, objects);
+        // A script's sandbox gets only the secrets (strings): env.FILES and
+        // other bindings are left out, since writes through them aren't part
+        // of the script's transaction and couldn't be undone. (A secret
+        // named FILES isn't passed either, as for apps.)
+        return script ? { ...withBindings(code, { files: {}, gateway: bindings.gateway }), env: scriptEnv(code.env, ["FILES"]) } : withBindings(code, bindings);
+      });
+      res = await worker.getEntrypoint(null, { limits: { ...APP_LIMITS } }).fetch(request);
     }
     if (res.headers.get(SIGNUP_HEADER)) {
       this.invalidateSignups(name);
@@ -2244,18 +2775,120 @@ Current apps:${lines ? "\n" + lines : " (none yet: the website appears here afte
     }
     return res;
   }
-  /** Remember the database size an App reported (written only when it moved
-   *  by 64 KB or crossed the limit, to keep writes rare). */
+
+  /** One of the app's Durable Objects answers, on its AppHost. A class
+   *  App's database still in this DO is moved first (app-db-move.ts):
+   *  visitors wait up to MOVE_WAIT_MS (then a GET is answered from the old
+   *  facet, anything else gets a 503), crons, scripts and queries up to
+   *  MOVE_OP_WAIT_MS; when a move failed, the app runs on its old facet
+   *  until the next try. */
+  private async runOnHost(a: AppRow, env: AppEnv, v: VersionRow, request: Request, target: ObjectRef, script?: SandboxScript): Promise<Response> {
+    const main = target.cls === MAIN_CLASS && target.name === MAIN_OBJECT && !!v.has_app_class;
+    if (main && this.homeOf(a, env) !== "host") {
+      const internal = !!request.headers.get(OP_HEADER);
+      // A move in progress (or one that starts now, with automatic moves on)
+      const move = this.moveLater(a.name, env);
+      if (move) {
+        // Nothing of the app's own may reach either database while it is
+        // copied: visitors (GET, HEAD and WebSockets too) get a 503 at once;
+        // crons, scripts and queries wait for it
+        if (!internal) {
+          const res = page(503, "This app is being upgraded", "This app is being upgraded. Please try again in a minute.");
+          res.headers.set("Retry-After", "30");
+          return res;
+        }
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        await Promise.race([move, new Promise((r) => (timer = setTimeout(r, this.moveOpWaitMs)))]).finally(() => clearTimeout(timer));
+      }
+      const now = this.app(a.name) || a;
+      const home = this.homeOf(now, env);
+      if (home === "moving") throw new Error("This app's database is being moved to its own Durable Object right now; try again in a minute.");
+      // Not moved (automatic moves off, or a failed move): the old facet
+      if (home === "company") return this.legacyFetch(now, env, v, request, script);
+      a = now;
+    }
+    if (!this.o.env.APP_HOST) throw new Error("Apps' Durable Objects aren't available here (no APP_HOST binding).");
+    const companyId = await this.o.companyId();
+    const spec = await this.specFor(a, env, v, target.cls, target.name, script);
+    const host = this.host(a, env, companyId, target.cls, target.name);
+    if (!script) return host.op(spec, request);
+    // A script's sandbox: the app's code plus the script, only the secrets
+    const code = await this.sandboxCode(a.name, env, v, companyId, script);
+    return host.op(spec, request, { code: { ...code, env: scriptEnv(code.env, ["FILES"]) }, bare: true, script: true });
+  }
+
+  /** A class App database still in this DO (not moved yet, app-db-move.ts):
+   *  its old facet answers. Also how a move reads the old database. */
+  private async legacyFetch(a: AppRow, env: AppEnv, v: VersionRow, request: Request, script?: SandboxScript): Promise<Response> {
+    const loader = this.o.env.LOADER;
+    if (!loader) throw new Error("Worker apps aren't available here (no LOADER binding).");
+    const facets = this.state.facets;
+    if (!facets) throw new Error("Apps with a database (class App) aren't available here: Durable Object facets are missing.");
+    const name = a.name;
+    const companyId = await this.o.companyId();
+    const tier = await this.tier();
+    // Synchronous from here to the facet's check-and-set below, so two
+    // requests around a secret change can't restart it back and forth
+    const id = this.sandboxId(companyId, name, env, v, tier, script);
+    const worker = loader.get(id, async () => {
+      const code = await this.sandboxCode(name, env, v, companyId, script);
+      // Its other Durable Objects run on their AppHosts already
+      const classes = this.metaOf(v).classes;
+      const objects = classes.length ? { ...this.hostRef(a, env, companyId), versionId: v.id, loaderId: this.sandboxId(companyId, name, env, v, tier), tier, classes } : undefined;
+      const bindings = sandboxBindings(this.state.exports, !!this.o.env.FILES, { companyId, app: name, env, tier }, objects);
+      return script ? { ...withBindings(code, { files: {}, gateway: bindings.gateway }), env: scriptEnv(code.env, ["FILES"]) } : withBindings(code, bindings);
+    });
+    // A move started while this request waited above: only the move's own
+    // operations reach the old facet now (checked synchronously, right
+    // before the facet is called)
+    if (this.moves.has(`${a.name}:${env}`) && !MOVE_OPS.has(String(request.headers.get(OP_HEADER) || ""))) {
+      const res = page(503, "This app is being upgraded", "This app is being upgraded. Please try again in a minute.");
+      res.headers.set("Retry-After", "30");
+      return res;
+    }
+    // A running facet keeps the class (and env) it started with: restart
+    // it when the sandbox changed (e.g. a replaced secret). While a JS
+    // script runs in this facet, other requests use its sandbox.
+    const facetName = this.facetName(a, env);
+    const busy = script ? undefined : this.scriptFacets.get(facetName);
+    const useId = busy ? busy.id : id;
+    const useWorker = busy ? busy.worker : worker;
+    const before = this.facetStartedFrom.get(facetName);
+    if (before !== undefined && before !== useId) {
+      try {
+        facets.abort(facetName, new Error("This app's settings changed."));
+      } catch (e) {
+        console.error("apps: facet abort failed", String(e).slice(0, 200));
+      }
+    }
+    this.facetStartedFrom.set(facetName, useId);
+    if (script) this.scriptFacets.set(facetName, { id, worker });
+    const facet = facets.get(facetName, () => ({ class: useWorker.getDurableObjectClass(MAIN_CLASS) }));
+    let res: Response;
+    try {
+      res = await facet.fetch(request);
+    } finally {
+      if (script && this.scriptFacets.get(facetName)?.id === id) this.scriptFacets.delete(facetName);
+    }
+    const reported = Number(res.headers.get(DB_BYTES_HEADER));
+    if (res.headers.has(DB_BYTES_HEADER) && Number.isFinite(reported) && reported >= 0) this.noteDbBytes(a, env, reported);
+    return res;
+  }
+
+  /** Remember the database size of an app environment's main object
+   *  (written only when it moved by 64 KB or crossed the limit, to keep
+   *  writes rare). */
   private noteDbBytes(a: AppRow, env: AppEnv, bytes: number) {
     const col = env === "preview" ? "db_bytes_preview" : "db_bytes_production";
+    const soft = APP_OBJECT_LIMITS[this.paidCache?.value === false ? "free" : "paid"].soft;
     const prev = Number((a as any)[col]) || 0;
-    const crossed = (prev > MAX_APP_DB_BYTES) !== (bytes > MAX_APP_DB_BYTES);
+    const crossed = (prev > soft) !== (bytes > soft);
     if (Math.abs(bytes - prev) < 64 * 1024 && !crossed) return;
     this.sql.exec(`UPDATE app SET ${col} = ? WHERE name = ?`, bytes, a.name);
-    if (crossed && bytes > MAX_APP_DB_BYTES) {
+    if (crossed && bytes > soft) {
       this.sql.exec(
         "UPDATE app SET last_error = ?, last_error_at = ?, last_error_env = ? WHERE name = ?",
-        `Database full: ${Math.round(bytes / 1024 / 1024)} MB of ${MAX_APP_DB_BYTES / 1024 / 1024} MB. Only GET and HEAD requests reach the app now; delete data to free space.`,
+        `Database full: ${mb(bytes)} of ${mb(soft)}. Only GET and HEAD requests reach the app now; delete data to free space.`,
         new Date().toISOString(),
         env,
         a.name
@@ -2285,7 +2918,28 @@ Current apps:${lines ? "\n" + lines : " (none yet: the website appears here afte
   /** queryAppDb: one read-only SELECT on the database of an app environment
    *  (worker apps with class App). At most QUERY_MAX_ROWS rows and
    *  QUERY_MAX_BYTES of JSON; the app's wrapper rolls the query back. */
-  async queryDb(input: { name: string; env?: AppEnv; sql: string }): Promise<Record<string, unknown>> {
+  /** The object a query or script is for: App "main" by default (a class
+   *  App), or one of the app's Durable Objects that exists already. */
+  private objectOf(a: AppRow, env: AppEnv, v: VersionRow, className?: string, objectName?: string): ObjectRef | { error: string } {
+    const cls = className || MAIN_CLASS;
+    const name = objectName || MAIN_OBJECT;
+    const classes = this.metaOf(v).classes;
+    if (!className && !objectName && !v.has_app_class) return { error: `The ${env} version of ${a.name} has no database (only worker apps with class App have one; give className and objectName for another Durable Object).` };
+    if (!validClassName(cls) || !classes.includes(cls)) return { error: `${a.name} (${env}) has no Durable Object class ${JSON.stringify(cls)} (it exports: ${classes.join(", ") || "none"}).` };
+    if (!validObjectName(name)) return { error: `Invalid object name ${JSON.stringify(name).slice(0, 80)}.` };
+    if (!(cls === MAIN_CLASS && name === MAIN_OBJECT)) {
+      const have = [...this.sql.exec("SELECT 1 FROM app_object WHERE app = ? AND env = ? AND cls = ? AND name = ? AND incarnation = ?", a.name, env, cls, name, a.created_at)][0];
+      if (!have) return { error: `${a.name} (${env}) has no object ${cls} "${name}" yet (objects are made by the app, env.OBJECTS.${cls}.get("${name}")).` };
+    }
+    return { cls, name };
+  }
+
+  /** The Durable Objects an app environment has (besides App "main"). */
+  private objectsOf(app: string, env: AppEnv): { cls: string; name: string; bytes: number }[] {
+    return [...this.sql.exec(`SELECT cls, name, bytes FROM app_object WHERE app = ? AND env = ? AND NOT (cls = '${MAIN_CLASS}' AND name = '${MAIN_OBJECT}') ORDER BY cls, name LIMIT 100`, app, env)] as any[];
+  }
+
+  async queryDb(input: { name: string; env?: AppEnv; sql: string; className?: string; objectName?: string }): Promise<Record<string, unknown>> {
     const env: AppEnv = input.env === "preview" ? "preview" : "production";
     const bad = readOnlyQueryError(input.sql);
     if (bad) return { error: bad };
@@ -2294,7 +2948,8 @@ Current apps:${lines ? "\n" + lines : " (none yet: the website appears here afte
     if (a.disabled_at) return { error: `${a.name} was turned off by OpenPolsia.` };
     const v = this.version(env === "preview" ? a.preview_version : a.production_version);
     if (!v) return { error: env === "production" ? `${a.name} isn't live, so it has no live database yet.` : `${a.name} has no preview.` };
-    if (!v.has_app_class) return { error: `The ${env} version of ${a.name} has no database (only worker apps with class App have one).` };
+    const obj = this.objectOf(a, env, v, input.className, input.objectName);
+    if ("error" in obj) return obj;
     if ((await this.tier()) !== "paid") return { error: "Worker apps (and their databases) need the trial or subscription." };
     const req = new Request("https://openpolsia.internal/__openpolsia/query", {
       method: "POST",
@@ -2302,12 +2957,13 @@ Current apps:${lines ? "\n" + lines : " (none yet: the website appears here afte
       body: JSON.stringify({ sql: input.sql.trim().replace(/;\s*$/, ""), maxRows: QUERY_MAX_ROWS, maxBytes: QUERY_MAX_BYTES })
     });
     try {
-      const res = await this.runWorker(a, env, v, req);
+      const res = await this.runWorker(a, env, v, req, undefined, undefined, undefined, obj);
       const data = (await res.json().catch(() => ({ error: `The app answered ${res.status} without JSON.` }))) as Record<string, unknown>;
       // Rows the app stored may hold a secret value (also as a number, or
       // cut by the app at 2000 characters): masked like everywhere
       const mask = await this.masker();
-      return { app: a.name, env, ...(mapStrings(data, (t) => this.maskCutTail(mask(t))) as Record<string, unknown>) };
+      const which = obj.cls === MAIN_CLASS && obj.name === MAIN_OBJECT ? {} : { object: `${obj.cls}/${obj.name}` };
+      return { app: a.name, env, ...which, ...(mapStrings(data, (t) => this.maskCutTail(mask(t))) as Record<string, unknown>) };
     } catch (e) {
       return { error: (await this.masker())(String((e as Error)?.message || e)).slice(0, 300) };
     }
@@ -2327,7 +2983,7 @@ Current apps:${lines ? "\n" + lines : " (none yet: the website appears here afte
    *  against one environment's database, in one transaction. Production
    *  needs a successful preview run of the same content, and gets a
    *  restore point first (unless withoutUndo). `who`: the chat or task. */
-  async runScript(input: { app: string; script: string; env: string; withoutUndo?: boolean }, who: string, slug = ""): Promise<Record<string, unknown>> {
+  async runScript(input: { app: string; script: string; env: string; withoutUndo?: boolean; className?: string; objectName?: string }, who: string, slug = ""): Promise<Record<string, unknown>> {
     const env: AppEnv | null = input.env === "preview" || input.env === "production" ? input.env : null;
     if (!env) return { error: 'env must be "preview" or "production".' };
     const a = this.app(String(input.app || ""));
@@ -2343,8 +2999,11 @@ Current apps:${lines ? "\n" + lines : " (none yet: the website appears here afte
     if (utf8Bytes(content) > SCRIPT_LIMITS.maxBytes) return { error: `${title} is over ${SCRIPT_LIMITS.maxBytes / 1024} KB. Split it into smaller scripts.` };
     const v = this.version(env === "preview" ? a.preview_version : a.production_version);
     if (!v) return { error: env === "production" ? `${a.name} isn't live, so it has no live database.` : `${a.name} has no preview. Deploy it first (deployApp).` };
-    if (!v.has_app_class) return { error: `The ${env} version of ${a.name} has no database (only worker apps with class App have one).` };
-    if ((await this.tier()) !== "paid") return { error: "Worker apps (and their databases) need the trial or subscription." };
+    const obj = this.objectOf(a, env, v, input.className, input.objectName);
+    if ("error" in obj) return obj;
+    const objTag = obj.cls === MAIN_CLASS && obj.name === MAIN_OBJECT ? null : `${obj.cls}/${obj.name}`;
+    const tier = await this.tier();
+    if (tier !== "paid") return { error: "Worker apps (and their databases) need the trial or subscription." };
 
     let statements: string[] = [];
     if (p.kind === "sql") {
@@ -2363,13 +3022,13 @@ Current apps:${lines ? "\n" + lines : " (none yet: the website appears here afte
     const hash = await scriptHash(content);
     // What a preview run proves (kind, path, content; for JS also the app
     // version it imports from)
-    const proof = await proofHash(p.kind, p.path, content, v.hash);
+    const proof = await proofHash(p.kind, p.path, content, v.hash, objTag);
 
     // Preview first: production runs only what ran OK on preview lately
     let approvalCard: string | null = null;
     if (env === "production") {
       const pv = this.version(a.preview_version);
-      if (!pv || !pv.has_app_class) {
+      if (!pv || !(objTag ? this.metaOf(pv).classes.includes(obj.cls) : pv.has_app_class)) {
         return { error: `${a.name} has no preview database. Deploy a preview (deployApp) and run the script there first (runAppScript env "preview"), then on production.` };
       }
       const since = new Date(Date.now() - PROOF_DAYS * 86400_000).toISOString();
@@ -2402,8 +3061,8 @@ Current apps:${lines ? "\n" + lines : " (none yet: the website appears here afte
       }
     }
 
-    const key = `${a.name}:${env}`;
-    if (this.scriptBusy.has(key)) return { error: `A script is still running on ${a.name}'s ${env} database. Wait for it, then try again.` };
+    const key = `${a.name}:${env}:${obj.cls}:${obj.name}`;
+    if (this.scriptBusy.has(key)) return { error: `A script is still running on ${a.name}'s ${env} database${objTag ? ` (${objTag})` : ""}. Wait for it, then try again.` };
     const id = crypto.randomUUID();
     this.scriptBusy.set(key, id);
     const release = () => {
@@ -2411,7 +3070,7 @@ Current apps:${lines ? "\n" + lines : " (none yet: the website appears here afte
     };
     const started = Date.now();
     this.sql.exec(
-      "INSERT INTO app_script_run (id, app, env, path, hash, proof, started_at, who, approval_card) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+      "INSERT INTO app_script_run (id, app, env, path, hash, proof, started_at, who, approval_card, obj) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
       id,
       a.name,
       env,
@@ -2420,7 +3079,8 @@ Current apps:${lines ? "\n" + lines : " (none yet: the website appears here afte
       proof,
       new Date(started).toISOString(),
       String(who || "AI").slice(0, 200),
-      approvalCard
+      approvalCard,
+      objTag
     );
     this.pruneRuns(a.name);
     const backup =
@@ -2428,7 +3088,7 @@ Current apps:${lines ? "\n" + lines : " (none yet: the website appears here afte
         ? {
             id: id.replace(/-/g, "").slice(0, 16),
             maxBytes: BACKUP_LIMITS.maxBytes,
-            dbLimit: MAX_APP_DB_BYTES,
+            dbLimit: APP_OBJECT_LIMITS[tier].soft,
             keep: BACKUP_LIMITS.keep,
             maxAgeMs: BACKUP_LIMITS.maxAgeDays * 86400_000,
             now: started
@@ -2443,14 +3103,14 @@ Current apps:${lines ? "\n" + lines : " (none yet: the website appears here afte
     const settled = (async () => {
       let data: Record<string, any>;
       try {
-        const res = await this.runWorker(a, env, v, req, logs, p.kind === "js" ? { path: p.path, source: content, hash } : undefined);
+        const res = await this.runWorker(a, env, v, req, logs, p.kind === "js" ? { path: p.path, source: content, hash } : undefined, undefined, obj);
         data = (await res.json().catch(() => ({ ok: false, error: `The app answered ${res.status} without a result.` }))) as Record<string, any>;
       } catch (e) {
         data = { ok: false, error: String((e as Error)?.message || e).slice(0, 2000) };
       }
       // A JS script's sandbox goes: timers or promises it left can't write
       // after the commit, and the next request starts the normal sandbox
-      if (p.kind === "js") this.stopFacet(a, env);
+      if (p.kind === "js") this.stopFacet(a, env, obj);
       return this.finishRun(id, a.name, env, p.path, data, logs, Date.now() - started);
     })().finally(release);
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -2461,7 +3121,7 @@ Current apps:${lines ? "\n" + lines : " (none yet: the website appears here afte
     if (!done) {
       // Stop it: the facet is aborted, so its transaction rolls back (while
       // it ran, the app's other requests waited)
-      this.stopFacet(a, env);
+      this.stopFacet(a, env, obj);
       release();
       this.sql.exec(
         "UPDATE app_script_run SET finished_at = ?, ok = 0, error = ? WHERE id = ? AND finished_at IS NULL",
@@ -2477,23 +3137,39 @@ Current apps:${lines ? "\n" + lines : " (none yet: the website appears here afte
         error: `No answer within ${this.scriptTimeoutMs / 1000} seconds: the script was stopped and its transaction rolled back, so nothing changed. While a script runs the app's other requests wait: change fewer rows per run (several smaller scripts), then run it again.`
       };
     }
-    return { run: id, app: a.name, env, script: p.path, hash: hash.slice(0, 12), ...done, ms: Date.now() - started };
+    return { run: id, app: a.name, env, ...(objTag ? { object: objTag } : {}), script: p.path, hash: hash.slice(0, 12), ...done, ms: Date.now() - started };
   }
+
+  /** How long requests and operations wait for a database move (tests
+   *  make them shorter). */
+  moveWaitMs: number = MOVE_WAIT_MS;
+  moveOpWaitMs: number = MOVE_OP_WAIT_MS;
 
   /** Wall time a script may take (tests make it shorter). */
   scriptTimeoutMs: number = SCRIPT_LIMITS.timeoutMs;
 
   /** Abort an app environment's database facet (a script's sandbox, or after
    *  a restore): its next request starts it again from the normal sandbox. */
-  private stopFacet(a: AppRow, env: AppEnv) {
-    const name = this.facetName(a, env);
-    this.scriptFacets.delete(name);
-    this.facetStartedFrom.delete(name);
-    try {
-      this.state.facets?.abort(name, new Error("The app script finished or was stopped."));
-    } catch (e) {
-      console.error("apps: facet abort failed", String(e).slice(0, 200));
+  private stopFacet(a: AppRow, env: AppEnv, obj: ObjectRef = { cls: MAIN_CLASS, name: MAIN_OBJECT }) {
+    const now = this.app(a.name) || a;
+    if (obj.cls === MAIN_CLASS && obj.name === MAIN_OBJECT && this.homeOf(now, env) !== "host") {
+      const name = this.facetName(now, env);
+      this.scriptFacets.delete(name);
+      this.facetStartedFrom.delete(name);
+      try {
+        this.state.facets?.abort(name, new Error("The app script finished or was stopped."));
+      } catch (e) {
+        console.error("apps: facet abort failed", String(e).slice(0, 200));
+      }
+      return;
     }
+    // On its AppHost (in the background: its open transaction rolls back)
+    const p = (async () => this.host(now, env, await this.o.companyId(), obj.cls, obj.name).abortApp("The app script finished or was stopped."))().catch((e) =>
+      console.error("apps: object abort failed", String(e).slice(0, 200))
+    );
+    try {
+      this.o.state.waitUntil?.(p);
+    } catch {}
   }
 
   /** The founder's OK (an approved card, at most PROOF_DAYS old, not used by
@@ -2723,9 +3399,13 @@ Current apps:${lines ? "\n" + lines : " (none yet: the website appears here afte
     const run = this.restorableRun(a.name, String(payload.run || ""));
     if ("refused" in run) return { error: run.refused, close: run.close };
     const v = this.version(a.production_version);
-    if (!v || !v.has_app_class) return { error: "This app has no live database now.", close: true };
+    // The object the run changed (App "main" unless it says another)
+    const tag = String((run as any).obj || "");
+    const obj: ObjectRef = tag.includes("/") ? { cls: tag.split("/")[0], name: tag.slice(tag.indexOf("/") + 1) } : { cls: MAIN_CLASS, name: MAIN_OBJECT };
+    const main = obj.cls === MAIN_CLASS && obj.name === MAIN_OBJECT;
+    if (!v || !(main ? v.has_app_class : this.metaOf(v).classes.includes(obj.cls))) return { error: "This app has no live database now.", close: true };
     if ((await this.tier()) !== "paid") return { error: "Worker apps (and their databases) need the trial or subscription." };
-    const key = `${a.name}:production`;
+    const key = `${a.name}:production:${obj.cls}:${obj.name}`;
     if (this.scriptBusy.has(key)) return { error: "A script is running on this database right now. Try again in a minute." };
     const token = `restore:${run.id}`;
     this.scriptBusy.set(key, token);
@@ -2736,7 +3416,7 @@ Current apps:${lines ? "\n" + lines : " (none yet: the website appears here afte
         headers: { [OP_HEADER]: RESTORE_OP, "Content-Type": "application/json" },
         body: JSON.stringify({ backup: run.backup_id })
       });
-      const res = await this.runWorker(a, "production", v, req);
+      const res = await this.runWorker(a, "production", v, req, undefined, undefined, undefined, obj);
       data = (await res.json().catch(() => ({ ok: false, error: `The app answered ${res.status}.` }))) as Record<string, any>;
     } catch (e) {
       data = { ok: false, error: String((e as Error)?.message || e).slice(0, 500) };
@@ -2753,7 +3433,7 @@ Current apps:${lines ? "\n" + lines : " (none yet: the website appears here afte
     this.sql.exec("UPDATE app_script_run SET restored_at = ? WHERE id = ?", now, run.id);
     // The app starts again on the restored database (nothing it kept in
     // memory from before survives)
-    this.stopFacet(a, "production");
+    this.stopFacet(a, "production", obj);
     this.invalidateSignups(a.name);
     await this.recordLogs(a.name, "production", [{ at: Date.now(), level: "info", text: `Database put back to before ${run.path} ran (run ${run.id.slice(0, 8)}), approved by the founder` }]);
     this.changed();
@@ -3296,7 +3976,9 @@ export function appTools(apps: CompanyApps, slug: () => string, onDataChange?: (
         withoutUndo: z
           .boolean()
           .optional()
-          .describe("Production only, when no restore point can be made (too much data): run without one. The first call asks the founder with a card; it runs once they approved.")
+          .describe("Production only, when no restore point can be made (too much data): run without one. The first call asks the founder with a card; it runs once they approved."),
+        className: z.string().optional().describe("Another Durable Object of the app (default App), e.g. \"Room\""),
+        objectName: z.string().optional().describe("Its name (default \"main\"), e.g. \"room-42\"")
       }),
       execute: async (input) => {
         const out = await apps.runScript(input, who(), slug());
@@ -3372,10 +4054,12 @@ export function appTools(apps: CompanyApps, slug: () => string, onDataChange?: (
       inputSchema: z.object({
         app: z.string().describe("App name, e.g. \"site\""),
         env: z.enum(["production", "preview"]).default("production").describe("Which database: live (production) or preview"),
-        sql: z.string().describe("One SELECT statement")
+        sql: z.string().describe("One SELECT statement"),
+        className: z.string().optional().describe("Another Durable Object of the app (default App), e.g. \"Room\""),
+        objectName: z.string().optional().describe("Its name (default \"main\"), e.g. \"room-42\"")
       }),
-      execute: async ({ app, env, sql }) => {
-        const out = await apps.queryDb({ name: app, env, sql });
+      execute: async ({ app, env, sql, className, objectName }) => {
+        const out = await apps.queryDb({ name: app, env, sql, className, objectName });
         // Every text value was written by the app's visitors: inside the
         // untrusted markers, like customer email
         if (Array.isArray(out.rows)) {
