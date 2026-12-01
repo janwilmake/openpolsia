@@ -14,9 +14,10 @@
 //   script parses.
 // - Text from the AI, visitors and email is escaped (no raw <script> or
 //   attribute break-outs).
-// - The Secrets card (name and value only, where each key was used) and the
-//   AI's "Add key" card in "Needs you": same HTML on both sides, the AI's
-//   reason escaped, never a value.
+// - The Secrets card (one compact row per key: name, masked value, where it
+//   was used; an empty row to add one; no intro) and the AI's "Add key" card
+//   in "Needs you": same HTML on both sides, the AI's reason escaped, never
+//   a value. Its .env parser (pasting a .env fills one row per key).
 // - Every inline <script> of the rendered dashboard parses.
 import { build } from "esbuild";
 import { mkdtempSync, writeFileSync, rmSync } from "node:fs";
@@ -74,7 +75,7 @@ const client = new Function(
    ${m.NEEDS_YOU_SCRIPT}
    ${m.REPOS_SCRIPT}
    ${m.USAGE_SCRIPT}
-   return { renderUsage: renderUsage, renderAnalyticsPanel: renderAnalyticsPanel, renderAppsColumn: renderAppsColumn, renderAppLogs: renderAppLogs, renderEmailBox: renderEmailBox, renderTasksPane: renderTasksPane, renderRoutinesPane: renderRoutinesPane, renderDocumentsPane: renderDocumentsPane, renderFilesSection: renderFilesSection, sideFileName: sideFileName, renderSecrets: renderSecrets, renderNeedsYou: renderNeedsYou, sideReposLogin: sideReposLogin };`
+   return { renderUsage: renderUsage, renderAnalyticsPanel: renderAnalyticsPanel, renderAppsColumn: renderAppsColumn, renderAppLogs: renderAppLogs, renderEmailBox: renderEmailBox, renderTasksPane: renderTasksPane, renderRoutinesPane: renderRoutinesPane, renderDocumentsPane: renderDocumentsPane, renderFilesSection: renderFilesSection, sideFileName: sideFileName, renderSecrets: renderSecrets, secretParseEnv: secretParseEnv, renderNeedsYou: renderNeedsYou, sideReposLogin: sideReposLogin };`
 )();
 
 const EVIL = `"><script>alert(1)</script><img src=x onerror=alert(2)>'`;
@@ -568,9 +569,47 @@ for (const [name, list] of Object.entries({ none: [], some: secretList })) {
   check(`secrets card escaping: ${name}`, !s.includes("<script>alert") && !s.includes("<img src=x") && !s.includes(`"><script`), s);
 }
 const card = m.secretsHTML(secretList, NOW);
-check("secrets card: date, where it was used, the apps", card.includes("set on 2026-11-30") && card.includes("Used with api.resend.com, 2 h ago; api.example.com, 3 days ago") && card.includes("Apps that get it: mailer") && card.includes("Not sent anywhere yet"));
+const rowsOf = (html) => html.split('<div class="secret-row ').slice(1).map((r) => '<div class="secret-row ' + r.split('</div><div class="secret-foot"')[0]);
+const savedRow = rowsOf(card)[0];
+check("secrets card: no intro text, just the heading and the rows", !card.includes("The AI never sees a key") && card.startsWith('<div class="section" id="secrets"><h3>Secrets</h3><form id="secret-form"'));
+check("secrets card: one row per saved key and one empty row to add a key", rowsOf(card).length === 4 && rowsOf(card).filter((r) => r.includes("secret-saved")).length === 3 && rowsOf(card)[3].includes("secret-new") && rowsOf(m.secretsHTML([])).length === 1);
+check(
+  "secrets card: a saved row is name, masked value with its date, delete, and one line on where it was used",
+  savedRow.includes('value="RESEND_KEY" readonly tabindex="-1"') && savedRow.includes('type="password"') && savedRow.includes('placeholder="&bull;&bull;&bull;&bull;&bull;&bull;&bull;&bull; set 2026-11-30"') &&
+    savedRow.includes('onclick="secretDelete(this)"') && savedRow.includes('aria-label="Delete RESEND_KEY"') &&
+    savedRow.includes('<div class="item-meta secret-used">Used with api.resend.com 2 h ago, api.example.com 3 days ago · Apps: mailer</div>'),
+  savedRow
+);
+check("secrets card: a key nobody used says so", rowsOf(card)[2].includes(">Not used yet<") && m.secretsHTML([{ name: "A_KEY", setAt: t, usedWith: [], apps: ["blog"] }], NOW).includes(">Apps: blog<"));
+check("secrets card: the empty row has a name and a password value field side by side, saying the AI never sees it", (() => {
+  const r = rowsOf(m.secretsHTML([]))[0];
+  return r.indexOf('class="secret-input secret-name" name="name"') < r.indexOf('class="secret-input secret-value" name="value" type="password"') && r.includes("AI never sees it") && r.includes("NAME or .env") && r.includes('data-1p-ignore data-lpignore="true"') && !r.includes("readonly");
+})());
+check("secrets card: the empty row in the script is the server's", m.SECRETS_SCRIPT.includes(JSON.stringify(rowsOf(m.secretsHTML([]))[0])));
 check("secrets card: the form has a name and a password field, no host field", m.secretsHTML([]).includes('type="password"') && m.secretsHTML([]).includes('name="name"') && !m.secretsHTML([]).includes('name="hosts"') && !/host it is for/i.test(m.secretsHTML([])) && !m.SECRETS_SCRIPT.includes("hosts"));
-check("secrets card: never a value field in a row", !m.secretsHTML([{ ...secretList[0], value: "sk_live_SHOULD_NOT_SHOW" }]).includes("SHOULD_NOT_SHOW"));
+check("secrets card: keyboard and paste handlers on the form", ['onkeydown="secretKey(event)"', 'onpaste="secretPaste(event)"', 'onsubmit="return secretSave(event)"'].every((h) => card.includes(h)) && ["function secretKey", "function secretPaste", "function secretSave"].every((f) => m.SECRETS_SCRIPT.includes(f)));
+check("secrets card: never a value field in a row", !m.secretsHTML([{ ...secretList[0], value: "sk_live_SHOULD_NOT_SHOW" }]).includes("SHOULD_NOT_SHOW") && !/value="[^"]*"[^>]*name="value"|name="value"[^>]*\svalue="/.test(card));
+check("secrets card: saves each row to the Secrets endpoint with only a name and a value", /'\/api\/company\/' \+ COMPANY_ID \+ '\/secrets'[\s\S]*?body: JSON\.stringify\(\{ name: item\.name, value: item\.value \}\)/.test(m.SECRETS_SCRIPT));
+
+// Pasting a .env: one { name, value } per key
+const env = (text) => JSON.stringify(client.secretParseEnv(text));
+const envCases = [
+  ["one line", "RESEND_KEY=re_123", [["RESEND_KEY", "re_123"]]],
+  [
+    "a whole file",
+    "﻿# Mail\nRESEND_KEY=re_123\r\n\nexport OPENAI_API_KEY = sk-abc\n  # indented comment\nDB_URL=\"postgres://u:p@h/db?x=1\"\nSINGLE='a \"b\" c'\nTICK=`a b`\nINLINE=abc # a comment\nHASH=abc#def\nEMPTY=\n",
+    [["RESEND_KEY", "re_123"], ["OPENAI_API_KEY", "sk-abc"], ["DB_URL", "postgres://u:p@h/db?x=1"], ["SINGLE", 'a "b" c'], ["TICK", "a b"], ["INLINE", "abc"], ["HASH", "abc#def"], ["EMPTY", ""]]
+  ],
+  ["lower case names in capitals, the last value of a repeated name in its first place", "a_key=1\nB=2\nA_KEY=3", [["A_KEY", "3"], ["B", "2"]]],
+  ["escapes in double quotes only", 'D="a\\"b\\\\c\\nd"\nS=\'a\\nb\'', [["D", 'a"b\\c\nd'], ["S", "a\\nb"]]],
+  ["a quoted value over lines, the lines in it not read as keys", 'KEY="-----BEGIN\nNOT_A_KEY=1\n-----END"\nNEXT=x', [["KEY", "-----BEGIN\nNOT_A_KEY=1\n-----END"], ["NEXT", "x"]]],
+  ["other lines are skipped", "just some text\nhttps://example.com/?a=b\n1BAD=x\nGOOD=y\n# OFF=z", [["GOOD", "y"]]],
+  ["nothing", "", []]
+];
+for (const [label, text, want] of envCases) {
+  const w = JSON.stringify(want.map(([name, value]) => ({ name, value })));
+  check(`secrets .env paste: ${label}`, env(text) === w, `got  ${env(text)}\nwant ${w}`);
+}
 check("secrets card: relative times", m.agoText(new Date(NOW - 30e3).toISOString(), NOW) === "just now" && m.agoText(new Date(NOW - 5 * 60e3).toISOString(), NOW) === "5 min ago" && m.agoText(new Date(NOW - 86400e3).toISOString(), NOW) === "1 day ago");
 
 // The AI's "Add key" card (requestSecret): the name, its reason escaped, a
