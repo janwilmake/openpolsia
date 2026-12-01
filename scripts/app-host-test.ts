@@ -725,5 +725,209 @@ await test("the AppHost's busy header never reaches a visitor", async () => {
   assert.equal(res.headers.get("retry-after"), "1");
 });
 
+// ---------- Re-review: freezing, checksums, the guard, classes gone ----------
+
+await test("an app whose database hasn't moved: env.OBJECTS.App.get(\"main\") can't make a second database on an AppHost", async () => {
+  const t = await legacy();
+  try {
+    const spec = await t.visitorSpec();
+    const objs = new (AppObjects as any)();
+    objs.ctx = { props: { ...spec, cls: undefined, name: undefined } };
+    objs.env = t.c.workerEnv;
+    const res = await objs.fetch(new Request("https://x/", { method: "POST", headers: { "x-openpolsia-object-target": "App/main" } }));
+    assert.equal(res.status, 403);
+    assert.match(await res.text(), /hasn't moved to its own Durable Object yet/);
+    await assert.rejects(objs.call("App", "main", "anything", []), /hasn't moved/);
+    assert.equal(t.c.sql.exec("SELECT COUNT(*) AS n FROM app_object WHERE app = 'old' AND cls = 'App'").toArray()[0].n, 0);
+    assert.equal(t.c.hosts.storages.get("c1:old:preview:App:main").sql.exec("SELECT COUNT(*) AS n FROM host_identity").toArray()[0].n, 0, "nothing registered");
+  } finally {
+    t.c.cleanup();
+  }
+});
+
+await test("move: a write to the original between the checksums aborts it (the original is checked again after the copy); a request that waited past the move's start is refused right before the old facet", async () => {
+  const t = await legacy();
+  try {
+    const apps = t.c.apps as any;
+    const realSides = apps.moveSides.bind(apps);
+    let checksums = 0;
+    apps.moveSides = async (...a: any[]) => {
+      const s = await realSides(...a);
+      const send = s.legacy.send;
+      s.legacy.send = async (op: string, body: any) => {
+        const out = await send(op, body);
+        // Right after the original's first checksum, a write lands in it
+        if (op === "checksum" && ++checksums === 1) t.storage.sql.exec("INSERT INTO hits VALUES ('/sneaked-in')");
+        return out;
+      };
+      return s;
+    };
+    const out = (await t.c.apps.moveLater("old", "preview", true)) as any;
+    assert.equal(out.ok, false);
+    assert.match(out.error, /the original changed during the copy/);
+    assert.equal(t.c.sql.exec("SELECT db_home_preview FROM app WHERE name = 'old'").toArray()[0].db_home_preview, null, "not switched");
+    // A request that got past the first check while a move started
+    apps.moveSides = realSides;
+    const a = apps.app("old");
+    const v = apps.version(a.preview_version);
+    const realLegacy = apps.legacyFetch.bind(apps);
+    apps.legacyFetch = async (...x: any[]) => {
+      if (x[3].headers.get(OP_HEADER) === "export") await tick(60);
+      return realLegacy(...x);
+    };
+    const move = t.c.apps.moveLater("old", "preview", true)!;
+    const late = await realLegacy(a, "preview", v, new Request("https://old--acme.openpolsia.com/late", { method: "POST" }));
+    assert.equal(late.status, 503, "refused synchronously before the facet");
+    assert.equal(((await move) as any).ok, true);
+  } finally {
+    t.c.cleanup();
+  }
+});
+
+await test("move: the old facet is frozen in its own storage before the copy and stays frozen; requests, RPC calls, WebSocket messages and alarms are refused; a rollback unfreezes it", async () => {
+  const t = await legacy();
+  try {
+    assert.equal(((await t.c.apps.moveLater("old", "preview", true)) as any).ok, true);
+    const apps = t.c.apps as any;
+    const a = apps.app("old");
+    const v = apps.version(a.preview_version);
+    const res = await apps.legacyFetch(a, "preview", v, new Request("https://old--acme.openpolsia.com/x", { method: "POST" }));
+    assert.equal(res.status, 503, "a request to the retired facet");
+    assert.equal(t.storage.sql.exec("SELECT COUNT(*) AS n FROM _openpolsia_frozen").toArray()[0].n, 1, "the flag is in its own database");
+    const inst = await t.c.legacyFacets.running.get("old:preview").inst;
+    const closed: unknown[] = [];
+    await inst.webSocketMessage({ close: (...c: unknown[]) => closed.push(c) }, "hello");
+    assert.deepEqual(closed, [[1012, "This app is being upgraded"]], "a hibernated socket's message closes it");
+    assert.match(String((await inst.__openpolsiaCall("fetch", [], "main", "")).error), /being upgraded|no method/);
+    assert.equal((await inst.__openpolsiaAlarm({ retryCount: 0 }, "main", "")).paused, "frozen");
+    assert.equal(t.storage.sql.exec("SELECT COUNT(*) AS n FROM hits").toArray()[0].n, 1, "nothing written");
+  } finally {
+    t.c.cleanup();
+  }
+  // A failed move unfreezes the old facet (it is the app's database again)
+  const f = await legacy({ kv: { bad: new Error("x") } });
+  try {
+    assert.equal(((await f.c.apps.moveLater("old", "preview", true)) as any).ok, false);
+    assert.equal(f.storage.sql.exec("SELECT COUNT(*) AS n FROM sqlite_master WHERE name = '_openpolsia_frozen'").toArray()[0].n, 0);
+    assert.match((await f.text("/w", "preview", { method: "POST" })).body, /hits 2/);
+  } finally {
+    f.c.cleanup();
+  }
+});
+
+await test("move back: the AppHost is frozen first and stays frozen; stale edge requests and env.OBJECTS calls can't write to it", async () => {
+  const t = await legacy();
+  try {
+    assert.equal(((await t.c.apps.moveLater("old", "preview", true)) as any).ok, true);
+    const spec = await t.visitorSpec();
+    const back = t.c.apps.moveBack("old", "preview");
+    assert.equal(((await back) as any).ok, true);
+    const host = hostStub(t.c.workerEnv, spec, MAIN_CLASS, MAIN_OBJECT);
+    const stale = await host.fetch(withSpec(new Request("https://old--acme.openpolsia.com/stale", { method: "POST" }), spec));
+    assert.equal(stale.status, 503, "a stale edge record's request");
+    await assert.rejects(host.call(spec, "anything", []), /being upgraded/);
+    assert.match((await t.text("/x", "preview", { method: "POST" })).body, /hits 2/, "the app runs on its old facet");
+  } finally {
+    t.c.cleanup();
+  }
+});
+
+await test("checksums see types: a value whose type changed in the copy (text to blob) fails the move; Infinity and -0 are copied as they are", async () => {
+  const t = await legacy();
+  try {
+    t.storage.sql.exec("CREATE TABLE nums (x)");
+    t.storage.sql.exec("INSERT INTO nums VALUES (9e999), (-9e999), (-0.0), (1.0), (1)");
+    const apps = t.c.apps as any;
+    const realSides = apps.moveSides.bind(apps);
+    apps.moveSides = async (...a: any[]) => {
+      const s = await realSides(...a);
+      const send = s.host.send;
+      s.host.send = async (op: string, body: any) => {
+        if (op === "checksum") t.c.facets.storages.get("old:preview").sql.exec("UPDATE notes SET body = CAST(body AS BLOB) WHERE id = 3");
+        return send(op, body);
+      };
+      return s;
+    };
+    const bad = (await t.c.apps.moveLater("old", "preview", true)) as any;
+    assert.equal(bad.ok, false);
+    assert.match(bad.error, /notes differs from the original \(checksum\)/);
+    apps.moveSides = realSides;
+    t.c.sql.exec("UPDATE app SET db_move_failures = 0 WHERE name = 'old'");
+    const ok = (await t.c.apps.moveLater("old", "preview", true)) as any;
+    assert.equal(ok.ok, true, JSON.stringify(ok));
+    const moved = t.c.facets.storages.get("old:preview");
+    assert.deepEqual(moved.sql.exec("SELECT quote(x) AS q FROM nums ORDER BY rowid").toArray().map((r: any) => r.q), t.storage.sql.exec("SELECT quote(x) AS q FROM nums ORDER BY rowid").toArray().map((r: any) => r.q));
+    const xs = moved.sql.exec("SELECT x FROM nums ORDER BY rowid").toArray().map((r: any) => r.x);
+    assert.ok(xs[0] === Infinity && xs[1] === -Infinity, "Infinity kept");
+  } finally {
+    t.c.cleanup();
+  }
+});
+
+await test("the write guard: every statement of an exec, PRAGMA x = y, a transaction's put; a script's own calls are unguarded but ordinary requests at the same time aren't", async () => {
+  const { loader, cleanup } = fakeLoader();
+  const facets = fakeFacets();
+  try {
+    const app = `import { DurableObject } from "cloudflare:workers";
+export class App extends DurableObject {
+  async fetch(request) {
+    const p = new URL(request.url).pathname;
+    const sql = this.ctx.storage.sql;
+    sql.exec("CREATE TABLE IF NOT EXISTS b (x BLOB)");
+    if (p === "/fill") sql.exec("INSERT INTO b VALUES (randomblob(150000))");
+    if (p === "/multi") sql.exec("SELECT 1; INSERT INTO b VALUES (randomblob(10))");
+    if (p === "/pragma") sql.exec("PRAGMA user_version = 7");
+    if (p === "/txn") await this.ctx.storage.transaction(async (txn) => { await txn.put("k", "v"); });
+    return new Response("ok");
+  }
+}`;
+    const script = `export default async function (db) { await new Promise((r) => setTimeout(r, 60)); db.exec("INSERT INTO b VALUES (randomblob(10))"); return "done"; }`;
+    const worker = loader.get("guard", () => ({
+      compatibilityDate: "2026-11-01",
+      mainModule: WRAPPER_MODULE,
+      modules: { "index.js": { js: app }, "scripts/s.js": { js: script }, [WRAPPER_MODULE]: { js: wrapperSource({ soft: 100_000, hard: 10_000_000, classes: ["App"], appClass: true, scriptPath: "scripts/s.js" }) } },
+      env: {}
+    }));
+    const f = facets.facets.get("guard", () => ({ class: worker.getDurableObjectClass("App") }));
+    const get = async (p: string) => (await f.fetch(new Request("https://x" + p))).status;
+    assert.equal(await get("/fill"), 200);
+    assert.equal(await get("/multi"), 500, "the INSERT after a SELECT in one exec");
+    assert.equal(await get("/pragma"), 500, "PRAGMA x = y");
+    assert.equal(await get("/txn"), 500, "a transaction's put");
+    // A JS script runs (its own calls unguarded) while a request writes
+    const run = f.fetch(new Request("https://x/", { method: "POST", headers: { [OP_HEADER]: "script", "content-type": "application/json" }, body: JSON.stringify({ kind: "js" }) }));
+    await tick(10);
+    assert.equal(await get("/multi"), 500, "an ordinary request during the script is still guarded");
+    const out = (await (await run).json()) as any;
+    assert.equal(out.ok, true, JSON.stringify(out));
+  } finally {
+    cleanup();
+  }
+});
+
+await test("a class the version no longer exports keeps its objects' alarms 7 days (they come back), then they are dropped", async () => {
+  const t = await setup();
+  try {
+    await t.text("/room/r1?who=a", "preview", { method: "POST" });
+    const id = "c1:objs:preview:Room:r1";
+    const host = t.c.hosts.hosts.get(id);
+    const storage = t.c.hosts.storages.get(id);
+    // A version without Room
+    t.c.write("apps/objs/index.js", 'import { DurableObject } from "cloudflare:workers";\nexport class App extends DurableObject { async fetch() { return new Response("no rooms") } }');
+    await t.c.apps.deploy({ name: "objs" }, "acme");
+    await storage.deleteAlarm();
+    const before = Date.now();
+    await host.alarm({ retryCount: 0 });
+    assert.ok(Number(await storage.getAlarm()) >= before + 3_590_000, "rescheduled");
+    assert.ok(t.c.sql.exec("SELECT missing_since FROM app_object WHERE cls = 'Room' AND name = 'r1'").toArray()[0].missing_since);
+    t.c.sql.exec("UPDATE app_object SET missing_since = ? WHERE cls = 'Room' AND name = 'r1'", new Date(Date.now() - 8 * 86400_000).toISOString());
+    await storage.deleteAlarm();
+    await host.alarm({ retryCount: 0 });
+    assert.equal(await storage.getAlarm(), null, "gone for 7 days: dropped");
+  } finally {
+    t.c.cleanup();
+  }
+});
+
 console.log(`\n${passed} passed, ${failed} failed`);
 if (failed) process.exit(1);

@@ -88,7 +88,7 @@ interface Env {
 
 export class Host extends DurableObject<Env> {
   private facet(cls: string): any {
-    const worker = this.env.LOADER.get("facet-check-v3", () => ({
+    const worker = this.env.LOADER.get("facet-check-v4", () => ({
       compatibilityDate: "2026-11-01",
       mainModule: "child.js",
       modules: { "child.js": { js: CHILD } },
@@ -123,6 +123,11 @@ export class Host extends DurableObject<Env> {
       }
       const after = await (await this.facet(cls).fetch(new Request(base + "/count"))).json();
       return Response.json({ before, counted, deleted, after });
+    }
+    // facets.abort while a hibernated WebSocket is open (ws-abort.mjs)
+    if (u.pathname.endsWith("/abort")) {
+      (this.ctx as any).facets.abort("f", new Error("aborted by the parent"));
+      return Response.json({ aborted: true });
     }
     // The same, in a later request (the facet opened fresh)
     if (u.pathname.endsWith("/count-later")) return this.facet(cls).fetch(new Request(u.origin + u.pathname.replace(/\/count-later$/, "/count")));

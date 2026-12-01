@@ -137,6 +137,9 @@ import {
   EXPORT_OP,
   IMPORT_OP,
   COUNTS_OP,
+  CHECKSUM_OP,
+  FREEZE_OP,
+  UNFREEZE_OP,
   runtimeModuleSource,
   servableFiles,
   readOnlyQueryError,
@@ -498,11 +501,13 @@ export function ensureAppTables(sql: any) {
     }
   }
   sql.exec(APP_OBJECT_SQL);
-  for (const [col, def] of APP_DB_MOVE_COLUMNS) {
-    try {
-      sql.exec(`SELECT ${col} FROM app_db_move LIMIT 1`).toArray();
-    } catch {
-      sql.exec(`ALTER TABLE app_db_move ADD COLUMN ${col} ${def}`);
+  for (const [table, cols] of [["app_db_move", APP_DB_MOVE_COLUMNS], ["app_object", APP_OBJECT_COLUMNS]] as const) {
+    for (const [col, def] of cols) {
+      try {
+        sql.exec(`SELECT ${col} FROM ${table} LIMIT 1`).toArray();
+      } catch {
+        sql.exec(`ALTER TABLE ${table} ADD COLUMN ${col} ${def}`);
+      }
     }
   }
 }
@@ -538,6 +543,7 @@ const APP_OBJECT_SQL = `
 `;
 /** Later columns of app_db_move: which way, the verified checksum, and the
  *  old facet kept (retired) after a move, until when, and when deleted. */
+const APP_OBJECT_COLUMNS: [string, string][] = [["missing_since", "TEXT"]];
 const APP_DB_MOVE_COLUMNS: [string, string][] = [
   ["direction", "TEXT"],
   ["checksum", "TEXT"],
@@ -924,6 +930,8 @@ const MOVE_RETRY_MS = 10 * 60_000;
 const MOVE_MAX_FAILURES = 3;
 /** The old facet is kept this long after a move (an admin can move back) */
 const MOVE_KEEP_DAYS = 7;
+/** The operations a move sends a facet (the only ones while it moves) */
+const MOVE_OPS = new Set([EXPORT_OP, IMPORT_OP, COUNTS_OP, CHECKSUM_OP, FREEZE_OP, UNFREEZE_OP]);
 /** Visitors' requests wait this long for a move in progress (then a GET is
  *  answered from the old facet, anything else gets a 503) */
 const MOVE_WAIT_MS = 10_000;
@@ -2100,7 +2108,18 @@ Current apps:${lines ? "\n" + lines : " (none yet: the website appears here afte
     const a = validAppName(name) ? this.app(name) : undefined;
     if (!a || a.created_at !== incarnation) return { gone: "This app doesn't exist anymore." };
     const v = this.version(env === "preview" ? a.preview_version : a.production_version);
-    if (!v || v.kind !== "worker" || !this.metaOf(v).classes.includes(cls)) return { gone: "The app's version has no such class." };
+    const has = !!v && v.kind === "worker" && this.metaOf(v).classes.includes(cls);
+    const row = [...this.sql.exec("SELECT missing_since FROM app_object WHERE app = ? AND env = ? AND cls = ? AND name = ?", name, env, cls, objName)][0] as { missing_since: string | null } | undefined;
+    if (!has) {
+      // The version doesn't export the class (now): its alarms wait 7 days
+      // (a rollback or a fix brings it back), then go
+      const since = row?.missing_since || new Date().toISOString();
+      if (row && !row.missing_since) this.sql.exec("UPDATE app_object SET missing_since = ? WHERE app = ? AND env = ? AND cls = ? AND name = ?", since, name, env, cls, objName);
+      if (Date.now() - Date.parse(since) >= MOVE_KEEP_DAYS * 86400_000) return { gone: "The app's version hasn't had this class for 7 days." };
+      return { wait: "The app's version has no such class now." };
+    }
+    if (row?.missing_since) this.sql.exec("UPDATE app_object SET missing_since = NULL WHERE app = ? AND env = ? AND cls = ? AND name = ?", name, env, cls, objName);
+    if (!v) return { gone: "No version." };
     if (a.disabled_at) return { wait: "The app is turned off." };
     if ((await this.tier()) !== "paid") return { wait: "Worker apps need the trial or subscription." };
     if (cls === MAIN_CLASS && objName === MAIN_OBJECT && this.homeOf(a, env) !== "host") return { wait: "The app's database is still in the company DO." };
@@ -2114,13 +2133,19 @@ Current apps:${lines ? "\n" + lines : " (none yet: the website appears here afte
    *  AppHost wipes an older incarnation's data only after this said yes),
    *  and counted against the company's limits (App "main" is free; nothing
    *  else on the free plan or while the company's objects are full). */
-  async registerObject(name: string, env: AppEnv, cls: string, objName: string, incarnation: string): Promise<{ ok: true } | { error: string }> {
+  async registerObject(name: string, env: AppEnv, cls: string, objName: string, incarnation: string, internal = false): Promise<{ ok: true } | { error: string }> {
     const a = validAppName(name) ? this.app(name) : undefined;
     if (!a || a.created_at !== incarnation) return { error: "This app doesn't exist anymore." };
     if (!validClassName(cls) || !validObjectName(objName)) return { error: "Invalid object." };
     const have = [...this.sql.exec("SELECT incarnation FROM app_object WHERE app = ? AND env = ? AND cls = ? AND name = ?", name, env, cls, objName)][0] as { incarnation: string } | undefined;
     if (have && have.incarnation === incarnation) return { ok: true };
     const main = cls === MAIN_CLASS && objName === MAIN_OBJECT;
+    // App "main" lives on its AppHost only once the database moved there;
+    // before that env.OBJECTS.App.get("main") must not make a second
+    // database (that a move would wipe). While moving, only the move itself
+    // (an internal operation) makes it
+    const home = this.homeOf(a, env);
+    if (main && home !== "host" && !(home === "moving" && internal)) return { error: "This app's main database hasn't moved to its own Durable Object yet." };
     if (!main) {
       const tier = await this.tier();
       const limit = APP_OBJECT_LIMITS[tier].objects;
@@ -2298,8 +2323,10 @@ Current apps:${lines ? "\n" + lines : " (none yet: the website appears here afte
     this.sql.exec("INSERT INTO app_db_move (id, app, env, started_at, direction) VALUES (?, ?, ?, ?, 'out')", id, name, env, started);
     const companyId = await this.o.companyId();
     const legacyName = this.facetName(a, env);
-    // Requests in flight on the old facet end; from now on nothing reaches
-    // it but the copy
+    // Requests in flight on the old facet end (also its hibernated
+    // WebSockets: checked on Cloudflare); then it is frozen in its own
+    // storage, so nothing but the move reaches it (requests, sockets,
+    // calls), and stays frozen unless the move rolls back
     try {
       this.state.facets?.abort(legacyName, new Error("This app's database is being moved."));
     } catch {}
@@ -2307,20 +2334,28 @@ Current apps:${lines ? "\n" + lines : " (none yet: the website appears here afte
     const sides = await this.moveSides(a, env, v);
     let result: MoveResult | null = null;
     let error: string | null = null;
+    let switchedAt = "";
     try {
-      result = await copyDatabase(sides.legacy, sides.host);
+      const frozen = await sides.legacy.send("freeze", {});
+      if (!frozen || frozen.error || frozen.frozen !== true) throw new Error(`freeze: ${String(frozen?.error || "the old facet couldn't be frozen")}`);
+      result = await copyDatabase(sides.legacy, sides.host, {
+        // Right after the last check of both sides, in the same synchronous
+        // step: the edge's next check sends requests to the AppHost
+        beforeSwitch: () => {
+          switchedAt = new Date().toISOString();
+          this.sql.exec(`UPDATE app SET db_home_${env} = 'host', db_move_error = NULL, db_move_failures = 0, db_move_at = ? WHERE name = ?`, switchedAt, name);
+          this.recordsChanged();
+        }
+      });
     } catch (e) {
       error = String((e as Error)?.message || e).slice(0, 1000);
     }
-    const finished = new Date().toISOString();
     if (result) {
-      // Switch: the edge's next check sends requests to the AppHost. The
-      // old facet stays (retired) for MOVE_KEEP_DAYS: an admin can move the
-      // app back to it; the sweep deletes it afterwards
-      this.sql.exec(`UPDATE app SET db_home_${env} = 'host', db_move_error = NULL, db_move_failures = 0, db_move_at = ? WHERE name = ?`, finished, name);
+      // The old facet stays (retired, frozen) for MOVE_KEEP_DAYS: an admin
+      // can move the app back to it; the sweep deletes it afterwards
       this.sql.exec(
         "UPDATE app_db_move SET finished_at = ?, ok = 1, tables = ?, rows_copied = ?, kv = ?, bytes = ?, checksum = ?, retired_facet = ?, retired_until = ? WHERE id = ?",
-        finished,
+        switchedAt,
         result.tables,
         result.rows,
         result.kv,
@@ -2339,9 +2374,12 @@ Current apps:${lines ? "\n" + lines : " (none yet: the website appears here afte
       this.recordsChanged();
       return { ok: true, tables: result.tables, rows: result.rows, kv: result.kv, bytes: result.bytes, checksum: result.checksum, fkCheck: result.fkCheck };
     }
-    // Roll back: the copy goes (only this incarnation's), the app stays on
-    // the old facet; retried later with backoff
+    // Roll back: the copy goes (only this incarnation's), the old facet is
+    // unfrozen and the app stays there; retried later with backoff
+    const finished = new Date().toISOString();
     await sides.stub.destroy(a.created_at).catch(() => {});
+    const thawed = await sides.legacy.send("unfreeze", {}).catch((e) => ({ error: String(e) }));
+    if (!thawed || thawed.error) console.error(JSON.stringify({ app_db_move: "unfreeze failed", company: companyId, app: name, env, error: String(thawed?.error) }));
     this.sql.exec("DELETE FROM app_object WHERE app = ? AND env = ? AND cls = ? AND name = ?", name, env, MAIN_CLASS, MAIN_OBJECT);
     this.sql.exec("UPDATE app SET db_move_error = ?, db_move_at = ?, db_move_failures = COALESCE(db_move_failures, 0) + 1 WHERE name = ?", error, finished, name);
     this.sql.exec("UPDATE app_db_move SET finished_at = ?, ok = 0, error = ? WHERE id = ?", finished, error, id);
@@ -2351,9 +2389,11 @@ Current apps:${lines ? "\n" + lines : " (none yet: the website appears here afte
   }
 
   /** Admin: move an app environment back to its retired old facet (within
-   *  its 7 days): with requests held off, the AppHost's database is copied
-   *  over the old facet and verified, then the app runs there again.
-   *  Automatic moves stop for it (an admin moves it again). */
+   *  its 7 days): the AppHost's App "main" is frozen (stale edge records and
+   *  env.OBJECTS calls can't write to it), its database is copied over the
+   *  old facet and verified, then the app runs there again, and the
+   *  AppHost stays frozen. Automatic moves stop for it (an admin moves it
+   *  again). */
   moveBack(name: string, env: AppEnv): Promise<Record<string, unknown>> | { error: string } {
     const a = validAppName(name) ? this.app(name) : undefined;
     if (!a) return { error: `No app named "${name}".` };
@@ -2373,19 +2413,31 @@ Current apps:${lines ? "\n" + lines : " (none yet: the website appears here afte
       await sides.stub.abortApp("This app's database is being moved back.").catch(() => {});
       let error: string | null = null;
       let result: MoveResult | null = null;
+      let switchedAt = "";
       try {
-        result = await copyDatabase(sides.host, sides.legacy);
+        const frozen = await sides.host.send("freeze", {});
+        if (!frozen || frozen.error || frozen.frozen !== true) throw new Error(`freeze: ${String(frozen?.error || "the AppHost couldn't be frozen")}`);
+        result = await copyDatabase(sides.host, sides.legacy, {
+          beforeSwitch: () => {
+            switchedAt = new Date().toISOString();
+            this.sql.exec(`UPDATE app SET db_home_${env} = NULL, db_move_error = 'Moved back by an admin.', db_move_failures = ?, db_move_at = ? WHERE name = ?`, MOVE_MAX_FAILURES, switchedAt, name);
+            this.recordsChanged();
+          }
+        });
       } catch (e) {
         error = String((e as Error)?.message || e).slice(0, 1000);
       }
-      const finished = new Date().toISOString();
       if (!result) {
-        this.sql.exec("UPDATE app_db_move SET finished_at = ?, ok = 0, error = ? WHERE id = ?", finished, error, id);
+        // The app stays on its AppHost, which takes requests again
+        await sides.host.send("unfreeze", {}).catch(() => {});
+        await sides.stub.abortApp("The move back failed.").catch(() => {});
+        this.sql.exec("UPDATE app_db_move SET finished_at = ?, ok = 0, error = ? WHERE id = ?", new Date().toISOString(), error, id);
         return { ok: false, error };
       }
-      this.sql.exec(`UPDATE app SET db_home_${env} = NULL, db_move_error = 'Moved back by an admin.', db_move_failures = ?, db_move_at = ? WHERE name = ?`, MOVE_MAX_FAILURES, finished, name);
+      // The old facet is the app's database again (copyDatabase unfroze it
+      // once verified); restarted
       this.sql.exec("UPDATE app_db_move SET retired_until = NULL WHERE id = ?", retired.id);
-      this.sql.exec("UPDATE app_db_move SET finished_at = ?, ok = 1, tables = ?, rows_copied = ?, kv = ?, checksum = ? WHERE id = ?", finished, result.tables, result.rows, result.kv, result.checksum, id);
+      this.sql.exec("UPDATE app_db_move SET finished_at = ?, ok = 1, tables = ?, rows_copied = ?, kv = ?, checksum = ? WHERE id = ?", switchedAt, result.tables, result.rows, result.kv, result.checksum, id);
       try {
         this.state.facets?.abort(this.facetName(a, env), new Error("This app's database was moved back."));
       } catch {}
@@ -2786,6 +2838,14 @@ Current apps:${lines ? "\n" + lines : " (none yet: the website appears here afte
       const bindings = sandboxBindings(this.state.exports, !!this.o.env.FILES, { companyId, app: name, env, tier }, objects);
       return script ? { ...withBindings(code, { files: {}, gateway: bindings.gateway }), env: scriptEnv(code.env, ["FILES"]) } : withBindings(code, bindings);
     });
+    // A move started while this request waited above: only the move's own
+    // operations reach the old facet now (checked synchronously, right
+    // before the facet is called)
+    if (this.moves.has(`${a.name}:${env}`) && !MOVE_OPS.has(String(request.headers.get(OP_HEADER) || ""))) {
+      const res = page(503, "This app is being upgraded", "This app is being upgraded. Please try again in a minute.");
+      res.headers.set("Retry-After", "30");
+      return res;
+    }
     // A running facet keeps the class (and env) it started with: restart
     // it when the sandbox changed (e.g. a replaced secret). While a JS
     // script runs in this facet, other requests use its sandbox.

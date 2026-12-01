@@ -121,7 +121,7 @@ function modeOf(spec: HostSpec): "" | "full" | "ro" {
 export interface HostControl {
   appHostCode(app: string, env: AppEnv, versionId: string): Promise<SandboxCode>;
   appHostSpec(app: string, env: AppEnv, cls: string, name: string, incarnation: string): Promise<{ spec: HostSpec } | { wait: string } | { gone: string }>;
-  appObjectRegister(app: string, env: AppEnv, cls: string, name: string, incarnation: string): Promise<{ ok: true } | { error: string }>;
+  appObjectRegister(app: string, env: AppEnv, cls: string, name: string, incarnation: string, internal?: boolean): Promise<{ ok: true } | { error: string }>;
   appObjectSize(app: string, env: AppEnv, cls: string, name: string, bytes: number): Promise<void>;
   appEdgeReport(report: EdgeReport): Promise<{ overLimit: boolean }>;
 }
@@ -394,7 +394,7 @@ export class AppHost extends DurableObject<Env> {
     if (row && row.incarnation === spec.incarnation) return null;
     // First the company DO: is this incarnation the app as it is now (and
     // within the limits)? A stale request of an old incarnation stops here
-    const r = await this.control(spec.companyId).appObjectRegister(spec.app, spec.env, spec.cls, spec.name, spec.incarnation);
+    const r = await this.control(spec.companyId).appObjectRegister(spec.app, spec.env, spec.cls, spec.name, spec.incarnation, !!spec.internal);
     if ("error" in r) return new Response(JSON.stringify({ error: r.error }), { status: 403, headers: { "content-type": "application/json" } });
     // A new app under an old name (the old one was deleted): start empty;
     // if the old data can't be deleted, the new app doesn't get this object

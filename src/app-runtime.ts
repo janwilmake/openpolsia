@@ -501,6 +501,11 @@ export const EXPORT_OP = "export";
 export const IMPORT_OP = "import";
 export const COUNTS_OP = "counts";
 export const CHECKSUM_OP = "checksum";
+/** Before a move copies an object, it is frozen (a table in its own
+ *  database, _openpolsia_frozen): it takes nothing but these operations;
+ *  unfrozen only when the move rolls back. */
+export const FREEZE_OP = "freeze";
+export const UNFREEZE_OP = "unfreeze";
 
 /**
  * Inside the facet (the object wrapper):
@@ -530,7 +535,7 @@ export const CHECKSUM_OP = "checksum";
  * While a move or script operation runs, the write guard is off for it.
  */
 const MOVE_OPS_JS = `function __objects(sql) {
-  return sql.exec("SELECT type, name, tbl_name, sql FROM sqlite_master WHERE sql IS NOT NULL AND substr(name, 1, 7) != 'sqlite_' AND substr(name, 1, 4) != '_cf_' ORDER BY CASE type WHEN 'table' THEN 0 WHEN 'index' THEN 1 WHEN 'view' THEN 2 ELSE 3 END, rowid").toArray();
+  return sql.exec("SELECT type, name, tbl_name, sql FROM sqlite_master WHERE sql IS NOT NULL AND substr(name, 1, 7) != 'sqlite_' AND substr(name, 1, 4) != '_cf_' AND name != '_openpolsia_frozen' ORDER BY CASE type WHEN 'table' THEN 0 WHEN 'index' THEN 1 WHEN 'view' THEN 2 ELSE 3 END, rowid").toArray();
 }
 function __b64(buf) {
   const bytes = new Uint8Array(buf);
@@ -550,10 +555,14 @@ function __viewBytes(v) {
 function __encCell(v) {
   if (v instanceof ArrayBuffer) return { $b64: __b64(v) };
   if (ArrayBuffer.isView(v)) return { $b64: __b64(__viewBytes(v)) };
+  // Infinity, -Infinity, NaN and -0 don't survive JSON as numbers
+  if (typeof v === "number" && (!Number.isFinite(v) || Object.is(v, -0))) return { $n: Object.is(v, -0) ? "-0" : String(v) };
   return v;
 }
 function __decCell(v) {
-  return v && typeof v === "object" && typeof v.$b64 === "string" ? __unb64(v.$b64) : v;
+  if (v && typeof v === "object" && typeof v.$b64 === "string") return __unb64(v.$b64);
+  if (v && typeof v === "object" && typeof v.$n === "string") return v.$n === "-0" ? -0 : Number(v.$n);
+  return v;
 }
 const __TYPED = ["Int8Array", "Uint8Array", "Uint8ClampedArray", "Int16Array", "Uint16Array", "Int32Array", "Uint32Array", "Float32Array", "Float64Array", "BigInt64Array", "BigUint64Array"];
 function __kind(v) {
@@ -655,15 +664,38 @@ function __orderOf(sql, table, sqlText) {
 function __page(sql, table, sqlText, offset, limit) {
   const cols = __columns(sql, table);
   const o = __orderOf(sql, table, sqlText);
-  const select = (o.rowid ? [o.rowid + " AS __openpolsia_rowid"] : []).concat(cols.length ? cols.map(__q) : ["*"]).join(", ");
-  const cur = sql.exec("SELECT " + select + " FROM " + __q(table) + o.order + " LIMIT " + limit + " OFFSET " + offset);
+  // Each value with SQLite's type of it, and integers past 2^53 as text,
+  // so a REAL 1.0 stays REAL and a big integer stays exact (__encTyped)
+  const exprs = (o.rowid ? [o.rowid] : []).concat(cols.map(__q));
+  const select = exprs.map((e, i) => e + " AS __v" + i + ", typeof(" + e + ") AS __t" + i + ", CASE WHEN typeof(" + e + ") = 'integer' AND (" + e + " > 9007199254740991 OR " + e + " < -9007199254740991) THEN CAST(" + e + " AS TEXT) END AS __i" + i).join(", ");
+  const cur = sql.exec("SELECT " + (select || "1") + " FROM " + __q(table) + o.order + " LIMIT " + limit + " OFFSET " + offset);
   const names = (o.rowid ? [o.rowid] : []).concat(cols);
-  const keys = (o.rowid ? ["__openpolsia_rowid"] : []).concat(cols);
-  return { names, rows: cur, keys };
+  return { names, rows: cur, count: exprs.length };
+}
+/** One cell of a page for the copy: an integer as {$i: text}, an integral
+ *  REAL as {$r}, else as __encCell. */
+function __encTyped(row, i) {
+  const v = row["__v" + i];
+  // Integers always as text with a CAST on the way in: a JS number may be
+  // bound as REAL (and past 2^53 it isn't exact)
+  if (row["__i" + i] !== null && row["__i" + i] !== undefined) return { $i: String(row["__i" + i]) };
+  if (row["__t" + i] === "integer") return { $i: String(v) };
+  if (row["__t" + i] === "real" && typeof v === "number" && (Number.isInteger(v) || Object.is(v, -0))) return { $r: Object.is(v, -0) ? "-0" : v };
+  return __encCell(v);
 }
 async function __sha(text) {
   const d = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text));
   return [...new Uint8Array(d)].map((b) => b.toString(16).padStart(2, "0")).join("");
+}
+/** One page of a table's rows as SQLite sees them, for checksums: each row
+ *  as quote() of its rowid and stored columns (quote keeps the type: 1,
+ *  1.0, '1' and X'01' all differ), in rowid or primary key order. */
+function __rowTexts(sql, table, sqlText, offset, limit) {
+  const cols = __columns(sql, table);
+  const o = __orderOf(sql, table, sqlText);
+  const parts = (o.rowid ? ["quote(" + o.rowid + ")"] : []).concat(cols.map((c) => "quote(" + __q(c) + ")"));
+  const expr = parts.length ? parts.join(" || ',' || ") : "''";
+  return sql.exec("SELECT " + expr + " AS r FROM " + __q(table) + o.order + " LIMIT " + limit + " OFFSET " + offset).toArray().map((x) => String(x.r));
 }
 async function __checksum(storage) {
   const sql = storage.sql;
@@ -671,12 +703,10 @@ async function __checksum(storage) {
   for (const t of __tables(sql).sort((a, b) => (a.name < b.name ? -1 : 1))) {
     let h = "", n = 0;
     for (let offset = 0; ; offset += 500) {
-      const p = __page(sql, t.name, t.sql, offset, 500);
-      const rows = [];
-      for (const row of p.rows) rows.push(p.keys.map((k) => __encCell(row[k])));
+      const rows = __rowTexts(sql, t.name, t.sql, offset, 500);
       if (!rows.length) break;
       n += rows.length;
-      h = await __sha(h + "\\n" + JSON.stringify(rows));
+      h = await __sha(h + "\\n" + rows.join("\\n"));
       if (rows.length < 500) break;
     }
     tables[t.name] = { rows: n, sha: h };
@@ -720,7 +750,8 @@ async function __moveOp(ctx, op, request) {
         const rows = [];
         let bytes = 0, more = false;
         for (const row of p.rows) {
-          const r = p.keys.map((k) => __encCell(row[k]));
+          const r = [];
+          for (let i = 0; i < p.count; i++) r.push(__encTyped(row, i));
           bytes += JSON.stringify(r).length;
           rows.push(r);
           if (bytes > 262144) { more = true; break; }
@@ -759,10 +790,23 @@ async function __moveOp(ctx, op, request) {
       if (body.phase === "rows") {
         const cols = (body.columns || []).map(String);
         if (!cols.length || !Array.isArray(body.rows) || !body.rows.length) return json({ ok: true, rows: 0 });
-        const q = "INSERT INTO " + __q(body.table) + " (" + cols.map((c) => (/^(rowid|_rowid_|oid)$/i.test(c) && !__columns(sql, body.table).includes(c) ? c : __q(c))).join(", ") + ") VALUES (" + cols.map(() => "?").join(", ") + ")";
+        const head = "INSERT INTO " + __q(body.table) + " (" + cols.map((c) => (/^(rowid|_rowid_|oid)$/i.test(c) && !__columns(sql, body.table).includes(c) ? c : __q(c))).join(", ") + ") VALUES (";
+        // A REAL or big integer keeps its type (CAST), per row
+        const queries = new Map();
         ctx.storage.transactionSync(() => {
           try { sql.exec("PRAGMA defer_foreign_keys = ON"); } catch (e) {}
-          for (const r of body.rows) sql.exec(q, ...r.map(__decCell));
+          for (const r of body.rows) {
+            const marks = [], args = [];
+            for (const c of r) {
+              if (c && typeof c === "object" && "$r" in c) { marks.push("CAST(? AS REAL)"); args.push(c.$r === "-0" ? "-0.0" : c.$r); }
+              else if (c && typeof c === "object" && "$i" in c) { marks.push("CAST(? AS INTEGER)"); args.push(String(c.$i)); }
+              else { marks.push("?"); args.push(__decCell(c)); }
+            }
+            const key = marks.join(",");
+            let q = queries.get(key);
+            if (!q) queries.set(key, (q = head + key + ")"));
+            sql.exec(q, ...args);
+          }
         });
         return json({ ok: true, rows: body.rows.length });
       }
@@ -865,7 +909,29 @@ function __envOf(env) {
   }
   return out;
 }
-/** What a SQL statement does to the database's size: "grow", "shrink" or
+/** The statements of one exec, split at ";" outside quotes and comments. */
+function __statements(q) {
+  const s = String(q || "");
+  const out = [];
+  let cur = "", quote = null;
+  for (let i = 0; i < s.length; i++) {
+    const ch = s[i];
+    if (quote) {
+      cur += ch;
+      if (quote === "--" ? ch === "\\n" : quote === "/*" ? ch === "/" && s[i - 1] === "*" : ch === quote) quote = null;
+      continue;
+    }
+    if (ch === "'" || ch === '"' || ch === "\`") { quote = ch; cur += ch; continue; }
+    if (ch === "[") { quote = "]"; cur += ch; continue; }
+    if (ch === "-" && s[i + 1] === "-") { quote = "--"; cur += ch; continue; }
+    if (ch === "/" && s[i + 1] === "*") { quote = "/*"; cur += ch; continue; }
+    if (ch === ";") { if (cur.trim()) out.push(cur); cur = ""; continue; }
+    cur += ch;
+  }
+  if (cur.trim()) out.push(cur);
+  return out;
+}
+/** What one SQL statement does to the database's size: "grow", "shrink" or
  *  nothing (a read). A look at its first word, as far as possible. */
 function __writeKind(q, exists) {
   const s = String(q || "").replace(/^(\\s|--[^\\n]*(\\n|$)|\\/\\*[\\s\\S]*?\\*\\/)+/, "");
@@ -880,21 +946,87 @@ function __writeKind(q, exists) {
   if (w === "INSERT" || w === "REPLACE" || w === "UPDATE" || w === "ALTER") return "grow";
   if (w === "DELETE" || w === "DROP") return "shrink";
   if (w === "WITH") return /\\b(INSERT|REPLACE|UPDATE)\\b/i.test(s) ? "grow" : /\\bDELETE\\b/i.test(s) ? "shrink" : null;
+  // A PRAGMA that sets something (PRAGMA x = y) writes
+  if (w === "PRAGMA") return /^PRAGMA\\s+[\\w.]+\\s*=/i.test(s) ? "grow" : null;
   return null;
 }
-/** Writes the object may not make now: none in read-only mode, nothing
- *  that grows the database over its soft limit or while the company is
- *  full (deleting always works). For every way in: requests, GET handlers,
- *  RPC methods, alarms, WebSocket handlers. OpenPolsia's own operations
- *  (scripts, moves) aren't guarded. */
-function __guard(self, ctx, kind) {
-  if (!kind || self.bypass > 0) return;
+/** The strongest of several statements: "grow" over "shrink" over a read. */
+function __writeKinds(q, exists) {
+  let kind = null;
+  for (const st of __statements(q)) {
+    const k = __writeKind(st, exists);
+    if (k === "grow") return "grow";
+    if (k === "shrink") kind = "shrink";
+  }
+  return kind;
+}
+/** Writes the object may not make now: none while frozen (a move) or in
+ *  read-only mode, nothing that grows the database over its soft limit or
+ *  while the company is full (deleting always works). For every way in:
+ *  requests, GET handlers, RPC methods, alarms, WebSocket handlers, every
+ *  statement of an exec, a transaction's put. OpenPolsia's own operations
+ *  (scripts, moves) use the unguarded originals (__rawCtx), never this.
+ *  It runs inside the app's own sandbox: a cost guard, not a security wall. */
+function __guard(self, kind) {
+  if (!kind || !self) return;
+  if (self.frozen === true) throw new Error("This app is being upgraded: try again in a minute.");
   if (self.mode === "ro") throw new Error("This object is read-only now: on the free plan, Durable Objects besides the app's main one can only be read.");
-  if (kind === "grow" && (self.mode === "full" || __sizeOf(ctx) > LIMIT)) throw new Error("This app's database is full: only deleting data works now.");
+  if (kind === "grow" && (self.mode === "full" || __sizeOf(self.ctx) > LIMIT)) throw new Error("This app's database is full: only deleting data works now.");
+}
+/** Which object a storage or its SQL belongs to (the guard's state). */
+const __owners = new WeakMap();
+/** The runtime's own methods, kept here only (app code reaches the guarded
+ *  ones, also through the prototypes once they are replaced). */
+const __orig = { exec: null, put: null, delete: null, transaction: null };
+/** ... or, when replaced on the object itself (tests), per object */
+const __origOf = new WeakMap();
+function __put(obj, k, f) {
+  try { obj[k] = f; } catch (e) {}
+  if (obj[k] !== f) { try { Object.defineProperty(obj, k, { value: f, configurable: true, writable: true }); } catch (e) {} }
+  return obj[k] === f;
+}
+/** Replace a method on the runtime's prototype (so the original isn't
+ *  reachable from app code), or on the object itself when its prototype is
+ *  a plain object (tests). */
+function __replace(obj, name, make) {
+  const proto = Object.getPrototypeOf(obj);
+  if (proto && proto !== Object.prototype && Object.prototype.hasOwnProperty.call(proto, name) && typeof proto[name] === "function") {
+    if (!proto[name].__openpolsia) {
+      const orig = proto[name];
+      __orig[name] = orig;
+      const f = make(orig);
+      f.__openpolsia = true;
+      if (__put(proto, name, f)) return;
+    } else return;
+  }
+  const own = obj[name];
+  if (typeof own !== "function" || own.__openpolsia) return;
+  __origOf.set(obj, Object.assign(__origOf.get(obj) || {}, { [name]: own }));
+  const f = make(own);
+  f.__openpolsia = true;
+  __put(obj, name, f);
+}
+function __rawExec(sql, q, ...b) {
+  const own = __origOf.get(sql);
+  return ((own && own.exec) || __orig.exec || sql.exec).call(sql, q, ...b);
+}
+function __hasObject(sql, name) {
+  try { return __rawExec(sql, "SELECT 1 FROM sqlite_master WHERE name = ?", name).toArray().length > 0; } catch (e) { return false; }
+}
+/** A transaction's txn with put and delete guarded. */
+function __guardTxn(self, txn) {
+  return new Proxy(txn, {
+    get(t, p) {
+      if (p === "put") return (...a) => { __guard(self, "grow"); return t.put(...a); };
+      if (p === "delete") return (...a) => { __guard(self, "shrink"); return t.delete(...a); };
+      const v = Reflect.get(t, p, t);
+      return typeof v === "function" ? v.bind(t) : v;
+    }
+  });
 }
 function __patchStorage(ctx, env, self) {
   // The runtime's DurableObject wants the real ctx (a Proxy fails its
-  // check), so its storage's methods are replaced in place
+  // check), so the storage's methods are replaced in place
   const binding = env && env.__OBJECTS;
   const alarm = (op, time) => {
     if (!binding) return Promise.reject(new Error("Alarms aren't available here."));
@@ -908,34 +1040,76 @@ function __patchStorage(ctx, env, self) {
   };
   const s = ctx && ctx.storage;
   if (!s) return;
-  const put = (obj, k, f) => {
-    try { obj[k] = f; } catch (e) {}
-    if (obj[k] !== f) { try { Object.defineProperty(obj, k, { value: f, configurable: true, writable: true }); } catch (e) {} }
-  };
-  put(s, "setAlarm", (time) => alarm("set", time));
-  put(s, "getAlarm", () => alarm("get"));
-  put(s, "deleteAlarm", () => alarm("delete"));
+  self.ctx = ctx;
+  __put(s, "setAlarm", (time) => alarm("set", time));
+  __put(s, "getAlarm", () => alarm("get"));
+  __put(s, "deleteAlarm", () => alarm("delete"));
   // The write guard (__guard), on SQL and the key-value API
+  __owners.set(s, self);
   const sql = s.sql;
   if (sql && typeof sql.exec === "function") {
-    const exec = sql.exec.bind(sql);
-    const exists = (name) => { try { return exec("SELECT 1 FROM sqlite_master WHERE name = ?", name).toArray().length > 0; } catch (e) { return false; } };
-    put(sql, "exec", (q, ...b) => { __guard(self, ctx, __writeKind(q, exists)); return exec(q, ...b); });
+    __owners.set(sql, self);
+    __replace(sql, "exec", (orig) => function (q, ...b) {
+      const owner = __owners.get(this) || (this === sql ? self : null);
+      if (owner) __guard(owner, __writeKinds(q, (name) => __hasObject(this, name)));
+      return orig.call(this, q, ...b);
+    });
   }
-  if (typeof s.put === "function") {
-    const kvPut = s.put.bind(s);
-    put(s, "put", (...a) => { try { __guard(self, ctx, "grow"); } catch (e) { return Promise.reject(e); } return kvPut(...a); });
-  }
-  if (typeof s.delete === "function") {
-    const kvDelete = s.delete.bind(s);
-    put(s, "delete", (...a) => { try { __guard(self, ctx, "shrink"); } catch (e) { return Promise.reject(e); } return kvDelete(...a); });
-  }
+  __replace(s, "put", (orig) => function (...a) {
+    try { __guard(__owners.get(this), "grow"); } catch (e) { return Promise.reject(e); }
+    return orig.apply(this, a);
+  });
+  __replace(s, "delete", (orig) => function (...a) {
+    try { __guard(__owners.get(this), "shrink"); } catch (e) { return Promise.reject(e); }
+    return orig.apply(this, a);
+  });
+  __replace(s, "transaction", (orig) => function (fn, ...rest) {
+    const owner = __owners.get(this);
+    return orig.call(this, owner ? (txn) => fn(__guardTxn(owner, txn)) : fn, ...rest);
+  });
 }
-/** Run OpenPolsia's own operation without the write guard. */
-async function __unguarded(self, fn) {
-  self.bypass++;
-  try { return await fn(); } finally { self.bypass--; }
+/** The ctx OpenPolsia's own operations (app scripts, restores, moves) use:
+ *  the same storage, with the runtime's unguarded methods. A script's own
+ *  calls go through it; ordinary requests running meanwhile stay guarded. */
+function __rawCtx(ctx) {
+  const s = ctx.storage;
+  const raw = (name) => {
+    const own = __origOf.get(s);
+    return ((own && own[name]) || __orig[name] || s[name]).bind(s);
+  };
+  const sql = new Proxy(s.sql, {
+    get(t, p) {
+      if (p === "exec") return (q, ...b) => __rawExec(t, q, ...b);
+      const v = Reflect.get(t, p, t);
+      return typeof v === "function" ? v.bind(t) : v;
+    }
+  });
+  const storage = new Proxy(s, {
+    get(t, p) {
+      if (p === "sql") return sql;
+      if (p === "put" || p === "delete" || p === "transaction") return raw(p);
+      const v = Reflect.get(t, p, t);
+      return typeof v === "function" ? v.bind(t) : v;
+    }
+  });
+  return { storage };
 }
+/** The table that marks an object frozen (a move copies it): not copied,
+ *  not counted, never the app's. */
+const __FROZEN = "_openpolsia_frozen";
+function __isFrozen(self) {
+  if (self.frozen === undefined) self.frozen = __hasObject(self.ctx.storage.sql, __FROZEN);
+  return self.frozen === true;
+}
+function __setFrozen(self, on) {
+  const sql = self.ctx.storage.sql;
+  if (on) {
+    __rawExec(sql, "CREATE TABLE IF NOT EXISTS " + __FROZEN + " (at TEXT NOT NULL)");
+    __rawExec(sql, "INSERT INTO " + __FROZEN + " (at) VALUES (?)", new Date().toISOString());
+  } else __rawExec(sql, "DROP TABLE IF EXISTS " + __FROZEN);
+  self.frozen = !!on;
+}
+const __frozenResponse = () => new Response("This app is being upgraded. Please try again in a minute.", { status: 503, headers: { "content-type": "text/plain;charset=utf-8", "retry-after": "30" } });
 function __sizeOf(ctx) {
   try { return ctx.storage.sql.databaseSize; } catch (e) { return -1; }
 }
@@ -943,7 +1117,7 @@ function __wrapObject(Base, cls) {
   if (typeof Base !== "function") return Base;
   return class extends Base {
     constructor(ctx, env) {
-      const self = { cls, name: null, pending: null, env, mode: "", bypass: 0 };
+      const self = { cls, name: null, pending: null, env, mode: "", ctx };
       __patchStorage(ctx, env, self);
       super(ctx, __envOf(env));
       this.__openpolsia = self;
@@ -970,17 +1144,23 @@ function __wrapObject(Base, cls) {
       }
       let size = __sizeOf(this.ctx);
       const op = request.headers.get("${OP_HEADER}");
+      // Moving the database (app-db-move.ts): freeze, copy out, copy in,
+      // verify; the only operations a frozen object takes
+      if (op === "${FREEZE_OP}" || op === "${UNFREEZE_OP}") {
+        __setFrozen(self, op === "${FREEZE_OP}");
+        return json({ ok: true, frozen: self.frozen });
+      }
+      if (op === "${EXPORT_OP}" || op === "${IMPORT_OP}" || op === "${COUNTS_OP}" || op === "${CHECKSUM_OP}") return __moveOp(__rawCtx(this.ctx), op, request);
+      if (self && __isFrozen(self)) return __frozenResponse();
       if (op === "query") {
         const res = await readOnlyQuery(this.ctx, request);
         res.headers.set("${DB_BYTES_HEADER}", String(size));
         return res;
       }
-      // Moving the database to its AppHost (copy out, copy in, verify)
-      if (op === "${EXPORT_OP}" || op === "${IMPORT_OP}" || op === "${COUNTS_OP}" || op === "${CHECKSUM_OP}") return __unguarded(self, () => __moveOp(this.ctx, op, request));
       // App scripts and restores (runAppScript, restoreAppDb): also when the
-      // database is full, so data can be deleted
+      // database is full, so data can be deleted; their own calls unguarded
       if (op === "${SCRIPT_OP}" || op === "${RESTORE_OP}") {
-        const res = await __unguarded(self, () => __scriptOp(this.ctx, this.env, op, request));
+        const res = await __scriptOp(__rawCtx(this.ctx), this.env, op, request);
         res.headers.set("${DB_BYTES_HEADER}", String(__sizeOf(this.ctx)));
         return __attachLogs(res);
       }
@@ -1011,6 +1191,7 @@ function __wrapObject(Base, cls) {
     async __openpolsiaCall(method, args, name, mode) {
       this.__openpolsiaIdentify(name);
       if (this.__openpolsia) this.__openpolsia.mode = mode || "";
+      if (this.__openpolsia && __isFrozen(this.__openpolsia)) return { error: "This app is being upgraded: try again in a minute.", logs: __takeLogs() };
       const size = __sizeOf(this.ctx);
       if (typeof method !== "string" || method.startsWith("_") || __RESERVED.includes(method) || typeof this[method] !== "function") {
         return { error: "This object has no method " + JSON.stringify(String(method)).slice(0, 80) + " to call.", logs: __takeLogs(), bytes: size };
@@ -1032,6 +1213,8 @@ function __wrapObject(Base, cls) {
     async __openpolsiaAlarm(info, name, mode) {
       this.__openpolsiaIdentify(name);
       if (this.__openpolsia) this.__openpolsia.mode = mode || "";
+      // Frozen (moved away): its alarms belong to where it moved
+      if (this.__openpolsia && __isFrozen(this.__openpolsia)) return { ok: true, paused: "frozen", logs: __takeLogs() };
       if (__sizeOf(this.ctx) > LIMIT) return { ok: true, paused: "full", logs: __takeLogs() };
       if (typeof this.alarm !== "function") return { ok: true, none: true, logs: __takeLogs() };
       try {
@@ -1043,6 +1226,26 @@ function __wrapObject(Base, cls) {
         try { __push("exception", "alarm: " + text.slice(0, 4000)); } catch (x) {}
         return { ok: false, error: __wf(text).slice(0, 3000), logs: __takeLogs() };
       }
+    }
+    // WebSocket handlers (Hibernation API): a frozen object takes nothing,
+    // so a socket opened before a move can't write during or after it
+    async webSocketMessage(ws, message) {
+      const self = this.__openpolsia;
+      if (self && __isFrozen(self)) {
+        try { ws.close(1012, "This app is being upgraded"); } catch (e) {}
+        return;
+      }
+      if (typeof super.webSocketMessage === "function") return super.webSocketMessage(ws, message);
+    }
+    async webSocketClose(ws, code, reason, wasClean) {
+      const self = this.__openpolsia;
+      if (self && __isFrozen(self)) return;
+      if (typeof super.webSocketClose === "function") return super.webSocketClose(ws, code, reason, wasClean);
+    }
+    async webSocketError(ws, error) {
+      const self = this.__openpolsia;
+      if (self && __isFrozen(self)) return;
+      if (typeof super.webSocketError === "function") return super.webSocketError(ws, error);
     }
   };
 }

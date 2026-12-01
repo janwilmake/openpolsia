@@ -19,9 +19,14 @@ holding one facet of a class loaded with the Worker Loader) and
 | WebSocket in the facet, `server.accept()` (no hibernation), upgrade passed through the parent's `fetch` | Works (messages echoed, state kept) |
 | WebSocket Hibernation API in the facet (`ctx.acceptWebSocket`, `webSocketMessage`) through the parent | Works, also for a message sent after 15 s idle; `getWebSockets()` counts them |
 | (`AlarmInvocationInfo` can't be stored or sent as it is) | Copy `retryCount`/`isRetry` into a plain object |
+| `ctx.facets.abort(name)` while a client holds a WebSocket the facet accepted with the Hibernation API (`ws-abort.mjs`, run twice) | **Closes it**: the client gets an error and close code 1006 right away (the second run saw the close even before the abort's HTTP answer came back); a message sent afterwards reaches nothing; `getWebSockets()` in the restarted facet is 0 |
 | `ctx.facets.delete(name)`, then the same facet name opened again (same request, and a later one) | **Wiped**: no tables, no keys (only what the new instance's constructor wrote), database 12 KB instead of 16 KB; writing again works. Checked a second time on 2026-12-01 (route `/wipe`, `/count-later`) |
 
 What this means for the runtime:
+- A database move aborts the old facet before it copies, which closes its
+  hibernated WebSockets; the "frozen" flag the move writes into the facet
+  first (app-runtime.ts) also refuses anything a socket or a call could
+  still bring in.
 - An AppHost can wipe its object with `facets.delete` (an app deleted and
   made again under the same name starts empty). If the delete throws, the
   AppHost keeps its old identity and refuses the new one.

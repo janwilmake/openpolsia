@@ -44,12 +44,23 @@ export class App extends DurableObject {
       sql.exec("CREATE TABLE IF NOT EXISTS a_items (id INTEGER PRIMARY KEY, list INTEGER NOT NULL REFERENCES z_lists(id))");
       sql.exec("INSERT INTO z_lists VALUES (1, 'x'), (2, 'y')");
       sql.exec("INSERT INTO a_items VALUES (1, 2), (2, 1)");
+      sql.exec("CREATE TABLE IF NOT EXISTS nums (x)");
+      sql.exec("INSERT INTO nums VALUES (9e999), (-0.0), (1.0), (1), (9007199254740993)");
       await this.ctx.storage.put({ typed: new Uint16Array([1, 65535]), map: new Map([["k", new Set([1])]]), re: /a+/g, big: 5n, neg: -0 });
       return new Response("seeded");
     }
+    // Ways around the write guard an app could try (they must fail when full)
+    if (new URL(request.url).pathname === "/proto-write") {
+      const proto = Object.getPrototypeOf(sql);
+      proto.exec.call(sql, "INSERT INTO items (body) VALUES ('proto')");
+      return new Response("wrote");
+    }
+    if (new URL(request.url).pathname === "/multi") { sql.exec("SELECT 1; INSERT INTO items (body) VALUES ('multi')"); return new Response("wrote"); }
+    if (new URL(request.url).pathname === "/txn") { await this.ctx.storage.transaction(async (txn) => { await txn.put("t", 1); }); return new Response("wrote"); }
+    if (new URL(request.url).pathname === "/pragma") { sql.exec("PRAGMA user_version = 3"); return new Response("wrote"); }
     if (new URL(request.url).pathname === "/types") {
       const t = await this.ctx.storage.get("typed"), m = await this.ctx.storage.get("map"), re = await this.ctx.storage.get("re");
-      return Response.json({ typed: t instanceof Uint16Array && t[1] === 65535, map: m instanceof Map && m.get("k") instanceof Set, re: re instanceof RegExp && re.flags === "g", big: (await this.ctx.storage.get("big")) === 5n, neg: Object.is(await this.ctx.storage.get("neg"), -0), rowids: sql.exec("SELECT rowid AS r FROM tags ORDER BY rowid").toArray().map((r) => r.r) });
+      return Response.json({ typed: t instanceof Uint16Array && t[1] === 65535, map: m instanceof Map && m.get("k") instanceof Set, re: re instanceof RegExp && re.flags === "g", big: (await this.ctx.storage.get("big")) === 5n, neg: Object.is(await this.ctx.storage.get("neg"), -0), rowids: sql.exec("SELECT rowid AS r FROM tags ORDER BY rowid").toArray().map((r) => r.r), nums: sql.exec("SELECT quote(x) AS q FROM nums ORDER BY rowid").toArray().map((r) => r.q) });
     }
     const last = await this.ctx.storage.get("last");
     return Response.json({ n: sql.exec("SELECT COUNT(*) AS n FROM items").one().n, last: last ? last.n : null, date: last ? last.at instanceof Date : null });
@@ -139,8 +150,8 @@ export class EdgeDevDO extends DurableObject<Env> {
   appHostSpec(app: string, env: AppEnv, cls: string, name: string, incarnation: string) {
     return this.apps.hostSpec(app, env, cls, name, incarnation);
   }
-  appObjectRegister(app: string, env: AppEnv, cls: string, name: string, incarnation: string) {
-    return this.apps.registerObject(app, env, cls, name, incarnation);
+  appObjectRegister(app: string, env: AppEnv, cls: string, name: string, incarnation: string, internal?: boolean) {
+    return this.apps.registerObject(app, env, cls, name, incarnation, internal);
   }
   appObjectSize(app: string, env: AppEnv, cls: string, name: string, bytes: number) {
     this.apps.noteObjectSize(app, env, cls, name, bytes);
@@ -203,6 +214,8 @@ export class EdgeDevDO extends DurableObject<Env> {
       for (let i = 0; i < 3; i++) seeded.push(await (await apps.legacyFetch(a, "production", v, new Request("https://legacy/add", { method: "POST" }))).text());
       seeded.push(await (await apps.legacyFetch(a, "production", v, new Request("https://legacy/seed"))).text());
       const moved = await this.apps.moveLater("legacy", "production", true);
+      // The retired old facet is frozen: a request to it is refused
+      const retired = (await apps.legacyFetch(apps.app("legacy"), "production", v, new Request("https://legacy/", { method: "POST" }))).status;
       const q = await this.apps.queryDb({ name: "legacy", env: "production", sql: "SELECT COUNT(*) AS n FROM items" });
       const after = await (await this.apps.serve("legacy", "production", new Request("https://legacy/kv"))).response.text();
       const types = await (await this.apps.serve("legacy", "production", new Request("https://legacy/types"))).response.text();
@@ -214,10 +227,13 @@ export class EdgeDevDO extends DurableObject<Env> {
       // The write guard in the facet: the company "full", a write refused, a read fine
       this.apps.noteObjectSize("legacy", "production", "App", "main", 60 * 1024 ** 3);
       const fullWrite = (await this.apps.serve("legacy", "production", new Request("https://legacy/", { method: "POST" }))).response.status;
+      const sneaky: Record<string, number> = {};
+      for (const p of ["/proto-write", "/multi", "/txn", "/pragma"]) sneaky[p] = (await this.apps.serve("legacy", "production", new Request("https://legacy" + p))).response.status;
       const fullRead = (await this.apps.serve("legacy", "production", new Request("https://legacy/types"))).response.status;
       this.apps.noteObjectSize("legacy", "production", "App", "main", 16384);
       const okWrite = (await this.apps.serve("legacy", "production", new Request("https://legacy/", { method: "POST" }))).response.status;
-      return Response.json({ deployed: dep.error || "ok", seeded, moved, rows: q.rows, after, types, back, typesBack, again, fullWrite, fullRead, okWrite, log: this.apps.moveLog(4) });
+      const okProto = (await this.apps.serve("legacy", "production", new Request("https://legacy/proto-write"))).response.status;
+      return Response.json({ deployed: dep.error || "ok", seeded, moved, retired, rows: q.rows, after, types, back, typesBack, again, fullWrite, sneaky, fullRead, okWrite, okProto, log: this.apps.moveLog(4) });
     }
     if (url.pathname === "/reports") {
       this.apps.flushLogs();

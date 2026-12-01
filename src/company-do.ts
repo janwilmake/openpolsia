@@ -232,10 +232,10 @@ export class CompanyDO extends DurableObject<Env> {
   }
 
   /** An object is used for the first time (the limits count it). */
-  async appObjectRegister(app: string, env: AppEnv, cls: string, name: string, incarnation: string): Promise<{ ok: true } | { error: string }> {
+  async appObjectRegister(app: string, env: AppEnv, cls: string, name: string, incarnation: string, internal?: boolean): Promise<{ ok: true } | { error: string }> {
     if (!this.hasApps()) return { error: "This company has no apps." };
     await this.ensureInit();
-    return this.apps.registerObject(String(app), this.envOf(env), String(cls), String(name), String(incarnation));
+    return this.apps.registerObject(String(app), this.envOf(env), String(cls), String(name), String(incarnation), internal === true);
   }
 
   /** An object's database size. */
