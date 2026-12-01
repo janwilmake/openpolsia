@@ -62,6 +62,10 @@ export interface AppTarget {
   token?: string;
   /** How the host was resolved ("custom-domain" previews need no token) */
   via: "subdomain" | "app-host" | "custom-domain";
+  /** An openpolsia.com address whose app environment has an active own
+   *  domain: visitors are sent there (app-address.ts; a preview only with
+   *  its token) */
+  ownHost?: string;
 }
 
 // ---------- Runtime types not yet in @cloudflare/workers-types ----------

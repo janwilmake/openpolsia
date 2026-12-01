@@ -13,6 +13,8 @@ import { buildGuide, detectProvider, guideText, PROVIDERS, TABLE_STEP, type Prov
 import { findZone } from "../src/domain-dns";
 import { isReservedSlug } from "../src/slugs";
 import { connectDomain } from "../src/domains";
+import { parseAppHost, resolveAppHost } from "../src/apps";
+import { activeOwnDomains } from "../src/app-address";
 import { cleanCfMessage, cleanupOAuthStates, isLockedError, isLockedRecord, zoneIsProof } from "../src/domain-cloudflare";
 
 let failures = 0;
@@ -1150,6 +1152,30 @@ async function main() {
   r = await call("GET", `/api/domains/cloudflare/callback?code=bad-code&state=${s5}`);
   ok((r.headers.get("location") || "").includes("domain_cf=token_failed"), "bad code: token_failed");
 
+
+  console.log("\n# the openpolsia.com address of an app with an active own domain");
+  sqlite.exec(`DELETE FROM custom_domain WHERE company_id = 'c2'`);
+  const ownRow = (hostname: string, appEnv: string, status: string) =>
+    sqlite
+      .prepare(`INSERT INTO custom_domain (hostname, company_id, app_name, env, token, verified_at, cf_id, status, ssl_status, created_at, updated_at) VALUES (?, 'c2', 'site', ?, 'tok', ?, ?, ?, ?, ?, ?)`)
+      .run(hostname, appEnv, now(), "cf-" + hostname, status, status === "active" ? "active" : "pending_validation", now(), now());
+  ownRow("www.otherco.example", "production", "pending");
+  const liveHost = parseAppHost("site--otherco.openpolsia.com")!;
+  let t = await resolveAppHost(new Request("https://site--otherco.openpolsia.com/menu?x=1"), env, liveHost);
+  ok(t instanceof Response && t.headers.get("location") === "https://otherco.openpolsia.com/menu?x=1", "pending: site--<slug> goes to the subdomain as before");
+  ok(Object.keys(await activeOwnDomains(env.DB, "c2")).length === 0, "pending: no active own domain");
+  sqlite.exec(`UPDATE custom_domain SET status = 'active', ssl_status = 'active' WHERE hostname = 'www.otherco.example'`);
+  t = await resolveAppHost(new Request("https://site--otherco.openpolsia.com/menu?x=1"), env, liveHost);
+  ok(!(t instanceof Response) && t.ownHost === "www.otherco.example" && t.env === "production", "active: the target says where visitors go (the edge redirects, kept with the host)");
+  ownRow("preview.otherco.example", "preview", "active");
+  t = await resolveAppHost(new Request("https://site--preview-abcdefgh12--otherco.openpolsia.com/"), env, parseAppHost("site--preview-abcdefgh12--otherco.openpolsia.com")!);
+  ok(!(t instanceof Response) && t.ownHost === "preview.otherco.example" && t.token === "abcdefgh12", "the secret preview link: the preview domain, after the edge checks the token");
+  // The setup itself works on openpolsia.com as before (status, steps, the domain page)
+  sessionUser = { id: "u2", email: "other@example.org" };
+  const ownStatus = await call("GET", "/api/company/c2/domains/site/production/status");
+  ok(ownStatus.status === 200 && ownStatus.data?.domain?.hostname === "www.otherco.example" && ownStatus.data.domain.live === true, "the domain's status route still answers");
+  sessionUser = { id: "u1", email: "founder@example.org" };
+  sqlite.exec(`DELETE FROM custom_domain WHERE company_id = 'c2'`);
   console.log(failures ? `\n${failures} FAILED` : "\nall passed");
   process.exit(failures ? 1 : 0);
 }

@@ -109,6 +109,7 @@ import {
   MAIN_OBJECT
 } from "./app-serve";
 import { hostStub, withSpec } from "./app-host";
+import { ownDomainRedirect, sentToOwnDomain } from "./app-address";
 import { budgetReachedPage, EDGE_CPU_MS, CPU_CHARGE_MAX_MS } from "./usage";
 import { imageBytes } from "./images";
 import { hitFrom, visitorHash } from "./analytics";
@@ -476,6 +477,9 @@ export class AppEdge {
 
   /** A visit to a company app (worker.ts, after the host was resolved). */
   async serve(request: Request, env: Env, ctx: ExecutionContext, target: AppTarget): Promise<Response> {
+    // An openpolsia.com address whose live app has an active own domain:
+    // that domain is its only address (app-address.ts)
+    if (target.ownHost && target.env === "production" && sentToOwnDomain(request)) return ownDomainRedirect(request, target.ownHost, "production");
     const control = this.control(env, target.companyId);
     let rec: AppRecord;
     try {
@@ -487,6 +491,10 @@ export class AppEdge {
     const url = new URL(request.url);
     const gate = visitGate(rec, { url, method: request.method, via: target.via, token: target.token });
     if ("response" in gate) return gate.response;
+    // The secret preview link of an app with an active preview domain: one
+    // preview address, so it goes there (after the token was checked, so a
+    // wrong token still looks like no app at all)
+    if (target.ownHost && sentToOwnDomain(request)) return ownDomainRedirect(request, target.ownHost, target.env);
     // A class App whose database is still in the company DO (moved on its
     // next request there, app-db-move.ts) is served by the company DO
     if (rec.version?.database && rec.version.home !== "host") return forwardToApp(request, env, target);

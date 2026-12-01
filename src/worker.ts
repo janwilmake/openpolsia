@@ -29,6 +29,7 @@ import {
 } from "./domains";
 import { parseAppHost, resolveAppHost, MAIN_APP, type AppTarget } from "./apps";
 import { appEdge } from "./app-edge";
+import { activeOwnDomains } from "./app-address";
 import { handleDomainRoutes, domainPage } from "./domain-routes";
 import { isReservedSlug } from "./slugs";
 import { checkPendingDomains, aliasRedirect, storedDomainSummaries } from "./domain-setup";
@@ -84,7 +85,7 @@ export type { Env } from "./types";
 async function dashboardDomains(env: Env, companyId: string, userEmail: string | null | undefined) {
   const customDomains = await storedDomainSummaries(env.DB, companyId).catch(() => []);
   // The Payments section (payments-panel.ts), when payments are set up here
-  const payments = env.STRIPE_TEST_SECRET_KEY ? await paymentsSummary(env, companyId).catch(() => null) : null;
+  const payments = env.STRIPE_TEST_SECRET_KEY ? await paymentsSummary(env, companyId, { fromStripe: true }).catch(() => null) : null;
   return { customDomains, domainCloudflare: cloudflareConnectAvailable(env, userEmail), payments };
 }
 
@@ -119,6 +120,8 @@ function isCrossSiteWrite(request: Request, url: URL): boolean {
  * - <slug>.openpolsia.com: the main app (the website), live
  * - <app>--<slug>.openpolsia.com, <app>--preview-<token>--<slug>...: see apps.ts
  * - a custom domain: the app and environment it was connected for
+ * An openpolsia.com address whose app environment has an active own domain
+ * carries it (ownHost): the edge sends visitors there (app-address.ts).
  * (<slug>-repos.openpolsia.com, the repos host, is handled before this:
  * see repos-host.ts)
  */
@@ -134,7 +137,9 @@ async function resolveCompanyHost(request: Request, env: Env, hostname: string):
       .bind(subdomainMatch[1])
       .first<{ id: string; slug: string }>();
     if (!company) return new Response("Company not found", { status: 404 });
-    return { companyId: company.id, slug: company.slug, app: MAIN_APP, env: "production", via: "subdomain" };
+    // The website on an active own domain: its only address (AppEdge.serve redirects)
+    const ownHost = (await activeOwnDomains(env.DB, company.id))[MAIN_APP]?.production;
+    return { companyId: company.id, slug: company.slug, app: MAIN_APP, env: "production", via: "subdomain", ...(ownHost ? { ownHost } : {}) };
   }
 
   // Custom domains (Cloudflare for SaaS, see domains.ts): any other hostname

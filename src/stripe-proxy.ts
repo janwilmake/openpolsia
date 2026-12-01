@@ -96,7 +96,8 @@ export interface HeldRequest {
 // With live payments on, live calls that move money or change what
 // customers pay need the founder's approval (a card; stripe-tools.ts):
 // - the AI's live key: every write except FREE_AI_LIVE_WRITES (deny by
-//   default);
+//   default), and of those a Checkout Session or payment link only without
+//   a giveaway (aiSignupParams);
 // - an app's production key: the money-moving set APP_GATED;
 // - both: creating or changing a customer with a balance, coupon,
 //   promotion code, discount, default payment method or cash balance.
@@ -109,6 +110,9 @@ const FREE_AI_LIVE_WRITES: [string, RegExp][] = [
   ["POST", /^\/v1\/customers\/[^/]+$/],
   ["POST", /^\/v1\/checkout\/sessions$/],
   ["POST", /^\/v1\/checkout\/sessions\/[^/]+\/expire$/],
+  // A new payment link is a checkout page at a price already made (changing
+  // or turning off one stays gated); its giveaways wait (aiSignupParams)
+  ["POST", /^\/v1\/payment_links$/],
   ["POST", /^\/v1\/billing_portal\/sessions$/],
   ["POST", /^\/v1\/setup_intents$/],
   ["POST", /^\/v1\/tax\/calculations$/]
@@ -254,15 +258,20 @@ export function appSignupReasons(lists: URLSearchParams[], now = Date.now()): st
   return [...out];
 }
 
-/** The AI's live key: a Checkout Session or payment link with a discount,
- *  a trial or a billing anchor waits for the founder (its checkouts are
- *  rare and founder-level; everything else it does live waits anyway). */
-function aiSignupParams(lists: URLSearchParams[]): boolean {
-  return anyParam(
-    lists,
-    (p, v) =>
-      p.some((x) => ["discounts", "coupon", "promotion_code", "trial_period_days", "trial_end"].includes(x) || x.startsWith("billing_cycle_anchor")) ||
-      (p[p.length - 1] === "proration_behavior" && v.trim().toLowerCase() === "none")
+/** The AI's live key: a Checkout Session, payment link or subscription
+ *  that gives something away waits for the founder: a discount, coupon or
+ *  promotion code (also letting customers enter codes), or what waits for
+ *  apps too (appSignupReasons: a trial over MAX_APP_TRIAL_DAYS, a price's
+ *  own trial, a free schedule phase, a billing anchor without proration).
+ *  A plain checkout or payment link at an existing price goes through. */
+function aiSignupParams(lists: URLSearchParams[], now = Date.now()): boolean {
+  return (
+    anyParam(
+      lists,
+      (p, v) =>
+        p.some((x) => ["discounts", "coupon", "promotion_code"].includes(x)) ||
+        (p[p.length - 1] === "allow_promotion_codes" && v.trim().toLowerCase() !== "false")
+    ) || appSignupReasons(lists, now).length > 0
   );
 }
 
@@ -290,7 +299,7 @@ export function liveApprovalReasons(holder: string, method: string, path: string
     if (gated) out.add(gated[2]);
     return [...out].sort();
   }
-  if (signup && aiSignupParams(params)) out.add("a discount, trial or billing anchor");
+  if (signup && aiSignupParams(params, now)) out.add("a discount, promotion code, long trial or free first period");
   if (!FREE_AI_LIVE_WRITES.some(([fm, re]) => fm === m && re.test(path))) out.add("a live change");
   return [...out].sort();
 }

@@ -47,6 +47,8 @@ import {
   createDeliveries,
   ensureTestAccount,
   setAccountRetryMs,
+  forgetChargeReads,
+  connectWebhookHealth,
   checkConnectWebhooks,
   WEBHOOK_CHECK_EVERY_MS
 } from "../src/stripe-connect";
@@ -58,6 +60,7 @@ import { liveApprovalNeeded, liveApprovalReasons, approvalKind, appSignupReasons
 import { paymentsSummary, refreshStaleAccounts, revokeAppRules, allowAppKind, refuseAppKind, allowRefusedAppKind } from "../src/stripe-connect";
 import { askApproval } from "../src/stripe-tools";
 import { paymentsHTML } from "../src/pages/payments-panel";
+import { webhookWarningsHTML } from "../src/pages/admin-metrics";
 
 let passed = 0;
 let failed = 0;
@@ -99,11 +102,12 @@ d1db.exec(`
   CREATE TABLE "user" (id TEXT PRIMARY KEY, email TEXT, name TEXT);
   INSERT INTO "user" (id, email, name) VALUES ('u1', 'founder@acme.example', 'Ada Founder');
   CREATE TABLE daily_cap (day TEXT NOT NULL, kind TEXT NOT NULL, n INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (day, kind));
-  CREATE TABLE custom_domain (hostname TEXT PRIMARY KEY, company_id TEXT NOT NULL, app_name TEXT, env TEXT NOT NULL DEFAULT 'production', status TEXT, ssl_status TEXT, active_at TEXT);
+  CREATE TABLE custom_domain (hostname TEXT PRIMARY KEY, company_id TEXT NOT NULL, app_name TEXT, env TEXT NOT NULL DEFAULT 'production', status TEXT, ssl_status TEXT, active_at TEXT, verified_at TEXT, cf_id TEXT, created_at TEXT);
 `);
 d1db.exec(readFileSync(join(ROOT, "migrations/0027_stripe_connect.sql"), "utf8"));
 d1db.exec(readFileSync(join(ROOT, "migrations/0028_stripe_revenue.sql"), "utf8"));
 d1db.exec(readFileSync(join(ROOT, "migrations/0029_stripe_app_rules.sql"), "utf8"));
+d1db.exec(readFileSync(join(ROOT, "migrations/0030_stripe_webhook_problem.sql"), "utf8"));
 d1db.prepare("INSERT INTO company (id, user_id, name, slug, created_at) VALUES ('c1', 'u1', 'Acme Shop', 'acme', '2026-01-01')").run();
 d1db.prepare("INSERT INTO company (id, user_id, name, slug, created_at) VALUES ('c2', 'u2', 'Beta Co', 'beta', '2026-01-01')").run();
 const DB = fakeD1(d1db);
@@ -131,6 +135,10 @@ const uploads: { purpose: string; account: string | null; auth: string | null; n
 let hideAccountsOnce = false;
 /** The next account creation answers 409 (the same creation still running) */
 let conflictOnce = false;
+/** Making a webhook endpoint answers Stripe's limit error while set */
+let endpointLimitReached = false;
+/** Charges on connected accounts the charge list gives too (after ch_latest) */
+const listedCharges: { account: string; mode: string; charge: any }[] = [];
 let nAcct = 0;
 let nEp = 0;
 const PLATFORM_SECRETS: Record<string, string> = { sk_test_platform: "test", sk_live_platform: "live" };
@@ -200,6 +208,9 @@ function fakeStripe(c: StripeCall): Response {
   }
   if (c.method === "POST" && c.path === "/v1/account_links") return Response.json({ object: "account_link", url: `https://connect.stripe.com/setup/e/${c.body.get("account")}/x` });
   if (c.path === "/v1/webhook_endpoints") {
+    if (c.method === "POST" && endpointLimitReached) {
+      return Response.json({ error: { type: "invalid_request_error", message: `You have reached the maximum of 16 ${mode} webhook endpoints.` } }, { status: 400 });
+    }
     if (c.method === "GET") return Response.json({ object: "list", data: endpoints.filter((e) => e.mode === mode).map((e) => ({ id: e.id, url: e.url, metadata: e.metadata })) });
     const ep = { id: `we_${++nEp}`, url: c.body.get("url")!, mode, secret: `whsec_platform${mode}${nEp}`, params: c.body, metadata: { openpolsia: c.body.get("metadata[openpolsia]") || undefined } };
     endpoints.push(ep);
@@ -225,7 +236,8 @@ function fakeStripe(c: StripeCall): Response {
   // Lists the synthetic test events start from
   if (c.method === "GET" && c.path === "/v1/checkout/sessions") return Response.json({ object: "list", data: checkoutSessions.filter((x) => x.account === c.headers["stripe-account"]).slice(-1).map((x) => x.session) });
   if (c.method === "GET" && c.path === "/v1/charges") {
-    return Response.json({ object: "list", data: [{ id: "ch_latest", object: "charge", amount: 2500, amount_captured: 2500, amount_refunded: 0, refunded: false, currency: "eur", metadata: {} }] });
+    const mine = listedCharges.filter((x) => x.account === c.headers["stripe-account"] && x.mode === mode).map((x) => x.charge);
+    return Response.json({ object: "list", data: [{ id: "ch_latest", object: "charge", amount: 2500, amount_captured: 2500, amount_refunded: 0, refunded: false, currency: "eur", metadata: {} }, ...mine] });
   }
   if (c.method === "GET" && c.path === "/v1/invoices") return Response.json({ object: "list", data: [] });
   if (c.method === "POST" && c.path === "/v1/checkout/sessions") {
@@ -1445,11 +1457,12 @@ await test("stripeBranding: test mode changes at once; live waits for the founde
 await test("which live requests need approval: the AI's live key (all writes but a few creations) and apps' live keys (the money-moving set, customer money params)", () => {
   const ai = (m: string, p: string, body = "") => liveApprovalNeeded("ai_live", m, p, [new URLSearchParams(body)]);
   const app = (m: string, p: string, body = "") => liveApprovalNeeded("app:shop:production", m, p, [new URLSearchParams(body)]);
-  for (const [m, p] of [["GET", "/v1/charges"], ["POST", "/v1/products"], ["POST", "/v1/prices"], ["POST", "/v1/customers"], ["POST", "/v1/checkout/sessions"], ["POST", "/v1/setup_intents"]]) {
+  for (const [m, p] of [["GET", "/v1/charges"], ["GET", "/v1/checkout/sessions"], ["POST", "/v1/products"], ["POST", "/v1/prices"], ["POST", "/v1/customers"], ["POST", "/v1/checkout/sessions"], ["POST", "/v1/payment_links"], ["POST", "/v1/setup_intents"]]) {
     assert.equal(ai(m, p), false, `AI free: ${m} ${p}`);
     assert.equal(app(m, p), false, `app free: ${m} ${p}`);
   }
-  for (const [m, p] of [["POST", "/v1/refunds"], ["POST", "/v1/prices/price_1"], ["POST", "/v1/payment_links"], ["POST", "/v1/payment_intents"], ["POST", "/v1/subscriptions"]]) {
+  // Changing or turning off a payment link still waits (it's not making one)
+  for (const [m, p] of [["POST", "/v1/refunds"], ["POST", "/v1/prices/price_1"], ["POST", "/v1/payment_links/plink_1"], ["POST", "/v1/payment_intents"], ["POST", "/v1/subscriptions"]]) {
     assert.equal(ai(m, p), true, `AI gated: ${m} ${p}`);
   }
   // Apps take payments themselves; the money-moving set waits for the founder
@@ -2026,12 +2039,64 @@ await test("sign-ups: apps give existing discounts and trials up to 30 days free
   // Coupons and promotion codes themselves are made only through the approval
   assert.equal(liveApprovalNeeded("app:shop:production", "POST", "/v1/coupons", [new URLSearchParams("percent_off=100&duration=forever")]), true);
   assert.equal(liveApprovalNeeded("app:shop:production", "POST", "/v1/promotion_codes", [new URLSearchParams("coupon=LAUNCH")]), true);
-  // The AI's live checkouts and payment links with any discount, trial or anchor wait
+  // The AI's live checkouts and payment links: free without a giveaway (a
+  // founder needed a card for a plain $1 payment link before); a discount,
+  // coupon, promotion code, long trial or free first period waits
   assert.equal(ai("/v1/checkout/sessions", cs), false, "a plain checkout is free for the AI");
-  for (const extra of ["discounts[0][coupon]=LAUNCH", "subscription_data[trial_period_days]=7", `subscription_data[trial_end]=${inDays(3)}`, "subscription_data[billing_cycle_anchor]=1", "subscription_data[proration_behavior]=none", "[discounts][0][promotion_code]=promo_1"]) {
-    assert.equal(ai("/v1/checkout/sessions", `${cs}&${extra}`), true, extra);
+  assert.equal(ai("/v1/payment_links", pl), false, "a plain payment link is free for the AI");
+  for (const p of ["/v1/checkout/sessions", "/v1/payment_links"]) {
+    const base = p === "/v1/payment_links" ? pl : cs;
+    for (const extra of [
+      "subscription_data[trial_period_days]=7",
+      `subscription_data[trial_end]=${inDays(3)}`,
+      "subscription_data[billing_cycle_anchor]=1",
+      "allow_promotion_codes=false",
+      "after_completion[type]=redirect&after_completion[redirect][url]=https%3A%2F%2Fx"
+    ]) {
+      assert.equal(ai(p, `${base}&${extra}`), false, `AI free: ${p} ${extra}`);
+    }
+    for (const extra of [
+      "discounts[0][coupon]=LAUNCH",
+      "[discounts][0][promotion_code]=promo_1",
+      "allow_promotion_codes=true",
+      "subscription_data[trial_period_days]=31",
+      `subscription_data[trial_end]=${inDays(45)}`,
+      `subscription_data[billing_cycle_anchor]=${inDays(25)}&subscription_data[proration_behavior]=none`,
+      "subscription_data[trial_from_plan]=true"
+    ]) {
+      assert.equal(ai(p, `${base}&${extra}`), true, `AI gated: ${p} ${extra}`);
+    }
   }
-  assert.equal(ai("/v1/payment_links", pl), true, "payment links always wait for the AI");
+  assert.deepEqual(liveApprovalReasons("ai_live", "POST", "/v1/payment_links", [new URLSearchParams(`${pl}&allow_promotion_codes=true`)]), ["a discount, promotion code, long trial or free first period"]);
+  // Changing a payment link (prices, trial, discounts, turning it off) still waits
+  assert.equal(ai("/v1/payment_links/plink_1", "active=false"), true);
+});
+
+await test("the AI's live key makes a payment link without a card; one with a promotion code becomes a card", async () => {
+  env.STRIPE_CONNECT_LIVE = "true";
+  try {
+    const key = (await c1.apps.stripe.aiLiveKey(true))!;
+    const cardsBefore = cardsOf(STRIPE_LIVE_REQUEST_ACTION).length;
+    const send = (body: string) =>
+      handleStripeApi(
+        new Request(`https://${STRIPE_API_HOST}/v1/payment_links`, { method: "POST", headers: { authorization: `Bearer ${key}`, "content-type": "application/x-www-form-urlencoded" }, body }),
+        env,
+        { via: "ai", companyId: "c1", approve: (held, holder) => askApproval({ sql: c1.sql, env, companyId: "c1", slug: "acme" }, held, holder) }
+      );
+    const n = calls.length;
+    const plain = await send("line_items[0][price]=price_1&line_items[0][quantity]=1");
+    assert.equal(plain.status, 200, "sent to Stripe at once");
+    assert.equal(calls.length, n + 1);
+    assert.equal(lastCall().path, "/v1/payment_links");
+    assert.equal(cardsOf(STRIPE_LIVE_REQUEST_ACTION).length, cardsBefore, "no card for the founder");
+    const promo = await send("line_items[0][price]=price_1&line_items[0][quantity]=1&allow_promotion_codes=true");
+    assert.equal(promo.status, 403);
+    assert.equal(((await promo.json()) as any).error.code, "approval_required");
+    assert.equal(calls.length, n + 1, "not sent");
+    assert.equal(cardsOf(STRIPE_LIVE_REQUEST_ACTION).length, cardsBefore + 1);
+  } finally {
+    env.STRIPE_CONNECT_LIVE = undefined;
+  }
 });
 
 await test("live refund limits per currency, checked before a card is made", async () => {
@@ -2182,6 +2247,108 @@ await test("a payment key rotated at the edge: the next record has a new sandbox
     c1.apps.flushLogs();
   } finally {
     edgeLoader.cleanup();
+  }
+});
+
+await test("payments without webhook events: stripeStatus reads the latest charges from Stripe (a $1 live payment with its $0.20 fee), the Payments panel too when a mode has no endpoint", async () => {
+  env.STRIPE_CONNECT_LIVE = "true";
+  try {
+    const live = await DB.prepare("SELECT account_id FROM stripe_account WHERE company_id = 'c1' AND mode = 'live'").first<{ account_id: string }>();
+    assert.ok(live, "c1 has a live account");
+    d1db.prepare("DELETE FROM stripe_charge WHERE company_id = 'c1' AND mode = 'live'").run();
+    // The founder paid $1 through a live payment link; no event came (no endpoint)
+    listedCharges.push({
+      account: live!.account_id,
+      mode: "live",
+      charge: { id: "ch_live_dollar", object: "charge", amount: 100, amount_captured: 100, amount_refunded: 0, captured: true, paid: true, status: "succeeded", livemode: true, currency: "usd", application_fee_amount: 20, description: "Payment link", created: Math.floor(Date.now() / 1000) }
+    });
+    // A failed attempt and a test charge on the live list never count
+    listedCharges.push({ account: live!.account_id, mode: "live", charge: { id: "ch_live_failed", object: "charge", amount: 100, amount_captured: 0, paid: false, status: "failed", livemode: true, currency: "usd" } });
+    forgetChargeReads();
+    const s = await run(tools().stripeStatus);
+    const dollar = s.recentPayments.find((p: any) => p.mode === "live");
+    assert.ok(dollar, JSON.stringify(s.recentPayments));
+    assert.equal(dollar.amount, 100);
+    assert.equal(dollar.currency, "usd");
+    assert.deepEqual(s.revenue.live, [{ currency: "usd", payments: 1, gross: 100, refunds: 0, disputes: 0, fee: 20, feeEstimated: false, net: 80 }]);
+    assert.match(s.paymentsCheckedAtStripe, /live/);
+    assert.ok(calls.some((x) => x.method === "GET" && x.path === "/v1/charges" && x.headers["stripe-account"] === live!.account_id));
+    // Asked again right away: not read again (at most every 15 seconds)
+    const n = calls.length;
+    await run(tools().stripeStatus);
+    assert.equal(calls.filter((x, i) => i >= n && x.path === "/v1/charges").length, 0);
+    // The prompt teaches the AI to look before saying it can't see a payment
+    const prompt = paymentsPromptSection(env, true);
+    assert.match(prompt, /Did a payment come in\?/);
+    assert.match(prompt, /\/v1\/charges\?limit=10/);
+    assert.match(prompt, /\/v1\/checkout\/sessions\?status=complete/);
+    // stripeEvents with no events says where payments are
+    d1db.prepare("DELETE FROM stripe_event WHERE company_id = 'c2'").run();
+    const none = await stripeTools({ sql: c1.sql, env, companyId: "c2", slug: () => "beta", apps: c1.apps }).stripeEvents.execute!({}, { toolCallId: "t", messages: [] } as any) as any;
+    if (!none.events.length) assert.match(none.note, /stripeStatus/);
+
+    // The dashboard: only for a mode without its Connect webhook endpoint
+    d1db.prepare("DELETE FROM stripe_charge WHERE charge_id = 'ch_live_dollar'").run();
+    forgetChargeReads();
+    let m = calls.length;
+    let p = await paymentsSummary(env, "c1", { fromStripe: true });
+    assert.equal(calls.filter((x, i) => i >= m && x.path === "/v1/charges").length, 0, "endpoints exist: events bring payments");
+    assert.ok(!p.recent.some((r) => r.mode === "live"));
+    const saved = d1db.prepare("SELECT * FROM stripe_connect_webhook WHERE mode = 'live'").get() as any;
+    d1db.prepare("DELETE FROM stripe_connect_webhook WHERE mode = 'live'").run();
+    try {
+      m = calls.length;
+      p = await paymentsSummary(env, "c1", { fromStripe: true });
+      assert.ok(calls.slice(m).some((x) => x.path === "/v1/charges" && x.headers["stripe-account"] === live!.account_id), "read from Stripe");
+      assert.ok(p.recent.some((r) => r.mode === "live" && r.amount === 100), JSON.stringify(p.recent));
+      const html = paymentsHTML(p, "c1");
+      assert.match(html, /Recent payments/);
+      assert.match(html, /\$1\.00/);
+      // A later webhook event for the same charge changes nothing (amounts only go up)
+      p = await paymentsSummary(env, "c1");
+      assert.equal(p.revenue.live[0].gross, 100);
+    } finally {
+      if (saved) d1db.prepare("INSERT OR REPLACE INTO stripe_connect_webhook (mode, endpoint_id, secret_enc, url, checked_at, created_at) VALUES (?, ?, ?, ?, ?, ?)").run(saved.mode, saved.endpoint_id, saved.secret_enc, saved.url, saved.checked_at, saved.created_at);
+    }
+  } finally {
+    env.STRIPE_CONNECT_LIVE = undefined;
+    listedCharges.length = 0;
+  }
+});
+
+await test("a Connect webhook endpoint Stripe refuses to make: Stripe's words are logged and kept, /admin/metrics warns while accounts have no endpoint, and it clears once one is made", async () => {
+  env.STRIPE_CONNECT_LIVE = "true";
+  const saved = d1db.prepare("SELECT * FROM stripe_connect_webhook WHERE mode = 'live'").get() as any;
+  const errors: string[] = [];
+  const consoleError = console.error;
+  console.error = (...a: unknown[]) => void errors.push(a.map(String).join(" "));
+  try {
+    d1db.prepare("DELETE FROM stripe_connect_webhook WHERE mode = 'live'").run();
+    endpointLimitReached = true;
+    await assert.rejects(ensureConnectWebhook(env, "live"), /maximum of 16 live webhook endpoints/);
+    assert.ok(errors.some((l) => /stripe connect webhook \(live\): making the endpoint failed: Stripe answered 400: invalid_request_error: You have reached the maximum of 16 live webhook endpoints/.test(l)), errors.join("\n"));
+    const health = await connectWebhookHealth(env);
+    const liveHealth = health.find((h) => h.mode === "live")!;
+    assert.equal(liveHealth.state, "missing");
+    assert.ok(liveHealth.accounts >= 1);
+    assert.match(String(liveHealth.lastError?.message), /maximum of 16 live webhook endpoints/);
+    assert.equal(health.find((h) => h.mode === "test")!.state, "ok");
+    const warn = webhookWarningsHTML(health);
+    assert.match(warn, /No Stripe Connect webhook endpoint for live mode/);
+    assert.match(warn, /maximum of 16 live webhook endpoints/);
+    assert.ok(!/test mode/.test(warn));
+    // The cron tries again; once Stripe makes it, the warning goes
+    endpointLimitReached = false;
+    await checkConnectWebhooks(env);
+    const after = await connectWebhookHealth(env);
+    assert.equal(after.find((h) => h.mode === "live")!.state, "ok");
+    assert.equal(after.find((h) => h.mode === "live")!.lastError, null);
+    assert.equal(webhookWarningsHTML(after), "");
+  } finally {
+    console.error = consoleError;
+    endpointLimitReached = false;
+    env.STRIPE_CONNECT_LIVE = undefined;
+    if (saved) d1db.prepare("INSERT OR REPLACE INTO stripe_connect_webhook (mode, endpoint_id, secret_enc, url, checked_at, created_at) VALUES (?, ?, ?, ?, ?, ?)").run(saved.mode, saved.endpoint_id, saved.secret_enc, saved.url, saved.checked_at, saved.created_at);
   }
 });
 

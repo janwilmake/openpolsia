@@ -640,7 +640,7 @@ export async function checkDomainForAi(db: D1Database, companyId: string, app?: 
     provider: s.provider.name,
     stage: s.stage,
     status: s.live ? "live" : s.stageLabel,
-    summary: s.live ? `${s.hostname} is live.` : diagnosis.summary,
+    summary: s.live ? `${s.hostname} is live. It is now the only address: give https://${s.hostname} in every link; the openpolsia.com address redirects there.` : diagnosis.summary,
     diagnosis: s.live ? undefined : diagnosisText(diagnosis),
     bareDomain: s.bare.possible ? { hostname: s.bare.hostname, added: s.bare.added, live: s.bare.live, howTo: s.guide.apex?.text } : undefined,
     steps: s.live ? undefined : guideText(s.guide),
@@ -714,8 +714,8 @@ export async function maybeEmailLive(env: Env, row: DomainRow): Promise<void> {
       `https://${row.hostname}`,
       "",
       preview
-        ? "It always shows the latest preview version, before you put it live."
-        : "Share that address from now on. Your openpolsia.com address keeps working too.",
+        ? "It always shows the latest preview version, before you put it live. The secret preview link on openpolsia.com now opens this address too."
+        : "Share that address from now on. Your openpolsia.com address now sends visitors there, so old links keep working.",
       "",
       "OpenPolsia",
     ].join("\n")

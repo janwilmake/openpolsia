@@ -27,6 +27,15 @@ export const GROWTH_DESCRIPTION = `Bring this company customers: you are the emp
 5. On day ${FIRST_VERDICT_DAY} and every 4 weeks after (see the run context), add a "Verdict": keep going, adjust or pivot, with the numbers and an honest reason. A pivot keeps the sign-up list and the subdomain.
 Never invent numbers; with no traffic, say so. This weekly task runs while the company has an active trial or subscription; the founder can change, pause or delete it.`;
 
+/** The line a growth or weekly-update run gets with the website's address,
+ *  so every link it hands out (posts, emails, the update) is the one
+ *  visitors should use: the own domain once active (app-address.ts). */
+export function routineSiteLine(siteUrl: string, ownDomain: boolean): string {
+  return ownDomain
+    ? `The website's address is ${siteUrl} (the company's own domain). Use it in every link you write or propose; the openpolsia.com address only redirects there.`
+    : `The website's address is ${siteUrl}. Use it in every link you write or propose.`;
+}
+
 /** Routines that only run for trial and paid companies: for free
  *  companies the alarm moves them a week ahead, without an AI call. */
 export function trialOrPaidOnly(routine: string | null | undefined): boolean {

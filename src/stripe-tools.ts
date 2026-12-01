@@ -30,6 +30,7 @@ import {
   refreshAccount,
   isStale,
   paymentsSummary,
+  syncRecentCharges,
   listDeliveries,
   platformCall,
   platformUpload,
@@ -67,9 +68,10 @@ export function paymentsPromptSection(env: Env | undefined, available: boolean):
 - There: products, prices, customers, Checkout, payment links, payment and setup intents, subscriptions, invoices, coupons, promotion codes, refunds, the billing portal, events. Not: accounts, transfers, payouts, application fees, credit notes, webhook endpoints (use openpolsia.json). OpenPolsia keeps about 20% of each payment by itself: never set an application fee.
 - ${
     live
-      ? `Real payments: the founder verifies with Stripe once (setupPayments makes the card, about ${ONBOARDING_MINUTES} minutes). Then an app's live version takes real payments with a live key, and in justBash $STRIPE_LIVE_KEY is the live key. With your live key only reads and making products, prices, customers (without a balance, coupon, discount or default card), Checkout and billing portal sessions, setup intents and tax calculations go straight through; everything else waits for the founder's approval as a card. An app's live key waits for approval too for refunds, cancelling or capturing payments, voiding, paying or sending invoices, changing invoice lines, changing or cancelling subscriptions, coupons, promotion codes, customer balances and discounts, changing payment links, credits and discounts on invoices, trials longer than 30 days and a billing anchor without proration (a free first period); sign-ups with existing coupons or promotion codes and trials up to 30 days go straight through. The app gets a 403 "approval_required" saying what approving would allow; the founder approves such a kind of request once for the app (one card, however many customers ask, revocable in the Payments section), and nothing that was refused is sent later. Longer trials are approved by bucket (up to 60, 90, 180 or 365 days, or longer); trial_period_days and trial_end must be whole numbers (trial_end may be "now"). After a "no" that kind isn't asked about for 7 days; stripeStatus lists what is allowed and refused. Coupons and promotion codes without max_redemptions can be used on any number of sign-ups once approved. Your own live Checkout Sessions with a discount, trial or billing anchor wait too. Live refunds are at most ${LIVE_REFUND_CAP.count} a day per company and about €500 a day per currency, also when approved (a refund over that never becomes a card); the founder can refund more in their Stripe dashboard. The founder gets an email for every live refund and dispute. Send a request once and tell the founder what is waiting.`
+      ? `Real payments: the founder verifies with Stripe once (setupPayments makes the card, about ${ONBOARDING_MINUTES} minutes). Then an app's live version takes real payments with a live key, and in justBash $STRIPE_LIVE_KEY is the live key. With your live key, reads and making products, prices, payment links and Checkout Sessions go straight through (no card, no approval: create a payment link yourself when the founder wants one), as long as they give nothing away: no discount, coupon or promotion code (allow_promotion_codes too), no trial over 30 days, no price's own trial (trial_from_plan) and no billing anchor without proration. So do customers (without a balance, coupon, discount or default card), billing portal sessions, setup intents and tax calculations. Everything else, and those with a giveaway, waits for the founder's approval as a card. An app's live key waits for approval too for refunds, cancelling or capturing payments, voiding, paying or sending invoices, changing invoice lines, changing or cancelling subscriptions, coupons, promotion codes, customer balances and discounts, changing payment links, credits and discounts on invoices, trials longer than 30 days and a billing anchor without proration (a free first period); sign-ups with existing coupons or promotion codes and trials up to 30 days go straight through. The app gets a 403 "approval_required" saying what approving would allow; the founder approves such a kind of request once for the app (one card, however many customers ask, revocable in the Payments section), and nothing that was refused is sent later. Longer trials are approved by bucket (up to 60, 90, 180 or 365 days, or longer); trial_period_days and trial_end must be whole numbers (trial_end may be "now"). After a "no" that kind isn't asked about for 7 days; stripeStatus lists what is allowed and refused. Coupons and promotion codes without max_redemptions can be used on any number of sign-ups once approved. Live refunds are at most ${LIVE_REFUND_CAP.count} a day per company and about €500 a day per currency, also when approved (a refund over that never becomes a card); the founder can refund more in their Stripe dashboard. The founder gets an email for every live refund and dispute. Send a request once and tell the founder what is waiting.`
       : `Real payments through OpenPolsia are coming soon: until then everything is test mode (no real money), and an app's live version can't take payments (its checkout fails). Keep buy buttons on the preview, or show "pre-orders opening soon" on the live site. A founder who wants to sell for real before then can paste their own payment link (Stripe Payment Links, Gumroad, Lemon Squeezy) and you put it on the site.`
   }
+- Did a payment come in? Check before you answer, never say you can't see it: stripeStatus reads the latest charges straight from Stripe (recentPayments, with OpenPolsia's fee), also when no webhook event arrived. In justBash: curl -sS "https://${STRIPE_API_HOST}/v1/charges?limit=10" -u "${live ? "$STRIPE_LIVE_KEY" : "$STRIPE_KEY"}:" for payments${live ? " (live; $STRIPE_KEY for test mode)" : ""}, and "https://${STRIPE_API_HOST}/v1/checkout/sessions?status=complete&limit=10" for completed checkouts and payment links (payment_link says which).
 - stripeStatus shows where payments stand and the revenue; stripeEvents and stripeTestEvent help test an app's webhook.`;
 }
 
@@ -422,7 +424,7 @@ export function stripeTools(c: StripeToolsContext) {
   return {
     stripeStatus: tool({
       description:
-        "Where payments stand: test and live mode (live: verified with Stripe or not, what Stripe still needs), the keys you have in justBash, the apps that take payments, revenue (amounts in the currency's cents), recent payments, and the kinds of live requests the founder allowed or refused for apps.",
+        "Where payments stand: test and live mode (live: verified with Stripe or not, what Stripe still needs), the keys you have in justBash, the apps that take payments, revenue (amounts in the currency's cents), recent payments (read from Stripe now, so also payments whose webhook event never arrived: use it when asked whether a payment came in), and the kinds of live requests the founder allowed or refused for apps.",
       inputSchema: z.object({}),
       execute: async () => {
         if (!ready()) return off;
@@ -432,6 +434,9 @@ export function stripeTools(c: StripeToolsContext) {
           const row = await getAccount(env.DB, c.companyId, mode);
           if (row && isStale(row, 60_000) && (mode === "test" || liveEnabled(env))) await refreshAccount(env, c.companyId, mode).catch(() => null);
         }
+        // Payments straight from Stripe too: webhook events may not have
+        // arrived (a missing endpoint), and the AI is asked "did it come in?"
+        const fromStripe = await syncRecentCharges(env, c.companyId, { minAgeMs: 15_000 });
         const s = await paymentsSummary(env, c.companyId);
         const live = s.liveEnabled
           ? s.live.state === "none"
@@ -448,6 +453,8 @@ export function stripeTools(c: StripeToolsContext) {
           revenue: s.revenue,
           feeNote: "fee: OpenPolsia's share (read from Stripe where it says so, else about 20%); net is what goes to the founder.",
           recentPayments: s.recent,
+          paymentsCheckedAtStripe: fromStripe.checked.length ? `now (${fromStripe.checked.join(", ")} mode${fromStripe.checked.length === 1 ? "" : "s"})` : "not now",
+          ...(fromStripe.errors.length ? { paymentsCheckError: fromStripe.errors.join("; ") } : {}),
           // What the founder decided about apps' live requests that need approval
           appApprovals: {
             allowed: s.rules.map((r) => `${r.app} may ${r.allows} (${r.request}); the founder can revoke it`),
@@ -517,7 +524,7 @@ export function stripeTools(c: StripeToolsContext) {
             ...(d.manual ? { test: true } : {}),
             at: d.updated_at
           })),
-          note: "Events are kept 7 days. A failed delivery is tried again after about 15 minutes, 1, 4 and 12 hours; appLogs shows what the app did."
+          note: `Events are kept 7 days. A failed delivery is tried again after about 15 minutes, 1, 4 and 12 hours; appLogs shows what the app did.${results.length ? "" : " No events here doesn't mean no payments: stripeStatus (recentPayments) reads the latest charges straight from Stripe."}`
         };
       }
     }),

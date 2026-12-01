@@ -22,9 +22,12 @@ import {
   growthFirstRunAt,
   growthRunContext,
   trialOrPaidOnly,
+  routineSiteLine,
   type Sql
 } from "../src/growth";
 import { hitFrom, applyHits, ensureAnalytics, analyticsSummary } from "../src/analytics";
+import { appAddress, isActiveDomain, ownDomainRedirect, ownDomainsOf, platformAppUrl, sentToOwnDomain, websiteAddress } from "../src/app-address";
+import { postLinks, tagSiteLinks } from "../src/cards";
 
 function db(): Sql {
   const raw = new DatabaseSync(":memory:");
@@ -246,6 +249,69 @@ test("company-do: the weekly founder update leads with the growth results", () =
   assert.ok(first.startsWith("Lead with growth") && first.includes("Growth log") && first.includes("Tried X, result Y"), first.slice(0, 200));
   assert.ok(/You have N things waiting for you/.test(first), "then the cards waiting");
   assert.ok(!m![1].includes("getWebsiteStats"), "sign-ups from queryAppDb (getWebsiteStats is gone)");
+});
+
+
+// ---------- The website's address in links (app-address.ts) ----------
+
+test("growth and weekly-update runs get the website's address: the own domain once active", () => {
+  assert.equal(
+    routineSiteLine("https://mybusiness.example", true),
+    "The website's address is https://mybusiness.example (the company's own domain). Use it in every link you write or propose; the openpolsia.com address only redirects there."
+  );
+  assert.ok(routineSiteLine("https://acme.openpolsia.com", false).startsWith("The website's address is https://acme.openpolsia.com."));
+  const own = ownDomainsOf([
+    { hostname: "mybusiness.example", app_name: "site", env: "production", verified_at: "x", cf_id: "cf1", status: "active", ssl_status: "active" }
+  ]);
+  assert.equal(websiteAddress("acme", own), "https://mybusiness.example");
+  assert.equal(websiteAddress("acme", {}), "https://acme.openpolsia.com");
+  // In company-do.ts: both routines, before the run, from the domains read for it
+  const line = doSrc.indexOf("routineSiteLine(websiteAddress(companySlug, own), !!own[MAIN_APP]?.production)");
+  assert.ok(line > -1);
+  assert.ok(doSrc.lastIndexOf("if (trialOrPaidOnly(task.routine as string | null)) {", line) > doSrc.lastIndexOf("growthRunContext(Date.now()", line), "growth and the weekly update");
+  assert.ok(line < doSrc.indexOf("await executeOperatorTask(opCtx, task.id, task.title, description)"), "before the run");
+  assert.ok(doSrc.lastIndexOf("await Promise.all([this.apps.tier(), this.apps.ownDomains()]);", line) > -1, "the domains are read first");
+});
+
+test("own domains: only active ones count (proven, at Cloudflare, hostname and certificate active)", () => {
+  const row = (o: any) => ({ hostname: "x.example", app_name: "site", env: "production", verified_at: "t", cf_id: "cf", status: "active", ssl_status: "active", ...o });
+  assert.equal(isActiveDomain(row({})), true);
+  for (const o of [{ verified_at: null }, { cf_id: null }, { status: "pending" }, { ssl_status: "pending_validation" }]) assert.equal(isActiveDomain(row(o)), false, JSON.stringify(o));
+  const own = ownDomainsOf([
+    row({ hostname: "mybusiness.example" }),
+    row({ hostname: "preview.mybusiness.example", env: "preview" }),
+    row({ hostname: "shop.example", app_name: "shop", status: "pending" })
+  ]);
+  assert.deepEqual(own, { site: { production: "mybusiness.example", preview: "preview.mybusiness.example" } });
+  assert.equal(appAddress("site", "acme", "preview", "tok12345", own), "https://preview.mybusiness.example");
+  assert.equal(appAddress("shop", "acme", "production", null, own), "https://shop--acme.openpolsia.com", "pending: the openpolsia.com address");
+  assert.equal(appAddress("shop", "acme", "preview", "tok12345", own), "https://shop--preview-tok12345--acme.openpolsia.com");
+  assert.equal(platformAppUrl("site", "acme", "production"), "https://acme.openpolsia.com");
+  // The redirect: path and query kept; 301 live, 302 preview; only what people open (GET, HEAD)
+  const r = ownDomainRedirect(new Request("https://acme.openpolsia.com/pricing?ref=x"), "mybusiness.example", "production");
+  assert.equal(r.status, 301);
+  assert.equal(r.headers.get("location"), "https://mybusiness.example/pricing?ref=x");
+  assert.equal(sentToOwnDomain(new Request("https://acme.openpolsia.com/signup", { method: "POST", body: "a=1" })), false, "a form post or webhook is answered where it was sent");
+  assert.equal(sentToOwnDomain(new Request("https://acme.openpolsia.com/", { method: "HEAD" })), true);
+  const p = ownDomainRedirect(new Request("https://site--preview-tok12345--acme.openpolsia.com/a?b=1"), "preview.mybusiness.example", "preview");
+  assert.equal(p.status, 302);
+  assert.equal(p.headers.get("location"), "https://preview.mybusiness.example/a?b=1");
+  assert.equal(p.headers.get("cache-control"), "no-store");
+});
+
+test("cards: links to the website's own domain and to its openpolsia.com address both get ?ref; Facebook shares the own domain", () => {
+  const siteRef = { slug: "acme", domain: "mybusiness.example" };
+  assert.equal(
+    tagSiteLinks("New: https://mybusiness.example/course and acme.openpolsia.com/x. Not www.othermybusiness.com", siteRef, "x"),
+    "New: https://mybusiness.example/course?ref=x and https://acme.openpolsia.com/x?ref=x. Not www.othermybusiness.com"
+  );
+  assert.equal(tagSiteLinks("See mybusiness.example", "acme", "x"), "See mybusiness.example", "a plain slug: only the openpolsia.com address");
+  const links = postLinks({ text: "Hello", channels: ["facebook", "x"], link: "https://mybusiness.example/pricing" }, siteRef);
+  const fb = links.find((l) => l.channel === "facebook")!;
+  assert.equal(decodeURIComponent(fb.url.split("u=")[1]), "https://mybusiness.example/pricing?ref=facebook");
+  const bare = postLinks({ text: "Hello", channels: ["facebook"] }, siteRef)[0];
+  assert.equal(decodeURIComponent(bare.url.split("u=")[1]), "https://mybusiness.example/?ref=facebook");
+  assert.equal(decodeURIComponent(postLinks({ text: "Hello", channels: ["facebook"] }, "acme")[0].url.split("u=")[1]), "https://acme.openpolsia.com/?ref=facebook");
 });
 
 console.log(`\n${passed} growth checks passed`);
