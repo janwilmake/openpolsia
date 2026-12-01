@@ -1,0 +1,18 @@
+{
+  "$schema": "../../node_modules/wrangler/config-schema.json",
+  "name": "openpolsia-proto-tails",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-11-01",
+  "compatibility_flags": ["nodejs_compat", "enable_ctx_exports"],
+  "workers_dev": true,
+  "preview_urls": false,
+  "observability": { "enabled": false },
+  "worker_loaders": [{ "binding": "LOADER" }],
+  "durable_objects": {
+    "bindings": [
+      { "name": "STORE", "class_name": "Store" },
+      { "name": "HOST", "class_name": "Host" }
+    ]
+  },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Store", "Host"] }]
+}

@@ -74,6 +74,22 @@ import { recordFailure } from "./metrics";
 import { createCard, wrapUntrusted, type CardActions } from "./cards";
 import { reserveDailyCount, dailyCount, addDailyCount } from "./mail";
 import { reserveDailyLimit } from "./caps";
+import {
+  CompanyUsage,
+  USAGE_CAPS,
+  USAGE_PRICES,
+  EDGE_CPU_MS,
+  budgetReachedPage,
+  cleanAmounts,
+  mirrorUsage,
+  usageCost,
+  companySink,
+  CPU_CHARGE_MAX_MS,
+  monthOf,
+  usageBuffer,
+  usd,
+  type UsageStatus
+} from "./usage";
 import { handleImageTransform, isImageTransformUrl } from "./image-transform";
 import { NET_LIMITS, makeMasker } from "./net-guard";
 import { secretNameError, secretNames, secretsVersion, secretValues, maskValues, maskVersion, MAX_SECRETS, PAYMENT_ENV_NAMES } from "./secrets";
@@ -97,6 +113,7 @@ import {
   serveRecord,
   runCaptured,
   sandboxBindings,
+  tracedCpu,
   withBindings,
   type AppEnv,
   type Tier,
@@ -110,6 +127,7 @@ import {
   type CapturedLog,
   type AppTarget,
   type EdgeReport,
+  type ReportAnswer,
   type HostSpec,
   recordStamp,
   APP_OBJECT_LIMITS,
@@ -205,6 +223,9 @@ export const MAX_APP_FILES = 100;
 /** Total stored size of one version (images count as their base64 text);
  *  also keeps every app_file row far below the ~2 MB row limit. */
 export const MAX_APP_BYTES = 2 * 1024 * 1024;
+/** With the trial or subscription (worker apps): the monthly budget governs
+ *  what they cost (usage.ts). Each file stays under MAX_SAVED_DOC_BYTES. */
+export const MAX_APP_BYTES_PAID = 10 * 1024 * 1024;
 /** The main app holds the website's images too, so it may be larger. */
 export const MAX_MAIN_APP_FILES = 300;
 export const MAX_MAIN_APP_BYTES = 8 * 1024 * 1024;
@@ -212,8 +233,26 @@ const KEEP_PREVIEW_VERSIONS = 5;
 const KEEP_PRODUCTION_VERSIONS = 10;
 
 /** Outgoing fetches per company per day, all apps together (counted in D1:
- *  the gateway runs outside the DO). App requests: APP_DAILY_REQUESTS. */
-export const APP_DAILY_FETCHES = { free: 200, paid: 5_000 } as const;
+ *  the gateway runs outside the DO). App requests: APP_DAILY_REQUESTS. A
+ *  guard against a runaway loop; the monthly budget governs the rest. */
+export const APP_DAILY_FETCHES = { free: 200, paid: 100_000 } as const;
+
+/** The company DO writes its usage to D1 (and reads D1's back) at most this
+ *  often (usage.ts mirrorUsage). */
+const USAGE_MIRROR_MS = 5 * 60_000;
+/** The budget as computed is reused this long between reports. */
+const USAGE_STATUS_MS = 15_000;
+/** Objects of a company busy at once (a request, call or alarm in the
+ *  last few seconds), counted here outside the sandbox: past it, a new
+ *  busy object gets a 503 ("busy"); each holds its place BUSY_LEASE_MS,
+ *  renewed while it is used. Rows written in many objects at once are the
+ *  open end of the budget's overshoot; this bounds it. */
+const BUSY_OBJECTS_MAX = 200;
+const BUSY_LEASE_MS = 5_000;
+/** Objects stopped at once when the budget is reached, and per invocation
+ *  (the rest goes on from the alarm). */
+const STOP_BATCH = 50;
+const STOP_PER_RUN = 500;
 
 /** Databases of apps' Durable Objects: APP_OBJECT_LIMITS (app-serve.ts). */
 export { APP_OBJECT_LIMITS } from "./app-serve";
@@ -398,8 +437,10 @@ export class AppGateway extends WorkerEntrypoint<Env, GatewayProps> {
     const tier: Tier = props.tier === "paid" ? "paid" : "free";
     if (!props.companyId || !(await reserveDailyLimit(this.env.DB, `app_fetch:${props.companyId}`, APP_DAILY_FETCHES[tier]))) {
       log("daily_limit");
-      return new Response(`Blocked by OpenPolsia: the daily limit of ${APP_DAILY_FETCHES[tier]} outgoing requests is reached.`, { status: 429 });
+      return new Response(`Blocked by OpenPolsia: the daily limit of ${APP_DAILY_FETCHES[tier].toLocaleString("en-US")} outgoing requests is reached.`, { status: 429 });
     }
+    // Metered for the company's monthly budget (usage.ts), in batches to D1
+    usageBuffer.add(companySink(this.env), props.companyId, String(props.app || ""), "fetches", 1, (p) => this.ctx?.waitUntil?.(p));
     let body: ArrayBuffer | undefined;
     if (request.method !== "GET" && request.method !== "HEAD") {
       if (Number(request.headers.get("content-length") || 0) > OUTBOUND_MAX_BODY) {
@@ -826,6 +867,9 @@ export interface AppsHostOptions {
   onAppDeleted?: (name: string) => void;
   /** The live crons changed (the next alarm may have to come earlier). */
   onCronsChanged?: () => void;
+  /** The monthly budget (usage.ts): 80% used ("warn") or reached, the first
+   *  time this month: tell the owner (email, card). */
+  onBudget?: (kind: "warn" | "reached", status: UsageStatus) => void;
 }
 
 export interface AppView {
@@ -989,8 +1033,198 @@ export class CompanyApps {
   /** Payment keys of the apps and the AI (stripe-apps.ts) */
   readonly stripe: CompanyStripe;
 
+  /** What the apps cost this month, and the budget (usage.ts) */
+  readonly usage: CompanyUsage;
+  private usageCache: { at: number; tier: Tier; status: UsageStatus } | null = null;
+  private usageSeeded = false;
+  private mirroredAt = 0;
+
   constructor(private o: AppsHostOptions) {
     this.stripe = new CompanyStripe({ sql: o.sql, env: o.env, companyId: o.companyId, onChange: () => this.recordsChanged() });
+    this.usage = new CompanyUsage(o.sql);
+  }
+
+  // ----- The monthly budget (usage.ts) -----
+
+  /** This month's usage and budget. Reused for USAGE_STATUS_MS unless
+   *  `fresh`. When the budget is reached (or lifted: a new month, a higher
+   *  budget) the records change, so the edge stops (or starts) running app
+   *  code within seconds; the first warning and the first stop of a month
+   *  go to the owner (onBudget), and the stop closes the objects' sockets. */
+  async usageStatus(fresh: boolean | "report" = false): Promise<UsageStatus> {
+    const tier = await this.tier();
+    const now = Date.now();
+    const c = this.usageCache;
+    // A report with usage looks again, but at most once a second (busy
+    // companies send many)
+    const maxAge = fresh === true ? -1 : fresh === "report" ? 1000 : USAGE_STATUS_MS;
+    if (c && c.tier === tier && c.status.month === monthOf(now) && now - c.at < maxAge) return c.status;
+    this.seedStorage(now);
+    const status = this.usage.status(tier, now);
+    const was = !!c && c.status.month === status.month && c.status.reached;
+    this.usageCache = { at: now, tier, status };
+    if (was !== status.reached) this.recordsChanged();
+    try {
+      // Every new stop (also a second one in a month, after a raise)
+      // closes the objects; the emails go once a month each
+      if (this.usage.noteReached(status.month, status.reached)) this.stopObjects(true);
+      if (status.warn && this.usage.claimAlert(status.month, "warn")) this.o.onBudget?.("warn", status);
+      if (status.reached && this.usage.claimAlert(status.month, "reached")) this.o.onBudget?.("reached", status);
+    } catch (e) {
+      console.error("apps: budget alert failed", String(e).slice(0, 200));
+    }
+    return status;
+  }
+
+  /** The owner sets the monthly budget (dashboard; never the AI). */
+  async setBudget(value: unknown): Promise<{ status: UsageStatus } | { error: string }> {
+    const out = this.usage.setCap(value, await this.tier());
+    if ("error" in out) return out;
+    return { status: await this.usageStatus(true) };
+  }
+
+  /** Bytes of an app's databases: its objects (by their reports) and a
+   *  class App database not moved to its AppHost yet. */
+  private appStorageBytes(name: string): number {
+    let n = Number(([...this.sql.exec("SELECT COALESCE(SUM(bytes), 0) AS n FROM app_object WHERE app = ?", name)][0] as any)?.n) || 0;
+    const a = this.app(name);
+    if (a) {
+      if (a.db_home_preview !== "host") n += Number(a.db_bytes_preview) || 0;
+      if (a.db_home_production !== "host") n += Number(a.db_bytes_production) || 0;
+    }
+    return n;
+  }
+
+  /** Storage is metered from the first look on (once per instance: apps
+   *  that have no size noted yet start at their size now). */
+  private seedStorage(now: number) {
+    if (this.usageSeeded) return;
+    this.usageSeeded = true;
+    try {
+      for (const a of [...this.sql.exec("SELECT name FROM app")] as { name: string }[]) {
+        if (!this.usage.hasStorage("sqlite", a.name)) this.usage.noteStorage("sqlite", a.name, this.appStorageBytes(a.name), now);
+      }
+    } catch (e) {
+      console.error("apps: storage not seeded", String(e).slice(0, 200));
+    }
+  }
+
+  /** An app's storage changed (a size report, a delete). */
+  private storageChanged(name: string) {
+    try {
+      this.usage.noteStorage("sqlite", name, this.app(name) ? this.appStorageBytes(name) : 0);
+    } catch (e) {
+      console.error("apps: storage not noted", String(e).slice(0, 200));
+    }
+  }
+
+  /** The budget was just reached: every object's facet stops (open
+   *  WebSockets close, with or without hibernation; checked on
+   *  Cloudflare), in the background, STOP_BATCH at a time; what is left
+   *  after STOP_PER_RUN goes on from the company DO's alarm a second later
+   *  (stop_cursor). New requests get the budget page; alarms and crons
+   *  wait. An AppHost also stops its facet when its own next report hears
+   *  of it. */
+  stopObjects(start = false): Promise<void> {
+    if (!this.o.env.APP_HOST) return Promise.resolve();
+    if (this.stopping) return this.stopping;
+    this.usage.ensure();
+    const set = (v: string) => this.sql.exec("INSERT INTO usage_setting (k, v) VALUES ('stop_cursor', ?) ON CONFLICT(k) DO UPDATE SET v = excluded.v", v);
+    if (start) set("0");
+    const row = [...this.sql.exec("SELECT v FROM usage_setting WHERE k = 'stop_cursor'")][0] as { v: string } | undefined;
+    if (!row || row.v === "") return Promise.resolve();
+    let after = Number(row.v) || 0;
+    const p = (async () => {
+      const companyId = await this.o.companyId();
+      let done = 0;
+      for (;;) {
+        const objects = [...this.sql.exec(
+          "SELECT o.rowid AS rid, o.app, o.env, o.cls, o.name, a.facet_key FROM app_object o JOIN app a ON a.name = o.app WHERE o.rowid > ? ORDER BY o.rowid LIMIT ?",
+          after,
+          STOP_BATCH
+        )] as any[];
+        if (!objects.length) {
+          set("");
+          return;
+        }
+        if (done >= STOP_PER_RUN) {
+          // The rest from the alarm (a fresh invocation, fresh subrequests)
+          const storage = (this.o.state as any)?.storage;
+          if (storage?.setAlarm) {
+            const at = Date.now() + 1000;
+            const cur = await storage.getAlarm();
+            if (cur === null || cur === undefined || cur > at) await storage.setAlarm(at);
+          }
+          return;
+        }
+        await Promise.all(
+          objects.map((o) =>
+            hostStub(this.o.env, { companyId, key: o.facet_key || o.app, env: o.env }, o.cls, o.name)
+              .abortApp("This app's monthly budget is reached.")
+              .catch(() => {})
+          )
+        );
+        after = Number(objects[objects.length - 1].rid);
+        set(String(after));
+        done += objects.length;
+      }
+    })()
+      .catch((e) => console.error("apps: objects not stopped", String(e).slice(0, 200)))
+      .finally(() => {
+        this.stopping = null;
+      });
+    this.stopping = p;
+    try {
+      this.o.state.waitUntil?.(p);
+    } catch {}
+    return p;
+  }
+  private stopping: Promise<void> | null = null;
+
+  /** Objects busy now: app:env:cls:name -> until when (ms) */
+  private leases = new Map<string, number>();
+  busyObjectsMax = BUSY_OBJECTS_MAX;
+
+  /** An AppHost's object is busy: a place among the company's busy
+   *  objects (BUSY_OBJECTS_MAX), for BUSY_LEASE_MS. */
+  objectLease(name: string, env: AppEnv, cls: string, objName: string, now = Date.now()): { ok: true; ms: number } | { error: string } {
+    const key = `${name}:${env}:${cls}:${objName}`;
+    const held = this.leases.get(key);
+    if (held === undefined || held <= now) {
+      let busy = 0;
+      for (const [k, until] of this.leases) {
+        if (until <= now) this.leases.delete(k);
+        else busy++;
+      }
+      if (busy >= this.busyObjectsMax) {
+        return { error: `This company has ${this.busyObjectsMax} Durable Objects busy at once, the most: try again in a few seconds.` };
+      }
+    }
+    this.leases.set(key, now + BUSY_LEASE_MS);
+    return { ok: true, ms: BUSY_LEASE_MS };
+  }
+
+  /** Usage to D1 and back (mirrorUsage), at most every USAGE_MIRROR_MS
+   *  unless `now` (the alarm, the admin API). */
+  async mirrorUsageNow(force = false): Promise<void> {
+    const db = this.o.env.DB as D1Database | undefined;
+    if (!db || typeof (db as any).batch !== "function") return;
+    if (!force && Date.now() - this.mirroredAt < USAGE_MIRROR_MS) return;
+    this.mirroredAt = Date.now();
+    try {
+      await mirrorUsage(db, await this.o.companyId(), this.usage, await this.tier());
+      await this.usageStatus(true);
+    } catch (e) {
+      console.error("apps: usage not mirrored", String(e).slice(0, 200));
+    }
+  }
+
+  private mirrorLater() {
+    if (Date.now() - this.mirroredAt < USAGE_MIRROR_MS) return;
+    const p = this.mirrorUsageNow();
+    try {
+      this.o.state.waitUntil?.(p);
+    } catch {}
   }
 
   /** Masks the company's secret values (all of them, in their usual
@@ -1102,6 +1336,41 @@ export class CompanyApps {
     } catch (e) {
       console.error("apps: log flush failed", String(e).slice(0, 200));
     }
+  }
+
+  /** appUsage: this month's cost and budget, for the AI. */
+  async usageReport(): Promise<Record<string, unknown>> {
+    const s = await this.usageStatus(true);
+    const unit: Record<string, string> = {
+      requests: "$0.30 per million visits",
+      cpu_ms: "$0.02 per million CPU ms",
+      do_requests: "$0.15 per million requests",
+      ws_messages: "$0.15 per 20 million messages",
+      do_ms: "$12.50 per million GB-s (128 MB per object)",
+      rows_read: "$0.001 per million rows",
+      rows_written: "$1.00 per million rows",
+      storage_byte_ms: "$0.20 per GB-month",
+      fetches: "about 1 ms of CPU each",
+      r2_byte_ms: "$0.015 per GB-month",
+      r2_class_a: "$4.50 per million",
+      r2_class_b: "$0.36 per million"
+    };
+    const amount = (m: string, n: number) =>
+      m === "storage_byte_ms" || m === "r2_byte_ms" ? `${(n / 1e9 / (30 * 86400_000)).toFixed(4)} GB-months` : m.endsWith("_ms") ? `${Math.round(n).toLocaleString("en-US")} ms` : Math.round(n).toLocaleString("en-US");
+    return {
+      month: s.month,
+      cost: usd(s.cost),
+      budget: usd(s.cap),
+      budgetSetByFounder: s.capSet,
+      used: `${Math.round(s.ratio * 100)}%`,
+      reached: s.reached,
+      resetsAt: s.resetsAt,
+      apps: s.apps.slice(0, 20).map((a) => ({ app: a.app, cost: usd(a.usd) })),
+      uses: s.metrics.map((m) => ({ what: m.label, amount: amount(m.metric, m.amount), cost: usd(m.usd), price: unit[m.metric] || `$${(USAGE_PRICES[m.metric] * 1e6).toFixed(3)} per million` })),
+      note:
+        "Cloudflare's list prices for what OpenPolsia counted; CPU of app code is counted by its run time (an upper bound). Outgoing fetches and file operations show up a few minutes late. " +
+        `The budget is ${usd(USAGE_CAPS.paid)} a month (the founder can lower it on the dashboard; higher budgets come later).`,
+    };
   }
 
   /** appLogs: lines of one app environment, newest first, for the AI. */
@@ -1301,7 +1570,8 @@ export class CompanyApps {
   Images in the folder (images/<name>.jpg) are always served as files, before the app runs. import { serveFiles } from "./__openpolsia.js" gives a function that serves the other files of the folder like a static app (serveFiles(request)); .js files with import/export are never served.
   Keys: list the names in apps/<name>/openpolsia.json, {"secrets": ["RESEND_KEY"]}, and read env.RESEND_KEY (fetch(request, env), or this.env in class App); never write a key into a file, a response or a log. Missing key: requestSecret.
   Payments: "stripe": true in apps/<name>/openpolsia.json gives env.STRIPE_KEY and env.STRIPE_API_HOST (see Payments; never a Stripe key as a secret).
-  The app sees the full request URL. It has no access to company data or email, and fetch() only reaches public https:// addresses (not openpolsia.com), plus the payments API (https://stripe.openpolsia.com) and the images API (POST https://openpolsia.com/api/images/transform?width=400&format=webp with an image as the body; the same options as in bash). Each request has limited CPU time and at most ${APP_LIMITS.subRequests} fetches. Read its database with queryAppDb (read-only).
+  The app sees the full request URL. It has no access to company data or email, and fetch() only reaches public https:// addresses (not openpolsia.com), plus the payments API (https://stripe.openpolsia.com) and the images API (POST https://openpolsia.com/api/images/transform?width=400&format=webp with an image as the body; the same options as in bash). Each request has at most ${(APP_LIMITS.cpuMs / 1000).toLocaleString("en-US")} s of CPU time and ${APP_LIMITS.subRequests.toLocaleString("en-US")} fetches (at most ${APP_DAILY_FETCHES.paid.toLocaleString("en-US")} a day for all apps). Read its database with queryAppDb (read-only).
+  What costs money (the company's monthly budget, ${usd(USAGE_CAPS.paid)} unless the founder set a lower one; at 100% the apps stop running code until next month, or until the founder raises a lowered budget again on the dashboard): every visit, the CPU time of app code, each request to a Durable Object and the time it is busy, database rows written (by far the most per row: $1 per million; reads are 1,000 times cheaper), stored data (databases and files, per GB-month), and outgoing fetches. So: write only rows that change (no write per page view; count in memory or batch), add indexes so queries don't scan whole tables, prefer the WebSocket Hibernation API (this.ctx.acceptWebSocket) over ws.accept() (an object with open non-hibernating sockets is billed the whole time), avoid tight alarms and crons (each run costs), and keep stateless apps stateless (no class App unless they store data). appUsage shows this month's cost per app and what drives it: check it after building something busy.
   Changing data (an app with a database): read it with queryAppDb; change it only with a script, never by hand or with temporary app code. Write apps/<name>/scripts/<what>.sql (statements) or .js (export default async function (db, env) { db.exec("UPDATE ...") }) and run it with runAppScript: always env "preview" first and check the result, then the same script on "production". Each run is one transaction. On production, small fixes can run directly; big changes (deleting data, many rows, schema changes on live data) only after the founder agreed (chat or a decision card); tell the founder afterwards. A production run makes a restore point; restoreAppDb asks the founder to put the database back. Leave the _openpolsia_* tables alone (restore points).
   Scheduled jobs (like Cloudflare cron triggers): list them in apps/<name>/openpolsia.json, {"secrets": [...], "crons": [{"name": "newsletter", "schedule": "0 9 * * 1"}]} (standard 5-field cron in UTC: minute hour day-of-month month day-of-week, 0 or SUN = Sunday; at most ${CRON_LIMITS.perApp} per app, at most every ${CRON_LIMITS.minIntervalMinutes} minutes), and export the handler: export default { async fetch(request, env) {...}, async scheduled(event, env, ctx) {...} }, or in class App a method async scheduled(event) { ... } (this.ctx.storage.sql, this.env). event = {name, scheduledTime, cron}. Only the live version runs on schedule (after promoteApp); each run has ${CRON_LIMITS.timeoutMs / 1000} s (ctx.waitUntil work included) and the limits of a request, at most ${CRON_LIMITS.perDay} runs a day for all apps. Test with runAppCron env "preview", then read appLogs (lines start with "cron <name>:"); a failed run sets the app's last error.
   Debugging: console.log (info, warn, error) in the app ends up in its logs, with uncaught exceptions (and their stack) and one line per request, yours included. When testApp or a visitor gets an error, read appLogs (env "preview" for the preview) before changing code; add console.log lines to find a bug, and remove noisy ones afterwards. Never log keys or passwords.
@@ -1315,7 +1585,7 @@ ${SIGNUP_WORKER_TEMPLATE.replace(/^/gm, "    ").trimEnd()}
 - Static app: index.html plus its CSS, JavaScript and other files, served as they are ("/" is index.html, "/about" finds about.html, a 404.html is used for missing pages).
 ${worker}
 - Publishing: deployApp makes a preview on a secret address (${appUrl("<name>", slug, "preview")}; share it only with the founder), then testApp the main paths (and a POST if the app takes forms) and fix and deploy again until it works (for a worker app, appLogs shows what went wrong). promoteApp then puts that preview live immediately; deployApp with goLive: true deploys and puts it live in one step. The founder doesn't have to approve, but ask them first (in the chat, or with a decision card) before putting big changes live: a new app, a redesign, a new offer or price, anything that changes what customers get. Small fixes (a typo, a broken link, a style fix) can go live directly; tell the founder afterwards. rollbackApp puts the previous live version back at once. deleteApp asks the founder (a card) to delete an app; the website can't be deleted.
-- At most ${max} app${max === 1 ? "" : "s"} besides the website on this plan${paid ? "" : ` (${MAX_APPS_PAID} with the trial or subscription)`}, ${MAX_APP_FILES} files and 2 MB per app (the website: ${MAX_MAIN_APP_FILES} files and ${MAX_MAIN_APP_BYTES / 1024 / 1024} MB), ${APP_DAILY_REQUESTS[paid ? "paid" : "free"].toLocaleString("en-US")} app visits a day for all apps together (visits to the website's pages don't count).
+- At most ${max} app${max === 1 ? "" : "s"} besides the website on this plan${paid ? "" : ` (${MAX_APPS_PAID} with the trial or subscription)`}, ${MAX_APP_FILES} files and ${mb(paid ? MAX_APP_BYTES_PAID : MAX_APP_BYTES)} per app (the website: ${MAX_MAIN_APP_FILES} files and ${MAX_MAIN_APP_BYTES / 1024 / 1024} MB), ${paid ? `no daily visit limit: a monthly budget for what the apps cost (${usd(USAGE_CAPS.paid)} unless the founder set another; appUsage)` : `${APP_DAILY_REQUESTS.free.toLocaleString("en-US")} app visits a day for all apps together (visits to the website's pages don't count)`}.
 ${fileWorkGuide(paid, slug)}
 Current apps:${lines ? "\n" + lines : " (none yet: the website appears here after the first deployApp of \"" + MAIN_APP + "\")"}`;
   }
@@ -1382,7 +1652,7 @@ Current apps:${lines ? "\n" + lines : " (none yet: the website appears here afte
     }
     scripts.sort();
     const maxFiles = main ? MAX_MAIN_APP_FILES : MAX_APP_FILES;
-    const maxBytes = main ? MAX_MAIN_APP_BYTES : MAX_APP_BYTES;
+    const maxBytes = main ? MAX_MAIN_APP_BYTES : (await this.tier()) === "paid" ? MAX_APP_BYTES_PAID : MAX_APP_BYTES;
     if (badPaths.length) return { error: `Invalid file paths: ${badPaths.slice(0, 5).join(", ")}. Use paths like ${prefix}index.html.` };
     if (!byPath.size) return { error: `No files in ${prefix}. Write the app's files there first (writeFile with titles like ${prefix}index.html).` };
     if (byPath.size > maxFiles) return { error: `${byPath.size} files in ${prefix}; an app can have at most ${maxFiles}.` };
@@ -1732,6 +2002,9 @@ Current apps:${lines ? "\n" + lines : " (none yet: the website appears here afte
     // Its Durable Objects (AppHosts) and their data go, in the background
     this.destroyHosts(name);
     this.sql.exec("DELETE FROM app_object WHERE app = ?", name);
+    try {
+      this.usage.noteStorage("sqlite", name, 0);
+    } catch {}
     const a = this.app(name);
     for (const env of ["preview", "production"] as const) {
       try {
@@ -1984,7 +2257,14 @@ Current apps:${lines ? "\n" + lines : " (none yet: the website appears here afte
       // No counts table (it comes with the company DO): nothing counted
     }
     const overLimit = used >= APP_DAILY_REQUESTS[tier];
-    const key = `${this.recordGen}|${tier}|${overLimit}|${companyId}|${this.objectsFull(tier)}`;
+    let budget: string | undefined;
+    try {
+      const st = await this.usageStatus();
+      if (st.reached) budget = st.resetsAt;
+    } catch (e) {
+      console.error("apps: usage not read", String(e).slice(0, 200));
+    }
+    const key = `${this.recordGen}|${tier}|${overLimit}|${companyId}|${this.objectsFull(tier)}|${budget || ""}`;
     const ck = name + "\u0001" + env;
     const hit = this.recordCache.get(ck);
     // Rebuilt at least every RECORD_REBUILD_MS anyway: a change that
@@ -1994,7 +2274,7 @@ Current apps:${lines ? "\n" + lines : " (none yet: the website appears here afte
     // Synchronous from here to the stamp: one consistent view of the app
     const a = validAppName(name) ? this.app(name) : undefined;
     const full = this.objectsFull(tier);
-    const base = { app: name, env, main: name === MAIN_APP, tier, overLimit, ...(full ? { full } : {}) };
+    const base = { app: name, env, main: name === MAIN_APP, tier, overLimit, ...(full ? { full } : {}), ...(budget ? { budget } : {}) };
     let rec: Omit<AppRecord, "stamp">;
     if (!a) rec = { ...base, found: false, disabled: false, previewToken: null, version: null };
     else {
@@ -2142,6 +2422,7 @@ Current apps:${lines ? "\n" + lines : " (none yet: the website appears here afte
     if (!v) return { gone: "No version." };
     if (a.disabled_at) return { wait: "The app is turned off." };
     if ((await this.tier()) !== "paid") return { wait: "Worker apps need the trial or subscription." };
+    if ((await this.usageStatus()).reached) return { wait: "The company's monthly budget for apps is reached." };
     if (cls === MAIN_CLASS && objName === MAIN_OBJECT && this.homeOf(a, env) !== "host") return { wait: "The app's database is still in the company DO." };
     const payments = this.stripeOf(v);
     if (payments) await this.stripe.ensureApp(name, env, payments);
@@ -2201,6 +2482,7 @@ Current apps:${lines ? "\n" + lines : " (none yet: the website appears here afte
     const before = this.objectsFull(tier);
     this.sql.exec("UPDATE app_object SET bytes = ?, updated_at = ? WHERE app = ? AND env = ? AND cls = ? AND name = ?", Math.round(bytes), new Date().toISOString(), name, env, cls, objName);
     if (cls === MAIN_CLASS && objName === MAIN_OBJECT) this.noteDbBytes(a, env, bytes);
+    this.storageChanged(name);
     if (this.objectsFull(tier) !== before) this.recordsChanged();
   }
 
@@ -2684,10 +2966,26 @@ Current apps:${lines ? "\n" + lines : " (none yet: the website appears here afte
    *  kept here, attributed to the app the edge served), app errors (last
    *  error, failure metric) and analytics hits (onHits). Returns whether
    *  today's limit is used up now. */
-  async edgeReport(r: EdgeReport): Promise<{ overLimit: boolean }> {
+  async edgeReport(r: EdgeReport): Promise<ReportAnswer> {
     const tier = await this.tier();
+    // A report sent again (its sender didn't hear back) is counted once
+    if (this.usage.isSeen(r?.id)) {
+      const st = await this.usageStatus();
+      return { overLimit: dailyCount(this.sql, "app_request") >= APP_DAILY_REQUESTS[tier], ...this.budgetAnswer(st) };
+    }
+    const metered = Array.isArray(r?.usage) ? r.usage.slice(0, 200) : [];
+    let extra = 0;
+    for (const u of metered) {
+      const app = typeof u?.app === "string" && validAppName(u.app) ? u.app : "";
+      const m = cleanAmounts(u?.m);
+      this.usage.add(app, m);
+      extra += usageCost(m).total;
+    }
     const k = Math.min(Math.max(Math.floor(Number(r?.requests) || 0), 0), 1_000_000);
     const n = k ? addDailyCount(this.sql, "app_request", k) : dailyCount(this.sql, "app_request");
+    // Its id is kept in the same synchronous step as its counts (written
+    // together): a resend after this is dropped, one before this counts
+    this.usage.markSeen(r?.id);
     const envOf = (e: unknown): AppEnv | null => (e === "preview" || e === "production" ? e : null);
     for (const g of (Array.isArray(r?.logs) ? r.logs : []).slice(0, 100)) {
       const env = envOf(g?.env);
@@ -2714,7 +3012,20 @@ Current apps:${lines ? "\n" + lines : " (none yet: the website appears here afte
         console.error("apps: onHits failed", String(e).slice(0, 200));
       }
     }
-    return { overLimit: n >= APP_DAILY_REQUESTS[tier] };
+    // Looked at again when this report may cross 80% or 100% (or a second
+    // after the last look)
+    const c = this.usageCache?.status;
+    const projected = c ? (c.cost + extra) / c.cap : 0;
+    const crosses = !!c && extra > 0 && (projected >= USAGE_CAPS.warnAt !== c.warn || projected >= 1 !== c.reached);
+    const st = await this.usageStatus(crosses ? true : metered.length > 0 ? "report" : false);
+    this.mirrorLater();
+    return { overLimit: n >= APP_DAILY_REQUESTS[tier], ...this.budgetAnswer(st) };
+  }
+
+  /** The budget part of a report's answer: reached (until when) and which
+   *  stop it is (an AppHost closes its facet once per stop). */
+  private budgetAnswer(st: UsageStatus): Pick<ReportAnswer, "budget" | "stop"> {
+    return st.reached ? { budget: st.resetsAt, stop: this.usage.stopState().stops } : {};
   }
 
   /** /app-serve: a visit the worker resolved to (app, env) and forwarded:
@@ -2730,7 +3041,8 @@ Current apps:${lines ? "\n" + lines : " (none yet: the website appears here afte
     const rec = await this.record(name, env);
     const gate = visitGate(rec, { url: new URL(rawUrl), method: request.method, via, token: request.headers.get("x-app-preview-token") });
     if ("response" in gate) return gate.response;
-    if (gate.counted && !reserveDailyCount(this.sql, "app_request", APP_DAILY_REQUESTS[rec.tier])) return tooManyVisits();
+    const daily = APP_DAILY_REQUESTS[rec.tier];
+    if (gate.counted && Number.isFinite(daily) && !reserveDailyCount(this.sql, "app_request", daily)) return tooManyVisits();
     const appRequest = visitorRequest(request, rawUrl);
     const { response, kind, exception } = await this.serve(name, env, appRequest, {}, rec);
     const out = adjustHeaders(response, env === "preview" ? { "X-Robots-Tag": "noindex, nofollow" } : {});
@@ -2899,13 +3211,21 @@ Current apps:${lines ? "\n" + lines : " (none yet: the website appears here afte
     // Synchronous from the record to the run: the version it names
     const a = this.app(name);
     const v = rec.version ? this.version(rec.version.id) : undefined;
+    const started = Date.now();
+    let ran = false;
     const out = await serveRecord(rec, request, {
       file: async (rv, path) => this.fileContent(rv.filesId, path),
       run: (req) => {
         if (!a || !v) throw new Error("This version of the app doesn't exist anymore.");
+        // The company's monthly budget is reached: no app code runs
+        if (rec.budget) return Promise.resolve(budgetReachedPage(rec.budget));
+        ran = !v.has_app_class && !tracedCpu(this.state.exports);
         return this.runInSandbox(a, env, v, req);
       }
     });
+    // Metered (usage.ts): the request, and a stateless worker's run by its
+    // wall time (an upper bound of its CPU); a class App's on its AppHost
+    this.usage.add(name, { requests: 1, cpu_ms: ran ? Math.min(Math.max(Date.now() - started, 1), CPU_CHARGE_MAX_MS) : EDGE_CPU_MS });
     await this.recordLogs(name, env, out.lines, opts.logs);
     if (out.exception) {
       // The app's own text: it may hold a secret from its env
@@ -2961,7 +3281,7 @@ Current apps:${lines ? "\n" + lines : " (none yet: the website appears here afte
         const code = await this.sandboxCode(name, env, v, companyId, script);
         const classes = this.metaOf(v).classes;
         const objects = classes.length ? { ...this.hostRef(a, env, companyId), versionId: v.id, loaderId: id, tier, classes } : undefined;
-        const bindings = sandboxBindings(this.state.exports, !!this.o.env.FILES, { companyId, app: name, env, tier }, objects);
+        const bindings = sandboxBindings(this.state.exports, !!this.o.env.FILES, { companyId, app: name, env, tier }, objects, { tail: !script });
         // A script's sandbox gets only the secrets (strings): env.FILES and
         // other bindings are left out, since writes through them aren't part
         // of the script's transaction and couldn't be undone. (A secret
@@ -3197,6 +3517,7 @@ Current apps:${lines ? "\n" + lines : " (none yet: the website appears here afte
     const a = this.app(String(input.app || ""));
     if (!a) return { error: `No app named "${input.app}".` };
     if (a.disabled_at) return { error: `${a.name} was turned off by OpenPolsia.` };
+    if ((await this.usageStatus()).reached) return { error: "The company's monthly budget for apps is reached: scripts wait until next month, or until the founder raises the budget on the dashboard." };
     const p = scriptPath(input.script, a.folder);
     if ("error" in p) return p;
     const title = `${a.folder}/${p.path}`;
@@ -3803,6 +4124,9 @@ Current apps:${lines ? "\n" + lines : " (none yet: the website appears here afte
       this.changed();
       return "ok";
     }
+    // The monthly budget is reached: due crons move to their next time
+    // without running (they run again once the budget allows)
+    const budgetReached = (await this.usageStatus()).reached;
     // Each to its next time, unless something changed it meanwhile (then
     // it isn't run here)
     const claimed = due.filter((c) => {
@@ -3813,6 +4137,10 @@ Current apps:${lines ? "\n" + lines : " (none yet: the website appears here afte
       }
       return [...this.sql.exec("UPDATE app_cron SET next_at = ? WHERE app = ? AND name = ? AND next_at = ? RETURNING name", next, c.app, c.name, c.next_at)].length > 0;
     });
+    if (budgetReached) {
+      for (const c of claimed) await this.recordLogs(c.app, "production", [{ at: now, level: "warn", text: `cron ${c.name}: skipped, the company's monthly budget for apps is reached`, status: null }]);
+      return "ok";
+    }
     await Promise.all(
       claimed.map(async (c) => {
         const a = this.app(c.app);
@@ -3901,6 +4229,9 @@ Current apps:${lines ? "\n" + lines : " (none yet: the website appears here afte
       const timedOut = new Promise<null>((resolve) => (timer = setTimeout(() => resolve(null), this.cronTimeoutMs)));
       let data = await Promise.race([settled, timedOut]);
       clearTimeout(timer);
+      // Metered (usage.ts): a stateless app's run (a class App's is metered
+      // on its AppHost)
+      if (!v.has_app_class) this.usage.add(a.name, { requests: 1, cpu_ms: tracedCpu(this.state.exports) ? EDGE_CPU_MS : Math.min(Math.max(Date.now() - started, 1), CPU_CHARGE_MAX_MS) });
       if (!data) {
         if (v.has_app_class) {
           // A database facet is aborted (its next request starts it again)
@@ -4231,6 +4562,13 @@ export function appTools(apps: CompanyApps, slug: () => string, onDataChange?: (
         search: z.string().max(200).optional().describe("Only lines containing this text (case-insensitive)")
       }),
       execute: async (input) => apps.logs(input)
+    }),
+    appUsage: tool({
+      description:
+        "What the company's apps cost on Cloudflare this month (calendar month, UTC) against the monthly budget: the total, the budget, each app, and each kind of use (visits, CPU, Durable Object requests and busy time, database rows read and written, storage, outgoing fetches, files) with its amount and price. " +
+        "At 100% no app code runs until the month ends or the founder raises the budget on the dashboard (only the founder can): visitors get a 'paused for this month' page, crons and alarms wait. Use it after building something busy, when an app seems paused, or when the founder asks what the apps cost; explain it in plain words.",
+      inputSchema: z.object({}),
+      execute: async () => apps.usageReport()
     }),
     runAppCron: tool({
       description:

@@ -39,7 +39,8 @@ writeFileSync(
     `export * from ${JSON.stringify(join(root, "src/pages/secrets-card.ts"))};`,
     `export { needsYouHTML, NEEDS_YOU_SCRIPT } from ${JSON.stringify(join(root, "src/pages/needs-you.ts"))};`,
     `export { REPOS_SCRIPT } from ${JSON.stringify(join(root, "src/pages/repos.ts"))};`,
-    `export { dashboardHTML } from ${JSON.stringify(join(root, "src/pages/dashboard.ts"))};`
+    `export { dashboardHTML } from ${JSON.stringify(join(root, "src/pages/dashboard.ts"))};`,
+    `export { usageHTML, USAGE_SCRIPT } from ${JSON.stringify(join(root, "src/pages/usage-panel.ts"))};`
   ].join("\n")
 );
 await build({ entryPoints: [entry], bundle: true, format: "esm", platform: "neutral", outfile: join(dir, "out.mjs"), logLevel: "error" });
@@ -72,7 +73,8 @@ const client = new Function(
    ${m.SECRETS_SCRIPT}
    ${m.NEEDS_YOU_SCRIPT}
    ${m.REPOS_SCRIPT}
-   return { renderAnalyticsPanel: renderAnalyticsPanel, renderAppsColumn: renderAppsColumn, renderAppLogs: renderAppLogs, renderEmailBox: renderEmailBox, renderTasksPane: renderTasksPane, renderRoutinesPane: renderRoutinesPane, renderDocumentsPane: renderDocumentsPane, renderFilesSection: renderFilesSection, sideFileName: sideFileName, renderSecrets: renderSecrets, renderNeedsYou: renderNeedsYou, sideReposLogin: sideReposLogin };`
+   ${m.USAGE_SCRIPT}
+   return { renderUsage: renderUsage, renderAnalyticsPanel: renderAnalyticsPanel, renderAppsColumn: renderAppsColumn, renderAppLogs: renderAppLogs, renderEmailBox: renderEmailBox, renderTasksPane: renderTasksPane, renderRoutinesPane: renderRoutinesPane, renderDocumentsPane: renderDocumentsPane, renderFilesSection: renderFilesSection, sideFileName: sideFileName, renderSecrets: renderSecrets, renderNeedsYou: renderNeedsYou, sideReposLogin: sideReposLogin };`
 )();
 
 const EVIL = `"><script>alert(1)</script><img src=x onerror=alert(2)>'`;
@@ -583,10 +585,36 @@ check("add-key card: a password field and Save, posted by secretCardSave", ks.in
 check("add-key card: never a value, not even one put in the payload", !ks.includes("SHOULD_NOT_SHOW") && !kc.includes("SHOULD_NOT_SHOW") && !/value="[^"]/.test(ks.split('id="card-secret-k1"')[1]?.split(">")[0] || ""));
 check("add-key card: saves to the Secrets endpoint", /function secretCardSave[\s\S]*?'\/secrets'[\s\S]*?name: name, value:/.test(m.NEEDS_YOU_SCRIPT));
 
+// The "Usage this month" panel (usage-panel.ts)
+const usageCases = {
+  "early in the month": { month: "2026-12", cost: 0.004, cap: 20, capSet: false, capMax: 20, ratio: 0.0002, warn: false, reached: false, resetsAt: "2027-01-01T00:00:00.000Z", metrics: [], apps: [], topDriver: null },
+  "80% with apps": {
+    month: "2026-12", cost: 16.5, cap: 20, capSet: false, capMax: 20, ratio: 0.825, warn: true, reached: false, resetsAt: "2027-01-01T00:00:00.000Z",
+    metrics: [{ metric: "rows_written", label: "Database rows written", amount: 16e6, usd: 16 }, { metric: "requests", label: "Visits to your apps", amount: 1e6, usd: 0.3 }],
+    apps: [{ app: "booking", usd: 15 }, { app: EVIL, usd: 1.2 }, { app: "blog", usd: 0.3 }, { app: "fourth", usd: 0.1 }], topDriver: "Database rows written"
+  },
+  "reached, owner's budget": {
+    month: "2026-12", cost: 25.04, cap: 20, capSet: true, capMax: 20, ratio: 1.252, warn: true, reached: true, resetsAt: "2027-01-01T00:00:00.000Z",
+    metrics: [{ metric: "do_ms", label: EVIL, amount: 1, usd: 250 }], apps: [{ app: "chat", usd: 25.04 }], topDriver: EVIL
+  }
+};
+for (const [label, u] of Object.entries(usageCases)) {
+  const s = m.usageHTML(u);
+  const c = client.renderUsage(u);
+  check(`usage panel (${label}): server and browser give the same HTML`, s === c, s === c ? "" : firstDiff(s, c));
+  check(`usage panel (${label}): text from apps escaped`, !s.includes("<script>alert(1)") && !s.includes("<img src=x"));
+}
+const reachedHtml = m.usageHTML(usageCases["reached, owner's budget"]);
+check("usage panel: cost of budget, bar capped at 100%, paused until the 1st, a budget field", reachedHtml.includes("<strong>$25.04</strong> of $20.00") && reachedHtml.includes("width:100%") && reachedHtml.includes("use-full") && reachedHtml.includes("1 January") && reachedHtml.includes('id="usage-budget"') && reachedHtml.includes('max="20"') && reachedHtml.includes("higher budgets come later"));
+const warnHtml = m.usageHTML(usageCases["80% with apps"]);
+check("usage panel: top 3 apps and the top cost driver", warnHtml.includes("booking · $15.00") && warnHtml.includes("blog · $0.30") && !warnHtml.includes("fourth") && warnHtml.includes("Database rows written · $16.00") && warnHtml.includes("use-warn"));
+check("usage panel: small amounts in words", m.usageHTML(usageCases["early in the month"]).includes("less than $0.01"));
+check("usage panel: nothing without data", m.usageHTML(null) === "" && client.renderUsage(null) === "");
+
 // The whole page: every inline script parses
 const company = { id: "c1", user_id: "u1", name: "Acme </script>", slug: "acme", description: null, method: "describe", source_input: null, created_at: t, active: 1 };
 for (const [label, sub] of [["subscribed", true], ["free", false]]) {
-  const data = { documents, tasks, chat: [], emails, logs: [], site, cards: keyCards, repos: [{ name: "booking", folder: "apps/booking", last_commit: "a".repeat(40), last_message: "x", last_commit_at: t, public: false }], apps: cases.everything.apps, signups: cases.everything.signups, customDomains: cases.everything.domains, secrets: secretList, files: filesData };
+  const data = { documents, tasks, chat: [], emails, logs: [], site, cards: keyCards, repos: [{ name: "booking", folder: "apps/booking", last_commit: "a".repeat(40), last_message: "x", last_commit_at: t, public: false }], apps: cases.everything.apps, signups: cases.everything.signups, customDomains: cases.everything.domains, secrets: secretList, files: filesData, usage: usageCases["80% with apps"] };
   const html = m.dashboardHTML("Jane", [company], company, data, "openpolsia.com", { hasActiveSubscription: sub, taskCredits: 50, tasksUsed: 0, subscribedCompanyCount: 1, nextSwitchAt: null });
   const scripts = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)].map((x) => x[1]);
   let ok = scripts.length > 0;
@@ -607,6 +635,7 @@ for (const [label, sub] of [["subscribed", true], ["free", false]]) {
     !html.includes('id="repos"') && !html.includes("<h3>Code</h3>") && !html.includes("Create clone link for a customer") && !html.includes("renderRepos(") &&
       html.includes('<a class="doc-repos-link" href="/repos-login?slug=acme&amp;r=%2F">Repos</a>') && html.includes('href="/repos-login?slug=acme&amp;r=%2Fbooking"')
   );
+  check(`dashboard (${label}): the usage panel in the third column`, html.includes('id="usage-box"') && html.includes("Usage this month") && html.indexOf('id="usage-box"') > html.indexOf('id="apps-col"'));
   check(`dashboard (${label}): the Files section in the Documents tab`, html.includes('id="files-box"') && html.indexOf('id="files-box"') < html.indexOf('id="dashboard-content"'));
   check(`dashboard (${label}): a box for an approved customer link`, html.includes('id="repo-link-box" hidden') && html.includes("function repoShowLink"));
 }

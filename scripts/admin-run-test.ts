@@ -152,7 +152,7 @@ async function main() {
   // ---------- The read scope ----------
   console.log("read scope (admin_read)");
   const READ = [
-    "appLogs", "appScriptRuns", "checkDomain", "getAnalytics", "listApps", "listCards", "listMail", "listSecrets", "listTasks",
+    "appLogs", "appScriptRuns", "appUsage", "checkDomain", "getAnalytics", "listApps", "listCards", "listMail", "listSecrets", "listTasks",
     "queryAppDb", "readFile", "readMail", "repoHistory", "testApp", "webFetch", "webSearch", "stripeStatus", "stripeEvents"
   ];
   // Everything else: writes, sends, deploys, deletes, cards, company changes,

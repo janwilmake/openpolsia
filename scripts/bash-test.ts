@@ -810,7 +810,7 @@ async function main() {
   const paidGuide = fileWorkGuide(true, "acme");
   const freeGuide = fileWorkGuide(false, "acme");
   ok(
-    paidGuide.includes("tool-<what>") && paidGuide.includes("never put it live") && paidGuide.includes("500 ms CPU") && paidGuide.includes("50 fetches") &&
+    paidGuide.includes("tool-<what>") && paidGuide.includes("never put it live") && paidGuide.includes("1000 ms CPU") && paidGuide.includes("1000 fetches") &&
       paidGuide.includes("esm.sh/<pkg>@<version>") && paidGuide.includes("webSearch") && paidGuide.includes("requestSecret") && paidGuide.includes("tool-xlsx--preview-<token>--acme.openpolsia.com"),
     "file guide (paid): tool apps, limits, esm.sh, external APIs",
     paidGuide

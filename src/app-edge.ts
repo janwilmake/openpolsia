@@ -71,6 +71,16 @@
 // - an isolate that is evicted, or a report that fails, loses those
 //   seconds of counts, lines and hits (the DO's own buffers already could);
 // - logs and lastError show up a few seconds after the request.
+//
+// Metering (usage.ts) rides in the same batches: every visit served (one
+// Workers request) and its CPU: a run of a stateless worker counts its wall
+// time (capped at the CPU limit: CPU can't be read here, wall time is its
+// upper bound), anything else EDGE_CPU_MS. When the company DO answers that
+// the monthly budget is reached, this isolate's records of the company say
+// so at once: no app code runs (the budget page instead) until the DO's
+// record says otherwise; files and the website's pages are still served.
+// Bursts: requests that run app code meet a per-company rate limit
+// (APP_RATE binding, APP_RATE_LIMIT) before anything else.
 
 import type { Env } from "./types";
 import {
@@ -83,7 +93,9 @@ import {
   withBindings,
   page,
   tooManyVisits,
+  tracedCpu,
   type AppEnv,
+  type ReportAnswer,
   type AppRecord,
   type AppTarget,
   type CapturedLog,
@@ -97,6 +109,7 @@ import {
   MAIN_OBJECT
 } from "./app-serve";
 import { hostStub, withSpec } from "./app-host";
+import { budgetReachedPage, EDGE_CPU_MS, CPU_CHARGE_MAX_MS } from "./usage";
 import { imageBytes } from "./images";
 import { hitFrom, visitorHash } from "./analytics";
 
@@ -106,7 +119,7 @@ export interface EdgeControl {
   appEdgeRecord(app: string, env: AppEnv, known?: string): Promise<AppRecord | { unchanged: true; stamp: string }>;
   appEdgeCode(app: string, env: AppEnv, versionId: string): Promise<SandboxCode>;
   appEdgeFile(filesId: string, path: string): Promise<string | null>;
-  appEdgeReport(report: EdgeReport): Promise<{ overLimit: boolean }>;
+  appEdgeReport(report: EdgeReport): Promise<ReportAnswer>;
 }
 
 export const EDGE_LIMITS = {
@@ -240,6 +253,8 @@ class ByteCache<V> {
 
 interface Batch {
   requests: number;
+  /** usage.ts metrics per app environment */
+  usage: Map<string, { app: string; env: AppEnv; m: Record<string, number> }>;
   logs: Map<string, { app: string; env: AppEnv; lines: CapturedLog[] }>;
   lineCount: number;
   errors: { app: string; env: AppEnv; message: string }[];
@@ -250,6 +265,13 @@ interface Batch {
  *  /app-serve; the owner proxy blocks it): a class App whose database
  *  hasn't moved to its AppHost yet, and other companies' AI (bash-routes.ts).
  *  The DO serves and counts it (CompanyApps.serveFromWorker and onServed). */
+/** A burst over the company's rate limit (APP_RATE_LIMIT). */
+function tooManyAtOnce(): Response {
+  const res = page(429, "Too many visits at once", "This app gets too many visits right now. Please try again in a few seconds.");
+  res.headers.set("Retry-After", "10");
+  return res;
+}
+
 export async function forwardToApp(request: Request, env: Env, target: AppTarget): Promise<Response> {
   const headers = new Headers(request.headers);
   for (const k of [...headers.keys()]) if (k.startsWith("x-app-") || k.startsWith("x-openpolsia-")) headers.delete(k);
@@ -398,6 +420,8 @@ export class AppEdge {
   /** The version's sandbox (Worker Loader) answers. Its code is in hand
    *  before LOADER.get, so the callback can't fail (see the top). */
   private async run(env: Env, ctx: ExecutionContext, control: EdgeControl, target: AppTarget, rec: AppRecord, request: Request): Promise<Response> {
+    // The company's monthly budget is reached: no app code runs
+    if (rec.budget) return budgetReachedPage(rec.budget);
     const v = rec.version;
     if (!v?.loaderId) throw new NotTheApp("This app can't run at the edge.");
     const { companyId, app } = target;
@@ -406,7 +430,7 @@ export class AppEdge {
     // A class App: its object "main" answers, on its AppHost (app-host.ts)
     if (v.database) {
       if (!host) throw new NotTheApp("This app's object isn't set up.");
-      const spec: HostSpec = { companyId, app, key: host.key, env: appEnv, incarnation: host.incarnation, cls: MAIN_CLASS, name: MAIN_OBJECT, versionId: v.id, loaderId: v.loaderId, tier: rec.tier, classes: host.classes, mode: rec.full ? "full" : "" };
+      const spec: HostSpec = { companyId, app, key: host.key, env: appEnv, incarnation: host.incarnation, cls: MAIN_CLASS, name: MAIN_OBJECT, versionId: v.id, loaderId: v.loaderId, tier: rec.tier, classes: host.classes, mode: rec.full ? "full" : "", open: true };
       try {
         return await hostStub(env, spec, MAIN_CLASS, MAIN_OBJECT).fetch(withSpec(request, spec));
       } catch (e) {
@@ -434,7 +458,7 @@ export class AppEdge {
     const id = reload ? `${base}:reload${reload.n}` : base;
     // Durable Object classes it exports: env.OBJECTS (their AppHosts)
     const objects = host && host.classes.length ? { companyId, app, key: host.key, env: appEnv, incarnation: host.incarnation, versionId: v.id, loaderId: v.loaderId, tier: rec.tier, classes: host.classes, mode: rec.full ? ("full" as const) : ("" as const) } : undefined;
-    const worker = env.LOADER.get(id, () => withBindings(code, sandboxBindings((ctx as any).exports, !!env.FILES, { companyId, app, env: appEnv, tier: rec.tier }, objects)));
+    const worker = env.LOADER.get(id, () => withBindings(code, sandboxBindings((ctx as any).exports, !!env.FILES, { companyId, app, env: appEnv, tier: rec.tier }, objects, { tail: true })));
     try {
       return await worker.getEntrypoint(null, { limits: { ...APP_LIMITS } }).fetch(request);
     } catch (e) {
@@ -467,8 +491,11 @@ export class AppEdge {
     // next request there, app-db-move.ts) is served by the company DO
     if (rec.version?.database && rec.version.home !== "host") return forwardToApp(request, env, target);
     if (gate.counted && rec.overLimit) return tooManyVisits();
+    // Bursts: a per-company limit on requests that run app code
+    if (gate.counted && !rec.budget && !(await this.rateOk(env, target.companyId))) return tooManyAtOnce();
     const appRequest = visitorRequest(request, request.url);
     let out: ServeOutcome;
+    const started = this.now();
     try {
       out = await serveRecord(rec, appRequest, {
         file: (v, path) => this.file(control, target.companyId, v, path),
@@ -481,10 +508,31 @@ export class AppEdge {
       console.error("app edge: not served", target.companyId, target.app, String(e).slice(0, 200));
       return unavailable();
     }
-    const response = adjustHeaders(out.response, target.env === "preview" ? { "X-Robots-Tag": "noindex, nofollow" } : {});
+    let response = adjustHeaders(out.response, target.env === "preview" ? { "X-Robots-Tag": "noindex, nofollow" } : {});
     const country = String((request as any).cf?.country || "");
+    // CPU: a stateless worker's real CPU comes from its trace (AppTail);
+    // without a tail, its wall time to the end of its body, charged at most
+    // CPU_CHARGE_MAX_MS (wall time is mostly waiting); anything else (files,
+    // a request passed on to an AppHost, this worker's own part) estimated
+    const ran = out.kind === "worker" && !rec.version?.database && !rec.budget && !tracedCpu((ctx as any).exports);
+    const cpuMs = ran ? Math.min(Math.max(this.now() - started, 1), CPU_CHARGE_MAX_MS) : EDGE_CPU_MS;
+    if (ran && cpuMs < CPU_CHARGE_MAX_MS && response.body && response.status !== 101) {
+      const { readable, writable } = new TransformStream();
+      const sent = response.body.pipeTo(writable).catch(() => {});
+      response = new Response(readable, response);
+      // Waited for at most until the charge can't grow anymore
+      const capped = new Promise<void>((r) => setTimeout(r, Math.max(0, CPU_CHARGE_MAX_MS - (this.now() - started))));
+      ctx.waitUntil(
+        Promise.race([sent, capped])
+          .then(() => {
+            const more = Math.min(Math.max(this.now() - started, 1), CPU_CHARGE_MAX_MS) - cpuMs;
+            if (more > 0) return this.meter(env, target, { cpu_ms: more });
+          })
+          .catch((e) => console.error("app edge: not metered", String(e).slice(0, 200)))
+      );
+    }
     ctx.waitUntil(
-      this.after(env, target, { counted: gate.counted, out, request: appRequest, response, country }).catch((e) =>
+      this.after(env, target, { counted: gate.counted, out, request: appRequest, response, country, cpuMs }).catch((e) =>
         console.error("app edge: not counted", String(e).slice(0, 200))
       )
     );
@@ -496,7 +544,7 @@ export class AppEdge {
   private async after(
     env: Env,
     target: AppTarget,
-    s: { counted: boolean; out: ServeOutcome; request: Request; response: Response; country: string }
+    s: { counted: boolean; out: ServeOutcome; request: Request; response: Response; country: string; cpuMs?: number }
   ): Promise<void> {
     const { companyId, app } = target;
     const appEnv = target.env;
@@ -504,8 +552,13 @@ export class AppEdge {
     if (hit?.view) hit.visitor = await visitorHash(s.request, companyId, env.BETTER_AUTH_SECRET || "");
     // Synchronous from here: the batch can't be sent in between
     let b = this.batches.get(companyId);
-    if (!b) this.batches.set(companyId, (b = { requests: 0, logs: new Map(), lineCount: 0, errors: [], hits: [] }));
+    if (!b) this.batches.set(companyId, (b = { requests: 0, usage: new Map(), logs: new Map(), lineCount: 0, errors: [], hits: [] }));
     if (s.counted) b.requests++;
+    const uk = app + SEP + appEnv;
+    let u = b.usage.get(uk);
+    if (!u) b.usage.set(uk, (u = { app, env: appEnv, m: { requests: 0, cpu_ms: 0 } }));
+    u.m.requests++;
+    u.m.cpu_ms += s.cpuMs ?? EDGE_CPU_MS;
     if (s.out.lines.length) {
       const k = app + SEP + appEnv;
       let g = b.logs.get(k);
@@ -524,9 +577,28 @@ export class AppEdge {
       if (b.errors.length > this.limits.maxErrors) b.errors.shift();
     }
     if (hit) b.hits.push(hit);
+    return this.due(env, companyId, b, !!s.out.exception);
+  }
+
+  /** More usage for an app environment's batch (the rest of a response
+   *  body's time). */
+  private meter(env: Env, target: AppTarget, m: Record<string, number>): Promise<void> | undefined {
+    const { companyId, app } = target;
+    let b = this.batches.get(companyId);
+    if (!b) this.batches.set(companyId, (b = { requests: 0, usage: new Map(), logs: new Map(), lineCount: 0, errors: [], hits: [] }));
+    const uk = app + SEP + target.env;
+    let u = b.usage.get(uk);
+    if (!u) b.usage.set(uk, (u = { app, env: target.env, m: {} }));
+    for (const [k, v] of Object.entries(m)) u.m[k] = (u.m[k] || 0) + v;
+    return this.due(env, companyId, b, false);
+  }
+
+  /** Send the company's batch now when it is full (or after an error),
+   *  else within flushMs. */
+  private due(env: Env, companyId: string, b: Batch, error: boolean): Promise<void> | undefined {
     const L = this.limits;
     const full = b.requests >= L.flushRequests || b.lineCount >= L.flushLines || b.hits.length >= L.flushHits;
-    const urgent = !!s.out.exception && this.now() - (this.lastFlush.get(companyId) || 0) >= L.errorFlushGapMs;
+    const urgent = error && this.now() - (this.lastFlush.get(companyId) || 0) >= L.errorFlushGapMs;
     if (full || urgent) return this.flush(env, companyId);
     if (!this.timer) {
       // This request's waitUntil keeps the timer (and the flush) alive
@@ -546,16 +618,39 @@ export class AppEdge {
     this.batches.delete(companyId);
     if (this.lastFlush.size > this.limits.hosts) this.lastFlush.clear();
     this.lastFlush.set(companyId, this.now());
-    const report: EdgeReport = { requests: b.requests, logs: [...b.logs.values()].filter((g) => g.lines.length), errors: b.errors, hits: b.hits };
-    if (!report.requests && !report.logs.length && !report.errors.length && !report.hits.length) return;
+    const report: EdgeReport = {
+      requests: b.requests,
+      logs: [...b.logs.values()].filter((g) => g.lines.length),
+      errors: b.errors,
+      hits: b.hits,
+      usage: [...b.usage.values()],
+      id: crypto.randomUUID()
+    };
+    if (!report.requests && !report.logs.length && !report.errors.length && !report.hits.length && !report.usage!.length) return;
     try {
       const r = await this.control(env, companyId).appEdgeReport(report);
-      // The limit as the DO counts it now, for this isolate's records of
-      // the company at once (their stamps then differ from the DO's, so the
-      // next check brings the whole record)
-      for (const [key, c] of this.records) if (key.startsWith(companyId + SEP)) c.rec.overLimit = !!r?.overLimit;
+      // The limit and the budget as the DO counts them now, for this
+      // isolate's records of the company at once (their stamps then differ
+      // from the DO's, so the next check brings the whole record)
+      for (const [key, c] of this.records) {
+        if (!key.startsWith(companyId + SEP)) continue;
+        c.rec.overLimit = !!r?.overLimit;
+        if (r?.budget) c.rec.budget = r.budget;
+        else delete c.rec.budget;
+      }
     } catch (e) {
       console.error("app edge: report lost", companyId, String(e).slice(0, 200));
+    }
+  }
+
+  /** The company's burst limit (APP_RATE): true when this request may run
+   *  app code. Without the binding, or when it fails, it may. */
+  private async rateOk(env: Env, companyId: string): Promise<boolean> {
+    if (!env.APP_RATE) return true;
+    try {
+      return (await env.APP_RATE.limit({ key: companyId })).success !== false;
+    } catch {
+      return true;
     }
   }
 

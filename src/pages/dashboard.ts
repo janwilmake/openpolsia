@@ -7,6 +7,7 @@ import { REPOS_CSS, REPOS_SCRIPT } from "./repos";
 import { sidePanelHTML, SIDE_PANEL_CSS, SIDE_PANEL_SCRIPT } from "./side-panel";
 import { secretsHTML, SECRETS_CSS, SECRETS_SCRIPT } from "./secrets-card";
 import { paymentsHTML, PAYMENTS_CSS, PAYMENTS_SCRIPT } from "./payments-panel";
+import { usageHTML, USAGE_CSS, USAGE_SCRIPT } from "./usage-panel";
 
 const NEEDS_YOU_EMPTY = `<div class="section needs-you needs-you-empty"><h3>Needs you</h3><div class="section-item pane-empty">Nothing needs you right now. When the AI prepares a post, an email reply or a decision for you, it shows up here.</div></div>`;
 
@@ -158,6 +159,7 @@ export function dashboardHTML(
               </div>` : ''}
               ${appsColumnHTML(appsInput!)}
       </div>
+      <div class="mid-box" id="usage-box">${usageHTML(companyData.usage)}</div>
       <div class="mid-box" id="payments-box">${paymentsHTML(companyData.payments, selectedCompany.id)}</div>
       <div class="mid-box" id="secrets-box">${secretsHTML(companyData.secrets)}</div>
     </section>`
@@ -674,6 +676,7 @@ ${NEEDS_YOU_CSS}
 ${REPOS_CSS}
 ${SECRETS_CSS}
 ${PAYMENTS_CSS}
+${USAGE_CSS}
 ${APPS_CSS}
 ${SIDE_PANEL_CSS}
     .inactive-banner { flex: none; display: flex; align-items: center; justify-content: space-between; gap: 12px 20px; flex-wrap: wrap; padding: 10px 24px; background: #fff4e5; color: #5c3b00; border-bottom: 1px solid #f0d9b5; font: 13px/1.5 -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif; }
@@ -1194,6 +1197,8 @@ ${REPOS_SCRIPT}
 ${SECRETS_SCRIPT}
     // --- Payments (payments-panel.ts) ---
 ${PAYMENTS_SCRIPT}
+    // --- Usage this month (usage-panel.ts) ---
+${USAGE_SCRIPT}
     // --- Left panel: Tasks | Routines | Documents ---
 ${SIDE_PANEL_SCRIPT}
     var NEEDS_YOU_EMPTY = ${JSON.stringify(NEEDS_YOU_EMPTY)};
@@ -1228,6 +1233,9 @@ ${SIDE_PANEL_SCRIPT}
             paintLocalTimes(cards);
             mountAnalyticsPanels(cards);
           }
+          // Usage this month, unless the owner is typing a budget
+          var useBox = document.getElementById('usage-box');
+          if (useBox && data.usage !== undefined && document.activeElement !== document.getElementById('usage-budget')) useBox.innerHTML = renderUsage(data.usage);
           // Payments, keeping the country the founder picked
           var payBox = document.getElementById('payments-box');
           if (payBox && data.payments !== undefined) {

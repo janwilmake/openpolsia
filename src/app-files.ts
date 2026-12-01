@@ -16,6 +16,7 @@
 import { WorkerEntrypoint } from "cloudflare:workers";
 import type { Env } from "./types";
 import { ScopedFiles, FilesError, type FilesTier, type FilesEnv } from "./files";
+import { usageBuffer, companySink, type UsageMetric } from "./usage";
 
 export interface AppFilesProps {
   companyId: string;
@@ -54,16 +55,26 @@ export class AppFiles extends WorkerEntrypoint<Env, AppFilesProps> {
   private files(): ScopedFiles {
     return appFilesFor(this.env, this.ctx.props as AppFilesProps);
   }
+  /** One R2 operation, metered for the company's monthly budget (usage.ts:
+   *  class A writes and listings, class B reads; deletes are free). */
+  private meter(metric: UsageMetric) {
+    const p = (this.ctx.props || {}) as Partial<AppFilesProps>;
+    if (p.companyId) usageBuffer.add(companySink(this.env), p.companyId, String(p.app || ""), metric, 1, (x) => this.ctx.waitUntil?.(x));
+  }
   async get(path: string, options?: { range?: { offset?: number; length?: number; suffix?: number } }) {
+    this.meter("r2_class_b");
     return call(() => this.files().get(String(path), options || {}));
   }
   async head(path: string) {
+    this.meter("r2_class_b");
     return call(() => this.files().head(String(path)));
   }
   async put(path: string, body: unknown, options?: { contentType?: string; size?: number }) {
+    this.meter("r2_class_a");
     return call(() => this.files().put(String(path), body, options || {}));
   }
   async list(options?: { prefix?: string; cursor?: string; limit?: number; folders?: boolean }) {
+    this.meter("r2_class_a");
     return call(() => this.files().list(options || {}));
   }
   async delete(path: string) {

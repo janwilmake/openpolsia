@@ -15,6 +15,9 @@ export interface Env {
    *  AppHost by themselves (next request, deploy); otherwise only from the
    *  admin API (app-db-move.ts) */
   APP_DB_MOVES_AUTO?: string;
+  /** Per-company burst limit at the edge (rate limiting binding, see
+   *  APP_RATE_LIMIT in app-serve.ts) */
+  APP_RATE?: { limit(o: { key: string }): Promise<{ success: boolean }> };
   GOOGLE_CLIENT_ID: string;
   GOOGLE_CLIENT_SECRET: string;
   RESEND_API_KEY: string;

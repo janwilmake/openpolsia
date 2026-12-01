@@ -34,7 +34,7 @@ import { reserveDailyLimit } from "./caps";
 import { handleImageTransform, IMAGE_TRANSFORM_PATH } from "./image-transform";
 import { handleFilesApi, FILES_API_PATH } from "./files";
 import { forwardToApp } from "./app-edge";
-import { parseAppHost, resolveAppHost, MAIN_APP, MAX_APP_BYTES, MAX_APP_FILES, MAX_MAIN_APP_BYTES, MAX_MAIN_APP_FILES, type AppTarget, type CompanyApps } from "./apps";
+import { parseAppHost, resolveAppHost, MAIN_APP, MAX_APP_BYTES_PAID, MAX_APP_FILES, MAX_MAIN_APP_BYTES, MAX_MAIN_APP_FILES, type AppTarget, type CompanyApps } from "./apps";
 import { getDomainByHostname, isServable, targetOf } from "./domains";
 import { STRIPE_API_HOST, liveEnabled } from "./stripe-connect";
 import { AI_HOLDER, AI_LIVE_HOLDER } from "./stripe-apps";
@@ -171,12 +171,13 @@ export function sqlDocStore(sql: any): DocStore {
   };
 }
 
-/** App folders keep the limits deployApp checks (apps.ts). */
+/** App folders keep the limits deployApp checks (apps.ts; the larger,
+ *  paid size here: deployApp holds a free company to its own). */
 export const appFolderLimit: FolderLimit = (title) => {
   const m = title.match(/^apps\/([a-z0-9-]{2,30})\//);
   if (!m || m[1].includes("--")) return null;
   const main = m[1] === MAIN_APP;
-  return { folder: `apps/${m[1]}`, maxFiles: main ? MAX_MAIN_APP_FILES : MAX_APP_FILES, maxBytes: main ? MAX_MAIN_APP_BYTES : MAX_APP_BYTES };
+  return { folder: `apps/${m[1]}`, maxFiles: main ? MAX_MAIN_APP_FILES : MAX_APP_FILES, maxBytes: main ? MAX_MAIN_APP_BYTES : MAX_APP_BYTES_PAID };
 };
 
 /** Which company app an openpolsia.com host serves (as the worker decides

@@ -1,0 +1,390 @@
+// Tests for metering and the monthly budget (src/usage.ts, its use in
+// src/apps.ts): the price math, months and storage over time, reports
+// counted once, the budget per plan and the owner's setting, the 80% and
+// 100% alerts once a month, the D1 side (UsageBuffer, mirrorUsage) on
+// Node's SQLite standing in for D1, and the limits by plan. The edge and
+// the AppHosts are tested in app-edge-test.ts and app-host-test.ts.
+// Run: npm run check:usage (scripts/check-usage.mjs bundles this).
+import assert from "node:assert/strict";
+import { DatabaseSync } from "node:sqlite";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import {
+  CompanyUsage,
+  UsageBuffer,
+  USAGE_CAPS,
+  USAGE_PRICES,
+  MONTH_MS,
+  budgetReachedPage,
+  cleanAmounts,
+  CPU_CHARGE_MAX_MS,
+  mirrorUsage,
+  monthOf,
+  usageBuffer,
+  usageCost,
+  usd
+} from "../src/usage";
+import { APP_LIMITS, APP_DAILY_REQUESTS, sandboxBindings, withBindings, tracedCpu } from "../src/app-serve";
+import { cpuOfTraces } from "../src/app-tail";
+import { APP_DAILY_FETCHES, MAX_APP_BYTES, MAX_APP_BYTES_PAID, appTools } from "../src/apps";
+import { FILE_DAILY_OPS } from "../src/files";
+import { FILE_OPS_PER_REQUEST } from "../src/app-runtime";
+import { fakeCompany, sqlShim } from "./app-fakes";
+
+let passed = 0;
+let failed = 0;
+async function test(name: string, fn: () => unknown | Promise<unknown>) {
+  try {
+    await fn();
+    passed++;
+    console.log("ok   " + name);
+  } catch (e) {
+    failed++;
+    console.log("FAIL " + name + "\n  " + String((e as Error)?.stack || e).split("\n").slice(0, 8).join("\n  "));
+  }
+}
+const near = (a: number, b: number, what: string) => assert.ok(Math.abs(a - b) < 1e-9 * Math.max(1, Math.abs(b)), `${what}: ${a} vs ${b}`);
+
+/** D1 on Node's SQLite, with the migrations' tables. */
+function fakeD1(opts: { failBatch?: () => boolean } = {}) {
+  const db = new DatabaseSync(":memory:");
+  // npm runs the check from the repository's root
+  db.exec(readFileSync(join(process.cwd(), "migrations/0030_company_usage.sql"), "utf8"));
+  db.exec("CREATE TABLE file_object (key TEXT PRIMARY KEY, company_id TEXT NOT NULL, size INTEGER NOT NULL, ver TEXT NOT NULL, updated_at TEXT NOT NULL)");
+  const stmt = (q: string, args: unknown[] = []) => ({
+    bind: (...a: unknown[]) => stmt(q, a),
+    first: async <T>() => ((db.prepare(q).get(...(args as any[])) as T) ?? null),
+    all: async <T>() => ({ results: db.prepare(q).all(...(args as any[])) as T[] }),
+    run: async () => (db.prepare(q).run(...(args as any[])), { success: true }),
+    q,
+    args
+  });
+  const d1 = {
+    prepare: (q: string) => stmt(q),
+    batch: async (list: any[]) => {
+      if (opts.failBatch?.()) throw new Error("D1 is down");
+      db.exec("BEGIN");
+      try {
+        for (const s of list) db.prepare(s.q).run(...(s.args as any[]));
+        db.exec("COMMIT");
+      } catch (e) {
+        db.exec("ROLLBACK");
+        throw e;
+      }
+      return [];
+    }
+  };
+  const rows = (companyId = "c1") => (db.prepare("SELECT month, app, metric, amount FROM company_usage WHERE company_id = ? ORDER BY month, app, metric").all(companyId) as any[]).map((r) => ({ ...r }));
+  return { d1: d1 as unknown as D1Database, db, rows };
+}
+
+const usage = () => new CompanyUsage(sqlShim(new DatabaseSync(":memory:")));
+const at = (iso: string) => Date.parse(iso);
+
+// ---------- Prices ----------
+
+await test("prices: Cloudflare's list prices per unit (requests, CPU, DO requests and duration at 128 MB, rows, storage per GB-month, R2)", () => {
+  near(usageCost({ requests: 1e6 }).total, 0.3, "1M Workers requests");
+  near(usageCost({ cpu_ms: 1e6 }).total, 0.02, "1M CPU ms");
+  near(usageCost({ do_requests: 1e6 }).total, 0.15, "1M DO requests");
+  near(usageCost({ ws_messages: 20e6 }).total, 0.15, "WebSocket messages 20:1");
+  near(usageCost({ do_ms: 3600_000 }).total, 3600 * 0.125 * (12.5 / 1e6), "an hour of a busy object (128 MB)");
+  near(usageCost({ rows_read: 1e6 }).total, 0.001, "1M rows read");
+  near(usageCost({ rows_written: 1e6 }).total, 1, "1M rows written");
+  near(usageCost({ storage_byte_ms: 1e9 * MONTH_MS }).total, 0.2, "1 GB of SQLite for a month");
+  near(usageCost({ r2_byte_ms: 1e9 * MONTH_MS }).total, 0.015, "1 GB of R2 for a month");
+  near(usageCost({ r2_class_a: 1e6, r2_class_b: 1e6 }).total, 4.5 + 0.36, "R2 operations");
+  const all = usageCost({ requests: 2e6, rows_written: 3e6 });
+  near(all.total, 0.6 + 3, "a sum");
+  assert.deepEqual(Object.keys(all.byMetric).sort(), ["requests", "rows_written"]);
+  assert.equal(usageCost({}).total, 0);
+  assert.equal(usd(0), "$0.00");
+  assert.equal(usd(0.004), "less than $0.01");
+  assert.equal(usd(12.345), "$12.35");
+  assert.equal(usd(250.4), "$250");
+});
+
+await test("amounts from a report: known metrics only, finite, positive, capped", () => {
+  assert.deepEqual(cleanAmounts({ requests: 3, cpu_ms: -1, rows_written: Infinity, bogus: 9, do_ms: "12" }), { requests: 3, do_ms: 12 });
+  assert.deepEqual(cleanAmounts({ rows_read: 1e20 }), { rows_read: 1e12 });
+  assert.deepEqual(cleanAmounts(null), {});
+});
+
+// ---------- One company's month ----------
+
+await test("months are UTC calendar months; storage counts per month, split at the month's start; a new size counts from when it came", () => {
+  const u = usage();
+  assert.equal(monthOf(at("2026-12-31T23:59:59Z")), "2026-12");
+  assert.equal(monthOf(at("2027-01-01T00:00:00Z")), "2027-01");
+  u.noteStorage("sqlite", "shop", 1e9, at("2026-12-31T12:00:00Z"));
+  u.integrate(at("2027-01-01T12:00:00Z"));
+  const dec = u.rows("2026-12").find((r) => r.metric === "storage_byte_ms")!;
+  const jan = u.rows("2027-01").find((r) => r.metric === "storage_byte_ms")!;
+  near(dec.amount, 1e9 * 12 * 3600_000, "12 hours in December");
+  near(jan.amount, 1e9 * 12 * 3600_000, "12 hours in January");
+  // Twice the size from now on
+  u.noteStorage("sqlite", "shop", 2e9, at("2027-01-01T12:00:00Z"));
+  u.integrate(at("2027-01-01T13:00:00Z"));
+  near(u.rows("2027-01").find((r) => r.metric === "storage_byte_ms")!.amount, 1e9 * 12 * 3600_000 + 2e9 * 3600_000, "then an hour at 2 GB");
+  // Integrating again at the same time adds nothing
+  u.integrate(at("2027-01-01T13:00:00Z"));
+  near(u.rows("2027-01").find((r) => r.metric === "storage_byte_ms")!.amount, 1e9 * 12 * 3600_000 + 2e9 * 3600_000, "no double counting");
+});
+
+await test("a report id counts once; amounts add up per app and month", () => {
+  const u = usage();
+  const now = at("2026-12-10T10:00:00Z");
+  assert.equal(u.isSeen("r1"), false);
+  u.add("shop", { requests: 2, rows_written: 5 }, now);
+  u.markSeen("r1", now);
+  assert.equal(u.isSeen("r1"), true, "the same id again");
+  assert.equal(u.isSeen("r2"), false);
+  u.add("shop", { requests: 1 }, now);
+  u.add("blog", { requests: 4 }, now);
+  u.add("shop", { requests: 7 }, at("2027-01-02T00:00:00Z"));
+  const dec = Object.fromEntries(u.rows("2026-12").map((r) => [r.app + ":" + r.metric, r.amount]));
+  assert.deepEqual(dec, { "shop:requests": 3, "shop:rows_written": 5, "blog:requests": 4 });
+  assert.equal(u.rows("2027-01").length, 1);
+  u.markSeen(undefined);
+  assert.equal(u.isSeen(undefined), false, "no id: nothing to remember");
+});
+
+await test("the budget: $20 paid and $1 free by default; the owner sets $1-$500; 80% warns, 100% is reached; a new month starts at zero", () => {
+  const u = usage();
+  const now = at("2026-12-10T10:00:00Z");
+  assert.equal(u.status("paid", now).cap, USAGE_CAPS.paid);
+  assert.equal(u.status("free", now).cap, USAGE_CAPS.free);
+  assert.equal(USAGE_CAPS.paid, 20);
+  assert.equal(USAGE_CAPS.free, 1);
+  // Until reconciliation exists, only lower
+  assert.match(String((u.setCap(0.5) as any).error), /only be lowered: between \$1 and \$20/);
+  assert.match(String((u.setCap(21) as any).error), /Higher budgets come later/);
+  assert.match(String((u.setCap(2, "free") as any).error), /between \$1 and \$1/);
+  assert.match(String((u.setCap("lots") as any).error), /between/);
+  assert.deepEqual(u.setCap(15), { cap: 15 });
+  let s = u.status("free", now);
+  assert.equal(s.cap, 1, "never above the plan's default");
+  assert.equal(s.capMax, 1);
+  s = u.status("paid", now);
+  assert.equal(s.cap, 15, "the owner's lower budget");
+  assert.equal(s.capSet, true);
+  assert.equal(s.capMax, 20);
+  u.add("shop", { rows_written: 12e6 }, now); // $12
+  u.add("blog", { requests: 1e6 }, now); // $0.30
+  s = u.status("paid", now);
+  near(s.cost, 12.3, "cost");
+  assert.equal(s.warn, true);
+  assert.equal(s.reached, false);
+  assert.deepEqual(s.apps.map((a) => a.app), ["shop", "blog"]);
+  assert.equal(s.topDriver, "Database rows written");
+  assert.equal(s.resetsAt, "2027-01-01T00:00:00.000Z");
+  u.add("shop", { rows_written: 3e6 }, now);
+  assert.equal(u.status("paid", now).reached, true, "$15.30 of $15");
+  const next = u.status("paid", at("2027-01-01T00:00:01Z"));
+  assert.equal(next.cost, 0);
+  assert.equal(next.reached, false, "a new month");
+});
+
+await test("alerts: each kind once per month", () => {
+  const u = usage();
+  assert.equal(u.claimAlert("2026-12", "warn"), true);
+  assert.equal(u.claimAlert("2026-12", "warn"), false);
+  assert.equal(u.claimAlert("2026-12", "reached"), true);
+  assert.equal(u.claimAlert("2027-01", "warn"), true, "next month again");
+});
+
+await test("the budget page: 503 with Retry-After, says until when, no cache", async () => {
+  const res = budgetReachedPage("2027-01-01T00:00:00.000Z");
+  assert.equal(res.status, 503);
+  assert.equal(res.headers.get("retry-after"), "3600");
+  assert.equal(res.headers.get("cache-control"), "no-store");
+  assert.match(await res.text(), /used its monthly budget\. It comes back on Fri, 01 Jan 2027/);
+});
+
+// ---------- D1 ----------
+
+await test("UsageBuffer: fetches and file operations go to the company DO as one report per company within seconds (an id each); a failed send is dropped, never sent twice", async () => {
+  const sent: any[] = [];
+  let down = false;
+  const sink = (companyId: string) => ({
+    appEdgeReport: async (r: any) => {
+      if (down) throw new Error("DO unreachable");
+      sent.push({ companyId, ...JSON.parse(JSON.stringify(r)) });
+      return {};
+    }
+  });
+  const b = new UsageBuffer({ flushMs: 5, flushAt: 1000 });
+  const waits: Promise<unknown>[] = [];
+  for (let i = 0; i < 3; i++) b.add(sink, "c1", "shop", "fetches", 1, (p) => waits.push(p));
+  b.add(sink, "c1", "shop", "r2_class_b", 2, (p) => waits.push(p));
+  b.add(sink, "c2", "blog", "r2_class_a", 1, (p) => waits.push(p));
+  b.add(sink, "", "shop", "fetches", 1);
+  await Promise.all(waits);
+  assert.equal(sent.length, 2, "one report per company");
+  const c1 = sent.find((r) => r.companyId === "c1");
+  assert.deepEqual(c1.usage, [{ app: "shop", env: "production", m: { fetches: 3, r2_class_b: 2 } }]);
+  assert.match(c1.id, /^[0-9a-f-]{36}$/);
+  down = true;
+  b.add(sink, "c1", "shop", "fetches", 5);
+  await b.flush(sink);
+  down = false;
+  await b.flush(sink);
+  assert.equal(sent.length, 2, "dropped, not sent again");
+  // At flushAt items it goes at once
+  const quick = new UsageBuffer({ flushMs: 60_000, flushAt: 3 });
+  const w2: Promise<unknown>[] = [];
+  for (let i = 0; i < 3; i++) quick.add(sink, "c1", "shop", "r2_class_a", 1, (p) => w2.push(p));
+  await Promise.all(w2);
+  assert.equal(sent.at(-1).usage[0].m.r2_class_a, 3);
+});
+
+await test("file operations: the overshoot is bounded (100 per request or object-second in the wrapper, the daily file limits, reaching the budget within seconds)", () => {
+  // The company's daily file limits (files.ts) bound what R2 operations can
+  // cost a day, whatever the budget: lists count as Class A
+  const day = FILE_DAILY_OPS.paid.write * USAGE_PRICES.r2_class_a + FILE_DAILY_OPS.paid.read * USAGE_PRICES.r2_class_a;
+  assert.ok(day < 0.25, `at most $${day.toFixed(4)} a day`);
+  assert.equal(FILE_OPS_PER_REQUEST, 100);
+  // Outgoing fetches: no fee per subrequest, about 1 ms of CPU each
+  assert.ok(APP_DAILY_FETCHES.paid * USAGE_PRICES.fetches < 0.01);
+});
+
+await test("mirrorUsage: the DO's numbers written as they are (a repeat writes the same), files' size as storage, the month's cost and budget", async () => {
+  const { d1, db, rows } = fakeD1();
+  const u = usage();
+  const now = at("2026-12-10T10:00:00Z");
+  u.add("shop", { requests: 1e6, rows_written: 2e6, fetches: 1000 }, now);
+  db.prepare("INSERT INTO file_object (key, company_id, size, ver, updated_at) VALUES ('c1/a', 'c1', 1000000000, 'v', 'x')").run();
+  await mirrorUsage(d1, "c1", u, "paid", now);
+  await mirrorUsage(d1, "c1", u, "paid", now);
+  const byKey = Object.fromEntries(rows().map((r) => [r.app + ":" + r.metric, r.amount]));
+  assert.equal(byKey["shop:requests"], 1e6, "set, not added (twice the same)");
+  assert.equal(byKey["shop:rows_written"], 2e6);
+  assert.equal(byKey["shop:fetches"], 1000);
+  near(byKey[":cost_usd"], 0.3 + 2 + 1000 * USAGE_PRICES.fetches, "the month's cost");
+  assert.equal(byKey[":cap_usd"], 20);
+  // An hour later the file storage has grown by an hour of 1 GB
+  await mirrorUsage(d1, "c1", u, "paid", now + 3600_000);
+  near(u.rows("2026-12").find((r) => r.metric === "r2_byte_ms")!.amount, 1e9 * 3600_000, "an hour of 1 GB in R2");
+});
+
+// ---------- Through CompanyApps ----------
+
+await test("CompanyApps: 80% and 100% tell the owner once a month (onBudget), the records say reached, alarms wait; the owner's raise lifts it at once", async () => {
+  const c = fakeCompany();
+  try {
+    const told: string[] = [];
+    (c.apps as any).o.onBudget = (kind: string, s: any) => told.push(`${kind} ${Math.round(s.ratio * 100)}%`);
+    c.write("apps/shop/index.js", "export default { async fetch() { return new Response('hi') } }");
+    assert.ok(!(await c.apps.deploy({ name: "shop", goLive: true }, "acme")).error);
+    c.apps.usage.setCap(10);
+    c.apps.usage.add("shop", { rows_written: 8.25e6 }); // $8.25 of $10
+    await c.apps.edgeReport({ requests: 0, logs: [], errors: [], hits: [], usage: [{ app: "shop", env: "production", m: { requests: 1 } }], id: "a" });
+    assert.deepEqual(told, ["warn 83%"]);
+    await c.apps.edgeReport({ requests: 0, logs: [], errors: [], hits: [], usage: [{ app: "shop", env: "production", m: { requests: 1 } }], id: "b" });
+    assert.deepEqual(told, ["warn 83%"], "once a month");
+    const answer = await c.apps.edgeReport({ requests: 0, logs: [], errors: [], hits: [], usage: [{ app: "shop", env: "production", m: { rows_written: 2e6 } }], id: "c" });
+    assert.ok(answer.budget && Date.parse(answer.budget) > Date.now(), "the answer to the report that crossed it says reached, until when (within the second)");
+    assert.deepEqual(told, ["warn 83%", "reached 103%"]);
+    assert.match(String(((await c.apps.setBudget(100)) as any).error), /only be lowered/, "not above the default for now");
+    assert.ok((await c.apps.record("shop", "production")).budget);
+    const raised = await c.apps.setBudget(20);
+    assert.ok(!("error" in raised));
+    assert.equal((await c.apps.record("shop", "production")).budget, undefined, "lifted at once");
+    // The AI sees it, and can't change it
+    const tools = appTools(c.apps, () => "acme") as any;
+    const report = await tools.appUsage.execute({});
+    assert.equal(report.budget, "$20.00");
+    assert.equal(report.apps[0].app, "shop");
+    assert.match(report.uses[0].what, /rows written/);
+    assert.ok(!Object.keys(tools).some((k) => /budget|cap/i.test(k)), "no tool sets the budget (owner only, on the dashboard)");
+  } finally {
+    c.cleanup();
+  }
+});
+
+await test("limits by plan: paid companies have no daily visit cap, 100,000 fetches a day, 1 s CPU and 1,000 fetches per request, 10 MB per app; free ones keep theirs", async () => {
+  assert.equal(APP_DAILY_REQUESTS.paid, Number.POSITIVE_INFINITY);
+  assert.equal(APP_DAILY_REQUESTS.free, 2_000);
+  assert.equal(APP_DAILY_FETCHES.paid, 100_000);
+  assert.equal(APP_DAILY_FETCHES.free, 200);
+  assert.deepEqual({ ...APP_LIMITS }, { cpuMs: 1_000, subRequests: 1_000 });
+  assert.equal(MAX_APP_BYTES, 2 * 1024 * 1024);
+  assert.equal(MAX_APP_BYTES_PAID, 10 * 1024 * 1024);
+  const big = "x".repeat(1_500_000);
+  for (const paid of [true, false]) {
+    const c = fakeCompany({ paid });
+    try {
+      c.write("apps/big/index.html", "<h1>big</h1>");
+      c.write("apps/big/a.txt", big);
+      c.write("apps/big/b.txt", big);
+      const out = await c.apps.deploy({ name: "big" }, "acme");
+      if (paid) assert.equal(out.error, undefined, String(out.error));
+      else assert.match(String(out.error), /2 MB|over/i);
+    } finally {
+      c.cleanup();
+    }
+  }
+});
+
+await test("CPU: an app waiting on I/O is charged at most CPU_CHARGE_MAX_MS per request, not its wall time; scripts wait while the budget is reached", async () => {
+  const c = fakeCompany();
+  try {
+    c.write("apps/slow/index.js", "export default { async fetch() { await new Promise((r) => setTimeout(r, 200)); return new Response('done') } }");
+    c.write("apps/slow/scripts/fix.sql", "SELECT 1;");
+    assert.ok(!(await c.apps.deploy({ name: "slow", goLive: true }, "acme")).error);
+    const res = await c.apps.serve("slow", "production", new Request("https://slow--acme.openpolsia.com/"));
+    assert.equal(await res.response.text(), "done");
+    const month = new Date().toISOString().slice(0, 7);
+    const cpu = c.apps.usage.rows(month).find((r) => r.app === "slow" && r.metric === "cpu_ms")!.amount;
+    assert.equal(cpu, CPU_CHARGE_MAX_MS, "200 ms of waiting, charged 50 ms");
+    c.apps.usage.setCap(1);
+    c.apps.usage.add("slow", { rows_written: 2e6 });
+    await c.apps.usageStatus(true);
+    const out = await c.apps.runScript({ app: "slow", script: "scripts/fix.sql", env: "preview" }, "chat");
+    assert.match(String(out.error), /monthly budget for apps is reached/);
+  } finally {
+    c.cleanup();
+  }
+});
+
+await test("real CPU: stateless sandboxes get the AppTail as their tail; its traces charge their cpuTime (facets' left out) to the company and app in props", async () => {
+  // The tail goes into the WorkerCode only for stateless sandboxes
+  const exports = { AppGateway: () => ({}) as any, AppTail: (o: any) => ({ tail: o.props }) as any };
+  const p = { companyId: "c1", app: "shop", env: "production" as const, tier: "paid" as const };
+  const b = sandboxBindings(exports, false, p, undefined, { tail: true });
+  assert.deepEqual(b.tails, [{ tail: { companyId: "c1", app: "shop", env: "production" } }]);
+  assert.equal(withBindings({ compatibilityDate: "x", mainModule: "m.js", modules: {}, env: {} }, b).tails?.length, 1);
+  assert.equal(sandboxBindings(exports, false, p).tails, undefined, "not for objects' facets");
+  assert.equal(tracedCpu(exports), true);
+  assert.equal(tracedCpu({}), false);
+  assert.deepEqual(cpuOfTraces([{ cpuTime: 895 }, { cpuTime: 0 }, { cpuTime: 700, durableObjectId: "abc" }, null]), { cpuMs: 895, invocations: 2 });
+  // Through the buffer to the company DO
+  const c = fakeCompany();
+  try {
+    usageBuffer.add(() => ({ appEdgeReport: (r: any) => c.apps.edgeReport(r) }) as any, "c1", "shop", "cpu_ms", 895);
+    await usageBuffer.flush(() => ({ appEdgeReport: (r: any) => c.apps.edgeReport(r) }) as any);
+    const month = new Date().toISOString().slice(0, 7);
+    assert.equal(c.apps.usage.rows(month).find((r) => r.app === "shop" && r.metric === "cpu_ms")!.amount, 895);
+  } finally {
+    c.cleanup();
+  }
+});
+
+await test("busy objects: at most busyObjectsMax of a company's objects at once (counted in the company DO, outside the sandbox); each place lasts a few seconds and is renewed", () => {
+  const c = fakeCompany();
+  try {
+    c.apps.busyObjectsMax = 2;
+    const t0 = Date.now();
+    assert.ok("ok" in c.apps.objectLease("a", "production", "Room", "r1", t0));
+    assert.ok("ok" in c.apps.objectLease("a", "production", "Room", "r2", t0));
+    assert.ok("ok" in c.apps.objectLease("a", "production", "Room", "r1", t0 + 1000), "renewing your own place");
+    const refused = c.apps.objectLease("a", "production", "Room", "r3", t0 + 1000);
+    assert.match(String((refused as any).error), /2 Durable Objects busy at once/);
+    assert.ok("ok" in c.apps.objectLease("a", "production", "Room", "r3", t0 + 5500), "r2's place ran out");
+  } finally {
+    c.cleanup();
+  }
+});
+
+console.log(`\n${passed} passed, ${failed} failed`);
+if (failed) process.exit(1);

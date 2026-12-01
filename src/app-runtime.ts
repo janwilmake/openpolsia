@@ -23,11 +23,25 @@
 // company DO can send an internal operation.
 
 /** Bump when the wrapper or the runtime module changes (part of the loader id). */
-export const RUNTIME_VERSION = "r6";
+export const RUNTIME_VERSION = "r7";
 
 export const WRAPPER_MODULE = "__openpolsia_main.js";
 export const RUNTIME_MODULE = "__openpolsia.js";
 export const DB_BYTES_HEADER = "x-openpolsia-db-bytes";
+/** Response header of an object's answer: what it used since its last
+ *  answer, "rowsRead,rowsWritten,wsMessages,wsMs" (usage.ts). Set by the
+ *  wrapper only; never reaches a visitor. */
+export const USAGE_HEADER = "x-openpolsia-usage";
+/** env.FILES calls per request of a stateless app, and per second in a
+ *  Durable Object (where requests interleave): a runaway loop stops here,
+ *  long before the company's daily file limits (files.ts). */
+export const FILE_OPS_PER_REQUEST = 100;
+/** Rows an object may write per second (a sliding second, in the write
+ *  guard: past it, writes throw "slow down"), and the rows written after
+ *  which an object reports at once (not waiting for its answer): rows
+ *  written are the most expensive thing an object does ($1 a million). */
+export const ROWS_PER_SECOND = 50_000;
+export const ROWS_REPORT_AT = 50_000;
 /** Internal operation header (request from the DO to the app). */
 export const OP_HEADER = "x-openpolsia-op";
 /** Response header with the app's console lines since its last response
@@ -930,6 +944,151 @@ const RESERVED_METHODS = ["fetch", "alarm", "webSocketMessage", "webSocketClose"
 const OBJECTS_JS = `const __CLASSES = __CLASS_LIST__;
 const __RESERVED = ${JSON.stringify(RESERVED_METHODS)};
 const __envs = new WeakMap();
+/** What the objects' SQL, key-value writes and WebSocket handlers used
+ *  since the last answer (usage.ts): rows read and written (the cursors'
+ *  rowsRead and rowsWritten, read when the answer goes out), WebSocket
+ *  messages and their handlers' time. Sent with each answer (a header, a
+ *  call's or an alarm's result), and from WebSocket handlers every 100
+ *  messages or 10 seconds through env.__OBJECTS. */
+const __usage = { cursors: [], read: 0, written: 0, msgs: 0, ms: 0, sentAt: Date.now() };
+function __trackCursor(cur) {
+  if (cur && typeof cur === "object") {
+    __usage.cursors.push(cur);
+    if (__usage.cursors.length > 500) __settleCursors();
+  }
+  return cur;
+}
+/** Rows a cursor had written when it was made (counted then, at once) */
+const __wBase = new WeakMap();
+function __settleCursors() {
+  for (const c of __usage.cursors) {
+    try {
+      __usage.read += Number(c.rowsRead) || 0;
+      __usage.written += Math.max(0, (Number(c.rowsWritten) || 0) - (__wBase.get(c) || 0));
+    } catch (e) {}
+  }
+  __usage.cursors.length = 0;
+}
+/** Before a write: at most ${ROWS_PER_SECOND} rows a second per object. */
+function __writeRate(owner) {
+  if (!owner) return;
+  const now = Date.now();
+  if (now - (owner.wAt || 0) >= 1000) { owner.wAt = now; owner.wn = 0; }
+  if ((owner.wn || 0) >= ${ROWS_PER_SECOND}) throw new Error("This object writes too fast: at most ${ROWS_PER_SECOND} rows a second. Slow down (write fewer rows, or spread them out).");
+}
+/** After a write: counted at once; past ${ROWS_REPORT_AT} rows since the last
+ *  report, reported now (from requests, calls, alarms and sockets alike). */
+function __wrote(owner, n) {
+  if (!owner || !(n > 0)) return;
+  __usage.written += n;
+  owner.wn = (owner.wn || 0) + n;
+  if (__usage.written >= ${ROWS_REPORT_AT}) __reportWs(owner, true);
+}
+function __kvRows(a) {
+  try {
+    const k = a[0];
+    return Array.isArray(k) ? k.length : k && typeof k === "object" ? Object.keys(k).length : 1;
+  } catch (e) { return 1; }
+}
+/** WebSockets accepted without hibernation (ws.accept()) keep the object
+ *  in memory, billed as duration, while open: that time counts as busy
+ *  (with at least one open), their messages count, and every 10 seconds
+ *  it is reported. The Hibernation API (ctx.acceptWebSocket) is the cheap
+ *  way; the prompt says so. */
+const __ws = { open: 0, mark: 0, sockets: new Set(), self: null, timer: null };
+function __wsTick() {
+  if (__ws.open > 0) { const now = Date.now(); __usage.ms += now - __ws.mark; __ws.mark = now; }
+}
+function __wsClosed(s) {
+  if (!__ws.sockets.delete(s)) return;
+  __wsTick();
+  __ws.open--;
+  if (!__ws.open && __ws.timer) { clearInterval(__ws.timer); __ws.timer = null; }
+}
+(function __watchAccept() {
+  try {
+    const proto = typeof WebSocket !== "undefined" && WebSocket.prototype;
+    if (!proto || typeof proto.accept !== "function" || proto.accept.__openpolsia) return;
+    const orig = proto.accept;
+    const f = function () {
+      const out = orig.apply(this, arguments);
+      // Only in a Durable Object (a stateless worker has no duration)
+      if (__ws.self) {
+        const s = this;
+        __wsTick();
+        if (__ws.open++ === 0) __ws.mark = Date.now();
+        __ws.sockets.add(s);
+        try {
+          s.addEventListener("message", () => { __usage.msgs++; });
+          s.addEventListener("close", () => __wsClosed(s));
+          s.addEventListener("error", () => __wsClosed(s));
+        } catch (e) {}
+        if (!__ws.timer) __ws.timer = setInterval(() => __reportWs(__ws.self, true), 10000);
+      }
+      return out;
+    };
+    f.__openpolsia = true;
+    proto.accept = f;
+  } catch (e) {}
+})();
+/** env.FILES with its calls counted (FILE_OPS_PER_REQUEST): per request
+ *  (c fresh per request), or per second in an object (c.window). */
+function __cappedFiles(files, c) {
+  if (!files || typeof files !== "object" || typeof files.get !== "function") return files;
+  const wrap = (name) => (...a) => {
+    if (c.window) {
+      const now = Date.now();
+      if (now - c.at >= 1000) { c.at = now; c.n = 0; }
+    }
+    if (++c.n > ${FILE_OPS_PER_REQUEST}) {
+      return Promise.reject(new Error("At most ${FILE_OPS_PER_REQUEST} file operations (env.FILES) per " + (c.window ? "second in a Durable Object" : "request") + ": batch them (list, then fewer gets), or spread them out."));
+    }
+    return files[name](...a);
+  };
+  return { get: wrap("get"), head: wrap("head"), put: wrap("put"), list: wrap("list"), delete: wrap("delete") };
+}
+/** The env a stateless app's request sees: env.OBJECTS, env.FILES counted
+ *  for this request. */
+function __envFor(env) {
+  const base = __envOf(env);
+  if (!base || typeof base !== "object" || !base.FILES || typeof base.FILES.get !== "function") return base;
+  return Object.assign({}, base, { FILES: __cappedFiles(base.FILES, { n: 0 }) });
+}
+/** The env an object sees: env.FILES counted per second. */
+function __envForObject(env) {
+  const base = __envOf(env);
+  if (!base || typeof base !== "object" || !base.FILES || typeof base.FILES.get !== "function") return base;
+  return Object.assign({}, base, { FILES: __cappedFiles(base.FILES, { n: 0, at: 0, window: true }) });
+}
+function __takeUsage() {
+  __wsTick();
+  __settleCursors();
+  const u = [__usage.read, __usage.written, __usage.msgs, Math.round(__usage.ms)];
+  __usage.read = 0; __usage.written = 0; __usage.msgs = 0; __usage.ms = 0;
+  __usage.sentAt = Date.now();
+  return u.some((n) => n > 0) ? u : null;
+}
+function __withUsage(res) {
+  try { const u = __takeUsage(); if (u) res.headers.set("${USAGE_HEADER}", u.join(",")); } catch (e) {}
+  return res;
+}
+/** From WebSocket handlers (no answer to carry it): sent now and then; the
+ *  answer says whether the company's monthly budget is reached. */
+function __reportWs(self, now) {
+  const b = self && self.env && self.env.__OBJECTS;
+  if (!b || typeof b.reportUsage !== "function") return;
+  if (!now && __usage.msgs < 100 && Date.now() - __usage.sentAt < 10000) return;
+  const u = __takeUsage();
+  if (!u) return;
+  try {
+    Promise.resolve(b.reportUsage(self.cls, u)).then((r) => {
+      if (!r || typeof r !== "object") return;
+      self.budget = r.budget || null;
+      // The budget is reached: sockets without hibernation close too
+      if (self.budget) for (const s of [...__ws.sockets]) { try { s.close(1013, "This app's monthly budget is reached"); } catch (e) {} __wsClosed(s); }
+    }, () => {});
+  } catch (e) {}
+}
 function __objectsOf(binding) {
   const ns = {};
   for (const cls of __CLASSES) {
@@ -1029,6 +1188,7 @@ function __writeKinds(q, exists) {
 function __guard(self, kind) {
   if (!kind || !self) return;
   if (self.frozen === true) throw new Error("This app is being upgraded: try again in a minute.");
+  if (self.budget) throw new Error("This app's monthly budget is reached: it can't save data until next month, or until its owner raises the budget.");
   if (self.mode === "ro") throw new Error("This object is read-only now: on the free plan, Durable Objects besides the app's main one can only be read.");
   if (kind === "grow" && (self.mode === "full" || __sizeOf(self.ctx) > LIMIT)) throw new Error("This app's database is full: only deleting data works now.");
 }
@@ -1110,16 +1270,30 @@ function __patchStorage(ctx, env, self) {
     __owners.set(sql, self);
     __replace(sql, "exec", (orig) => function (q, ...b) {
       const owner = __owners.get(this) || (this === sql ? self : null);
-      if (owner) __guard(owner, __writeKinds(q, (name) => __hasObject(this, name)));
-      return orig.call(this, q, ...b);
+      const kind = owner ? __writeKinds(q, (name) => __hasObject(this, name)) : null;
+      if (owner) {
+        __guard(owner, kind);
+        if (kind) __writeRate(owner);
+      }
+      const cur = orig.call(this, q, ...b);
+      if (!owner) return cur;
+      __trackCursor(cur);
+      let w = 0;
+      try { w = Number(cur && cur.rowsWritten) || 0; } catch (e) {}
+      if (w > 0) { __wBase.set(cur, w); __wrote(owner, w); }
+      return cur;
     });
   }
   __replace(s, "put", (orig) => function (...a) {
-    try { __guard(__owners.get(this), "grow"); } catch (e) { return Promise.reject(e); }
+    const owner = __owners.get(this);
+    try { __guard(owner, "grow"); __writeRate(owner); } catch (e) { return Promise.reject(e); }
+    __wrote(owner, __kvRows(a));
     return orig.apply(this, a);
   });
   __replace(s, "delete", (orig) => function (...a) {
-    try { __guard(__owners.get(this), "shrink"); } catch (e) { return Promise.reject(e); }
+    const owner = __owners.get(this);
+    try { __guard(owner, "shrink"); __writeRate(owner); } catch (e) { return Promise.reject(e); }
+    __wrote(owner, __kvRows(a));
     return orig.apply(this, a);
   });
   __replace(s, "transaction", (orig) => function (fn, ...rest) {
@@ -1178,7 +1352,8 @@ function __wrapObject(Base, cls) {
     constructor(ctx, env) {
       const self = { cls, name: null, pending: null, env, mode: "", ctx };
       __patchStorage(ctx, env, self);
-      super(ctx, __envOf(env));
+      __ws.self = self;
+      super(ctx, __envForObject(env));
       this.__openpolsia = self;
     }
     __openpolsiaIdentify(name) {
@@ -1203,6 +1378,9 @@ function __wrapObject(Base, cls) {
       }
       let size = __sizeOf(this.ctx);
       const op = request.headers.get("${OP_HEADER}");
+      // A request that reached the object passed the budget (the edge and
+      // the AppHost stop the others); OpenPolsia's own operations say nothing
+      if (self && !op) self.budget = null;
       // Moving the database (app-db-move.ts): freeze, copy out, copy in,
       // verify; the only operations a frozen object takes
       if (op === "${FREEZE_OP}" || op === "${UNFREEZE_OP}") {
@@ -1214,7 +1392,7 @@ function __wrapObject(Base, cls) {
       if (op === "query") {
         const res = await readOnlyQuery(this.ctx, request);
         res.headers.set("${DB_BYTES_HEADER}", String(size));
-        return res;
+        return __withUsage(res);
       }
       // App scripts and restores (runAppScript, restoreAppDb): also when the
       // database is full, so data can be deleted; their own calls unguarded
@@ -1230,7 +1408,7 @@ function __wrapObject(Base, cls) {
         if (size > LIMIT) res = json({ ok: false, error: "This app's database is full: its crons pause until data is deleted (runAppScript)." });
         else res = await __scheduled(request, typeof this.scheduled === "function" ? (event) => this.scheduled(event) : null);
         res.headers.set("${DB_BYTES_HEADER}", String(__sizeOf(this.ctx)));
-        return res;
+        return __withUsage(res);
       }
       if (size > HARD || (size > LIMIT && request.method !== "GET" && request.method !== "HEAD")) {
         return new Response(JSON.stringify({ error: "This app's database is full." }), {
@@ -1243,11 +1421,16 @@ function __wrapObject(Base, cls) {
       let out;
       try { out = new Response(res.body, res); } catch (e) { return res; }
       out.headers.set("${DB_BYTES_HEADER}", String(__sizeOf(this.ctx)));
-      return __attachLogs(out);
+      return __withUsage(__attachLogs(out));
     }
     /** A method called through env.OBJECTS: its value, or its error as
      *  text, with the console lines so far and the database size. */
     async __openpolsiaCall(method, args, name, mode) {
+      const out = await this.__openpolsiaCallOf(method, args, name, mode);
+      if (out && typeof out === "object") out.usage = __takeUsage();
+      return out;
+    }
+    async __openpolsiaCallOf(method, args, name, mode) {
       this.__openpolsiaIdentify(name);
       if (this.__openpolsia) this.__openpolsia.mode = mode || "";
       if (this.__openpolsia && __isFrozen(this.__openpolsia)) return { error: "This app is being upgraded: try again in a minute.", logs: __takeLogs() };
@@ -1270,6 +1453,11 @@ function __wrapObject(Base, cls) {
      *  pauses it (no retry); an error is returned (the AppHost throws, so
      *  Cloudflare retries). */
     async __openpolsiaAlarm(info, name, mode) {
+      const out = await this.__openpolsiaAlarmOf(info, name, mode);
+      if (out && typeof out === "object") out.usage = __takeUsage();
+      return out;
+    }
+    async __openpolsiaAlarmOf(info, name, mode) {
       this.__openpolsiaIdentify(name);
       if (this.__openpolsia) this.__openpolsia.mode = mode || "";
       // Frozen (moved away): its alarms belong to where it moved
@@ -1294,7 +1482,20 @@ function __wrapObject(Base, cls) {
         try { ws.close(1012, "This app is being upgraded"); } catch (e) {}
         return;
       }
-      if (typeof super.webSocketMessage === "function") return super.webSocketMessage(ws, message);
+      // The company's monthly budget is reached: the socket closes (the
+      // visitor's page can try again later)
+      if (self && self.budget) {
+        try { ws.close(1013, "This app's monthly budget is reached"); } catch (e) {}
+        return;
+      }
+      const t0 = Date.now();
+      __usage.msgs++;
+      try {
+        if (typeof super.webSocketMessage === "function") return await super.webSocketMessage(ws, message);
+      } finally {
+        __usage.ms += Date.now() - t0;
+        __reportWs(self);
+      }
     }
     async webSocketClose(ws, code, reason, wasClean) {
       const self = this.__openpolsia;
@@ -1317,7 +1518,8 @@ const PLAIN_MAIN_JS = `const target = user.default;
 let Main;
 if (typeof target === "function") {
   Main = class extends target {
-    constructor(ctx, env) { super(ctx, __envOf(env)); }
+    // A WorkerEntrypoint is made per request: env.FILES counted per request
+    constructor(ctx, env) { super(ctx, __envFor(env)); }
     async fetch(request) {
       if (request.headers.get("${OP_HEADER}") === "${SCHEDULED_OP}") return __scheduled(request, typeof this.scheduled === "function" ? (event) => this.scheduled(event) : null);
       let res;
@@ -1328,7 +1530,7 @@ if (typeof target === "function") {
 } else {
   Main = {
     async fetch(request, env, ctx) {
-      const e = __envOf(env);
+      const e = __envFor(env);
       if (request.headers.get("${OP_HEADER}") === "${SCHEDULED_OP}") return __scheduled(request, target && typeof target.scheduled === "function" ? (event, waitUntil) => target.scheduled(event, e, { waitUntil, passThroughOnException() {}, props: ctx && ctx.props }) : null);
       let res;
       try {

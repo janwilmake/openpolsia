@@ -349,6 +349,26 @@ await test("a due cron runs once in the live sandbox: event, env, ctx, log marke
   }
 });
 
+await test("the monthly budget reached: due crons move to their next time without running (a line in the logs); a raised budget runs them again", async () => {
+  const c = await setup();
+  try {
+    const due = Date.parse("2026-11-30T09:00:00Z");
+    c.sql.exec("UPDATE app_cron SET next_at = ? WHERE app = 'news'", due);
+    c.apps.usage.setCap(1);
+    c.apps.usage.add("news", { rows_written: 2e6 });
+    assert.equal(await c.apps.runDueCrons(async () => true, due + 1000), "ok");
+    assert.equal(c.runs().length, 0, "not run");
+    assert.equal(c.cronRow().next_at, Date.parse("2026-12-07T09:00:00Z"), "on to its next time");
+    assert.ok(c.logs().some((l) => l === "warn cron newsletter: skipped, the company's monthly budget for apps is reached"));
+    await c.apps.setBudget(10);
+    c.sql.exec("UPDATE app_cron SET next_at = ? WHERE app = 'news'", due);
+    await c.apps.runDueCrons(async () => true, due + 2000);
+    assert.equal(c.runs().length, 1, "runs again");
+  } finally {
+    c.cleanup();
+  }
+});
+
 await test("catch-up once: a cron missed for days runs one time, never a backlog", async () => {
   const c = await setup({ crons: [{ name: "newsletter", schedule: "0 * * * *" }] });
   try {

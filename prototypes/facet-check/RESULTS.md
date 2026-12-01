@@ -20,6 +20,7 @@ holding one facet of a class loaded with the Worker Loader) and
 | WebSocket Hibernation API in the facet (`ctx.acceptWebSocket`, `webSocketMessage`) through the parent | Works, also for a message sent after 15 s idle; `getWebSockets()` counts them |
 | (`AlarmInvocationInfo` can't be stored or sent as it is) | Copy `retryCount`/`isRetry` into a plain object |
 | `ctx.facets.abort(name)` while a client holds a WebSocket the facet accepted with the Hibernation API (`ws-abort.mjs`, run twice) | **Closes it**: the client gets an error and close code 1006 right away (the second run saw the close even before the abort's HTTP answer came back); a message sent afterwards reaches nothing; `getWebSockets()` in the restarted facet is 0 |
+| The parent's `ctx.storage.sql.databaseSize` while its facet's database grows (route `/sizes`, 3 MB per call, run twice; checked 2026-12-01 for phase 3's metering) | **Doesn't include the facet's database**: the parent stayed at 12,288 bytes while the facet went to 3,022,848, then 6,029,312. An AppHost can't measure its object's size outside the app's sandbox; only Cloudflare's own analytics can (reconciliation) |
 | `ctx.facets.delete(name)`, then the same facet name opened again (same request, and a later one) | **Wiped**: no tables, no keys (only what the new instance's constructor wrote), database 12 KB instead of 16 KB; writing again works. Checked a second time on 2026-12-01 (route `/wipe`, `/count-later`) |
 
 What this means for the runtime:

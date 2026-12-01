@@ -17,6 +17,7 @@ import { WRAPPER_MODULE } from "../src/app-runtime";
 import { saveSecret } from "../src/secrets";
 import { AnalyticsBuffer, ensureAnalytics, analyticsSummary } from "../src/analytics";
 import { fakeCompany, fakeLoader, edgeControlOf } from "./app-fakes";
+import { EDGE_CPU_MS, USAGE_CAPS, USAGE_PRICES, CPU_CHARGE_MAX_MS } from "../src/usage";
 
 let passed = 0;
 let failed = 0;
@@ -397,12 +398,13 @@ await test("testApp uses the same serving code and the same sandbox id as the ed
 
 // ---------- Limits and analytics ----------
 
-await test("the daily request limit: counted at the edge, reported in a batch, enforced once the DO says it is used up; the website's files never count", async () => {
-  const t = setup();
+await test("the daily request limit (free plan; paid companies have none, their monthly budget governs): counted at the edge, reported in a batch, enforced once the DO says it is used up; the website's files never count", async () => {
+  assert.equal(APP_DAILY_REQUESTS.paid, Number.POSITIVE_INFINITY);
+  const t = setup({ paid: false });
   try {
     await t.deploy(MAIN_APP, { "index.html": "<h1>home</h1>" });
-    await t.deploy("api", { "index.js": WORKER_APP });
-    const limit = APP_DAILY_REQUESTS.paid;
+    await t.deploy("api", { "index.html": "<h1>landing</h1>" });
+    const limit = APP_DAILY_REQUESTS.free;
     const day = new Date().toISOString().slice(0, 10);
     t.c.sql.exec("INSERT INTO mail_quota (day, kind, n) VALUES (?, 'app_request', ?)", day, limit - 3);
     for (let i = 0; i < 5; i++) assert.equal((await t.visit("api", "/")).status, 200, "the limit lags: served until the DO has the counts");
@@ -769,6 +771,139 @@ await test("an image is decoded once and kept as bytes; file memory is counted i
     await t.visit(MAIN_APP, "/");
     assert.equal((t.edge as any).files.bytes, 8 + "<h1>é ü ✓</h1>".length * 2, "8 image bytes, and 2 bytes per character for text beyond Latin-1");
     await t.settle();
+  } finally {
+    t.cleanup();
+  }
+});
+
+// ---------- Metering and the monthly budget (usage.ts) ----------
+
+const monthNow = () => new Date().toISOString().slice(0, 7);
+const usageOf = (t: ReturnType<typeof setup>, app: string) => {
+  const out: Record<string, number> = {};
+  for (const r of t.c.apps.usage.rows(monthNow())) if (r.app === app) out[r.metric] = r.amount;
+  return out;
+};
+
+await test("metering: every visit and its CPU (a worker's run by its wall time, files estimated) ride in the edge's batch, per app; the DO adds them to the month once", async () => {
+  const t = setup();
+  try {
+    await t.deploy(MAIN_APP, { "index.html": "<h1>home</h1>" });
+    await t.deploy("api", { "index.js": WORKER_APP });
+    for (let i = 0; i < 3; i++) await t.visit("api", "/x");
+    for (let i = 0; i < 2; i++) await t.visit(MAIN_APP, "/");
+    await t.settle();
+    const report = t.rpc.reports.at(-1)!;
+    assert.match(String(report.id), /^[0-9a-f-]{36}$/);
+    const byApp = Object.fromEntries((report.usage || []).map((u) => [u.app, u.m]));
+    assert.equal(byApp.api.requests, 3);
+    assert.ok(byApp.api.cpu_ms >= 3 && byApp.api.cpu_ms <= 3 * CPU_CHARGE_MAX_MS, "a worker's wall time, capped per request");
+    assert.deepEqual(byApp[MAIN_APP], { requests: 2, cpu_ms: 2 * EDGE_CPU_MS }, "the website's files: the estimate");
+    assert.equal(usageOf(t, "api").requests, 3);
+    assert.equal(usageOf(t, MAIN_APP).requests, 2);
+    // The same report again (a retry): counted once
+    await t.c.apps.edgeReport(JSON.parse(JSON.stringify(report)));
+    assert.equal(usageOf(t, "api").requests, 3, "a report id counts once");
+    const s = await t.c.apps.usageStatus(true);
+    const want = 5 * USAGE_PRICES.requests + (byApp.api.cpu_ms + 2 * EDGE_CPU_MS) * USAGE_PRICES.cpu_ms;
+    assert.ok(Math.abs(s.cost - want) < 1e-12, `cost ${s.cost} = ${want}`);
+    assert.equal(s.cap, USAGE_CAPS.paid);
+  } finally {
+    t.cleanup();
+  }
+});
+
+await test("the monthly budget: reached, this isolate stops running app code at once (503 'paused for this month'), files and the website stay up; another isolate within its record check; a raised budget or a new month runs it again", async () => {
+  const t = setup();
+  try {
+    await t.deploy(MAIN_APP, { "index.html": "<h1>home</h1>" });
+    await t.deploy("api", { "index.js": WORKER_APP });
+    await t.deploy("landing", { "index.html": "<h1>landing</h1>" });
+    assert.equal((await t.visit("api", "/x")).status, 200);
+    // $2.50 of rows written against a $2 budget
+    t.c.apps.usage.setCap(2);
+    t.c.apps.usage.add("api", { rows_written: 2.5e6 });
+    await t.c.apps.usageStatus(true);
+    assert.equal((await t.visit("api", "/x")).status, 200, "until this isolate has heard: the budget lags by one batch");
+    await t.settle();
+    const paused = await t.visit("api", "/x");
+    assert.equal(paused.status, 503, "the report's answer stops this isolate at once");
+    assert.match(await paused.text(), /used its monthly budget/);
+    assert.equal(paused.headers.get("retry-after"), "3600");
+    assert.equal((await t.visit("landing", "/")).status, 200, "static apps (files only) are still served");
+    assert.equal((await t.visit(MAIN_APP, "/")).status, 200, "the website stays online");
+    const rec = await t.c.apps.record("api", "production");
+    assert.ok(rec.budget && Date.parse(rec.budget) > Date.now(), "the record says until when");
+    // Another isolate: its first record check
+    const other = new AppEdge({ now: () => Date.now(), control: () => edgeControlOf(t.c.apps), limits: { flushMs: 5 } });
+    assert.equal((await other.serve(new Request("https://api--acme.openpolsia.com/x"), t.env, t.ctx, t.target("api"))).status, 503);
+    // The owner raises the budget: the next record check runs it again
+    const raised = await t.c.apps.setBudget(10);
+    assert.ok(!("error" in raised) && !raised.status.reached);
+    assert.equal((await t.afterChange("api", "/x")).status, 200, "runs again after a raise");
+    // A new month: last month's use no longer counts
+    t.c.apps.usage.setCap(2);
+    await t.c.apps.usageStatus(true);
+    assert.equal((await t.afterChange("api", "/x")).status, 503);
+    t.c.sql.exec("UPDATE usage_month SET month = '2000-01'");
+    await t.c.apps.usageStatus(true);
+    assert.equal((await t.afterChange("api", "/x")).status, 200, "runs again in a new month");
+    await t.settle();
+  } finally {
+    t.cleanup();
+  }
+});
+
+await test("bursts: requests that run app code meet the company's rate limit (APP_RATE), files don't; without the binding nothing is limited", async () => {
+  const t = setup();
+  try {
+    await t.deploy(MAIN_APP, { "index.html": "<h1>home</h1>" });
+    await t.deploy("api", { "index.js": WORKER_APP });
+    const keys: string[] = [];
+    let left = 2;
+    t.env.APP_RATE = { limit: async (o: { key: string }) => (keys.push(o.key), { success: left-- > 0 }) };
+    assert.equal((await t.visit("api", "/")).status, 200);
+    assert.equal((await t.visit("api", "/")).status, 200);
+    const burst = await t.visit("api", "/");
+    assert.equal(burst.status, 429);
+    assert.equal(burst.headers.get("retry-after"), "10");
+    assert.match(await burst.text(), /too many visits right now/);
+    assert.deepEqual([...new Set(keys)], ["c1"], "per company");
+    assert.equal((await t.visit(MAIN_APP, "/")).status, 200, "the website's pages aren't limited");
+    t.env.APP_RATE = { limit: async () => { throw new Error("down"); } };
+    assert.equal((await t.visit("api", "/")).status, 200, "a failing limiter lets requests through");
+    await t.settle();
+  } finally {
+    t.cleanup();
+  }
+});
+
+await test("CPU at the edge: timed to the end of the response body, charged at most CPU_CHARGE_MAX_MS (an app waiting 5 s isn't billed 5 s of CPU)", async () => {
+  const t = setup();
+  try {
+    await t.deploy("api", {
+      "index.js": `export default { async fetch(request) {
+        const u = new URL(request.url);
+        if (u.pathname === "/wait") { await new Promise((r) => setTimeout(r, 300)); return new Response("waited"); }
+        const body = new ReadableStream({ async start(c) { c.enqueue(new TextEncoder().encode("a")); await new Promise((r) => setTimeout(r, 30)); c.enqueue(new TextEncoder().encode("b")); c.close(); } });
+        return new Response(body);
+      } };`
+    });
+    const reports: EdgeReport[] = [];
+    const real = new AppEdge({ now: () => Date.now(), control: () => ({ ...edgeControlOf(t.c.apps), appEdgeReport: async (r: EdgeReport) => (reports.push(JSON.parse(JSON.stringify(r))), t.c.apps.edgeReport(r)) }), limits: { flushMs: 5 } });
+    const pending: Promise<unknown>[] = [];
+    const ctx: any = { ...t.ctx, waitUntil: (p: Promise<unknown>) => void pending.push(p) };
+    const cpuOf = async (path: string) => {
+      reports.length = 0;
+      const res = await real.serve(new Request("https://api--acme.openpolsia.com" + path), t.env, ctx, t.target("api"));
+      await res.text();
+      while (pending.length) await Promise.all(pending.splice(0));
+      await real.flushAll(t.env);
+      return reports.flatMap((r) => r.usage || []).filter((u) => u.app === "api").reduce((n, u) => n + (u.m.cpu_ms || 0), 0);
+    };
+    assert.equal(await cpuOf("/wait"), CPU_CHARGE_MAX_MS, "300 ms of waiting: charged the cap");
+    const streamed = await cpuOf("/stream");
+    assert.ok(streamed >= 25 && streamed <= CPU_CHARGE_MAX_MS, "the body's 30 ms count: " + streamed);
   } finally {
     t.cleanup();
   }
