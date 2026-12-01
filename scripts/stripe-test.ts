@@ -525,7 +525,7 @@ await test('the "stripe" label is reserved: no company slug, no app host', () =>
   assert.equal(isStripeApiUrl("https://stripe.openpolsia.com/v1/products"), true);
   assert.equal(isStripeApiUrl("https://stripe.openpolsia.com:8443/v1/products"), false);
   assert.equal(isStripeApiUrl("http://stripe.openpolsia.com/v1/products"), false);
-  assert.equal(isStripeApiUrl("https://stripe--acme.openpolsia.com/v1/products"), false);
+  assert.equal(isStripeApiUrl("https://stripe--acme.openpolsia.app/v1/products"), false);
 });
 
 await test("openpolsia.json \"stripe\": checked strictly, static apps and clashing secrets refused", () => {
@@ -618,7 +618,7 @@ await test("at the edge (app-edge.ts) a visitor's request gets the same payment 
     const edge = new AppEdge({ control: (_e, id) => edgeControlOf(companies.get(id)!.apps), limits: { flushMs: 5 } });
     const token = (c1.sql.exec("SELECT preview_token FROM app WHERE name = 'shop'")[0] as any).preview_token;
     const res = await edge.serve(
-      new Request(`https://shop--preview-${token}--acme.openpolsia.com/env`),
+      new Request(`https://shop--preview-${token}--acme.openpolsia.app/env`),
       { ...env, LOADER: edgeLoader.loader },
       { waitUntil: (p: Promise<unknown>) => void pending.push(p), exports: {} } as any,
       { companyId: "c1", slug: "acme", app: "shop", env: "preview", token, via: "app-host" }
@@ -891,7 +891,7 @@ await test("a test event reaches the app's preview, signed so stripe.webhooks.co
   const h = hooks();
   assert.equal(h.length, 1);
   const token = (c1.sql.exec("SELECT preview_token FROM app WHERE name = 'shop'")[0] as any).preview_token;
-  assert.equal(new URL(h[0].url).hostname, `shop--preview-${token}--acme.openpolsia.com`);
+  assert.equal(new URL(h[0].url).hostname, `shop--preview-${token}--acme.openpolsia.app`);
   assert.equal(new URL(h[0].url).pathname, "/stripe/webhook");
   const ev = new Stripe("sk_test_x").webhooks.constructEvent(h[0].body, h[0].sig, h[0].whsec) as any;
   assert.equal(ev.id, "evt_t1");
@@ -1043,7 +1043,7 @@ await test("live payments on: onboarding (Express, Stripe carries losses), a liv
     assert.equal(create.body.get("controller[requirement_collection]"), "stripe");
     assert.equal(create.body.get("capabilities[card_payments][requested]"), "true");
     assert.equal(create.body.get("country"), "NL");
-    assert.equal(create.body.get("business_profile[url]"), "https://acme.openpolsia.com");
+    assert.equal(create.body.get("business_profile[url]"), "https://acme.openpolsia.app");
     const link = lastCall();
     assert.equal(link.path, "/v1/account_links");
     assert.equal(link.body.get("type"), "account_onboarding");
@@ -1067,7 +1067,7 @@ await test("live payments on: onboarding (Express, Stripe carries losses), a liv
     await sendEvent("live", { id: "evt_l1", type: "checkout.session.completed", account: acctOf("c1", "live"), livemode: true });
     const h = hooks().slice(before);
     assert.equal(h.length, 1);
-    assert.equal(new URL(h[0].url).hostname, "shop--acme.openpolsia.com");
+    assert.equal(new URL(h[0].url).hostname, "shop--acme.openpolsia.app");
     assert.equal((new Stripe("sk_test_x").webhooks.constructEvent(h[0].body, h[0].sig, prod.whsec!) as any).id, "evt_l1");
     // ... and a test event still to the preview only
     await sendEvent("test", { id: "evt_t9", type: "checkout.session.completed", account: acctOf("c1", "test"), livemode: false });
@@ -2379,7 +2379,7 @@ await test("a payment key rotated at the edge: the next record has a new sandbox
     const visit = async () =>
       (await (
         await edge.serve(
-          new Request(`https://rotor--preview-${token}--acme.openpolsia.com/env`),
+          new Request(`https://rotor--preview-${token}--acme.openpolsia.app/env`),
           { ...env, LOADER: edgeLoader.loader },
           { waitUntil: (p: Promise<unknown>) => void pending.push(p), exports: {} } as any,
           { companyId: "c1", slug: "acme", app: "rotor", env: "preview", token, via: "app-host" }

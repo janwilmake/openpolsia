@@ -635,8 +635,8 @@ async function uploadBody(request: Request, path: string): Promise<{ bytes: Uint
 const rfc5987 = (s: string) => encodeURIComponent(s).replace(/['()*!]/g, (c) => "%" + c.charCodeAt(0).toString(16).toUpperCase());
 
 /** A file as a response (HEAD: f without a body). attachment: the
- *  founder's download (another *.openpolsia.com site is same-site, so it
- *  may not embed or read it either). */
+ *  founder's download (no other site, *.openpolsia.app or another
+ *  *.openpolsia.com host, may embed or read it). */
 function download(f: FileInfo & { body?: ReadableStream }, opts: { attachment?: boolean }): Response {
   const headers = new Headers({
     "Content-Type": f.contentType,

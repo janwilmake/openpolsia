@@ -1176,22 +1176,22 @@ async function main() {
   ok((r.headers.get("location") || "").includes("domain_cf=token_failed"), "bad code: token_failed");
 
 
-  console.log("\n# the openpolsia.com address of an app with an active own domain");
+  console.log("\n# the openpolsia.app address of an app with an active own domain");
   sqlite.exec(`DELETE FROM custom_domain WHERE company_id = 'c2'`);
   const ownRow = (hostname: string, appEnv: string, status: string) =>
     sqlite
       .prepare(`INSERT INTO custom_domain (hostname, company_id, app_name, env, token, verified_at, cf_id, status, ssl_status, created_at, updated_at) VALUES (?, 'c2', 'site', ?, 'tok', ?, ?, ?, ?, ?, ?)`)
       .run(hostname, appEnv, now(), "cf-" + hostname, status, status === "active" ? "active" : "pending_validation", now(), now());
   ownRow("www.otherco.example", "production", "pending");
-  const liveHost = parseAppHost("site--otherco.openpolsia.com")!;
-  let t = await resolveAppHost(new Request("https://site--otherco.openpolsia.com/menu?x=1"), env, liveHost);
-  ok(t instanceof Response && t.headers.get("location") === "https://otherco.openpolsia.com/menu?x=1", "pending: site--<slug> goes to the subdomain as before");
+  const liveHost = parseAppHost("site--otherco.openpolsia.app")!;
+  let t = await resolveAppHost(new Request("https://site--otherco.openpolsia.app/menu?x=1"), env, liveHost);
+  ok(t instanceof Response && t.headers.get("location") === "https://otherco.openpolsia.app/menu?x=1", "pending: site--<slug> goes to the subdomain as before");
   ok(Object.keys(await activeOwnDomains(env.DB, "c2")).length === 0, "pending: no active own domain");
   sqlite.exec(`UPDATE custom_domain SET status = 'active', ssl_status = 'active' WHERE hostname = 'www.otherco.example'`);
-  t = await resolveAppHost(new Request("https://site--otherco.openpolsia.com/menu?x=1"), env, liveHost);
+  t = await resolveAppHost(new Request("https://site--otherco.openpolsia.app/menu?x=1"), env, liveHost);
   ok(!(t instanceof Response) && t.ownHost === "www.otherco.example" && t.env === "production", "active: the target says where visitors go (the edge redirects, kept with the host)");
   ownRow("preview.otherco.example", "preview", "active");
-  t = await resolveAppHost(new Request("https://site--preview-abcdefgh12--otherco.openpolsia.com/"), env, parseAppHost("site--preview-abcdefgh12--otherco.openpolsia.com")!);
+  t = await resolveAppHost(new Request("https://site--preview-abcdefgh12--otherco.openpolsia.app/"), env, parseAppHost("site--preview-abcdefgh12--otherco.openpolsia.app")!);
   ok(!(t instanceof Response) && t.ownHost === "preview.otherco.example" && t.token === "abcdefgh12", "the secret preview link: the preview domain, after the edge checks the token");
   // The setup itself works on openpolsia.com as before (status, steps, the domain page)
   sessionUser = { id: "u2", email: "other@example.org" };
@@ -1203,7 +1203,7 @@ async function main() {
   hostnames.set("cf-www.otherco.example", { hostname: "www.otherco.example", status: "active", ssl: "active" });
   const ownLive = async () => (await activeOwnDomains(env.DB, "c2")).site?.production;
   sqlite.exec(`UPDATE custom_domain SET updated_at = '${ago(7 * 3600_000)}', active_at = '${ago(DAY)}' WHERE hostname = 'www.otherco.example'`);
-  ok((await ownLive()) === undefined, "Cloudflare not read for over 6 hours: no longer trusted, the openpolsia.com address serves");
+  ok((await ownLive()) === undefined, "Cloudflare not read for over 6 hours: no longer trusted, the openpolsia.app address serves");
   const reads = () => log.filter((l) => l.method === "GET" && l.url.endsWith("/custom_hostnames/cf-www.otherco.example")).length;
   let readsBefore = reads();
   ok((await recheckLiveDomains(env)) === 0 && reads() === readsBefore + 1, "the cron reads it at Cloudflare: still live");
@@ -1226,8 +1226,8 @@ async function main() {
   mailsBefore = mails();
   ok((await recheckLiveDomains(env)) === 0 && mails() === mailsBefore && !!lapseRow().lapsed_at, "the first failed check is only noted (no email yet)");
   ok((await ownLive()) === undefined, "no longer the address at once");
-  t = await resolveAppHost(new Request("https://site--otherco.openpolsia.com/menu?x=1"), env, liveHost);
-  ok(t instanceof Response && t.headers.get("location") === "https://otherco.openpolsia.com/menu?x=1", "the openpolsia.com address serves the website again");
+  t = await resolveAppHost(new Request("https://site--otherco.openpolsia.app/menu?x=1"), env, liveHost);
+  ok(t instanceof Response && t.headers.get("location") === "https://otherco.openpolsia.app/menu?x=1", "the openpolsia.app address serves the website again");
   const card = (await storedDomainSummaries(env.DB, "c2")).find((d) => d.hostname === "www.otherco.example");
   ok(!!card && card.live === false, "the dashboard card agrees: not live");
   // Checked again within the hour after the first failure: still no email

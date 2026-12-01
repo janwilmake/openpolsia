@@ -477,7 +477,7 @@ export class AppEdge {
 
   /** A visit to a company app (worker.ts, after the host was resolved). */
   async serve(request: Request, env: Env, ctx: ExecutionContext, target: AppTarget): Promise<Response> {
-    // An openpolsia.com address whose live app has an active own domain:
+    // An openpolsia.app address whose live app has an active own domain:
     // that domain is its only address (app-address.ts)
     if (target.ownHost && target.env === "production" && sentToOwnDomain(request)) return ownDomainRedirect(request, target.ownHost, "production");
     const control = this.control(env, target.companyId);

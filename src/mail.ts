@@ -5,8 +5,8 @@
 //
 // The address (mailIdentity): <local>@<their domain> once the company's own
 // email domain is verified at Resend (mail-domain.ts), else
-// <slug>@openpolsia.com. On the own domain without receiving (it has its own
-// mail, e.g. Google Workspace) Reply-To is <slug>@openpolsia.com, so replies
+// <slug>@openpolsia.app. On the own domain without receiving (it has its own
+// mail, e.g. Google Workspace) Reply-To is <slug>@openpolsia.app, so replies
 // still reach the AI; with receiving there is no Reply-To.
 //
 // The daily limit is reserved in the company's SQLite before the send (one
@@ -14,6 +14,8 @@
 // time can't both take the last place. A failed send gives its place back.
 // The same table (mail_quota) holds other daily per-company counts (app
 // visits, Git commits and links).
+
+import { companyAddress } from "./hosts";
 
 /** Max emails a day per company (AI email and approved replies), to protect
  *  deliverability for all. */
@@ -50,13 +52,13 @@ export interface MailDomainIdentityRow {
 /** The From address and Reply-To for a company: the own domain only once
  *  verified; Reply-To only when replies can't come back to that domain. */
 export function mailIdentity(slug: string, row: MailDomainIdentityRow | null): { address: string; replyTo: string | null } {
-  const platform = `${slug}@openpolsia.com`;
+  const platform = companyAddress(slug);
   if (!row || row.status !== "verified" || !row.domain || !row.local_part) return { address: platform, replyTo: null };
   return { address: `${row.local_part}@${row.domain}`, replyTo: row.receiving === 1 ? null : platform };
 }
 
 /** The company's verified email domain row, or null (none, not verified,
- *  no table yet, or D1 failed: then the openpolsia.com address is used). */
+ *  no table yet, or D1 failed: then the openpolsia.app address is used). */
 export async function verifiedMailDomain(db: D1Database | undefined, companyId: string | undefined): Promise<MailDomainIdentityRow | null> {
   if (!db || !companyId) return null;
   try {

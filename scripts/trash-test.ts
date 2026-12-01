@@ -232,7 +232,7 @@ async function appCompany(companyId = "c1", db?: any) {
   const d = await c.apps.deploy({ name: "shop", goLive: true }, "acme");
   assert.equal(d.error, undefined, String(d.error));
   const hit = async (method = "GET") => {
-    const r = await c.apps.serve("shop", "production", new Request("https://shop--acme.openpolsia.com/", { method }));
+    const r = await c.apps.serve("shop", "production", new Request("https://shop--acme.openpolsia.app/", { method }));
     return { status: r.response.status, body: await r.response.text() };
   };
   const trash = () => new CompanyTrash(c.sql, { app: c.apps.trashHandler(() => "acme"), document: DOCUMENT_TRASH(c.sql) });

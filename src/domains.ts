@@ -19,6 +19,7 @@
 
 import type { Env } from "./types";
 import { MAIN_APP, type AppEnv } from "./apps";
+import { SITES_DOMAIN, onPlatformDomain, onSitesDomain } from "./hosts";
 
 /** Which app and environment a domain serves. */
 export interface DomainTarget {
@@ -90,10 +91,12 @@ export function isLive(row: Pick<CustomDomainRow, "status" | "ssl_status">): boo
   return row.status === "active" && row.ssl_status === "active";
 }
 
-/** Hosts that belong to the platform itself (never a company's own domain). */
+/** Hosts that belong to OpenPolsia itself, never a company's own domain:
+ *  openpolsia.com (the platform) and openpolsia.app (the companies'
+ *  OpenPolsia addresses, hosts.ts), wrangler dev and workers.dev. */
 export function isPlatformHost(hostname: string, env: Env): boolean {
   const h = hostname.toLowerCase();
-  if (h === "openpolsia.com" || h.endsWith(".openpolsia.com")) return true;
+  if (onPlatformDomain(h) || onSitesDomain(h)) return true;
   if (h === "localhost" || h.endsWith(".localhost") || h === "127.0.0.1" || h === "[::1]") return true;
   if (h.endsWith(".workers.dev")) return true;
   try {
@@ -124,9 +127,8 @@ export function normalizeHostname(input: unknown): { hostname: string } | { erro
   }
   const tld = labels[labels.length - 1];
   if (!/^(?:[a-z]{2,63}|xn--[a-z0-9-]{1,59})$/.test(tld)) return { error: "That doesn't look like a valid domain." };
-  if (h === "openpolsia.com" || h.endsWith(".openpolsia.com")) {
-    return { error: "Your website already runs on openpolsia.com. Enter a domain you own." };
-  }
+  if (onSitesDomain(h)) return { error: `Your website already runs on ${SITES_DOMAIN}. Enter a domain you own.` };
+  if (onPlatformDomain(h)) return { error: "That's OpenPolsia's own domain. Enter a domain you own." };
   if (["localhost", "local", "internal", "test", "example", "invalid", "onion"].includes(tld) || h.endsWith(".workers.dev")) {
     return { error: "Enter a public domain you own." };
   }

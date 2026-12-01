@@ -12,7 +12,7 @@ export function emailBoxHTML(emails: any[] | undefined, cId: string): string {
   if (!list.length) return `<div class="section email-box"><h3>Email ${manage}</h3><div class="section-item" style="color:#aaa">No email yet</div></div>`;
   return `<div class="section email-box"><h3>Email ${manage}</h3>${list
     .map((m) => {
-      const out = /@openpolsia\.com$/.test(String(m.from_addr).toLowerCase());
+      const out = /@openpolsia\.(com|app)$/.test(String(m.from_addr).toLowerCase());
       return `<div class="section-item"><a href="/dashboard/${e(cId)}/emails#${e(m.id)}" class="item-link"><span class="email-dir">${out ? "→" : "←"}</span> <strong>${e(m.subject)}</strong><div class="item-meta">${out ? "To" : "From"}: ${e(out ? m.to_addr : m.from_addr)}</div></a></div>`;
     })
     .join("")}</div>`;
@@ -25,7 +25,7 @@ export const EMAIL_BOX_SCRIPT = String.raw`
       var manage = '<a href="/dashboard/' + e(cId) + '/emails" class="show-all">Manage →</a>';
       if (!list.length) return '<div class="section email-box"><h3>Email ' + manage + '</h3><div class="section-item" style="color:#aaa">No email yet</div></div>';
       return '<div class="section email-box"><h3>Email ' + manage + '</h3>' + list.map(function(m) {
-        var out = /@openpolsia\.com$/.test(String(m.from_addr).toLowerCase());
+        var out = /@openpolsia\.(com|app)$/.test(String(m.from_addr).toLowerCase());
         return '<div class="section-item"><a href="/dashboard/' + e(cId) + '/emails#' + e(m.id) + '" class="item-link"><span class="email-dir">' + (out ? '→' : '←') + '</span> <strong>' + e(m.subject) + '</strong><div class="item-meta">' + (out ? 'To' : 'From') + ': ' + e(out ? m.to_addr : m.from_addr) + '</div></a></div>';
       }).join('') + '</div>';
     }

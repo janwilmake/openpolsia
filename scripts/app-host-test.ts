@@ -97,7 +97,7 @@ async function setup(opts: { companyId?: string; files?: Record<string, string>;
   for (const [p, content] of Object.entries(opts.files || { "index.js": OBJECTS_APP })) c.write(`apps/${name}/${p}`, content);
   const out = await c.apps.deploy({ name, goLive: true }, "acme");
   assert.equal(out.error, undefined, String(out.error));
-  const get = async (path: string, env: "preview" | "production" = "preview", init?: RequestInit) => c.apps.serve(name, env, new Request(`https://${name}--acme.openpolsia.com${path}`, init));
+  const get = async (path: string, env: "preview" | "production" = "preview", init?: RequestInit) => c.apps.serve(name, env, new Request(`https://${name}--acme.openpolsia.app${path}`, init));
   const text = async (path: string, env: "preview" | "production" = "preview", init?: RequestInit) => {
     const r = await get(path, env, init);
     return { status: r.response.status, body: await r.response.text(), error: r.error };
@@ -314,7 +314,7 @@ await test("load shedding: a busy object answers 503 at once (Retry-After) inste
     HOST_LIMITS.maxInFlight = 2;
     const spec = await t.visitorSpec();
     const host = hostStub(t.c.workerEnv, spec, MAIN_CLASS, MAIN_OBJECT);
-    const all = await Promise.all([1, 2, 3, 4].map(() => host.fetch(withSpec(new Request("https://objs--acme.openpolsia.com/slow"), spec))));
+    const all = await Promise.all([1, 2, 3, 4].map(() => host.fetch(withSpec(new Request("https://objs--acme.openpolsia.app/slow"), spec))));
     const statuses = all.map((r) => r.status).sort();
     assert.deepEqual(statuses, [200, 200, 503, 503]);
     const busy = all.find((r) => r.status === 503)!;
@@ -617,7 +617,7 @@ await test("a re-created app is never wiped by a stale request of the old app or
     assert.match((await t.text("/b", "preview", { method: "POST" })).body, /hits 1$/);
     const host = hostStub(t.c.workerEnv, oldSpec, MAIN_CLASS, MAIN_OBJECT);
     // A request of the old incarnation (in flight from before the delete)
-    const stale = await host.fetch(withSpec(new Request("https://objs--acme.openpolsia.com/c", { method: "POST" }), oldSpec));
+    const stale = await host.fetch(withSpec(new Request("https://objs--acme.openpolsia.app/c", { method: "POST" }), oldSpec));
     assert.equal(stale.status, 403, "refused: the company DO says that app is gone");
     // A sweep of the old app's objects
     assert.equal(await host.destroy(oldSpec.incarnation), false, "no-op: the AppHost belongs to the new app");
@@ -777,7 +777,7 @@ await test("move: a write to the original between the checksums aborts it (the o
       return realLegacy(...x);
     };
     const move = t.c.apps.moveLater("old", "preview", true)!;
-    const late = await realLegacy(a, "preview", v, new Request("https://old--acme.openpolsia.com/late", { method: "POST" }));
+    const late = await realLegacy(a, "preview", v, new Request("https://old--acme.openpolsia.app/late", { method: "POST" }));
     assert.equal(late.status, 503, "refused synchronously before the facet");
     assert.equal(((await move) as any).ok, true);
   } finally {
@@ -792,7 +792,7 @@ await test("move: the old facet is frozen in its own storage before the copy and
     const apps = t.c.apps as any;
     const a = apps.app("old");
     const v = apps.version(a.preview_version);
-    const res = await apps.legacyFetch(a, "preview", v, new Request("https://old--acme.openpolsia.com/x", { method: "POST" }));
+    const res = await apps.legacyFetch(a, "preview", v, new Request("https://old--acme.openpolsia.app/x", { method: "POST" }));
     assert.equal(res.status, 503, "a request to the retired facet");
     assert.equal(t.storage.sql.exec("SELECT COUNT(*) AS n FROM _openpolsia_frozen").toArray()[0].n, 1, "the flag is in its own database");
     const inst = await t.c.legacyFacets.running.get("old:preview").inst;
@@ -824,7 +824,7 @@ await test("move back: the AppHost is frozen first and stays frozen; stale edge 
     const back = t.c.apps.moveBack("old", "preview");
     assert.equal(((await back) as any).ok, true);
     const host = hostStub(t.c.workerEnv, spec, MAIN_CLASS, MAIN_OBJECT);
-    const stale = await host.fetch(withSpec(new Request("https://old--acme.openpolsia.com/stale", { method: "POST" }), spec));
+    const stale = await host.fetch(withSpec(new Request("https://old--acme.openpolsia.app/stale", { method: "POST" }), spec));
     assert.equal(stale.status, 503, "a stale edge record's request");
     await assert.rejects(host.call(spec, "anything", []), /being upgraded/);
     assert.match((await t.text("/x", "preview", { method: "POST" })).body, /hits 2/, "the app runs on its old facet");
@@ -1369,7 +1369,7 @@ await test("the budget in objects: reached, the app's code doesn't run (budget p
     await t.settle();
     assert.equal(t.c.facets.aborted.filter((n: string) => n === "objs:preview").length, 1, "once per budget");
     // A visitor's request reaching the AppHost (a stale edge record) gets the page
-    const direct = await host.fetch(withSpec(new Request("https://objs--acme.openpolsia.com/x", { method: "POST" }), await t.visitorSpec()));
+    const direct = await host.fetch(withSpec(new Request("https://objs--acme.openpolsia.app/x", { method: "POST" }), await t.visitorSpec()));
     assert.equal(direct.status, 503);
     // Alarms wait (an hour), crons are skipped
     const spec = await t.c.apps.hostSpec("objs", "preview", "App", "main", (t.c.apps as any).app("objs").created_at);
@@ -1434,7 +1434,7 @@ await test("lifting: after a raise, an AppHost that remembers the stop serves th
     const host = t.c.hosts.hosts.get("c1:objs:preview:App:main");
     (host as any).count(await t.visitorSpec(), { do_requests: 1 });
     await t.settle();
-    const req = () => new Request("https://objs--acme.openpolsia.com/x");
+    const req = () => new Request("https://objs--acme.openpolsia.app/x");
     assert.equal((await host.fetch(withSpec(req(), await t.visitorSpec()))).status, 503, "remembers the stop");
     await t.c.apps.setBudget(10);
     assert.equal((await host.fetch(withSpec(req(), await t.visitorSpec()))).status, 503, "a caller without the record's word: until the next report");
@@ -1503,7 +1503,7 @@ await test("env.FILES: at most 100 operations per request in a stateless app, an
       (c.hosts.exports as any).AppFiles = () => files;
       c.write("apps/fl/index.js", code);
       assert.ok(!(await c.apps.deploy({ name: "fl", goLive: true }, "acme")).error);
-      const run = async () => (await (await c.apps.serve("fl", "production", new Request("https://fl--acme.openpolsia.com/"))).response.text());
+      const run = async () => (await (await c.apps.serve("fl", "production", new Request("https://fl--acme.openpolsia.app/"))).response.text());
       const first = await run();
       assert.match(first, kind === "stateless" ? /^100: At most 100 file operations \(env\.FILES\) per request/ : /^100: At most 100 file operations \(env\.FILES\) per second in a Durable Object/, kind);
       if (kind === "stateless") assert.match(await run(), /^100: /, "the next request has its own 100");
@@ -1562,16 +1562,16 @@ await test("busy objects: past the company's limit a new busy object gets a 503 
     await t.text("/x", "preview");
     const spec = await t.visitorSpec();
     const first = hostStub(t.c.workerEnv, spec, MAIN_CLASS, MAIN_OBJECT);
-    assert.equal((await first.fetch(withSpec(new Request("https://objs--acme.openpolsia.com/x"), spec))).status, 200, "App main takes the place (a visitor; the company DO's own operations don't need one)");
+    assert.equal((await first.fetch(withSpec(new Request("https://objs--acme.openpolsia.app/x"), spec))).status, 200, "App main takes the place (a visitor; the company DO's own operations don't need one)");
     const room = { ...spec, cls: "Room", name: "r9" };
     const roomHost = hostStub(t.c.workerEnv, room, "Room", "r9");
-    const res = await roomHost.fetch(withSpec(new Request("https://objs--acme.openpolsia.com/"), room));
+    const res = await roomHost.fetch(withSpec(new Request("https://objs--acme.openpolsia.app/"), room));
     assert.equal(res.status, 503);
     assert.equal(res.headers.get("retry-after"), "5");
     assert.match(await res.text(), /1 Durable Objects busy at once/);
     await assert.rejects(roomHost.call(room, "join", ["x"]), /busy at once/);
     const main = hostStub(t.c.workerEnv, spec, MAIN_CLASS, MAIN_OBJECT);
-    assert.equal((await main.fetch(withSpec(new Request("https://objs--acme.openpolsia.com/x"), spec))).status, 200, "the busy one goes on");
+    assert.equal((await main.fetch(withSpec(new Request("https://objs--acme.openpolsia.app/x"), spec))).status, 200, "the busy one goes on");
   } finally {
     t.c.cleanup();
   }

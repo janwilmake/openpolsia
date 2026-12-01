@@ -29,6 +29,8 @@
 // "binary string" (one char per byte) that bash-sandbox.ts writes back as
 // bytes. Real secret values are masked in everything handed back.
 
+import { onPlatformDomain, onSitesDomain } from "./hosts";
+
 export const NET_LIMITS = {
   timeoutMs: 15_000,
   maxRequestBytes: 10 * 1024 * 1024,
@@ -160,7 +162,7 @@ export function hostBlockReason(hostname: string): string | null {
   // Hosts that are made to resolve to any IP address in their name
   if (/(^|\.)(nip\.io|sslip\.io|xip\.io|localtest\.me|lvh\.me)$/.test(host)) return "this host name points to private addresses";
   if (host === "workers.dev" || host.endsWith(".workers.dev")) return "workers.dev addresses aren't allowed";
-  if (host === "openpolsia.com" || host.endsWith(".openpolsia.com")) return "this OpenPolsia address isn't reachable from bash";
+  if (onPlatformDomain(host) || onSitesDomain(host)) return "this OpenPolsia address isn't reachable from bash";
   return null;
 }
 

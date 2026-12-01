@@ -653,7 +653,7 @@ export async function storedDomainSummaries(db: D1Database, companyId: string): 
 
 function statusOf(r: DomainRow, alias: AliasRow | null, diagnosis: Diagnosis | null, extras?: Extras): DomainStatus {
   // The same rule as the redirect (app-address.ts): the card and the
-  // openpolsia.com address agree on whether this is the app's address
+  // openpolsia.app address agree on whether this is the app's address
   const live = isActiveDomain(r);
   const stage: Stage = live ? "live" : r.verified_at && (r.status === "active" || diagnosis?.recordOk) ? "ssl" : "record";
   const guide = guideFor(r, alias, extras?.records || []);
@@ -781,7 +781,7 @@ export async function checkDomainForAi(db: D1Database, companyId: string, app?: 
     provider: s.provider.name,
     stage: s.stage,
     status: s.live ? "live" : s.stageLabel,
-    summary: s.live ? `${s.hostname} is live. It is now the only address: give https://${s.hostname} in every link; the openpolsia.com address redirects there.` : diagnosis.summary,
+    summary: s.live ? `${s.hostname} is live. It is now the only address: give https://${s.hostname} in every link; the openpolsia.app address redirects there.` : diagnosis.summary,
     diagnosis: s.live ? undefined : diagnosisText(diagnosis),
     bareDomain: s.bare.possible ? { hostname: s.bare.hostname, added: s.bare.added, live: s.bare.live, howTo: s.guide.apex?.text } : undefined,
     steps: s.live ? undefined : guideText(s.guide),
@@ -871,8 +871,8 @@ export async function maybeEmailLive(env: Env, row: DomainRow): Promise<void> {
       `https://${row.hostname}`,
       "",
       preview
-        ? "It always shows the latest preview version, before you put it live. The secret preview link on openpolsia.com now opens this address too."
-        : "Share that address from now on. Your openpolsia.com address now sends visitors there, so old links keep working.",
+        ? "It always shows the latest preview version, before you put it live. The secret preview link on openpolsia.app now opens this address too."
+        : "Share that address from now on. Your openpolsia.app address now sends visitors there, so old links keep working.",
       "",
       "OpenPolsia",
     ].join("\n")
@@ -975,7 +975,7 @@ const LAPSE_EMAIL_AFTER_MS = 60 * 60_000;
  *  hourly.
  *  - Still served (any status Cloudflare serves under, isServable, e.g.
  *    active_redeploying): fine; a lapse noted before is cleared. Whether
- *    the openpolsia.com address redirects there is isActiveDomain's
+ *    the openpolsia.app address redirects there is isActiveDomain's
  *    (app-address.ts), from the status just saved.
  *  - Not served (a deleted record, a lapsed domain, a failed certificate):
  *    no longer redirected to (its status says so at once); the first check
@@ -1030,7 +1030,7 @@ export async function recheckLiveDomains(env: Env, now = Date.now()): Promise<nu
   return emailed;
 }
 
-/** "Your domain stopped working": the openpolsia.com address serves again.
+/** "Your domain stopped working": the openpolsia.app address serves again.
  *  True when the email went out. */
 async function emailLapsed(env: Env, row: DomainRow, fresh: DomainRow | null): Promise<boolean> {
   const f = await founderOf(env.DB, row.company_id).catch(() => null);
@@ -1048,7 +1048,7 @@ async function emailLapsed(env: Env, row: DomainRow, fresh: DomainRow | null): P
         fresh
           ? `${row.hostname} no longer reaches ${f.company_name}'s ${preview ? "preview" : "website"}: its DNS record may have changed, or the domain may have expired.`
           : `${row.hostname} is no longer connected to ${f.company_name}.`,
-        `Until it works again, visitors use the openpolsia.com address, which shows the ${preview ? "preview" : "website"} again instead of sending them to ${row.hostname}.`,
+        `Until it works again, visitors use the openpolsia.app address, which shows the ${preview ? "preview" : "website"} again instead of sending them to ${row.hostname}.`,
         `If you don't use ${row.hostname} for this anymore, delete its DNS record (the one pointing to fallback.openpolsia.com) at your domain provider, so nobody else can use it.`,
         "",
         ...(fresh ? ["The domain page shows what's needed:", dashboardUrl(env, fresh)] : ["You can connect a domain again any time on your dashboard."]),
@@ -1092,7 +1092,7 @@ async function checkOne(env: Env, row: DomainRow, now: number, companyActive: bo
           text: [
             `Hi ${first},`,
             "",
-            `${r.hostname} never got connected, so we removed it from ${f.company_name}, as we said we would. Your website keeps working on its openpolsia.com address.`,
+            `${r.hostname} never got connected, so we removed it from ${f.company_name}, as we said we would. Your website keeps working on its openpolsia.app address.`,
             `If you added a DNS record for it (pointing to fallback.openpolsia.com), delete it at your domain provider, so nobody else can use it.`,
             "",
             "You can connect the domain again any time on your dashboard:",

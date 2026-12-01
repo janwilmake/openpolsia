@@ -83,7 +83,7 @@ ${i.mail ? MAIL_PANEL_CSS : ""}
   </div>
   <main>
     <div class="page-title">Your own domain</div>
-    <div class="page-sub">For ${e(what)} of ${e(i.company.name)}. Once the domain is live, its openpolsia.com address sends visitors there.</div>
+    <div class="page-sub">For ${e(what)} of ${e(i.company.name)}. Once the domain is live, its openpolsia.app address sends visitors there.</div>
     <section>
       <h2>Your address</h2>
       ${domainPanelHTML({ ...base, env: "production", status: i.production, ticks: ["bare", "www", "preview", ...(i.emailTick ? ["email"] : []), "wildcard"] })}

@@ -30,6 +30,7 @@ import { tool } from "ai";
 import { z } from "zod/v4";
 import { ZERO_SHA, advertisedRefs, blobSha, buildCommit, buildPack, buildTrees, gitObject, isValidGitPath, pushPack, type GitObject } from "./git-pack";
 import { isImageTitle } from "./images";
+import { companyAddress } from "./hosts";
 import { MAX_PENDING_CARDS, formatCard, pendingCardCount, type Card, type CardActions } from "./cards";
 import { addTrash, inTrash, trashData, trashDocuments, spendDeletes, TRASH_DAYS, type DeleteBudget, type TrashHandler, type Trashed } from "./trash";
 import { reserveDailyCount, releaseDailyCount } from "./mail";
@@ -427,7 +428,7 @@ async function commitRow(ctx: RepoCtx, name: string, message: string): Promise<C
           tree: root,
           parent: head,
           authorName: ctx.companyName || ctx.companySlug,
-          authorEmail: `${ctx.companySlug}@openpolsia.com`,
+          authorEmail: companyAddress(ctx.companySlug),
           message: message || "Update"
         });
         const pack = await buildPack([commit, ...trees, ...blobs.filter((b) => !known.has(b.sha))]);

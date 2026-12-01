@@ -676,7 +676,7 @@ export const DOMAIN_PANEL_SCRIPT = `
       });
     }
     if (what === 'remove') {
-      if (!p.status || !confirm('Remove ' + p.status.hostname + '? ' + (p.env === 'preview' ? 'The preview keeps working on its openpolsia.com address.' : 'Your website stays on its openpolsia.com address.') + ' Also delete its DNS record at your provider, so nobody else can use it.')) return;
+      if (!p.status || !confirm('Remove ' + p.status.hostname + '? ' + (p.env === 'preview' ? 'The preview keeps working on its openpolsia.app address.' : 'Your website stays on its openpolsia.app address.') + ' Also delete its DNS record at your provider, so nobody else can use it.')) return;
       return run('DELETE', api(p), null, function(data) { p.share = null; p.notice = null; setStatus(p, data); });
     }
     if (what === 'bare-add') return run('POST', api(p) + '/bare', null, function(data) { setStatus(p, data); });

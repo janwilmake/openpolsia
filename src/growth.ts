@@ -32,7 +32,7 @@ Never invent numbers, reviews or claims; with no traffic, say so. This weekly ta
  *  visitors should use: the own domain once active (app-address.ts). */
 export function routineSiteLine(siteUrl: string, ownDomain: boolean): string {
   return ownDomain
-    ? `The website's address is ${siteUrl} (the company's own domain). Use it in every link you write or propose; the openpolsia.com address only redirects there.`
+    ? `The website's address is ${siteUrl} (the company's own domain). Use it in every link you write or propose; the openpolsia.app address only redirects there.`
     : `The website's address is ${siteUrl}. Use it in every link you write or propose.`;
 }
 

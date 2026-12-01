@@ -23,7 +23,7 @@ import { parseLogHeader, decodeHeaderText, requestLogText, type AppLogLine } fro
 export type AppEnv = "preview" | "production";
 export type Tier = "free" | "paid";
 
-/** The main app: the company website, at <slug>.openpolsia.com. The name is
+/** The main app: the company website, at <slug>.openpolsia.app. The name is
  *  reserved for it. */
 export const MAIN_APP = "site";
 
@@ -62,7 +62,7 @@ export interface AppTarget {
   token?: string;
   /** How the host was resolved ("custom-domain" previews need no token) */
   via: "subdomain" | "app-host" | "custom-domain";
-  /** An openpolsia.com address whose app environment has an active own
+  /** An openpolsia.app address whose app environment has an active own
    *  domain: visitors are sent there (app-address.ts; a preview only with
    *  its token) */
   ownHost?: string;
@@ -347,7 +347,8 @@ export function contentType(path: string): string {
 /**
  * A response with headers changed: cookies for a whole domain (Domain=...)
  * dropped (an app may only set cookies for its own host, never for
- * openpolsia.com), our internal headers removed, and `set` added. A
+ * openpolsia.app, where it would reach every other company: openpolsia.app
+ * is not on the Public Suffix List), our internal headers removed, and `set` added. A
  * WebSocket upgrade (101) is rebuilt with its webSocket.
  */
 export function adjustHeaders(res: Response, set: Record<string, string> = {}): Response {

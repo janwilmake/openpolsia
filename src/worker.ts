@@ -30,8 +30,9 @@ import {
 import { parseAppHost, resolveAppHost, MAIN_APP, type AppTarget } from "./apps";
 import { appEdge } from "./app-edge";
 import { activeOwnDomains } from "./app-address";
+import { PLATFORM_DOMAIN, companyAddress, isSitesApex, onPlatformDomain, onSitesDomain, siteLabel, slugOfCompanyAddress } from "./hosts";
 import { handleDomainRoutes, domainPage } from "./domain-routes";
-import { isReservedSlug } from "./slugs";
+import { newCompanySlug } from "./slugs";
 import { checkPendingDomains, aliasRedirect, storedDomainSummaries } from "./domain-setup";
 import { cloudflareConnectAvailable, cleanupOAuthStates } from "./domain-cloudflare";
 import { IMAGE_TRANSFORM_PATH, publicImageTransformResponse } from "./image-transform";
@@ -99,9 +100,11 @@ function generateId() {
 
 /**
  * A request that changes something (not GET/HEAD) on /api/* or /admin/*
- * that another site started. Company websites and apps are subdomains of
- * openpolsia.com, so they are same-site: SameSite cookies don't stop them.
- * Browsers send Sec-Fetch-Site; without it, an Origin header (when sent)
+ * that another site started. Company websites and apps are on openpolsia.app
+ * (hosts.ts), another site, so SameSite cookies already keep the session
+ * out of their requests; this check stays as the second line, and still
+ * holds for the platform's other subdomains. Only same-origin counts:
+ * browsers send Sec-Fetch-Site; without it, an Origin header (when sent)
  * must be this origin. Exempt: the Stripe webhook (server to server). Better
  * Auth's cross-site step, the Google OAuth callback, is a GET.
  */
@@ -121,11 +124,13 @@ function isCrossSiteWrite(request: Request, url: URL): boolean {
  * isn't a company host. Every company and app request is resolved here to
  * (company, app, env) (kept for a few seconds per isolate, see
  * AppEdge.target) and then served at the edge (app-edge.ts):
- * - <slug>.openpolsia.com: the main app (the website), live
- * - <app>--<slug>.openpolsia.com, <app>--preview-<token>--<slug>...: see apps.ts
+ * - <slug>.openpolsia.app: the main app (the website), live
+ * - <app>--<slug>.openpolsia.app, <app>--preview-<token>--<slug>...: see apps.ts
  * - a custom domain: the app and environment it was connected for
- * An openpolsia.com address whose app environment has an active own domain
+ * An openpolsia.app address whose app environment has an active own domain
  * carries it (ownHost): the edge sends visitors there (app-address.ts).
+ * Hosts on openpolsia.com are never company hosts (null; worker.ts answers
+ * 404 for the ones that aren't OpenPolsia's own, see hosts.ts).
  * (<slug>-repos.openpolsia.com, the repos host, is handled before this:
  * see repos-host.ts)
  */
@@ -133,12 +138,10 @@ async function resolveCompanyHost(request: Request, env: Env, hostname: string):
   const appHost = parseAppHost(hostname);
   if (appHost) return resolveAppHost(request, env, appHost);
 
-  const subdomainMatch =
-    hostname.match(/^([a-z0-9_-]+)\.openpolsia\.com$/) ||
-    hostname.match(/^([a-z0-9_-]+)\.localhost\.localhost$/);
-  if (subdomainMatch && subdomainMatch[1] !== "www") {
+  const label = siteLabel(hostname);
+  if (label && label !== "www") {
     const company = await env.DB.prepare(`SELECT id, slug FROM "company" WHERE slug = ?`)
-      .bind(subdomainMatch[1])
+      .bind(label)
       .first<{ id: string; slug: string }>();
     if (!company) return new Response("Company not found", { status: 404 });
     // The website on an active own domain: its only address (AppEdge.serve redirects)
@@ -222,12 +225,29 @@ export default {
     const reposHost = parseReposHost(hostname, env.LOCAL_DEV === "1");
     if (reposHost) return handleReposHost(request, env, reposHost);
 
+    // --- openpolsia.app itself (and www): nothing of a company's, so on to
+    // OpenPolsia (path and query kept; a fixed host, no open redirect) ---
+    if (isSitesApex(hostname)) return Response.redirect(`https://${PLATFORM_DOMAIN}${url.pathname}${url.search}`, 301);
+
+    // --- Company hosts on openpolsia.com (<slug>.openpolsia.com,
+    // <app>--<slug>...): moved to openpolsia.app without a redirect or a
+    // second address (hosts.ts). Only openpolsia.com and www are OpenPolsia's
+    // pages; stripe. and the repos hosts were answered above, and
+    // fallback.openpolsia.com only carries founders' own domains (their
+    // hostnames arrive, not this one) ---
+    if (onPlatformDomain(hostname) && hostname !== PLATFORM_DOMAIN && hostname !== "www." + PLATFORM_DOMAIN) {
+      return new Response("Not found", { status: 404, headers: { "Content-Type": "text/plain; charset=utf-8", "Cache-Control": "public, max-age=300" } });
+    }
+
     // --- Company websites and apps (subdomain, app hosts, custom domains):
     // static apps and worker apps without a database are answered here,
     // apps with a database by the company DO (app-edge.ts) ---
     const target = await appEdge.target(hostname, () => resolveCompanyHost(request, env, hostname));
     if (target instanceof Response) return target;
     if (target) return appEdge.serve(request, env, ctx, target);
+    // Any other name on openpolsia.app (a.b.openpolsia.app, ...): never
+    // OpenPolsia's own pages, which live on openpolsia.com only
+    if (onSitesDomain(hostname)) return new Response("Not found", { status: 404, headers: { "Content-Type": "text/plain; charset=utf-8" } });
 
     // The images API (image-transform.ts) is for the AI's bash and for apps,
     // which reach it in-process; from the internet it is refused
@@ -425,17 +445,10 @@ export default {
           name = "Surprise Co. #" + id.slice(0, 4);
         }
 
-        // Generate a Twitter-style slug (letters, numbers, underscores only)
-        const slug =
-          name
-            .toLowerCase()
-            .replace(/[^a-z0-9]+/g, "_")
-            .replace(/^_|_$/g, "")
-            .slice(0, 11) || id.slice(0, 8);
-        // Ensure uniqueness by appending short id suffix (never one of the
-        // reserved slugs, see slugs.ts)
-        const suffixed = slug + "_" + id.slice(0, 4);
-        const finalSlug = isReservedSlug(suffixed) ? "co_" + id.slice(0, 8) : suffixed;
+        // The slug: host name label and email address, words joined by
+        // single hyphens, with a short id suffix for uniqueness (never a
+        // reserved slug, see slugs.ts)
+        const finalSlug = newCompanySlug(name, id);
 
         // A subscriber's new company is active when their plan has a free
         // slot, else inactive: its setup waits until they make it active
@@ -626,7 +639,7 @@ export default {
           );
         }
 
-        const fromAddr = `${company.slug}@openpolsia.com`;
+        const fromAddr = companyAddress(company.slug);
 
         // Send via Resend API
         const resendRes = await fetch("https://api.resend.com/emails", {
@@ -829,14 +842,16 @@ export default {
     return new Response("Not found", { status: 404 });
   },
 
-  // Email to <slug>@openpolsia.com (Cloudflare Email Routing). Email to a
+  // Email to <slug>@openpolsia.app (Cloudflare Email Routing). Email to a
   // company's own domain comes through Resend's webhook instead; both are
   // handled by handleInboundMail (inbound-mail.ts).
+  // Only <slug>@openpolsia.app is a company's (hosts.ts): mail to
+  // <slug>@openpolsia.com, if that zone still routes it here, is refused.
   async email(message: ForwardableEmailMessage, env: Env) {
-    const slug = message.to.split("@")[0]?.toLowerCase();
+    const slug = slugOfCompanyAddress(message.to);
     console.log("incoming email", slug);
     if (!slug) {
-      message.setReject("Invalid recipient");
+      message.setReject("Unknown recipient");
       return;
     }
     const company = await env.DB.prepare(`SELECT * FROM "company" WHERE slug = ?`).bind(slug).first<Company>();

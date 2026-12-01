@@ -23,6 +23,7 @@ import { adminWriteRefusal } from "./admin-guard";
 import { parseAdminChat, cutToolCalls, taskLog } from "./admin-run";
 import { EVAL_USER_IDS, EVAL_USER_EMAILS, evalUserStatements, isEvalTier, evalDocuments, hasEvalTable, type EvalTier } from "./evals";
 import { removeCompanyDomains } from "./domains";
+import { platformAppUrl } from "./app-address";
 import { removeMailDomain } from "./mail-domain";
 import { cleanupFiles, cleanupPrefix } from "./files";
 import { SUPPORT_SCOPE } from "./support-tasks";
@@ -517,7 +518,7 @@ export async function handleAdmin(request: Request, env: Env, auth: Auth, url: U
       ]);
       return json({ error: "eval-init failed (undone): " + failure }, 500);
     }
-    return json({ id, slug, name, tier, website: `https://${slug}.openpolsia.com` });
+    return json({ id, slug, name, tier, website: platformAppUrl("site", slug, "production") });
   }
   // GET /admin/api/eval/companies: the eval companies that still exist
   if (path === "/admin/api/eval/companies" && method === "GET") {

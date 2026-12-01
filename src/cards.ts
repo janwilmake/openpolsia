@@ -4,6 +4,7 @@
 // rejects it on the dashboard, in chat or by email.
 
 import { sendCompanyEmail, singleAddress, addressIn, shortHash, type MailSender } from "./mail";
+import { siteHostOf } from "./hosts";
 
 export const CARD_TABLE_SQL = `CREATE TABLE IF NOT EXISTS card (
   id TEXT PRIMARY KEY,
@@ -42,21 +43,21 @@ export interface CardEdits {
 const str = (v: unknown, max: number) => (typeof v === "string" ? v.trim().slice(0, max) : "");
 
 /** The company website as cards see it: its slug, and its own domain when
- *  that is active (app-address.ts). A plain slug: the openpolsia.com
+ *  that is active (app-address.ts). A plain slug: the openpolsia.app
  *  address only. */
 export type SiteRef = string | { slug: string; domain?: string | null };
 
 /** The website's address for links (the own domain when active). */
 function siteHost(site: SiteRef) {
-  return typeof site === "string" ? `${site}.openpolsia.com` : site.domain || `${site.slug}.openpolsia.com`;
+  return typeof site === "string" ? siteHostOf(site) : site.domain || siteHostOf(site.slug);
 }
 
-/** Every host of the website: the own domain and the openpolsia.com one
+/** Every host of the website: the own domain and the openpolsia.app one
  *  (which redirects there, with ?ref kept). */
 function siteHosts(site: SiteRef): string[] {
   const slug = typeof site === "string" ? site : site.slug;
   const own = typeof site === "string" ? null : site.domain;
-  return [...(own ? [own] : []), `${slug}.openpolsia.com`];
+  return [...(own ? [own] : []), siteHostOf(slug)];
 }
 
 // ---------- Payloads ----------
@@ -556,6 +557,8 @@ export function isTrustedEmail(row: any, founderEmail?: string): boolean {
   if (row.origin === "sent" || row.origin === "founder") return true;
   if (row.origin) return false;
   // Stored before origin existed: the company's own mail and the founder's
+  // (rows that old were sent from @openpolsia.com, before company email
+  // moved to openpolsia.app; every newer row has an origin)
   const from = String(row.from_addr || "").toLowerCase();
   return from.endsWith("@openpolsia.com") || (!!founderEmail && from === founderEmail.toLowerCase());
 }

@@ -1,6 +1,7 @@
 import { MARKDOWN_SCRIPT, MARKDOWN_CSS } from "./markdown";
 import { CHAT_ITEMS_CSS, CHAT_ITEMS_SCRIPT } from "./chat-items";
 import { Company, escapeHtml } from "../types";
+import { LOCAL_SITES_DOMAIN, SITES_DOMAIN } from "../hosts";
 import { needsYouHTML, pendingCount, NEEDS_YOU_CSS, NEEDS_YOU_SCRIPT } from "./needs-you";
 import { appsColumnHTML, APPS_SCRIPT, APPS_CSS, type AppsColumnInput } from "./apps-card";
 import { emailBoxHTML, EMAIL_BOX_SCRIPT } from "./email-box";
@@ -69,7 +70,9 @@ export function dashboardHTML(
   billing?: BillingData
 ) {
   const isLocal = host.includes("localhost");
-  const baseDomain = isLocal ? `localhost.localhost:${host.split(":")[1] || "8787"}` : "openpolsia.com";
+  // Where the company's apps are (hosts.ts): openpolsia.app, never the
+  // dashboard's own domain
+  const baseDomain = isLocal ? `${LOCAL_SITES_DOMAIN}:${host.split(":")[1] || "8787"}` : SITES_DOMAIN;
   const protocol = isLocal ? "http" : "https";
   const eName = escapeHtml(userName);
 

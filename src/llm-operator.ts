@@ -51,7 +51,7 @@ import { checkDomainForAi } from "./domain-setup";
 import { assignSubdomain } from "./domain-wildcard";
 import { stripeTools, paymentsPromptSection } from "./stripe-tools";
 import { liveEnabled } from "./stripe-connect";
-import { isReservedSlug } from "./slugs";
+import { isReservedSlug, isValidSlug, toSlug, MAX_CHOSEN_SLUG_LENGTH } from "./slugs";
 import { analyticsSummary, recentTotals, validAnalyticsApp } from "./analytics";
 import { sendCompanyEmail } from "./mail";
 import {
@@ -74,6 +74,7 @@ import {
 } from "./cards";
 import { addressIn } from "./mail";
 import { appTools, APP_WRITE_TOOLS, MAIN_APP, type CompanyApps } from "./apps";
+import { SITES_DOMAIN, companyAddress, siteHostOf } from "./hosts";
 import { generateImage, imageSummary, isImageTitle, publicUrl, MONTHLY_IMAGE_LIMIT } from "./images";
 import { repoTools, reposPromptSection, redactSecrets, repoTrashHandler, REPO_WRITE_TOOLS, type RepoCtx } from "./repos";
 import { CompanyTrash, DOCUMENT_TRASH, inTrash, trashPromptSection, trashTools, TRASH_WRITE_TOOLS, DELETE_LIMITS, newDeleteBudget, spendDeletes, type DeleteBudget, type Trashed } from "./trash";
@@ -329,7 +330,7 @@ function buildSystemPrompt(ctx: OperatorContext): string {
 
   return `You are the AI operator for "${ctx.companyName}" on Open Polsia.
 You manage this company's documents, tasks, emails, and operations.
-Your email address is ${ctx.mailFrom ? `${ctx.mailFrom} (the company's own domain; sendMail sends from it)` : `${ctx.companySlug}@openpolsia.com`}.
+Your email address is ${ctx.mailFrom ? `${ctx.mailFrom} (the company's own domain; sendMail sends from it)` : companyAddress(ctx.companySlug)}.
 ${ctx.supportRun && !(ctx.supportRun.asFounder && ctx.supportRun.mode === "write") ? "\n" + supportRunSection(ctx.supportRun.mode) + "\n" : ""}
 Current state:
 
@@ -368,10 +369,10 @@ The user's name is ${ctx.userName || "unknown"} and their Google email is ${ctx.
 
 Use the available tools to fulfill the user's requests. Be concise and action-oriented.
 When creating documents, use descriptive titles.
-When sending emails, always use ${ctx.mailFrom || `${ctx.companySlug}@openpolsia.com`} as the from address.
-You can update the company's name, slug, and description using the updateCompany tool. The slug determines the subdomain (slug.openpolsia.com) and email address (slug@openpolsia.com).${
+When sending emails, always use ${ctx.mailFrom || companyAddress(ctx.companySlug)} as the from address.
+You can update the company's name, slug, and description using the updateCompany tool. The slug determines the website's address (slug.${SITES_DOMAIN}) and email address (slug@${SITES_DOMAIN}).${
     siteDomain
-      ? ` The website's address is https://${siteDomain}, its own domain: use it wherever you give the website's link (emails, posts, cards, answers); ${ctx.companySlug}.openpolsia.com only redirects there.`
+      ? ` The website's address is https://${siteDomain}, its own domain: use it wherever you give the website's link (emails, posts, cards, answers); ${siteHostOf(ctx.companySlug)} only redirects there.`
       : ""
   }${
     ctx.subscriptionActive
@@ -503,7 +504,7 @@ function createTools(ctx: OperatorContext) {
         "/docs holds the company documents as files at their titles, e.g. /docs/apps/site/index.html, and images as real image files (/docs/apps/site/images/hero.jpg). " +
         "After each command, files you created or changed under /docs are saved as documents (text as text; .png, .jpg, .jpeg and .webp as images; other binary files aren't saved) and listed in `saved`; problems are in `notSaved`. " +
         "Deleting or moving a file does NOT delete its document (deleteDocuments does). Files outside /docs (e.g. /tmp) are thrown away after this run. " +
-        `curl reaches public https:// sites, the company's own apps (their openpolsia.com addresses, previews with their token, own domains), the OpenPolsia images API and files API; no private addresses or other OpenPolsia pages, at most ${NET_LIMITS.maxRedirects} redirects, ${NET_LIMITS.timeoutMs / 1000} s and ${NET_LIMITS.maxResponseBytes / 1024 / 1024} MB per response, uploads up to ${NET_LIMITS.maxRequestBytes / 1024 / 1024} MB, ${bashLimit} requests a day. ` +
+        `curl reaches public https:// sites, the company's own apps (their ${SITES_DOMAIN} addresses, previews with their token, own domains), the OpenPolsia images API and files API; no private addresses or other OpenPolsia pages, at most ${NET_LIMITS.maxRedirects} redirects, ${NET_LIMITS.timeoutMs / 1000} s and ${NET_LIMITS.maxResponseBytes / 1024 / 1024} MB per response, uploads up to ${NET_LIMITS.maxRequestBytes / 1024 / 1024} MB, ${bashLimit} requests a day. ` +
         "Use curl -sS (plain -s hides errors). Upload a file with -T <file> (or -F 'file=@<file>'); -d @file doesn't read files here. Save binary answers with -o <file>. " +
         "Images API: curl -sS -X POST -T /docs/apps/site/images/hero.jpg 'https://openpolsia.com/api/images/transform?width=800&format=webp' -o /docs/apps/site/images/hero-800.webp. " +
         "Options (query): width, height, fit (scale-down|contain|cover|crop|pad), gravity (auto|face|left|right|top|bottom|center), rotate (90|180|270), flip (h|v|hv), format (png|webp|jpeg|avif; avif isn't saved as a document), quality (1-100), blur (1-250), background (CSS colour), trim (border or top;right;bottom;left) and segment=foreground (removes the background: transparent, use png or webp). " +
@@ -1065,7 +1066,7 @@ function createTools(ctx: OperatorContext) {
     updateCompany: tool({
       description:
         "Update the company's name, slug (URL handle), and/or description. " +
-        "The slug must be unique across all companies (letters, numbers, underscores only, max 15 chars). " +
+        `The slug must be unique across all companies (lowercase letters and digits, words joined by single hyphens like "acme-bakery", max ${MAX_CHOSEN_SLUG_LENGTH} chars; no underscores). It changes the website's address and the email address at once; the old ones stop working. ` +
         "If the requested slug is already taken, the tool returns all existing slugs containing the requested slug so you can pick an alternative.",
       inputSchema: z.object({
         name: z.string().optional().describe("New company name"),
@@ -1073,7 +1074,7 @@ function createTools(ctx: OperatorContext) {
           .string()
           .optional()
           .describe(
-            "New URL slug (letters, numbers, underscores only, max 15 chars). Must be unique."
+            `New URL slug (lowercase letters and digits, words joined by single hyphens, max ${MAX_CHOSEN_SLUG_LENGTH} chars). Must be unique.`
           ),
         description: z
           .string()
@@ -1087,14 +1088,11 @@ function createTools(ctx: OperatorContext) {
 
         // Validate and check slug uniqueness
         if (slug) {
-          const sanitized = slug
-            .toLowerCase()
-            .replace(/[^a-z0-9_]/g, "")
-            .slice(0, 15);
-          if (sanitized !== slug) {
+          const sanitized = toSlug(slug, MAX_CHOSEN_SLUG_LENGTH);
+          if (sanitized !== slug || !isValidSlug(slug)) {
             return {
-              error: "Invalid slug. Use only lowercase letters, numbers, and underscores (max 15 chars).",
-              suggested: sanitized,
+              error: `Invalid slug. Use lowercase letters and digits, words joined by single hyphens (no underscores, no hyphen at the start or end, no "--"), at most ${MAX_CHOSEN_SLUG_LENGTH} chars.`,
+              ...(sanitized ? { suggested: sanitized } : {}),
             };
           }
 

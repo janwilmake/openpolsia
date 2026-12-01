@@ -257,7 +257,7 @@ export function emailsPageHTML(company: Company) {
   <div class="split">
     <div class="sidebar">
       <div class="sidebar-top">
-        <div class="inbox-label">${cSlug}@openpolsia.com</div>
+        <div class="inbox-label">${cSlug}@openpolsia.app</div>
         <button class="compose-btn" onclick="showCompose()">+ Compose</button>
         <div class="tabs" id="tabs">
           <button class="tab active" data-filter="all" onclick="filterBy('all')">All <span class="count" id="count-all"></span></button>
@@ -281,7 +281,7 @@ export function emailsPageHTML(company: Company) {
   <script>
     var COMPANY_ID = '${cId}';
     var COMPANY_SLUG = '${cSlug}';
-    var FROM_ADDR = COMPANY_SLUG + '@openpolsia.com';
+    var FROM_ADDR = COMPANY_SLUG + '@openpolsia.app';
     var allEmails = [];
     var filteredEmails = [];
     var selectedEmail = null;
@@ -293,7 +293,7 @@ export function emailsPageHTML(company: Company) {
     }
 
     function isOutbound(e) {
-      return e.from_addr.toLowerCase().endsWith('@openpolsia.com');
+      return /@openpolsia\.(com|app)$/.test(e.from_addr.toLowerCase());
     }
 
     function loadEmails(initial) {

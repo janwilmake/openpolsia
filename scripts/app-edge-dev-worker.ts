@@ -296,7 +296,7 @@ export default {
     if (url.pathname === "/__check") {
       const setup = await (await stub.fetch("https://do/setup")).json();
       const visit = async (app: string, path: string) => {
-        const res = await edge.serve(new Request(`https://${app === "site" ? "" : app + "--"}${SLUG}.openpolsia.com${path}`, { redirect: "manual" }), env, ctx, target(app));
+        const res = await edge.serve(new Request(`https://${app === "site" ? "" : app + "--"}${SLUG}.openpolsia.app${path}`, { redirect: "manual" }), env, ctx, target(app));
         return { status: res.status, location: res.headers.get("location"), body: (await res.text()).slice(0, 200) };
       };
       const results = {
@@ -310,7 +310,7 @@ export default {
         notes1: await visit("notes", "/"),
         notes2: await visit("notes", "/"),
         roomJoin: await (async () => {
-          const res = await edge.serve(new Request(`https://notes--${SLUG}.openpolsia.com/room/r1`, { method: "POST" }), env, ctx, target("notes"));
+          const res = await edge.serve(new Request(`https://notes--${SLUG}.openpolsia.app/room/r1`, { method: "POST" }), env, ctx, target("notes"));
           return { status: res.status, body: await res.text() };
         })(),
         roomFetch: await visit("notes", "/room/r1"),
@@ -344,7 +344,7 @@ export default {
     // (after the edge's next record check); raised, they run again
     if (url.pathname === "/__budget") {
       const visit = async (app: string, path: string) => {
-        const res = await edge.serve(new Request(`https://${app}--${SLUG}.openpolsia.com${path}`), env, ctx, target(app));
+        const res = await edge.serve(new Request(`https://${app}--${SLUG}.openpolsia.app${path}`), env, ctx, target(app));
         return { status: res.status, body: (await res.text()).slice(0, 120) };
       };
       const before = [await visit("api", "/env"), await visit("notes", "/")];

@@ -108,12 +108,12 @@ test("paths: no query string, id-like segments masked", () => {
   assert.equal(cleanPath("/r/3f2b8c1d-9a4e-4c2b-8f1a-0e9d7c6b5a43"), "/r/:id");
   assert.equal(cleanPath("/t/9f86d081884c7d659a2feaa0c55ad015"), "/t/:id");
   assert.equal(cleanPath("/reset/eyJhbGciOiJIUzI1NiJ9xYz12"), "/reset/:id");
-  const h = hitFrom(req("https://acme.openpolsia.com/u/a@b.co?token=secret"), html(), "site", "production")!;
+  const h = hitFrom(req("https://acme.openpolsia.app/u/a@b.co?token=secret"), html(), "site", "production")!;
   assert.equal(h.path, "/u/:id");
 });
 
 test("a human page view with source and country", () => {
-  const r = req("https://acme.openpolsia.com/pricing?utm_source=newsletter&x=1", { "sec-fetch-dest": "document" });
+  const r = req("https://acme.openpolsia.app/pricing?utm_source=newsletter&x=1", { "sec-fetch-dest": "document" });
   const h = hitFrom(r, html(), "site", "production", { now: NOW, country: "nl" })!;
   assert.equal(h.view, true);
   assert.equal(h.path, "/pricing");
@@ -123,46 +123,46 @@ test("a human page view with source and country", () => {
 });
 
 test("304 counts as a view for page-like paths, not for files", () => {
-  assert.equal(hitFrom(req("https://a.openpolsia.com/about"), plain(304), "site", "production")!.view, true);
-  assert.equal(hitFrom(req("https://a.openpolsia.com/index.html"), plain(304), "site", "production")!.view, true);
-  assert.equal(hitFrom(req("https://a.openpolsia.com/style.css"), plain(304), "site", "production"), null);
+  assert.equal(hitFrom(req("https://a.openpolsia.app/about"), plain(304), "site", "production")!.view, true);
+  assert.equal(hitFrom(req("https://a.openpolsia.app/index.html"), plain(304), "site", "production")!.view, true);
+  assert.equal(hitFrom(req("https://a.openpolsia.app/style.css"), plain(304), "site", "production"), null);
 });
 
 test("sources: ref beats utm_source beats Referer; own host is direct", () => {
-  assert.equal(referrerHost(req("https://a.openpolsia.com/?ref=x_post&utm_source=nl", { referer: "https://news.ycombinator.com/" })), "x_post");
-  assert.equal(referrerHost(req("https://a.openpolsia.com/", { referer: "https://www.reddit.com/r/x" })), "reddit.com");
-  assert.equal(referrerHost(req("https://a.openpolsia.com/b", { referer: "https://a.openpolsia.com/" })), null);
-  assert.equal(referrerHost(req("https://a.openpolsia.com/?ref=%3Cscript%3E")), null);
+  assert.equal(referrerHost(req("https://a.openpolsia.app/?ref=x_post&utm_source=nl", { referer: "https://news.ycombinator.com/" })), "x_post");
+  assert.equal(referrerHost(req("https://a.openpolsia.app/", { referer: "https://www.reddit.com/r/x" })), "reddit.com");
+  assert.equal(referrerHost(req("https://a.openpolsia.app/b", { referer: "https://a.openpolsia.app/" })), null);
+  assert.equal(referrerHost(req("https://a.openpolsia.app/?ref=%3Cscript%3E")), null);
 });
 
 test("not counted: prefetch, dashboard preview frame, owner from dashboard, plain assets", () => {
-  assert.equal(hitFrom(req("https://a.openpolsia.com/", { "sec-purpose": "prefetch" }), html(), "site", "production"), null);
-  assert.equal(hitFrom(req("https://a.openpolsia.com/", { purpose: "prefetch" }), html(), "site", "production"), null);
-  assert.equal(hitFrom(req("https://a.openpolsia.com/", { "sec-fetch-dest": "iframe" }), html(), "site", "production"), null);
-  assert.equal(hitFrom(req("https://a.openpolsia.com/", { referer: "https://openpolsia.com/dashboard/x" }), html(), "site", "production"), null);
-  assert.equal(hitFrom(req("https://a.openpolsia.com/style.css"), { status: 200, headers: new Headers({ "content-type": "text/css" }) }, "site", "production"), null);
-  assert.equal(hitFrom(req("https://a.openpolsia.com/", { "user-agent": "GPTBot/1.2", "sec-purpose": "prefetch" }), html(), "site", "production"), null);
+  assert.equal(hitFrom(req("https://a.openpolsia.app/", { "sec-purpose": "prefetch" }), html(), "site", "production"), null);
+  assert.equal(hitFrom(req("https://a.openpolsia.app/", { purpose: "prefetch" }), html(), "site", "production"), null);
+  assert.equal(hitFrom(req("https://a.openpolsia.app/", { "sec-fetch-dest": "iframe" }), html(), "site", "production"), null);
+  assert.equal(hitFrom(req("https://a.openpolsia.app/", { referer: "https://openpolsia.com/dashboard/x" }), html(), "site", "production"), null);
+  assert.equal(hitFrom(req("https://a.openpolsia.app/style.css"), { status: 200, headers: new Headers({ "content-type": "text/css" }) }, "site", "production"), null);
+  assert.equal(hitFrom(req("https://a.openpolsia.app/", { "user-agent": "GPTBot/1.2", "sec-purpose": "prefetch" }), html(), "site", "production"), null);
 });
 
 test("forms: a person's form POST; other writes are API calls; bots' writes aren't counted", () => {
-  const post = (type: string, status = 303) => hitFrom(req("https://a.openpolsia.com/signup", { "content-type": type }, "POST"), plain(status), "site", "production");
+  const post = (type: string, status = 303) => hitFrom(req("https://a.openpolsia.app/signup", { "content-type": type }, "POST"), plain(status), "site", "production");
   assert.equal(post("application/x-www-form-urlencoded")!.form, true);
   assert.equal(post("multipart/form-data; boundary=x")!.form, true);
   const api = post("application/json", 200)!;
   assert.equal(api.form, undefined);
   assert.equal(api.api, true);
   assert.equal(api.method, "POST");
-  const del = hitFrom(req("https://b--a.openpolsia.com/api/items/123456", {}, "DELETE"), plain(204), "b", "production")!;
+  const del = hitFrom(req("https://b--a.openpolsia.app/api/items/123456", {}, "DELETE"), plain(204), "b", "production")!;
   assert.deepEqual([del.api, del.method, del.path], [true, "DELETE", "/api/items/:id"]);
   // A rejected form is an error, not a submission
   const bad = post("application/x-www-form-urlencoded", 400)!;
   assert.deepEqual([bad.form, bad.status], [undefined, 400]);
-  assert.equal(hitFrom(req("https://a.openpolsia.com/signup", { "user-agent": "curl/8", "content-type": "application/x-www-form-urlencoded" }, "POST"), plain(200), "site", "production"), null);
+  assert.equal(hitFrom(req("https://a.openpolsia.app/signup", { "user-agent": "curl/8", "content-type": "application/x-www-form-urlencoded" }, "POST"), plain(200), "site", "production"), null);
 });
 
 test("errors: per path for people; bots' errors only as a count", () => {
   const nf = plain(404);
-  const h = hitFrom(req("https://a.openpolsia.com/old-page?q=1"), nf, "site", "production")!;
+  const h = hitFrom(req("https://a.openpolsia.app/old-page?q=1"), nf, "site", "production")!;
   assert.deepEqual([h.status, h.path, h.view], [404, "/old-page", undefined]);
   const { sql } = db();
   ensureAnalytics(sql);
@@ -201,13 +201,13 @@ test("scanner probes: never visitors, views, bot requests or errors visitors got
     assert.equal(probeRequest(p, 404), false, p);
   }
   // A scanner with a browser user agent: a probe, even when an SPA answers 200 HTML
-  const spa = hitFrom(req("https://a.openpolsia.com/.env"), html(200), "site", "production")!;
+  const spa = hitFrom(req("https://a.openpolsia.app/.env"), html(200), "site", "production")!;
   assert.deepEqual([spa.view, spa.path], [undefined, "/.env"]);
-  const php = hitFrom(req("https://a.openpolsia.com/xmlrpc.php", { "content-type": "text/xml" }, "POST"), plain(404), "site", "production")!;
+  const php = hitFrom(req("https://a.openpolsia.app/xmlrpc.php", { "content-type": "text/xml" }, "POST"), plain(404), "site", "production")!;
   assert.ok(php && !php.api && !php.form);
   // Any user agent, any method; AI crawlers and search engines are counted as such
-  assert.ok(hitFrom(req("https://a.openpolsia.com/wp-login.php", { "user-agent": "" }, "POST"), plain(404), "site", "production"));
-  assert.equal(hitFrom(req("https://a.openpolsia.com/.env", { "user-agent": "GPTBot/1.2" }), plain(404), "site", "production")!.agent, "ai");
+  assert.ok(hitFrom(req("https://a.openpolsia.app/wp-login.php", { "user-agent": "" }, "POST"), plain(404), "site", "production"));
+  assert.equal(hitFrom(req("https://a.openpolsia.app/.env", { "user-agent": "GPTBot/1.2" }), plain(404), "site", "production")!.agent, "ai");
 
   const { sql } = db();
   ensureAnalytics(sql);

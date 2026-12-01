@@ -41,6 +41,7 @@ import { readCapped } from "./net-guard";
 import { reserveDailyCap } from "./caps";
 import { sendPlatformEmail } from "./mail";
 import { activeOwnDomains, websiteAddress } from "./app-address";
+import { companyAddress } from "./hosts";
 
 export const STRIPE_API_HOST = "stripe.openpolsia.com";
 /** Every call and webhook endpoint uses this API version (the one of the
@@ -285,7 +286,7 @@ const tos = (c: { created_at?: string }) => ({ date: Math.floor((Date.parse(c.cr
 
 function testIdentity(c: { name: string; slug: string }) {
   return {
-    email: `${c.slug}@openpolsia.com`,
+    email: companyAddress(c.slug),
     name: String(c.name || c.slug).slice(0, 100),
     first: String(c.name || "Test").slice(0, 50),
     last: "OpenPolsia"

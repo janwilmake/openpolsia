@@ -94,7 +94,7 @@ const firstDiff = (a, b) => {
 
 // Browser scripts in one scope, like the dashboard page
 const client = new Function(
-  `var COMPANY_ID = 'c1', COMPANY_SLUG = 'acme', PROTOCOL = 'https', BASE_DOMAIN = 'openpolsia.com', APPS_STATE = null;
+  `var COMPANY_ID = 'c1', COMPANY_SLUG = 'acme', PROTOCOL = 'https', BASE_DOMAIN = 'openpolsia.app', APPS_STATE = null;
    var document = { getElementById: function() { return null; }, querySelector: function() { return null; }, querySelectorAll: function() { return []; }, addEventListener: function() {} };
    var localStorage = { getItem: function() { return null; }, setItem: function() {} };
    function refreshDashboard() {}
@@ -132,7 +132,7 @@ const pending = (o) => domain({
 });
 // What the dashboard card gets (domainSummary in domain-setup.ts)
 const toSummary = (d) => ({ app: d.app, env: d.env, hostname: d.hostname, live: d.live, badge: d.badge, problem: d.problem });
-const base = { companyId: "c1", cloudflare: false, slug: "acme", protocol: "https", baseDomain: "openpolsia.com", eligible: true, inactive: false, subscribed: true };
+const base = { companyId: "c1", cloudflare: false, slug: "acme", protocol: "https", baseDomain: "openpolsia.app", eligible: true, inactive: false, subscribed: true };
 const site = { days: 7, visitors: 12, views: 40, signups: 3, referrers: [{ host: "news.example", n: 5 }, { host: EVIL, n: 1 }] };
 
 const cases = {
@@ -324,7 +324,7 @@ check(
   "app card: Roll back, Logs, the preview and the domains only in the ⋯ menu",
   siteMenu.includes('<button type="button" class="app-menu-item" data-app="site" onclick="appRollback(this)">Roll back</button>') &&
     siteMenu.includes('<button type="button" class="app-menu-item" data-app="site" onclick="appLogsOpen(this)">Logs</button>') &&
-    siteMenu.includes('href="https://site--preview-tok12345--acme.openpolsia.com" target="_blank" rel="noopener" class="app-menu-item">Preview (newer)</a>') &&
+    siteMenu.includes('href="https://site--preview-tok12345--acme.openpolsia.app" target="_blank" rel="noopener" class="app-menu-item">Preview (newer)</a>') &&
     siteMenu.includes(`<a href="/dashboard/c1/domain?app=site" class="app-menu-item">Domains<span class="app-menu-meta">www.acme.example, preview.acme.example</span></a>`) &&
     (main.match(/appRollback\(this\)/g) || []).length === (siteMenu.match(/appRollback\(this\)/g) || []).length,
   siteMenu
@@ -368,7 +368,7 @@ check("app card: the problem is one short line", main.includes("app-domain-probl
 
 // Own domains (app-address.ts): a live one is the app's only address on the
 // card, a live preview domain its one preview address; pending ones change
-// nothing (the openpolsia.com address is still the one that works)
+// nothing (the openpolsia.app address is still the one that works)
 {
   const siteApp = app({ name: "site", main: true, production: version("p1"), preview: version("v1"), previewToken: "tok12345", previewAhead: true });
   const own = (live) => ({
@@ -383,7 +383,7 @@ check("app card: the problem is one short line", main.includes("app-domain-probl
   });
   const liveCard = m.appsColumnHTML(own(true));
   check("own domains live: parity", liveCard === client.renderAppsColumn(own(true)), firstDiff(liveCard, client.renderAppsColumn(own(true))));
-  check("own domain live: the openpolsia.com address isn't shown", !liveCard.includes("acme.openpolsia.com"), liveCard);
+  check("own domain live: the openpolsia.app address isn't shown", !liveCard.includes("acme.openpolsia.app"), liveCard);
   check("own domain live: it is the address (a link), no domain lines", liveCard.includes('<a href="https://mybusiness.example" target="_blank" rel="noopener" class="app-link app-address">mybusiness.example</a>') && !liveCard.includes("app-domains") && !liveCard.includes("Configure"));
   check(
     "one preview address: the preview domain, not the secret link",
@@ -394,8 +394,8 @@ check("app card: the problem is one short line", main.includes("app-domain-probl
   const pendingCard = m.appsColumnHTML(own(false));
   check("own domains pending: parity", pendingCard === client.renderAppsColumn(own(false)), firstDiff(pendingCard, client.renderAppsColumn(own(false))));
   check(
-    "own domains pending: the openpolsia.com address and the secret preview link stay",
-    pendingCard.includes(">acme.openpolsia.com</a>") && pendingCard.includes("site--preview-tok12345--acme.openpolsia.com") && !pendingCard.includes('href="https://mybusiness.example"') &&
+    "own domains pending: the openpolsia.app address and the secret preview link stay",
+    pendingCard.includes(">acme.openpolsia.app</a>") && pendingCard.includes("site--preview-tok12345--acme.openpolsia.app") && !pendingCard.includes('href="https://mybusiness.example"') &&
       (pendingCard.match(/>Configure</g) || []).length === 2,
     pendingCard
   );
@@ -538,8 +538,8 @@ check(
 );
 check("domain page without a preview: no preview section", !m.domainPageHTML({ company: { id: "c1", name: "A" }, app: "site", eligible: true, inactive: false, cloudflare: false, production: null, preview: null, showPreview: false }).includes('data-env="preview"'));
 const emails = [
-  { id: "e1", subject: EVIL, from_addr: "x@example.com", to_addr: "acme@openpolsia.com" },
-  { id: EVIL, subject: "Hi", from_addr: "acme@openpolsia.com", to_addr: EVIL }
+  { id: "e1", subject: EVIL, from_addr: "x@example.com", to_addr: "acme@openpolsia.app" },
+  { id: EVIL, subject: "Hi", from_addr: "acme@openpolsia.app", to_addr: EVIL }
 ];
 for (const [name, list] of Object.entries({ empty: [], some: emails })) {
   const s = m.emailBoxHTML(list, "c1");
@@ -1033,7 +1033,7 @@ const row = (id, type, content, extra) => ({ id, role: type === "user" ? "user" 
     row("c1", "tool_call", { tool: "deployApp", input: { name: "booking", goLive: true }, callId: "x1" }),
     row("c2", "tool_call", { tool: "testApp", input: { name: "booking", path: "/" }, callId: "x2" }),
     row("r2", "tool_result", { tool: "testApp", result: { status: 200 }, callId: "x2" }),
-    row("r1", "tool_result", { tool: "deployApp", result: { ok: true, url: "https://booking--acme.openpolsia.com" }, callId: "x1" }),
+    row("r1", "tool_result", { tool: "deployApp", result: { ok: true, url: "https://booking--acme.openpolsia.app" }, callId: "x1" }),
     row("a2", "message", "It's live.")
   ];
   const items = chat.chatItems(rows);
@@ -1048,7 +1048,7 @@ const row = (id, type, content, extra) => ({ id, role: type === "user" ? "user" 
   const html = items.filter((i) => i.kind === "tool").map((i) => chat.chatToolHTML(i, false)).join("");
   check(
     "chat items: one <details> per call, nothing separate for the result",
-    (html.match(/<details /g) || []).length === 2 && !/Called:|Result:/.test(html) && html.includes("chat-tool-done") && html.includes("Result</div>") && html.includes("booking--acme.openpolsia.com"),
+    (html.match(/<details /g) || []).length === 2 && !/Called:|Result:/.test(html) && html.includes("chat-tool-done") && html.includes("Result</div>") && html.includes("booking--acme.openpolsia.app"),
     html
   );
   check("chat items: a plain label", html.includes(">Publish and put live booking<") && html.includes(">Test booking<"), html);
@@ -1228,13 +1228,19 @@ const row = (id, type, content, extra) => ({ id, role: type === "user" ? "user" 
   check("app cards: no kind of app (static app, app with database)", !/static app|app with database/i.test(html) && !/<h3>[^<]*<span/.test(html), html.match(/<h3>[^]*?<\/h3>/g));
   check(
     "app cards: the website and each app by name, with address and status",
-    html.includes("<h3>Website</h3>") && html.includes("<h3>booking</h3>") && html.includes("<h3>calc</h3>") && html.includes("acme.openpolsia.com") && html.includes('aria-label="Live"') && html.includes(">Preview (newer)<")
+    html.includes("<h3>Website</h3>") && html.includes("<h3>booking</h3>") && html.includes("<h3>calc</h3>") && html.includes("acme.openpolsia.app") && html.includes('aria-label="Live"') && html.includes(">Preview (newer)<")
   );
 }
 {
   // The dashboard and the Tasks page use the items, no "Called:" / "Result:" lines
   const co = { id: "c1", user_id: "u1", name: "Acme </script>", slug: "acme", description: null, method: "describe", source_input: null, created_at: t, active: 1 };
   const dash = m.dashboardHTML("Jane", [co], co, { documents: [], tasks: [], chat: [], emails: [], logs: [], site, cards: [], repos: [], apps: [], signups: {}, customDomains: [], secrets: [], files: null, usage: null }, "openpolsia.com", { hasActiveSubscription: true, taskCredits: 50, tasksUsed: 0, subscribedCompanyCount: 1, nextSwitchAt: null });
+  // Company addresses are on openpolsia.app (hosts.ts), the dashboard stays on openpolsia.com
+  check(
+    "dashboard on openpolsia.com builds app addresses on openpolsia.app",
+    dash.includes("var BASE_DOMAIN = 'openpolsia.app';") && !dash.includes("BASE_DOMAIN = 'openpolsia.com'"),
+    dash.match(/var BASE_DOMAIN = [^;]*;/)?.[0]
+  );
   const tasksPage = m.tasksPageHTML(co);
   check("dashboard: Needs you when empty is one short line", dash.includes('<div class="section-item pane-empty">Nothing needs you right now.</div>') && !dash.includes("it shows up here"));
   for (const [label, html] of [["dashboard", dash], ["tasks page", tasksPage]]) {

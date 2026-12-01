@@ -15,10 +15,15 @@
 // A private repo answers exactly like a repo that doesn't exist (404), on
 // its page and to Git, unless the visitor is the signed-in owner.
 //
+// The repos host stays on openpolsia.com (hosts.ts): its pages are
+// OpenPolsia's own (repo content is shown as text, never run), and it
+// carries the owner's cookie, so it is kept away from openpolsia.app, where
+// company websites and apps run AI-written code (cross-site from here).
+//
 // Owner sign-in. The dashboard's session cookie (Better Auth) belongs to
 // openpolsia.com only (host-only, no Domain attribute), and it should stay
-// that way: company websites and apps, which run AI-written code, are
-// subdomains too. So the repos host has its own cookie, made by a handoff:
+// that way: the other repos hosts are subdomains too. So the repos host has
+// its own cookie, made by a handoff:
 // /_/login sends the founder to openpolsia.com/repos-login, which checks the
 // dashboard session and that this user owns the company, and redirects back
 // to /_/auth with a token signed with BETTER_AUTH_SECRET (HMAC, its own
@@ -45,6 +50,8 @@
 import type { Env } from "./types";
 import type { createAuth } from "./auth";
 import { faviconResponse } from "./brand";
+import { LOCAL_SITES_DOMAIN, PLATFORM_DOMAIN } from "./hosts";
+import { isValidSlug } from "./slugs";
 import { reserveDailyCap, reserveDailyLimit } from "./caps";
 import { reposListPageHTML, repoTreePageHTML, repoBlobPageHTML, repoCommitsPageHTML, reposMessagePageHTML, type ReposPageCtx } from "./pages/repos-host";
 import { encodePath, isRasterImage } from "./pages/repo-markdown";
@@ -60,19 +67,26 @@ export interface ReposHost {
   local: boolean;
 }
 
-/** <slug>-repos.openpolsia.com. Company slugs are [a-z0-9_] (no "-") and
- *  app hosts always have "--", so this never matches a company subdomain or
- *  an app host, and they never match this. <slug>-repos.localhost.localhost
- *  only with `local` (wrangler dev: LOCAL_DEV, see wrangler.json). */
+/** <slug>-repos.openpolsia.com (PLATFORM_DOMAIN, not the sites domain):
+ *  the last "-repos" is cut off and the rest must be a valid slug (slugs.ts;
+ *  a slug may have single hyphens, so "my-shop-repos" is "my-shop"'s). On
+ *  openpolsia.com no company host exists, so nothing else can match. In
+ *  wrangler dev, where sites are on localhost.localhost too, this is
+ *  checked first: a company whose slug ends in "-repos" has no local site.
+ *  <slug>-repos.localhost.localhost only with `local` (wrangler dev:
+ *  LOCAL_DEV, see wrangler.json). */
 export function parseReposHost(hostname: string, local = false): ReposHost | null {
-  const m = String(hostname || "").toLowerCase().match(/^([a-z0-9_]+)-repos\.(openpolsia\.com|localhost\.localhost)$/);
-  if (!m || (m[2] !== "openpolsia.com" && !local)) return null;
-  return { slug: m[1], local: m[2] !== "openpolsia.com" };
+  const h = String(hostname || "").toLowerCase();
+  for (const [domain, isLocal] of [[PLATFORM_DOMAIN, false], [LOCAL_SITES_DOMAIN, true]] as const) {
+    const m = h.endsWith("-repos." + domain) ? h.slice(0, -("-repos." + domain).length) : null;
+    if (m && isValidSlug(m)) return isLocal && !local ? null : { slug: m, local: isLocal };
+  }
+  return null;
 }
 
 /** The repos host's origin, from the scheme and base domain the dashboard
  *  uses (https + openpolsia.com, or http + localhost.localhost:8787). */
-export function reposOrigin(slug: string, protocol = "https", baseDomain = "openpolsia.com"): string {
+export function reposOrigin(slug: string, protocol = "https", baseDomain = PLATFORM_DOMAIN): string {
   return `${protocol}://${slug}-repos.${baseDomain}`;
 }
 
@@ -304,7 +318,7 @@ export async function handleReposLogin(request: Request, env: Env, url: URL, aut
     return Response.redirect(url.origin, 302);
   }
   const slug = String(url.searchParams.get("slug") || "");
-  const company = /^[a-z0-9_]{1,64}$/.test(slug)
+  const company = isValidSlug(slug)
     ? await env.DB.prepare(`SELECT id, slug FROM "company" WHERE slug = ? AND user_id = ?`).bind(slug, session.user.id).first<{ id: string; slug: string }>()
     : null;
   if (!company) return html(404, reposMessagePageHTML("Not found", "None of your companies has this address."));

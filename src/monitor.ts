@@ -68,7 +68,7 @@ ${row("Cache hit rate", pct(d1.cache_read / d1.input_total), pct(d7.cache_read /
 ${row("Sign-ups", String(d1.signups), String(d7.signups))}
 </table>
 <p style="color:#111"><strong>Subscriptions now:</strong> ${subs ? `${subs.paying} paying (${usd(subs.mrr)} MRR), ${subs.trialing} on trial, ${subs.pastDue + subs.unpaid} payment failed. Renewing in 7 days: ${subs.renewNext7Days}; trials ending in 3 days: ${subs.trialsEndNext3Days}.` : "Stripe could not be reached."}</p>
-${mail ? `<p style="color:${mailFull ? "#b00020" : "#111"}"><strong>Email domains at Resend:</strong> ${mail.atResend} (${mail.verified} verified).${mailFull ? " Close to the plan's domain limit (Pro: 10, openpolsia.com included): upgrade Resend or add the domains add-on." : ""}</p>` : ""}
+${mail ? `<p style="color:${mailFull ? "#b00020" : "#111"}"><strong>Email domains at Resend:</strong> ${mail.atResend} (${mail.verified} verified).${mailFull ? " Close to the plan's domain limit (Pro: 10, openpolsia.com and openpolsia.app included): upgrade Resend or add the domains add-on." : ""}</p>` : ""}
 <p style="color:#555">Active subscriptions in the app (incl. trials): ${active?.n ?? 0}. Details: <a href="https://openpolsia.com/admin/metrics">openpolsia.com/admin/metrics</a></p>
 </div>`;
   const subject = `${failing || mailFull ? "⚠️ " : ""}OpenPolsia: ${subs ? `${usd(subs.mrr)} MRR, ` : ""}${usd(d1.revenue)} revenue, ${usd(d1.ai_cost + d1.parallel_cost)} cost in 24 h`;

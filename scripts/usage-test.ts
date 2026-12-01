@@ -332,7 +332,7 @@ await test("CPU: an app waiting on I/O is charged at most CPU_CHARGE_MAX_MS per 
     c.write("apps/slow/index.js", "export default { async fetch() { await new Promise((r) => setTimeout(r, 200)); return new Response('done') } }");
     c.write("apps/slow/scripts/fix.sql", "SELECT 1;");
     assert.ok(!(await c.apps.deploy({ name: "slow", goLive: true }, "acme")).error);
-    const res = await c.apps.serve("slow", "production", new Request("https://slow--acme.openpolsia.com/"));
+    const res = await c.apps.serve("slow", "production", new Request("https://slow--acme.openpolsia.app/"));
     assert.equal(await res.response.text(), "done");
     const month = new Date().toISOString().slice(0, 7);
     const cpu = c.apps.usage.rows(month).find((r) => r.app === "slow" && r.metric === "cpu_ms")!.amount;

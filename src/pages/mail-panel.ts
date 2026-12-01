@@ -75,11 +75,11 @@ function steps(v: MailDomainView): string {
 
 function receivingLine(v: MailDomainView, slug: string): string {
   if (!v.receivingPlanned) {
-    return `<div class="dp-line dp-muted">${e(v.domain)} already has email, so your inbox stays as it is. Replies to the AI still reach it (through ${e(slug)}@openpolsia.com).</div>`;
+    return `<div class="dp-line dp-muted">${e(v.domain)} already has email, so your inbox stays as it is. Replies to the AI still reach it (through ${e(slug)}@openpolsia.app).</div>`;
   }
   if (v.receiving) return `<div class="dp-line"><span class="dp-ok">Replies come straight to the AI ✓</span></div>`;
   return v.status === "verified"
-    ? `<div class="dp-line dp-muted">Receiving is still being checked. Until then, replies reach the AI through ${e(slug)}@openpolsia.com.</div>`
+    ? `<div class="dp-line dp-muted">Receiving is still being checked. Until then, replies reach the AI through ${e(slug)}@openpolsia.app.</div>`
     : "";
 }
 
@@ -109,13 +109,13 @@ function panelBody(i: MailPanelInput): string {
       + `<span style="align-self:center">@</span>`
       + `<input class="dp-input" data-mp-domain type="text" inputmode="url" placeholder="mybusiness.com" value="${e(i.suggest || "")}" maxlength="253" autocomplete="off" autocapitalize="off" spellcheck="false" aria-label="Your domain">`
       + `<button type="button" class="dp-btn" data-mp="create">Set up</button></div>`
-      + `<div class="dp-muted" style="margin-top:4px">The AI then emails from this address instead of ${e(i.slug)}@openpolsia.com.</div>${err}`;
+      + `<div class="dp-muted" style="margin-top:4px">The AI then emails from this address instead of ${e(i.slug)}@openpolsia.app.</div>${err}`;
   }
 
   if (v.status === "failed") {
     return html
       + `<div class="dp-head"><span class="dp-host">${e(v.address)}</span><span class="dp-pill dp-pill-action">Needs action</span></div>`
-      + `<div class="dp-line">We couldn't find the records within 72 hours, so we stopped. The AI emails from ${e(i.slug)}@openpolsia.com.</div>`
+      + `<div class="dp-line">We couldn't find the records within 72 hours, so we stopped. The AI emails from ${e(i.slug)}@openpolsia.app.</div>`
       + `<div class="dp-foot"><button type="button" class="dp-link" data-mp="retry" data-mp-domain-value="${e(v.domain)}" data-mp-local-value="${e(v.localPart)}">Try again</button>${remove}</div>${err}`;
   }
 
@@ -193,7 +193,7 @@ export const MAIL_PANEL_SCRIPT = `
     if (a === 'check') return send('POST', '/check');
     if (a === 'local') return send('POST', '/local-part', { localPart: val('[data-mp-local]') });
     if (a === 'remove') {
-      if (!confirm('Stop emailing from your own domain? The AI goes back to ' + (el.getAttribute('data-slug') || '') + '@openpolsia.com. DNS records you added stay until you remove them.')) return;
+      if (!confirm('Stop emailing from your own domain? The AI goes back to ' + (el.getAttribute('data-slug') || '') + '@openpolsia.app. DNS records you added stay until you remove them.')) return;
       return send('DELETE', '');
     }
   });
