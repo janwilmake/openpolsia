@@ -125,6 +125,35 @@ The loop OpenPolsia itself is built with (a builder opens a PR, an independent r
 New: pushes, branch previews, the check runner, PR cards with the reviewer, merge-to-live, issues, the GitHub sync. Effort: steps 1 to 5 about a week, issues a few days, the GitHub sync a separate medium step.
 
 
+## Multiplayer: the whole company in OpenPolsia
+
+A company is rarely one person. Founders, co-founders, freelancers, customers and AI agents work in one place, with all team communication inside OpenPolsia, so the AI can take part in everything it is invited to. Research, design and sources: [research/multiplayer-and-team.md](research/multiplayer-and-team.md).
+
+Principles: one product (you can start alone; multiplayer is there from day one); every action is attributed to a person or an agent and logged; approvals go to whoever holds the permission (money: owners and admins only); agents never get more rights than whoever created them, and an owner approves each new agent; the AI reads only where it is invited (never DMs between people); it never scores or ranks people (keeps us out of the AI Act's high-risk category).
+
+| # | Step | Effort | Impact |
+|---|---|---|---|
+| 1 | **Members, roles, invitations** (Better Auth organization plugin; one permission check replacing the ~20 owner checks; ownership transfer) | M | 5 |
+| 2 | **Attribution and audit** (authors on chat, assignees on tasks, who may decide each card, an Activity log; prompts say who is talking) | S–M | 5 |
+| 3 | **Approval permissions** (money cards for owners and admins with limits; email from any member, with that member's rights; untrusted text lowers a run's rights) | S | 4 |
+| 4 | **Team chat** (Slack-like channels, threads, DMs on Durable Objects with WebSockets; the AI as a member; cards in chat; search; files; email digest) | M | 5 |
+| 5 | **Guests and freelancers** (a scoped role) and invitations proposed by agents as cards | S | 4 |
+| 6 | **Agent identities** (service accounts with a scope within their creator's, approved by an owner card, company keys, revocation) | M | 4 |
+| 7 | **Email per person and shared inboxes** (`name@` and `support@` on the company domain, assignees, a reply lock) | M | 4 |
+| 8 | **Calendars** (per person and company, subscribable feeds, invites from the company domain, busy times from a secret calendar link) = the booking item | M | 4 |
+| 9 | **Meetings** (Cloudflare RealtimeKit video, recording only when everyone agrees, transcript → summary, decisions, tasks, issues, cards) | M | 4 |
+| 10 | **MCP for outside agents** (Claude and others connect to a company with the user's rights, read or work) | M | 4 |
+| 11 | Push notifications and the phone home-screen app | S | 3 |
+| 12 | Outside Zoom, Meet and Teams meetings through Recall.ai | S | 3 |
+| 13 | Shared channels with customers (magic link, treated as untrusted) | S–M | 3 |
+| 14 | Privacy kit (DPIA, works-council template, "What the AI sees", retention, export) | S | 3 (5 for EU B2B) |
+| 15 | Slack app (the agent inside Slack, cards with buttons) | M | 2–3 |
+| 16 | Google and Microsoft calendar sign-in | M + verification | 3 |
+| 17 | IMAP mailboxes for phone mail apps | L | 2–3 |
+| 18 | Single sign-on (SAML, OIDC) | S–M | 1–2 now |
+
+**Multiplayer v1** = steps 1–3 (about 2 weeks), then team chat (about 2 weeks). Open decisions: free seats up to N per paid company, then a price per seat (billing stays with the owner); a "Needs you" inbox per person; customers always outside the company.
+
 ## Connections to the real world
 
 OpenPolsia is one account for everything: it holds the accounts with outside services and gives each company and its agents limited access, so nobody has to sign up, verify or paste keys. Human steps aren't skipped. OpenPolsia does each one once, for everyone, and stands behind what the agents do. Where a service allows it, each company gets its own identity under our account (its own Stripe account, email domain, Cloudflare hostname, phone sub-account), so one bad company can't get everyone banned.
