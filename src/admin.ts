@@ -14,7 +14,7 @@ import {
 } from "@simplewebauthn/server";
 import { adminEmails, escapeHtml, noStoreJson as json, type Env } from "./types";
 import { b64url, fromB64url, sha256Hex } from "./encode";
-import type { Auth } from "./auth";
+import { googleSignInRedirect, type Auth } from "./auth";
 import { adminMetricsResponse, taskOutcomes } from "./pages/admin-metrics";
 import { reconcileUsage, reconcileReport } from "./usage-reconcile";
 import { sendDailyReport } from "./monitor";
@@ -238,8 +238,8 @@ export async function handleAdmin(request: Request, env: Env, auth: Auth, url: U
     const g = await googleAdmin(request, env, auth);
     if (!g) {
       if (path === "/admin/access" && method === "GET") {
-        const res = await auth.api.signInSocial({ body: { provider: "google", callbackURL: url.pathname + url.search } });
-        if ((res as any).url) return Response.redirect((res as any).url, 302);
+        const res = await googleSignInRedirect(auth, request, url.pathname + url.search);
+        if (res) return res;
       }
       return notFound();
     }

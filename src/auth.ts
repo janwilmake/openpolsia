@@ -48,3 +48,20 @@ export function createAuth(env: Env) {
 }
 
 export type Auth = ReturnType<typeof createAuth>;
+
+/** A redirect to Google's sign-in that comes back to `callbackURL`, for pages
+ *  that start the sign-in on the server. Better Auth checks the OAuth state
+ *  against a cookie it sets here, so that cookie must go out with the
+ *  redirect; without it the callback fails with state_mismatch. Null when no
+ *  sign-in URL came back. */
+export async function googleSignInRedirect(auth: Auth, request: Request, callbackURL: string): Promise<Response | null> {
+  const { headers, response } = await auth.api.signInSocial({
+    body: { provider: "google", callbackURL },
+    headers: request.headers,
+    returnHeaders: true
+  });
+  if (!response?.url) return null;
+  const res = new Response(null, { status: 302, headers: { Location: response.url, "Cache-Control": "no-store" } });
+  for (const cookie of headers.getSetCookie()) res.headers.append("Set-Cookie", cookie);
+  return res;
+}
