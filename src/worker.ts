@@ -1,4 +1,4 @@
-import { createAuth } from "./auth";
+import { createAuth, googleSignInRedirect } from "./auth";
 import { getPlan, isInactive, activateCompany, syncActiveCompanies, setPreferredActivation, nextSwitchAt, NEW_COMPANY_ACTIVE_SQL } from "./plan";
 import { TASK_CREDITS, type Env, type Company } from "./types";
 import { dashboardHTML } from "./pages/dashboard";
@@ -722,11 +722,7 @@ export default {
       const session = await auth.api.getSession({ headers: request.headers });
 
       if (!session) {
-        const signInRes = await auth.api.signInSocial({
-          body: { provider: "google", callbackURL: url.pathname }
-        });
-        if (signInRes.url) return Response.redirect(signInRes.url, 302);
-        return Response.redirect(url.origin, 302);
+        return (await googleSignInRedirect(auth, request, url.pathname)) || Response.redirect(url.origin, 302);
       }
 
       const { results: companies } = await env.DB.prepare(

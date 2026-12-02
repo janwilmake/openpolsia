@@ -49,7 +49,7 @@
 
 import type { Env } from "./types";
 import { b64url, fromB64url, sha256 } from "./encode";
-import type { createAuth } from "./auth";
+import { googleSignInRedirect, type createAuth } from "./auth";
 import { faviconResponse } from "./brand";
 import { LOCAL_SITES_DOMAIN, PLATFORM_DOMAIN } from "./hosts";
 import { isValidSlug } from "./slugs";
@@ -311,9 +311,7 @@ export async function handleReposLogin(request: Request, env: Env, url: URL, aut
   if (request.method !== "GET") return new Response("Method not allowed", { status: 405 });
   const session = await auth.api.getSession({ headers: request.headers });
   if (!session) {
-    const res = await auth.api.signInSocial({ body: { provider: "google", callbackURL: url.pathname + url.search } });
-    if ((res as any).url) return Response.redirect((res as any).url, 302);
-    return Response.redirect(url.origin, 302);
+    return (await googleSignInRedirect(auth, request, url.pathname + url.search)) || Response.redirect(url.origin, 302);
   }
   const slug = String(url.searchParams.get("slug") || "");
   const company = isValidSlug(slug)
