@@ -217,16 +217,19 @@ await test("openpolsia.app itself goes to openpolsia.com; deeper names are nothi
   }
 });
 
-await test("the platform hosts still work: openpolsia.com, www, stripe.openpolsia.com", async () => {
+await test("the platform hosts still work: openpolsia.com, www (301 to it), stripe.openpolsia.com", async () => {
   const d = fakeDb([{ id: "c1", slug: "acme" }]);
   const env = envWith(d);
-  for (const host of ["openpolsia.com", "www.openpolsia.com"]) {
-    let r = await get(env, `https://${host}/pricing`);
-    assert.equal(r.status, 200, host);
-    assert.match(await r.text(), /openpolsia\.app/, "the pricing page names the new address");
-    r = await get(env, `https://${host}/favicon.svg`);
-    assert.equal(r.status, 200, host);
-  }
+  let r = await get(env, "https://openpolsia.com/pricing");
+  assert.equal(r.status, 200);
+  assert.match(await r.text(), /openpolsia\.app/, "the pricing page names the new address");
+  r = await get(env, "https://openpolsia.com/favicon.svg");
+  assert.equal(r.status, 200);
+  // www goes on to openpolsia.com, path and query kept, so sign-in cookies
+  // land on the host Google sends people back to
+  r = await get(env, "https://www.openpolsia.com/dashboard?x=1");
+  assert.equal(r.status, 301);
+  assert.equal(r.headers.get("location"), "https://openpolsia.com/dashboard?x=1");
   // OpenPolsia's Stripe API: refused from the internet, by its own handler (not the 404 above)
   const s = await get(env, "https://stripe.openpolsia.com/v1/products");
   assert.notEqual(await s.clone().text(), "Not found");

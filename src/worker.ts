@@ -245,17 +245,21 @@ export default {
     const reposHost = parseReposHost(hostname, env.LOCAL_DEV === "1");
     if (reposHost) return handleReposHost(request, env, reposHost);
 
+    // --- www.openpolsia.com: on to openpolsia.com (path and query kept), so
+    // sign-in cookies are set on the host Google sends people back to ---
+    if (hostname === "www." + PLATFORM_DOMAIN) return Response.redirect(`https://${PLATFORM_DOMAIN}${url.pathname}${url.search}`, 301);
+
     // --- openpolsia.app itself (and www): nothing of a company's, so on to
     // OpenPolsia (path and query kept; a fixed host, no open redirect) ---
     if (isSitesApex(hostname)) return Response.redirect(`https://${PLATFORM_DOMAIN}${url.pathname}${url.search}`, 301);
 
     // --- Company hosts on openpolsia.com (<slug>.openpolsia.com,
     // <app>--<slug>...): moved to openpolsia.app without a redirect or a
-    // second address (hosts.ts). Only openpolsia.com and www are OpenPolsia's
+    // second address (hosts.ts). Only openpolsia.com has OpenPolsia's
     // pages; stripe. and the repos hosts were answered above, and
     // fallback.openpolsia.com only carries founders' own domains (their
     // hostnames arrive, not this one) ---
-    if (onPlatformDomain(hostname) && hostname !== PLATFORM_DOMAIN && hostname !== "www." + PLATFORM_DOMAIN) {
+    if (onPlatformDomain(hostname) && hostname !== PLATFORM_DOMAIN) {
       return new Response("Not found", { status: 404, headers: { "Content-Type": "text/plain; charset=utf-8", "Cache-Control": "public, max-age=300" } });
     }
 
