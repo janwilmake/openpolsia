@@ -237,7 +237,7 @@
           <li>Run app scripts (preview first) and crons</li>
           <li>Create repos, commit, restore</li>
           <li>Delete into the trash, restore from it</li>
-          <li>Stripe test events, cards and tasks</li>
+          <li>Stripe test events, cards for you</li>
         </ul>
       </div>
     </div>
@@ -255,7 +255,7 @@
     <h3>Deploy a folder</h3>
     <p class="sans">Ask your agent: "deploy ./dist as the app blog". It does:</p>
     <ol>
-      <li><code>uploadLink</code> for <code>apps/blog/</code>: a one-time URL, 15 minutes, up to 50 MB</li>
+      <li><code>uploadLink</code> for <code>apps/blog/</code>: a one-time URL, 15 minutes, up to 25 MB</li>
       <li>Sends the folder from its shell:
         <div class="cmd"><code>tar czf - -C ./dist . | curl -sS -T - '&lt;url&gt;'</code><button type="button" class="copy">Copy</button></div>
         One file: <code>curl -sS -T hero.jpg '&lt;url&gt;?path=images/hero.jpg'</code>
