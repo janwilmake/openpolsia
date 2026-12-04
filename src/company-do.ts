@@ -68,6 +68,7 @@ import { refreshRoutineTexts } from "./routine-texts";
 import { websiteAddress } from "./app-address";
 import { filesSummary, cleanupFiles, cleanupPrefix } from "./files";
 import { stripeCardActions, askApproval } from "./stripe-tools";
+import { mcpContext, mcpRunTool, mcpToolList, type McpCaller, type McpCallAnswer, type McpDeps, type McpToolDef } from "./mcp-tools";
 
 const FILES_CACHE_MS = 30_000;
 
@@ -300,6 +301,48 @@ export class CompanyDO extends DurableObject<Env> {
     if (!this.hasApps()) return;
     await this.ensureInit();
     this.apps.noteObjectSize(String(app), this.envOf(env), String(cls), String(name), Number(bytes));
+  }
+
+  // --- MCP (RPC from mcp.ts): an outside agent's tools, after the worker
+  // checked its token, grant and that the user still owns the company ---
+
+  private async mcpDeps(): Promise<McpDeps> {
+    await this.ensureInit();
+    // Counted visits first, as before the dashboard reads numbers
+    if (this.analyticsBuffer.size) this.flushAnalytics();
+    const storage = this.ctx.storage;
+    const companyId = ((await storage.get("companyId")) as string) || this.ctx.id.toString();
+    const [slug, paid, mailFrom] = await Promise.all([
+      this.storedSlug(),
+      this.apps.tier().then((t) => t === "paid"),
+      ownDomainAddress(this.env.DB, companyId).catch(() => null),
+      this.apps.ownDomains().catch(() => ({}))
+    ]);
+    return {
+      sql: storage.sql,
+      db: this.env.DB,
+      env: this.env,
+      apps: this.apps,
+      artifacts: this.env.ARTIFACTS,
+      companyId,
+      companySlug: slug || "unknown",
+      companyName: ((await storage.get("companyName")) as string) || "Unknown Company",
+      userEmail: ((await storage.get("userEmail")) as string) || undefined,
+      userName: ((await storage.get("userName")) as string) || undefined,
+      mailFrom: mailFrom || undefined,
+      paid,
+      onDataChange: (type) => this.onTaskData(type)
+    };
+  }
+
+  /** tools/list for an MCP grant (mcp-tools.ts). */
+  async mcpTools(caller: McpCaller): Promise<McpToolDef[]> {
+    return mcpToolList(mcpContext(await this.mcpDeps(), caller));
+  }
+
+  /** tools/call for an MCP grant: one of the scope's tools, or unknownTool. */
+  async mcpCall(caller: McpCaller, name: string, args: unknown): Promise<McpCallAnswer> {
+    return mcpRunTool(mcpContext(await this.mcpDeps(), caller), String(name), args);
   }
 
   private analyticsReady = false;

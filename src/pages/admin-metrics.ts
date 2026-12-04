@@ -6,6 +6,7 @@ import { mailDomainCount, MAIL_DOMAIN_WARN_AT } from "../mail-domain";
 import { reconcileReport, RECONCILE } from "../usage-reconcile";
 import { USAGE_METRICS, usageCost, type UsageMetric } from "../usage";
 import { connectWebhookHealth, feeReturnProblems, moneyText, type WebhookHealth, type FeeReturnProblem } from "../stripe-connect";
+import { mcpMetrics } from "../mcp";
 
 // Customers' numbers leave out eval companies and eval users (evals.ts);
 // AI runs started from the admin API (admin_chat, admin_task, admin_parallel_*,
@@ -139,6 +140,20 @@ ${failing ? `<h2>Not told 2 or more runs in a row</h2>
 ${unmapped}${storage ? `<p class="note">Stored in all apps' Durable Objects on ${esc(storage.day)}: ${(storage.bytes / 1e9).toFixed(3)} GB (Cloudflare has no size per object, so storage isn't compared per company).</p>` : ""}`;
 }
 
+/** Outside agents over MCP (mcp.ts): tools/call per day and tool, and
+ *  grants made and revoked per day (last 30 days). */
+function mcpSection(m: Awaited<ReturnType<typeof mcpMetrics>> | null): string {
+  const head = `<h2>MCP (last 30 days)</h2>`;
+  if (!m) return head + '<p class="note">Not available (migration 0038 not applied, or the query failed).</p>';
+  const calls = m.calls
+    .map((r) => `<tr><td>${esc(r.day)}</td><td>${esc(r.tool)}</td><td>${r.calls}</td><td>${r.errors}</td></tr>`)
+    .join("");
+  const grants = m.grants.map((g) => `<tr><td>${esc(g.day)}</td><td>${g.made}</td><td>${g.revoked}</td></tr>`).join("");
+  return `${head}
+<div class="box"><table><thead><tr><th>Day</th><th>Tool</th><th>Calls</th><th>Errors</th></tr></thead><tbody>${calls || '<tr><td colspan="4">No calls yet</td></tr>'}</tbody></table></div>
+<div class="box"><table><thead><tr><th>Day</th><th>Grants made</th><th>Revoked</th></tr></thead><tbody>${grants || '<tr><td colspan="3">None yet</td></tr>'}</tbody></table></div>`;
+}
+
 export async function adminMetricsResponse(env: Env): Promise<Response> {
   const db = env.DB;
   const [weeks, totals, byGroup, topUsers, since] = await Promise.all([
@@ -229,7 +244,12 @@ export async function adminMetricsResponse(env: Env): Promise<Response> {
     return null;
   });
   const reconcileHtml = reconcileSection(reconcile, env.RECONCILE_OK === "true", env.RECONCILE_ENFORCE === "true");
-  const pc = (a: number, b: number) => (b ? Math.round((100 * a) / b) + "%" : "–");
+  const mcp = await mcpMetrics(db).catch((e) => {
+    console.error("mcp metrics failed", String(e).slice(0, 200));
+    return null;
+  });
+  const mcpHtml = mcpSection(mcp);
+  const pc =(a: number, b: number) => (b ? Math.round((100 * a) / b) + "%" : "–");
   const funnelRows = (funnel.results ?? [])
     .map(
       (f: any) =>
@@ -306,6 +326,7 @@ ${mail ? `<div class="kpi"${mail.atResend >= MAIL_DOMAIN_WARN_AT ? ' style="bord
 <p class="note">Final outcome of each task run: setup steps one by one, then all other tasks together. Runs the AI provider turned away and that succeeded on a later retry count once, as completed. Also at /admin/api/task-outcomes.</p>
 <div class="box"><table><thead><tr><th>Task</th><th>Runs</th><th>Completed</th><th>Failed</th><th>Failure %</th></tr></thead><tbody>${outcomeRows || `<tr><td colspan="5">${outcomes ? "No task runs yet" : "Not available right now"}</td></tr>`}</tbody></table></div>
 ${reconcileHtml}
+${mcpHtml}
 <h2>Funnel by sign-up month</h2>
 <p class="note">Clicked trial = opened Stripe checkout. Started trial = completed checkout (card added). Paid = a recorded payment; that only exists since tracking started on 29 Nov 2026, earlier payers aren't linked to users. Active now includes trials.</p>
 <div class="box"><table><thead><tr><th>Month</th><th>Sign-ups</th><th>Made a company</th><th>Clicked trial</th><th>Started trial</th><th>Paid</th><th>Active now</th></tr></thead><tbody>${funnelRows || '<tr><td colspan="7">No data</td></tr>'}</tbody></table></div>

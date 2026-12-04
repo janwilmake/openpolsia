@@ -11,6 +11,7 @@ import { secretsHTML, SECRETS_CSS, SECRETS_SCRIPT } from "./secrets-card";
 import { paymentsHTML, PAYMENTS_CSS, PAYMENTS_SCRIPT } from "./payments-panel";
 import { usageHTML, USAGE_CSS, USAGE_SCRIPT } from "./usage-panel";
 import { trashBoxHTML, TRASH_CSS, TRASH_SCRIPT } from "./trash-box";
+import { agentsHTML, AGENTS_CSS, AGENTS_SCRIPT } from "./agents-panel";
 
 const NEEDS_YOU_EMPTY = `<div class="section needs-you needs-you-empty"><h3>Needs you</h3><div class="section-item pane-empty">Nothing needs you right now.</div></div>`;
 
@@ -175,6 +176,7 @@ export function dashboardHTML(
       </div>
       <div class="mid-box" id="cards-box">${appsColumnHTML(appsInput!)}</div>
       <div class="mid-box" id="secrets-box">${secretsHTML(companyData.secrets)}</div>
+      <div class="mid-box" id="agents-box">${agentsHTML(companyData.mcpGrants)}</div>
     </section>`
       : `<p class="empty">No companies yet. <a href="/new">Create your first company</a></p>`;
 
@@ -460,7 +462,7 @@ export function dashboardHTML(
       #email-box { order: 4; padding-bottom: 88px; }
       .side { order: 2; border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); margin-bottom: 16px; }
       #cards-box { order: 3; padding-bottom: 0; }
-      #business-box, #secrets-box { order: 3; }
+      #business-box, #secrets-box, #agents-box { order: 3; }
       #trash-box { order: 4; }
       .mid-box { padding: 0 16px; }
       .tabs { position: static; padding: 8px 16px 0; }
@@ -661,6 +663,7 @@ ${CHAT_ITEMS_CSS}
 ${NEEDS_YOU_CSS}
 ${REPOS_CSS}
 ${SECRETS_CSS}
+${AGENTS_CSS}
 ${TRASH_CSS}
 ${PAYMENTS_CSS}
 ${USAGE_CSS}
@@ -1274,6 +1277,8 @@ ${REPOS_SCRIPT}
 ${TRASH_SCRIPT}
     // --- Secrets (API keys for the AI's bash) ---
 ${SECRETS_SCRIPT}
+    // --- Connected agents (agents-panel.ts) ---
+${AGENTS_SCRIPT}
     // --- Payments (payments-panel.ts) ---
 ${PAYMENTS_SCRIPT}
     // --- Usage this month (usage-panel.ts) ---
@@ -1300,6 +1305,11 @@ ${SIDE_PANEL_SCRIPT}
           document.getElementById('email-box').innerHTML = renderEmailBox(data.emails, COMPANY_ID);
           var trashBox = document.getElementById('trash-box');
           if (trashBox) trashBox.innerHTML = renderTrashBox(data.trash);
+          var agentsBox = document.getElementById('agents-box');
+          if (agentsBox && data.mcpGrants !== undefined) {
+            agentsBox.innerHTML = renderAgents(data.mcpGrants);
+            paintLocalTimes(agentsBox);
+          }
           restoreCardState(cardState);
 
           if (APPS_STATE && cards) {
@@ -1364,6 +1374,7 @@ ${SIDE_PANEL_SCRIPT}
     paintLocalTimes(document.getElementById('activate-modal'));
     paintLocalTimes(document.getElementById('cards-box'));
     paintLocalTimes(document.getElementById('business-box'));
+    paintLocalTimes(document.getElementById('agents-box'));
     mountAnalyticsPanels(document.getElementById('cards-box'));
     appsPollDomains();
     appsCfNotice();
