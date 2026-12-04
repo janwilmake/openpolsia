@@ -745,7 +745,7 @@ await test("a code or a refresh token presented by another client is refused", a
   ip = "203.0.113.1";
 });
 
-await test("consent page: the app's own name is escaped and marked unchecked; a website redirect is warned about; claude.ai is a known app", async () => {
+await test("consent page: the app's own name is escaped and marked unchecked; a website redirect is warned about; only claude.ai's exact callback is a known app", async () => {
   ip = "192.0.2.63";
   const back = "https://agent-callback.example.org/cb";
   const id = (await register('<img src=x onerror=alert(1)>Claude "Official"', [back])).client_id;
@@ -761,6 +761,11 @@ await test("consent page: the app's own name is escaped and marked unchecked; a 
   const known = await (await call(String(await authUrlFor(claude, claudeBack)), { headers: { cookie: founder } })).text();
   assert.match(known, /Known app \(Claude\)/);
   assert.doesNotMatch(known, /class="box"/);
+  const otherPage = "https://claude.ai/some/page";
+  const lookalike = (await register("Claude", [otherPage])).client_id;
+  const notKnown = await (await call(String(await authUrlFor(lookalike, otherPage)), { headers: { cookie: founder } })).text();
+  assert.doesNotMatch(notKnown, /Known app/, "only Claude's exact callback is a known app");
+  assert.match(notKnown, /class="box"/);
   ip = "203.0.113.1";
 });
 

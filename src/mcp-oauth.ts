@@ -127,9 +127,10 @@ export interface Client {
   fetched_at?: string | null;
 }
 
-/** Redirect hosts of apps shown as known on the consent page: whatever a
- *  client calls itself, the founder lands back there. */
-const KNOWN_REDIRECT_HOSTS = ["claude.ai", "claude.com"];
+/** Exact redirect URIs of apps shown as known on the consent page (Claude's
+ *  own OAuth callback). Only the exact address counts: any other page on
+ *  these hosts could pass the code on. */
+const KNOWN_REDIRECT_URIS = new Set(["https://claude.ai/api/mcp/auth_callback", "https://claude.com/api/mcp/auth_callback"]);
 
 const isLoopback = (host: string) => host === "localhost" || host === "127.0.0.1" || host === "[::1]";
 const BAD_SCHEMES = new Set(["javascript", "data", "file", "vbscript", "blob", "about", "ws", "wss", "ftp", "mailto"]);
@@ -632,7 +633,7 @@ async function consentPage(env: Env, userId: string, r: AuthRequest, error?: str
     clientName: r.client.client_name,
     redirectHost: redirectHostOf(r.redirect_uri),
     verifiedHost: r.client.kind === "cimd" ? new URL(r.client.client_id).host : undefined,
-    known: web && KNOWN_REDIRECT_HOSTS.includes(back.hostname),
+    known: web && KNOWN_REDIRECT_URIS.has(back.origin + back.pathname) && !back.search,
     webRedirect: web,
     companies: results ?? [],
     hidden: {
