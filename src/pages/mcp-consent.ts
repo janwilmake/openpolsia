@@ -1,9 +1,11 @@
 // The MCP consent page (/oauth/authorize, mcp-oauth.ts): an outside agent
 // (Claude Code, claude.ai, ...) asks to use one of the founder's companies.
 // Shown only to the signed-in owner; the founder picks the company and the
-// preset (Read only for now). No script; the form posts to /oauth/consent
-// (same-origin only, see isCrossSiteWrite in worker.ts). Everything from the
-// client (its name, where it sends people back) is escaped.
+// preset (Read only for now); no company is picked for them. No script; the
+// form posts to /oauth/consent (same-origin only, see isCrossSiteWrite in
+// worker.ts). Everything from the client (its name, where it sends people
+// back) is escaped, and a name the app chose itself is marked as unchecked:
+// what the founder can trust is where the access goes (the redirect host).
 
 import { escapeHtml } from "../types";
 
@@ -20,6 +22,9 @@ const STYLE = `
   fieldset { border: 0; padding: 0; margin: 0 0 20px; }
   legend { font-size: 13px; color: var(--muted); margin-bottom: 4px; }
   .can { font-size: 14px; margin: 0 0 20px; }
+  .to { font-size: 15px; margin: 0 0 16px; word-break: break-all; }
+  .to strong { font-size: 17px; }
+  form:not(:has(input[name="company_id"]:checked)) button.primary { opacity: 0.4; cursor: not-allowed; }
   .actions { display: flex; gap: 8px; }
   button { font: inherit; font-size: 14px; padding: 8px 16px; border: 1px solid var(--line); border-radius: 6px; background: transparent; color: inherit; cursor: pointer; }
   button.primary { background: var(--fg); color: var(--bg); border-color: var(--fg); }
@@ -44,7 +49,8 @@ export const CONSENT_HEADERS = {
 };
 
 /** What the Read preset lets an agent do, in one line. */
-export const READ_PRESET_LINE = "It can read documents, apps, logs, app databases, analytics, tasks, cards, repos and payments. It can't change, send, deploy or delete anything.";
+export const READ_PRESET_LINE =
+  "It can read documents, apps, logs, app databases, analytics, tasks, cards, repos and payments, and open your apps' pages. It can't change, send, deploy or delete anything.";
 
 export interface ConsentView {
   clientName: string;
@@ -52,6 +58,10 @@ export interface ConsentView {
   redirectHost: string;
   /** The client's own address when it identified itself with a metadata document */
   verifiedHost?: string;
+  /** It sends the founder back to claude.ai or claude.com */
+  known?: boolean;
+  /** It sends the founder back to a website (https, not this computer) */
+  webRedirect?: boolean;
   companies: { id: string; name: string }[];
   /** The authorization request, signed (mcp-oauth.ts), as hidden fields */
   hidden: Record<string, string>;
@@ -63,29 +73,31 @@ export function consentPageHTML(v: ConsentView): string {
   const hidden = Object.entries(v.hidden)
     .map(([k, val]) => `<input type="hidden" name="${escapeHtml(k)}" value="${escapeHtml(val)}">`)
     .join("");
-  const sub = `${v.verifiedHost ? `From ${escapeHtml(v.verifiedHost)} · ` : ""}Sends you back to ${escapeHtml(v.redirectHost)}`;
+  const host = escapeHtml(v.redirectHost);
+  const sub = v.known
+    ? "Known app (Claude)"
+    : v.verifiedHost
+      ? `Name from ${escapeHtml(v.verifiedHost)}`
+      : "Name chosen by the app, not checked";
+  const head = `<h1>Connect ${name}</h1>
+<p class="muted">${sub}</p>
+<p class="to">Sends you back to <strong>${host}</strong></p>
+${v.webRedirect && !v.known ? `<div class="box">Access goes to <strong>${host}</strong>. Only allow it if you just connected an app on that site.</div>` : ""}`;
   if (!v.companies.length) {
-    return page(
-      `Connect ${v.clientName}`,
-      `<h1>Connect ${name}</h1><p class="muted">${sub}</p><div class="box">You have no company yet. <a href="/new">Create one</a>, then connect again.</div>`
-    );
+    return page(`Connect ${v.clientName}`, `${head}<div class="box">You have no company yet. <a href="/new">Create one</a>, then connect again.</div>`);
   }
   const companies = v.companies
-    .map(
-      (c, i) =>
-        `<label class="row"><input type="radio" name="company_id" value="${escapeHtml(c.id)}"${i === 0 ? " checked" : ""}> ${escapeHtml(c.name)}</label>`
-    )
+    .map((c) => `<label class="row"><input type="radio" name="company_id" value="${escapeHtml(c.id)}" required> ${escapeHtml(c.name)}</label>`)
     .join("");
   return page(
     `Connect ${v.clientName}`,
-    `<h1>Connect ${name}</h1>
-<p class="muted">${sub}</p>
+    `${head}
 ${v.error ? `<div class="box">${escapeHtml(v.error)}</div>` : ""}
 <form method="post" action="/oauth/consent">${hidden}
 <fieldset><legend>Company</legend>${companies}</fieldset>
 <fieldset><legend>Access</legend><label class="row"><input type="radio" name="preset" value="read" checked> Read</label></fieldset>
 <p class="can">${escapeHtml(READ_PRESET_LINE)}</p>
-<div class="actions"><button type="submit" name="decision" value="allow" class="primary">Allow</button><button type="submit" name="decision" value="deny">Cancel</button></div>
+<div class="actions"><button type="submit" name="decision" value="allow" class="primary">Allow</button><button type="submit" name="decision" value="deny" formnovalidate>Cancel</button></div>
 </form>`
   );
 }

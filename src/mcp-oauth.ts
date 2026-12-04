@@ -22,13 +22,15 @@
 // (mcp_grant); every use checks that it isn't revoked and that the user
 // still owns the company. At most 10 active grants per company.
 // Clients identify themselves by dynamic client registration (RFC 7591) or
-// a client ID metadata document (an https client_id we fetch, cached a day).
+// a client ID metadata document (an https client_id fetched only for
+// /oauth/authorize and /oauth/consent, stored once a code is issued).
 import type { Auth } from "./auth";
 import { googleSignInRedirect } from "./auth";
 import { reserveDailyCap, reserveDailyLimit } from "./caps";
 import { b64url, sha256, sha256Hex, timingSafeEqual } from "./encode";
 import { PLATFORM_DOMAIN } from "./hosts";
 import { hostBlockReason, readCapped } from "./net-guard";
+import { ipLimitKey } from "./repos-host";
 import { consentPageHTML, oauthErrorPageHTML, CONSENT_HEADERS } from "./pages/mcp-consent";
 import type { Env } from "./types";
 
@@ -41,7 +43,14 @@ const CONSENT_TTL_MS = 60 * 60_000;
 export const MAX_GRANTS_PER_COMPANY = 10;
 /** Client registrations per IP address and day (also DAILY_CAPS.mcp_register) */
 const REGISTER_PER_IP = 20;
+/** Metadata document fetches per IP address (or IPv6 /64) and day */
+const CIMD_PER_IP = 30;
+/** A stored metadata document is fetched again after a day */
 const CIMD_CACHE_MS = 86400_000;
+/** A fetched document not stored yet is kept this long (see cimdSeen) */
+const CIMD_SEEN_MS = 10 * 60_000;
+/** All redirect_uris of a client together, as JSON */
+const MAX_REDIRECT_URIS_BYTES = 4096;
 const CIMD_MAX_BYTES = 64 * 1024;
 export const PRESETS = ["read"] as const;
 export type Preset = (typeof PRESETS)[number];
@@ -114,7 +123,13 @@ export interface Client {
   redirect_uris: string[];
   secret_hash: string | null;
   kind: "dcr" | "cimd";
+  /** When its metadata document was fetched (kind cimd) */
+  fetched_at?: string | null;
 }
+
+/** Redirect hosts of apps shown as known on the consent page: whatever a
+ *  client calls itself, the founder lands back there. */
+const KNOWN_REDIRECT_HOSTS = ["claude.ai", "claude.com"];
 
 const isLoopback = (host: string) => host === "localhost" || host === "127.0.0.1" || host === "[::1]";
 const BAD_SCHEMES = new Set(["javascript", "data", "file", "vbscript", "blob", "about", "ws", "wss", "ftp", "mailto"]);
@@ -187,9 +202,18 @@ function cimdUrl(clientId: string): URL | null {
   }
 }
 
+/** Where redirect_uris go wrong, or "" when they are fine: 1 to `max`
+ *  valid addresses, at most 4 KB in all. */
+function redirectUrisProblem(uris: unknown, max: number): string {
+  if (!Array.isArray(uris) || !uris.length || uris.length > max) return `redirect_uris: 1 to ${max} addresses`;
+  if (!uris.every(validRedirectUri)) return "redirect_uris: https, http on localhost, or an app's own scheme; no fragment";
+  if (JSON.stringify(uris).length > MAX_REDIRECT_URIS_BYTES) return "redirect_uris: at most 4 KB in all";
+  return "";
+}
+
 /** Fetch and check a client ID metadata document (no redirects, 64 KB,
  *  5 seconds; the document must name itself as client_id). */
-async function fetchCimd(url: URL): Promise<Omit<Client, "kind" | "secret_hash"> | null> {
+async function fetchCimd(url: URL): Promise<Client | null> {
   try {
     const res = await fetch(url.href, { headers: { Accept: "application/json" }, redirect: "manual", signal: AbortSignal.timeout(5000) });
     if (res.status !== 200) {
@@ -200,53 +224,84 @@ async function fetchCimd(url: URL): Promise<Omit<Client, "kind" | "secret_hash">
     if (!doc || typeof doc !== "object" || doc.client_id !== url.href) return null;
     const method = doc.token_endpoint_auth_method;
     if (method !== undefined && method !== "none") return null;
-    const uris = Array.isArray(doc.redirect_uris) ? doc.redirect_uris : [];
-    if (!uris.length || uris.length > 20 || !uris.every(validRedirectUri)) return null;
-    return { client_id: url.href, client_name: cleanName(doc.client_name, url.hostname), redirect_uris: uris };
+    if (redirectUrisProblem(doc.redirect_uris, 20)) return null;
+    return { client_id: url.href, client_name: cleanName(doc.client_name, url.hostname), redirect_uris: doc.redirect_uris, secret_hash: null, kind: "cimd", fetched_at: new Date().toISOString() };
   } catch {
     return null;
   }
 }
 
-/** A client by its id: registered here, or a metadata document (cached in
- *  mcp_client for a day). null when unknown or its document is bad. */
-export async function getClient(db: D1Database, clientId: unknown): Promise<Client | null> {
+/** A client this server knows: registered here, or a metadata document
+ *  stored when a code was issued for it (storeCimd). Never fetches: the
+ *  token and revocation endpoints only take known clients. */
+export async function knownClient(db: D1Database, clientId: unknown): Promise<Client | null> {
   if (typeof clientId !== "string" || !clientId || clientId.length > 1000) return null;
-  const row = await db
+  const r = await db
     .prepare(`SELECT client_id, client_name, redirect_uris, secret_hash, kind, fetched_at FROM mcp_client WHERE client_id = ?`)
     .bind(clientId)
     .first<{ client_id: string; client_name: string; redirect_uris: string; secret_hash: string | null; kind: string; fetched_at: string | null }>();
-  const parsed = (r: NonNullable<typeof row>): Client => ({
+  if (!r) return null;
+  return {
     client_id: r.client_id,
     client_name: r.client_name,
     redirect_uris: JSON.parse(r.redirect_uris),
     secret_hash: r.secret_hash,
-    kind: r.kind === "cimd" ? "cimd" : "dcr"
-  });
-  if (row && row.kind !== "cimd") return parsed(row);
-  const url = cimdUrl(clientId);
-  if (!url) return null;
-  if (row && row.fetched_at && Date.now() - Date.parse(row.fetched_at) < CIMD_CACHE_MS) return parsed(row);
-  const doc = await fetchCimd(url);
-  if (!doc) return null;
-  const now = new Date().toISOString();
-  await db
-    .prepare(
-      `INSERT INTO mcp_client (client_id, client_name, redirect_uris, secret_hash, kind, created_at, fetched_at) VALUES (?1, ?2, ?3, NULL, 'cimd', ?4, ?4)
-       ON CONFLICT(client_id) DO UPDATE SET client_name = ?2, redirect_uris = ?3, fetched_at = ?4 WHERE kind = 'cimd'`
-    )
-    .bind(doc.client_id, doc.client_name, JSON.stringify(doc.redirect_uris), now)
-    .run();
-  return { ...doc, secret_hash: null, kind: "cimd" };
+    kind: r.kind === "cimd" ? "cimd" : "dcr",
+    fetched_at: r.fetched_at
+  };
 }
 
-/** POST /oauth/register (RFC 7591): public clients, or with a client secret
- *  when the client asks for one. */
-async function register(request: Request, env: Env): Promise<Response> {
-  const ip = request.headers.get("cf-connecting-ip") || "unknown";
-  if (!(await reserveDailyLimit(env.DB, `mcp_register_ip:${ip}`, REGISTER_PER_IP)) || !(await reserveDailyCap(env.DB, "mcp_register"))) {
-    return json({ error: "too_many_requests", error_description: "Too many client registrations today. Try again tomorrow." }, 429, { "Retry-After": "3600" });
+/** Metadata documents fetched for an authorization request but not stored
+ *  yet (no code issued): kept in this isolate for 10 minutes, so the
+ *  consent form doesn't fetch again, and nothing lands in D1 for a client
+ *  nobody allowed. */
+const cimdSeen = new Map<string, Client>();
+const CIMD_SEEN_MAX = 200;
+
+/** The client of an authorization request (/oauth/authorize and
+ *  /oauth/consent only): a known one, or a metadata document fetched now
+ *  (at most 30 fetches per IP address or IPv6 /64 a day, and
+ *  DAILY_CAPS.mcp_cimd_fetch in all). A message for the page when it
+ *  can't be had. */
+async function requestClient(db: D1Database, clientId: unknown, ip: string | null): Promise<Client | string> {
+  const unknown = "This app isn't registered here, or its details couldn't be read. Connect it again from the app.";
+  const known = await knownClient(db, clientId);
+  if (known && (known.kind === "dcr" || (known.fetched_at && Date.now() - Date.parse(known.fetched_at) < CIMD_CACHE_MS))) return known;
+  const url = typeof clientId === "string" ? cimdUrl(clientId) : null;
+  if (!url) return unknown;
+  const seen = cimdSeen.get(url.href);
+  if (seen && Date.now() - Date.parse(seen.fetched_at!) < CIMD_SEEN_MS) return seen;
+  if (!(await reserveDailyLimit(db, await ipLimitKey(ip, "mcp_cimd_ip"), CIMD_PER_IP)) || !(await reserveDailyCap(db, "mcp_cimd_fetch"))) {
+    return "Too many apps were looked up from your address today. Try again tomorrow.";
   }
+  const doc = await fetchCimd(url);
+  if (!doc) return unknown;
+  cimdSeen.delete(url.href);
+  if (cimdSeen.size >= CIMD_SEEN_MAX) cimdSeen.delete(cimdSeen.keys().next().value!);
+  cimdSeen.set(url.href, doc);
+  return doc;
+}
+
+/** Store a metadata document client once a code is issued for it (the
+ *  daily cron drops the ones with no grant a day later). */
+async function storeCimd(db: D1Database, c: Client): Promise<void> {
+  await db
+    .prepare(
+      `INSERT INTO mcp_client (client_id, client_name, redirect_uris, secret_hash, kind, created_at, fetched_at) VALUES (?1, ?2, ?3, NULL, 'cimd', ?4, ?5)
+       ON CONFLICT(client_id) DO UPDATE SET client_name = ?2, redirect_uris = ?3, fetched_at = ?5 WHERE kind = 'cimd'`
+    )
+    .bind(c.client_id, c.client_name, JSON.stringify(c.redirect_uris), new Date().toISOString(), c.fetched_at ?? new Date().toISOString())
+    .run();
+  cimdSeen.delete(c.client_id);
+}
+
+const AUTH_METHODS = ["none", "client_secret_basic", "client_secret_post"];
+const strings = (v: unknown, allowed: string[]) => Array.isArray(v) && v.every((x) => typeof x === "string" && allowed.includes(x));
+
+/** POST /oauth/register (RFC 7591): public clients, or with a client secret
+ *  when the client asks for one. Only valid metadata counts towards the
+ *  limits (20 per IP address or IPv6 /64 a day, DAILY_CAPS.mcp_register). */
+async function register(request: Request, env: Env): Promise<Response> {
   const text = await request.text().catch(() => "");
   if (text.length > 16_000) return oauthError("invalid_client_metadata", "Too large");
   let b: any;
@@ -255,16 +310,22 @@ async function register(request: Request, env: Env): Promise<Response> {
   } catch {
     return oauthError("invalid_client_metadata", "Send the client metadata as JSON");
   }
-  if (!b || typeof b !== "object") return oauthError("invalid_client_metadata", "Send the client metadata as JSON");
+  if (!b || typeof b !== "object" || Array.isArray(b)) return oauthError("invalid_client_metadata", "Send the client metadata as a JSON object");
   const uris = b.redirect_uris;
-  if (!Array.isArray(uris) || !uris.length || uris.length > 10) return oauthError("invalid_redirect_uri", "redirect_uris: 1 to 10 addresses");
-  if (!uris.every(validRedirectUri)) return oauthError("invalid_redirect_uri", "redirect_uris: https, http on localhost, or an app's own scheme; no fragment");
-  for (const g of (b.grant_types ?? ["authorization_code"]) as unknown[]) {
-    if (g !== "authorization_code" && g !== "refresh_token") return oauthError("invalid_client_metadata", "grant_types: authorization_code and refresh_token only");
+  const problem = redirectUrisProblem(uris, 10);
+  if (problem) return oauthError("invalid_redirect_uri", problem);
+  if (b.grant_types !== undefined && !strings(b.grant_types, ["authorization_code", "refresh_token"])) {
+    return oauthError("invalid_client_metadata", "grant_types: authorization_code and refresh_token only");
   }
+  if (b.response_types !== undefined && !strings(b.response_types, ["code"])) return oauthError("invalid_client_metadata", "response_types: code only");
   const method = b.token_endpoint_auth_method ?? "none";
-  if (!["none", "client_secret_basic", "client_secret_post"].includes(method)) {
+  if (typeof method !== "string" || !AUTH_METHODS.includes(method)) {
     return oauthError("invalid_client_metadata", "token_endpoint_auth_method: none, client_secret_basic or client_secret_post");
+  }
+  if (b.client_name !== undefined && typeof b.client_name !== "string") return oauthError("invalid_client_metadata", "client_name: a string");
+  const ipKey = await ipLimitKey(request.headers.get("cf-connecting-ip"), "mcp_register_ip");
+  if (!(await reserveDailyLimit(env.DB, ipKey, REGISTER_PER_IP)) || !(await reserveDailyCap(env.DB, "mcp_register"))) {
+    return json({ error: "too_many_requests", error_description: "Too many client registrations today. Try again tomorrow." }, 429, { "Retry-After": "3600" });
   }
   const clientId = crypto.randomUUID();
   const name = cleanName(b.client_name);
@@ -289,7 +350,8 @@ async function register(request: Request, env: Env): Promise<Response> {
 }
 
 /** The client of a token or revocation request, authenticated: public
- *  clients by their id, others with their secret (Basic or in the body). */
+ *  clients by their id, others with their secret (Basic or in the body).
+ *  Known clients only: nothing is fetched here. */
 async function authenticateClient(db: D1Database, request: Request, p: URLSearchParams): Promise<Client | null> {
   let id = p.get("client_id");
   let secret = p.get("client_secret");
@@ -303,7 +365,7 @@ async function authenticateClient(db: D1Database, request: Request, p: URLSearch
       return null;
     }
   }
-  const client = await getClient(db, id);
+  const client = await knownClient(db, id);
   if (!client) return null;
   if (!client.secret_hash) return client;
   return secret && timingSafeEqual(await hashOf(secret), client.secret_hash) ? client : null;
@@ -530,9 +592,9 @@ interface AuthRequest {
  *  here, never by a redirect. Anyone can register a client with any https
  *  redirect URI, so a redirect before the founder has seen anything would
  *  make openpolsia.com an open redirector (RFC 9700 4.11.2). */
-async function checkAuthRequest(db: D1Database, issuer: string, p: URLSearchParams): Promise<AuthRequest | { page: string }> {
-  const client = await getClient(db, p.get("client_id"));
-  if (!client) return { page: "This app isn't registered here, or its details couldn't be read. Connect it again from the app." };
+async function checkAuthRequest(db: D1Database, issuer: string, p: URLSearchParams, ip: string | null): Promise<AuthRequest | { page: string }> {
+  const client = await requestClient(db, p.get("client_id"), ip);
+  if (typeof client === "string") return { page: client };
   const redirectUri = p.get("redirect_uri") || (client.redirect_uris.length === 1 ? client.redirect_uris[0] : "");
   if (!redirectUri || !redirectMatches(client.redirect_uris, redirectUri)) return { page: "The address to return to isn't one this app registered." };
   const state = p.get("state") || "";
@@ -564,10 +626,14 @@ const consentSig = (env: Env, userId: string, ts: string, r: AuthRequest) =>
 async function consentPage(env: Env, userId: string, r: AuthRequest, error?: string, status = 200): Promise<Response> {
   const { results } = await env.DB.prepare(`SELECT id, name FROM "company" WHERE user_id = ? ORDER BY created_at DESC`).bind(userId).all<{ id: string; name: string }>();
   const ts = String(Date.now());
+  const back = new URL(r.redirect_uri);
+  const web = back.protocol === "https:" && !isLoopback(back.hostname);
   const html = consentPageHTML({
     clientName: r.client.client_name,
     redirectHost: redirectHostOf(r.redirect_uri),
     verifiedHost: r.client.kind === "cimd" ? new URL(r.client.client_id).host : undefined,
+    known: web && KNOWN_REDIRECT_HOSTS.includes(back.hostname),
+    webRedirect: web,
     companies: results ?? [],
     hidden: {
       client_id: r.client.client_id,
@@ -591,7 +657,7 @@ async function consent(request: Request, env: Env, auth: Auth, issuer: string): 
   if (!session) return errorPage("You're signed out. Connect again from the app.", 401);
   const text = await request.text().catch(() => "");
   const p = new URLSearchParams(text.slice(0, 20_000));
-  const r = await checkAuthRequest(env.DB, issuer, p);
+  const r = await checkAuthRequest(env.DB, issuer, p, request.headers.get("cf-connecting-ip"));
   if ("page" in r) return errorPage(r.page);
   const ts = p.get("ts") || "";
   const sig = p.get("sig") || "";
@@ -608,6 +674,7 @@ async function consent(request: Request, env: Env, auth: Auth, issuer: string): 
   if ((await activeGrantCount(env.DB, company.id)) >= MAX_GRANTS_PER_COMPANY) {
     return consentPage(env, session.user.id, r, `This company has ${MAX_GRANTS_PER_COMPANY} connected agents. Revoke one under "Connected agents" on the dashboard first.`, 400);
   }
+  if (r.client.kind === "cimd") await storeCimd(env.DB, r.client);
   const code = randomToken("opac_");
   await env.DB.prepare(
     `INSERT INTO mcp_code (code_hash, user_id, company_id, preset, client_id, client_name, redirect_uri, code_challenge, resource, expires_at)
@@ -620,7 +687,7 @@ async function consent(request: Request, env: Env, auth: Auth, issuer: string): 
 
 /** GET /oauth/authorize: sign in (Google, back here), then the consent page. */
 async function authorize(request: Request, env: Env, url: URL, auth: Auth, issuer: string): Promise<Response> {
-  const r = await checkAuthRequest(env.DB, issuer, url.searchParams);
+  const r = await checkAuthRequest(env.DB, issuer, url.searchParams, request.headers.get("cf-connecting-ip"));
   if ("page" in r) return errorPage(r.page);
   const session = await auth.api.getSession({ headers: request.headers });
   if (!session) return (await googleSignInRedirect(auth, request, url.pathname + url.search)) || errorPage("Sign-in isn't available right now.", 503);
@@ -655,7 +722,7 @@ export async function handleMcpOAuth(request: Request, env: Env, url: URL, auth:
 
 /** The daily cron: expired codes and tokens, grants with no live token left
  *  (a day after they were made), registered clients that never got a grant
- *  in a week. */
+ *  in a week, metadata document clients with no grant after a day. */
 export async function pruneMcpAuth(db: D1Database): Promise<void> {
   const now = Date.now();
   const iso = new Date(now).toISOString();
@@ -671,5 +738,9 @@ export async function pruneMcpAuth(db: D1Database): Promise<void> {
   await db
     .prepare(`DELETE FROM mcp_client WHERE kind = 'dcr' AND created_at < ? AND NOT EXISTS (SELECT 1 FROM mcp_grant g WHERE g.client_id = mcp_client.client_id)`)
     .bind(new Date(now - 7 * 86400_000).toISOString())
+    .run();
+  await db
+    .prepare(`DELETE FROM mcp_client WHERE kind = 'cimd' AND created_at < ? AND NOT EXISTS (SELECT 1 FROM mcp_grant g WHERE g.client_id = mcp_client.client_id)`)
+    .bind(new Date(now - 86400_000).toISOString())
     .run();
 }

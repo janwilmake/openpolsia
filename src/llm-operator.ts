@@ -275,6 +275,31 @@ export function scopedTools(ctx: OperatorContext) {
             : { error: 'Read access: only for "founder" here. A customer link is a card the founder makes on the dashboard.' }
       };
     }
+    // A reply card drafted from a customer email holds text from outside:
+    // the agent gets it between untrusted markers, like the AI here does
+    if (out.listCards) {
+      const t = out.listCards;
+      out.listCards = {
+        ...t,
+        execute: async (input: unknown, opts: unknown) => {
+          const res = await t.execute(input, opts);
+          if (!Array.isArray(res?.cards)) return res;
+          const from = "a reply card drafted from a customer email";
+          return {
+            cards: res.cards.map((c: any) =>
+              c.origin === "customer_email"
+                ? {
+                    ...c,
+                    title: wrapUntrusted(`title of ${from}`, String(c.title ?? "")),
+                    body: wrapUntrusted(`body of ${from}`, String(c.body ?? "")),
+                    payload: wrapUntrusted(`payload of ${from}`, JSON.stringify(c.payload ?? {}))
+                  }
+                : c
+            )
+          };
+        }
+      };
+    }
   }
   if (READ_SCOPES.has(ctx.toolScope) && out.testApp) {
     const t = out.testApp;

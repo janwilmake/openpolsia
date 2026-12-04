@@ -7,6 +7,7 @@
 import { asSchema } from "ai";
 import { scopedTools, type OperatorContext } from "./llm-operator";
 import type { CompanyApps } from "./apps";
+import { FilesError } from "./files";
 import type { Env } from "./types";
 
 /** Who calls (from the grant), as the worker passes it. */
@@ -112,6 +113,10 @@ export async function mcpRunTool(ctx: OperatorContext, name: string, args: unkno
     // The tools' own way to fail: { error: "..." } (toolErrorResult)
     return text(out, !!out && typeof out === "object" && typeof (out as { error?: unknown }).error === "string");
   } catch (e) {
-    return text({ error: String((e as Error)?.message || e).slice(0, 1000) }, true);
+    // A thrown error may hold internal detail: only FilesError messages are
+    // written for people; the rest is logged here, the agent gets a plain line
+    if (e instanceof FilesError) return text({ error: e.message.slice(0, 1000) }, true);
+    console.error("mcp tool failed", name, String((e as Error)?.stack || e).slice(0, 1000));
+    return text({ error: `${name} failed on our side. Try again in a minute.` }, true);
   }
 }
