@@ -8,7 +8,7 @@
 import { escapeHtml } from "../types";
 import type { GrantListItem } from "../mcp-oauth";
 
-const PRESET_LABEL: Record<string, string> = { read: "Read" };
+const PRESET_LABEL: Record<string, string> = { read: "Read", build: "Build" };
 export const CONNECT_COMMAND = "claude mcp add --transport http openpolsia https://openpolsia.com/mcp";
 
 export function agentsHTML(grants: GrantListItem[] | undefined): string {

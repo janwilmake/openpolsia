@@ -162,7 +162,7 @@ const MAX_TITLE = 300;
 const OTHER = "_other";
 
 const IMAGE_RE = /\.(jpe?g|png|webp)$/i;
-const isImagePath = (p: string) => IMAGE_RE.test(p);
+export const isImagePath = (p: string) => IMAGE_RE.test(p);
 
 export interface DocMeta {
   id: string;
@@ -219,10 +219,10 @@ function fromBase64(b64: string): Uint8Array {
     return new Uint8Array(0);
   }
 }
-function toBase64(b: Uint8Array): string {
+export function toBase64(b: Uint8Array): string {
   return btoa(bytesToLatin1(b));
 }
-function strictUtf8(b: Uint8Array): string | null {
+export function strictUtf8(b: Uint8Array): string | null {
   try {
     return new TextDecoder("utf-8", { fatal: true }).decode(b);
   } catch {
@@ -266,7 +266,7 @@ function fallbackPath(d: DocMeta): string {
 }
 
 /** Why a file at this path can't become a document title, or null. */
-function newTitleError(title: string): string | null {
+export function newTitleError(title: string): string | null {
   if (title.length > MAX_TITLE) return `the path is longer than ${MAX_TITLE} characters`;
   if (title.startsWith(OTHER + "/")) return `${OTHER}/ holds documents whose titles aren't paths; put new files elsewhere`;
   if (/[\u0000-\u001f\u007f]/.test(title)) return "the file name has control characters";

@@ -69,6 +69,7 @@ import { websiteAddress } from "./app-address";
 import { filesSummary, cleanupFiles, cleanupPrefix } from "./files";
 import { stripeCardActions, askApproval } from "./stripe-tools";
 import { mcpContext, mcpRunTool, mcpToolList, type McpCaller, type McpCallAnswer, type McpDeps, type McpToolDef } from "./mcp-tools";
+import { receiveUpload, type UploadAnswer, type UploadRequest } from "./mcp-upload";
 
 const FILES_CACHE_MS = 30_000;
 
@@ -343,6 +344,12 @@ export class CompanyDO extends DurableObject<Env> {
   /** tools/call for an MCP grant: one of the scope's tools, or unknownTool. */
   async mcpCall(caller: McpCaller, name: string, args: unknown): Promise<McpCallAnswer> {
     return mcpRunTool(mcpContext(await this.mcpDeps(), caller), String(name), args);
+  }
+
+  /** An upload over MCP (mcp-upload.ts), after the worker checked its link
+   *  and grant: unpacked into the folder's documents and files. */
+  async mcpUpload(caller: McpCaller, u: UploadRequest, body: ReadableStream<Uint8Array>): Promise<UploadAnswer> {
+    return receiveUpload(await this.mcpDeps(), caller, u, body);
   }
 
   private analyticsReady = false;

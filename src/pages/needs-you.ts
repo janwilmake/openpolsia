@@ -40,7 +40,12 @@ function cardHTML(c: any): string {
   const p = c.payload || {};
   const sending = c.status === "sending";
   const body = c.body ? `<div class="item-desc card-body" id="card-body-${id}">${escapeHtml(String(c.body))}</div>` : `<div id="card-body-${id}"></div>`;
-  const origin = c.origin === "customer_email" ? `<div class="item-meta">Drafted from a customer email</div>` : "";
+  const origin =
+    c.origin === "customer_email"
+      ? `<div class="item-meta">Drafted from a customer email</div>`
+      : c.origin === "mcp"
+        ? `<div class="item-meta">From a connected agent</div>`
+        : "";
   const error = c.result && !sending ? `<div class="card-error">${escapeHtml(short(String(c.result), 300))}</div>` : "";
   let inner = "";
   if (c.kind === "email_reply") {
@@ -170,7 +175,7 @@ export const NEEDS_YOU_SCRIPT = String.raw`
       var p = c.payload || {};
       var sending = c.status === 'sending';
       var body = c.body ? '<div class="item-desc card-body" id="card-body-' + id + '">' + cardEsc(c.body) + '</div>' : '<div id="card-body-' + id + '"></div>';
-      var origin = c.origin === 'customer_email' ? '<div class="item-meta">Drafted from a customer email</div>' : '';
+      var origin = c.origin === 'customer_email' ? '<div class="item-meta">Drafted from a customer email</div>' : c.origin === 'mcp' ? '<div class="item-meta">From a connected agent</div>' : '';
       var error = c.result && !sending ? '<div class="card-error">' + cardEsc(cardShort(c.result, 300)) + '</div>' : '';
       var inner = '';
       if (c.kind === 'email_reply') {

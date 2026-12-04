@@ -57,6 +57,7 @@ import {
 import { handleStripeApi } from "./stripe-proxy";
 import { reconcileUsage } from "./usage-reconcile";
 import { handleMcp, pruneMcpCalls } from "./mcp";
+import { handleMcpUpload, pruneMcpUploads, UPLOAD_PATH } from "./mcp-upload";
 import { handleMcpOAuth, listCompanyGrants, revokeCompanyGrants, revokeGrant, pruneMcpAuth, MCP_PATH } from "./mcp-oauth";
 
 const DAILY_REPORT_CRON = "0 7 * * *";
@@ -218,6 +219,7 @@ export default {
       // MCP: expired codes and tokens, dead grants and clients; calls older than 30 days
       ctx.waitUntil(pruneMcpAuth(env.DB).catch((e) => console.log("mcp auth prune failed", String(e).slice(0, 120))));
       ctx.waitUntil(pruneMcpCalls(env.DB).catch((e) => console.log("mcp call prune failed", String(e).slice(0, 120))));
+      ctx.waitUntil(pruneMcpUploads(env.DB).catch((e) => console.log("mcp upload prune failed", String(e).slice(0, 120))));
     } else if (controller.cron === DOMAIN_CHECK_CRON) {
       // Stripe events that apps didn't take yet (stripe-connect.ts)
       ctx.waitUntil(retryStripeDeliveries(env).catch((e) => console.log("stripe delivery retry failed", String(e).slice(0, 120))));
@@ -302,6 +304,8 @@ export default {
 
     // --- MCP for outside agents: the endpoint (bearer tokens, mcp.ts) ---
     if (url.pathname === MCP_PATH) return handleMcp(request, env, ctx, url);
+    // ... its one-time upload links (uploadLink; the link is the key, mcp-upload.ts)
+    if (url.pathname.startsWith(UPLOAD_PATH)) return handleMcpUpload(request, env, ctx, url);
 
     const auth = createAuth(env);
 
