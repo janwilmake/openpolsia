@@ -109,6 +109,8 @@ export interface DeleteBudget {
   left(kind: DeleteKind): number;
   /** Take n; false (nothing taken) when fewer are left */
   take(kind: DeleteKind, n: number): boolean;
+  /** Give back n taken for something that then didn't happen */
+  give(kind: DeleteKind, n: number): void;
 }
 /** A budget: kept in the DO's delete_budget when `sql` is given (shared by
  *  every run with that id), else in memory. */
@@ -149,6 +151,15 @@ export function newDeleteBudget(sql?: any, id: string = crypto.randomUUID()): De
       if (mem[kind] < n) return false;
       mem[kind] -= n;
       return true;
+    },
+    give(kind, n) {
+      if (row()) {
+        try {
+          sql.exec(`UPDATE delete_budget SET ${kind} = MIN(${kind} + ?, ?) WHERE id = ?`, n, DELETE_LIMITS[kind], id);
+        } catch {}
+        return;
+      }
+      mem[kind] = Math.min(mem[kind] + n, DELETE_LIMITS[kind]);
     }
   };
 }
@@ -413,6 +424,51 @@ export function trashDocuments(
     restoreUntil: item.purgeAt,
     ...(missing.length ? { missing } : {})
   };
+}
+
+/** One trash entry for what a change replaced (an outside agent's upload or
+ *  writeFile, see mcp-upload.ts): `moved` documents leave (as with
+ *  trashDocuments); `versions` are the earlier contents of documents that
+ *  stay, kept under a new id. Restoring it undoes the change: the
+ *  documents in `added` (what the change wrote) go to a trash entry of
+ *  their own, the ones it replaced come back (DOCUMENT_TRASH, replace).
+ *  The name starts "<n> document(s) replaced by ". */
+export function trashReplaced(
+  sql: any,
+  input: { moved: string[]; versions: { id: string; title: string; content: string; created_at: string }[]; added: string[] },
+  by: string,
+  what: string
+): { trashed: Trashed[]; count: number } | { error: string } {
+  const moved = [...new Set(input.moved)].map((id) => [...sql.exec("SELECT id, title, content, created_at FROM document WHERE id = ?", id)][0]).filter(Boolean) as any[];
+  const count = moved.length + input.versions.length;
+  if (!count) return { error: "Nothing to put in the trash." };
+  if (count > MAX_TRASH_DOCUMENTS) return { error: `That is ${count} documents; at most ${MAX_TRASH_DOCUMENTS} go to the trash at once.` };
+  const id = newTrashId();
+  const rows = [
+    ...moved.map((d) => ({ ...d, keepId: String(d.id), from: String(d.id) })),
+    ...input.versions.map((d) => ({ ...d, keepId: crypto.randomUUID() as string, from: String(d.id) }))
+  ].sort((a, b) => (String(a.title) < String(b.title) ? -1 : 1));
+  for (const d of rows) {
+    sql.exec(
+      "INSERT INTO trash_document (trash_id, id, title, content, created_at, source) VALUES (?, ?, ?, ?, ?, ?)",
+      id,
+      d.keepId,
+      d.title,
+      d.content,
+      d.created_at,
+      sourceOf(sql, d.from)
+    );
+  }
+  for (const d of moved) sql.exec("DELETE FROM document WHERE id = ?", d.id);
+  const titles = rows.map((d) => String(d.title));
+  const item = addTrash(sql, {
+    id,
+    kind: "document",
+    name: `${count} document${count === 1 ? "" : "s"} replaced by ${what}`,
+    data: { count, titles: titles.slice(0, 20), replace: true, added: [...new Set(input.added)].slice(0, MAX_TRASH_DOCUMENTS) },
+    by
+  });
+  return { trashed: [{ id: item.id, line: item.line }], count };
 }
 
 export const DOCUMENT_TRASH: (sql: any) => TrashHandler = (sql) => ({

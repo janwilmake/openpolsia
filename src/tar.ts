@@ -213,6 +213,10 @@ export async function readTar(stream: ReadableStream<Uint8Array>, limits: TarLim
       // Headers that describe the next entry
       if (typeflag === "x" || typeflag === "g" || typeflag === "L" || typeflag === "K") {
         if (size > META_MAX) throw new TarError(400, "A tar header is too large.");
+        // Counted like files (with their header block): an archive of
+        // nothing but such headers stops at maxBytes too
+        bytes += BLOCK + size;
+        if (bytes > limits.maxBytes) throw new TarError(413, `The files unpack to more than ${Math.round(limits.maxBytes / 1024 / 1024)} MB.`);
         const data = await r.read(size);
         if (data.byteLength < size) throw new TarError(400, "The tar archive is cut off.");
         await r.skip(pad(size));

@@ -77,7 +77,7 @@ import { SITES_DOMAIN, companyAddress, siteHostOf } from "./hosts";
 import { websiteAddress } from "./app-address";
 import { generateImage, imageSummary, isImageTitle, publicUrl, MONTHLY_IMAGE_LIMIT } from "./images";
 import { repoTools, reposPromptSection, redactSecrets, repoTrashHandler, REPO_WRITE_TOOLS, type RepoCtx } from "./repos";
-import { CompanyTrash, DOCUMENT_TRASH, inTrash, trashPromptSection, trashTools, TRASH_WRITE_TOOLS, DELETE_LIMITS, newDeleteBudget, spendDeletes, type DeleteBudget, type Trashed } from "./trash";
+import { CompanyTrash, DOCUMENT_TRASH, inTrash, trashPromptSection, trashTools, trashReplaced, TRASH_WRITE_TOOLS, DELETE_LIMITS, newDeleteBudget, spendDeletes, type DeleteBudget, type Trashed } from "./trash";
 import { fileTrashHandler } from "./files";
 import { chatAt, chatRunWriter, toolErrorResult, TURN_MAX_MS } from "./chat-log";
 import { uploadLinkTool } from "./mcp-upload";
@@ -229,7 +229,8 @@ export const TOOL_SCOPES = {
   // mcp_read plus the plan's Build tools, and uploadLink (MCP only, see
   // mcp-upload.ts). testApp takes every method here. Never over MCP: mail
   // (sendMail, draftReply, listMail, readMail), sendMessage, decideCard,
-  // requestSecret, assignDomain, checkDomain, updateCompany, restoreAppDb,
+  // createTask and editTask (a task runs the company AI with all its tools:
+  // an outside agent's text never becomes one), requestSecret, assignDomain, checkDomain, updateCompany, restoreAppDb,
   // justBash, webFetch, webSearch, generateImage, and the live Stripe
   // actions (stripeBranding's live part is a card; it isn't here at all).
   // setupPayments only makes the founder's card to verify with Stripe.
@@ -266,9 +267,7 @@ export const TOOL_SCOPES = {
     "restoreFromTrash",
     "stripeTestEvent",
     "setupPayments",
-    "proposeCard",
-    "createTask",
-    "editTask"
+    "proposeCard"
   ]
 } as const;
 
@@ -626,6 +625,21 @@ function createTools(ctx: OperatorContext) {
           if (isImageTitle(existing.title)) {
             return { error: "This document is an image. Use generateImage to replace it." };
           }
+          // An outside agent (MCP): the earlier version goes to the trash
+          // first (restoreFromTrash undoes the edit), within its delete budget
+          let trashed: Trashed[] | undefined;
+          if (ctx.mcp && (String(existing.content) !== content || String(existing.title) !== title)) {
+            if (!deleteBudget.take("documents", 1)) {
+              return { error: `Not changed: the earlier version would go to the trash, and this connection may put at most ${DELETE_LIMITS.documents} documents there a day. Try again tomorrow, or create a new document.` };
+            }
+            const t = trashReplaced(sql, { moved: [], versions: [existing], added: [id] }, "mcp", `an outside agent's edit of ${String(existing.title).slice(0, 200)}`);
+            if ("error" in t) {
+              deleteBudget.give("documents", 1);
+              return { error: `Not changed: ${t.error}` };
+            }
+            trashed = t.trashed;
+            ctx.onDataChange?.("trash");
+          }
           sql.exec(
             "UPDATE document SET title = ?, content = ? WHERE id = ?",
             title,
@@ -634,7 +648,12 @@ function createTools(ctx: OperatorContext) {
           );
           docChanged(existing.title, title);
           ctx.onDataChange?.("document");
-          return { id, title, updated: true };
+          return {
+            id,
+            title,
+            updated: true,
+            ...(trashed ? { trashed, undoNote: `The earlier version is in the trash: restoreFromTrash {id: "${trashed[0].id}"} puts it back.` } : {})
+          };
         }
         const newId = crypto.randomUUID();
         const now = new Date().toISOString();
@@ -965,7 +984,7 @@ function createTools(ctx: OperatorContext) {
           .describe("Kind-specific data. decision/other may carry any small fields, e.g. {price, offer}")
       }),
       execute: async ({ kind, title, body, payload }) => {
-        const out = createCard(sql, site(), { kind, title, body, payload });
+        const out = createCard(sql, site(), { kind, title, body, payload }, ctx.mcp ? "mcp" : "operator");
         if ("card" in out) ctx.onDataChange?.("card");
         return out;
       }
@@ -1022,6 +1041,9 @@ function createTools(ctx: OperatorContext) {
         const origin = ([...sql.exec("SELECT origin FROM card WHERE id = ?", id)][0] as any)?.origin;
         if (origin === "customer_email" && action === "approve") {
           return { error: "The founder approves customer replies on the dashboard (they were drafted from untrusted email)." };
+        }
+        if (origin === "mcp") {
+          return { error: "An outside agent the founder connected added this card: only the founder decides it, on the dashboard." };
         }
         const out = await decideCard(ctx, id, action, edits, answer);
         if (out.card) ctx.onDataChange?.(out.card.kind === "email_reply" ? "email" : "card");

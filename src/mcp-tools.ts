@@ -9,8 +9,8 @@
 //
 // Deletes: one budget per grant and UTC day (DELETE_LIMITS of trash.ts,
 // as one run of the AI). Every write that worked adds a note to the
-// company chat ("Claude Code (MCP) deployed blog to preview"), so the
-// founder and the company AI see what the outside agent did.
+// company chat ("An outside agent (MCP) deployed `blog` to preview"), so
+// the founder and the company AI see what the outside agent did.
 import { asSchema } from "ai";
 import { scopedTools, type OperatorContext } from "./llm-operator";
 import { chatNote } from "./chat-log";
@@ -93,38 +93,53 @@ const short = (v: unknown, max = 80) => {
   const s = String(v ?? "").replace(/\s+/g, " ").trim();
   return s.length > max ? s.slice(0, max - 1) + "…" : s;
 };
-const quoted = (v: unknown) => `"${short(v)}"`;
+/** A value the agent chose (a title, a commit message, a name) in a note:
+ *  one code span, capped, never markdown or a link (the dashboard shows
+ *  notes as plain text with code spans; the AI reads them as data). */
+export const noteValue = (v: unknown, max = 60) => "`" + short(v, max).replace(/`/g, "'") + "`";
+const q = noteValue;
 
-/** The chat note of each write tool that worked (testApp only reaches the
- *  preview and isn't noted; uploadLink is noted when the upload arrives). */
-const WRITE_NOTES: Record<string, (a: any, out: any) => string> = {
-  writeFile: (a, out) => `${out?.created ? "created" : "changed"} the document ${quoted(a.title)}`,
-  deployApp: (a) => `deployed ${short(a.name)} to preview${a.goLive ? " and put it live" : ""}`,
-  promoteApp: (a) => `put the preview of ${short(a.name)} live`,
-  rollbackApp: (a) => `rolled ${short(a.name)} back to its previous live version`,
-  runAppScript: (a) => `ran ${short(a.script)} on ${short(a.app)} (${short(a.env)})`,
-  runAppCron: (a) => `ran the cron ${short(a.name)} of ${short(a.app)} (${short(a.env)})`,
-  createRepo: (a) => `created the repo ${short(a.name)}`,
-  commitFolder: (a) => `committed to ${short(a.repo)}: ${quoted(a.message)}`,
-  restoreFromRepo: (a) => `put the folder of ${short(a.repo)} back to commit ${short(a.commit, 12)}`,
-  deleteApp: (a) => `deleted the app ${short(a.name)} (in the trash)`,
-  deleteDocuments: (a, out) => `deleted ${out?.count ?? "some"} document${out?.count === 1 ? "" : "s"}${a.folder ? ` in ${short(a.folder)}/` : ""} (in the trash)`,
-  restoreFromTrash: (a, out) => `restored ${quoted(out?.name || a.id)} from the trash`,
-  stripeTestEvent: (a) => `sent a Stripe test event to ${short(a.app)} (preview)`,
+/** The chat note of each write tool, by its arguments and answer; null:
+ *  none (nothing changed). testApp only reaches the preview and isn't
+ *  noted; uploadLink is noted when the upload arrives. A note is written
+ *  when the tool worked, or when it only asked the founder with a card. */
+const WRITE_NOTES: Record<string, (a: any, out: any) => string | null> = {
+  writeFile: (a, out) => `${out?.created ? "created" : "changed"} the document ${q(a.title)}${out?.trashed ? " (the earlier version is in the trash)" : ""}`,
+  deployApp: (a) => `deployed ${q(a.name)} to preview${a.goLive ? " and put it live" : ""}`,
+  promoteApp: (a) => `put the preview of ${q(a.name)} live`,
+  rollbackApp: (a) => `rolled ${q(a.name)} back to its previous live version`,
+  runAppScript: (a, out) =>
+    out?.waitingForFounder
+      ? `proposed running ${q(a.script)} on ${q(a.app)} (${short(a.env, 12)}) without a restore point: a card asks you`
+      : out?.ok === false
+        ? null
+        : `ran ${q(a.script)} on ${q(a.app)} (${short(a.env, 12)})`,
+  runAppCron: (a) => `ran the cron ${q(a.name)} of ${q(a.app)} (${short(a.env, 12)})`,
+  createRepo: (a) => `created the repo ${q(a.name)}`,
+  commitFolder: (a) => `committed to the repo ${q(a.repo)}: ${q(a.message)}`,
+  restoreFromRepo: (a) => `put the folder of the repo ${q(a.repo)} back to commit ${q(a.commit, 12)}`,
+  deleteApp: (a) => `deleted the app ${q(a.name)} (in the trash)`,
+  deleteDocuments: (a, out) => `deleted ${Number(out?.count) || "some"} document${out?.count === 1 ? "" : "s"}${a.folder ? ` in ${q(a.folder)}` : ""} (in the trash)`,
+  restoreFromTrash: (a, out) => `restored ${q(out?.restored || a.id)} from the trash`,
+  stripeTestEvent: (a) => `sent a Stripe test event to ${q(a.app)} (preview)`,
   setupPayments: () => `asked you to verify with Stripe for live payments (a card)`,
-  proposeCard: (a) => `added the card ${quoted(a.title)}`,
-  createTask: (a) => `created the task ${quoted(a.title)}`,
-  editTask: (a) => `changed the task ${quoted(a.title || a.id)}`
+  proposeCard: (a) => `added the card ${q(a.title)} for you`
 };
 
-/** The client as the chat names it: "Claude Code (MCP)". */
-export function mcpClientLabel(ctx: Pick<OperatorContext, "runBy">): string {
-  return `${short(String(ctx.runBy || "").replace(/^mcp:/, "") || "An outside agent", 60)} (MCP)`;
+/** The note of one tool call (without who did it), or null. */
+export function mcpWriteNote(name: string, args: unknown, out: unknown, failed: boolean): string | null {
+  if (!Object.prototype.hasOwnProperty.call(WRITE_NOTES, name)) return null;
+  if (failed && !(out as { waitingForFounder?: unknown } | null)?.waitingForFounder) return null;
+  return WRITE_NOTES[name](args ?? {}, out);
 }
 
+/** Who did it, as every note names it: never the client's own name (the
+ *  app chose it; the founder sees it under Connected agents). */
+export const MCP_NOTE_LABEL = "An outside agent (MCP)";
+
 /** A note in the company chat about what an outside agent did. */
-export function mcpNote(ctx: Pick<OperatorContext, "sql" | "runBy" | "onDataChange">, what: string): void {
-  if (chatNote(ctx.sql, `${mcpClientLabel(ctx)} ${what}.`, "mcp")) ctx.onDataChange?.("chat");
+export function mcpNote(ctx: Pick<OperatorContext, "sql" | "onDataChange">, what: string): void {
+  if (chatNote(ctx.sql, `${MCP_NOTE_LABEL} ${what}.`, "mcp")) ctx.onDataChange?.("chat");
 }
 
 /** tools/list: name, description and JSON schema of each tool. */
@@ -163,8 +178,8 @@ export async function mcpRunTool(ctx: OperatorContext, name: string, args: unkno
     const out = await t.execute(input, { toolCallId: `mcp-${crypto.randomUUID()}`, messages: [] });
     // The tools' own way to fail: { error: "..." } (toolErrorResult)
     const failed = !!out && typeof out === "object" && typeof (out as { error?: unknown }).error === "string";
-    const note = WRITE_NOTES[name];
-    if (note && !failed) mcpNote(ctx, note(input ?? {}, out));
+    const what = mcpWriteNote(name, input ?? {}, out, failed);
+    if (what) mcpNote(ctx, what);
     return text(out, failed);
   } catch (e) {
     // A thrown error may hold internal detail: only FilesError messages are

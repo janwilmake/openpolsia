@@ -12,35 +12,41 @@
 // still allowed by the plan), then unpacked in the company DO
 // (receiveUpload) with the rules of the AI's bash (bash-sandbox.ts): text
 // and .png/.jpg/.jpeg/.webp files become documents (up to
-// MAX_SAVED_DOC_BYTES each, an app folder's limits apply); other binary or
-// larger files become company files at the same path (files.ts: its quota
-// and MAX_FILE_BYTES), or, under apps/<app>/, that app's own files (env.FILES,
-// preview and production). Refused: absolute paths, "..", links, devices;
-// at most MAX_UPLOAD_ENTRIES entries and MCP_UPLOAD_BYTES_PER_DAY unpacked
-// (also per company per day, caps.ts). replace: documents of the folder
-// that aren't in the upload go to the trash as one entry. The answer lists
-// saved and notSaved ({path, reason}) as justBash does, and the company
-// chat gets one note ("Claude Code (MCP) uploaded 12 files to apps/blog/").
+// MAX_SAVED_DOC_BYTES each, decided by size before anything is decoded; an
+// app folder's limits apply); other binary or larger files become company
+// files at the same path (files.ts: its quota and MAX_FILE_BYTES), or,
+// under apps/<app>/, that app's preview files (env.FILES of the preview;
+// the live app's files are its own data, never written from here).
+// Refused: absolute paths, "..", links, devices; at most
+// MAX_UPLOAD_ENTRIES entries and MAX_UPLOAD_BYTES sent and unpacked, and
+// MCP_UPLOAD_BYTES_PER_DAY per company per day (caps.ts). Nothing is lost:
+// the earlier versions of documents it changes, and with replace the
+// folder's documents that aren't in the upload, go to the trash as one
+// entry (restoring it undoes the upload's documents); a file it replaces
+// goes to the trash first. Both count toward the grant's delete budget for
+// the day. The answer lists saved and notSaved ({path, reason}) as justBash
+// does, and the company chat gets one note ("An outside agent (MCP)
+// uploaded 12 files to `apps/blog/`.").
 import { tool } from "ai";
 import { z } from "zod/v4";
 import { MCP_UPLOAD_BYTES_PER_DAY, reserveDailyAmount } from "./caps";
 import { b64url, sha256Hex } from "./encode";
 import { MAX_SAVED_DOC_BYTES, imageKindError, isImagePath, newTitleError, strictUtf8, toBase64, type NotSaved } from "./bash-sandbox";
 import { appFolderLimit, sqlDocStore } from "./bash-routes";
-import { FilesError, ScopedFiles } from "./files";
-import { DELETE_LIMITS, MAX_TRASH_DOCUMENTS, newDeleteBudget, trashDocuments, type Trashed } from "./trash";
+import { FilesError, ScopedFiles, trashedFileName } from "./files";
+import { DELETE_LIMITS, MAX_TRASH_DOCUMENTS, addTrash, newDeleteBudget, trashReplaced, type Trashed } from "./trash";
 import { chatNote } from "./chat-log";
 import { ByteReader, TarError, isGzip, isTar, readTar } from "./tar";
 import { effectivePreset, issuerOf, liveGrant } from "./mcp-oauth";
 import { argsSummary } from "./mcp";
-import type { McpCaller, McpDeps } from "./mcp-tools";
+import { MCP_NOTE_LABEL, noteValue, type McpCaller, type McpDeps } from "./mcp-tools";
 import type { OperatorContext } from "./llm-operator";
 import type { Env } from "./types";
 
 export const UPLOAD_PATH = "/mcp/upload/";
 export const UPLOAD_TTL_MS = 15 * 60_000;
-/** One upload: what is sent, and what it unpacks to */
-export const MAX_UPLOAD_BYTES = MCP_UPLOAD_BYTES_PER_DAY;
+/** One upload: what is sent, and what it unpacks to (half a day's) */
+export const MAX_UPLOAD_BYTES = 25 * 1024 * 1024;
 export const MAX_UPLOAD_ENTRIES = 1000;
 const MB = 1024 * 1024;
 const TOKEN = /^opup_[A-Za-z0-9_-]{43}$/;
@@ -54,6 +60,7 @@ export function cleanFolder(raw: unknown): string {
 /** Why this can't be an upload folder, or null. */
 export function uploadFolderError(folder: string, replace: boolean): string | null {
   if (!folder) return replace ? "replace needs a folder (e.g. apps/blog/): it would move every other document to the trash." : null;
+  if (replace && folder === "apps") return "replace takes one app's folder (apps/<app>/), not apps/ itself: it would move every other app's documents to the trash.";
   if (/\/\//.test(folder)) return 'The folder has an empty part ("//").';
   const bad = newTitleError(folder + "/x");
   return bad ? `Not a folder of documents: ${bad}.` : null;
@@ -68,8 +75,8 @@ export function uploadLinkTool(ctx: OperatorContext) {
       "Get a one-time URL to upload files into a folder of the company's documents (apps/<app>/ for an app, or research/, brand/, the top). " +
       "Your shell sends the bytes, never the tool call: a folder as a .tar.gz with `tar czf - -C ./dist . | curl -sS -T - '<url>'`, or one file with `curl -sS -T hero.jpg '<url>?path=images/hero.jpg'`. " +
       `The URL works once, for ${UPLOAD_TTL_MS / 60_000} minutes, up to ${MAX_UPLOAD_BYTES / MB} MB (also ${MCP_UPLOAD_BYTES_PER_DAY / MB} MB a day per company) and ${MAX_UPLOAD_ENTRIES} files. ` +
-      `Text and .png/.jpg/.jpeg/.webp files become documents (up to ${Math.round(MAX_SAVED_DOC_BYTES / 1024)} KB each; an app folder's file and size limits apply); other binary or larger files become company files at the same path, or under apps/<app>/ that app's own files (env.FILES, preview and production). ` +
-      "replace: true moves the folder's documents that aren't in the upload to the trash (one entry, restoreFromTrash undoes it). The answer of curl lists saved and notSaved (with the reason). Files in an app folder are online after the next deployApp.",
+      `Text and .png/.jpg/.jpeg/.webp files become documents (up to ${Math.round(MAX_SAVED_DOC_BYTES / 1024)} KB each; an app folder's file and size limits apply); other binary or larger files become company files at the same path, or under apps/<app>/ that app's preview files (env.FILES in the preview only; not copied to the live app). ` +
+      "Documents the upload changes keep their earlier version in the trash, and replace: true also moves the folder's documents that aren't in the upload there: one entry, restoreFromTrash undoes the upload. A file already at a path goes to the trash before it is replaced. The answer of curl lists saved and notSaved (with the reason). Documents in an app folder are online after the next deployApp.",
     inputSchema: z.object({
       folder: z.string().describe('Folder of documents, e.g. "apps/blog/" ("" for the top)'),
       replace: z.boolean().optional().describe("Move the folder's documents that aren't in the upload to the trash (default false)")
@@ -213,6 +220,8 @@ function relPath(raw: string): string | { reason: string } | null {
   p = p.replace(/\/+$/, "");
   if (!p || p === ".") return null;
   if (p.startsWith("/")) return { reason: "absolute paths aren't uploaded" };
+  // eslint-disable-next-line no-control-regex
+  if (/[\\\u0000-\u001f\u007f]/.test(p)) return { reason: "paths with a backslash or control characters aren't uploaded" };
   if (p.split("/").some((s) => s === "..")) return { reason: 'paths with ".." aren\'t uploaded' };
   return p;
 }
@@ -222,6 +231,27 @@ const utf8Size = (s: string) => new TextEncoder().encode(s).byteLength;
 type Planned =
   | { rel: string; title: string; to: "document"; content: string; kind: "text" | "image"; bytes: number }
   | { rel: string; title: string; to: "file"; data: Uint8Array; why: string };
+
+/** Where one file of an upload goes: a document (text, or an image as
+ *  base64) or a file. Decided by its size first, so a file too large to be
+ *  a document is never decoded; null: refused (notSaved with `reason`). */
+export function planEntry(rel: string, title: string, bytes: Uint8Array): Planned | { reason: string } {
+  const kb = Math.round(MAX_SAVED_DOC_BYTES / 1024);
+  if (isImagePath(title)) {
+    const wrong = imageKindError(title, bytes);
+    if (wrong) return { reason: wrong };
+    // base64 is 4/3 of the bytes
+    if (bytes.byteLength > Math.floor((MAX_SAVED_DOC_BYTES * 3) / 4)) return { rel, title, to: "file", data: bytes, why: `over the ${kb} KB a document holds (as base64)` };
+    return { rel, title, to: "document", content: toBase64(bytes), kind: "image", bytes: bytes.byteLength };
+  }
+  if (bytes.byteLength > MAX_SAVED_DOC_BYTES) return { rel, title, to: "file", data: bytes, why: `over the ${kb} KB a document holds` };
+  const text = strictUtf8(bytes);
+  if (text === null) return { rel, title, to: "file", data: bytes, why: "binary" };
+  return { rel, title, to: "document", content: text, kind: "text", bytes: utf8Size(text) };
+}
+
+const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`;
+const sameBytes = (a: Uint8Array, b: Uint8Array) => a.byteLength === b.byteLength && a.every((x, i) => x === b[i]);
 
 /** Unpack an upload into the folder (see the top of this file). The worker
  *  checked the link and the grant; this runs in the company DO. */
@@ -317,142 +347,170 @@ export async function receiveUpload(d: McpDeps, caller: McpCaller, u: UploadRequ
       notSaved.push({ path: rel, reason: titleBad });
       continue;
     }
-    if (isImagePath(title)) {
-      const wrong = imageKindError(title, e.bytes);
-      if (wrong) {
-        notSaved.push({ path: rel, reason: wrong });
-        continue;
-      }
-      const content = toBase64(e.bytes);
-      planned.set(
-        title,
-        utf8Size(content) <= MAX_SAVED_DOC_BYTES
-          ? { rel, title, to: "document", content, kind: "image", bytes: e.bytes.byteLength }
-          : { rel, title, to: "file", data: e.bytes, why: `over the ${Math.round(MAX_SAVED_DOC_BYTES / 1024)} KB a document holds (as base64)` }
-      );
-      continue;
-    }
-    const text = strictUtf8(e.bytes);
-    if (text === null) planned.set(title, { rel, title, to: "file", data: e.bytes, why: "binary" });
-    else if (utf8Size(text) > MAX_SAVED_DOC_BYTES) planned.set(title, { rel, title, to: "file", data: e.bytes, why: `over the ${Math.round(MAX_SAVED_DOC_BYTES / 1024)} KB a document holds` });
-    else planned.set(title, { rel, title, to: "document", content: text, kind: "text", bytes: utf8Size(text) });
+    const p = planEntry(rel, title, e.bytes);
+    if ("reason" in p) notSaved.push({ path: rel, reason: p.reason });
+    else planned.set(title, p);
   }
   if (gitSkipped) notSaved.push({ path: ".git/", reason: "Git metadata isn't uploaded" });
   const plan = [...planned.values()].sort((a, b) => (a.title < b.title ? -1 : 1));
   if (!plan.length) return { status: 400, body: { error: "No file in the upload could be saved.", saved: [], notSaved } };
 
-  // 3. replace: the folder's other documents, within this grant's delete budget for today
-  let toTrash: string[] = [];
-  const budget = newDeleteBudget(sql, `mcp:${caller.grantId}:${new Date().toISOString().slice(0, 10)}`);
+  // 3. The documents: which are new, changed or the same; replace: the
+  // folder's documents that aren't in the upload go. The app folder's
+  // limits count what stays.
+  const docPlan = plan.filter((p): p is Extract<Planned, { to: "document" }> => p.to === "document");
+  let toTrash: { id: string; title: string }[] = [];
   if (u.replace) {
-    const keep = new Set(plan.filter((p) => p.to === "document").map((p) => p.title));
+    const keep = new Set(docPlan.map((p) => p.title));
     toTrash = ([...sql.exec("SELECT id, title FROM document WHERE title >= ? AND title < ?", folder + "/", folder + "0")] as any[])
       .filter((r) => !keep.has(String(r.title)))
-      .map((r) => String(r.id));
+      .map((r) => ({ id: String(r.id), title: String(r.title) }));
+  }
+  const goneTitles = new Set(toTrash.map((r) => r.title));
+  const store = sqlDocStore(sql);
+  const folderStats = new Map<string, Map<string, number>>();
+  type Write = { p: Extract<Planned, { to: "document" }>; id: string; old?: { id: string; title: string; content: string; created_at: string } };
+  const writes: Write[] = [];
+  let unchanged = 0;
+  for (const p of docPlan) {
+    const existing = [...sql.exec("SELECT id, title, content, created_at FROM document WHERE title = ? ORDER BY created_at DESC, rowid DESC LIMIT 1", p.title)][0] as Write["old"];
+    if (existing && String(existing.content) === p.content) {
+      unchanged++;
+      continue;
+    }
+    const limit = appFolderLimit(p.title);
+    if (limit) {
+      let stats = folderStats.get(limit.folder);
+      if (!stats) {
+        stats = store.folderSizes(limit.folder);
+        for (const t of goneTitles) stats.delete(t);
+        folderStats.set(limit.folder, stats);
+      }
+      const files = new Map(stats);
+      files.set(p.title, utf8Size(p.content));
+      const sum = [...files.values()].reduce((n, b) => n + b, 0);
+      if (files.size > limit.maxFiles) {
+        notSaved.push({ path: p.rel, reason: `${limit.folder}/ would have ${files.size} files; an app can have at most ${limit.maxFiles}` });
+        continue;
+      }
+      if (sum > limit.maxBytes) {
+        notSaved.push({ path: p.rel, reason: `${limit.folder}/ would be ${Math.round(sum / 1024)} KB; the limit is ${Math.round(limit.maxBytes / MB)} MB` });
+        continue;
+      }
+      folderStats.set(limit.folder, files);
+    }
+    writes.push({ p, id: existing ? String(existing.id) : crypto.randomUUID(), old: existing });
+  }
+  const filePlan = plan.filter((p): p is Extract<Planned, { to: "file" }> => p.to === "file");
+
+  // 4. What goes to the trash (the documents it replaces or moves away, as
+  // one entry), from this grant's delete budget for today: taken now, given
+  // back if nothing is saved
+  const budget = newDeleteBudget(sql, `mcp:${caller.grantId}:${new Date().toISOString().slice(0, 10)}`);
+  const versions = writes.filter((w) => w.old).map((w) => w.old!);
+  const toTrashCount = toTrash.length + versions.length;
+  if (toTrashCount) {
     const max = Math.min(MAX_TRASH_DOCUMENTS, budget.left("documents"));
-    if (toTrash.length > max) {
+    if (toTrashCount > max || !budget.take("documents", toTrashCount)) {
       return {
         status: 400,
         body: {
-          error: `replace would move ${toTrash.length} documents of ${folder}/ to the trash; this connection may delete ${max} more today (at most ${DELETE_LIMITS.documents} a day). Nothing was saved. Upload without replace, or delete with deleteDocuments in steps.`
+          error: `This upload would put ${plural(toTrashCount, "document")} in the trash (${versions.length} replaced, ${toTrash.length} not in the upload); this connection may put ${Math.min(max, budget.left("documents"))} more there today (at most ${DELETE_LIMITS.documents} a day). Nothing was saved. Upload less, or without replace.`,
+          notSaved
         }
       };
     }
   }
 
-  // 4. Today's bytes for the company (unpacked)
-  const total = plan.reduce((n, p) => n + (p.to === "document" ? p.bytes : p.data.byteLength), 0);
+  // 5. Today's bytes for the company (unpacked)
+  const total = writes.reduce((n, w) => n + w.p.bytes, 0) + filePlan.reduce((n, p) => n + p.data.byteLength, 0);
   if (!(await reserveDailyAmount(d.db, `mcp_upload:${d.companyId}`, total, MCP_UPLOAD_BYTES_PER_DAY))) {
+    if (toTrashCount) budget.give("documents", toTrashCount);
     return {
       status: 429,
       body: { error: `This company's uploads would pass ${MCP_UPLOAD_BYTES_PER_DAY / MB} MB today (UTC). Nothing was saved. Try again tomorrow, or upload less.` }
     };
   }
 
-  // 5. The trash first, so the folder's limits count what stays
+  // 6. The trash, then the documents (no await in between: nothing else
+  // runs in the DO meanwhile)
   let trashed: Trashed[] = [];
-  if (toTrash.length) {
-    const out = trashDocuments(sql, { ids: toTrash }, "mcp", { name: `${toTrash.length} document${toTrash.length === 1 ? "" : "s"} in ${folder}/ (replaced by an upload)` });
-    if ("error" in out) notSaved.push({ path: folder + "/", reason: `replace: ${out.error}` });
-    else {
-      budget.take("documents", out.count);
-      trashed = out.trashed;
+  if (toTrashCount) {
+    const out = trashReplaced(
+      sql,
+      { moved: toTrash.map((r) => r.id), versions, added: writes.map((w) => w.id) },
+      "mcp",
+      `an outside agent's upload to ${folder ? folder + "/" : "the documents"}`
+    );
+    if ("error" in out) {
+      budget.give("documents", toTrashCount);
+      return { status: 400, body: { error: `Nothing was saved: ${out.error}`, notSaved } };
     }
+    trashed = out.trashed;
+  }
+  const saved: Record<string, unknown>[] = [];
+  for (const w of writes) {
+    if (w.old) store.update(w.id, w.p.content);
+    else sql.exec("INSERT INTO document (id, title, content, created_at) VALUES (?, ?, ?, ?)", w.id, w.p.title, w.p.content, new Date().toISOString());
+    saved.push({ path: w.p.rel, title: w.p.title, id: w.id, bytes: w.p.bytes, kind: w.p.kind, created: !w.old });
   }
 
-  // 6. Documents (as justBash saves them) and files
-  const saved: Record<string, unknown>[] = [];
-  let unchanged = 0;
-  const store = sqlDocStore(sql);
-  const folderStats = new Map<string, Map<string, number>>();
+  // 7. Files: company files at the same path, or under apps/<app>/ that
+  // app's preview files. A file already there goes to the trash first.
   const tier = d.paid ? "paid" : "free";
-  for (const p of plan) {
-    if (p.to === "document") {
-      const existing = [...sql.exec("SELECT id, content FROM document WHERE title = ? ORDER BY created_at DESC, rowid DESC LIMIT 1", p.title)][0] as { id: string; content: string } | undefined;
-      if (existing && String(existing.content) === p.content) {
-        unchanged++;
-        continue;
-      }
-      const limit = appFolderLimit(p.title);
-      if (limit) {
-        let stats = folderStats.get(limit.folder);
-        if (!stats) folderStats.set(limit.folder, (stats = store.folderSizes(limit.folder)));
-        const files = new Map(stats);
-        files.set(p.title, utf8Size(p.content));
-        const sum = [...files.values()].reduce((n, b) => n + b, 0);
-        if (files.size > limit.maxFiles) {
-          notSaved.push({ path: p.rel, reason: `${limit.folder}/ would have ${files.size} files; an app can have at most ${limit.maxFiles}` });
-          continue;
-        }
-        if (sum > limit.maxBytes) {
-          notSaved.push({ path: p.rel, reason: `${limit.folder}/ would be ${Math.round(sum / 1024)} KB; the limit is ${Math.round(limit.maxBytes / MB)} MB` });
-          continue;
-        }
-        folderStats.set(limit.folder, files);
-      }
-      let id: string;
-      if (existing) {
-        store.update(String(existing.id), p.content);
-        id = String(existing.id);
-      } else id = store.create(p.title, p.content);
-      saved.push({ path: p.rel, title: p.title, id, bytes: p.bytes, kind: p.kind, created: !existing });
-      continue;
-    }
-    // A file: company files at the same path, or an app's own files
-    const bucket = d.env?.FILES;
+  let filesTrashed = 0;
+  const bucket = d.env?.FILES;
+  for (const p of filePlan) {
     if (!bucket) {
       notSaved.push({ path: p.rel, reason: `${p.why}: such files go to company files, which aren't available here` });
       continue;
     }
     try {
       const m = p.title.match(/^apps\/([^/]+)\/(.+)$/);
-      if (p.title.startsWith("apps/")) {
-        if (!m) throw new FilesError(400, "a file directly in apps/ can't be stored: put it in an app's folder");
-        for (const env of ["preview", "production"] as const) {
-          await new ScopedFiles({ bucket, db: d.db, companyId: d.companyId, tier, scope: { kind: "app", app: m[1], env } }).put(m[2], p.data);
+      if (p.title.startsWith("apps/") && !m) throw new FilesError(400, "a file directly in apps/ can't be stored: put it in an app's folder");
+      const files = new ScopedFiles({ bucket, db: d.db, companyId: d.companyId, tier, scope: m ? { kind: "app", app: m[1], env: "preview" } : { kind: "company" } });
+      const path = m ? m[2] : p.title;
+      const where = m ? `${m[1]}'s preview files (${p.why}): env.FILES.get("${m[2]}") in the preview; not copied to the live app` : `company files (${p.why}), on the founder's dashboard`;
+      const old = await files.head(path);
+      if (old) {
+        const got = old.size === p.data.byteLength ? await files.get(path) : null;
+        if (got && sameBytes(new Uint8Array(await new Response(got.body).arrayBuffer()), p.data)) {
+          unchanged++;
+          continue;
         }
-        saved.push({ path: p.rel, title: p.title, bytes: p.data.byteLength, kind: "file", where: `${m[1]}'s own files, preview and production (${p.why}): env.FILES.get("${m[2]}")` });
-      } else {
-        await new ScopedFiles({ bucket, db: d.db, companyId: d.companyId, tier, scope: { kind: "company" } }).put(p.title, p.data);
-        saved.push({ path: p.rel, title: p.title, bytes: p.data.byteLength, kind: "file", where: `company files (${p.why}), on the founder's dashboard` });
+        if (!budget.take("files", 1)) {
+          notSaved.push({ path: p.rel, reason: `a file is already there; it would go to the trash, and this connection may put at most ${DELETE_LIMITS.files} files there a day` });
+          continue;
+        }
+        const f = await files.trash(path, crypto.randomUUID());
+        if (f) {
+          const item = addTrash(sql, { id: f.id, kind: "file", name: trashedFileName(f), data: { scope: f.scope, path: f.path, key: f.key, size: f.size, contentType: f.contentType }, by: "mcp" });
+          trashed.push({ id: item.id, line: item.line });
+          filesTrashed++;
+        } else budget.give("files", 1);
       }
+      await files.put(path, p.data);
+      saved.push({ path: p.rel, title: p.title, bytes: p.data.byteLength, kind: "file", where, ...(old ? { replaced: "the earlier file is in the trash" } : {}) });
     } catch (e) {
       const msg = e instanceof FilesError ? e.message : `it couldn't be stored (${String((e as Error)?.message || e).slice(0, 120)})`;
       notSaved.push({ path: p.rel, reason: `${p.why}, so it goes to files, but ${msg.charAt(0).toLowerCase() + msg.slice(1)}` });
     }
   }
 
-  // 7. One note in the company chat
+  // 8. One note in the company chat (no name the agent chose, see mcp-tools.ts)
   const docs = saved.filter((s) => s.kind !== "file").length;
   const files = saved.length - docs;
   if (saved.length || trashed.length) {
-    const where = folder ? `${folder}/` : "the documents";
-    const parts = [`uploaded ${saved.length} file${saved.length === 1 ? "" : "s"} to ${where}`];
-    if (trashed.length) parts.push(`moved ${toTrash.length} document${toTrash.length === 1 ? "" : "s"} that weren't in the upload to the trash`);
-    const client = String(caller.client || "An outside agent").replace(/\s+/g, " ").trim().slice(0, 60);
-    if (chatNote(sql, `${client} (MCP) ${parts.join(" and ")}.`, "mcp")) d.onDataChange?.("chat");
+    const where = folder ? noteValue(folder + "/") : "the documents";
+    const parts = [`uploaded ${plural(saved.length, "file")} to ${where}`];
+    const replaced = versions.length + filesTrashed;
+    if (replaced || toTrash.length) {
+      const what = [replaced ? `${plural(replaced, "earlier version")}` : "", toTrash.length ? `${plural(toTrash.length, "document")} that weren't in the upload` : ""].filter(Boolean);
+      parts.push(`moved ${what.join(" and ")} to the trash`);
+    }
+    if (chatNote(sql, `${MCP_NOTE_LABEL} ${parts.join(" and ")}.`, "mcp")) d.onDataChange?.("chat");
   }
-  if (docs) d.onDataChange?.("document");
+  if (docs || toTrash.length) d.onDataChange?.("document");
   if (files) d.onDataChange?.("files");
   if (trashed.length) d.onDataChange?.("trash");
   return {
@@ -461,9 +519,16 @@ export async function receiveUpload(d: McpDeps, caller: McpCaller, u: UploadRequ
       saved,
       notSaved,
       ...(unchanged ? { unchanged } : {}),
-      ...(trashed.length ? { trashed, trashedNote: `restoreFromTrash {id: "${trashed[0].id}"} puts the replaced documents back.` } : {}),
+      ...(trashed.length
+        ? {
+            trashed,
+            trashedNote: `restoreFromTrash {id} puts back what this upload replaced${toTrashCount ? ` (the documents: "${trashed[0].id}", which also takes this upload's documents out)` : ""}.`
+          }
+        : {}),
       bytes: total,
-      ...(folder.startsWith("apps/") ? { note: "Files in an app folder are online after the next deployApp." } : {})
+      ...(folder.startsWith("apps/") || folder === "apps"
+        ? { note: "Documents in an app folder are online after the next deployApp. Files too large or not text for a document go to the app's preview files only; the live app's files are its own data and aren't copied on promoteApp." }
+        : {})
     }
   };
 }

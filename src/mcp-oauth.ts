@@ -410,7 +410,8 @@ export async function liveGrant(db: D1Database, grantId: string): Promise<Grant 
  *  apps.ts)? */
 export async function hasTrialOrPaid(db: D1Database, userId: string): Promise<boolean> {
   const b = await db.prepare(`SELECT subscription_status FROM user_billing WHERE user_id = ?`).bind(userId).first<{ subscription_status: string }>();
-  return b?.subscription_status === "active";
+  // Stripe's "trialing" is stored as "active" (stripe.ts); either counts
+  return b?.subscription_status === "active" || b?.subscription_status === "trialing";
 }
 
 /** What a live grant may do now: a Build grant acts as Read while the
