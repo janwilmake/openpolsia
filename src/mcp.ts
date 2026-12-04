@@ -2,7 +2,9 @@
 // stateless (JSON answers only, no SSE, no session), written by hand. One
 // connection is one company: the grant behind the access token decides
 // which (mcp-oauth.ts). It does initialize, ping, tools/list and tools/call;
-// notifications get 202. GET is 405 (no server-to-client stream).
+// notifications get 202. GET is 405 (no server-to-client stream), except
+// from a browser (Accept: text/html), which gets the page that says how to
+// connect (public/mcp.html, mcpPageWanted).
 //
 // Every request: the bearer token is checked, then its grant (not revoked,
 // and its user still owns the company: liveGrant), then what it may do now
@@ -17,6 +19,7 @@ import { reserveDailyLimit } from "./caps";
 import { effectivePreset, grantForAccessToken, issuerOf, resourceMetadataUrl, resourceOf, type Grant } from "./mcp-oauth";
 import type { McpCallAnswer, McpCaller, McpToolDef } from "./mcp-tools";
 import type { Env } from "./types";
+import mcpPageHTML from "../public/mcp.html";
 
 /** Newest first; an unknown version asked for gets the newest. */
 export const MCP_PROTOCOL_VERSIONS = ["2025-11-25", "2025-06-18", "2025-03-26"];
@@ -106,9 +109,18 @@ function unauthorized(issuer: string, error?: string): Response {
   });
 }
 
+/** GET /mcp from a browser: Accept names text/html and not an event
+ *  stream (an MCP client's GET asks for text/event-stream and gets 405). */
+export function mcpPageWanted(request: Request): boolean {
+  if (request.method !== "GET") return false;
+  const accept = (request.headers.get("accept") || "").toLowerCase();
+  return accept.includes("text/html") && !accept.includes("text/event-stream");
+}
+
 /** /mcp on the platform host. */
 export async function handleMcp(request: Request, env: Env, ctx: Pick<ExecutionContext, "waitUntil">, url: URL): Promise<Response> {
   if (request.method === "OPTIONS") return new Response(null, { status: 204, headers: CORS });
+  if (mcpPageWanted(request)) return new Response(mcpPageHTML, { headers: { "Content-Type": "text/html;charset=utf-8", Vary: "Accept" } });
   if (request.method !== "POST") return reply({ error: "Use POST: this server answers with JSON only (no SSE stream)" }, 405, { Allow: "POST, OPTIONS" });
   if (!originAllowed(request.headers.get("origin"))) return reply({ error: "Origin not allowed" }, 403);
   const issuer = issuerOf(env, url);

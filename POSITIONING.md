@@ -31,6 +31,12 @@ OpenPolsia starts and runs an online company for you with AI agents: a website, 
 - **Integrations from the community.** A business needs more tools than any one team can integrate. Open code lets others add them (see [ROADMAP.md](ROADMAP.md#connections-to-the-real-world)).
 - **Building in public.** Open code goes with open numbers: companies, revenue, AI cost and our share, published regularly.
 
+## Run it from your own agents
+
+- **Your agent, our accounts.** Founders and builders connect Claude Code, Claude or Cursor to their company over MCP ([openpolsia.com/mcp](https://openpolsia.com/mcp)). Their agent deploys apps, changes data with scripts, commits to the repo and reads the logs and numbers, on the hosting, payments and domains OpenPolsia already holds. No AI of ours in between, and no credits.
+- **The same rules as our AI.** What reaches other people or moves money (email, domains, secret values, live payments) still waits for the founder, as a card. Every change shows in the company chat.
+- **How we say it:** "Use OpenPolsia from your own agent." No new AI to trust: the one-account layer under the agent you already use.
+
 ## What open source doesn't give away
 
 The value isn't in the code. It's in the one-account layer:
