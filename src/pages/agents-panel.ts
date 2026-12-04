@@ -1,8 +1,9 @@
 // "Connected agents" on the dashboard (third column, under Secrets): the
 // company's active MCP grants (mcp-oauth.ts), one compact row each: client,
 // access, last used, Revoke. With none, one line with the command that
-// connects Claude Code. Revoke posts to /api/company/:id/mcp/grants/:id/revoke
-// (owner only, same-origin; worker.ts).
+// connects Claude Code; "How to connect" opens /mcp (public/mcp.html).
+// Revoke posts to /api/company/:id/mcp/grants/:id/revoke (owner only,
+// same-origin; worker.ts).
 // agentsHTML renders on the server; AGENTS_SCRIPT has the same renderer for
 // the browser (refreshDashboard). Keep the two in sync.
 import { escapeHtml } from "../types";
@@ -10,6 +11,7 @@ import type { GrantListItem } from "../mcp-oauth";
 
 const PRESET_LABEL: Record<string, string> = { read: "Read", build: "Build" };
 export const CONNECT_COMMAND = "claude mcp add --transport http openpolsia https://openpolsia.com/mcp";
+const HEAD = `<h3>Connected agents <a href="/mcp" class="show-all" target="_blank" rel="noopener">How to connect</a></h3>`;
 
 export function agentsHTML(grants: GrantListItem[] | undefined): string {
   if (!grants) return "";
@@ -23,7 +25,7 @@ export function agentsHTML(grants: GrantListItem[] | undefined): string {
         )
         .join("")
     : `<div class="section-item item-meta">None. <code class="agent-cmd">${escapeHtml(CONNECT_COMMAND)}</code></div>`;
-  return `<div class="section agents"><h3>Connected agents</h3>${rows}</div>`;
+  return `<div class="section agents">${HEAD}${rows}</div>`;
 }
 
 export const AGENTS_CSS = `
@@ -36,6 +38,7 @@ export const AGENTS_CSS = `
 // Browser code (ES5). Uses COMPANY_ID and refreshDashboard().
 export const AGENTS_SCRIPT = String.raw`
     var AGENT_PRESETS = ${JSON.stringify(PRESET_LABEL)};
+    var AGENTS_HEAD = ${JSON.stringify(HEAD)};
     // As escapeHtml (types.ts), so both sides give the same HTML
     function agentEsc(s) {
       return String(s == null ? '' : s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
@@ -49,7 +52,7 @@ export const AGENTS_SCRIPT = String.raw`
               + '</span><button type="button" class="card-btn" data-grant="' + agentEsc(g.id) + '" onclick="agentRevoke(this)">Revoke</button></div>';
           }).join('')
         : '<div class="section-item item-meta">None. <code class="agent-cmd">' + agentEsc(${JSON.stringify(CONNECT_COMMAND)}) + '</code></div>';
-      return '<div class="section agents"><h3>Connected agents</h3>' + rows + '</div>';
+      return '<div class="section agents">' + AGENTS_HEAD + rows + '</div>';
     }
     function agentRevoke(btn) {
       var id = btn.getAttribute('data-grant');

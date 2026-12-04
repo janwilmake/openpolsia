@@ -377,6 +377,27 @@ await test("metadata: protected resource (both paths) and authorization server",
   assert.equal((await call(MCP_URL)).status, 405, "GET /mcp");
 });
 
+await test("GET /mcp: the page for browsers, 405 for an MCP client's stream; POST unchanged", async () => {
+  const page = await call(MCP_URL, { headers: { Accept: "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8" } });
+  assert.equal(page.status, 200);
+  assert.match(page.headers.get("content-type") || "", /^text\/html/);
+  const html = await page.text();
+  assert.ok(html.includes("claude mcp add --transport http openpolsia https://openpolsia.com/mcp"), "the Claude Code command");
+  assert.match(html, /tar czf - -C \.\/dist \. \| curl -sS -T - '&lt;url&gt;'/);
+  for (const accept of ["text/event-stream", "text/event-stream, text/html", "application/json"]) {
+    const res = await call(MCP_URL, { headers: { Accept: accept } });
+    assert.equal(res.status, 405, accept);
+    assert.equal(res.headers.get("allow"), "POST, OPTIONS");
+  }
+  const post = await call(MCP_URL, {
+    method: "POST",
+    headers: { Accept: "text/html, application/json, text/event-stream", "Content-Type": "application/json" },
+    body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "ping" })
+  });
+  assert.equal(post.status, 401, "POST is the endpoint: no token, 401");
+  assert.match(post.headers.get("www-authenticate") || "", /resource_metadata=/);
+});
+
 // ---------- The whole flow with the official SDK ----------
 
 let sdk: { provider: TestProvider; client: Client } | null = null;
@@ -921,6 +942,7 @@ await test("Connected agents: server and browser render the same HTML, escaped",
   for (const g of [grants, []]) assert.equal(render(g), agentsHTML(g));
   assert.doesNotMatch(agentsHTML(grants), /<script>/);
   assert.match(agentsHTML([]), /claude mcp add --transport http openpolsia https:\/\/openpolsia\.com\/mcp/);
+  assert.match(agentsHTML(grants), /<a href="\/mcp"[^>]*>How to connect<\/a>/);
   assert.equal(agentsHTML(undefined), "");
 });
 
