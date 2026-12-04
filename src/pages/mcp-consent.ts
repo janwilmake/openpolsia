@@ -56,7 +56,7 @@ export const READ_PRESET_LINE =
   "It can read documents, apps, logs, app databases, analytics, tasks, cards, repos and payments, and open your apps' pages. It can't change, send, deploy or delete anything.";
 /** ... and Build. */
 export const BUILD_PRESET_LINE =
-  "Also upload files, deploy and put apps live, roll back, run app scripts and crons, commit to repos, delete into the trash, and add cards. It can't email, see secret values, change domains or move live money.";
+  "Also upload files, deploy and put apps live, roll back, run app scripts and crons, commit to repos, delete into the trash, and add cards. It can't email, change domains or move live money; it uses secrets by name and never sees their values in answers.";
 
 export interface ConsentView {
   clientName: string;

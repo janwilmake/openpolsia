@@ -437,7 +437,8 @@ export function trashReplaced(
   sql: any,
   input: { moved: string[]; versions: { id: string; title: string; content: string; created_at: string }[]; added: string[] },
   by: string,
-  what: string
+  what: string,
+  extra: Record<string, unknown> = {}
 ): { trashed: Trashed[]; count: number } | { error: string } {
   const moved = [...new Set(input.moved)].map((id) => [...sql.exec("SELECT id, title, content, created_at FROM document WHERE id = ?", id)][0]).filter(Boolean) as any[];
   const count = moved.length + input.versions.length;
@@ -465,7 +466,7 @@ export function trashReplaced(
     id,
     kind: "document",
     name: `${count} document${count === 1 ? "" : "s"} replaced by ${what}`,
-    data: { count, titles: titles.slice(0, 20), replace: true, added: [...new Set(input.added)].slice(0, MAX_TRASH_DOCUMENTS) },
+    data: { ...extra, count, titles: titles.slice(0, 20), replace: true, added: [...new Set(input.added)].slice(0, MAX_TRASH_DOCUMENTS) },
     by
   });
   return { trashed: [{ id: item.id, line: item.line }], count };

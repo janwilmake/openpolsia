@@ -23,16 +23,19 @@
 // the earlier versions of documents it changes, and with replace the
 // folder's documents that aren't in the upload, go to the trash as one
 // entry (restoring it undoes the upload's documents); a file it replaces
-// goes to the trash first. Both count toward the grant's delete budget for
-// the day. The answer lists saved and notSaved ({path, reason}) as justBash
+// goes to the trash first. Documents moved away count toward the grant's
+// delete budget for the day; earlier versions have their own cap
+// (MCP_VERSIONS_PER_DAY). Saved documents are marked as an outside agent's
+// (document_source): the company AI reads them as untrusted. The answer
+// lists saved and notSaved ({path, reason}) as justBash
 // does, and the company chat gets one note ("An outside agent (MCP)
 // uploaded 12 files to `apps/blog/`.").
 import { tool } from "ai";
 import { z } from "zod/v4";
-import { MCP_UPLOAD_BYTES_PER_DAY, reserveDailyAmount } from "./caps";
+import { MCP_UPLOAD_BYTES_PER_DAY, MCP_VERSIONS_PER_DAY, reserveDailyAmount } from "./caps";
 import { b64url, sha256Hex } from "./encode";
 import { MAX_SAVED_DOC_BYTES, imageKindError, isImagePath, newTitleError, strictUtf8, toBase64, type NotSaved } from "./bash-sandbox";
-import { appFolderLimit, sqlDocStore } from "./bash-routes";
+import { appFolderLimit, markMcpDocuments, sqlDocStore } from "./bash-routes";
 import { FilesError, ScopedFiles, trashedFileName } from "./files";
 import { DELETE_LIMITS, MAX_TRASH_DOCUMENTS, addTrash, newDeleteBudget, trashReplaced, type Trashed } from "./trash";
 import { chatNote } from "./chat-log";
@@ -105,6 +108,40 @@ export function uploadLinkTool(ctx: OperatorContext) {
     }
   });
 }
+
+// ---------- writeFile over MCP ----------
+
+/** Before an outside agent changes a document (writeFile with an id): its
+ *  earlier version goes to the trash, restoring it undoes the edit.
+ *  Repeated edits of one document by one grant within an hour keep only
+ *  the first earlier version (that entry), so the trash isn't flooded.
+ *  Counted per grant and day (MCP_VERSIONS_PER_DAY), not from the delete
+ *  budget. */
+export async function keepEditVersion(
+  sql: any,
+  db: D1Database,
+  grantId: string,
+  existing: { id: string; title: string; content: string; created_at: string }
+): Promise<{ trashId: string; trashed?: Trashed[] } | { error: string }> {
+  const since = new Date(Date.now() - EDIT_COALESCE_MS).toISOString();
+  const open = [...sql.exec(
+    "SELECT id FROM trash WHERE kind = 'document' AND deleted_by = 'mcp' AND deleted_at >= ? AND json_extract(data, '$.editOf') = ? AND json_extract(data, '$.grant') = ? ORDER BY deleted_at DESC LIMIT 1",
+    since,
+    String(existing.id),
+    grantId
+  )][0] as { id: string } | undefined;
+  if (open) return { trashId: String(open.id) };
+  if (!(await reserveDailyAmount(db, `mcp_versions:${grantId}`, 1, MCP_VERSIONS_PER_DAY))) {
+    return { error: `the earlier version would go to the trash, and this connection may keep ${MCP_VERSIONS_PER_DAY} earlier versions a day (UTC). Try again tomorrow, or create a new document.` };
+  }
+  const t = trashReplaced(sql, { moved: [], versions: [existing], added: [String(existing.id)] }, "mcp", `an outside agent's edit of ${String(existing.title).slice(0, 200)}`, {
+    editOf: String(existing.id),
+    grant: grantId
+  });
+  if ("error" in t) return t;
+  return { trashId: t.trashed[0].id, trashed: t.trashed };
+}
+const EDIT_COALESCE_MS = 3600_000;
 
 // ---------- The upload: the worker's side ----------
 
@@ -403,37 +440,54 @@ export async function receiveUpload(d: McpDeps, caller: McpCaller, u: UploadRequ
   }
   const filePlan = plan.filter((p): p is Extract<Planned, { to: "file" }> => p.to === "file");
 
-  // 4. What goes to the trash (the documents it replaces or moves away, as
-  // one entry), from this grant's delete budget for today: taken now, given
-  // back if nothing is saved
+  // 4. What goes to the trash, as one entry: the documents replace moves
+  // away (from this grant's delete budget for today: taken now, given back
+  // if nothing is saved) and the earlier versions of the documents it
+  // changes (their own cap, MCP_VERSIONS_PER_DAY: editing never blocks
+  // deleting)
   const budget = newDeleteBudget(sql, `mcp:${caller.grantId}:${new Date().toISOString().slice(0, 10)}`);
   const versions = writes.filter((w) => w.old).map((w) => w.old!);
   const toTrashCount = toTrash.length + versions.length;
-  if (toTrashCount) {
+  if (toTrash.length) {
     const max = Math.min(MAX_TRASH_DOCUMENTS, budget.left("documents"));
-    if (toTrashCount > max || !budget.take("documents", toTrashCount)) {
+    if (toTrash.length > max || !budget.take("documents", toTrash.length)) {
       return {
         status: 400,
         body: {
-          error: `This upload would put ${plural(toTrashCount, "document")} in the trash (${versions.length} replaced, ${toTrash.length} not in the upload); this connection may put ${Math.min(max, budget.left("documents"))} more there today (at most ${DELETE_LIMITS.documents} a day). Nothing was saved. Upload less, or without replace.`,
+          error: `replace would move ${plural(toTrash.length, "document")} of ${folder}/ to the trash; this connection may delete ${Math.min(max, budget.left("documents"))} more today (at most ${DELETE_LIMITS.documents} a day). Nothing was saved. Upload without replace, or delete with deleteDocuments in steps.`,
           notSaved
         }
       };
     }
   }
+  const giveBack = () => {
+    if (toTrash.length) budget.give("documents", toTrash.length);
+  };
+  if (toTrashCount > MAX_TRASH_DOCUMENTS) {
+    giveBack();
+    return { status: 400, body: { error: `This upload would put ${toTrashCount} documents in the trash at once; at most ${MAX_TRASH_DOCUMENTS}. Nothing was saved. Upload in parts.`, notSaved } };
+  }
 
-  // 5. Today's bytes for the company (unpacked)
+  // 5. Today's bytes for the company (unpacked), and the earlier versions
   const total = writes.reduce((n, w) => n + w.p.bytes, 0) + filePlan.reduce((n, p) => n + p.data.byteLength, 0);
   if (!(await reserveDailyAmount(d.db, `mcp_upload:${d.companyId}`, total, MCP_UPLOAD_BYTES_PER_DAY))) {
-    if (toTrashCount) budget.give("documents", toTrashCount);
+    giveBack();
     return {
       status: 429,
       body: { error: `This company's uploads would pass ${MCP_UPLOAD_BYTES_PER_DAY / MB} MB today (UTC). Nothing was saved. Try again tomorrow, or upload less.` }
     };
   }
+  if (versions.length && !(await reserveDailyAmount(d.db, `mcp_versions:${caller.grantId}`, versions.length, MCP_VERSIONS_PER_DAY))) {
+    giveBack();
+    return {
+      status: 429,
+      body: { error: `This upload changes ${plural(versions.length, "document")}, whose earlier versions go to the trash; this connection may keep ${MCP_VERSIONS_PER_DAY} a day (UTC). Nothing was saved. Try again tomorrow.`, notSaved }
+    };
+  }
 
   // 6. The trash, then the documents (no await in between: nothing else
-  // runs in the DO meanwhile)
+  // runs in the DO meanwhile). They are marked as an outside agent's: the
+  // company AI reads them as untrusted.
   let trashed: Trashed[] = [];
   if (toTrashCount) {
     const out = trashReplaced(
@@ -443,7 +497,7 @@ export async function receiveUpload(d: McpDeps, caller: McpCaller, u: UploadRequ
       `an outside agent's upload to ${folder ? folder + "/" : "the documents"}`
     );
     if ("error" in out) {
-      budget.give("documents", toTrashCount);
+      giveBack();
       return { status: 400, body: { error: `Nothing was saved: ${out.error}`, notSaved } };
     }
     trashed = out.trashed;
@@ -454,9 +508,11 @@ export async function receiveUpload(d: McpDeps, caller: McpCaller, u: UploadRequ
     else sql.exec("INSERT INTO document (id, title, content, created_at) VALUES (?, ?, ?, ?)", w.id, w.p.title, w.p.content, new Date().toISOString());
     saved.push({ path: w.p.rel, title: w.p.title, id: w.id, bytes: w.p.bytes, kind: w.p.kind, created: !w.old });
   }
+  markMcpDocuments(sql, writes.map((w) => w.id));
 
   // 7. Files: company files at the same path, or under apps/<app>/ that
-  // app's preview files. A file already there goes to the trash first.
+  // app's preview files. A file already there goes to the trash first (an
+  // earlier version, counted with the documents' ones).
   const tier = d.paid ? "paid" : "free";
   let filesTrashed = 0;
   const bucket = d.env?.FILES;
@@ -465,6 +521,7 @@ export async function receiveUpload(d: McpDeps, caller: McpCaller, u: UploadRequ
       notSaved.push({ path: p.rel, reason: `${p.why}: such files go to company files, which aren't available here` });
       continue;
     }
+    let inTrash: string | null = null;
     try {
       const m = p.title.match(/^apps\/([^/]+)\/(.+)$/);
       if (p.title.startsWith("apps/") && !m) throw new FilesError(400, "a file directly in apps/ can't be stored: put it in an app's folder");
@@ -478,22 +535,28 @@ export async function receiveUpload(d: McpDeps, caller: McpCaller, u: UploadRequ
           unchanged++;
           continue;
         }
-        if (!budget.take("files", 1)) {
-          notSaved.push({ path: p.rel, reason: `a file is already there; it would go to the trash, and this connection may put at most ${DELETE_LIMITS.files} files there a day` });
+        if (!(await reserveDailyAmount(d.db, `mcp_versions:${caller.grantId}`, 1, MCP_VERSIONS_PER_DAY))) {
+          notSaved.push({ path: p.rel, reason: `a file is already there; it would go to the trash, and this connection may keep ${MCP_VERSIONS_PER_DAY} earlier versions a day` });
           continue;
         }
         const f = await files.trash(path, crypto.randomUUID());
         if (f) {
           const item = addTrash(sql, { id: f.id, kind: "file", name: trashedFileName(f), data: { scope: f.scope, path: f.path, key: f.key, size: f.size, contentType: f.contentType }, by: "mcp" });
           trashed.push({ id: item.id, line: item.line });
+          inTrash = item.id;
           filesTrashed++;
-        } else budget.give("files", 1);
+        }
       }
       await files.put(path, p.data);
-      saved.push({ path: p.rel, title: p.title, bytes: p.data.byteLength, kind: "file", where, ...(old ? { replaced: "the earlier file is in the trash" } : {}) });
+      saved.push({ path: p.rel, title: p.title, bytes: p.data.byteLength, kind: "file", where, ...(inTrash ? { replaced: `the earlier file is in the trash (${inTrash})` } : {}) });
     } catch (e) {
       const msg = e instanceof FilesError ? e.message : `it couldn't be stored (${String((e as Error)?.message || e).slice(0, 120)})`;
-      notSaved.push({ path: p.rel, reason: `${p.why}, so it goes to files, but ${msg.charAt(0).toLowerCase() + msg.slice(1)}` });
+      notSaved.push({
+        path: p.rel,
+        reason:
+          `${p.why}, so it goes to files, but ${msg.charAt(0).toLowerCase() + msg.slice(1)}` +
+          (inTrash ? `. The earlier file is in the trash: restoreFromTrash {id: "${inTrash}"} puts it back` : "")
+      });
     }
   }
 

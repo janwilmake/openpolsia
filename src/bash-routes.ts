@@ -109,6 +109,22 @@ export const DOC_REV_SQL = `
   END;
 `;
 
+/** The source of a document an outside agent wrote or uploaded (MCP): the
+ *  company AI reads it between untrusted markers, like a download. */
+export const MCP_DOC_SOURCE = "mcp";
+
+/** Mark documents as written by an outside agent (after the write: any
+ *  other write clears the mark, see the trigger). */
+export function markMcpDocuments(sql: any, ids: string[]) {
+  for (const id of ids) {
+    try {
+      sql.exec("INSERT OR REPLACE INTO document_source (id, host, saved_at) VALUES (?, ?, ?)", id, MCP_DOC_SOURCE, new Date().toISOString());
+    } catch (e) {
+      console.error("document source failed", String(e).slice(0, 200));
+    }
+  }
+}
+
 /** Where a document came from when bash saved it from a curl answer (or in
  *  a run that downloaded data): untrusted content, wrapped in UNTRUSTED
  *  markers when the AI reads it later. Any later write by anything else
