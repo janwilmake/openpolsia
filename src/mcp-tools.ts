@@ -1,21 +1,32 @@
 // The company DO's side of MCP (mcp.ts is the endpoint in the worker): the
 // tools an outside agent gets are the company AI's own (scopedTools in
-// llm-operator.ts) under the grant's scope (mcp_read for the Read preset),
-// run by: "mcp:<client name>". The same limits, meters, budget and trash
-// rules apply; no AI runs, so nothing is charged. The worker has already
-// checked the token, the grant and that the user still owns the company.
+// llm-operator.ts) under the grant's scope (mcp_read for the Read preset,
+// mcp_build for Build), run by: "mcp:<client name>". The same limits,
+// meters, budget and trash rules apply; no AI runs, so nothing is charged.
+// The worker has already checked the token, the grant, that the user still
+// owns the company and, for Build, the plan (a Build grant of a free
+// company comes here as Read).
+//
+// Deletes: one budget per grant and UTC day (DELETE_LIMITS of trash.ts,
+// as one run of the AI). Every write that worked adds a note to the
+// company chat ("Claude Code (MCP) deployed blog to preview"), so the
+// founder and the company AI see what the outside agent did.
 import { asSchema } from "ai";
 import { scopedTools, type OperatorContext } from "./llm-operator";
+import { chatNote } from "./chat-log";
 import type { CompanyApps } from "./apps";
 import { FilesError } from "./files";
 import type { Env } from "./types";
 
-/** Who calls (from the grant), as the worker passes it. */
+/** Who calls (from the grant), as the worker passes it. preset: what the
+ *  grant may do now (effectivePreset in mcp-oauth.ts). */
 export interface McpCaller {
   userId: string;
   grantId: string;
   client: string;
-  preset: "read";
+  preset: "read" | "build";
+  /** The platform origin (upload links point there) */
+  origin?: string;
 }
 
 export interface McpToolDef {
@@ -48,7 +59,7 @@ export interface McpDeps {
 /** A tool result longer than this is cut (the agent's context is the limit). */
 const RESULT_MAX = 200_000;
 
-const SCOPE_OF = { read: "mcp_read" } as const;
+const SCOPE_OF = { read: "mcp_read", build: "mcp_build" } as const;
 
 /** The AI's context for one MCP call: tools only, never charged. */
 export function mcpContext(d: McpDeps, caller: McpCaller): OperatorContext {
@@ -72,8 +83,48 @@ export function mcpContext(d: McpDeps, caller: McpCaller): OperatorContext {
     onTaskCreditUsed: undefined,
     toolScope: SCOPE_OF[caller.preset] ?? "mcp_read",
     runBy: `mcp:${caller.client}`.slice(0, 120),
+    deleteBudgetId: `mcp:${caller.grantId}:${new Date().toISOString().slice(0, 10)}`,
+    mcp: { grantId: caller.grantId, origin: caller.origin || "https://openpolsia.com" },
     onDataChange: d.onDataChange
   };
+}
+
+const short = (v: unknown, max = 80) => {
+  const s = String(v ?? "").replace(/\s+/g, " ").trim();
+  return s.length > max ? s.slice(0, max - 1) + "…" : s;
+};
+const quoted = (v: unknown) => `"${short(v)}"`;
+
+/** The chat note of each write tool that worked (testApp only reaches the
+ *  preview and isn't noted; uploadLink is noted when the upload arrives). */
+const WRITE_NOTES: Record<string, (a: any, out: any) => string> = {
+  writeFile: (a, out) => `${out?.created ? "created" : "changed"} the document ${quoted(a.title)}`,
+  deployApp: (a) => `deployed ${short(a.name)} to preview${a.goLive ? " and put it live" : ""}`,
+  promoteApp: (a) => `put the preview of ${short(a.name)} live`,
+  rollbackApp: (a) => `rolled ${short(a.name)} back to its previous live version`,
+  runAppScript: (a) => `ran ${short(a.script)} on ${short(a.app)} (${short(a.env)})`,
+  runAppCron: (a) => `ran the cron ${short(a.name)} of ${short(a.app)} (${short(a.env)})`,
+  createRepo: (a) => `created the repo ${short(a.name)}`,
+  commitFolder: (a) => `committed to ${short(a.repo)}: ${quoted(a.message)}`,
+  restoreFromRepo: (a) => `put the folder of ${short(a.repo)} back to commit ${short(a.commit, 12)}`,
+  deleteApp: (a) => `deleted the app ${short(a.name)} (in the trash)`,
+  deleteDocuments: (a, out) => `deleted ${out?.count ?? "some"} document${out?.count === 1 ? "" : "s"}${a.folder ? ` in ${short(a.folder)}/` : ""} (in the trash)`,
+  restoreFromTrash: (a, out) => `restored ${quoted(out?.name || a.id)} from the trash`,
+  stripeTestEvent: (a) => `sent a Stripe test event to ${short(a.app)} (preview)`,
+  setupPayments: () => `asked you to verify with Stripe for live payments (a card)`,
+  proposeCard: (a) => `added the card ${quoted(a.title)}`,
+  createTask: (a) => `created the task ${quoted(a.title)}`,
+  editTask: (a) => `changed the task ${quoted(a.title || a.id)}`
+};
+
+/** The client as the chat names it: "Claude Code (MCP)". */
+export function mcpClientLabel(ctx: Pick<OperatorContext, "runBy">): string {
+  return `${short(String(ctx.runBy || "").replace(/^mcp:/, "") || "An outside agent", 60)} (MCP)`;
+}
+
+/** A note in the company chat about what an outside agent did. */
+export function mcpNote(ctx: Pick<OperatorContext, "sql" | "runBy" | "onDataChange">, what: string): void {
+  if (chatNote(ctx.sql, `${mcpClientLabel(ctx)} ${what}.`, "mcp")) ctx.onDataChange?.("chat");
 }
 
 /** tools/list: name, description and JSON schema of each tool. */
@@ -111,7 +162,10 @@ export async function mcpRunTool(ctx: OperatorContext, name: string, args: unkno
   try {
     const out = await t.execute(input, { toolCallId: `mcp-${crypto.randomUUID()}`, messages: [] });
     // The tools' own way to fail: { error: "..." } (toolErrorResult)
-    return text(out, !!out && typeof out === "object" && typeof (out as { error?: unknown }).error === "string");
+    const failed = !!out && typeof out === "object" && typeof (out as { error?: unknown }).error === "string";
+    const note = WRITE_NOTES[name];
+    if (note && !failed) mcpNote(ctx, note(input ?? {}, out));
+    return text(out, failed);
   } catch (e) {
     // A thrown error may hold internal detail: only FilesError messages are
     // written for people; the rest is logged here, the agent gets a plain line

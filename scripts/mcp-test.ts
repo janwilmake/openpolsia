@@ -16,8 +16,16 @@
 // endpoints, a code or refresh token of another client, the consent page
 // (names escaped and marked unchecked, no company picked), malformed
 // registrations, mail-derived cards wrapped, no internal error text.
+// Step 2 (Build): the mcp_build scope, Build on the consent page (trial
+// and paid only) and per call (a free company's Build grant acts as Read),
+// uploadLink and the upload endpoint (tar.gz with text, an image, a binary
+// file, refused entries; replace into one trash entry; a link used twice,
+// expired, too large, revoked), deploy and promote of a static app, the
+// chat notes of writes, setupPayments only making the founder's card, and
+// the tar reader (pax, GNU long names, ustar prefix).
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
+import { gzipSync } from "node:zlib";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
@@ -30,6 +38,9 @@ import { TOOL_SCOPES, toolNamesFor } from "../src/llm-operator";
 import { argsSummary, mcpMetrics, originAllowed, MCP_PROTOCOL_VERSIONS } from "../src/mcp";
 import { listCompanyGrants, revokeCompanyGrants, redirectMatches, validRedirectUri, cleanName, pruneMcpAuth, MAX_GRANTS_PER_COMPANY } from "../src/mcp-oauth";
 import { agentsHTML, AGENTS_SCRIPT } from "../src/pages/agents-panel";
+import { receiveUpload, MAX_UPLOAD_BYTES } from "../src/mcp-upload";
+import { readTar, TarError } from "../src/tar";
+import { revokeGrant } from "../src/mcp-oauth";
 import { b64url } from "../src/encode";
 
 const ROOT = process.env.OP_ROOT || process.cwd();
@@ -96,6 +107,9 @@ main.exec(`
 `);
 main.exec(readFileSync(join(ROOT, "migrations/0013_daily_caps.sql"), "utf8"));
 main.exec(readFileSync(join(ROOT, "migrations/0038_mcp.sql"), "utf8"));
+main.exec(readFileSync(join(ROOT, "migrations/0039_mcp_upload.sql"), "utf8"));
+main.exec(readFileSync(join(ROOT, "migrations/0022_files.sql"), "utf8"));
+main.exec(readFileSync(join(ROOT, "migrations/0027_stripe_connect.sql"), "utf8"));
 const DB = d1(main);
 const q = (sql: string, ...args: any[]) => (main.prepare(sql).all(...args) as any[]).map((r) => ({ ...r }));
 const now = new Date().toISOString();
@@ -121,17 +135,50 @@ async function sessionCookie(userId: string): Promise<string> {
 
 // ---------- The company DO's MCP side, on fake companies ----------
 
+/** An in-memory R2 bucket with the parts files.ts uses (as in files-test). */
+class FakeR2 {
+  objects = new Map<string, { bytes: Uint8Array; contentType?: string }>();
+  private meta(key: string, o: { bytes: Uint8Array; contentType?: string }) {
+    return { key, size: o.bytes.byteLength, uploaded: new Date(), httpMetadata: { contentType: o.contentType } };
+  }
+  async head(key: string) {
+    const o = this.objects.get(key);
+    return o ? this.meta(key, o) : null;
+  }
+  async get(key: string) {
+    const o = this.objects.get(key);
+    return o ? { ...this.meta(key, o), body: new Response(o.bytes).body! } : null;
+  }
+  async put(key: string, value: any, opts?: { httpMetadata?: { contentType?: string } }) {
+    const bytes = value instanceof Uint8Array ? value.slice() : new Uint8Array(await new Response(value).arrayBuffer());
+    const o = { bytes, contentType: opts?.httpMetadata?.contentType };
+    this.objects.set(key, o);
+    return this.meta(key, o);
+  }
+  async list(opts: { prefix?: string } = {}) {
+    const objects = [...this.objects.keys()].filter((k) => k.startsWith(opts.prefix || "")).sort().map((k) => this.meta(k, this.objects.get(k)!));
+    return { objects, truncated: false, delimitedPrefixes: [] };
+  }
+  async delete(keys: string | string[]) {
+    for (const k of Array.isArray(keys) ? keys : [keys]) this.objects.delete(k);
+  }
+}
+const r2 = new FakeR2();
+
 const companies: Record<string, ReturnType<typeof fakeCompany>> = {};
 for (const [id, slug, name] of [["c1", "acme", "Acme"], ["c2", "other", "Other Co"]]) {
   const co = fakeCompany({ companyId: id });
   co.write("Business Profile", `${name} sells things.`);
+  // The DO's chat and tasks (company-do.ts makes them in ensureInit)
+  co.sql.exec("CREATE TABLE chat_message (id TEXT PRIMARY KEY, role TEXT NOT NULL, type TEXT NOT NULL DEFAULT 'message', content TEXT NOT NULL, created_at TEXT NOT NULL, task_id TEXT, source TEXT, run_id TEXT)");
+  co.sql.exec("CREATE TABLE task (id TEXT PRIMARY KEY, title TEXT NOT NULL, description TEXT NOT NULL DEFAULT '', status TEXT NOT NULL DEFAULT 'todo', recurrence TEXT, source TEXT, scope TEXT, created_at TEXT NOT NULL, delete_budget TEXT, paused INTEGER NOT NULL DEFAULT 0)");
   companies[id] = co;
   (co as any).meta = { slug, name };
 }
 const doCalls: { company: string; caller: McpCaller; name?: string }[] = [];
 function depsOf(id: string) {
   const co = companies[id];
-  return { sql: co.sql, db: DB, apps: co.apps, companyId: id, companySlug: (co as any).meta.slug, companyName: (co as any).meta.name, paid: true };
+  return { sql: co.sql, db: DB, env: { DB, FILES: r2 } as any, apps: co.apps, companyId: id, companySlug: (co as any).meta.slug, companyName: (co as any).meta.name, paid: true };
 }
 const COMPANY_DO = {
   idFromName: (n: string) => n,
@@ -143,6 +190,10 @@ const COMPANY_DO = {
     mcpCall: async (caller: McpCaller, name: string, args: unknown) => {
       doCalls.push({ company: id, caller, name });
       return mcpRunTool(mcpContext(depsOf(id), caller), name, args);
+    },
+    mcpUpload: async (caller: McpCaller, u: any, body: ReadableStream<Uint8Array>) => {
+      doCalls.push({ company: id, caller, name: "(upload)" });
+      return receiveUpload(depsOf(id), caller, u, body);
     },
     fetch: async () => Response.json({})
   })
@@ -246,12 +297,12 @@ async function register(name = "raw client", redirectUris = [REDIRECT]) {
   return (await res.json()) as { client_id: string };
 }
 /** A whole flow without the SDK: register, consent, exchange. */
-async function rawConnect(cookie: string, clientId?: string) {
+async function rawConnect(cookie: string, clientId?: string, choice: Record<string, string> = {}) {
   const id = clientId || (await register()).client_id;
   const verifier = b64url(crypto.getRandomValues(new Uint8Array(40)));
   const u = new URL(ORIGIN + "/oauth/authorize");
   for (const [k, v] of Object.entries({ response_type: "code", client_id: id, redirect_uri: REDIRECT, code_challenge: await s256(verifier), code_challenge_method: "S256", state: "st", resource: MCP_URL })) u.searchParams.set(k, v);
-  const res = await consent(u, cookie);
+  const res = await consent(u, cookie, choice);
   assert.equal(res.status, 302);
   const code = codeOf(res);
   const tok = await call(ORIGIN + "/oauth/token", { method: "POST", headers: FORM, body: form({ grant_type: "authorization_code", code, redirect_uri: REDIRECT, client_id: id, code_verifier: verifier, resource: MCP_URL }) });
@@ -545,7 +596,8 @@ await test("consent: cross-site posts, forged fields and someone else's company 
   const forged = await post(sameSite(founder), { redirect_uri: "http://localhost:1/callback" });
   assert.equal(forged.status, 400, "fields that differ from the signed request");
   const preset = await post(sameSite(founder), { preset: "build" });
-  assert.equal(preset.status, 400, "only Read exists in step 1");
+  assert.equal(preset.status, 400, "Build needs the trial or a subscription");
+  assert.match(await preset.text(), /Build needs the trial or a subscription/);
   const stranger = await post(sameSite(await sessionCookie("u2")));
   assert.equal(stranger.status, 400, "another user's session doesn't match the signature");
   assert.equal((await post({ "sec-fetch-site": "same-origin" })).status, 401, "signed out");
@@ -852,6 +904,381 @@ await test("Connected agents: server and browser render the same HTML, escaped",
   assert.doesNotMatch(agentsHTML(grants), /<script>/);
   assert.match(agentsHTML([]), /claude mcp add --transport http openpolsia https:\/\/openpolsia\.com\/mcp/);
   assert.equal(agentsHTML(undefined), "");
+});
+
+// ---------- Step 2: Build ----------
+
+const BUILD_TOOLS = [...TOOL_SCOPES.mcp_build].sort();
+const enc = (s: string) => new TextEncoder().encode(s);
+function concat(...parts: Uint8Array[]): Uint8Array {
+  const out = new Uint8Array(parts.reduce((n, p) => n + p.byteLength, 0));
+  let off = 0;
+  for (const p of parts) {
+    out.set(p, off);
+    off += p.byteLength;
+  }
+  return out;
+}
+/** A tar header as tar writes it (ustar, or GNU's magic). */
+function tarHeader(name: string, size: number, type = "0", o: { prefix?: string; linkname?: string; gnu?: boolean; badSum?: boolean } = {}): Uint8Array {
+  const h = new Uint8Array(512);
+  const put = (v: string, at: number, len: number) => h.set(enc(v).subarray(0, len), at);
+  put(name, 0, 100);
+  put("0000644\0", 100, 8);
+  put("0000000\0", 108, 8);
+  put("0000000\0", 116, 8);
+  put(size.toString(8).padStart(11, "0") + "\0", 124, 12);
+  put("00000000000\0", 136, 12);
+  put("        ", 148, 8);
+  put(type, 156, 1);
+  if (o.linkname) put(o.linkname, 157, 100);
+  if (o.gnu) put("ustar  \0", 257, 8);
+  else {
+    put("ustar\0", 257, 6);
+    put("00", 263, 2);
+  }
+  if (o.prefix) put(o.prefix, 345, 155);
+  let sum = 0;
+  for (const b of h) sum += b;
+  put((o.badSum ? sum + 1 : sum).toString(8).padStart(6, "0") + "\0 ", 148, 8);
+  return h;
+}
+function tarEntry(name: string, data: Uint8Array | string = "", type = "0", o: Parameters<typeof tarHeader>[3] = {}): Uint8Array {
+  const d = typeof data === "string" ? enc(data) : data;
+  return concat(tarHeader(name, d.byteLength, type, o), d, new Uint8Array((512 - (d.byteLength % 512)) % 512));
+}
+function paxEntry(records: Record<string, string>): Uint8Array {
+  const body = Object.entries(records)
+    .map(([k, v]) => {
+      const base = enc(` ${k}=${v}\n`).byteLength;
+      let len = base + 1;
+      while (String(len).length + base !== len) len = String(len).length + base;
+      return `${len} ${k}=${v}\n`;
+    })
+    .join("");
+  return tarEntry("PaxHeader/x", body, "x");
+}
+const tar = (...entries: Uint8Array[]) => concat(...entries, new Uint8Array(1024));
+const tgz = (...entries: Uint8Array[]) => new Uint8Array(gzipSync(tar(...entries)));
+const PNG = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, ...Array.from({ length: 64 }, (_, i) => i)]);
+const WOFF = new Uint8Array([0x77, 0x4f, 0x46, 0x32, 0x00, 0xff, 0xfe, 0x00, 0xc3, 0x28, 1, 2, 3]);
+
+async function callTool(token: string, name: string, args: Record<string, unknown> = {}) {
+  const res = await rpc(token, { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } });
+  return (await res.json()) as any;
+}
+const toolJson = (r: any) => JSON.parse(r.result.content[0].text);
+async function uploadLink(token: string, args: Record<string, unknown>): Promise<string> {
+  const r = await callTool(token, "uploadLink", args);
+  assert.equal(r.result?.isError, false, JSON.stringify(r).slice(0, 300));
+  return toolJson(r).url;
+}
+const put = (url: string, body: Uint8Array, headers: Record<string, string> = {}) => call(url, { method: "PUT", headers, body });
+const c1Notes = () => [...companies.c1.sql.exec("SELECT content, source FROM chat_message ORDER BY created_at")] as any[];
+const c1Doc = (title: string) => ([...companies.c1.sql.exec("SELECT id, content FROM document WHERE title = ?", title)] as any[])[0];
+
+await test("mcp_build is exactly the plan's Build preset; never mail, secrets, domains, cards decided, bash or web", () => {
+  assert.deepEqual(
+    BUILD_TOOLS,
+    [
+      ...READ_TOOLS,
+      "commitFolder", "createRepo", "createTask", "deleteApp", "deleteDocuments", "deployApp", "editTask", "promoteApp", "proposeCard", "restoreFromRepo",
+      "restoreFromTrash", "rollbackApp", "runAppCron", "runAppScript", "setupPayments", "stripeTestEvent", "uploadLink", "writeFile"
+    ].sort()
+  );
+  assert.deepEqual(toolNamesFor("mcp_build"), BUILD_TOOLS);
+  const all = toolNamesFor();
+  for (const t of BUILD_TOOLS.filter((t) => t !== "whoami" && t !== "uploadLink")) assert.ok(all.includes(t), `${t} is a real tool`);
+  assert.ok(!all.includes("uploadLink"), "uploadLink is for MCP only");
+  for (const t of ["sendMail", "draftReply", "sendMessage", "listMail", "readMail", "decideCard", "requestSecret", "assignDomain", "checkDomain", "updateCompany", "restoreAppDb", "justBash", "webFetch", "webSearch", "generateImage", "stripeBranding", "deleteRepo", "markNoReply"]) {
+    assert.ok(!BUILD_TOOLS.includes(t), `never ${t}`);
+  }
+});
+
+await test("consent: a free company gets Read only, Build shown off with the reason; a Build post is refused", async () => {
+  const id = (await register()).client_id;
+  const u = new URL(ORIGIN + "/oauth/authorize");
+  for (const [k, v] of Object.entries({ response_type: "code", client_id: id, redirect_uri: REDIRECT, code_challenge: await s256("f".repeat(50)), code_challenge_method: "S256" })) u.searchParams.set(k, v);
+  const html = await (await call(String(u), { headers: { cookie: founder } })).text();
+  assert.match(html, /value="build" disabled/);
+  assert.match(html, /Needs the trial or a subscription/);
+  const res = await consent(u, founder, { preset: "build" });
+  assert.equal(res.status, 400);
+  assert.match(await res.text(), /Build needs the trial or a subscription/);
+});
+
+// The founder starts the trial
+main.prepare(`INSERT INTO user_billing (user_id, subscription_status) VALUES ('u1', 'active')`).run();
+let build: Awaited<ReturnType<typeof rawConnect>>;
+
+await test("consent with the trial: Build can be picked; its grant gets the Build tools and the app flow in the preface", async () => {
+  const id = (await register("Claude Code")).client_id;
+  const u = new URL(ORIGIN + "/oauth/authorize");
+  for (const [k, v] of Object.entries({ response_type: "code", client_id: id, redirect_uri: REDIRECT, code_challenge: await s256("g".repeat(50)), code_challenge_method: "S256" })) u.searchParams.set(k, v);
+  const html = await (await call(String(u), { headers: { cookie: founder } })).text();
+  assert.match(html, /name="preset" value="build">/);
+  assert.doesNotMatch(html, /value="build" disabled/);
+  build = await rawConnect(founder, id, { preset: "build" });
+  assert.equal(q(`SELECT preset FROM mcp_grant WHERE id = ?`, build.grant)[0].preset, "build");
+  const init = (await (await rpc(build.access_token, { jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "x", version: "1" } } })).json()) as any;
+  const pre = init.result.instructions as string;
+  assert.match(pre, /Access: Build/);
+  assert.match(pre, /uploadLink for apps\/<app>\/.*deployApp.*testApp.*promoteApp.*rollbackApp/s);
+  assert.match(pre, /email, domains, live money and secret values/);
+  assert.match(pre, /proposeCard/);
+  const list = (await (await rpc(build.access_token, { jsonrpc: "2.0", id: 2, method: "tools/list" })).json()) as any;
+  assert.deepEqual(list.result.tools.map((t: any) => t.name).sort(), BUILD_TOOLS);
+  const who = toolJson(await callTool(build.access_token, "whoami"));
+  assert.equal(who.connection.access, "build");
+  assert.match(agentsHTML(await listCompanyGrants(DB, "c1")), /Build/);
+});
+
+let blogLink = "";
+await test("upload: a tar.gz with text, an image, a binary file, long names; traversal, absolute paths and links refused", async () => {
+  blogLink = await uploadLink(build.access_token, { folder: "/apps/blog/" });
+  assert.match(blogLink, new RegExp(`^${ORIGIN}/mcp/upload/opup_[A-Za-z0-9_-]{43}$`));
+  const token = blogLink.slice(blogLink.lastIndexOf("/") + 1);
+  assert.equal(q(`SELECT COUNT(*) AS n FROM mcp_upload WHERE token_hash = ?`, token)[0].n, 0, "only a hash of the token is stored");
+  const longName = "deep/" + "n".repeat(120) + ".txt";
+  const body = tgz(
+    tarEntry("./", "", "5"),
+    tarEntry("./index.html", "<!doctype html><h1>Blog</h1>"),
+    tarEntry("./images/hero.png", PNG),
+    tarEntry("./fonts/a.woff2", WOFF),
+    tarEntry("../evil.txt", "x"),
+    tarEntry("/etc/passwd.txt", "x"),
+    tarEntry("./link", "", "2", { linkname: "/etc/passwd" }),
+    tarEntry("./hard", "", "1", { linkname: "index.html" }),
+    tarEntry("./dev", "", "3"),
+    tarEntry("./ok/../../up.txt", "x"),
+    tarEntry("./._index.html", "mac"),
+    paxEntry({ path: "posts/über-pax.md", "LIBARCHIVE.xattr.x": "y" }),
+    tarEntry("./ignored-name", "# pax"),
+    tarEntry("././@LongLink", longName, "L", { gnu: true }),
+    tarEntry("./short", "long name"),
+    tarEntry("first.md", "# prefix", "0", { prefix: "posts" })
+  );
+  const res = await put(blogLink, body, { "content-type": "application/gzip" });
+  const out = (await res.json()) as any;
+  assert.equal(res.status, 200, JSON.stringify(out));
+  const saved = Object.fromEntries(out.saved.map((s: any) => [s.path, s]));
+  assert.equal(saved["index.html"].kind, "text");
+  assert.equal(saved["index.html"].title, "apps/blog/index.html");
+  assert.equal(saved["images/hero.png"].kind, "image");
+  assert.equal(saved["fonts/a.woff2"].kind, "file");
+  assert.equal(saved["posts/über-pax.md"].kind, "text", "pax path");
+  assert.equal(saved[longName].kind, "text", "GNU long name");
+  assert.equal(saved["posts/first.md"].kind, "text", "ustar prefix");
+  const why = Object.fromEntries(out.notSaved.map((n: any) => [n.path, n.reason]));
+  assert.match(why["../evil.txt"], /\.\./);
+  assert.match(why["/etc/passwd.txt"], /absolute/);
+  assert.match(why["./link"], /links/);
+  assert.match(why["./hard"], /links/);
+  assert.match(why["./dev"], /regular files/);
+  assert.match(why["./ok/../../up.txt"], /\.\./);
+  assert.match(why["._index.html"], /macOS/);
+  assert.equal(c1Doc("apps/blog/index.html").content, "<!doctype html><h1>Blog</h1>");
+  assert.equal(c1Doc("apps/blog/images/hero.png").content, Buffer.from(PNG).toString("base64"));
+  assert.ok(!([...companies.c1.sql.exec("SELECT title FROM document")] as any[]).some((d) => /evil|passwd|up\.txt|ignored-name|short$|\._/.test(d.title)), "nothing outside the folder or refused");
+  for (const env of ["preview", "production"]) assert.deepEqual(r2.objects.get(`c1/apps/blog/${env}/fonts/a.woff2`)?.bytes, WOFF, `the binary in ${env} app files`);
+  assert.ok([...r2.objects.keys()].every((k) => k.startsWith("c1/apps/blog/")), "nothing else in R2");
+  const n = c1Notes().filter((m) => m.source === "mcp");
+  assert.equal(n.length, 1, "one chat note for the upload");
+  assert.equal(n[0].content, "(Note: Claude Code (MCP) uploaded 6 files to apps/blog/.)");
+  const log = q(`SELECT tool, ok FROM mcp_call WHERE grant_id = ? AND tool = 'upload'`, build.grant);
+  assert.deepEqual(log, [{ tool: "upload", ok: 1 }]);
+});
+
+await test("a link works once; an expired link, a revoked grant and a grant of a company the user lost are refused", async () => {
+  const again = await put(blogLink, tgz(tarEntry("x.txt", "x")));
+  assert.equal(again.status, 410);
+  assert.match(((await again.json()) as any).error, /used already/);
+  const expired = await uploadLink(build.access_token, { folder: "apps/blog" });
+  main.prepare(`UPDATE mcp_upload SET expires_at = 1 WHERE used_at IS NULL`).run();
+  const late = await put(expired, tgz(tarEntry("x.txt", "x")));
+  assert.equal(late.status, 410);
+  assert.match(((await late.json()) as any).error, /expired/);
+  assert.equal((await put(ORIGIN + "/mcp/upload/opup_" + "a".repeat(43), enc("x"))).status, 404);
+  assert.equal((await call(blogLink, { method: "GET" })).status, 405);
+
+  const other = await rawConnect(founder, undefined, { preset: "build" });
+  const link = await uploadLink(other.access_token, { folder: "notes" });
+  await revokeGrant(DB, other.grant);
+  const revoked = await put(link, enc("hello"), {});
+  assert.equal(revoked.status, 403);
+  assert.equal(c1Doc("notes/x.txt"), undefined);
+
+  const third = await rawConnect(founder, undefined, { preset: "build" });
+  const link3 = await uploadLink(third.access_token, { folder: "notes" });
+  main.prepare(`UPDATE "company" SET user_id = 'u2' WHERE id = 'c1'`).run();
+  const lost = await put(link3 + "?path=a.txt", enc("hello"));
+  main.prepare(`UPDATE "company" SET user_id = 'u1' WHERE id = 'c1'`).run();
+  assert.equal(lost.status, 403);
+});
+
+await test("too large: over 50 MB sent, over 50 MB unpacked (a small .tar.gz), over the company's 50 MB a day", async () => {
+  const big = await uploadLink(build.access_token, { folder: "research" });
+  const res = await put(big + "?path=big.bin", new Uint8Array(MAX_UPLOAD_BYTES + 1));
+  assert.equal(res.status, 413);
+  assert.match(((await res.json()) as any).error, /at most 50 MB/);
+  const bomb = tgz(tarEntry("zeros.bin", new Uint8Array(MAX_UPLOAD_BYTES + 1)));
+  assert.ok(bomb.byteLength < 1024 * 1024, "small when sent");
+  const res2 = await put(await uploadLink(build.access_token, { folder: "research" }), bomb);
+  assert.equal(res2.status, 413);
+  assert.match(((await res2.json()) as any).error, /unpack to more than 50 MB/);
+  const day = new Date().toISOString().slice(0, 10);
+  main.prepare(`INSERT OR REPLACE INTO daily_cap (day, kind, n) VALUES (?, 'mcp_upload:c1', ?)`).run(day, MAX_UPLOAD_BYTES - 10);
+  const res3 = await put((await uploadLink(build.access_token, { folder: "research" })) + "?path=a.md", enc("more than ten bytes"));
+  assert.equal(res3.status, 429);
+  assert.equal(c1Doc("research/a.md"), undefined, "nothing saved");
+  main.prepare(`DELETE FROM daily_cap WHERE kind = 'mcp_upload:c1'`).run();
+  const res4 = await put((await uploadLink(build.access_token, { folder: "research" })) + "?path=a.md", enc("# notes"));
+  assert.equal(res4.status, 200);
+  assert.equal(c1Doc("research/a.md").content, "# notes");
+  assert.equal(q(`SELECT n FROM daily_cap WHERE kind = 'mcp_upload:c1'`)[0].n, 7, "the bytes counted");
+  const res5 = await put(await uploadLink(build.access_token, { folder: "research" }), enc("just text, no archive"));
+  assert.equal(res5.status, 400);
+  assert.match(((await res5.json()) as any).error, /tar\.gz/);
+  const bad = await callTool(build.access_token, "uploadLink", { folder: "", replace: true });
+  assert.equal(bad.result.isError, true, "replace needs a folder");
+  const dots = await callTool(build.access_token, "uploadLink", { folder: "apps/../x" });
+  assert.equal(dots.result.isError, true);
+});
+
+await test("deployApp (static) to preview, testApp, promoteApp; each write is a chat note, a failed one isn't", async () => {
+  const before = c1Notes().length;
+  const dep = await callTool(build.access_token, "deployApp", { name: "blog" });
+  assert.equal(dep.result.isError, false, dep.result.content[0].text);
+  const t = toolJson(await callTool(build.access_token, "testApp", { name: "blog", path: "/" }));
+  assert.equal(t.status, 200);
+  assert.match(t.body, /Blog/);
+  const post = await callTool(build.access_token, "testApp", { name: "blog", path: "/", method: "POST", body: "x" });
+  assert.doesNotMatch(post.result.content[0].text, /GET or HEAD/, "every method with Build");
+  const live = await callTool(build.access_token, "promoteApp", { name: "blog" });
+  assert.equal(live.result.isError, false, live.result.content[0].text);
+  const nope = await callTool(build.access_token, "promoteApp", { name: "nothere" });
+  assert.equal(nope.result.isError, true);
+  const added = c1Notes().slice(before).map((m) => m.content);
+  assert.deepEqual(added, ["(Note: Claude Code (MCP) deployed blog to preview.)", "(Note: Claude Code (MCP) put the preview of blog live.)"]);
+  assert.ok(c1Notes().every((m) => m.source === "mcp"));
+  const task = await callTool(build.access_token, "createTask", { title: "Write the first post" });
+  assert.equal(task.result.isError, false);
+  assert.match(c1Notes().at(-1).content, /created the task "Write the first post"/);
+});
+
+await test("replace: the folder's documents not in the upload go to the trash as one entry", async () => {
+  companies.c1.write("apps/blog/old.txt", "old");
+  const trashBefore = ([...companies.c1.sql.exec("SELECT COUNT(*) AS n FROM trash")] as any[])[0].n;
+  const link = await uploadLink(build.access_token, { folder: "apps/blog/", replace: true });
+  assert.equal((await put(link + "?path=index.html", enc("x"))).status, 400, "replace takes a whole folder");
+  const link2 = await uploadLink(build.access_token, { folder: "apps/blog/", replace: true });
+  const res = await put(link2, tgz(tarEntry("index.html", "<!doctype html><h1>Blog 2</h1>"), tarEntry("images/hero.png", PNG)));
+  const out = (await res.json()) as any;
+  assert.equal(res.status, 200, JSON.stringify(out));
+  assert.equal(out.unchanged, 1, "the same image isn't written again");
+  assert.equal(out.trashed.length, 1);
+  const rows = [...companies.c1.sql.exec("SELECT id, kind, name FROM trash")] as any[];
+  assert.equal(rows.length, trashBefore + 1, "one trash entry");
+  const entry = rows.find((r) => r.id === out.trashed[0].id);
+  assert.equal(entry.kind, "document");
+  const inIt = ([...companies.c1.sql.exec("SELECT title FROM trash_document WHERE trash_id = ? ORDER BY title", entry.id)] as any[]).map((r) => r.title);
+  assert.deepEqual(inIt, ["apps/blog/deep/" + "n".repeat(120) + ".txt", "apps/blog/old.txt", "apps/blog/posts/first.md", "apps/blog/posts/über-pax.md"]);
+  assert.equal(c1Doc("apps/blog/old.txt"), undefined);
+  assert.equal(c1Doc("apps/blog/index.html").content, "<!doctype html><h1>Blog 2</h1>");
+  assert.match(c1Notes().at(-1).content, /uploaded 1 file to apps\/blog\/ and moved 4 documents that weren't in the upload to the trash/);
+  // Undo with one call
+  const undo = await callTool(build.access_token, "restoreFromTrash", { id: entry.id });
+  assert.equal(undo.result.isError, false, undo.result.content[0].text);
+  assert.equal(c1Doc("apps/blog/old.txt").content, "old");
+});
+
+await test("a Read grant can't call Build tools or make upload links", async () => {
+  const read = await rawConnect(founder);
+  for (const name of ["uploadLink", "deployApp", "writeFile", "promoteApp", "createTask"]) {
+    const r = await callTool(read.access_token, name, { folder: "x", name: "blog", title: "t", content: "c" });
+    assert.equal(r.error?.code, -32602, `${name} is unknown with Read`);
+  }
+});
+
+await test("a company that drops to free: its Build grant acts as Read on every call, and its links stop", async () => {
+  const link = await uploadLink(build.access_token, { folder: "notes" });
+  main.prepare(`UPDATE user_billing SET subscription_status = 'canceled' WHERE user_id = 'u1'`).run();
+  try {
+    const list = (await (await rpc(build.access_token, { jsonrpc: "2.0", id: 1, method: "tools/list" })).json()) as any;
+    assert.deepEqual(list.result.tools.map((t: any) => t.name).sort(), READ_TOOLS);
+    const init = (await (await rpc(build.access_token, { jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "x", version: "1" } } })).json()) as any;
+    assert.match(init.result.instructions, /read only/);
+    assert.match(init.result.instructions, /free plan now, so it acts as Read/);
+    assert.equal((await callTool(build.access_token, "deployApp", { name: "blog" })).error?.code, -32602);
+    assert.equal(toolJson(await callTool(build.access_token, "whoami")).connection.access, "read");
+    const res = await put(link + "?path=a.txt", enc("x"));
+    assert.equal(res.status, 403);
+    assert.match(((await res.json()) as any).error, /free plan/);
+  } finally {
+    main.prepare(`UPDATE user_billing SET subscription_status = 'active' WHERE user_id = 'u1'`).run();
+  }
+  assert.equal(toolJson(await callTool(build.access_token, "whoami")).connection.access, "build", "Build again with the plan");
+});
+
+await test("a free company's deployApp still takes static apps only, also on the MCP path", async () => {
+  const co = fakeCompany({ companyId: "c3", paid: false });
+  co.write("apps/tool/index.js", "export default { fetch() { return new Response('hi') } }");
+  const ctx3 = mcpContext({ sql: co.sql, db: DB, apps: co.apps, companyId: "c3", companySlug: "free", companyName: "Free", paid: false }, { userId: "u3", grantId: "g3", client: "x", preset: "build" });
+  const out = await mcpRunTool(ctx3, "deployApp", { name: "tool" });
+  assert.equal((out as any).isError, true);
+  assert.match((out as any).content[0].text, /Worker apps \(index\.js\) need the trial or subscription/);
+  co.cleanup?.();
+});
+
+await test("setupPayments over MCP only makes the founder's card: no live account, no Stripe call; decideCard isn't there", async () => {
+  const wenv = companies.c1.workerEnv as any;
+  wenv.STRIPE_TEST_SECRET_KEY = "sk_test_fake";
+  let fetched = 0;
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = (async (input: any, init?: any) => {
+    fetched++;
+    return realFetch(input, init);
+  }) as typeof fetch;
+  const ctx1 = mcpContext({ ...depsOf("c1"), env: { DB, FILES: r2, STRIPE_TEST_SECRET_KEY: "sk_test_fake" } as any }, { userId: "u1", grantId: build.grant, client: "Claude Code", preset: "build" });
+  try {
+    const out = (await mcpRunTool(ctx1, "setupPayments", { country: "NL" })) as any;
+    assert.equal(out.isError, false, out.content[0].text);
+    const r = JSON.parse(out.content[0].text);
+    const card = ([...companies.c1.sql.exec("SELECT status, kind, payload FROM card WHERE id = ?", r.cardId)] as any[])[0];
+    assert.equal(card.status, "pending", "waits for the founder");
+    assert.equal(JSON.parse(card.payload)._action, "stripe_onboard");
+    assert.equal(q(`SELECT COUNT(*) AS n FROM stripe_account`)[0].n, 0, "no account made, live or test");
+    assert.equal(fetched, 0, "Stripe wasn't called");
+    assert.match(c1Notes().at(-1).content, /asked you to verify with Stripe/);
+    assert.equal(((await mcpRunTool(ctx1, "decideCard", { id: r.cardId, decision: "approve" })) as any).unknownTool, true);
+    assert.equal(((await mcpRunTool(ctx1, "stripeBranding", { businessName: "x" })) as any).unknownTool, true);
+  } finally {
+    delete wenv.STRIPE_TEST_SECRET_KEY;
+    globalThis.fetch = realFetch;
+  }
+});
+
+await test("the per-grant limits cover Build (uploadLink counts as a call)", async () => {
+  const day = new Date().toISOString().slice(0, 10);
+  main.prepare(`INSERT OR REPLACE INTO daily_cap (day, kind, n) VALUES (?, ?, 3000)`).run(day, `mcp_day:${build.grant}`);
+  const r = await callTool(build.access_token, "uploadLink", { folder: "apps/blog" });
+  assert.equal(r.result.isError, true);
+  assert.match(r.result.content[0].text, /3000 calls a day/);
+  main.prepare(`DELETE FROM daily_cap WHERE kind LIKE 'mcp_%'`).run();
+});
+
+await test("tar reader: plain tar, a wrong checksum, too many entries, a cut-off archive", async () => {
+  const stream = (b: Uint8Array) => new Response(b).body!;
+  const plain = await readTar(stream(tar(tarEntry("a.txt", "A"), tarEntry("b", "", "5"))), { maxEntries: 10, maxBytes: 100 });
+  assert.deepEqual(plain.map((e) => [e.path, e.kind]), [["a.txt", "file"]]);
+  await assert.rejects(readTar(stream(tar(tarEntry("a.txt", "A", "0", { badSum: true }))), { maxEntries: 10, maxBytes: 100 }), (e) => e instanceof TarError && e.status === 400);
+  await assert.rejects(readTar(stream(tar(tarEntry("a", "1"), tarEntry("b", "2"), tarEntry("c", "3"))), { maxEntries: 2, maxBytes: 100 }), /more than 2 entries/);
+  await assert.rejects(readTar(stream(tarEntry("a.txt", "x".repeat(600)).subarray(0, 700)), { maxEntries: 10, maxBytes: 10_000 }), /cut off/);
+  // An uncompressed tar is taken too
+  const link = await uploadLink(build.access_token, { folder: "brand" });
+  const res = await put(link, tar(tarEntry("colors.md", "# blue")));
+  assert.equal(res.status, 200);
+  assert.equal(c1Doc("brand/colors.md").content, "# blue");
 });
 
 for (const co of Object.values(companies)) co.cleanup?.();

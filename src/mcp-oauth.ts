@@ -52,8 +52,10 @@ const CIMD_SEEN_MS = 10 * 60_000;
 /** All redirect_uris of a client together, as JSON */
 const MAX_REDIRECT_URIS_BYTES = 4096;
 const CIMD_MAX_BYTES = 64 * 1024;
-export const PRESETS = ["read"] as const;
+export const PRESETS = ["read", "build"] as const;
 export type Preset = (typeof PRESETS)[number];
+/** Build needs the trial or a subscription (decision of 4 December) */
+export const BUILD_NEEDS_PLAN = "Build needs the trial or a subscription; on the free plan an agent gets Read.";
 
 /** The issuer, https://openpolsia.com (from PLATFORM_DOMAIN); in wrangler
  *  dev (LOCAL_DEV) on localhost, that origin. */
@@ -404,6 +406,22 @@ export async function liveGrant(db: D1Database, grantId: string): Promise<Grant 
   return { id: g.id, user_id: g.user_id, company_id: g.company_id, preset: g.preset, client_id: g.client_id, client_name: g.client_name, company_name: g.company_name, company_slug: g.company_slug };
 }
 
+/** Has the user a trial or subscription now (user_billing, as tier() in
+ *  apps.ts)? */
+export async function hasTrialOrPaid(db: D1Database, userId: string): Promise<boolean> {
+  const b = await db.prepare(`SELECT subscription_status FROM user_billing WHERE user_id = ?`).bind(userId).first<{ subscription_status: string }>();
+  return b?.subscription_status === "active";
+}
+
+/** What a live grant may do now: a Build grant acts as Read while the
+ *  owner has no trial or subscription (checked on every request, like
+ *  ownership), with a line saying why. */
+export async function effectivePreset(db: D1Database, grant: Pick<Grant, "preset" | "user_id">): Promise<{ preset: Preset; note?: string }> {
+  if (grant.preset !== "build") return { preset: "read" };
+  if (await hasTrialOrPaid(db, grant.user_id)) return { preset: "build" };
+  return { preset: "read", note: `This connection has Build access, but the company is on the free plan now, so it acts as Read: ${BUILD_NEEDS_PLAN} The founder can start the trial on the dashboard.` };
+}
+
 /** Revoke a grant (optionally only of this company): its tokens stop at
  *  once. True when it was active. */
 export async function revokeGrant(db: D1Database, grantId: string, companyId?: string): Promise<boolean> {
@@ -626,6 +644,7 @@ const consentSig = (env: Env, userId: string, ts: string, r: AuthRequest) =>
 
 async function consentPage(env: Env, userId: string, r: AuthRequest, error?: string, status = 200): Promise<Response> {
   const { results } = await env.DB.prepare(`SELECT id, name FROM "company" WHERE user_id = ? ORDER BY created_at DESC`).bind(userId).all<{ id: string; name: string }>();
+  const buildAllowed = await hasTrialOrPaid(env.DB, userId);
   const ts = String(Date.now());
   const back = new URL(r.redirect_uri);
   const web = back.protocol === "https:" && !isLoopback(back.hostname);
@@ -636,6 +655,7 @@ async function consentPage(env: Env, userId: string, r: AuthRequest, error?: str
     known: web && KNOWN_REDIRECT_URIS.has(back.origin + back.pathname) && !back.search,
     webRedirect: web,
     companies: results ?? [],
+    buildAllowed,
     hidden: {
       client_id: r.client.client_id,
       redirect_uri: r.redirect_uri,
@@ -669,6 +689,7 @@ async function consent(request: Request, env: Env, auth: Auth, issuer: string): 
   if (p.get("decision") !== "allow") return redirectWith(r.redirect_uri, { error: "access_denied", error_description: "The founder said no", state: r.state, iss: issuer });
   const preset = p.get("preset") || "read";
   if (!(PRESETS as readonly string[]).includes(preset)) return consentPage(env, session.user.id, r, "Pick an access level.", 400);
+  if (preset === "build" && !(await hasTrialOrPaid(env.DB, session.user.id))) return consentPage(env, session.user.id, r, BUILD_NEEDS_PLAN, 400);
   const companyId = p.get("company_id") || "";
   const company = await env.DB.prepare(`SELECT id FROM "company" WHERE id = ? AND user_id = ?`).bind(companyId, session.user.id).first<{ id: string }>();
   if (!company) return consentPage(env, session.user.id, r, "Pick one of your companies.", 400);

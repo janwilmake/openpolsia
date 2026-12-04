@@ -30,6 +30,12 @@ export const DAILY_CAPS = {
 } as const;
 export type CapKind = keyof typeof DAILY_CAPS;
 
+/** Per company and UTC day: the bytes outside agents may upload over MCP
+ *  (uploadLink, mcp-upload.ts; the unpacked files counted, with
+ *  reserveDailyAmount under the key mcp_upload:<companyId>). One upload
+ *  may be as large as this too. */
+export const MCP_UPLOAD_BYTES_PER_DAY = 50 * 1024 * 1024;
+
 const CREATE = `CREATE TABLE IF NOT EXISTS daily_cap (day TEXT NOT NULL, kind TEXT NOT NULL, n INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (day, kind))`;
 
 /** Take one place of today's cap. False when the cap is reached or D1 fails

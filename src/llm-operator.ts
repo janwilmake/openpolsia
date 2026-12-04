@@ -80,6 +80,7 @@ import { repoTools, reposPromptSection, redactSecrets, repoTrashHandler, REPO_WR
 import { CompanyTrash, DOCUMENT_TRASH, inTrash, trashPromptSection, trashTools, TRASH_WRITE_TOOLS, DELETE_LIMITS, newDeleteBudget, spendDeletes, type DeleteBudget, type Trashed } from "./trash";
 import { fileTrashHandler } from "./files";
 import { chatAt, chatRunWriter, toolErrorResult, TURN_MAX_MS } from "./chat-log";
+import { uploadLinkTool } from "./mcp-upload";
 
 /** The company's trash with each kind's handler (trash.ts): documents here,
  *  apps (apps.ts), files (files.ts) and repos (repos.ts). Used by the AI's
@@ -160,6 +161,9 @@ export interface OperatorContext {
   /** The company's address on its own domain, once verified (mail-domain.ts);
    *  sendMail uses it by itself */
   mailFrom?: string;
+  /** An outside agent's call over MCP (mcp-tools.ts): its grant, and the
+   *  platform origin its upload links point to (uploadLink) */
+  mcp?: { grantId: string; origin: string };
 }
 
 /** Runs that only get some tools, by routine type (static, not by what the
@@ -220,8 +224,56 @@ export const TOOL_SCOPES = {
     "stripeEvents",
     "listSecrets",
     "listTrash"
+  ],
+  // An outside agent with the Build preset (trial and paid companies):
+  // mcp_read plus the plan's Build tools, and uploadLink (MCP only, see
+  // mcp-upload.ts). testApp takes every method here. Never over MCP: mail
+  // (sendMail, draftReply, listMail, readMail), sendMessage, decideCard,
+  // requestSecret, assignDomain, checkDomain, updateCompany, restoreAppDb,
+  // justBash, webFetch, webSearch, generateImage, and the live Stripe
+  // actions (stripeBranding's live part is a card; it isn't here at all).
+  // setupPayments only makes the founder's card to verify with Stripe.
+  mcp_build: [
+    "whoami",
+    "readFile",
+    "listApps",
+    "appLogs",
+    "appUsage",
+    "appScriptRuns",
+    "queryAppDb",
+    "testApp",
+    "getAnalytics",
+    "listTasks",
+    "listCards",
+    "repoHistory",
+    "repoCloneLink",
+    "stripeStatus",
+    "stripeEvents",
+    "listSecrets",
+    "listTrash",
+    "uploadLink",
+    "writeFile",
+    "deployApp",
+    "promoteApp",
+    "rollbackApp",
+    "runAppScript",
+    "runAppCron",
+    "createRepo",
+    "commitFolder",
+    "restoreFromRepo",
+    "deleteApp",
+    "deleteDocuments",
+    "restoreFromTrash",
+    "stripeTestEvent",
+    "setupPayments",
+    "proposeCard",
+    "createTask",
+    "editTask"
   ]
 } as const;
+
+/** The scopes of outside agents (MCP) */
+const MCP_SCOPES = new Set<string>(["mcp_read", "mcp_build"]);
 
 /** Methods testApp may use in the read scopes. */
 const READ_ONLY_TEST_METHODS = new Set(["GET", "HEAD"]);
@@ -261,18 +313,21 @@ export function scopedTools(ctx: OperatorContext) {
   if (!ctx.toolScope) return all;
   const keep: readonly string[] = TOOL_SCOPES[ctx.toolScope];
   let out = Object.fromEntries(Object.entries(all).filter(([name]) => keep.includes(name)));
-  if (ctx.toolScope === "mcp_read") {
+  if (MCP_SCOPES.has(ctx.toolScope)) {
     out = { whoami: whoamiTool(ctx), ...out };
-    // A customer's clone link is a card (a write): only the founder's here
+    if (ctx.toolScope === "mcp_build") out.uploadLink = uploadLinkTool(ctx);
+    // A customer's clone link gives code to someone else: only the
+    // founder's here (Read and Build)
     if (out.repoCloneLink) {
       const t = out.repoCloneLink;
+      const access = ctx.toolScope === "mcp_build" ? "connected agents" : "read access";
       out.repoCloneLink = {
         ...t,
-        description: t.description + ' Here only for "founder" (read access).',
+        description: t.description + ` Here only for "founder" (${access}).`,
         execute: async (input: { for?: string }, opts: unknown) =>
           input?.for === "founder"
             ? t.execute(input, opts)
-            : { error: 'Read access: only for "founder" here. A customer link is a card the founder makes on the dashboard.' }
+            : { error: `${access === "read access" ? "Read access" : "Connected agents"}: only for "founder" here. A customer link is a card the founder makes on the dashboard.` }
       };
     }
     // A reply card drafted from a customer email holds text from outside:
@@ -339,7 +394,7 @@ function whoamiTool(ctx: OperatorContext) {
           dashboard: `https://openpolsia.com/dashboard/${ctx.companyId}`
         },
         appBudget: usage ? { month: usage.month, usedUsd: Math.round(usage.cost * 100) / 100, budgetUsd: usage.cap, reached: usage.reached } : null,
-        connection: { client: String(ctx.runBy || "").replace(/^mcp:/, ""), access: "read" },
+        connection: { client: String(ctx.runBy || "").replace(/^mcp:/, ""), access: ctx.toolScope === "mcp_build" ? "build" : "read" },
         documents: docs.slice(0, 500).map((d) => ({ id: d.id, title: d.title })),
         ...(docs.length > 500 ? { documentsNote: "Only the first 500 documents (by title)." } : {})
       };

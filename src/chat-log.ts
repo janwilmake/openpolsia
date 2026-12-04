@@ -85,6 +85,27 @@ export interface ChatRunOptions {
   source?: string | null;
 }
 
+/** A note line in the chat, as the founder adding a key gets one
+ *  (secrets.ts): an assistant message "(Note: ...)", so the founder sees it
+ *  and the company AI has it in its history (buildChatHistory). source
+ *  "mcp": what an outside agent did (mcp-tools.ts). False when it couldn't
+ *  be stored (logged; the action itself stands). */
+export function chatNote(sql: Sql, text: string, source: string | null = null): boolean {
+  try {
+    sql.exec(
+      "INSERT INTO chat_message (id, role, content, source, created_at) VALUES (?, 'assistant', ?, ?, ?)",
+      crypto.randomUUID(),
+      `(Note: ${text})`,
+      source,
+      chatAt(sql)
+    );
+    return true;
+  } catch (e) {
+    console.error("chat note not stored", String((e as any)?.message ?? e).slice(0, 200));
+    return false;
+  }
+}
+
 /** Stores one run in order (see the top of this file). A chat turn calls
  *  start() for its placeholder and finish() at the end, whatever happened. */
 export function chatRunWriter(sql: Sql, o: ChatRunOptions = {}) {
