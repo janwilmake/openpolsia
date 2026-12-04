@@ -25,6 +25,7 @@ const TESTS = {
   files: ["files-test"],
   growth: ["growth-test"],
   "mail-domain": ["mail-domain-test"],
+  mcp: ["mcp-test"], // the real worker, D1 on SQLite, the official MCP SDK client
   "plan-wake": ["plan-wake-test"],
   reconcile: ["reconcile-test"],
   repos: ["repos-host-test"],

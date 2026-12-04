@@ -1,0 +1,675 @@
+// The OAuth 2.1 authorization server for MCP clients (Claude Code, claude.ai,
+// Claude desktop, Cursor, ...) on openpolsia.com, written by hand on D1
+// (migrations/0038_mcp.sql). The MCP endpoint itself is in mcp.ts.
+//
+// Who reaches what:
+// - anyone: the metadata (/.well-known/oauth-authorization-server and
+//   /.well-known/oauth-protected-resource[/mcp]), client registration
+//   (POST /oauth/register, rate-limited per IP address), the token endpoint
+//   (POST /oauth/token) and revocation (POST /oauth/revoke). These take no
+//   cookies: a client proves itself with a code and its PKCE verifier, or a
+//   refresh token (and its secret, if it registered one).
+// - the signed-in founder: GET /oauth/authorize (without a session: Google
+//   sign-in first, then back here) shows the consent page; POST
+//   /oauth/consent (same-origin only: isCrossSiteWrite in worker.ts) makes
+//   a one-time code for the company and preset the founder picked.
+//
+// The rules: PKCE with S256 only; tokens only for this server's /mcp (the
+// `resource` parameter, RFC 8707: any other value is refused); access
+// tokens 1 hour, refresh tokens 30 days and rotated on use, a refresh token
+// or code used twice revokes its grant; everything stored as a SHA-256
+// hash. A grant ties the tokens to one user, one company and one preset
+// (mcp_grant); every use checks that it isn't revoked and that the user
+// still owns the company. At most 10 active grants per company.
+// Clients identify themselves by dynamic client registration (RFC 7591) or
+// a client ID metadata document (an https client_id we fetch, cached a day).
+import type { Auth } from "./auth";
+import { googleSignInRedirect } from "./auth";
+import { reserveDailyCap, reserveDailyLimit } from "./caps";
+import { b64url, sha256, sha256Hex, timingSafeEqual } from "./encode";
+import { PLATFORM_DOMAIN } from "./hosts";
+import { hostBlockReason, readCapped } from "./net-guard";
+import { consentPageHTML, oauthErrorPageHTML, CONSENT_HEADERS } from "./pages/mcp-consent";
+import type { Env } from "./types";
+
+export const MCP_PATH = "/mcp";
+export const ACCESS_TTL_MS = 3600_000;
+export const REFRESH_TTL_MS = 30 * 86400_000;
+const CODE_TTL_MS = 5 * 60_000;
+/** The consent form's signature is good this long */
+const CONSENT_TTL_MS = 60 * 60_000;
+export const MAX_GRANTS_PER_COMPANY = 10;
+/** Client registrations per IP address and day (also DAILY_CAPS.mcp_register) */
+const REGISTER_PER_IP = 20;
+const CIMD_CACHE_MS = 86400_000;
+const CIMD_MAX_BYTES = 64 * 1024;
+export const PRESETS = ["read"] as const;
+export type Preset = (typeof PRESETS)[number];
+
+/** The issuer, https://openpolsia.com (from PLATFORM_DOMAIN); in wrangler
+ *  dev (LOCAL_DEV) on localhost, that origin. */
+export function issuerOf(env: Pick<Env, "LOCAL_DEV">, url: URL): string {
+  if (env.LOCAL_DEV === "1" && /^(localhost|127\.0\.0\.1)$/.test(url.hostname)) return url.origin;
+  return `https://${PLATFORM_DOMAIN}`;
+}
+/** The one resource tokens are for: <issuer>/mcp */
+export const resourceOf = (issuer: string) => issuer + MCP_PATH;
+/** Where the 401 of /mcp points (RFC 9728) */
+export const resourceMetadataUrl = (issuer: string) => `${issuer}/.well-known/oauth-protected-resource`;
+
+const CORS = {
+  "Access-Control-Allow-Origin": "*",
+  "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
+  "Access-Control-Allow-Headers": "Authorization, Content-Type, MCP-Protocol-Version",
+  "Access-Control-Max-Age": "86400"
+};
+const json = (data: unknown, status = 200, extra: Record<string, string> = {}) =>
+  Response.json(data, { status, headers: { "Cache-Control": "no-store", Pragma: "no-cache", ...CORS, ...extra } });
+const oauthError = (error: string, description: string, status = 400) => json({ error, error_description: description }, status);
+
+export function authorizationServerMetadata(issuer: string) {
+  return {
+    issuer,
+    authorization_endpoint: `${issuer}/oauth/authorize`,
+    token_endpoint: `${issuer}/oauth/token`,
+    registration_endpoint: `${issuer}/oauth/register`,
+    revocation_endpoint: `${issuer}/oauth/revoke`,
+    response_types_supported: ["code"],
+    response_modes_supported: ["query"],
+    grant_types_supported: ["authorization_code", "refresh_token"],
+    code_challenge_methods_supported: ["S256"],
+    token_endpoint_auth_methods_supported: ["none", "client_secret_basic", "client_secret_post"],
+    revocation_endpoint_auth_methods_supported: ["none", "client_secret_basic", "client_secret_post"],
+    scopes_supported: [...PRESETS],
+    client_id_metadata_document_supported: true,
+    authorization_response_iss_parameter_supported: true
+  };
+}
+
+export function protectedResourceMetadata(issuer: string) {
+  return {
+    resource: resourceOf(issuer),
+    authorization_servers: [issuer],
+    bearer_methods_supported: ["header"],
+    scopes_supported: [...PRESETS],
+    resource_name: "OpenPolsia"
+  };
+}
+
+// ---------- Secrets and hashes ----------
+
+const randomToken = (prefix: string) => prefix + b64url(crypto.getRandomValues(new Uint8Array(32)));
+const hashOf = (s: string) => sha256Hex("mcp:" + s);
+
+async function hmac(secret: string, data: string): Promise<string> {
+  const key = await crypto.subtle.importKey("raw", new TextEncoder().encode(secret), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+  return b64url(new Uint8Array(await crypto.subtle.sign("HMAC", key, new TextEncoder().encode(data))));
+}
+
+// ---------- Clients ----------
+
+export interface Client {
+  client_id: string;
+  client_name: string;
+  redirect_uris: string[];
+  secret_hash: string | null;
+  kind: "dcr" | "cimd";
+}
+
+const isLoopback = (host: string) => host === "localhost" || host === "127.0.0.1" || host === "[::1]";
+const BAD_SCHEMES = new Set(["javascript", "data", "file", "vbscript", "blob", "about", "ws", "wss", "ftp", "mailto"]);
+
+/** A redirect URI a client may register: https, http on loopback only (a
+ *  native app, RFC 8252), or a native app's own scheme. No fragment, no
+ *  user info. */
+export function validRedirectUri(s: unknown): s is string {
+  if (typeof s !== "string" || !s || s.length > 2000) return false;
+  let u: URL;
+  try {
+    u = new URL(s);
+  } catch {
+    return false;
+  }
+  if (u.hash || s.includes("#") || u.username || u.password) return false;
+  const scheme = u.protocol.slice(0, -1).toLowerCase();
+  if (scheme === "https") return !!u.hostname;
+  if (scheme === "http") return isLoopback(u.hostname);
+  return !BAD_SCHEMES.has(scheme) && /^[a-z][a-z0-9+.-]*$/.test(scheme);
+}
+
+/** The registered URI matches exactly; on http loopback the port may differ
+ *  (RFC 8252 7.3: native apps get a free port each time). */
+export function redirectMatches(registered: string[], given: string): boolean {
+  if (registered.includes(given)) return true;
+  let g: URL;
+  try {
+    g = new URL(given);
+  } catch {
+    return false;
+  }
+  if (g.protocol !== "http:" || !isLoopback(g.hostname)) return false;
+  return registered.some((r) => {
+    try {
+      const u = new URL(r);
+      return u.protocol === "http:" && u.hostname === g.hostname && u.pathname === g.pathname && u.search === g.search;
+    } catch {
+      return false;
+    }
+  });
+}
+
+/** A client's name for people: one line, at most 80 characters. */
+export function cleanName(v: unknown, fallback = "MCP client"): string {
+  const s = typeof v === "string" ? v.replace(/[\u0000-\u001f\u007f-\u009f​-‏‪-‮⁦-⁩]/g, " ").replace(/\s+/g, " ").trim() : "";
+  return (s || fallback).slice(0, 80);
+}
+
+/** Where a redirect URI sends people, for the consent page. */
+export function redirectHostOf(uri: string): string {
+  try {
+    const u = new URL(uri);
+    return u.host || u.protocol.slice(0, -1) + " (app)";
+  } catch {
+    return "?";
+  }
+}
+
+/** A client ID metadata document's address: https, a path, nothing odd. */
+function cimdUrl(clientId: string): URL | null {
+  if (!clientId.startsWith("https://") || clientId.length > 1000) return null;
+  try {
+    const u = new URL(clientId);
+    if (u.href !== clientId || u.pathname === "/" || u.hash || u.username || u.password || u.port) return null;
+    if (hostBlockReason(u.hostname)) return null;
+    return u;
+  } catch {
+    return null;
+  }
+}
+
+/** Fetch and check a client ID metadata document (no redirects, 64 KB,
+ *  5 seconds; the document must name itself as client_id). */
+async function fetchCimd(url: URL): Promise<Omit<Client, "kind" | "secret_hash"> | null> {
+  try {
+    const res = await fetch(url.href, { headers: { Accept: "application/json" }, redirect: "manual", signal: AbortSignal.timeout(5000) });
+    if (res.status !== 200) {
+      await res.body?.cancel().catch(() => {});
+      return null;
+    }
+    const doc = JSON.parse(new TextDecoder().decode(await readCapped(res, CIMD_MAX_BYTES)));
+    if (!doc || typeof doc !== "object" || doc.client_id !== url.href) return null;
+    const method = doc.token_endpoint_auth_method;
+    if (method !== undefined && method !== "none") return null;
+    const uris = Array.isArray(doc.redirect_uris) ? doc.redirect_uris : [];
+    if (!uris.length || uris.length > 20 || !uris.every(validRedirectUri)) return null;
+    return { client_id: url.href, client_name: cleanName(doc.client_name, url.hostname), redirect_uris: uris };
+  } catch {
+    return null;
+  }
+}
+
+/** A client by its id: registered here, or a metadata document (cached in
+ *  mcp_client for a day). null when unknown or its document is bad. */
+export async function getClient(db: D1Database, clientId: unknown): Promise<Client | null> {
+  if (typeof clientId !== "string" || !clientId || clientId.length > 1000) return null;
+  const row = await db
+    .prepare(`SELECT client_id, client_name, redirect_uris, secret_hash, kind, fetched_at FROM mcp_client WHERE client_id = ?`)
+    .bind(clientId)
+    .first<{ client_id: string; client_name: string; redirect_uris: string; secret_hash: string | null; kind: string; fetched_at: string | null }>();
+  const parsed = (r: NonNullable<typeof row>): Client => ({
+    client_id: r.client_id,
+    client_name: r.client_name,
+    redirect_uris: JSON.parse(r.redirect_uris),
+    secret_hash: r.secret_hash,
+    kind: r.kind === "cimd" ? "cimd" : "dcr"
+  });
+  if (row && row.kind !== "cimd") return parsed(row);
+  const url = cimdUrl(clientId);
+  if (!url) return null;
+  if (row && row.fetched_at && Date.now() - Date.parse(row.fetched_at) < CIMD_CACHE_MS) return parsed(row);
+  const doc = await fetchCimd(url);
+  if (!doc) return null;
+  const now = new Date().toISOString();
+  await db
+    .prepare(
+      `INSERT INTO mcp_client (client_id, client_name, redirect_uris, secret_hash, kind, created_at, fetched_at) VALUES (?1, ?2, ?3, NULL, 'cimd', ?4, ?4)
+       ON CONFLICT(client_id) DO UPDATE SET client_name = ?2, redirect_uris = ?3, fetched_at = ?4 WHERE kind = 'cimd'`
+    )
+    .bind(doc.client_id, doc.client_name, JSON.stringify(doc.redirect_uris), now)
+    .run();
+  return { ...doc, secret_hash: null, kind: "cimd" };
+}
+
+/** POST /oauth/register (RFC 7591): public clients, or with a client secret
+ *  when the client asks for one. */
+async function register(request: Request, env: Env): Promise<Response> {
+  const ip = request.headers.get("cf-connecting-ip") || "unknown";
+  if (!(await reserveDailyLimit(env.DB, `mcp_register_ip:${ip}`, REGISTER_PER_IP)) || !(await reserveDailyCap(env.DB, "mcp_register"))) {
+    return json({ error: "too_many_requests", error_description: "Too many client registrations today. Try again tomorrow." }, 429, { "Retry-After": "3600" });
+  }
+  const text = await request.text().catch(() => "");
+  if (text.length > 16_000) return oauthError("invalid_client_metadata", "Too large");
+  let b: any;
+  try {
+    b = JSON.parse(text);
+  } catch {
+    return oauthError("invalid_client_metadata", "Send the client metadata as JSON");
+  }
+  if (!b || typeof b !== "object") return oauthError("invalid_client_metadata", "Send the client metadata as JSON");
+  const uris = b.redirect_uris;
+  if (!Array.isArray(uris) || !uris.length || uris.length > 10) return oauthError("invalid_redirect_uri", "redirect_uris: 1 to 10 addresses");
+  if (!uris.every(validRedirectUri)) return oauthError("invalid_redirect_uri", "redirect_uris: https, http on localhost, or an app's own scheme; no fragment");
+  for (const g of (b.grant_types ?? ["authorization_code"]) as unknown[]) {
+    if (g !== "authorization_code" && g !== "refresh_token") return oauthError("invalid_client_metadata", "grant_types: authorization_code and refresh_token only");
+  }
+  const method = b.token_endpoint_auth_method ?? "none";
+  if (!["none", "client_secret_basic", "client_secret_post"].includes(method)) {
+    return oauthError("invalid_client_metadata", "token_endpoint_auth_method: none, client_secret_basic or client_secret_post");
+  }
+  const clientId = crypto.randomUUID();
+  const name = cleanName(b.client_name);
+  const secret = method === "none" ? null : randomToken("opcs_");
+  const now = new Date();
+  await env.DB.prepare(`INSERT INTO mcp_client (client_id, client_name, redirect_uris, secret_hash, kind, created_at) VALUES (?, ?, ?, ?, 'dcr', ?)`)
+    .bind(clientId, name, JSON.stringify(uris), secret ? await hashOf(secret) : null, now.toISOString())
+    .run();
+  return json(
+    {
+      client_id: clientId,
+      client_id_issued_at: Math.floor(now.getTime() / 1000),
+      ...(secret ? { client_secret: secret, client_secret_expires_at: 0 } : {}),
+      client_name: name,
+      redirect_uris: uris,
+      grant_types: ["authorization_code", "refresh_token"],
+      response_types: ["code"],
+      token_endpoint_auth_method: method
+    },
+    201
+  );
+}
+
+/** The client of a token or revocation request, authenticated: public
+ *  clients by their id, others with their secret (Basic or in the body). */
+async function authenticateClient(db: D1Database, request: Request, p: URLSearchParams): Promise<Client | null> {
+  let id = p.get("client_id");
+  let secret = p.get("client_secret");
+  const basic = request.headers.get("authorization");
+  if (basic && /^basic /i.test(basic)) {
+    try {
+      const [u, s] = atob(basic.slice(6).trim()).split(":");
+      id = decodeURIComponent(u);
+      secret = decodeURIComponent(s ?? "");
+    } catch {
+      return null;
+    }
+  }
+  const client = await getClient(db, id);
+  if (!client) return null;
+  if (!client.secret_hash) return client;
+  return secret && timingSafeEqual(await hashOf(secret), client.secret_hash) ? client : null;
+}
+
+// ---------- Grants ----------
+
+export interface Grant {
+  id: string;
+  user_id: string;
+  company_id: string;
+  preset: Preset;
+  client_id: string;
+  client_name: string;
+  company_name: string;
+  company_slug: string;
+}
+
+/** A grant that may be used now: not revoked, and its user still owns the
+ *  company (a grant whose company is gone or has another owner is revoked
+ *  here). null otherwise. */
+export async function liveGrant(db: D1Database, grantId: string): Promise<Grant | null> {
+  const g = await db
+    .prepare(
+      `SELECT g.id, g.user_id, g.company_id, g.preset, g.client_id, g.client_name, g.revoked_at, c.user_id AS owner, c.name AS company_name, c.slug AS company_slug
+         FROM mcp_grant g LEFT JOIN "company" c ON c.id = g.company_id WHERE g.id = ?`
+    )
+    .bind(grantId)
+    .first<Grant & { revoked_at: string | null; owner: string | null }>();
+  if (!g || g.revoked_at) return null;
+  if (!g.owner || g.owner !== g.user_id || !(PRESETS as readonly string[]).includes(g.preset)) {
+    await revokeGrant(db, g.id);
+    return null;
+  }
+  return { id: g.id, user_id: g.user_id, company_id: g.company_id, preset: g.preset, client_id: g.client_id, client_name: g.client_name, company_name: g.company_name, company_slug: g.company_slug };
+}
+
+/** Revoke a grant (optionally only of this company): its tokens stop at
+ *  once. True when it was active. */
+export async function revokeGrant(db: D1Database, grantId: string, companyId?: string): Promise<boolean> {
+  const row = await db
+    .prepare(`UPDATE mcp_grant SET revoked_at = ? WHERE id = ? ${companyId ? "AND company_id = ?" : ""} AND revoked_at IS NULL RETURNING id`)
+    .bind(...[new Date().toISOString(), grantId, ...(companyId ? [companyId] : [])])
+    .first<{ id: string }>();
+  // (another company's grant: left alone)
+  if (companyId && !row) return false;
+  await db.prepare(`DELETE FROM mcp_token WHERE grant_id = ?`).bind(grantId).run();
+  return !!row;
+}
+
+/** Every grant of a company: when it is deleted or changes owner. */
+export async function revokeCompanyGrants(db: D1Database, companyId: string): Promise<void> {
+  const { results } = await db.prepare(`SELECT id FROM mcp_grant WHERE company_id = ? AND revoked_at IS NULL`).bind(companyId).all<{ id: string }>();
+  for (const r of results ?? []) await revokeGrant(db, r.id);
+}
+
+export interface GrantListItem {
+  id: string;
+  client: string;
+  preset: string;
+  createdAt: string;
+  lastUsedAt: string | null;
+}
+
+/** The company's active grants, for the dashboard ("Connected agents"). */
+export async function listCompanyGrants(db: D1Database, companyId: string): Promise<GrantListItem[]> {
+  const { results } = await db
+    .prepare(`SELECT id, client_name, preset, created_at, last_used_at FROM mcp_grant WHERE company_id = ? AND revoked_at IS NULL ORDER BY created_at DESC LIMIT 20`)
+    .bind(companyId)
+    .all<{ id: string; client_name: string; preset: string; created_at: string; last_used_at: string | null }>();
+  return (results ?? []).map((r) => ({ id: r.id, client: r.client_name, preset: r.preset, createdAt: r.created_at, lastUsedAt: r.last_used_at }));
+}
+
+const activeGrantCount = async (db: D1Database, companyId: string) =>
+  Number((await db.prepare(`SELECT COUNT(*) AS n FROM mcp_grant WHERE company_id = ? AND revoked_at IS NULL`).bind(companyId).first<{ n: number }>())?.n ?? 0);
+
+// ---------- Tokens ----------
+
+/** The live grant of an access token for this resource, or why not (the
+ *  /mcp endpoint's check, on every request). */
+export async function grantForAccessToken(db: D1Database, token: string, resource: string): Promise<{ grant: Grant } | { error: string }> {
+  if (!token || token.length > 200) return { error: "Invalid token" };
+  const t = await db
+    .prepare(`SELECT grant_id, expires_at, resource FROM mcp_token WHERE token_hash = ? AND kind = 'access'`)
+    .bind(await hashOf(token))
+    .first<{ grant_id: string; expires_at: number; resource: string }>();
+  if (!t) return { error: "Invalid token" };
+  if (Number(t.expires_at) <= Date.now()) return { error: "The access token expired" };
+  if (t.resource !== resource) return { error: "The token is for another resource" };
+  const grant = await liveGrant(db, t.grant_id);
+  return grant ? { grant } : { error: "This connection was revoked" };
+}
+
+async function issueTokens(db: D1Database, grant: { id: string; client_id: string; preset: string }, resource: string): Promise<Response> {
+  const access = randomToken("opat_");
+  const refresh = randomToken("oprt_");
+  const now = Date.now();
+  const ins = `INSERT INTO mcp_token (token_hash, kind, grant_id, client_id, resource, expires_at, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)`;
+  await db.batch([
+    db.prepare(ins).bind(await hashOf(access), "access", grant.id, grant.client_id, resource, now + ACCESS_TTL_MS, now),
+    db.prepare(ins).bind(await hashOf(refresh), "refresh", grant.id, grant.client_id, resource, now + REFRESH_TTL_MS, now)
+  ]);
+  return json({ access_token: access, token_type: "Bearer", expires_in: ACCESS_TTL_MS / 1000, refresh_token: refresh, scope: grant.preset });
+}
+
+/** The resource of a token request: none (the code's or token's own), or
+ *  exactly ours. */
+function resourceParam(p: URLSearchParams, resource: string): { ok: true } | { error: Response } {
+  const all = p.getAll("resource");
+  if (!all.length) return { ok: true };
+  if (all.length > 1 || all[0] !== resource) return { error: oauthError("invalid_target", `Tokens here are only for ${resource}`) };
+  return { ok: true };
+}
+
+/** S256 of the verifier equals the challenge (RFC 7636). */
+async function pkceMatches(verifier: string | null, challenge: string): Promise<boolean> {
+  if (!verifier || !/^[A-Za-z0-9._~-]{43,128}$/.test(verifier)) return false;
+  return timingSafeEqual(b64url(await sha256(verifier)), challenge);
+}
+
+/** POST /oauth/token: authorization_code (with PKCE) and refresh_token. */
+async function token(request: Request, env: Env, issuer: string): Promise<Response> {
+  const db = env.DB;
+  const text = await request.text().catch(() => "");
+  if (text.length > 8000) return oauthError("invalid_request", "Too large");
+  const p = new URLSearchParams(text);
+  const resource = resourceOf(issuer);
+  const client = await authenticateClient(db, request, p);
+  if (!client) return oauthError("invalid_client", "Unknown client or wrong secret", 401);
+  const res = resourceParam(p, resource);
+  if ("error" in res) return res.error;
+  const grantType = p.get("grant_type");
+
+  if (grantType === "authorization_code") {
+    const code = p.get("code") || "";
+    const codeHash = await hashOf(code);
+    const row = await db
+      .prepare(`UPDATE mcp_code SET used_at = ? WHERE code_hash = ? AND used_at IS NULL RETURNING *`)
+      .bind(Date.now(), codeHash)
+      .first<{ user_id: string; company_id: string; preset: string; client_id: string; client_name: string; redirect_uri: string; code_challenge: string; resource: string; expires_at: number }>();
+    if (!row) {
+      // Used before: whatever it gave stops (RFC 9700 4.4)
+      const used = await db.prepare(`SELECT grant_id FROM mcp_code WHERE code_hash = ?`).bind(codeHash).first<{ grant_id: string | null }>();
+      if (used?.grant_id) await revokeGrant(db, used.grant_id);
+      return oauthError("invalid_grant", "Unknown or used code");
+    }
+    if (Number(row.expires_at) <= Date.now()) return oauthError("invalid_grant", "The code expired");
+    if (row.client_id !== client.client_id) return oauthError("invalid_grant", "The code is for another client");
+    if (p.get("redirect_uri") !== row.redirect_uri) return oauthError("invalid_grant", "redirect_uri differs from the authorization request");
+    if (!(await pkceMatches(p.get("code_verifier"), row.code_challenge))) return oauthError("invalid_grant", "PKCE: code_verifier doesn't match");
+    if (row.resource !== resource) return oauthError("invalid_target", "Wrong resource");
+    const owner = await db.prepare(`SELECT user_id FROM "company" WHERE id = ?`).bind(row.company_id).first<{ user_id: string }>();
+    if (owner?.user_id !== row.user_id) return oauthError("invalid_grant", "The company isn't yours any more");
+    const grantId = crypto.randomUUID();
+    const made = await db
+      .prepare(
+        `INSERT INTO mcp_grant (id, user_id, company_id, preset, client_id, client_name, created_at)
+         SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7
+          WHERE (SELECT COUNT(*) FROM mcp_grant WHERE company_id = ?3 AND revoked_at IS NULL) < ?8
+         RETURNING id`
+      )
+      .bind(grantId, row.user_id, row.company_id, row.preset, row.client_id, row.client_name, new Date().toISOString(), MAX_GRANTS_PER_COMPANY)
+      .first<{ id: string }>();
+    if (!made) return oauthError("invalid_grant", `This company has ${MAX_GRANTS_PER_COMPANY} connected agents. Revoke one on the dashboard first.`);
+    await db.prepare(`UPDATE mcp_code SET grant_id = ? WHERE code_hash = ?`).bind(grantId, codeHash).run();
+    return issueTokens(db, { id: grantId, client_id: row.client_id, preset: row.preset }, resource);
+  }
+
+  if (grantType === "refresh_token") {
+    const refresh = p.get("refresh_token") || "";
+    const h = await hashOf(refresh);
+    const t = await db
+      .prepare(`SELECT grant_id, client_id, resource, expires_at, used_at FROM mcp_token WHERE token_hash = ? AND kind = 'refresh'`)
+      .bind(h)
+      .first<{ grant_id: string; client_id: string; resource: string; expires_at: number; used_at: number | null }>();
+    if (!t) return oauthError("invalid_grant", "Unknown refresh token");
+    if (t.client_id !== client.client_id) return oauthError("invalid_grant", "The refresh token is for another client");
+    // Rotated before: someone else may have it, so the grant stops
+    const reuse = async () => {
+      await revokeGrant(db, t.grant_id);
+      return oauthError("invalid_grant", "This refresh token was used before; the connection is revoked. Connect again.");
+    };
+    if (t.used_at) return reuse();
+    if (Number(t.expires_at) <= Date.now()) return oauthError("invalid_grant", "The refresh token expired");
+    if (t.resource !== resource) return oauthError("invalid_target", "Wrong resource");
+    const took = await db.prepare(`UPDATE mcp_token SET used_at = ? WHERE token_hash = ? AND used_at IS NULL RETURNING grant_id`).bind(Date.now(), h).first();
+    if (!took) return reuse();
+    const grant = await liveGrant(db, t.grant_id);
+    if (!grant) return oauthError("invalid_grant", "This connection was revoked");
+    return issueTokens(db, grant, resource);
+  }
+
+  return oauthError("unsupported_grant_type", "authorization_code or refresh_token");
+}
+
+/** POST /oauth/revoke (RFC 7009): a refresh token revokes its grant, an
+ *  access token only itself. Always 200 for a known client. */
+async function revoke(request: Request, env: Env): Promise<Response> {
+  const db = env.DB;
+  const text = await request.text().catch(() => "");
+  const p = new URLSearchParams(text.slice(0, 8000));
+  const client = await authenticateClient(db, request, p);
+  if (!client) return oauthError("invalid_client", "Unknown client or wrong secret", 401);
+  const h = await hashOf(p.get("token") || "");
+  const t = await db.prepare(`SELECT kind, grant_id, client_id FROM mcp_token WHERE token_hash = ?`).bind(h).first<{ kind: string; grant_id: string; client_id: string }>();
+  if (t && t.client_id === client.client_id) {
+    if (t.kind === "refresh") await revokeGrant(db, t.grant_id);
+    else await db.prepare(`DELETE FROM mcp_token WHERE token_hash = ?`).bind(h).run();
+  }
+  return json({});
+}
+
+// ---------- Authorization and consent ----------
+
+interface AuthRequest {
+  client: Client;
+  redirect_uri: string;
+  code_challenge: string;
+  state: string;
+  resource: string;
+}
+
+/** Check an authorization request, or why it can't go on: said on a page
+ *  here, never by a redirect. Anyone can register a client with any https
+ *  redirect URI, so a redirect before the founder has seen anything would
+ *  make openpolsia.com an open redirector (RFC 9700 4.11.2). */
+async function checkAuthRequest(db: D1Database, issuer: string, p: URLSearchParams): Promise<AuthRequest | { page: string }> {
+  const client = await getClient(db, p.get("client_id"));
+  if (!client) return { page: "This app isn't registered here, or its details couldn't be read. Connect it again from the app." };
+  const redirectUri = p.get("redirect_uri") || (client.redirect_uris.length === 1 ? client.redirect_uris[0] : "");
+  if (!redirectUri || !redirectMatches(client.redirect_uris, redirectUri)) return { page: "The address to return to isn't one this app registered." };
+  const state = p.get("state") || "";
+  const fail = (error: string, description: string) => ({ page: `The app sent a request this server doesn't accept (${error}): ${description}.` });
+  if (state.length > 2000) return fail("invalid_request", "state is too long");
+  if (p.get("response_type") !== "code") return fail("unsupported_response_type", "response_type must be code");
+  const challenge = p.get("code_challenge") || "";
+  if (!challenge) return fail("invalid_request", "PKCE is required: code_challenge with code_challenge_method S256");
+  if (p.get("code_challenge_method") !== "S256") return fail("invalid_request", "PKCE: only code_challenge_method S256");
+  if (!/^[A-Za-z0-9_-]{43}$/.test(challenge)) return fail("invalid_request", "PKCE: code_challenge must be a base64url SHA-256");
+  const resource = resourceOf(issuer);
+  const asked = p.getAll("resource");
+  if (asked.length > 1 || (asked.length === 1 && asked[0] !== resource)) return fail("invalid_target", `This server only gives access to ${resource}`);
+  return { client, redirect_uri: redirectUri, code_challenge: challenge, state, resource };
+}
+
+function redirectWith(uri: string, params: Record<string, string>): Response {
+  const u = new URL(uri);
+  for (const [k, v] of Object.entries(params)) if (v) u.searchParams.set(k, v);
+  return new Response(null, { status: 302, headers: { Location: u.href, "Cache-Control": "no-store", "Referrer-Policy": "no-referrer" } });
+}
+
+const errorPage = (message: string, status = 400) => new Response(oauthErrorPageHTML(message), { status, headers: CONSENT_HEADERS });
+
+/** The signature that ties the consent form to this request and this user. */
+const consentSig = (env: Env, userId: string, ts: string, r: AuthRequest) =>
+  hmac(env.BETTER_AUTH_SECRET, ["mcp-consent", userId, ts, r.client.client_id, r.redirect_uri, r.code_challenge, r.state, r.resource].join("\n"));
+
+async function consentPage(env: Env, userId: string, r: AuthRequest, error?: string, status = 200): Promise<Response> {
+  const { results } = await env.DB.prepare(`SELECT id, name FROM "company" WHERE user_id = ? ORDER BY created_at DESC`).bind(userId).all<{ id: string; name: string }>();
+  const ts = String(Date.now());
+  const html = consentPageHTML({
+    clientName: r.client.client_name,
+    redirectHost: redirectHostOf(r.redirect_uri),
+    verifiedHost: r.client.kind === "cimd" ? new URL(r.client.client_id).host : undefined,
+    companies: results ?? [],
+    hidden: {
+      client_id: r.client.client_id,
+      redirect_uri: r.redirect_uri,
+      response_type: "code",
+      code_challenge: r.code_challenge,
+      code_challenge_method: "S256",
+      state: r.state,
+      resource: r.resource,
+      ts,
+      sig: await consentSig(env, userId, ts, r)
+    },
+    error
+  });
+  return new Response(html, { status, headers: CONSENT_HEADERS });
+}
+
+/** POST /oauth/consent: the founder's answer. */
+async function consent(request: Request, env: Env, auth: Auth, issuer: string): Promise<Response> {
+  const session = await auth.api.getSession({ headers: request.headers });
+  if (!session) return errorPage("You're signed out. Connect again from the app.", 401);
+  const text = await request.text().catch(() => "");
+  const p = new URLSearchParams(text.slice(0, 20_000));
+  const r = await checkAuthRequest(env.DB, issuer, p);
+  if ("page" in r) return errorPage(r.page);
+  const ts = p.get("ts") || "";
+  const sig = p.get("sig") || "";
+  const age = Date.now() - Number(ts);
+  if (!(age >= 0 && age < CONSENT_TTL_MS) || !timingSafeEqual(sig, await consentSig(env, session.user.id, ts, r))) {
+    return errorPage("This page expired. Connect again from the app.");
+  }
+  if (p.get("decision") !== "allow") return redirectWith(r.redirect_uri, { error: "access_denied", error_description: "The founder said no", state: r.state, iss: issuer });
+  const preset = p.get("preset") || "read";
+  if (!(PRESETS as readonly string[]).includes(preset)) return consentPage(env, session.user.id, r, "Pick an access level.", 400);
+  const companyId = p.get("company_id") || "";
+  const company = await env.DB.prepare(`SELECT id FROM "company" WHERE id = ? AND user_id = ?`).bind(companyId, session.user.id).first<{ id: string }>();
+  if (!company) return consentPage(env, session.user.id, r, "Pick one of your companies.", 400);
+  if ((await activeGrantCount(env.DB, company.id)) >= MAX_GRANTS_PER_COMPANY) {
+    return consentPage(env, session.user.id, r, `This company has ${MAX_GRANTS_PER_COMPANY} connected agents. Revoke one under "Connected agents" on the dashboard first.`, 400);
+  }
+  const code = randomToken("opac_");
+  await env.DB.prepare(
+    `INSERT INTO mcp_code (code_hash, user_id, company_id, preset, client_id, client_name, redirect_uri, code_challenge, resource, expires_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+  )
+    .bind(await hashOf(code), session.user.id, company.id, preset, r.client.client_id, r.client.client_name, r.redirect_uri, r.code_challenge, r.resource, Date.now() + CODE_TTL_MS)
+    .run();
+  return redirectWith(r.redirect_uri, { code, state: r.state, iss: issuer });
+}
+
+/** GET /oauth/authorize: sign in (Google, back here), then the consent page. */
+async function authorize(request: Request, env: Env, url: URL, auth: Auth, issuer: string): Promise<Response> {
+  const r = await checkAuthRequest(env.DB, issuer, url.searchParams);
+  if ("page" in r) return errorPage(r.page);
+  const session = await auth.api.getSession({ headers: request.headers });
+  if (!session) return (await googleSignInRedirect(auth, request, url.pathname + url.search)) || errorPage("Sign-in isn't available right now.", 503);
+  return consentPage(env, session.user.id, r);
+}
+
+/** The OAuth routes on the platform host, or null for any other path. */
+export async function handleMcpOAuth(request: Request, env: Env, url: URL, auth: Auth): Promise<Response | null> {
+  const path = url.pathname;
+  const issuer = issuerOf(env, url);
+  const m = request.method;
+  const isPublic =
+    path === "/.well-known/oauth-authorization-server" ||
+    path === "/.well-known/oauth-protected-resource" ||
+    path === "/.well-known/oauth-protected-resource" + MCP_PATH ||
+    path === "/oauth/register" ||
+    path === "/oauth/token" ||
+    path === "/oauth/revoke";
+  if (isPublic && m === "OPTIONS") return new Response(null, { status: 204, headers: CORS });
+  if (path === "/.well-known/oauth-authorization-server" && m === "GET") return json(authorizationServerMetadata(issuer));
+  if ((path === "/.well-known/oauth-protected-resource" || path === "/.well-known/oauth-protected-resource" + MCP_PATH) && m === "GET") {
+    return json(protectedResourceMetadata(issuer));
+  }
+  if (path === "/oauth/register" && m === "POST") return register(request, env);
+  if (path === "/oauth/token" && m === "POST") return token(request, env, issuer);
+  if (path === "/oauth/revoke" && m === "POST") return revoke(request, env);
+  if (path === "/oauth/authorize" && m === "GET") return authorize(request, env, url, auth, issuer);
+  if (path === "/oauth/consent" && m === "POST") return consent(request, env, auth, issuer);
+  if (isPublic || path === "/oauth/authorize" || path === "/oauth/consent") return json({ error: "method_not_allowed" }, 405);
+  return null;
+}
+
+/** The daily cron: expired codes and tokens, grants with no live token left
+ *  (a day after they were made), registered clients that never got a grant
+ *  in a week. */
+export async function pruneMcpAuth(db: D1Database): Promise<void> {
+  const now = Date.now();
+  const iso = new Date(now).toISOString();
+  await db.prepare(`DELETE FROM mcp_code WHERE expires_at < ?`).bind(now - 86400_000).run();
+  await db.prepare(`DELETE FROM mcp_token WHERE expires_at < ?`).bind(now).run();
+  await db
+    .prepare(
+      `UPDATE mcp_grant SET revoked_at = ?1 WHERE revoked_at IS NULL AND created_at < ?2
+         AND NOT EXISTS (SELECT 1 FROM mcp_token t WHERE t.grant_id = mcp_grant.id AND t.used_at IS NULL AND t.expires_at > ?3)`
+    )
+    .bind(iso, new Date(now - 86400_000).toISOString(), now)
+    .run();
+  await db
+    .prepare(`DELETE FROM mcp_client WHERE kind = 'dcr' AND created_at < ? AND NOT EXISTS (SELECT 1 FROM mcp_grant g WHERE g.client_id = mcp_client.client_id)`)
+    .bind(new Date(now - 7 * 86400_000).toISOString())
+    .run();
+}

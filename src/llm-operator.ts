@@ -74,6 +74,7 @@ import {
 import { addressIn } from "./mail";
 import { appTools, APP_WRITE_TOOLS, MAIN_APP, type CompanyApps } from "./apps";
 import { SITES_DOMAIN, companyAddress, siteHostOf } from "./hosts";
+import { websiteAddress } from "./app-address";
 import { generateImage, imageSummary, isImageTitle, publicUrl, MONTHLY_IMAGE_LIMIT } from "./images";
 import { repoTools, reposPromptSection, redactSecrets, repoTrashHandler, REPO_WRITE_TOOLS, type RepoCtx } from "./repos";
 import { CompanyTrash, DOCUMENT_TRASH, inTrash, trashPromptSection, trashTools, TRASH_WRITE_TOOLS, DELETE_LIMITS, newDeleteBudget, spendDeletes, type DeleteBudget, type Trashed } from "./trash";
@@ -195,11 +196,37 @@ export const TOOL_SCOPES = {
     "listTrash",
     "webSearch",
     "webFetch"
+  ],
+  // An outside agent with the Read preset over MCP (mcp.ts, mcp-tools.ts):
+  // like admin_read, but no mail (the founder's, and the biggest
+  // prompt-injection surface), no DNS checks and no web tools (the agent
+  // has its own); plus whoami (MCP only) and repoCloneLink (the founder's
+  // link only). See scopedTools.
+  mcp_read: [
+    "whoami",
+    "readFile",
+    "listApps",
+    "appLogs",
+    "appUsage",
+    "appScriptRuns",
+    "queryAppDb",
+    "testApp",
+    "getAnalytics",
+    "listTasks",
+    "listCards",
+    "repoHistory",
+    "repoCloneLink",
+    "stripeStatus",
+    "stripeEvents",
+    "listSecrets",
+    "listTrash"
   ]
 } as const;
 
-/** Methods testApp may use in the admin_read scope. */
+/** Methods testApp may use in the read scopes. */
 const READ_ONLY_TEST_METHODS = new Set(["GET", "HEAD"]);
+/** Scopes that only read: testApp sends GET and HEAD only. */
+const READ_SCOPES = new Set<string>(["admin_read", "mcp_read"]);
 
 /** Tools that only look outside the company: safe to run side by side. */
 const PARALLEL_TOOLS = new Set(["webSearch", "webFetch", "generateImage"]);
@@ -233,8 +260,23 @@ export function scopedTools(ctx: OperatorContext) {
   const all = inCallOrder(createTools(ctx) as Record<string, any>);
   if (!ctx.toolScope) return all;
   const keep: readonly string[] = TOOL_SCOPES[ctx.toolScope];
-  const out = Object.fromEntries(Object.entries(all).filter(([name]) => keep.includes(name)));
-  if (ctx.toolScope === "admin_read" && out.testApp) {
+  let out = Object.fromEntries(Object.entries(all).filter(([name]) => keep.includes(name)));
+  if (ctx.toolScope === "mcp_read") {
+    out = { whoami: whoamiTool(ctx), ...out };
+    // A customer's clone link is a card (a write): only the founder's here
+    if (out.repoCloneLink) {
+      const t = out.repoCloneLink;
+      out.repoCloneLink = {
+        ...t,
+        description: t.description + ' Here only for "founder" (read access).',
+        execute: async (input: { for?: string }, opts: unknown) =>
+          input?.for === "founder"
+            ? t.execute(input, opts)
+            : { error: 'Read access: only for "founder" here. A customer link is a card the founder makes on the dashboard.' }
+      };
+    }
+  }
+  if (READ_SCOPES.has(ctx.toolScope) && out.testApp) {
     const t = out.testApp;
     out.testApp = {
       ...t,
@@ -246,6 +288,38 @@ export function scopedTools(ctx: OperatorContext) {
     };
   }
   return out;
+}
+
+/** whoami (MCP only): the company this connection is for, its plan,
+ *  addresses, this month's app budget and its documents (ids for readFile). */
+function whoamiTool(ctx: OperatorContext) {
+  return tool({
+    description:
+      "The company this connection is for: name, slug, plan, its addresses (website, email, dashboard), this month's app budget, and its documents (id and title, for readFile). Call it first.",
+    inputSchema: z.object({}),
+    execute: async () => {
+      const apps = ctx.apps;
+      const [tier, usage, own] = await Promise.all([
+        apps ? apps.tier().catch(() => null) : null,
+        apps ? apps.usageStatus().catch(() => null) : null,
+        apps ? apps.ownDomains().catch(() => ({})) : {}
+      ]);
+      const docs = [...ctx.sql.exec("SELECT id, title FROM document ORDER BY title ASC LIMIT 501")] as { id: string; title: string }[];
+      return {
+        company: { id: ctx.companyId, name: ctx.companyName, slug: ctx.companySlug },
+        plan: tier === "paid" ? "trial or paid" : tier === "free" ? "free" : "unknown",
+        addresses: {
+          website: websiteAddress(ctx.companySlug, own),
+          email: ctx.mailFrom || companyAddress(ctx.companySlug),
+          dashboard: `https://openpolsia.com/dashboard/${ctx.companyId}`
+        },
+        appBudget: usage ? { month: usage.month, usedUsd: Math.round(usage.cost * 100) / 100, budgetUsd: usage.cap, reached: usage.reached } : null,
+        connection: { client: String(ctx.runBy || "").replace(/^mcp:/, ""), access: "read" },
+        documents: docs.slice(0, 500).map((d) => ({ id: d.id, title: d.title })),
+        ...(docs.length > 500 ? { documentsNote: "Only the first 500 documents (by title)." } : {})
+      };
+    }
+  });
 }
 
 /** The names of the tools a run gets with this scope (all tools when none),

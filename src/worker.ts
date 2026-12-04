@@ -56,6 +56,8 @@ import {
 } from "./stripe-connect";
 import { handleStripeApi } from "./stripe-proxy";
 import { reconcileUsage } from "./usage-reconcile";
+import { handleMcp, pruneMcpCalls } from "./mcp";
+import { handleMcpOAuth, listCompanyGrants, revokeCompanyGrants, revokeGrant, pruneMcpAuth, MCP_PATH } from "./mcp-oauth";
 
 const DAILY_REPORT_CRON = "0 7 * * *";
 const DOMAIN_CHECK_CRON = "*/15 * * * *";
@@ -86,11 +88,14 @@ async function dashboardDomains(env: Env, companyId: string, waitUntil?: (p: Pro
   // The Payments section (payments-panel.ts), when payments are set up
   // here: charges read from Stripe for a mode whose events may not arrive,
   // waited for at most 1.5 s (the rest lands for the next refresh)
-  const [customDomains, payments] = await Promise.all([
+  // ... and the outside agents connected over MCP ("Connected agents",
+  // mcp-oauth.ts; undefined before migration 0038: the box stays empty)
+  const [customDomains, payments, mcpGrants] = await Promise.all([
     storedDomainSummaries(env.DB, companyId).catch(() => []),
-    env.STRIPE_TEST_SECRET_KEY ? paymentsSummary(env, companyId, { fromStripe: true, waitMs: 1_500, waitUntil }).catch(() => null) : Promise.resolve(null)
+    env.STRIPE_TEST_SECRET_KEY ? paymentsSummary(env, companyId, { fromStripe: true, waitMs: 1_500, waitUntil }).catch(() => null) : Promise.resolve(null),
+    listCompanyGrants(env.DB, companyId).catch(() => undefined)
   ]);
-  return { customDomains, domainCloudflare: cloudflareConnectAvailable(env), payments };
+  return { customDomains, domainCloudflare: cloudflareConnectAvailable(env), payments, mcpGrants };
 }
 
 function generateId() {
@@ -106,11 +111,14 @@ function generateId() {
  * browsers send Sec-Fetch-Site; without it, an Origin header (when sent)
  * must be this origin. Exempt: the Stripe webhook (server to server). Better
  * Auth's cross-site step, the Google OAuth callback, is a GET.
+ * Also the MCP consent form (/oauth/consent, mcp-oauth.ts); the endpoints
+ * MCP clients call (/oauth/register, /oauth/token, /mcp) take no cookies
+ * and are meant for other origins.
  */
 function isCrossSiteWrite(request: Request, url: URL): boolean {
   if (request.method === "GET" || request.method === "HEAD") return false;
   const p = url.pathname;
-  if (!(p.startsWith("/api/") || p === "/admin" || p.startsWith("/admin/"))) return false;
+  if (!(p.startsWith("/api/") || p === "/admin" || p.startsWith("/admin/") || p === "/oauth/consent")) return false;
   if (p === "/api/webhooks/stripe") return false;
   const site = request.headers.get("sec-fetch-site");
   if (site) return site !== "same-origin";
@@ -207,6 +215,9 @@ export default {
       ctx.waitUntil(pruneStripeData(env).catch((e) => console.log("stripe prune failed", String(e).slice(0, 120))));
       // Apps' cost checked against Cloudflare's own numbers (usage-reconcile.ts)
       ctx.waitUntil(reconcileUsage(env, { trigger: "cron" }).then((r) => { if (!r.ok) console.log("usage reconcile failed", String(r.error).slice(0, 200)); }));
+      // MCP: expired codes and tokens, dead grants and clients; calls older than 30 days
+      ctx.waitUntil(pruneMcpAuth(env.DB).catch((e) => console.log("mcp auth prune failed", String(e).slice(0, 120))));
+      ctx.waitUntil(pruneMcpCalls(env.DB).catch((e) => console.log("mcp call prune failed", String(e).slice(0, 120))));
     } else if (controller.cron === DOMAIN_CHECK_CRON) {
       // Stripe events that apps didn't take yet (stripe-connect.ts)
       ctx.waitUntil(retryStripeDeliveries(env).catch((e) => console.log("stripe delivery retry failed", String(e).slice(0, 120))));
@@ -289,7 +300,14 @@ export default {
       return faviconResponse();
     }
 
+    // --- MCP for outside agents: the endpoint (bearer tokens, mcp.ts) ---
+    if (url.pathname === MCP_PATH) return handleMcp(request, env, ctx, url);
+
     const auth = createAuth(env);
+
+    // --- ... and its OAuth server with the consent page (mcp-oauth.ts) ---
+    const mcpAuth = await handleMcpOAuth(request, env, url, auth);
+    if (mcpAuth) return mcpAuth;
 
     // Handle all Better Auth routes (/api/auth/*)
     if (url.pathname.startsWith("/api/auth")) {
@@ -345,6 +363,17 @@ export default {
       if (!company) return Response.json({ error: "Not found" }, { status: 404 });
       const done = ruleMatch[2] === "rules" ? (await revokeAppRules(env.DB, company.id, { id: ruleMatch[3] })) > 0 : await allowRefusedAppKind(env.DB, company.id, ruleMatch[3]);
       return done ? Response.json({ ok: true }) : Response.json({ error: "Not found" }, { status: 404 });
+    }
+
+    // --- The founder revokes an outside agent ("Connected agents"; owner
+    // only, same-site writes only; mcp-oauth.ts) ---
+    const grantMatch = url.pathname.match(/^\/api\/company\/([^/]+)\/mcp\/grants\/([^/]+)\/revoke$/);
+    if (grantMatch && request.method === "POST") {
+      const session = await auth.api.getSession({ headers: request.headers });
+      if (!session) return Response.json({ error: "Unauthorized" }, { status: 401 });
+      const company = await env.DB.prepare(`SELECT id FROM "company" WHERE id = ? AND user_id = ?`).bind(grantMatch[1], session.user.id).first<{ id: string }>();
+      if (!company) return Response.json({ error: "Not found" }, { status: 404 });
+      return (await revokeGrant(env.DB, grantMatch[2], company.id)) ? Response.json({ ok: true }) : Response.json({ error: "Not found" }, { status: 404 });
     }
 
     const onboardMatch = url.pathname.match(/^\/api\/company\/([^/]+)\/stripe\/onboard$/);
@@ -540,6 +569,11 @@ export default {
 
       if (!company)
         return Response.json({ error: "Not found" }, { status: 404 });
+
+      // Outside agents (MCP) lose access first
+      await revokeCompanyGrants(env.DB, companyId).catch((e) =>
+        console.log("mcp grant revoke on company delete failed", String(e).slice(0, 120))
+      );
 
       // Destroy the Durable Object's data
       const doId = env.COMPANY_DO.idFromName(companyId);

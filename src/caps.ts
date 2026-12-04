@@ -20,7 +20,10 @@ export const DAILY_CAPS = {
   payment_email: 2000,
   /** Emails to founders about their apps' monthly budget (80%, reached;
    *  once a month each per company, see usage.ts). */
-  usage_email: 2000
+  usage_email: 2000,
+  /** OAuth clients registered for MCP (dynamic client registration, see
+   *  mcp-oauth.ts; also 20 per IP address) */
+  mcp_register: 2000
 } as const;
 export type CapKind = keyof typeof DAILY_CAPS;
 
