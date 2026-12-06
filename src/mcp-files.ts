@@ -1,14 +1,21 @@
 // Company files (R2, files.ts) for outside agents (MCP), as the founder has
 // them on the dashboard's Files box: listFiles (the company's files and an
 // app's files, with the quota), fileLink (a download link the founder or
-// the agent's shell opens) and deleteFile. Uploads are uploadLink's
-// (mcp-upload.ts).
+// the agent's shell opens), copyFile and deleteFile. Uploads are
+// uploadLink's (mcp-upload.ts).
 //
-// listFiles and deleteFile run the files API of the AI's bash
+// listFiles, copyFile and deleteFile run the files API of the AI's bash
 // (handleFilesApi) in the company DO, so the paths, limits and daily
 // operations are the same. deleteFile moves the file to the trash (as the
 // AI's delete does, not the dashboard's immediate one): restoreFromTrash
 // undoes it, and it counts toward the grant's delete budget for the day.
+//
+// copyFile: the one way into a live app's files from outside. Uploads land
+// in an app's preview files and promoteApp copies no files (the live
+// app's files are its own data), so a file the live app needs, such as a
+// product it sells (skills/launch/downloads.md), is copied there on the
+// server (X-Copy-From: any size, no bytes through the agent). A file
+// already at the target goes to the trash first, as deleteFile does.
 //
 // fileLink: GET /mcp/file/<token>, valid FILE_LINK_TTL_MS, at most
 // FILE_LINK_USES downloads (a retry works; a link that leaks stops soon),
@@ -66,7 +73,7 @@ export async function makeFileLink(secret: string, origin: string, data: LinkDat
 }
 
 /** The files API in the company DO, for one MCP call. */
-function filesApi(ctx: ToolContext, method: string, path: string) {
+function filesApi(ctx: ToolContext, method: string, path: string, headers?: Record<string, string>) {
   const env = ctx.env!;
   const budget = newDeleteBudget(ctx.sql, ctx.deleteBudgetId);
   return handleFilesApi(
@@ -83,8 +90,13 @@ function filesApi(ctx: ToolContext, method: string, path: string) {
         return item;
       }
     },
-    new Request(API + path, { method })
+    new Request(API + path, { method, headers })
   );
+}
+
+/** The error of a files API answer that isn't ok. */
+async function apiError(res: Response, fallback: string): Promise<string> {
+  return String(((await res.json().catch(() => ({}))) as { error?: string }).error || fallback);
 }
 
 export function mcpFileTools(ctx: ToolContext) {
@@ -124,6 +136,51 @@ export function mcpFileTools(ctx: ToolContext) {
         const expires = Date.now() + FILE_LINK_TTL_MS;
         const url = await makeFileLink(ctx.env.BETTER_AUTH_SECRET, ctx.mcp.origin, { c: ctx.companyId, g: ctx.mcp.grantId, p, e: expires });
         return { url, path: p, bytes: Number(res.headers.get("content-length")) || undefined, expiresAt: new Date(expires).toISOString(), note: `At most ${FILE_LINK_USES} downloads. The link reads the file only: it is no page, and stops when this connection is revoked.` };
+      }
+    }),
+    copyFile: tool({
+      description:
+        "Copy one company file or app file to another path, on the server (any size). The way to put a file into a live app: uploads land in an app's preview files and promoteApp copies no files, " +
+        "so copy apps/<app>/preview/<path> to apps/<app>/production/<path> (e.g. a product the app sells). A file already at `to` goes to the trash first (restoreFromTrash puts it back).",
+      inputSchema: z.object({
+        from: z.string().describe('A file from listFiles, e.g. "apps/shop/preview/products/guide.pdf" or "products/guide.pdf"'),
+        to: z.string().describe('e.g. "apps/shop/production/products/guide.pdf"')
+      }),
+      execute: async ({ from, to }) => {
+        if (!ctx.env?.FILES) return noFiles;
+        const f = String(from || "").replace(/^\/+/, "");
+        const t = String(to || "").replace(/^\/+/, "");
+        const src = parseFilesTarget(apiPath(f));
+        const dst = parseFilesTarget(apiPath(t));
+        if ("error" in src) return { error: `from: ${src.error}` };
+        if ("error" in dst) return { error: `to: ${dst.error}` };
+        if (src.folder || dst.folder) return { error: "Copy one file at a time: give file paths, not folders (listFiles shows what is in a folder)." };
+        for (const s of [src.scope, dst.scope]) if (s.kind === "app" && !ctx.apps?.hasApp(s.app)) return { error: `No app named "${s.app}".` };
+        if (trashedFileName(src) === trashedFileName(dst)) return { error: "from and to are the same file." };
+        const there = await filesApi(ctx, "HEAD", apiPath(f));
+        if (there.status === 404) return { error: `No file ${f}.` };
+        if (!there.ok) return { error: await apiError(there, "Couldn't find the file.") };
+        // A file at the target: to the trash first (deleteFile's way, counted the same)
+        let trashed: { id: string; line: string }[] | undefined;
+        const old = await filesApi(ctx, "HEAD", apiPath(t));
+        if (old.ok) {
+          const del = await filesApi(ctx, "DELETE", apiPath(t));
+          const out = (await del.json()) as { trashed?: { id: string; line: string }[]; error?: string };
+          if (!del.ok) return { error: `${t} is there already and couldn't go to the trash: ${String(out.error || "try again")}` };
+          trashed = out.trashed;
+        } else if (old.status !== 404) return { error: await apiError(old, "Couldn't check the target.") };
+        const res = await filesApi(ctx, "PUT", apiPath(t), { "x-copy-from": apiPath(f).slice(1) });
+        const out = (await res.json()) as { saved?: { size: number; contentType: string }; error?: string };
+        if (!res.ok || !out.saved) {
+          const back = trashed?.[0] ? ` The earlier ${t} is in the trash: restoreFromTrash {id: "${trashed[0].id}"} puts it back.` : "";
+          return { error: String(out.error || "Not copied.") + back };
+        }
+        const live = dst.scope.kind === "app" && dst.scope.env === "production";
+        return {
+          copied: { from: f, to: t, bytes: out.saved.size, contentType: out.saved.contentType },
+          ...(trashed ? { trashed } : {}),
+          note: dst.scope.kind === "app" ? `The ${live ? "live" : "preview"} app reads it with env.FILES.get("${dst.path}").` : "A company file: the founder sees it on their dashboard."
+        };
       }
     }),
     deleteFile: tool({

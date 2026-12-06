@@ -20,6 +20,7 @@ const TESTS = {
   "app-logs": ["app-logs-test"],
   "app-mail": ["app-mail-test"],
   "app-scripts": ["app-scripts-test"],
+  booking: ["booking-test"], // the add-booking skill's app template, deployed and run
   domains: ["domain-flow-test"], // real DNS, so it needs internet
   files: ["files-test"],
   "mail-domain": ["mail-domain-test"],
