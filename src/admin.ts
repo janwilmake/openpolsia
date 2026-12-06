@@ -22,7 +22,6 @@ import { subscriptionStats } from "./stripe";
 import { returnPastFees, StripeApiError, updateBusinessUrls } from "./stripe-connect";
 import { adminRebateMonth } from "./stripe-fee-rebates";
 import { adminWriteRefusal } from "./admin-guard";
-import { parseAdminChat, cutToolCalls, taskLog } from "./admin-run";
 import { EVAL_USER_IDS, EVAL_USER_EMAILS, evalUserStatements, isEvalTier, evalDocuments, type EvalTier } from "./evals";
 import { removeCompanyDomains } from "./domains";
 import { platformAppUrl } from "./app-address";
@@ -30,7 +29,6 @@ import { removeMailDomain } from "./mail-domain";
 import { forgetMcpCompany } from "./mcp-oauth";
 import { forgetRoutineTriggers } from "./routine-triggers";
 import { cleanupFiles, cleanupPrefix } from "./files";
-import { SUPPORT_SCOPE } from "./support-tasks";
 
 const HOURS = 3600 * 1000;
 const STEPUP_MS = 12 * HOURS;
@@ -87,8 +85,8 @@ async function getActor(request: Request, env: Env, auth: Auth): Promise<Actor |
   return (await hasStepup(request, env, g.userId)) ? { userId: g.userId, label: `web:${g.email}` } : "needs-passkey";
 }
 
-/** `detail`: what a call that runs the AI or makes an eval company asked
- *  for (mode, persist, the message or title), kept with the path. */
+/** `detail`: what a call that makes an eval company asked for, kept with
+ *  the path. */
 async function audit(env: Env, actor: Actor, request: Request, companyId?: string | null, detail?: Record<string, unknown> | null) {
   const url = new URL(request.url);
   const row = [nowIso(), actor.label, request.method, url.pathname + url.search, companyId ?? null] as const;
@@ -105,46 +103,6 @@ function jsonObject(text: string): Record<string, any> | null {
   } catch {
     return null;
   }
-}
-
-/** For the audit log: what a chat turn or task asked for. */
-function runDetail(sub: string, method: string, body: Record<string, any> | null): Record<string, unknown> | null {
-  if (method !== "POST" || !body) return null;
-  if (sub === "/chat") {
-    const mode = body.mode === "write" ? "write" : "read";
-    return { mode, persist: typeof body.persist === "boolean" ? body.persist : mode === "write", message: String(body.message ?? "").slice(0, 2000) };
-  }
-  if (sub === "/task") {
-    return { mode: body.mode === "write" ? "write" : "read", wait: !!body.wait, title: String(body.title ?? "").slice(0, 300), description: String(body.description ?? "").slice(0, 1500) };
-  }
-  return null;
-}
-
-const TASK_WAIT_MS = 5 * 60 * 1000;
-const TASK_POLL_MS = 3000;
-
-/** A task's status and log for the admin API, with the model, tokens and
- *  cost of its last run (task.run_usage, written by the company DO). */
-function taskReport(taskId: string, data: any, full: boolean, extra: Record<string, unknown> = {}) {
-  const task = data?.task ?? null;
-  const status = task?.status ?? "unknown";
-  let usage: Record<string, any> | null = null;
-  try {
-    usage = task?.run_usage ? JSON.parse(task.run_usage) : null;
-  } catch {}
-  return {
-    id: taskId,
-    status,
-    done: status === "completed" || status === "failed",
-    timedOut: "waitedMs" in extra ? status !== "completed" && status !== "failed" : undefined,
-    mode: !task ? undefined : task.scope === SUPPORT_SCOPE.read ? "read" : task.scope === SUPPORT_SCOPE.done ? "used" : "write",
-    task: task ? { title: task.title, description: task.description, created_at: task.created_at, source: task.source, scope: task.scope } : null,
-    model: usage?.model ?? null,
-    costUsd: usage?.costUsd ?? 0,
-    usage: usage ? { inputTokens: usage.inputTokens, outputTokens: usage.outputTokens, cacheReadTokens: usage.cacheReadTokens, cacheWriteTokens: usage.cacheWriteTokens } : null,
-    ...taskLog(Array.isArray(data?.messages) ? data.messages : [], full),
-    ...extra
-  };
 }
 
 function rp(url: URL) {
@@ -555,11 +513,10 @@ export async function handleAdmin(request: Request, env: Env, auth: Auth, url: U
     if (!found) return json({ error: "Company not found" }, 404);
     const { company, stub } = found;
     const sub = m[2] || "";
-    // A write's body, read once (the audit keeps what a chat turn or task asked for)
+    // A write's body, read once
     const bodyText = method === "POST" ? await request.text() : "";
     const body = method === "POST" ? jsonObject(bodyText) : null;
-    await audit(env, actor, request, company.id, runDetail(sub, method, body));
-    const full = url.searchParams.get("full") === "1";
+    await audit(env, actor, request, company.id);
     const doGet = async (p: string) => {
       const r = await stub.fetch(new Request("https://do" + p));
       return r.ok ? r.json() : null;
@@ -627,65 +584,6 @@ export async function handleAdmin(request: Request, env: Env, auth: Auth, url: U
       }
     }
 
-    // POST /admin/api/company/:id/chat {message, mode?: "read"|"write", persist?}
-    // One chat turn of the company AI, answered in full (admin-run.ts).
-    // Tool results are cut to 4,000 characters (?full=1: as is).
-    if (sub === "/chat" && method === "POST") {
-      const p = parseAdminChat(body);
-      if ("error" in p) return json({ error: p.error }, 400);
-      const r = await stub.fetch(
-        new Request("https://do/admin/chat", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            ...p,
-            companyId: company.id,
-            companySlug: company.slug,
-            companyName: company.name,
-            ownerUserId: company.user_id,
-            ownerEmail: company.owner_email,
-            ownerName: company.owner_name
-          })
-        })
-      );
-      const out = (await r.json().catch(() => ({ error: `company returned ${r.status}` }))) as Record<string, any>;
-      if (Array.isArray(out.toolCalls)) out.toolCalls = cutToolCalls(out.toolCalls, full);
-      return json({ company: { id: company.id, slug: company.slug, name: company.name }, ...out }, r.status);
-    }
-
-    // POST /admin/api/company/:id/task {title, description?, mode?: "read"|"write", wait?: boolean}
-    // A one-off task from OpenPolsia support (shown so on the dashboard,
-    // never charged; mode read: only the admin_read tools). wait: up to 5
-    // minutes for it to finish, then its status and log.
-    if (sub === "/task" && method === "POST") {
-      if (!body || typeof body.title !== "string" || !body.title.trim()) return json({ error: "title is required" }, 400);
-      if (body.mode !== undefined && body.mode !== "read" && body.mode !== "write") return json({ error: 'mode must be "read" or "write"' }, 400);
-      const r = await stub.fetch(
-        new Request("https://do/tasks", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ title: body.title, description: body.description, mode: body.mode ?? "read" })
-        })
-      );
-      const created = (await r.json().catch(() => ({}))) as { id?: string; mode?: string; error?: string };
-      if (!r.ok || !created.id || !body.wait) return json(created, r.status);
-      const started = Date.now();
-      let data: any = null;
-      while (Date.now() - started < TASK_WAIT_MS) {
-        await new Promise((res) => setTimeout(res, TASK_POLL_MS));
-        data = await doGet(`/admin/task/${created.id}`);
-        const status = data?.task?.status;
-        if (status === "completed" || status === "failed") break;
-      }
-      return json(taskReport(created.id, data, full, { waitedMs: Date.now() - started }));
-    }
-    // GET /admin/api/company/:id/task/:taskId: a task's status and log
-    const taskGet = sub.match(/^\/task\/([^/]+)$/);
-    if (taskGet && method === "GET") {
-      const data = await doGet(`/admin/task/${encodeURIComponent(taskGet[1])}`);
-      if (!data) return json({ error: "Task not found" }, 404);
-      return json(taskReport(taskGet[1], data, full));
-    }
     // GET /admin/api/company/:id/apps/:name/logs?env=production|preview&limit=50:
     // an app's last log lines (as the dashboard's Logs fold has them)
     const appLogs = sub.match(/^\/apps\/([a-z0-9-]{2,30})\/logs$/);
@@ -705,9 +603,6 @@ export async function handleAdmin(request: Request, env: Env, auth: Auth, url: U
       const [data, analytics] = await Promise.all([doGet("/admin-data" + full), doGet("/analytics/totals")]);
       return json({ company, ...(data as object), analytics });
     }
-    const msgs = sub.match(/^\/tasks\/([^/]+)\/messages$/);
-    if (msgs && method === "GET") return json(await doGet(`/tasks/${msgs[1]}/messages`));
-    if (sub === "/chat" && method === "GET") return json(await doGet("/chat"));
     // App kill switch: POST /admin/api/company/:id/apps/:name/disable {reason?} (or /enable)
     const appToggle = sub.match(/^\/apps\/([a-z0-9-]{2,30})\/(disable|enable)$/);
     if (appToggle && method === "POST") {

@@ -347,7 +347,7 @@ export async function runAccountTool(env: Env, waitUntil: (p: Promise<unknown>) 
       if (!(await reserveDailyLimit(db, `mcp_new_company:${userId}`, NEW_COMPANIES_PER_DAY))) {
         return fail(`Limit: ${NEW_COMPANIES_PER_DAY} new companies a day. Try again tomorrow (UTC).`);
       }
-      const made = await createCompanyRecord(env, user, method === "idea" ? "describe" : method, method === "surprise" ? link || undefined : text, { mcpOnly: true });
+      const made = await createCompanyRecord(env, user, method === "idea" ? "describe" : method, method === "surprise" ? link || undefined : text);
       const c: McpCompany = { id: made.id, name: made.name, slug: made.slug, active: made.active };
       await setCompany(db, state.grant, state.sessionHash, c.id);
       state.company = c;

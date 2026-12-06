@@ -56,16 +56,7 @@ export function isInactive(plan: Plan, company: { active?: number | null }): boo
   return plan.subscribed && company.active !== 1;
 }
 
-export async function isCompanyInactive(env: Env, userId: string, companyId: string): Promise<boolean> {
-  const plan = await getPlan(env, userId);
-  if (!plan.subscribed) return false;
-  const c = await env.DB.prepare(`SELECT active FROM "company" WHERE id = ? AND user_id = ?`)
-    .bind(companyId, userId)
-    .first<{ active: number | null }>();
-  return !!c && c.active !== 1;
-}
-
-/** Start whatever waits in a company (setup, tasks, routines) once it is active. */
+/** Wake a company once it is active: crons paused for the plan get another look. */
 export async function wakeCompany(env: Env, companyId: string): Promise<void> {
   const stub = env.COMPANY_DO.get(env.COMPANY_DO.idFromName(companyId));
   await stub.fetch(new Request("https://do/wake", { method: "POST" })).catch((e) =>

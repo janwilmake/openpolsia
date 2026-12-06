@@ -19,26 +19,21 @@
 // - "/" is the landing page (public/mcp.html), as /mcp is for browsers;
 //   /new (the old "start a company" page) goes to "/"; the public pages
 //   don't send anyone to the dashboard to start or chat.
-// - The company AI is off (company-ai.ts): the chat and running a task
-//   again answer 410 through the owner API, and the DO's chat, admin chat,
-//   support tasks, founder email and task retry answer 410 too; POST
-//   /api/companies makes a company without setup tasks or routines; the
-//   alarm runs the app crons that are due but no task, routine or setup
-//   task (no AI slot taken), and its next alarm is the next cron, not a
-//   task; ensureInit adds no default routines and drops a queued founder
-//   email (it stays in the inbox); a founder's email is stored but starts
-//   no chat turn; the owner gets no AI health alert. With the switch on
-//   (the AI's own checks) the alarm runs tasks again: one switch.
+// - The company AI is gone (step 9): the DO has no chat, admin chat,
+//   support task, founder email or task retry (404); POST /api/companies
+//   makes a company without setup tasks or routines; the alarm runs the
+//   app crons that are due but no task, routine or setup task (no AI slot
+//   taken), and its next alarm is the next cron, not a task; ensureInit
+//   adds no default routines and drops a queued founder email (it stays in
+//   the inbox); a founder's email is stored but starts no chat turn.
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import worker from "../src/worker";
 import { CompanyDO } from "../src/company-do";
-import { COMPANY_AI_ENABLED, MOVED_TO_CLAUDE, companyAiEnabled, setCompanyAiForTests } from "../src/company-ai";
 import { ADD_TO_CLAUDE_URL, movedNotice, movedPageHTML } from "../src/pages/moved";
 import { handleInboundMail, type InboundMail } from "../src/inbound-mail";
-import { checkHealth } from "../src/monitor";
 import { createCard } from "../src/cards";
 
 const ROOT = process.env.OP_ROOT || process.cwd();
@@ -166,11 +161,6 @@ const page = async (path: string, cookie = founder) => {
 const mcpHtml = readFileSync(join(ROOT, "public/mcp.html"), "utf8");
 
 // ---------- The dashboard: one screen ----------
-
-await test("the switch is off: COMPANY_AI_ENABLED is false, and nothing turned it on", () => {
-  assert.equal(COMPANY_AI_ENABLED, false);
-  assert.equal(companyAiEnabled(), false);
-});
 
 await test("/dashboard and every /dashboard/<company>... page: the moved screen, nothing of a company, no call to its DO", async () => {
   for (const path of ["/dashboard", "/dashboard/", "/dashboard/c1", "/dashboard/c1/tasks", "/dashboard/c1/documents", "/dashboard/c1/emails", "/dashboard/c2", "/dashboard/nope"]) {
@@ -414,30 +404,6 @@ await test("/api/github-stars: from the cache when it holds the answer", async (
   }
 });
 
-// ---------- The company AI is off: the owner API ----------
-
-await test("the owner API: the chat (every /chat path) and running a task again answer 410, before the company DO; the rest still reaches it", async () => {
-  for (const [method, path] of [
-    ["POST", "/api/company/c1/chat/stream"],
-    ["POST", "/api/company/c1/chat"],
-    ["GET", "/api/company/c1/chat"],
-    ["GET", "/api/company/c1/chat/streaming"],
-    ["POST", "/api/company/c1/tasks/t1/retry"]
-  ]) {
-    const before = doFetches.length;
-    const res = await call(path, { method, headers: { ...sameSite, "content-type": "application/json" }, body: method === "POST" ? JSON.stringify({ content: "hi" }) : undefined });
-    assert.equal(res.status, 410, `${method} ${path}`);
-    assert.equal(((await res.json()) as any).error, MOVED_TO_CLAUDE);
-    assert.equal(doFetches.length, before, "the DO isn't asked");
-  }
-  // Not the founder's company: 404 as before (nothing said about it)
-  assert.equal((await call("/api/company/c2/chat/stream", { method: "POST", headers: sameSite, body: "{}" })).status, 404);
-  // Documents and the rest: through to the DO as before
-  const before = doFetches.length;
-  assert.equal((await call("/api/company/c1/documents", { headers: { cookie: founder } })).status, 200);
-  assert.deepEqual(doFetches.slice(before), [["c1", "/documents"]]);
-});
-
 await test("POST /api/companies: a company, and the DO's /init (which makes no tasks now)", async () => {
   const before = doFetches.length;
   const res = await call("/api/companies", { method: "POST", headers: { ...sameSite, "content-type": "application/json" }, body: JSON.stringify({ method: "describe", sourceInput: "Socks" }) });
@@ -447,7 +413,7 @@ await test("POST /api/companies: a company, and the DO's /init (which makes no t
   assert.deepEqual(doFetches.slice(before), [[id, "/init"]]);
 });
 
-// ---------- The company AI is off: the company DO ----------
+// ---------- The company AI is gone: the company DO ----------
 
 function doStorage() {
   const kv = new Map<string, any>();
@@ -500,7 +466,7 @@ function makeDO(st: ReturnType<typeof doStorage>, nextCron: number | null = null
   d.ctx = { storage: st, waitUntil: (p: Promise<unknown>) => waits.push(p), id: { toString: () => "x" } };
   d.env = { DB };
   d.notifySSE = () => {};
-  const runs = { crons: 0, tasks: 0, drains: 0 };
+  const runs = { crons: 0 };
   d._apps = {
     nextCronAt: () => nextCron,
     runDueCrons: async () => {
@@ -519,20 +485,13 @@ function makeDO(st: ReturnType<typeof doStorage>, nextCron: number | null = null
     knownOwnDomains: () => ({}),
     stripe: {}
   };
-  // What would run the AI, counted (the real ones call the model)
-  const taskAlarm = d.taskAlarm.bind(d);
-  d.taskAlarm = async () => {
-    runs.tasks++;
-    return taskAlarm();
-  };
-  d.drainFounderEmails = async () => void runs.drains++;
   return { d, runs, waits };
 }
 const sqlRows = (st: ReturnType<typeof doStorage>, qs: string, ...a: any[]) => [...st.sql.exec(qs, ...a)] as any[];
 const doReq = (d: any, path: string, method = "POST", body: unknown = {}) =>
   d.fetch(new Request("https://do" + path, { method, headers: { "content-type": "application/json" }, body: method === "GET" ? undefined : JSON.stringify(body) }));
 
-await test("the company DO: the chat, admin chat turns, support tasks, founder emails and task retries answer 410; nothing is stored", async () => {
+await test("the company DO: no chat, admin chat turns, support tasks, founder emails or task retries (404); nothing is stored", async () => {
   const st = doStorage();
   const { d } = makeDO(st);
   await doReq(d, "/init", "POST", { method: "describe", companyId: "c1", companyName: "Acme", companySlug: "acme" });
@@ -546,23 +505,20 @@ await test("the company DO: the chat, admin chat turns, support tasks, founder e
     ["/tasks/t1/retry", {}]
   ] as [string, unknown][]) {
     const res = await doReq(d, path, "POST", body);
-    assert.equal(res.status, 410, path);
-    assert.equal(((await res.json()) as any).error, MOVED_TO_CLAUDE, path);
+    assert.equal(res.status, 404, path);
   }
   assert.equal(sqlRows(st, "SELECT COUNT(*) AS n FROM chat_message")[0].n, rowsBefore, "no chat rows");
   assert.deepEqual(sqlRows(st, "SELECT id FROM task"), [], "no task");
   assert.equal(st.kv.get("founderEmailQueue"), undefined, "no queued email");
-  // Reading stays (the admin API's read of the chat)
-  assert.equal((await doReq(d, "/chat", "GET")).status, 200);
 });
 
-await test("the company DO's /init: no setup tasks and no routines, from the dashboard's path too; a restart adds none", async () => {
+await test("the company DO's /init: no setup tasks and no routines; a restart adds none", async () => {
   const st = doStorage();
   const res = await doReq(makeDO(st).d, "/init", "POST", { method: "surprise", companyId: "n1", companyName: "New", companySlug: "new-n1", userEmail: "founder@example.com" });
   assert.deepEqual(await res.json(), { ok: true, tasks_created: 0 });
   assert.deepEqual(sqlRows(st, "SELECT title FROM task"), []);
   assert.equal(st.kv.get("companySlug"), "new-n1");
-  await doReq(makeDO(st).d, "/stats", "GET");
+  await makeDO(st).d.ensureInit();
   assert.deepEqual(sqlRows(st, "SELECT title FROM task"), [], "none after a restart");
 });
 
@@ -572,7 +528,7 @@ await test("the company DO's /init: no setup tasks and no routines, from the das
 async function oldCompany() {
   const st = doStorage();
   const { d } = makeDO(st);
-  await doReq(d, "/stats", "GET"); // ensureInit: the tables
+  await d.ensureInit(); // the tables
   await st.put({ companyId: "c1", companySlug: "acme", companyName: "Acme", userEmail: "founder@example.com" });
   const past = new Date(Date.now() - 3600_000).toISOString();
   st.sql.exec("INSERT INTO task (id, title, description, status, setup, created_at) VALUES ('s1', 'Build the company landing page', '', 'todo', 1, ?)", past);
@@ -594,8 +550,6 @@ await test("the alarm: the due app crons run, no task, routine or setup task doe
   await d.alarm();
   await Promise.all(waits);
   assert.equal(runs.crons, 1, "the due crons ran");
-  assert.equal(runs.tasks, 0, "no task part");
-  assert.equal(runs.drains, 0, "no founder email turn");
   assert.ok(!prepared.some((s) => /ai_slot|user_billing/.test(s)), "no AI slot, no credit check");
   assert.deepEqual(sqlRows(st, "SELECT id, status FROM task ORDER BY id"), [
     { id: "f1", status: "todo" },
@@ -607,7 +561,7 @@ await test("the alarm: the due app crons run, no task, routine or setup task doe
   // A new instance (a restart): still no alarm for the due tasks
   st.clearAlarm();
   st.alarms.length = 0;
-  await doReq(makeDO(st, null).d, "/stats", "GET");
+  await makeDO(st, null).d.ensureInit();
   assert.deepEqual(st.alarms, [], "no alarm at all without crons");
 });
 
@@ -637,11 +591,11 @@ await test("upkeep: a company with apps but no crons or trash still gets its ala
   // A restart (ensureInit) of a company with an app
   const st = doStorage();
   const t0 = Date.now();
-  await doReq(makeDO(st, null, true).d, "/stats", "GET");
+  await makeDO(st, null, true).d.ensureInit();
   const at = await st.getAlarm();
   assert.ok(at !== null && at >= t0 + DAY - 5000 && at <= Date.now() + DAY, "about a day away: " + at);
   // The alarm: upkeep runs (logs, retired databases, usage), and it comes back in a day
-  const { d, runs, waits } = makeDO(st, null, true);
+  const { d, waits } = makeDO(st, null, true);
   let swept = 0;
   let mirrored = 0;
   d._apps.sweepRetiredFacets = () => void swept++;
@@ -651,7 +605,6 @@ await test("upkeep: a company with apps but no crons or trash still gets its ala
   await Promise.all(waits);
   assert.equal(swept, 1);
   assert.equal(mirrored, 1);
-  assert.equal(runs.tasks, 0);
   const next = await st.getAlarm();
   assert.ok(next !== null && next > Date.now() + DAY - 5000 && next <= Date.now() + DAY, "again in a day: " + next);
   // A cron sooner than that: the cron's time (upkeep never moves an earlier alarm)
@@ -662,47 +615,27 @@ await test("upkeep: a company with apps but no crons or trash still gets its ala
   // ensureAlarm (a task or the trash changed) keeps it at most a day away too
   st.clearAlarm();
   const e = makeDO(st, null, true).d;
-  await doReq(e, "/stats", "GET");
+  await e.ensureInit();
   st.clearAlarm();
   await e.ensureAlarm();
   const ea = await st.getAlarm();
   assert.ok(ea !== null && ea <= Date.now() + DAY);
   // No apps: no alarm
   const none = doStorage();
-  await doReq(makeDO(none, null, false).d, "/stats", "GET");
+  await makeDO(none, null, false).d.ensureInit();
   assert.equal(await none.getAlarm(), null);
 });
 
 await test("ensureInit after the move: no default routines added, the queued founder email dropped (it is in the inbox)", async () => {
   const st = await oldCompany();
-  const { d, runs } = makeDO(st);
-  await doReq(d, "/stats", "GET");
+  await makeDO(st).d.ensureInit();
   assert.deepEqual(sqlRows(st, "SELECT routine FROM task WHERE routine IS NOT NULL").map((r) => r.routine), ["weekly_update"], "only the one it had");
   assert.equal(st.kv.get("weeklyRoutineAdded"), undefined);
   assert.equal(st.kv.get("growthRoutineAdded"), undefined);
   assert.equal(st.kv.get("founderEmailQueue"), undefined);
-  assert.equal(runs.drains, 0);
 });
 
-await test("one switch: with the company AI on (its own checks), the alarm runs tasks again and /init makes setup tasks", async () => {
-  setCompanyAiForTests(true);
-  try {
-    const st = await oldCompany();
-    const { d, runs, waits } = makeDO(st, null);
-    d.taskAlarm = async () => void runs.tasks++;
-    await d.alarm();
-    await Promise.all(waits);
-    assert.equal(runs.tasks, 1);
-    const st2 = doStorage();
-    const made = (await (await doReq(makeDO(st2).d, "/init", "POST", { method: "describe", sourceInput: "Socks", companyId: "n2", companyName: "Socks", companySlug: "socks" })).json()) as any;
-    assert.ok(made.tasks_created >= 4);
-  } finally {
-    setCompanyAiForTests(null);
-  }
-  assert.equal(companyAiEnabled(), false);
-});
-
-// ---------- Inbound email and the owner's alerts ----------
+// ---------- Inbound email ----------
 
 await test("a founder's email: stored in the inbox, no chat turn (no /inbound/founder-email)", async () => {
   const calls: string[] = [];
@@ -726,32 +659,15 @@ await test("a founder's email: stored in the inbox, no chat turn (no /inbound/fo
   const out = await handleInboundMail(mailEnv, { id: "c1", slug: "acme", user_id: "u1" }, mail);
   assert.equal(out.fromFounder, true, "it passed the founder check");
   assert.deepEqual(calls, ["/emails"], "stored, nothing else");
-  // The same email with the AI on starts a turn
-  setCompanyAiForTests(true);
-  try {
-    calls.length = 0;
-    await handleInboundMail(mailEnv, { id: "c1", slug: "acme", user_id: "u1" }, mail);
-    assert.deepEqual(calls, ["/emails", "/inbound/founder-email"]);
-  } finally {
-    setCompanyAiForTests(null);
-  }
-  // (The founder_email routine still fires with the AI off: mail-domain-test.ts)
+  // (The founder_email routine fires: mail-domain-test.ts)
 });
 
-await test("the MCP instructions and sendMessage don't point the founder at the company chat (it answers 410)", () => {
+await test("the MCP instructions and sendMessage don't point the founder at the company chat (there is none)", () => {
   const mcpSrc = readFileSync(join(ROOT, "src/mcp.ts"), "utf8");
   assert.ok(!/shows as a line in the company|company chat, so the founder/.test(mcpSrc));
   assert.match(mcpSrc, /recorded in OpenPolsia's call log, which the founder doesn't read: tell the founder yourself what you changed/);
   const op = readFileSync(join(ROOT, "src/llm-operator.ts"), "utf8");
   assert.match(op, /description: "Keep a note in the company's internal log \(for OpenPolsia support; the founder doesn't see it\)/);
-});
-
-await test("the owner's AI health alert is off (no query, no email); the daily report has no AI warning", async () => {
-  let asked = 0;
-  await checkHealth({ DB: { prepare: () => (asked++, DB.prepare("SELECT 1")) } } as any);
-  assert.equal(asked, 0);
-  const src = readFileSync(join(ROOT, "src/monitor.ts"), "utf8");
-  assert.match(src, /const failing = companyAiEnabled\(\) && /);
 });
 
 console.log(`\n${passed} passed, ${failed} failed`);

@@ -2,7 +2,6 @@ import { createAuth, googleSignInRedirect } from "./auth";
 import { getPlan, isInactive, activateCompany, syncActiveCompanies, setPreferredActivation } from "./plan";
 import type { Env, Company } from "./types";
 import { movedPageHTML, movedNotice } from "./pages/moved";
-import { companyAiEnabled, companyAiGone } from "./company-ai";
 import {
   createOrGetCustomer,
   createCheckoutSession,
@@ -12,7 +11,7 @@ import {
 } from "./stripe";
 import { faviconResponse } from "./brand";
 import { handleAdmin } from "./admin";
-import { sendDailyReport, checkHealth } from "./monitor";
+import { sendDailyReport } from "./monitor";
 import { fromCloudflare, handleInboundMail, handleResendInbound, pruneInboundSeen } from "./inbound-mail";
 import { flushRoutineTriggers } from "./routine-triggers";
 import { checkMailDomains, sweepMailDomains } from "./mail-domain";
@@ -196,11 +195,10 @@ async function movedAddressNote(env: Env, to: string): Promise<string | null> {
 }
 
 export default {
-  // Monitoring: daily report at 07:00 UTC, AI health check every hour (off
-  // with the company AI, company-ai.ts);
-  // custom domains that aren't live yet are checked every 15 minutes.
-  // Hourly too: the monthly refund of OpenPolsia's fee above the brackets
-  // (stripe-fee-rebates.ts), a few companies per run.
+  // Monitoring: daily report at 07:00 UTC; custom domains that aren't live
+  // yet are checked every 15 minutes. Hourly: the monthly refund of
+  // OpenPolsia's fee above the brackets (stripe-fee-rebates.ts), a few
+  // companies per run.
   async scheduled(controller: ScheduledController, env: Env, ctx: ExecutionContext): Promise<void> {
     if (controller.cron === DAILY_REPORT_CRON) {
       ctx.waitUntil(sendDailyReport(env));
@@ -236,7 +234,6 @@ export default {
       // ... and the usage rows of a few companies checked against R2
       ctx.waitUntil(reconcileFileUsage(env).catch((e) => console.log("files reconcile failed", String(e).slice(0, 120))));
     } else {
-      ctx.waitUntil(checkHealth(env));
       ctx.waitUntil(runFeeRebates(env).catch((e) => console.error("stripe fee rebates failed", String(e).slice(0, 200))));
       // Events that waited out their 15 minutes start the founder's routines
       ctx.waitUntil(flushRoutineTriggers(env).catch((e) => console.log("routine trigger flush failed", String(e).slice(0, 120))));
@@ -587,12 +584,6 @@ export default {
         .first<Company>();
       if (!company)
         return Response.json({ error: "Not found" }, { status: 404 });
-
-      // The chat with the company AI and running a task again: gone with
-      // the company AI (company-ai.ts; open dashboard tabs get this)
-      if (!companyAiEnabled() && (doPath === "/chat" || doPath.startsWith("/chat/") || /^\/tasks\/[^/]+\/retry$/.test(doPath))) {
-        return companyAiGone();
-      }
 
       const doId = env.COMPANY_DO.idFromName(companyId);
       const stub = env.COMPANY_DO.get(doId);

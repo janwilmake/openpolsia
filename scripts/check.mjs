@@ -12,7 +12,7 @@ import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const TESTS = {
-  "admin-run": ["admin-run-test"],
+  admin: ["admin-test"],
   analytics: ["analytics-test"],
   "app-crons": ["app-crons-test"],
   "app-edge": ["app-edge-test"],
@@ -20,10 +20,8 @@ const TESTS = {
   "app-logs": ["app-logs-test"],
   "app-scripts": ["app-scripts-test"],
   bash: ["bash-test"],
-  chat: ["chat-test", "chat-queue-test"],
   domains: ["domain-flow-test"], // real DNS, so it needs internet
   files: ["files-test"],
-  growth: ["growth-test"],
   "mail-domain": ["mail-domain-test"],
   mcp: ["mcp-test"], // the real worker, D1 on SQLite, the official MCP SDK client
   move: ["move-test"], // the move to Claude: the real worker and CompanyDO, D1 on SQLite

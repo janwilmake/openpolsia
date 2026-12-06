@@ -7,12 +7,9 @@
 // Both become an InboundMail and go to handleInboundMail:
 // 1. The email is stored in the company's inbox (the AI sees mail from
 //    outside only inside untrusted markers).
-// 2. An email from the founder (isFromOwner) is an instruction (only while
-//    the company AI runs, company-ai.ts; once it is gone the email just
-//    stays in the inbox): a chat
-//    turn, answered by email in the same thread (/inbound/founder-email;
-//    from the webhook the company runs it in the background, so the webhook
-//    answers right away). Strict, and when in doubt it's not the founder:
+// 2. An email from the founder (isFromOwner) starts the founder's
+//    founder_email routine when one is set (it stays in the inbox like any
+//    other). Strict, and when in doubt it's not the founder:
 //    exactly one From header that is exactly "addr" or "Name <addr>" (no
 //    address, quote, comment, group or list in the name), the envelope
 //    sender the same address (Resend: its top-level from too), and DMARC
@@ -30,13 +27,12 @@
 //    (worker.ts) shows what it writes. Founders whose domain has no DMARC
 //    record (through Resend also p=none, which it reports as "gray") can't
 //    give instructions by email; their mail is an ordinary inbox email.
-//    It also starts the founder's founder_email routine when one is set,
-//    and a customer's email (not automated) the email routine
+//    A customer's email (not automated) starts the email routine
 //    (routine-triggers.ts: the email id and a customer's address, never
 //    the subject or body).
 // 3. Automated mail (auto-replies, bounces, lists, and the company's own
-//    addresses: <slug>@openpolsia.app and its own-domain address) is never
-//    answered and never waits for a reply, so nothing can loop.
+//    addresses: <slug>@openpolsia.app and its own-domain address) starts
+//    no routine and never waits for a reply, so nothing can loop.
 //
 // The webhook: the Svix-style signature (svix-id, svix-timestamp,
 // svix-signature; RESEND_WEBHOOK_SECRET, whsec_...) is checked with
@@ -56,11 +52,9 @@ import type { Env, Company } from "./types";
 import { timingSafeEqual } from "./encode";
 import { isAutomatedEmail } from "./cards";
 import { addressIn, decodeMimeWords } from "./mail";
-import { isCompanyInactive } from "./plan";
 import { companiesForRecipients } from "./mail-domain";
 import { companyAddress } from "./hosts";
 import { routineEvent, oneLine, type RoutineEvent } from "./routine-triggers";
-import { companyAiEnabled } from "./company-ai";
 
 export interface HeaderGetter {
   get(name: string): string | null;
@@ -325,8 +319,7 @@ export async function handleInboundMail(
   // address apart as untrusted; never the subject or body (the run reads it
   // with readMail, marked untrusted). founder_email only when the founder
   // check above passed (DMARC for the founder's domain); otherwise the mail
-  // is an email event. Automated mail starts nothing. It fires whether or
-  // not the company AI runs (company-ai.ts)
+  // is an email event. Automated mail starts nothing.
   if (!automated && env.BETTER_AUTH_SECRET) {
     const emailId = await stored
       .clone()
@@ -344,33 +337,8 @@ export async function handleInboundMail(
     else await fired;
   }
 
-  // Once the company AI is gone (company-ai.ts), the founder's email stays
-  // in the inbox like any other (listMail shows it; the routine above fired)
-  if (fromFounder && !automated && companyAiEnabled()) {
-    // A chat turn, answered by email in the same thread. Drop the quoted
-    // earlier conversation.
-    const fresh = body.split(/\r?\n(?:On .{5,200} wrote:|-{2,} ?Original Message|>)/)[0].trim().slice(0, 4000) || body.slice(0, 4000);
-    // A failed lookup counts as active (fail open on billing: the turn may
-    // run once for an inactive company, which is acceptable); a throw would
-    // make Resend retry and store the email twice
-    const inactive = await isCompanyInactive(env as Env, company.user_id, company.id).catch(() => false);
-    const turn = await stub.fetch(
-      new Request("https://do/inbound/founder-email", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          content: fresh,
-          subject: mail.subject,
-          messageId: mail.messageId,
-          references: mail.references,
-          inactive,
-          ...(opts.background ? { background: true } : {})
-        })
-      })
-    ).catch(() => null);
-    // The email is stored already: a retry would store it twice, so this is only logged
-    if (!turn?.ok) console.log("founder email turn failed", turn?.status ?? "unreachable");
-  }
+  // The founder's email stays in the inbox like any other (listMail shows
+  // it; the routine above fired)
   return { fromFounder, automated };
 }
 

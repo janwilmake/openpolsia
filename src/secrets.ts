@@ -19,7 +19,6 @@
 // last MAX_SECRET_USES per secret) and shown on the Secrets card, so the
 // founder can notice odd use.
 
-import { chatAt } from "./chat-at";
 import { b64url, fromB64url } from "./encode";
 import { formatCard, pendingCardCount, MAX_PENDING_CARDS, type Card } from "./cards";
 import { APP_SETTINGS_FILE } from "./app-runtime";
@@ -399,44 +398,19 @@ export function requestSecret(
   };
 }
 
-/** The key was saved: its "Add key" cards are done (no value in them), and
- *  the AI that asked is woken: a task runs again (todo, now; one that is
- *  running now is left alone), a chat gets a short note for its next turn.
- *  Returns what changed, for the DO's live updates and alarm. */
-export function closeSecretRequests(sql: any, name: string): { cards: number; tasks: number; chat: boolean } {
-  const out = { cards: 0, tasks: 0, chat: false };
-  let closed: any[] = [];
+/** The key was saved: its "Add key" cards (asked for by the company AI
+ *  before it stopped) are done, with no value in them. Returns how many,
+ *  for the DO's live update. */
+export function closeSecretRequests(sql: any, name: string): number {
   try {
-    closed = [...sql.exec(`SELECT id, payload FROM card WHERE ${OPEN_REQUESTS} AND json_extract(payload, '$.name') = ?`, name)];
-    if (!closed.length) return out;
+    const closed = [...sql.exec(`SELECT id FROM card WHERE ${OPEN_REQUESTS} AND json_extract(payload, '$.name') = ?`, name)] as { id: string }[];
     const now = new Date().toISOString();
     for (const c of closed) {
       sql.exec(`UPDATE card SET status = 'done', decided_at = ?, result = ? WHERE id = ? AND ${OPEN_REQUESTS}`, now, `The founder added ${name}.`, c.id);
     }
-    out.cards = closed.length;
-    for (const c of closed) {
-      let taskId = "";
-      try {
-        taskId = String(JSON.parse(c.payload).taskId || "");
-      } catch {}
-      if (taskId) {
-        const was = [...sql.exec("SELECT status FROM task WHERE id = ?", taskId)][0] as any;
-        if (was && was.status !== "in_progress") {
-          sql.exec("UPDATE task SET status = 'todo', next_run_at = ?, attempts = 0 WHERE id = ?", now, taskId);
-          out.tasks++;
-        }
-      } else if (!out.chat) {
-        sql.exec(
-          "INSERT INTO chat_message (id, role, content, created_at) VALUES (?, 'assistant', ?, ?)",
-          crypto.randomUUID(),
-          `(Note: the founder added the key ${name}. It can be used now as $${name}.)`,
-          chatAt(sql)
-        );
-        out.chat = true;
-      }
-    }
+    return closed.length;
   } catch (e) {
     console.error("closing key requests failed", String(e).slice(0, 200));
+    return 0;
   }
-  return out;
 }
