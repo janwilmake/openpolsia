@@ -71,6 +71,7 @@ export const MCP_CAPABILITIES = { tools: { listChanged: false }, resources: { li
 const SERVER_INFO = { name: "openpolsia", title: "OpenPolsia", version: "1.0.0" };
 /** How long a modern client may keep tools/list and server/discover
  *  (they follow the founder's company: private) */
+const CLAUDE_APP_DOMAIN = false;
 const PRIVATE_CACHE = { ttlMs: 60_000, cacheScope: "private" };
 export const MCP_CALLS_PER_MINUTE = 60;
 /** initialize and server/discover per grant and minute */
@@ -333,7 +334,8 @@ export async function handleMcp(request: Request, env: Env, ctx: Pick<ExecutionC
       // Claude's sandbox origin, from the URL the connector was added with
       // (this request's, without the query)
       const clientName = String(msg.params?._meta?.["io.modelcontextprotocol/clientInfo"]?.name ?? grant.client_name ?? "");
-      const domain = /claude/i.test(clientName) ? await claudeAppDomain(url.origin + url.pathname) : undefined;
+      // Off for now: Fastmail's views render in claude.ai without a domain
+      const domain = CLAUDE_APP_DOMAIN && /claude/i.test(clientName) ? await claudeAppDomain(url.origin + url.pathname) : undefined;
       const view = readAppResource(uri, domain);
       console.log(JSON.stringify({ mcp: "resources/read", uri: uri.slice(0, 80), found: !!view }));
       return view ? done(view) : reply(rpcError(id, -32002, "Resource not found"));
