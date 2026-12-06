@@ -1510,6 +1510,18 @@ export class CompanyApps {
     return (this.brandCache || DEFAULT_BRAND).appsDomain;
   }
 
+  /** These apps as an MCP connection shows them (mcp-tools.ts, mcp-apps.ts):
+   *  every address on the apps domain of the connection's brand (over
+   *  firmkit.cc: <slug>.firmkit.cloud), whatever the company's brand; both
+   *  apps domains serve every company's apps (hosts.ts SITES_DOMAINS). The
+   *  same object underneath (state, caches, writes): only sitesDomain()
+   *  differs. */
+  shownOn(brand: Brand): CompanyApps {
+    return new Proxy(this, {
+      get: (target, prop, receiver) => (prop === "sitesDomain" ? () => brand.appsDomain : Reflect.get(target, prop, receiver))
+    });
+  }
+
   /** Where people find an app environment: its active own domain, else its
    *  address on the company's apps domain (from the domains and brand last
    *  read, see ownDomains). */

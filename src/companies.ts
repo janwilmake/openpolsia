@@ -9,6 +9,7 @@ import { removeMailDomain } from "./mail-domain";
 import { removeCompanyStripe } from "./stripe-connect";
 import { cleanupFiles, cleanupPrefix } from "./files";
 import type { Company, Env } from "./types";
+import type { BrandId } from "./brand";
 
 export interface NewCompanyUser {
   id: string;
@@ -42,7 +43,9 @@ export async function createCompanyRecord(
   env: Env,
   user: NewCompanyUser,
   method: string,
-  sourceInput: string | undefined
+  sourceInput: string | undefined,
+  /** The brand to make it in, else the founder's (user.brand) */
+  brand?: BrandId
 ): Promise<{ id: string; name: string; slug: string; active: number | null }> {
   const id = crypto.randomUUID();
   const now = new Date().toISOString();
@@ -56,14 +59,14 @@ export async function createCompanyRecord(
   // else inactive: its setup waits until they make it active (see plan.ts).
   // Decided in the INSERT itself, so two new companies at once can't both
   // take the last slot. Free plan: NULL (n/a). Its brand is the founder's
-  // (the host they signed up on, brand.ts): a Firmkit founder's company
-  // gets its addresses on firmkit.cloud.
+  // (the host they signed up on, brand.ts), or the one asked (createCompany
+  // over firmkit.cc): a Firmkit company gets its addresses on firmkit.cloud.
   const row = await env.DB.prepare(
     `INSERT INTO "company" (id, user_id, name, slug, description, method, source_input, created_at, active, activated_at, last_used_at, brand)
-     SELECT ?2, ?1, ?3, ?4, ?5, ?6, ?5, ?7, a.v, CASE WHEN a.v = 1 THEN ?7 END, ?7, (SELECT brand FROM "user" WHERE id = ?1) FROM (SELECT ${NEW_COMPANY_ACTIVE_SQL} AS v) AS a
+     SELECT ?2, ?1, ?3, ?4, ?5, ?6, ?5, ?7, a.v, CASE WHEN a.v = 1 THEN ?7 END, ?7, COALESCE(?8, (SELECT brand FROM "user" WHERE id = ?1)) FROM (SELECT ${NEW_COMPANY_ACTIVE_SQL} AS v) AS a
      RETURNING active`
   )
-    .bind(user.id, id, name, slug, sourceInput || null, method, now)
+    .bind(user.id, id, name, slug, sourceInput || null, method, now, brand ?? null)
     .first<{ active: number | null }>();
 
   // Initialize the Durable Object

@@ -17,7 +17,7 @@ import {
 } from "./analytics";
 import { CARD_TABLE_SQL, createCard, resetInterruptedActionCards, cardActionOf, type SiteRef } from "./cards";
 import { sendPlatformEmail, ownDomainAddress, MAIL_QUOTA_TABLE_SQL } from "./mail";
-import { companyBrand } from "./brand";
+import { companyBrand, linkSite } from "./brand";
 import { reserveDailyCap } from "./caps";
 import { usd, type CloudAnswer, type UsageStatus } from "./usage";
 import { CompanyApps, ensureAppTables, validAppName, MAIN_APP, type ServedInfo } from "./apps";
@@ -361,14 +361,16 @@ export class CompanyDO extends DurableObject<Env> {
   }
 
   /** The DO's part of the MCP apps (mcp-apps.ts): the open cards, or the
-   *  apps, cards, mail and usage of the overview. */
-  async mcpAppData(company: McpAppCompany, what: "cards" | "overview") {
+   *  apps, cards, mail and usage of the overview. origin: the connection's
+   *  host (mcp.ts issuer): addresses on its brand's apps domain. */
+  async mcpAppData(company: McpAppCompany, what: "cards" | "overview", origin?: string) {
     await this.ensureInit();
     // Counted visits first, as before the dashboard reads numbers
     if (what === "overview") this.flushAnalytics();
     const request = companyRequest(company);
     await this.apps.ownDomains().catch(() => ({}));
-    return appDataInDo({ sql: this.ctx.storage.sql, apps: this.apps, slug: await this.slug(request), site: await this.site(request) }, what === "overview" ? "overview" : "cards");
+    const apps = origin ? this.apps.shownOn(linkSite(origin).brand) : this.apps;
+    return appDataInDo({ sql: this.ctx.storage.sql, apps, slug: await this.slug(request), site: await this.site(request, apps) }, what === "overview" ? "overview" : "cards");
   }
 
   /** What deciding a card needs (founder-cards.ts), from the request's
@@ -895,10 +897,11 @@ export class CompanyDO extends DurableObject<Env> {
   }
 
   /** The company website for cards and links: its slug and, when active,
-   *  its own domain (cards.ts tags links to either). */
-  private async site(request: Request): Promise<SiteRef> {
+   *  its own domain (cards.ts tags links to either). apps: as shown
+   *  (shownOn, an MCP connection's apps domain). */
+  private async site(request: Request, apps: CompanyApps = this.apps): Promise<SiteRef> {
     const slug = await this.slug(request);
-    return { slug, domain: (await this.apps.ownDomains())[MAIN_APP]?.production || null, sitesDomain: this.apps.sitesDomain() };
+    return { slug, domain: (await apps.ownDomains())[MAIN_APP]?.production || null, sitesDomain: apps.sitesDomain() };
   }
 
   /** An eval company (evals.ts, made by POST /admin/api/eval/company). */

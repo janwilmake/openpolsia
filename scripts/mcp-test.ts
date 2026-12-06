@@ -169,6 +169,7 @@ import { createCard } from "../src/cards";
 import { SKILL_SOURCES, parseFrontmatter } from "../src/mcp-skills";
 import { SKILL_NAMES, STAGE_RULES, isSkillName, nextSkill, type SkillName } from "../src/mcp-stage";
 import { SIGNUP_WORKER_TEMPLATE } from "../src/app-runtime";
+import { linkSite } from "../src/brand";
 
 const ROOT = process.env.OP_ROOT || process.cwd();
 let passed = 0;
@@ -418,9 +419,11 @@ const COMPANY_DO = {
     // stripeRule allow (company-do.ts)
     mcpAppRuleCard: async (company: any, rule: { app: string; kind: string; allows: string }) =>
       appRuleCard({ sql: depsOf(id).sql, slug: company.slug }, { ...rule, via: "mcp" }),
-    mcpAppData: async (company: any, what: "cards" | "overview") => {
+    // As company-do.ts: addresses on the connection's apps domain (origin)
+    mcpAppData: async (company: any, what: "cards" | "overview", origin?: string) => {
       const co = companies[id] || (depsOf(id), companies[id]);
-      return appDataInDo({ sql: co.sql, apps: co.apps, slug: company.slug, site: company.slug }, what);
+      const apps = origin ? co.apps.shownOn(linkSite(origin).brand) : co.apps;
+      return appDataInDo({ sql: co.sql, apps, slug: company.slug, site: { slug: company.slug, sitesDomain: apps.sitesDomain() } }, what);
     },
     fetch: async (req: Request) => {
       const text = await req.text().catch(() => "");
@@ -5918,14 +5921,38 @@ await test("Firmkit: MCP on firmkit.cc speaks Firmkit (initialize, tools, skills
   assert.equal(toolJson(await callTool(op.access_token, "whoami")).addresses.website, "https://oldco.openpolsia.app");
 });
 
-await test("Firmkit: an OpenPolsia company over firmkit.cc keeps its openpolsia.app addresses (the words follow the host, the addresses the company)", async () => {
-  const who = (await toolOn(FK, await tokenOn(FK, ten), "whoami")).json;
+await test("Firmkit: an OpenPolsia company over firmkit.cc shows firmkit.cloud addresses (whoami, deployApp, promoteApp, listApps, overview), its email stays <slug>@openpolsia.app; over openpolsia.com openpolsia.app", async () => {
+  const token = await tokenOn(FK, ten);
+  const who = (await toolOn(FK, token, "whoami")).json;
   assert.equal(who.company.id, "f2");
-  assert.equal(who.addresses.website, "https://oldco.openpolsia.app");
+  assert.equal(who.addresses.website, "https://oldco.firmkit.cloud");
+  assert.equal(who.addresses.email, "oldco@openpolsia.app", "mail is on openpolsia.app for every brand for now");
   assert.equal(who.addresses.dashboard, undefined);
+  companies.f2.write("apps/site/index.html", "<h1>Old</h1>");
+  const dep = await toolOn(FK, token, "deployApp", { name: "site" });
+  assert.equal(dep.isError, false, dep.text);
+  assert.match(dep.json.previewUrl, /^https:\/\/site--preview-[a-z0-9]+--oldco\.firmkit\.cloud$/);
+  const prom = await toolOn(FK, token, "promoteApp", { name: "site" });
+  assert.equal(prom.json.liveUrl, "https://oldco.firmkit.cloud");
+  const list = await toolOn(FK, token, "listApps");
+  assert.equal(list.json.apps.find((a: any) => a.name === "site").liveUrl, "https://oldco.firmkit.cloud");
+  assert.doesNotMatch(list.text, /openpolsia\.app/);
+  const view = JSON.stringify(((await (await rpcOn(FK, token, { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "overview", arguments: {} } })).json()) as any).result);
+  assert.match(view, /https:\/\/oldco\.firmkit\.cloud/);
+  assert.doesNotMatch(view, /oldco\.openpolsia\.app/);
+  // The company stays OpenPolsia's; over openpolsia.com nothing changes
+  assert.equal(q(`SELECT brand FROM "company" WHERE id = 'f2'`)[0].brand, null);
+  const op = await tokenOn(ORIGIN, ten);
+  assert.equal((await toolOn(ORIGIN, op, "whoami")).json.addresses.website, "https://oldco.openpolsia.app");
+  const opList = await toolOn(ORIGIN, op, "listApps");
+  assert.equal(opList.json.apps.find((a: any) => a.name === "site").liveUrl, "https://oldco.openpolsia.app");
+  assert.doesNotMatch(opList.text, /firmkit\.cloud/);
+  const opView = JSON.stringify(((await (await rpcOn(ORIGIN, op, { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "overview", arguments: {} } })).json()) as any).result);
+  assert.match(opView, /https:\/\/oldco\.openpolsia\.app/);
+  assert.doesNotMatch(opView, /firmkit\.cloud/);
 });
 
-await test("Firmkit: a Firmkit user's new company is a Firmkit company (company.brand), its apps on firmkit.cloud; an OpenPolsia user's stays NULL", async () => {
+await test("Firmkit: a company made over firmkit.cc is a Firmkit company (company.brand), its apps on firmkit.cloud, whatever the founder's brand; over openpolsia.com the founder's", async () => {
   const token = await tokenOn(FK, nine);
   const r = await toolOn(FK, token, "createCompany", { method: "idea", text: "Bike repair in Delft" });
   assert.equal(r.isError, false, r.text);
@@ -5942,10 +5969,14 @@ await test("Firmkit: a Firmkit user's new company is a Firmkit company (company.
   const list = (await toolOn(FK, token, "listApps")).text;
   assert.match(list, new RegExp(`https://shop--${made.slug}\\.firmkit\\.cloud`));
   assert.doesNotMatch(list, /openpolsia\.app/);
-  // An OpenPolsia user's new company, even made over firmkit.cc: NULL (OpenPolsia)
+  // An OpenPolsia user's new company made over firmkit.cc: Firmkit too
   const r2 = await toolOn(FK, await tokenOn(FK, ten), "createCompany", { method: "idea", text: "Canal tours" });
   assert.equal(r2.isError, false, r2.text);
-  assert.equal(q(`SELECT brand FROM "company" WHERE id = ?`, r2.json.company.id)[0].brand, null);
+  assert.equal(q(`SELECT brand FROM "company" WHERE id = ?`, r2.json.company.id)[0].brand, "firmkit");
+  // Over openpolsia.com: the founder's brand, as before (NULL here)
+  const r3 = await toolOn(ORIGIN, await tokenOn(ORIGIN, ten), "createCompany", { method: "idea", text: "Bike tours" });
+  assert.equal(r3.isError, false, r3.text);
+  assert.equal(q(`SELECT brand FROM "company" WHERE id = ?`, r3.json.company.id)[0].brand, null);
 });
 
 await test("Firmkit: consent on firmkit.cc never rewrites the request (a redirect_uri, state and client name naming OpenPolsia round-trip unchanged and the connection completes)", async () => {
