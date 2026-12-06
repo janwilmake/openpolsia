@@ -50,7 +50,7 @@ import { handleMcpUpload, pruneMcpUploads, UPLOAD_PATH } from "./mcp/mcp-upload"
 import { handleUploadFiles, pruneUploadFiles, UPLOAD_FILES_PATH } from "./mcp/mcp-upload-files";
 import { handleMcpSecretLink, pruneMcpSecretLinks, SECRET_LINK_PATH } from "./mcp/mcp-secret";
 import { handleSocialConnect, SOCIAL_CONNECT_PATH } from "./capabilities/social/social-connect";
-import { pruneSocialLinks } from "./capabilities/social/social";
+import { pruneLinkedInPageChoices, pruneSocialLinks } from "./capabilities/social/social";
 import { META_PATH, metaCron } from "./capabilities/social/social-meta";
 import { handleMcpFileLink, FILE_LINK_PATH } from "./mcp/mcp-files";
 import { handleMcpOAuth, listUserGrants, revokeGrant, pruneMcpAuth, MCP_PATH } from "./mcp/mcp-oauth";
@@ -241,6 +241,8 @@ export default {
       ctx.waitUntil(pruneWalletLinks(env.DB).catch((e) => console.log("wallet link prune failed", String(e).slice(0, 120))));
       ctx.waitUntil(expireCredits(env.DB).catch((e) => console.log("wallet expiry failed", String(e).slice(0, 120))));
       ctx.waitUntil(pruneSocialLinks(env.DB).catch((e) => console.log("social link prune failed", String(e).slice(0, 120))));
+      // LinkedIn Page choices nobody made: gone, their sign-in's token revoked
+      ctx.waitUntil(pruneLinkedInPageChoices(env).catch((e) => console.log("linkedin page choice prune failed", String(e).slice(0, 120))));
       // Threads and Instagram tokens renewed before their 60 days end; old Facebook Page choices
       ctx.waitUntil(metaCron(env).catch((e) => console.log("meta social cron failed", String(e).slice(0, 120))));
       // Reminders to set up the weekly review, until it emails the founder (weekly-review.ts)

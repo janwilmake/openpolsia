@@ -5,11 +5,10 @@ What waits on whom. Updated by Claude at the end of every work session; last upd
 ## Waiting for Jan
 
 - [ ] **Legal templates**: have someone read `skills/launch/legal.md` before wave 1 is announced.
-- [ ] **Decide**: inactive companies (more companies than the plan covers) are now noindex, so they drop out of search ([#187](https://github.com/janwilmake/openpolsia/pull/187), live). Keep that, or keep them findable?
 - [ ] **Free plan**: allow a real sign-up form on free, so every new founder's first site has one?
 - [ ] **Social posting apps** (X, LinkedIn, Bluesky, Threads and TikTok (sandbox) are live):
   - [ ] **Meta** Instagram + Facebook Pages ([#181](https://github.com/janwilmake/openpolsia/pull/181)): use case settings and the secrets `INSTAGRAM_APP_ID`/`INSTAGRAM_APP_SECRET`, `META_APP_ID`/`META_APP_SECRET` (your password when Meta asks). Link the app to the verified business portfolio (retry 8 Dec), then app review with screencasts.
-  - [ ] **LinkedIn company pages**: a second LinkedIn app with the Community Management API (after [#186](https://github.com/janwilmake/openpolsia/pull/186)).
+  - [ ] **LinkedIn company pages** (code ready, [#186](https://github.com/janwilmake/openpolsia/pull/186); off until `LINKEDIN_PAGES` is `1`): LinkedIn only grants the Community Management API to a **new** developer app with no other product, so create a second LinkedIn app (same company page as the first), request "Community Management API" (Development tier first; Standard tier later needs a screencast of connecting a page and posting). Scopes used: `w_organization_social r_organization_admin`. Redirect URLs `https://openpolsia.com/connect/linkedin_page/callback` and `https://firmkit.cc/connect/linkedin_page/callback`. Once approved: secrets `LINKEDIN_PAGES_CLIENT_ID` and `LINKEDIN_PAGES_CLIENT_SECRET`, var `LINKEDIN_PAGES` = `1`.
 - [ ] **Tool waves** (`research/tools-roi.md`): OK the order (1 launch kit + legal pages + invoices, 2 email from apps, 3 downloads, 4 AI in apps, 5 screenshots/PDFs, 6 social posting, 7 newsletter, 8 booking, …); start the slow approvals now (Meta app review, LinkedIn page API).
 - [ ] **Name**: Firmkit everywhere (README, roadmap) instead of "Open Polsia"?
 - [ ] **OpenAI ID check**: platform.openai.com → Organization settings → Verifications → Start (Individual, or Business for W). Needed to submit the ChatGPT app.
