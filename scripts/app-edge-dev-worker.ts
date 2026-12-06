@@ -19,7 +19,6 @@
 import { DurableObject } from "cloudflare:workers";
 import { CompanyApps, ensureAppTables } from "../src/apps";
 import { AppEdge, forwardToApp, type EdgeControl } from "../src/app-edge";
-import { BinaryStrings, bashClientIp, createGuardedFetch, forAppRequest } from "../src/net-guard";
 import type { AppEnv, AppTarget, EdgeReport } from "../src/app-serve";
 import { CARD_TABLE_SQL } from "../src/cards";
 import { SECRET_TABLE_SQL, saveSecret } from "../src/secrets";
@@ -249,33 +248,6 @@ export class EdgeDevDO extends DurableObject<Env> {
       const okProto = (await this.apps.serve("guard", "production", new Request("https://guard/proto-write"))).response.status;
       return Response.json({ deployed: dep.error || "ok", seeded, rows: q.rows, types, fullWrite, sneaky, fullRead, okWrite, okProto });
     }
-    // The AI's curl to its own app (bash-routes.ts ownApp): the guarded
-    // fetch (its request carries an AbortSignal for its timeout), the app
-    // request as bash makes it, then serveForCompany; a class App then
-    // runs on its AppHost by RPC (host.op), which can't carry a signal
-    if (url.pathname === "/bash-curl") {
-      const appEnv: AppEnv = url.searchParams.get("env") === "preview" ? "preview" : "production";
-      const a = (this.apps as any).app("notes");
-      const t: AppTarget = { companyId: COMPANY, slug: SLUG, app: "notes", env: appEnv, via: "app-host", token: appEnv === "preview" ? a.preview_token : undefined };
-      const ip = await bashClientIp(COMPANY);
-      const guard = createGuardedFetch({
-        route: async () => ({ kind: "internal", label: "own_app", handle: async (req) => this.apps.serveForCompany(t, forAppRequest(req, ip)) }),
-        publicFetch: async () => new Response("no public fetch here", { status: 599 }),
-        resolve: async () => [],
-        reserve: async () => true,
-        dailyLimit: 1000,
-        log: () => {},
-        secrets: [],
-        secretValues: async () => ({}),
-        binary: new BinaryStrings()
-      });
-      this.apps.flushLogs();
-      const before = Number(([...this.ctx.storage.sql.exec("SELECT COALESCE(MAX(id), 0) AS n FROM app_log")][0] as any).n);
-      const r = await guard.fetch(`https://notes--${SLUG}.openpolsia.com${url.searchParams.get("path") || "/"}`);
-      this.apps.flushLogs();
-      const errors = [...this.ctx.storage.sql.exec("SELECT text FROM app_log WHERE id > ? AND app = 'notes' AND text LIKE '%DataCloneError%'", before)].length;
-      return Response.json({ status: r.status, body: r.body.slice(0, 200), dataCloneErrors: errors });
-    }
     if (url.pathname === "/notes-token") return Response.json({ token: (this.apps as any).app("notes")?.preview_token || null });
     // An incoming request (a visitor's, as the DO gets it) passed straight
     // to an RPC method: whether it carries a signal RPC can't serialize
@@ -387,8 +359,6 @@ export default {
         visitorViaDO: await out(await forwardToApp(request, env, notes("production"))),
         visitorPreview: await out(await edge.serve(request, env, ctx, notes("preview"))),
         visitorPreviewViaDO: await out(await forwardToApp(request, env, notes("preview"))),
-        bashCurl: await (await stub.fetch("https://do/bash-curl?env=production")).json(),
-        bashCurlPreview: await (await stub.fetch("https://do/bash-curl?env=preview")).json(),
         probeWorkerIncoming: await probe(request),
         probeDOIncoming: await (await stub.fetch("https://do/probe-incoming")).json(),
         probeWithSignal: await probe(new Request("https://probe/", { signal: new AbortController().signal }))

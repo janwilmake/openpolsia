@@ -1,0 +1,348 @@
+// The company: whoami, listTasks, listSecrets, deleteSecret, getAnalytics,
+// checkDomain, assignDomain, updateCompany and sendMessage.
+import { tool } from "ai";
+import { z } from "zod/v4";
+import { listSecrets, deleteSecret } from "../secrets";
+import { checkDomainForAi } from "../domain-setup";
+import { assignSubdomain } from "../domain-wildcard";
+import { isReservedSlug, isValidSlug, toSlug, MAX_CHOSEN_SLUG_LENGTH } from "../slugs";
+import { analyticsSummary, recentTotals, validAnalyticsApp } from "../analytics";
+import { wrapUntrusted } from "../cards";
+import { MAIN_APP } from "../apps";
+import { companyAddress } from "../hosts";
+import { websiteAddress } from "../app-address";
+import { chatAt } from "../chat-note";
+import { nextSkill, type StageFacts } from "../mcp-stage";
+import { getAccount } from "../stripe-connect";
+import type { ToolContext } from "./context";
+
+export function companyInfoTools(ctx: ToolContext) {
+  const sql = ctx.sql;
+  return {
+    listSecrets: tool({
+      description:
+        "List the founder's secrets (API keys they added on the dashboard): names and dates, never a value. " +
+        "In justBash, $NAME is replaced with the real value in curl requests to any public https host; a worker app gets the names in its openpolsia.json as env.NAME.",
+      inputSchema: z.object({}),
+      execute: async () => {
+        let secrets: { name: string; setAt: string; apps: string[] }[] = [];
+        try {
+          secrets = listSecrets(sql);
+        } catch {}
+        return {
+          secrets: secrets.map((s) => ({ name: s.name, setAt: s.setAt, ...(s.apps.length ? { apps: s.apps } : {}) })),
+          howTo: 'In justBash: curl -H "Authorization: Bearer $NAME" https://api.example.com/... In a worker app: apps/<app>/openpolsia.json {"secrets": ["NAME"]}, then env.NAME.',
+          note: "A key added while you work is usable from your next bash command. A key that isn't here: requestSecret (a card where the founder adds it). Never ask for a key in chat, never print or store one."
+        };
+      }
+    }),
+
+    listTasks: tool({
+      description: "List all tasks, optionally filtered by status",
+      inputSchema: z.object({
+        status: z
+          .string()
+          .optional()
+          .describe(
+            "Filter by status: todo, in_progress, completed, recurring, rejected, failed"
+          )
+      }),
+      execute: async ({ status }) => {
+        if (status) {
+          return {
+            tasks: [
+              ...sql.exec(
+                "SELECT * FROM task WHERE status = ? ORDER BY created_at DESC",
+                status
+              )
+            ]
+          };
+        }
+        return {
+          tasks: [...sql.exec("SELECT * FROM task ORDER BY created_at DESC")]
+        };
+      }
+    }),
+
+    // A note in the company's internal log, labelled as the outside agent's
+    sendMessage: tool({
+      description: "Keep a note in the company's internal log (for OpenPolsia support; the founder doesn't see it). To tell the founder something, say it in your answer.",
+      inputSchema: z.object({
+        content: z.string().describe("Message content")
+      }),
+      execute: async ({ content }) => {
+        const id = crypto.randomUUID();
+        sql.exec("INSERT INTO chat_message (id, role, content, source, created_at) VALUES (?, 'assistant', ?, 'mcp', ?)", id, `An outside agent (MCP) wrote:\n\n${String(content)}`, chatAt(sql));
+        ctx.onDataChange?.("chat");
+        return { id, sent: true };
+      }
+    }),
+
+    checkDomain: tool({
+      description:
+        "Check the founder's own domain (e.g. www.mybusiness.com) for an app: whether it's live, and if not, what DNS shows now and exactly what to change at their domain provider (the same diagnosis as the dashboard). Use it when the founder asks why their domain isn't working or how to connect it. Explain the result in plain words; the founder makes the DNS change, you can't.",
+      inputSchema: z.object({
+        app: z.string().optional().describe('App name; leave out for the main website ("site")'),
+        env: z.enum(["production", "preview"]).optional().describe("production (default) or the app's preview address")
+      }),
+      execute: async ({ app, env }) => checkDomainForAi(ctx.db, ctx.companyId, app, env)
+    }),
+
+    assignDomain: tool({
+      description:
+        'Put an app (not the website) on a subdomain of the company\'s own domain, e.g. app "shop" on shop.example.com, with no step for the founder. Works only under a domain where "*" is set up (see the apps section; checkDomain says which). Without asking only for the live version of a new app the founder approved to go live; then tell the founder the address. The address is secured within minutes; then it is the app\'s only address (its openpolsia.com address redirects there). Without "*" on that domain it says so: then ask the founder to tick "*" on the domain page once.',
+      inputSchema: z.object({
+        app: z.string().describe('App name ("site" is the website)'),
+        hostname: z.string().describe("The full address, e.g. shop.example.com"),
+        env: z.enum(["production", "preview"]).default("production").describe("production (the live app, default) or its preview address"),
+        replace: z.boolean().default(false).describe("Move the app away from an address assignDomain gave it before: only after the founder said yes")
+      }),
+      execute: async ({ app, hostname, env, replace }) => {
+        if (!ctx.env) return { error: "Domains can't be changed from here." };
+        if (!ctx.apps?.hasApp(app)) return { error: `There is no app called ${app}. Deploy it first (deployApp).` };
+        const r = await assignSubdomain(ctx.env, ctx.companyId, app, env, hostname, { replace, dashboardUrl: `https://openpolsia.com/dashboard/${ctx.companyId}/domain` });
+        if (!r.ok) return { error: r.error };
+        await ctx.apps.ownDomains(true).catch(() => null);
+        ctx.onDataChange?.("app");
+        return {
+          ok: true,
+          hostname: r.hostname,
+          app: r.app,
+          env: r.env,
+          note: r.live
+            ? `https://${r.hostname} is live.`
+            : `https://${r.hostname} is being secured (padlock), usually a few minutes. Until it is live, the app keeps its openpolsia.app address; check with checkDomain.`
+        };
+      }
+    }),
+
+    getAnalytics: tool({
+      description:
+        'Real traffic numbers of the company website (app "site") or one of its apps, for the last 7 or 30 days (UTC days, today included), with the same numbers for the period before: page views, unique visitors, form submissions and API calls (per path), top sources, top pages, countries, which AI crawlers and assistants read it and which pages, search engines, other bots, the errors visitors got (5xx, app crashes included, are the real errors; 4xx such as 404s, per path) and app crashes, and scanner probes (requests for /.env, /wp-admin and the like: never visitors or errors). Use it when the founder asks how the website or an app is doing, and for updates. The sign-ups themselves: queryAppDb. Never invent or estimate numbers: if there is no traffic, say so.',
+      inputSchema: z.object({
+        app: z.string().default(MAIN_APP).describe('App name; "site" is the company website'),
+        range: z.enum(["7d", "30d"]).default("7d"),
+        env: z.enum(["production", "preview"]).default("production").describe("Keep production: the live app, the numbers the founder sees on the dashboard. preview = its test version; only when the founder asks about the preview")
+      }),
+      execute: async ({ app, range, env }) => {
+        if (!validAnalyticsApp(app)) return { error: `"${app}" isn't a valid app name. Use "site" for the website.` };
+        const s = analyticsSummary(sql, app, env, range === "30d" ? 30 : 7, Date.now(), 5);
+        const t = s.totals;
+        const hasTraffic = t.views + t.forms + t.api + t.ai + t.search + t.bots + t.e4 + t.e5 + t.exc + t.probes > 0;
+        // Paths, sources and bot names are made by visitors: one wrapped
+        // block per list ("value: count" lines), cut short
+        const cut = (v: string) => String(v).slice(0, 100);
+        const block = (label: string, lines: string[]) => (lines.length ? wrapUntrusted(`${label} (from visitors)`, lines.join("\n")) : "(none)");
+        const list = (label: string, rows: { key: string; n: number }[]) => block(label, rows.map((r) => `${cut(r.key)}: ${r.n}`));
+        return {
+          app,
+          env,
+          from: s.from,
+          to: s.to,
+          hasTraffic,
+          note:
+            "Visitors are counted without cookies (one per browser per day); bots, AI crawlers and search engines are never counted as visitors. Errors are the ones visitors got: errors5xx (app crashes included) are the ones that matter; errors4xx are mostly missing pages. Scanner probes (/.env, /wp-admin, ...) are counted apart: they are normal internet noise, not errors and nothing to fix." +
+            (hasTraffic ? "" : " Nothing was recorded in this period: say so plainly, don't invent numbers."),
+          totals: {
+            pageViews: t.views,
+            visitors: s.visitorsCapped ? `${t.visitors}+` : t.visitors,
+            formSubmissions: t.forms,
+            apiCalls: t.api,
+            aiCrawlerRequests: t.ai,
+            searchEngineRequests: t.search,
+            otherBotRequests: t.bots,
+            errors4xx: t.e4,
+            errors5xx: t.e5,
+            appCrashes: t.exc,
+            scannerProbes: t.probes
+          },
+          previousPeriod: { pageViews: s.previous.views, visitors: s.previous.visitors, formSubmissions: s.previous.forms, aiCrawlerRequests: s.previous.ai, errors5xx: s.previous.e5 },
+          daily: s.series.map((d) => ({ day: d.day, visitors: d.visitors, pageViews: d.views })),
+          countries: s.countries.map((r) => ({ country: r.key, count: r.n })),
+          aiCrawlers: s.ai.map((a) => ({ name: a.name, what: a.what, requests: a.n })),
+          searchEngines: s.search.map((a) => ({ name: a.name, what: a.what, requests: a.n })),
+          sources: list("traffic sources", s.sources),
+          pages: list("top pages", s.pages),
+          formSubmissions: list("form submissions per path", s.forms),
+          apiCalls: list("API calls per method and path", s.apiCalls),
+          aiCrawlerPages: block("pages AI crawlers read", s.ai.flatMap((a) => a.pages.map((p) => `${a.name} ${cut(p.path)}: ${p.n}`))),
+          errors: list("errors visitors got, status and path", s.errors.map((e) => ({ key: `${e.status ?? ""} ${e.path}`.trim(), n: e.n }))),
+          appCrashes: list("paths where the app crashed", s.exceptions),
+          scannerProbes: list("paths scanners probed", s.probes),
+          otherBots: list("other bot names", s.bots)
+        };
+      }
+    }),
+
+    updateCompany: tool({
+      description:
+        "Update the company's name, slug (URL handle), and/or description. " +
+        `The slug must be unique across all companies (lowercase letters and digits, words joined by single hyphens like "acme-bakery", max ${MAX_CHOSEN_SLUG_LENGTH} chars; no underscores). It changes the website's address and the email address at once; the old ones stop working. ` +
+        "If the requested slug is already taken, the tool returns all existing slugs containing the requested slug so you can pick an alternative.",
+      inputSchema: z.object({
+        name: z.string().optional().describe("New company name"),
+        slug: z
+          .string()
+          .optional()
+          .describe(
+            `New URL slug (lowercase letters and digits, words joined by single hyphens, max ${MAX_CHOSEN_SLUG_LENGTH} chars). Must be unique.`
+          ),
+        description: z
+          .string()
+          .optional()
+          .describe("New company description")
+      }),
+      execute: async ({ name, slug, description }) => {
+        if (!name && !slug && !description) {
+          return { error: "At least one of name, slug, or description is required" };
+        }
+
+        // Validate and check slug uniqueness
+        if (slug) {
+          const sanitized = toSlug(slug, MAX_CHOSEN_SLUG_LENGTH);
+          if (sanitized !== slug || !isValidSlug(slug)) {
+            return {
+              error: `Invalid slug. Use lowercase letters and digits, words joined by single hyphens (no underscores, no hyphen at the start or end, no "--"), at most ${MAX_CHOSEN_SLUG_LENGTH} chars.`,
+              ...(sanitized ? { suggested: sanitized } : {}),
+            };
+          }
+
+          if (isReservedSlug(slug)) {
+            return { error: `The slug "${slug}" is reserved for OpenPolsia's own addresses. Pick another one.` };
+          }
+
+          const existing = await ctx.db
+            .prepare(`SELECT slug FROM "company" WHERE slug = ? AND id != ?`)
+            .bind(slug, ctx.companyId)
+            .first();
+
+          if (existing) {
+            // Slug taken — return similar slugs so the AI can choose
+            const { results: similar } = await ctx.db
+              .prepare(
+                `SELECT slug FROM "company" WHERE slug LIKE ? ORDER BY slug`
+              )
+              .bind(`%${slug}%`)
+              .all();
+            return {
+              error: "Slug is already taken",
+              requested: slug,
+              existing_similar_slugs: similar.map((r: any) => r.slug),
+            };
+          }
+        }
+
+        // Apply updates to D1
+        const updates: string[] = [];
+        const values: any[] = [];
+        if (name) {
+          updates.push("name = ?");
+          values.push(name);
+        }
+        if (slug) {
+          updates.push("slug = ?");
+          values.push(slug);
+        }
+        if (description) {
+          updates.push("description = ?");
+          values.push(description);
+        }
+        values.push(ctx.companyId);
+
+        await ctx.db
+          .prepare(`UPDATE "company" SET ${updates.join(", ")} WHERE id = ?`)
+          .bind(...values)
+          .run();
+
+        // Update DO-stored metadata and context
+        if (ctx.onMetadataUpdate) {
+          await ctx.onMetadataUpdate({
+            slug: slug || undefined,
+            name: name || undefined,
+          });
+        }
+        if (slug) ctx.companySlug = slug;
+        if (name) ctx.companyName = name;
+        ctx.onDataChange?.("company");
+
+        return {
+          updated: true,
+          companyId: ctx.companyId,
+          name: name || ctx.companyName,
+          slug: slug || ctx.companySlug,
+          description: description || undefined,
+        };
+      }
+    }),
+  };
+}
+
+/** whoami (MCP only): the company this session works on, its plan,
+ *  addresses, this month's app budget, its stage and the skill for it
+ *  (mcp-stage.ts), and its documents (ids for readFile). */
+export function whoamiTool(ctx: ToolContext) {
+  return tool({
+    description:
+      "The company this session works on: name, slug, plan, the founder's email, its addresses (website, email, dashboard), this month's app budget, its stage (live website, sign-ups, live payments) with the skill that fits it (nextSkill), and its documents (id and title, for readFile). Call it first. listCompanies and switchCompany change the company.",
+    inputSchema: z.object({}),
+    execute: async () => {
+      const apps = ctx.apps;
+      const liveWebsite = !!apps?.list(ctx.companySlug).find((a) => a.main)?.production;
+      const [tier, usage, own, signups, live] = await Promise.all([
+        apps ? apps.tier().catch(() => null) : null,
+        apps ? apps.usageStatus().catch(() => null) : null,
+        apps ? apps.ownDomains().catch(() => ({})) : {},
+        apps && liveWebsite ? apps.signupSummary(MAIN_APP).catch(() => null) : null,
+        getAccount(ctx.db, ctx.companyId, "live").catch(() => null)
+      ]);
+      let forms = 0;
+      try {
+        forms = recentTotals(ctx.sql, MAIN_APP, 30).forms;
+      } catch {}
+      const stage: StageFacts = { liveWebsite, signUps: signups ? signups.total : forms, livePayments: !!live?.charges_enabled };
+      const docs = [...ctx.sql.exec("SELECT id, title FROM document ORDER BY title ASC LIMIT 501")] as { id: string; title: string }[];
+      return {
+        company: { id: ctx.companyId, name: ctx.companyName, slug: ctx.companySlug },
+        founder: { email: ctx.userEmail || null },
+        stage,
+        nextSkill: nextSkill(stage),
+        plan: tier === "paid" ? "trial or paid" : tier === "free" ? "free" : "unknown",
+        addresses: {
+          website: websiteAddress(ctx.companySlug, own),
+          email: ctx.mailFrom || companyAddress(ctx.companySlug),
+          dashboard: `https://openpolsia.com/dashboard/${ctx.companyId}`
+        },
+        appBudget: usage ? { month: usage.month, usedUsd: Math.round(usage.cost * 100) / 100, budgetUsd: usage.cap, reached: usage.reached } : null,
+        connection: { client: String(ctx.runBy || "").replace(/^mcp:/, ""), access: "full" },
+        workingOn: ctx.mcp?.companyArg
+          ? `This call works on "${ctx.companyName}" (its company argument).`
+          : `This ${ctx.mcp?.inSession === false ? "connection (no MCP session)" : "session"} works on "${ctx.companyName}". Another company: listCompanies, then switchCompany. A new one: createCompany.`,
+        companyArgument: `Every company tool takes an optional company (slug "${ctx.companySlug}" or id): that call works on it, whatever this ${ctx.mcp?.inSession === false ? "connection" : "session"} works on. Pass it when other chats or scheduled tasks share this connection.`,
+        documents: docs.slice(0, 500).map((d) => ({ id: d.id, title: d.title })),
+        ...(docs.length > 500 ? { documentsNote: "Only the first 500 documents (by title)." } : {})
+      };
+    }
+  });
+}
+
+/** deleteSecret, as the founder does on the dashboard: same names, checks
+ *  and limits; a value is never in an answer. */
+export function deleteSecretTool(ctx: ToolContext) {
+  return tool({
+    description: "Delete one of the company's secrets by name, as the founder does on the dashboard. Apps that list it no longer get it.",
+    inputSchema: z.object({ name: z.string().describe("The secret's name, e.g. RESEND_KEY") }),
+    execute: async ({ name }) => {
+      const n = String(name).trim().toUpperCase();
+      if (!/^[A-Z0-9_]{1,64}$/.test(n)) return { error: "Not a secret name: capital letters, digits and _." };
+      const deleted = deleteSecret(ctx.sql, n);
+      if (!deleted) return { error: `There is no secret called ${n}.` };
+      try {
+        await ctx.mcp?.onSecretChange?.(n, false);
+      } catch (e) {
+        console.error("secret change hook failed", String((e as Error)?.message || e).slice(0, 200));
+      }
+      ctx.onDataChange?.("secrets");
+      return { deleted: true, name: n };
+    }
+  });
+}

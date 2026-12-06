@@ -1,20 +1,18 @@
 // The company DO's side of MCP (mcp.ts is the endpoint in the worker): the
-// tools an outside agent gets are the company AI's own (scopedTools in
-// llm-operator.ts) under the "mcp" scope (one access level: full), run by:
-// "mcp:<client name>". The same limits, meters, budget and trash rules
-// apply, and each tool's own plan checks (a free company deploys static
-// apps only, as its AI does); no AI runs, so nothing is charged. The
-// worker has already checked the token, the grant and that the user still
-// owns the company.
+// company tools (src/tools/; one access level: full), run by
+// "mcp:<client name>". The limits, meters, budget and trash rules apply,
+// and each tool's own plan checks (a free company deploys static apps
+// only). The worker has already checked the token, the grant and that the
+// user still owns the company.
 //
-// Deletes: one budget per grant and UTC day (DELETE_LIMITS of trash.ts,
-// as one run of the AI). Every write that worked adds a note to the
-// company chat ("An outside agent (MCP) deployed `blog` to preview"), so
-// the founder and the company AI see what the outside agent did. A note
-// never holds a secret's value or a Stripe request's body.
+// Deletes: one budget per grant and UTC day (DELETE_LIMITS of trash.ts).
+// Every write that worked adds a note to the company's internal log ("An
+// outside agent (MCP) deployed `blog` to preview", chat-note.ts), for
+// OpenPolsia support. A note never holds a secret's value or a Stripe
+// request's body.
 import { asSchema } from "ai";
-import { scopedTools, type OperatorContext } from "./llm-operator";
-import { chatNote } from "./chat-log";
+import { companyTools, type ToolContext } from "./tools";
+import { chatNote } from "./chat-note";
 import type { CompanyApps } from "./apps";
 import { FilesError } from "./files";
 import { DASHBOARD_NOTES } from "./mcp-dashboard";
@@ -79,8 +77,8 @@ export interface McpDeps {
 /** A tool result longer than this is cut (the agent's context is the limit). */
 const RESULT_MAX = 200_000;
 
-/** The AI's context for one MCP call: tools only, never charged. */
-export function mcpContext(d: McpDeps, caller: McpCaller): OperatorContext {
+/** The tools' context for one MCP call. */
+export function mcpContext(d: McpDeps, caller: McpCaller): ToolContext {
   return {
     sql: d.sql,
     db: d.db,
@@ -93,16 +91,11 @@ export function mcpContext(d: McpDeps, caller: McpCaller): OperatorContext {
     companySlug: d.companySlug,
     companyName: d.companyName,
     resendApiKey: d.resendApiKey || "",
-    anthropicApiKey: "",
     userEmail: d.userEmail,
     userName: d.userName,
     mailFrom: d.mailFrom,
     mailDryRun: d.mailDryRun,
-    subscriptionActive: true,
     paidSubscriber: d.paid,
-    chatChargesCredit: false,
-    onTaskCreditUsed: undefined,
-    toolScope: "mcp",
     runBy: `mcp:${caller.client}`.slice(0, 120),
     deleteBudgetId: `mcp:${caller.grantId}:${new Date().toISOString().slice(0, 10)}`,
     mcp: { grantId: caller.grantId, origin: caller.origin || "https://openpolsia.com", onSecretChange: d.onSecretChange, inSession: caller.inSession, companyArg: caller.companyArg },
@@ -116,12 +109,11 @@ const short = (v: unknown, max = 80) => {
   return s.length > max ? s.slice(0, max - 1) + "…" : s;
 };
 /** A value the agent chose (a title, a commit message, a name) in a note:
- *  one code span, capped, never markdown or a link (the dashboard shows
- *  notes as plain text with code spans; the AI reads them as data). */
+ *  one code span, capped, never markdown or a link. */
 export const noteValue = (v: unknown, max = 60) => "`" + short(v, max).replace(/`/g, "'") + "`";
 const q = noteValue;
 
-/** The chat note of each write tool, by its arguments and answer; null:
+/** The note of each write tool, by its arguments and answer; null:
  *  none (nothing changed). testApp only reaches the preview and isn't
  *  noted; uploadLink and uploadSecretLink are noted when the upload or
  *  the value arrives. A note is written when the tool worked, or when it
@@ -172,17 +164,17 @@ export function mcpWriteNote(name: string, args: unknown, out: unknown, failed: 
 }
 
 /** Who did it, as every note names it: never the client's own name (the
- *  app chose it; the founder sees it under Connected agents). */
+ *  app chose it). */
 export const MCP_NOTE_LABEL = "An outside agent (MCP)";
 
-/** A note in the company chat about what an outside agent did. */
-export function mcpNote(ctx: Pick<OperatorContext, "sql" | "onDataChange">, what: string): void {
+/** A note in the company's internal log about what an outside agent did. */
+export function mcpNote(ctx: Pick<ToolContext, "sql" | "onDataChange">, what: string): void {
   if (chatNote(ctx.sql, `${MCP_NOTE_LABEL} ${what}.`, "mcp")) ctx.onDataChange?.("chat");
 }
 
 /** tools/list: name, description and JSON schema of each tool. */
-export async function mcpToolList(ctx: OperatorContext): Promise<McpToolDef[]> {
-  const tools = scopedTools(ctx) as Record<string, any>;
+export async function mcpToolList(ctx: ToolContext): Promise<McpToolDef[]> {
+  const tools = companyTools(ctx);
   return Promise.all(
     Object.entries(tools).map(async ([name, t]) => {
       const schema = { ...((await asSchema(t.inputSchema).jsonSchema) as Record<string, unknown>) };
@@ -203,11 +195,9 @@ export function mcpToolListWithoutCompany(): Promise<McpToolDef[]> {
     companySlug: "s",
     companyName: "n",
     resendApiKey: "",
-    anthropicApiKey: "",
     apps: {} as CompanyApps,
-    toolScope: "mcp",
     mcp: { grantId: "", origin: "" }
-  } as OperatorContext);
+  } as ToolContext);
   return toolsWithoutCompany;
 }
 
@@ -220,8 +210,8 @@ const text = (v: unknown, isError: boolean): McpCallAnswer => {
 /** tools/call: validate the arguments with the tool's schema and run it. A
  *  tool's { error } answer, a thrown error and bad arguments come back as
  *  isError (the agent can correct itself). */
-export async function mcpRunTool(ctx: OperatorContext, name: string, args: unknown): Promise<McpCallAnswer> {
-  const tools = scopedTools(ctx) as Record<string, any>;
+export async function mcpRunTool(ctx: ToolContext, name: string, args: unknown): Promise<McpCallAnswer> {
+  const tools = companyTools(ctx);
   if (!Object.prototype.hasOwnProperty.call(tools, name)) return { unknownTool: true };
   const t = tools[name];
   const schema = asSchema(t.inputSchema);
@@ -233,7 +223,7 @@ export async function mcpRunTool(ctx: OperatorContext, name: string, args: unkno
   }
   try {
     const out = await t.execute(input, { toolCallId: `mcp-${crypto.randomUUID()}`, messages: [] });
-    // The tools' own way to fail: { error: "..." } (toolErrorResult)
+    // The tools' own way to fail: { error: "..." }
     const failed = !!out && typeof out === "object" && typeof (out as { error?: unknown }).error === "string";
     const what = mcpWriteNote(name, input ?? {}, out, failed);
     if (what) mcpNote(ctx, what);

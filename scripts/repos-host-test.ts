@@ -23,7 +23,7 @@ import {
   ipLimitKey,
   type GitProxyDeps
 } from "../src/repos-host";
-import { REPO_TABLE_SQL, REPO_HANDOFF_TABLE_SQL, REPO_PROXY_TOKEN_TABLE_SQL, handleRepoHostRoute, reposPromptSection, repoTools, type RepoCtx } from "../src/repos";
+import { REPO_TABLE_SQL, REPO_HANDOFF_TABLE_SQL, REPO_PROXY_TOKEN_TABLE_SQL, handleRepoHostRoute, repoTools, type RepoCtx } from "../src/repos";
 import { MAIL_QUOTA_TABLE_SQL } from "../src/mail";
 import { CARD_TABLE_SQL } from "../src/cards";
 import { reposListPageHTML, repoTreePageHTML, repoBlobPageHTML, repoCommitsPageHTML } from "../src/pages/repos-host";
@@ -1009,18 +1009,10 @@ await test("pages escape names, folders, paths, messages and the company name", 
   }
 });
 
-// ---------- What the AI is told ----------
+// ---------- The repo tools ----------
 
-await test("AI: points to the repo page and the permanent URL; can't make a repo public", async () => {
-  const { sql, ctx } = setup();
-  const p = reposPromptSection(sql, false, "acme");
-  assert.ok(p.includes("https://acme-repos.openpolsia.com/<repo>") && p.includes("git clone https://acme-repos.openpolsia.com/<repo>"));
-  assert.ok(p.includes("open (all files, public)") && p.includes("secret (apps/booking, private)"));
-  assert.ok(/only the founder flips the Public switch/.test(p));
-  assert.ok(/A README\.md in the repo's folder is shown on that page: when you create a repo for an app, add one/.test(p), "README hint");
-  assert.ok(p.includes("Committing to a public repo publishes that content at once") && p.includes("Give customers a repo page link only for a public repo"));
-  assert.ok(p.includes("nothing secret). Point the founder"), "sentences are spaced");
-  assert.ok(!/[a-z)][.!?][A-Z]/.test(p.replace(/https?:\/\/\S+/g, "")), "no sentence runs into the next");
+await test("repo tools: clone links point to the repo page and the permanent URL; no tool makes a repo public", async () => {
+  const { ctx } = setup();
   const tools = repoTools(ctx) as any;
   assert.ok(!Object.keys(tools).some((k) => /public/i.test(k)), "no tool flips the switch");
   const pub = await tools.repoCloneLink.execute({ repo: "open", for: "customer", customer: "Bob", readOnly: true });

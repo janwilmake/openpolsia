@@ -1,10 +1,9 @@
 // Which skill fits a company now (MCP only, step 5: research/mcp-only.md):
 // plain rules on facts OpenPolsia already has, used by whoami (the company
-// DO, llm-operator.ts) and the MCP server instructions (mcp.ts). The skills
+// DO, tools/company.ts) and the MCP server instructions (mcp.ts). The skills
 // themselves are served by mcp-skills.ts.
 //
-// No imports, so the company AI's code (llm-operator.ts) doesn't pull in
-// the skill files.
+// No imports, so the company tools don't pull in the skill files.
 
 export const SKILL_NAMES = ["start-my-business", "weekly-review", "grow", "answer-email", "launch", "setup-routines"] as const;
 export type SkillName = (typeof SKILL_NAMES)[number];

@@ -73,7 +73,7 @@ import { reserveDailyLimit } from "./caps";
 import { liveGrant } from "./mcp-oauth";
 import { open, seal } from "./secrets";
 import { createSecretLink, SECRET_LINK_TTL_MS, SECRET_LINKS_PER_DAY } from "./mcp-secret";
-import type { OperatorContext } from "./llm-operator";
+import type { ToolContext } from "./tools/context";
 
 export const ROUTINE_EVENTS = ["email", "founder_email", "payment", "refund_or_dispute", "signup", "app_error"] as const;
 export type RoutineEvent = (typeof ROUTINE_EVENTS)[number];
@@ -502,7 +502,7 @@ interface TriggerRow {
 
 /** setRoutineTrigger, listRoutineTriggers, deleteRoutineTrigger,
  *  testRoutineTrigger (MCP only). */
-export function routineTriggerTools(ctx: OperatorContext) {
+export function routineTriggerTools(ctx: ToolContext) {
   const deps = (): RoutineDeps | null => (ctx.env?.BETTER_AUTH_SECRET ? { DB: ctx.db, BETTER_AUTH_SECRET: ctx.env.BETTER_AUTH_SECRET } : null);
   const row = (event: RoutineEvent) =>
     ctx.db.prepare(`SELECT * FROM routine_trigger WHERE company_id = ? AND event = ?`).bind(ctx.companyId, event).first<TriggerRow & { token_enc: string }>();

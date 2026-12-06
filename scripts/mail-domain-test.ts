@@ -1177,7 +1177,7 @@ await test("inbound: a customer's email and the founder's start their Claude rou
   assert.equal(ff.summary, "the founder emailed the company (DMARC passed)");
   assert.equal(ff.untrusted, undefined);
   assert.ok(!fires()[1].body.text.includes("Belgium") && !fires()[1].body.text.includes("Launch the offer"));
-  assert.ok(!doCalls.some((c) => c.path === "/inbound/founder-email"), "no company AI turn (company-ai.ts)");
+  assert.ok(!doCalls.some((c) => c.path === "/inbound/founder-email"), "no company AI turn");
   assert.ok(doCalls.some((c) => c.path === "/emails" && c.body.origin === "founder"), "in the inbox");
 
   // Automated (our own address): nothing; without waitUntil the event is awaited

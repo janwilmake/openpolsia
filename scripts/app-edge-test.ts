@@ -11,7 +11,6 @@
 // Run: npm run check:app-edge (scripts/check.mjs bundles this).
 import assert from "node:assert/strict";
 import { AppEdge, EDGE_LIMITS, forwardToApp, type EdgeControl } from "../src/app-edge";
-import { BinaryStrings, bashClientIp, createGuardedFetch, forAppRequest } from "../src/net-guard";
 import { APP_LIMITS, APP_DAILY_REQUESTS, MAIN_APP, type AppTarget, type EdgeReport } from "../src/app-serve";
 import { readAppLogs } from "../src/app-logs";
 import { WRAPPER_MODULE } from "../src/app-runtime";
@@ -308,17 +307,10 @@ await test("the AI and the dashboard get the own domain as the address once it i
     assert.equal(t.c.apps.promote(MAIN_APP, SLUG).liveUrl, "https://mybusiness.example");
     await t.deploy(MAIN_APP, { "index.html": "website 2" });
     assert.equal(t.c.apps.rollback(MAIN_APP, SLUG).liveUrl, "https://mybusiness.example");
-    const prompt = t.c.apps.promptSection(SLUG, true);
-    assert.match(prompt, /live at https:\/\/mybusiness\.example, the company's own domain: always give that address/);
-    assert.match(prompt, /https:\/\/acme\.openpolsia\.app only redirects there/);
-    assert.match(prompt, /site \(preview\) at https:\/\/preview\.mybusiness\.example/);
-    assert.ok(!prompt.includes("shop.mybusiness.example"), "a pending domain isn't given out");
-    assert.match(prompt, /site \(the website\) \([^)]*\)[^\n]*live [^\n]* at https:\/\/mybusiness\.example/);
     // The domain goes (removed, or no longer active): back to openpolsia.app
     rows.length = 0;
     await t.c.apps.ownDomains(true);
     assert.equal(t.c.apps.list(SLUG).find((a) => a.name === MAIN_APP)!.liveUrl, "https://acme.openpolsia.app");
-    assert.match(t.c.apps.promptSection(SLUG, true), /live at https:\/\/acme\.openpolsia\.app \(once the founder connects an own domain/);
     await t.settle();
   } finally {
     t.cleanup();
@@ -471,7 +463,7 @@ await test("an app with a database (class App) goes from the edge to its own Dur
   }
 });
 
-await test("a class App answers a visitor, the AI's curl and both previews (a request by RPC never carries an AbortSignal)", async () => {
+await test("a class App answers a visitor and both previews (a request by RPC never carries an AbortSignal)", async () => {
   const t = setup();
   try {
     await t.deploy("notes", {
@@ -490,27 +482,6 @@ await test("a class App answers a visitor, the AI's curl and both previews (a re
     await say("visitorPreview", t.visit("notes", "/a", { env: "preview", token }));
     await say("visitorViaDO", forwardToApp(new Request("https://notes--acme.openpolsia.com/a"), t.env, t.target("notes")));
     await say("visitorPreviewViaDO", forwardToApp(new Request(`https://notes--preview-${token}--acme.openpolsia.com/a`), t.env, t.target("notes", "preview", { token })));
-    // (b) the AI's curl, as bash-routes.ts sends it to its own app: the
-    // guard's request has a signal (its timeout), forAppRequest keeps it
-    const ip = await bashClientIp("c1");
-    const curl = async (appEnv: "preview" | "production") => {
-      const target = t.target("notes", appEnv, appEnv === "preview" ? { token } : {});
-      const guard = createGuardedFetch({
-        route: async () => ({ kind: "internal", label: "own_app", handle: async (req) => t.c.apps.serveForCompany(target, forAppRequest(req, ip)) }),
-        publicFetch: async () => new Response("no public fetch here", { status: 599 }),
-        resolve: async () => [],
-        reserve: async () => true,
-        dailyLimit: 1000,
-        log: () => {},
-        secrets: [],
-        secretValues: async () => ({}),
-        binary: new BinaryStrings()
-      });
-      const r = await guard.fetch(`https://notes--acme.openpolsia.com/a`);
-      return new Response(r.body, { status: r.status });
-    };
-    await say("bashCurl", curl("production"));
-    await say("bashCurlPreview", curl("preview"));
     for (const [k, v] of Object.entries(seen)) assert.equal(v, "200 notes /a", k + ": " + v);
     await t.settle();
     await t.c.hosts.settle();

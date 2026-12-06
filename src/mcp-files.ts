@@ -24,7 +24,7 @@ import { FILE_QUOTA_BYTES, FilesError, ScopedFiles, download, handleFilesApi, pa
 import { addTrash, newDeleteBudget, spendDeletes } from "./trash";
 import { b64url, fromB64url } from "./encode";
 import { liveGrant } from "./mcp-oauth";
-import type { OperatorContext } from "./llm-operator";
+import type { ToolContext } from "./tools/context";
 import type { Env } from "./types";
 
 export const FILE_LINK_PATH = "/mcp/file/";
@@ -66,7 +66,7 @@ export async function makeFileLink(secret: string, origin: string, data: LinkDat
 }
 
 /** The files API in the company DO, for one MCP call. */
-function filesApi(ctx: OperatorContext, method: string, path: string) {
+function filesApi(ctx: ToolContext, method: string, path: string) {
   const env = ctx.env!;
   const budget = newDeleteBudget(ctx.sql, ctx.deleteBudgetId);
   return handleFilesApi(
@@ -87,7 +87,7 @@ function filesApi(ctx: OperatorContext, method: string, path: string) {
   );
 }
 
-export function mcpFileTools(ctx: OperatorContext) {
+export function mcpFileTools(ctx: ToolContext) {
   const noFiles = { error: "Files aren't available here." };
   return {
     listFiles: tool({

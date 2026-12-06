@@ -35,14 +35,14 @@ import { tool } from "ai";
 import { z } from "zod/v4";
 import { reserveDailyLimit } from "./caps";
 import { b64url, sha256Hex } from "./encode";
-import { chatNote } from "./chat-log";
+import { chatNote } from "./chat-note";
 import { MAX_SECRETS, MAX_SECRET_VALUE, newSecretNameError, saveSecret, secretNameError, secretValueError } from "./secrets";
 import { liveGrant, type Grant } from "./mcp-oauth";
 import { googleSignInRedirect, type Auth } from "./auth";
 import { argsSummary } from "./mcp";
 import { MCP_NOTE_LABEL, noteValue, type McpDeps } from "./mcp-tools";
 import { SECRET_PAGE_HEADERS, secretFormHTML, secretSignInHTML, secretStateHTML } from "./pages/mcp-secret";
-import type { OperatorContext } from "./llm-operator";
+import type { ToolContext } from "./tools/context";
 import type { Env } from "./types";
 import { routineTokenError, saveRoutineTrigger } from "./routine-triggers";
 
@@ -78,7 +78,7 @@ export async function createSecretLink(
 }
 
 /** uploadSecretLink (MCP only): a one-time link to set one secret. */
-export function uploadSecretLinkTool(ctx: OperatorContext) {
+export function uploadSecretLinkTool(ctx: ToolContext) {
   return tool({
     description:
       "Get a one-time URL to add a secret (an API key) for the company, or replace its value; never ask for a value in the chat or put one in a tool call. " +

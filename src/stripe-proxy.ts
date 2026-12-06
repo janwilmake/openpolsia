@@ -1,7 +1,7 @@
 // https://stripe.openpolsia.com/v1/...: Stripe's own API for a company's
 // connected account (stripe-connect.ts), with OpenPolsia-issued keys. For
-// the AI's curl (answered in-process, bash-routes.ts) and for apps (their
-// fetch, answered in-process by AppGateway, apps.ts), each only with its own
+// the stripeRequest tool (stripe-tools.ts, the AI's keys, via "ai") and for
+// apps (their fetch, answered in-process by AppGateway, apps.ts), each only with its own
 // company's keys. From the internet every call is refused before any key is
 // looked at: the only callers are in-process, so public access would only
 // serve someone holding a leaked key.

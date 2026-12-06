@@ -15,9 +15,9 @@
 // Who reaches what:
 // - a worker app: env.FILES (AppFiles in app-files.ts), its own
 //   <app>/<env>/ folder only, through ScopedFiles below
-// - the AI's bash: https://openpolsia.com/api/files/<path> and
-//   .../api/files/apps/<app>/<env>/<path> (handleFilesApi, answered
-//   in-process by bash-routes.ts for its company; 401 from the internet)
+// - an agent over MCP: listFiles, fileLink and deleteFile (mcp-files.ts)
+//   call handleFilesApi in the company DO (/api/files/<path> and
+//   /api/files/apps/<app>/<env>/<path>; 401 from the internet)
 // - the founder: /api/company/:id/files/... on the dashboard
 //   (handleOwnerFilesRoute: signed in, owner, same-origin writes)
 // Nothing is public: an app serves a file itself if it wants to.
@@ -631,8 +631,8 @@ export function download(f: FileInfo & { body?: ReadableStream }, opts: { attach
 }
 
 /**
- * The files API for the AI's bash (curl), answered in-process for its
- * company (bash-routes.ts):
+ * The files API, answered in-process for one company (mcp-files.ts calls
+ * it in the company DO; the company AI's bash called it with curl):
  *   GET    /api/files/<path>            download
  *   GET    /api/files/<folder>/         the folder as JSON (?all=1: every file below it)
  *   PUT    /api/files/<path>            upload (the body, or a multipart file)

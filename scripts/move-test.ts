@@ -666,7 +666,7 @@ await test("the MCP instructions and sendMessage don't point the founder at the 
   const mcpSrc = readFileSync(join(ROOT, "src/mcp.ts"), "utf8");
   assert.ok(!/shows as a line in the company|company chat, so the founder/.test(mcpSrc));
   assert.match(mcpSrc, /recorded in OpenPolsia's call log, which the founder doesn't read: tell the founder yourself what you changed/);
-  const op = readFileSync(join(ROOT, "src/llm-operator.ts"), "utf8");
+  const op = readFileSync(join(ROOT, "src/tools/company.ts"), "utf8");
   assert.match(op, /description: "Keep a note in the company's internal log \(for OpenPolsia support; the founder doesn't see it\)/);
 });
 

@@ -1,7 +1,7 @@
 import { routineEvent, oneLine, type RoutineEvent, type RoutineEventInfo } from "./routine-triggers";
 import { DurableObject } from "cloudflare:workers";
 import type { Env } from "./types";
-import { companyTrash } from "./llm-operator";
+import { companyTrash } from "./tools/context";
 import { TRASH_SQL, listTrash, type CompanyTrash } from "./trash";
 
 import {
@@ -42,7 +42,7 @@ import {
   type RepoCtx
 } from "./repos";
 import { SECRET_TABLE_SQL, listSecrets, saveSecret, deleteSecret, closeSecretRequests } from "./secrets";
-import { NET_LOG_TABLE_SQL, DOC_REV_SQL, recentNetLog } from "./bash-routes";
+import { NET_LOG_TABLE_SQL, DOC_REV_SQL, recentNetLog } from "./doc-store";
 import { filesSummary, cleanupFiles, cleanupPrefix } from "./files";
 import { stripeCardActions, askApproval } from "./stripe-tools";
 import { mcpContext, mcpNote, mcpRunTool, mcpToolList, type McpCaller, type McpCallAnswer, type McpDeps, type McpToolDef } from "./mcp-tools";
@@ -494,12 +494,13 @@ export class CompanyDO extends DurableObject<Env> {
     sql.exec(REPO_PROXY_TOKEN_TABLE_SQL);
     sql.exec(MAIL_QUOTA_TABLE_SQL);
     this.ensureAnalyticsReady();
-    // Company secrets (secrets.ts) and the bash request log (bash-routes.ts)
+    // Company secrets (secrets.ts) and the company AI's old bash request
+    // log (doc-store.ts; kept, nothing writes it now)
     sql.exec(SECRET_TABLE_SQL);
     sql.exec(NET_LOG_TABLE_SQL);
-    // Document revisions (triggers), so bash notices changes made elsewhere
+    // Document revisions (triggers; doc-store.ts)
     sql.exec(DOC_REV_SQL);
-    // What the AI deleted, kept for 7 days (trash.ts)
+    // What an agent deleted, kept for 7 days (trash.ts)
     sql.exec(TRASH_SQL);
     // (Dropped on 30 Nov 2026: the tables site_day, site_visitor, site_ref,
     // site_migration, lead and signup_ip; the columns task.assigned_to and
@@ -521,7 +522,7 @@ export class CompanyDO extends DurableObject<Env> {
       ["email", "needs_reply", "INTEGER NOT NULL DEFAULT 0"],
       ["email", "origin", "TEXT"],
       ["chat_message", "source", "TEXT"],
-      // The run a row belongs to (a chat turn, a task run: chat-log.ts)
+      // The run a row belongs to (a chat turn, a task run of the old AI)
       ["chat_message", "run_id", "TEXT"],
       // 'support': made from the admin API (shown as "via OpenPolsia
       // support"); scope: its tool scope (admin_read), NULL for all tools

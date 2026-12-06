@@ -86,5 +86,3 @@ export function adminEmails(env: Pick<Env, "ADMIN_EMAILS">): string[] {
 /** A JSON answer that is never cached. */
 export const noStoreJson = (data: unknown, status = 200) => Response.json(data, { status, headers: { "Cache-Control": "no-store" } });
 
-/** Task credits of a user without a user_billing row (the column's default). */
-export const TASK_CREDITS = 50;

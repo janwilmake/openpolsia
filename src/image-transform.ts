@@ -3,9 +3,8 @@
 // query parameters; answers the new image. Runs on the Cloudflare Images
 // binding (IMAGES), so founders don't connect anything.
 //
-// Who may call it: the AI's bash (curl, answered in-process by bash-routes.ts)
-// and the company's apps (AppGateway in apps.ts), each attributed to its
-// company. From the public internet the worker answers 401.
+// Who may call it: the company's apps (AppGateway in apps.ts), each
+// attributed to its company. From the public internet the worker answers 401.
 //
 // Limits: input at most 20 MB, per company per day 20 (free) / 300 (paid)
 // transforms (D1 daily_cap), each recorded as usage (metrics.ts).

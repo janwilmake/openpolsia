@@ -6,7 +6,6 @@
     "dev": "wrangler dev",
     "check:dashboard": "node scripts/check-dashboard.mjs",
     "check:analytics": "node scripts/check.mjs analytics",
-    "check:bash": "node scripts/check.mjs bash",
     "check:domains": "node scripts/check.mjs domains",
     "check:repos": "node scripts/check.mjs repos",
     "check:files": "node scripts/check.mjs files",

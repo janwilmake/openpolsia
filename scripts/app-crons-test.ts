@@ -723,9 +723,6 @@ await test("runAppCron and listApps: preview to test, production by hand, unknow
     c.write("apps/calc/index.html", "<h1>calc</h1>");
     await c.apps.deploy({ name: "calc" }, "acme");
     assert.match(String((await c.tools.runAppCron.execute({ app: "calc", name: "x", env: "preview" }, {} as any)).error), /static app/);
-    // The AI's guide says how
-    const prompt = c.apps.promptSection("acme", true);
-    assert.match(prompt, /Scheduled jobs .*"crons": \[\{"name": "newsletter", "schedule": "0 9 \* \* 1"\}\].*async scheduled\(event, env, ctx\).*runAppCron env "preview"/s);
   } finally {
     c.cleanup();
   }

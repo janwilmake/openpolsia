@@ -6,12 +6,12 @@
 // - quota (D1 file_object rows: concurrent deletes and puts, rollback,
 //   reconcile against R2) and daily caps (D1 daily_cap), streams with a size
 // - env.FILES in the Worker Loader env of a worker app (apps.ts, fake loader)
-// - the AI's files API through the real bash, guard and route (bash-routes):
-//   upload, download (binary exact), list, copy, delete, untrusted answers
+// - the files API in the company DO (handleFilesApi, as mcp-files.ts calls
+//   it): upload, download (binary exact), list, copy, delete into the trash
 // - the founder's routes: sign-in, owner only, same-origin writes, upload
 //   streamed with Content-Length, download as an attachment
 // - cleanup of a deleted app (both envs) and company, resumable
-// - the dashboard summary and what the AI is told
+// - the dashboard summary
 // Everything runs against fakes: an in-memory R2 and Node's SQLite for D1
 // and the Durable Object. Not run in workerd: R2 itself, FixedLengthStream,
 // and RPC between an app and AppFiles are not exercised here.
@@ -41,11 +41,10 @@ import {
   FILES_API_PATH
 } from "../src/files";
 import { AppFiles, appFilesFor } from "../src/app-files";
-import { CompanyApps, ensureAppTables, fileWorkGuide } from "../src/apps";
+import { CompanyApps, ensureAppTables } from "../src/apps";
 import { CARD_TABLE_SQL } from "../src/cards";
-import { createCompanyBash, DOC_REV_SQL, NET_LOG_TABLE_SQL, documentSource } from "../src/bash-routes";
 import { SECRET_TABLE_SQL, saveSecret } from "../src/secrets";
-import { TRASH_SQL } from "../src/trash";
+import { TRASH_SQL, addTrash } from "../src/trash";
 
 let failures = 0;
 function ok(cond: unknown, msg: string, detail?: unknown) {
@@ -385,93 +384,85 @@ console.log("env.FILES of worker apps");
   await bare.serve("shop", "preview", new Request("https://shop--preview-x--acme.openpolsia.app/p2"));
   const bareCode = codes.length === 1 ? await codes[0].code : null;
   ok(bareCode && !("FILES" in bareCode.env), "without the FILES binding an app gets no env.FILES", bareCode?.env);
-  const prompt = apps.promptSection("acme", true);
-  ok(prompt.includes("env.FILES.get(\"videos/intro.mp4\")") && prompt.includes("new Response(f.body") && prompt.includes("Nothing is public"), "the app guide shows serving a file with env.FILES.get");
-  const freeApps = new CompanyApps({ sql, state: state as any, env: { LOADER: loader, FILES: r2, DB: db } as any, companyId: async () => "c1", isPaid: async () => false });
-  ok(!freeApps.promptSection("acme", false).includes("env.FILES"), "the free plan's app guide doesn't offer env.FILES (worker apps are paid)");
 }
 
-// ---------- The AI's files API (real bash, guard and route) ----------
-console.log("files API from bash");
+// ---------- The files API in the company DO (mcp-files.ts) ----------
+console.log("files API");
 {
   const sql = doSql();
-  sql.exec("CREATE TABLE document (id TEXT PRIMARY KEY, title TEXT NOT NULL, content TEXT NOT NULL, created_at TEXT NOT NULL)");
-  sql.exec(DOC_REV_SQL);
   sql.exec(SECRET_TABLE_SQL);
-  sql.exec(NET_LOG_TABLE_SQL);
   sql.exec(TRASH_SQL);
   let changed = 0;
-  const appsFake = { hasApp: (n: string) => n === "shop" || n === "tool-pdf", serveForCompany: async () => new Response("app") } as any;
-  const { sandbox } = createCompanyBash({ sql, env, companyId: "c1", tier: "paid", apps: appsFake, onFilesChanged: () => changed++ });
-  const run = (c: string) => sandbox.exec(c);
   const API = "https://openpolsia.com" + FILES_API_PATH;
+  const caller = (companyId: string, tier: "paid" | "free") => ({
+    companyId,
+    tier,
+    hasApp: (n: string) => n === "shop" || n === "tool-pdf",
+    onChange: () => void changed++,
+    trash: (f: any) => addTrash(sql, { id: f.id, kind: "file", name: f.path, data: { scope: f.scope, path: f.path, key: f.key, size: f.size, contentType: f.contentType } })
+  });
+  const call = async (method: string, path: string, body?: BodyInit, headers: Record<string, string> = {}, who = caller("c1", "paid")) => {
+    const len = body === undefined ? undefined : typeof body === "string" ? new TextEncoder().encode(body).byteLength : (body as Uint8Array).byteLength;
+    const res = await handleFilesApi(env, who, new Request(API + path, { method, body, headers: { ...(len !== undefined ? { "content-length": String(len) } : {}), ...headers } }));
+    const bytes = new Uint8Array(await res.arrayBuffer());
+    const text = new TextDecoder().decode(bytes);
+    let json: any = null;
+    try {
+      json = JSON.parse(text);
+    } catch {}
+    return { status: res.status, bytes, text, json };
+  };
 
-  let r = await run(`printf 'hello files' > /tmp/a.txt && curl -sS -T /tmp/a.txt ${API}/notes/a.txt`);
-  let j = JSON.parse(r.stdout || "{}");
-  ok(j.saved?.path === "notes/a.txt" && j.saved.size === 11 && r2.text("c1/files/notes/a.txt") === "hello files" && /dashboard/.test(j.note), "curl -T uploads a company file (and says the founder sees it on the dashboard)", r);
-  ok(changed === 1, "a company file upload refreshes the dashboard");
-  ok(r.responses > 0, "the answer counts as a response from outside (bash output gets wrapped as untrusted)");
-  r = await run(`printf '${b64(PNG)}' | base64 -d > /tmp/x.bin && curl -sS -T /tmp/x.bin ${API}/bin/x.bin`);
-  ok(b64(r2.objects.get("c1/files/bin/x.bin")?.bytes || new Uint8Array()) === b64(PNG), "a binary upload is stored byte for byte", r.stderr);
-  r = await run(`curl -sS -o /tmp/y.bin ${API}/bin/x.bin && base64 /tmp/y.bin`);
-  ok(r.stdout.replace(/\s/g, "") === b64(PNG), "a binary download (curl -o) is byte for byte", r);
-  r = await run(`curl -sS ${API}/notes/a.txt`);
-  ok(r.stdout === "hello files" && r.responses > 0, "a text download", r);
-  r = await run(`curl -sS ${API}/`);
-  j = JSON.parse(r.stdout || "{}");
-  ok(JSON.stringify(j.folders) === JSON.stringify(["bin/", "notes/", "reports/"]) && j.files.length === 0, "GET on / lists the top folder (subfolders)", j);
-  r = await run(`curl -sS '${API}/?all=1'`);
-  j = JSON.parse(r.stdout || "{}");
-  ok(j.files.map((f: any) => f.path).join() === "bin/x.bin,notes/a.txt,reports/q3.pdf" && j.files[0].size === PNG.byteLength, "?all=1 lists every file below", j);
-  r = await run(`curl -sS ${API}/notes/`);
-  ok(JSON.parse(r.stdout).files.map((f: any) => f.path).join() === "notes/a.txt", "a folder ending in / lists it");
+  let r = await call("PUT", "/notes/a.txt", "hello files");
+  ok(r.json?.saved?.path === "notes/a.txt" && r.json.saved.size === 11 && r2.text("c1/files/notes/a.txt") === "hello files", "PUT uploads a company file", r.text);
+  ok(changed === 1, "a company file upload tells the company");
+  r = await call("PUT", "/bin/x.bin", PNG);
+  ok(b64(r2.objects.get("c1/files/bin/x.bin")?.bytes || new Uint8Array()) === b64(PNG), "a binary upload is stored byte for byte", r.text);
+  r = await call("GET", "/bin/x.bin");
+  ok(b64(r.bytes) === b64(PNG), "a binary download is byte for byte");
+  r = await call("GET", "/notes/a.txt");
+  ok(r.text === "hello files", "a text download", r.text);
+  r = await call("GET", "/");
+  ok(JSON.stringify(r.json?.folders) === JSON.stringify(["bin/", "notes/", "reports/"]) && r.json.files.length === 0, "GET on / lists the top folder (subfolders)", r.json);
+  r = await call("GET", "/?all=1");
+  ok(r.json?.files.map((f: any) => f.path).join() === "bin/x.bin,notes/a.txt,reports/q3.pdf" && r.json.files[0].size === PNG.byteLength, "?all=1 lists every file below", r.json);
+  r = await call("GET", "/notes/");
+  ok(r.json?.files.map((f: any) => f.path).join() === "notes/a.txt", "a folder ending in / lists it");
   const changedBefore = changed;
-  r = await run(`curl -sS -T /tmp/a.txt ${API}/apps/shop/preview/in/a.txt`);
-  ok(r2.text("c1/apps/shop/preview/in/a.txt") === "hello files" && changed === changedBefore, "an app's files are reachable (no dashboard refresh for those)", r);
-  r = await run(`curl -sS -T /tmp/a.txt ${API}/apps/nope/preview/a.txt`);
-  ok(/No app named/.test(r.stdout) && ![...r2.objects.keys()].some((k) => k.includes("/apps/nope/")), "an app that doesn't exist has no files", r);
+  r = await call("PUT", "/apps/shop/preview/in/a.txt", "hello files");
+  ok(r2.text("c1/apps/shop/preview/in/a.txt") === "hello files" && changed === changedBefore, "an app's files are reachable (no company change for those)", r.text);
+  r = await call("PUT", "/apps/nope/preview/a.txt", "hello files");
+  ok(/No app named/.test(r.text) && ![...r2.objects.keys()].some((k) => k.includes("/apps/nope/")), "an app that doesn't exist has no files", r.text);
   for (const bad of ["apps/shop/staging/a.txt", "a/%2e%2e/b", "a%2Fb", "apps/shop/"]) {
-    r = await run(`curl -sS '${API}/${bad}'`);
-    ok(/"error"/.test(r.stdout), `refused: ${bad}`, r.stdout);
+    r = await call("GET", "/" + bad);
+    ok(/"error"/.test(r.text), `refused: ${bad}`, r.text);
   }
-  r = await run(`curl -sS ${API}/../admin`);
-  ok(/Blocked by OpenPolsia/.test(r.stderr + r.stdout), "a /.. URL leaves the files API and is blocked", r);
   // Copy on the server: from an app's preview folder to company files
   await scoped({ kind: "app", app: "tool-pdf", env: "preview" }).put("out/report.pdf", "%PDF report");
-  r = await run(`curl -sS -X PUT -H 'X-Copy-From: apps/tool-pdf/preview/out/report.pdf' ${API}/reports/report.pdf`);
-  ok(r2.text("c1/files/reports/report.pdf") === "%PDF report" && r2.objects.get("c1/files/reports/report.pdf")?.contentType === "application/pdf", "X-Copy-From copies an app's file into company files", r);
-  r = await run(`curl -sS -X PUT -H 'X-Copy-From: ../c2/files/a.bin' ${API}/stolen.bin`);
-  ok(/"error"/.test(r.stdout) && !r2.objects.has("c1/files/stolen.bin"), "X-Copy-From can't leave the company", r.stdout);
-  r = await run(`curl -sS -X PUT -H 'X-Copy-From: apps/nope/preview/x' ${API}/x.bin`);
-  ok(/No app named/.test(r.stdout), "X-Copy-From from an app that doesn't exist is refused", r.stdout);
-  // Multipart (-F)
-  r = await run(`curl -sS -F 'file=@/tmp/x.bin' ${API}/bin/form.bin`);
-  ok(b64(r2.objects.get("c1/files/bin/form.bin")?.bytes || new Uint8Array()) === b64(PNG), "curl -F file=@ uploads the file itself", r);
-  // A downloaded file saved under /docs is marked as from outside
-  r = await run(`curl -sS -o /docs/notes/copy.txt ${API}/notes/a.txt`);
-  ok(r.saved.length === 1 && documentSource(sql, r.saved[0].id) === "openpolsia.com", "a file downloaded into /docs is recorded as downloaded (read back wrapped)", r);
+  r = await call("PUT", "/reports/report.pdf", undefined, { "x-copy-from": "apps/tool-pdf/preview/out/report.pdf" });
+  ok(r2.text("c1/files/reports/report.pdf") === "%PDF report" && r2.objects.get("c1/files/reports/report.pdf")?.contentType === "application/pdf", "X-Copy-From copies an app's file into company files", r.text);
+  r = await call("PUT", "/stolen.bin", undefined, { "x-copy-from": "../c2/files/a.bin" });
+  ok(/"error"/.test(r.text) && !r2.objects.has("c1/files/stolen.bin"), "X-Copy-From can't leave the company", r.text);
+  r = await call("PUT", "/x.bin", undefined, { "x-copy-from": "apps/nope/preview/x" });
+  ok(/No app named/.test(r.text), "X-Copy-From from an app that doesn't exist is refused", r.text);
   // Delete
-  r = await run(`curl -sS -X DELETE ${API}/notes/a.txt`);
-  j = JSON.parse(r.stdout || "{}");
-  const trashId = j.trashed?.[0]?.id;
+  r = await call("DELETE", "/notes/a.txt");
+  const trashId = r.json?.trashed?.[0]?.id;
   ok(
-    j.deleted === "notes/a.txt" && trashId && r2.text(`c1/trash/${trashId}`) === "hello files" && !r2.objects.has("c1/files/notes/a.txt") && [...sql.exec("SELECT 1 FROM trash WHERE id = ?", trashId)].length === 1,
+    r.json?.deleted === "notes/a.txt" && trashId && r2.text(`c1/trash/${trashId}`) === "hello files" && !r2.objects.has("c1/files/notes/a.txt") && [...sql.exec("SELECT 1 FROM trash WHERE id = ?", trashId)].length === 1,
     "DELETE moves it to the trash (its id in the answer; trash.ts tests restore and purge)",
-    r.stdout
+    r.text
   );
-  r = await run(`curl -sS ${API}/notes/a.txt`);
-  ok(/No file notes\/a.txt/.test(r.stdout), "a GET then says it's gone", r.stdout);
-  r = await run(`curl -sS -X DELETE ${API}/notes/`);
-  ok(/one by one/.test(r.stdout), "a folder can't be deleted at once");
-  const log = sql.exec("SELECT host, path, kind, status FROM bash_net_log ORDER BY id") as any[];
-  ok(log.length > 5 && log.every((e) => e.kind === "files" || e.kind === "blocked") && log.some((e) => e.path === "/api/files/bin/x.bin"), "every files API request is logged with kind files", log.slice(0, 3));
-  ok(capRow("bash_fetch:c1") > 0 && capRow("files_write:c1") > 0, "it counts against the bash and the files caps");
-  // Another company's bash sees only its own files
-  const other = createCompanyBash({ sql: (() => { const s = doSql(); s.exec("CREATE TABLE document (id TEXT PRIMARY KEY, title TEXT NOT NULL, content TEXT NOT NULL, created_at TEXT NOT NULL)"); s.exec(DOC_REV_SQL); s.exec(SECRET_TABLE_SQL); s.exec(NET_LOG_TABLE_SQL); return s; })(), env, companyId: "c2", tier: "free" });
-  r = await other.sandbox.exec(`curl -sS '${API}/?all=1'`);
-  ok(JSON.parse(r.stdout).files.map((f: any) => f.path).join() === "a.bin", "another company's bash lists only its own files", r.stdout);
-  r = await other.sandbox.exec(`curl -sS ${API}/reports/report.pdf`);
-  ok(/No file/.test(r.stdout), "and can't read c1's");
+  r = await call("GET", "/notes/a.txt");
+  ok(/No file notes\/a.txt/.test(r.text), "a GET then says it's gone", r.text);
+  r = await call("DELETE", "/notes/");
+  ok(/one by one/.test(r.text), "a folder can't be deleted at once");
+  ok(capRow("files_write:c1") > 0, "it counts against the files caps");
+  // Another company sees only its own files
+  r = await call("GET", "/?all=1", undefined, {}, caller("c2", "free"));
+  ok(r.json?.files.map((f: any) => f.path).join() === "a.bin", "another company lists only its own files", r.text);
+  r = await call("GET", "/reports/report.pdf", undefined, {}, caller("c2", "free"));
+  ok(/No file/.test(r.text), "and can't read c1's");
   ok((await publicFilesResponse()).status === 401, "from the internet the files API answers 401");
   const direct = await handleFilesApi({ DB: db } as any, { companyId: "c1", tier: "paid" }, new Request(API + "/x"));
   ok(direct.status === 503, "without the FILES binding: 503");
@@ -633,15 +624,6 @@ console.log("cleanup");
     ok(refused, `deleteFilesUnder refuses prefix ${JSON.stringify(bad)}`);
   }
   ok(r2.objects.has("c2/files/a.bin"), "(c2 untouched)");
-}
-
-// ---------- What the AI is told ----------
-console.log("AI guidance");
-{
-  const paid = fileWorkGuide(true, "acme");
-  const free = fileWorkGuide(false, "acme");
-  ok(paid.includes("company files") && paid.includes(FILES_API_PATH) && paid.includes("X-Copy-From") && paid.includes("env.FILES.put") && !paid.includes("give them that link"), "paid: a tool app's output goes to company files, not a preview link", paid);
-  ok(free.includes("company files") && free.includes(FILES_API_PATH) && !free.includes("env.FILES"), "free: files for the founder go to company files", free);
 }
 
 console.log(failures ? `\n${failures} FAILED` : "\nall passed");

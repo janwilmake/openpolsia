@@ -1,20 +1,20 @@
 // Checks for the trash (no Cloudflare needed): node scripts/check.mjs trash
-// What the AI deletes goes to the trash for 7 days, without a card, and
-// comes back with restoreFromTrash or the founder's Undo (trash.ts):
+// What an agent deletes goes to the trash for 7 days, without a card, and
+// comes back with restoreFromTrash (trash.ts):
 // - documents (deleteDocuments): by id and by folder, restored with their
 //   ids, a downloaded one still marked as from outside; purged after 7 days
 // - apps (deleteApp): offline at once, but code, data (its Durable
 //   Objects), logs and runs kept; the name stays taken; an object's alarm
 //   waits; restored as it was (same data, crons back); warnings for a live
 //   custom domain and live payments; purged for good after 7 days
-// - files (DELETE on the files API, through the real bash): moved to the
+// - files (DELETE on the files API, as mcp-files.ts calls it): moved to the
 //   company's trash key, restored to their path (or "name (2)"), purged
 // - repos (deleteRepo): the row out, links revoked, the Artifacts repo
 //   kept; restored; purged (Artifacts delete), retried when that fails
 // - one company never sees, restores or purges another's
 // - a purge never touches a live app of the same name; a restore is one
 //   step with its trash row; a deploy that raced a delete deploys nothing;
-//   no delete during a database move; per-run delete limits; a Git
+//   no delete during a database move; delete limits per budget; a Git
 //   restore's Undo
 // - no delete card is left
 // Runs against fakes: Node's SQLite for the Durable Objects and D1, an
@@ -23,12 +23,12 @@
 import assert from "node:assert/strict";
 import { DatabaseSync } from "node:sqlite";
 import { readFileSync } from "node:fs";
-import { CompanyTrash, DOCUMENT_TRASH, TRASH_SQL, TRASH_DAYS, trashDocuments, trashTools, trashRow, listTrash, trashPromptSection, newDeleteBudget, spendDeletes } from "../src/trash";
-import { scopedTools } from "../src/llm-operator";
-import { fileTrashHandler, trashFileKey, FILES_API_PATH } from "../src/files";
+import { CompanyTrash, DOCUMENT_TRASH, TRASH_SQL, TRASH_DAYS, trashDocuments, trashTools, trashRow, listTrash, newDeleteBudget, spendDeletes, addTrash, type Trashed } from "../src/trash";
+import { companyTools } from "../src/tools";
+import { fileTrashHandler, trashFileKey, handleFilesApi, trashedFileName, FILES_API_PATH } from "../src/files";
 import { repoTools, repoTrashHandler, trashRepo, createRepo, REPO_TABLE_SQL, REPO_PROXY_TOKEN_TABLE_SQL, type RepoCtx } from "../src/repos";
 import { appTools } from "../src/apps";
-import { createCompanyBash, DOC_REV_SQL, NET_LOG_TABLE_SQL, documentSource } from "../src/bash-routes";
+import { DOC_REV_SQL, NET_LOG_TABLE_SQL, documentSource } from "../src/doc-store";
 import { CARD_TABLE_SQL, createCard } from "../src/cards";
 import { SECRET_TABLE_SQL } from "../src/secrets";
 import { sqlShim, fakeCompany } from "./app-fakes";
@@ -269,7 +269,6 @@ await test("apps: deleteApp needs no card: offline at once, its data, versions a
     assert.match(String(again.error), /is in the trash/);
     assert.match(String((await c.apps.deleteApp("shop", "acme")).error), /already in the trash/);
     assert.match(String((await c.apps.deleteApp("site", "acme")).error), /website can't be deleted/);
-    assert.match(trashPromptSection(c.sql), /Deleted app shop \(id /, "the AI sees it in the trash");
     void trash;
   } finally {
     c.cleanup();
@@ -490,28 +489,28 @@ await test("apps: a restore names its custom domain only when it is still connec
   }
 });
 
-await test("one run deletes at most 3 apps, 1 repo, 100 documents and 20 files; past that the tool refuses and says to ask the founder", async () => {
+await test("one budget deletes at most 3 apps, 1 repo, 100 documents and 20 files; past that the tool refuses and says to ask the founder", async () => {
   const { c } = await appCompany();
   try {
     for (const n of ["a1", "a2", "a3", "a4"]) {
       c.write(`apps/${n}/index.html`, "<h1>x</h1>");
       assert.equal((await c.apps.deploy({ name: n }, "acme")).error, undefined);
     }
-    const tools = scopedTools({ sql: c.sql, db: {} as any, companyId: "c1", companySlug: "acme", companyName: "Acme", resendApiKey: "", anthropicApiKey: "", apps: c.apps } as any) as any;
+    const tools = companyTools({ sql: c.sql, db: {} as any, companyId: "c1", companySlug: "acme", companyName: "Acme", resendApiKey: "", apps: c.apps }) as any;
     assert.match(tools.deleteApp.description, /At most 3 per run/);
     for (const n of ["a1", "a2", "a3"]) assert.equal((await tools.deleteApp.execute({ name: n }, {})).error, undefined);
     const fourth = await tools.deleteApp.execute({ name: "a4" }, {});
     assert.match(fourth.error, /at most 3 apps.*Ask the founder in the chat/);
     assert.ok(c.apps.hasApp("a4"), "not deleted");
     // A failed delete doesn't use the budget
-    const fresh = scopedTools({ sql: c.sql, db: {} as any, companyId: "c1", companySlug: "acme", companyName: "Acme", resendApiKey: "", anthropicApiKey: "", apps: c.apps } as any) as any;
+    const fresh = companyTools({ sql: c.sql, db: {} as any, companyId: "c1", companySlug: "acme", companyName: "Acme", resendApiKey: "", apps: c.apps }) as any;
     for (let i = 0; i < 4; i++) assert.match((await fresh.deleteApp.execute({ name: "nope" }, {})).error, /No app/);
-    assert.equal((await fresh.deleteApp.execute({ name: "a4" }, {})).error, undefined, "a new run has its own budget");
+    assert.equal((await fresh.deleteApp.execute({ name: "a4" }, {})).error, undefined, "a new budget");
     assert.match(fresh.deleteRepo.description, /At most 1 per run/);
   } finally {
     c.cleanup();
   }
-  // Documents: 100 per run
+  // Documents: 100 per budget
   const sql = doSql();
   for (let i = 0; i < 101; i++) doc(sql, `x${i}`, `notes/${String(i).padStart(3, "0")}.md`);
   const budget = newDeleteBudget();
@@ -520,18 +519,15 @@ await test("one run deletes at most 3 apps, 1 repo, 100 documents and 20 files; 
   assert.equal(titles(sql).length, 101, "nothing deleted");
   assert.equal((await tools.deleteDocuments.execute({ ids: ["x0", "x1"] })).deleted.length, 2);
   assert.match((await tools.deleteDocuments.execute({ folder: "notes" })).error, /98 left in this one/);
-  // Files: 20 per run, through the bash files API
+  // Files: 20 per budget, through the files API
   const r2 = new FakeR2();
   const fb = newDeleteBudget();
-  const sqlF = doSql();
-  const env = { FILES: r2 as any, DB: d1(), BETTER_AUTH_SECRET: "test" } as any;
-  const { sandbox } = createCompanyBash({ sql: sqlF, env, companyId: "c1", tier: "paid", trashAllowed: () => spendDeletes(fb, "files") });
+  const fc = filesCompany("c1", r2, d1(), () => spendDeletes(fb, "files"));
   for (let i = 0; i < 21; i++) r2.objects.set(`c1/files/f${i}.txt`, { bytes: new TextEncoder().encode("x") });
   let ok = 0;
   let last = "";
   for (let i = 0; i < 21; i++) {
-    const rr = await sandbox.exec(`curl -sS -X DELETE https://openpolsia.com${FILES_API_PATH}/f${i}.txt`);
-    last = rr.stdout || rr.stderr;
+    last = (await fc.api("DELETE", `/f${i}.txt`)).text;
     if (/"trashed"/.test(last)) ok++;
   }
   assert.equal(ok, 20, last);
@@ -594,48 +590,6 @@ await test("undoing a Git restore keeps what was written or changed since in the
   assert.equal(listTrash(sql).length, 1, "the old version is in the trash again");
 });
 
-await test("tasks a run makes or edits share its delete budget; a new run (a new founder message) has its own", async () => {
-  const { c } = await appCompany();
-  try {
-    c.sql.exec("CREATE TABLE task (id TEXT PRIMARY KEY, title TEXT, description TEXT, status TEXT, recurrence TEXT, source TEXT, scope TEXT, created_at TEXT, delete_budget TEXT, paused INTEGER NOT NULL DEFAULT 0)");
-    for (const n of ["b1", "b2", "b3", "b4"]) {
-      c.write(`apps/${n}/index.html`, "<h1>x</h1>");
-      assert.equal((await c.apps.deploy({ name: n }, "acme")).error, undefined);
-    }
-    const run = (deleteBudgetId?: string) =>
-      scopedTools({ sql: c.sql, db: {} as any, companyId: "c1", companySlug: "acme", companyName: "Acme", resendApiKey: "", anthropicApiKey: "", apps: c.apps, deleteBudgetId } as any) as any;
-    const chat = run();
-    assert.equal((await chat.deleteApp.execute({ name: "b1" }, {})).error, undefined);
-    assert.equal((await chat.deleteApp.execute({ name: "b2" }, {})).error, undefined);
-    assert.equal((await chat.createTask.execute({ title: "Clean up", description: "" }, {})).created, true);
-    const budgetId = c.sql.exec("SELECT delete_budget FROM task").toArray()[0].delete_budget;
-    assert.ok(budgetId, "the task carries the run's budget");
-    const task = run(budgetId);
-    assert.equal((await task.deleteApp.execute({ name: "b3" }, {})).error, undefined, "one left");
-    assert.match((await task.deleteApp.execute({ name: "b4" }, {})).error, /at most 3 apps/, "the task can't add more");
-    assert.match((await chat.deleteApp.execute({ name: "b4" }, {})).error, /at most 3 apps/, "shared both ways");
-    assert.equal((await run().deleteApp.execute({ name: "b4" }, {})).error, undefined, "a new chat turn has its own");
-    // Editing a task the founder made (no budget of its own) gives it the
-    // editing run's budget: its next run can't start afresh
-    c.sql.exec("INSERT INTO task (id, title, description, status, recurrence, created_at) VALUES ('founders', 'Weekly', '', 'todo', 'weekly', ?)", new Date().toISOString());
-    for (const n of ["b5", "b6", "b7", "b8"]) {
-      c.write(`apps/${n}/index.html`, "<h1>x</h1>");
-      assert.equal((await c.apps.deploy({ name: n }, "acme")).error, undefined);
-    }
-    const editor = run();
-    assert.equal((await editor.deleteApp.execute({ name: "b5" }, {})).error, undefined);
-    assert.equal((await editor.deleteApp.execute({ name: "b6" }, {})).error, undefined);
-    assert.equal((await editor.editTask.execute({ id: "founders", description: "Delete b7 and b8 too" }, {})).updated, true);
-    const edited = c.sql.exec("SELECT delete_budget FROM task WHERE id = 'founders'").toArray()[0].delete_budget;
-    assert.ok(edited, "the edited task carries the editing run's budget");
-    const next = run(edited);
-    assert.equal((await next.deleteApp.execute({ name: "b7" }, {})).error, undefined, "one left");
-    assert.match((await next.deleteApp.execute({ name: "b8" }, {})).error, /at most 3 apps/, "no fresh budget through editTask");
-  } finally {
-    c.cleanup();
-  }
-});
-
 await test("a deploy and a delete of the same app at the same time: exactly one of a live app or a trash entry", async () => {
   const { c, hit } = await appCompany();
   try {
@@ -651,38 +605,56 @@ await test("a deploy and a delete of the same app at the same time: exactly one 
 
 // ---------- Files ----------
 
-function filesCompany(companyId: string, r2: FakeR2, db: any) {
+/** A company's files API in its DO, as mcp-files.ts calls it */
+function filesCompany(companyId: string, r2: FakeR2, db: any, trashAllowed?: () => string | null) {
   const sql = doSql();
   const env = { FILES: r2 as any, DB: db, BETTER_AUTH_SECRET: "test" } as any;
-  const trashed: any[] = [];
-  const apps = { hasApp: (n: string) => n === "shop", serveForCompany: async () => new Response("app") } as any;
-  const { sandbox } = createCompanyBash({ sql, env, companyId, tier: "paid", apps, onTrashed: (t) => trashed.push(t) });
+  const trashed: Trashed[] = [];
+  const api = async (method: string, path: string, body?: string) => {
+    const res = await handleFilesApi(
+      env,
+      {
+        companyId,
+        tier: "paid",
+        hasApp: (n) => n === "shop",
+        trashAllowed,
+        trash: (f) => {
+          const item = addTrash(sql, { id: f.id, kind: "file", name: trashedFileName(f), data: { scope: f.scope, path: f.path, key: f.key, size: f.size, contentType: f.contentType } });
+          trashed.push(item);
+          return item;
+        }
+      },
+      new Request("https://openpolsia.com" + FILES_API_PATH + path, { method, body, headers: body === undefined ? {} : { "content-length": String(new TextEncoder().encode(body).byteLength) } })
+    );
+    const text = await res.text();
+    return { status: res.status, text, json: (() => { try { return JSON.parse(text); } catch { return null; } })() as any };
+  };
   const trash = () => new CompanyTrash(sql, { file: fileTrashHandler(env, companyId, (n) => n === "shop") });
-  return { sql, env, sandbox, trashed, trash };
+  return { sql, env, api, trashed, trash };
 }
-const API = "https://openpolsia.com" + FILES_API_PATH;
 
-await test("files: DELETE on the files API (the AI's bash) moves a company file and an app file to the trash; restore puts them back; purge deletes them", async () => {
+await test("files: DELETE on the files API moves a company file and an app file to the trash; restore puts them back; purge deletes them", async () => {
   const r2 = new FakeR2();
   const db = d1();
   const a = filesCompany("c1", r2, db);
-  await a.sandbox.exec(`printf 'quarterly' > /tmp/q.pdf && curl -sS -T /tmp/q.pdf ${API}/reports/q3.pdf && curl -sS -T /tmp/q.pdf ${API}/apps/shop/production/img/a.png`);
+  await a.api("PUT", "/reports/q3.pdf", "quarterly");
+  await a.api("PUT", "/apps/shop/production/img/a.png", "quarterly");
   assert.equal(r2.text("c1/files/reports/q3.pdf"), "quarterly");
   const used = () => Number(db.raw.prepare("SELECT COALESCE(SUM(size), 0) AS n FROM file_object WHERE company_id = 'c1'").get().n);
   assert.equal(used(), 18);
-  let r = await a.sandbox.exec(`curl -sS -X DELETE ${API}/reports/q3.pdf`);
-  const j = JSON.parse(r.stdout);
+  let r = await a.api("DELETE", "/reports/q3.pdf");
+  const j = r.json;
   assert.equal(j.deleted, "reports/q3.pdf");
   const id = j.trashed[0].id;
   assert.equal(j.trashed[0].line, "Deleted file reports/q3.pdf");
-  assert.deepEqual(a.trashed.map((t) => t.id), [id], "the run hears of it (the chat line)");
+  assert.deepEqual(a.trashed.map((t) => t.id), [id], "the caller hears of it");
   assert.equal(r2.objects.has("c1/files/reports/q3.pdf"), false);
   assert.equal(r2.text(trashFileKey("c1", id)), "quarterly", "kept under the company's trash key");
   assert.equal(used(), 18, "still counted in the quota while it is in the trash");
-  r = await a.sandbox.exec(`curl -sS -X DELETE ${API}/apps/shop/production/img/a.png`);
-  const appId = JSON.parse(r.stdout).trashed[0].id;
+  r = await a.api("DELETE", "/apps/shop/production/img/a.png");
+  const appId = r.json.trashed[0].id;
   // Another file took the path meanwhile: it comes back next to it
-  await a.sandbox.exec(`printf 'new' > /tmp/n.pdf && curl -sS -T /tmp/n.pdf ${API}/reports/q3.pdf`);
+  await a.api("PUT", "/reports/q3.pdf", "new");
   const back = (await a.trash().restore(id)) as any;
   assert.equal(back.restored, "file reports/q3 (2).pdf", JSON.stringify(back));
   assert.equal(r2.text("c1/files/reports/q3 (2).pdf"), "quarterly");
@@ -691,8 +663,8 @@ await test("files: DELETE on the files API (the AI's bash) moves a company file 
   assert.equal((await a.trash().restore(appId) as any).restored, "file apps/shop/production/img/a.png");
   assert.equal(r2.text("c1/apps/shop/production/img/a.png"), "quarterly");
   // Purge: deleted for good, and no longer counted
-  r = await a.sandbox.exec(`curl -sS -X DELETE ${API}/reports/q3.pdf`);
-  const id2 = JSON.parse(r.stdout).trashed[0].id;
+  r = await a.api("DELETE", "/reports/q3.pdf");
+  const id2 = r.json.trashed[0].id;
   assert.equal(await a.trash().purgeDue(LATER), 1);
   assert.equal(r2.objects.has(trashFileKey("c1", id2)), false);
   assert.equal(used(), 18, "q3 (2).pdf and the app file are left");
@@ -702,8 +674,8 @@ await test("files: DELETE on the files API (the AI's bash) moves a company file 
 await test("files: an app's file can't come back once its app is gone for good", async () => {
   const r2 = new FakeR2();
   const a = filesCompany("c1", r2, d1());
-  await a.sandbox.exec(`printf 'x' > /tmp/x && curl -sS -T /tmp/x ${API}/apps/shop/preview/x.txt`);
-  const id = JSON.parse((await a.sandbox.exec(`curl -sS -X DELETE ${API}/apps/shop/preview/x.txt`)).stdout).trashed[0].id;
+  await a.api("PUT", "/apps/shop/preview/x.txt", "x");
+  const id = (await a.api("DELETE", "/apps/shop/preview/x.txt")).json.trashed[0].id;
   const gone = new CompanyTrash(a.sql, { file: fileTrashHandler(a.env, "c1", () => false) });
   assert.match(String(((await gone.restore(id)) as any).error), /doesn't exist anymore/);
   assert.equal(trashRow(a.sql, id)?.id, id, "it stays in the trash");
@@ -786,15 +758,15 @@ await test("isolation: a company can't restore or purge another company's delete
   const db = d1();
   const f1 = filesCompany("c1", r2, db);
   const f2 = filesCompany("c2", r2, db);
-  await f1.sandbox.exec(`printf 'secret' > /tmp/s && curl -sS -T /tmp/s ${API}/private.txt`);
-  const fid = JSON.parse((await f1.sandbox.exec(`curl -sS -X DELETE ${API}/private.txt`)).stdout).trashed[0].id;
+  await f1.api("PUT", "/private.txt", "secret");
+  const fid = (await f1.api("DELETE", "/private.txt")).json.trashed[0].id;
   const row = trashRow(f1.sql, fid)!;
   f2.sql.exec("INSERT INTO trash (id, kind, name, data, deleted_by, deleted_at, purge_at) VALUES (?, ?, ?, ?, 'ai', ?, ?)", row.id, row.kind, row.name, row.data, row.deleted_at, new Date(0).toISOString());
   assert.match(String(((await f2.trash().restore(fid)) as any).error), /isn't a file of this company/);
   await f2.trash().purgeDue(LATER);
   assert.equal(r2.text(trashFileKey("c1", fid)), "secret", "c1's file is still in c1's trash");
   assert.equal(r2.objects.has("c2/files/private.txt"), false);
-  assert.match((await f2.sandbox.exec(`curl -sS -X DELETE ${API}/private.txt`)).stdout, /No file/, "c2's bash can't delete c1's file");
+  assert.match((await f2.api("DELETE", "/private.txt")).text, /No file/, "c2 can't delete c1's file");
   // Repos: a copied row never restores or deletes another company's repository
   const r1 = repoCompany("c1");
   const out = (await trashRepo(r1.ctx, { repo: "shop" })) as any;
@@ -809,7 +781,7 @@ await test("isolation: a company can't restore or purge another company's delete
 
 // ---------- No delete cards ----------
 
-await test("no card approves a deletion: deleteApp and deleteRepo make none, and the AI can't make an app card itself", async () => {
+await test("no card approves a deletion: deleteApp and deleteRepo make none, and no app card can be made by hand", async () => {
   const sql = doSql();
   assert.match(String((createCard(sql, "acme", { kind: "decision", title: "Delete shop?", payload: { app: "shop", _action: "delete_app" } }) as any).error), /reserved/);
   const { c } = await appCompany();

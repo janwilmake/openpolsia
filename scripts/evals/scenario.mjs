@@ -1,7 +1,7 @@
-// Eval scenarios for the company AI (scripts/eval.mjs): the format, the
-// parser, the checks and a small .xlsx builder for fixtures. Plain Node, no
-// dependencies, so the runner and the checks (scripts/admin-run-test.ts)
-// share it.
+// Eval scenarios (the skill-*.json files; the company AI's runner,
+// scripts/eval.mjs, went with the AI): the format, the parser, the checks
+// and a small .xlsx builder for fixtures. Plain Node, no dependencies
+// (scripts/admin-test.ts checks it).
 //
 // A scenario is a JSON file in scripts/evals/ (made-up companies only):
 // {
