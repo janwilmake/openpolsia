@@ -13,7 +13,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import Stripe from "stripe";
 import { planActive } from "../src/platform/plan";
-import { handleWebhook } from "../src/capabilities/payments/stripe";
+import { cancelSecondSubscription, handleWebhook } from "../src/capabilities/payments/stripe";
 
 let passed = 0;
 let failed = 0;
@@ -143,26 +143,77 @@ await test("webhook and the trial funnel (paywall.ts): the trial's end kept whil
   assert.equal(db.prepare("SELECT COUNT(*) AS n FROM funnel_event WHERE user_id = 'u1' AND kind = 'cancelled'").get()!.n, 1);
 });
 
-await test("webhook: a second Checkout finished while a subscription is live: the new subscription is cancelled, the owner told, the plan untouched", async () => {
+/** Stripe's API faked on the SDK's resources (no network): subscriptions
+ *  (cancel, retrieve), invoices and refunds, with refunds idempotent per key. */
+function fakeStripeApi(invoice: Record<string, unknown> | null) {
+  const R = (Stripe as any).resources;
+  const protos = { subs: R.Subscriptions.prototype, invoices: R.Invoices.prototype, refunds: R.Refunds.prototype };
+  const saved = { cancel: protos.subs.cancel, retrieve: protos.subs.retrieve, invoice: protos.invoices.retrieve, refund: protos.refunds.create };
+  const calls = { cancel: [] as any[], refunds: [] as any[], byKey: new Map<string, any>() };
+  const state = { canceled: false };
+  protos.subs.cancel = async (id: string, params: any) => {
+    calls.cancel.push([id, params]);
+    if (state.canceled) throw new Error("This subscription is canceled already");
+    state.canceled = true;
+    return { id, status: "canceled", latest_invoice: invoice ? invoice.id : null };
+  };
+  protos.subs.retrieve = async (id: string) => ({ id, status: state.canceled ? "canceled" : "active", latest_invoice: invoice ? invoice.id : null, items: { data: [{ quantity: 1 }] } });
+  protos.invoices.retrieve = async () => invoice;
+  protos.refunds.create = async (params: any, opts: any) => {
+    calls.refunds.push([params, opts]);
+    const key = opts?.idempotencyKey;
+    if (!calls.byKey.has(key)) calls.byKey.set(key, { id: `re_${calls.byKey.size + 1}`, ...params });
+    return calls.byKey.get(key);
+  };
+  const restore = () => {
+    protos.subs.cancel = saved.cancel;
+    protos.subs.retrieve = saved.retrieve;
+    protos.invoices.retrieve = saved.invoice;
+    protos.refunds.create = saved.refund;
+  };
+  return { calls, restore };
+}
+
+await test("webhook: a second Checkout finished while a subscription is live: the new subscription is cancelled without a proration invoice, its paid first invoice refunded once (also on a replay), the owner told, the plan untouched", async () => {
   const { db, env, woken } = setup();
   db.exec("CREATE TABLE alert_log (kind TEXT PRIMARY KEY, last_sent TEXT NOT NULL)");
   db.prepare("UPDATE user_billing SET subscription_status = 'active' WHERE user_id = 'u1'").run();
-  const proto = (Stripe as any).resources.Subscriptions.prototype;
-  const saved = { cancel: proto.cancel, retrieve: proto.retrieve };
-  const cancelled: string[] = [];
-  proto.cancel = async (id: string) => (cancelled.push(id), { id, status: "canceled" });
-  proto.retrieve = async () => {
-    throw new Error("not asked: the second subscription is never synced");
-  };
+  const api = fakeStripeApi({ id: "in_2", status: "paid", amount_paid: 5000, currency: "usd", payment_intent: "pi_2" });
   try {
-    const res = await webhook(env, "checkout.session.completed", { id: "cs_2", object: "checkout.session", mode: "subscription", subscription: "sub_2", customer: "cus_1" });
-    assert.equal(res.status, 200);
-    assert.deepEqual(cancelled, ["sub_2"]);
+    const completed = () => webhook(env, "checkout.session.completed", { id: "cs_2", object: "checkout.session", mode: "subscription", subscription: "sub_2", customer: "cus_1" });
+    assert.equal((await completed()).status, 200);
+    assert.deepEqual(api.calls.cancel, [["sub_2", { invoice_now: false, prorate: false }]]);
+    assert.deepEqual(api.calls.refunds, [[{ payment_intent: "pi_2" }, { idempotencyKey: "second-sub-refund-sub_2" }]]);
     assert.deepEqual({ ...(db.prepare("SELECT stripe_subscription_id, subscription_status FROM user_billing WHERE user_id = 'u1'").get() as any) }, { stripe_subscription_id: "sub_1", subscription_status: "active" });
     assert.equal((db.prepare("SELECT COUNT(*) AS n FROM alert_log").get() as any).n, 1, "the owner is told");
     assert.deepEqual(woken, []);
+    // Stripe sends it again: cancelled already, the same key: one refund
+    assert.equal((await completed()).status, 200);
+    assert.equal(api.calls.refunds.length, 2);
+    assert.equal(api.calls.byKey.size, 1, "refunded once");
   } finally {
-    Object.assign(proto, saved);
+    api.restore();
+  }
+});
+
+await test("cancelSecondSubscription: what the owner's alert says; a trialing or unpaid first invoice is not refunded; an older invoice's charge is", async () => {
+  const stripe = new Stripe("sk_test_dummy");
+  for (const [invoice, refunds, text] of [
+    [{ id: "in_t", status: "paid", amount_paid: 0, currency: "usd", payment_intent: null }, 0, /Nothing was charged for it \(invoice in_t: paid, 0 paid\)/],
+    [{ id: "in_u", status: "open", amount_paid: 0, currency: "usd", payment_intent: "pi_u" }, 0, /Nothing was charged for it \(invoice in_u: open/],
+    [null, 0, /Nothing was charged for it \(no invoice\)/],
+    [{ id: "in_c", status: "paid", amount_paid: 5000, currency: "usd", charge: "ch_c" }, 1, /Its first invoice in_c was paid: 5000 USD \(smallest unit\) refunded in full \(refund re_1\)/]
+  ] as const) {
+    const api = fakeStripeApi(invoice as any);
+    try {
+      const out = await cancelSecondSubscription(stripe, "sub_9");
+      assert.equal(out.cancelled, true);
+      assert.equal(api.calls.refunds.length, refunds, JSON.stringify(invoice));
+      assert.match(out.text, text);
+      if (refunds) assert.deepEqual(api.calls.refunds[0], [{ charge: "ch_c" }, { idempotencyKey: "second-sub-refund-sub_9" }]);
+    } finally {
+      api.restore();
+    }
   }
 });
 

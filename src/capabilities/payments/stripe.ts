@@ -131,6 +131,40 @@ export async function createSubscriptionUpdateSession(
   return session.url;
 }
 
+/** A second subscription (two Checkouts at once, the other one live):
+ *  cancel it at once, without a proration invoice, and give back what its
+ *  first invoice took (a Checkout without a trial charges at once). The
+ *  refund's idempotency key is per subscription, so a replayed webhook
+ *  refunds once. text: for the owner's alert. */
+export async function cancelSecondSubscription(stripe: Stripe, subId: string): Promise<{ cancelled: boolean; refunded: boolean; text: string }> {
+  let sub: Stripe.Subscription | null = null;
+  try {
+    sub = await stripe.subscriptions.cancel(subId, { invoice_now: false, prorate: false });
+  } catch (e) {
+    // A replayed webhook: cancelled already is fine
+    const now = await stripe.subscriptions.retrieve(subId).catch(() => null);
+    if (now?.status === "canceled") sub = now;
+    else console.error("second subscription not cancelled", String(e).slice(0, 200));
+  }
+  try {
+    const latest = sub?.latest_invoice ?? (await stripe.subscriptions.retrieve(subId)).latest_invoice;
+    const invoiceId = typeof latest === "string" ? latest : latest?.id;
+    if (!invoiceId) return { cancelled: !!sub, refunded: false, text: "Nothing was charged for it (no invoice)." };
+    const inv = (await stripe.invoices.retrieve(invoiceId)) as any;
+    const paid = Number(inv.amount_paid) || 0;
+    if (inv.status !== "paid" || paid <= 0) return { cancelled: !!sub, refunded: false, text: `Nothing was charged for it (invoice ${invoiceId}: ${inv.status}, ${paid} paid).` };
+    // The payment of that invoice (newer API: payment_intent; older: charge)
+    const pi = typeof inv.payment_intent === "string" ? inv.payment_intent : inv.payment_intent?.id;
+    const charge = typeof inv.charge === "string" ? inv.charge : inv.charge?.id;
+    if (!pi && !charge) return { cancelled: !!sub, refunded: false, text: `Its invoice ${invoiceId} was paid (${paid} ${inv.currency}) but has no payment to refund: refund it in Stripe.` };
+    const refund = await stripe.refunds.create(pi ? { payment_intent: pi } : { charge }, { idempotencyKey: `second-sub-refund-${subId}` });
+    return { cancelled: !!sub, refunded: true, text: `Its first invoice ${invoiceId} was paid: ${paid} ${String(inv.currency || "").toUpperCase()} (smallest unit) refunded in full (refund ${refund.id}).` };
+  } catch (e) {
+    console.error("second subscription not refunded", String(e).slice(0, 200));
+    return { cancelled: !!sub, refunded: false, text: `Its invoice couldn't be checked or refunded (${String((e as Error)?.message || e).slice(0, 120)}): check it in Stripe.` };
+  }
+}
+
 export async function handleWebhook(
   env: Env,
   request: Request
@@ -191,12 +225,12 @@ export async function handleWebhook(
               .bind(billing.user_id)
               .first<{ stripe_subscription_id: string | null; subscription_status: string | null }>();
             if (had?.stripe_subscription_id && had.stripe_subscription_id !== subId && LIVE_SUBSCRIPTION_STATES.includes(had.subscription_status || "")) {
-              await stripe.subscriptions.cancel(subId).catch((e) => console.error("second subscription not cancelled", String(e).slice(0, 200)));
+              const outcome = await cancelSecondSubscription(stripe, subId);
               await alertOwner(
                 env,
                 `second_subscription:${billing.user_id}`,
                 "A second Company plan subscription was cancelled",
-                `<p>A founder finished a second Checkout while a subscription was live. The new one (${subId}) was cancelled; the plan stays on ${had.stripe_subscription_id}. Check in Stripe whether anything was charged for it.</p>`
+                `<p>A founder finished a second Checkout while a subscription was live. The new one (${subId}) ${outcome.cancelled ? "was cancelled" : "could NOT be cancelled: cancel it in Stripe"}; the plan stays on ${had.stripe_subscription_id}. ${outcome.text}</p>`
               ).catch(() => false);
               break;
             }
