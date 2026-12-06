@@ -10,22 +10,43 @@
 //   });                                   // { response, usage }
 //   const emb = await env.AI.run("@cf/baai/bge-base-en-v1.5", { text: ["a", "b"] });
 //                                         // { shape: [2, 768], data: [[...], [...]] }
+//   const t = await env.AI.run("@cf/openai/whisper-large-v3-turbo", { audio: bytes });
+//                                         // { text, transcription_info: { duration }, segments, vtt }
+//   const mp3 = await env.AI.run("@cf/deepgram/aura-2-en", { text: "Hello" });
+//                                         // Uint8Array (MP3)
+//   const v = await env.AI.run("@cf/google/gemma-4-26b-a4b-it", { messages: [{ role: "user", content: [
+//     { type: "text", text: "What is on this receipt?" },
+//     { type: "image_url", image_url: { url: "data:image/jpeg;base64,..." } }] }] });
 //   await env.AI.models();                // the allowed models, with prices
 //
-// Only text generation and embeddings, only the models of AI_MODELS. No
-// image generation (Claude's directory takes no AI image generation: the
-// generateImage tool was removed for it), no streaming (each answer is
-// metered from its token counts), no LoRA or raw prompts.
+// Five kinds of model (AI_MODELS): text, vision (text that also reads
+// images), embeddings, stt (speech to text) and tts (text read aloud).
+// Only the models of AI_MODELS, only the inputs each kind lists. No
+// streaming (each answer is metered whole), no LoRA or raw prompts.
+// Frontier models (Claude, GPT, Gemini through AI Gateway) are in
+// app-ai-frontier.ts, off until AI_GATEWAY_ID is set.
+//
+// Audio: the app passes the bytes (Uint8Array, ArrayBuffer, a ReadableStream
+// such as request.body or an env.FILES object's body, a Blob, or base64),
+// at most AI_MAX_AUDIO_BYTES; we hand each model the form it wants (base64
+// for Whisper, { body, contentType } for Deepgram Nova). Images: data URLs
+// (data:image/jpeg;base64,...) in the message content, as Cloudflare's
+// vision models take them (no http URLs), at most AI_MAX_IMAGES per call
+// of AI_MAX_IMAGE_BYTES each.
 //
 // Costs: Workers AI's neurons, at Cloudflare's price ($0.011 per 1,000),
-// metered for the company's monthly budget (usage.ts ai_neurons). A model's
-// neurons per million input and output tokens are Cloudflare's published
-// numbers (AI_MODELS). Tokens are the model's own count (usage) when it
+// metered for the company's monthly budget (usage.ts ai_neurons), from
+// Cloudflare's published neurons per unit (AI_MODELS): per million input
+// and output tokens (text, vision, embeddings), per audio minute (stt), per
+// 1,000 characters (tts). Tokens are the model's own count (usage) when it
 // gives one, else estimated at one token per 3 bytes of UTF-8 (English
 // runs about 4 characters a token; Chinese, Japanese or emoji take 3 or 4
 // bytes a character, so counting bytes never estimates them 4 times too
-// low). Before each call the most it can cost (its input, plus max_tokens
-// of output) is taken from the company's daily AI allowance
+// low), and AI_IMAGE_TOKENS per image. Audio minutes are the model's own
+// duration; before the call they are estimated from the size (a WAV's
+// header gives its length; other audio is taken at 16 kbit/s, a voice
+// note's low end, so the estimate is on the high side). Before each call
+// the most it can cost is taken from the company's daily AI allowance
 // (AI_DAILY_NEURONS, D1 daily_cap); after it, what it didn't use is given
 // back, or what it used beyond that is added (with no limit: the next call
 // sees it).
@@ -40,15 +61,32 @@ import type { Env } from "../../platform/types";
 import type { AppEnv, Tier } from "./app-serve";
 import { addDailyAmount, capDay, reserveDailyAmount, releaseDailyAmount } from "../../platform/caps";
 import { usageBuffer, companySink } from "../../platform/usage";
+import {
+  FRONTIER_MODELS,
+  UNIFIED_BILLING_FEE,
+  checkFrontierInputs,
+  frontierConfig,
+  frontierModel,
+  frontierNeurons,
+  parseFrontierOutput,
+  reconcileFrontier,
+  runFrontier,
+  type FrontierConfig,
+  type GatewayBinding
+} from "./app-ai-frontier";
 
 /** USD per neuron (Workers AI: $0.011 per 1,000 neurons). */
 export const NEURON_USD = 0.011 / 1000;
 
 export interface AiTextModel {
-  kind: "text";
+  /** vision: a text model that also reads images in the messages */
+  kind: "text" | "vision";
   /** Neurons per million input and output tokens (Cloudflare's pricing page) */
   inPerM: number;
   outPerM: number;
+  /** It thinks before it answers (the thinking counts as output): a higher
+   *  default max_tokens, so the answer isn't cut off */
+  reasoning?: boolean;
   use: string;
 }
 export interface AiEmbeddingModel {
@@ -57,31 +95,86 @@ export interface AiEmbeddingModel {
   dimensions: number;
   use: string;
 }
+export interface AiSttModel {
+  kind: "stt";
+  /** Neurons per audio minute */
+  perMinute: number;
+  /** How the model takes the audio: base64 (Whisper) or { body, contentType } (Deepgram) */
+  audio: "base64" | "body";
+  use: string;
+}
+export interface AiTtsModel {
+  kind: "tts";
+  /** Neurons per 1,000 characters of input */
+  perKChars: number;
+  speakers: string[];
+  use: string;
+}
+export type AiModel = AiTextModel | AiEmbeddingModel | AiSttModel | AiTtsModel;
+export type AiKind = AiModel["kind"];
 
-/** The models apps may use. Neurons per million tokens from
- *  https://developers.cloudflare.com/workers-ai/platform/pricing/ (Dec 2026). */
-export const AI_MODELS: Record<string, AiTextModel | AiEmbeddingModel> = {
+const AURA_EN = ["amalthea", "andromeda", "apollo", "arcas", "aries", "asteria", "athena", "atlas", "aurora", "callista", "cora", "cordelia", "delia", "draco", "electra", "harmonia", "helena", "hera", "hermes", "hyperion", "iris", "janus", "juno", "jupiter", "luna", "mars", "minerva", "neptune", "odysseus", "ophelia", "orion", "orpheus", "pandora", "phoebe", "pluto", "saturn", "thalia", "theia", "vesta", "zeus"];
+const AURA_ES = ["sirio", "nestor", "carina", "celeste", "alvaro", "diana", "aquila", "selena", "estrella", "javier"];
+
+/** The models apps may use, with Cloudflare's neurons, read 6 Dec 2026 from
+ *  https://developers.cloudflare.com/workers-ai/platform/pricing/ (the
+ *  "Price in Neurons" column) and each model's page under
+ *  https://developers.cloudflare.com/workers-ai/models/ (ids, inputs).
+ *  Left out on purpose:
+ *  - @cf/google/gemma-3-12b-it: deprecated by Cloudflare on 30 May 2026
+ *    (gemma-4-26b-a4b-it replaces it).
+ *  - @cf/myshell-ai/melotts: deprecated on 20 Nov 2026.
+ *  - @cf/meta/llama-3.2-11b-vision-instruct and the image input of
+ *    llama-4-scout: Meta's licences don't grant the multimodal Llama models
+ *    to companies with their principal place of business in the EU.
+ *  - Image, video and music generation (TODO.md: a later step). */
+export const AI_MODELS: Record<string, AiModel> = {
   "@cf/meta/llama-3.1-8b-instruct-fp8": { kind: "text", inPerM: 13778, outPerM: 26128, use: "the default: chat, summaries, drafts, extraction" },
   "@cf/meta/llama-3.2-3b-instruct": { kind: "text", inPerM: 4625, outPerM: 30475, use: "small and fast: classify, tag, short answers" },
-  "@cf/mistralai/mistral-small-3.1-24b-instruct": { kind: "text", inPerM: 31876, outPerM: 50488, use: "better writing and reasoning, long documents" },
-  "@cf/google/gemma-3-12b-it": { kind: "text", inPerM: 31371, outPerM: 50560, use: "many languages" },
-  "@cf/meta/llama-3.3-70b-instruct-fp8-fast": { kind: "text", inPerM: 26668, outPerM: 204805, use: "the strongest; its output costs most" },
+  "@cf/meta/llama-3.3-70b-instruct-fp8-fast": { kind: "text", inPerM: 26668, outPerM: 204805, use: "large; its output costs most" },
+  "@cf/openai/gpt-oss-120b": { kind: "text", inPerM: 31818, outPerM: 68182, reasoning: true, use: "the strongest: reasoning, long instructions, careful answers (thinks first)" },
+  "@cf/mistralai/mistral-small-3.1-24b-instruct": { kind: "vision", inPerM: 31876, outPerM: 50488, use: "better writing, long documents; reads images" },
+  "@cf/google/gemma-4-26b-a4b-it": { kind: "vision", inPerM: 9091, outPerM: 27273, reasoning: true, use: "many languages; reads images (photos, screenshots, receipts); cheap (thinks first)" },
   "@cf/baai/bge-small-en-v1.5": { kind: "embeddings", inPerM: 1841, dimensions: 384, use: "English search, smallest vectors" },
   "@cf/baai/bge-base-en-v1.5": { kind: "embeddings", inPerM: 6058, dimensions: 768, use: "English search" },
   "@cf/baai/bge-large-en-v1.5": { kind: "embeddings", inPerM: 18582, dimensions: 1024, use: "English search, best quality" },
-  "@cf/baai/bge-m3": { kind: "embeddings", inPerM: 1075, dimensions: 1024, use: "search in many languages, cheapest" }
+  "@cf/baai/bge-m3": { kind: "embeddings", inPerM: 1075, dimensions: 1024, use: "search in many languages, cheapest" },
+  "@cf/openai/whisper-large-v3-turbo": { kind: "stt", perMinute: 46.63, audio: "base64", use: "speech to text in many languages (voice notes, calls); cheapest" },
+  "@cf/deepgram/nova-3": { kind: "stt", perMinute: 472.73, audio: "body", use: "speech to text with speakers told apart (diarize), smart formatting" },
+  "@cf/deepgram/aura-2-en": { kind: "tts", perKChars: 2727.27, speakers: AURA_EN, use: "reads English text aloud (MP3)" },
+  "@cf/deepgram/aura-2-es": { kind: "tts", perKChars: 2727.27, speakers: AURA_ES, use: "reads Spanish text aloud (MP3)" }
 };
 
 /** Neurons per company and UTC day, all its apps and environments together
  *  (free: 10,000, Cloudflare's own free daily amount, about $0.11; paid:
  *  200,000, about $2.20). The monthly budget (usage.ts) still applies. */
 export const AI_DAILY_NEURONS: Record<Tier, number> = { free: 10_000, paid: 200_000 };
-/** Output tokens: when the call names none, and the most it may ask. */
+/** Output tokens: when the call names none (a model that thinks first gets
+ *  more), and the most it may ask. */
 export const AI_DEFAULT_MAX_TOKENS = 512;
+export const AI_REASONING_MAX_TOKENS = 2048;
 export const AI_MAX_TOKENS = 4096;
-/** The input of one call (its JSON), and texts per embeddings call. */
+/** The input of one call (its JSON, images and audio not counted), and
+ *  texts per embeddings call. */
 export const AI_MAX_INPUT_CHARS = 100_000;
 export const AI_MAX_TEXTS = 100;
+/** Images per vision call, the size of each (decoded), and the tokens one
+ *  image is taken at before the call (the largest an image becomes on these
+ *  models: Mistral Small 3.1 makes a 1540x1540 image about 3,100 tokens;
+ *  the model's own count settles it). */
+export const AI_MAX_IMAGES = 4;
+export const AI_MAX_IMAGE_BYTES = 4 * 1024 * 1024;
+export const AI_IMAGE_TOKENS = 3200;
+/** Audio per call: 10 MB (about 10 minutes of MP3 at 128 kbit/s, over an
+ *  hour of a voice note); longer recordings go in parts. */
+export const AI_MAX_AUDIO_BYTES = 10 * 1024 * 1024;
+/** Bytes of audio per minute before the call: 16 kbit/s, the low end of
+ *  voice notes (Opus), so the estimate is rarely under the real length. */
+export const AUDIO_BYTES_PER_MINUTE = 120_000;
+/** Characters per text-to-speech call (Deepgram Aura's own limit). */
+export const AI_MAX_TTS_CHARS = 2000;
+/** The audio a text-to-speech call may answer (bytes). */
+export const AI_MAX_TTS_OUTPUT_BYTES = 32 * 1024 * 1024;
 /** UTF-8 bytes per token, where the model gives no count (on the high side
  *  for English, about right for other scripts). */
 export const BYTES_PER_TOKEN = 3;
@@ -93,29 +186,216 @@ export function estimateTokens(text: string): number {
 
 const TEXT_KEYS = new Set(["messages", "prompt", "max_tokens", "temperature", "top_p", "top_k", "seed", "repetition_penalty", "frequency_penalty", "presence_penalty", "response_format", "tools"]);
 const EMBEDDING_KEYS = new Set(["text", "pooling"]);
+const WHISPER_KEYS: Record<string, "string" | "boolean" | "number"> = {
+  task: "string",
+  language: "string",
+  vad_filter: "boolean",
+  initial_prompt: "string",
+  prefix: "string",
+  beam_size: "number",
+  condition_on_previous_text: "boolean",
+  no_speech_threshold: "number",
+  compression_ratio_threshold: "number",
+  log_prob_threshold: "number",
+  hallucination_silence_threshold: "number"
+};
+// Nova-3's options priced in its one per-minute price; not its add-ons
+// (topics, intents, sentiment, summaries) or the WebSocket ones
+const NOVA_KEYS: Record<string, "string" | "boolean" | "number"> = {
+  language: "string",
+  detect_language: "boolean",
+  diarize: "boolean",
+  punctuate: "boolean",
+  smart_format: "boolean",
+  paragraphs: "boolean",
+  utterances: "boolean",
+  utt_split: "number",
+  numerals: "boolean",
+  filler_words: "boolean",
+  measurements: "boolean",
+  dictation: "boolean",
+  profanity_filter: "boolean",
+  keyterm: "string",
+  keywords: "string",
+  encoding: "string",
+  channels: "number"
+};
+const TTS_ENCODINGS = new Set(["linear16", "flac", "mulaw", "alaw", "mp3", "opus", "aac"]);
+const TTS_CONTAINERS = new Set(["none", "wav", "ogg"]);
 const ROLES = new Set(["system", "user", "assistant", "tool"]);
+const IMAGE_DATA_URL = /^data:image\/(jpeg|jpg|png|webp|gif);base64,/i;
 
 /** Why the app can't make this call (our words), thrown to the app. */
 export class AiError extends Error {}
 
-/** The call's inputs as Workers AI gets them, and the most it can cost
- *  (tokens in, tokens out at most), or why not. */
-export function checkAiInputs(model: string, inputs: unknown): { inputs: Record<string, unknown>; inTokens: number; maxOut: number } | { error: string } {
-  const m = Object.prototype.hasOwnProperty.call(AI_MODELS, model) ? AI_MODELS[model] : null;
+/** What a call uses: tokens (text, vision, embeddings), audio minutes
+ *  (stt) or characters (tts). */
+export interface AiUse {
+  inTokens?: number;
+  outTokens?: number;
+  audioMinutes?: number;
+  chars?: number;
+}
+
+function aiModel(model: string): AiModel | undefined {
+  return Object.prototype.hasOwnProperty.call(AI_MODELS, model) ? AI_MODELS[model] : undefined;
+}
+
+function modelsOf(kind: AiKind): string {
+  return Object.keys(AI_MODELS)
+    .filter((k) => AI_MODELS[k].kind === kind)
+    .join(", ");
+}
+
+// ---------- bytes ----------
+
+/** Bytes of base64 (no padding check beyond the alphabet). */
+function base64Size(b64: string): number {
+  const pad = b64.endsWith("==") ? 2 : b64.endsWith("=") ? 1 : 0;
+  return Math.floor((b64.length * 3) / 4) - pad;
+}
+
+const BASE64 = /^[A-Za-z0-9+/]*={0,2}$/;
+
+export function toBase64(bytes: Uint8Array): string {
+  let s = "";
+  for (let i = 0; i < bytes.length; i += 0x8000) s += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000) as unknown as number[]);
+  return btoa(s);
+}
+
+function fromBase64(b64: string): Uint8Array {
+  const s = atob(b64);
+  const out = new Uint8Array(s.length);
+  for (let i = 0; i < s.length; i++) out[i] = s.charCodeAt(i);
+  return out;
+}
+
+/** Read a stream, a Blob or a Response into bytes, at most `cap` (null: too big). */
+async function readAll(v: unknown, cap: number): Promise<Uint8Array | null> {
+  if (v && typeof (v as Blob).arrayBuffer === "function" && typeof (v as ReadableStream).getReader !== "function") {
+    const size = Number((v as Blob).size);
+    if (Number.isFinite(size) && size > cap) return null;
+    const b = new Uint8Array(await (v as Blob).arrayBuffer());
+    return b.length > cap ? null : b;
+  }
+  const reader = (v as ReadableStream<Uint8Array>).getReader();
+  const parts: Uint8Array[] = [];
+  let n = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    const chunk = value instanceof Uint8Array ? value : new Uint8Array(value as ArrayBuffer);
+    n += chunk.length;
+    if (n > cap) {
+      await reader.cancel().catch(() => {});
+      return null;
+    }
+    parts.push(chunk);
+  }
+  const out = new Uint8Array(n);
+  let at = 0;
+  for (const p of parts) {
+    out.set(p, at);
+    at += p.length;
+  }
+  return out;
+}
+
+function isStreamLike(v: unknown): boolean {
+  return !!v && typeof v === "object" && (typeof (v as ReadableStream).getReader === "function" || (typeof (v as Blob).arrayBuffer === "function" && !(v instanceof ArrayBuffer) && !ArrayBuffer.isView(v)));
+}
+
+/** Audio given as a stream or a Blob, read into bytes (at most
+ *  AI_MAX_AUDIO_BYTES) so checkAiInputs can see its size. Other inputs
+ *  pass as they are. */
+export async function readAudioInputs(model: string, inputs: unknown): Promise<unknown> {
+  if (aiModel(model)?.kind !== "stt" || !inputs || typeof inputs !== "object") return inputs;
+  const raw = { ...(inputs as Record<string, unknown>) };
+  const tooBig = () => {
+    throw new AiError(`The audio is over ${AI_MAX_AUDIO_BYTES / 1024 / 1024} MB: send it in parts.`);
+  };
+  if (isStreamLike(raw.audio)) raw.audio = (await readAll(raw.audio, AI_MAX_AUDIO_BYTES)) ?? tooBig();
+  else if (raw.audio && typeof raw.audio === "object" && isStreamLike((raw.audio as any).body)) {
+    raw.audio = { ...(raw.audio as object), body: (await readAll((raw.audio as any).body, AI_MAX_AUDIO_BYTES)) ?? tooBig() };
+  }
+  return raw;
+}
+
+/** The audio's type from its first bytes (WAV, MP3, Ogg, FLAC, MP4/M4A, WebM). */
+export function sniffAudio(b: Uint8Array): string | null {
+  const s = (i: number, n: number) => String.fromCharCode(...b.subarray(i, i + n));
+  if (s(0, 4) === "RIFF" && s(8, 4) === "WAVE") return "audio/wav";
+  if (s(0, 3) === "ID3" || (b[0] === 0xff && (b[1] & 0xe0) === 0xe0)) return "audio/mpeg";
+  if (s(0, 4) === "OggS") return "audio/ogg";
+  if (s(0, 4) === "fLaC") return "audio/flac";
+  if (s(4, 4) === "ftyp") return "audio/mp4";
+  if (b[0] === 0x1a && b[1] === 0x45 && b[2] === 0xdf && b[3] === 0xa3) return "audio/webm";
+  return null;
+}
+
+/** Minutes of audio, at most: a plain WAV's own length, else the size at
+ *  16 kbit/s. `head` is the first bytes (for the WAV header). */
+export function audioMinutesAtMost(size: number, head: Uint8Array): number {
+  if (head.length >= 44 && sniffAudio(head) === "audio/wav") {
+    const byteRate = head[28] | (head[29] << 8) | (head[30] << 16) | (head[31] << 24);
+    if (byteRate > 0) return Math.max(0, size - 44) / byteRate / 60;
+  }
+  return size / AUDIO_BYTES_PER_MINUTE;
+}
+
+/** Audio as bytes, from Uint8Array, ArrayBuffer, another typed array or
+ *  base64 (a data: URL too), or why not. */
+function audioBytes(v: unknown): { bytes?: Uint8Array; b64?: string } | { error: string } {
+  if (v instanceof Uint8Array) return { bytes: v };
+  if (v instanceof ArrayBuffer) return { bytes: new Uint8Array(v) };
+  if (ArrayBuffer.isView(v)) return { bytes: new Uint8Array(v.buffer, v.byteOffset, v.byteLength) };
+  if (typeof v === "string") {
+    const b64 = v.replace(/^data:[^;,]*;base64,/, "");
+    if (!b64 || !BASE64.test(b64) || b64.length % 4 === 1) return { error: "audio as a string must be base64." };
+    return { b64 };
+  }
+  return { error: "audio is the recording's bytes: a Uint8Array, an ArrayBuffer, a ReadableStream (request.body, an env.FILES object's body) or base64." };
+}
+
+function checkOptions(raw: Record<string, unknown>, allowed: Record<string, "string" | "boolean" | "number">, what: string): string | null {
+  for (const [k, v] of Object.entries(raw)) {
+    if (k === "audio") continue;
+    const type = allowed[k];
+    if (!type) return `Not available: ${k}. ${what} takes audio and ${Object.keys(allowed).join(", ")}.`;
+    if (typeof v !== type || (type === "number" && !Number.isFinite(v as number))) return `${k} must be a ${type}.`;
+    if (type === "string" && (v as string).length > 2000) return `${k} is at most 2,000 characters.`;
+  }
+  return null;
+}
+
+// ---------- checking a call ----------
+
+export interface CheckedCall {
+  /** The inputs as Workers AI gets them */
+  inputs: Record<string, unknown>;
+  /** The most it can use (the reservation) */
+  most: AiUse;
+}
+
+/** The call's inputs as Workers AI gets them and the most it can use, or
+ *  why not. Audio given as a stream must be read first (readAudioInputs). */
+export function checkAiInputs(model: string, inputs: unknown): CheckedCall | { error: string } {
+  const m = aiModel(model);
   if (!m) {
-    const hint = /image|flux|stable-diffusion|dreamshaper|lucid/i.test(model) ? " Image generation isn't available." : "";
+    const hint = /image|flux|stable-diffusion|dreamshaper|lucid|phoenix|nano-banana|veo|lyria/i.test(model) ? " Image generation isn't available." : "";
     return { error: `The model "${String(model).slice(0, 80)}" isn't available.${hint} Models: ${Object.keys(AI_MODELS).join(", ")} (env.AI.models() lists them with prices).` };
   }
-  if (!inputs || typeof inputs !== "object" || Array.isArray(inputs)) return { error: "The second argument of env.AI.run is an object, e.g. { messages: [...] } or { text: [...] }." };
+  if (!inputs || typeof inputs !== "object" || Array.isArray(inputs)) return { error: "The second argument of env.AI.run is an object, e.g. { messages: [...] }, { text: [...] } or { audio }." };
   const raw = inputs as Record<string, unknown>;
+  if (raw.stream) return { error: "Streaming isn't available: leave out stream and read the whole answer." };
+  if (m.kind === "stt") return checkStt(m, raw);
   let size: number;
   try {
-    size = JSON.stringify(raw).length;
+    size = JSON.stringify(m.kind === "vision" ? withoutImages(raw) : raw).length;
   } catch {
     return { error: "The inputs must be plain JSON." };
   }
   if (size > AI_MAX_INPUT_CHARS) return { error: `The inputs are ${size.toLocaleString("en-US")} characters; at most ${AI_MAX_INPUT_CHARS.toLocaleString("en-US")} per call. Send less (the most relevant passages), or split it.` };
-  if (raw.stream) return { error: "Streaming isn't available: leave out stream and read the whole answer." };
   if (m.kind === "embeddings") {
     const extra = Object.keys(raw).filter((k) => !EMBEDDING_KEYS.has(k));
     if (extra.length) return { error: `An embeddings model takes { text } only (not ${extra.slice(0, 3).join(", ")}).` };
@@ -123,109 +403,363 @@ export function checkAiInputs(model: string, inputs: unknown): { inputs: Record<
     if (!Array.isArray(texts) || !texts.length || texts.some((t) => typeof t !== "string")) return { error: "text must be a string or a list of strings." };
     if (texts.length > AI_MAX_TEXTS) return { error: `At most ${AI_MAX_TEXTS} texts per call; send them in batches.` };
     if (raw.pooling !== undefined && raw.pooling !== "mean" && raw.pooling !== "cls") return { error: 'pooling must be "mean" or "cls".' };
-    return { inputs: { ...raw, text: texts }, inTokens: (texts as string[]).reduce((n, t) => n + estimateTokens(t), 0), maxOut: 0 };
+    return { inputs: { ...raw, text: texts }, most: { inTokens: (texts as string[]).reduce((n, t) => n + estimateTokens(t), 0) } };
   }
+  if (m.kind === "tts") return checkTts(m, raw);
+  return checkText(m, raw);
+}
+
+/** A copy of the inputs with each image's data replaced (for the size and
+ *  the token estimate). */
+function withoutImages(raw: Record<string, unknown>): Record<string, unknown> {
+  if (!Array.isArray(raw.messages)) return raw;
+  return {
+    ...raw,
+    messages: raw.messages.map((msg: any) =>
+      msg && Array.isArray(msg.content) ? { ...msg, content: msg.content.map((p: any) => (p && p.type === "image_url" ? { type: "image_url" } : p)) } : msg
+    )
+  };
+}
+
+function checkText(m: AiTextModel, raw: Record<string, unknown>): CheckedCall | { error: string } {
   const extra = Object.keys(raw).filter((k) => !TEXT_KEYS.has(k));
   if (extra.length) return { error: `Not available: ${extra.slice(0, 3).join(", ")}. A text model takes messages (or prompt), max_tokens, temperature, top_p, top_k, seed, the penalties, response_format and tools.` };
   const hasMessages = raw.messages !== undefined;
   if (hasMessages === (raw.prompt !== undefined)) return { error: "Give messages (a list of { role, content }) or prompt (a string), one of them." };
+  let images = 0;
   if (hasMessages) {
     const msgs = raw.messages;
     if (!Array.isArray(msgs) || !msgs.length) return { error: "messages must be a list of { role, content }." };
     for (const msg of msgs) {
       if (!msg || typeof msg !== "object" || !ROLES.has((msg as any).role)) return { error: 'Each message needs a role: "system", "user", "assistant" or "tool".' };
+      const role = (msg as any).role;
       const content = (msg as any).content;
-      if (typeof content !== "string" && !((msg as any).role === "assistant" && content == null)) return { error: "Each message's content is text (images aren't available)." };
+      if (typeof content === "string" || (role === "assistant" && content == null)) continue;
+      if (!Array.isArray(content)) return { error: "Each message's content is text, or (for a model that reads images) a list of { type: \"text\", text } and { type: \"image_url\", image_url: { url } } parts." };
+      if (m.kind !== "vision") return { error: `This model reads text only. For images use ${modelsOf("vision")}.` };
+      if (role !== "user") return { error: "Images go in a user message." };
+      for (const part of content) {
+        if (part && part.type === "text" && typeof part.text === "string" && Object.keys(part).length === 2) continue;
+        if (!part || part.type !== "image_url" || !part.image_url || typeof part.image_url !== "object") return { error: 'Each part of a message is { type: "text", text } or { type: "image_url", image_url: { url } }.' };
+        const extraKeys = Object.keys(part.image_url).filter((k) => k !== "url" && k !== "detail");
+        if (extraKeys.length || (part.image_url.detail !== undefined && !["auto", "low", "high"].includes(part.image_url.detail))) return { error: 'image_url takes url and detail ("auto", "low" or "high").' };
+        const url = part.image_url.url;
+        if (typeof url !== "string" || !IMAGE_DATA_URL.test(url)) return { error: "An image is a data URL: data:image/jpeg;base64,... (JPEG, PNG, WebP or GIF). Links to images aren't accepted: read the image (fetch or env.FILES) and send its bytes as base64." };
+        const b64 = url.slice(url.indexOf(",") + 1);
+        if (!BASE64.test(b64)) return { error: "An image's data URL must be base64." };
+        if (base64Size(b64) > AI_MAX_IMAGE_BYTES) return { error: `An image is at most ${AI_MAX_IMAGE_BYTES / 1024 / 1024} MB; make it smaller first (the images API resizes).` };
+        if (++images > AI_MAX_IMAGES) return { error: `At most ${AI_MAX_IMAGES} images per call.` };
+      }
     }
   } else if (typeof raw.prompt !== "string") return { error: "prompt must be a string." };
-  let maxOut = AI_DEFAULT_MAX_TOKENS;
+  let maxOut = m.reasoning ? AI_REASONING_MAX_TOKENS : AI_DEFAULT_MAX_TOKENS;
   if (raw.max_tokens !== undefined) {
     const n = raw.max_tokens;
     if (typeof n !== "number" || !Number.isInteger(n) || n < 1 || n > AI_MAX_TOKENS) return { error: `max_tokens must be a whole number from 1 to ${AI_MAX_TOKENS}.` };
     maxOut = n;
   }
-  return { inputs: { ...raw, max_tokens: maxOut }, inTokens: estimateTokens(JSON.stringify(raw)), maxOut };
+  const inTokens = estimateTokens(JSON.stringify(images ? withoutImages(raw) : raw)) + images * AI_IMAGE_TOKENS;
+  return { inputs: { ...raw, max_tokens: maxOut }, most: { inTokens, outTokens: maxOut } };
 }
 
-/** Neurons of a call: per million tokens in and out. */
-export function neuronsFor(model: string, inTokens: number, outTokens: number): number {
-  const m = AI_MODELS[model];
+function checkStt(m: AiSttModel, raw: Record<string, unknown>): CheckedCall | { error: string } {
+  // Deepgram's own shape { audio: { body, contentType } }, or the bytes alone
+  let given = raw.audio;
+  let contentType: string | undefined;
+  if (given && typeof given === "object" && !Array.isArray(given) && !ArrayBuffer.isView(given) && !(given instanceof ArrayBuffer)) {
+    const a = given as { body?: unknown; contentType?: unknown };
+    if (Object.keys(a).some((k) => k !== "body" && k !== "contentType")) return { error: "audio is the bytes, or { body, contentType }." };
+    if (a.contentType !== undefined && (typeof a.contentType !== "string" || !/^audio\/[\w.+-]+$/.test(a.contentType))) return { error: 'contentType is the audio\'s type, e.g. "audio/mpeg".' };
+    contentType = a.contentType as string | undefined;
+    given = a.body;
+  }
+  if (given === undefined) return { error: "Give audio: the recording's bytes." };
+  const a = audioBytes(given);
+  if ("error" in a) return a;
+  const size = a.bytes ? a.bytes.length : base64Size(a.b64!);
+  if (!size) return { error: "The audio is empty." };
+  if (size > AI_MAX_AUDIO_BYTES) return { error: `The audio is over ${AI_MAX_AUDIO_BYTES / 1024 / 1024} MB: send it in parts.` };
+  const head = a.bytes ? a.bytes.subarray(0, 64) : fromBase64(a.b64!.slice(0, 64));
+  const bad = checkOptions(raw, m.audio === "base64" ? WHISPER_KEYS : NOVA_KEYS, m.audio === "base64" ? "Whisper" : "Nova-3");
+  if (bad) return { error: bad };
+  const most = { audioMinutes: audioMinutesAtMost(size, head) };
+  if (m.audio === "base64") {
+    if (raw.task !== undefined && raw.task !== "transcribe" && raw.task !== "translate") return { error: 'task is "transcribe" or "translate" (to English).' };
+    if (raw.beam_size !== undefined && (!Number.isInteger(raw.beam_size) || (raw.beam_size as number) < 1 || (raw.beam_size as number) > 10)) return { error: "beam_size is a whole number from 1 to 10." };
+    return { inputs: { ...raw, audio: a.b64 ?? toBase64(a.bytes!) }, most };
+  }
+  const bytes = a.bytes ?? fromBase64(a.b64!);
+  const type = contentType || sniffAudio(bytes);
+  if (!type) return { error: 'Unknown audio type: give audio as { body, contentType: "audio/..." }.' };
+  return { inputs: { ...raw, audio: { body: bytes, contentType: type } }, most };
+}
+
+function checkTts(m: AiTtsModel, raw: Record<string, unknown>): CheckedCall | { error: string } {
+  const allowed = new Set(["text", "speaker", "encoding", "container", "sample_rate", "bit_rate"]);
+  const extra = Object.keys(raw).filter((k) => !allowed.has(k));
+  if (extra.length) return { error: `Not available: ${extra.slice(0, 3).join(", ")}. A text-to-speech model takes text, speaker, encoding, container, sample_rate and bit_rate.` };
+  if (typeof raw.text !== "string" || !raw.text.trim()) return { error: "text is the words to read aloud." };
+  const chars = [...raw.text].length;
+  if (chars > AI_MAX_TTS_CHARS) return { error: `text is at most ${AI_MAX_TTS_CHARS.toLocaleString("en-US")} characters per call; read longer texts in parts (by paragraph).` };
+  if (raw.speaker !== undefined && !m.speakers.includes(raw.speaker as string)) return { error: `speaker is one of: ${m.speakers.join(", ")}.` };
+  if (raw.encoding !== undefined && !TTS_ENCODINGS.has(raw.encoding as string)) return { error: `encoding is one of: ${[...TTS_ENCODINGS].join(", ")}.` };
+  if (raw.container !== undefined && !TTS_CONTAINERS.has(raw.container as string)) return { error: `container is one of: ${[...TTS_CONTAINERS].join(", ")}.` };
+  for (const k of ["sample_rate", "bit_rate"]) {
+    if (raw[k] !== undefined && (typeof raw[k] !== "number" || !Number.isInteger(raw[k]) || (raw[k] as number) <= 0)) return { error: `${k} must be a whole number.` };
+  }
+  return { inputs: { ...raw }, most: { chars } };
+}
+
+// ---------- metering ----------
+
+/** Neurons of a call by what it used. */
+export function neuronsFor(model: string, use: AiUse): number {
+  const m = aiModel(model);
   if (!m) return 0;
-  return (inTokens * m.inPerM + (m.kind === "text" ? outTokens * m.outPerM : 0)) / 1e6;
+  switch (m.kind) {
+    case "text":
+    case "vision":
+      return ((use.inTokens || 0) * m.inPerM + (use.outTokens || 0) * m.outPerM) / 1e6;
+    case "embeddings":
+      return ((use.inTokens || 0) * m.inPerM) / 1e6;
+    case "stt":
+      return (use.audioMinutes || 0) * m.perMinute;
+    case "tts":
+      return ((use.chars || 0) * m.perKChars) / 1000;
+  }
 }
 
-/** The tokens an answer used: the model's own count, else estimated from
- *  the input's size and the answer's text. */
-export function usedTokens(model: string, inTokens: number, out: unknown): { inTokens: number; outTokens: number } {
-  const usage = out && typeof out === "object" ? (out as { usage?: { prompt_tokens?: unknown; completion_tokens?: unknown } }).usage : undefined;
-  const pin = Number(usage?.prompt_tokens);
-  const pout = Number(usage?.completion_tokens);
-  if (AI_MODELS[model]?.kind === "embeddings") return { inTokens: Number.isFinite(pin) && pin > 0 ? pin : inTokens, outTokens: 0 };
-  let outTokens = Number.isFinite(pout) && pout >= 0 ? pout : NaN;
+const num = (v: unknown) => (typeof v === "number" && Number.isFinite(v) && v >= 0 ? v : NaN);
+
+/** What an answer used: the model's own counts (tokens, the audio's
+ *  duration), else the estimate (`most`, and the answer's text). */
+export function usedAmount(model: string, most: AiUse, out: unknown): AiUse {
+  const m = aiModel(model);
+  const o = (out && typeof out === "object" ? out : {}) as any;
+  if (m?.kind === "tts") return { chars: most.chars };
+  if (m?.kind === "stt") {
+    // Whisper: transcription_info.duration; Deepgram: metadata.duration,
+    // else the last word's end; else the estimate before the call
+    let secs = num(o.transcription_info?.duration);
+    if (Number.isNaN(secs)) secs = num(o.metadata?.duration);
+    if (Number.isNaN(secs)) {
+      const ends: number[] = [];
+      for (const ch of o.results?.channels || []) for (const w of ch?.alternatives?.[0]?.words || []) if (Number.isFinite(w?.end)) ends.push(w.end);
+      for (const s of o.segments || []) if (Number.isFinite(s?.end)) ends.push(s.end);
+      if (ends.length) secs = Math.max(...ends);
+    }
+    return { audioMinutes: Number.isNaN(secs) ? most.audioMinutes : secs / 60 };
+  }
+  const usage = o.usage || {};
+  const pin = num(usage.prompt_tokens ?? usage.input_tokens);
+  const inTokens = pin > 0 ? pin : most.inTokens || 0;
+  if (m?.kind === "embeddings") return { inTokens, outTokens: 0 };
+  let outTokens = num(usage.completion_tokens ?? usage.output_tokens);
   if (Number.isNaN(outTokens)) {
-    const o = (out || {}) as { response?: unknown; tool_calls?: unknown };
-    const text = (typeof o.response === "string" ? o.response : JSON.stringify(o.response ?? "")) + (o.tool_calls ? JSON.stringify(o.tool_calls) : "");
+    const msg = Array.isArray(o.choices) ? o.choices[0]?.message || {} : {};
+    const text =
+      (typeof o.response === "string" ? o.response : o.response === undefined ? "" : JSON.stringify(o.response)) +
+      (typeof msg.content === "string" ? msg.content : "") +
+      (Array.isArray(o.output) ? JSON.stringify(o.output) : "") +
+      (typeof msg.reasoning_content === "string" ? msg.reasoning_content : "") +
+      (o.tool_calls ? JSON.stringify(o.tool_calls) : "") +
+      (msg.tool_calls ? JSON.stringify(msg.tool_calls) : "");
     outTokens = estimateTokens(text);
   }
-  return { inTokens: Number.isFinite(pin) && pin > 0 ? pin : inTokens, outTokens };
+  return { inTokens, outTokens };
 }
 
-/** The allowed models with what they cost (env.AI.models()). */
-export function aiModelList() {
-  return Object.entries(AI_MODELS).map(([id, m]) => ({
-    id,
-    kind: m.kind,
-    use: m.use,
-    ...(m.kind === "text"
-      ? { usdPerMillionInputTokens: +(m.inPerM * NEURON_USD).toFixed(3), usdPerMillionOutputTokens: +(m.outPerM * NEURON_USD).toFixed(3) }
-      : { usdPerMillionTokens: +(m.inPerM * NEURON_USD).toFixed(4), dimensions: m.dimensions })
-  }));
+/** Text models that answer in OpenAI's shape (choices) also get
+ *  `response`, so every text model's answer reads the same. Audio from a
+ *  text-to-speech model comes back as bytes (Uint8Array). */
+async function shapeOutput(model: string, out: unknown): Promise<unknown> {
+  const m = aiModel(model);
+  if (m?.kind === "tts") {
+    if (out instanceof Uint8Array) return out;
+    if (out instanceof ArrayBuffer) return new Uint8Array(out);
+    if (isStreamLike(out)) {
+      const bytes = await readAll(out, AI_MAX_TTS_OUTPUT_BYTES);
+      if (!bytes) throw new AiError("The audio answer is too large: read shorter text.");
+      return bytes;
+    }
+    if (out && typeof out === "object" && typeof (out as any).audio === "string") return fromBase64((out as any).audio);
+    return out;
+  }
+  if ((m?.kind === "text" || m?.kind === "vision") && out && typeof out === "object" && (out as any).response === undefined) {
+    const content = answerText(out);
+    if (content !== null) return { ...(out as object), response: content };
+  }
+  return out;
 }
+
+/** The answer's text in OpenAI's shapes: chat completions (choices) or
+ *  Responses (output items of type "message"); null when neither. */
+function answerText(out: unknown): string | null {
+  const o = out as any;
+  if (Array.isArray(o.choices)) return typeof o.choices[0]?.message?.content === "string" ? o.choices[0].message.content : null;
+  if (Array.isArray(o.output)) {
+    const parts = o.output.filter((x: any) => x?.type === "message").flatMap((x: any) => (Array.isArray(x.content) ? x.content : []));
+    const texts = parts.filter((p: any) => p?.type === "output_text" && typeof p.text === "string").map((p: any) => p.text);
+    return texts.length ? texts.join("") : null;
+  }
+  return null;
+}
+
+/** The allowed models with what they cost (env.AI.models()). Frontier
+ *  models only when the gateway is set up. */
+export function aiModelList(frontier?: FrontierConfig) {
+  const r = (n: number, d: number) => +n.toFixed(d);
+  const list: Record<string, unknown>[] = Object.entries(AI_MODELS).map(([id, m]) => {
+    switch (m.kind) {
+      case "text":
+      case "vision":
+        return {
+          id,
+          kind: m.kind,
+          use: m.use,
+          usdPerMillionInputTokens: r(m.inPerM * NEURON_USD, 3),
+          usdPerMillionOutputTokens: r(m.outPerM * NEURON_USD, 3),
+          ...(m.kind === "vision" ? { usdPerImageAtMost: r(AI_IMAGE_TOKENS * m.inPerM * NEURON_USD / 1e6, 5) } : {})
+        };
+      case "embeddings":
+        return { id, kind: m.kind, use: m.use, usdPerMillionTokens: r(m.inPerM * NEURON_USD, 4), dimensions: m.dimensions };
+      case "stt":
+        return { id, kind: m.kind, use: m.use, usdPerAudioMinute: r(m.perMinute * NEURON_USD, 5) };
+      case "tts":
+        return { id, kind: m.kind, use: m.use, usdPer1000Characters: r(m.perKChars * NEURON_USD, 4), speakers: m.speakers };
+    }
+  });
+  if (frontier) {
+    for (const [id, m] of Object.entries(FRONTIER_MODELS)) {
+      const fee = 1 + UNIFIED_BILLING_FEE;
+      list.push({
+        id,
+        kind: "text",
+        use: m.use,
+        usdPerMillionInputTokens: r(m.inUsdPerM * fee, 4),
+        usdPerMillionOutputTokens: r(m.outUsdPerM * fee, 4),
+        ...(m.longFrom !== undefined ? { longPromptFromTokens: m.longFrom, longUsdPerMillionInputTokens: r(m.longInUsdPerM! * fee, 4), longUsdPerMillionOutputTokens: r(m.longOutUsdPerM! * fee, 4) } : {})
+      });
+    }
+  }
+  return list;
+}
+
+// ---------- running ----------
 
 export interface AiDeps {
   /** Workers AI (Env.AI) */
-  ai: { run(model: string, inputs: Record<string, unknown>): Promise<unknown> } | undefined;
+  ai: (GatewayBinding & { run(model: string, inputs: Record<string, unknown>, options?: object): Promise<unknown> }) | undefined;
   db: D1Database;
   /** Neurons used, for the monthly budget */
   meter(neurons: number): void;
   /** The clock (tests) */
   now?: () => number;
+  /** Frontier models through AI Gateway (app-ai-frontier.ts); off when unset */
+  frontier?: FrontierConfig;
+  /** fetch, for the gateway's REST API (tests) */
+  fetch?: typeof fetch;
+  /** Work after the answer (the gateway's cost check) */
+  waitUntil?: (p: Promise<unknown>) => void;
+  /** A pause before reading the gateway's log (tests: none) */
+  wait?: (ms: number) => Promise<void>;
+}
+
+/** One call, ready to run: the most it can cost (neurons), how to run it,
+ *  and what it then cost. */
+interface AiCall {
+  most: number;
+  run(): Promise<unknown>;
+  settle(out: unknown): Promise<{ out: unknown; neurons: number; after?: () => Promise<void> }>;
+}
+
+async function prepareCall(deps: AiDeps, caller: { companyId: string; app?: string }, model: string, inputs: unknown): Promise<AiCall> {
+  const fm = deps.frontier ? frontierModel(model) : undefined;
+  if (fm && deps.frontier) {
+    const cfg = deps.frontier;
+    const checked = checkFrontierInputs(model, inputs, AI_MAX_INPUT_CHARS);
+    if ("error" in checked) throw new AiError(checked.error);
+    const doFetch = deps.fetch || fetch;
+    let logId: string | null = null;
+    return {
+      most: frontierNeurons(model, checked.inTokens, checked.maxOut),
+      run: async () => {
+        const r = await runFrontier(cfg, deps.ai, doFetch, model, checked.inputs, { companyId: caller.companyId, app: caller.app || "" });
+        logId = r.logId;
+        return r.out;
+      },
+      settle: async (raw) => {
+        const out = parseFrontierOutput(model, raw);
+        const inTokens = out.usage.prompt_tokens ?? checked.inTokens;
+        const outTokens = out.usage.completion_tokens ?? estimateTokens(out.response);
+        out.usage = { prompt_tokens: inTokens, completion_tokens: outTokens };
+        return {
+          out,
+          neurons: frontierNeurons(model, inTokens, outTokens),
+          after: () =>
+            reconcileFrontier(cfg, deps.ai, doFetch, { model, companyId: caller.companyId, app: caller.app || "", logId, inTokens, outTokens }, deps.wait || ((ms) => new Promise((r) => setTimeout(r, ms))))
+        };
+      }
+    };
+  }
+  const checked = checkAiInputs(model, await readAudioInputs(model, inputs));
+  if ("error" in checked) throw new AiError(checked.error);
+  return {
+    most: neuronsFor(model, checked.most),
+    run: () => {
+      // Deepgram takes the audio as a stream (Cloudflare's own example: a fetch's body)
+      const a = checked.inputs.audio as { body?: unknown; contentType?: string } | undefined;
+      const body = a && a.body instanceof Uint8Array ? { ...checked.inputs, audio: { body: new Response(a.body as unknown as BodyInit).body, contentType: a.contentType } } : checked.inputs;
+      return deps.ai!.run(model, body);
+    },
+    settle: async (raw) => ({ out: await shapeOutput(model, raw), neurons: neuronsFor(model, usedAmount(model, checked.most, raw)) })
+  };
 }
 
 /** One env.AI.run of an app: checked, within the company's daily neurons,
- *  run on Workers AI and metered. Throws AiError with our words. */
-export async function runAppAi(deps: AiDeps, caller: { companyId: string; tier: Tier }, model: string, inputs: unknown): Promise<unknown> {
-  if (!deps.ai) throw new AiError("AI isn't available right now.");
-  const checked = checkAiInputs(model, inputs);
-  if ("error" in checked) throw new AiError(checked.error);
+ *  run on Workers AI (or a frontier model on AI Gateway) and metered.
+ *  Throws AiError with our words. */
+export async function runAppAi(deps: AiDeps, caller: { companyId: string; tier: Tier; app?: string }, model: string, inputs: unknown): Promise<unknown> {
+  if (!deps.ai && !(deps.frontier?.accountId && frontierModel(model))) throw new AiError("AI isn't available right now.");
+  const call = await prepareCall(deps, caller, model, inputs);
   const limit = AI_DAILY_NEURONS[caller.tier === "paid" ? "paid" : "free"];
   const key = `app_ai:${caller.companyId}`;
   // The day of the reservation: a call across midnight settles on it
   const day = capDay(deps.now?.());
-  const reserved = Math.ceil(neuronsFor(model, checked.inTokens, checked.maxOut));
-  if (reserved > limit) throw new AiError(`This call could use ${reserved.toLocaleString("en-US")} neurons, more than the daily ${limit.toLocaleString("en-US")}: send less text or a lower max_tokens.`);
+  const reserved = Math.ceil(call.most);
+  if (reserved > limit) throw new AiError(`This call could use ${reserved.toLocaleString("en-US")} neurons, more than the daily ${limit.toLocaleString("en-US")}: send less (shorter text or audio, fewer images) or a lower max_tokens.`);
   if (!(await reserveDailyAmount(deps.db, key, reserved, limit, day))) {
     throw new AiError(`The company's daily AI limit (${limit.toLocaleString("en-US")} neurons, about $${(limit * NEURON_USD).toFixed(2)}) is reached. It resets at 00:00 UTC.`);
   }
-  let out: unknown;
+  let raw: unknown;
   try {
-    out = await deps.ai.run(model, checked.inputs);
+    raw = await call.run();
   } catch (e) {
     await releaseDailyAmount(deps.db, key, reserved, day);
     const msg = String((e as Error)?.message || e).replace(/\s+/g, " ").slice(0, 300);
     console.error(JSON.stringify({ app_ai_failed: msg.slice(0, 200), model }));
     throw new AiError(`AI: ${msg}`);
   }
-  const used = usedTokens(model, checked.inTokens, out);
-  const neurons = neuronsFor(model, used.inTokens, used.outTokens);
+  let settled: Awaited<ReturnType<AiCall["settle"]>>;
+  try {
+    settled = await call.settle(raw);
+  } catch (e) {
+    // It ran: what it was reserved at is what it cost
+    deps.meter(reserved);
+    throw e instanceof AiError ? e : new AiError("AI: the answer couldn't be read.");
+  }
   // Settle the day's count on what was used: the rest back, or (the
   // model's own count over the estimate) the difference added, past the
   // limit if need be, so the day's count never runs behind what was used
-  const diff = Math.ceil(neurons) - reserved;
+  const diff = Math.ceil(settled.neurons) - reserved;
   if (diff < 0) await releaseDailyAmount(deps.db, key, -diff, day);
   else if (diff > 0) await addDailyAmount(deps.db, key, diff, day);
-  deps.meter(neurons);
-  return out;
+  deps.meter(settled.neurons);
+  if (settled.after) {
+    const p = settled.after().catch((e) => console.error("ai gateway reconcile failed", String(e).slice(0, 200)));
+    if (deps.waitUntil) deps.waitUntil(p);
+  }
+  return settled.out;
 }
 
 export interface AppAIProps {
@@ -244,7 +778,9 @@ export class AppAI extends WorkerEntrypoint<Env, AppAIProps> {
       deps: {
         ai: this.env.AI as unknown as AiDeps["ai"],
         db: this.env.DB,
-        meter: (n) => usageBuffer.add(companySink(this.env), p.companyId, p.app, "ai_neurons", n, (x) => this.ctx.waitUntil?.(x))
+        meter: (n) => usageBuffer.add(companySink(this.env), p.companyId, p.app, "ai_neurons", n, (x) => this.ctx.waitUntil?.(x)),
+        frontier: frontierConfig(this.env),
+        waitUntil: (x) => this.ctx.waitUntil?.(x)
       }
     };
   }
@@ -259,6 +795,6 @@ export class AppAI extends WorkerEntrypoint<Env, AppAIProps> {
     }
   }
   async models() {
-    return aiModelList();
+    return aiModelList(frontierConfig(this.env));
   }
 }

@@ -6,6 +6,16 @@ What waits on whom. Updated by Claude at the end of every work session; last upd
 
 - [ ] **Legal templates**: have someone read `skills/launch/legal.md` before wave 1 is announced.
 - [ ] **Newsletter** (wave 7, [#190](https://github.com/janwilmake/openpolsia/pull/190)): review (it sends email to lists: shared reputation), then apply `migrations/0059_newsletter.sql` to the remote D1 before deploying. Turnstile (optional, off until set): one Cloudflare Turnstile widget with hostnames `openpolsia.app` and `firmkit.cloud`; the var `TURNSTILE_SITE_KEY` and the secret `TURNSTILE_SECRET_KEY` (a brand's own widget: `TURNSTILE_SITE_KEY_FIRMKIT` / `TURNSTILE_SECRET_KEY_FIRMKIT`). Decided: sent from `<slug>@openpolsia.app` (own domain once verified); a first slice of 10% (at most 200) with a 30-minute check; a company's first newsletter at most 500. Check: is 20,000 newsletter emails a day for all companies (`NEWSLETTER_LIMITS.accountDaily`) within our Resend plan with room for sign-in and app email?
+- [ ] **AI in apps 2.0** (PR open): review and merge. Step 1 adds Workers AI models for apps (no setup): speech to text (Whisper, Nova-3), read aloud (Aura 2 en/es), image understanding (Gemma 4, Mistral Small 3.1), gpt-oss-120b; Gemma 3 is gone (Cloudflare deprecated it 30 May). Your call: Llama 4 Scout's image input is left out because Meta's licence doesn't grant multimodal Llama to companies based in the EU (one line to add if you read it otherwise).
+- [ ] **Frontier models in apps** (Claude, GPT, Gemini through AI Gateway, step 2 of the PR above; code ready, off until `AI_GATEWAY_ID` is set). Ideally on a **separate Cloudflare account**, so a suspension over a provider's terms never touches hosting:
+  1. Sign up a second Cloudflare account at https://dash.cloudflare.com/sign-up (another address, e.g. jan+ai@...). In it: Manage Account → Billing → add a credit or debit card as the primary payment method (not PayPal, Apple Pay or Google Pay).
+  2. AI → AI Gateway → Create Gateway, name `firmkit-apps`. In its Settings: Logging on (the cost check reads the logs); leave "Require provider credentials" off (it would block Unified Billing).
+  3. AI Gateway page → Credits Available → Manage → Top-up credits → $25 → Confirm and pay (you're charged $26.25: the 5% fee). Optional: "Setup auto top-up credits" with a low threshold.
+  4. Optional safety net: the gateway → Policies → a spend cap per day for the whole gateway.
+  5. My Profile → API Tokens → Create Token → Custom token: permissions Account / Workers AI / Read and Account / AI Gateway / Read, account resources: only the new account. Copy the token.
+  6. Copy the new account's ID: the 32 characters after dash.cloudflare.com/ in the address bar while you are in that account.
+  7. In this repo: `npx wrangler secret put AI_GATEWAY_TOKEN --env prod` (paste the token); give Claude the account ID, and Claude adds `AI_GATEWAY_ID` = `firmkit-apps` and `AI_GATEWAY_ACCOUNT_ID` to the prod vars.
+  Then Claude runs a 1-hour spike before founders see it: each model a few calls of different sizes from a test company, comparing our metered cost with the gateway's (the `ai_gateway_cost` log lines), and checking each provider's answer shape. Only then do the docs and skill mention these models.
 - [ ] **Free plan**: allow a real sign-up form on free, so every new founder's first site has one?
 - [ ] **Social posting apps** (X, LinkedIn, Bluesky, Threads and TikTok (sandbox) are live):
   - [ ] **Meta** Instagram + Facebook Pages ([#181](https://github.com/janwilmake/openpolsia/pull/181)): use case settings and the secrets `INSTAGRAM_APP_ID`/`INSTAGRAM_APP_SECRET`, `META_APP_ID`/`META_APP_SECRET` (your password when Meta asks). Link the app to the verified business portfolio (retry 8 Dec), then app review with screencasts.
@@ -68,6 +78,7 @@ Top 5, decided 6 Dec:
 ## After a bunch more tools
 
 - Demo companies, short videos, Show HN, Reddit, Product Hunt, build in public (`research/distribution-plan.md`).
+- Image generation in apps: only after moderation of prompts and pictures, and the EU AI Act marking of AI-made images (machine-readable, Art. 50); then Workers AI's image models. Not in anything the Claude directory reviews until then.
 
 ## Done this week
 
