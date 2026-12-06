@@ -9,8 +9,9 @@
 // - the month's payments: the company's charges created in that month
 //   (UTC), paid, as Stripe has them now; revenue = captured less the
 //   refunds that succeeded (a pending one still counts as revenue, and the
-//   month is checked again a day later until none is pending); lost
-//   disputes as LOST_DISPUTES_COUNT_AS_REVENUE says;
+//   month is checked again a day later until none is pending), and less
+//   lost disputes (like refunds, when lost from the start of that rule;
+//   open and won ones count as revenue);
 // - what OpenPolsia kept: each payment's application fee less everything
 //   refunded of it (fee returns on refunds, earlier rebates, anything), and
 //   less what Stripe still has to return for refunds made through the API
@@ -57,8 +58,8 @@
 // checks it with more calls.
 
 import type { Env } from "../../platform/types";
-import { platformCall, platformKey, getAccount, addRevenue, feeShare, StripeApiError, STRIPE_MODES, FEE_BY_STRIPE, type StripeMode } from "./stripe-connect";
-import { bracketFee, feeTiersFrom, isMonth, monthOf, monthRange, previousMonth, LOST_DISPUTES_COUNT_AS_REVENUE, STRIPE_FEE_BPS } from "./fee-tiers";
+import { platformCall, platformKey, getAccount, addRevenue, feeShare, countedLostDisputes, StripeApiError, STRIPE_MODES, FEE_BY_STRIPE, type StripeMode } from "./stripe-connect";
+import { bracketFee, feeTiersFrom, isMonth, monthOf, monthRange, previousMonth, STRIPE_FEE_BPS } from "./fee-tiers";
 
 /** Per cron run: months checked (live first) and Stripe calls; per month
  *  in a run: Stripe calls; how long a check may take; the wait after a
@@ -318,8 +319,12 @@ export async function rebateMonth(
       if (PENDING_REFUND.includes(r?.status)) result.pending = true;
     }
     let lost = 0;
-    if (!LOST_DISPUTES_COUNT_AS_REVENUE && ch.disputed) {
-      for (const d of await allOf(call, env, mode, "/v1/disputes", { charge: ch.id }, account)) if (d?.status === "lost" && Number.isInteger(d.amount)) lost += d.amount;
+    // Lost disputes count like refunds (fee-tiers.ts): those lost from the
+    // start of that rule (stripe-connect.ts: countedLostDisputes)
+    if (ch.disputed) {
+      const lostList = (await allOf(call, env, mode, "/v1/disputes", { charge: ch.id }, account)).filter((d) => d?.status === "lost" && typeof d.id === "string" && Number.isInteger(d.amount));
+      const counted = await countedLostDisputes(env, companyId, mode, lostList.map((d) => String(d.id)));
+      for (const d of lostList) if (counted.has(d.id)) lost += d.amount;
     }
     const net = Math.max(0, captured - Math.min(captured, refunded + lost));
     const chCur = String(ch.currency || "").toLowerCase();
@@ -347,7 +352,7 @@ export async function rebateMonth(
     const feeRefunded = Number(fee.amount_refunded) || 0;
     // The fee's own refunds, read only when some of it was refunded
     const feeRefunds = feeRefunded > 0 ? await allOf(call, env, mode, `/v1/application_fees/${fee.id}/refunds`, {}, undefined, objOr(fee.refunds)) : [];
-    const ours = feeRefunds.reduce((n, fr) => n + (fr?.metadata?.openpolsia_refund || fr?.metadata?.openpolsia_rebate ? Number(fr.amount) || 0 : 0), 0);
+    const ours = feeRefunds.reduce((n, fr) => n + (fr?.metadata?.openpolsia_refund || fr?.metadata?.openpolsia_dispute || fr?.metadata?.openpolsia_rebate ? Number(fr.amount) || 0 : 0), 0);
     for (const fr of feeRefunds) if (fr?.metadata?.openpolsia_rebate === month) rebatedBefore[feeCur] = (rebatedBefore[feeCur] || 0) + (Number(fr.amount) || 0);
     // Refunds made through the API: Stripe returns their share of the fee,
     // maybe later than the refund. What it hasn't returned yet isn't ours to give

@@ -12,6 +12,13 @@
 // (stripe-fee-rebates.ts). This file is the arithmetic and the months,
 // with no Stripe calls.
 //
+// Revenue is what customers paid less refunds and lost disputes (the
+// customer's bank took the money back; decided 6 Dec 2026): a lost
+// dispute counts like a refund, with no fee on that money. Stripe keeps
+// OpenPolsia's fee on a dispute, so it is refunded like a refund's
+// (stripe-connect.ts, stripe-fee-rebates.ts). Won and open disputes change
+// nothing.
+//
 // Currencies: the brackets are in euros. A month is counted per currency
 // the payments settle in (the connected account's balance), which for
 // almost every company is one currency. In euros it is exact; another
@@ -30,10 +37,6 @@ export const FEE_BRACKETS: { upTo: number; bps: number }[] = [
   { upTo: 10_000_00, bps: 750 },
   { upTo: Infinity, bps: 500 }
 ];
-/** Lost disputes: the customer's bank took the money back, and Stripe
- *  keeps OpenPolsia's fee on it. true: they count as revenue (as before the
- *  brackets); false: they count like refunds. The founder decides. */
-export const LOST_DISPUTES_COUNT_AS_REVENUE = true;
 /** The brackets in words, for the founder and the AI */
 export const FEE_TEXT = "20% of the first €100 a month, 10% of the part up to €1,000, 7.5% up to €10,000 and 5% above";
 /** What Stripe takes of every payment (the Platform pricing tool's rule) */
