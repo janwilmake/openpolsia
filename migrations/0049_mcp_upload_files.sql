@@ -2,7 +2,8 @@
 -- uploadFiles makes one for a grant, a company and a folder (replace or
 -- not); the view in the chat sends files one per request with it for 60
 -- minutes, up to a number of files and bytes (files, bytes: what was taken).
--- begun_at: replace's one clearing of the folder, before the first file.
+-- begun_at: replace's one clearing of the folder, before the first file
+-- (minus its start time while it runs, the time once it is done).
 -- Only the token's SHA-256 is stored. Rows go a day after they expire (the
 -- daily cron).
 CREATE TABLE IF NOT EXISTS mcp_upload_files (

@@ -134,7 +134,7 @@ import { billingApi, defaultCompany, ACCOUNT_TOOL_NAMES, DELETE_LINK_TTL_MS } fr
 import { syncActiveCompanies } from "../src/plan";
 import { movedPageHTML } from "../src/pages/moved";
 import { receiveUpload, beginDropZone, planEntry, MAX_UPLOAD_BYTES, MAX_UPLOAD_ENTRIES } from "../src/mcp-upload";
-import { UPLOAD_URI, UPLOAD_META, UPLOAD_FILES_PATH, UPLOAD_FILES_TTL_MS } from "../src/mcp-upload-files";
+import { CLEARING_STALE_MS, UPLOAD_URI, UPLOAD_META, UPLOAD_FILES_PATH, UPLOAD_FILES_TTL_MS } from "../src/mcp-upload-files";
 import { receiveSecret, readCapped, SECRET_LINKS_PER_DAY } from "../src/mcp-secret";
 import { MCP_UPLOAD_BYTES_PER_DAY, MCP_VERSIONS_PER_DAY } from "../src/caps";
 import { MAX_SAVED_DOC_BYTES, DOC_REV_SQL, documentSource } from "../src/doc-store";
@@ -240,7 +240,7 @@ main.exec(readFileSync(join(ROOT, "migrations/0041_mcp_secret_link.sql"), "utf8"
 main.exec(readFileSync(join(ROOT, "migrations/0042_mcp_sessions.sql"), "utf8"));
 main.exec(readFileSync(join(ROOT, "migrations/0044_routine_triggers.sql"), "utf8"));
 main.exec(readFileSync(join(ROOT, "migrations/0045_stripe_approval_link.sql"), "utf8"));
-main.exec(readFileSync(join(ROOT, "migrations/0048_mcp_upload_files.sql"), "utf8"));
+main.exec(readFileSync(join(ROOT, "migrations/0049_mcp_upload_files.sql"), "utf8"));
 main.exec(readFileSync(join(ROOT, "migrations/0022_files.sql"), "utf8"));
 main.exec(readFileSync(join(ROOT, "migrations/0027_stripe_connect.sql"), "utf8"));
 // Own domains and email on them (step 7: domainSteps, setupDomain, mail tools)
@@ -3866,7 +3866,7 @@ await test("MCP apps: initialize offers resources; resources/list and read give 
     assert.deepEqual(r._meta, { ui: { csp: { connectDomains: [], resourceDomains: [] } } }, `${r.uri}: the view settings on the list entry`);
   }
   assert.deepEqual(((await (await rpc(T, { jsonrpc: "2.0", id: 2, method: "resources/templates/list" })).json()) as any).result, { resourceTemplates: [] });
-  for (const uri of [APPROVALS_URI, OVERVIEW_URI, TEST_URI]) {
+  for (const uri of [APPROVALS_URI, OVERVIEW_URI, UPLOAD_URI, TEST_URI]) {
     const read = (await (await rpc(T, { jsonrpc: "2.0", id: 3, method: "resources/read", params: { uri } })).json()) as any;
     const c = read.result.contents[0];
     assert.equal(c.uri, uri);
@@ -3876,7 +3876,7 @@ await test("MCP apps: initialize offers resources; resources/list and read give 
     assert.match(c.text, /protocolVersion: "2026-01-26"/);
     assert.match(c.text, /ui\/notifications\/initialized/);
     assert.match(c.text, /ui\/notifications\/size-changed/);
-    if (uri !== TEST_URI) assert.match(c.text, /#f7f5ef/);
+    if (uri !== TEST_URI) assert.match(c.text, uri === UPLOAD_URI ? /#10120f/ : /#f7f5ef/);
     assert.doesNotMatch(c.text, /setTimeout\(initialized/, "initialized only after the host's answer");
     assert.doesNotMatch(c.text, /<script[^>]+src=|<link[^>]+href=|@import|url\(/i, "nothing loaded from outside");
     assert.doesNotMatch(c.text, /innerHTML/, "data goes in as text, never as HTML");
@@ -3899,7 +3899,7 @@ await test("MCP apps: initialize offers resources; resources/list and read give 
   // The handshake as the spec has it (and the SDK's App.connect): only
   // ui/initialize until the host answers, then ui/notifications/initialized,
   // then the sizes. Each view's script runs here against a fake host.
-  for (const uri of [APPROVALS_URI, OVERVIEW_URI, TEST_URI]) {
+  for (const uri of [APPROVALS_URI, OVERVIEW_URI, UPLOAD_URI, TEST_URI]) {
     const text = ((await (await rpc(T, { jsonrpc: "2.0", id: 3, method: "resources/read", params: { uri } })).json()) as any).result.contents[0].text as string;
     const v = runView(text);
     await tick();
@@ -4837,7 +4837,7 @@ await test("replace: begin moves the folder's documents to the trash once (one e
   assert.match(((await early.json()) as any).error, /begin first/);
   assert.equal(c1Doc("apps/rep/a.html").content, "old a");
   // While begin clears the folder, files wait (they'd go to the trash with it)
-  main.prepare(`UPDATE mcp_upload_files SET begun_at = -1 WHERE token_hash = ?`).run(dzRow(r.token).token_hash);
+  main.prepare(`UPDATE mcp_upload_files SET begun_at = ? WHERE token_hash = ?`).run(-(Date.now() - 1000), dzRow(r.token).token_hash);
   const meanwhile = await dzPut(r.token, "a.html", "new a");
   assert.equal(meanwhile.status, 409);
   assert.match(((await meanwhile.json()) as any).error, /still being cleared/);
@@ -4875,6 +4875,29 @@ await test("replace: begin moves the folder's documents to the trash once (one e
   assert.equal(dzRow(r2.token).begun_at, null, "not used up");
   companies.c1.sql.exec("UPDATE delete_budget SET documents = ? WHERE id = ?", was, budgetId);
   assert.equal((await dzBegin(r2.token)).status, 200);
+
+  // A clearing that never finished (the request died between the claim
+  // and its end): within CLEARING_STALE_MS files wait; after it, it counts
+  // as not begun and begin claims it again
+  companies.c1.write("apps/rep/c.html", "old c");
+  const r3 = await dropZone({ folder: "apps/rep", replace: true });
+  const h3 = dzRow(r3.token).token_hash;
+  main.prepare(`UPDATE mcp_upload_files SET begun_at = ? WHERE token_hash = ?`).run(-(Date.now() - CLEARING_STALE_MS + 60_000), h3);
+  assert.equal((await dzBegin(r3.token)).status, 409, "a recent clearing isn't claimed again");
+  assert.match(((await (await dzPut(r3.token, "c.html", "new c")).json()) as any).error, /still being cleared/);
+  main.prepare(`UPDATE mcp_upload_files SET begun_at = ? WHERE token_hash = ?`).run(-(Date.now() - CLEARING_STALE_MS - 1000), h3);
+  const stale = await dzPut(r3.token, "c.html", "new c");
+  assert.equal(stale.status, 409);
+  assert.match(((await stale.json()) as any).error, /begin first/, "a stale clearing: begin again");
+  const again = await dzBegin(r3.token);
+  const ag = (await again.json()) as any;
+  assert.equal(again.status, 200, JSON.stringify(ag));
+  assert.ok(ag.moved >= 1);
+  assert.equal(c1Doc("apps/rep/c.html"), undefined);
+  assert.ok(dzRow(r3.token).begun_at > 0, "done: files may come");
+  assert.equal((await dzPut(r3.token, "c.html", "new c")).status, 200);
+  assert.equal(c1Doc("apps/rep/c.html").content, "new c");
+  assert.equal((await dzBegin(r3.token)).status, 409, "still once after the retry");
 });
 
 await test("side by side: a drop zone file whose document changed while it waited on D1 isn't written (no second document of one title, no change lost)", async () => {
@@ -4959,6 +4982,27 @@ const modern = async (token: string, id: number, method: string, params: Record<
   const res = await rpc(token, modernBody(id, method, params), { ...modernHeaders(method), ...headers });
   return { status: res.status, body: (await res.json()) as any };
 };
+
+await test("uploadFiles on 2026-07-28 (claude.ai web): the token reaches the view in the result's _meta, next to serverInfo, and works", async () => {
+  freshMinute();
+  const r = await modern(dz.access_token, 61, "tools/call", { name: "uploadFiles", arguments: { folder: "research/modern" } });
+  assert.equal(r.status, 200);
+  const res = r.body.result;
+  assert.equal(res.resultType, "complete");
+  assert.equal(res.isError, false, JSON.stringify(res).slice(0, 300));
+  assert.equal(res._meta["io.modelcontextprotocol/serverInfo"].name, "openpolsia", "who answers, still there");
+  const m = res._meta[UPLOAD_META];
+  assert.match(m?.token ?? "", /^opuf_[A-Za-z0-9_-]{43}$/, "the token, for the view");
+  assert.equal(m.uploadUrl, ORIGIN + UPLOAD_FILES_PATH);
+  assert.equal(m.folder, "research/modern");
+  assert.ok(!JSON.stringify(res.content).includes(m.token) && !JSON.stringify(res.structuredContent).includes(m.token), "never in what the model reads");
+  const put = await dzPut(m.token, "note.md", "from the modern view");
+  assert.equal(put.status, 200);
+  assert.equal(c1Doc("research/modern/note.md").content, "from the modern view");
+  // A result without its own _meta: only serverInfo, as before
+  const plain = await modern(dz.access_token, 62, "tools/list");
+  assert.deepEqual(Object.keys(plain.body.result._meta), ["io.modelcontextprotocol/serverInfo"]);
+});
 
 await test("skills: every skill folder is served, each SKILL.md parses (the same as a YAML parser), names follow the Agent Skills rules, and sizes stay far under the limits", () => {
   assert.deepEqual(readdirSync(SKILLS_DIR).filter((f) => !f.startsWith(".")).sort(), [...SKILL_NAMES].sort(), "a folder per skill, no other");

@@ -95,9 +95,10 @@
     var s = c && c.safeAreaInsets;
     if (s) document.body.style.padding = (14 + (s.top || 0)) + "px " + (14 + (s.right || 0)) + "px " + (14 + (s.bottom || 0)) + "px " + (14 + (s.left || 0)) + "px";
   }
-  var lastW = 0, lastH = 0, sizeQueued = false;
+  // Sizes only after ui/notifications/initialized, as the SDK's App does
+  var lastW = 0, lastH = 0, sizeQueued = false, initDone = false;
   function sendSize() {
-    if (sizeQueued) return;
+    if (!initDone || sizeQueued) return;
     sizeQueued = true;
     requestAnimationFrame(function () {
       sizeQueued = false;
@@ -487,7 +488,18 @@
   }
 
   // ---------- Start ----------
-  new ResizeObserver(sendSize).observe(document.body);
+  // The handshake in the spec's order (the SDK's App.connect): ui/initialize,
+  // the host's answer, then ui/notifications/initialized and only then the
+  // sizes; nothing else is sent before the answer
+  function initialized() {
+    if (initDone) return;
+    initDone = true;
+    notify("ui/notifications/initialized", {});
+    var ro = new ResizeObserver(sendSize);
+    ro.observe(document.documentElement);
+    ro.observe(document.body);
+    sendSize();
+  }
   log("view loaded");
   request("ui/initialize", {
     protocolVersion: "2026-01-26",
@@ -496,12 +508,11 @@
   }).then(function (r) {
     log("initialized; host:", r && r.hostInfo);
     applyContext(r && r.hostContext);
-    notify("ui/notifications/initialized", {});
+    initialized();
   }).catch(function (e) {
     log("ui/initialize failed:", e && e.message || e);
     setStatus("This view needs a host with MCP Apps.", "bad");
   });
-  sendSize();
 })();
 </script>
 </body>

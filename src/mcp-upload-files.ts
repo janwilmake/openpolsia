@@ -7,7 +7,7 @@
 // company or preview files; the same paths refused, the same limits).
 //
 // The token: random (opuf_...), only its SHA-256 stored (mcp_upload_files,
-// migration 0048), for one grant, company and folder (and replace), valid
+// migration 0049), for one grant, company and folder (and replace), valid
 // UPLOAD_FILES_TTL_MS. Never in the model's text or structuredContent: only
 // the result's _meta (UPLOAD_META), which the host hands to the view. Unlike
 // uploadLink's it is used for many files within the hour, up to
@@ -47,8 +47,10 @@ export const UPLOAD_META = "com.openpolsia/upload";
 const MB = 1024 * 1024;
 const TOKEN = /^opuf_[A-Za-z0-9_-]{43}$/;
 const hashOf = (token: string) => sha256Hex("mcp-upload-files:" + token);
-/** begun_at while replace clears the folder */
-const CLEARING = -1;
+/** begun_at while replace clears the folder: minus the time it started
+ *  (negative). A clearing older than this never finished (the request
+ *  died between the claim and its end): begin may claim it again. */
+export const CLEARING_STALE_MS = 5 * 60_000;
 
 // ---------- The tool (run in the worker, mcp-apps.ts) ----------
 
@@ -178,13 +180,18 @@ export async function handleUploadFiles(request: Request, env: Env, ctx: Pick<Ex
     return { status: 500, body: { error: "Something went wrong on our side. Try again in a minute." } };
   };
 
-  // replace: once, before the first file. begun_at is CLEARING while the
-  // folder is cleared, so no file lands in it meanwhile (and then goes to
-  // the trash with the folder); the time once it is done.
+  // replace: once, before the first file. begun_at is minus the start time
+  // while the folder is cleared, so no file lands in it meanwhile (and then
+  // goes to the trash with the folder); the time once it is done. A
+  // clearing older than CLEARING_STALE_MS never finished: claimed again.
   if (begin) {
     if (!row.replace) return answer({ moved: 0, note: "Nothing to clear: this drop zone doesn't replace the folder." });
-    const claimed = await env.DB.prepare(`UPDATE mcp_upload_files SET begun_at = ? WHERE token_hash = ? AND begun_at IS NULL AND files = 0 RETURNING token_hash`)
-      .bind(CLEARING, hash)
+    const now = Date.now();
+    const clearing = -now;
+    const claimed = await env.DB.prepare(
+      `UPDATE mcp_upload_files SET begun_at = ?1 WHERE token_hash = ?2 AND files = 0 AND (begun_at IS NULL OR (begun_at < 0 AND begun_at > ?3)) RETURNING token_hash`
+    )
+      .bind(clearing, hash, -(now - CLEARING_STALE_MS))
       .first();
     if (!claimed) return answer({ error: "The folder was cleared already for this drop zone (once, before the first file)." }, 409);
     let out: UploadAnswer;
@@ -193,9 +200,11 @@ export async function handleUploadFiles(request: Request, env: Env, ctx: Pick<Ex
     } catch (e) {
       out = ourFault(e);
     }
-    // Cleared: files may come. Not cleared: it may be tried again
-    await env.DB.prepare(`UPDATE mcp_upload_files SET begun_at = ? WHERE token_hash = ?`)
-      .bind(out.status >= 400 ? null : Date.now(), hash)
+    // Cleared: files may come. Not cleared: it may be tried again. Only
+    // this claim's own clearing is ended (a stale one claimed again since
+    // is the later request's)
+    await env.DB.prepare(`UPDATE mcp_upload_files SET begun_at = ? WHERE token_hash = ? AND begun_at = ?`)
+      .bind(out.status >= 400 ? null : Date.now(), hash, clearing)
       .run();
     log({ begin: true, moved: out.body.moved }, out.status < 400);
     return answer(out.body, out.status);
@@ -215,8 +224,10 @@ export async function handleUploadFiles(request: Request, env: Env, ctx: Pick<Ex
   }
   if (row.replace && !(Number(row.begun_at) > 0)) {
     drop();
+    const begunAt = row.begun_at === null ? null : Number(row.begun_at);
+    const clearing = begunAt !== null && begunAt < 0 && -begunAt > Date.now() - CLEARING_STALE_MS;
     return answer(
-      { error: row.begun_at === CLEARING ? "The folder is still being cleared (replace): try again in a moment." : "This drop zone replaces the folder: POST /mcp/upload-files/begin first." },
+      { error: clearing ? "The folder is still being cleared (replace): try again in a moment." : "This drop zone replaces the folder: POST /mcp/upload-files/begin first." },
       409
     );
   }

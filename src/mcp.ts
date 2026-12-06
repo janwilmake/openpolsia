@@ -286,9 +286,12 @@ export async function handleMcp(request: Request, env: Env, ctx: Pick<ExecutionC
     );
 
   // A result: a modern one says it is complete, who answers, and (lists,
-  // reads) how long it may be kept
-  const done = (result: Record<string, unknown>, cache?: Record<string, unknown>) =>
-    reply(rpcResult(id, modern ? { resultType: "complete", ...cache, ...result, _meta: { "io.modelcontextprotocol/serverInfo": serverInfo } } : result));
+  // reads) how long it may be kept. The result's own _meta stays (uploadFiles
+  // hands its view the upload token there).
+  const done = (result: Record<string, unknown>, cache?: Record<string, unknown>) => {
+    const own = result._meta && typeof result._meta === "object" ? (result._meta as Record<string, unknown>) : {};
+    return reply(rpcResult(id, modern ? { resultType: "complete", ...cache, ...result, _meta: { ...own, "io.modelcontextprotocol/serverInfo": serverInfo } } : result));
+  };
   const skillsAnswer = async (p: Promise<SkillsAnswer>) => {
     try {
       const a = await p;
