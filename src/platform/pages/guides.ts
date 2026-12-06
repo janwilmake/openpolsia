@@ -77,16 +77,15 @@ const HOW_IT_WORKS = `<div class="grid g3 hiw">
       <div class="card"><span class="cap-ic">${icon("shield")}</span><h3>Your OK where it counts</h3><p>Live Stripe writes, posts, replies to customers and deleting a company wait for you. Your AI can't approve them.</p></div>
     </div>`;
 
-function clientCards(list: ClientGuide[], here = "", big = false): string {
-  return `<div class="clients${big ? " big" : ""}">${list
-    .map(
-      (c) =>
-        `<a class="cl${c.path === here ? " here" : ""}" href="${c.path}">${tile(c.logo, c.name)}<span><b>${c.name}</b><small>${big ? c.line : c.connects}</small>${
-          big ? `<span class="tags">${c.apps !== "no" ? `<span class="tag">Views${c.apps === "part" ? " (partly)" : ""}</span>` : ""}${c.add ? '<span class="tag">One click</span>' : ""}<span class="tag dim">${c.auth}</span></span>` : ""
-        }</span></a>`
-    )
+function clientCards(list: ClientGuide[], here = ""): string {
+  return `<div class="clients">${list
+    .map((c) => `<a class="cl${c.path === here ? " here" : ""}" href="${c.path}">${tile(c.logo, c.name)}<span><b>${c.name}</b><small>${c.connects}</small></span></a>`)
     .join("")}</div>`;
 }
+
+/** Every client as a logo and its name, each to its guide (/agents; the
+ *  table below it has the details) */
+const logoGrid = (list: ClientGuide[]) => `<div class="lgrid">${list.map((c) => `<a class="lg" href="${c.path}">${tile(c.logo, c.name)}<b>${c.name}</b></a>`).join("")}</div>`;
 
 function useCards(list: { id: keyof typeof USES; prompt: string }[]): string {
   return `<div class="grid g3">${list
@@ -254,7 +253,7 @@ ${hero({
   hint: "Free to start. Streamable HTTP with OAuth.",
   visual: `<div class="visual cloud" aria-hidden="true"><div class="cloud-core">${MARK}</div>${ring}</div>`
 })}
-${section({ id: "clients", h2: "Pick your AI", sub: "Each guide: the steps checked on the client's own docs, what to ask, what works there.", body: clientCards(CLIENTS, "", true) })}
+${section({ id: "clients", h2: "Pick your AI", body: logoGrid(CLIENTS) })}
 ${section({
   h2: "All clients, side by side",
   body: `<div class="tbl"><div class="tbl-scroll"><table><tr><th>Client</th><th>Made by</th><th>How it connects</th><th>Sign-in</th><th>Views</th><th>Guide</th></tr>${CLIENTS.map(

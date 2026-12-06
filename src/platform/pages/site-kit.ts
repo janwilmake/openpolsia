@@ -495,11 +495,13 @@ td a{color:var(--forest)}
 .cl b{display:block;font-size:15.5px}
 .cl small{display:block;color:var(--muted);font-size:12.5px;line-height:1.35}
 .cl.here{border-color:var(--forest);background:var(--leaf)}
-.clients.big{grid-template-columns:repeat(auto-fill,minmax(260px,1fr))}
-.clients.big .cl{align-items:flex-start;padding:18px}
-.clients.big .tags{display:flex;flex-wrap:wrap;gap:5px;margin-top:8px}
 .tag{font-size:11.5px;font-weight:600;padding:2px 8px;border-radius:999px;background:var(--leaf);color:var(--forest)}
 .tag.dim{background:var(--card2);color:var(--muted)}
+/* logo grid (/agents) */
+.lgrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(124px,1fr));gap:10px;margin-top:24px}
+.lg{display:flex;flex-direction:column;align-items:center;gap:10px;padding:18px 8px 14px;border-radius:16px;background:var(--card);border:1px solid var(--rule);text-decoration:none;text-align:center;transition:border-color .15s ease,transform .15s ease}
+.lg:hover{border-color:var(--forest);transform:translateY(-1px)}
+.lg b{font-size:14px;font-weight:600;line-height:1.25}
 /* band */
 .band{margin-top:84px;padding:56px 0;background:var(--card2);border-top:1px solid var(--rule);border-bottom:1px solid var(--rule)}
 .band .wrap{display:flex;align-items:center;justify-content:space-between;gap:24px;flex-wrap:wrap}
@@ -531,10 +533,11 @@ footer.foot{margin-top:84px;border-top:1px solid var(--rule);padding:48px 0 40px
   .wrap{padding-left:20px;padding-right:20px}
   .tcards li:nth-child(n+4){display:none}
   .cloud{min-height:330px}
-  .clients,.clients.big{grid-template-columns:1fr 1fr;gap:10px}
+  .clients{grid-template-columns:1fr 1fr;gap:10px}
+  .lgrid{grid-template-columns:repeat(auto-fill,minmax(92px,1fr));gap:8px}
+  .lg{padding:14px 6px 12px;gap:8px}.lg .tile{width:40px;height:40px;border-radius:11px}.lg .tile .logo{width:22px;height:22px}.lg b{font-size:13px}
   .cl{padding:12px;gap:10px}.cl .tile{width:36px;height:36px;border-radius:10px}.cl .tile .logo{width:20px;height:20px}
-  .clients.big .cl small,.clients.big .tags{display:none}
-  .clients:not(.big) .cl small{display:none}
+  .cl small{display:none}
   .cloud-core{width:92px;height:92px;margin:-46px 0 0 -46px;border-radius:26px}
   .cloud-core .mark{width:48px;height:48px}
   .links{gap:16px}.gh-word{display:none}.links a.hide-s{display:none}

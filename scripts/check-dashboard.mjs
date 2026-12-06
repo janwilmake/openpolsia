@@ -407,6 +407,13 @@ check("domain page without a preview: no preview section", !m.domainPageHTML({ c
 
   // /agents
   const agents = m.GUIDE_PAGES["/agents"];
+  check(
+    "/agents: a logo tile per client (logo and name only), no card text or chips",
+    (agents.match(/<a class="lg" href="/g) || []).length === m.CLIENT_GUIDES.length &&
+      m.CLIENT_GUIDES.every((g) => agents.includes(`<a class="lg" href="${g.path}">`) && agents.includes(`<b>${g.name}</b></a>`)) &&
+      !agents.includes('class="tags"') &&
+      !agents.includes("Each guide: the steps")
+  );
   check("/agents: a card and a table row per client, the comparisons, the plain URL", m.CLIENT_GUIDES.every((g) => (agents.match(new RegExp(`href="${g.path}"`, "g")) || []).length >= 2) && (agents.match(/<tr><td><span class="cli">/g) || []).length === m.CLIENT_GUIDES.length && agents.includes('href="/vs/polsia"') && agents.includes('href="/vs/diy"') && agents.includes(">https://openpolsia.com/mcp</pre>"));
 
   // The docs and the landing page link them
