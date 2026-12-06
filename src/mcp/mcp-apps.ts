@@ -504,7 +504,10 @@ export function cardView(c: Card, origin?: string, connected: string[] = []): Ca
     const postsTo = channels.filter((ch) => connected.includes(ch) && !posted.includes(ch));
     const name = (ch: string) => NETWORK_LABEL[ch as SocialNetwork] || ({ reddit: "Reddit", facebook: "Facebook" } as Record<string, string>)[ch] || ch;
     const names = (list: string[]) => list.map(name).join(", ").replace(/, ([^,]*)$/, " and $1");
-    const rest = channels.filter((ch) => !postsTo.includes(ch) && !posted.includes(ch));
+    // The rest go by hand, where a link opens the network (Instagram, a
+    // LinkedIn company page and Mastodon have none)
+    const linked = (((c as any).links || []) as { channel?: string }[]).map((l) => String(l.channel));
+    const rest = channels.filter((ch) => !postsTo.includes(ch) && !posted.includes(ch) && linked.includes(ch));
     // A link only for what approving doesn't post
     const links = (((c as any).links || []) as { channel?: string; label: unknown; url: unknown }[])
       .filter((l) => !postsTo.includes(String(l.channel)))

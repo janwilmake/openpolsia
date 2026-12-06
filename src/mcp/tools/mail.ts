@@ -56,7 +56,7 @@ export function mailTools(ctx: ToolContext) {
     proposeCard: tool({
       description:
         "Put something the founder must do or decide in their approvals as a card (pendingApprovals): a post to publish, an offer or price, a decision. A reply to a customer email: draftReply. Keep it short and ready to use. A post is never posted by this call: only the founder's approval posts it, from the accounts connected with connectSocial. " +
-        "Per network: X 280 characters, Bluesky 300, Threads 500, LinkedIn 3,000, Instagram 2,200 and always an image or video (payload.media), a Facebook Page text or one photo.",
+        "Per network: X 280 characters, Bluesky 300, Threads 500, Mastodon the server's limit (usually 500), LinkedIn (profile or company page) 3,000, Instagram 2,200 and always an image or video (payload.media), a Facebook Page text or one photo.",
       inputSchema: z.object({
         kind: z.enum(CARD_KINDS).describe("post, email_reply, decision or other"),
         title: z.string().describe("Short title, e.g. 'Reply to Anna about pricing' (max 120 chars)"),
@@ -74,13 +74,13 @@ export function mailTools(ctx: ToolContext) {
               .array(z.string())
               .optional()
               .describe(
-                'post: images or videos to post with it, paths of company files (listFiles) or uploaded images (uploadLink), e.g. ["images/launch.jpg"]; up to 10. Instagram needs one (JPEG, or MP4/MOV), Threads takes JPEG/PNG and MP4/MOV, a Facebook Page one JPEG/PNG photo; X, LinkedIn and Bluesky post the text only'
+                'post: images or videos to post with it, paths of company files (listFiles) or uploaded images (uploadLink), e.g. ["images/launch.jpg"]; up to 10. Instagram needs one (JPEG, or MP4/MOV), Threads takes JPEG/PNG and MP4/MOV, a Facebook Page one JPEG/PNG photo, Mastodon up to 4 images or one video; X, LinkedIn and Bluesky post the text only'
               ),
             channels: z
               .array(z.enum(POST_CHANNELS))
               .optional()
               .describe(
-                "post: where it fits (default all but tiktok; instagram only with media). On approval it is posted where an account is connected (listSocialAccounts); the rest get links for the founder (Instagram has none)"
+                "post: where it fits (default all but tiktok; instagram only with media). On approval it is posted where an account is connected (listSocialAccounts); the rest get links for the founder (Instagram, linkedin_page and mastodon have none)"
               ),
             video: z.string().optional().describe("post on tiktok: the video, a company file's path as listFiles gives it (MP4, MOV or WebM; text is its caption)"),
             tiktok: z

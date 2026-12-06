@@ -67,6 +67,7 @@ import {
   linkedInText,
   mp4Seconds,
   postTooLong,
+  pruneLinkedInPageChoices,
   pruneSocialLinks,
   saveAccount,
   socialPublisher,
@@ -118,7 +119,7 @@ function d1(db: DatabaseSync): D1Database {
 const main = new DatabaseSync(":memory:");
 main.exec(readFileSync(join(ROOT, "migrations/0001_auth.sql"), "utf8"));
 main.exec(`CREATE TABLE "company" (id TEXT PRIMARY KEY, user_id TEXT NOT NULL, name TEXT NOT NULL, slug TEXT, description TEXT, method TEXT, source_input TEXT, created_at TEXT, active INTEGER, activated_at TEXT);`);
-for (const m of ["0013_daily_caps", "0038_mcp", "0042_mcp_sessions", "0050_mcp_grant_ref", "0054_social_accounts", "0057_social_meta"]) main.exec(readFileSync(join(ROOT, `migrations/${m}.sql`), "utf8"));
+for (const m of ["0013_daily_caps", "0038_mcp", "0042_mcp_sessions", "0050_mcp_grant_ref", "0054_social_accounts", "0057_social_meta", "0058_social_mastodon"]) main.exec(readFileSync(join(ROOT, `migrations/${m}.sql`), "utf8"));
 const DB = d1(main);
 const q = (sql: string, ...args: any[]) => (main.prepare(sql).all(...args) as any[]).map((r) => ({ ...r }));
 const now = new Date().toISOString();
@@ -706,6 +707,198 @@ await test("never posted without the founder's path: decideCard without a publis
   assert.equal((await app("decideCard", { id, decision: "edit", text: "Sixth!" })).isError, false);
   assert.equal((await app("decideCard", { id, decision: "reject" })).isError, false);
   assert.equal(seen.length, before, "no request to any network");
+});
+
+// ---------- LinkedIn company pages (linkedin_page) ----------
+
+const LI_ACLS = "https://api.linkedin.com/rest/organizationAcls";
+const LI_ORGS = "https://api.linkedin.com/rest/organizations";
+const acl = (org: string, role = "ADMINISTRATOR", key = "organizationTarget") => ({ role, state: "APPROVED", roleAssignee: "urn:li:person:Mem-1", [key]: `urn:li:organization:${org}` });
+let liPageToken = 0;
+const liPageSignIn = (scope = "w_organization_social,r_organization_admin") => {
+  routes["https://www.linkedin.com/oauth/v2/accessToken"] = () => Response.json({ access_token: `lip-access-${++liPageToken}`, expires_in: 5184000, scope });
+};
+/** Open a linkedin_page link: straight to LinkedIn; the state */
+async function liPageGo(): Promise<{ link: string; to: URL }> {
+  const link = (await tool("connectSocial", { network: "linkedin_page" })).json.url as string;
+  const r = await call(link, { headers: { cookie: founder } });
+  assert.equal(r.status, 302);
+  return { link, to: new URL(r.headers.get("location")!) };
+}
+const liRevoked = () => sent("https://www.linkedin.com/oauth/v2/revoke").map((s) => form(s));
+
+await test("LinkedIn Page: off until LINKEDIN_PAGES is 1 (the Community Management API approved), even with LinkedIn's keys set", async () => {
+  assert.equal(env.LINKEDIN_PAGES, undefined);
+  const r = await tool("connectSocial", { network: "linkedin_page" });
+  assert.equal(r.isError, true);
+  assert.match(r.json.error, /^Not available yet: LinkedIn Page app pending approval\./);
+  assert.equal((await tool("disconnectSocial", { network: "linkedin_page" })).json.error, "Not available yet: LinkedIn Page app pending approval.");
+  const list = (await tool("listSocialAccounts")).json.accounts.find((a: any) => a.network === "linkedin_page");
+  assert.equal(list.status, "Not available yet: LinkedIn Page app pending approval.");
+  // A link made while it was on stops working when the flag goes
+  env.LINKEDIN_PAGES = "1";
+  const link = (await tool("connectSocial", { network: "linkedin_page" })).json.url;
+  env.LINKEDIN_PAGES = "0";
+  const page = await call(link, { headers: { cookie: founder } });
+  assert.equal(page.status, 503);
+  assert.match(await page.text(), /Not available yet: LinkedIn Page app pending approval\./);
+  env.LINKEDIN_PAGES = "1";
+});
+
+await test("LinkedIn Page: straight to LinkedIn with the page app's own client id, its scopes and its redirect URI (no page between)", async () => {
+  env.LINKEDIN_PAGES_CLIENT_ID = "lip-client";
+  env.LINKEDIN_PAGES_CLIENT_SECRET = "lip-secret";
+  const { link, to } = await liPageGo();
+  assert.match(link, /^https:\/\/openpolsia\.com\/connect\/linkedin_page\/opsc_[A-Za-z0-9_-]{43}$/);
+  assert.equal(to.origin + to.pathname, "https://www.linkedin.com/oauth/v2/authorization");
+  assert.equal(to.searchParams.get("client_id"), "lip-client");
+  assert.equal(to.searchParams.get("scope"), "w_organization_social r_organization_admin");
+  assert.equal(to.searchParams.get("redirect_uri"), "https://openpolsia.com/connect/linkedin_page/callback");
+  assert.match(to.searchParams.get("state")!, /^[A-Za-z0-9_-]{43}$/);
+  // The member's profile state doesn't work for a page, nor the other way round
+  const li = new URL((await call((await tool("connectSocial", { network: "linkedin" })).json.url, { headers: { cookie: founder } })).headers.get("location")!).searchParams.get("state");
+  assert.equal((await call(`${ORIGIN}/connect/linkedin_page/callback?state=${li}&code=c`, { headers: { cookie: founder } })).status, 400);
+  assert.equal((await call(`${ORIGIN}/connect/linkedin/callback?state=${to.searchParams.get("state")}&code=c`, { headers: { cookie: founder } })).status, 400);
+});
+
+let pickChoice = "";
+let pickLink = "";
+await test("LinkedIn Page: the Pages the member administers (organizationAcls, ADMINISTRATOR, APPROVED) with their names; several: our picker, with no token in it", async () => {
+  liPageSignIn();
+  routes[LI_ACLS] = () => Response.json({ elements: [acl("1111", "ADMINISTRATOR", "organization"), acl("2222"), acl("3333", "ANALYST")], paging: { start: 0, count: 10 } });
+  routes[LI_ORGS] = () => Response.json({ results: { "1111": { id: 1111, localizedName: "Acme Inc" }, "2222": { id: 2222, localizedName: "Acme <b>Labs</b>" } }, statuses: {}, errors: {} });
+  const { link, to } = await liPageGo();
+  pickLink = link;
+  const r = await call(`${ORIGIN}/connect/linkedin_page/callback?state=${to.searchParams.get("state")}&code=lip-code`, { headers: { cookie: founder } });
+  assert.equal(r.status, 200);
+  const html = await r.text();
+  assert.deepEqual(form(sent("https://www.linkedin.com/oauth/v2/accessToken").at(-1)!), {
+    grant_type: "authorization_code",
+    code: "lip-code",
+    redirect_uri: "https://openpolsia.com/connect/linkedin_page/callback",
+    client_id: "lip-client",
+    client_secret: "lip-secret"
+  });
+  const a = sent(LI_ACLS).at(-1)!;
+  const u = new URL(a.url);
+  assert.equal(u.searchParams.get("q"), "roleAssignee");
+  assert.equal(u.searchParams.get("role"), "ADMINISTRATOR");
+  assert.equal(u.searchParams.get("state"), "APPROVED");
+  assert.equal(a.headers.authorization, `Bearer lip-access-${liPageToken}`);
+  assert.equal(a.headers["x-restli-protocol-version"], "2.0.0");
+  assert.match(a.headers["linkedin-version"], /^\d{6}$/);
+  assert.equal(new URL(sent(LI_ORGS).at(-1)!.url).searchParams.get("ids"), "List(1111,2222)", "an ANALYST's organization isn't listed");
+  assert.match(html, /Pick the Page/);
+  assert.match(html, /action="\/connect\/linkedin_page\/pick"/);
+  assert.match(html, /value="1111"[^>]*> Acme Inc/);
+  assert.match(html, /Acme &lt;b&gt;Labs&lt;\/b&gt;/, "LinkedIn's names escaped");
+  assert.ok(!html.includes("lip-access"), "no token in the page");
+  assert.ok(!/<script/i.test(html));
+  pickChoice = html.match(/name="choice" value="([A-Za-z0-9_-]{43})"/)![1];
+  const row = q("SELECT * FROM social_page_choice WHERE network = 'linkedin_page'")[0];
+  assert.notEqual(row.id, pickChoice, "only the choice's hash is stored");
+  assert.equal(row.owner_id, "Mem-1");
+  assert.ok(row.pages_enc.startsWith("v1.") && !row.pages_enc.includes("lip-access"), "sealed");
+  assert.equal(q("SELECT COUNT(*) AS n FROM social_account WHERE network = 'linkedin_page'")[0].n, 0, "nothing stored yet");
+  assert.equal(q("SELECT used_at FROM social_connect_link WHERE network = 'linkedin_page' ORDER BY created_at DESC LIMIT 1")[0].used_at, null, "the link isn't spent yet");
+});
+
+await test("LinkedIn Page pick: another account, a cross-site post and a Page not listed are refused; the pick stores the organization with the sign-in's token sealed, once", async () => {
+  const pick = (body: string, cookie = founder, site = "same-origin") =>
+    call(`${ORIGIN}/connect/linkedin_page/pick`, { method: "POST", headers: { cookie, "sec-fetch-site": site, "content-type": "application/x-www-form-urlencoded" }, body });
+  assert.equal((await pick(`choice=${pickChoice}&page=1111`, other)).status, 400, "another founder's session");
+  assert.equal((await pick(`choice=${pickChoice}&page=1111`, founder, "cross-site")).status, 403);
+  assert.equal((await pick(`choice=${pickChoice}&page=3333`)).status, 400, "not one of the Pages listed");
+  // A Facebook pick can't take a LinkedIn choice
+  assert.equal((await call(`${ORIGIN}/connect/facebook/pick`, { method: "POST", headers: { cookie: founder, "sec-fetch-site": "same-origin", "content-type": "application/x-www-form-urlencoded" }, body: `choice=${pickChoice}&page=2222` })).status, 400);
+  const ok = await pick(`choice=${pickChoice}&page=2222`);
+  assert.equal(ok.status, 200);
+  assert.match(await ok.text(), /LinkedIn Page is connected as Acme &lt;b&gt;Labs&lt;\/b&gt;\./);
+  const a = q("SELECT * FROM social_account WHERE network = 'linkedin_page'")[0];
+  assert.equal(a.account_id, "2222");
+  assert.equal(a.name, "Acme <b>Labs</b>");
+  assert.equal(a.owner_id, "Mem-1");
+  assert.ok(a.token_enc.startsWith("v1.") && !a.token_enc.includes("lip-access"));
+  assert.equal(q("SELECT COUNT(*) AS n FROM social_page_choice WHERE network = 'linkedin_page'")[0].n, 0, "the choice is gone");
+  assert.equal((await pick(`choice=${pickChoice}&page=2222`)).status, 400, "single use");
+  assert.equal((await call(pickLink, { headers: { cookie: founder } })).status, 410, "the link is spent");
+  assert.match(notes.at(-1)!, /^connected the company's LinkedIn Page account `Acme <b>Labs<\/b>` through a one-time link$/);
+  const listed = (await tool("listSocialAccounts")).json.accounts.find((x: any) => x.network === "linkedin_page");
+  assert.equal(listed.status, "connected");
+  assert.equal(listed.profileUrl, "https://www.linkedin.com/company/2222/");
+  assert.match(listed.name, /^<<<UNTRUSTED INPUT id=[0-9a-f]+: the account's name on LinkedIn Page/);
+});
+
+await test("LinkedIn Page: one administered Page is stored at once; none, or posting as a Page not allowed: nothing stored, the token revoked", async () => {
+  routes["https://www.linkedin.com/oauth/v2/revoke"] = () => new Response(null, { status: 200 });
+  // None
+  liPageSignIn();
+  routes[LI_ACLS] = () => Response.json({ elements: [], paging: { start: 0, count: 10 } });
+  let g = await liPageGo();
+  let r = await call(`${ORIGIN}/connect/linkedin_page/callback?state=${g.to.searchParams.get("state")}&code=c`, { headers: { cookie: founder } });
+  assert.equal(r.status, 400);
+  assert.match(await r.text(), /You don(&#39;|')t administer a LinkedIn Page/);
+  assert.deepEqual(liRevoked().at(-1), { client_id: "lip-client", client_secret: "lip-secret", token: `lip-access-${liPageToken}` });
+  // Posting unticked: the scope LinkedIn gave lacks w_organization_social
+  liPageSignIn("r_organization_admin");
+  const acls = sent(LI_ACLS).length;
+  g = await liPageGo();
+  r = await call(`${ORIGIN}/connect/linkedin_page/callback?state=${g.to.searchParams.get("state")}&code=c`, { headers: { cookie: founder } });
+  assert.equal(r.status, 502);
+  assert.match(await r.text(), /didn(&#39;|')t allow posting as a Page/);
+  assert.equal(sent(LI_ACLS).length, acls, "the Pages aren't even asked for");
+  assert.equal(liRevoked().at(-1)!.token, `lip-access-${liPageToken}`);
+  assert.equal(q("SELECT account_id FROM social_account WHERE network = 'linkedin_page'")[0].account_id, "2222", "the connected Page stays");
+  // One: stored at once (no picker), replacing the Page connected before (its token revoked)
+  liPageSignIn();
+  routes[LI_ACLS] = () => Response.json({ elements: [acl("4444")], paging: { start: 0, count: 10 } });
+  routes[LI_ORGS] = () => Response.json({ results: {}, statuses: { "4444": 403 }, errors: {} });
+  g = await liPageGo();
+  r = await call(`${ORIGIN}/connect/linkedin_page/callback?state=${g.to.searchParams.get("state")}&code=c`, { headers: { cookie: founder } });
+  assert.equal(r.status, 200);
+  assert.match(await r.text(), /LinkedIn Page is connected as LinkedIn Page 4444\./, "a Page LinkedIn doesn't name");
+  assert.equal(q("SELECT account_id FROM social_account WHERE network = 'linkedin_page'")[0].account_id, "4444");
+  assert.equal(liRevoked().at(-1)!.token, "lip-access-1", "the replaced Page's token");
+});
+
+await test("LinkedIn Page: approving posts as the organization (author urn:li:organization:<id>), apart from the founder's own profile", async () => {
+  const id = (await tool("proposeCard", { kind: "post", title: "Page post", payload: { text: "News from Acme (the company)", channels: ["linkedin", "linkedin_page"] } })).json.card.id;
+  const v = (await app("pendingApprovals")).data.cards.find((x: any) => x.id === id);
+  assert.deepEqual(v.postsTo, ["linkedin", "linkedin_page"]);
+  assert.match(v.approve.does, /^Posts it now on LinkedIn and LinkedIn Page,/);
+  const before = liBodies.length;
+  const r = await app("decideCard", { id, decision: "approve" });
+  assert.equal(r.isError, false, r.text);
+  const [mine, page] = liBodies.slice(before);
+  assert.equal(mine.body.author, "urn:li:person:AbC-123_x");
+  assert.equal(page.body.author, "urn:li:organization:4444");
+  assert.equal(page.headers.authorization, `Bearer lip-access-${liPageToken}`);
+  assert.equal(page.body.commentary, "News from Acme \\(the company\\)");
+  assert.equal(page.headers["x-restli-protocol-version"], "2.0.0");
+  assert.match(card(id).result, /Posted on LinkedIn Page: https:\/\/www\.linkedin\.com\/feed\/update\/urn:li:share:7000\d+\//);
+});
+
+await test("LinkedIn Page: a choice nobody made goes with the daily prune, its token revoked; disconnect revokes with the page app's keys", async () => {
+  liPageSignIn();
+  routes[LI_ACLS] = () => Response.json({ elements: [acl("1111"), acl("2222")], paging: { start: 0, count: 10 } });
+  const g = await liPageGo();
+  assert.equal((await call(`${ORIGIN}/connect/linkedin_page/callback?state=${g.to.searchParams.get("state")}&code=c`, { headers: { cookie: founder } })).status, 200);
+  const waiting = `lip-access-${liPageToken}`;
+  await pruneLinkedInPageChoices(env);
+  assert.equal(q("SELECT COUNT(*) AS n FROM social_page_choice WHERE network = 'linkedin_page'")[0].n, 1, "a choice still open stays");
+  main.prepare("UPDATE social_page_choice SET expires_at = ? WHERE network = 'linkedin_page'").run(Date.now() - 1);
+  await pruneLinkedInPageChoices(env);
+  assert.equal(q("SELECT COUNT(*) AS n FROM social_page_choice WHERE network = 'linkedin_page'")[0].n, 0);
+  assert.equal(liRevoked().at(-1)!.token, waiting, "the waiting sign-in's token revoked");
+  const d = await tool("disconnectSocial", { network: "linkedin_page" });
+  assert.equal(d.isError, false, d.text);
+  assert.deepEqual(liRevoked().at(-1), { client_id: "lip-client", client_secret: "lip-secret", token: "lip-access-4" });
+  assert.equal(q("SELECT COUNT(*) AS n FROM social_account WHERE network = 'linkedin_page'")[0].n, 0);
+  // Back to the profile's sign-in for the tests after these
+  routes["https://www.linkedin.com/oauth/v2/accessToken"] = () => Response.json({ access_token: "li-access-1", expires_in: 5184000, scope: "openid,profile,w_member_social" });
+  env.LINKEDIN_PAGES = undefined;
+  // These tests made many connect links: today's count starts again for the ones after
+  main.prepare("DELETE FROM daily_cap WHERE kind = 'social_connect_links:g1'").run();
 });
 
 // ---------- TikTok ----------

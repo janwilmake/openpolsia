@@ -60,6 +60,14 @@ export interface Env {
   LINKEDIN_CLIENT_SECRET?: string;
   /** The LinkedIn Posts API version (YYYYMM), when social.ts's is retired */
   LINKEDIN_API_VERSION?: string;
+  /** "1": LinkedIn company pages (network linkedin_page) are on, once
+   *  LinkedIn approved the Community Management API. That API is approved
+   *  on an app with no other product: its keys here (redirect URIs
+   *  https://<brand site>/connect/linkedin_page/callback); unset, the
+   *  LinkedIn app's keys are used */
+  LINKEDIN_PAGES?: string;
+  LINKEDIN_PAGES_CLIENT_ID?: string;
+  LINKEDIN_PAGES_CLIENT_SECRET?: string;
   X_CLIENT_ID?: string;
   X_CLIENT_SECRET?: string;
   /** Meta's networks (social-meta.ts), each off until its pair is set.

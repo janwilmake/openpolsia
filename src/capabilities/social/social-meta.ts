@@ -331,9 +331,10 @@ async function accessToken(env: Env, row: AccountRow): Promise<string | { error:
 }
 
 /** The daily cron: Threads and Instagram tokens renewed before they run out
- *  (a company that posts rarely stays connected); old Page choices go. */
+ *  (a company that posts rarely stays connected); old Facebook Page choices
+ *  go (LinkedIn's: social.ts pruneLinkedInPageChoices). */
 export async function metaCron(env: Env): Promise<void> {
-  await env.DB.prepare(`DELETE FROM social_page_choice WHERE expires_at < ?`).bind(Date.now()).run();
+  await env.DB.prepare(`DELETE FROM social_page_choice WHERE network = 'facebook' AND expires_at < ?`).bind(Date.now()).run();
   if (!env.BETTER_AUTH_SECRET) return;
   const now = Date.now();
   const { results } = await env.DB.prepare(
@@ -451,7 +452,7 @@ export function docImage(sql: any, path: string): { contentType: string; size: n
 
 const apiPath = (path: string) => "/" + path.split("/").map(encodeURIComponent).join("/");
 
-async function tierOf(db: D1Database, companyId: string): Promise<FilesTier> {
+export async function tierOf(db: D1Database, companyId: string): Promise<FilesTier> {
   const b = await db
     .prepare(`SELECT b.subscription_status AS s FROM "company" c JOIN user_billing b ON b.user_id = c.user_id WHERE c.id = ?`)
     .bind(companyId)

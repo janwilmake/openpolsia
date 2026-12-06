@@ -21,9 +21,10 @@ export const CARD_TABLE_SQL = `CREATE TABLE IF NOT EXISTS card (
 
 export const CARD_KINDS = ["post", "email_reply", "decision", "other"] as const;
 export type CardKind = (typeof CARD_KINDS)[number];
-export const POST_CHANNELS = ["x", "linkedin", "bluesky", "reddit", "facebook", "tiktok", "threads", "instagram"] as const;
+export const POST_CHANNELS = ["x", "linkedin", "bluesky", "reddit", "facebook", "tiktok", "threads", "instagram", "linkedin_page", "mastodon"] as const;
 /** Images and videos a post card may carry (payload.media: company files
- *  or image documents; Meta's networks post them, social-meta.ts) */
+ *  or image documents; Meta's networks and Mastodon post them,
+ *  social-meta.ts and social-mastodon.ts) */
 export const MAX_POST_MEDIA = 10;
 type Channel = (typeof POST_CHANNELS)[number];
 /** A post without channels goes to these: TikTok only when named (it
@@ -362,7 +363,8 @@ export function postLinks(payload: any, slug: SiteRef): { channel: Channel; labe
     } else if (channel === "threads") {
       out.push({ channel, label: "Threads", url: `https://www.threads.com/intent/post?text=${enc(full)}` });
     }
-    // Instagram has no link that opens it with a post filled in
+    // Instagram, a LinkedIn company page and Mastodon (each server its
+    // own) have no link that opens them with a post filled in
   }
   return out;
 }
