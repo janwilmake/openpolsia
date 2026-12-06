@@ -72,7 +72,7 @@ export function movedPageHTML(i: { user: string; grants: GrantListItem[]; notice
     .brand { display: flex; align-items: center; gap: 10px; font-size: 22px; font-weight: 700; text-decoration: none; letter-spacing: -0.3px; }
     .brand svg { width: 26px; height: 26px; }
     .who { font-family: var(--sans); font-size: 14px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-    main { flex: 1; padding-top: clamp(60px, 12vh, 120px); padding-bottom: 40px; }
+    main.wrap { flex: 1; padding-top: clamp(72px, 14vh, 140px); padding-bottom: 40px; }
     h1 { font-size: clamp(36px, 5vw, 56px); line-height: 1.1; letter-spacing: -1.2px; font-weight: 700; }
     h1 em { font-style: italic; color: var(--forest); }
     .notice { font-family: var(--sans); font-size: 15px; margin-top: 20px; color: var(--forest); }
