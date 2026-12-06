@@ -3751,6 +3751,7 @@ await test("MCP apps: initialize offers resources; resources/list and read give 
     const text = ((await (await rpc(T, { jsonrpc: "2.0", id: 3, method: "resources/read", params: { uri } })).json()) as any).result.contents[0].text as string;
     assert.match(text, /setTimeout\(initialized, 1500\)/, "initialized is sent even without a usable answer");
   }
+  assert.deepEqual(forClaude.result.contents[0]._meta.ui.csp, { connectDomains: [], resourceDomains: [] }, "an empty CSP, declared");
   const retired = (await (await rpc(T, { jsonrpc: "2.0", id: 3, method: "resources/read", params: { uri: "ui://openpolsia/overview.html" } })).json()) as any;
   assert.equal(retired.result.contents[0].uri, "ui://openpolsia/overview.html", "a retired URI still answers, under its own name");
   assert.match(retired.result.contents[0].text, /openpolsia-overview/);
