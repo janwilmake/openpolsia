@@ -10,7 +10,9 @@ Let every form post to /signup. On a static site (index.html, no index.js) OpenP
 </form>
 ```
 
-Optional fields such as name and message are kept, with the page and ref (the ?ref= tag the visitor came with). One sign-up per email, at most 5 per visitor a day. A company keeps up to 500 sign-ups on the free plan (50 a day), 5,000 on the Company plan (500 a day).
+Optional fields such as name and message are kept, with the page and ref (the ?ref= tag the visitor came with). One sign-up per email, at most 5 per visitor a day. A company keeps up to 500 live sign-ups on the free plan (50 a day), 5,000 on the Company plan (500 a day); test sign-ups in the preview don't count. `deleteSignups` deletes some (by address, or all before a date) when the founder asks.
+
+Turnstile: when `listSubscribers` shows `turnstile.siteKey`, every form on the apps-domain address must have the widget, or its sign-ups are refused: add `<div class="cf-turnstile" data-sitekey="SITE_KEY"></div>` inside the form and `<script src="https://challenges.cloudflare.com/turnstile/v0/api.js" async defer></script>` to the page. On the company's own domain leave it out. Without a site key, leave out both.
 
 Test it after `deployApp`: `testAppWrite` with method POST, path /signup, contentType application/x-www-form-urlencoded and body email=test%40example.com. Read the sign-ups with `queryAppDb` (app "site", env preview or production): on a static site it lists the sign-ups, newest first, whatever the SQL.
 

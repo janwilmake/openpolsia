@@ -149,6 +149,7 @@ const WRITE_NOTES: Record<string, (a: any, out: any) => string | null> = {
   commitFolder: (a) => `committed to the repo ${q(a.repo)}: ${q(a.message)}`,
   restoreFromRepo: (a) => `put the folder of the repo ${q(a.repo)} back to commit ${q(a.commit, 12)}`,
   deleteApp: (a) => `deleted the app ${q(a.name)} (in the trash)`,
+  deleteSignups: (a, out) => (out?.deleted ? `deleted ${Number(out.deleted)} sign-up${out.deleted === 1 ? "" : "s"} of ${q(a.app)} (${short(a.env || "production", 12)})` : null),
   deleteDocuments: (a, out) => `deleted ${Number(out?.count) || "some"} document${out?.count === 1 ? "" : "s"}${a.folder ? ` in ${q(a.folder)}` : ""} (in the trash)`,
   restoreFromTrash: (a, out) => `restored ${q(out?.restored || a.id)} from the trash`,
   stripeTestEvent: (a) => `sent a Stripe test event to ${q(a.app)} (preview)`,

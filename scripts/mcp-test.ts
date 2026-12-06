@@ -597,7 +597,7 @@ await test("the company tools are exactly the one access level: the old Build to
       "testAppWrite", "shareLinks",
       // How a page looks (app-browser.ts)
       "screenshotPage",
-      "commitFolder", "createRepo", "deleteApp", "deleteDocuments", "deployApp", "promoteApp", "proposeCard", "restoreFromRepo",
+      "commitFolder", "createRepo", "deleteApp", "deleteSignups", "deleteDocuments", "deployApp", "promoteApp", "proposeCard", "restoreFromRepo",
       "restoreFromTrash", "rollbackApp", "runAppCron", "runAppScript", "setupPayments", "stripeTestEvent", "uploadLink", "writeFile",
       "listMail", "readMail", "sendMail", "draftReply", "markNoReply", "sendMessage", "uploadSecretLink", "deleteSecret",
       "checkDomain", "assignDomain", "updateCompany", "stripeRead", "stripeWrite", "stripeBranding",
@@ -3176,7 +3176,10 @@ await test("billing: links only (Checkout, the portal, the portal's page for the
   const calls: any[] = [];
   const saved = { ...billingApi };
   billingApi.customer = async (_e: any, userId: string, email: string) => (calls.push(["customer", userId, email]), `cus_${userId}`);
-  billingApi.checkout = async (_e: any, customer: string, quantity: number, returnUrl: string) => (calls.push(["checkout", customer, quantity, returnUrl]), "https://checkout.stripe.com/c/pay/cs_test_1");
+  billingApi.checkout = async (_e: any, customer: string, quantity: number, returnUrl: string, opts?: { trial?: boolean }) => (calls.push(["checkout", customer, quantity, returnUrl, !!opts?.trial]), "https://checkout.stripe.com/c/pay/cs_test_1");
+  // Stripe's subscriptions of the customer (one trial per founder, no second subscription)
+  let stripeSubs = { any: false, live: false };
+  billingApi.subscriptions = async () => stripeSubs;
   billingApi.portal = async (_e: any, customer: string, returnUrl: string) => (calls.push(["portal", customer, returnUrl]), "https://billing.stripe.com/p/session/test_1");
   billingApi.subscriptionUpdate = async (_e: any, customer: string, sub: string, returnUrl: string) => (calls.push(["update", customer, sub, returnUrl]), "https://billing.stripe.com/p/session/test_2/flow");
   env.STRIPE_SECRET_KEY = "sk_test_platform_billing";
@@ -3187,8 +3190,32 @@ await test("billing: links only (Checkout, the portal, the portal's page for the
     assert.equal(sub.isError, false, JSON.stringify(sub.json));
     assert.equal(sub.json.url, "https://checkout.stripe.com/c/pay/cs_test_1");
     assert.equal(sub.json.settings, ORIGIN + "/billing", "the founder's billing page, every answer");
-    assert.deepEqual(calls.slice(0, 2), [["customer", "u4", "four@example.com"], ["checkout", "cus_u4", 2, ORIGIN + "/dashboard"]]);
+    assert.deepEqual(calls.slice(0, 2), [["customer", "u4", "four@example.com"], ["checkout", "cus_u4", 2, ORIGIN + "/dashboard", true]]);
     assert.match(sub.json.note, /a 3-day free trial \(card at checkout; nothing is charged if they cancel within 3 days\)/);
+    assert.equal(sub.json.trial, true);
+    // One trial per founder: Stripe has an ended subscription of theirs: Checkout without a trial
+    calls.length = 0;
+    stripeSubs = { any: true, live: false };
+    const again = await sessionTool(g4.access_token, s4, "billing", { action: "subscribe" });
+    assert.deepEqual(calls.slice(0, 2), [["customer", "u4", "four@example.com"], ["checkout", "cus_u4", 1, ORIGIN + "/dashboard", false]]);
+    assert.equal(again.json.trial, false);
+    assert.match(again.json.note, /Company plan, \$50 a month per company, charged at checkout \(their free trial was used\)/);
+    // Our own record of a trial counts too
+    stripeSubs = { any: false, live: false };
+    main.prepare(`INSERT INTO funnel_event (user_id, kind, feature, first_at, last_at) VALUES ('u4', 'trial_started', '', '2026-11-01', '2026-11-01')`).run();
+    calls.length = 0;
+    await sessionTool(g4.access_token, s4, "billing", { action: "subscribe" });
+    assert.equal(calls[1][4], false, "a trial in the funnel: no second one");
+    // A subscription still live at Stripe (our record lags): the portal, no second subscription
+    stripeSubs = { any: true, live: true };
+    calls.length = 0;
+    const live = await sessionTool(g4.access_token, s4, "billing", { action: "subscribe" });
+    assert.deepEqual(calls.map((c) => c[0]), ["customer", "portal"]);
+    assert.match(live.json.note, /No second subscription/);
+    stripeSubs = { any: false, live: false };
+    main.prepare(`DELETE FROM funnel_event WHERE user_id = 'u4'`).run();
+    calls.length = 0;
+    await sessionTool(g4.access_token, s4, "billing", { action: "subscribe", count: 2 });
     // A failed payment: the portal fixes the card, never a second subscription
     main.prepare(`INSERT INTO user_billing (user_id, subscription_status) VALUES ('u4', 'past_due') ON CONFLICT(user_id) DO UPDATE SET subscription_status = 'past_due'`).run();
     const due = await sessionTool(g4.access_token, s4, "billing", { action: "subscribe" });
@@ -3250,7 +3277,9 @@ await test("/billing: signed out to sign-in; a subscriber on to a fresh portal s
   const calls: any[] = [];
   const saved = { ...billingApi };
   billingApi.customer = async (_e: any, userId: string, email: string) => (calls.push(["customer", userId, email]), `cus_${userId}`);
-  billingApi.checkout = async (_e: any, customer: string, quantity: number, returnUrl: string) => (calls.push(["checkout", customer, quantity, returnUrl]), "https://checkout.stripe.com/c/pay/cs_test_page");
+  billingApi.checkout = async (_e: any, customer: string, quantity: number, returnUrl: string, opts?: { trial?: boolean }) => (calls.push(["checkout", customer, quantity, returnUrl, !!opts?.trial]), "https://checkout.stripe.com/c/pay/cs_test_page");
+  let stripeSubs = { any: false, live: false };
+  billingApi.subscriptions = async () => stripeSubs;
   billingApi.portal = async (_e: any, customer: string, returnUrl: string) => (calls.push(["portal", customer, returnUrl]), `https://billing.stripe.com/p/session/test_${calls.length}`);
   env.STRIPE_SECRET_KEY = "sk_test_platform_billing";
   const BILLING = ORIGIN + "/billing";
@@ -3303,7 +3332,7 @@ await test("/billing: signed out to sign-in; a subscriber on to a fresh portal s
     assert.equal(go.status, 303);
     assert.equal(go.headers.get("location"), "https://checkout.stripe.com/c/pay/cs_test_page");
     safe(go);
-    assert.deepEqual(calls, [["customer", "u4", "four@example.com"], ["checkout", "cus_u4", 1, ORIGIN + "/dashboard"]]);
+    assert.deepEqual(calls, [["customer", "u4", "four@example.com"], ["checkout", "cus_u4", 1, ORIGIN + "/dashboard", true]]);
     // A subscriber's POST: the portal, never a second subscription
     calls.length = 0;
     assert.equal((await call(BILLING, { method: "POST", headers: sameSite(three) })).status, 303);
@@ -3316,7 +3345,7 @@ await test("/billing: signed out to sign-in; a subscriber on to a fresh portal s
     assert.equal(trial.status, 303);
     assert.equal(trial.headers.get("location"), "https://checkout.stripe.com/c/pay/cs_test_page");
     safe(trial);
-    assert.deepEqual(calls, [["customer", "u4", "four@example.com"], ["checkout", "cus_u4", 1, ORIGIN + "/dashboard"]]);
+    assert.deepEqual(calls, [["customer", "u4", "four@example.com"], ["checkout", "cus_u4", 1, ORIGIN + "/dashboard", true]]);
     assert.deepEqual(q(`SELECT kind, feature, hits FROM funnel_event WHERE user_id = 'u4' AND kind = 'checkout'`), [{ kind: "checkout", feature: "payments", hits: 1 }]);
     // An unknown from: counted without a feature
     await call(BILLING + "?start=trial&from=<x>", { headers: { cookie: four } });
@@ -3335,6 +3364,19 @@ await test("/billing: signed out to sign-in; a subscriber on to a fresh portal s
     assert.deepEqual(calls.map((c) => c[0]), ["customer", "portal"]);
     main.prepare(`UPDATE user_billing SET subscription_status = 'none' WHERE user_id = 'u4'`).run();
     main.prepare(`DELETE FROM funnel_event WHERE user_id = 'u4'`).run();
+    // One trial per founder: after one, ?start=subscribe is Checkout without a trial, and the page says the price
+    main.prepare(`INSERT INTO funnel_event (user_id, kind, feature, first_at, last_at) VALUES ('u4', 'trial_started', '', '2026-11-01', '2026-11-01')`).run();
+    calls.length = 0;
+    assert.equal((await call(BILLING + "?start=subscribe&from=payments", { headers: { cookie: four } })).status, 303);
+    assert.deepEqual(calls[1], ["checkout", "cus_u4", 1, ORIGIN + "/dashboard", false]);
+    assert.match(await (await call(BILLING, { headers: { cookie: four } })).text(), /Company plan, \$50 a month per company\./);
+    main.prepare(`DELETE FROM funnel_event WHERE user_id = 'u4'`).run();
+    // Stripe still has a live subscription of theirs: the portal from the Subscribe button too
+    stripeSubs = { any: true, live: true };
+    calls.length = 0;
+    assert.equal((await call(BILLING, { method: "POST", headers: sameSite(four) })).status, 303);
+    assert.deepEqual(calls.map((c) => c[0]), ["customer", "portal"]);
+    stripeSubs = { any: false, live: false };
 
     // Firmkit: the same page on firmkit.cc, in its brand
     const fk = await call("https://firmkit.cc/billing", { headers: { cookie: four } });

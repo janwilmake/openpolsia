@@ -30,11 +30,12 @@ import {
   recordFunnel,
   trialEndsIn,
   trialLink,
+  trialUsedOf,
   type PlanState
 } from "../src/platform/paywall";
 import { backfillTrialFunnel, median, trialFunnel } from "../src/platform/trial-funnel";
 import { trialFunnelSection } from "../src/platform/pages/admin-metrics";
-import { STATIC_SIGNUP_LIMITS, handleStaticSignup, readStaticSignups, storeStaticSignup, type StaticSignup } from "../src/capabilities/hosting/static-signups";
+import { STATIC_SIGNUP_LIMITS, handleStaticSignup, readStaticSignups, storeStaticSignup, visitorNet, type StaticSignup } from "../src/capabilities/hosting/static-signups";
 import { mcpContext, mcpRunTool } from "../src/mcp/mcp-tools";
 import { REPO_TABLE_SQL } from "../src/capabilities/git/repos";
 import { EVAL_USER_IDS } from "../src/platform/evals";
@@ -124,6 +125,22 @@ await test("paywallHint: the trial offer without a subscription; the card for a 
   assert.deepEqual(paywallHint("payments", free, { origin: ORIGIN, chatgpt: true }), { feature: "payments", why: PAYWALL_WHY.payments, plans: `${ORIGIN}/pricing` });
 });
 
+await test("one trial per founder: after a subscription or a trial, the hint offers the plan (subscribe, $50 a month); trialUsedOf reads our records", async () => {
+  const used: PlanState = { status: "cancelled", trialEndsAt: null, covered: false, trialUsed: true };
+  const h = paywallHint("own_domain", used, { origin: ORIGIN }) as any;
+  assert.equal(h.trial, undefined);
+  assert.deepEqual(h.subscribe, { link: `${ORIGIN}/billing?start=subscribe&from=own_domain`, price: "$50 a month per company" });
+  assert.match(h.offer, /^Offer the founder the Company plan now, in two lines: .*subscribe: \$50 a month per company; their free trial was used/);
+  assert.doesNotMatch(h.offer, /3-day/);
+  const main = mainDb();
+  const db = d1(main);
+  main.prepare(`INSERT INTO user_billing (user_id, subscription_status) VALUES ('u1', 'none'), ('u2', 'cancelled'), ('u3', 'none')`).run();
+  main.prepare(`UPDATE user_billing SET stripe_subscription_id = 'sub_x' WHERE user_id = 'u3'`).run();
+  await recordFunnel(db, "u4", "trial_started");
+  assert.deepEqual(await Promise.all(["u1", "u2", "u3", "u4", "u9"].map((u) => trialUsedOf(db, u))), [false, true, true, true, false]);
+  assert.equal((await planState(db, "u2", null)).trialUsed, true);
+});
+
 await test("trialLink and trialEndsIn", () => {
   assert.equal(trialLink(ORIGIN), `${ORIGIN}/billing?start=trial`);
   assert.equal(trialLink(ORIGIN, "own_domain"), `${ORIGIN}/billing?start=trial&from=own_domain`);
@@ -159,8 +176,8 @@ await test("expandPaywall: a marked answer gets the hint for this founder; other
   assert.equal((await expandPaywall({ unknownTool: true }, { db, userId: "u1", companyId: null, origin: ORIGIN })).feature, null);
   // planState: the trial's end only while active
   main.prepare(`UPDATE user_billing SET trial_ends_at = '2026-12-09T10:00:00.000Z' WHERE user_id = 'u2'`).run();
-  assert.deepEqual(await planState(db, "u2", "c2"), { status: "active", trialEndsAt: "2026-12-09T10:00:00.000Z", covered: false });
-  assert.deepEqual(await planState(db, "u9", null), { status: "none", trialEndsAt: null, covered: false });
+  assert.deepEqual(await planState(db, "u2", "c2"), { status: "active", trialEndsAt: "2026-12-09T10:00:00.000Z", covered: false, trialUsed: true });
+  assert.deepEqual(await planState(db, "u9", null), { status: "none", trialEndsAt: null, covered: false, trialUsed: false });
 });
 
 await test("recordFunnel: one row per founder, step and feature; first and last time, hits; a backfill only moves the first time earlier; no table: no error", async () => {
@@ -255,7 +272,13 @@ await test("whoami on the free plan: the trial offer (link, days, price, what it
     assert.equal(who.trial.link, `${ORIGIN}/billing?start=trial`);
     assert.match(who.trial.when, /^Once the website is live, propose the next step the business needs/);
     assert.equal(textOf(await mcpRunTool(ctx(true), "whoami", {})).trial, undefined);
-    main.prepare(`INSERT INTO user_billing (user_id, subscription_status) VALUES ('u6', 'past_due')`).run();
+    // One trial per founder: a cancelled plan gets the plan itself
+    main.prepare(`INSERT INTO user_billing (user_id, subscription_status) VALUES ('u6', 'cancelled')`).run();
+    const again = textOf(await mcpRunTool(ctx(), "whoami", {})).trial;
+    assert.equal(again.available, false);
+    assert.deepEqual(again.subscribe, { link: `${ORIGIN}/billing?start=subscribe`, price: "$50 a month per company" });
+    assert.match(again.when, /^Their free trial was used\./);
+    main.prepare(`UPDATE user_billing SET subscription_status = 'past_due' WHERE user_id = 'u6'`).run();
     assert.deepEqual(textOf(await mcpRunTool(ctx(), "whoami", {})).trial, { paymentFailed: true, link: `${ORIGIN}/billing`, note: "The plan's last payment failed: give the founder this link to update their card." });
   } finally {
     co.cleanup?.();
@@ -357,7 +380,7 @@ await test("backfillTrialFunnel: paid from revenue_event, trials and ends from S
     return LIVE[id] as string | null;
   };
   const r = await backfillTrialFunnel({ DB: db }, { subscriptions, liveAt, now });
-  assert.deepEqual(r, { paid: 1, subscriptions: 3, trialsStarted: 3, cancelled: 1, trialEnds: 1, siteLive: 2, companiesRead: 3, companiesUnread: 1 });
+  assert.deepEqual(r, { paid: 1, subscriptions: 3, trialsStarted: 3, cancelled: 1, trialEnds: 1, siteLive: 2, companiesRead: 3, companiesUnread: 1, next: null });
   const rows = () => main.prepare(`SELECT user_id, kind, first_at, hits FROM funnel_event ORDER BY user_id, kind`).all().map((x) => ({ ...x }));
   const first = rows();
   assert.deepEqual(first, [
@@ -374,6 +397,15 @@ await test("backfillTrialFunnel: paid from revenue_event, trials and ends from S
   assert.deepEqual(rows(), first, "a second run changes nothing");
   // Stripe not read: the rest still runs
   assert.equal((await backfillTrialFunnel({ DB: db }, { subscriptions: null, liveAt, now })).subscriptions, 0);
+  // Many companies never live: read a few at a time, going on from next (no stall on the first ones)
+  for (let i = 0; i < 5; i++) main.prepare(`INSERT INTO "company" (id, user_id, created_at) VALUES (?, ?, '2026-11-10')`).run(`n${i}`, `un${i}`);
+  const read: string[] = [];
+  const quiet = async (id: string) => (read.push(id), null);
+  let page = await backfillTrialFunnel({ DB: db }, { subscriptions: null, liveAt: quiet, maxCompanies: 2, now });
+  const seen = [...read];
+  while (page.next) page = await backfillTrialFunnel({ DB: db }, { subscriptions: null, liveAt: quiet, maxCompanies: 2, now, after: page.next });
+  assert.deepEqual(seen, ["c2", "c4"], "the first page");
+  assert.deepEqual(read, ["c2", "c4", "n0", "n1", "n2", "n3", "n4"], "every company once, in order");
 });
 
 // ---------- Sign-ups on static sites ----------
@@ -401,46 +433,75 @@ await test("storeStaticSignup: 5 a visitor a day, 50 a day and 500 in all on the
   const capped = storeStaticSignup(sql, "site", "production", "free", signup("late@x.co"), "vl", new Date("2026-12-20T10:00:00Z"));
   assert.deepEqual(capped, { ok: false, error: "Sign-ups are closed for now. Please try again later.", status: 507 });
   assert.equal(readStaticSignups(sql, "site", "production", 3).rows.length, 3);
+  // The preview's test sign-ups don't count toward the caps; at most 100 kept
+  assert.equal(storeStaticSignup(sql, "site", "preview", "free", signup("t0@x.co"), "vt0", new Date("2026-12-20T10:00:00Z")).ok, true);
+  for (let i = 1; i < 100; i++) storeStaticSignup(sql, "site", "preview", "free", signup(`t${i}@x.co`), `vt${i}`, new Date("2026-12-20T10:00:00Z"));
+  assert.equal(readStaticSignups(sql, "site", "preview").total, 100);
+  assert.equal(storeStaticSignup(sql, "site", "preview", "free", signup("t100@x.co"), "vtx", new Date("2026-12-20T10:00:00Z")).ok, false);
 });
 
-await test("handleStaticSignup: Turnstile when the form carries our widget's token; the newsletter box asks the list; JSON and form answers", async () => {
+await test("visitorNet: an IPv6 visitor by its /64, IPv4 as it is", () => {
+  assert.equal(visitorNet("2001:db8:1:2:aaaa:bbbb:cccc:dddd"), "2001:db8:1:2::/64");
+  assert.equal(visitorNet("2001:db8:1:2::1"), "2001:db8:1:2::/64");
+  assert.equal(visitorNet("2001:DB8:0001:0002:ffff::"), "2001:db8:1:2::/64");
+  assert.equal(visitorNet("2001:db8::1"), "2001:db8:0:0::/64");
+  assert.equal(visitorNet("198.51.100.7"), "198.51.100.7");
+});
+
+await test("handleStaticSignup: with our widget on the host every live sign-up passes Turnstile (once: the newsletter box goes straight to the list); own domains and previews without; 4 KB of extra fields", async () => {
   const stored: StaticSignup[] = [];
-  let verified = 0;
+  const tokens: string[] = [];
   const realFetch = globalThis.fetch;
-  globalThis.fetch = (async (url: any) => {
+  globalThis.fetch = (async (url: any, init: any) => {
     if (String(url).includes("turnstile")) {
-      verified++;
-      return Response.json({ success: false });
+      const token = new URLSearchParams(String(init?.body || "")).get("response") || "";
+      tokens.push(token);
+      // A token works once (Cloudflare: timeout-or-duplicate)
+      const ok = token === "good" && tokens.filter((t) => t === token).length === 1;
+      return Response.json({ success: ok, hostname: "acme.openpolsia.app" });
     }
-    return realFetch(url);
+    return realFetch(url, init);
   }) as any;
-  const lists: any[] = [];
-  const deps = {
-    env: { TURNSTILE_SITE_KEY: "k", TURNSTILE_SECRET_KEY: "s", BETTER_AUTH_SECRET: "x" } as any,
+  const subscribed: any[] = [];
+  const env = {
+    TURNSTILE_SITE_KEY: "k",
+    TURNSTILE_SECRET_KEY: "s",
+    BETTER_AUTH_SECRET: "x",
+    // The company's list (newsletter.ts listSubscribe, in the company DO)
+    COMPANY_DO: { idFromName: (n: string) => n, get: () => ({ listSubscribe: async (app: string, appEnv: string, input: any) => (subscribed.push({ app, appEnv, ...input }), { ok: true, status: "pending" }) }) }
+  } as any;
+  const deps = (appEnv: "production" | "preview" = "production") => ({
+    env,
     companyId: "c1",
     app: "site",
-    appEnv: "production" as const,
-    store: async (s: StaticSignup) => (stored.push(s), { ok: true as const, added: true }),
-    list: async (b: Record<string, unknown>) => (lists.push(b), "pending")
-  };
-  const post = (body: string, host = "acme.openpolsia.app") =>
-    handleStaticSignup(new Request(`https://${host}/signup`, { method: "POST", body, headers: { "content-type": "application/x-www-form-urlencoded" } }), deps);
+    appEnv,
+    store: async (s: StaticSignup) => (stored.push(s), { ok: true as const, added: true })
+  });
+  const post = (body: string, host = "acme.openpolsia.app", appEnv: "production" | "preview" = "production") =>
+    handleStaticSignup(new Request(`https://${host}/signup`, { method: "POST", body, headers: { "content-type": "application/x-www-form-urlencoded" } }), deps(appEnv));
   try {
     const robot = await post("email=a%40x.co&cf-turnstile-response=bad");
     assert.equal(robot.status, 400);
     assert.match(await robot.text(), /I&#39;m not a robot|I'm not a robot/);
-    assert.equal(verified, 1);
+    assert.equal((await post("email=a%40x.co")).status, 400, "no token where our widget is on: refused (a bot can't fill the list)");
     assert.equal(stored.length, 0);
-    // Without the widget's token: the limits hold, no check
-    assert.equal((await post("email=a%40x.co")).status, 200);
-    // On an own domain the widget isn't ours: a token there is not checked
-    assert.equal((await post("email=b%40x.co&cf-turnstile-response=anything", "www.acme.com")).status, 200);
-    assert.equal(verified, 1);
-    // The newsletter box: the list's double opt-in, the visitor told to confirm
-    const nl = await post("email=c%40x.co&newsletter=yes&consent=News%20now%20and%20then&form=home");
+    // A good token, with the newsletter box: checked once, then straight to the list
+    const nl = await post("email=c%40x.co&cf-turnstile-response=good&newsletter=yes&consent=News%20now%20and%20then&form=home");
+    assert.equal(nl.status, 200);
     assert.match(await nl.text(), /Check your inbox and confirm your subscription/);
-    assert.deepEqual(lists.map((l) => [l.email, l.newsletter, l.consent, l.form]), [["c@x.co", true, "News now and then", "home"]]);
+    assert.deepEqual(tokens.filter((t) => t === "good"), ["good"], "the token is verified once");
+    assert.deepEqual(subscribed, [{ app: "site", appEnv: "production", email: "c@x.co", form: "home", page: null, ref: null, consent: "News now and then" }]);
     assert.equal(nl.headers.get("x-openpolsia-signup"), "1");
+    // On an own domain the widget isn't ours; a preview (testAppWrite) has none
+    const n = tokens.length;
+    assert.equal((await post("email=b%40x.co", "www.acme.com")).status, 200);
+    assert.equal((await post("email=p%40x.co", "site--preview-t--acme.openpolsia.app", "preview")).status, 200);
+    assert.equal(tokens.length, n, "no check there");
+    // At most 4 KB of extra fields
+    const big = Array.from({ length: 20 }, (_, i) => `f${i}=${"x".repeat(400)}`).join("&");
+    assert.equal((await post(`email=d%40x.co&${big}`, "www.acme.com")).status, 200);
+    const fields = stored.at(-1)!.fields;
+    assert.ok(JSON.stringify(fields).length <= STATIC_SIGNUP_LIMITS.fieldsBytes && Object.keys(fields).length >= 5, String(JSON.stringify(fields).length));
   } finally {
     globalThis.fetch = realFetch;
   }
@@ -463,6 +524,39 @@ await test("a free company's static site: testAppWrite on /signup saves the sign
     assert.equal(textOf(await mcpRunTool(ctx, "promoteApp", { name: "site" })).error, undefined);
     const who = textOf(await mcpRunTool(ctx, "whoami", {}));
     assert.equal(who.stage.signUps, 0, "the preview's test sign-up isn't a real one");
+    // deleteSignups: by address, or before a time
+    await mcpRunTool(ctx, "testAppWrite", { name: "site", method: "POST", path: "/signup", contentType: "application/x-www-form-urlencoded", body: "email=two%40example.com" });
+    assert.match(textOf(await mcpRunTool(ctx, "deleteSignups", { app: "site", env: "preview" })).error, /Give emails, or before/);
+    assert.deepEqual(textOf(await mcpRunTool(ctx, "deleteSignups", { app: "site", env: "preview", emails: ["TEST@example.com"] })), { deleted: 1, app: "site", env: "preview" });
+    assert.equal(textOf(await mcpRunTool(ctx, "deleteSignups", { app: "site", env: "preview", before: "2999-01-01T00:00:00Z" })).deleted, 1);
+    assert.equal(textOf(await mcpRunTool(ctx, "queryAppDb", { app: "site", env: "preview", sql: "SELECT 1" })).total, 0);
+  } finally {
+    co.cleanup?.();
+  }
+});
+
+await test("sign-ups saved on the free plan stay listed after the upgrade to an app with its own database (queryAppDb savedWhileStatic, whoami); reading them on Free is no paywall hit", async () => {
+  const co = fakeCompany({ paid: false, companyId: "c8" });
+  const apps = co.apps as any;
+  const ctx = (paid: boolean) => mcpContext({ sql: co.sql, db: d1(mainDb()), apps: co.apps, companyId: "c8", companySlug: "acme", companyName: "Acme", paid }, { userId: "u8", grantId: "g8", client: "x" });
+  try {
+    co.write("apps/site/index.html", '<form method="post" action="/signup"><input name="email"></form>');
+    assert.equal(textOf(await mcpRunTool(ctx(false), "deployApp", { name: "site", goLive: true })).error, undefined);
+    assert.equal((await apps.staticSignup("site", "production", signup("early@x.co"), "v1")).ok, true);
+    // The upgrade: a database app with handleSignup
+    apps.paidCache = { value: true, at: Date.now() };
+    co.write("apps/site/index.js", 'import { DurableObject } from "cloudflare:workers";\nimport { serveFiles, isSignup, handleSignup } from "./__openpolsia.js";\nexport class App extends DurableObject { async fetch(request) { if (isSignup(request)) return handleSignup(request, this.ctx.storage.sql); return serveFiles(request); } }');
+    assert.equal(textOf(await mcpRunTool(ctx(true), "deployApp", { name: "site", goLive: true })).error, undefined);
+    const q = textOf(await mcpRunTool(ctx(true), "queryAppDb", { app: "site", env: "production", sql: "SELECT COUNT(*) AS n FROM sqlite_master" }));
+    assert.equal(q.savedWhileStatic.total, 1, JSON.stringify(q).slice(0, 300));
+    assert.match(q.savedWhileStatic.rows[0].email, /UNTRUSTED[\s\S]*early@x\.co/);
+    assert.equal((await co.apps.signupSummary("site"))?.total, 1, "whoami counts them");
+    // Back on Free: the database app is served as files; reading the sign-ups is no paywall
+    apps.paidCache = { value: false, at: Date.now() };
+    const free = textOf(await mcpRunTool(ctx(false), "queryAppDb", { app: "site", env: "production", sql: "SELECT 1" }));
+    assert.equal(free.total, 1);
+    assert.equal(free.paywall, undefined);
+    assert.match(free.note, /its own database needs the Company plan/);
   } finally {
     co.cleanup?.();
   }

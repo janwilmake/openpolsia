@@ -14,9 +14,13 @@
 //   }
 //
 // The link is the founder's stable billing page (no Stripe call per hit):
-// opened signed in, ?start=trial goes straight to a fresh Stripe Checkout
-// session (mcp-account.ts handleBillingPage). Who sees what:
-// - no subscription (free, cancelled): the trial offer;
+// opened signed in, ?start=trial (or ?start=subscribe) goes straight to a
+// fresh Stripe Checkout session (mcp-account.ts handleBillingPage). One
+// 3-day trial per founder (Jan, 6 December 2026): a founder who had a
+// subscription or a trial before (trialUsedOf here; Checkout also asks
+// Stripe) gets the plan without a trial. Who sees what:
+// - no subscription, never had one: the trial offer;
+// - no subscription now, had one or a trial before: subscribe, $50 a month;
 // - a subscription whose last payment failed (past_due, unpaid): the
 //   billing page to fix the card, no new checkout;
 // - a subscriber whose plan doesn't cover this company: activateCompany or
@@ -61,6 +65,33 @@ export const paywallError = (feature: PaywallFeature, instead = "") => ({ error:
 
 /** The founder's trial link (their billing page, which makes the Checkout session on click). */
 export const trialLink = (origin: string, from?: string) => `${origin}/billing?start=trial${from && isPaywallFeature(from) ? `&from=${from}` : ""}`;
+/** The same for a founder whose trial is used: Checkout without a trial. */
+export const subscribeLink = (origin: string, from?: string) => `${origin}/billing?start=subscribe${from && isPaywallFeature(from) ? `&from=${from}` : ""}`;
+
+/** Had the founder a subscription or a trial before (our side: a status
+ *  other than none, a subscription id, or a trial or payment in the
+ *  funnel)? Checkout also asks Stripe (mcp-account.ts checkoutFor). A read
+ *  that fails counts as not used: Checkout's own check still holds. */
+export async function trialUsedOf(db: D1Database, userId: string): Promise<boolean> {
+  try {
+    const b = await db
+      .prepare(`SELECT 1 AS x FROM user_billing WHERE user_id = ? AND (COALESCE(subscription_status, 'none') NOT IN ('none', '') OR stripe_subscription_id IS NOT NULL)`)
+      .bind(userId)
+      .first();
+    if (b) return true;
+  } catch {}
+  try {
+    return !!(await db.prepare(`SELECT 1 AS x FROM funnel_event WHERE user_id = ? AND kind IN ('trial_started', 'paid') LIMIT 1`).bind(userId).first());
+  } catch {
+    return false;
+  }
+}
+
+/** The Company plan's offer for a founder on the free plan: the trial
+ *  (never had one) or the plan itself (whoami, createCompany). */
+export function planOffer(origin: string, trialUsed: boolean, from?: string): Record<string, unknown> {
+  return trialUsed ? { link: subscribeLink(origin, from), price: PLAN_PRICE } : { link: trialLink(origin, from), days: TRIAL_DAYS, price: PLAN_PRICE };
+}
 
 export interface PlanState {
   /** user_billing.subscription_status ('none' without a row) */
@@ -69,6 +100,8 @@ export interface PlanState {
   trialEndsAt: string | null;
   /** This company is one the plan covers (company.active = 1) */
   covered: boolean;
+  /** Had a subscription or a trial before: no second trial */
+  trialUsed?: boolean;
 }
 
 /** When the founder's trial ends (user_billing.trial_ends_at, migration
@@ -96,7 +129,7 @@ export async function planState(db: D1Database, userId: string, companyId: strin
     .bind(userId, companyId)
     .first<{ status: string | null; active: number | null }>();
   const status = r?.status || "none";
-  return { status, trialEndsAt: status === "active" ? await trialEndsAtOf(db, userId) : null, covered: r?.active === 1 };
+  return { status, trialEndsAt: status === "active" ? await trialEndsAtOf(db, userId) : null, covered: r?.active === 1, trialUsed: await trialUsedOf(db, userId) };
 }
 
 /** The hint for one paywall, for this founder and connection. */
@@ -108,6 +141,15 @@ export function paywallHint(feature: PaywallFeature, plan: PlanState, o: { origi
   }
   if (plan.status === "past_due" || plan.status === "unpaid") {
     return { feature, why, fix: { link: billingUrl(o.origin), note: "The plan's last payment failed: give the founder this link to update their card; then it works again." } };
+  }
+  // One trial per founder: after one, the plan itself
+  if (plan.trialUsed) {
+    return {
+      feature,
+      why,
+      subscribe: { link: subscribeLink(o.origin, feature), price: PLAN_PRICE },
+      offer: `Offer the founder the Company plan now, in two lines: what it unlocks for this step and the link (subscribe: ${PLAN_PRICE}; their free trial was used). If they say no, go on with what works on the free plan.`
+    };
   }
   return {
     feature,

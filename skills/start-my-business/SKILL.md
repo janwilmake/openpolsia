@@ -42,7 +42,7 @@ Only for a company you just made with `createCompany` in this conversation, stra
 4. Send the files: `writeFile` per document, or `uploadLink` for apps/site/ and your shell (`tar czf - -C <folder> . | curl -sS -T - '<url>'`).
 5. `deployApp` "site" (a preview), then `testApp` the home page and `testAppWrite` a POST to /signup. Fix until both work (`appLogs` when something fails).
 6. `promoteApp` "site" and give the founder the live address, in one line: "Your page is live: <address>. It's a first version: tell me what to change."
-7. On the free plan (`whoami` plan), in this same session: name the next step this business needs anyway (taking payments or pre-orders, its own domain, an app with data) and offer the 3-day trial for it in two lines with `whoami` trial.link. A tool that answers with paywall has the same link: offer it then. No is fine: go on with step 3.
+7. On the free plan (`whoami` plan), in this same session: name the next step this business needs anyway (taking payments or pre-orders, its own domain, an app with data) and offer the 3-day trial for it in two lines with `whoami` trial.link (one trial per founder: when `whoami` trial says it was used, offer the Company plan at $50 a month per company with its subscribe link). A tool that answers with paywall has the same link: offer it then. No is fine: go on with step 3.
 
 No testimonials, reviews, ratings, customer counts or results here either: the company is new. No images yet unless the founder gave you some.
 

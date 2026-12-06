@@ -247,7 +247,7 @@ import {
 } from "./app-scripts";
 import { sha256Hex } from "../../platform/encode";
 import { paywall, paywallError } from "../../platform/paywall";
-import { STATIC_SIGNUP_LIMITS, deleteStaticSignups, handleStaticSignup, readStaticSignups, staticSignupCount, storeStaticSignup, type StaticSignup, type StaticSignupAnswer } from "./static-signups";
+import { STATIC_SIGNUP_LIMITS, deleteSomeStaticSignups, deleteStaticSignups, handleStaticSignup, readStaticSignups, staticSignupCount, storeStaticSignup, type StaticSignup, type StaticSignupAnswer } from "./static-signups";
 import { CompanyList, LIST_SQL, isListApiRequest, handleListApi } from "../email/newsletter";
 
 /** The main app (the company website) and the serving basics live in
@@ -2451,7 +2451,8 @@ export class CompanyApps {
       if (count >= max) {
         return {
           error: `Not restored: this plan allows ${max} app${max === 1 ? "" : "s"} besides the website, and there ${count === 1 ? "is" : "are"} ${count}. Delete one first${max === MAX_APPS_FREE ? `, or start the trial (up to ${MAX_APPS_PAID} apps)` : ""}.`,
-          keep: true
+          keep: true,
+          ...(max === MAX_APPS_FREE ? paywall("more_apps") : {})
         };
       }
     }
@@ -3517,11 +3518,10 @@ export class CompanyApps {
           app: a.name,
           env,
           table: "signups",
-          note: `${a.name} is served as files: these are the sign-ups its forms posted to /signup (newest first, at most ${STATIC_SIGNUP_LIMITS.read}), whatever the SQL. The company can keep ${cap.toLocaleString("en-US")} sign-ups in all.`,
+          note: `${a.name} is served as files${v.has_app_class ? " (its own database needs the Company plan)" : ""}: these are the sign-ups its forms posted to /signup (newest first, at most ${STATIC_SIGNUP_LIMITS.read}), whatever the SQL. The company can keep ${cap.toLocaleString("en-US")} live sign-ups in all; deleteSignups deletes some.`,
           total: s.total,
           ...(staticSignupCount(this.sql) >= cap ? { full: true } : {}),
-          rows: s.rows,
-          ...(v.has_app_class ? paywall("database") : {})
+          rows: s.rows
         };
       }
     }
@@ -3540,7 +3540,13 @@ export class CompanyApps {
       // cut by the app at 2000 characters): masked like everywhere
       const mask = await this.masker();
       const which = obj.cls === MAIN_CLASS && obj.name === MAIN_OBJECT ? {} : { object: `${obj.cls}/${obj.name}` };
-      return { app: a.name, env, ...which, ...(mapStrings(data, (t) => this.maskCutTail(mask(t))) as Record<string, unknown>) };
+      // Sign-ups saved while it was served as files (the free plan): kept
+      // beside its own database, never moved into it
+      const before = which.object ? { total: 0, rows: [] } : readStaticSignups(this.sql, a.name, env, 50);
+      const saved = before.total
+        ? { savedWhileStatic: { note: "Sign-ups saved while this app was served as files (not in its own database), newest first. deleteSignups deletes them.", total: before.total, rows: before.rows } }
+        : {};
+      return { app: a.name, env, ...which, ...(mapStrings(data, (t) => this.maskCutTail(mask(t))) as Record<string, unknown>), ...saved };
     } catch (e) {
       return { error: (await this.masker())(String((e as Error)?.message || e)).slice(0, 300) };
     }
@@ -3562,6 +3568,13 @@ export class CompanyApps {
       }
     }
     return out;
+  }
+
+  /** deleteSignups: some of the sign-ups OpenPolsia saved for an app. */
+  deleteStaticSignups(app: string, env: AppEnv, by: { emails?: string[]; before?: string }): number {
+    const n = deleteSomeStaticSignups(this.sql, app, env, by);
+    if (n) this.invalidateSignups(app);
+    return n;
   }
 
   private invalidateSignups(name: string) {
@@ -4401,11 +4414,17 @@ export class CompanyApps {
       // The card shows three; "All N" the rest of these
       sql: "SELECT email, created_at, (SELECT COUNT(*) FROM signups) AS total FROM signups ORDER BY id DESC LIMIT 50"
     });
-    if (Array.isArray(out.rows)) {
-      const rows = out.rows as any[];
+    // With the ones saved while it was served as files (the free plan),
+    // also before its own database has a signups table
+    const before = readStaticSignups(this.sql, name, "production", 50);
+    if (Array.isArray(out.rows) || before.total) {
+      const rows = (Array.isArray(out.rows) ? out.rows : []) as any[];
       value = {
-        total: Number(rows[0]?.total) || 0,
-        recent: rows.map((r) => ({ email: String(r.email || ""), created_at: String(r.created_at || "") }))
+        total: (Number(rows[0]?.total) || 0) + before.total,
+        recent: [...rows, ...before.rows]
+          .map((r: any) => ({ email: String(r.email || ""), created_at: String(r.created_at || "") }))
+          .sort((x, y) => y.created_at.localeCompare(x.created_at))
+          .slice(0, 50)
       };
     }
     this.signupCache.set(key, { at: Date.now(), value });
@@ -4712,14 +4731,34 @@ export function appTools(apps: CompanyApps, slug: () => string, onDataChange?: (
         const out = await apps.queryDb({ name: app, env, sql, className, objectName });
         // Every text value was written by the app's visitors: inside the
         // untrusted markers, like customer email
-        if (Array.isArray(out.rows)) {
-          out.rows = (out.rows as Record<string, unknown>[]).map((row) => {
+        const wrap = (list: Record<string, unknown>[]) =>
+          list.map((row) => {
             const r: Record<string, unknown> = {};
             for (const [k, v] of Object.entries(row)) r[k] = typeof v === "string" ? wrapUntrusted(`app ${app} database, column ${k}`, v) : v;
             return r;
           });
-        }
+        if (Array.isArray(out.rows)) out.rows = wrap(out.rows as Record<string, unknown>[]);
+        const saved = out.savedWhileStatic as { rows?: Record<string, unknown>[] } | undefined;
+        if (saved && Array.isArray(saved.rows)) saved.rows = wrap(saved.rows);
         return out;
+      }
+    }),
+    deleteSignups: tool({
+      description:
+        "Delete sign-ups that OpenPolsia saved for a site's form (a static site, or one that was before it had its own database): by email address (at most 100), or all from before a time. Only when the founder asks (a person asked to be removed, test sign-ups). Sign-ups in an app's own database: runAppScript.",
+      inputSchema: z.object({
+        app: z.string().describe('App name, e.g. "site"'),
+        env: z.enum(["production", "preview"]).default("production"),
+        emails: z.array(z.string()).max(100).optional().describe("The addresses to delete"),
+        before: z.string().optional().describe("Delete every sign-up from before this time (ISO, e.g. 2026-12-01T00:00:00Z)")
+      }),
+      execute: async ({ app, env, emails, before }) => {
+        if (!apps.hasApp(app)) return { error: `No app named "${app}".` };
+        const at = before ? Date.parse(before) : NaN;
+        if (!emails?.length && !before) return { error: "Give emails, or before (a time)." };
+        if (before && !Number.isFinite(at)) return { error: "before must be a time, e.g. 2026-12-01T00:00:00Z." };
+        const deleted = apps.deleteStaticSignups(app, env === "preview" ? "preview" : "production", { emails, before: before ? new Date(at).toISOString() : undefined });
+        return { deleted, app, env };
       }
     })
   };

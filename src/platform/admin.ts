@@ -364,8 +364,11 @@ export async function handleAdmin(request: Request, env: Env, auth: Auth, url: U
   // and the company DOs (only earlier first times; safe to run again)
   if (path === "/admin/api/trial-funnel/backfill" && method === "POST") {
     await audit(env, actor, request);
+    // {after?}: go on from the answer's next (the company DOs, 300 a run)
+    const b = jsonObject(await request.text());
+    const after = typeof b?.after === "string" && b.after.length <= 200 ? b.after : null;
     const subscriptions = env.STRIPE_SECRET_KEY ? await companyPlanSubscriptions(env).catch((e) => (console.error("trial funnel backfill: stripe failed", String(e).slice(0, 200)), null)) : null;
-    return json({ stripeRead: !!subscriptions, ...(await backfillTrialFunnel(env, { subscriptions })) });
+    return json({ stripeRead: !!subscriptions, ...(await backfillTrialFunnel(env, { subscriptions, after })) });
   }
   if ((path === "/admin/stripe-stats" || path === "/admin/api/stripe-stats") && method === "GET") {
     await audit(env, actor, request);

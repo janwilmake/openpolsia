@@ -143,5 +143,28 @@ await test("webhook and the trial funnel (paywall.ts): the trial's end kept whil
   assert.equal(db.prepare("SELECT COUNT(*) AS n FROM funnel_event WHERE user_id = 'u1' AND kind = 'cancelled'").get()!.n, 1);
 });
 
+await test("webhook: a second Checkout finished while a subscription is live: the new subscription is cancelled, the owner told, the plan untouched", async () => {
+  const { db, env, woken } = setup();
+  db.exec("CREATE TABLE alert_log (kind TEXT PRIMARY KEY, last_sent TEXT NOT NULL)");
+  db.prepare("UPDATE user_billing SET subscription_status = 'active' WHERE user_id = 'u1'").run();
+  const proto = (Stripe as any).resources.Subscriptions.prototype;
+  const saved = { cancel: proto.cancel, retrieve: proto.retrieve };
+  const cancelled: string[] = [];
+  proto.cancel = async (id: string) => (cancelled.push(id), { id, status: "canceled" });
+  proto.retrieve = async () => {
+    throw new Error("not asked: the second subscription is never synced");
+  };
+  try {
+    const res = await webhook(env, "checkout.session.completed", { id: "cs_2", object: "checkout.session", mode: "subscription", subscription: "sub_2", customer: "cus_1" });
+    assert.equal(res.status, 200);
+    assert.deepEqual(cancelled, ["sub_2"]);
+    assert.deepEqual({ ...(db.prepare("SELECT stripe_subscription_id, subscription_status FROM user_billing WHERE user_id = 'u1'").get() as any) }, { stripe_subscription_id: "sub_1", subscription_status: "active" });
+    assert.equal((db.prepare("SELECT COUNT(*) AS n FROM alert_log").get() as any).n, 1, "the owner is told");
+    assert.deepEqual(woken, []);
+  } finally {
+    Object.assign(proto, saved);
+  }
+});
+
 console.log(`\n${passed} passed, ${failed} failed`);
 if (failed) process.exit(1);

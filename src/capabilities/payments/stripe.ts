@@ -5,7 +5,8 @@ import { releaseUserDomains } from "../domains/domains";
 import { releaseUserMailDomains } from "../email/mail-domain";
 import { planActive, wakeCompany } from "../../platform/plan";
 import { handleWalletEvent, TOPUP_KIND } from "./wallet-stripe";
-import { recordFunnel } from "../../platform/paywall";
+import { recordFunnel, TRIAL_DAYS } from "../../platform/paywall";
+import { alertOwner } from "../../platform/owner-alert";
 import type { StripeSubscriptionLite } from "../../platform/trial-funnel";
 
 /** The trial's end while a subscription is trialing (user_billing
@@ -59,11 +60,15 @@ export async function createOrGetCustomer(
   return customer.id;
 }
 
+/** Checkout for the Company plan. trial: the 3-day trial (TRIAL_DAYS),
+ *  only for a founder who never had a subscription or a trial
+ *  (mcp-account.ts checkoutFor decides). */
 export async function createCheckoutSession(
   env: Env,
   customerId: string,
   quantity: number,
-  returnUrl: string
+  returnUrl: string,
+  opts: { trial?: boolean } = {}
 ): Promise<string> {
   const stripe = getStripe(env);
   const session = await stripe.checkout.sessions.create({
@@ -75,13 +80,24 @@ export async function createCheckoutSession(
         quantity,
       },
     ],
-    subscription_data: {
-      trial_period_days: 3,
-    },
+    ...(opts.trial ? { subscription_data: { trial_period_days: TRIAL_DAYS } } : {}),
     success_url: `${returnUrl}?billing=success`,
     cancel_url: `${returnUrl}?billing=cancelled`,
   });
   return session.url!;
+}
+
+/** Subscription states that still hold the founder's plan (or will):
+ *  a new Checkout next to one of these would make a second subscription. */
+export const LIVE_SUBSCRIPTION_STATES = ["active", "trialing", "past_due", "unpaid", "incomplete", "paused"];
+
+/** A Stripe customer's subscriptions, ended ones included: did they ever
+ *  have one (no second trial), and is one still live (no second checkout:
+ *  the billing portal instead)? */
+export async function customerSubscriptions(env: Env, customerId: string): Promise<{ any: boolean; live: boolean }> {
+  const stripe = getStripe(env);
+  const subs = await stripe.subscriptions.list({ customer: customerId, status: "all", limit: 100 }).autoPagingToArray({ limit: 1000 });
+  return { any: subs.length > 0, live: subs.some((s) => LIVE_SUBSCRIPTION_STATES.includes(s.status)) };
 }
 
 export async function createPortalSession(
@@ -169,6 +185,21 @@ export async function handleWebhook(
             .first<{ user_id: string }>();
 
           if (billing) {
+            // A second subscription next to a live one (two checkouts open
+            // at once): cancel the new one, tell the owner
+            const had = await env.DB.prepare(`SELECT stripe_subscription_id, subscription_status FROM user_billing WHERE user_id = ?`)
+              .bind(billing.user_id)
+              .first<{ stripe_subscription_id: string | null; subscription_status: string | null }>();
+            if (had?.stripe_subscription_id && had.stripe_subscription_id !== subId && LIVE_SUBSCRIPTION_STATES.includes(had.subscription_status || "")) {
+              await stripe.subscriptions.cancel(subId).catch((e) => console.error("second subscription not cancelled", String(e).slice(0, 200)));
+              await alertOwner(
+                env,
+                `second_subscription:${billing.user_id}`,
+                "A second Company plan subscription was cancelled",
+                `<p>A founder finished a second Checkout while a subscription was live. The new one (${subId}) was cancelled; the plan stays on ${had.stripe_subscription_id}. Check in Stripe whether anything was charged for it.</p>`
+              ).catch(() => false);
+              break;
+            }
             // Fetch subscription to get quantity (number of companies)
             const subscription = await stripe.subscriptions.retrieve(subId);
             const quantity = subscription.items.data[0]?.quantity ?? 1;

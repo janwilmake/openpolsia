@@ -234,18 +234,22 @@ export interface BackfillReport {
   siteLive: number;
   companiesRead: number;
   companiesUnread: number;
+  /** More companies to read: run it again with after = next */
+  next: string | null;
 }
 
 /** Fill funnel_event from what is already stored (revenue_event), Stripe's
  *  subscriptions and the company DOs. subscriptions: the Company plan's
  *  subscriptions (null: Stripe not read); liveAt: a company's first live
- *  version (the default asks its DO). */
+ *  version (the default asks its DO). The DOs are read maxCompanies at a
+ *  time, oldest company first: after (the answer's next) goes on from the
+ *  last one read, so companies that never went live aren't read again. */
 export async function backfillTrialFunnel(
   env: { DB: D1Database; COMPANY_DO?: DurableObjectNamespace },
-  o: { subscriptions: StripeSubscriptionLite[] | null; liveAt?: (companyId: string) => Promise<string | null>; maxCompanies?: number; now?: number }
+  o: { subscriptions: StripeSubscriptionLite[] | null; liveAt?: (companyId: string) => Promise<string | null>; maxCompanies?: number; now?: number; after?: string | null }
 ): Promise<BackfillReport> {
   const db = env.DB;
-  const out: BackfillReport = { paid: 0, subscriptions: 0, trialsStarted: 0, cancelled: 0, trialEnds: 0, siteLive: 0, companiesRead: 0, companiesUnread: 0 };
+  const out: BackfillReport = { paid: 0, subscriptions: 0, trialsStarted: 0, cancelled: 0, trialEnds: 0, siteLive: 0, companiesRead: 0, companiesUnread: 0, next: null };
   const iso = (s: number) => new Date(s * 1000).toISOString();
 
   // Paid: the first paid subscription invoice per founder
@@ -296,17 +300,23 @@ export async function backfillTrialFunnel(
       const f = (await (ns.get(ns.idFromName(id)) as unknown as { funnelFacts(): Promise<CompanyFacts> }).funnelFacts()) as CompanyFacts;
       return f.liveAt || null;
     });
+  const max = o.maxCompanies ?? 300;
+  const cut = o.after ? o.after.indexOf("|") : -1;
+  const afterAt = cut > 0 ? o.after!.slice(0, cut) : null;
+  const afterId = cut > 0 ? o.after!.slice(cut + 1) : "";
   const { results: companies } = await db
     .prepare(
-      `SELECT c.id, c.user_id FROM "company" c
+      `SELECT c.id, c.user_id, COALESCE(c.created_at, '') AS created_at FROM "company" c
         WHERE NOT EXISTS (SELECT 1 FROM funnel_event e WHERE e.user_id = c.user_id AND e.kind = 'site_live') AND ${notEvalUser("c.user_id")}
-        ORDER BY c.created_at`
+          AND (?1 IS NULL OR COALESCE(c.created_at, '') > ?1 OR (COALESCE(c.created_at, '') = ?1 AND c.id > ?2))
+        ORDER BY COALESCE(c.created_at, ''), c.id LIMIT ?3`
     )
-    .all<{ id: string; user_id: string }>();
+    .bind(afterAt, afterId, max + 1)
+    .all<{ id: string; user_id: string; created_at: string }>();
   const list = companies ?? [];
-  const max = o.maxCompanies ?? 300;
-  out.companiesUnread += Math.max(0, list.length - max);
-  for (const c of list.slice(0, max)) {
+  const todo = list.slice(0, max);
+  if (list.length > max) out.next = `${todo[todo.length - 1].created_at}|${todo[todo.length - 1].id}`;
+  for (const c of todo) {
     try {
       const at = await liveAt(c.id);
       out.companiesRead++;

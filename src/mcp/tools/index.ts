@@ -70,6 +70,7 @@ export const MCP_TOOL_NAMES = [
   "commitFolder",
   "restoreFromRepo",
   "deleteApp",
+  "deleteSignups",
   "deleteDocuments",
   "restoreFromTrash",
   "stripeTestEvent",

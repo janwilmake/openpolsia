@@ -10,20 +10,27 @@
 //
 // Limits, against spam and abuse (a static site has no code of its own):
 // - honeypot fields (_gotcha, _hp, hp, honeypot, website_url): thanked, not stored;
-// - 5 sign-ups per visitor (IP, hashed with the day and a secret) and day;
-// - per company and UTC day: 50 on the free plan, 500 on a paid one;
-// - per company in all: 500 on the free plan, 5,000 on a paid one (a full
+// - Turnstile: on a live site on an apps domain where OpenPolsia's widget is on, every
+//   sign-up must carry a token that passes (the form has the widget: the
+//   signup-form recipe); on own domains (the widget isn't theirs) the
+//   limits below hold;
+// - 5 sign-ups per visitor (IP, an IPv6 address by its /64, hashed with the
+//   day and a secret) and day;
+// - live sign-ups per company and UTC day: 50 on the free plan, 500 on a
+//   paid one; in all: 500 on the free plan, 5,000 on a paid one (a full
 //   list says so to the visitor; the founder sees full in queryAppDb);
-// - Turnstile: a form that carries OpenPolsia's widget token on an apps
-//   domain where the widget is on must pass it (a robot is refused); a
-//   form without the widget relies on the limits above.
+//   the preview's (test sign-ups) don't count, and keep at most 100;
+// - the extra fields of one sign-up: at most 4 KB.
 // One row per email address per app and environment; a repeat is thanked
-// and not counted.
+// and not counted. The newsletter box goes straight to the company's list
+// (the token was checked here once: Turnstile tokens work once).
+// The founder deletes sign-ups with deleteSignups (by address or date).
 import type { Env } from "../../platform/types";
 import { escapeHtml } from "../../platform/types";
 import { sha256Hex } from "../../platform/encode";
 import { isSignupRequest, type AppEnv, type Tier } from "./app-serve";
-import { handleListApi, LIST_API_HOST, turnstileRequired, verifyTurnstile } from "../email/newsletter";
+import { listDoor, NEWSLETTER_LIMITS, turnstileRequired, verifyTurnstile } from "../email/newsletter";
+import { singleAddress } from "../email/mail";
 
 export { isSignupRequest };
 
@@ -31,6 +38,10 @@ export const STATIC_SIGNUP_LIMITS = {
   total: { free: 500, paid: 5000 },
   perDay: { free: 50, paid: 500 },
   perVisitorPerDay: 5,
+  /** The preview's test sign-ups, kept apart from the caps above */
+  preview: 100,
+  /** The extra fields of one sign-up, as JSON */
+  fieldsBytes: 4096,
   /** Rows queryAppDb returns for a static app */
   read: 200
 } as const;
@@ -75,9 +86,14 @@ export function storeStaticSignup(sql: Sql, app: string, env: AppEnv, tier: Tier
     return rows(sql, "UPDATE static_signup_limit SET n = n + 1 WHERE day = ? AND key = ? AND n < ? RETURNING n", day, key, max).length > 0;
   };
   if (!take(`v:${visitor}`, STATIC_SIGNUP_LIMITS.perVisitorPerDay)) return { ok: false, error: "Too many sign-ups, please try again tomorrow.", status: 429 };
-  const total = Number(rows(sql, "SELECT COUNT(*) AS n FROM static_signup")[0]?.n) || 0;
-  if (total >= STATIC_SIGNUP_LIMITS.total[tier]) return { ok: false, error: "Sign-ups are closed for now. Please try again later.", status: 507 };
-  if (!take("company", STATIC_SIGNUP_LIMITS.perDay[tier])) return { ok: false, error: "Too many sign-ups today, please try again tomorrow.", status: 429 };
+  const closed = { ok: false as const, error: "Sign-ups are closed for now. Please try again later.", status: 507 };
+  if (env === "preview") {
+    // Test sign-ups: apart from the company's caps, at most 100 kept
+    if ((Number(rows(sql, "SELECT COUNT(*) AS n FROM static_signup WHERE env = 'preview'")[0]?.n) || 0) >= STATIC_SIGNUP_LIMITS.preview) return closed;
+  } else {
+    if (staticSignupCount(sql) >= STATIC_SIGNUP_LIMITS.total[tier]) return closed;
+    if (!take("company", STATIC_SIGNUP_LIMITS.perDay[tier])) return { ok: false, error: "Too many sign-ups today, please try again tomorrow.", status: 429 };
+  }
   const added = rows(
     sql,
     "INSERT INTO static_signup (app, env, email, name, message, fields, page, ref, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(app, env, email) DO NOTHING RETURNING id",
@@ -105,10 +121,11 @@ export function readStaticSignups(sql: Sql, app: string, env: AppEnv, limit: num
   }
 }
 
-/** The company's stored sign-ups in all (the free plan's cap counts them all). */
+/** The company's live sign-ups in all (the plan's cap counts them; the
+ *  preview's test sign-ups don't). */
 export function staticSignupCount(sql: Sql): number {
   try {
-    return Number(rows(sql, "SELECT COUNT(*) AS n FROM static_signup")[0]?.n) || 0;
+    return Number(rows(sql, "SELECT COUNT(*) AS n FROM static_signup WHERE env = 'production'")[0]?.n) || 0;
   } catch {
     return 0;
   }
@@ -119,6 +136,31 @@ export function deleteStaticSignups(sql: Sql, app: string): void {
   try {
     sql.exec("DELETE FROM static_signup WHERE app = ?", app);
   } catch {}
+}
+
+/** deleteSignups: the founder's sign-ups of one app environment by address
+ *  (at most 100) or from before a time; the number deleted. */
+export function deleteSomeStaticSignups(sql: Sql, app: string, env: AppEnv, by: { emails?: string[]; before?: string }): number {
+  try {
+    let n = 0;
+    for (const e of (by.emails || []).slice(0, 100)) n += rows(sql, "DELETE FROM static_signup WHERE app = ? AND env = ? AND email = ? RETURNING id", app, env, String(e).trim().toLowerCase()).length;
+    if (by.before) n += rows(sql, "DELETE FROM static_signup WHERE app = ? AND env = ? AND created_at < ? RETURNING id", app, env, by.before).length;
+    return n;
+  } catch {
+    return 0; // no table yet
+  }
+}
+
+/** The visitor's address for the per-visitor limit: an IPv6 address by its
+ *  /64 (one connection gets a whole /64), an IPv4 address as it is. */
+export function visitorNet(ip: string): string {
+  const a = String(ip || "").trim().toLowerCase();
+  if (!a.includes(":")) return a;
+  const [head, tail = ""] = a.split("::");
+  const h = head ? head.split(":") : [];
+  const t = a.includes("::") ? (tail ? tail.split(":") : []) : [];
+  const groups = a.includes("::") ? [...h, ...Array(Math.max(0, 8 - h.length - t.length)).fill("0"), ...t] : h;
+  return groups.slice(0, 4).map((g) => g.replace(/^0+(?=.)/, "")).join(":") + "::/64";
 }
 
 // ---------- The visitor's request (edge or company DO) ----------
@@ -141,8 +183,9 @@ export interface StaticSignupDeps {
   appEnv: AppEnv;
   /** Stores it in the company DO (appStaticSignup) */
   store(s: StaticSignup, visitor: string): Promise<StaticSignupAnswer>;
-  /** The newsletter box (newsletter.ts handleListApi); by default the list API in this worker */
-  list?(body: Record<string, unknown>): Promise<string>;
+  /** The newsletter box: straight to the company's list (newsletter.ts
+   *  listSubscribe; the token was checked here already) */
+  list?(body: { email: string; form: string | null; page: string | null; ref: string | null; consent: string | null }): Promise<string>;
 }
 
 /** POST /signup on a static site: as handleSignup answers it in a worker app. */
@@ -190,36 +233,35 @@ export async function handleStaticSignup(request: Request, d: StaticSignupDeps):
   const extra: Record<string, string> = {};
   for (const k of keys) {
     if (/email/i.test(k) || HONEYPOTS.includes(k.toLowerCase()) || k === TURNSTILE_FIELD || (name && /name/i.test(k)) || (message && /message|msg|comment/i.test(k))) continue;
-    extra[k.slice(0, 50)] = String(fields[k]).slice(0, 500);
+    const next = { ...extra, [k.slice(0, 50)]: String(fields[k]).slice(0, 500) };
+    // At most 4 KB of extra fields: the rest is left out
+    if (JSON.stringify(next).length > STATIC_SIGNUP_LIMITS.fieldsBytes) break;
+    Object.assign(extra, next);
   }
-  // OpenPolsia's Turnstile widget, when the form has it on our apps domain
+  // OpenPolsia's Turnstile widget on our apps domain: every sign-up passes it
   const token = String(fields[TURNSTILE_FIELD] || "").trim();
-  if (token && turnstileRequired(d.env, url.host) && (await verifyTurnstile(d.env, token, url.host)) !== "ok") {
+  if (d.appEnv === "production" && turnstileRequired(d.env, url.host) && (await verifyTurnstile(d.env, token, url.host)) !== "ok") {
     return answer(false, "Please tick \"I'm not a robot\" and send the form again.");
   }
   const day = new Date().toISOString().slice(0, 10);
-  const visitor = (await sha256Hex(`static-signup|${d.env.BETTER_AUTH_SECRET || ""}|${day}|${request.headers.get("cf-connecting-ip") || ""}`)).slice(0, 32);
+  const visitor = (await sha256Hex(`static-signup|${d.env.BETTER_AUTH_SECRET || ""}|${day}|${visitorNet(request.headers.get("cf-connecting-ip") || "")}`)).slice(0, 32);
   const ref = tag && /^[a-z0-9][a-z0-9._-]{0,39}$/i.test(tag) ? tag.toLowerCase() : null;
   const stored = await d.store({ email, name: name || null, message: message || null, fields: extra, page, ref }, visitor);
   if (!stored.ok) return answer(false, stored.error, stored.status);
 
   // The newsletter box: as in a worker app (newsletter.ts); never refuses the sign-up
   let listed: string | null = null;
-  if (YES.includes(String(fields.newsletter || "").trim().toLowerCase())) {
-    const body = { email, newsletter: true, form: clean(fields.form, 60), page, ref, consent: clean(fields.consent, 300), host: url.host, token: token.slice(0, 4096) };
+  const listEmail = singleAddress(email);
+  if (YES.includes(String(fields.newsletter || "").trim().toLowerCase()) && listEmail) {
+    const body = { email: listEmail, form: clean(fields.form, 60) || null, page, ref, consent: clean(fields.consent, NEWSLETTER_LIMITS.consentChars) || null };
     try {
-      listed = d.list
-        ? await d.list(body)
-        : String(
-            ((await (
-              await handleListApi(
-                new Request(`https://${LIST_API_HOST}/subscribe`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) }),
-                d.env as Env,
-                { companyId: d.companyId, app: d.app, env: d.appEnv }
-              )
-            ).json()) as { newsletter?: string }).newsletter || "unavailable"
-          );
-    } catch {
+      if (d.list) listed = await d.list(body);
+      else {
+        const out = await listDoor(d.env as Env, d.companyId).listSubscribe(d.app, d.appEnv, body);
+        listed = out.ok ? out.status : "unavailable";
+      }
+    } catch (e) {
+      console.error("static sign-up: list subscribe failed", String(e).slice(0, 200));
       listed = "unavailable";
     }
   }

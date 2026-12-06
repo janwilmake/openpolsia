@@ -19,7 +19,7 @@ import { FRESH_DAYS, weeklyReviewState } from "../../platform/weekly-review";
 import { sitesDomainOf, type ToolContext } from "./context";
 import { knownTimeZone } from "../../capabilities/social/post-schedule";
 import { postalAddressOf } from "../../capabilities/email/newsletter";
-import { paywall, trialFirstDay, trialEndsIn, trialLink, PLAN_PRICE, TRIAL_DAYS, TRIAL_UNLOCKS, TRIAL_END_STOPS, planState, type PlanState } from "../../platform/paywall";
+import { paywall, trialFirstDay, trialEndsIn, trialLink, subscribeLink, PLAN_PRICE, TRIAL_DAYS, TRIAL_UNLOCKS, TRIAL_END_STOPS, planState, type PlanState } from "../../platform/paywall";
 
 /** The site the founder's agent came through (firmkit.cc or openpolsia.com:
  *  their session is there), for links to the founder's pages. */
@@ -328,6 +328,15 @@ async function trialView(
   if (tier !== "free") return null;
   if (plan.status === "past_due" || plan.status === "unpaid") {
     return { paymentFailed: true, link: billingUrl(origin), note: "The plan's last payment failed: give the founder this link to update their card." };
+  }
+  // One trial per founder: after one, the plan itself
+  if (plan.trialUsed) {
+    return {
+      available: false,
+      subscribe: { link: subscribeLink(origin), price: PLAN_PRICE },
+      unlocks: TRIAL_UNLOCKS,
+      when: `Their free trial was used. Once the website is live, propose the next step the business needs (payments, an own domain, an app with data) and offer the Company plan for it (subscribe: ${PLAN_PRICE}) in the same session.`
+    };
   }
   return {
     available: true,
