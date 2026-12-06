@@ -4,7 +4,7 @@
 
 The rules:
 
-- **First-party first.** The founder signs in with Google once. Tools that need a sign-up elsewhere (ads, WhatsApp, accounting, shipping, marketplaces) are still candidates, but score lower: every extra account is friction. Connecting the founder's own social accounts by OAuth is the accepted exception (we post for them).
+- **First-party first.** The founder signs in with Google once. Tools that need a sign-up elsewhere (WhatsApp, accounting, shipping, marketplaces) are still candidates, but score lower: every extra account is friction. Connecting the founder's own social accounts by OAuth is the accepted exception (we post for them).
 - **Platform or recipe** (Jan, 6 Dec 2026; also in the [README](../README.md#platform-or-recipe)). A tool goes into the platform (an MCP tool or an app API we run) only if at least one test holds:
   1. **Our account**: it needs an account, key or contract only we can hold (Stripe, our sending domain, OAuth apps for X and LinkedIn, AI providers, the registrar).
   2. **Shared risk**: it puts something shared at risk (email reputation, platform limits, abuse, moderation), so it needs our caps, monitoring and a kill switch.
@@ -20,7 +20,8 @@ The rules:
 - **Next: two recipe batches.** Support, waitlist with referrals, short links + QR and forms first; then CRM views, shop, bookkeeping and the brand kit. Each is a skill section, a template and an eval: about half a day, so they batch.
 - **Moved to recipe**, because no platform test holds: short links + QR, the customer list (CRM), A/B tests, webhooks. Forms, waitlist, shop and support already were.
 - **Then platform by score:** VAT (Stripe Tax), Google login for apps, domain purchase. The rest of social posting II waits on approvals, not code.
-- **Not now:** phone and voice, ads (Meta ads after the Meta block), WhatsApp, affiliates, A/B tests, image and video generation for posts.
+- **Top priority (Jan, 7 Dec 2026): paid ads, first-party** ([ads.md](ads.md)): on our own ad accounts in a BV, prepaid from the wallet, each campaign approved; it replaces the earlier "Google Ads / Meta ads in the founder's own account" rows.
+- **Not now:** phone and voice, WhatsApp, affiliates, A/B tests, image and video generation for posts.
 - **From the Polsia comparison** ([polsia-comparison.md](polsia-comparison.md), Jan, 6 Dec 2026): cold outreach as a recipe on the platform's caps; Google Business Profile API access applied for now, built later; every post approved, no autopilot; no media generation for now (store review risk and cost).
 
 ## How we score
@@ -73,6 +74,7 @@ Sorted by score. In progress first.
 
 | Tool | Kind | Wall | Who, and the 2-week effect | Days / lines | Cost and risk | What we hold | Value | Fric. | Score |
 |---|---|---|---|---|---|---|---|---|---|
+| **Paid ads, first-party** (Jan, 7 Dec 2026: top priority; [ads.md](ads.md)): the founder's AI proposes a campaign, Firmkit checks it (banned categories, political ads), the founder approves the card, Firmkit runs it on **our own ad accounts** in a BV (one per founder company), paid in advance from the wallet; caps, kill switch, monthly report with network cost and our fee apart. Snapchat and Reddit first, then Meta and TikTok, then Google, Microsoft, LinkedIn | P 1, 2, 3 | T | Every founder with a budget: traffic in days, the fastest way to a first sale | Core ~1–2 weeks; adapters 1–3 weeks each | Moves money (prepaid, cleared funds only, refunds of unused balance), shared risk (one bad advertiser can taint our ad accounts), co-publisher liability, DSA and VAT; weeks to months of network approvals | Our ad accounts and Business portfolios in the BV; the networks' API access | 9 | 1 | Top priority |
 | **AI in apps 2.0**: speech-to-text and image understanding (Workers AI); read aloud behind a flag (EU AI Act marking first); Claude, GPT and Gemini through AI Gateway with Unified Billing behind a flag (not OpenRouter or fal: their terms forbid reselling API access). Still open: a vector index per app | P 1 | D | AI products past a few thousand passages; transcription; receipts and photos | In progress ([#199](https://github.com/janwilmake/openpolsia/pull/199)) | At cost, capped against the budget | AI providers | — | 1 | In progress |
 | **Team accounts for social**: several accounts per network, colleagues connect by invite, a colleague's post waits for their yes by email | P 1, 2, 3 | T | Teams and companies with a page plus a founder profile | In progress ([#196](https://github.com/janwilmake/openpolsia/pull/196)) | Caps per account and per company; tokens revoked per account | Our social apps | — | 0.9 | In progress |
 | **VAT (Stripe Tax)**: automatic tax in checkout, registrations on the connected account, an OSS card | P 1, 3 | P | EU digital sellers; compliance, not sales | 1 / 200 | Stripe Tax fee per payment; registering stays the founder's step | Stripe (have) | 3 | 1 | 3 |
@@ -110,9 +112,7 @@ A skill section, a tested template, an eval. Sorted by batch, then value.
 | **Google Business Profile**: kit now (profile text, photos, posts; the founder verifies the place). Then the API (Jan, 6 Dec 2026: apply for access now, build later): reviews and replies, posts, insights, turned into the weekly actions | R, X (API: P 1, 3) | T | Local businesses only | 0.5 / 100 kit; API 3 / 700 | Postcard or video verification; Google's API access request (weeks); replies to reviews speak in public, so cards | Google Business Profile API access (applied 6 Dec) | 3 | 0.3 | 1.8 |
 | **Accounting sync** (Moneybird, Xero) | X | P | Some, later; the bookkeeping pack covers week 1 | 2 / 400 | OAuth per package | Partner apps | 2 | 0.5 | 0.5 |
 | **Shipping** (Sendcloud) | X | D | Physical sellers | 2 / 400 | Carrier contracts | Partner app | 2 | 0.5 | 0.5 |
-| **Google Ads** in the founder's own account, linked to our manager account | X (P 3) | T | Paid traffic, fast; needs budget | 4 / 900 | Spends money; caps and kill switch; our developer token needs weeks of approval | Manager account | 6 | 0.3 | 0.45 |
 | **WhatsApp Business** (Twilio Tech Provider) | X (P 2) | T, D | EU local B2C | 4 / 900 + Meta verification | Meta sign-in and business verification per company | Twilio, Meta | 5 | 0.3 | 0.4 |
-| **Meta ads** (after the Meta block, Jan, 6 Dec 2026) | X (P 3) | T | B2C with budget | 5 / 1,000 | App review, business verification, spend | Meta app | 5 | 0.3 | 0.3 |
 | **Banking for agents** (e.g. Natural): an account and cards per company; the agent pays hosting, ads and suppliers within limits the founder sets; ACH/wire in and out; revenue share on payments | X (P 3) | P, D | Founders who spend from day 1 (ads, suppliers); Stripe already covers money in | 4 / 900 | KYC and a legal entity per company, US rails (EU coverage unverified); money out needs strict limits and the founder's confirm | Partner (none yet; Natural reached out 6 Dec 2026) | 4 | 0.3 | 0.3 |
 
 Reddit: AI-written posts are banned in many subreddits; posting is built (#191) but waits on API approval, and the launch kit keeps a share link. Calendar: part of booking (ICS), not a tool of its own.
@@ -164,6 +164,7 @@ After that: recipe batch C (cold outreach); print-on-demand; the marketplace and
 
 ## Start now (lead times)
 
+- **Ads** ([ads.md](ads.md)): the BV first; Meta Business Verification and App Review for `ads_management`, TikTok Business Center and developer registration, Google Ads API Basic access, Microsoft's Aggregator role, LinkedIn's answer on managing many advertisers.
 - **Meta**: app review for Threads and Instagram publishing (wave 10), business verification.
 - **TikTok**: Content Posting API audit.
 - **X**: developer app and a spend cap.
