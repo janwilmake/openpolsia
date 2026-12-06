@@ -596,7 +596,7 @@ await test("the MCP SDK client: 401, registration, Google sign-in, consent, code
   assert.doesNotMatch(html, /class="box"/, "no warning for a loopback address");
   assert.doesNotMatch(html, /name="company_id"|value="c1"|Acme|value="c2"|Other Co/, "no company choice");
   assert.match(html, /value="allow" class="primary">Allow<\/button>/);
-  assert.match(html, /It works on all your companies, one at a time, and can do what you do on the dashboard: .*email from the company's address, secrets, domains, company settings, your connected agents, and live Stripe payments with real money\. Paying OpenPolsia, changing your plan and deleting a company take your click on a link\. It can't decide cards or start tasks for the company AI\./);
+  assert.match(html, /It works on all your companies, one at a time, and can do what you do on the dashboard: .*email from the company's address, secrets, domains, company settings, your connected agents, the cards in Needs you, and live Stripe payments with real money\. Paying OpenPolsia, changing your plan and deleting a company take your click on a link\. It can't start tasks for the company AI\./);
   assert.doesNotMatch(html, /name="preset"/, "no access level to pick");
 
   const allowed = await consent(authUrl, founder);
@@ -4022,6 +4022,7 @@ await test("overview: the seeded company's apps, visitors, errors, sign-ups, rev
   main.prepare("UPDATE user_billing SET subscribed_company_count = 1 WHERE user_id = 'u1'").run();
   main.prepare(`UPDATE "company" SET active = 1 WHERE id = 'c1'`).run();
   env.STRIPE_TEST_SECRET_KEY = "sk_test_platform";
+  (env as any).FEE_TIERS_FROM = month;
   try {
     await withStripe(async () => {
       const r = await tool("overview");
@@ -4046,19 +4047,26 @@ await test("overview: the seeded company's apps, visitors, errors, sign-ups, rev
       assert.equal(d.revenue.live, "ready");
       assert.deepEqual(d.revenue.liveRevenue, [{ currency: "eur", payments: 2, gross: 7500, refunds: 500, fee: 1500, net: 5500 }], "this month only, this company only");
       assert.deepEqual(d.revenue.testRevenue.map((x: any) => x.gross), [1234]);
+      // The platform fee by monthly revenue (fee-tiers.ts): €70 paid less refunded, all in the 20% bracket
+      assert.equal(d.revenue.brackets.length, 1);
+      assert.deepEqual(
+        { ...d.revenue.brackets[0], text: undefined },
+        { currency: "eur", revenue: 7000, fee: 1400, effectivePercent: 20, ratePercent: 20, next: { at: 10000, ratePercent: 10 }, text: undefined }
+      );
       assert.deepEqual(d.domains.map((x: any) => [x.hostname, x.live]), [["shop.example.com", false]]);
       assert.ok(d.usage && typeof d.usage.usd === "number" && d.usage.budgetUsd > 0, JSON.stringify(d.usage));
       // The same as text
       assert.match(r.text, /^Acme \(acme\) · subscribed \(covers 1 company\), this one active\n/);
       assert.match(r.text, /12 visitors \(5 the week before\), 30 page views, 1 form · 2 errors for visitors/);
       assert.match(r.text, /- booking · live · https:\/\/booking--acme\.openpolsia\.app.* · 7 sign-ups · last error: TypeError: x is undefined/);
-      assert.match(r.text, /Revenue this month \(live\): €75\.00 from 2 payments \(fee €15\.00, net €55\.00\)\./);
+      assert.match(r.text, /Revenue this month \(live\): €75\.00 from 2 payments \(fee €15\.00, net €55\.00\)\. Platform fee by the brackets: live: €70\.00 this month \(\d{4}-\d\d\): fee €14\.00 by the brackets \(20%\); 20% until €100\.00, then 10%\./);
       assert.match(r.text, /Waiting: 2 cards \(pendingApprovals\), 1 customer email to answer \(listMail\)\./);
       assert.match(r.text, /Domains: shop\.example\.com \(site, /);
       assert.match(r.text, /Usage this month: \$[\d.]+ of \$\d+/);
     });
   } finally {
     delete env.STRIPE_TEST_SECRET_KEY;
+    delete (env as any).FEE_TIERS_FROM;
     apps.list = realList;
     apps.signupSummary = realSignups;
     clearCards();

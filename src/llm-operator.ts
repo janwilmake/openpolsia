@@ -220,7 +220,8 @@ export const TOOL_SCOPES = {
   // MCP only, step 7: the company AI's generateImage (same monthly limit),
   // restoreAppDb (still a founder-only card) and deleteRepo (into the
   // trash), and what the dashboard did (mcp-dashboard.ts, mcp-files.ts).
-  // Never over MCP: decideCard (a person decides cards on the dashboard),
+  // Never over MCP: this decideCard (the MCP has its own, mcp-apps.ts, on
+  // the dashboard's path: founder-cards.ts),
   // createTask and editTask (a task runs the company AI with all its
   // tools: an outside agent's text never becomes one), requestSecret
   // (uploadSecretLink instead), setSecret (a value never goes through the

@@ -36,10 +36,10 @@ import { noteValue, type McpCallAnswer, type McpToolDef } from "./mcp-tools";
 import type { McpCompany } from "./mcp-account";
 import type { FounderCardAnswer, FounderCardInput } from "./founder-cards";
 import { analyticsSummary } from "./analytics";
-import { appRules, changeAppRule, moneyText, paymentsSummary, type RevenueLine } from "./stripe-connect";
+import { appRules, changeAppRule, moneyText, paymentsSummary, type MonthLine, type RevenueLine } from "./stripe-connect";
 import { storedDomainSummaries } from "./domain-setup";
 import { getPlan, isInactive } from "./plan";
-import { STRIPE_APP_RULE_ACTION, STRIPE_LIVE_REQUEST_ACTION, STRIPE_ONBOARD_ACTION, STRIPE_BRANDING_ACTION } from "./stripe-tools";
+import { STRIPE_APP_RULE_ACTION, STRIPE_LIVE_REQUEST_ACTION, STRIPE_ONBOARD_ACTION, STRIPE_BRANDING_ACTION, monthText } from "./stripe-tools";
 import { SECRET_REQUEST_ACTION } from "./secrets";
 import { REPO_CLONE_LINK_ACTION } from "./repos";
 import { APP_RESTORE_DB_ACTION, APP_SCRIPT_NO_UNDO_ACTION, type CompanyApps } from "./apps";
@@ -532,7 +532,24 @@ async function overview(x: AppToolContext, company: McpAppCompany): Promise<McpC
     },
     apps: inDo.apps,
     revenue: payments
-      ? { month: monthStart().slice(0, 7), live: payments.live.state, liveRevenue: revenue(payments.revenue.live), testRevenue: revenue(payments.revenue.test) }
+      ? {
+          month: monthStart().slice(0, 7),
+          live: payments.live.state,
+          liveRevenue: revenue(payments.revenue.live),
+          testRevenue: revenue(payments.revenue.test),
+          // The platform fee by monthly revenue (fee-tiers.ts), as the
+          // Payments section and stripeStatus show it: Stripe takes 20% of
+          // each payment, the brackets' difference comes back next month
+          brackets: (payments.thisMonth?.live || []).map((l: MonthLine) => ({
+            currency: l.currency,
+            revenue: l.revenue,
+            fee: l.tier ? l.tier.fee : null,
+            effectivePercent: l.tier ? l.tier.effectivePercent : null,
+            ratePercent: l.tier ? l.tier.ratePercent : null,
+            next: l.tier ? l.tier.next : null,
+            text: monthText("live", l)
+          }))
+        }
       : null,
     waiting: { cards: inDo.cards, mail: inDo.mailWaiting },
     domains: domains.map((d) => ({ app: d.app, env: d.env, hostname: d.hostname, live: d.live, problem: d.problem })),
@@ -564,7 +581,7 @@ function overviewText(d: any): string {
     !r
       ? "Revenue: payments aren't available here."
       : r.liveRevenue.length
-        ? `Revenue this month (live): ${money(r.liveRevenue)}.`
+        ? `Revenue this month (live): ${money(r.liveRevenue)}.${r.brackets.length ? ` Platform fee by the brackets: ${r.brackets.map((b: { text: string }) => b.text).join(" ")}` : ""}`
         : `Revenue this month: none live${r.live === "none" ? " (live payments not set up: setupPayments)" : r.live === "setting_up" ? " (Stripe verification not finished)" : ""}${r.testRevenue.length ? `; test mode: ${money(r.testRevenue)}` : ""}.`,
     `Waiting: ${d.waiting.cards} card${d.waiting.cards === 1 ? "" : "s"} (pendingApprovals), ${d.waiting.mail} customer email${d.waiting.mail === 1 ? "" : "s"} to answer (listMail).`,
     `Domains: ${d.domains.length ? d.domains.map((x: any) => `${x.hostname} (${x.app}${x.env === "preview" ? " preview" : ""}, ${x.live ? "live" : x.problem || "setting up"})`).join("; ") : "none"}.`,
