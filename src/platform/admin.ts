@@ -22,6 +22,7 @@ import { signupSources } from "./signup-source";
 import { sourceFunnel } from "./source-funnel";
 import { backfillTrialFunnel, trialFunnel } from "./trial-funnel";
 import { retentionReport, rollupFounderActivity } from "./retention";
+import { countryReport } from "./founder-country";
 import { companyPlanSubscriptions, subscriptionStats } from "../capabilities/payments/stripe";
 import { returnPastFees, StripeApiError, updateBusinessUrls } from "../capabilities/payments/stripe-connect";
 import { adminRebateMonth } from "../capabilities/payments/stripe-fee-rebates";
@@ -375,6 +376,12 @@ export async function handleAdmin(request: Request, env: Env, auth: Auth, url: U
   if (path === "/admin/api/retention" && method === "GET") {
     await audit(env, actor, request);
     return json(await retentionReport(env));
+  }
+  // Founders by country: sign-ups, WAF, paid companies (founder-country.ts)
+  if (path === "/admin/api/countries" && method === "GET") {
+    await audit(env, actor, request);
+    const days = Math.min(Math.max(Math.floor(Number(url.searchParams.get("days")) || 30), 1), 3650);
+    return json(await countryReport(env, { days }));
   }
   // POST: roll the call log's complete days up into founder_activity_day
   // (what the daily cron does; a day written again is replaced)

@@ -14,6 +14,7 @@ import { signupSources, type SignupSourceReport } from "../signup-source";
 import { sourceFunnel, type FunnelCounts, type SourceFunnelReport } from "../source-funnel";
 import { trialFunnel, type TrialFunnelReport, type TrialFunnelRow } from "../trial-funnel";
 import { retentionReport, type RetentionReport } from "../retention";
+import { countryReport, type CountryCounts, type CountryReport } from "../founder-country";
 
 // Customers' numbers leave out eval companies and eval users (evals.ts);
 // admin runs (admin_*: the company AI's support runs, admin images) and
@@ -270,6 +271,26 @@ ${trials ? `<div class="kpi">Trial → paid, 30 d<b>${trials.paid}/${trials.star
 <div class="box"><table><thead><tr><th>Active, 7 days</th><th>Companies</th><th>Doing</th><th>Last</th><th>Client</th></tr></thead><tbody>${active || '<tr><td colspan="5">None yet</td></tr>'}</tbody></table></div>`;
 }
 
+/** A country's English name, else its code. */
+function countryName(code: string): string {
+  try {
+    return new Intl.DisplayNames(["en"], { type: "region" }).of(code) || code;
+  } catch {
+    return code;
+  }
+}
+
+/** Founders by country (founder-country.ts): sign-ups, WAF, paid companies. */
+export function countrySection(r: CountryReport | null): string {
+  const head = `<h2>Founders by country</h2>`;
+  if (!r) return head + '<p class="note">Not available (migration 0068 not applied, or the query failed).</p>';
+  const cells = (c: CountryCounts) => `<td>${c.signups}</td><td>${c.signupsAll}</td><td>${c.waf}</td><td>${c.paid}${c.onTrial ? ` <small>+${c.onTrial} trial</small>` : ""}</td>`;
+  const rows = r.byCountry.map((c) => `<tr><td>${esc(countryName(c.country))} <small>${esc(c.country)}</small></td>${cells(c)}</tr>`).join("");
+  return `${head}
+<p class="note">Country known for ${r.total.signupsAll - r.unknown.signupsAll} of ${r.total.signupsAll} founders (from sign-up, sign-in or connecting; none before 0068). JSON: /admin/api/countries</p>
+<div class="box"><table><thead><tr><th>Country</th><th>Sign-ups ${r.days} d</th><th>All time</th><th>WAF</th><th>Paid companies</th></tr></thead><tbody>${rows}<tr><td>Unknown</td>${cells(r.unknown)}</tr><tr><td><strong>All</strong></td>${cells(r.total)}</tr></tbody></table></div>`;
+}
+
 export async function adminMetricsResponse(env: Env): Promise<Response> {
   const db = env.DB;
   const [weeks, totals, byGroup, topUsers, since] = await Promise.all([
@@ -382,6 +403,10 @@ export async function adminMetricsResponse(env: Env): Promise<Response> {
     console.error("retention report failed", String(e).slice(0, 200));
     return null;
   });
+  const countries = await countryReport(env).catch((e) => {
+    console.error("country report failed", String(e).slice(0, 200));
+    return null;
+  });
   const pc =(a: number, b: number) => (b ? Math.round((100 * a) / b) + "%" : "–");
   const funnelRows = (funnel.results ?? [])
     .map(
@@ -446,6 +471,7 @@ ${subs ? `<div class="kpis">
 </div>
 <p class="note">Renewing in the next 7 days: ${subs.renewNext7Days}. Trials ending in the next 3 days: ${subs.trialsEndNext3Days}.</p>` : '<p class="note">Stripe could not be reached.</p>'}
 ${retentionSection(retention, trialReport?.trials ?? null)}
+${countrySection(countries)}
 <h2>All time</h2>
 <div class="kpis">
 <div class="kpi">Revenue<b>${usd(totals?.revenue)}</b></div>

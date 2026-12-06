@@ -2,6 +2,7 @@ import { betterAuth } from "better-auth";
 import { D1Dialect } from "kysely-d1";
 import type { Env } from "./types";
 import { recordSignupSource } from "./signup-source";
+import { recordCountry } from "./founder-country";
 import { DEFAULT_BRAND, siteBrandOf, type Brand } from "./brand";
 
 /** Better Auth's base URL for a request: a brand's own site for that
@@ -50,9 +51,10 @@ export function createAuth(env: Env, url?: URL | null) {
     },
     databaseHooks: {
       // A new user: where they came from (the first-visit cookie on the
-      // sign-in callback, signup-source.ts) and the brand's host they signed
+      // sign-in callback, signup-source.ts), the brand's host they signed
       // up on (user.brand, written after Better Auth's own insert; NULL is
-      // OpenPolsia). Neither ever fails the sign-up.
+      // OpenPolsia) and their country (founder-country.ts). None of these
+      // ever fails the sign-up.
       user: {
         create: {
           after: async (user, ctx) => {
@@ -62,6 +64,16 @@ export function createAuth(env: Env, url?: URL | null) {
               .catch((e) => console.log("user brand not stored", String(e).slice(0, 120)));
             const cookie = ctx?.request?.headers.get("cookie") ?? ctx?.headers?.get("cookie") ?? null;
             await recordSignupSource(env.DB, user.id, cookie);
+            await recordCountry(env.DB, user.id, ctx?.request);
+          }
+        }
+      },
+      // A sign-in: the country, for a user from before it was stored
+      // (founder-country.ts; first seen wins, so this changes nothing later)
+      session: {
+        create: {
+          after: async (session, ctx) => {
+            await recordCountry(env.DB, session.userId, ctx?.request);
           }
         }
       },

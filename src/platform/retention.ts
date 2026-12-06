@@ -312,18 +312,35 @@ export async function retentionReport(
   return { now: new Date(now).toISOString(), dataSince, rollup, waf, weeks, cohorts, active, paid: await paidCompanies(db, owner, now).catch(() => null) };
 }
 
-/** Companies a paid plan covers now (active, the owner's plan active and
- *  out of its trial), and those on trial. Not the owner's nor evals'. */
-async function paidCompanies(db: D1Database, owner: string[], now: number): Promise<{ companies: number; onTrial: number }> {
+/** The founders WAF counts now: a doing call in the last 7 days (today
+ *  included), as waf.last7. For the countries (founder-country.ts). */
+export async function weeklyActiveFounderIds(env: { DB: D1Database; ADMIN_EMAILS?: string }, now = Date.now()): Promise<string[]> {
+  const { rows } = await activity(env.DB, addDays(day(now), -6), now, adminEmails(env));
+  const doing = new Map<string, number>();
+  for (const r of rows) doing.set(r.user_id, (doing.get(r.user_id) ?? 0) + r.doing_calls);
+  return [...doing].filter(([, n]) => n > 0).map(([u]) => u);
+}
+
+/** Each company a paid plan covers now (active, the owner's plan active),
+ *  its founder, and whether the plan is still on trial. Not the owner's nor
+ *  evals'. */
+export async function paidCompanyRows(db: D1Database, owner: string[], now: number): Promise<{ userId: string; onTrial: boolean }[]> {
   const r = await db
     .prepare(
-      `SELECT u.email, b.trial_ends_at
+      `SELECT c.user_id, u.email, b.trial_ends_at
          FROM "company" c JOIN user_billing b ON b.user_id = c.user_id JOIN "user" u ON u.id = c.user_id
         WHERE c.active = 1 AND b.subscription_status = 'active' AND ${notEvalUser("c.user_id")}`
     )
-    .all<{ email: string; trial_ends_at: string | null }>();
+    .all<{ user_id: string; email: string; trial_ends_at: string | null }>();
   const at = new Date(now).toISOString();
-  const rows = (r.results ?? []).filter((x) => !owner.includes((x.email || "").toLowerCase()));
-  const trial = rows.filter((x) => x.trial_ends_at && x.trial_ends_at > at).length;
+  return (r.results ?? [])
+    .filter((x) => !owner.includes((x.email || "").toLowerCase()))
+    .map((x) => ({ userId: x.user_id, onTrial: !!x.trial_ends_at && x.trial_ends_at > at }));
+}
+
+/** Companies a paid plan covers now (out of its trial), and those on trial. */
+async function paidCompanies(db: D1Database, owner: string[], now: number): Promise<{ companies: number; onTrial: number }> {
+  const rows = await paidCompanyRows(db, owner, now);
+  const trial = rows.filter((x) => x.onTrial).length;
   return { companies: rows.length - trial, onTrial: trial };
 }
