@@ -569,7 +569,7 @@ await test("the migration's reserved slugs are RESERVED_SLUGS, and every new slu
 
 // ---------- Search engines (app-seo.ts), through the worker ----------
 
-await test("search engines: the host's company says the canonical address (its brand's apps domain) and noindex (an inactive company), read with the company lookup", async () => {
+await test("search engines: the host's company says the canonical address (its brand's apps domain) and an inactive company stays findable, read with the company lookup", async () => {
   const d = fakeDb([
     { id: "s1", slug: "seo-op", brand: null, inactive: 0 },
     { id: "s2", slug: "seo-fk", brand: "firmkit", inactive: 0 },
@@ -613,13 +613,12 @@ await test("search engines: the host's company says the canonical address (its b
   assert.equal(r.headers.get("link"), '<https://seo-fk.firmkit.cloud/>; rel="canonical"');
   r = await get(env, "https://shop--seo-fk.openpolsia.app/");
   assert.equal(r.headers.get("link"), '<https://shop--seo-fk.firmkit.cloud/>; rel="canonical"', "app hosts too (resolveAppHost)");
-  // An inactive company: still online, never indexed
+  // An inactive company: online and findable like any other
   r = await get(env, "https://seo-off.openpolsia.app/");
   assert.equal(r.status, 200);
-  assert.equal(r.headers.get("x-robots-tag"), "noindex, nofollow");
-  assert.equal(r.headers.get("link"), null);
+  assert.equal(r.headers.get("x-robots-tag"), null);
   r = await get(env, "https://seo-off.openpolsia.app/robots.txt");
-  assert.equal(await r.text(), "User-agent: *\nDisallow: /\n");
+  assert.equal(await r.text(), "User-agent: *\nAllow: /\n\nSitemap: https://seo-off.openpolsia.app/sitemap.xml\n");
 });
 
 console.log(`\n${passed} passed, ${failed} failed`);
