@@ -398,29 +398,29 @@ export const CLIENTS: ClientGuide[] = [
     colors: ["#56b8ff", "#0065b3", "#061b36"],
     ui: UI.vscode,
     title: "OpenPolsia for VS Code: MCP server setup",
-    description: "Add OpenPolsia to VS Code for Copilot's agent: one command or .vscode/mcp.json. Hosting, a database, your own domain, email and Stripe.",
+    description: "Add OpenPolsia to VS Code for Copilot's agent: one entry in ~/.copilot/mcp-config.json, or one click. Hosting, a database, your own domain, email and Stripe.",
     h1: "Give Copilot's agent in VS Code a company",
-    bullets: ["One command, or .vscode/mcp.json", "Hosting, a database, domain, email and Stripe", "Views, with MCP Apps turned on"],
+    bullets: ["One entry in ~/.copilot/mcp-config.json, or one click", "Hosting, a database, domain, email and Stripe", "Views in the chat (MCP Apps, experimental)"],
     add: { label: "Add to VS Code", href: `vscode:mcp/install?${encodeURIComponent(JSON.stringify({ name: "OpenPolsia", type: "http", url: urlFor("vscode") }))}` },
-    hint: "Free to start. The link opens VS Code's install page for the server; you confirm it there.",
+    hint: "Free to start. The link opens VS Code's page for the server; you check it there.",
     hero: { ask: "Put this project live as my company's website and test it.", slug: "parcelpal", domain: "parcelpal.eu" },
-    line: "One command, or .vscode/mcp.json, for Copilot's agent.",
-    connects: "code --add-mcp, or mcp.json",
+    line: "One entry in ~/.copilot/mcp-config.json, or one click, for Copilot's agent.",
+    connects: "~/.copilot/mcp-config.json, or Add Server",
     auth: "OAuth sign-in",
     apps: "part",
-    connect: { text: "Run this, then start the server and allow the sign-in when VS Code asks.", label: "Terminal", box: `code --add-mcp '{"name":"OpenPolsia","type":"http","url":"${urlFor("vscode")}"}'` },
+    connect: { text: "Add this to <code>~/.copilot/mcp-config.json</code> (every workspace), or use <strong>Add to VS Code</strong>.", label: "~/.copilot/mcp-config.json", box: `{\n  "mcpServers": {\n    "OpenPolsia": {\n      "type": "http",\n      "url": "${urlFor("vscode")}",\n      "tools": ["*"]\n    }\n  }\n}` },
     ask: { prompt: "Put this project live as my company's website and test it.", reply: "Deployed a preview and ran <code>testApp</code>: all pages load. The phone screenshot looks right. Promote it?", tools: ["deployApp", "testApp", "screenshotPage"] },
     steps: `<ol>
-        <li>Run the command from step 1, or use the <strong>Add to VS Code</strong> button.</li>
-        <li>Start the server and allow the sign-in when VS Code asks. ${signIn}</li>
+        <li>Add the entry from step 1 to <code>~/.copilot/mcp-config.json</code>, or to <code>.mcp.json</code> at the workspace root for one project.</li>
+        <li>Or in VS Code: <strong>Chat: Open Customizations → MCP Servers → Add Server → HTTP</strong>, paste the URL, pick <strong>Copilot Global</strong>.</li>
+        <li>VS Code asks you to sign in when it first connects. ${signIn}</li>
         <li>In Copilot Chat, use the agent.</li>
       </ol>`,
-    more: `<p>Or in <code>.vscode/mcp.json</code> for one project. Or Command Palette: <strong>MCP: Add Server → HTTP</strong>, and paste the URL.</p>
-      ${copyBox(".vscode/mcp.json", "{\n  \"servers\": {\n    \"OpenPolsia\": {\n      \"type\": \"http\",\n      \"url\": \"" + urlFor("vscode") + "\"\n    }\n  }\n}")}
-      <p class="note">Copilot CLI and Copilot's own config file: <a href="/copilot">Copilot guide</a>.</p>`,
+    more: `<p>The same file is Copilot CLI's: set it up once for both (<a href="/copilot">Copilot guide</a>).</p>
+      <p class="note">VS Code's docs call the older <code>.vscode/mcp.json</code> (a <code>"servers"</code> key) deprecated, to be removed by February 2027: use the file above.</p>`,
     works: [
       ["Tools", "Every tool, in Copilot Chat's agent", "yes"],
-      ["Views (MCP Apps)", "Experimental in VS Code: turn on chat.mcp.apps.enabled. Without them, the overview and approvals come as text", "part"]
+      ["Views (MCP Apps)", "Experimental, on by default (chat.mcp.apps.enabled), shown in the chat. Turned off, the overview and approvals come as text", "part"]
     ],
     uses: [
       { id: "landing", prompt: "Put this project live as my company's website and test it." },
@@ -431,8 +431,9 @@ export const CLIENTS: ClientGuide[] = [
     usesSub: "Copilot's agent edits your workspace; OpenPolsia hosts it and handles the business side.",
     faq: [
       ["Which Copilot mode?", "The agent in Copilot Chat. It calls OpenPolsia's tools when your ask needs them."],
-      ["How do I get the views?", "Turn on <code>chat.mcp.apps.enabled</code>. They are experimental in VS Code; without them the same answers come as text."],
-      ["One project or all?", "<code>code --add-mcp</code> adds it for you; <code>.vscode/mcp.json</code> for one project."]
+      ["Do the views work?", "Yes, as an experiment: <code>chat.mcp.apps.enabled</code> is on by default and views show in the chat. Turned off, the same answers come as text."],
+      ["One project or all?", "<code>~/.copilot/mcp-config.json</code> for every workspace; <code>.mcp.json</code> at a workspace's root for that one."],
+      ["I have .vscode/mcp.json already", "VS Code's docs call it deprecated, to be removed by February 2027. Move the entry to <code>~/.copilot/mcp-config.json</code> under <code>\"mcpServers\"</code>."]
     ]
   },
   // ---------------------------------------------------------- Claude Cowork
@@ -517,7 +518,7 @@ export const CLIENTS: ClientGuide[] = [
       <p class="note">Copilot Business and Enterprise: an admin turns on <strong>MCP servers in Copilot</strong> (Settings → Copilot → Policies). Copilot's cloud agent on github.com can't use OpenPolsia: it doesn't sign in to remote servers with OAuth.</p>`,
     works: [
       ["Copilot CLI", "Every tool; sign-in in the browser", "yes"],
-      ["VS Code agent", 'Reads ~/.copilot/mcp-config.json; views behind chat.mcp.apps.enabled (<a href="/vscode">VS Code guide</a>)', "part"],
+      ["VS Code agent", 'Reads ~/.copilot/mcp-config.json; views are experimental (<a href="/vscode">VS Code guide</a>)', "part"],
       ["Cloud agent", "Not supported: it takes only remote servers with a key, no OAuth", "no"],
       ["Business, Enterprise", "An admin enables MCP servers in Copilot first", "part"]
     ],
