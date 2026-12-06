@@ -5,9 +5,10 @@ import { sendOwnerEmail } from "./owner-alert";
 import { mailDomainCount } from "../capabilities/email/mail-domain";
 import { signupSources } from "./signup-source";
 import { sourceFunnel, type FunnelCounts, type SourceFunnelReport } from "./source-funnel";
+import { retentionReport, type RetentionReport } from "./retention";
 
 // Scheduled monitoring for the owner: a daily report (revenue vs cost,
-// sign-ups, the funnel per source: source-funnel.ts). Emails go to ADMIN_EMAILS through Resend (owner-alert.ts).
+// sign-ups, weekly active founders: retention.ts, the funnel per source: source-funnel.ts). Emails go to ADMIN_EMAILS through Resend (owner-alert.ts).
 
 const DAY = 24 * 3600 * 1000;
 export const usd = (n: number | null | undefined) => "$" + (n ?? 0).toFixed(2);
@@ -48,6 +49,16 @@ export function funnelEmailHTML(r: SourceFunnelReport | null): string {
 ${rows}<tr>${td("<strong>All</strong>", true)}${td("", true)}${cells(r.total)}</tr></table>`;
 }
 
+/** The daily report's line on weekly active founders (retention.ts):
+ *  counts only, nothing named. */
+export function wafEmailHTML(r: RetentionReport | null): string {
+  if (!r) return "";
+  const d = r.waf.last7 - r.waf.prior7;
+  return `<p style="color:#111"><strong>Weekly active founders:</strong> ${r.waf.last7} made a change in the last 7 days (${d >= 0 ? "+" : ""}${d} vs ${r.waf.prior7} the 7 days before); ${r.waf.readOnly7} only read.${
+    r.paid ? ` Paid companies: ${r.paid.companies} (${r.paid.onTrial} on trial).` : ""
+  }</p>`;
+}
+
 export async function sendDailyReport(env: Env): Promise<void> {
   const now = Date.now();
   const [d1, d7, active] = await Promise.all([
@@ -60,6 +71,10 @@ export async function sendDailyReport(env: Env): Promise<void> {
   const sources = await signupSources(env.DB, 7, now).catch(() => null);
   const funnel = await sourceFunnel(env, { now }).catch((e) => {
     console.error("source funnel failed", String(e).slice(0, 200));
+    return null;
+  });
+  const retention = await retentionReport(env, { now }).catch((e) => {
+    console.error("retention report failed", String(e).slice(0, 200));
     return null;
   });
   const mailFull = !!mail && mail.warn;
@@ -76,12 +91,13 @@ ${row("Admin &amp; evals (not customers)", usd(d1.admin_cost), usd(d7.admin_cost
 ${row("<strong>Margin</strong>", `<strong>${usd(margin(d1))}</strong>`, `<strong>${usd(margin(d7))}</strong>`)}
 ${row("Sign-ups", String(d1.signups), String(d7.signups))}
 </table>
+${wafEmailHTML(retention)}
 ${funnelEmailHTML(funnel)}
 ${sources && sources.total ? `<p style="color:#111"><strong>Sign-ups by source, 7 days:</strong> ${sources.bySource.map((x) => `${escapeHtml(x.source)} ${x.signups}`).join(", ")}.</p>` : ""}
 <p style="color:#111"><strong>Subscriptions now:</strong> ${subs ? `${subs.paying} paying (${usd(subs.mrr)} MRR), ${subs.trialing} on trial, ${subs.pastDue + subs.unpaid} payment failed. Renewing in 7 days: ${subs.renewNext7Days}; trials ending in 3 days: ${subs.trialsEndNext3Days}.` : "Stripe could not be reached."}</p>
 ${mail ? `<p style="color:${mailFull ? "#b00020" : "#111"}"><strong>Email domains at Resend:</strong> ${mail.used} of ${mail.limit} in use (${mail.atResend} of companies, ${mail.verified} verified; openpolsia.com and openpolsia.app included).${mailFull ? " Close to the plan's domain limit: upgrade Resend or add the domains add-on, then raise RESEND_DOMAIN_LIMIT." : ""}</p>` : ""}
 <p style="color:#555">Active subscriptions in the app (incl. trials): ${active?.n ?? 0}. Details: <a href="https://openpolsia.com/admin/metrics">openpolsia.com/admin/metrics</a></p>
 </div>`;
-  const subject = `${mailFull ? "⚠️ " : ""}OpenPolsia: ${subs ? `${usd(subs.mrr)} MRR, ` : ""}${usd(d1.revenue)} revenue, ${usd(d1.cost)} cost in 24 h`;
+  const subject = `${mailFull ? "⚠️ " : ""}OpenPolsia: ${retention ? `${retention.waf.last7} WAF, ` : ""}${subs ?`${usd(subs.mrr)} MRR, ` : ""}${usd(d1.revenue)} revenue, ${usd(d1.cost)} cost in 24 h`;
   await sendOwnerEmail(env, subject, html);
 }

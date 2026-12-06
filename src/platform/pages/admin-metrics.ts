@@ -13,6 +13,7 @@ import { trialMetrics, trialOn } from "../../mcp/mcp-trial";
 import { signupSources, type SignupSourceReport } from "../signup-source";
 import { sourceFunnel, type FunnelCounts, type SourceFunnelReport } from "../source-funnel";
 import { trialFunnel, type TrialFunnelReport, type TrialFunnelRow } from "../trial-funnel";
+import { retentionReport, type RetentionReport } from "../retention";
 
 // Customers' numbers leave out eval companies and eval users (evals.ts);
 // admin runs (admin_*: the company AI's support runs, admin images) and
@@ -233,6 +234,42 @@ export function trialFunnelSection(r: TrialFunnelReport | null): string {
 <p class="note">Trials started in the period: ${t.started} · paid ${t.paid} · cancelled ${t.cancelled} · still on trial ${t.open} · ended unpaid ${t.endedUnpaid}.</p>`;
 }
 
+/** Weekly active founders (retention.ts): WAF now, paid companies and
+ *  trial -> paid, 12 weeks, cohorts, this week's founders (masked). */
+export function retentionSection(r: RetentionReport | null, trials: TrialFunnelReport["trials"] | null): string {
+  const head = `<h2>Weekly active founders</h2>`;
+  if (!r) return head + '<p class="note">Not available (the query failed: see the logs).</p>';
+  const pct = (n: number | null, of: number) => (n === null ? "–" : of ? `${n} <small>${Math.round((100 * n) / of)}%</small>` : "0");
+  const delta = r.waf.last7 - r.waf.prior7;
+  const ended = trials ? trials.paid + trials.cancelled + trials.endedUnpaid : 0;
+  const max = Math.max(1, ...r.weeks.map((w) => w.doing + w.readOnly));
+  const bar = (w: { doing: number; readOnly: number }) =>
+    `<span class="bar" style="width:${Math.round((60 * w.doing) / max)}px"></span><span class="bar ro" style="width:${Math.round((60 * w.readOnly) / max)}px"></span>`;
+  const weeks = r.weeks
+    .map((w) => `<tr><td>${esc(w.week)}${w.partial ? " <small>(so far)</small>" : ""}</td><td><strong>${w.doing}</strong></td><td>${w.readOnly}</td><td>${w.doingCalls}</td><td>${bar(w)}</td></tr>`)
+    .join("");
+  const cohorts = r.cohorts
+    .filter((c) => c.founders)
+    .map((c) => `<tr><td>${esc(c.week)}</td><td>${c.founders}</td><td>${pct(c.w1, c.founders)}</td><td>${pct(c.w2, c.founders)}</td><td>${pct(c.w4, c.founders)}</td></tr>`)
+    .join("");
+  const active = r.active
+    .map(
+      (a) =>
+        `<tr><td>${esc(a.email)}</td><td>${esc(a.companies.slice(0, 3).join(", "))}${a.companies.length > 3 ? ` +${a.companies.length - 3}` : ""}</td><td>${a.doingCalls}</td><td>${esc(a.lastTool)} <small>${esc(a.lastAt.slice(5, 16).replace("T", " "))}</small></td><td>${esc(a.client)}</td></tr>`
+    )
+    .join("");
+  return `${head}
+<div class="kpis">
+<div class="kpi">WAF, 7 days<b>${r.waf.last7}</b><small>${delta >= 0 ? "+" : ""}${delta} vs ${r.waf.prior7} · ${r.waf.readOnly7} only read</small></div>
+${r.paid ? `<div class="kpi">Paid companies<b>${r.paid.companies}</b><small>${r.paid.onTrial} on trial</small></div>` : ""}
+${trials ? `<div class="kpi">Trial → paid, 30 d<b>${trials.paid}/${trials.started}</b><small>${ended ? `${Math.round((100 * trials.paid) / ended)}% of ended` : "none ended"} · ${trials.open} open</small></div>` : ""}
+</div>
+<p class="note">Doing: a call that changed something (deploy, write, send, card, domain, payments). Not the owner, evals or trials. JSON: /admin/api/retention · backfill: POST /admin/api/retention/backfill${r.rollup ? "" : " · migration 0067 not applied"}${r.dataSince ? ` · data since ${esc(r.dataSince)}` : ""}</p>
+<div class="box"><table><thead><tr><th>Week of</th><th>Doing</th><th>Only read</th><th>Doing calls</th><th></th></tr></thead><tbody>${weeks}</tbody></table></div>
+<div class="box"><table><thead><tr><th>First doing week</th><th>Founders</th><th>W+1</th><th>W+2</th><th>W+4</th></tr></thead><tbody>${cohorts || '<tr><td colspan="5">None yet</td></tr>'}</tbody></table></div>
+<div class="box"><table><thead><tr><th>Active, 7 days</th><th>Companies</th><th>Doing</th><th>Last</th><th>Client</th></tr></thead><tbody>${active || '<tr><td colspan="5">None yet</td></tr>'}</tbody></table></div>`;
+}
+
 export async function adminMetricsResponse(env: Env): Promise<Response> {
   const db = env.DB;
   const [weeks, totals, byGroup, topUsers, since] = await Promise.all([
@@ -341,6 +378,10 @@ export async function adminMetricsResponse(env: Env): Promise<Response> {
     console.error("trial funnel failed", String(e).slice(0, 200));
     return null;
   });
+  const retention = await retentionReport(env).catch((e) => {
+    console.error("retention report failed", String(e).slice(0, 200));
+    return null;
+  });
   const pc =(a: number, b: number) => (b ? Math.round((100 * a) / b) + "%" : "–");
   const funnelRows = (funnel.results ?? [])
     .map(
@@ -387,6 +428,8 @@ table{border-collapse:collapse;width:100%;font-size:14px}
 th,td{text-align:left;padding:8px 10px;border-bottom:1px solid #eee;white-space:nowrap}
 th{color:#555;font-weight:600}
 td:not(:first-child),th:not(:first-child){text-align:right}
+.bar{display:inline-block;height:10px;background:#111;vertical-align:middle}.bar.ro{background:#ccc}
+.kpi small{display:block;color:#555;font-size:12px;margin-top:2px}
 .warn{border:1px solid #e0b4b4;background:#fff6f6;color:#8a1c1c;border-radius:8px;padding:4px 16px;margin:16px 0;font-size:14px}
 </style></head><body><main>
 ${webhookWarningsHTML(webhooks)}
@@ -402,6 +445,7 @@ ${subs ? `<div class="kpis">
 <div class="kpi">Payment failed<b>${subs.pastDue + subs.unpaid}</b></div>
 </div>
 <p class="note">Renewing in the next 7 days: ${subs.renewNext7Days}. Trials ending in the next 3 days: ${subs.trialsEndNext3Days}.</p>` : '<p class="note">Stripe could not be reached.</p>'}
+${retentionSection(retention, trialReport?.trials ?? null)}
 <h2>All time</h2>
 <div class="kpis">
 <div class="kpi">Revenue<b>${usd(totals?.revenue)}</b></div>

@@ -46,6 +46,7 @@ import { handleStripeApi } from "./capabilities/payments/stripe-proxy";
 import { runFeeRebates } from "./capabilities/payments/stripe-fee-rebates";
 import { reconcileUsage } from "./platform/usage-reconcile";
 import { handleMcp, mcpPageWanted, pruneMcpCalls } from "./mcp/mcp";
+import { rollupFounderActivity } from "./platform/retention";
 import { handleMcpUpload, pruneMcpUploads, UPLOAD_PATH } from "./mcp/mcp-upload";
 import { handleUploadFiles, pruneUploadFiles, UPLOAD_FILES_PATH } from "./mcp/mcp-upload-files";
 import { handleMcpSecretLink, pruneMcpSecretLinks, SECRET_LINK_PATH } from "./mcp/mcp-secret";
@@ -249,7 +250,13 @@ export default {
       ctx.waitUntil(reconcileUsage(env, { trigger: "cron" }).then((r) => { if (!r.ok) console.log("usage reconcile failed", String(r.error).slice(0, 200)); }));
       // MCP: expired codes and tokens, dead grants and clients; calls older than 30 days
       ctx.waitUntil(pruneMcpAuth(env.DB).catch((e) => console.log("mcp auth prune failed", String(e).slice(0, 120))));
-      ctx.waitUntil(pruneMcpCalls(env.DB).catch((e) => console.log("mcp call prune failed", String(e).slice(0, 120))));
+      // ... after rolling the complete days up for retention (retention.ts)
+      ctx.waitUntil(
+        rollupFounderActivity(env.DB)
+          .catch((e) => console.log("founder activity rollup failed", String(e).slice(0, 120)))
+          .then(() => pruneMcpCalls(env.DB))
+          .catch((e) => console.log("mcp call prune failed", String(e).slice(0, 120)))
+      );
       ctx.waitUntil(pruneMcpUploads(env.DB).catch((e) => console.log("mcp upload prune failed", String(e).slice(0, 120))));
       ctx.waitUntil(pruneUploadFiles(env.DB).catch((e) => console.log("mcp upload-files prune failed", String(e).slice(0, 120))));
       ctx.waitUntil(pruneMcpSecretLinks(env.DB).catch((e) => console.log("mcp secret link prune failed", String(e).slice(0, 120))));
