@@ -498,6 +498,7 @@
     var ro = new ResizeObserver(sendSize);
     ro.observe(document.documentElement);
     ro.observe(document.body);
+    if (document.fonts && document.fonts.ready) document.fonts.ready.then(sendSize);
     sendSize();
   }
   log("view loaded");
