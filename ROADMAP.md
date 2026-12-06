@@ -39,9 +39,9 @@ Connection → company → live site → sign-up → sale → week-2 active, per
 - **Payments (done):** Stripe Connect Express, a Stripe account per company, a Stripe-identical API (`stripe.openpolsia.com/v1`, `env.STRIPE_KEY` in apps), test mode in previews. Live writes wait for the founder's click on a one-use confirm link (`src/stripe-approval-link.ts`). Fee by monthly revenue, like tax brackets: 20% of the first €100, 10% up to €1,000, 7.5% up to €10,000, 5% above; Stripe takes 20% and the difference is refunded early each month (`src/stripe-fee-rebates.ts`).
 - **Email from apps (plan in progress: `research/email-from-apps.md`):** a confirmation to every sign-up, order confirmations, password resets, a "launch to your list" email at about 20 sign-ups. From the company's address, with limits and unsubscribe.
 
-### 5. Tool waves, first-party only
+### 5. Tool waves, first-party first
 
-Ordered by return per line of code (analysis in progress: `research/tools-roi.md`). The founder signs up nowhere else: we build it, or we hold the account with an identity per company under it, so one bad company can't get everyone banned. The one exception: OAuth to the founder's social accounts, for posting.
+Ordered by return per line of code (analysis in progress: `research/tools-roi.md`). First-party first: we build it, or we hold the account with an identity per company under it, so one bad company can't get everyone banned. OAuth to the founder's social accounts, for posting, is fine. Tools that need the founder to sign up elsewhere stay candidates, at a lower priority, because every extra sign-up adds friction.
 
 Candidates, from the research of 30 Nov ([company-credits.md](research/company-credits.md), [hiring-humans.md](research/hiring-humans.md)):
 
@@ -51,7 +51,7 @@ Candidates, from the research of 30 Nov ([company-credits.md](research/company-c
 | Getting paid | Booking page with paid bookings (invites from the company address, busy times from a secret iCal link). VAT through Stripe Tax and a quarterly OSS report. Domains through Cloudflare's Registrar API. Company credits (a balance the founder tops up; unlocks every paid item) |
 | Delivering | Digital delivery (signed download links, licence keys, the EU withdrawal-waiver checkbox). Products the founder's agent makes after a payment (a plan, report or template; approved, then emailed). A video room per booking (RealtimeKit, with a transcript). An inbound "talk to us" voice button that says it's an AI. Phone numbers per company (Twilio sub-accounts). Print-on-demand (Printful, Gelato). Bookkeeping pack from Stripe data. Hire a human (Tendem, Prolific, Freelancer.com; paid from credits) |
 
-Out, because the founder would need an account elsewhere: ads in the founder's Google or Meta account, WhatsApp (Meta sign-in), accounting and shipping tools, Product Hunt, G2, Trustpilot and marketplaces (the agent drafts, the founder submits).
+Lower priority, because the founder needs an account elsewhere: ads in the founder's Google or Meta account, WhatsApp (Meta sign-in), accounting and shipping tools, Product Hunt, G2, Trustpilot and marketplaces (the agent drafts, the founder submits).
 
 Slow approvals to start before building: Twilio ISV profile, the Cloudflare Registrar agreement, Stripe Issuing for credits, Toloka, Freelancer.com and Prolific, Dutch fintech counsel and a tax advisor on credits.
 
@@ -118,30 +118,39 @@ The loop Open Polsia itself is built with (a PR, an independent review, fixes, m
 
 Steps 1 to 5 about a week, issues a few days, the GitHub sync a separate medium step.
 
-## Multiplayer
+## Multiplayer: the whole company in OpenPolsia
 
-The MCP is the way in for every agent: anyone's Claude, ChatGPT or Cursor works on a company with the rights of the person who connected it. Today that is one person per company, with one full access level per connection (`listConnections`, `revokeConnection`). Multiplayer adds the other people. Research: [research/multiplayer-and-team.md](research/multiplayer-and-team.md).
+A company is rarely one person. Founders, co-founders, freelancers, customers and AI agents work in one place, with all team communication inside OpenPolsia, so the AI can take part in everything it is invited to. Research, design and sources: [research/multiplayer-and-team.md](research/multiplayer-and-team.md).
 
-Principles: every action is attributed to a person and their connection, and logged; approvals go to whoever holds the permission (money: owners and admins only); an agent never has more rights than its person; we never score or rank people.
+Principles: one product (you can start alone; multiplayer is there from day one); every action is attributed to a person or an agent and logged; approvals go to whoever holds the permission (money: owners and admins only); agents never get more rights than whoever created them, and an owner approves each new agent; the AI reads only where it is invited (never DMs between people); it never scores or ranks people (keeps us out of the AI Act's high-risk category).
 
 | # | Step | Effort | Impact |
 |---|---|---|---|
-| 1 | **Members, roles, invitations**: each member connects their own agent; one permission check; ownership transfer | M | 5 |
-| 2 | **Attribution and audit**: every tool call and card tied to a person and connection; an activity log | S–M | 5 |
-| 3 | **Approval permissions**: money cards for owners and admins, with limits | S | 4 |
-| 4 | **Guests and freelancers**: a scoped role | S | 4 |
-| 5 | **Scoped connections**: read-only or per-app access within the person's own rights | M | 4 |
-| 6 | **Email per person and shared inboxes** (`name@`, `support@`), with assignees | M | 4 |
-| 7 | **Calendars and meetings**: the booking page per person, RealtimeKit video, transcript to tasks and cards | M | 4 |
-| 8 | **Privacy kit**: DPIA, "what the agents see", retention, export | S | 3 (5 for EU B2B) |
-| 9 | **Single sign-on** (SAML, OIDC) | S–M | 1–2 now |
+| 1 | **Members, roles, invitations** (Better Auth organization plugin; one permission check replacing the ~20 owner checks; ownership transfer) | M | 5 |
+| 2 | **Attribution and audit** (authors on chat, assignees on tasks, who may decide each card, an Activity log; prompts say who is talking) | S–M | 5 |
+| 3 | **Approval permissions** (money cards for owners and admins with limits; email from any member, with that member's rights; untrusted text lowers a run's rights) | S | 4 |
+| 4 | **Team chat** (Slack-like channels, threads, DMs on Durable Objects with WebSockets; the AI as a member; cards in chat; search; files; email digest) | M | 5 |
+| 5 | **Guests and freelancers** (a scoped role) and invitations proposed by agents as cards | S | 4 |
+| 6 | **Agent identities** (service accounts with a scope within their creator's, approved by an owner card, company keys, revocation) | M | 4 |
+| 7 | **Email per person and shared inboxes** (`name@` and `support@` on the company domain, assignees, a reply lock) | M | 4 |
+| 8 | **Calendars** (per person and company, subscribable feeds, invites from the company domain, busy times from a secret calendar link) = the booking item | M | 4 |
+| 9 | **Meetings** (Cloudflare RealtimeKit video, recording only when everyone agrees, transcript → summary, decisions, tasks, issues, cards) | M | 4 |
+| 10 | **MCP for outside agents** (done, 6 Dec 2026: this is now the product): Claude, ChatGPT, Cursor and others connect to a company with the user's rights, one full access level. [How to connect](https://openpolsia.com/mcp), [plan](research/mcp-for-outside-agents.md) | M | 4 |
+| 11 | Push notifications and the phone home-screen app | S | 3 |
+| 12 | Outside Zoom, Meet and Teams meetings through Recall.ai | S | 3 |
+| 13 | Shared channels with customers (magic link, treated as untrusted) | S–M | 3 |
+| 14 | Privacy kit (DPIA, works-council template, "What the AI sees", retention, export) | S | 3 (5 for EU B2B) |
+| 15 | Slack app (the agent inside Slack, cards with buttons) | M | 2–3 |
+| 16 | Google and Microsoft calendar sign-in | M + verification | 3 |
+| 17 | IMAP mailboxes for phone mail apps | L | 2–3 |
+| 18 | Single sign-on (SAML, OIDC) | S–M | 1–2 now |
 
-Team chat, push notifications and a phone app went with the dashboard: each person works through their own agent. Open: free seats up to N per paid company, then a price per seat.
+**Multiplayer v1** = steps 1–3 (about 2 weeks), then team chat (about 2 weeks). Open decisions: free seats up to N per paid company, then a price per seat (billing stays with the owner); a "Needs you" inbox per person; customers always outside the company.
 
 ## Not doing
 
 - **Our own AI or chat.** The founder's agent does the work.
-- **Accounts elsewhere for the founder** (except OAuth to social accounts for posting), and agents or hired humans creating accounts anywhere.
+- **Agents or hired humans creating accounts** on the founder's behalf.
 - **Running founders' social, WhatsApp or ad accounts ourselves.** The platforms forbid it.
 - **Outbound calls.** Cold email only personal, at most 20 a day per company, with an opt-out line.
 - **Charging for MCP access itself.**

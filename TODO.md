@@ -32,7 +32,7 @@ Top 5, decided 6 Dec:
 - [ ] First 5 minutes: Polsia-style onboarding in the OAuth flow, then `start-my-business` to a live site with a sign-up form.
 - [ ] Weekly routine 100%: the routine mails the founder; nudge emails until it is set up (Jan OKs the email text before it goes out).
 - [ ] Email from apps: plan in `research/email-from-apps.md` (Stripe-like proxy or simpler).
-- [ ] Tool waves by return per line of code, first-party only: analysis in `research/tools-roi.md`.
+- [ ] Tool waves by return per line of code, first-party first (sign-ups elsewhere: lower priority): analysis in `research/tools-roi.md`.
 - [ ] ROADMAP.md rewritten for MCP-only + Firmkit.
 
 - [ ] Pages per AI client (`/claude`, `/claude-code`, `/chatgpt`, `/cursor`, `/codex`, `/gemini`, `/vscode`) and `/vs/polsia`, `/vs/diy`; then deploy.
