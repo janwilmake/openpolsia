@@ -1,0 +1,11 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "cc.firmkit/firmkit",
+  "title": "Firmkit",
+  "description": "Start and run a company from your AI: website, apps, own domain, email, Stripe payments, analytics.",
+  "version": "1.0.0",
+  "websiteUrl": "https://firmkit.cc",
+  "repository": { "url": "https://github.com/janwilmake/openpolsia", "source": "github" },
+  "icons": [{ "src": "https://firmkit.cc/favicon.svg", "mimeType": "image/svg+xml", "sizes": ["any"] }],
+  "remotes": [{ "type": "streamable-http", "url": "https://firmkit.cc/mcp" }]
+}
