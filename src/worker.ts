@@ -18,11 +18,11 @@ import {
   sweepDomains,
   targetOf,
 } from "./capabilities/domains/domains";
-import { parseAppHost, resolveAppHost, trialHostState, MAIN_APP, type AppTarget } from "./capabilities/hosting/apps";
+import { parseAppHost, parseTrialAppHost, resolveAppHost, trialHostState, MAIN_APP, type AppTarget } from "./capabilities/hosting/apps";
 import { appEdge } from "./capabilities/hosting/app-edge";
 import { activeOwnDomains } from "./capabilities/hosting/app-address";
 import { COMPANY_SEO_COLUMNS, seoTarget } from "./capabilities/hosting/app-seo";
-import { PLATFORM_DOMAIN, companyAddress, isPlatformApex, isSitesApex, onPlatformDomain, onSitesDomain, siteLabel, slugOfCompanyAddress } from "./platform/hosts";
+import { PLATFORM_DOMAIN, companyAddress, isPlatformApex, isSitesApex, onPlatformDomain, onSitesDomain, onTrialSitesDomain, siteLabel, slugOfCompanyAddress } from "./platform/hosts";
 import { handleDomainRoutes, domainPage } from "./capabilities/domains/domain-routes";
 import { checkPendingDomains, aliasRedirect } from "./capabilities/domains/domain-setup";
 import { cleanupOAuthStates } from "./capabilities/domains/domain-cloudflare";
@@ -144,6 +144,12 @@ function isCrossSiteWrite(request: Request, url: URL): boolean {
  * see repos-host.ts)
  */
 async function resolveCompanyHost(request: Request, env: Env, hostname: string): Promise<AppTarget | Response | null> {
+  // The trials' firmkit.dev (hosts.ts TRIAL_SITES_DOMAIN): an unclaimed
+  // agent trial's previews only; the apex and every other name: 404
+  if (onTrialSitesDomain(hostname)) {
+    const trialHost = parseTrialAppHost(hostname);
+    return trialHost ? resolveAppHost(request, env, trialHost) : new Response("Not found", { status: 404, headers: { "Content-Type": "text/plain; charset=utf-8" } });
+  }
   const appHost = parseAppHost(hostname);
   if (appHost) return resolveAppHost(request, env, appHost);
 

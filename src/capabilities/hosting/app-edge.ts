@@ -110,7 +110,8 @@ import {
   trialInterstitial
 } from "./app-serve";
 import { indexNowKey, withCanonical, type SeoContext } from "./app-seo";
-import { DEFAULT_BRAND, appsBrandOf } from "../../platform/brand";
+import { BRANDS, DEFAULT_BRAND, appsBrandOf } from "../../platform/brand";
+import { onTrialSitesDomain } from "../../platform/hosts";
 import { hostStub, withSpec } from "./app-host";
 import { ownDomainRedirect, sentToOwnDomain } from "./app-address";
 import { budgetReachedPage, EDGE_CPU_MS, CPU_CHARGE_MAX_MS } from "../../platform/usage";
@@ -497,7 +498,7 @@ export class AppEdge {
     // An unclaimed agent trial's preview (its token checked): the
     // platform's interstitial before the first page view on this host
     if (target.trial) {
-      const stop = trialInterstitial(request, (appsBrandOf(url.hostname) || DEFAULT_BRAND).name);
+      const stop = trialInterstitial(request, onTrialSitesDomain(url.hostname) ? BRANDS.firmkit.name : (appsBrandOf(url.hostname) || DEFAULT_BRAND).name);
       if (stop) return stop;
     }
     // The secret preview link of an app with an active preview domain: one

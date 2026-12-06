@@ -37,7 +37,9 @@ import {
 import { DAILY_CAPS } from "../src/platform/caps";
 import { notEvalUser } from "../src/platform/evals";
 import { sendPlatformEmail, undeliverable } from "../src/capabilities/email/mail";
-import { parseAppHost, resolveAppHost, trialHostState } from "../src/capabilities/hosting/apps";
+import { outboundBlockReason, parseAppHost, parseTrialAppHost, resolveAppHost, trialHostState } from "../src/capabilities/hosting/apps";
+import { isOpenPolsiaHost } from "../src/platform/hosts";
+import { BRANDS } from "../src/platform/brand";
 import { fakeCompany } from "./app-fakes";
 
 const ROOT = process.env.OP_ROOT || process.cwd();
@@ -636,32 +638,70 @@ await test("no email to a trial's placeholder address (.invalid)", async () => {
   assert.equal(fetched.length, before, "nothing sent");
 });
 
-await test("hosts: an unclaimed trial's preview is guarded, its live hosts (app, website, own domain) are 404; claimed, all as usual; switch off, its previews are 404 too", async () => {
+await test("hosts: an unclaimed trial's previews only on firmkit.dev (guarded), nothing of it on openpolsia.app or firmkit.cloud; claimed, the reverse; switch off, nothing", async () => {
   await startTrial();
   const open = q(`SELECT t.company_id, c.slug FROM agent_trial t JOIN "company" c ON c.id = t.company_id WHERE t.claimed_at IS NULL AND t.ended_at IS NULL AND t.expires_at > ? ORDER BY t.created_at DESC LIMIT 1`, new Date().toISOString())[0];
   const claimed = q(`SELECT t.company_id, c.slug FROM agent_trial t JOIN "company" c ON c.id = t.company_id WHERE t.claimed_at IS NOT NULL LIMIT 1`)[0];
   const target = async (host: string) => {
-    const parsed = parseAppHost(host);
+    const parsed = host.endsWith(".firmkit.dev") ? parseTrialAppHost(host) : parseAppHost(host);
     assert.ok(parsed, host);
     return resolveAppHost(new Request(`https://${host}/`), env, parsed!);
   };
-  assert.equal(((await target(`shop--preview-tok12345--${open.slug}.openpolsia.app`)) as any).trial, true);
-  const live = await target(`shop--${open.slug}.openpolsia.app`);
-  assert.ok(live instanceof Response && live.status === 404, "an unclaimed trial's live app: none");
+  const is404 = (r: unknown, what: string) => assert.ok(r instanceof Response && r.status === 404, what);
+  // An unclaimed trial: its preview on firmkit.dev, with the guard
+  const guarded = (await target(`shop--preview-tok12345--${open.slug}.firmkit.dev`)) as any;
+  assert.equal(guarded.trial, true);
+  assert.equal(guarded.noindex, true);
+  // ... and nothing on the founders' apps domains, preview or live
+  for (const d of ["openpolsia.app", "firmkit.cloud"]) {
+    is404(await target(`shop--preview-tok12345--${open.slug}.${d}`), `${d} preview`);
+    is404(await target(`shop--${open.slug}.${d}`), `${d} live`);
+    assert.equal((await call(`https://${open.slug}.${d}/`)).status, 404, `${d} website`);
+  }
   assert.equal(await trialHostState(env, open.company_id, "production"), "no");
-  // Its website on <slug>.openpolsia.app, through the worker
-  const site = await call(`https://${open.slug}.openpolsia.app/`);
-  assert.equal(site.status, 404);
-  // Claimed: as any company's
+  assert.equal(await trialHostState(env, open.company_id, "preview"), "no", "a preview off firmkit.dev");
+  assert.equal(await trialHostState(env, open.company_id, "preview", true), "guard");
+  // firmkit.dev has previews only: no live app, no website, no apex, no deeper names
+  assert.equal(parseTrialAppHost(`shop--${open.slug}.firmkit.dev`), null);
+  assert.equal(parseTrialAppHost(`a.shop--preview-tok12345--${open.slug}.firmkit.dev`), null);
+  for (const h of [`${open.slug}.firmkit.dev`, `shop--${open.slug}.firmkit.dev`, "firmkit.dev", "www.firmkit.dev", `a.b.firmkit.dev`]) {
+    assert.equal((await call(`https://${h}/`)).status, 404, h);
+  }
+  // firmkit.dev is OpenPolsia's own: never a founder's domain, fetch or bash target
+  assert.equal(isOpenPolsiaHost("x.firmkit.dev"), true);
+  assert.match(String(outboundBlockReason("https://shop--preview-tok12345--co-1.firmkit.dev/")), /OpenPolsia's own/);
+  // Claimed: its old firmkit.dev hosts are gone; its brand's apps domain serves it
+  is404(await target(`shop--preview-tok12345--${claimed.slug}.firmkit.dev`), "claimed: no firmkit.dev");
   assert.equal(((await target(`shop--preview-tok12345--${claimed.slug}.openpolsia.app`)) as any).trial, undefined, "claimed: no guard");
   assert.ok(!((await target(`shop--${claimed.slug}.openpolsia.app`)) instanceof Response), "claimed: its live host resolves");
-  // The kill switch takes the previews down too
+  // Any other company: never on firmkit.dev
+  main.prepare(`INSERT INTO "company" (id, user_id, name, slug, method, created_at) VALUES ('c-plain', 'u1', 'Plain', 'plain-co', 'describe', ?)`).run(nowIso);
+  is404(await target(`shop--preview-tok12345--plain-co.firmkit.dev`), "a founder's company: not on firmkit.dev");
+  assert.ok(!((await target(`shop--preview-tok12345--plain-co.openpolsia.app`)) instanceof Response));
+  // The kill switch takes the trials' previews down too
   env.AGENT_TRIAL = "0";
   try {
-    const off = await target(`shop--preview-tok12345--${open.slug}.openpolsia.app`);
-    assert.ok(off instanceof Response && off.status === 404);
+    is404(await target(`shop--preview-tok12345--${open.slug}.firmkit.dev`), "switch off");
   } finally {
     env.AGENT_TRIAL = "1";
+  }
+});
+
+await test("addresses: an unclaimed trial's apps are shown on firmkit.dev (any brand or connection), on its brand's apps domain once claimed", async () => {
+  let isTrial = true;
+  const co = fakeCompany({ paid: false, brand: "firmkit", agentTrial: async () => isTrial });
+  try {
+    co.write("apps/site/index.html", "<h1>Hi</h1>");
+    const out: any = await co.apps.deploy({ name: "site" }, "co-12345678");
+    assert.match(out.previewUrl, /^https:\/\/site--preview-[a-z0-9]+--co-12345678\.firmkit\.dev$/);
+    assert.equal(co.apps.shownOn(BRANDS.openpolsia).sitesDomain(), "firmkit.dev", "over openpolsia.com too");
+    assert.equal(co.apps.shownOn(BRANDS.firmkit).sitesDomain(), "firmkit.dev");
+    isTrial = false;
+    await co.apps.ownDomains(true);
+    assert.equal(co.apps.sitesDomain(), "firmkit.cloud", "claimed: its brand's");
+    assert.equal(co.apps.shownOn(BRANDS.openpolsia).sitesDomain(), "openpolsia.app");
+  } finally {
+    co.cleanup();
   }
 });
 

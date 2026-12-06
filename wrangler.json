@@ -124,6 +124,14 @@
         {
           "zone_name": "firmkit.cloud",
           "pattern": "firmkit.cloud/*"
+        },
+        {
+          "zone_name": "firmkit.dev",
+          "pattern": "*.firmkit.dev/*"
+        },
+        {
+          "zone_name": "firmkit.dev",
+          "pattern": "firmkit.dev/*"
         }
       ],
       "durable_objects": {

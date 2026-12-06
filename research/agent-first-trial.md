@@ -106,12 +106,18 @@ A locked tool answers with one line and the claim link.
     - The page can't be framed.
     - Scripts run sandboxed: no storage, cookies, popups or forms.
     - It is added as a separate policy, so the app's own policy can only narrow it.
-  - **What this doesn't stop:** a script that navigates its own page to another site with what was typed in the URL. CSP has no working navigation control. The interstitial, the 7-day life and the per-IP limits are the answer there; the apps domain question below is the rest.
-- **The apps domain (decision for Jan, not built).** `openpolsia.app` and `firmkit.cloud` aren't on the Public Suffix List. If anonymous trials are used for phishing anyway, Safe Browsing or a blocklist may flag the whole apps domain, and every founder's site with it. Options:
-  1. **Serve unclaimed trials' previews on a separate domain** (for example `firmkit-trial.app`), and move them to the normal apps domain at claim. It isolates reputation at once, and the domain can be dropped if it gets flagged. Cost: one domain, a host route and a redirect at claim.
-  2. **Submit `openpolsia.app` and `firmkit.cloud` to the PSL.** This takes weeks, and browsers pick it up only on their own release cycles. It also helps every company (cookie isolation between companies' sites), but a blocklist may still act on the registrable domain until then.
+  - **What this doesn't stop:** a script that navigates its own page to another site with what was typed in the URL. CSP has no working navigation control. The interstitial, the 7-day life, the per-IP limits and the separate domain below are the answer there.
+- **A domain of their own: firmkit.dev** (decided by Jan, 6 Dec 2026; `hosts.ts` `TRIAL_SITES_DOMAIN`). `openpolsia.app` and `firmkit.cloud` aren't on the Public Suffix List, so phishing on one anonymous trial could get every founder's site flagged. So:
+  - unclaimed trials' previews are served **only** on `<app>--preview-<token>--co-<id>.firmkit.dev`, and the tools show their addresses there, whatever the brand or connection;
+  - **never** on openpolsia.app or firmkit.cloud (404 there, preview or live);
+  - firmkit.dev serves nothing else: no live app, no website, the apex and other names 404, and any founder's company is 404 there;
+  - at claim, the company's addresses move to its brand's apps domain at once (the company DO rereads them), and its old firmkit.dev hosts are 404 for everyone;
+  - no cookie is ever set on the parent firmkit.dev: the interstitial's cookie is host-only, and apps' `Domain=` cookies are dropped;
+  - firmkit.dev counts as OpenPolsia's own, like the apps domains: never a founder's domain, an outbound fetch target or a bash target;
+  - `.dev` is HSTS-preloaded (https only), which is fine;
+  - if firmkit.dev ever gets flagged, it can be replaced without touching any founder's site.
 
-  **Recommendation:** do 1 before turning trials on, and 2 in parallel (it is worth it anyway).
+  The PSL submission for all three domains is prepared in `research/psl-submission.md` (Jan files it).
 - **Slug:** a trial's slug is `co-<id>` (nothing from the idea), and a trial can't rename it, so nobody can put `paypal-login` in preview hosts.
 - **Cap lockout (known):** someone with many addresses can use up the 300 trials a day, which locks out real agents until the next UTC day. The owner gets an email. Sign-in keeps working as today. If it happens: lower the per-ASN limit, or turn trials off.
 - **Logging:** each start logs one line (ref, client, ASN, with no IP address). The IP and ASN keys in `daily_cap` are hashed. Every tool call is in `mcp_call` as today.
@@ -125,13 +131,37 @@ The `agent_trial` table holds `created_at`, `claimed_at`, `ended_at`, `ref` and 
 
 ## Jan decides
 
-1. Turn it on (`AGENT_TRIAL=1` in wrangler.json's prod vars), after the security review, migration 0061 and the apps domain decision.
-2. The apps domain: a separate domain for unclaimed trials (recommended, before turning it on), the PSL submission, or both.
-3. The limits: 3 per IP, 30 per ASN and 300 a day; 7 days.
-4. Worker apps (database, AI) for trials: a fourth tier, yes or no.
-5. Revoking the trial token at claim (secure) against keeping the agent connected (smoother).
-6. Stripe Provisioning: email the provider intake. Stripe Directory: publish a public Stripe profile and register for the MCP listing preview.
-7. Next route: Link agent identity (B) or AgentID (C).
+Decided 6 Dec 2026: firmkit.dev for unclaimed trials (built); the limits (3 per IP, 30 per ASN, 300 a day, 7 days); revoking the trial token at claim (built); a PSL submission prepared, not filed (`research/psl-submission.md`).
+
+1. Turn it on, in this order:
+   - the DNS records for firmkit.dev (in "Going live" below);
+   - apply migration 0061;
+   - deploy (the routes for `*.firmkit.dev/*` come with it);
+   - set `AGENT_TRIAL=1` in wrangler.json's prod vars.
+2. File the PSL submission (`research/psl-submission.md`), after extending each domain's registration to 2 years.
+3. Worker apps (database, AI) for trials: a fourth tier, yes or no.
+4. Stripe Provisioning: email the provider intake. Stripe Directory: publish a public Stripe profile and register for the MCP listing preview.
+5. Next route: Link agent identity (B) or AgentID (C).
+
+## Going live: DNS for firmkit.dev
+
+The worker's routes `*.firmkit.dev/*` and `firmkit.dev/*` (wrangler.json, prod) need proxied records in the zone, so Cloudflare sends the requests to the worker. `100::` is the address for "no origin: a Worker answers".
+
+| Type | Name | Content | Proxied |
+|---|---|---|---|
+| AAAA | `*` (`*.firmkit.dev`) | `100::` | Yes |
+| AAAA | `@` (`firmkit.dev`) | `100::` | Yes |
+
+With the `cf` CLI on Jan's account:
+
+```sh
+cf --profile jan dns records create -z 8365b1364d81e0d09fb60b28d57abac9 --body '{"type":"AAAA","name":"*.firmkit.dev","content":"100::","proxied":true,"ttl":1,"comment":"Worker route *.firmkit.dev/*: agent trial previews"}'
+cf --profile jan dns records create -z 8365b1364d81e0d09fb60b28d57abac9 --body '{"type":"AAAA","name":"firmkit.dev","content":"100::","proxied":true,"ttl":1,"comment":"Worker route firmkit.dev/*: 404"}'
+```
+
+- Add `--dry-run` first to check.
+- **Certificates:** Universal SSL covers `firmkit.dev` and `*.firmkit.dev`. Trial previews are one label deep, so no advanced certificate is needed.
+- **Check after the deploy:** `curl -sI https://firmkit.dev/` and `curl -sI https://x.firmkit.dev/` both answer 404 from the worker.
 
 ## Sources
 

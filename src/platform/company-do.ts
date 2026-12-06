@@ -1035,6 +1035,9 @@ export class CompanyDO extends DurableObject<Env> {
       const body = await request.json<{ userEmail?: unknown; userName?: unknown }>().catch(() => ({}) as { userEmail?: unknown; userName?: unknown });
       await this.ctx.storage.put({ userEmail: String(body.userEmail || "").slice(0, 320), userName: String(body.userName || "").slice(0, 200) });
       mcpNote({ sql, onDataChange: (type) => this.onTaskData(type) }, "the founder kept this company: an agent started it as a trial");
+      // Its addresses move from the trials' firmkit.dev to its brand's apps
+      // domain now (apps.ts sitesDomain), not when the cache would expire
+      await this.apps.ownDomains(true).catch((e) => console.error("owner: apps' addresses not reread", String(e).slice(0, 120)));
       return Response.json({ ok: true });
     }
     // GET /trial-summary: what an agent trial made, for its claim page
