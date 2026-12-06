@@ -30,7 +30,8 @@
 //    give instructions by email; their mail is an ordinary inbox email.
 //    It also starts the founder's founder_email routine when one is set,
 //    and a customer's email (not automated) the email routine
-//    (routine-triggers.ts: sender and subject only).
+//    (routine-triggers.ts: the email id and a customer's address, never
+//    the subject or body).
 // 3. Automated mail (auto-replies, bounces, lists, and the company's own
 //    addresses: <slug>@openpolsia.app and its own-domain address) is never
 //    answered and never waits for a reply, so nothing can loop.
@@ -317,9 +318,12 @@ export async function handleInboundMail(
   if (!stored.ok) throw new Error(`storing inbound email failed: ${stored.status}`);
 
   // The founder's Claude routine for this kind of mail, when one is set
-  // (routine-triggers.ts): the sender and subject only, never the body.
-  // Automated mail starts nothing. A founder's email also still goes to the
-  // company AI below (until it is gone, research/mcp-only.md step 9)
+  // (routine-triggers.ts): the email's id and, for a customer, the sender's
+  // address apart as untrusted; never the subject or body (the run reads it
+  // with readMail, marked untrusted). founder_email only when the founder
+  // check above passed (DMARC for the founder's domain); otherwise the mail
+  // is an email event. Automated mail starts nothing. A founder's email also
+  // still goes to the company AI below (until step 9 of research/mcp-only.md)
   if (!automated && env.BETTER_AUTH_SECRET) {
     const emailId = await stored
       .clone()
@@ -329,8 +333,9 @@ export async function handleInboundMail(
     const event: RoutineEvent = fromFounder ? "founder_email" : "email";
     const sender = addressIn(mail.from) || mail.envelopeFrom || "unknown sender";
     const fired = routineEvent({ DB: env.DB, BETTER_AUTH_SECRET: env.BETTER_AUTH_SECRET }, company.id, event, {
-      line: fromFounder ? `email from the founder: ${oneLine(mail.subject) || "(no subject)"}` : `email from ${oneLine(sender, 100)}: ${oneLine(mail.subject) || "(no subject)"}`,
-      ids: emailId ? { emailId } : undefined
+      line: fromFounder ? "the founder emailed the company (DMARC passed)" : "a customer emailed the company",
+      ids: emailId ? { emailId } : undefined,
+      ...(fromFounder ? {} : { from: oneLine(sender, 200) })
     });
     if (opts.waitUntil) opts.waitUntil(fired);
     else await fired;

@@ -303,10 +303,13 @@ export async function handleMcpSecretLink(request: Request, env: Env, ctx: Pick<
   try {
     if (routineEvents) {
       // A routine's token: the triggers in D1, and a note (events only)
-      const saved = await saveRoutineTrigger(env, link.company_id, link.name, routineEvents, value);
+      const saved = await saveRoutineTrigger(env, link.company_id, link.name, routineEvents, value, link.grant_id);
       out = "error" in saved ? { ok: false, error: saved.error } : { ok: true, name: link.name, setAt: new Date(now).toISOString() };
-      if (out.ok) {
-        const what = `set a Claude routine to start on ${routineEvents.map((e) => noteValue(e, 30)).join(", ")} events, through a one-time link`;
+      if (!("error" in saved)) {
+        const replaced = saved.replaced.length
+          ? ` (replacing the routine another connection had set for ${saved.replaced.map((e) => noteValue(e, 30)).join(", ")})`
+          : "";
+        const what = `set a Claude routine to start on ${routineEvents.map((e) => noteValue(e, 30)).join(", ")} events, through a one-time link${replaced}`;
         ctx.waitUntil(stub.mcpAccountNote(what).catch((e) => console.error("routine link note failed", String((e as Error)?.name || "error").slice(0, 60))));
       }
     } else out = await stub.mcpSecret(link.name, value);

@@ -1123,14 +1123,17 @@ await test("Authentication-Results: a huge value is refused fast, repeated prope
   assert.equal(p?.results[0].props.get("header.d")?.join(","), "a.com,b.com");
 });
 
-await test("inbound: a customer's email and the founder's start their Claude routines (sender and subject only); automated mail starts nothing", async () => {
+await test("inbound: a customer's email and the founder's start their Claude routines (the email's id; a customer's address apart as untrusted; never the subject); automated mail starts nothing", async () => {
   reset();
   const db = setupDb();
   const { env, doCalls } = envFor(db);
   db.prepare(`INSERT INTO mail_domain (company_id, domain, resend_domain_id, local_part, status, receiving, created_at) VALUES ('c1', 'acme.com', 'rd', 'hello', 'verified', 1, '2026-11-01')`).run();
   const token = "sk-ant-oat01-MailRoutineToken_0123456789";
+  // (the founder's connection that set them, mcp-oauth.ts)
+  db.exec(`CREATE TABLE mcp_grant (id TEXT PRIMARY KEY, user_id TEXT NOT NULL, company_id TEXT, preset TEXT NOT NULL, client_id TEXT NOT NULL, client_name TEXT NOT NULL, created_at TEXT NOT NULL, last_used_at TEXT, revoked_at TEXT)`);
+  db.prepare(`INSERT INTO mcp_grant (id, user_id, company_id, preset, client_id, client_name, created_at) VALUES ('g1', 'u1', 'c1', 'full', 'x', 'x', '2026-12-06')`).run();
   for (const [event, id] of [["email", "trig_01MAILMAILMAIL"], ["founder_email", "trig_01FOUNDERFOUNDER"]]) {
-    db.prepare(`INSERT INTO routine_trigger (company_id, event, trigger_id, token_enc, created_at, updated_at) VALUES ('c1', ?, ?, ?, '2026-12-06', '2026-12-06')`).run(
+    db.prepare(`INSERT INTO routine_trigger (company_id, event, trigger_id, token_enc, grant_id, created_at, updated_at) VALUES ('c1', ?, ?, ?, 'g1', '2026-12-06', '2026-12-06')`).run(
       event,
       id,
       await seal("test-secret", "c1", `routine:${event}`, token)
@@ -1151,9 +1154,11 @@ await test("inbound: a customer's email and the founder's start their Claude rou
   assert.equal(f.headers.Authorization, `Bearer ${token}`);
   const payload = JSON.parse(f.body.text);
   assert.equal(payload.event, "email");
-  assert.equal(payload.latest, "email from buyer@shop.example: Do you ship?");
+  assert.equal(payload.summary, "a customer emailed the company");
   assert.deepEqual(payload.ids, { emailId: "stored" });
+  assert.equal(payload.untrusted.from, "buyer@shop.example");
   assert.ok(!f.body.text.includes("Belgium"), "never the body");
+  assert.ok(!f.body.text.includes("ship?") && !f.body.text.includes("Do you"), "never the subject");
 
   // The founder: the founder_email routine, and the company AI's turn as before
   doCalls.length = 0;
@@ -1163,8 +1168,9 @@ await test("inbound: a customer's email and the founder's start their Claude rou
   const ff = JSON.parse(fires()[1].body.text);
   assert.equal(fires()[1].url, "https://api.anthropic.com/v1/claude_code/routines/trig_01FOUNDERFOUNDER/fire");
   assert.equal(ff.event, "founder_email");
-  assert.equal(ff.latest, "email from the founder: Launch the offer");
-  assert.ok(!fires()[1].body.text.includes("Belgium"));
+  assert.equal(ff.summary, "the founder emailed the company (DMARC passed)");
+  assert.equal(ff.untrusted, undefined);
+  assert.ok(!fires()[1].body.text.includes("Belgium") && !fires()[1].body.text.includes("Launch the offer"));
   assert.ok(doCalls.some((c) => c.path === "/inbound/founder-email"), "the company AI still gets it (until step 9)");
 
   // Automated (our own address): nothing; without waitUntil the event is awaited
@@ -1174,6 +1180,11 @@ await test("inbound: a customer's email and the founder's start their Claude rou
   await handleInboundMail(env, company, fromResend(receivedFrom("other@shop.example"), "hello@acme.com"));
   assert.equal(fires().length, 2);
   assert.equal((db.prepare(`SELECT pending FROM routine_trigger WHERE company_id = 'c1' AND event = 'email'`).get() as any).pending, 1);
+  // The founder's address without DMARC pass: an email event, not founder_email
+  await handleInboundMail(env, company, fromResend(receivedFrom("u1@founder.example", { authentication: { spf: "fail", dkim: "gray", dmarc: "fail" } }), "hello@acme.com"));
+  assert.equal(fires().length, 2);
+  assert.equal((db.prepare(`SELECT pending FROM routine_trigger WHERE company_id = 'c1' AND event = 'email'`).get() as any).pending, 2);
+  assert.equal((db.prepare(`SELECT pending FROM routine_trigger WHERE company_id = 'c1' AND event = 'founder_email'`).get() as any).pending, 0);
 });
 
 console.log(`\n${passed} passed, ${failed} failed`);

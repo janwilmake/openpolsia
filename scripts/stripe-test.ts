@@ -1998,8 +1998,11 @@ await test("the founder gets an email for every live refund and dispute (not for
 
 await test("a live payment, refund or dispute starts the founder's Claude routine (an amount and ids, no customer details); test events don't", async () => {
   const live = acctOf("c1", "live");
+  // (the founder's connection that set them, mcp-oauth.ts)
+  d1db.exec(`CREATE TABLE mcp_grant (id TEXT PRIMARY KEY, user_id TEXT NOT NULL, company_id TEXT, preset TEXT NOT NULL, client_id TEXT NOT NULL, client_name TEXT NOT NULL, created_at TEXT NOT NULL, last_used_at TEXT, revoked_at TEXT)`);
+  d1db.prepare(`INSERT INTO mcp_grant (id, user_id, company_id, preset, client_id, client_name, created_at) VALUES ('g1', 'u1', 'c1', 'full', 'x', 'x', '2026-12-06')`).run();
   for (const [event, id] of [["payment", "trig_01PAYMENTPAYMENT"], ["refund_or_dispute", "trig_01REFUNDREFUND"]]) {
-    d1db.prepare(`INSERT INTO routine_trigger (company_id, event, trigger_id, token_enc, created_at, updated_at) VALUES ('c1', ?, ?, ?, '2026-12-06', '2026-12-06')`).run(
+    d1db.prepare(`INSERT INTO routine_trigger (company_id, event, trigger_id, token_enc, grant_id, created_at, updated_at) VALUES ('c1', ?, ?, ?, 'g1', '2026-12-06', '2026-12-06')`).run(
       event,
       id,
       await seal(AUTH, "c1", `routine:${event}`, "sk-ant-oat01-StripeRoutineToken_0123456789")
@@ -2015,12 +2018,12 @@ await test("a live payment, refund or dispute starts the founder's Claude routin
   assert.equal(routineFires[0].url, "https://api.anthropic.com/v1/claude_code/routines/trig_01PAYMENTPAYMENT/fire");
   const pay = JSON.parse(routineFires[0].text);
   assert.equal(pay.event, "payment");
-  assert.equal(pay.latest, "payment of €12.50");
+  assert.equal(pay.summary, "payment of €12.50");
   assert.deepEqual(pay.ids, { chargeId: "ch_rt1", eventId: "evt_rt_pay" });
   const dsp = JSON.parse(routineFires[1].text);
   assert.equal(routineFires[1].url, "https://api.anthropic.com/v1/claude_code/routines/trig_01REFUNDREFUND/fire");
   assert.equal(dsp.event, "refund_or_dispute");
-  assert.equal(dsp.latest, "a customer disputed a €12.50 payment");
+  assert.equal(dsp.summary, "a customer disputed a €12.50 payment");
   for (const f of routineFires) assert.ok(!/ann@customer|Ann Smith/.test(f.text), f.text);
   // Stripe sends an event again: counted once
   await sendEvent("live", { id: "evt_rt_pay", type: "charge.succeeded", account: live, livemode: true, data: { object: { id: "ch_rt1", object: "charge", amount: 1250, currency: "eur" } } });
