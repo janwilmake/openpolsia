@@ -2844,7 +2844,7 @@ await test("step 7: the connection works on c1; every new tool is listed", async
   for (const t of ["generateImage", "restoreAppDb", "deleteRepo", ...STEP7_TOOLS]) assert.ok(names.includes(t), t);
 });
 
-await test("generateImage: the company AI's tool (same document, monthly limit), with a note", async () => {
+await test("generateImage: the company AI's tool (same document, monthly limit), with a note; a replaced image is kept in the trash", async () => {
   const before = aiRuns.length;
   const r = await s7("generateImage", { prompt: "A calm blue hero", name: "Hero Shot" });
   assert.equal(r.isError, false, JSON.stringify(r.json));
@@ -2852,6 +2852,15 @@ await test("generateImage: the company AI's tool (same document, monthly limit),
   assert.equal(r.json.title, "apps/site/images/hero-shot.jpg");
   assert.equal(c1Doc("apps/site/images/hero-shot.jpg").content, btoa("jpeg:A calm blue hero"));
   assert.equal(lastC1Note(), "(Note: An outside agent (MCP) created the image `Hero Shot`.)");
+  // The same name again: the earlier image goes to the trash first (as writeFile), restoreFromTrash puts it back
+  const again = await s7("generateImage", { prompt: "A warm red hero", name: "hero-shot" });
+  assert.equal(again.isError, false, JSON.stringify(again.json));
+  assert.equal(again.json.replaced, true);
+  assert.ok(again.json.earlierVersion?.trashId, "the earlier version is kept");
+  assert.equal(c1Doc("apps/site/images/hero-shot.jpg").content, btoa("jpeg:A warm red hero"));
+  const undo = await s7("restoreFromTrash", { id: again.json.earlierVersion.trashId });
+  assert.equal(undo.isError, false, JSON.stringify(undo.json));
+  assert.equal(c1Doc("apps/site/images/hero-shot.jpg").content, btoa("jpeg:A calm blue hero"), "restored");
   const month = new Date().toISOString().slice(0, 7);
   const used = ([...companies.c1.sql.exec("SELECT count FROM image_usage WHERE month = ?", month)][0] as any).count;
   companies.c1.sql.exec("UPDATE image_usage SET count = 30 WHERE month = ?", month);
@@ -2859,7 +2868,7 @@ await test("generateImage: the company AI's tool (same document, monthly limit),
     const over = await s7("generateImage", { prompt: "Another", name: "again" });
     assert.equal(over.isError, true);
     assert.match(over.json.error, /30 images this month/);
-    assert.equal(aiRuns.length, before + 1, "no AI run past the limit");
+    assert.equal(aiRuns.length, before + 2, "no AI run past the limit");
   } finally {
     companies.c1.sql.exec("UPDATE image_usage SET count = ? WHERE month = ?", used, month);
   }
@@ -3043,6 +3052,10 @@ await test("email on the company's domain: set up (records), change the address,
       assert.equal(lastC1Note(), "(Note: An outside agent (MCP) removed email on `acme-shop.com`.)");
       assert.deepEqual(q(`SELECT company_id FROM mail_domain`).map((r) => r.company_id), ["c2"], "c2's stays");
       assert.match((await s7("removeMailDomain")).json.error, /no email domain/);
+      // Resend's shared rate limit: set-ups a company a day
+      main.prepare(`INSERT INTO daily_cap (day, kind, n) VALUES (?, 'mail_domain_setup:c1', 10) ON CONFLICT(day, kind) DO UPDATE SET n = 10`).run(new Date().toISOString().slice(0, 10));
+      assert.match((await s7("setupMailDomain", { domain: "acme-shop.com" })).json.error, /10 times today/);
+      main.prepare(`DELETE FROM daily_cap WHERE kind = 'mail_domain_setup:c1'`).run();
     });
   });
   main.prepare(`DELETE FROM mail_domain`).run();
@@ -3062,6 +3075,8 @@ await test("files: listFiles, fileLink (signed, 15 minutes, 3 downloads, owner a
   const l = await s7("fileLink", { path: "reports/q3.pdf" });
   assert.equal(l.isError, false, JSON.stringify(l.json));
   assert.match(l.json.url, /^https:\/\/openpolsia\.com\/mcp\/file\/[A-Za-z0-9_-]+\.[A-Za-z0-9_-]{43}$/);
+  for (let i = 0; i < 5; i++) assert.equal((await call(l.json.url, { method: "HEAD" })).status, 200, "HEAD answers headers, uncounted");
+  const sig = l.json.url.split(".").pop();
   for (let i = 0; i < 3; i++) {
     const res = await call(l.json.url);
     assert.equal(res.status, 200, `download ${i + 1}`);
@@ -3070,6 +3085,8 @@ await test("files: listFiles, fileLink (signed, 15 minutes, 3 downloads, owner a
     assert.equal(await res.text(), "%PDF-1.4 quarter three");
   }
   assert.equal((await call(l.json.url)).status, 410, "used up after 3");
+  const made = new Date(Date.parse(l.json.expiresAt) - 15 * 60_000).toISOString().slice(0, 10);
+  assert.deepEqual(q(`SELECT day, n FROM daily_cap WHERE kind = ?`, `mcp_file_link:${sig}`), [{ day: made, n: 3 }], "counted under the day the link was made (no fresh uses after midnight)");
   const tampered = l.json.url.slice(0, -1) + (l.json.url.endsWith("A") ? "B" : "A");
   assert.equal((await call(tampered)).status, 404);
   const soon = Date.now() + 60_000;

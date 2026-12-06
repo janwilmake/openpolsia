@@ -11,7 +11,8 @@
 // undoes it, and it counts toward the grant's delete budget for the day.
 //
 // fileLink: GET /mcp/file/<token>, valid FILE_LINK_TTL_MS, at most
-// FILE_LINK_USES downloads (a retry works; a link that leaks stops soon).
+// FILE_LINK_USES downloads (a retry works; a link that leaks stops soon),
+// counted on the day the link was made; HEAD isn't counted.
 // The token is signed (HMAC with BETTER_AUTH_SECRET), nothing is stored:
 // it names the company, the grant and the path. Each download checks the
 // signature, the time, that the grant is still live and that its user still
@@ -22,7 +23,6 @@ import { z } from "zod/v4";
 import { FILE_QUOTA_BYTES, FilesError, ScopedFiles, download, handleFilesApi, parseFilesTarget, trashedFileName, usedBytes, type FilesTier } from "./files";
 import { addTrash, newDeleteBudget, spendDeletes } from "./trash";
 import { b64url, fromB64url } from "./encode";
-import { reserveDailyLimit } from "./caps";
 import { liveGrant } from "./mcp-oauth";
 import type { OperatorContext } from "./llm-operator";
 import type { Env } from "./types";
@@ -140,6 +140,17 @@ export function mcpFileTools(ctx: OperatorContext) {
   };
 }
 
+/** One download of a link (its signature names it), counted in daily_cap
+ *  under the day the link was made: false once FILE_LINK_USES are used. */
+async function useFileLink(db: D1Database, sig: string, madeAt: number): Promise<boolean> {
+  const day = new Date(madeAt).toISOString().slice(0, 10);
+  const row = await db
+    .prepare(`INSERT INTO daily_cap (day, kind, n) VALUES (?1, ?2, 1) ON CONFLICT(day, kind) DO UPDATE SET n = n + 1 WHERE n < ?3 RETURNING n`)
+    .bind(day, `mcp_file_link:${sig}`, FILE_LINK_USES)
+    .first();
+  return !!row;
+}
+
 /** GET /mcp/file/<token> on the platform host (worker.ts). */
 export async function handleMcpFileLink(request: Request, env: Env, url: URL): Promise<Response> {
   const fail = (status: number, error: string) =>
@@ -157,7 +168,9 @@ export async function handleMcpFileLink(request: Request, env: Env, url: URL): P
   const grant = await liveGrant(env.DB, String(d.g));
   const owner = grant && (await env.DB.prepare(`SELECT id FROM "company" WHERE id = ? AND user_id = ?`).bind(String(d.c), grant.user_id).first());
   if (!grant || !owner) return fail(404, "This link doesn't work any more.");
-  if (!(await reserveDailyLimit(env.DB, `mcp_file_link:${m[2]}`, FILE_LINK_USES))) return fail(410, "This link was used up: ask for a new one (fileLink).");
+  // Downloads are counted per link, on the day it was made (a link that
+  // crosses midnight keeps its count); HEAD only answers headers, uncounted
+  if (request.method === "GET" && !(await useFileLink(env.DB, m[2], d.e - FILE_LINK_TTL_MS))) return fail(410, "This link was used up: ask for a new one (fileLink).");
   const t = parseFilesTarget(apiPath(String(d.p)));
   if ("error" in t || t.folder) return fail(404, "This link doesn't work.");
   if (!env.FILES) return fail(503, "Files aren't available right now.");

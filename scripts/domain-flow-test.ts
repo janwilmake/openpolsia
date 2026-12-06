@@ -12,7 +12,7 @@ import { DOMAIN_PANEL_SCRIPT } from "../src/pages/domain-panel";
 import { buildGuide, detectProvider, guideText, PROVIDERS, TABLE_STEP, type ProviderKey } from "../src/domain-guide";
 import { doh, findZone } from "../src/domain-dns";
 import { isReservedSlug } from "../src/slugs";
-import { connectDomain } from "../src/domains";
+import { connectDomain, DOMAIN_CONNECTS_PER_DAY } from "../src/domains";
 import { parseAppHost, resolveAppHost } from "../src/apps";
 import { activeOwnDomains } from "../src/app-address";
 import { cleanCfMessage, cleanupOAuthStates, isLockedError, isLockedRecord, zoneIsProof } from "../src/domain-cloudflare";
@@ -892,7 +892,7 @@ async function main() {
  *  nameservers, as the internet sees it). */
 async function ticksAndWildcard() {
   const fresh = () => {
-    for (const t of ["custom_domain", "domain_alias", "domain_wildcard", "mail_domain", "domain_oauth_state"]) sqlite.exec(`DELETE FROM ${t}`);
+    for (const t of ["custom_domain", "domain_alias", "domain_wildcard", "mail_domain", "domain_oauth_state", "daily_cap"]) sqlite.exec(`DELETE FROM ${t}`);
     sqlite.exec(`DELETE FROM domain_history`);
     cfRecords = [];
     wildcardDns = false;
@@ -919,6 +919,10 @@ async function ticksAndWildcard() {
   fresh();
   let r = await setup({ domain: "example.com" });
   ok(r.status === 400 && /Tick/.test(r.data.error), "nothing ticked: refused");
+  sqlite.exec(`INSERT INTO daily_cap (day, kind, n) VALUES ('${new Date().toISOString().slice(0, 10)}', 'domain_connect:c1', ${DOMAIN_CONNECTS_PER_DAY})`);
+  r = await setup({ domain: "example.com", www: true });
+  ok(r.status === 200 && rows().length === 0 && new RegExp(`${DOMAIN_CONNECTS_PER_DAY} times today`).test((r.data.errors || []).join()), "connects a day per company are limited (Cloudflare's shared rate limit), also on the dashboard");
+  fresh();
   r = await setup({ domain: "https://www.Example.com/", bare: true, www: true });
   ok(r.status === 200 && r.data.zone === "example.com" && rows().join() === "www.example.com:site:production" && aliases().join() === "example.com", "example.com + www: www is the address, the bare domain comes along");
   fresh();

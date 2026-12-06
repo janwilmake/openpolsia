@@ -871,7 +871,11 @@ function createTools(ctx: OperatorContext) {
           .describe("Short file name without extension, for example \"hero\", \"logo\" or \"post-launch\"")
       }),
       execute: async ({ prompt, name }) => {
-        const result = await generateImage({ ...ctx, ownDomains: own() }, { prompt, name });
+        const mcp = ctx.mcp;
+        const result = await generateImage(
+          { ...ctx, ownDomains: own(), keepVersion: mcp ? (existing) => keepEditVersion(sql, ctx.db, mcp.grantId, existing) : undefined },
+          { prompt, name }
+        );
         if (!result.error) {
           docChanged(String(result.title || ""));
           ctx.onDataChange?.("document");

@@ -17,6 +17,7 @@
 //    traffic reaches this worker through the "*/*" route on the zone.
 // API: https://developers.cloudflare.com/api/resources/custom_hostnames/
 
+import { reserveDailyLimit } from "./caps";
 import type { Env } from "./types";
 import { MAIN_APP, type AppEnv } from "./apps";
 import { SITES_DOMAIN, onPlatformDomain, onSitesDomain } from "./hosts";
@@ -481,6 +482,10 @@ export async function releaseUserDomains(env: Env, userId: string): Promise<numb
 
 /** SQL: company ?2 is active and its owner subscribed (trial or paid): the
  *  rule for custom domains, checked again inside the INSERT. */
+/** connectDomain per company and UTC day (a set-up connects up to two
+ *  addresses: www and preview) */
+export const DOMAIN_CONNECTS_PER_DAY = 20;
+
 export const ELIGIBLE_SQL = `EXISTS (SELECT 1 FROM "company" c JOIN user_billing b ON b.user_id = c.user_id
   WHERE c.id = ?2 AND c.active = 1 AND b.subscription_status = 'active')`;
 
@@ -518,6 +523,12 @@ export async function connectDomain(
 
   const zoneOwner = await wildcardOwner(env.DB, hostname);
   if (zoneOwner && zoneOwner !== companyId) return { ok: false, error: "That domain is already connected to another company.", status: 409 };
+
+  // Each connect reaches Cloudflare (the platform's shared rate limit): a
+  // limit per company and day, for the dashboard and MCP alike
+  if (!(await reserveDailyLimit(env.DB, `domain_connect:${companyId}`, DOMAIN_CONNECTS_PER_DAY))) {
+    return { ok: false, error: `This company connected domains ${DOMAIN_CONNECTS_PER_DAY} times today. Try again tomorrow (UTC).`, status: 429 };
+  }
 
   const taken = await getDomainByHostname(env, hostname);
   if (taken && taken.company_id === companyId) {
