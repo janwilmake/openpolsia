@@ -28,6 +28,7 @@ import { companyPlanSubscriptions, subscriptionStats } from "../capabilities/pay
 import { returnPastFees, StripeApiError, updateBusinessUrls } from "../capabilities/payments/stripe-connect";
 import { adminRebateMonth } from "../capabilities/payments/stripe-fee-rebates";
 import { companyFeeBps, feeText, percentText, validFeeBps, FEE_BPS } from "../capabilities/payments/fee";
+import { planMove } from "../capabilities/payments/plan-move";
 import { adminWriteRefusal } from "./admin-guard";
 import { EVAL_USER_IDS, EVAL_USER_EMAILS, evalUserStatements, isEvalTier, evalDocuments, type EvalTier } from "./evals";
 import { removeCompanyDomains } from "../capabilities/domains/domains";
@@ -374,6 +375,25 @@ export async function handleAdmin(request: Request, env: Env, auth: Auth, url: U
     const after = typeof b?.after === "string" && b.after.length <= 200 ? b.after : null;
     const subscriptions = env.STRIPE_SECRET_KEY ? await companyPlanSubscriptions(env).catch((e) => (console.error("trial funnel backfill: stripe failed", String(e).slice(0, 200)), null)) : null;
     return json({ stripeRead: !!subscriptions, ...(await backfillTrialFunnel(env, { subscriptions, after })) });
+  }
+  // POST /admin/api/billing/plan-move {apply?: true, includePastDue?: true}:
+  // existing Company plan subscriptions onto the $20 price with at least 2
+  // companies (plan-move.ts). A dry run by default: per subscription the
+  // customer, current price and quantity, new price and quantity, and the
+  // monthly change; past-due ones flagged. apply: true moves active and
+  // trialing ones (and past-due ones with includePastDue), proration none,
+  // and our records follow at once. Refused while STRIPE_PRICE_COMPANY isn't
+  // the $20 price.
+  if (path === "/admin/api/billing/plan-move" && method === "POST") {
+    await audit(env, actor, request);
+    const b = jsonObject(await request.text());
+    if (!env.STRIPE_SECRET_KEY || !env.STRIPE_PRICE_COMPANY) return json({ error: "Stripe isn't set up here" }, 400);
+    try {
+      const out = await planMove(env, { apply: b?.apply === true, includePastDue: b?.includePastDue === true });
+      return json(out, out.error && out.apply ? 409 : 200);
+    } catch (e) {
+      return json({ error: `Stripe: ${String((e as Error)?.message || e).slice(0, 300)}` }, 502);
+    }
   }
   // Weekly active founders, cohorts and this week's founders (retention.ts)
   if (path === "/admin/api/retention" && method === "GET") {
