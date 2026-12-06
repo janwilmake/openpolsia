@@ -483,7 +483,7 @@ async function decideActionCard(
   actions?: CardActions
 ): Promise<{ card: Card; reply?: Record<string, unknown> } | { error: string; card?: Card }> {
   const id = row.id as string;
-  if (!actions) return { error: "Only the founder can decide this card, on the dashboard." };
+  if (!actions) return { error: "Only the founder can decide this card (pendingApprovals, on their word)." };
   const move = (from: string, status: string, result: string | null) =>
     [...sql.exec(
       "UPDATE card SET status = ?, decided_at = ?, result = ? WHERE id = ? AND status = ? RETURNING id",

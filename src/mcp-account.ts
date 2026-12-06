@@ -196,7 +196,7 @@ const ACCOUNT_TOOLS: McpToolDef[] = [
   {
     name: "activateCompany",
     description:
-      "Make one of the founder's companies active under their paid plan (it covers a number of companies; the others are inactive: their sites and apps stay online, the company AI doesn't work on them). With a free slot it just becomes active. With none, replace names an active company to pause in its place: possible once a day. On the free plan every company is usable already.",
+      "Make one of the founder's companies active under their paid plan (it covers a number of companies; the others are inactive: their sites and apps stay online, but app crons pause and the Company plan's tools refuse). With a free slot it just becomes active. With none, replace names an active company to pause in its place: possible once a day. On the free plan every company is usable already.",
     inputSchema: {
       type: "object",
       properties: { company: { type: "string", description: "Slug or id" }, replace: { type: "string", description: "Slug or id of an active company to pause" } },
@@ -313,7 +313,7 @@ export async function runAccountTool(env: Env, waitUntil: (p: Promise<unknown>) 
         })),
         plan: plan.subscribed
           ? { subscribed: true, companiesCovered: plan.count, nextSwapAt: nextSwitchAt(plan) }
-          : { subscribed: false, note: "Free plan: every company is usable with credits. billing subscribe gives a link to subscribe." },
+          : { subscribed: false, note: "Free plan: every company is usable, within the free plan's limits. billing subscribe gives a link to subscribe." },
         workingOn: state.company ? state.company.slug : null
       });
     }

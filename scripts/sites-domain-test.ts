@@ -236,6 +236,15 @@ await test("the platform hosts still work: openpolsia.com, www (301 to it), stri
   r = await get(env, "https://www.openpolsia.com/dashboard?x=1");
   assert.equal(r.status, 301);
   assert.equal(r.headers.get("location"), "https://openpolsia.com/dashboard?x=1");
+  // a trailing dot goes to the same address without it: 301 for GET, 308 keeps a POST
+  r = await get(env, "https://openpolsia.com./pricing?x=1");
+  assert.equal(r.status, 301);
+  assert.equal(r.headers.get("location"), "https://openpolsia.com/pricing?x=1");
+  r = await get(env, "https://firmkit.cc./mcp", { method: "POST", body: "{}" });
+  assert.equal(r.status, 308);
+  assert.equal(r.headers.get("location"), "https://firmkit.cc/mcp");
+  r = await get(env, "https://acme.openpolsia.app./");
+  assert.equal(r.headers.get("location"), "https://acme.openpolsia.app/");
   // OpenPolsia's Stripe API: refused from the internet, by its own handler (not the 404 above)
   const s = await get(env, "https://stripe.openpolsia.com/v1/products");
   assert.notEqual(await s.clone().text(), "Not found");

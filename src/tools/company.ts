@@ -25,8 +25,8 @@ export function companyInfoTools(ctx: ToolContext) {
   return {
     listSecrets: tool({
       description:
-        "List the founder's secrets (API keys they added on the dashboard): names and dates, never a value. " +
-        "In justBash, $NAME is replaced with the real value in curl requests to any public https host; a worker app gets the names in its openpolsia.json as env.NAME.",
+        "List the company's secrets (API keys): names, dates and the apps that use them, never a value. " +
+        'A worker app names the ones it needs in its openpolsia.json ({"secrets": ["NAME"]}) and reads env.NAME. uploadSecretLink adds or replaces one.',
       inputSchema: z.object({}),
       execute: async () => {
         let secrets: { name: string; setAt: string; apps: string[] }[] = [];
@@ -35,14 +35,14 @@ export function companyInfoTools(ctx: ToolContext) {
         } catch {}
         return {
           secrets: secrets.map((s) => ({ name: s.name, setAt: s.setAt, ...(s.apps.length ? { apps: s.apps } : {}) })),
-          howTo: 'In justBash: curl -H "Authorization: Bearer $NAME" https://api.example.com/... In a worker app: apps/<app>/openpolsia.json {"secrets": ["NAME"]}, then env.NAME.',
-          note: "A key added while you work is usable from your next bash command. A key that isn't here: requestSecret (a card where the founder adds it). Never ask for a key in chat, never print or store one."
+          howTo: 'In a worker app: apps/<app>/openpolsia.json {"secrets": ["NAME"]}, then env.NAME.',
+          note: "A key that isn't here: uploadSecretLink (a one-time link where the founder pastes it). Never ask for a key in the chat, never print or store one."
         };
       }
     }),
 
     listTasks: tool({
-      description: "List all tasks, optionally filtered by status",
+      description: "The company's older tasks, newest first, optionally by status: a record only, nothing runs them now. Recurring ones can become Claude scheduled tasks (the setup-routines skill).",
       inputSchema: z.object({
         status: z
           .string()
@@ -84,7 +84,7 @@ export function companyInfoTools(ctx: ToolContext) {
 
     checkDomain: tool({
       description:
-        "Check the founder's own domain (e.g. www.mybusiness.com) for an app: whether it's live, and if not, what DNS shows now and exactly what to change at their domain provider (the same diagnosis as the dashboard). Use it when the founder asks why their domain isn't working or how to connect it. Explain the result in plain words; the founder makes the DNS change, you can't.",
+        "Check the founder's own domain (e.g. www.mybusiness.com) for an app: whether it's live, and if not, what DNS shows now and exactly what to change at their domain provider. Use it when the founder asks why their domain isn't working or how to connect it. Explain the result in plain words; the founder makes the DNS change, you can't.",
       inputSchema: z.object({
         app: z.string().optional().describe('App name; leave out for the main website ("site")'),
         env: z.enum(["production", "preview"]).optional().describe("production (default) or the app's preview address")
@@ -94,7 +94,7 @@ export function companyInfoTools(ctx: ToolContext) {
 
     assignDomain: tool({
       description:
-        'Put an app (not the website) on a subdomain of the company\'s own domain, e.g. app "shop" on shop.example.com, with no step for the founder. Works only under a domain where "*" is set up (see the apps section; checkDomain says which). Without asking only for the live version of a new app the founder approved to go live; then tell the founder the address. The address is secured within minutes; then it is the app\'s only address (its openpolsia.com address redirects there). Without "*" on that domain it says so: then ask the founder to tick "*" on the domain page once.',
+        'Put an app (not the website) on a subdomain of the company\'s own domain, e.g. app "shop" on shop.example.com, with no step for the founder. Works only under a domain where "*" is set up (domainSteps says whether it is). Without asking only for the live version of a new app the founder approved to go live; then tell the founder the address. The address is secured within minutes; then it is the app\'s only address (its openpolsia.app address redirects there). Without "*" on that domain it says so: then ask the founder whether to add it (setupDomain wildcard, then the records they add at the provider).',
       inputSchema: z.object({
         app: z.string().describe('App name ("site" is the website)'),
         hostname: z.string().describe("The full address, e.g. shop.example.com"),
@@ -126,7 +126,7 @@ export function companyInfoTools(ctx: ToolContext) {
       inputSchema: z.object({
         app: z.string().default(MAIN_APP).describe('App name; "site" is the company website'),
         range: z.enum(["7d", "30d"]).default("7d"),
-        env: z.enum(["production", "preview"]).default("production").describe("Keep production: the live app, the numbers the founder sees on the dashboard. preview = its test version; only when the founder asks about the preview")
+        env: z.enum(["production", "preview"]).default("production").describe("Keep production: the live app. preview = its test version; only when the founder asks about the preview")
       }),
       execute: async ({ app, range, env }) => {
         if (!validAnalyticsApp(app)) return { error: `"${app}" isn't a valid app name. Use "site" for the website.` };
@@ -287,7 +287,7 @@ export function companyInfoTools(ctx: ToolContext) {
 export function whoamiTool(ctx: ToolContext) {
   return tool({
     description:
-      "The company this session works on: name, slug, plan, the founder's email, its addresses (website, email, dashboard), this month's app budget, its stage (live website, sign-ups, live payments) with the skill that fits it (nextSkill), and its documents (id and title, for readFile). Call it first. listCompanies and switchCompany change the company.",
+      "The company this session works on: name, slug, plan, the founder's email, its addresses (website, email), this month's app budget, its stage (live website, sign-ups, live payments) with the skill that fits it (nextSkill), and its documents (id and title, for readFile). Call it first. listCompanies and switchCompany change the company.",
     inputSchema: z.object({}),
     execute: async () => {
       const apps = ctx.apps;
@@ -313,8 +313,7 @@ export function whoamiTool(ctx: ToolContext) {
         plan: tier === "paid" ? "trial or paid" : tier === "free" ? "free" : "unknown",
         addresses: {
           website: websiteAddress(ctx.companySlug, own, sitesDomainOf(ctx)),
-          email: ctx.mailFrom || companyAddress(ctx.companySlug),
-          dashboard: `${platformOrigin(ctx)}/dashboard/${ctx.companyId}`
+          email: ctx.mailFrom || companyAddress(ctx.companySlug)
         },
         appBudget: usage ? { month: usage.month, usedUsd: Math.round(usage.cost * 100) / 100, budgetUsd: usage.cap, reached: usage.reached } : null,
         connection: { client: String(ctx.runBy || "").replace(/^mcp:/, ""), access: "full" },
@@ -329,11 +328,11 @@ export function whoamiTool(ctx: ToolContext) {
   });
 }
 
-/** deleteSecret, as the founder does on the dashboard: same names, checks
- *  and limits; a value is never in an answer. */
+/** deleteSecret: same names, checks and limits as before; a value is never
+ *  in an answer. */
 export function deleteSecretTool(ctx: ToolContext) {
   return tool({
-    description: "Delete one of the company's secrets by name, as the founder does on the dashboard. Apps that list it no longer get it.",
+    description: "Delete one of the company's secrets by name, right away. Apps that list it no longer get it.",
     inputSchema: z.object({ name: z.string().describe("The secret's name, e.g. RESEND_KEY") }),
     execute: async ({ name }) => {
       const n = String(name).trim().toUpperCase();

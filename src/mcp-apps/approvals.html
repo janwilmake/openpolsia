@@ -196,7 +196,7 @@
     card.appendChild(el("span", "hint no", c.reject.label));
     var head = el("div");
     head.appendChild(el("span", "tag", c.tag));
-    if (c.from !== "company AI") head.appendChild(el("span", "from", "from " + c.from));
+    if (c.from === "customer email" || c.from === "connected agent") head.appendChild(el("span", "from", "from " + c.from));
     card.appendChild(head);
     card.appendChild(el("h2", null, plain(c.title)));
     if (c.body) card.appendChild(el("p", "body", plain(c.body)));

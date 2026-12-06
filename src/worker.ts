@@ -3,6 +3,7 @@ import type { Env, Company } from "./types";
 import { movedPageHTML, movedNotice } from "./pages/moved";
 import { createOrGetCustomer, createPortalSession, handleWebhook } from "./stripe";
 import { appsBrandOf, brandOfHost, brandText, faviconResponse, ALL_BRANDS, DEFAULT_BRAND, type Brand } from "./brand";
+import { logoResponse } from "./logo";
 import { handleAdmin } from "./admin";
 import { sendDailyReport } from "./monitor";
 import { fromCloudflare, handleInboundMail, handleResendInbound, pruneInboundSeen } from "./inbound-mail";
@@ -230,6 +231,16 @@ export default {
 
     const hostname = url.hostname.toLowerCase().replace(/\.$/, "");
 
+    // --- A host with a trailing dot (openpolsia.com.): the same address without
+    // it, on every host, so pages, cookies and OAuth only ever see one name.
+    // 308 for anything but GET/HEAD keeps the method and body ---
+    if (url.hostname.endsWith(".") && hostname) {
+      const to = new URL(url);
+      to.hostname = hostname;
+      const keep = request.method === "GET" || request.method === "HEAD";
+      return Response.redirect(to.toString(), keep ? 301 : 308);
+    }
+
     // --- OpenPolsia's Stripe API for companies (stripe-proxy.ts): refused from the
     // internet (apps and the AI are answered in-process). "stripe" is a
     // reserved slug (slugs.ts), so no company has this host ---
@@ -289,6 +300,9 @@ export default {
     if (url.pathname === "/favicon.svg" || url.pathname === "/favicon.ico") {
       return faviconResponse();
     }
+    // The logo as PNG (stores, home screens; logo.ts)
+    const logo = logoResponse(url.pathname);
+    if (logo) return logo;
 
     // --- MCP for outside agents: the endpoint (bearer tokens, mcp.ts); a
     // browser gets the landing page (a first visit: signup-source.ts) ---

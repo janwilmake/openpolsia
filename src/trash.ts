@@ -541,8 +541,7 @@ export function trashTools(
   return {
     deleteDocuments: tool({
       description:
-        `Delete documents: by id, or every document in a folder (e.g. "apps/old-app"). They go to the trash for ${TRASH_DAYS} days together (restoreFromTrash puts them back); no approval needed. At most ${DELETE_LIMITS.documents} per run. ` +
-        "Deleting a file in bash (rm) doesn't delete its document: use this.",
+        `Delete documents: by id, or every document in a folder (e.g. "apps/old-app"). They go to the trash for ${TRASH_DAYS} days together (restoreFromTrash puts them back); no approval needed. At most ${DELETE_LIMITS.documents} per run.`,
       inputSchema: z.object({
         ids: z.array(z.string()).max(MAX_TRASH_DOCUMENTS).optional().describe("Document ids"),
         folder: z.string().optional().describe("Delete every document in this folder, e.g. apps/old-app")

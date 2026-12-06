@@ -92,7 +92,7 @@ export function mcpFileTools(ctx: ToolContext) {
   return {
     listFiles: tool({
       description:
-        "List the company's files (large and binary files such as PDF, zip, video: not documents), as the founder's Files box on the dashboard: a folder of company files, or an app's files with apps/<app>/<env>/ (env preview or production). Path, size, type, uploaded; the company's quota. fileLink downloads one.",
+        "List the company's files (large and binary files such as PDF, zip, video: not documents): a folder of company files, or an app's files with apps/<app>/<env>/ (env preview or production). Path, size, type, uploaded; the company's quota. fileLink downloads one.",
       inputSchema: z.object({
         folder: z.string().default("").describe('A folder ending in "/", "" for the top, or apps/<app>/production/ for a live app\'s files'),
         cursor: z.string().optional().describe("From an earlier answer, for the next page")

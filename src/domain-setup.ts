@@ -768,7 +768,7 @@ export async function checkDomainForAi(db: D1Database, companyId: string, app?: 
       app: appName,
       env: domainEnv,
       subdomains,
-      note: "No own domain is connected for this app. The founder can connect one in the dashboard: \"Add your own domain\" in the app's card opens the domain page; type the domain and follow the steps.",
+      note: "No own domain is connected for this app. setupDomain connects one (Company plan); the founder then adds the records it gives at their domain provider.",
     };
   }
   const alias = await getAlias(db, row.hostname);
@@ -788,7 +788,7 @@ export async function checkDomainForAi(db: D1Database, companyId: string, app?: 
     steps: s.live ? undefined : guideText(s.guide),
     releaseAt: s.releaseAt || undefined,
     subdomains,
-    note: "Explain in plain words. The founder fixes DNS at their provider; the domain page (\"Configure\" in the app's card on the dashboard) shows the same steps, a 'Connect with Cloudflare' button when the domain is at Cloudflare, and a link to send the steps to whoever manages the domain.",
+    note: "Explain in plain words. The founder fixes DNS at their provider; domainSteps gives the same steps, a Connect with Cloudflare link when the domain is at Cloudflare, and (share) a link with the steps for whoever manages the domain.",
   };
 }
 

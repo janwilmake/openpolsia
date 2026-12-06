@@ -59,6 +59,7 @@ export function movedPageHTML(i: { user: string; grants: GrantListItem[]; notice
   <meta name="robots" content="noindex, nofollow" />
   <title>OpenPolsia moved to Claude</title>
   <link rel="icon" type="image/svg+xml" href="/favicon.svg">
+  <link rel="apple-touch-icon" href="/apple-touch-icon.png">
   <style>
     :root {
       --paper: #f7f5ef; --ink: #14130f; --muted: #6b6a62; --forest: #2f5d46; --line: rgba(20, 19, 15, 0.12);
