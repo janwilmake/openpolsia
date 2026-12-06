@@ -87,13 +87,21 @@ export function parseOnboarding(raw: string | null | undefined): Onboarding | nu
 
 /** The choice waiting for the agent: stored, and the user still has no
  *  company. null otherwise (also when it can't be read). */
+/** How long a stored choice waits for its company. */
+export const ONBOARDING_TTL_MS = 7 * 24 * 3600 * 1000;
+
 export async function pendingOnboarding(db: D1Database, userId: string): Promise<Onboarding | null> {
   try {
     const row = await db
       .prepare(`SELECT onboarding FROM "user" WHERE id = ?1 AND NOT EXISTS (SELECT 1 FROM "company" WHERE user_id = ?1)`)
       .bind(userId)
       .first<{ onboarding: string | null }>();
-    return parseOnboarding(row?.onboarding);
+    const o = parseOnboarding(row?.onboarding);
+    // A choice is for the first company, made soon after connecting: an old
+    // one (say, left behind when clearing failed and every company was
+    // later deleted) never starts a company by itself
+    if (o && !(Date.now() - Date.parse(o.at) < ONBOARDING_TTL_MS)) return null;
+    return o;
   } catch {
     return null;
   }
