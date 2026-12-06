@@ -404,6 +404,14 @@ await test("the worker on Firmkit's hosts: firmkit.cloud serves the companies li
   }
   assert.equal(companyLookups(d.queries).length, before, "no company host on firmkit.cc");
   // firmkit.cc is a site of its own: its pages, in Firmkit
+  // The landing page (with its shared parts, pages/landing.ts) in Firmkit
+  r = await get(env, "https://firmkit.cc/");
+  assert.equal(r.status, 200);
+  const home = await r.text();
+  assert.match(home, /class="also"/);
+  assert.match(home, /class="cta2" href="\/agents"/);
+  assert.ok(home.includes("connectorUrl=https%3A%2F%2Ffirmkit.cc%2Fmcp"), "Add to Claude adds firmkit.cc/mcp");
+  assert.doesNotMatch(home, /Open ?Polsia|openpolsia\.com|(?<!@)openpolsia\.app/);
   r = await get(env, "https://firmkit.cc/pricing");
   assert.equal(r.status, 200);
   const pricing = await r.text();

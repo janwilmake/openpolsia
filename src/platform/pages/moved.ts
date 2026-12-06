@@ -109,7 +109,7 @@ export function movedPageHTML(i: { user: string; grants: GrantListItem[]; notice
     <p class="notice">${escapeHtml(i.notice)}</p>` : ""}
     <div class="act">
       <a class="cta" href="${escapeHtml(brandText(ADD_TO_CLAUDE_URL, brand))}" target="_blank" rel="noopener"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>Add to Claude</a>
-      <span class="hint">Then open the Code tab in the Claude app.</span>
+      <span class="hint">Then ask Claude in a chat or in the Code tab.</span>
     </div>
     <h2>Connected agents</h2>
     <ul id="agents">${agentRows(i.grants)}</ul>
