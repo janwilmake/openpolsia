@@ -731,6 +731,8 @@ export class CompanyDO extends DurableObject<Env> {
       ["task", "run_usage", "TEXT"],
       // The delete budget it shares with the run that made it (trash.ts)
       ["task", "delete_budget", "TEXT"],
+      // The address an app's email went out from (app-mail.ts)
+      ["app_email", "from_addr", "TEXT"],
       ...REPO_COLUMN_MIGRATIONS,
     ];
     for (const [table, col, def] of migrations) {

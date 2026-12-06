@@ -14,7 +14,10 @@
 // - setupDomain, removeDomain: the domain page's set-up (what the founder
 //   ticked) and its Remove buttons (an address, the bare domain, "*").
 // - setupMailDomain, mailDomainStatus, removeMailDomain: email on the
-//   company's own domain (mail-domain-routes.ts).
+//   company's own domains (mail-domain-routes.ts; several per company, one
+//   the default), each by its domain.
+// - listMailRoutes, setMailRoute, removeMailRoute: where inbound mail to
+//   each address on them goes (mail-routes.ts): inbox, forward or drop.
 // Files (listFiles, fileLink, copyFile, deleteFile) are in mcp-files.ts.
 //
 // The domain and email tools need the Company plan and an active company,
@@ -31,7 +34,10 @@ import { diagnosisText, guideText } from "../capabilities/domains/domain-guide";
 import { removeAppDomain } from "../capabilities/domains/domains";
 import { companyWildcards, removeWildcard, wildcardStatus } from "../capabilities/domains/domain-wildcard";
 import { cloudflareConnectAvailable } from "../capabilities/domains/domain-cloudflare";
-import { checkMailDomain, createMailDomain, getMailDomain, mailDomainView, removeMailDomain, setLocalPart, type MailDomainRow } from "../capabilities/email/mail-domain";
+import { checkMailDomain, createMailDomain, getMailDomain, listMailDomains, mailDomainCap, mailDomainView, removeMailDomain, setDefaultMailDomain, setLocalPart, type MailDomainRow } from "../capabilities/email/mail-domain";
+import { catchAllText, listMailRoutes, removeMailRoute, setMailRoute } from "../capabilities/email/mail-routes";
+import { ownDomainAddress } from "../capabilities/email/mail";
+import { companyAddress } from "../platform/hosts";
 import { usesCloudflare } from "../capabilities/domains/domain-cloudflare";
 import { listRepos, reposHostUrl } from "../capabilities/git/repos";
 import { mcpFileTools } from "./mcp-files";
@@ -49,6 +55,9 @@ export const MCP_DASHBOARD_TOOLS = [
   "setupMailDomain",
   "mailDomainStatus",
   "removeMailDomain",
+  "listMailRoutes",
+  "setMailRoute",
+  "removeMailRoute",
   "listFiles",
   "fileLink",
   "copyFile",
@@ -60,8 +69,19 @@ export const DASHBOARD_NOTES: Record<string, (a: any, out: any) => string | null
   setAppEnabled: (a, out) => (out?.unchanged ? null : `turned ${noteValue(a.app)} ${a.enabled ? "back on" : "off"}`),
   setupDomain: (a, out) => `set up the domain ${noteValue(out?.zone || a.domain)} for ${noteValue(a.app)}`,
   removeDomain: (a, out) => (out?.removed ? `removed ${noteValue(out.removed)} (${String(out.what || "domain").slice(0, 20)})` : null),
-  setupMailDomain: (a, out) => (out?.localPartChanged ? `changed the company's email address to ${noteValue(out.address)}` : `set up email on ${noteValue(a.domain)}`),
+  setupMailDomain: (a, out) =>
+    out?.error
+      ? null
+      : out?.localPartChanged
+        ? out.default
+          ? `changed the company's email address to ${noteValue(out.address)}`
+          : `changed the address on ${noteValue(out.domain)} to ${noteValue(out.address)}`
+        : out?.madeDefault
+          ? `made ${noteValue(out.domain)} the company's email domain (${noteValue(out.address)})`
+          : `set up email on ${noteValue(a.domain)}`,
   removeMailDomain: (_a, out) => (out?.removed ? `removed email on ${noteValue(out.removed)}` : null),
+  setMailRoute: (_a, out) => (out?.rule ? `set mail to ${noteValue(out.rule)} to ${noteValue(out.forwardTo ? `forward to ${out.forwardTo}` : out.action)}` : null),
+  removeMailRoute: (_a, out) => (out?.removed ? `removed the mail rule of ${noteValue(out.removed)}` : null),
   copyFile: (a, out) => (out?.copied ? `copied the file ${noteValue(a.from)} to ${noteValue(a.to)}` : null),
   deleteFile: (a) => `deleted the file ${noteValue(a.path)} (in the trash)`,
   // The tools the company AI had, now over MCP too
@@ -153,8 +173,8 @@ async function stepsOf(ctx: ToolContext, input: unknown, share: boolean) {
       records: s.live ? undefined : s.records.map((r) => `${s.labels.type}: ${r.type} | ${s.labels.name}: ${r.name} | ${s.labels.value}: ${r.value}${s.proxy && r.type === "CNAME" ? " | Proxy status: DNS only" : ""}`)
     });
   }
-  const m = await getMailDomain(ctx.db, ctx.companyId);
-  const mail = m && (zones.has(m.domain) || host.endsWith("." + m.domain)) ? await mailView(ctx, m) : undefined;
+  const m = (await listMailDomains(ctx.db, ctx.companyId)).find((r) => zones.has(r.domain) || host.endsWith("." + r.domain));
+  const mail = m ? await mailView(ctx, m) : undefined;
   if (!addresses.length && !wildcards.length && !mail) {
     const { results: own } = await ctx.db.prepare(`SELECT hostname FROM custom_domain WHERE company_id = ? ORDER BY created_at`).bind(ctx.companyId).all<{ hostname: string }>();
     return {
@@ -176,13 +196,25 @@ async function stepsOf(ctx: ToolContext, input: unknown, share: boolean) {
   };
 }
 
+/** The address the company sends from when it asks for none. */
+async function ownDomainAddressOf(ctx: ToolContext): Promise<string> {
+  return (await ownDomainAddress(ctx.db, ctx.companyId)) || companyAddress(ctx.companySlug);
+}
+
 async function mailView(ctx: ToolContext, row: MailDomainRow) {
   const v = await mailDomainView(row, ctx.companySlug);
   return {
     domain: v.domain,
     address: v.address,
-    status: v.status === "verified" ? "verified: sendMail sends from this address" : v.status === "pending" ? "waiting for the records" : "failed: set it up again",
+    default: v.isDefault,
+    status:
+      v.status === "verified"
+        ? `verified: the company sends from any address at ${v.domain}${v.isDefault ? `, by default from ${v.address}` : ""}`
+        : v.status === "pending"
+          ? "waiting for the records"
+          : "failed: set it up again",
     receiving: v.receiving,
+    ...(v.receiving ? { catchAll: catchAllText(row) } : {}),
     provider: v.provider.name,
     records: v.status === "verified" ? undefined : v.records.map((r) => ({ ok: r.ok, purpose: r.purpose, type: r.type, name: r.name, value: r.value, ...(r.priority !== undefined ? { priority: r.priority } : {}), ...(r.note ? { note: r.note } : {}) })),
     giveUpAt: v.giveUpAt || undefined,
@@ -291,25 +323,33 @@ export function mcpDashboardTools(ctx: ToolContext) {
 
     setupMailDomain: tool({
       description:
-        "Email on the company's own domain (Company plan, active company), as the domain page does: the company sends from and receives at <localPart>@<domain> instead of <slug>@openpolsia.app once the records are in. Answers with the records the founder adds at the provider (mailDomainStatus checks them). For the domain already set up, a new localPart only changes the address.",
+        "Email on one of the company's own domains (Company plan, active company; a few domains per company, mailDomainStatus says how many), as the domain page does: once the records are in, the company sends from any address at the domain and receives mail to every address there (listMailRoutes decides where it goes). Answers with the records the founder adds at the provider (mailDomainStatus checks them). The first domain is the default: sendMail and apps send from <localPart>@<default domain> when they ask for no other address. For a domain already set up: localPart changes its default address, makeDefault makes it the default domain.",
       inputSchema: z.object({
         domain: z.string().describe("e.g. example.com"),
-        localPart: z.string().optional().describe('The part before the @ (default "hello")')
+        localPart: z.string().optional().describe('The default part before the @ on this domain (default "hello")'),
+        makeDefault: z.boolean().optional().describe("Make this the company's default sending domain")
       }),
-      execute: async ({ domain, localPart }) => {
+      execute: async ({ domain, localPart, makeDefault }) => {
         if (!ctx.env) return noEnv;
         const p = await planOf(ctx);
         if (!p.eligible) return { error: p.refusal };
         const d = cleanDomain(domain)?.replace(/^\*\./, "").replace(/^www\./, "");
-        const mine = await getMailDomain(ctx.db, ctx.companyId);
-        if (mine && d && mine.domain === d && mine.status !== "failed") {
-          if (localPart === undefined) return { error: `Email on ${d} is already set up (mailDomainStatus shows it).` };
-          const r = await setLocalPart(ctx.db, ctx.companyId, localPart);
-          if (!r.ok) return { error: r.error };
-          const now = (await getMailDomain(ctx.db, ctx.companyId))!;
-          return { localPartChanged: true, ...(await mailView(ctx, now)) };
+        const mine = d ? await getMailDomain(ctx.db, ctx.companyId, d) : null;
+        if (mine && mine.status !== "failed") {
+          if (localPart === undefined && !makeDefault) return { error: `Email on ${mine.domain} is already set up (mailDomainStatus shows it).` };
+          if (localPart !== undefined) {
+            const r = await setLocalPart(ctx.db, ctx.companyId, localPart, mine.domain);
+            if (!r.ok) return { error: r.error };
+          }
+          if (makeDefault) {
+            const r = await setDefaultMailDomain(ctx.db, ctx.companyId, mine.domain);
+            if (!r.ok) return { error: r.error };
+          }
+          const now = (await getMailDomain(ctx.db, ctx.companyId, mine.domain))!;
+          return { ...(localPart !== undefined ? { localPartChanged: true } : {}), ...(makeDefault ? { madeDefault: true } : {}), ...(await mailView(ctx, now)) };
         }
         const r = await createMailDomain(ctx.env, ctx.companyId, { domain, localPart });
+        if (r.ok && makeDefault) await setDefaultMailDomain(ctx.db, ctx.companyId, r.row.domain);
         if (!r.ok) {
           // Another company's claim that never finished: proving the zone with Cloudflare takes it over
           if ("takeover" in r && r.takeover && d && cloudflareConnectAvailable(ctx.env) && (await usesCloudflare(d))) {
@@ -318,39 +358,94 @@ export function mcpDashboardTools(ctx: ToolContext) {
           }
           return { error: r.error };
         }
-        return mailView(ctx, r.row);
+        return mailView(ctx, (await getMailDomain(ctx.db, ctx.companyId, r.row.domain)) || r.row);
       }
     }),
 
     mailDomainStatus: tool({
-      description: "Email on the company's own domain: the address, whether it is verified, receiving, and each record (ok or not) the founder adds at the provider. Checks the records at the mail provider first (at most every 20 seconds). Includes a Connect with Cloudflare link when that adds them.",
-      inputSchema: z.object({}),
-      execute: async () => {
+      description:
+        "The company's own email domains (or one): for each the default address, whether it is the default domain, verified, receiving, and each record (ok or not) the founder adds at the provider; and the address the company sends from when it asks for none. Checks the records at the mail provider first (at most every 20 seconds per domain). Includes a Connect with Cloudflare link when that adds them.",
+      inputSchema: z.object({ domain: z.string().optional().describe("One domain, e.g. example.com; leave out for all") }),
+      execute: async ({ domain }) => {
         if (!ctx.env) return noEnv;
-        let row = await getMailDomain(ctx.db, ctx.companyId);
-        if (!row) return { set: false, address: ctx.mailFrom || undefined, note: "No email domain yet: setupMailDomain sets one up (Company plan)." };
-        // At most every 20 seconds (the mail provider's rate limit is for the whole account)
-        if (!row.last_checked_at || Date.now() - Date.parse(row.last_checked_at) > 20_000) row = (await checkMailDomain(ctx.env, row)) || row;
-        const view = await mailView(ctx, row);
+        const env = ctx.env;
+        const want = domain ? cleanDomain(domain)?.replace(/^\*\./, "").replace(/^www\./, "") : null;
+        const rows = want ? [await getMailDomain(ctx.db, ctx.companyId, want)].filter((r): r is MailDomainRow => !!r) : await listMailDomains(ctx.db, ctx.companyId);
+        if (!rows.length) {
+          return want
+            ? { error: `${want} isn't one of this company's email domains (mailDomainStatus without a domain lists them).` }
+            : { set: false, address: ctx.mailFrom || undefined, note: "No email domain yet: setupMailDomain sets one up (Company plan)." };
+        }
         const { eligible } = await planOf(ctx);
-        const cf = eligible && row.status === "pending" && !!row.resend_domain_id && cloudflareConnectAvailable(ctx.env);
-        return {
-          set: true,
-          ...view,
-          ...(cf ? { connectWithCloudflare: `${ctx.mcp?.origin || "https://openpolsia.com"}/api/domains/cloudflare/mail-start?${new URLSearchParams({ company: ctx.companyId })}` } : {})
-        };
+        const out = [];
+        for (let row of rows.slice(0, 10)) {
+          // At most every 20 seconds (the mail provider's rate limit is for the whole account)
+          if (!row.last_checked_at || Date.now() - Date.parse(row.last_checked_at) > 20_000) row = (await checkMailDomain(env, row)) || row;
+          const cf = eligible && row.status === "pending" && !!row.resend_domain_id && cloudflareConnectAvailable(env);
+          out.push({
+            ...(await mailView(ctx, row)),
+            ...(cf ? { connectWithCloudflare: `${ctx.mcp?.origin || "https://openpolsia.com"}/api/domains/cloudflare/mail-start?${new URLSearchParams({ company: ctx.companyId, domain: row.domain })}` } : {})
+          });
+        }
+        const sendsFrom = await ownDomainAddressOf(ctx);
+        // One domain: as before (its fields at the top)
+        if (out.length === 1 && (want || rows.length === 1)) return { set: true, sendsFrom, ...out[0], ...(want ? {} : { most: mailDomainCap(env) }) };
+        return { set: true, sendsFrom, domains: out, most: mailDomainCap(env) };
       }
     }),
 
     removeMailDomain: tool({
-      description: "Stop email on the company's own domain: the company sends from and receives at <slug>@openpolsia.app again. Right away; setupMailDomain sets it up again (the records are checked again).",
-      inputSchema: z.object({}),
-      execute: async () => {
+      description:
+        "Stop email on one of the company's own domains, with its routing rules. Right away; when it was the default, the oldest other domain becomes the default (with none left, the company sends from its shared address again). setupMailDomain sets it up again (the records are checked again).",
+      inputSchema: z.object({ domain: z.string().optional().describe("e.g. example.com; may be left out only when the company has one email domain") }),
+      execute: async ({ domain }) => {
         if (!ctx.env) return noEnv;
-        const row = await getMailDomain(ctx.db, ctx.companyId);
-        if (!row) return { error: "There is no email domain to remove." };
-        const r = await removeMailDomain(ctx.env, ctx.companyId);
-        return r.ok ? { removed: row.domain } : { error: r.error };
+        const rows = await listMailDomains(ctx.db, ctx.companyId);
+        if (!rows.length) return { error: "There is no email domain to remove." };
+        const want = domain ? cleanDomain(domain)?.replace(/^\*\./, "").replace(/^www\./, "") : null;
+        const row = want ? rows.find((r) => r.domain === want) : rows.length === 1 ? rows[0] : null;
+        if (!row) return { error: want ? `${want} isn't one of this company's email domains (${rows.map((r) => r.domain).join(", ")}).` : `Say which domain: ${rows.map((r) => r.domain).join(", ")}.` };
+        const r = await removeMailDomain(ctx.env, ctx.companyId, false, { domain: row.domain });
+        return r.ok ? { removed: row.domain, sendsFrom: await ownDomainAddressOf(ctx) } : { error: r.error };
+      }
+    }),
+
+    listMailRoutes: tool({
+      description:
+        "Where inbound mail to each address on the company's own email domains goes, like Cloudflare Email Routing: the rules (an exact address: inbox, forward to an outside address, or drop) and each domain's catch-all for every other address (inbox by default). Also the outside addresses mail is forwarded to, and whether each confirmed. Mail arrives only on domains that are receiving (mailDomainStatus).",
+      inputSchema: z.object({ domain: z.string().optional().describe("One domain; leave out for all") }),
+      execute: async ({ domain }) => listMailRoutes(ctx.db, ctx.companyId, domain ? cleanDomain(domain)?.replace(/^www\./, "") : null)
+    }),
+
+    setMailRoute: tool({
+      description:
+        'Set where inbound mail to one address on an own email domain goes: inbox (the company inbox), forward (to one outside address: it first gets an email with a link its owner must click to confirm; until then the mail goes to the inbox) or drop (not kept, no bounce). address "*" sets the catch-all for every address without a rule. Up to 5 outside addresses per company; forwarded mail is plain text, sent only for mail that passed the sender checks, at most 100 a day (the rest goes to the inbox). Replies from the inbox go out from the address the mail was sent to.',
+      inputSchema: z.object({
+        domain: z.string().describe("One of the company's email domains, e.g. example.com"),
+        address: z.string().describe('The address (sales@example.com or just sales), or "*" for every address without a rule'),
+        action: z.enum(["inbox", "forward", "drop"]),
+        forwardTo: z.string().optional().describe("With forward: the outside address")
+      }),
+      execute: async ({ domain, address, action, forwardTo }) => {
+        if (!ctx.env) return noEnv;
+        const p = await planOf(ctx);
+        if (!p.eligible) return { error: p.refusal };
+        const r = await setMailRoute(ctx.env, ctx.companyId, { domain, address, action, forwardTo });
+        if (!r.ok) return { error: r.error };
+        const { ok: _ok, ...rest } = r;
+        return rest;
+      }
+    }),
+
+    removeMailRoute: tool({
+      description: 'Remove the rule of one address on an own email domain: its mail follows the domain\'s catch-all again. address "*" sets the catch-all back to the inbox.',
+      inputSchema: z.object({
+        domain: z.string().describe("e.g. example.com"),
+        address: z.string().describe('sales@example.com, sales, or "*"')
+      }),
+      execute: async ({ domain, address }) => {
+        const r = await removeMailRoute(ctx.db, ctx.companyId, { domain, address });
+        return r.ok ? { removed: r.removed } : { error: r.error };
       }
     }),
 

@@ -2,7 +2,7 @@ import { escapeHtml, type Env } from "./types";
 import { subscriptionStats } from "../capabilities/payments/stripe";
 import { notEvalCompany, notEvalUser } from "./evals";
 import { sendOwnerEmail } from "./owner-alert";
-import { mailDomainCount, MAIL_DOMAIN_WARN_AT } from "../capabilities/email/mail-domain";
+import { mailDomainCount } from "../capabilities/email/mail-domain";
 import { signupSources } from "./signup-source";
 import { sourceFunnel, type FunnelCounts, type SourceFunnelReport } from "./source-funnel";
 
@@ -56,13 +56,13 @@ export async function sendDailyReport(env: Env): Promise<void> {
     env.DB.prepare(`SELECT COUNT(*) n FROM user_billing WHERE subscription_status = 'active' AND ${notEvalUser("user_id")}`).first<any>()
   ]);
   const subs = await subscriptionStats(env).catch(() => null);
-  const mail = await mailDomainCount(env.DB).catch(() => null);
+  const mail = await mailDomainCount(env).catch(() => null);
   const sources = await signupSources(env.DB, 7, now).catch(() => null);
   const funnel = await sourceFunnel(env, { now }).catch((e) => {
     console.error("source funnel failed", String(e).slice(0, 200));
     return null;
   });
-  const mailFull = !!mail && mail.atResend >= MAIL_DOMAIN_WARN_AT;
+  const mailFull = !!mail && mail.warn;
   const margin = (s: any) => s.revenue - s.cost - s.admin_cost;
   const row = (label: string, a: string, b: string) =>
     `<tr><td style="padding:4px 12px 4px 0;color:#555">${label}</td><td style="padding:4px 12px;text-align:right">${a}</td><td style="padding:4px 0 4px 12px;text-align:right">${b}</td></tr>`;
@@ -79,7 +79,7 @@ ${row("Sign-ups", String(d1.signups), String(d7.signups))}
 ${funnelEmailHTML(funnel)}
 ${sources && sources.total ? `<p style="color:#111"><strong>Sign-ups by source, 7 days:</strong> ${sources.bySource.map((x) => `${escapeHtml(x.source)} ${x.signups}`).join(", ")}.</p>` : ""}
 <p style="color:#111"><strong>Subscriptions now:</strong> ${subs ? `${subs.paying} paying (${usd(subs.mrr)} MRR), ${subs.trialing} on trial, ${subs.pastDue + subs.unpaid} payment failed. Renewing in 7 days: ${subs.renewNext7Days}; trials ending in 3 days: ${subs.trialsEndNext3Days}.` : "Stripe could not be reached."}</p>
-${mail ? `<p style="color:${mailFull ? "#b00020" : "#111"}"><strong>Email domains at Resend:</strong> ${mail.atResend} (${mail.verified} verified).${mailFull ? " Close to the plan's domain limit (Pro: 10, openpolsia.com and openpolsia.app included): upgrade Resend or add the domains add-on." : ""}</p>` : ""}
+${mail ? `<p style="color:${mailFull ? "#b00020" : "#111"}"><strong>Email domains at Resend:</strong> ${mail.used} of ${mail.limit} in use (${mail.atResend} of companies, ${mail.verified} verified; openpolsia.com and openpolsia.app included).${mailFull ? " Close to the plan's domain limit: upgrade Resend or add the domains add-on, then raise RESEND_DOMAIN_LIMIT." : ""}</p>` : ""}
 <p style="color:#555">Active subscriptions in the app (incl. trials): ${active?.n ?? 0}. Details: <a href="https://openpolsia.com/admin/metrics">openpolsia.com/admin/metrics</a></p>
 </div>`;
   const subject = `${mailFull ? "⚠️ " : ""}OpenPolsia: ${subs ? `${usd(subs.mrr)} MRR, ` : ""}${usd(d1.revenue)} revenue, ${usd(d1.cost)} cost in 24 h`;

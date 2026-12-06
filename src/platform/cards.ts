@@ -3,7 +3,7 @@
 // decision only the founder can make); the founder approves, edits or
 // rejects it on the dashboard, in chat or by email.
 
-import { sendCompanyEmail, singleAddress, addressIn, shortHash, type MailSender } from "../capabilities/email/mail";
+import { sendCompanyEmail, singleAddress, addressIn, shortHash, replyFromFor, type MailSender } from "../capabilities/email/mail";
 import { SITES_DOMAIN, SITES_DOMAINS, siteHostOf } from "./hosts";
 import { knownTimeZone, parseScheduledAt, scheduleLabel, validTimeZone } from "../capabilities/social/post-schedule";
 import { NAMED_ONLY, morePostSettings, moreShareLink, postsFromAccount } from "../capabilities/social/post-settings";
@@ -798,13 +798,17 @@ export async function decideCard(
 
   if (row.kind === "email_reply" && action === "approve") {
     if (!move("pending", "sending", null)) return raced();
-    const p = next.payload as { to: string; subject: string; body: string };
+    const p = next.payload as { to: string; subject: string; body: string; inReplyToEmailId?: unknown };
     let sent;
     try {
       // Same card and same text: Resend sends it once, even when it is approved
       // again after a restart. An edited text is a new email.
       const key = `card-${id}-${await shortHash(`${p.to}\n${p.subject}\n${p.body}`)}`;
-      sent = await sendCompanyEmail(sender, { to: p.to, subject: p.subject, body: p.body }, { idempotencyKey: key });
+      // From the address the customer wrote to, when it is on one of the
+      // company's verified own domains; else the default address
+      const original = p.inReplyToEmailId ? ([...sql.exec("SELECT to_addr FROM email WHERE id = ?", String(p.inReplyToEmailId))][0] as { to_addr?: string } | undefined) : undefined;
+      const from = replyFromFor(original?.to_addr);
+      sent = await sendCompanyEmail(sender, { to: p.to, subject: p.subject, body: p.body, ...(from ? { from } : {}) }, { idempotencyKey: key, fromFallback: true });
     } catch (e) {
       sent = { error: "Failed to send email", details: String(e).slice(0, 300) };
     }

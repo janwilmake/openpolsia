@@ -78,6 +78,7 @@ function platformDb() {
     CREATE TABLE domain_wildcard (zone TEXT, company_id TEXT, verified_at TEXT, dns_ok_at TEXT, created_at TEXT);
   `);
   db.exec(readFileSync(join(ROOT, "migrations/0026_mail_domain.sql"), "utf8"));
+  db.exec(readFileSync(join(ROOT, "migrations/0061_mail_domains.sql"), "utf8"));
   db.exec(readFileSync(join(ROOT, "migrations/0053_app_mail.sql"), "utf8"));
   db.prepare(`INSERT INTO "user" (id, email, name) VALUES ('u1', 'founder@acme.example', 'Founder')`).run();
   db.prepare(`INSERT INTO "user" (id, email, name) VALUES ('u2', 'other@beta.example', 'Other')`).run();
@@ -463,6 +464,46 @@ await test("brand: a Firmkit company's app email goes from <slug>@openpolsia.app
     await t.send(t.gateway("site", "production"), email({ to: "second@example.com" }));
     assert.equal(lastCall().body.from, '"Acme" <hello@acme.com>');
     assert.equal(lastCall().body.reply_to, "acme@openpolsia.app", "replies come back to the company inbox");
+  } finally {
+    t.c.cleanup();
+  }
+});
+
+await test("from: any address on the company's verified own domains is used as asked; anything else goes from the default (rewritten); the From is logged", async () => {
+  reset();
+  const t = await withMailApp({ live: true });
+  try {
+    const at = "2026-01-01";
+    t.db.prepare(`INSERT INTO mail_domain (company_id, domain, local_part, is_default, status, receiving, created_at, verified_at) VALUES ('c1', 'acme.com', 'hello', 1, 'verified', 1, ?, ?)`).run(at, at);
+    t.db.prepare(`INSERT INTO mail_domain (company_id, domain, local_part, is_default, status, receiving, created_at) VALUES ('c1', 'acme-pending.com', 'hello', 0, 'pending', 0, ?)`).run(at);
+    t.db.prepare(`INSERT INTO mail_domain (company_id, domain, local_part, is_default, status, receiving, created_at, verified_at) VALUES ('c2', 'beta.com', 'hello', 1, 'verified', 1, ?, ?)`).run(at, at);
+    const gw = t.gateway("site", "production");
+    const cases: [string, string, string | null][] = [
+      ["Acme Receipts <Receipts@Acme.com>", '"Acme Receipts" <receipts@acme.com>', null],
+      ["billing@acme.com", '"Acme Bookings" <billing@acme.com>', null],
+      ["Acme <hi@acme-pending.com>", '"Acme" <hello@acme.com>', "from"],
+      ["Beta <hi@beta.com>", '"Beta" <hello@acme.com>', "from"],
+      ["Acme <support@openpolsia.app>", '"Acme" <hello@acme.com>', "from"],
+      ["Acme <postmaster@acme.com>", '"Acme" <hello@acme.com>', "from"],
+      ["Acme <onboarding@resend.dev>", '"Acme" <hello@acme.com>', "from"]
+    ];
+    let i = 0;
+    for (const [from, want, rewritten] of cases) {
+      // (the per-minute cap is not what this checks)
+      t.c.sql.exec("DELETE FROM app_mail_rcpt");
+      const r = await t.send(gw, email({ from, to: `r${i++}@example.com` }));
+      assert.equal(r.status, 200, from);
+      assert.equal(lastCall().body.from, want, from);
+      assert.equal(r.headers.get("openpolsia-rewritten"), rewritten, from);
+      assert.equal(r.headers.get("openpolsia-from"), want.replace(/^.*<|>$/g, ""), from);
+    }
+    // A line break in from: refused, not cleaned
+    assert.equal((await t.send(gw, email({ from: "Acme <a@acme.com>\r\nBcc: x@evil.example" }))).status, 422);
+    // The log has the From of each email
+    const log = await t.c.apps.mail.log({ app: "site", env: "production", limit: 2 });
+    assert.match(String(log.emails), /"Welcome" \(from hello@acme\.com\)/);
+    const rows = [...t.c.sql.exec("SELECT from_addr FROM app_email WHERE status = 'sent' ORDER BY rowid LIMIT 2")] as any[];
+    assert.deepEqual(rows.map((r) => r.from_addr), ["receipts@acme.com", "billing@acme.com"]);
   } finally {
     t.c.cleanup();
   }

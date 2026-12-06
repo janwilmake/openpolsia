@@ -85,7 +85,7 @@ function receivingLine(v: MailDomainView, slug: string): string {
 
 /** The section's content, in its container (the script finds it there). */
 export function mailPanelHTML(i: MailPanelInput): string {
-  return `<div class="mail-panel" data-company="${e(i.companyId)}" data-slug="${e(i.slug)}">${panelBody(i)}</div>`;
+  return `<div class="mail-panel" data-company="${e(i.companyId)}" data-slug="${e(i.slug)}"${i.view ? ` data-domain="${e(i.view.domain)}"` : ""}>${panelBody(i)}</div>`;
 }
 
 /** The domain panel's styles (domain-panel.ts), for the mail panel. */
@@ -121,7 +121,7 @@ function panelBody(i: MailPanelInput): string {
 
   if (v.status === "verified") {
     html += `<div class="dp-head"><span class="dp-host">${e(v.address)}</span><span class="dp-pill dp-pill-live">Live</span></div>`
-      + `<div class="dp-line">The AI sends its email from this address.</div>`
+      + `<div class="dp-line">${v.isDefault ? "The AI sends its email from this address." : `The AI can send from any address at ${e(v.domain)}.`}</div>`
       + receivingLine(v, i.slug);
     if (v.receivingPlanned && !v.receiving) html += steps(v);
     return html
@@ -135,7 +135,7 @@ function panelBody(i: MailPanelInput): string {
   html += `<div class="dp-head"><span class="dp-host">${e(v.address)}</span><span class="dp-pill dp-pill-setting_up">Setting up</span></div>`
     + `<div class="dp-line">Waiting for the records. <span class="dp-muted">${v.checkedAt ? "Checked " + e(when(v.checkedAt)) + ". " : ""}</span><button type="button" class="dp-link" data-mp="check">Check now</button></div>`;
   if (cfHere) {
-    html += `<div class="dp-box"><div class="dp-actions" style="margin-top:0"><a class="dp-btn dp-btn-cf" href="/api/domains/cloudflare/mail-start?company=${encodeURIComponent(i.companyId)}">Connect with Cloudflare</a>`
+    html += `<div class="dp-box"><div class="dp-actions" style="margin-top:0"><a class="dp-btn dp-btn-cf" href="/api/domains/cloudflare/mail-start?company=${encodeURIComponent(i.companyId)}&amp;domain=${encodeURIComponent(v.domain)}">Connect with Cloudflare</a>`
       + `<span class="dp-muted">Records you already have stay as they are.</span></div></div>`
       + (steps(v) ? `<div class="dp-muted">Or add them by hand:</div>` : "");
   }
@@ -190,11 +190,12 @@ export const MAIL_PANEL_SCRIPT = `
       return send('POST', '', { domain: val('[data-mp-domain]'), localPart: val('[data-mp-local]') });
     }
     if (a === 'retry') return send('POST', '', { domain: t.getAttribute('data-mp-domain-value'), localPart: t.getAttribute('data-mp-local-value') });
-    if (a === 'check') return send('POST', '/check');
-    if (a === 'local') return send('POST', '/local-part', { localPart: val('[data-mp-local]') });
+    var dom = el.getAttribute('data-domain') || '';
+    if (a === 'check') return send('POST', '/check', { domain: dom });
+    if (a === 'local') return send('POST', '/local-part', { localPart: val('[data-mp-local]'), domain: dom });
     if (a === 'remove') {
-      if (!confirm('Stop emailing from your own domain? The AI goes back to ' + (el.getAttribute('data-slug') || '') + '@openpolsia.app. DNS records you added stay until you remove them.')) return;
-      return send('DELETE', '');
+      if (!confirm('Stop emailing from ' + dom + '? DNS records you added stay until you remove them.')) return;
+      return send('DELETE', '?domain=' + encodeURIComponent(dom));
     }
   });
 })();

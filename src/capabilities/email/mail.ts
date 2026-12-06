@@ -3,20 +3,29 @@
 // own emails. Every sent email is stored in the company's email table, with
 // the address it really went out from.
 //
-// The address (mailIdentity): <local>@<their domain> once the company's own
-// email domain is verified at Resend (mail-domain.ts), else
-// <slug>@openpolsia.app. On the own domain without receiving (it has its own
-// mail, e.g. Google Workspace) Reply-To is <slug>@openpolsia.app, so replies
-// still reach the AI; with receiving there is no Reply-To.
+// The address (mailIdentity, resolveFrom): with no `from` asked for, the
+// default: <local>@<default domain> once one of the company's own email
+// domains is verified at Resend (mail-domain.ts; the default domain, else
+// the oldest verified one), else <slug>@openpolsia.app. A `from` may be any
+// address on one of the company's verified own domains (checkLocalPart: a
+// plain ASCII subset, no reserved or platform names), or the company's own
+// <slug>@openpolsia.app; never another address on a shared domain
+// (openpolsia.app, firmkit.cloud, openpolsia.com, firmkit.cc). On an own
+// domain without receiving (it has its own mail, e.g. Google Workspace)
+// Reply-To is <slug>@openpolsia.app, so replies still reach the AI; with
+// receiving there is no Reply-To. A reply to a customer goes out from the
+// address the customer wrote to, when that is on a verified own domain
+// (replyFromFor).
 //
 // The daily limit is reserved in the company's SQLite before the send (one
 // synchronous UPDATE ... WHERE n < limit), so two sends running at the same
 // time can't both take the last place. A failed send gives its place back.
+// The limit is the company's, whatever address a mail goes out from.
 // The same table (mail_quota) holds other daily per-company counts (app
 // visits, Git commits and links).
 import { sha256Hex } from "../../platform/encode";
 
-import { companyAddress } from "../../platform/hosts";
+import { companyAddress, PLATFORM_DOMAINS, SITES_DOMAINS } from "../../platform/hosts";
 import { DEFAULT_BRAND, brandText, type Brand } from "../../platform/brand";
 
 /** Max emails a day per company (AI email and approved replies), to protect
@@ -59,25 +68,116 @@ export function mailIdentity(slug: string, row: MailDomainIdentityRow | null): {
   return { address: `${row.local_part}@${row.domain}`, replyTo: row.receiving === 1 ? null : platform };
 }
 
-/** The company's verified email domain row, or null (none, not verified,
- *  no table yet, or D1 failed: then the openpolsia.app address is used). */
-export async function verifiedMailDomain(db: D1Database | undefined, companyId: string | undefined): Promise<MailDomainIdentityRow | null> {
-  if (!db || !companyId) return null;
+/** The longest part before the @ (RFC 5321 allows 64). */
+export const LOCAL_PART_MAX = 64;
+
+/** Parts before the @ nobody sends from: the domain operator's addresses
+ *  (RFC 2142: postmaster, abuse, hostmaster) and the mail system's own
+ *  (mailer-daemon, root). Mail from them reads as a notice of the mail
+ *  system (a bounce, an abuse report), which phishing likes to imitate.
+ *  Mail TO them still arrives (the routing rules decide where it goes). */
+export const RESERVED_LOCAL_PARTS: readonly string[] = ["postmaster", "abuse", "hostmaster", "mailer-daemon", "root"];
+
+/** The part before the @ as a company may send from it, or why not:
+ *  lowercase ASCII letters, digits, dots, hyphens and underscores, starting
+ *  and ending with a letter or digit, no two dots in a row, at most
+ *  LOCAL_PART_MAX; not reserved (RESERVED_LOCAL_PARTS), and never the
+ *  platform's names (openpolsia, firmkit: mail that passes for ours).
+ *  Uppercase is taken as lowercase; anything else (a +tag, quotes, Unicode
+ *  lookalikes such as a Cyrillic a or a full-width @) is refused, never
+ *  changed into something else. */
+export function checkLocalPart(input: unknown): { localPart: string } | { error: string } {
+  const s = typeof input === "string" ? input.trim().toLowerCase() : "";
+  if (!s || s.length > LOCAL_PART_MAX || !/^[a-z0-9](?:[a-z0-9._-]*[a-z0-9])?$/.test(s) || s.includes("..")) {
+    return { error: "Use letters, numbers, dots or hyphens before the @, for example hello." };
+  }
+  if (RESERVED_LOCAL_PARTS.includes(s)) return { error: `${s}@ is reserved for the mail system: use another address, for example hello.` };
+  const flat = s.replace(/[^a-z0-9]/g, "");
+  if (flat.includes("openpolsia") || flat.includes("firmkit")) return { error: "The address can't contain OpenPolsia's or Firmkit's name: use the company's own words." };
+  return { localPart: s };
+}
+
+/** A shared domain: the apps domains (openpolsia.app, firmkit.cloud) and
+ *  the platform's own (openpolsia.com, firmkit.cc), or a host under one. */
+export function isSharedMailDomain(domain: string): boolean {
+  const d = String(domain || "").toLowerCase().replace(/\.$/, "");
+  return [...SITES_DOMAINS, ...PLATFORM_DOMAINS].some((s) => d === s || d.endsWith("." + s));
+}
+
+/** The address to send from: `from` when the company may use it, else why
+ *  not; with no `from`, the default (mailIdentity of the first row).
+ *  `rows`: the company's verified own domains, the default first
+ *  (verifiedMailDomains). custom: a `from` was asked for and is used. */
+export function resolveFrom(
+  slug: string,
+  rows: MailDomainIdentityRow[],
+  from?: string | null
+): { address: string; replyTo: string | null; custom: boolean } | { error: string } {
+  const verified = rows.filter((r) => r.status === "verified" && r.domain && r.local_part);
+  const platform = companyAddress(slug);
+  if (from === undefined || from === null || String(from).trim() === "") return { ...mailIdentity(slug, verified[0] || null), custom: false };
+  const raw = String(from).trim();
+  // Only plain ASCII (a full-width @ or a Cyrillic letter is no address of ours)
+  if (raw.length > 320 || !/^[\x20-\x7e]+$/.test(raw)) return { error: "`from` is one plain email address, like hello@example.com." };
+  const a = addressIn(raw);
+  const at = a.lastIndexOf("@");
+  if (at < 1 || a.length > 254) return { error: "`from` is one email address, like hello@example.com." };
+  const domain = a.slice(at + 1).replace(/\.$/, "");
+  if (a === platform) return { address: platform, replyTo: null, custom: true };
+  if (isSharedMailDomain(domain)) return { error: `On ${domain} the company sends only from ${platform}: other addresses need the company's own domain (setupMailDomain).` };
+  const row = verified.find((r) => r.domain === domain);
+  if (!row) {
+    const own = verified.map((r) => r.domain);
+    return { error: `${domain} isn't a verified email domain of this company${own.length ? ` (verified: ${own.join(", ")})` : ""}. mailDomainStatus shows them; setupMailDomain adds one.` };
+  }
+  const lp = checkLocalPart(a.slice(0, at));
+  if ("error" in lp) return lp;
+  return { address: `${lp.localPart}@${row.domain}`, replyTo: row.receiving === 1 ? null : platform, custom: true };
+}
+
+/** The company's verified own domains, the default first (the default
+ *  domain, then the oldest verified); [] when none, no table yet, or D1
+ *  failed (then the openpolsia.app address is used). */
+export async function verifiedMailDomains(db: D1Database | undefined, companyId: string | undefined): Promise<MailDomainIdentityRow[]> {
+  if (!db || !companyId) return [];
   try {
-    return await db
-      .prepare(`SELECT domain, local_part, status, receiving FROM mail_domain WHERE company_id = ? AND status = 'verified'`)
+    const { results } = await db
+      .prepare(
+        `SELECT domain, local_part, status, receiving FROM mail_domain WHERE company_id = ? AND status = 'verified'
+         ORDER BY is_default DESC, verified_at ASC, created_at ASC LIMIT 20`
+      )
       .bind(companyId)
-      .first<MailDomainIdentityRow>();
+      .all<MailDomainIdentityRow>();
+    return results || [];
   } catch {
-    return null;
+    return [];
   }
 }
 
-/** The company's own address on its own domain once verified, else null
- *  (for the AI's system prompt). */
+/** The company's default verified email domain row, or null (none, not
+ *  verified, no table yet, or D1 failed: then the openpolsia.app address
+ *  is used). */
+export async function verifiedMailDomain(db: D1Database | undefined, companyId: string | undefined): Promise<MailDomainIdentityRow | null> {
+  return (await verifiedMailDomains(db, companyId))[0] || null;
+}
+
+/** The company's default address on its own domain once verified, else
+ *  null (whoami). */
 export async function ownDomainAddress(db: D1Database | undefined, companyId: string | undefined): Promise<string | null> {
   const row = await verifiedMailDomain(db, companyId);
   return row ? mailIdentity("", row).address : null;
+}
+
+/** The address a reply to an inbound email goes out from: the address the
+ *  customer wrote to when that is on an own domain (resolveFrom still
+ *  checks it is verified and the company's), else undefined (the default).
+ *  Mail to <slug>@openpolsia.app is answered from the default: it mostly
+ *  got there as the Reply-To of mail from an own domain without receiving. */
+export function replyFromFor(toAddr: unknown): string | undefined {
+  const a = addressIn(String(toAddr || ""));
+  const at = a.lastIndexOf("@");
+  if (at < 1 || isSharedMailDomain(a.slice(at + 1))) return undefined;
+  return a;
 }
 
 export type SendResult =
@@ -182,13 +282,19 @@ export async function shortHash(text: string): Promise<string> {
   return (await sha256Hex(text)).slice(0, 24);
 }
 
+/** Send one email from the company. mail.from: the address to send from
+ *  (resolveFrom), refused when the company may not use it; with
+ *  opts.fromFallback (a reply) the default address instead. */
 export async function sendCompanyEmail(
   from: MailSender,
-  mail: { to: string; subject: string; body: string },
-  opts: { headers?: Record<string, string>; idempotencyKey?: string } = {}
+  mail: { to: string; subject: string; body: string; from?: string },
+  opts: { headers?: Record<string, string>; idempotencyKey?: string; fromFallback?: boolean } = {}
 ): Promise<SendResult> {
   const sql = from.sql;
-  const identity = mailIdentity(from.companySlug, await verifiedMailDomain(from.db, from.companyId));
+  const rows = await verifiedMailDomains(from.db, from.companyId);
+  let identity = resolveFrom(from.companySlug, rows, mail.from);
+  if ("error" in identity && opts.fromFallback) identity = resolveFrom(from.companySlug, rows);
+  if ("error" in identity) return { error: `Not sent: ${identity.error}` };
   const fromAddr = identity.address;
 
   const to = singleAddress(mail.to);

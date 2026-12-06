@@ -764,8 +764,8 @@ async function mailZone(token: string, domain: string): Promise<{ ok: true; id: 
  *  in use (zoneIsProof), then the records Resend asks for are made where
  *  nothing else is (planMailRecords), and Resend is asked to verify. */
 export async function applyMailRecords(env: Env, token: string, companyId: string, domain: string): Promise<{ code: MailCfCode; left: number; error?: string }> {
-  const row = await getMailDomain(env.DB, companyId);
-  if (!row || row.domain !== domain || row.status === "failed" || !row.resend_domain_id) return { code: "expired", left: 0 };
+  const row = await getMailDomain(env.DB, companyId, domain);
+  if (!row || row.status === "failed" || !row.resend_domain_id) return { code: "expired", left: 0 };
   const z = await mailZone(token, domain);
   if (!z.ok) return { code: z.code, left: 0, error: z.error };
   const zid = encodeURIComponent(z.id);
@@ -903,8 +903,8 @@ const MAIL_SKIP = new Set<CfResultCode>(["expired", "records_failed", "failed"])
 /** The email records of the company's email domain when it is this zone
  *  and still waiting for them (the zone check runs again in applyMailRecords). */
 async function mailToo(env: Env, token: string, companyId: string, zone: string): Promise<MailCfCode | undefined> {
-  const row = await getMailDomain(env.DB, companyId).catch(() => null);
-  if (!row || row.domain !== zone || row.status !== "pending" || !row.resend_domain_id) return undefined;
+  const row = await getMailDomain(env.DB, companyId, zone).catch(() => null);
+  if (!row || row.status !== "pending" || !row.resend_domain_id) return undefined;
   return (await applyMailRecords(env, token, companyId, zone)).code;
 }
 

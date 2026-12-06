@@ -1,6 +1,6 @@
 # TODO
 
-What waits on whom. Updated by Claude at the end of every work session; last update 6 Dec 2026 (late night).
+What waits on whom. Updated by Claude at the end of every work session; last update 6 Dec 2026 (late night, email domains).
 
 ## URGENT (Jan)
 
@@ -8,6 +8,9 @@ What waits on whom. Updated by Claude at the end of every work session; last upd
 
 ## Waiting for Jan
 
+- [ ] **Email from any address, several domains, inbound routing** ([#PR_NUMBER](https://github.com/janwilmake/openpolsia/pull/PR_NUMBER)): security review first (shared sending reputation), then merge, **apply `migrations/0061_mail_domains.sql` to the remote D1, then deploy right after** (the old worker keeps working on the new table in between). Up to 3 own domains per company (var `MAIL_DOMAINS_PER_COMPANY`), any address on a verified one for `sendMail`, replies and apps; per address inbox, forward (after the outside address confirms by email) or drop. Decide: refused sender names (postmaster, abuse, hostmaster, mailer-daemon, root, anything with openpolsia/firmkit; billing@ and security@ are allowed); "reject" and "off" are "drop" (Resend has accepted the mail by then, and a bounce would be backscatter); forwards are plain text, only for mail that passed SPF or DKIM and not DMARC fail, never automated mail, 100 a day per company, not billed.
+  - [ ] **Resend domain limit** (resend.com/pricing, 6 Dec): Free 3, Pro ($20/$35) 10, Scale ($90 and up) 1,000, the domains add-on +100 for $20 a month (Pro and Scale), Enterprise by contract: more than that, contact Resend (resend.com/enterprise). Our count includes openpolsia.com and openpolsia.app. Set the var `RESEND_DOMAIN_LIMIT` to the plan's number (unset: 10, Pro). You get an alert at 80% and at the limit; founders see "temporarily unavailable" at the limit. With 3 domains per company, Pro fills after 2 to 3 companies: upgrade to Scale before you announce it.
+  - [ ] **Drop `mail_domain_v1` after a week, with Jan's OK** (0061 renamed the old table instead of dropping it).
 - [ ] **Legal templates**: have someone read `skills/launch/legal.md` before wave 1 is announced.
 - [ ] **Newsletter** (live, [#190](https://github.com/janwilmake/openpolsia/pull/190)): optional Turnstile: one Cloudflare Turnstile widget with hostnames `openpolsia.app` and `firmkit.cloud`, then the var `TURNSTILE_SITE_KEY` and the secret `TURNSTILE_SECRET_KEY`. Check: is 20,000 newsletter emails a day for all companies (`NEWSLETTER_LIMITS.accountDaily`) within our Resend plan with room for sign-in and app email?
 - [ ] **AI in apps 2.0** ([#199](https://github.com/janwilmake/openpolsia/pull/199)): review and merge. Step 1 adds Workers AI models for apps (no setup): speech to text (Whisper, Nova-3), image understanding (Gemma 4, Mistral Small 3.1), gpt-oss-120b; read aloud (Aura 2 en/es) is built but off (`AI_TTS` = `1` turns it on; see "Later" below); Gemma 3 is gone (Cloudflare deprecated it 30 May). Your call: Llama 4 Scout's image input is left out because Meta's licence doesn't grant multimodal Llama to companies based in the EU (one line to add if you read it otherwise).

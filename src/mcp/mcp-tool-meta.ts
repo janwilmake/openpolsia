@@ -112,6 +112,10 @@ export const TOOL_META: Record<string, ToolMeta> = {
   setupMailDomain: write("Set Up Email Domain", true, true),
   mailDomainStatus: read("Email Domain Status", true),
   removeMailDomain: destructive("Remove Email Domain", true, true),
+  listMailRoutes: read("List Email Routing Rules"),
+  // A forward emails the outside address a confirmation link
+  setMailRoute: write("Set Email Routing Rule", true, true),
+  removeMailRoute: destructive("Remove Email Routing Rule", true),
   getAnalytics: read("Website Analytics"),
   // Only builds links: the founder posts
   shareLinks: read("Share Links"),

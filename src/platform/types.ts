@@ -36,6 +36,11 @@ export interface Env {
   /** "1" or "true": all email from apps is off (app-mail.ts); platform and
    *  the AI's mail keep going */
   APP_MAIL_OFF?: string;
+  /** Domains the Resend plan allows in all (mail-domain.ts; unset: 10, the
+   *  Pro plan's; Scale: 1000; the domains add-on: +100 each) */
+  RESEND_DOMAIN_LIMIT?: string;
+  /** Own email domains per company (mail-domain.ts; unset: 3) */
+  MAIL_DOMAINS_PER_COMPANY?: string;
   /** Cloudflare Turnstile on sign-up forms (newsletter.ts): one widget for
    *  the apps domains (openpolsia.app, firmkit.cloud). The site key is
    *  public (a var), the secret a secret; unset: off. A brand's own widget:

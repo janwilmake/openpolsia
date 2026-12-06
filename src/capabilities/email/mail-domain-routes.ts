@@ -2,9 +2,11 @@
 // Owner only (session + company ownership; they're under /api/, so they
 // also pass the worker's cross-site guard, isCrossSiteWrite):
 //   POST   /api/company/:id/mail-domain              {domain, localPart?}  set up (Company plan)
-//   POST   /api/company/:id/mail-domain/check        check at Resend now
-//   POST   /api/company/:id/mail-domain/local-part   {localPart}
-//   DELETE /api/company/:id/mail-domain              remove (back to <slug>@openpolsia.app)
+//   POST   /api/company/:id/mail-domain/check        {domain?} check at Resend now
+//   POST   /api/company/:id/mail-domain/local-part   {localPart, domain?}
+//   DELETE /api/company/:id/mail-domain?domain=      remove one (no domain: the default one)
+// (domain left out: the company's default email domain; a company may have
+// several, see mail-domain.ts)
 // Connect with Cloudflare for the records: /api/domains/cloudflare/mail-start
 // (domain-routes.ts). The section itself is on the domain page of the
 // website (pages/mail-panel.ts).
@@ -56,16 +58,19 @@ export async function handleMailDomainRoutes(request: Request, env: Env, url: UR
     return json({ error: r.error }, r.status);
   }
   if (action === "" && request.method === "DELETE") {
-    const r = await removeMailDomain(env, company.id);
+    const row = await getMailDomain(env.DB, company.id, url.searchParams.get("domain"));
+    if (!row) return json({ ok: true });
+    const r = await removeMailDomain(env, company.id, false, { domain: row.domain });
     return r.ok ? json({ ok: true }) : json({ error: r.error }, r.status);
   }
   if (action === "local-part" && request.method === "POST") {
-    const body = await request.json<{ localPart?: unknown }>().catch(() => ({}) as { localPart?: unknown });
-    const r = await setLocalPart(env.DB, company.id, body.localPart);
+    const body = await request.json<{ localPart?: unknown; domain?: unknown }>().catch(() => ({}) as { localPart?: unknown; domain?: unknown });
+    const r = await setLocalPart(env.DB, company.id, body.localPart, typeof body.domain === "string" ? body.domain : null);
     return r.ok ? json({ ok: true }) : json({ error: r.error }, r.status);
   }
   if (action === "check" && request.method === "POST") {
-    const row = await getMailDomain(env.DB, company.id);
+    const body = await request.json<{ domain?: unknown }>().catch(() => ({}) as { domain?: unknown });
+    const row = await getMailDomain(env.DB, company.id, typeof body.domain === "string" ? body.domain : null);
     if (!row) return json({ error: "Set up your email domain first." }, 404);
     // At most every 20 seconds (Resend's rate limit is for the whole account)
     if (!row.last_checked_at || Date.now() - Date.parse(row.last_checked_at) > 20_000) await checkMailDomain(env, row);

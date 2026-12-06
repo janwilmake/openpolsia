@@ -1,0 +1,347 @@
+// Inbound routing on a company's own email domains, like Cloudflare Email
+// Routing (migration 0061). Mail reaches us for every address on a verified,
+// receiving own domain (Resend's MX, inbound-mail.ts); what happens to it:
+//
+// - A rule for the exact address (mail_route; sales@ also matches
+//   sales+anything@): "inbox" (the company inbox, as before), "forward" (to
+//   one confirmed outside address) or "drop" (not kept).
+// - No rule: the domain's catch-all (mail_domain.catch_all): inbox (the
+//   default for every domain), forward or drop.
+// Resend accepts every message at its MX, so nothing can be refused while
+// the sender waits: "drop" is the only way to refuse, and it sends no
+// bounce (a bounce to a forged sender is backscatter, which hurts the
+// shared sending account). Jan asked for "reject" and "off" too: both are
+// "drop" here.
+//
+// Forwarding (forwardInbound in inbound-mail.ts sends it): only to an
+// address that confirmed it (mail_forward_dest): setMailRoute emails it a
+// link (from noreply@, the brand's), and the destination's owner opens it
+// and clicks Confirm (a GET only shows the button: link scanners don't
+// confirm). Until then, and whenever a forward can't go, the mail goes to
+// the company inbox instead, so nothing is lost. Forwarded mail goes out
+// from the address it was sent to (our DKIM), so it is guarded: only mail
+// that passed SPF or DKIM and didn't fail DMARC, never automated mail
+// (auto-replies, bounces, lists: no loops), never mail from the company's
+// own domains, plain text only (never the sender's HTML or attachments),
+// Reply-To the original sender, Auto-Submitted: auto-forwarded, at most
+// FORWARDS_PER_DAY per company. A hard bounce or a spam complaint of a
+// forward sets its destination back to unconfirmed (forwardBounced, from
+// the Resend webhook). Caps: MAIL_ROUTES_PER_DOMAIN rules per domain,
+// FORWARD_DESTS_PER_COMPANY destinations, FORWARD_CONFIRMS_PER_DAY
+// confirmation emails per company (one per address every 10 minutes) and
+// a platform-wide daily cap (caps.ts mail_forward_confirm).
+
+import { escapeHtml, type Env } from "../../platform/types";
+import { b64url, sha256Hex } from "../../platform/encode";
+import { reserveDailyCap, reserveDailyLimit } from "../../platform/caps";
+import { companyBrand } from "../../platform/brand";
+import { isSharedMailDomain, sendPlatformEmail, singleAddress } from "./mail";
+import { getMailDomain, listMailDomains, pruneForwardDests, type MailDomainRow } from "./mail-domain";
+
+export const ROUTE_ACTIONS = ["inbox", "forward", "drop"] as const;
+export type RouteAction = (typeof ROUTE_ACTIONS)[number];
+
+/** Rules per domain */
+export const MAIL_ROUTES_PER_DOMAIN = 50;
+/** Outside addresses (confirmed or not) per company */
+export const FORWARD_DESTS_PER_COMPANY = 5;
+/** Confirmation emails per company and UTC day */
+export const FORWARD_CONFIRMS_PER_DAY = 5;
+/** One confirmation email per address this often */
+export const FORWARD_CONFIRM_EVERY_MS = 10 * 60_000;
+/** A confirmation link works this long */
+export const FORWARD_CONFIRM_TTL_MS = 7 * 86400_000;
+/** Forwarded emails per company and UTC day (the rest goes to the inbox) */
+export const FORWARDS_PER_DAY = 100;
+export const FORWARD_CONFIRM_PATH = "/mail-forward/confirm";
+/** The tag of a forwarded email at Resend (op_kind), for the webhook */
+export const FORWARD_KIND = "forward";
+
+export interface MailRouteRow {
+  domain: string;
+  local_part: string;
+  company_id: string;
+  action: RouteAction;
+  forward_to: string | null;
+  created_at: string;
+}
+
+export interface ForwardDestRow {
+  company_id: string;
+  address: string;
+  status: "pending" | "verified";
+  token_hash: string | null;
+  created_at: string;
+  sent_at: string | null;
+  verified_at: string | null;
+}
+
+type Fail = { ok: false; error: string; status: number };
+
+/** The part before the @ of a rule: as checkLocalPart's characters (a-z,
+ *  0-9, . _ -), but the reserved ones are fine here (postmaster@ may be
+ *  forwarded); no +tag (sales@ matches sales+x@ by itself). */
+export function cleanRouteLocal(input: string): { localPart: string } | { error: string } {
+  const s = input.trim().toLowerCase();
+  if (!s || s.length > 64 || !/^[a-z0-9](?:[a-z0-9._-]*[a-z0-9])?$/.test(s) || s.includes("..")) {
+    return { error: "Use letters, numbers, dots or hyphens before the @ (no +tag), or \"*\" for every other address." };
+  }
+  return { localPart: s };
+}
+
+/** "sales", "sales@example.com" or "*" on `domain`: the rule's part before
+ *  the @ ("*": the catch-all), or why not. */
+export function routeKey(address: unknown, domain: string): { localPart: string } | { error: string } {
+  const a = typeof address === "string" ? address.trim().toLowerCase() : "";
+  if (a === "*" || a === `*@${domain}`) return { localPart: "*" };
+  const at = a.lastIndexOf("@");
+  if (at >= 0 && a.slice(at + 1) !== domain) return { error: `${a} isn't an address on ${domain}.` };
+  return cleanRouteLocal(at >= 0 ? a.slice(0, at) : a);
+}
+
+/** What happens to mail for `address` (on one of the company's own
+ *  domains): its rule (the exact part before the @, else without its
+ *  +tag), else the domain's catch-all. forward: the destination and
+ *  whether it confirmed. null: not one of the company's domains. */
+export async function routeFor(
+  db: D1Database,
+  companyId: string,
+  address: string
+): Promise<{ action: RouteAction; forwardTo: string | null; confirmed: boolean; rule: string } | null> {
+  const a = String(address || "").trim().toLowerCase();
+  const at = a.lastIndexOf("@");
+  if (at < 1) return null;
+  const domain = a.slice(at + 1);
+  const local = a.slice(0, at);
+  const row = await getMailDomain(db, companyId, domain);
+  if (!row) return null;
+  const plain = local.includes("+") ? local.slice(0, local.indexOf("+")) : local;
+  const { results } = await db
+    .prepare(`SELECT local_part, action, forward_to FROM mail_route WHERE company_id = ? AND domain = ? AND local_part IN (?, ?)`)
+    .bind(companyId, domain, local, plain)
+    .all<{ local_part: string; action: string; forward_to: string | null }>();
+  const rule = results.find((r) => r.local_part === local) || results.find((r) => r.local_part === plain);
+  const action = (rule ? rule.action : row.catch_all) as RouteAction;
+  const forwardTo = rule ? rule.forward_to : row.catch_all_forward;
+  const known = (ROUTE_ACTIONS as readonly string[]).includes(action) ? action : "inbox";
+  let confirmed = false;
+  if (known === "forward" && forwardTo) {
+    const d = await db.prepare(`SELECT status FROM mail_forward_dest WHERE company_id = ? AND address = ?`).bind(companyId, forwardTo).first<{ status: string }>();
+    confirmed = d?.status === "verified";
+  }
+  return { action: known, forwardTo: known === "forward" ? forwardTo : null, confirmed, rule: rule ? `${rule.local_part}@${domain}` : `*@${domain}` };
+}
+
+/** The rules of the company's domains (or one), for listMailRoutes. */
+export async function listMailRoutes(db: D1Database, companyId: string, domain?: string | null) {
+  const rows = (await listMailDomains(db, companyId)).filter((r) => r.status !== "failed" && (!domain || r.domain === String(domain).toLowerCase()));
+  const { results: routes } = await db
+    .prepare(`SELECT * FROM mail_route WHERE company_id = ? ORDER BY domain, local_part LIMIT 1000`)
+    .bind(companyId)
+    .all<MailRouteRow>();
+  const dests = await forwardDests(db, companyId);
+  const destStatus = (a: string | null) => (a ? (dests.find((d) => d.address === a)?.status === "verified" ? "confirmed" : "waiting for its confirmation (mail goes to the inbox until then)") : undefined);
+  return {
+    domains: rows.map((r) => ({
+      domain: r.domain,
+      receiving: r.status === "verified" && r.receiving === 1,
+      catchAll: { action: r.catch_all, ...(r.catch_all_forward ? { forwardTo: r.catch_all_forward, forward: destStatus(r.catch_all_forward) } : {}) },
+      rules: routes
+        .filter((x) => x.domain === r.domain)
+        .map((x) => ({ address: `${x.local_part}@${x.domain}`, action: x.action, ...(x.forward_to ? { forwardTo: x.forward_to, forward: destStatus(x.forward_to) } : {}) }))
+    })),
+    forwardAddresses: dests.map((d) => ({ address: d.address, confirmed: d.status === "verified" }))
+  };
+}
+
+export async function forwardDests(db: D1Database, companyId: string): Promise<ForwardDestRow[]> {
+  const { results } = await db.prepare(`SELECT * FROM mail_forward_dest WHERE company_id = ? ORDER BY created_at`).bind(companyId).all<ForwardDestRow>();
+  return results || [];
+}
+
+type RouteEnv = Pick<Env, "DB" | "RESEND_API_KEY"> & { BETTER_AUTH_URL?: string };
+
+/** Set the rule of one address on one of the company's domains ("*": the
+ *  catch-all). forward: to an outside address, which gets a confirmation
+ *  email when it hasn't confirmed yet (until then mail goes to the inbox). */
+export async function setMailRoute(
+  env: RouteEnv,
+  companyId: string,
+  input: { domain: unknown; address: unknown; action: unknown; forwardTo?: unknown }
+): Promise<({ ok: true; rule: string; action: RouteAction; forwardTo?: string; confirmation?: string }) | Fail> {
+  const domain = typeof input.domain === "string" ? input.domain.trim().toLowerCase().replace(/^www\./, "") : "";
+  const row = domain ? await getMailDomain(env.DB, companyId, domain) : null;
+  if (!row || row.status === "failed") return { ok: false, error: `${domain || "That"} isn't one of this company's email domains (mailDomainStatus lists them).`, status: 404 };
+  const key = routeKey(input.address, row.domain);
+  if ("error" in key) return { ok: false, error: key.error, status: 400 };
+  const action = String(input.action || "").toLowerCase();
+  if (!(ROUTE_ACTIONS as readonly string[]).includes(action)) return { ok: false, error: "action is inbox, forward or drop.", status: 400 };
+  let forwardTo: string | null = null;
+  if (action === "forward") {
+    // Only once the domain is proven (verified): a confirmation email names it
+    if (row.status !== "verified") return { ok: false, error: `${row.domain} isn't verified yet: forwards can be set once it is (mailDomainStatus).`, status: 409 };
+    forwardTo = singleAddress(typeof input.forwardTo === "string" ? input.forwardTo : "");
+    if (!forwardTo || forwardTo.length > 254 || !/^[\x21-\x7e]+$/.test(forwardTo)) return { ok: false, error: "forward needs forwardTo: one outside email address.", status: 400 };
+    const fd = forwardTo.slice(forwardTo.lastIndexOf("@") + 1);
+    if (isSharedMailDomain(fd)) return { ok: false, error: "Forward to an outside address, not to one on a shared domain.", status: 400 };
+    // Never back to one of the company's own domains (a loop)
+    if ((await listMailDomains(env.DB, companyId)).some((r) => r.domain === fd)) return { ok: false, error: `${fd} is one of this company's own email domains: give it its own rule instead of a forward.`, status: 400 };
+  }
+  const rule = key.localPart === "*" ? `*@${row.domain}` : `${key.localPart}@${row.domain}`;
+
+  // The destination first (its caps), then the rule
+  let confirmation: string | undefined;
+  if (forwardTo) {
+    const dest = await env.DB.prepare(`SELECT * FROM mail_forward_dest WHERE company_id = ? AND address = ?`).bind(companyId, forwardTo).first<ForwardDestRow>();
+    if (!dest) {
+      const n = await env.DB.prepare(`SELECT COUNT(*) AS n FROM mail_forward_dest WHERE company_id = ?`).bind(companyId).first<{ n: number }>();
+      if ((n?.n ?? 0) >= FORWARD_DESTS_PER_COMPANY) {
+        return { ok: false, error: `This company forwards to ${FORWARD_DESTS_PER_COMPANY} outside addresses already, the most it can. Remove a forward first.`, status: 409 };
+      }
+      await env.DB.prepare(`INSERT INTO mail_forward_dest (company_id, address, status, created_at) VALUES (?, ?, 'pending', ?) ON CONFLICT DO NOTHING`)
+        .bind(companyId, forwardTo, new Date().toISOString())
+        .run();
+    }
+    if (dest?.status !== "verified") confirmation = await sendForwardConfirm(env, companyId, forwardTo, row.domain);
+  }
+  if (key.localPart === "*") {
+    await env.DB.prepare(`UPDATE mail_domain SET catch_all = ?, catch_all_forward = ? WHERE company_id = ? AND domain = ?`).bind(action, forwardTo, companyId, row.domain).run();
+  } else {
+    // Rules an earlier owner of the domain left (removing a domain deletes
+    // them; this is the safety net): never kept, never updated
+    await env.DB.prepare(`DELETE FROM mail_route WHERE domain = ? AND company_id != ?`).bind(row.domain, companyId).run();
+    const exists = await env.DB.prepare(`SELECT 1 AS ok FROM mail_route WHERE domain = ? AND local_part = ?`).bind(row.domain, key.localPart).first();
+    if (!exists) {
+      const n = await env.DB.prepare(`SELECT COUNT(*) AS n FROM mail_route WHERE domain = ?`).bind(row.domain).first<{ n: number }>();
+      if ((n?.n ?? 0) >= MAIL_ROUTES_PER_DOMAIN) return { ok: false, error: `${row.domain} has ${MAIL_ROUTES_PER_DOMAIN} rules, the most it can. Remove one first, or use the catch-all ("*").`, status: 409 };
+    }
+    await env.DB.prepare(
+      `INSERT INTO mail_route (domain, local_part, company_id, action, forward_to, created_at) VALUES (?, ?, ?, ?, ?, ?)
+       ON CONFLICT(domain, local_part) DO UPDATE SET action = excluded.action, forward_to = excluded.forward_to WHERE mail_route.company_id = excluded.company_id`
+    )
+      .bind(row.domain, key.localPart, companyId, action, forwardTo, new Date().toISOString())
+      .run();
+  }
+  await pruneForwardDests(env.DB, companyId).catch(() => null);
+  return { ok: true, rule, action: action as RouteAction, ...(forwardTo ? { forwardTo } : {}), ...(confirmation ? { confirmation } : {}) };
+}
+
+/** Remove the rule of one address (its mail follows the catch-all again);
+ *  "*" sets the catch-all back to the inbox. */
+export async function removeMailRoute(db: D1Database, companyId: string, input: { domain: unknown; address: unknown }): Promise<{ ok: true; removed: string } | Fail> {
+  const domain = typeof input.domain === "string" ? input.domain.trim().toLowerCase().replace(/^www\./, "") : "";
+  const row = domain ? await getMailDomain(db, companyId, domain) : null;
+  if (!row) return { ok: false, error: `${domain || "That"} isn't one of this company's email domains.`, status: 404 };
+  const key = routeKey(input.address, row.domain);
+  if ("error" in key) return { ok: false, error: key.error, status: 400 };
+  if (key.localPart === "*") {
+    await db.prepare(`UPDATE mail_domain SET catch_all = 'inbox', catch_all_forward = NULL WHERE company_id = ? AND domain = ?`).bind(companyId, row.domain).run();
+  } else {
+    const r = await db.prepare(`DELETE FROM mail_route WHERE company_id = ? AND domain = ? AND local_part = ?`).bind(companyId, row.domain, key.localPart).run();
+    if (!r.meta.changes) return { ok: false, error: `${key.localPart}@${row.domain} has no rule (its mail follows the catch-all).`, status: 404 };
+  }
+  await pruneForwardDests(db, companyId).catch(() => null);
+  return { ok: true, removed: key.localPart === "*" ? `*@${row.domain}` : `${key.localPart}@${row.domain}` };
+}
+
+// --- Confirming a destination ---
+
+/** Email the destination a confirmation link (caps permitting); what the
+ *  agent tells the founder. */
+async function sendForwardConfirm(env: RouteEnv, companyId: string, address: string, domain: string): Promise<string> {
+  const waiting = `Mail for it goes to the company inbox until ${address} confirms.`;
+  const dest = await env.DB.prepare(`SELECT sent_at FROM mail_forward_dest WHERE company_id = ? AND address = ?`).bind(companyId, address).first<{ sent_at: string | null }>();
+  if (dest?.sent_at && Date.now() - Date.parse(dest.sent_at) < FORWARD_CONFIRM_EVERY_MS) {
+    return `A confirmation email went to ${address} at ${dest.sent_at}: its owner clicks Confirm in it. ${waiting}`;
+  }
+  if (!(await reserveDailyLimit(env.DB, `mail_forward_confirm:${companyId}`, FORWARD_CONFIRMS_PER_DAY)) || !(await reserveDailyCap(env.DB, "mail_forward_confirm"))) {
+    return `No confirmation email could go out today (the daily limit): set the rule again tomorrow to send one. ${waiting}`;
+  }
+  const token = b64url(crypto.getRandomValues(new Uint8Array(32)));
+  const hash = await sha256Hex(token);
+  const now = new Date().toISOString();
+  await env.DB.prepare(`UPDATE mail_forward_dest SET token_hash = ?, sent_at = ? WHERE company_id = ? AND address = ? AND status = 'pending'`).bind(hash, now, companyId, address).run();
+  const company = await env.DB.prepare(`SELECT name FROM "company" WHERE id = ?`).bind(companyId).first<{ name: string }>().catch(() => null);
+  const base = (env.BETTER_AUTH_URL || "https://openpolsia.com").replace(/\/$/, "");
+  const link = `${base}${FORWARD_CONFIRM_PATH}?t=${token}`;
+  const name = company?.name || "A company";
+  const sent = await sendPlatformEmail(
+    env.RESEND_API_KEY,
+    {
+      brand: await companyBrand(env.DB, companyId),
+      to: address,
+      subject: `Confirm forwarding of email for ${domain}`,
+      text: [
+        "Hi,",
+        "",
+        `${name} wants to forward email sent to addresses at ${domain} to you (${address}).`,
+        "",
+        `To accept, open this link and click Confirm (it works for 7 days): ${link}`,
+        "",
+        "If you don't know why you got this, ignore it: nothing is forwarded to you without your click.",
+        "",
+        "OpenPolsia"
+      ].join("\n")
+    },
+    `mail-forward-confirm-${companyId}-${hash.slice(0, 16)}`
+  );
+  return sent ? `A confirmation email went to ${address}: its owner clicks Confirm in it. ${waiting}` : `The confirmation email to ${address} couldn't be sent: set the rule again in a while. ${waiting}`;
+}
+
+function confirmPage(status: number, title: string, body: string): Response {
+  const html = `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex"><title>${escapeHtml(title)}</title>
+<style>body{font:16px/1.5 system-ui,sans-serif;max-width:32rem;margin:4rem auto;padding:0 1rem;color:#111}button{font:inherit;padding:.5rem 1rem;cursor:pointer}</style></head>
+<body><h1 style="font-size:1.3rem">${escapeHtml(title)}</h1>${body}</body></html>`;
+  return new Response(html, {
+    status,
+    headers: {
+      "content-type": "text/html; charset=utf-8",
+      "cache-control": "no-store",
+      "referrer-policy": "no-referrer",
+      "x-frame-options": "DENY",
+      "content-security-policy": "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'"
+    }
+  });
+}
+
+/** GET (a page with a Confirm button) and POST (the button) on
+ *  FORWARD_CONFIRM_PATH?t=<token>: no session, the token is the proof that
+ *  the destination got our email. */
+export async function handleForwardConfirm(request: Request, env: Pick<Env, "DB">): Promise<Response> {
+  const url = new URL(request.url);
+  const token = url.searchParams.get("t") || "";
+  const invalid = () => confirmPage(400, "Link not valid", "<p>This link isn't valid any more. Ask the sender to set up the forward again for a new one.</p>");
+  if (!/^[A-Za-z0-9_-]{20,100}$/.test(token)) return invalid();
+  const hash = await sha256Hex(token);
+  const dest = await env.DB.prepare(`SELECT * FROM mail_forward_dest WHERE token_hash = ?`).bind(hash).first<ForwardDestRow>();
+  if (!dest || dest.status !== "pending" || !dest.sent_at || Date.now() - Date.parse(dest.sent_at) > FORWARD_CONFIRM_TTL_MS) return invalid();
+  const company = await env.DB.prepare(`SELECT name FROM "company" WHERE id = ?`).bind(dest.company_id).first<{ name: string }>().catch(() => null);
+  const who = escapeHtml(company?.name || "this company");
+  if (request.method === "POST") {
+    const done = await env.DB.prepare(
+      `UPDATE mail_forward_dest SET status = 'verified', verified_at = ?, token_hash = NULL WHERE company_id = ? AND address = ? AND token_hash = ? AND status = 'pending' RETURNING address`
+    )
+      .bind(new Date().toISOString(), dest.company_id, dest.address, hash)
+      .first();
+    if (!done) return invalid();
+    return confirmPage(200, "Confirmed", `<p>Email ${who} forwards now reaches ${escapeHtml(dest.address)}.</p>`);
+  }
+  return confirmPage(
+    200,
+    "Confirm forwarding",
+    `<p>${who} wants to forward email to ${escapeHtml(dest.address)}.</p><form method="post"><button type="submit">Confirm</button></form>`
+  );
+}
+
+/** A forward bounced hard or was marked as spam: its destination has to
+ *  confirm again (mail goes to the inbox meanwhile). */
+export async function forwardBounced(db: D1Database, companyId: string, address: string): Promise<void> {
+  const a = singleAddress(address);
+  if (!a || !/^[A-Za-z0-9-]{1,64}$/.test(companyId)) return;
+  await db.prepare(`UPDATE mail_forward_dest SET status = 'pending', token_hash = NULL, verified_at = NULL WHERE company_id = ? AND address = ?`).bind(companyId, a).run();
+}
+
+/** The routing of a row as the domain page and mailDomainStatus show it. */
+export function catchAllText(row: Pick<MailDomainRow, "catch_all" | "catch_all_forward">): string {
+  return row.catch_all === "forward" && row.catch_all_forward ? `forward to ${row.catch_all_forward}` : row.catch_all || "inbox";
+}
