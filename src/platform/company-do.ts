@@ -1038,6 +1038,13 @@ export class CompanyDO extends DurableObject<Env> {
       // Its addresses move from the trials' firmkit.dev to its brand's apps
       // domain now (apps.ts sitesDomain), not when the cache would expire
       await this.apps.ownDomains(true).catch((e) => console.error("owner: apps' addresses not reread", String(e).slice(0, 120)));
+      // New preview tokens: the agent that made the trial knew the old
+      // preview addresses, and mustn't see the founder's later previews
+      try {
+        if (this.hasApps()) this.apps.rotatePreviewTokens();
+      } catch (e) {
+        console.error("owner: preview tokens not rotated", String(e).slice(0, 120));
+      }
       return Response.json({ ok: true });
     }
     // GET /trial-summary: what an agent trial made, for its claim page
@@ -1257,21 +1264,22 @@ export class CompanyDO extends DurableObject<Env> {
     );
   }
 
-  /** The owner has an active trial or paid subscription. */
-  /** An agent trial nobody claimed yet (agent_trial, mcp-trial.ts): its
-   *  apps never go live (apps.ts liveLocked). A D1 without the table: no
-   *  trials; any other failure throws (liveLocked refuses then). */
+  /** An agent trial nobody claimed yet and that hasn't ended (agent_trial,
+   *  mcp-trial.ts): its apps never go live (apps.ts liveLocked), also once
+   *  it expired and waits for deletion. A D1 without the table: no trials;
+   *  any other failure throws (liveLocked refuses then). */
   private async isUnclaimedAgentTrial(): Promise<boolean> {
     const companyId = (await this.ctx.storage.get("companyId")) as string;
     if (!companyId) return false;
     try {
-      return !!(await this.env.DB.prepare(`SELECT 1 AS t FROM agent_trial WHERE company_id = ? AND claimed_at IS NULL`).bind(companyId).first());
+      return !!(await this.env.DB.prepare(`SELECT 1 AS t FROM agent_trial WHERE company_id = ? AND claimed_at IS NULL AND ended_at IS NULL`).bind(companyId).first());
     } catch (e) {
       if (/no such table/i.test(String(e))) return false;
       throw e;
     }
   }
 
+  /** The owner has an active trial or paid subscription. */
   private async isTrialOrPaid(): Promise<boolean> {
     const companyId = (await this.ctx.storage.get("companyId")) as string;
     if (!companyId) return false;

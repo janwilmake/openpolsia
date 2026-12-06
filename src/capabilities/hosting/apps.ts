@@ -400,11 +400,17 @@ function newPreviewToken(): string {
 
 /** The company is an agent trial nobody claimed yet (agent_trial,
  *  migrations/0061; a D1 without the table: false). */
-async function unclaimedTrial(db: D1Database, companyId: string): Promise<boolean> {
+async function unclaimedTrial(db: D1Database, companyId: string, now = Date.now()): Promise<"open" | "expired" | "none"> {
   try {
-    return !!(await db.prepare(`SELECT 1 AS t FROM agent_trial WHERE company_id = ? AND claimed_at IS NULL AND ended_at IS NULL`).bind(companyId).first());
+    const row = await db
+      .prepare(`SELECT expires_at FROM agent_trial WHERE company_id = ? AND claimed_at IS NULL AND ended_at IS NULL`)
+      .bind(companyId)
+      .first<{ expires_at: string }>();
+    if (!row) return "none";
+    // Past its end but not deleted yet (the hourly expiry): nothing served
+    return Date.parse(row.expires_at) > now ? "open" : "expired";
   } catch {
-    return false;
+    return "none";
   }
 }
 
@@ -415,11 +421,13 @@ async function unclaimedTrial(db: D1Database, companyId: string): Promise<boolea
  *    (its live hosts, own domains, any host on openpolsia.app or
  *    firmkit.cloud, and all of it while trials are off): 404, as if there
  *    were no app;
+ *  - an unclaimed trial past its end, not deleted yet: "no" everywhere;
  *  - any other company (claimed trials too): "no" on firmkit.dev (a claimed
  *    trial's old preview hosts are gone), "ok" everywhere else. */
 export async function trialHostState(env: Pick<Env, "DB" | "AGENT_TRIAL">, companyId: string, appEnv: AppEnv, onTrialDomain = false): Promise<"ok" | "guard" | "no"> {
-  if (!(await unclaimedTrial(env.DB, companyId))) return onTrialDomain ? "no" : "ok";
-  return onTrialDomain && appEnv === "preview" && env.AGENT_TRIAL === "1" ? "guard" : "no";
+  const trial = await unclaimedTrial(env.DB, companyId);
+  if (trial === "none") return onTrialDomain ? "no" : "ok";
+  return trial === "open" && onTrialDomain && appEnv === "preview" && env.AGENT_TRIAL === "1" ? "guard" : "no";
 }
 
 /** Worker side: an <app>--<slug> host to a target, or a redirect (the main
@@ -1972,6 +1980,18 @@ export class CompanyApps {
    *  nobody claimed yet (mcp-trial.ts) has previews only, whoever asks.
    *  Checked before every promote (deploy's goLive, promoteApp,
    *  rollbackApp). A check that fails (D1 down) refuses too, for a moment. */
+  /** A new preview token for every app that has one (an agent trial is
+   *  claimed, mcp-trial.ts): the agent that made the trial knew the old
+   *  preview addresses; the founder's later previews get new ones it
+   *  doesn't know. The records are built again, so the edge stops taking
+   *  the old tokens at its next check. The number of apps changed. */
+  rotatePreviewTokens(): number {
+    const rows = [...this.sql.exec("SELECT name FROM app WHERE preview_token IS NOT NULL")] as { name: string }[];
+    for (const r of rows) this.sql.exec("UPDATE app SET preview_token = ? WHERE name = ?", newPreviewToken(), r.name);
+    if (rows.length) this.changed();
+    return rows.length;
+  }
+
   async liveLocked(): Promise<string | null> {
     if (!this.o.agentTrial) return null;
     try {

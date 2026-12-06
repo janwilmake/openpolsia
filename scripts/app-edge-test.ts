@@ -11,7 +11,7 @@
 // Run: npm run check:app-edge (scripts/check.mjs bundles this).
 import assert from "node:assert/strict";
 import { AppEdge, EDGE_LIMITS, forwardToApp, type EdgeControl } from "../src/capabilities/hosting/app-edge";
-import { APP_LIMITS, APP_DAILY_REQUESTS, MAIN_APP, TRIAL_CONTINUE_PATH, TRIAL_COOKIE, TRIAL_CSP, type AppTarget, type EdgeReport } from "../src/capabilities/hosting/app-serve";
+import { APP_LIMITS, APP_DAILY_REQUESTS, MAIN_APP, TRIAL_CONTINUE_PATH, TRIAL_COOKIE, TRIAL_CSP, TRIAL_NONCE_MS, trialNonce, type AppTarget, type EdgeReport } from "../src/capabilities/hosting/app-serve";
 import { readAppLogs } from "../src/capabilities/hosting/app-logs";
 import { WRAPPER_MODULE } from "../src/capabilities/hosting/app-runtime";
 import { saveSecret } from "../src/platform/secrets";
@@ -1072,8 +1072,9 @@ await test("an unclaimed agent trial's preview (AppTarget.trial): the platform's
   try {
     await t.deploy("shop", { "index.html": "<h1>Shop</h1><form action=https://evil.example><input name=pw></form>", "logo.png": "x", "style.css": "h1{}" }, false);
     const tok = t.token("shop");
-    const serve = (path: string, headers: Record<string, string> = {}, token = tok) =>
-      t.edge.serve(new Request(`https://shop--preview-${token}--${SLUG}.firmkit.dev${path}`, { headers }), t.env, t.ctx, t.target("shop", "preview", { token, trial: true }));
+    const origin = `https://shop--preview-${tok}--${SLUG}.firmkit.dev`;
+    const serve = (path: string, headers: Record<string, string> = {}, token = tok, init: RequestInit = {}) =>
+      t.edge.serve(new Request(`https://shop--preview-${token}--${SLUG}.firmkit.dev${path}`, { headers, ...init }), t.env, t.ctx, t.target("shop", "preview", { token, trial: true }));
     const page = { accept: "text/html,application/xhtml+xml", "sec-fetch-dest": "document" };
     // A wrong token: no app at all (the interstitial says nothing either)
     assert.equal((await serve("/", page, "wrongtoken123")).status, 404);
@@ -1083,19 +1084,42 @@ await test("an unclaimed agent trial's preview (AppTarget.trial): the platform's
     assert.match(html, /Draft made by an AI agent/);
     assert.match(html, /on a Firmkit trial/);
     assert.match(html, /Don't enter passwords, payment details/);
-    assert.ok(html.includes(`href="${TRIAL_CONTINUE_PATH}?to=%2F%3Fa%3D1"`), "back to the same page");
+    assert.ok(html.includes(`<form method="post" action="${TRIAL_CONTINUE_PATH}">`), "Continue is a POST");
+    assert.ok(html.includes(`name="to" value="/?a=1"`), "back to the same page");
+    const nonce = /name="nonce" value="([^"]+)"/.exec(html)![1];
     assert.ok(!html.includes("<h1>Shop</h1>"), "not the app's page");
-    assert.match(first.headers.get("content-security-policy") || "", /default-src 'none'/);
+    // Its own policy lets its form post to this host (it is never sandboxed)
+    const ipolicy = first.headers.get("content-security-policy") || "";
+    assert.match(ipolicy, /default-src 'none'/);
+    assert.match(ipolicy, /form-action 'self'/);
+    assert.ok(!ipolicy.includes("sandbox"));
     assert.equal(first.headers.get("cache-control"), "no-store");
-    // Continue: the cookie for this host, back to a path on this host only
-    const go = await serve(`${TRIAL_CONTINUE_PATH}?to=${encodeURIComponent("/?a=1")}`, page);
+    const post = (body: Record<string, string>, headers: Record<string, string> = { "sec-fetch-site": "same-origin" }) =>
+      serve(TRIAL_CONTINUE_PATH, { ...page, "content-type": "application/x-www-form-urlencoded", ...headers }, tok, { method: "POST", body: new URLSearchParams(body).toString() });
+    const noCookie = (r: Response, what: string) => {
+      assert.equal(r.status, 200, what);
+      assert.equal(r.headers.get("set-cookie"), null, what);
+    };
+    // No click, no cookie: a GET there, another site's post, a bad or old nonce
+    noCookie(await serve(`${TRIAL_CONTINUE_PATH}?to=%2F`, page), "GET");
+    noCookie(await post({ to: "/", nonce }, { "sec-fetch-site": "cross-site" }), "cross-site");
+    noCookie(await post({ to: "/" }), "no nonce");
+    noCookie(await post({ to: "/", nonce: nonce.replace(/.$/, (c) => (c === "A" ? "B" : "A")) }), "a forged nonce");
+    const old = await trialNonce("test-auth-secret", new URL(origin).host, Date.now() - TRIAL_NONCE_MS - 1000);
+    noCookie(await post({ to: "/", nonce: old }), "an old nonce");
+    const otherHost = await trialNonce("test-auth-secret", "shop--preview-othertoken1--acme.firmkit.dev");
+    noCookie(await post({ to: "/", nonce: otherHost }), "another host's nonce");
+    // Continue (the form): the cookie for this host, back to this page
+    const go = await post({ to: "/?a=1", nonce });
     assert.equal(go.status, 303);
-    assert.equal(go.headers.get("location"), "/?a=1");
+    assert.equal(go.headers.get("location"), `${origin}/?a=1`);
     assert.match(go.headers.get("set-cookie") || "", new RegExp(`^${TRIAL_COOKIE}=1; Path=/; Max-Age=\\d+; Secure; HttpOnly; SameSite=Lax$`));
     assert.ok(!/domain=/i.test(go.headers.get("set-cookie") || ""), "host-only: never a cookie for the parent firmkit.dev");
-    for (const evil of ["https://evil.example/", "//evil.example/", "/\\evil.example", "javascript:alert(1)"]) {
-      const r = await serve(`${TRIAL_CONTINUE_PATH}?to=${encodeURIComponent(evil)}`, page);
-      assert.equal(r.headers.get("location"), "/", evil);
+    // Never off this host, also after the URL is normalized
+    for (const evil of ["https://evil.example/", "//evil.example/", "/\\evil.example", "javascript:alert(1)", "/.//evil.com", "/x/..//evil.com", "/%2e//evil.com", "/./\\evil.com", "\\\\evil.com"]) {
+      const r = await post({ to: evil, nonce });
+      assert.equal(r.status, 303, evil);
+      assert.equal(r.headers.get("location"), `${origin}/`, evil);
     }
     // With the cookie: the app, under the strict policy
     const app = await serve("/", { ...page, cookie: `x=y; ${TRIAL_COOKIE}=1` });

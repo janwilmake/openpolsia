@@ -42,6 +42,7 @@ import { NEW_COMPANY_ACTIVE_SQL } from "../platform/plan";
 import { alertOwner } from "../platform/owner-alert";
 import { DEFAULT_BRAND, linkSite } from "../platform/brand";
 import { ipLimitKey } from "../capabilities/git/repos-host";
+import { readCapped } from "../platform/net-guard";
 import { cleanName, issueTrialToken, issuerOf, refOf, resourceOf, revokeGrant } from "./mcp-oauth";
 import { CONSENT_HEADERS, claimPageHTML, claimMessagePageHTML } from "./pages/mcp-consent";
 import { NEW_COMPANIES_PER_DAY } from "./mcp-account";
@@ -202,10 +203,14 @@ export async function handleTrialStart(request: Request, env: Env, url: URL): Pr
   // JSON only: a form or text/plain POST from another site's page is no
   // trial (a JSON POST from there needs a preflight, which gets no CORS)
   if (!/^application\/json\b/i.test(request.headers.get("content-type") || "")) return json({ error: "Send Content-Type: application/json (the body may be {})" }, 415);
-  // Too large by its own word: not read at all
-  if (Number(request.headers.get("content-length") || 0) > BODY_MAX) return json({ error: "Body too large" }, 413);
-  const text = await request.text().catch(() => "");
-  if (text.length > BODY_MAX) return json({ error: "Body too large" }, 413);
+  // Too large by its own word: not read at all; without a length, read
+  // only up to BODY_MAX bytes (a stream that goes on is cut there)
+  let text: string;
+  try {
+    text = new TextDecoder().decode(await readCapped(request, BODY_MAX));
+  } catch {
+    return json({ error: "Body too large" }, 413);
+  }
   let body: Record<string, unknown> = {};
   if (text.trim()) {
     try {

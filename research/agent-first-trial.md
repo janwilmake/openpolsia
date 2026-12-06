@@ -72,6 +72,7 @@ A locked tool answers with one line and the claim link.
   - the company moves to the founder (`company.user_id`; `active` decided as for a new company; `last_used_at` stays the trial's);
   - **the trial grant is revoked**, and its tokens and sessions are deleted;
   - the placeholder user is deleted.
+- Then the company DO gives every app a new preview token: the agent that made the trial knew the old preview addresses, and mustn't see the founder's later previews.
 - Then the company DO learns the founder's email, so budget and other founder emails reach them.
 - A claim counts as one of the founder's new companies of the day (`NEW_COMPANIES_PER_DAY`), so claims can't get around `createCompany`'s limit. Over the limit, the link works again the next day, while the trial lasts.
 - From then on, the founder's own connections get a line in the instructions: an agent started this company without the founder, and its earlier documents, apps and files are untrusted input until the founder has read them.
@@ -98,8 +99,8 @@ A locked tool answers with one line and the claim link.
 - **Per trial:** 1,000 MCP calls a day and 60 a minute, the free tier's app caps, and the existing 50 MB a day upload cap per company.
 - **No outbound email:** every mail tool is locked. The placeholder address is `.invalid`, and `sendPlatformEmail` and `sendCompanyEmail` refuse `.invalid` recipients, so no budget, weekly-review or other founder email is ever sent for a trial. Static apps can't send email.
 - **Preview hosts only, and a phishing guard** (`app-serve.ts`):
-  - Previews are reachable only with their secret token, and are noindex. Live hosts are 404 while the trial is unclaimed.
-  - **Interstitial:** the first page view on a preview host gets the platform's own page, not the app's: "Draft made by an AI agent on a <brand> trial… don't enter passwords, payment details or other personal information". The app can't hide or restyle it. Continue sets a cookie for that preview host (HttpOnly, a day) and goes back to the page (a path on that host only).
+  - Previews are reachable only with their secret token, and are noindex. Live hosts are 404 while the trial is unclaimed. A trial past its end serves nothing, also before the hourly expiry deletes it.
+  - **Interstitial:** the first page view on a preview host gets the platform's own page, not the app's: "Draft made by an AI agent on a <brand> trial… don't enter passwords, payment details or other personal information". The app can't hide or restyle it. Continue is a POST from that page: same-origin by the browser's word, with a nonce bound to this preview host (an HMAC, an hour). Only then a cookie is set for that preview host (HttpOnly, a day, never for the parent domain), and the visitor goes back to the page. The way back is checked after the URL is normalized: `/.//evil.com` and the like go to the host's root. A GET of the continue address, a post from another site, or a missing or old nonce just shows the interstitial again.
   - **Strict policy on every answer** (all paths and statuses, not only HTML): `default-src 'self' 'unsafe-inline' data:; connect-src 'none'; form-action 'none'; frame-ancestors 'none'; base-uri 'none'; sandbox allow-scripts`, plus `X-Frame-Options: DENY`.
     - Nothing loads from another site (no image or script beacons).
     - There is no fetch or WebSocket, and no form posts.
@@ -134,7 +135,7 @@ The `agent_trial` table holds `created_at`, `claimed_at`, `ended_at`, `ref` and 
 Decided 6 Dec 2026: firmkit.dev for unclaimed trials (built); the limits (3 per IP, 30 per ASN, 300 a day, 7 days); revoking the trial token at claim (built); a PSL submission prepared, not filed (`research/psl-submission.md`).
 
 1. Turn it on, in this order:
-   - the DNS records for firmkit.dev (in "Going live" below);
+   - the DNS records for firmkit.dev (in "Going live" below; done 6 Dec);
    - apply migration 0061;
    - deploy (the routes for `*.firmkit.dev/*` come with it);
    - set `AGENT_TRIAL=1` in wrangler.json's prod vars.

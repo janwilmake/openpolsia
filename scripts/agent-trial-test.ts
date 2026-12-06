@@ -38,6 +38,7 @@ import { DAILY_CAPS } from "../src/platform/caps";
 import { notEvalUser } from "../src/platform/evals";
 import { sendPlatformEmail, undeliverable } from "../src/capabilities/email/mail";
 import { outboundBlockReason, parseAppHost, parseTrialAppHost, resolveAppHost, trialHostState } from "../src/capabilities/hosting/apps";
+import { TRIAL_CONTINUE_PATH, trialBackTo, trialInterstitial, trialNonce } from "../src/capabilities/hosting/app-serve";
 import { isOpenPolsiaHost } from "../src/platform/hosts";
 import { BRANDS } from "../src/platform/brand";
 import { fakeCompany } from "./app-fakes";
@@ -300,6 +301,19 @@ await test("POST /trial: a body too large by its content-length isn't read; a mi
   ip = "198.51.100.201";
   const big = await call(ORIGIN + "/trial", { method: "POST", headers: { ...JSON_HEADERS, "content-length": "999999" }, body: "{}" });
   assert.equal(big.status, 413);
+  // No content-length (a stream): read up to the cap, then cut off
+  let pulled = 0;
+  const stream = new ReadableStream<Uint8Array>({
+    pull(c) {
+      pulled++;
+      if (pulled > 1000) return c.close();
+      c.enqueue(new TextEncoder().encode(" ".repeat(1000)));
+    }
+  });
+  ip = "198.51.100.203";
+  const streamed = await call(ORIGIN + "/trial", { method: "POST", headers: JSON_HEADERS, body: stream, duplex: "half" } as RequestInit);
+  assert.equal(streamed.status, 413);
+  assert.ok(pulled < 20, `stopped reading after the cap (${pulled} chunks)`);
   const users = q(`SELECT COUNT(*) AS n FROM "user"`)[0].n;
   const companies = q(`SELECT COUNT(*) AS n FROM "company"`)[0].n;
   main.exec(`ALTER TABLE agent_trial RENAME TO agent_trial_away`);
@@ -685,6 +699,73 @@ await test("hosts: an unclaimed trial's previews only on firmkit.dev (guarded), 
   } finally {
     env.AGENT_TRIAL = "1";
   }
+});
+
+await test("expired but not deleted yet: an unclaimed trial past its end serves nothing (also on firmkit.dev), and still can't go live", async () => {
+  await startTrial();
+  const row = q(`SELECT t.*, c.slug FROM agent_trial t JOIN "company" c ON c.id = t.company_id ORDER BY t.created_at DESC LIMIT 1`)[0];
+  const host = `shop--preview-tok12345--${row.slug}.firmkit.dev`;
+  assert.equal(((await resolveAppHost(new Request(`https://${host}/`), env, parseTrialAppHost(host)!)) as any).trial, true, "open: guarded");
+  main.prepare(`UPDATE agent_trial SET expires_at = ? WHERE id = ?`).run(new Date(Date.now() - 1000).toISOString(), row.id);
+  const after = await resolveAppHost(new Request(`https://${host}/`), env, parseTrialAppHost(host)!);
+  assert.ok(after instanceof Response && after.status === 404, "expired: 404");
+  for (const d of ["openpolsia.app", "firmkit.cloud"]) {
+    const h = `shop--preview-tok12345--${row.slug}.${d}`;
+    const r = await resolveAppHost(new Request(`https://${h}/`), env, parseAppHost(h)!);
+    assert.ok(r instanceof Response && r.status === 404, `${d}: still 404 (not served as a normal company)`);
+  }
+  assert.equal(await trialHostState(env, row.company_id, "preview", true), "no");
+  assert.equal(await trialHostState(env, row.company_id, "production"), "no");
+});
+
+await test("the interstitial (agent-trial side): Continue only by the page's own POST with this host's nonce; the way back is checked after normalizing", async () => {
+  const host = "shop--preview-tok12345--co-abcdef12.firmkit.dev";
+  const url = new URL(`https://${host}/`);
+  for (const evil of ["/.//evil.com", "/x/..//evil.com", "/%2e//evil.com", "//evil.com", "/\\evil.com", "https://evil.com/", "evil.com", "/.trial-continue"]) {
+    assert.equal(trialBackTo(evil, url), `https://${host}/`, evil);
+  }
+  assert.equal(trialBackTo("/a/b?c=1", url), `https://${host}/a/b?c=1`);
+  // A GET of the continue address sets nothing
+  const get = await trialInterstitial(new Request(`https://${host}${TRIAL_CONTINUE_PATH}?to=/`), "Firmkit", SECRET);
+  assert.equal(get!.headers.get("set-cookie"), null);
+  const post = (body: Record<string, string>, headers: Record<string, string> = { "sec-fetch-site": "same-origin" }) =>
+    trialInterstitial(new Request(`https://${host}${TRIAL_CONTINUE_PATH}`, { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded", ...headers }, body: new URLSearchParams(body).toString() }), "Firmkit", SECRET);
+  const nonce = await trialNonce(SECRET, host);
+  assert.equal((await post({ to: "/", nonce }, { "sec-fetch-site": "cross-site" }))!.headers.get("set-cookie"), null, "cross-site");
+  assert.equal((await post({ to: "/", nonce: await trialNonce("another-secret", host) }))!.headers.get("set-cookie"), null, "another secret");
+  const ok = (await post({ to: "/x/..//evil.com", nonce }))!;
+  assert.equal(ok.status, 303);
+  assert.equal(ok.headers.get("location"), `https://${host}/`);
+  assert.match(ok.headers.get("set-cookie") || "", /^op_trial_seen=1; Path=\/;/);
+});
+
+await test("claim: every app's preview token is new (the agent's old preview addresses stop)", async () => {
+  const co = fakeCompany({ paid: false, agentTrial: async () => true });
+  try {
+    co.write("apps/site/index.html", "<h1>Hi</h1>");
+    co.write("apps/shop/index.html", "<h1>Shop</h1>");
+    await co.apps.deploy({ name: "site" }, "co-12345678");
+    await co.apps.deploy({ name: "shop" }, "co-12345678");
+    const tokens = () => Object.fromEntries((co.sql.exec("SELECT name, preview_token FROM app ORDER BY name") as any[]).map((r) => [r.name, r.preview_token]));
+    const before = tokens();
+    assert.ok(before.site && before.shop);
+    assert.equal(co.apps.rotatePreviewTokens(), 2);
+    const after = tokens();
+    for (const n of ["site", "shop"]) {
+      assert.ok(after[n] && after[n] !== before[n], n);
+      assert.match(after[n], /^[a-z0-9]{12}$/);
+    }
+    // The old token is no preview any more; the new one is
+    const visit = (token: string) => co.apps.serveForCompany({ app: "shop", env: "preview", token, via: "app-host" }, new Request(`https://shop--preview-${token}--co-12345678.firmkit.dev/`));
+    assert.equal((await visit(before.shop)).status, 404, "the agent's old address");
+    const fresh = await visit(after.shop);
+    assert.equal(fresh.status, 200);
+    assert.match(await fresh.text(), /<h1>Shop<\/h1>/);
+  } finally {
+    co.cleanup();
+  }
+  // The claim asks the company DO to do it (/owner, company-do.ts)
+  assert.ok(doFetches.some((f) => f.path === "/owner"), "the claim tells the DO");
 });
 
 await test("addresses: an unclaimed trial's apps are shown on firmkit.dev (any brand or connection), on its brand's apps domain once claimed", async () => {

@@ -498,7 +498,7 @@ export class AppEdge {
     // An unclaimed agent trial's preview (its token checked): the
     // platform's interstitial before the first page view on this host
     if (target.trial) {
-      const stop = trialInterstitial(request, onTrialSitesDomain(url.hostname) ? BRANDS.firmkit.name : (appsBrandOf(url.hostname) || DEFAULT_BRAND).name);
+      const stop = await trialInterstitial(request, onTrialSitesDomain(url.hostname) ? BRANDS.firmkit.name : (appsBrandOf(url.hostname) || DEFAULT_BRAND).name, env.BETTER_AUTH_SECRET || "");
       if (stop) return stop;
     }
     // The secret preview link of an app with an active preview domain: one

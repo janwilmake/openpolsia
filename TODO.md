@@ -17,7 +17,7 @@ What waits on whom. Updated by Claude at the end of every work session; last upd
 
   To go live:
   - [ ] Review, merge.
-  - [ ] **DNS for firmkit.dev:** two proxied AAAA `100::` records, `*` and `@` (the exact `cf --profile jan dns records create` lines are in the plan, "Going live").
+  - [x] **DNS for firmkit.dev:** two proxied AAAA `100::` records, `*` and `@` (done 6 Dec; the zone is in the worker's account).
   - [ ] Apply `migrations/0061_agent_trial.sql`, deploy (the `*.firmkit.dev/*` routes come with it), check that `https://x.firmkit.dev/` answers 404.
   - [ ] Set `AGENT_TRIAL` to `1`.
 
