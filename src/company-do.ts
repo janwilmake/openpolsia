@@ -788,22 +788,6 @@ export class CompanyDO extends DurableObject<Env> {
       return Response.json({ ok: true, tasks_created: 0 });
     }
 
-    // GET /stats — counts only (no content), for the owner's activity report
-    if (url.pathname === "/stats" && request.method === "GET") {
-      const weeks = [...sql.exec(
-        `SELECT strftime('%Y-%W', created_at) AS wk,
-                SUM(CASE WHEN type = 'tool_call' AND task_id IS NOT NULL THEN 1 ELSE 0 END) AS task_tool_calls,
-                SUM(CASE WHEN type = 'tool_call' AND task_id IS NULL THEN 1 ELSE 0 END) AS chat_tool_calls,
-                COUNT(DISTINCT CASE WHEN task_id IS NOT NULL THEN task_id || substr(created_at, 1, 13) END) AS task_runs,
-                -- one per turn (a reply is stored as one row per text part)
-                COUNT(DISTINCT CASE WHEN type = 'message' AND role = 'assistant' AND task_id IS NULL THEN COALESCE(run_id, id) END) AS chat_replies,
-                SUM(CASE WHEN type = 'message' AND role = 'user' THEN 1 ELSE 0 END) AS user_messages
-           FROM chat_message GROUP BY wk`
-      )];
-      const taskStatus = [...sql.exec("SELECT status, COUNT(*) AS n FROM task GROUP BY status")];
-      return Response.json({ weeks, taskStatus });
-    }
-
     // --- The apps' monthly budget (usage.ts): what they cost this month.
     // The budget is set server-side only (appSetBudget, the admin API) ---
     if (url.pathname === "/usage" && request.method === "GET") {

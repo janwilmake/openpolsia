@@ -15,7 +15,7 @@ import {
 import { adminEmails, escapeHtml, noStoreJson as json, type Env } from "./types";
 import { b64url, fromB64url, sha256Hex } from "./encode";
 import { googleSignInRedirect, type Auth } from "./auth";
-import { adminMetricsResponse, taskOutcomes } from "./pages/admin-metrics";
+import { adminMetricsResponse } from "./pages/admin-metrics";
 import { reconcileUsage, reconcileReport } from "./usage-reconcile";
 import { sendDailyReport } from "./monitor";
 import { subscriptionStats } from "./stripe";
@@ -374,28 +374,6 @@ export async function handleAdmin(request: Request, env: Env, auth: Auth, url: U
     await audit(env, actor, request);
     await sendDailyReport(env);
     return json({ sent: true });
-  }
-  if ((path === "/admin/ai-activity" || path === "/admin/api/ai-activity") && method === "GET") {
-    await audit(env, actor, request);
-    const offset = Number(url.searchParams.get("offset") || 0);
-    const limit = Math.min(Number(url.searchParams.get("limit") || 100), 200);
-    const companies = await env.DB.prepare(`SELECT id FROM company ORDER BY created_at LIMIT ? OFFSET ?`).bind(limit, offset).all<{ id: string }>();
-    const results = await Promise.all(
-      (companies.results ?? []).map(async (c) => {
-        try {
-          const res = await env.COMPANY_DO.get(env.COMPANY_DO.idFromName(c.id)).fetch(new Request("https://do/stats"));
-          return res.ok ? await res.json() : null;
-        } catch {
-          return null;
-        }
-      })
-    );
-    return json({ offset, count: companies.results?.length ?? 0, results });
-  }
-
-  if (path === "/admin/api/task-outcomes" && method === "GET") {
-    await audit(env, actor, request);
-    return json(await taskOutcomes(env.DB));
   }
 
   // Company list

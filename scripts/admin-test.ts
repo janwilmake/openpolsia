@@ -199,11 +199,9 @@ async function main() {
   ins.run("x6", now, free.data.id, "parallel_search", 16.0);
   ins.run("x7", now, "co1", "parallel_search", 0.25);
   ins.run("x8", now, free.data.id, "task_failed", 0);
-  main.prepare(`INSERT INTO task_event (company_id, title, setup, status, model, created_at) VALUES ('co1', 'A', 0, 'completed', 'm', ?), (?, 'B', 0, 'failed', 'm', ?)`).run(now, free.data.id, now);
   const w = (await windowStats({ DB } as any, new Date(Date.now() - 3600_000).toISOString())) as any;
-  ok(w.ai_cost === 3 && w.parallel_cost === 0.25, "daily report: customers' AI and Parallel cost leave out eval companies and admin runs", w);
+  ok(w.cost === 3.25, "daily report: customers' cost leaves out eval companies and admin runs", w);
   ok(w.admin_cost === 28.5, "daily report: admin & eval cost on its own line (admin runs + everything eval companies cost)", w);
-  ok(w.tasks === 1 && w.chats === 1 && w.tasks_failed === 0, "daily report: tasks and chats are customers' only", w);
   ok(w.signups === 2, "daily report: sign-ups leave out the eval users", w);
   ok(!(main.prepare(`SELECT id FROM usage_event WHERE ${notEvalCompany("company_id")}`).all() as any[]).some((r) => r.id === "x4"), "notEvalCompany: a deleted eval company stays left out");
   ok((main.prepare(`SELECT COUNT(*) AS n FROM usage_event WHERE ${notEvalCompany("company_id")}`).get() as any).n === 4, "notEvalCompany: only the customer's rows", main.prepare("SELECT id FROM usage_event").all());

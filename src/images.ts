@@ -113,7 +113,6 @@ export async function generateImage(
     db: D1Database;
     companyId: string;
     companySlug: string;
-    supportRun?: unknown;
     ownDomains?: OwnDomains;
     /** Keep the image it replaces (MCP: keepEditVersion); an error stops the replace */
     keepVersion?: (existing: { id: string; title: string; content: string; created_at: string }) => Promise<{ error: string } | { trashId: string }>;
@@ -161,7 +160,7 @@ export async function generateImage(
   let existing: any;
   let keptId: string | undefined;
   try {
-    await recordImageUsage(ctx.db, ctx.companyId, IMAGE_MODEL, { admin: !!ctx.supportRun });
+    await recordImageUsage(ctx.db, ctx.companyId, IMAGE_MODEL);
     existing = [...sql.exec("SELECT id, title, content, created_at FROM document WHERE title = ? LIMIT 1", title)][0];
     if (existing && ctx.keepVersion) {
       // An outside agent (MCP): the earlier image goes to the trash first,

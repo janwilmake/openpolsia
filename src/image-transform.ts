@@ -161,7 +161,7 @@ export interface TransformCaller {
   companyId: string;
   tier: "free" | "paid";
   /** Where the call came from, for usage: bash or app */
-  source: "bash" | "app";
+  source: "app";
 }
 
 /** Answer one images API request for a company (already authenticated). */
