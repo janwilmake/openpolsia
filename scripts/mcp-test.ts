@@ -1903,6 +1903,78 @@ await test("?path= with .., a leading /, a backslash or NUL is refused; two PUTs
   assert.equal(docs.length, 1, "only one upload saved");
 });
 
+await test("a refused upload doesn't use the link: one file without ?path=, a bad ?path=, a daily cap; the retry works, then the link is used", async () => {
+  const docCount = () => ([...companies.c1.sql.exec("SELECT COUNT(*) AS n FROM document")] as any[])[0].n;
+  const before = docCount();
+  // One file, not a .tar.gz, without ?path=: refused, the answer says how
+  const link = await uploadLink(build.access_token, { folder: "clips" });
+  const noPath = await put(link, enc("not an archive, just one file"));
+  const out = (await noPath.json()) as any;
+  assert.equal(noPath.status, 400);
+  assert.match(out.error, /\?path=<path in the folder/);
+  assert.match(out.link, /wasn't used/);
+  // A bad ?path=: refused too, the link still as it was
+  const dots = await put(link + "?path=../x.md", enc("x"));
+  assert.equal(dots.status, 400);
+  assert.match(((await dots.json()) as any).link, /wasn't used/);
+  assert.equal(docCount(), before, "nothing saved");
+  // The retry with ?path= works, and uses the link
+  const ok = await put(link + "?path=clip.txt", enc("one file"));
+  assert.equal(ok.status, 200, await ok.clone().text());
+  assert.equal(c1Doc("clips/clip.txt").content, "one file");
+  const again = await put(link + "?path=other.txt", enc("again"));
+  assert.equal(again.status, 410);
+  assert.match(((await again.json()) as any).error, /used already/);
+  assert.equal(c1Doc("clips/other.txt"), undefined);
+
+  // Refused after the link was taken (the company's bytes for today): given back
+  const day = new Date().toISOString().slice(0, 10);
+  main.prepare(`INSERT OR REPLACE INTO daily_cap (day, kind, n) VALUES (?, 'mcp_upload:c1', ?)`).run(day, MCP_UPLOAD_BYTES_PER_DAY - 2);
+  const capLink = await uploadLink(build.access_token, { folder: "clips" });
+  const capped = await put(capLink + "?path=capped.txt", enc("more than two bytes"));
+  assert.equal(capped.status, 429);
+  assert.match(((await capped.json()) as any).link, /wasn't used/);
+  main.prepare(`DELETE FROM daily_cap WHERE kind = 'mcp_upload:c1'`).run();
+  const retried = await put(capLink + "?path=capped.txt", enc("more than two bytes"));
+  assert.equal(retried.status, 200);
+  assert.equal((await put(capLink + "?path=capped2.txt", enc("x"))).status, 410);
+
+  // A refused and a good request at once: the good one is saved, the link used once
+  const race = await uploadLink(build.access_token, { folder: "clips" });
+  const [bad, good] = await Promise.all([put(race, enc("no archive")), put(race + "?path=race.txt", enc("R"))]);
+  assert.deepEqual([bad.status, good.status], [400, 200]);
+  assert.equal((await put(race + "?path=race2.txt", enc("R2"))).status, 410);
+  // Two good requests at once: still one
+  const twice = await uploadLink(build.access_token, { folder: "clips" });
+  const tw = await Promise.all([put(twice, tgz(tarEntry("t1.txt", "1"))), put(twice, tgz(tarEntry("t2.txt", "2")))]);
+  assert.deepEqual(tw.map((r) => r.status).sort(), [200, 410]);
+  assert.equal([c1Doc("clips/t1.txt"), c1Doc("clips/t2.txt")].filter(Boolean).length, 1);
+});
+
+await test("uploadLink with path: a URL for one file (curl -T without ?path=), the exact command in the answer", async () => {
+  const r = toolJson(await callTool(build.access_token, "uploadLink", { folder: "apps/site/", path: "media/video.mp4" }));
+  assert.match(r.url, new RegExp(`^${ORIGIN}/mcp/upload/opup_[A-Za-z0-9_-]{43}\\?path=media/video\\.mp4$`));
+  assert.equal(r.command, `curl -sS -T <your file> '${r.url}'`);
+  assert.equal(r.path, "media/video.mp4");
+  const res = await put(r.url, enc("plain text stands in for the video"));
+  assert.equal(res.status, 200, await res.clone().text());
+  assert.equal(c1Doc("apps/site/media/video.mp4").content, "plain text stands in for the video");
+  // A folder link: the tar command, and one with ?path= for a single file
+  const f = toolJson(await callTool(build.access_token, "uploadLink", { folder: "notes" }));
+  assert.equal(f.command, `tar czf - -C <your folder> . | curl -sS -T - '${f.url}'`);
+  assert.match(f.oneFile, new RegExp(`^curl -sS -T <your file> '${f.url.replace(/[.?]/g, "\\$&")}\\?path=<path in the folder`));
+  // replace takes a folder; a path outside the folder is refused
+  const both = await callTool(build.access_token, "uploadLink", { folder: "notes", replace: true, path: "a.md" });
+  assert.equal(both.result.isError, true);
+  assert.match(both.result.content[0].text, /replace takes a whole folder/);
+  const out = await callTool(build.access_token, "uploadLink", { folder: "notes", path: "../a.md" });
+  assert.equal(out.result.isError, true);
+  assert.match(out.result.content[0].text, /\.\./);
+  const desc = ((await (await rpc(build.access_token, { jsonrpc: "2.0", id: 1, method: "tools/list" })).json()) as any).result.tools.find((t: any) => t.name === "uploadLink");
+  assert.match(desc.description, /One file: pass path/);
+  assert.ok(desc.inputSchema.properties.path, "path in the schema");
+});
+
 await test("routing: by size before decoding; tar meta headers count toward the unpacked size", async () => {
   const kb = Math.round(MAX_SAVED_DOC_BYTES / 1024);
   // Not UTF-8 and over the limit: a file for its size (never decoded)
