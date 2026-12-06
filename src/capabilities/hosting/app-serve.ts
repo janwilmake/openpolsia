@@ -20,6 +20,7 @@ import { sha256Hex, timingSafeEqual } from "../../platform/encode";
 import { isImageTitle, imageBytes, imageBytesResponse } from "../files/images";
 import { LOG_HEADER, EXC_HEADER, DB_BYTES_HEADER, USAGE_HEADER, SIGNUP_HEADER, OP_HEADER, isPrivateFile } from "./app-runtime";
 import { parseLogHeader, decodeHeaderText, requestLogText, type AppLogLine } from "./app-logs";
+import { seoFile, robotsResponse, sitemapResponse, type SeoContext } from "./app-seo";
 
 export type AppEnv = "preview" | "production";
 export type Tier = "free" | "paid";
@@ -67,6 +68,12 @@ export interface AppTarget {
    *  domain: visitors are sent there (app-address.ts; a preview only with
    *  its token) */
   ownHost?: string;
+  /** A live app's address for search engines (an origin): its own domain,
+   *  else its host on the company's brand's apps domain. Answers on another
+   *  address say so (Link rel="canonical", app-seo.ts) */
+  canonical?: string;
+  /** Not to be indexed: a preview, or an inactive company's app (app-seo.ts) */
+  noindex?: true;
 }
 
 // ---------- Runtime types not yet in @cloudflare/workers-types ----------
@@ -278,6 +285,8 @@ export interface RecordVersion {
   files: string[];
   /** .js files with import/export: never served as files */
   serverModules: string[];
+  /** The "sitemap" paths of its openpolsia.json (app-seo.ts) */
+  sitemap?: string[];
   /** The sandbox id (Worker Loader) of a worker on a paid plan, not turned
    *  off: company, app, environment, content hash, plan, runtime, and the
    *  dates of its secrets and payment key. Anything that changes the
@@ -438,8 +447,14 @@ export async function recordStamp(content: unknown): Promise<string> {
   return (await sha256Hex(JSON.stringify(content))).slice(0, 32);
 }
 
+/** Not to be indexed: a preview, an app turned off, or what the host said
+ *  (an inactive company's app, AppTarget.noindex). */
+export function isNoindex(rec: AppRecord, noindex?: boolean): boolean {
+  return rec.env === "preview" || rec.disabled || !!noindex;
+}
+
 /** Before an app is served to a visitor: a missing app or a preview without
- *  its token look exactly alike (404), a preview's robots.txt says no, and
+ *  its token look exactly alike (404), a noindex app's robots.txt says no, and
  *  whether this request counts toward the daily limit. Visits to the
  *  website's pages don't count (the website never had a limit) when they
  *  are served from its files: a static website, its images, or the files
@@ -447,14 +462,14 @@ export async function recordStamp(content: unknown): Promise<string> {
  *  code count. */
 export function visitGate(
   rec: AppRecord,
-  req: { url: URL; method: string; via: string; token?: string | null }
+  req: { url: URL; method: string; via: string; token?: string | null; noindex?: boolean }
 ): { response: Response } | { counted: boolean } {
   if (!rec.found) return { response: rec.main ? websiteNotLive() : notFound() };
   // A preview is only reachable with its secret token (or on the preview
   // custom domain the founder connected)
   if (rec.env === "preview" && req.via !== "custom-domain" && !sameSecret(req.token, rec.previewToken)) return { response: notFound() };
-  if (rec.env === "preview" && req.url.pathname === "/robots.txt") {
-    return { response: new Response("User-agent: *\nDisallow: /\n", { headers: { "Content-Type": "text/plain;charset=utf-8", "X-Robots-Tag": "noindex, nofollow" } }) };
+  if (isNoindex(rec, req.noindex) && (req.method === "GET" || req.method === "HEAD") && req.url.pathname === "/robots.txt") {
+    return { response: robotsResponse({ origin: req.url.origin, noindex: true }, req.method) };
   }
   const v = rec.version;
   const read = req.method === "GET" || req.method === "HEAD";
@@ -624,8 +639,11 @@ export async function runCaptured(run: () => Promise<Response>, request: Request
 /** Serve a request with the record's version: turned off, not live, a
  *  static app, a worker app's images, a worker app without the plan (the
  *  website's files stay readable), or the app's sandbox. An app error is
- *  the 500 page; its text is returned (the caller masks it). */
-export async function serveRecord(rec: AppRecord, request: Request, deps: ServeDeps): Promise<ServeOutcome> {
+ *  the 500 page; its text is returned (the caller masks it). robots.txt,
+ *  sitemap.xml and the IndexNow key file are made when the app has none
+ *  (app-seo.ts); `seo` says for which address (default: the request's;
+ *  noindex for a preview or an app turned off). */
+export async function serveRecord(rec: AppRecord, request: Request, deps: ServeDeps, seo?: SeoContext): Promise<ServeOutcome> {
   if (!rec.found) return { response: notFound(), kind: null, lines: [] };
   if (rec.disabled) return { response: page(503, "App turned off", "This app is turned off."), error: "This app was turned off by OpenPolsia.", kind: null, lines: [] };
   const v = rec.version;
@@ -637,6 +655,27 @@ export async function serveRecord(rec: AppRecord, request: Request, deps: ServeD
     };
   }
   const lines: CapturedLog[] = [];
+  // Search engines (app-seo.ts): a noindex app's robots.txt says no, even
+  // over its own; the key file; robots.txt and sitemap.xml when the app
+  // has none (no such file; for a running worker, its answer is a 404)
+  const ctx: SeoContext = { origin: new URL(request.url).origin, ...seo, noindex: isNoindex(rec, seo?.noindex) };
+  const want = seoFile(request);
+  if (want === "robots" && ctx.noindex) return { response: robotsResponse(ctx, request.method), kind: v.kind, lines };
+  if (want === "key" && !ctx.noindex && ctx.indexNowKey) {
+    const key = await ctx.indexNowKey();
+    if (new URL(request.url).pathname === `/${key}.txt` && !v.files.includes(`${key}.txt`)) {
+      return { response: new Response(request.method === "HEAD" ? null : key, { headers: { "Content-Type": "text/plain;charset=utf-8", "Cache-Control": "public, max-age=3600" } }), kind: v.kind, lines };
+    }
+  }
+  const ownFile = want === "robots" ? "robots.txt" : want === "sitemap" ? "sitemap.xml" : null;
+  const made = (): Response | null => (want === "robots" ? robotsResponse(ctx, request.method) : want === "sitemap" && !ctx.noindex ? sitemapResponse(ctx, v, request.method) : null);
+  // Served from files (a static app, or the website without the plan) and
+  // the version has no such file
+  const fromFiles = v.kind === "static" || (rec.tier !== "paid" && rec.main && v.files.includes("index.html"));
+  if (ownFile && fromFiles && !v.files.includes(ownFile)) {
+    const mine = made();
+    if (mine) return { response: mine, kind: "static", lines };
+  }
   // Reading files can only fail on OpenPolsia's side (the caller answers
   // that); errors while the app runs are the app's
   if (v.kind === "static") return { response: await serveFiles(v, request, deps, { main: rec.main }), kind: "static", lines };
@@ -660,7 +699,16 @@ export async function serveRecord(rec: AppRecord, request: Request, deps: ServeD
     };
   }
   try {
-    return { response: await runCaptured(() => deps.run(request), request, lines), kind: "worker", lines };
+    const response = await runCaptured(() => deps.run(request), request, lines);
+    // The app has no robots.txt or sitemap.xml of its own: ours
+    if (ownFile && response.status === 404 && !rec.budget) {
+      const mine = made();
+      if (mine) {
+        response.body?.cancel().catch(() => {});
+        return { response: mine, kind: "worker", lines };
+      }
+    }
+    return { response, kind: "worker", lines };
   } catch (e) {
     // OpenPolsia couldn't start the app (the caller answers that): not the app's error
     if (e instanceof NotTheApp) throw e;
