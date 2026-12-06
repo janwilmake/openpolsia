@@ -61,12 +61,12 @@ import type { Env, Company } from "../../platform/types";
 import { timingSafeEqual } from "../../platform/encode";
 import { isAutomatedEmail } from "../../platform/cards";
 import { reserveDailyLimit } from "../../platform/caps";
-import { addressIn, decodeMimeWords, resendSend, resolveFrom, verifiedMailDomains } from "./mail";
+import { addressIn, decodeMimeWords, recordSentFrom, resendSend, resolveFrom, verifiedMailDomains } from "./mail";
 import { companiesForRecipients, listMailDomains } from "./mail-domain";
 import { FORWARD_KIND, FORWARDS_PER_DAY, routeFor } from "./mail-routes";
 import { companyAddress } from "../../platform/hosts";
 import { routineEvent, oneLine, type RoutineEvent } from "../../mcp/routine-triggers";
-import { OUTBOUND_EVENT_TYPES, handleOutboundEvent } from "./app-mail";
+import { OUTBOUND_EVENT_TYPES, appMailOff, breakerTripped, handleOutboundEvent } from "./app-mail";
 
 export interface HeaderGetter {
   get(name: string): string | null;
@@ -270,8 +270,13 @@ export function isFromOwner(
   return cloudflareFounderAuth(mail.cloudflareAuth, owner.split("@")[1]);
 }
 
-/** The company's own addresses: <slug>@openpolsia.app, and the default one
- *  on each of its own domains (any state: mail from it is ours too). */
+/** The company's own addresses: <slug>@openpolsia.app, the default one on
+ *  each of its own domains (any state: mail from it is ours too), and every
+ *  other address on them it really sent from (mail_sent_from: sendMail,
+ *  replies, app email, forwards). Mail from these is never answered or
+ *  forwarded, so a forward or auto-reply that comes back can't loop. Only
+ *  addresses it used: not the whole domain (a colleague's own mailbox on
+ *  it is a person). */
 export async function ownAddresses(db: D1Database, company: Pick<Company, "id" | "slug">): Promise<string[]> {
   const own = [companyAddress(company.slug)];
   const { results } = await db
@@ -280,6 +285,12 @@ export async function ownAddresses(db: D1Database, company: Pick<Company, "id" |
     .all<{ domain: string; local_part: string }>()
     .catch(() => ({ results: [] as { domain: string; local_part: string }[] }));
   for (const row of results || []) if (row?.domain && row.local_part) own.push(`${row.local_part}@${row.domain}`);
+  const { results: sent } = await db
+    .prepare(`SELECT address FROM mail_sent_from WHERE company_id = ? ORDER BY last_at DESC LIMIT 500`)
+    .bind(company.id)
+    .all<{ address: string }>()
+    .catch(() => ({ results: [] as { address: string }[] }));
+  for (const r of sent || []) if (r?.address && !own.includes(r.address)) own.push(r.address);
   return own;
 }
 
@@ -287,12 +298,16 @@ export async function ownAddresses(db: D1Database, company: Pick<Company, "id" |
  *  says when). Sent only when it is safe for the shared sending account:
  *  not automated (auto-replies, bounces, lists: no loops), not from one of
  *  the company's own domains, SPF or DKIM passed and DMARC didn't fail
- *  (Resend's results), and within FORWARDS_PER_DAY. It goes out from the
- *  address it was sent to (else the default), as plain text with the
- *  original's From, To and Subject on top, Reply-To the original sender.
- *  false (with why): it goes to the inbox instead. */
+ *  (Resend's results: the received email's `authentication`, computed by
+ *  Resend's receiving server, so the sender can't set them; dkim "pass"
+ *  means signed by the From domain. resend.com/docs/api-reference/emails/
+ *  retrieve-received-email), within FORWARDS_PER_DAY, and never while the
+ *  shared account's breaker is tripped or APP_MAIL_OFF is set (app-mail.ts).
+ *  It goes out from the address it was sent to (else the default), as plain
+ *  text with the original's From, To and Subject on top, Reply-To the
+ *  original sender. false (with why): it goes to the inbox instead. */
 export async function forwardInbound(
-  env: Pick<Env, "DB" | "RESEND_API_KEY">,
+  env: Pick<Env, "DB" | "RESEND_API_KEY"> & Partial<Pick<Env, "APP_MAIL_OFF">>,
   company: Pick<Company, "id" | "slug">,
   mail: InboundMail,
   dest: string,
@@ -306,6 +321,8 @@ export async function forwardInbound(
   if (domains.some((d) => d.domain === senderDomain || (mail.envelopeFrom || "").endsWith("@" + d.domain))) return { forwarded: false, why: "from an own domain" };
   const auth = mail.authentication || {};
   if (auth.dmarc === "fail" || !(auth.spf === "pass" || auth.dkim === "pass")) return { forwarded: false, why: "not authenticated" };
+  // The shared account's bounce or complaint rate is too high: nothing more goes out
+  if (appMailOff(env) || (await breakerTripped(env.DB))) return { forwarded: false, why: "breaker" };
   if (!(await reserveDailyLimit(env.DB, `mail_forward:${company.id}`, FORWARDS_PER_DAY))) return { forwarded: false, why: "daily limit" };
   const rows = await verifiedMailDomains(env.DB, company.id);
   let from = resolveFrom(company.slug, rows, mail.to);
@@ -341,6 +358,7 @@ export async function forwardInbound(
     console.log("mail forward failed", r.status, r.message.slice(0, 120));
     return { forwarded: false, why: "send failed" };
   }
+  if (from.custom) await recordSentFrom(env.DB, company.id, from.address);
   return { forwarded: true, id: r.id };
 }
 

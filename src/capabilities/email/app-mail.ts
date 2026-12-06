@@ -68,7 +68,7 @@
 import type { Env } from "../../platform/types";
 import { escapeHtml } from "../../platform/types";
 import type { AppEnv, Tier } from "../hosting/app-serve";
-import { singleAddress, addressIn, resolveFrom, verifiedMailDomains, reserveDailyCount, releaseDailyCount, dailyCount, resendSend, shortHash, type ResendAnswer } from "./mail";
+import { singleAddress, addressIn, resolveFrom, verifiedMailDomains, recordSentFrom, reserveDailyCount, releaseDailyCount, dailyCount, resendSend, shortHash, type ResendAnswer } from "./mail";
 import { FORWARD_KIND, forwardBounced } from "./mail-routes";
 import { reserveDailyLimit } from "../../platform/caps";
 import { alertOwner } from "../../platform/owner-alert";
@@ -526,6 +526,16 @@ export async function globalMail(db: D1Database, now: number): Promise<GlobalMai
   };
 }
 
+/** The breaker is tripped (or D1 can't say: then as tripped). Forwards of
+ *  inbound mail (inbound-mail.ts forwardInbound) stop for it too. */
+export async function breakerTripped(db: D1Database): Promise<boolean> {
+  try {
+    return !!(await db.prepare(`SELECT 1 AS t FROM app_mail_breaker WHERE id = 1`).first());
+  } catch {
+    return true;
+  }
+}
+
 /** One company's live app email a day: its share of the account's volume. */
 export function shareCap(g: { accountSent: number; appsSent: number }): number {
   const daily = Math.max(g.accountSent, g.appsSent) / APP_MAIL_BREAKER.windowDays;
@@ -737,7 +747,8 @@ export async function handleOutboundEvent(env: Env, event: { type?: unknown; cre
   }
   // A forward of inbound mail (mail-routes.ts) bounced hard or was marked
   // as spam: its destination has to confirm again
-  if (countedBounce || complaint) {
+  // (Suppressed too: Resend won't deliver to it, so it can't stay confirmed)
+  if (hardBounce || complaint || type === "email.suppressed") {
     const fwd = forwardTag(d.tags);
     if (fwd) {
       const to = singleAddress(String((Array.isArray(d.to) ? d.to[0] : d.to) || ""));
@@ -1183,6 +1194,8 @@ export class CompanyAppMail {
     // (With no address asked for, resolveFrom always has the default)
     const identity = asked && !("error" in asked) ? asked : (resolveFrom(facts.slug, rows) as { address: string; replyTo: string | null; custom: boolean });
     const rewritten = identity.custom ? email.rewritten.filter((r) => r !== "from") : email.rewritten;
+    // Mail from this address is the company's own from now on (no loops)
+    if (identity.custom) await recordSentFrom(this.h.env.DB, companyId, identity.address);
 
     if (await this.h.evalCompany?.().catch(() => false)) {
       const id = `dry-run-${crypto.randomUUID()}`;

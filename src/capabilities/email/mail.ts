@@ -161,6 +161,23 @@ export async function verifiedMailDomain(db: D1Database | undefined, companyId: 
   return (await verifiedMailDomains(db, companyId))[0] || null;
 }
 
+/** Remember an address on an own domain the company sent from (not the
+ *  default one; mail_sent_from), so mail from it counts as its own
+ *  (inbound-mail.ts ownAddresses: never answered or forwarded, no loops).
+ *  Written at most once an hour per address; never throws. */
+export async function recordSentFrom(db: D1Database | undefined, companyId: string | undefined, address: string): Promise<void> {
+  if (!db || !companyId || !address || isSharedMailDomain(address.slice(address.lastIndexOf("@") + 1))) return;
+  const now = new Date();
+  await db
+    .prepare(
+      `INSERT INTO mail_sent_from (company_id, address, last_at) VALUES (?1, ?2, ?3)
+       ON CONFLICT(company_id, address) DO UPDATE SET last_at = excluded.last_at WHERE mail_sent_from.last_at < ?4`
+    )
+    .bind(companyId, address.toLowerCase(), now.toISOString(), new Date(now.getTime() - 3600_000).toISOString())
+    .run()
+    .catch((e) => console.log("sent-from not recorded", String(e).slice(0, 120)));
+}
+
 /** The company's default address on its own domain once verified, else
  *  null (whoami). */
 export async function ownDomainAddress(db: D1Database | undefined, companyId: string | undefined): Promise<string | null> {
@@ -296,6 +313,7 @@ export async function sendCompanyEmail(
   if ("error" in identity && opts.fromFallback) identity = resolveFrom(from.companySlug, rows);
   if ("error" in identity) return { error: `Not sent: ${identity.error}` };
   const fromAddr = identity.address;
+  if (identity.custom) await recordSentFrom(from.db, from.companyId, fromAddr);
 
   const to = singleAddress(mail.to);
   if (!to) return { error: "Not sent: give exactly one valid recipient address." };

@@ -38,7 +38,7 @@ import {
   type MailRecord
 } from "../src/capabilities/email/mail-domain";
 import { mailIdentity, sendCompanyEmail, MAIL_QUOTA_TABLE_SQL, checkLocalPart, resolveFrom, replyFromFor, verifiedMailDomain, RESERVED_LOCAL_PARTS } from "../src/capabilities/email/mail";
-import { handleInboundMail, handleResendInbound, isFromOwner, verifyWebhookSignature, fromResend, fromCloudflare, strictFromAddress, parseAuthResults, forwardInbound } from "../src/capabilities/email/inbound-mail";
+import { handleInboundMail, handleResendInbound, isFromOwner, verifyWebhookSignature, fromResend, fromCloudflare, strictFromAddress, parseAuthResults, forwardInbound, ownAddresses } from "../src/capabilities/email/inbound-mail";
 import {
   cleanLocalPart,
   listMailDomains,
@@ -48,8 +48,9 @@ import {
   resendDomainUse,
   setDefaultMailDomain
 } from "../src/capabilities/email/mail-domain";
-import { FORWARD_CONFIRMS_PER_DAY, FORWARDS_PER_DAY, handleForwardConfirm, removeMailRoute, routeFor, setMailRoute } from "../src/capabilities/email/mail-routes";
+import { FORWARD_CONFIRMS_PER_DAY, FORWARDS_PER_DAY, MAIL_ROUTES_PER_DOMAIN, handleForwardConfirm, removeMailRoute, routeFor, setMailRoute } from "../src/capabilities/email/mail-routes";
 import { CARD_TABLE_SQL, decideCard, draftReply } from "../src/platform/cards";
+import { handleMailDomainRoutes } from "../src/capabilities/email/mail-domain-routes";
 import { applyMailRecords, handleCallback, startMailConnect } from "../src/capabilities/domains/domain-cloudflare";
 import { mailPanelHTML, MAIL_PANEL_CSS } from "../src/capabilities/email/pages/mail-panel";
 import { mailDomainView } from "../src/capabilities/email/mail-domain";
@@ -118,6 +119,8 @@ function setupDb() {
   `);
   db.exec(readFileSync(join(ROOT, "migrations/0026_mail_domain.sql"), "utf8"));
   db.exec(readFileSync(join(ROOT, "migrations/0064_mail_domains.sql"), "utf8"));
+  // The shared account's numbers and the breaker (forwards stop for it)
+  db.exec(readFileSync(join(ROOT, "migrations/0053_app_mail.sql"), "utf8"));
   // (0044 adds a column to the secret links of 0041)
   db.exec(readFileSync(join(ROOT, "migrations/0041_mcp_secret_link.sql"), "utf8"));
   db.exec(readFileSync(join(ROOT, "migrations/0044_routine_triggers.sql"), "utf8"));
@@ -1314,7 +1317,17 @@ await test("several domains: up to the cap (failed ones don't count, the var cha
   const db = setupDb();
   const { env } = envFor(db);
   assert.equal(mailDomainCap(env), MAIL_DOMAINS_PER_COMPANY);
-  for (const d of ["acme.com", "gamma.org", "delta.org"]) assert.ok((await createMailDomain(env, "c1", { domain: d })).ok, d);
+  const verify = (d: string) => db.prepare(`UPDATE mail_domain SET status = 'verified', verified_at = created_at WHERE domain = ?`).run(d);
+  // One at a time: the next only once the last is verified
+  assert.ok((await createMailDomain(env, "c1", { domain: "acme.com" })).ok);
+  assert.match((await createMailDomain(env, "c1", { domain: "gamma.org" }) as any).error, /acme\.com is still waiting for its DNS records/);
+  // Another company can't take a claim that's waiting without proof
+  assert.match((await createMailDomain(env, "c2", { domain: "acme.com" }) as any).error, /never finished/, "pending: only a takeover with proof");
+  verify("acme.com");
+  assert.ok((await createMailDomain(env, "c1", { domain: "gamma.org" })).ok);
+  verify("gamma.org");
+  assert.ok((await createMailDomain(env, "c1", { domain: "delta.org" })).ok);
+  verify("delta.org");
   const full = await createMailDomain(env, "c1", { domain: "epsilon.org" });
   assert.equal(full.ok, false);
   assert.match((full as any).error, /has 3 email domains, the most it can have/);
@@ -1322,15 +1335,15 @@ await test("several domains: up to the cap (failed ones don't count, the var cha
   // A failed one doesn't count
   db.prepare(`UPDATE mail_domain SET status = 'failed', resend_domain_id = NULL WHERE domain = 'delta.org'`).run();
   assert.ok((await createMailDomain(env, "c1", { domain: "epsilon.org" })).ok);
-  // Another company can't take one that's in use; its own cap is its own
-  assert.match((await createMailDomain(env, "c2", { domain: "acme.com" }) as any).error, /never finished/, "pending: only a takeover with proof");
+  verify("epsilon.org");
+  assert.match((await createMailDomain(env, "c2", { domain: "acme.com" }) as any).error, /already used for email by another company/);
   // The var: 1 per company
   const { env: one } = envFor(db, { MAIL_DOMAINS_PER_COMPANY: "1" });
   assert.equal(mailDomainCap(one), 1);
   assert.ok((await createMailDomain(one, "c2", { domain: "beta.io" })).ok);
+  verify("beta.io");
   assert.match((await createMailDomain(one, "c2", { domain: "delta.org" }) as any).error, /has 1 email domains/);
   // Verified domains: the default sends; the default changes; removed, the next one is the default
-  db.prepare(`UPDATE mail_domain SET status = 'verified', verified_at = created_at WHERE company_id = 'c1' AND status = 'pending'`).run();
   assert.equal((await verifiedMailDomain(env.DB, "c1"))!.domain, "acme.com");
   assert.ok((await setDefaultMailDomain(env.DB, "c1", "gamma.org")).ok);
   assert.equal((await verifiedMailDomain(env.DB, "c1"))!.domain, "gamma.org");
@@ -1431,6 +1444,8 @@ await test("routing: a drop rule keeps nothing; a forward waits for the destinat
   const confirmMail = outgoing()[0].body;
   assert.deepEqual(confirmMail.to, ["me@gmail.example"]);
   assert.match(confirmMail.from, /noreply@openpolsia\.com/);
+  assert.match(confirmMail.text, /The owner of acme\.com wants email sent to addresses at acme\.com forwarded to you \(me@gmail\.example\)/);
+  assert.doesNotMatch(confirmMail.text + confirmMail.subject, /Company c1/, "only the verified domain is named");
   const link = confirmMail.text.match(/https:\/\/\S+mail-forward\/confirm\?t=[\w-]+/)![0];
   // Asked again within 10 minutes: no second email
   calls = [];
@@ -1447,7 +1462,9 @@ await test("routing: a drop rule keeps nothing; a forward waits for the destinat
   const env2 = { DB: env.DB };
   const page = await handleForwardConfirm(new Request(link), env2);
   assert.equal(page.status, 200);
-  assert.match(await page.text(), /Company c1 wants to forward email to me@gmail\.example/);
+  const html = await page.text();
+  assert.match(html, /Forward email sent to addresses at acme\.com to me@gmail\.example\?/);
+  assert.doesNotMatch(html, /Company c1/, "never the founder's words (the company name)");
   assert.equal((db.prepare(`SELECT status FROM mail_forward_dest`).get() as any).status, "pending");
   assert.equal((await handleForwardConfirm(new Request(link, { method: "POST" }), env2)).status, 200);
   assert.equal((db.prepare(`SELECT status FROM mail_forward_dest`).get() as any).status, "verified");
@@ -1537,6 +1554,131 @@ await test("routing caps and refusals: own and shared domains, another company's
   const company = { id: "c1", slug: "acme", user_id: "u1" };
   const r = await forwardInbound(env, company, fromResend(receivedFrom("buyer@shop.example"), "p1@acme.com"), "p1@out.example", "e-1");
   assert.deepEqual(r, { forwarded: false, why: "daily limit" });
+});
+
+// --- Security review of #213 ---
+
+await test("one domain waiting at a time per founder (all their companies), so nobody holds Resend slots with domains they never verify", async () => {
+  reset();
+  zone("gamma.org");
+  zone("beta.io");
+  const db = setupDb();
+  const { env } = envFor(db);
+  // A second company of the same founder (u1)
+  db.prepare(`INSERT INTO company (id, user_id, name, slug, active, created_at) VALUES ('c5', 'u1', 'Company c5', 'acme2', 1, '2026-01-01')`).run();
+  assert.ok((await createMailDomain(env, "c1", { domain: "acme.com" })).ok);
+  calls = [];
+  const r = await createMailDomain(env, "c5", { domain: "gamma.org" });
+  assert.match((r as any).error, /acme\.com is still waiting for its DNS records/);
+  assert.equal(calls.filter((c) => c.url === "https://api.resend.com/domains" && c.method === "POST").length, 0, "Resend not asked");
+  assert.equal((db.prepare(`SELECT COUNT(*) AS n FROM daily_cap WHERE kind = 'mail_domain_setup:c5'`).get() as any)?.n ?? 0, 0, "not counted");
+  // Another founder isn't held up
+  assert.ok((await createMailDomain(env, "c2", { domain: "beta.io" })).ok);
+  // Failed (given up after 72 hours) or verified: the next one may start
+  db.prepare(`UPDATE mail_domain SET status = 'failed', resend_domain_id = NULL WHERE domain = 'acme.com'`).run();
+  assert.ok((await createMailDomain(env, "c5", { domain: "gamma.org" })).ok);
+});
+
+await test("the platform's own domains are never set up (createAtResend would delete a same-name domain in our Resend account)", async () => {
+  reset();
+  const db = setupDb();
+  const { env } = envFor(db);
+  resendCreate = () => ({ status: 403, json: { name: "validation_error", message: "The openpolsia.com domain has been registered already." } });
+  resendList = [{ id: "platform-1", name: "openpolsia.com" }];
+  for (const d of ["openpolsia.com", "www.openpolsia.com", "openpolsia.app", "x.openpolsia.app", "firmkit.cloud", "firmkit.cc"]) {
+    const r = await createMailDomain(env, "c1", { domain: d });
+    assert.match(String((r as any).error), /belongs to the platform|already runs on|own domain\. Enter a domain you own/, d + ": " + JSON.stringify(r));
+  }
+  assert.equal(calls.filter((c) => c.url.startsWith("https://api.resend.com/")).length, 0, "Resend never asked, nothing deleted");
+});
+
+await test("loops: an address on its own domain the company sent from is its own (no reply, no forward); the domain's other addresses are people", async () => {
+  const { db, env, doCalls } = inboundSetup();
+  const c = companySql();
+  const sender = { sql: c.sql, resendApiKey: "re_test", companySlug: "acme", companyName: "Acme", db: env.DB, companyId: "c1" };
+  assert.ok("sent" in (await sendCompanyEmail(sender, { to: "a@customer.example", subject: "Hi", body: "Hello", from: "sales@acme.com" })));
+  const company = { id: "c1", slug: "acme", user_id: "u1" };
+  assert.ok((await ownAddresses(env.DB, company)).includes("sales@acme.com"));
+  assert.ok(!(await ownAddresses(env.DB, company)).includes("jane@acme.com"));
+  // Mail from sales@acme.com (a forward or auto-reply coming back) is automated: no reply waits
+  await handleInboundMail(env, company, fromResend(receivedFrom("sales@acme.com"), "hello@acme.com"));
+  assert.equal(doCalls.at(-1)!.body.needs_reply, false);
+  // A person on the same domain is not
+  await handleInboundMail(env, company, fromResend(receivedFrom("jane@acme.com"), "hello@acme.com"));
+  assert.equal(doCalls.at(-1)!.body.needs_reply, true);
+  // Removing the domain forgets its addresses
+  await removeMailDomain(env, "c1", false, { domain: "acme.com" });
+  assert.equal((db.prepare(`SELECT COUNT(*) AS n FROM mail_sent_from`).get() as any).n, 0);
+});
+
+await test("forwards stop while the shared account's breaker is tripped or app mail is off (the inbox instead); a suppressed forward must confirm again", async () => {
+  const { db, env, doCalls } = inboundSetup();
+  db.prepare(`INSERT INTO mail_forward_dest (company_id, address, status, created_at, domain) VALUES ('c1', 'me@out.example', 'verified', '2026-12-01', 'acme.com')`).run();
+  db.prepare(`INSERT INTO mail_route (domain, local_part, company_id, action, forward_to, created_at) VALUES ('acme.com', 'sales', 'c1', 'forward', 'me@out.example', '2026-12-01')`).run();
+  const company = { id: "c1", slug: "acme", user_id: "u1" };
+  const mail = () => fromResend(receivedFrom("buyer@shop.example"), "sales@acme.com");
+  db.prepare(`INSERT INTO app_mail_breaker (id, tripped_at, reason) VALUES (1, '2026-12-06', 'bounces')`).run();
+  assert.deepEqual(await forwardInbound(env, company, mail(), "me@out.example", "e-1"), { forwarded: false, why: "breaker" });
+  receivedEmail = receivedFrom("buyer@shop.example");
+  await handleResendInbound(webhookRequest(inbound("e-1", ["sales@acme.com"])), env);
+  assert.deepEqual(doCalls.filter((d) => d.path === "/emails").map((d) => d.body.to_addr), ["sales@acme.com"], "in the inbox");
+  db.prepare(`DELETE FROM app_mail_breaker`).run();
+  assert.deepEqual(await forwardInbound({ ...env, APP_MAIL_OFF: "1" }, company, mail(), "me@out.example", "e-2"), { forwarded: false, why: "breaker" });
+  assert.equal((await forwardInbound(env, company, mail(), "me@out.example", "e-3")).forwarded, true);
+  // Resend suppressed the destination: it has to confirm again
+  const ev = (type: string, extra: any) =>
+    JSON.stringify({ type, data: { email_id: "out-9", to: ["me@out.example"], tags: [{ name: "op_company", value: "c1" }, { name: "op_kind", value: "forward" }], ...extra } });
+  await handleResendInbound(webhookRequest(ev("email.bounced", { bounce: { type: "Permanent", subType: "Suppressed" } }), "m-s1"), env);
+  assert.equal((db.prepare(`SELECT status FROM mail_forward_dest`).get() as any).status, "pending");
+  db.prepare(`UPDATE mail_forward_dest SET status = 'verified'`).run();
+  await handleResendInbound(webhookRequest(ev("email.suppressed", {}), "m-s2"), env);
+  assert.equal((db.prepare(`SELECT status FROM mail_forward_dest`).get() as any).status, "pending");
+});
+
+await test("HTTP DELETE without a domain removes nothing when the company has several (never the default by accident)", async () => {
+  const { db, env } = inboundSetup();
+  const auth = { api: { getSession: async () => ({ user: { id: "u1" } }) } } as any;
+  const del = (q = "") => handleMailDomainRoutes(new Request(`https://openpolsia.com/api/company/c1/mail-domain${q}`, { method: "DELETE" }), env, new URL(`https://openpolsia.com/api/company/c1/mail-domain${q}`), auth);
+  let r = (await del())!;
+  assert.equal(r.status, 400);
+  assert.match((await r.json() as any).error, /Say which domain/);
+  r = (await del("?domain="))!;
+  assert.equal(r.status, 400);
+  assert.equal((db.prepare(`SELECT COUNT(*) AS n FROM mail_domain WHERE company_id = 'c1'`).get() as any).n, 2);
+  r = (await del("?domain=nope.com"))!;
+  assert.equal(r.status, 400);
+  r = (await del("?domain=acme.io"))!;
+  assert.equal(r.status, 200);
+  // One left: no domain needed
+  r = (await del())!;
+  assert.equal(r.status, 200);
+  assert.equal((db.prepare(`SELECT COUNT(*) AS n FROM mail_domain WHERE company_id = 'c1'`).get() as any).n, 0);
+});
+
+await test("a takeover refused by Resend's limit or the daily set-ups leaves the other company's claim alone", async () => {
+  reset();
+  const db = setupDb();
+  const { env } = envFor(db);
+  assert.ok((await createMailDomain(env, "c2", { domain: "acme.com" })).ok);
+  // c1 proves the domain (its website runs on it)
+  db.prepare(`INSERT INTO custom_domain (hostname, company_id, zone, active_at) VALUES ('www.acme.com', 'c1', 'acme.com', '2026-12-01')`).run();
+  const full = await createMailDomain(envFor(db, { RESEND_DOMAIN_LIMIT: "3" }).env, "c1", { domain: "acme.com" });
+  assert.equal((full as any).error, UNAVAILABLE);
+  db.prepare(`INSERT INTO daily_cap (day, kind, n) VALUES (?, 'mail_domain_setup:c1', ?)`).run(new Date().toISOString().slice(0, 10), MAIL_DOMAIN_SETUPS_PER_DAY);
+  assert.match((await createMailDomain(env, "c1", { domain: "acme.com" }) as any).error, /times today/);
+  assert.equal((db.prepare(`SELECT company_id FROM mail_domain WHERE domain = 'acme.com'`).get() as any).company_id, "c2", "still c2's");
+  assert.ok(!calls.some((c) => c.method === "DELETE" && c.url.includes("/domains/rd-acme.com")), "nothing deleted at Resend");
+});
+
+await test("the rules cap is checked before a confirmation email goes out", async () => {
+  const { db, env } = inboundSetup();
+  const ins = db.prepare(`INSERT INTO mail_route (domain, local_part, company_id, action, created_at) VALUES ('acme.com', ?, 'c1', 'drop', '2026-12-01')`);
+  for (let i = 0; i < MAIL_ROUTES_PER_DOMAIN; i++) ins.run(`r${i}`);
+  calls = [];
+  const r = await setMailRoute(env, "c1", { domain: "acme.com", address: "new", action: "forward", forwardTo: "me@out.example" });
+  assert.match((r as any).error, /has 50 rules/);
+  assert.equal(outgoing().length, 0, "no confirmation email");
+  assert.equal((db.prepare(`SELECT COUNT(*) AS n FROM mail_forward_dest`).get() as any).n, 0);
 });
 
 console.log(`\n${passed} passed, ${failed} failed`);

@@ -4,7 +4,7 @@
 //   POST   /api/company/:id/mail-domain              {domain, localPart?}  set up (Company plan)
 //   POST   /api/company/:id/mail-domain/check        {domain?} check at Resend now
 //   POST   /api/company/:id/mail-domain/local-part   {localPart, domain?}
-//   DELETE /api/company/:id/mail-domain?domain=      remove one (no domain: the default one)
+//   DELETE /api/company/:id/mail-domain?domain=      remove one (no domain: only when there is one)
 // (domain left out: the company's default email domain; a company may have
 // several, see mail-domain.ts)
 // Connect with Cloudflare for the records: /api/domains/cloudflare/mail-start
@@ -15,7 +15,7 @@ import { noStoreJson as json, type Env, type Company } from "../../platform/type
 import type { createAuth } from "../../platform/auth";
 import { getPlan, isInactive } from "../../platform/plan";
 import { cloudflareConnectAvailable, usesCloudflare } from "../domains/domain-cloudflare";
-import { checkMailDomain, createMailDomain, getMailDomain, removeMailDomain, setLocalPart } from "./mail-domain";
+import { checkMailDomain, createMailDomain, getMailDomain, listMailDomains, removeMailDomain, setLocalPart } from "./mail-domain";
 
 type Auth = ReturnType<typeof createAuth>;
 
@@ -58,8 +58,15 @@ export async function handleMailDomainRoutes(request: Request, env: Env, url: UR
     return json({ error: r.error }, r.status);
   }
   if (action === "" && request.method === "DELETE") {
-    const row = await getMailDomain(env.DB, company.id, url.searchParams.get("domain"));
-    if (!row) return json({ ok: true });
+    // Which one: the domain asked for; without one, only when the company
+    // has exactly one (never "the default" by accident)
+    const asked = (url.searchParams.get("domain") || "").trim();
+    const all = await listMailDomains(env.DB, company.id);
+    const row = asked ? all.find((r) => r.domain === asked.toLowerCase()) : all.length === 1 ? all[0] : null;
+    if (!row) {
+      if (!all.length) return json({ ok: true });
+      return json({ error: asked ? `${asked} isn't one of this company's email domains.` : "Say which domain to remove." }, 400);
+    }
     const r = await removeMailDomain(env, company.id, false, { domain: row.domain });
     return r.ok ? json({ ok: true }) : json({ error: r.error }, r.status);
   }

@@ -58,6 +58,18 @@ CREATE TABLE IF NOT EXISTS mail_forward_dest (
   created_at TEXT NOT NULL,
   sent_at TEXT,                         -- the last confirmation email
   verified_at TEXT,
+  domain TEXT,                          -- the own domain its confirmation email named (verified)
   PRIMARY KEY (company_id, address)
 );
 CREATE INDEX IF NOT EXISTS mail_forward_dest_token ON mail_forward_dest (token_hash);
+
+-- Addresses on its own domains a company really sent from (sendMail,
+-- replies, app email, forwards) other than the default ones: mail from them
+-- is the company's own (never answered or forwarded, so nothing loops).
+-- Only addresses it used, never the whole domain.
+CREATE TABLE IF NOT EXISTS mail_sent_from (
+  company_id TEXT NOT NULL,
+  address TEXT NOT NULL,
+  last_at TEXT NOT NULL,
+  PRIMARY KEY (company_id, address)
+);

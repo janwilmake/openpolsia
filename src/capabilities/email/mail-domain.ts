@@ -47,7 +47,11 @@
 //    still queued, and the platform's own two, openpolsia.com and
 //    openpolsia.app). At 80% the owner gets an alert; at the limit the
 //    founder sees "temporarily unavailable" and the owner an alert too
-//    (owner-alert.ts), as when Resend itself refuses.
+//    (owner-alert.ts), as when Resend itself refuses. Unverified domains
+//    hold a slot too: a founder has at most one waiting for its records at
+//    a time (all their companies together; WAITING_SQL).
+// The Resend account must hold nothing but these and the platform's own
+// two domains: createAtResend deletes a same-name domain no row owns.
 // Inbound mail on these domains: inbound-mail.ts (Resend webhook).
 
 import { escapeHtml, type Env } from "../../platform/types";
@@ -55,7 +59,7 @@ import { normalizeHostname } from "../domains/domains";
 import { findZone, mxHosts } from "../domains/domain-dns";
 import { detectProvider, nameField, PROVIDERS, type ProviderKey } from "../domains/domain-guide";
 import { reserveDailyCap, reserveDailyLimit } from "../../platform/caps";
-import { checkLocalPart, mailIdentity, sendPlatformEmail, verifiedMailDomain } from "./mail";
+import { checkLocalPart, isSharedMailDomain, mailIdentity, sendPlatformEmail, verifiedMailDomain } from "./mail";
 import { companyBrand } from "../../platform/brand";
 import { alertOwner } from "../../platform/owner-alert";
 
@@ -138,8 +142,12 @@ export function cleanLocalPart(input: unknown): { localPart: string } | { error:
 export async function cleanMailDomain(input: unknown): Promise<{ domain: string } | { error: string }> {
   const n = normalizeHostname(input);
   if ("error" in n) return { error: n.error.replace(/www\.mybusiness\.com/g, "mybusiness.com") };
+  // Never the platform's own domains: they are in the same Resend account,
+  // and createAtResend deletes a same-name domain there that no row owns
+  if (isSharedMailDomain(n.hostname)) return { error: "That domain belongs to the platform: use your own domain." };
   const z = await findZone(n.hostname);
   if (!z.found) return { error: `We can't find ${z.zone} in DNS. Check the spelling.` };
+  if (isSharedMailDomain(z.zone)) return { error: "That domain belongs to the platform: use your own domain." };
   if (n.hostname !== z.zone && n.hostname !== "www." + z.zone) {
     return { error: `Use the domain itself, ${z.zone}, not a subdomain.` };
   }
@@ -394,7 +402,11 @@ export async function retryOrphans(env: Pick<Env, "DB" | "RESEND_API_KEY" | "ADM
  *  registered already, the domain may be in our own account (an earlier
  *  attempt, or a delete that failed). That one is never adopted: it may
  *  still be verified with an earlier owner's DKIM keys. When no row owns it,
- *  it's deleted and the domain made again (new keys, new DNS records). */
+ *  it's deleted and the domain made again (new keys, new DNS records).
+ *  So the Resend account must hold only the platform's own domains
+ *  (openpolsia.com, openpolsia.app: cleanMailDomain refuses every shared
+ *  domain) and companies' domains: any other domain there (one of Jan's,
+ *  say) would be deleted when a founder sets up a domain of that name. */
 async function createAtResend(
   env: Pick<Env, "DB" | "RESEND_API_KEY">,
   domain: string,
@@ -416,6 +428,18 @@ async function createAtResend(
   if (again.ok && again.data?.id) return { ok: true, data: again.data };
   return { ok: false, status: again.ok ? 502 : again.status, message: again.ok ? "no domain id" : again.message };
 }
+
+/** SQL: a domain of any company of the founder of company ?1 that still
+ *  waits for its records (pending). */
+const WAITING_SQL = `SELECT 1 FROM mail_domain m JOIN "company" c ON c.id = m.company_id
+  WHERE c.user_id = (SELECT user_id FROM "company" WHERE id = ?1) AND m.status = 'pending' LIMIT 1`;
+
+const pendingFirst = (domain: string) =>
+  ({
+    ok: false,
+    error: `${domain} is still waiting for its DNS records: one email domain is set up at a time. Finish it (mailDomainStatus) or remove it first (removeMailDomain).`,
+    status: 409
+  }) as const;
 
 /** What createMailDomain needs of the worker's bindings. */
 type CreateEnv = Pick<Env, "DB" | "RESEND_API_KEY" | "ADMIN_EMAILS"> & Partial<Pick<Env, "MAIL_DOMAINS_PER_COMPANY" | "RESEND_DOMAIN_LIMIT">>;
@@ -450,10 +474,17 @@ export async function createMailDomain(
     .bind(companyId, domain)
     .first<{ n: number }>();
   if ((others?.n ?? 0) >= cap) return full(others!.n);
+  // One domain waiting for its records at a time, per company and per
+  // founder (all their companies; a trial is "active" too, stripe.ts): an
+  // unverified domain holds a slot of the shared Resend plan for up to 72
+  // hours, so nobody can hold many with domains they never verify
+  const waiting = await env.DB.prepare(WAITING_SQL.replace("SELECT 1", "SELECT m.domain")).bind(companyId).first<{ domain: string }>();
+  if (waiting) return pendingFirst(waiting.domain);
   const taken = await env.DB.prepare(`SELECT * FROM mail_domain WHERE domain = ?`).bind(domain).first<MailDomainRow>();
-  if (taken && taken.company_id !== companyId) {
-    if (taken.status === "verified") return { ok: false, error: "That domain is already used for email by another company.", status: 409 };
-    if (taken.status === "pending") {
+  const theirs = taken && taken.company_id !== companyId ? taken : null;
+  if (theirs) {
+    if (theirs.status === "verified") return { ok: false, error: "That domain is already used for email by another company.", status: 409 };
+    if (theirs.status === "pending") {
       if (!opts.proven && !(await websiteOnDomain(env.DB, companyId, domain))) {
         return {
           ok: false,
@@ -463,6 +494,24 @@ export async function createMailDomain(
         };
       }
     }
+  }
+
+  // Resend's domain limit, counted here: at the limit Resend isn't asked
+  // (checked before anything changes, so a refusal takes nobody's claim)
+  const use = await resendDomainUse(env).catch(() => null);
+  if (use && use.used >= use.limit) {
+    await limitAlert(env, use, "A founder tried to set up email on their own domain, but every domain of the Resend plan is in use.");
+    return { ok: false, error: UNAVAILABLE, status: 503 };
+  }
+
+  // Each set-up reaches Resend (the platform's shared rate limit): a limit
+  // per company and day, for the dashboard and MCP alike
+  if (!(await reserveDailyLimit(env.DB, `mail_domain_setup:${companyId}`, MAIL_DOMAIN_SETUPS_PER_DAY))) {
+    return { ok: false, error: `This company set up email domains ${MAIL_DOMAIN_SETUPS_PER_DAY} times today. Try again tomorrow (UTC).`, status: 429 };
+  }
+
+  if (theirs) {
+    const taken = theirs;
     // Theirs never got verified (pending, this company proved the domain;
     // or failed): the row goes first, only in the state we checked (not
     // verified or made again meanwhile), and only when it really went, its
@@ -477,24 +526,12 @@ export async function createMailDomain(
       if (taken.status === "pending") console.log("mail domain claim taken over");
       // Its routing rules were theirs
       await env.DB.prepare(`DELETE FROM mail_route WHERE domain = ? AND company_id = ?`).bind(domain, taken.company_id).run().catch(() => null);
+      await env.DB.prepare(`DELETE FROM mail_sent_from WHERE company_id = ?1 AND substr(address, -length(?2) - 1) = '@' || ?2`).bind(taken.company_id, domain).run().catch(() => null);
       await pruneForwardDests(env.DB, taken.company_id).catch(() => null);
       if (gone.resend_domain_id) await deleteAtResend(env, gone.resend_domain_id, domain);
     }
   }
   if (mine) await env.DB.prepare(`DELETE FROM mail_domain WHERE company_id = ? AND domain = ? AND status = 'failed'`).bind(companyId, domain).run();
-
-  // Resend's domain limit, counted here: at the limit Resend isn't asked
-  const use = await resendDomainUse(env).catch(() => null);
-  if (use && use.used >= use.limit) {
-    await limitAlert(env, use, "A founder tried to set up email on their own domain, but every domain of the Resend plan is in use.");
-    return { ok: false, error: UNAVAILABLE, status: 503 };
-  }
-
-  // Each set-up reaches Resend (the platform's shared rate limit): a limit
-  // per company and day, for the dashboard and MCP alike
-  if (!(await reserveDailyLimit(env.DB, `mail_domain_setup:${companyId}`, MAIL_DOMAIN_SETUPS_PER_DAY))) {
-    return { ok: false, error: `This company set up email domains ${MAIL_DOMAIN_SETUPS_PER_DAY} times today. Try again tomorrow (UTC).`, status: 429 };
-  }
 
   // Receiving only on a domain without any mail of its own; when DNS gives
   // no clear answer, the domain is left alone too
@@ -503,18 +540,23 @@ export async function createMailDomain(
 
   const now = new Date().toISOString();
   try {
-    // The plan and the cap are checked again inside the INSERT (two set-ups
-    // at once can't pass the cap); the company's first domain is its default
+    // The plan, the cap and "one waiting at a time" are checked again inside
+    // the INSERT (two set-ups at once can't pass them); the company's first
+    // domain is its default
     const claimed = await env.DB.prepare(
       `INSERT INTO mail_domain (company_id, domain, local_part, is_default, status, receiving, created_at)
        SELECT ?1, ?2, ?3, NOT EXISTS (SELECT 1 FROM mail_domain WHERE company_id = ?1 AND status != 'failed'), 'pending', 0, ?4
-       WHERE ${ELIGIBLE_SQL} AND (SELECT COUNT(*) FROM mail_domain WHERE company_id = ?1 AND status != 'failed') < ?5`
+       WHERE ${ELIGIBLE_SQL} AND (SELECT COUNT(*) FROM mail_domain WHERE company_id = ?1 AND status != 'failed') < ?5
+         AND NOT EXISTS (${WAITING_SQL})`
     )
       .bind(companyId, domain, lp.localPart, now, cap)
       .run();
     if (!claimed.meta.changes) {
       const n = await env.DB.prepare(`SELECT COUNT(*) AS n FROM mail_domain WHERE company_id = ? AND status != 'failed'`).bind(companyId).first<{ n: number }>();
       if ((n?.n ?? 0) >= cap) return full(n!.n);
+      const w = await env.DB.prepare(WAITING_SQL.replace("SELECT 1", "SELECT m.domain")).bind(companyId).first<{ domain: string }>();
+      // (This domain: a set-up of it at the same time won)
+      if (w) return w.domain === domain ? busy() : pendingFirst(w.domain);
       return { ok: false, error: "Email on your own domain is available for active companies on the Company plan.", status: 403 };
     }
   } catch (e) {
@@ -658,7 +700,8 @@ export async function removeMailDomain(
     }
     await env.DB.batch([
       env.DB.prepare(`DELETE FROM mail_domain WHERE company_id = ? AND domain = ?`).bind(companyId, row.domain),
-      env.DB.prepare(`DELETE FROM mail_route WHERE company_id = ? AND domain = ?`).bind(companyId, row.domain)
+      env.DB.prepare(`DELETE FROM mail_route WHERE company_id = ? AND domain = ?`).bind(companyId, row.domain),
+      env.DB.prepare(`DELETE FROM mail_sent_from WHERE company_id = ?1 AND substr(address, -length(?2) - 1) = '@' || ?2`).bind(companyId, row.domain)
     ]);
     removed.push(row.domain);
     if (opts.planEnded && row.status !== "failed") await emailFounder(env, row, "removed");
