@@ -2175,7 +2175,7 @@ export class CompanyApps {
       ...(appEmail ? { email: await this.emailDeployNote() } : {}),
       ...(appSecrets.length ? { secrets: appSecrets, secretsNote: "In the app's env as plain strings (env.NAME); a replaced key takes effect without a deploy." } : {}),
       ...(appUses.ai
-        ? { ai: `env.AI.run(model, inputs): text and embeddings models (env.AI.models() lists them with prices), billed to the monthly budget; at most ${AI_DAILY_NEURONS.paid.toLocaleString("en-US")} neurons a day per company (about $${(AI_DAILY_NEURONS.paid * NEURON_USD).toFixed(2)}).` }
+        ? { ai: `env.AI.run(model, inputs): text, embeddings, speech-to-text and vision models (env.AI.models() lists them with prices; skill start-my-business, ai-in-apps.md), billed to the monthly budget; at most ${AI_DAILY_NEURONS.paid.toLocaleString("en-US")} neurons a day per company (about $${(AI_DAILY_NEURONS.paid * NEURON_USD).toFixed(2)}).` }
         : {}),
       ...(appUses.browser
         ? { browser: `env.BROWSER.pdf({ html } or { url }) and env.BROWSER.screenshot(...) answer the file's bytes; billed to the monthly budget; at most ${BROWSER_DAILY.paid} a day per company.` }
@@ -4447,7 +4447,7 @@ export function appTools(apps: CompanyApps, slug: () => string, onDataChange?: (
         "index.js makes a worker app (trial and paid only; plain ES module, no npm, no TypeScript; export default {fetch} or, for a database, export class App extends DurableObject), " +
         "else index.html makes a static app. A worker app gets the secrets named in openpolsia.json ({\"secrets\": [\"OPENAI_API_KEY\"]}) as env.NAME. " +
         "Email (sign-up confirmations, receipts): {\"email\": true} in openpolsia.json, then fetch(\"https://api.resend.com/emails\") with Authorization: Bearer env.RESEND_KEY and JSON {from, to, subject, html}, as with Resend; one recipient per email, sent from the company address. Preview email goes only to the founder; appEmailLog shows it. " +
-        "AI and files: \"ai\": true gives it env.AI (text and embeddings models, no key), \"browser\": true env.BROWSER (PDFs and screenshots). " +
+        "AI and files: \"ai\": true gives it env.AI (text, search, speech-to-text and image-understanding models, no key), \"browser\": true env.BROWSER (PDFs and screenshots). " +
         "robots.txt and sitemap.xml (its HTML pages) are made unless the app has its own; \"sitemap\": [\"/blog/first-post\"] adds pages a worker makes. " +
         "The files are copied: later edits need another deploy. Without goLive it never changes the live version: " +
         "test with testApp (testAppWrite for forms and APIs), then promoteApp. goLive: true puts it live right away (for small fixes, or after the founder agreed).",
