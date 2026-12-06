@@ -16,6 +16,7 @@ import { faviconResponse } from "./brand";
 import { handleAdmin } from "./admin";
 import { sendDailyReport, checkHealth } from "./monitor";
 import { fromCloudflare, handleInboundMail, handleResendInbound, pruneInboundSeen } from "./inbound-mail";
+import { flushRoutineTriggers } from "./routine-triggers";
 import { checkMailDomains, sweepMailDomains } from "./mail-domain";
 import { handleMailDomainRoutes } from "./mail-domain-routes";
 import {
@@ -240,6 +241,8 @@ export default {
     } else {
       ctx.waitUntil(checkHealth(env));
       ctx.waitUntil(runFeeRebates(env).catch((e) => console.error("stripe fee rebates failed", String(e).slice(0, 200))));
+      // Events that waited out their 15 minutes start the founder's routines
+      ctx.waitUntil(flushRoutineTriggers(env).catch((e) => console.log("routine trigger flush failed", String(e).slice(0, 120))));
     }
   },
 
@@ -349,7 +352,7 @@ export default {
     // --- Resend inbound webhook: email to companies' own domains (no auth,
     // signature verified; see inbound-mail.ts) ---
     if (url.pathname === "/webhooks/resend-inbound" && request.method === "POST") {
-      return handleResendInbound(request, env);
+      return handleResendInbound(request, env, (p) => ctx.waitUntil(p));
     }
 
     // --- Stripe webhook (no auth, signature verified) ---
@@ -814,7 +817,7 @@ export default {
   // handled by handleInboundMail (inbound-mail.ts).
   // Only <slug>@openpolsia.app is a company's (hosts.ts): mail to
   // <slug>@openpolsia.com, if that zone still routes it here, is refused.
-  async email(message: ForwardableEmailMessage, env: Env) {
+  async email(message: ForwardableEmailMessage, env: Env, ctx: ExecutionContext) {
     const slug = slugOfCompanyAddress(message.to);
     console.log("incoming email", slug);
     if (!slug) {
@@ -829,7 +832,7 @@ export default {
     const mail = await fromCloudflare(message);
     let founder: boolean | "error" = "error";
     try {
-      founder = (await handleInboundMail(env, company, mail)).fromFounder;
+      founder = (await handleInboundMail(env, company, mail, { waitUntil: ctx ? (p) => ctx.waitUntil(p) : undefined })).fromFounder;
     } finally {
       // Which authentication headers Email Routing writes (no addresses,
       // only whether each is by mx.cloudflare.net): the founder check needs

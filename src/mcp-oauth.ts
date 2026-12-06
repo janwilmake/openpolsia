@@ -424,6 +424,14 @@ export async function revokeGrant(db: D1Database, grantId: string, userId?: stri
   // (another user's grant: left alone)
   if (userId && !row) return false;
   await db.batch([db.prepare(`DELETE FROM mcp_token WHERE grant_id = ?`).bind(grantId), db.prepare(`DELETE FROM mcp_session WHERE grant_id = ?`).bind(grantId)]);
+  // The Claude routine triggers it set (routine-triggers.ts) go with it;
+  // apart, so a failure here never blocks the revoke (firing checks the
+  // grant too)
+  await db
+    .prepare(`DELETE FROM routine_trigger WHERE grant_id = ?`)
+    .bind(grantId)
+    .run()
+    .catch((e) => console.error("routine triggers of a revoked grant not deleted", String(e).slice(0, 120)));
   return !!row;
 }
 

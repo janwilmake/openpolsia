@@ -312,6 +312,21 @@ await test("plain app: an uncaught exception keeps the 500 page and lastError, a
   }
 });
 
+await test("a failing app tells the company once a minute per app and environment (the founder's app_error routine)", async () => {
+  const errors: [string, string][] = [];
+  const c = fakeCompany({ onAppError: (app, env) => void errors.push([app, env]) });
+  try {
+    c.write("apps/booking/index.js", PLAIN_APP);
+    assert.ok(!(await c.apps.deploy({ name: "booking" }, "acme")).error);
+    for (let i = 0; i < 3; i++) assert.equal((await c.apps.serve("booking", "preview", req("/boom"))).exception, true);
+    assert.deepEqual(errors, [["booking", "preview"]], "once a minute, not per request");
+    assert.equal((await c.apps.serve("booking", "preview", req("/"))).exception, undefined);
+    assert.equal(errors.length, 1, "a request that works tells nothing");
+  } finally {
+    c.cleanup();
+  }
+});
+
 await test("an app can't forge request lines or an exception through its own headers", async () => {
   const c = await deployed({ "index.js": PLAIN_APP });
   try {

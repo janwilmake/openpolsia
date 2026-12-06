@@ -83,6 +83,7 @@ import { chatAt, chatRunWriter, toolErrorResult, TURN_MAX_MS } from "./chat-log"
 import { uploadLinkTool, keepEditVersion } from "./mcp-upload";
 import { mcpDashboardTools, MCP_DASHBOARD_TOOLS } from "./mcp-dashboard";
 import { uploadSecretLinkTool } from "./mcp-secret";
+import { routineTriggerTools } from "./routine-triggers";
 
 /** The company's trash with each kind's handler (trash.ts): documents here,
  *  apps (apps.ts), files (files.ts) and repos (repos.ts). Used by the AI's
@@ -276,7 +277,11 @@ export const TOOL_SCOPES = {
     "generateImage",
     "restoreAppDb",
     "deleteRepo",
-    ...MCP_DASHBOARD_TOOLS
+    ...MCP_DASHBOARD_TOOLS,
+    "setRoutineTrigger",
+    "listRoutineTriggers",
+    "deleteRoutineTrigger",
+    "testRoutineTrigger"
   ]
 } as const;
 
@@ -389,8 +394,8 @@ export function scopedTools(ctx: OperatorContext) {
 /** The MCP-only tools that act as the founder does on the dashboard:
  *  uploadSecretLink (a one-time link that takes the value, mcp-secret.ts)
  *  and deleteSecret (as the Secrets card: same names, checks, encryption
- *  and limits; a value is never in an answer), and stripeRequest
- *  (stripe-tools.ts). */
+ *  and limits; a value is never in an answer), stripeRequest
+ *  (stripe-tools.ts) and the routine triggers (routine-triggers.ts). */
 function mcpOnlyTools(ctx: OperatorContext) {
   const changed = async (name: string, saved: boolean) => {
     try {
@@ -414,7 +419,9 @@ function mcpOnlyTools(ctx: OperatorContext) {
         return { deleted: true, name: n };
       }
     }),
-    stripeRequest: stripeRequestTool({ sql: ctx.sql, env: ctx.env, companyId: ctx.companyId, slug: () => ctx.companySlug, apps: ctx.apps, onDataChange: ctx.onDataChange })
+    stripeRequest: stripeRequestTool({ sql: ctx.sql, env: ctx.env, companyId: ctx.companyId, slug: () => ctx.companySlug, apps: ctx.apps, onDataChange: ctx.onDataChange }),
+    // Events start the founder's Claude routines (routine-triggers.ts)
+    ...routineTriggerTools(ctx)
   };
 }
 

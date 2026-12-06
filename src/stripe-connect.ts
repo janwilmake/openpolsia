@@ -37,6 +37,7 @@
 //   row first; a try that fails or never finishes is sent by the 15-minute
 //   cron.
 
+import { routineEvent, type RoutineEvent, type RoutineEventInfo } from "./routine-triggers";
 import type { Env } from "./types";
 import { sha256Hex, timingSafeEqual } from "./encode";
 import { seal, open } from "./secrets";
@@ -936,6 +937,9 @@ export async function handleConnectWebhook(request: Request, env: Env, mode: Str
     if (mode === "live" && PAYMENT_ALERT_EVENTS.includes(event.type)) {
       waitUntil(emailFounderAboutPayment(env, acct.company_id, event).catch((e) => console.log("stripe payment email failed", String(e).slice(0, 200))));
     }
+    // ... and the founder's Claude routine for it, when one is set
+    const routine = mode === "live" ? paymentRoutineEvent(event) : null;
+    if (routine) waitUntil(routineEvent(env, acct.company_id, routine.event, routine.info));
   }
   // A refund: OpenPolsia's fee on it goes back (also for an event seen
   // before: what went back is read from Stripe first). When Stripe or the
@@ -1423,6 +1427,35 @@ export async function returnPastFees(
 
 /** Live events the founder gets an email about, each one. */
 export const PAYMENT_ALERT_EVENTS = ["charge.refunded", "charge.dispute.created", "charge.dispute.closed", "charge.dispute.funds_withdrawn"];
+
+/** A live Stripe event as a routine trigger's event (routine-triggers.ts):
+ *  an amount and ids, never the customer's details or the description. */
+export function paymentRoutineEvent(event: any): { event: RoutineEvent; info: RoutineEventInfo } | null {
+  const o = event?.data?.object;
+  if (!o || typeof o !== "object") return null;
+  const id = (v: unknown) => (typeof v === "string" && /^[A-Za-z0-9_]{1,100}$/.test(v) ? v : "");
+  const amount = (n: unknown) => moneyText(Number(n) || 0, String(o.currency || ""));
+  if (event.type === "charge.succeeded" && o.object === "charge") {
+    return { event: "payment", info: { line: `payment of ${amount(o.amount)}`, ids: { chargeId: id(o.id), eventId: id(event.id) } } };
+  }
+  if (!PAYMENT_ALERT_EVENTS.includes(event.type)) return null;
+  const before = Number(event.data?.previous_attributes?.amount_refunded) || 0;
+  const line =
+    event.type === "charge.refunded"
+      ? `refund of ${amount((Number(o.amount_refunded) || 0) - before)} on a ${amount(o.amount)} payment`
+      : event.type === "charge.dispute.created"
+        ? `a customer disputed a ${amount(o.amount)} payment`
+        : event.type === "charge.dispute.funds_withdrawn"
+          ? `${amount(o.amount)} held for a dispute`
+          : `a dispute about ${amount(o.amount)} closed: ${String(o.status || "closed").replace(/[^a-z_]/g, "").replace(/_/g, " ")}`;
+  const ids: Record<string, string> = { eventId: id(event.id) };
+  if (o.object === "charge") ids.chargeId = id(o.id);
+  else {
+    ids.disputeId = id(o.id);
+    if (id(o.charge)) ids.chargeId = id(o.charge);
+  }
+  return { event: "refund_or_dispute", info: { line, ids } };
+}
 
 async function emailFounderAboutPayment(env: Env, companyId: string, event: any): Promise<void> {
   const f = await env.DB.prepare(

@@ -866,6 +866,9 @@ export interface AppsHostOptions {
   onHits?: (hits: unknown[]) => void;
   /** An app stored a new sign-up (its response carried SIGNUP_HEADER). */
   onSignup?: (app: string, env: AppEnv) => void;
+  /** An app failed (an exception, a failed cron), at most once a minute per
+   *  app and environment: the founder's app_error routine (routine-triggers.ts). */
+  onAppError?: (app: string, env: AppEnv) => void;
   /** An app was deleted for good (purged from the trash): release what
    *  lives outside this DO (its custom domains, payment keys and rules,
    *  files in R2, analytics). */
@@ -3140,6 +3143,11 @@ Current apps:${lines ? "\n" + lines : " (none yet: the website appears here afte
     const last = this.failureRecordedAt.get(key) || 0;
     if (Date.now() - last < FAILURE_RECORD_INTERVAL_MS) return;
     this.failureRecordedAt.set(key, Date.now());
+    try {
+      this.o.onAppError?.(name, env);
+    } catch (e) {
+      console.error("apps: onAppError failed", String(e).slice(0, 200));
+    }
     await recordFailure(this.o.env.DB, await this.o.companyId(), "app_failed", `${name} (${env}): ${message}`);
   }
 
