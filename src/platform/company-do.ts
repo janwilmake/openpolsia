@@ -55,6 +55,7 @@ import { founderCard, type FounderCardAnswer, type FounderCardDeps, type Founder
 import { appDataInDo, companyRequest, type McpAppCompany } from "../mcp/mcp-apps";
 import { companyFunnelFacts, type CompanyFacts } from "./source-funnel";
 import type { AppEmail, AppMailAnswer, AppMailEvent, SuppressReason } from "../capabilities/email/app-mail";
+import type { SubscribeAnswer, SubscribeInput } from "../capabilities/email/newsletter";
 import { alertOwner } from "./owner-alert";
 import { escapeHtml } from "./types";
 
@@ -109,6 +110,10 @@ export class CompanyDO extends DurableObject<Env> {
       // Live app email paused for its bounces or complaints (app-mail.ts)
       onAppMailPaused: (reason) => {
         this.ctx.waitUntil(this.appMailPausedAlert(reason).catch((e) => console.error("app mail pause alert failed", String(e).slice(0, 200))));
+      },
+      // A newsletter approved: the alarm sends it in batches (newsletter.ts)
+      onNewsletterQueued: () => {
+        this.ensureAlarm().catch((e) => console.error("ensureAlarm failed", String(e).slice(0, 200)));
       },
       onAppDeleted: (name) => {
         this.releaseAppDomains(name);
@@ -316,6 +321,28 @@ export class CompanyDO extends DurableObject<Env> {
     await this.ensureInit();
     const r: SuppressReason[] = ["bounced", "complained", "suppressed", "unsubscribed"];
     return this.apps.appMailSuppress(String(address), r.includes(reason) ? reason : "unsubscribed");
+  }
+
+  // --- The newsletter (newsletter.ts): AppGateway (a sign-up's consent)
+  // and the confirm and unsubscribe pages call these ---
+
+  async listSubscribe(app: string, env: AppEnv, input: SubscribeInput): Promise<SubscribeAnswer> {
+    if (!this.hasApps()) return { ok: false, error: "This company has no apps." };
+    await this.ensureInit();
+    const i = input && typeof input === "object" ? input : ({} as SubscribeInput);
+    return this.apps.newsletter.subscribe(String(app), this.envOf(env), { email: String(i.email || ""), form: i.form ? String(i.form) : null, page: i.page ? String(i.page) : null, ref: i.ref ? String(i.ref) : null });
+  }
+
+  async listConfirm(env: AppEnv, email: string, askedAt: number): Promise<{ ok: true; already?: boolean } | { error: string }> {
+    if (!this.hasApps()) return { error: "This sign-up isn't known (anymore)." };
+    await this.ensureInit();
+    return this.apps.newsletter.confirm(this.envOf(env), String(email), Number(askedAt));
+  }
+
+  async listUnsubscribe(email: string): Promise<{ ok: true }> {
+    if (!this.hasApps()) return { ok: true };
+    await this.ensureInit();
+    return this.apps.newsletter.unsubscribe(String(email));
   }
 
   /** Admin: the company's app email (paused, today's numbers). */
@@ -1210,8 +1237,20 @@ export class CompanyDO extends DurableObject<Env> {
     // ... or the next scheduled post
     const postAt = this.nextPostAt();
     if (postAt !== null && (at === null || postAt < at)) at = Math.max(postAt, Date.now() + 1000);
+    // ... or the next batch of a newsletter being sent (newsletter.ts)
+    const listAt = this.newsletterAt();
+    if (listAt !== null && (at === null || listAt < at)) at = Math.max(listAt, Date.now() + 1000);
     const want = earlierAlarm(await this.ctx.storage.getAlarm(), at);
     if (want !== null) await this.ctx.storage.setAlarm(want);
+  }
+
+  /** When a newsletter being sent has its next batch (ms), or null. */
+  private newsletterAt(): number | null {
+    try {
+      return this.hasApps() ? this.apps.newsletter.nextAt() : null;
+    } catch {
+      return null;
+    }
   }
 
   /** When the next item in the trash is due to be deleted for good (ms), or null. */
@@ -1302,5 +1341,15 @@ export class CompanyDO extends DurableObject<Env> {
     this.ctx.waitUntil(this.apps.mirrorUsageNow().catch((e) => console.error("usage mirror failed", String(e).slice(0, 200))));
     // Objects still to stop after the budget was reached (in batches)
     this.ctx.waitUntil(this.apps.stopObjects());
+    // A newsletter being sent: its next batch, and the alarm for the one after
+    if (this.hasApps()) {
+      try {
+        await this.apps.newsletter.tick();
+      } catch (e) {
+        console.error("newsletter batch failed", String(e).slice(0, 200));
+      }
+      const next = earlierAlarm(await this.ctx.storage.getAlarm(), this.newsletterAt());
+      if (next !== null) await this.ctx.storage.setAlarm(Math.max(next, Date.now() + 1000));
+    }
   }
 }

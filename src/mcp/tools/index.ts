@@ -26,6 +26,7 @@ import { weeklyUpdateTool } from "../../platform/weekly-review";
 import { screenshotPageTool } from "../../capabilities/hosting/app-browser";
 import { socialTools } from "../../capabilities/social/social";
 import { socialPostTools } from "../../capabilities/social/social-posts";
+import { newsletterTools } from "../../capabilities/email/newsletter-tools";
 import { companyTrash, type ToolContext } from "./context";
 import { documentTools } from "./documents";
 import { mailTools } from "./mail";
@@ -100,7 +101,10 @@ export const MCP_TOOL_NAMES = [
   "disconnectSocial",
   "listPosts",
   "deletePost",
-  "reschedulePost"
+  "reschedulePost",
+  "listSubscribers",
+  "draftNewsletter",
+  "sendToList"
 ] as const;
 
 /** Every company tool, in the order tools/list shows them. */
@@ -173,7 +177,9 @@ export function companyTools(ctx: ToolContext): Record<string, any> {
     // The founder's social accounts: approved post cards post from them (social.ts)
     ...socialTools(ctx),
     // The posts that went out: list, numbers, delete, reschedule (social-posts.ts)
-    ...socialPostTools(ctx)
+    ...socialPostTools(ctx),
+    // The newsletter: double-opt-in subscribers; only the founder's approval sends (newsletter.ts)
+    ...newsletterTools(ctx)
   };
   // A customer's clone link gives code to someone else: only the
   // founder's here

@@ -78,6 +78,6 @@ export class App extends DurableObject {
 }
 ```
 
-Write the email with the founder: what they signed up for and what happens next, in the company's own words. Only what the person asked for: no newsletter or offers in it.
+Write the email with the founder: what they signed up for and what happens next, in the company's own words. Only what the person asked for: no newsletter or offers in it. A newsletter needs its own consent: the newsletter box and OpenPolsia's double opt-in (the grow skill's list.md).
 
 In the preview the email never reaches the address in the form: a copy goes to the founder's own address, with the intended recipient in its subject. After `testAppWrite` on /signup, `appEmailLog` with env preview shows it (with an id: its full text). Live, each address gets at most 3 emails an hour and 10 a day from the company's apps, and an address that bounced, complained or unsubscribed is never emailed again.

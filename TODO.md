@@ -5,6 +5,7 @@ What waits on whom. Updated by Claude at the end of every work session; last upd
 ## Waiting for Jan
 
 - [ ] **Legal templates**: have someone read `skills/launch/legal.md` before wave 1 is announced.
+- [ ] **Newsletter** (wave 7, [#190](https://github.com/janwilmake/openpolsia/pull/190)): review (it sends email to lists: shared reputation), then apply `migrations/0059_newsletter.sql` to the remote D1 before deploying. Turnstile (optional, off until set): one Cloudflare Turnstile widget with hostnames `openpolsia.app` and `firmkit.cloud`; the var `TURNSTILE_SITE_KEY` and the secret `TURNSTILE_SECRET_KEY` (a brand's own widget: `TURNSTILE_SITE_KEY_FIRMKIT` / `TURNSTILE_SECRET_KEY_FIRMKIT`). Decided: sent from `<slug>@openpolsia.app` (own domain once verified); a first slice of 10% (at most 200) with a 30-minute check; a company's first newsletter at most 500. Check: is 20,000 newsletter emails a day for all companies (`NEWSLETTER_LIMITS.accountDaily`) within our Resend plan with room for sign-in and app email?
 - [ ] **Free plan**: allow a real sign-up form on free, so every new founder's first site has one?
 - [ ] **Social posting apps** (X, LinkedIn, Bluesky, Threads and TikTok (sandbox) are live):
   - [ ] **Meta** Instagram + Facebook Pages ([#181](https://github.com/janwilmake/openpolsia/pull/181)): use case settings and the secrets `INSTAGRAM_APP_ID`/`INSTAGRAM_APP_SECRET`, `META_APP_ID`/`META_APP_SECRET` (your password when Meta asks). Link the app to the verified business portfolio (retry 8 Dec), then app review with screencasts.

@@ -22,7 +22,8 @@ export const CARD_TABLE_SQL = `CREATE TABLE IF NOT EXISTS card (
 )`;
 
 export const CARD_KINDS = ["post", "email_reply", "decision", "other"] as const;
-export type CardKind = (typeof CARD_KINDS)[number];
+/** newsletter: only sendToList makes one (newsletter.ts), never proposeCard */
+export type CardKind = (typeof CARD_KINDS)[number] | "newsletter";
 export const POST_CHANNELS = ["x", "linkedin", "bluesky", "reddit", "facebook", "tiktok", "threads", "instagram", "linkedin_page", "mastodon", "youtube", "pinterest", "telegram", "discord"] as const;
 /** Images and videos a post card may carry (payload.media: company files
  *  or image documents; Meta's networks and Mastodon post them,
@@ -559,7 +560,7 @@ export function createCard(
   if (!opts.allowAction && input.payload && typeof input.payload === "object" && "_action" in input.payload) {
     return { error: "payload._action is reserved: use the tool for it (restoreAppDb, repoCloneLink, requestSecret, setupPayments)." };
   }
-  if (!CARD_KINDS.includes(kind)) return { error: `kind must be one of ${CARD_KINDS.join(", ")}` };
+  if (!(CARD_KINDS as readonly string[]).includes(kind) && !(kind === "newsletter" && opts.allowAction)) return { error: `kind must be one of ${CARD_KINDS.join(", ")}` };
   if (origin === "customer_email" && kind !== "email_reply") return { error: "In this task you can only propose email_reply cards." };
   if (origin === "mcp" && kind === "email_reply") return { error: "Email stays with the founder: an email_reply card can't come from a connected agent. Use a decision or other card." };
   const title = str(input.title, 120);
