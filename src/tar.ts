@@ -1,5 +1,5 @@
 // A small tar reader for uploads over MCP (mcp-upload.ts): reads a tar from
-// a stream (a .tar.gz goes through DecompressionStream("gzip") first) in
+// a stream (a .tar.gz goes through gunzip() first) in
 // 512-byte headers: ustar (with its prefix field), pax extended headers
 // (path and size; global headers are skipped) and GNU long names. Only
 // regular files are returned with their bytes; folders are skipped; links,
@@ -8,6 +8,8 @@
 // together, checked before any data is read (so a small .tar.gz that
 // unpacks to a lot stops early). Paths are returned as written in the
 // archive: the caller checks them.
+
+import { createGunzip } from "node:zlib";
 
 const BLOCK = 512;
 /** A pax header or GNU long name larger than this is refused */
@@ -125,6 +127,82 @@ export class ByteReader {
   cancel() {
     this.r.cancel().catch(() => {});
   }
+}
+
+/** Input is fed to zlib in pieces of this size, and only when the output so
+ *  far was read: what one piece unpacks to stays small (deflate is at most
+ *  about 1:1000), so a .tar.gz that unpacks to a lot can't fill the memory
+ *  before readTar's limits stop it. */
+const GUNZIP_PIECE = 4 * 1024;
+
+/** A gzip stream unpacked. node:zlib, not DecompressionStream("gzip"): tar
+ *  on macOS (bsdtar) pads what it writes to a pipe (tar czf - ... | curl)
+ *  with zeros to a 10240-byte block, after the end of the gzip data, and
+ *  DecompressionStream refuses any bytes there ("Trailing bytes after end of
+ *  compressed data"); zlib skips zero padding, as gzip does. */
+export function gunzip(input: ReadableStream<Uint8Array>): ReadableStream<Uint8Array> {
+  const reader = input.getReader();
+  const z = createGunzip();
+  const out: Uint8Array[] = [];
+  let ended = false;
+  let failed: unknown = null;
+  let inputDone = false;
+  /** What was read from the input and not fed yet */
+  let left: Uint8Array = new Uint8Array(0);
+  let wake: (() => void) | null = null;
+  const poke = () => {
+    const w = wake;
+    wake = null;
+    w?.();
+  };
+  z.on("data", (d: Uint8Array) => {
+    out.push(d);
+    poke();
+  });
+  z.on("end", () => {
+    ended = true;
+    poke();
+  });
+  z.on("error", (e: unknown) => {
+    failed = e;
+    poke();
+  });
+  const feed = (piece: Uint8Array) => new Promise<void>((res, rej) => z.write(piece, (e?: Error | null) => (e ? rej(e) : res())));
+  return new ReadableStream<Uint8Array>({
+    async pull(c) {
+      for (;;) {
+        if (out.length) return c.enqueue(out.shift()!);
+        if (failed) throw failed;
+        if (ended) return c.close();
+        if (inputDone) {
+          await new Promise<void>((r) => (wake = r));
+          continue;
+        }
+        if (!left.byteLength) {
+          const { value, done } = await reader.read();
+          if (done) {
+            inputDone = true;
+            z.end();
+            continue;
+          }
+          left = value;
+          continue;
+        }
+        const piece = left.subarray(0, GUNZIP_PIECE);
+        left = left.subarray(piece.byteLength);
+        await feed(piece);
+        // Hand on what this piece unpacked to; the next pull feeds the next piece
+        if (out.length) {
+          while (out.length) c.enqueue(out.shift()!);
+          return;
+        }
+      }
+    },
+    cancel(reason) {
+      z.destroy();
+      return reader.cancel(reason);
+    }
+  });
 }
 
 export const isGzip = (b: Uint8Array) => b.length >= 2 && b[0] === 0x1f && b[1] === 0x8b;

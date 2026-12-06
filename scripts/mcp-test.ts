@@ -1135,6 +1135,16 @@ await test("upload: a tar.gz with text, an image, a binary file, long names; tra
   assert.deepEqual(log, [{ tool: "upload", ok: 1 }]);
 });
 
+await test("upload: a .tar.gz from tar on macOS (zeros after the gzip data, to a 10240-byte block) unpacks", async () => {
+  const gz = tgz(tarEntry("./index.html", "<!doctype html><h1>Mac</h1>"));
+  const padded = concat(gz, new Uint8Array(10240 - (gz.byteLength % 10240)));
+  const res = await put(await uploadLink(build.access_token, { folder: "apps/mac/" }), padded);
+  const out = (await res.json()) as any;
+  assert.equal(res.status, 200, JSON.stringify(out));
+  assert.deepEqual(out.saved.map((s: any) => s.path), ["index.html"]);
+  assert.equal(c1Doc("apps/mac/index.html").content, "<!doctype html><h1>Mac</h1>");
+});
+
 await test("a link works once; an expired link, a revoked grant and a grant of a company the user lost are refused", async () => {
   const again = await put(blogLink, tgz(tarEntry("x.txt", "x")));
   assert.equal(again.status, 410);

@@ -39,7 +39,7 @@ import { appFolderLimit, markMcpDocuments, sqlDocStore } from "./bash-routes";
 import { FilesError, ScopedFiles, trashedFileName } from "./files";
 import { DELETE_LIMITS, MAX_TRASH_DOCUMENTS, addTrash, newDeleteBudget, trashReplaced, type Trashed } from "./trash";
 import { chatNote } from "./chat-log";
-import { ByteReader, TarError, isGzip, isTar, readTar } from "./tar";
+import { ByteReader, TarError, gunzip, isGzip, isTar, readTar } from "./tar";
 import { effectivePreset, issuerOf, liveGrant } from "./mcp-oauth";
 import { argsSummary } from "./mcp";
 import { MCP_NOTE_LABEL, noteValue, type McpCaller, type McpDeps } from "./mcp-tools";
@@ -334,7 +334,7 @@ export async function receiveUpload(d: McpDeps, caller: McpCaller, u: UploadRequ
         return { status: 400, body: { error: "Nothing was sent." } };
       }
       let tarStream: ReadableStream<Uint8Array>;
-      if (isGzip(head)) tarStream = r.rest().pipeThrough(new DecompressionStream("gzip") as unknown as TransformStream<Uint8Array, Uint8Array>);
+      if (isGzip(head)) tarStream = gunzip(r.rest());
       else if (isTar(head)) tarStream = r.rest();
       else {
         r.cancel();
