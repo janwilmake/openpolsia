@@ -16,14 +16,14 @@ Everything below assumes Firmkit at `https://firmkit.cc/mcp`. On 6 Dec `firmkit.
 | 6 | Tool texts that still say "the dashboard" or "the company AI" (store-kit Fix first 6 lists them; a dozen or so lines in `src/tools/`, `mcp-account.ts` and others). Both directories want descriptions to match what the tool does | Claude, ChatGPT | Text fixes, not started |
 | 7 | MCP App screenshots: 3 to 5 PNG, at least 1000 px wide, cropped to the view, no prompt in the image | Claude | To make from a demo company (store-kit, Screenshots) |
 | 8 | "Test & launch": Jan confirms he has run every tool as a custom connector on `https://firmkit.cc/mcp` | Claude | After 1 |
-| 9 | A reviewer account with sample data. Sign-in is Google only. Claude asks for one only in a Verified review (by email); ChatGPT needs email and password "without MFA, email/SMS codes, magic links" | ChatGPT now, Claude later | Jan provides a reviewer account on a demo company. ChatGPT also needs a password sign-in, which we don't have |
+| 9 | A reviewer account with sample data. Sign-in is Google only. Claude asks for one only in a Verified review (by email); ChatGPT needs a login and password that work "without MFA approval, email or SMS codes, magic links" | ChatGPT now, Claude later | Jan: a demo company with sample data. For ChatGPT either a dedicated Google account (no code; Google may ask a new device to verify) or a reviewer password login (design in the `chatgpt-submission` PR) |
 | 10 | Money: Claude doesn't accept connectors that "transfer money"; ChatGPT prohibits "money transfers". Live refunds and charges go through `stripeWrite`, held for the founder's click (#135). That should count as a human-in-the-loop safeguard, but it is a judgement call by the reviewer | Claude (risk), ChatGPT | Answer honestly in Compliance; see the Claude section |
-| 11 | ChatGPT: "generic executors" are prohibited. `stripeRead` and `stripeWrite` take any Stripe path, so they still are one | ChatGPT | Named Stripe operations (createPrice, createCheckoutLink, refundPayment, …). Later |
-| 12 | ChatGPT: plugins "can't show plans, start subscriptions, or link to checkout or upgrade flows". `billing` makes a Checkout or billing-portal link for our own subscription | ChatGPT | Leave it out for ChatGPT clients, or answer with a link to the pricing page. Later |
-| 13 | ChatGPT: the domain challenge at `/.well-known/openai-apps-challenge`, an `outputSchema` on `overview` and `pendingApprovals` (they return `structuredContent`), an iframe justification, a demo video, a plugin ZIP | ChatGPT | Code and assets. Later |
+| 11 | ChatGPT: "Do not use discovery, operation selection, or schema fetching with a generic executor" and no "pass-through intermediary layers". `stripeRead` and `stripeWrite` take any Stripe path | ChatGPT | A decision for Jan (design in the `chatgpt-submission` PR). Likely flagged in review |
+| 12 | ChatGPT: plugins "must not display subscription plans, initiate new subscriptions, or promote upgrades" and may not "link directly to a checkout". `billing subscribe` makes a Stripe Checkout link for our own plan, and plan-limit answers point to it | ChatGPT | A decision for Jan (design in the `chatgpt-submission` PR). Submitting with it is a likely rejection, which can be resubmitted |
+| 13 | ChatGPT: the domain challenge, UI domain metadata, the plugin ZIP, an `outputSchema` on `overview` and `pendingApprovals` | ChatGPT | **Done** (outputSchema in #146; the rest in `chatgpt-submission`): `/.well-known/openai-apps-challenge` serves the `OPENAI_APPS_CHALLENGE` secret, the views carry `openai/widgetDomain`, the package is `store/chatgpt/`. Still open: the demo video |
 | 14 | Cloudflare must not challenge Anthropic's egress (`160.79.104.0/21`) or OpenAI's on `/mcp` and the OAuth endpoints | Claude, ChatGPT | Check the WAF and bot settings on `firmkit.cc` after 1 |
 
-Claude is ready to submit after 1, 4 to 8 and 14 (2 is done; 3 is a judgement). ChatGPT needs 9 and 11 to 13 too, so it comes later.
+Claude is ready to submit after 1, 4 to 8 and 14 (2 is done; 3 is a judgement). ChatGPT: the checklist in section 3 (6 Dec).
 
 ## 1. Official MCP Registry
 
@@ -225,29 +225,49 @@ Look at the quality warnings the portal shows (very short answers), then submit.
 
 ## 3. ChatGPT apps (now "plugins")
 
-Later: it needs named Stripe operations (Not met yet 11), no subscription links (12), a password reviewer account (9) and the items in 13. Sources: [submission guidelines](https://developers.openai.com/apps-sdk/app-submission-guidelines), [submission form](https://developers.openai.com/plugins/deploy/submission).
+Checked on 6 Dec 2026 against [plugin guidelines](https://developers.openai.com/plugins/plugin-guidelines), [submit plugins](https://developers.openai.com/plugins/deploy/submission), [review requirements](https://developers.openai.com/plugins/deploy/app-review), [package your plugin](https://developers.openai.com/plugins/build/plugins), [authentication](https://developers.openai.com/plugins/build/auth) and [ChatGPT UI](https://developers.openai.com/plugins/build/chatgpt-ui).
 
-The flow now: verify the publisher's identity (W, business verification) in the OpenAI Platform organization settings; upload a plugin ZIP that includes the MCP server; the portal connects to the server, runs the domain challenge and scans the tools; then the listing, the review details and the policy attestations. One review at a time; feedback by email; publish by hand after approval.
+The flow: verify the publisher in the OpenAI Platform organization settings; at [platform.openai.com/plugins](https://platform.openai.com/plugins), **Upload new or existing plugin**, pick the verified developer identity, upload the ZIP; under **MCPs**, **Connect**: the domain challenge, OAuth sign-in, the tool scan; then **Review details** (reviewer credentials), **Submit for review** with the policy attestations. One review at a time per plugin. A rejection comes by email with the reason; fix and submit a corrected ZIP (or reply to appeal). After approval Jan presses **Publish**. The MCP server is rescanned daily after that: tool changes need no new ZIP.
 
-| Field | Limit | Ours |
-|---|---|---|
-| displayName | 30 | Firmkit (no "MCP" or "Plugin" in the name) |
-| shortDescription | 30 | Start and run a company |
-| longDescription | 4,000 | The Claude description above, with "Claude" made "ChatGPT" and **without the pricing paragraph**: no pricing, trial or promotion language |
-| developerName | 80 | W (from the verified identity) |
-| category | 1 | Productivity |
-| websiteURL | | https://firmkit.cc |
-| supportURL | | https://firmkit.cc/docs#support (support@firmkit.cc on that page) |
-| privacyPolicyURL | | https://firmkit.cc/privacy |
-| termsOfServiceURL | | https://firmkit.cc/terms |
-| defaultPrompt | 3 × 128 | Prompts 1 to 3 from the Claude section |
-| logo | square, ≥48 px | `logo-512.png` |
-| Authentication | | OAuth, registration `cimd` (the portal offers provided, dcr, cimd). CIMD avoids our DCR cap of 20 registrations a day per IP (store-kit Fix first 10) |
-| Domain verification | | The token as plain text at `https://firmkit.cc/.well-known/openai-apps-challenge` (code to add) |
-| Reviewer credentials | | Email and password for a demo company with sample data, no MFA, no magic links. We have Google sign-in only (Not met yet 9) |
-| Test cases | 5 positive, 3 negative | store-kit, ChatGPT test cases |
-| demo_recording_url | required | A recording of the 5 positive cases |
-| Iframes | | Justify the two views (`overview`, `pendingApprovals`): our own UI on our own domain |
-| commerce | | `review.commerce`: false, once `billing` is out of the ChatGPT tool list |
+### Checklist
 
-Also required by the guidelines: `readOnlyHint`, `destructiveHint` and `openWorldHint` set explicitly on every tool (done), unique descriptions that match behaviour (Not met yet 6), and no "unofficial connector or pass-through layer": named Stripe operations answer that too.
+| Requirement | Firmkit today | Smallest fix | Who |
+|---|---|---|---|
+| Publisher verified (individual, or business for "W") | Not done | Organization settings, General | **Jan** |
+| Org owner or Apps Management Write; a project **without EU data residency** | Unknown | Check the project's residency | **Jan** |
+| Public HTTPS MCP endpoint | Met: `https://firmkit.cc/mcp` answers 401 with `WWW-Authenticate` | | |
+| OAuth discovery, PKCE, RFC 9207 `iss` (gives the stable redirect `https://chatgpt.com/connector_platform_oauth_redirect`) | Met | | |
+| CIMD client `https://chatgpt.com/oauth/client.json` | **Was refused**: its document prefers `private_key_jwt`; we took `none` only. Fixed in `chatgpt-submission` (accepts a document that lists `none`) | Deploy | |
+| Domain challenge: the exact token as plain text at `https://firmkit.cc/.well-known/openai-apps-challenge` | Code in `chatgpt-submission`; the token comes from the portal | After deploy: `npx wrangler secret put OPENAI_APPS_CHALLENGE --env prod` with the token, then **Verify Domain** | **Jan** |
+| Plugin ZIP: `plugin.json` and `mcp.json` at the root, logo square ≥48 px | `store/chatgpt/` (build below) | | |
+| Listing: name and subtitle ≤30, description ≤4,000 without pricing, trials or promotions; category; 4 HTTPS URLs (website, support, privacy, terms); ≤3 prompts ≤128 | Met in `store/chatgpt/plugin.json` | | |
+| All three hints explicit on every tool (justifications no longer needed) | Met (`mcp-tool-meta.ts`) | | |
+| UI: CSP declared; domain metadata "still required when submitting a plugin with UI" | CSP met. Domain: `openai/widgetDomain` (the brand's host) in `chatgpt-submission`; not `ui.domain`, which Claude reads as its own sandbox | | |
+| `outputSchema` for tools with `structuredContent` | Met (#146) | | |
+| Iframe justification | Only for external frame domains; we embed none. If asked: the views are our own self-contained HTML, no outside requests (the upload view posts to firmkit.cc) | Paste if asked | **Jan** |
+| 5 positive and 3 negative test cases, release notes | In `plugin.json` (imported read-only; edit the file and upload again to change them) | Run each with the reviewer account first | **Jan** |
+| Demo video URL | Not made | Record the 5 positive cases in ChatGPT (unlisted YouTube or Loom) | **Jan** |
+| Reviewer login and password, no MFA, email/SMS codes or magic links; sample data | **Not met**: Google sign-in only | A demo company, plus a dedicated Google account (no code) or a reviewer password login (PR design) | **Jan** |
+| No generic executors, no pass-through layers | **Not met**: `stripeRead`/`stripeWrite` take any Stripe path | Named Stripe tools (PR design) | Decision |
+| No plans, subscriptions, upgrade or checkout links | **Not met**: `billing subscribe` makes a Checkout link; plan-limit answers point to it | PR design | Decision |
+| No money transfers | Risk: `stripeWrite` can POST transfers and payouts; live ones wait for the founder's click | Named Stripe tools leave these out | Decision |
+| Results without unneeded internal ids or personal data | Risk: results carry company, card and app ids (needed for later calls) and the founder's own app logs | Answer in review if flagged | |
+| Tools that only work elsewhere | Risk: `setRoutineTrigger` and three more start Claude routines; `uploadLink` needs a shell | Mention in the description's limits (done for the shell) | |
+| OpenAI's egress not challenged by Cloudflare on `/mcp`, `/oauth/*`, `/.well-known/*` | Unclear | Check WAF and bot settings on `firmkit.cc` | **Jan** |
+
+### Build the ZIP
+
+```bash
+D=$(mktemp -d) && mkdir -p $D/assets \
+  && cp store/chatgpt/plugin.json store/chatgpt/mcp.json $D/ \
+  && cp public/logo-512.png $D/assets/logo.png \
+  && (cd $D && zip -qr ~/Desktop/firmkit-chatgpt.zip .)
+```
+
+The review needs the demo video: add its URL as `review.demo_recording_url` in `plugin.json`, or type it in **Review details** if the portal lets you. `mcp.json` puts the OAuth settings (CIMD) under the server's `extensions["com.openai"]`, as OpenAI's docs show; the generic agent-plugins schema doesn't list that key. If the upload refuses it, remove the `extensions` block: ChatGPT picks CIMD by itself when the server advertises it.
+
+### Review details (typed in the portal, never in the ZIP)
+
+- Login URL: `https://firmkit.cc/mcp` (ChatGPT starts the sign-in)
+- The reviewer account and its password, and the demo company's name
+- Iframes: none external (see the checklist)

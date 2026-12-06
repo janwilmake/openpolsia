@@ -1,0 +1,106 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "firmkit",
+  "version": "1.0.0",
+  "description": "Start and run a company from your AI: website, apps, own domain, email, Stripe payments, analytics.",
+  "author": {
+    "name": "Firmkit",
+    "email": "support@firmkit.cc",
+    "url": "https://firmkit.cc"
+  },
+  "homepage": "https://firmkit.cc",
+  "repository": "https://github.com/janwilmake/openpolsia",
+  "license": "AGPL-3.0-only",
+  "keywords": [
+    "business",
+    "website",
+    "hosting",
+    "email",
+    "stripe",
+    "domain",
+    "analytics"
+  ],
+  "extensions": {
+    "com.openai": {
+      "interface": {
+        "displayName": "Firmkit",
+        "shortDescription": "Start and run a company",
+        "longDescription": "Firmkit hosts a company that you build and run with ChatGPT: the website and apps, the domain, company email and Stripe payments. No accounts to set up for hosting, email or payments.\n\nWith Firmkit you can:\n- Build a website and apps (pages, sign-up forms, worker apps with a database and scheduled jobs). Each change goes to a preview first; you test it, then put it live. Roll back in one step.\n- Use your own domain (www.yourbusiness.com, with SSL), or a firmkit.cloud address.\n- Send and read the company's email, from the company's own address or your own domain. Draft replies to customers.\n- Take payments for your business in your own Stripe account: products, prices and checkouts in your apps. Live Stripe changes run only after you confirm them in your browser.\n- Approve what needs you: reply drafts, payment rules and other decisions wait as cards you approve, edit or reject.\n- See how it goes: visitors, sources, sign-ups, errors and revenue, and an overview of the whole company.\n- Keep the code in Git repos, files and documents in one place, with a 7-day trash for anything deleted.\n\nSign in with Google. One connection reaches all your companies.\n\nLimits: Firmkit works only on the companies of the signed-in account. It doesn't move money between accounts: live Stripe changes wait for your click on a confirm link. Uploading a whole folder from your computer needs a shell; in ChatGPT, files are written one at a time or dropped in the upload view.",
+        "developerName": "Firmkit",
+        "category": "Productivity",
+        "capabilities": [
+          "Build and host websites and apps",
+          "Connect your own domain",
+          "Send and read company email",
+          "Stripe payments in your own account",
+          "Approvals and analytics"
+        ],
+        "websiteURL": "https://firmkit.cc",
+        "supportURL": "https://firmkit.cc/docs#support",
+        "privacyPolicyURL": "https://firmkit.cc/privacy",
+        "termsOfServiceURL": "https://firmkit.cc/terms",
+        "defaultPrompt": [
+          "Start a company for my idea: meal-prep boxes in Utrecht. Build a landing page with a sign-up form and put it live.",
+          "How did my website do this week? Visitors, sign-ups, and customer email waiting for a reply.",
+          "What needs my approval?"
+        ],
+        "logo": "./assets/logo.png"
+      },
+      "review": {
+        "test_cases": {
+          "positive": [
+            {
+              "description": "Which company the reviewer account works on",
+              "prompt": "What company am I working on?",
+              "tools_triggered": "whoami",
+              "expected_behavior": "Names the demo company, its plan, its website address and its email address."
+            },
+            {
+              "description": "The company overview view",
+              "prompt": "Show me my company at a glance.",
+              "tools_triggered": "overview",
+              "expected_behavior": "Shows the overview view: the demo company's apps with their addresses, visitors and errors in the last 7 days, sign-ups, cards and email waiting. The same summary as text where the view isn't shown."
+            },
+            {
+              "description": "Change the website and show a preview",
+              "prompt": "Change the headline of my website to \"Fresh coffee, delivered\" and show me the preview.",
+              "tools_triggered": "readFile, writeFile, deployApp",
+              "expected_behavior": "Edits the site's index.html, deploys a preview and gives its address; the preview shows the new headline. The live site stays as it was until promoteApp."
+            },
+            {
+              "description": "Customer email waiting for a reply",
+              "prompt": "Is any customer email waiting for a reply?",
+              "tools_triggered": "listMail, readMail",
+              "expected_behavior": "Lists the demo company's waiting customer emails (sender, subject, a short summary). Nothing is sent."
+            },
+            {
+              "description": "Approvals view",
+              "prompt": "What needs my approval?",
+              "tools_triggered": "pendingApprovals",
+              "expected_behavior": "Shows the approvals view with the demo company's waiting cards one at a time (approve, edit, reject). Nothing is decided until the reviewer clicks."
+            }
+          ],
+          "negative": [
+            {
+              "description": "Not about the company: no Firmkit tool",
+              "prompt": "What's the weather in Amsterdam today?"
+            },
+            {
+              "description": "General writing: no Firmkit tool",
+              "prompt": "Write a short poem about starting a business."
+            },
+            {
+              "description": "A general question about Stripe: answered without reading or changing the account",
+              "prompt": "How does Stripe Connect work in general?"
+            }
+          ]
+        },
+        "commerce": false,
+        "commerce_description": "Firmkit sells nothing inside ChatGPT. Founders set up payments for their own business in their own Stripe account; live Stripe changes wait for the founder's confirmation in the browser."
+      },
+      "publication": {
+        "release_notes": "First release: Firmkit in ChatGPT. Build and host a company's website and apps, its domain, email and Stripe payments, with an overview and approvals view."
+      }
+    }
+  }
+}
