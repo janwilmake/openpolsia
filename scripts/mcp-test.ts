@@ -97,6 +97,16 @@
 // DO's tool list equals the worker's fixed list; the stage kept a minute
 // per company (whoami refreshes it); initialize and server/discover limited
 // per minute.
+// uploadFiles, the drop zone (mcp-upload-files.ts): listed with its view,
+// the view served with its CSP (connectDomains) and a script that parses;
+// the token only in the result's _meta (never in content, structuredContent
+// or the log); the endpoint's CORS preflight; a PUT lands a document or a
+// preview file, an overwrite keeps the earlier version in the trash
+// (coalesced within the hour), one running chat note; a missing, wrong,
+// tampered or expired token and a revoked grant 401, another founder's
+// company 403, traversal and bad encoding refused (not counted); the caps
+// per file, per drop zone and per company day; replace's begin once, before
+// the first file, within the delete budget, undone by restoring.
 import assert from "node:assert/strict";
 import { readFileSync, readdirSync } from "node:fs";
 import { createHash } from "node:crypto";
@@ -116,7 +126,8 @@ import { listCompanyGrants, forgetMcpCompany, redirectMatches, validRedirectUri,
 import { billingApi, defaultCompany, ACCOUNT_TOOL_NAMES, DELETE_LINK_TTL_MS } from "../src/mcp-account";
 import { syncActiveCompanies } from "../src/plan";
 import { movedPageHTML } from "../src/pages/moved";
-import { receiveUpload, planEntry, MAX_UPLOAD_BYTES } from "../src/mcp-upload";
+import { receiveUpload, beginDropZone, planEntry, MAX_UPLOAD_BYTES, MAX_UPLOAD_ENTRIES } from "../src/mcp-upload";
+import { UPLOAD_URI, UPLOAD_META, UPLOAD_FILES_PATH, UPLOAD_FILES_TTL_MS } from "../src/mcp-upload-files";
 import { receiveSecret, readCapped, SECRET_LINKS_PER_DAY } from "../src/mcp-secret";
 import { MCP_UPLOAD_BYTES_PER_DAY, MCP_VERSIONS_PER_DAY } from "../src/caps";
 import { MAX_SAVED_DOC_BYTES, DOC_REV_SQL, documentSource } from "../src/doc-store";
@@ -220,6 +231,7 @@ main.exec(readFileSync(join(ROOT, "migrations/0041_mcp_secret_link.sql"), "utf8"
 main.exec(readFileSync(join(ROOT, "migrations/0042_mcp_sessions.sql"), "utf8"));
 main.exec(readFileSync(join(ROOT, "migrations/0044_routine_triggers.sql"), "utf8"));
 main.exec(readFileSync(join(ROOT, "migrations/0045_stripe_approval_link.sql"), "utf8"));
+main.exec(readFileSync(join(ROOT, "migrations/0048_mcp_upload_files.sql"), "utf8"));
 main.exec(readFileSync(join(ROOT, "migrations/0022_files.sql"), "utf8"));
 main.exec(readFileSync(join(ROOT, "migrations/0027_stripe_connect.sql"), "utf8"));
 // Own domains and email on them (step 7: domainSteps, setupDomain, mail tools)
@@ -355,6 +367,10 @@ const COMPANY_DO = {
     mcpUpload: async (caller: McpCaller, u: any, body: ReadableStream<Uint8Array>) => {
       doCalls.push({ company: id, caller, name: "(upload)" });
       return receiveUpload(depsOf(id), caller, u, body);
+    },
+    mcpUploadBegin: async (caller: McpCaller, folder: string) => {
+      doCalls.push({ company: id, caller, name: "(upload begin)" });
+      return beginDropZone(depsOf(id), caller, folder);
     },
     mcpSecret: async (name: string, value: string) => {
       doCalls.push({ company: id, caller: { userId: "", grantId: "", client: "" }, name: "(secret)" });
@@ -519,7 +535,7 @@ const STEP7_TOOLS = ["setAppEnabled", "listRepos", "domainSteps", "setupDomain",
 // The account tools (mcp-account.ts), in every tools/list too
 const ACCOUNT_TOOLS = ["activateCompany", "billing", "createCompany", "deleteCompany", "listCompanies", "listConnections", "revokeConnection", "switchCompany"];
 // The MCP apps' tools (mcp-apps.ts), run in the worker with the DO's help
-const APP_TOOLS = ["decideCard", "overview", "pendingApprovals", "stripeRule"];
+const APP_TOOLS = ["decideCard", "overview", "pendingApprovals", "stripeRule", "uploadFiles"];
 const ALL_TOOLS = [...MCP_TOOLS, ...ACCOUNT_TOOLS, ...APP_TOOLS].sort();
 const founder = await sessionCookie("u1");
 
@@ -3716,12 +3732,15 @@ const openIds = async () => (await tool("pendingApprovals")).data.cards.map((c: 
 /** Close every open card of c1 (so each check starts from a known queue) */
 const clearCards = () => companies.c1.sql.exec("UPDATE card SET status = 'rejected', decided_at = ? WHERE status IN ('pending', 'sending')", new Date().toISOString());
 
-await test("MCP apps: initialize offers resources; resources/list and read give two self-contained views; pendingApprovals and overview name them", async () => {
+await test("MCP apps: initialize offers resources; resources/list and read give the self-contained views; pendingApprovals and overview name them", async () => {
   const init = (await (await rpc(T, { jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2025-11-25", capabilities: { extensions: { "io.modelcontextprotocol/ui": { mimeTypes: [MCP_APP_MIME] } } }, clientInfo: { name: "x", version: "1" } } })).json()) as any;
   assert.deepEqual(init.result.capabilities.resources, { listChanged: false });
   assert.equal(MCP_APP_MIME, "text/html;profile=mcp-app");
   const list = (await (await rpc(T, { jsonrpc: "2.0", id: 2, method: "resources/list" })).json()) as any;
-  assert.deepEqual(list.result.resources.filter((r: any) => r.uri.startsWith("ui://")).map((r: any) => [r.uri, r.mimeType]).sort(), [[APPROVALS_URI, MCP_APP_MIME], [OVERVIEW_URI, MCP_APP_MIME]].sort());
+  assert.deepEqual(
+    list.result.resources.filter((r: any) => r.uri.startsWith("ui://")).map((r: any) => [r.uri, r.mimeType]).sort(),
+    [[APPROVALS_URI, MCP_APP_MIME], [OVERVIEW_URI, MCP_APP_MIME], [UPLOAD_URI, MCP_APP_MIME]].sort()
+  );
   assert.deepEqual(((await (await rpc(T, { jsonrpc: "2.0", id: 2, method: "resources/templates/list" })).json()) as any).result, { resourceTemplates: [] });
   for (const uri of [APPROVALS_URI, OVERVIEW_URI]) {
     const read = (await (await rpc(T, { jsonrpc: "2.0", id: 3, method: "resources/read", params: { uri } })).json()) as any;
@@ -4423,12 +4442,333 @@ await test("overview: the seeded company's apps, visitors, errors, sign-ups, rev
 await test("the app tools without a company answer that one is needed", async () => {
   main.prepare(`INSERT INTO "user" (id, name, email, emailVerified, createdAt, updatedAt) VALUES ('u9', 'u9', 'nine@example.com', 1, ?, ?)`).run(now, now);
   const g = await rawConnect(await sessionCookie("u9"), (await register("No company (apps)")).client_id);
-  for (const name of ["pendingApprovals", "overview", "decideCard", "stripeRule"]) {
+  for (const name of ["pendingApprovals", "overview", "decideCard", "stripeRule", "uploadFiles"]) {
     freshMinute();
-    const r = (await callTool(g.access_token, name, name === "decideCard" ? { id: "x", decision: "approve" } : name === "stripeRule" ? { kind: "x", action: "allow" } : {})) as any;
+    const r = (await callTool(g.access_token, name, name === "decideCard" ? { id: "x", decision: "approve" } : name === "stripeRule" ? { kind: "x", action: "allow" } : name === "uploadFiles" ? { folder: "apps/x/" } : {})) as any;
     assert.equal(r.result.isError, true, name);
     assert.match(r.result.content[0].text, /company/i, name);
   }
+});
+
+// ---------- uploadFiles: a drop zone in the chat (mcp-upload-files.ts, mcp-apps/upload.html) ----------
+
+ip = "198.51.100.210";
+const dz = await rawConnect(founder, (await register("Claude (drop zone)")).client_id);
+async function dropZone(args: Record<string, unknown>, token = dz.access_token) {
+  freshMinute();
+  const r = (await callTool(token, "uploadFiles", args)) as any;
+  assert.equal(r.result?.isError, false, JSON.stringify(r).slice(0, 300));
+  return { result: r.result, ...(r.result._meta[UPLOAD_META] as { uploadUrl: string; token: string; expiresAt: string; folder: string; replace: boolean }) };
+}
+const dzPut = (token: string, path: string, body: Uint8Array | string, headers: Record<string, string> = {}) => {
+  const bytes = typeof body === "string" ? enc(body) : body;
+  return call(ORIGIN + UPLOAD_FILES_PATH + "/" + path, {
+    method: "PUT",
+    headers: { authorization: `Bearer ${token}`, "content-type": "application/octet-stream", "content-length": String(bytes.byteLength), ...headers },
+    body: bytes
+  });
+};
+const dzBegin = (token: string) => call(ORIGIN + UPLOAD_FILES_PATH + "/begin", { method: "POST", headers: { authorization: `Bearer ${token}` } });
+const dzRow = (token: string) => q(`SELECT * FROM mcp_upload_files WHERE token_hash = ?`, createHash("sha256").update("mcp-upload-files:" + token).digest("hex"))[0] as any;
+
+await test("uploadFiles: listed with its view; the view served with its CSP (connectDomains) and a script that parses; the token only in _meta", async () => {
+  const tools = ((await (await rpc(dz.access_token, { jsonrpc: "2.0", id: 1, method: "tools/list" })).json()) as any).result.tools as any[];
+  const t = tools.find((x) => x.name === "uploadFiles");
+  assert.equal(t._meta.ui.resourceUri, UPLOAD_URI);
+  assert.equal(t._meta["ui/resourceUri"], UPLOAD_URI);
+  assert.equal(t.inputSchema.properties.replace.type, "boolean");
+  assert.deepEqual(t.inputSchema.required, ["folder"]);
+  assert.ok(t.inputSchema.properties[COMPANY_ARG], "a company tool");
+  const list = (await (await rpc(dz.access_token, { jsonrpc: "2.0", id: 2, method: "resources/list" })).json()) as any;
+  assert.deepEqual(list.result.resources.find((r: any) => r.uri === UPLOAD_URI)._meta.ui.csp, { connectDomains: [ORIGIN], resourceDomains: [] });
+  const read = (await (await rpc(dz.access_token, { jsonrpc: "2.0", id: 3, method: "resources/read", params: { uri: UPLOAD_URI } })).json()) as any;
+  const c = read.result.contents[0];
+  assert.equal(c.mimeType, MCP_APP_MIME);
+  assert.deepEqual(c._meta.ui.csp, { connectDomains: ["https://openpolsia.com"], resourceDomains: [] });
+  // The other views reach nothing
+  const other = (await (await rpc(dz.access_token, { jsonrpc: "2.0", id: 4, method: "resources/read", params: { uri: APPROVALS_URI } })).json()) as any;
+  assert.deepEqual(other.result.contents[0]._meta.ui.csp, { connectDomains: [], resourceDomains: [] });
+  assert.match(c.text, /^<!DOCTYPE html>/);
+  assert.match(c.text, /protocolVersion: "2026-01-26"/);
+  assert.match(c.text, /#10120f/, "the dark look");
+  for (const s of ['"[openpolsia-upload]"', "webkitdirectory", "webkitGetAsEntry", "multiple", "ui/update-model-context", '"ui/message"', '"com.openpolsia/upload"', "/begin", "Fetch blocked", "Picker blocked", "securitypolicyviolation"]) {
+    assert.ok(c.text.includes(s), s);
+  }
+  assert.doesNotMatch(c.text, /<script[^>]+src=|<link[^>]+href=|@import|url\(/i, "nothing loaded from outside");
+  assert.doesNotMatch(c.text, /innerHTML/);
+  const scripts = [...c.text.matchAll(/<script>([\s\S]*?)<\/script>/g)].map((m: any) => m[1]);
+  assert.equal(scripts.length, 1);
+  new Function(scripts[0]);
+
+  const before = Date.now();
+  const r = await dropZone({ folder: "/apps/drop/" });
+  assert.match(r.result.content[0].text, /^A drop zone is shown; files the founder adds land in apps\/drop\/\. When done, the view tells you what landed\./);
+  assert.match(r.result.content[0].text, /If no drop zone appears.*uploadLink and curl/);
+  assert.match(r.token, /^opuf_[A-Za-z0-9_-]{43}$/);
+  assert.equal(r.uploadUrl, ORIGIN + "/mcp/upload-files");
+  assert.equal(r.folder, "apps/drop");
+  assert.equal(r.replace, false);
+  assert.ok(Math.abs(Date.parse(r.expiresAt) - before - UPLOAD_FILES_TTL_MS) < 5000, "60 minutes");
+  assert.deepEqual(r.result.structuredContent.folder, "apps/drop/");
+  for (const part of [r.result.content, r.result.structuredContent]) assert.ok(!JSON.stringify(part).includes(r.token), "never for the model");
+  assert.ok(!JSON.stringify(r.result.content).includes(r.uploadUrl));
+  assert.equal(q(`SELECT COUNT(*) AS n FROM mcp_upload_files WHERE token_hash LIKE 'opuf_%'`)[0].n, 0, "only a hash stored");
+  assert.ok(dzRow(r.token), "stored by its hash");
+  assert.ok(!q(`SELECT args FROM mcp_call`).some((x: any) => String(x.args).includes(r.token)));
+  // Bad folders and another founder's company: no token
+  const n = q(`SELECT COUNT(*) AS n FROM mcp_upload_files`)[0].n;
+  freshMinute();
+  for (const args of [{ folder: "", replace: true }, { folder: "apps", replace: true }, { folder: "apps/../x" }, { folder: "x", replace: "yes" }, { folder: "x", company: "other" }, { folder: "x", company: "c2" }]) {
+    const bad = (await callTool(dz.access_token, "uploadFiles", args)) as any;
+    assert.equal(bad.result.isError, true, JSON.stringify(args));
+  }
+  assert.equal(q(`SELECT COUNT(*) AS n FROM mcp_upload_files`)[0].n, n);
+  assert.equal(q(`SELECT COUNT(*) AS n FROM mcp_upload_files WHERE company_id = 'c2'`)[0].n, 0);
+});
+
+await test("the endpoint: CORS preflight and headers; a PUT lands a document (or a preview file); an overwrite keeps the earlier version in the trash; one running chat note", async () => {
+  const pre = await call(ORIGIN + UPLOAD_FILES_PATH + "/index.html", {
+    method: "OPTIONS",
+    headers: { origin: "https://abc.claudemcpcontent.com", "access-control-request-method": "PUT", "access-control-request-headers": "authorization, content-type" }
+  });
+  assert.equal(pre.status, 204);
+  assert.equal(pre.headers.get("access-control-allow-origin"), "*");
+  assert.match(pre.headers.get("access-control-allow-methods") || "", /PUT/);
+  assert.match(pre.headers.get("access-control-allow-methods") || "", /POST/);
+  assert.match(pre.headers.get("access-control-allow-headers") || "", /Authorization/);
+  assert.match(pre.headers.get("access-control-allow-headers") || "", /Content-Type/);
+  const check = await call(ORIGIN + UPLOAD_FILES_PATH, { headers: { origin: "https://abc.claudemcpcontent.com" } });
+  assert.equal(check.status, 200);
+  assert.deepEqual(await check.json(), { ok: true });
+  assert.equal(check.headers.get("access-control-allow-origin"), "*");
+
+  const { token } = await dropZone({ folder: "apps/drop" });
+  const res = await dzPut(token, "index.html", "<h1>v1</h1>", { origin: "https://abc.claudemcpcontent.com" });
+  const out = (await res.json()) as any;
+  assert.equal(res.status, 200, JSON.stringify(out));
+  assert.equal(res.headers.get("access-control-allow-origin"), "*", "the view can read the answer");
+  assert.equal(out.saved[0].title, "apps/drop/index.html");
+  assert.equal(out.saved[0].created, true);
+  assert.equal(c1Doc("apps/drop/index.html").content, "<h1>v1</h1>");
+  assert.equal(documentSource(companies.c1.sql, c1Doc("apps/drop/index.html").id), "mcp", "marked as an outside agent's");
+  // Nested and encoded paths
+  const nested = await dzPut(token, "css/" + encodeURIComponent("my site.css"), "body{}");
+  assert.equal(nested.status, 200);
+  assert.equal(c1Doc("apps/drop/css/my site.css").content, "body{}");
+  // A binary file: the app's preview files, as with uploadLink
+  const bin = await dzPut(token, "logo.bin", new Uint8Array([0, 255, 1, 254, 0, 0]));
+  const binOut = (await bin.json()) as any;
+  assert.equal(bin.status, 200, JSON.stringify(binOut));
+  assert.equal(binOut.saved[0].kind, "file");
+  assert.match(binOut.saved[0].where, /drop's preview files/);
+  assert.equal(c1Doc("apps/drop/logo.bin"), undefined);
+  // An overwrite: the earlier version in the trash; again within the hour: no new entry
+  const trashCount = () => ([...companies.c1.sql.exec("SELECT COUNT(*) AS n FROM trash")] as any[])[0].n;
+  const id = c1Doc("apps/drop/index.html").id;
+  const v2 = (await (await dzPut(token, "index.html", "<h1>v2</h1>")).json()) as any;
+  assert.match(v2.saved[0].replaced, /earlier version is in the trash/);
+  assert.equal(v2.trashed.length, 1);
+  assert.deepEqual(([...companies.c1.sql.exec("SELECT content FROM trash_document WHERE trash_id = ?", v2.trashed[0].id)] as any[]).map((r) => r.content), ["<h1>v1</h1>"]);
+  const n = trashCount();
+  assert.equal((await dzPut(token, "index.html", "<h1>v3</h1>")).status, 200);
+  assert.equal(trashCount(), n, "coalesced");
+  assert.equal(c1Doc("apps/drop/index.html").id, id, "the same document");
+  assert.equal((await dzPut(token, "index.html", "<h1>v3</h1>")).status, 200, "unchanged is fine");
+  const undo = await callTool(dz.access_token, "restoreFromTrash", { id: v2.trashed[0].id });
+  assert.equal(undo.result.isError, false, undo.result.content[0].text);
+  assert.equal(c1Doc("apps/drop/index.html").content, "<h1>v1</h1>");
+  // One running note in the chat for the drop zone, not one per file
+  const notes = [...companies.c1.sql.exec("SELECT content, source FROM chat_message WHERE id LIKE 'mcp-drop:%'")] as any[];
+  assert.equal(notes.length, 1);
+  assert.equal(notes[0].source, "mcp");
+  assert.equal(notes[0].content, "(Note: An outside agent (MCP) uploaded 5 files to `apps/drop/` from the drop zone in the founder's chat.)");
+  assert.ok(!q(`SELECT args FROM mcp_call WHERE tool = 'upload-files'`).some((x: any) => String(x.args).includes(token)));
+  assert.ok(q(`SELECT args FROM mcp_call WHERE tool = 'upload-files'`).some((x: any) => /index\.html/.test(String(x.args))), "logged");
+});
+
+await test("refused: a missing, wrong, tampered or expired token (401), a revoked grant (401), another founder's company (403), traversal, no Content-Length", async () => {
+  const { token } = await dropZone({ folder: "notes/dz" });
+  const plain = (headers: Record<string, string>) => call(ORIGIN + UPLOAD_FILES_PATH + "/a.txt", { method: "PUT", headers: { "content-length": "1", ...headers }, body: enc("a") });
+  for (const auth of [null, "Bearer nope", "Basic " + token, `Bearer ${token.slice(0, -1)}${token.endsWith("A") ? "B" : "A"}`, "Bearer opuf_" + "a".repeat(43)]) {
+    const res = await plain(auth ? { authorization: auth } : {});
+    assert.equal(res.status, 401, String(auth));
+    assert.equal(res.headers.get("access-control-allow-origin"), "*");
+  }
+  assert.equal(c1Doc("notes/dz/a.txt"), undefined);
+  // Traversal, absolute paths, bad encoding: refused, and not counted
+  for (const path of ["a%2F..%2F..%2Fx.txt", "..%2Fx.txt", "%2Fetc%2Fpasswd", "a%5Cb.txt", "%E0%A4%A"]) {
+    const res = await dzPut(token, path, "x");
+    assert.equal(res.status, 400, path);
+  }
+  assert.equal(dzRow(token).files, 0, "refused files given back");
+  assert.equal(dzRow(token).bytes, 0);
+  assert.equal(q(`SELECT COUNT(*) AS n FROM mcp_call WHERE tool = 'upload-files' AND args LIKE '%x.txt%' AND ok = 1`)[0].n, 0);
+  // No Content-Length, no path
+  const noLength = await call(ORIGIN + UPLOAD_FILES_PATH + "/a.txt", { method: "PUT", headers: { authorization: `Bearer ${token}` }, body: enc("a") });
+  assert.equal(noLength.status, 411);
+  assert.equal((await dzPut(token, "", "x")).status, 400);
+  assert.equal((await call(ORIGIN + UPLOAD_FILES_PATH + "/a.txt", { method: "DELETE", headers: { authorization: `Bearer ${token}` } })).status, 405);
+  // Expired
+  main.prepare(`UPDATE mcp_upload_files SET expires_at = 1 WHERE token_hash = ?`).run(dzRow(token).token_hash);
+  const late = await dzPut(token, "a.txt", "a");
+  assert.equal(late.status, 401);
+  assert.match(((await late.json()) as any).error, /expired/);
+  // A revoked grant
+  const other = await rawConnect(founder);
+  const t2 = (await dropZone({ folder: "notes/dz" }, other.access_token)).token;
+  assert.equal((await dzPut(t2, "ok.txt", "ok")).status, 200);
+  await revokeGrant(DB, other.grant);
+  const revoked = await dzPut(t2, "b.txt", "b");
+  assert.equal(revoked.status, 401);
+  assert.match(((await revoked.json()) as any).error, /revoked/);
+  assert.equal(c1Doc("notes/dz/b.txt"), undefined);
+  // The company now another founder's
+  const t3 = (await dropZone({ folder: "notes/dz" })).token;
+  main.prepare(`UPDATE "company" SET user_id = 'u2' WHERE id = 'c1'`).run();
+  const lost = await dzPut(t3, "c.txt", "c");
+  main.prepare(`UPDATE "company" SET user_id = 'u1' WHERE id = 'c1'`).run();
+  assert.equal(lost.status, 403);
+  assert.equal(c1Doc("notes/dz/c.txt"), undefined);
+  // A token for c1 never writes elsewhere: c2's DO isn't asked
+  assert.ok(!doCalls.some((d) => d.company === "c2" && /upload/.test(d.name || "")));
+});
+
+await test(`caps: ${MAX_UPLOAD_BYTES / 1048576} MB a file, ${MAX_UPLOAD_ENTRIES} files and ${MAX_UPLOAD_BYTES / 1048576} MB per drop zone, ${MCP_UPLOAD_BYTES_PER_DAY / 1048576} MB a day per company`, async () => {
+  const { token } = await dropZone({ folder: "notes/caps" });
+  const huge = await dzPut(token, "big.bin", "x", { "content-length": String(MAX_UPLOAD_BYTES + 1) });
+  assert.equal(huge.status, 413);
+  const hash = dzRow(token).token_hash;
+  main.prepare(`UPDATE mcp_upload_files SET files = ? WHERE token_hash = ?`).run(MAX_UPLOAD_ENTRIES, hash);
+  const many = await dzPut(token, "one-more.txt", "x");
+  assert.equal(many.status, 413);
+  assert.match(((await many.json()) as any).error, new RegExp(`at most ${MAX_UPLOAD_ENTRIES} files`));
+  main.prepare(`UPDATE mcp_upload_files SET files = 0, bytes = ? WHERE token_hash = ?`).run(MAX_UPLOAD_BYTES - 2, hash);
+  assert.equal((await dzPut(token, "three.txt", "abc")).status, 413, "over the drop zone's bytes");
+  assert.equal((await dzPut(token, "two.txt", "ab")).status, 200, "up to them");
+  assert.equal(dzRow(token).bytes, MAX_UPLOAD_BYTES);
+  // The company's day (receiveUpload's cap): refused, and given back to the drop zone
+  const t2 = (await dropZone({ folder: "notes/caps" })).token;
+  const day = new Date().toISOString().slice(0, 10);
+  main.prepare(`INSERT OR REPLACE INTO daily_cap (day, kind, n) VALUES (?, 'mcp_upload:c1', ?)`).run(day, MCP_UPLOAD_BYTES_PER_DAY);
+  const daily = await dzPut(t2, "d.txt", "d");
+  main.prepare(`DELETE FROM daily_cap WHERE kind = 'mcp_upload:c1'`).run();
+  assert.equal(daily.status, 429);
+  assert.equal(dzRow(t2).files, 0);
+  assert.equal(c1Doc("notes/caps/d.txt"), undefined);
+});
+
+await test("replace: begin moves the folder's documents to the trash once (one entry), files wait for it; restoring undoes the upload", async () => {
+  companies.c1.write("apps/rep/a.html", "old a");
+  companies.c1.write("apps/rep/b.html", "old b");
+  const plainZone = (await dropZone({ folder: "apps/rep" })).token;
+  const nothing = await dzBegin(plainZone);
+  assert.equal(nothing.status, 200);
+  assert.equal(((await nothing.json()) as any).moved, 0, "without replace begin clears nothing");
+  assert.ok(c1Doc("apps/rep/b.html"));
+
+  const r = await dropZone({ folder: "apps/rep", replace: true });
+  assert.equal(r.replace, true);
+  assert.match(r.result.content[0].text, /replace: the folder's documents go to the trash first/);
+  const early = await dzPut(r.token, "a.html", "new a");
+  assert.equal(early.status, 409);
+  assert.match(((await early.json()) as any).error, /begin first/);
+  assert.equal(c1Doc("apps/rep/a.html").content, "old a");
+  // While begin clears the folder, files wait (they'd go to the trash with it)
+  main.prepare(`UPDATE mcp_upload_files SET begun_at = -1 WHERE token_hash = ?`).run(dzRow(r.token).token_hash);
+  const meanwhile = await dzPut(r.token, "a.html", "new a");
+  assert.equal(meanwhile.status, 409);
+  assert.match(((await meanwhile.json()) as any).error, /still being cleared/);
+  assert.equal((await dzBegin(r.token)).status, 409, "no second begin meanwhile");
+  main.prepare(`UPDATE mcp_upload_files SET begun_at = NULL WHERE token_hash = ?`).run(dzRow(r.token).token_hash);
+  const begin = await dzBegin(r.token);
+  const b = (await begin.json()) as any;
+  assert.equal(begin.status, 200, JSON.stringify(b));
+  assert.equal(begin.headers.get("access-control-allow-origin"), "*");
+  assert.equal(b.moved, 2);
+  assert.ok(dzRow(r.token).begun_at > 0, "done: files may come");
+  assert.equal(c1Doc("apps/rep/a.html"), undefined);
+  assert.equal(c1Doc("apps/rep/b.html"), undefined);
+  assert.match(c1Notes().at(-1).content, /moved 2 documents of `apps\/rep\/` to the trash: the drop zone in the founder's chat replaces the folder/);
+  assert.equal((await dzBegin(r.token)).status, 409, "once");
+  const put1 = (await (await dzPut(r.token, "a.html", "new a")).json()) as any;
+  assert.equal(put1.saved[0].created, true);
+  assert.equal(put1.trashed, undefined, "nothing else to the trash");
+  assert.equal((await dzBegin(r.token)).status, 409, "never after a file");
+  assert.equal(c1Doc("apps/rep/a.html").content, "new a");
+  // Undo: the old folder back, the upload's document of the same name out
+  const undo = await callTool(dz.access_token, "restoreFromTrash", { id: b.trashId });
+  assert.equal(undo.result.isError, false, undo.result.content[0].text);
+  assert.deepEqual(([...companies.c1.sql.exec("SELECT content FROM document WHERE title LIKE 'apps/rep/%' ORDER BY title")] as any[]).map((x) => x.content), ["old a", "old b"]);
+
+  // From the delete budget: none left, nothing moved, and it can be tried again
+  const r2 = await dropZone({ folder: "apps/rep", replace: true });
+  const budgetId = `mcp:${dz.grant}:${new Date().toISOString().slice(0, 10)}`;
+  const was = ([...companies.c1.sql.exec("SELECT documents FROM delete_budget WHERE id = ?", budgetId)] as any[])[0].documents;
+  companies.c1.sql.exec("UPDATE delete_budget SET documents = 0 WHERE id = ?", budgetId);
+  const refused = await dzBegin(r2.token);
+  assert.equal(refused.status, 400);
+  assert.match(((await refused.json()) as any).error, /may delete 0 more today.*Nothing was moved/);
+  assert.ok(c1Doc("apps/rep/a.html"));
+  assert.equal(dzRow(r2.token).begun_at, null, "not used up");
+  companies.c1.sql.exec("UPDATE delete_budget SET documents = ? WHERE id = ?", was, budgetId);
+  assert.equal((await dzBegin(r2.token)).status, 200);
+});
+
+await test("side by side: a drop zone file whose document changed while it waited on D1 isn't written (no second document of one title, no change lost)", async () => {
+  // Another request runs in the DO while this one waits on D1: simulated by
+  // a write to the document when the upload reserves its daily bytes
+  const caller = { userId: "u1", grantId: dz.grant, client: "check" } as McpCaller;
+  const meanwhile = (hook: () => void) => {
+    let done = false;
+    const db = {
+      prepare: (sql: string) => {
+        if (!done && /daily_cap/.test(sql)) {
+          done = true;
+          hook();
+        }
+        return DB.prepare(sql);
+      }
+    } as any;
+    return { ...depsOf("c1"), db };
+  };
+  const body = (text: string) => new Response(enc(text)).body!;
+  const titled = () => [...companies.c1.sql.exec("SELECT content FROM document WHERE title = 'notes/twice/same.txt'")] as any[];
+  // New: another request made the document meanwhile
+  const made = await receiveUpload(meanwhile(() => companies.c1.write("notes/twice/same.txt", "other")), caller, { folder: "notes/twice", replace: false, path: "same.txt", dropZone: { noteId: "t1" } }, body("mine"));
+  assert.equal(made.status, 200);
+  assert.deepEqual(made.body.saved, []);
+  assert.match((made.body.notSaved as any[])[0].reason, /changed while this file was uploaded/);
+  assert.deepEqual(titled().map((r) => r.content), ["other"], "one document, the other request's");
+  // Changed: another request changed it meanwhile
+  const id = c1Doc("notes/twice/same.txt").id;
+  const changed = await receiveUpload(
+    meanwhile(() => companies.c1.sql.exec("UPDATE document SET content = 'theirs' WHERE id = ?", id)),
+    caller,
+    { folder: "notes/twice", replace: false, path: "same.txt", dropZone: { noteId: "t1" } },
+    body("mine again")
+  );
+  assert.deepEqual(changed.body.saved, []);
+  assert.deepEqual(titled().map((r) => r.content), ["theirs"], "their change kept");
+  // Nothing in between: written
+  const ok = await receiveUpload(depsOf("c1"), caller, { folder: "notes/twice", replace: false, path: "same.txt", dropZone: { noteId: "t1" } }, body("last"));
+  assert.equal((ok.body.saved as any[]).length, 1);
+  assert.deepEqual(titled().map((r) => r.content), ["last"]);
+});
+
+await test("a drop zone file refused with a 200 (notSaved) is given back to the drop zone", async () => {
+  const { token } = await dropZone({ folder: "notes/back" });
+  companies.c1.write("notes/back/v.txt", "v1");
+  // No earlier version may be kept today: the overwrite is refused
+  const day = new Date().toISOString().slice(0, 10);
+  main.prepare(`INSERT OR REPLACE INTO daily_cap (day, kind, n) VALUES (?, ?, ?)`).run(day, `mcp_versions:${dz.grant}`, MCP_VERSIONS_PER_DAY);
+  const res = await dzPut(token, "v.txt", "v2");
+  main.prepare(`DELETE FROM daily_cap WHERE kind = ?`).run(`mcp_versions:${dz.grant}`);
+  const out = (await res.json()) as any;
+  assert.deepEqual(out.saved, [], JSON.stringify(out));
+  assert.match(out.notSaved[0].reason, /earlier versions a day/);
+  assert.equal(dzRow(token).files, 0);
+  assert.equal(dzRow(token).bytes, 0);
+  assert.equal(c1Doc("notes/back/v.txt").content, "v1");
 });
 
 // ---------- MCP only, step 5: skills over MCP (mcp-skills.ts, mcp-stage.ts) ----------

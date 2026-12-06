@@ -18,6 +18,8 @@
 //   against the month's budget, the plan. The same data the dashboard's
 //   panels read (apps.list, analyticsSummary, signupSummary, usageStatus,
 //   paymentsSummary, storedDomainSummaries, getPlan).
+// - uploadFiles: a drop zone for files and folders from the founder's
+//   computer, for chats without a shell (mcp-upload-files.ts).
 //
 // The MCP Apps extension (io.modelcontextprotocol/ui, spec 2026-01-26:
 // github.com/modelcontextprotocol/ext-apps, specification/2026-01-26/
@@ -27,9 +29,11 @@
 // text/html;profile=mcp-app, and the view talks JSON-RPC over postMessage
 // with the host (ui/initialize, ui/notifications/tool-result, tools/call).
 // The views are static, self-contained HTML (no outside requests, the
-// host's default CSP): the data comes in the tool results. Every result
-// also has a short text version (content) for the model and for clients
-// without apps; structuredContent carries the same for the view.
+// host's default CSP): the data comes in the tool results. The one
+// exception is uploadFiles' drop zone (mcp-upload-files.ts), which sends
+// files to the platform host (its origin in _meta.ui.csp.connectDomains).
+// Every result also has a short text version (content) for the model and
+// for clients without apps; structuredContent carries the same for the view.
 //
 // These tools run in the worker (mcp.ts) after it checked the token, the
 // grant and that the user owns the company; the company DO's side is two
@@ -52,6 +56,8 @@ import type { Env } from "./types";
 import { LINK_ONLY_ACTIONS, makeApprovalLink } from "./stripe-approval-link";
 import approvalsHTML from "./mcp-apps/approvals.html";
 import overviewHTML from "./mcp-apps/overview.html";
+import uploadHTML from "./mcp-apps/upload.html";
+import { UPLOAD_FILES_TOOL, UPLOAD_URI, uploadFilesCall } from "./mcp-upload-files";
 
 export const MCP_APP_MIME = "text/html;profile=mcp-app";
 // A new URI per change hosts must see: Claude keeps a view's HTML and _meta
@@ -68,26 +74,34 @@ const RETIRED_URIS: Record<string, string> = {
 
 // ---------- Resources (resources/list, resources/read) ----------
 
+// connect: the view sends requests to the platform host (the drop zone's
+// uploads): its origin in the CSP the host makes (_meta.ui.csp)
 const RESOURCES = [
-  { uri: APPROVALS_URI, name: "pendingApprovals", title: "Approvals", description: "The cards waiting for the founder, one at a time", html: approvalsHTML },
-  { uri: OVERVIEW_URI, name: "overview", title: "Overview", description: "The company at a glance", html: overviewHTML }
+  { uri: APPROVALS_URI, name: "pendingApprovals", title: "Approvals", description: "The cards waiting for the founder, one at a time", html: approvalsHTML, connect: false },
+  { uri: OVERVIEW_URI, name: "overview", title: "Overview", description: "The company at a glance", html: overviewHTML, connect: false },
+  { uri: UPLOAD_URI, name: "uploadFiles", title: "Upload files", description: "A drop zone for files and folders", html: uploadHTML, connect: true }
 ];
 
-export function appResources() {
+/** A view's CSP: declared, even empty (claude.ai shows "There was a problem
+ *  displaying content" for a view without it). Only the drop zone reaches
+ *  out: to the platform host (origin, issuerOf), for its uploads. */
+const cspOf = (connect: boolean, origin: string) => ({ connectDomains: connect ? [origin] : [], resourceDomains: [] as string[] });
+
+/** origin: the platform host (issuerOf) */
+export function appResources(origin: string) {
   // _meta.ui on the list entry too: claude.ai looks the view up in its stored
   // resources list and reads the view's settings from there
-  return RESOURCES.map(({ uri, name, title, description }) => ({ uri, name, title, description, mimeType: MCP_APP_MIME, _meta: { ui: { csp: { connectDomains: [], resourceDomains: [] } } } }));
+  return RESOURCES.map(({ uri, name, title, description, connect }) => ({ uri, name, title, description, mimeType: MCP_APP_MIME, _meta: { ui: { csp: cspOf(connect, origin) } } }));
 }
 
-/** resources/read: the view's HTML, or null for an unknown URI. domain:
- * the sandbox origin the host wants (claudeAppDomain), if any. */
-export function readAppResource(uri: unknown, domain?: string) {
+/** resources/read: the view's HTML, or null for an unknown URI. origin: the
+ *  platform host (issuerOf); domain: the sandbox origin the host wants
+ *  (claudeAppDomain), if any. */
+export function readAppResource(uri: unknown, origin: string, domain?: string) {
   const current = typeof uri === "string" ? RETIRED_URIS[uri] ?? uri : uri;
   const r = RESOURCES.find((x) => x.uri === current);
   if (!r) return null;
-  // csp: declared, even empty: claude.ai shows "There was a problem displaying
-  // content" for a view without it (the views load nothing from outside)
-  return { contents: [{ uri: uri as string, mimeType: MCP_APP_MIME, text: r.html, _meta: { ui: { csp: { connectDomains: [], resourceDomains: [] }, ...(domain ? { domain } : {}) } } }] };
+  return { contents: [{ uri: uri as string, mimeType: MCP_APP_MIME, text: r.html, _meta: { ui: { csp: cspOf(r.connect, origin), ...(domain ? { domain } : {}) } } }] };
 }
 
 /** Claude (claude.ai, Desktop) shows a view only when the resource's
@@ -157,7 +171,8 @@ const TOOLS: McpToolDef[] = [
     inputSchema: { type: "object", properties: {}, additionalProperties: false },
     annotations: { readOnlyHint: true, openWorldHint: false },
     _meta: uiMeta(OVERVIEW_URI)
-  }
+  },
+  UPLOAD_FILES_TOOL
 ];
 
 export const APP_TOOL_NAMES = TOOLS.map((t) => t.name);
@@ -446,6 +461,10 @@ function checkArgs(name: string, a: Record<string, unknown>): string | null {
   if (extra.length) return `Invalid arguments: unknown ${extra.map((k) => noteValue(k, 40)).join(", ")}`;
   for (const [k, v] of Object.entries(a)) {
     if (v === undefined || v === null) continue;
+    if (props[k].type === "boolean") {
+      if (typeof v !== "boolean") return `Invalid arguments: ${k} must be true or false`;
+      continue;
+    }
     if (typeof v !== "string") return `Invalid arguments: ${k} must be a string`;
     if (props[k].enum && !props[k].enum.includes(v)) return `Invalid arguments: ${k} must be ${props[k].enum.join(", ")}`;
   }
@@ -456,9 +475,10 @@ export interface AppToolContext {
   env: Env;
   waitUntil: (p: Promise<unknown>) => void;
   userId: string;
-  /** The connection (a live Stripe request's confirm link is made for it) */
+  /** The connection (a live Stripe request's confirm link and uploadFiles'
+   *  token are made for it) */
   grantId: string;
-  /** The platform origin (links point there) */
+  /** The platform origin (links and the drop zone's uploads point there) */
   origin: string;
   company: McpCompany;
   stub: McpAppStub;
@@ -485,6 +505,8 @@ export async function runAppTool(x: AppToolContext, name: string, a: Record<stri
       return stripeRule(x, company, a);
     case "overview":
       return overview(x, company);
+    case "uploadFiles":
+      return uploadFilesCall({ db: x.env.DB, grantId: x.grantId, origin: x.origin, companyId: company.id }, a);
   }
   return null;
 }

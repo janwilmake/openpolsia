@@ -54,6 +54,8 @@ export const TOOL_META: Record<string, ToolMeta> = {
   // set all four hints there too
   pendingApprovals: read("Pending Approvals"),
   overview: read("Company Overview"),
+  // Overwrites documents; replace: true moves the folder's to the trash
+  uploadFiles: destructive("Upload Files", false),
 
   // The company (src/tools/)
   whoami: read("Current Company"),

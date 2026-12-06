@@ -38,6 +38,7 @@ Plan of 6 December 2026. OpenPolsia becomes one thing: an MCP server that a foun
 | Delete a company (`/destroy`) | `deleteCompany`: returns a confirm link, so deleting needs one click from the founder |
 | MCP connections list and revoke (agents panel) | `listConnections`, `revokeConnection` |
 | Documents, trash, repos | Existing tools (`readFile`, `uploadLink`, `listTrash`, repo tools) |
+| Uploading files and folders from the founder's computer | **uploadFiles** MCP app: a drop zone in the chat (`src/mcp-upload-files.ts`, `PUT /mcp/upload-files/<path>` with a 60-minute token only the view sees); `uploadLink` and curl where there is a shell |
 | AI tools missing from the MCP: `generateImage`, `restoreAppDb`, `deleteRepo` | Added to the MCP. `webSearch`, `webFetch` and `justBash` aren't needed: Claude has its own |
 | Support tasks run by the company AI (`support-tasks.ts`) | Support works through the admin API (read and app endpoints) |
 | Evals of the company AI's prompt rules | The same evals, run against the skills |
