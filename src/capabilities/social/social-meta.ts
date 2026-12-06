@@ -100,9 +100,11 @@ export const PAGE_CHOICE_TTL_MS = 10 * 60_000;
 const FETCH_MS = 20_000;
 const MB = 1024 * 1024;
 
-/** Waiting for a container: the pauses between status checks, and the most
- *  time spent (tests set sleep). Meta suggests once a minute for at most 5
- *  minutes; an approval waits at most this long, then asks to approve again. */
+/** Waiting for containers: the pauses between status checks, and the most
+ *  time one post spends waiting, all its containers together (a post with a
+ *  video gets the video budget; tests set sleep). Meta suggests once a minute
+ *  for at most 5 minutes; an approval waits at most this long, then asks to
+ *  approve again. */
 export const metaTiming = {
   sleep: (ms: number) => new Promise<void>((r) => setTimeout(r, ms)),
   waits: [1000, 2000, 3000, 5000, 5000, 10000, 10000, 15000, 15000, 30000, 30000],
@@ -350,13 +352,18 @@ export async function metaCron(env: Env): Promise<void> {
 
 /** Revoke at Meta (best effort, after the row is gone): Facebook's app
  *  access for that Facebook user, only once no company keeps a Page of
- *  theirs. Threads and Instagram have no revoke endpoint: the founder
+ *  theirs and no Page choice of theirs is open (its tokens would stop
+ *  working). Threads and Instagram have no revoke endpoint: the founder
  *  removes the app in the network's settings (disconnect's note). */
 export async function revokeMeta(env: Env, n: MetaNetwork, ownerId: string | null | undefined): Promise<void> {
   const k = appKeys(env, n);
   if (n !== "facebook" || !k || !ownerId || !ID.test(ownerId)) return;
   const still = await env.DB.prepare(`SELECT 1 AS x FROM social_account WHERE network = 'facebook' AND owner_id = ? LIMIT 1`).bind(ownerId).first();
   if (still) return;
+  const choosing = await env.DB.prepare(`SELECT 1 AS x FROM social_page_choice WHERE network = 'facebook' AND owner_id = ? AND expires_at > ? LIMIT 1`)
+    .bind(ownerId, Date.now())
+    .first();
+  if (choosing) return;
   const app = `${k.id}|${k.secret}`;
   await call(`${fbGraph(env)}/${ownerId}/permissions?${new URLSearchParams({ access_token: app, appsecret_proof: await proof(k.secret, app) })}`, { method: "DELETE" });
 }
@@ -478,6 +485,8 @@ export async function resolveMedia(env: Env, companyId: string, paths: string[],
 }
 
 const VIDEO_TYPES = ["video/mp4", "video/quicktime"];
+/** What a media link serves: the types some Meta network takes, nothing else */
+const LINK_TYPES = ["image/jpeg", "image/png", "image/gif", ...VIDEO_TYPES];
 const isVideo = (m: MediaItem) => VIDEO_TYPES.includes(m.contentType);
 
 /** Why these media can't go on the network (types and sizes), or null. */
@@ -526,7 +535,8 @@ export async function mediaLink(env: Env, companyId: string, m: MediaItem): Prom
 }
 
 /** GET /connect/meta/media/<payload>.<sig>: the file, if the link is ours,
- *  in time, its company still there, and the file an image or video. */
+ *  in time, its company still there, and the file a JPEG, PNG, GIF, MP4 or
+ *  MOV (LINK_TYPES). */
 export async function handleMetaMedia(request: Request, env: Env, url: URL): Promise<Response> {
   const fail = (status: number) => new Response(status === 405 ? "Method not allowed" : "Not found", { status, headers: { "Cache-Control": "no-store", "X-Robots-Tag": "noindex", "Content-Type": "text/plain; charset=utf-8" } });
   if (request.method !== "GET" && request.method !== "HEAD") return fail(405);
@@ -551,7 +561,7 @@ export async function handleMetaMedia(request: Request, env: Env, url: URL): Pro
       "X-Robots-Tag": "noindex",
       "Referrer-Policy": "no-referrer"
     });
-  const media = (type: string) => type.startsWith("image/") || VIDEO_TYPES.includes(type);
+  const media = (type: string) => LINK_TYPES.includes(type);
   try {
     if (d.k === "doc") {
       const stub = env.COMPANY_DO.get(env.COMPANY_DO.idFromName(d.c)) as unknown as { socialMedia(path: string): Promise<{ contentType: string; base64: string } | null> };
@@ -587,19 +597,18 @@ function refused(n: MetaNetwork, status: number): string {
   return `${l} refused the post (${status}). Approve again to retry.`;
 }
 
-/** A container's state, polled until it can be published. */
-async function waitReady(check: () => Promise<Answer>, field: "status" | "status_code", video: boolean): Promise<string> {
-  const budget = video ? metaTiming.videoBudgetMs : metaTiming.imageBudgetMs;
-  let spent = 0;
+/** A container's state, polled until it can be published. The budget is
+ *  the post's: a carousel's items and the carousel share it. */
+async function waitReady(check: () => Promise<Answer>, field: "status" | "status_code", budget: { leftMs: number }): Promise<string> {
   for (let i = 0; ; i++) {
     const r = await check();
     if (tokenDead(r)) return "DEAD";
     const s = r.status === 200 ? String(r.json?.[field] || "") : "";
     if (s === "FINISHED" || s === "PUBLISHED" || s === "ERROR" || s === "EXPIRED") return s;
     const w = metaTiming.waits[Math.min(i, metaTiming.waits.length - 1)];
-    if (spent + w > budget) return "TIMEOUT";
+    if (w > budget.leftMs) return "TIMEOUT";
     await metaTiming.sleep(w);
-    spent += w;
+    budget.leftMs -= w;
   }
 }
 
@@ -637,8 +646,10 @@ async function postContainers(env: Env, row: AccountRow, token: string, text: st
     return id;
   };
   const field = n === "threads" ? "status" : "status_code";
+  // One wait limit for the whole post, however many items it has
+  const budget = { leftMs: items.some(isVideo) ? metaTiming.videoBudgetMs : metaTiming.imageBudgetMs };
   const ready = async (id: string, video: boolean): Promise<Posted | null> => {
-    const s = await waitReady(() => get(`${g}/${id}`, { fields: n === "threads" ? "status,error_message" : "status_code", access_token: token }), field, video);
+    const s = await waitReady(() => get(`${g}/${id}`, { fields: n === "threads" ? "status,error_message" : "status_code", access_token: token }), field, budget);
     if (s === "FINISHED") return null;
     if (s === "DEAD") return dead();
     if (s === "TIMEOUT") return { error: `${label} is still processing the ${video ? "video" : "media"}. Approve again in a few minutes.` };

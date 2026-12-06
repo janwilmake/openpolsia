@@ -466,6 +466,7 @@ async function pickPage(request: Request, env: Env, ctx: Pick<ExecutionContext, 
     .bind(row.link_hash)
     .first<LinkRow>();
   if (!link || link.used_at || link.company_id !== row.company_id) return state("Link used", "This link was used already: each works once. Ask your agent for a new one (connectSocial).", 410);
+  if (Number(link.expires_at) <= Date.now()) return state("Link expired", "This link expired (they work 15 minutes). Ask your agent for a new one (connectSocial).", 410);
   const owner = await linkOwner(env.DB, link);
   if (!owner || owner.ownerId !== session.user.id) return state("Link revoked", "The connection that made this link was revoked, or it lost access to the company.", 403);
   return store(env, ctx, link, owner, "facebook", { id: chosen.id, name: chosen.name, ownerId: row.owner_id }, { access: chosen.token }, undefined, (status, line) =>
@@ -493,7 +494,11 @@ async function metaRoute(request: Request, env: Env, ctx: Pick<ExecutionContext,
     if (!d) return plain("Unknown code", "This isn't a deletion confirmation code of ours.", 404);
     const names = d.networks.map((n) => META_LABEL[n]).join(" and ");
     const at = new Date(d.at).toISOString().slice(0, 16).replace("T", " ");
-    return plain("Deleted", `Confirmation code ${code}: everything OpenPolsia stored for that ${names} account (the connection's tokens, its id and name) was deleted on ${at} UTC.`, 200);
+    return plain(
+      "Deleted",
+      `Confirmation code ${code}: on ${at} UTC we deleted the ${names} connections of that account (their tokens, ids and names) and any Page choice in progress. Posts already published, and the companies' records of them, aren't part of this.`,
+      200
+    );
   }
   const what = url.pathname.slice(META_PATH.length);
   if (what !== "deauthorize" && what !== "data-deletion") return plain("Not found", "Nothing here.", 404);

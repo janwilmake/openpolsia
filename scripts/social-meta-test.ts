@@ -42,7 +42,7 @@ import { mcpContext, mcpRunTool, type McpCaller } from "../src/mcp/mcp-tools";
 import { founderCard, type FounderCardDeps } from "../src/platform/founder-cards";
 import { appDataInDo, runAppTool } from "../src/mcp/mcp-apps";
 import { forgetSocialAccounts, saveAccount, socialPublisher } from "../src/capabilities/social/social";
-import { docImage, metaCron, metaTiming, metaTooLong, threadsLength, verifySignedRequest } from "../src/capabilities/social/social-meta";
+import { docImage, mediaLink, metaCron, metaTiming, metaTooLong, threadsLength, verifySignedRequest } from "../src/capabilities/social/social-meta";
 import { open } from "../src/platform/secrets";
 import approvalsHTML from "../src/mcp/mcp-apps/approvals.html";
 import { viewInChrome, viewInNode } from "./mcp-app-view";
@@ -430,6 +430,23 @@ await test("Facebook pick: another account, a cross-site post and a Page not lis
   assert.equal(list.profileUrl, "https://www.facebook.com/200000000000002");
 });
 
+await test("Facebook pick: a link that expired while the founder was picking stores nothing", async () => {
+  const { to } = await go("facebook");
+  const html = await (await callback("facebook", to.searchParams.get("state")!)).text();
+  const late = html.match(/name="choice" value="([A-Za-z0-9_-]{43})"/)![1];
+  const hash = q("SELECT token_hash FROM social_connect_link WHERE network = 'facebook'").at(-1).token_hash;
+  main.prepare("UPDATE social_connect_link SET expires_at = ? WHERE token_hash = ?").run(Date.now() - 1, hash);
+  const r = await call(`${ORIGIN}/connect/facebook/pick`, {
+    method: "POST",
+    headers: { cookie: founder, "sec-fetch-site": "same-origin", "content-type": "application/x-www-form-urlencoded" },
+    body: `choice=${late}&page=200000000000001`
+  });
+  assert.equal(r.status, 410);
+  assert.match(await r.text(), /This link expired/);
+  assert.equal(acct("facebook").account_id, "200000000000002", "the Page connected before stays");
+  assert.equal(q("SELECT used_at FROM social_connect_link WHERE token_hash = ?", hash)[0].used_at, null, "the link isn't marked used");
+});
+
 await test("Facebook: one Page is stored at once; Facebook Login for Business sends its configuration instead of the scope", async () => {
   pages = [pages[0]];
   const { to } = await go("facebook");
@@ -609,6 +626,22 @@ await test("Instagram: a JPEG company file goes through a signed link Meta fetch
   assert.equal((await call(c.image_url, { method: "POST" })).status, 405);
 });
 
+await test("media links serve JPEG, PNG, GIF, MP4 and MOV only: never another image/* (SVG, WebP), from files or documents", async () => {
+  r2.objects.set("c1/files/images/icon.svg", { bytes: new TextEncoder().encode('<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>'), contentType: "image/svg+xml" });
+  r2.objects.set("c1/files/images/pic.webp", { bytes: new Uint8Array([0x52, 0x49, 0x46, 0x46, 1, 2]), contentType: "image/webp" });
+  r2.objects.set("c1/files/images/anim.gif", { bytes: new Uint8Array([0x47, 0x49, 0x46, 0x38, 1, 2]), contentType: "image/gif" });
+  co.sql.exec("INSERT INTO document (id, title, content, created_at) VALUES ('d-webp', 'brand/hero.webp', ?, ?)", Buffer.from([0x52, 0x49, 0x46, 0x46]).toString("base64"), now);
+  const link = (path: string, kind: "doc" | "file", contentType: string) => mediaLink(env, "c1", { path, kind, contentType, size: 1 });
+  assert.equal((await call(await link("images/icon.svg", "file", "image/svg+xml"))).status, 404, "SVG");
+  assert.equal((await call(await link("images/pic.webp", "file", "image/webp"))).status, 404, "WebP file");
+  assert.equal((await call(await link("brand/hero.webp", "doc", "image/webp"))).status, 404, "WebP document");
+  for (const [path, type] of [["images/launch.jpg", "image/jpeg"], ["images/logo.png", "image/png"], ["images/anim.gif", "image/gif"], ["videos/demo.mp4", "video/mp4"]]) {
+    const r = await call(await link(path, "file", type));
+    assert.equal(r.status, 200, path);
+    assert.equal(r.headers.get("content-type"), type);
+  }
+});
+
 await test("Instagram: an image document (an uploaded image) is fetched from the company's documents; a PNG is refused before anything posts", async () => {
   const id = (await tool("proposeCard", { kind: "post", title: "Doc photo", payload: { text: "Hero", media: ["brand/hero.jpg"], channels: ["instagram"] } })).json.card.id;
   assert.equal((await app("decideCard", { id, decision: "approve" })).isError, false);
@@ -664,6 +697,24 @@ await test("Instagram carousel: one container per item (is_carousel_item), then 
   assert.equal(made[2].media_type, "CAROUSEL");
   assert.equal(made[2].children, `${9100 + n + 1},${9100 + n + 2}`);
   assert.equal(made[2].caption, "Two photos");
+});
+
+await test("Instagram carousel: one wait limit for the whole post, not one per item", async () => {
+  const id = (await tool("proposeCard", { kind: "post", title: "Slow two", payload: { text: "Two photos", media: ["images/launch.jpg", "brand/hero.jpg"], channels: ["instagram"] } })).json.card.id;
+  const n = igCreated.length;
+  slept.length = 0;
+  // The first item takes most of the budget, the second never finishes
+  igStatus = [...Array(6).fill("IN_PROGRESS"), "FINISHED", ...Array(40).fill("IN_PROGRESS")];
+  const r = await app("decideCard", { id, decision: "approve" });
+  assert.equal(r.isError, true);
+  assert.match(r.text, /Instagram is still processing the media\. Approve again in a few minutes\./);
+  const total = slept.reduce((a, b) => a + b, 0);
+  assert.ok(total <= metaTiming.imageBudgetMs, `waited ${total} ms in all, at most ${metaTiming.imageBudgetMs}`);
+  assert.ok(total > 26000, "the second item got what the first left");
+  assert.equal(igCreated.length - n, 2, "no CAROUSEL container");
+  assert.equal(card(id).status, "pending");
+  igStatus = [];
+  co.sql.exec("UPDATE card SET status = 'rejected' WHERE id = ?", id);
 });
 
 const fbPosts: { path: string; a: Record<string, string> }[] = [];
@@ -791,7 +842,10 @@ await test("data deletion: a forged request deletes nothing; Meta's (from anothe
   assert.ok(notes.some((n) => /^c2: deleted the company's Facebook connection/.test(n)));
   const status = await call(body.url);
   assert.equal(status.status, 200);
-  assert.match(await status.text(), new RegExp(`Confirmation code ${body.confirmation_code}: everything OpenPolsia stored for that Facebook account`));
+  const said = await status.text();
+  assert.match(said, new RegExp(`Confirmation code ${body.confirmation_code}: on [0-9-]+ [0-9:]+ UTC we deleted the Facebook connections of that account \\(their tokens, ids and names\\) and any Page choice in progress\\.`));
+  assert.match(said, /Posts already published, and the companies' records of them, aren't part of this\./, "no promise beyond what is deleted");
+  assert.ok(!/everything/i.test(said));
   assert.equal((await call(body.url.slice(0, -1) + (body.url.endsWith("0") ? "1" : "0"))).status, 404, "a changed code isn't ours");
 });
 
@@ -830,6 +884,24 @@ await test("disconnect: Facebook revokes the user's access only when no company 
   await saveAccount(env, "c1", "threads", { profile: { id: THREADS_USER, handle: "acme.co", ownerId: THREADS_USER }, tokens: { access: "t", expiresAt: Date.now() + 86400_000 }, grantId: "g1" });
   const t = await tool("disconnectSocial", { network: "threads" });
   assert.match(t.json.note, /Website permissions/);
+});
+
+await test("disconnect: no revoke while that Facebook user has a Page choice open; an expired choice doesn't hold it", async () => {
+  const revokes = () => seen.filter((s) => s.method === "DELETE" && pathOf(s) === `/v27.0/${FB_USER}/permissions`).length;
+  const choiceRow = (id: string, expiresAt: number) =>
+    main
+      .prepare("INSERT INTO social_page_choice (id, user_id, link_hash, company_id, network, owner_id, pages_enc, created_at, expires_at) VALUES (?, 'u1', 'h', 'c2', 'facebook', ?, 'v1.a.b', ?, ?)")
+      .run(id, FB_USER, now, expiresAt);
+  choiceRow("open-choice", Date.now() + 5 * 60_000);
+  await saveAccount(env, "c1", "facebook", { profile: { id: "200000000000001", name: "Acme", ownerId: FB_USER }, tokens: { access: "page-token-1" }, grantId: "g1" });
+  const before = revokes();
+  assert.equal((await tool("disconnectSocial", { network: "facebook" })).isError, false);
+  assert.equal(revokes(), before, "the founder is still picking a Page with that Facebook login");
+  main.prepare("DELETE FROM social_page_choice WHERE id = 'open-choice'").run();
+  choiceRow("old-choice", Date.now() - 1);
+  await saveAccount(env, "c1", "facebook", { profile: { id: "200000000000001", name: "Acme", ownerId: FB_USER }, tokens: { access: "page-token-1" }, grantId: "g1" });
+  assert.equal((await tool("disconnectSocial", { network: "facebook" })).isError, false);
+  assert.equal(revokes(), before + 1, "an expired choice doesn't keep the access");
 });
 
 await test("the cron drops expired Page choices; helpers: Instagram's hashtag and mention limits", async () => {
