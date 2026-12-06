@@ -33,6 +33,9 @@ import { forgetRoutineTriggers } from "./routine-triggers";
 import { forgetSocialAccounts } from "./social";
 import { cleanupFiles, cleanupPrefix } from "./files";
 import { appMailOverview, resetBreaker, tripBreaker } from "./app-mail";
+import { adjustWallet, adjustmentError, walletNumbers, walletOverview, walletView } from "./wallet";
+import { notifyCompanies } from "./wallet-stripe";
+import { lastReconciledAt, raiseAllowed } from "./usage";
 
 const HOURS = 3600 * 1000;
 const STEPUP_MS = 12 * HOURS;
@@ -408,6 +411,44 @@ export async function handleAdmin(request: Request, env: Env, auth: Auth, url: U
     if (body.on) await tripBreaker(env.DB, `stopped by the owner${typeof body.reason === "string" && body.reason.trim() ? `: ${body.reason.trim().slice(0, 300)}` : ""}`);
     else await resetBreaker(env.DB);
     return json(await appMailOverview(env));
+  }
+
+  // The usage wallets (wallet.ts). GET /admin/api/wallets: totals, this
+  // month by kind, the wallets with the most credit, the last ledger rows.
+  // GET /admin/api/wallet/:user (id or email): one wallet with 200 ledger
+  // rows. POST /admin/api/wallet/:user/adjust {usd, reason}: a credit (+) or
+  // debit (-) of at most $1,000, booked with the reason and the admin, and
+  // audited with both (a refund on closing an account, a goodwill credit, a
+  // correction)
+  if (path === "/admin/api/wallets" && method === "GET") {
+    await audit(env, actor, request);
+    const limit = Math.min(Math.max(Number(url.searchParams.get("limit")) || 50, 1), 500);
+    return json(await walletOverview(env.DB, { limit }));
+  }
+  const walletPath = path.match(/^\/admin\/api\/wallet\/([^/]+)(\/adjust)?$/);
+  if (walletPath) {
+    const ref = decodeURIComponent(walletPath[1]);
+    const user = await env.DB.prepare(`SELECT id, email FROM "user" WHERE id = ?1 OR lower(email) = lower(?1) LIMIT 1`).bind(ref).first<{ id: string; email: string }>();
+    if (!walletPath[2] && method === "GET") {
+      await audit(env, actor, request);
+      if (!user) return json({ error: "User not found" }, 404);
+      const allowed = raiseAllowed(env, "paid", (await lastReconciledAt(env.DB)) || 0);
+      return json({ user, ...(await walletView(env.DB, user.id, { allowed, ledger: 200 })) });
+    }
+    if (walletPath[2] && method === "POST") {
+      const body = jsonObject(await request.text());
+      const usdIn = body?.usd;
+      const reason = typeof body?.reason === "string" ? body.reason.trim() : "";
+      await audit(env, actor, request, null, { user: user?.id ?? ref, usd: usdIn, reason: reason.slice(0, 300) });
+      if (!user) return json({ error: "User not found" }, 404);
+      const refused = adjustmentError(usdIn, reason);
+      if (refused) return json({ error: refused }, 400);
+      const { id } = await adjustWallet(env.DB, { userId: user.id, usd: Math.round((usdIn as number) * 100) / 100, reason, actor: actor.label });
+      await notifyCompanies(env, user.id);
+      const n = await walletNumbers(env.DB, user.id);
+      return json({ adjusted: id, user, balanceUsd: n.balance / 1e6, availableUsd: n.available / 1e6 });
+    }
+    return notFound();
   }
 
   if (path === "/admin/api/companies" && method === "GET") {

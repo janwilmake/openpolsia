@@ -318,7 +318,16 @@ export function whoamiTool(ctx: ToolContext) {
           website: websiteAddress(ctx.companySlug, own, sitesDomainOf(ctx)),
           email: ctx.mailFrom || companyAddress(ctx.companySlug)
         },
-        appBudget: usage ? { month: usage.month, usedUsd: Math.round(usage.cost * 100) / 100, budgetUsd: usage.cap, reached: usage.reached } : null,
+        appBudget: usage
+          ? {
+              month: usage.month,
+              usedUsd: Math.round(usage.cost * 100) / 100,
+              budgetUsd: Math.round(usage.cap * 100) / 100,
+              includedUsd: usage.included,
+              ...(usage.wallet ? { walletUsedUsd: Math.round(usage.wallet.used * 100) / 100, walletCapUsd: usage.wallet.cap } : {}),
+              reached: usage.reached
+            }
+          : null,
         connection: { client: String(ctx.runBy || "").replace(/^mcp:/, ""), access: "full" },
         workingOn: ctx.mcp?.companyArg
           ? `This call works on "${ctx.companyName}" (its company argument).`

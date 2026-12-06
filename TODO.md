@@ -4,6 +4,7 @@ What waits on whom. Updated by Claude at the end of every work session; last upd
 
 ## Waiting for Jan
 
+- [ ] **Usage wallet** ([#177](https://github.com/janwilmake/openpolsia/pull/177)): review and merge; apply `migrations/0055_wallet.sql` to the remote D1; on the existing Stripe webhook (`/api/webhooks/stripe`) add the events `checkout.session.async_payment_succeeded`, `payment_intent.succeeded`, `payment_intent.payment_failed`, `charge.refunded`, `charge.dispute.created`, `charge.dispute.closed` (`checkout.session.completed` is there already); read the new "Usage credit" paragraph in /terms. Wallet spending only runs with `RECONCILE_OK` "true" (now "false"): until then paid companies stop at the included $50 and the wallet says "paused".
 - [ ] **PDFs and screenshots**: create a Cloudflare API token with "Browser Rendering: Edit" on the account and give it to Claude for `wrangler secret put CF_BROWSER_TOKEN --env prod`. AI in apps is live already; without the token env.BROWSER and `screenshotPage` answer "not available right now".
 - [ ] **Resend webhook**: add `email.sent`, `email.delivered`, `email.bounced`, `email.complained`, `email.suppressed` and `email.failed` to the existing webhook (`https://openpolsia.com/webhooks/resend-inbound`, same signing secret), so email from apps sees bounces and complaints.
 - [ ] **Legal templates**: have someone read `skills/launch/legal.md` before wave 1 is announced.

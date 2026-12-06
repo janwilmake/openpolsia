@@ -229,6 +229,28 @@ ${v.example.length ? `<p class="can">The request that asked:</p>\n<ul class="gon
   );
 }
 
+/** What a wallet raise's confirm page shows (wallet-tools.ts). */
+export interface WalletConfirmView {
+  title: string;
+  lines: string[];
+  /** The confirm button's text */
+  confirm: string;
+}
+
+/** The confirm page of a wallet raise (a company's wallet cap, the
+ *  auto-recharge monthly maximum): Confirm or Keep it (a POST to the same
+ *  address, decision=...). */
+export function walletConfirmPageHTML(v: WalletConfirmView, action: string): string {
+  return page(
+    v.title,
+    `<h1>${escapeHtml(v.title)}</h1>
+${v.lines.map((l) => `<p class="muted">${escapeHtml(l)}</p>`).join("\n")}
+<form method="post" action="${escapeHtml(action)}">
+<div class="actions"><button type="submit" name="decision" value="confirm" class="primary">${escapeHtml(v.confirm)}</button><button type="submit" name="decision" value="reject">Keep it</button></div>
+</form>`
+  );
+}
+
 /** A request we can't send back to the client (unknown client, wrong
  *  address to return to): said here instead. */
 export function oauthErrorPageHTML(message: string): string {

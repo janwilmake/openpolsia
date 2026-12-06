@@ -54,6 +54,8 @@ import { handleMcpOAuth, listUserGrants, revokeGrant, pruneMcpAuth, MCP_PATH } f
 import { handleBillingPage, handleDeleteLink, DELETE_LINK_PATH } from "./mcp-account";
 import { BILLING_PATH } from "./mcp-chatgpt";
 import { handleApprovalLink, pruneApprovalLinks, APPROVAL_LINK_PATH } from "./stripe-approval-link";
+import { handleWalletLink, pruneWalletLinks, WALLET_LINK_PATH } from "./wallet-tools";
+import { expireCredits } from "./wallet";
 import { githubStarsResponse, GITHUB_STARS_PATH } from "./github-stars";
 import { withFirstTouch } from "./signup-source";
 
@@ -96,7 +98,8 @@ export type { Env } from "./types";
  * Also the MCP consent form (/oauth/consent, mcp-oauth.ts) and the
  * confirm button of deleteCompany's link (/mcp/delete/, mcp-account.ts);
  * and the Confirm and Reject buttons of a live Stripe request's confirm link
- * (/mcp/approve/, stripe-approval-link.ts); and a connectSocial link's
+ * (/mcp/approve/, stripe-approval-link.ts); and a wallet raise's confirm
+ * link (/mcp/wallet/, wallet-tools.ts); and a connectSocial link's
  * button and form (/connect/, social-connect.ts); and the Subscribe
  * button of the billing page (/billing, mcp-account.ts);
  * the endpoints MCP clients call (/oauth/register, /oauth/token, /mcp) take
@@ -105,7 +108,7 @@ export type { Env } from "./types";
 function isCrossSiteWrite(request: Request, url: URL): boolean {
   if (request.method === "GET" || request.method === "HEAD") return false;
   const p = url.pathname;
-  if (!(p.startsWith("/api/") || p === "/admin" || p.startsWith("/admin/") || p === "/oauth/consent" || p.startsWith(DELETE_LINK_PATH) || p.startsWith(APPROVAL_LINK_PATH) || p.startsWith(SOCIAL_CONNECT_PATH) || p === BILLING_PATH)) return false;
+  if (!(p.startsWith("/api/") || p === "/admin" || p.startsWith("/admin/") || p === "/oauth/consent" || p.startsWith(DELETE_LINK_PATH) || p.startsWith(APPROVAL_LINK_PATH) || p.startsWith(WALLET_LINK_PATH) || p.startsWith(SOCIAL_CONNECT_PATH) || p === BILLING_PATH)) return false;
   if (p === "/api/webhooks/stripe") return false;
   const site = request.headers.get("sec-fetch-site");
   if (site) return site !== "same-origin";
@@ -216,6 +219,9 @@ export default {
       ctx.waitUntil(pruneUploadFiles(env.DB).catch((e) => console.log("mcp upload-files prune failed", String(e).slice(0, 120))));
       ctx.waitUntil(pruneMcpSecretLinks(env.DB).catch((e) => console.log("mcp secret link prune failed", String(e).slice(0, 120))));
       ctx.waitUntil(pruneApprovalLinks(env.DB).catch((e) => console.log("stripe approval link prune failed", String(e).slice(0, 120))));
+      // The usage wallet: old confirm links, and credit past its 24 months (wallet.ts)
+      ctx.waitUntil(pruneWalletLinks(env.DB).catch((e) => console.log("wallet link prune failed", String(e).slice(0, 120))));
+      ctx.waitUntil(expireCredits(env.DB).catch((e) => console.log("wallet expiry failed", String(e).slice(0, 120))));
       ctx.waitUntil(pruneSocialLinks(env.DB).catch((e) => console.log("social link prune failed", String(e).slice(0, 120))));
     } else if (controller.cron === DOMAIN_CHECK_CRON) {
       // Stripe events that apps didn't take yet (stripe-connect.ts)
@@ -348,6 +354,8 @@ export default {
     if (url.pathname.startsWith(DELETE_LINK_PATH)) return handleDeleteLink(request, env, ctx, url, auth);
     // ... and a live Stripe request's confirm link (the signed-in founder clicks; stripe-approval-link.ts)
     if (url.pathname.startsWith(APPROVAL_LINK_PATH)) return handleApprovalLink(request, env, url, auth);
+    // ... and a wallet raise's confirm link (the signed-in founder clicks; wallet-tools.ts)
+    if (url.pathname.startsWith(WALLET_LINK_PATH)) return handleWalletLink(request, env, url, auth);
 
     // Handle all Better Auth routes (/api/auth/*)
     if (url.pathname.startsWith("/api/auth")) {

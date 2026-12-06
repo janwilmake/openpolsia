@@ -34,7 +34,8 @@ const TESTS = {
   social: ["social-test"], // LinkedIn, X, Bluesky and TikTok mocked (also in mcp)
   stripe: ["stripe-test"],
   trash: ["trash-test"],
-  usage: ["usage-test"]
+  usage: ["usage-test"],
+  wallet: ["wallet-test"] // the usage wallet: holds, the ledger, Stripe's webhook (mocked), the tools and confirm links
 };
 
 const name = process.argv[2];
