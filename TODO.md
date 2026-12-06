@@ -4,7 +4,6 @@ What waits on whom. Updated by Claude at the end of every work session; last upd
 
 ## Waiting for Jan
 
-- [ ] **Email from apps** (`research/email-from-apps.md`): OK the plan, and answer its 3 questions (daily limits 50 free / 500 paid; preview mail to the founder; platform mail on its own Resend account now).
 - [ ] **Tool waves** (`research/tools-roi.md`): OK the order (1 launch kit + legal pages + invoices, 2 email from apps, 3 downloads, 4 AI in apps, 5 screenshots/PDFs, 6 social posting, 7 newsletter, 8 booking, …); start the slow approvals now (Meta app review, TikTok audit, X developer app, LinkedIn page API).
 - [ ] **Name**: Firmkit everywhere (README, roadmap) instead of "Open Polsia"?
 - [ ] **OpenAI ID check**: platform.openai.com → Organization settings → Verifications → Start (Individual, or Business for W). Needed to submit the ChatGPT app.
@@ -30,6 +29,7 @@ What waits on whom. Updated by Claude at the end of every work session; last upd
 
 ## In progress (Claude)
 
+- [ ] Email from apps, phase 1 (transactional): limits 50/500 a day, preview mail to the founder, per-company caps and auto-pause so no company can push the shared Resend account over its limits.
 Top 5, decided 6 Dec:
 - [ ] First 5 minutes: Polsia-style onboarding in the OAuth flow, then `start-my-business` to a live site with a sign-up form.
 - [ ] Weekly routine 100%: the routine mails the founder; nudge emails until it is set up (Jan OKs the email text before it goes out).
