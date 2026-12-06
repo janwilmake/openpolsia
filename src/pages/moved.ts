@@ -118,6 +118,7 @@ export function movedPageHTML(i: { user: string; grants: GrantListItem[]; notice
       <a id="billing" onclick="billing(this)">Billing</a>
       <a onclick="signOut()">Sign out</a>
       <a href="/pricing">Pricing</a>
+      <a href="/docs">Docs</a>
       <a href="/terms">Terms</a>
       <a href="/privacy">Privacy</a>
     </footer>

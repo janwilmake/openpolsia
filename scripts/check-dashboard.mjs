@@ -12,6 +12,9 @@
 //   (www and the bare domain together), Connect with Cloudflare, the "Try
 //   again" notices; DNS text and Cloudflare's words are escaped; its inline
 //   script parses.
+// - The docs page (/docs, public/docs.html): every tool it names is a real
+//   one, every real tool is named, the safety and support lines, relative
+//   links to our own pages; every public page's footer links it.
 import { build } from "esbuild";
 import { mkdtempSync, writeFileSync, rmSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -27,7 +30,8 @@ writeFileSync(
     `export { DOMAIN_PANEL_SCRIPT } from ${JSON.stringify(join(root, "src/pages/domain-panel.ts"))};`,
     `export { domainPageHTML } from ${JSON.stringify(join(root, "src/pages/domain-page.ts"))};`,
     `export { buildGuide } from ${JSON.stringify(join(root, "src/domain-guide.ts"))};`,
-    `export { movedPageHTML, movedNotice, ADD_TO_CLAUDE_URL } from ${JSON.stringify(join(root, "src/pages/moved.ts"))};`
+    `export { movedPageHTML, movedNotice, ADD_TO_CLAUDE_URL } from ${JSON.stringify(join(root, "src/pages/moved.ts"))};`,
+    `export { TOOL_META } from ${JSON.stringify(join(root, "src/mcp-tool-meta.ts"))};`
   ].join("\n")
 );
 await build({ entryPoints: [entry], bundle: true, format: "esm", platform: "neutral", outfile: join(dir, "out.mjs"), logLevel: "error" });
@@ -227,6 +231,46 @@ check("domain page without a preview: no preview section", !m.domainPageHTML({ c
   );
   const landing = readFileSync(join(root, "public/mcp.html"), "utf8");
   check("landing page footer: the support address", (landing.match(/mailto:support@firmkit\.cc/g) || []).length === 1);
+}
+
+// ---------- The docs page: the stores ask for a documentation URL ----------
+{
+  const docs = readFileSync(join(root, "public/docs.html"), "utf8");
+  // The real tools: mcp-tool-meta.ts, and the MCP App tools that set their
+  // own title (mcp-apps.ts)
+  const appSource = readFileSync(join(root, "src/mcp-apps.ts"), "utf8");
+  const real = new Set([...Object.keys(m.TOOL_META), ...[...appSource.matchAll(/^\s+name: "(\w+)",$/gm)].map((x) => x[1])]);
+  const table = docs.slice(docs.indexOf('id="tools"'), docs.indexOf('id="safety"'));
+  const named = [...table.matchAll(/<code>(\w+)<\/code>/g)].map((x) => x[1]);
+  check("docs: names only real tools", named.length > 50 && named.every((n) => real.has(n)), named.filter((n) => !real.has(n)).join(", "));
+  check("docs: names every tool, stripeRead and stripeWrite too", ["stripeRead", "stripeWrite"].every((n) => real.has(n)) && [...real].every((n) => named.includes(n)), [...real].filter((n) => !named.includes(n)).join(", "));
+  check("docs: no tool named twice, not the old stripeRequest", new Set(named).size === named.length && !docs.includes("stripeRequest"));
+  check("docs: generateImage as design assets for the company's site and apps", docs.includes("design assets (logos, icons, hero images, illustrations) for the company's site and apps"));
+  check(
+    "docs: Stripe, safety, troubleshooting and support",
+    docs.includes("Read and write the company's Stripe account; live writes wait for the founder's confirmation link") &&
+      docs.includes("waits for your click on a confirmation link") &&
+      docs.includes("marked as untrusted") &&
+      docs.includes("stay in the trash for 7 days") &&
+      docs.includes('id="troubleshooting"') &&
+      docs.includes('href="mailto:support@firmkit.cc"') &&
+      docs.includes('href="/terms"') &&
+      docs.includes('href="/privacy"') &&
+      docs.includes('href="/pricing"')
+  );
+  check(
+    "docs: how to connect in Claude, Claude Code and ChatGPT, with OpenPolsia's URL (the brand layer renames it)",
+    docs.includes("Add custom connector") &&
+      docs.includes("claude mcp add --transport http OpenPolsia https://openpolsia.com/mcp") &&
+      docs.includes("Add custom MCP server") &&
+      !/firmkit\.cc\/(mcp|docs)/.test(docs)
+  );
+  const ownLinks = [...docs.matchAll(/href="([^"]+)"/g)].map((x) => x[1]).filter((h) => /openpolsia|firmkit/.test(h) && !h.startsWith("mailto:"));
+  check("docs: links to our own pages are relative", ownLinks.every((h) => h.startsWith("https://github.com/")), ownLinks.join(", "));
+  for (const f of ["public/mcp.html", "public/pricing.html", "public/terms.html", "public/privacy.html", "public/docs.html"]) {
+    check(`${f}: the footer links /docs`, readFileSync(join(root, f), "utf8").includes('<a href="/docs">Docs</a>'));
+  }
+  check("moved screen: the footer links /docs", m.movedPageHTML({ user: "A", grants: [], notice: null }).includes('<a href="/docs">Docs</a>'));
 }
 
 console.log(failures ? `\n${failures} check(s) failed` : "\nall checks passed");
