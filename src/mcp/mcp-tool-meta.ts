@@ -166,7 +166,17 @@ export const TOOL_META: Record<string, ToolMeta> = {
   connectSocial: write("Connect Social Account", false, true),
   listSocialAccounts: read("List Social Accounts"),
   // Deletes the tokens and revokes them at the network
-  disconnectSocial: destructive("Disconnect Social Account", true, true)
+  disconnectSocial: destructive("Disconnect Social Account", true, true),
+  // The posts that went out (social-posts.ts): reading the numbers asks the networks
+  listPosts: read("List Posts", true),
+  deletePost: destructive("Delete Post", true, true),
+  reschedulePost: write("Reschedule Post", true),
+
+  // The newsletter (newsletter.ts): subscribers' addresses are outside text
+  listSubscribers: read("List Subscribers"),
+  draftNewsletter: write("Draft Newsletter", false),
+  // A test to the founder, or a card: only the founder's approval sends to the list
+  sendToList: destructive("Send to List", false, true)
 };
 
 /** A tool with its title and all four hints (the tool's own win); the

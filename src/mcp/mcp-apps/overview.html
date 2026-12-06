@@ -184,6 +184,17 @@
       main.appendChild(row);
     });
 
+    // Per network, the last 30 days: posts, views, clicks, sign-ups
+    if (d.social && d.social.length) {
+      main.appendChild(el("h2", null, "Posts · 30 days"));
+      d.social.forEach(function (s) {
+        var row = el("div", "row");
+        row.appendChild(el("span", "name", s.label));
+        row.appendChild(el("span", "m", s.line.replace(/^[^:]*: /, "")));
+        main.appendChild(row);
+      });
+    }
+
     if (d.domains && d.domains.length) {
       main.appendChild(el("h2", null, "Domains"));
       d.domains.forEach(function (x) {

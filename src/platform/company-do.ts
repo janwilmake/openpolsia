@@ -15,10 +15,10 @@ import {
   analyticsTotals,
   clearAnalytics
 } from "../capabilities/analytics/analytics";
-import { CARD_TABLE_SQL, createCard, resetInterruptedActionCards, cardActionOf, type SiteRef } from "./cards";
+import { CARD_TABLE_SQL, createCard, resetInterruptedActionCards, cardActionOf, nextScheduledPostAt, postDueScheduled, type SiteRef } from "./cards";
 import { sendPlatformEmail, ownDomainAddress, MAIL_QUOTA_TABLE_SQL } from "../capabilities/email/mail";
 import { companyBrand, linkSite } from "./brand";
-import { reserveDailyCap } from "./caps";
+import { reserveDailyCap, reserveDailyLimit } from "./caps";
 import { usd, type CloudAnswer, type UsageStatus } from "./usage";
 import { walletCheck } from "../capabilities/payments/wallet-stripe";
 import { CompanyApps, ensureAppTables, validAppName, MAIN_APP, type ServedInfo } from "../capabilities/hosting/apps";
@@ -26,6 +26,8 @@ import { missingRecord, type AppEnv, type AppRecord, type EdgeReport, type Repor
 import { alarmWithCrons, earlierAlarm } from "../capabilities/hosting/app-crons";
 import { submitIndexNow } from "../capabilities/hosting/app-seo";
 
+/** Emails about scheduled posts that didn't go out, per company and UTC day */
+const SOCIAL_EMAILS_PER_DAY = 3;
 /** The alarm runs its upkeep at least this often while a company has apps. */
 const UPKEEP_MS = 24 * 3600_000;
 import { removeAppDomain } from "../capabilities/domains/domains";
@@ -53,6 +55,7 @@ import { founderCard, type FounderCardAnswer, type FounderCardDeps, type Founder
 import { appDataInDo, companyRequest, type McpAppCompany } from "../mcp/mcp-apps";
 import { companyFunnelFacts, type CompanyFacts } from "./source-funnel";
 import type { AppEmail, AppMailAnswer, AppMailEvent, SuppressReason } from "../capabilities/email/app-mail";
+import type { SubscribeAnswer, SubscribeInput } from "../capabilities/email/newsletter";
 import { alertOwner } from "./owner-alert";
 import { escapeHtml } from "./types";
 
@@ -107,6 +110,10 @@ export class CompanyDO extends DurableObject<Env> {
       // Live app email paused for its bounces or complaints (app-mail.ts)
       onAppMailPaused: (reason) => {
         this.ctx.waitUntil(this.appMailPausedAlert(reason).catch((e) => console.error("app mail pause alert failed", String(e).slice(0, 200))));
+      },
+      // A newsletter approved: the alarm sends it in batches (newsletter.ts)
+      onNewsletterQueued: () => {
+        this.ensureAlarm().catch((e) => console.error("ensureAlarm failed", String(e).slice(0, 200)));
       },
       onAppDeleted: (name) => {
         this.releaseAppDomains(name);
@@ -316,6 +323,28 @@ export class CompanyDO extends DurableObject<Env> {
     return this.apps.appMailSuppress(String(address), r.includes(reason) ? reason : "unsubscribed");
   }
 
+  // --- The newsletter (newsletter.ts): AppGateway (a sign-up's consent)
+  // and the confirm and unsubscribe pages call these ---
+
+  async listSubscribe(app: string, env: AppEnv, input: SubscribeInput): Promise<SubscribeAnswer> {
+    if (!this.hasApps()) return { ok: false, error: "This company has no apps." };
+    await this.ensureInit();
+    const i = input && typeof input === "object" ? input : ({} as SubscribeInput);
+    return this.apps.newsletter.subscribe(String(app), this.envOf(env), { email: String(i.email || ""), form: i.form ? String(i.form) : null, page: i.page ? String(i.page) : null, ref: i.ref ? String(i.ref) : null });
+  }
+
+  async listConfirm(env: AppEnv, email: string, askedAt: number): Promise<{ ok: true; already?: boolean } | { error: string }> {
+    if (!this.hasApps()) return { error: "This sign-up isn't known (anymore)." };
+    await this.ensureInit();
+    return this.apps.newsletter.confirm(this.envOf(env), String(email), Number(askedAt));
+  }
+
+  async listUnsubscribe(email: string): Promise<{ ok: true }> {
+    if (!this.hasApps()) return { ok: true };
+    await this.ensureInit();
+    return this.apps.newsletter.unsubscribe(String(email));
+  }
+
   /** Admin: the company's app email (paused, today's numbers). */
   async appMailStatus(): Promise<Record<string, unknown>> {
     if (!this.hasApps()) return { apps: false };
@@ -437,7 +466,10 @@ export class CompanyDO extends DurableObject<Env> {
   async mcpFounderCard(company: McpAppCompany, id: string, op: "decide" | "edit", input: FounderCardInput): Promise<FounderCardAnswer> {
     await this.ensureInit();
     const deps = mcpFounderDeps(await this.founderCardDeps(companyRequest(company)));
-    return founderCard(deps, String(id), op === "edit" ? "edit" : "decide", input && typeof input === "object" ? input : {});
+    const out = await founderCard(deps, String(id), op === "edit" ? "edit" : "decide", input && typeof input === "object" ? input : {});
+    // A post just scheduled: the alarm comes for it
+    if (out.body.card?.status === "scheduled") await this.ensureAlarm();
+    return out;
   }
 
   /** The founder's click on a confirm link (stripe-approval-link.ts), after
@@ -680,7 +712,15 @@ export class CompanyDO extends DurableObject<Env> {
 
     // Founder-only cards (payload._action: app restore points, clone links,
     // live payments) interrupted by the restart can be approved again
-    resetInterruptedActionCards(sql);
+    // A scheduled post interrupted while it went out: the founder is told
+    const interrupted = resetInterruptedActionCards(sql);
+    if (interrupted.length) {
+      this.ctx.waitUntil(
+        this.tellScheduledFailed(interrupted.map((c) => ({ ...c, error: "It was interrupted while it went out: check the accounts first (a post may have gone out just now)." }))).catch((e) =>
+          console.error("interrupted post note failed", String(e).slice(0, 200))
+        )
+      );
+    }
     // Cards that only approved a deletion, a promotion or a Git restore are
     // gone: the AI does these itself now (deleting goes to the trash)
     sql.exec(
@@ -717,6 +757,64 @@ export class CompanyDO extends DurableObject<Env> {
     // ... and at most a day away while the company has apps (upkeep)
     const upkeep = earlierAlarm(await this.ctx.storage.getAlarm(), this.upkeepAt());
     if (upkeep !== null) await this.ctx.storage.setAlarm(upkeep);
+    // ... or the next scheduled post (cards.ts)
+    const postAt = this.nextPostAt();
+    const postAlarm = postAt === null ? null : earlierAlarm(await this.ctx.storage.getAlarm(), Math.max(postAt, Date.now() + 1000));
+    if (postAlarm !== null) await this.ctx.storage.setAlarm(postAlarm);
+  }
+
+  /** When the next scheduled post is due (ms), or null. */
+  private nextPostAt(): number | null {
+    return nextScheduledPostAt(this.ctx.storage.sql);
+  }
+
+  /** Scheduled posts whose time has come go out (cards.ts postDueScheduled:
+   *  each claimed once, as an approval posts it); a failure goes back to
+   *  the founder's approvals and the founder gets an email. */
+  private async postScheduled(): Promise<void> {
+    const at = this.nextPostAt();
+    if (at === null || at > Date.now()) return;
+    const sql = this.ctx.storage.sql;
+    const request = new Request("https://do/scheduled-posts");
+    const companyId = async () => ((await this.ctx.storage.get("companyId")) as string) || null;
+    const slug = await this.storedSlug();
+    const failures = await postDueScheduled(sql, slug || "unknown", {
+      publisher: socialPublisher(this.env, companyId, (path) => docImage(sql, path)),
+      site: () => this.site(request)
+    });
+    await this.tellScheduledFailed(failures);
+  }
+
+  /** Scheduled posts that didn't go out (or were interrupted while they
+   *  went out): a note in the chat and one summary email to the founder
+   *  per run, at most SOCIAL_EMAILS_PER_DAY a day per company (and the
+   *  platform's social_email cap). */
+  private async tellScheduledFailed(failures: { id: string; title: string; error: string }[]): Promise<void> {
+    if (!failures.length) return;
+    const sql = this.ctx.storage.sql;
+    mcpNote({ sql, onDataChange: (type) => this.onTaskData(type) }, `couldn't post ${failures.length === 1 ? "a scheduled post" : `${failures.length} scheduled posts`}: ${failures.map((f) => `\`${f.title.slice(0, 60)}\``).join(", ")} (back in your approvals)`.slice(0, 300));
+    const to = (await this.ctx.storage.get("userEmail")) as string;
+    const id = ((await this.ctx.storage.get("companyId")) as string) || "";
+    if (!to || !id || !this.env.RESEND_API_KEY || (await this.isEvalCompany().catch(() => false))) return;
+    if (!(await reserveDailyLimit(this.env.DB, `social_email:${id}`, SOCIAL_EMAILS_PER_DAY))) return;
+    if (!(await reserveDailyCap(this.env.DB, "social_email"))) return;
+    const one = failures.length === 1;
+    const shown = failures.slice(0, 10);
+    const subject = (one ? `Your scheduled post didn't go out: ${failures[0].title}` : `${failures.length} scheduled posts didn't go out`).slice(0, 150);
+    const text = [
+      "Hi,",
+      "",
+      one ? `Your scheduled post "${failures[0].title}" didn't go out (or not everywhere):` : `${failures.length} of your scheduled posts didn't go out (or not everywhere):`,
+      "",
+      ...shown.flatMap((f) => [...(one ? [] : [`- ${f.title}`]), f.error, ""]),
+      ...(failures.length > shown.length ? [`And ${failures.length - shown.length} more.`, ""] : []),
+      `${one ? "It waits" : "They wait"} in your approvals again: in Claude, ask Open Polsia for your approvals (pendingApprovals) to check and post ${one ? "it" : "them"}.`,
+      "",
+      "OpenPolsia"
+    ].join("\n");
+    await sendPlatformEmail(this.env.RESEND_API_KEY, { to, subject, text, brand: await companyBrand(this.env.DB, id) }, `social-scheduled-failed-${id}-${shown.map((f) => f.id).join(",").slice(0, 60)}-${new Date().toISOString().slice(0, 13)}`).catch((e) =>
+      console.error("scheduled post email failed", String(e).slice(0, 200))
+    );
   }
 
   /** The alarm's upkeep (usage to D1, retired app databases, logs) once
@@ -1136,8 +1234,23 @@ export class CompanyDO extends DurableObject<Env> {
     // ... at most a day away while the company has apps (upkeep)
     const upkeepAt = this.upkeepAt();
     if (upkeepAt !== null && (at === null || upkeepAt < at)) at = upkeepAt;
+    // ... or the next scheduled post
+    const postAt = this.nextPostAt();
+    if (postAt !== null && (at === null || postAt < at)) at = Math.max(postAt, Date.now() + 1000);
+    // ... or the next batch of a newsletter being sent (newsletter.ts)
+    const listAt = this.newsletterAt();
+    if (listAt !== null && (at === null || listAt < at)) at = Math.max(listAt, Date.now() + 1000);
     const want = earlierAlarm(await this.ctx.storage.getAlarm(), at);
     if (want !== null) await this.ctx.storage.setAlarm(want);
+  }
+
+  /** When a newsletter being sent has its next batch (ms), or null. */
+  private newsletterAt(): number | null {
+    try {
+      return this.hasApps() ? this.apps.newsletter.nextAt() : null;
+    } catch {
+      return null;
+    }
   }
 
   /** When the next item in the trash is due to be deleted for good (ms), or null. */
@@ -1166,7 +1279,8 @@ export class CompanyDO extends DurableObject<Env> {
   /** A tool changed company data: something deleted into the trash needs
    *  the alarm for its purge. */
   private onTaskData(type: string) {
-    if (type === "trash") this.ensureAlarm().catch((e) => console.error("ensureAlarm failed", String(e).slice(0, 200)));
+    // A post scheduled, moved or cancelled (social-posts.ts): the alarm follows
+    if (type === "trash" || type === "schedule") this.ensureAlarm().catch((e) => console.error("ensureAlarm failed", String(e).slice(0, 200)));
   }
 
   async alarm() {
@@ -1210,9 +1324,32 @@ export class CompanyDO extends DurableObject<Env> {
         if (next !== null) await this.ctx.storage.setAlarm(Math.max(next, Date.now() + 1000));
       })().catch((e) => console.error("trash purge failed", String(e).slice(0, 200)))
     );
+    // Scheduled posts whose time has come, within the alarm (each claimed
+    // once: an eviction mid-post leaves it 'sending' with its _firedAt,
+    // which the restart hands back to the founder); then the alarm for the next
+    try {
+      await this.postScheduled();
+    } catch (e) {
+      console.error("scheduled posts failed", String(e).slice(0, 200));
+    }
+    const nextPost = this.nextPostAt();
+    if (nextPost !== null) {
+      const want = earlierAlarm(await this.ctx.storage.getAlarm(), Math.max(nextPost, Date.now() + 1000));
+      if (want !== null) await this.ctx.storage.setAlarm(want);
+    }
     // The apps' usage to D1 and back (at most every few minutes)
     this.ctx.waitUntil(this.apps.mirrorUsageNow().catch((e) => console.error("usage mirror failed", String(e).slice(0, 200))));
     // Objects still to stop after the budget was reached (in batches)
     this.ctx.waitUntil(this.apps.stopObjects());
+    // A newsletter being sent: its next batch, and the alarm for the one after
+    if (this.hasApps()) {
+      try {
+        await this.apps.newsletter.tick();
+      } catch (e) {
+        console.error("newsletter batch failed", String(e).slice(0, 200));
+      }
+      const next = earlierAlarm(await this.ctx.storage.getAlarm(), this.newsletterAt());
+      if (next !== null) await this.ctx.storage.setAlarm(Math.max(next, Date.now() + 1000));
+    }
   }
 }

@@ -24,6 +24,14 @@ export interface Env {
   /** "1" or "true": all email from apps is off (app-mail.ts); platform and
    *  the AI's mail keep going */
   APP_MAIL_OFF?: string;
+  /** Cloudflare Turnstile on sign-up forms (newsletter.ts): one widget for
+   *  the apps domains (openpolsia.app, firmkit.cloud). The site key is
+   *  public (a var), the secret a secret; unset: off. A brand's own widget:
+   *  TURNSTILE_SITE_KEY_FIRMKIT and TURNSTILE_SECRET_KEY_FIRMKIT. */
+  TURNSTILE_SITE_KEY?: string;
+  TURNSTILE_SECRET_KEY?: string;
+  TURNSTILE_SITE_KEY_FIRMKIT?: string;
+  TURNSTILE_SECRET_KEY_FIRMKIT?: string;
   ANTHROPIC_API_KEY: string;
   PARALLEL_API_KEY?: string;
   STRIPE_SECRET_KEY: string;
@@ -89,6 +97,20 @@ export interface Env {
    *  connect links are on firmkit.cc for every brand (social.ts TIKTOK_SITE) */
   TIKTOK_CLIENT_KEY?: string;
   TIKTOK_CLIENT_SECRET?: string;
+  /** YouTube, Reddit and Pinterest (social-more.ts), each off until its pair
+   *  is set (Telegram and Discord need no app). YouTube: a Google OAuth
+   *  client (may be the sign-in client's values once it has the YouTube
+   *  redirect URIs and the YouTube Data API v3). REDDIT_APP_OWNER: the
+   *  developer's Reddit username, for the User-Agent Reddit asks for.
+   *  PINTEREST_SANDBOX "1": Pins go to Pinterest's sandbox (Trial access) */
+  YOUTUBE_CLIENT_ID?: string;
+  YOUTUBE_CLIENT_SECRET?: string;
+  REDDIT_CLIENT_ID?: string;
+  REDDIT_CLIENT_SECRET?: string;
+  REDDIT_APP_OWNER?: string;
+  PINTEREST_CLIENT_ID?: string;
+  PINTEREST_CLIENT_SECRET?: string;
+  PINTEREST_SANDBOX?: string;
   /** The domain token OpenAI's plugin portal shows when it connects the MCP
    *  server (a secret, not in the repo): served as plain text at
    *  /.well-known/openai-apps-challenge (mcp-oauth.ts) */

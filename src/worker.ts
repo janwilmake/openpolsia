@@ -72,6 +72,7 @@ import docsPageHTML from "../public/docs.html";
 import { GUIDE_PAGES, robotsTxt, sitemapXml } from "./platform/pages/guides";
 
 import { UNSUBSCRIBE_PATH, handleUnsubscribe } from "./capabilities/email/app-mail";
+import { LIST_CONFIRM_PATH, LIST_UNSUBSCRIBE_PATH, handleListPage } from "./capabilities/email/newsletter";
 
 export { CompanyDO } from "./platform/company-do";
 // The fetch() gateway of app sandboxes (globalOutbound, via ctx.exports)
@@ -421,6 +422,13 @@ export default {
     // (one-click POST, or a page with a button; signed, no session; app-mail.ts) ---
     if (url.pathname === UNSUBSCRIBE_PATH && (request.method === "GET" || request.method === "POST")) {
       return handleUnsubscribe(request, env);
+    }
+    // --- A company's newsletter: the confirm link of a sign-up (double
+    // opt-in) and the unsubscribe link (one-click POST); signed, no session
+    // (newsletter.ts) ---
+    if (url.pathname === LIST_CONFIRM_PATH || url.pathname === LIST_UNSUBSCRIBE_PATH) {
+      const page = await handleListPage(request, env);
+      if (page) return page;
     }
 
     // --- Resend inbound webhook: email to companies' own domains (no auth,

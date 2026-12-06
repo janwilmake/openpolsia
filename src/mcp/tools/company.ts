@@ -17,6 +17,8 @@ import { getAccount } from "../../capabilities/payments/stripe-connect";
 import { billingUrl } from "../mcp-chatgpt";
 import { FRESH_DAYS, weeklyReviewState } from "../../platform/weekly-review";
 import { sitesDomainOf, type ToolContext } from "./context";
+import { knownTimeZone } from "../../capabilities/social/post-schedule";
+import { postalAddressOf } from "../../capabilities/email/newsletter";
 
 /** The site the founder's agent came through (firmkit.cc or openpolsia.com:
  *  their session is there), for links to the founder's pages. */
@@ -182,7 +184,7 @@ export function companyInfoTools(ctx: ToolContext) {
 
     updateCompany: tool({
       description:
-        "Update the company's name, slug (URL handle), and/or description. " +
+        "Update the company's name, slug (URL handle), description and/or postal address (every newsletter's footer shows it). " +
         `The slug must be unique across all companies (lowercase letters and digits, words joined by single hyphens like "acme-bakery", max ${MAX_CHOSEN_SLUG_LENGTH} chars; no underscores). It changes the website's address and the email address at once; the old ones stop working. ` +
         "If the requested slug is already taken, the tool returns all existing slugs containing the requested slug so you can pick an alternative.",
       inputSchema: z.object({
@@ -196,11 +198,18 @@ export function companyInfoTools(ctx: ToolContext) {
         description: z
           .string()
           .optional()
-          .describe("New company description")
+          .describe("New company description"),
+        postalAddress: z.string().optional().describe("The company's postal address (street and number, postcode, city, country), from the founder")
       }),
-      execute: async ({ name, slug, description }) => {
-        if (!name && !slug && !description) {
-          return { error: "At least one of name, slug, or description is required" };
+      execute: async ({ name, slug, description, postalAddress }) => {
+        if (!name && !slug && !description && !postalAddress) {
+          return { error: "At least one of name, slug, description or postalAddress is required" };
+        }
+        let postal: string | undefined;
+        if (postalAddress) {
+          const p = postalAddressOf(postalAddress);
+          if ("error" in p) return p;
+          postal = p.address;
         }
 
         // Validate and check slug uniqueness
@@ -253,6 +262,10 @@ export function companyInfoTools(ctx: ToolContext) {
           updates.push("description = ?");
           values.push(description);
         }
+        if (postal) {
+          updates.push("postal_address = ?");
+          values.push(postal);
+        }
         values.push(ctx.companyId);
 
         await ctx.db
@@ -277,6 +290,7 @@ export function companyInfoTools(ctx: ToolContext) {
           name: name || ctx.companyName,
           slug: slug || ctx.companySlug,
           description: description || undefined,
+          ...(postal ? { postalAddress: postal } : {}),
         };
       }
     }),
@@ -306,11 +320,14 @@ export function whoamiTool(ctx: ToolContext) {
       try {
         forms = recentTotals(ctx.sql, MAIN_APP, 30).forms;
       } catch {}
+      const timeZone = knownTimeZone(ctx.sql);
       const stage: StageFacts = { liveWebsite, signUps: signups ? signups.total : forms, livePayments: !!live?.charges_enabled };
       const docs = [...ctx.sql.exec("SELECT id, title FROM document ORDER BY title ASC LIMIT 501")] as { id: string; title: string }[];
       return {
         company: { id: ctx.companyId, name: ctx.companyName, slug: ctx.companySlug },
         founder: { email: ctx.userEmail || null },
+        // The founder's time zone, once they gave one (post cards: post-schedule.ts)
+        ...(timeZone ? { timeZone } : {}),
         stage,
         nextSkill: nextSkill(stage),
         ...(weekly
