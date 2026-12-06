@@ -78,7 +78,7 @@ Each step is one PR that works on its own. Steps 1 to 7 come before the move; st
    - Left to do:
      - The eval runner (`scripts/eval.mjs`) went with the admin chat it drove; the skill scenarios and `scenario.mjs` stay, with no runner yet.
      - `/app-serve` (`forwardToApp`, `serveFromWorker`): only the company AI's bash called it; still served, tested in `app-edge-test`.
-     - The AI's Stripe keys (`AI_HOLDER`, `AI_LIVE_HOLDER`, `aiKey`) stay: `stripeRequest` uses them.
+     - The AI's Stripe keys (`AI_HOLDER`, `AI_LIVE_HOLDER`, `aiKey`) stay: `stripeRead` and `stripeWrite` use them.
      - `listTasks` still reads the old task table, for setup-routines.
    - Unused storage, not dropped (no migration):
      - D1 tables: `ai_slot`, `task_event`.

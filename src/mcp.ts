@@ -41,7 +41,7 @@
 // secrets, secret values and Stripe request bodies masked; 30 days).
 import { reserveDailyLimit } from "./caps";
 import { grantForAccessToken, issuerOf, resourceMetadataUrl, resourceOf } from "./mcp-oauth";
-import { mcpToolListWithoutCompany, type McpCallAnswer, type McpCaller, type McpToolDef } from "./mcp-tools";
+import { mcpToolListWithoutCompany, toolAlias, type McpCallAnswer, type McpCaller, type McpToolDef } from "./mcp-tools";
 import {
   ACCOUNT_TOOL_NAMES,
   SESSION_HEADER,
@@ -126,7 +126,7 @@ export function mcpInstructions(company: Pick<McpCompany, "id" | "name"> | null,
     : "The founder has no company yet: createCompany makes one (ask the founder for the idea first). Until then the company tools answer that a company is needed.";
   return [
     `OpenPolsia: the founder's companies. ${now} You are the founder's own agent, not OpenPolsia's company AI; there is no chat with that AI here. The company tools are the company AI's own, so their descriptions speak to it: here they act for the founder, on this session's company, with the same limits.`,
-    `Access: full. You can do what the founder did on the dashboard (now only a page to add OpenPolsia to Claude): upload files, deploy, test and put apps live, roll back, run app scripts and crons, commit to repos, delete into the trash (7 days, restoreFromTrash undoes it), read and send the company's email, add secrets by a one-time link (uploadSecretLink: the founder pastes the value in a browser, signed in to OpenPolsia, or your shell sends it with curl; never ask for a value in the chat) and delete them (deleteSecret), put apps on the company's own domain, change the company's name, slug and description, and use Stripe's API in test and live mode (stripeRequest). The founder is driving you, so most things don't wait for a card: sendMail sends at once. Live money is the exception: test mode and live reads run at once, but a live Stripe write (a payment, refund, price, coupon, any POST or DELETE in live mode) waits for the founder's approval. stripeRequest then answers with a card id and a confirm link: give the founder the link and say in one line what it does; they open it signed in to OpenPolsia, check it and click Confirm, and it runs once. You can't approve it yourself (decideCard only gives a fresh link). The platform's limits still apply (emails a day, live refunds a day). Each change you make is recorded in OpenPolsia's call log, which the founder doesn't read: tell the founder yourself what you changed.`,
+    `Access: full. You can do what the founder did on the dashboard (now only a page to add OpenPolsia to Claude): upload files, deploy, test and put apps live, roll back, run app scripts and crons, commit to repos, delete into the trash (7 days, restoreFromTrash undoes it), read and send the company's email, add secrets by a one-time link (uploadSecretLink: the founder pastes the value in a browser, signed in to OpenPolsia, or your shell sends it with curl; never ask for a value in the chat) and delete them (deleteSecret), put apps on the company's own domain, change the company's name, slug and description, and use Stripe's API in test and live mode (stripeRead for GET, stripeWrite for POST and DELETE). The founder is driving you, so most things don't wait for a card: sendMail sends at once. Live money is the exception: test mode and live reads run at once, but a live Stripe write (a payment, refund, price, coupon: stripeWrite in live mode) waits for the founder's approval. stripeWrite then answers with a card id and a confirm link: give the founder the link and say in one line what it does; they open it signed in to OpenPolsia, check it and click Confirm, and it runs once. You can't approve it yourself (decideCard only gives a fresh link). The platform's limits still apply (emails a day, live refunds a day). Each change you make is recorded in OpenPolsia's call log, which the founder doesn't read: tell the founder yourself what you changed.`,
     "The founder's account: activateCompany (which companies the paid plan covers), billing (links only: the founder subscribes, manages billing or changes the number of companies on Stripe's own pages), listConnections and revokeConnection (the founder's connected agents) and deleteCompany (only a confirm link: the founder types the company's name and clicks).",
     `An app is a folder of documents, apps/<app>/ (the website is "site"). The usual flow: uploadLink for apps/<app>/ (replace: true when the folder should match yours exactly), send the folder from your shell (tar czf - -C <folder> . | curl -sS -T - '<url>'), deployApp (a preview), testApp on the important paths (appLogs when something fails), then promoteApp to put it live; rollbackApp puts the previous live version back. writeFile changes one text document. Keep an app's assets small enough to be documents (images up to about 1.4 MB): a larger or non-text file in an app folder goes to the app's preview files only (env.FILES in the preview), and promoteApp doesn't copy it to the live app.`,
     `Cards in "Needs you" (what apps ask the founder; decided here, with the founder): pendingApprovals shows them, one at a time where the client shows MCP apps; decideCard decides one only when the founder says so for that card (it can send email; a live Stripe request or a live Stripe rule for an app only gets a confirm link for the founder; what follows from a decision comes back to you to do, it never becomes a task for the company AI); stripeRule revokes a kind of live Stripe request for apps at once, and asks the founder to allow one again (a confirm link: you can't allow it yourself); proposeCard adds a card. overview shows the company at a glance. Not from here: tasks for the company AI. Secret values are never shown, also not the ones you set: apps and the company AI use them by name.`,
@@ -164,7 +164,9 @@ export function originAllowed(origin: string | null): boolean {
 /** Arguments masked by tool, whatever their name: a secret's value (setSecret
  *  is gone, but an old client may still send one; it is logged as unknown),
  *  and a Stripe request's body (card numbers, customer details). */
-const MASKED_ARGS: Record<string, string[]> = { setSecret: ["value"], stripeRequest: ["body", "idempotencyKey"] };
+const MASKED_ARGS: Record<string, string[]> = { setSecret: ["value"], stripeRead: ["body", "idempotencyKey"], stripeWrite: ["body", "idempotencyKey"], stripeRequest: ["body", "idempotencyKey"] };
+/** Tools whose path is a Stripe path (stripeRequest: the old name) */
+const STRIPE_PATH_TOOLS = ["stripeRead", "stripeWrite", "stripeRequest"];
 
 /** The arguments in short for the log: secrets masked, long text cut. */
 export function argsSummary(args: unknown, tool = ""): string {
@@ -178,7 +180,7 @@ export function argsSummary(args: unknown, tool = ""): string {
     return Object.fromEntries(Object.entries(v).slice(0, 12).map(([k, x]) => [k, SECRET.test(k) || (depth === 0 && masked.includes(k)) ? "***" : walk(x, depth + 1)]));
   };
   // A Stripe path's query string can hold customer details (search by email)
-  if (tool === "stripeRequest" && args && typeof args === "object" && typeof (args as any).path === "string") {
+  if (STRIPE_PATH_TOOLS.includes(tool) && args && typeof args === "object" && typeof (args as any).path === "string") {
     const path: string = (args as any).path;
     args = { ...(args as object), path: path.includes("?") ? path.slice(0, path.indexOf("?")) + "?…" : path };
   }
@@ -368,10 +370,13 @@ export async function handleMcp(request: Request, env: Env, ctx: Pick<ExecutionC
       return done({ tools: [...accountTools(), ...[...appTools(), ...companyTools].map(withCompanyArg)].map(withToolMeta) }, PRIVATE_CACHE);
     }
     case "tools/call": {
-      const name = msg.params?.name;
-      const args = msg.params?.arguments ?? {};
-      if (typeof name !== "string" || !name) return reply(rpcError(id, -32602, "params.name is required"));
-      if (!args || typeof args !== "object" || Array.isArray(args)) return reply(rpcError(id, -32602, "params.arguments must be an object"));
+      const asked = msg.params?.name;
+      const askedArgs = msg.params?.arguments ?? {};
+      if (typeof asked !== "string" || !asked) return reply(rpcError(id, -32602, "params.name is required"));
+      if (!askedArgs || typeof askedArgs !== "object" || Array.isArray(askedArgs)) return reply(rpcError(id, -32602, "params.arguments must be an object"));
+      // A tool gone from tools/list that a chat's cached list may still call
+      // (stripeRequest: stripeRead or stripeWrite); the log keeps the name asked
+      const { name, args } = toolAlias(asked, askedArgs);
       const minute = new Date().toISOString().slice(11, 16);
       if (!(await reserveDailyLimit(env.DB, `mcp_min:${grant.id}:${minute}`, MCP_CALLS_PER_MINUTE))) {
         return done({ content: [{ type: "text", text: `Limit: ${MCP_CALLS_PER_MINUTE} calls a minute. Wait a minute.` }], isError: true });
@@ -421,8 +426,8 @@ export async function handleMcp(request: Request, env: Env, ctx: Pick<ExecutionC
             companyId,
             grant.id,
             grant.client_name,
-            name.slice(0, 64),
-            argsSummary(args, name),
+            asked.slice(0, 64),
+            argsSummary(askedArgs, asked),
             ok ? 1 : 0,
             Date.now() - started
           ),

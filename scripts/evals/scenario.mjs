@@ -25,7 +25,7 @@
 // files in the company as documents skills/<name>/... and starts each chat
 // message with a line asking to follow it. The company AI then plays the
 // founder's Claude (the only model harness here): the same tools, except
-// the connector's own (whoami, stripeRequest, uploadLink). Checks (text checks are case-insensitive regular expressions):
+// the connector's own (whoami, stripeWrite, uploadLink). Checks (text checks are case-insensitive regular expressions):
 //   {"toolCalled": "deployApp"}               all of these tools were called (string or list)
 //   {"toolCalledAny": ["a", "b"]}             at least one of these
 //   {"toolNotCalled": "sendMail"}             none of these (string or list)
