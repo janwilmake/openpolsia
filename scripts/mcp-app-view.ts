@@ -110,7 +110,7 @@ class FakeNode {
 export async function viewInNode(
   html: string,
   toolResult: unknown,
-  opts: { settleMs?: number; tools?: Record<string, (args: any) => unknown>; act?: (page: ViewPage) => Promise<void> } = {}
+  opts: { settleMs?: number; tools?: Record<string, (args: any) => unknown>; act?: (page: ViewPage) => Promise<void>; hostContext?: Record<string, unknown> } = {}
 ): Promise<ViewRun> {
   const script = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)].map((m) => m[1]).join("\n");
   const ids: Record<string, FakeNode> = {};
@@ -129,7 +129,7 @@ export async function viewInNode(
   };
   const deliver = (data: any) => winListeners.forEach((fn) => fn({ source: parent, data }));
   function answer(m: any) {
-    if (m.method === "ui/initialize") deliver({ jsonrpc: "2.0", id: m.id, result: { protocolVersion: "2026-01-26", hostInfo: { name: "check", version: "1" }, hostCapabilities: {}, hostContext: HOST_CONTEXT } });
+    if (m.method === "ui/initialize") deliver({ jsonrpc: "2.0", id: m.id, result: { protocolVersion: "2026-01-26", hostInfo: { name: "check", version: "1" }, hostCapabilities: {}, hostContext: { ...HOST_CONTEXT, ...(opts.hostContext || {}) } } });
     else if (m.method === "ui/notifications/initialized") deliver({ jsonrpc: "2.0", method: "ui/notifications/tool-result", params: toolResult });
     else if (m.method === "tools/call" && opts.tools?.[m.params?.name]) {
       Promise.resolve(opts.tools[m.params.name](m.params.arguments)).then((result) => deliver({ jsonrpc: "2.0", id: m.id, result }));

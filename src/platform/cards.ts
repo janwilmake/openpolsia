@@ -5,6 +5,7 @@
 
 import { sendCompanyEmail, singleAddress, addressIn, shortHash, type MailSender } from "../capabilities/email/mail";
 import { SITES_DOMAIN, SITES_DOMAINS, siteHostOf } from "./hosts";
+import { knownTimeZone, parseScheduledAt, scheduleLabel, validTimeZone } from "../capabilities/social/post-schedule";
 
 export const CARD_TABLE_SQL = `CREATE TABLE IF NOT EXISTS card (
   id TEXT PRIMARY KEY,
@@ -25,6 +26,9 @@ export const POST_CHANNELS = ["x", "linkedin", "bluesky", "reddit", "facebook", 
 /** Images and videos a post card may carry (payload.media: company files
  *  or image documents; Meta's networks post them, social-meta.ts) */
 export const MAX_POST_MEDIA = 10;
+/** A post card's thread (payload.thread): the posts after the first, as a
+ *  reply chain where the network has one (cards.ts postParts) */
+export const MAX_THREAD_PARTS = 10;
 type Channel = (typeof POST_CHANNELS)[number];
 /** A post without channels goes to these: TikTok only when named (it
  *  needs a video and the founder's TikTok settings); Instagram only with
@@ -41,10 +45,19 @@ export interface PostPublisher {
    *  looked up, so it may be async), or null */
   cantPost(network: string, text: string, payload: Record<string, unknown>): string | null | Promise<string | null>;
   /** Post it: the post's URL (id: the network's id for it, e.g. TikTok's
-   *  publish id; note: one line for the founder), or why not */
-  publish(network: string, text: string, payload: Record<string, unknown>): Promise<{ url: string; id?: string; note?: string } | { error: string }>;
+   *  publish id; ref: what replies, deleting and stats need, e.g. a
+   *  Bluesky post's at-uri and cid; note: one line for the founder), or why not */
+  publish(network: string, text: string, payload: Record<string, unknown>): Promise<{ url: string; id?: string; ref?: string; note?: string } | { error: string }>;
   label(network: string): string;
+  /** How a network takes a thread and a first comment: "chain" (each a
+   *  reply to the one before: X, Bluesky, Threads), "comment" (the first
+   *  comment on the post; the thread joins the post's text: LinkedIn, a
+   *  Facebook Page), or null (both join the text). Without it: null. */
+  replyMode?(network: string): ReplyMode | Promise<ReplyMode>;
+  /** Post one reply: chain is the refs posted so far (the post's first) */
+  reply?(network: string, chain: string[], text: string): Promise<{ ref: string } | { error: string }>;
 }
+export type ReplyMode = "chain" | "comment" | null;
 
 // ---------- TikTok's settings on a post card ----------
 // TikTok's rules for posting (developers.tiktok.com, content sharing
@@ -171,6 +184,26 @@ function postIdsOf(v: unknown): Record<string, string> {
   return channelMap(v, (u) => POST_ID.test(u));
 }
 const POST_ID = /^[A-Za-z0-9_.~:-]{1,100}$/;
+/** What was posted per network, in order: the post's ref, then each reply's
+ *  ({network: [ref, ...]}; a ref: an id, a urn, an at-uri and cid): code
+ *  only, like _posted. Deleting and stats use them. */
+function postRefsOf(v: unknown): Record<string, string[]> {
+  if (!v || typeof v !== "object" || Array.isArray(v)) return {};
+  const out: Record<string, string[]> = {};
+  for (const [k, list] of Object.entries(v as Record<string, unknown>)) {
+    if (!(POST_CHANNELS as readonly string[]).includes(k) || !Array.isArray(list)) continue;
+    const refs = list.filter((r): r is string => typeof r === "string" && POST_REF.test(r)).slice(0, MAX_THREAD_PARTS + 2);
+    if (refs.length) out[k] = refs;
+  }
+  return out;
+}
+export const POST_REF = /^[A-Za-z0-9_.~:/ -]{1,300}$/;
+/** Per network: the last failure (our own words) and when the post was
+ *  deleted (ISO): code only */
+function lineMap(v: unknown, ok: (u: string) => boolean): Record<string, string> {
+  return Object.fromEntries(Object.entries(channelMap(v, ok)).map(([k, u]) => [k, u.slice(0, 500)]));
+}
+const ISO_TIME = (u: string) => /^\d{4}-\d{2}-\d{2}T[\d:.]+Z$/.test(u);
 function channelMap(v: unknown, ok: (u: string) => boolean): Record<string, string> {
   if (!v || typeof v !== "object" || Array.isArray(v)) return {};
   return Object.fromEntries(
@@ -202,7 +235,9 @@ function normalizePayload(
   sql: any,
   kind: CardKind,
   raw: unknown,
-  keepPosted = false
+  keepPosted = false,
+  /** A stored card's scheduledAt: kept as it is, even when it passed */
+  storedAt?: string
 ): { payload: Record<string, unknown> } | { error: string } {
   const p = raw && typeof raw === "object" && !Array.isArray(raw) ? (raw as Record<string, unknown>) : {};
 
@@ -261,8 +296,19 @@ function normalizePayload(
     if (channels.includes("tiktok") && !video) return { error: "A post on tiktok needs payload.video: the path of a company file (listFiles), an MP4, MOV or WebM." };
     if (video && (/(^|\/)\.\.?(\/|$)/.test(video) || /[\u0000-\u001f\\]/.test(video))) return { error: "payload.video is a file path as listFiles gives it, e.g. videos/launch.mp4." };
     const tiktok = channels.includes("tiktok") ? tiktokSettingsOf(p.tiktok) : null;
+    // A thread (the posts after the first) and a first comment (postParts)
+    const thread = p.thread === undefined || p.thread === null ? [] : Array.isArray(p.thread) ? p.thread.map((t) => str(t, 5000)).filter(Boolean) : null;
+    if (!thread) return { error: 'post payload.thread: a list of texts, the posts after the first, e.g. ["2/ more", "3/ the end"].' };
+    if (thread.length > MAX_THREAD_PARTS) return { error: `post payload.thread: at most ${MAX_THREAD_PARTS} more posts.` };
+    const firstComment = str(p.firstComment, 5000);
+    // When it goes out (checked when it is set: scheduleOf)
+    const when = scheduleOf(sql, p, keepPosted ? storedAt : undefined);
+    if ("error" in when) return when;
     const posted = keepPosted ? postedOf(p._posted) : {};
     const ids = keepPosted ? postIdsOf(p._ids) : {};
+    const refs = keepPosted ? postRefsOf(p._refs) : {};
+    const errors = keepPosted ? lineMap(p._errors, (u) => !!u) : {};
+    const deleted = keepPosted ? lineMap(p._deleted, ISO_TIME) : {};
     return {
       payload: {
         text,
@@ -272,8 +318,14 @@ function normalizePayload(
         ...(media.length ? { media } : {}),
         ...(video ? { video } : {}),
         ...(tiktok ? { tiktok } : {}),
+        ...(thread.length ? { thread } : {}),
+        ...(firstComment ? { firstComment } : {}),
+        ...when.fields,
         ...(Object.keys(posted).length ? { _posted: posted } : {}),
-        ...(Object.keys(ids).length ? { _ids: ids } : {})
+        ...(Object.keys(ids).length ? { _ids: ids } : {}),
+        ...(Object.keys(refs).length ? { _refs: refs } : {}),
+        ...(Object.keys(errors).length ? { _errors: errors } : {}),
+        ...(Object.keys(deleted).length ? { _deleted: deleted } : {})
       }
     };
   }
@@ -282,6 +334,35 @@ function normalizePayload(
   const json = JSON.stringify(p);
   if (json.length > 4000) return { error: "payload is too large; keep cards short." };
   return { payload: p };
+}
+
+/** A post card's scheduledAt and timeZone, checked. A new time (proposeCard,
+ *  an edit that changes it) must be ahead and within MAX_SCHEDULE_DAYS; the
+ *  stored one stays as it is (approving refuses one that passed). Without a
+ *  zone, the company's known one (the founder's last). "" or null clears it. */
+function scheduleOf(sql: any, p: Record<string, unknown>, storedAt?: string): { fields: Record<string, string> } | { error: string } {
+  let timeZone: string | null = null;
+  if (p.timeZone !== undefined && p.timeZone !== null && p.timeZone !== "") {
+    timeZone = validTimeZone(p.timeZone);
+    if (!timeZone) return { error: 'post payload.timeZone: an IANA time zone, e.g. "Europe/Amsterdam" or "America/New_York".' };
+  }
+  const raw = p.scheduledAt;
+  if (raw === undefined || raw === null || raw === "") return { fields: timeZone ? { timeZone } : {} };
+  let at: string;
+  if (storedAt && raw === storedAt) at = storedAt;
+  else {
+    const parsed = parseScheduledAt(raw);
+    if ("error" in parsed) return { error: `post payload.${parsed.error}` };
+    at = parsed.at;
+  }
+  timeZone ||= knownTimeZone(sql);
+  return { fields: { scheduledAt: at, ...(timeZone ? { timeZone } : {}) } };
+}
+
+/** When a post card goes out, as the founder reads it, or null (now). */
+export function postSchedule(payload: any, now = Date.now()): { at: string; label: string; timeZone: string; zoneKnown: boolean } | null {
+  const at = typeof payload?.scheduledAt === "string" && Number.isFinite(Date.parse(payload.scheduledAt)) ? payload.scheduledAt : "";
+  return at ? { at, ...scheduleLabel(at, payload?.timeZone, now) } : null;
 }
 
 // ---------- Post share links ----------
@@ -326,6 +407,20 @@ export function postText(payload: any, slug: SiteRef, channel: string): string {
   return link && !text.includes(rawLink) ? `${tagged}\n\n${link}` : tagged;
 }
 
+/** A post for one network as it goes out, by how the network takes
+ *  replies (PostPublisher replyMode): "chain": the thread and the first
+ *  comment are replies, in order; "comment": the thread joins the text,
+ *  the first comment is a comment; null: both join the text. Every part's
+ *  links to the website tagged ?ref=<channel>. */
+export function postParts(payload: any, slug: SiteRef, channel: string, mode: ReplyMode): { text: string; replies: string[] } {
+  const text = postText(payload, slug, channel);
+  const thread = (Array.isArray(payload?.thread) ? payload.thread : []).map((t: unknown) => tagSiteLinks(String(t), slug, channel)).filter(Boolean);
+  const first = payload?.firstComment ? tagSiteLinks(String(payload.firstComment), slug, channel) : "";
+  if (mode === "chain") return { text, replies: [...thread, ...(first ? [first] : [])] };
+  if (mode === "comment") return { text: [text, ...thread].join("\n\n"), replies: first ? [first] : [] };
+  return { text: [text, ...thread, ...(first ? [first] : [])].join("\n\n"), replies: [] };
+}
+
 /** One link per channel that opens the platform with the post filled in. No
  *  account connection needed: the founder checks the text and posts it. */
 export function postLinks(payload: any, slug: SiteRef): { channel: Channel; label: string; url: string }[] {
@@ -336,7 +431,8 @@ export function postLinks(payload: any, slug: SiteRef): { channel: Channel; labe
   for (const channel of POST_CHANNELS) {
     if (!channels.includes(channel)) continue;
     const link = rawLink ? (isSiteUrl(rawLink, slug) ? tagUrl(rawLink, channel) : rawLink) : "";
-    const full = postText(payload, slug, channel);
+    // By hand: one post with the thread and the first comment in it
+    const full = postParts(payload, slug, channel, null).text;
     if (channel === "x") {
       out.push({ channel, label: "Post on X", url: `https://twitter.com/intent/tweet?text=${enc(full)}` });
     } else if (channel === "linkedin") {
@@ -477,7 +573,12 @@ function applyEdits(sql: any, row: any, edits?: CardEdits): { body: string; payl
     const allowed = Object.fromEntries(Object.entries(edits.payload).filter(([k]) => !k.startsWith("_")));
     payload = { ...payload, ...allowed };
   }
-  const checked = normalizePayload(sql, row.kind, payload, true);
+  let storedAt: string | undefined;
+  try {
+    const at = JSON.parse(row.payload || "{}").scheduledAt;
+    storedAt = typeof at === "string" ? at : undefined;
+  } catch {}
+  const checked = normalizePayload(sql, row.kind, payload, true, storedAt);
   if ("error" in checked) return checked;
   const body = typeof edits?.body === "string" ? str(edits.body, 2000) : row.body;
   return { body, payload: checked.payload };
@@ -647,13 +748,17 @@ export async function decideCard(
 
 /** The founder approved a post card: posted from the company's connected
  *  account on each of its channels that has one (each text with its own
- *  ?ref= links), once per network. Claimed first (pending -> sending), so
- *  it posts once; every post's URL is stored on the card as it lands
- *  (payload._posted), so after a failure approving again posts only the
- *  rest. All posted: done, with the URLs in result (and the networks' own
- *  ids in payload._ids: TikTok's publish id). Too long for a network, or a
- *  TikTok post without its video or the founder's settings: nothing is
- *  posted. */
+ *  ?ref= links), once per network; its thread and first comment follow as
+ *  replies where the network takes them (postParts). Claimed first
+ *  (pending -> sending), so it posts once; every post's URL is stored on the
+ *  card as it lands (payload._posted; what replies, deleting and stats need
+ *  in payload._refs), and each reply too, so after a failure approving again
+ *  posts only the rest (a thread goes on from its last part). All posted:
+ *  done, with the URLs in result (and the networks' own ids in payload._ids:
+ *  TikTok's publish id). Too long for a network, or a TikTok post without
+ *  its video or the founder's settings: nothing is posted.
+ *  With payload.scheduledAt ahead: checked the same way, then scheduled
+ *  (nothing posted now); the company's alarm posts it then (postDueScheduled). */
 async function approvePost(
   sql: any,
   slug: SiteRef,
@@ -662,61 +767,253 @@ async function approvePost(
   post: { publisher: PostPublisher; site: () => SiteRef | Promise<SiteRef> }
 ): Promise<{ card: Card } | { error: string; card?: Card }> {
   const id = row.id as string;
-  const p = next.payload as { channels?: string[]; _posted?: Record<string, string>; _ids?: Record<string, string> };
-  const posted: Record<string, string> = { ...(p._posted || {}) };
-  const ids: Record<string, string> = { ...(p._ids || {}) };
-  const notes: Record<string, string> = {};
   const card = () => formatCard(getCard(sql, id), slug);
+  const plan = await postPlan(next.payload, post);
+  if ("error" in plan) return { error: plan.error, card: card() };
+  const when = postSchedule(next.payload);
+  if (when) {
+    if (Date.parse(when.at) <= Date.now() + 30_000) {
+      return { error: `Its time (${when.label}) has passed: give a new scheduledAt, or clear it (scheduledAt "") to post now.`, card: card() };
+    }
+    const names = plan.targets.map((n) => post.publisher.label(n)).join(", ");
+    const result = `Scheduled: posts ${when.label}${names ? ` on ${names}` : ""}.`;
+    const moved = [...sql.exec(
+      "UPDATE card SET body = ?, payload = ?, status = 'scheduled', decided_at = ?, result = ? WHERE id = ? AND status = 'pending' RETURNING id",
+      next.body,
+      JSON.stringify(next.payload),
+      new Date().toISOString(),
+      result,
+      id
+    )].length > 0;
+    if (!moved) return { error: "This card was just handled by someone else.", card: card() };
+    return { card: card() };
+  }
+  const claimed = [...sql.exec(
+    "UPDATE card SET body = ?, payload = ?, status = 'sending', decided_at = NULL, result = NULL WHERE id = ? AND status = 'pending' RETURNING id",
+    next.body,
+    JSON.stringify(next.payload),
+    id
+  )].length > 0;
+  if (!claimed) return { error: "This card was just handled by someone else.", card: card() };
+  const out = await postClaimed(sql, id, next, post.publisher, plan);
+  return "error" in out ? { error: out.error, card: card() } : { card: card() };
+}
+
+type PostOutcome = { url: string; id?: string; ref?: string; note?: string } | { error: string };
+interface PostPlan {
+  /** The networks with something still to post (the post, or replies) */
+  targets: string[];
+  site: SiteRef;
+  parts: Record<string, { text: string; replies: string[] }>;
+}
+
+/** What approving posts: the connected networks not done yet, each one's
+ *  parts, checked (too long, TikTok's settings, Meta's media). Nothing is
+ *  posted when one can't go. */
+async function postPlan(payload: Record<string, unknown>, post: { publisher: PostPublisher; site: () => SiteRef | Promise<SiteRef> }): Promise<PostPlan | { error: string }> {
+  const p = payload as { channels?: string[]; _posted?: Record<string, string>; _refs?: Record<string, string[]> };
+  const posted = p._posted || {};
+  const refs = p._refs || {};
   const { publisher } = post;
-  const targets = (await publisher.connected(p.channels || [])).filter((n) => !posted[n]);
-  const site = targets.length ? await post.site() : slug;
+  const connected = await publisher.connected(p.channels || []);
+  const site = connected.length ? await post.site() : "";
+  const parts: PostPlan["parts"] = {};
+  const targets: string[] = [];
+  for (const n of connected) {
+    const mode = publisher.replyMode ? await publisher.replyMode(n) : null;
+    parts[n] = postParts(payload, site, n, mode);
+    // Posted, and as many replies as it has: done there (a post from
+    // before refs were kept counts as done)
+    if (posted[n] && (!refs[n] || refs[n].length - 1 >= parts[n].replies.length)) continue;
+    targets.push(n);
+  }
   if (!targets.length && !Object.keys(posted).length) {
-    return {
-      error: "None of this post's channels has a connected account (listSocialAccounts): the founder posts it with the links and marks it as posted, or connects one (connectSocial).",
-      card: card()
-    };
+    return { error: "None of this post's channels has a connected account (listSocialAccounts): the founder posts it with the links and marks it as posted, or connects one (connectSocial)." };
   }
   for (const n of targets) {
-    const why = await publisher.cantPost(n, postText(next.payload, site, n), next.payload);
-    if (why) return { error: why, card: card() };
+    const why = posted[n] ? null : await publisher.cantPost(n, parts[n].text, payload);
+    if (why) return { error: why };
+    for (const r of parts[n].replies) {
+      const bad = await publisher.cantPost(n, r, {});
+      if (bad) return { error: `${publisher.label(n)}, a reply: ${bad}` };
+    }
   }
-  const save = (status: string, from: string, result: string | null) =>
-    [...sql.exec(
-      "UPDATE card SET body = ?, payload = ?, status = ?, decided_at = ?, result = ? WHERE id = ? AND status = ? RETURNING id",
+  return { targets, site, parts };
+}
+
+/** Post a claimed card (status sending) on its plan's networks: the post,
+ *  then its replies in order, each stored on the card as it lands. Ends
+ *  done, or pending with what failed (payload._errors per network). */
+async function postClaimed(
+  sql: any,
+  id: string,
+  next: { body: string; payload: Record<string, unknown> },
+  publisher: PostPublisher,
+  plan: PostPlan
+): Promise<{ ok: true } | { error: string }> {
+  const p = next.payload as { _posted?: Record<string, string>; _ids?: Record<string, string>; _refs?: Record<string, string[]> };
+  const posted: Record<string, string> = { ...(p._posted || {}) };
+  const ids: Record<string, string> = { ...(p._ids || {}) };
+  const refs: Record<string, string[]> = Object.fromEntries(Object.entries(p._refs || {}).map(([k, v]) => [k, [...v]]));
+  const errors: Record<string, string> = {};
+  const notes: Record<string, string> = {};
+  const save = (status: string, result: string | null) => {
+    const { _errors: _old, ...rest } = next.payload as Record<string, unknown>;
+    sql.exec(
+      "UPDATE card SET body = ?, payload = ?, status = ?, decided_at = ?, result = ? WHERE id = ? AND status = 'sending'",
       next.body,
-      JSON.stringify({ ...next.payload, ...(Object.keys(posted).length ? { _posted: posted } : {}), ...(Object.keys(ids).length ? { _ids: ids } : {}) }),
+      JSON.stringify({
+        ...rest,
+        ...(Object.keys(posted).length ? { _posted: posted } : {}),
+        ...(Object.keys(ids).length ? { _ids: ids } : {}),
+        ...(Object.keys(refs).length ? { _refs: refs } : {}),
+        ...(Object.keys(errors).length ? { _errors: errors } : {})
+      }),
       status,
       status === "pending" || status === "sending" ? null : new Date().toISOString(),
       result,
-      id,
-      from
-    )].length > 0;
-  if (!save("sending", "pending", null)) return { error: "This card was just handled by someone else.", card: card() };
+      id
+    );
+  };
   const failed: string[] = [];
-  for (const n of targets) {
-    let out: { url: string; id?: string; note?: string } | { error: string };
-    try {
-      out = await publisher.publish(n, postText(next.payload, site, n), next.payload);
-    } catch (e) {
-      console.error("post failed", n, String((e as Error)?.message || e).slice(0, 200));
-      out = { error: `${publisher.label(n)} didn't work on our side. Approve again to retry.` };
-    }
-    if ("url" in out) {
+  const ourSide = (n: string, e: unknown) => {
+    console.error("post failed", n, String((e as Error)?.message || e).slice(0, 200));
+    return { error: `${publisher.label(n)} didn't work on our side. Approve again to retry.` };
+  };
+  for (const n of plan.targets) {
+    const { text, replies } = plan.parts[n];
+    if (!posted[n]) {
+      let out: PostOutcome;
+      try {
+        out = await publisher.publish(n, text, next.payload);
+      } catch (e) {
+        out = ourSide(n, e);
+      }
+      if (!("url" in out)) {
+        errors[n] = out.error;
+        failed.push(out.error);
+        continue;
+      }
       posted[n] = out.url;
       if (out.id && POST_ID.test(out.id)) ids[n] = out.id;
+      if (out.ref && POST_REF.test(out.ref)) refs[n] = [out.ref];
       if (out.note) notes[n] = out.note;
       // Stored at once: a failure or a restart after this never posts it twice
-      save("sending", "sending", null);
-    } else failed.push(out.error);
+      save("sending", null);
+    }
+    // The thread and the first comment: each a reply, in order, from where it stopped
+    const chain = refs[n] || [];
+    for (let i = Math.max(0, chain.length - 1); i < replies.length; i++) {
+      let out: { ref: string } | { error: string };
+      if (!chain.length || !publisher.reply) out = { error: `${publisher.label(n)} can't take its replies here.` };
+      else {
+        try {
+          out = await publisher.reply(n, chain, replies[i]);
+        } catch (e) {
+          out = ourSide(n, e);
+        }
+      }
+      if (!("ref" in out) || !POST_REF.test(out.ref)) {
+        const why = `${publisher.label(n)}: the post went out, reply ${i + 1} of ${replies.length} didn't: ${"error" in out ? out.error : "no id came back."}`;
+        errors[n] = why;
+        failed.push(why);
+        break;
+      }
+      chain.push(out.ref);
+      refs[n] = chain;
+      save("sending", null);
+    }
   }
-  const lines = Object.entries(posted).map(([n, url]) => `Posted on ${publisher.label(n)}: ${url}${notes[n] ? ` (${notes[n]})` : ""}`);
+  const lines = Object.entries(posted).map(([n, url]) => {
+    const more = (refs[n]?.length || 1) - 1;
+    const extra = [notes[n], more ? `${more} repl${more === 1 ? "y" : "ies"}` : ""].filter(Boolean).join("; ");
+    return `Posted on ${publisher.label(n)}: ${url}${extra ? ` (${extra})` : ""}`;
+  });
   if (failed.length) {
     const result = [...lines, ...failed.map((f) => `Not posted: ${f}`)].join("\n");
-    save("pending", "sending", result.slice(0, 1000));
-    return { error: result, card: card() };
+    save("pending", result.slice(0, 1000));
+    return { error: result };
   }
-  save("done", "sending", lines.join("\n").slice(0, 1000));
-  return { card: card() };
+  save("done", lines.join("\n").slice(0, 1000));
+  return { ok: true };
+}
+
+/** The company's alarm (company-do.ts): every scheduled post whose time has
+ *  come, posted as an approval posts it (the same checks: the accounts,
+ *  limits, tokens renewed, TikTok's creator info asked again). Each card is
+ *  claimed (scheduled -> sending) before anything goes out, so it fires
+ *  once however often the alarm runs; its time is taken off (a failure
+ *  waits in the approvals: approving again posts the rest now). The
+ *  failures, for the founder's email. */
+export async function postDueScheduled(
+  sql: any,
+  slug: SiteRef,
+  post: { publisher: PostPublisher; site: () => SiteRef | Promise<SiteRef> },
+  now = Date.now()
+): Promise<{ id: string; title: string; error: string }[]> {
+  const due = [...sql.exec(
+    "SELECT * FROM card WHERE kind = 'post' AND status = 'scheduled' AND json_valid(payload) AND json_extract(payload, '$.scheduledAt') <= ? ORDER BY json_extract(payload, '$.scheduledAt') ASC LIMIT 20",
+    new Date(now).toISOString()
+  )] as any[];
+  const failures: { id: string; title: string; error: string }[] = [];
+  for (const row of due) {
+    let payload: Record<string, unknown> = {};
+    try {
+      payload = JSON.parse(row.payload || "{}");
+    } catch {}
+    const { scheduledAt, ...rest } = payload;
+    const next = { body: row.body as string, payload: rest };
+    const claimed = [...sql.exec("UPDATE card SET payload = ?, status = 'sending', result = NULL WHERE id = ? AND status = 'scheduled' RETURNING id", JSON.stringify(rest), row.id)].length > 0;
+    if (!claimed) continue;
+    const at = `Scheduled for ${postSchedule({ scheduledAt, timeZone: rest.timeZone }, now)?.label || String(scheduledAt)}`;
+    let out: { ok: true } | { error: string };
+    try {
+      const plan = await postPlan(rest, post);
+      out = "error" in plan ? plan : await postClaimed(sql, row.id, next, post.publisher, plan);
+    } catch (e) {
+      out = { error: `Posting didn't work on our side: ${String((e as Error)?.message || e).slice(0, 200)}` };
+    }
+    if ("error" in out) {
+      // Back to the founder, with what went out and what didn't
+      sql.exec("UPDATE card SET status = 'pending', decided_at = NULL, result = ? WHERE id = ? AND status IN ('sending', 'pending')", `${at}:\n${out.error}`.slice(0, 1000), row.id);
+      failures.push({ id: row.id, title: row.title, error: out.error });
+    }
+  }
+  return failures;
+}
+
+/** When the next scheduled post is due (ms), or null. */
+export function nextScheduledPostAt(sql: any): number | null {
+  try {
+    const r = [...sql.exec("SELECT MIN(json_extract(payload, '$.scheduledAt')) AS at FROM card WHERE kind = 'post' AND status = 'scheduled' AND json_valid(payload)")][0] as { at: string | null } | undefined;
+    const t = r?.at ? Date.parse(r.at) : NaN;
+    return Number.isFinite(t) ? t : null;
+  } catch {
+    return null;
+  }
+}
+
+/** A scheduled post's new time (the founder's word), or none: back to the
+ *  approvals (pending: approving again posts it now, or schedules it). */
+export function reschedulePost(sql: any, slug: SiteRef, id: string, at: string | null, timeZone?: string): { card: Card } | { error: string } {
+  const row = getCard(sql, id);
+  if (!row || row.kind !== "post") return { error: "No post card with this id (listPosts lists them)." };
+  if (row.status !== "scheduled") return { error: `This post isn't scheduled (it is ${row.status}).` };
+  let payload: Record<string, unknown> = {};
+  try {
+    payload = JSON.parse(row.payload || "{}");
+  } catch {}
+  if (at === null) {
+    const { scheduledAt: _s, ...rest } = payload;
+    const done = [...sql.exec("UPDATE card SET payload = ?, status = 'pending', decided_at = NULL, result = ? WHERE id = ? AND status = 'scheduled' RETURNING id", JSON.stringify(rest), "Unscheduled: approve it to post it now, or give it a new time.", id)].length > 0;
+    return done ? { card: formatCard(getCard(sql, id), slug) } : { error: "This card was just handled by someone else." };
+  }
+  const checked = normalizePayload(sql, "post", { ...payload, scheduledAt: at, ...(timeZone !== undefined ? { timeZone } : {}) }, true);
+  if ("error" in checked) return checked;
+  const when = postSchedule(checked.payload)!;
+  const on = String(row.result || "").match(/ on ([^\n]+)\.$/)?.[1];
+  const done = [...sql.exec("UPDATE card SET payload = ?, result = ? WHERE id = ? AND status = 'scheduled' RETURNING id", JSON.stringify(checked.payload), `Scheduled: posts ${when.label}${on ? ` on ${on}` : ""}.`, id)].length > 0;
+  return done ? { card: formatCard(getCard(sql, id), slug) } : { error: "This card was just handled by someone else." };
 }
 
 /** Approve or reject a founder-only card. The card is claimed first

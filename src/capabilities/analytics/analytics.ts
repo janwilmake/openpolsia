@@ -25,7 +25,8 @@
 //               (page), countries (country), form submissions (form, path),
 //               API calls (api, "<METHOD> <path>"), AI crawlers (ai) and the
 //               pages each read (aipage, "<name> <path>"), search engines
-//               (search), other bots (bot), human errors (err, "<status>
+//               (search), other bots (bot), form posts and POST /signup
+//               per source (fsrc: the ?ref= of the page they came from), human errors (err, "<status>
 //               <path>"), human requests that crashed the app (exc), probed
 //               paths (probe). At most
 //               MAX_KEYS_PER_DAY keys per app, env, day and kind; the rest is
@@ -222,6 +223,28 @@ export function referrerHost(request: Request): string | null {
   }
 }
 
+/** The ?ref= (or utm_source) tag of a form post: on its own address, else
+ *  on the page it was sent from (the Referer, same site only), so a sign-up
+ *  on the page a post linked to counts for that network (an_dim "fsrc"). */
+export function refTagOf(request: Request): string | null {
+  const url = new URL(request.url);
+  const tagIn = (u: URL) => {
+    for (const param of ["ref", "utm_source"]) {
+      const tag = (u.searchParams.get(param) || "").trim().toLowerCase();
+      if (TAG_RE.test(tag)) return tag;
+    }
+    return null;
+  };
+  const own = tagIn(url);
+  if (own) return own;
+  try {
+    const ref = new URL(request.headers.get("referer") || "");
+    return ref.hostname.toLowerCase() === url.hostname.toLowerCase() ? tagIn(ref) : null;
+  } catch {
+    return null;
+  }
+}
+
 /**
  * The hit to count for a served request, or null when there is nothing to
  * count. Rules:
@@ -269,11 +292,16 @@ export function hitFrom(
   }
   if (method === "POST" && ok && FORM_TYPE.test(h.get("content-type") || "")) {
     hit.form = true;
+    const tag = refTagOf(request);
+    if (tag) hit.source = tag;
     return hit;
   }
   if (WRITE_METHODS.has(method) && ok) {
     hit.api = true;
     hit.method = method;
+    // A sign-up by API (POST /signup) keeps its post's ?ref= too
+    const tag = method === "POST" && path === "/signup" ? refTagOf(request) : null;
+    if (tag) hit.source = tag;
     return hit;
   }
   if (method === "GET" && ((status >= 200 && status < 300) || status === 304)) {
@@ -465,9 +493,12 @@ export class AnalyticsBuffer {
     } else if (h.form) {
       c.forms++;
       dim("form", h.path);
+      // Sign-ups per source (the ?ref= of the page it came from)
+      if (h.source) dim("fsrc", h.source);
     } else if (h.api) {
       c.api++;
       dim("api", `${h.method || "POST"} ${h.path}`);
+      if (h.source) dim("fsrc", h.source);
     }
     if (h.status >= 400) {
       c[h.status >= 500 ? "e5" : "e4"]++;
@@ -559,6 +590,28 @@ export function clearAnalytics(sql: Sql, app?: string) {
 }
 
 // ---------- Reading ----------
+
+/** Visits (src) and sign-ups (fsrc) per source tag over the last `days`
+ *  days, every app, live only: what each network's posts brought
+ *  (social-posts.ts, ?ref=<network>). */
+export function sourceCounts(sql: Sql, tags: readonly string[], days: number, now = Date.now()): Record<string, { clicks: number; signups: number }> {
+  const out: Record<string, { clicks: number; signups: number }> = Object.fromEntries(tags.map((t) => [t, { clicks: 0, signups: 0 }]));
+  if (!tags.length) return out;
+  try {
+    const rows = sql
+      .exec(
+        `SELECT kind, key, SUM(n) AS n FROM an_dim WHERE env = 'production' AND kind IN ('src', 'fsrc') AND day >= ? AND key IN (${tags.map(() => "?").join(", ")}) GROUP BY kind, key`,
+        isoDay(now - (Math.max(1, days) - 1) * 86400000),
+        ...tags
+      )
+      .toArray();
+    for (const r of rows as any[]) {
+      const o = out[String(r.key)];
+      if (o) o[r.kind === "src" ? "clicks" : "signups"] += Number(r.n) || 0;
+    }
+  } catch {}
+  return out;
+}
 
 const SUMS = COUNTERS.map((k) => `COALESCE(SUM(${k}), 0) AS ${k}`).join(", ");
 const pick = (r: any): Counters => Object.fromEntries(COUNTERS.map((k) => [k, Number(r?.[k]) || 0])) as Counters;

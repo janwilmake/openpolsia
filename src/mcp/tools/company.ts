@@ -17,6 +17,7 @@ import { getAccount } from "../../capabilities/payments/stripe-connect";
 import { billingUrl } from "../mcp-chatgpt";
 import { FRESH_DAYS, weeklyReviewState } from "../../platform/weekly-review";
 import { sitesDomainOf, type ToolContext } from "./context";
+import { knownTimeZone } from "../../capabilities/social/post-schedule";
 
 /** The site the founder's agent came through (firmkit.cc or openpolsia.com:
  *  their session is there), for links to the founder's pages. */
@@ -311,6 +312,8 @@ export function whoamiTool(ctx: ToolContext) {
       return {
         company: { id: ctx.companyId, name: ctx.companyName, slug: ctx.companySlug },
         founder: { email: ctx.userEmail || null },
+        // The founder's time zone, once they gave one (post cards: post-schedule.ts)
+        ...(knownTimeZone(ctx.sql) ? { timeZone: knownTimeZone(ctx.sql) } : {}),
         stage,
         nextSkill: nextSkill(stage),
         ...(weekly

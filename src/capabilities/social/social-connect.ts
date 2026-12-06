@@ -333,7 +333,7 @@ async function callback(request: Request, env: Env, ctx: Pick<ExecutionContext, 
     // Facebook: one Page is the one; several: the founder picks
     if (r.pages.length === 1) {
       const p = r.pages[0];
-      return store(env, ctx, link, owner, network, { id: p.id, name: p.name, ownerId: r.ownerId }, { access: p.token }, undefined, done);
+      return store(env, ctx, link, owner, network, { id: p.id, name: p.name, ownerId: r.ownerId }, { access: p.token, scopes: p.scopes }, undefined, done);
     }
     return pagePicker(env, network, link, owner, session.user.id, r.pages, r.ownerId);
   }
@@ -469,7 +469,7 @@ async function pickPage(request: Request, env: Env, ctx: Pick<ExecutionContext, 
   if (Number(link.expires_at) <= Date.now()) return state("Link expired", "This link expired (they work 15 minutes). Ask your agent for a new one (connectSocial).", 410);
   const owner = await linkOwner(env.DB, link);
   if (!owner || owner.ownerId !== session.user.id) return state("Link revoked", "The connection that made this link was revoked, or it lost access to the company.", 403);
-  return store(env, ctx, link, owner, "facebook", { id: chosen.id, name: chosen.name, ownerId: row.owner_id }, { access: chosen.token }, undefined, (status, line) =>
+  return store(env, ctx, link, owner, "facebook", { id: chosen.id, name: chosen.name, ownerId: row.owner_id }, { access: chosen.token, scopes: chosen.scopes }, undefined, (status, line) =>
     html(secretStateHTML(status === 200 ? "Connected" : "Not connected", line), status)
   );
 }

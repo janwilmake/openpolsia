@@ -89,6 +89,19 @@ export function mailTools(ctx: ToolContext) {
                 "post: where it fits (default all but tiktok; instagram only with media). On approval it is posted where an account is connected (listSocialAccounts); the rest get links for the founder (Instagram has none)"
               ),
             video: z.string().optional().describe("post on tiktok: the video, a company file's path as listFiles gives it (MP4, MOV or WebM; text is its caption)"),
+            scheduledAt: z
+              .string()
+              .optional()
+              .describe('post: when it goes out, ISO with its offset (e.g. "2026-12-08T09:00:00+01:00"), at most 90 days ahead: the founder\'s approval then schedules it instead of posting at once. Only a time the founder chose'),
+            timeZone: z.string().optional().describe("post: the founder's IANA time zone (e.g. Europe/Amsterdam), so its time reads in it; remembered for the company"),
+            thread: z
+              .array(z.string())
+              .optional()
+              .describe("post: the posts after the first (up to 10), as replies in order on X, Bluesky and Threads; elsewhere they join the post's text. Each fits the network's length"),
+            firstComment: z
+              .string()
+              .optional()
+              .describe("post: a reply posted right after it (e.g. the link), on X, Bluesky and Threads; a comment on LinkedIn (and a Facebook Page that allows it); elsewhere it joins the text"),
             tiktok: z
               .object({
                 privacy_level: z.enum(TIKTOK_PRIVACY).optional().describe("Who can see it: the founder's choice from the options listSocialAccounts shows for TikTok (no default: never choose it yourself)"),

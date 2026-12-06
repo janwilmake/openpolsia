@@ -39,7 +39,13 @@ export const DAILY_CAPS = {
   mcp_cimd_fetch: 20_000,
   /** Posts to X from founders' accounts (social.ts; X bills each post;
    *  also POSTS_PER_DAY per company) */
-  x_post: 2000
+  x_post: 2000,
+  /** Posts read back from X for their numbers (social-posts.ts; X bills
+   *  each read; cached an hour, also STATS_FETCHES_PER_DAY per company) */
+  x_read: 5000,
+  /** Emails to founders whose scheduled post failed (social-posts.ts,
+   *  company-do.ts; once per card and failure) */
+  social_email: 1000
 } as const;
 export type CapKind = keyof typeof DAILY_CAPS;
 

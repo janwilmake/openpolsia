@@ -15,7 +15,7 @@ import {
   analyticsTotals,
   clearAnalytics
 } from "../capabilities/analytics/analytics";
-import { CARD_TABLE_SQL, createCard, resetInterruptedActionCards, cardActionOf, type SiteRef } from "./cards";
+import { CARD_TABLE_SQL, createCard, resetInterruptedActionCards, cardActionOf, nextScheduledPostAt, postDueScheduled, type SiteRef } from "./cards";
 import { sendPlatformEmail, ownDomainAddress, MAIL_QUOTA_TABLE_SQL } from "../capabilities/email/mail";
 import { companyBrand, linkSite } from "./brand";
 import { reserveDailyCap } from "./caps";
@@ -434,7 +434,10 @@ export class CompanyDO extends DurableObject<Env> {
   async mcpFounderCard(company: McpAppCompany, id: string, op: "decide" | "edit", input: FounderCardInput): Promise<FounderCardAnswer> {
     await this.ensureInit();
     const deps = mcpFounderDeps(await this.founderCardDeps(companyRequest(company)));
-    return founderCard(deps, String(id), op === "edit" ? "edit" : "decide", input && typeof input === "object" ? input : {});
+    const out = await founderCard(deps, String(id), op === "edit" ? "edit" : "decide", input && typeof input === "object" ? input : {});
+    // A post just scheduled: the alarm comes for it
+    if (out.body.card?.status === "scheduled") await this.ensureAlarm();
+    return out;
   }
 
   /** The founder's click on a confirm link (stripe-approval-link.ts), after
@@ -714,6 +717,44 @@ export class CompanyDO extends DurableObject<Env> {
     // ... and at most a day away while the company has apps (upkeep)
     const upkeep = earlierAlarm(await this.ctx.storage.getAlarm(), this.upkeepAt());
     if (upkeep !== null) await this.ctx.storage.setAlarm(upkeep);
+    // ... or the next scheduled post (cards.ts)
+    const postAt = this.nextPostAt();
+    const postAlarm = postAt === null ? null : earlierAlarm(await this.ctx.storage.getAlarm(), Math.max(postAt, Date.now() + 1000));
+    if (postAlarm !== null) await this.ctx.storage.setAlarm(postAlarm);
+  }
+
+  /** When the next scheduled post is due (ms), or null. */
+  private nextPostAt(): number | null {
+    return nextScheduledPostAt(this.ctx.storage.sql);
+  }
+
+  /** Scheduled posts whose time has come go out (cards.ts postDueScheduled:
+   *  each claimed once, as an approval posts it); a failure goes back to
+   *  the founder's approvals and the founder gets an email. */
+  private async postScheduled(): Promise<void> {
+    const at = this.nextPostAt();
+    if (at === null || at > Date.now()) return;
+    const sql = this.ctx.storage.sql;
+    const request = new Request("https://do/scheduled-posts");
+    const companyId = async () => ((await this.ctx.storage.get("companyId")) as string) || null;
+    const slug = await this.storedSlug();
+    const failures = await postDueScheduled(sql, slug || "unknown", {
+      publisher: socialPublisher(this.env, companyId, (path) => docImage(sql, path)),
+      site: () => this.site(request)
+    });
+    if (!failures.length) return;
+    mcpNote({ sql, onDataChange: (type) => this.onTaskData(type) }, `couldn't post ${failures.length === 1 ? "a scheduled post" : `${failures.length} scheduled posts`}: ${failures.map((f) => `\`${f.title.slice(0, 60)}\``).join(", ")} (back in your approvals)`.slice(0, 300));
+    const to = (await this.ctx.storage.get("userEmail")) as string;
+    const id = (await companyId()) || "";
+    if (!to || !this.env.RESEND_API_KEY || (await this.isEvalCompany().catch(() => false))) return;
+    for (const f of failures) {
+      if (!(await reserveDailyCap(this.env.DB, "social_email"))) return;
+      const subject = `Your scheduled post didn't go out: ${f.title}`.slice(0, 150);
+      const text = ["Hi,", "", `Your scheduled post "${f.title}" didn't go out (or not everywhere):`, "", f.error, "", "It waits in your approvals again: in Claude, ask Open Polsia for your approvals (pendingApprovals) to fix and post it.", "", "OpenPolsia"].join("\n");
+      await sendPlatformEmail(this.env.RESEND_API_KEY, { to, subject, text, brand: await companyBrand(this.env.DB, id) }, `social-scheduled-failed-${f.id}-${new Date().toISOString().slice(0, 13)}`).catch((e) =>
+        console.error("scheduled post email failed", String(e).slice(0, 200))
+      );
+    }
   }
 
   /** The alarm's upkeep (usage to D1, retired app databases, logs) once
@@ -1133,6 +1174,9 @@ export class CompanyDO extends DurableObject<Env> {
     // ... at most a day away while the company has apps (upkeep)
     const upkeepAt = this.upkeepAt();
     if (upkeepAt !== null && (at === null || upkeepAt < at)) at = upkeepAt;
+    // ... or the next scheduled post
+    const postAt = this.nextPostAt();
+    if (postAt !== null && (at === null || postAt < at)) at = Math.max(postAt, Date.now() + 1000);
     const want = earlierAlarm(await this.ctx.storage.getAlarm(), at);
     if (want !== null) await this.ctx.storage.setAlarm(want);
   }
@@ -1163,7 +1207,8 @@ export class CompanyDO extends DurableObject<Env> {
   /** A tool changed company data: something deleted into the trash needs
    *  the alarm for its purge. */
   private onTaskData(type: string) {
-    if (type === "trash") this.ensureAlarm().catch((e) => console.error("ensureAlarm failed", String(e).slice(0, 200)));
+    // A post scheduled, moved or cancelled (social-posts.ts): the alarm follows
+    if (type === "trash" || type === "schedule") this.ensureAlarm().catch((e) => console.error("ensureAlarm failed", String(e).slice(0, 200)));
   }
 
   async alarm() {
@@ -1206,6 +1251,17 @@ export class CompanyDO extends DurableObject<Env> {
         const next = earlierAlarm(await this.ctx.storage.getAlarm(), this.nextPurgeAt());
         if (next !== null) await this.ctx.storage.setAlarm(Math.max(next, Date.now() + 1000));
       })().catch((e) => console.error("trash purge failed", String(e).slice(0, 200)))
+    );
+    // Scheduled posts whose time has come; then the alarm for the next one
+    this.ctx.waitUntil(
+      (async () => {
+        await this.postScheduled();
+        const next = this.nextPostAt();
+        if (next !== null) {
+          const want = earlierAlarm(await this.ctx.storage.getAlarm(), Math.max(next, Date.now() + 1000));
+          if (want !== null) await this.ctx.storage.setAlarm(want);
+        }
+      })().catch((e) => console.error("scheduled posts failed", String(e).slice(0, 200)))
     );
     // The apps' usage to D1 and back (at most every few minutes)
     this.ctx.waitUntil(this.apps.mirrorUsageNow().catch((e) => console.error("usage mirror failed", String(e).slice(0, 200))));

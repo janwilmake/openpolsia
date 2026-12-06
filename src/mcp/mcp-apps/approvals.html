@@ -79,6 +79,8 @@
   .fine { color: var(--muted); font-size: 11.5px; margin-top: 8px; }
   .fine.hold { color: var(--rust); font-size: 12.5px; }
   .post .err { margin: 8px 0 0; }
+  .reply { white-space: pre-wrap; overflow-wrap: anywhere; font-size: 13.5px; line-height: 1.4; margin: 0 0 8px; padding-left: 10px; border-left: 2px solid var(--line); user-select: text; }
+  .when { color: var(--forest); font-size: 12.5px; font-weight: 600; margin-top: 4px; }
   .ok { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 12px; color: var(--forest); font-weight: 600; }
 </style>
 </head>
@@ -114,8 +116,12 @@
     else if (m.method === "ui/notifications/host-context-changed") applyContext(m.params);
     else if ((m.method === "ui/resource-teardown" || m.method === "ping") && m.id != null) post({ jsonrpc: "2.0", id: m.id, result: {} });
   });
+  // The host's time zone (hostContext.timeZone): a post's time reads in it
+  // when the founder's own zone isn't known to the server
+  var hostZone = null;
   function applyContext(c) {
     if (!c) return;
+    if (typeof c.timeZone === "string" && c.timeZone) hostZone = c.timeZone;
     if (c.theme === "dark" || c.theme === "light") document.documentElement.setAttribute("data-theme", c.theme);
     var s = c.safeAreaInsets;
     if (s) document.body.style.padding = (14 + (s.top || 0)) + "px " + (14 + (s.right || 0)) + "px " + (14 + (s.bottom || 0)) + "px " + (14 + (s.left || 0)) + "px";
@@ -271,7 +277,20 @@
     mediaCache[c.id] = { key: key, node: box };
     return box;
   }
-  // The post as it will look: networks, text, media, TikTok's settings
+  // "Tue 9:00 (Europe/Amsterdam)": the server's label, or in the host's zone when the server's is UTC only
+  function whenLabel(s) {
+    if (!s) return "";
+    if (s.timeZone || !hostZone) return s.label;
+    try {
+      var t = new Date(s.at), parts = {};
+      new Intl.DateTimeFormat("en-GB", { timeZone: hostZone, weekday: "short", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit", hourCycle: "h23" })
+        .formatToParts(t).forEach(function (x) { parts[x.type] = x.value; });
+      var time = Number(parts.hour) + ":" + parts.minute;
+      var far = Math.abs(t.getTime() - Date.now()) >= 6 * 86400000;
+      return (far ? parts.weekday + " " + parts.day + " " + parts.month + " " : parts.weekday + " ") + time + " (" + hostZone + ")";
+    } catch (e) { return s.label; }
+  }
+  // The post as it will look: networks, text, media, thread, first comment, TikTok's settings, when
   function postBody(card, c, networks) {
     var head = el("div", "nets");
     (networks || c.post.networks || []).forEach(function (n) { head.appendChild(chip(n)); });
@@ -281,7 +300,18 @@
     else card.appendChild(el("div", "caption", texts[c.id] != null ? texts[c.id] : editable(c)));
     var m = mediaNode(c);
     if (m) card.appendChild(m);
+    (c.post.thread || []).forEach(function (t, i) {
+      var r = el("div", "reply", t);
+      r.setAttribute("aria-label", "Post " + (i + 2));
+      card.appendChild(r);
+    });
+    if (c.post.firstComment) {
+      var fc = el("div", "reply", c.post.firstComment);
+      fc.setAttribute("aria-label", "First comment");
+      card.appendChild(fc);
+    }
     if (c.post.settings) card.appendChild(el("div", "meta", c.post.settings));
+    if (c.post.schedule && !(networks && posted && posted.scheduled)) card.appendChild(el("div", "when", "Posts " + whenLabel(c.post.schedule)));
   }
   function textBox(card, c) {
     var ta = el("textarea");
@@ -407,7 +437,7 @@
     postBody(card, c, v && v.post ? v.post.networks : null);
     var ok = el("div", "ok");
     ok.setAttribute("role", "status");
-    ok.appendChild(document.createTextNode(posted.marked ? "✓ Marked as posted" : "✓ Posted"));
+    ok.appendChild(document.createTextNode(posted.scheduled ? "✓ Scheduled · " + whenLabel(posted.scheduled) : posted.marked ? "✓ Marked as posted" : "✓ Posted"));
     posted.links.forEach(function (n) { ok.appendChild(button("View on " + n.label, "small", function () { openLink(n.url); })); });
     card.appendChild(ok);
     if (cards && cards.length) {
@@ -457,7 +487,7 @@
   // What the busy button says (null: its own label)
   function busyLabel(c, decision) {
     if (decision !== "approve") return null;
-    if (c.post) return c.postsTo && c.postsTo.length ? "Posting to " + names(c.postsTo.map(function (id) { return labelOf(c, id); })) + "…" : "Saving…";
+    if (c.post) return c.postsTo && c.postsTo.length ? (c.post.schedule ? "Scheduling…" : "Posting to " + names(c.postsTo.map(function (id) { return labelOf(c, id); })) + "…") : "Saving…";
     return c.kind === "email_reply" ? "Sending…" : null;
   }
   function decide(decision) {
@@ -490,7 +520,8 @@
         return;
       }
       var marked = !(c.postsTo && c.postsTo.length);
-      done.push({ id: c.id, kind: c.kind, decision: decision === "reject" ? "rejected" : c.kind === "post" ? (marked ? "marked as posted" : "posted") : "approved", followUp: s.followUp || null });
+      var sched = s.card && s.card.status === "scheduled" && s.card.post ? s.card.post.schedule : null;
+      done.push({ id: c.id, kind: c.kind, decision: decision === "reject" ? "rejected" : c.kind === "post" ? (sched ? "scheduled" : marked ? "marked as posted" : "posted") : "approved", followUp: s.followUp || null });
       tellModel();
       if (reply.url) note = { text: "Open Stripe's verification:", url: reply.url };
       else if (reply.link && reply.link.url) note = { text: "Clone link for " + (reply.link.customer || "the customer") + " (shown once): " + reply.link.url };
@@ -499,8 +530,8 @@
       reset();
       if (c.post && decision === "approve") {
         var v = s.card && s.card.post ? s.card : null;
-        posted = { card: c, view: v, marked: marked, links: v ? v.post.networks.filter(function (n) { return n.state === "posted" && n.url; }) : [] };
-        say(marked ? "Marked as posted" : "Posted");
+        posted = { card: c, view: v, marked: marked, scheduled: sched, links: v ? v.post.networks.filter(function (n) { return n.state === "posted" && n.url; }) : [] };
+        say(sched ? "Scheduled" : marked ? "Marked as posted" : "Posted");
         return render();
       }
       say("");

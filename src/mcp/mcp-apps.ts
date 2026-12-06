@@ -52,6 +52,7 @@ import {
   TIKTOK_PRIVACY,
   TIKTOK_PRIVACY_LABEL,
   MAX_POST_MEDIA,
+  postSchedule,
   type Card,
   type SiteRef,
   type TikTokPrivacy
@@ -73,6 +74,7 @@ import type { Env } from "../platform/types";
 import { LINK_ONLY_ACTIONS, makeApprovalLink } from "../capabilities/payments/stripe-approval-link";
 import { linkSite } from "../platform/brand";
 import { connectedNetworks, NETWORK_LABEL, type SocialNetwork } from "../capabilities/social/social";
+import { networkSummary } from "../capabilities/social/social-posts";
 import approvalsHTML from "./mcp-apps/approvals.html";
 import overviewHTML from "./mcp-apps/overview.html";
 import uploadHTML from "./mcp-apps/upload.html";
@@ -81,8 +83,8 @@ import { UPLOAD_FILES_TOOL, UPLOAD_URI, uploadFilesCall } from "./mcp-upload-fil
 export const MCP_APP_MIME = "text/html;profile=mcp-app";
 // A new URI per change hosts must see: Claude keeps a view's HTML and _meta
 // by URI. The old URIs stay readable for chats that still name them.
-export const APPROVALS_URI = "ui://openpolsia/approvals-8.html";
-export const OVERVIEW_URI = "ui://openpolsia/overview-5.html";
+export const APPROVALS_URI = "ui://openpolsia/approvals-9.html";
+export const OVERVIEW_URI = "ui://openpolsia/overview-6.html";
 const RETIRED_URIS: Record<string, string> = {
   "ui://openpolsia/approvals.html": APPROVALS_URI,
   "ui://openpolsia/overview.html": OVERVIEW_URI,
@@ -94,7 +96,9 @@ const RETIRED_URIS: Record<string, string> = {
   "ui://openpolsia/approvals-5.html": APPROVALS_URI,
   "ui://openpolsia/approvals-6.html": APPROVALS_URI,
   "ui://openpolsia/overview-4.html": OVERVIEW_URI,
-  "ui://openpolsia/approvals-7.html": APPROVALS_URI
+  "ui://openpolsia/approvals-7.html": APPROVALS_URI,
+  "ui://openpolsia/approvals-8.html": APPROVALS_URI,
+  "ui://openpolsia/overview-5.html": OVERVIEW_URI
 };
 
 // ---------- Resources (resources/list, resources/read) ----------
@@ -201,7 +205,15 @@ const CARD_SCHEMA = obj(
         media: { type: "array", items: obj({ type: { type: "string", enum: ["video", "image"] }, name: STR, url: STR }) },
         settings: orNull("string"),
         consent: orNull("string"),
-        hold: orNull("string")
+        hold: orNull("string"),
+        schedule: {
+          type: ["object", "null"],
+          description: "When approving posts it (null: at once): label in the founder's time zone, timeZone null when it isn't known (the label is UTC)",
+          properties: { at: STR, label: STR, timeZone: orNull("string") },
+          required: ["at", "label", "timeZone"]
+        },
+        thread: { type: "array", items: STR, description: "The posts after the first: replies in order where the network takes them (X, Bluesky, Threads), else part of the post" },
+        firstComment: { ...orNull("string"), description: "The reply or comment posted right after it" }
       },
       required: ["networks", "media", "settings", "consent", "hold"]
     },
@@ -247,6 +259,11 @@ const OVERVIEW_OUTPUT = obj({
     required: ["month", "live", "liveRevenue", "testRevenue", "brackets"]
   },
   waiting: obj({ cards: NUM, mail: NUM }),
+  social: {
+    type: "array",
+    description: "Per network the company posted on in the last 30 days: posts, the posts' views and likes (null: the network gives none), visits with ?ref=<network> and sign-ups from them",
+    items: obj({ network: STR, label: STR, posts: NUM, views: orNull("number"), likes: orNull("number"), clicks: NUM, signups: NUM, line: STR })
+  },
   domains: { type: "array", items: obj({ app: STR, env: STR, hostname: STR, live: BOOL, problem: orNull("string") }) },
   usage: {
     type: ["object", "null"],
@@ -288,6 +305,12 @@ const TOOLS: McpToolDef[] = [
         decision: { type: "string", enum: ["approve", "reject", "edit"] },
         text: { type: "string", description: "The edited text (approve or edit)" },
         answer: { type: "string", description: "The founder's answer to a decision or other card" },
+        scheduledAt: {
+          type: "string",
+          description:
+            'A post: when approving posts it, ISO with its offset (e.g. "2026-12-08T09:00:00+01:00"; at most 90 days ahead): approve then schedules it, and it goes out at that time. "" clears it (approving posts at once). Only the time the founder said.'
+        },
+        timeZone: { type: "string", description: "The founder's IANA time zone (e.g. Europe/Amsterdam), so the time reads in it" },
         tiktok: {
           type: "object",
           description:
@@ -367,6 +390,8 @@ export interface DoOverview {
   apps: AppLine[];
   cards: number;
   mailWaiting: number;
+  /** Per network, the last 30 days (social-posts.ts networkSummary) */
+  social: ReturnType<typeof networkSummary>;
   usage: { month: string; usd: number; budgetUsd: number; warn: boolean; reached: boolean; resetsAt: string; topApps: { app: string; usd: number }[]; costsMost: string | null } | null;
   tier: "paid" | "free" | null;
 }
@@ -428,6 +453,7 @@ export async function appDataInDo(o: { sql: any; apps: CompanyApps; slug: string
     apps,
     cards: pendingCardCount(o.sql),
     mailWaiting: waitingReplyCount(o.sql),
+    social: networkSummary(o.sql),
     usage: u
       ? {
           month: u.month,
@@ -492,6 +518,11 @@ export interface PostView {
   consent: string | null;
   /** Why approving can't post it yet (TikTok's audience not chosen, ...) */
   hold: string | null;
+  /** When approving posts it (null: at once); timeZone null: the label is UTC */
+  schedule: { at: string; label: string; timeZone: string | null } | null;
+  /** The posts after the first */
+  thread: string[];
+  firstComment: string | null;
 }
 
 /** A post card's media to show: the TikTok video, then payload.media; only
@@ -574,8 +605,10 @@ export function cardView(c: Card, origin?: string, connected: string[] = []): Ca
   if (c.kind === "post") {
     const channels: string[] = Array.isArray(p.channels) ? p.channels.map(String) : [];
     const posted = p._posted && typeof p._posted === "object" ? Object.keys(p._posted) : [];
-    // Approving posts on the card's channels with a connected account, not yet posted on
-    const postsTo = channels.filter((ch) => connected.includes(ch) && !posted.includes(ch));
+    // Approving posts on the card's channels with a connected account, not
+    // yet posted on, or whose thread stopped part way (payload._errors)
+    const unfinished = (ch: string) => !!(p._errors && typeof p._errors === "object" && p._errors[ch]);
+    const postsTo = channels.filter((ch) => connected.includes(ch) && (!posted.includes(ch) || unfinished(ch)));
     const name = (ch: string) => NETWORK_LABEL[ch as SocialNetwork] || ({ reddit: "Reddit", facebook: "Facebook" } as Record<string, string>)[ch] || ch;
     const names = (list: string[]) => list.map(name).join(", ").replace(/, ([^,]*)$/, " and $1");
     const rest = channels.filter((ch) => !postsTo.includes(ch) && !posted.includes(ch));
@@ -599,6 +632,11 @@ export function cardView(c: Card, origin?: string, connected: string[] = []): Ca
         ]
       : [];
     const tiktokNote = tiktok && postsTo.includes("tiktok") ? ` TikTok: ${tiktokMissing(p) || `${tiktokConsent(tiktok)} It may take a few minutes to show on the profile.`}` : "";
+    // When it goes out (scheduledAt), its thread and first comment
+    const when = postSchedule(p);
+    const passed = !!when && Date.parse(when.at) <= Date.now() + 30_000;
+    const thread: string[] = Array.isArray(p.thread) ? p.thread.map(String) : [];
+    const firstComment = p.firstComment ? String(p.firstComment) : null;
     // The view's short form: no field table, one settings line
     const linkOf = (ch: string) => ((c as any).links || []).find((l: { channel?: string }) => l.channel === ch)?.url;
     const post: PostView = {
@@ -627,12 +665,22 @@ export function cardView(c: Card, origin?: string, connected: string[] = []): Ca
             : !p.video
               ? "TikTok needs a video."
               : "Branded content can't be private on TikTok."
-          : null
+          : passed && postsTo.length
+            ? "Its time passed: say a new time in the chat."
+            : null,
+      schedule: when ? { at: when.at, label: when.label, timeZone: when.zoneKnown ? when.timeZone : null } : null,
+      thread,
+      firstComment
     };
     return {
       ...base,
       tag: "Post",
-      approve: postsTo.length
+      approve: postsTo.length && when
+        ? {
+            label: "Schedule",
+            does: `Schedules it: posts ${when.label} on ${names(postsTo)}, from the account${postsTo.length === 1 ? "" : "s"} connected with connectSocial (links to the website get ?ref=<network>).${rest.length ? ` ${names(rest)}: by the links.` : ""}${tiktokNote}`
+          }
+        : postsTo.length
         ? {
             label: "Post",
             does: `Posts it now on ${names(postsTo)}, from the account${postsTo.length === 1 ? "" : "s"} connected with connectSocial (links to the website get ?ref=<network>).${rest.length ? ` ${names(rest)}: by the links.` : ""}${tiktokNote}`
@@ -644,7 +692,10 @@ export function cardView(c: Card, origin?: string, connected: string[] = []): Ca
       // so while it runs
       confirm: false,
       details: [
-        ...shown(["text", "channels", "tiktok", "media"]),
+        ...shown(["text", "channels", "tiktok", "media", "scheduledAt", "timeZone", "thread", "firstComment"]),
+        ...(when ? ([["Posts", `${when.label}${when.zoneKnown ? "" : " (the founder's time zone isn't known: decideCard timeZone)"}`]] as [string, string][]) : []),
+        ...(thread.length ? ([["Thread", thread.map((t, i) => `${i + 2}/ ${t}`).join("\n")]] as [string, string][]) : []),
+        ...(firstComment ? ([["First comment", firstComment]] as [string, string][]) : []),
         // Threads, Instagram, a Facebook Page: the images and videos posted with it (social-meta.ts)
         ...(Array.isArray(p.media) && p.media.length ? ([["Media", p.media.map(String).join(", ")]] as [string, string][]) : []),
         ...tiktokRow,
@@ -817,6 +868,8 @@ async function decide(x: AppToolContext, company: McpAppCompany, a: Record<strin
   const text = typeof a.text === "string" ? a.text : undefined;
   const reply = typeof a.answer === "string" && a.answer.trim() ? a.answer.trim() : undefined;
   const tiktok = a.tiktok && typeof a.tiktok === "object" && !Array.isArray(a.tiktok) ? (a.tiktok as Record<string, unknown>) : undefined;
+  // A post's time (and the founder's zone): edited like its text
+  const schedule = typeof a.scheduledAt === "string" || typeof a.timeZone === "string" ? { ...(typeof a.scheduledAt === "string" ? { scheduledAt: a.scheduledAt.trim() } : {}), ...(typeof a.timeZone === "string" ? { timeZone: a.timeZone.trim() } : {}) } : undefined;
   if (!id) return fail("id is required (pendingApprovals lists the cards).");
   if (text !== undefined && text.length > 10_000) return fail("text: at most 10,000 characters.");
   if ((text !== undefined && MARKER.test(text)) || (reply && MARKER.test(reply))) {
@@ -832,7 +885,8 @@ async function decide(x: AppToolContext, company: McpAppCompany, a: Record<strin
   if (tiktok && !(card.kind === "post" && Array.isArray((card.payload as any)?.channels) && (card.payload as any).channels.includes("tiktok"))) {
     return fail("tiktok is for a post card on TikTok.");
   }
-  if (decision === "edit" && text === undefined && !tiktok) return fail('decision "edit" needs text: the new text.');
+  if (schedule && card.kind !== "post") return fail("scheduledAt and timeZone are for a post card.");
+  if (decision === "edit" && text === undefined && !tiktok && !schedule) return fail('decision "edit" needs text: the new text.');
   if (text !== undefined && action) return fail("This card can't be edited: approving it does exactly what it says.");
   if (reply && !plain) return fail("answer is for decision and other cards; this card's text goes in text.");
   if (decision === "approve" && action === SECRET_REQUEST_ACTION) {
@@ -859,12 +913,12 @@ async function decide(x: AppToolContext, company: McpAppCompany, a: Record<strin
   // TikTok's choices: only what the founder changed, over what the card has
   const tiktokEdit = tiktok ? { tiktok: { ...((card.payload as any)?.tiktok || {}), ...tiktok } } : {};
   const edits =
-    (text === undefined && !tiktok) || decision === "reject"
+    (text === undefined && !tiktok && !schedule) || decision === "reject"
       ? undefined
       : card.kind === "email_reply"
         ? { payload: { body: text } }
         : card.kind === "post"
-          ? { payload: { ...(text !== undefined ? { text } : {}), ...tiktokEdit } }
+          ? { payload: { ...(text !== undefined ? { text } : {}), ...tiktokEdit, ...(schedule || {}) } }
           : { body: text };
   // A post: approving posts it from the connected accounts (social.ts; the
   // DO checks again), or, with none, marks it as posted by the founder
@@ -880,7 +934,8 @@ async function decide(x: AppToolContext, company: McpAppCompany, a: Record<strin
   }
   const view = cardView(out.body.card, x.origin, connected);
   await withMediaLinks(x, company.id, [[out.body.card, view]]);
-  const verb = decision === "edit" ? "edited" : decision === "reject" ? "rejected" : card.kind === "post" ? (posts ? "posted" : "marked as posted") : "approved";
+  const scheduled = out.body.card.status === "scheduled";
+  const verb = decision === "edit" ? "edited" : decision === "reject" ? "rejected" : card.kind === "post" ? (scheduled ? "scheduled" : posts ? "posted" : "marked as posted") : "approved";
   x.waitUntil(x.stub.mcpAccountNote(`${verb} the card ${noteValue(card.origin === "customer_email" ? "a reply drafted from a customer email" : card.title)}`).catch(() => {}));
   const { card: _c, error: _e, followUp, ...extra } = out.body as typeof out.body & { followUp?: FounderFollowUp };
   const remaining = (await x.stub.mcpAppData(company, "cards")).cards.length;
@@ -976,6 +1031,7 @@ async function overview(x: AppToolContext, company: McpAppCompany): Promise<McpC
         }
       : null,
     waiting: { cards: inDo.cards, mail: inDo.mailWaiting },
+    social: inDo.social || [],
     domains: domains.map((d) => ({ app: d.app, env: d.env, hostname: d.hostname, live: d.live, problem: d.problem })),
     usage: inDo.usage
   };
@@ -1008,6 +1064,7 @@ function overviewText(d: any): string {
         ? `Revenue this month (live): ${money(r.liveRevenue)}.${r.brackets.length ? ` Platform fee by the brackets: ${r.brackets.map((b: { text: string }) => b.text).join(" ")}` : ""}`
         : `Revenue this month: none live${r.live === "none" ? " (live payments not set up: setupPayments)" : r.live === "setting_up" ? " (Stripe verification not finished)" : ""}${r.testRevenue.length ? `; test mode: ${money(r.testRevenue)}` : ""}.`,
     `Waiting: ${d.waiting.cards} card${d.waiting.cards === 1 ? "" : "s"} (pendingApprovals), ${d.waiting.mail} customer email${d.waiting.mail === 1 ? "" : "s"} to answer (listMail).`,
+    ...(d.social?.length ? [`Posts, last 30 days: ${d.social.map((s: { line: string }) => s.line).join("; ")}.`] : []),
     `Domains: ${d.domains.length ? d.domains.map((x: any) => `${x.hostname} (${x.app}${x.env === "preview" ? " preview" : ""}, ${x.live ? "live" : x.problem || "setting up"})`).join("; ") : "none"}.`,
     d.usage
       ? `Usage this month: ${usd(d.usage.usd)} of ${usd(d.usage.budgetUsd)}${d.usage.reached ? " (reached: apps paused until the month ends)" : d.usage.warn ? " (over 80%)" : ""}${d.usage.topApps.length ? `; top apps: ${d.usage.topApps.map((t: any) => `${t.app} ${usd(t.usd)}`).join(", ")}` : ""}.`
