@@ -233,6 +233,7 @@ import {
   type ScriptRunRow
 } from "./app-scripts";
 import { sha256Hex } from "../../platform/encode";
+import { CompanyList, LIST_SQL, isListApiRequest, handleListApi } from "../email/newsletter";
 
 /** The main app (the company website) and the serving basics live in
  *  app-serve.ts, shared with the edge; re-exported here for the rest. */
@@ -481,6 +482,14 @@ export class AppGateway extends WorkerEntrypoint<Env, GatewayProps> {
       }
       return handleAppMailApi(request, this.env, { companyId: props.companyId, app: String(props.app), env: props.env === "production" ? "production" : "preview" });
     }
+    // A sign-up form's newsletter consent (handleSignup, app-runtime.ts):
+    // Turnstile checked here, the double opt-in in the company DO
+    // (newsletter.ts). Its own limits; not an outgoing request
+    if (isListApiRequest(request)) {
+      log("list");
+      if (!props.companyId || !props.app) return new Response("Blocked by OpenPolsia: no company.", { status: 403 });
+      return handleListApi(request, this.env, { companyId: props.companyId, app: String(props.app), env: props.env === "production" ? "production" : "preview" });
+    }
     // The OpenPolsia images API, answered here for the app's company (its
     // own daily cap, see image-transform.ts)
     if (isImageTransformUrl(request.url)) {
@@ -571,6 +580,8 @@ export function ensureAppTables(sql: any) {
   sql.exec(STRIPE_LOCAL_SQL);
   // Email from the apps: the log, suppression list, counts (app-mail.ts)
   sql.exec(APP_MAIL_SQL);
+  // The newsletter: subscribers, drafts, sends (newsletter.ts)
+  sql.exec(LIST_SQL);
   // Later columns: same probe pattern as ensureInit (read the cursor, so it
   // doesn't block the ALTER TABLE)
   const columns: [string, string, string][] = [
@@ -926,6 +937,8 @@ export interface AppsHostOptions {
   /** The company's live app email was paused (app-mail.ts): tell the
    *  founder (card, email) and the owner */
   onAppMailPaused?: (reason: string) => void;
+  /** A newsletter was approved (newsletter.ts): the alarm sends it */
+  onNewsletterQueued?: () => void;
 }
 
 export interface AppView {
@@ -1085,6 +1098,8 @@ export class CompanyApps {
 
   /** Email from the apps (app-mail.ts) */
   readonly mail: CompanyAppMail;
+  /** The newsletter: sign-ups with double opt-in, sending (newsletter.ts) */
+  readonly newsletter: CompanyList;
 
   constructor(private o: AppsHostOptions) {
     this.stripe = new CompanyStripe({ sql: o.sql, env: o.env, companyId: o.companyId, onChange: () => this.recordsChanged() });
@@ -1112,6 +1127,21 @@ export class CompanyApps {
       onPaused: (reason) => this.o.onAppMailPaused?.(reason),
       waitUntil: (p) => this.o.state?.waitUntil?.(p)
     });
+    this.newsletter = new CompanyList({
+      sql: o.sql,
+      env: o.env,
+      companyId: o.companyId,
+      tier: () => this.tier(),
+      evalCompany: o.evalCompany,
+      // The confirmation: app email of the form's app, with its limits
+      sendMail: (app, env, email, idem) => this.mail.send(app, env, email, idem, { system: true }),
+      suppressed: (address) => this.mail.isSuppressed(address),
+      paused: () => this.mail.paused(),
+      bill: (n) => this.usage.add("newsletter", { emails: n }),
+      onQueued: () => this.o.onNewsletterQueued?.(),
+      // The website for ?ref=newsletter links: its own domain when active
+      site: (slug) => ({ slug, domain: this.knownOwnDomains()[MAIN_APP]?.production || null, sitesDomain: this.sitesDomain() })
+    });
   }
 
   // ----- Email from the apps (app-mail.ts) -----
@@ -1121,9 +1151,11 @@ export class CompanyApps {
     return this.mail.send(app, env, email, idempotencyKey);
   }
 
-  /** A Resend webhook event for one of the company's app emails. */
+  /** A Resend webhook event for one of the company's app emails (or newsletters). */
   appMailEvent(ev: AppMailEvent): { ok: true } {
-    return this.mail.event(ev);
+    const out = this.mail.event(ev);
+    this.newsletter.event(ev);
+    return out;
   }
 
   /** An address that unsubscribed (or another reason) on the suppression list. */
@@ -2392,7 +2424,9 @@ export class CompanyApps {
   cardActions(): CardActions {
     return {
       [APP_RESTORE_DB_ACTION]: (p) => this.restoreFromCard(p),
-      [APP_SCRIPT_NO_UNDO_ACTION]: (p) => this.allowNoUndoFromCard(p)
+      [APP_SCRIPT_NO_UNDO_ACTION]: (p) => this.allowNoUndoFromCard(p),
+      // A newsletter the founder approves goes out (newsletter.ts)
+      ...this.newsletter.cardActions()
     };
   }
 
@@ -2522,6 +2556,7 @@ export class CompanyApps {
     this.sql.exec("DELETE FROM app_object");
     this.sql.exec("DELETE FROM app_db_move");
     this.mail.destroy();
+    this.newsletter.destroy();
   }
 
   // ----- Serving (app-serve.ts) -----

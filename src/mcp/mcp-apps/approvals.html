@@ -56,6 +56,7 @@
   .empty .big { font: 400 22px var(--serif); }
   .empty .small { color: var(--muted); font-size: 13px; margin-top: 4px; }
   .working { color: var(--muted); font-size: 13px; margin-top: 10px; }
+  .preview { font-size: 13px; color: var(--muted); border-left: 3px solid var(--line); padding: 2px 0 2px 10px; margin: 8px 0; max-height: 120px; overflow: hidden; user-select: text; }
 </style>
 </head>
 <body>
@@ -218,6 +219,8 @@
       });
       card.appendChild(rows);
     }
+    // A newsletter: its start, as sent (not editable)
+    if (c.preview) card.appendChild(el("div", "preview", c.preview));
     var canEdit = c.text && !c.answer;
     if (canEdit) {
       if (editing) {
@@ -261,7 +264,7 @@
         btns.appendChild(button("Cancel", "", function () { editing = false; delete texts[c.id]; render(); }));
         btns.appendChild(button("Save", "", function () { decide("edit"); }));
       }
-      var go = button(confirming ? "Tap again: " + c.approve.label : c.approve.label, "go" + (confirming ? " confirm" : ""), function () { approve(); });
+      var go = button(busy && c.preview != null ? "Sending…" : confirming ? "Tap again: " + c.approve.label : c.approve.label, "go" + (confirming ? " confirm" : ""), function () { approve(); });
       btns.appendChild(go);
       card.appendChild(btns);
     }

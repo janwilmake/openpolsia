@@ -1,0 +1,765 @@
+// Tests for the newsletter (src/capabilities/email/newsletter.ts, its tools
+// in newsletter-tools.ts, handleSignup in app-runtime.ts, AppGateway and
+// CompanyApps in apps.ts): the double opt-in (the form's newsletter box,
+// the confirmation through app email, the confirm link's signature, expiry
+// and idempotence), Turnstile, one-click unsubscribe, sendToList making
+// only a card, the founder's approval sending to confirmed, not
+// unsubscribed, not suppressed subscribers only, the daily caps and the
+// pacing, the postal address, the breaker and the company's pause.
+// A real worker app with the sign-up template runs (scripts/app-fakes.ts);
+// D1 is Node's SQLite with the real migrations; Resend and Turnstile are a
+// fake fetch.
+// Run: node scripts/check.mjs newsletter
+import { DatabaseSync } from "node:sqlite";
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import { AppGateway } from "../src/capabilities/hosting/apps";
+import { SIGNUP_WORKER_TEMPLATE } from "../src/capabilities/hosting/app-runtime";
+import { APP_MAIL_LIMITS, tripBreaker, resetBreaker } from "../src/capabilities/email/app-mail";
+import {
+  LIST_API_HOST,
+  NEWSLETTER_LIMITS,
+  NEWSLETTER_SEND_ACTION,
+  confirmUrl,
+  listUnsubscribeUrl,
+  handleListPage,
+  markdownToHtml,
+  postalAddressOf,
+  renderNewsletter
+} from "../src/capabilities/email/newsletter";
+import { newsletterTools } from "../src/capabilities/email/newsletter-tools";
+import { decideCard } from "../src/platform/cards";
+import { cardView } from "../src/mcp/mcp-apps";
+import { TOOL_META } from "../src/mcp/mcp-tool-meta";
+import { MCP_TOOL_NAMES } from "../src/mcp/tools";
+import { fakeCompany, hostControlOf } from "./app-fakes";
+
+const ROOT = process.env.OP_ROOT || process.cwd();
+
+let passed = 0;
+let failed = 0;
+async function test(name: string, fn: () => unknown | Promise<unknown>) {
+  try {
+    await fn();
+    passed++;
+    console.log("ok   " + name);
+  } catch (e) {
+    failed++;
+    console.log("FAIL " + name + "\n  " + String((e as Error)?.stack || e).split("\n").slice(0, 8).join("\n  "));
+  }
+}
+
+// ---------- D1 on Node's SQLite ----------
+
+function fakeD1(db: DatabaseSync) {
+  const stmt = (sql: string, args: any[] = []) => ({
+    bind: (...a: any[]) => stmt(sql, a),
+    first: async () => (db.prepare(sql).get(...args) as any) ?? null,
+    all: async () => ({ results: db.prepare(sql).all(...args) as any[] }),
+    run: async () => {
+      const r = db.prepare(sql).run(...args);
+      return { meta: { changes: Number(r.changes) } };
+    }
+  });
+  return { prepare: (sql: string) => stmt(sql), batch: async (list: any[]) => Promise.all(list.map((s) => s.run())) } as unknown as D1Database;
+}
+
+function platformDb(createdAt: string) {
+  const db = new DatabaseSync(":memory:");
+  db.exec(`
+    CREATE TABLE "user" (id TEXT PRIMARY KEY, email TEXT, name TEXT);
+    CREATE TABLE company (id TEXT PRIMARY KEY, user_id TEXT NOT NULL, name TEXT, slug TEXT, created_at TEXT, brand TEXT, description TEXT);
+    CREATE TABLE daily_cap (day TEXT NOT NULL, kind TEXT NOT NULL, n INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (day, kind));
+    CREATE TABLE alert_log (kind TEXT PRIMARY KEY, last_sent TEXT NOT NULL);
+    CREATE TABLE custom_domain (hostname TEXT PRIMARY KEY, company_id TEXT, app_name TEXT, env TEXT, zone TEXT, active_at TEXT, verified_at TEXT, cf_id TEXT, status TEXT, ssl_status TEXT, updated_at TEXT, created_at TEXT);
+    CREATE TABLE domain_wildcard (zone TEXT, company_id TEXT, verified_at TEXT, dns_ok_at TEXT, created_at TEXT);
+  `);
+  for (const m of ["0026_mail_domain.sql", "0053_app_mail.sql", "0059_newsletter.sql"]) db.exec(readFileSync(join(ROOT, "migrations", m), "utf8"));
+  db.prepare(`INSERT INTO "user" (id, email, name) VALUES ('u1', 'founder@acme.example', 'Founder')`).run();
+  db.prepare(`INSERT INTO company (id, user_id, name, slug, created_at) VALUES ('c1', 'u1', 'Acme Bookings', 'acme', ?)`).run(createdAt);
+  return db;
+}
+
+// ---------- Resend, Turnstile and the sandbox's fetch ----------
+
+const sent: { single: any[]; batches: { body: any[]; idem: string | null }[]; status: number } = { single: [], batches: [], status: 200 };
+const turnstile: { calls: number; hostname: string } = { calls: 0, hostname: "acme.openpolsia.app" };
+/** The gateway a sandbox's fetch to the list goes through (the fake loader has no globalOutbound) */
+let sandboxGateway: AppGateway | null = null;
+const realFetch = globalThis.fetch;
+globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+  const req = new Request(input as any, init);
+  const u = new URL(req.url);
+  if (u.hostname === LIST_API_HOST) {
+    assert.ok(sandboxGateway, "a sandbox's list call goes through its gateway");
+    return sandboxGateway!.fetch(req);
+  }
+  if (u.hostname === "challenges.cloudflare.com") {
+    turnstile.calls++;
+    const form = new URLSearchParams(await req.text());
+    assert.equal(form.get("secret"), "ts_secret");
+    return Response.json(form.get("response") === "good-token" ? { success: true, hostname: turnstile.hostname } : { success: false, "error-codes": ["invalid-input-response"] });
+  }
+  if (u.hostname === "api.resend.com") {
+    const body = JSON.parse(await req.text());
+    if (sent.status !== 200) return Response.json({ statusCode: sent.status, name: "x", message: "refused by resend" }, { status: sent.status });
+    if (u.pathname === "/emails/batch") {
+      sent.batches.push({ body, idem: req.headers.get("idempotency-key") });
+      return Response.json({ data: body.map((_: unknown, i: number) => ({ id: `re_b${sent.batches.length}_${i}` })) });
+    }
+    sent.single.push(body);
+    return Response.json({ id: `re_${sent.single.length}` });
+  }
+  return realFetch(input as any, init);
+}) as typeof fetch;
+
+APP_MAIL_LIMITS.perSecond = 100_000;
+
+const DAY = 86400_000;
+
+async function setup(opts: { paid?: boolean; young?: boolean; postal?: boolean } = {}) {
+  sent.single.length = 0;
+  sent.batches.length = 0;
+  sent.status = 200;
+  turnstile.calls = 0;
+  const db = platformDb(new Date(Date.now() - (opts.young ? 2 : 60) * DAY).toISOString());
+  if (opts.postal) db.prepare(`UPDATE company SET postal_address = 'Keizersgracht 1, 1015 CJ Amsterdam, NL' WHERE id = 'c1'`).run();
+  const c = fakeCompany({ companyId: "c1", paid: opts.paid !== false });
+  c.workerEnv.DB = fakeD1(db);
+  c.workerEnv.RESEND_API_KEY = "re_platform_key";
+  const copy = <T>(x: T): T => (x === undefined || x === null ? x : JSON.parse(JSON.stringify(x)));
+  const list = c.apps.newsletter;
+  // The company DO's RPC doors (CompanyDO.list*, appMail*), arguments copied as RPC does
+  c.workerEnv.COMPANY_DO = {
+    idFromName: (n: string) => n,
+    get: (id: string) => {
+      assert.equal(id, "c1", "the DO of its own company");
+      return {
+        ...hostControlOf(c.apps),
+        listSubscribe: async (app: string, env: any, input: any) => copy(await list.subscribe(app, env, copy(input))),
+        listConfirm: async (env: any, email: string, t: number) => copy(list.confirm(env, email, t)),
+        listUnsubscribe: async (email: string) => copy(list.unsubscribe(email)),
+        appMailEvent: async (ev: any) => copy(c.apps.appMailEvent(copy(ev)))
+      };
+    }
+  };
+  const gateway = (env: "preview" | "production") =>
+    Object.assign(Object.create(AppGateway.prototype), { env: c.workerEnv, ctx: { props: { companyId: "c1", app: "site", tier: "paid", env }, waitUntil() {} } }) as AppGateway;
+  const tools = newsletterTools({ sql: c.sql, db: c.workerEnv.DB, companyId: "c1", companySlug: "acme", companyName: "Acme Bookings", resendApiKey: "", apps: c.apps, mcp: { grantId: "g", origin: "https://openpolsia.com" } } as any) as any;
+  const tool = async (name: string, input: Record<string, unknown> = {}) => tools[name].execute(input, {} as any);
+  const rows = (env = "production") => c.sql.exec("SELECT * FROM list_subscriber WHERE env = ? ORDER BY asked_at", env).toArray() as any[];
+  const sender = { sql: c.sql, resendApiKey: "re_platform_key", companySlug: "acme", companyName: "Acme Bookings" };
+  return { c, db, list, gateway, tool, rows, sender };
+}
+
+/** A sign-up form post to the live (or preview) app, as a visitor's browser sends it. */
+async function signup(t: Awaited<ReturnType<typeof setup>>, fields: Record<string, string>, opts: { env?: "preview" | "production"; host?: string; ref?: string } = {}) {
+  const env = opts.env || "production";
+  const host = opts.host || (env === "production" ? "acme.openpolsia.app" : "site--acme.openpolsia.app");
+  sandboxGateway = t.gateway(env);
+  const res = await t.c.apps.serve(
+    "site",
+    env,
+    new Request(`https://${host}/signup`, {
+      method: "POST",
+      headers: { "content-type": "application/x-www-form-urlencoded", "cf-connecting-ip": `203.0.113.${Math.floor(Math.random() * 250)}`, referer: `https://${host}/${opts.ref ? `?ref=${opts.ref}` : ""}` },
+      body: new URLSearchParams(fields).toString(),
+      redirect: "manual"
+    })
+  );
+  await t.c.hosts.settle();
+  return { status: res.response.status, text: await res.response.text() };
+}
+
+async function withSite(opts: { paid?: boolean; young?: boolean; postal?: boolean } = {}) {
+  const t = await setup(opts);
+  t.c.write("apps/site/index.js", SIGNUP_WORKER_TEMPLATE);
+  t.c.write("apps/site/index.html", "<h1>Acme</h1>");
+  const out = await t.c.apps.deploy({ name: "site" }, "acme");
+  assert.ok(!out.error, String(out.error));
+  assert.ok(!t.c.apps.promote("site", "acme").error);
+  return t;
+}
+
+const linkIn = (text: string) => (text.match(/https:\/\/openpolsia\.com\/list\/confirm\?[^\s]+/) || [""])[0];
+const page = async (env: any, url: string, method = "GET", now?: number) => {
+  const res = (await handleListPage(new Request(url, { method }), env, now))!;
+  return { status: res.status, text: await res.text() };
+};
+
+/** Confirmed subscribers put in directly (as the confirm page leaves them). */
+function seed(t: Awaited<ReturnType<typeof setup>>, n: number, status = "confirmed", prefix = "sub") {
+  for (let i = 0; i < n; i++) {
+    const email = `${prefix}${i}@example.com`;
+    t.c.sql.exec(
+      "INSERT INTO list_subscriber (env, address, email, status, app, source, asked_at, confirmed_at) VALUES ('production', ?, ?, ?, 'site', 'launch', ?, ?)",
+      email,
+      email,
+      status,
+      Date.now() - 1000 - i,
+      status === "confirmed" ? Date.now() - 500 - i : null
+    );
+  }
+}
+
+async function readyLetter(t: Awaited<ReturnType<typeof setup>>) {
+  const d = await t.tool("draftNewsletter", { subject: "We launched", markdown: "# It's live\n\nSee [the site](https://acme.openpolsia.app/pricing).\n\n- one\n- two" });
+  assert.ok(d.newsletter, JSON.stringify(d));
+  const test = await t.tool("sendToList", { id: d.newsletter.id, test: true });
+  assert.equal(test.tested, true, JSON.stringify(test));
+  return d.newsletter.id as string;
+}
+
+// ---------- The double opt-in ----------
+
+await test("a ticked box: a pending subscriber with form, page and ?ref, and OpenPolsia's confirmation from the company address (no \"email\": true needed)", async () => {
+  const t = await withSite();
+  try {
+    const r = await signup(t, { email: "Ada@Example.com", newsletter: "yes", form: "home-waitlist" }, { ref: "launch" });
+    assert.equal(r.status, 200);
+    assert.match(r.text, /Check your inbox and confirm your subscription/);
+    const [row] = t.rows();
+    assert.equal(row.status, "pending");
+    assert.equal(row.email, "ada@example.com");
+    assert.equal(row.form, "home-waitlist");
+    assert.equal(row.source, "launch");
+    assert.equal(row.page, "/");
+    assert.ok(row.confirm_sent_at && row.asked_at, "when it was asked and the email sent");
+    assert.ok(!("ip" in row), "no IP address stored");
+    assert.equal(sent.single.length, 1, "one confirmation");
+    const m = sent.single[0];
+    assert.deepEqual(m.to, ["ada@example.com"]);
+    assert.equal(m.subject, "Confirm your subscription to Acme Bookings");
+    assert.match(m.from, /^"Acme Bookings" <acme@openpolsia\.app>$/);
+    assert.match(m.html, />Confirm subscription<\/a>/, "the html has link text, not a raw URL");
+    assert.ok(linkIn(m.text), "the confirm link");
+    assert.equal(sent.batches.length, 0);
+    // A box not ticked: no subscriber, no email
+    const plain = await signup(t, { email: "bob@example.com" });
+    assert.match(plain.text, /You're on the list/);
+    assert.equal(t.rows().length, 1);
+    assert.equal(sent.single.length, 1);
+  } finally {
+    t.c.cleanup();
+  }
+});
+
+await test("confirm link: a button page (scanners only GET), signed, expires after 7 days, idempotent; a newer link replaces it", async () => {
+  const t = await withSite();
+  try {
+    await signup(t, { email: "ada@example.com", newsletter: "on" });
+    const link = linkIn(sent.single[0].text);
+    const get = await page(t.c.workerEnv, link);
+    assert.equal(get.status, 200);
+    assert.match(get.text, /<form method="post"><button type="submit">Confirm<\/button>/);
+    assert.equal(t.rows()[0].status, "pending", "GET confirms nothing");
+    // Tampered: another address, another company, another signature
+    const u = new URL(link);
+    for (const [k, v] of [["a", Buffer.from("eve@example.com").toString("base64url")], ["c", "c2"], ["s", "x".repeat(32)], ["t", String(Number(u.searchParams.get("t")) + 1)], ["e", "t"]]) {
+      const bad = new URL(link);
+      bad.searchParams.set(k, v);
+      assert.equal((await page(t.c.workerEnv, bad.toString(), "POST")).status, 400, `tampered ${k}`);
+    }
+    assert.equal(t.rows()[0].status, "pending");
+    const late = await page(t.c.workerEnv, link, "POST", Date.now() + 8 * DAY);
+    assert.equal(late.status, 410, "expired");
+    const ok = await page(t.c.workerEnv, link, "POST");
+    assert.equal(ok.status, 200);
+    assert.match(ok.text, /ada@example\.com is on Acme Bookings's list/);
+    assert.equal(t.rows()[0].status, "confirmed");
+    assert.ok(t.rows()[0].confirmed_at);
+    const again = await page(t.c.workerEnv, link, "POST");
+    assert.equal(again.status, 200);
+    assert.match(again.text, /it already was/);
+    // A confirmed address signing up again: no new email
+    await signup(t, { email: "ada@example.com", newsletter: "yes" });
+    assert.equal(sent.single.length, 1);
+    // A newer request replaces the older link (after 24 hours a new email goes out)
+    await signup(t, { email: "bo@example.com", newsletter: "yes" });
+    const first = linkIn(sent.single[1].text);
+    await signup(t, { email: "bo@example.com", newsletter: "yes" });
+    assert.equal(sent.single.length, 2, "within 24 hours: no second confirmation");
+    t.c.sql.exec("UPDATE list_subscriber SET confirm_sent_at = confirm_sent_at - ? WHERE address = 'bo@example.com'", 2 * DAY);
+    await signup(t, { email: "bo@example.com", newsletter: "yes" });
+    assert.equal(sent.single.length, 3);
+    const old = await page(t.c.workerEnv, first, "POST");
+    assert.equal(old.status, 400);
+    assert.match(old.text, /newer confirmation email/);
+    assert.equal((await page(t.c.workerEnv, linkIn(sent.single[2].text), "POST")).status, 200);
+    // Directly, the DO's own expiry
+    assert.match(String((t.list.confirm("production", "nobody@example.com", 1) as any).error), /isn't known/);
+  } finally {
+    t.c.cleanup();
+  }
+});
+
+await test("preview: the confirmation goes to the founder only; preview subscribers are never on the list", async () => {
+  const t = await withSite();
+  try {
+    t.c.write("apps/site/index.html", "<h1>Acme v2</h1>");
+    assert.ok(!(await t.c.apps.deploy({ name: "site" }, "acme")).error);
+    await signup(t, { email: "tester@example.com", newsletter: "yes" }, { env: "preview" });
+    assert.equal(sent.single.length, 1);
+    assert.deepEqual(sent.single[0].to, ["founder@acme.example"]);
+    assert.match(sent.single[0].subject, /^\[Preview → tester@example\.com\] Confirm your subscription/);
+    const link = linkIn(sent.single[0].text);
+    assert.equal(new URL(link).searchParams.get("e"), "t");
+    assert.equal((await page(t.c.workerEnv, link, "POST")).status, 200);
+    assert.equal(t.rows("preview")[0].status, "confirmed");
+    assert.equal(t.rows().length, 0, "nothing on the live list");
+    const o = await t.tool("listSubscribers");
+    assert.equal(o.list.confirmed, 0);
+    assert.equal(o.previewTests, 1);
+  } finally {
+    t.c.cleanup();
+  }
+});
+
+await test("confirmations are limited: 30 an hour per company, app email's per-recipient limits and suppression", async () => {
+  const t = await withSite();
+  try {
+    t.c.apps.appMailSuppress("bounced@example.com", "bounced");
+    const r = await t.list.subscribe("site", "production", { email: "bounced@example.com" });
+    assert.equal(r.ok, false, "a suppressed address gets no confirmation");
+    // App email's own limits hold too (6 a minute per company): one more now waits
+    for (let i = 0; i < 6; i++) assert.equal((await t.list.subscribe("site", "production", { email: `p${i}@example.com` })).ok, true);
+    const busy = await t.list.subscribe("site", "production", { email: "p6@example.com" });
+    assert.equal(busy.ok, false);
+    assert.match((busy as any).error, /a minute/);
+    // 30 confirmations in the last hour: no more
+    for (let i = 6; i < NEWSLETTER_LIMITS.pendingPerHour; i++) {
+      t.c.sql.exec("INSERT OR REPLACE INTO list_subscriber (env, address, email, status, app, asked_at, confirm_sent_at) VALUES ('production', ?, ?, 'pending', 'site', ?, ?)", `p${i}@example.com`, `p${i}@example.com`, Date.now(), Date.now());
+    }
+    const over = await t.list.subscribe("site", "production", { email: "one-more@example.com" });
+    assert.equal(over.ok, false);
+    assert.match((over as any).error, /Too many sign-ups/);
+  } finally {
+    t.c.cleanup();
+  }
+});
+
+// ---------- Turnstile ----------
+
+await test("Turnstile: off without keys; on the apps domain a newsletter sign-up needs a good token; own domains rely on the limits", async () => {
+  const t = await withSite();
+  try {
+    // Off: no token needed, none checked
+    await signup(t, { email: "a@example.com", newsletter: "yes" });
+    assert.equal(turnstile.calls, 0);
+    assert.equal(t.rows().length, 1);
+    t.c.workerEnv.TURNSTILE_SITE_KEY = "0x4AAA_site";
+    t.c.workerEnv.TURNSTILE_SECRET_KEY = "ts_secret";
+    const missing = await signup(t, { email: "b@example.com", newsletter: "yes" });
+    assert.equal(missing.status, 400);
+    assert.match(missing.text, /not a robot/);
+    const bad = await signup(t, { email: "b@example.com", newsletter: "yes", "cf-turnstile-response": "forged" });
+    assert.equal(bad.status, 400);
+    assert.equal(t.rows().length, 1, "refused: no subscriber, no email");
+    assert.equal(sent.single.length, 1);
+    const good = await signup(t, { email: "b@example.com", newsletter: "yes", "cf-turnstile-response": "good-token" });
+    assert.equal(good.status, 200);
+    assert.equal(t.rows().length, 2);
+    // A token solved on another host isn't this form's
+    turnstile.hostname = "evil.openpolsia.app";
+    assert.equal((await signup(t, { email: "c@example.com", newsletter: "yes", "cf-turnstile-response": "good-token" })).status, 400);
+    turnstile.hostname = "acme.openpolsia.app";
+    // A form without the box: no token needed; a wrong token still refuses it
+    assert.equal((await signup(t, { email: "d@example.com" })).status, 200);
+    assert.equal((await signup(t, { email: "e@example.com", "cf-turnstile-response": "forged" })).status, 400);
+    // The company's own domain isn't in the widget: no token needed there
+    assert.equal((await signup(t, { email: "f@example.com", newsletter: "yes" }, { host: "www.acme.example" })).status, 200);
+    // The token isn't kept with the sign-up
+    const o = await t.tool("listSubscribers");
+    assert.equal(o.turnstile.siteKey, "0x4AAA_site");
+  } finally {
+    t.c.cleanup();
+  }
+});
+
+// ---------- Unsubscribe ----------
+
+await test("unsubscribe: one-click POST (List-Unsubscribe-Post) and the page's button; signed; GET changes nothing", async () => {
+  const t = await setup();
+  try {
+    seed(t, 2);
+    const url = await listUnsubscribeUrl("test-auth-secret", "https://openpolsia.com", "c1", "sub0@example.com");
+    const bad = new URL(url);
+    bad.searchParams.set("a", Buffer.from("sub1@example.com").toString("base64url"));
+    assert.equal((await page(t.c.workerEnv, bad.toString(), "POST")).status, 400);
+    const get = await page(t.c.workerEnv, url);
+    assert.match(get.text, /<button type="submit">Unsubscribe<\/button>/);
+    assert.equal(t.rows()[0].status, "confirmed");
+    const post = await page(t.c.workerEnv, url, "POST");
+    assert.equal(post.status, 200);
+    assert.match(post.text, /won't get Acme Bookings's newsletter again/);
+    const s = t.rows().find((r) => r.address === "sub0@example.com");
+    assert.equal(s.status, "unsubscribed");
+    assert.equal(t.rows().find((r) => r.address === "sub1@example.com").status, "confirmed");
+    // Its old confirm link doesn't put it back
+    const old = await confirmUrl("test-auth-secret", "https://openpolsia.com", "c1", "production", "sub0@example.com", s.asked_at);
+    const back = await page(t.c.workerEnv, old, "POST");
+    assert.equal(back.status, 400);
+    assert.match(back.text, /unsubscribed after this link/);
+  } finally {
+    t.c.cleanup();
+  }
+});
+
+// ---------- Drafts, the test, the card ----------
+
+await test("tools: in the MCP list with titles; descriptions say no imported lists; listSubscribers wraps addresses as untrusted", async () => {
+  for (const n of ["listSubscribers", "draftNewsletter", "sendToList"]) {
+    assert.ok(MCP_TOOL_NAMES.includes(n as any), n);
+    assert.ok(TOOL_META[n], n);
+  }
+  assert.equal(TOOL_META.sendToList.annotations.destructiveHint, true);
+  assert.equal(TOOL_META.listSubscribers.annotations.readOnlyHint, true);
+  const t = await setup();
+  try {
+    const tools = newsletterTools({ apps: t.c.apps } as any) as any;
+    for (const n of Object.keys(tools)) {
+      assert.match(tools[n].description, /no imported lists/, n);
+      assert.ok(tools[n].description.length < 400, `${n}: a short description`);
+      assert.doesNotMatch(tools[n].description, /firmkit|openpolsia/i, `${n}: the same on both brands`);
+    }
+    seed(t, 2);
+    t.c.sql.exec("INSERT INTO list_subscriber (env, address, email, status, app, asked_at) VALUES ('production', 'x@example.com', 'x@example.com', 'pending', 'site', 1)");
+    const o = await t.tool("listSubscribers");
+    assert.deepEqual(o.list, { confirmed: 2, pending: 1, unsubscribed: 0, suppressed: 0, sendable: 2 });
+    assert.deepEqual(o.bySource[0], { source: "launch", confirmed: 2, pending: 0, unsubscribed: 0 });
+    assert.match(o.recent, /^<<<UNTRUSTED INPUT/);
+    assert.equal(o.turnstile, null);
+    assert.equal(o.postalAddress, null);
+    assert.match(o.note, /updateCompany postalAddress/);
+  } finally {
+    t.c.cleanup();
+  }
+});
+
+await test("draftNewsletter: subject and one body; no placeholders; sizes; changing a draft undoes its test", async () => {
+  const t = await setup({ postal: true });
+  try {
+    assert.match((await t.tool("draftNewsletter", { subject: "Hi", markdown: "a", html: "<p>a</p>" })).error, /one of them/);
+    assert.match((await t.tool("draftNewsletter", { subject: "Hi\nBcc: x", markdown: "a" })).error, /one line/);
+    assert.match((await t.tool("draftNewsletter", { subject: "Hi {{first_name}}", markdown: "a" })).error, /placeholders/);
+    assert.match((await t.tool("draftNewsletter", { subject: "Hi", markdown: "x".repeat(NEWSLETTER_LIMITS.bodyBytes + 1) })).error, /at most/);
+    seed(t, 1);
+    const id = await readyLetter(t);
+    assert.equal(t.list.get(id)!.test_hash, t.list.get(id)!.hash);
+    const changed = await t.tool("draftNewsletter", { id, subject: "We launched!", markdown: "New text" });
+    assert.equal(changed.newsletter.id, id);
+    assert.match((await t.tool("sendToList", { id })).error, /Send a test to the founder first/);
+  } finally {
+    t.c.cleanup();
+  }
+});
+
+await test("sender address: no test and no card without the company's postal address; updateCompany's check", async () => {
+  const t = await setup();
+  try {
+    seed(t, 1);
+    const d = await t.tool("draftNewsletter", { subject: "Hello", markdown: "Hi" });
+    assert.match((await t.tool("sendToList", { id: d.newsletter.id, test: true })).error, /postal address/);
+    assert.equal(sent.single.length, 0);
+    t.db.prepare(`UPDATE company SET postal_address = 'Main St 1, 12345 Springfield, US' WHERE id = 'c1'`).run();
+    assert.equal((await t.tool("sendToList", { id: d.newsletter.id, test: true })).tested, true);
+    t.db.prepare(`UPDATE company SET postal_address = NULL WHERE id = 'c1'`).run();
+    assert.match((await t.tool("sendToList", { id: d.newsletter.id })).error, /postal address/);
+    assert.ok("error" in postalAddressOf("nowhere"));
+    assert.ok("error" in postalAddressOf("Street 1\u0007, City"));
+    assert.deepEqual(postalAddressOf("Keizersgracht 1\n1015 CJ Amsterdam\nNetherlands"), { address: "Keizersgracht 1, 1015 CJ Amsterdam, Netherlands" });
+  } finally {
+    t.c.cleanup();
+  }
+});
+
+await test("the test: only to the founder, [Test] subject, the footer with the postal address and Unsubscribe as link text, ?ref=newsletter", async () => {
+  const t = await setup({ postal: true });
+  try {
+    seed(t, 3);
+    await readyLetter(t);
+    assert.equal(sent.single.length, 1);
+    assert.equal(sent.batches.length, 0, "nothing to the list");
+    const m = sent.single[0];
+    assert.deepEqual(m.to, ["founder@acme.example"]);
+    assert.equal(m.subject, "[Test] We launched");
+    assert.match(m.html, /Keizersgracht 1, 1015 CJ Amsterdam, NL/);
+    assert.match(m.html, /<a href="https:\/\/openpolsia\.com\/list\/unsubscribe\?[^"]+" style="color:#666">Unsubscribe<\/a>/);
+    assert.match(m.html, /href="https:\/\/acme\.openpolsia\.app\/pricing\?ref=newsletter"/);
+    assert.match(m.html, /<h1>It&#39;s live<\/h1>|<h1>It's live<\/h1>/);
+    assert.match(m.text, /Unsubscribe: https:\/\/openpolsia\.com\/list\/unsubscribe\?/);
+    assert.equal(m.tags.find((x: any) => x.name === "op_env").value, "preview", "a test never counts as live mail");
+  } finally {
+    t.c.cleanup();
+  }
+});
+
+await test("sendToList: only a card (kind newsletter: subject, count, preview); nothing sent; one at a time; the AI can't approve it", async () => {
+  const t = await setup({ postal: true });
+  try {
+    seed(t, 3);
+    const id = await readyLetter(t);
+    const before = sent.single.length;
+    const out = await t.tool("sendToList", { id });
+    assert.equal(out.waiting, true, JSON.stringify(out));
+    assert.equal(out.recipients, 3);
+    assert.equal(sent.single.length, before, "no email");
+    assert.equal(sent.batches.length, 0, "no batch");
+    const card = t.c.sql.exec("SELECT * FROM card WHERE id = ?", out.card).toArray()[0] as any;
+    assert.equal(card.kind, "newsletter");
+    const p = JSON.parse(card.payload);
+    assert.equal(p._action, NEWSLETTER_SEND_ACTION);
+    assert.equal(p.subject, "We launched");
+    assert.equal(p.recipients, 3);
+    assert.match(p.preview, /It's live/);
+    const view = cardView({ ...card, payload: p, origin: card.origin } as any);
+    assert.equal(view.tag, "Newsletter");
+    assert.equal(view.approve.label, "Send");
+    assert.equal(view.text, null, "not editable");
+    assert.deepEqual(view.details, [["Subject", "We launched"], ["To", "3 subscribers"]]);
+    assert.match(String(view.preview), /It's live/);
+    assert.match((await t.tool("sendToList", { id })).error, /already waits/);
+    assert.match((await t.tool("draftNewsletter", { id, subject: "x", markdown: "y" })).error, /reject it first/);
+    // proposeCard can't make one
+    const { createCard } = await import("../src/platform/cards");
+    assert.ok("error" in createCard(t.c.sql, "acme", { kind: "newsletter", title: "x", payload: {} }));
+    // The AI (no founder actions): refused
+    assert.match(String(((await decideCard(t.sender, out.card, "approve")) as any).error), /Only the founder/);
+    assert.equal(t.list.get(id)!.status, "waiting");
+    // Rejected: back to a draft
+    await decideCard(t.sender, out.card, "reject", undefined, undefined, t.c.apps.cardActions());
+    assert.equal(t.list.get(id)!.status, "draft");
+  } finally {
+    t.c.cleanup();
+  }
+});
+
+// ---------- Sending ----------
+
+async function approved(t: Awaited<ReturnType<typeof setup>>) {
+  const id = await readyLetter(t);
+  const out = await t.tool("sendToList", { id });
+  assert.ok(out.card, JSON.stringify(out));
+  const done = (await decideCard(t.sender, out.card, "approve", undefined, undefined, t.c.apps.cardActions())) as any;
+  assert.ok(!done.error, done.error);
+  return { id, card: done.card };
+}
+
+await test("approve: only confirmed, not unsubscribed, not suppressed subscribers; one-click headers and footer per recipient; billed and counted", async () => {
+  const t = await setup({ postal: true });
+  try {
+    seed(t, 3);
+    seed(t, 1, "pending", "pend");
+    seed(t, 1, "unsubscribed", "gone");
+    t.c.apps.appMailSuppress("sub2@example.com", "bounced");
+    const { id, card } = await approved(t);
+    assert.match(card.result, /Sending to 2 subscribers/);
+    assert.equal(t.list.get(id)!.status, "sending");
+    assert.equal(sent.batches.length, 0, "the alarm sends, not the approval");
+    await t.list.tick();
+    assert.equal(sent.batches.length, 1);
+    const batch = sent.batches[0].body;
+    assert.deepEqual(batch.map((e: any) => e.to[0]).sort(), ["sub0@example.com", "sub1@example.com"]);
+    for (const e of batch) {
+      assert.match(e.headers["List-Unsubscribe"], /^<https:\/\/openpolsia\.com\/list\/unsubscribe\?c=c1&a=[^>]+>$/);
+      assert.equal(e.headers["List-Unsubscribe-Post"], "List-Unsubscribe=One-Click");
+      assert.ok(e.html.includes(e.headers["List-Unsubscribe"].slice(1, -1).replace(/&/g, "&amp;")), "the footer's link is the recipient's own");
+      assert.match(e.from, /^"Acme Bookings" <acme@openpolsia\.app>$/);
+      assert.equal(e.tags.find((x: any) => x.name === "op_app").value, "newsletter");
+      assert.equal(e.tags.find((x: any) => x.name === "op_env").value, "production");
+    }
+    assert.ok(sent.batches[0].idem?.startsWith(`nl-c1-${id}-`));
+    assert.equal(t.list.get(id)!.status, "sent");
+    const billed = t.c.sql.exec("SELECT amount FROM usage_month WHERE app = 'newsletter' AND metric = 'emails'").toArray()[0] as any;
+    assert.equal(billed.amount, 3, "two sent and the test");
+    const stat = t.db.prepare("SELECT sent FROM app_mail_stat WHERE scope = 'apps'").get() as any;
+    assert.equal(stat.sent, 2, "live app email's count (the breaker's)");
+    assert.match((await t.tool("sendToList", { id })).error, /was sent/);
+  } finally {
+    t.c.cleanup();
+  }
+});
+
+await test("pacing: one batch a minute (100, 50 in the first week); a tick before then sends nothing; someone who unsubscribes meanwhile is skipped", async () => {
+  const t = await setup({ postal: true });
+  try {
+    seed(t, 150);
+    const { id } = await approved(t);
+    const now = Date.now();
+    await t.list.tick(now);
+    assert.equal(sent.batches.length, 1);
+    assert.equal(sent.batches[0].body.length, NEWSLETTER_LIMITS.perMinute);
+    assert.equal(t.list.nextAt(), now + NEWSLETTER_LIMITS.tickMs);
+    await t.list.tick(now + 30_000);
+    assert.equal(sent.batches.length, 1, "not before the minute");
+    const later = (t.c.sql.exec("SELECT email FROM newsletter_send WHERE status = 'queued' LIMIT 1").toArray()[0] as any).email;
+    t.list.unsubscribe(later);
+    await t.list.tick(now + NEWSLETTER_LIMITS.tickMs);
+    assert.equal(sent.batches.length, 2);
+    assert.equal(sent.batches[1].body.length, 49);
+    assert.equal(t.list.get(id)!.status, "sent");
+    assert.equal(t.list.nextAt(), null);
+    const skipped = t.c.sql.exec("SELECT status FROM newsletter_send WHERE address = ?", later).toArray()[0] as any;
+    assert.equal(skipped.status, "skipped");
+  } finally {
+    t.c.cleanup();
+  }
+  const y = await setup({ postal: true, young: true });
+  try {
+    seed(y, 60);
+    await approved(y);
+    await y.list.tick();
+    assert.equal(sent.batches[0].body.length, NEWSLETTER_LIMITS.perMinuteYoung);
+  } finally {
+    y.c.cleanup();
+  }
+});
+
+await test("caps: free 100 a day (half in the first week); the rest waits for tomorrow", async () => {
+  const t = await setup({ postal: true, paid: false });
+  try {
+    seed(t, 120);
+    const { id } = await approved(t);
+    const now = Date.now();
+    await t.list.tick(now);
+    await t.list.tick(now + NEWSLETTER_LIMITS.tickMs);
+    const sentNow = sent.batches.reduce((n, b) => n + b.body.length, 0);
+    assert.equal(sentNow, NEWSLETTER_LIMITS.daily.free);
+    await t.list.tick(now + 2 * NEWSLETTER_LIMITS.tickMs);
+    assert.equal(sent.batches.reduce((n, b) => n + b.body.length, 0), 100, "the limit holds");
+    const n = t.list.get(id)!;
+    assert.equal(n.status, "sending");
+    assert.match(String(n.note), /today's limit of 100/);
+    assert.ok(Number(n.next_at) > now + 60_000 && new Date(Number(n.next_at)).toISOString().endsWith("T00:01:00.000Z"), "tomorrow");
+  } finally {
+    t.c.cleanup();
+  }
+  const y = await setup({ postal: true, paid: false, young: true });
+  try {
+    seed(y, 120);
+    await approved(y);
+    const now = Date.now();
+    for (let i = 0; i < 3; i++) await y.list.tick(now + i * NEWSLETTER_LIMITS.tickMs);
+    assert.equal(sent.batches.reduce((n, b) => n + b.body.length, 0), 50);
+  } finally {
+    y.c.cleanup();
+  }
+});
+
+await test("breaker, pause and APP_MAIL_OFF stop a newsletter mid-way; sendToList again (a new approval) sends only the rest", async () => {
+  const t = await setup({ postal: true });
+  try {
+    seed(t, 150);
+    const { id } = await approved(t);
+    const now = Date.now();
+    await t.list.tick(now);
+    assert.equal(sent.batches.length, 1);
+    await tripBreaker(t.c.workerEnv.DB, "test");
+    await t.list.tick(now + NEWSLETTER_LIMITS.tickMs);
+    assert.equal(sent.batches.length, 1);
+    assert.equal(t.list.get(id)!.status, "stopped");
+    assert.match(String(t.list.get(id)!.note), /paused on OpenPolsia for all companies/);
+    // While tripped, approving refuses
+    const again = await t.tool("sendToList", { id });
+    assert.ok(again.card, JSON.stringify(again));
+    assert.equal(again.recipients, 50, "only those who didn't get it");
+    const refused = (await decideCard(t.sender, again.card, "approve", undefined, undefined, t.c.apps.cardActions())) as any;
+    assert.match(refused.error, /paused on OpenPolsia/);
+    await resetBreaker(t.c.workerEnv.DB);
+    const ok = (await decideCard(t.sender, again.card, "approve", undefined, undefined, t.c.apps.cardActions())) as any;
+    assert.ok(!ok.error, ok.error);
+    await t.list.tick(Date.now());
+    assert.equal(sent.batches[1].body.length, 50);
+    const all = new Set(sent.batches.flatMap((b) => b.body.map((e: any) => e.to[0])));
+    assert.equal(all.size, 150, "nobody twice");
+    assert.equal(t.list.get(id)!.status, "sent");
+  } finally {
+    t.c.cleanup();
+  }
+  const p = await setup({ postal: true });
+  try {
+    seed(p, 150);
+    const { id } = await approved(p);
+    await p.list.tick();
+    // Two spam complaints from the newsletter: the company's email pauses (app-mail.ts thresholds)
+    const ids = p.c.sql.exec("SELECT resend_id, email FROM newsletter_send WHERE status = 'sent' LIMIT 2").toArray() as any[];
+    for (const r of ids) p.c.apps.appMailEvent({ type: "complained", resendId: r.resend_id, app: "newsletter", env: "production", to: r.email, at: Date.now() });
+    assert.ok(p.c.apps.mail.paused(), "paused");
+    for (const r of ids) {
+      assert.equal((p.c.sql.exec("SELECT status FROM newsletter_send WHERE resend_id = ?", r.resend_id).toArray()[0] as any).status, "complained");
+      assert.equal(p.rows().find((s) => s.email === r.email).status, "unsubscribed", "a complaint unsubscribes");
+      assert.ok(p.c.apps.mail.isSuppressed(r.email), "and suppresses");
+    }
+    await p.list.tick(Date.now() + NEWSLETTER_LIMITS.tickMs);
+    assert.equal(sent.batches.length, 1);
+    assert.equal(p.list.get(id)!.status, "stopped");
+    assert.match(String(p.list.get(id)!.note), /company's email is paused/);
+    assert.match((await p.tool("sendToList", { id })).error, /paused/);
+  } finally {
+    p.c.cleanup();
+  }
+  const o = await setup({ postal: true });
+  try {
+    seed(o, 3);
+    const { id } = await approved(o);
+    o.c.workerEnv.APP_MAIL_OFF = "1";
+    await o.list.tick();
+    assert.equal(sent.batches.length, 0);
+    assert.equal(o.list.get(id)!.status, "stopped");
+  } finally {
+    o.c.cleanup();
+  }
+});
+
+await test("a refused batch is retried (places given back), then stops after 5; a bounce marks the send", async () => {
+  const t = await setup({ postal: true });
+  try {
+    seed(t, 2);
+    const { id } = await approved(t);
+    sent.status = 500;
+    let now = Date.now();
+    for (let i = 0; i < NEWSLETTER_LIMITS.failuresBeforeStop; i++) {
+      await t.list.tick(now);
+      now = Number(t.list.get(id)!.next_at || now) + 1;
+    }
+    assert.equal(t.list.get(id)!.status, "stopped");
+    assert.match(String(t.list.get(id)!.note), /refused 5 times/);
+    assert.equal((t.c.sql.exec("SELECT n FROM mail_quota WHERE kind = 'newsletter'").toArray()[0] as any)?.n ?? 0, 0, "places given back");
+  } finally {
+    t.c.cleanup();
+  }
+  const b = await setup({ postal: true });
+  try {
+    seed(b, 2);
+    await approved(b);
+    await b.list.tick();
+    const r = b.c.sql.exec("SELECT resend_id, email FROM newsletter_send LIMIT 1").toArray()[0] as any;
+    b.c.apps.appMailEvent({ type: "bounced", bounceType: "Permanent", resendId: r.resend_id, app: "newsletter", env: "production", to: r.email, at: Date.now() });
+    assert.equal((b.c.sql.exec("SELECT status FROM newsletter_send WHERE resend_id = ?", r.resend_id).toArray()[0] as any).status, "bounced");
+    assert.ok(b.c.apps.mail.isSuppressed(r.email));
+    const o = await b.tool("listSubscribers");
+    assert.equal(o.list.suppressed, 1);
+    assert.equal(o.list.sendable, 1);
+  } finally {
+    b.c.cleanup();
+  }
+});
+
+// ---------- Rendering ----------
+
+await test("markdown: escaped, only http(s) and mailto links; the footer has the address and Unsubscribe", () => {
+  const html = markdownToHtml('<script>alert(1)</script>\n\n[x](javascript:alert(1)) [ok](https://a.example/?q=1&b=2) **b** *i*');
+  assert.doesNotMatch(html, /<script>/);
+  assert.doesNotMatch(html, /href="javascript/);
+  assert.match(html, /<a href="https:\/\/a\.example\/\?q=1&amp;b=2">ok<\/a>/);
+  assert.match(html, /<strong>b<\/strong> <em>i<\/em>/);
+  const r = renderNewsletter({ subject: "S", format: "markdown", body: "Hi <b>" }, { name: "A & B", postal: "Main St 1, Town", site: "acme", siteHost: "acme.openpolsia.app" }, "https://openpolsia.com/list/unsubscribe?c=c1&a=x&s=y");
+  assert.match(r.html, /Hi &lt;b&gt;/);
+  assert.match(r.html, /A &amp; B · Main St 1, Town/);
+  assert.match(r.html, />Unsubscribe<\/a>/);
+  assert.doesNotMatch(r.html.replace(/href="[^"]*"/g, ""), /list\/unsubscribe/, "no raw unsubscribe URL as text in the html");
+});
+
+console.log(`\n${passed} passed, ${failed} failed`);
+process.exit(failed ? 1 : 0);

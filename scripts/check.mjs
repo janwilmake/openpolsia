@@ -26,7 +26,8 @@ const TESTS = {
   files: ["files-test"],
   "mail-domain": ["mail-domain-test"],
   mcp: ["mcp-test", "social-test", "social-meta-test"], // the real worker, D1 on SQLite, the official MCP SDK client; social posting
-  move: ["move-test"], // the move to Claude: the real worker and CompanyDO, D1 on SQLite
+  move: ["move-test"],
+  newsletter: ["newsletter-test"], // the list: double opt-in, Turnstile, unsubscribe, sendToList's card, batches, caps, breaker // the move to Claude: the real worker and CompanyDO, D1 on SQLite
   "plan-wake": ["plan-wake-test"],
   reconcile: ["reconcile-test"],
   repos: ["repos-host-test"],

@@ -24,6 +24,14 @@ export interface Env {
   /** "1" or "true": all email from apps is off (app-mail.ts); platform and
    *  the AI's mail keep going */
   APP_MAIL_OFF?: string;
+  /** Cloudflare Turnstile on sign-up forms (newsletter.ts): one widget for
+   *  the apps domains (openpolsia.app, firmkit.cloud). The site key is
+   *  public (a var), the secret a secret; unset: off. A brand's own widget:
+   *  TURNSTILE_SITE_KEY_FIRMKIT and TURNSTILE_SECRET_KEY_FIRMKIT. */
+  TURNSTILE_SITE_KEY?: string;
+  TURNSTILE_SECRET_KEY?: string;
+  TURNSTILE_SITE_KEY_FIRMKIT?: string;
+  TURNSTILE_SECRET_KEY_FIRMKIT?: string;
   ANTHROPIC_API_KEY: string;
   PARALLEL_API_KEY?: string;
   STRIPE_SECRET_KEY: string;

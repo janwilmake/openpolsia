@@ -491,8 +491,9 @@ interface GlobalMail {
 }
 
 /** The breaker and the account's volume over the last 7 days. Throws when
- *  D1 can't be read (the send is refused: closed, not open). */
-async function globalMail(db: D1Database, now: number): Promise<GlobalMail> {
+ *  D1 can't be read (the send is refused: closed, not open). Newsletters
+ *  (newsletter.ts) check the breaker with it too. */
+export async function globalMail(db: D1Database, now: number): Promise<GlobalMail> {
   const since = dayOf(now - (APP_MAIL_BREAKER.windowDays - 1) * DAY_MS);
   const row = await db
     .prepare(
@@ -516,13 +517,15 @@ export function shareCap(g: { accountSent: number; appsSent: number }): number {
   return Math.max(APP_MAIL_LIMITS.shareFloor, Math.floor(APP_MAIL_LIMITS.share * daily));
 }
 
-/** Add one to a day's count. scope "account": every email of the Resend
- *  account; "apps": live app email of all companies. */
-export async function countMailStat(db: D1Database, scope: "account" | "apps", field: "sent" | "bounced" | "complained", now = Date.now()): Promise<void> {
+/** Add n (one) to a day's count. scope "account": every email of the
+ *  Resend account; "apps": live app email of all companies (newsletters
+ *  too, newsletter.ts: a batch counts all its emails). */
+export async function countMailStat(db: D1Database, scope: "account" | "apps", field: "sent" | "bounced" | "complained", now = Date.now(), n = 1): Promise<void> {
   const col = field === "sent" ? "sent" : field === "bounced" ? "bounced" : "complained";
+  const k = Math.max(1, Math.floor(n));
   await db
-    .prepare(`INSERT INTO app_mail_stat (day, scope, ${col}) VALUES (?, ?, 1) ON CONFLICT(day, scope) DO UPDATE SET ${col} = ${col} + 1`)
-    .bind(dayOf(now), scope)
+    .prepare(`INSERT INTO app_mail_stat (day, scope, ${col}) VALUES (?, ?, ?) ON CONFLICT(day, scope) DO UPDATE SET ${col} = ${col} + excluded.${col}`)
+    .bind(dayOf(now), scope, k)
     .run();
 }
 
@@ -957,6 +960,11 @@ export class CompanyAppMail {
     return id;
   }
 
+  /** Whether an address is on the company's suppression list (newsletters skip it). */
+  isSuppressed(address: string): boolean {
+    return !!this.suppressed(address);
+  }
+
   private suppressed(address: string): { reason: string } | null {
     return ([...this.sql.exec("SELECT reason FROM app_mail_suppression WHERE address = ?", addressKey(address))][0] as { reason: string } | undefined) || null;
   }
@@ -970,10 +978,11 @@ export class CompanyAppMail {
     return { ok: true };
   }
 
-  /** Live app email sent in the last 7 days (mail_quota "app_mail"). */
+  /** Live app email sent in the last 7 days (mail_quota "app_mail", and
+   *  "newsletter": newsletter.ts; their bounces and complaints count too). */
   private sentInWindow(now: number): number {
     const since = dayOf(now - (APP_MAIL_PAUSE.windowDays - 1) * DAY_MS);
-    const row = [...this.sql.exec("SELECT COALESCE(SUM(n), 0) AS n FROM mail_quota WHERE kind = 'app_mail' AND day >= ?", since)][0] as { n: number } | undefined;
+    const row = [...this.sql.exec("SELECT COALESCE(SUM(n), 0) AS n FROM mail_quota WHERE kind IN ('app_mail', 'newsletter') AND day >= ?", since)][0] as { n: number } | undefined;
     return Number(row?.n) || 0;
   }
 
@@ -1007,20 +1016,22 @@ export class CompanyAppMail {
    *  between awaits: the check and the claim can't interleave) */
   private inflight = new Set<string>();
 
-  /** One email from an app (the gateway's call). */
-  async send(app: string, env: AppEnv, email: AppEmail, idempotencyKey?: string): Promise<AppMailAnswer> {
+  /** One email from an app (the gateway's call). system: OpenPolsia's own
+   *  email for the app (the list's confirmation, newsletter.ts): the app
+   *  needn't have "email": true; every other check and limit applies. */
+  async send(app: string, env: AppEnv, email: AppEmail, idempotencyKey?: string, opts: { system?: boolean } = {}): Promise<AppMailAnswer> {
     const idem = idempotencyKey ? await shortHash(`${app}\n${env}\n${idempotencyKey}`) : null;
-    if (!idem) return this.sendOnce(app, env, email, null);
+    if (!idem) return this.sendOnce(app, env, email, null, opts);
     if (this.inflight.has(idem)) return fail(409, "concurrent_idempotent_requests", "Another request with this Idempotency-Key is still being sent. Try again in a moment.");
     this.inflight.add(idem);
     try {
-      return await this.sendOnce(app, env, email, idem);
+      return await this.sendOnce(app, env, email, idem, opts);
     } finally {
       this.inflight.delete(idem);
     }
   }
 
-  private async sendOnce(app: string, env: AppEnv, email: AppEmail, idem: string | null): Promise<AppMailAnswer> {
+  private async sendOnce(app: string, env: AppEnv, email: AppEmail, idem: string | null, opts: { system?: boolean } = {}): Promise<AppMailAnswer> {
     const now = Date.now();
     this.prune(now);
     const base = { app, env, at: now, to_addr: email.to, sent_to: null as string | null, subject: email.subject, resend_id: null as string | null };
@@ -1029,7 +1040,7 @@ export class CompanyAppMail {
       return a;
     };
     if (appMailOff(this.h.env)) return refuse(fail(503, "application_error", "App email is turned off on OpenPolsia for now. Try again later."));
-    if (!this.h.enabled(app, env)) {
+    if (!opts.system && !this.h.enabled(app, env)) {
       return refuse(fail(403, "restricted_api_key", `The ${env} version of the app ${app} doesn't have email: add "email": true to its openpolsia.json and deploy it.`));
     }
     // The same Idempotency-Key within 24 hours: the first answer again

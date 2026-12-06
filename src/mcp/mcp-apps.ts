@@ -68,6 +68,7 @@ import type { Env } from "../platform/types";
 import { LINK_ONLY_ACTIONS, makeApprovalLink } from "../capabilities/payments/stripe-approval-link";
 import { linkSite } from "../platform/brand";
 import { connectedNetworks, NETWORK_LABEL, type SocialNetwork } from "../capabilities/social/social";
+import { NEWSLETTER_SEND_ACTION } from "../capabilities/email/newsletter";
 import approvalsHTML from "./mcp-apps/approvals.html";
 import overviewHTML from "./mcp-apps/overview.html";
 import uploadHTML from "./mcp-apps/upload.html";
@@ -447,6 +448,8 @@ export interface CardView {
   secretName?: string;
   /** A post card: the networks approving posts it on (connected accounts) */
   postsTo?: string[];
+  /** A newsletter card: the start of its text (not editable) */
+  preview?: string;
   /** The last failure (the card waits to be approved again) */
   error: string | null;
 }
@@ -579,6 +582,18 @@ export function cardView(c: Card, origin?: string, connected: string[] = []): Ca
         return a("Script without undo", "Allow", "Runs the script on the live database without a restore point.", { confirm: true });
       case REPO_CLONE_LINK_ACTION:
         return a("Clone link", "Create link", "Makes a read-only clone link for the customer, shown once.", { confirm: true });
+      case NEWSLETTER_SEND_ACTION: {
+        const n = Number(p.recipients) || 0;
+        const who = `${n} subscriber${n === 1 ? "" : "s"}`;
+        return {
+          ...a("Newsletter", "Send", `Sends it to ${who} who confirmed by email, from the company address, in batches; each email has the postal address and Unsubscribe.`, { confirm: true }),
+          details: [
+            ["Subject", String(p.subject || "")],
+            ["To", who]
+          ],
+          preview: String(p.preview || "")
+        };
+      }
       case SECRET_REQUEST_ACTION:
         return {
           ...a("Add key", "Add key", `Gives a one-time link to paste ${p.name} (uploadSecretLink); saving it closes the card.`, { reject: { label: "Not now", does: "Closes the card." } }),
@@ -604,6 +619,7 @@ function cardText(v: CardView, n?: number): string {
   if (v.body) lines.push(v.body);
   for (const [k, val] of v.details) lines.push(`${k}: ${val}`);
   if (v.text && v.kind !== "decision" && v.kind !== "other") lines.push(`${v.text.label} (editable, decideCard text):\n${v.text.value}`);
+  if (v.preview) lines.push(`Preview: ${v.preview}`);
   for (const l of v.links) lines.push(`${l.label}: ${l.url}`);
   lines.push(`${v.approve.label}: ${v.approve.does} ${v.reject.label}: ${v.reject.does}`);
   if (v.secretName) lines.push(`To add it: uploadSecretLink {"name": "${v.secretName}"}.`);

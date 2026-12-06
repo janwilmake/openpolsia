@@ -111,6 +111,15 @@ Also from the security review: display names lose full-width and compatibility f
 - Admin: `GET /admin/api/app-mail` (breaker, account numbers, thresholds), `POST /admin/api/app-mail/breaker {on}`, `GET`/`POST /admin/api/company/:id/app-mail {paused, reason?}`.
 - Resend dashboard: the existing webhook (`/webhooks/resend-inbound`, same secret) also subscribes to `email.sent`, `email.delivered`, `email.bounced`, `email.complained`, `email.suppressed` and `email.failed`.
 
+## Built (phase 3, wave 7: newsletter)
+
+src/capabilities/email/newsletter.ts (and newsletter-tools.ts), migration 0059 (company.postal_address; 0058 is #186's), tests in scripts/newsletter-test.ts (`node scripts/check.mjs newsletter`). Differs from the plan below where the wave's brief decided:
+
+- Sign-ups: a form's `newsletter` box (handleSignup) asks; OpenPolsia sends the confirmation through app email (its limits, suppression, pause; preview: to the founder) and keeps only confirmed subscribers. Proof without IP: asked and confirmed times, the form (its `form` field or page) and ?ref. The confirm page has a button (link scanners don't confirm). No import.
+- Turnstile: `TURNSTILE_SITE_KEY` / `TURNSTILE_SECRET_KEY` (a brand's own: `_FIRMKIT`), off when unset. On an apps domain a newsletter sign-up needs a good token; own domains aren't in the widget and rely on the limits; a wrong token refuses any form.
+- Tools: `listSubscribers`, `draftNewsletter`, `sendToList` (test: to the founder; else a card, kind newsletter; only the founder's approval sends). A test of the exact version and the postal address (`updateCompany` postalAddress) come first.
+- Sending: a Resend batch a minute from the company DO's alarm (100, 50 in the company's first week); per company a day free 100, paid 5,000 (half in the first week); all companies 20,000 a day. Own domain not required (the brief's free cap). Bounces and complaints go into app email's suppression list and pause (the same thresholds, newsletter sends count in its denominator); a pause, the breaker or APP_MAIL_OFF stops a newsletter; sendToList again sends the rest after a new approval. No 10% first wave yet.
+
 ## Phases
 
 1. **Transactional** (the design above). Enough for sign-up confirmations, password resets, receipts, booking confirmations. ~3–4 days with tests (scripts/, like app-logs-test.ts).

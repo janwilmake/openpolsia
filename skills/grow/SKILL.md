@@ -34,6 +34,7 @@ With the founder in the chat: propose them in two lines each and ask which one.
 - Yourself: small copy or page fixes (`writeFile`, `deployApp`, `testApp`, then `promoteApp`; tell the founder afterwards). Bigger changes (a redesign, a new offer or price, a new app) only after the founder's yes. Research with your own web search.
 - Images for a page or a post: the founder's own or ones you may use, uploaded with `uploadFiles` or `uploadLink` to apps/site/images/. Give an image's URL for a post only after the next `deployApp` "site".
 - With the founder: a post (see Posting), outreach emails (show the drafts; `sendMail` after their yes), a price or offer change, anything big. Cards from the scheduled runs wait in `pendingApprovals`: point the founder there, and use `decideCard` only on their word for that card.
+- Launch to your list: once the sign-up form has a newsletter box and ~20 people confirmed, a launch email to them (list.md: the form, the postal address, test, the founder's approval).
 - Getting paid: the site needs something to buy. If it has nothing, propose a concrete pre-order offer (what the buyer gets, when, for how much); the launch skill builds the payment link or checkout.
 
 ## 4. Log

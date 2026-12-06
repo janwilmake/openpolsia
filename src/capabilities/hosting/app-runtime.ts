@@ -16,14 +16,17 @@
 //   import: serveFiles(request) serves the app's own files (as a static app
 //   would), handleSignup(request, sql) saves a sign-up form in the app's
 //   signups table. SIGNUP_WORKER_TEMPLATE is the standard index.js that
-//   uses both (the "add a sign-up form" recipe the AI gets).
+//   uses both (the "add a sign-up form" recipe the AI gets). A form's
+//   newsletter box (name="newsletter") and its Turnstile token go to
+//   AppGateway (LIST_API_HOST, newsletter.ts): the double opt-in is
+//   OpenPolsia's, never the app's.
 //
 // Requests from visitors never carry x-openpolsia-* headers: visitorRequest
 // (app-serve.ts) removes them at the edge and in the company DO, so only the
 // company DO can send an internal operation.
 
 /** Bump when the wrapper or the runtime module changes (part of the loader id). */
-export const RUNTIME_VERSION = "r9";
+export const RUNTIME_VERSION = "r10";
 
 export const WRAPPER_MODULE = "__openpolsia_main.js";
 export const RUNTIME_MODULE = "__openpolsia.js";
@@ -1244,6 +1247,9 @@ export function isSignup(request) {
 
 const HONEYPOTS = ["_gotcha", "_hp", "hp", "honeypot", "website_url"];
 const PER_IP_PER_DAY = 5;
+const LIST_API = "https://list.openpolsia.internal/subscribe";
+const TURNSTILE_FIELD = "cf-turnstile-response";
+const YES = ["yes", "on", "true", "1"];
 
 async function ipHash(sql, ip, day) {
   sql.exec("CREATE TABLE IF NOT EXISTS signup_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)");
@@ -1260,8 +1266,11 @@ async function ipHash(sql, ip, day) {
 
 /** Save a sign-up (form post or JSON with an email field) in the signups
  *  table: at most ${"$"}{PER_IP_PER_DAY} per visitor IP per day, honeypot fields
- *  respected, one row per email address. Answers with a thank-you page (or
- *  JSON for a JSON request). */
+ *  respected, one row per email address. A ticked newsletter box
+ *  (newsletter=yes) asks OpenPolsia for the newsletter: it emails a
+ *  confirmation link (double opt-in). A Turnstile token
+ *  (cf-turnstile-response) is checked by OpenPolsia; a wrong one refuses
+ *  the form. Answers with a thank-you page (or JSON for a JSON request). */
 export async function handleSignup(request, sql) {
   const isJson = (request.headers.get("content-type") || "").includes("application/json");
   const ref = request.headers.get("referer") || "";
@@ -1270,7 +1279,7 @@ export async function handleSignup(request, sql) {
     const r = new URL(ref);
     if (r.host === new URL(request.url).host) { back = r.pathname + r.search; page_ = r.pathname; tag = r.searchParams.get("ref"); }
   } catch (e) {}
-  const answer = (ok, text, status) => isJson ? new Response(JSON.stringify(ok ? { ok: true } : { error: text }), { status: status || (ok ? 200 : 400), headers: { "content-type": "application/json" } }) : page(status || (ok ? 200 : 400), ok ? "Thanks" : "Sign-up", text, back);
+  const answer = (ok, text, status, extra) => isJson ? new Response(JSON.stringify(ok ? Object.assign({ ok: true }, extra || {}) : { error: text }), { status: status || (ok ? 200 : 400), headers: { "content-type": "application/json" } }) : page(status || (ok ? 200 : 400), ok ? "Thanks" : "Sign-up", text, back);
 
   const fields = {};
   if (isJson) {
@@ -1291,7 +1300,7 @@ export async function handleSignup(request, sql) {
   const message = pick((k) => /message|msg|comment/i.test(k)).slice(0, 1000);
   const extra = {};
   for (const k of keys) {
-    if (/email/i.test(k) || HONEYPOTS.includes(k.toLowerCase()) || (name && /name/i.test(k)) || (message && /message|msg|comment/i.test(k))) continue;
+    if (/email/i.test(k) || HONEYPOTS.includes(k.toLowerCase()) || k === TURNSTILE_FIELD || (name && /name/i.test(k)) || (message && /message|msg|comment/i.test(k))) continue;
     extra[k.slice(0, 50)] = String(fields[k]).slice(0, 500);
   }
 
@@ -1303,12 +1312,31 @@ export async function handleSignup(request, sql) {
   const allowed = sql.exec("UPDATE signup_limit SET n = n + 1 WHERE day = ? AND hash = ? AND n < ? RETURNING n", day, hash, PER_IP_PER_DAY).toArray().length > 0;
   if (!allowed) return answer(false, "Too many sign-ups, please try again tomorrow.", 429);
 
+  const refTag = tag && /^[a-z0-9][a-z0-9._-]{0,39}$/i.test(tag) ? tag.toLowerCase() : null;
+  // The newsletter box and Turnstile: OpenPolsia's part (newsletter.ts)
+  const wantsList = YES.includes(String(fields.newsletter || "").trim().toLowerCase());
+  const token = String(fields[TURNSTILE_FIELD] || "").trim();
+  let listed = null;
+  if (wantsList || token) {
+    let r = null;
+    try {
+      const res = await fetch(LIST_API, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ email: email, newsletter: wantsList, form: String(fields.form || "").slice(0, 60), page: page_, ref: refTag, host: new URL(request.url).host, token: token.slice(0, 4096) })
+      });
+      r = await res.json().catch(() => null);
+    } catch (e) {}
+    if (r && r.error === "turnstile") return answer(false, "Please confirm you're not a robot, then send the form again.", 400);
+    listed = r && (r.status === "pending" || r.status === "confirmed") ? r.status : null;
+  }
+
   sql.exec(${JSON.stringify(SIGNUPS_TABLE_SQL)});
   const added = sql.exec(
     "INSERT INTO signups (email, name, message, fields, page, ref, created_at) VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT(email) DO NOTHING RETURNING id",
-    email, name || null, message || null, JSON.stringify(extra), page_ ? page_.slice(0, 200) : null, tag && /^[a-z0-9][a-z0-9._-]{0,39}$/i.test(tag) ? tag.toLowerCase() : null, new Date().toISOString()
+    email, name || null, message || null, JSON.stringify(extra), page_ ? page_.slice(0, 200) : null, refTag, new Date().toISOString()
   ).toArray().length > 0;
-  const res = answer(true, "Thanks! You're on the list.");
+  const res = answer(true, listed === "pending" ? "Thanks! Check your inbox and confirm your subscription." : "Thanks! You're on the list.", 200, listed ? { newsletter: listed } : null);
   if (added) res.headers.set("${SIGNUP_HEADER}", "1");
   return res;
 }
