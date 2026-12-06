@@ -364,16 +364,21 @@
 
   // ---------- Start ----------
   new ResizeObserver(sendSize).observe(document.body);
+  var initDone = false;
+  function initialized() { if (initDone) return; initDone = true; notify("ui/notifications/initialized", {}); }
   request("ui/initialize", {
     protocolVersion: "2026-01-26",
     appInfo: { name: "openpolsia-approvals", version: "1.0.0" },
     appCapabilities: { availableDisplayModes: ["inline", "fullscreen"] }
   }).then(function (r) {
     applyContext(r && r.hostContext);
-    notify("ui/notifications/initialized", {});
+    initialized();
     // No result from the host soon (opened again later): ask for it
     setTimeout(function () { if (!cards) load(); }, 2500);
-  }).catch(function () { error = "This view needs a host with MCP Apps."; cards = []; render(); });
+  }).catch(function () { initialized(); error = "This view needs a host with MCP Apps."; cards = []; render(); });
+  // Claude keeps the view hidden until it hears initialized: never wait on
+  // an answer it may not send
+  setTimeout(initialized, 1500);
   sendSize();
 })();
 </script>

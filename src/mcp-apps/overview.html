@@ -198,15 +198,20 @@
   }
 
   new ResizeObserver(sendSize).observe(document.body);
+  var initDone = false;
+  function initialized() { if (initDone) return; initDone = true; notify("ui/notifications/initialized", {}); }
   request("ui/initialize", {
     protocolVersion: "2026-01-26",
     appInfo: { name: "openpolsia-overview", version: "1.0.0" },
     appCapabilities: { availableDisplayModes: ["inline", "fullscreen"] }
   }).then(function (r) {
     applyContext(r && r.hostContext);
-    notify("ui/notifications/initialized", {});
+    initialized();
     setTimeout(function () { if (!shown) load(); }, 2500);
-  }).catch(function () {});
+  }).catch(function () { initialized(); });
+  // Claude keeps the view hidden until it hears initialized: never wait on
+  // an answer it may not send
+  setTimeout(initialized, 1500);
   sendSize();
 })();
 </script>

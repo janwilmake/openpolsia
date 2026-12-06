@@ -63,11 +63,23 @@ export function appResources() {
   return RESOURCES.map(({ uri, name, title, description }) => ({ uri, name, title, description, mimeType: MCP_APP_MIME }));
 }
 
-/** resources/read: the view's HTML, or null for an unknown URI. */
-export function readAppResource(uri: unknown) {
+/** resources/read: the view's HTML, or null for an unknown URI. domain:
+ * the sandbox origin the host wants (claudeAppDomain), if any. */
+export function readAppResource(uri: unknown, domain?: string) {
   const r = RESOURCES.find((x) => x.uri === uri);
   if (!r) return null;
-  return { contents: [{ uri: r.uri, mimeType: MCP_APP_MIME, text: r.html, _meta: { ui: { prefersBorder: true } } }] };
+  return { contents: [{ uri: r.uri, mimeType: MCP_APP_MIME, text: r.html, _meta: { ui: { prefersBorder: true, ...(domain ? { domain } : {}) } } }] };
+}
+
+/** Claude (claude.ai, Desktop) shows a view only when the resource's
+ * _meta.ui.domain is its own sandbox origin for this connector: the first 32
+ * hex characters of the SHA-256 of the connector's URL, then
+ * .claudemcpcontent.com. Without it, Claude reads the view and shows "There
+ * was a problem displaying content". Other hosts don't get it. */
+export async function claudeAppDomain(endpoint: string): Promise<string> {
+  const hash = new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(endpoint)));
+  const hex = [...hash].map((b) => b.toString(16).padStart(2, "0")).join("");
+  return `${hex.slice(0, 32)}.claudemcpcontent.com`;
 }
 
 // ---------- Tools ----------
