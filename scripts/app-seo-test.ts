@@ -154,7 +154,7 @@ await test("openpolsia.json \"sitemap\": a list of paths, checked at deploy", ()
 
 // ---------- noindex ----------
 
-await test("noindex: a preview, an app turned off and an inactive company's app answer X-Robots-Tag noindex and a disallow-all robots.txt, also over their own; no sitemap is made for them", async () => {
+await test("noindex: a preview, an app turned off answer X-Robots-Tag noindex and a disallow-all robots.txt, also over their own; no sitemap is made for them", async () => {
   const t = setup();
   try {
     await t.deploy("shop", { "index.html": "<h1>shop</h1>", "robots.txt": "User-agent: *\nAllow: /\n" }, false);
@@ -171,15 +171,8 @@ await test("noindex: a preview, an app turned off and an inactive company's app 
     assert.deepEqual(seoTarget({}, "preview.example.com", "", "preview", "preview.example.com"), { noindex: true });
 
     // An inactive company (a subscriber's company the plan doesn't cover)
-    await t.deploy(MAIN_APP, { "index.html": GOOD_PAGE });
-    const inactive = t.target(MAIN_APP, "production", { noindex: true });
-    const home = await t.go(SITE + "/", inactive);
-    assert.equal(home.status, 200, "still online");
-    assert.equal(home.headers.get("x-robots-tag"), "noindex, nofollow");
-    assert.equal(home.headers.get("link"), null, "no canonical for a noindex app");
-    assert.equal(await (await t.go(SITE + "/robots.txt", inactive)).text(), "User-agent: *\nDisallow: /\n");
-    assert.equal((await t.go(SITE + "/sitemap.xml", inactive)).status, 404);
-    assert.deepEqual(seoTarget({ inactive: 1 }, "acme.openpolsia.app", "acme", "production"), { noindex: true });
+    // stays findable: same canonical, no noindex
+    assert.deepEqual(seoTarget({ inactive: 1 }, "acme.openpolsia.app", "acme", "production"), { canonical: "https://acme.openpolsia.app" });
 
     // A live app turned off by OpenPolsia
     await t.deploy("blog", { "index.html": "<h1>blog</h1>" });

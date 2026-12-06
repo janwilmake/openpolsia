@@ -5,9 +5,9 @@
 //   but a 404). The sitemap lists the version's HTML documents (index.html
 //   is "/", about.html "/about") and the "sitemap" paths of openpolsia.json
 //   (dynamic routes), on the app's canonical address.
-// - Not to be indexed (noindex): previews, apps turned off, and the apps of
-//   an inactive company (a subscriber's company their plan doesn't cover,
-//   plan.ts). They answer X-Robots-Tag: noindex and a robots.txt that
+// - Not to be indexed (noindex): previews and apps turned off. An inactive
+//   company's apps (a subscriber's company their plan doesn't cover,
+//   plan.ts) stay findable; only IndexNow skips them. Noindex apps answer X-Robots-Tag: noindex and a robots.txt that
 //   disallows everything, also over a robots.txt of their own.
 // - Canonical: an app has one address for search engines, its active own
 //   domain, else its host on the apps domain of the company's brand. Page
@@ -85,7 +85,7 @@ export function seoTarget(
   env: "production" | "preview",
   ownHost?: string
 ): { canonical?: string; noindex?: true } {
-  if (env === "preview" || Number(row?.inactive) > 0) return { noindex: true };
+  if (env === "preview") return { noindex: true };
   if (ownHost) return { canonical: `https://${ownHost}` };
   // wrangler dev: no canonical of its own
   if (hostname.endsWith("." + LOCAL_SITES_DOMAIN)) return {};
