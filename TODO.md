@@ -37,7 +37,6 @@ What waits on whom. Updated by Claude at the end of every work session; last upd
 - [ ] **Say go or no**: mirror this repo to `firmkit-ai/firmkit` with a GitHub Action and a deploy key.
 - [ ] **Before 2 Jan**: test one month of fee refunds in Stripe test mode (expanded charge list).
 - [ ] **Test a routine trigger**: a Claude routine with an API trigger, `setRoutineTrigger`, then `testRoutineTrigger`; check the run has the Firmkit tools.
-- [ ] Later, your call: MCP Market remote listing ($69).
 - [ ] **Second ring of stores, your login needed** (values to paste: `stores2/b1` and `b2` notes in the session scratchpad, or ask Claude):
   - [ ] **Gemini app (Connected Apps)**: interest form at https://connected.google.com/console/help/?apply
   - [ ] **Perplexity**: https://pplx.ai/connector-form-submission (long form, needs a reviewer test account)
@@ -73,6 +72,12 @@ Top 5, decided 6 Dec:
 ## Waiting for the repo to age (stars or 14 to 30 days)
 
 - awesome-agent-skills lists (VoltAgent, heilcheng), awesome-opencode, SkillsMP; Gemini CLI gallery picks the repo up by itself.
+
+## Wishlist (when there's budget)
+
+- **AI visibility tracking in the real apps**: Promptwatch (from $95/mo; scrapes ChatGPT, Claude, Claude Code, Gemini, Perplexity, Copilot and AI Overviews per country) or Otterly.AI Lite ($29/mo, no Claude). Until then the free fallback is our API tracker (`scripts/ai-recommend-check.ts`, needs 3 API keys as repo secrets, about $10/mo).
+- **The firmkit.ai domain.**
+- **Paid distribution**: MCP Market remote listing ($69), sponsored slots in founder and AI newsletters, small ad tests once `?ref` funnels show what converts.
 
 ## After a bunch more tools
 
