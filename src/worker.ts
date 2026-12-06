@@ -56,7 +56,7 @@ import { reconcileUsage } from "./usage-reconcile";
 import { handleMcp, pruneMcpCalls } from "./mcp";
 import { handleMcpUpload, pruneMcpUploads, UPLOAD_PATH } from "./mcp-upload";
 import { handleMcpSecretLink, pruneMcpSecretLinks, SECRET_LINK_PATH } from "./mcp-secret";
-import { handleMcpOAuth, listCompanyGrants, revokeGrant, pruneMcpAuth, MCP_PATH } from "./mcp-oauth";
+import { handleMcpOAuth, listCompanyGrants, listUserGrants, revokeGrant, pruneMcpAuth, MCP_PATH } from "./mcp-oauth";
 import { handleDeleteLink, markCompanyUsed, DELETE_LINK_PATH } from "./mcp-account";
 import { createCompanyRecord, deleteCompanyEverything } from "./companies";
 
@@ -373,8 +373,15 @@ export default {
       return done ? Response.json({ ok: true }) : Response.json({ error: "Not found" }, { status: 404 });
     }
 
-    // --- The founder revokes an outside agent ("Connected agents"; owner
-    // only, same-site writes only; mcp-oauth.ts) ---
+    // --- The founder revokes an outside agent ("Connected agents"; a grant
+    // is the user's: only their own; same-site writes only; mcp-oauth.ts) ---
+    const userGrantMatch = url.pathname.match(/^\/api\/mcp\/grants\/([^/]+)\/revoke$/);
+    if (userGrantMatch && request.method === "POST") {
+      const session = await auth.api.getSession({ headers: request.headers });
+      if (!session) return Response.json({ error: "Unauthorized" }, { status: 401 });
+      return (await revokeGrant(env.DB, userGrantMatch[1], session.user.id)) ? Response.json({ ok: true }) : Response.json({ error: "Not found" }, { status: 404 });
+    }
+    // (the same from a company's dashboard, kept for open pages)
     const grantMatch = url.pathname.match(/^\/api\/company\/([^/]+)\/mcp\/grants\/([^/]+)\/revoke$/);
     if (grantMatch && request.method === "POST") {
       const session = await auth.api.getSession({ headers: request.headers });
@@ -765,9 +772,11 @@ export default {
         }),
       };
 
+      // No company: the founder can still see and revoke their agents
+      const mcpGrants = selectedCompany ? undefined : await listUserGrants(env.DB, session.user.id).catch(() => undefined);
       const name = session.user.name || session.user.email;
       return new Response(
-        dashboardHTML(name, companies, selectedCompany, companyData, url.host, billingData),
+        dashboardHTML(name, companies, selectedCompany, companyData, url.host, billingData, mcpGrants),
         {
           headers: { "Content-Type": "text/html;charset=utf-8" }
         }

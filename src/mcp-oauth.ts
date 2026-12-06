@@ -397,24 +397,21 @@ export interface Grant {
   company_id: string | null;
   client_id: string;
   client_name: string;
-  /** Made before sessions (a company picked on the consent page): new
-   *  sessions start on company_id until switchCompany is used */
-  start_on_company: boolean;
 }
 
 /** A grant that may be used now: not revoked, of the one access level (an
  *  old preset is revoked here). null otherwise. */
 export async function liveGrant(db: D1Database, grantId: string): Promise<Grant | null> {
   const g = await db
-    .prepare(`SELECT id, user_id, company_id, preset, client_id, client_name, revoked_at, start_on_company FROM mcp_grant WHERE id = ?`)
+    .prepare(`SELECT id, user_id, company_id, preset, client_id, client_name, revoked_at FROM mcp_grant WHERE id = ?`)
     .bind(grantId)
-    .first<{ id: string; user_id: string; company_id: string | null; preset: string; client_id: string; client_name: string; revoked_at: string | null; start_on_company: number | null }>();
+    .first<{ id: string; user_id: string; company_id: string | null; preset: string; client_id: string; client_name: string; revoked_at: string | null }>();
   if (!g || g.revoked_at) return null;
   if (g.preset !== MCP_SCOPE) {
     await revokeGrant(db, g.id);
     return null;
   }
-  return { id: g.id, user_id: g.user_id, company_id: g.company_id || null, client_id: g.client_id, client_name: g.client_name, start_on_company: g.start_on_company === 1 };
+  return { id: g.id, user_id: g.user_id, company_id: g.company_id || null, client_id: g.client_id, client_name: g.client_name };
 }
 
 /** Revoke a grant (optionally only of this user): its tokens stop at once
@@ -435,7 +432,7 @@ export async function revokeGrant(db: D1Database, grantId: string, userId?: stri
  *  companies; the owner check of every request refuses it anyway). */
 export async function forgetMcpCompany(db: D1Database, companyId: string): Promise<void> {
   await db.batch([
-    db.prepare(`UPDATE mcp_grant SET company_id = NULL, start_on_company = 0 WHERE company_id = ?`).bind(companyId),
+    db.prepare(`UPDATE mcp_grant SET company_id = NULL WHERE company_id = ?`).bind(companyId),
     db.prepare(`UPDATE mcp_session SET company_id = NULL WHERE company_id = ?`).bind(companyId)
   ]);
 }
@@ -447,17 +444,21 @@ export interface GrantListItem {
   lastUsedAt: string | null;
 }
 
-/** The active grants of the company's owner, for the dashboard ("Connected
- *  agents"; a grant is the user's, so each of their companies shows all). */
-export async function listCompanyGrants(db: D1Database, companyId: string): Promise<GrantListItem[]> {
+/** The user's active grants, newest first: the dashboard ("Connected
+ *  agents") and listConnections (mcp-account.ts). */
+export async function listUserGrants(db: D1Database, userId: string): Promise<GrantListItem[]> {
   const { results } = await db
-    .prepare(
-      `SELECT id, client_name, created_at, last_used_at FROM mcp_grant
-        WHERE user_id = (SELECT user_id FROM "company" WHERE id = ?) AND revoked_at IS NULL ORDER BY created_at DESC LIMIT ${MAX_GRANTS_PER_USER}`
-    )
-    .bind(companyId)
+    .prepare(`SELECT id, client_name, created_at, last_used_at FROM mcp_grant WHERE user_id = ? AND revoked_at IS NULL ORDER BY created_at DESC LIMIT ${MAX_GRANTS_PER_USER}`)
+    .bind(userId)
     .all<{ id: string; client_name: string; created_at: string; last_used_at: string | null }>();
   return (results ?? []).map((r) => ({ id: r.id, client: r.client_name, createdAt: r.created_at, lastUsedAt: r.last_used_at }));
+}
+
+/** The active grants of the company's owner (a grant is the user's, so
+ *  each of their companies shows all). */
+export async function listCompanyGrants(db: D1Database, companyId: string): Promise<GrantListItem[]> {
+  const owner = await db.prepare(`SELECT user_id FROM "company" WHERE id = ?`).bind(companyId).first<{ user_id: string }>();
+  return owner ? listUserGrants(db, owner.user_id) : [];
 }
 
 const activeGrantCount = async (db: D1Database, userId: string) =>

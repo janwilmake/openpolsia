@@ -58,6 +58,7 @@ import { TOOL_SCOPES, toolNamesFor } from "../src/llm-operator";
 import { argsSummary, mcpMetrics, originAllowed, MCP_PROTOCOL_VERSIONS } from "../src/mcp";
 import { listCompanyGrants, forgetMcpCompany, redirectMatches, validRedirectUri, cleanName, pruneMcpAuth, MAX_GRANTS_PER_USER } from "../src/mcp-oauth";
 import { billingApi, ACCOUNT_TOOL_NAMES, DELETE_LINK_TTL_MS } from "../src/mcp-account";
+import { syncActiveCompanies } from "../src/plan";
 import { agentsHTML, AGENTS_SCRIPT } from "../src/pages/agents-panel";
 import { receiveUpload, planEntry, MAX_UPLOAD_BYTES } from "../src/mcp-upload";
 import { receiveSecret, readCapped, SECRET_LINKS_PER_DAY } from "../src/mcp-secret";
@@ -398,7 +399,7 @@ async function rpc(token: string, body: unknown, headers: Record<string, string>
 
 const MCP_TOOLS = [...TOOL_SCOPES.mcp].sort();
 // The account tools (mcp-account.ts), in every tools/list too
-const ACCOUNT_TOOLS = ["activateCompany", "billing", "createCompany", "deleteCompany", "listCompanies", "switchCompany"];
+const ACCOUNT_TOOLS = ["activateCompany", "billing", "createCompany", "deleteCompany", "listCompanies", "listConnections", "revokeConnection", "switchCompany"];
 const ALL_TOOLS = [...MCP_TOOLS, ...ACCOUNT_TOOLS].sort();
 const founder = await sessionCookie("u1");
 
@@ -506,7 +507,7 @@ await test("the MCP SDK client: 401, registration, Google sign-in, consent, code
   assert.doesNotMatch(html, /class="box"/, "no warning for a loopback address");
   assert.doesNotMatch(html, /name="company_id"|value="c1"|Acme|value="c2"|Other Co/, "no company choice");
   assert.match(html, /value="allow" class="primary">Allow<\/button>/);
-  assert.match(html, /It works on all your companies, one at a time, and can do what you do on the dashboard: .*email from the company's address, secrets, domains, company settings, and live Stripe payments with real money\. Paying OpenPolsia and deleting a company take your click on a link\. It can't decide cards or start tasks for the company AI\./);
+  assert.match(html, /It works on all your companies, one at a time, and can do what you do on the dashboard: .*email from the company's address, secrets, domains, company settings, your connected agents, and live Stripe payments with real money\. Paying OpenPolsia, changing your plan and deleting a company take your click on a link\. It can't decide cards or start tasks for the company AI\./);
   assert.doesNotMatch(html, /name="preset"/, "no access level to pick");
 
   const allowed = await consent(authUrl, founder);
@@ -737,6 +738,16 @@ await test("revoking on the dashboard stops the tokens at once (owner, same-orig
   assert.equal((await call(path, { method: "POST", headers: sameSite(await sessionCookie("u2")) })).status, 404, "another user");
   assert.equal((await call(path, { method: "POST", headers: sameSite(founder) })).status, 200);
   assert.equal((await rpc(c.access_token, { jsonrpc: "2.0", id: 1, method: "ping" })).status, 401);
+  // The account's own route (no company needed): only the signed-in user's grants, same-origin
+  const d = await rawConnect(founder);
+  const own = `${ORIGIN}/api/mcp/grants/${d.grant}/revoke`;
+  assert.equal((await call(own, { method: "POST" })).status, 401, "signed out");
+  assert.equal((await call(own, { method: "POST", headers: { cookie: founder, "sec-fetch-site": "cross-site" } })).status, 403);
+  assert.equal((await call(own, { method: "POST", headers: sameSite(await sessionCookie("u2")) })).status, 404, "another user");
+  assert.equal((await rpc(d.access_token, { jsonrpc: "2.0", id: 1, method: "ping" })).status, 200, "still live");
+  assert.equal((await call(own, { method: "POST", headers: sameSite(founder) })).status, 200);
+  assert.equal((await rpc(d.access_token, { jsonrpc: "2.0", id: 1, method: "ping" })).status, 401);
+  assert.equal((await call(own, { method: "POST", headers: sameSite(founder) })).status, 404, "already revoked");
   const refreshed = await call(ORIGIN + "/oauth/token", { method: "POST", headers: FORM, body: form({ grant_type: "refresh_token", refresh_token: c.refresh_token, client_id: c.clientId }) });
   assert.equal(refreshed.status, 400);
 });
@@ -764,9 +775,9 @@ await test("a company the user no longer owns: no request works on it any more (
   assert.equal((await whoami()).company.id, "c1", "the owner is back: the default choice is c1 again");
 
   // Deleted (or handed over): grants and sessions forget it
-  main.prepare(`UPDATE mcp_grant SET company_id = 'c1', start_on_company = 1 WHERE id = ?`).run(c.grant);
+  main.prepare(`UPDATE mcp_grant SET company_id = 'c1' WHERE id = ?`).run(c.grant);
   await forgetMcpCompany(DB, "c1");
-  assert.deepEqual(q(`SELECT company_id, start_on_company FROM mcp_grant WHERE id = ?`, c.grant)[0], { company_id: null, start_on_company: 0 });
+  assert.deepEqual(q(`SELECT company_id FROM mcp_grant WHERE id = ?`, c.grant)[0], { company_id: null });
   await revokeGrant(DB, c.grant);
 });
 
@@ -2350,21 +2361,32 @@ await test("the owner is checked on every request: a company that changes hands 
   assert.equal(q(`SELECT company_id FROM mcp_session WHERE grant_id = ? ORDER BY last_used_at DESC LIMIT 1`, sw.grant)[0].company_id, "a2", "the session keeps the new choice");
 });
 
-await test("grants made before sessions start on their company until switchCompany", async () => {
-  const old = await rawConnect(three, stepClient);
-  main.prepare(`UPDATE mcp_grant SET company_id = 'n1', start_on_company = 1 WHERE id = ?`).run(old.grant);
-  const s = (await initSession(old.access_token)).sid;
-  assert.equal(await workingOn(old.access_token, s), "n1", "the company picked at its consent");
-  assert.equal(await workingOn(old.access_token, (await initSession(old.access_token)).sid), "n1", "every new session");
-  await sessionTool(old.access_token, s, "switchCompany", { company: "beta" });
-  assert.equal(q(`SELECT start_on_company FROM mcp_grant WHERE id = ?`, old.grant)[0].start_on_company, 0);
-  main.prepare(`UPDATE "company" SET last_used_at = '2026-01-01T00:00:00.000Z' WHERE id IN ('a2', 'n1')`).run();
-  main.prepare(`UPDATE "company" SET last_used_at = '2026-01-02T00:00:00.000Z' WHERE id = 'a1'`).run();
-  assert.equal(await workingOn(old.access_token, (await initSession(old.access_token)).sid), "a1", "then the default choice");
-  // The migration marks every existing grant so, and keeps its company
-  const sql = readFileSync(join(ROOT, "migrations/0042_mcp_sessions.sql"), "utf8");
-  assert.match(sql, /SELECT id, user_id, company_id, preset, client_id, client_name, created_at, last_used_at, revoked_at, 1 FROM mcp_grant/);
-  await revokeGrant(DB, old.grant);
+await test("migration 0042 revokes every grant made before it (consented for one company): tokens and unused codes go", () => {
+  const db = new DatabaseSync(":memory:");
+  db.exec(readFileSync(join(ROOT, "migrations/0001_auth.sql"), "utf8"));
+  db.exec(`CREATE TABLE "company" (id TEXT PRIMARY KEY, user_id TEXT NOT NULL, name TEXT NOT NULL, slug TEXT, created_at TEXT, active INTEGER);`);
+  for (const m of ["0038_mcp.sql", "0039_mcp_upload.sql", "0041_mcp_secret_link.sql"]) db.exec(readFileSync(join(ROOT, "migrations", m), "utf8"));
+  const grant = (id: string, revoked: string | null) =>
+    db.prepare(`INSERT INTO mcp_grant (id, user_id, company_id, preset, client_id, client_name, created_at, revoked_at) VALUES (?, 'u1', 'c1', 'full', 'x', 'x', ?, ?)`).run(id, now, revoked);
+  grant("live", null);
+  grant("gone", "2026-01-01T00:00:00.000Z");
+  db.prepare(`INSERT INTO mcp_token (token_hash, kind, grant_id, client_id, resource, expires_at, created_at) VALUES ('t1', 'access', 'live', 'x', ?, ?, ?)`).run(MCP_URL, Date.now() + 3600_000, Date.now());
+  const code = (h: string, used: number | null) =>
+    db.prepare(`INSERT INTO mcp_code (code_hash, user_id, company_id, preset, client_id, client_name, redirect_uri, code_challenge, resource, expires_at, used_at, grant_id) VALUES (?, 'u1', 'c1', 'full', 'x', 'x', ?, 'c', ?, ?, ?, ?)`)
+      .run(h, REDIRECT, MCP_URL, Date.now() + 60_000, used, used ? "live" : null);
+  code("unused", null);
+  code("used", Date.now());
+  db.exec(readFileSync(join(ROOT, "migrations/0042_mcp_sessions.sql"), "utf8"));
+  const rows = db.prepare(`SELECT id, revoked_at FROM mcp_grant ORDER BY id`).all() as any[];
+  assert.ok(rows.find((r) => r.id === "live").revoked_at, "the live grant is revoked");
+  assert.equal(rows.find((r) => r.id === "gone").revoked_at, "2026-01-01T00:00:00.000Z", "an earlier revoke is kept");
+  assert.equal((db.prepare(`SELECT COUNT(*) AS n FROM mcp_token`).get() as any).n, 0, "its tokens go");
+  assert.deepEqual((db.prepare(`SELECT code_hash FROM mcp_code`).all() as any[]).map((r) => r.code_hash), ["used"], "unused codes go");
+  assert.equal((db.prepare(`SELECT company_id FROM mcp_grant WHERE id = 'live'`).get() as any).company_id, "c1", "rows copied");
+  const cols = (db.prepare(`PRAGMA table_info(mcp_grant)`).all() as any[]).map((c) => c.name);
+  assert.ok(!cols.includes("start_on_company"));
+  assert.equal((db.prepare(`PRAGMA table_info(mcp_grant)`).all() as any[]).find((c) => c.name === "company_id").notnull, 0);
+  db.close();
 });
 
 await test("a tools/call marks its company as used (a new session starts there)", async () => {
@@ -2523,13 +2545,13 @@ await test("activateCompany: a free slot, or a swap once a day with replace; not
   await revokeGrant(DB, g4.grant);
 });
 
-await test("billing: Stripe Checkout and portal links only; the number of companies with the dashboard's checks", async () => {
+await test("billing: links only (Checkout, the portal, the portal's page for the number of companies); nothing changes until the founder confirms on Stripe", async () => {
   const calls: any[] = [];
   const saved = { ...billingApi };
   billingApi.customer = async (_e: any, userId: string, email: string) => (calls.push(["customer", userId, email]), `cus_${userId}`);
   billingApi.checkout = async (_e: any, customer: string, quantity: number, returnUrl: string) => (calls.push(["checkout", customer, quantity, returnUrl]), "https://checkout.stripe.com/c/pay/cs_test_1");
   billingApi.portal = async (_e: any, customer: string, returnUrl: string) => (calls.push(["portal", customer, returnUrl]), "https://billing.stripe.com/p/session/test_1");
-  billingApi.updateQuantity = async (_e: any, userId: string, n: number) => (calls.push(["quantity", userId, n]), { success: true });
+  billingApi.subscriptionUpdate = async (_e: any, customer: string, sub: string, returnUrl: string) => (calls.push(["update", customer, sub, returnUrl]), "https://billing.stripe.com/p/session/test_2/flow");
   env.STRIPE_SECRET_KEY = "sk_test_platform_billing";
   const g4 = await rawConnect(four, stepClient);
   try {
@@ -2550,17 +2572,27 @@ await test("billing: Stripe Checkout and portal links only; the number of compan
     const s3 = (await initSession(sw.access_token)).sid;
     await sessionTool(sw.access_token, s3, "switchCompany", { company: "alpha" });
     assert.match((await sessionTool(sw.access_token, s3, "billing", { action: "subscribe" })).json.error, /subscribed already/);
-    assert.match((await sessionTool(sw.access_token, s3, "billing", { action: "companies" })).json.error, /count/);
-    // (Stripe's webhook sets the plan's count; here it came first)
-    main.prepare(`UPDATE user_billing SET subscribed_company_count = 3 WHERE user_id = 'u3'`).run();
+    // The number of companies: a link to Stripe's page, nothing changed here
     const more = await sessionTool(sw.access_token, s3, "billing", { action: "companies", count: 3 });
     assert.equal(more.isError, false, JSON.stringify(more.json));
-    assert.deepEqual(calls.at(-1), ["quantity", "u3", 3]);
+    assert.equal(more.json.url, "https://billing.stripe.com/p/session/test_2/flow");
+    assert.equal(more.json.companiesCovered, 2);
+    assert.match(more.json.note, /they asked for 3.*confirm there.*Nothing changes until they do/);
+    assert.deepEqual(calls.at(-1), ["update", "cus_u3", "sub_u3", ORIGIN + "/dashboard"]);
+    assert.ok(!calls.some((c) => c[0] === "quantity"), "no direct change");
+    assert.equal(q(`SELECT subscribed_company_count FROM user_billing WHERE user_id = 'u3'`)[0].subscribed_company_count, 2, "the plan as it was");
+    assert.equal(q(`SELECT active FROM "company" WHERE id = 'a1'`)[0].active, 0, "nothing activated");
+    assert.equal(q(`SELECT preferred_activate_id FROM user_billing WHERE user_id = 'u3'`)[0].preferred_activate_id, "a1", "a slot they add goes to this session's company");
+    const noCount = await sessionTool(sw.access_token, s3, "billing", { action: "companies" });
+    assert.equal(noCount.isError, false);
+    assert.doesNotMatch(noCount.json.note, /asked for/);
+    // The founder confirmed 3 on Stripe: the webhook syncs the plan
+    main.prepare(`UPDATE user_billing SET subscribed_company_count = 3 WHERE user_id = 'u3'`).run();
+    await syncActiveCompanies(env, "u3", 3);
     assert.equal(q(`SELECT active FROM "company" WHERE id = 'a1'`)[0].active, 1, "the new slot went to this session's inactive company");
-    billingApi.updateQuantity = async () => ({ success: false, error: "No active subscription found" });
-    const refused = await sessionTool(sw.access_token, s3, "billing", { action: "companies", count: 4 });
-    assert.equal(refused.isError, true);
-    assert.equal(q(`SELECT preferred_activate_id FROM user_billing WHERE user_id = 'u3'`)[0].preferred_activate_id, null, "cleared again");
+    main.prepare(`UPDATE user_billing SET stripe_subscription_id = NULL WHERE user_id = 'u3'`).run();
+    assert.match((await sessionTool(sw.access_token, s3, "billing", { action: "companies" })).json.error, /No subscription found/);
+    main.prepare(`UPDATE user_billing SET stripe_subscription_id = 'sub_u3' WHERE user_id = 'u3'`).run();
     delete env.STRIPE_SECRET_KEY;
     assert.match((await sessionTool(g4.access_token, s4, "billing", { action: "portal" })).json.error, /isn't available/);
   } finally {
@@ -2598,6 +2630,7 @@ await test("deleteCompany: only a confirm link; the signed-in founder it was mad
   assert.equal(page.headers.get("x-frame-options"), "DENY");
   const html = await page.text();
   assert.match(html, /<button type="submit" class="primary">Delete Dog walking in Utrecht<\/button>/);
+  assert.match(html, /Type <strong>Dog walking in Utrecht<\/strong> to confirm<input name="confirm" required/);
   assert.match(html, /can't be undone/);
   assert.match(html, /documents, emails, tasks, chat, apps/);
   // The agent can't click it: no cookie, a cross-site post, another user
@@ -2605,13 +2638,23 @@ await test("deleteCompany: only a confirm link; the signed-in founder it was mad
   assert.equal((await call(link, { method: "POST", headers: { cookie: four, "sec-fetch-site": "cross-site" } })).status, 403);
   assert.equal((await call(link, { method: "POST", headers: sameSite(three) })).status, 404);
   assert.equal(q(`SELECT COUNT(*) AS n FROM "company" WHERE id = ?`, made.id)[0].n, 1, "still there");
+  // The name must be typed: wrong or missing keeps the link and the company
+  const typed = (name: string | null) =>
+    call(link, { method: "POST", headers: sameSite(four, { "content-type": "application/x-www-form-urlencoded" }), body: name === null ? "" : form({ confirm: name }) });
+  for (const wrong of [null, "", "Dog walking", "Dog walking in Utrecht!", "x".repeat(3000)]) {
+    const r = await typed(wrong);
+    assert.equal(r.status, 400, String(wrong));
+    assert.match(await r.text(), /isn't the company's name\. Nothing was deleted/);
+  }
+  assert.equal(q(`SELECT used_at FROM mcp_delete_link WHERE company_id = ?`, made.id)[0].used_at, null, "the link stays usable");
+  assert.equal(q(`SELECT COUNT(*) AS n FROM "company" WHERE id = ?`, made.id)[0].n, 1, "still there");
   const fetches = doFetches.length;
-  const done = await call(link, { method: "POST", headers: sameSite(four) });
+  const done = await typed("  dog WALKING in utrecht ");
   assert.equal(done.status, 200);
   assert.match(await done.text(), /Deleted Dog walking in Utrecht/);
   assert.equal(q(`SELECT COUNT(*) AS n FROM "company" WHERE id = ?`, made.id)[0].n, 0, "deleted");
   assert.ok(doFetches.slice(fetches).some((f) => f.company === made.id && f.path === "/destroy"), "the DO's data wiped, as the dashboard does");
-  const twice = await call(link, { method: "POST", headers: sameSite(four) });
+  const twice = await typed("Dog walking in Utrecht");
   assert.equal(twice.status, 410);
   assert.match(await twice.text(), /used already/);
   assert.equal((await call(link, { headers: { cookie: four } })).status, 410);
@@ -2622,16 +2665,75 @@ await test("deleteCompany: only a confirm link; the signed-in founder it was mad
   addCompany("k1", "u4", "keeper", "Keeper");
   const r2 = await sessionTool(g.access_token, s, "deleteCompany", { company: "keeper" });
   main.prepare(`UPDATE mcp_delete_link SET expires_at = ? WHERE used_at IS NULL`).run(Date.now() - 1);
-  const late = await call(r2.json.url, { method: "POST", headers: sameSite(four) });
+  const late = await call(r2.json.url, { method: "POST", headers: sameSite(four, { "content-type": "application/x-www-form-urlencoded" }), body: form({ confirm: "Keeper" }) });
   assert.equal(late.status, 410);
   assert.match(await late.text(), /expired/);
   assert.equal(q(`SELECT COUNT(*) AS n FROM "company" WHERE id = 'k1'`)[0].n, 1, "kept");
   assert.equal((await call(ORIGIN + "/mcp/delete/opdl_" + "a".repeat(43), { headers: { cookie: four } })).status, 404);
+  // The connection that made a link is revoked: the link stops
+  const r3 = await sessionTool(g.access_token, s, "deleteCompany", { company: "keeper" });
+  await revokeGrant(DB, g.grant);
+  const page3 = await call(r3.json.url, { headers: { cookie: four } });
+  assert.equal(page3.status, 410);
+  assert.match(await page3.text(), /disconnected/);
+  const post3 = await call(r3.json.url, { method: "POST", headers: sameSite(four, { "content-type": "application/x-www-form-urlencoded" }), body: form({ confirm: "Keeper" }) });
+  assert.equal(post3.status, 410);
+  assert.equal(q(`SELECT COUNT(*) AS n FROM "company" WHERE id = 'k1'`)[0].n, 1, "kept");
+  assert.equal(q(`SELECT used_at FROM mcp_delete_link WHERE grant_id = ? AND used_at IS NULL AND expires_at > ?`, g.grant, Date.now()).length, 1, "not used");
   await pruneMcpAuth(DB);
   main.prepare(`UPDATE mcp_delete_link SET expires_at = 1`).run();
   await pruneMcpAuth(DB);
   assert.equal(q(`SELECT COUNT(*) AS n FROM mcp_delete_link`)[0].n, 0, "the cron drops old links");
   await revokeGrant(DB, g.grant);
+});
+
+await test("listConnections and revokeConnection: the founder's own grants only; revoking its own ends the connection", async () => {
+  const a = await rawConnect(four, stepClient);
+  const b = await rawConnect(four, stepClient);
+  const other = await rawConnect(three, stepClient);
+  const s = (await initSession(a.access_token)).sid;
+  const list = await sessionTool(a.access_token, s, "listConnections");
+  assert.equal(list.isError, false);
+  const ids: string[] = list.json.connections.map((c: any) => c.id);
+  assert.ok(ids.includes(a.grant) && ids.includes(b.grant) && !ids.includes(other.grant));
+  assert.deepEqual(ids.sort(), q(`SELECT id FROM mcp_grant WHERE user_id = 'u4' AND revoked_at IS NULL ORDER BY id`).map((r) => r.id), "all of u4's, only u4's");
+  assert.equal(list.json.connections.find((c: any) => c.current).id, a.grant);
+  assert.equal(list.json.connections[0].client, "Claude (sessions)");
+  // Another user's grant: refused, left alone
+  const theirs = await sessionTool(a.access_token, s, "revokeConnection", { id: other.grant });
+  assert.equal(theirs.isError, true);
+  assert.equal((await rpc(other.access_token, { jsonrpc: "2.0", id: 1, method: "ping" })).status, 200);
+  assert.equal((await sessionTool(a.access_token, s, "revokeConnection", { id: "" })).isError, true);
+  assert.equal((await sessionTool(a.access_token, s, "revokeConnection", { id: b.grant, extra: 1 })).isError, true, "unknown argument");
+  // Another of the founder's connections
+  const rb = await sessionTool(a.access_token, s, "revokeConnection", { id: b.grant });
+  assert.equal(rb.isError, false, JSON.stringify(rb.json));
+  assert.equal(rb.json.note, undefined);
+  assert.equal((await rpc(b.access_token, { jsonrpc: "2.0", id: 1, method: "ping" })).status, 401);
+  assert.equal((await sessionTool(a.access_token, s, "revokeConnection", { id: b.grant })).isError, true, "already revoked");
+  // Its own: the answer says so, then the token stops
+  const ra = await sessionTool(a.access_token, s, "revokeConnection", { id: a.grant });
+  assert.equal(ra.isError, false);
+  assert.match(ra.json.note, /your own connection/);
+  assert.equal((await rpc(a.access_token, { jsonrpc: "2.0", id: 1, method: "ping" })).status, 401);
+  assert.equal(q(`SELECT COUNT(*) AS n FROM mcp_session WHERE grant_id = ?`, a.grant)[0].n, 0, "its sessions go");
+  await revokeGrant(DB, other.grant);
+});
+
+await test("the dashboard without a company still lists the founder's agents, with Revoke on the account's route", async () => {
+  main.prepare(`INSERT INTO "user" (id, name, email, emailVerified, createdAt, updatedAt) VALUES ('u5', 'u5', 'five@example.com', 1, ?, ?)`).run(now, now);
+  const five = await sessionCookie("u5");
+  const none = await (await call(ORIGIN + "/dashboard", { headers: { cookie: five } })).text();
+  assert.match(none, /No companies yet/);
+  assert.doesNotMatch(none, /id="agents-box"/, "no agents: nothing extra");
+  const g = await rawConnect(five, stepClient);
+  const html = await (await call(ORIGIN + "/dashboard", { headers: { cookie: five } })).text();
+  assert.match(html, /No companies yet/);
+  assert.match(html, /id="agents-box"><div class="section agents"><h3>Connected agents/);
+  assert.match(html, new RegExp(`data-grant="${g.grant}"`));
+  assert.match(html, /fetch\('\/api\/mcp\/grants\/' \+ encodeURIComponent\(id\) \+ '\/revoke'/);
+  assert.equal((await call(`${ORIGIN}/api/mcp/grants/${g.grant}/revoke`, { method: "POST", headers: sameSite(five) })).status, 200);
+  assert.equal((await rpc(g.access_token, { jsonrpc: "2.0", id: 1, method: "ping" })).status, 401);
 });
 
 await test("secret links with sessions: a link is for the session's company when it was made; refused once the user lost that company", async () => {

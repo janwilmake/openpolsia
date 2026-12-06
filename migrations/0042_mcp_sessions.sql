@@ -2,12 +2,18 @@
 -- to one company, and each MCP session works on one of the user's
 -- companies (src/mcp.ts, src/mcp-account.ts).
 --
+-- Grants made before this were consented to for one company. They would
+-- now reach every company of the user, so they are revoked: their tokens
+-- stop at once, and the founder connects again and consents to the new
+-- scope. Unused codes go too (like 0040_mcp_full.sql).
+UPDATE mcp_grant SET revoked_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE revoked_at IS NULL;
+DELETE FROM mcp_token WHERE grant_id IN (SELECT id FROM mcp_grant WHERE revoked_at IS NOT NULL);
+DELETE FROM mcp_code WHERE used_at IS NULL;
+
 -- mcp_grant.company_id and mcp_code.company_id become optional. On a grant
 -- it is now the company the grant last worked on: requests without a
--- session use it. Grants made before this (one company picked on the
--- consent page) keep it, and start_on_company = 1 makes their new sessions
--- start there until switchCompany is used. SQLite can't drop NOT NULL, so
--- both tables are made again with the same rows.
+-- session use it. SQLite can't drop NOT NULL, so both tables are made
+-- again with the same rows.
 CREATE TABLE mcp_grant_new (
   id TEXT PRIMARY KEY,
   user_id TEXT NOT NULL,
@@ -17,11 +23,10 @@ CREATE TABLE mcp_grant_new (
   client_name TEXT NOT NULL,
   created_at TEXT NOT NULL,
   last_used_at TEXT,
-  revoked_at TEXT,
-  start_on_company INTEGER NOT NULL DEFAULT 0
+  revoked_at TEXT
 );
-INSERT INTO mcp_grant_new (id, user_id, company_id, preset, client_id, client_name, created_at, last_used_at, revoked_at, start_on_company)
-  SELECT id, user_id, company_id, preset, client_id, client_name, created_at, last_used_at, revoked_at, 1 FROM mcp_grant;
+INSERT INTO mcp_grant_new (id, user_id, company_id, preset, client_id, client_name, created_at, last_used_at, revoked_at)
+  SELECT id, user_id, company_id, preset, client_id, client_name, created_at, last_used_at, revoked_at FROM mcp_grant;
 DROP TABLE mcp_grant;
 ALTER TABLE mcp_grant_new RENAME TO mcp_grant;
 CREATE INDEX IF NOT EXISTS mcp_grant_company ON mcp_grant (company_id, revoked_at);

@@ -7,8 +7,8 @@
 // stored), and the session starts on the founder's latest used company that
 // is paid and active (subscribed and company.active = 1, plan.ts), else the
 // latest usable one, else none. "Used": company.last_used_at, set by the
-// dashboard and by MCP calls (markCompanyUsed). A grant made before
-// sessions starts on the company picked at its consent until switchCompany.
+// dashboard and by MCP calls (markCompanyUsed). (Grants made before
+// sessions were revoked by migration 0042: their consent named one company.)
 // A request without a session id works on the grant's last company
 // (mcp_grant.company_id). A session id is no credential: the bearer token
 // is checked first, and the session must belong to that grant. On every
@@ -18,20 +18,24 @@
 // Tools here (in the worker, not the company DO): listCompanies,
 // switchCompany, createCompany (no setup tasks or routines: the founder's
 // own agent does that work), activateCompany (plan.ts rules), billing
-// (Stripe Checkout and portal links, the number of companies), and
-// deleteCompany, which only makes a one-use confirm link (15 minutes) for
-// the founder: GET /mcp/delete/<token> shows "Delete <name>" to the signed-in
-// founder it was made for, and the POST (same-origin only, worker.ts) does
-// what the dashboard's delete does (companies.ts). The agent can't use the
-// link itself: it needs the founder's browser session.
+// (links only: Stripe Checkout, the billing portal, and the portal's page
+// to change the number of companies; the founder confirms on Stripe's own
+// page, the webhook syncs the plan), listConnections and revokeConnection
+// (the user's grants), and deleteCompany, which only makes a one-use
+// confirm link (15 minutes) for the founder: GET /mcp/delete/<token> shows
+// "Delete <name>" to the signed-in founder it was made for, and the POST
+// (same-origin only, worker.ts; the founder types the company's name, the
+// grant that made the link must still be live) does what the dashboard's
+// delete does (companies.ts). The agent can't use the link itself: it
+// needs the founder's browser session.
 import { googleSignInRedirect, type Auth } from "./auth";
 import { reserveDailyLimit } from "./caps";
 import { deleteCompanyEverything, createCompanyRecord } from "./companies";
 import { b64url, sha256Hex } from "./encode";
-import { SESSION_IDLE_MS, type Grant } from "./mcp-oauth";
+import { SESSION_IDLE_MS, liveGrant, listUserGrants, revokeGrant, type Grant } from "./mcp-oauth";
 import { noteValue, type McpCallAnswer, type McpToolDef } from "./mcp-tools";
-import { activateCompany, getPlan, isInactive, nextSwitchAt, setPreferredActivation, syncActiveCompanies } from "./plan";
-import { createCheckoutSession, createOrGetCustomer, createPortalSession, updateSubscriptionQuantity } from "./stripe";
+import { activateCompany, getPlan, isInactive, nextSwitchAt, setPreferredActivation } from "./plan";
+import { createCheckoutSession, createOrGetCustomer, createPortalSession, createSubscriptionUpdateSession } from "./stripe";
 import { CONSENT_HEADERS, deleteConfirmPageHTML, deleteMessagePageHTML } from "./pages/mcp-consent";
 import type { Company, Env } from "./types";
 
@@ -106,7 +110,7 @@ export async function markCompanyUsed(db: D1Database, companyId: string, gapMs =
  *  and the company it starts on. The grant's last company follows, for
  *  requests without a session. */
 export async function startSession(db: D1Database, grant: Grant): Promise<{ id: string | null; company: McpCompany | null }> {
-  const company = (grant.start_on_company ? await ownedCompany(db, grant.user_id, grant.company_id) : null) || (await defaultCompany(db, grant.user_id));
+  const company = await defaultCompany(db, grant.user_id);
   const now = new Date().toISOString();
   let id: string | null = null;
   if (await reserveDailyLimit(db, `mcp_session:${grant.id}`, SESSIONS_PER_DAY)) {
@@ -148,14 +152,13 @@ export async function requestCompany(db: D1Database, grant: Grant, session: { ha
 }
 
 /** The session (or, without one, the grant) works on this company from now
- *  on; the grant's last company follows, and an old grant's start company
- *  ends (switchCompany, createCompany, or the company was lost). */
+ *  on; the grant's last company follows (switchCompany, createCompany, or
+ *  the company was lost). */
 async function setCompany(db: D1Database, grant: Grant, sessionHash: string | null, companyId: string | null): Promise<void> {
-  const list: D1PreparedStatement[] = [db.prepare(`UPDATE mcp_grant SET company_id = ?, start_on_company = 0 WHERE id = ?`).bind(companyId, grant.id)];
+  const list: D1PreparedStatement[] = [db.prepare(`UPDATE mcp_grant SET company_id = ? WHERE id = ?`).bind(companyId, grant.id)];
   if (sessionHash) list.push(db.prepare(`UPDATE mcp_session SET company_id = ? WHERE id_hash = ?`).bind(companyId, sessionHash));
   await db.batch(list);
   grant.company_id = companyId;
-  grant.start_on_company = false;
 }
 
 // ---------- Tools ----------
@@ -202,7 +205,7 @@ const ACCOUNT_TOOLS: McpToolDef[] = [
   {
     name: "billing",
     description:
-      'The founder\'s OpenPolsia subscription (not the company\'s own Stripe). action "subscribe": a Stripe Checkout link to subscribe (count: companies the plan covers, default 1). "portal": a link to Stripe\'s billing portal (card, invoices, cancel). "companies": change how many companies the plan covers to count (only with a subscription; Stripe charges or credits the difference). Give the founder the links: paying happens on Stripe\'s own pages, never here.',
+      'The founder\'s OpenPolsia subscription (not the company\'s own Stripe). action "subscribe": a Stripe Checkout link to subscribe (count: companies the plan covers, default 1). "portal": a link to Stripe\'s billing portal (card, invoices, cancel). "companies": a link to Stripe\'s page where the founder changes how many companies the plan covers (only with a subscription; count: the number they asked for, shown in the answer). Every action only makes a link: give it to the founder. Paying and changing the plan happen on Stripe\'s own pages, never here.',
     inputSchema: {
       type: "object",
       properties: { action: { type: "string", enum: ["subscribe", "portal", "companies"] }, count: { type: "integer", minimum: 1, maximum: 100 } },
@@ -211,8 +214,20 @@ const ACCOUNT_TOOLS: McpToolDef[] = [
     }
   },
   {
+    name: "listConnections",
+    description:
+      "The agents connected to the founder's OpenPolsia account (this one included, marked current): id, client, when connected and last used. Each reaches all the founder's companies.",
+    inputSchema: { type: "object", properties: {}, additionalProperties: false }
+  },
+  {
+    name: "revokeConnection",
+    description:
+      "Disconnect an agent from the founder's account (id from listConnections): its access stops at once. Only when the founder asks. Revoking this connection (current) ends your own access: the founder has to connect again.",
+    inputSchema: { type: "object", properties: { id: { type: "string", description: "From listConnections" } }, required: ["id"], additionalProperties: false }
+  },
+  {
     name: "deleteCompany",
-    description: `Ask to delete one of the founder's companies (slug or id). Nothing is deleted here: the answer is a confirm link for the founder, one use, ${DELETE_LINK_TTL_MS / 60_000} minutes. They open it signed in to OpenPolsia and click Delete. It can't be undone: its documents, apps and their data, repos, files, secrets, domains and email go.`,
+    description: `Ask to delete one of the founder's companies (slug or id). Nothing is deleted here: the answer is a confirm link for the founder, one use, ${DELETE_LINK_TTL_MS / 60_000} minutes. They open it signed in to OpenPolsia, type the company's name and click Delete. It can't be undone: its documents, apps and their data, repos, files, secrets, domains and email go.`,
     inputSchema: { type: "object", properties: { company: { type: "string", description: "Slug or id" } }, required: ["company"], additionalProperties: false }
   }
 ];
@@ -225,7 +240,7 @@ export const billingApi = {
   customer: createOrGetCustomer,
   checkout: createCheckoutSession,
   portal: createPortalSession,
-  updateQuantity: updateSubscriptionQuantity
+  subscriptionUpdate: createSubscriptionUpdateSession
 };
 
 const answer = (v: unknown, isError = false): McpCallAnswer => ({ content: [{ type: "text", text: JSON.stringify(v, null, 1) }], isError });
@@ -340,6 +355,22 @@ export async function runAccountTool(env: Env, waitUntil: (p: Promise<unknown>) 
       });
     }
 
+    case "listConnections": {
+      const grants = await listUserGrants(db, userId);
+      return answer({
+        connections: grants.map((g) => ({ id: g.id, client: g.client, connectedAt: g.createdAt, lastUsedAt: g.lastUsedAt, current: g.id === state.grant.id }))
+      });
+    }
+
+    case "revokeConnection": {
+      const id = typeof a.id === "string" ? a.id.trim() : "";
+      if (!id || id.length > 100) return fail("id: from listConnections.");
+      // Only the founder's own grants (revokeGrant checks the user)
+      if (!(await revokeGrant(db, id, userId))) return fail("No active connection of the founder's has this id. listConnections shows them.");
+      const own = id === state.grant.id;
+      return answer({ revoked: id, ...(own ? { note: "This was your own connection: it has ended. The founder connects again to use OpenPolsia here." } : {}) });
+    }
+
     case "activateCompany": {
       const c = await findCompany(db, userId, a.company);
       if (!c) return notFound(a.company);
@@ -353,7 +384,7 @@ export async function runAccountTool(env: Env, waitUntil: (p: Promise<unknown>) 
       if (!r.ok) {
         if (r.needsReplace) {
           const { results } = await db.prepare(`SELECT slug FROM "company" WHERE user_id = ? AND active = 1`).bind(userId).all<{ slug: string }>();
-          return fail("The plan's companies are all active. Name one to pause with replace, or add a company with billing companies.", { active: (results ?? []).map((x) => x.slug) });
+          return fail("The plan's companies are all active. Name one to pause with replace, or billing companies gives the founder a link to add one.", { active: (results ?? []).map((x) => x.slug) });
         }
         return fail(r.error, r.nextSwitchAt ? { nextSwitchAt: r.nextSwitchAt } : {});
       }
@@ -385,18 +416,20 @@ export async function runAccountTool(env: Env, waitUntil: (p: Promise<unknown>) 
         const url = await billingApi.portal(env, customer, returnUrl);
         return answer({ url, note: "Give the founder this link: Stripe's billing portal." });
       }
-      // companies: what the dashboard's update-quantity does, with its checks
-      if (count === undefined) return fail("count: how many companies the plan should cover (1 to 100).");
+      // companies: a link only. The founder picks the number and confirms on
+      // Stripe's page; the webhook syncs the plan (stripe.ts)
       if (!plan.subscribed) return fail("No subscription yet: billing subscribe gives the founder a link (count sets the number of companies).");
-      // A new slot goes to this session's company when it is inactive
+      const sub = await db.prepare(`SELECT stripe_subscription_id FROM user_billing WHERE user_id = ?`).bind(userId).first<{ stripe_subscription_id: string | null }>();
+      if (!sub?.stripe_subscription_id) return fail("No subscription found. billing portal shows the founder's billing.");
+      // A slot they add goes to this session's company when it is inactive
       await setPreferredActivation(env, userId, state.company?.id ?? null);
-      const result = await billingApi.updateQuantity(env, userId, count);
-      if (!result.success) {
-        await setPreferredActivation(env, userId, null);
-        return fail(result.error || "Stripe refused the change.");
-      }
-      await syncActiveCompanies(env, userId, count);
-      return answer({ ok: true, companiesCovered: count });
+      const customer = await billingApi.customer(env, userId, user.email);
+      const url = await billingApi.subscriptionUpdate(env, customer, sub.stripe_subscription_id, returnUrl);
+      return answer({
+        url,
+        companiesCovered: plan.count,
+        note: `Give the founder this link: Stripe's own page to change the number of companies${count ? ` (they asked for ${count})` : ""}. They pick it and confirm there; Stripe charges or credits the difference. Nothing changes until they do.`
+      });
     }
 
     case "deleteCompany": {
@@ -416,7 +449,7 @@ export async function runAccountTool(env: Env, waitUntil: (p: Promise<unknown>) 
         url: state.origin + DELETE_LINK_PATH + token,
         company: companyView(c),
         expiresInMinutes: DELETE_LINK_TTL_MS / 60_000,
-        note: "Give the founder this link. Nothing is deleted until they open it, signed in, and click Delete. It works once."
+        note: "Give the founder this link. Nothing is deleted until they open it, signed in, type the company's name and click Delete. It works once."
       });
     }
   }
@@ -427,8 +460,13 @@ export async function runAccountTool(env: Env, waitUntil: (p: Promise<unknown>) 
 
 const pageOf = (title: string, message: string, status = 200) => new Response(deleteMessagePageHTML(title, message), { status, headers: CONSENT_HEADERS });
 
+/** The company's name as the founder types it: case and outer spaces don't count. */
+const sameName = (typed: string, name: string) => typed.trim().toLowerCase() === name.trim().toLowerCase();
+
 /** GET /mcp/delete/<token>: the confirm page for the signed-in founder it
- *  was made for. POST: the click; the link is used at once. */
+ *  was made for. POST: the click, with the company's name typed; the link
+ *  is used then (one use). The connection that made the link must still be
+ *  live: a revoked agent's links stop. */
 export async function handleDeleteLink(request: Request, env: Env, ctx: Pick<ExecutionContext, "waitUntil">, url: URL, auth: Auth): Promise<Response> {
   if (request.method !== "GET" && request.method !== "POST") return pageOf("Not here", "Open the link in your browser.", 405);
   const token = url.pathname.slice(DELETE_LINK_PATH.length);
@@ -450,25 +488,30 @@ export async function handleDeleteLink(request: Request, env: Env, ctx: Pick<Exe
     return pageOf("Link expired", `Delete links work ${DELETE_LINK_TTL_MS / 60_000} minutes. Ask your agent for a new one.`, 410);
   };
 
-  if (request.method === "GET") {
-    const link = await env.DB.prepare(`SELECT company_id FROM mcp_delete_link WHERE token_hash = ? AND user_id = ? AND used_at IS NULL AND expires_at > ?`)
-      .bind(hash, userId, now)
-      .first<{ company_id: string }>();
-    if (!link) return why();
-    const c = await ownedCompany(env.DB, userId, link.company_id);
-    if (!c) return pageOf("Already gone", "This company was deleted already, or it isn't yours.", 404);
-    return new Response(deleteConfirmPageHTML(c.name, url.pathname), { headers: CONSENT_HEADERS });
-  }
+  const link = await env.DB.prepare(`SELECT grant_id, company_id FROM mcp_delete_link WHERE token_hash = ? AND user_id = ? AND used_at IS NULL AND expires_at > ?`)
+    .bind(hash, userId, now)
+    .first<{ grant_id: string; company_id: string }>();
+  if (!link) return why();
+  const grant = await liveGrant(env.DB, link.grant_id);
+  if (!grant || grant.user_id !== userId) return pageOf("Connection revoked", "The agent that made this link was disconnected, so the link no longer works.", 410);
+  const company = await env.DB.prepare(`SELECT * FROM "company" WHERE id = ? AND user_id = ?`).bind(link.company_id, userId).first<Company>();
+  if (!company) return pageOf("Already gone", "This company was deleted already, or it isn't yours.", 404);
 
-  // The click: the link is used at once (one use), only by the founder it was made for
-  const link = await env.DB.prepare(
+  if (request.method === "GET") return new Response(deleteConfirmPageHTML(company.name, url.pathname), { headers: CONSENT_HEADERS });
+
+  // The click: the name must be typed (the link stays usable when it is wrong)
+  const body = await request.text().catch(() => "");
+  const typed = body.length <= 2000 ? new URLSearchParams(body).get("confirm") ?? "" : "";
+  if (!sameName(typed, company.name)) {
+    return new Response(deleteConfirmPageHTML(company.name, url.pathname, true), { status: 400, headers: CONSENT_HEADERS });
+  }
+  // Used at once (one use), only by the founder it was made for
+  const used = await env.DB.prepare(
     `UPDATE mcp_delete_link SET used_at = ?1 WHERE token_hash = ?2 AND user_id = ?3 AND used_at IS NULL AND expires_at > ?1 RETURNING company_id`
   )
     .bind(now, hash, userId)
     .first<{ company_id: string }>();
-  if (!link) return why();
-  const company = await env.DB.prepare(`SELECT * FROM "company" WHERE id = ? AND user_id = ?`).bind(link.company_id, userId).first<Company>();
-  if (!company) return pageOf("Already gone", "This company was deleted already, or it isn't yours.", 404);
+  if (!used) return why();
   await deleteCompanyEverything(env, (p) => ctx.waitUntil(p), company, userId);
   return pageOf(`Deleted ${company.name}`, "The company and everything of it are gone.");
 }

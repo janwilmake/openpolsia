@@ -26,6 +26,9 @@ const STYLE = `
   .actions { display: flex; gap: 8px; }
   button { font: inherit; font-size: 14px; padding: 8px 16px; border: 1px solid var(--line); border-radius: 6px; background: transparent; color: inherit; cursor: pointer; }
   button.primary { background: var(--fg); color: var(--bg); border-color: var(--fg); }
+  label.type { display: block; font-size: 14px; margin: 0 0 12px; word-break: break-word; }
+  label.type input { display: block; width: 100%; margin-top: 4px; font: inherit; padding: 8px 10px; border: 1px solid var(--line); border-radius: 6px; background: transparent; color: inherit; }
+  .wrong { color: #c0392b; font-size: 14px; margin: 0 0 12px; }
   .box { border: 1px solid var(--warn-line); background: var(--warn); border-radius: 8px; padding: 10px 12px; margin: 0 0 16px; font-size: 14px; }
   a { color: inherit; }`;
 
@@ -48,7 +51,7 @@ export const CONSENT_HEADERS = {
 
 /** What a connected agent can do, in one line. */
 export const ACCESS_LINE =
-  "It works on all your companies, one at a time, and can do what you do on the dashboard: new companies, documents, apps and deploys, repos, email from the company's address, secrets, domains, company settings, and live Stripe payments with real money. Paying OpenPolsia and deleting a company take your click on a link. It can't decide cards or start tasks for the company AI.";
+  "It works on all your companies, one at a time, and can do what you do on the dashboard: new companies, documents, apps and deploys, repos, email from the company's address, secrets, domains, company settings, your connected agents, and live Stripe payments with real money. Paying OpenPolsia, changing your plan and deleting a company take your click on a link. It can't decide cards or start tasks for the company AI.";
 
 export interface ConsentView {
   clientName: string;
@@ -93,7 +96,7 @@ ${v.error ? `<div class="box">${escapeHtml(v.error)}</div>` : ""}
 
 /** deleteCompany's confirm page (mcp-account.ts): the signed-in founder
  *  clicks "Delete <name>" (a POST to the same address). */
-export function deleteConfirmPageHTML(companyName: string, action: string): string {
+export function deleteConfirmPageHTML(companyName: string, action: string, wrongName = false): string {
   const name = escapeHtml(companyName);
   return page(
     `Delete ${companyName}`,
@@ -102,6 +105,8 @@ export function deleteConfirmPageHTML(companyName: string, action: string): stri
 <ul class="gone"><li>Its documents, emails, tasks, chat, apps and their data, repos, files and secrets</li><li>Its website and app addresses, own domains and email domain</li><li>Its Stripe connection on OpenPolsia</li></ul>
 <div class="box">This can't be undone.</div>
 <form method="post" action="${escapeHtml(action)}">
+<label class="type">Type <strong>${name}</strong> to confirm<input name="confirm" required autocomplete="off" spellcheck="false" maxlength="200"></label>
+${wrongName ? `<p class="wrong">That isn't the company's name. Nothing was deleted.</p>` : ""}
 <div class="actions"><button type="submit" class="primary">Delete ${name}</button></div>
 </form>
 <p class="can"><a href="/dashboard">Keep it</a></p>`

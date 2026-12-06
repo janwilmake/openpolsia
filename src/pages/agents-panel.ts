@@ -3,8 +3,8 @@
 // in step 9 of research/mcp-only.md), one compact row each: client,
 // last used, Revoke (one access level, so none is shown). With none, one line with the command that
 // connects Claude Code; "How to connect" opens /mcp (public/mcp.html).
-// Revoke posts to /api/company/:id/mcp/grants/:id/revoke (owner only,
-// same-origin; worker.ts).
+// Revoke posts to /api/mcp/grants/:id/revoke (the signed-in user's own
+// grants, same-origin; worker.ts). Shown also without a company.
 // agentsHTML renders on the server; AGENTS_SCRIPT has the same renderer for
 // the browser (refreshDashboard). Keep the two in sync.
 import { escapeHtml } from "../types";
@@ -35,7 +35,7 @@ export const AGENTS_CSS = `
     .agent-row .item-meta { margin-top: 0; white-space: nowrap; }
     .agent-cmd { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11px; word-break: break-all; user-select: all; }`;
 
-// Browser code (ES5). Uses COMPANY_ID and refreshDashboard().
+// Browser code (ES5). Uses COMPANY_ID and refreshDashboard() (no company: a reload).
 export const AGENTS_SCRIPT = String.raw`
     var AGENTS_HEAD = ${JSON.stringify(HEAD)};
     // As escapeHtml (types.ts), so both sides give the same HTML
@@ -55,10 +55,10 @@ export const AGENTS_SCRIPT = String.raw`
     }
     function agentRevoke(btn) {
       var id = btn.getAttribute('data-grant');
-      if (!COMPANY_ID || !id || !confirm('Revoke this agent? It stops working at once.')) return;
+      if (!id || !confirm('Revoke this agent? It stops working at once.')) return;
       btn.disabled = true;
-      fetch('/api/company/' + COMPANY_ID + '/mcp/grants/' + encodeURIComponent(id) + '/revoke', { method: 'POST', credentials: 'include' })
-        .then(function() { refreshDashboard(); })
+      fetch('/api/mcp/grants/' + encodeURIComponent(id) + '/revoke', { method: 'POST', credentials: 'include' })
+        .then(function() { if (COMPANY_ID) refreshDashboard(); else location.reload(); })
         .catch(function() { btn.disabled = false; });
     }
 `;
