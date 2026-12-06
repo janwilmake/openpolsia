@@ -6,7 +6,7 @@ What waits on whom. Updated by Claude at the end of every work session; last upd
 
 - [ ] **Legal templates**: have someone read `skills/launch/legal.md` before wave 1 is announced.
 - [ ] **Newsletter** (live, [#190](https://github.com/janwilmake/openpolsia/pull/190)): optional Turnstile: one Cloudflare Turnstile widget with hostnames `openpolsia.app` and `firmkit.cloud`, then the var `TURNSTILE_SITE_KEY` and the secret `TURNSTILE_SECRET_KEY`. Check: is 20,000 newsletter emails a day for all companies (`NEWSLETTER_LIMITS.accountDaily`) within our Resend plan with room for sign-in and app email?
-- [ ] **Agent-first trial** (PR open, off until `AGENT_TRIAL` is `1`; plan: `research/agent-first-trial.md`). After the security review: apply `migrations/0061_agent_trial.sql`, deploy, then set the var. Decide:
+- [ ] **Agent-first trial** ([#205](https://github.com/janwilmake/openpolsia/pull/205), off until `AGENT_TRIAL` is `1`; plan: `research/agent-first-trial.md`). After the security review: apply `migrations/0061_agent_trial.sql`, deploy, then set the var. Decide:
   - the limits (3 trials a day per IP, 30 per network, 300 in all; 7 days);
   - worker apps (database, AI) for trials: a fourth tier, yes or no;
   - revoke the trial token at claim (built) or keep the agent connected.
@@ -51,7 +51,7 @@ What waits on whom. Updated by Claude at the end of every work session; last upd
 
 ## In progress (Claude)
 
-- [ ] **Agent-first trial** (PR open): `POST /trial` gives an agent a trial company and a bearer token without a sign-in; the founder keeps it with a claim link. Locked until then: live apps, domains, email, posts, Stripe, secrets. Later, once Jan decides:
+- [ ] **Agent-first trial** ([#205](https://github.com/janwilmake/openpolsia/pull/205)): `POST /trial` gives an agent a trial company and a bearer token without a sign-in; the founder keeps it with a claim link. Locked until then: live apps, domains, email, posts, Stripe, secrets. Later, once Jan decides:
   - Link agent identity on `POST /trial` (a verified email: the claim link by email, higher limits);
   - an OAuth "Try without an account" button for claude.ai and ChatGPT;
   - the trial tier for worker apps.
