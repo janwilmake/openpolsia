@@ -28,6 +28,7 @@ import startSkill from "../../skills/start-my-business/SKILL.md";
 import startSignupForm from "../../skills/start-my-business/signup-form.md";
 import startAiInApps from "../../skills/start-my-business/ai-in-apps.md";
 import startScreenshotsAndPdfs from "../../skills/start-my-business/screenshots-and-pdfs.md";
+import startLandingPage from "../../skills/start-my-business/landing-page.md";
 import weeklySkill from "../../skills/weekly-review/SKILL.md";
 import growSkill from "../../skills/grow/SKILL.md";
 import growList from "../../skills/grow/list.md";
@@ -52,7 +53,7 @@ const CACHE = { ttlMs: SKILL_TTL_MS, cacheScope: "public" as const };
 
 /** Each skill's files: path in the skill -> text (SKILL.md first). */
 export const SKILL_SOURCES: Record<SkillName, Record<string, string>> = {
-  "start-my-business": { "SKILL.md": startSkill, "signup-form.md": startSignupForm, "ai-in-apps.md": startAiInApps, "screenshots-and-pdfs.md": startScreenshotsAndPdfs },
+  "start-my-business": { "SKILL.md": startSkill, "signup-form.md": startSignupForm, "ai-in-apps.md": startAiInApps, "screenshots-and-pdfs.md": startScreenshotsAndPdfs, "landing-page.md": startLandingPage },
   "weekly-review": { "SKILL.md": weeklySkill },
   grow: { "SKILL.md": growSkill, "list.md": growList },
   "answer-email": { "SKILL.md": emailSkill },

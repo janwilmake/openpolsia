@@ -8,6 +8,7 @@ What waits on whom. Updated by Claude at the end of every work session; last upd
 
 ## Waiting for Jan
 
+- [ ] **Google Business Profile API access**: Jan applies (Google's access request form; Claude fills it in Jan's browser, 6 Dec). Decided 6 Dec: apply now, build later (`research/polsia-comparison.md`). Once granted: the API in the Google Cloud project, then Claude builds it.
 - [ ] **Legal templates**: have someone read `skills/launch/legal.md` before wave 1 is announced.
 - [ ] **Newsletter** (live, [#190](https://github.com/janwilmake/openpolsia/pull/190)): optional Turnstile: one Cloudflare Turnstile widget with hostnames `openpolsia.app` and `firmkit.cloud`, then the var `TURNSTILE_SITE_KEY` and the secret `TURNSTILE_SECRET_KEY`. Check: is 20,000 newsletter emails a day for all companies (`NEWSLETTER_LIMITS.accountDaily`) within our Resend plan with room for sign-in and app email?
 - [ ] **Agent-first trial** ([#205](https://github.com/janwilmake/openpolsia/pull/205), off until `AGENT_TRIAL` is `1`; plan: `research/agent-first-trial.md`). Security review fixes are in. Decided 6 Dec:
@@ -73,6 +74,7 @@ What waits on whom. Updated by Claude at the end of every work session; last upd
   - Link agent identity on `POST /trial` (a verified email: the claim link by email, higher limits);
   - an OAuth "Try without an account" button for claude.ai and ChatGPT;
   - the trial tier for worker apps.
+- [ ] **Landing page design + visual QA** (recipe, [#214](https://github.com/janwilmake/openpolsia/pull/214); our answer to Polsia's "Better Landing Page Design"): start-my-business picks a design direction from the idea, starts from a small template with CSS motion (`landing-page.md`), and screenshots the preview on desktop and phone before every `promoteApp` (at most 3 rounds of fixes); launch does the same. Skill text only, no new tool. After merge: run the evals `skill-start-my-business` and `skill-start-my-business-landing`.
 
 - [ ] **/agents: logo grid** (PR open): "Pick your AI" is logo + name tiles only; the table below keeps the details. Done before it: landing page's Other AI clients, Also works in, /features (#195); client pages, capability pages, /agents, sitemap (#194).
 
@@ -112,6 +114,7 @@ Top 5, decided 6 Dec:
 
 ## Done this week
 
+- 6 Dec: Polsia comparison (`research/polsia-comparison.md`), `/vs/polsia` table with social, posting, media, landing design, domains, test mode, cold outreach, Google Business and ads; decisions in ROADMAP and `research/tools-roi.md` (cold outreach as recipe batch C).
 - 6 Dec: principle "platform or recipe" landed (README, `research/tools-roi.md` re-sorted, ROADMAP).
 - 6 Dec (night): weekly review reminders live (#166, first run 07:00 UTC), SEO basics live (#187), new post card (#185), upload link fix (#184), TikTok demo video + review submitted.
 - 6 Dec: wallet events on the Stripe webhook, mail events on the Resend webhook, the Browser Rendering token (PDFs, screenshots), and `RECONCILE_OK` on (the wallet pays past the included $50).
