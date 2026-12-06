@@ -508,7 +508,9 @@ function makeDO(st: ReturnType<typeof doStorage>, nextCron: number | null = null
     cardActions: () => ({}),
     ownDomains: async () => ({}),
     knownOwnDomains: () => ({}),
-    stripe: {}
+    stripe: {},
+    // No newsletter being sent (newsletter.ts)
+    newsletter: { tick: async () => {}, nextAt: () => null }
   };
   return { d, runs, waits };
 }

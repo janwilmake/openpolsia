@@ -30,6 +30,7 @@ import startAiInApps from "../../skills/start-my-business/ai-in-apps.md";
 import startScreenshotsAndPdfs from "../../skills/start-my-business/screenshots-and-pdfs.md";
 import weeklySkill from "../../skills/weekly-review/SKILL.md";
 import growSkill from "../../skills/grow/SKILL.md";
+import growList from "../../skills/grow/list.md";
 import emailSkill from "../../skills/answer-email/SKILL.md";
 import launchSkill from "../../skills/launch/SKILL.md";
 import launchPayments from "../../skills/launch/payments.md";
@@ -53,7 +54,7 @@ const CACHE = { ttlMs: SKILL_TTL_MS, cacheScope: "public" as const };
 export const SKILL_SOURCES: Record<SkillName, Record<string, string>> = {
   "start-my-business": { "SKILL.md": startSkill, "signup-form.md": startSignupForm, "ai-in-apps.md": startAiInApps, "screenshots-and-pdfs.md": startScreenshotsAndPdfs },
   "weekly-review": { "SKILL.md": weeklySkill },
-  grow: { "SKILL.md": growSkill },
+  grow: { "SKILL.md": growSkill, "list.md": growList },
   "answer-email": { "SKILL.md": emailSkill },
   launch: { "SKILL.md": launchSkill, "payments.md": launchPayments, "invoices.md": launchInvoices, "legal.md": launchLegal, "launch-day.md": launchDay, "downloads.md": launchDownloads },
   "add-booking": { "SKILL.md": bookingSkill, "template.md": bookingTemplate, "template-server.md": bookingServer, "template-lib.md": bookingLib },

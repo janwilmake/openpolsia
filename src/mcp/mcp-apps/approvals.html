@@ -80,6 +80,7 @@
   .fine.hold { color: var(--rust); font-size: 12.5px; }
   .post .err { margin: 8px 0 0; }
   .ok { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 12px; color: var(--forest); font-weight: 600; }
+  .preview { font-size: 13px; color: var(--muted); border-left: 3px solid var(--line); padding: 2px 0 2px 10px; margin: 8px 0; max-height: 120px; overflow: hidden; user-select: text; }
 </style>
 </head>
 <body>
@@ -341,6 +342,8 @@
         });
         card.appendChild(rows);
       }
+      // A newsletter: its start, as sent (not editable)
+      if (c.preview) card.appendChild(el("div", "preview", c.preview));
       if (canEdit) {
         if (editing) textBox(card, c);
         else card.appendChild(el("div", "text", texts[c.id] != null ? texts[c.id] : editable(c)));
@@ -458,7 +461,7 @@
   function busyLabel(c, decision) {
     if (decision !== "approve") return null;
     if (c.post) return c.postsTo && c.postsTo.length ? "Posting to " + names(c.postsTo.map(function (id) { return labelOf(c, id); })) + "…" : "Saving…";
-    return c.kind === "email_reply" ? "Sending…" : null;
+    return c.kind === "email_reply" || c.kind === "newsletter" ? "Sending…" : null;
   }
   function decide(decision) {
     var c = current();
