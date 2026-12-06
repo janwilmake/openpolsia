@@ -39,8 +39,8 @@ import {
 import { SECRET_TABLE_SQL, listSecrets, closeSecretRequests } from "./secrets";
 import { NET_LOG_TABLE_SQL, DOC_REV_SQL, recentNetLog } from "./doc-store";
 import { cleanupFiles, cleanupPrefix } from "./files";
-import { stripeCardActions, askApproval, STRIPE_LIVE_REQUEST_ACTION } from "./stripe-tools";
-import { mcpFounderDeps } from "./stripe-approval-link";
+import { stripeCardActions, askApproval, appRuleCard } from "./stripe-tools";
+import { mcpFounderDeps, LINK_ONLY_ACTIONS } from "./stripe-approval-link";
 import { mcpContext, mcpNote, mcpRunTool, mcpToolList, type McpCaller, type McpCallAnswer, type McpDeps, type McpToolDef } from "./mcp-tools";
 import { receiveUpload, type UploadAnswer, type UploadRequest } from "./mcp-upload";
 import { receiveSecret, type SecretSaveAnswer } from "./mcp-secret";
@@ -337,16 +337,26 @@ export class CompanyDO extends DurableObject<Env> {
     return founderCard(deps, String(id), op === "edit" ? "edit" : "decide", input && typeof input === "object" ? input : {});
   }
 
-  /** The founder's click on a live Stripe request's confirm link
-   *  (stripe-approval-link.ts), after the worker checked the link, the
-   *  founder's session, the grant and the owner: approving sends the stored
-   *  request once (stripeCardActions). Only cards of that action. */
-  async mcpLiveRequestDecision(company: McpAppCompany, id: string, decision: "approve" | "reject"): Promise<FounderCardAnswer> {
+  /** The founder's click on a confirm link (stripe-approval-link.ts), after
+   *  the worker checked the link, the founder's session, the grant and the
+   *  owner: approving sends a live Stripe request once, or stores an app's
+   *  rule (stripeCardActions). Only cards of the link-only actions. */
+  async mcpLinkCardDecision(company: McpAppCompany, id: string, decision: "approve" | "reject"): Promise<FounderCardAnswer> {
     await this.ensureInit();
     const row = [...this.ctx.storage.sql.exec("SELECT payload FROM card WHERE id = ?", String(id))][0] as { payload?: string } | undefined;
-    if (cardActionOf(row) !== STRIPE_LIVE_REQUEST_ACTION) return { status: 400, body: { error: "This isn't a live Stripe request." } };
+    if (!LINK_ONLY_ACTIONS.includes(cardActionOf(row))) return { status: 400, body: { error: "This card isn't approved by a confirm link." } };
     const deps = await this.founderCardDeps(companyRequest(company));
     return founderCard(deps, String(id), "decide", { action: decision === "approve" ? "approve" : "reject" });
+  }
+
+  /** stripeRule allow over MCP (mcp-apps.ts) for a kind the founder
+   *  refused: a card asking them again, approved only by a confirm link. */
+  async mcpAppRuleCard(company: McpAppCompany, rule: { app: string; kind: string; allows: string }): Promise<{ cardId: string; existing: boolean } | { error: string }> {
+    await this.ensureInit();
+    return appRuleCard(
+      { sql: this.ctx.storage.sql, slug: await this.slug(companyRequest(company)) },
+      { app: String(rule.app), kind: String(rule.kind), allows: String(rule.allows), via: "mcp" }
+    );
   }
 
   /** The DO's part of the MCP apps (mcp-apps.ts): the open cards, or the

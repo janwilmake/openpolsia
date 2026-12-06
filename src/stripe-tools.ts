@@ -67,12 +67,32 @@ export const ONBOARDING_MINUTES = 5;
 
 // ---------- Live approval ----------
 
-const AMOUNT_KEY = /(^|\[)(amount|unit_amount|amount_off|amount_\w+)\]?$/;
+export const AMOUNT_KEY = /(^|\[)(amount|unit_amount|amount_off|amount_\w+)\]?$/;
+/** An amount parameter's value: whole cents, negative too (a customer's
+ *  balance transaction) */
+export const AMOUNT_VALUE = /^-?\d+$/;
+
+/** Every parameter of a held request, as the proxy forwards it: the query
+ *  string's and the body's (a POST may have both). */
+export function heldParams(held: Pick<HeldRequest, "query" | "body">): URLSearchParams {
+  return new URLSearchParams([String(held.query || "").replace(/^\?/, ""), String(held.body || "")].filter(Boolean).join("&"));
+}
+
+/** One line for the founder, whatever the caller sent: control characters
+ *  (a newline in a parameter could fake a line, like "amount = €1.00") are
+ *  shown as \uXXXX escapes. */
+export const oneLine = (s: string) => s.replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/g, (c) => "\\u" + c.charCodeAt(0).toString(16).padStart(4, "0"));
 
 /** What a held request does, in plain lines for the founder: amounts with
  *  their currency, and for a refund which payment and what it was. */
 export async function describeHeld(env: Env, account: string | null, held: HeldRequest): Promise<string[]> {
-  const params = new URLSearchParams(held.body || held.query.replace(/^\?/, ""));
+  return (await describeHeldWithCurrency(env, account, held)).lines;
+}
+
+/** describeHeld, and the currency of its amounts (the request's own, or
+ *  the refunded payment's; "" when none is known). */
+export async function describeHeldWithCurrency(env: Env, account: string | null, held: HeldRequest): Promise<{ lines: string[]; currency: string }> {
+  const params = heldParams(held);
   const lines: string[] = [];
   let currency = params.get("currency") || "";
   if (held.path === "/v1/refunds" && account) {
@@ -95,10 +115,10 @@ export async function describeHeld(env: Env, account: string | null, held: HeldR
   }
   if (held.method === "POST" && /^\/v1\/(coupons|promotion_codes)$/.test(held.path)) lines.push(...couponLines(held.path, params));
   for (const [k, v] of params) {
-    const shown = AMOUNT_KEY.test(k) && /^\d+$/.test(v) && currency ? `${money(Number(v), currency)}` : v;
+    const shown = AMOUNT_KEY.test(k) && AMOUNT_VALUE.test(v) && currency ? `${money(Number(v), currency)}` : v;
     lines.push(`${k} = ${shown}`);
   }
-  return lines.length ? lines : ["(no parameters)"];
+  return { lines: lines.length ? lines.map(oneLine) : ["(no parameters)"], currency: oneLine(currency).slice(0, 10) };
 }
 
 /** What a new coupon or promotion code gives, and how often it can be used. */
@@ -167,7 +187,7 @@ export async function holdLiveRequest(
   if (same) return { cardId: same.id, existing: true };
   if (held.body.length + held.query.length > 3000) return { error: "This live request is too large to ask the founder about. Split it up.", status: 400 };
   const live = await getAccount(c.env.DB, c.companyId, "live");
-  const what = await describeHeld(c.env, live?.account_id || null, held);
+  const { lines: what, currency } = await describeHeldWithCurrency(c.env, live?.account_id || null, held);
   const who = via === "mcp" ? "Your connected agent" : holder.startsWith("app:") ? `Your app ${holder.split(":")[1]}` : "The AI";
   const out = createCard(
     c.sql,
@@ -182,6 +202,8 @@ export async function holdLiveRequest(
         _action: STRIPE_LIVE_REQUEST_ACTION,
         _req: held,
         _holder: holder,
+        // The currency of its amounts (the confirm page shows them with it)
+        _currency: currency,
         _ref: crypto.randomUUID(),
         ...(via === "mcp" ? { _via: "mcp" } : {})
       }
@@ -236,28 +258,43 @@ async function askKindApproval(c: ApprovalContext, held: HeldRequest, holder: st
   }
   const live = await getAccount(c.env.DB, c.companyId, "live");
   const example = await describeHeld(c.env, live?.account_id || null, held);
+  const out = appRuleCard(c, { app, kind: kind.kind, allows, example: `${held.method} ${held.path}${held.query}\n${example.join("\n")}` });
+  if ("error" in out) return answer(`No card can be added now (${out.error}).`);
+  return answer(`A card now asks them (${out.cardId}).`);
+}
+
+/** A card asking the founder to allow a kind of live request for an app:
+ *  the open one for that app and kind, else a new one. Approving it is
+ *  link-only over MCP (stripe-approval-link.ts); via "mcp": stripeRule
+ *  allow asked for a kind the founder refused before. */
+export function appRuleCard(
+  c: { sql: any; slug: string; onCard?: () => void },
+  o: { app: string; kind: string; allows: string; example?: string; via?: "mcp" }
+): { cardId: string; existing: boolean } | { error: string } {
+  const open = [...c.sql.exec(
+    `SELECT id FROM card WHERE status IN ('pending', 'sending') AND json_extract(payload, '$._action') = ? AND json_extract(payload, '$._app') = ? AND json_extract(payload, '$._kind') = ? LIMIT 1`,
+    STRIPE_APP_RULE_ACTION,
+    o.app,
+    o.kind
+  )][0] as any;
+  if (open) return { cardId: open.id, existing: true };
   const out = createCard(
     c.sql,
     c.slug,
     {
       kind: "decision",
-      title: `Your app ${app} wants to ${allows}`.slice(0, 120),
-      body: `Allow ${app} to ${allows}, for every customer? This is for this app, including future versions of it, until you revoke it in the Payments section. Nothing was sent for the requests so far.`,
-      payload: {
-        allows,
-        example: `${held.method} ${held.path}${held.query}\n${example.join("\n")}`,
-        asked: 1,
-        _action: STRIPE_APP_RULE_ACTION,
-        _app: app,
-        _kind: kind.kind
-      }
+      title: `Your app ${o.app} wants to ${o.allows}`.slice(0, 120),
+      body: `Allow ${o.app} to ${o.allows}, for every customer? This is for this app, including future versions of it, until you revoke it in the Payments section. ${
+        o.via === "mcp" ? "You refused it before; your connected agent asks to allow it again." : "Nothing was sent for the requests so far."
+      }`,
+      payload: { allows: o.allows, ...(o.example ? { example: o.example } : {}), asked: 1, _action: STRIPE_APP_RULE_ACTION, _app: o.app, _kind: o.kind },
     },
-    "operator",
+    o.via === "mcp" ? "mcp" : "operator",
     { allowAction: true }
   );
-  if ("error" in out) return answer(`No card can be added now (${out.error}).`);
+  if ("error" in out) return out;
   c.onCard?.();
-  return answer(`A card now asks them (${out.card.id}).`);
+  return { cardId: out.card.id, existing: false };
 }
 
 /** The founder-only card actions of payments (passed to decideCard by the
@@ -320,7 +357,7 @@ export function stripeCardActions(o: { env: Env; sql: any; companyId: () => Prom
       const kind = String(p._kind || "");
       if (!app || !kind) return { error: "This card has no request kind.", close: true };
       await allowAppKind(o.env.DB, companyId, app, kind);
-      return { result: `${app} can send this kind of live request now. Revoke it any time in the Payments section.` };
+      return { result: `${app} can send this kind of live request now. Revoke it any time with stripeRule.` };
     },
     // The founder said no: not asked about again for a while
     [STRIPE_APP_RULE_ACTION + CARD_REJECTED]: async (p) => {

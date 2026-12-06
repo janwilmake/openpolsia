@@ -3,7 +3,7 @@
 // only to the signed-in founder, who just allows it or not: no company is
 // picked here (each MCP session works on one, see mcp-account.ts). There is
 // one access level (full, decision of 6 December 2026), said in one line.
-// The confirm pages of deleteCompany and of a live Stripe request
+// The confirm pages of deleteCompany, of a live Stripe request and of an app's live Stripe rule
 // (stripe-approval-link.ts) are here too. No script; the form
 // posts to /oauth/consent (same-origin only, see isCrossSiteWrite in
 // worker.ts). Everything from the client (its name, where it sends people
@@ -159,6 +159,35 @@ export function liveApprovalPageHTML(v: LiveApprovalView, action: string): strin
 <div class="box">Confirm sends it to Stripe once.</div>
 <form method="post" action="${escapeHtml(action)}">
 <div class="actions"><button type="submit" name="decision" value="approve" class="primary">Confirm</button><button type="submit" name="decision" value="reject">Reject</button></div>
+</form>`
+  );
+}
+
+/** What an app rule's confirm page shows (stripe-approval-link.ts). */
+export interface AppRuleApprovalView {
+  companyName: string;
+  app: string;
+  /** What it permits, in plain words ("refund any payment") */
+  allows: string;
+  /** The kind's own name (method, path and what it does) */
+  kind: string;
+  /** The request that asked, when there was one */
+  example: string[];
+}
+
+/** The confirm page of a rule that lets an app send a kind of live Stripe
+ *  request: which app, which kind, live, from now on until revoked. */
+export function appRuleApprovalPageHTML(v: AppRuleApprovalView, action: string): string {
+  const row = (k: string, val: string) => `<li><strong>${escapeHtml(k)}:</strong> ${escapeHtml(val)}</li>`;
+  return page(
+    "Allow a live Stripe rule",
+    `<h1>Let ${escapeHtml(v.app)} ${escapeHtml(v.allows)}?</h1>
+<p class="muted">Your agent asked for it, for ${escapeHtml(v.companyName)}.</p>
+<ul class="gone">${row("App", v.app)}${row("It may", `${v.allows}, in live mode (real money), for every customer`)}${row("Kind", v.kind)}${row("How long", "From now on, also in new versions of the app, until you revoke it")}</ul>
+${v.example.length ? `<p class="can">The request that asked:</p>\n<ul class="gone">${v.example.map((l) => `<li>${escapeHtml(l)}</li>`).join("")}</ul>` : ""}
+<div class="box">Allow lets every request of this kind from ${escapeHtml(v.app)} go to your live Stripe account without asking you again.</div>
+<form method="post" action="${escapeHtml(action)}">
+<div class="actions"><button type="submit" name="decision" value="approve" class="primary">Allow</button><button type="submit" name="decision" value="reject">Refuse</button></div>
 </form>`
   );
 }
