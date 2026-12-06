@@ -19,7 +19,10 @@
 //   is spent; handle to DID to PDS; the password sealed.
 // - Posting only on the founder's approval: proposeCard posts nothing and
 //   can't fake what was posted; the approvals view says what approving
-//   posts; approving posts on each connected network with ?ref=<network>,
+//   posts, and its HTML (approvals.html, scripts/mcp-app-view.ts) renders
+//   the post card with its buttons and sends the host its height (in
+//   headless Chrome too, when there is one); approving posts on each
+//   connected network with ?ref=<network>,
 //   LinkedIn's text escaped with its version header, Bluesky's link facets;
 //   the URLs on the card. A failure keeps what was posted and approving
 //   again posts only the rest; too long for X posts nothing; X's token
@@ -41,6 +44,8 @@ import { appDataInDo, runAppTool } from "../src/mcp-apps";
 import { decideCard } from "../src/cards";
 import { blueskyFacets, forgetSocialAccounts, linkedInText, postTooLong, pruneSocialLinks, saveAccount, socialPublisher, xLength, POSTS_PER_DAY } from "../src/social";
 import { seal } from "../src/secrets";
+import approvalsHTML from "../src/mcp-apps/approvals.html";
+import { viewInChrome, viewInNode } from "./mcp-app-view";
 
 const ROOT = process.env.OP_ROOT || process.cwd();
 let passed = 0;
@@ -467,6 +472,27 @@ await test("proposeCard posts nothing and can't fake what was posted; the approv
   assert.equal(v.confirm, true, "asked once more: it can't be undone");
   assert.deepEqual(v.postsTo, ["x", "linkedin", "bluesky"]);
   assert.deepEqual(v.links.map((l: any) => l.label), ["Reddit"]);
+});
+
+await test("the approvals view (approvals.html) shows the post card from pendingApprovals' own result: its title, text and Post button, and tells the host its full height", async () => {
+  const result: any = await runAppTool({ env, waitUntil: (p) => pending.push(p), userId: "u1", grantId: "g1", origin: ORIGIN, company, stub }, "pendingApprovals", {});
+  await Promise.all(pending.splice(0));
+  assert.equal(result.structuredContent.cards[0].id, launchId, "the launch post is the card shown");
+  const n = await viewInNode(approvalsHTML, result);
+  assert.deepEqual(n.errors, [], "no error while rendering");
+  assert.match(n.text, /Launch post/);
+  assert.match(n.text, /We launched \(beta\)! acme\.openpolsia\.app/);
+  assert.deepEqual(n.buttons, ["Reddit", "Reject", "Edit", "Post"], "the link for Reddit, then the card's buttons");
+  assert.ok(n.sizes.length > 0, "a size-changed after the render");
+  assert.equal(n.sizes.at(-1)!.height, n.finalHeight, "the last size sent is the size of what is shown");
+  // Real layout, when there is a Chrome (OP_CHROME names one)
+  const c = await viewInChrome(approvalsHTML, result);
+  if (!c) return console.log("     (no Chrome here: the view's real height is not checked)");
+  assert.deepEqual(c.errors, [], "no error in Chrome");
+  assert.match(c.text, /Launch post/);
+  assert.match(c.text, /We launched \(beta\)! acme\.openpolsia\.app/);
+  assert.deepEqual(c.buttons, ["Reddit", "Reject", "Edit", "Post"]);
+  assert.ok(c.sizes.length && c.sizes.at(-1)!.height > 300, `the host is told the card's height: ${JSON.stringify(c.sizes)}`);
 });
 
 await test("the founder approves: posted on each connected network with ?ref=<network>; LinkedIn escaped with its version; Bluesky's link facet; the URLs on the card", async () => {

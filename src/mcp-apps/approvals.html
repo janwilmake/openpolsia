@@ -176,8 +176,17 @@
     b.addEventListener("click", fn);
     return b;
   }
+  // A card that can't be drawn says so (never an empty view); the size
+  // goes to the host after every render
   function render() {
     var main = document.getElementById("main");
+    try { draw(main); } catch (e) {
+      main.textContent = "";
+      main.appendChild(el("div", "err", "This card couldn't be shown: " + (e && e.message || e)));
+    }
+    sendSize();
+  }
+  function draw(main) {
     main.textContent = "";
     var c = current();
     document.getElementById("count").textContent = cards && cards.length ? (at % cards.length + 1) + " of " + cards.length : "";
@@ -188,7 +197,6 @@
       if (error) empty.appendChild(el("div", "err", error));
       if (note) empty.appendChild(noteNode());
       main.appendChild(empty);
-      sendSize();
       return;
     }
     var card = el("div", "card" + (c.money ? " money" : ""));
@@ -210,8 +218,8 @@
       });
       card.appendChild(rows);
     }
-    var editable = c.text && !c.answer;
-    if (editable) {
+    var canEdit = c.text && !c.answer;
+    if (canEdit) {
       if (editing) {
         var ta = el("textarea");
         ta.rows = 8;
@@ -248,7 +256,7 @@
       var confirming = confirmUntil > Date.now();
       var rejecting = rejectUntil > Date.now();
       btns.appendChild(button(rejecting ? "Tap again: " + c.reject.label : c.reject.label, rejecting ? "confirm" : "", function () { reject(); }));
-      if (editable && !editing) btns.appendChild(button("Edit", "", function () { editing = true; render(); }));
+      if (canEdit && !editing) btns.appendChild(button("Edit", "", function () { editing = true; render(); }));
       if (editing) {
         btns.appendChild(button("Cancel", "", function () { editing = false; delete texts[c.id]; render(); }));
         btns.appendChild(button("Save", "", function () { decide("edit"); }));
@@ -262,7 +270,6 @@
     if (cards.length > 1 && c.status !== "sending") card.appendChild(button("Later", "skip", function () { at++; reset(); render(); }));
     main.appendChild(card);
     swipe(card, c);
-    sendSize();
   }
   function noteNode() {
     var n = el("div", "note");
@@ -386,6 +393,7 @@
     var ro = new ResizeObserver(sendSize);
     ro.observe(document.documentElement);
     ro.observe(document.body);
+    if (document.fonts && document.fonts.ready) document.fonts.ready.then(sendSize);
     sendSize();
   }
   request("ui/initialize", {

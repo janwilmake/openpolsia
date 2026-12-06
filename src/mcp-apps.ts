@@ -64,8 +64,8 @@ import { UPLOAD_FILES_TOOL, UPLOAD_URI, uploadFilesCall } from "./mcp-upload-fil
 export const MCP_APP_MIME = "text/html;profile=mcp-app";
 // A new URI per change hosts must see: Claude keeps a view's HTML and _meta
 // by URI. The old URIs stay readable for chats that still name them.
-export const APPROVALS_URI = "ui://openpolsia/approvals-6.html";
-export const OVERVIEW_URI = "ui://openpolsia/overview-4.html";
+export const APPROVALS_URI = "ui://openpolsia/approvals-7.html";
+export const OVERVIEW_URI = "ui://openpolsia/overview-5.html";
 const RETIRED_URIS: Record<string, string> = {
   "ui://openpolsia/approvals.html": APPROVALS_URI,
   "ui://openpolsia/overview.html": OVERVIEW_URI,
@@ -74,7 +74,9 @@ const RETIRED_URIS: Record<string, string> = {
   "ui://openpolsia/overview-2.html": OVERVIEW_URI,
   "ui://openpolsia/approvals-4.html": APPROVALS_URI,
   "ui://openpolsia/overview-3.html": OVERVIEW_URI,
-  "ui://openpolsia/approvals-5.html": APPROVALS_URI
+  "ui://openpolsia/approvals-5.html": APPROVALS_URI,
+  "ui://openpolsia/approvals-6.html": APPROVALS_URI,
+  "ui://openpolsia/overview-4.html": OVERVIEW_URI
 };
 
 // ---------- Resources (resources/list, resources/read) ----------
