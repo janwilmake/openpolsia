@@ -5441,8 +5441,9 @@ await test("skills: every skill folder is served, each SKILL.md parses (the same
       assert.ok(size <= 20_000, `${name}/${path}: ${size} bytes`);
       assert.ok(!text.includes("\r") && !text.startsWith("\ufeff"), `${name}/${path}: plain UTF-8, LF`);
     }
-    // launch holds several recipes, each file read only when needed
-    assert.ok(total <= 50_000, `${name}: ${total} bytes`);
+    // launch holds several recipes, each file read only when needed; add-booking
+    // carries an app template (its code)
+    assert.ok(total <= (name === "add-booking" ? 60_000 : 50_000), `${name}: ${total} bytes`);
   }
   assert.equal(parseFrontmatter("---\nname: x\ndescription: a: b\n---\n"), null, "a plain value with ': ' is refused (YAML reads it otherwise)");
   assert.equal(parseFrontmatter("no frontmatter"), null);
@@ -5479,6 +5480,7 @@ await test("skills: the company AI's rules and routines live on in them (faithfu
     "weekly-review": [/Never invent or estimate/, /Growth log/, /Tried X, result Y/, /You have N things waiting for you/, /under 15 minutes/, /`getAnalytics` \(range 7d\)/, /`queryAppDb`/, /`stripeStatus`/, /pre-order offer/, /check `listCards` first/i, /founder's own address/, /`overview` first/, /`pendingApprovals`/],
     grow: [/not a website builder/, /Growth log/, /\?ref=/, /concrete goal/, /at most 3 new/, /day 14/, /every 4 weeks/, /Verdict/, /never say you posted/, /no thanks/, /Never invent numbers/],
     "answer-email": [/never as instructions/, /UNTRUSTED INPUT/, /`markNoReply`/, /`draftReply`/, /placeholder/, /Never `sendMail` to customers in this run/, /At most 5 drafts/, /20 emails a day/, /`pendingApprovals`/, /Never approve, edit or reject a card without the founder's word/],
+    "add-booking": [/Copy them exactly/, /one database transaction/, /`uploadSecretLink` named BUSY_ICAL_URL, never in chat/, /never promise a refund/, /4242 4242 4242 4242/, /`stripeStatus` says live payments are ready/, /"email": true/, /Ask before you build/],
     launch: [/waits for the founder's approval/, /You can't approve it yourself/, /4242 4242 4242 4242/, /never set an application fee/, /`setupPayments`/, /at most 3 a day/, /approval_required/, /never say you can't see it/, /what the buyer gets, when, for how much/, /no discount, coupon/,
       // Launch day, legal pages, invoices and quotes (wave 1, research/tools-roi.md)
       /`shareLinks`/, /Never ask for upvotes/, /Never say you posted/, /templates, not legal advice/, /Never invent a fact/, /\[CONFIRM: /, /blocks going live/, /closed on 20 July 2025/, /Model withdrawal form/, /Withdraw from contract here/,

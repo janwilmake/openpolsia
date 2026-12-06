@@ -6,6 +6,7 @@ What waits on whom. Updated by Claude at the end of every work session; last upd
 
 - [ ] **Weekly review reminders** ([#166](https://github.com/janwilmake/openpolsia/pull/166)): OK the reminder email text (at most 4 per gap, 8 in total, stop link) before it goes live.
 - [ ] **Wave 1** ([#168](https://github.com/janwilmake/openpolsia/pull/168)): review and merge `shareLinks` and the launch, legal-page and invoice recipes; have someone read the legal templates (`skills/launch/legal.md`) before it is announced.
+- [ ] **Booking** ([#171](https://github.com/janwilmake/openpolsia/pull/171)): review and merge the add-booking skill (a tested booking app template: slots, iCal busy times, invites, paid bookings via Checkout); its emails switch on once email from apps ships.
 - [ ] **Free plan**: allow a real sign-up form on free, so every new founder's first site has one?
 - [ ] **Social posting apps** (the code is ready and off until the keys are set; Bluesky needs no app):
   - [ ] **X** developer app: OAuth 2.0, confidential client (Web App), scopes `tweet.read tweet.write users.read offline.access`, callback URLs `https://openpolsia.com/connect/x/callback` and `https://firmkit.cc/connect/x/callback`. Then the secrets `X_CLIENT_ID` and `X_CLIENT_SECRET`.
