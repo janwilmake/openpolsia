@@ -22,6 +22,10 @@
 // not suppressed subscribers; the company DO's alarm sends them in Resend
 // batches, one batch a minute (perMinute), within the company's daily limit
 // (by plan, half in its first 7 days) and all companies' (accountDaily).
+// Each send starts with a slice (10%, at most 200) and waits 30 minutes:
+// the rest goes only if the slice stays under app email's bounce and
+// complaint limits; otherwise it stops and the founder gets a card. A
+// company's first newsletter goes to at most 500 (firstSendMax).
 // Every email has the company's postal address in its footer (refused
 // without one: updateCompany postalAddress), an Unsubscribe link and
 // List-Unsubscribe with one-click POST (RFC 8058). Bounces and complaints
@@ -34,11 +38,11 @@ import type { Env } from "../../platform/types";
 import { escapeHtml } from "../../platform/types";
 import type { AppEnv, Tier } from "../hosting/app-serve";
 import { singleAddress, reserveDailyCount, releaseDailyCount, dailyCount, mailIdentity, verifiedMailDomain, shortHash, resendSend } from "./mail";
-import { addressKey, appMailOff, globalMail, sendSlot, countMailStat, displayName, type AppMailAnswer, type AppMailEvent, type AppEmail } from "./app-mail";
+import { addressKey, appMailOff, globalMail, sendSlot, countMailStat, displayName, APP_MAIL_PAUSE, type AppMailAnswer, type AppMailEvent, type AppEmail } from "./app-mail";
 import { reserveDailyAmount, releaseDailyAmount, capDay } from "../../platform/caps";
 import { b64url, fromB64url, timingSafeEqual } from "../../platform/encode";
 import { appsBrandOf, brandOf, DEFAULT_BRAND, type Brand } from "../../platform/brand";
-import { wrapUntrusted, tagSiteLinks, CARD_REJECTED, type CardActions, type CardActionDone, type CardActionFailed, type SiteRef } from "../../platform/cards";
+import { wrapUntrusted, tagSiteLinks, createCard, CARD_REJECTED, type CardActions, type CardActionDone, type CardActionFailed, type SiteRef } from "../../platform/cards";
 
 /** The host an app's handleSignup posts a newsletter sign-up to; only
  *  AppGateway answers it (a private name: never a real fetch). */
@@ -63,6 +67,15 @@ export const NEWSLETTER_LIMITS = {
    *  takes 100); in the company's first 7 days the young value */
   perMinute: 100,
   perMinuteYoung: 50,
+  /** A company's first newsletter (none sent to the end before) goes to at
+   *  most this many; the rest wait for the next approved send */
+  firstSendMax: 500,
+  /** Every send starts with a slice: this share of its recipients (at
+   *  least 1, at most sliceMax), then waits sliceWaitMs for their bounces
+   *  and complaints (sliceReason) before the rest */
+  sliceShare: 0.1,
+  sliceMax: 200,
+  sliceWaitMs: 30 * 60_000,
   tickMs: 60_000,
   /** Failed batches in a row before the newsletter stops */
   failuresBeforeStop: 5,
@@ -444,7 +457,11 @@ export const LIST_SQL = `
     total INTEGER NOT NULL DEFAULT 0,
     failures INTEGER NOT NULL DEFAULT 0,
     note TEXT,
-    next_at INTEGER
+    next_at INTEGER,
+    slice INTEGER NOT NULL DEFAULT 0,
+    run_sent INTEGER NOT NULL DEFAULT 0,
+    slice_at INTEGER,
+    completed_at INTEGER
   );
   CREATE TABLE IF NOT EXISTS newsletter_send (
     newsletter TEXT NOT NULL,
@@ -509,6 +526,15 @@ export interface NewsletterRow {
   failures: number;
   note: string | null;
   next_at: number | null;
+  /** This send's first slice (0: none, or checked) */
+  slice: number;
+  /** Sent since this send was approved */
+  run_sent: number;
+  /** When the slice was out (its check comes sliceWaitMs later) */
+  slice_at: number | null;
+  /** When a send of it last went out to the end (the company's first
+   *  newsletter is the one before any) */
+  completed_at: number | null;
 }
 
 const SEND_RANK: Record<string, number> = { queued: 0, skipped: 1, sent: 1, failed: 2, delivered: 2, bounced: 3, complained: 4 };
@@ -806,7 +832,7 @@ export class CompanyList {
     if (!n) return { error: `No newsletter ${id} (listSubscribers shows them).` };
     if (n.status === "waiting") return { error: "Its card already waits for the founder (pendingApprovals)." };
     if (n.status === "sending") return { error: "It is being sent now." };
-    if (n.status === "sent") return { error: "It was sent. Draft a new one for a next newsletter." };
+    if (n.status === "sent" && !this.recipients(id).length) return { error: "It was sent to everyone on the list. Draft a new one for a next newsletter." };
     if (n.test_hash !== n.hash) return { error: "Send a test to the founder first: sendToList {id, test: true}. Then let them read it, and call sendToList {id} again." };
     const f = await this.facts(true).catch(() => null);
     if (!f) return { error: "The company couldn't be read. Try again in a minute." };
@@ -815,25 +841,55 @@ export class CompanyList {
     if (p) return { error: `The company's email is paused: ${p.reason}` };
     const busy = [...this.sql.exec("SELECT id FROM newsletter WHERE status IN ('waiting', 'sending') AND id != ?", id)][0];
     if (busy) return { error: "Another newsletter waits for the founder or is being sent: one at a time." };
-    const count = this.recipients(id).length;
-    if (!count) return { error: "Nobody to send it to: the list has no confirmed subscribers (who haven't had it yet)." };
+    const plan = this.plan(id);
+    if (!plan.count) return { error: plan.all ? `A company's first newsletter goes to at most ${NEWSLETTER_LIMITS.firstSendMax}, and this one did.` : "Nobody to send it to: the list has no confirmed subscribers (who haven't had it yet)." };
+    const { count, later, slice } = plan;
     const tier = await this.h.tier();
     const { limit } = this.dailyLimit(tier, f.createdAt);
     const days = Math.ceil(count / limit);
     const preview = this.preview(n);
+    const s = (k: number) => (k === 1 ? "" : "s");
+    const wait = NEWSLETTER_LIMITS.sliceWaitMs / 60_000;
     const out = makeCard({
       title: `Newsletter: ${n.subject}`.slice(0, 120),
-      body: `To ${count} confirmed subscriber${count === 1 ? "" : "s"} from ${f.name}'s address${days > 1 ? `, over ${days} days (${limit} a day)` : ""}. A test went to ${f.founderEmail}.`,
-      payload: { _action: NEWSLETTER_SEND_ACTION, newsletter: id, hash: n.hash, subject: n.subject, recipients: count, preview }
+      body:
+        `To ${count} confirmed subscriber${s(count)} from ${f.name}'s address${days > 1 ? `, over ${days} days (${limit} a day)` : ""}. A test went to ${f.founderEmail}.` +
+        (slice ? ` First ${slice}; the rest ${wait} minutes later, only if they don't bounce or complain.` : "") +
+        (later ? ` A first newsletter goes to at most ${NEWSLETTER_LIMITS.firstSendMax}: the other ${later} wait for the next approved send.` : ""),
+      payload: { _action: NEWSLETTER_SEND_ACTION, newsletter: id, hash: n.hash, subject: n.subject, recipients: count, ...(later ? { later } : {}), preview }
     });
     if ("error" in out) return out;
     this.sql.exec("UPDATE newsletter SET status = 'waiting', card_id = ?, note = NULL, updated_at = ? WHERE id = ?", out.card.id, Date.now(), id);
     return {
       card: out.card.id,
       recipients: count,
+      ...(slice ? { firstSlice: slice } : {}),
+      ...(later ? { later, laterNote: `A company's first newsletter goes to at most ${NEWSLETTER_LIMITS.firstSendMax}. The other ${later} wait: once this one is out, sendToList {id} again makes a card for them.` } : {}),
       waiting: true,
-      note: "Nothing is sent yet: the card waits in the founder's approvals (pendingApprovals); it goes out only when they approve it there."
+      note: `Nothing is sent yet: the card waits in the founder's approvals (pendingApprovals); it goes out only when they approve it there.${slice ? ` Then ${slice} first, and the rest ${wait} minutes later if they don't bounce or complain.` : ""}`
     };
+  }
+
+  /** Whether no newsletter of the company went out to the end yet. */
+  private isFirst(): boolean {
+    return ![...this.sql.exec("SELECT 1 FROM newsletter WHERE completed_at IS NOT NULL LIMIT 1")].length;
+  }
+
+  /** Who a send of this newsletter goes to now: the recipients (at most
+   *  firstSendMax for a company's first newsletter, counting those it
+   *  already reached), how many wait for a later send, and its first slice
+   *  (0: one recipient, no wait). */
+  private plan(id: string): { list: { address: string; email: string }[]; all: number; count: number; later: number; slice: number } {
+    const L = NEWSLETTER_LIMITS;
+    const all = this.recipients(id);
+    let cap = all.length;
+    if (this.isFirst()) {
+      const reached = Number(([...this.sql.exec("SELECT COUNT(*) AS n FROM newsletter_send WHERE newsletter = ? AND status NOT IN ('queued', 'skipped')", id)][0] as any)?.n) || 0;
+      cap = Math.max(0, Math.min(cap, L.firstSendMax - reached));
+    }
+    const list = all.slice(0, cap);
+    const slice = Math.max(1, Math.min(Math.ceil(list.length * L.sliceShare), L.sliceMax));
+    return { list, all: all.length, count: list.length, later: all.length - list.length, slice: slice < list.length ? slice : 0 };
   }
 
   /** The founder-only card actions (decideCard's actions). */
@@ -841,7 +897,14 @@ export class CompanyList {
     return {
       [NEWSLETTER_SEND_ACTION]: (p) => this.approve(p),
       [NEWSLETTER_SEND_ACTION + CARD_REJECTED]: (p) => {
-        this.sql.exec("UPDATE newsletter SET status = CASE WHEN total > 0 THEN 'stopped' ELSE 'draft' END, card_id = NULL, note = 'The founder rejected the card.' WHERE id = ? AND status = 'waiting'", String(p.newsletter || ""));
+        // Back to what it was: sent to the end (nothing queued), stopped, or a draft
+        this.sql.exec(
+          `UPDATE newsletter SET status = CASE
+             WHEN completed_at IS NOT NULL AND NOT EXISTS (SELECT 1 FROM newsletter_send s WHERE s.newsletter = newsletter.id AND s.status = 'queued') THEN 'sent'
+             WHEN total > 0 THEN 'stopped' ELSE 'draft' END,
+           card_id = NULL, note = 'The founder rejected the card.' WHERE id = ? AND status = 'waiting'`,
+          String(p.newsletter || "")
+        );
         return { result: "rejected" };
       }
     };
@@ -864,17 +927,69 @@ export class CompanyList {
     const f = await this.facts(true).catch(() => null);
     if (!f) return { error: "The company couldn't be read. Approve again in a minute." };
     if (!f.postal) return { error: "The company's postal address isn't set (updateCompany postalAddress): every newsletter shows it." };
-    const list = this.recipients(id);
+    const { list, later, slice } = this.plan(id);
     if (!list.length) return { error: "Nobody left to send it to (no confirmed subscribers who haven't had it).", close: true };
+    // This send's queue only (what an earlier, stopped send left queued is redone)
+    this.sql.exec("DELETE FROM newsletter_send WHERE newsletter = ? AND status = 'queued'", id);
     for (const r of list) this.sql.exec("INSERT INTO newsletter_send (newsletter, address, email, status) VALUES (?, ?, ?, 'queued') ON CONFLICT(newsletter, address) DO NOTHING", id, r.address, r.email);
     const total = Number(([...this.sql.exec("SELECT COUNT(*) AS n FROM newsletter_send WHERE newsletter = ?", id)][0] as any)?.n) || 0;
-    this.sql.exec("UPDATE newsletter SET status = 'sending', approved_at = ?, postal = ?, total = ?, failures = 0, note = NULL, next_at = ?, updated_at = ? WHERE id = ?", now, f.postal, total, now, now, id);
+    this.sql.exec(
+      "UPDATE newsletter SET status = 'sending', approved_at = ?, postal = ?, total = ?, failures = 0, note = NULL, next_at = ?, slice = ?, run_sent = 0, slice_at = NULL, updated_at = ? WHERE id = ?",
+      now,
+      f.postal,
+      total,
+      now,
+      slice,
+      now,
+      id
+    );
     this.h.onQueued?.();
     const tier = await this.h.tier();
     const { limit, young } = this.dailyLimit(tier, f.createdAt, now);
     const perMinute = young ? NEWSLETTER_LIMITS.perMinuteYoung : NEWSLETTER_LIMITS.perMinute;
-    const minutes = Math.ceil(Math.min(list.length, limit) / perMinute);
-    return { result: `Sending to ${list.length} subscriber${list.length === 1 ? "" : "s"}: ${perMinute} a minute (about ${minutes} minute${minutes === 1 ? "" : "s"})${list.length > limit ? `, ${limit} a day` : ""}.` };
+    const s = (k: number) => (k === 1 ? "" : "s");
+    return {
+      result:
+        `Sending to ${list.length} subscriber${s(list.length)}, ${perMinute} a minute${list.length > limit ? `, ${limit} a day` : ""}` +
+        (slice ? `: first ${slice}, the rest ${NEWSLETTER_LIMITS.sliceWaitMs / 60_000} minutes later if they don't bounce or complain.` : ".") +
+        (later ? ` ${later} more wait for the next approved send (a first newsletter goes to at most ${NEWSLETTER_LIMITS.firstSendMax}).` : "")
+    };
+  }
+
+  /** Why the rest of a send shouldn't go, from its slice's hard bounces and
+   *  complaints (the webhook's), or null: app email's own pause limits
+   *  (APP_MAIL_PAUSE): its complaints; a bounce rate from bounceRateMinSends
+   *  sends, else its 10-minute burst (the slice went out within minutes). */
+  sliceReason(id: string, since: number): string | null {
+    const P = APP_MAIL_PAUSE;
+    const r = [...this.sql.exec(
+      "SELECT COUNT(*) AS sent, SUM(status = 'bounced') AS bounced, SUM(status = 'complained') AS complained FROM newsletter_send WHERE newsletter = ? AND at >= ? AND status IN ('sent', 'delivered', 'bounced', 'complained', 'failed')",
+      id,
+      since
+    )][0] as any;
+    const sent = Number(r?.sent) || 0;
+    const bounced = Number(r?.bounced) || 0;
+    const complained = Number(r?.complained) || 0;
+    if (complained >= P.complaints) return `${complained} of the first ${sent} marked it as spam (the limit is ${P.complaints - 1}).`;
+    if (sent >= P.bounceRateMinSends ? bounced / sent >= P.bounceRate : bounced >= P.burstBounces) {
+      return `${bounced} of the first ${sent} bounced (the limit is ${sent >= P.bounceRateMinSends ? `under ${P.bounceRate * 100}%` : `${P.burstBounces - 1}`}).`;
+    }
+    return null;
+  }
+
+  /** The slice failed its check: stopped, and a card tells the founder why. */
+  private async stopAfterSlice(n: NewsletterRow, reason: string, now: number) {
+    this.stop(n.id, `Stopped after the first ${n.run_sent}: ${reason} The rest didn't go out.`, now);
+    try {
+      const f = await this.facts().catch(() => null);
+      createCard(this.sql, this.h.site(f?.slug || ""), {
+        kind: "other",
+        title: `Newsletter stopped: ${n.subject}`.slice(0, 120),
+        body: `It went to the first ${n.run_sent} subscribers only: ${reason} The rest didn't get it. Addresses that bounced or complained are off the list. Check where the sign-ups come from (listSubscribers) before sending the rest (sendToList again, then your approval).`
+      });
+    } catch (e) {
+      console.error("newsletter stop card failed", String(e).slice(0, 200));
+    }
   }
 
   // ----- Sending (the company DO's alarm) -----
@@ -911,6 +1026,15 @@ export class CompanyList {
     if (!f) return this.later(id, again, "Waiting: the company couldn't be read.");
     const postal = n.postal || f.postal;
     if (!postal) return this.stop(id, "Stopped: the company's postal address isn't set (updateCompany postalAddress).", now);
+    // The first slice is out: the rest only after its window, and only when it stayed clean
+    if (n.slice > 0 && n.run_sent >= n.slice) {
+      const due = Number(n.slice_at || now) + L.sliceWaitMs;
+      if (now < due) return this.later(id, due, n.note);
+      const reason = this.sliceReason(id, Number(n.approved_at) || 0);
+      if (reason) return this.stopAfterSlice(n, reason, now);
+      this.sql.exec("UPDATE newsletter SET slice = 0, note = NULL WHERE id = ?", id);
+      n.slice = 0;
+    }
     const tier = await this.h.tier();
     const { limit, young } = this.dailyLimit(tier, f.createdAt, now);
     const room = limit - dailyCount(this.sql, "newsletter");
@@ -918,7 +1042,7 @@ export class CompanyList {
       const tomorrow = Date.parse(capDay(now + DAY_MS) + "T00:01:00Z");
       return this.later(id, tomorrow, `Waiting: today's limit of ${limit} newsletter emails is reached; the rest goes tomorrow.`);
     }
-    const size = Math.min(room, young ? L.perMinuteYoung : L.perMinute);
+    const size = Math.min(room, young ? L.perMinuteYoung : L.perMinute, n.slice > 0 ? n.slice - n.run_sent : Infinity);
     // The next queued ones that are still on the list
     const picked: { address: string; email: string }[] = [];
     const rows = [...this.sql.exec("SELECT address, email FROM newsletter_send WHERE newsletter = ? AND status = 'queued' ORDER BY rowid LIMIT ?", id, size * 2)] as { address: string; email: string }[];
@@ -997,13 +1121,20 @@ export class CompanyList {
       this.h.bill(picked.length);
       await countMailStat(this.h.env.DB, "apps", "sent", now, picked.length).catch((e) => console.error("newsletter stat failed", String(e).slice(0, 200)));
     }
+    const runSent = Number(n.run_sent || 0) + picked.length;
+    this.sql.exec("UPDATE newsletter SET run_sent = ? WHERE id = ?", runSent, id);
     const left = Number(([...this.sql.exec("SELECT COUNT(*) AS n FROM newsletter_send WHERE newsletter = ? AND status = 'queued'", id)][0] as any)?.n) || 0;
-    if (!left) this.finish(id, now);
-    else this.later(id, again, null, 0);
+    if (!left) return this.finish(id, now);
+    if (n.slice > 0 && runSent >= n.slice) {
+      this.sql.exec("UPDATE newsletter SET slice_at = ? WHERE id = ?", now, id);
+      const at = new Date(now + L.sliceWaitMs).toISOString().slice(11, 16);
+      return this.later(id, now + L.sliceWaitMs, `First ${runSent} sent; the other ${left} go at ${at} UTC if none of these bounce or complain.`, 0);
+    }
+    this.later(id, again, null, 0);
   }
 
   private finish(id: string, now: number) {
-    this.sql.exec("UPDATE newsletter SET status = 'sent', next_at = NULL, finished_at = ?, note = NULL, updated_at = ? WHERE id = ? AND status = 'sending'", now, now, id);
+    this.sql.exec("UPDATE newsletter SET status = 'sent', next_at = NULL, finished_at = ?, completed_at = ?, note = NULL, updated_at = ? WHERE id = ? AND status = 'sending'", now, now, now, id);
   }
 
   /** Resend's webhook for a newsletter email: its status; a complaint

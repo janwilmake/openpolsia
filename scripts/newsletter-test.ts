@@ -537,14 +537,26 @@ await test("sendToList: only a card (kind newsletter: subject, count, preview); 
 
 // ---------- Sending ----------
 
-async function approved(t: Awaited<ReturnType<typeof setup>>) {
-  const id = await readyLetter(t);
+async function approved(t: Awaited<ReturnType<typeof setup>>, id?: string) {
+  id = id || (await readyLetter(t));
   const out = await t.tool("sendToList", { id });
   assert.ok(out.card, JSON.stringify(out));
   const done = (await decideCard(t.sender, out.card, "approve", undefined, undefined, t.c.apps.cardActions())) as any;
   assert.ok(!done.error, done.error);
-  return { id, card: done.card };
+  return { id, card: done.card, out };
 }
+
+/** The alarm, again and again at each due time, until the send is done or stopped. */
+async function drain(t: Awaited<ReturnType<typeof setup>>, id: string, from = Date.now()) {
+  let now = from;
+  for (let i = 0; i < 60 && t.list.get(id)!.status === "sending"; i++) {
+    await t.list.tick(now);
+    now = Math.max(now + 1, Number(t.list.get(id)!.next_at || now + 1));
+  }
+  return now;
+}
+const emailsSent = () => sent.batches.reduce((n, b) => n + b.body.length, 0);
+const WAIT = NEWSLETTER_LIMITS.sliceWaitMs;
 
 await test("approve: only confirmed, not unsubscribed, not suppressed subscribers; one-click headers and footer per recipient; billed and counted", async () => {
   const t = await setup({ postal: true });
@@ -554,12 +566,12 @@ await test("approve: only confirmed, not unsubscribed, not suppressed subscriber
     seed(t, 1, "unsubscribed", "gone");
     t.c.apps.appMailSuppress("sub2@example.com", "bounced");
     const { id, card } = await approved(t);
-    assert.match(card.result, /Sending to 2 subscribers/);
+    assert.match(card.result, /Sending to 2 subscribers, 100 a minute: first 1, the rest 30 minutes later/);
     assert.equal(t.list.get(id)!.status, "sending");
     assert.equal(sent.batches.length, 0, "the alarm sends, not the approval");
-    await t.list.tick();
-    assert.equal(sent.batches.length, 1);
-    const batch = sent.batches[0].body;
+    await drain(t, id);
+    assert.equal(sent.batches.length, 2, "the slice, then the rest");
+    const batch = sent.batches.flatMap((b) => b.body);
     assert.deepEqual(batch.map((e: any) => e.to[0]).sort(), ["sub0@example.com", "sub1@example.com"]);
     for (const e of batch) {
       assert.match(e.headers["List-Unsubscribe"], /^<https:\/\/openpolsia\.com\/list\/unsubscribe\?c=c1&a=[^>]+>$/);
@@ -575,7 +587,123 @@ await test("approve: only confirmed, not unsubscribed, not suppressed subscriber
     assert.equal(billed.amount, 3, "two sent and the test");
     const stat = t.db.prepare("SELECT sent FROM app_mail_stat WHERE scope = 'apps'").get() as any;
     assert.equal(stat.sent, 2, "live app email's count (the breaker's)");
-    assert.match((await t.tool("sendToList", { id })).error, /was sent/);
+    assert.match((await t.tool("sendToList", { id })).error, /sent to everyone/);
+  } finally {
+    t.c.cleanup();
+  }
+});
+
+await test("the first slice: 10% (at least 1, at most 200) first; nothing more within 30 minutes; a clean slice lets the rest go", async () => {
+  const t = await setup({ postal: true });
+  try {
+    seed(t, 50);
+    const { id, out } = await approved(t);
+    assert.equal(out.firstSlice, 5);
+    assert.match(out.note, /Then 5 first, and the rest 30 minutes later/);
+    const now = Date.now();
+    await t.list.tick(now);
+    assert.equal(emailsSent(), 5);
+    assert.equal(t.list.nextAt(), now + WAIT);
+    assert.match(String(t.list.get(id)!.note), /First 5 sent; the other 45 go at \d\d:\d\d UTC if none of these bounce or complain/);
+    // One bounce in the slice: under app email's limits
+    const r = t.c.sql.exec("SELECT resend_id, email FROM newsletter_send WHERE status = 'sent' LIMIT 1").toArray()[0] as any;
+    t.c.apps.appMailEvent({ type: "bounced", bounceType: "Permanent", resendId: r.resend_id, app: "newsletter", env: "production", to: r.email, at: Date.now() });
+    await t.list.tick(now + WAIT - 60_000);
+    assert.equal(emailsSent(), 5, "not within the window");
+    await t.list.tick(now + WAIT);
+    assert.equal(emailsSent(), 50);
+    assert.equal(t.list.get(id)!.status, "sent");
+  } finally {
+    t.c.cleanup();
+  }
+  // At most 200 (a company that sent a newsletter before: no first-send cap); one recipient: no wait
+  const big = await setup({ postal: true });
+  try {
+    big.c.sql.exec("INSERT INTO newsletter (id, subject, format, body, hash, status, created_at, updated_at, completed_at) VALUES ('old', 'Before', 'markdown', 'x', 'h', 'sent', 1, 1, 1)");
+    seed(big, 2500);
+    const id = await readyLetter(big);
+    const out = await big.tool("sendToList", { id });
+    assert.equal(out.recipients, 2500);
+    assert.equal(out.firstSlice, 200);
+    assert.equal(out.later, undefined, "no cap");
+  } finally {
+    big.c.cleanup();
+  }
+  const one = await setup({ postal: true });
+  try {
+    seed(one, 1);
+    const { id, out } = await approved(one);
+    assert.equal(out.firstSlice, undefined);
+    await one.list.tick();
+    assert.equal(one.list.get(id)!.status, "sent");
+  } finally {
+    one.c.cleanup();
+  }
+});
+
+await test("the first slice bounces over app email's limit: the rest never goes, the send stops and the founder gets a card saying why", async () => {
+  const t = await setup({ postal: true });
+  try {
+    // The company's own app email this week keeps its pause rate low: only the slice's check stops this
+    const day = new Date().toISOString().slice(0, 10);
+    t.c.sql.exec("INSERT INTO mail_quota (day, kind, n) VALUES (?, 'app_mail', 2000)", day);
+    seed(t, 500);
+    const { id, out } = await approved(t);
+    assert.equal(out.firstSlice, 50);
+    const now = Date.now();
+    await t.list.tick(now);
+    assert.equal(emailsSent(), 50);
+    const rows = t.c.sql.exec("SELECT resend_id, email FROM newsletter_send WHERE status = 'sent' LIMIT 2").toArray() as any[];
+    for (const r of rows) t.c.apps.appMailEvent({ type: "bounced", bounceType: "Permanent", resendId: r.resend_id, app: "newsletter", env: "production", to: r.email, at: Date.now() });
+    assert.equal(t.c.apps.mail.paused(), null, "the company's email isn't paused");
+    assert.match(String(t.list.sliceReason(id, 0)), /2 of the first 50 bounced \(the limit is under 3%\)/);
+    await t.list.tick(now + WAIT);
+    assert.equal(emailsSent(), 50, "the rest didn't go");
+    const n = t.list.get(id)!;
+    assert.equal(n.status, "stopped");
+    assert.match(String(n.note), /Stopped after the first 50: 2 of the first 50 bounced/);
+    const card = t.c.sql.exec("SELECT * FROM card WHERE kind = 'other' AND title LIKE 'Newsletter stopped%'").toArray()[0] as any;
+    assert.ok(card, "a card for the founder");
+    assert.equal(card.title, "Newsletter stopped: We launched");
+    assert.match(card.body, /went to the first 50 subscribers only: 2 of the first 50 bounced/);
+    assert.equal(t.list.nextAt(), null);
+    // Complaints: the same limit as app email's (2)
+    t.c.sql.exec("UPDATE newsletter_send SET status = 'complained' WHERE status = 'sent' AND rowid IN (SELECT rowid FROM newsletter_send WHERE status = 'sent' LIMIT 2)");
+    assert.match(String(t.list.sliceReason(id, 0)), /marked it as spam/);
+  } finally {
+    t.c.cleanup();
+  }
+});
+
+await test("a company's first newsletter goes to at most 500; the card and the tool say the rest wait; the next approved send reaches them", async () => {
+  const t = await setup({ postal: true });
+  try {
+    seed(t, 600);
+    const id = await readyLetter(t);
+    const out = await t.tool("sendToList", { id });
+    assert.equal(out.recipients, 500);
+    assert.equal(out.later, 100);
+    assert.match(out.laterNote, /first newsletter goes to at most 500\. The other 100 wait/);
+    const card = t.c.sql.exec("SELECT * FROM card WHERE id = ?", out.card).toArray()[0] as any;
+    assert.match(card.body, /A first newsletter goes to at most 500: the other 100 wait for the next approved send/);
+    const p = JSON.parse(card.payload);
+    assert.equal(p.recipients, 500);
+    assert.equal(p.later, 100);
+    const view = cardView({ ...card, payload: p } as any);
+    assert.deepEqual(view.details[1], ["To", "500 subscribers (100 more wait for the next send: a first newsletter goes to at most 500)"]);
+    const done = (await decideCard(t.sender, out.card, "approve", undefined, undefined, t.c.apps.cardActions())) as any;
+    assert.match(done.card.result, /100 more wait for the next approved send/);
+    await drain(t, id);
+    assert.equal(emailsSent(), 500);
+    assert.equal(t.list.get(id)!.status, "sent");
+    // The next approved send: the other 100 (no cap now)
+    const rest = await approved(t, id);
+    assert.equal(rest.out.recipients, 100);
+    assert.equal(rest.out.later, undefined);
+    await drain(t, id);
+    const all = new Set(sent.batches.flatMap((b) => b.body.map((e: any) => e.to[0])));
+    assert.equal(all.size, 600, "everyone once");
+    assert.equal(emailsSent(), 600);
   } finally {
     t.c.cleanup();
   }
@@ -588,16 +716,17 @@ await test("pacing: one batch a minute (100, 50 in the first week); a tick befor
     const { id } = await approved(t);
     const now = Date.now();
     await t.list.tick(now);
-    assert.equal(sent.batches.length, 1);
-    assert.equal(sent.batches[0].body.length, NEWSLETTER_LIMITS.perMinute);
-    assert.equal(t.list.nextAt(), now + NEWSLETTER_LIMITS.tickMs);
-    await t.list.tick(now + 30_000);
-    assert.equal(sent.batches.length, 1, "not before the minute");
+    assert.equal(emailsSent(), 15, "the slice");
+    await t.list.tick(now + WAIT);
+    assert.equal(sent.batches[1].body.length, NEWSLETTER_LIMITS.perMinute);
+    assert.equal(t.list.nextAt(), now + WAIT + NEWSLETTER_LIMITS.tickMs);
+    await t.list.tick(now + WAIT + 30_000);
+    assert.equal(sent.batches.length, 2, "not before the minute");
     const later = (t.c.sql.exec("SELECT email FROM newsletter_send WHERE status = 'queued' LIMIT 1").toArray()[0] as any).email;
     t.list.unsubscribe(later);
-    await t.list.tick(now + NEWSLETTER_LIMITS.tickMs);
-    assert.equal(sent.batches.length, 2);
-    assert.equal(sent.batches[1].body.length, 49);
+    await t.list.tick(now + WAIT + NEWSLETTER_LIMITS.tickMs);
+    assert.equal(sent.batches.length, 3);
+    assert.equal(sent.batches[2].body.length, 34);
     assert.equal(t.list.get(id)!.status, "sent");
     assert.equal(t.list.nextAt(), null);
     const skipped = t.c.sql.exec("SELECT status FROM newsletter_send WHERE address = ?", later).toArray()[0] as any;
@@ -607,10 +736,13 @@ await test("pacing: one batch a minute (100, 50 in the first week); a tick befor
   }
   const y = await setup({ postal: true, young: true });
   try {
-    seed(y, 60);
-    await approved(y);
-    await y.list.tick();
-    assert.equal(sent.batches[0].body.length, NEWSLETTER_LIMITS.perMinuteYoung);
+    seed(y, 600);
+    const { id } = await approved(y);
+    const now = Date.now();
+    await y.list.tick(now);
+    await y.list.tick(now + WAIT);
+    assert.equal(sent.batches[1].body.length, NEWSLETTER_LIMITS.perMinuteYoung);
+    assert.equal(y.list.get(id)!.status, "sending");
   } finally {
     y.c.cleanup();
   }
@@ -623,11 +755,10 @@ await test("caps: free 100 a day (half in the first week); the rest waits for to
     const { id } = await approved(t);
     const now = Date.now();
     await t.list.tick(now);
-    await t.list.tick(now + NEWSLETTER_LIMITS.tickMs);
-    const sentNow = sent.batches.reduce((n, b) => n + b.body.length, 0);
-    assert.equal(sentNow, NEWSLETTER_LIMITS.daily.free);
-    await t.list.tick(now + 2 * NEWSLETTER_LIMITS.tickMs);
-    assert.equal(sent.batches.reduce((n, b) => n + b.body.length, 0), 100, "the limit holds");
+    await t.list.tick(now + WAIT);
+    assert.equal(emailsSent(), NEWSLETTER_LIMITS.daily.free);
+    await t.list.tick(now + WAIT + NEWSLETTER_LIMITS.tickMs);
+    assert.equal(emailsSent(), 100, "the limit holds");
     const n = t.list.get(id)!;
     assert.equal(n.status, "sending");
     assert.match(String(n.note), /today's limit of 100/);
@@ -640,8 +771,8 @@ await test("caps: free 100 a day (half in the first week); the rest waits for to
     seed(y, 120);
     await approved(y);
     const now = Date.now();
-    for (let i = 0; i < 3; i++) await y.list.tick(now + i * NEWSLETTER_LIMITS.tickMs);
-    assert.equal(sent.batches.reduce((n, b) => n + b.body.length, 0), 50);
+    for (const at of [now, now + WAIT, now + WAIT + NEWSLETTER_LIMITS.tickMs]) await y.list.tick(at);
+    assert.equal(emailsSent(), 50);
   } finally {
     y.c.cleanup();
   }
@@ -654,25 +785,25 @@ await test("breaker, pause and APP_MAIL_OFF stop a newsletter mid-way; sendToLis
     const { id } = await approved(t);
     const now = Date.now();
     await t.list.tick(now);
-    assert.equal(sent.batches.length, 1);
+    assert.equal(emailsSent(), 15);
     await tripBreaker(t.c.workerEnv.DB, "test");
-    await t.list.tick(now + NEWSLETTER_LIMITS.tickMs);
-    assert.equal(sent.batches.length, 1);
+    await t.list.tick(now + WAIT);
+    assert.equal(emailsSent(), 15);
     assert.equal(t.list.get(id)!.status, "stopped");
     assert.match(String(t.list.get(id)!.note), /paused on OpenPolsia for all companies/);
     // While tripped, approving refuses
     const again = await t.tool("sendToList", { id });
     assert.ok(again.card, JSON.stringify(again));
-    assert.equal(again.recipients, 50, "only those who didn't get it");
+    assert.equal(again.recipients, 135, "only those who didn't get it");
     const refused = (await decideCard(t.sender, again.card, "approve", undefined, undefined, t.c.apps.cardActions())) as any;
     assert.match(refused.error, /paused on OpenPolsia/);
     await resetBreaker(t.c.workerEnv.DB);
     const ok = (await decideCard(t.sender, again.card, "approve", undefined, undefined, t.c.apps.cardActions())) as any;
     assert.ok(!ok.error, ok.error);
-    await t.list.tick(Date.now());
-    assert.equal(sent.batches[1].body.length, 50);
+    await drain(t, id);
     const all = new Set(sent.batches.flatMap((b) => b.body.map((e: any) => e.to[0])));
     assert.equal(all.size, 150, "nobody twice");
+    assert.equal(emailsSent(), 150);
     assert.equal(t.list.get(id)!.status, "sent");
   } finally {
     t.c.cleanup();
@@ -681,7 +812,8 @@ await test("breaker, pause and APP_MAIL_OFF stop a newsletter mid-way; sendToLis
   try {
     seed(p, 150);
     const { id } = await approved(p);
-    await p.list.tick();
+    const now = Date.now();
+    await p.list.tick(now);
     // Two spam complaints from the newsletter: the company's email pauses (app-mail.ts thresholds)
     const ids = p.c.sql.exec("SELECT resend_id, email FROM newsletter_send WHERE status = 'sent' LIMIT 2").toArray() as any[];
     for (const r of ids) p.c.apps.appMailEvent({ type: "complained", resendId: r.resend_id, app: "newsletter", env: "production", to: r.email, at: Date.now() });
@@ -691,7 +823,7 @@ await test("breaker, pause and APP_MAIL_OFF stop a newsletter mid-way; sendToLis
       assert.equal(p.rows().find((s) => s.email === r.email).status, "unsubscribed", "a complaint unsubscribes");
       assert.ok(p.c.apps.mail.isSuppressed(r.email), "and suppresses");
     }
-    await p.list.tick(Date.now() + NEWSLETTER_LIMITS.tickMs);
+    await p.list.tick(now + WAIT);
     assert.equal(sent.batches.length, 1);
     assert.equal(p.list.get(id)!.status, "stopped");
     assert.match(String(p.list.get(id)!.note), /company's email is paused/);
@@ -712,7 +844,7 @@ await test("breaker, pause and APP_MAIL_OFF stop a newsletter mid-way; sendToLis
   }
 });
 
-await test("a refused batch is retried (places given back), then stops after 5; a bounce marks the send", async () => {
+await test("a refused batch is retried (places given back), then stops after 5; a bounce marks the send; a rejected card puts it back", async () => {
   const t = await setup({ postal: true });
   try {
     seed(t, 2);
@@ -732,15 +864,23 @@ await test("a refused batch is retried (places given back), then stops after 5; 
   const b = await setup({ postal: true });
   try {
     seed(b, 2);
-    await approved(b);
+    const { id } = await approved(b);
     await b.list.tick();
-    const r = b.c.sql.exec("SELECT resend_id, email FROM newsletter_send LIMIT 1").toArray()[0] as any;
+    const r = b.c.sql.exec("SELECT resend_id, email FROM newsletter_send WHERE status = 'sent' LIMIT 1").toArray()[0] as any;
     b.c.apps.appMailEvent({ type: "bounced", bounceType: "Permanent", resendId: r.resend_id, app: "newsletter", env: "production", to: r.email, at: Date.now() });
     assert.equal((b.c.sql.exec("SELECT status FROM newsletter_send WHERE resend_id = ?", r.resend_id).toArray()[0] as any).status, "bounced");
     assert.ok(b.c.apps.mail.isSuppressed(r.email));
     const o = await b.tool("listSubscribers");
     assert.equal(o.list.suppressed, 1);
     assert.equal(o.list.sendable, 1);
+    await drain(b, id);
+    assert.equal(b.list.get(id)!.status, "sent");
+    // A sent newsletter with someone new to reach: a card for them; rejecting it leaves it sent
+    seed(b, 1, "confirmed", "new");
+    const more = await b.tool("sendToList", { id });
+    assert.equal(more.recipients, 1);
+    await decideCard(b.sender, more.card, "reject", undefined, undefined, b.c.apps.cardActions());
+    assert.equal(b.list.get(id)!.status, "sent");
   } finally {
     b.c.cleanup();
   }

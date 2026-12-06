@@ -696,10 +696,10 @@ export function cardView(c: Card, origin?: string, connected: string[] = []): Ca
         const n = Number(p.recipients) || 0;
         const who = `${n} subscriber${n === 1 ? "" : "s"}`;
         return {
-          ...a("Newsletter", "Send", `Sends it to ${who} who confirmed by email, from the company address, in batches; each email has the postal address and Unsubscribe.`, { confirm: true }),
+          ...a("Newsletter", "Send", `Sends it to ${who} who confirmed by email, from the company address: about 10% first, the rest 30 minutes later if they don't bounce or complain. Each email has the postal address and Unsubscribe.`, { confirm: true }),
           details: [
             ["Subject", String(p.subject || "")],
-            ["To", who]
+            ["To", Number(p.later) > 0 ? `${who} (${Number(p.later)} more wait for the next send: a first newsletter goes to at most 500)` : who]
           ],
           preview: String(p.preview || "")
         };
