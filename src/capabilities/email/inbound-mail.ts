@@ -67,6 +67,7 @@ import { FORWARD_KIND, FORWARDS_PER_DAY, routeFor } from "./mail-routes";
 import { companyAddress } from "../../platform/hosts";
 import { routineEvent, oneLine, type RoutineEvent } from "../../mcp/routine-triggers";
 import { OUTBOUND_EVENT_TYPES, appMailOff, breakerTripped, handleOutboundEvent } from "./app-mail";
+import { outreachDoor } from "./outreach";
 
 export interface HeaderGetter {
   get(name: string): string | null;
@@ -270,6 +271,87 @@ export function isFromOwner(
   return cloudflareFounderAuth(mail.cloudflareAuth, owner.split("@")[1]);
 }
 
+/** Two domains align (DMARC relaxed alignment, without the public suffix
+ *  list): the same, or one under the other. */
+function aligned(a: string, b: string): boolean {
+  const x = a.toLowerCase().replace(/\.$/, "");
+  const y = b.toLowerCase().replace(/\.$/, "");
+  return !!x && !!y && (x === y || x.endsWith("." + y) || y.endsWith("." + x));
+}
+
+/** One authentication results value (parsed): DMARC passed for the From
+ *  domain, or DKIM or SPF passed for a domain aligned with it; never when
+ *  DMARC failed. */
+function alignedPass(value: string | null | undefined, fromDomain: string, arc = false): boolean {
+  if (!value) return false;
+  const p = parseAuthResults(arc ? value.replace(/^\s*i=\d+\s*;/i, "") : value);
+  if (!p || p.id !== CLOUDFLARE_AUTHSERV_ID) return false;
+  if (p.results.some((r) => r.method === "dmarc" && r.result === "fail")) return false;
+  return p.results.some((r) => {
+    if (r.result !== "pass") return false;
+    if (r.method === "dmarc") return (r.props.get("header.from") || []).some((d) => aligned(d, fromDomain));
+    if (r.method === "dkim") return [...(r.props.get("header.d") || []), ...(r.props.get("header.i") || []).map((i) => i.slice(i.lastIndexOf("@") + 1))].some((d) => aligned(d, fromDomain));
+    if (r.method === "spf") return (r.props.get("smtp.mailfrom") || []).map((m) => m.slice(m.lastIndexOf("@") + 1)).some((d) => aligned(d, fromDomain));
+    return false;
+  });
+}
+
+/** The From address when the receiving server authenticated it, else "":
+ *  exactly one plain From header; Resend: its top-level from the same and
+ *  DMARC passed (nothing else); Cloudflare: its topmost
+ *  Authentication-Results and ARC-Authentication-Results both pass for the
+ *  From domain (alignedPass).
+ *  Used to tell who really wrote to a company (outreach.ts: known). */
+export function fromAuthenticated(mail: Pick<InboundMail, "fromHeaders" | "envelopeFrom" | "cloudflareAuth" | "authentication" | "resendFrom">): string {
+  if (mail.fromHeaders.length !== 1) return "";
+  const from = strictFromAddress(mail.fromHeaders[0]);
+  if (!from) return "";
+  const domain = from.slice(from.lastIndexOf("@") + 1);
+  if (mail.authentication !== undefined) {
+    const a = mail.authentication || {};
+    if (strictFromAddress(mail.resendFrom) !== from) return "";
+    // Only DMARC pass. Resend's docs (resend.com/docs/api-reference/emails/
+    // retrieve-received-email) say the results "come from the receiving mail
+    // server, not from the message headers, so the sender can't forge them",
+    // and that DKIM is "gray" when "the signing domain doesn't match the From
+    // domain", but never that a DKIM "pass" means aligned with it; a DMARC
+    // pass is alignment by definition. SPF (the Return-Path) never counts.
+    return a.dmarc === "pass" ? from : "";
+  }
+  const auth = mail.cloudflareAuth;
+  return auth && alignedPass(auth.ar, domain) && alignedPass(auth.arc, domain, true) ? from : "";
+}
+
+/** What the receiving server said, for the inbox row (email.auth). */
+export function authSummary(mail: Pick<InboundMail, "cloudflareAuth" | "authentication">): string {
+  if (mail.authentication !== undefined) {
+    const a = mail.authentication || {};
+    return `spf=${a.spf || "none"} dkim=${a.dkim || "none"} dmarc=${a.dmarc || "none"}`.slice(0, 200);
+  }
+  const p = mail.cloudflareAuth?.ar ? parseAuthResults(mail.cloudflareAuth.ar) : null;
+  if (!p || p.id !== CLOUDFLARE_AUTHSERV_ID) return "none";
+  return p.results.map((r) => `${r.method}=${r.result}`).join(" ").slice(0, 200) || "none";
+}
+
+/** Plain text from an email's HTML: lines kept at block ends and <br>,
+ *  quoted parts (<blockquote>) left out, the common entities decoded. */
+export function htmlToText(html: string): string {
+  return String(html || "")
+    .slice(0, 400_000)
+    .replace(/<(script|style|head)\b[\s\S]*?<\/\1\s*>/gi, "")
+    .replace(/<blockquote\b[\s\S]*?<\/blockquote\s*>/gi, "\n")
+    .replace(/<br\s*\/?>/gi, "\n")
+    .replace(/<\/(p|div|li|tr|h[1-6])\s*>/gi, "\n")
+    .replace(/<[^>]+>/g, "")
+    .replace(/&nbsp;/gi, " ")
+    .replace(/&lt;/gi, "<")
+    .replace(/&gt;/gi, ">")
+    .replace(/&quot;/gi, '"')
+    .replace(/&#39;|&apos;/gi, "'")
+    .replace(/&amp;/gi, "&")
+    .replace(/\n{3,}/g, "\n\n");
+}
+
 /** The company's own addresses: <slug>@openpolsia.app, the default one on
  *  each of its own domains (any state: mail from it is ours too), and every
  *  other address on them it really sent from (mail_sent_from: sendMail,
@@ -399,7 +481,12 @@ export async function handleInboundMail(
         reply_to: addressIn(mail.headers.get("reply-to")) || undefined,
         // The AI sees mail from outside only inside untrusted markers
         origin: fromFounder ? "founder" : "external",
-        needs_reply: !fromFounder && !automated
+        needs_reply: !fromFounder && !automated,
+        // What the receiving server said, and who wrote it as far as it
+        // proves: a person (not automated) whose From was authenticated
+        // becomes someone the company knows (outreach.ts); never Reply-To
+        auth: authSummary(mail),
+        ...(!automated && !fromFounder && fromAuthenticated(mail) ? { contact: fromAuthenticated(mail) } : {})
       })
     })
   );
@@ -463,7 +550,7 @@ export async function fromCloudflare(message: ForwardableEmailMessage): Promise<
           if (part.includes("text/html")) {
             const bodyStart = part.indexOf("\r\n\r\n") || part.indexOf("\n\n");
             if (bodyStart !== -1) {
-              body = part.slice(bodyStart + 4).replace(/<[^>]+>/g, "").trim();
+              body = htmlToText(part.slice(bodyStart + 4)).trim();
               break;
             }
           }
@@ -557,7 +644,7 @@ export function fromResend(e: ResendReceivedEmail, to: string): InboundMail {
   const headers: HeaderGetter = { get: (name) => all.get(name.toLowerCase())?.join(", ") ?? null };
   const fromHeaders = all.get("from") || [];
   const returnPath = all.get("return-path") || [];
-  const text = typeof e.text === "string" && e.text.trim() ? e.text : String(e.html || "").replace(/<[^>]+>/g, "");
+  const text = typeof e.text === "string" && e.text.trim() ? e.text : htmlToText(String(e.html || ""));
   return {
     from: fromHeaders[0] || String(e.from || ""),
     fromHeaders,
@@ -642,7 +729,12 @@ export async function handleResendInbound(request: Request, env: Env, waitUntil?
       if (route?.action === "drop") continue;
       if (route?.action === "forward" && route.forwardTo && route.confirmed) {
         const fw = await forwardInbound(env, company, mail, route.forwardTo, id);
-        if (fw.forwarded) continue;
+        if (fw.forwarded) {
+          // Its sender wrote to the company: known, when authenticated (outreach.ts)
+          const who = fromAuthenticated(mail);
+          if (who) await outreachDoor(env, company.id).outreachContact(who, "forward").catch((e) => console.log("forward contact not recorded", String(e).slice(0, 120)));
+          continue;
+        }
         console.log("mail forward skipped, to the inbox:", fw.why);
       }
       await handleInboundMail(env, company, mail, { background: true, waitUntil });

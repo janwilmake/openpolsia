@@ -38,6 +38,7 @@ import {
   type MailRecord
 } from "../src/capabilities/email/mail-domain";
 import { mailIdentity, sendCompanyEmail, MAIL_QUOTA_TABLE_SQL, checkLocalPart, resolveFrom, replyFromFor, verifiedMailDomain, RESERVED_LOCAL_PARTS } from "../src/capabilities/email/mail";
+import { recordContact } from "../src/capabilities/email/outreach";
 import { handleInboundMail, handleResendInbound, isFromOwner, verifyWebhookSignature, fromResend, fromCloudflare, strictFromAddress, parseAuthResults, forwardInbound, ownAddresses } from "../src/capabilities/email/inbound-mail";
 import {
   cleanLocalPart,
@@ -438,9 +439,13 @@ await test("mailIdentity: openpolsia.app until verified; no Reply-To with receiv
 
 function companySql() {
   const db = new DatabaseSync(":memory:");
-  db.exec(`CREATE TABLE email (id TEXT PRIMARY KEY, subject TEXT, body TEXT, from_addr TEXT, to_addr TEXT, reply_to TEXT, origin TEXT, needs_reply INTEGER, created_at TEXT)`);
+  db.exec(`CREATE TABLE email (id TEXT PRIMARY KEY, subject TEXT, body TEXT, from_addr TEXT, to_addr TEXT, reply_to TEXT, origin TEXT, needs_reply INTEGER, created_at TEXT, outreach TEXT)`);
   db.exec(MAIL_QUOTA_TABLE_SQL);
-  return { db, sql: fakeSql(db) };
+  const sql = fakeSql(db);
+  // The customers here wrote to the company first (authenticated), so mail
+  // to them isn't cold outreach (outreach.ts: scripts/outreach-test.ts)
+  for (const a of ["a", "b", "c"]) recordContact(sql, `${a}@customer.example`, "mail", "2026-01-01T00:00:00.000Z");
+  return { db, sql };
 }
 
 await test("sendCompanyEmail: From on the own domain once verified, Reply-To only without receiving, real From stored", async () => {
@@ -469,7 +474,7 @@ await test("sendCompanyEmail: From on the own domain once verified, Reply-To onl
   mail = sent("/emails")[0].body;
   assert.equal(mail.from, "Acme <hello@acme.com>");
   assert.equal(mail.reply_to, undefined);
-  const rows = c.db.prepare(`SELECT from_addr, to_addr FROM email ORDER BY to_addr`).all() as any[];
+  const rows = c.db.prepare(`SELECT from_addr, to_addr FROM email WHERE origin = 'sent' ORDER BY to_addr`).all() as any[];
   assert.deepEqual(rows.map((r) => r.from_addr), ["acme@openpolsia.app", "hello@acme.com", "hello@acme.com"]);
 });
 
@@ -485,7 +490,7 @@ await test("eval company dry run: nothing leaves, the own-domain From is stored"
   );
   assert.ok("sent" in out && out.dryRun);
   assert.equal(sent("/emails").length, 0);
-  assert.equal((c.db.prepare(`SELECT from_addr FROM email`).get() as any).from_addr, "hello@acme.com");
+  assert.equal((c.db.prepare(`SELECT from_addr FROM email WHERE origin = 'sent'`).get() as any).from_addr, "hello@acme.com");
 });
 
 // --- Webhook signature ---
@@ -1279,7 +1284,7 @@ await test("sendCompanyEmail: from is used or refused (nothing sent); a reply fa
   assert.equal(sent("/emails").length, 0);
   out = await sendCompanyEmail(sender, { to: "a@customer.example", subject: "Re: Hi", body: "Hello", from: "postmaster@acme.com" }, { fromFallback: true });
   assert.equal(sent("/emails")[0].body.from, "Acme <hello@acme.com>", "a reply to postmaster@ goes from the default");
-  assert.deepEqual((c.db.prepare(`SELECT from_addr FROM email ORDER BY rowid`).all() as any[]).map((r) => r.from_addr), ["billing@acme.com", "hello@acme.com"]);
+  assert.deepEqual((c.db.prepare(`SELECT from_addr FROM email WHERE origin = 'sent' ORDER BY rowid`).all() as any[]).map((r) => r.from_addr), ["billing@acme.com", "hello@acme.com"]);
   // The daily limit is the company's, whatever the address
   assert.equal((c.db.prepare(`SELECT n FROM mail_quota WHERE kind = 'mail'`).get() as any).n, 2);
 });
@@ -1295,6 +1300,7 @@ await test("approving a reply card sends from the address the customer wrote to 
   ins.run("m1", "sales@acme.com");
   ins.run("m2", "acme@openpolsia.app");
   ins.run("m3", "orders@gone.example");
+  recordContact(c.sql, "buyer@shop.example", "mail");
   const sender = { sql: c.sql, resendApiKey: "re_test", companySlug: "acme", companyName: "Acme", db: env.DB, companyId: "c1" };
   const froms: string[] = [];
   for (const id of ["m1", "m2", "m3"]) {

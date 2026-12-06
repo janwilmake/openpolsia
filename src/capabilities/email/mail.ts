@@ -23,7 +23,14 @@
 // The limit is the company's, whatever address a mail goes out from.
 // The same table (mail_quota) holds other daily per-company counts (app
 // visits, Git commits and links).
+//
+// Outreach (outreach.ts): before any of this, outreachGate decides whether
+// the email is a first contact (to someone the company doesn't know). A
+// first contact takes a place of the outreach budget too, goes out with the
+// opt-out line, List-Unsubscribe and the outreach tags, and is remembered.
 import { sha256Hex } from "../../platform/encode";
+import type { Env } from "../../platform/types";
+import { COMPANY_MAIL_KIND, countCompanyMailSent, outreachExtras, outreachGate, recordOutreach, releaseOutreach } from "./outreach";
 
 import { companyAddress, PLATFORM_DOMAINS, SITES_DOMAINS } from "../../platform/hosts";
 import { DEFAULT_BRAND, brandText, type Brand } from "../../platform/brand";
@@ -50,6 +57,11 @@ export interface MailSender {
   /** With both: the company's own email domain is used once verified */
   db?: D1Database;
   companyId?: string;
+  /** The founder's address (a mail to it is never outreach); else read
+   *  from D1 when needed */
+  userEmail?: string;
+  /** Outreach (outreach.ts): the opt-out link's secret, the daily limit */
+  env?: Partial<Pick<Env, "BETTER_AUTH_SECRET" | "OUTREACH_DAILY_LIMIT" | "OUTREACH_HASH_KEY">>;
 }
 
 /** The company's own email domain as mail_domain stores it (mail-domain.ts). */
@@ -198,8 +210,16 @@ export function replyFromFor(toAddr: unknown): string | undefined {
 }
 
 export type SendResult =
-  | { sent: true; resend_id: string; email_id: string; dryRun?: true }
+  | { sent: true; resend_id: string; email_id: string; dryRun?: true; outreach?: OutreachNote }
   | { error: string; details?: string };
+
+/** A sent first contact (outreach.ts), for the AI. */
+export interface OutreachNote {
+  firstContact: true;
+  today: number;
+  limit: number;
+  note: string;
+}
 
 const ADDR = "[^\\s<>@,;\"']+@[^\\s<>@,;\"']+\\.[^\\s<>@,;\"']+";
 
@@ -216,6 +236,26 @@ export function singleAddress(to: string): string {
  *  there would only bounce and hurt the sending domain's reputation. */
 export function undeliverable(to: string): boolean {
   return /\.invalid>?\s*$/i.test(String(to || "").trim());
+}
+
+const GMAIL = new Set(["gmail.com", "googlemail.com"]);
+
+/** The key of an address for the suppression lists, unsubscribes and the
+ *  per-recipient caps: lowercase, without a +tag, and for Gmail without
+ *  dots (googlemail.com is gmail.com). Email goes to the address as given. */
+export function addressKey(address: string): string {
+  const a = String(address || "").trim().toLowerCase();
+  const at = a.lastIndexOf("@");
+  if (at <= 0) return a;
+  let local = a.slice(0, at);
+  let domain = a.slice(at + 1).replace(/\.$/, "");
+  const plus = local.indexOf("+");
+  if (plus > 0) local = local.slice(0, plus);
+  if (GMAIL.has(domain)) {
+    local = local.replace(/\./g, "");
+    domain = "gmail.com";
+  }
+  return `${local}@${domain}`;
 }
 
 /** The first address in a header such as From or Reply-To. */
@@ -308,10 +348,11 @@ export async function shortHash(text: string): Promise<string> {
 
 /** Send one email from the company. mail.from: the address to send from
  *  (resolveFrom), refused when the company may not use it; with
- *  opts.fromFallback (a reply) the default address instead. */
+ *  opts.fromFallback (a reply) the default address instead. mail.outreach:
+ *  the caller says it is outreach (outreach.ts also finds out by itself). */
 export async function sendCompanyEmail(
   from: MailSender,
-  mail: { to: string; subject: string; body: string; from?: string },
+  mail: { to: string; subject: string; body: string; from?: string; outreach?: boolean },
   opts: { headers?: Record<string, string>; idempotencyKey?: string; fromFallback?: boolean } = {}
 ): Promise<SendResult> {
   const sql = from.sql;
@@ -325,22 +366,58 @@ export async function sendCompanyEmail(
   const to = singleAddress(mail.to);
   if (!to) return { error: "Not sent: give exactly one valid recipient address." };
   if (undeliverable(to)) return { error: "Not sent: this address can't receive email." };
+  // A first contact (outreach.ts): its own caps first
+  const gate = await outreachGate(from, to, mail.outreach === true);
+  if ("error" in gate) return { error: gate.error };
   if (!reserveMailQuota(sql)) {
+    if (gate.firstContact) releaseOutreach(sql, from.db, gate);
     return { error: `Not sent: this company already sent ${DAILY_EMAIL_LIMIT} emails today (the daily limit). Try again tomorrow.` };
   }
-
-  if (from.mailDryRun) {
-    const emailId = crypto.randomUUID();
+  let body = mail.body;
+  let headers = opts.headers;
+  // Every company email carries its company, so a complaint about it is
+  // known (outreach.ts: the pair is blocked); a first contact its kind too
+  let tags: { name: string; value: string }[] | undefined = from.companyId
+    ? [
+        { name: "op_company", value: from.companyId },
+        { name: "op_kind", value: COMPANY_MAIL_KIND }
+      ]
+    : undefined;
+  let outreach: OutreachNote | undefined;
+  const giveBack = () => {
+    releaseDailyCount(sql, "mail");
+    if (gate.firstContact) releaseOutreach(sql, from.db, gate);
+  };
+  if (gate.firstContact) {
+    const extras = await outreachExtras(from, to, mail.body);
+    body = extras.body;
+    headers = { ...(headers || {}), ...extras.headers };
+    tags = extras.tags;
+    outreach = {
+      firstContact: true,
+      today: dailyCount(sql, "outreach"),
+      limit: gate.limit,
+      note: `A first email to someone who never wrote to the company (outreach): OpenPolsia added the opt-out line; at most ${gate.limit} a day and one per address in 30 days. Their reply lands in the inbox; a "no" stops all mail to them.`
+    };
+  }
+  const store = async (emailId: string, resendId: string | null) => {
     sql.exec(
       "INSERT INTO email (id, subject, body, from_addr, to_addr, origin, created_at) VALUES (?, ?, ?, ?, ?, 'sent', ?)",
       emailId,
       mail.subject,
-      mail.body,
+      body,
       fromAddr,
       to,
       new Date().toISOString()
     );
-    return { sent: true, resend_id: "dry-run", email_id: emailId, dryRun: true };
+    if (gate.firstContact) await recordOutreach(sql, from.mailDryRun ? undefined : from.db, gate, emailId, resendId);
+    else if (from.db && !from.mailDryRun) await countCompanyMailSent(from.db);
+  };
+
+  if (from.mailDryRun) {
+    const emailId = crypto.randomUUID();
+    await store(emailId, null);
+    return { sent: true, resend_id: "dry-run", email_id: emailId, dryRun: true, ...(outreach ? { outreach } : {}) };
   }
 
   let resendRes: Response;
@@ -357,35 +434,28 @@ export async function sendCompanyEmail(
         from: `${from.companyName} <${fromAddr}>`,
         to: [to],
         subject: mail.subject,
-        text: mail.body,
+        text: body,
         ...(identity.replyTo ? { reply_to: identity.replyTo } : {}),
-        ...(opts.headers ? { headers: opts.headers } : {})
+        ...(headers ? { headers } : {}),
+        ...(tags ? { tags } : {})
       })
     });
   } catch (e) {
-    releaseDailyCount(sql, "mail");
+    giveBack();
     return { error: "Failed to send email", details: String(e).slice(0, 300) };
   }
 
   if (!resendRes.ok) {
-    releaseDailyCount(sql, "mail");
+    giveBack();
     const err = await resendRes.text();
     return { error: "Failed to send email", details: err.slice(0, 500) };
   }
 
-  const emailId = crypto.randomUUID();
-  sql.exec(
-    "INSERT INTO email (id, subject, body, from_addr, to_addr, origin, created_at) VALUES (?, ?, ?, ?, ?, 'sent', ?)",
-    emailId,
-    mail.subject,
-    mail.body,
-    fromAddr,
-    to,
-    new Date().toISOString()
-  );
-
   const resendData = (await resendRes.json().catch(() => ({}))) as any;
-  return { sent: true, resend_id: String(resendData?.id ?? ""), email_id: emailId };
+  const resendId = String(resendData?.id ?? "");
+  const emailId = crypto.randomUUID();
+  await store(emailId, resendId || null);
+  return { sent: true, resend_id: resendId, email_id: emailId, ...(outreach ? { outreach } : {}) };
 }
 
 /** What Resend answered to one send (resendSend). */

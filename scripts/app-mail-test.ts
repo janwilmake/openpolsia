@@ -33,6 +33,7 @@ import {
 } from "../src/capabilities/email/app-mail";
 import { handleResendInbound } from "../src/capabilities/email/inbound-mail";
 import { sendPlatformEmail, sendCompanyEmail, MAIL_QUOTA_TABLE_SQL } from "../src/capabilities/email/mail";
+import { outreachSuppress, recordContact } from "../src/capabilities/email/outreach";
 import { TOOL_META } from "../src/mcp/mcp-tool-meta";
 import { MCP_TOOL_NAMES } from "../src/mcp/tools";
 import { fakeCompany, hostControlOf } from "./app-fakes";
@@ -820,6 +821,8 @@ await test("circuit breaker: trips on live app email's rates only (not preview, 
     }
     // ... while OpenPolsia's own mail and the AI's mail still go out
     t.c.sql.exec("CREATE TABLE IF NOT EXISTS email (id TEXT PRIMARY KEY, subject TEXT, body TEXT, from_addr TEXT, to_addr TEXT, origin TEXT, created_at TEXT)");
+    // (The customer wrote first, authenticated: a reply, not cold outreach)
+    recordContact(t.c.sql, "customer@example.com", "mail");
     assert.equal(await sendPlatformEmail("re_platform_key", { to: "founder@acme.example", subject: "Sign in", text: "link" }), true);
     const ai = await sendCompanyEmail({ sql: t.c.sql, resendApiKey: "re_platform_key", companySlug: "acme", companyName: "Acme" }, { to: "customer@example.com", subject: "Re: hi", body: "Hello" });
     assert.ok("sent" in ai);
@@ -957,6 +960,21 @@ await test("attachments go out (preview copies keep them), billed by size; the b
     assert.match(Buffer.from(m.attachments[0].content, "base64").toString("utf8"), /BEGIN:VCALENDAR/);
   } finally {
     b.c.cleanup();
+  }
+});
+
+await test("someone who said no to the company's email (outreach.ts) gets none from its apps either; preview copies to the founder still go", async () => {
+  reset();
+  const t = await withMailApp({ live: true });
+  try {
+    outreachSuppress(t.c.sql, "No.Thanks+x@Example.com", "no");
+    const r = await t.send(t.gateway("site", "production"), email({ to: "no.thanks@example.com" }));
+    assert.equal(r.status, 422);
+    assert.match((await json(r)).message, /asked this company not to email them/);
+    assert.equal((await t.send(t.gateway("site", "preview"), email({ to: "no.thanks@example.com" }))).status, 200);
+    assert.equal((await t.send(t.gateway("site", "production"), email({ to: "someone@example.com" }))).status, 200);
+  } finally {
+    t.c.cleanup();
   }
 });
 

@@ -24,8 +24,8 @@
 // - The circuit breaker (D1 app_mail_breaker, APP_MAIL_BREAKER): trips by
 //   itself when live app email's bounce or complaint rate (all companies;
 //   the Resend webhook's events) nears Resend's limits, and stops all app
-//   email until the owner resets it (admin API). Platform and AI mail never
-//   go through here, so they keep going.
+//   email until the owner resets it (admin API). Company email (sendMail,
+//   replies) counts here too; first contacts stop for it, replies keep going.
 // - The company's pause (APP_MAIL_PAUSE): its own bounces and complaints,
 //   from the webhook (tags op_company, op_app, op_env), pause its live app
 //   email; the founder gets a card and an email, the owner an alert. Only
@@ -68,8 +68,9 @@
 import type { Env } from "../../platform/types";
 import { escapeHtml } from "../../platform/types";
 import type { AppEnv, Tier } from "../hosting/app-serve";
-import { singleAddress, addressIn, resolveFrom, verifiedMailDomains, recordSentFrom, reserveDailyCount, releaseDailyCount, dailyCount, resendSend, shortHash, type ResendAnswer } from "./mail";
+import { addressKey, singleAddress, addressIn, resolveFrom, verifiedMailDomains, recordSentFrom, reserveDailyCount, releaseDailyCount, dailyCount, resendSend, shortHash, type ResendAnswer } from "./mail";
 import { FORWARD_KIND, forwardBounced } from "./mail-routes";
+import { COMPANY_MAIL_KIND, OUTREACH_KIND, outreachDoor, platformSuppress } from "./outreach";
 import { reserveDailyLimit } from "../../platform/caps";
 import { alertOwner } from "../../platform/owner-alert";
 import { wrapUntrusted } from "../../platform/cards";
@@ -329,25 +330,9 @@ export function namesBrand(name: string): boolean {
   return flat.includes("openpolsia") || flat.includes("firmkit");
 }
 
-const GMAIL = new Set(["gmail.com", "googlemail.com"]);
-
-/** The key of an address for the suppression list, unsubscribes and the
- *  per-recipient caps: lowercase, without a +tag, and for Gmail without
- *  dots (googlemail.com is gmail.com). Email goes to the address as given. */
-export function addressKey(address: string): string {
-  const a = String(address || "").trim().toLowerCase();
-  const at = a.lastIndexOf("@");
-  if (at <= 0) return a;
-  let local = a.slice(0, at);
-  let domain = a.slice(at + 1).replace(/\.$/, "");
-  const plus = local.indexOf("+");
-  if (plus > 0) local = local.slice(0, plus);
-  if (GMAIL.has(domain)) {
-    local = local.replace(/\./g, "");
-    domain = "gmail.com";
-  }
-  return `${local}@${domain}`;
-}
+// addressKey (the key of an address for the suppression list, unsubscribes
+// and the per-recipient caps) lives in mail.ts: outreach uses it too
+export { addressKey };
 
 /** An app's POST /emails body, checked: the email, or why it can't go. */
 export function parseAppEmail(j: unknown): { email: AppEmail } | { error: string } {
@@ -700,6 +685,19 @@ export function forwardTag(tags: unknown): string | null {
   return map.op_kind === FORWARD_KIND && /^[A-Za-z0-9-]{1,64}$/.test(map.op_company || "") ? map.op_company : null;
 }
 
+/** The company and kind of a company email (tags op_company and op_kind
+ *  outreach or mail, outreach.ts), or null. */
+export function outreachTag(tags: unknown): { company: string; kind: "outreach" | "mail" } | null {
+  const map: Record<string, string> = {};
+  if (Array.isArray(tags)) {
+    for (const t of tags) if (t && typeof t.name === "string" && typeof t.value === "string") map[t.name] = t.value;
+  } else if (tags && typeof tags === "object") {
+    for (const [k, v] of Object.entries(tags)) if (typeof v === "string") map[k] = v;
+  }
+  const kind = map.op_kind === OUTREACH_KIND ? "outreach" : map.op_kind === COMPANY_MAIL_KIND ? "mail" : null;
+  return kind && /^[A-Za-z0-9-]{1,64}$/.test(map.op_company || "") ? { company: map.op_company, kind } : null;
+}
+
 /** An outbound event of the shared account (email.sent, .bounced, ...),
  *  after the webhook's signature was checked. Handled once per svix-id:
  *  the company's DO first (when one of our app emails), then the
@@ -745,6 +743,31 @@ export async function handleOutboundEvent(env: Env, event: { type?: unknown; cre
       return json({ error: "failed" }, 500);
     }
   }
+  // Cold outreach (outreach.ts): the platform's suppression list takes
+  // every hard bounce, suppression and complaint of the shared account
+  // (first contacts from any company skip those addresses), and a company's
+  // email (outreach, or mail to a known contact) goes to its DO: the pair
+  // is blocked, and for outreach the guard counts it
+  if (hardBounce || complaint || type === "email.suppressed") {
+    const to = singleAddress(String((Array.isArray(d.to) ? d.to[0] : d.to) || ""));
+    if (to) await platformSuppress(env, to, complaint ? "complained" : type === "email.suppressed" || !countedBounce ? "suppressed" : "bounced");
+    const company = outreachTag(d.tags);
+    if (company && /^[A-Za-z0-9_-]{1,100}$/.test(resendId)) {
+      try {
+        await outreachDoor(env, company.company).outreachEvent({
+          kind: company.kind,
+          type: complaint ? "complained" : type === "email.suppressed" ? "suppressed" : "bounced",
+          resendId,
+          to,
+          ...(type === "email.bounced" ? { bounceType: String(bounce.type || ""), bounceSubType: String(bounce.subType || "") } : {})
+        });
+      } catch (e) {
+        console.log("outreach event failed", String(e).slice(0, 120));
+        await env.DB.prepare(`DELETE FROM mail_inbound_seen WHERE email_id = ?`).bind(key).run().catch(() => null);
+        return json({ error: "failed" }, 500);
+      }
+    }
+  }
   // A forward of inbound mail (mail-routes.ts) bounced hard or was marked
   // as spam: its destination has to confirm again
   // (Suppressed too: Resend won't deliver to it, so it can't stay confirmed)
@@ -760,10 +783,13 @@ export async function handleOutboundEvent(env: Env, event: { type?: unknown; cre
     if (type === "email.sent") await countMailStat(env.DB, "account", "sent");
     if (countedBounce) await countMailStat(env.DB, "account", "bounced");
     if (complaint) await countMailStat(env.DB, "account", "complained");
-    if (tags?.env === "production" && countedBounce) await countMailStat(env.DB, "apps", "bounced");
-    if (tags?.env === "production" && complaint) await countMailStat(env.DB, "apps", "complained");
-    // Only live app email trips the breaker (not preview copies, platform or AI mail)
-    if (tags?.env === "production" && (countedBounce || complaint)) await checkBreaker(env);
+    // Live app email and every company email (outreach.ts and mail.ts count
+    // their sends as "apps") are what the breaker watches; preview copies
+    // and platform mail are not
+    const risky = tags?.env === "production" || !!outreachTag(d.tags);
+    if (risky && countedBounce) await countMailStat(env.DB, "apps", "bounced");
+    if (risky && complaint) await countMailStat(env.DB, "apps", "complained");
+    if (risky && (countedBounce || complaint)) await checkBreaker(env);
   } catch (e) {
     console.log("app mail stats failed", String(e).slice(0, 120));
   }
@@ -1126,6 +1152,15 @@ export class CompanyAppMail {
     }
     const sup = this.suppressed(email.to);
     if (sup) return refuse(fail(422, "suppressed", `${email.to} is on this company's suppression list (${SUPPRESS_TEXT[sup.reason] || sup.reason}): OpenPolsia doesn't send to it again.`));
+    // Someone who said no to the company's email (outreach.ts) gets none from its apps either
+    const saidNo = (() => {
+      try {
+        return [...this.sql.exec("SELECT 1 AS ok FROM outreach_suppression WHERE address = ?", addressKey(email.to))].length > 0;
+      } catch {
+        return false;
+      }
+    })();
+    if (saidNo && env === "production") return refuse(fail(422, "suppressed", `${email.to} asked this company not to email them: OpenPolsia doesn't send to it.`));
 
     let facts: CompanyFacts | null;
     try {

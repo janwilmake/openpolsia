@@ -3,7 +3,11 @@
 // markers (cards.ts).
 import { tool } from "ai";
 import { z } from "zod/v4";
-import { replyFromFor, resolveFrom, sendCompanyEmail, verifiedMailDomains } from "../../capabilities/email/mail";
+import { replyFromFor, resolveFrom, sendCompanyEmail, shortHash, singleAddress, verifiedMailDomains } from "../../capabilities/email/mail";
+
+/** sendMail: the same email to the same address this soon is a retry */
+const DUPLICATE_MS = 10 * 60_000;
+import { blockForFounder, markSaidNo } from "../../capabilities/email/outreach";
 import { CARD_KINDS, POST_CHANNELS, TIKTOK_PRIVACY, createCard, draftReply, emailForAI, emailMeta, isTrustedEmail, listCards, markNoReply, waitingReplyEmails, wrapUntrusted } from "../../platform/cards";
 import { YOUTUBE_PRIVACY } from "../../capabilities/social/post-settings";
 import { emailColleagues } from "../../capabilities/social/social-team";
@@ -18,15 +22,39 @@ export function mailTools(ctx: ToolContext) {
   return {
     sendMail: tool({
       description:
-        "Send an email from the company. Without from, it goes out from the company's default address (whoami). from may be any address on one of the company's verified own email domains (e.g. sales@example.com; mailDomainStatus lists them). Daily limit per company, whatever the address.",
+        "Send an email from the company. Without from, it goes out from the company's default address (whoami). from may be any address on one of the company's verified own email domains (e.g. sales@example.com; mailDomainStatus lists them). Daily limit per company, whatever the address. " +
+        "A first email to someone who never wrote to the company (outreach) has its own limits: business contacts only, one personal email each, at most 20 a day, one per address in 30 days, never to anyone who said no; OpenPolsia adds an opt-out line and finds such mail by itself.",
       inputSchema: z.object({
         to: z.string().describe("Recipient email address"),
         subject: z.string().describe("Email subject"),
         body: z.string().describe("Email body (plain text)"),
-        from: z.string().optional().describe("Address to send from, on a verified own email domain of the company; leave out for the default address")
+        from: z.string().optional().describe("Address to send from, on a verified own email domain of the company; leave out for the default address"),
+        outreach: z.boolean().optional().describe("true for cold outreach (a first email to a prospect). OpenPolsia also detects it by itself")
       }),
-      execute: async ({ to, subject, body, from }) => {
-        const out = await sendCompanyEmail(ctx, { to, subject, body, ...(from ? { from } : {}) });
+      execute: async ({ to, subject, body, from, outreach }) => {
+        // The same email again within 10 minutes: said so, not sent again
+        // (a retry after a timeout); one Resend may have sent without us
+        // seeing the answer goes once too (the idempotency key, same window)
+        const recipient = singleAddress(to);
+        const bucket = Math.floor(Date.now() / DUPLICATE_MS);
+        // (From the same address: the one it would go out from)
+        const fromAsked = resolveFrom(ctx.companySlug, await verifiedMailDomains(ctx.db, ctx.companyId), from);
+        const fromAddr = "address" in fromAsked ? fromAsked.address : "";
+        const dup = recipient && fromAddr
+          ? ([...sql.exec(
+              "SELECT id, created_at FROM email WHERE origin = 'sent' AND to_addr = ? AND from_addr = ? AND subject = ? AND (body = ? OR substr(body, 1, ?) = ?) AND created_at > ? ORDER BY created_at DESC LIMIT 1",
+              recipient,
+              fromAddr,
+              subject,
+              body,
+              body.length,
+              body,
+              new Date(Date.now() - DUPLICATE_MS).toISOString()
+            )][0] as { id: string; created_at: string } | undefined)
+          : undefined;
+        if (dup) return { duplicate: true, email_id: dup.id, note: `The same email went to ${recipient} at ${dup.created_at}; not sent again. Change the text to send another.` };
+        const idempotencyKey = `mail-${ctx.companyId}-${bucket}-${await shortHash(`${to}\n${subject}\n${body}\n${from || ""}`)}`;
+        const out = await sendCompanyEmail(ctx, { to, subject, body, ...(from ? { from } : {}), ...(outreach ? { outreach: true } : {}) }, { idempotencyKey });
         if ("sent" in out) ctx.onDataChange?.("email");
         // A weekly review set up before sendWeeklyUpdate emails the founder
         // this way: it counts as set up too (weekly-review.ts)
@@ -52,7 +80,7 @@ export function mailTools(ctx: ToolContext) {
 
     listMail: tool({
       description:
-        "List emails, newest first. With needsReply: only the customer emails waiting for a reply, oldest first. Mail from outside shows its subject inside untrusted markers; readMail has the text.",
+        "List emails, newest first. With needsReply: only the customer emails waiting for a reply, oldest first. Mail from outside shows its subject inside untrusted markers; readMail has the text. outreach \"reply\": an answer to the company's first email to them (cold outreach); \"said_no\": they said no (never write to them again).",
       inputSchema: z.object({
         limit: z.number().default(20).describe("Max emails to return"),
         needsReply: z.boolean().optional().describe("Only customer emails waiting for a reply (oldest first)")
@@ -216,9 +244,21 @@ export function mailTools(ctx: ToolContext) {
     }),
 
     markNoReply: tool({
-      description: "Mark a customer email as needing no answer (spam, a newsletter, a receipt, a notification)",
-      inputSchema: z.object({ emailId: z.string().describe("Email id") }),
-      execute: async ({ emailId }) => markNoReply(sql, emailId)
+      description:
+        "Mark a customer email as needing no answer (spam, a newsletter, a receipt, a notification). saidNo: the sender asked not to be emailed again (in any words or language): the company, and the founder's other companies, never email them again until they write again.",
+      inputSchema: z.object({
+        emailId: z.string().describe("Email id"),
+        saidNo: z.boolean().optional().describe("The sender asked not to be emailed (again)")
+      }),
+      execute: async ({ emailId, saidNo }) => {
+        if (!saidNo) return markNoReply(sql, emailId);
+        const out = markSaidNo(sql, emailId);
+        if ("error" in out) return out;
+        if (ctx.env) await blockForFounder(ctx.env, ctx.companyId, out.address, "no");
+        markNoReply(sql, emailId);
+        ctx.onDataChange?.("email");
+        return { ok: true, saidNo: true, note: "This address gets no more email from the company or the founder's other companies, unless they write again." };
+      }
     }),
   };
 }

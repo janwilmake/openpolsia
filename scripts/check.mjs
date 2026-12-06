@@ -19,7 +19,8 @@ const TESTS = {
   "app-edge": ["app-edge-test", "app-seo-test"], // app-seo-test: robots.txt, sitemap.xml, noindex, canonical, IndexNow, the page check
   "app-host": ["app-host-test"],
   "app-logs": ["app-logs-test"],
-  "app-mail": ["app-mail-test"],
+  "app-mail": ["app-mail-test", "outreach-test"], // outreach-test: cold outreach (outreach.ts), its caps, opt-out, replies, the webhook guard
+  outreach: ["outreach-test"],
   "app-platform": ["app-platform-test"], // env.AI, env.BROWSER, screenshotPage (mocked Workers AI and Browser Rendering)
   "app-scripts": ["app-scripts-test"],
   booking: ["booking-test"], // the add-booking skill's app template, deployed and run

@@ -41,6 +41,14 @@ export interface Env {
   RESEND_DOMAIN_LIMIT?: string;
   /** Own email domains per company (mail-domain.ts; unset: 3) */
   MAIL_DOMAINS_PER_COMPANY?: string;
+  /** First emails to people who never wrote to the company, per company
+   *  and UTC day (outreach.ts; unset: 20, at most 100; "0": outreach off,
+   *  all other mail keeps going) */
+  OUTREACH_DAILY_LIMIT?: string;
+  /** Secret: the HMAC key of the hashed addresses in the outreach lists
+   *  (outreach.ts, migration 0066). Unset: no first-contact email is sent.
+   *  Never rotate it: the lists would read as empty (every hash changes) */
+  OUTREACH_HASH_KEY?: string;
   /** Cloudflare Turnstile on sign-up forms (newsletter.ts): one widget for
    *  the apps domains (openpolsia.app, firmkit.cloud). The site key is
    *  public (a var), the secret a secret; unset: off. A brand's own widget:

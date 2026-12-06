@@ -61,7 +61,7 @@ Candidates, from the research of 30 Nov ([company-credits.md](research/company-c
 
 Decided 6 Dec 2026, from the Polsia comparison ([research/polsia-comparison.md](research/polsia-comparison.md)):
 
-- **Cold outreach (yes):** a recipe on the platform's caps. The founder's own AI finds prospects and writes each email personally; at most 20 a day per company, an opt-out line, replies to the company inbox.
+- **Cold outreach (yes):** a recipe on the platform's caps. The founder's own AI finds prospects and writes each email personally; at most 20 a day per company, an opt-out line, replies to the company inbox. Built in #218: the platform finds first contacts itself and enforces the caps.
 - **Google Business Profile API:** apply for access now, build later (reviews, posts, insights into the weekly actions).
 - **Posts:** every post approved, no autopilot or standing approval; a scheduled week can be approved in one sitting.
 - **No media generation for now** (store review risk and cost). **Ads**: first-party on our own ad accounts, now the top priority (7 Dec, above). **Domain sales** through Cloudflare Registrar: in progress.
