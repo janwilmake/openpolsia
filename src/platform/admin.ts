@@ -21,6 +21,7 @@ import { sendDailyReport } from "./monitor";
 import { signupSources } from "./signup-source";
 import { sourceFunnel } from "./source-funnel";
 import { backfillTrialFunnel, trialFunnel } from "./trial-funnel";
+import { retentionReport, rollupFounderActivity } from "./retention";
 import { companyPlanSubscriptions, subscriptionStats } from "../capabilities/payments/stripe";
 import { returnPastFees, StripeApiError, updateBusinessUrls } from "../capabilities/payments/stripe-connect";
 import { adminRebateMonth } from "../capabilities/payments/stripe-fee-rebates";
@@ -369,6 +370,17 @@ export async function handleAdmin(request: Request, env: Env, auth: Auth, url: U
     const after = typeof b?.after === "string" && b.after.length <= 200 ? b.after : null;
     const subscriptions = env.STRIPE_SECRET_KEY ? await companyPlanSubscriptions(env).catch((e) => (console.error("trial funnel backfill: stripe failed", String(e).slice(0, 200)), null)) : null;
     return json({ stripeRead: !!subscriptions, ...(await backfillTrialFunnel(env, { subscriptions, after })) });
+  }
+  // Weekly active founders, cohorts and this week's founders (retention.ts)
+  if (path === "/admin/api/retention" && method === "GET") {
+    await audit(env, actor, request);
+    return json(await retentionReport(env));
+  }
+  // POST: roll the call log's complete days up into founder_activity_day
+  // (what the daily cron does; a day written again is replaced)
+  if (path === "/admin/api/retention/backfill" && method === "POST") {
+    await audit(env, actor, request);
+    return json(await rollupFounderActivity(env.DB));
   }
   if ((path === "/admin/stripe-stats" || path === "/admin/api/stripe-stats") && method === "GET") {
     await audit(env, actor, request);

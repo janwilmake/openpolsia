@@ -9,6 +9,9 @@
 // - the funnel per source (source-funnel.ts): source (ref, client), brand,
 //   each stage, week 2's eligibility, per week, the endpoint, the metrics
 //   section and the daily report's (counts only), the company DO's facts
+// - weekly active founders (retention.ts): doing vs read tools, the weeks
+//   from the call log and the rollup, WAF, cohorts, this week's founders
+//   (masked), paid companies, the rollup and its endpoints, the daily report
 // - the eval scenario format of the skill evals: every scenario in
 //   scripts/evals parses, bad ones are refused with reasons, the checks,
 //   and the .xlsx fixture
@@ -22,8 +25,9 @@ import { adminWriteRefusal } from "../src/platform/admin-guard";
 import { windowStats } from "../src/platform/monitor";
 import { EVAL_USER_IDS, notEvalCompany } from "../src/platform/evals";
 import { signupSources, sourceGroup } from "../src/platform/signup-source";
-import { signupSourcesSection, sourceFunnelSection } from "../src/platform/pages/admin-metrics";
-import { funnelEmailHTML } from "../src/platform/monitor";
+import { retentionSection, signupSourcesSection, sourceFunnelSection } from "../src/platform/pages/admin-metrics";
+import { isDoingTool, maskEmail, retentionReport, rollupFounderActivity } from "../src/platform/retention";
+import { funnelEmailHTML, wafEmailHTML } from "../src/platform/monitor";
 import { companyFunnelFacts, sourceFunnel, sourceOf, weekOf } from "../src/platform/source-funnel";
 // @ts-ignore plain JS module
 import { parseScenario, evaluateChecks, combineRuns, buildXlsx, skillPreface } from "./evals/scenario.mjs";
@@ -383,6 +387,131 @@ async function main() {
     ok(eq(companyFunnelFacts(sql), { live: true, signup: true }), "DO facts: a live version; a POST /signup to the live app");
     doDb.exec(`DELETE FROM an_dim; INSERT INTO an_day VALUES ('site', 'production', '2026-12-02', 1);`);
     ok(companyFunnelFacts(sql).signup, "DO facts: a form post to the live app");
+  }
+
+  // ---------- Weekly active founders (retention.ts) ----------
+  console.log("weekly active founders");
+  {
+    ok(["deployApp", "writeFile", "sendMail", "proposeCard", "setupDomain", "stripeWrite", "upload", "decideCard"].every(isDoingTool), "doing: deploy, write, send, card, domain, payments, an upload, a decision");
+    ok(!["whoami", "listApps", "readFile", "overview", "stripeStatus", "switchCompany", "pendingApprovals", "nope"].some(isDoingTool), "not doing: reads, switching company, unknown tools");
+
+    const wdb = mainDb();
+    for (const m of ["0063_trial_funnel", "0067_founder_activity"]) wdb.exec(readFileSync(join(ROOT, `migrations/${m}.sql`), "utf8"));
+    const WDB = d1(wdb);
+    // Wednesday; this week from Monday 7 Dec, the call log read from 12 Nov
+    const NOW = Date.parse("2026-12-09T12:00:00.000Z");
+    const user = wdb.prepare(`INSERT INTO "user" (id, name, email, createdAt, updatedAt) VALUES (?, ?, ?, '2026-09-01', '2026-09-01')`);
+    const company = wdb.prepare(`INSERT INTO "company" (id, user_id, name, slug, created_at, active) VALUES (?, ?, ?, ?, '2026-09-01', 1)`);
+    const billing = wdb.prepare(`INSERT INTO user_billing (user_id, subscription_status, trial_ends_at) VALUES (?, 'active', ?)`);
+    const grant = wdb.prepare(`INSERT INTO mcp_grant (id, user_id, company_id, preset, client_id, client_name, created_at) VALUES (?, ?, NULL, 'full', ?, ?, ?)`);
+    const callAt = wdb.prepare(`INSERT INTO mcp_call (at, company_id, grant_id, client_name, tool, args, ok, ms) VALUES (?, ?, ?, ?, ?, NULL, ?, 5)`);
+    const stored = wdb.prepare(`INSERT INTO founder_activity_day (day, user_id, doing_calls, read_calls, tools, companies) VALUES (?, ?, ?, ?, ?, ?)`);
+    // f1: first doing call in the rollup (4 Nov), again a week later, and this week
+    user.run("w1", "W1", "w1@example.com");
+    company.run("cw1", "w1", "Kite Co", "kite-co");
+    billing.run("w1", null);
+    grant.run("gw1", "w1", "dcr-claude", "Claude", "2026-11-03T09:00:00.000Z");
+    stored.run("2026-11-04", "w1", 2, 3, "deployApp,writeFile", "cw1");
+    callAt.run("2026-11-12T10:00:00.000Z", "cw1", "gw1", "Claude", "deployApp", 1);
+    callAt.run("2026-12-08T10:00:00.000Z", "cw1", "gw1", "Claude", "whoami", 1);
+    callAt.run("2026-12-08T11:00:00.000Z", "cw1", "gw1", "Claude", "sendMail", 1);
+    // f2: only reads this week, a failed deploy, a company switch; an old
+    // doing call before the live window that the rollup doesn't have
+    user.run("w2", "W2", "w2@example.com");
+    company.run("cw2", "w2", "Read Co", "read-co");
+    grant.run("gw2", "w2", "dcr-cc", "Claude Code (side project)", "2026-11-20T09:00:00.000Z");
+    for (const [tool, okv] of [["whoami", 1], ["listApps", 1], ["deployApp", 0], ["switchCompany", 1]] as const) callAt.run("2026-12-08T09:00:00.000Z", "cw2", "gw2", "Claude Code (side project)", tool, okv);
+    callAt.run("2026-11-05T09:00:00.000Z", "cw2", "gw2", "Claude Code (side project)", "deployApp", 1);
+    // f3: connected 24 Nov, an upload the next day, then the week after, on trial
+    user.run("w3", "W3", "w3@example.com");
+    company.run("cw3", "w3", "Trial Co", "trial-co");
+    billing.run("w3", "2026-12-10T00:00:00.000Z");
+    grant.run("gw3", "w3", "https://chatgpt.com/oauth/client.json", "ChatGPT", "2026-11-24T09:00:00.000Z");
+    callAt.run("2026-11-25T09:00:00.000Z", "cw3", "gw3", "ChatGPT", "upload", 1);
+    callAt.run("2026-12-02T09:00:00.000Z", "cw3", "gw3", "ChatGPT", "writeFile", 1);
+    callAt.run("2026-12-04T09:00:00.000Z", "cw3", "gw3", "ChatGPT", "writeFile", 1);
+    callAt.run("2026-12-04T10:00:00.000Z", "cw3", "gw3", "ChatGPT", "promoteApp", 1);
+    // f4: connected before the data starts: in the weeks, in no cohort
+    user.run("w4", "W4", "w4@example.com");
+    grant.run("gw4", "w4", "dcr-claude", "Claude", "2026-09-01T09:00:00.000Z");
+    callAt.run("2026-11-20T09:00:00.000Z", "", "gw4", "Claude", "createCompany", 1);
+    // A deleted founder, in the rollup only
+    stored.run("2026-10-27", "gone", 1, 0, "deployApp", "");
+    // Left out: the owner, an eval user, an agent trial's placeholder user
+    user.run("wo", "Owner", "Admin@Example.com");
+    company.run("cwo", "wo", "Owner Co", "owner-co");
+    billing.run("wo", null);
+    grant.run("gwo", "wo", "dcr-claude", "Claude", "2026-11-15T09:00:00.000Z");
+    user.run(EVAL_USER_IDS.paid, "Eval", "eval-paid@evals.openpolsia.invalid");
+    company.run("cwe", EVAL_USER_IDS.paid, "Eval Co", "eval-co");
+    billing.run(EVAL_USER_IDS.paid, null);
+    grant.run("gwe", EVAL_USER_IDS.paid, "dcr-claude", "Claude", "2026-11-15T09:00:00.000Z");
+    user.run("wt", "Trial", "trial-abc@trial.invalid");
+    grant.run("gwt", "wt", "dcr-claude", "Claude", "2026-11-15T09:00:00.000Z");
+    for (const g of ["gwo", "gwe", "gwt"]) callAt.run("2026-12-08T09:00:00.000Z", "cwo", g, "Claude", "deployApp", 1);
+    stored.run("2026-11-04", "wo", 5, 0, "deployApp", "cwo");
+
+    const wenv = { DB: WDB, ADMIN_EMAILS: "admin@example.com, other@example.com" };
+    const r = await retentionReport(wenv, { now: NOW });
+    const wk = (w: string) => r.weeks.find((x) => x.week === w);
+    const counts = (w: string) => wk(w) && [wk(w)!.doing, wk(w)!.readOnly, wk(w)!.doingCalls];
+    ok(r.weeks.length === 13 && r.weeks[0].week === "2026-12-07" && r.weeks[0].partial && r.weeks[12].week === "2026-09-14", "13 weeks from this Monday back, this one so far", r.weeks.map((w) => w.week));
+    ok(eq(counts("2026-12-07"), [1, 1, 1]), "this week: one founder doing (the owner, eval and trial left out), one only reading (a failed deploy and a switch are no doing)", wk("2026-12-07"));
+    ok(eq(counts("2026-11-30"), [1, 0, 3]) && eq(counts("2026-11-23"), [1, 0, 1]) && eq(counts("2026-11-16"), [1, 0, 1]) && eq(counts("2026-11-09"), [1, 0, 1]), "the weeks in the call log", r.weeks.slice(1, 5));
+    ok(eq(counts("2026-11-02"), [1, 0, 2]), "older weeks from the rollup only (a call log row there is not counted twice nor instead; the owner's rollup row left out)", wk("2026-11-02"));
+    ok(eq(counts("2026-10-26"), [1, 0, 1]), "a deleted founder's rollup row still counts", wk("2026-10-26"));
+    ok(eq(r.waf, { last7: 2, prior7: 1, readOnly7: 1 }), "WAF: the last 7 days against the 7 before", r.waf);
+    ok(r.dataSince === "2026-10-27" && r.rollup, "data since the oldest rollup day", r.dataSince);
+    const co = (w: string) => r.cohorts.find((c) => c.week === w);
+    ok(eq(co("2026-11-02"), { week: "2026-11-02", founders: 1, w1: 1, w2: 0, w4: 0 }), "cohort: first doing week from the rollup, active in week +1 only", co("2026-11-02"));
+    ok(eq(co("2026-11-23"), { week: "2026-11-23", founders: 1, w1: 1, w2: null, w4: null }), "cohort: weeks not over yet are null", co("2026-11-23"));
+    ok(co("2026-11-16")?.founders === 0 && co("2026-10-26")?.founders === 0, "cohort: founders connected before the data starts (or gone) are in none", r.cohorts);
+    ok(eq(r.active.map((a) => [a.userId, a.doingCalls, a.lastTool, a.client, a.companies]), [["w3", 2, "promoteApp", "ChatGPT", ["Trial Co"]], ["w1", 1, "sendMail", "Claude", ["Kite Co"]]]), "this week's founders: most doing calls first, the last doing tool, the client, company names", r.active);
+    ok(r.active.every((a) => a.email === "•••@example.com"), "emails masked to the domain", r.active.map((a) => a.email));
+    ok(eq(r.paid, { companies: 1, onTrial: 1 }), "paid companies, and on trial (not the owner's or evals')", r.paid);
+    ok(maskEmail("x@y.test") === "•••@y.test" && maskEmail(null) === "•••", "maskEmail");
+
+    const html = retentionSection(r, { started: 4, paid: 1, cancelled: 1, open: 2, endedUnpaid: 0 });
+    ok(html.includes("Weekly active founders") && html.includes("Trial Co") && html.includes("1/4") && html.includes("50% of ended") && html.includes("Paid companies"), "the metrics section: WAF, paid companies, trial → paid, the founders", html.slice(0, 600));
+    ok(!/w\d@example|Admin@|Owner Co|Eval Co|side project/.test(html), "the metrics section: no addresses, no owner or eval, no client suffixes");
+    ok(retentionSection(null, null).includes("Not available"), "the metrics section when the report failed");
+    const mail = wafEmailHTML(r);
+    ok(mail.includes("2 made a change") && mail.includes("+1 vs 1") && mail.includes("Paid companies: 1") && !/example\.com|Co\b/.test(mail), "the daily report: WAF this week vs last, counts only", mail);
+    ok(wafEmailHTML(null) === "", "the daily report without the report: nothing");
+
+    // The rollup: complete days the call log holds, eval and trial users never written; twice the same
+    const roll = await rollupFounderActivity(WDB, { now: NOW });
+    ok(roll.from === "2026-11-10" && roll.to === "2026-12-08", "rollup: the last 29 complete days", roll);
+    const rows = () => wdb.prepare(`SELECT day, user_id, doing_calls, read_calls, tools, companies FROM founder_activity_day ORDER BY day, user_id`).all() as any[];
+    const first = rows();
+    ok(!first.some((x) => [EVAL_USER_IDS.paid, "wt"].includes(x.user_id)), "rollup: no eval or trial rows", first);
+    const w1day = first.find((x) => x.day === "2026-12-08" && x.user_id === "w1");
+    ok(w1day && w1day.doing_calls === 1 && w1day.read_calls === 1 && w1day.tools === "sendMail" && w1day.companies === "cw1", "rollup: doing and read calls, tools and companies", w1day);
+    const w3day = first.find((x) => x.day === "2026-12-04" && x.user_id === "w3");
+    ok(w3day && w3day.doing_calls === 2 && w3day.tools.split(",").sort().join() === "promoteApp,writeFile", "rollup: distinct tools", w3day);
+    await rollupFounderActivity(WDB, { now: NOW });
+    ok(eq(rows(), first), "rollup twice: the same rows");
+    // The call log pruned: the history stays
+    wdb.exec(`DELETE FROM mcp_call`);
+    const later = await retentionReport(wenv, { now: NOW + 35 * 86400_000 });
+    const lw = (w: string) => later.weeks.find((x) => x.week === w);
+    ok(lw("2026-12-07")?.doing === 1 && lw("2026-12-07")?.readOnly === 1 && lw("2026-11-30")?.doing === 1 && lw("2026-11-02")?.doing === 1, "after the call log is pruned, the weeks come from the rollup", later.weeks);
+    ok(eq(later.cohorts.find((c) => c.week === "2026-11-23"), { week: "2026-11-23", founders: 1, w1: 1, w2: 0, w4: 0 }), "... and the cohorts go on (weeks now over)", later.cohorts);
+
+    // The endpoints
+    const saved = { DB: env.DB, ADMIN_EMAILS: env.ADMIN_EMAILS };
+    wdb.prepare(`INSERT INTO admin_token (id, token_hash, user_id, created_at, expires_at) VALUES ('tk1', ?, 'wo', '2026-11-01', '2999-01-01')`).run(await sha256hex(TOKEN));
+    Object.assign(env, wenv);
+    try {
+      const got = await call("GET", "/admin/api/retention");
+      ok(got.status === 200 && got.data.weeks.length === 13 && "waf" in got.data && Array.isArray(got.data.cohorts), "GET /admin/api/retention", got.data);
+      ok((await call("GET", "/admin/api/retention", { token: null })).status === 401, "GET /admin/api/retention needs the admin");
+      const bf = await call("POST", "/admin/api/retention/backfill");
+      ok(bf.status === 200 && typeof bf.data.rows === "number", "POST /admin/api/retention/backfill", bf.data);
+      ok((await call("POST", "/admin/api/retention/backfill", { token: null })).status === 403 && (await call("POST", "/admin/api/retention/backfill", { origin: "https://evil.openpolsia.com" })).status === 403, "the backfill needs the admin, from the admin's origin");
+    } finally {
+      Object.assign(env, saved);
+    }
   }
 
   // ---------- Eval scenarios ----------
