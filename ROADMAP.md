@@ -17,7 +17,15 @@ Then paid companies, MRR and the platform fee. Stars and followers only as a sid
 
 ## Now
 
-In this order (decided 6 Dec 2026).
+### Top priority: paid ads, first-party (decided 7 Dec 2026)
+
+The founder's AI creates and runs paid ads without the founder ever signing up at an ad network: Firmkit runs them on its own ad accounts, in a BV, as a reseller of an "ad management service", paid in advance from the founder's wallet, each campaign approved on a card, with caps and a kill switch. Jan's thesis: fast traffic is a major driver of Polsia's growth (traffic → first sales → retention), and we earn a fee on the spend (proposal: 10%). Research: [research/ads.md](research/ads.md); Jan's steps: [TODO.md](TODO.md) ("ADS").
+
+- **Before launch (Jan):** the BV, every ad account in its name; the accountant on VAT; terms (founder = advertiser, banned categories incl. political ads); the networks' approvals.
+- **Phase 1 (Claude), network-agnostic core:** advertiser profile per founder company (legal name, country, registration or ID documents, sanctions check); ads wallet rules (cleared funds only, holds, caps, refunds of unused balance); the campaign card (budget, dates, creatives, targeting; banned-category and political check; withdrawal waiver for consumers); an adapter interface per network; spend sync and a monthly report with the network's cost and our fee apart; a kill switch per account and for the platform; DSA fields on every ad.
+- **Phase 2, adapters in the order approvals come in:** Snapchat and Reddit as pilots, then Meta and TikTok (the biggest wins), then Google, Microsoft and LinkedIn. Later: X, Pinterest, Paved.
+
+Then, in this order (decided 6 Dec 2026).
 
 ### 1. Funnel per store and source (in progress)
 
@@ -56,11 +64,11 @@ Decided 6 Dec 2026, from the Polsia comparison ([research/polsia-comparison.md](
 - **Cold outreach (yes):** a recipe on the platform's caps. The founder's own AI finds prospects and writes each email personally; at most 20 a day per company, an opt-out line, replies to the company inbox.
 - **Google Business Profile API:** apply for access now, build later (reviews, posts, insights into the weekly actions).
 - **Posts:** every post approved, no autopilot or standing approval; a scheduled week can be approved in one sitting.
-- **No media generation for now** (store review risk and cost). **Meta Ads** after the Meta block. **Domain sales** through Cloudflare Registrar: in progress.
+- **No media generation for now** (store review risk and cost). **Ads**: first-party on our own ad accounts, now the top priority (7 Dec, above). **Domain sales** through Cloudflare Registrar: in progress.
 
-Lower priority, because the founder needs an account elsewhere: ads in the founder's Google or Meta account, WhatsApp (Meta sign-in), accounting and shipping tools, Product Hunt, G2, Trustpilot and marketplaces (the agent drafts, the founder submits).
+Lower priority, because the founder needs an account elsewhere: WhatsApp (Meta sign-in), accounting and shipping tools, Product Hunt, G2, Trustpilot and marketplaces (the agent drafts, the founder submits).
 
-Slow approvals to start before building: Google Business Profile API access (applying 6 Dec 2026), Twilio ISV profile, the Cloudflare Registrar agreement, Stripe Issuing for credits, Toloka, Freelancer.com and Prolific, Dutch fintech counsel and a tax advisor on credits.
+Slow approvals to start before building: the ad networks' (Meta App Review and Business Verification, TikTok, Google Ads API Basic access, Microsoft's Aggregator role, LinkedIn; `research/ads.md`), Google Business Profile API access (applying 6 Dec 2026), Twilio ISV profile, the Cloudflare Registrar agreement, Stripe Issuing for credits, Toloka, Freelancer.com and Prolific, Dutch fintech counsel and a tax advisor on credits.
 
 Rules for every tool: integrate officially, once per service; powers grow with proven behaviour and revenue (limits for new companies, a switch per company); spending goes through credits with budgets and approval cards; the AI says it's an AI on calls, in chats and in briefs to humans; no calls or marketing messages without consent.
 
@@ -158,7 +166,7 @@ Principles: one product (you can start alone; multiplayer is there from day one)
 
 - **Our own AI or chat.** The founder's agent does the work.
 - **Agents or hired humans creating accounts** on the founder's behalf.
-- **Running founders' social, WhatsApp or ad accounts ourselves.** The platforms forbid it.
+- **Running founders' own social, WhatsApp or ad accounts ourselves.** The platforms forbid it. (Ads run on our own ad accounts instead, one per founder company: `research/ads.md`.)
 - **Outbound calls.** Cold email only personal, at most 20 a day per company, with an opt-out line.
 - **Charging for MCP access itself.**
 - Google's Indexing API, llms.txt as a strategy, Reddit and Hacker News automation, our own freelancer marketplace, US SMS.
