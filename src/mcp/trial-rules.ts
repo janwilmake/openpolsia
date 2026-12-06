@@ -60,6 +60,11 @@ export function trialArgsProblem(name: string, args: unknown): string | null {
   if (!TRIAL_TOOLS.includes(name)) return name;
   const a = args && typeof args === "object" ? (args as Record<string, unknown>) : {};
   if (name === "deployApp" && a.goLive !== undefined && a.goLive !== false) return "Putting an app live (goLive)";
-  if (name === "updateCompany" && Object.keys(a).some((k) => !TRIAL_UPDATE_COMPANY_ARGS.includes(k))) return "Changing the slug";
+  if (name === "updateCompany") {
+    const other = Object.keys(a).filter((k) => !TRIAL_UPDATE_COMPANY_ARGS.includes(k));
+    if (other.some((k) => k === "identity" || k === "clearIdentity")) return "Saving the company's details";
+    if (other.includes("postalAddress")) return "Setting the postal address";
+    if (other.length) return "Changing the slug";
+  }
   return null;
 }

@@ -10,6 +10,7 @@ import { forgetSocialAccounts } from "../capabilities/social/social";
 import { removeCompanyDomains } from "../capabilities/domains/domains";
 import { removeMailDomain } from "../capabilities/email/mail-domain";
 import { removeCompanyStripe } from "../capabilities/payments/stripe-connect";
+import { clearIdentity } from "./company-identity";
 import { cleanupFiles, cleanupPrefix } from "../capabilities/files/files";
 import type { Company, Env } from "./types";
 import type { BrandId } from "./brand";
@@ -130,6 +131,8 @@ export async function deleteCompanyEverything(env: Env, waitUntil: (p: Promise<u
   // ... and its payment keys, test account and Stripe rows
   await removeCompanyStripe(env, companyId).catch((e) => console.log("stripe cleanup on company delete failed", String(e).slice(0, 120)));
 
+  // ... and its saved identity (company-identity.ts)
+  await clearIdentity(env.DB, companyId);
   await env.DB.prepare(`DELETE FROM "company" WHERE id = ? AND user_id = ?`).bind(companyId, userId).run();
 
   // Its files in R2 go too, only now that the company row is gone: queued

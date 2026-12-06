@@ -21,6 +21,7 @@ import { FRESH_DAYS, weeklyReviewState } from "../../platform/weekly-review";
 import { sitesDomainOf, type ToolContext } from "./context";
 import { knownTimeZone } from "../../capabilities/social/post-schedule";
 import { postalAddressOf } from "../../capabilities/email/newsletter";
+import { STATE_HINT, clearIdentity as clearCompanyIdentity, getIdentity, mergedIdentity, missingFields, saveIdentity, type CompanyIdentity } from "../../platform/company-identity";
 import { paywall, trialFirstDay, trialEndsIn, trialLink, subscribeLink, PLAN_PRICE, TRIAL_DAYS, TRIAL_UNLOCKS, TRIAL_END_STOPS, planState, type PlanState } from "../../platform/paywall";
 
 /** The site the founder's agent came through (firmkit.cc or openpolsia.com:
@@ -206,7 +207,8 @@ export function companyInfoTools(ctx: ToolContext) {
       description:
         "Update the company's name, slug (URL handle), description and/or postal address (every newsletter's footer shows it). " +
         `The slug must be unique across all companies (lowercase letters and digits, words joined by single hyphens like "acme-bakery", max ${MAX_CHOSEN_SLUG_LENGTH} chars; no underscores). It changes the website's address and the email address at once; the old ones stop working. ` +
-        "If the requested slug is already taken, the tool returns all existing slugs containing the requested slug so you can pick an alternative.",
+        "If the requested slug is already taken, the tool returns all existing slugs containing the requested slug so you can pick an alternative. " +
+        "identity: the company's details (the registrant of domains bought here; later ads and invoices): fields given replace the saved ones; the result must be complete (name, email, phone with country code, street, city, postalCode, state or province, two-letter country). Only from what the founder told you. clearIdentity deletes them.",
       inputSchema: z.object({
         name: z.string().optional().describe("New company name"),
         slug: z
@@ -219,12 +221,47 @@ export function companyInfoTools(ctx: ToolContext) {
           .string()
           .optional()
           .describe("New company description"),
-        postalAddress: z.string().optional().describe("The company's postal address (street and number, postcode, city, country), from the founder")
+        postalAddress: z.string().optional().describe("The company's postal address (street and number, postcode, city, country), from the founder"),
+        identity: z
+          .object({
+            name: z.string().optional().describe("Full name of the person (or the legal name)"),
+            organization: z.string().optional(),
+            email: z.string().optional(),
+            phone: z.string().optional().describe("With the country code, e.g. +31 6 12345678"),
+            street: z.string().optional(),
+            city: z.string().optional(),
+            postalCode: z.string().optional(),
+            state: z.string().optional().describe("State or province (or region; else the city)"),
+            country: z.string().optional().describe("Two-letter code, e.g. NL")
+          })
+          .optional()
+          .describe("The company's details, from the founder: the registrant of new domains"),
+        clearIdentity: z.boolean().optional().describe("Delete the saved company details")
       }),
-      execute: async ({ name, slug, description, postalAddress }) => {
-        if (!name && !slug && !description && !postalAddress) {
-          return { error: "At least one of name, slug, description or postalAddress is required" };
+      execute: async ({ name, slug, description, postalAddress, identity, clearIdentity: clear }) => {
+        if (!name && !slug && !description && !postalAddress && !identity && !clear) {
+          return { error: "At least one of name, slug, description, postalAddress, identity or clearIdentity is required" };
         }
+        // The company identity (company-identity.ts): the founder's session only (this tool), never an app
+        // Checked now, saved only once the other changes went through (a taken slug saves nothing)
+        let nextIdentity: CompanyIdentity | null = null;
+        if (identity && !clear) {
+          const r = await mergedIdentity(ctx.db, ctx.companyId, identity);
+          if ("error" in r) return { error: `identity: ${r.error}`, ...(r.error.includes("state or province") ? { hint: STATE_HINT } : {}) };
+          nextIdentity = r.identity;
+        }
+        const applyIdentity = async (): Promise<Record<string, unknown>> => {
+          if (clear) {
+            await clearCompanyIdentity(ctx.db, ctx.companyId);
+            return { identity: null, identityCleared: true };
+          }
+          if (nextIdentity) {
+            await saveIdentity(ctx.db, ctx.companyId, nextIdentity, "agent");
+            return { identity: nextIdentity };
+          }
+          return {};
+        };
+        if (!name && !slug && !description && !postalAddress) return { updated: true, companyId: ctx.companyId, ...(await applyIdentity()) };
         let postal: string | undefined;
         if (postalAddress) {
           const p = postalAddressOf(postalAddress);
@@ -303,6 +340,7 @@ export function companyInfoTools(ctx: ToolContext) {
         if (slug) ctx.companySlug = slug;
         if (name) ctx.companyName = name;
         ctx.onDataChange?.("company");
+        const identityOut = await applyIdentity();
 
         return {
           updated: true,
@@ -311,6 +349,7 @@ export function companyInfoTools(ctx: ToolContext) {
           slug: slug || ctx.companySlug,
           description: description || undefined,
           ...(postal ? { postalAddress: postal } : {}),
+          ...identityOut
         };
       }
     }),
@@ -395,9 +434,12 @@ export function whoamiTool(ctx: ToolContext) {
       const stage: StageFacts = { liveWebsite, signUps: signups ? signups.total : forms, livePayments: !!live?.charges_enabled };
       const trial = await trialView(ctx, tier, planNow, { ownDomain: Object.keys(own || {}).length > 0, signup: !!signups && signups.total > 0 });
       const docs = [...ctx.sql.exec("SELECT id, title FROM document ORDER BY title ASC LIMIT 501")] as { id: string; title: string }[];
+      const identityNow = await getIdentity(ctx.db, ctx.companyId).catch(() => null);
       return {
         company: { id: ctx.companyId, name: ctx.companyName, slug: ctx.companySlug },
         founder: { email: ctx.userEmail || null },
+        // The company's saved details (company-identity.ts; updateCompany identity sets them)
+        ...(identityNow ? { companyIdentity: { ...identityNow, missing: missingFields(identityNow) } } : {}),
         // The founder's time zone, once they gave one (post cards: post-schedule.ts)
         ...(timeZone ? { timeZone } : {}),
         stage,

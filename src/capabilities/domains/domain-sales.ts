@@ -60,6 +60,7 @@ import { CNAME_TARGET } from "./domain-guide";
 import { connectDomain, getTargetDomain, normalizeHostname, refreshDomain, type CustomDomainRow } from "./domains";
 import { addBareDomain, MAIN_APP, type DomainRow } from "./domain-setup";
 import { applyMailRecords } from "./domain-cloudflare";
+import { STATE_HINT, cleanIdentity, completeIdentity, normalizePhone, saveIdentity, type CompanyIdentity } from "../../platform/company-identity";
 import {
   addDns,
   checkDomains,
@@ -263,6 +264,10 @@ export interface RegRow {
   renewal_failed_for: string | null;
   checked_at: string | null;
   missing_since: string | null;
+  oneclick_at?: string | null;
+  card_label?: string | null;
+  checkout_url?: string | null;
+  card_gone_at?: string | null;
   transfer_requested_at: string | null;
   transfer_state: string | null;
   created_at: string;
@@ -329,7 +334,7 @@ export async function liveReg(db: D1Database, domain: string): Promise<RegRow | 
 /** A company's domains bought here (not the checkouts never paid). */
 export async function companyRegs(db: D1Database, companyId: string): Promise<RegRow[]> {
   const { results } = await db
-    .prepare(`SELECT * FROM domain_registration WHERE company_id = ? AND state NOT IN ('checkout', 'expired') ORDER BY created_at DESC LIMIT 50`)
+    .prepare(`SELECT * FROM domain_registration WHERE company_id = ? AND state NOT IN ('checkout', 'expired') ORDER BY created_at DESC, rowid DESC LIMIT 50`)
     .bind(companyId)
     .all<RegRow>();
   return results || [];
@@ -338,7 +343,7 @@ export async function companyRegs(db: D1Database, companyId: string): Promise<Re
 /** The company's own live row of a domain, or its last one. */
 export async function companyReg(db: D1Database, companyId: string, domain: string): Promise<RegRow | null> {
   return db
-    .prepare(`SELECT * FROM domain_registration WHERE company_id = ? AND domain = ? AND state NOT IN ('checkout', 'expired') ORDER BY created_at DESC LIMIT 1`)
+    .prepare(`SELECT * FROM domain_registration WHERE company_id = ? AND domain = ? AND state NOT IN ('checkout', 'expired') ORDER BY created_at DESC, rowid DESC LIMIT 1`)
     .bind(companyId, domain)
     .first<RegRow>();
 }
@@ -443,39 +448,39 @@ export async function checkNameForAi(env: Env, o: { companyId: string; name: unk
   };
   if (!el.ok) return { ...out, canBuy: false, why: el.error };
   if (o.chatgpt) return { ...out, canBuy: false, why: "Buying a domain isn't offered in ChatGPT." };
+  const saved = await completeIdentity(env.DB, o.companyId);
   return {
     ...out,
     buyUrl: `${page}?buy=${encodeURIComponent(q.domain)}&years=${years}`,
+    // The registrant: the company's saved details (updateCompany identity), or the form on the page once
+    registrant: saved ? "saved: the page shows them with one Buy button" : "not saved: the founder fills them in once on the page (or tell them to you: updateCompany identity)",
     note:
-      "Give the founder buyUrl: on that page (signed in) they enter the registrant's name and address (the domain is theirs), accept Cloudflare's registration agreement and pay on Stripe's page. Nothing is bought until they pay. " +
+      `Give the founder buyUrl: on that page (signed in) they ${saved ? "check the saved registrant details" : "enter the registrant's name and address (the domain is theirs)"}, accept Cloudflare's registration agreement and pay. Nothing is bought until they pay. ` +
       `Price: Cloudflare's + $${DOMAIN_SALES.marginCents / 100} a year; not refundable once registered. Renews yearly: their card is charged ${DOMAIN_SALES.renewDays} days before expiry. After payment it is registered and put on the website by itself.`
   };
 }
 
 // ---------- The purchase ----------
 
-const PHONE = /^\+[1-9]\d{6,14}$/;
-const EMAIL = /^[^\s@<>"]{1,64}@[a-z0-9-]+(\.[a-z0-9-]+)+$/i;
-
-/** The registrant contact from the form, or what's wrong. */
+/** The registrant contact from the form (or the API's names), or what's
+ *  wrong: the company identity's checks (company-identity.ts). */
 export function cleanContact(f: Record<string, unknown>): { contact: RegistrantContact } | { error: string } {
-  const s = (k: string, max: number) => String(f[k] ?? "").replace(/[\u0000-\u001f\u007f]/g, " ").trim().replace(/\s+/g, " ").slice(0, max);
-  const name = s("name", 100);
-  const email = s("email", 254).toLowerCase();
-  const phone = s("phone", 30).replace(/[\s().-]/g, "").replace(/^00/, "+");
-  const street = s("street", 200);
-  const city = s("city", 100);
-  const postalCode = s("postal_code", 20);
-  const countryCode = s("country", 3).toUpperCase();
-  if (name.length < 2) return { error: "Enter the registrant's full name." };
-  if (!EMAIL.test(email)) return { error: "Enter a working email address: the registrar sends a verification email there." };
-  if (!PHONE.test(phone)) return { error: "Enter the phone number with the country code, e.g. +31 6 12345678." };
-  if (street.length < 2 || city.length < 1 || postalCode.length < 2) return { error: "Enter the full address: street, city and postal code." };
-  if (!/^[A-Z]{2}$/.test(countryCode)) return { error: "Enter the country as its two-letter code, e.g. NL or US." };
-  const organization = s("organization", 100);
-  const state = s("state", 100);
-  return { contact: { name, email, phone, street, city, postalCode, countryCode, ...(organization ? { organization } : {}), ...(state ? { state } : {}) } };
+  const c = cleanIdentity(f);
+  if ("error" in c) return c;
+  return { contact: contactOf(c.identity) };
 }
+
+/** The registrant contact of a company identity. */
+export function contactOf(i: CompanyIdentity): RegistrantContact {
+  return { name: i.name, email: i.email, phone: i.phone, street: i.street, city: i.city, postalCode: i.postalCode, countryCode: i.country, state: i.state, ...(i.organization ? { organization: i.organization } : {}) };
+}
+
+/** A registrant contact as a company identity (saving it for next time). */
+export function identityOf(c: RegistrantContact): CompanyIdentity {
+  return { name: c.name, email: c.email, phone: c.phone, street: c.street, city: c.city, postalCode: c.postalCode, country: c.countryCode, state: c.state || "", ...(c.organization ? { organization: c.organization } : {}) };
+}
+
+export { STATE_HINT, normalizePhone };
 
 export interface CheckoutInput {
   customer: string;
@@ -486,6 +491,8 @@ export interface CheckoutInput {
   successUrl: string;
   cancelUrl: string;
   brand: Brand;
+  /** A line above the pay button (e.g. the saved card was declined) */
+  note?: string;
 }
 
 /** The Checkout Session of a purchase or a renewal by hand: card only, the
@@ -511,7 +518,7 @@ export function checkoutParams(env: Pick<Env, "STRIPE_TAX">, o: CheckoutInput) {
     payment_intent_data: { metadata: o.metadata, description: o.description, setup_future_usage: "off_session" as const },
     metadata: o.metadata,
     invoice_creation: { enabled: true, invoice_data: { description: o.description, metadata: o.metadata } },
-    custom_text: { submit: { message: "Registered at Cloudflare in your name right after payment. Not refundable once registered; refunded at once if registration fails." } },
+    custom_text: { submit: { message: `${o.note ? o.note + " " : ""}Registered at Cloudflare in your name right after payment. Not refundable once registered; refunded at once if registration fails.`.slice(0, 1200) } },
     expires_at: Math.floor(Date.now() / 1000) + DOMAIN_SALES.checkoutMinutes * 60 + 60,
     success_url: o.successUrl,
     cancel_url: o.cancelUrl
@@ -537,12 +544,28 @@ export const domainStripe = {
     return (await getStripe(env).paymentIntents.retrieve(id)) as unknown as StripePayment;
   },
   /** The saved card, off-session (a renewal). */
-  async charge(env: Env, o: { customer: string; paymentMethod: string; cents: number; description: string; metadata: Record<string, string>; key: string }): Promise<StripePayment> {
+  /** A saved card charged: off-session (a renewal, the founder away), or
+   *  with the founder on our page (onSession: a one-click purchase; a card
+   *  that needs 3D Secure answers requires_action, and Checkout takes over). */
+  async charge(env: Env, o: { customer: string; paymentMethod: string; cents: number; description: string; metadata: Record<string, string>; key: string; onSession?: boolean }): Promise<StripePayment> {
     const pi = await getStripe(env).paymentIntents.create(
-      { amount: o.cents, currency: "usd", customer: o.customer, payment_method: o.paymentMethod, off_session: true, confirm: true, description: o.description, metadata: o.metadata },
+      {
+        amount: o.cents,
+        currency: "usd",
+        customer: o.customer,
+        payment_method: o.paymentMethod,
+        confirm: true,
+        description: o.description,
+        metadata: o.metadata,
+        ...(o.onSession ? { payment_method_types: ["card"] } : { off_session: true })
+      },
       { idempotencyKey: o.key }
     );
     return pi as unknown as StripePayment;
+  },
+  /** A PaymentIntent that won't be completed here (3D Secure needed: Checkout instead). */
+  async cancel(env: Env, id: string): Promise<void> {
+    await getStripe(env).paymentIntents.cancel(id);
   },
   async refund(env: Env, o: { paymentIntent: string; key: string }): Promise<{ id: string; status: string | null; amount?: number }> {
     const r = await getStripe(env).refunds.create({ payment_intent: o.paymentIntent, metadata: { op_kind: "domain_refund" } }, { idempotencyKey: o.key });
@@ -566,6 +589,11 @@ export const domainStripe = {
     // Keyed by the payment: a settle taken over after a crash gets the same transaction back
     const t = await getStripe(env).tax.transactions.createFromCalculation({ calculation: o.calculation, reference: o.paymentIntent }, { idempotencyKey: `domain-tax-${o.paymentIntent}` });
     return t.id;
+  },
+  /** "Visa •••• 4242" of a saved card. */
+  async cardLabel(env: Env, paymentMethod: string): Promise<string | null> {
+    const pm = await getStripe(env).paymentMethods.retrieve(paymentMethod);
+    return pm.card ? `${pm.card.brand.charAt(0).toUpperCase()}${pm.card.brand.slice(1)} •••• ${pm.card.last4}` : null;
   },
   /** A full reversal of a tax transaction (its payment refunded). */
   async taxReverse(env: Env, o: { transaction: string; reference: string }): Promise<string> {
@@ -606,10 +634,21 @@ async function paidToday(db: D1Database, companyId: string, exceptId = ""): Prom
   return { company: Number(r?.company || 0), all: Number(r?.all_n || 0) };
 }
 
+/** A purchase id the page renders into its form: the row's id and the
+ *  one-click payment's idempotency key, so a second click of the same form
+ *  is the same purchase and the same payment. */
+export const newPurchaseId = () => `dr_${crypto.randomUUID()}`;
+const PURCHASE_ID = /^dr_[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+
+/** A one-click payment started this recently blocks a new purchase of the name */
+export const ONE_CLICK_BUSY_MS = 30 * 60_000;
+
 /**
  * The purchase page's form (the founder signed in, the company theirs):
- * checks, caps, the price again, a row, then Stripe's Checkout page (its
- * URL). Sandbox: no payment, registered at once.
+ * checks, caps, the price again (it must still be the price the page
+ * showed), a row, then Stripe's Checkout page (its URL), or one click with
+ * a saved card. The form's purchase id makes a repeated submit the same
+ * purchase. Sandbox: no payment, registered at once.
  */
 export async function startPurchase(
   env: Env,
@@ -623,19 +662,50 @@ export async function startPurchase(
   const years = Number(o.form.years);
   if (!Number.isInteger(years) || years < 1 || years > DOMAIN_SALES.maxYears) return { ok: false, error: `Years: 1 to ${DOMAIN_SALES.maxYears}.` };
   if (o.form.agree !== "1") return { ok: false, error: "Tick the box to accept the registration agreement." };
-  const contact = cleanContact(o.form);
+  const page = `${o.origin}/dashboard/${encodeURIComponent(o.companyId)}/domains`;
+  const doneUrl = (id: string, done = "paid") => `${page}?done=${done}&purchase=${encodeURIComponent(id)}`;
+  const oneClick = o.form.pay === "saved" && !taxOn(env) && !sandboxOn(env);
+
+  // The same form sent again (a double click, a reload): the same purchase
+  const formId = typeof o.form.purchase === "string" && PURCHASE_ID.test(o.form.purchase) ? o.form.purchase : null;
+  if (formId) {
+    const same = await getReg(env.DB, formId);
+    if (same) {
+      if (same.company_id !== o.companyId || same.domain !== c.domain) return { ok: false, error: "This purchase form is out of date: open the page again." };
+      // A one-click payment of it: asked again with the same key, Stripe answers with the same payment
+      if (same.state === "checkout" && same.oneclick_at && oneClick) {
+        const card = await savedCard(env, o.userId);
+        if (card) {
+          const r = await payWithSavedCard(env, { regId: same.id, card, cents: same.price_cents, metadata: purchaseMetadata(same.id, c.domain, o), domain: c.domain, years: same.years });
+          if (r !== "fallback") return { ok: true, url: doneUrl(same.id, r === "paid" ? "paid" : "pending") };
+        }
+      }
+      return sameAgain(env, same, doneUrl);
+    }
+  }
+
+  // The registrant: the company identity saved before (one click), or the form
+  let contact: { contact: RegistrantContact } | { error: string };
+  if (o.form.use_saved === "1") {
+    const saved = await completeIdentity(env.DB, o.companyId);
+    contact = saved ? { contact: contactOf(saved) } : { error: "The saved company details are incomplete: fill in the form." };
+  } else contact = cleanContact(o.form);
   if ("error" in contact) return { ok: false, error: contact.error };
   const app = String(o.form.app || MAIN_APP).slice(0, 63);
   if (!/^[a-z0-9][a-z0-9-]*$/.test(app)) return { ok: false, error: "Unknown app." };
   const sandbox = sandboxOn(env);
 
   // A checkout of this company for this name left open: replaced (and its
-  // Stripe page closed, so it can't be paid as well)
+  // Stripe page closed, so it can't be paid as well). Not one whose one-click
+  // payment is under way: that one may be paying right now
   const live = await liveReg(env.DB, c.domain);
   if (live && !(live.state === "checkout" && live.company_id === o.companyId)) {
     return { ok: false, error: live.company_id === o.companyId ? "This company has this domain already." : `${c.domain} is taken.` };
   }
-  if (live) await expireCheckout(env, live);
+  if (live?.oneclick_at && Date.now() - Date.parse(live.oneclick_at) < ONE_CLICK_BUSY_MS) {
+    return { ok: false, error: `A payment for ${c.domain} is under way: this page shows it in a minute.` };
+  }
+  if (live && live.id !== formId) await expireCheckout(env, live);
 
   if (!sandbox) {
     const n = await paidToday(env.DB, o.companyId);
@@ -648,8 +718,16 @@ export async function startPurchase(
   const q = await quote(env, c.domain, years, sandbox);
   if (!q.ok) return { ok: false, error: q.error };
   if (!q.available) return { ok: false, error: `${c.domain} can't be bought: ${q.reason}.` };
+  // The price the page showed (the button said it): changed since, nothing is bought
+  const shown = Number(o.form.price);
+  if (o.form.price !== undefined && shown !== q.priceCents) return { ok: false, error: `The price of ${c.domain} changed: now ${usd(q.priceCents)} for ${years} year${years > 1 ? "s" : ""}. Check it and buy again.` };
 
-  const id = `dr_${crypto.randomUUID()}`;
+  // "Save for next time" (on by default): the company identity, once the purchase is going ahead
+  if (o.form.use_saved !== "1" && o.form.save === "1") {
+    await saveIdentity(env.DB, o.companyId, identityOf(contact.contact), "purchase").catch((e) => console.log("company identity not saved", String(e).slice(0, 120)));
+  }
+
+  const id = formId || newPurchaseId();
   const now = nowIso();
   try {
     await env.DB.prepare(
@@ -659,17 +737,42 @@ export async function startPurchase(
       .bind(id, c.domain, o.companyId, o.userId, app, years, sandbox ? 1 : 0, q.costCents, q.renewalCostCents, q.priceCents, JSON.stringify(contact.contact), now, AGREEMENT_VERSION, (o.ip || "").slice(0, 64) || null, now, now)
       .run();
   } catch (e) {
-    if (/UNIQUE|constraint/i.test(String(e))) return { ok: false, error: `Someone is buying ${c.domain} right now. Try again in ${DOMAIN_SALES.checkoutMinutes} minutes.` };
+    if (/UNIQUE|constraint/i.test(String(e))) {
+      // The same form sent twice at once: the other request made the row and goes on with it
+      if (formId) {
+        const other = await getReg(env.DB, formId);
+        if (other?.company_id === o.companyId) {
+          // Paying with the saved card: its page shows how it went. Checkout: wait a moment for its page, then go there too
+          if (oneClick) return { ok: true, url: doneUrl(formId, "pending") };
+          return sameAgain(env, other, doneUrl, { waitForCheckout: true });
+        }
+      }
+      return { ok: false, error: `Someone is buying ${c.domain} right now. Try again in ${DOMAIN_SALES.checkoutMinutes} minutes.` };
+    }
     throw e;
   }
-  const page = `${o.origin}/dashboard/${encodeURIComponent(o.companyId)}/domains`;
   if (sandbox) {
     // The sandbox: the click is the payment (nothing is billed anywhere)
     const row = await env.DB.prepare(`UPDATE domain_registration SET state = 'paid', paid_at = ?1, updated_at = ?1 WHERE id = ?2 AND state = 'checkout' RETURNING *`).bind(nowIso(), id).first<RegRow>();
     if (row) await registerPaid(env, row);
-    return { ok: true, url: `${page}?done=bought` };
+    return { ok: true, url: doneUrl(id, "bought") };
   }
-  const metadata = { op_kind: PURCHASE_KIND, registration_id: id, domain: c.domain, company_id: o.companyId, user_id: o.userId };
+  const metadata = purchaseMetadata(id, c.domain, o);
+  // One click with a card saved from an earlier purchase (the founder's
+  // click on our page, never a tool call; not while Stripe Tax is on: the
+  // total would differ from the button). Declined or 3D Secure: Stripe's
+  // Checkout page instead. Any other Stripe trouble: the payment's status
+  // is unknown, the webhook settles it (no second payment is started)
+  let declined = false;
+  if (oneClick) {
+    const card = await savedCard(env, o.userId);
+    if (card) {
+      const r = await payWithSavedCard(env, { regId: id, card, cents: q.priceCents, metadata, domain: c.domain, years });
+      if (r === "paid") return { ok: true, url: doneUrl(id) };
+      if (r === "unknown") return { ok: true, url: doneUrl(id, "pending") };
+      declined = true;
+    }
+  }
   try {
     const customer = await domainStripe.customer(env, o.userId, o.userEmail);
     const s = await domainStripe.checkout(env, {
@@ -678,17 +781,122 @@ export async function startPurchase(
       name: `Domain ${c.domain}, ${years} year${years > 1 ? "s" : ""}`,
       description: `Registration of ${c.domain} for ${years} year${years > 1 ? "s" : ""} (registrar: Cloudflare, Inc.)`,
       metadata,
-      successUrl: `${page}?done=paid`,
+      successUrl: doneUrl(id),
       cancelUrl: `${page}?buy=${encodeURIComponent(c.domain)}&years=${years}`,
-      brand: o.brand
+      brand: o.brand,
+      ...(declined ? { note: "Your saved card couldn't be charged (declined, or it needs your confirmation): pay here." } : {})
     });
-    await env.DB.prepare(`UPDATE domain_registration SET checkout_session_id = ?, stripe_customer_id = ?, updated_at = ? WHERE id = ?`).bind(s.id, customer, nowIso(), id).run();
+    await env.DB.prepare(`UPDATE domain_registration SET checkout_session_id = ?, checkout_url = ?, stripe_customer_id = ?, updated_at = ? WHERE id = ?`).bind(s.id, s.url, customer, nowIso(), id).run();
     return { ok: true, url: s.url };
   } catch (e) {
     console.error("domain checkout failed", String((e as Error)?.message || e).slice(0, 200));
-    await env.DB.prepare(`UPDATE domain_registration SET state = 'expired', error = 'checkout failed', updated_at = ? WHERE id = ? AND state = 'checkout'`).bind(nowIso(), id).run();
+    await env.DB.prepare(`UPDATE domain_registration SET state = 'expired', error = 'checkout failed', updated_at = ? WHERE id = ? AND state = 'checkout' AND oneclick_at IS NULL`).bind(nowIso(), id).run();
     return { ok: false, error: "Stripe's payment page couldn't be made. Try again in a minute." };
   }
+}
+
+/** The same purchase form sent again: paid or settled, its page; a
+ *  Checkout page still open, back to it (Stripe's page for this purchase:
+ *  one Checkout per purchase); a one-click payment, its page ("being
+ *  confirmed"); else (timed out) a fresh page is needed. */
+async function sameAgain(env: Env, row: RegRow, doneUrl: (id: string, done?: string) => string, o: { waitForCheckout?: boolean } = {}): Promise<PurchaseResult> {
+  if (row.state !== "checkout" && row.state !== "expired") return { ok: true, url: doneUrl(row.id) };
+  if (row.oneclick_at) return { ok: true, url: doneUrl(row.id, "pending") };
+  let cur: RegRow | null = row;
+  // The other click may still be making its Checkout page: a moment
+  for (let i = 0; o.waitForCheckout && cur && !cur.checkout_url && cur.state === "checkout" && i < 10; i++) {
+    await new Promise((r) => setTimeout(r, 300));
+    cur = await getReg(env.DB, row.id);
+  }
+  const open = cur && cur.state === "checkout" && cur.checkout_url && Date.now() - Date.parse(cur.created_at) < DOMAIN_SALES.checkoutMinutes * 60_000;
+  if (open) return { ok: true, url: cur!.checkout_url! };
+  return { ok: false, error: "This purchase page timed out: nothing was paid. Open the page again to buy." };
+}
+
+function purchaseMetadata(id: string, domain: string, o: { companyId: string; userId: string }) {
+  return { op_kind: PURCHASE_KIND, registration_id: id, domain, company_id: o.companyId, user_id: o.userId };
+}
+
+export interface SavedCard {
+  customer: string;
+  paymentMethod: string;
+  /** "Visa •••• 4242", or "your saved card" */
+  label: string;
+}
+
+/** A card the founder saved with us before, for one click: the latest
+ *  domain purchase's that wasn't refunded (its label read from Stripe once,
+ *  then kept on the row), else the usage wallet's (auto-recharge). Null
+ *  when none. The plan's card isn't offered (it was saved for the plan). */
+export async function savedCard(env: Env, userId: string): Promise<SavedCard | null> {
+  const d = await env.DB.prepare(
+    `SELECT id, payment_method_id AS pm, stripe_customer_id AS customer, card_label AS label FROM domain_registration
+     WHERE user_id = ? AND sandbox = 0 AND payment_method_id IS NOT NULL AND stripe_customer_id IS NOT NULL AND refund_id IS NULL AND card_gone_at IS NULL AND state IN ('registered', 'transferred_out', 'lapsed')
+     ORDER BY paid_at DESC LIMIT 1`
+  )
+    .bind(userId)
+    .first<{ id: string; pm: string; customer: string; label: string | null }>()
+    .catch(() => null);
+  if (d) {
+    let label = d.label;
+    if (!label) {
+      label = await domainStripe.cardLabel(env, d.pm).catch(() => null);
+      if (label) await env.DB.prepare(`UPDATE domain_registration SET card_label = ? WHERE id = ?`).bind(label.slice(0, 40), d.id).run();
+    }
+    return { customer: d.customer, paymentMethod: d.pm, label: label || "your saved card" };
+  }
+  const w = await env.DB.prepare(
+    `SELECT w.payment_method_id AS pm, w.card_label AS label, b.stripe_customer_id AS customer FROM wallet w JOIN user_billing b ON b.user_id = w.user_id WHERE w.user_id = ? AND w.payment_method_id IS NOT NULL AND b.stripe_customer_id IS NOT NULL`
+  )
+    .bind(userId)
+    .first<{ pm: string; label: string | null; customer: string }>()
+    .catch(() => null);
+  return w ? { customer: w.customer, paymentMethod: w.pm, label: w.label || "your saved card" } : null;
+}
+
+/** Pay a purchase with the saved card, the founder on our page (one
+ *  PaymentIntent per purchase: its id is the idempotency key). "paid":
+ *  settled at once, as the webhook would; "fallback": the card was declined
+ *  or needs 3D Secure, nothing charged (Checkout instead); "unknown": Stripe
+ *  didn't say (a timeout, an error of its own): the webhook settles it. */
+async function payWithSavedCard(env: Env, o: { regId: string; card: SavedCard; cents: number; metadata: Record<string, string>; domain: string; years: number }): Promise<"paid" | "fallback" | "unknown"> {
+  await env.DB.prepare(`UPDATE domain_registration SET stripe_customer_id = ?, oneclick_at = COALESCE(oneclick_at, ?) WHERE id = ?`).bind(o.card.customer, nowIso(), o.regId).run();
+  let pi: StripePayment;
+  try {
+    pi = await domainStripe.charge(env, {
+      customer: o.card.customer,
+      paymentMethod: o.card.paymentMethod,
+      cents: o.cents,
+      description: `Registration of ${o.domain} for ${o.years} year${o.years > 1 ? "s" : ""} (registrar: Cloudflare, Inc.)`,
+      metadata: o.metadata,
+      key: `domain-buy-${o.regId}`,
+      onSession: true
+    });
+  } catch (e) {
+    const err = e as { type?: string; code?: string; param?: string; message?: string };
+    // Only a definite refusal is certain (nothing was charged): the card's own
+    // (declined, needs authentication), or a card Stripe can't use (deleted,
+    // detached, of another customer: the same test as the wallet's and the renewals')
+    const gone = err?.type === "StripeInvalidRequestError" && (err.param === "payment_method" || ["resource_missing", "payment_method_unactivated", "payment_method_not_available"].includes(String(err.code)));
+    if (err?.type === "StripeCardError" || gone) {
+      console.log("domain one-click refused, to Checkout", String(err.code || "").slice(0, 60));
+      await env.DB.prepare(`UPDATE domain_registration SET oneclick_at = NULL WHERE id = ?`).bind(o.regId).run();
+      // A card that's gone isn't offered again
+      if (gone) await env.DB.prepare(`UPDATE domain_registration SET card_gone_at = ? WHERE payment_method_id = ? AND card_gone_at IS NULL`).bind(nowIso(), o.card.paymentMethod).run();
+      return "fallback";
+    }
+    console.error("domain one-click payment status unknown", String(err?.message || e).slice(0, 200));
+    return "unknown";
+  }
+  if (pi.status === "succeeded") {
+    await settlePurchase(env, o.regId, pi.id).catch((e) => console.error("domain purchase paid, settle left to the webhook", String((e as Error)?.message || e).slice(0, 200)));
+    return "paid";
+  }
+  if (pi.status === "processing") return "unknown";
+  // requires_action (3D Secure) or requires_payment_method: nothing charged; this one is cancelled, Checkout takes over
+  await domainStripe.cancel(env, pi.id).catch(() => null);
+  await env.DB.prepare(`UPDATE domain_registration SET oneclick_at = NULL WHERE id = ?`).bind(o.regId).run();
+  return "fallback";
 }
 
 /** A checkout nobody finished: closed at Stripe (best effort), marked expired. */
@@ -839,13 +1047,40 @@ export async function settlePurchase(env: Env, regId: string, paymentIntent: str
     )
       .bind(pi.id, now, row.id)
       .first<RegRow>();
-    if (!over) return;
+    if (!over) {
+      // Paid already with ANOTHER payment (a one-click charge and then its
+      // Checkout fallback both went through): this second one goes back,
+      // once (keyed by it), and the owner hears of it
+      const cur = await getReg(env.DB, row.id);
+      if (cur?.payment_intent_id && cur.payment_intent_id !== pi.id) {
+        const seen = await env.DB.prepare(`SELECT 1 AS x FROM domain_payment WHERE payment_intent_id = ? AND kind = 'refund' LIMIT 1`).bind(pi.id).first();
+        if (seen) return;
+        const r = await refundOnce(env, pi.id, `domain-refund-second-${pi.id}`);
+        if (r.ok) await addPayment(env.DB, { reg: cur, kind: "refund", state: "succeeded", cents: r.cents ?? pi.amount_received, pi: pi.id, note: "a second payment for the same purchase" });
+        await alertOwner(
+          env,
+          `domain_second_payment:${pi.id}`,
+          `Domain ${cur.domain}: a second payment for one purchase ${r.ok ? "was refunded" : "WASN'T refunded: refund it by hand"}`,
+          `<p>${escapeHtml(pi.id)} (${pi.amount_received} usd cents) paid the purchase ${escapeHtml(cur.id)} again; it counts with ${escapeHtml(cur.payment_intent_id)}.</p>`,
+          60_000
+        );
+      }
+      return;
+    }
     const n = await paidToday(env.DB, over.company_id, over.id);
     const why = n.company >= DOMAIN_SALES.buysPerCompany ? `the limit of ${DOMAIN_SALES.buysPerCompany} domains a day per company was reached` : "domain purchases are paused for today";
     await env.DB.prepare(`UPDATE domain_registration SET error = ? WHERE id = ?`).bind(why, over.id).run();
     return refundPurchase(env, { ...over, error: why }, why, { force: true });
   }
-  await addPayment(env.DB, { reg: claimed, kind: "purchase", state: "succeeded", cents: pi.amount_received, cost: claimed.cost_cents, pi: pi.id });
+  // A one-click purchase with Stripe Tax (Checkout's own tax Stripe records): its calculation becomes a tax transaction
+  let taxTransaction: string | null = null;
+  if (pi.metadata?.tax_calculation) {
+    taxTransaction = await domainStripe.taxRecord(env, { calculation: pi.metadata.tax_calculation, paymentIntent: pi.id }).catch(async (e) => {
+      await alertOwner(env, `domain_tax_record:${pi.id}`, `Domain ${claimed!.domain}: purchase tax not recorded`, `<p>${escapeHtml(pi.id)}: record Stripe Tax calculation ${escapeHtml(pi.metadata.tax_calculation)} by hand (${escapeHtml(String((e as Error)?.message || e).slice(0, 200))}).</p>`, 60_000);
+      return null;
+    });
+  }
+  await addPayment(env.DB, { reg: claimed, kind: "purchase", state: "succeeded", cents: pi.amount_received, cost: claimed.cost_cents, pi: pi.id, taxCents: pi.metadata?.tax_cents ? Number(pi.metadata.tax_cents) : null, taxTransaction });
   // The plan again, at payment (it may have ended while the page was open)
   const el = await eligibility(env, claimed.company_id);
   if (!el.ok) return refundPurchase(env, claimed, `the company can't buy domains now: ${el.error}`);
@@ -1099,6 +1334,15 @@ export async function refundPurchase(env: Env, row: RegRow, why: string, opts: {
         .run();
       await addPayment(env.DB, { reg: failed, kind: "refund", state: "succeeded", cents: refundedCents, pi: failed.payment_intent_id, note: why });
       refunded = true;
+      // A one-click purchase's recorded tax: reversed with it
+      const t = await env.DB.prepare(`SELECT tax_transaction_id FROM domain_payment WHERE payment_intent_id = ? AND kind = 'purchase' AND tax_transaction_id IS NOT NULL LIMIT 1`)
+        .bind(failed.payment_intent_id)
+        .first<{ tax_transaction_id: string }>();
+      if (t) {
+        await domainStripe.taxReverse(env, { transaction: t.tax_transaction_id, reference: `refund-${failed.payment_intent_id}` }).catch(async (e) => {
+          await alertOwner(env, `domain_tax_reverse:${failed.payment_intent_id}`, `Domain ${failed.domain}: purchase tax not reversed`, `<p>Reverse Stripe Tax transaction ${escapeHtml(t.tax_transaction_id)} by hand (${escapeHtml(String((e as Error)?.message || e).slice(0, 200))}).</p>`, 60_000);
+        });
+      }
     }
   }
   const outcome = refunded

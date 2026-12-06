@@ -5,8 +5,9 @@
 // Stripe's Checkout page after the purchase form.
 import { escapeHtml } from "../../../platform/types";
 import { DEFAULT_BRAND, type Brand } from "../../../platform/brand";
-import { DOMAIN_SALES, DRA_URL, REGISTRANT_RIGHTS_URL, priceFor, usd, type Quote, type regView } from "../domain-sales";
+import { DOMAIN_SALES, DRA_URL, REGISTRANT_RIGHTS_URL, STATE_HINT, priceFor, usd, type Quote, type regView } from "../domain-sales";
 import type { DnsRecord } from "../registrar";
+import type { CompanyIdentity } from "../../../platform/company-identity";
 
 export const SALES_PAGE_HEADERS = {
   "Content-Type": "text/html;charset=utf-8",
@@ -26,8 +27,16 @@ export interface BuyView {
   sandbox: boolean;
   /** Stripe Tax on (STRIPE_TAX=1): prices are excl. VAT */
   tax?: boolean;
-  /** The form as typed (an error shows it again) */
+  /** The form as typed (an error shows it again), or prefilled from the saved details */
   form: Record<string, string>;
+  /** The company's saved details, complete: the summary and one button */
+  saved?: CompanyIdentity | null;
+  /** The founder chose to change the details or the term: the full form */
+  edit?: boolean;
+  /** A card saved before ("Visa •••• 4242"): one-click payment */
+  card?: string | null;
+  /** The purchase id of this form (a repeated submit is the same purchase) */
+  purchaseId?: string;
 }
 
 export interface RegItem {
@@ -38,10 +47,12 @@ export interface RegItem {
 export interface SalesPageInput {
   company: { id: string; name: string };
   brand?: Brand;
-  notice?: { ok: boolean; text: string } | null;
+  notice?: { ok: boolean; text: string; again?: string } | null;
   buy?: BuyView | null;
   renew?: { domain: string; cents: number; expiresAt: string | null; tax?: boolean } | null;
   regs: RegItem[];
+  /** The company's details box: its values (saved or empty), whether saved */
+  identity?: { values: Partial<CompanyIdentity>; saved: boolean; open?: boolean } | null;
 }
 
 const e = (v: unknown) => escapeHtml(String(v ?? ""));
@@ -73,31 +84,71 @@ function buySection(companyId: string, b: BuyView): string {
   if (b.refusal) return `<div class="box bad"><h2>${e(q.domain)}</h2><p>${e(b.refusal)}</p></div>`;
   const f = (k: string) => e(b.form[k] || "");
   const vat = b.tax ? " excl. VAT" : "";
-  const options = Array.from({ length: DOMAIN_SALES.maxYears }, (_, i) => i + 1)
-    .map((n) => `<option value="${n}"${n === b.years ? " selected" : ""}>${n} year${n > 1 ? "s" : ""}: ${usd(priceFor(q.regCostCents, q.renewalCostCents, n).priceCents)}${vat}</option>`)
-    .join("");
+  const price = usd(priceFor(q.regCostCents, q.renewalCostCents, b.years).priceCents);
+  const pageUrl = `/dashboard/${encodeURIComponent(companyId)}/domains?buy=${encodeURIComponent(q.domain)}&amp;years=${b.years}`;
   const margin = usd(DOMAIN_SALES.marginCents);
-  return `<div class="box"><h2>Buy ${e(q.domain)}</h2>
-<p class="muted">${usd(priceFor(q.regCostCents, q.renewalCostCents, 1).priceCents)} a year, renews at ${usd(q.renewalPriceCents)} a year${vat}${b.sandbox ? " · SANDBOX: a test registration, nothing is paid or billed" : ""}</p>
-<form method="POST" action="/api/company/${encodeURIComponent(companyId)}/registrations/checkout">
-<input type="hidden" name="domain" value="${e(q.domain)}">
-<div class="row one"><label>Term<select name="years">${options}</select></label></div>
-<p class="muted" style="margin-top:12px">Registrant (the domain is yours: your details go to the registrar and the registry)</p>
-<div class="row"><label>Full name<input name="name" required maxlength="100" autocomplete="name" value="${f("name")}"></label><label>Organization (optional)<input name="organization" maxlength="100" autocomplete="organization" value="${f("organization")}"></label></div>
-<div class="row"><label>Email<input name="email" type="email" required maxlength="254" autocomplete="email" value="${f("email")}"></label><label>Phone, with country code<input name="phone" required maxlength="30" autocomplete="tel" placeholder="+31 6 12345678" value="${f("phone")}"></label></div>
-<div class="row one"><label>Street and number<input name="street" required maxlength="200" autocomplete="street-address" value="${f("street")}"></label></div>
-<div class="row"><label>City<input name="city" required maxlength="100" autocomplete="address-level2" value="${f("city")}"></label><label>Postal code<input name="postal_code" required maxlength="20" autocomplete="postal-code" value="${f("postal_code")}"></label></div>
-<div class="row"><label>State or province (optional)<input name="state" maxlength="100" autocomplete="address-level1" value="${f("state")}"></label><label>Country code<input name="country" required maxlength="2" autocomplete="country" placeholder="NL" value="${f("country")}"></label></div>
-<ul class="terms">
+  const terms = `<ul class="terms">
 <li>Registered at Cloudflare, Inc., the ICANN-accredited registrar, in your name. We resell it; we aren't a registrar.</li>
 <li>Price: Cloudflare's + ${margin} a year${b.tax ? ", excl. VAT: VAT is added at checkout where due; a business can enter its VAT id there (EU reverse charge)" : ""}. Paid before we register; not refundable once registered; refunded at once if registration fails.</li>
 <li>Renews every year: we charge your card ${DOMAIN_SALES.renewDays} days before it ends. If that fails, we turn auto-renew off and email you: the domain ends on its date, stops working, and after the registry's grace period anyone can register it.</li>
 <li>Moving it to another registrar: possible ${DOMAIN_SALES.transferLockDays} days after registration (ICANN); ask on this page, you get the code within ${DOMAIN_SALES.transferDays} days.</li>
 <li>WHOIS privacy where the registry allows it. The registrar emails you to confirm your address: click its link within 15 days.</li>
 </ul>
-<label style="margin-top:10px"><input type="checkbox" name="agree" value="1" required>I agree to Cloudflare's <a href="${DRA_URL}" target="_blank" rel="noopener">Domain Registration Agreement</a> and have read the <a href="${REGISTRANT_RIGHTS_URL}" target="_blank" rel="noopener">registrants' benefits and responsibilities</a>.</label>
+<label style="margin-top:10px"><input type="checkbox" name="agree" value="1" required>I agree to Cloudflare's <a href="${DRA_URL}" target="_blank" rel="noopener">Domain Registration Agreement</a> and have read the <a href="${REGISTRANT_RIGHTS_URL}" target="_blank" rel="noopener">registrants' benefits and responsibilities</a>.</label>`;
+  const head = `<div class="box"><h2>Buy ${e(q.domain)}</h2>
+<p class="muted">${usd(priceFor(q.regCostCents, q.renewalCostCents, 1).priceCents)} a year, renews at ${usd(q.renewalPriceCents)} a year${vat}${b.sandbox ? " · SANDBOX: a test registration, nothing is paid or billed" : ""}</p>
+<form method="POST" action="/api/company/${encodeURIComponent(companyId)}/registrations/checkout">
+<input type="hidden" name="domain" value="${e(q.domain)}"><input type="hidden" name="purchase" value="${e(b.purchaseId || "")}">`;
+  // The company's details are saved: a short summary and one button
+  if (b.saved && !b.edit) {
+    const s = b.saved;
+    const who = [s.name, s.organization].filter(Boolean).join(", ");
+    const where = [s.street, `${s.postalCode} ${s.city}`, s.state, s.country].join(", ");
+    const buy = b.sandbox
+      ? `<button type="submit">Register (sandbox, no charge)</button>`
+      : b.card
+        ? `<button type="submit" name="pay" value="saved">Buy for ${price}${vat} with ${e(b.card)}</button> <button type="submit" class="small">Pay another way</button>`
+        : `<button type="submit">Buy for ${price}${vat}</button>`;
+    return `${head}<input type="hidden" name="years" value="${b.years}"><input type="hidden" name="use_saved" value="1"><input type="hidden" name="price" value="${priceFor(q.regCostCents, q.renewalCostCents, b.years).priceCents}">
+<dl style="margin-top:8px"><dt>Term</dt><dd>${b.years} year${b.years > 1 ? "s" : ""}, ${price}${vat}</dd><dt>Registrant</dt><dd>${e(who)}</dd><dt>Contact</dt><dd>${e(s.email)} · ${e(s.phone)}</dd><dt>Address</dt><dd>${e(where)}</dd></dl>
+<p class="muted"><a href="${pageUrl}&amp;edit=1">Change details or term</a></p>
+${terms}
+${buy}
+</form></div>`;
+  }
+  const options = Array.from({ length: DOMAIN_SALES.maxYears }, (_, i) => i + 1)
+    .map((n) => `<option value="${n}"${n === b.years ? " selected" : ""}>${n} year${n > 1 ? "s" : ""}: ${usd(priceFor(q.regCostCents, q.renewalCostCents, n).priceCents)}${vat}</option>`)
+    .join("");
+  return `${head}
+<div class="row one"><label>Term<select name="years">${options}</select></label></div>
+<p class="muted" style="margin-top:12px">Registrant (the domain is yours: your details go to the registrar and the registry)</p>
+<div class="row"><label>Full name<input name="name" required maxlength="100" autocomplete="name" value="${f("name")}"></label><label>Organization (optional)<input name="organization" maxlength="100" autocomplete="organization" value="${f("organization")}"></label></div>
+<div class="row"><label>Email<input name="email" type="email" required maxlength="254" autocomplete="email" value="${f("email")}"></label><label>Phone, with country code<input name="phone" required maxlength="30" autocomplete="tel" placeholder="+31 6 12345678" value="${f("phone")}"></label></div>
+<div class="row one"><label>Street and number<input name="street" required maxlength="200" autocomplete="street-address" value="${f("street")}"></label></div>
+<div class="row"><label>City<input name="city" required maxlength="100" autocomplete="address-level2" value="${f("city")}"></label><label>Postal code<input name="postal_code" required maxlength="20" autocomplete="postal-code" value="${f("postal_code")}"></label></div>
+<div class="row"><label>State or province<input name="state" required minlength="2" maxlength="100" autocomplete="address-level1" placeholder="e.g. Noord-Holland" title="${e(STATE_HINT)}" value="${f("state")}"></label><label>Country code<input name="country" required maxlength="2" autocomplete="country" placeholder="NL" value="${f("country")}"></label></div>
+<p class="muted" style="margin-top:4px">${e(STATE_HINT)}</p>
+<label style="margin-top:8px"><input type="checkbox" name="save" value="1"${b.form.save === "0" ? "" : " checked"}>Save these details for next time (the company's details: also for later purchases)</label>
+${terms}
 <button type="submit">${b.sandbox ? "Register (sandbox, no charge)" : "Pay on Stripe"}</button>
 </form></div>`;
+}
+
+/** The company's saved details (the registrant of its domains): edit or delete. */
+function identitySection(companyId: string, i: SalesPageInput["identity"]): string {
+  if (!i) return "";
+  const v = (k: string) => e((i.values as Record<string, string | undefined>)[k] || "");
+  const base = `/api/company/${encodeURIComponent(companyId)}/identity`;
+  return `<details class="box"${i.open ? " open" : ""}><summary><b>Company details</b> <span class="muted">${i.saved ? "saved: used for new domains" : "not saved yet"}</span></summary>
+<form method="POST" action="${base}">
+<div class="row"><label>Full name<input name="name" required maxlength="100" value="${v("name")}"></label><label>Organization (optional)<input name="organization" maxlength="100" value="${v("organization")}"></label></div>
+<div class="row"><label>Email<input name="email" type="email" required maxlength="254" value="${v("email")}"></label><label>Phone, with country code<input name="phone" required maxlength="30" placeholder="+31 6 12345678" value="${v("phone")}"></label></div>
+<div class="row one"><label>Street and number<input name="street" required maxlength="200" value="${v("street")}"></label></div>
+<div class="row"><label>City<input name="city" required maxlength="100" value="${v("city")}"></label><label>Postal code<input name="postal_code" required maxlength="20" value="${v("postalCode")}"></label></div>
+<div class="row"><label>State or province<input name="state" required minlength="2" maxlength="100" placeholder="e.g. Noord-Holland" value="${v("state")}"></label><label>Country code<input name="country" required maxlength="2" placeholder="NL" value="${v("country")}"></label></div>
+<button type="submit" class="small" style="margin-top:8px">Save</button></form>
+${i.saved ? `<form method="POST" action="${base}"><input type="hidden" name="op" value="delete"><label style="margin-top:6px"><input type="checkbox" name="confirm" value="1" required>Yes, delete the saved details</label><button type="submit" class="small">Delete saved details</button></form>` : ""}
+<p class="muted" style="margin-top:6px">Domains already registered keep their registrant; this is for new purchases.</p></details>`;
 }
 
 function renewSection(companyId: string, r: NonNullable<SalesPageInput["renew"]>): string {
@@ -105,7 +156,7 @@ function renewSection(companyId: string, r: NonNullable<SalesPageInput["renew"]>
 <form method="POST" action="/api/company/${encodeURIComponent(companyId)}/registrations/${encodeURIComponent(r.domain)}/renew"><button type="submit">Pay on Stripe</button></form></div>`;
 }
 
-function regSection(companyId: string, item: RegItem): string {
+function regSection(companyId: string, item: RegItem, retry = false): string {
   const v = item.view;
   const base = `/api/company/${encodeURIComponent(companyId)}/registrations/${encodeURIComponent(v.domain)}`;
   const rows: [string, string][] = [
@@ -123,6 +174,8 @@ function regSection(companyId: string, item: RegItem): string {
     v.state === "registered" && !v.sandbox && !v.transferOut && !v.transferLockedUntil
       ? `<form method="POST" action="${base}/transfer-out"><button class="small" type="submit">Request transfer out</button></form>`
       : "";
+  // Not registered (failed, refunded): the purchase form again, with the same name and term
+  const again = retry ? `<p style="margin-top:8px"><a href="/dashboard/${encodeURIComponent(companyId)}/domains?buy=${encodeURIComponent(v.domain)}&amp;years=${v.years}">Try again</a></p>` : "";
   let dns = "";
   if (item.dns && "error" in item.dns) dns = `<p class="muted">DNS: ${e(item.dns.error)}</p>`;
   else if (item.dns) {
@@ -140,17 +193,24 @@ function regSection(companyId: string, item: RegItem): string {
 <label>Name<input name="name" placeholder="@" maxlength="253"></label><label style="flex:3 1 160px">Value<input name="content" required maxlength="2048"></label>
 <label style="flex:0 1 70px">MX prio<input name="priority" inputmode="numeric" maxlength="5"></label><button class="small" type="submit" style="flex:0 0 auto">Add</button></form>`;
   }
-  return `<div class="box"><h2>${e(v.domain)}</h2><dl>${rows.map(([k, val]) => `<dt>${e(k)}</dt><dd>${e(val)}</dd>`).join("")}</dl>${transfer}${dns}</div>`;
+  return `<div class="box"><h2>${e(v.domain)}</h2><dl>${rows.map(([k, val]) => `<dt>${e(k)}</dt><dd>${e(val)}</dd>`).join("")}</dl>${transfer}${again}${dns}</div>`;
 }
 
 export function domainSalesPageHTML(i: SalesPageInput): string {
   const brand = i.brand || DEFAULT_BRAND;
-  const notice = i.notice ? `<div class="box ${i.notice.ok ? "ok" : "bad"}">${e(i.notice.text)}</div>` : "";
-  const list = i.regs.length ? i.regs.map((r) => regSection(i.company.id, r)).join("") : i.buy || i.renew ? "" : `<p class="muted" style="margin-top:16px">No domains bought here yet. Ask your AI to check a name (checkDomain).</p>`;
+  const notice = i.notice ? `<div class="box ${i.notice.ok ? "ok" : "bad"}">${e(i.notice.text)}${i.notice.again ? ` <a href="${e(i.notice.again)}">Try again</a>` : ""}</div>` : "";
+  // "Try again" on the newest row of a name, when that one wasn't registered
+  const seen = new Set<string>();
+  const items = i.regs.map((r) => {
+    const first = !seen.has(r.view.domain);
+    seen.add(r.view.domain);
+    return regSection(i.company.id, r, first && (r.view.state === "failed" || r.view.state === "refunded"));
+  });
+  const list = i.regs.length ? items.join("") : i.buy || i.renew ? "" : `<p class="muted" style="margin-top:16px">No domains bought here yet. Ask your AI to check a name (checkDomain).</p>`;
   return `<!DOCTYPE html>
 <html lang="en"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1.0"><meta name="robots" content="noindex, nofollow">
 <title>Domains — ${e(i.company.name)} — ${e(brand.name)}</title><link rel="icon" type="image/svg+xml" href="/favicon.svg"><style>${CSS}</style></head>
 <body><h1>Domains</h1><p class="muted">${e(i.company.name)} · <a href="/dashboard/${encodeURIComponent(i.company.id)}/domain?app=site">Own domain settings</a></p>
-${notice}${i.buy ? buySection(i.company.id, i.buy) : ""}${i.renew ? renewSection(i.company.id, i.renew) : ""}${list}
+${notice}${i.buy ? buySection(i.company.id, i.buy) : ""}${i.renew ? renewSection(i.company.id, i.renew) : ""}${list}${identitySection(i.company.id, i.identity)}
 </body></html>`;
 }
