@@ -20,7 +20,8 @@
 // own agent does that work), activateCompany (plan.ts rules), billing
 // (links only: Stripe Checkout, the billing portal, and the portal's page
 // to change the number of companies; the founder confirms on Stripe's own
-// page, the webhook syncs the plan), listConnections and revokeConnection
+// page, the webhook syncs the plan), the usage wallet (wallet,
+// topUpLink, setWalletCap, autoRecharge: wallet-tools.ts), listConnections and revokeConnection
 // (the user's grants), and deleteCompany, which only makes a one-use
 // confirm link (15 minutes) for the founder: GET /mcp/delete/<token> shows
 // "Delete <name>" to the signed-in founder it was made for, and the POST
@@ -50,6 +51,7 @@ import { DEFAULT_BRAND, brandOfHost, linkSite } from "./brand";
 import { BILLING_PATH, billingUrl, pricingUrl } from "./mcp-chatgpt";
 import { BILLING_PAGE_HEADERS, billingMessageHTML, billingPageHTML } from "./pages/billing";
 import { clearOnboarding, createCompanyArgs, onboardingStep, pendingOnboarding } from "./onboarding";
+import { WALLET_TOOLS, WALLET_TOOL_NAMES, runWalletTool } from "./wallet-tools";
 import type { Company, Env } from "./types";
 
 export const SESSION_HEADER = "Mcp-Session-Id";
@@ -245,7 +247,9 @@ const ACCOUNT_TOOLS: McpToolDef[] = [
     name: "deleteCompany",
     description: `Ask to delete one of the founder's companies (slug or id). Nothing is deleted here: the answer is a confirm link for the founder, one use, ${DELETE_LINK_TTL_MS / 60_000} minutes. They open it signed in to OpenPolsia, type the company's name and click Delete. It can't be undone: its documents, apps and their data, repos, files, secrets, domains and email go.`,
     inputSchema: { type: "object", properties: { company: { type: "string", description: "Slug or id" } }, required: ["company"], additionalProperties: false }
-  }
+  },
+  // The usage wallet (wallet-tools.ts)
+  ...WALLET_TOOLS
 ];
 
 export const ACCOUNT_TOOL_NAMES = ACCOUNT_TOOLS.map((t) => t.name);
@@ -338,6 +342,14 @@ export async function runAccountTool(env: Env, waitUntil: (p: Promise<unknown>) 
   if (!ACCOUNT_TOOL_NAMES.includes(name)) return null;
   const extra = Object.keys(a).filter((k) => !Object.prototype.hasOwnProperty.call((ACCOUNT_TOOLS.find((t) => t.name === name)!.inputSchema as any).properties, k));
   if (extra.length) return fail(`Invalid arguments: unknown ${extra.map((k) => noteValue(k, 40)).join(", ")}`);
+  if (WALLET_TOOL_NAMES.includes(name)) {
+    return runWalletTool(
+      env,
+      { userId, grantId: state.grant.id, origin: state.origin, findCompany: (ref) => findCompany(db, userId, ref), note: (companyId, what) => note(env, companyId, what) },
+      name,
+      a
+    );
+  }
 
   switch (name) {
     case "listCompanies": {

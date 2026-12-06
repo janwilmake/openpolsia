@@ -3,7 +3,8 @@
 // pass-through, no money moved by the model and no plans, subscriptions,
 // upgrade or checkout links (research/submissions.md, section 3). So a
 // ChatGPT connection doesn't get stripeRead, stripeWrite, billing (or the old
-// stripeRequest): tools/list leaves them out, a call gets CHATGPT_REFUSAL,
+// stripeRequest), nor the usage wallet's tools (wallet, topUpLink,
+// setWalletCap, autoRecharge: wallet-tools.ts): tools/list leaves them out, a call gets CHATGPT_REFUSAL,
 // and the instructions and the plan-limit answers point to the brand's
 // pricing page instead of a billing link. Every other client (Claude,
 // Cursor, ...) is unchanged, and both brands have the same tools.
@@ -19,8 +20,9 @@ import type { Grant } from "./mcp-oauth";
 export const CHATGPT_CLIENT_ID = "https://chatgpt.com/oauth/client.json";
 
 /** The tools a ChatGPT connection doesn't have (stripeRequest: the old name
- *  of stripeRead and stripeWrite, still answered for cached tool lists). */
-export const CHATGPT_HIDDEN_TOOLS = ["stripeRead", "stripeWrite", "billing", "stripeRequest"];
+ *  of stripeRead and stripeWrite, still answered for cached tool lists; the
+ *  wallet's money tools as billing). */
+export const CHATGPT_HIDDEN_TOOLS = ["stripeRead", "stripeWrite", "billing", "stripeRequest", "wallet", "topUpLink", "setWalletCap", "autoRecharge"];
 
 /** What the request says about its client, besides the grant. */
 export interface ClientHints {

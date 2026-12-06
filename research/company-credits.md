@@ -91,6 +91,10 @@ Only Airwallex and Wise realistically cover founders outside the EEA.
 | 2 | Revenue feeds the balance (usage invoices paid from the Stripe balance if Stripe allows, or an opt-in sweep); cards per company (EEA) through Issuing on connected accounts plus Balance Transfers, or Treasury for platforms | M–L |
 | 3 | Real accounts for founders worldwide through Airwallex or Wise Platform, with Swan for the EU | L |
 
+## Built: the usage wallet (December 2026)
+
+The first use of credits, for our own infrastructure only: what a paid company's apps use above the $50 a month the plan includes (Cloudflare's list prices, 1:1). One wallet per user account; top-ups by Stripe Checkout ($10 to $1,000, no tax at top-up, an invoice), auto-recharge off by default; a monthly cap per company; an append-only ledger in D1; expiry after 24 months; refund on closing by an admin adjustment. Code: `src/wallet.ts`, `src/wallet-stripe.ts`, `src/wallet-tools.ts`; terms: section 10 of /terms.
+
 ## Open questions
 
 1. Stripe: Issuing for agents (own-business track) for a Dutch company; Issuing and Balance Transfers on Express accounts with Stripe carrying losses, in the EEA; Treasury for platforms in the EU with Managed Risk; whether Pay with Stripe balance can collect metered usage invoices; whether credits for our own services are acceptable to them.

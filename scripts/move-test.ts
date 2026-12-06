@@ -351,7 +351,7 @@ await test("the public pages (docs too): no start or chat on the dashboard, no A
   assert.match(pricing, /3-day free trial/);
   assert.match(pricing, /20% of the first €100, 10% up to €1,000, 7\.5% up to €10,000 and 5% above/);
   assert.match(pricing, /up to \$1 a month/);
-  assert.match(pricing, /up to \$20 a month/);
+  assert.match(pricing, /\$50 a month included per company, then from your prepaid wallet/);
   // The landing page and pricing: the same GitHub pill in the menu
   const pill = (html: string) => html.match(/<a class="gh"[\s\S]*?<\/a>/)?.[0];
   assert.ok(pill(mcpHtml)?.includes('href="https://github.com/janwilmake/openpolsia"') && pill(mcpHtml)!.includes('id="gh-stars"'));

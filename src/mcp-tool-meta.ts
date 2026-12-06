@@ -48,6 +48,13 @@ export const TOOL_META: Record<string, ToolMeta> = {
   revokeConnection: destructive("Revoke Connection", true),
   // Only a confirm link: the founder deletes
   deleteCompany: destructive("Delete Company", false),
+  // The usage wallet (wallet-tools.ts): a Checkout link; a lower cap stops
+  // apps at once (a raise is a confirm link); auto-recharge charges the
+  // saved card
+  wallet: read("Usage Wallet"),
+  topUpLink: write("Wallet Top-Up Link", false, true),
+  setWalletCap: destructive("Set Wallet Cap", true),
+  autoRecharge: destructive("Wallet Auto-Recharge", true, true),
 
   // MCP apps (mcp-apps.ts): titles are set there; decideCard and stripeRule
   // set all four hints there too
