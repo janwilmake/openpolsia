@@ -6,6 +6,9 @@
 //   eval companies, and left out of the customers' metrics and daily report
 // - sign-ups by source (signup-source.ts): the groups (polsia-related, MCP
 //   client, referrer host, direct, unknown), per day, the admin endpoint
+// - the funnel per source (source-funnel.ts): source (ref, client), brand,
+//   each stage, week 2's eligibility, per week, the endpoint, the metrics
+//   section and the daily report's (counts only), the company DO's facts
 // - the eval scenario format of the skill evals: every scenario in
 //   scripts/evals parses, bad ones are refused with reasons, the checks,
 //   and the .xlsx fixture
@@ -19,7 +22,9 @@ import { adminWriteRefusal } from "../src/admin-guard";
 import { windowStats } from "../src/monitor";
 import { EVAL_USER_IDS, notEvalCompany } from "../src/evals";
 import { signupSources, sourceGroup } from "../src/signup-source";
-import { signupSourcesSection } from "../src/pages/admin-metrics";
+import { signupSourcesSection, sourceFunnelSection } from "../src/pages/admin-metrics";
+import { funnelEmailHTML } from "../src/monitor";
+import { companyFunnelFacts, sourceFunnel, sourceOf, weekOf } from "../src/source-funnel";
 // @ts-ignore plain JS module
 import { parseScenario, evaluateChecks, combineRuns, buildXlsx, skillPreface } from "./evals/scenario.mjs";
 
@@ -85,6 +90,10 @@ function mainDb() {
   `);
   db.exec(readFileSync(join(ROOT, "migrations/0025_admin_runs.sql"), "utf8"));
   db.exec(readFileSync(join(ROOT, "migrations/0046_signup_source.sql"), "utf8"));
+  // The funnel per source: grants, the call log, brands, live charges
+  for (const m of ["0028_stripe_revenue", "0038_mcp", "0042_mcp_sessions", "0047_brand", "0050_mcp_grant_ref"]) {
+    db.exec(readFileSync(join(ROOT, `migrations/${m}.sql`), "utf8"));
+  }
   return db;
 }
 
@@ -106,13 +115,20 @@ async function main() {
   main.prepare(`INSERT INTO "user" (id, name, email, createdAt, updatedAt) VALUES ('admin1', 'Admin', 'admin@example.com', '2026-11-01', '2026-11-01')`).run();
   const doCalls: { path: string; body: any }[] = [];
   let evalInitFails = false;
+  /** Company DOs' funnel facts (source-funnel.ts); "boom": the call fails */
+  const FACTS: Record<string, { live: boolean; signup: boolean } | "boom"> = {};
   const env: any = {
     DB,
     BETTER_AUTH_URL: "https://openpolsia.com",
     BETTER_AUTH_SECRET: "s",
     COMPANY_DO: {
       idFromName: (n: string) => n,
-      get: () => ({
+      get: (id: string) => ({
+        funnelFacts: async () => {
+          const f = FACTS[id];
+          if (f === "boom") throw new Error("DO unreachable");
+          return f ?? { live: false, signup: false };
+        },
         fetch: async (req: Request) => {
           const u = new URL(req.url);
           const body = req.method === "GET" ? null : await req.json().catch(() => null);
@@ -268,6 +284,105 @@ async function main() {
     const html = signupSourcesSection({ ...r, bySource: [{ source: "<b>x</b>", signups: 1 }] });
     ok(html.includes("Sign-ups by source") && html.includes("&lt;b&gt;x&lt;/b&gt;") && !html.includes("<b>x</b>"), "the metrics section: escaped");
     ok(signupSourcesSection(null).includes("migration 0046"), "the metrics section without the table says so");
+  }
+
+  // ---------- The funnel per source (source-funnel.ts) ----------
+  console.log("funnel by source");
+  {
+    const NOW = Date.now();
+    const iso = (agoDays: number, plusDays = 0) => new Date(NOW - agoDays * 86400_000 + plusDays * 86400_000).toISOString();
+    const user = main.prepare(`INSERT INTO "user" (id, name, email, createdAt, updatedAt, brand) VALUES (?, ?, ?, ?, ?, ?)`);
+    const company = main.prepare(`INSERT INTO "company" (id, user_id, name, slug, created_at) VALUES (?, ?, ?, ?, ?)`);
+    const grant = main.prepare(`INSERT INTO mcp_grant (id, user_id, company_id, preset, client_id, client_name, created_at, ref) VALUES (?, ?, NULL, 'full', ?, ?, ?, ?)`);
+    const callAt = main.prepare(`INSERT INTO mcp_call (at, company_id, grant_id, client_name, tool, args, ok, ms) VALUES (?, 'x', ?, 'x', 'whoami', NULL, 1, 5)`);
+    const charge = main.prepare(`INSERT INTO stripe_charge (charge_id, company_id, mode, currency, captured, created_at, updated_at) VALUES (?, ?, ?, 'usd', ?, ?, ?)`);
+    // f1: from a store (mcp-so) on Firmkit, all the way, active in week 2
+    user.run("f1", "F1", "f1@example.com", iso(20), iso(20), "firmkit");
+    grant.run("g1", "f1", "dcr-claude", "Claude", iso(20), "mcp-so");
+    grant.run("g1b", "f1", "dcr-cursor", "Cursor", iso(5), null); // a later connection: not the source
+    company.run("cf1", "f1", "F1 Co", "f1-co", iso(20));
+    FACTS.cf1 = { live: true, signup: true };
+    charge.run("ch1", "cf1", "live", 1900, iso(2), iso(2));
+    callAt.run(iso(20, 10), "g1b");
+    // f2: Claude Code (its server name dropped), live, a test charge only, used on day 3 only
+    user.run("f2", "F2", "f2@example.com", iso(16), iso(16), null);
+    grant.run("g2", "f2", "dcr-cc", "Claude Code (my secret project)", iso(16), null);
+    company.run("cf2", "f2", "F2 Co", "f2-co", iso(16));
+    company.run("cf2b", "f2", "F2 Second", "f2-second", iso(15));
+    FACTS.cf2b = { live: true, signup: false };
+    charge.run("ch2", "cf2", "test", 500, iso(3), iso(3));
+    callAt.run(iso(16, 3), "g2");
+    callAt.run(iso(16, 15), "g2"); // after week 2
+    // f3: ChatGPT by its CIMD client, no company yet
+    user.run("f3", "F3", "f3@example.com", iso(3), iso(3), null);
+    grant.run("g3", "f3", "https://chatgpt.com/oauth/client.json", "Some name", iso(3), null);
+    // f4: first connected 40 days ago (a new grant since): outside 30 days
+    user.run("f4", "F4", "f4@example.com", iso(40), iso(40), null);
+    grant.run("g4", "f4", "dcr-claude", "Claude", iso(40), null);
+    grant.run("g4b", "f4", "dcr-claude", "Claude", iso(1), null);
+    // f5: an eval user
+    grant.run("g5", EVAL_USER_IDS.paid, "dcr-claude", "Claude", iso(2), "mcp-so");
+    // f6: Claude Code on Firmkit, its company's DO can't be read
+    user.run("f6", "F6", "f6@example.com", iso(10), iso(10), "firmkit");
+    grant.run("g6", "f6", "dcr-cc", "Claude Code (other)", iso(10), null);
+    company.run("cf6", "f6", "F6 Co", "f6-co", iso(10));
+    FACTS.cf6 = "boom";
+    // f7: a store, a live charge with nothing captured (no sale)
+    user.run("f7", "F7", "f7@example.com", iso(1), iso(1), null);
+    grant.run("g7", "f7", "dcr-x", "<b>Bot</b>", iso(1), "smithery");
+    company.run("cf7", "f7", "F7 Co", "f7-co", iso(1));
+    charge.run("ch7", "cf7", "live", 0, iso(1), iso(1));
+    // f8: a client without a name
+    user.run("f8", "F8", "f8@example.com", iso(2), iso(2), null);
+    grant.run("g8", "f8", "dcr-y", "", iso(2), null);
+
+    const res = await call("GET", "/admin/api/source-funnel");
+    const r = res.data;
+    const row = (source: string, brand: string) => (r?.bySource ?? []).find((x: any) => x.source === source && x.brand === brand);
+    const counts = (x: any) => x && [x.connected, x.company, x.live, x.signup, x.sale, x.week2, x.week2Eligible];
+    ok(res.status === 200 && r.days === 30, "GET /admin/api/source-funnel: the last 30 days", r);
+    ok(eq(counts(row("?ref=mcp-so", "firmkit")), [1, 1, 1, 1, 1, 1, 1]), "a store's ref is the source; company, live, sign-up, sale, week 2 (any of the founder's grants)", row("?ref=mcp-so", "firmkit"));
+    ok(eq(counts(row("Claude Code", "openpolsia")), [1, 1, 1, 0, 0, 0, 1]), "no ref: the client, without its (...) suffix; live from any company; a test charge is no sale; a call on day 3 or 15 isn't week 2", row("Claude Code", "openpolsia"));
+    ok(eq(counts(row("Claude Code", "firmkit")), [1, 1, 0, 0, 0, 0, 0]), "split by brand; before day 14: no week 2 yet", row("Claude Code", "firmkit"));
+    ok(eq(counts(row("ChatGPT", "openpolsia")), [1, 0, 0, 0, 0, 0, 0]), "ChatGPT by its client id", r.bySource);
+    ok(eq(counts(row("?ref=smithery", "openpolsia")), [1, 1, 0, 0, 0, 0, 0]), "a live charge with nothing captured is no sale", row("?ref=smithery", "openpolsia"));
+    ok(!!row("(none)", "openpolsia"), "a client without a name: (none)", r.bySource);
+    ok(r.total.connected === 6 && !r.bySource.some((x: any) => x.source === "Claude"), "first connections in the window only: older founders and eval users left out", r.bySource);
+    ok(r.companiesUnread === 1, "a company whose DO can't be read is counted as unread", r.companiesUnread);
+    ok(r.total.connected === r.byWeek.reduce((a: number, w: any) => a + w.connected, 0) && r.byWeek[0].week >= r.byWeek[r.byWeek.length - 1].week, "per week, newest first, adding up", r.byWeek);
+    ok(r.byWeek.every((w: any) => new Date(w.week + "T00:00:00Z").getUTCDay() === 1), "weeks start on Monday", r.byWeek);
+    const longer = await sourceFunnel(env, { days: 60, now: NOW });
+    const f4 = longer.bySource.find((x) => x.source === "Claude");
+    ok(f4?.connected === 1 && f4.week2Eligible === 0, "60 days: the older founder is in, but week 2 isn't counted once the call log no longer has it", f4);
+    ok(eq(weekOf("2026-12-06T23:00:00.000Z"), "2026-11-30") && eq(weekOf("2026-11-30T00:00:00.000Z"), "2026-11-30"), "weekOf: the Monday");
+    ok(sourceOf({ ref: null, client_id: "x", client_name: "ChatGPT" }) === "ChatGPT" && sourceOf({ ref: "a-b", client_id: "x", client_name: "Claude" }) === "?ref=a-b", "sourceOf: ref first, ChatGPT by name");
+    ok((await call("GET", "/admin/api/source-funnel", { token: null })).status === 401, "the endpoint needs the admin");
+
+    const html = sourceFunnelSection(r);
+    ok(html.includes("Funnel by source") && html.includes("?ref=mcp-so") && html.includes("1/1"), "the metrics section: sources and week 2", html.slice(0, 400));
+    ok(!/example\.com|F\d Co|my secret project/.test(html), "the metrics section: no emails, company names or client suffixes");
+    ok(!html.includes("<b>Bot</b>") || html.includes("&lt;b&gt;"), "the metrics section: escaped");
+    ok(html.includes("1 companies not read"), "the metrics section: says when companies weren't read");
+    const empty = sourceFunnelSection({ ...r, bySource: [], byWeek: [], companiesUnread: 0 });
+    ok(empty.includes("None yet") && !empty.includes("not read"), "the metrics section without founders");
+    ok(sourceFunnelSection(null).includes("Not available"), "the metrics section when the query failed");
+    const mail = funnelEmailHTML(r);
+    ok(mail.includes("Funnel by source, 30 days") && mail.includes("?ref=mcp-so") && !/example\.com/.test(mail), "the daily report: the funnel, counts only", mail.slice(0, 300));
+    ok(funnelEmailHTML(null) === "" && funnelEmailHTML({ ...r, total: { ...r.total, connected: 0 } }) === "", "the daily report: nothing without connections");
+
+    // In the company DO
+    const doDb = new DatabaseSync(":memory:");
+    const sql = shim(doDb);
+    ok(eq(companyFunnelFacts(sql), { live: false, signup: false }), "DO facts: no tables, nothing reached");
+    doDb.exec(`CREATE TABLE app_version (id TEXT, app TEXT, env TEXT);
+      CREATE TABLE an_day (app TEXT, env TEXT, day TEXT, forms INTEGER NOT NULL DEFAULT 0);
+      CREATE TABLE an_dim (app TEXT, env TEXT, day TEXT, kind TEXT, key TEXT, n INTEGER)`);
+    doDb.exec(`INSERT INTO app_version VALUES ('v1', 'site', 'preview'); INSERT INTO an_day VALUES ('site', 'preview', '2026-12-01', 3);`);
+    ok(eq(companyFunnelFacts(sql), { live: false, signup: false }), "DO facts: a preview and its forms don't count");
+    doDb.exec(`INSERT INTO app_version VALUES ('v2', 'site', 'production'); INSERT INTO an_dim VALUES ('site', 'production', '2026-12-01', 'api', 'POST /signup', 1);`);
+    ok(eq(companyFunnelFacts(sql), { live: true, signup: true }), "DO facts: a live version; a POST /signup to the live app");
+    doDb.exec(`DELETE FROM an_dim; INSERT INTO an_day VALUES ('site', 'production', '2026-12-02', 1);`);
+    ok(companyFunnelFacts(sql).signup, "DO facts: a form post to the live app");
   }
 
   // ---------- Eval scenarios ----------

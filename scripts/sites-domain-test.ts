@@ -29,6 +29,7 @@ import {
 import { platformAppUrl, websiteAddress } from "../src/app-address";
 import { BRANDS, DEFAULT_BRAND, appsBrandOf, brandJson, brandOf, brandOfHost, brandText, siteBrandOf } from "../src/brand";
 import { parseAppHost, outboundBlockReason } from "../src/apps";
+import { CLIENT_GUIDES, GUIDE_PAGES } from "../src/pages/guides";
 import { connectDomain, isPlatformHost, normalizeHostname } from "../src/domains";
 import { assignSubdomain, zoneOf } from "../src/domain-wildcard";
 import { hostBlockReason } from "../src/net-guard";
@@ -411,6 +412,27 @@ await test("the worker on Firmkit's hosts: firmkit.cloud serves the companies li
   assert.match(pricing, /<em>name<\/em>@openpolsia\.app/, "email stays on openpolsia.app");
   assert.doesNotMatch(pricing, /Open ?Polsia/);
   assert.equal((await get(env, "https://firmkit.cc/favicon.svg")).status, 200);
+});
+
+await test("the guides (/agents, /claude, ..., /vs/polsia, /vs/diy) on both brands: OpenPolsia's on openpolsia.com, Firmkit's on firmkit.cc with its own connector URL", async () => {
+  const env = envWith(fakeDb([]));
+  assert.ok(Object.keys(GUIDE_PAGES).length >= 10);
+  for (const path of Object.keys(GUIDE_PAGES)) {
+    let r = await get(env, `https://openpolsia.com${path}`);
+    assert.equal(r.status, 200, path);
+    assert.match(r.headers.get("content-type") || "", /text\/html/);
+    assert.match(await r.text(), /<title>[^<]*OpenPolsia[^<]*<\/title>/, path);
+    r = await get(env, `https://firmkit.cc${path}`);
+    assert.equal(r.status, 200, path);
+    const html = await r.text();
+    assert.match(html, /<title>[^<]*Firmkit[^<]*<\/title>/, path);
+    // Email stays on openpolsia.app for every brand (brand.ts)
+    assert.doesNotMatch(html, /Open ?Polsia|openpolsia\.com|(?<!@)openpolsia\.app/, path);
+  }
+  for (const g of CLIENT_GUIDES) {
+    const html = await (await get(env, `https://firmkit.cc${g.path}`)).text();
+    assert.ok(html.includes(`https://firmkit.cc/mcp?ref=${g.ref}`) || html.includes(`https%3A%2F%2Ffirmkit.cc%2Fmcp%3Fref%3D${g.ref}`), g.path);
+  }
 });
 
 await test("Firmkit's domains are the platform's: never a founder's own domain, \"*\" zone, assigned subdomain, outbound fetch or bash target", async () => {

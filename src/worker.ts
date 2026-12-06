@@ -62,6 +62,7 @@ import termsPageHTML from "../public/terms.html";
 import privacyPageHTML from "../public/privacy.html";
 import pricingPageHTML from "../public/pricing.html";
 import docsPageHTML from "../public/docs.html";
+import { GUIDE_PAGES } from "./pages/guides";
 
 export { CompanyDO } from "./company-do";
 // The fetch() gateway of app sandboxes (globalOutbound, via ctx.exports)
@@ -470,7 +471,10 @@ export default {
       "/privacy": privacyPageHTML,
       "/pricing": pricingPageHTML,
       // How to connect and what the tools do: the stores ask for a docs URL
-      "/docs": docsPageHTML
+      "/docs": docsPageHTML,
+      // One page per AI client (/claude, /chatgpt, ..., /agents) and the
+      // comparisons (/vs/polsia, /vs/diy): pages/guides.ts
+      ...GUIDE_PAGES
     };
     const staticPage = staticPages[url.pathname];
     if (staticPage) {

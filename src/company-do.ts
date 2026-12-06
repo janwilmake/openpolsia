@@ -47,6 +47,7 @@ import { beginDropZone, receiveUpload, type UploadAnswer, type UploadRequest } f
 import { receiveSecret, type SecretSaveAnswer } from "./mcp-secret";
 import { founderCard, type FounderCardAnswer, type FounderCardDeps, type FounderCardInput } from "./founder-cards";
 import { appDataInDo, companyRequest, type McpAppCompany } from "./mcp-apps";
+import { companyFunnelFacts, type CompanyFacts } from "./source-funnel";
 
 export class CompanyDO extends DurableObject<Env> {
   private initialized = false;
@@ -397,6 +398,15 @@ export class CompanyDO extends DurableObject<Env> {
         ...stripeCardActions({ env: this.env, sql, companyId, stripe: this.apps.stripe })
       })
     };
+  }
+
+  /** The owner's funnel per source (source-funnel.ts): has an app been
+   *  live, has a live app taken a sign-up. Reads only; a DO without apps
+   *  (never used, or wiped) isn't set up for this. */
+  async funnelFacts(): Promise<CompanyFacts> {
+    if (!this.hasApps()) return { live: false, signup: false };
+    if (this.analyticsBuffer.size) this.flushAnalytics();
+    return companyFunnelFacts(this.ctx.storage.sql);
   }
 
   /** A note in the chat about an account tool's write over MCP

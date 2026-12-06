@@ -4,6 +4,8 @@ What waits on whom. Updated by Claude at the end of every work session; last upd
 
 ## Waiting for Jan
 
+- [ ] **Tool waves** (`research/tools-roi.md`): OK the order (1 launch kit + legal pages + invoices, 2 email from apps, 3 downloads, 4 AI in apps, 5 screenshots/PDFs, 6 social posting, 7 newsletter, 8 booking, …); start the slow approvals now (Meta app review, TikTok audit, X developer app, LinkedIn page API).
+- [ ] **Name**: Firmkit everywhere (README, roadmap) instead of "Open Polsia"?
 - [ ] **OpenAI ID check**: platform.openai.com → Organization settings → Verifications → Start (Individual, or Business for W). Needed to submit the ChatGPT app.
 - [ ] **ChatGPT reviewer login**: A (a separate Google account for reviewers) or B (a password login, about 1 day of work).
 - [ ] **MCP Bundles**: check the Firmkit bundle page is published.
@@ -12,7 +14,6 @@ What waits on whom. Updated by Claude at the end of every work session; last upd
 - [ ] **Read /terms and /privacy** (live) and check the promises not backed by code: 30-day notices, 18+, pausing mail after complaints.
 - [ ] **Decide**: email founders about the move and the lower tiered fee? Count lost disputes like refunds (no fee)?
 - [ ] **Say go or no**: mirror this repo to `firmkit-ai/firmkit` with a GitHub Action and a deploy key.
-- [ ] **Say go or no**: the Polsia-style onboarding steps (new company or grow, idea or surprise me) in the OAuth flow.
 - [ ] **Before 2 Jan**: test one month of fee refunds in Stripe test mode (expanded charge list).
 - [ ] **Test a routine trigger**: a Claude routine with an API trigger, `setRoutineTrigger`, then `testRoutineTrigger`; check the run has the Firmkit tools.
 - [ ] Later, your call: MCP Market remote listing ($69).
@@ -27,6 +28,11 @@ What waits on whom. Updated by Claude at the end of every work session; last upd
   - [ ] Later: Microsoft Copilot Studio (Partner Center), awesome-copilot (needs a root plugin.json in firmkit-agent; Claude can add it)
 
 ## In progress (Claude)
+
+- [ ] Email from apps, phase 1 (transactional): limits 50/500 a day, preview mail to the founder, per-company caps and auto-pause so no company can push the shared Resend account over its limits.
+Top 5, decided 6 Dec:
+- [ ] First 5 minutes: Polsia-style onboarding in the OAuth flow, then `start-my-business` to a live site with a sign-up form.
+- [ ] Weekly routine 100%: the routine mails the founder; nudge emails until it is set up (Jan OKs the email text before it goes out).
 
 - [ ] Pages per AI client (`/claude`, `/claude-code`, `/chatgpt`, `/cursor`, `/codex`, `/gemini`, `/vscode`) and `/vs/polsia`, `/vs/diy`; then deploy.
 - [ ] ChatGPT demo video (5 test cases in ChatGPT), after the reviewer login.

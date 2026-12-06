@@ -9,6 +9,7 @@ import { connectWebhookHealth, feeReturnProblems, moneyText, type WebhookHealth,
 import { feeRebateProblems, type FeeMonthProblem } from "../stripe-fee-rebates";
 import { mcpMetrics } from "../mcp";
 import { signupSources, type SignupSourceReport } from "../signup-source";
+import { sourceFunnel, type FunnelCounts, type SourceFunnelReport } from "../source-funnel";
 
 // Customers' numbers leave out eval companies and eval users (evals.ts);
 // admin runs (admin_*: the company AI's support runs, admin images) and
@@ -153,6 +154,27 @@ export function signupSourcesSection(r: SignupSourceReport | null): string {
 <div class="box"><table><thead><tr><th>Day</th><th>Source</th><th>Sign-ups</th></tr></thead><tbody>${days || '<tr><td colspan="3">None yet</td></tr>'}</tbody></table></div>`;
 }
 
+const FUNNEL_HEAD = `<th title="First MCP connection in the period">Connected</th><th title="Has a company">Company</th><th title="An app promoted to live">Live</th><th title="A live app took a form post or POST /signup">Sign-up</th><th title="A live Stripe payment through the company">Sale</th><th title="A tool call 7–14 days after connecting / founders past day 14">Wk 2</th>`;
+
+/** One funnel's cells: counts, the share of connected in small. */
+export function funnelCells(c: FunnelCounts): string {
+  const p = (n: number) => `${n}${c.connected ? ` <small>${Math.round((100 * n) / c.connected)}%</small>` : ""}`;
+  return `<td>${c.connected}</td><td>${p(c.company)}</td><td>${p(c.live)}</td><td>${p(c.signup)}</td><td>${p(c.sale)}</td><td>${c.week2Eligible ? `${c.week2}/${c.week2Eligible}` : "–"}</td>`;
+}
+
+/** The funnel per source (source-funnel.ts): per source and brand, then
+ *  per week. Counts only. */
+export function sourceFunnelSection(r: SourceFunnelReport | null): string {
+  const head = `<h2>Funnel by source (${r ? r.days : 30} days)</h2>`;
+  if (!r) return head + '<p class="note">Not available (the query failed: see the logs).</p>';
+  const sources = r.bySource.map((s) => `<tr><td>${esc(s.source)}</td><td>${esc(s.brand)}</td>${funnelCells(s)}</tr>`).join("");
+  const weeks = r.byWeek.map((w) => `<tr><td>${esc(w.week)}</td><td>${esc(w.source)}</td>${funnelCells(w)}</tr>`).join("");
+  return `${head}
+${r.companiesUnread ? `<p class="note">${r.companiesUnread} companies not read: Live and Sign-up may be low.</p>` : ""}
+<div class="box"><table><thead><tr><th>Source</th><th>Brand</th>${FUNNEL_HEAD}</tr></thead><tbody>${sources || '<tr><td colspan="8">None yet</td></tr>'}${sources ? `<tr><td><strong>All</strong></td><td></td>${funnelCells(r.total)}</tr>` : ""}</tbody></table></div>
+<div class="box"><table><thead><tr><th>Week of</th><th>Source</th>${FUNNEL_HEAD}</tr></thead><tbody>${weeks || '<tr><td colspan="8">None yet</td></tr>'}</tbody></table></div>`;
+}
+
 export async function adminMetricsResponse(env: Env): Promise<Response> {
   const db = env.DB;
   const [weeks, totals, byGroup, topUsers, since] = await Promise.all([
@@ -240,6 +262,10 @@ export async function adminMetricsResponse(env: Env): Promise<Response> {
     console.error("signup sources failed", String(e).slice(0, 200));
     return null;
   });
+  const funnelBySource = await sourceFunnel(env).catch((e) => {
+    console.error("source funnel failed", String(e).slice(0, 200));
+    return null;
+  });
   const pc =(a: number, b: number) => (b ? Math.round((100 * a) / b) + "%" : "–");
   const funnelRows = (funnel.results ?? [])
     .map(
@@ -314,6 +340,7 @@ ${mail ? `<div class="kpi"${mail.atResend >= MAIL_DOMAIN_WARN_AT ? ' style="bord
 <p class="note">Cost and sign-ups are customers' only. "Admin &amp; evals": admin runs and everything eval companies cost; it counts in the margin.</p>
 <p class="note">Weeks start on Monday. Before 29 Nov 2026, revenue comes from Stripe payments, and cost (marked est.) is estimated from each week's AI steps at the measured old-model rate.</p>
 <div class="box"><table><thead><tr><th>Week of</th><th>Sign-ups</th><th>Revenue</th><th>Cost</th><th>Admin &amp; evals</th><th>Margin</th></tr></thead><tbody>${rows || '<tr><td colspan="6">No data yet</td></tr>'}</tbody></table></div>
+${sourceFunnelSection(funnelBySource)}
 ${signupSourcesSection(sources)}
 ${reconcileHtml}
 ${mcpHtml}
