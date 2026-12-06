@@ -72,6 +72,32 @@ Slow approvals to start before building: the ad networks' (TikTok's ad-account l
 
 Rules for every tool: integrate officially, once per service; powers grow with proven behaviour and revenue (limits for new companies, a switch per company); spending goes through credits with budgets and approval cards; the AI says it's an AI on calls, in chats and in briefs to humans; no calls or marketing messages without consent.
 
+## Business types
+
+Could a business run entirely through Firmkit? Per type, the gaps and a companion MCP server or tool to use meanwhile: [research/business-types.md](research/business-types.md) (7 Dec 2026). Target first: coaches, consultants and freelancers; digital products and creators; indie SaaS and AI products; then web design and AI agencies once the agency pack is in. Gaps that recur, ranked by types unlocked against effort (P platform, R recipe):
+
+| # | Gap | Kind | Types | Effort | Status |
+|---|---|---|---|---|---|
+| 1 | Customer login (magic link, then Google login) and a client portal | R + P | 14 | S | Google login queued |
+| 2 | CMS: content edited without AI | R | 7 | S | New |
+| 3 | Proposals and simple e-signatures | R | 8 | S | New |
+| 4 | Agency pack: handover, agency pricing, white label | P | 7 | M | New |
+| 5 | Team seats and roles | P | 10 | M | Multiplayer v1 |
+| 6 | VAT (Stripe Tax, OSS) | P | 6 | S | Queued |
+| 7 | Paid ads, first-party | P | 8 | L | Top priority |
+| 8 | Instagram, Facebook, TikTok, YouTube, Pinterest | P | 9 | Approvals | Waiting on reviews |
+| 9 | Google Business Profile | P | 6 | M | Access applied |
+| 10 | SMS and WhatsApp reminders | P / X | 6 | L | Not now |
+| 11 | Shop: stock, returns, shipping options | R | 5 | S | Batch B |
+| 12 | Templates: tickets, classes, stays, donations, courses | R | 9 | S each | New |
+| 13 | Email sequences, list import | P | 5 | M | New |
+| 14 | Video hosting and rooms | P | 6 | M | App platform |
+| 15 | Rank tracking, Search Console | P | 3 | M | New |
+| 16 | In-person payments | P | 4 | M | Not built |
+| 17 | Marketplace payouts | P | 2 | L | Not built |
+
+Proposed next, after ads: multiplayer v1 with ownership transfer, Google login for apps, an agency plan (pricing and white label), VAT, newsletter sequences; recipe batch D (CMS, review links, proposals with click-to-sign, client report, customer portal).
+
 ## Distribution
 
 Plan and numbers: [research/distribution-plan.md](research/distribution-plan.md). One line everywhere: "The company MCP: your AI starts and runs a company with you."
