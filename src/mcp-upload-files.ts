@@ -59,7 +59,7 @@ export const UPLOAD_FILES_TOOL: McpToolDef = {
   title: "Upload files",
   description:
     "Show the founder a drop zone in the chat to upload files or a whole folder from their computer into a folder of the company's documents (apps/<app>/ for an app, or research/, brand/, the top). For chats without a shell (claude.ai web, desktop, mobile); with a shell, uploadLink and curl are quicker. " +
-    `The files land as with uploadLink: text and .png/.jpg/.jpeg/.webp files become documents, other binary or larger files company files, or under apps/<app>/ that app's preview files. Valid ${UPLOAD_FILES_TTL_MS / 60_000} minutes, up to ${MAX_UPLOAD_ENTRIES} files and ${MAX_UPLOAD_BYTES / MB} MB (also ${MCP_UPLOAD_BYTES_PER_DAY / MB} MB a day per company). ` +
+    `The files land as with uploadLink: text and .png/.jpg/.jpeg/.webp files become documents, other binary or larger files company files, or under apps/<app>/ that app's preview files (copyFile puts one in the live app). Valid ${UPLOAD_FILES_TTL_MS / 60_000} minutes, up to ${MAX_UPLOAD_ENTRIES} files and ${MAX_UPLOAD_BYTES / MB} MB (also ${MCP_UPLOAD_BYTES_PER_DAY / MB} MB a day per company). ` +
     "Documents it changes keep their earlier version in the trash; replace: true first moves the folder's documents to the trash as one entry (restoreFromTrash undoes it). When the founder is done, the view tells you what landed. Documents in an app folder are online after the next deployApp.",
   inputSchema: {
     type: "object",

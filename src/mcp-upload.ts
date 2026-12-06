@@ -88,7 +88,7 @@ export function uploadLinkTool(ctx: ToolContext) {
       "Get a one-time URL to upload files into a folder of the company's documents (apps/<app>/ for an app, or research/, brand/, the top). " +
       "Your shell sends the bytes, never the tool call: a folder as a .tar.gz with `tar czf - -C ./dist . | curl -sS -T - '<url>'`, or one file with `curl -sS -T hero.jpg '<url>?path=images/hero.jpg'`. " +
       `The URL works once, for ${UPLOAD_TTL_MS / 60_000} minutes, up to ${MAX_UPLOAD_BYTES / MB} MB (also ${MCP_UPLOAD_BYTES_PER_DAY / MB} MB a day per company) and ${MAX_UPLOAD_ENTRIES} files. ` +
-      `Text and .png/.jpg/.jpeg/.webp files become documents (up to ${Math.round(MAX_SAVED_DOC_BYTES / 1024)} KB each; an app folder's file and size limits apply); other binary or larger files become company files at the same path, or under apps/<app>/ that app's preview files (env.FILES in the preview only; not copied to the live app). ` +
+      `Text and .png/.jpg/.jpeg/.webp files become documents (up to ${Math.round(MAX_SAVED_DOC_BYTES / 1024)} KB each; an app folder's file and size limits apply); other binary or larger files become company files at the same path, or under apps/<app>/ that app's preview files (env.FILES in the preview only; not copied to the live app: copyFile puts one there). ` +
       "Documents the upload changes keep their earlier version in the trash, and replace: true also moves the folder's documents that aren't in the upload there: one entry, restoreFromTrash undoes the upload. A file already at a path goes to the trash before it is replaced. The answer of curl lists saved and notSaved (with the reason). Documents in an app folder are online after the next deployApp.",
     inputSchema: z.object({
       folder: z.string().describe('Folder of documents, e.g. "apps/blog/" ("" for the top)'),
@@ -574,7 +574,7 @@ export async function receiveUpload(d: McpDeps, caller: McpCaller, u: UploadRequ
       if (p.title.startsWith("apps/") && !m) throw new FilesError(400, "a file directly in apps/ can't be stored: put it in an app's folder");
       const files = new ScopedFiles({ bucket, db: d.db, companyId: d.companyId, tier, scope: m ? { kind: "app", app: m[1], env: "preview" } : { kind: "company" } });
       const path = m ? m[2] : p.title;
-      const where = m ? `${m[1]}'s preview files (${p.why}): env.FILES.get("${m[2]}") in the preview; not copied to the live app` : `company files (${p.why}): listFiles, fileLink`;
+      const where = m ? `${m[1]}'s preview files (${p.why}): env.FILES.get("${m[2]}") in the preview; not copied to the live app (copyFile to apps/${m[1]}/production/${m[2]} puts it there)` : `company files (${p.why}): listFiles, fileLink`;
       const old = await files.head(path);
       if (old) {
         const got = old.size === p.data.byteLength ? await files.get(path) : null;
