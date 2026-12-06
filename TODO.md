@@ -40,10 +40,10 @@ What waits on whom. Updated by Claude at the end of every work session; last upd
 
 ## In progress (Claude)
 
-- [ ] After the open PRs are merged: one move-only PR, `src/` into `platform/`, `mcp/` and `capabilities/<name>/` (hosting, domains, email, payments, git, files, social, analytics, ai), and split `apps.ts`. No behaviour change.
+- [ ] **src/ in folders** ([#182](https://github.com/janwilmake/openpolsia/pull/182)): `src/` into `platform/`, `mcp/` and `capabilities/<name>/`, move-only, plus a separate commit with the review fixes of #181. Review and merge; then #166 and #144 rebase (their file map is in the PR). Next, its own PR: split `apps.ts`.
 - [ ] **Wallet**: each paid company includes $50 usage a month (was $20); one wallet per account for the rest, top-ups from $10, optional auto-recharge, a monthly wallet cap per company. Review before merge (money).
 - [ ] **Billing link**: `/billing` on both brands (Stripe portal or subscribe); `createCompany` and the `billing` tool give it.
-- [ ] **Meta social posting** ([#181](https://github.com/janwilmake/openpolsia/pull/181)): Threads, Instagram and Facebook Pages behind their keys; migration 0057. Review before merge (tokens, Meta's deletion callbacks); merge after the TikTok PR (same files).
+- [ ] **Meta social posting** ([#181](https://github.com/janwilmake/openpolsia/pull/181), merged): its review fixes (expired link on the Page pick, revoke while a Page choice is open, media types, one wait limit per carousel, deletion wording) are in #182.
 Top 5, decided 6 Dec:
 - [ ] Weekly routine 100%: the routine mails the founder; nudge emails until it is set up (Jan OKs the email text before it goes out).
 
