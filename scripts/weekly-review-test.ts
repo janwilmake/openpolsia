@@ -123,7 +123,7 @@ const env = { DB, RESEND_API_KEY: "re_test", BETTER_AUTH_SECRET: SECRET } as any
  *  each simulated day starts with fresh ones */
 const cronOn = async (ms: number) => {
   main.exec("DELETE FROM daily_cap");
-  return sendWeeklyNudges(env, ms);
+  return sendWeeklyNudges(env, ms, { pauseMs: 0 });
 };
 const nudgesTo = (email: string) => resend.filter((s) => s.body.to[0] === email && /weekly review/i.test(s.body.subject));
 const row = (id: string) => q(`SELECT * FROM weekly_review WHERE company_id = ?`, id)[0];
@@ -132,6 +132,11 @@ addUser("u1", "Ann Founder", "ann@example.com");
 addUser("u2", "Bo", "bo@example.com", "firmkit");
 addUser("u3", "Cy", "cy@example.com");
 addUser("u4", "", "dee@example.com");
+const grant = (id: string, user: string, clientId: string, name: string, revoked: string | null = null) =>
+  main.prepare(`INSERT INTO mcp_grant (id, user_id, company_id, preset, client_id, client_name, created_at, revoked_at) VALUES (?, ?, 'x', 'mcp', ?, ?, ?, ?)`).run(id, user, clientId, name, iso(T0), revoked);
+// These founders connected Claude (the weekly review's reminders); the
+// connect-first ones below have no connection
+for (const u of ["u1", "u2", "u3", "u4"]) grant("claude-" + u, u, "claude-client", "Claude");
 
 // ---------- Detection ----------
 
@@ -378,15 +383,13 @@ await test("reminders: at most 8 per company in all, also when the weekly review
   assert.equal(await cronOn(T0 + (day + 30) * DAY), 0);
 });
 
-await test("reminders: not to a founder whose only live connections are ChatGPT's; one Claude connection, or none, still gets them", async () => {
-  main.exec(`DELETE FROM "company"; DELETE FROM weekly_review; DELETE FROM mcp_grant;`);
+await test("reminders: the weekly review's not to a founder whose only live connections are ChatGPT's; one Claude connection still gets them", async () => {
+  main.exec(`DELETE FROM "company"; DELETE FROM weekly_review;`);
   addUser("g1", "Gee", "gee@example.com");
   addUser("g2", "Hal", "hal@example.com");
   addCompany("c1", "g1", "OnlyChat", { created: T0 - 2 * DAY, used: T0 });
   addCompany("c2", "g2", "Mixed", { created: T0 - 2 * DAY, used: T0 });
-  addCompany("c3", "u3", "NoGrants", { created: T0 - 2 * DAY, used: T0 });
-  const grant = (id: string, user: string, clientId: string, name: string, revoked: string | null = null) =>
-    main.prepare(`INSERT INTO mcp_grant (id, user_id, company_id, preset, client_id, client_name, created_at, revoked_at) VALUES (?, ?, 'x', 'mcp', ?, ?, ?, ?)`).run(id, user, clientId, name, iso(T0), revoked);
+  addCompany("c3", "u3", "Claude only", { created: T0 - 2 * DAY, used: T0 });
   grant("a", "g1", "https://chatgpt.com/oauth/client.json", "ChatGPT");
   grant("b", "g1", "claude-old", "Claude", iso(T0 - DAY)); // revoked: doesn't count
   grant("c", "g2", "https://chatgpt.com/oauth/client.json", "ChatGPT");
@@ -395,6 +398,95 @@ await test("reminders: not to a founder whose only live connections are ChatGPT'
   assert.equal(await cronOn(T0), 2);
   assert.deepEqual(resend.map((s) => s.body.to[0]).sort(), ["cy@example.com", "hal@example.com"]);
   assert.equal(row("c1"), undefined, "nothing claimed for the ChatGPT-only founder");
+});
+
+// ---------- Connect first: founders who never connected an AI ----------
+
+await test("connect first: a founder without any connection gets the connect email (newest company only, made at any time), weekly, at most 4; nothing about the weekly review", async () => {
+  main.exec(`DELETE FROM "company"; DELETE FROM weekly_review;`);
+  addUser("k1", "Kim Old", "kim@example.com");
+  addCompany("k-old", "k1", "Older Co", { created: T0 - 400 * DAY });
+  addCompany("k-new", "k1", "Newer Co", { created: T0 - 200 * DAY });
+  resend = [];
+  for (const d of [0, 1, 7, 14, 21, 28, 60]) await cronOn(T0 + d * DAY);
+  const sent = resend.filter((x) => x.body.to[0] === "kim@example.com");
+  assert.deepEqual(sent.map((x) => x.body.subject), Array(NUDGE_MAX).fill("Connect Newer Co to your AI"));
+  assert.deepEqual(sent.map((x) => x.body.text.match(/this is (\d) of 4/)?.[1]), ["1", "2", "3", "4"]);
+  assert.deepEqual(sent.map((x) => x.key), [0, 7, 14, 21].map((d) => `connect-nudge-k-new-${iso(T0 + d * DAY).slice(0, 10)}`));
+  assert.equal(row("k-old"), undefined, "one company per founder");
+  assert.equal(row("k-new").connect_nudges, 4);
+  assert.equal(row("k-new").nudges, 0);
+  assert.equal(row("k-new").total_nudges, 4);
+});
+
+await test("connect first: the text (what changed, the connector address with ?ref=email, the guides, what the AI can do, the stop link) and List-Unsubscribe", async () => {
+  main.exec(`DELETE FROM "company"; DELETE FROM weekly_review;`);
+  addUser("k2", "Lou", "lou@example.com");
+  addCompany("k2c", "k2", "Lou's Shop", { created: T0 - 90 * DAY });
+  resend = [];
+  await cronOn(T0);
+  const b = resend[0].body;
+  const stop = await stopUrl(SECRET, "k2", BRANDS.openpolsia);
+  assert.equal(b.from, "OpenPolsia <noreply@openpolsia.com>");
+  assert.equal(b.subject, "Connect Lou's Shop to your AI");
+  assert.equal(
+    b.text,
+    [
+      "Hi Lou,",
+      "",
+      "OpenPolsia has changed: the dashboard and the built-in AI are gone. You now run Lou's Shop from your own AI, such as Claude, ChatGPT or Cursor. Your website and documents are still there.",
+      "",
+      "To connect, add this connector address in your AI:",
+      "",
+      "  https://openpolsia.com/mcp?ref=email",
+      "",
+      "Steps for your AI: https://openpolsia.com/agents",
+      "",
+      "Your AI can then change and deploy your website, answer customer email, and check your visitors, sign-ups and payments.",
+      "",
+      "These reminders stop once you connect (this is 1 of 4).",
+      `Stop these reminders: ${stop}`,
+      "",
+      "OpenPolsia"
+    ].join("\n")
+  );
+  assert.ok(b.html.includes(`<a href="https://openpolsia.com/agents">Steps for your AI</a>`));
+  assert.ok(b.html.includes(`<a href="${stop}" style="color:#666">Stop these reminders</a>`));
+  assert.doesNotMatch(b.text + b.html, /\{\{|\}\}|undefined|null|NaN|weekly review/i);
+  assert.deepEqual(b.headers, { "List-Unsubscribe": `<${stop}>`, "List-Unsubscribe-Post": "List-Unsubscribe=One-Click" });
+});
+
+await test("connect first: stops as soon as they connect (any connection, revoked too); then the weekly review's reminders, a week after the last, counting toward the 8", async () => {
+  main.exec(`DELETE FROM "company"; DELETE FROM weekly_review;`);
+  addUser("k3", "Max", "max@example.com");
+  addCompany("k3c", "k3", "Max Co", { created: T0 - 90 * DAY });
+  resend = [];
+  await cronOn(T0);
+  await cronOn(T0 + 7 * DAY);
+  grant("k3-claude", "k3", "claude-client", "Claude", iso(T0 + 8 * DAY));
+  main.prepare(`UPDATE "company" SET last_used_at = ? WHERE id = 'k3c'`).run(iso(T0 + 8 * DAY));
+  assert.equal(await cronOn(T0 + 9 * DAY), 0, "a week since the last one");
+  assert.equal(await cronOn(T0 + 14 * DAY), 1);
+  for (const d of [21, 28, 35, 42, 49]) await cronOn(T0 + d * DAY);
+  const subjects = resend.filter((x) => x.body.to[0] === "max@example.com").map((x) => x.body.subject);
+  assert.deepEqual(subjects, ["Connect Max Co to your AI", "Connect Max Co to your AI", ...Array(4).fill("Set up your weekly review for Max Co")]);
+  const w = row("k3c");
+  assert.deepEqual([w.connect_nudges, w.nudges, w.total_nudges], [2, 4, 6]);
+});
+
+await test("connect first: a Firmkit founder's is Firmkit's (firmkit.cc/mcp?ref=email, firmkit.cc/agents, the stop link)", async () => {
+  main.exec(`DELETE FROM "company"; DELETE FROM weekly_review;`);
+  addUser("k4", "Ned", "ned@example.com", "firmkit");
+  addCompany("k4c", "k4", "Crates", { created: T0 - 10 * DAY, brand: "firmkit" });
+  resend = [];
+  await cronOn(T0);
+  const b = resend[0].body;
+  assert.equal(b.from, "Firmkit <noreply@openpolsia.com>");
+  assert.match(b.text, /^Firmkit has changed: /m);
+  assert.match(b.text, /^  https:\/\/firmkit\.cc\/mcp\?ref=email$/m);
+  assert.match(b.text, /Steps for your AI: https:\/\/firmkit\.cc\/agents/);
+  assert.match(b.text, /Stop these reminders: https:\/\/firmkit\.cc\/weekly-review\/stop\/k4\./);
+  assert.doesNotMatch(b.text + b.html, /OpenPolsia|openpolsia\.com/);
 });
 
 // ---------- The stop link ----------

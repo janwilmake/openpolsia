@@ -21,9 +21,16 @@
 // footer line of ours. At most UPDATES_PER_DAY per company and UTC day,
 // within the platform cap (caps.ts weekly_update_email).
 //
-// The reminders (sendWeeklyNudges, the daily cron at 07:00 UTC): to the
-// founder of a company without a weekly update in the last 8 days, from
-// the brand's noreply address. The first on the first run at least 24
+// The reminders (sendWeeklyNudges, the daily cron at 07:00 UTC), from the
+// brand's noreply address, two kinds:
+// - Connect first (connectEmail): a founder without any MCP connection
+//   (no mcp_grant, revoked ones included: an account from before the move
+//   to MCP) on their newest company, made at any time; at most NUDGE_MAX,
+//   stopped by their first connection.
+// - The weekly review (nudgeEmail): the founder of a company without a
+//   weekly update in the last 8 days, once they have connected.
+// Both: one a week, NUDGE_LIFETIME_MAX in all per company, the same stop
+// link. The weekly review's: the first on the first run at least 24
 // hours after the company was made, then one a week, at most NUDGE_MAX (4)
 // since the last weekly update; a weekly update stops them and sets the
 // count back to 0; NUDGE_LIFETIME_MAX (8) in all, lapses included. Only
@@ -59,7 +66,7 @@ export const NUDGE_EVERY_MS = 7 * 86400_000 - 3 * 3600_000;
 /** Only companies made or used over MCP this recently. */
 export const NUDGE_ACTIVE_DAYS = 30;
 /** Companies one cron run looks at. */
-const NUDGE_BATCH = 100;
+const NUDGE_BATCH = 300;
 /** sendWeeklyUpdate calls per company and UTC day (a scheduled run, a Run
  *  now to test it, one more). */
 export const UPDATES_PER_DAY = 3;
@@ -191,46 +198,81 @@ export interface NudgeEmail {
   html: string;
 }
 
-/** A reminder's subject and body, written for OpenPolsia (sendPlatformEmail
- *  puts them in the company's brand). lastUpdateAt: the weekly review ran
- *  before and stopped. */
+/** The parts both reminders share, as text and as HTML (links behind
+ *  their text): a string is a paragraph, { code } a line to paste, a link
+ *  part a link line. */
+type Part = string | { code: string } | { label: string; url: string };
+function render(o: { firstName: string; parts: Part[]; until: string; n: number; stopUrl: string }): { text: string; html: string } {
+  const text = [`Hi ${o.firstName},`, ""];
+  const e = escapeHtml;
+  const p = (s: string) => `<p style="margin:0 0 14px">${s}</p>`;
+  let html = `<div style="font-family:system-ui,-apple-system,sans-serif;font-size:15px;line-height:1.5;color:#222;max-width:520px">` + p(`Hi ${e(o.firstName)},`);
+  for (const part of o.parts) {
+    if (typeof part === "string") {
+      text.push(part, "");
+      html += p(e(part));
+    } else if ("code" in part) {
+      text.push(`  ${part.code}`, "");
+      html += `<p style="margin:0 0 14px;padding:10px 14px;background:#f3f3f3;border-radius:6px;font-family:ui-monospace,Menlo,monospace">${e(part.code)}</p>`;
+    } else {
+      text.push(`${part.label}: ${part.url}`, "");
+      html += p(`<a href="${e(part.url)}">${e(part.label)}</a>`);
+    }
+  }
+  text.push(`${o.until} (this is ${o.n} of ${NUDGE_MAX}).`, `Stop these reminders: ${o.stopUrl}`, "", "OpenPolsia");
+  html +=
+    `<p style="margin:0 0 14px;color:#666;font-size:13px">${e(o.until)} (this is ${o.n} of ${NUDGE_MAX}). <a href="${e(o.stopUrl)}" style="color:#666">Stop these reminders</a></p>` +
+    p("OpenPolsia") +
+    `</div>`;
+  return { text: text.join("\n"), html };
+}
+
+/** The weekly review reminder (a connected founder), written for
+ *  OpenPolsia (sendPlatformEmail puts it in the company's brand).
+ *  lastUpdateAt: the weekly review ran before and stopped. */
 export function nudgeEmail(o: { firstName: string; companyName: string; n: number; lastUpdateAt: string | null; stopUrl: string }): NudgeEmail {
   const stopped = o.lastUpdateAt ? new Date(o.lastUpdateAt).toLocaleDateString("en-GB", { day: "numeric", month: "long", timeZone: "UTC" }) : null;
   const subject = stopped ? `Your weekly review for ${o.companyName} stopped` : `Set up your weekly review for ${o.companyName}`;
-  const opening = stopped
-    ? `${o.companyName}'s weekly update hasn't arrived since ${stopped}. The scheduled task in Claude may be paused, or it lost the OpenPolsia connector.`
-    : `${o.companyName} has no weekly review yet. Once a week, Claude checks your visitors, sign-ups and revenue, and emails you what to do this week.`;
-  const ask = stopped ? "To set it up again, say this to Claude (with OpenPolsia connected):" : "To set it up, say this to Claude (with OpenPolsia connected):";
-  const until = stopped ? "These reminders stop once a weekly update arrives again" : "These reminders stop once your first weekly update arrives";
-  const text = [
-    `Hi ${o.firstName},`,
-    "",
-    opening,
-    "",
-    ask,
-    "",
-    `  ${SETUP_PHRASE}`,
-    "",
-    `How it works: ${DOCS_URL}`,
-    "",
-    `${until} (this is ${o.n} of ${NUDGE_MAX}).`,
-    `Stop these reminders: ${o.stopUrl}`,
-    "",
-    "OpenPolsia"
-  ].join("\n");
-  const e = escapeHtml;
-  const p = (s: string) => `<p style="margin:0 0 14px">${s}</p>`;
-  const html =
-    `<div style="font-family:system-ui,-apple-system,sans-serif;font-size:15px;line-height:1.5;color:#222;max-width:520px">` +
-    p(`Hi ${e(o.firstName)},`) +
-    p(e(opening)) +
-    p(e(ask)) +
-    `<p style="margin:0 0 14px;padding:10px 14px;background:#f3f3f3;border-radius:6px;font-family:ui-monospace,Menlo,monospace">${e(SETUP_PHRASE)}</p>` +
-    p(`<a href="${e(DOCS_URL)}">How it works</a>`) +
-    `<p style="margin:0 0 14px;color:#666;font-size:13px">${e(until)} (this is ${o.n} of ${NUDGE_MAX}). <a href="${e(o.stopUrl)}" style="color:#666">Stop these reminders</a></p>` +
-    p("OpenPolsia") +
-    `</div>`;
-  return { subject, text, html };
+  const body = render({
+    firstName: o.firstName,
+    parts: [
+      stopped
+        ? `${o.companyName}'s weekly update hasn't arrived since ${stopped}. The scheduled task in Claude may be paused, or it lost the OpenPolsia connector.`
+        : `${o.companyName} has no weekly review yet. Once a week, Claude checks your visitors, sign-ups and revenue, and emails you what to do this week.`,
+      stopped ? "To set it up again, say this to Claude (with OpenPolsia connected):" : "To set it up, say this to Claude (with OpenPolsia connected):",
+      { code: SETUP_PHRASE },
+      { label: "How it works", url: DOCS_URL }
+    ],
+    until: stopped ? "These reminders stop once a weekly update arrives again" : "These reminders stop once your first weekly update arrives",
+    n: o.n,
+    stopUrl: o.stopUrl
+  });
+  return { subject, ...body };
+}
+
+/** The connector address in the connect reminder (?ref=email: the
+ *  connections it brings are counted as "email", mcp_grant.ref). */
+export const CONNECT_URL = "https://openpolsia.com/mcp?ref=email";
+/** The guides per AI client (pages/guides.ts). */
+export const AGENTS_URL = "https://openpolsia.com/agents";
+
+/** The reminder to a founder who never connected an AI (an account from
+ *  before OpenPolsia moved to MCP): connect first. */
+export function connectEmail(o: { firstName: string; companyName: string; n: number; stopUrl: string }): NudgeEmail {
+  const body = render({
+    firstName: o.firstName,
+    parts: [
+      `OpenPolsia has changed: the dashboard and the built-in AI are gone. You now run ${o.companyName} from your own AI, such as Claude, ChatGPT or Cursor. Your website and documents are still there.`,
+      "To connect, add this connector address in your AI:",
+      { code: CONNECT_URL },
+      { label: "Steps for your AI", url: AGENTS_URL },
+      "Your AI can then change and deploy your website, answer customer email, and check your visitors, sign-ups and payments."
+    ],
+    until: "These reminders stop once you connect",
+    n: o.n,
+    stopUrl: o.stopUrl
+  });
+  return { subject: `Connect ${o.companyName} to your AI`, ...body };
 }
 
 interface NudgeRow {
@@ -242,29 +284,45 @@ interface NudgeRow {
   brand: string | null;
   last_update_at: string | null;
   nudges: number | null;
+  connect_nudges: number | null;
   last_nudge_at: string | null;
+  /** The founder has (or had) an MCP connection */
+  connected: number;
 }
 
-/** The daily run: remind founders whose companies have no working weekly
+/** Pause after each send (Resend takes a few requests a second). */
+const SEND_PAUSE_MS = 600;
+
+/** The daily run: remind founders who never connected an AI (connect
+ *  first), and connected founders whose companies have no working weekly
  *  review. Answers how many reminders went out. */
-export async function sendWeeklyNudges(env: Pick<Env, "DB" | "RESEND_API_KEY" | "BETTER_AUTH_SECRET">, now = Date.now()): Promise<number> {
+export async function sendWeeklyNudges(env: Pick<Env, "DB" | "RESEND_API_KEY" | "BETTER_AUTH_SECRET">, now = Date.now(), o: { pauseMs?: number } = {}): Promise<number> {
   if (!env.RESEND_API_KEY || !env.BETTER_AUTH_SECRET) return 0;
+  const connected = `EXISTS (SELECT 1 FROM mcp_grant g WHERE g.user_id = c.user_id)`;
   const rows =
     ((
       await env.DB.prepare(
-        `SELECT c.id, c.name, c.user_id, c.brand, u.email, u.name AS user_name, w.last_update_at, w.nudges, w.last_nudge_at
+        `SELECT c.id, c.name, c.user_id, c.brand, u.email, u.name AS user_name, w.last_update_at, w.nudges, w.connect_nudges, w.last_nudge_at,
+                ${connected} AS connected
          FROM "company" c
          JOIN "user" u ON u.id = c.user_id
          LEFT JOIN weekly_review w ON w.company_id = c.id
          WHERE c.created_at <= ?1
-           AND (c.created_at >= ?2 OR c.last_used_at >= ?2)
            AND (c.active IS NULL OR c.active = 1)
-           AND (w.last_update_at IS NULL OR w.last_update_at < ?3)
-           AND COALESCE(w.nudges, 0) < ?4
            AND COALESCE(w.total_nudges, 0) < ?7
            AND (w.last_nudge_at IS NULL OR w.last_nudge_at <= ?5)
            AND NOT EXISTS (SELECT 1 FROM weekly_review_stop s WHERE s.user_id = c.user_id)
            AND NOT EXISTS (SELECT 1 FROM eval_company e WHERE e.id = c.id)
+           AND (
+             (${connected}
+               AND (c.created_at >= ?2 OR c.last_used_at >= ?2)
+               AND (w.last_update_at IS NULL OR w.last_update_at < ?3)
+               AND COALESCE(w.nudges, 0) < ?4)
+             OR
+             (NOT ${connected}
+               AND COALESCE(w.connect_nudges, 0) < ?4
+               AND c.id = (SELECT c2.id FROM "company" c2 WHERE c2.user_id = c.user_id ORDER BY c2.created_at DESC, c2.id DESC LIMIT 1))
+           )
          ORDER BY c.created_at
          LIMIT ?6`
       )
@@ -274,7 +332,10 @@ export async function sendWeeklyNudges(env: Pick<Env, "DB" | "RESEND_API_KEY" | 
   let sent = 0;
   for (const r of rows) {
     try {
-      if (await nudgeOne(env, r, now)) sent++;
+      if (await nudgeOne(env, r, now)) {
+        sent++;
+        await new Promise((res) => setTimeout(res, o.pauseMs ?? SEND_PAUSE_MS));
+      }
     } catch (e) {
       console.log("weekly review reminder failed", String((e as Error)?.message || e).slice(0, 160));
     }
@@ -284,20 +345,24 @@ export async function sendWeeklyNudges(env: Pick<Env, "DB" | "RESEND_API_KEY" | 
 
 async function nudgeOne(env: Pick<Env, "DB" | "RESEND_API_KEY" | "BETTER_AUTH_SECRET">, r: NudgeRow, now: number): Promise<boolean> {
   if (!r.email) return false;
-  if (await onlyChatGpt(env.DB, r.user_id)) return false;
+  const connect = !Number(r.connected);
+  // The weekly review reminder is about Claude's scheduled tasks
+  if (!connect && (await onlyChatGpt(env.DB, r.user_id))) return false;
   const at = iso(now);
-  const had = Number(r.nudges) || 0;
+  // Each track counts its own (at most 4 each); both count in the lifetime total
+  const col = connect ? "connect_nudges" : "nudges";
+  const had = Number(connect ? r.connect_nudges : r.nudges) || 0;
   // Claim this reminder first (one UPDATE: two runs at once send one); it
   // is given back when nothing goes out
   const claimed = await env.DB.prepare(
-    `INSERT INTO weekly_review (company_id, nudges, last_nudge_at, total_nudges) VALUES (?1, 1, ?2, 1)
-     ON CONFLICT(company_id) DO UPDATE SET nudges = nudges + 1, total_nudges = total_nudges + 1, last_nudge_at = ?2
-       WHERE weekly_review.nudges = ?3 AND weekly_review.last_nudge_at IS ?4 AND weekly_review.total_nudges < ?6
+    `INSERT INTO weekly_review (company_id, ${col}, last_nudge_at, total_nudges) VALUES (?1, 1, ?2, 1)
+     ON CONFLICT(company_id) DO UPDATE SET ${col} = ${col} + 1, total_nudges = total_nudges + 1, last_nudge_at = ?2
+       WHERE weekly_review.${col} = ?3 AND weekly_review.last_nudge_at IS ?4 AND weekly_review.total_nudges < ?6
          AND (weekly_review.last_update_at IS NULL OR weekly_review.last_update_at < ?5)
-     RETURNING nudges`
+     RETURNING ${col} AS n`
   )
     .bind(r.id, at, had, r.last_nudge_at, iso(now - FRESH_DAYS * DAY_MS), NUDGE_LIFETIME_MAX)
-    .first<{ nudges: number }>();
+    .first<{ n: number }>();
   if (!claimed) return false;
   let ok = false;
   try {
@@ -307,22 +372,17 @@ async function nudgeOne(env: Pick<Env, "DB" | "RESEND_API_KEY" | "BETTER_AUTH_SE
     if (!(await reserveDailyCap(env.DB, "weekly_nudge_email"))) return false;
     const brand = brandOf(r.brand);
     const stop = await stopUrl(env.BETTER_AUTH_SECRET, r.user_id, brand);
-    const mail = nudgeEmail({
-      firstName: (r.user_name || "").trim().split(/\s+/)[0] || "there",
-      companyName: r.name,
-      n: Number(claimed.nudges) || had + 1,
-      lastUpdateAt: r.last_update_at,
-      stopUrl: stop
-    });
+    const who = { firstName: (r.user_name || "").trim().split(/\s+/)[0] || "there", companyName: r.name, n: Number(claimed.n) || had + 1, stopUrl: stop };
+    const mail = connect ? connectEmail(who) : nudgeEmail({ ...who, lastUpdateAt: r.last_update_at });
     ok = await sendPlatformEmail(
       env.RESEND_API_KEY,
       { to: r.email, subject: mail.subject, text: mail.text, html: mail.html, brand, headers: { "List-Unsubscribe": `<${stop}>`, "List-Unsubscribe-Post": "List-Unsubscribe=One-Click" } },
-      `weekly-nudge-${r.id}-${at.slice(0, 10)}`
+      `${connect ? "connect" : "weekly"}-nudge-${r.id}-${at.slice(0, 10)}`
     );
     return ok;
   } finally {
     if (!ok) {
-      await env.DB.prepare(`UPDATE weekly_review SET nudges = nudges - 1, total_nudges = total_nudges - 1, last_nudge_at = ?1 WHERE company_id = ?2 AND last_nudge_at = ?3`)
+      await env.DB.prepare(`UPDATE weekly_review SET ${col} = ${col} - 1, total_nudges = total_nudges - 1, last_nudge_at = ?1 WHERE company_id = ?2 AND last_nudge_at = ?3`)
         .bind(r.last_nudge_at, r.id, at)
         .run()
         .catch(() => {});

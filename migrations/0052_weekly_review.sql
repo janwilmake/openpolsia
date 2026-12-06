@@ -9,7 +9,9 @@
 --   updates: how many weekly updates went out in all.
 --   nudges, last_nudge_at: reminders sent since the last weekly update (at
 --     most 4, one a week; a weekly update sets nudges back to 0).
---   total_nudges: reminders sent in all, never set back (at most 8).
+--   connect_nudges: reminders to connect an AI first, to a founder without
+--     any MCP connection (at most 4, on their newest company).
+--   total_nudges: reminders of both kinds in all, never set back (at most 8).
 -- weekly_review_stop: founders who clicked the reminder's stop link (or
 -- their mail client's unsubscribe): never another reminder, for any of
 -- their companies. Weekly updates still go out: the founder stops those by
@@ -22,7 +24,8 @@ CREATE TABLE IF NOT EXISTS weekly_review (
   updates INTEGER NOT NULL DEFAULT 0,
   nudges INTEGER NOT NULL DEFAULT 0,
   last_nudge_at TEXT,
-  total_nudges INTEGER NOT NULL DEFAULT 0
+  total_nudges INTEGER NOT NULL DEFAULT 0,
+  connect_nudges INTEGER NOT NULL DEFAULT 0
 );
 CREATE TABLE IF NOT EXISTS weekly_review_stop (
   user_id TEXT PRIMARY KEY,
