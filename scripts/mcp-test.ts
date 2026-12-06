@@ -3751,6 +3751,9 @@ await test("MCP apps: initialize offers resources; resources/list and read give 
     const text = ((await (await rpc(T, { jsonrpc: "2.0", id: 3, method: "resources/read", params: { uri } })).json()) as any).result.contents[0].text as string;
     assert.match(text, /setTimeout\(initialized, 1500\)/, "initialized is sent even without a usable answer");
   }
+  const retired = (await (await rpc(T, { jsonrpc: "2.0", id: 3, method: "resources/read", params: { uri: "ui://openpolsia/overview.html" } })).json()) as any;
+  assert.equal(retired.result.contents[0].uri, "ui://openpolsia/overview.html", "a retired URI still answers, under its own name");
+  assert.match(retired.result.contents[0].text, /openpolsia-overview/);
   const missing = (await (await rpc(T, { jsonrpc: "2.0", id: 4, method: "resources/read", params: { uri: "ui://openpolsia/nope.html" } })).json()) as any;
   assert.equal(missing.error.code, -32002);
   const tools = ((await (await rpc(T, { jsonrpc: "2.0", id: 5, method: "tools/list" })).json()) as any).result.tools as any[];
