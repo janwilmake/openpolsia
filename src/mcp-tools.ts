@@ -59,7 +59,8 @@ export interface McpDeps {
   onDataChange?: (type: string) => void;
   /** updateCompany: the DO's stored name and slug */
   onMetadataUpdate?: (updates: { slug?: string; name?: string }) => Promise<void>;
-  /** setSecret and deleteSecret: what the DO does after the dashboard's */
+  /** A secret saved by link (mcp-secret.ts) or deleted (deleteSecret):
+   *  what the DO does after the dashboard's */
   onSecretChange?: (name: string, saved: boolean) => Promise<void>;
 }
 
@@ -108,8 +109,9 @@ const q = noteValue;
 
 /** The chat note of each write tool, by its arguments and answer; null:
  *  none (nothing changed). testApp only reaches the preview and isn't
- *  noted; uploadLink is noted when the upload arrives. A note is written
- *  when the tool worked, or when it only asked the founder with a card. */
+ *  noted; uploadLink and uploadSecretLink are noted when the upload or
+ *  the value arrives. A note is written when the tool worked, or when it
+ *  only asked the founder with a card. */
 const WRITE_NOTES: Record<string, (a: any, out: any) => string | null> = {
   writeFile: (a, out) => `${out?.created ? "created" : "changed"} the document ${q(a.title)}${out?.trashed ? " (the earlier version is in the trash)" : ""}`,
   deployApp: (a) => `deployed ${q(a.name)} to preview${a.goLive ? " and put it live" : ""}`,
@@ -134,8 +136,7 @@ const WRITE_NOTES: Record<string, (a: any, out: any) => string | null> = {
   sendMail: (a, out) => `sent an email to ${q(a.to)}: ${q(a.subject)}${out?.dryRun ? " (dry run)" : ""}`,
   draftReply: (a) => `drafted a reply to the email ${q(a.emailId, 40)} (a card for you)`,
   markNoReply: (a) => `marked the email ${q(a.emailId, 40)} as needing no reply`,
-  // Only the name, never the value
-  setSecret: (_a, out) => `set the secret ${q(out?.secret?.name)}`,
+  // Only the name (uploadSecretLink is noted when the value arrives)
   deleteSecret: (a, out) => (out?.deleted ? `deleted the secret ${q(String(a.name ?? "").trim().toUpperCase())}` : null),
   assignDomain: (_a, out) => `put ${q(out?.app)} (${short(out?.env, 12)}) on ${q(out?.hostname)}`,
   updateCompany: (a) =>

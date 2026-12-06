@@ -44,7 +44,7 @@ import type { Env } from "./types";
 import { createCompanyBash, sqlDocStore, appFolderLimit, documentSource, markMcpDocuments, MCP_DOC_SOURCE, type CompanyBash } from "./bash-routes";
 import { DocsSandbox, newTitleError } from "./bash-sandbox";
 import { BASH_DAILY_REQUESTS, NET_LIMITS } from "./net-guard";
-import { listSecrets, requestSecret, saveSecret, deleteSecret } from "./secrets";
+import { listSecrets, requestSecret, deleteSecret } from "./secrets";
 import { IMAGE_TRANSFORM_DAILY, MAX_IMAGE_INPUT_BYTES } from "./image-transform";
 import { FILES_API_PATH, MAX_FILE_BYTES, FILE_QUOTA_BYTES, sizeLabel } from "./files";
 import { checkDomainForAi } from "./domain-setup";
@@ -81,6 +81,7 @@ import { CompanyTrash, DOCUMENT_TRASH, inTrash, trashPromptSection, trashTools, 
 import { fileTrashHandler } from "./files";
 import { chatAt, chatRunWriter, toolErrorResult, TURN_MAX_MS } from "./chat-log";
 import { uploadLinkTool, keepEditVersion } from "./mcp-upload";
+import { uploadSecretLinkTool } from "./mcp-secret";
 
 /** The company's trash with each kind's handler (trash.ts): documents here,
  *  apps (apps.ts), files (files.ts) and repos (repos.ts). Used by the AI's
@@ -162,8 +163,8 @@ export interface OperatorContext {
    *  sendMail uses it by itself */
   mailFrom?: string;
   /** An outside agent's call over MCP (mcp-tools.ts): its grant, the
-   *  platform origin its upload links point to (uploadLink), and what the
-   *  DO does after a secret changed (setSecret, deleteSecret) */
+   *  platform origin its links point to (uploadLink, uploadSecretLink),
+   *  and what the DO does after a secret is deleted (deleteSecret) */
   mcp?: { grantId: string; origin: string; onSecretChange?: (name: string, saved: boolean) => Promise<void> };
 }
 
@@ -206,9 +207,10 @@ export const TOOL_SCOPES = {
   // (decision of 6 December 2026): the founder is driving the agent, so it
   // does what the founder does on the dashboard, directly. Mail (with the
   // same limits, dry run and untrusted markers), the founder's secrets
-  // (setSecret, deleteSecret: MCP only; values never in answers, the log or
-  // notes), domains, updateCompany, and Stripe's API in test and live mode
-  // without approval cards (stripeRequest, MCP only; the live refund caps
+  // (uploadSecretLink: the value comes by a one-time link, never through
+  // the chat, see mcp-secret.ts; deleteSecret; both MCP only), domains,
+  // updateCompany, and Stripe's API in test and live mode without approval
+  // cards (stripeRequest, MCP only; the live refund caps
   // still apply), stripeBranding live included. Plus whoami and uploadLink
   // (MCP only, see mcp-upload.ts); repoCloneLink for the founder only;
   // testApp with every method. Each tool's own plan checks apply as for
@@ -216,7 +218,8 @@ export const TOOL_SCOPES = {
   // Never over MCP: decideCard (a person decides cards on the dashboard),
   // createTask and editTask (a task runs the company AI with all its
   // tools: an outside agent's text never becomes one), requestSecret
-  // (setSecret instead), restoreAppDb (a founder-only card), deleteRepo,
+  // (uploadSecretLink instead), setSecret (a value never goes through the
+  // chat), restoreAppDb (a founder-only card), deleteRepo,
   // justBash, webFetch and webSearch (the agent has its own shell and web),
   // generateImage (it costs us money).
   mcp: [
@@ -259,7 +262,7 @@ export const TOOL_SCOPES = {
     "draftReply",
     "markNoReply",
     "sendMessage",
-    "setSecret",
+    "uploadSecretLink",
     "deleteSecret",
     "checkDomain",
     "assignDomain",
@@ -376,9 +379,10 @@ export function scopedTools(ctx: OperatorContext) {
 }
 
 /** The MCP-only tools that act as the founder does on the dashboard:
- *  setSecret and deleteSecret (as the Secrets card: same names, checks,
- *  encryption and limits; the value is never in an answer), and
- *  stripeRequest (stripe-tools.ts). */
+ *  uploadSecretLink (a one-time link that takes the value, mcp-secret.ts)
+ *  and deleteSecret (as the Secrets card: same names, checks, encryption
+ *  and limits; a value is never in an answer), and stripeRequest
+ *  (stripe-tools.ts). */
 function mcpOnlyTools(ctx: OperatorContext) {
   const changed = async (name: string, saved: boolean) => {
     try {
@@ -388,21 +392,7 @@ function mcpOnlyTools(ctx: OperatorContext) {
     }
   };
   return {
-    setSecret: tool({
-      description:
-        "Add a secret (an API key) for the company, or replace its value, as the founder does on the dashboard's Secrets card. Apps that list it in openpolsia.json get it as env.NAME (they restart with it); the company AI uses it as $NAME in curl. The value is never shown again, also not to you.",
-      inputSchema: z.object({
-        name: z.string().describe("Capital letters, digits and _, e.g. RESEND_KEY"),
-        value: z.string().describe("The key's value (printable characters, no line breaks)")
-      }),
-      execute: async ({ name, value }) => {
-        const out = await saveSecret(ctx.sql, ctx.env?.BETTER_AUTH_SECRET || "", ctx.companyId, { name, value });
-        if ("error" in out) return { error: out.error };
-        await changed(out.secret.name, true);
-        ctx.onDataChange?.("secrets");
-        return { secret: { name: out.secret.name, setAt: out.secret.setAt }, note: "Saved. Its value is never shown; use it by name." };
-      }
-    }),
+    uploadSecretLink: uploadSecretLinkTool(ctx),
     deleteSecret: tool({
       description: "Delete one of the company's secrets by name, as the founder does on the dashboard. Apps that list it no longer get it.",
       inputSchema: z.object({ name: z.string().describe("The secret's name, e.g. RESEND_KEY") }),

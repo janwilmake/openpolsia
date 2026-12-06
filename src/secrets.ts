@@ -198,6 +198,16 @@ export function secretsVersion(sql: any, names?: string[]): string {
   return rows.map((r) => `${r.name}@${r.updated_at}`).join(",");
 }
 
+/** Why this (trimmed) value can't be a secret, or null. Never repeats the
+ *  value. */
+export function secretValueError(value: string): string | null {
+  if (!value) return "Paste the key's value.";
+  if (value.length > MAX_SECRET_VALUE) return `A value can be at most ${MAX_SECRET_VALUE} characters.`;
+  if (!/^[\x21-\x7e](?:[\x20-\x7e]*[\x21-\x7e])?$/.test(value)) return "The value can only have printable ASCII characters (letters, digits, symbols), no line breaks.";
+  if (value.length < 4) return "That value is too short to be a key.";
+  return null;
+}
+
 export async function saveSecret(
   sql: any,
   authSecret: string,
@@ -208,10 +218,8 @@ export async function saveSecret(
   const bad = [...sql.exec("SELECT 1 FROM company_secret WHERE name = ?", name)][0] ? secretNameError(name) : newSecretNameError(name);
   if (bad) return { error: bad };
   const value = typeof input.value === "string" ? input.value.trim() : "";
-  if (!value) return { error: "Paste the key's value." };
-  if (value.length > MAX_SECRET_VALUE) return { error: `A value can be at most ${MAX_SECRET_VALUE} characters.` };
-  if (!/^[\x21-\x7e](?:[\x20-\x7e]*[\x21-\x7e])?$/.test(value)) return { error: "The value can only have printable ASCII characters (letters, digits, symbols), no line breaks." };
-  if (value.length < 4) return { error: "That value is too short to be a key." };
+  const badValue = secretValueError(value);
+  if (badValue) return { error: badValue };
   if (!authSecret) return { error: "Secrets aren't available right now." };
   const exists = [...sql.exec("SELECT 1 FROM company_secret WHERE name = ?", name)][0];
   if (!exists) {

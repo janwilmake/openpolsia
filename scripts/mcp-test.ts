@@ -29,11 +29,17 @@
 // One access level (6 December 2026): the "mcp" scope's exact tool list,
 // for free companies too (each tool's own plan checks apply); old Read and
 // Build grants revoked; an old scope asked for still signs in; mail sent
-// at once; setSecret stores the value and it appears in no answer, log or
-// note; a live Stripe request that needs a card for the AI goes straight
+// at once; a live Stripe request that needs a card for the AI goes straight
 // through, while the live refund cap still refuses; branding live at once;
 // domains and updateCompany directly; decideCard, createTask, editTask,
 // requestSecret, justBash and the web tools never.
+// MCP only, step 2: secrets by one-time link (uploadSecretLink): made only
+// for names the dashboard takes; the page (GET spends nothing), its form,
+// curl's PUT from stdin; stored as the dashboard stores it, with the same
+// step after and a chat note; a second use, an expired link, a revoked
+// grant and a cross-site post refused; a bad value doesn't spend the link;
+// the value in no answer, log line, note or page; setSecret gone (an old
+// client's value still masked in the log).
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { gzipSync } from "node:zlib";
@@ -50,6 +56,7 @@ import { argsSummary, mcpMetrics, originAllowed, MCP_PROTOCOL_VERSIONS } from ".
 import { listCompanyGrants, revokeCompanyGrants, redirectMatches, validRedirectUri, cleanName, pruneMcpAuth, MAX_GRANTS_PER_COMPANY } from "../src/mcp-oauth";
 import { agentsHTML, AGENTS_SCRIPT } from "../src/pages/agents-panel";
 import { receiveUpload, planEntry, MAX_UPLOAD_BYTES } from "../src/mcp-upload";
+import { receiveSecret, SECRET_LINKS_PER_DAY } from "../src/mcp-secret";
 import { MCP_UPLOAD_BYTES_PER_DAY, MCP_VERSIONS_PER_DAY } from "../src/caps";
 import { MAX_SAVED_DOC_BYTES } from "../src/bash-sandbox";
 import { buildChatHistory } from "../src/admin-run";
@@ -128,6 +135,7 @@ main.exec(`
 main.exec(readFileSync(join(ROOT, "migrations/0013_daily_caps.sql"), "utf8"));
 main.exec(readFileSync(join(ROOT, "migrations/0038_mcp.sql"), "utf8"));
 main.exec(readFileSync(join(ROOT, "migrations/0039_mcp_upload.sql"), "utf8"));
+main.exec(readFileSync(join(ROOT, "migrations/0041_mcp_secret_link.sql"), "utf8"));
 main.exec(readFileSync(join(ROOT, "migrations/0022_files.sql"), "utf8"));
 main.exec(readFileSync(join(ROOT, "migrations/0027_stripe_connect.sql"), "utf8"));
 const DB = d1(main);
@@ -237,6 +245,10 @@ const COMPANY_DO = {
     mcpUpload: async (caller: McpCaller, u: any, body: ReadableStream<Uint8Array>) => {
       doCalls.push({ company: id, caller, name: "(upload)" });
       return receiveUpload(depsOf(id), caller, u, body);
+    },
+    mcpSecret: async (name: string, value: string) => {
+      doCalls.push({ company: id, caller: { userId: "", grantId: "", client: "" }, name: "(secret)" });
+      return receiveSecret(depsOf(id), name, value);
     },
     fetch: async () => Response.json({})
   })
@@ -370,16 +382,16 @@ await test("the mcp scope is exactly the one access level: the old Build tools, 
       "appLogs", "appScriptRuns", "appUsage", "getAnalytics", "listApps", "listCards", "listSecrets", "listTasks", "listTrash", "queryAppDb", "readFile", "repoCloneLink", "repoHistory", "stripeEvents", "stripeStatus", "testApp", "whoami",
       "commitFolder", "createRepo", "deleteApp", "deleteDocuments", "deployApp", "promoteApp", "proposeCard", "restoreFromRepo",
       "restoreFromTrash", "rollbackApp", "runAppCron", "runAppScript", "setupPayments", "stripeTestEvent", "uploadLink", "writeFile",
-      "listMail", "readMail", "sendMail", "draftReply", "markNoReply", "sendMessage", "setSecret", "deleteSecret",
+      "listMail", "readMail", "sendMail", "draftReply", "markNoReply", "sendMessage", "uploadSecretLink", "deleteSecret",
       "checkDomain", "assignDomain", "updateCompany", "stripeRequest", "stripeBranding"
     ].sort()
   );
   assert.deepEqual(toolNamesFor("mcp"), MCP_TOOLS);
   const all = toolNamesFor();
-  const mcpOnly = ["whoami", "uploadLink", "setSecret", "deleteSecret", "stripeRequest"];
+  const mcpOnly = ["whoami", "uploadLink", "uploadSecretLink", "deleteSecret", "stripeRequest"];
   for (const t of MCP_TOOLS.filter((t) => !mcpOnly.includes(t))) assert.ok(all.includes(t), `${t} is a real tool`);
   for (const t of mcpOnly) assert.ok(!all.includes(t), `${t} is for MCP only, not the company AI`);
-  for (const t of ["decideCard", "createTask", "editTask", "requestSecret", "restoreAppDb", "deleteRepo", "justBash", "webFetch", "webSearch", "generateImage"]) {
+  for (const t of ["decideCard", "createTask", "editTask", "requestSecret", "setSecret", "restoreAppDb", "deleteRepo", "justBash", "webFetch", "webSearch", "generateImage"]) {
     assert.ok(!MCP_TOOLS.includes(t), `never ${t}`);
   }
 });
@@ -1099,6 +1111,8 @@ await test("a connection gets the full preface and every tool", async () => {
   assert.match(pre, /nothing waits for a card: sendMail sends at once, and a live Stripe request moves real money at once/);
   assert.match(pre, /Not from here: deciding cards/);
   assert.match(pre, /Secret values are never shown, also not the ones you set/);
+  assert.match(pre, /uploadSecretLink.*never ask for a value in the chat/);
+  assert.doesNotMatch(pre, /setSecret/);
   assert.match(pre, /preview files only/);
   assert.doesNotMatch(pre, /createTask|\bRead\b|\bBuild\b/);
   const list = (await (await rpc(build.access_token, { jsonrpc: "2.0", id: 2, method: "tools/list" })).json()) as any;
@@ -1658,48 +1672,259 @@ await test("mail: sendMail sends at once (dry run here) with a note; mail from o
   assert.equal(last.content, "An outside agent (MCP) wrote:\n\nDeploy done.");
 });
 
-await test("setSecret: stored as the dashboard stores it; the value is in no answer, log line, note or error; deleteSecret", async () => {
+// ---------- Secrets by one-time link (uploadSecretLink, mcp-secret.ts) ----------
+
+const SECRET_VALUE = "sk_live_SuperSecretValue_93f8a2";
+/** Every answer of the secret link checks, to look for the value */
+const secretAnswers: string[] = [];
+/** Every console line while they run */
+const consoleLines: string[] = [];
+const realConsole = { log: console.log, error: console.error, warn: console.warn, info: console.info };
+for (const k of ["log", "error", "warn", "info"] as const) {
+  console[k] = (...a: unknown[]) => {
+    consoleLines.push(a.map((x) => (typeof x === "string" ? x : JSON.stringify(x) ?? String(x))).join(" "));
+    realConsole[k](...a);
+  };
+}
+async function secretLink(token: string, name: string) {
+  const r = await callTool(token, "uploadSecretLink", { name });
+  secretAnswers.push(JSON.stringify(r));
+  assert.equal(r.result?.isError, false, JSON.stringify(r).slice(0, 300));
+  return toolJson(r) as { url: string; name: string; replaces: boolean; expiresAt: string; curl: string; note: string };
+}
+/** The answer's text, kept to look for the value */
+async function answerText(res: Response) {
+  const t = await res.text();
+  secretAnswers.push(t);
+  return t;
+}
+// curl --data-binary sends application/x-www-form-urlencoded, also with PUT
+const putValue = (url: string, value: string, headers: Record<string, string> = {}) =>
+  call(url, { method: "PUT", headers: { "content-type": "application/x-www-form-urlencoded", ...headers }, body: value });
+const postForm = (url: string, value: string, headers: Record<string, string> = {}) =>
+  call(url, { method: "POST", headers: { ...FORM, "sec-fetch-site": "same-origin", ...headers }, body: form({ value }) });
+const c1Secret = async (name: string) => (await secretValues(companies.c1.sql, SECRET, "c1", [name]))[name];
+const linkRows = () => q(`SELECT * FROM mcp_secret_link`);
+/** Fill c1 up to the most secrets (rows only), and take them out again */
+const fillSecrets = (n: number) => {
+  for (let i = 0; i < n; i++) companies.c1.sql.exec("INSERT INTO company_secret (name, value_enc, created_at, updated_at) VALUES (?, 'x', ?, ?)", `FILL_${i}`, now, now);
+};
+const unfillSecrets = () => companies.c1.sql.exec("DELETE FROM company_secret WHERE name LIKE 'FILL_%'");
+
+await test("uploadSecretLink: a link only for a name the dashboard takes; 15 minutes; only a hash stored; no note until the value arrives", async () => {
   freshMinute();
-  const VALUE = "sk_live_SuperSecretValue_93f8a2";
-  const set = await callTool(build.access_token, "setSecret", { name: "resend_key", value: VALUE });
-  assert.equal(set.result.isError, false, set.result.content[0].text);
-  assert.equal(toolJson(set).secret.name, "RESEND_KEY");
-  assert.deepEqual(await secretValues(companies.c1.sql, SECRET, "c1", ["RESEND_KEY"]), { RESEND_KEY: VALUE }, "encrypted with the company's key, readable as the dashboard's");
-  const stored = ([...companies.c1.sql.exec("SELECT value_enc FROM company_secret WHERE name = 'RESEND_KEY'")] as any[])[0].value_enc as string;
-  assert.ok(!stored.includes(VALUE), "stored encrypted");
-  assert.deepEqual(secretHooks.at(-1), ["c1", "RESEND_KEY", true], "apps restart and Add key cards close, as on the dashboard");
-  assert.equal(c1Notes().at(-1).content, "(Note: An outside agent (MCP) set the secret `RESEND_KEY`.)");
-  // The same checks as the dashboard; no error repeats the value
-  for (const [args, why] of [
-    [{ name: "PATH", value: VALUE }, /the shell uses itself/],
-    [{ name: "lower case", value: VALUE }, /capital letters/],
-    [{ name: "STRIPE_KEY", value: VALUE }, /set by OpenPolsia for payments/],
-    [{ name: "OK_NAME", value: VALUE + "\nmore" }, /printable ASCII/],
-    [{ name: "OK_NAME", value: "abc" }, /too short/]
+  const notes = c1Notes().length;
+  const link = await secretLink(build.access_token, " resend_key ");
+  assert.match(link.url, new RegExp(`^${ORIGIN}/mcp/secret/opsl_[A-Za-z0-9_-]{43}$`));
+  assert.equal(link.name, "RESEND_KEY");
+  assert.equal(link.replaces, false);
+  assert.ok(Math.abs(Date.parse(link.expiresAt) - (Date.now() + 15 * 60_000)) < 10_000, "15 minutes");
+  assert.equal(link.curl, `curl -sS -X PUT --data-binary @- '${link.url}'`);
+  const token = link.url.slice(link.url.lastIndexOf("/") + 1);
+  assert.equal(q(`SELECT COUNT(*) AS n FROM mcp_secret_link WHERE token_hash = ?`, token)[0].n, 0, "only a hash of the token is stored");
+  const row = linkRows().at(-1);
+  assert.deepEqual([row.grant_id, row.company_id, row.name, row.used_at], [build.grant, "c1", "RESEND_KEY", null]);
+  assert.equal(c1Notes().length, notes, "no note for a link");
+  // The dashboard's name checks; no link for a bad name
+  const rows = linkRows().length;
+  for (const [name, why] of [
+    ["PATH", /the shell uses itself/],
+    ["lower case", /capital letters/],
+    ["STRIPE_KEY", /set by OpenPolsia for payments/],
+    ["", /capital letters/]
   ] as const) {
-    const r = await callTool(build.access_token, "setSecret", args);
-    assert.equal(r.result.isError, true);
+    const r = await callTool(build.access_token, "uploadSecretLink", { name });
+    assert.equal(r.result.isError, true, name);
     assert.match(r.result.content[0].text, why);
   }
-  const replaced = await callTool(build.access_token, "setSecret", { name: "RESEND_KEY", value: VALUE + "2" });
-  assert.equal(replaced.result.isError, false);
-  const listed = toolJson(await callTool(build.access_token, "listSecrets"));
-  assert.deepEqual(listed.secrets.map((x: any) => x.name), ["RESEND_KEY"]);
-  // Nowhere: answers, the call log, chat notes, the tool list
+  assert.equal((await callTool(build.access_token, "uploadSecretLink", {})).result.isError, true, "a name is required");
+  // At most 20 secrets: no link for a new name, one for an existing name
+  fillSecrets(20);
+  const full = await callTool(build.access_token, "uploadSecretLink", { name: "NEW_KEY" });
+  assert.match(full.result.content[0].text, /20 secrets, the most there can be/);
+  assert.equal(toolJson(await callTool(build.access_token, "uploadSecretLink", { name: "FILL_3" })).replaces, true);
+  unfillSecrets();
+  assert.equal(linkRows().length, rows + 1);
+  // Links a day per grant
+  const day = new Date().toISOString().slice(0, 10);
+  main.prepare(`INSERT OR REPLACE INTO daily_cap (day, kind, n) VALUES (?, ?, ?)`).run(day, `mcp_secret_links:${build.grant}`, SECRET_LINKS_PER_DAY);
+  assert.match((await callTool(build.access_token, "uploadSecretLink", { name: "RESEND_KEY" })).result.content[0].text, /secret links today/);
+  main.prepare(`DELETE FROM daily_cap WHERE kind = ?`).run(`mcp_secret_links:${build.grant}`);
+});
+
+await test("the page: GET shows name and company and spends nothing, with strict headers; its form saves as the dashboard does; a second use is refused", async () => {
+  freshMinute();
+  const link = await secretLink(build.access_token, "RESEND_KEY");
+  for (const method of ["GET", "GET", "HEAD"]) {
+    const page = await call(link.url, { method, headers: { accept: "text/html" } });
+    assert.equal(page.status, 200, method);
+    assert.equal(page.headers.get("cache-control"), "no-store");
+    assert.equal(page.headers.get("referrer-policy"), "no-referrer");
+    assert.equal(page.headers.get("x-frame-options"), "DENY");
+    const csp = page.headers.get("content-security-policy") || "";
+    for (const part of ["default-src 'none'", "frame-ancestors 'none'", "form-action 'self'", "base-uri 'none'"]) assert.ok(csp.includes(part), part);
+    if (method === "GET") {
+      const html = await answerText(page);
+      assert.match(html, /<h1 class="name">RESEND_KEY<\/h1>/);
+      assert.match(html, /A secret for Acme/);
+      assert.match(html, /<form method="post">\n<input type="password" name="value"/);
+      assert.match(html, /<button type="submit">Save<\/button>/);
+      assert.doesNotMatch(html, /<script|https?:\/\//, "no script, nothing from elsewhere");
+      assert.doesNotMatch(html, /replaces its current value/);
+    }
+  }
+  assert.equal(linkRows().at(-1).used_at, null, "opening it spends nothing");
+  const notes = c1Notes().length;
+  const saved = await postForm(link.url, ` ${SECRET_VALUE} `);
+  assert.equal(saved.status, 200);
+  assert.equal(saved.headers.get("content-security-policy")?.includes("frame-ancestors 'none'"), true);
+  assert.match(await answerText(saved), /RESEND_KEY is saved\. You can close this tab\./);
+  assert.equal(await c1Secret("RESEND_KEY"), SECRET_VALUE, "encrypted with the company's key, trimmed, readable as the dashboard's");
+  const stored = ([...companies.c1.sql.exec("SELECT value_enc FROM company_secret WHERE name = 'RESEND_KEY'")] as any[])[0].value_enc as string;
+  assert.ok(!stored.includes("SuperSecretValue"), "stored encrypted");
+  assert.deepEqual(secretHooks.at(-1), ["c1", "RESEND_KEY", true], "apps restart and Add key cards close, as on the dashboard");
+  assert.equal(c1Notes().length, notes + 1);
+  assert.equal(c1Notes().at(-1).content, "(Note: An outside agent (MCP) set the secret `RESEND_KEY` through a one-time link.)");
+  assert.equal(c1Notes().at(-1).source, "mcp");
+  // Once
+  const again = await postForm(link.url, SECRET_VALUE + "X");
+  assert.equal(again.status, 410);
+  assert.match(await answerText(again), /used already/);
+  const open = await call(link.url);
+  assert.equal(open.status, 410);
+  assert.match(await answerText(open), /used already/);
+  const put = await putValue(link.url, SECRET_VALUE + "X");
+  assert.equal(put.status, 410);
+  assert.match(((await put.json()) as any).error, /used already/);
+  assert.equal(await c1Secret("RESEND_KEY"), SECRET_VALUE, "unchanged");
+});
+
+await test("curl: PUT with the value from stdin replaces it and answers {ok:true}; a bad value doesn't spend the link; POST without a form type works too", async () => {
+  freshMinute();
+  const link = await secretLink(build.access_token, "RESEND_KEY");
+  assert.equal(link.replaces, true);
+  assert.match(await answerText(await call(link.url)), /Saving replaces its current value/);
+  for (const [value, status, why] of [
+    ["abc", 400, /too short/],
+    [SECRET_VALUE + "\nmore", 400, /printable ASCII/],
+    ["", 400, /Paste the key's value\. Send it as the body/],
+    ["a".repeat(20_000), 413, /at most 4096 characters/]
+  ] as const) {
+    const r = await putValue(link.url, value);
+    assert.equal(r.status, status, why.source);
+    assert.match(((await r.json()) as any).error, why);
+  }
+  const typo = await postForm(link.url, "ab");
+  assert.equal(typo.status, 400);
+  const typoHtml = await answerText(typo);
+  assert.match(typoHtml, /too short/);
+  assert.match(typoHtml, /<input type="password" name="value"/, "the form again, empty");
+  assert.doesNotMatch(typoHtml, /value="/, "the value isn't put back");
+  assert.equal(linkRows().find((r) => r.name === "RESEND_KEY" && r.used_at === null) !== undefined, true, "not spent");
+  // As `printf '%s\n' "$KEY" | curl -sS -X PUT --data-binary @- '<url>'` sends it
+  const ok = await putValue(link.url, SECRET_VALUE + "2\n");
+  assert.equal(ok.status, 200);
+  assert.equal(ok.headers.get("cache-control"), "no-store");
+  assert.deepEqual(await ok.json(), { ok: true, name: "RESEND_KEY" });
+  assert.equal(await c1Secret("RESEND_KEY"), SECRET_VALUE + "2");
+  assert.equal(c1Notes().at(-1).content, "(Note: An outside agent (MCP) set the secret `RESEND_KEY` through a one-time link.)");
+  assert.equal((await putValue(link.url, SECRET_VALUE + "3")).status, 410, "once");
+  // POST with another content type is the raw value too; multipart isn't taken
+  const other = await secretLink(build.access_token, "OTHER_KEY");
+  const multi = await call(other.url, { method: "POST", headers: { "content-type": "multipart/form-data; boundary=x" }, body: "--x--" });
+  assert.equal(multi.status, 415);
+  const raw = await call(other.url, { method: "POST", headers: { "content-type": "text/plain" }, body: SECRET_VALUE + "3" });
+  assert.equal(raw.status, 200);
+  assert.equal(await c1Secret("OTHER_KEY"), SECRET_VALUE + "3");
+  assert.deepEqual(toolJson(await callTool(build.access_token, "listSecrets")).secrets.map((x: any) => x.name), ["OTHER_KEY", "RESEND_KEY"]);
+});
+
+await test("refused: an expired link, an unknown one, a cross-site post, other methods, a revoked grant, a company the user lost; too many secrets gives the link back", async () => {
+  freshMinute();
+  const expired = await secretLink(build.access_token, "LATE_KEY");
+  main.prepare(`UPDATE mcp_secret_link SET expires_at = 1 WHERE used_at IS NULL`).run();
+  const late = await call(expired.url);
+  assert.equal(late.status, 410);
+  assert.match(await answerText(late), /expired/);
+  const latePut = await putValue(expired.url, SECRET_VALUE);
+  assert.equal(latePut.status, 410);
+  assert.match(((await latePut.json()) as any).error, /expired/);
+  assert.equal((await putValue(ORIGIN + "/mcp/secret/opsl_" + "a".repeat(43), SECRET_VALUE)).status, 404);
+  assert.equal((await call(ORIGIN + "/mcp/secret/nope")).status, 404);
+
+  const link = await secretLink(build.access_token, "SITE_KEY");
+  const cross = await postForm(link.url, SECRET_VALUE, { "sec-fetch-site": "cross-site" });
+  assert.equal(cross.status, 403);
+  assert.equal((await call(link.url, { method: "DELETE" })).status, 405);
+  assert.equal((await call(link.url)).status, 200, "still usable");
+
+  const other = await rawConnect(founder);
+  const revokedLink = await secretLink(other.access_token, "REVOKED_KEY");
+  await revokeGrant(DB, other.grant);
+  const page = await call(revokedLink.url);
+  assert.equal(page.status, 403);
+  assert.match(await answerText(page), /revoked/);
+  assert.equal((await putValue(revokedLink.url, SECRET_VALUE)).status, 403);
+
+  const third = await rawConnect(founder);
+  const lostLink = await secretLink(third.access_token, "LOST_KEY");
+  main.prepare(`UPDATE "company" SET user_id = 'u2' WHERE id = 'c1'`).run();
+  const lost = await putValue(lostLink.url, SECRET_VALUE);
+  main.prepare(`UPDATE "company" SET user_id = 'u1' WHERE id = 'c1'`).run();
+  assert.equal(lost.status, 403);
+  for (const name of ["LATE_KEY", "SITE_KEY", "REVOKED_KEY", "LOST_KEY"]) assert.equal(await c1Secret(name), undefined, `${name} not stored`);
+
+  // The company reached 20 secrets after the link was made: not saved, the
+  // link can be used again once one is deleted
+  const room = await secretLink(build.access_token, "ROOM_KEY");
+  fillSecrets(18);
+  const fullPut = await putValue(room.url, SECRET_VALUE);
+  assert.equal(fullPut.status, 400);
+  assert.match(((await fullPut.json()) as any).error, /At most 20 secrets/);
+  unfillSecrets();
+  assert.equal((await putValue(room.url, SECRET_VALUE)).status, 200);
+  assert.equal(await c1Secret("ROOM_KEY"), SECRET_VALUE);
+});
+
+await test("the value is in no answer, log line, chat note or tool list; setSecret is gone (an old client's value is still masked in the log); deleteSecret", async () => {
+  freshMinute();
+  // An old client that still has setSecret in its list
+  const old = await rpc(build.access_token, { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "setSecret", arguments: { name: "OLD_KEY", value: SECRET_VALUE } } });
+  const oldJson = (await old.json()) as any;
+  assert.match(oldJson.error.message, /Unknown tool: setSecret/);
+  assert.equal(await c1Secret("OLD_KEY"), undefined);
+  const list = (await (await rpc(build.access_token, { jsonrpc: "2.0", id: 2, method: "tools/list" })).json()) as any;
+  const names = list.result.tools.map((t: any) => t.name);
+  assert.ok(names.includes("uploadSecretLink") && !names.includes("setSecret"));
+  const tool = list.result.tools.find((t: any) => t.name === "uploadSecretLink");
+  assert.deepEqual(Object.keys(tool.inputSchema.properties), ["name"], "no value argument");
+  assert.match(tool.description, /never ask for a value in the chat/);
+  // The call log: a line per save with the name only
+  const saves = callArgs("secretLink");
+  assert.ok(saves.length >= 5);
+  assert.ok(saves.some((r) => r.args === '{"name":"RESEND_KEY","via":"page"}' && r.ok === 1));
+  assert.ok(saves.some((r) => r.args === '{"name":"RESEND_KEY","via":"curl"}' && r.ok === 1));
+  assert.ok(saves.some((r) => r.args === '{"name":"ROOM_KEY","via":"curl"}' && r.ok === 0), "a save that failed");
+  assert.ok(callArgs("setSecret").every((r) => r.args === '{"name":"OLD_KEY","value":"***"}' && r.ok === 0), "masked in the log");
   const everything = [
-    JSON.stringify([set, replaced, listed]),
+    secretAnswers.join("\n"),
+    JSON.stringify(oldJson),
     JSON.stringify(q(`SELECT * FROM mcp_call`)),
+    JSON.stringify(q(`SELECT * FROM mcp_secret_link`)),
     JSON.stringify(c1Notes()),
-    JSON.stringify(await (await rpc(build.access_token, { jsonrpc: "2.0", id: 1, method: "tools/list" })).json())
+    JSON.stringify(list),
+    consoleLines.join("\n")
   ].join("\n");
   assert.ok(!everything.includes("SuperSecretValue"), "the value appears nowhere");
-  assert.ok(callArgs("setSecret").every((r) => /"value":"\*\*\*"/.test(r.args)), "masked in the log");
+  for (const k of ["log", "error", "warn", "info"] as const) console[k] = realConsole[k];
+  // deleteSecret stays
   const del = await callTool(build.access_token, "deleteSecret", { name: "RESEND_KEY" });
   assert.equal(del.result.isError, false);
-  assert.equal([...companies.c1.sql.exec("SELECT 1 FROM company_secret")].length, 0);
+  assert.equal(await c1Secret("RESEND_KEY"), undefined);
   assert.deepEqual(secretHooks.at(-1), ["c1", "RESEND_KEY", false]);
   assert.equal(c1Notes().at(-1).content, "(Note: An outside agent (MCP) deleted the secret `RESEND_KEY`.)");
   assert.equal((await callTool(build.access_token, "deleteSecret", { name: "RESEND_KEY" })).result.isError, true, "gone already");
+  for (const name of ["OTHER_KEY", "ROOM_KEY"]) await callTool(build.access_token, "deleteSecret", { name });
 });
 
 await test("updateCompany and assignDomain act directly, with a note; no card", async () => {
