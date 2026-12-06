@@ -30,7 +30,7 @@ Polsia (her mood and current work); Routines (on a clock); Website (domain, vers
 | Payments test mode | Since 10 Nov, with a test card | From the start: test mode in previews; live writes wait for the founder's click |
 | Routines | On a clock | The founder's own Claude routines: scheduled, or started by events (`setRoutineTrigger`: email, sign-up, payment, error); weekly review |
 | Email | Support, outreach, newsletter | Company inbox, `answer-email` skill (drafts, `draftReply`), newsletter with double opt-in (`sendToList`) |
-| Cold outreach | Finds prospects, emails them, replies to the inbox | Personal outreach in the grow and start-my-business skills: at most 20 emails a day per company, a "no thanks" line, drafts shown first. No prospect finding of our own |
+| Cold outreach | Finds prospects, emails them, replies to the inbox | The founder's AI finds business prospects with its own web search (grow skill) and writes each email; the platform finds first contacts by itself and caps them (20 a day per company, one per address in 30 days), adds the opt-out line, stops after a no, a bounce or a complaint, and pauses a company's outreach on bounces; replies tagged in the inbox. No prospect database of our own |
 | Google Business | Local visibility and reviews, an action plan | Not built (a kit in `research/tools-roi.md`) |
 | Ads | Meta Ads; ads from a shared account, 20% fee on ad spend (polsia.com/terms) | None |
 | Teams | Invite teammates | Colleagues connect their own social accounts by invite and approve their posts by email (#196). No shared seats |

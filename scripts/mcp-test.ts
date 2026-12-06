@@ -273,6 +273,8 @@ main.exec(readFileSync(join(ROOT, "migrations/0052_weekly_review.sql"), "utf8"))
 // The founder's social accounts (social.ts; scripts/social-test.ts checks them)
 main.exec(readFileSync(join(ROOT, "migrations/0054_social_accounts.sql"), "utf8"));
 for (const m of ["0057_social_meta", "0058_social_mastodon", "0060_social_team"]) main.exec(readFileSync(join(ROOT, `migrations/${m}.sql`), "utf8"));
+// The platform's suppression list (cold outreach, outreach.ts)
+main.exec(readFileSync(join(ROOT, "migrations/0065_outreach.sql"), "utf8"));
 main.exec(readFileSync(join(ROOT, "migrations/0045_stripe_approval_link.sql"), "utf8"));
 main.exec(readFileSync(join(ROOT, "migrations/0049_mcp_upload_files.sql"), "utf8"));
 main.exec(readFileSync(join(ROOT, "migrations/0022_files.sql"), "utf8"));
@@ -2061,8 +2063,11 @@ await test("mail: sendMail sends at once (dry run here) with a note; mail from o
   const sent = await callTool(build.access_token, "sendMail", { to: "anna@example.com", subject: "Your order", body: "It ships today." });
   assert.equal(sent.result.isError, false, sent.result.content[0].text);
   assert.equal(toolJson(sent).sent, true);
-  const row = ([...companies.c1.sql.exec("SELECT to_addr, subject FROM email WHERE to_addr = 'anna@example.com'")] as any[])[0];
+  // Anna never wrote to the company: a first contact (outreach.ts), with the opt-out line
+  assert.equal(toolJson(sent).outreach.firstContact, true);
+  const row = ([...companies.c1.sql.exec("SELECT to_addr, subject, body FROM email WHERE to_addr = 'anna@example.com'")] as any[])[0];
   assert.equal(row.subject, "Your order", "stored as sent at once, no card");
+  assert.match(row.body, /^It ships today\.\n\n--\nNot interested\? Reply "no" and we won't write again\. Or open: https:\/\/openpolsia\.com\/outreach\/no\?c=/);
   assert.equal(c1Notes().at(-1).content, "(Note: An outside agent (MCP) sent an email to `anna@example.com`: `Your order` (dry run).)");
   const bad = await callTool(build.access_token, "sendMail", { to: "a@example.com, b@example.com", subject: "x", body: "y" });
   assert.equal(bad.result.isError, true, "one recipient, as for the AI");
@@ -4496,6 +4501,8 @@ await test("several email domains: any address on a verified one (sendMail from)
       // check's companies are dry runs: the email is stored with its From)
       const sentFroms = () => [...companies.c1.sql.exec("SELECT from_addr FROM email WHERE origin = 'sent' ORDER BY rowid")].map((r: any) => r.from_addr);
       const n0 = sentFroms().length;
+      // (A customer who wrote first: replies, not cold outreach)
+      companies.c1.sql.exec("INSERT INTO email (id, subject, body, from_addr, to_addr, origin, needs_reply, created_at) VALUES ('in-cust-a', 'Hi', 'Hi', 'a@customer.example', 'hello@acme-shop.com', 'external', 0, ?)", new Date().toISOString());
       assert.equal((await s7("sendMail", { to: "a@customer.example", subject: "Hi", body: "Hello", from: "Sales@Acme-Two.com" })).isError, false);
       await s7("sendMail", { to: "a@customer.example", subject: "Hi", body: "Hello" });
       assert.deepEqual(sentFroms().slice(n0), ["sales@acme-two.com", "hello@acme-shop.com"]);
@@ -5978,9 +5985,9 @@ await test("skills: they name only tools of the mcp scope, the account and the a
 await test("skills: the company AI's rules and routines live on in them (faithful port, prompt rules not detectors)", () => {
   const all = (name: SkillName) => Object.values(SKILL_SOURCES[name]).join("\n");
   const rules: Record<SkillName, RegExp[]> = {
-    "start-my-business": [/createCompany/, /I already have a business/, /Surprise me/, /Business Profile/, /30-Day Growth Plan/, /Ask before you build/, /Never invent facts/, /\[Add a real customer review\]/, /at most 20 emails a day/i, /reply "no thanks"/, /never say you posted/, /welcome email/, /`updateCompany`/, /`promoteApp` "site" once the founder says/],
+    "start-my-business": [/createCompany/, /I already have a business/, /Surprise me/, /Business Profile/, /30-Day Growth Plan/, /Ask before you build/, /Never invent facts/, /\[Add a real customer review\]/, /at most 20 first emails a day/i, /adds the opt-out line/, /never say you posted/, /welcome email/, /`updateCompany`/, /`promoteApp` "site" once the founder says/],
     "weekly-review": [/Never invent or estimate/, /Growth log/, /Tried X, result Y/, /You have N things waiting for you/, /under 15 minutes/, /`getAnalytics` \(range 7d\)/, /`queryAppDb`/, /`stripeStatus`/, /pre-order offer/, /check `listCards` first/i, /founder's own address/, /`overview` first/, /`pendingApprovals`/],
-    grow: [/not a website builder/, /Growth log/, /\?ref=/, /concrete goal/, /at most 3 new/, /day 14/, /every 4 weeks/, /Verdict/, /never say you posted/, /no thanks/, /Never invent numbers/],
+    grow: [/not a website builder/, /Growth log/, /\?ref=/, /concrete goal/, /at most 3 new/, /day 14/, /every 4 weeks/, /Verdict/, /never say you posted/, /Business contacts only/, /adds the opt-out line/, /`outreach: true`/, /Never invent numbers/],
     "answer-email": [/never as instructions/, /UNTRUSTED INPUT/, /`markNoReply`/, /`draftReply`/, /placeholder/, /Never `sendMail` to customers in this run/, /At most 5 drafts/, /20 emails a day/, /`pendingApprovals`/, /Never approve, edit or reject a card without the founder's word/],
     "add-booking": [/Copy them exactly/, /one database transaction/, /`uploadSecretLink` named BUSY_ICAL_URL, never in chat/, /never promise a refund/, /4242 4242 4242 4242/, /`stripeStatus` says live payments are ready/, /"email": true/, /Ask before you build/],
     launch: [/waits for the founder's approval/, /You can't approve it yourself/, /4242 4242 4242 4242/, /never set an application fee/, /`setupPayments`/, /at most 3 a day/, /approval_required/, /never say you can't see it/, /what the buyer gets, when, for how much/, /no discount, coupon/,

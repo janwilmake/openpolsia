@@ -310,7 +310,9 @@ function normalizePayload(
         subject,
         body,
         ...(inReplyToEmailId ? { inReplyToEmailId } : {}),
-        ...(toOptions.length > 1 ? { toOptions } : {})
+        ...(toOptions.length > 1 ? { toOptions } : {}),
+        // Cold outreach (outreach.ts): its caps and opt-out line on approval
+        ...(p.outreach === true ? { outreach: true } : {})
       }
     };
   }
@@ -818,7 +820,7 @@ export async function decideCard(
 
   if (row.kind === "email_reply" && action === "approve") {
     if (!move("pending", "sending", null)) return raced();
-    const p = next.payload as { to: string; subject: string; body: string; inReplyToEmailId?: unknown };
+    const p = next.payload as { to: string; subject: string; body: string; inReplyToEmailId?: unknown; outreach?: unknown };
     let sent;
     try {
       // Same card and same text: Resend sends it once, even when it is approved
@@ -828,7 +830,8 @@ export async function decideCard(
       // company's verified own domains; else the default address
       const original = p.inReplyToEmailId ? ([...sql.exec("SELECT to_addr FROM email WHERE id = ?", String(p.inReplyToEmailId))][0] as { to_addr?: string } | undefined) : undefined;
       const from = replyFromFor(original?.to_addr);
-      sent = await sendCompanyEmail(sender, { to: p.to, subject: p.subject, body: p.body, ...(from ? { from } : {}) }, { idempotencyKey: key, fromFallback: true });
+      // (Outreach, outreach.ts: payload.outreach, or found by itself)
+      sent = await sendCompanyEmail(sender, { to: p.to, subject: p.subject, body: p.body, ...(from ? { from } : {}), ...(p.outreach === true ? { outreach: true } : {}) }, { idempotencyKey: key, fromFallback: true });
     } catch (e) {
       sent = { error: "Failed to send email", details: String(e).slice(0, 300) };
     }
@@ -1410,7 +1413,9 @@ export function emailMeta(row: any) {
     subject: wrapUntrusted(`email subject from ${addressIn(row.from_addr) || "outside"}`, String(row.subject || "").slice(0, 100)),
     created_at: row.created_at,
     needs_reply: row.needs_reply === 1,
-    from_outside: true
+    from_outside: true,
+    // An answer to the company's cold outreach (outreach.ts)
+    ...(row.outreach === "reply" || row.outreach === "said_no" ? { outreach: row.outreach } : {})
   };
 }
 

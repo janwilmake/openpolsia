@@ -820,6 +820,8 @@ await test("circuit breaker: trips on live app email's rates only (not preview, 
     }
     // ... while OpenPolsia's own mail and the AI's mail still go out
     t.c.sql.exec("CREATE TABLE IF NOT EXISTS email (id TEXT PRIMARY KEY, subject TEXT, body TEXT, from_addr TEXT, to_addr TEXT, origin TEXT, created_at TEXT)");
+    // (The customer wrote first: a reply, not cold outreach)
+    t.c.sql.exec("INSERT INTO email (id, subject, body, from_addr, to_addr, origin, created_at) VALUES ('in-1', 'hi', 'Hi', 'customer@example.com', 'acme@openpolsia.app', 'external', '2026-01-01T00:00:00.000Z')");
     assert.equal(await sendPlatformEmail("re_platform_key", { to: "founder@acme.example", subject: "Sign in", text: "link" }), true);
     const ai = await sendCompanyEmail({ sql: t.c.sql, resendApiKey: "re_platform_key", companySlug: "acme", companyName: "Acme" }, { to: "customer@example.com", subject: "Re: hi", body: "Hello" });
     assert.ok("sent" in ai);

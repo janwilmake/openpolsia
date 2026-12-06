@@ -68,8 +68,9 @@
 import type { Env } from "../../platform/types";
 import { escapeHtml } from "../../platform/types";
 import type { AppEnv, Tier } from "../hosting/app-serve";
-import { singleAddress, addressIn, resolveFrom, verifiedMailDomains, recordSentFrom, reserveDailyCount, releaseDailyCount, dailyCount, resendSend, shortHash, type ResendAnswer } from "./mail";
+import { addressKey, singleAddress, addressIn, resolveFrom, verifiedMailDomains, recordSentFrom, reserveDailyCount, releaseDailyCount, dailyCount, resendSend, shortHash, type ResendAnswer } from "./mail";
 import { FORWARD_KIND, forwardBounced } from "./mail-routes";
+import { OUTREACH_KIND, outreachDoor, platformSuppress } from "./outreach";
 import { reserveDailyLimit } from "../../platform/caps";
 import { alertOwner } from "../../platform/owner-alert";
 import { wrapUntrusted } from "../../platform/cards";
@@ -329,25 +330,9 @@ export function namesBrand(name: string): boolean {
   return flat.includes("openpolsia") || flat.includes("firmkit");
 }
 
-const GMAIL = new Set(["gmail.com", "googlemail.com"]);
-
-/** The key of an address for the suppression list, unsubscribes and the
- *  per-recipient caps: lowercase, without a +tag, and for Gmail without
- *  dots (googlemail.com is gmail.com). Email goes to the address as given. */
-export function addressKey(address: string): string {
-  const a = String(address || "").trim().toLowerCase();
-  const at = a.lastIndexOf("@");
-  if (at <= 0) return a;
-  let local = a.slice(0, at);
-  let domain = a.slice(at + 1).replace(/\.$/, "");
-  const plus = local.indexOf("+");
-  if (plus > 0) local = local.slice(0, plus);
-  if (GMAIL.has(domain)) {
-    local = local.replace(/\./g, "");
-    domain = "gmail.com";
-  }
-  return `${local}@${domain}`;
-}
+// addressKey (the key of an address for the suppression list, unsubscribes
+// and the per-recipient caps) lives in mail.ts: outreach uses it too
+export { addressKey };
 
 /** An app's POST /emails body, checked: the email, or why it can't go. */
 export function parseAppEmail(j: unknown): { email: AppEmail } | { error: string } {
@@ -700,6 +685,18 @@ export function forwardTag(tags: unknown): string | null {
   return map.op_kind === FORWARD_KIND && /^[A-Za-z0-9-]{1,64}$/.test(map.op_company || "") ? map.op_company : null;
 }
 
+/** The company of an outreach email (tags op_company and op_kind outreach,
+ *  outreach.ts), or null. */
+export function outreachTag(tags: unknown): string | null {
+  const map: Record<string, string> = {};
+  if (Array.isArray(tags)) {
+    for (const t of tags) if (t && typeof t.name === "string" && typeof t.value === "string") map[t.name] = t.value;
+  } else if (tags && typeof tags === "object") {
+    for (const [k, v] of Object.entries(tags)) if (typeof v === "string") map[k] = v;
+  }
+  return map.op_kind === OUTREACH_KIND && /^[A-Za-z0-9-]{1,64}$/.test(map.op_company || "") ? map.op_company : null;
+}
+
 /** An outbound event of the shared account (email.sent, .bounced, ...),
  *  after the webhook's signature was checked. Handled once per svix-id:
  *  the company's DO first (when one of our app emails), then the
@@ -743,6 +740,29 @@ export async function handleOutboundEvent(env: Env, event: { type?: unknown; cre
       console.log("app mail event failed", String(e).slice(0, 120));
       await env.DB.prepare(`DELETE FROM mail_inbound_seen WHERE email_id = ?`).bind(key).run().catch(() => null);
       return json({ error: "failed" }, 500);
+    }
+  }
+  // Cold outreach (outreach.ts): the platform's suppression list takes
+  // every hard bounce, suppression and complaint of the shared account
+  // (first contacts from any company skip those addresses), and a company's
+  // own outreach email goes to its DO (its suppression and the guard)
+  if (hardBounce || complaint || type === "email.suppressed") {
+    const to = singleAddress(String((Array.isArray(d.to) ? d.to[0] : d.to) || ""));
+    if (to) await platformSuppress(env.DB, to, complaint ? "complained" : type === "email.suppressed" || !countedBounce ? "suppressed" : "bounced");
+    const company = outreachTag(d.tags);
+    if (company && /^[A-Za-z0-9_-]{1,100}$/.test(resendId)) {
+      try {
+        await outreachDoor(env, company).outreachEvent({
+          type: complaint ? "complained" : type === "email.suppressed" ? "suppressed" : "bounced",
+          resendId,
+          to,
+          ...(type === "email.bounced" ? { bounceType: String(bounce.type || ""), bounceSubType: String(bounce.subType || "") } : {})
+        });
+      } catch (e) {
+        console.log("outreach event failed", String(e).slice(0, 120));
+        await env.DB.prepare(`DELETE FROM mail_inbound_seen WHERE email_id = ?`).bind(key).run().catch(() => null);
+        return json({ error: "failed" }, 500);
+      }
     }
   }
   // A forward of inbound mail (mail-routes.ts) bounced hard or was marked

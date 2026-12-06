@@ -717,6 +717,15 @@ export async function handleAdmin(request: Request, env: Env, auth: Auth, url: U
       if (typeof body?.paused !== "boolean") return json({ error: "paused is true or false" }, 400);
       return json(await mailStub.appMailSetPaused(body.paused, typeof body.reason === "string" ? body.reason : undefined));
     }
+    // GET /admin/api/company/:id/outreach: its cold outreach (paused, today,
+    // last 30 days); POST {paused: false} turns it back on (the bounces
+    // counted so far are forgiven), {paused: true, reason} pauses it
+    const outreachStub = stub as unknown as { outreachAdminStatus(): Promise<unknown>; outreachSetPaused(p: boolean, r?: string): Promise<unknown> };
+    if (sub === "/outreach" && method === "GET") return json(await outreachStub.outreachAdminStatus());
+    if (sub === "/outreach" && method === "POST") {
+      if (typeof body?.paused !== "boolean") return json({ error: "paused is true or false" }, 400);
+      return json(await outreachStub.outreachSetPaused(body.paused, typeof body.reason === "string" ? body.reason : undefined));
+    }
     return json({ error: "Not found" }, 404);
   }
 

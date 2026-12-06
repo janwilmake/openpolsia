@@ -18,15 +18,17 @@ export function mailTools(ctx: ToolContext) {
   return {
     sendMail: tool({
       description:
-        "Send an email from the company. Without from, it goes out from the company's default address (whoami). from may be any address on one of the company's verified own email domains (e.g. sales@example.com; mailDomainStatus lists them). Daily limit per company, whatever the address.",
+        "Send an email from the company. Without from, it goes out from the company's default address (whoami). from may be any address on one of the company's verified own email domains (e.g. sales@example.com; mailDomainStatus lists them). Daily limit per company, whatever the address. " +
+        "A first email to someone who never wrote to the company (outreach) has its own limits: business contacts only, one personal email each, at most 20 a day, one per address in 30 days, never to anyone who said no; OpenPolsia adds an opt-out line and finds such mail by itself.",
       inputSchema: z.object({
         to: z.string().describe("Recipient email address"),
         subject: z.string().describe("Email subject"),
         body: z.string().describe("Email body (plain text)"),
-        from: z.string().optional().describe("Address to send from, on a verified own email domain of the company; leave out for the default address")
+        from: z.string().optional().describe("Address to send from, on a verified own email domain of the company; leave out for the default address"),
+        outreach: z.boolean().optional().describe("true for cold outreach (a first email to a prospect). OpenPolsia also detects it by itself")
       }),
-      execute: async ({ to, subject, body, from }) => {
-        const out = await sendCompanyEmail(ctx, { to, subject, body, ...(from ? { from } : {}) });
+      execute: async ({ to, subject, body, from, outreach }) => {
+        const out = await sendCompanyEmail(ctx, { to, subject, body, ...(from ? { from } : {}), ...(outreach ? { outreach: true } : {}) });
         if ("sent" in out) ctx.onDataChange?.("email");
         // A weekly review set up before sendWeeklyUpdate emails the founder
         // this way: it counts as set up too (weekly-review.ts)
@@ -52,7 +54,7 @@ export function mailTools(ctx: ToolContext) {
 
     listMail: tool({
       description:
-        "List emails, newest first. With needsReply: only the customer emails waiting for a reply, oldest first. Mail from outside shows its subject inside untrusted markers; readMail has the text.",
+        "List emails, newest first. With needsReply: only the customer emails waiting for a reply, oldest first. Mail from outside shows its subject inside untrusted markers; readMail has the text. outreach \"reply\": an answer to the company's first email to them (cold outreach); \"said_no\": they said no (never write to them again).",
       inputSchema: z.object({
         limit: z.number().default(20).describe("Max emails to return"),
         needsReply: z.boolean().optional().describe("Only customer emails waiting for a reply (oldest first)")
@@ -79,8 +81,7 @@ export function mailTools(ctx: ToolContext) {
             to: z.string().optional().describe("email_reply: recipient address"),
             subject: z.string().optional().describe("email_reply: subject"),
             body: z.string().optional().describe("email_reply: the full draft email (plain text)"),
-            inReplyToEmailId: z.string().optional().describe("email_reply: id of the email being answered (fills in to and subject when omitted)"),
-            text: z.string().optional().describe("post: the exact text to post"),
+            inReplyToEmailId: z.string().optional().describe("email_reply: id of the email being answered (fills in to and subject when omitted)"),            text: z.string().optional().describe("post: the exact text to post"),
             link: z.string().optional().describe("post: a link to share, usually the company website"),
             title: z.string().optional().describe("post: a title for Reddit, a Pin or a YouTube video"),
             media: z

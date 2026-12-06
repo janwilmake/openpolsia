@@ -81,6 +81,7 @@ const LANDING_HTML = landingHTML(mcpPageHTML);
 
 import { UNSUBSCRIBE_PATH, handleUnsubscribe } from "./capabilities/email/app-mail";
 import { FORWARD_CONFIRM_PATH, handleForwardConfirm } from "./capabilities/email/mail-routes";
+import { OUTREACH_OPTOUT_PATH, handleOutreachOptOut } from "./capabilities/email/outreach";
 import { LIST_CONFIRM_PATH, LIST_UNSUBSCRIBE_PATH, handleListPage } from "./capabilities/email/newsletter";
 
 export { CompanyDO } from "./platform/company-do";
@@ -482,6 +483,12 @@ export default {
     // (one-click POST, or a page with a button; signed, no session; app-mail.ts) ---
     if (url.pathname === UNSUBSCRIBE_PATH && (request.method === "GET" || request.method === "POST")) {
       return handleUnsubscribe(request, env);
+    }
+    // --- Opting out of a company's cold outreach: the link in every first
+    // contact (a page with a button; one-click POST; signed, no session;
+    // outreach.ts) ---
+    if (url.pathname === OUTREACH_OPTOUT_PATH && (request.method === "GET" || request.method === "POST")) {
+      return handleOutreachOptOut(request, env);
     }
     // --- An outside address confirms it takes a company's forwarded mail
     // (a page with a button; the token from our email, no session;
