@@ -404,6 +404,14 @@ await test("the worker on Firmkit's hosts: firmkit.cloud serves the companies li
   }
   assert.equal(companyLookups(d.queries).length, before, "no company host on firmkit.cc");
   // firmkit.cc is a site of its own: its pages, in Firmkit
+  // The landing page (with its shared parts, pages/landing.ts) in Firmkit
+  r = await get(env, "https://firmkit.cc/");
+  assert.equal(r.status, 200);
+  const home = await r.text();
+  assert.match(home, /class="also"/);
+  assert.match(home, /class="cta2" href="\/agents"/);
+  assert.ok(home.includes("connectorUrl=https%3A%2F%2Ffirmkit.cc%2Fmcp"), "Add to Claude adds firmkit.cc/mcp");
+  assert.doesNotMatch(home, /Open ?Polsia|openpolsia\.com|(?<!@)openpolsia\.app/);
   r = await get(env, "https://firmkit.cc/pricing");
   assert.equal(r.status, 200);
   const pricing = await r.text();
@@ -432,6 +440,32 @@ await test("the guides (/agents, /claude, ..., /vs/polsia, /vs/diy) on both bran
   for (const g of CLIENT_GUIDES) {
     const html = await (await get(env, `https://firmkit.cc${g.path}`)).text();
     assert.ok(html.includes(`https://firmkit.cc/mcp?ref=${g.ref}`) || html.includes(`https%3A%2F%2Ffirmkit.cc%2Fmcp%3Fref%3D${g.ref}`), g.path);
+    // Canonical, og:url and JSON-LD on the brand's own host
+    assert.ok(html.includes(`<link rel="canonical" href="https://firmkit.cc${g.path}" />`), g.path);
+    assert.ok(html.includes(`<meta property="og:url" content="https://firmkit.cc${g.path}" />`), g.path);
+    assert.match(html, /"name":"Firmkit"/, g.path);
+  }
+});
+
+await test("the brand sites' robots.txt and sitemap.xml: each on its own host, every guide listed", async () => {
+  const env = envWith(fakeDb([]));
+  for (const [site, other] of [
+    ["openpolsia.com", "firmkit.cc"],
+    ["firmkit.cc", "openpolsia.com"]
+  ]) {
+    let r = await get(env, `https://${site}/robots.txt`);
+    assert.equal(r.status, 200, site);
+    assert.match(r.headers.get("content-type") || "", /text\/plain/);
+    const robots = await r.text();
+    assert.ok(robots.includes(`Sitemap: https://${site}/sitemap.xml`), robots);
+    assert.ok(!robots.includes(other), robots);
+    r = await get(env, `https://${site}/sitemap.xml`);
+    assert.equal(r.status, 200, site);
+    assert.match(r.headers.get("content-type") || "", /application\/xml/);
+    const xml = await r.text();
+    const locs = [...xml.matchAll(/<loc>([^<]+)<\/loc>/g)].map((x) => x[1]);
+    for (const p of ["/", "/pricing", "/docs", "/terms", "/privacy", ...Object.keys(GUIDE_PAGES)]) assert.ok(locs.includes(`https://${site}${p}`), `${site}${p}`);
+    assert.ok(locs.every((l) => l.startsWith(`https://${site}/`)), site);
   }
 });
 

@@ -43,6 +43,8 @@ What waits on whom. Updated by Claude at the end of every work session; last upd
 
 ## In progress (Claude)
 
+- [ ] **/agents: logo grid** (PR open): "Pick your AI" is logo + name tiles only; the table below keeps the details. Done before it: landing page's Other AI clients, Also works in, /features (#195); client pages, capability pages, /agents, sitemap (#194).
+
 - [ ] **src/ in folders** ([#182](https://github.com/janwilmake/openpolsia/pull/182)): `src/` into `platform/`, `mcp/` and `capabilities/<name>/`, move-only, plus a separate commit with the review fixes of #181. Merged; #166 is rebased on it, #144 still to do. Next, its own PR: split `apps.ts`.
 - [ ] **Wallet**: each paid company includes $50 usage a month (was $20); one wallet per account for the rest, top-ups from $10, optional auto-recharge, a monthly wallet cap per company. Review before merge (money).
 - [ ] **Billing link**: `/billing` on both brands (Stripe portal or subscribe); `createCompany` and the `billing` tool give it.

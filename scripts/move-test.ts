@@ -45,6 +45,7 @@ import { handleInboundMail, type InboundMail } from "../src/capabilities/email/i
 import { firstTouchOf, readFirstTouch, sourceGroup, SOURCE_COOKIE } from "../src/platform/signup-source";
 import { createCard } from "../src/platform/cards";
 import { BRANDS, brandText } from "../src/platform/brand";
+import { landingHTML } from "../src/platform/pages/landing";
 
 const ROOT = process.env.OP_ROOT || process.cwd();
 let passed = 0;
@@ -168,7 +169,8 @@ const page = async (path: string, cookie = founder) => {
   const res = await call(path, { headers: { cookie } });
   return { status: res.status, location: res.headers.get("location"), html: await res.text() };
 };
-const mcpHtml = readFileSync(join(ROOT, "public/mcp.html"), "utf8");
+// What "/" serves: public/mcp.html with its shared parts (pages/landing.ts)
+const mcpHtml = landingHTML(readFileSync(join(ROOT, "public/mcp.html"), "utf8"));
 
 // ---------- The dashboard: one screen ----------
 
@@ -189,7 +191,7 @@ await test("the moved screen: Add to Claude (the landing page's link, new tab), 
   assert.ok(mcpHtml.includes(ADD_TO_CLAUDE_URL.replace(/&/g, "&amp;")), "public/mcp.html has the same link");
   assert.ok(html.includes(`<a class="cta" href="${ADD_TO_CLAUDE_URL.replace(/&/g, "&amp;")}" target="_blank" rel="noopener">`));
   assert.match(html, /Add to Claude<\/a>/);
-  assert.match(html, /Then open the Code tab in the Claude app\./);
+  assert.match(html, /Then ask Claude in a chat or in the Code tab\./);
   // Connected agents: the founder's only, escaped, with Revoke
   assert.match(html, /<h2>Connected agents<\/h2>/);
   assert.ok(html.includes("Claude &lt;script&gt;alert(1)&lt;/script&gt;"));

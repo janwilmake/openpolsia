@@ -69,6 +69,9 @@ import { CHATGPT_HIDDEN_TOOLS, chatGptRefusal, isChatGptClient, pricingUrl } fro
 import type { Env } from "../platform/types";
 import { brandJson, brandOfHost, brandText, type Brand } from "../platform/brand";
 import mcpPageHTML from "../../public/mcp.html";
+import { landingHTML } from "../platform/pages/landing";
+/** The landing page with its shared parts (pages/landing.ts) */
+const LANDING_HTML = landingHTML(mcpPageHTML);
 
 /** Newest first; an unknown version asked for gets the newest. */
 export const MCP_PROTOCOL_VERSIONS = ["2025-11-25", "2025-06-18", "2025-03-26"];
@@ -232,7 +235,7 @@ export function mcpPageWanted(request: Request): boolean {
 export async function handleMcp(request: Request, env: Env, ctx: Pick<ExecutionContext, "waitUntil">, url: URL): Promise<Response> {
   if (request.method === "OPTIONS") return new Response(null, { status: 204, headers: CORS });
   // The page in the host's brand (brand.ts): a static page, no request data
-  if (mcpPageWanted(request)) return new Response(brandText(mcpPageHTML, brandOfHost(url.hostname)), { headers: { "Content-Type": "text/html;charset=utf-8", Vary: "Accept" } });
+  if (mcpPageWanted(request)) return new Response(brandText(LANDING_HTML, brandOfHost(url.hostname)), { headers: { "Content-Type": "text/html;charset=utf-8", Vary: "Accept" } });
   if (request.method !== "POST") return reply({ error: "Use POST: this server answers with JSON only (no SSE stream)" }, 405, { Allow: "POST, OPTIONS" });
   if (!originAllowed(request.headers.get("origin"))) return reply({ error: "Origin not allowed" }, 403);
   const issuer = issuerOf(env, url);

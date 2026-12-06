@@ -15,10 +15,15 @@
 // - The docs page (/docs, public/docs.html): every tool it names is a real
 //   one, every real tool is named, the safety and support lines, relative
 //   links to our own pages; every public page's footer links it.
-// - The guides (pages/guides.ts): one page per AI client and the
-//   comparisons, each with its title, description and the one-liner; a
-//   client page's connector URL carries its own ?ref; /docs, /agents and the
-//   landing page's footer link them. (Served on both brands: the sites check.)
+// - The guides (pages/guides.ts): a page per AI client (clients.ts), per
+//   capability (capabilities.ts), /agents and the comparisons. Each with its
+//   own title and description, canonical and og: tags, JSON-LD (FAQ the
+//   same as on the page), only real tool names on its cards, own links
+//   relative. A client page: its hero, 3 steps, 4 to 6 use cases, what
+//   works, the not-affiliated line, its own clean ?ref on every connector
+//   URL. /social lists every network with its status. The sitemap lists
+//   every page. /docs, /agents and the landing page's footer link them.
+//   (Served on both brands, robots.txt and sitemap.xml too: the sites check.)
 import { build } from "esbuild";
 import { mkdtempSync, writeFileSync, rmSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -36,7 +41,8 @@ writeFileSync(
     `export { buildGuide } from ${JSON.stringify(join(root, "src/capabilities/domains/domain-guide.ts"))};`,
     `export { movedPageHTML, movedNotice, ADD_TO_CLAUDE_URL } from ${JSON.stringify(join(root, "src/platform/pages/moved.ts"))};`,
     `export { TOOL_META } from ${JSON.stringify(join(root, "src/mcp/mcp-tool-meta.ts"))};`,
-    `export { GUIDE_PAGES, CLIENT_GUIDES } from ${JSON.stringify(join(root, "src/platform/pages/guides.ts"))};`
+    `export { GUIDE_PAGES, CLIENT_GUIDES, CAPABILITIES, SITE_PATHS, sitemapXml, robotsTxt } from ${JSON.stringify(join(root, "src/platform/pages/guides.ts"))};`,
+    `export { landingHTML } from ${JSON.stringify(join(root, "src/platform/pages/landing.ts"))};`
   ].join("\n")
 );
 await build({ entryPoints: [entry], bundle: true, format: "esm", platform: "neutral", outfile: join(dir, "out.mjs"), logLevel: "error" });
@@ -65,7 +71,7 @@ const check = (name, ok, detail) => {
     "moved screen: Add to Claude uses the landing page's own link (new tab), with the Code tab hint",
     landing.includes(m.ADD_TO_CLAUDE_URL.replace(/&/g, "&amp;")) &&
       html.includes(`href="${m.ADD_TO_CLAUDE_URL.replace(/&/g, "&amp;")}" target="_blank" rel="noopener"`) &&
-      html.includes("Then open the Code tab in the Claude app.")
+      html.includes("Then ask Claude in a chat or in the Code tab.")
   );
   check(
     "moved screen: one compact row per agent, escaped, with Revoke",
@@ -278,25 +284,49 @@ check("domain page without a preview: no preview section", !m.domainPageHTML({ c
   check("moved screen: the footer links /docs", m.movedPageHTML({ user: "A", grants: [], notice: null }).includes('<a href="/docs">Docs</a>'));
 }
 
-// ---------- The guides: per-client pages and comparisons ----------
+// ---------- The guides: client pages, capability pages, /agents, comparisons, the sitemap ----------
 {
-  const ONE_LINER = "The company MCP: your AI starts and runs a company with you.";
   const paths = Object.keys(m.GUIDE_PAGES);
+  const appSource = readFileSync(join(root, "src/mcp/mcp-apps.ts"), "utf8");
+  const real = new Set([...Object.keys(m.TOOL_META), ...[...appSource.matchAll(/^\s+name: "(\w+)",$/gm)].map((x) => x[1])]);
+  const clientPaths = m.CLIENT_GUIDES.map((g) => g.path);
+  const capPaths = m.CAPABILITIES.map((k) => k.path);
   check(
-    "guides: every client, /agents and the comparisons",
-    ["/claude", "/claude-code", "/chatgpt", "/cursor", "/codex", "/gemini", "/vscode", "/agents", "/vs/polsia", "/vs/diy"].every((p) => paths.includes(p)),
+    "guides: every client, /agents, the capabilities and the comparisons",
+    [
+      "/claude", "/claude-code", "/chatgpt", "/cursor", "/codex", "/gemini", "/vscode",
+      "/claude-cowork", "/copilot", "/windsurf", "/cline", "/zed", "/goose", "/lm-studio", "/raycast", "/perplexity", "/grok", "/le-chat", "/kimi",
+      "/website", "/email", "/newsletter", "/domains", "/payments", "/social", "/booking",
+      "/agents", "/features", "/vs/polsia", "/vs/diy"
+    ].every((p) => paths.includes(p)),
     paths.join(", ")
   );
+  check("guides: no per-network pages (social is one capability page)", !paths.some((p) => /^\/(post-to|networks?)\b/.test(p)));
+  const titles = new Map();
+  const descriptions = new Map();
   for (const [path, html] of Object.entries(m.GUIDE_PAGES)) {
     const title = html.match(/<title>([^<]+)<\/title>/)?.[1] || "";
     const description = html.match(/<meta name="description" content="([^"]+)"/)?.[1] || "";
-    check(`${path}: title, description and the one-liner`, title.includes("OpenPolsia") && description.length > 50 && description.length <= 200 && html.includes(`<p class="sub">${ONE_LINER}</p>`), `${title} | ${description}`);
+    titles.set(title, [...(titles.get(title) || []), path]);
+    descriptions.set(description, [...(descriptions.get(description) || []), path]);
+    check(`${path}: title and description`, title.includes("OpenPolsia") && description.length > 50 && description.length <= 200, `${title} | ${description.length} ${description}`);
+    check(
+      `${path}: canonical and og: tags on openpolsia.com (brandText makes them firmkit.cc's there)`,
+      html.includes(`<link rel="canonical" href="https://openpolsia.com${path}" />`) &&
+        html.includes(`<meta property="og:url" content="https://openpolsia.com${path}" />`) &&
+        html.includes('<meta property="og:title"') &&
+        html.includes('<meta property="og:description"') &&
+        html.includes('<meta property="og:image" content="https://openpolsia.com/logo-1024.png" />')
+    );
+    const anchors = [...html.matchAll(/<a [^>]*href="([^"]+)"/g)].map((x) => x[1]);
     check(
       `${path}: footer links /docs and /agents; own links relative; written for OpenPolsia (brandText renames it)`,
       html.includes('<a href="/docs">Docs</a>') &&
-        html.includes('<a href="/agents">Agents</a>') &&
-        ![...html.matchAll(/href="([^"]+)"/g)].some((x) => /^https?:\/\/([a-z0-9-]+\.)*(openpolsia\.com|firmkit\.cc)(\/|$)/.test(x[1])) &&
-        !html.includes("firmkit.cc")
+        html.includes('href="/agents"') &&
+        !anchors.some((h) => /^https?:\/\/([a-z0-9-]+\.)*(openpolsia\.com|firmkit\.cc)(\/|$)/.test(h)) &&
+        !html.includes("firmkit.cc/") &&
+        !/https?:\/\/(?!openpolsia\.com|github\.com|chatgpt\.com|claude\.ai|polsia\.com|schema\.org|www\.sitemaps\.org)[^"'\s<]*\.(png|jpe?g|gif|webp|svg|css|js|woff2?)\b/.test(html),
+      anchors.filter((h) => /^https?:\/\/([a-z0-9-]+\.)*(openpolsia\.com|firmkit\.cc)/.test(h)).join(", ")
     );
     const scripts = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)].map((x) => x[1]);
     let parses = scripts.length > 0;
@@ -308,19 +338,122 @@ check("domain page without a preview: no preview section", !m.domainPageHTML({ c
       }
     }
     check(`${path}: inline script parses`, parses);
+    let ld = null;
+    try {
+      ld = JSON.parse(html.match(/<script type="application\/ld\+json">([\s\S]*?)<\/script>/)?.[1] || "null");
+    } catch {}
+    const types = (ld?.["@graph"] || []).map((x) => x["@type"]);
+    check(`${path}: JSON-LD parses, SoftwareApplication`, ld?.["@context"] === "https://schema.org" && types.includes("SoftwareApplication"), types.join(", "));
+    if (!path.startsWith("/vs/") && path !== "/features") {
+      const faq = ld["@graph"].find((x) => x["@type"] === "FAQPage");
+      const shown = (html.match(/<details/g) || []).length;
+      check(`${path}: FAQ, 3 or more, the same in the page and in FAQPage`, faq && faq.mainEntity.length >= 3 && faq.mainEntity.length === shown && faq.mainEntity.every((q) => q.name && q.acceptedAnswer.text && !/[<>]/.test(q.acceptedAnswer.text)));
+    }
+    const named = [...html.matchAll(/<p class="(?:tools|via)">([\s\S]*?)<\/p>/g)].flatMap((x) => [...x[1].matchAll(/<code>(\w+)<\/code>/g)].map((y) => y[1]));
+    check(`${path}: tool names on cards are real tools`, named.every((n) => real.has(n)), named.filter((n) => !real.has(n)).join(", "));
   }
+  const dupTitles = [...titles].filter(([, p]) => p.length > 1);
+  const dupDescriptions = [...descriptions].filter(([, p]) => p.length > 1);
+  check("guides: every title and description is the page's own", !dupTitles.length && !dupDescriptions.length, JSON.stringify([...dupTitles, ...dupDescriptions]));
+
+  // Client pages
+  const refs = new Set();
   for (const g of m.CLIENT_GUIDES) {
     const html = m.GUIDE_PAGES[g.path];
-    const refs = [...html.matchAll(/openpolsia\.com(?:\/|%2F)mcp(?:\?|%3F)ref(?:=|%3D)([a-z0-9-]+)/g)].map((x) => x[1]);
-    check(`${g.path}: the connector URL carries ?ref=${g.ref}, no other ref`, refs.length > 0 && refs.every((r) => r === g.ref), refs.join(", "));
+    const found = [...html.matchAll(/openpolsia\.com(?:\/|%2F)mcp(?:\?|%3F)ref(?:=|%3D)([a-z0-9-]+)/g)].map((x) => x[1]);
+    check(`${g.path}: the connector URL carries ?ref=${g.ref}, no other ref`, found.length > 0 && found.every((r) => r === g.ref), found.join(", "));
+    check(`${g.path}: the ref is clean (mcp-oauth.ts cleanRef) and no other page's`, /^[a-z0-9-]{1,32}$/.test(g.ref) && !refs.has(g.ref));
+    refs.add(g.ref);
+    check(
+      `${g.path}: hero in the client's colours with "<client> + OpenPolsia", 3 bullets, the CTAs and the window mock`,
+      html.includes(`--c1:${g.colors[0]};--c2:${g.colors[1]};--c3:${g.colors[2]}`) &&
+        html.includes(`<span>${g.name}</span><span class="plus">+</span>`) &&
+        g.bullets.length === 3 &&
+        (g.add ? html.includes(`>${g.add.label}</a>`) : html.includes("Copy connector URL")) &&
+        html.includes(">Start free") &&
+        html.includes('class="mock ')
+    );
+    check(
+      `${g.path}: the 3 steps, the steps in full, 4 to 6 use cases, what works, the trademark line`,
+      (html.match(/class="card step"/g) || []).length === 3 &&
+        html.includes('id="setup"') &&
+        html.includes("<h3>Step by step</h3>") &&
+        g.uses.length >= 4 &&
+        g.uses.length <= 6 &&
+        (html.match(/class="card use"/g) || []).length === g.uses.length &&
+        html.includes(`What works in ${g.name}`) &&
+        html.includes(`is a product of ${g.maker}`) &&
+        html.includes("not affiliated with or endorsed by")
+    );
+    check(`${g.path}: links the other clients and the capabilities`, m.CLIENT_GUIDES.every((o) => html.includes(`href="${o.path}"`)) && capPaths.every((p) => html.includes(`href="${p}"`)));
   }
+  const prompts = m.CLIENT_GUIDES.flatMap((g) => g.uses.map((u) => u.prompt));
+  const faqs = m.CLIENT_GUIDES.flatMap((g) => g.faq.map((f) => f[0]));
+  check("client pages: their own prompts and questions (no copy with the name swapped)", new Set(m.CLIENT_GUIDES.map((g) => g.h1)).size === m.CLIENT_GUIDES.length && new Set(m.CLIENT_GUIDES.map((g) => g.usesSub)).size === m.CLIENT_GUIDES.length && new Set(faqs).size > faqs.length * 0.85 && new Set(prompts).size > prompts.length * 0.75);
   check("/chatgpt: says stripeRead, stripeWrite and billing aren't there", /Not in ChatGPT: <code>stripeRead<\/code>, <code>stripeWrite<\/code> and <code>billing<\/code>/.test(m.GUIDE_PAGES["/chatgpt"]));
+  check("/copilot: says the cloud agent can't use it", /cloud agent[^<]*can't use OpenPolsia/.test(m.GUIDE_PAGES["/copilot"]));
+
+  // Capability pages
+  const social = m.GUIDE_PAGES["/social"];
+  check(
+    "/social: every network with its status (live or pending); Reddit isn't offered",
+    ["LinkedIn", "X", "Bluesky", "Threads", "Mastodon", "Telegram", "Discord"].every((n) => social.includes(`<b>${n} <span class="tag">Live<`)) &&
+      ["TikTok", "YouTube", "Pinterest", "Instagram", "Facebook"].every((n) => social.includes(`<b>${n} <span class="tag dim">Pending<`)) &&
+      !social.includes("Reddit")
+  );
+  check("/email: the newsletter is there, linked", m.GUIDE_PAGES["/email"].includes("Can it send a newsletter?") && m.GUIDE_PAGES["/email"].includes('href="/newsletter"'));
+  check("/newsletter: double opt-in, no imported lists, approval, 10% first, 500 on a first send, one-click unsubscribe", ["confirmed by email", "no imported lists", "when you approve", "10% first", "At most 500", "one-click unsubscribe"].every((t) => m.GUIDE_PAGES["/newsletter"].includes(t)));
+  for (const p of capPaths) check(`${p}: links every client page`, clientPaths.every((c) => m.GUIDE_PAGES[p].includes(`href="${c}"`)));
+
+  // /agents
   const agents = m.GUIDE_PAGES["/agents"];
-  check("/agents: links every client page and the comparisons", m.CLIENT_GUIDES.every((g) => agents.includes(`href="${g.path}"`)) && agents.includes('href="/vs/polsia"') && agents.includes('href="/vs/diy"'));
+  check(
+    "/agents: a logo tile per client (logo and name only), no card text or chips",
+    (agents.match(/<a class="lg" href="/g) || []).length === m.CLIENT_GUIDES.length &&
+      m.CLIENT_GUIDES.every((g) => agents.includes(`<a class="lg" href="${g.path}">`) && agents.includes(`<b>${g.name}</b></a>`)) &&
+      !agents.includes('class="tags"') &&
+      !agents.includes("Each guide: the steps")
+  );
+  check("/agents: a card and a table row per client, the comparisons, the plain URL", m.CLIENT_GUIDES.every((g) => (agents.match(new RegExp(`href="${g.path}"`, "g")) || []).length >= 2) && (agents.match(/<tr><td><span class="cli">/g) || []).length === m.CLIENT_GUIDES.length && agents.includes('href="/vs/polsia"') && agents.includes('href="/vs/diy"') && agents.includes(">https://openpolsia.com/mcp</pre>"));
+
+  // The docs and the landing page link them
   const docs = readFileSync(join(root, "public/docs.html"), "utf8");
-  check("docs: links every guide", paths.every((p) => docs.includes(`href="${p}"`)), paths.filter((p) => !docs.includes(`href="${p}"`)).join(", "));
+  const docLinks = [...clientPaths, "/agents", "/vs/polsia", "/vs/diy"];
+  check("docs: links every client page, /agents and the comparisons", docLinks.every((p) => docs.includes(`href="${p}"`)), docLinks.filter((p) => !docs.includes(`href="${p}"`)).join(", "));
   const landing = readFileSync(join(root, "public/mcp.html"), "utf8");
   check("landing page footer: /agents, /vs/polsia, /vs/diy", ['<a href="/agents">', '<a href="/vs/polsia">', '<a href="/vs/diy">'].every((a) => landing.includes(a)));
+  // The landing page with its shared parts (pages/landing.ts)
+  const lp = m.landingHTML(landing);
+  check("landing page: every part has its marker, none is left", ["head", "cta2", "also"].every((k) => landing.includes(`<!--lp:${k}-->`)) && !lp.includes("<!--lp:"));
+  check("landing page: the headline and the forest stay", lp.includes("<h1>Every business starts lost in a <em>forest of tools.</em></h1>") && lp.includes('id="stage"'));
+  check(
+    "landing page: Add to Claude first, then a smaller Other AI clients to /agents; the hint says chat or Code tab, with a small More info link to /features",
+    lp.indexOf('class="cta"') < lp.indexOf('class="cta2" href="/agents"') && lp.includes('Then ask Claude in a chat or in the Code tab. <a href="/features">More info</a></span>') && m.GUIDE_PAGES["/features"] && m.CAPABILITIES.every((k) => m.GUIDE_PAGES["/features"].includes(`href="${k.path}"`))
+  );
+  check("landing page: only the button and the logo row were added (no capability grid or step cards)", !lp.includes('class="caps"') && !lp.includes('class="card step"') && !lp.includes('class="sec"'));
+  const also = lp.slice(lp.indexOf('<div class="also">'), lp.indexOf("</div>", lp.indexOf('<div class="also">')));
+  const alsoLinks = [...also.matchAll(/href="([^"]+)"/g)].map((x) => x[1]);
+  const plus = Number(also.match(/>\+(\d+)<\/a>/)?.[1]);
+  check("landing page: Also works in, client pages and +N to /agents", alsoLinks.length >= 6 && alsoLinks.slice(0, -1).every((h) => m.CLIENT_GUIDES.some((g) => g.path === h)) && alsoLinks.at(-1) === "/agents" && plus === m.CLIENT_GUIDES.length - alsoLinks.length, alsoLinks.join(", ") + " +" + plus);
+  const lpScripts = [...lp.matchAll(/<script>([\s\S]*?)<\/script>/g)].map((x) => x[1]);
+  let lpParses = lpScripts.length >= 2;
+  for (const js of lpScripts) {
+    try {
+      new Function(js);
+    } catch {
+      lpParses = false;
+    }
+  }
+  check("landing page: inline scripts parse", lpParses);
+
+  // The sitemap and robots.txt of the brand sites
+  const all = ["/", "/pricing", "/docs", "/terms", "/privacy", ...paths];
+  check("sitemap: the landing page, pricing, docs, terms, privacy and every guide", all.every((p) => m.SITE_PATHS.includes(p)) && new Set(m.SITE_PATHS).size === m.SITE_PATHS.length, all.filter((p) => !m.SITE_PATHS.includes(p)).join(", "));
+  const xml = m.sitemapXml("https://firmkit.cc");
+  const locs = [...xml.matchAll(/<loc>([^<]+)<\/loc>/g)].map((x) => x[1]);
+  check("sitemap.xml: a <loc> per page, all on the brand's own host", xml.startsWith('<?xml version="1.0" encoding="UTF-8"?>') && locs.length === m.SITE_PATHS.length && locs.every((l) => l.startsWith("https://firmkit.cc/")) && locs.includes("https://firmkit.cc/claude"));
+  const robots = m.robotsTxt("https://openpolsia.com");
+  check("robots.txt: allows the site, keeps out dashboard and API, names the sitemap", /^User-agent: \*$/m.test(robots) && robots.includes("Disallow: /dashboard") && robots.includes("Disallow: /api/") && robots.includes("Sitemap: https://openpolsia.com/sitemap.xml") && !/^Disallow: \/$/m.test(robots));
 }
 
 console.log(failures ? `\n${failures} check(s) failed` : "\nall checks passed");
