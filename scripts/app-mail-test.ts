@@ -15,6 +15,8 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { AppGateway, appTools, parseAppSettings } from "../src/apps";
 import {
+  addressKey,
+  namesBrand,
   APP_MAIL_KEY,
   APP_MAIL_LIMITS,
   APP_MAIL_PAUSE,
@@ -89,7 +91,7 @@ interface ResendCall {
   body: any;
   idem: string | null;
 }
-const resend: { calls: ResendCall[]; status: number; passthrough: ResendCall[] } = { calls: [], status: 200, passthrough: [] };
+const resend: { calls: ResendCall[]; status: number; passthrough: ResendCall[]; queue: number[]; times: number[] } = { calls: [], status: 200, passthrough: [], queue: [], times: [] };
 /** Which gateway a sandbox's fetch goes through (the fake loader has no globalOutbound) */
 let sandboxGateway: AppGateway | null = null;
 const realFetch = globalThis.fetch;
@@ -107,11 +109,16 @@ globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
       return Response.json({ id: "re_founder_1" });
     }
     resend.calls.push(call);
+    resend.times.push(Date.now());
+    const queued = resend.queue.shift();
+    if (queued && queued !== 200) return Response.json({ statusCode: queued, name: "x", message: "queued answer" }, { status: queued });
     if (resend.status !== 200) return Response.json({ statusCode: resend.status, name: "x", message: "refused by resend" }, { status: resend.status });
     return Response.json({ id: `re_${resend.calls.length}` });
   }
   return realFetch(input as any, init);
 }) as typeof fetch;
+
+APP_MAIL_LIMITS.perSecond = 100_000;
 
 const WEBHOOK_KEY = Buffer.from("app-mail-test-webhook-key").toString("base64");
 
@@ -184,6 +191,8 @@ async function withMailApp(opts: { companyId?: string; paid?: boolean; brand?: s
 
 const lastCall = () => resend.calls[resend.calls.length - 1];
 const reset = () => {
+  resend.queue.length = 0;
+  resend.times.length = 0;
   resend.calls.length = 0;
   resend.passthrough.length = 0;
   resend.status = 200;
@@ -238,6 +247,23 @@ await test("displayName: only the name is the app's; nothing that passes for an 
   assert.equal(displayName("support@paypal.com <a@b.co>"), "support paypal.com");
   assert.equal(displayName("Evil\r\nBcc: x@y.z <a@b.co>"), "Evil Bcc x y.z");
   assert.ok(displayName("x".repeat(200) + " <a@b.co>").length <= APP_MAIL_LIMITS.nameChars);
+  // Full-width at signs, zero-width and bidi characters
+  assert.equal(displayName("support\uff20paypal.com <a@b.co>"), "support paypal.com");
+  assert.equal(displayName("support\ufe6bpaypal.com <a@b.co>"), "support paypal.com");
+  assert.equal(displayName("Pay\u200bPal \u202eetirW <a@b.co>"), "PayPal etirW");
+  // The platform's names aren't an app's
+  for (const n of ["OpenPolsia", "Open Polsia Team", "FIRMKIT support", "Open\u200bPolsia", "\uff2f\uff50\uff45\uff4e\uff30\uff4f\uff4c\uff53\uff49\uff41"]) {
+    const r = parseAppEmail(email({ from: `${n} <x@y.z>` }));
+    assert.ok("error" in r && /OpenPolsia's or Firmkit's name/.test(r.error), n);
+  }
+  assert.equal(namesBrand("Acme"), false);
+});
+
+await test("addressKey: lowercase, no +tag, Gmail without dots (googlemail is gmail)", () => {
+  assert.equal(addressKey("Jane.Doe+news@GoogleMail.com"), "janedoe@gmail.com");
+  assert.equal(addressKey("j.a.n.e.d.o.e@gmail.com"), "janedoe@gmail.com");
+  assert.equal(addressKey("Jane.Doe+x@Example.com"), "jane.doe@example.com", "dots count outside Gmail");
+  assert.equal(addressKey("+only@example.com"), "+only@example.com");
 });
 
 // ---------- Settings and deploy ----------
@@ -605,12 +631,22 @@ await test("auto-pause: a spike of 5 hard bounces in an hour; 5 with few sends; 
   let t = await withMailApp({ live: true });
   try {
     setSent(t, 1000);
-    for (let i = 0; i < 4; i++) bounce(t, `s${i}@example.com`);
+    for (let i = 0; i < 4; i++) bounce(t, `s${i}@example.com`, Date.now() - 30 * 60_000);
     assert.equal(t.c.apps.mail.paused(), null);
     for (let i = 0; i < 10; i++) bounce(t, `sup${i}@example.com`, Date.now(), "Suppressed");
     assert.equal(t.c.apps.mail.paused(), null, "addresses Resend suppressed aren't our bounces");
     bounce(t, "s5@example.com");
     assert.match(String(t.c.apps.mail.paused()?.reason), /5 of your apps' emails bounced within an hour/);
+  } finally {
+    t.c.cleanup();
+  }
+  t = await withMailApp({ live: true });
+  try {
+    setSent(t, 1000);
+    for (let i = 0; i < 3; i++) bounce(t, `b${i}@example.com`);
+    assert.equal(t.c.apps.mail.paused(), null);
+    bounce(t, "b4@example.com");
+    assert.match(String(t.c.apps.mail.paused()?.reason), /4 of your apps' emails bounced within 10 minutes/, "a burst pauses early");
   } finally {
     t.c.cleanup();
   }
@@ -678,20 +714,28 @@ await test("webhook: events reach the company by our tags, once per svix-id; the
   }
 });
 
-await test("circuit breaker: trips on the account's rates, stops all app email, leaves platform and AI mail alone; the owner resets it", async () => {
-  assert.equal(breakerReason({ sent: 199, bounced: 50, complained: 0, appsSent: 0 }), null, "too few sends to judge bounces");
-  assert.match(String(breakerReason({ sent: 300, bounced: 6, complained: 0, appsSent: 0 })), /hard bounces over 7 days are 2\.00%/);
-  assert.equal(breakerReason({ sent: 300, bounced: 5, complained: 0, appsSent: 0 }), null);
-  assert.equal(breakerReason({ sent: 100_000, bounced: 0, complained: 3, appsSent: 0 }), null, "0.003% is fine");
-  assert.match(String(breakerReason({ sent: 4000, bounced: 0, complained: 3, appsSent: 0 })), /spam complaints/);
-  assert.equal(breakerReason({ sent: 1000, bounced: 0, complained: 2, appsSent: 0 }), null, `at least ${APP_MAIL_BREAKER.complaintMin} complaints`);
+await test("circuit breaker: trips on live app email's rates only (not preview, platform or AI mail), stops all app email, leaves platform and AI mail alone; the owner resets it", async () => {
+  const r = (appsSent: number, appsBounced: number, appsComplained: number) => breakerReason({ appsSent, appsBounced, appsComplained });
+  assert.equal(r(199, 50, 0), null, "too few sends to judge bounces");
+  assert.match(String(r(300, 6, 0)), /hard bounces over 7 days are 2\.00%/);
+  assert.equal(r(300, 5, 0), null);
+  assert.equal(r(999, 0, 50), null, `complaints count from ${APP_MAIL_BREAKER.complaintMinSends} sends`);
+  assert.equal(r(1000, 0, 4), null, `at least ${APP_MAIL_BREAKER.complaintMin} complaints`);
+  assert.match(String(r(1000, 0, 5)), /spam complaints/);
+  assert.equal(r(10_000, 0, 7), null, "0.07% is under 0.08%");
+  assert.match(String(r(10_000, 0, 8)), /spam complaints over 7 days are 0\.08%/);
   reset();
   const t = await withMailApp({ live: true });
   try {
     const today = new Date().toISOString().slice(0, 10);
-    t.db.prepare(`INSERT INTO app_mail_stat (day, scope, sent, bounced) VALUES (?, 'account', 300, 5)`).run(today);
-    // A platform email bounces (no tags): the account's rate reaches 2%
+    t.db.prepare(`INSERT INTO app_mail_stat (day, scope, sent, bounced) VALUES (?, 'account', 300, 50)`).run(today);
+    t.db.prepare(`INSERT INTO app_mail_stat (day, scope, sent, bounced) VALUES (?, 'apps', 300, 5)`).run(today);
+    // Platform and AI mail (no tags) and preview copies don't trip it, whatever their numbers
     await signed(t.c.workerEnv, { type: "email.bounced", data: { email_id: "re_p1", to: ["gone@example.com"], bounce: { type: "Permanent", subType: "General" } } });
+    for (let i = 0; i < 6; i++) await signed(t.c.workerEnv, { type: "email.complained", data: { email_id: `re_pv${i}`, to: ["founder@acme.example"], tags: { op_company: "c1", op_app: "site", op_env: "preview" } } });
+    assert.equal(t.db.prepare("SELECT 1 FROM app_mail_breaker").get(), undefined);
+    // A live app email bounces: app email's rate reaches 2%
+    await signed(t.c.workerEnv, { type: "email.bounced", data: { email_id: "re_live", to: ["gone@example.com"], tags: { op_company: "c1", op_app: "site", op_env: "production" }, bounce: { type: "Permanent", subType: "General" } } });
     const breaker = t.db.prepare("SELECT reason FROM app_mail_breaker").get() as any;
     assert.match(breaker.reason, /hard bounces/);
     assert.ok(t.db.prepare("SELECT 1 FROM alert_log WHERE kind = 'app_mail_breaker'").get(), "the owner was alerted");
@@ -715,6 +759,71 @@ await test("circuit breaker: trips on the account's rates, stops all app email, 
     assert.equal((await t.send(t.gateway("site", "production"), email({ to: "fine@example.com" }))).status, 200);
   } finally {
     t.c.cleanup();
+  }
+});
+
+await test("security review: per-company minute cap, address keys, concurrent Idempotency-Key, the fetch cap, the slot a second, platform mail retried on 429", async () => {
+  reset();
+  const t = await withMailApp({ live: true });
+  try {
+    const gw = t.gateway("site", "production");
+    for (let i = 0; i < APP_MAIL_LIMITS.companyPerMinute; i++) assert.equal((await t.send(gw, email({ to: `m${i}@example.com` }))).status, 200, `send ${i + 1}`);
+    const seventh = await t.send(gw, email({ to: "m7@example.com" }));
+    assert.equal(seventh.status, 429);
+    assert.match((await json(seventh)).message, /at most 6 a minute/);
+    // A minute later
+    t.c.sql.exec("UPDATE app_mail_rcpt SET at = at - 61000");
+    // Address variants share one key: suppression, unsubscribe and caps
+    t.c.apps.appMailEvent({ type: "complained", resendId: "re_k", app: "site", env: "production", to: "Jane.Doe+news@googlemail.com", at: Date.now() });
+    for (const v of ["janedoe@gmail.com", "JANE.DOE@gmail.com", "jane.doe+other@googlemail.com"]) {
+      const r = await t.send(gw, email({ to: v }));
+      assert.equal(r.status, 422, v);
+    }
+    const url = await unsubscribeUrl("test-auth-secret", "c1", "Reader+promo@example.com");
+    assert.equal((await handleUnsubscribe(new Request(url, { method: "POST" }), t.c.workerEnv)).status, 200);
+    assert.equal((await t.send(gw, email({ to: "reader@example.com" }))).status, 422, "unsubscribed by its key");
+    for (const v of ["bob+1@example.com", "Bob+2@example.com", "bob@example.com"]) assert.equal((await t.send(gw, email({ to: v }))).status, 200, v);
+    const fourth = await t.send(gw, email({ to: "bob+4@example.com" }));
+    assert.equal(fourth.status, 429, "one recipient's cap across +tags");
+    assert.deepEqual(lastCall().body.to, ["bob@example.com"], "sent to the address as given");
+    t.c.sql.exec("UPDATE app_mail_rcpt SET at = at - 61000");
+    // Two sends with one Idempotency-Key at once: one goes, the other is told to wait
+    const before = resend.calls.length;
+    const both = await Promise.all([t.send(gw, email({ to: "idem@example.com" }), { "idempotency-key": "k1" }), t.send(gw, email({ to: "idem@example.com" }), { "idempotency-key": "k1" })]);
+    assert.deepEqual(both.map((r) => r.status).sort(), [200, 409]);
+    assert.equal(resend.calls.length, before + 1);
+    // Every call counts toward the company's daily outgoing requests
+    t.db.prepare(`INSERT OR REPLACE INTO daily_cap (day, kind, n) VALUES (?, 'app_fetch:c1', 100000)`).run(new Date().toISOString().slice(0, 10));
+    const capped = await t.send(gw, email({ to: "late@example.com" }));
+    assert.equal(capped.status, 429);
+    assert.match((await json(capped)).message, /outgoing requests/);
+  } finally {
+    t.c.cleanup();
+  }
+  // One app email a second for all companies; platform mail retried on 429
+  reset();
+  const p = await withMailApp();
+  const saved = { perSecond: APP_MAIL_LIMITS.perSecond, wait: APP_MAIL_LIMITS.slotWaitMs };
+  try {
+    APP_MAIL_LIMITS.perSecond = 1;
+    const gw = p.gateway("site", "preview");
+    assert.equal((await p.send(gw, email())).status, 200);
+    assert.equal((await p.send(gw, email())).status, 200);
+    assert.notEqual(Math.floor(resend.times[0] / 1000), Math.floor(resend.times[1] / 1000), "the second waited for the next second");
+    APP_MAIL_LIMITS.slotWaitMs = 0;
+    const second = new Date().toISOString().slice(11, 19);
+    p.db.prepare(`INSERT OR REPLACE INTO daily_cap (day, kind, n) VALUES (?, ?, 1)`).run(new Date().toISOString().slice(0, 10), `app_mail_s:${second}`);
+    const busy = await p.send(gw, email());
+    if (new Date().toISOString().slice(11, 19) === second) assert.equal(busy.status, 429);
+    resend.queue.push(429);
+    const n = resend.calls.length;
+    assert.equal(await sendPlatformEmail("re_platform_key", { to: "founder@acme.example", subject: "Sign in", text: "link" }), true);
+    assert.equal(resend.calls.length, n + 2, "tried again once after a 429");
+  } finally {
+    APP_MAIL_LIMITS.perSecond = saved.perSecond;
+    APP_MAIL_LIMITS.slotWaitMs = saved.wait;
+    APP_MAIL_LIMITS.perSecond = 100_000;
+    p.c.cleanup();
   }
 });
 

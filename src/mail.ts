@@ -311,15 +311,22 @@ export async function sendPlatformEmail(
   if (!to || !resendApiKey) return false;
   const brand = mail.brand || DEFAULT_BRAND;
   try {
-    const res = await fetch("https://api.resend.com/emails", {
-      method: "POST",
-      headers: {
-        Authorization: `Bearer ${resendApiKey}`,
-        "Content-Type": "application/json",
-        ...(idempotencyKey ? { "Idempotency-Key": idempotencyKey.slice(0, 256) } : {})
-      },
-      body: JSON.stringify({ from: `${brand.name} <noreply@openpolsia.com>`, to: [to], subject: brandText(mail.subject, brand), text: brandText(mail.text, brand) })
-    });
+    const post = () =>
+      fetch("https://api.resend.com/emails", {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${resendApiKey}`,
+          "Content-Type": "application/json",
+          ...(idempotencyKey ? { "Idempotency-Key": idempotencyKey.slice(0, 256) } : {})
+        },
+        body: JSON.stringify({ from: `${brand.name} <noreply@openpolsia.com>`, to: [to], subject: brandText(mail.subject, brand), text: brandText(mail.text, brand) })
+      });
+    let res = await post();
+    // Resend's rate limit is the account's (app email shares it): once more a second later
+    if (res.status === 429) {
+      await new Promise((r) => setTimeout(r, 1000));
+      res = await post();
+    }
     if (!res.ok) console.log("platform email failed", res.status);
     return res.ok;
   } catch (e) {

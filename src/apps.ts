@@ -455,6 +455,14 @@ export class AppGateway extends WorkerEntrypoint<Env, GatewayProps> {
     if (isAppMailRequest(request)) {
       log("email");
       if (!props.companyId || !props.app) return new Response("Blocked by OpenPolsia: no company.", { status: 403 });
+      // Every call counts as one of the company's outgoing requests, refused or not
+      const mailTier: Tier = props.tier === "paid" ? "paid" : "free";
+      if (!(await reserveDailyLimit(this.env.DB, `app_fetch:${props.companyId}`, APP_DAILY_FETCHES[mailTier]))) {
+        return Response.json(
+          { statusCode: 429, name: "daily_quota_exceeded", message: `The daily limit of ${APP_DAILY_FETCHES[mailTier].toLocaleString("en-US")} outgoing requests is reached.` },
+          { status: 429 }
+        );
+      }
       return handleAppMailApi(request, this.env, { companyId: props.companyId, app: String(props.app), env: props.env === "production" ? "production" : "preview" });
     }
     // The OpenPolsia images API, answered here for the app's company (its
