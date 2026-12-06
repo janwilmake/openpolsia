@@ -651,7 +651,7 @@ export function stripeTools(c: StripeToolsContext) {
           keys: { STRIPE_KEY: "test mode", ...(s.live.state !== "none" ? { STRIPE_LIVE_KEY: "live mode; money-moving changes wait for the founder's approval" } : {}) },
           apps: c.apps!.stripeApps(),
           revenue: s.revenue,
-          feeNote: `fee: what OpenPolsia kept (read from Stripe where it says so, else about 20%), less what went back on refunds and in the monthly refunds; net is what goes to the founder. OpenPolsia's fee goes by the revenue in a calendar month (UTC): ${FEE_TEXT}. Stripe takes 20% of each payment; the difference goes back early the next month.`,
+          feeNote: `fee: what OpenPolsia kept (read from Stripe where it says so, else about 20%), less what went back on refunds and lost disputes and in the monthly refunds; net is what goes to the founder. OpenPolsia's fee goes by the revenue in a calendar month (UTC): ${FEE_TEXT}. Stripe takes 20% of each payment; the difference goes back early the next month.`,
           ...(s.thisMonth.live.length || s.thisMonth.test.length
             ? { feeThisMonth: [...s.thisMonth.live.map((l) => monthText("live", l)), ...s.thisMonth.test.map((l) => monthText("test", l))] }
             : {}),

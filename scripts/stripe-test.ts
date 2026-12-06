@@ -345,6 +345,17 @@ let feeNetworkDown = false;
  *  refund made between the two reads) */
 let betweenReads: { charge: string; run: () => void } | null = null;
 let nFeeRefund = 0;
+/** Disputes of those charges (on the connected account) */
+const feeDisputes: any[] = [];
+
+/** A customer disputes a payment: Stripe marks the charge disputed. Lost
+ *  ones are closed with status lost (Stripe keeps OpenPolsia's fee on them) */
+function makeDispute(ch: any, amount: number, status = "needs_response", created = Math.floor(Date.now() / 1000)) {
+  const d: any = { id: `dp_${ch.id}_${feeDisputes.length + 1}`, object: "dispute", charge: ch.id, amount, currency: ch.currency, status, reason: "fraudulent", created, _account: ch._account };
+  feeDisputes.push(d);
+  ch.disputed = true;
+  return d;
+}
 
 /** A refund on the account; through the API (byStripe) Stripe returns its
  *  share of the fee (now, or later with stripeLate) and it carries the marker */
@@ -399,6 +410,10 @@ function feeFake(c: StripeCall, mode: string, seg: string[]): Response | null {
     r.metadata = metadataOf(c.body);
     if (c.body.get("refund_application_fee") === "true") stripeReturnsFee(ch, amount);
     return Response.json(pubOf(r));
+  }
+  if (c.path === "/v1/disputes" && c.method === "GET" && feeCharges.has(c.query.get("charge") || "")) {
+    const charge = c.query.get("charge")!;
+    return Response.json({ object: "list", data: feeDisputes.filter((d) => d.charge === charge && d._account === acct).map(pubOf).reverse(), has_more: false });
   }
   if (seg[0] !== "application_fees") return null;
   if (acct) return err(400, "Application fees are the platform's");
@@ -2766,6 +2781,67 @@ await test("a refund in the Stripe dashboard: the fee on it goes back once (part
   assert.equal(calls.length, k);
 });
 
+await test("a lost dispute counts like a refund: the fee on it goes back once (replayed events, forgotten Idempotency-Keys), on its part for a partial one, after refunds; open and won disputes keep the fee", async () => {
+  // The plan: a lost dispute owns a slice like a refund
+  assert.deepEqual(
+    planFeeReturns({ fee: 200, feeRefunded: 0, captured: 1000, refunds: [{ id: "re_x", amount: 250, created: 1 }, { id: "dp_x", amount: 500, created: 2, dispute: true }], since: null }).returns.map((r) => [r.refund, r.amount, !!r.dispute]),
+    [["re_x", 50, false], ["dp_x", 100, true]]
+  );
+  const n = feePosts().length;
+  const ch = feeCharge("ch_dsp1", 1000, 200);
+  await feeEv("evt_d1_pay", "charge.succeeded", ch);
+  // Open: nothing changes
+  const d = makeDispute(ch, 1000, "needs_response", NOW_S);
+  assert.equal((await feeEv("evt_d1_open", "charge.dispute.created", d)).status, 200);
+  assert.equal(feePosts().length, n, "open: the fee stays");
+  // Won: nothing changes, no call
+  const won = feeCharge("ch_dsp2", 1000, 200);
+  const dw = makeDispute(won, 1000, "won", NOW_S);
+  const k = calls.length;
+  assert.equal((await feeEv("evt_d2_won", "charge.dispute.closed", dw)).status, 200);
+  assert.equal(calls.length, k, "won: no call");
+  assert.equal(feeOf(won).amount_refunded, 0);
+  // Lost: the whole fee goes back, as the platform, marked with the dispute
+  d.status = "lost";
+  assert.equal((await feeEv("evt_d1_lost", "charge.dispute.closed", d)).status, 200);
+  const posts = feePosts().slice(n);
+  assert.equal(posts.length, 1);
+  assert.equal(posts[0].path, "/v1/application_fees/fee_ch_dsp1/refunds");
+  assert.equal(posts[0].body.get("amount"), "200");
+  assert.equal(posts[0].body.get("metadata[openpolsia_dispute]"), d.id);
+  assert.equal(posts[0].body.get("metadata[openpolsia_refund]"), null);
+  assert.equal(posts[0].body.get("metadata[openpolsia_charge]"), ch.id);
+  assert.equal(posts[0].headers["idempotency-key"], `openpolsia-fee-return-${d.id}-0`);
+  assert.equal(posts[0].headers["stripe-account"], undefined, "as the platform");
+  // Replayed: the same event, another event, days later when Stripe forgot the keys
+  await feeEv("evt_d1_lost", "charge.dispute.closed", d);
+  await feeEv("evt_d1_lost2", "charge.dispute.closed", d);
+  feeIdem.clear();
+  await feeEv("evt_d1_lost3", "charge.dispute.closed", d);
+  assert.deepEqual(ourReturns(ch), [200], "returned exactly once");
+  // The dashboard's row: the dispute, and the fee less what went back
+  const row = d1db.prepare("SELECT captured, disputed_lost, fee, fee_refunded FROM stripe_charge WHERE charge_id = ?").get(ch.id) as any;
+  assert.deepEqual({ ...row }, { captured: 1000, disputed_lost: 1000, fee: 200, fee_refunded: 200 });
+
+  // Partial, after a refund: €2.50 refunded (50 back), then €5 of the rest lost (100 back)
+  const p = feeCharge("ch_dsp3", 1000, 200);
+  const r = dashRefund(p, 250);
+  await feeEv("evt_d3_ref", "refund.created", r);
+  const dp = makeDispute(p, 500, "lost", NOW_S + 1);
+  await feeEv("evt_d3_lost", "charge.dispute.closed", dp);
+  await feeEv("evt_d3_lost", "charge.dispute.closed", dp);
+  await feeEv("evt_d3_ref", "refund.created", r);
+  await feeEv("evt_d3_chref", "charge.refunded", p);
+  assert.deepEqual(ourReturns(p), [50, 100]);
+  assert.equal(feeOf(p).amount_refunded, 150, "the fee on €7.50 of €10");
+  // A partial dispute alone: the fee on its part
+  const q = feeCharge("ch_dsp4", 3000, 600);
+  const dq = makeDispute(q, 1000, "lost", NOW_S);
+  await feeEv("evt_d4_lost", "charge.dispute.closed", dq);
+  assert.deepEqual(ourReturns(q), [200]);
+
+});
+
 await test("refunds through the API: refund_application_fee and the marker on a charge with a fee (the caller can't change them); Stripe's part is never returned again, also when Stripe returns it late", async () => {
   // Two refunds whose events come at once
   const ch = feeCharge("ch_fee2", 1000, 200);
@@ -3639,6 +3715,67 @@ await test("off without FEE_TIERS_FROM: no rows, no calls, refunds of old paymen
       "live: €150.00 this month (2026-12): fee €25.00 by the brackets (16.7%); 10% until €1,000.00, then 7.5%. Stripe took 20%; the difference comes back early next month."
     );
     assert.match(monthText("test", { month: "2026-12", currency: "usd", revenue: 100, note: "The brackets are in euros: converted at Stripe's rate when the month is over." }), /^test \(no real money\): \$1\.00 this month \(2026-12\)\. The brackets are in euros/);
+  } finally {
+    env.FEE_TIERS_FROM = saved;
+  }
+});
+
+await test("lost disputes of a month that is over: no 20% back on the spot, the month is checked again with its revenue less the lost part (won ones count); once; a dispute's own fee return is never taken for Stripe's", async () => {
+  const saved = env.FEE_TIERS_FROM;
+  const M7 = previousMonth(M6);
+  const M8 = previousMonth(M7);
+  try {
+    env.FEE_TIERS_FROM = M7;
+    const a = tierCharge(100_00, { month: M7 }); // Stripe took €20
+    const b = tierCharge(50_00, { month: M7 }); // €10
+    const c = tierCharge(50_00, { month: M7 }); // €10
+    const nReturns = feePosts().length;
+    // €30 of B lost, C won
+    const db = makeDispute(b, 30_00, "lost", NOW_S);
+    const dc = makeDispute(c, 50_00, "won", NOW_S);
+    assert.equal((await feeEv("evt_m7_lost", "charge.dispute.closed", db, "live")).status, 200);
+    assert.equal(feePosts().length, nReturns, "nothing returned for the dispute itself");
+    let row = monthRow("live", M7);
+    assert.equal(row.state, "due");
+    const marks = row.marks;
+    await feeEv("evt_m7_won", "charge.dispute.closed", dc, "live");
+    assert.equal(monthRow("live", M7).marks, marks, "a won dispute doesn't mark the month");
+    // Revenue €100 + €20 + €50 = €170: €20 + €7 = €27 of the €40 kept
+    const res = await rebateMonth(env, "live", "c9", M7, { apply: true, nowMs: JOB_NOW });
+    assert.deepEqual([res.revenueEur, res.keptEur, res.targetEur], [170_00, 40_00, 27_00]);
+    assert.equal(keptOf(a, b, c), 27_00);
+    // Again (a replayed event marks it again): nothing more
+    await feeEv("evt_m7_lost", "charge.dispute.closed", db, "live");
+    await feeEv("evt_m7_lost_again", "charge.dispute.closed", db, "live");
+    feeIdem.clear();
+    const again = await rebateMonth(env, "live", "c9", M7, { apply: true, nowMs: JOB_NOW + 3600_000 });
+    assert.deepEqual(again.currencies.map((l) => [l.kept, l.owed]), [[27_00, 0]]);
+    assert.equal(keptOf(a, b, c), 27_00);
+
+    // A payment whose dispute was lost before its month went by the brackets
+    // (its fee share went back at once), with a refund through the API whose
+    // fee Stripe hasn't returned yet: the dispute's return is ours, not
+    // Stripe's, so nothing more goes back for the refund
+    env.FEE_TIERS_FROM = undefined;
+    const x = tierCharge(1_000_00, { month: M8 }); // €200
+    makeRefund(x, 500_00, { byStripe: true, stripeLate: true });
+    const dx = makeDispute(x, 500_00, "lost", NOW_S + 5);
+    await feeEv("evt_m8_lost", "charge.dispute.closed", dx, "live");
+    assert.deepEqual(ourReturns(x), [100_00], "the dispute's half of the fee");
+    env.FEE_TIERS_FROM = M8;
+    const n = rebatePosts().length;
+    const m8 = await rebateMonth(env, "live", "c9", M8, { apply: true, nowMs: JOB_NOW });
+    assert.equal(m8.revenueEur + 0, 0);
+    assert.equal(rebatePosts().length, n, "Stripe's €100 for the refund is Stripe's to return");
+    assert.equal(m8.pending, true);
+
+    // Live, this month: the founder's email says the fee goes back
+    const live = feeCharge("ch_dsp5", 2000, 400, "live");
+    const dl = makeDispute(live, 2000, "lost", NOW_S);
+    const e = emails.length;
+    await feeEv("evt_d5_lost", "charge.dispute.closed", dl, "live");
+    assert.deepEqual(ourReturns(live), [400]);
+    assert.match(emails.slice(e).map((m) => m.text).join("\n"), /the customer keeps the money, and our fee on it goes back to you/);
   } finally {
     env.FEE_TIERS_FROM = saved;
   }

@@ -159,4 +159,4 @@ Principles: one product (you can start alone; multiplayer is there from day one)
 ## Open decisions
 
 - How many companies are service businesses? Classify the descriptions (totals only) before building bookings and the voice button.
-- Email founders about the move and the lower tiered fee? Count lost disputes like refunds (no fee)?
+- Email founders about the move and the lower tiered fee?

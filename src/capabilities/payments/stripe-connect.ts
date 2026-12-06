@@ -8,7 +8,7 @@
 // application fee in the request, which is why stripe-proxy.ts strips those.
 // On a refund the fee on the refunded part goes back (refund_application_fee
 // through the API, the webhook for refunds made elsewhere; see "OpenPolsia's
-// fee on refunds" below). The fee itself goes by the month's revenue
+// fee on refunds" below; a lost dispute counts like a refund). The fee itself goes by the month's revenue
 // (fee-tiers.ts): after each month, what Stripe took above the brackets is
 // refunded (stripe-fee-rebates.ts), and refunds of that month's payments
 // are left to that monthly check.
@@ -47,7 +47,7 @@ import { sendPlatformEmail } from "../email/mail";
 import { companyBrand } from "../../platform/brand";
 import { activeOwnDomains, websiteAddress } from "../hosting/app-address";
 import { companyAddress } from "../../platform/hosts";
-import { settledMonth, markFeeMonthDue, monthOf, tierView, feeTiersFrom, LOST_DISPUTES_COUNT_AS_REVENUE, type TierView } from "./fee-tiers";
+import { settledMonth, markFeeMonthDue, monthOf, tierView, feeTiersFrom, type TierView } from "./fee-tiers";
 
 export const STRIPE_API_HOST = "stripe.openpolsia.com";
 /** Every call and webhook endpoint uses this API version (the one of the
@@ -912,9 +912,9 @@ export async function handleConnectWebhook(request: Request, env: Env, mode: Str
       if (month) await markFeeMonthDue(env.DB, acct.company_id, mode, month);
     }
     // A refund that changed (went through, failed, was canceled), or a lost
-    // dispute when those count like refunds: its charge's month, read from
+    // dispute (it counts like a refund): its charge's month, read from
     // Stripe (only while the brackets are on)
-    if (FEE_MONTH_REFUND_EVENTS.includes(event.type) && (o?.object === "refund" || o?.object === "dispute") && typeof o.charge === "string" && /^(ch|py)_[A-Za-z0-9_]+$/.test(o.charge) && feeTiersFrom(env)) {
+    if (FEE_MONTH_REFUND_EVENTS.includes(event.type) && (o?.object === "refund" || isLostDispute(o)) && typeof o.charge === "string" && /^(ch|py)_[A-Za-z0-9_]+$/.test(o.charge) && feeTiersFrom(env)) {
       const ch = await platformCall(env, mode, "GET", `/v1/charges/${o.charge}`, undefined, { account: event.account }).catch((e) => {
         console.error(`stripe fee month: charge not read (${mode})`, acct.company_id, String((e as Error)?.message || e).slice(0, 200));
         return null;
@@ -965,7 +965,11 @@ export const PLATFORM_FEE_SHARE = 0.2;
  *  (FEE_MONTH_EVENTS), or with a refund (FEE_MONTH_REFUND_EVENTS: the
  *  charge is read for its date) */
 export const FEE_MONTH_EVENTS = ["charge.succeeded", "charge.captured", "charge.refunded"];
-export const FEE_MONTH_REFUND_EVENTS = ["charge.refund.updated", "refund.updated", "refund.failed", ...(LOST_DISPUTES_COUNT_AS_REVENUE ? [] : ["charge.dispute.closed"])];
+export const FEE_MONTH_REFUND_EVENTS = ["charge.refund.updated", "refund.updated", "refund.failed", "charge.dispute.closed"];
+/** A dispute the company lost: the customer's bank took the money back. It
+ *  counts like a refund (fee-tiers.ts): no OpenPolsia fee on it. Won and
+ *  open disputes change nothing. */
+export const isLostDispute = (o: any) => o?.object === "dispute" && o.status === "lost" && typeof o.charge === "string";
 
 /** A payment, capture, refund or lost dispute: the charge's row brought up
  *  to what Stripe says now. Each amount only goes up (MAX), so an event
@@ -1002,7 +1006,7 @@ export async function addRevenue(db: D1Database, companyId: string, mode: Stripe
     return;
   }
   // A dispute the company lost: what the customer got back
-  if (event.type === "charge.dispute.closed" && o.object === "dispute" && o.status === "lost" && typeof o.charge === "string" && Number.isInteger(o.amount)) {
+  if (event.type === "charge.dispute.closed" && isLostDispute(o) && Number.isInteger(o.amount)) {
     await db
       .prepare(
         `INSERT INTO stripe_charge (charge_id, company_id, mode, currency, disputed_lost, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)
@@ -1045,7 +1049,13 @@ function chargeAmounts(o: any): { captured: number; refunded: number; fee: numbe
 //   total never more than the fee's share of what was refunded, less what
 //   was refunded of it already. The refunds are read before the fee, so a
 //   refund made in between only makes this return less now (the next event
-//   returns the rest), never twice. Disputes are separate.
+//   returns the rest), never twice.
+// - A lost dispute (charge.dispute.closed with status lost) counts like a
+//   refund of its amount made when the dispute was opened: Stripe keeps the
+//   fee on a dispute, so its slice goes back here the same way (metadata
+//   openpolsia_dispute=<dispute id>), or for a month that is over with the
+//   monthly check. A partial dispute gets the fee on its amount. Won and
+//   open disputes change nothing.
 
 /** The marker on refunds made through the API with refund_application_fee
  *  (metadata[openpolsia_fee]): Stripe returns their fee. */
@@ -1088,7 +1098,9 @@ export function feeShare(fee: number, captured: number, refunded: number): numbe
 }
 
 export interface FeeReturn {
+  /** The refund's id, or the lost dispute's (with `dispute`) */
   refund: string;
+  dispute?: boolean;
   amount: number;
   /** When the refund was made (ISO) */
   at: string;
@@ -1100,9 +1112,11 @@ export interface PlanRefund {
   created: number;
   /** Made through the API with refund_application_fee: Stripe returns its slice */
   byStripe?: boolean;
+  /** A lost dispute (its amount counts like a refund) */
+  dispute?: boolean;
 }
 
-/** What of the fee each refund still gets back. In the order they were
+/** What of the fee each refund (or lost dispute) still gets back. In the order they were
  *  made, each refund owns a slice of the fee (feeShare of the total up to
  *  and including it, minus the share of the total before it), so rounding
  *  never adds up to more than the fee. A refund owes its slice less what
@@ -1134,13 +1148,14 @@ export function planFeeReturns(input: {
     const owed = Math.max(0, feeShare(fee, captured, total) - before - (returned[r.id] || 0));
     if (owed <= 0) continue;
     const at = new Date(r.created * 1000).toISOString();
+    const kind = r.dispute ? { dispute: true } : {};
     if (since !== null && r.created < since) {
-      skipped.push({ refund: r.id, amount: owed, at });
+      skipped.push({ refund: r.id, amount: owed, at, ...kind });
       continue;
     }
     const amount = Math.min(owed, room);
     if (amount <= 0) continue;
-    returns.push({ refund: r.id, amount, at });
+    returns.push({ refund: r.id, amount, at, ...kind });
     room -= amount;
   }
   return { returns, skipped };
@@ -1191,13 +1206,13 @@ interface FeeState {
   feeId: string;
   fee: any;
   refunds: PlanRefund[];
-  /** Refund id: what went back for it here (our fee refunds' metadata) */
+  /** Refund or dispute id: what went back for it here (our fee refunds' metadata) */
   returned: Record<string, number>;
 }
 
-/** The charge's refunds (first), then its fee and what we returned of it.
- *  Null when there is nothing to look at (no fee, nothing refunded, or a
- *  fee that isn't this account's for this charge). */
+/** The charge's refunds and lost disputes (first), then its fee and what we
+ *  returned of it. Null when there is nothing to look at (no fee, nothing
+ *  refunded or lost, or a fee that isn't this account's for this charge). */
 async function readFeeState(env: Env, mode: StripeMode, account: string, charge: any): Promise<FeeState | null> {
   if (typeof charge === "string") {
     if (!/^(ch|py)_[A-Za-z0-9_]+$/.test(charge)) return null;
@@ -1205,13 +1220,25 @@ async function readFeeState(env: Env, mode: StripeMode, account: string, charge:
   }
   const ch = charge;
   if (!ch || ch.object !== "charge" || typeof ch.id !== "string") return null;
-  if (!(Number(ch.amount_refunded) > 0) || !chargeHasFee(ch)) return null;
+  const refunded = Number(ch.amount_refunded) > 0;
+  if (!(refunded || ch.disputed === true) || !chargeHasFee(ch)) return null;
   // Refunds before the fee: one made in between is then in the fee's
   // amount_refunded but not in this list (less goes back now, never twice)
-  const refundList = await platformCall(env, mode, "GET", "/v1/refunds", { charge: ch.id, limit: 100 }, { account });
+  const refundList = refunded ? await platformCall(env, mode, "GET", "/v1/refunds", { charge: ch.id, limit: 100 }, { account }) : null;
   const refunds: PlanRefund[] = (Array.isArray(refundList?.data) ? refundList.data : [])
     .filter((r: any) => r && typeof r.id === "string" && r.status === "succeeded" && Number.isInteger(r.amount) && r.amount > 0)
     .map((r: any) => ({ id: r.id as string, amount: r.amount as number, created: Number(r.created) || 0, byStripe: r.metadata?.openpolsia_fee === FEE_BY_STRIPE }));
+  // Lost disputes count like refunds (on this account, for this charge);
+  // open and won ones change nothing
+  if (ch.disputed === true) {
+    const disputeList = await platformCall(env, mode, "GET", "/v1/disputes", { charge: ch.id, limit: 100 }, { account });
+    for (const d of Array.isArray(disputeList?.data) ? disputeList.data : []) {
+      const dCharge = typeof d?.charge === "string" ? d.charge : d?.charge?.id;
+      if (!d || typeof d.id !== "string" || d.status !== "lost" || dCharge !== ch.id || !Number.isInteger(d.amount) || d.amount <= 0) continue;
+      refunds.push({ id: d.id, amount: d.amount, created: Number(d.created) || 0, dispute: true });
+    }
+    if (!refunded && !refunds.length) return null;
+  }
   let feeId = feeIdOf(ch);
   if (!feeId) {
     const list = await platformCall(env, mode, "GET", "/v1/application_fees", { charge: ch.id, limit: 1 });
@@ -1226,7 +1253,7 @@ async function readFeeState(env: Env, mode: StripeMode, account: string, charge:
   return { ch, feeId, fee, refunds, returned: await returnedHere(env, mode, feeId) };
 }
 
-/** What went back here per refund: the fee's refunds with our metadata. */
+/** What went back here per refund or lost dispute: the fee's refunds with our metadata. */
 async function returnedHere(env: Env, mode: StripeMode, feeId: string): Promise<Record<string, number>> {
   const out: Record<string, number> = {};
   let after: string | undefined;
@@ -1234,7 +1261,7 @@ async function returnedHere(env: Env, mode: StripeMode, feeId: string): Promise<
     const list = await platformCall(env, mode, "GET", `/v1/application_fees/${feeId}/refunds`, { limit: 100, ...(after ? { starting_after: after } : {}) });
     const data: any[] = Array.isArray(list?.data) ? list.data : [];
     for (const fr of data) {
-      const r = fr?.metadata?.openpolsia_refund;
+      const r = fr?.metadata?.openpolsia_refund || fr?.metadata?.openpolsia_dispute;
       if (typeof r === "string" && Number.isInteger(fr.amount)) out[r] = (out[r] || 0) + fr.amount;
     }
     if (!list?.has_more || !data.length) break;
@@ -1290,7 +1317,7 @@ export async function returnRefundedFees(
           mode,
           "POST",
           `/v1/application_fees/${feeId}/refunds`,
-          { amount: r.amount, metadata: { openpolsia_refund: r.refund, openpolsia_charge: ch.id } },
+          { amount: r.amount, metadata: { [r.dispute ? "openpolsia_dispute" : "openpolsia_refund"]: r.refund, openpolsia_charge: ch.id } },
           // Two handlers at the same moment post once; a later top-up (after
           // a return capped by the fee's room) has its own key
           { idempotencyKey: `openpolsia-fee-return-${r.refund}-${returned[r.refund] || 0}` }
@@ -1346,11 +1373,15 @@ async function flagFailedRefund(env: Env, mode: StripeMode, companyId: string, a
     .run();
 }
 
-/** A Connect event about a refund: the fee on it returned (or, for one
- *  that failed after its fee went back, flagged). */
+/** A Connect event about a refund or a lost dispute: the fee on it
+ *  returned (or, for a refund that failed after its fee went back, flagged). */
 async function onRefundEvent(env: Env, mode: StripeMode, companyId: string, account: string, event: any): Promise<void> {
+  const o = event?.data?.object;
+  if (event?.type === "charge.dispute.closed" && isLostDispute(o) && /^(ch|py)_[A-Za-z0-9_]+$/.test(o.charge)) {
+    await returnRefundedFees(env, mode, companyId, account, o.charge, { since: await feeReturnsFrom(env), apply: true });
+    return;
+  }
   if (!FEE_RETURN_EVENTS.includes(event?.type)) return;
-  const o = event.data?.object;
   if (o?.object === "refund" && typeof o.charge === "string" && (o.status === "failed" || o.status === "canceled")) {
     await flagFailedRefund(env, mode, companyId, account, o);
     return;
@@ -1409,7 +1440,7 @@ export async function returnPastFees(
   const list = await platformCall(env, mode, "GET", "/v1/charges", { limit, ...(opts.after ? { starting_after: opts.after } : {}) }, { account: acct.account_id });
   const data: any[] = Array.isArray(list?.data) ? list.data : [];
   for (const ch of data) {
-    if (!(Number(ch?.amount_refunded) > 0) || !chargeHasFee(ch)) continue;
+    if (!(Number(ch?.amount_refunded) > 0 || ch?.disputed === true) || !chargeHasFee(ch)) continue;
     try {
       const r = await returnRefundedFees(env, mode, companyId, acct.account_id, ch, { since: null, apply: opts.apply });
       if (r) add(r, r.returns);
@@ -1481,7 +1512,7 @@ async function emailFounderAboutPayment(env: Env, companyId: string, event: any)
         ? [`A customer disputed a payment at ${name}`, `A customer disputed a payment of ${amount(o.amount)} with their bank (reason: ${String(o.reason || "not given").replace(/_/g, " ")}). Stripe holds that amount until the bank decides. Answer it in your Stripe dashboard before the deadline.`]
         : event.type === "charge.dispute.funds_withdrawn"
           ? [`${amount(o.amount)} held for a dispute at ${name}`, `Stripe took ${amount(o.amount)} from your balance while the bank looks at a customer's dispute.`]
-          : [`A dispute at ${name} was ${o.status === "won" ? "won" : "closed"}`, `The dispute about a payment of ${amount(o.amount)} is closed: ${o.status === "won" ? "you won, the money stays yours" : o.status === "lost" ? "the customer keeps the money" : String(o.status || "closed").replace(/_/g, " ")}.`];
+          : [`A dispute at ${name} was ${o.status === "won" ? "won" : "closed"}`, `The dispute about a payment of ${amount(o.amount)} is closed: ${o.status === "won" ? "you won, the money stays yours" : o.status === "lost" ? "the customer keeps the money, and our fee on it goes back to you" : String(o.status || "closed").replace(/_/g, " ")}.`];
   await sendPlatformEmail(
     env.RESEND_API_KEY,
     { to: f.email, subject, text: [`Hi ${first},`, "", line, "", "In Claude, Open Polsia (stripeEvents) shows the details.", "", "OpenPolsia"].join("\n"), brand: await companyBrand(env.DB, companyId) },
@@ -1714,7 +1745,7 @@ export async function paymentsSummary(
   const { results: rows } = await env.DB.prepare(
     `SELECT mode, currency, SUM(CASE WHEN captured > 0 THEN 1 ELSE 0 END) AS payments, SUM(captured) AS gross, SUM(refunded) AS refunds,
        SUM(disputed_lost) AS disputes, SUM(CASE WHEN fee IS NULL THEN 0 ELSE MAX(0, fee - fee_refunded) END) AS known_fee,
-       SUM(CASE WHEN fee IS NOT NULL THEN 0 WHEN created_at >= ? THEN MAX(0, captured - refunded) ELSE captured END) AS unknown_base
+       SUM(CASE WHEN fee IS NOT NULL THEN 0 WHEN created_at >= ? THEN MAX(0, captured - refunded - disputed_lost) ELSE captured END) AS unknown_base
      FROM stripe_charge WHERE company_id = ?${opts.since ? " AND created_at >= ?" : ""} GROUP BY mode, currency ORDER BY gross DESC`
   )
     .bind(sinceIso, companyId, ...(opts.since ? [opts.since] : []))
@@ -1759,7 +1790,7 @@ async function feeMonths(env: Env, companyId: string, nowMs = Date.now()): Promi
   const month = monthOf(nowMs / 1000);
   if (!from || month < from) return { thisMonth, pastMonths };
   const { results } = await env.DB.prepare(
-    `SELECT mode, currency, SUM(MAX(0, captured - refunded)) AS revenue FROM stripe_charge
+    `SELECT mode, currency, SUM(MAX(0, captured - refunded - disputed_lost)) AS revenue FROM stripe_charge
      WHERE company_id = ? AND captured > 0 AND created_at >= ? GROUP BY mode, currency ORDER BY revenue DESC`
   )
     .bind(companyId, `${month}-01T00:00:00.000Z`)
