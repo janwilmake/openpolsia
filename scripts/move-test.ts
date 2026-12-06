@@ -335,10 +335,11 @@ await test('"/" is the landing page (public/mcp.html), /mcp too for browsers; /n
 });
 
 await test("the public pages: no start or chat on the dashboard, no AI credits; pricing keeps the fee brackets and the subscription", async () => {
-  for (const name of ["about", "pricing", "terms", "privacy"]) {
+  for (const name of ["", "pricing", "terms", "privacy"]) {
     const html = await (await call("/" + name)).text();
     assert.ok(html.length > 500, name);
     assert.ok(!/href="\/new"/.test(html), `${name}: no link to the old start page`);
+    assert.ok(!/href="\/about"/.test(html), `${name}: no link to the About page`);
   }
   const pricing = await (await call("/pricing")).text();
   assert.ok(!/credit/i.test(pricing), "no AI credits");
@@ -349,8 +350,68 @@ await test("the public pages: no start or chat on the dashboard, no AI credits; 
   assert.match(pricing, /20% of the first €100, 10% up to €1,000, 7\.5% up to €10,000 and 5% above/);
   assert.match(pricing, /up to \$1 a month/);
   assert.match(pricing, /up to \$20 a month/);
-  const about = await (await call("/about")).text();
-  assert.ok(!/while founders sleep|without\s+human intervention/.test(about), "about: no autonomous company AI");
+  // The landing page and pricing: the same GitHub pill in the menu
+  const pill = (html: string) => html.match(/<a class="gh"[\s\S]*?<\/a>/)?.[0];
+  assert.ok(pill(mcpHtml)?.includes('href="https://github.com/janwilmake/openpolsia"') && pill(mcpHtml)!.includes('id="gh-stars"'));
+  assert.equal(pill(pricing), pill(mcpHtml));
+  for (const html of [mcpHtml, pricing]) assert.ok(html.includes('fetch("/api/github-stars")'));
+});
+
+await test("/about: gone, a 301 to the landing page", async () => {
+  for (const path of ["/about", "/about.html"]) {
+    const res = await call(path);
+    assert.equal(res.status, 301, path);
+    assert.equal(res.headers.get("location"), ORIGIN + "/");
+  }
+});
+
+await test("/api/github-stars: the repo's star count from GitHub as the worker, kept an hour; null when GitHub fails", async () => {
+  const realFetch = globalThis.fetch;
+  const asked: { url: string; ua: string | null; ip: string | null }[] = [];
+  try {
+    globalThis.fetch = (async (input: any, init?: RequestInit) => {
+      const req = new Request(input, init);
+      asked.push({ url: req.url, ua: req.headers.get("user-agent"), ip: req.headers.get("cf-connecting-ip") });
+      return Response.json({ stargazers_count: 1234 });
+    }) as typeof fetch;
+    const res = await call("/api/github-stars");
+    assert.equal(res.status, 200);
+    assert.deepEqual(await res.json(), { stars: 1234 });
+    assert.equal(res.headers.get("cache-control"), "public, max-age=3600");
+    assert.deepEqual(asked, [{ url: "https://api.github.com/repos/janwilmake/openpolsia", ua: "openpolsia", ip: null }]);
+
+    globalThis.fetch = (async () => new Response("rate limited", { status: 403 })) as typeof fetch;
+    const failed = await call("/api/github-stars");
+    assert.equal(failed.status, 200);
+    assert.deepEqual(await failed.json(), { stars: null });
+    assert.equal(failed.headers.get("cache-control"), "public, max-age=300");
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+});
+
+// A stand-in for caches.default (Node has none): the second visitor gets the
+// first one's answer, and GitHub is asked once
+await test("/api/github-stars: from the cache when it holds the answer", async () => {
+  const realFetch = globalThis.fetch;
+  const store = new Map<string, Response>();
+  (globalThis as any).caches = {
+    default: {
+      match: async (req: Request) => store.get(req.url)?.clone(),
+      put: async (req: Request, res: Response) => void store.set(req.url, res)
+    }
+  };
+  let asked = 0;
+  try {
+    globalThis.fetch = (async () => (asked++, Response.json({ stargazers_count: 7 }))) as typeof fetch;
+    assert.deepEqual(await (await call("/api/github-stars")).json(), { stars: 7 });
+    assert.deepEqual(await (await call("/api/github-stars?x=1")).json(), { stars: 7 });
+    assert.equal(asked, 1);
+    assert.deepEqual([...store.keys()], [ORIGIN + "/api/github-stars"]);
+  } finally {
+    globalThis.fetch = realFetch;
+    delete (globalThis as any).caches;
+  }
 });
 
 // ---------- The company AI is off: the owner API ----------

@@ -7,171 +7,158 @@
   <meta name="description" content="Open Polsia pricing: start free, or US$50 per month per company with a 3-day free trial." />
   <link rel="icon" type="image/svg+xml" href="/favicon.svg">
   <style>
+    :root {
+      --paper: #f7f5ef;
+      --ink: #14130f;
+      --muted: #6b6a62;
+      --forest: #2f5d46;
+      --leaf: rgba(47, 93, 70, 0.08);
+      --leaf-line: rgba(47, 93, 70, 0.28);
+      --rule: rgba(20, 19, 15, 0.14);
+      --sans: -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif;
+      --serif: Georgia, 'Times New Roman', serif;
+    }
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --paper: #10120f;
+        --ink: #ecebe5;
+        --muted: #9a9a92;
+        --forest: #8fc3a5;
+        --leaf: rgba(143, 195, 165, 0.08);
+        --leaf-line: rgba(143, 195, 165, 0.3);
+        --rule: rgba(236, 235, 229, 0.16);
+      }
+    }
     * { margin: 0; padding: 0; box-sizing: border-box; }
+    html, body { background: var(--paper); color: var(--ink); }
     body {
-      font-family: Georgia, 'Times New Roman', serif;
-      color: #111;
-      background: #fff;
+      font-family: var(--sans);
+      min-height: 100vh;
+      display: flex;
+      flex-direction: column;
     }
-    .container {
-      max-width: 860px;
-      margin: 0 auto;
-      padding: 40px 24px 60px;
-    }
-    .header {
+    a { color: inherit; text-underline-offset: 3px; }
+    .wrap { width: 100%; max-width: 1040px; margin: 0 auto; padding: 0 28px; }
+
+    nav {
       display: flex;
       justify-content: space-between;
-      align-items: baseline;
-      margin-bottom: 48px;
+      align-items: center;
+      padding-top: 28px;
     }
-    .header h1 {
-      font-size: 42px;
-      font-weight: 700;
-      letter-spacing: -0.5px;
-    }
-    .header a {
-      font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif;
-      font-size: 15px;
-      color: #111;
-      text-decoration: underline;
-      text-underline-offset: 3px;
-    }
-    h2 {
-      font-size: 28px;
-      font-weight: 700;
-      margin-bottom: 20px;
-    }
-    h3 {
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      font-family: var(--serif);
       font-size: 22px;
       font-weight: 700;
-      margin: 40px 0 16px;
+      text-decoration: none;
+      letter-spacing: -0.3px;
     }
-    p {
-      font-size: 18px;
-      line-height: 1.7;
-      color: #222;
-      margin-bottom: 20px;
+    .brand svg { width: 26px; height: 26px; }
+    .links { display: flex; align-items: center; gap: 24px; font-size: 15px; }
+    .links a { text-decoration: none; color: var(--muted); white-space: nowrap; }
+    .links a:hover, .links a[aria-current] { color: var(--ink); }
+    .links a.gh { display: inline-flex; align-items: center; gap: 7px; font-size: 13px; line-height: 1; padding: 6px 11px; border: 1px solid var(--rule); border-radius: 999px; }
+    .links a.gh:hover { border-color: var(--muted); }
+    .gh svg { width: 15px; height: 15px; fill: currentColor; }
+    .gh-stars { min-width: 5ch; padding-left: 8px; border-left: 1px solid var(--rule); font-variant-numeric: tabular-nums; visibility: hidden; }
+
+    main.wrap { flex: 1; max-width: 860px; padding-top: clamp(56px, 9vh, 96px); padding-bottom: 56px; }
+    h1, h3, h4, .price, .faq dt { font-family: var(--serif); font-weight: 700; }
+    h1 { font-size: clamp(36px, 4.6vw, 54px); line-height: 1.1; letter-spacing: -1.2px; }
+    .sub {
+      font-family: var(--serif);
+      font-size: clamp(18px, 1.8vw, 21px);
+      line-height: 1.5;
+      color: var(--muted);
+      max-width: 34em;
+      margin-top: 22px;
     }
+    h3 { font-size: 24px; letter-spacing: -0.3px; margin: 56px 0 16px; }
+    p { font-size: 16px; line-height: 1.65; max-width: 40em; }
+
     .plans {
       display: grid;
       grid-template-columns: 1fr 1fr;
       gap: 20px;
-      margin: 32px 0 8px;
+      margin-top: 40px;
     }
     .plan {
-      border: 1px solid #ddd;
-      border-radius: 8px;
-      padding: 24px;
-    }
-    .plan.featured { border-color: #111; }
-    .plan h4 {
-      font-size: 20px;
-      font-weight: 700;
-      margin-bottom: 8px;
-    }
-    .price {
-      font-size: 34px;
-      font-weight: 700;
-      letter-spacing: -0.5px;
-    }
-    .price small {
-      font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif;
-      font-size: 14px;
-      font-weight: 400;
-      color: #555;
-    }
-    .note {
-      font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif;
-      font-size: 13px;
-      color: #555;
-      margin: 6px 0 16px;
-    }
-    ul {
-      list-style: none;
-      font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif;
-      font-size: 15px;
-      line-height: 1.5;
-      color: #222;
-    }
-    ul li {
-      padding-left: 22px;
-      position: relative;
-      margin-bottom: 8px;
-    }
-    ul li::before {
-      content: "✓";
-      position: absolute;
-      left: 0;
-    }
-    .cta {
-      display: inline-block;
-      margin-top: 18px;
-      font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif;
-      font-size: 15px;
-      color: #111;
-      text-decoration: underline;
-      text-underline-offset: 3px;
-    }
-    .faq dt {
-      font-size: 18px;
-      font-weight: 700;
-      margin-top: 24px;
-      margin-bottom: 6px;
-    }
-    .faq dd {
-      font-size: 17px;
-      line-height: 1.7;
-      color: #222;
-    }
-    .divider {
-      border: none;
-      border-top: 1px solid #ddd;
-      margin: 60px 0 24px;
-    }
-    .footer {
-      font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif;
-      font-size: 14px;
-      color: #555;
       display: flex;
-      align-items: center;
-      gap: 24px;
+      flex-direction: column;
+      border: 1px solid var(--rule);
+      border-radius: 14px;
+      padding: 24px 22px;
+    }
+    .plan.featured { border-color: var(--leaf-line); background: var(--leaf); }
+    .plan h4 { font-size: 20px; margin-bottom: 8px; }
+    .price { font-size: 38px; letter-spacing: -0.8px; }
+    .price small { font-family: var(--sans); font-size: 14px; font-weight: 400; letter-spacing: 0; color: var(--muted); }
+    .note { font-size: 13px; color: var(--muted); margin: 6px 0 18px; }
+    ul { list-style: none; font-size: 15px; line-height: 1.5; }
+    ul li { padding-left: 22px; position: relative; margin-bottom: 8px; }
+    ul li::before { content: "✓"; position: absolute; left: 0; color: var(--forest); }
+    .plan ul { flex: 1; }
+    .cta {
+      margin-top: 18px;
+      text-align: center;
+      line-height: 1.3;
+      font-size: 14px;
+      font-weight: 600;
+      text-decoration: none;
+      border: 1px solid var(--ink);
+      border-radius: 999px;
+      padding: 10px 14px;
+      transition: transform 0.15s ease;
+    }
+    .cta:hover { transform: translateY(-1px); }
+    .featured .cta { color: var(--paper); background: var(--ink); }
+
+    .faq dt { font-size: 18px; margin-top: 26px; margin-bottom: 6px; }
+    .faq dd { font-size: 16px; line-height: 1.65; max-width: 40em; }
+    p a, .faq dd a { color: var(--forest); }
+
+    footer {
+      font-size: 13px;
+      color: var(--muted);
+      display: flex;
+      gap: 22px;
       flex-wrap: wrap;
+      padding: 28px 0 32px;
     }
-    .footer a {
-      color: #111;
-      text-decoration: underline;
-      text-underline-offset: 2px;
-    }
+    footer a { color: var(--muted); text-underline-offset: 2px; }
     @media (max-width: 640px) {
-      .header h1 { font-size: 32px; }
+      .links { gap: 18px; }
+      .gh-word { display: none; }
       .plans { grid-template-columns: 1fr; }
     }
-
-    @media (prefers-color-scheme: dark) {
-      body { background: #1a1a1a; color: #e0e0e0; }
-      .header h1 { color: #e0e0e0; }
-      .header a { color: #e0e0e0; }
-      h2, h3, .plan h4, .faq dt { color: #e0e0e0; }
-      p, ul, .faq dd { color: #ccc; }
-      p a, .faq dd a, .cta { color: #e0e0e0; }
-      .plan { border-color: #333; background: #1e1e1e; }
-      .plan.featured { border-color: #e0e0e0; }
-      .price small, .note { color: #999; }
-      .divider { border-top-color: #333; }
-      .footer { color: #999; }
-      .footer a { color: #e0e0e0; }
+    @media (max-width: 420px) {
+      .brand { font-size: 19px; gap: 8px; white-space: nowrap; }
+      .brand svg { width: 22px; height: 22px; }
+      .links { gap: 14px; font-size: 14px; }
+      .links a.hide-s { display: none; }
+      .links a.gh { padding: 6px 9px; }
+      .gh-stars { min-width: 4ch; padding-left: 6px; }
     }
   </style>
 </head>
 <body>
-  <div class="container">
-    <div class="header">
-      <h1 style="white-space:nowrap"><svg class="brand-mark" aria-hidden="true" viewBox="0 0 100 100" width="0.9em" height="0.9em" style="vertical-align:-0.08em;margin-right:0.3em;font-style:normal" fill="none" stroke="currentColor" stroke-width="9" stroke-linecap="round" stroke-linejoin="round"><path d="M62 10 H22 Q10 10 10 22 V78 Q10 90 22 90 H78 Q90 90 90 78 V38"/><path d="M76 10 H90 V24"/><circle cx="37" cy="45" r="7" fill="currentColor" stroke="none"/><circle cx="63" cy="45" r="7" fill="currentColor" stroke="none"/><path d="M36 64 Q50 74 64 64"/></svg>Open Polsia</h1>
-      <a href="/">Home</a>
-    </div>
+  <div class="wrap">
+    <nav>
+      <a class="brand" href="/"><svg aria-hidden="true" viewBox="0 0 100 100" fill="none" stroke="currentColor" stroke-width="9" stroke-linecap="round" stroke-linejoin="round"><path d="M62 10 H22 Q10 10 10 22 V78 Q10 90 22 90 H78 Q90 90 90 78 V38"/><path d="M76 10 H90 V24"/><circle cx="37" cy="45" r="7" fill="currentColor" stroke="none"/><circle cx="63" cy="45" r="7" fill="currentColor" stroke="none"/><path d="M36 64 Q50 74 64 64"/></svg>Open Polsia</a>
+      <div class="links">
+        <a class="hide-s" href="/pricing" aria-current="page">Pricing</a>
+        <a href="/dashboard">Sign in</a>
+        <a class="gh" href="https://github.com/janwilmake/openpolsia" target="_blank" rel="noopener" aria-label="Open Polsia on GitHub"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 .297c-6.63 0-12 5.373-12 12 0 5.303 3.438 9.8 8.205 11.385.6.113.82-.258.82-.577 0-.285-.01-1.04-.015-2.04-3.338.724-4.042-1.61-4.042-1.61C4.422 18.07 3.633 17.7 3.633 17.7c-1.087-.744.084-.729.084-.729 1.205.084 1.838 1.236 1.838 1.236 1.07 1.835 2.809 1.305 3.495.998.108-.776.417-1.305.76-1.605-2.665-.3-5.466-1.332-5.466-5.93 0-1.31.465-2.38 1.235-3.22-.135-.303-.54-1.523.105-3.176 0 0 1.005-.322 3.3 1.23.96-.267 1.98-.399 3-.405 1.02.006 2.04.138 3 .405 2.28-1.552 3.285-1.23 3.285-1.23.645 1.653.24 2.873.12 3.176.765.84 1.23 1.91 1.23 3.22 0 4.61-2.805 5.625-5.475 5.92.42.36.81 1.096.81 2.22 0 1.606-.015 2.896-.015 3.286 0 .315.21.69.825.57C20.565 22.092 24 17.592 24 12.297c0-6.627-5.373-12-12-12"/></svg><span class="gh-word">GitHub</span><span class="gh-stars" id="gh-stars">&#9733;</span></a>
+      </div>
+    </nav>
+  </div>
 
-    <h2>Pricing</h2>
-    <p>Open Polsia works inside your own Claude. Start free; subscribe when your company needs apps with code and a database, its own domain or payments.</p>
+  <main class="wrap">
+    <h1>Pricing</h1>
+    <p class="sub">Open Polsia works inside your own Claude. Start free; subscribe when your company needs apps with code and a database, its own domain or payments.</p>
 
     <div class="plans">
       <div class="plan">
@@ -233,15 +220,24 @@
       <dt>Which currency?</dt>
       <dd>All prices are in US dollars. The fee on sales is counted in euros.</dd>
     </dl>
+  </main>
 
-    <hr class="divider" />
-    <div class="footer">
-      <a href="/about">About</a>
+  <div class="wrap">
+    <footer>
       <a href="/pricing">Pricing</a>
       <a href="/terms">Terms</a>
       <a href="/privacy">Privacy</a>
-      <span>GitHub: <a href="https://github.com/janwilmake/openpolsia">janwilmake/openpolsia</a></span>
-    </div>
+      <a href="https://github.com/janwilmake/openpolsia">GitHub</a>
+    </footer>
   </div>
+  <script>
+    // The repo's star count (the worker asks GitHub at most once an hour)
+    fetch("/api/github-stars").then(function (r) { return r.json(); }).then(function (d) {
+      var el = document.getElementById("gh-stars");
+      if (typeof d.stars !== "number") { el.remove(); return; }
+      el.textContent = "★ " + (d.stars > 999 ? (d.stars / 1000).toFixed(1).replace(/\.0$/, "") + "k" : d.stars);
+      el.style.visibility = "visible";
+    }).catch(function () { var el = document.getElementById("gh-stars"); if (el) el.remove(); });
+  </script>
 </body>
 </html>
