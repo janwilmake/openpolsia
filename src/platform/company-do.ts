@@ -75,6 +75,7 @@ export class CompanyDO extends DurableObject<Env> {
       env: this.env,
       companyId: async () => ((await this.ctx.storage.get("companyId")) as string) || this.ctx.id.toString(),
       isPaid: () => this.isTrialOrPaid(),
+      agentTrial: () => this.isUnclaimedAgentTrial(),
       onServed: (info) => this.onServed(info),
       // What the edge counted (app-edge.ts): hits with the visitor already hashed
       onHits: (hits) => {
@@ -1036,6 +1037,18 @@ export class CompanyDO extends DurableObject<Env> {
       mcpNote({ sql, onDataChange: (type) => this.onTaskData(type) }, "the founder kept this company: an agent started it as a trial");
       return Response.json({ ok: true });
     }
+    // GET /trial-summary: what an agent trial made, for its claim page
+    // (mcp-trial.ts): counts only
+    if (url.pathname === "/trial-summary" && request.method === "GET") {
+      const count = (table: string) => {
+        try {
+          return Number(([...sql.exec(`SELECT COUNT(*) AS n FROM ${table}`)][0] as { n?: number } | undefined)?.n) || 0;
+        } catch {
+          return 0;
+        }
+      };
+      return Response.json({ documents: count("document"), apps: count("app") });
+    }
 
     // --- The repos host (<slug>-repos.openpolsia.com, see repos-host.ts).
     // Internal: only the worker calls these, after it checked the owner's
@@ -1242,6 +1255,20 @@ export class CompanyDO extends DurableObject<Env> {
   }
 
   /** The owner has an active trial or paid subscription. */
+  /** An agent trial nobody claimed yet (agent_trial, mcp-trial.ts): its
+   *  apps never go live (apps.ts liveLocked). A D1 without the table: no
+   *  trials; any other failure throws (liveLocked refuses then). */
+  private async isUnclaimedAgentTrial(): Promise<boolean> {
+    const companyId = (await this.ctx.storage.get("companyId")) as string;
+    if (!companyId) return false;
+    try {
+      return !!(await this.env.DB.prepare(`SELECT 1 AS t FROM agent_trial WHERE company_id = ? AND claimed_at IS NULL`).bind(companyId).first());
+    } catch (e) {
+      if (/no such table/i.test(String(e))) return false;
+      throw e;
+    }
+  }
+
   private async isTrialOrPaid(): Promise<boolean> {
     const companyId = (await this.ctx.storage.get("companyId")) as string;
     if (!companyId) return false;

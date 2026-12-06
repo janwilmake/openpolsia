@@ -395,6 +395,16 @@ async function unclaimedTrial(db: D1Database, companyId: string): Promise<boolea
   }
 }
 
+/** How a host of this company may be served, as far as agent trials go
+ *  (mcp-trial.ts): "no" (an unclaimed trial's live host, own domain or
+ *  subdomain, and any of its hosts while AGENT_TRIAL is off: 404, as if
+ *  there were no app), "guard" (an unclaimed trial's preview: AppTarget
+ *  .trial) or "ok" (every other company). */
+export async function trialHostState(env: Pick<Env, "DB" | "AGENT_TRIAL">, companyId: string, appEnv: AppEnv): Promise<"ok" | "guard" | "no"> {
+  if (!(await unclaimedTrial(env.DB, companyId))) return "ok";
+  return appEnv === "preview" && env.AGENT_TRIAL === "1" ? "guard" : "no";
+}
+
 /** Worker side: an <app>--<slug> host to a target, or a redirect (the main
  *  app's production lives on the subdomain itself), or a 404 page. */
 export async function resolveAppHost(request: Request, env: Env, host: AppHost): Promise<AppTarget | Response> {
@@ -402,6 +412,9 @@ export async function resolveAppHost(request: Request, env: Env, host: AppHost):
     .bind(host.slug)
     .first<{ id: string; brand?: string | null; inactive?: number | null }>();
   if (!company) return page(404, "App not found", "There is no app at this address.");
+  // An agent trial nobody claimed: previews only (and none while trials are off)
+  const trialState = await trialHostState(env, company.id, host.env);
+  if (trialState === "no") return page(404, "App not found", "There is no app at this address.");
   // An active own domain is the app's only address: the edge sends
   // visitors there (a preview only after its token was checked, see
   // AppEdge.serve); kept with the target like any host
@@ -415,8 +428,8 @@ export async function resolveAppHost(request: Request, env: Env, host: AppHost):
     return Response.redirect(base + u.pathname + u.search, 301);
   }
   const hostname = new URL(request.url).hostname;
-  // A preview of an unclaimed agent trial (mcp-trial.ts): its guard
-  const trial = host.env === "preview" && (await unclaimedTrial(env.DB, company.id));
+  // A preview of an unclaimed agent trial: its guard (app-edge.ts)
+  const trial = trialState === "guard";
   return {
     companyId: company.id,
     slug: host.slug,
@@ -956,6 +969,9 @@ export interface AppsHostOptions {
   companyId: () => Promise<string>;
   /** The owner has an active trial or paid subscription */
   isPaid: () => Promise<boolean>;
+  /** The company is an agent trial nobody claimed yet (mcp-trial.ts): its
+   *  apps never go live (liveLocked) */
+  agentTrial?: () => Promise<boolean>;
   onChange?: () => void;
   /** A request was resolved to (app, env) and answered: count it here. */
   onServed?: (info: ServedInfo) => void;
@@ -1917,10 +1933,28 @@ export class CompanyApps {
 
   // ----- Deploy, promote, rollback, delete -----
 
+  /** Why nothing of this company may go live now, or null: an agent trial
+   *  nobody claimed yet (mcp-trial.ts) has previews only, whoever asks.
+   *  Checked before every promote (deploy's goLive, promoteApp,
+   *  rollbackApp). A check that fails (D1 down) refuses too, for a moment. */
+  async liveLocked(): Promise<string | null> {
+    if (!this.o.agentTrial) return null;
+    try {
+      return (await this.o.agentTrial()) ? "This company is an agent trial: its apps are previews only until the founder claims it (claimLink)." : null;
+    } catch (e) {
+      console.error("apps: trial check failed", String(e).slice(0, 200));
+      return "Nothing went live: a check failed on our side. Try again in a minute.";
+    }
+  }
+
   async deploy(input: { name: string; folder?: string; goLive?: boolean }, slug: string): Promise<Record<string, unknown>> {
     const name = String(input.name || "").trim();
     if (!validAppName(name)) {
       return { error: "Invalid name: use 2-30 lowercase letters, digits and single hyphens (no '--', not starting or ending with '-'), e.g. \"booking\"." };
+    }
+    if (input.goLive) {
+      const locked = await this.liveLocked();
+      if (locked) return { error: locked };
     }
     // The addresses in the result: an active own domain where there is one
     await this.ownDomains();
@@ -4510,6 +4544,8 @@ export function appTools(apps: CompanyApps, slug: () => string, onDataChange?: (
       inputSchema: z.object({ name: z.string().describe("App name") }),
       execute: async ({ name }) => {
         await apps.ownDomains();
+        const locked = await apps.liveLocked();
+        if (locked) return { error: locked };
         const out = apps.promote(name, slug());
         if (!out.error) changed();
         return out;
@@ -4522,6 +4558,8 @@ export function appTools(apps: CompanyApps, slug: () => string, onDataChange?: (
       inputSchema: z.object({ name: z.string().describe("App name") }),
       execute: async ({ name }) => {
         await apps.ownDomains();
+        const locked = await apps.liveLocked();
+        if (locked) return { error: locked };
         const out = apps.rollback(name, slug());
         if (!out.error) changed();
         return out;

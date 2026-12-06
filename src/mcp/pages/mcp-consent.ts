@@ -172,13 +172,15 @@ export function deleteMessagePageHTML(title: string, message: string): string {
 /** The claim page of an agent trial (mcp-trial.ts): the signed-in founder
  *  keeps the company an agent started, with one click (a POST to the same
  *  address). */
-export function claimPageHTML(v: { companyName: string; email: string; action: string }, brand: Brand = DEFAULT_BRAND): string {
+export function claimPageHTML(v: { companyName: string; email: string; action: string; made?: { documents: number; apps: number } | null }, brand: Brand = DEFAULT_BRAND): string {
   const name = escapeHtml(v.companyName);
+  const count = (n: number, one: string) => `${n} ${one}${n === 1 ? "" : "s"}`;
+  const made = v.made ? `${count(v.made.documents, "document")} and ${count(v.made.apps, "app")} (previews)` : "its documents and app previews";
   return page(
     `Keep ${v.companyName}`,
     `<h1>Keep ${name}?</h1>
-<p class="muted">An AI agent started this company on a ${escapeHtml(brand.name)} trial. It moves to your account, ${escapeHtml(v.email)}, with its apps, documents and files.</p>
-<div class="box">Only keep it if you asked an agent to start it. The agent's trial key stops; you connect your agent again with sign-in.</div>
+<p class="muted">An AI agent started this company on a ${escapeHtml(brand.name)} trial, without you. It moves to your account, ${escapeHtml(v.email)}, with ${escapeHtml(made)}.</p>
+<div class="box">Only keep it if you asked an agent to start it. Everything in it was written by that agent: read it before you rely on it. The agent's trial key stops; you connect your agent again with sign-in.</div>
 <form method="post" action="${escapeHtml(v.action)}">
 <div class="actions"><button type="submit" class="primary">Keep ${name}</button></div>
 </form>

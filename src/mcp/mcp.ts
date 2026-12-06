@@ -72,7 +72,9 @@ import {
   CLAIM_TOOL,
   TRIAL_CALLS_PER_DAY,
   TRIAL_TOOLS,
-  TRIAL_UPDATE_COMPANY_ARGS,
+  trialArgsProblem,
+  trialClaimedAt,
+  trialMadeNote,
   claimLinkAnswer,
   isTrialGrant,
   trialHint,
@@ -150,7 +152,7 @@ const CORS = {
 export function mcpInstructions(
   company: Pick<McpCompany, "id" | "name"> | null,
   next?: NextSkill | null,
-  { chatgpt = false, origin = "https://openpolsia.com", onboarding = null as Onboarding | null, trial = null as { claimUrl: string; expiresAt: string } | null } = {}
+  { chatgpt = false, origin = "https://openpolsia.com", onboarding = null as Onboarding | null, trial = null as { claimUrl: string; expiresAt: string } | null, trialMadeAt = null as string | null } = {}
 ): string {
   // The skill for the company's stage: without a company always the start;
   // with one, whoami's (null when it couldn't be read: whoami says it)
@@ -164,6 +166,8 @@ export function mcpInstructions(
     // An agent trial (mcp-trial.ts): what it is and the claim link first
     ...(trial ? [trialInstructions(trial)] : []),
     `OpenPolsia: the founder's companies. ${now} You are the founder's own agent: the tools act for the founder, on this session's company.`,
+    // A company an agent trial started and the founder kept (mcp-trial.ts)
+    ...(trialMadeAt ? [trialMadeNote(trialMadeAt)] : []),
     chatgpt
       ? `Access: full. You can upload files, deploy, test and put apps live, roll back, run app scripts and crons, commit to repos, delete into the trash (7 days, restoreFromTrash undoes it), read and send the company's email, add secrets by a one-time link (uploadSecretLink: the founder pastes the value in a browser, signed in to OpenPolsia, or your shell sends it with curl; never ask for a value in the chat) and delete them (deleteSecret), put apps on the company's own domain, change the company's name, slug and description, and see the company's Stripe payments (stripeStatus, stripeEvents). The founder is driving you, so most things don't wait for a card: sendMail sends at once. Live money never moves from here: a live Stripe request waits for the founder's approval on a confirm link they open signed in to OpenPolsia, and you can't approve it yourself (decideCard only gives a fresh link). The platform's limits still apply (emails a day). Each change you make is recorded in OpenPolsia's call log, which the founder doesn't read: tell the founder yourself what you changed.`
       : `Access: full. You can upload files, deploy, test and put apps live, roll back, run app scripts and crons, commit to repos, delete into the trash (7 days, restoreFromTrash undoes it), read and send the company's email, add secrets by a one-time link (uploadSecretLink: the founder pastes the value in a browser, signed in to OpenPolsia, or your shell sends it with curl; never ask for a value in the chat) and delete them (deleteSecret), put apps on the company's own domain, change the company's name, slug and description, and use Stripe's API in test and live mode (stripeRead for GET, stripeWrite for POST and DELETE). The founder is driving you, so most things don't wait for a card: sendMail sends at once. Live money is the exception: test mode and live reads run at once, but a live Stripe write (a payment, refund, price, coupon: stripeWrite in live mode) waits for the founder's approval. stripeWrite then answers with a card id and a confirm link: give the founder the link and say in one line what it does; they open it signed in to OpenPolsia, check it and click Confirm, and it runs once. You can't approve it yourself (decideCard only gives a fresh link). Posts wait too: a post card (proposeCard kind post) goes out on LinkedIn, X, Bluesky, TikTok, Threads, Instagram or a Facebook Page only when the founder approves it (or, with scheduledAt, at the time they approved), from the accounts they connected (connectSocial; a colleague's own account, inviteSocial: also when that colleague approves it from their email); listPosts shows what went out, with its numbers; TikTok also needs the founder's own choices for the post (listSocialAccounts shows them: ask, never assume). The platform's limits still apply (emails a day, live refunds a day). Each change you make is recorded in OpenPolsia's call log, which the founder doesn't read: tell the founder yourself what you changed.`,
@@ -376,7 +380,7 @@ export async function handleMcp(request: Request, env: Env, ctx: Pick<ExecutionC
     }
   };
   const stubOf = (companyId: string) => env.COMPANY_DO.get(env.COMPANY_DO.idFromName(companyId)) as unknown as McpStub;
-  const callerOf = (inSession: boolean): McpCaller => ({ userId: grant.user_id, grantId: grant.id, client: grant.client_name, origin: issuer, inSession, chatgpt });
+  const callerOf = (inSession: boolean): McpCaller => ({ userId: grant.user_id, grantId: grant.id, client: grant.client_name, origin: issuer, inSession, chatgpt, ...(trial ? { trial: true } : {}) });
 
   // initialize and server/discover: their own limit per minute (each may
   // ask the company DO for the stage)
@@ -399,7 +403,7 @@ export async function handleMcp(request: Request, env: Env, ctx: Pick<ExecutionC
         protocolVersion: MCP_PROTOCOL_VERSIONS.includes(asked) ? asked : MCP_PROTOCOL_VERSIONS[0],
         capabilities: MCP_CAPABILITIES,
         serverInfo,
-        instructions: brandText(mcpInstructions(started.company, next, { chatgpt, origin: issuer, onboarding: started.company ? null : await pendingOnboarding(env.DB, grant.user_id), trial: trialInfo }), brand)
+        instructions: brandText(mcpInstructions(started.company, next, { chatgpt, origin: issuer, onboarding: started.company ? null : await pendingOnboarding(env.DB, grant.user_id), trial: trialInfo, trialMadeAt: !trial && started.company ? await trialClaimedAt(env.DB, started.company.id) : null }), brand)
       }),
       200,
       started.id ? { [SESSION_HEADER]: started.id } : {}
@@ -447,7 +451,7 @@ export async function handleMcp(request: Request, env: Env, ctx: Pick<ExecutionC
       if (!(await startAllowed())) return startLimited();
       const next = state.company ? await stageOf(state.company.id, stubOf(state.company.id), caller()) : null;
       return done(
-        { supportedVersions: [...MCP_MODERN_VERSIONS, ...MCP_PROTOCOL_VERSIONS], capabilities: MCP_CAPABILITIES, instructions: brandText(mcpInstructions(state.company, next, { chatgpt, origin: issuer, onboarding: state.company ? null : await pendingOnboarding(env.DB, grant.user_id), trial: trialInfo }), brand) },
+        { supportedVersions: [...MCP_MODERN_VERSIONS, ...MCP_PROTOCOL_VERSIONS], capabilities: MCP_CAPABILITIES, instructions: brandText(mcpInstructions(state.company, next, { chatgpt, origin: issuer, onboarding: state.company ? null : await pendingOnboarding(env.DB, grant.user_id), trial: trialInfo, trialMadeAt: !trial && state.company ? await trialClaimedAt(env.DB, state.company.id) : null }), brand) },
         PRIVATE_CACHE
       );
     }
@@ -501,14 +505,14 @@ export async function handleMcp(request: Request, env: Env, ctx: Pick<ExecutionC
         }
         const target = named ?? state.company;
         // An agent trial (mcp-trial.ts): claimLink, and only the trial's
-        // tools (an allowlist: any other name never reaches the DO); a
-        // locked one answers with the claim link. Its slug stays
+        // tools with the trial's arguments (trial-rules.ts: an allowlist,
+        // any other name never reaches the DO; no goLive, no slug); a
+        // locked one answers with the claim link. The DO checks again
         if (trial && !refused) {
+          const problem = name === CLAIM_TOOL.name ? null : trialArgsProblem(name, callArgs);
           if (name === CLAIM_TOOL.name) refused = await claimLinkAnswer(env, issuer, trial);
           else if (!TRIAL_TOOLS.includes(name)) refused = companyTool || ACCOUNT_TOOL_NAMES.includes(name) ? await trialRefusal(env, issuer, trial, name) : { unknownTool: true };
-          else if (name === "updateCompany" && Object.keys(callArgs).some((k) => !TRIAL_UPDATE_COMPANY_ARGS.includes(k))) {
-            refused = await trialRefusal(env, issuer, trial, "Changing the slug");
-          }
+          else if (problem) refused = await trialRefusal(env, issuer, trial, problem);
         }
         const own = refused ?? (await runAccountTool(env, (p) => ctx.waitUntil(p), named ? { ...state, company: named } : state, name, callArgs));
         const app =

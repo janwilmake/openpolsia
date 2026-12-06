@@ -18,7 +18,7 @@ import {
   sweepDomains,
   targetOf,
 } from "./capabilities/domains/domains";
-import { parseAppHost, resolveAppHost, MAIN_APP, type AppTarget } from "./capabilities/hosting/apps";
+import { parseAppHost, resolveAppHost, trialHostState, MAIN_APP, type AppTarget } from "./capabilities/hosting/apps";
 import { appEdge } from "./capabilities/hosting/app-edge";
 import { activeOwnDomains } from "./capabilities/hosting/app-address";
 import { COMPANY_SEO_COLUMNS, seoTarget } from "./capabilities/hosting/app-seo";
@@ -153,6 +153,8 @@ async function resolveCompanyHost(request: Request, env: Env, hostname: string):
       .bind(label)
       .first<{ id: string; slug: string; brand?: string | null; inactive?: number | null }>();
     if (!company) return new Response("Company not found", { status: 404 });
+    // An agent trial nobody claimed has no live website (mcp-trial.ts)
+    if ((await trialHostState(env, company.id, "production")) !== "ok") return new Response("Company not found", { status: 404 });
     // The website on an active own domain: its only address (AppEdge.serve redirects)
     const ownHost = (await activeOwnDomains(env.DB, company.id))[MAIN_APP]?.production;
     return {
@@ -183,6 +185,8 @@ async function resolveCompanyHost(request: Request, env: Env, hostname: string):
       .first<{ id: string; slug: string; brand?: string | null; inactive?: number | null }>();
     if (!company) return new Response("Not found", { status: 404 });
     const t = targetOf(domain);
+    // An agent trial nobody claimed has no own domain to serve (mcp-trial.ts)
+    if ((await trialHostState(env, company.id, "production")) !== "ok") return new Response("Not found", { status: 404 });
     // The own domain is the app's canonical address itself; a preview
     // domain or an inactive company's: noindex
     return { companyId: company.id, slug: company.slug, app: t.app, env: t.env, via: "custom-domain", ...seoTarget(company, hostname, "", t.env, hostname) };
@@ -239,8 +243,6 @@ export default {
       // MCP: expired codes and tokens, dead grants and clients; calls older than 30 days
       ctx.waitUntil(pruneMcpAuth(env.DB).catch((e) => console.log("mcp auth prune failed", String(e).slice(0, 120))));
       ctx.waitUntil(pruneMcpCalls(env.DB).catch((e) => console.log("mcp call prune failed", String(e).slice(0, 120))));
-      // Agent trials not claimed in time: deleted (mcp-trial.ts)
-      ctx.waitUntil(expireTrials(env, (p) => ctx.waitUntil(p)).then((n) => n && console.log("agent trials expired", n)).catch((e) => console.log("agent trial expiry failed", String(e).slice(0, 120))));
       ctx.waitUntil(pruneMcpUploads(env.DB).catch((e) => console.log("mcp upload prune failed", String(e).slice(0, 120))));
       ctx.waitUntil(pruneUploadFiles(env.DB).catch((e) => console.log("mcp upload-files prune failed", String(e).slice(0, 120))));
       ctx.waitUntil(pruneMcpSecretLinks(env.DB).catch((e) => console.log("mcp secret link prune failed", String(e).slice(0, 120))));
@@ -274,6 +276,9 @@ export default {
       ctx.waitUntil(runFeeRebates(env).catch((e) => console.error("stripe fee rebates failed", String(e).slice(0, 200))));
       // Events that waited out their 15 minutes start the founder's routines
       ctx.waitUntil(flushRoutineTriggers(env).catch((e) => console.log("routine trigger flush failed", String(e).slice(0, 120))));
+      // Agent trials not claimed in time: deleted, hourly, in batches within
+      // a time budget (mcp-trial.ts)
+      ctx.waitUntil(expireTrials(env, (p) => ctx.waitUntil(p)).then((n) => n && console.log("agent trials expired", n)).catch((e) => console.log("agent trial expiry failed", String(e).slice(0, 120))));
     }
   },
 

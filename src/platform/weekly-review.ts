@@ -320,6 +320,7 @@ export async function sendWeeklyNudges(env: Pick<Env, "DB" | "RESEND_API_KEY" | 
            AND (w.last_nudge_at IS NULL OR w.last_nudge_at <= ?5)
            AND NOT EXISTS (SELECT 1 FROM weekly_review_stop s WHERE s.user_id = c.user_id)
            AND NOT EXISTS (SELECT 1 FROM eval_company e WHERE e.id = c.id)
+           AND u.email NOT LIKE '%@trial.invalid'
            AND (
              (${connected}
                AND (c.created_at >= ?2 OR c.last_used_at >= ?2)

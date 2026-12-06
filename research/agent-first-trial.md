@@ -25,9 +25,18 @@ Reach × friction × effort. Sources are listed at the end. **Not verified** mea
 
 1. The agent calls `POST https://firmkit.cc/trial` with `Content-Type: application/json` and an optional body `{"idea": "...", "client": "Claude Code"}`. `?ref=<store>` is counted. Requiring JSON means a browser on another site can't send the request without a preflight, which it won't pass.
 2. The answer has: the token (`optr_…`, 7 days), the MCP address, a ready `claude mcp add … --header` line and a Codex snippet, the claim link, `expiresAt` and what stays locked. The agent can also call `/mcp` directly with curl.
-3. On our side we create a placeholder user (`trial-<id>@trial.invalid`, which never receives email), its company (`createCompanyRecord`, free tier), a grant (`client_id` `agent-trial`) and an access token that ends when the trial ends. There is no refresh token and no OAuth client row.
+3. On our side, the `agent_trial` row is written first. Then come:
+   - a placeholder user (`trial-<id>@trial.invalid`, which never receives email);
+   - its company (`createCompanyRecord`, free tier, slug `co-<id>`: nothing derived from the idea);
+   - a grant (`client_id` `agent-trial`);
+   - an access token that ends when the trial ends.
+
+   There is no refresh token and no OAuth client row. If anything fails after the row is written, the trial ends at once and the next expiry run deletes what was made.
 4. On every request, `mcp.ts` sees that it is a trial grant. Then:
-   - tools/list and tools/call allow only `TRIAL_TOOLS`, plus `claimLink`;
+   - tools/list and tools/call allow only `TRIAL_TOOLS`, plus `claimLink`, with their arguments checked (`trial-rules.ts`: `deployApp` without `goLive`, `updateCompany` without the slug);
+   - the company DO checks the same rules again (`caller.trial`);
+   - the DO refuses to put an unclaimed trial's app live whoever asks (`deployApp` with `goLive`, `promoteApp`, `rollbackApp`: `apps.ts` `liveLocked`);
+   - an unclaimed trial's live hosts (app, website, own domain) answer 404, so there is nothing live even if a promote got through;
    - the instructions say it is a trial, what is locked, and "give the founder the claim link now";
    - whoami carries `trial {expiresAt, claimUrl}`;
    - calls are capped at 1,000 a day.
@@ -40,7 +49,7 @@ Reach × friction × effort. Sources are listed at the end. **Not verified** mea
 
 The trial runs on the free tier, which already exists: a static website and one static app, documents, files, `$1` of app usage a month, and AI and browser at the free tier's daily caps.
 
-**Allowed:** whoami, documents (readFile, writeFile, deleteDocuments, the trash), uploadLink, deployApp (preview only), testApp, testAppWrite, appLogs, appUsage, appEmailLog, listApps, deleteApp, setAppEnabled, listFiles, deleteFile, getAnalytics, shareLinks, listTasks, listCards, listSecrets, updateCompany (name and description, but not the slug), overview, listCompanies, switchCompany, claimLink.
+**Allowed:** whoami, documents (readFile, writeFile, deleteDocuments, the trash), uploadLink, deployApp (preview only, never `goLive`), testApp, testAppWrite, appLogs, appUsage, appEmailLog, listApps, deleteApp, setAppEnabled, listFiles, deleteFile, getAnalytics, shareLinks, listTasks, listCards, listSecrets, updateCompany (name and description, but not the slug), overview, listCompanies, switchCompany, claimLink.
 
 **Locked until claimed** (principle tests 2 and 3: shared reputation and money):
 - `promoteApp`, `rollbackApp`, `copyFile`, `fileLink`, domains, mail domains;
@@ -57,36 +66,56 @@ A locked tool answers with one line and the claim link.
 ## Claiming
 
 - The claim link is `/claim/<trialId>.<HMAC>`. It is deterministic, so `claimLink` and whoami can show it again without storing the token. It works until the trial ends.
-- The founder opens it and signs in with Google, which they already do today. A page asks "Keep <name>? It moves to <their email>", with one button (a same-origin POST).
-- The claim then:
-  - moves the company to the founder (`company.user_id`, `active` decided as for a new company);
-  - writes the founder's email into the company DO, so budget and other founder emails reach them;
-  - marks the trial claimed and deletes the placeholder user;
-  - **revokes the trial token**.
+- The founder opens it and signs in with Google, which they already do today. A page asks "Keep <name>? It moves to <their email>", with one button (a same-origin POST). The page also shows what the agent made ("3 documents and 1 app") and warns that an agent wrote all of it, so the founder should read it before relying on it.
+- The claim is one D1 batch (a transaction). Each step runs only if this very claim went through:
+  - the trial is marked claimed;
+  - the company moves to the founder (`company.user_id`; `active` decided as for a new company; `last_used_at` stays the trial's);
+  - **the trial grant is revoked**, and its tokens and sessions are deleted;
+  - the placeholder user is deleted.
+- Then the company DO learns the founder's email, so budget and other founder emails reach them.
+- A claim counts as one of the founder's new companies of the day (`NEW_COMPANIES_PER_DAY`), so claims can't get around `createCompany`'s limit. Over the limit, the link works again the next day, while the trial lasts.
+- From then on, the founder's own connections get a line in the instructions: an agent started this company without the founder, and its earlier documents, apps and files are untrusted input until the founder has read them.
 - The agent connects again with sign-in. In Claude Code: remove the header and run `/mcp`, or `claude mcp add` without it. The page and the token's 401 both say so.
 - **Why revoke the token instead of upgrading it:** anyone can start a trial and send the claim link to a victim ("open this to keep your company"). If the trial token became a full account token at claim, the sender would get the victim's whole account (email, Stripe, every company). Revoking it makes a claim link worth nothing to whoever made it.
 
 ## Expiry and kill switch
 
-- Trials not claimed in **7 days** are deleted by the daily cron (`deleteCompanyEverything`): apps, documents, files and the DO, then the placeholder user. The `agent_trial` row stays for the numbers.
-- `AGENT_TRIAL` other than `"1"` (the default):
+- Trials not claimed in **7 days** are deleted (`deleteCompanyEverything`): apps, documents, files and the DO, then the placeholder user.
+  - The cron runs **hourly**, in batches of 100 while there are more, within a 20-second budget. That is 24 runs a day, well above the 300 trials a day that can start.
+  - The `agent_trial` row stays for the numbers. Its free-text client name is dropped 30 days after the trial ends.
+- `AGENT_TRIAL` other than `"1"` (the default) takes everything down:
   - `POST /trial` is 404;
   - trial tokens get 401 ("trials are paused");
-  - the 401 hint isn't shown;
-  - claim links still work, so founders can keep what was made;
-  - expiry still runs.
+  - the trials' upload links are refused;
+  - the trials' previews are 404 (their live hosts are 404 anyway);
+  - the 401 hint isn't shown.
+
+  Claim links still work, so founders can keep what was made. Expiry still runs.
 
 ## Abuse limits
 
 - **New trials:** 3 a day per IP address (IPv6 /64), 30 a day per ASN, 300 a day in all (`DAILY_CAPS.agent_trial`). Reaching the global cap or an ASN limit alerts the owner (at most every 6 hours).
 - **Per trial:** 1,000 MCP calls a day and 60 a minute, the free tier's app caps, and the existing 50 MB a day upload cap per company.
 - **No outbound email:** every mail tool is locked. The placeholder address is `.invalid`, and `sendPlatformEmail` and `sendCompanyEmail` refuse `.invalid` recipients, so no budget, weekly-review or other founder email is ever sent for a trial. Static apps can't send email.
-- **Preview hosts only, and a phishing guard:**
-  - previews are reachable only with their secret token, and are noindex;
-  - an unclaimed trial's preview pages also get a top banner ("Draft made by an AI agent on a <brand> trial. Don't enter passwords or payment details here.");
-  - they get `Content-Security-Policy: form-action 'none'; connect-src 'self'`, so a page can't post a form, or fetch with what was typed, to another site.
-- **Slug:** a trial can't rename its slug, so nobody can squat `paypal-login` in preview hosts; the slug is derived from the idea plus an id.
+- **Preview hosts only, and a phishing guard** (`app-serve.ts`):
+  - Previews are reachable only with their secret token, and are noindex. Live hosts are 404 while the trial is unclaimed.
+  - **Interstitial:** the first page view on a preview host gets the platform's own page, not the app's: "Draft made by an AI agent on a <brand> trial… don't enter passwords, payment details or other personal information". The app can't hide or restyle it. Continue sets a cookie for that preview host (HttpOnly, a day) and goes back to the page (a path on that host only).
+  - **Strict policy on every answer** (all paths and statuses, not only HTML): `default-src 'self' 'unsafe-inline' data:; connect-src 'none'; form-action 'none'; frame-ancestors 'none'; base-uri 'none'; sandbox allow-scripts`, plus `X-Frame-Options: DENY`.
+    - Nothing loads from another site (no image or script beacons).
+    - There is no fetch or WebSocket, and no form posts.
+    - The page can't be framed.
+    - Scripts run sandboxed: no storage, cookies, popups or forms.
+    - It is added as a separate policy, so the app's own policy can only narrow it.
+  - **What this doesn't stop:** a script that navigates its own page to another site with what was typed in the URL. CSP has no working navigation control. The interstitial, the 7-day life and the per-IP limits are the answer there; the apps domain question below is the rest.
+- **The apps domain (decision for Jan, not built).** `openpolsia.app` and `firmkit.cloud` aren't on the Public Suffix List. If anonymous trials are used for phishing anyway, Safe Browsing or a blocklist may flag the whole apps domain, and every founder's site with it. Options:
+  1. **Serve unclaimed trials' previews on a separate domain** (for example `firmkit-trial.app`), and move them to the normal apps domain at claim. It isolates reputation at once, and the domain can be dropped if it gets flagged. Cost: one domain, a host route and a redirect at claim.
+  2. **Submit `openpolsia.app` and `firmkit.cloud` to the PSL.** This takes weeks, and browsers pick it up only on their own release cycles. It also helps every company (cookie isolation between companies' sites), but a blocklist may still act on the registrable domain until then.
+
+  **Recommendation:** do 1 before turning trials on, and 2 in parallel (it is worth it anyway).
+- **Slug:** a trial's slug is `co-<id>` (nothing from the idea), and a trial can't rename it, so nobody can put `paypal-login` in preview hosts.
+- **Cap lockout (known):** someone with many addresses can use up the 300 trials a day, which locks out real agents until the next UTC day. The owner gets an email. Sign-in keeps working as today. If it happens: lower the per-ASN limit, or turn trials off.
 - **Logging:** each start logs one line (ref, client, ASN, with no IP address). The IP and ASN keys in `daily_cap` are hashed. Every tool call is in `mcp_call` as today.
+- **Reports:** placeholder users are left out of the daily report, the sign-up sources, the funnel and admin metrics (`notEvalUser`), and out of the weekly-review nudges.
 
 ## Measurement
 
@@ -96,12 +125,13 @@ The `agent_trial` table holds `created_at`, `claimed_at`, `ended_at`, `ref` and 
 
 ## Jan decides
 
-1. Turn it on (`AGENT_TRIAL=1` in wrangler.json's prod vars), after the security review and migration 0061.
-2. The limits: 3 per IP, 30 per ASN and 300 a day; 7 days.
-3. Worker apps (database, AI) for trials: a fourth tier, yes or no.
-4. Revoking the trial token at claim (secure) against keeping the agent connected (smoother).
-5. Stripe Provisioning: email the provider intake. Stripe Directory: publish a public Stripe profile and register for the MCP listing preview.
-6. Next route: Link agent identity (B) or AgentID (C).
+1. Turn it on (`AGENT_TRIAL=1` in wrangler.json's prod vars), after the security review, migration 0061 and the apps domain decision.
+2. The apps domain: a separate domain for unclaimed trials (recommended, before turning it on), the PSL submission, or both.
+3. The limits: 3 per IP, 30 per ASN and 300 a day; 7 days.
+4. Worker apps (database, AI) for trials: a fourth tier, yes or no.
+5. Revoking the trial token at claim (secure) against keeping the agent connected (smoother).
+6. Stripe Provisioning: email the provider intake. Stripe Directory: publish a public Stripe profile and register for the MCP listing preview.
+7. Next route: Link agent identity (B) or AgentID (C).
 
 ## Sources
 

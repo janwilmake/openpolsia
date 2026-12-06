@@ -11,7 +11,7 @@
 // Run: npm run check:app-edge (scripts/check.mjs bundles this).
 import assert from "node:assert/strict";
 import { AppEdge, EDGE_LIMITS, forwardToApp, type EdgeControl } from "../src/capabilities/hosting/app-edge";
-import { APP_LIMITS, APP_DAILY_REQUESTS, MAIN_APP, type AppTarget, type EdgeReport } from "../src/capabilities/hosting/app-serve";
+import { APP_LIMITS, APP_DAILY_REQUESTS, MAIN_APP, TRIAL_CONTINUE_PATH, TRIAL_COOKIE, TRIAL_CSP, type AppTarget, type EdgeReport } from "../src/capabilities/hosting/app-serve";
 import { readAppLogs } from "../src/capabilities/hosting/app-logs";
 import { WRAPPER_MODULE } from "../src/capabilities/hosting/app-runtime";
 import { saveSecret } from "../src/platform/secrets";
@@ -1062,6 +1062,60 @@ await test("CPU at the edge: timed to the end of the response body, charged at m
     assert.equal(await cpuOf("/wait"), CPU_CHARGE_MAX_MS, "300 ms of waiting: charged the cap");
     const streamed = await cpuOf("/stream");
     assert.ok(streamed >= 25 && streamed <= CPU_CHARGE_MAX_MS, "the body's 30 ms count: " + streamed);
+  } finally {
+    t.cleanup();
+  }
+});
+
+await test("an unclaimed agent trial's preview (AppTarget.trial): the platform's interstitial first (a wrong token still 404), Continue sets the cookie and goes back on this host only, then the app with the strict policy on every answer", async () => {
+  const t = setup({ paid: false });
+  try {
+    await t.deploy("shop", { "index.html": "<h1>Shop</h1><form action=https://evil.example><input name=pw></form>", "logo.png": "x", "style.css": "h1{}" }, false);
+    const tok = t.token("shop");
+    const serve = (path: string, headers: Record<string, string> = {}, token = tok) =>
+      t.edge.serve(new Request(`https://shop--preview-${token}--${SLUG}.firmkit.cloud${path}`, { headers }), t.env, t.ctx, t.target("shop", "preview", { token, trial: true }));
+    const page = { accept: "text/html,application/xhtml+xml", "sec-fetch-dest": "document" };
+    // A wrong token: no app at all (the interstitial says nothing either)
+    assert.equal((await serve("/", page, "wrongtoken123")).status, 404);
+    const first = await serve("/?a=1", page);
+    assert.equal(first.status, 200);
+    const html = await first.text();
+    assert.match(html, /Draft made by an AI agent/);
+    assert.match(html, /on a Firmkit trial/);
+    assert.match(html, /Don't enter passwords, payment details/);
+    assert.ok(html.includes(`href="${TRIAL_CONTINUE_PATH}?to=%2F%3Fa%3D1"`), "back to the same page");
+    assert.ok(!html.includes("<h1>Shop</h1>"), "not the app's page");
+    assert.match(first.headers.get("content-security-policy") || "", /default-src 'none'/);
+    assert.equal(first.headers.get("cache-control"), "no-store");
+    // Continue: the cookie for this host, back to a path on this host only
+    const go = await serve(`${TRIAL_CONTINUE_PATH}?to=${encodeURIComponent("/?a=1")}`, page);
+    assert.equal(go.status, 303);
+    assert.equal(go.headers.get("location"), "/?a=1");
+    assert.match(go.headers.get("set-cookie") || "", new RegExp(`^${TRIAL_COOKIE}=1; Path=/; Max-Age=\\d+; Secure; HttpOnly; SameSite=Lax$`));
+    for (const evil of ["https://evil.example/", "//evil.example/", "/\\evil.example", "javascript:alert(1)"]) {
+      const r = await serve(`${TRIAL_CONTINUE_PATH}?to=${encodeURIComponent(evil)}`, page);
+      assert.equal(r.headers.get("location"), "/", evil);
+    }
+    // With the cookie: the app, under the strict policy
+    const app = await serve("/", { ...page, cookie: `x=y; ${TRIAL_COOKIE}=1` });
+    assert.equal(app.status, 200);
+    assert.match(await app.text(), /<h1>Shop<\/h1>/);
+    const csp = app.headers.get("content-security-policy") || "";
+    assert.ok(csp.includes(TRIAL_CSP), csp);
+    for (const d of ["connect-src 'none'", "form-action 'none'", "frame-ancestors 'none'", "sandbox allow-scripts", "default-src 'self' 'unsafe-inline' data:"]) assert.ok(TRIAL_CSP.includes(d), d);
+    assert.equal(app.headers.get("x-frame-options"), "DENY");
+    // Not a page view (a stylesheet): no interstitial, the policy all the same
+    const css = await serve("/style.css", { accept: "text/css", "sec-fetch-dest": "style" });
+    assert.equal(css.status, 200);
+    assert.ok((css.headers.get("content-security-policy") || "").includes(TRIAL_CSP));
+    // A 404 of the app gets it too (not only 200 HTML)
+    const missing = await serve("/nope", { ...page, cookie: `${TRIAL_COOKIE}=1` });
+    assert.equal(missing.status, 404);
+    assert.ok((missing.headers.get("content-security-policy") || "").includes(TRIAL_CSP));
+    // Any other company's preview: none of this
+    const plain = await t.edge.serve(new Request(`https://shop--preview-${tok}--${SLUG}.openpolsia.app/`, { headers: page }), t.env, t.ctx, t.target("shop", "preview", { token: tok }));
+    assert.match(await plain.text(), /<h1>Shop<\/h1>/);
+    assert.equal(plain.headers.get("content-security-policy"), null);
   } finally {
     t.cleanup();
   }

@@ -2,7 +2,7 @@
 // and deleteCompany's confirm link); the admin API deletes eval companies.
 import { closeCompanyWalletStatement } from "../capabilities/payments/wallet";
 import { NEW_COMPANY_ACTIVE_SQL } from "./plan";
-import { newCompanySlug } from "./slugs";
+import { newCompanySlug, plainCompanySlug } from "./slugs";
 import { forgetMcpCompany } from "../mcp/mcp-oauth";
 import { forgetRoutineTriggers } from "../mcp/routine-triggers";
 import { forgetWeeklyReview } from "./weekly-review";
@@ -48,15 +48,19 @@ export async function createCompanyRecord(
   method: string,
   sourceInput: string | undefined,
   /** The brand to make it in, else the founder's (user.brand) */
-  brand?: BrandId
+  brand?: BrandId,
+  /** id: the company's id, made by the caller (an agent trial's row names
+   *  it first, mcp-trial.ts). plainSlug: co-<id> instead of one from the
+   *  name (an agent trial: its hosts say nothing about anyone) */
+  opts: { id?: string; plainSlug?: boolean } = {}
 ): Promise<{ id: string; name: string; slug: string; active: number | null }> {
-  const id = crypto.randomUUID();
+  const id = opts.id || crypto.randomUUID();
   const now = new Date().toISOString();
   const name = newCompanyName(method, sourceInput, id);
   // The slug: host name label and email address, words joined by single
   // hyphens, with a short id suffix for uniqueness (never a reserved slug,
   // see slugs.ts)
-  const slug = newCompanySlug(name, id);
+  const slug = opts.plainSlug ? plainCompanySlug(id) : newCompanySlug(name, id);
 
   // A subscriber's new company is active when their plan has a free slot,
   // else inactive: its setup waits until they make it active (see plan.ts).

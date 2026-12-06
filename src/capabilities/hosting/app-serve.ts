@@ -75,34 +75,77 @@ export interface AppTarget {
   /** Not to be indexed: a preview, or an inactive company's app (app-seo.ts) */
   noindex?: true;
   /** A preview of an agent trial's company not claimed yet (mcp-trial.ts):
-   *  served with withTrialGuard */
+   *  trialInterstitial first, every answer withTrialGuard */
   trial?: true;
 }
 
-/** An unclaimed agent trial's preview: no form may post, and no script may
- *  send what was typed, to another site. Added as a policy of its own, so
- *  the page's own policy (header or meta) can only narrow it. */
-export const TRIAL_CSP = "form-action 'none'; connect-src 'self'";
-const TRIAL_BANNER_MAX = 4 * 1024 * 1024;
+/** An unclaimed agent trial's preview, on every answer: nothing loads from
+ *  another site (images, styles, scripts, frames: 'self' and data: only),
+ *  no fetch or WebSocket at all, no form posts anywhere, never framed, and
+ *  the page is sandboxed (scripts run, but in an opaque origin: no forms,
+ *  popups, top navigation of other windows, storage or cookies). Added as a
+ *  policy of its own, so the page's own policy (header or meta) can only
+ *  narrow it. What it can't stop: a script that navigates its own page to
+ *  another site with what was typed in the address. That is what the
+ *  interstitial (trialInterstitial) and the 7-day life are for. */
+export const TRIAL_CSP = "default-src 'self' 'unsafe-inline' data:; connect-src 'none'; form-action 'none'; frame-ancestors 'none'; base-uri 'none'; sandbox allow-scripts";
 
-/** A preview of an unclaimed agent trial (AppTarget.trial): TRIAL_CSP on
- *  every answer, and on an HTML page a banner at the top saying it is a
- *  draft an AI agent made, not to type passwords or payment details into.
- *  The banner is a hint (the page's own script could hide it); the policy
- *  is the guard. */
-export async function withTrialGuard(res: Response, brandName: string, method: string): Promise<Response> {
+/** The interstitial's own address on a preview host, and its cookie (one
+ *  per preview host: the host holds the preview's secret token) */
+export const TRIAL_CONTINUE_PATH = "/.trial-continue";
+export const TRIAL_COOKIE = "op_trial_seen";
+const TRIAL_COOKIE_MAX_AGE = 86400;
+
+/** TRIAL_CSP (and no framing, no referrer) on an answer of an unclaimed
+ *  agent trial's preview (AppTarget.trial). The body is left as it is. */
+export function withTrialGuard(res: Response): Response {
   const headers = new Headers(res.headers);
   headers.append("Content-Security-Policy", TRIAL_CSP);
-  const html = /^text\/html\b/i.test(headers.get("content-type") || "");
-  if (!html || method !== "GET" || res.status !== 200 || !res.body) return new Response(res.body, { status: res.status, statusText: res.statusText, headers });
-  const text = await res.text();
-  if (text.length > TRIAL_BANNER_MAX) return new Response(text, { status: res.status, headers });
-  const banner =
-    `<div role="alert" style="position:sticky;top:0;z-index:2147483647;margin:0;padding:8px 12px;background:#fff6e0;color:#111;border-bottom:1px solid #f0c36d;font:14px/1.4 -apple-system,Segoe UI,Helvetica,Arial,sans-serif;text-align:center">` +
-    `Draft made by an AI agent on a ${brandName.replace(/[<>&"]/g, "")} trial. Don't enter passwords or payment details here.</div>`;
-  const body = /<body\b[^>]*>/i.test(text) ? text.replace(/<body\b[^>]*>/i, (tag) => tag + banner) : banner + text;
-  headers.delete("content-length");
-  return new Response(body, { status: res.status, headers });
+  headers.set("X-Frame-Options", "DENY");
+  headers.set("Referrer-Policy", "no-referrer");
+  return new Response(res.body, { status: res.status, statusText: res.statusText, headers });
+}
+
+/** A page view of an unclaimed trial's preview that hasn't passed the
+ *  interstitial on this host yet: the platform's own page (not the app's,
+ *  which can't hide or restyle it) saying an AI agent made this draft and
+ *  not to type passwords or payment details, with Continue. Continue is
+ *  TRIAL_CONTINUE_PATH, which sets the cookie and goes back to the page
+ *  (only a path on this host: no open redirect). null: serve the app
+ *  (the cookie is there, or it isn't a page view, such as an image). */
+export function trialInterstitial(request: Request, brandName: string): Response | null {
+  const url = new URL(request.url);
+  const headers = { "Content-Type": "text/html;charset=utf-8", "Cache-Control": "no-store", "X-Robots-Tag": "noindex, nofollow", "X-Frame-Options": "DENY", "Referrer-Policy": "no-referrer" };
+  if (url.pathname === TRIAL_CONTINUE_PATH) {
+    if (request.method !== "GET") return new Response("Method not allowed", { status: 405, headers: { Allow: "GET" } });
+    let to = "/";
+    const asked = url.searchParams.get("to") || "/";
+    try {
+      const u = new URL(asked, url.origin);
+      if (u.origin === url.origin && asked.startsWith("/") && !asked.startsWith("//") && !asked.startsWith("/\\")) to = u.pathname + u.search;
+    } catch {}
+    return new Response(null, {
+      status: 303,
+      headers: { Location: to, "Cache-Control": "no-store", "Set-Cookie": `${TRIAL_COOKIE}=1; Path=/; Max-Age=${TRIAL_COOKIE_MAX_AGE}; Secure; HttpOnly; SameSite=Lax` }
+    });
+  }
+  const cookies = request.headers.get("cookie") || "";
+  if (cookies.split(/;\s*/).includes(`${TRIAL_COOKIE}=1`)) return null;
+  if (request.method !== "GET" && request.method !== "HEAD") return null;
+  const dest = request.headers.get("sec-fetch-dest");
+  const pageView = dest ? dest === "document" || dest === "iframe" : (request.headers.get("accept") || "").includes("text/html");
+  if (!pageView) return null;
+  const brand = brandName.replace(/[<>&"']/g, "");
+  const back = `${TRIAL_CONTINUE_PATH}?to=${encodeURIComponent(url.pathname + url.search)}`;
+  const html = `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="robots" content="noindex, nofollow"><title>Draft made by an AI agent</title>
+<style>body{margin:0;font:16px/1.5 -apple-system,Segoe UI,Helvetica,Arial,sans-serif;background:#fff;color:#111}main{max-width:480px;margin:0 auto;padding:48px 16px}h1{font-size:22px;margin:0 0 8px}.box{border:1px solid #f0c36d;background:#fff6e0;border-radius:8px;padding:10px 12px;margin:16px 0}a.go{display:inline-block;padding:8px 16px;border:1px solid #111;border-radius:6px;color:#111;text-decoration:none}</style></head>
+<body><main><h1>Draft made by an AI agent</h1><p>This page is a preview an AI agent built on a ${brand} trial. Nobody has checked it, and nobody has claimed it yet.</p>
+<div class="box">Don't enter passwords, payment details or other personal information on it.</div>
+<p><a class="go" href="${back.replace(/&/g, "&amp;").replace(/"/g, "&quot;")}">Continue to the draft</a></p></main></body></html>`;
+  return new Response(request.method === "HEAD" ? null : html, {
+    status: 200,
+    headers: { ...headers, "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'" }
+  });
 }
 
 // ---------- Runtime types not yet in @cloudflare/workers-types ----------

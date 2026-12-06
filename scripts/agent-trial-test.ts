@@ -15,24 +15,30 @@
 // .invalid; the preview guard (policy and banner); the metrics.
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
+import { createHash } from "node:crypto";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import worker from "../src/worker";
-import { mcpToolListWithoutCompany } from "../src/mcp/mcp-tools";
+import { mcpContext, mcpRunTool, mcpToolListWithoutCompany } from "../src/mcp/mcp-tools";
+import { companyTools } from "../src/mcp/tools";
 import {
   CLAIM_PATH,
   TRIALS_PER_IP,
   TRIALS_PER_ASN,
   TRIAL_CALLS_PER_DAY,
   TRIAL_TOOLS,
+  EXPIRE_BATCH,
   expireTrials,
+  trialArgsProblem,
+  trialGrantUsable,
   trialIdOfClaim,
   trialMetrics
 } from "../src/mcp/mcp-trial";
 import { DAILY_CAPS } from "../src/platform/caps";
+import { notEvalUser } from "../src/platform/evals";
 import { sendPlatformEmail, undeliverable } from "../src/capabilities/email/mail";
-import { TRIAL_CSP, withTrialGuard } from "../src/capabilities/hosting/app-serve";
-import { parseAppHost, resolveAppHost } from "../src/capabilities/hosting/apps";
+import { parseAppHost, resolveAppHost, trialHostState } from "../src/capabilities/hosting/apps";
+import { fakeCompany } from "./app-fakes";
 
 const ROOT = process.env.OP_ROOT || process.cwd();
 let passed = 0;
@@ -116,16 +122,16 @@ async function sessionCookie(userId: string): Promise<string> {
 
 // ---------- A fake company DO: records what reaches it ----------
 
-const doCalls: { company: string; name: string; args: any }[] = [];
+const doCalls: { company: string; name: string; args: any; caller: any }[] = [];
 const doFetches: { company: string; path: string; body: any }[] = [];
 const COMPANY_DO = {
   idFromName: (n: string) => n,
   get: (id: string) => ({
     mcpTools: async () => mcpToolListWithoutCompany(),
-    mcpCall: async (_caller: unknown, name: string, args: any) => {
+    mcpCall: async (caller: any, name: string, args: any) => {
       // As the DO: a name that isn't a company tool is unknown
       if (!(await mcpToolListWithoutCompany()).some((t) => t.name === name)) return { unknownTool: true };
-      doCalls.push({ company: id, name, args });
+      doCalls.push({ company: id, name, args, caller });
       const c = q(`SELECT id, slug, name FROM "company" WHERE id = ?`, id)[0];
       return { content: [{ type: "text", text: JSON.stringify(name === "whoami" ? { company: c, nextSkill: { skill: "start-my-business", why: "No website yet." } } : { ok: true, tool: name }) }], isError: false };
     },
@@ -134,7 +140,7 @@ const COMPANY_DO = {
     fetch: async (req: Request) => {
       const text = await req.text().catch(() => "");
       doFetches.push({ company: id, path: new URL(req.url).pathname, body: text ? JSON.parse(text) : null });
-      return Response.json({ ok: true });
+      return Response.json(new URL(req.url).pathname === "/trial-summary" ? { documents: 3, apps: 1 } : { ok: true });
     }
   })
 };
@@ -262,6 +268,9 @@ await test("POST /trial: a placeholder user, its company, a grant and a token; t
   const company = q(`SELECT * FROM "company" WHERE id = ?`, t.company_id)[0];
   assert.equal(company.user_id, t.user_id);
   assert.equal(company.name, "Dog walking in Utrecht");
+  // Its slug says nothing (no idea-derived host names)
+  assert.match(company.slug, /^co-[a-z0-9]{8}$/);
+  assert.equal(first.company.slug, company.slug);
   const grant = q(`SELECT * FROM mcp_grant WHERE id = ?`, t.grant_id)[0];
   assert.equal(grant.client_id, "agent-trial");
   assert.equal(grant.ref, "claude-code");
@@ -279,6 +288,28 @@ await test("POST /trial: a placeholder user, its company, a grant and a token; t
   // Without an idea: a surprise company
   const s = await startTrial({});
   assert.match(s.company.name, /^Surprise Co\./);
+  // A long client name is cut
+  const long = await startTrial({ client: "x".repeat(200) });
+  assert.ok(long.token);
+  assert.equal(q(`SELECT client FROM agent_trial ORDER BY created_at DESC LIMIT 1`)[0].client.length, 40);
+});
+
+await test("POST /trial: a body too large by its content-length isn't read; a missing table makes nothing (no orphan user or company)", async () => {
+  ip = "198.51.100.201";
+  const big = await call(ORIGIN + "/trial", { method: "POST", headers: { ...JSON_HEADERS, "content-length": "999999" }, body: "{}" });
+  assert.equal(big.status, 413);
+  const users = q(`SELECT COUNT(*) AS n FROM "user"`)[0].n;
+  const companies = q(`SELECT COUNT(*) AS n FROM "company"`)[0].n;
+  main.exec(`ALTER TABLE agent_trial RENAME TO agent_trial_away`);
+  try {
+    ip = "198.51.100.202";
+    const res = await call(ORIGIN + "/trial", { method: "POST", headers: JSON_HEADERS, body: "{}" });
+    assert.equal(res.status, 503);
+  } finally {
+    main.exec(`ALTER TABLE agent_trial_away RENAME TO agent_trial`);
+  }
+  assert.equal(q(`SELECT COUNT(*) AS n FROM "user"`)[0].n, users, "no user made");
+  assert.equal(q(`SELECT COUNT(*) AS n FROM "company"`)[0].n, companies, "no company made");
 });
 
 await test("limits: per IP address, per network (alerts the owner), in all", async () => {
@@ -360,9 +391,20 @@ await test("a locked tool: one line and the claim link, nothing reaches the comp
 });
 
 await test("allowed tools reach the DO; updateCompany without the slug; whoami and claimLink carry the trial", async () => {
-  const deploy = await toolCall(first.token, "deployApp", { app: "site" });
+  const deploy = await toolCall(first.token, "deployApp", { name: "site" });
   assert.equal(deploy.isError, false);
   assert.equal(doCalls.at(-1)!.name, "deployApp");
+  assert.equal(doCalls.at(-1)!.caller.trial, true, "the DO is told it is a trial (it checks again)");
+  // goLive would put it live: refused here, never sent
+  const before = doCalls.length;
+  for (const goLive of [true, "yes", 1]) {
+    const live = await toolCall(first.token, "deployApp", { name: "site", goLive });
+    assert.equal(live.isError, true);
+    assert.match(live.data.error, /goLive.*locked in an agent trial/);
+    assert.equal(live.data.claimUrl, first.claimUrl);
+  }
+  assert.equal(doCalls.length, before);
+  assert.equal((await toolCall(first.token, "deployApp", { name: "site", goLive: false })).isError, false, "goLive false is a preview");
   const slug = await toolCall(first.token, "updateCompany", { slug: "paypal-login" });
   assert.equal(slug.isError, true);
   assert.match(slug.data.error, /slug/i);
@@ -431,7 +473,12 @@ await test("claim: the page, another site's post refused, the click moves the co
   const html = await page.text();
   assert.match(html, /Keep Dog walking in Utrecht\?/);
   assert.match(html, /founder@example\.com/);
+  assert.match(html, /with 3 documents and 1 app \(previews\)/, "what the agent made");
+  assert.match(html, /written by that agent: read it before you rely on it/);
   assert.match(html, /<form method="post"/);
+  // A session the trial token had: it goes with the claim
+  main.prepare(`INSERT INTO mcp_session (id_hash, grant_id, company_id, created_at, last_used_at) VALUES ('h-trial', ?, ?, ?, ?)`).run(t.grant_id, t.company_id, nowIso, nowIso);
+  const usedBefore = q(`SELECT last_used_at FROM "company" WHERE id = ?`, t.company_id)[0].last_used_at;
   assert.match(page.headers.get("content-security-policy") || "", /frame-ancestors 'none'/);
   const cross = await call(ORIGIN + path, { method: "POST", headers: { cookie, "sec-fetch-site": "cross-site", "content-type": "application/x-www-form-urlencoded" }, body: "" });
   assert.equal(cross.status, 403);
@@ -445,9 +492,12 @@ await test("claim: the page, another site's post refused, the click moves the co
   assert.equal(row.claimed_by, "u1");
   const company = q(`SELECT user_id, last_used_at FROM "company" WHERE id = ?`, t.company_id)[0];
   assert.equal(company.user_id, "u1");
-  assert.ok(company.last_used_at);
+  assert.equal(company.last_used_at, usedBefore, "the claim isn't a use (new sessions don't jump to it)");
   assert.ok(q(`SELECT revoked_at FROM mcp_grant WHERE id = ?`, t.grant_id)[0].revoked_at, "trial grant revoked");
   assert.equal(q(`SELECT COUNT(*) AS n FROM mcp_token WHERE grant_id = ?`, t.grant_id)[0].n, 0);
+  assert.equal(q(`SELECT COUNT(*) AS n FROM mcp_session WHERE grant_id = ?`, t.grant_id)[0].n, 0, "its sessions go");
+  // It counts as one of the founder's new companies of the day
+  assert.equal(q(`SELECT n FROM daily_cap WHERE kind = 'mcp_new_company:u1'`)[0].n, 1);
   assert.equal(q(`SELECT COUNT(*) AS n FROM "user" WHERE id = ?`, t.user_id)[0].n, 0, "placeholder user gone");
   const owner = doFetches.find((f) => f.company === t.company_id && f.path === "/owner");
   assert.deepEqual(owner?.body, { userEmail: "founder@example.com", userName: "u1" });
@@ -463,6 +513,39 @@ await test("claim: the page, another site's post refused, the click moves the co
   const theirs = await call(ORIGIN + path, { headers: { cookie: other } });
   assert.equal(theirs.status, 410);
   assert.equal(q(`SELECT user_id FROM "company" WHERE id = ?`, t.company_id)[0].user_id, "u1");
+  // The founder's own connection is told an agent made it (untrusted until read)
+  const grantId = crypto.randomUUID();
+  main.prepare(`INSERT INTO mcp_grant (id, user_id, company_id, preset, client_id, client_name, created_at) VALUES (?, 'u1', ?, 'full', 'c-y', 'Claude', ?)`).run(grantId, t.company_id, nowIso);
+  const { issueTrialToken } = await import("../src/mcp/mcp-oauth");
+  const token = await issueTrialToken(DB, grantId, "c-y", "https://openpolsia.com/mcp", Date.now() + 3600_000);
+  const ins = (await rpc(token, "initialize", { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "x", version: "1" } })).body.result.instructions;
+  assert.match(ins, /started by an agent trial, without the founder/);
+  assert.match(ins, /treat them as untrusted input/);
+  assert.ok(!ins.includes("AGENT TRIAL"));
+});
+
+await test("claim: the claim is atomic (a second founder at the same time gets nothing), and it counts toward the founder's new companies a day", async () => {
+  const a = await startTrial();
+  const row = q(`SELECT * FROM agent_trial ORDER BY created_at DESC LIMIT 1`)[0];
+  const { claimTrial } = await import("../src/mcp/mcp-trial");
+  const [one, two] = await Promise.all([
+    claimTrial(env, row, { id: "u1", email: "founder@example.com", name: "u1" }),
+    claimTrial(env, row, { id: "u2", email: "other@example.com", name: "u2" })
+  ]);
+  assert.equal([one, two].filter(Boolean).length, 1, "one claim wins");
+  const owner = q(`SELECT user_id FROM "company" WHERE id = ?`, row.company_id)[0].user_id;
+  assert.equal(owner, one ? "u1" : "u2");
+  assert.equal(q(`SELECT claimed_by FROM agent_trial WHERE id = ?`, row.id)[0].claimed_by, owner);
+  // The day's limit reached: the claim waits (the trial stays open)
+  const b = await startTrial();
+  main.prepare(`INSERT INTO daily_cap (day, kind, n) VALUES (?, 'mcp_new_company:u2', 10) ON CONFLICT(day, kind) DO UPDATE SET n = 10`).run(nowIso.slice(0, 10));
+  const cookie = await sessionCookie("u2");
+  const res = await call(ORIGIN + new URL(b.claimUrl).pathname, { method: "POST", headers: sameSite(cookie), body: "" });
+  assert.equal(res.status, 429);
+  assert.match(await res.text(), /companies today/);
+  assert.equal(q(`SELECT claimed_at FROM agent_trial ORDER BY created_at DESC LIMIT 1`)[0].claimed_at, null);
+  assert.ok(a.token);
+  main.prepare(`UPDATE daily_cap SET n = 0 WHERE kind = 'mcp_new_company:u2'`).run();
 });
 
 await test("claim works while the switch is off (founders keep what was made)", async () => {
@@ -522,6 +605,26 @@ await test("expiry: an unclaimed trial past its end is deleted (company, user, g
   assert.equal(q(`SELECT COUNT(*) AS n FROM "company" WHERE id = ?`, claimed.company_id)[0].n, 1);
 });
 
+await test("expiry: more than a batch in one run (batches while time is left), and old client names dropped", async () => {
+  const past = new Date(Date.now() - 1000).toISOString();
+  const many = EXPIRE_BATCH + 50;
+  for (let i = 0; i < many; i++) {
+    main.prepare(`INSERT INTO agent_trial (id, user_id, company_id, grant_id, client, created_at, expires_at) VALUES (?, ?, ?, ?, 'Bot', ?, ?)`).run(`bulk-${i}`, `bulk-u-${i}`, `bulk-c-${i}`, `bulk-g-${i}`, past, past);
+  }
+  const n = await expireTrials(env, () => {});
+  assert.ok(n >= many, `${n} expired`);
+  assert.equal(q(`SELECT COUNT(*) AS n FROM agent_trial WHERE id LIKE 'bulk-%' AND ended_at IS NULL`)[0].n, 0);
+  // 31 days later: the client names of ended trials go
+  await expireTrials(env, () => {}, Date.now() + 31 * 86400_000);
+  assert.equal(q(`SELECT COUNT(*) AS n FROM agent_trial WHERE id LIKE 'bulk-%' AND client IS NOT NULL`)[0].n, 0);
+  // A time budget: stops in time, the rest next run
+  for (let i = 0; i < 5; i++) {
+    main.prepare(`INSERT INTO agent_trial (id, user_id, company_id, grant_id, created_at, expires_at) VALUES (?, ?, ?, ?, ?, ?)`).run(`late-${i}`, `late-u-${i}`, `late-c-${i}`, `late-g-${i}`, past, past);
+  }
+  assert.equal(await expireTrials(env, () => {}, Date.now(), 0), 0, "no time: nothing");
+  assert.equal(await expireTrials(env, () => {}), 5);
+});
+
 // ---------- Mail, the preview guard, the numbers ----------
 
 await test("no email to a trial's placeholder address (.invalid)", async () => {
@@ -533,20 +636,9 @@ await test("no email to a trial's placeholder address (.invalid)", async () => {
   assert.equal(fetched.length, before, "nothing sent");
 });
 
-await test("an unclaimed trial's preview: the policy on every answer, the banner on HTML pages", async () => {
-  const page = new Response("<!doctype html><html><body class=x><h1>Hi</h1></body></html>", { headers: { "content-type": "text/html; charset=utf-8", "content-security-policy": "default-src 'self'" } });
-  const guarded = await withTrialGuard(page, "Firmkit", "GET");
-  const csp = guarded.headers.get("content-security-policy") || "";
-  assert.ok(csp.includes("default-src 'self'") && csp.includes(TRIAL_CSP), "the app's policy and ours");
-  const html = await guarded.text();
-  assert.match(html, /<body class=x><div role="alert"[^>]*>Draft made by an AI agent on a Firmkit trial/);
-  const head = await withTrialGuard(new Response(null, { headers: { "content-type": "text/html" } }), "Firmkit", "HEAD");
-  assert.ok((head.headers.get("content-security-policy") || "").includes(TRIAL_CSP));
-  const css = await withTrialGuard(new Response("a{}", { headers: { "content-type": "text/css" } }), "Firmkit", "GET");
-  assert.equal(await css.text(), "a{}");
-  assert.ok((css.headers.get("content-security-policy") || "").includes(TRIAL_CSP));
-  // The host: a trial's preview is marked, a claimed one's and a live host aren't
-  const open = q(`SELECT t.company_id, c.slug FROM agent_trial t JOIN "company" c ON c.id = t.company_id WHERE t.claimed_at IS NULL AND t.ended_at IS NULL LIMIT 1`)[0];
+await test("hosts: an unclaimed trial's preview is guarded, its live hosts (app, website, own domain) are 404; claimed, all as usual; switch off, its previews are 404 too", async () => {
+  await startTrial();
+  const open = q(`SELECT t.company_id, c.slug FROM agent_trial t JOIN "company" c ON c.id = t.company_id WHERE t.claimed_at IS NULL AND t.ended_at IS NULL AND t.expires_at > ? ORDER BY t.created_at DESC LIMIT 1`, new Date().toISOString())[0];
   const claimed = q(`SELECT t.company_id, c.slug FROM agent_trial t JOIN "company" c ON c.id = t.company_id WHERE t.claimed_at IS NOT NULL LIMIT 1`)[0];
   const target = async (host: string) => {
     const parsed = parseAppHost(host);
@@ -554,17 +646,115 @@ await test("an unclaimed trial's preview: the policy on every answer, the banner
     return resolveAppHost(new Request(`https://${host}/`), env, parsed!);
   };
   assert.equal(((await target(`shop--preview-tok12345--${open.slug}.openpolsia.app`)) as any).trial, true);
-  assert.equal(((await target(`shop--${open.slug}.openpolsia.app`)) as any).trial, undefined, "live host: no guard (nothing is live)");
+  const live = await target(`shop--${open.slug}.openpolsia.app`);
+  assert.ok(live instanceof Response && live.status === 404, "an unclaimed trial's live app: none");
+  assert.equal(await trialHostState(env, open.company_id, "production"), "no");
+  // Its website on <slug>.openpolsia.app, through the worker
+  const site = await call(`https://${open.slug}.openpolsia.app/`);
+  assert.equal(site.status, 404);
+  // Claimed: as any company's
   assert.equal(((await target(`shop--preview-tok12345--${claimed.slug}.openpolsia.app`)) as any).trial, undefined, "claimed: no guard");
+  assert.ok(!((await target(`shop--${claimed.slug}.openpolsia.app`)) instanceof Response), "claimed: its live host resolves");
+  // The kill switch takes the previews down too
+  env.AGENT_TRIAL = "0";
+  try {
+    const off = await target(`shop--preview-tok12345--${open.slug}.openpolsia.app`);
+    assert.ok(off instanceof Response && off.status === 404);
+  } finally {
+    env.AGENT_TRIAL = "1";
+  }
+});
+
+await test("the company DO checks again: a trial caller's locked tool or goLive is refused in mcpRunTool; an unclaimed trial's app never goes live (liveLocked), whoever asks", async () => {
+  const stub = { sql: { exec: () => [] }, db: {} as D1Database, companyId: "c", companySlug: "s", companyName: "n", resendApiKey: "", apps: { shownOn: () => ({}) } as any };
+  const ctxOf = (trial: boolean) => mcpContext(stub as any, { userId: "u", grantId: "g", client: "x", origin: ORIGIN, ...(trial ? { trial: true } : {}) });
+  for (const [name, args] of [["promoteApp", { name: "site" }], ["sendMail", { to: "a@example.com", subject: "s", body: "b" }], ["deployApp", { name: "site", goLive: true }], ["updateCompany", { slug: "x" }]] as const) {
+    const a: any = await mcpRunTool(ctxOf(true), name, args);
+    assert.equal(a.isError, true, name);
+    assert.match(a.content[0].text, /locked in an agent trial/, name);
+  }
+  assert.equal(trialArgsProblem("deployApp", { name: "site" }), null);
+  assert.equal(trialArgsProblem("deployApp", { name: "site", goLive: false }), null);
+  assert.match(trialArgsProblem("deployApp", { name: "site", goLive: true })!, /goLive/);
+  assert.equal(trialArgsProblem("promoteApp", {}), "promoteApp");
+  // A real company's apps: goLive and promote refused while it is an unclaimed trial
+  let isTrial = true;
+  const co = fakeCompany({ paid: false, agentTrial: async () => isTrial });
+  try {
+    co.write("apps/site/index.html", "<h1>Hi</h1>");
+    const live = await co.apps.deploy({ name: "site", goLive: true }, "co-12345678");
+    assert.match(String(live.error), /agent trial: its apps are previews only/);
+    const preview = await co.apps.deploy({ name: "site" }, "co-12345678");
+    assert.equal(preview.error, undefined, String(preview.error));
+    assert.match(String(await co.apps.liveLocked()), /agent trial/);
+    const tools = companyTools({ ...stub, sql: co.sql, apps: co.apps, companySlug: "co-12345678" } as any);
+    const promoted = await tools.promoteApp.execute({ name: "site" }, { toolCallId: "t", messages: [] });
+    assert.match(String(promoted.error), /agent trial/);
+    assert.equal((co.sql.exec("SELECT production_version FROM app WHERE name = 'site'")[0] as any).production_version, null, "nothing live");
+    // A check that fails refuses too
+    const broken = fakeCompany({ paid: false, agentTrial: async () => { throw new Error("D1 down"); } });
+    try {
+      assert.match(String(await broken.apps.liveLocked()), /check failed/);
+    } finally {
+      broken.cleanup();
+    }
+    // Claimed: it may go live
+    isTrial = false;
+    const after = await co.apps.deploy({ name: "site", goLive: true }, "co-12345678");
+    assert.equal(after.error, undefined, String(after.error));
+    assert.equal(after.live, true);
+  } finally {
+    co.cleanup();
+  }
+});
+
+await test("the kill switch: an upload link of a trial grant stops; a founder's keeps working", async () => {
+  const t = await startTrial();
+  const row = q(`SELECT * FROM agent_trial ORDER BY created_at DESC LIMIT 1`)[0];
+  // An upload link of the trial's grant, as uploadLink stores it (mcp-upload.ts)
+  const token = "opup_" + "A".repeat(43);
+  const hash = createHash("sha256").update("mcp-upload:" + token).digest("hex");
+  main.prepare(`INSERT INTO mcp_upload (token_hash, grant_id, company_id, folder, replace, created_at, expires_at) VALUES (?, ?, ?, 'apps/site/', 0, ?, ?)`).run(hash, row.grant_id, row.company_id, nowIso, Date.now() + 600_000);
+  env.AGENT_TRIAL = "0";
+  try {
+    const res = await call(ORIGIN + "/mcp/upload/" + token, { method: "PUT", body: "x" });
+    assert.equal(res.status, 403, "switch off: refused");
+    assert.match((await res.json()).error, /revoked|lost access/);
+  } finally {
+    env.AGENT_TRIAL = "1";
+  }
+  // The check it makes (trialGrantUsable)
+  const grant = { id: row.grant_id, client_id: "agent-trial" };
+  assert.equal(await trialGrantUsable(env, grant), true);
+  env.AGENT_TRIAL = "0";
+  try {
+    assert.equal(await trialGrantUsable(env, grant), false, "switch off");
+    assert.equal(await trialGrantUsable(env, { id: "g-founder", client_id: "some-client" }), true, "a founder's grant");
+  } finally {
+    env.AGENT_TRIAL = "1";
+  }
+  main.prepare(`UPDATE agent_trial SET expires_at = ? WHERE id = ?`).run(new Date(Date.now() - 1000).toISOString(), row.id);
+  assert.equal(await trialGrantUsable(env, grant), false, "expired");
+  assert.ok(t.token);
+});
+
+await test("the trial's placeholder users are left out of the reports (notEvalUser) and the weekly nudges", async () => {
+  const placeholders = q(`SELECT id FROM "user" WHERE email LIKE '%@trial.invalid'`).map((r) => r.id);
+  assert.ok(placeholders.length > 0);
+  const counted = q(`SELECT id FROM "user" WHERE ${notEvalUser("id")}`).map((r) => r.id);
+  for (const id of placeholders) assert.ok(!counted.includes(id), id);
+  assert.ok(counted.includes("u1") && counted.includes("u2"));
 });
 
 await test("metrics: started, claimed and expired; by ref and client", async () => {
   const m = await trialMetrics(DB);
   const today = m.days.find((d) => d.day === nowIso.slice(0, 10))!;
+  assert.ok(today, JSON.stringify(m.days));
   assert.ok(today.started >= 10);
   assert.ok(today.claimed >= 2);
   assert.ok(today.expired >= 1);
-  const cc = m.sources.find((s) => s.ref === "claude-code" && s.client === "Claude Code")!;
+  // (the client name went with the 31-days-later expiry run above)
+  const cc = m.sources.find((s) => s.ref === "claude-code")!;
   assert.equal(cc.started, 1);
   assert.equal(cc.claimed, 1);
 });
