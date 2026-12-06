@@ -19,6 +19,7 @@ import { adminMetricsResponse } from "./pages/admin-metrics";
 import { reconcileUsage, reconcileReport } from "./usage-reconcile";
 import { sendDailyReport } from "./monitor";
 import { signupSources } from "./signup-source";
+import { sourceFunnel } from "./source-funnel";
 import { subscriptionStats } from "./stripe";
 import { returnPastFees, StripeApiError, updateBusinessUrls } from "./stripe-connect";
 import { adminRebateMonth } from "./stripe-fee-rebates";
@@ -340,6 +341,12 @@ export async function handleAdmin(request: Request, env: Env, auth: Auth, url: U
     await audit(env, actor, request);
     const days = Math.min(Math.max(Math.floor(Number(url.searchParams.get("days")) || 30), 1), 90);
     return json(await signupSources(env.DB, days));
+  }
+  // The funnel per acquisition source, last 30 days (?days=1..90; source-funnel.ts)
+  if (path === "/admin/api/source-funnel" && method === "GET") {
+    await audit(env, actor, request);
+    const days = Math.min(Math.max(Math.floor(Number(url.searchParams.get("days")) || 30), 1), 90);
+    return json(await sourceFunnel(env, { days }));
   }
   if ((path === "/admin/stripe-stats" || path === "/admin/api/stripe-stats") && method === "GET") {
     await audit(env, actor, request);
