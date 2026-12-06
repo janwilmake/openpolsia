@@ -62,7 +62,6 @@ export const DASHBOARD_NOTES: Record<string, (a: any, out: any) => string | null
   removeMailDomain: (_a, out) => (out?.removed ? `removed email on ${noteValue(out.removed)}` : null),
   deleteFile: (a) => `deleted the file ${noteValue(a.path)} (in the trash)`,
   // The tools the company AI had, now over MCP too
-  generateImage: (a) => `created the image ${noteValue(a.name)}`,
   restoreAppDb: (a) => `asked you to put the live database of ${noteValue(a.app)} back to before run ${noteValue(a.run, 12)} (a card)`,
   deleteRepo: (a) => `deleted the repo ${noteValue(a.repo)} (in the trash)`
 };

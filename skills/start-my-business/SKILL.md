@@ -45,9 +45,9 @@ Propose the page in five lines: the headline, who it's for, what they get, the c
 - One complete page with inline CSS: the document apps/site/index.html. A clear headline, what the customer gets, and the form.
 - The form saves nothing on its own: follow signup-form.md (in this skill) exactly. On the free plan apps are static only: use a mailto: link to the company address instead, and tell the founder that the trial or subscription adds a real sign-up form (`whoami` shows the plan).
 - No testimonials, reviews, ratings, customer counts or results unless the founder gave you real ones: the company is new.
-- Images: the founder's own, ones you may use (small, up to about 1.4 MB each, in apps/site/images/), or a hero or logo from `generateImage` (saved there as <name>.jpg; an image it replaces stays in the trash). Never one that passes as proof (customer photos, badges, logos). None is fine.
+- Images: the founder's own, ones you may use (small, up to about 1.4 MB each, in apps/site/images/, uploaded with `uploadFiles` or `uploadLink`). Never one that passes as proof (customer photos, badges, logos). None is fine.
 - Send the files: `writeFile` per document, or `uploadLink` for apps/site/ and your shell (`tar czf - -C <folder> . | curl -sS -T - '<url>'`).
-- `deployApp` "site" makes a preview. `testApp` the home page and a POST to /signup, and fix until both work (`appLogs` when something fails). Show the founder the preview address.
+- `deployApp` "site" makes a preview. `testApp` the home page and `testAppWrite` a POST to /signup, and fix until both work (`appLogs` when something fails). Show the founder the preview address.
 - `promoteApp` "site" once the founder says it can go live. Give them the live address.
 
 ## 4. The email address

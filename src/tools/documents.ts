@@ -1,11 +1,11 @@
-// Documents: readFile, writeFile and generateImage. A document an outside
+// Documents: readFile and writeFile. A document an outside
 // agent wrote is marked (doc-store.ts); its earlier version goes to the
 // trash first (keepEditVersion, mcp-upload.ts).
 import { tool } from "ai";
 import { z } from "zod/v4";
 import { documentSource, markMcpDocuments, newTitleError, MCP_DOC_SOURCE } from "../doc-store";
 import { wrapUntrusted } from "../cards";
-import { generateImage, imageSummary, isImageTitle, MONTHLY_IMAGE_LIMIT } from "../images";
+import { imageSummary, isImageTitle } from "../images";
 import { keepEditVersion } from "../mcp-upload";
 import type { Trashed } from "../trash";
 import { oneLine, ownDomainsOf, sitesDomainOf, type ToolContext } from "./context";
@@ -48,7 +48,7 @@ export function documentTools(ctx: ToolContext) {
       }),
       execute: async ({ id, title, content }) => {
         if (isImageTitle(title)) {
-          return { error: "Images can't be written as text. Use generateImage to create or replace an image." };
+          return { error: "Images can't be written as text. Upload one with uploadFiles or uploadLink." };
         }
         // A title is one line (it is listed in every run's prompt); an
         // outside agent's is also a valid path, as for uploads
@@ -65,7 +65,7 @@ export function documentTools(ctx: ToolContext) {
           const existing = [...sql.exec("SELECT * FROM document WHERE id = ?", id)][0] as any;
           if (!existing) return { error: "Document not found" };
           if (isImageTitle(existing.title)) {
-            return { error: "This document is an image. Use generateImage to replace it." };
+            return { error: "This document is an image. Upload a new one with uploadFiles or uploadLink." };
           }
           // An outside agent (MCP): the earlier version goes to the trash
           // first (restoreFromTrash undoes the edit; see keepEditVersion)
@@ -111,35 +111,6 @@ export function documentTools(ctx: ToolContext) {
         ctx.onDataChange?.("document");
         return { id: newId, title, created: true };
       }
-    }),
-
-    generateImage: tool({
-      description:
-        `Make a design asset for the company's own website and apps: a logo, icon, hero or section image, illustration, social or Open Graph (OG) image, or UI mockup. ` +
-        `Only for the company's own design work: not photos of real people, and not images for their own sake or for anyone else. ` +
-        `The result is saved as a document for the company's apps: apps/site/images/<name>.jpg (an existing asset with that name is replaced), ` +
-        `served on the company website at /images/<name>.jpg after the next deployApp of "site". It is square (1024x1024 JPEG); for wide banners, crop it with CSS (object-fit: cover). ` +
-        `At most ${MONTHLY_IMAGE_LIMIT} per month, so reuse assets where you can. ` +
-        `Never assets that pass as proof: no fake customer photos with reviews, star ratings, award or certification badges, press or customer logos.`,
-      inputSchema: z.object({
-        prompt: z
-          .string()
-          .min(1)
-          .max(2048)
-          .describe("The asset and its design: what it shows, style, colours, mood, e.g. \"flat vector logo mark: an open box, teal on white\". Image models render text poorly, so avoid asking for words or letters."),
-        name: z
-          .string()
-          .describe("Short file name without extension, for example \"hero\", \"logo\" or \"post-launch\"")
-      }),
-      execute: async ({ prompt, name }) => {
-        const mcp = ctx.mcp;
-        const result = await generateImage(
-          { ...ctx, ownDomains: own(), sitesDomain: sitesDomainOf(ctx), keepVersion: mcp ? (existing) => keepEditVersion(sql, ctx.db, mcp.grantId, existing) : undefined },
-          { prompt, name }
-        );
-        if (!result.error) ctx.onDataChange?.("document");
-        return result;
-      }
-    }),
+    })
   };
 }

@@ -11,7 +11,7 @@ import type { SiteRef } from "../cards";
 export interface ToolContext {
   sql: any;
   db: D1Database;
-  /** Workers AI binding, for generateImage */
+  /** Workers AI binding */
   ai?: Ai;
   /** Artifacts binding, for Git repos (see repos.ts) */
   artifacts?: Artifacts;

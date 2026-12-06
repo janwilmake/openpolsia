@@ -55,7 +55,6 @@ export const TOOL_META: Record<string, ToolMeta> = {
   overview: read("Company Overview"),
   // Overwrites documents; replace: true moves the folder's to the trash
   uploadFiles: destructive("Upload Files", false),
-  viewTest: read("View Test"),
 
   // The company (src/tools/)
   whoami: read("Current Company"),
@@ -63,14 +62,14 @@ export const TOOL_META: Record<string, ToolMeta> = {
   // Overwrites a document (the earlier version goes to the trash)
   writeFile: destructive("Write Document", true),
   listSecrets: read("List Secrets"),
-  // Replaces an image of the same name
-  generateImage: destructive("Generate Design Asset", false),
   listTasks: read("List Tasks"),
 
   listApps: read("List Apps"),
   // goLive: true puts it live
   deployApp: destructive("Deploy App", false, true),
-  testApp: write("Test App Preview", false),
+  testApp: read("Test App Preview"),
+  // Only the preview, but a form or API call may change its data
+  testAppWrite: destructive("Test App Preview (Write)", false),
   promoteApp: destructive("Put App Live", true, true),
   rollbackApp: destructive("Roll Back App", false, true),
   deleteApp: destructive("Delete App", true, true),
@@ -147,9 +146,11 @@ export const TOOL_META: Record<string, ToolMeta> = {
   testRoutineTrigger: write("Test Routine Trigger", false, true)
 };
 
-/** A tool with its title and all four hints (the tool's own win). */
+/** A tool with its title and all four hints (the tool's own win); the
+ *  title also as annotations.title (Claude's directory asks for it there). */
 export function withToolMeta(tool: McpToolDef): McpToolDef {
   const meta = Object.prototype.hasOwnProperty.call(TOOL_META, tool.name) ? TOOL_META[tool.name] : null;
-  if (!meta) return tool;
-  return { ...tool, title: tool.title ?? meta.title, annotations: { ...meta.annotations, ...tool.annotations } };
+  const title = tool.title ?? meta?.title;
+  const annotations = { ...meta?.annotations, ...tool.annotations };
+  return title ? { ...tool, title, annotations: { ...annotations, title } } : { ...tool, annotations };
 }

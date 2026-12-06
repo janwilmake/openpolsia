@@ -32,7 +32,7 @@ Optional fields such as name and message are kept. Sign-ups land in the signups 
 
 Worker apps need the trial or subscription. On the free plan, use a mailto: link to the company address instead.
 
-Test it after `deployApp`: `testApp` with method POST, path /signup, contentType application/x-www-form-urlencoded and body email=test%40example.com. Read the sign-ups with `queryAppDb`:
+Test it after `deployApp`: `testAppWrite` with method POST, path /signup, contentType application/x-www-form-urlencoded and body email=test%40example.com. Read the sign-ups with `queryAppDb`:
 
 ```sql
 SELECT email, name, ref, created_at FROM signups ORDER BY id DESC LIMIT 50

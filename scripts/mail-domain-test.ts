@@ -1137,6 +1137,8 @@ await test("inbound: a customer's email and the founder's start their Claude rou
   const token = "sk-ant-oat01-MailRoutineToken_0123456789";
   // (the founder's connection that set them, mcp-oauth.ts)
   db.exec(`CREATE TABLE mcp_grant (id TEXT PRIMARY KEY, user_id TEXT NOT NULL, company_id TEXT, preset TEXT NOT NULL, client_id TEXT NOT NULL, client_name TEXT NOT NULL, created_at TEXT NOT NULL, last_used_at TEXT, revoked_at TEXT)`);
+  // 0050: the grant's ref (this test has no mcp_code table)
+  for (const st of readFileSync(join(ROOT, "migrations/0050_mcp_grant_ref.sql"), "utf8").split(";").filter((x) => /ALTER TABLE mcp_grant /.test(x))) db.exec(st);
   db.prepare(`INSERT INTO mcp_grant (id, user_id, company_id, preset, client_id, client_name, created_at) VALUES ('g1', 'u1', 'c1', 'full', 'x', 'x', '2026-12-06')`).run();
   for (const [event, id] of [["email", "trig_01MAILMAILMAIL"], ["founder_email", "trig_01FOUNDERFOUNDER"]]) {
     db.prepare(`INSERT INTO routine_trigger (company_id, event, trigger_id, token_enc, grant_id, created_at, updated_at) VALUES ('c1', ?, ?, ?, 'g1', '2026-12-06', '2026-12-06')`).run(
