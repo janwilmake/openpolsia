@@ -250,6 +250,9 @@ export interface Tokens {
   scopes?: string;
   /** TikTok: the account the tokens are for (its token answer says) */
   openId?: string;
+  /** Mastodon: our app's client id on the account's server (the one the
+   *  token was given to: it revokes it) */
+  clientId?: string;
 }
 
 function tokensOf(json: any): Tokens | null {
@@ -323,16 +326,19 @@ async function refreshTokens(env: Env, network: SocialNetwork, refresh: string):
   return { error: `${NETWORK_LABEL[network]} didn't renew the connection (${r.status || "no answer"}).`, reconnect: r.status === 400 || r.status === 401 || r.json?.error === "invalid_grant" };
 }
 
+/** Where a Mastodon token lives: its server and the app it was given to */
+type MastodonPlace = { pds?: string | null; clientId?: string | null };
+
 /** Revoke a token at the network (best effort: the row is gone already).
- *  pds: a Mastodon account's server. */
-async function revokeAt(env: Env, network: SocialNetwork, token: string, pds?: string | null): Promise<void> {
+ *  at: a Mastodon account's server and app. */
+async function revokeAt(env: Env, network: SocialNetwork, token: string, at: MastodonPlace = {}): Promise<void> {
   if (network === "x") {
     await call(X_API.revoke, { method: "POST", ...form({ token, client_id: env.X_CLIENT_ID || "" }, { Authorization: basic(env.X_CLIENT_ID || "", env.X_CLIENT_SECRET || "") }) });
   } else if (isLinkedIn(network)) {
     const li = linkedInKeys(env, network);
     if (li) await call(LINKEDIN.revoke, { method: "POST", ...form({ client_id: li.id, client_secret: li.secret, token }) });
   } else if (network === "mastodon") {
-    await revokeMastodon(env, pds, token);
+    await revokeMastodon(env, at.pds, at.clientId, token);
   } else if (network === "tiktok") {
     // TikTok revokes the access token (and with it the authorization)
     await call(TIKTOK.revoke, { method: "POST", ...form({ client_key: env.TIKTOK_CLIENT_KEY || "", client_secret: env.TIKTOK_CLIENT_SECRET || "", token }) });
@@ -450,10 +456,9 @@ export async function saveAccount(
   const now = new Date().toISOString();
   const tokenEnc = await seal(secret, companyId, tokenName(network, "token"), a.tokens.access);
   const refreshEnc = a.tokens.refresh ? await seal(secret, companyId, tokenName(network, "refresh"), a.tokens.refresh) : null;
-  // A replaced account's token is revoked (the founder connected another)
-  const old = await env.DB.prepare(`SELECT account_id, token_enc, refresh_enc, owner_id, pds FROM social_account WHERE company_id = ? AND network = ?`)
-    .bind(companyId, network)
-    .first<{ account_id: string; token_enc: string; refresh_enc: string | null; owner_id: string | null; pds: string | null }>();
+  // A replaced account's token is revoked (the founder connected another).
+  // SELECT *: client_id (Mastodon's, migration 0058) is read where it exists
+  const old = await env.DB.prepare(`SELECT * FROM social_account WHERE company_id = ? AND network = ?`).bind(companyId, network).first<SealedRow & { account_id: string }>();
   await env.DB.prepare(
     `INSERT INTO social_account (company_id, network, account_id, handle, name, token_enc, refresh_enc, expires_at, refresh_expires_at, scopes, pds, grant_id, connected_at, updated_at, last_error, owner_id)
      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?)
@@ -479,6 +484,10 @@ export async function saveAccount(
       a.profile.ownerId ?? null
     )
     .run();
+  // Mastodon: the app the token was given to (only this network writes the column)
+  if (network === "mastodon") {
+    await env.DB.prepare(`UPDATE social_account SET client_id = ? WHERE company_id = ? AND network = 'mastodon'`).bind(a.tokens.clientId ?? null, companyId).run();
+  }
   // TikTok's revoke ends the whole authorization of our app by that
   // account, the tokens just stored too: the same account connected again
   // keeps it (its old token simply runs out)
@@ -493,7 +502,7 @@ export async function saveAccount(
  *  when it is the same account. pds: a Mastodon account's server. */
 export async function revokeUnstored(env: Env, network: SocialNetwork, tokens: Tokens, pds?: string | null): Promise<void> {
   if (network !== "x" && !isLinkedIn(network) && network !== "mastodon") return;
-  for (const t of [tokens.access, tokens.refresh]) if (t) await revokeAt(env, network, t, pds).catch(() => {});
+  for (const t of [tokens.access, tokens.refresh]) if (t) await revokeAt(env, network, t, { pds, clientId: tokens.clientId }).catch(() => {});
 }
 
 /** TikTok's screen lets the founder untick posting: such tokens are no use
@@ -507,13 +516,16 @@ export async function tiktokWithoutPosting(env: Env, companyId: string, t: Token
   return "TikTok's permission to post videos was turned off on its screen: leave it on.";
 }
 
+/** What revoking a stored account needs of its row */
+type SealedRow = { token_enc: string; refresh_enc: string | null; owner_id?: string | null; pds?: string | null; client_id?: string | null };
+
 /** Revoke a stored account's access and refresh tokens at the network
  *  (best effort; not the ones just stored). */
 async function revokeSealed(
   env: Env,
   companyId: string,
   network: SocialNetwork,
-  sealed: { token_enc: string; refresh_enc: string | null; owner_id?: string | null; pds?: string | null },
+  sealed: SealedRow,
   keep?: Tokens
 ): Promise<void> {
   if (network === "bluesky" || !socialAvailable(env, network)) return;
@@ -522,7 +534,7 @@ async function revokeSealed(
   const tokens = network === "tiktok" || network === "mastodon" ? ([["token", sealed.token_enc]] as const) : ([["token", sealed.token_enc], ["refresh", sealed.refresh_enc]] as const);
   for (const [which, value] of tokens) {
     const t = value ? await open(env.BETTER_AUTH_SECRET, companyId, tokenName(network, which), value) : null;
-    if (t && t !== keep?.access && t !== keep?.refresh) await revokeAt(env, network, t, sealed.pds).catch(() => {});
+    if (t && t !== keep?.access && t !== keep?.refresh) await revokeAt(env, network, t, { pds: sealed.pds, clientId: sealed.client_id }).catch(() => {});
   }
 }
 
@@ -565,9 +577,9 @@ export async function connectedNetworks(env: Partial<Env> | undefined, companyId
 /** A company deleted: its accounts go (tokens revoked, best effort), its
  *  links, and a LinkedIn Page choice in progress (its token revoked). */
 export async function forgetSocialAccounts(env: Env, companyId: string): Promise<void> {
-  const rows = await env.DB.prepare(`DELETE FROM social_account WHERE company_id = ? RETURNING network, token_enc, refresh_enc, owner_id, pds`)
+  const rows = await env.DB.prepare(`DELETE FROM social_account WHERE company_id = ? RETURNING *`)
     .bind(companyId)
-    .all<{ network: SocialNetwork; token_enc: string; refresh_enc: string | null; owner_id: string | null; pds: string | null }>();
+    .all<SealedRow & { network: SocialNetwork }>();
   await env.DB.prepare(`DELETE FROM social_connect_link WHERE company_id = ?`).bind(companyId).run();
   for (const r of rows.results || []) await revokeSealed(env, companyId, r.network, r);
   await pruneLinkedInPageChoices(env, companyId).catch(() => {});
@@ -1372,9 +1384,9 @@ export function socialTools(ctx: ToolContext) {
         const label = NETWORK_LABEL[network];
         const env = ctx.env;
         const gone = await ctx.db
-          .prepare(`DELETE FROM social_account WHERE company_id = ? AND network = ? RETURNING token_enc, refresh_enc, owner_id, pds`)
+          .prepare(`DELETE FROM social_account WHERE company_id = ? AND network = ? RETURNING *`)
           .bind(ctx.companyId, network)
-          .first<{ token_enc: string; refresh_enc: string | null; owner_id: string | null; pds: string | null }>()
+          .first<SealedRow>()
           .catch(() => null);
         if (!gone) return { error: socialAvailable(env, network) ? `No ${label} account is connected.` : notAvailable(network) };
         if (env) await revokeSealed(env, ctx.companyId, network, gone);

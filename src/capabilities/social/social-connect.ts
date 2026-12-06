@@ -301,9 +301,9 @@ async function linkPage(request: Request, env: Env, ctx: Pick<ExecutionContext, 
     const verifier = prep.pkce ? b64url(crypto.getRandomValues(new Uint8Array(48))) : null;
     const now = Date.now();
     await env.DB.prepare(
-      `INSERT INTO social_oauth_state (id, user_id, link_hash, network, verifier, redirect_uri, created_at, expires_at, instance) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      `INSERT INTO social_oauth_state (id, user_id, link_hash, network, verifier, redirect_uri, created_at, expires_at, instance, client_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
     )
-      .bind(await stateId(st), session.user.id, hash, network, verifier, redirectUri, new Date(now).toISOString(), now + OAUTH_STATE_TTL_MS, host)
+      .bind(await stateId(st), session.user.id, hash, network, verifier, redirectUri, new Date(now).toISOString(), now + OAUTH_STATE_TTL_MS, host, prep.clientId)
       .run();
     return redirect(mastodonAuthorizeUrl(host, prep.clientId, redirectUri, st, verifier ? b64url(await sha256(verifier)) : null), 303);
   }
@@ -353,8 +353,9 @@ interface StateRow {
   network: SocialNetwork;
   verifier: string | null;
   redirect_uri: string;
-  /** Mastodon: the server */
-  instance: string | null;
+  /** Mastodon (migration 0058; absent before it): the server, and our app there the sign-in started with */
+  instance?: string | null;
+  client_id?: string | null;
 }
 
 async function callback(request: Request, env: Env, ctx: Pick<ExecutionContext, "waitUntil">, url: URL, auth: Auth, network: SocialNetwork): Promise<Response> {
@@ -368,7 +369,7 @@ async function callback(request: Request, env: Env, ctx: Pick<ExecutionContext, 
   // Single use, and only by the founder who started it (another account's
   // state, or one sent to this founder by someone else, never matches)
   const row = /^[A-Za-z0-9_-]{43}$/.test(st)
-    ? await env.DB.prepare(`DELETE FROM social_oauth_state WHERE id = ? AND network = ? AND user_id = ? AND expires_at > ? RETURNING user_id, link_hash, network, verifier, redirect_uri, instance`)
+    ? await env.DB.prepare(`DELETE FROM social_oauth_state WHERE id = ? AND network = ? AND user_id = ? AND expires_at > ? RETURNING *`)
         .bind(await stateId(st), network, session.user.id, Date.now())
         .first<StateRow>()
     : null;
@@ -399,8 +400,8 @@ async function callback(request: Request, env: Env, ctx: Pick<ExecutionContext, 
   }
   if (network === "mastodon") {
     const host = mastodonHost(row.instance);
-    if (!host) return state("Not connected", `This Mastodon sign-in lost its server. ${again}`, 400);
-    const r = await mastodonSignIn(env, host, code, row.redirect_uri, row.verifier);
+    if (!host || !row.client_id) return state("Not connected", `This Mastodon sign-in lost its server. ${again}`, 400);
+    const r = await mastodonSignIn(env, host, row.client_id, code, row.redirect_uri, row.verifier);
     if ("error" in r) return state("Not connected", `${r.error} ${again}`, 502);
     return store(env, ctx, link, owner, network, r.profile, r.tokens, `https://${host}`, done);
   }

@@ -8,7 +8,11 @@
 //   there (POST /api/v1/apps, both brands' /connect/mastodon/callback as
 //   redirect URIs, the scopes below); its client id and sealed secret are
 //   kept per server in D1 (social_mastodon_app, migration 0058) for every
-//   company after. A company registers at most APPS_PER_DAY new servers a day.
+//   company after, checked before each sign-in (a client-credentials token:
+//   a server that forgot it gets a new registration, once). Rows are never
+//   overwritten, and each account keeps the client id its token was given
+//   to, so it stays revocable. A company registers at most APPS_PER_DAY new
+//   servers a day.
 // - The founder types the server (e.g. mastodon.social) on our connect
 //   page, like Bluesky's form; then OAuth at that server: PKCE S256 when the
 //   server says it supports it (/.well-known/oauth-authorization-server,
@@ -19,8 +23,10 @@
 //   social_account.pds. Disconnect, replace and delete revoke it
 //   (/oauth/revoke).
 // - Posting (only on the founder's approval): POST /api/v1/statuses, with
-//   images or videos (payload.media) uploaded first (POST /api/v2/media)
-//   and polled until processed (GET /api/v1/media/:id: 206 while it runs).
+//   images or videos (payload.media) uploaded first (POST /api/v2/media,
+//   a multipart body streamed from R2 with its length announced: a video
+//   never sits in the company DO's memory) and polled until processed
+//   (GET /api/v1/media/:id: 206 while it runs).
 //   The text limit is the server's own (/api/v2/instance:
 //   configuration.statuses.max_characters, else 500; links count
 //   characters_reserved_per_url, a mention @user@server counts @user), as
@@ -51,8 +57,9 @@ export const SIGNINS_PER_DAY = 30;
 /** Mastodon's own default limit, when a server doesn't say */
 export const MASTODON_DEFAULT_CHARS = 500;
 const MB = 1024 * 1024;
-/** The most bytes of one image or video we send (they pass through the
- *  Worker's memory); a server's own limit applies when it is lower */
+/** The most bytes of one image or video we send (streamed from R2, never
+ *  held in memory; still capped); a server's own limit applies when it is
+ *  lower */
 export const MASTODON_MAX_UPLOAD = 40 * MB;
 /** An answer's JSON is read up to this size */
 const JSON_MAX = 256 * 1024;
@@ -171,33 +178,76 @@ export function mastodonRedirectUris(redirectUri: string): string[] {
   const all = ALL_BRANDS.map((b) => `https://${b.siteDomain}${CALLBACK}`);
   return all.includes(redirectUri) ? all : [...all, redirectUri];
 }
-const appSealName = (host: string) => `social:mastodon:app:${host}`;
+/** Sealed per server and client: each app row's secret is bound to both */
+const appSealName = (host: string, clientId: string) => `social:mastodon:app:${host}:${clientId}`;
 
+interface App {
+  clientId: string;
+  secret: string;
+}
 interface AppRow {
   client_id: string;
   secret_enc: string;
   redirect_uris: string;
 }
-/** Our app's credentials on a server, if registered. */
-async function storedApp(env: Env, host: string): Promise<{ clientId: string; secret: string; redirectUris: string[] } | null> {
-  const row = await env.DB.prepare(`SELECT client_id, secret_enc, redirect_uris FROM social_mastodon_app WHERE instance = ?`).bind(host).first<AppRow>();
+async function appOf(env: Env, host: string, row: AppRow | null): Promise<(App & { redirectUris: string[] }) | null> {
   if (!row) return null;
-  const secret = await open(env.BETTER_AUTH_SECRET, APP_SEAL_SCOPE, appSealName(host), row.secret_enc);
+  const secret = await open(env.BETTER_AUTH_SECRET, APP_SEAL_SCOPE, appSealName(host, row.client_id), row.secret_enc);
   if (!secret) return null;
-  let redirectUris: string[] = [];
+  let redirectUris: unknown = [];
   try {
     redirectUris = JSON.parse(row.redirect_uris);
   } catch {}
   return { clientId: row.client_id, secret, redirectUris: Array.isArray(redirectUris) ? redirectUris.map(String) : [] };
 }
 
+/** One of our apps on a server, by its client id (the one an account or a
+ *  sign-in was made with: rows are never overwritten, so an old account's
+ *  token stays revocable with its own app). */
+async function appById(env: Env, host: string, clientId: string): Promise<App | null> {
+  return appOf(
+    env,
+    host,
+    await env.DB.prepare(`SELECT client_id, secret_enc, redirect_uris FROM social_mastodon_app WHERE instance = ? AND client_id = ?`).bind(host, clientId).first<AppRow>()
+  );
+}
+
+/** The app new sign-ins on a server use: the newest one the server hasn't
+ *  refused that knows this redirect URI. */
+async function currentApp(env: Env, host: string, redirectUri: string): Promise<App | null> {
+  const { results } = await env.DB.prepare(
+    `SELECT client_id, secret_enc, redirect_uris FROM social_mastodon_app WHERE instance = ? AND invalid_at IS NULL ORDER BY created_at DESC, rowid DESC LIMIT 10`
+  )
+    .bind(host)
+    .all<AppRow>();
+  for (const row of results || []) {
+    const app = await appOf(env, host, row);
+    if (app && app.redirectUris.includes(redirectUri)) return app;
+  }
+  return null;
+}
+
+/** The server refused this client (invalid_client): never offered again. */
+async function markInvalid(env: Env, host: string, clientId: string): Promise<void> {
+  await env.DB.prepare(`UPDATE social_mastodon_app SET invalid_at = ? WHERE instance = ? AND client_id = ? AND invalid_at IS NULL`).bind(Date.now(), host, clientId).run();
+}
+const invalidClient = (r: Answer) => r.json?.error === "invalid_client" || r.status === 401;
+
+/** Whether the server still knows our app: a client-credentials token
+ *  (revoked at once). Only a clear refusal (401, invalid_client) says no;
+ *  no answer or any other error counts as yes (the sign-in finds out). */
+async function appKnown(host: string, app: App): Promise<boolean> {
+  const r = await call(`${origin(host)}/oauth/token`, formPost({ grant_type: "client_credentials", client_id: app.clientId, client_secret: app.secret, scope: "read:accounts" }));
+  if (r.status === 200 && typeof r.json?.access_token === "string" && r.json.access_token.length <= 4096) await revokeWith(host, app, r.json.access_token);
+  return !invalidClient(r);
+}
+
 const CREDENTIAL = /^[\x21-\x7e]{1,512}$/;
 
-/** Our app on this server for this redirect URI: the one kept, else a new
- *  registration (within the company's daily limit). */
-async function serverApp(env: Env, companyId: string, host: string, redirectUri: string): Promise<{ clientId: string; secret: string } | { error: string }> {
-  const kept = await storedApp(env, host);
-  if (kept && kept.redirectUris.includes(redirectUri)) return kept;
+/** Register our app on a server (within the company's daily limit). The row
+ *  is inserted, never replacing another (two sign-ins registering at once
+ *  each keep their own), then read back. */
+async function registerApp(env: Env, companyId: string, host: string, redirectUri: string): Promise<App | { error: string }> {
   if (!(await reserveDailyLimit(env.DB, `mastodon_apps:${companyId}`, APPS_PER_DAY))) {
     return { error: `This company connected ${APPS_PER_DAY} new Mastodon servers today, the most a day (UTC). Try again tomorrow.` };
   }
@@ -211,12 +261,24 @@ async function serverApp(env: Env, companyId: string, host: string, redirectUri:
     return { error: `${host} didn't let us register our app (${r.status || "no answer"}). Is it a Mastodon server?` };
   }
   await env.DB.prepare(
-    `INSERT INTO social_mastodon_app (instance, client_id, secret_enc, redirect_uris, created_at) VALUES (?, ?, ?, ?, ?)
-     ON CONFLICT(instance) DO UPDATE SET client_id = excluded.client_id, secret_enc = excluded.secret_enc, redirect_uris = excluded.redirect_uris, created_at = excluded.created_at`
+    `INSERT INTO social_mastodon_app (instance, client_id, secret_enc, redirect_uris, created_at) VALUES (?, ?, ?, ?, ?) ON CONFLICT(instance, client_id) DO NOTHING`
   )
-    .bind(host, id, await seal(env.BETTER_AUTH_SECRET, APP_SEAL_SCOPE, appSealName(host), secret), JSON.stringify(uris), new Date().toISOString())
+    .bind(host, id, await seal(env.BETTER_AUTH_SECRET, APP_SEAL_SCOPE, appSealName(host, id), secret), JSON.stringify(uris), new Date().toISOString())
     .run();
-  return { clientId: id, secret };
+  return (await appById(env, host, id)) || { error: `Our app on ${host} couldn't be kept. Try again.` };
+}
+
+/** Our app on this server for this redirect URI: the newest kept one the
+ *  server still knows, else a new registration (a stale one, refused by
+ *  the server, is marked and registered again, once). */
+async function serverApp(env: Env, companyId: string, host: string, redirectUri: string): Promise<App | { error: string }> {
+  const kept = await currentApp(env, host, redirectUri);
+  if (kept) {
+    if (await appKnown(host, kept)) return kept;
+    console.log("mastodon app refused by its server", host);
+    await markInvalid(env, host, kept.clientId);
+  }
+  return registerApp(env, companyId, host, redirectUri);
 }
 
 /** Whether the server takes PKCE S256 (Mastodon 4.3+ says so in its metadata) */
@@ -253,9 +315,17 @@ const USERNAME = /^[A-Za-z0-9_.-]{1,64}$/;
 const cleanName = (v: unknown) => (typeof v === "string" ? v.replace(/[\u0000-\u001f\u007f\u2028\u2029]+/g, " ").trim().slice(0, 100) : "") || undefined;
 
 /** The code for a token at the server, and who signed in. */
-export async function mastodonSignIn(env: Env, host: string, code: string, redirectUri: string, verifier: string | null): Promise<{ profile: Profile; tokens: Tokens } | { error: string }> {
-  const app = await storedApp(env, host);
-  if (!app) return { error: `Our app on ${host} is gone.` };
+export async function mastodonSignIn(
+  env: Env,
+  host: string,
+  clientId: string,
+  code: string,
+  redirectUri: string,
+  verifier: string | null
+): Promise<{ profile: Profile; tokens: Tokens } | { error: string }> {
+  // The app this sign-in was started with (the code is bound to it)
+  const app = await appById(env, host, clientId);
+  if (!app) return { error: `Our app on ${host} is gone: open the link again.` };
   const r = await call(
     `${origin(host)}/oauth/token`,
     formPost({
@@ -270,9 +340,14 @@ export async function mastodonSignIn(env: Env, host: string, code: string, redir
   const access = r.json?.access_token;
   if (r.status !== 200 || typeof access !== "string" || !access || access.length > 4096) {
     console.log("mastodon token exchange failed", host, r.status);
+    if (r.json?.error === "invalid_client") {
+      // The server forgot our app: the next sign-in registers a new one
+      await markInvalid(env, host, app.clientId);
+      return { error: `Mastodon (${host}) no longer knows our app: open the link again (it registers it anew).` };
+    }
     return { error: `Mastodon (${host}) didn't give a token (${r.status || "no answer"}).` };
   }
-  const tokens: Tokens = { access, scopes: typeof r.json.scope === "string" ? r.json.scope.slice(0, 300) : undefined };
+  const tokens: Tokens = { access, scopes: typeof r.json.scope === "string" ? r.json.scope.slice(0, 300) : undefined, clientId: app.clientId };
   const revoke = () => revokeWith(host, app, access);
   if (tokens.scopes && !tokens.scopes.split(/\s+/).includes("write:statuses")) {
     await revoke();
@@ -288,14 +363,15 @@ export async function mastodonSignIn(env: Env, host: string, code: string, redir
   return { profile: { id, handle: `${username}@${host}`, name: cleanName(me.json.display_name) }, tokens };
 }
 
-async function revokeWith(host: string, app: { clientId: string; secret: string }, token: string): Promise<void> {
+async function revokeWith(host: string, app: App, token: string): Promise<void> {
   await call(`${origin(host)}/oauth/revoke`, formPost({ client_id: app.clientId, client_secret: app.secret, token }));
 }
 
-/** Revoke a token at its server (best effort: the row is gone already). */
-export async function revokeMastodon(env: Env, pds: string | null | undefined, token: string): Promise<void> {
+/** Revoke a token at its server with the app it was given to (best
+ *  effort: the row is gone already). */
+export async function revokeMastodon(env: Env, pds: string | null | undefined, clientId: string | null | undefined, token: string): Promise<void> {
   const host = mastodonHost(pds);
-  const app = host ? await storedApp(env, host).catch(() => null) : null;
+  const app = host && clientId ? await appById(env, host, clientId).catch(() => null) : null;
   if (host && app) await revokeWith(host, app, token);
 }
 
@@ -345,6 +421,9 @@ const isVideo = (type: string) => type.startsWith("video/");
 /** Why this many media can't go on this server, or null (checked before they are looked up) */
 const tooMany = (count: number, info: InstanceInfo) => (count > info.maxMedia ? `This Mastodon server takes at most ${info.maxMedia} images or videos in a post: propose it again with fewer.` : null);
 
+/** The most bytes of this medium the server (and we) take */
+const maxBytes = (type: string, info: InstanceInfo) => Math.min(MASTODON_MAX_UPLOAD, (isVideo(type) ? info.videoMax : info.imageMax) ?? MASTODON_MAX_UPLOAD);
+
 /** Why these media can't go on this server (count, types, sizes), or null. */
 export function mastodonMediaProblem(items: MediaItem[], info: InstanceInfo): string | null {
   const many = tooMany(items.length, info);
@@ -354,7 +433,7 @@ export function mastodonMediaProblem(items: MediaItem[], info: InstanceInfo): st
     const name = m.path.split("/").pop();
     const ok = MEDIA_TYPES.includes(m.contentType) && (!info.types || info.types.includes(m.contentType));
     if (!ok) return `${name} (${m.contentType}): this Mastodon server takes ${(info.types ? MEDIA_TYPES.filter((t) => info.types!.includes(t)) : MEDIA_TYPES).map((t) => t.split("/")[1].toUpperCase()).join(", ")}.`;
-    const max = Math.min(MASTODON_MAX_UPLOAD, (isVideo(m.contentType) ? info.videoMax : info.imageMax) ?? MASTODON_MAX_UPLOAD);
+    const max = maxBytes(m.contentType, info);
     if (m.size > max) return `${name}: Mastodon here takes ${isVideo(m.contentType) ? "videos" : "images"} up to ${Math.floor(max / MB)} MB.`;
   }
   return null;
@@ -362,12 +441,19 @@ export function mastodonMediaProblem(items: MediaItem[], info: InstanceInfo): st
 
 const apiPath = (path: string) => "/" + path.split("/").map(encodeURIComponent).join("/");
 
-/** One medium's bytes: an image document (base64 in the company DO) or a file (R2). */
-async function mediaBytes(env: Env, companyId: string, m: MediaItem, docs?: DocLookup): Promise<Uint8Array<ArrayBuffer> | { error: string }> {
+/** One medium as it is sent: an image document's bytes (small: base64 in
+ *  the company DO), or a file's R2 stream (never read into memory), with
+ *  its size checked again now against max. */
+type MediaSource = { size: number; bytes: Uint8Array<ArrayBuffer> } | { size: number; stream: ReadableStream<Uint8Array> };
+async function mediaSource(env: Env, companyId: string, m: MediaItem, max: number, docs?: DocLookup): Promise<MediaSource | { error: string }> {
+  const name = m.path.split("/").pop();
+  const tooBig = { error: `${name}: Mastodon here takes ${isVideo(m.contentType) ? "videos" : "images"} up to ${Math.floor(max / MB)} MB.` };
   if (m.kind === "doc") {
     const d = docs?.(m.path);
     if (!d) return { error: `payload.media: ${m.path} is gone.` };
-    return Uint8Array.from(atob(d.base64), (c) => c.charCodeAt(0));
+    if (d.size > max) return tooBig;
+    const bytes = Uint8Array.from(atob(d.base64), (c) => c.charCodeAt(0));
+    return { size: bytes.byteLength, bytes };
   }
   const t = parseFilesTarget(apiPath(m.path));
   if ("error" in t || t.folder || !env.FILES) return { error: `payload.media: ${m.path} isn't a file.` };
@@ -375,11 +461,52 @@ async function mediaBytes(env: Env, companyId: string, m: MediaItem, docs?: DocL
     const files = new ScopedFiles({ bucket: env.FILES, db: env.DB, companyId, tier: await tierOf(env.DB, companyId), scope: t.scope });
     const f = await files.get(t.path);
     if (!f) return { error: `payload.media: ${m.path} is gone.` };
-    return new Uint8Array(await new Response(f.body).arrayBuffer());
+    // The file may have changed since it was checked
+    if (f.size > max || !f.body) {
+      await f.body?.cancel().catch(() => {});
+      return f.size > max ? tooBig : { error: `payload.media: ${m.path} is empty.` };
+    }
+    return { size: f.size, stream: f.body as ReadableStream<Uint8Array> };
   } catch (e) {
     if (e instanceof FilesError) return { error: `payload.media: ${e.message}` };
     throw e;
   }
+}
+
+/** A multipart/form-data body with one file field, streamed: our header,
+ *  the medium's bytes as they come from R2, our footer. Its length is known
+ *  up front (workerd's FixedLengthStream sends it as Content-Length and
+ *  fails the request when the bytes don't add up). */
+export function multipartFile(field: string, filename: string, type: string, src: MediaSource): { body: ReadableStream<Uint8Array>; contentType: string; length: number } {
+  const boundary = "----firmkit" + [...crypto.getRandomValues(new Uint8Array(12))].map((b) => b.toString(16).padStart(2, "0")).join("");
+  const safe = filename.replace(/[^A-Za-z0-9._-]/g, "_").slice(0, 100) || "media";
+  const enc = new TextEncoder();
+  const head = enc.encode(`--${boundary}\r\nContent-Disposition: form-data; name="${field}"; filename="${safe}"\r\nContent-Type: ${type}\r\n\r\n`);
+  const tail = enc.encode(`\r\n--${boundary}--\r\n`);
+  const length = head.byteLength + src.size + tail.byteLength;
+  const Fixed = (globalThis as { FixedLengthStream?: new (n: number) => TransformStream<Uint8Array, Uint8Array> }).FixedLengthStream;
+  const { readable, writable } = Fixed ? new Fixed(length) : new TransformStream<Uint8Array, Uint8Array>();
+  (async () => {
+    const w = writable.getWriter();
+    try {
+      await w.write(head);
+      if ("bytes" in src) await w.write(src.bytes);
+      else {
+        const r = src.stream.getReader();
+        for (;;) {
+          const c = await r.read();
+          if (c.done) break;
+          await w.write(c.value);
+        }
+      }
+      await w.write(tail);
+      await w.close();
+    } catch (e) {
+      await w.abort(e).catch(() => {});
+      if ("stream" in src) await src.stream.cancel().catch(() => {});
+    }
+  })();
+  return { body: readable, contentType: `multipart/form-data; boundary=${boundary}`, length };
 }
 
 /** The company's Mastodon server, from its account row. */
@@ -421,10 +548,14 @@ async function markReconnect(db: D1Database, row: AccountRow): Promise<void> {
 
 /** Upload one medium; wait until the server processed it (within the
  *  post's budget). Its id, or why not. */
-async function upload(host: string, token: string, m: MediaItem, bytes: Uint8Array<ArrayBuffer>, budget: { leftMs: number }): Promise<string | { error: string; dead?: boolean }> {
-  const body = new FormData();
-  body.set("file", new Blob([bytes], { type: m.contentType }), m.path.split("/").pop() || "media");
-  const r = await call(`${origin(host)}/api/v2/media`, { method: "POST", headers: bearer(token), body }, mastodonTiming.uploadMs);
+async function upload(host: string, token: string, m: MediaItem, src: MediaSource, budget: { leftMs: number }): Promise<string | { error: string; dead?: boolean }> {
+  const part = multipartFile("file", m.path.split("/").pop() || "media", m.contentType, src);
+  const r = await call(
+    `${origin(host)}/api/v2/media`,
+    // duplex: a streamed request body (Node needs it said; workerd ignores it)
+    { method: "POST", headers: { ...bearer(token), "Content-Type": part.contentType }, body: part.body, duplex: "half" } as RequestInit,
+    mastodonTiming.uploadMs
+  );
   if (r.status === 401) return { error: reconnectLine, dead: true };
   const id = r.json?.id;
   if ((r.status !== 200 && r.status !== 202) || typeof id !== "string" || !ACCOUNT_ID.test(id)) {
@@ -465,9 +596,9 @@ export async function publishMastodon(env: Env, row: AccountRow, text: string, m
   const budget = { leftMs: items.some((m) => isVideo(m.contentType)) ? mastodonTiming.videoBudgetMs : mastodonTiming.imageBudgetMs };
   const ids: string[] = [];
   for (const m of items) {
-    const bytes = await mediaBytes(env, row.company_id, m, docs);
-    if ("error" in bytes) return bytes;
-    const id = await upload(host, token, m, bytes, budget);
+    const src = await mediaSource(env, row.company_id, m, maxBytes(m.contentType, info), docs);
+    if ("error" in src) return src;
+    const id = await upload(host, token, m, src, budget);
     if (typeof id !== "string") return id.dead ? dead() : { error: id.error };
     ids.push(id);
   }
