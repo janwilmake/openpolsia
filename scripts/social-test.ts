@@ -38,7 +38,11 @@
 //   card; the unaudited SELF_ONLY refusal said in our words; FAILED, still
 //   processing, private; the daily limits; renewal (TikTok's rotated
 //   refresh token kept) under the account_id/updated_at guard; disconnect
-//   revokes the access token.
+//   revokes the access token; the same account connected again (or with
+//   posting unticked) revokes nothing, since TikTok's revoke ends the
+//   whole authorization. A sign-in that loses the race for a link revokes
+//   its fresh X tokens. Signed out, only a browser opening the page starts
+//   a sign-in (a scanner gets the page).
 // - disconnectSocial revokes at the network; a deleted company's accounts
 //   go; the cron prunes old links and states; the helpers (X's length,
 //   LinkedIn's escaping, Bluesky's byte offsets, TikTok's chunks, an MP4's
@@ -237,6 +241,8 @@ const form = (s: Seen) => Object.fromEntries(new URLSearchParams(s.body));
 const founder = await sessionCookie("u1");
 const other = await sessionCookie("u2");
 const linkOf = (url: string) => new URL(url).pathname;
+/** What a browser sends opening a link as a page */
+const browser = { "sec-fetch-mode": "navigate", "sec-fetch-dest": "document" };
 
 // ---------- Inert until the keys are set ----------
 
@@ -285,11 +291,22 @@ await test("X: the link for the owner only: signed out to Google's sign-in and b
   assert.match(xLink, /^https:\/\/openpolsia\.com\/connect\/x\/opsc_/);
   assert.equal(r.json.replaces, false);
   assert.match(r.json.note, /signed in to OpenPolsia as the company's owner/);
-  // Signed out: straight to the sign-in, which comes back to this link
-  const out = await call(xLink);
+  // Signed out, not a browser opening a page (a link scanner, a prefetch):
+  // the sign-in page, and no sign-in started (no verification row, no cookie)
+  const verifications = () => q(`SELECT COUNT(*) AS n FROM "verification"`)[0].n;
+  const v0 = verifications();
+  const scan = await call(xLink);
+  assert.equal(scan.status, 401);
+  assert.match(await scan.text(), /Sign in as the owner of Acme to connect X[\s\S]*href="\?signin=1"/);
+  assert.equal(scan.headers.get("set-cookie"), null);
+  assert.equal(verifications(), v0, "a scanner starts no sign-in");
+  // Signed out in a browser: straight to the sign-in, which comes back to this link
+  const out = await call(xLink, { headers: browser });
   assert.equal(out.status, 302);
   assert.match(out.headers.get("location") || "", /^https:\/\/accounts\.google\.com\//);
   assert.equal(out.headers.get("referrer-policy"), "no-referrer");
+  // The page's link starts it too
+  assert.equal((await call(`${xLink}?signin=1`)).status, 302);
   const wrong = await call(xLink, { headers: { cookie: other } });
   assert.equal(wrong.status, 403);
   const wrongHtml = await wrong.text();
@@ -743,7 +760,7 @@ await test("TikTok: the link is on firmkit.cc for an openpolsia.com connection (
   assert.equal(moved.headers.get("referrer-policy"), "no-referrer");
   assert.equal(q("SELECT COUNT(*) AS n FROM social_oauth_state WHERE network = 'tiktok'")[0].n, 0, "no sign-in started on openpolsia.com");
   // On firmkit.cc: the owner only, signed in there (one user table, one Google client: the same user)
-  const out = await call(ttLink);
+  const out = await call(ttLink, { headers: browser });
   assert.equal(out.status, 302);
   const google = new URL(out.headers.get("location")!);
   assert.equal(google.host, "accounts.google.com");
@@ -761,7 +778,7 @@ await test("TikTok: opening the link makes a single-use state for this founder a
   assert.equal(to.searchParams.get("client_key"), "tt-client");
   assert.equal(to.searchParams.get("client_id"), null);
   assert.equal(to.searchParams.get("response_type"), "code");
-  assert.equal(to.searchParams.get("scope"), "user.info.basic,video.upload,video.publish");
+  assert.equal(to.searchParams.get("scope"), "user.info.basic,video.publish", "only what is used");
   assert.equal(to.searchParams.get("redirect_uri"), "https://firmkit.cc/connect/tiktok/callback");
   assert.equal(to.searchParams.get("code_challenge"), null, "a confidential web app: the secret, not PKCE");
   ttState = to.searchParams.get("state")!;
@@ -1097,6 +1114,64 @@ await test("disconnectSocial tiktok: the account gone, its access token revoked 
   const revokes = sent(`${TT}/oauth/revoke/`).slice(before).map(form);
   assert.deepEqual(revokes, [{ client_key: "tt-client", client_secret: "tt-secret", token: "act.replaced" }], "the access token (TikTok revokes by it)");
   assert.equal(q("SELECT COUNT(*) AS n FROM social_account WHERE network = 'tiktok'")[0].n, 0);
+});
+
+/** One TikTok connect through the link and the callback, TikTok answering with these tokens for this account */
+async function connectTikTok(tokens: Record<string, unknown>, openId: string): Promise<Response> {
+  routes[`${TT}/oauth/token/`] = () => Response.json({ expires_in: 86400, refresh_expires_in: 31536000, token_type: "Bearer", open_id: openId, ...tokens });
+  routes[`${TT}/user/info/`] = () => ttOk({ user: { open_id: openId, display_name: "Acme" } });
+  const link = (await tool("connectSocial", { network: "tiktok" })).json.url;
+  const st = new URL((await call(link, { headers: { cookie: founder } })).headers.get("location")!).searchParams.get("state")!;
+  return call(`${FK}/connect/tiktok/callback?state=${st}&code=c`, { headers: { cookie: founder } });
+}
+const ttRevoked = () => sent(`${TT}/oauth/revoke/`).map((s) => form(s).token);
+
+await test("TikTok: the same account connected again revokes nothing (TikTok's revoke would end the new tokens too); another account revokes the old one", async () => {
+  const A = "open-id-A";
+  const full = "user.info.basic,video.publish";
+  assert.equal((await connectTikTok({ access_token: "act.A1", refresh_token: "rft.A1", scope: full }, A)).status, 200);
+  const before = ttRevoked().length;
+  assert.equal((await connectTikTok({ access_token: "act.A2", refresh_token: "rft.A2", scope: full }, A)).status, 200);
+  assert.deepEqual(ttRevoked().slice(before), [], "same account: nothing revoked");
+  const acct = q("SELECT * FROM social_account WHERE network = 'tiktok'")[0];
+  assert.equal(acct.account_id, A);
+  assert.ok(acct.token_enc.startsWith("v1."));
+  // Another account replaces it: the old account's access token is revoked
+  assert.equal((await connectTikTok({ access_token: "act.B1", refresh_token: "rft.B1", scope: full }, "open-id-B")).status, 200);
+  assert.deepEqual(ttRevoked().slice(before), ["act.A2"]);
+});
+
+await test("TikTok: posting unticked by the account already connected revokes nothing (its connection keeps working); by another account it is revoked", async () => {
+  const before = ttRevoked().length;
+  const same = await connectTikTok({ access_token: "act.B-noscope", refresh_token: "rft.x", scope: "user.info.basic" }, "open-id-B");
+  assert.equal(same.status, 502);
+  assert.match(await same.text(), /permission to post videos was turned off/);
+  assert.deepEqual(ttRevoked().slice(before), [], "the stored account's authorization isn't ended");
+  assert.equal(q("SELECT account_id FROM social_account WHERE network = 'tiktok'")[0].account_id, "open-id-B", "still connected");
+  const otherAccount = await connectTikTok({ access_token: "act.C-noscope", refresh_token: "rft.y", scope: "user.info.basic" }, "open-id-C");
+  assert.equal(otherAccount.status, 502);
+  assert.deepEqual(ttRevoked().slice(before), ["act.C-noscope"]);
+  routes[`${TT}/user/info/`] = () => ttOk({ user: { open_id: "-000OYBkfx5tG8PrL-0BXcTqFbDYNGHmjv2A", display_name: "Acme on TikTok" } });
+  await tool("disconnectSocial", { network: "tiktok" });
+});
+
+await test("two sign-ins from one link: the one that loses the race revokes its fresh X tokens and stores nothing", async () => {
+  const link = (await tool("connectSocial", { network: "x" })).json.url;
+  const st = new URL((await call(link, { headers: { cookie: founder } })).headers.get("location")!).searchParams.get("state")!;
+  const stored = q("SELECT token_enc FROM social_account WHERE network = 'x'")[0]?.token_enc;
+  // While this sign-in's code is exchanged, another sign-in of the same link takes it
+  routes["https://api.x.com/2/oauth2/token"] = () => {
+    main.prepare("UPDATE social_connect_link SET used_at = ? WHERE network = 'x' AND used_at IS NULL").run(Date.now());
+    return Response.json({ access_token: "xat-race-lost", refresh_token: "xrt-race-lost", expires_in: 7200 });
+  };
+  routes["https://api.x.com/2/users/me"] = () => Response.json({ data: { id: "1234567", username: "acme_co", name: "Acme" } });
+  routes["https://api.x.com/2/oauth2/revoke"] = () => new Response(null, { status: 200 });
+  const xRevoked = () => sent("https://api.x.com/2/oauth2/revoke").map((s) => form(s).token);
+  const before = xRevoked().length;
+  const lost = await call(`${ORIGIN}/connect/x/callback?state=${st}&code=b`, { headers: { cookie: founder } });
+  assert.equal(lost.status, 410);
+  assert.deepEqual(xRevoked().slice(before).sort(), ["xat-race-lost", "xrt-race-lost"]);
+  assert.equal(q("SELECT token_enc FROM social_account WHERE network = 'x'")[0]?.token_enc, stored, "the stored account untouched");
 });
 
 await test("TikTok helpers: chunks (one under 10 MB; the last takes the rest), an MP4's length (mvhd v0 and v1)", async () => {

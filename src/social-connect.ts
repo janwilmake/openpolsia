@@ -2,8 +2,10 @@
 // site (social.ts has the tools, the tokens and posting):
 //
 //   GET  /connect/<network>/<token>   for the company's owner, signed in
-//                                     (signed out: Google's sign-in, then
-//                                     back here). LinkedIn, X, TikTok:
+//                                     (signed out: a browser goes to
+//                                     Google's sign-in and back here;
+//                                     anything else gets a sign-in page
+//                                     with a link). LinkedIn, X, TikTok:
 //                                     straight to the network (302, no
 //                                     page between) with a sign-in state
 //                                     (10 minutes, single use, bound to the
@@ -65,9 +67,11 @@ import {
   isConnectToken,
   isSocialNetwork,
   notAvailable,
+  revokeUnstored,
   saveAccount,
   socialAvailable,
   tiktokLinkOrigin,
+  tiktokWithoutPosting,
   type OAuthNetwork,
   type Profile,
   type SocialNetwork,
@@ -177,12 +181,15 @@ async function linkPage(request: Request, env: Env, ctx: Pick<ExecutionContext, 
     return redirect(`${tiktokLinkOrigin(origin)}${url.pathname}`);
   }
 
-  // The owner only, signed in: signed out goes to the sign-in and back here
+  // The owner only, signed in. Signed out, a browser opening the link goes
+  // to the sign-in and back here; anything else (a link scanner, a
+  // prefetch) gets the sign-in page, so it starts no sign-in. Signed in as
+  // someone else: the page saying so; its link (?signin=1) signs in again.
   const session = await auth.api.getSession({ headers: request.headers }).catch(() => null);
   if (!session || session.user.id !== owner.ownerId) {
     drop();
-    // (Signed in as someone else: a page saying so, its link signs in again)
-    if (method === "GET" && (!session || url.searchParams.get("signin") === "1")) {
+    const browser = request.headers.get("sec-fetch-mode") === "navigate" && request.headers.get("sec-fetch-dest") === "document";
+    if (method === "GET" && ((!session && browser) || url.searchParams.get("signin") === "1")) {
       const go = await googleSignInRedirect(auth, request, url.pathname).catch(() => null);
       if (go) {
         go.headers.set("Referrer-Policy", "no-referrer");
@@ -287,8 +294,13 @@ async function callback(request: Request, env: Env, ctx: Pick<ExecutionContext, 
   if (!owner || owner.ownerId !== session.user.id) return state("Link revoked", "The connection that made this link was revoked, or it lost access to the company.", 403);
   const tokens = await exchangeCode(env, network, code, row.redirect_uri, row.verifier);
   if ("error" in tokens) return state("Not connected", `${tokens.error} ${again}`, 502);
+  const noPosting = network === "tiktok" ? await tiktokWithoutPosting(env, link.company_id, tokens) : null;
+  if (noPosting) return state("Not connected", `${noPosting} ${again}`, 502);
   const profile = await fetchProfile(network, tokens.access);
-  if ("error" in profile) return state("Not connected", `${profile.error} ${again}`, 502);
+  if ("error" in profile) {
+    await revokeUnstored(env, network, tokens);
+    return state("Not connected", `${profile.error} ${again}`, 502);
+  }
   return store(env, ctx, link, owner, network, profile, tokens, undefined, (status, line) => state(status === 200 ? "Connected" : "Not connected", line, status));
 }
 
@@ -307,10 +319,18 @@ async function store(
   const label = NETWORK_LABEL[network];
   const now = Date.now();
   const taken = await env.DB.prepare(`UPDATE social_connect_link SET used_at = ? WHERE token_hash = ? AND used_at IS NULL RETURNING company_id`).bind(now, link.token_hash).first();
-  if (!taken) return page(410, "This link was used already: each works once. Ask your agent for a new one (connectSocial).");
+  // Another sign-in took the link a moment ago, or the founder lost the
+  // company: these tokens are never stored (revoked: social.ts revokeUnstored)
+  if (!taken) {
+    await revokeUnstored(env, network, tokens);
+    return page(410, "This link was used already: each works once. Ask your agent for a new one (connectSocial).");
+  }
   // The grant and the owner again, as they are now
   const still = await linkOwner(env.DB, link);
-  if (!still || still.ownerId !== owner.ownerId) return page(403, "The connection that made this link was revoked, or it lost access to the company.");
+  if (!still || still.ownerId !== owner.ownerId) {
+    await revokeUnstored(env, network, tokens);
+    return page(403, "The connection that made this link was revoked, or it lost access to the company.");
+  }
   try {
     await saveAccount(env, link.company_id, network, { profile, tokens, pds, grantId: link.grant_id });
   } catch (e) {

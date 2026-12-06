@@ -73,7 +73,7 @@ export const SOCIAL_SCOPES = {
   // Post, read the account's own id and username, and a refresh token
   x: "tweet.read tweet.write users.read offline.access",
   // Login Kit (the account's id and name) and the Content Posting API (comma-separated: TikTok's own form)
-  tiktok: "user.info.basic,video.upload,video.publish"
+  tiktok: "user.info.basic,video.publish"
 } as const;
 
 const FETCH_MS = 15_000;
@@ -182,6 +182,8 @@ export interface Tokens {
   expiresAt?: number;
   refreshExpiresAt?: number;
   scopes?: string;
+  /** TikTok: the account the tokens are for (its token answer says) */
+  openId?: string;
 }
 
 function tokensOf(json: any): Tokens | null {
@@ -194,7 +196,8 @@ function tokensOf(json: any): Tokens | null {
     expiresAt: secs(json.expires_in),
     // LinkedIn's name, TikTok's
     refreshExpiresAt: secs(json.refresh_token_expires_in ?? json.refresh_expires_in),
-    scopes: typeof json.scope === "string" ? json.scope.slice(0, 300) : undefined
+    scopes: typeof json.scope === "string" ? json.scope.slice(0, 300) : undefined,
+    openId: typeof json.open_id === "string" && TIKTOK_OPEN_ID.test(json.open_id) ? json.open_id : undefined
   };
 }
 
@@ -222,12 +225,6 @@ export async function exchangeCode(env: Env, network: OAuthNetwork, code: string
   if (!t) {
     console.log("social token exchange failed", network, r.status);
     return { error: `${NETWORK_LABEL[network]} didn't give a token (${r.status || "no answer"}).` };
-  }
-  // TikTok's screen lets the founder untick a permission: without posting
-  // the connection is no use (and isn't kept)
-  if (network === "tiktok" && !String(t.scopes || "").split(/[\s,]+/).includes("video.publish")) {
-    await revokeAt(env, "tiktok", t.access).catch(() => {});
-    return { error: "TikTok's permission to post videos was turned off on its screen: leave it on." };
   }
   return t;
 }
@@ -323,7 +320,9 @@ export async function saveAccount(
   const tokenEnc = await seal(secret, companyId, tokenName(network, "token"), a.tokens.access);
   const refreshEnc = a.tokens.refresh ? await seal(secret, companyId, tokenName(network, "refresh"), a.tokens.refresh) : null;
   // A replaced account's token is revoked (the founder connected another)
-  const old = await env.DB.prepare(`SELECT token_enc, refresh_enc FROM social_account WHERE company_id = ? AND network = ?`).bind(companyId, network).first<{ token_enc: string; refresh_enc: string | null }>();
+  const old = await env.DB.prepare(`SELECT account_id, token_enc, refresh_enc FROM social_account WHERE company_id = ? AND network = ?`)
+    .bind(companyId, network)
+    .first<{ account_id: string; token_enc: string; refresh_enc: string | null }>();
   await env.DB.prepare(
     `INSERT INTO social_account (company_id, network, account_id, handle, name, token_enc, refresh_enc, expires_at, refresh_expires_at, scopes, pds, grant_id, connected_at, updated_at, last_error)
      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)
@@ -348,7 +347,31 @@ export async function saveAccount(
       now
     )
     .run();
-  if (old && network !== "bluesky") await revokeSealed(env, companyId, network, old, a.tokens);
+  // TikTok's revoke ends the whole authorization of our app by that
+  // account, the tokens just stored too: the same account connected again
+  // keeps it (its old token simply runs out)
+  const sameTikTok = network === "tiktok" && old?.account_id === a.profile.id;
+  if (old && network !== "bluesky" && !sameTikTok) await revokeSealed(env, companyId, network, old, a.tokens);
+}
+
+/** Tokens just given that won't be stored (the link was taken by another
+ *  sign-in a moment ago, or the founder lost the company): revoked, best
+ *  effort. Not TikTok's: its revoke would end the authorization of the
+ *  account that sign-in stored, when it is the same account. */
+export async function revokeUnstored(env: Env, network: SocialNetwork, tokens: Tokens): Promise<void> {
+  if (network !== "x" && network !== "linkedin") return;
+  for (const t of [tokens.access, tokens.refresh]) if (t) await revokeAt(env, network, t).catch(() => {});
+}
+
+/** TikTok's screen lets the founder untick posting: such tokens are no use
+ *  (why, or null when posting was allowed). They are revoked, unless this
+ *  company already has that TikTok account (or can't tell): revoking would
+ *  end its working connection too. */
+export async function tiktokWithoutPosting(env: Env, companyId: string, t: Tokens): Promise<string | null> {
+  if (String(t.scopes || "").split(/[\s,]+/).includes("video.publish")) return null;
+  const stored = await accountRow(env.DB, companyId, "tiktok").catch(() => null);
+  if (!stored || (t.openId && stored.account_id !== t.openId)) await revokeAt(env, "tiktok", t.access).catch(() => {});
+  return "TikTok's permission to post videos was turned off on its screen: leave it on.";
 }
 
 /** Revoke a stored account's access and refresh tokens at the network
