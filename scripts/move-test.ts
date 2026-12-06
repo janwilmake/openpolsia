@@ -852,6 +852,12 @@ await test("Firmkit: the moved screen on firmkit.cc says Firmkit, Add to Claude 
   assert.match(html, /<h1>Firmkit moved to <em>Claude<\/em><\/h1>/);
   assert.ok(html.includes("connectorName=Firmkit&amp;connectorUrl=https%3A%2F%2Ffirmkit.cc%2Fmcp"));
   assert.doesNotMatch(html, /Open ?Polsia|openpolsia\.com/);
+  // The founder's data on it as it is: an agent named after OpenPolsia
+  grant("g9", "u1", "OpenPolsia bot (openpolsia.app)");
+  const withAgent = (await page(FK + "/dashboard")).html;
+  main.prepare(`DELETE FROM mcp_grant WHERE id = 'g9'`).run();
+  assert.ok(withAgent.includes('<span class="name">OpenPolsia bot (openpolsia.app)</span>'), "the agent's name unchanged");
+  assert.match(withAgent, /<h1>Firmkit moved to <em>Claude<\/em><\/h1>/);
   const out = await call(FK + "/dashboard?x=1");
   assert.equal(out.status, 302);
   const google = new URL(out.headers.get("location")!);

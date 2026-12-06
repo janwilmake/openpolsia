@@ -5123,6 +5123,77 @@ await test("Firmkit: a Firmkit user's new company is a Firmkit company (company.
   assert.equal(q(`SELECT brand FROM "company" WHERE id = ?`, r2.json.company.id)[0].brand, null);
 });
 
+await test("Firmkit: consent on firmkit.cc never rewrites the request (a redirect_uri, state and client name naming OpenPolsia round-trip unchanged and the connection completes)", async () => {
+  const back = "https://agent.example.com/openpolsia.app/OpenPolsia/cb";
+  const state = "st-OpenPolsia-openpolsia.com-Open%20Polsia";
+  const reg = await call(FK + "/oauth/register", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ client_name: "OpenPolsia helper (openpolsia.app)", redirect_uris: [back] }) });
+  assert.equal(reg.status, 201);
+  const clientId = ((await reg.json()) as any).client_id as string;
+  const verifier = b64url(crypto.getRandomValues(new Uint8Array(40)));
+  const u = new URL(FK + "/oauth/authorize");
+  for (const [k, v] of Object.entries({ response_type: "code", client_id: clientId, redirect_uri: back, code_challenge: await s256(verifier), code_challenge_method: "S256", state, resource: FK_MCP })) u.searchParams.set(k, v);
+  const page = await call(String(u), { headers: { cookie: nine } });
+  assert.equal(page.status, 200);
+  const html = await page.text();
+  const fields = hiddenFields(html);
+  assert.equal(fields.redirect_uri, back);
+  assert.equal(fields.state, state);
+  assert.equal(fields.client_id, clientId);
+  assert.equal(fields.resource, FK_MCP);
+  assert.ok(html.includes("Connect OpenPolsia helper (openpolsia.app)"), "the client's own name, as it is");
+  assert.match(html, /<strong>agent\.example\.com<\/strong>/);
+  assert.match(html, /Paying Firmkit/, "the page's own text in Firmkit");
+  const res = await call(FK + "/oauth/consent", { method: "POST", headers: { ...sameSite(nine), ...FORM }, body: form({ ...fields, decision: "allow" }) });
+  assert.equal(res.status, 302);
+  const to = new URL(res.headers.get("location")!);
+  assert.equal(to.origin + to.pathname, back);
+  assert.equal(to.searchParams.get("state"), state);
+  const tok = await call(FK + "/oauth/token", { method: "POST", headers: FORM, body: form({ grant_type: "authorization_code", code: to.searchParams.get("code")!, redirect_uri: back, client_id: clientId, code_verifier: verifier, resource: FK_MCP }) });
+  assert.equal(tok.status, 200);
+});
+
+await test("Firmkit: a live Stripe write (stripeWrite) over firmkit.cc: the confirm page shows exactly the held request (OpenPolsia names in it untouched), Stripe gets it unchanged; the texts name firmkit.cc, where the link is", async () => {
+  clearCards();
+  await withStripe(async (stripeCalls) => {
+    (companies.c1.apps as any).stripe.keyOf = async (holder: string) => (holder === "ai_live" ? liveKey : null);
+    const token = await tokenOn(FK, founder);
+    const body = "name=OpenPolsia%20Spring&percent_off=10&duration=once&metadata[site]=https%3A%2F%2Fopenpolsia.com%2Fx&metadata[apps]=acme.openpolsia.app&metadata[name]=Open%20Polsia";
+    freshMinute();
+    const asked = await toolOn(FK, token, "stripeWrite", { mode: "live", method: "POST", path: "/v1/coupons", body, company: "acme" });
+    assert.equal(asked.json?.waitingForFounder, true, asked.text);
+    assert.match(asked.json.approvalUrl, /^https:\/\/firmkit\.cc\/mcp\/approve\/opap_/);
+    assert.match(asked.json.note, /signed in to Firmkit, check exactly what is sent/);
+    const card = c1Card(asked.json.cardId);
+    assert.match(card.body, /runs once when you confirm it on firmkit\.cc\./);
+    // pendingApprovals and decideCard over firmkit.cc: the confirm page's host is firmkit.cc
+    freshMinute();
+    const pending = (await (await rpcOn(FK, token, { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "pendingApprovals", arguments: { company: "acme" } } })).json()) as any;
+    const v = pending.result.structuredContent.cards.find((c: any) => c.id === card.id);
+    assert.match(v.approve.does, /^Opens a confirm page on firmkit\.cc \(signed in\)/);
+    freshMinute();
+    const byModel = await toolOn(FK, token, "decideCard", { id: card.id, decision: "approve", company: "acme" });
+    assert.match(byModel.text, /https:\/\/firmkit\.cc\/mcp\/approve\/opap_\S+\nThey open it signed in to Firmkit, check what is sent/);
+    // The page: the held request exactly as stored (escaped, never rewritten)
+    const payload = JSON.parse(card.payload);
+    const page = await openLink(asked.json.approvalUrl, founder);
+    assert.equal(page.status, 200);
+    const html = await page.text();
+    const esc = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+    assert.ok(html.includes(`<strong>Request:</strong> ${esc(payload.request)}</li>`), payload.request);
+    const lines = String(payload.what).split("\n");
+    assert.ok(lines.some((l) => /OpenPolsia Spring/.test(l)) && lines.some((l) => l.includes("openpolsia.com")) && lines.some((l) => l.includes("acme.openpolsia.app")), payload.what);
+    for (const l of lines) assert.ok(html.includes(`<li>${esc(l)}</li>`), `shown as stored: ${l}`);
+    assert.doesNotMatch(html, /firmkit\.cloud|Firmkit Spring/, "nothing of the request rewritten");
+    // Confirm on firmkit.cc: Stripe gets the request as held
+    const done = await clickLink(asked.json.approvalUrl, founder);
+    assert.equal(done.status, 200);
+    const sent = stripeCalls.filter((c) => c.path === "/v1/coupons" && c.method === "POST").at(-1)!;
+    assert.deepEqual([...new URLSearchParams(sent.body)], [...new URLSearchParams(payload._req.body)]);
+    assert.equal(new URLSearchParams(sent.body).get("name"), "OpenPolsia Spring");
+    assert.equal(new URLSearchParams(sent.body).get("metadata[apps]"), "acme.openpolsia.app");
+  });
+});
+
 for (const co of Object.values(companies)) co.cleanup?.();
 console.log(`\n${passed} passed, ${failed} failed`);
 process.exit(failed ? 1 : 0);

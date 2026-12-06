@@ -2,7 +2,7 @@ import { createAuth, googleSignInRedirect } from "./auth";
 import type { Env, Company } from "./types";
 import { movedPageHTML, movedNotice } from "./pages/moved";
 import { createOrGetCustomer, createPortalSession, handleWebhook } from "./stripe";
-import { appsBrandOf, brandText, faviconResponse, siteBrandOf, ALL_BRANDS, DEFAULT_BRAND, type Brand } from "./brand";
+import { appsBrandOf, brandOfHost, brandText, faviconResponse, ALL_BRANDS, DEFAULT_BRAND, type Brand } from "./brand";
 import { handleAdmin } from "./admin";
 import { sendDailyReport } from "./monitor";
 import { fromCloudflare, handleInboundMail, handleResendInbound, pruneInboundSeen } from "./inbound-mail";
@@ -170,28 +170,12 @@ async function movedAddressNote(env: Env, to: string): Promise<string | null> {
   }
 }
 
-/** A page of a brand's site in that brand (brand.ts): HTML only, never on
- *  openpolsia.com (unchanged there) or on company hosts (their content is
- *  the company's). The pages are written for OpenPolsia: the landing page,
- *  pricing, terms, the consent page, sign-in screens, the moved screen,
- *  confirm links and the domain page all come through here. */
-async function inBrand(hostname: string, res: Response): Promise<Response> {
-  const brand = siteBrandOf(hostname);
-  if (!brand || brand.id === DEFAULT_BRAND.id) return res;
-  if (!/^text\/html\b/i.test(res.headers.get("content-type") || "") || !res.body || res.status === 101) return res;
-  // A download is the founder's own file (fileLink), as stored
-  if (res.headers.has("content-disposition")) return res;
-  const headers = new Headers(res.headers);
-  headers.delete("content-length");
-  return new Response(brandText(await res.text(), brand), { status: res.status, statusText: res.statusText, headers });
-}
-
 /** www of a brand's site: the brand whose site it is under, else null. */
 function wwwBrandOf(hostname: string): Brand | null {
   return ALL_BRANDS.find((b) => hostname === "www." + b.siteDomain) || null;
 }
 
-const handlers = {
+export default {
   // Monitoring: daily report at 07:00 UTC; custom domains that aren't live
   // yet are checked every 15 minutes. Hourly: the monthly refund of
   // OpenPolsia's fee above the brackets (stripe-fee-rebates.ts), a few
@@ -437,7 +421,8 @@ const handlers = {
         return domainPage(env, url, session.user, company);
       }
       const grants = await listUserGrants(env.DB, session.user.id).catch(() => []);
-      return new Response(movedPageHTML({ user: session.user.name || session.user.email, grants, notice: movedNotice(url.searchParams) }), {
+      // In the host's brand (brand.ts): the page's own text only
+      return new Response(movedPageHTML({ user: session.user.name || session.user.email, grants, notice: movedNotice(url.searchParams), brand: brandOfHost(hostname) }), {
         headers: { "Content-Type": "text/html;charset=utf-8", "Cache-Control": "no-store" }
       });
     }
@@ -462,7 +447,9 @@ const handlers = {
     const staticPage = staticPages[url.pathname];
     if (staticPage) {
       // A first visit remembers where it came from (signup-source.ts)
-      return withFirstTouch(request, url, new Response(staticPage, {
+      // In the host's brand (brand.ts: Firmkit on firmkit.cc); static
+      // pages, nothing from the request in them
+      return withFirstTouch(request, url, new Response(brandText(staticPage, brandOfHost(hostname)), {
         headers: { "Content-Type": "text/html;charset=utf-8" }
       }));
     }
@@ -498,15 +485,4 @@ const handlers = {
       console.log(`inbound auth shape [${mail.authShape}] founder=${founder} used=ar+arc`);
     }
   }
-};
-
-export default {
-  scheduled: handlers.scheduled,
-  // Every answer of a brand's site in that brand (inBrand: Firmkit's pages
-  // on firmkit.cc; openpolsia.com and company hosts as they are)
-  async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
-    const res = await handlers.fetch(request, env, ctx);
-    return inBrand(new URL(request.url).hostname.toLowerCase().replace(/\.$/, ""), res);
-  },
-  email: handlers.email
 };

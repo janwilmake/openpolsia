@@ -55,6 +55,7 @@ import { filePathError } from "./files";
 import { moneyText as money } from "./stripe-connect";
 import type { CompanyApps } from "./apps";
 import type { CompanyStripe } from "./stripe-apps";
+import { linkSite } from "./brand";
 
 export const STRIPE_LIVE_REQUEST_ACTION = "stripe_live_request";
 export const STRIPE_ONBOARD_ACTION = "stripe_onboard";
@@ -150,6 +151,8 @@ export interface ApprovalContext {
   companyId: string;
   slug: string;
   onCard?: () => void;
+  /** Over MCP: the origin its confirm link goes to (the card names that host) */
+  linkOrigin?: string;
 }
 
 /** A held live request: its card (one per identical request and key) and
@@ -196,7 +199,7 @@ export async function holdLiveRequest(
     {
       kind: "decision",
       title: `Live payments: approve ${held.method} ${held.path}`.slice(0, 120),
-      body: `${who} wants to send this to your live Stripe account (real money or real prices). It runs once when you ${via === "mcp" ? "confirm it on openpolsia.com" : "approve"}.`,
+      body: `${who} wants to send this to your live Stripe account (real money or real prices). It runs once when you ${via === "mcp" ? `confirm it on ${linkSite(c.linkOrigin).host}` : "approve"}.`,
       payload: {
         request: `${held.method} ${held.path}${held.query}`,
         what: what.join("\n"),
@@ -473,6 +476,8 @@ export interface StripeToolsContext {
   /** stripeWrite over MCP: a confirm link for a held live request's card
    *  (stripe-approval-link.ts makeApprovalLink), for the founder only */
   approvalLink?: (cardId: string) => Promise<{ url: string; expiresInMinutes: number } | { error: string }>;
+  /** The origin approvalLink's links go to (the connection's issuer) */
+  linkOrigin?: string;
 }
 
 /** One request to Stripe's own API for this company (MCP only: stripeRead
@@ -518,7 +523,7 @@ async function sendStripeRequest(
           logAs: "mcp_live",
           holdLiveWrites: true,
           approve: async (h, holder) => {
-            const out = await holdLiveRequest({ sql: c.sql, env: c.env!, companyId: c.companyId, slug: c.slug(), onCard: () => c.onDataChange?.("card") }, h, holder, "mcp");
+            const out = await holdLiveRequest({ sql: c.sql, env: c.env!, companyId: c.companyId, slug: c.slug(), onCard: () => c.onDataChange?.("card"), linkOrigin: c.linkOrigin }, h, holder, "mcp");
             if ("error" in out) return stripeError(out.status, out.error);
             held = out;
             return stripeError(403, "Waiting for the founder's approval.", { code: "approval_required" });
@@ -536,7 +541,7 @@ async function sendStripeRequest(
       request: `${method} ${path.split("?")[0]}`,
       note: `${existing ? "This exact request was already waiting for the founder; nothing new was made. " : ""}Not sent: a live ${method} waits for the founder's approval. ${
         "url" in link
-          ? `Give the founder this link (one use, ${link.expiresInMinutes} minutes): they open it signed in to OpenPolsia, check exactly what is sent and click Confirm; then it runs once.`
+          ? `Give the founder this link (one use, ${link.expiresInMinutes} minutes): they open it signed in to ${linkSite(link.url).brand.name}, check exactly what is sent and click Confirm; then it runs once.`
           : `${link.error} decideCard approve with this card id gives the founder a confirm link.`
       } Say in one line what it does (amount and currency, who). Don't send it again; listCards shows its result once the founder confirmed it.`
     };

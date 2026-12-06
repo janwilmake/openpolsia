@@ -35,6 +35,7 @@ import { tool } from "ai";
 import { z } from "zod/v4";
 import { reserveDailyLimit } from "./caps";
 import { b64url, sha256Hex } from "./encode";
+import { brandOfHost } from "./brand";
 import { chatNote } from "./chat-note";
 import { MAX_SECRETS, MAX_SECRET_VALUE, newSecretNameError, saveSecret, secretNameError, secretValueError } from "./secrets";
 import { liveGrant, type Grant } from "./mcp-oauth";
@@ -262,7 +263,7 @@ export async function handleMcpSecretLink(request: Request, env: Env, ctx: Pick<
         minutesLeft: Math.ceil((Number(link.expires_at) - Date.now()) / 60_000),
         routineEvents: routineEvents ?? undefined,
         error
-      }),
+      }, brandOfHost(url.hostname)),
       status
     );
   if (read) return form(200);

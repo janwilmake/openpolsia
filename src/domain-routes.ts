@@ -67,7 +67,7 @@ import { domainPageHTML } from "./pages/domain-page";
 import { reserveDailyCap, reserveDailyLimit } from "./caps";
 import { cleanLocalPart, cleanMailDomain, getMailDomain, mailDomainView } from "./mail-domain";
 import { mailPanelHTML } from "./pages/mail-panel";
-import { DEFAULT_BRAND, siteBrandOf } from "./brand";
+import { DEFAULT_BRAND, brandOfHost, siteBrandOf } from "./brand";
 
 type Auth = ReturnType<typeof createAuth>;
 
@@ -343,6 +343,7 @@ export async function domainPage(env: Env, url: URL, user: { id: string; email?:
     emailTick,
     // Zones of this app's addresses without "*": offered with one tick
     wildcardOffer: zones.filter((z) => !wildcards.some((w) => w.zone === z)),
+    brand: brandOfHost(url.hostname),
   });
   return new Response(html, {
     headers: { "Content-Type": "text/html;charset=utf-8", "Cache-Control": "no-store", "X-Frame-Options": "DENY", "Referrer-Policy": "same-origin" },
@@ -375,5 +376,5 @@ async function sharePage(request: Request, env: Env, url: URL): Promise<Response
   }
   const n = nonce();
   if (!row) return new Response(domainStepsNotFound(n), { status: 404, headers: headers("text/html;charset=utf-8", n) });
-  return new Response(domainStepsPage(await shareView(env, row, false), n), { headers: headers("text/html;charset=utf-8", n) });
+  return new Response(domainStepsPage(await shareView(env, row, false), n, brandOfHost(url.hostname)), { headers: headers("text/html;charset=utf-8", n) });
 }

@@ -12,7 +12,12 @@
 //
 // Texts are written once, naming OpenPolsia; brandText turns them into
 // another brand's on the way out. For OpenPolsia it changes nothing, so
-// openpolsia.com stays exactly as it was.
+// openpolsia.com stays exactly as it was. Only text we wrote is branded,
+// never data: whole static pages (the landing page, pricing, terms), MCP
+// tool, skill and view texts, platform emails; a page with request or stored
+// data in it (the consent page, confirm pages, the moved screen, the domain
+// page) brands its template only (brandTemplate), and tool results are
+// left as they are (their links' texts name the link's host: linkSite).
 //
 // Not a brand's: the internal names (the worker, D1, R2, KV, the
 // openpolsia.json settings file, x-openpolsia-* headers, ui://openpolsia/
@@ -121,6 +126,27 @@ export function brandText(text: string, brand: Brand): string {
     .replace(/Open(?:%20| )?Polsia(?![\w-])/g, (m) => (m.includes("%20") ? enc(brand.name) : brand.name))
     .replace(/(?<![\w.@-])openpolsia\.com(?![\w-])/g, brand.siteDomain)
     .replace(/(?<![\w@-])openpolsia\.app(?![\w-])/g, brand.appsDomain);
+}
+
+/** The site a link is on, for the text around it ("Opens a confirm page on
+ *  firmkit.cc", "signed in to Firmkit"): its host and the brand whose site
+ *  that is. No origin or not a URL: OpenPolsia's site. */
+export function linkSite(origin: string | null | undefined): { host: string; brand: Brand } {
+  try {
+    const u = new URL(String(origin));
+    return { host: u.host, brand: brandOfHost(u.hostname) };
+  } catch {
+    return { host: DEFAULT_BRAND.siteDomain, brand: DEFAULT_BRAND };
+  }
+}
+
+/** A template tag for pages that show request or stored data: the
+ *  template's own text in the brand, every ${value} exactly as given. A
+ *  page's data (a redirect_uri, a held Stripe request, a client's name) is
+ *  never rewritten. `t` from brandTemplate(BRANDS.openpolsia) gives what the
+ *  untagged template gives. */
+export function brandTemplate(brand: Brand): (strings: TemplateStringsArray, ...values: unknown[]) => string {
+  return (strings, ...values) => strings.reduce((out, s, i) => out + brandText(s, brand) + (i < values.length ? String(values[i]) : ""), "");
 }
 
 /** A JSON value in another brand (brandText on its serialized form). */

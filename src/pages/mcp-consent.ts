@@ -11,6 +11,7 @@
 // what the founder can trust is where the access goes (the redirect host).
 
 import { escapeHtml } from "../types";
+import { DEFAULT_BRAND, brandText, type Brand } from "../brand";
 
 const STYLE = `
   :root { --bg: #fff; --fg: #111; --muted: #666; --line: #ddd; --warn: #fff6e0; --warn-line: #f0c36d; }
@@ -82,7 +83,9 @@ export interface ConsentView {
   error?: string;
 }
 
-export function consentPageHTML(v: ConsentView): string {
+/** brand: the host's (brand.ts): only the fixed text is in it; the
+ *  request (hidden fields, the client, where it goes back) never changes. */
+export function consentPageHTML(v: ConsentView, brand: Brand = DEFAULT_BRAND): string {
   const name = escapeHtml(v.clientName);
   const hidden = Object.entries(v.hidden)
     .map(([k, val]) => `<input type="hidden" name="${escapeHtml(k)}" value="${escapeHtml(val)}">`)
@@ -102,7 +105,7 @@ ${v.webRedirect && !v.known ? `<div class="box">Access goes to <strong>${host}</
     `${head}
 ${v.error ? `<div class="box">${escapeHtml(v.error)}</div>` : ""}
 <form method="post" action="/oauth/consent">${hidden}
-<div class="can"><p>${escapeHtml(ACCESS_INTRO)}</p><ul>${ACCESS_ITEMS.map((i) => `<li>${escapeHtml(i)}</li>`).join("")}</ul><p class="note">${escapeHtml(ACCESS_NOTE)}</p></div>
+<div class="can"><p>${escapeHtml(ACCESS_INTRO)}</p><ul>${ACCESS_ITEMS.map((i) => `<li>${escapeHtml(i)}</li>`).join("")}</ul><p class="note">${escapeHtml(brandText(ACCESS_NOTE, brand))}</p></div>
 <div class="actions"><button type="submit" name="decision" value="allow" class="primary">Allow</button><button type="submit" name="decision" value="deny">Cancel</button></div>
 </form>`
   );
@@ -110,13 +113,13 @@ ${v.error ? `<div class="box">${escapeHtml(v.error)}</div>` : ""}
 
 /** deleteCompany's confirm page (mcp-account.ts): the signed-in founder
  *  clicks "Delete <name>" (a POST to the same address). */
-export function deleteConfirmPageHTML(companyName: string, action: string, wrongName = false): string {
+export function deleteConfirmPageHTML(companyName: string, action: string, wrongName = false, brand: Brand = DEFAULT_BRAND): string {
   const name = escapeHtml(companyName);
   return page(
     `Delete ${companyName}`,
     `<h1>Delete ${name}?</h1>
 <p class="muted">Your agent asked to delete this company.</p>
-<ul class="gone"><li>Its documents, emails, tasks, chat, apps and their data, repos, files and secrets</li><li>Its website and app addresses, own domains and email domain</li><li>Its Stripe connection on OpenPolsia</li></ul>
+<ul class="gone"><li>Its documents, emails, tasks, chat, apps and their data, repos, files and secrets</li><li>Its website and app addresses, own domains and email domain</li><li>Its Stripe connection on ${escapeHtml(brand.name)}</li></ul>
 <div class="box">This can't be undone.</div>
 <form method="post" action="${escapeHtml(action)}">
 <label class="type">Type <strong>${name}</strong> to confirm<input name="confirm" required autocomplete="off" spellcheck="false" maxlength="200"></label>

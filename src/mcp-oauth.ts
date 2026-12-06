@@ -682,7 +682,9 @@ async function consentPage(env: Env, userId: string, r: AuthRequest, error?: str
       sig: await consentSig(env, userId, ts, r)
     },
     error
-  });
+    // The page's own text in the brand of the issuer the request is for
+    // (r.resource is <issuer>/mcp, checked); the request itself as it is
+  }, brandOfHost(new URL(r.resource).hostname));
   return new Response(html, { status, headers: CONSENT_HEADERS });
 }
 

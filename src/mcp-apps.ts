@@ -50,6 +50,7 @@ import { REPO_CLONE_LINK_ACTION } from "./repos";
 import { APP_RESTORE_DB_ACTION, APP_SCRIPT_NO_UNDO_ACTION, type CompanyApps } from "./apps";
 import type { Env } from "./types";
 import { LINK_ONLY_ACTIONS, makeApprovalLink } from "./stripe-approval-link";
+import { linkSite } from "./brand";
 import approvalsHTML from "./mcp-apps/approvals.html";
 import overviewHTML from "./mcp-apps/overview.html";
 
@@ -303,8 +304,10 @@ const actionOf = (c: Card) => (typeof (c.payload as any)?._action === "string" ?
 
 /** A card for the founder: what it is, what approving and rejecting do, its
  *  text. Text of a reply drafted from a customer email is wrapped in the
- *  untrusted markers (as listCards over MCP: the model reads it). */
-export function cardView(c: Card): CardView {
+ *  untrusted markers (as listCards over MCP: the model reads it).
+ *  origin: where its confirm link goes (the connection's issuer), so the
+ *  text names the host the link is on. */
+export function cardView(c: Card, origin?: string): CardView {
   const p = (c.payload || {}) as Record<string, any>;
   const action = actionOf(c);
   const untrusted = c.origin === "customer_email";
@@ -364,9 +367,9 @@ export function cardView(c: Card): CardView {
     });
     switch (action) {
       case STRIPE_LIVE_REQUEST_ACTION:
-        return a("Live Stripe", "Approve", "Opens a confirm page on openpolsia.com (signed in): Confirm there sends this request to the live Stripe account, once: real money or real prices.", { money: true });
+        return a("Live Stripe", "Approve", `Opens a confirm page on ${linkSite(origin).host} (signed in): Confirm there sends this request to the live Stripe account, once: real money or real prices.`, { money: true });
       case STRIPE_APP_RULE_ACTION:
-        return a("Live Stripe rule", "Allow", `Opens a confirm page on openpolsia.com (signed in): Allow there lets ${p._app} ${p.allows || "send this kind of request"} in live mode, for every customer, until revoked (stripeRule).`, {
+        return a("Live Stripe rule", "Allow", `Opens a confirm page on ${linkSite(origin).host} (signed in): Allow there lets ${p._app} ${p.allows || "send this kind of request"} in live mode, for every customer, until revoked (stripeRule).`, {
           confirmReject: true,
           money: true,
           reject: { label: "Refuse", does: "Refused: not asked again for 7 days (stripeRule can still allow it)." }
@@ -473,7 +476,7 @@ export async function runAppTool(x: AppToolContext, name: string, a: Record<stri
   switch (name) {
     case "pendingApprovals": {
       const { cards } = await x.stub.mcpAppData(company, "cards");
-      const views = cards.map(cardView);
+      const views = cards.map((c) => cardView(c, x.origin));
       const text = views.length
         ? `${views.length} card${views.length === 1 ? "" : "s"} wait${views.length === 1 ? "s" : ""} for the founder, oldest first. Decide one with decideCard only on the founder's word.\n\n${views.map((v, i) => cardText(v, i + 1)).join("\n\n")}`
         : "Nothing waits for the founder.";
@@ -519,14 +522,14 @@ async function decide(x: AppToolContext, company: McpAppCompany, a: Record<strin
   if (decision === "approve" && LINK_ONLY_ACTIONS.includes(action)) {
     const link = await makeApprovalLink(x.env.DB, { grantId: x.grantId, userId: x.userId, origin: x.origin, companyId: company.id, cardId: id });
     if ("error" in link) return fail(link.error);
-    const view = cardView(card);
+    const view = cardView(card, x.origin);
     const what =
       action === STRIPE_APP_RULE_ACTION
         ? "a rule that lets an app send a kind of live Stripe request is allowed only by the founder in their browser"
         : "a live Stripe request runs only after the founder confirms it in their browser";
     const after = action === STRIPE_APP_RULE_ACTION ? "read what it permits and click Allow" : "check what is sent and click Confirm; then it runs once";
     return answer(
-      `Not approved here: ${what}. Give the founder this link (one use, ${link.expiresInMinutes} minutes): ${link.url}\nThey open it signed in to OpenPolsia, ${after}. The card still waits: ${view.title} (id ${id}).`,
+      `Not approved here: ${what}. Give the founder this link (one use, ${link.expiresInMinutes} minutes): ${link.url}\nThey open it signed in to ${linkSite(link.url).brand.name}, ${after}. The card still waits: ${view.title} (id ${id}).`,
       { card: view, approvalUrl: link.url, expiresInMinutes: link.expiresInMinutes, waiting: true }
     );
   }
@@ -546,7 +549,7 @@ async function decide(x: AppToolContext, company: McpAppCompany, a: Record<strin
   if (out.status !== 200 || !out.body.card) {
     return fail(String(out.body.error || "That didn't work. Try again in a minute."));
   }
-  const view = cardView(out.body.card);
+  const view = cardView(out.body.card, x.origin);
   const verb = decision === "edit" ? "edited" : decision === "reject" ? "rejected" : card.kind === "post" ? "marked as posted" : "approved";
   x.waitUntil(x.stub.mcpAccountNote(`${verb} the card ${noteValue(card.origin === "customer_email" ? "a reply drafted from a customer email" : card.title)}`).catch(() => {}));
   const { card: _c, error: _e, followUp, ...extra } = out.body as typeof out.body & { followUp?: FounderFollowUp };
@@ -589,7 +592,7 @@ async function stripeRule(x: AppToolContext, company: McpAppCompany, a: Record<s
     if ("error" in link) return fail(link.error);
     x.waitUntil(x.stub.mcpAccountNote(`asked you to allow a kind of live Stripe request for ${noteValue(rule.app)}: ${noteValue(rule.allows, 80)} (a card and a confirm link)`).catch(() => {}));
     return answer(
-      `Not allowed yet: letting ${rule.app} ${rule.allows} in live mode needs the founder's click. Give the founder this link (one use, ${link.expiresInMinutes} minutes): ${link.url}\nThey open it signed in to OpenPolsia, read what it permits and click Allow. The card waits in pendingApprovals (id ${card.cardId}).`,
+      `Not allowed yet: letting ${rule.app} ${rule.allows} in live mode needs the founder's click. Give the founder this link (one use, ${link.expiresInMinutes} minutes): ${link.url}\nThey open it signed in to ${linkSite(link.url).brand.name}, read what it permits and click Allow. The card waits in pendingApprovals (id ${card.cardId}).`,
       { kind: id, action: act, app: rule.app, allows: rule.allows, cardId: card.cardId, approvalUrl: link.url, expiresInMinutes: link.expiresInMinutes, waiting: true }
     );
   }

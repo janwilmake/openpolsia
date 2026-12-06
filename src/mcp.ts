@@ -209,7 +209,8 @@ export function mcpPageWanted(request: Request): boolean {
 /** /mcp on the platform host. */
 export async function handleMcp(request: Request, env: Env, ctx: Pick<ExecutionContext, "waitUntil">, url: URL): Promise<Response> {
   if (request.method === "OPTIONS") return new Response(null, { status: 204, headers: CORS });
-  if (mcpPageWanted(request)) return new Response(mcpPageHTML, { headers: { "Content-Type": "text/html;charset=utf-8", Vary: "Accept" } });
+  // The page in the host's brand (brand.ts): a static page, no request data
+  if (mcpPageWanted(request)) return new Response(brandText(mcpPageHTML, brandOfHost(url.hostname)), { headers: { "Content-Type": "text/html;charset=utf-8", Vary: "Accept" } });
   if (request.method !== "POST") return reply({ error: "Use POST: this server answers with JSON only (no SSE stream)" }, 405, { Allow: "POST, OPTIONS" });
   if (!originAllowed(request.headers.get("origin"))) return reply({ error: "Origin not allowed" }, 403);
   const issuer = issuerOf(env, url);
@@ -339,7 +340,8 @@ export async function handleMcp(request: Request, env: Env, ctx: Pick<ExecutionC
     // The MCP apps' views (ui://, mcp-apps.ts) and the skills' files
     // (skill://): static, the same for everyone
     case "resources/list":
-      return skillsAnswer(skillResources(brand).then((resources) => ({ result: { resources: [...appResources(), ...resources], ...PRIVATE_CACHE } })));    case "resources/templates/list":
+      return skillsAnswer(skillResources(brand).then((resources) => ({ result: { resources: [...appResources(), ...resources], ...PRIVATE_CACHE } })));
+    case "resources/templates/list":
       return done({ resourceTemplates: [] });
     case "resources/read": {
       const uri = msg.params?.uri;
