@@ -295,6 +295,9 @@ export async function handleMcp(request: Request, env: Env, ctx: Pick<ExecutionC
     // A new session, on the founder's latest paid and active company
     if (!(await startAllowed())) return startLimited();
     const asked = msg.params?.protocolVersion;
+    // One line per new session: which client, protocol and extensions (no
+    // user data), to see what hosts support (MCP Apps, skills)
+    console.log(JSON.stringify({ mcp: "initialize", client: msg.params?.clientInfo?.name ?? null, version: asked ?? null, extensions: Object.keys(msg.params?.capabilities?.extensions ?? {}) }));
     const started = await startSession(env.DB, grant);
     touch();
     const next = started.company ? await stageOf(started.company.id, stubOf(started.company.id), callerOf(!!started.id)) : null;
@@ -328,6 +331,7 @@ export async function handleMcp(request: Request, env: Env, ctx: Pick<ExecutionC
       // By scheme: skill:// is a skill's file, the rest an app's view
       if (uri.startsWith("skill://")) return skillsAnswer(readSkillResource(uri));
       const view = readAppResource(uri);
+      console.log(JSON.stringify({ mcp: "resources/read", uri: uri.slice(0, 80), found: !!view }));
       return view ? done(view) : reply(rpcError(id, -32002, "Resource not found"));
     }
   }
