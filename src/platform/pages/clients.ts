@@ -22,6 +22,7 @@ export const USES = {
   domain: { cap: "domain", title: "Use your own domain", does: "Checks the domain, connects it with Cloudflare or a few DNS records, free SSL (Company plan).", tools: ["checkDomain", "setupDomain", "assignDomain"] },
   mail: { cap: "mail", title: "Email on your domain", does: "hello@yourdomain.com for sending and receiving, set up and verified for you (Company plan).", tools: ["setupMailDomain", "mailDomainStatus", "sendMail"] },
   inbox: { cap: "mail", title: "Answer customer email", does: "Reads what's waiting, drafts each reply in your voice. A draft goes out when you approve it.", tools: ["listMail", "readMail", "draftReply"] },
+  newsletter: { cap: "send", title: "Send a newsletter", does: "To people who signed up and confirmed by email. A test goes to you; it goes out when you approve, 10% first.", tools: ["draftNewsletter", "sendToList", "listSubscribers"] },
   social: { cap: "social", title: "Post to LinkedIn, X and more", does: "Drafts the post as a card. It goes out from your own account only when you approve it.", tools: ["connectSocial", "proposeCard", "pendingApprovals"] },
   booking: { cap: "calendar", title: "Book and pay for calls", does: "A booking page from your weekly hours: invites, a cancel link, paid bookings through Stripe.", tools: ["deployApp", "testAppWrite", "promoteApp"] },
   analytics: { cap: "chart", title: "See what brings visitors", does: "Cookie-free visitor stats, sign-ups and revenue, and share links tagged per channel.", tools: ["getAnalytics", "shareLinks", "overview"] },
@@ -377,6 +378,7 @@ export const CLIENTS: ClientGuide[] = [
       { id: "landing", prompt: "Start a company for my idea: a bike repair map. Put a landing page live." },
       { id: "analytics", prompt: "Which channel brought the most visitors this week?" },
       { id: "social", prompt: "Draft a Bluesky and Mastodon post about the new map; I'll approve it." },
+      { id: "newsletter", prompt: "Tell the subscribers which shops joined the map this month." },
       { id: "signup", prompt: "Add a form where shops can sign up to be on the map." }
     ],
     usesSub: "The extension's skills walk Gemini through starting, launching and growing; or just ask.",
@@ -473,7 +475,8 @@ export const CLIENTS: ClientGuide[] = [
       { id: "inbox", prompt: "Go through the inbox and draft replies to every customer waiting." },
       { id: "social", prompt: "Draft this week's posts for LinkedIn and Instagram from our new menu." },
       { id: "analytics", prompt: "Compare this week's visitors and sales with last week." },
-      { id: "download", prompt: "Take the price list in my files and sell it as a PDF for €5." }
+      { id: "download", prompt: "Take the price list in my files and sell it as a PDF for €5." },
+      { id: "newsletter", prompt: "Write the monthly newsletter about the new menu and send me a test." }
     ],
     usesSub: "Cowork takes longer tasks; hand it a week's worth of company work and approve what it drafts.",
     faq: [
@@ -807,7 +810,8 @@ export const CLIENTS: ClientGuide[] = [
       { id: "inbox", prompt: "What's waiting for me today? Answer the customer emails." },
       { id: "analytics", prompt: "Visitors and sales today, in one line." },
       { id: "social", prompt: "Draft a post about today's update for LinkedIn and X." },
-      { id: "checkout", prompt: "Make a €49 payment link for the workshop." }
+      { id: "checkout", prompt: "Make a €49 payment link for the workshop." },
+      { id: "newsletter", prompt: "Draft a newsletter announcing the workshop date." }
     ],
     usesSub: "Raycast is one keystroke away: quick checks and small jobs on your company, all day.",
     faq: [
@@ -950,7 +954,8 @@ export const CLIENTS: ClientGuide[] = [
       { id: "landing", prompt: "Start a company for my idea: French lessons over video. Put a landing page live." },
       { id: "booking", prompt: "Let students book and pay for a 45-minute lesson." },
       { id: "mail", prompt: "Set up bonjour@parlons.fr." },
-      { id: "social", prompt: "Draft a Threads and LinkedIn post in French and English for me to approve." }
+      { id: "social", prompt: "Draft a Threads and LinkedIn post in French and English for me to approve." },
+      { id: "newsletter", prompt: "Send students a newsletter with this week's free lesson." }
     ],
     usesSub: "Mistral's assistant in French, English or any language; your company follows along.",
     faq: [

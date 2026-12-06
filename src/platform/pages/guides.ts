@@ -62,12 +62,10 @@ const addCta = (c: ClientGuide, cls = "btn btn-w") =>
  *  the networks posts go to */
 function capStrip(): string {
   const caps = CAPABILITIES.map((c) => `<a class="cap" href="${c.path}"><span class="cap-ic">${icon(c.ic)}</span><span><b>${c.name}</b><small>${c.short}</small></span></a>`).join("");
-  const more =
-    `<a class="cap" href="/docs"><span class="cap-ic">${icon("files")}</span><span><b>Files</b><small>Uploads, downloads, products</small></span></a>` +
-    `<a class="cap" href="/docs"><span class="cap-ic">${icon("chart")}</span><span><b>Analytics</b><small>Cookie-free, per channel</small></span></a>`;
-  const nets = NETWORK_STATUS.map((n) => `<span class="tile${n.status === "planned" ? " soon" : ""}" title="${NETWORK_LOGOS[n.id].name}">${logo(NETWORK_LOGOS[n.id].logo, NETWORK_LOGOS[n.id].name)}</span>`).join("");
+  const more = `<a class="cap" href="/docs"><span class="cap-ic">${icon("chart")}</span><span><b>Analytics</b><small>Cookie-free, per channel</small></span></a>`;
+  const nets = NETWORK_STATUS.map((n) => `<span class="tile${n.status === "live" ? "" : " soon"}" title="${NETWORK_LOGOS[n.id].name}">${logo(NETWORK_LOGOS[n.id].logo, NETWORK_LOGOS[n.id].name)}</span>`).join("");
   return `<div class="caps">${caps}${more}</div>
-    <div class="netrow">${nets}<small>Posts to LinkedIn, X, Bluesky, Threads and Mastodon today. <a href="/social">All networks</a></small></div>`;
+    <div class="netrow">${nets}<small>Posts to LinkedIn, X, Bluesky, Threads, Mastodon, Telegram and Discord today. <a href="/social">All networks</a></small></div>`;
 }
 
 const HOW_IT_WORKS = `<div class="grid g3 hiw">
@@ -177,11 +175,11 @@ function capabilityPage(k: Capability): string {
     k.path === "/social"
       ? section({
           h2: "The networks",
-          sub: "Live today, waiting for the network's review, or planned.",
+          sub: "Live today, or built and waiting for the network's approval.",
           body: `<div class="clients">${NETWORK_STATUS.map(
             (n) =>
-              `<div class="cl">${tile(NETWORK_LOGOS[n.id].logo, NETWORK_LOGOS[n.id].name, n.status === "planned" ? "soon" : "")}<span><b>${NETWORK_LOGOS[n.id].name} ${
-                n.status === "live" ? '<span class="tag">Live</span>' : n.status === "review" ? '<span class="tag dim">In review</span>' : '<span class="tag dim">Planned</span>'
+              `<div class="cl">${tile(NETWORK_LOGOS[n.id].logo, NETWORK_LOGOS[n.id].name)}<span><b>${NETWORK_LOGOS[n.id].name} ${
+                n.status === "live" ? '<span class="tag">Live</span>' : '<span class="tag dim">Pending</span>'
               }</b><small>${n.note}</small></span></div>`
           ).join("")}</div>`
         })
@@ -199,7 +197,7 @@ ${hero({
 })}
 ${section({
   h2: "What your AI can do",
-  body: `<div class="grid g3">${k.can.map(([t, p, tools]) => `<div class="card use"><h3>${t}</h3><p>${p}</p><p class="tools">${tools.map((x) => `<code>${x}</code>`).join("")}</p></div>`).join("")}</div>`
+  body: `<div class="grid ${k.can.length % 3 ? "g2" : "g3"}">${k.can.map(([t, p, tools]) => `<div class="card use"><h3>${t}</h3><p>${p}</p><p class="tools">${tools.map((x) => `<code>${x}</code>`).join("")}</p></div>`).join("")}</div>`
 })}
 ${networks}
 ${section({ h2: "Ask for it", sub: "In plain words, in any client.", body: useCards(k.asks) })}

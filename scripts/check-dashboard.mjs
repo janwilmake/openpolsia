@@ -295,7 +295,7 @@ check("domain page without a preview: no preview section", !m.domainPageHTML({ c
     [
       "/claude", "/claude-code", "/chatgpt", "/cursor", "/codex", "/gemini", "/vscode",
       "/claude-cowork", "/copilot", "/windsurf", "/cline", "/zed", "/goose", "/lm-studio", "/raycast", "/perplexity", "/grok", "/le-chat", "/kimi",
-      "/website", "/email", "/domains", "/payments", "/social", "/booking",
+      "/website", "/email", "/newsletter", "/domains", "/payments", "/social", "/booking",
       "/agents", "/vs/polsia", "/vs/diy"
     ].every((p) => paths.includes(p)),
     paths.join(", ")
@@ -394,8 +394,14 @@ check("domain page without a preview: no preview section", !m.domainPageHTML({ c
 
   // Capability pages
   const social = m.GUIDE_PAGES["/social"];
-  check("/social: every network with its status (live, in review, planned)", ["LinkedIn", "X", "Bluesky", "Threads", "Mastodon", "TikTok", "Instagram", "Facebook", "YouTube", "Reddit", "Pinterest", "Telegram", "Discord"].every((n) => social.includes(`<b>${n} <span class="tag`)) && social.includes(">Live<") && social.includes(">In review<") && social.includes(">Planned<"));
-  check("/email: says a newsletter isn't there yet", m.GUIDE_PAGES["/email"].includes("Can it send a newsletter?") && m.GUIDE_PAGES["/email"].includes("Not yet"));
+  check(
+    "/social: every network with its status (live or pending); Reddit isn't offered",
+    ["LinkedIn", "X", "Bluesky", "Threads", "Mastodon", "Telegram", "Discord"].every((n) => social.includes(`<b>${n} <span class="tag">Live<`)) &&
+      ["TikTok", "YouTube", "Pinterest", "Instagram", "Facebook"].every((n) => social.includes(`<b>${n} <span class="tag dim">Pending<`)) &&
+      !social.includes("Reddit")
+  );
+  check("/email: the newsletter is there, linked", m.GUIDE_PAGES["/email"].includes("Can it send a newsletter?") && m.GUIDE_PAGES["/email"].includes('href="/newsletter"'));
+  check("/newsletter: double opt-in, no imported lists, approval, 10% first, 500 on a first send, one-click unsubscribe", ["confirmed by email", "no imported lists", "when you approve", "10% first", "At most 500", "one-click unsubscribe"].every((t) => m.GUIDE_PAGES["/newsletter"].includes(t)));
   for (const p of capPaths) check(`${p}: links every client page`, clientPaths.every((c) => m.GUIDE_PAGES[p].includes(`href="${c}"`)));
 
   // /agents

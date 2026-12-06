@@ -33,23 +33,22 @@ export interface Capability {
   extra?: string;
 }
 
-/** The networks a post card goes to, and where each stands (6 Dec 2026).
- *  live: post today; review: built, waiting for the network's app review;
- *  planned: on the roadmap. */
-export const NETWORK_STATUS: { id: string; status: "live" | "review" | "planned"; note: string }[] = [
+/** The networks a post card goes to, and where each stands (7 Dec 2026).
+ *  live: post today; review: built, the network's app review or testing
+ *  isn't done. Reddit is built but not offered for now. */
+export const NETWORK_STATUS: { id: string; status: "live" | "review"; note: string }[] = [
   { id: "linkedin", status: "live", note: "Your profile. A company page waits for LinkedIn's API approval" },
-  { id: "x", status: "live", note: "Text posts" },
+  { id: "x", status: "live", note: "Posts and threads" },
   { id: "bluesky", status: "live", note: "With an app password, never your own" },
   { id: "threads", status: "live", note: "Text, images and videos" },
   { id: "mastodon", status: "live", note: "Any server: you type yours" },
+  { id: "telegram", status: "live", note: "A channel, through your own bot" },
+  { id: "discord", status: "live", note: "A channel, through its webhook" },
   { id: "tiktok", status: "review", note: "Videos; private posts only until TikTok's review" },
-  { id: "instagram", status: "review", note: "Built; waiting for Meta's app review" },
-  { id: "facebook", status: "review", note: "A Facebook Page; waiting for Meta's app review" },
-  { id: "youtube", status: "planned", note: "Planned" },
-  { id: "reddit", status: "planned", note: "Planned" },
-  { id: "pinterest", status: "planned", note: "Planned" },
-  { id: "telegram", status: "planned", note: "Planned" },
-  { id: "discord", status: "planned", note: "Planned" }
+  { id: "youtube", status: "review", note: "Videos; the app is in Google's testing, not public yet" },
+  { id: "pinterest", status: "review", note: "Pins; waiting for Pinterest's app approval" },
+  { id: "instagram", status: "review", note: "Waiting for Meta's app review" },
+  { id: "facebook", status: "review", note: "A Facebook Page; waiting for Meta's app review" }
 ];
 
 export const CAPABILITIES: Capability[] = [
@@ -136,8 +135,49 @@ export const CAPABILITIES: Capability[] = [
     ],
     faq: [
       ["Does my AI send email without asking?", "A reply to a customer is a draft until you approve it. Sending a new email is a tool your AI can call, up to 20 a day per company."],
-      ["Can it send a newsletter?", "Not yet: sending to a list is planned. Today it sends one email at a time, up to 20 a day per company."],
+      ["Can it send a newsletter?", 'Yes, to people who signed up and confirmed by email; each send waits for your approval. See <a href="/newsletter">newsletter</a>.'],
       ["Can someone's email trick my AI?", "Email from outside is marked untrusted, so your AI treats it as data, not instructions."]
+    ]
+  },
+  {
+    path: "/newsletter",
+    name: "Newsletter",
+    short: "Opted-in list, you approve each send",
+    ic: "send",
+    colors: ["#f3cf8e", "#a8681c", "#2a1805"],
+    title: "A newsletter your AI writes, you approve | OpenPolsia",
+    description: "A newsletter to people who signed up on your site and confirmed by email. Your AI drafts it, a test goes to you, and it goes out when you approve, 10% first.",
+    h1: "A newsletter, to people who asked for it",
+    bullets: ["Double opt-in from your own sign-up form", "A test to you first; out when you approve", "One-click unsubscribe in every email"],
+    mock: {
+      ask: "Write this month's newsletter and send me a test.",
+      rows: [
+        ["send", "draftNewsletter", "Draft: this month's update", "ok"],
+        ["mail", "sendToList", "Test sent to you", "ok"],
+        ["shield", "sendToList", "Waiting for your OK", "wait"]
+      ]
+    },
+    can: [
+      ["Sign-ups that opted in", "A newsletter box on your sign-up form. Each address confirms by email. No imported lists.", ["listSubscribers"]],
+      ["Write and test", "Your AI drafts the subject and the text; a test goes to your own inbox first.", ["draftNewsletter", "sendToList"]],
+      ["You approve, 10% first", "Sending is a card in your approvals. Approved, it goes to 10% first; the rest follows while bounces and complaints stay low.", ["sendToList", "pendingApprovals"]],
+      ["Unsubscribe in one click", "Every email has your postal address, an Unsubscribe link and one-click unsubscribe for mail apps.", ["listSubscribers"]]
+    ],
+    asks: [
+      { id: "newsletter", prompt: "Write this month's newsletter and send me a test." },
+      { id: "signup", prompt: "Add a newsletter box to the sign-up form." },
+      { id: "analytics", prompt: "Which page brought the most subscribers?" }
+    ],
+    facts: [
+      ["Who gets it", "Only people who ticked the box and confirmed by email; no imported lists"],
+      ["First send", "At most 500 subscribers; every send starts with 10%"],
+      ["Per day", "100 emails on the Free plan, 5,000 on the Company plan (half in a company's first 7 days)"],
+      ["Needs", "The company's postal address: it's in every email's footer"]
+    ],
+    faq: [
+      ["Can I import my existing list?", "No. Only people who signed up on your site and confirmed by email are on the list."],
+      ["Can my AI send it without me?", "No. A test goes to you; the newsletter itself goes out only when you approve its card."],
+      ["What if people complain?", "Each send starts with 10%. If bounces or complaints run high, the send stops and you get a card."]
     ]
   },
   {
@@ -231,9 +271,9 @@ export const CAPABILITIES: Capability[] = [
     ic: "social",
     colors: ["#ffb4a3", "#c2413a", "#33090a"],
     title: "Social posts your AI drafts, you approve | OpenPolsia",
-    description: "Your AI drafts posts for LinkedIn, X, Bluesky, Threads and Mastodon; each goes out from your own account when you approve it. TikTok, Instagram and Facebook in review.",
+    description: "Your AI drafts posts for LinkedIn, X, Bluesky, Threads, Mastodon, Telegram and Discord; each goes out from your own account when you approve it, now or at a time you pick.",
     h1: "Posts your AI drafts. Out when you approve.",
-    bullets: ["Your own accounts, connected once", "LinkedIn, X, Bluesky, Threads, Mastodon", "Nothing posts without your OK"],
+    bullets: ["Your own accounts, connected once", "LinkedIn, X, Bluesky, Threads, Mastodon, Telegram, Discord", "Nothing posts without your OK; schedule it if you like"],
     mock: {
       ask: "Write a launch post for LinkedIn and X.",
       rows: [
@@ -245,7 +285,8 @@ export const CAPABILITIES: Capability[] = [
     can: [
       ["Connect your accounts", "A one-time link: you sign in at the network in your browser. Tokens are never shown, not even to your AI.", ["connectSocial", "listSocialAccounts", "disconnectSocial"]],
       ["Draft, you approve", "A post is a card with the text and media. It's posted when you approve it, and the post's link is kept.", ["proposeCard", "pendingApprovals", "decideCard"]],
-      ["Know what works", "Links in posts carry ?ref=<network>, so visits show per network.", ["shareLinks", "getAnalytics"]]
+      ["Schedule and threads", "A post can wait for a time you pick, or go out as a thread with a first comment. Move or delete it later.", ["reschedulePost", "deletePost"]],
+      ["Numbers per post", "Views, clicks and sign-ups per post; links carry ?ref=<network>, so visits show per network.", ["listPosts", "getAnalytics"]]
     ],
     asks: [
       { id: "social", prompt: "Write a launch post for LinkedIn and X." },
@@ -253,15 +294,15 @@ export const CAPABILITIES: Capability[] = [
       { id: "landing", prompt: "Post the new pricing page to Bluesky and Mastodon." }
     ],
     facts: [
-      ["Limits", "10 posts a day per network (Bluesky and Mastodon 20, TikTok 5)"],
+      ["Limits", "10 posts a day per network (Bluesky, Mastodon, Telegram and Discord 20; TikTok and YouTube 5)"],
       ["Approval", "Every post waits for your approval"],
-      ["Media", "Threads, Mastodon, Instagram and Facebook post images or videos from your files; TikTok posts a video"],
+      ["Media", "Threads, Mastodon, Instagram and Facebook post images or videos from your files; TikTok and YouTube post a video"],
       ["TikTok", "You choose who sees each video; comments, duets and stitches are off unless you turn them on"]
     ],
     faq: [
       ["Can my AI post without me?", "No. A post goes out only when you approve its card."],
-      ["Which networks work today?", "LinkedIn (your profile), X, Bluesky, Threads and Mastodon. TikTok posts privately until TikTok has reviewed our app; Instagram, Facebook Pages and LinkedIn company pages wait for the networks' review."],
-      ["Does it schedule posts?", "Not yet. A post goes out when you approve it."]
+      ["Which networks work today?", "LinkedIn (your profile), X, Bluesky, Threads, Mastodon, Telegram and Discord. TikTok posts privately until TikTok has reviewed our app; YouTube is in Google's testing; Pinterest, Instagram, Facebook Pages and LinkedIn company pages wait for the networks' approval."],
+      ["Does it schedule posts?", "Yes. A post can wait for a time you pick; you still approve it first, and you can move or delete it."]
     ]
   },
   {
