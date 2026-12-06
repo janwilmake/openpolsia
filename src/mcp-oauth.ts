@@ -18,7 +18,10 @@
 //   /oauth/consent (same-origin only: isCrossSiteWrite in worker.ts) makes
 //   a one-time code. The founder picks no company there: a grant is the
 //   user's, and each MCP session works on one of their companies (mcp.ts,
-//   mcp-account.ts: the latest paid and active one, switchCompany).
+//   mcp-account.ts: the latest paid and active one, switchCompany). A user
+//   with no company yet also says what their first company is in the same
+//   form (optional, stored on Allow only: onboarding.ts); the signature
+//   and the PKCE flow are the same for everyone.
 //
 // The rules: PKCE with S256 only; tokens only for this server's /mcp (the
 // `resource` parameter, RFC 8707: any other value is refused; /mcp?ref=<store>
@@ -54,6 +57,7 @@ import { escapeHtml } from "./types";
 import { consentPageHTML, oauthErrorPageHTML, CONSENT_HEADERS } from "./pages/mcp-consent";
 import type { Env } from "./types";
 import { withOAuthTouch } from "./signup-source";
+import { clearOnboarding, hasNoCompany, onboardingFromForm, pendingOnboarding, saveOnboarding, type OnboardingInput } from "./onboarding";
 
 export const MCP_PATH = "/mcp";
 export const ACCESS_TTL_MS = 3600_000;
@@ -785,8 +789,16 @@ const errorPage = (message: string, status = 400) => new Response(oauthErrorPage
 const consentSig = (env: Env, userId: string, ts: string, r: AuthRequest) =>
   hmac(env.BETTER_AUTH_SECRET, ["mcp-consent-full", userId, ts, r.client.client_id, r.redirect_uri, r.code_challenge, r.state, r.resource, ...(r.ref ? [r.ref] : [])].join("\n"));
 
-async function consentPage(env: Env, userId: string, r: AuthRequest, error?: string, status = 200): Promise<Response> {
+/** The consent page. A user with no company yet also gets "Your first
+ *  company" (onboarding.ts) in the same form: what they typed (after an
+ *  error), else their stored choice. */
+async function consentPage(env: Env, userId: string, r: AuthRequest, error?: string, status = 200, typed?: OnboardingInput): Promise<Response> {
   const ts = String(Date.now());
+  let onboarding: OnboardingInput | null | undefined;
+  if (await hasNoCompany(env.DB, userId)) {
+    const stored = typed ? null : await pendingOnboarding(env.DB, userId);
+    onboarding = typed ?? (stored ? { method: stored.method, text: stored.text ?? stored.link ?? "" } : null);
+  }
   const back = new URL(r.redirect_uri);
   const web = back.protocol === "https:" && !isLoopback(back.hostname);
   const html = consentPageHTML({
@@ -807,7 +819,8 @@ async function consentPage(env: Env, userId: string, r: AuthRequest, error?: str
       ts,
       sig: await consentSig(env, userId, ts, r)
     },
-    error
+    error,
+    onboarding
     // The page's own text in the brand of the issuer the request is for
     // (r.resource is <issuer>/mcp, checked); the request itself as it is
   }, brandOfHost(new URL(r.resource).hostname));
@@ -831,8 +844,19 @@ async function consent(request: Request, env: Env, auth: Auth, issuer: string): 
   if (p.get("decision") !== "allow") return redirectWith(r.redirect_uri, { error: "access_denied", error_description: "The founder said no", state: r.state, iss: issuer });
   // No company is picked here: the grant is the user's (a company_id the
   // form may still send is ignored)
+  // A user with no company yet: their first company, from the same signed
+  // form (onboarding.ts); a line that can't be taken shows the page again
+  const fresh = await hasNoCompany(env.DB, session.user.id);
+  const first = fresh ? onboardingFromForm(p) : null;
+  if (first && "error" in first) return consentPage(env, session.user.id, r, first.error, 400, first.input);
   if ((await activeGrantCount(env.DB, session.user.id)) >= MAX_GRANTS_PER_USER) {
-    return consentPage(env, session.user.id, r, `You have ${MAX_GRANTS_PER_USER} connected agents. Revoke one under "Connected agents" on the dashboard first.`, 400);
+    return consentPage(env, session.user.id, r, `You have ${MAX_GRANTS_PER_USER} connected agents. Revoke one under "Connected agents" on the dashboard first.`, 400, first?.input);
+  }
+  // Never in the way of the connection: a choice that can't be stored is
+  // lost. Emptied (the page showed a stored one): nothing waits any more
+  if (first) {
+    const store = first.onboarding ? saveOnboarding(env.DB, session.user.id, first.onboarding) : p.has("onboarding_text") ? clearOnboarding(env.DB, session.user.id) : null;
+    await store?.catch((e) => console.error("onboarding not stored", String(e).slice(0, 120)));
   }
   if (r.client.kind === "cimd") await storeCimd(env.DB, r.client);
   const code = randomToken("opac_");

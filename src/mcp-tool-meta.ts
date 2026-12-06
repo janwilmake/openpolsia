@@ -104,6 +104,8 @@ export const TOOL_META: Record<string, ToolMeta> = {
   mailDomainStatus: read("Email Domain Status", true),
   removeMailDomain: destructive("Remove Email Domain", true, true),
   getAnalytics: read("Website Analytics"),
+  // Only builds links: the founder posts
+  shareLinks: read("Share Links"),
   // A new slug changes the website and email addresses; the old ones stop
   updateCompany: destructive("Update Company", true, true),
 

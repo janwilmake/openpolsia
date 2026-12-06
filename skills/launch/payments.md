@@ -37,7 +37,7 @@ Test: `testApp` on the buy path (`testAppWrite` when the buy button is a POST fo
 - Live refunds: at most 3 a day per company and about €500 a day per currency. The founder can refund more in their Stripe dashboard. The founder gets an email for every live refund and dispute.
 - A live app's own key asks the founder's approval for refunds, cancelling, coupons, discounts, long trials and the like: the app gets a 403 "approval_required", and the founder approves that kind once for the app. You can't approve it yourself: `decideCard` approve and `stripeRule` allow only give a confirm link for the founder, who allows it in their browser. `stripeStatus` lists what is allowed and refused; `stripeRule` revoke takes a kind back at once.
 - OpenPolsia takes its platform fee from each payment by itself: never set an application fee. When a payment is refunded, the fee on the refunded part goes back by itself.
-- Not available: accounts, transfers, payouts, application fees, webhook endpoints (use openpolsia.json).
+- Not available: accounts, transfers, payouts, application fees, webhook endpoints (use openpolsia.json), quotes (invoices.md has the recipe).
 
 ## Did a payment come in?
 

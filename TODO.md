@@ -5,6 +5,10 @@ What waits on whom. Updated by Claude at the end of every work session; last upd
 ## Waiting for Jan
 
 - [ ] **Email from apps, phase 1** (PR "Email from apps"): review and merge; apply migration 0053_app_mail to the remote D1; in the Resend dashboard add `email.sent`, `email.delivered`, `email.bounced`, `email.complained`, `email.suppressed` and `email.failed` to the existing webhook (`https://openpolsia.com/webhooks/resend-inbound`, same signing secret). Thresholds: `research/email-from-apps.md` ("Built").
+- [ ] **Weekly review reminders** ([#166](https://github.com/janwilmake/openpolsia/pull/166)): OK the reminder email text (at most 4 per gap, 8 in total, stop link) before it goes live.
+- [ ] **Wave 1** ([#168](https://github.com/janwilmake/openpolsia/pull/168)): review and merge `shareLinks` and the launch, legal-page and invoice recipes; have someone read the legal templates (`skills/launch/legal.md`) before it is announced.
+- [ ] **Free plan**: allow a real sign-up form on free, so every new founder's first site has one?
+- [ ] **Social posting approvals** (take weeks, in your name): X developer app, LinkedIn Community Management API, Meta business verification + app review (Threads, Instagram), TikTok audit.
 - [ ] **Tool waves** (`research/tools-roi.md`): OK the order (1 launch kit + legal pages + invoices, 2 email from apps, 3 downloads, 4 AI in apps, 5 screenshots/PDFs, 6 social posting, 7 newsletter, 8 booking, …); start the slow approvals now (Meta app review, TikTok audit, X developer app, LinkedIn page API).
 - [ ] **Name**: Firmkit everywhere (README, roadmap) instead of "Open Polsia"?
 - [ ] **OpenAI ID check**: platform.openai.com → Organization settings → Verifications → Start (Individual, or Business for W). Needed to submit the ChatGPT app.
@@ -30,8 +34,8 @@ What waits on whom. Updated by Claude at the end of every work session; last upd
 
 ## In progress (Claude)
 
+- [ ] Email from apps, phase 1 (transactional): limits 50/500 a day, preview mail to the founder, per-company caps and auto-pause so no company can push the shared Resend account over its limits.
 Top 5, decided 6 Dec:
-- [ ] First 5 minutes: Polsia-style onboarding in the OAuth flow, then `start-my-business` to a live site with a sign-up form.
 - [ ] Weekly routine 100%: the routine mails the founder; nudge emails until it is set up (Jan OKs the email text before it goes out).
 
 - [ ] Pages per AI client (`/claude`, `/claude-code`, `/chatgpt`, `/cursor`, `/codex`, `/gemini`, `/vscode`) and `/vs/polsia`, `/vs/diy`; then deploy.

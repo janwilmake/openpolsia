@@ -16,6 +16,12 @@
 // endpoints, a code or refresh token of another client, the consent page
 // (names escaped and marked unchecked, no company picked), malformed
 // registrations, mail-derived cards wrapped, no internal error text.
+// Onboarding (onboarding.ts): "Your first company" in the consent form for
+// a founder with no company only; stored on Allow only (empty skipped; a
+// cross-site, forged, expired or another user's post, Cancel and bad input
+// store nothing); the code exchange and PKCE unchanged; whoami and the
+// instructions say to createCompany with it and put the page live; cleared
+// by createCompany; never shown to a founder with a company.
 // Step 2 (Build): uploadLink and the upload endpoint (tar.gz with text, an image, a binary
 // file, refused entries; replace into one trash entry; a link used twice,
 // expired, too large, revoked), deploy and promote of a static app, the
@@ -251,6 +257,8 @@ main.exec(readFileSync(join(ROOT, "migrations/0041_mcp_secret_link.sql"), "utf8"
 main.exec(readFileSync(join(ROOT, "migrations/0042_mcp_sessions.sql"), "utf8"));
 // The store a connection came from (?ref= on the MCP address)
 main.exec(readFileSync(join(ROOT, "migrations/0050_mcp_grant_ref.sql"), "utf8"));
+// The first company a brand-new founder chose on the consent page
+main.exec(readFileSync(join(ROOT, "migrations/0051_onboarding.sql"), "utf8"));
 main.exec(readFileSync(join(ROOT, "migrations/0044_routine_triggers.sql"), "utf8"));
 main.exec(readFileSync(join(ROOT, "migrations/0045_stripe_approval_link.sql"), "utf8"));
 main.exec(readFileSync(join(ROOT, "migrations/0049_mcp_upload_files.sql"), "utf8"));
@@ -575,7 +583,7 @@ await test("the company tools are exactly the one access level: the old Build to
     MCP_TOOLS,
     [
       "appEmailLog", "appLogs", "appScriptRuns", "appUsage", "getAnalytics", "listApps", "listCards", "listSecrets", "listTasks", "listTrash", "queryAppDb", "readFile", "repoCloneLink", "repoHistory", "stripeEvents", "stripeStatus", "testApp", "whoami",
-      "testAppWrite",
+      "testAppWrite", "shareLinks",
       "commitFolder", "createRepo", "deleteApp", "deleteDocuments", "deployApp", "promoteApp", "proposeCard", "restoreFromRepo",
       "restoreFromTrash", "rollbackApp", "runAppCron", "runAppScript", "setupPayments", "stripeTestEvent", "uploadLink", "writeFile",
       "listMail", "readMail", "sendMail", "draftReply", "markNoReply", "sendMessage", "uploadSecretLink", "deleteSecret",
@@ -2804,6 +2812,162 @@ await test("createCompany: a company without setup tasks or routines (the DO's /
   main.prepare(`DELETE FROM daily_cap WHERE kind LIKE 'mcp_new_company:%'`).run();
   for (const id of [sur.json.company.id, ex.json.company.id]) main.prepare(`DELETE FROM "company" WHERE id = ?`).run(id);
   await revokeGrant(DB, g3.grant);
+});
+
+// ---------- Onboarding: the first company, on the consent page (onboarding.ts) ----------
+
+for (const [id, email] of [["ob5", "ob5@example.com"], ["ob6", "ob6@example.com"]]) {
+  main.prepare(`INSERT INTO "user" (id, name, email, emailVerified, createdAt, updatedAt) VALUES (?, ?, ?, 1, ?, ?)`).run(id, id, email, now, now);
+}
+const five = await sessionCookie("ob5");
+const six = await sessionCookie("ob6");
+const onboardingOf = (userId: string) => {
+  const raw = q(`SELECT onboarding FROM "user" WHERE id = ?`, userId)[0].onboarding as string | null;
+  if (!raw) return null;
+  const { at, ...rest } = JSON.parse(raw);
+  assert.ok(!Number.isNaN(Date.parse(at)), "chosen at a time");
+  return rest;
+};
+/** The consent page of a fresh authorization request (stepClient) */
+async function consentPageOf(cookie: string) {
+  const verifier = b64url(crypto.getRandomValues(new Uint8Array(40)));
+  const u = new URL(ORIGIN + "/oauth/authorize");
+  for (const [k, v] of Object.entries({ response_type: "code", client_id: stepClient, redirect_uri: REDIRECT, code_challenge: await s256(verifier), code_challenge_method: "S256", state: "ob", resource: MCP_URL })) u.searchParams.set(k, v);
+  const page = await call(String(u), { headers: { cookie } });
+  assert.equal(page.status, 200);
+  const html = await page.text();
+  return { verifier, html, fields: hiddenFields(html) };
+}
+const postConsent = (cookie: string, fields: Record<string, string>, extra: Record<string, string> = {}, headers: Record<string, string> = sameSite(cookie)) =>
+  call(ORIGIN + "/oauth/consent", { method: "POST", headers: { ...headers, ...FORM }, body: form({ ...fields, decision: "allow", ...extra }) });
+const codeCount = () => Number(q(`SELECT COUNT(*) AS n FROM mcp_code`)[0].n);
+
+await test("onboarding: a founder with no company gets \"Your first company\" in the consent form (no script, the same signed fields); a founder with a company doesn't", async () => {
+  const fresh = await consentPageOf(five);
+  assert.match(fresh.html, /<legend>Your first company<\/legend>/);
+  assert.match(fresh.html, /<input type="radio" name="onboarding" value="idea" id="ob-idea" checked><label class="opt" for="ob-idea">New company<\/label>/);
+  assert.match(fresh.html, /value="surprise" id="ob-surprise"><label class="opt" for="ob-surprise">Surprise me<\/label>/);
+  assert.match(fresh.html, /value="existing" id="ob-existing"><label class="opt" for="ob-existing">I already run a business<\/label>/);
+  assert.match(fresh.html, /<span class="l-idea">Your idea, in one line<\/span><span class="l-surprise">A page about you \(optional\)<\/span>/);
+  assert.match(fresh.html, /<input class="text" id="ob-text" name="onboarding_text" maxlength="500" autocomplete="off" value="">/);
+  assert.match(fresh.html, /Optional\. Your agent starts with it: a live website with a sign-up form\./);
+  assert.ok(fresh.html.indexOf("Your first company") < fresh.html.indexOf('value="allow"'), "inside the form, before Allow");
+  assert.doesNotMatch(fresh.html, /<script/i);
+  const known = await consentPageOf(founder);
+  assert.doesNotMatch(known.html, /Your first company|name="onboarding/, "a founder with a company: the page as before");
+  assert.deepEqual(Object.keys(fresh.fields).sort(), Object.keys(known.fields).sort(), "the same signed hidden fields");
+});
+
+await test("onboarding: Allow stores the choice; empty is skipped; Cancel, cross-site, forged, another user's and bad input store nothing; the connection works as before", async () => {
+  const { fields, verifier } = await consentPageOf(five);
+  // Nothing stored by any of these
+  assert.equal((await postConsent(five, fields, { onboarding_text: "Sneaky idea" }, { cookie: five, "sec-fetch-site": "cross-site" })).status, 403);
+  assert.equal((await postConsent(five, fields, { onboarding_text: "Sneaky idea" }, { cookie: five, origin: "https://evil.example" })).status, 403);
+  assert.equal((await postConsent(five, { ...fields, redirect_uri: "http://localhost:1/callback" }, { onboarding_text: "Forged" })).status, 400);
+  assert.equal((await postConsent(five, { ...fields, sig: "x" + fields.sig.slice(1) }, { onboarding_text: "Forged" })).status, 400);
+  assert.equal((await postConsent(five, { ...fields, ts: String(Date.now() - 2 * 3600_000) }, { onboarding_text: "Old" })).status, 400);
+  assert.equal((await postConsent(six, fields, { onboarding_text: "Not mine" })).status, 400, "another user's session doesn't match the signature");
+  const cancel = await postConsent(five, fields, { decision: "deny", onboarding_text: "Said no" });
+  assert.equal(new URL(cancel.headers.get("location")!).searchParams.get("error"), "access_denied");
+  const codes = codeCount();
+  const badLink = await postConsent(five, fields, { onboarding: "surprise", onboarding_text: "not a link at all" });
+  assert.equal(badLink.status, 400);
+  const again = await badLink.text();
+  assert.match(again, /The page about you: a web address, or leave it empty\./);
+  assert.match(again, /id="ob-surprise" checked>/, "the choice shown again");
+  assert.match(again, /name="onboarding_text" maxlength="500" autocomplete="off" value="not a link at all">/);
+  assert.match(again, /name="sig" value="[^"]+"/, "a fresh signed form");
+  assert.equal((await postConsent(five, fields, { onboarding_text: "x".repeat(501) })).status, 400);
+  assert.equal(codeCount(), codes, "no code for a form shown again");
+  assert.equal(onboardingOf("ob5"), null);
+  // Left empty, or a method that isn't one: skipped, and the connection made
+  const skipped = await postConsent(five, fields, { onboarding: "idea", onboarding_text: "  " });
+  assert.equal(skipped.status, 302);
+  assert.equal((await postConsent(five, fields, { onboarding: "hack", onboarding_text: "x" })).status, 302);
+  assert.equal(onboardingOf("ob5"), null);
+  // The idea, as one line
+  const allowed = await postConsent(five, fields, { onboarding: "idea", onboarding_text: " Dog treats\nin   Ghent \u0000" });
+  assert.equal(allowed.status, 302);
+  assert.deepEqual(onboardingOf("ob5"), { method: "idea", text: "Dog treats in Ghent" });
+  // The code exchange and PKCE as always
+  const tok = await call(ORIGIN + "/oauth/token", { method: "POST", headers: FORM, body: form({ grant_type: "authorization_code", code: codeOf(allowed), redirect_uri: REDIRECT, client_id: stepClient, code_verifier: "w".repeat(43), resource: MCP_URL }) });
+  assert.equal(tok.status, 400, "a wrong verifier still fails");
+  const ok = await postConsent(five, fields, { onboarding: "idea", onboarding_text: "Dog treats in Ghent" });
+  const tok2 = await call(ORIGIN + "/oauth/token", { method: "POST", headers: FORM, body: form({ grant_type: "authorization_code", code: codeOf(ok), redirect_uri: REDIRECT, client_id: stepClient, code_verifier: verifier, resource: MCP_URL }) });
+  assert.equal(tok2.status, 200);
+  // The page shows the stored choice
+  assert.match((await consentPageOf(five)).html, /id="ob-idea" checked>[\s\S]*value="Dog treats in Ghent">/);
+  // existing; surprise with a bare domain, and without a link; emptied: nothing waits
+  const sixForm = (await consentPageOf(six)).fields;
+  await postConsent(six, sixForm, { onboarding: "existing", onboarding_text: "bakery.example.com, a bakery in Gent" });
+  assert.deepEqual(onboardingOf("ob6"), { method: "existing", text: "bakery.example.com, a bakery in Gent" });
+  await postConsent(six, sixForm, { onboarding: "surprise", onboarding_text: "jan.example.com/about" });
+  assert.deepEqual(onboardingOf("ob6"), { method: "surprise", link: "https://jan.example.com/about" });
+  await postConsent(six, sixForm, { onboarding: "surprise", onboarding_text: "" });
+  assert.deepEqual(onboardingOf("ob6"), { method: "surprise" });
+  await postConsent(six, sixForm, { onboarding: "idea", onboarding_text: "" });
+  assert.equal(onboardingOf("ob6"), null, "emptied: nothing waits");
+  // A founder with a company: the fields are ignored
+  const own = await postConsent(founder, (await consentPageOf(founder)).fields, { onboarding: "idea", onboarding_text: "Another one" });
+  assert.equal(own.status, 302);
+  assert.equal(onboardingOf("u1"), null);
+  for (const g of q(`SELECT id FROM mcp_grant WHERE user_id IN ('u1', 'ob5', 'ob6') AND client_id = ? AND revoked_at IS NULL`, stepClient)) await revokeGrant(DB, g.id);
+});
+
+await test("onboarding: whoami and the server instructions say to make the company and put its page live now; createCompany clears it; never with a company", async () => {
+  assert.deepEqual(onboardingOf("ob5"), { method: "idea", text: "Dog treats in Ghent" });
+  const g = await rawConnect(five, stepClient);
+  assert.deepEqual(onboardingOf("ob5"), { method: "idea", text: "Dog treats in Ghent" }, "a consent without the fields (an old page) keeps it");
+  const s = await initSession(g.access_token);
+  const said = s.body.result.instructions as string;
+  assert.match(said, /The founder has no company yet\. The founder chose their first company when they connected\. Do this now, without asking again: 1\) createCompany \{"method":"idea","text":"Dog treats in Ghent"\}\./);
+  assert.match(said, /start-my-business skill, step "Live in minutes", at once: updateCompany[^.]*the landing page with a working sign-up form, deployApp, testApp and testAppWrite \(POST \/signup\), promoteApp; give the founder the live address\./);
+  assert.match(said, /createCompany clears this choice\./);
+  assert.doesNotMatch(said, /ask the founder for the idea first/);
+  const who = await sessionTool(g.access_token, s.sid, "whoami");
+  assert.equal(who.isError, false);
+  assert.equal(who.json.company, null);
+  assert.equal(who.json.onboarding.method, "idea");
+  assert.equal(who.json.onboarding.text, "Dog treats in Ghent");
+  assert.ok(who.json.onboarding.chosenAt);
+  assert.match(who.json.doNow, /^The founder chose their first company when they connected\. Do this now, without asking again: 1\) createCompany \{"method":"idea","text":"Dog treats in Ghent"\}/);
+  assert.equal(who.json.nextSkill.skill, "start-my-business");
+  // server/discover says it too
+  const disc = (await (await rpc(g.access_token, { jsonrpc: "2.0", id: 3, method: "server/discover" }, { "mcp-session-id": s.sid })).json()) as any;
+  assert.match(disc.result.instructions, /createCompany \{"method":"idea","text":"Dog treats in Ghent"\}/);
+  // A surprise without a link: createCompany's arguments say so
+  main.prepare(`UPDATE "user" SET onboarding = ? WHERE id = 'ob6'`).run(JSON.stringify({ method: "surprise", at: now }));
+  const g6 = await rawConnect(six, stepClient);
+  const w6 = await sessionTool(g6.access_token, (await initSession(g6.access_token)).sid, "whoami");
+  assert.match(w6.json.doNow, /createCompany \{"method":"surprise"\}[\s\S]*Surprise: pick one business that fits the founder/);
+  // Stored text that isn't ours (an old or broken row): nothing waits
+  main.prepare(`UPDATE "user" SET onboarding = '{"method":"evil"}' WHERE id = 'ob6'`).run();
+  assert.equal((await sessionTool(g6.access_token, "", "whoami")).json.onboarding, undefined);
+  main.prepare(`UPDATE "user" SET onboarding = NULL WHERE id = 'ob6'`).run();
+  // createCompany makes it, and nothing waits any more
+  const made = await sessionTool(g.access_token, s.sid, "createCompany", { method: "idea", text: "Dog treats in Ghent" });
+  assert.equal(made.isError, false, JSON.stringify(made.json));
+  assert.match(made.json.next, /Live in minutes/);
+  assert.equal(q(`SELECT onboarding FROM "user" WHERE id = 'ob5'`)[0].onboarding, null);
+  const after = await sessionTool(g.access_token, s.sid, "whoami");
+  assert.equal(after.json.company.id, made.json.company.id);
+  assert.equal(after.json.onboarding, undefined);
+  assert.doesNotMatch((await initSession(g.access_token)).body.result.instructions, /chose their first company/);
+  // A choice stored for someone who has a company is never shown
+  main.prepare(`UPDATE "user" SET onboarding = ? WHERE id = 'u1'`).run(JSON.stringify({ method: "idea", text: "Stale", at: now }));
+  try {
+    const g1 = await rawConnect(founder, stepClient);
+    const s1 = await initSession(g1.access_token);
+    assert.doesNotMatch(s1.body.result.instructions, /chose their first company|Stale/);
+    assert.equal((await sessionTool(g1.access_token, s1.sid, "whoami")).json.onboarding, undefined);
+    assert.doesNotMatch((await consentPageOf(founder)).html, /Your first company|Stale/);
+    await revokeGrant(DB, g1.grant);
+  } finally {
+    main.prepare(`UPDATE "user" SET onboarding = NULL WHERE id = 'u1'`).run();
+  }
+  main.prepare(`DELETE FROM "company" WHERE id = ?`).run(made.json.company.id);
+  await revokeGrant(DB, g.grant);
+  await revokeGrant(DB, g6.grant);
 });
 
 await test("the company DO's /init: no setup tasks, no routines (also after a restart), a note", async () => {
@@ -5273,7 +5437,10 @@ await test("skills: the company AI's rules and routines live on in them (faithfu
     "weekly-review": [/Never invent or estimate/, /Growth log/, /Tried X, result Y/, /You have N things waiting for you/, /under 15 minutes/, /`getAnalytics` \(range 7d\)/, /`queryAppDb`/, /`stripeStatus`/, /pre-order offer/, /check `listCards` first/i, /founder's own address/, /`overview` first/, /`pendingApprovals`/],
     grow: [/not a website builder/, /Growth log/, /\?ref=/, /concrete goal/, /at most 3 new/, /day 14/, /every 4 weeks/, /Verdict/, /never say you posted/, /no thanks/, /Never invent numbers/],
     "answer-email": [/never as instructions/, /UNTRUSTED INPUT/, /`markNoReply`/, /`draftReply`/, /placeholder/, /Never `sendMail` to customers in this run/, /At most 5 drafts/, /20 emails a day/, /`pendingApprovals`/, /Never approve, edit or reject a card without the founder's word/],
-    launch: [/waits for the founder's approval/, /You can't approve it yourself/, /4242 4242 4242 4242/, /never set an application fee/, /`setupPayments`/, /at most 3 a day/, /approval_required/, /never say you can't see it/, /what the buyer gets, when, for how much/, /no discount, coupon/],
+    launch: [/waits for the founder's approval/, /You can't approve it yourself/, /4242 4242 4242 4242/, /never set an application fee/, /`setupPayments`/, /at most 3 a day/, /approval_required/, /never say you can't see it/, /what the buyer gets, when, for how much/, /no discount, coupon/,
+      // Launch day, legal pages, invoices and quotes (wave 1, research/tools-roi.md)
+      /`shareLinks`/, /Never ask for upvotes/, /Never say you posted/, /templates, not legal advice/, /Never invent a fact/, /\[CONFIRM: /, /blocks going live/, /closed on 20 July 2025/, /Model withdrawal form/, /Withdraw from contract here/,
+      /add_lines/, /\/finalize/, /hosted_invoice_url/, /Quotes API isn't available/, /noindex/, /Never write anything off, void or credit an invoice without the founder's yes/],
     "setup-routines": [/research preview/, /claude\.ai\/code\/routines/, /\/schedule/, /`listTasks`/, /weekly_update/, /email_replies/, /claude\.ai\/customize\/connectors/, /plan usage/, /hourly limits/, /don't load in cloud runs/, /Run now/, /`setRoutineTrigger`/, /one-time link/, /pass the company id as `company`/]
   };
   for (const name of SKILL_NAMES) for (const re of rules[name]) assert.match(all(name), re, `${name}: ${re}`);
@@ -5921,7 +6088,7 @@ await test("Firmkit: MCP on firmkit.cc speaks Firmkit (initialize, tools, skills
   assert.equal(toolJson(await callTool(op.access_token, "whoami")).addresses.website, "https://oldco.openpolsia.app");
 });
 
-await test("Firmkit: an OpenPolsia company over firmkit.cc shows firmkit.cloud addresses (whoami, deployApp, promoteApp, listApps, overview), its email stays <slug>@openpolsia.app; over openpolsia.com openpolsia.app", async () => {
+await test("Firmkit: an OpenPolsia company over firmkit.cc shows firmkit.cloud addresses (whoami, deployApp, promoteApp, listApps, overview, shareLinks), its email stays <slug>@openpolsia.app; over openpolsia.com openpolsia.app", async () => {
   const token = await tokenOn(FK, ten);
   const who = (await toolOn(FK, token, "whoami")).json;
   assert.equal(who.company.id, "f2");
@@ -5934,6 +6101,14 @@ await test("Firmkit: an OpenPolsia company over firmkit.cc shows firmkit.cloud a
   assert.match(dep.json.previewUrl, /^https:\/\/site--preview-[a-z0-9]+--oldco\.firmkit\.cloud$/);
   const prom = await toolOn(FK, token, "promoteApp", { name: "site" });
   assert.equal(prom.json.liveUrl, "https://oldco.firmkit.cloud");
+  // shareLinks: the live address on the connection's apps domain, tagged per channel
+  const share = await toolOn(FK, token, "shareLinks", { text: "We launched", path: "/pricing", channels: ["x", "ProductHunt", "x"] });
+  assert.equal(share.isError, false, share.text);
+  const xUrl = "https://oldco.firmkit.cloud/pricing?ref=x";
+  assert.deepEqual(share.json.links, [
+    { channel: "x", url: xUrl, post: `https://twitter.com/intent/tweet?text=${encodeURIComponent(`We launched\n\n${xUrl}`)}` },
+    { channel: "producthunt", url: "https://oldco.firmkit.cloud/pricing?ref=producthunt" }
+  ], "lowercase, once each; a post link only where the network has one");
   const list = await toolOn(FK, token, "listApps");
   assert.equal(list.json.apps.find((a: any) => a.name === "site").liveUrl, "https://oldco.firmkit.cloud");
   assert.doesNotMatch(list.text, /openpolsia\.app/);
@@ -5944,6 +6119,29 @@ await test("Firmkit: an OpenPolsia company over firmkit.cc shows firmkit.cloud a
   assert.equal(q(`SELECT brand FROM "company" WHERE id = 'f2'`)[0].brand, null);
   const op = await tokenOn(ORIGIN, ten);
   assert.equal((await toolOn(ORIGIN, op, "whoami")).json.addresses.website, "https://oldco.openpolsia.app");
+  const opShare = await toolOn(ORIGIN, op, "shareLinks", { text: "Hello\nMore" });
+  assert.equal(opShare.isError, false, opShare.text);
+  assert.deepEqual(opShare.json.links.map((l: any) => l.channel), ["x", "linkedin", "bluesky", "threads", "reddit", "facebook", "hackernews", "producthunt", "indiehackers", "whatsapp", "email"]);
+  assert.ok(opShare.json.links.every((l: any) => l.url === `https://oldco.openpolsia.app/?ref=${l.channel}`), "the website on openpolsia.app, tagged");
+  const posts = Object.fromEntries(opShare.json.links.map((l: any) => [l.channel, l.post]));
+  assert.equal(posts.hackernews, `https://news.ycombinator.com/submitlink?u=${encodeURIComponent("https://oldco.openpolsia.app/?ref=hackernews")}&t=Hello`, "the title is the text's first line");
+  assert.equal(posts.facebook, `https://www.facebook.com/sharer/sharer.php?u=${encodeURIComponent("https://oldco.openpolsia.app/?ref=facebook")}`);
+  assert.equal(posts.producthunt, undefined);
+  for (const [args, re] of [
+    [{ channels: ["Bad Tag!"] }, /Not a channel name: bad tag!/],
+    [{ path: "//evil.example/x" }, /path must be a page of the app/],
+    [{ path: "pricing" }, /path must be a page of the app/],
+    [{ app: "nope" }, /no app called nope/]
+  ] as const) {
+    const r = await toolOn(ORIGIN, op, "shareLinks", args);
+    assert.equal(r.isError, true, JSON.stringify(args));
+    assert.match(r.text, re);
+  }
+  companies.f2.write("apps/shop/index.html", "<h1>Shop</h1>");
+  assert.equal((await toolOn(ORIGIN, op, "deployApp", { name: "shop" })).isError, false);
+  const notLive = await toolOn(ORIGIN, op, "shareLinks", { app: "shop" });
+  assert.equal(notLive.isError, true);
+  assert.match(notLive.text, /shop isn't live yet: promoteApp first/);
   const opList = await toolOn(ORIGIN, op, "listApps");
   assert.equal(opList.json.apps.find((a: any) => a.name === "site").liveUrl, "https://oldco.openpolsia.app");
   assert.doesNotMatch(opList.text, /firmkit\.cloud/);
