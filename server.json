@@ -6,6 +6,10 @@
   "version": "1.0.0",
   "websiteUrl": "https://firmkit.cc",
   "repository": { "url": "https://github.com/janwilmake/openpolsia", "source": "github" },
-  "icons": [{ "src": "https://firmkit.cc/favicon.svg", "mimeType": "image/svg+xml", "sizes": ["any"] }],
+  "icons": [
+    { "src": "https://firmkit.cc/favicon.svg", "mimeType": "image/svg+xml", "sizes": ["any"] },
+    { "src": "https://firmkit.cc/logo-512.png", "mimeType": "image/png", "sizes": ["512x512"] },
+    { "src": "https://firmkit.cc/logo-1024.png", "mimeType": "image/png", "sizes": ["1024x1024"] }
+  ],
   "remotes": [{ "type": "streamable-http", "url": "https://firmkit.cc/mcp" }]
 }

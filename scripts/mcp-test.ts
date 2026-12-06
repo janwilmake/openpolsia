@@ -109,6 +109,7 @@ import { readFileSync, readdirSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { gzipSync } from "node:zlib";
 import { parse as parseYaml } from "yaml";
+import Ajv from "ajv";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
@@ -119,7 +120,7 @@ import { fakeCompany } from "./app-fakes";
 import { mcpContext, mcpRunTool, mcpToolList, mcpToolListWithoutCompany, mcpWriteNote, type McpCaller } from "../src/mcp-tools";
 import { MCP_TOOL_NAMES, toolNames } from "../src/tools";
 import { argsSummary, mcpMetrics, originAllowed, MCP_PROTOCOL_VERSIONS, MCP_STARTS_PER_MINUTE, COMPANY_ARG } from "../src/mcp";
-import { listCompanyGrants, forgetMcpCompany, redirectMatches, validRedirectUri, cleanName, pruneMcpAuth, MAX_GRANTS_PER_USER } from "../src/mcp-oauth";
+import { listCompanyGrants, forgetMcpCompany, redirectMatches, validRedirectUri, cleanName, pruneMcpAuth, MAX_GRANTS_PER_USER, REGISTER_PER_IP } from "../src/mcp-oauth";
 import { billingApi, defaultCompany, ACCOUNT_TOOL_NAMES, DELETE_LINK_TTL_MS } from "../src/mcp-account";
 import { syncActiveCompanies } from "../src/plan";
 import { movedPageHTML } from "../src/pages/moved";
@@ -225,6 +226,10 @@ main.exec(readFileSync(join(ROOT, "migrations/0047_brand.sql"), "utf8"));
 main.exec(readFileSync(join(ROOT, "migrations/0013_daily_caps.sql"), "utf8"));
 main.exec(readFileSync(join(ROOT, "migrations/0038_mcp.sql"), "utf8"));
 main.exec(readFileSync(join(ROOT, "migrations/0039_mcp_upload.sql"), "utf8"));
+// The same public client registered again (mcp-oauth.ts sameClient), and
+// the owner alert when a registration limit is reached
+main.exec(readFileSync(join(ROOT, "migrations/0048_mcp_client_dedupe.sql"), "utf8"));
+main.exec(readFileSync(join(ROOT, "migrations/0010_alert_log.sql"), "utf8"));
 main.exec(readFileSync(join(ROOT, "migrations/0041_mcp_secret_link.sql"), "utf8"));
 main.exec(readFileSync(join(ROOT, "migrations/0042_mcp_sessions.sql"), "utf8"));
 main.exec(readFileSync(join(ROOT, "migrations/0044_routine_triggers.sql"), "utf8"));
@@ -937,21 +942,83 @@ await test(`at most ${MAX_GRANTS_PER_USER} active grants per user`, async () => 
   main.prepare(`DELETE FROM mcp_grant WHERE id LIKE 'fill%'`).run();
 });
 
-await test("client registration: checked redirect URIs, rate-limited per IP address", async () => {
+await test(`client registration: checked redirect URIs; new clients limited to ${REGISTER_PER_IP} per IP address a day`, async () => {
   ip = "198.51.100.7";
-  const bad = await call(ORIGIN + "/oauth/register", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ redirect_uris: ["http://evil.example/cb"] }) });
+  const reg = (body: unknown) => call(ORIGIN + "/oauth/register", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
+  const bad = await reg({ redirect_uris: ["http://evil.example/cb"] });
   assert.equal(bad.status, 400);
   let last = 0;
-  for (let i = 0; i < 25 && last !== 429; i++) {
-    last = (await call(ORIGIN + "/oauth/register", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ redirect_uris: [REDIRECT] }) })).status;
+  let made = 0;
+  for (let i = 0; i < REGISTER_PER_IP + 5 && last !== 429; i++) {
+    last = (await reg({ client_name: `limit client ${i}`, redirect_uris: [REDIRECT] })).status;
+    if (last === 201) made++;
   }
   assert.equal(last, 429);
+  assert.equal(made, REGISTER_PER_IP, "every new client up to the limit");
+  // A client registered before still gets its client_id at the limit
+  // (nothing new is made)
+  const again = await reg({ client_name: "limit client 0", redirect_uris: [REDIRECT] });
+  assert.equal(again.status, 201);
+  assert.equal(((await again.json()) as any).client_id, q(`SELECT client_id FROM mcp_client WHERE client_name = 'limit client 0'`)[0].client_id);
+  assert.equal((await reg({ client_name: "limit client new", redirect_uris: [REDIRECT] })).status, 429);
+  assert.equal(q(`SELECT COUNT(*) AS n FROM alert_log WHERE kind = 'mcp_register_ip'`)[0].n, 1, "the owner is alerted");
+  main.prepare(`DELETE FROM mcp_client WHERE client_name LIKE 'limit client %'`).run();
   ip = "203.0.113.1";
   assert.ok(validRedirectUri("https://claude.ai/api/mcp/auth_callback") && validRedirectUri("http://127.0.0.1:5000/cb") && validRedirectUri("cursor://anysphere.cursor-retrieval/oauth/callback"));
   assert.ok(!validRedirectUri("http://example.com/cb") && !validRedirectUri("javascript:alert(1)") && !validRedirectUri("https://a.example/cb#x"));
   assert.ok(redirectMatches(["http://localhost:1234/cb"], "http://localhost:5678/cb") && !redirectMatches(["http://localhost:1234/cb"], "http://localhost:5678/other"));
   assert.ok(!redirectMatches(["https://a.example/cb"], "https://a.example/cb2"));
   assert.equal(cleanName("Evil‮Name\n<b>"), "Evil Name <b>");
+});
+
+await test("client registration from a directory's shared IP addresses: the same public client gets its client_id again and uses up nothing; others are new", async () => {
+  const reg = async (body: Record<string, unknown>, from: string) => {
+    ip = from;
+    const res = await call(ORIGIN + "/oauth/register", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
+    assert.equal(res.status, 201, JSON.stringify(body));
+    return (await res.json()) as any;
+  };
+  const gpt = { client_name: "ChatGPT", redirect_uris: [REDIRECT] };
+  const first = await reg(gpt, "192.0.2.90");
+  const rows = () => Number(q(`SELECT COUNT(*) AS n FROM mcp_client WHERE client_name = 'ChatGPT'`)[0].n);
+  const capBefore = Number(q(`SELECT n FROM daily_cap WHERE kind = 'mcp_register'`)[0]?.n ?? 0);
+  for (let i = 0; i < REGISTER_PER_IP + 10; i++) {
+    const again = await reg(gpt, i % 2 ? "192.0.2.90" : "192.0.2.91");
+    if (i < 3) {
+      assert.equal(again.client_id, first.client_id, "the same client");
+      assert.equal(again.client_id_issued_at, first.client_id_issued_at);
+      assert.deepEqual(again.redirect_uris, gpt.redirect_uris);
+      assert.equal(again.client_secret, undefined);
+    }
+  }
+  assert.equal(rows(), 1, "one row for every user of the directory");
+  assert.equal(Number(q(`SELECT n FROM daily_cap WHERE kind = 'mcp_register'`)[0].n), capBefore, "nothing counted");
+  // Other metadata is another client
+  assert.notEqual((await reg({ ...gpt, redirect_uris: ["https://chatgpt.com/other"] }, "192.0.2.90")).client_id, first.client_id);
+  assert.notEqual((await reg({ ...gpt, client_name: "ChatGPT 2" }, "192.0.2.90")).client_id, first.client_id);
+  // A confidential client is always new: its secret is only shown once
+  const s1 = await reg({ ...gpt, token_endpoint_auth_method: "client_secret_post" }, "192.0.2.90");
+  const s2 = await reg({ ...gpt, token_endpoint_auth_method: "client_secret_post" }, "192.0.2.90");
+  assert.ok(s1.client_secret && s2.client_secret && s1.client_id !== s2.client_id && s1.client_id !== first.client_id);
+  // Two founders connect through the one client: each gets their own grant
+  ip = "203.0.113.1";
+  const a = await rawConnect(founder, first.client_id);
+  const b = await rawConnect(await sessionCookie("u2"), first.client_id);
+  assert.ok(a.access_token && b.access_token && a.grant !== b.grant);
+  assert.deepEqual(q(`SELECT user_id FROM mcp_grant WHERE id IN (?, ?) ORDER BY user_id`, a.grant, b.grant).map((r: any) => r.user_id), ["u1", "u2"]);
+  await revokeGrant(DB, a.grant);
+  await revokeGrant(DB, b.grant);
+  // A row without a grant that the daily prune may delete soon (over 6 days
+  // old) is not handed out again: the registration gets a new client
+  const lone = { client_name: "Lone Agent", redirect_uris: [REDIRECT] };
+  const old = await reg(lone, "192.0.2.92");
+  main.prepare(`UPDATE mcp_client SET created_at = ? WHERE client_id = ?`).run(new Date(Date.now() - 6.5 * 86400_000).toISOString(), old.client_id);
+  const fresh = await reg(lone, "192.0.2.92");
+  assert.notEqual(fresh.client_id, old.client_id, "an old row without a grant is not reused");
+  assert.equal((await reg(lone, "192.0.2.92")).client_id, fresh.client_id, "the newest one is");
+  // ...but one with a grant is never pruned, so it is reused at any age
+  main.prepare(`UPDATE mcp_client SET created_at = ? WHERE client_id = ?`).run(new Date(Date.now() - 30 * 86400_000).toISOString(), first.client_id);
+  assert.equal((await reg(gpt, "192.0.2.92")).client_id, first.client_id, "a client with a grant is reused at any age");
 });
 
 await test("a client ID metadata document: the https client_id is fetched, checked and shown with its host", async () => {
@@ -1130,11 +1197,12 @@ await test("registration: malformed metadata is invalid_client_metadata (no 500)
   for (let i = 0; i < 30; i++) assert.equal((await reg("not json")).status, 400);
   assert.equal((await reg({ redirect_uris: [REDIRECT] })).status, 201, "bad requests don't use up the limit");
   ip = "2001:db8:9:9::1";
-  for (let i = 0; i < 20; i++) assert.equal((await reg({ redirect_uris: [REDIRECT] })).status, 201);
+  for (let i = 0; i < REGISTER_PER_IP; i++) assert.equal((await reg({ client_name: `v6 client ${i}`, redirect_uris: [REDIRECT] })).status, 201);
   ip = "2001:db8:9:9:1234::5";
-  assert.equal((await reg({ redirect_uris: [REDIRECT] })).status, 429, "the same /64");
+  assert.equal((await reg({ client_name: "v6 client next", redirect_uris: [REDIRECT] })).status, 429, "the same /64");
   ip = "2001:db8:9:a::1";
-  assert.equal((await reg({ redirect_uris: [REDIRECT] })).status, 201, "another /64");
+  assert.equal((await reg({ client_name: "v6 client next", redirect_uris: [REDIRECT] })).status, 201, "another /64");
+  main.prepare(`DELETE FROM mcp_client WHERE client_name LIKE 'v6 client %'`).run();
   ip = "203.0.113.1";
 });
 
@@ -1298,8 +1366,9 @@ await test("a connection gets the full preface and every tool", async () => {
   assert.match(pre, /give the founder the link .* You can't approve it yourself \(decideCard only gives a fresh link\)/);
   assert.doesNotMatch(pre, /moves real money at once/);
   assert.match(pre, /pendingApprovals shows them.*decideCard decides one only when the founder says so for that card/);
-  assert.match(pre, /what follows from a decision comes back to you to do, it never becomes a task for the company AI/);
-  assert.match(pre, /Not from here: tasks for the company AI/);
+  assert.match(pre, /what follows from a decision comes back to you to do/);
+  assert.match(pre, /listTasks is only a record of older tasks/);
+  assert.doesNotMatch(pre, /company AI|dashboard|justBash|credits/, "the founder's own agent is the only agent");
   assert.match(pre, /Secret values are never shown, also not the ones you set/);
   assert.match(pre, /uploadSecretLink.*never ask for a value in the chat/);
   assert.doesNotMatch(pre, /setSecret/);
@@ -3806,10 +3875,27 @@ await test("files: listFiles, fileLink (signed, 15 minutes, 3 downloads, owner a
 ip = "198.51.100.200";
 const appConn = await rawConnect(founder, (await register("Claude (apps)")).client_id);
 const T = appConn.access_token;
+/** The views' outputSchema from tools/list, compiled: every result of
+ *  pendingApprovals and overview in these checks must match it (MCP
+ *  2025-06-18: structuredContent conforms to the tool's outputSchema). */
+let viewValidators: Record<string, ReturnType<Ajv["compile"]>> | null = null;
+async function checkView(name: string, result: any) {
+  if (!viewValidators) {
+    const tools = ((await (await rpc(T, { jsonrpc: "2.0", id: 1, method: "tools/list" })).json()) as any).result.tools as any[];
+    const ajv = new Ajv({ strict: false, allErrors: true });
+    viewValidators = Object.fromEntries(tools.filter((t) => t.outputSchema).map((t) => [t.name, ajv.compile(t.outputSchema)]));
+  }
+  const validate = viewValidators[name];
+  if (!validate || result.isError) return;
+  assert.ok(result.structuredContent, `${name}: structuredContent with an outputSchema`);
+  assert.ok(validate(result.structuredContent), `${name}: ${JSON.stringify(validate.errors)}`);
+  assert.ok(result.content[0].type === "text" && result.content[0].text, `${name}: the text version too`);
+}
 const tool = async (name: string, args: Record<string, unknown> = {}) => {
   freshMinute();
   const r = (await callTool(T, name, args)) as any;
   assert.ok(r.result, JSON.stringify(r).slice(0, 300));
+  await checkView(name, r.result);
   return { isError: r.result.isError as boolean, text: r.result.content[0].text as string, data: r.result.structuredContent as any };
 };
 const c1Card = (id: string) => ([...companies.c1.sql.exec("SELECT * FROM card WHERE id = ?", id)] as any[])[0];
@@ -3933,6 +4019,14 @@ await test("MCP apps: initialize offers resources; resources/list and read give 
   assert.equal(vt.data.hello, "Hello from OpenPolsia");
   assert.equal(vt.data.text, "ping");
   assert.equal((await tool("viewTest")).data.text, "");
+  // outputSchema for every tool with structuredContent: the views and viewTest
+  assert.deepEqual(tools.filter((t) => t.outputSchema).map((t) => t.name).sort(), ["overview", "pendingApprovals", "viewTest"]);
+  for (const name of ["overview", "pendingApprovals", "viewTest"]) {
+    assert.equal(byName[name].outputSchema.type, "object");
+    assert.ok(new Ajv({ strict: true, strictRequired: false }).validateSchema(byName[name].outputSchema), `${name}: a valid JSON Schema`);
+  }
+  assert.deepEqual(byName.pendingApprovals.outputSchema.required, ["company", "cards"]);
+  assert.ok(byName.overview.outputSchema.required.includes("apps") && byName.overview.outputSchema.required.includes("revenue"));
   assert.equal(byName.decideCard.annotations.destructiveHint, true);
   assert.deepEqual(byName.decideCard.inputSchema.properties.decision.enum, ["approve", "reject", "edit"]);
   assert.equal(byName.stripeRule.inputSchema.required.join(), "kind,action");
@@ -4043,7 +4137,7 @@ await test("decideCard: a decision the company AI asked for: no company AI task,
   assert.deepEqual(ok.data.followUp, { asked: "Raise the price to 19?", said: "Three customers asked for more.", payload: { price: 19 }, decision: "approved", answer: "Yes, from Monday" });
   assert.match(
     ok.text,
-    /Follow-up for you \(no task for the company AI was made\): the card asked "Raise the price to 19\?"; it was approved with the answer "Yes, from Monday"\. The card said: Three customers asked for more\. Payload: \{"price":19\}/
+    /Follow-up for you: the card asked "Raise the price to 19\?"; it was approved with the answer "Yes, from Monday"\. The card said: Three customers asked for more\. Payload: \{"price":19\}/
   );
   const mine = JSON.parse((await tool("proposeCard", { kind: "decision", title: "Pick a color" })).text).card;
   const no = await tool("decideCard", { id: mine.id, decision: "reject", answer: "Neither" });
@@ -4286,7 +4380,7 @@ await test("a live Stripe card made by askApproval (the AI's key): decideCard ov
     const res = await askApproval(ctx, { method: "POST", path: "/v1/refunds", query: "", body: "payment_intent=pi_1&amount=500" }, "ai_live");
     assert.equal(res.status, 403, "the company AI is told it waits for the founder");
     const v = (await tool("pendingApprovals")).data.cards[0];
-    assert.equal(v.from, "company AI");
+    assert.equal(v.from, "OpenPolsia");
     const r = await tool("decideCard", { id: v.id, decision: "approve" });
     assert.equal(r.data.waiting, true);
     assert.equal(c1Card(v.id).status, "pending");
@@ -5150,7 +5244,7 @@ await test("Firmkit: MCP on firmkit.cc speaks Firmkit (initialize, tools, skills
   const who = (await toolOn(FK, token, "whoami")).json;
   assert.equal(who.company.id, "f1");
   assert.equal(who.addresses.website, "https://kitco.firmkit.cloud");
-  assert.equal(who.addresses.dashboard, FK + "/dashboard/f1");
+  assert.equal(who.addresses.dashboard, undefined, "no dashboard link: it is gone");
   companies.f1.write("apps/site/index.html", "<h1>Kit</h1>");
   const dep = await toolOn(FK, token, "deployApp", { name: "site" });
   assert.equal(dep.isError, false, dep.text);
@@ -5169,7 +5263,7 @@ await test("Firmkit: an OpenPolsia company over firmkit.cc keeps its openpolsia.
   const who = (await toolOn(FK, await tokenOn(FK, ten), "whoami")).json;
   assert.equal(who.company.id, "f2");
   assert.equal(who.addresses.website, "https://oldco.openpolsia.app");
-  assert.equal(who.addresses.dashboard, FK + "/dashboard/f2");
+  assert.equal(who.addresses.dashboard, undefined);
 });
 
 await test("Firmkit: a Firmkit user's new company is a Firmkit company (company.brand), its apps on firmkit.cloud; an OpenPolsia user's stays NULL", async () => {

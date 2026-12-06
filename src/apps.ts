@@ -1401,7 +1401,7 @@ export class CompanyApps {
       note:
         "Cloudflare's list prices for what OpenPolsia counted; CPU of app code is counted by its run time (an upper bound). Outgoing fetches and file operations show up a few minutes late. " +
         "Once a day OpenPolsia checks its count of the apps' databases against Cloudflare's own numbers for the complete days; the cost is the higher of the two. " +
-        `The budget is ${usd(s.cap)} a month, the plan's: neither the founder nor you can change it. The dashboard shows "Usage this month: ${usd(s.cost)} of ${usd(s.cap)}".`,
+        `The budget is ${usd(s.cap)} a month, the plan's: neither the founder nor you can change it.`,
     };
   }
 
@@ -3526,7 +3526,7 @@ export class CompanyApps {
     );
     if ("error" in out) return out;
     this.changed();
-    return { cardId: out.card.id, note: "The founder decides in their \"Needs you\" inbox; nothing changes until they approve. Tell them why you propose it." };
+    return { cardId: out.card.id, note: "The founder decides it in pendingApprovals; nothing changes until they approve. Tell them why you propose it." };
   }
 
   /** The founder allowed one script run without a restore point: the
@@ -4194,7 +4194,7 @@ export function appTools(apps: CompanyApps, slug: () => string, onDataChange?: (
     appUsage: tool({
       description:
         "What the company's apps cost on Cloudflare this month (calendar month, UTC) against the monthly budget: the total, the budget, each app, and each kind of use (visits, CPU, Durable Object requests and busy time, database rows read and written, storage, outgoing fetches, files) with its amount and price. " +
-        "At 100% no app code runs until the month ends (the budget is the plan's; nobody can change it from the chat or the dashboard): visitors get a 'paused for this month' page, crons and alarms wait. Use it after building something busy, when an app seems paused, or when the founder asks what the apps cost; explain it in plain words.",
+        "At 100% no app code runs until the month ends (the budget is the plan's; nobody can raise it here): visitors get a 'paused for this month' page, crons and alarms wait. Use it after building something busy, when an app seems paused, or when the founder asks what the apps cost; explain it in plain words.",
       inputSchema: z.object({}),
       execute: async () => apps.usageReport()
     }),

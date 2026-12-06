@@ -55,7 +55,7 @@ export function mailTools(ctx: ToolContext) {
 
     proposeCard: tool({
       description:
-        "Put something the founder must do or approve on their dashboard as a card (\"Needs you\"): a post to publish, a reply to a customer, an offer or price, a decision. Keep it short and ready to use.",
+        "Put something the founder must do or decide in their approvals as a card (pendingApprovals): a post to publish, an offer or price, a decision. A reply to a customer email: draftReply. Keep it short and ready to use.",
       inputSchema: z.object({
         kind: z.enum(CARD_KINDS).describe("post, email_reply, decision or other"),
         title: z.string().describe("Short title, e.g. 'Reply to Anna about pricing' (max 120 chars)"),
@@ -107,7 +107,7 @@ export function mailTools(ctx: ToolContext) {
 
     draftReply: tool({
       description:
-        "Draft a reply to a customer email that waits for one (needs_reply in listMail). It becomes an email_reply card; the founder edits and sends it.",
+        "Draft a reply to a customer email that waits for one (needs_reply in listMail). It becomes an email_reply card in pendingApprovals; the founder edits and sends it.",
       inputSchema: z.object({
         emailId: z.string().describe("Id of the email you answer"),
         body: z.string().describe("The full draft reply (plain text). Leave a clear placeholder for anything you can't answer from the website or documents."),

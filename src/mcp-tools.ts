@@ -37,6 +37,8 @@ export interface McpToolDef {
   title?: string;
   description: string;
   inputSchema: Record<string, unknown>;
+  /** The shape of the result's structuredContent (mcp-apps.ts: the views) */
+  outputSchema?: Record<string, unknown>;
   annotations?: Record<string, unknown>;
   /** An MCP app's view (mcp-apps.ts: _meta.ui.resourceUri) */
   _meta?: Record<string, unknown>;

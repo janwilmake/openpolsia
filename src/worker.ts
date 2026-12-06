@@ -3,6 +3,7 @@ import type { Env, Company } from "./types";
 import { movedPageHTML, movedNotice } from "./pages/moved";
 import { createOrGetCustomer, createPortalSession, handleWebhook } from "./stripe";
 import { appsBrandOf, brandOfHost, brandText, faviconResponse, ALL_BRANDS, DEFAULT_BRAND, type Brand } from "./brand";
+import { logoResponse } from "./logo";
 import { handleAdmin } from "./admin";
 import { sendDailyReport } from "./monitor";
 import { fromCloudflare, handleInboundMail, handleResendInbound, pruneInboundSeen } from "./inbound-mail";
@@ -297,6 +298,9 @@ export default {
     if (url.pathname === "/favicon.svg" || url.pathname === "/favicon.ico") {
       return faviconResponse();
     }
+    // The logo as PNG (stores, home screens; logo.ts)
+    const logo = logoResponse(url.pathname);
+    if (logo) return logo;
 
     // --- MCP for outside agents: the endpoint (bearer tokens, mcp.ts); a
     // browser gets the landing page (a first visit: signup-source.ts) ---
