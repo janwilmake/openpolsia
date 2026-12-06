@@ -8,7 +8,8 @@
 //   (POST /oauth/register: a public client that registers again with the
 //   same name and redirect URIs gets the client it has; new clients are
 //   limited per IP address and in all), the token endpoint
-//   (POST /oauth/token) and revocation (POST /oauth/revoke). These take no
+//   (POST /oauth/token), revocation (POST /oauth/revoke) and Glama's
+//   ownership file (/.well-known/glama.json). These take no
 //   cookies: a client proves itself with a code and its PKCE verifier, or a
 //   refresh token (and its secret, if it registered one).
 // - the signed-in founder: GET /oauth/authorize (without a session: Google
@@ -19,7 +20,8 @@
 //   mcp-account.ts: the latest paid and active one, switchCompany).
 //
 // The rules: PKCE with S256 only; tokens only for this server's /mcp (the
-// `resource` parameter, RFC 8707: any other value is refused); access
+// `resource` parameter, RFC 8707: any other value is refused; /mcp?ref=<store>
+// is the same resource, see cleanRef); access
 // tokens 1 hour, refresh tokens 30 days and rotated on use, a refresh token
 // or code used twice revokes its grant; everything stored as a SHA-256
 // hash. A grant ties the tokens to one user (mcp_grant); every use checks
@@ -92,8 +94,38 @@ export function issuerOf(env: Pick<Env, "LOCAL_DEV">, url: URL): string {
 }
 /** The one resource tokens are for: <issuer>/mcp */
 export const resourceOf = (issuer: string) => issuer + MCP_PATH;
-/** Where the 401 of /mcp points (RFC 9728) */
-export const resourceMetadataUrl = (issuer: string) => `${issuer}/.well-known/oauth-protected-resource`;
+/** Where the 401 of /mcp points (RFC 9728), with the request's ref */
+export const resourceMetadataUrl = (issuer: string, ref: string | null = null) => `${issuer}/.well-known/oauth-protected-resource${ref ? `?ref=${ref}` : ""}`;
+
+/** A store's ref: the MCP stores list https://firmkit.cc/mcp?ref=mcp-so, so
+ *  connections can be counted per store (mcp_grant.ref). [a-z0-9-], at most
+ *  32 characters; anything else is no ref (null). */
+export function cleanRef(v: unknown): string | null {
+  return typeof v === "string" && /^[a-z0-9-]{1,32}$/.test(v) ? v : null;
+}
+/** The ref of a request's address (one ?ref=, clean), or null */
+export function refOf(url: URL): string | null {
+  const all = url.searchParams.getAll("ref");
+  return all.length === 1 ? cleanRef(all[0]) : null;
+}
+
+/** A `resource` a client sent, if it is ours: <issuer>/mcp, also with a
+ *  ?ref= (the address a store listed, which clients send as they got it).
+ *  The same resource either way: tokens are bound to <issuer>/mcp. The ref
+ *  comes back when it is clean. null: another resource (another host or
+ *  path, any other query, a fragment). */
+export function ourResource(given: string, resource: string): { ref: string | null } | null {
+  if (given === resource) return { ref: null };
+  let u: URL;
+  try {
+    u = new URL(given);
+  } catch {
+    return null;
+  }
+  if (u.origin + u.pathname !== resource || u.hash || given.includes("#") || u.username || u.password) return null;
+  if ([...u.searchParams.keys()].some((k) => k !== "ref")) return null;
+  return { ref: refOf(u) };
+}
 
 const CORS = {
   "Access-Control-Allow-Origin": "*",
@@ -124,15 +156,29 @@ export function authorizationServerMetadata(issuer: string) {
   };
 }
 
-export function protectedResourceMetadata(issuer: string) {
+/** The protected resource metadata. Asked with a ref (the 401 of
+ *  /mcp?ref=x points here with it), the resource is that address: RFC 9728
+ *  3.3 wants the one the client used, and clients then send it back as
+ *  `resource`, which carries the ref through the authorization request. */
+export function protectedResourceMetadata(issuer: string, ref: string | null = null) {
   return {
-    resource: resourceOf(issuer),
+    resource: resourceOf(issuer) + (ref ? `?ref=${ref}` : ""),
     authorization_servers: [issuer],
     bearer_methods_supported: ["header"],
     scopes_supported: [MCP_SCOPE],
     resource_name: brandOfHost(new URL(issuer).hostname).name
   };
 }
+
+/** /.well-known/glama.json on firmkit.cc and openpolsia.com: Glama's
+ *  connector ownership file (https://glama.ai/mcp/schemas/connector.json).
+ *  The maintainer's email is the Glama account that claims the connectors
+ *  served from this host. Glama's newer claim token (glama_claim_...: no
+ *  secret, no personal data) can go next to it as `claim`. */
+export const GLAMA_CONNECTOR = {
+  $schema: "https://glama.ai/mcp/schemas/connector.json",
+  maintainers: [{ email: "support@firmkit.cc" }]
+};
 
 // ---------- Secrets and hashes ----------
 
@@ -447,21 +493,23 @@ export interface Grant {
   company_id: string | null;
   client_id: string;
   client_name: string;
+  /** The store it came from (cleanRef), or null */
+  ref: string | null;
 }
 
 /** A grant that may be used now: not revoked, of the one access level (an
  *  old preset is revoked here). null otherwise. */
 export async function liveGrant(db: D1Database, grantId: string): Promise<Grant | null> {
   const g = await db
-    .prepare(`SELECT id, user_id, company_id, preset, client_id, client_name, revoked_at FROM mcp_grant WHERE id = ?`)
+    .prepare(`SELECT id, user_id, company_id, preset, client_id, client_name, ref, revoked_at FROM mcp_grant WHERE id = ?`)
     .bind(grantId)
-    .first<{ id: string; user_id: string; company_id: string | null; preset: string; client_id: string; client_name: string; revoked_at: string | null }>();
+    .first<{ id: string; user_id: string; company_id: string | null; preset: string; client_id: string; client_name: string; ref: string | null; revoked_at: string | null }>();
   if (!g || g.revoked_at) return null;
   if (g.preset !== MCP_SCOPE) {
     await revokeGrant(db, g.id);
     return null;
   }
-  return { id: g.id, user_id: g.user_id, company_id: g.company_id || null, client_id: g.client_id, client_name: g.client_name };
+  return { id: g.id, user_id: g.user_id, company_id: g.company_id || null, client_id: g.client_id, client_name: g.client_name, ref: g.ref ?? null };
 }
 
 /** Revoke a grant (optionally only of this user): its tokens stop at once
@@ -552,11 +600,11 @@ async function issueTokens(db: D1Database, grant: { id: string; client_id: strin
 }
 
 /** The resource of a token request: none (the code's or token's own), or
- *  exactly ours. */
+ *  ours (with or without ?ref=: ourResource). */
 function resourceParam(p: URLSearchParams, resource: string): { ok: true } | { error: Response } {
   const all = p.getAll("resource");
   if (!all.length) return { ok: true };
-  if (all.length > 1 || all[0] !== resource) return { error: oauthError("invalid_target", `Tokens here are only for ${resource}`) };
+  if (all.length > 1 || !ourResource(all[0], resource)) return { error: oauthError("invalid_target", `Tokens here are only for ${resource}`) };
   return { ok: true };
 }
 
@@ -585,7 +633,7 @@ async function token(request: Request, env: Env, issuer: string): Promise<Respon
     const row = await db
       .prepare(`UPDATE mcp_code SET used_at = ? WHERE code_hash = ? AND used_at IS NULL RETURNING *`)
       .bind(Date.now(), codeHash)
-      .first<{ user_id: string; preset: string; client_id: string; client_name: string; redirect_uri: string; code_challenge: string; resource: string; expires_at: number }>();
+      .first<{ user_id: string; preset: string; client_id: string; client_name: string; redirect_uri: string; code_challenge: string; resource: string; ref: string | null; expires_at: number }>();
     if (!row) {
       // Used before: whatever it gave stops (RFC 9700 4.4)
       const used = await db.prepare(`SELECT grant_id FROM mcp_code WHERE code_hash = ?`).bind(codeHash).first<{ grant_id: string | null }>();
@@ -599,16 +647,17 @@ async function token(request: Request, env: Env, issuer: string): Promise<Respon
     if (row.resource !== resource) return oauthError("invalid_target", "Wrong resource");
     // A code made before the one access level (5 minutes, at the deploy)
     if (row.preset !== MCP_SCOPE) return oauthError("invalid_grant", "This code is from before an update. Connect again.");
-    // The grant is the user's: no company here (each session picks one)
+    // The grant is the user's: no company here (each session picks one);
+    // the store's ref the authorization request carried, if any
     const grantId = crypto.randomUUID();
     const made = await db
       .prepare(
-        `INSERT INTO mcp_grant (id, user_id, company_id, preset, client_id, client_name, created_at)
-         SELECT ?1, ?2, NULL, ?3, ?4, ?5, ?6
+        `INSERT INTO mcp_grant (id, user_id, company_id, preset, client_id, client_name, created_at, ref)
+         SELECT ?1, ?2, NULL, ?3, ?4, ?5, ?6, ?8
           WHERE (SELECT COUNT(*) FROM mcp_grant WHERE user_id = ?2 AND revoked_at IS NULL) < ?7
          RETURNING id`
       )
-      .bind(grantId, row.user_id, row.preset, row.client_id, row.client_name, new Date().toISOString(), MAX_GRANTS_PER_USER)
+      .bind(grantId, row.user_id, row.preset, row.client_id, row.client_name, new Date().toISOString(), MAX_GRANTS_PER_USER, cleanRef(row.ref))
       .first<{ id: string }>();
     if (!made) return oauthError("invalid_grant", `You have ${MAX_GRANTS_PER_USER} connected agents. Revoke one on the dashboard first.`);
     await db.prepare(`UPDATE mcp_code SET grant_id = ? WHERE code_hash = ?`).bind(grantId, codeHash).run();
@@ -666,7 +715,10 @@ interface AuthRequest {
   redirect_uri: string;
   code_challenge: string;
   state: string;
+  /** Always <issuer>/mcp (a ?ref= taken off into ref) */
   resource: string;
+  /** The store's ref the client's resource carried (cleanRef), or null */
+  ref: string | null;
 }
 
 /** Check an authorization request, or why it can't go on: said on a page
@@ -688,8 +740,9 @@ async function checkAuthRequest(db: D1Database, issuer: string, p: URLSearchPara
   if (!/^[A-Za-z0-9_-]{43}$/.test(challenge)) return fail("invalid_request", "PKCE: code_challenge must be a base64url SHA-256");
   const resource = resourceOf(issuer);
   const asked = p.getAll("resource");
-  if (asked.length > 1 || (asked.length === 1 && asked[0] !== resource)) return fail("invalid_target", `This server only gives access to ${resource}`);
-  return { client, redirect_uri: redirectUri, code_challenge: challenge, state, resource };
+  const ours = asked.length === 1 ? ourResource(asked[0], resource) : null;
+  if (asked.length > 1 || (asked.length === 1 && !ours)) return fail("invalid_target", `This server only gives access to ${resource}`);
+  return { client, redirect_uri: redirectUri, code_challenge: challenge, state, resource, ref: ours?.ref ?? null };
 }
 
 function redirectWith(uri: string, params: Record<string, string>): Response {
@@ -700,9 +753,10 @@ function redirectWith(uri: string, params: Record<string, string>): Response {
 
 const errorPage = (message: string, status = 400) => new Response(oauthErrorPageHTML(message), { status, headers: CONSENT_HEADERS });
 
-/** The signature that ties the consent form to this request and this user. */
+/** The signature that ties the consent form to this request and this user
+ *  (the ref only when there is one: forms without one sign as before). */
 const consentSig = (env: Env, userId: string, ts: string, r: AuthRequest) =>
-  hmac(env.BETTER_AUTH_SECRET, ["mcp-consent-full", userId, ts, r.client.client_id, r.redirect_uri, r.code_challenge, r.state, r.resource].join("\n"));
+  hmac(env.BETTER_AUTH_SECRET, ["mcp-consent-full", userId, ts, r.client.client_id, r.redirect_uri, r.code_challenge, r.state, r.resource, ...(r.ref ? [r.ref] : [])].join("\n"));
 
 async function consentPage(env: Env, userId: string, r: AuthRequest, error?: string, status = 200): Promise<Response> {
   const ts = String(Date.now());
@@ -721,7 +775,8 @@ async function consentPage(env: Env, userId: string, r: AuthRequest, error?: str
       code_challenge: r.code_challenge,
       code_challenge_method: "S256",
       state: r.state,
-      resource: r.resource,
+      // The ref goes back in the resource, as the client sent it
+      resource: r.resource + (r.ref ? `?ref=${r.ref}` : ""),
       ts,
       sig: await consentSig(env, userId, ts, r)
     },
@@ -755,10 +810,10 @@ async function consent(request: Request, env: Env, auth: Auth, issuer: string): 
   if (r.client.kind === "cimd") await storeCimd(env.DB, r.client);
   const code = randomToken("opac_");
   await env.DB.prepare(
-    `INSERT INTO mcp_code (code_hash, user_id, company_id, preset, client_id, client_name, redirect_uri, code_challenge, resource, expires_at)
-     VALUES (?, ?, NULL, ?, ?, ?, ?, ?, ?, ?)`
+    `INSERT INTO mcp_code (code_hash, user_id, company_id, preset, client_id, client_name, redirect_uri, code_challenge, resource, ref, expires_at)
+     VALUES (?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?)`
   )
-    .bind(await hashOf(code), session.user.id, MCP_SCOPE, r.client.client_id, r.client.client_name, r.redirect_uri, r.code_challenge, r.resource, Date.now() + CODE_TTL_MS)
+    .bind(await hashOf(code), session.user.id, MCP_SCOPE, r.client.client_id, r.client.client_name, r.redirect_uri, r.code_challenge, r.resource, r.ref, Date.now() + CODE_TTL_MS)
     .run();
   return redirectWith(r.redirect_uri, { code, state: r.state, iss: issuer });
 }
@@ -788,11 +843,13 @@ export async function handleMcpOAuth(request: Request, env: Env, url: URL, auth:
     path === "/.well-known/oauth-protected-resource" + MCP_PATH ||
     path === "/oauth/register" ||
     path === "/oauth/token" ||
-    path === "/oauth/revoke";
+    path === "/oauth/revoke" ||
+    path === "/.well-known/glama.json";
   if (isPublic && m === "OPTIONS") return new Response(null, { status: 204, headers: CORS });
+  if (path === "/.well-known/glama.json" && m === "GET") return Response.json(GLAMA_CONNECTOR, { headers: { ...CORS, "Cache-Control": "public, max-age=3600" } });
   if (path === "/.well-known/oauth-authorization-server" && m === "GET") return json(authorizationServerMetadata(issuer));
   if ((path === "/.well-known/oauth-protected-resource" || path === "/.well-known/oauth-protected-resource" + MCP_PATH) && m === "GET") {
-    return json(protectedResourceMetadata(issuer));
+    return json(protectedResourceMetadata(issuer, refOf(url)));
   }
   if (path === "/oauth/register" && m === "POST") return register(request, env);
   if (path === "/oauth/token" && m === "POST") return token(request, env, issuer);
