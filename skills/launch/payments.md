@@ -28,7 +28,7 @@ return Response.redirect(session.url, 303);
 
 To get Stripe's events: {"stripe": {"webhook": "/stripe/webhook", "events": ["checkout.session.completed"]}} in openpolsia.json, and check each event's signature with env.STRIPE_WEBHOOK_SECRET (the stripe library from esm.sh: stripe.webhooks.constructEventAsync(body, request.headers.get("stripe-signature"), env.STRIPE_WEBHOOK_SECRET, undefined, Stripe.createSubtleCryptoProvider())).
 
-Test: `testApp` on the buy path (a 303 to checkout.stripe.com is a working checkout), `stripeTestEvent` sends a test event to the preview's webhook, `stripeEvents` shows how events were delivered.
+Test: `testApp` on the buy path (`testAppWrite` when the buy button is a POST form; a 303 to checkout.stripe.com is a working checkout), `stripeTestEvent` sends a test event to the preview's webhook, `stripeEvents` shows how events were delivered.
 
 ## Live mode
 

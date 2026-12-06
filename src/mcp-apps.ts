@@ -13,9 +13,6 @@
 // - stripeRule: revoke a kind of live Stripe request for apps (changeAppRule,
 //   stripe-connect.ts); allow asks the founder again (a card and a confirm
 //   link), since an app the model wrote could otherwise move live money.
-// - viewTest: a diagnostic view, the smallest one the spec allows (the
-//   handshake in the SDK's order, the tool's input and result shown as
-//   JSON), to tell a host that shows no view at all from a problem in ours.
 // - overview: one view of the session's company: apps, visitors, sign-ups,
 //   errors, revenue this month, cards and mail waiting, domains, usage
 //   against the month's budget, the plan. The same data the dashboard's
@@ -62,14 +59,12 @@ import approvalsHTML from "./mcp-apps/approvals.html";
 import overviewHTML from "./mcp-apps/overview.html";
 import uploadHTML from "./mcp-apps/upload.html";
 import { UPLOAD_FILES_TOOL, UPLOAD_URI, uploadFilesCall } from "./mcp-upload-files";
-import testHTML from "./mcp-apps/test.html";
 
 export const MCP_APP_MIME = "text/html;profile=mcp-app";
 // A new URI per change hosts must see: Claude keeps a view's HTML and _meta
 // by URI. The old URIs stay readable for chats that still name them.
 export const APPROVALS_URI = "ui://openpolsia/approvals-6.html";
 export const OVERVIEW_URI = "ui://openpolsia/overview-4.html";
-export const TEST_URI = "ui://openpolsia/test";
 const RETIRED_URIS: Record<string, string> = {
   "ui://openpolsia/approvals.html": APPROVALS_URI,
   "ui://openpolsia/overview.html": OVERVIEW_URI,
@@ -88,8 +83,7 @@ const RETIRED_URIS: Record<string, string> = {
 const RESOURCES = [
   { uri: APPROVALS_URI, name: "pendingApprovals", title: "Approvals", description: "The cards waiting for the founder, one at a time", html: approvalsHTML, connect: false },
   { uri: OVERVIEW_URI, name: "overview", title: "Overview", description: "The company at a glance", html: overviewHTML, connect: false },
-  { uri: UPLOAD_URI, name: "uploadFiles", title: "Upload files", description: "A drop zone for files and folders", html: uploadHTML, connect: true },
-  { uri: TEST_URI, name: "viewTest", title: "View test", description: "Diagnostic: a minimal view", html: testHTML, connect: false }
+  { uri: UPLOAD_URI, name: "uploadFiles", title: "Upload files", description: "A drop zone for files and folders", html: uploadHTML, connect: true }
 ];
 
 /** A view's CSP: declared, even empty (claude.ai shows "There was a problem
@@ -272,16 +266,7 @@ const TOOLS: McpToolDef[] = [
     annotations: { readOnlyHint: true, openWorldHint: false },
     _meta: uiMeta(OVERVIEW_URI)
   },
-  UPLOAD_FILES_TOOL,
-  {
-    name: "viewTest",
-    title: "View Test",
-    description: "Diagnostic: shows a minimal test view (the text you give, and the time). Only to check that this client shows MCP app views.",
-    inputSchema: { type: "object", properties: { text: { type: "string", description: "Any text; the view shows it" } }, additionalProperties: false },
-    outputSchema: obj({ hello: STR, text: STR, at: { type: "string", description: "ISO time" } }),
-    annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
-    _meta: uiMeta(TEST_URI)
-  }
+  UPLOAD_FILES_TOOL
 ];
 
 export const APP_TOOL_NAMES = TOOLS.map((t) => t.name);
@@ -618,11 +603,6 @@ export async function runAppTool(x: AppToolContext, name: string, a: Record<stri
       return overview(x, company);
     case "uploadFiles":
       return uploadFilesCall({ db: x.env.DB, grantId: x.grantId, origin: x.origin, companyId: company.id }, a);
-    case "viewTest": {
-      const text = typeof a.text === "string" ? a.text.slice(0, 500) : "";
-      const at = new Date().toISOString();
-      return answer(`Hello from OpenPolsia (${at})${text ? `: ${text}` : ""}. Where the client shows MCP app views, a small test view shows this too.`, { hello: "Hello from OpenPolsia", text, at });
-    }
   }
   return null;
 }

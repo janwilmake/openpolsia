@@ -10,7 +10,7 @@
 // in test and live mode (stripeRead, and stripeWrite: a live write waits
 // for the founder's click on a confirm link, stripe-approval-link.ts; the live
 // refund caps still apply). repoCloneLink for the founder only; testApp
-// with every method. Each tool's own plan checks apply (a free company
+// (GET, HEAD) and testAppWrite (POST, PUT, PATCH, DELETE) on previews. Each tool's own plan checks apply (a free company
 // deploys static apps only). Never here: deciding a card (the MCP has its
 // own, mcp-apps.ts), and setting a secret's value in a call.
 import { appTools } from "../apps";
@@ -39,6 +39,7 @@ export const MCP_TOOL_NAMES = [
   "appScriptRuns",
   "queryAppDb",
   "testApp",
+  "testAppWrite",
   "getAnalytics",
   "listTasks",
   "listCards",

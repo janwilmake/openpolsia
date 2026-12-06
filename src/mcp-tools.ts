@@ -117,8 +117,8 @@ export const noteValue = (v: unknown, max = 60) => "`" + short(v, max).replace(/
 const q = noteValue;
 
 /** The note of each write tool, by its arguments and answer; null:
- *  none (nothing changed). testApp only reaches the preview and isn't
- *  noted; uploadLink and uploadSecretLink are noted when the upload or
+ *  none (nothing changed). testApp and testAppWrite only reach the
+ *  preview and aren't noted; uploadLink and uploadSecretLink are noted when the upload or
  *  the value arrives. A note is written when the tool worked, or when it
  *  only asked the founder with a card. */
 const WRITE_NOTES: Record<string, (a: any, out: any) => string | null> = {
@@ -179,10 +179,16 @@ export function mcpNote(ctx: Pick<ToolContext, "sql" | "onDataChange">, what: st
   if (chatNote(ctx.sql, `${MCP_NOTE_LABEL} ${what}.`, "mcp")) ctx.onDataChange?.("chat");
 }
 
-/** Tools that left tools/list but still answer tools/call, for chats with
- *  a cached tool list: the tool and arguments to run instead. */
+/** Tools that left tools/list (or changed) but still answer tools/call,
+ *  for chats with a cached tool list: the tool and arguments to run
+ *  instead. testApp took every method before testAppWrite (6 December
+ *  2026): a write method goes there. */
 export function toolAlias(name: string, args: Record<string, unknown>): { name: string; args: Record<string, unknown> } {
-  return name === "stripeRequest" ? stripeRequestAlias(args) : { name, args };
+  if (name === "stripeRequest") return stripeRequestAlias(args);
+  if (name === "testApp" && typeof args.method === "string" && !["GET", "HEAD"].includes(args.method.toUpperCase())) {
+    return { name: "testAppWrite", args: { ...args, method: args.method.toUpperCase() } };
+  }
+  return { name, args };
 }
 
 /** tools/list: name, description and JSON schema of each tool (titles and
