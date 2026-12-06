@@ -40,6 +40,7 @@ import { createCheckoutSession, createOrGetCustomer, createPortalSession, create
 import { CONSENT_HEADERS, deleteConfirmPageHTML, deleteMessagePageHTML } from "./pages/mcp-consent";
 import { DEFAULT_BRAND, brandOfHost, linkSite } from "./brand";
 import { pricingUrl } from "./mcp-chatgpt";
+import { clearOnboarding, createCompanyArgs, onboardingStep, pendingOnboarding } from "./onboarding";
 import type { Company, Env } from "./types";
 
 export const SESSION_HEADER = "Mcp-Session-Id";
@@ -185,7 +186,7 @@ const ACCOUNT_TOOLS: McpToolDef[] = [
   {
     name: "createCompany",
     description:
-      'Create a new company for the founder and switch this session to it. method "idea" (text: the founder\'s idea), "existing" (text: the business they already run, with its website if there is one) or "surprise" (link: optional, a page about the founder). Ask the founder first. Nothing runs by itself afterwards (no setup tasks, no routines): work out the business with the founder, set its name, slug and description with updateCompany, and build its website (apps/site/). On a paid plan with every company slot taken the new company is inactive: see activateCompany and billing.',
+      'Create a new company for the founder and switch this session to it. method "idea" (text: the founder\'s idea), "existing" (text: the business they already run, with its website if there is one) or "surprise" (link: optional, a page about the founder). Ask the founder first, unless whoami has their choice (onboarding): then use it as it is. Nothing runs by itself afterwards (no setup tasks, no routines): give it a name, slug and description (updateCompany) and put its website (apps/site/) with a sign-up form live first (the start-my-business skill), then work out the business with the founder. On a paid plan with every company slot taken the new company is inactive: see activateCompany and billing.',
     inputSchema: {
       type: "object",
       properties: {
@@ -260,14 +261,22 @@ const companyView = (c: McpCompany) => ({ id: c.id, slug: c.slug, name: c.name }
 export const noCompanyAnswer = (): McpCallAnswer =>
   fail("The founder has no company yet. Create one with createCompany (ask the founder for the idea first).");
 
-/** whoami without a company. */
+/** whoami without a company; with the first company the founder chose
+ *  when they connected (onboarding.ts), what to do now. */
 async function whoamiWithoutCompany(env: Env, state: McpState): Promise<McpCallAnswer> {
   const user = await env.DB.prepare(`SELECT email FROM "user" WHERE id = ?`).bind(state.grant.user_id).first<{ email: string | null }>();
+  const chosen = await pendingOnboarding(env.DB, state.grant.user_id);
   return answer({
     company: null,
     founder: { email: user?.email ?? null },
     connection: { client: state.grant.client_name, access: "full" },
-    workingOn: "No company yet. createCompany makes one (ask the founder for the idea first); listCompanies shows companies made elsewhere.",
+    ...(chosen
+      ? {
+          onboarding: { ...createCompanyArgs(chosen), chosenAt: chosen.at },
+          doNow: onboardingStep(chosen),
+          workingOn: "No company yet: make it now from onboarding (doNow)."
+        }
+      : { workingOn: "No company yet. createCompany makes one (ask the founder for the idea first); listCompanies shows companies made elsewhere." }),
     nextSkill: nextSkill(null)
   });
 }
@@ -362,13 +371,15 @@ export async function runAccountTool(env: Env, waitUntil: (p: Promise<unknown>) 
       const site = linkSite(state.origin).brand;
       const made = await createCompanyRecord(env, user, method === "idea" ? "describe" : method, method === "surprise" ? link || undefined : text, site.id === DEFAULT_BRAND.id ? undefined : site.id);
       const c: McpCompany = { id: made.id, name: made.name, slug: made.slug, active: made.active };
+      // The first company the founder chose when they connected is made now
+      await clearOnboarding(db, userId).catch((e) => console.error("onboarding not cleared", String(e).slice(0, 120)));
       await setCompany(db, state.grant, state.sessionHash, c.id);
       state.company = c;
       const plan = await getPlan(env, userId);
       return answer({
         company: companyView(c),
         workingOn: `This ${state.sessionHash ? "session" : "connection"} works on it now.`,
-        next: "No setup runs by itself. Work out the business with the founder, then updateCompany (name, slug, description) and the website in apps/site/.",
+        next: "No setup runs by itself. Now the start-my-business skill, step \"Live in minutes\": updateCompany (name, slug, description), then the website in apps/site/ with its sign-up form, tested and live. Then work out the business with the founder.",
         ...(isInactive(plan, c) ? { inactive: planHint("The founder's plan covers no more companies: activateCompany (with replace), or billing companies.", "The founder's plan covers no more companies: activateCompany (with replace). The plans: <pricing>.") } : {})
       });
     }

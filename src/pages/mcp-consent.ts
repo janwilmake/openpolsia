@@ -3,6 +3,8 @@
 // only to the signed-in founder, who just allows it or not: no company is
 // picked here (each MCP session works on one, see mcp-account.ts). There is
 // one access level (full, decision of 6 December 2026), said in one line.
+// A founder with no company yet also gets "Your first company" in the same
+// form (onboarding.ts): optional, stored only when they click Allow.
 // The confirm pages of deleteCompany, of a live Stripe request and of an app's live Stripe rule
 // (stripe-approval-link.ts) are here too. No script; the form
 // posts to /oauth/consent (same-origin only, see isCrossSiteWrite in
@@ -12,6 +14,7 @@
 
 import { escapeHtml } from "../types";
 import { DEFAULT_BRAND, brandText, type Brand } from "../brand";
+import { ONBOARDING_TEXT_MAX, type OnboardingInput } from "../onboarding";
 
 const STYLE = `
   :root { --bg: #fff; --fg: #111; --muted: #666; --line: #ddd; --warn: #fff6e0; --warn-line: #f0c36d; }
@@ -35,7 +38,20 @@ const STYLE = `
   label.type input { display: block; width: 100%; margin-top: 4px; font: inherit; padding: 8px 10px; border: 1px solid var(--line); border-radius: 6px; background: transparent; color: inherit; }
   .wrong { color: #c0392b; font-size: 14px; margin: 0 0 12px; }
   .box { border: 1px solid var(--warn-line); background: var(--warn); border-radius: 8px; padding: 10px 12px; margin: 0 0 16px; font-size: 14px; }
-  a { color: inherit; }`;
+  a { color: inherit; }
+  fieldset.start { border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px 12px; margin: 0 0 20px; }
+  fieldset.start legend { font-size: 14px; font-weight: 600; padding: 0 4px; }
+  .seg { position: relative; display: flex; flex-wrap: wrap; gap: 6px; }
+  .seg > input[type=radio] { position: absolute; opacity: 0; width: 1px; height: 1px; }
+  .seg > label.opt { font-size: 14px; padding: 5px 10px; border: 1px solid var(--line); border-radius: 999px; cursor: pointer; }
+  .seg > input:checked + label.opt { background: var(--fg); color: var(--bg); border-color: var(--fg); }
+  .seg > input:focus-visible + label.opt { outline: 2px solid var(--warn-line); outline-offset: 2px; }
+  .seg > label.line { flex-basis: 100%; font-size: 14px; margin-top: 6px; }
+  .seg > input.text { flex-basis: 100%; font: inherit; font-size: 15px; padding: 8px 10px; border: 1px solid var(--line); border-radius: 6px; background: transparent; color: inherit; }
+  .seg .l-surprise, .seg .l-existing { display: none; }
+  #ob-surprise:checked ~ label.line .l-idea, #ob-existing:checked ~ label.line .l-idea { display: none; }
+  #ob-surprise:checked ~ label.line .l-surprise, #ob-existing:checked ~ label.line .l-existing { display: inline; }
+  fieldset.start .note { color: var(--muted); font-size: 13px; margin: 8px 0 0; }`;
 
 function page(title: string, body: string): string {
   return `<!doctype html>
@@ -81,6 +97,23 @@ export interface ConsentView {
   /** The authorization request, signed (mcp-oauth.ts), as hidden fields */
   hidden: Record<string, string>;
   error?: string;
+  /** A user with no company yet: the first company, asked in the same form
+   *  (onboarding.ts), with what it had (after an error, or a stored choice) */
+  onboarding?: OnboardingInput | null;
+}
+
+/** The first company, for a founder with no company yet: three choices and
+ *  one line, optional (left empty: skipped). No script: the line's caption
+ *  follows the choice in CSS. */
+function onboardingHTML(o: OnboardingInput | null): string {
+  const method = o?.method ?? "idea";
+  const opt = (value: string, label: string) =>
+    `<input type="radio" name="onboarding" value="${value}" id="ob-${value}"${method === value ? " checked" : ""}><label class="opt" for="ob-${value}">${label}</label>`;
+  return `<fieldset class="start"><legend>Your first company</legend><div class="seg">
+${opt("idea", "New company")}${opt("surprise", "Surprise me")}${opt("existing", "I already run a business")}
+<label class="line" for="ob-text"><span class="l-idea">Your idea, in one line</span><span class="l-surprise">A page about you (optional)</span><span class="l-existing">Your business and its website</span></label>
+<input class="text" id="ob-text" name="onboarding_text" maxlength="${ONBOARDING_TEXT_MAX}" autocomplete="off" value="${escapeHtml(o?.text ?? "")}">
+</div><p class="note">Optional. Your agent starts with it: a live website with a sign-up form.</p></fieldset>`;
 }
 
 /** brand: the host's (brand.ts): only the fixed text is in it; the
@@ -105,6 +138,7 @@ ${v.webRedirect && !v.known ? `<div class="box">Access goes to <strong>${host}</
     `${head}
 ${v.error ? `<div class="box">${escapeHtml(v.error)}</div>` : ""}
 <form method="post" action="/oauth/consent">${hidden}
+${v.onboarding !== undefined ? onboardingHTML(v.onboarding) : ""}
 <div class="can"><p>${escapeHtml(ACCESS_INTRO)}</p><ul>${ACCESS_ITEMS.map((i) => `<li>${escapeHtml(i)}</li>`).join("")}</ul><p class="note">${escapeHtml(brandText(ACCESS_NOTE, brand))}</p></div>
 <div class="actions"><button type="submit" name="decision" value="allow" class="primary">Allow</button><button type="submit" name="decision" value="deny">Cancel</button></div>
 </form>`
