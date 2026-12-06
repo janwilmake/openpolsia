@@ -228,6 +228,16 @@ export default {
 
     const hostname = url.hostname.toLowerCase().replace(/\.$/, "");
 
+    // --- A host with a trailing dot (openpolsia.com.): the same address without
+    // it, on every host, so pages, cookies and OAuth only ever see one name.
+    // 308 for anything but GET/HEAD keeps the method and body ---
+    if (url.hostname.endsWith(".") && hostname) {
+      const to = new URL(url);
+      to.hostname = hostname;
+      const keep = request.method === "GET" || request.method === "HEAD";
+      return Response.redirect(to.toString(), keep ? 301 : 308);
+    }
+
     // --- OpenPolsia's Stripe API for companies (stripe-proxy.ts): refused from the
     // internet (apps and the AI are answered in-process). "stripe" is a
     // reserved slug (slugs.ts), so no company has this host ---
