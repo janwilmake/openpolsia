@@ -40,7 +40,7 @@
 // annotations: mcp-tool-meta.ts. Every call is logged in mcp_call (arguments in short,
 // secrets, secret values and Stripe request bodies masked; 30 days).
 import { reserveDailyLimit } from "./caps";
-import { grantForAccessToken, issuerOf, resourceMetadataUrl, resourceOf } from "./mcp-oauth";
+import { grantForAccessToken, issuerOf, refOf, resourceMetadataUrl, resourceOf } from "./mcp-oauth";
 import { mcpToolListWithoutCompany, toolAlias, type McpCallAnswer, type McpCaller, type McpToolDef } from "./mcp-tools";
 import {
   ACCOUNT_TOOL_NAMES,
@@ -190,8 +190,11 @@ export function argsSummary(args: unknown, tool = ""): string {
   return s.length > 300 ? s.slice(0, 300) + "…" : s;
 }
 
-function unauthorized(issuer: string, error?: string): Response {
-  const params = [`resource_metadata="${resourceMetadataUrl(issuer)}"`];
+/** 401: the metadata URL carries the request's ref (/mcp?ref=mcp-so), so
+ *  the metadata names that address as the resource and the client's
+ *  authorization request brings the ref along (mcp-oauth.ts, cleanRef) */
+function unauthorized(issuer: string, ref: string | null, error?: string): Response {
+  const params = [`resource_metadata="${resourceMetadataUrl(issuer, ref)}"`];
   if (error) params.push(`error="invalid_token"`, `error_description="${error.replace(/"/g, "'")}"`);
   return reply({ error: error ? "invalid_token" : "unauthorized", error_description: error || "Sign in: this server uses OAuth" }, 401, {
     "WWW-Authenticate": `Bearer ${params.join(", ")}`
@@ -221,12 +224,20 @@ export async function handleMcp(request: Request, env: Env, ctx: Pick<ExecutionC
   const serverInfo = serverInfoOf(brand);
   const inBrand = <T>(value: T): T => brandJson(value, brand);
 
+  // A store's ref (/mcp?ref=mcp-so: the address its listing gives). Any
+  // other query is ignored; tokens are for <issuer>/mcp either way
+  const ref = refOf(url);
   const auth = request.headers.get("authorization") || "";
   const m = auth.match(/^Bearer\s+(\S+)$/i);
-  if (!m) return unauthorized(issuer);
+  if (!m) return unauthorized(issuer, ref);
   const found = await grantForAccessToken(env.DB, m[1], resourceOf(issuer));
-  if ("error" in found) return unauthorized(issuer, found.error);
+  if ("error" in found) return unauthorized(issuer, ref, found.error);
   const grant = found.grant;
+  // A client that left the ref out of its authorization request still
+  // calls the address it was given: its grant takes that ref, once
+  if (ref && !grant.ref) {
+    ctx.waitUntil(env.DB.prepare(`UPDATE mcp_grant SET ref = ? WHERE id = ? AND ref IS NULL`).bind(ref, grant.id).run().catch(() => {}));
+  }
 
   const version = request.headers.get("mcp-protocol-version");
   if (version && !MCP_PROTOCOL_VERSIONS.includes(version) && !MCP_MODERN_VERSIONS.includes(version)) {

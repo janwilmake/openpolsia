@@ -104,6 +104,11 @@
 // there in Firmkit (serverInfo, instructions, tools, skills with digests of
 // the served bytes); a company's addresses on its own brand's apps domain;
 // a Firmkit user's new company is a Firmkit company.
+// Stores: /mcp?ref=<store> (the 401 and the metadata carry the ref, the SDK
+// client's whole flow with it, tokens bound to <host>/mcp all the same, the
+// ref on the grant; a weird ref dropped, other queries and the other brand
+// refused; a grant without one takes the first /mcp?ref=); Glama's
+// /.well-known/glama.json.
 import assert from "node:assert/strict";
 import { readFileSync, readdirSync } from "node:fs";
 import { createHash } from "node:crypto";
@@ -232,6 +237,8 @@ main.exec(readFileSync(join(ROOT, "migrations/0048_mcp_client_dedupe.sql"), "utf
 main.exec(readFileSync(join(ROOT, "migrations/0010_alert_log.sql"), "utf8"));
 main.exec(readFileSync(join(ROOT, "migrations/0041_mcp_secret_link.sql"), "utf8"));
 main.exec(readFileSync(join(ROOT, "migrations/0042_mcp_sessions.sql"), "utf8"));
+// The store a connection came from (?ref= on the MCP address)
+main.exec(readFileSync(join(ROOT, "migrations/0050_mcp_grant_ref.sql"), "utf8"));
 main.exec(readFileSync(join(ROOT, "migrations/0044_routine_triggers.sql"), "utf8"));
 main.exec(readFileSync(join(ROOT, "migrations/0045_stripe_approval_link.sql"), "utf8"));
 main.exec(readFileSync(join(ROOT, "migrations/0022_files.sql"), "utf8"));
@@ -5217,6 +5224,146 @@ await test("Firmkit: a connection made on firmkit.cc (consent in Firmkit) works 
   const bad = await call(String(u), { headers: { cookie: nine } });
   assert.notEqual(bad.status, 200);
   assert.doesNotMatch(await bad.text(), /<form/);
+});
+
+// ---------- Stores: ?ref=<store> on the MCP address, Glama's file ----------
+
+/** The OAuth flow on a host by hand, with this `resource` (a store's
+ *  address with its ?ref=, or something else) at authorize and token */
+async function connectWithResource(site: string, cookie: string, resource: string) {
+  const reg = await call(site + "/oauth/register", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ client_name: "Store check", redirect_uris: [REDIRECT] }) });
+  const id = ((await reg.json()) as any).client_id as string;
+  const verifier = b64url(crypto.getRandomValues(new Uint8Array(40)));
+  const u = new URL(site + "/oauth/authorize");
+  for (const [k, v] of Object.entries({ response_type: "code", client_id: id, redirect_uri: REDIRECT, code_challenge: await s256(verifier), code_challenge_method: "S256", state: "st", resource })) u.searchParams.set(k, v);
+  const page = await call(String(u), { headers: { cookie } });
+  if (page.status !== 200) return { page };
+  const fields = hiddenFields(await page.text());
+  const res = await call(site + "/oauth/consent", { method: "POST", headers: { ...sameSite(cookie), ...FORM }, body: form({ ...fields, decision: "allow" }) });
+  assert.equal(res.status, 302, "consent");
+  const tok = await call(site + "/oauth/token", { method: "POST", headers: FORM, body: form({ grant_type: "authorization_code", code: codeOf(res), redirect_uri: REDIRECT, client_id: id, code_verifier: verifier, resource }) });
+  assert.equal(tok.status, 200, "token exchange");
+  const t = (await tok.json()) as { access_token: string; refresh_token: string };
+  const grant = q(`SELECT id, ref FROM mcp_grant ORDER BY created_at DESC, rowid DESC LIMIT 1`)[0] as { id: string; ref: string | null };
+  return { page, fields, clientId: id, ...t, grant };
+}
+const pingAt = (url: string, token?: string) =>
+  call(url, { method: "POST", headers: { ...(token ? { authorization: `Bearer ${token}` } : {}), "content-type": "application/json" }, body: JSON.stringify(ping) });
+
+await test("stores: /mcp?ref=mcp-so: the 401 and the metadata carry the ref; a weird ref is left out", async () => {
+  const unauth = await pingAt(FK_MCP + "?ref=mcp-so");
+  assert.equal(unauth.status, 401);
+  assert.equal(unauth.headers.get("www-authenticate"), `Bearer resource_metadata="${FK}/.well-known/oauth-protected-resource?ref=mcp-so"`);
+  for (const p of ["/.well-known/oauth-protected-resource", "/.well-known/oauth-protected-resource/mcp"]) {
+    const prm = (await (await call(FK + p + "?ref=mcp-so")).json()) as any;
+    assert.equal(prm.resource, FK_MCP + "?ref=mcp-so", "the address the client used (RFC 9728 3.3)");
+    assert.deepEqual(prm.authorization_servers, [FK]);
+  }
+  for (const weird of ["MCP-SO", "a".repeat(33), "x y", "<b>", "mcp_so", ""]) {
+    const res = await pingAt(FK_MCP + "?ref=" + encodeURIComponent(weird));
+    assert.equal(res.headers.get("www-authenticate"), `Bearer resource_metadata="${FK}/.well-known/oauth-protected-resource"`, weird);
+    assert.equal(((await (await call(FK + "/.well-known/oauth-protected-resource?ref=" + encodeURIComponent(weird))).json()) as any).resource, FK_MCP, weird);
+  }
+  // Two refs: none
+  assert.equal(((await (await call(FK + "/.well-known/oauth-protected-resource?ref=a&ref=b")).json()) as any).resource, FK_MCP);
+  // The browser page and the 405 don't mind the query
+  assert.equal((await call(FK_MCP + "?ref=mcp-so", { headers: { Accept: "text/html" } })).status, 200);
+  assert.equal((await call(FK_MCP + "?ref=mcp-so", { headers: { Accept: "text/event-stream" } })).status, 405);
+});
+
+await test("stores: the MCP SDK client on https://firmkit.cc/mcp?ref=mcp-so: OAuth with the ref in the resource, then tools; the grant records mcp-so, tokens are for firmkit.cc/mcp", async () => {
+  const STORE_URL = FK_MCP + "?ref=mcp-so";
+  const provider = new TestProvider("Store client (check)");
+  const first = new StreamableHTTPClientTransport(new URL(STORE_URL), { authProvider: provider, fetch: call as typeof fetch });
+  await assert.rejects(new Client({ name: "check", version: "1" }).connect(first), (e: unknown) => e instanceof UnauthorizedError);
+  const authUrl = provider.authUrl!;
+  assert.equal(authUrl.origin + authUrl.pathname, FK + "/oauth/authorize");
+  assert.equal(authUrl.searchParams.get("resource"), STORE_URL, "the client sends the address it was given");
+  const page = await call(String(authUrl), { headers: { cookie: nine } });
+  assert.equal(page.status, 200);
+  const fields = hiddenFields(await page.text());
+  assert.equal(fields.resource, STORE_URL, "the ref goes through the consent form");
+  // The form's ref is signed: another ref (or none) with the same signature is refused
+  for (const resource of [FK_MCP + "?ref=other", FK_MCP]) {
+    const forged = await call(FK + "/oauth/consent", { method: "POST", headers: { ...sameSite(nine), ...FORM }, body: form({ ...fields, resource, decision: "allow" }) });
+    assert.equal(forged.status, 400, resource);
+  }
+  const allowed = await call(FK + "/oauth/consent", { method: "POST", headers: { ...sameSite(nine), ...FORM }, body: form({ ...fields, decision: "allow" }) });
+  assert.equal(allowed.status, 302);
+  await first.finishAuth(codeOf(allowed));
+  const grant = q(`SELECT id, ref, client_name FROM mcp_grant ORDER BY created_at DESC, rowid DESC LIMIT 1`)[0] as any;
+  assert.equal(grant.client_name, "Store client (check)");
+  assert.equal(grant.ref, "mcp-so", "the store is recorded on the grant");
+  assert.deepEqual(
+    q(`SELECT DISTINCT resource FROM mcp_token WHERE grant_id = ?`, grant.id).map((r) => r.resource),
+    [FK_MCP],
+    "tokens are for firmkit.cc/mcp, the ref taken off"
+  );
+
+  const client = new Client({ name: "check", version: "1" });
+  await client.connect(new StreamableHTTPClientTransport(new URL(STORE_URL), { authProvider: provider, fetch: call as typeof fetch }));
+  assert.equal(client.getServerVersion()?.name, "firmkit");
+  const { tools } = await client.listTools();
+  assert.ok(tools.some((t) => t.name === "whoami"));
+  const who = await client.callTool({ name: "whoami", arguments: {} });
+  assert.equal(who.isError, false);
+  assert.equal(JSON.parse((who.content as any)[0].text).company.slug, "kitco");
+  // The same token on the address without the ref; a refresh with the store's address as resource
+  assert.equal((await pingAt(FK_MCP, provider.saved.access_token)).status, 200, "firmkit.cc/mcp without the ref");
+  const refreshed = await call(FK + "/oauth/token", { method: "POST", headers: FORM, body: form({ grant_type: "refresh_token", refresh_token: provider.saved.refresh_token, client_id: provider.client.client_id, resource: STORE_URL }) });
+  assert.equal(refreshed.status, 200, "refresh with the store's address as resource");
+  const t2 = (await refreshed.json()) as any;
+  // Not on the other brand, with or without a ref
+  for (const at of [MCP_URL, MCP_URL + "?ref=mcp-so"]) assert.equal((await pingAt(at, t2.access_token)).status, 401, at);
+  assert.equal(q(`SELECT ref FROM mcp_grant WHERE id = ?`, grant.id)[0].ref, "mcp-so");
+});
+
+await test("stores: a weird ref connects with no ref; another query or the other brand's address is another resource", async () => {
+  const weird = await connectWithResource(FK, nine, FK_MCP + "?ref=" + encodeURIComponent("Drop Me<script>"));
+  assert.equal(weird.grant!.ref, null, "a weird ref is dropped");
+  assert.equal(weird.fields!.resource, FK_MCP, "and isn't put on the consent form");
+  assert.equal((await pingAt(FK_MCP, weird.access_token!)).status, 200, "the connection works");
+  assert.equal((await connectWithResource(FK, nine, FK_MCP + "?ref=" + "a".repeat(33))).grant!.ref, null, "33 characters");
+  const ref32 = "a-1".repeat(10) + "zz";
+  assert.equal((await connectWithResource(FK, nine, FK_MCP + "?ref=" + ref32)).grant!.ref, ref32, "32 characters");
+  for (const resource of [FK_MCP + "?ref=x&other=1", FK_MCP + "?other=1", FK_MCP + "/?ref=x", FK_MCP + "?ref=x#f", "https://firmkit.cc.evil.example/mcp?ref=x", MCP_URL + "?ref=mcp-so"]) {
+    const r = await connectWithResource(FK, nine, resource);
+    assert.notEqual(r.page.status, 200, resource);
+    assert.doesNotMatch(await r.page.text(), /<form/, resource);
+  }
+  // The token endpoint: the other brand's store address is refused
+  const op = await rawConnect(ten);
+  const other = await call(ORIGIN + "/oauth/token", { method: "POST", headers: FORM, body: form({ grant_type: "refresh_token", refresh_token: op.refresh_token, client_id: op.clientId, resource: FK_MCP + "?ref=mcp-so" }) });
+  assert.equal(other.status, 400);
+  assert.equal(((await other.json()) as any).error, "invalid_target");
+  assert.equal((await pingAt(FK_MCP + "?ref=mcp-so", op.access_token)).status, 401, "an openpolsia.com token at firmkit.cc/mcp?ref=");
+});
+
+await test("stores: a grant made without a ref takes the ref of its first /mcp?ref= request; a set ref stays", async () => {
+  const c = await connectWithResource(FK, nine, FK_MCP);
+  assert.equal(c.grant!.ref, null);
+  const refNow = () => q(`SELECT ref FROM mcp_grant WHERE id = ?`, c.grant!.id)[0].ref;
+  assert.equal((await pingAt(FK_MCP + "?ref=BAD!", c.access_token)).status, 200);
+  assert.equal(refNow(), null, "a weird ref isn't stored");
+  assert.equal((await pingAt(FK_MCP + "?ref=smithery", c.access_token)).status, 200);
+  assert.equal(refNow(), "smithery");
+  assert.equal((await pingAt(FK_MCP + "?ref=glama", c.access_token)).status, 200);
+  assert.equal(refNow(), "smithery", "the first one stays");
+  // The count per store (the query in the PR)
+  const perStore = q(`SELECT COALESCE(ref, '(none)') AS store, COUNT(*) AS connections, COUNT(DISTINCT user_id) AS users FROM mcp_grant GROUP BY 1 ORDER BY 2 DESC`);
+  assert.ok(perStore.some((r) => r.store === "mcp-so" && r.connections >= 1));
+  assert.ok(perStore.some((r) => r.store === "smithery" && r.connections === 1));
+});
+
+await test("Glama: /.well-known/glama.json on firmkit.cc and openpolsia.com (connector.json: the maintainer's email)", async () => {
+  for (const site of [FK, ORIGIN]) {
+    const res = await call(site + "/.well-known/glama.json");
+    assert.equal(res.status, 200, site);
+    assert.match(res.headers.get("content-type") || "", /^application\/json/);
+    const doc = (await res.json()) as any;
+    assert.deepEqual(doc, { $schema: "https://glama.ai/mcp/schemas/connector.json", maintainers: [{ email: "support@firmkit.cc" }] }, site);
+    assert.equal((await call(site + "/.well-known/glama.json", { method: "POST" })).status, 405);
+  }
 });
 
 await test("Firmkit: MCP on firmkit.cc speaks Firmkit (initialize, tools, skills with their digests); a Firmkit company's addresses on firmkit.cloud", async () => {
