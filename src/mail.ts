@@ -17,6 +17,7 @@
 import { sha256Hex } from "./encode";
 
 import { companyAddress } from "./hosts";
+import { DEFAULT_BRAND, brandText, type Brand } from "./brand";
 
 /** Max emails a day per company (AI email and approved replies), to protect
  *  deliverability for all. */
@@ -259,14 +260,19 @@ export async function sendCompanyEmail(
  *  e.g. "your domain is live". Not a company email: it isn't stored in the
  *  company's inbox and doesn't use the company's daily budget; the caller
  *  takes a place of a platform-wide daily cap first (caps.ts). Resend sends
- *  the same idempotency key only once within 24 hours. */
+ *  the same idempotency key only once within 24 hours.
+ *  brand: the company's (brand.ts companyBrand): the sender's name, the
+ *  text and its links in that brand (a Firmkit founder reads Firmkit and
+ *  firmkit.cc). The address stays noreply@openpolsia.com for every brand
+ *  until firmkit.cloud is a verified sending domain. */
 export async function sendPlatformEmail(
   resendApiKey: string,
-  mail: { to: string; subject: string; text: string },
+  mail: { to: string; subject: string; text: string; brand?: Brand },
   idempotencyKey?: string
 ): Promise<boolean> {
   const to = singleAddress(mail.to);
   if (!to || !resendApiKey) return false;
+  const brand = mail.brand || DEFAULT_BRAND;
   try {
     const res = await fetch("https://api.resend.com/emails", {
       method: "POST",
@@ -275,7 +281,7 @@ export async function sendPlatformEmail(
         "Content-Type": "application/json",
         ...(idempotencyKey ? { "Idempotency-Key": idempotencyKey.slice(0, 256) } : {})
       },
-      body: JSON.stringify({ from: "OpenPolsia <noreply@openpolsia.com>", to: [to], subject: mail.subject, text: mail.text })
+      body: JSON.stringify({ from: `${brand.name} <noreply@openpolsia.com>`, to: [to], subject: brandText(mail.subject, brand), text: brandText(mail.text, brand) })
     });
     if (!res.ok) console.log("platform email failed", res.status);
     return res.ok;

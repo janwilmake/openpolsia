@@ -41,6 +41,7 @@ import { googleSignInRedirect } from "./auth";
 import { reserveDailyCap, reserveDailyLimit } from "./caps";
 import { b64url, sha256, sha256Hex, timingSafeEqual } from "./encode";
 import { PLATFORM_DOMAIN } from "./hosts";
+import { brandOfHost, siteBrandOf } from "./brand";
 import { hostBlockReason, readCapped } from "./net-guard";
 import { ipLimitKey } from "./repos-host";
 import { consentPageHTML, oauthErrorPageHTML, CONSENT_HEADERS } from "./pages/mcp-consent";
@@ -71,11 +72,15 @@ const CIMD_MAX_BYTES = 64 * 1024;
  *  any other preset (the old "read" and "build") are revoked on use. */
 export const MCP_SCOPE = "full";
 
-/** The issuer, https://openpolsia.com (from PLATFORM_DOMAIN); in wrangler
- *  dev (LOCAL_DEV) on localhost, that origin. */
+/** The issuer: the brand's site the client used (brand.ts), so connectors
+ *  added with https://firmkit.cc/mcp are Firmkit's issuer and resource and
+ *  the ones added with openpolsia.com stay openpolsia.com's; each token,
+ *  code and refresh token is bound to its resource (<issuer>/mcp) and works
+ *  only there. Any other host: https://openpolsia.com (PLATFORM_DOMAIN).
+ *  In wrangler dev (LOCAL_DEV) on localhost, that origin. */
 export function issuerOf(env: Pick<Env, "LOCAL_DEV">, url: URL): string {
   if (env.LOCAL_DEV === "1" && /^(localhost|127\.0\.0\.1)$/.test(url.hostname)) return url.origin;
-  return `https://${PLATFORM_DOMAIN}`;
+  return `https://${siteBrandOf(url.hostname)?.siteDomain || PLATFORM_DOMAIN}`;
 }
 /** The one resource tokens are for: <issuer>/mcp */
 export const resourceOf = (issuer: string) => issuer + MCP_PATH;
@@ -117,7 +122,7 @@ export function protectedResourceMetadata(issuer: string) {
     authorization_servers: [issuer],
     bearer_methods_supported: ["header"],
     scopes_supported: [MCP_SCOPE],
-    resource_name: "OpenPolsia"
+    resource_name: brandOfHost(new URL(issuer).hostname).name
   };
 }
 
@@ -677,7 +682,9 @@ async function consentPage(env: Env, userId: string, r: AuthRequest, error?: str
       sig: await consentSig(env, userId, ts, r)
     },
     error
-  });
+    // The page's own text in the brand of the issuer the request is for
+    // (r.resource is <issuer>/mcp, checked); the request itself as it is
+  }, brandOfHost(new URL(r.resource).hostname));
   return new Response(html, { status, headers: CONSENT_HEADERS });
 }
 

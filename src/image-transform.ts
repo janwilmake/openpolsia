@@ -12,6 +12,7 @@
 import { reserveDailyLimit } from "./caps";
 import { recordImageTransformUsage } from "./metrics";
 import { readCapped } from "./net-guard";
+import { PLATFORM_DOMAINS } from "./hosts";
 
 export const IMAGE_TRANSFORM_PATH = "/api/images/transform";
 export const MAX_IMAGE_INPUT_BYTES = 20 * 1024 * 1024;
@@ -29,12 +30,13 @@ const FORMATS: Record<string, "image/png" | "image/webp" | "image/jpeg" | "image
 };
 const KNOWN = new Set(["width", "height", "fit", "gravity", "rotate", "flip", "format", "quality", "blur", "background", "trim", "segment"]);
 
-/** Is this URL the images API (openpolsia.com or www)? */
+/** Is this URL the images API (openpolsia.com, firmkit.cc or their www:
+ *  the texts a Firmkit founder's agent reads name firmkit.cc, brand.ts)? */
 export function isImageTransformUrl(raw: string): boolean {
   try {
     const u = new URL(raw);
     const h = u.hostname.toLowerCase();
-    return u.protocol === "https:" && (h === "openpolsia.com" || h === "www.openpolsia.com") && u.pathname === IMAGE_TRANSFORM_PATH;
+    return u.protocol === "https:" && PLATFORM_DOMAINS.some((d) => h === d || h === "www." + d) && u.pathname === IMAGE_TRANSFORM_PATH;
   } catch {
     return false;
   }

@@ -64,7 +64,10 @@ export function companyTrash(o: { sql: any; env?: Env; companyId: string; apps?:
 /** The website's own domains when active (read by the DO before the call):
  *  cards tag links to them, image URLs use them. */
 export const ownDomainsOf = (ctx: ToolContext) => ctx.apps?.knownOwnDomains() || {};
-export const siteOf = (ctx: ToolContext): SiteRef => ({ slug: ctx.companySlug, domain: ownDomainsOf(ctx)[MAIN_APP]?.production || null });
+export const siteOf = (ctx: ToolContext): SiteRef => ({ slug: ctx.companySlug, domain: ownDomainsOf(ctx)[MAIN_APP]?.production || null, sitesDomain: sitesDomainOf(ctx) });
+/** The apps domain of the company's brand (openpolsia.app or
+ *  firmkit.cloud, read by the DO with the own domains): its addresses */
+export const sitesDomainOf = (ctx: ToolContext): string | undefined => ctx.apps?.sitesDomain();
 
 /** Text from anywhere on one line: no line breaks or control characters, capped. */
 export function oneLine(v: unknown, max: number): string {

@@ -43,6 +43,7 @@ import { findZone, mxHosts } from "./domain-dns";
 import { detectProvider, nameField, PROVIDERS, type ProviderKey } from "./domain-guide";
 import { reserveDailyCap, reserveDailyLimit } from "./caps";
 import { mailIdentity, sendPlatformEmail } from "./mail";
+import { companyBrand } from "./brand";
 import { alertOwner } from "./owner-alert";
 
 const RESEND = "https://api.resend.com";
@@ -687,6 +688,7 @@ async function emailFounder(env: Pick<Env, "DB" | "RESEND_API_KEY"> & { BETTER_A
     await sendPlatformEmail(
       env.RESEND_API_KEY,
       {
+        brand: await companyBrand(env.DB, row.company_id),
         to: f.email,
         subject: what === "verified" ? `${address} is ready` : what === "removed" ? `Email on ${row.domain} was removed` : `Email on ${row.domain} isn't set up`,
         text: text.join("\n")

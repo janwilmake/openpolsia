@@ -36,10 +36,12 @@ const SLUG = "acme";
 
 /** A company (its DO side: CompanyApps on Node's SQLite), an edge with its
  *  own clock and Worker Loader, and counters on every RPC to the DO. */
-function setup(opts: { paid?: boolean; control?: (inner: EdgeControl) => EdgeControl; companyId?: string; limits?: Partial<typeof EDGE_LIMITS>; edgeLoader?: ReturnType<typeof fakeLoader> } = {}) {
+function setup(
+  opts: { paid?: boolean; control?: (inner: EdgeControl) => EdgeControl; companyId?: string; limits?: Partial<typeof EDGE_LIMITS>; edgeLoader?: ReturnType<typeof fakeLoader>; brand?: string } = {}
+) {
   const hits: any[] = [];
   const companyId = opts.companyId || "c1";
-  const c = fakeCompany({ paid: opts.paid, onHits: (h) => hits.push(...h), companyId });
+  const c = fakeCompany({ paid: opts.paid, onHits: (h) => hits.push(...h), companyId, brand: opts.brand });
   const rpc = { record: 0, unchanged: 0, code: 0, file: 0, files: [] as string[], reports: [] as EdgeReport[] };
   const inner = edgeControlOf(c.apps);
   const counting: EdgeControl = {
@@ -314,6 +316,49 @@ await test("the AI and the dashboard get the own domain as the address once it i
     await t.settle();
   } finally {
     t.cleanup();
+  }
+});
+
+await test("Firmkit (brand.ts): a Firmkit company's apps are shown on firmkit.cloud (deploy, list, test, promote, rollback), served the same on both apps domains; an OpenPolsia company's stay on openpolsia.app", async () => {
+  const t = setup({ brand: "firmkit" });
+  const op = setup({ companyId: "c2" });
+  try {
+    const site = await t.deploy(MAIN_APP, { "index.html": "website" });
+    assert.equal(site.liveUrl, "https://acme.firmkit.cloud");
+    assert.match(String(site.previewUrl), /^https:\/\/site--preview-[a-z0-9]+--acme\.firmkit\.cloud$/);
+    const shop = await t.deploy("shop", { "index.html": "shop" });
+    assert.equal(shop.liveUrl, "https://shop--acme.firmkit.cloud");
+    assert.deepEqual(
+      t.c.apps.list(SLUG).map((a) => a.liveUrl).sort(),
+      ["https://acme.firmkit.cloud", "https://shop--acme.firmkit.cloud"]
+    );
+    const tested = await t.c.apps.test({ name: "shop", path: "/" }, SLUG);
+    assert.match(String(tested.url), /^https:\/\/shop--preview-[a-z0-9]+--acme\.firmkit\.cloud\/$/);
+    assert.equal(tested.status, 200);
+    assert.equal(t.c.apps.promote("shop", SLUG).liveUrl, "https://shop--acme.firmkit.cloud");
+    await t.deploy("shop", { "index.html": "shop 2" });
+    assert.equal(t.c.apps.rollback("shop", SLUG).liveUrl, "https://shop--acme.firmkit.cloud");
+    // One app on both apps domains: the same answer, no redirect
+    for (const origin of ["https://shop--acme.firmkit.cloud", "https://shop--acme.openpolsia.app"]) {
+      const res = await t.edge.serve(new Request(origin + "/"), t.env, t.ctx, t.target("shop"));
+      assert.equal(res.status, 200, origin);
+      assert.equal(await res.text(), "shop", origin);
+    }
+    // An app's cookie for the whole apps domain is dropped there too (until
+    // firmkit.cloud is on the Public Suffix List)
+    await t.deploy("api", {
+      "index.js": `export default { fetch() { const h = new Headers(); h.append("set-cookie", "a=1; Domain=firmkit.cloud; Path=/"); h.append("set-cookie", "b=2; Path=/"); return new Response("ok", { headers: h }); } };`
+    });
+    const cookies = (await t.edge.serve(new Request("https://api--acme.firmkit.cloud/"), t.env, t.ctx, t.target("api"))).headers.getSetCookie();
+    assert.deepEqual(cookies, ["b=2; Path=/"]);
+    // An OpenPolsia company (brand NULL): unchanged
+    const own = await op.deploy(MAIN_APP, { "index.html": "op" });
+    assert.equal(own.liveUrl, "https://acme.openpolsia.app");
+    await t.settle();
+    await op.settle();
+  } finally {
+    t.cleanup();
+    op.cleanup();
   }
 });
 

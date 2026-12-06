@@ -135,7 +135,9 @@ export function companyTools(ctx: ToolContext): Record<string, any> {
     slug: () => ctx.companySlug,
     apps: ctx.apps,
     onDataChange: ctx.onDataChange,
-    approvalLink: (cardId) => makeApprovalLink(ctx.db, { grantId: ctx.mcp?.grantId || "", userId: ctx.mcp?.userId || "", origin: ctx.mcp?.origin || "", companyId: ctx.companyId, cardId })
+    approvalLink: (cardId) => makeApprovalLink(ctx.db, { grantId: ctx.mcp?.grantId || "", userId: ctx.mcp?.userId || "", origin: ctx.mcp?.origin || "", companyId: ctx.companyId, cardId }),
+    // The confirm link's host, named in the card and the note (brand.ts linkSite)
+    linkOrigin: ctx.mcp?.origin
   };
   const out: Record<string, any> = {
     whoami: whoamiTool(ctx),

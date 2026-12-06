@@ -62,6 +62,7 @@ import { SKILLS_EXTENSION, readSkillResource, skillResources, skillsRequest, typ
 import { STAGE_RULES, isSkillName, nextSkill, type NextSkill } from "./mcp-stage";
 import { withToolMeta } from "./mcp-tool-meta";
 import type { Env } from "./types";
+import { brandJson, brandOfHost, brandText, type Brand } from "./brand";
 import mcpPageHTML from "../public/mcp.html";
 
 /** Newest first; an unknown version asked for gets the newest. */
@@ -72,7 +73,8 @@ export const MCP_MODERN_VERSIONS = ["2026-07-28"];
 // MCP Apps (io.modelcontextprotocol/ui) declared too: claude.ai shows a
 // server's views only when it does
 export const MCP_CAPABILITIES = { tools: { listChanged: false }, resources: { listChanged: false }, extensions: { [SKILLS_EXTENSION]: {}, "io.modelcontextprotocol/ui": { mimeTypes: [MCP_APP_MIME] } } };
-const SERVER_INFO = { name: "openpolsia", title: "OpenPolsia", version: "1.0.0" };
+/** Who answers: OpenPolsia on openpolsia.com, Firmkit on firmkit.cc (brand.ts) */
+export const serverInfoOf = (brand: Brand) => ({ name: brand.id, title: brand.name, version: "1.0.0" });
 /** How long a modern client may keep tools/list and server/discover
  *  (they follow the founder's company: private) */
 const CLAUDE_APP_DOMAIN = false;
@@ -207,10 +209,17 @@ export function mcpPageWanted(request: Request): boolean {
 /** /mcp on the platform host. */
 export async function handleMcp(request: Request, env: Env, ctx: Pick<ExecutionContext, "waitUntil">, url: URL): Promise<Response> {
   if (request.method === "OPTIONS") return new Response(null, { status: 204, headers: CORS });
-  if (mcpPageWanted(request)) return new Response(mcpPageHTML, { headers: { "Content-Type": "text/html;charset=utf-8", Vary: "Accept" } });
+  // The page in the host's brand (brand.ts): a static page, no request data
+  if (mcpPageWanted(request)) return new Response(brandText(mcpPageHTML, brandOfHost(url.hostname)), { headers: { "Content-Type": "text/html;charset=utf-8", Vary: "Accept" } });
   if (request.method !== "POST") return reply({ error: "Use POST: this server answers with JSON only (no SSE stream)" }, 405, { Allow: "POST, OPTIONS" });
   if (!originAllowed(request.headers.get("origin"))) return reply({ error: "Origin not allowed" }, 403);
   const issuer = issuerOf(env, url);
+  // The brand of the host the client uses (brand.ts): its name in the
+  // instructions, tool descriptions, skills and views. Tool results are
+  // data and stay as they are (their addresses follow the company's brand).
+  const brand = brandOfHost(url.hostname);
+  const serverInfo = serverInfoOf(brand);
+  const inBrand = <T>(value: T): T => brandJson(value, brand);
 
   const auth = request.headers.get("authorization") || "";
   const m = auth.match(/^Bearer\s+(\S+)$/i);
@@ -279,11 +288,13 @@ export async function handleMcp(request: Request, env: Env, ctx: Pick<ExecutionC
   // A result: a modern one says it is complete, who answers, and (lists,
   // reads) how long it may be kept
   const done = (result: Record<string, unknown>, cache?: Record<string, unknown>) =>
-    reply(rpcResult(id, modern ? { resultType: "complete", ...cache, ...result, _meta: { "io.modelcontextprotocol/serverInfo": SERVER_INFO } } : result));
+    reply(rpcResult(id, modern ? { resultType: "complete", ...cache, ...result, _meta: { "io.modelcontextprotocol/serverInfo": serverInfo } } : result));
   const skillsAnswer = async (p: Promise<SkillsAnswer>) => {
     try {
       const a = await p;
-      return "error" in a ? reply({ jsonrpc: "2.0", id, error: a.error }) : done(a.result);
+      // The skills are already in the brand, digests of those bytes
+      // (mcp-skills.ts); inBrand does the rest of resources/list (the views)
+      return "error" in a ? reply({ jsonrpc: "2.0", id, error: a.error }) : done(inBrand(a.result));
     } catch (e) {
       console.error("mcp skills failed", String((e as Error)?.message || e).slice(0, 200));
       return reply(rpcError(id, -32603, "The skills couldn't be read. Try again in a minute."));
@@ -312,8 +323,8 @@ export async function handleMcp(request: Request, env: Env, ctx: Pick<ExecutionC
       rpcResult(id, {
         protocolVersion: MCP_PROTOCOL_VERSIONS.includes(asked) ? asked : MCP_PROTOCOL_VERSIONS[0],
         capabilities: MCP_CAPABILITIES,
-        serverInfo: SERVER_INFO,
-        instructions: mcpInstructions(started.company, next)
+        serverInfo,
+        instructions: brandText(mcpInstructions(started.company, next), brand)
       }),
       200,
       started.id ? { [SESSION_HEADER]: started.id } : {}
@@ -325,18 +336,18 @@ export async function handleMcp(request: Request, env: Env, ctx: Pick<ExecutionC
     // The skills, the same for everyone (mcp-skills.ts)
     case "skills/list":
     case "skills/get":
-      return skillsAnswer(skillsRequest(msg.method, msg.params) as Promise<SkillsAnswer>);
+      return skillsAnswer(skillsRequest(msg.method, msg.params, brand) as Promise<SkillsAnswer>);
     // The MCP apps' views (ui://, mcp-apps.ts) and the skills' files
     // (skill://): static, the same for everyone
     case "resources/list":
-      return skillsAnswer(skillResources().then((resources) => ({ result: { resources: [...appResources(), ...resources], ...PRIVATE_CACHE } })));
+      return skillsAnswer(skillResources(brand).then((resources) => ({ result: { resources: [...appResources(), ...resources], ...PRIVATE_CACHE } })));
     case "resources/templates/list":
       return done({ resourceTemplates: [] });
     case "resources/read": {
       const uri = msg.params?.uri;
       if (typeof uri !== "string" || !uri) return reply(rpcError(id, -32602, "params.uri is required"));
       // By scheme: skill:// is a skill's file, the rest an app's view
-      if (uri.startsWith("skill://")) return skillsAnswer(readSkillResource(uri));
+      if (uri.startsWith("skill://")) return skillsAnswer(readSkillResource(uri, brand));
       // Claude's sandbox origin, from the URL the connector was added with
       // (this request's, without the query)
       const clientName = String(msg.params?._meta?.["io.modelcontextprotocol/clientInfo"]?.name ?? grant.client_name ?? "");
@@ -346,7 +357,7 @@ export async function handleMcp(request: Request, env: Env, ctx: Pick<ExecutionC
       console.log(JSON.stringify({ mcp: "resources/read", uri: uri.slice(0, 80), found: !!view }));
       // A view's read in the plain shape (no resultType or server _meta), the
       // shape of views claude.ai does show
-      return view ? reply(rpcResult(id, view)) : reply(rpcError(id, -32002, "Resource not found"));
+      return view ? reply(rpcResult(id, inBrand(view))) : reply(rpcError(id, -32002, "Resource not found"));
     }
   }
 
@@ -360,14 +371,15 @@ export async function handleMcp(request: Request, env: Env, ctx: Pick<ExecutionC
       if (!(await startAllowed())) return startLimited();
       const next = state.company ? await stageOf(state.company.id, stubOf(state.company.id), caller()) : null;
       return done(
-        { supportedVersions: [...MCP_MODERN_VERSIONS, ...MCP_PROTOCOL_VERSIONS], capabilities: MCP_CAPABILITIES, instructions: mcpInstructions(state.company, next) },
+        { supportedVersions: [...MCP_MODERN_VERSIONS, ...MCP_PROTOCOL_VERSIONS], capabilities: MCP_CAPABILITIES, instructions: brandText(mcpInstructions(state.company, next), brand) },
         PRIVATE_CACHE
       );
     }
     case "tools/list": {
       const companyTools = state.company ? await stubOf(state.company.id).mcpTools(caller()) : await mcpToolListWithoutCompany();
-      // Every tool with its title and annotations (mcp-tool-meta.ts)
-      return done({ tools: [...accountTools(), ...[...appTools(), ...companyTools].map(withCompanyArg)].map(withToolMeta) }, PRIVATE_CACHE);
+      // Every tool with its title and annotations (mcp-tool-meta.ts), in the
+      // host's brand
+      return done(inBrand({ tools: [...accountTools(), ...[...appTools(), ...companyTools].map(withCompanyArg)].map(withToolMeta) }), PRIVATE_CACHE);
     }
     case "tools/call": {
       const asked = msg.params?.name;

@@ -1,5 +1,162 @@
+// The brands: OpenPolsia and Firmkit, the same product under two names
+// (research/rename-firmkit.md, step 1: both names work). One worker, one
+// database, the same logo; what differs is the name and the domains.
+//
+// Which brand a text uses:
+// - A page or an MCP answer: the host it was asked on (siteBrandOf):
+//   firmkit.cc is Firmkit, openpolsia.com (and anything else) OpenPolsia.
+// - What can't know the host (an email from the cron, an app's address in a
+//   tool result): the brand stored on the company (company.brand, set from
+//   the founder's user.brand when the company is made; user.brand is the
+//   host the founder signed up on). NULL is OpenPolsia (migration 0047).
+//
+// Texts are written once, naming OpenPolsia; brandText turns them into
+// another brand's on the way out. For OpenPolsia it changes nothing, so
+// openpolsia.com stays exactly as it was. Only text we wrote is branded,
+// never data: whole static pages (the landing page, pricing, terms), MCP
+// tool, skill and view texts, platform emails; a page with request or stored
+// data in it (the consent page, confirm pages, the moved screen, the domain
+// page) brands its template only (brandTemplate), and tool results are
+// left as they are (their links' texts name the link's host: linkSite).
+//
+// Not a brand's: the internal names (the worker, D1, R2, KV, the
+// openpolsia.json settings file, x-openpolsia-* headers, ui://openpolsia/
+// views), fallback.openpolsia.com (founders' own domains point there),
+// <slug>-repos.openpolsia.com and stripe.openpolsia.com, and email:
+// <slug>@openpolsia.app and noreply@openpolsia.com for every brand until
+// firmkit.cloud is a sending domain of its own.
+//
+// No imports: hosts.ts, the pages and the checks use it as it is.
+
+export type BrandId = "openpolsia" | "firmkit";
+
+export interface Brand {
+  id: BrandId;
+  /** The product's name in text */
+  name: string;
+  /** The site, the MCP endpoint (/mcp) and its OAuth server */
+  siteDomain: string;
+  /** Where companies' websites and apps are: <slug>.<appsDomain> */
+  appsDomain: string;
+  /** The source code (the GitHub stars in the menu count this repo) */
+  repo: string;
+  /** The brand's GitHub organization and X account */
+  github: string;
+  x: string | null;
+}
+
+export const BRANDS: Record<BrandId, Brand> = {
+  openpolsia: {
+    id: "openpolsia",
+    name: "OpenPolsia",
+    siteDomain: "openpolsia.com",
+    appsDomain: "openpolsia.app",
+    repo: "https://github.com/janwilmake/openpolsia",
+    github: "https://github.com/janwilmake",
+    x: null
+  },
+  firmkit: {
+    id: "firmkit",
+    name: "Firmkit",
+    siteDomain: "firmkit.cc",
+    appsDomain: "firmkit.cloud",
+    repo: "https://github.com/janwilmake/openpolsia",
+    github: "https://github.com/firmkit-ai",
+    x: "https://x.com/firmkit_ai"
+  }
+};
+
+/** What texts are written in, and what an unknown or NULL brand is. */
+export const DEFAULT_BRAND: Brand = BRANDS.openpolsia;
+export const ALL_BRANDS: Brand[] = Object.values(BRANDS);
+
+/** A stored brand (user.brand, company.brand): NULL or unknown is OpenPolsia. */
+export function brandOf(id: string | null | undefined): Brand {
+  return Object.prototype.hasOwnProperty.call(BRANDS, String(id)) ? BRANDS[id as BrandId] : DEFAULT_BRAND;
+}
+
+/** The brand whose site this host is (firmkit.cc, openpolsia.com), or null:
+ *  www, apps, repos, stripe. and other hosts are no brand's site. */
+export function siteBrandOf(hostname: string): Brand | null {
+  const h = String(hostname || "").toLowerCase().replace(/\.$/, "");
+  return ALL_BRANDS.find((b) => b.siteDomain === h) || null;
+}
+
+/** The brand of a request's host for pages and MCP answers: a brand's site,
+ *  else OpenPolsia (wrangler dev on localhost too). */
+export function brandOfHost(hostname: string): Brand {
+  return siteBrandOf(hostname) || DEFAULT_BRAND;
+}
+
+/** The brand whose apps domain a host is on (acme.firmkit.cloud: Firmkit),
+ *  else null. */
+export function appsBrandOf(hostname: string): Brand | null {
+  const h = String(hostname || "").toLowerCase().replace(/\.$/, "");
+  return ALL_BRANDS.find((b) => h === b.appsDomain || h.endsWith("." + b.appsDomain)) || null;
+}
+
+/** The brand stored on a company (company.brand); NULL, unknown or not
+ *  readable is OpenPolsia. */
+export async function companyBrand(db: D1Database | undefined | null, companyId: string | null | undefined): Promise<Brand> {
+  if (!db || !companyId) return DEFAULT_BRAND;
+  try {
+    const row = await db.prepare(`SELECT brand FROM "company" WHERE id = ?`).bind(companyId).first<{ brand: string | null }>();
+    return brandOf(row?.brand);
+  } catch {
+    return DEFAULT_BRAND;
+  }
+}
+
+const enc = encodeURIComponent;
+
+/**
+ * A text written for OpenPolsia, in another brand: the name ("OpenPolsia",
+ * "Open Polsia", also URL-encoded), the site (openpolsia.com, also in an
+ * encoded URL) and the apps domain (acme.openpolsia.app). Left alone: hosts
+ * under openpolsia.com (fallback., stripe., <slug>-repos.), email addresses
+ * (<slug>@openpolsia.app, noreply@openpolsia.com) and internal names
+ * (openpolsia.json, x-openpolsia-*, ui://openpolsia/, _openpolsia_*).
+ * OpenPolsia's own text comes back unchanged. Safe inside JSON: nothing it
+ * writes has a quote or a backslash.
+ */
+export function brandText(text: string, brand: Brand): string {
+  if (brand.id === DEFAULT_BRAND.id || !text) return text;
+  return text
+    .replace(/https%3A%2F%2Fopenpolsia\.com/gi, enc(`https://${brand.siteDomain}`))
+    .replace(/Open(?:%20| )?Polsia(?![\w-])/g, (m) => (m.includes("%20") ? enc(brand.name) : brand.name))
+    .replace(/(?<![\w.@-])openpolsia\.com(?![\w-])/g, brand.siteDomain)
+    .replace(/(?<![\w@-])openpolsia\.app(?![\w-])/g, brand.appsDomain);
+}
+
+/** The site a link is on, for the text around it ("Opens a confirm page on
+ *  firmkit.cc", "signed in to Firmkit"): its host and the brand whose site
+ *  that is. No origin or not a URL: OpenPolsia's site. */
+export function linkSite(origin: string | null | undefined): { host: string; brand: Brand } {
+  try {
+    const u = new URL(String(origin));
+    return { host: u.host, brand: brandOfHost(u.hostname) };
+  } catch {
+    return { host: DEFAULT_BRAND.siteDomain, brand: DEFAULT_BRAND };
+  }
+}
+
+/** A template tag for pages that show request or stored data: the
+ *  template's own text in the brand, every ${value} exactly as given. A
+ *  page's data (a redirect_uri, a held Stripe request, a client's name) is
+ *  never rewritten. `t` from brandTemplate(BRANDS.openpolsia) gives what the
+ *  untagged template gives. */
+export function brandTemplate(brand: Brand): (strings: TemplateStringsArray, ...values: unknown[]) => string {
+  return (strings, ...values) => strings.reduce((out, s, i) => out + brandText(s, brand) + (i < values.length ? String(values[i]) : ""), "");
+}
+
+/** A JSON value in another brand (brandText on its serialized form). */
+export function brandJson<T>(value: T, brand: Brand): T {
+  if (brand.id === DEFAULT_BRAND.id) return value;
+  return JSON.parse(brandText(JSON.stringify(value), brand)) as T;
+}
+
 // OpenPolsia "open box" mark: a friendly face in a rounded box whose
-// top-right corner is left open (open source).
+// top-right corner is left open (open source). Firmkit uses it too, for now.
 
 const MARK_PATHS =
   '<path d="M62 10 H22 Q10 10 10 22 V78 Q10 90 22 90 H78 Q90 90 90 78 V38"/>' +

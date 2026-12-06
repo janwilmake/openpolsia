@@ -53,6 +53,7 @@ import { buildGuide, detectProvider, diagnose, diagnosisText, guideText, nameFie
 import { dnsSnapshot, findZone, hasTxt, pointsToUs } from "./domain-dns";
 import { reserveDailyCap } from "./caps";
 import { sendPlatformEmail } from "./mail";
+import { companyBrand } from "./brand";
 import { isActiveDomain } from "./app-address";
 import { addWildcard, checkPendingWildcards, companyWildcards, getWildcard, wildcardLive, wildcardName, wildcardRecords } from "./domain-wildcard";
 import { createMailDomain, getMailDomain } from "./mail-domain";
@@ -840,7 +841,7 @@ async function emailOnce(
       const first = (f.user_name || "").trim().split(/\s+/)[0] || "there";
       sent = await sendPlatformEmail(
         env.RESEND_API_KEY,
-        { to: f.email, subject, text: body(first, f.company_name) },
+        { to: f.email, subject, text: body(first, f.company_name), brand: await companyBrand(env.DB, row.company_id) },
         `domain-${column}-${row.hostname}-${row.created_at}`
       );
     }
@@ -1037,9 +1038,11 @@ async function emailLapsed(env: Env, row: DomainRow, fresh: DomainRow | null): P
   if (!f?.email || !env.RESEND_API_KEY || !(await reserveDailyCap(env.DB, "domain_email"))) return false;
   const first = (f.user_name || "").trim().split(/\s+/)[0] || "there";
   const preview = envOf(row) === "preview";
+  const brand = await companyBrand(env.DB, row.company_id);
   return sendPlatformEmail(
     env.RESEND_API_KEY,
     {
+      brand,
       to: f.email,
       subject: `${row.hostname} stopped working`,
       text: [
@@ -1087,6 +1090,7 @@ async function checkOne(env: Env, row: DomainRow, now: number, companyActive: bo
       await sendPlatformEmail(
         env.RESEND_API_KEY,
         {
+          brand: await companyBrand(env.DB, r.company_id),
           to: f.email,
           subject: `We removed ${r.hostname} from ${f.company_name}`,
           text: [

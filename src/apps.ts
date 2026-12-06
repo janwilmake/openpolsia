@@ -153,6 +153,7 @@ import {
 import { hostOp, hostStub } from "./app-host";
 import { activeOwnDomains, appAddress, ownZones, platformAppUrl, type OwnDomains, type OwnZones } from "./app-address";
 import { LOCAL_SITES_DOMAIN, SITES_MOVED_AT, onPlatformDomain, onSitesDomain, siteLabel, siteHostOf } from "./hosts";
+import { DEFAULT_BRAND, appsBrandOf, companyBrand, type Brand } from "./brand";
 import { HOST_LABEL_MAX, MAX_NEW_APP_NAME_LENGTH, isValidSlug, previewLabelLength } from "./slugs";
 import {
   RUNTIME_VERSION,
@@ -316,7 +317,8 @@ export interface AppHost {
 }
 
 /** <app>--<slug>.openpolsia.app or <app>--preview-<token>--<slug>.openpolsia.app
- *  (also .localhost.localhost for wrangler dev). App names and slugs have
+ *  (the same on firmkit.cloud, and .localhost.localhost for wrangler dev:
+ *  hosts.ts siteLabel). App names and slugs have
  *  single hyphens only, never "--", so the parts split cleanly. The same
  *  names on openpolsia.com are no app host (hosts.ts). */
 export function parseAppHost(hostname: string): AppHost | null {
@@ -355,9 +357,10 @@ export async function resolveAppHost(request: Request, env: Env, host: AppHost):
   const ownHost = (await activeOwnDomains(env.DB, company.id))[host.app]?.[host.env];
   if (host.app === MAIN_APP && host.env === "production" && !ownHost) {
     const u = new URL(request.url);
+    // On the apps domain it was asked on (site--acme.firmkit.cloud: acme.firmkit.cloud)
     const base = u.hostname.endsWith("." + LOCAL_SITES_DOMAIN)
       ? `${u.protocol}//${host.slug}.${LOCAL_SITES_DOMAIN}${u.port ? ":" + u.port : ""}`
-      : `https://${siteHostOf(host.slug)}`;
+      : `https://${siteHostOf(host.slug, (appsBrandOf(u.hostname) || DEFAULT_BRAND).appsDomain)}`;
     return Response.redirect(base + u.pathname + u.search, 301);
   }
   return { companyId: company.id, slug: host.slug, app: host.app, env: host.env, token: host.token, via: "app-host", ...(ownHost ? { ownHost } : {}) };
@@ -979,6 +982,8 @@ export class CompanyApps {
   private zonesCache: OwnZones | null = null;
   /** Made before the move to openpolsia.app (SITES_MOVED_AT), read once with ownCache */
   private madeBeforeMove: boolean | null = null;
+  /** The company's brand (brand.ts), read with ownCache: its apps domain */
+  private brandCache: Brand | null = null;
   private failureRecordedAt = new Map<string, number>();
   private signupCache = new Map<string, { at: number; value: SignupSummary | null }>();
   private maskCache: { version: string; mask: (text: string) => string; values: string[] } | null = null;
@@ -1470,11 +1475,12 @@ export class CompanyApps {
   async ownDomains(force = false): Promise<OwnDomains> {
     if (force || !this.ownCache || Date.now() - this.ownCache.at > OWN_DOMAINS_MS) {
       const companyId = await this.o.companyId().catch(() => null);
-      const [value, zones] = companyId
-        ? await Promise.all([activeOwnDomains(this.o.env?.DB, companyId), ownZones(this.o.env?.DB, companyId)])
-        : [{}, { wildcard: [], without: [] }];
+      const [value, zones, brand] = companyId
+        ? await Promise.all([activeOwnDomains(this.o.env?.DB, companyId), ownZones(this.o.env?.DB, companyId), companyBrand(this.o.env?.DB, companyId)])
+        : [{}, { wildcard: [], without: [] }, DEFAULT_BRAND];
       this.ownCache = { at: Date.now(), value };
       this.zonesCache = zones;
+      this.brandCache = brand;
       if (this.madeBeforeMove === null && companyId && this.o.env?.DB) {
         try {
           const c = await this.o.env.DB.prepare(`SELECT created_at FROM "company" WHERE id = ?`).bind(companyId).first<{ created_at: string | null }>();
@@ -1497,10 +1503,18 @@ export class CompanyApps {
     return this.ownCache?.value || {};
   }
 
+  /** The apps domain of the company's brand as last read (ownDomains):
+   *  openpolsia.app, or firmkit.cloud for a Firmkit company (brand.ts). The
+   *  app answers on every apps domain; this is the one it is shown on. */
+  sitesDomain(): string {
+    return (this.brandCache || DEFAULT_BRAND).appsDomain;
+  }
+
   /** Where people find an app environment: its active own domain, else its
-   *  openpolsia.app address (from the domains last read, see ownDomains). */
+   *  address on the company's apps domain (from the domains and brand last
+   *  read, see ownDomains). */
   address(name: string, slug: string, env: AppEnv, token?: string | null): string {
-    return appAddress(name, slug, env, token, this.ownCache?.value);
+    return appAddress(name, slug, env, token, this.ownCache?.value, this.sitesDomain());
   }
 
   /** Trial or paid (isTrialOrPaid), cached for 5 minutes. */

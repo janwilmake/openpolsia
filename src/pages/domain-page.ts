@@ -6,6 +6,7 @@
 // has one line per domain and a "Configure" link to this page.
 
 import { escapeHtml } from "../types";
+import { DEFAULT_BRAND, brandTemplate, brandText, type Brand } from "../brand";
 import { domainPanelHTML, wildcardPanelHTML, DOMAIN_PANEL_CSS, DOMAIN_PANEL_SCRIPT } from "./domain-panel";
 import { MAIL_PANEL_CSS, MAIL_PANEL_SCRIPT } from "./mail-panel";
 
@@ -27,6 +28,8 @@ export interface DomainPageInput {
   wildcardOffer?: string[];
   /** Email on the domain can be ticked with a new address (website, none set up yet) */
   emailTick?: boolean;
+  /** The host's (brand.ts): the page's own text only, never the company's data */
+  brand?: Brand;
 }
 
 const e = (v: unknown) => escapeHtml(String(v == null ? "" : v));
@@ -36,7 +39,9 @@ export function domainPageHTML(i: DomainPageInput): string {
   const what = main ? "your website" : `the app ${i.app}`;
   const base = { companyId: i.company.id, app: i.app, eligible: i.eligible, inactive: i.inactive, cloudflare: i.cloudflare };
   const dashboard = `/dashboard/${encodeURIComponent(i.company.id)}`;
-  return `<!DOCTYPE html>
+  const brand = i.brand || DEFAULT_BRAND;
+  const t = brandTemplate(brand);
+  return t`<!DOCTYPE html>
 <html lang="en">
 <head>
   <meta charset="UTF-8" />
@@ -109,7 +114,7 @@ ${i.mail ? MAIL_PANEL_CSS : ""}
       ${i.mail}
     </section>` : ""}
   </main>
-  <script>${DOMAIN_PANEL_SCRIPT}</script>${i.mail ? `
+  <script>${brandText(DOMAIN_PANEL_SCRIPT, brand)}</script>${i.mail ? `
   <script>${MAIL_PANEL_SCRIPT}</script>` : ""}
 </body>
 </html>`;

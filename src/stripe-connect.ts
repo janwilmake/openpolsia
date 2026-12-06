@@ -44,6 +44,7 @@ import { seal, open } from "./secrets";
 import { readCapped } from "./net-guard";
 import { reserveDailyCap } from "./caps";
 import { sendPlatformEmail } from "./mail";
+import { companyBrand } from "./brand";
 import { activeOwnDomains, websiteAddress } from "./app-address";
 import { companyAddress } from "./hosts";
 import { settledMonth, markFeeMonthDue, monthOf, tierView, feeTiersFrom, LOST_DISPUTES_COUNT_AS_REVENUE, type TierView } from "./fee-tiers";
@@ -125,7 +126,7 @@ export async function updateBusinessUrls(
   const rows = results || [];
   const accounts: { company_id: string; account_id: string; from: string | null; to: string; status: string }[] = [];
   for (const r of rows) {
-    const to = websiteAddress(r.slug, await activeOwnDomains(env.DB, r.company_id));
+    const to = websiteAddress(r.slug, await activeOwnDomains(env.DB, r.company_id), (await companyBrand(env.DB, r.company_id)).appsDomain);
     let from: string | null = null;
     try {
       const acct = await platformCall(env, mode, "GET", `/v1/accounts/${encodeURIComponent(r.account_id)}`);
@@ -514,7 +515,7 @@ export async function startLiveOnboarding(
         // Known already, so the founder doesn't type it: what the company sells
         business_profile: {
           name: String(c.name || c.slug).slice(0, 100),
-          url: websiteAddress(c.slug, await activeOwnDomains(env.DB, companyId)),
+          url: websiteAddress(c.slug, await activeOwnDomains(env.DB, companyId), (await companyBrand(env.DB, companyId)).appsDomain),
           ...(c.description ? { product_description: String(c.description).slice(0, 500) } : {})
         },
         metadata: { openpolsia_company: companyId, openpolsia_mode: "live" }
@@ -1483,7 +1484,7 @@ async function emailFounderAboutPayment(env: Env, companyId: string, event: any)
           : [`A dispute at ${name} was ${o.status === "won" ? "won" : "closed"}`, `The dispute about a payment of ${amount(o.amount)} is closed: ${o.status === "won" ? "you won, the money stays yours" : o.status === "lost" ? "the customer keeps the money" : String(o.status || "closed").replace(/_/g, " ")}.`];
   await sendPlatformEmail(
     env.RESEND_API_KEY,
-    { to: f.email, subject, text: [`Hi ${first},`, "", line, "", "In Claude, Open Polsia (stripeEvents) shows the details.", "", "OpenPolsia"].join("\n") },
+    { to: f.email, subject, text: [`Hi ${first},`, "", line, "", "In Claude, Open Polsia (stripeEvents) shows the details.", "", "OpenPolsia"].join("\n"), brand: await companyBrand(env.DB, companyId) },
     `stripe-${event.id}`
   );
 }

@@ -4,7 +4,7 @@
 // rejects it on the dashboard, in chat or by email.
 
 import { sendCompanyEmail, singleAddress, addressIn, shortHash, type MailSender } from "./mail";
-import { siteHostOf } from "./hosts";
+import { SITES_DOMAIN, SITES_DOMAINS, siteHostOf } from "./hosts";
 
 export const CARD_TABLE_SQL = `CREATE TABLE IF NOT EXISTS card (
   id TEXT PRIMARY KEY,
@@ -44,22 +44,25 @@ export interface CardEdits {
 
 const str = (v: unknown, max: number) => (typeof v === "string" ? v.trim().slice(0, max) : "");
 
-/** The company website as cards see it: its slug, and its own domain when
- *  that is active (app-address.ts). A plain slug: the openpolsia.app
+/** The company website as cards see it: its slug, its own domain when that
+ *  is active (app-address.ts), and the apps domain of its brand (brand.ts:
+ *  openpolsia.app when not given). A plain slug: the openpolsia.app
  *  address only. */
-export type SiteRef = string | { slug: string; domain?: string | null };
+export type SiteRef = string | { slug: string; domain?: string | null; sitesDomain?: string };
 
 /** The website's address for links (the own domain when active). */
 function siteHost(site: SiteRef) {
-  return typeof site === "string" ? siteHostOf(site) : site.domain || siteHostOf(site.slug);
+  return typeof site === "string" ? siteHostOf(site) : site.domain || siteHostOf(site.slug, site.sitesDomain);
 }
 
-/** Every host of the website: the own domain and the openpolsia.app one
- *  (which redirects there, with ?ref kept). */
+/** Every host of the website: the own domain and the one on each apps
+ *  domain (openpolsia.app, firmkit.cloud: they redirect there, with ?ref
+ *  kept). */
 function siteHosts(site: SiteRef): string[] {
   const slug = typeof site === "string" ? site : site.slug;
   const own = typeof site === "string" ? null : site.domain;
-  return [...(own ? [own] : []), siteHostOf(slug)];
+  const first = typeof site === "string" ? SITES_DOMAIN : site.sitesDomain || SITES_DOMAIN;
+  return [...(own ? [own] : []), ...[first, ...SITES_DOMAINS.filter((d) => d !== first)].map((d) => siteHostOf(slug, d))];
 }
 
 // ---------- Payloads ----------

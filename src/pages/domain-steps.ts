@@ -4,6 +4,7 @@
 // company. Everything is escaped; DNS answers are untrusted.
 
 import { escapeHtml } from "../types";
+import { DEFAULT_BRAND, type Brand } from "../brand";
 import type { ShareView } from "../domain-setup";
 import { TABLE_STEP } from "../domain-guide";
 
@@ -63,7 +64,7 @@ function checksHTML(v: ShareView): string {
   return status + lines.map((x) => `<div class="box">${escapeHtml(x)}</div>`).join("");
 }
 
-export function domainStepsPage(v: ShareView, nonce: string): string {
+export function domainStepsPage(v: ShareView, nonce: string, brand: Brand = DEFAULT_BRAND): string {
   const g = v.guide;
   const copy: string[] = [];
   const steps = g.steps
@@ -75,7 +76,7 @@ export function domainStepsPage(v: ShareView, nonce: string): string {
     })
     .join("");
   let body = `<h1>Connect ${escapeHtml(v.hostname)}</h1>
-<p class="muted">Someone asked you to point this domain to their website on OpenPolsia. It takes a few minutes.</p>
+<p class="muted">Someone asked you to point this domain to their website on ${escapeHtml(brand.name)}. It takes a few minutes.</p>
 <div id="checks">${checksHTML(v)}</div>
 <ol>${steps}</ol>${g.bareNote ? `<p class="muted">${escapeHtml(g.bareNote)}</p>` : ""}`;
   copy.push(v.text);
