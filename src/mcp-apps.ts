@@ -68,7 +68,9 @@ const RESOURCES = [
 ];
 
 export function appResources() {
-  return RESOURCES.map(({ uri, name, title, description }) => ({ uri, name, title, description, mimeType: MCP_APP_MIME }));
+  // _meta.ui on the list entry too: claude.ai looks the view up in its stored
+  // resources list and reads the view's settings from there
+  return RESOURCES.map(({ uri, name, title, description }) => ({ uri, name, title, description, mimeType: MCP_APP_MIME, _meta: { ui: { csp: { connectDomains: [], resourceDomains: [] } } } }));
 }
 
 /** resources/read: the view's HTML, or null for an unknown URI. domain:
