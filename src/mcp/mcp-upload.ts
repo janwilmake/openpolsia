@@ -336,7 +336,7 @@ export async function pruneMcpUploads(db: D1Database): Promise<void> {
 
 /** A path in the archive as a path in the folder, or why not (null: skip
  *  it without a word, like "./"). */
-function relPath(raw: string): string | { reason: string } | null {
+export function relPath(raw: string): string | { reason: string } | null {
   let p = raw;
   while (p.startsWith("./")) p = p.slice(2);
   p = p.replace(/\/+$/, "");
@@ -349,6 +349,8 @@ function relPath(raw: string): string | { reason: string } | null {
 }
 
 const utf8Size = (s: string) => new TextEncoder().encode(s).byteLength;
+/** "245 KB", "1.2 MB" (the lines of what landed) */
+export const sizeText = (n: number) => (n < 1024 ? `${n} B` : n < MB ? `${Math.round(n / 1024)} KB` : `${Math.round((n / MB) * 10) / 10} MB`);
 
 type Planned =
   | { rel: string; title: string; to: "document"; content: string; kind: "text" | "image"; bytes: number }
@@ -641,6 +643,8 @@ export async function receiveUpload(d: McpDeps, caller: McpCaller, u: UploadRequ
       bytes: w.p.bytes,
       kind: w.p.kind,
       created: !w.old,
+      // What landed, in one line for the AI (the drop zone's message)
+      line: `${w.p.title}: ${w.p.kind} document, ${sizeText(w.p.bytes)}, id ${w.id}${w.old ? ", replaced (the earlier version is in the trash)" : ""}`,
       ...(kept.has(w.id) ? { replaced: `the earlier version is in the trash (${kept.get(w.id)})` } : {})
     });
   }
@@ -684,7 +688,17 @@ export async function receiveUpload(d: McpDeps, caller: McpCaller, u: UploadRequ
         }
       }
       await files.put(path, p.data);
-      saved.push({ path: p.rel, title: p.title, bytes: p.data.byteLength, kind: "file", where, ...(inTrash ? { replaced: `the earlier file is in the trash (${inTrash})` } : {}) });
+      // The path listFiles, fileLink and payload.media take
+      const filePath = m ? `apps/${m[1]}/preview/${m[2]}` : p.title;
+      saved.push({
+        path: p.rel,
+        title: p.title,
+        bytes: p.data.byteLength,
+        kind: "file",
+        where,
+        line: `${filePath}: ${m ? `${m[1]}'s preview file` : "company file"} (${p.why}), ${sizeText(p.data.byteLength)}${inTrash ? ", replaced (the earlier file is in the trash)" : ""}`,
+        ...(inTrash ? { replaced: `the earlier file is in the trash (${inTrash})` } : {})
+      });
     } catch (e) {
       const msg = e instanceof FilesError ? e.message : `it couldn't be stored (${String((e as Error)?.message || e).slice(0, 120)})`;
       notSaved.push({

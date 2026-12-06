@@ -38,7 +38,7 @@ export interface Capability {
  *  isn't done. Reddit is built but not offered for now. */
 export const NETWORK_STATUS: { id: string; status: "live" | "review"; note: string }[] = [
   { id: "linkedin", status: "live", note: "Your profile. A company page waits for LinkedIn's API approval" },
-  { id: "x", status: "live", note: "Posts and threads" },
+  { id: "x", status: "live", note: "Posts, threads and images" },
   { id: "bluesky", status: "live", note: "With an app password, never your own" },
   { id: "threads", status: "live", note: "Text, images and videos" },
   { id: "mastodon", status: "live", note: "Any server: you type yours" },
@@ -298,7 +298,7 @@ export const CAPABILITIES: Capability[] = [
     facts: [
       ["Limits", "10 posts a day per account (Bluesky, Mastodon, Telegram and Discord 20; TikTok and YouTube 5); a company at most 3 accounts' worth per network"],
       ["Approval", "Every post waits for your approval (on a colleague's account: theirs or yours)"],
-      ["Media", "Threads, Mastodon, Instagram and Facebook post images or videos from your files; TikTok and YouTube post a video"],
+      ["Media", "X, LinkedIn and Bluesky post images; Threads, Mastodon, Instagram and Facebook images or videos; TikTok and YouTube a video. From your files or dropped in the chat"],
       ["TikTok", "You choose who sees each video; comments, duets and stitches are off unless you turn them on"]
     ],
     faq: [

@@ -64,9 +64,11 @@
 // founder's own off and on; OpenPolsia's kill switch stays), listRepos,
 // domainSteps, setupDomain and removeDomain (the plan rule, steps, DNS,
 // share link, bare domain, "*"), setupMailDomain, mailDomainStatus and
-// removeMailDomain, listFiles, fileLink (signed, expiring, used up, owner
-// and grant checked), copyFile (preview files into the live app's, the
-// file it replaces in the trash) and deleteFile (the trash); each with its
+// removeMailDomain, listFiles (a folder's documents with its files),
+// fileLink (signed, expiring, used up, owner and grant checked), copyFile
+// (preview files into the live app's, the file it replaces in the trash; a
+// document to another path or into an app's files) and deleteFile (the
+// trash; a document by path), deleteDocuments by paths; each with its
 // note, and
 // another company's apps, runs, repos, domains, email and files unreachable.
 // MCP only, step 6: routine triggers (routine-triggers.ts): set by a
@@ -4627,6 +4629,60 @@ await test("copyFile: an app's preview file into its live files on the server (p
   assert.ok(![...r2.objects.keys()].some((k) => k.startsWith("c2/apps/c2only/production/")), "nothing in c2's app");
 });
 
+await test("files by path: listFiles shows a folder's documents (path, id, kind, size) with its files and subfolders; copyFile renames a document; deleteFile and deleteDocuments take paths (into the trash)", async () => {
+  const b64 = Buffer.from(PNG).toString("base64");
+  companies.c1.write("posts/test-image.png", b64);
+  companies.c1.write("posts/notes.md", "hello");
+  companies.c1.write("posts/sub/a.txt", "a");
+  await new ScopedFiles({ bucket: r2 as any, db: DB, companyId: "c1", tier: "paid", scope: { kind: "company" } }).put("posts/clip.mp4", new Uint8Array([0, 0, 0, 24, 1, 2]), { contentType: "video/mp4" });
+  const list = await s7("listFiles", { folder: "posts" });
+  assert.equal(list.isError, false, JSON.stringify(list.json));
+  assert.equal(list.json.folder, "posts/");
+  const img = c1Doc("posts/test-image.png");
+  assert.deepEqual(list.json.documents, [
+    { path: "posts/notes.md", id: c1Doc("posts/notes.md").id, kind: "text", size: 5 },
+    { path: "posts/test-image.png", id: img.id, kind: "image", size: PNG.byteLength }
+  ]);
+  assert.deepEqual(list.json.files.map((f: any) => [f.path, f.size]), [["posts/clip.mp4", 6]]);
+  assert.deepEqual(list.json.folders, ["posts/sub/"]);
+  assert.ok(list.json.quotaBytes > 0);
+  // The top lists folders of both; an app's own folder lists its documents
+  const top = await s7("listFiles", { folder: "" });
+  assert.ok(top.json.folders.includes("posts/"), JSON.stringify(top.json.folders));
+  assert.equal((await s7("listFiles", { folder: "posts/sub/" })).json.documents[0].path, "posts/sub/a.txt");
+  // copyFile: a document to another document path (a rename is copy, then deleteFile)
+  const cp = await s7("copyFile", { from: "posts/test-image.png", to: "posts/launch.png" });
+  assert.equal(cp.isError, false, JSON.stringify(cp.json));
+  assert.deepEqual([cp.json.copied.kind, cp.json.copied.bytes], ["document", PNG.byteLength]);
+  assert.equal(c1Doc("posts/launch.png").content, b64);
+  assert.equal(lastC1Note(), "(Note: An outside agent (MCP) copied the document `posts/test-image.png` to `posts/launch.png`.)");
+  assert.match((await s7("copyFile", { from: "posts/test-image.png", to: "posts/launch.jpg" })).json.error, /is an image \(image\/png\)/);
+  assert.match((await s7("copyFile", { from: "posts/notes.md", to: "posts/notes.png" })).json.error, /can't become an image/);
+  // A document into an app's files (the bytes, decoded)
+  const intoApp = await s7("copyFile", { from: "posts/test-image.png", to: "apps/blog/preview/img/test.png" });
+  assert.equal(intoApp.isError, false, JSON.stringify(intoApp.json));
+  assert.deepEqual(r2.objects.get("c1/apps/blog/preview/img/test.png")?.bytes, PNG);
+  // deleteFile by path: the document into the trash; restoreFromTrash undoes it
+  const del = await s7("deleteFile", { path: "posts/test-image.png" });
+  assert.equal(del.isError, false, JSON.stringify(del.json));
+  assert.equal(del.json.kind, "document");
+  assert.equal(c1Doc("posts/test-image.png"), undefined);
+  assert.equal(lastC1Note(), "(Note: An outside agent (MCP) deleted the document `posts/test-image.png` (in the trash).)");
+  assert.equal((await s7("restoreFromTrash", { id: del.json.trashed[0].id })).isError, false);
+  assert.equal(c1Doc("posts/test-image.png").content, b64);
+  // A file at the path goes first; the document of the same path stays
+  assert.equal((await s7("deleteFile", { path: "posts/clip.mp4" })).json.deleted, "posts/clip.mp4");
+  assert.match((await s7("deleteFile", { path: "posts/none.png" })).json.error, /No file or document posts\/none\.png/);
+  // deleteDocuments by paths (one entry); a missing path is said
+  const dd = await s7("deleteDocuments", { paths: ["posts/notes.md", "posts/launch.png", "posts/gone.md"] });
+  assert.equal(dd.isError, false, JSON.stringify(dd.json));
+  assert.equal(dd.json.count, 2);
+  assert.deepEqual(dd.json.missing, ["posts/gone.md"]);
+  assert.equal(c1Doc("posts/notes.md"), undefined);
+  assert.match((await s7("deleteDocuments", { paths: ["posts/gone.md"] })).json.error, /No document posts\/gone\.md/);
+  for (const t of ["posts/test-image.png", "posts/sub/a.txt"]) companies.c1.sql.exec("DELETE FROM document WHERE title = ?", t);
+});
+
 // ---------- MCP only, steps 3 and 4: the MCP apps (mcp-apps.ts) ----------
 
 ip = "198.51.100.200";
@@ -5574,6 +5630,38 @@ await test("the endpoint: CORS preflight and headers; a PUT lands a document (or
   assert.equal(notes[0].content, "(Note: An outside agent (MCP) uploaded 5 files to `apps/drop/` from the drop zone in the founder's chat.)");
   assert.ok(!q(`SELECT args FROM mcp_call WHERE tool = 'upload-files'`).some((x: any) => String(x.args).includes(token)));
   assert.ok(q(`SELECT args FROM mcp_call WHERE tool = 'upload-files'`).some((x: any) => /index\.html/.test(String(x.args))), "logged");
+});
+
+await test("uploadFiles path: one file saved under the name Claude chose (the view renames it); each PUT answers a line of what landed (path, kind, size, id) for the chat message", async () => {
+  const r = await dropZone({ folder: "posts", path: "test-image.png" });
+  assert.match(r.result.content[0].text, /^A drop zone is shown for one file; the file the founder adds is saved as posts\/test-image\.png, whatever its name\./);
+  assert.equal((r as any).path, "test-image.png", "the view gets the name in _meta");
+  assert.equal(r.result.structuredContent.saveAs, "posts/test-image.png");
+  assert.equal(r.result.structuredContent.limits.files, 1);
+  freshMinute();
+  for (const args of [{ folder: "posts", path: "../x.png" }, { folder: "posts", path: "a/", replace: false }, { folder: "apps/drop", path: "x.png", replace: true }, { folder: "posts", path: "/etc/x.png" }]) {
+    const bad = (await callTool(dz.access_token, "uploadFiles", args)) as any;
+    assert.equal(bad.result.isError, true, JSON.stringify(args));
+  }
+  // What the view sends: the founder's file under that name
+  const res = await dzPut(r.token, "test-image.png", PNG);
+  const out = (await res.json()) as any;
+  assert.equal(res.status, 200, JSON.stringify(out));
+  assert.equal(out.saved?.length, 1, JSON.stringify(out));
+  const doc = c1Doc("posts/test-image.png");
+  assert.equal(out.saved[0].line, `posts/test-image.png: image document, ${PNG.byteLength} B, id ${doc.id}`);
+  // A binary file: a company file, its line says so (and the path to use)
+  const bin = (await (await dzPut(r.token, "data.bin", new Uint8Array([0, 255, 1, 254, 0, 0]))).json()) as any;
+  assert.equal(bin.saved[0].line, "posts/data.bin: company file (binary), 6 B");
+  const app = (await dropZone({ folder: "apps/drop" })).token;
+  const appBin = (await (await dzPut(app, "logo.bin", new Uint8Array([0, 255, 1, 254, 0, 9]))).json()) as any;
+  assert.equal(appBin.saved[0].line, "apps/drop/preview/logo.bin: drop's preview file (binary), 6 B, replaced (the earlier file is in the trash)");
+  // The view: one file under cfg.path; its message is the server's lines
+  const read = (await (await rpc(dz.access_token, { jsonrpc: "2.0", id: 9, method: "resources/read", params: { uri: "ui://openpolsia/upload.html" } })).json()) as any;
+  assert.equal(read.result.contents[0].uri, "ui://openpolsia/upload.html", "the earlier URI still answers (chats that name it)");
+  const html = read.result.contents[0].text as string;
+  for (const s of ["cfg.path", "saved.line", "Choose one file", "These paths work in payload.media, copyFile and deleteFile."]) assert.ok(html.includes(s), s);
+  companies.c1.sql.exec("DELETE FROM document WHERE title = 'posts/test-image.png'");
 });
 
 await test("refused: a missing, wrong, tampered or expired token (401), a revoked grant (401), another founder's company (403), traversal, no Content-Length", async () => {
