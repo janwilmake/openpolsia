@@ -5,7 +5,8 @@
 // (discord.com/developers/docs/resources/webhook):
 //
 // - The URL is checked for its shape only from what was pasted: https,
-//   discord.com or discordapp.com, /api/webhooks/<id>/<token>, nothing else
+//   discord.com, discordapp.com (or ptb./canary.discord.com),
+//   /api/webhooks/<id>/<token>, nothing else
 //   (no port, no user, no query). Requests go to https://discord.com with
 //   the id and token, never to the host pasted. Then Discord is asked for
 //   the webhook (an incoming one: its channel and server), before the link
@@ -20,10 +21,11 @@ import { open } from "../../platform/secrets";
 import type { Env } from "../../platform/types";
 import type { AccountRow, Profile, Tokens } from "./social";
 import type { DocLookup } from "./social-meta";
-import { call, cleanName, markReconnect, mediaOf, openMedia, readAll, reconnectLine, refused, type Posted } from "./social-http";
+import { call, cleanName, markReconnect, mediaOf, multipartStream, openMedia, postMultipart, reconnectLine, refused, type FileParts, type Posted } from "./social-http";
 
 const API = "https://discord.com/api/webhooks/";
-const HOSTS = ["discord.com", "discordapp.com"];
+/** The hosts a webhook URL is copied from (requests always go to discord.com) */
+const HOSTS = ["discord.com", "discordapp.com", "ptb.discord.com", "canary.discord.com"];
 const SNOWFLAKE = /^\d{17,20}$/;
 const TOKEN = /^[A-Za-z0-9_-]{60,100}$/;
 const MB = 1024 * 1024;
@@ -62,6 +64,12 @@ export async function discordLogin(urlIn: string): Promise<{ profile: Profile; t
   return { profile: { id: w.id, name: cleanName(r.json.name) }, tokens: { access: JSON.stringify(sealed) } };
 }
 
+/** Why Discord can't take this file from here (its type, its size), or null. */
+export function discordMediaProblem(f: Pick<FileParts, "name" | "type" | "size">): string | null {
+  if (!/^(image\/(jpeg|png|gif|webp)|video\/(mp4|quicktime|webm))$/.test(f.type)) return `${f.name} (${f.type}): Discord here takes an image or a video.`;
+  return f.size > 10 * MB ? `${f.name}: Discord takes files up to 10 MB (without server boosts).` : null;
+}
+
 export function discordTooLong(text: string, payload: Record<string, unknown>): string | null {
   if (mediaOf(payload).length > 1) return "A Discord post here takes one image or video: propose it again with one in payload.media.";
   return text.length > 2000 ? `Too long for Discord: ${text.length} of 2000 characters. Shorten the text (decideCard text) and approve again.` : null;
@@ -82,13 +90,11 @@ export async function publishDiscord(env: Env, row: AccountRow, text: string, pa
   if (media.length) {
     const f = await openMedia(env, row.company_id, media[0], docs);
     if ("error" in f) return { error: `payload.media: ${f.error}` };
-    if (!/^(image\/(jpeg|png|gif|webp)|video\/(mp4|quicktime|webm))$/.test(f.type)) return { error: `${f.name} (${f.type}): Discord here takes an image or a video.` };
-    const bytes = await readAll(f, 10 * MB, LABEL);
-    if ("error" in bytes) return bytes;
-    const body = new FormData();
-    body.set("payload_json", JSON.stringify({ ...message, attachments: [{ id: 0, filename: f.name.replace(/[^\w.-]+/g, "_").slice(0, 100) || "file" }] }));
-    body.set("files[0]", new Blob([bytes], { type: f.type }), f.name.replace(/[^\w.-]+/g, "_").slice(0, 100) || "file");
-    r = await call(url, { method: "POST", body }, 60_000);
+    const bad = discordMediaProblem(f);
+    if (bad) return { error: bad };
+    const filename = f.name.replace(/[^A-Za-z0-9._-]/g, "_").slice(0, 100) || "file";
+    const mp = multipartStream([["payload_json", JSON.stringify({ ...message, attachments: [{ id: 0, filename }] })]], { field: "files[0]", filename, parts: f });
+    r = await postMultipart(url, mp, 60_000);
   } else {
     r = await call(url, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(message) });
   }

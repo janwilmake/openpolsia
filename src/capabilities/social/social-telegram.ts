@@ -13,7 +13,7 @@
 // - Posting (only on the founder's approval): sendMessage (4,096
 //   characters), or with the card's one image or video sendPhoto/sendVideo
 //   (caption 1,024; photos up to 10 MB, videos up to 50 MB: the Bot API's
-//   upload limits), uploaded as multipart. No parse mode: the text goes as
+//   upload limits), streamed from R2 as multipart (never held whole). No parse mode: the text goes as
 //   it is, links stay clickable. The post's link: t.me/<channel>/<id>.
 // - Disconnect deletes the token here; the founder revokes it in @BotFather
 //   (/revoke) or removes the bot from the channel.
@@ -21,7 +21,7 @@ import { open } from "../../platform/secrets";
 import type { Env } from "../../platform/types";
 import type { AccountRow, Profile, Tokens } from "./social";
 import type { DocLookup } from "./social-meta";
-import { call, cleanName, isImageType, isVideoType, markReconnect, mediaOf, openMedia, readAll, reconnectLine, type Posted } from "./social-http";
+import { call, cleanName, markReconnect, mediaOf, multipartStream, openMedia, postMultipart, reconnectLine, type FileParts, type Posted } from "./social-http";
 
 const API = "https://api.telegram.org/bot";
 /** A bot's token as @BotFather gives it */
@@ -67,6 +67,15 @@ export async function telegramLogin(tokenIn: string, channelIn: string): Promise
 
 // ---------- Posting ----------
 
+const PHOTO_TYPES = ["image/jpeg", "image/png", "image/webp"];
+/** Why Telegram can't take this file from here (its type, its size), or null. */
+export function telegramMediaProblem(f: Pick<FileParts, "name" | "type" | "size">): string | null {
+  const photo = PHOTO_TYPES.includes(f.type);
+  if (!photo && f.type !== "video/mp4") return `${f.name} (${f.type}): Telegram here takes a JPEG, PNG or WebP image, or an MP4 video.`;
+  const max = photo ? 10 * MB : 50 * MB;
+  return f.size > max ? `${f.name}: Telegram takes ${photo ? "photos" : "videos"} from a bot up to ${max / MB} MB.` : null;
+}
+
 export function telegramTooLong(text: string, payload: Record<string, unknown>): string | null {
   const media = mediaOf(payload);
   if (media.length > 1) return "A Telegram post here takes one image or video: propose it again with one in payload.media.";
@@ -94,16 +103,11 @@ export async function publishTelegram(env: Env, row: AccountRow, text: string, p
   if (media.length) {
     const f = await openMedia(env, row.company_id, media[0], docs);
     if ("error" in f) return { error: `payload.media: ${f.error}` };
-    const photo = isImageType(f.type) && ["image/jpeg", "image/png", "image/webp"].includes(f.type);
-    const video = isVideoType(f.type) && f.type === "video/mp4";
-    if (!photo && !video) return { error: `${f.name} (${f.type}): Telegram here takes a JPEG, PNG or WebP image, or an MP4 video.` };
-    const bytes = await readAll(f, photo ? 10 * MB : 50 * MB, LABEL);
-    if ("error" in bytes) return bytes;
-    const body = new FormData();
-    body.set("chat_id", chat);
-    if (text) body.set("caption", text);
-    body.set(photo ? "photo" : "video", new Blob([bytes], { type: f.type }), f.name.replace(/[^\w.-]+/g, "_").slice(0, 100) || (photo ? "image" : "video"));
-    r = await call(bot(token, photo ? "sendPhoto" : "sendVideo"), { method: "POST", body }, 120_000);
+    const bad = telegramMediaProblem(f);
+    if (bad) return { error: bad };
+    const photo = PHOTO_TYPES.includes(f.type);
+    const mp = multipartStream([["chat_id", chat], ...(text ? ([["caption", text]] as [string, string][]) : [])], { field: photo ? "photo" : "video", filename: f.name, parts: f });
+    r = await postMultipart(bot(token, photo ? "sendPhoto" : "sendVideo"), mp, 120_000);
   } else {
     r = await json(token, "sendMessage", { chat_id: chat, text });
   }

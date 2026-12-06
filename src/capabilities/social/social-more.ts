@@ -30,11 +30,11 @@ import type { Env } from "../../platform/types";
 import type { AccountRow, Profile, Tokens } from "./social";
 import type { DocLookup } from "./social-meta";
 import { moreMissing } from "./post-settings";
-import { publishYouTube, revokeYouTube, youtubeAuthorizeUrl, youtubeAvailable, youtubeProfileOf, youtubeRefresh, youtubeSignIn, youtubeTooLong } from "./social-youtube";
+import { publishYouTube, revokeYouTube, youtubeAuthorizeUrl, youtubeAvailable, youtubeProfileOf, youtubeRefresh, youtubeSignIn, youtubeTooLong, youtubeVideoProblem } from "./social-youtube";
 import { publishReddit, redditAuthorizeUrl, redditAvailable, redditProfileOf, redditRefresh, redditSignIn, redditTooLong, revokeReddit, revokeTokens } from "./social-reddit";
 import { pinterestAuthorizeUrl, pinterestAvailable, pinterestImage, pinterestProfileOf, pinterestRefresh, pinterestSignIn, pinterestTooLong, publishPinterest, type PinterestBoard } from "./social-pinterest";
-import { publishTelegram, telegramLogin, telegramProfileOf, telegramTooLong } from "./social-telegram";
-import { discordLogin, discordTooLong, publishDiscord } from "./social-discord";
+import { publishTelegram, telegramLogin, telegramMediaProblem, telegramProfileOf, telegramTooLong } from "./social-telegram";
+import { discordLogin, discordMediaProblem, discordTooLong, publishDiscord } from "./social-discord";
 import { mediaOf, openMedia, type Posted } from "./social-http";
 
 export const MORE_NETWORKS = ["youtube", "reddit", "pinterest", "telegram", "discord"] as const;
@@ -116,8 +116,9 @@ export async function moreTooLong(n: MoreNetwork, text: string, payload: Record<
   return discordTooLong(text, payload);
 }
 
-/** Before anything is posted: what keeps the card off this network (text,
- *  settings, the media's kind), or null. */
+/** Before anything is posted (on any network of the card) and before a
+ *  platform slot is taken: what keeps the card off this network (text,
+ *  settings, the media's kind and size), or null. */
 export async function morePostProblem(env: Env, companyId: string, n: MoreNetwork, text: string, payload: Record<string, unknown>, docs?: DocLookup): Promise<string | null> {
   const long = await moreTooLong(n, text, payload);
   if (long) return long;
@@ -127,11 +128,12 @@ export async function morePostProblem(env: Env, companyId: string, n: MoreNetwor
   }
   if (n === "youtube") {
     const v = await openMedia(env, companyId, String(payload.video || ""), docs);
-    return "error" in v ? `payload.video: ${v.error}` : null;
+    return "error" in v ? `payload.video: ${v.error}` : youtubeVideoProblem(v);
   }
   if ((n === "telegram" || n === "discord") && mediaOf(payload).length) {
     const f = await openMedia(env, companyId, mediaOf(payload)[0], docs);
-    return "error" in f ? `payload.media: ${f.error}` : null;
+    if ("error" in f) return `payload.media: ${f.error}`;
+    return n === "telegram" ? telegramMediaProblem(f) : discordMediaProblem(f);
   }
   return null;
 }
@@ -151,7 +153,10 @@ export async function publishMore(
   const long = await moreTooLong(n, text, payload);
   if (long) return { error: long };
   if (n === "youtube") {
-    // YouTube's Video Uploads quota is the platform's: shared by every company
+    // The video checked first, so a bad file never takes one of the
+    // platform's uploads (YouTube's Video Uploads quota, shared by every company)
+    const bad = await morePostProblem(env, row.company_id, n, text, payload, docs);
+    if (bad) return { error: bad };
     if (!(await reserveDailyCap(env.DB, "youtube_upload"))) return { error: "Uploading to YouTube is paused for today on our side (YouTube's daily quota for our app). Approve again tomorrow." };
     return publishYouTube(env, row, text, payload, token, docs);
   }
@@ -201,7 +206,8 @@ export const MORE_MEANWHILE: Record<MoreNetwork, string> = {
   discord: "the text to paste"
 };
 export const MORE_DISCONNECT_NOTE: Record<MoreNetwork, string> = {
-  youtube: "Disconnected; Google was asked to revoke the access (unless another company here uses the same channel). The founder can also remove it at myaccount.google.com → Security → Third-party connections.",
+  youtube:
+    "Disconnected; Google was asked to revoke the access (unless another company here uses the same channel). A grant that wasn't revoked stays at Google until removed there: myaccount.google.com → Security → Third-party connections.",
   reddit: "Disconnected; Reddit was asked to revoke the access.",
   pinterest: "Disconnected. Pinterest has no way for us to revoke the access: the founder can remove the app in Pinterest: Settings → Security and logins → Apps.",
   telegram: "Disconnected: the bot's token is deleted here. The founder can revoke it in @BotFather (/revoke) or remove the bot from the channel.",

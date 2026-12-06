@@ -61,8 +61,10 @@ export function tokensOf(json: any): Tokens | null {
   };
 }
 
-/** A network's display name, cleaned (outside text: wrapped for the agent by social.ts) */
-export const cleanName = (v: unknown) => (typeof v === "string" ? v.replace(/[\u0000-\u001f\u007f\u2028\u2029]+/g, " ").trim().slice(0, 100) : "") || undefined;
+/** A network's display name, cleaned (outside text: wrapped for the agent
+ *  by social.ts): control characters, line separators and bidi overrides out */
+export const cleanName = (v: unknown) =>
+  (typeof v === "string" ? v.replace(/[\u0000-\u001f\u007f\u2028\u2029\u202a-\u202e\u2066-\u2069]+/g, " ").trim().slice(0, 100) : "") || undefined;
 
 export type Posted = { url: string; id?: string; note?: string } | { error: string };
 
@@ -193,6 +195,52 @@ export const isImageType = (t: string) => t.startsWith("image/");
 
 /** A post card's media paths (cards.ts payload.media) */
 export const mediaOf = (payload: Record<string, unknown>) => (Array.isArray(payload.media) ? payload.media.map(String) : []);
+
+/** A multipart/form-data body streamed with a known length: the text
+ *  fields, then one file read from R2 (or a document) in parts as it is
+ *  sent, so a large file is never held in memory whole (workerd's
+ *  FixedLengthStream sends the length as Content-Length and fails the
+ *  request when the bytes don't add up). */
+export function multipartStream(
+  fields: [string, string][],
+  file: { field: string; filename: string; parts: FileParts },
+  chunk = 4 * 1024 * 1024
+): { body: ReadableStream<Uint8Array>; contentType: string; length: number } {
+  const boundary = "----firmkit" + [...crypto.getRandomValues(new Uint8Array(12))].map((b) => b.toString(16).padStart(2, "0")).join("");
+  const safe = (v: string) => v.replace(/[\r\n"]/g, "_");
+  const enc = new TextEncoder();
+  const head = enc.encode(
+    fields.map(([k, v]) => `--${boundary}\r\nContent-Disposition: form-data; name="${safe(k)}"\r\n\r\n${v}\r\n`).join("") +
+      `--${boundary}\r\nContent-Disposition: form-data; name="${safe(file.field)}"; filename="${file.filename.replace(/[^A-Za-z0-9._-]/g, "_").slice(0, 100) || "file"}"\r\nContent-Type: ${safe(file.parts.type)}\r\n\r\n`
+  );
+  const tail = enc.encode(`\r\n--${boundary}--\r\n`);
+  const size = file.parts.size;
+  const length = head.byteLength + size + tail.byteLength;
+  const Fixed = (globalThis as { FixedLengthStream?: new (n: number) => TransformStream<Uint8Array, Uint8Array> }).FixedLengthStream;
+  const { readable, writable } = Fixed ? new Fixed(length) : new TransformStream<Uint8Array, Uint8Array>();
+  (async () => {
+    const w = writable.getWriter();
+    try {
+      await w.write(head);
+      for (let off = 0; off < size; ) {
+        const want = Math.min(chunk, size - off);
+        const b = await file.parts.read(off, want);
+        if (b.byteLength !== want) throw new Error("the file changed while it was sent");
+        await w.write(b);
+        off += want;
+      }
+      await w.write(tail);
+      await w.close();
+    } catch (e) {
+      await w.abort(e).catch(() => {});
+    }
+  })();
+  return { body: readable, contentType: `multipart/form-data; boundary=${boundary}`, length };
+}
+
+/** POST a multipart body (streamed: duplex half, which Node needs said). */
+export const postMultipart = (url: string, mp: { body: ReadableStream<Uint8Array>; contentType: string }, ms: number) =>
+  call(url, { method: "POST", headers: { "Content-Type": mp.contentType }, body: mp.body, duplex: "half" } as RequestInit, ms);
 
 export const b64 = (bytes: Uint8Array) => {
   let s = "";

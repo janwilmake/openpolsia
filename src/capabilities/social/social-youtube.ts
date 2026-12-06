@@ -109,6 +109,9 @@ export async function youtubeRefresh(env: Env, refresh: string): Promise<Tokens 
 export async function revokeYouTube(env: Env, companyId: string, sealed: { token_enc: string; refresh_enc: string | null; owner_id?: string | null }): Promise<void> {
   const channel = sealed.owner_id;
   if (!channel || !CHANNEL_ID.test(channel)) return;
+  // Not atomic: a company that connects this channel between this check and
+  // the revoke loses its fresh grant too (best effort, as every revoke here;
+  // its next post asks the founder to connect again)
   const still = await env.DB.prepare(`SELECT 1 AS x FROM social_account WHERE network = 'youtube' AND owner_id = ? LIMIT 1`).bind(channel).first();
   if (still) return;
   const secret = env.BETTER_AUTH_SECRET;
@@ -179,6 +182,13 @@ function boxAt(b: Uint8Array, p: number, rest: number): { type: string; len: num
 
 // ---------- Posting ----------
 
+/** Why YouTube can't take this file from here (its type, its size), or null. */
+export function youtubeVideoProblem(video: Pick<FileParts, "type" | "size">): string | null {
+  if (!VIDEO_TYPES.includes(video.type)) return "YouTube here takes MP4, MOV or WebM videos: payload.video is another kind of file.";
+  if (video.size > YOUTUBE_MAX_BYTES) return `The video is ${Math.round(video.size / MB)} MB; uploads from here take up to ${YOUTUBE_MAX_BYTES / MB} MB. Upload it in YouTube Studio instead.`;
+  return null;
+}
+
 /** The video's title: youtube.title, payload.title, else the text's first line. */
 export function youtubeTitle(text: string, payload: Record<string, unknown>): string {
   const y = youtubeSettingsOf(payload.youtube);
@@ -247,8 +257,8 @@ export async function publishYouTube(
   if (long) return { error: long };
   const video = await openMedia(env, row.company_id, String(payload.video || ""), docs);
   if ("error" in video) return { error: `payload.video: ${video.error}` };
-  if (!VIDEO_TYPES.includes(video.type)) return { error: "YouTube here takes MP4, MOV or WebM videos: payload.video is another kind of file." };
-  if (video.size > YOUTUBE_MAX_BYTES) return { error: `The video is ${Math.round(video.size / MB)} MB; uploads from here take up to ${YOUTUBE_MAX_BYTES / MB} MB. Upload it in YouTube Studio instead.` };
+  const bad = youtubeVideoProblem(video);
+  if (bad) return { error: bad };
   const info = video.type === "video/webm" ? { seconds: null, width: null, height: null } : await mp4Info(video.read, video.size).catch(() => ({ seconds: null, width: null, height: null }));
   // A Short: vertical and under a minute
   const short = !!(info.width && info.height && info.height > info.width && info.seconds !== null && info.seconds <= 60);

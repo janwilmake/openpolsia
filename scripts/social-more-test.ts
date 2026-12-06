@@ -46,6 +46,7 @@ import { mp4Info, YOUTUBE_CHUNK_BYTES } from "../src/capabilities/social/social-
 import { discordWebhook } from "../src/capabilities/social/social-discord";
 import { telegramChannel } from "../src/capabilities/social/social-telegram";
 import { subredditOf } from "../src/capabilities/social/post-settings";
+import { cleanName } from "../src/capabilities/social/social-http";
 import { open } from "../src/platform/secrets";
 
 const ROOT = process.env.OP_ROOT || process.cwd();
@@ -111,6 +112,7 @@ async function sessionCookie(userId: string): Promise<string> {
 // ---------- Company files (a fake R2 with byte ranges) ----------
 
 const r2Objects = new Map<string, { bytes: Uint8Array; contentType: string }>();
+const r2Ranges: { key: string; length?: number }[] = [];
 const r2 = {
   head: async (key: string) => {
     const o = r2Objects.get(key);
@@ -120,6 +122,7 @@ const r2 = {
     const o = r2Objects.get(key);
     if (!o) return null;
     const r = opts?.range;
+    if (r) r2Ranges.push({ key, length: r.length });
     const from = r?.suffix !== undefined ? o.bytes.byteLength - r.suffix : r?.offset || 0;
     const bytes = r ? o.bytes.slice(from, r.length !== undefined ? from + r.length : undefined) : o.bytes;
     return { key, size: o.bytes.byteLength, uploaded: new Date(), httpMetadata: { contentType: o.contentType }, body: new Response(bytes).body!, range: r };
@@ -159,6 +162,9 @@ const BIG = mp4(120, 1920, 1080, YOUTUBE_CHUNK_BYTES + 1000);
 r2Objects.set("c1/files/videos/launch.mp4", { bytes: BIG, contentType: "video/mp4" });
 r2Objects.set("c1/files/videos/short.mp4", { bytes: mp4(30, 1080, 1920, 5000), contentType: "video/mp4" });
 r2Objects.set("c1/files/images/launch.jpg", { bytes: JPEG, contentType: "image/jpeg" });
+r2Objects.set("c1/files/videos/clip.mp4", { bytes: mp4(20, 720, 1280, 9 * 1024 * 1024 + 7), contentType: "video/mp4" });
+r2Objects.set("c1/files/videos/mid.mp4", { bytes: mp4(40, 1920, 1080, 12 * 1024 * 1024), contentType: "video/mp4" });
+r2Objects.set("c1/files/images/big.jpg", { bytes: new Uint8Array(11 * 1024 * 1024), contentType: "image/jpeg" });
 r2Objects.set("c1/files/notes/page.html", { bytes: new TextEncoder().encode("<b>x</b>"), contentType: "text/html" });
 
 // ---------- The company, its DO's side, the worker ----------
@@ -572,6 +578,19 @@ await test("Reddit's refusals in our words (never its text); a text post; a 401 
   assert.match(card(id).result, /r\/startups\/comments\/def456/);
 });
 
+await test("Reddit: approving with the subreddit named in the same decideCard call posts it (not marked as posted by hand)", async () => {
+  freshDay();
+  const before = sent("https://oauth.reddit.com/api/submit").length;
+  const id = (await tool("proposeCard", { kind: "post", title: "Hello", payload: { text: "Hello Reddit\nOur story", channels: ["reddit"] } })).json.card.id;
+  assert.deepEqual((await view(id)).postsTo, [], "no subreddit yet: a link");
+  const r = await app("decideCard", { id, decision: "approve", reddit: { subreddit: "SaaS", kind: "self" } });
+  assert.equal(r.isError, false, r.text);
+  assert.match(r.text, /^Posted: /, "posted, not marked as posted");
+  assert.equal(sent("https://oauth.reddit.com/api/submit").length, before + 1, "submitted once");
+  assert.equal(form(sent("https://oauth.reddit.com/api/submit").at(-1)!).sr, "SaaS");
+  assert.match(card(id).result, /^Posted on Reddit: https:\/\/www\.reddit\.com\/r\/startups\/comments\/def456/);
+});
+
 await test("Reddit disconnect revokes the refresh and access tokens (Basic auth); a replaced account's tokens are revoked too", async () => {
   await saveAccount(env, "c1", "reddit", { profile: { id: "2zzzz", handle: "other_founder" }, tokens: { access: "rd-new-access", refresh: "rd-new-refresh" }, grantId: "g1" });
   const replaced = sent("https://www.reddit.com/api/v1/revoke_token").map(form);
@@ -812,6 +831,80 @@ await test("Discord posts with ?wait=true and no mentions; the message's link; a
   const d = await tool("disconnectSocial", { network: "discord" });
   assert.match(d.json.note, /Integrations → Webhooks/);
   assert.equal(seen.length, before);
+});
+
+// ---------- Checks before anything posts; files streamed ----------
+
+const HOOK_SEALED = JSON.stringify({ token: HOOK_TOKEN, guild: "334455667788990011", channel: "223344556677889900" });
+const reconnectAll = async () => {
+  hookGone = false;
+  tgSend = (s) => Response.json({ ok: true, result: { message_id: s.url.endsWith("/sendVideo") ? 43 : 42, chat: { id: -1001234567890 } } });
+  await saveAccount(env, "c1", "telegram", { profile: { id: "-1001234567890", handle: "acmenews", ownerId: "7012345678" }, tokens: { access: BOT }, grantId: "g1" });
+  await saveAccount(env, "c1", "discord", { profile: { id: HOOK_ID, name: "Acme bot" }, tokens: { access: HOOK_SEALED }, grantId: "g1" });
+  await saveAccount(env, "c1", "youtube", { profile: { id: CHANNEL, handle: "acmeco", ownerId: CHANNEL }, tokens: { access: ytAccess, refresh: "yt-refresh-1", expiresAt: Date.now() + 3600_000 }, grantId: "g1" });
+};
+
+await test("a file one network can't take fails the card before anything posts (no Telegram post when Discord would refuse)", async () => {
+  freshDay();
+  await reconnectAll();
+  const tg = sent(`https://api.telegram.org/bot${BOT}/send`).length;
+  const dc = sent(`https://discord.com/api/webhooks/${HOOK_ID}/${HOOK_TOKEN}?wait=true`).length;
+  const id = (await tool("proposeCard", { kind: "post", title: "Big", payload: { text: "Big video", media: ["videos/mid.mp4"], channels: ["telegram", "discord"] } })).json.card.id;
+  const r = await app("decideCard", { id, decision: "approve" });
+  assert.equal(r.isError, true);
+  assert.match(r.text, /mid\.mp4: Discord takes files up to 10 MB/);
+  assert.equal(sent(`https://api.telegram.org/bot${BOT}/send`).length, tg, "nothing on Telegram");
+  assert.equal(sent(`https://discord.com/api/webhooks/${HOOK_ID}/${HOOK_TOKEN}?wait=true`).length, dc, "nothing on Discord");
+  assert.equal(card(id).status, "pending");
+  assert.equal(JSON.parse(card(id).payload)._posted, undefined);
+  reject(id);
+});
+
+await test("YouTube: a file it can't take is refused before a platform upload slot is taken or anything is sent", async () => {
+  freshDay();
+  const uploads = sent("https://www.googleapis.com/upload/").length;
+  const id = (await tool("proposeCard", { kind: "post", title: "Page", payload: { text: "Not a video", video: "notes/page.html", channels: ["youtube"], youtube: { privacyStatus: "public" } } })).json.card.id;
+  const r = await app("decideCard", { id, decision: "approve" });
+  assert.equal(r.isError, true);
+  assert.match(r.text, /MP4, MOV or WebM/);
+  assert.equal(sent("https://www.googleapis.com/upload/").length, uploads);
+  assert.equal(q("SELECT COUNT(*) AS n FROM daily_cap WHERE kind = 'youtube_upload'")[0].n, 0, "no platform slot taken");
+  reject(id);
+});
+
+await test("Telegram video: the multipart body streamed from R2 in parts of at most 4 MB, with its length, never read whole", async () => {
+  freshDay();
+  r2Ranges.length = 0;
+  const id = (await tool("proposeCard", { kind: "post", title: "Clip", payload: { text: "Watch", media: ["videos/clip.mp4"], channels: ["telegram"] } })).json.card.id;
+  const r = await app("decideCard", { id, decision: "approve" });
+  assert.equal(r.isError, false, r.text);
+  const v = sent(`https://api.telegram.org/bot${BOT}/sendVideo`).at(-1)!;
+  assert.match(v.headers["content-type"], /^multipart\/form-data; boundary=/);
+  assert.match(v.body, /name="chat_id"\r\n\r\n-1001234567890\r\n/);
+  assert.match(v.body, /name="caption"\r\n\r\nWatch\r\n/);
+  assert.match(v.body, /name="video"; filename="clip\.mp4"\r\nContent-Type: video\/mp4/);
+  const reads = r2Ranges.filter((x) => x.key === "c1/files/videos/clip.mp4");
+  const size = 9 * 1024 * 1024 + 7;
+  assert.ok(reads.every((x) => (x.length || 0) <= 4 * 1024 * 1024), "parts of at most 4 MB");
+  assert.equal(reads.filter((x) => (x.length || 0) > 64).reduce((n, x) => n + (x.length || 0), 0), size, "every byte read once, in parts");
+  assert.equal(card(id).result, "Posted on Telegram: https://t.me/acmenews/43");
+  const tooBig = (await tool("proposeCard", { kind: "post", title: "Big", payload: { text: "x", media: ["images/big.jpg"], channels: ["telegram"] } })).json.card.id;
+  assert.match((await app("decideCard", { id: tooBig, decision: "approve" })).text, /big\.jpg: Telegram takes photos from a bot up to 10 MB/);
+  reject(tooBig);
+});
+
+await test("nits: bidi overrides out of names; Discord webhook URLs from ptb. and canary. accepted, still sent to discord.com", async () => {
+  const rlo = String.fromCharCode(0x202e);
+  const lri = String.fromCharCode(0x2066);
+  assert.equal(cleanName(`Acme${rlo}txt.exe${lri}x`), "Acme txt.exe x");
+  for (const host of ["ptb.discord.com", "canary.discord.com"]) assert.deepEqual(discordWebhook(`https://${host}/api/webhooks/${HOOK_ID}/${HOOK_TOKEN}`), { id: HOOK_ID, token: HOOK_TOKEN }, host);
+  assert.equal(discordWebhook(`https://evil.discord.com.example/api/webhooks/${HOOK_ID}/${HOOK_TOKEN}`), null);
+  const link = (await tool("connectSocial", { network: "discord" })).json.url;
+  const ok = await formPost(link, `webhook=${encodeURIComponent(`https://ptb.discord.com/api/webhooks/${HOOK_ID}/${HOOK_TOKEN}`)}`);
+  assert.equal(ok.status, 200, await ok.clone().text());
+  assert.ok(sent("https://ptb.discord.com").length === 0, "never the host pasted");
+  const yt = await tool("disconnectSocial", { network: "youtube" });
+  assert.match(yt.json.note, /A grant that wasn't revoked stays at Google/);
 });
 
 // ---------- Cards and helpers ----------

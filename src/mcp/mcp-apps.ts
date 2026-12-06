@@ -909,7 +909,10 @@ async function decide(x: AppToolContext, company: McpAppCompany, a: Record<strin
   // A post: approving posts it from the connected accounts (social.ts; the
   // DO checks again), or, with none, marks it as posted by the founder
   const connected = card.kind === "post" ? await connectedNetworks(x.env, company.id) : [];
-  const posts = card.kind === "post" && ((cardView(card, x.origin, connected).postsTo || []).length > 0 || !!(card.payload as any)?._posted);
+  // As the card will be once this call's edits are in (a subreddit named
+  // with the approval makes Reddit post from the account)
+  const edited = card.kind === "post" && edits && "payload" in edits ? { ...card, payload: { ...((card.payload as Record<string, unknown>) || {}), ...edits.payload } } : card;
+  const posts = card.kind === "post" && ((cardView(edited, x.origin, connected).postsTo || []).length > 0 || !!(card.payload as any)?._posted);
   const input: FounderCardInput =
     decision === "edit"
       ? { edits }
