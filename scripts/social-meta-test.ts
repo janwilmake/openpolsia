@@ -477,24 +477,36 @@ await test("the approvals view: a post card for Threads, Instagram and a Faceboo
   assert.deepEqual(v.details.find((d: any) => d[0] === "Media"), ["Media", "images/launch.jpg"], "the media in words, not JSON");
   assert.ok(!v.details.some((d: any) => d[0] === "media"));
   assert.deepEqual(v.links, [], "every channel is posted: no links");
-  assert.equal(v.confirm, true);
+  assert.equal(v.confirm, false, "one click");
   assert.match((await app("pendingApprovals")).text, /Media: images\/launch\.jpg/, "the text answer too");
+  // The view's image: a signed link, a company file here (an image document is looked up first)
+  assert.deepEqual(v.post.media.map((m: any) => [m.type, m.name]), [["image", "launch.jpg"]]);
+  const img = await call(v.post.media[0].url);
+  assert.equal(img.status, 200);
+  assert.equal(img.headers.get("content-type"), "image/jpeg");
+  assert.equal(img.headers.get("cross-origin-resource-policy"), "cross-origin");
+  const docCard = (await tool("proposeCard", { kind: "post", title: "Doc", payload: { text: "Hero", media: ["brand/hero.jpg"], channels: ["threads"] } })).json.card.id;
+  const doc = (await app("pendingApprovals")).data.cards.find((c: any) => c.id === docCard).post.media[0];
+  const docRes = await call(doc.url);
+  assert.equal(docRes.status, 200, "an image document");
+  assert.equal(Buffer.from(await docRes.arrayBuffer()).equals(Buffer.from(JPEG)), true);
+  co.sql.exec("UPDATE card SET status = 'rejected' WHERE id = ?", docCard);
   // The view itself, given this card as pendingApprovals' result
   const result: any = await runAppTool({ env, waitUntil: (p) => pending.push(p), userId: "u1", grantId: "g1", origin: ORIGIN, company, stub }, "pendingApprovals", {});
   await Promise.all(pending.splice(0));
   const only = { ...result, structuredContent: { ...result.structuredContent, cards: result.structuredContent.cards.filter((c: any) => c.id === id) } };
   const n = await viewInNode(approvalsHTML, only);
   assert.deepEqual(n.errors, [], "no error while rendering");
-  assert.match(n.text, /Fresh bread/);
+  assert.match(n.text, /Facebook[\s\S]*Threads[\s\S]*Instagram[\s\S]*Our first loaf/, "the networks, then the post");
   assert.match(n.text, /Our first loaf/);
-  assert.match(n.text, /images\/launch\.jpg/, "the media shown");
-  assert.match(n.text, /Posts it now on Facebook, Threads and Instagram/);
+  assert.deepEqual(n.media, [{ tag: "img", src: only.structuredContent.cards[0].post.media[0].url }], "the image shown");
+  assert.doesNotMatch(n.text, /Fresh bread|Posts it now|images\/launch\.jpg/, "no title, explanation or field table");
   assert.deepEqual(n.buttons, ["Reject", "Edit", "Post"]);
   assert.equal(n.sizes.at(-1)!.height, n.finalHeight, "the host is told its full height");
   const c = await viewInChrome(approvalsHTML, only);
   if (c) {
     assert.deepEqual(c.errors, [], "no error in Chrome");
-    assert.match(c.text, /images\/launch\.jpg/);
+    assert.equal(c.media[0].tag, "img");
     assert.deepEqual(c.buttons, ["Reject", "Edit", "Post"]);
   }
   // Not connected (Threads off): its link opens Threads with the text filled in; Instagram has none
