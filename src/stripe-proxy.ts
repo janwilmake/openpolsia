@@ -79,6 +79,9 @@ export interface StripeCaller {
   approve?: (held: HeldRequest, holder: string, kind?: ApprovalKind) => Promise<Response>;
   /** The founder approved this exact request (the card's replay) */
   approved?: boolean;
+  /** Who to name in the company's Stripe log instead of the key's holder
+   *  (an outside agent over MCP uses the AI's keys: "mcp_live") */
+  logAs?: string;
 }
 
 /** An app's kind of request (approvalKind) and why it needs approval. */
@@ -976,7 +979,7 @@ async function refundedChargeHasFee(path: string, lists: URLSearchParams[], secr
 /** One line per call in the company's log (D1), then the answer as is. */
 function logged(env: Env, caller: StripeCaller, k: { companyId: string; mode: StripeMode; holder: string }, method: string, path: string, res: Response, started: number): Response {
   const write = env.DB.prepare("INSERT INTO stripe_api_log (company_id, mode, holder, method, path, status, ms, at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)")
-    .bind(k.companyId, k.mode, k.holder, method, path.slice(0, 200), res.status, Date.now() - started, new Date().toISOString())
+    .bind(k.companyId, k.mode, caller.logAs || k.holder, method, path.slice(0, 200), res.status, Date.now() - started, new Date().toISOString())
     .run()
     .catch((e) => console.log("stripe api log failed", String(e).slice(0, 120)));
   if (caller.waitUntil) caller.waitUntil(write);

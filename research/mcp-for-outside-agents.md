@@ -15,6 +15,29 @@ The first job it must do well: "deploy this folder as an app of my company", fro
 3. OAuth first, so Claude Code, claude.ai and Claude desktop all connect the same way from the first release. Personal tokens come later, only if scripts or CI need them.
 4. MCP is included in the existing plans. App usage counts toward the monthly budget as now.
 
+## Decided (6 December 2026): one access level, full
+
+The founder's decision: "i dont see the point in read/build, rm those, just full access is the only one", and outside agents should do everything he can ("im not afraid of prompt injection, i have many such tools in claudecode"). A person drives the agent, as with Claude Code's own tools. So:
+
+1. One access level, full. The Read and Build presets are gone. Grants made for them were revoked (migration 0040); the founder connects again once.
+2. Free companies get the same tools. Each tool keeps its own plan checks, as for the company AI (a free company deploys static apps only; live Stripe needs the founder's Stripe verification).
+3. What moved in, done directly, with no card:
+   - Email: `listMail`, `readMail`, `sendMail`, `draftReply`, `markNoReply`, `sendMessage`. The same daily limit and dry run as the AI; mail from outside stays between untrusted markers. A message from `sendMessage` is labelled as the outside agent's in the chat.
+   - Secrets: `setSecret` and `deleteSecret` (MCP only), with the dashboard's names, checks, encryption and limits. The value is never in an answer, the call log, a chat note or an error. `requestSecret` isn't needed.
+   - Domains: `checkDomain`, `assignDomain`.
+   - `updateCompany`.
+   - Live Stripe: `stripeRequest {mode, method, path, body?}` (MCP only), Stripe's own API through the same proxy and keys as the AI's `$STRIPE_KEY` and `$STRIPE_LIVE_KEY`. A live request that would wait for an approval card is sent at once. The platform's limits still apply: the live refund caps per day and currency, the allowlist, the refused parameters. The founder still gets an email for every live refund and dispute. `stripeBranding` changes live mode at once too.
+4. Still never over MCP:
+   - `decideCard`: cards are what the company AI and apps ask the founder; only the founder decides them, on the dashboard.
+   - `createTask`, `editTask`: a task runs the company AI with all its tools. An outside agent's text never becomes one.
+   - `restoreAppDb` (a founder-only card), `deleteRepo`.
+   - `justBash`, `webFetch`, `webSearch`: the agent has its own shell and web.
+   - `generateImage`: it costs us money.
+5. OAuth: one scope, `full`. A client that asks for an old scope (`read`, `build`) still signs in, with full access.
+6. Every write still adds a line to the company chat (a secret by name only; a Stripe request by method and path only), and the call log masks secret values and Stripe request bodies.
+
+The sections below are the plan of 4 December; where they speak of Read and Build, the decisions above replace them.
+
 ## Principles
 
 - **One implementation.** MCP tools are the company AI's own tools (`scopedTools` in `src/llm-operator.ts`) under new scopes, run by the company DO. Every limit, meter, budget, trash and preview-first rule applies unchanged.
@@ -75,6 +98,8 @@ The first job it must do well: "deploy this folder as an app of my company", fro
 A free company's Build request gets Read, with a line saying why. Its `deployApp` (when it later has Build) still only takes static apps, as today.
 
 **Never over MCP (v1)**
+
+On 6 December 2026 email, secrets, domains, `updateCompany` and live Stripe moved into the one full access level, by the founder's decision (above). What stays out since then: `decideCard`, `createTask`, `editTask`, `restoreAppDb`, `justBash`, `webFetch`, `webSearch`, `generateImage`. The v1 list as it was:
 - `sendMail`, `draftReply`, `sendMessage`, and reading mail (`listMail`, `readMail`). Email is the founder's, and it's the biggest prompt-injection surface.
 - `decideCard`: a person decides cards in the dashboard.
 - `requestSecret`: secret values are set in the dashboard. The agent uses them by name, as the AI does.

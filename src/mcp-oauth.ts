@@ -12,15 +12,23 @@
 // - the signed-in founder: GET /oauth/authorize (without a session: Google
 //   sign-in first, then back here) shows the consent page; POST
 //   /oauth/consent (same-origin only: isCrossSiteWrite in worker.ts) makes
-//   a one-time code for the company and preset the founder picked.
+//   a one-time code for the company the founder picked.
 //
 // The rules: PKCE with S256 only; tokens only for this server's /mcp (the
 // `resource` parameter, RFC 8707: any other value is refused); access
 // tokens 1 hour, refresh tokens 30 days and rotated on use, a refresh token
 // or code used twice revokes its grant; everything stored as a SHA-256
-// hash. A grant ties the tokens to one user, one company and one preset
-// (mcp_grant); every use checks that it isn't revoked and that the user
-// still owns the company. At most 10 active grants per company.
+// hash. A grant ties the tokens to one user and one company (mcp_grant);
+// every use checks that it isn't revoked and that the user still owns the
+// company. At most 10 active grants per company.
+//
+// One access level, "full" (decision of 6 December 2026): a grant may do
+// what the founder does on the dashboard, except deciding cards and
+// starting company AI runs (TOOL_SCOPES.mcp in llm-operator.ts). The only
+// scope is "full"; a client that asks for another one (an old "read" or
+// "build") gets full access all the same, since the scope parameter isn't
+// read. Grants made for the old Read and Build presets were revoked
+// (migrations/0040_mcp_full.sql).
 // Clients identify themselves by dynamic client registration (RFC 7591) or
 // a client ID metadata document (an https client_id fetched only for
 // /oauth/authorize and /oauth/consent, stored once a code is issued).
@@ -52,10 +60,9 @@ const CIMD_SEEN_MS = 10 * 60_000;
 /** All redirect_uris of a client together, as JSON */
 const MAX_REDIRECT_URIS_BYTES = 4096;
 const CIMD_MAX_BYTES = 64 * 1024;
-export const PRESETS = ["read", "build"] as const;
-export type Preset = (typeof PRESETS)[number];
-/** Build needs the trial or a subscription (decision of 4 December) */
-export const BUILD_NEEDS_PLAN = "Build needs the trial or a subscription; on the free plan an agent gets Read.";
+/** The one access level and OAuth scope (mcp_grant.preset). Grants with
+ *  any other preset (the old "read" and "build") are revoked on use. */
+export const MCP_SCOPE = "full";
 
 /** The issuer, https://openpolsia.com (from PLATFORM_DOMAIN); in wrangler
  *  dev (LOCAL_DEV) on localhost, that origin. */
@@ -91,7 +98,7 @@ export function authorizationServerMetadata(issuer: string) {
     code_challenge_methods_supported: ["S256"],
     token_endpoint_auth_methods_supported: ["none", "client_secret_basic", "client_secret_post"],
     revocation_endpoint_auth_methods_supported: ["none", "client_secret_basic", "client_secret_post"],
-    scopes_supported: [...PRESETS],
+    scopes_supported: [MCP_SCOPE],
     client_id_metadata_document_supported: true,
     authorization_response_iss_parameter_supported: true
   };
@@ -102,7 +109,7 @@ export function protectedResourceMetadata(issuer: string) {
     resource: resourceOf(issuer),
     authorization_servers: [issuer],
     bearer_methods_supported: ["header"],
-    scopes_supported: [...PRESETS],
+    scopes_supported: [MCP_SCOPE],
     resource_name: "OpenPolsia"
   };
 }
@@ -380,7 +387,6 @@ export interface Grant {
   id: string;
   user_id: string;
   company_id: string;
-  preset: Preset;
   client_id: string;
   client_name: string;
   company_name: string;
@@ -397,30 +403,13 @@ export async function liveGrant(db: D1Database, grantId: string): Promise<Grant 
          FROM mcp_grant g LEFT JOIN "company" c ON c.id = g.company_id WHERE g.id = ?`
     )
     .bind(grantId)
-    .first<Grant & { revoked_at: string | null; owner: string | null }>();
+    .first<Grant & { preset: string; revoked_at: string | null; owner: string | null }>();
   if (!g || g.revoked_at) return null;
-  if (!g.owner || g.owner !== g.user_id || !(PRESETS as readonly string[]).includes(g.preset)) {
+  if (!g.owner || g.owner !== g.user_id || g.preset !== MCP_SCOPE) {
     await revokeGrant(db, g.id);
     return null;
   }
-  return { id: g.id, user_id: g.user_id, company_id: g.company_id, preset: g.preset, client_id: g.client_id, client_name: g.client_name, company_name: g.company_name, company_slug: g.company_slug };
-}
-
-/** Has the user a trial or subscription now (user_billing, as tier() in
- *  apps.ts)? */
-export async function hasTrialOrPaid(db: D1Database, userId: string): Promise<boolean> {
-  const b = await db.prepare(`SELECT subscription_status FROM user_billing WHERE user_id = ?`).bind(userId).first<{ subscription_status: string }>();
-  // Stripe's "trialing" is stored as "active" (stripe.ts); either counts
-  return b?.subscription_status === "active" || b?.subscription_status === "trialing";
-}
-
-/** What a live grant may do now: a Build grant acts as Read while the
- *  owner has no trial or subscription (checked on every request, like
- *  ownership), with a line saying why. */
-export async function effectivePreset(db: D1Database, grant: Pick<Grant, "preset" | "user_id">): Promise<{ preset: Preset; note?: string }> {
-  if (grant.preset !== "build") return { preset: "read" };
-  if (await hasTrialOrPaid(db, grant.user_id)) return { preset: "build" };
-  return { preset: "read", note: `This connection has Build access, but the company is on the free plan now, so it acts as Read: ${BUILD_NEEDS_PLAN} The founder can start the trial on the dashboard.` };
+  return { id: g.id, user_id: g.user_id, company_id: g.company_id, client_id: g.client_id, client_name: g.client_name, company_name: g.company_name, company_slug: g.company_slug };
 }
 
 /** Revoke a grant (optionally only of this company): its tokens stop at
@@ -445,7 +434,6 @@ export async function revokeCompanyGrants(db: D1Database, companyId: string): Pr
 export interface GrantListItem {
   id: string;
   client: string;
-  preset: string;
   createdAt: string;
   lastUsedAt: string | null;
 }
@@ -453,10 +441,10 @@ export interface GrantListItem {
 /** The company's active grants, for the dashboard ("Connected agents"). */
 export async function listCompanyGrants(db: D1Database, companyId: string): Promise<GrantListItem[]> {
   const { results } = await db
-    .prepare(`SELECT id, client_name, preset, created_at, last_used_at FROM mcp_grant WHERE company_id = ? AND revoked_at IS NULL ORDER BY created_at DESC LIMIT 20`)
+    .prepare(`SELECT id, client_name, created_at, last_used_at FROM mcp_grant WHERE company_id = ? AND revoked_at IS NULL ORDER BY created_at DESC LIMIT 20`)
     .bind(companyId)
-    .all<{ id: string; client_name: string; preset: string; created_at: string; last_used_at: string | null }>();
-  return (results ?? []).map((r) => ({ id: r.id, client: r.client_name, preset: r.preset, createdAt: r.created_at, lastUsedAt: r.last_used_at }));
+    .all<{ id: string; client_name: string; created_at: string; last_used_at: string | null }>();
+  return (results ?? []).map((r) => ({ id: r.id, client: r.client_name, createdAt: r.created_at, lastUsedAt: r.last_used_at }));
 }
 
 const activeGrantCount = async (db: D1Database, companyId: string) =>
@@ -479,7 +467,7 @@ export async function grantForAccessToken(db: D1Database, token: string, resourc
   return grant ? { grant } : { error: "This connection was revoked" };
 }
 
-async function issueTokens(db: D1Database, grant: { id: string; client_id: string; preset: string }, resource: string): Promise<Response> {
+async function issueTokens(db: D1Database, grant: { id: string; client_id: string }, resource: string): Promise<Response> {
   const access = randomToken("opat_");
   const refresh = randomToken("oprt_");
   const now = Date.now();
@@ -488,7 +476,7 @@ async function issueTokens(db: D1Database, grant: { id: string; client_id: strin
     db.prepare(ins).bind(await hashOf(access), "access", grant.id, grant.client_id, resource, now + ACCESS_TTL_MS, now),
     db.prepare(ins).bind(await hashOf(refresh), "refresh", grant.id, grant.client_id, resource, now + REFRESH_TTL_MS, now)
   ]);
-  return json({ access_token: access, token_type: "Bearer", expires_in: ACCESS_TTL_MS / 1000, refresh_token: refresh, scope: grant.preset });
+  return json({ access_token: access, token_type: "Bearer", expires_in: ACCESS_TTL_MS / 1000, refresh_token: refresh, scope: MCP_SCOPE });
 }
 
 /** The resource of a token request: none (the code's or token's own), or
@@ -537,6 +525,8 @@ async function token(request: Request, env: Env, issuer: string): Promise<Respon
     if (p.get("redirect_uri") !== row.redirect_uri) return oauthError("invalid_grant", "redirect_uri differs from the authorization request");
     if (!(await pkceMatches(p.get("code_verifier"), row.code_challenge))) return oauthError("invalid_grant", "PKCE: code_verifier doesn't match");
     if (row.resource !== resource) return oauthError("invalid_target", "Wrong resource");
+    // A code made before the one access level (5 minutes, at the deploy)
+    if (row.preset !== MCP_SCOPE) return oauthError("invalid_grant", "This code is from before an update. Connect again.");
     const owner = await db.prepare(`SELECT user_id FROM "company" WHERE id = ?`).bind(row.company_id).first<{ user_id: string }>();
     if (owner?.user_id !== row.user_id) return oauthError("invalid_grant", "The company isn't yours any more");
     const grantId = crypto.randomUUID();
@@ -551,7 +541,7 @@ async function token(request: Request, env: Env, issuer: string): Promise<Respon
       .first<{ id: string }>();
     if (!made) return oauthError("invalid_grant", `This company has ${MAX_GRANTS_PER_COMPANY} connected agents. Revoke one on the dashboard first.`);
     await db.prepare(`UPDATE mcp_code SET grant_id = ? WHERE code_hash = ?`).bind(grantId, codeHash).run();
-    return issueTokens(db, { id: grantId, client_id: row.client_id, preset: row.preset }, resource);
+    return issueTokens(db, { id: grantId, client_id: row.client_id }, resource);
   }
 
   if (grantType === "refresh_token") {
@@ -641,11 +631,10 @@ const errorPage = (message: string, status = 400) => new Response(oauthErrorPage
 
 /** The signature that ties the consent form to this request and this user. */
 const consentSig = (env: Env, userId: string, ts: string, r: AuthRequest) =>
-  hmac(env.BETTER_AUTH_SECRET, ["mcp-consent", userId, ts, r.client.client_id, r.redirect_uri, r.code_challenge, r.state, r.resource].join("\n"));
+  hmac(env.BETTER_AUTH_SECRET, ["mcp-consent-full", userId, ts, r.client.client_id, r.redirect_uri, r.code_challenge, r.state, r.resource].join("\n"));
 
 async function consentPage(env: Env, userId: string, r: AuthRequest, error?: string, status = 200): Promise<Response> {
   const { results } = await env.DB.prepare(`SELECT id, name FROM "company" WHERE user_id = ? ORDER BY created_at DESC`).bind(userId).all<{ id: string; name: string }>();
-  const buildAllowed = await hasTrialOrPaid(env.DB, userId);
   const ts = String(Date.now());
   const back = new URL(r.redirect_uri);
   const web = back.protocol === "https:" && !isLoopback(back.hostname);
@@ -656,7 +645,6 @@ async function consentPage(env: Env, userId: string, r: AuthRequest, error?: str
     known: web && KNOWN_REDIRECT_URIS.has(back.origin + back.pathname) && !back.search,
     webRedirect: web,
     companies: results ?? [],
-    buildAllowed,
     hidden: {
       client_id: r.client.client_id,
       redirect_uri: r.redirect_uri,
@@ -688,9 +676,6 @@ async function consent(request: Request, env: Env, auth: Auth, issuer: string): 
     return errorPage("This page expired. Connect again from the app.");
   }
   if (p.get("decision") !== "allow") return redirectWith(r.redirect_uri, { error: "access_denied", error_description: "The founder said no", state: r.state, iss: issuer });
-  const preset = p.get("preset") || "read";
-  if (!(PRESETS as readonly string[]).includes(preset)) return consentPage(env, session.user.id, r, "Pick an access level.", 400);
-  if (preset === "build" && !(await hasTrialOrPaid(env.DB, session.user.id))) return consentPage(env, session.user.id, r, BUILD_NEEDS_PLAN, 400);
   const companyId = p.get("company_id") || "";
   const company = await env.DB.prepare(`SELECT id FROM "company" WHERE id = ? AND user_id = ?`).bind(companyId, session.user.id).first<{ id: string }>();
   if (!company) return consentPage(env, session.user.id, r, "Pick one of your companies.", 400);
@@ -703,7 +688,7 @@ async function consent(request: Request, env: Env, auth: Auth, issuer: string): 
     `INSERT INTO mcp_code (code_hash, user_id, company_id, preset, client_id, client_name, redirect_uri, code_challenge, resource, expires_at)
      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
   )
-    .bind(await hashOf(code), session.user.id, company.id, preset, r.client.client_id, r.client.client_name, r.redirect_uri, r.code_challenge, r.resource, Date.now() + CODE_TTL_MS)
+    .bind(await hashOf(code), session.user.id, company.id, MCP_SCOPE, r.client.client_id, r.client.client_name, r.redirect_uri, r.code_challenge, r.resource, Date.now() + CODE_TTL_MS)
     .run();
   return redirectWith(r.redirect_uri, { code, state: r.state, iss: issuer });
 }

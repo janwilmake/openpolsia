@@ -7,7 +7,9 @@
 //   founder-only card that opens Stripe's verification), stripeEvents (recent events and their
 //   deliveries to apps), stripeTestEvent (a test event to a preview),
 //   stripeBranding (name, icon, logo, colours, statement descriptor: test
-//   directly, live through a founder card).
+//   directly, live through a founder card; directly for an outside agent
+//   over MCP, which the founder drives), stripeRequest (MCP only: Stripe's
+//   API in test or live mode with the AI's keys, no approval cards).
 // - Live approval (which requests: liveApprovalNeeded in stripe-proxy.ts,
 //   for the AI's live key and for apps' production keys): the request
 //   becomes a founder-only card with the exact request and what it does in
@@ -32,6 +34,7 @@ import {
   listDeliveries,
   platformCall,
   platformUpload,
+  formParams,
   startLiveOnboarding,
   webhookOrigin,
   allowAppKind,
@@ -422,6 +425,67 @@ export interface StripeToolsContext {
   slug: () => string;
   apps?: CompanyApps;
   onDataChange?: (type: string) => void;
+  /** An outside agent over MCP: the founder drives it, so what would wait
+   *  for the founder's approval card is done directly (decision of 6
+   *  December 2026) */
+  founderDriving?: boolean;
+}
+
+/** stripeRequest (MCP only): Stripe's own API for this company, test or
+ *  live, through the same proxy and keys as the AI's $STRIPE_KEY and
+ *  $STRIPE_LIVE_KEY in justBash (same allowlist, stripped and refused
+ *  parameters, rate limits and log). The founder drives the agent, so a
+ *  live request that would wait for an approval card is sent at once
+ *  (approved); the live refund caps still apply, and the founder still
+ *  gets an email for every live refund (the webhook). */
+export function stripeRequestTool(c: StripeToolsContext) {
+  return tool({
+    description:
+      `Call Stripe's API for this company: the same paths and parameters as Stripe's docs (https://docs.stripe.com/api), on the company's own Stripe account. mode "test" uses test mode; "live" moves real money at once, with no card for the founder (connected agents act for the founder). Not there: accounts, transfers, payouts, application fees, webhook endpoints; OpenPolsia sets its fee itself. Live refunds: at most ${LIVE_REFUND_CAP.count} a day per company and about €500 a day per currency. Answers are Stripe's JSON (status and body).`,
+    inputSchema: z.object({
+      mode: z.enum(["test", "live"]),
+      method: z.enum(["GET", "POST", "DELETE"]),
+      path: z.string().describe('From /v1/, with a query string for GET if needed, e.g. "/v1/charges?limit=10"'),
+      body: z
+        .union([z.string(), z.record(z.string(), z.any())])
+        .optional()
+        .describe('POST parameters: form-encoded ("name=Box&metadata[a]=b") or an object ({"name": "Box", "metadata": {"a": "b"}})'),
+      idempotencyKey: z.string().max(200).optional().describe("Stripe's Idempotency-Key: a retry with the same key is sent once")
+    }),
+    execute: async ({ mode, method, path, body, idempotencyKey }) => {
+      const stripe = c.apps?.stripe;
+      if (!c.env || !stripe?.available()) return { error: "Payments aren't available here." };
+      if (!/^\/v1\/[A-Za-z0-9_\-/.]*(\?[^#\s]*)?$/.test(path) || path.includes("..")) return { error: 'path must start with /v1/, e.g. "/v1/products".' };
+      if (body !== undefined && method !== "POST") return { error: "body is for POST only; give GET parameters in the path's query string." };
+      const key = mode === "live" ? await stripe.aiLiveKey(true) : await stripe.aiKey(true);
+      if (!key) return { error: mode === "live" ? "Live payments aren't set up: the founder verifies with Stripe first (setupPayments makes the card)." : "Payments aren't set up for this company yet. Try again in a minute." };
+      const form = body === undefined ? "" : typeof body === "string" ? body : formParams(body).toString();
+      const res = await handleStripeApi(
+        new Request(`https://${STRIPE_API_HOST}${path}`, {
+          method,
+          headers: {
+            authorization: `Bearer ${key}`,
+            ...(method === "POST" ? { "content-type": "application/x-www-form-urlencoded" } : {}),
+            ...(idempotencyKey ? { "idempotency-key": idempotencyKey } : {})
+          },
+          body: method === "POST" ? form : undefined
+        }),
+        c.env,
+        { via: "ai", companyId: c.companyId, approved: true, logAs: `mcp_${mode}` }
+      );
+      const text = await res.text();
+      let json: unknown = text;
+      try {
+        json = JSON.parse(text);
+      } catch {}
+      const stripped = res.headers.get("openpolsia-stripped-params");
+      if (!res.ok) {
+        const e = (json as any)?.error;
+        return { error: `Stripe answered ${res.status}: ${String(e?.message || text).slice(0, 500)}`, status: res.status, ...(e?.code ? { code: e.code } : {}) };
+      }
+      return { status: res.status, mode, body: json, ...(stripped ? { strippedParams: stripped } : {}) };
+    }
+  });
 }
 
 export function stripeTools(c: StripeToolsContext) {
@@ -549,7 +613,8 @@ export function stripeTools(c: StripeToolsContext) {
 
     stripeBranding: tool({
       description:
-        "Brand the company's Stripe pages and receipts (Checkout, invoices, emails): business name, icon and logo (an image document like apps/site/images/logo.jpg, or a company file; PNG/JPG/GIF up to 512 KB), colours (#rrggbb) and the statement descriptor on bank statements (5-22 characters). Test mode changes at once; live mode (once set up) waits for the founder's approval as a card.",
+        "Brand the company's Stripe pages and receipts (Checkout, invoices, emails): business name, icon and logo (an image document like apps/site/images/logo.jpg, or a company file; PNG/JPG/GIF up to 512 KB), colours (#rrggbb) and the statement descriptor on bank statements (5-22 characters). " +
+        (c.founderDriving ? "Test and live mode (once set up) change at once." : "Test mode changes at once; live mode (once set up) waits for the founder's approval as a card."),
       inputSchema: z.object({
         businessName: z.string().max(100).optional(),
         icon: z.string().optional().describe("Image document title or company file path (square)"),
@@ -576,7 +641,11 @@ export function stripeTools(c: StripeToolsContext) {
           const r = await applyBranding(c.sql, env, c.companyId, "test", test.account_id, input);
           results.test = r.ok ? "updated" : r.error;
         }
-        if ((await getAccount(env.DB, c.companyId, "live"))) {
+        const live = await getAccount(env.DB, c.companyId, "live");
+        if (live && c.founderDriving) {
+          const r = await applyBranding(c.sql, env, c.companyId, "live", live.account_id, input);
+          results.live = r.ok ? "updated" : r.error;
+        } else if (live) {
           const out = createCard(
             c.sql,
             c.slug(),

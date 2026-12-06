@@ -1,8 +1,8 @@
 // The MCP consent page (/oauth/authorize, mcp-oauth.ts): an outside agent
 // (Claude Code, claude.ai, ...) asks to use one of the founder's companies.
-// Shown only to the signed-in owner; the founder picks the company and the
-// preset: Read, or Build with the trial or a subscription (free: Read only,
-// with the reason); no company is picked for them. No script; the form
+// Shown only to the signed-in owner; the founder picks the company (none is
+// picked for them). There is one access level (full, decision of 6
+// December 2026), said in one line. No script; the form
 // posts to /oauth/consent (same-origin only, see isCrossSiteWrite in
 // worker.ts). Everything from the client (its name, where it sends people
 // back) is escaped, and a name the app chose itself is marked as unchecked:
@@ -26,8 +26,6 @@ const STYLE = `
   .to { font-size: 15px; margin: 0 0 16px; word-break: break-all; }
   .to strong { font-size: 17px; }
   form:not(:has(input[name="company_id"]:checked)) button.primary { opacity: 0.4; cursor: not-allowed; }
-  .muted-inline { color: var(--muted); font-size: 14px; }
-  label.row.off { cursor: default; opacity: .6; }
   .actions { display: flex; gap: 8px; }
   button { font: inherit; font-size: 14px; padding: 8px 16px; border: 1px solid var(--line); border-radius: 6px; background: transparent; color: inherit; cursor: pointer; }
   button.primary { background: var(--fg); color: var(--bg); border-color: var(--fg); }
@@ -51,12 +49,9 @@ export const CONSENT_HEADERS = {
   "Referrer-Policy": "no-referrer"
 };
 
-/** What the Read preset lets an agent do, in one line. */
-export const READ_PRESET_LINE =
-  "It can read documents, apps, logs, app databases, analytics, tasks, cards, repos and payments, and open your apps' pages. It can't change, send, deploy or delete anything.";
-/** ... and Build. */
-export const BUILD_PRESET_LINE =
-  "Also upload files, deploy and put apps live, roll back, run app scripts and crons, commit to repos, delete into the trash, and add cards. It can't email, change domains or move live money; it uses secrets by name and never sees their values in answers.";
+/** What a connected agent can do, in one line. */
+export const ACCESS_LINE =
+  "It can do what you do on the dashboard: documents, apps and deploys, repos, email from the company's address, secrets, domains, company settings, and live Stripe payments with real money. It can't decide cards or start tasks for the company AI.";
 
 export interface ConsentView {
   clientName: string;
@@ -69,8 +64,6 @@ export interface ConsentView {
   /** It sends the founder back to a website (https, not this computer) */
   webRedirect?: boolean;
   companies: { id: string; name: string }[];
-  /** Trial or paid: Build may be picked */
-  buildAllowed?: boolean;
   /** The authorization request, signed (mcp-oauth.ts), as hidden fields */
   hidden: Record<string, string>;
   error?: string;
@@ -103,12 +96,7 @@ ${v.webRedirect && !v.known ? `<div class="box">Access goes to <strong>${host}</
 ${v.error ? `<div class="box">${escapeHtml(v.error)}</div>` : ""}
 <form method="post" action="/oauth/consent">${hidden}
 <fieldset><legend>Company</legend>${companies}</fieldset>
-<fieldset><legend>Access</legend><label class="row"><input type="radio" name="preset" value="read" checked> <span><b>Read</b> <span class="muted-inline">${escapeHtml(READ_PRESET_LINE)}</span></span></label>
-${
-  v.buildAllowed
-    ? `<label class="row"><input type="radio" name="preset" value="build"> <span><b>Build</b> <span class="muted-inline">${escapeHtml(BUILD_PRESET_LINE)}</span></span></label>`
-    : `<label class="row off"><input type="radio" name="preset" value="build" disabled> <span><b>Build</b> <span class="muted-inline">Needs the trial or a subscription.</span></span></label>`
-}</fieldset>
+<p class="can">${escapeHtml(ACCESS_LINE)}</p>
 <div class="actions"><button type="submit" name="decision" value="allow" class="primary">Allow</button><button type="submit" name="decision" value="deny" formnovalidate>Cancel</button></div>
 </form>`
   );

@@ -22,7 +22,7 @@ What we steer by: the share of companies with at least one sign-up, and with at 
   - **Email limit:** at most 20 emails a day per company. Outreach to new people is allowed if it's personal, with a "no thanks" opt-out line.
   - **"I already have a business" start:** a business profile, a 30-day growth plan and an offer page.
   - **"Surprise me" with an optional link,** and no guessing about who the founder is.
-- **Your own agent over MCP (Read, 4 Dec 2026):** Claude Code, Claude and Cursor connect to a company with the founder's rights ([openpolsia.com/mcp](https://openpolsia.com/mcp)). Build (uploads, deploys, putting apps live) follows; see Multiplayer, step 10.
+- **Your own agent over MCP (4 and 6 Dec 2026):** Claude Code, Claude and Cursor connect to a company with the founder's rights ([openpolsia.com/mcp](https://openpolsia.com/mcp)): deploys, email, secrets, domains and live Stripe, with one access level; see Multiplayer, step 10.
 - **Owner monitoring:** `/admin/metrics` and a daily report show revenue against cost, the funnel and current subscriptions, plus an alert when the AI fails.
 
 ## Next
@@ -143,7 +143,7 @@ Principles: one product (you can start alone; multiplayer is there from day one)
 | 7 | **Email per person and shared inboxes** (`name@` and `support@` on the company domain, assignees, a reply lock) | M | 4 |
 | 8 | **Calendars** (per person and company, subscribable feeds, invites from the company domain, busy times from a secret calendar link) = the booking item | M | 4 |
 | 9 | **Meetings** (Cloudflare RealtimeKit video, recording only when everyone agrees, transcript → summary, decisions, tasks, issues, cards) | M | 4 |
-| 10 | **MCP for outside agents** (in progress): Claude and others connect to a company with the user's rights, read or work. Read is live (4 Dec 2026, PR #102); Build, with uploads and deploys, comes with PR #103. [How to connect](https://openpolsia.com/mcp), [plan](research/mcp-for-outside-agents.md) | M | 4 |
+| 10 | **MCP for outside agents** (in progress): Claude and others connect to a company with the user's rights, read or work. Read (4 Dec 2026, PR #102) and Build (PR #103) are replaced by one full access level (6 Dec 2026): email, secrets, domains, company settings and live Stripe too. [How to connect](https://openpolsia.com/mcp), [plan](research/mcp-for-outside-agents.md) | M | 4 |
 | 11 | Push notifications and the phone home-screen app | S | 3 |
 | 12 | Outside Zoom, Meet and Teams meetings through Recall.ai | S | 3 |
 | 13 | Shared channels with customers (magic link, treated as untrusted) | S–M | 3 |
