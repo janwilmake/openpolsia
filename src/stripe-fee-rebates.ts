@@ -18,10 +18,14 @@
 //   refund, so it is never counted as ours to give);
 // - every currency in euro cents: euros as they are, another currency at
 //   the rate Stripe converted OpenPolsia's fees in it to euros (their
-//   balance transactions). The brackets apply once, to the company's whole
-//   month; the bracket fee is split over the currencies in proportion to
-//   what was kept in each. A month with a currency without a rate is left
-//   at 20% (never refunded on a guess);
+//   balance transactions), else the rate a payment in it settled in euros
+//   at. The brackets apply once, to the company's whole month; the bracket
+//   fee is split over the currencies in proportion to what was kept in
+//   each. A currency without any rate stays at 20% on its own when
+//   OpenPolsia kept at least 20% of its revenue in it (each unit of revenue
+//   adds at most 20% to the bracket fee, so the others can't be refunded
+//   too much); otherwise the whole month stays at 20% (never refunded on a
+//   guess);
 // - owed = kept less the bracket fee, never below 0, and per fee never
 //   more than is left of it (Stripe refuses more too).
 // So a check that runs twice, or stops half way (a crash, a Stripe error,
@@ -42,6 +46,10 @@
 // back what the lower revenue changes. Each month is also checked a
 // second time a week after the first (captures or events that came late).
 //
+// A month that stays pending for a week (a refund stuck in requires_action,
+// a few cents between Stripe's rounding and ours) is finished without
+// holding anything back, and noted on /admin/metrics.
+//
 // The cron (hourly) gives each month at most REBATE_LIMITS.callsPerMonth
 // Stripe calls; a month that needs more goes on in the next runs (what was
 // refunded stays refunded) after the others. One that makes no progress
@@ -50,12 +58,12 @@
 
 import type { Env } from "./types";
 import { platformCall, platformKey, getAccount, addRevenue, feeShare, StripeApiError, STRIPE_MODES, FEE_BY_STRIPE, type StripeMode } from "./stripe-connect";
-import { bracketFee, feeTiersFrom, isMonth, monthOf, monthRange, previousMonth, LOST_DISPUTES_COUNT_AS_REVENUE } from "./fee-tiers";
+import { bracketFee, feeTiersFrom, isMonth, monthOf, monthRange, previousMonth, LOST_DISPUTES_COUNT_AS_REVENUE, STRIPE_FEE_BPS } from "./fee-tiers";
 
 /** Per cron run: months checked (live first) and Stripe calls; per month
  *  in a run: Stripe calls; how long a check may take; the wait after a
- *  failure, after running out of calls, and while a refund is pending;
- *  runs out of calls without progress before a month is marked failed; the
+ *  failure, after running out of calls, and while a refund is pending; how
+ *  long a month waits for pending refunds at most; runs out of calls without progress before a month is marked failed; the
  *  day after a month before its first check; the second look (days after
  *  the month); pages of 100 payments a month at most */
 export const REBATE_LIMITS = {
@@ -66,13 +74,14 @@ export const REBATE_LIMITS = {
   retryMs: 6 * 3600_000,
   busyRetryMs: 3600_000,
   pendingRetryMs: 24 * 3600_000,
+  pendingMaxMs: 7 * 86400_000,
   maxBusyTries: 6,
   graceMs: 24 * 3600_000,
   secondLookDays: 8,
   maxPages: 100
 };
-/** The admin route's calls for one month, at most */
-export const ADMIN_MAX_CALLS = 5_000;
+/** The admin route's calls for one month, at most (a Worker may make 1,000) */
+export const ADMIN_MAX_CALLS = 900;
 
 export interface PlannedRebate {
   fee: string;
@@ -104,6 +113,8 @@ export interface PlanCurrency {
   /** Euro cents per unit */
   eurPerUnit: number | null;
   refunds: PlannedRebate[];
+  /** Why this currency alone stays at 20% */
+  skipped?: string;
 }
 
 export interface MonthPlan {
@@ -116,11 +127,15 @@ export interface MonthPlan {
 }
 
 const byId = (a: { id: string }, b: { id: string }) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
+/** kept * 5 >= revenue: at least 20% kept */
+const STRIPE_FEE_BPS_DIV = 10_000 / STRIPE_FEE_BPS;
 
 /** One company's month: the brackets once on the revenue of all currencies
  *  in euro cents, the bracket fee split over the currencies in proportion
  *  to what was kept in each, and in each currency the fees with the most
- *  left first (fewest calls). `rates`: euro cents per unit. Pure. */
+ *  left first (fewest calls). `rates`: euro cents per unit. A currency
+ *  without a rate stays at 20% on its own when what was kept in it is at
+ *  least 20% of its revenue, else the whole month does. Pure. */
 export function planMonth(input: { payments: { currency: string; revenue: number }[]; fees: MonthFee[]; rates: Record<string, number> }): MonthPlan {
   const fees = input.fees.filter((f) => Number.isInteger(f.remaining) && f.remaining > 0);
   const cur = new Map<string, PlanCurrency>();
@@ -136,16 +151,22 @@ export function planMonth(input: { payments: { currency: string; revenue: number
   for (const f of fees) line(f.currency).kept += f.remaining;
   const currencies = [...cur.values()].sort((a, b) => (a.currency < b.currency ? -1 : 1));
   for (const l of currencies) l.target = l.kept;
-  const missing = currencies.filter((l) => l.eurPerUnit === null && (l.revenue > 0 || l.kept > 0)).map((l) => l.currency);
-  if (missing.length) return { revenueEur: 0, keptEur: 0, targetEur: 0, currencies, skipped: `no exchange rate to euros for ${missing.join(", ")}: Stripe's 20% stands` };
+  const missing = currencies.filter((l) => l.eurPerUnit === null && (l.revenue > 0 || l.kept > 0));
+  // Without a rate a currency's revenue can't join the brackets. Leaving it
+  // out is safe only when it keeps 20% of it: the bracket fee of the rest
+  // plus that is never below the bracket fee of all
+  const unsafe = missing.filter((l) => l.kept * STRIPE_FEE_BPS_DIV < l.revenue);
+  if (unsafe.length) return { revenueEur: 0, keptEur: 0, targetEur: 0, currencies, skipped: `no exchange rate to euros for ${unsafe.map((l) => l.currency).join(", ")}: Stripe's 20% stands` };
+  for (const l of missing) l.skipped = `no exchange rate to euros for ${l.currency}: Stripe's 20% stands for it`;
+  const rated = currencies.filter((l) => l.eurPerUnit !== null);
   // Revenue rounded up (a higher bracket fee), kept rounded down: never more than owed
-  const revenueEur = Math.ceil(currencies.reduce((n, l) => n + l.revenue * (l.eurPerUnit || 0), 0) - 1e-9);
-  const keptEur = currencies.reduce((n, l) => n + l.kept * (l.eurPerUnit || 0), 0);
+  const revenueEur = Math.ceil(rated.reduce((n, l) => n + l.revenue * (l.eurPerUnit || 0), 0) - 1e-9);
+  const keptEur = rated.reduce((n, l) => n + l.kept * (l.eurPerUnit || 0), 0);
   const targetEur = bracketFee(revenueEur);
   const plan: MonthPlan = { revenueEur, keptEur: Math.floor(keptEur + 1e-9), targetEur, currencies };
   if (!(keptEur > targetEur)) return plan;
   const share = targetEur / keptEur;
-  for (const l of currencies) {
+  for (const l of rated) {
     l.target = Math.min(l.kept, Math.ceil(l.kept * share - 1e-9));
     l.owed = l.kept - l.target;
     let left = l.owed;
@@ -177,6 +198,8 @@ export interface RebateResult {
   /** A refund on the month's payments is pending (or Stripe still has to
    *  return its fee share): checked again a day later */
   pending: boolean;
+  /** Pending refunds and Stripe's unreturned share were not held back (after a week) */
+  released?: boolean;
   skipped?: string;
   error?: string;
 }
@@ -221,7 +244,7 @@ export async function rebateMonth(
   mode: StripeMode,
   companyId: string,
   month: string,
-  opts: { apply: boolean; budget?: Budget; nowMs?: number }
+  opts: { apply: boolean; budget?: Budget; nowMs?: number; holdPending?: boolean }
 ): Promise<RebateResult> {
   if (!isMonth(month)) throw new Error("month is like 2026-12");
   const nowMs = opts.nowMs ?? Date.now();
@@ -229,6 +252,8 @@ export async function rebateMonth(
   const from = feeTiersFrom(env);
   if (!from || month < from) throw new Error(`${month} doesn't go by the brackets (FEE_TIERS_FROM is ${from || "not set"}).`);
   const result: RebateResult = { month, mode, apply: opts.apply, revenueEur: 0, keptEur: 0, targetEur: 0, currencies: [], pending: false };
+  const hold = opts.holdPending !== false;
+  if (!hold) result.released = true;
   const acct = await getAccount(env.DB, companyId, mode);
   if (!acct) return result;
   const account = acct.account_id;
@@ -254,7 +279,9 @@ export async function rebateMonth(
     try {
       list = await call(env, mode, "GET", "/v1/charges", params, { account });
     } catch (e) {
-      if (!(e instanceof StripeApiError && e.status === 400 && expand.length > 2)) throw e;
+      // Any 4xx but a rate limit: the list again without the fee (read on its own then)
+      if (!(e instanceof StripeApiError && e.status >= 400 && e.status < 500 && e.status !== 429 && expand.length > 2)) throw e;
+      console.warn(`stripe fee rebate: charge list with fees refused (${e.status}), reading fees one by one`, String(e.message).slice(0, 200));
       expand = ["data.balance_transaction", "data.refunds"];
       page--;
       continue;
@@ -270,6 +297,9 @@ export async function rebateMonth(
   const feeObjects = new Map<string, any>();
   const units: Record<string, number> = {};
   const cents: Record<string, number> = {};
+  // Fallback rates: payments in a currency that settled in euros
+  const chUnits: Record<string, number> = {};
+  const chCents: Record<string, number> = {};
   const unmeasured: string[] = [];
   const rebatedBefore: Record<string, number> = {};
   for (const ch of charges) {
@@ -296,6 +326,10 @@ export async function rebateMonth(
     const bt = objOr(ch.balance_transaction);
     const currency = String(bt?.currency || chCur).toLowerCase();
     // Revenue in the currency it settles in: exact when it is the payment's own
+    if (chCur && chCur !== "eur" && currency === "eur" && Number.isInteger(bt?.amount) && bt.amount > 0) {
+      chUnits[chCur] = (chUnits[chCur] || 0) + captured;
+      chCents[chCur] = (chCents[chCur] || 0) + bt.amount;
+    }
     if (currency === chCur) payments.push({ currency, revenue: net });
     else if (bt && Number.isInteger(bt.amount) && bt.amount > 0) payments.push({ currency, revenue: Math.round((bt.amount * net) / captured) });
     else unmeasured.push(ch.id);
@@ -325,8 +359,8 @@ export async function rebateMonth(
       total += Number(r.amount) || 0;
       if (r?.metadata?.openpolsia_fee === FEE_BY_STRIPE) stripeOwes += feeShare(fee.amount, captured, total) - before;
     }
-    const stripePending = Math.max(0, stripeOwes - Math.max(0, feeRefunded - ours));
-    if (stripePending > 1) result.pending = true;
+    const stripePending = hold ? Math.max(0, stripeOwes - Math.max(0, feeRefunded - ours)) : 0;
+    if (Math.max(0, stripeOwes - Math.max(0, feeRefunded - ours)) > 1) result.pending = true;
     fees.push({ id: String(fee.id), charge: ch.id, currency: feeCur, remaining: Math.max(0, fee.amount - feeRefunded - stripePending), refunded: feeRefunded });
     feeObjects.set(String(fee.id), fee);
     // The rate to euros: what OpenPolsia's fee became in its euro balance
@@ -351,6 +385,7 @@ export async function rebateMonth(
   }
   const rates: Record<string, number> = { eur: 1 };
   for (const c of Object.keys(units)) if (units[c] > 0 && cents[c] > 0) rates[c] = cents[c] / units[c];
+  for (const c of Object.keys(chUnits)) if (!rates[c] && chUnits[c] > 0 && chCents[c] > 0) rates[c] = chCents[c] / chUnits[c];
 
   const plan = planMonth({ payments, fees, rates });
   result.revenueEur = plan.revenueEur;
@@ -396,7 +431,7 @@ export async function rebateMonth(
        ON CONFLICT(company_id, mode, month, currency) DO UPDATE SET payments = excluded.payments, revenue = excluded.revenue, kept = excluded.kept,
          target = excluded.target, rebated = excluded.rebated, skipped = excluded.skipped, at = excluded.at`
     )
-      .bind(companyId, mode, month, line.currency, line.payments, line.revenue, line.kept - done, line.target, line.rebatedBefore + done, result.skipped || null, now)
+      .bind(companyId, mode, month, line.currency, line.payments, line.revenue, line.kept - done, line.target, line.rebatedBefore + done, result.skipped || line.skipped || null, now)
       .run();
     // The dashboard's rows: the fee less what was refunded of it
     for (const r of line.done) {
@@ -442,12 +477,17 @@ export async function checkMonth(
     .bind(iso(nowMs + limits.leaseMs), ...k, iso(nowMs))
     .run();
   if (!claimed.meta?.changes) return { outcome: "locked" };
-  const row = await env.DB.prepare("SELECT marks, tries FROM stripe_fee_month WHERE company_id = ? AND mode = ? AND month = ?").bind(...k).first<{ marks: number; tries: number }>();
+  const row = await env.DB.prepare("SELECT marks, tries, pending_since FROM stripe_fee_month WHERE company_id = ? AND mode = ? AND month = ?")
+    .bind(...k)
+    .first<{ marks: number; tries: number; pending_since: string | null }>();
   const marks = Number(row?.marks) || 0;
   const where = "WHERE company_id = ? AND mode = ? AND month = ?";
+  // Pending for a week: finished without holding anything back
+  const since = row?.pending_since ? Date.parse(row.pending_since) : NaN;
+  const holdPending = !(nowMs - since >= limits.pendingMaxMs);
   let result: RebateResult;
   try {
-    result = await rebateMonth(env, key.mode, key.companyId, key.month, { apply: true, budget: opts.budget, nowMs });
+    result = await rebateMonth(env, key.mode, key.companyId, key.month, { apply: true, budget: opts.budget, nowMs, holdPending });
   } catch (e) {
     if (e instanceof RebateBudgetError) {
       const stuck = e.refunded === 0 && opts.fullAllotment;
@@ -477,22 +517,31 @@ export async function checkMonth(
       .run();
     return { outcome: "failed", result, error: result.error };
   }
-  if (result.pending) {
-    await env.DB.prepare(`UPDATE stripe_fee_month SET state = 'due', error = NULL, tries = 0, due_at = ?, lease_until = NULL, checked_at = ? ${where}`)
-      .bind(iso(nowMs + limits.pendingRetryMs), iso(nowMs), ...k)
+  if (result.pending && holdPending) {
+    // Again in a day, or at once when it was marked while this ran
+    await env.DB.prepare(
+      `UPDATE stripe_fee_month SET state = 'due', error = NULL, note = NULL, tries = 0, lease_until = NULL, checked_at = ?, pending_since = COALESCE(pending_since, ?),
+         due_at = CASE WHEN marks != ? THEN MIN(due_at, ?) ELSE ? END ${where}`
+    )
+      .bind(iso(nowMs), iso(nowMs), marks, iso(nowMs), iso(nowMs + limits.pendingRetryMs), ...k)
       .run();
     return { outcome: "pending", result };
   }
+  // Still pending after a week: noted; pending_since stays so later checks don't hold back either
+  const note = result.pending
+    ? `refunds or Stripe's fee return still pending since ${String(row?.pending_since).slice(0, 10)}: finished without waiting (revenue counts them as paid)`
+    : null;
   // Done, unless it was marked due while it ran; the first check gets a
   // second one a week after the month
   const second = iso(Math.max(nowMs + 3600_000, (monthRange(key.month).end + limits.secondLookDays * 86400) * 1000));
   await env.DB.prepare(
-    `UPDATE stripe_fee_month SET runs = runs + 1, checked_at = ?, error = NULL, tries = 0, lease_until = NULL,
+    `UPDATE stripe_fee_month SET runs = runs + 1, checked_at = ?, error = NULL, tries = 0, lease_until = NULL, note = ?,
+       pending_since = CASE WHEN ? IS NULL THEN NULL ELSE pending_since END,
        state = CASE WHEN marks != ? THEN 'due' WHEN runs + 1 < 2 THEN 'due' ELSE 'done' END,
        due_at = CASE WHEN marks != ? THEN MIN(due_at, ?) WHEN runs + 1 < 2 THEN ? ELSE due_at END
      ${where}`
   )
-    .bind(iso(nowMs), marks, marks, iso(nowMs), second, ...k)
+    .bind(iso(nowMs), note, note, marks, marks, iso(nowMs), second, ...k)
     .run();
   const after = await env.DB.prepare(`SELECT state FROM stripe_fee_month ${where}`).bind(...k).first<{ state: string }>();
   return { outcome: after?.state === "done" ? "done" : "due", result };
@@ -584,8 +633,14 @@ export interface FeeMonthProblem {
   error: string | null;
   checked_at: string | null;
 }
-/** Months whose check failed (for /admin/metrics): tried again every 6 hours. */
+/** Months whose check failed (tried again every 6 hours), and months
+ *  finished after a week of pending refunds (for /admin/metrics). */
 export async function feeRebateProblems(db: D1Database): Promise<FeeMonthProblem[]> {
-  const { results } = await db.prepare("SELECT company_id, mode, month, error, checked_at FROM stripe_fee_month WHERE state = 'error' ORDER BY month DESC LIMIT 50").all<FeeMonthProblem>();
+  const { results } = await db
+    .prepare(
+      `SELECT company_id, mode, month, CASE WHEN state = 'error' THEN error ELSE note END AS error, checked_at FROM stripe_fee_month
+       WHERE state = 'error' OR note IS NOT NULL ORDER BY month DESC LIMIT 50`
+    )
+    .all<FeeMonthProblem>();
   return results || [];
 }

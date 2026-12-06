@@ -609,7 +609,7 @@ export async function handleAdmin(request: Request, env: Env, auth: Auth, url: U
     // and the refunds. A dry run by default; apply: true makes them with
     // the month's lease (409 while the cron checks it) and brings its row
     // up to date, which also clears a failed one. At most `calls` Stripe
-    // calls (default 200, at most 5,000); what is owed is read from Stripe
+    // calls (default 200, at most 900); what is owed is read from Stripe
     // first, so the cron and this never refund twice.
     if (sub === "/stripe/fee-rebate" && method === "POST") {
       const mode = body?.mode === "test" ? "test" : body?.mode === undefined || body?.mode === "live" ? "live" : null;

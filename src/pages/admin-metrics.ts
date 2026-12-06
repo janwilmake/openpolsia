@@ -65,7 +65,7 @@ export function feeRebateWarningsHTML(rows: FeeMonthProblem[]): string {
   const items = rows
     .map((r) => `<li>${esc(r.mode)} · ${esc(r.month)} · company ${esc(r.company_id)} · ${esc(String(r.error || "").slice(0, 200))} · ${esc(String(r.checked_at || "").slice(0, 16).replace("T", " "))} UTC</li>`)
     .join("");
-  return `<div class="warn"><p><strong>Monthly fee refunds that failed</strong> (tried again every 6 hours):</p><ul>${items}</ul></div>`;
+  return `<div class="warn"><p><strong>Monthly fee refunds to look at</strong> (failed ones are tried again every 6 hours):</p><ul>${items}</ul></div>`;
 }
 
 /** Final task outcomes of the last 7 days: one row per setup step (the

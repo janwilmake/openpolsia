@@ -15,6 +15,8 @@ CREATE TABLE IF NOT EXISTS stripe_fee_month (
   runs INTEGER NOT NULL DEFAULT 0,        -- checks that went through
   marks INTEGER NOT NULL DEFAULT 0,       -- marked due again (a check running then doesn't clear it)
   tries INTEGER NOT NULL DEFAULT 0,       -- runs out of Stripe calls in a row without progress
+  pending_since TEXT,                     -- ISO: a refund on it pending since (finished anyway after a week)
+  note TEXT,                              -- finished with something to look at (on /admin/metrics)
   lease_until TEXT,                       -- ISO: a check is running until then
   checked_at TEXT,
   error TEXT,
