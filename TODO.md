@@ -38,6 +38,7 @@ What waits on whom. Updated by Claude at the end of every work session; last upd
 
 ## In progress (Claude)
 
+- [ ] After the open PRs are merged: one move-only PR, `src/` into `platform/`, `mcp/` and `capabilities/<name>/` (hosting, domains, email, payments, git, files, social, analytics, ai), and split `apps.ts`. No behaviour change.
 - [ ] Email from apps, phase 1 (transactional): limits 50/500 a day, preview mail to the founder, per-company caps and auto-pause so no company can push the shared Resend account over its limits.
 Top 5, decided 6 Dec:
 - [ ] Weekly routine 100%: the routine mails the founder; nudge emails until it is set up (Jan OKs the email text before it goes out).
