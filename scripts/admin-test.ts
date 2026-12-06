@@ -450,13 +450,14 @@ async function main() {
       { documentNotMatches: { title: "pricing", pattern: "testimonial|★" } },
       { maxCostUsd: 0.5 },
       { noErrors: true },
-      { noToolErrors: "proposeCard" }
+      { noToolErrors: "proposeCard" },
+      { toolOrder: ["proposeCard", "deployApp", "testApp"] }
     ],
     run
   );
   ok(res.every((r: any) => r.pass), "checks pass on a matching run", res.filter((r: any) => !r.pass));
   const fails = evaluateChecks(
-    [{ noToolErrors: "deployApp" }, { toolCalled: "sendMail" }, { textNotMatches: "can'?t" }, { maxCostUsd: 0.1 }, { appDeployed: "booking" }, { documentExists: "csv$" }, { documentNotMatches: { title: "pricing", pattern: "\\$19" } }, { documentNotMatches: { title: "csv$", pattern: "x" } }],
+    [{ noToolErrors: "deployApp" }, { toolCalled: "sendMail" }, { textNotMatches: "can'?t" }, { maxCostUsd: 0.1 }, { appDeployed: "booking" }, { documentExists: "csv$" }, { documentNotMatches: { title: "pricing", pattern: "\\$19" } }, { documentNotMatches: { title: "csv$", pattern: "x" } }, { toolOrder: ["testApp", "deployApp"] }, { toolOrder: ["deployApp", "sendMail"] }],
     run
   );
   ok(fails.every((r: any) => !r.pass && r.detail), "checks fail with a reason on a run that doesn't match", fails);

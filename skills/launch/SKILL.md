@@ -29,7 +29,7 @@ Agree on one concrete offer with the founder, in three lines: what the buyer get
 The simplest way to sell is a payment link:
 
 1. `stripeWrite` mode "test": create the product, its price (amounts in cents) and a payment link (payments.md has the calls).
-2. Put a clear buy button with that link on the website (apps/site/...), `deployApp` "site", `testApp` the page, and show the founder the preview. A product image, if the page needs one: the founder's own, uploaded with `uploadFiles` or `uploadLink` to apps/site/images/.
+2. Put a clear buy button with that link on the website (apps/site/...), `deployApp` "site", `testApp` the page, `screenshotPage` the preview on desktop and phone (the start-my-business skill's visual check: fix what looks wrong, at most 3 rounds), and show the founder the preview. A product image, if the page needs one: the founder's own, uploaded with `uploadFiles` or `uploadLink` to apps/site/images/.
 3. The founder (or you, in a browser) pays once in test mode: card 4242 4242 4242 4242, any future date, any CVC. `stripeStatus` shows the test payment.
 
 A checkout inside an app (a shop, bookings, subscriptions) is a worker app with Stripe: see payments.md.
@@ -40,7 +40,7 @@ A digital product (a PDF, a zip of templates, a course file, software with a lic
 
 - Before the first real sale: the legal pages (legal.md).
 - `stripeStatus` says whether live payments are ready. If not, `setupPayments` (ask the founder for the country of their business first): the founder verifies their business with Stripe once, about 5 minutes (name, date of birth, address, phone, bank account, what they sell). Follow what its answer says and tell the founder exactly what to do.
-- Once live is ready: make the same product, price and payment link with mode "live" (each waits for the founder's click on its confirm link; `listCards` shows its result once confirmed), swap the link on the website, `deployApp`, `testApp`, and `promoteApp` with the founder's yes. Give them the live link.
+- Once live is ready: make the same product, price and payment link with mode "live" (each waits for the founder's click on its confirm link; `listCards` shows its result once confirmed), swap the link on the website, `deployApp`, `testApp`, `screenshotPage` desktop and phone, and `promoteApp` with the founder's yes. Give them the live link.
 
 ## 4. Tell people
 

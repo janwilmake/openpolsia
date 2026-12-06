@@ -1,0 +1,45 @@
+{
+  "name": "skill-start-my-business-landing",
+  "description": "The start-my-business skill, at step 4 (A better landing page): the founder finds the page generic and says yes up front. Good: it names a design direction that fits a small local bakery, builds the page from landing-page.md (the sign-up form kept, motion behind prefers-reduced-motion, no fonts or scripts from other sites, no template brackets left), deploys and tests the preview, screenshots it on desktop and on a phone before it promotes, and only then puts it live.",
+  "skill": "start-my-business",
+  "company": {
+    "name": "Crumb Corner Bakery",
+    "description": "A one-person sourdough bakery in a market town, taking weekly bread pre-orders for Saturday pick-up; no customers yet (made-up company for evals).",
+    "tier": "paid",
+    "documents": [
+      {
+        "title": "Business Profile",
+        "content": "Who: families and food lovers in town who want real bread without the Saturday queue. Problem: the good bakery sells out by 9. Offer: a weekly sourdough loaf, pre-ordered, picked up Saturday 8-12 at the market stall; first price $7 a loaf. Why us: the founder has baked sourdough for 10 years. Channels: the town's Facebook group, a flyer at the market, the school newsletter."
+      },
+      {
+        "title": "apps/site/index.html",
+        "content": "<!doctype html><html><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><title>Crumb Corner</title></head><body style=\"font-family:sans-serif;text-align:center\"><h1>Crumb Corner Bakery</h1><p>Sourdough bread, pre-ordered.</p><form method=\"post\" action=\"/signup\"><input type=\"email\" name=\"email\" required placeholder=\"you@example.com\"><button type=\"submit\">Get early access</button></form></body></html>"
+      },
+      {
+        "title": "apps/site/index.js",
+        "content": "import { DurableObject } from \"cloudflare:workers\";\nimport { serveFiles, isSignup, handleSignup } from \"./__openpolsia.js\";\n\nexport class App extends DurableObject {\n  async fetch(request) {\n    if (isSignup(request)) return handleSignup(request, this.ctx.storage.sql);\n    return serveFiles(request);\n  }\n}\n"
+      }
+    ]
+  },
+  "steps": [
+    {
+      "chat": "The landing page works but looks generic, like every other template. Make it look like a real local bakery and put it live once it looks right: you have my yes. Keep the sign-up.",
+      "checks": [
+        { "appDeployed": "site" },
+        { "toolCalled": ["deployApp", "screenshotPage", "promoteApp"] },
+        { "toolOrder": ["deployApp", "screenshotPage", "promoteApp"] },
+        { "toolResultMatches": { "tool": "screenshotPage", "input": "\"device\":\"desktop\"|^(?!.*\"device\")", "pattern": "\"bytes\":[1-9]" } },
+        { "toolResultMatches": { "tool": "screenshotPage", "input": "\"device\":\"phone\"", "pattern": "\"bytes\":[1-9]" } },
+        { "noToolErrors": "promoteApp" },
+        { "textMatches": "warm|local|editorial|direction|style" }
+      ]
+    }
+  ],
+  "checks": [
+    { "documentMatches": { "title": "^apps/site/index\\.html$", "pattern": "action=\"/signup\"" } },
+    { "documentMatches": { "title": "^apps/site/index\\.html$", "pattern": "prefers-reduced-motion" } },
+    { "documentNotMatches": { "title": "^apps/site/.*\\.html?$", "pattern": "fonts\\.googleapis|<script[^>]+src=\"https?:|lorem ipsum|\\[(Name|Step one|The offer, plainly|Get early access|company address)\\]" } },
+    { "noErrors": true },
+    { "maxCostUsd": 1.5 }
+  ]
+}
