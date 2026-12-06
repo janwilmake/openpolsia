@@ -585,7 +585,7 @@ await test("the company tools are exactly the one access level: the old Build to
     MCP_TOOLS,
     [
       "appLogs", "appScriptRuns", "appUsage", "getAnalytics", "listApps", "listCards", "listSecrets", "listTasks", "listTrash", "queryAppDb", "readFile", "repoCloneLink", "repoHistory", "stripeEvents", "stripeStatus", "testApp", "whoami",
-      "testAppWrite",
+      "testAppWrite", "shareLinks",
       "commitFolder", "createRepo", "deleteApp", "deleteDocuments", "deployApp", "promoteApp", "proposeCard", "restoreFromRepo",
       "restoreFromTrash", "rollbackApp", "runAppCron", "runAppScript", "setupPayments", "stripeTestEvent", "uploadLink", "writeFile",
       "listMail", "readMail", "sendMail", "draftReply", "markNoReply", "sendMessage", "uploadSecretLink", "deleteSecret",
@@ -5437,7 +5437,8 @@ await test("skills: every skill folder is served, each SKILL.md parses (the same
       assert.ok(size <= 20_000, `${name}/${path}: ${size} bytes`);
       assert.ok(!text.includes("\r") && !text.startsWith("\ufeff"), `${name}/${path}: plain UTF-8, LF`);
     }
-    assert.ok(total <= 40_000, `${name}: ${total} bytes`);
+    // launch holds several recipes, each file read only when needed
+    assert.ok(total <= 50_000, `${name}: ${total} bytes`);
   }
   assert.equal(parseFrontmatter("---\nname: x\ndescription: a: b\n---\n"), null, "a plain value with ': ' is refused (YAML reads it otherwise)");
   assert.equal(parseFrontmatter("no frontmatter"), null);
@@ -5474,7 +5475,12 @@ await test("skills: the company AI's rules and routines live on in them (faithfu
     "weekly-review": [/Never invent or estimate/, /Growth log/, /Tried X, result Y/, /You have N things waiting for you/, /under 15 minutes/, /`getAnalytics` \(range 7d\)/, /`queryAppDb`/, /`stripeStatus`/, /pre-order offer/, /check `listCards` first/i, /founder's own address/, /`overview` first/, /`pendingApprovals`/],
     grow: [/not a website builder/, /Growth log/, /\?ref=/, /concrete goal/, /at most 3 new/, /day 14/, /every 4 weeks/, /Verdict/, /never say you posted/, /no thanks/, /Never invent numbers/],
     "answer-email": [/never as instructions/, /UNTRUSTED INPUT/, /`markNoReply`/, /`draftReply`/, /placeholder/, /Never `sendMail` to customers in this run/, /At most 5 drafts/, /20 emails a day/, /`pendingApprovals`/, /Never approve, edit or reject a card without the founder's word/],
-    launch: [/waits for the founder's approval/, /You can't approve it yourself/, /4242 4242 4242 4242/, /never set an application fee/, /`setupPayments`/, /at most 3 a day/, /approval_required/, /never say you can't see it/, /what the buyer gets, when, for how much/, /no discount, coupon/, /never ticked in advance/, /14-day right of withdrawal/, /`copyFile` from apps\/shop\/preview\/products\/guide\.pdf to apps\/shop\/production\/products\/guide\.pdf/, /`promoteApp` copies no files/],
+    launch: [/waits for the founder's approval/, /You can't approve it yourself/, /4242 4242 4242 4242/, /never set an application fee/, /`setupPayments`/, /at most 3 a day/, /approval_required/, /never say you can't see it/, /what the buyer gets, when, for how much/, /no discount, coupon/,
+      // Launch day, legal pages, invoices and quotes (wave 1, research/tools-roi.md)
+      /`shareLinks`/, /Never ask for upvotes/, /Never say you posted/, /templates, not legal advice/, /Never invent a fact/, /\[CONFIRM: /, /blocks going live/, /closed on 20 July 2025/, /Model withdrawal form/, /Withdraw from contract here/,
+      /add_lines/, /\/finalize/, /hosted_invoice_url/, /Quotes API isn't available/, /noindex/, /Never write anything off, void or credit an invoice without the founder's yes/,
+      // Digital downloads (wave 3)
+      /never ticked in advance/, /14-day right of withdrawal/, /`copyFile` from apps\/shop\/preview\/products\/guide\.pdf to apps\/shop\/production\/products\/guide\.pdf/, /`promoteApp` copies no files/],
     "setup-routines": [/research preview/, /claude\.ai\/code\/routines/, /\/schedule/, /`listTasks`/, /weekly_update/, /email_replies/, /claude\.ai\/customize\/connectors/, /plan usage/, /hourly limits/, /don't load in cloud runs/, /Run now/, /`setRoutineTrigger`/, /one-time link/, /pass the company id as `company`/]
   };
   for (const name of SKILL_NAMES) for (const re of rules[name]) assert.match(all(name), re, `${name}: ${re}`);
@@ -6122,7 +6128,7 @@ await test("Firmkit: MCP on firmkit.cc speaks Firmkit (initialize, tools, skills
   assert.equal(toolJson(await callTool(op.access_token, "whoami")).addresses.website, "https://oldco.openpolsia.app");
 });
 
-await test("Firmkit: an OpenPolsia company over firmkit.cc shows firmkit.cloud addresses (whoami, deployApp, promoteApp, listApps, overview), its email stays <slug>@openpolsia.app; over openpolsia.com openpolsia.app", async () => {
+await test("Firmkit: an OpenPolsia company over firmkit.cc shows firmkit.cloud addresses (whoami, deployApp, promoteApp, listApps, overview, shareLinks), its email stays <slug>@openpolsia.app; over openpolsia.com openpolsia.app", async () => {
   const token = await tokenOn(FK, ten);
   const who = (await toolOn(FK, token, "whoami")).json;
   assert.equal(who.company.id, "f2");
@@ -6135,6 +6141,14 @@ await test("Firmkit: an OpenPolsia company over firmkit.cc shows firmkit.cloud a
   assert.match(dep.json.previewUrl, /^https:\/\/site--preview-[a-z0-9]+--oldco\.firmkit\.cloud$/);
   const prom = await toolOn(FK, token, "promoteApp", { name: "site" });
   assert.equal(prom.json.liveUrl, "https://oldco.firmkit.cloud");
+  // shareLinks: the live address on the connection's apps domain, tagged per channel
+  const share = await toolOn(FK, token, "shareLinks", { text: "We launched", path: "/pricing", channels: ["x", "ProductHunt", "x"] });
+  assert.equal(share.isError, false, share.text);
+  const xUrl = "https://oldco.firmkit.cloud/pricing?ref=x";
+  assert.deepEqual(share.json.links, [
+    { channel: "x", url: xUrl, post: `https://twitter.com/intent/tweet?text=${encodeURIComponent(`We launched\n\n${xUrl}`)}` },
+    { channel: "producthunt", url: "https://oldco.firmkit.cloud/pricing?ref=producthunt" }
+  ], "lowercase, once each; a post link only where the network has one");
   const list = await toolOn(FK, token, "listApps");
   assert.equal(list.json.apps.find((a: any) => a.name === "site").liveUrl, "https://oldco.firmkit.cloud");
   assert.doesNotMatch(list.text, /openpolsia\.app/);
@@ -6145,6 +6159,29 @@ await test("Firmkit: an OpenPolsia company over firmkit.cc shows firmkit.cloud a
   assert.equal(q(`SELECT brand FROM "company" WHERE id = 'f2'`)[0].brand, null);
   const op = await tokenOn(ORIGIN, ten);
   assert.equal((await toolOn(ORIGIN, op, "whoami")).json.addresses.website, "https://oldco.openpolsia.app");
+  const opShare = await toolOn(ORIGIN, op, "shareLinks", { text: "Hello\nMore" });
+  assert.equal(opShare.isError, false, opShare.text);
+  assert.deepEqual(opShare.json.links.map((l: any) => l.channel), ["x", "linkedin", "bluesky", "threads", "reddit", "facebook", "hackernews", "producthunt", "indiehackers", "whatsapp", "email"]);
+  assert.ok(opShare.json.links.every((l: any) => l.url === `https://oldco.openpolsia.app/?ref=${l.channel}`), "the website on openpolsia.app, tagged");
+  const posts = Object.fromEntries(opShare.json.links.map((l: any) => [l.channel, l.post]));
+  assert.equal(posts.hackernews, `https://news.ycombinator.com/submitlink?u=${encodeURIComponent("https://oldco.openpolsia.app/?ref=hackernews")}&t=Hello`, "the title is the text's first line");
+  assert.equal(posts.facebook, `https://www.facebook.com/sharer/sharer.php?u=${encodeURIComponent("https://oldco.openpolsia.app/?ref=facebook")}`);
+  assert.equal(posts.producthunt, undefined);
+  for (const [args, re] of [
+    [{ channels: ["Bad Tag!"] }, /Not a channel name: bad tag!/],
+    [{ path: "//evil.example/x" }, /path must be a page of the app/],
+    [{ path: "pricing" }, /path must be a page of the app/],
+    [{ app: "nope" }, /no app called nope/]
+  ] as const) {
+    const r = await toolOn(ORIGIN, op, "shareLinks", args);
+    assert.equal(r.isError, true, JSON.stringify(args));
+    assert.match(r.text, re);
+  }
+  companies.f2.write("apps/shop/index.html", "<h1>Shop</h1>");
+  assert.equal((await toolOn(ORIGIN, op, "deployApp", { name: "shop" })).isError, false);
+  const notLive = await toolOn(ORIGIN, op, "shareLinks", { app: "shop" });
+  assert.equal(notLive.isError, true);
+  assert.match(notLive.text, /shop isn't live yet: promoteApp first/);
   const opList = await toolOn(ORIGIN, op, "listApps");
   assert.equal(opList.json.apps.find((a: any) => a.name === "site").liveUrl, "https://oldco.openpolsia.app");
   assert.doesNotMatch(opList.text, /firmkit\.cloud/);

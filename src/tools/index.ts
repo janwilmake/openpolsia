@@ -26,6 +26,7 @@ import { companyTrash, type ToolContext } from "./context";
 import { documentTools } from "./documents";
 import { mailTools } from "./mail";
 import { companyInfoTools, deleteSecretTool, whoamiTool } from "./company";
+import { shareLinksTool } from "./share";
 
 export { companyTrash, type ToolContext } from "./context";
 
@@ -41,6 +42,7 @@ export const MCP_TOOL_NAMES = [
   "testApp",
   "testAppWrite",
   "getAnalytics",
+  "shareLinks",
   "listTasks",
   "listCards",
   "repoHistory",
@@ -141,6 +143,8 @@ export function companyTools(ctx: ToolContext): Record<string, any> {
   const out: Record<string, any> = {
     whoami: whoamiTool(ctx),
     ...Object.fromEntries(Object.entries(all).filter(([name]) => keep.includes(name))),
+    // ?ref= links per channel for a launch or a post (share.ts)
+    shareLinks: shareLinksTool(ctx),
     uploadLink: uploadLinkTool(ctx),
     uploadSecretLink: uploadSecretLinkTool(ctx),
     deleteSecret: deleteSecretTool(ctx),

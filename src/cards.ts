@@ -140,7 +140,8 @@ function normalizePayload(
 
 // ---------- Post share links ----------
 
-function tagUrl(url: string, channel: string): string {
+/** The URL with ?ref=<channel> (other query parameters kept). */
+export function tagUrl(url: string, channel: string): string {
   try {
     const u = new URL(/^https?:\/\//i.test(url) ? url : "https://" + url);
     u.searchParams.set("ref", channel);
