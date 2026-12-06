@@ -321,7 +321,7 @@ export function whoamiTool(ctx: ToolContext) {
                     setUp: false,
                     lastUpdate: weekly.lastUpdateAt,
                     // Claude's scheduled tasks: not offered to a ChatGPT connection
-                    ...(ctx.mcp?.chatgpt ? {} : { next: `No weekly update reached the founder in the last ${FRESH_DAYS} days. Once the work at hand is done, offer to set up the weekly review (the setup-routines skill): a Claude scheduled task that emails the founder with sendWeeklyUpdate. Until it does, OpenPolsia emails the founder reminders.` })
+                    ...(ctx.mcp?.chatgpt ? {} : { next: `No weekly update reached the founder in the last ${FRESH_DAYS} days. Once the work at hand is done, offer to set up the weekly review (the setup-routines skill): a Claude scheduled task that emails the founder with sendWeeklyUpdate. Until it does, the founder gets reminders by email.` })
                   }
             }
           : {}),

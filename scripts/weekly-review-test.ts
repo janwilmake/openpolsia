@@ -31,6 +31,10 @@ import {
   UPDATES_PER_DAY,
   handleWeeklyReviewStop,
   isWeeklyUpdateMail,
+  agentsUrl,
+  connectEmail,
+  connectUrl,
+  docsUrl,
   nudgeEmail,
   recordWeeklyUpdate,
   sendWeeklyNudges,
@@ -183,7 +187,7 @@ function updateCtx(companyId: string, name: string, over: Partial<ToolContext> =
   return { sql: { exec: () => [] }, db: DB, companyId, companySlug: companyId, companyName: name, resendApiKey: "re_test", mcp: { grantId: "g", origin: "https://openpolsia.com" }, ...over } as ToolContext;
 }
 
-await test("sendWeeklyUpdate: to the owner's own address only, from OpenPolsia's noreply address, the text as written plus the footer; recorded; at most 3 a day", async () => {
+await test("sendWeeklyUpdate: to the owner's own address only, from the noreply address as OpenPolsia, the text as written plus the footer; recorded; at most 3 a day", async () => {
   addCompany("w1", "u1", "Acme", { created: T0, used: T0 });
   resend = [];
   const t = weeklyUpdateTool(updateCtx("w1", "Acme")) as any;
@@ -349,7 +353,7 @@ await test("reminders: the text (no unfilled placeholders, the sentence to paste
   assert.deepEqual(b.headers, { "List-Unsubscribe": `<${stop}>`, "List-Unsubscribe-Post": "List-Unsubscribe=One-Click" });
   assert.ok(stop.startsWith("https://openpolsia.com" + STOP_PATH + "u1."));
   // No name on the account: "Hi there"
-  assert.match(nudgeEmail({ firstName: "there", companyName: "X", n: 2, lastUpdateAt: null, stopUrl: "https://s" }).text, /^Hi there,/);
+  assert.match(nudgeEmail({ brand: BRANDS.openpolsia, firstName: "there", companyName: "X", n: 2, lastUpdateAt: null, stopUrl: "https://s" }).text, /^Hi there,/);
 });
 
 await test("reminders: a Firmkit company's are Firmkit's: sender, text, docs and stop link on firmkit.cc", async () => {
@@ -489,6 +493,73 @@ await test("connect first: a Firmkit founder's is Firmkit's (firmkit.cc/mcp?ref=
   assert.doesNotMatch(b.text + b.html, /OpenPolsia|openpolsia\.com/);
 });
 
+// ---------- Both emails in each brand ----------
+
+await test("brand: both emails rendered for an OpenPolsia and a Firmkit company: the brand's name, links on its site, the stop link; otherwise word for word the same", async () => {
+  const o = BRANDS.openpolsia;
+  const f = BRANDS.firmkit;
+  assert.equal(connectUrl(o), "https://openpolsia.com/mcp?ref=email");
+  assert.equal(connectUrl(f), "https://firmkit.cc/mcp?ref=email");
+  assert.equal(agentsUrl(o), "https://openpolsia.com/agents");
+  assert.equal(agentsUrl(f), "https://firmkit.cc/agents");
+  assert.equal(docsUrl(o), "https://openpolsia.com/docs#weekly-review");
+  assert.equal(docsUrl(f), "https://firmkit.cc/docs#weekly-review");
+  const who = async (brand: typeof o) => ({ brand, firstName: "Ann", companyName: "Acme", n: 1, stopUrl: await stopUrl(SECRET, "u1", brand) });
+  const mails = async (brand: typeof o) => ({
+    connect: connectEmail(await who(brand)),
+    setup: nudgeEmail({ ...(await who(brand)), lastUpdateAt: null }),
+    stopped: nudgeEmail({ ...(await who(brand)), lastUpdateAt: iso(T0 - 10 * DAY) })
+  });
+  const op = await mails(o);
+  const fk = await mails(f);
+  // OpenPolsia's
+  assert.match(op.connect.text, /^OpenPolsia has changed: /m);
+  assert.match(op.connect.text, /^  https:\/\/openpolsia\.com\/mcp\?ref=email$/m);
+  assert.ok(op.connect.html.includes(`<a href="https://openpolsia.com/agents">Steps for your AI</a>`));
+  assert.match(op.setup.text, /\(with OpenPolsia connected\):/);
+  assert.match(op.stopped.text, /it lost the OpenPolsia connector\./);
+  assert.ok(op.setup.html.includes(`<a href="https://openpolsia.com/docs#weekly-review">How it works</a>`));
+  for (const m of Object.values(op)) {
+    assert.match(m.text, /Stop these reminders: https:\/\/openpolsia\.com\/weekly-review\/stop\/u1\./);
+    assert.match(m.text, /\n\nOpenPolsia$/);
+    assert.ok(m.html.includes("<p style=\"margin:0 0 14px\">OpenPolsia</p>"));
+  }
+  // Firmkit's
+  assert.match(fk.connect.text, /^Firmkit has changed: /m);
+  assert.match(fk.connect.text, /^  https:\/\/firmkit\.cc\/mcp\?ref=email$/m);
+  assert.ok(fk.connect.html.includes(`<a href="https://firmkit.cc/agents">Steps for your AI</a>`));
+  assert.match(fk.setup.text, /\(with Firmkit connected\):/);
+  assert.match(fk.stopped.text, /it lost the Firmkit connector\./);
+  assert.ok(fk.setup.html.includes(`<a href="https://firmkit.cc/docs#weekly-review">How it works</a>`));
+  for (const m of Object.values(fk)) {
+    assert.match(m.text, /Stop these reminders: https:\/\/firmkit\.cc\/weekly-review\/stop\/u1\./);
+    assert.match(m.text, /\n\nFirmkit$/);
+    assert.ok(m.html.includes("<p style=\"margin:0 0 14px\">Firmkit</p>"));
+    assert.doesNotMatch(m.subject + m.text + m.html, /OpenPolsia|openpolsia/i);
+  }
+  // The rest word for word: Firmkit's text is OpenPolsia's with the name and the site swapped
+  const swap = (t: string) => t.replace(/OpenPolsia/g, "Firmkit").replace(/openpolsia\.com/g, "firmkit.cc");
+  for (const k of ["connect", "setup", "stopped"] as const) {
+    assert.equal(fk[k].subject, op[k].subject);
+    // The stop links' signatures are the same (the founder's id only); only the host differs
+    assert.equal(fk[k].text, swap(op[k].text), k);
+    assert.equal(fk[k].html, swap(op[k].html), k);
+  }
+});
+
+await test("brand: the company's and founder's names are data, sent as written (a Firmkit company called \"OpenPolsia Fans\" keeps its name)", async () => {
+  main.exec(`DELETE FROM "company"; DELETE FROM weekly_review;`);
+  addCompany("b2", "u2", "OpenPolsia Fans", { created: T0 - 3 * DAY, used: T0, brand: "firmkit" });
+  resend = [];
+  await cronOn(T0);
+  const b = resend[0].body;
+  assert.equal(b.from, "Firmkit <noreply@openpolsia.com>");
+  assert.equal(b.subject, "Set up your weekly review for OpenPolsia Fans");
+  assert.match(b.text, /^OpenPolsia Fans has no weekly review yet\./m);
+  assert.match(b.text, /with Firmkit connected/);
+  assert.match(b.text, /\n\nFirmkit$/);
+});
+
 // ---------- The stop link ----------
 
 await test("stop link: GET (the email) and POST (one-click unsubscribe) stop every reminder of that founder; a wrong, cut or other founder's link doesn't", async () => {
@@ -520,8 +591,21 @@ await test("stop link: GET (the email) and POST (one-click unsubscribe) stop eve
   // ... weekly updates still go out: the founder pauses their own task for that
   assert.equal((await (weeklyUpdateTool(updateCtx("s1", "Acme")) as any).execute({ text: "Tried X, result Y. Nothing waits." })).sent, true);
   // Firmkit's host answers in Firmkit's name
+  // A Firmkit founder's link is on firmkit.cc and verifies there; the
+  // signature doesn't depend on the host, so the same link on
+  // openpolsia.com verifies too
   const fk = await stopUrl(SECRET, "u2", BRANDS.firmkit);
-  assert.match(await (await hit(fk)).text(), /<title>Firmkit<\/title>/);
+  assert.ok(fk.startsWith("https://firmkit.cc" + STOP_PATH + "u2."), fk);
+  const fkRes = await hit(fk);
+  assert.equal(fkRes.status, 200);
+  const fkPage = await fkRes.text();
+  assert.match(fkPage, /<title>Firmkit<\/title>/);
+  assert.match(fkPage, /You won't get reminders about the weekly review again/);
+  const onOp = fk.replace("https://firmkit.cc", "https://openpolsia.com");
+  assert.equal((await hit(onOp)).status, 200);
+  assert.equal((await hit(onOp.slice(0, -2) + "xx")).status, 404, "a wrong signature on either host");
+  assert.equal((await hit(fk.slice(0, -2) + "xx")).status, 404);
+  assert.ok(q(`SELECT user_id FROM weekly_review_stop`).some((x) => x.user_id === "u2"));
 });
 
 console.log(`\n${passed} passed, ${failed} failed`);

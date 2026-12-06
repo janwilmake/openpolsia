@@ -6459,6 +6459,15 @@ await test("weekly review over MCP: whoami says it isn't set up and offers setup
   const good = await call(await stopUrl(SECRET, "u8", BRANDS.openpolsia), { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded", origin: "https://mail.example" }, body: "List-Unsubscribe=One-Click" });
   assert.equal(good.status, 200, "a mail client's one-click POST from anywhere");
   assert.equal(q(`SELECT user_id FROM weekly_review_stop WHERE user_id = 'u8'`).length, 1);
+  // A Firmkit company's stop link is on firmkit.cc: the worker answers it there too, in Firmkit's name
+  main.exec(`DELETE FROM weekly_review_stop WHERE user_id = 'u8'`);
+  const fkStop = await stopUrl(SECRET, "u8", BRANDS.firmkit);
+  assert.ok(fkStop.startsWith("https://firmkit.cc/weekly-review/stop/u8."), fkStop);
+  const fk = await call(fkStop);
+  assert.equal(fk.status, 200);
+  assert.match(await fk.text(), /<title>Firmkit<\/title>/);
+  assert.equal(q(`SELECT user_id FROM weekly_review_stop WHERE user_id = 'u8'`).length, 1);
+  assert.equal((await call(fkStop.slice(0, -2) + "xx")).status, 404, "a wrong signature on firmkit.cc");
 });
 
 for (const co of Object.values(companies)) co.cleanup?.();

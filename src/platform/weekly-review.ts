@@ -16,13 +16,18 @@
 // "Weekly update: ..." (the routine's last step before sendWeeklyUpdate).
 //
 // sendWeeklyUpdate: to the company owner's own address only (read from D1,
-// never an argument), from the brand's noreply address, subject "Weekly
+// never an argument), from the noreply address under the company's brand
+// name (sendPlatformEmail: "Firmkit <noreply@openpolsia.com>" until
+// firmkit.cloud is a verified sending domain), subject "Weekly
 // update: <company name>"; the model's text is sent as written, with one
 // footer line of ours. At most UPDATES_PER_DAY per company and UTC day,
 // within the platform cap (caps.ts weekly_update_email).
 //
-// The reminders (sendWeeklyNudges, the daily cron at 07:00 UTC), from the
-// brand's noreply address, two kinds:
+// The reminders (sendWeeklyNudges, the daily cron at 07:00 UTC), in the
+// company's brand (company.brand): the sender's name, the brand's name in
+// the text and its links on the brand's site (firmkit.cc for Firmkit),
+// the stop link too. Written per brand, sent as is (textIsData: the
+// company's and founder's names are never rewritten). Two kinds:
 // - Connect first (connectEmail): a founder without any MCP connection
 //   (no mcp_grant, revoked ones included: an account from before the move
 //   to MCP) on their newest company, made at any time; at most NUDGE_MAX,
@@ -76,8 +81,8 @@ export const UPDATE_MAX_CHARS = 8000;
 export const STOP_PATH = "/weekly-review/stop/";
 /** What the founder says to Claude to set it up (the setup-routines skill). */
 export const SETUP_PHRASE = "set up my weekly review";
-/** Where it is explained (public/docs.html). */
-export const DOCS_URL = "https://openpolsia.com/docs#weekly-review";
+/** Where it is explained (public/docs.html), on the brand's site. */
+export const docsUrl = (brand: Brand) => `https://${brand.siteDomain}/docs#weekly-review`;
 
 const DAY_MS = 86400_000;
 const iso = (ms: number) => new Date(ms).toISOString();
@@ -145,9 +150,9 @@ export function updateFooter(brand: Brand): string {
 export function weeklyUpdateTool(ctx: ToolContext) {
   return tool({
     description:
-      `Email the founder this week's update: the last step of the weekly review (a scheduled task; the weekly-review skill). It goes only to the company owner's own address, from OpenPolsia's noreply address, with the subject "Weekly update: <company name>". ` +
+      `Email the founder this week's update: the last step of the weekly review (a scheduled task; the weekly-review skill). It goes only to the company owner's own address, from the noreply address under the company's brand name, with the subject "Weekly update: <company name>". ` +
       `text: the update in plain text, short: growth first ("Tried X, result Y"), then "You have N things waiting for you" (they decide them by asking Claude for their approvals), the results with last week's numbers next to them, this week's actions, and the website's address. ` +
-      `While a weekly update arrives at least every ${FRESH_DAYS} days, the weekly review counts as set up and OpenPolsia sends no reminders to set it up. At most ${UPDATES_PER_DAY} a day.`,
+      `While a weekly update arrives at least every ${FRESH_DAYS} days, the weekly review counts as set up and the founder gets no reminders to set it up. At most ${UPDATES_PER_DAY} a day.`,
     inputSchema: z.object({
       text: z.string().min(20).max(UPDATE_MAX_CHARS).describe("The weekly update, plain text")
     }),
@@ -202,7 +207,7 @@ export interface NudgeEmail {
  *  their text): a string is a paragraph, { code } a line to paste, a link
  *  part a link line. */
 type Part = string | { code: string } | { label: string; url: string };
-function render(o: { firstName: string; parts: Part[]; until: string; n: number; stopUrl: string }): { text: string; html: string } {
+function render(o: { brand: Brand; firstName: string; parts: Part[]; until: string; n: number; stopUrl: string }): { text: string; html: string } {
   const text = [`Hi ${o.firstName},`, ""];
   const e = escapeHtml;
   const p = (s: string) => `<p style="margin:0 0 14px">${s}</p>`;
@@ -219,29 +224,29 @@ function render(o: { firstName: string; parts: Part[]; until: string; n: number;
       html += p(`<a href="${e(part.url)}">${e(part.label)}</a>`);
     }
   }
-  text.push(`${o.until} (this is ${o.n} of ${NUDGE_MAX}).`, `Stop these reminders: ${o.stopUrl}`, "", "OpenPolsia");
+  text.push(`${o.until} (this is ${o.n} of ${NUDGE_MAX}).`, `Stop these reminders: ${o.stopUrl}`, "", o.brand.name);
   html +=
     `<p style="margin:0 0 14px;color:#666;font-size:13px">${e(o.until)} (this is ${o.n} of ${NUDGE_MAX}). <a href="${e(o.stopUrl)}" style="color:#666">Stop these reminders</a></p>` +
-    p("OpenPolsia") +
+    p(e(o.brand.name)) +
     `</div>`;
   return { text: text.join("\n"), html };
 }
 
-/** The weekly review reminder (a connected founder), written for
- *  OpenPolsia (sendPlatformEmail puts it in the company's brand).
- *  lastUpdateAt: the weekly review ran before and stopped. */
-export function nudgeEmail(o: { firstName: string; companyName: string; n: number; lastUpdateAt: string | null; stopUrl: string }): NudgeEmail {
+/** The weekly review reminder (a connected founder), in the company's
+ *  brand. lastUpdateAt: the weekly review ran before and stopped. */
+export function nudgeEmail(o: { brand: Brand; firstName: string; companyName: string; n: number; lastUpdateAt: string | null; stopUrl: string }): NudgeEmail {
   const stopped = o.lastUpdateAt ? new Date(o.lastUpdateAt).toLocaleDateString("en-GB", { day: "numeric", month: "long", timeZone: "UTC" }) : null;
   const subject = stopped ? `Your weekly review for ${o.companyName} stopped` : `Set up your weekly review for ${o.companyName}`;
   const body = render({
+    brand: o.brand,
     firstName: o.firstName,
     parts: [
       stopped
-        ? `${o.companyName}'s weekly update hasn't arrived since ${stopped}. The scheduled task in Claude may be paused, or it lost the OpenPolsia connector.`
+        ? `${o.companyName}'s weekly update hasn't arrived since ${stopped}. The scheduled task in Claude may be paused, or it lost the ${o.brand.name} connector.`
         : `${o.companyName} has no weekly review yet. Once a week, Claude checks your visitors, sign-ups and revenue, and emails you what to do this week.`,
-      stopped ? "To set it up again, say this to Claude (with OpenPolsia connected):" : "To set it up, say this to Claude (with OpenPolsia connected):",
+      stopped ? `To set it up again, say this to Claude (with ${o.brand.name} connected):` : `To set it up, say this to Claude (with ${o.brand.name} connected):`,
       { code: SETUP_PHRASE },
-      { label: "How it works", url: DOCS_URL }
+      { label: "How it works", url: docsUrl(o.brand) }
     ],
     until: stopped ? "These reminders stop once a weekly update arrives again" : "These reminders stop once your first weekly update arrives",
     n: o.n,
@@ -250,22 +255,24 @@ export function nudgeEmail(o: { firstName: string; companyName: string; n: numbe
   return { subject, ...body };
 }
 
-/** The connector address in the connect reminder (?ref=email: the
- *  connections it brings are counted as "email", mcp_grant.ref). */
-export const CONNECT_URL = "https://openpolsia.com/mcp?ref=email";
-/** The guides per AI client (pages/guides.ts). */
-export const AGENTS_URL = "https://openpolsia.com/agents";
+/** The connector address in the connect reminder, on the brand's site
+ *  (?ref=email: the connections it brings are counted as "email",
+ *  mcp_grant.ref). */
+export const connectUrl = (brand: Brand) => `https://${brand.siteDomain}/mcp?ref=email`;
+/** The guides per AI client (pages/guides.ts), on the brand's site. */
+export const agentsUrl = (brand: Brand) => `https://${brand.siteDomain}/agents`;
 
 /** The reminder to a founder who never connected an AI (an account from
- *  before OpenPolsia moved to MCP): connect first. */
-export function connectEmail(o: { firstName: string; companyName: string; n: number; stopUrl: string }): NudgeEmail {
+ *  before OpenPolsia moved to MCP): connect first, in the company's brand. */
+export function connectEmail(o: { brand: Brand; firstName: string; companyName: string; n: number; stopUrl: string }): NudgeEmail {
   const body = render({
+    brand: o.brand,
     firstName: o.firstName,
     parts: [
-      `OpenPolsia has changed: the dashboard and the built-in AI are gone. You now run ${o.companyName} from your own AI, such as Claude, ChatGPT or Cursor. Your website and documents are still there.`,
+      `${o.brand.name} has changed: the dashboard and the built-in AI are gone. You now run ${o.companyName} from your own AI, such as Claude, ChatGPT or Cursor. Your website and documents are still there.`,
       "To connect, add this connector address in your AI:",
-      { code: CONNECT_URL },
-      { label: "Steps for your AI", url: AGENTS_URL },
+      { code: connectUrl(o.brand) },
+      { label: "Steps for your AI", url: agentsUrl(o.brand) },
       "Your AI can then change and deploy your website, answer customer email, and check your visitors, sign-ups and payments."
     ],
     until: "These reminders stop once you connect",
@@ -372,11 +379,12 @@ async function nudgeOne(env: Pick<Env, "DB" | "RESEND_API_KEY" | "BETTER_AUTH_SE
     if (!(await reserveDailyCap(env.DB, "weekly_nudge_email"))) return false;
     const brand = brandOf(r.brand);
     const stop = await stopUrl(env.BETTER_AUTH_SECRET, r.user_id, brand);
-    const who = { firstName: (r.user_name || "").trim().split(/\s+/)[0] || "there", companyName: r.name, n: Number(claimed.n) || had + 1, stopUrl: stop };
+    const who = { brand, firstName: (r.user_name || "").trim().split(/\s+/)[0] || "there", companyName: r.name, n: Number(claimed.n) || had + 1, stopUrl: stop };
     const mail = connect ? connectEmail(who) : nudgeEmail({ ...who, lastUpdateAt: r.last_update_at });
     ok = await sendPlatformEmail(
       env.RESEND_API_KEY,
-      { to: r.email, subject: mail.subject, text: mail.text, html: mail.html, brand, headers: { "List-Unsubscribe": `<${stop}>`, "List-Unsubscribe-Post": "List-Unsubscribe=One-Click" } },
+      // Already in the brand: sent as is (the company's name is never rewritten)
+      { to: r.email, subject: mail.subject, text: mail.text, html: mail.html, brand, textIsData: true, headers: { "List-Unsubscribe": `<${stop}>`, "List-Unsubscribe-Post": "List-Unsubscribe=One-Click" } },
       `${connect ? "connect" : "weekly"}-nudge-${r.id}-${at.slice(0, 10)}`
     );
     return ok;
