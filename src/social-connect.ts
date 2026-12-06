@@ -1,16 +1,21 @@
 // connectSocial's one-time links and the networks' callbacks, on the brand's
 // site (social.ts has the tools, the tokens and posting):
 //
-//   GET  /connect/<network>/<token>   the page: for the company's owner,
-//                                     signed in (else a sign-in link back
-//                                     here); opening it uses nothing
-//   POST /connect/<network>/<token>   LinkedIn, X: a sign-in state (10
-//                                     minutes, single use, bound to the
-//                                     signed-in founder and the link; PKCE
-//                                     S256 for X), then off to the network.
-//                                     Bluesky: the handle and app password,
-//                                     checked with Bluesky first (a typo
-//                                     doesn't spend the link)
+//   GET  /connect/<network>/<token>   for the company's owner, signed in
+//                                     (signed out: Google's sign-in, then
+//                                     back here). LinkedIn, X, TikTok:
+//                                     straight to the network (302, no
+//                                     page between) with a sign-in state
+//                                     (10 minutes, single use, bound to the
+//                                     founder, the link and the network;
+//                                     PKCE S256 for X). The link itself is
+//                                     taken only at the callback, so a
+//                                     scanner that opens it leaves no more
+//                                     than a state that expires. Bluesky:
+//                                     the form
+//   POST /connect/bluesky/<token>     the handle and app password, checked
+//                                     with Bluesky first (a typo doesn't
+//                                     spend the link)
 //   GET  /connect/<network>/callback  the network sends the founder back:
 //                                     the state taken (only by the founder
 //                                     it was made for), the code exchanged
@@ -20,7 +25,15 @@
 //
 // The redirect URI is https://<brand site>/connect/<network>/callback, on
 // the host the founder opened the link on: openpolsia.com and firmkit.cc
-// (the URIs registered with each network's app). The link is the
+// (the URIs registered with each network's app). TikTok has only
+// firmkit.cc's registered (social.ts TIKTOK_SITE), so its links are made
+// there for every brand, and one opened on another brand's site is sent
+// there: the whole sign-in (the link, the state, the callback) is on
+// firmkit.cc, under firmkit.cc's own session. Both sites share one user
+// table and one Google client, so the founder signs in there as the same
+// user; the session cookie never needs to cross hosts, and the callback
+// keeps every check the others have (the founder's session, the state
+// bound to that founder and the link). The link is the
 // credential for nothing on its own: every step needs the owner's session,
 // the connection that made it still live and its user still the owner.
 // Writes are same-origin only (worker.ts isCrossSiteWrite, and here). The
@@ -42,6 +55,7 @@ import {
   OAUTH_STATE_TTL_MS,
   SOCIAL_CONNECT_PATH,
   SOCIAL_SCOPES,
+  TIKTOK,
   X_API,
   blueskyHandle,
   blueskyLogin,
@@ -53,6 +67,8 @@ import {
   notAvailable,
   saveAccount,
   socialAvailable,
+  tiktokLinkOrigin,
+  type OAuthNetwork,
   type Profile,
   type SocialNetwork,
   type Tokens
@@ -61,14 +77,11 @@ import type { Env } from "./types";
 
 export { SOCIAL_CONNECT_PATH };
 
-/** Where each network's sign-in is (the page's form may go on there) */
-const AUTHORIZE_ORIGINS: Record<"linkedin" | "x", string> = { linkedin: "https://www.linkedin.com", x: "https://x.com https://twitter.com" };
+/** Each network's sign-in (the link goes straight there) */
+const AUTHORIZE_URL: Record<OAuthNetwork, string> = { linkedin: LINKEDIN.authorize, x: X_API.authorize, tiktok: TIKTOK.authorize };
 
-function headersFor(network: SocialNetwork): Record<string, string> {
-  const extra = network === "bluesky" ? "" : " " + AUTHORIZE_ORIGINS[network];
-  return { ...SECRET_PAGE_HEADERS, "Content-Security-Policy": SECRET_PAGE_HEADERS["Content-Security-Policy"].replace("form-action 'self'", `form-action 'self'${extra}`) };
-}
-const html = (network: SocialNetwork, body: string, status = 200) => new Response(body, { status, headers: headersFor(network) });
+/** A page of ours (Bluesky's form, a sign-in, one line of state): no form goes elsewhere */
+const html = (body: string, status = 200) => new Response(body, { status, headers: SECRET_PAGE_HEADERS });
 
 interface LinkRow {
   token_hash: string;
@@ -132,15 +145,16 @@ async function linkPage(request: Request, env: Env, ctx: Pick<ExecutionContext, 
   const read = method === "GET" || method === "HEAD";
   const state = (title: string, line: string, status: number) => {
     drop();
-    return html(network, secretStateHTML(title, line), status);
+    return html(secretStateHTML(title, line), status);
   };
-  if (!read && method !== "POST") {
+  // OAuth networks: GET only (straight to the network); Bluesky's form posts back
+  if (!read && (method !== "POST" || network !== "bluesky")) {
     drop();
-    return new Response("Method not allowed", { status: 405, headers: { Allow: "GET, POST" } });
+    return new Response("Method not allowed", { status: 405, headers: { Allow: network === "bluesky" ? "GET, POST" : "GET" } });
   }
   // A page on another site never posts here
   const site = request.headers.get("sec-fetch-site");
-  if (!read && site && site !== "same-origin") return state("Not allowed", "This link only takes its own page's button.", 403);
+  if (!read && site && site !== "same-origin") return state("Not allowed", "This link only takes its own page's form.", 403);
   if (!isConnectToken(token)) return state("Unknown link", "This isn't a connect link. Ask your agent for a new one (connectSocial).", 404);
   const hash = await connectLinkHash(token);
   const link = await env.DB.prepare(`SELECT token_hash, grant_id, company_id, network, expires_at, used_at FROM social_connect_link WHERE token_hash = ? AND network = ?`)
@@ -157,26 +171,34 @@ async function linkPage(request: Request, env: Env, ctx: Pick<ExecutionContext, 
   if (!socialAvailable(env, network)) return state("Not available yet", notAvailable(network), 503);
   const origin = connectOrigin(env, url);
   if (!origin) return state("Not allowed", "Open this link on the address your agent gave.", 400);
+  // TikTok: only firmkit.cc is registered with TikTok; the link moves there
+  if (network === "tiktok" && tiktokLinkOrigin(origin) !== origin) {
+    drop();
+    return redirect(`${tiktokLinkOrigin(origin)}${url.pathname}`);
+  }
 
-  // The owner only, signed in
+  // The owner only, signed in: signed out goes to the sign-in and back here
   const session = await auth.api.getSession({ headers: request.headers }).catch(() => null);
   if (!session || session.user.id !== owner.ownerId) {
     drop();
-    if (read && url.searchParams.get("signin") === "1") {
+    // (Signed in as someone else: a page saying so, its link signs in again)
+    if (method === "GET" && (!session || url.searchParams.get("signin") === "1")) {
       const go = await googleSignInRedirect(auth, request, url.pathname).catch(() => null);
-      if (go) return go;
+      if (go) {
+        go.headers.set("Referrer-Policy", "no-referrer");
+        return go;
+      }
     }
-    return html(network, connectSignInHTML({ label, companyName: owner.companyName, signedInAs: session ? String(session.user.email || "") : undefined }), session ? 403 : 401);
+    return html(connectSignInHTML({ label, companyName: owner.companyName, signedInAs: session ? String(session.user.email || "") : undefined }), session ? 403 : 401);
   }
-  const form = (status: number, error?: string, handle?: string) =>
-    html(
-      network,
-      connectFormHTML({ network, label, companyName: owner.companyName, ownerEmail: owner.ownerEmail, minutesLeft: Math.ceil((Number(link.expires_at) - Date.now()) / 60_000), error, handle }),
-      status
-    );
-  if (read) return form(200);
 
   if (network === "bluesky") {
+    const form = (status: number, error?: string, handle?: string) =>
+      html(
+        connectFormHTML({ label, companyName: owner.companyName, ownerEmail: owner.ownerEmail, minutesLeft: Math.ceil((Number(link.expires_at) - Date.now()) / 60_000), error, handle }),
+        status
+      );
+    if (read) return form(200);
     // Checked with Bluesky before the link is taken: a typo doesn't spend it
     const body = await readCapped(request, 4096, 30_000);
     if ("error" in body) return form(400, "That took too long, or was too much. Try again.");
@@ -190,8 +212,12 @@ async function linkPage(request: Request, env: Env, ctx: Pick<ExecutionContext, 
     return store(env, ctx, link, owner, network, v.profile, { access: password }, v.pds, (status, line) => state(status === 200 ? "Connected" : "Not connected", line, status));
   }
 
-  // LinkedIn, X: a sign-in state for this founder and link, then the network
+  // LinkedIn, X, TikTok: straight to the network, with a sign-in state for
+  // this founder, link and network (10 minutes, single use). The link is
+  // taken only at the callback: a scanner that opens it makes no more than
+  // a state that expires. HEAD makes none.
   drop();
+  if (method === "HEAD") return new Response(null, { status: 200, headers: { "Cache-Control": "no-store", "Referrer-Policy": "no-referrer" } });
   const st = b64url(crypto.getRandomValues(new Uint8Array(32)));
   const verifier = network === "x" ? b64url(crypto.getRandomValues(new Uint8Array(48))) : null;
   const redirectUri = callbackUri(origin, network);
@@ -202,17 +228,24 @@ async function linkPage(request: Request, env: Env, ctx: Pick<ExecutionContext, 
   const q =
     network === "linkedin"
       ? new URLSearchParams({ response_type: "code", client_id: env.LINKEDIN_CLIENT_ID!, redirect_uri: redirectUri, state: st, scope: SOCIAL_SCOPES.linkedin })
-      : new URLSearchParams({
-          response_type: "code",
-          client_id: env.X_CLIENT_ID!,
-          redirect_uri: redirectUri,
-          state: st,
-          scope: SOCIAL_SCOPES.x,
-          code_challenge: b64url(await sha256(verifier!)),
-          code_challenge_method: "S256"
-        });
-  return new Response(null, { status: 303, headers: { Location: `${network === "linkedin" ? LINKEDIN.authorize : X_API.authorize}?${q}`, "Cache-Control": "no-store", "Referrer-Policy": "no-referrer" } });
+      : network === "tiktok"
+        ? // Login Kit for Web: a confidential web app (the secret at the token
+          // exchange; TikTok's PKCE is for desktop and mobile apps)
+          new URLSearchParams({ client_key: env.TIKTOK_CLIENT_KEY!, response_type: "code", scope: SOCIAL_SCOPES.tiktok, redirect_uri: redirectUri, state: st })
+        : new URLSearchParams({
+            response_type: "code",
+            client_id: env.X_CLIENT_ID!,
+            redirect_uri: redirectUri,
+            state: st,
+            scope: SOCIAL_SCOPES.x,
+            code_challenge: b64url(await sha256(verifier!)),
+            code_challenge_method: "S256"
+          });
+  return redirect(`${AUTHORIZE_URL[network]}?${q}`);
 }
+
+/** A redirect that is never cached and sends no referrer (the link's token is in the path). */
+const redirect = (location: string) => new Response(null, { status: 302, headers: { Location: location, "Cache-Control": "no-store", "Referrer-Policy": "no-referrer" } });
 
 const stateId = async (state: string) => b64url(await sha256("social-oauth-state:" + state));
 
@@ -226,7 +259,7 @@ interface StateRow {
 
 async function callback(request: Request, env: Env, ctx: Pick<ExecutionContext, "waitUntil">, url: URL, auth: Auth, network: SocialNetwork): Promise<Response> {
   const label = NETWORK_LABEL[network];
-  const state = (title: string, line: string, status: number) => html(network, secretStateHTML(title, line), status);
+  const state = (title: string, line: string, status: number) => html(secretStateHTML(title, line), status);
   const again = "Open the link from your agent again (it works 15 minutes), or ask for a new one (connectSocial).";
   if (network === "bluesky") return state("Unknown link", "This isn't a connect link.", 404);
   const session = await auth.api.getSession({ headers: request.headers }).catch(() => null);
@@ -252,9 +285,9 @@ async function callback(request: Request, env: Env, ctx: Pick<ExecutionContext, 
   if (Number(link.expires_at) <= Date.now()) return state("Link expired", "This link expired (they work 15 minutes). Ask your agent for a new one (connectSocial).", 410);
   const owner = await linkOwner(env.DB, link);
   if (!owner || owner.ownerId !== session.user.id) return state("Link revoked", "The connection that made this link was revoked, or it lost access to the company.", 403);
-  const tokens = await exchangeCode(env, network as "linkedin" | "x", code, row.redirect_uri, row.verifier);
+  const tokens = await exchangeCode(env, network, code, row.redirect_uri, row.verifier);
   if ("error" in tokens) return state("Not connected", `${tokens.error} ${again}`, 502);
-  const profile = await fetchProfile(network as "linkedin" | "x", tokens.access);
+  const profile = await fetchProfile(network, tokens.access);
   if ("error" in profile) return state("Not connected", `${profile.error} ${again}`, 502);
   return store(env, ctx, link, owner, network, profile, tokens, undefined, (status, line) => state(status === 200 ? "Connected" : "Not connected", line, status));
 }
