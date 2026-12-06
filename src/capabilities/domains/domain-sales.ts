@@ -106,6 +106,10 @@ export const DOMAIN_SALES = {
   maxAttempts: 3
 } as const;
 
+/** A renewal payment's settle that still holds its claim after this long
+ *  got stuck (the worker died half-way): taken over (settleRenewal) */
+export const CLAIM_STALE_MS = 5 * 60_000;
+
 export const PURCHASE_KIND = "domain_purchase";
 /** A renewal the founder pays by hand (after a failed charge) */
 export const RENEWAL_KIND = "domain_renewal";
@@ -255,6 +259,7 @@ export interface RegRow {
   connected_at: string | null;
   connect_error: string | null;
   renewal_paid_for: string | null;
+  renewal_paid_pi: string | null;
   renewal_failed_for: string | null;
   checked_at: string | null;
   missing_since: string | null;
@@ -558,7 +563,8 @@ export const domainStripe = {
   },
   /** Record the paid calculation as a tax transaction (reported for filing). */
   async taxRecord(env: Env, o: { calculation: string; paymentIntent: string }): Promise<string> {
-    const t = await getStripe(env).tax.transactions.createFromCalculation({ calculation: o.calculation, reference: o.paymentIntent });
+    // Keyed by the payment: a settle taken over after a crash gets the same transaction back
+    const t = await getStripe(env).tax.transactions.createFromCalculation({ calculation: o.calculation, reference: o.paymentIntent }, { idempotencyKey: `domain-tax-${o.paymentIntent}` });
     return t.id;
   },
   /** A full reversal of a tax transaction (its payment refunded). */
@@ -1165,7 +1171,12 @@ export async function startRenewal(env: Env, o: { userId: string; userEmail: str
  *  here, except on purpose (`recorded`: the domain left before Cloudflare
  *  renewed it), and then its tax transaction is reversed. */
 async function refundRenewal(env: Env, row: RegRow | null, pi: StripePayment, why: string, opts: { recorded?: boolean } = {}): Promise<void> {
-  const counted = await env.DB.prepare(`SELECT id, tax_transaction_id FROM domain_payment WHERE payment_intent_id = ? AND kind = 'renewal' AND state = 'succeeded' LIMIT 1`)
+  // Counted: succeeded, or still 'claimed' but already the registration's
+  // renewal payment (a settle that stopped half-way)
+  const counted = await env.DB.prepare(
+    `SELECT p.id, p.tax_transaction_id FROM domain_payment p WHERE p.payment_intent_id = ?1 AND p.kind = 'renewal'
+       AND (p.state = 'succeeded' OR (p.state = 'claimed' AND EXISTS (SELECT 1 FROM domain_registration r WHERE r.id = p.registration_id AND r.renewal_paid_pi = ?1))) LIMIT 1`
+  )
     .bind(pi.id)
     .first<{ id: string; tax_transaction_id: string | null }>();
   if (counted && !opts.recorded) {
@@ -1220,14 +1231,26 @@ export async function settleRenewal(env: Env, regId: string, paymentIntent: stri
   const pi = await domainStripe.payment(env, paymentIntent);
   if (pi.status !== "succeeded" || pi.currency !== "usd") return;
   const row = await getReg(env.DB, regId);
-  const claim = await env.DB.prepare(
-    `INSERT INTO domain_payment (id, registration_id, kind, state, amount_cents, cost_cents, payment_intent_id, for_expiry, created_at)
-     VALUES (?, ?, 'renewal', 'claimed', ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING RETURNING id`
+  const at = nowIso();
+  let claim = await env.DB.prepare(
+    `INSERT INTO domain_payment (id, registration_id, kind, state, amount_cents, cost_cents, payment_intent_id, for_expiry, claimed_at, created_at)
+     VALUES (?, ?, 'renewal', 'claimed', ?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING RETURNING id`
   )
-    .bind(`dp_${crypto.randomUUID()}`, row?.id || regId || "?", pi.amount_received, row?.renewal_cost_cents ?? null, pi.id, forExpiry || null, nowIso())
+    .bind(`dp_${crypto.randomUUID()}`, row?.id || regId || "?", pi.amount_received, row?.renewal_cost_cents ?? null, pi.id, forExpiry || null, at, at)
     .first<{ id: string }>();
-  // Settled (or being settled) already: a replay
-  if (!claim) return;
+  // Settled, or being settled, already: a replay. Unless that settle got
+  // stuck (the worker died after claiming): a claim older than
+  // CLAIM_STALE_MS is taken over (one statement, so only one takes it) and
+  // the rest runs again: the paid update recognizes its own payment, and the
+  // refund, tax transaction and emails are keyed by it
+  if (!claim) {
+    claim = await env.DB.prepare(
+      `UPDATE domain_payment SET claimed_at = ?1 WHERE payment_intent_id = ?2 AND kind = 'renewal' AND state = 'claimed' AND COALESCE(claimed_at, created_at) < ?3 RETURNING id`
+    )
+      .bind(at, pi.id, new Date(Date.now() - CLAIM_STALE_MS).toISOString())
+      .first<{ id: string }>();
+    if (!claim) return;
+  }
   if (!row || pi.metadata?.registration_id !== row.id) return refundRenewal(env, row, pi, "no domain bought here matches it");
   if (pi.amount_received < row.renewal_cost_cents) {
     await env.DB.prepare(`UPDATE domain_payment SET state = 'held' WHERE id = ?`).bind(claim.id).run();
@@ -1238,10 +1261,13 @@ export async function settleRenewal(env: Env, regId: string, paymentIntent: stri
   if (!forExpiry || forExpiry !== row.expires_at) return refundRenewal(env, row, pi, "it was for an end date that has passed or moved on");
   const pm = typeof pi.payment_method === "string" ? pi.payment_method : pi.payment_method?.id || null;
   const now = nowIso();
+  // Counts unless another payment counted for this year (this same payment
+  // counting again, after a takeover, is fine)
   const paid = await env.DB.prepare(
-    `UPDATE domain_registration SET renewal_paid_for = ?1, payment_method_id = COALESCE(?2, payment_method_id), updated_at = ?3 WHERE id = ?4 AND (renewal_paid_for IS NULL OR renewal_paid_for != ?1) RETURNING *`
+    `UPDATE domain_registration SET renewal_paid_for = ?1, renewal_paid_pi = ?5, payment_method_id = COALESCE(?2, payment_method_id), updated_at = ?3
+     WHERE id = ?4 AND (renewal_paid_for IS NULL OR renewal_paid_for != ?1 OR renewal_paid_pi = ?5) RETURNING *`
   )
-    .bind(forExpiry, pm, now, row.id)
+    .bind(forExpiry, pm, now, row.id, pi.id)
     .first<RegRow>();
   // Another payment counted for this year: this one goes back
   if (!paid) return refundRenewal(env, row, pi, "this year's renewal was paid already");
@@ -1385,8 +1411,11 @@ export async function runDomainRenewals(env: Env, now = Date.now()): Promise<{ c
         key: `domain-renew-${row.id}-${row.expires_at}-${total}`
       });
       if (pi.status === "succeeded") {
-        await settleRenewal(env, row.id, pi.id, row.expires_at!);
         charged++;
+        // The card was charged: whatever goes wrong settling it now (a Stripe
+        // read, D1) is no failed renewal. The webhook (payment_intent.succeeded)
+        // or the tick's takeover of a stuck claim finishes it
+        await settleRenewal(env, row.id, pi.id, row.expires_at!).catch((e) => console.error("domain renewal charged, settle left to the webhook", String((e as Error)?.message || e).slice(0, 200)));
       } else if (pi.status !== "processing") {
         await renewalFailed(env, row, pi.status);
         failed++;
@@ -1446,9 +1475,12 @@ export async function refreshRegistrations(env: Env, now = Date.now(), limit = 5
         .run();
       // Left with this year's renewal paid but not carried out by Cloudflare: refunded
       if (row.expires_at && row.renewal_paid_for === row.expires_at) {
-        const pay = await env.DB.prepare(`SELECT payment_intent_id FROM domain_payment WHERE registration_id = ? AND kind = 'renewal' AND state = 'succeeded' AND for_expiry = ? LIMIT 1`)
-          .bind(row.id, row.expires_at)
-          .first<{ payment_intent_id: string | null }>();
+        // The payment that counted (its settle may have stopped before 'succeeded')
+        const pay = row.renewal_paid_pi
+          ? { payment_intent_id: row.renewal_paid_pi }
+          : await env.DB.prepare(`SELECT payment_intent_id FROM domain_payment WHERE registration_id = ? AND kind = 'renewal' AND state IN ('succeeded', 'claimed') AND for_expiry = ? LIMIT 1`)
+              .bind(row.id, row.expires_at)
+              .first<{ payment_intent_id: string | null }>();
         if (pay?.payment_intent_id) {
           const pi = await domainStripe.payment(env, pay.payment_intent_id).catch(() => null);
           if (pi) {
@@ -1535,6 +1567,19 @@ export async function domainSalesTick(env: Env, now = Date.now()): Promise<void>
   for (const r of stillOn || []) {
     const off = await setAutoRenew(env, r.sandbox === 1, r.domain, false);
     if (off.ok) await db.prepare(`UPDATE domain_registration SET auto_renew = 0, updated_at = ? WHERE id = ?`).bind(nowIso(now), r.id).run();
+  }
+  // Renewal payments whose settle got stuck (claimed, never finished): taken
+  // over and finished here; still stuck after an hour, the owner looks
+  const { results: stuck } = await db
+    .prepare(`SELECT id, registration_id, payment_intent_id, for_expiry, COALESCE(claimed_at, created_at) AS since FROM domain_payment WHERE kind = 'renewal' AND state = 'claimed' AND COALESCE(claimed_at, created_at) < ? LIMIT 20`)
+    .bind(new Date(now - CLAIM_STALE_MS).toISOString())
+    .all<{ id: string; registration_id: string; payment_intent_id: string; for_expiry: string | null; since: string }>();
+  for (const p of stuck || []) {
+    await settleRenewal(env, p.registration_id, p.payment_intent_id, p.for_expiry || "").catch((e) => console.log("domain renewal takeover failed", String(e).slice(0, 120)));
+    const still = await db.prepare(`SELECT 1 AS x FROM domain_payment WHERE id = ? AND state = 'claimed'`).bind(p.id).first();
+    if (still && now - Date.parse(p.since) > 3600_000) {
+      await alertOwner(env, `domain_claim_stuck:${p.id}`, `Domain renewal payment stuck: ${p.payment_intent_id}`, `<p>The renewal payment ${escapeHtml(p.payment_intent_id)} (registration ${escapeHtml(p.registration_id)}) has been half-settled since ${escapeHtml(p.since)}. Check whether it counts (renewal_paid_pi) or refund it.</p>`, DAY);
+    }
   }
   const stale = new Date(now - (DOMAIN_SALES.checkoutMinutes + 30) * 60_000).toISOString();
   await db.prepare(`UPDATE domain_registration SET state = 'expired', updated_at = ? WHERE state = 'checkout' AND created_at < ?`).bind(nowIso(now), stale).run();

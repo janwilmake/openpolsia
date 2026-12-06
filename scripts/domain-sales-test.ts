@@ -1173,6 +1173,98 @@ await test("B2: two different renewal payments for the same year settled at once
   assert.notEqual(counted[0], refunded[0], "never the one that counted");
 });
 
+/** A renewal payment whose settle stopped half-way: its claim row, `ago` ms old. */
+function stuckClaim(db: DatabaseSync, row: RegRow, pi: string, ago: number) {
+  const at = new Date(Date.now() - ago).toISOString();
+  db.prepare(
+    `INSERT INTO domain_payment (id, registration_id, kind, state, amount_cents, cost_cents, payment_intent_id, for_expiry, claimed_at, created_at) VALUES (?, ?, 'renewal', 'claimed', 1694, 1100, ?, ?, ?, ?)`
+  ).run(`dp_${pi}`, row.id, pi, row.expires_at, at, at);
+}
+
+await test("a stuck claim (the worker died between the claim and counting it): a fresh one is left alone, a stale one is taken over by the webhook's retry and counted", async () => {
+  resetCf();
+  emails.length = 0;
+  stripeCalls.length = 0;
+  const { db, d1 } = freshDb();
+  const env = envOf(d1);
+  const row = await registered(db, env, "stuck.com", 34);
+  const meta = { op_kind: "domain_renewal_charge", registration_id: row.id, for_expiry: row.expires_at!, domain: row.domain, user_id: "u1" };
+  payments.set("pi_stuck", { id: "pi_stuck", status: "succeeded", amount_received: 1400, currency: "usd", metadata: meta, customer: "cus_ada", payment_method: "pm_card" });
+  stuckClaim(db, row, "pi_stuck", 60_000);
+  await webhook(env, "payment_intent.succeeded", { id: "pi_stuck", object: "payment_intent", metadata: meta });
+  assert.equal(reg(db, "stuck.com")!.renewal_paid_for, null, "a fresh claim: another settle may still be running");
+  db.prepare(`UPDATE domain_payment SET claimed_at = ? WHERE id = 'dp_pi_stuck'`).run(new Date(Date.now() - 10 * 60_000).toISOString());
+  await webhook(env, "payment_intent.succeeded", { id: "pi_stuck", object: "payment_intent", metadata: meta });
+  assert.equal(reg(db, "stuck.com")!.renewal_paid_for, row.expires_at);
+  assert.equal(reg(db, "stuck.com")!.renewal_paid_pi, "pi_stuck");
+  assert.equal(q(db, `SELECT state FROM domain_payment WHERE id = 'dp_pi_stuck'`)[0].state, "succeeded");
+  assert.equal(stripeCalls.filter((c) => c.op === "refund").length, 0);
+  // The cron charges nothing more this year
+  await runDomainRenewals(env);
+  assert.equal(stripeCalls.filter((c) => c.op === "charge").length, 0);
+});
+
+await test("a stuck claim after it already counted (died before 'succeeded'): the tick takes it over, never refunds it, records the tax once; a 'domain left' refund finds it; still stuck after an hour, the owner is told", async () => {
+  resetCf();
+  emails.length = 0;
+  stripeCalls.length = 0;
+  const { db, d1 } = freshDb();
+  const env = envOf(d1, { STRIPE_TAX: "1" });
+  const row = await registered(db, env, "half.com", 34);
+  const meta = { op_kind: "domain_renewal_charge", registration_id: row.id, for_expiry: row.expires_at!, domain: row.domain, user_id: "u1", tax_calculation: "taxcalc_half", tax_cents: "294" };
+  payments.set("pi_half", { id: "pi_half", status: "succeeded", amount_received: 1694, currency: "usd", metadata: meta, customer: "cus_ada", payment_method: "pm_card" });
+  stuckClaim(db, row, "pi_half", 10 * 60_000);
+  db.prepare(`UPDATE domain_registration SET renewal_paid_for = expires_at, renewal_paid_pi = 'pi_half' WHERE id = ?`).run(row.id);
+  // Its refund on purpose (the domain left) would find it even before the takeover
+  await domainSalesTick(env);
+  assert.equal(q(db, `SELECT state, tax_transaction_id FROM domain_payment WHERE id = 'dp_pi_half'`)[0].state, "succeeded");
+  assert.equal(stripeCalls.filter((c) => c.op === "taxRecord").length, 1);
+  assert.equal(stripeCalls.filter((c) => c.op === "refund").length, 0, "the payment that counted is not refunded");
+  await domainSalesTick(env);
+  assert.equal(stripeCalls.filter((c) => c.op === "taxRecord").length, 1, "once");
+  // Another domain: counted, stuck 'claimed', then it leaves our account: its renewal is refunded
+  const r2 = await registered(db, env, "leaves.com", 34);
+  db.prepare(`UPDATE domain_registration SET registered_at = ? WHERE id = ?`).run(new Date(Date.now() - 400 * DAY).toISOString(), r2.id);
+  payments.set("pi_leaves", { id: "pi_leaves", status: "succeeded", amount_received: 1694, currency: "usd", metadata: { ...meta, registration_id: r2.id, for_expiry: r2.expires_at!, domain: r2.domain }, customer: "cus_ada", payment_method: "pm_card" });
+  stuckClaim(db, r2, "pi_leaves", 60_000);
+  db.prepare(`UPDATE domain_registration SET renewal_paid_for = expires_at, renewal_paid_pi = 'pi_leaves', transfer_state = 'requested' WHERE id = ?`).run(r2.id);
+  cf.registrations.delete("leaves.com");
+  await refreshRegistrations(env);
+  assert.equal(reg(db, "leaves.com")!.state, "transferred_out");
+  assert.ok(stripeCalls.some((c) => c.op === "refund" && c.args.paymentIntent === "pi_leaves"));
+  // A claim that can't be finished (Stripe can't read the payment): after an hour, the owner hears of it
+  const r3 = await registered(db, env, "lost.com", 300);
+  stuckClaim(db, r3, "pi_lost", 2 * 3600_000);
+  await domainSalesTick(env);
+  assert.ok(emails.some((m) => m.to === "owner@op.example" && /renewal payment stuck: pi_lost/.test(m.subject)));
+});
+
+await test("the cron charged the card but settling fails (Stripe's read throws): no 'renewal failed', auto-renew stays on; the webhook settles it", async () => {
+  resetCf();
+  emails.length = 0;
+  stripeCalls.length = 0;
+  const { db, d1 } = freshDb();
+  const env = envOf(d1);
+  await registered(db, env, "flaky.com", 32);
+  const realPayment = domainStripe.payment;
+  domainStripe.payment = async (e, id) => {
+    if (id.startsWith("pi_renew_")) throw Object.assign(new Error("Stripe read timed out"), { type: "StripeConnectionError" });
+    return realPayment(e, id);
+  };
+  try {
+    assert.deepEqual(await runDomainRenewals(env), { charged: 1, failed: 0 });
+  } finally {
+    domainStripe.payment = realPayment;
+  }
+  const r = reg(db, "flaky.com")!;
+  assert.equal(r.auto_renew, 1);
+  assert.equal(r.renewal_failed_for, null);
+  assert.ok(!emails.some((m) => /wasn't renewed|renewal charge failed/.test(m.subject)));
+  const pi = [...payments.values()].find((p) => p.metadata?.registration_id === r.id && p.metadata.op_kind === "domain_renewal_charge")!;
+  await webhook(env, "payment_intent.succeeded", { id: pi.id, object: "payment_intent", metadata: pi.metadata });
+  assert.equal(reg(db, "flaky.com")!.renewal_paid_for, r.expires_at);
+});
+
 await test("renewal by hand only when due or failed; none while a transfer out is requested", async () => {
   resetCf();
   stripeCalls.length = 0;

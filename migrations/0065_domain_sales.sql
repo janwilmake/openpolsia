@@ -40,6 +40,7 @@ CREATE TABLE IF NOT EXISTS domain_registration (
   connected_at TEXT,                      -- connected to the company's app
   connect_error TEXT,
   renewal_paid_for TEXT,                  -- the expires_at the last renewal charge was for
+  renewal_paid_pi TEXT,                   -- the PaymentIntent that renewal_paid_for is (a settle re-run after a crash recognizes its own)
   renewal_failed_for TEXT,                -- the expires_at whose renewal charge failed
   checked_at TEXT,                        -- last read from Cloudflare
   missing_since TEXT,                     -- first 404 from Cloudflare not yet confirmed (gone only when confirmed)
@@ -68,6 +69,7 @@ CREATE TABLE IF NOT EXISTS domain_payment (
   note TEXT,
   tax_cents INTEGER,                      -- Stripe Tax on an off-session renewal (STRIPE_TAX=1)
   tax_transaction_id TEXT,                -- its Stripe Tax transaction (reversed when refunded)
+  claimed_at TEXT,                        -- a renewal payment being settled (state claimed): taken over when stuck
   created_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS domain_payment_registration ON domain_payment (registration_id);
