@@ -43,7 +43,7 @@ import { cleanupFiles, cleanupPrefix } from "./files";
 import { stripeCardActions, askApproval, appRuleCard } from "./stripe-tools";
 import { mcpFounderDeps, LINK_ONLY_ACTIONS } from "./stripe-approval-link";
 import { mcpContext, mcpNote, mcpRunTool, mcpToolList, type McpCaller, type McpCallAnswer, type McpDeps, type McpToolDef } from "./mcp-tools";
-import { receiveUpload, type UploadAnswer, type UploadRequest } from "./mcp-upload";
+import { beginDropZone, receiveUpload, type UploadAnswer, type UploadRequest } from "./mcp-upload";
 import { receiveSecret, type SecretSaveAnswer } from "./mcp-secret";
 import { founderCard, type FounderCardAnswer, type FounderCardDeps, type FounderCardInput } from "./founder-cards";
 import { appDataInDo, companyRequest, type McpAppCompany } from "./mcp-apps";
@@ -408,6 +408,13 @@ export class CompanyDO extends DurableObject<Env> {
    *  and grant: unpacked into the folder's documents and files. */
   async mcpUpload(caller: McpCaller, u: UploadRequest, body: ReadableStream<Uint8Array>): Promise<UploadAnswer> {
     return receiveUpload(await this.mcpDeps(), caller, u, body);
+  }
+
+  /** The drop zone's replace (uploadFiles, mcp-upload-files.ts), after the
+   *  worker checked its token and grant: the folder's documents to the
+   *  trash, once, before its first file. */
+  async mcpUploadBegin(caller: McpCaller, folder: string): Promise<UploadAnswer> {
+    return beginDropZone(await this.mcpDeps(), caller, String(folder));
   }
 
   /** A secret's value by one-time link (mcp-secret.ts), after the worker

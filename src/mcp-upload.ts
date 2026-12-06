@@ -37,7 +37,7 @@ import { b64url, sha256Hex } from "./encode";
 import { MAX_SAVED_DOC_BYTES, imageKindError, isImagePath, markMcpDocuments, newTitleError, sqlDocStore, strictUtf8, toBase64, type FolderLimit, type NotSaved } from "./doc-store";
 import { FilesError, ScopedFiles, trashedFileName } from "./files";
 import { DELETE_LIMITS, MAX_TRASH_DOCUMENTS, addTrash, newDeleteBudget, trashReplaced, type Trashed } from "./trash";
-import { chatNote } from "./chat-note";
+import { chatAt, chatNote } from "./chat-note";
 import { ByteReader, TarError, gunzip, isGzip, isTar, readTar } from "./tar";
 import { issuerOf, liveGrant } from "./mcp-oauth";
 import { ownedCompany } from "./mcp-account";
@@ -160,6 +160,12 @@ export interface UploadRequest {
   replace: boolean;
   /** One file at this path in the folder (?path=), instead of a tar */
   path?: string | null;
+  /** The drop zone (uploadFiles, mcp-upload-files.ts): one file per
+   *  request, so a changed document keeps its earlier version as an edit
+   *  does (keepEditVersion: one entry per document, repeated uploads within
+   *  the hour keep the first) and the company log gets one running note per drop
+   *  zone (chat_message id noteId) instead of one per file */
+  dropZone?: { noteId: string };
 }
 export interface UploadAnswer {
   status: number;
@@ -453,7 +459,8 @@ export async function receiveUpload(d: McpDeps, caller: McpCaller, u: UploadRequ
   // changes (their own cap, MCP_VERSIONS_PER_DAY: editing never blocks
   // deleting)
   const budget = newDeleteBudget(sql, `mcp:${caller.grantId}:${new Date().toISOString().slice(0, 10)}`);
-  const versions = writes.filter((w) => w.old).map((w) => w.old!);
+  // (the drop zone keeps them one by one in step 6)
+  const versions = u.dropZone ? [] : writes.filter((w) => w.old).map((w) => w.old!);
   const toTrashCount = toTrash.length + versions.length;
   if (toTrash.length) {
     const max = Math.min(MAX_TRASH_DOCUMENTS, budget.left("documents"));
@@ -493,9 +500,34 @@ export async function receiveUpload(d: McpDeps, caller: McpCaller, u: UploadRequ
   }
 
   // 6. The trash, then the documents (no await in between: nothing else
-  // runs in the DO meanwhile). They are marked as an outside agent's: the
+  // runs in the DO meanwhile; the drop zone's one file first keeps its earlier
+  // version as an edit, then checks again). They are marked as an outside agent's: the
   // company AI reads them as untrusted.
   let trashed: Trashed[] = [];
+  const kept = new Map<string, string>();
+  if (u.dropZone) {
+    for (const w of writes.filter((x) => x.old)) {
+      const k = await keepEditVersion(sql, d.db, caller.grantId, w.old!);
+      if ("error" in k) {
+        notSaved.push({ path: w.p.rel, reason: k.error });
+        writes.splice(writes.indexOf(w), 1);
+        continue;
+      }
+      if (k.trashed) trashed.push(...k.trashed);
+      kept.set(w.id, k.trashId);
+    }
+    // The drop zone sends files side by side, and the DO runs other requests
+    // while this one waits on D1: what step 3 read must still hold (no
+    // second document of one title, no change lost). From here to the
+    // writes, nothing awaits.
+    for (const w of [...writes]) {
+      const now = [...sql.exec("SELECT id, content FROM document WHERE title = ? ORDER BY created_at DESC, rowid DESC LIMIT 1", w.p.title)][0] as { id: string; content: string } | undefined;
+      const same = w.old ? !!now && String(now.id) === w.id && String(now.content) === String(w.old.content) : !now;
+      if (same) continue;
+      notSaved.push({ path: w.p.rel, reason: "it changed while this file was uploaded (the same path sent twice?); send it again" });
+      writes.splice(writes.indexOf(w), 1);
+    }
+  }
   if (toTrashCount) {
     const out = trashReplaced(
       sql,
@@ -513,7 +545,15 @@ export async function receiveUpload(d: McpDeps, caller: McpCaller, u: UploadRequ
   for (const w of writes) {
     if (w.old) store.update(w.id, w.p.content);
     else sql.exec("INSERT INTO document (id, title, content, created_at) VALUES (?, ?, ?, ?)", w.id, w.p.title, w.p.content, new Date().toISOString());
-    saved.push({ path: w.p.rel, title: w.p.title, id: w.id, bytes: w.p.bytes, kind: w.p.kind, created: !w.old });
+    saved.push({
+      path: w.p.rel,
+      title: w.p.title,
+      id: w.id,
+      bytes: w.p.bytes,
+      kind: w.p.kind,
+      created: !w.old,
+      ...(kept.has(w.id) ? { replaced: `the earlier version is in the trash (${kept.get(w.id)})` } : {})
+    });
   }
   markMcpDocuments(sql, writes.map((w) => w.id));
 
@@ -570,7 +610,9 @@ export async function receiveUpload(d: McpDeps, caller: McpCaller, u: UploadRequ
   // 8. One note in the company chat (no name the agent chose, see mcp-tools.ts)
   const docs = saved.filter((s) => s.kind !== "file").length;
   const files = saved.length - docs;
-  if (saved.length || trashed.length) {
+  if (u.dropZone) {
+    if (saved.length && runningNote(sql, u.dropZone.noteId, folder, saved.length)) d.onDataChange?.("chat");
+  } else if (saved.length || trashed.length) {
     const where = folder ? noteValue(folder + "/") : "the documents";
     const parts = [`uploaded ${plural(saved.length, "file")} to ${where}`];
     const replaced = versions.length + filesTrashed;
@@ -601,4 +643,59 @@ export async function receiveUpload(d: McpDeps, caller: McpCaller, u: UploadRequ
         : {})
     }
   };
+}
+
+/** The drop zone's one note in the company chat (chat_message id noteId),
+ *  counted up with each file instead of a note per file. False when it
+ *  couldn't be stored (the upload stands). */
+function runningNote(sql: any, noteId: string, folder: string, added: number): boolean {
+  const id = "mcp-drop:" + noteId;
+  try {
+    const row = [...sql.exec("SELECT content FROM chat_message WHERE id = ?", id)][0] as { content: string } | undefined;
+    const before = row ? Number(/uploaded (\d+) files?/.exec(String(row.content))?.[1]) || 0 : 0;
+    const where = folder ? noteValue(folder + "/") : "the documents";
+    const text = `(Note: ${MCP_NOTE_LABEL} uploaded ${plural(before + added, "file")} to ${where} from the drop zone in the founder's chat.)`;
+    if (row) sql.exec("UPDATE chat_message SET content = ? WHERE id = ?", text, id);
+    else sql.exec("INSERT INTO chat_message (id, role, content, source, created_at) VALUES (?, 'assistant', ?, 'mcp', ?)", id, text, chatAt(sql));
+    return true;
+  } catch (e) {
+    console.error("drop zone note not stored", String((e as Error)?.message ?? e).slice(0, 200));
+    return false;
+  }
+}
+
+/** The drop zone's replace (uploadFiles {replace: true}), once before its
+ *  first file: the folder's documents go to the trash as one entry, from
+ *  the grant's delete budget, so the files that follow make the folder;
+ *  restoring the entry puts them back and takes out the uploaded documents
+ *  of the same names. Files (company or preview files) stay, as with
+ *  uploadLink's replace. Runs in the company DO. */
+export function beginDropZone(d: McpDeps, caller: McpCaller, rawFolder: string): UploadAnswer {
+  const sql = d.sql;
+  const folder = cleanFolder(rawFolder);
+  const bad = uploadFolderError(folder, true);
+  if (bad) return { status: 400, body: { error: bad } };
+  const docs = [...sql.exec("SELECT id FROM document WHERE title >= ? AND title < ?", folder + "/", folder + "0")].map((r: any) => String(r.id));
+  if (!docs.length) return { status: 200, body: { moved: 0 } };
+  const budget = newDeleteBudget(sql, `mcp:${caller.grantId}:${new Date().toISOString().slice(0, 10)}`);
+  const max = Math.min(MAX_TRASH_DOCUMENTS, budget.left("documents"));
+  if (docs.length > max || !budget.take("documents", docs.length)) {
+    return {
+      status: 400,
+      body: {
+        error: `replace would move ${plural(docs.length, "document")} of ${folder}/ to the trash; this connection may delete ${max} more today (at most ${DELETE_LIMITS.documents} a day, ${MAX_TRASH_DOCUMENTS} at once). Nothing was moved. Ask for a drop zone without replace.`
+      }
+    };
+  }
+  const out = trashReplaced(sql, { moved: docs, versions: [], added: [] }, "mcp", `an outside agent's drop zone upload to ${folder}/`);
+  if ("error" in out) {
+    budget.give("documents", docs.length);
+    return { status: 400, body: { error: `Nothing was moved: ${out.error}` } };
+  }
+  if (chatNote(sql, `${MCP_NOTE_LABEL} moved ${plural(out.count, "document")} of ${noteValue(folder + "/")} to the trash: the drop zone in the founder's chat replaces the folder.`, "mcp")) {
+    d.onDataChange?.("chat");
+  }
+  d.onDataChange?.("document");
+  d.onDataChange?.("trash");
+  return { status: 200, body: { moved: out.count, trashId: out.trashed[0].id } };
 }

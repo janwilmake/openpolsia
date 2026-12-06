@@ -1,0 +1,519 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Upload files</title>
+<style>
+  :root {
+    --paper: #10120f; --ink: #ecebe5; --muted: #9a9a92; --line: rgba(236, 235, 229, 0.14);
+    --forest: #8fc3a5; --on-forest: #10120f; --leaf: rgba(143, 195, 165, 0.1); --rust: #e39a7c; --rust-bg: rgba(227, 154, 124, 0.1);
+    --sans: -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif; --serif: Georgia, 'Times New Roman', serif;
+    color-scheme: dark;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; background: var(--paper); color: var(--ink); font: 14px/1.5 var(--sans); }
+  body { padding: 14px; overflow-x: hidden; }
+  .top { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; margin-bottom: 10px; }
+  h1 { font: 400 20px/1.2 var(--serif); margin: 0; }
+  .to { color: var(--muted); font-size: 13px; overflow-wrap: anywhere; text-align: right; }
+  .to b { color: var(--ink); font-weight: 600; }
+  .zone { border: 1.5px dashed var(--line); border-radius: 12px; padding: 22px 14px; text-align: center; transition: border-color .15s ease, background .15s ease; }
+  .zone.over { border-color: var(--forest); background: var(--leaf); }
+  .zone.off { opacity: .5; }
+  .big { font: 400 18px/1.3 var(--serif); margin-bottom: 12px; }
+  .btns { display: flex; gap: 8px; justify-content: center; flex-wrap: wrap; }
+  button { font: 500 14px var(--sans); border-radius: 8px; padding: 9px 14px; min-height: 40px; cursor: pointer; border: 1px solid var(--line); background: transparent; color: var(--ink); }
+  button.go { background: var(--forest); color: var(--on-forest); border-color: var(--forest); }
+  button:disabled { opacity: .5; cursor: default; }
+  .picker { position: absolute; width: 1px; height: 1px; opacity: 0; overflow: hidden; pointer-events: none; }
+  .status { font-size: 13px; margin-top: 10px; color: var(--muted); overflow-wrap: anywhere; }
+  .status.bad { color: var(--rust); }
+  .status.good { color: var(--forest); }
+  .list { margin-top: 8px; font-size: 13px; }
+  .row { display: flex; align-items: center; gap: 8px; padding: 4px 0; border-top: 1px solid var(--line); }
+  .row:first-child { border-top: 0; }
+  .path { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; user-select: text; }
+  .size { color: var(--muted); flex: none; }
+  .state { flex: none; min-width: 64px; text-align: right; color: var(--muted); }
+  .state.saved { color: var(--forest); }
+  .state.failed { color: var(--rust); }
+  .why { color: var(--rust); font-size: 12px; padding: 0 0 4px; overflow-wrap: anywhere; }
+  .bar { height: 3px; background: var(--line); border-radius: 2px; margin: 0 0 3px; overflow: hidden; }
+  .bar i { display: block; height: 100%; background: var(--forest); width: 0; }
+  .more { color: var(--muted); font-size: 12px; padding-top: 4px; }
+</style>
+</head>
+<body>
+<div class="top"><h1>Upload</h1><span class="to" id="to"></span></div>
+<div class="zone off" id="zone">
+  <div class="big">Drop files or a folder</div>
+  <div class="btns">
+    <button type="button" class="go" id="pickFiles" disabled>Choose files</button>
+    <button type="button" id="pickFolder" disabled>Choose folder</button>
+  </div>
+  <input type="file" class="picker" id="files" multiple tabindex="-1">
+  <input type="file" class="picker" id="folder" multiple webkitdirectory tabindex="-1">
+</div>
+<div class="status" id="status">Waiting for the upload link…</div>
+<div class="list" id="list"></div>
+<script>
+(function () {
+  "use strict";
+  var TAG = "[openpolsia-upload]";
+  function log() {
+    try { console.log.apply(console, [TAG].concat(Array.prototype.slice.call(arguments))); } catch (e) {}
+  }
+
+  // The MCP Apps bridge (io.modelcontextprotocol/ui, 2026-01-26): JSON-RPC
+  // 2.0 over postMessage with the host (window.parent)
+  var nextId = 1, waiting = {};
+  function post(msg) { window.parent.postMessage(msg, "*"); }
+  function request(method, params) {
+    return new Promise(function (resolve, reject) {
+      var id = nextId++;
+      waiting[id] = { resolve: resolve, reject: reject };
+      post({ jsonrpc: "2.0", id: id, method: method, params: params || {} });
+    });
+  }
+  function notify(method, params) { post({ jsonrpc: "2.0", method: method, params: params || {} }); }
+  window.addEventListener("message", function (e) {
+    if (e.source !== window.parent) return;
+    var m = e.data;
+    if (!m || m.jsonrpc !== "2.0") return;
+    if (m.method === undefined && m.id != null && waiting[m.id]) {
+      var w = waiting[m.id]; delete waiting[m.id];
+      if (m.error) w.reject(m.error); else w.resolve(m.result);
+      return;
+    }
+    if (m.method === "ui/notifications/tool-input") gotInput(m.params);
+    else if (m.method === "ui/notifications/tool-result") gotResult(m.params);
+    else if (m.method === "ui/notifications/host-context-changed") applyContext(m.params);
+    else if ((m.method === "ui/resource-teardown" || m.method === "ping") && m.id != null) post({ jsonrpc: "2.0", id: m.id, result: {} });
+  });
+  function applyContext(c) {
+    var s = c && c.safeAreaInsets;
+    if (s) document.body.style.padding = (14 + (s.top || 0)) + "px " + (14 + (s.right || 0)) + "px " + (14 + (s.bottom || 0)) + "px " + (14 + (s.left || 0)) + "px";
+  }
+  // Sizes only after ui/notifications/initialized, as the SDK's App does
+  var lastW = 0, lastH = 0, sizeQueued = false, initDone = false;
+  function sendSize() {
+    if (!initDone || sizeQueued) return;
+    sizeQueued = true;
+    requestAnimationFrame(function () {
+      sizeQueued = false;
+      var html = document.documentElement, old = html.style.height;
+      html.style.height = "max-content";
+      var h = Math.ceil(html.getBoundingClientRect().height);
+      html.style.height = old;
+      var w = Math.ceil(window.innerWidth);
+      if (w !== lastW || h !== lastH) { lastW = w; lastH = h; notify("ui/notifications/size-changed", { width: w, height: h }); }
+    });
+  }
+
+  // ---------- State ----------
+  var $ = function (id) { return document.getElementById(id); };
+  var zone = $("zone"), filesInput = $("files"), folderInput = $("folder");
+  // The upload link (the result's _meta, never shown to the model)
+  var cfg = null, maxFiles = 1000, target = "";
+  var rows = [], running = false, begun = false, moved = 0, problem = null, reported = 0;
+
+  function el(tag, cls, text) {
+    var n = document.createElement(tag);
+    if (cls) n.className = cls;
+    if (text != null) n.textContent = text;
+    return n;
+  }
+  function setStatus(text, kind) {
+    var s = $("status");
+    s.textContent = text;
+    s.className = "status" + (kind ? " " + kind : "");
+    log("status:", text);
+    sendSize();
+  }
+  function size(n) {
+    return n < 1024 ? n + " B" : n < 1048576 ? (n / 1024).toFixed(n < 10240 ? 1 : 0) + " KB" : (n / 1048576).toFixed(1) + " MB";
+  }
+  function showTarget(folder, replace) {
+    target = folder ? folder.replace(/\/+$/, "") + "/" : "the top of the documents";
+    var to = $("to");
+    to.textContent = "to ";
+    to.appendChild(el("b", null, target));
+    if (replace) to.appendChild(document.createTextNode(" · replaces it"));
+  }
+  function expired() { return !!cfg && Date.parse(cfg.expiresAt) <= Date.now(); }
+  var EXPIRED = "This drop zone expired. Ask Claude for a new one.";
+
+  // ---------- The host's notifications ----------
+  function gotInput(p) {
+    var a = p && p.arguments;
+    log("tool input", a);
+    if (a && typeof a.folder === "string" && !cfg) showTarget(a.folder.replace(/^\/+/, ""), a.replace === true);
+  }
+  function gotResult(r) {
+    var m = r && r._meta && r._meta["com.openpolsia/upload"];
+    var s = r && r.structuredContent;
+    if (s && s.limits && s.limits.files) maxFiles = s.limits.files;
+    if (!m || !m.token || !m.uploadUrl) {
+      var text = r && r.content && r.content[0] && r.content[0].text || "";
+      if (r && r.isError) {
+        try { text = JSON.parse(text).error || text; } catch (e) {}
+        setStatus("The tool failed: " + text, "bad");
+      } else setStatus("No upload link reached this view (the host left out the result's _meta).", "bad");
+      log("tool result without an upload link; _meta keys:", r && r._meta ? Object.keys(r._meta) : "none");
+      return;
+    }
+    cfg = m;
+    showTarget(m.folder || "", !!m.replace);
+    log("upload link for", target, "until", m.expiresAt, "replace:", !!m.replace);
+    if (expired()) return setStatus(EXPIRED, "bad");
+    check();
+  }
+
+  // Can the view reach the platform host? (the host's CSP: connectDomains)
+  function check() {
+    setStatus("Checking the connection…");
+    log("GET", cfg.uploadUrl);
+    fetch(cfg.uploadUrl, { method: "GET", cache: "no-store" }).then(function (res) {
+      log("connection check: HTTP", res.status);
+      enable();
+      if (!res.ok) return setStatus(host() + " answered HTTP " + res.status + ".", "bad");
+      setStatus("Ready.");
+    }).catch(function (e) {
+      log("connection check failed:", e && e.message);
+      // The pickers still open (so that part can be tried); uploads will fail
+      enable();
+      setStatus("Fetch blocked: this view can't reach " + host() + " (the host's CSP or the network).", "bad");
+    });
+  }
+  function host() { return cfg ? String(cfg.uploadUrl).replace(/^[a-z]+:\/\/([^/]+).*$/i, "$1") : "openpolsia.com"; }
+  document.addEventListener("securitypolicyviolation", function (e) {
+    log("CSP violation:", e.effectiveDirective || e.violatedDirective, e.blockedURI);
+    if (/connect/.test(e.effectiveDirective || e.violatedDirective || "")) {
+      problem = "fetch";
+      setStatus("Fetch blocked by the host's CSP (" + (e.effectiveDirective || e.violatedDirective) + " " + e.blockedURI + ").", "bad");
+    }
+  });
+  function enable() {
+    zone.classList.remove("off");
+    $("pickFiles").disabled = false;
+    var folders = "webkitdirectory" in folderInput;
+    log("folder picker supported:", folders);
+    if (folders) $("pickFolder").disabled = false;
+    else $("pickFolder").style.display = "none";
+  }
+  function ready() {
+    if (!cfg) { setStatus("No upload link yet.", "bad"); return false; }
+    if (expired()) { setStatus(EXPIRED, "bad"); return false; }
+    return true;
+  }
+
+  // ---------- Picking ----------
+  // Whether the picker opened (the window loses focus) or answered
+  var opened = false, answered = false;
+  window.addEventListener("blur", function () { opened = true; });
+  function chosen(input, kind) {
+    input.addEventListener("change", function () {
+      answered = true;
+      var list = Array.prototype.slice.call(input.files || []);
+      log(kind + " picker:", list.length, "files");
+      if (!list.length) return setStatus("Nothing chosen.");
+      if (!ready()) return;
+      add(list.map(function (f) { return { file: f, path: f.webkitRelativePath || f.name }; }), kind === "folder");
+      input.value = "";
+    });
+    input.addEventListener("cancel", function () {
+      answered = true;
+      log(kind + " picker cancelled");
+      setStatus("Nothing chosen.");
+    });
+  }
+  chosen(filesInput, "file");
+  chosen(folderInput, "folder");
+  function pick(input, kind) {
+    if (!ready()) return;
+    opened = false;
+    answered = false;
+    log("opening the " + kind + " picker");
+    try {
+      input.click();
+    } catch (e) {
+      log(kind + " picker threw:", e && e.message);
+      return setStatus("Picker blocked (" + (e && e.message || e) + "). Drag files here instead.", "bad");
+    }
+    setTimeout(function () {
+      if (!opened && !answered) {
+        log("no blur within 1.5 s of opening the " + kind + " picker: it may be blocked");
+        setStatus("Picker blocked? No " + kind + " picker seems to have opened. Drag files here instead.", "bad");
+      }
+    }, 1500);
+  }
+  $("pickFiles").addEventListener("click", function () { pick(filesInput, "file"); });
+  $("pickFolder").addEventListener("click", function () { pick(folderInput, "folder"); });
+
+  // ---------- Dropping (folders walked with webkitGetAsEntry) ----------
+  function over(e) {
+    e.preventDefault();
+    if (e.dataTransfer) e.dataTransfer.dropEffect = cfg ? "copy" : "none";
+    zone.classList.add("over");
+  }
+  document.addEventListener("dragenter", over);
+  document.addEventListener("dragover", over);
+  document.addEventListener("dragleave", function (e) { if (!e.relatedTarget) zone.classList.remove("over"); });
+  document.addEventListener("drop", function (e) {
+    e.preventDefault();
+    zone.classList.remove("over");
+    var dt = e.dataTransfer;
+    log("drop:", dt && dt.items ? dt.items.length : 0, "items,", dt && dt.files ? dt.files.length : 0, "files");
+    if (!dt || !ready()) return;
+    var entries = [];
+    if (dt.items && dt.items.length && typeof dt.items[0].webkitGetAsEntry === "function") {
+      for (var i = 0; i < dt.items.length; i++) {
+        var en = dt.items[i].kind === "file" ? dt.items[i].webkitGetAsEntry() : null;
+        if (en) entries.push(en);
+      }
+    }
+    log("entries:", entries.length, entries.map(function (x) { return (x.isDirectory ? "dir " : "file ") + x.name; }));
+    if (!entries.length) {
+      var list = Array.prototype.slice.call(dt.files || []);
+      if (!list.length) return setStatus("Nothing was dropped that the view can read.", "bad");
+      return add(list.map(function (f) { return { file: f, path: f.name }; }), false);
+    }
+    setStatus("Reading the folder…");
+    var out = [];
+    Promise.all(entries.map(function (x) { return walk(x, out); })).then(function () {
+      log("read", out.length, "files from the drop");
+      add(out, entries.length === 1 && entries[0].isDirectory);
+    });
+  });
+  function walk(entry, out) {
+    return new Promise(function (resolve) {
+      if (entry.isFile) {
+        entry.file(function (f) { out.push({ file: f, path: entry.fullPath.replace(/^\/+/, "") }); resolve(); }, function (err) {
+          log("couldn't read", entry.fullPath, err && err.message);
+          resolve();
+        });
+      } else if (entry.isDirectory) {
+        var reader = entry.createReader(), all = [];
+        (function more() {
+          reader.readEntries(function (batch) {
+            if (!batch.length) return Promise.all(all.map(function (c) { return walk(c, out); })).then(resolve);
+            all = all.concat(Array.prototype.slice.call(batch));
+            more();
+          }, function (err) {
+            log("couldn't read the folder", entry.fullPath, err && err.message);
+            resolve();
+          });
+        })();
+      } else resolve();
+    });
+  }
+
+  // ---------- The list ----------
+  var JUNK = /(^|\/)(\.DS_Store|\._[^/]*|Thumbs\.db)$|(^|\/)\.git(\/|$)/;
+  function add(list, oneFolder) {
+    // One folder chosen or dropped: its contents go in the folder (as
+    // tar -C <folder> . with uploadLink)
+    if (oneFolder && list.length) {
+      var first = list[0].path.split("/")[0];
+      if (list.every(function (x) { return x.path.indexOf(first + "/") === 0; })) {
+        log("one folder (" + first + "): its contents go to", target);
+        list.forEach(function (x) { x.path = x.path.slice(first.length + 1); });
+      }
+    }
+    var skipped = 0;
+    list = list.filter(function (x) {
+      if (JUNK.test(x.path)) { skipped++; return false; }
+      return true;
+    });
+    if (skipped) log("skipped", skipped, "system files (.DS_Store, ._*, .git)");
+    var queued = rows.filter(function (r) { return r.state !== "failed"; }).length;
+    if (queued + list.length > maxFiles) return setStatus(list.length + " files: a drop zone takes at most " + maxFiles + ". Choose fewer.", "bad");
+    if (!list.length) return setStatus("No files to upload" + (skipped ? " (only system files)." : "."), "bad");
+    list.forEach(function (x) { rows.push({ file: x.file, path: x.path, size: x.file.size, state: "wait", pct: 0, note: "" }); });
+    log("queued", list.length, "files");
+    render();
+    start();
+  }
+  function render() {
+    var box = $("list");
+    box.textContent = "";
+    var shown = rows.slice(-200);
+    if (rows.length > shown.length) box.appendChild(el("div", "more", (rows.length - shown.length) + " earlier files not shown."));
+    shown.forEach(function (r) {
+      var row = el("div", "row");
+      row.appendChild(el("span", "path", r.path));
+      row.appendChild(el("span", "size", size(r.size)));
+      var label = r.state === "wait" ? "waiting" : r.state === "up" ? Math.round(r.pct * 100) + "%" : r.state === "saved" ? (r.note === "unchanged" ? "unchanged" : "saved") : "not saved";
+      row.appendChild(el("span", "state " + r.state, label));
+      box.appendChild(row);
+      if (r.state === "up") {
+        var bar = el("div", "bar"), fill = el("i");
+        fill.style.width = Math.round(r.pct * 100) + "%";
+        bar.appendChild(fill);
+        box.appendChild(bar);
+      }
+      if (r.state === "failed" && r.note) box.appendChild(el("div", "why", r.note));
+    });
+    sendSize();
+  }
+  var renderQueued = false;
+  function renderSoon() {
+    if (renderQueued) return;
+    renderQueued = true;
+    requestAnimationFrame(function () { renderQueued = false; render(); });
+  }
+
+  // ---------- Uploading (one file per request, three at a time) ----------
+  function start() {
+    if (running) return;
+    if (expired()) return setStatus(EXPIRED, "bad");
+    running = true;
+    problem = null;
+    (cfg.replace && !begun ? clear() : Promise.resolve(true)).then(function (ok) {
+      if (!ok) { running = false; return; }
+      var lanes = [];
+      for (var i = 0; i < 3; i++) lanes.push(lane());
+      return Promise.all(lanes).then(function () {
+        running = false;
+        if (rows.some(function (r) { return r.state === "wait"; }) && !problem) return start();
+        finish();
+      });
+    });
+  }
+  // replace: the folder's documents to the trash, once, before the first file
+  function clear() {
+    setStatus("Moving the documents in " + target + " to the trash (replace)…");
+    return send("POST", cfg.uploadUrl + "/begin", null, null).then(function (r) {
+      log("begin: HTTP", r.status, r.body);
+      if (r.status === 200 || r.status === 409) {
+        begun = true;
+        moved = r.body && r.body.moved || 0;
+        return true;
+      }
+      fail(r);
+      return false;
+    });
+  }
+  function lane() {
+    if (problem) return Promise.resolve();
+    var row = null;
+    for (var i = 0; i < rows.length; i++) if (rows[i].state === "wait") { row = rows[i]; break; }
+    if (!row) return Promise.resolve();
+    row.state = "up";
+    progress();
+    var url = cfg.uploadUrl + "/" + row.path.split("/").map(encodeURIComponent).join("/");
+    return send("PUT", url, row.file, function (p) { row.pct = p; renderSoon(); }).then(function (r) {
+      log("PUT", row.path, "HTTP", r.status, r.body);
+      var b = r.body || {};
+      var saved = b.saved && b.saved[0];
+      if (r.status === 200 && (saved || b.unchanged)) {
+        row.state = "saved";
+        row.note = !saved ? "unchanged" : saved.kind === "file" ? (/^apps\//.test(saved.title || "") ? "preview file" : "company file") : saved.replaced ? "earlier version in the trash" : saved.created ? "" : "changed";
+      } else {
+        row.state = "failed";
+        row.note = (b.notSaved && b.notSaved[0] && b.notSaved[0].reason) || b.error || (r.status ? "HTTP " + r.status : "no answer (blocked?)");
+        // The token or the connection stopped working: the rest would fail too
+        if (r.status === 0 || r.status === 401 || r.status === 403) { problem = r.status; fail(r); }
+      }
+      renderSoon();
+      progress();
+      return lane();
+    });
+  }
+  function progress() {
+    var done = rows.filter(function (r) { return r.state === "saved" || r.state === "failed"; }).length;
+    if (!problem) setStatus("Uploading " + Math.min(done + 1, rows.length) + " of " + rows.length + "…");
+  }
+  // XHR, for the upload's progress; resolves {status, body} (status 0: no answer)
+  function send(method, url, body, onProgress) {
+    return new Promise(function (resolve) {
+      var x = new XMLHttpRequest();
+      try {
+        x.open(method, url);
+        x.setRequestHeader("Authorization", "Bearer " + cfg.token);
+        if (body) x.setRequestHeader("Content-Type", body.type || "application/octet-stream");
+      } catch (e) {
+        log(method, "couldn't start:", e && e.message);
+        return resolve({ status: 0, body: { error: String(e && e.message || e) } });
+      }
+      if (onProgress && x.upload) x.upload.onprogress = function (e) { if (e.lengthComputable && e.total) onProgress(e.loaded / e.total); };
+      x.onload = function () {
+        var parsed = null;
+        try { parsed = JSON.parse(x.responseText); } catch (e) {}
+        resolve({ status: x.status, body: parsed });
+      };
+      x.onerror = function () { log(method, url.slice(0, 80), "network error: no answer (blocked or offline)"); resolve({ status: 0, body: null }); };
+      x.ontimeout = x.onerror;
+      x.send(body);
+    });
+  }
+  function fail(r) {
+    var why = r.body && r.body.error;
+    if (r.status === 0) setStatus("Fetch blocked: no answer from " + host() + " (the host's CSP, CORS or the network).", "bad");
+    else setStatus("HTTP " + r.status + (why ? ": " + why : "."), "bad");
+  }
+
+  // ---------- Done: the model hears the folder, paths and sizes ----------
+  function finish() {
+    var saved = rows.filter(function (r) { return r.state === "saved"; });
+    var failed = rows.filter(function (r) { return r.state === "failed"; });
+    if (!problem) {
+      setStatus("Done: " + saved.length + " saved" + (failed.length ? ", " + failed.length + " not saved" : "") + ".", failed.length ? "bad" : "good");
+    }
+    if (rows.length === reported) return;
+    var batch = rows.slice(reported);
+    reported = rows.length;
+    // The model's context: everything this drop zone did (each update
+    // replaces the last); the chat message: this batch, its first lines
+    var text = summary(saved, failed, true).join("\n");
+    request("ui/update-model-context", { content: [{ type: "text", text: text }] })
+      .then(function () { log("model context updated"); }, function (e) { log("ui/update-model-context refused:", e && e.message || e); });
+    var lines = summary(batch.filter(function (r) { return r.state === "saved"; }), batch.filter(function (r) { return r.state === "failed"; }), batch[0] === rows[0]);
+    var short = lines.length > 22 ? lines.slice(0, 21).concat(["- … (" + (lines.length - 21) + " more lines in the view's context)"]).join("\n") : lines.join("\n");
+    request("ui/message", { role: "user", content: [{ type: "text", text: short }] })
+      .then(function (r) { log("ui/message sent", r); }, function (e) { log("ui/message refused:", e && e.message || e); });
+  }
+
+  function summary(saved, failed, withReplace) {
+    var lines = ["The founder uploaded files with the drop zone to " + target + ": " + saved.length + " saved" + (failed.length ? ", " + failed.length + " not saved" : "") + "."];
+    if (moved && withReplace) lines.push("Replace: " + moved + " earlier document" + (moved === 1 ? "" : "s") + " of the folder went to the trash first (restoreFromTrash undoes it).");
+    saved.slice(0, 300).forEach(function (r) { lines.push("- " + r.path + " (" + size(r.size) + (r.note ? ", " + r.note : "") + ")"); });
+    if (saved.length > 300) lines.push("- and " + (saved.length - 300) + " more");
+    if (failed.length) {
+      lines.push("Not saved:");
+      failed.slice(0, 100).forEach(function (r) { lines.push("- " + r.path + " (" + size(r.size) + "): " + r.note); });
+    }
+    return lines;
+  }
+
+  // ---------- Start ----------
+  // The handshake in the spec's order (the SDK's App.connect): ui/initialize,
+  // the host's answer, then ui/notifications/initialized and only then the
+  // sizes; nothing else is sent before the answer
+  function initialized() {
+    if (initDone) return;
+    initDone = true;
+    notify("ui/notifications/initialized", {});
+    var ro = new ResizeObserver(sendSize);
+    ro.observe(document.documentElement);
+    ro.observe(document.body);
+    sendSize();
+  }
+  log("view loaded");
+  request("ui/initialize", {
+    protocolVersion: "2026-01-26",
+    appInfo: { name: "openpolsia-upload", version: "1.0.0" },
+    appCapabilities: { availableDisplayModes: ["inline"] }
+  }).then(function (r) {
+    log("initialized; host:", r && r.hostInfo);
+    applyContext(r && r.hostContext);
+    initialized();
+  }).catch(function (e) {
+    log("ui/initialize failed:", e && e.message || e);
+    setStatus("This view needs a host with MCP Apps.", "bad");
+  });
+})();
+</script>
+</body>
+</html>

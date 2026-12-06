@@ -45,6 +45,7 @@ import { runFeeRebates } from "./stripe-fee-rebates";
 import { reconcileUsage } from "./usage-reconcile";
 import { handleMcp, mcpPageWanted, pruneMcpCalls } from "./mcp";
 import { handleMcpUpload, pruneMcpUploads, UPLOAD_PATH } from "./mcp-upload";
+import { handleUploadFiles, pruneUploadFiles, UPLOAD_FILES_PATH } from "./mcp-upload-files";
 import { handleMcpSecretLink, pruneMcpSecretLinks, SECRET_LINK_PATH } from "./mcp-secret";
 import { handleMcpFileLink, FILE_LINK_PATH } from "./mcp-files";
 import { handleMcpOAuth, listUserGrants, revokeGrant, pruneMcpAuth, MCP_PATH } from "./mcp-oauth";
@@ -200,6 +201,7 @@ export default {
       ctx.waitUntil(pruneMcpAuth(env.DB).catch((e) => console.log("mcp auth prune failed", String(e).slice(0, 120))));
       ctx.waitUntil(pruneMcpCalls(env.DB).catch((e) => console.log("mcp call prune failed", String(e).slice(0, 120))));
       ctx.waitUntil(pruneMcpUploads(env.DB).catch((e) => console.log("mcp upload prune failed", String(e).slice(0, 120))));
+      ctx.waitUntil(pruneUploadFiles(env.DB).catch((e) => console.log("mcp upload-files prune failed", String(e).slice(0, 120))));
       ctx.waitUntil(pruneMcpSecretLinks(env.DB).catch((e) => console.log("mcp secret link prune failed", String(e).slice(0, 120))));
       ctx.waitUntil(pruneApprovalLinks(env.DB).catch((e) => console.log("stripe approval link prune failed", String(e).slice(0, 120))));
     } else if (controller.cron === DOMAIN_CHECK_CRON) {
@@ -307,6 +309,8 @@ export default {
     if (url.pathname === MCP_PATH) return mcpPageWanted(request) ? withFirstTouch(request, url, await handleMcp(request, env, ctx, url)) : handleMcp(request, env, ctx, url);
     // ... its one-time upload links (uploadLink; the link is the key, mcp-upload.ts)
     if (url.pathname.startsWith(UPLOAD_PATH)) return handleMcpUpload(request, env, ctx, url);
+    // ... the drop zone's uploads (uploadFiles; a bearer token, CORS for the view: mcp-upload-files.ts)
+    if (url.pathname === UPLOAD_FILES_PATH || url.pathname.startsWith(UPLOAD_FILES_PATH + "/")) return handleUploadFiles(request, env, ctx, url);
     // ... its download links (fileLink; signed, 15 minutes: mcp-files.ts)
     if (url.pathname.startsWith(FILE_LINK_PATH)) return handleMcpFileLink(request, env, url);
 
