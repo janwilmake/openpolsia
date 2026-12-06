@@ -177,7 +177,8 @@ import { createCard } from "../src/platform/cards";
 import { SKILL_SOURCES, parseFrontmatter } from "../src/mcp/mcp-skills";
 import { SKILL_NAMES, STAGE_RULES, isSkillName, nextSkill, type SkillName } from "../src/mcp/mcp-stage";
 import { SIGNUP_WORKER_TEMPLATE } from "../src/capabilities/hosting/app-runtime";
-import { linkSite } from "../src/platform/brand";
+import { linkSite, BRANDS } from "../src/platform/brand";
+import { stopUrl } from "../src/platform/weekly-review";
 
 const ROOT = process.env.OP_ROOT || process.cwd();
 let passed = 0;
@@ -262,6 +263,7 @@ main.exec(readFileSync(join(ROOT, "migrations/0050_mcp_grant_ref.sql"), "utf8"))
 // The first company a brand-new founder chose on the consent page
 main.exec(readFileSync(join(ROOT, "migrations/0051_onboarding.sql"), "utf8"));
 main.exec(readFileSync(join(ROOT, "migrations/0044_routine_triggers.sql"), "utf8"));
+main.exec(readFileSync(join(ROOT, "migrations/0052_weekly_review.sql"), "utf8"));
 // The founder's social accounts (social.ts; scripts/social-test.ts checks them)
 main.exec(readFileSync(join(ROOT, "migrations/0054_social_accounts.sql"), "utf8"));
 main.exec(readFileSync(join(ROOT, "migrations/0045_stripe_approval_link.sql"), "utf8"));
@@ -597,6 +599,8 @@ await test("the company tools are exactly the one access level: the old Build to
       // MCP only, step 7: the company AI's last tools, and what the dashboard did
       "restoreAppDb", "deleteRepo", ...STEP7_TOOLS,
       "setRoutineTrigger", "listRoutineTriggers", "deleteRoutineTrigger", "testRoutineTrigger",
+      // The weekly review's email to the founder (weekly-review.ts)
+      "sendWeeklyUpdate",
       // The founder's social accounts (social.ts): posts only on their approval
       "connectSocial", "listSocialAccounts", "disconnectSocial"
     ].sort()
@@ -1901,6 +1905,78 @@ await test("?path= with .., a leading /, a backslash or NUL is refused; two PUTs
   assert.deepEqual([a.status, b.status].sort(), [200, 410]);
   const docs = ([...companies.c1.sql.exec("SELECT title FROM document WHERE title LIKE 'race/%'")] as any[]).map((r) => r.title);
   assert.equal(docs.length, 1, "only one upload saved");
+});
+
+await test("a refused upload doesn't use the link: one file without ?path=, a bad ?path=, a daily cap; the retry works, then the link is used", async () => {
+  const docCount = () => ([...companies.c1.sql.exec("SELECT COUNT(*) AS n FROM document")] as any[])[0].n;
+  const before = docCount();
+  // One file, not a .tar.gz, without ?path=: refused, the answer says how
+  const link = await uploadLink(build.access_token, { folder: "clips" });
+  const noPath = await put(link, enc("not an archive, just one file"));
+  const out = (await noPath.json()) as any;
+  assert.equal(noPath.status, 400);
+  assert.match(out.error, /\?path=<path in the folder/);
+  assert.match(out.link, /wasn't used/);
+  // A bad ?path=: refused too, the link still as it was
+  const dots = await put(link + "?path=../x.md", enc("x"));
+  assert.equal(dots.status, 400);
+  assert.match(((await dots.json()) as any).link, /wasn't used/);
+  assert.equal(docCount(), before, "nothing saved");
+  // The retry with ?path= works, and uses the link
+  const ok = await put(link + "?path=clip.txt", enc("one file"));
+  assert.equal(ok.status, 200, await ok.clone().text());
+  assert.equal(c1Doc("clips/clip.txt").content, "one file");
+  const again = await put(link + "?path=other.txt", enc("again"));
+  assert.equal(again.status, 410);
+  assert.match(((await again.json()) as any).error, /used already/);
+  assert.equal(c1Doc("clips/other.txt"), undefined);
+
+  // Refused after the link was taken (the company's bytes for today): given back
+  const day = new Date().toISOString().slice(0, 10);
+  main.prepare(`INSERT OR REPLACE INTO daily_cap (day, kind, n) VALUES (?, 'mcp_upload:c1', ?)`).run(day, MCP_UPLOAD_BYTES_PER_DAY - 2);
+  const capLink = await uploadLink(build.access_token, { folder: "clips" });
+  const capped = await put(capLink + "?path=capped.txt", enc("more than two bytes"));
+  assert.equal(capped.status, 429);
+  assert.match(((await capped.json()) as any).link, /wasn't used/);
+  main.prepare(`DELETE FROM daily_cap WHERE kind = 'mcp_upload:c1'`).run();
+  const retried = await put(capLink + "?path=capped.txt", enc("more than two bytes"));
+  assert.equal(retried.status, 200);
+  assert.equal((await put(capLink + "?path=capped2.txt", enc("x"))).status, 410);
+
+  // A refused and a good request at once: the good one is saved, the link used once
+  const race = await uploadLink(build.access_token, { folder: "clips" });
+  const [bad, good] = await Promise.all([put(race, enc("no archive")), put(race + "?path=race.txt", enc("R"))]);
+  assert.deepEqual([bad.status, good.status], [400, 200]);
+  assert.equal((await put(race + "?path=race2.txt", enc("R2"))).status, 410);
+  // Two good requests at once: still one
+  const twice = await uploadLink(build.access_token, { folder: "clips" });
+  const tw = await Promise.all([put(twice, tgz(tarEntry("t1.txt", "1"))), put(twice, tgz(tarEntry("t2.txt", "2")))]);
+  assert.deepEqual(tw.map((r) => r.status).sort(), [200, 410]);
+  assert.equal([c1Doc("clips/t1.txt"), c1Doc("clips/t2.txt")].filter(Boolean).length, 1);
+});
+
+await test("uploadLink with path: a URL for one file (curl -T without ?path=), the exact command in the answer", async () => {
+  const r = toolJson(await callTool(build.access_token, "uploadLink", { folder: "apps/site/", path: "media/video.mp4" }));
+  assert.match(r.url, new RegExp(`^${ORIGIN}/mcp/upload/opup_[A-Za-z0-9_-]{43}\\?path=media/video\\.mp4$`));
+  assert.equal(r.command, `curl -sS -T <your file> '${r.url}'`);
+  assert.equal(r.path, "media/video.mp4");
+  const res = await put(r.url, enc("plain text stands in for the video"));
+  assert.equal(res.status, 200, await res.clone().text());
+  assert.equal(c1Doc("apps/site/media/video.mp4").content, "plain text stands in for the video");
+  // A folder link: the tar command, and one with ?path= for a single file
+  const f = toolJson(await callTool(build.access_token, "uploadLink", { folder: "notes" }));
+  assert.equal(f.command, `tar czf - -C <your folder> . | curl -sS -T - '${f.url}'`);
+  assert.match(f.oneFile, new RegExp(`^curl -sS -T <your file> '${f.url.replace(/[.?]/g, "\\$&")}\\?path=<path in the folder`));
+  // replace takes a folder; a path outside the folder is refused
+  const both = await callTool(build.access_token, "uploadLink", { folder: "notes", replace: true, path: "a.md" });
+  assert.equal(both.result.isError, true);
+  assert.match(both.result.content[0].text, /replace takes a whole folder/);
+  const out = await callTool(build.access_token, "uploadLink", { folder: "notes", path: "../a.md" });
+  assert.equal(out.result.isError, true);
+  assert.match(out.result.content[0].text, /\.\./);
+  const desc = ((await (await rpc(build.access_token, { jsonrpc: "2.0", id: 1, method: "tools/list" })).json()) as any).result.tools.find((t: any) => t.name === "uploadLink");
+  assert.match(desc.description, /One file: pass path/);
+  assert.ok(desc.inputSchema.properties.path, "path in the schema");
 });
 
 await test("routing: by size before decoding; tar meta headers count toward the unpacked size", async () => {
@@ -4417,7 +4493,13 @@ await test("MCP apps: initialize offers resources; resources/list and read give 
   const list = (await (await rpc(T, { jsonrpc: "2.0", id: 2, method: "resources/list" })).json()) as any;
   assert.deepEqual(list.result.resources.filter((r: any) => r.uri.startsWith("ui://")).map((r: any) => [r.uri, r.mimeType]).sort(), [[APPROVALS_URI, MCP_APP_MIME], [OVERVIEW_URI, MCP_APP_MIME], [UPLOAD_URI, MCP_APP_MIME]].sort());
   for (const r of list.result.resources.filter((r: any) => r.uri.startsWith("ui://") && r.uri !== UPLOAD_URI)) {
-    assert.deepEqual(r._meta, { ui: { csp: { connectDomains: [], resourceDomains: [] } }, "openai/widgetDomain": ORIGIN }, `${r.uri}: the view settings on the list entry (ChatGPT's domain: the platform host)`);
+    // The approvals view shows a post card's video and images from the platform host
+    const resourceDomains = r.uri === APPROVALS_URI ? [ORIGIN] : [];
+    assert.deepEqual(
+      r._meta,
+      { ui: { csp: { connectDomains: [], resourceDomains } }, "openai/widgetDomain": ORIGIN, "openai/widgetCSP": { connect_domains: [], resource_domains: resourceDomains } },
+      `${r.uri}: the view settings on the list entry (ChatGPT's domain and CSP: the platform host)`
+    );
   }
   assert.deepEqual(((await (await rpc(T, { jsonrpc: "2.0", id: 2, method: "resources/templates/list" })).json()) as any).result, { resourceTemplates: [] });
   for (const uri of [APPROVALS_URI, OVERVIEW_URI, UPLOAD_URI]) {
@@ -5192,9 +5274,13 @@ await test("uploadFiles: listed with its view; the view served with its CSP (con
   const c = read.result.contents[0];
   assert.equal(c.mimeType, MCP_APP_MIME);
   assert.deepEqual(c._meta.ui.csp, { connectDomains: ["https://openpolsia.com"], resourceDomains: [] });
-  // The other views reach nothing
+  assert.deepEqual(c._meta["openai/widgetCSP"], { connect_domains: ["https://openpolsia.com"], resource_domains: [] }, "ChatGPT's form too");
+  // The other views send nothing (the approvals view only shows media from the platform host)
   const other = (await (await rpc(dz.access_token, { jsonrpc: "2.0", id: 4, method: "resources/read", params: { uri: APPROVALS_URI } })).json()) as any;
-  assert.deepEqual(other.result.contents[0]._meta.ui.csp, { connectDomains: [], resourceDomains: [] });
+  assert.deepEqual(other.result.contents[0]._meta.ui.csp, { connectDomains: [], resourceDomains: ["https://openpolsia.com"] });
+  const retired = (await (await rpc(dz.access_token, { jsonrpc: "2.0", id: 4, method: "resources/read", params: { uri: "ui://openpolsia/approvals-7.html" } })).json()) as any;
+  assert.equal(retired.result.contents[0].uri, "ui://openpolsia/approvals-7.html", "the last approvals URI still answers (chats that name it)");
+  assert.deepEqual(retired.result.contents[0]._meta.ui.csp, { connectDomains: [], resourceDomains: ["https://openpolsia.com"] }, "with the new view and its CSP");
   assert.match(c.text, /^<!DOCTYPE html>/);
   assert.match(c.text, /protocolVersion: "2026-01-26"/);
   assert.match(c.text, /#10120f/, "the dark look");
@@ -5514,7 +5600,7 @@ const filesOnDisk = (name: string): string[] =>
 /** Prose and ```text blocks (the routine prompts); code blocks (js, html, sql) left out */
 const prose = (text: string) => text.replace(/```(?!text)[a-z]*\n[\s\S]*?```/g, "");
 /** Words that look like tool names (camelCase) and aren't: tool parameters (library methods after a dot are skipped) */
-const NOT_TOOLS = new Set(["needsReply", "contentType", "fullPage", "printBackground"]);
+const NOT_TOOLS = new Set(["needsReply", "contentType", "fullPage", "printBackground", "weeklyReview"]);
 const modernHeaders = (method: string) => ({ "mcp-protocol-version": "2026-07-28", "mcp-method": method });
 const modernBody = (id: number, method: string, params: Record<string, unknown> = {}) => ({
   jsonrpc: "2.0",
@@ -5759,7 +5845,7 @@ await test("protocol 2026-07-28 (dual-era): server/discover, stateless requests 
   assert.equal(typeof view.body.result.ttlMs, "number");
   assert.equal(view.body.result.cacheScope, "private");
   assert.equal(view.body.result.contents[0].mimeType, MCP_APP_MIME);
-  assert.deepEqual(view.body.result.contents[0]._meta, { ui: { csp: { connectDomains: [], resourceDomains: [] } }, "openai/widgetDomain": ORIGIN });
+  assert.deepEqual(view.body.result.contents[0]._meta, { ui: { csp: { connectDomains: [], resourceDomains: [] } }, "openai/widgetDomain": ORIGIN, "openai/widgetCSP": { connect_domains: [], resource_domains: [] } });
   const tools = await modern(sk.access_token, 4, "tools/list");
   assert.equal(tools.body.result.resultType, "complete");
   assert.equal(tools.body.result.cacheScope, "private");
@@ -6423,6 +6509,47 @@ await test("Firmkit: a live Stripe write (stripeWrite) over firmkit.cc: the conf
     assert.equal(new URLSearchParams(sent.body).get("name"), "OpenPolsia Spring");
     assert.equal(new URLSearchParams(sent.body).get("metadata[apps]"), "acme.openpolsia.app");
   });
+});
+
+// ---------- The weekly review (weekly-review.ts; its own checks: check.mjs weekly-review) ----------
+
+await test("weekly review over MCP: whoami says it isn't set up and offers setup-routines; sendWeeklyUpdate goes to the owner's own address only (a to argument is ignored), is noted, and then whoami says it is set up", async () => {
+  main.prepare(`INSERT INTO "user" (id, name, email, emailVerified, createdAt, updatedAt) VALUES ('u8', 'Eight Person', 'eight@example.com', 1, ?, ?)`).run(now, now);
+  addCompany("w8", "u8", "weekly-co", "Weekly Co", { used: now, created: now });
+  const g = await rawConnect(await sessionCookie("u8"), skillsClient);
+  const s = await initSession(g.access_token);
+  const before = (await sessionTool(g.access_token, s.sid, "whoami")).json.weeklyReview;
+  assert.equal(before.setUp, false);
+  assert.equal(before.lastUpdate, null);
+  assert.match(before.next, /setup-routines/);
+  assert.match(before.next, /sendWeeklyUpdate/);
+  const short = await sessionTool(g.access_token, s.sid, "sendWeeklyUpdate", { text: "hi" });
+  assert.equal(short.isError, true, "too short to be an update");
+  const sent = await sessionTool(g.access_token, s.sid, "sendWeeklyUpdate", { text: "Tried a Reddit post, result 40 visitors.\nYou have 2 things waiting for you.", to: "someone@evil.example" });
+  assert.equal(sent.isError, false, JSON.stringify(sent.json));
+  assert.deepEqual(sent.json, { sent: true, dryRun: true, to: "eight@example.com", subject: "Weekly update: Weekly Co" });
+  const after = (await sessionTool(g.access_token, s.sid, "whoami")).json.weeklyReview;
+  assert.equal(after.setUp, true);
+  assert.equal(after.next, undefined, "nothing to offer");
+  assert.equal(q(`SELECT updates FROM weekly_review WHERE company_id = 'w8'`)[0].updates, 1);
+  const notes = [...companies.w8.sql.exec("SELECT content FROM chat_message ORDER BY created_at")].map((r: any) => r.content);
+  assert.ok(notes.includes("(Note: An outside agent (MCP) emailed you the weekly update (dry run).)"), notes.join(" | "));
+  // The reminders' stop link, through the worker
+  const bad = await call(`${ORIGIN}/weekly-review/stop/u8.nope`);
+  assert.equal(bad.status, 404);
+  assert.match(await bad.text(), /Link not valid/);
+  const good = await call(await stopUrl(SECRET, "u8", BRANDS.openpolsia), { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded", origin: "https://mail.example" }, body: "List-Unsubscribe=One-Click" });
+  assert.equal(good.status, 200, "a mail client's one-click POST from anywhere");
+  assert.equal(q(`SELECT user_id FROM weekly_review_stop WHERE user_id = 'u8'`).length, 1);
+  // A Firmkit company's stop link is on firmkit.cc: the worker answers it there too, in Firmkit's name
+  main.exec(`DELETE FROM weekly_review_stop WHERE user_id = 'u8'`);
+  const fkStop = await stopUrl(SECRET, "u8", BRANDS.firmkit);
+  assert.ok(fkStop.startsWith("https://firmkit.cc/weekly-review/stop/u8."), fkStop);
+  const fk = await call(fkStop);
+  assert.equal(fk.status, 200);
+  assert.match(await fk.text(), /<title>Firmkit<\/title>/);
+  assert.equal(q(`SELECT user_id FROM weekly_review_stop WHERE user_id = 'u8'`).length, 1);
+  assert.equal((await call(fkStop.slice(0, -2) + "xx")).status, 404, "a wrong signature on firmkit.cc");
 });
 
 for (const co of Object.values(companies)) co.cleanup?.();

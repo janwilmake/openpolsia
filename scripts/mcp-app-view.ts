@@ -5,9 +5,13 @@
 // - viewInNode: the view's script in Node with a small DOM (no layout): what
 //   it renders, the errors it throws, each size-changed it sends. Runs
 //   everywhere.
+//   It can click (act) and answer tools/call per tool (tools).
 // - viewInChrome: the view in an iframe of headless Chrome, sized by its
 //   size-changed as a host does (real layout: the heights are real). null
-//   when no Chrome is found (OP_CHROME names one).
+//   when no Chrome is found (OP_CHROME names one). With csp, the view gets
+//   the CSP a host makes from the resource's _meta.ui.csp (its violations
+//   are recorded); media answers the requests for its images and videos
+//   (none leave the machine); screenshot saves a PNG of the view.
 import vm from "node:vm";
 import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -27,6 +31,21 @@ export interface ViewRun {
   sent: any[];
   /** Node: the height of what it shows at the end (the stand-in layout's) */
   finalHeight?: number;
+  /** Its <video> and <img> elements (Chrome: readyState, the video's or image's width, the error code) */
+  media: { tag: string; src: string; readyState?: number; width?: number; error?: number | null }[];
+  /** Chrome with csp: what the CSP blocked ("<directive> <url>") */
+  blocked?: string[];
+  /** Chrome with media: the URLs the view requested */
+  fetched?: string[];
+}
+
+/** viewInNode's act: the view as it is now, and clicks */
+export interface ViewPage {
+  text(): string;
+  buttons(): { label: string; disabled: boolean }[];
+  /** Clicks the (first enabled) button with this label; false: none there */
+  click(label: string): boolean;
+  sent: any[];
 }
 
 const HOST_CONTEXT = { theme: "light", displayMode: "inline", platform: "web", containerDimensions: { maxHeight: 6000 } };
@@ -88,7 +107,11 @@ class FakeNode {
 }
 
 /** Runs a view's script in Node with the host's side played here. */
-export async function viewInNode(html: string, toolResult: unknown, opts: { settleMs?: number } = {}): Promise<ViewRun> {
+export async function viewInNode(
+  html: string,
+  toolResult: unknown,
+  opts: { settleMs?: number; tools?: Record<string, (args: any) => unknown>; act?: (page: ViewPage) => Promise<void> } = {}
+): Promise<ViewRun> {
   const script = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)].map((m) => m[1]).join("\n");
   const ids: Record<string, FakeNode> = {};
   const documentElement = new FakeNode("html");
@@ -108,7 +131,9 @@ export async function viewInNode(html: string, toolResult: unknown, opts: { sett
   function answer(m: any) {
     if (m.method === "ui/initialize") deliver({ jsonrpc: "2.0", id: m.id, result: { protocolVersion: "2026-01-26", hostInfo: { name: "check", version: "1" }, hostCapabilities: {}, hostContext: HOST_CONTEXT } });
     else if (m.method === "ui/notifications/initialized") deliver({ jsonrpc: "2.0", method: "ui/notifications/tool-result", params: toolResult });
-    else if (m.method === "tools/call") deliver({ jsonrpc: "2.0", id: m.id, result: toolResult });
+    else if (m.method === "tools/call" && opts.tools?.[m.params?.name]) {
+      Promise.resolve(opts.tools[m.params.name](m.params.arguments)).then((result) => deliver({ jsonrpc: "2.0", id: m.id, result }));
+    } else if (m.method === "tools/call") deliver({ jsonrpc: "2.0", id: m.id, result: toolResult });
     else if (m.id != null && m.method) deliver({ jsonrpc: "2.0", id: m.id, result: {} });
   }
   const guard =
@@ -168,6 +193,21 @@ export async function viewInNode(html: string, toolResult: unknown, opts: { sett
   try {
     guard(() => vm.runInContext(script, ctx))();
     await new Promise((r) => setTimeout(r, opts.settleMs ?? 50));
+    if (opts.act) {
+      const buttons = () => body.all().filter((n) => n.tagName === "BUTTON");
+      await opts.act({
+        text: () => body.textContent,
+        buttons: () => buttons().map((n) => ({ label: n.textContent, disabled: n.disabled })),
+        click: (label) => {
+          // A disabled button gets no click, as in a browser
+          const b = buttons().find((n) => n.textContent === label && !n.disabled);
+          if (b) (b.listeners.click || []).forEach((fn) => guard(fn)({ target: b }));
+          return !!b;
+        },
+        sent
+      });
+      await new Promise((r) => setTimeout(r, opts.settleMs ?? 50));
+    }
   } finally {
     process.off("unhandledRejection", onRejection);
   }
@@ -178,7 +218,8 @@ export async function viewInNode(html: string, toolResult: unknown, opts: { sett
     errors,
     sizes: sent.filter((m) => m.method === "ui/notifications/size-changed").map((m) => m.params),
     sent,
-    finalHeight: Math.ceil(documentElement.getBoundingClientRect().height)
+    finalHeight: Math.ceil(documentElement.getBoundingClientRect().height),
+    media: nodes.filter((n) => n.tagName === "VIDEO" || n.tagName === "IMG").map((n) => ({ tag: n.tagName.toLowerCase(), src: String((n as any).src || "") }))
   };
 }
 
@@ -199,23 +240,48 @@ function chromePath(): string | null {
 
 /** The view in an iframe (600px wide, 120px tall at first, then as it
  *  says) of a host page in headless Chrome. null: no Chrome here. */
-export async function viewInChrome(html: string, toolResult: unknown, opts: { width?: number } = {}): Promise<ViewRun | null> {
+/** The CSP a host gives a view from its _meta.ui.csp (the MCP Apps spec's
+ *  default policy with the declared origins). */
+export function hostCsp(csp: { resourceDomains?: string[]; connectDomains?: string[] }): string {
+  const r = (csp.resourceDomains || []).join(" ");
+  const c = (csp.connectDomains || []).join(" ");
+  return `default-src 'none'; script-src 'self' 'unsafe-inline' ${r}; style-src 'self' 'unsafe-inline' ${r}; img-src 'self' data: ${r}; font-src 'self' ${r}; media-src 'self' data: ${r}; connect-src 'self' ${c}; frame-src 'none'; object-src 'none'; base-uri 'self'`.replace(/ +/g, " ");
+}
+
+export async function viewInChrome(
+  html: string,
+  toolResult: unknown,
+  opts: {
+    width?: number;
+    theme?: "light" | "dark";
+    csp?: { resourceDomains?: string[]; connectDomains?: string[] };
+    media?: (url: string) => { body: Uint8Array; contentType: string } | null;
+    screenshot?: string;
+  } = {}
+): Promise<ViewRun | null> {
   const chrome = chromePath();
   if (!chrome) return null;
-  // Errors in the view reach the host (a line before the view's own script)
-  const view = html.replace("<head>", '<head><script>window.onerror=function(m){parent.postMessage({__error:String(m)},"*")};window.onunhandledrejection=function(e){parent.postMessage({__error:String(e.reason&&e.reason.stack||e.reason)},"*")};</script>');
+  // Errors in the view and what its CSP blocks reach the host (before the view's own script)
+  const csp = opts.csp ? `<meta http-equiv="Content-Security-Policy" content="${hostCsp(opts.csp)}">` : "";
+  const view = html.replace(
+    "<head>",
+    `<head>${csp}<script>window.onerror=function(m){parent.postMessage({__error:String(m)},"*")};window.onunhandledrejection=function(e){parent.postMessage({__error:String(e.reason&&e.reason.stack||e.reason)},"*")};document.addEventListener("securitypolicyviolation",function(e){parent.postMessage({__csp:e.effectiveDirective+" "+e.blockedURI},"*")});</script>`
+  );
   const host = `<!DOCTYPE html><html><body style="margin:0">
 <iframe id="v" style="width:${opts.width ?? 600}px;height:120px;border:0;display:block"></iframe>
 <pre id="out">{}</pre>
 <script>
 var RESULT = ${JSON.stringify(toolResult).replace(/</g, "\\u003c")};
-var CONTEXT = ${JSON.stringify(HOST_CONTEXT)};
-var f = document.getElementById("v"), sent = [], errors = [];
+var CONTEXT = ${JSON.stringify({ ...HOST_CONTEXT, theme: opts.theme || HOST_CONTEXT.theme })};
+var f = document.getElementById("v"), sent = [], errors = [], blocked = [];
 function out() {
   var d = f.contentDocument, b = d && d.body;
   document.getElementById("out").textContent = JSON.stringify({
-    sent: sent, errors: errors, frameHeight: f.getBoundingClientRect().height,
-    text: b ? b.innerText : "", buttons: b ? [].map.call(b.querySelectorAll("button"), function (x) { return x.textContent; }) : []
+    sent: sent, errors: errors, blocked: blocked, frameHeight: f.getBoundingClientRect().height,
+    text: b ? b.innerText : "", buttons: b ? [].map.call(b.querySelectorAll("button"), function (x) { return x.textContent; }) : [],
+    media: b ? [].map.call(b.querySelectorAll("video, img"), function (x) {
+      return { tag: x.tagName.toLowerCase(), src: x.getAttribute("src") || "", readyState: x.tagName === "VIDEO" ? x.readyState : x.complete ? 4 : 0, width: x.videoWidth || x.naturalWidth || 0, error: x.error ? x.error.code : null };
+    }) : []
   });
 }
 function reply(m) { f.contentWindow.postMessage(m, "*"); }
@@ -223,6 +289,7 @@ window.addEventListener("message", function (e) {
   if (e.source !== f.contentWindow) return;
   var m = e.data;
   if (m && m.__error) { errors.push(m.__error); out(); return; }
+  if (m && m.__csp) { blocked.push(m.__csp); out(); return; }
   sent.push(m);
   if (m.method === "ui/initialize") reply({ jsonrpc: "2.0", id: m.id, result: { protocolVersion: "2026-01-26", hostInfo: { name: "check", version: "1" }, hostCapabilities: {}, hostContext: CONTEXT } });
   else if (m.method === "ui/notifications/initialized") reply({ jsonrpc: "2.0", method: "ui/notifications/tool-result", params: RESULT });
@@ -262,9 +329,30 @@ setInterval(out, 100);
     });
     let id = 0;
     const waiting = new Map<number, (m: any) => void>();
+    const fetched: string[] = [];
     sock.onmessage = (e) => {
       const m = JSON.parse(String(e.data));
       if (m.id && waiting.has(m.id)) waiting.get(m.id)!(m);
+      // The view's requests (only those its CSP lets through get here)
+      else if (m.method === "Fetch.requestPaused") {
+        const { requestId, request } = m.params;
+        const web = /^https?:/.test(request.url);
+        const file = web ? opts.media?.(request.url) : null;
+        if (web) fetched.push(request.url);
+        const headers = (h: Record<string, string>) => Object.entries(h).map(([name, value]) => ({ name, value }));
+        // A video player asks for ranges: answered as the media link does (206)
+        const range = file && /^bytes=(\d+)-(\d*)$/.exec(Object.entries(request.headers || {}).find(([k]) => k.toLowerCase() === "range")?.[1] as string || "");
+        if (file && range) {
+          const size = file.body.byteLength;
+          const start = Number(range[1]);
+          const end = Math.min(size - 1, range[2] ? Number(range[2]) : size - 1);
+          const part = file.body.slice(start, end + 1);
+          const h = headers({ "Content-Type": file.contentType, "Content-Length": String(part.byteLength), "Content-Range": `bytes ${start}-${end}/${size}`, "Accept-Ranges": "bytes" });
+          cdp("Fetch.fulfillRequest", { requestId, responseCode: 206, responseHeaders: h, body: Buffer.from(part).toString("base64") }, m.sessionId).catch(() => {});
+        } else if (file) cdp("Fetch.fulfillRequest", { requestId, responseCode: 200, responseHeaders: headers({ "Content-Type": file.contentType, "Content-Length": String(file.body.byteLength) }), body: Buffer.from(file.body).toString("base64") }, m.sessionId).catch(() => {});
+        else if (web) cdp("Fetch.failRequest", { requestId, errorReason: "BlockedByClient" }, m.sessionId).catch(() => {});
+        else cdp("Fetch.continueRequest", { requestId }, m.sessionId).catch(() => {});
+      }
     };
     const cdp = (method: string, params: object = {}, sessionId?: string) =>
       new Promise<any>((resolve, reject) => {
@@ -272,8 +360,12 @@ setInterval(out, 100);
         waiting.set(n, (m) => (m.error ? reject(new Error(method + ": " + m.error.message)) : resolve(m.result)));
         sock.send(JSON.stringify({ id: n, method, params, ...(sessionId ? { sessionId } : {}) }));
       });
-    const { targetId } = await cdp("Target.createTarget", { url: "file://" + file, newWindow: true, width: 800, height: 2000 });
+    const { targetId } = await cdp("Target.createTarget", { url: "about:blank", newWindow: true, width: 800, height: 2000 });
     const { sessionId } = await cdp("Target.attachToTarget", { targetId, flatten: true });
+    // Nothing leaves the machine: media answered here, other http(s) requests fail
+    if (opts.media) await cdp("Fetch.enable", { patterns: [{ urlPattern: "*" }] }, sessionId);
+    if (opts.screenshot) await cdp("Emulation.setDeviceMetricsOverride", { width: 800, height: 2000, deviceScaleFactor: 2, mobile: false }, sessionId);
+    await cdp("Page.navigate", { url: "file://" + file }, sessionId);
     const read = async () => JSON.parse((await cdp("Runtime.evaluate", { expression: 'document.getElementById("out") ? document.getElementById("out").textContent : "{}"', returnByValue: true }, sessionId)).result.value);
     // Until the view has been quiet for half a second (at most 8 seconds)
     let o: any = {};
@@ -283,15 +375,24 @@ setInterval(out, 100);
       await new Promise((r) => setTimeout(r, 100));
       o = await read();
       const now = JSON.stringify(o.sent || []) + (o.errors || []).length;
-      quiet = now === last && (o.sent || []).length ? quiet + 1 : 0;
+      // With media: until each video shows a frame (or failed)
+      const loading = opts.media && (o.media || []).some((x: any) => x.tag === "video" && x.readyState < 2 && x.error == null);
+      quiet = now === last && (o.sent || []).length && !loading ? quiet + 1 : 0;
       last = now;
+    }
+    if (opts.screenshot) {
+      const shot = await cdp("Page.captureScreenshot", { format: "png", captureBeyondViewport: true, clip: { x: 0, y: 0, width: opts.width ?? 600, height: Math.ceil(o.frameHeight || 120), scale: 1 } }, sessionId);
+      writeFileSync(opts.screenshot, Buffer.from(shot.data, "base64"));
     }
     return {
       text: o.text || "",
       buttons: o.buttons || [],
       errors: o.errors || [],
       sizes: (o.sent || []).filter((x: any) => x && x.method === "ui/notifications/size-changed").map((x: any) => x.params),
-      sent: o.sent || []
+      sent: o.sent || [],
+      media: o.media || [],
+      blocked: o.blocked || [],
+      fetched
     };
   } finally {
     try {

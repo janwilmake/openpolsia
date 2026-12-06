@@ -4,11 +4,10 @@ What waits on whom. Updated by Claude at the end of every work session; last upd
 
 ## Waiting for Jan
 
-- [ ] **Usage wallet** ([#177](https://github.com/janwilmake/openpolsia/pull/177)): review and merge; apply `migrations/0055_wallet.sql` to the remote D1; on the existing Stripe webhook (`/api/webhooks/stripe`) add the events `checkout.session.async_payment_succeeded`, `payment_intent.succeeded`, `payment_intent.payment_failed`, `charge.refunded`, `charge.dispute.created`, `charge.dispute.closed` (`checkout.session.completed` is there already); read the new "Usage credit" paragraph in /terms. Wallet spending only runs with `RECONCILE_OK` "true" (now "false"): until then paid companies stop at the included $50 and the wallet says "paused".
-- [ ] **PDFs and screenshots**: create a Cloudflare API token with "Browser Rendering: Edit" on the account and give it to Claude for `wrangler secret put CF_BROWSER_TOKEN --env prod`. AI in apps is live already; without the token env.BROWSER and `screenshotPage` answer "not available right now".
-- [ ] **Resend webhook**: add `email.sent`, `email.delivered`, `email.bounced`, `email.complained`, `email.suppressed` and `email.failed` to the existing webhook (`https://openpolsia.com/webhooks/resend-inbound`, same signing secret), so email from apps sees bounces and complaints.
+- [ ] **Approvals post card** ([#185](https://github.com/janwilmake/openpolsia/pull/185)): the post card redone (video inline, chips, one Post click with a loading state, Posted with links or Retry). Look it over and merge and deploy; it also changes the signed media link (byte ranges, CORP, images by path).
 - [ ] **Legal templates**: have someone read `skills/launch/legal.md` before wave 1 is announced.
-- [ ] **Weekly review reminders** ([#166](https://github.com/janwilmake/openpolsia/pull/166)): OK the reminder email text (at most 4 per gap, 8 in total, stop link) before it goes live.
+- [ ] **Weekly review reminders** ([#166](https://github.com/janwilmake/openpolsia/pull/166)): texts OK'd; rebased on main and in the company's brand (Firmkit's from "Firmkit <noreply@openpolsia.com>" until firmkit.cloud is verified at Resend). Review and merge; apply `migrations/0052_weekly_review.sql` to the remote D1 before deploying. The first 07:00 UTC run after the deploy sends up to 300 (oldest companies first, mostly "Connect <company> to your AI" to every founder who never connected), then up to 300 a day until that backlog is through.
+- [ ] **SEO basics** ([#187](https://github.com/janwilmake/openpolsia/pull/187)): robots.txt/sitemap.xml for live apps, noindex for previews and inactive companies, canonical Link, IndexNow on promote, `seo` warnings in testApp/promoteApp. Review (it changes how every app is served) and merge; no migration or secret.
 - [ ] **Free plan**: allow a real sign-up form on free, so every new founder's first site has one?
 - [ ] **Social posting apps** (the code is ready and off until the keys are set; Bluesky needs no app):
   - [ ] **X** developer app: OAuth 2.0, confidential client (Web App), scopes `tweet.read tweet.write users.read offline.access`, callback URLs `https://openpolsia.com/connect/x/callback` and `https://firmkit.cc/connect/x/callback`. Then the secrets `X_CLIENT_ID` and `X_CLIENT_SECRET`.
@@ -42,12 +41,12 @@ What waits on whom. Updated by Claude at the end of every work session; last upd
 
 ## In progress (Claude)
 
-- [ ] **src/ in folders** ([#182](https://github.com/janwilmake/openpolsia/pull/182)): `src/` into `platform/`, `mcp/` and `capabilities/<name>/`, move-only, plus a separate commit with the review fixes of #181. Review and merge; then #166 and #144 rebase (their file map is in the PR). Next, its own PR: split `apps.ts`.
+- [ ] **src/ in folders** ([#182](https://github.com/janwilmake/openpolsia/pull/182)): `src/` into `platform/`, `mcp/` and `capabilities/<name>/`, move-only, plus a separate commit with the review fixes of #181. Merged; #166 is rebased on it, #144 still to do. Next, its own PR: split `apps.ts`.
 - [ ] **Wallet**: each paid company includes $50 usage a month (was $20); one wallet per account for the rest, top-ups from $10, optional auto-recharge, a monthly wallet cap per company. Review before merge (money).
 - [ ] **Billing link**: `/billing` on both brands (Stripe portal or subscribe); `createCompany` and the `billing` tool give it.
 - [ ] **Meta social posting** ([#181](https://github.com/janwilmake/openpolsia/pull/181), merged): its review fixes (expired link on the Page pick, revoke while a Page choice is open, media types, one wait limit per carousel, deletion wording) are in #182.
 Top 5, decided 6 Dec:
-- [ ] Weekly routine 100%: the routine mails the founder; nudge emails until it is set up (Jan OKs the email text before it goes out).
+- [ ] Weekly routine 100%: the routine mails the founder; nudge emails until it is set up (texts OK'd; #166 waits for merge and deploy).
 
 - [ ] ChatGPT demo video (5 test cases in ChatGPT), after the reviewer login.
 - [ ] Mail per brand ([#144](https://github.com/janwilmake/openpolsia/pull/144)): retest support@firmkit.cc on 7 Dec (Fastmail blocks the brand-new domain for now), rebase, review, Email Routing on firmkit.cloud, Resend verify for firmkit.cloud, deploy.
@@ -69,4 +68,5 @@ Top 5, decided 6 Dec:
 
 ## Done this week
 
+- 6 Dec: wallet events on the Stripe webhook, mail events on the Resend webhook, the Browser Rendering token (PDFs, screenshots), and `RECONCILE_OK` on (the wallet pays past the included $50).
 - Live: email from apps with attachments (#170), social posting with Bluesky now and LinkedIn/X once keys are set (#172), AI + PDFs/screenshots in apps (#173), booking (#171), downloads + `copyFile` (#169), wave 1 launch kit (#168), onboarding (#165), funnel per store (#161), pages per AI client (#157).

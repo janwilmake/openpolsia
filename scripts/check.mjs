@@ -15,7 +15,7 @@ const TESTS = {
   admin: ["admin-test"],
   analytics: ["analytics-test"],
   "app-crons": ["app-crons-test"],
-  "app-edge": ["app-edge-test"],
+  "app-edge": ["app-edge-test", "app-seo-test"], // app-seo-test: robots.txt, sitemap.xml, noindex, canonical, IndexNow, the page check
   "app-host": ["app-host-test"],
   "app-logs": ["app-logs-test"],
   "app-mail": ["app-mail-test"],
@@ -29,13 +29,15 @@ const TESTS = {
   move: ["move-test"], // the move to Claude: the real worker and CompanyDO, D1 on SQLite
   "plan-wake": ["plan-wake-test"],
   reconcile: ["reconcile-test"],
+  seo: ["app-seo-test"], // also in app-edge
   repos: ["repos-host-test"],
   sites: ["sites-domain-test"], // the real worker with a fake D1
   social: ["social-test", "social-meta-test", "social-mastodon-test"], // LinkedIn (profile and company page), X, Bluesky, TikTok, Threads, Instagram, Facebook and Mastodon mocked (also in mcp)
   stripe: ["stripe-test"],
   trash: ["trash-test"],
   usage: ["usage-test"],
-  wallet: ["wallet-test"] // the usage wallet: holds, the ledger, Stripe's webhook (mocked), the tools and confirm links
+  wallet: ["wallet-test"], // the usage wallet: holds, the ledger, Stripe's webhook (mocked), the tools and confirm links
+  "weekly-review": ["weekly-review-test"] // the weekly review: detection, sendWeeklyUpdate, the reminders, the stop link
 };
 
 const name = process.argv[2];

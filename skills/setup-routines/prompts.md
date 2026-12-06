@@ -28,8 +28,9 @@ You run unattended as a scheduled task for the founder's OpenPolsia company "<co
    a. Growth: the latest week of the document "Growth log" (readFile), as "Tried X, result Y".
    b. Results of the last 7 days against the week before, real numbers only: overview first (each app's visitors this week and the week before, sign-ups, errors, revenue this month, what waits); getAnalytics (range 7d) for sources and pages; new sign-ups and enquiries with queryAppDb; this week's payments with stripeStatus. No traffic: say so in one line.
    c. Up to 3 actions of under 15 minutes for the founder, each as a card with proposeCard (check listCards first: no repeats): a post with the exact text and a ?ref= link, or a decision. With sign-ups but nothing to buy: a concrete pre-order offer as a decision card.
-   d. Email it with sendMail from the company address to the founder's own address, subject "Weekly update: <company name>": growth first, then "You have N things waiting for you" (listCards, and listMail with needsReply) and that they decide the cards by asking Claude for their approvals (pendingApprovals), the results in a few lines, the actions. End with the website's address.
-Never invent or estimate numbers. Send no other email, change no apps, decide no card, make no live Stripe calls in this run.
+   d. Email it to the founder with sendWeeklyUpdate (it goes to the founder's own address only): growth first, then "You have N things waiting for you" (listCards, and listMail with needsReply) and that they decide the cards by asking Claude for their approvals (pendingApprovals), the results in a few lines, the actions. End with the website's address.
+3. Always end with sendWeeklyUpdate, also in a quiet week or when a step failed (then say which): it is how OpenPolsia knows this task runs.
+Never invent or estimate numbers. Send no other email (no sendMail), change no apps, decide no card, make no live Stripe calls in this run.
 ```
 
 ## Answer email

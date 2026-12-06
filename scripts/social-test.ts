@@ -46,6 +46,12 @@
 //   whole authorization. A sign-in that loses the race for a link revokes
 //   its fresh X tokens. Signed out, only a browser opening the page starts
 //   a sign-in (a scanner gets the page).
+// - The TikTok post card in the approvals view: the video by a signed link
+//   (scoped to the company, 15 minutes, on the connection's origin; byte
+//   ranges answered), loaded under the CSP the resource declares (headless
+//   Chrome); one short settings line and TikTok's consent line; one Post
+//   click calls decideCard once, shows "Posting to TikTok…" with the
+//   buttons disabled, then Posted with a link, or the error and Retry.
 // - disconnectSocial revokes at the network; a deleted company's accounts
 //   go; the cron prunes old links and states; the helpers (X's length,
 //   LinkedIn's escaping, Bluesky's byte offsets, TikTok's chunks, an MP4's
@@ -59,7 +65,7 @@ import worker from "../src/worker";
 import { fakeCompany } from "./app-fakes";
 import { mcpContext, mcpRunTool, type McpCaller } from "../src/mcp/mcp-tools";
 import { founderCard, type FounderCardDeps } from "../src/platform/founder-cards";
-import { appDataInDo, runAppTool } from "../src/mcp/mcp-apps";
+import { appDataInDo, readAppResource, runAppTool, APPROVALS_URI } from "../src/mcp/mcp-apps";
 import { decideCard } from "../src/platform/cards";
 import {
   blueskyFacets,
@@ -164,12 +170,13 @@ const FILES = {
     const o = r2Objects.get(key);
     return o ? { key, size: o.bytes.byteLength, uploaded: new Date(), httpMetadata: { contentType: o.contentType } } : null;
   },
-  get: async (key: string, opts?: { range?: { offset?: number; length?: number } }) => {
+  get: async (key: string, opts?: { range?: { offset?: number; length?: number; suffix?: number } }) => {
     const o = r2Objects.get(key);
     if (!o) return null;
     const r = opts?.range;
     if (r) r2Ranges.push(r);
-    const bytes = r ? o.bytes.slice(r.offset || 0, r.length !== undefined ? (r.offset || 0) + r.length : undefined) : o.bytes;
+    const from = r?.suffix !== undefined ? o.bytes.byteLength - r.suffix : r?.offset || 0;
+    const bytes = r ? o.bytes.slice(from, r.length !== undefined ? from + r.length : undefined) : o.bytes;
     return { key, size: o.bytes.byteLength, uploaded: new Date(), httpMetadata: { contentType: o.contentType }, body: new Response(bytes).body!, range: r };
   }
 };
@@ -552,19 +559,26 @@ await test("proposeCard posts nothing and can't fake what was posted; the approv
   assert.equal(v.approve.label, "Post");
   assert.match(v.approve.does, /^Posts it now on X, LinkedIn and Bluesky, from the accounts connected with connectSocial/);
   assert.match(v.approve.does, /Reddit: by the links\.$/);
-  assert.equal(v.confirm, true, "asked once more: it can't be undone");
+  assert.equal(v.confirm, false, "one click: the card shows what goes where, the button says it while it runs");
   assert.deepEqual(v.postsTo, ["x", "linkedin", "bluesky"]);
   assert.deepEqual(v.links.map((l: any) => l.label), ["Reddit"]);
+  assert.deepEqual(
+    v.post.networks.map((n: any) => [n.id, n.label, n.state]),
+    [["x", "X", "posts"], ["linkedin", "LinkedIn", "posts"], ["bluesky", "Bluesky", "posts"], ["reddit", "Reddit", "link"]]
+  );
+  assert.match(v.post.networks[3].url, /^https:\/\/www\.reddit\.com\//, "Reddit: the link that fills it in");
+  assert.deepEqual([v.post.media, v.post.settings, v.post.consent, v.post.hold], [[], null, null, null]);
 });
 
-await test("the approvals view (approvals.html) shows the post card from pendingApprovals' own result: its title, text and Post button, and tells the host its full height", async () => {
+await test("the approvals view (approvals.html) shows the post card from pendingApprovals' own result: its networks, text and Post button (no field table, no explanation), and tells the host its full height", async () => {
   const result: any = await runAppTool({ env, waitUntil: (p) => pending.push(p), userId: "u1", grantId: "g1", origin: ORIGIN, company, stub }, "pendingApprovals", {});
   await Promise.all(pending.splice(0));
   assert.equal(result.structuredContent.cards[0].id, launchId, "the launch post is the card shown");
   const n = await viewInNode(approvalsHTML, result);
   assert.deepEqual(n.errors, [], "no error while rendering");
-  assert.match(n.text, /Launch post/);
+  assert.match(n.text, /X[\s\S]*LinkedIn[\s\S]*Bluesky[\s\S]*Reddit[\s\S]*We launched/, "the networks first");
   assert.match(n.text, /We launched \(beta\)! acme\.openpolsia\.app/);
+  assert.doesNotMatch(n.text, /Launch post|For the launch|Posts it now|connectSocial|channels/, "the post as it will look: no title, note, explanation or fields");
   assert.deepEqual(n.buttons, ["Reddit", "Reject", "Edit", "Post"], "the link for Reddit, then the card's buttons");
   assert.ok(n.sizes.length > 0, "a size-changed after the render");
   assert.equal(n.sizes.at(-1)!.height, n.finalHeight, "the last size sent is the size of what is shown");
@@ -572,10 +586,9 @@ await test("the approvals view (approvals.html) shows the post card from pending
   const c = await viewInChrome(approvalsHTML, result);
   if (!c) return console.log("     (no Chrome here: the view's real height is not checked)");
   assert.deepEqual(c.errors, [], "no error in Chrome");
-  assert.match(c.text, /Launch post/);
   assert.match(c.text, /We launched \(beta\)! acme\.openpolsia\.app/);
   assert.deepEqual(c.buttons, ["Reddit", "Reject", "Edit", "Post"]);
-  assert.ok(c.sizes.length && c.sizes.at(-1)!.height > 300, `the host is told the card's height: ${JSON.stringify(c.sizes)}`);
+  assert.ok(c.sizes.length && c.sizes.at(-1)!.height > 150, `the host is told the card's height: ${JSON.stringify(c.sizes)}`);
 });
 
 await test("the founder approves: posted on each connected network with ?ref=<network>; LinkedIn escaped with its version; Bluesky's link facet; the URLs on the card", async () => {
@@ -1237,24 +1250,131 @@ await test("the approvals view shows TikTok's settings and its consent line (Bra
   assert.match(v.approve.does, /By posting, you agree to TikTok's Branded Content Policy and Music Usage Confirmation\. It may take a few minutes to show on the profile\.$/);
   const plain = (await app("pendingApprovals")).text;
   assert.match(plain, /video: videos\/small\.mov/);
+  // The view's short form: one settings line, the consent line, the video by a signed link
+  assert.equal(v.post.settings, "Friends · comments off · duets off · stitches on · paid partnership");
+  assert.equal(v.post.consent, "By posting, you agree to TikTok's Branded Content Policy and Music Usage Confirmation.");
+  assert.equal(v.post.hold, null);
+  assert.equal(v.post.media.length, 1);
+  const media = v.post.media[0];
+  assert.equal(media.type, "video");
+  assert.equal(media.name, "small.mov");
+  assert.match(media.url, /^https:\/\/openpolsia\.com\/connect\/meta\/media\/[A-Za-z0-9_-]+\.[A-Za-z0-9_-]{43}$/, "on the connection's own origin, signed");
+  const payload = JSON.parse(Buffer.from(media.url.split("/").pop()!.split(".")[0], "base64url").toString());
+  assert.equal(payload.c, "c1", "this company's file");
+  assert.equal(payload.p, "videos/small.mov");
+  assert.ok(payload.e > Date.now() + 14 * 60_000 && payload.e <= Date.now() + 15 * 60_000, "valid 15 minutes");
+  // The link gives the video, in parts for a player (Safari asks for ranges), to any origin's <video>
+  const size = r2Objects.get("c1/files/videos/small.mov")!.bytes.byteLength;
+  const whole = await call(media.url);
+  assert.equal(whole.status, 200);
+  assert.equal(whole.headers.get("content-type"), "video/quicktime");
+  assert.equal(whole.headers.get("cross-origin-resource-policy"), "cross-origin");
+  assert.equal(whole.headers.get("accept-ranges"), "bytes");
+  assert.equal((await whole.arrayBuffer()).byteLength, size);
+  const part = await call(media.url, { headers: { range: "bytes=0-99" } });
+  assert.equal(part.status, 206);
+  assert.equal(part.headers.get("content-range"), `bytes 0-99/${size}`);
+  assert.equal((await part.arrayBuffer()).byteLength, 100);
+  const tail = await call(media.url, { headers: { range: "bytes=-10" } });
+  assert.equal(tail.headers.get("content-range"), `bytes ${size - 10}-${size - 1}/${size}`);
+  assert.equal((await tail.arrayBuffer()).byteLength, 10);
+  const sig = media.url.slice(-43);
+  assert.equal((await call(media.url.slice(0, -43) + (sig[0] === "A" ? "B" : "A") + sig.slice(1))).status, 404, "a changed link is nothing");
   // The view itself (approvals.html), given this card as pendingApprovals' result
   const result: any = await runAppTool({ env, waitUntil: (p) => pending.push(p), userId: "u1", grantId: "g1", origin: ORIGIN, company, stub }, "pendingApprovals", {});
   await Promise.all(pending.splice(0));
   const only = { ...result, structuredContent: { ...result.structuredContent, cards: result.structuredContent.cards.filter((c: any) => c.id === id) } };
+  const shown = only.structuredContent.cards[0].post.media[0].url;
   const n = await viewInNode(approvalsHTML, only);
   assert.deepEqual(n.errors, [], "no error while rendering");
-  assert.match(n.text, /Partner video/);
+  assert.match(n.text, /TikTok/);
   assert.match(n.text, /With our partner/);
-  assert.match(n.text, /who can see it: friends \(mutual followers\); comments off, duets off, stitches on; paid partnership/, "the TikTok settings line");
-  assert.match(n.text, /By posting, you agree to TikTok's Branded Content Policy and Music Usage Confirmation\./, "the consent line, before the Post button");
-  assert.ok(n.buttons.includes("Post"), JSON.stringify(n.buttons));
+  assert.match(n.text, /Friends · comments off · duets off · stitches on · paid partnership/, "the TikTok settings line");
+  assert.match(n.text, /PostBy posting, you agree to TikTok's Branded Content Policy and Music Usage Confirmation\./, "the consent line, right after the Post button");
+  assert.doesNotMatch(n.text, /Partner video|who can see it|Posts it now|video: /, "no title, explanation or field table");
+  assert.deepEqual(n.buttons, ["Reject", "Edit", "Post"]);
+  assert.deepEqual(n.media, [{ tag: "video", src: shown + "#t=0.1" }], "the video, its first frame shown");
   assert.equal(n.sizes.at(-1)!.height, n.finalHeight, "the host is told its full height");
-  const c = await viewInChrome(approvalsHTML, only);
+  // In Chrome under the CSP the resource declares (as a host makes it): the
+  // video loads from the connection's origin; without the origin declared it is blocked
+  const meta = readAppResource(APPROVALS_URI, ORIGIN)!.contents[0]._meta as any;
+  assert.deepEqual(meta.ui.csp, { connectDomains: [], resourceDomains: [ORIGIN] });
+  assert.deepEqual(meta["openai/widgetCSP"], { connect_domains: [], resource_domains: [ORIGIN] });
+  const video = (url: string) => (url.startsWith(ORIGIN + "/connect/meta/media/") ? { body: r2Objects.get("c1/files/videos/small.mov")!.bytes, contentType: "video/quicktime" } : null);
+  const c = await viewInChrome(approvalsHTML, only, { csp: meta.ui.csp, media: video });
   if (c) {
     assert.deepEqual(c.errors, [], "no error in Chrome");
     assert.match(c.text, /By posting, you agree to TikTok's Branded Content Policy and Music Usage Confirmation\./);
+    assert.equal(c.media.length, 1);
+    assert.equal(c.media[0].tag, "video");
+    assert.equal(c.media[0].src, shown + "#t=0.1");
+    assert.deepEqual(c.blocked, [], "the CSP lets it through");
+    assert.ok(c.fetched!.includes(shown), `the video was requested: ${JSON.stringify(c.fetched)}`);
+    const shut = await viewInChrome(approvalsHTML, only, { csp: { connectDomains: [], resourceDomains: [] }, media: video });
+    assert.ok(shut!.blocked!.some((b) => b.startsWith("media-src " + ORIGIN + "/connect/meta/media/")), `without the origin declared: blocked (${JSON.stringify(shut!.blocked)})`);
+    assert.ok(!shut!.fetched!.includes(shown));
   }
   co.sql.exec("UPDATE card SET status = 'rejected' WHERE id = ?", id);
+});
+
+await test("the approvals view: one Post click posts a TikTok card once (Posting to TikTok…, every button disabled), then Posted with a link to it; a failure shows why and Retry", async () => {
+  ttCount();
+  routes[`${TT}/post/publish/creator_info/query/`] = () => ttOk(creator);
+  routes[`${TT}/post/publish/video/init/`] = () => ttOk({ publish_id: "v_pub_file~view", upload_url: UPLOAD });
+  routes[UPLOAD.split("?")[0]] = () => new Response(null, { status: 201 });
+  routes[`${TT}/post/publish/status/fetch/`] = () => ttOk({ status: "FAILED", fail_reason: "frame_rate_check_failed" });
+  const id = (await tool("proposeCard", { kind: "post", title: "Launch video", payload: { text: "Our launch", channels: ["tiktok"], video: "videos/small.mov", tiktok: { privacy_level: "SELF_ONLY" } } })).json.card.id;
+  const x = { env, waitUntil: (p: Promise<unknown>) => pending.push(p), userId: "u1", grantId: "g1", origin: ORIGIN, company, stub };
+  const result: any = await runAppTool(x, "pendingApprovals", {});
+  const only = { ...result, structuredContent: { ...result.structuredContent, cards: result.structuredContent.cards.filter((c: any) => c.id === id) } };
+  assert.equal(only.structuredContent.cards[0].post.settings, "Only me · comments off · duets off · stitches off");
+  // decideCard as the view calls it, held until released (the loading state)
+  const calls: any[] = [];
+  let release = () => {};
+  const decideCardTool = async (args: any) => {
+    calls.push(JSON.parse(JSON.stringify(args)));
+    await new Promise<void>((r) => (release = r));
+    const r = await runAppTool(x, "decideCard", args);
+    await Promise.all(pending.splice(0));
+    return r;
+  };
+  const until = async (what: string, ok: () => boolean) => {
+    for (let t = 0; t < 200 && !ok(); t++) await new Promise((r) => setTimeout(r, 10));
+    assert.ok(ok(), what);
+  };
+  const run = await viewInNode(approvalsHTML, only, {
+    tools: { decideCard: decideCardTool, pendingApprovals: () => only },
+    act: async (page) => {
+      assert.ok(page.click("Post"), JSON.stringify(page.buttons()));
+      assert.equal(page.click("Post"), false, "no second Post while it runs");
+      assert.equal(page.click("Reject"), false);
+      await until("decideCard called", () => calls.length === 1);
+      assert.deepEqual(calls, [{ id, decision: "approve" }], "approve, once, at the first click");
+      assert.match(page.text(), /Posting to TikTok…/, "the loading state at once");
+      assert.ok(page.buttons().every((b) => b.disabled), JSON.stringify(page.buttons()));
+      release();
+      await until("the failure shown", () => /Retry/.test(JSON.stringify(page.buttons())));
+      assert.match(page.text(), /TikTok didn't publish the video: TikTok takes 23 to 60 frames a second\./);
+      assert.doesNotMatch(page.text(), /Posting to TikTok…/);
+      assert.ok(page.buttons().some((b) => b.label === "Retry" && !b.disabled));
+      // Retry: posted this time
+      routes[`${TT}/post/publish/status/fetch/`] = () => ttOk({ status: "PUBLISH_COMPLETE" });
+      assert.ok(page.click("Retry"));
+      await until("decideCard called again", () => calls.length === 2);
+      assert.match(page.text(), /Posting to TikTok…/);
+      release();
+      await until("posted", () => /✓ Posted/.test(page.text()));
+      assert.doesNotMatch(page.text(), /didn't publish/);
+      assert.ok(page.click("View on TikTok"));
+    }
+  });
+  assert.deepEqual(run.errors, [], "no error in the view");
+  assert.equal(calls.length, 2, "one decideCard per click");
+  assert.equal(card(id).status, "done");
+  const opened = run.sent.filter((m) => m.method === "ui/open-link").map((m) => m.params.url);
+  assert.deepEqual(opened, ["https://www.tiktok.com/@acme.co"], "the post's link (a private post: the profile)");
+  const told = run.sent.filter((m) => m.method === "ui/update-model-context").map((m) => m.params.content[0].text);
+  assert.deepEqual(told, [`In the approvals app the founder decided: card ${id} (post) posted.`]);
 });
 
 await test("TikTok's processing: FAILED says why in our words (the card waits); still processing after the polls is posted with the publish id and a note; a private post links the profile", async () => {

@@ -5,12 +5,19 @@
 //   tar czf - -C ./dist . | curl -sS -T - '<url>'           a folder
 //   curl -sS -T hero.jpg '<url>?path=images/hero.jpg'        one file
 //
+// uploadLink {folder, path} gives a URL with ?path= in it already, for one
+// file: curl -sS -T hero.jpg '<url>'.
 // The link: valid 15 minutes, for one upload, for its grant, company and
 // folder; only a hash of its token is stored (mcp_upload, migration 0039).
 // The upload (PUT, or POST) is checked in the worker (handleMcpUpload: the
-// link, used at once; the grant still live, its user still the owner),
-// then unpacked in the company DO
-// (receiveUpload) with the document rules (doc-store.ts): text
+// link not used or expired, the grant still live, its user still the
+// owner, the size), then read in the company DO (receiveUpload). The link
+// is taken there (takeLink, atomic: a second request is refused, also while
+// the first runs) only once what was sent is known to be an upload it can
+// save: a request refused before (one file without ?path=, a broken
+// archive, a bad path) leaves the link as it was, and one refused after
+// (a daily cap) or that saves nothing gives it back. It is unpacked
+// with the document rules (doc-store.ts): text
 // and .png/.jpg/.jpeg/.webp files become documents (up to
 // MAX_SAVED_DOC_BYTES each, decided by size before anything is decoded; an
 // app folder's limits apply); other binary or larger files become company
@@ -86,34 +93,60 @@ export function uploadLinkTool(ctx: ToolContext) {
   return tool({
     description:
       "Get a one-time URL to upload files into a folder of the company's documents (apps/<app>/ for an app, or research/, brand/, the top). " +
-      "Your shell sends the bytes, never the tool call: a folder as a .tar.gz with `tar czf - -C ./dist . | curl -sS -T - '<url>'`, or one file with `curl -sS -T hero.jpg '<url>?path=images/hero.jpg'`. " +
-      `The URL works once, for ${UPLOAD_TTL_MS / 60_000} minutes, up to ${MAX_UPLOAD_BYTES / MB} MB (also ${MCP_UPLOAD_BYTES_PER_DAY / MB} MB a day per company) and ${MAX_UPLOAD_ENTRIES} files. ` +
+      "Your shell sends the bytes, never the tool call. One file: pass path (where it goes in the folder, e.g. \"video.mp4\"); the answer's command sends it (`curl -sS -T video.mp4 '<url>'`, the URL has ?path= in it). " +
+      "A folder: no path; send it as a .tar.gz with `tar czf - -C ./dist . | curl -sS -T - '<url>'`. A file sent without ?path= that isn't a .tar.gz is refused. " +
+      `The URL works for one upload, for ${UPLOAD_TTL_MS / 60_000} minutes, up to ${MAX_UPLOAD_BYTES / MB} MB (also ${MCP_UPLOAD_BYTES_PER_DAY / MB} MB a day per company) and ${MAX_UPLOAD_ENTRIES} files; a refused upload doesn't use it (fix it and send again). ` +
       `Text and .png/.jpg/.jpeg/.webp files become documents (up to ${Math.round(MAX_SAVED_DOC_BYTES / 1024)} KB each; an app folder's file and size limits apply); other binary or larger files become company files at the same path, or under apps/<app>/ that app's preview files (env.FILES in the preview only; not copied to the live app: copyFile puts one there). ` +
       "Documents the upload changes keep their earlier version in the trash, and replace: true also moves the folder's documents that aren't in the upload there: one entry, restoreFromTrash undoes the upload. A file already at a path goes to the trash before it is replaced. The answer of curl lists saved and notSaved (with the reason). Documents in an app folder are online after the next deployApp.",
     inputSchema: z.object({
       folder: z.string().describe('Folder of documents, e.g. "apps/blog/" ("" for the top)'),
-      replace: z.boolean().optional().describe("Move the folder's documents that aren't in the upload to the trash (default false)")
+      replace: z.boolean().optional().describe("Move the folder's documents that aren't in the upload to the trash (default false; a folder only, not with path)"),
+      path: z.string().optional().describe('For one file: its path in the folder, e.g. "video.mp4" or "images/hero.jpg". Leave out for a folder (.tar.gz)')
     }),
-    execute: async ({ folder: raw, replace }) => {
+    execute: async ({ folder: raw, replace, path: rawPath }) => {
       if (!ctx.mcp) return { error: "Uploads are for connected agents (MCP) only." };
       const folder = cleanFolder(raw);
       const bad = uploadFolderError(folder, !!replace);
       if (bad) return { error: bad };
+      let path: string | null = null;
+      if (rawPath !== undefined && rawPath.trim() !== "") {
+        if (replace) return { error: "replace takes a whole folder (.tar.gz): leave out path, or replace." };
+        const rel = relPath(rawPath.trim());
+        if (rel === null) return { error: 'path is the file\'s path in the folder, e.g. "video.mp4".' };
+        if (typeof rel !== "string") return { error: `path: ${rel.reason}.` };
+        const titleBad = newTitleError(folder ? `${folder}/${rel}` : rel);
+        if (titleBad) return { error: `path: ${titleBad}.` };
+        path = rel;
+      }
       const token = "opup_" + b64url(crypto.getRandomValues(new Uint8Array(32)));
       const expires = Date.now() + UPLOAD_TTL_MS;
       await ctx.db
         .prepare(`INSERT INTO mcp_upload (token_hash, grant_id, company_id, folder, replace, created_at, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?)`)
         .bind(await hashOf(token), ctx.mcp.grantId, ctx.companyId, folder, replace ? 1 : 0, new Date().toISOString(), expires)
         .run();
-      const url = `${ctx.mcp.origin}${UPLOAD_PATH}${token}`;
+      const link = `${ctx.mcp.origin}${UPLOAD_PATH}${token}`;
+      const shown = folder ? folder + "/" : "(the top)";
+      const expiresAt = new Date(expires).toISOString();
+      const once = `One upload, within ${UPLOAD_TTL_MS / 60_000} minutes; a refused upload doesn't use the link.`;
+      if (path) {
+        const url = `${link}?path=${encodeURIComponent(path).replace(/%2F/g, "/")}`;
+        return {
+          url,
+          folder: shown,
+          path,
+          expiresAt,
+          command: `curl -sS -T <your file> '${url}'`,
+          note: `${once} The URL takes one file, saved as ${folder ? folder + "/" : ""}${path}; for a folder, get a link without path.`
+        };
+      }
       return {
-        url,
-        folder: folder ? folder + "/" : "(the top)",
+        url: link,
+        folder: shown,
         replace: !!replace,
-        expiresAt: new Date(expires).toISOString(),
-        folderUpload: `tar czf - -C <your folder> . | curl -sS -T - '${url}'`,
-        fileUpload: `curl -sS -T <file> '${url}?path=<path in the folder>'`,
-        note: `One upload, within ${UPLOAD_TTL_MS / 60_000} minutes. On macOS, COPYFILE_DISABLE=1 before tar leaves out the ._ files.`
+        expiresAt,
+        command: `tar czf - -C <your folder> . | curl -sS -T - '${link}'`,
+        ...(replace ? {} : { oneFile: `curl -sS -T <your file> '${link}?path=<path in the folder, e.g. video.mp4>'` }),
+        note: `${once} On macOS, COPYFILE_DISABLE=1 before tar leaves out the ._ files.${replace ? "" : " A file sent without ?path= must be a .tar.gz."}`
       };
     }
   });
@@ -166,10 +199,16 @@ export interface UploadRequest {
    *  the hour keep the first) and the company log gets one running note per drop
    *  zone (chat_message id noteId) instead of one per file */
   dropZone?: { noteId: string };
+  /** uploadLink's link (the hash of its token): taken (takeLink) once what
+   *  was sent is known to be an upload that can be saved */
+  linkHash?: string;
 }
 export interface UploadAnswer {
   status: number;
   body: Record<string, unknown>;
+  /** When this upload took uploadLink's link (used_at): the worker gives it
+   *  back if the upload is refused after or saves nothing */
+  takenAt?: number;
 }
 /** The company DO's upload method (company-do.ts). */
 export interface UploadStub {
@@ -179,12 +218,29 @@ export interface UploadStub {
 const answer = (body: Record<string, unknown>, status = 200, extra: Record<string, string> = {}) =>
   Response.json(body, { status, headers: { "Cache-Control": "no-store", "Referrer-Policy": "no-referrer", ...extra } });
 
+const HOW = "One file: curl -sS -T <file> '<this url>?path=<path in the folder>'. A folder: tar czf - -C <folder> . | curl -sS -T - '<this url>'.";
+const USED = "This upload link was used already: each works once. Get a new one with uploadLink.";
+const EXPIRED = `This upload link expired (they work ${UPLOAD_TTL_MS / 60_000} minutes). Get a new one with uploadLink.`;
+/** Added to an answer that left the link as it was */
+const NOT_USED = "The link wasn't used: fix the upload and send it again to the same URL.";
+
+/** Take uploadLink's link (in the company DO, once what was sent is
+ *  known to be an upload it can save): atomic, so of two requests with one
+ *  link only one gets past here. The time taken, or the refusal. */
+async function takeLink(db: D1Database, hash: string): Promise<{ at: number } | UploadAnswer> {
+  const at = Date.now();
+  const taken = await db.prepare(`UPDATE mcp_upload SET used_at = ?1 WHERE token_hash = ?2 AND used_at IS NULL AND expires_at > ?1 RETURNING token_hash`).bind(at, hash).first();
+  if (taken) return { at };
+  const row = await db.prepare(`SELECT used_at FROM mcp_upload WHERE token_hash = ?`).bind(hash).first<{ used_at: number | null }>();
+  return { status: 410, body: { error: row?.used_at ? USED : EXPIRED } };
+}
+
 /** PUT (or POST) /mcp/upload/<token> on the platform host. */
 export async function handleMcpUpload(request: Request, env: Env, ctx: Pick<ExecutionContext, "waitUntil">, url: URL): Promise<Response> {
   const drop = () => request.body?.cancel().catch(() => {});
   if (request.method !== "PUT" && request.method !== "POST") {
     drop();
-    return answer({ error: "Upload with PUT: curl -sS -T <file> '<this url>'" }, 405, { Allow: "PUT, POST" });
+    return answer({ error: `Upload with PUT. ${HOW}` }, 405, { Allow: "PUT, POST" });
   }
   const token = url.pathname.slice(UPLOAD_PATH.length);
   if (!TOKEN.test(token)) {
@@ -192,21 +248,18 @@ export async function handleMcpUpload(request: Request, env: Env, ctx: Pick<Exec
     return answer({ error: "Unknown upload link." }, 404);
   }
   const hash = await hashOf(token);
-  const now = Date.now();
-  // Used at once: a second request with the same link is refused, also while the first runs
-  const link = await env.DB.prepare(
-    `UPDATE mcp_upload SET used_at = ?1 WHERE token_hash = ?2 AND used_at IS NULL AND expires_at > ?1 RETURNING grant_id, company_id, folder, replace`
-  )
-    .bind(now, hash)
-    .first<{ grant_id: string; company_id: string; folder: string; replace: number }>();
+  // Checked here, taken in the DO once the upload is known to be good
+  // (takeLink): a refused request doesn't use the link
+  const link = await env.DB.prepare(`SELECT grant_id, company_id, folder, replace, expires_at, used_at FROM mcp_upload WHERE token_hash = ?`)
+    .bind(hash)
+    .first<{ grant_id: string; company_id: string; folder: string; replace: number; expires_at: number; used_at: number | null }>();
   if (!link) {
     drop();
-    const row = await env.DB.prepare(`SELECT used_at FROM mcp_upload WHERE token_hash = ?`).bind(hash).first<{ used_at: number | null }>();
-    if (!row) return answer({ error: "Unknown upload link." }, 404);
-    return answer(
-      { error: row.used_at ? "This upload link was used already: each works once. Get a new one with uploadLink." : `This upload link expired (they work ${UPLOAD_TTL_MS / 60_000} minutes). Get a new one with uploadLink.` },
-      410
-    );
+    return answer({ error: "Unknown upload link." }, 404);
+  }
+  if (link.used_at || Number(link.expires_at) <= Date.now()) {
+    drop();
+    return answer({ error: link.used_at ? USED : EXPIRED }, 410);
   }
   // The grant as on every MCP request: live, its user still the owner of
   // the link's company
@@ -219,23 +272,39 @@ export async function handleMcpUpload(request: Request, env: Env, ctx: Pick<Exec
   const length = request.headers.get("content-length");
   if (length !== null && Number(length) > MAX_UPLOAD_BYTES) {
     drop();
-    return answer({ error: `An upload can be at most ${MAX_UPLOAD_BYTES / MB} MB.` }, 413);
+    return answer({ error: `An upload can be at most ${MAX_UPLOAD_BYTES / MB} MB.`, link: NOT_USED }, 413);
   }
-  if (!request.body || length === "0") return answer({ error: "Nothing was sent: curl -sS -T <file> '<url>'." }, 400);
+  if (!request.body || length === "0") return answer({ error: `Nothing was sent. ${HOW}`, link: NOT_USED }, 400);
 
-  const u: UploadRequest = { folder: link.folder, replace: link.replace === 1, path: url.searchParams.get("path") };
+  const u: UploadRequest = { folder: link.folder, replace: link.replace === 1, path: url.searchParams.get("path"), linkHash: hash };
   const caller: McpCaller = { userId: grant.user_id, grantId: grant.id, client: grant.client_name, origin: issuerOf(env, url) };
   const stub = env.COMPANY_DO.get(env.COMPANY_DO.idFromName(owned.id)) as unknown as UploadStub;
   const started = Date.now();
   let out: UploadAnswer;
+  let threw = false;
   try {
     out = await stub.mcpUpload(caller, u, request.body);
   } catch (e) {
+    // It may have been saved in part: a link taken stays used
+    threw = true;
     console.error("mcp upload failed", String((e as Error)?.message || e).slice(0, 200));
     out = { status: 500, body: { error: "Something went wrong on our side. Get a new link and try again in a minute." } };
   }
   const saved = Array.isArray(out.body.saved) ? out.body.saved.length : 0;
   const notSaved = Array.isArray(out.body.notSaved) ? out.body.notSaved.length : 0;
+  // Refused, or nothing done (no file saved, none the same, nothing moved
+  // to the trash): the link goes back if this request took it (else it was
+  // never taken). A 410 is the link's own answer (used, or expired).
+  const trashed = Array.isArray(out.body.trashed) && out.body.trashed.length > 0;
+  if (!threw && out.status !== 410 && (out.status >= 400 || (!saved && !out.body.unchanged && !trashed))) {
+    if (out.takenAt) {
+      await env.DB.prepare(`UPDATE mcp_upload SET used_at = NULL WHERE token_hash = ? AND used_at = ?`)
+        .bind(hash, out.takenAt)
+        .run()
+        .catch((e) => console.error("mcp upload link not given back", String(e).slice(0, 200)));
+    }
+    out.body.link = NOT_USED;
+  }
   // In the call log like a tool call ("upload")
   ctx.waitUntil(
     env.DB.prepare(`INSERT INTO mcp_call (at, company_id, grant_id, client_name, tool, args, ok, ms) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`)
@@ -314,7 +383,7 @@ export async function receiveUpload(d: McpDeps, caller: McpCaller, u: UploadRequ
   };
   const bad = uploadFolderError(folder, u.replace);
   if (bad) return fail(400, bad);
-  if (u.path != null && u.replace) return fail(400, "replace takes the whole folder as a .tar.gz, not one file with ?path=. Get a link without replace for one file.");
+  if (u.path != null && u.replace) return fail(400, "replace takes the whole folder as a .tar.gz, not one file with ?path=. Send the folder: tar czf - -C <folder> . | curl -sS -T - '<this url>' (without ?path=), or get a link without replace for one file.");
 
   // 1. What was sent: one file, or a tar (gzipped or not)
   const notSaved: NotSaved[] = [];
@@ -353,7 +422,11 @@ export async function receiveUpload(d: McpDeps, caller: McpCaller, u: UploadRequ
         r.cancel();
         return {
           status: 400,
-          body: { error: "Send a .tar.gz of the folder (tar czf - -C <folder> . | curl -sS -T - '<url>'), or one file with ?path=<path in the folder>." }
+          body: {
+            error: u.replace
+              ? "This link replaces the folder: send it as a .tar.gz: tar czf - -C <folder> . | curl -sS -T - '<this url>'."
+              : "This isn't a .tar.gz: for one file, say where it goes in the folder with ?path=: curl -sS -T <file> '<this url>?path=<path in the folder, e.g. video.mp4>'. For a folder: tar czf - -C <folder> . | curl -sS -T - '<this url>'."
+          }
         };
       }
       for (const e of await readTar(tarStream, { maxEntries: MAX_UPLOAD_ENTRIES, maxBytes: MAX_UPLOAD_BYTES })) {
@@ -404,6 +477,16 @@ export async function receiveUpload(d: McpDeps, caller: McpCaller, u: UploadRequ
   if (gitSkipped) notSaved.push({ path: ".git/", reason: "Git metadata isn't uploaded" });
   const plan = [...planned.values()].sort((a, b) => (a.title < b.title ? -1 : 1));
   if (!plan.length) return { status: 400, body: { error: "No file in the upload could be saved.", saved: [], notSaved } };
+
+  // uploadLink's link: taken now that the upload is known to be good (a
+  // second request with it is refused from here, also while this one runs);
+  // the worker gives it back if what follows refuses or saves nothing
+  let takenAt: number | undefined;
+  if (u.linkHash) {
+    const took = await takeLink(d.db, u.linkHash);
+    if ("status" in took) return took;
+    takenAt = took.at;
+  }
 
   // 3. The documents: which are new, changed or the same; replace: the
   // folder's documents that aren't in the upload go. The app folder's
@@ -467,6 +550,7 @@ export async function receiveUpload(d: McpDeps, caller: McpCaller, u: UploadRequ
     if (toTrash.length > max || !budget.take("documents", toTrash.length)) {
       return {
         status: 400,
+        takenAt,
         body: {
           error: `replace would move ${plural(toTrash.length, "document")} of ${folder}/ to the trash; this connection may delete ${Math.min(max, budget.left("documents"))} more today (at most ${DELETE_LIMITS.documents} a day). Nothing was saved. Upload without replace, or delete with deleteDocuments in steps.`,
           notSaved
@@ -479,7 +563,7 @@ export async function receiveUpload(d: McpDeps, caller: McpCaller, u: UploadRequ
   };
   if (toTrashCount > MAX_TRASH_DOCUMENTS) {
     giveBack();
-    return { status: 400, body: { error: `This upload would put ${toTrashCount} documents in the trash at once; at most ${MAX_TRASH_DOCUMENTS}. Nothing was saved. Upload in parts.`, notSaved } };
+    return { status: 400, takenAt, body: { error: `This upload would put ${toTrashCount} documents in the trash at once; at most ${MAX_TRASH_DOCUMENTS}. Nothing was saved. Upload in parts.`, notSaved } };
   }
 
   // 5. Today's bytes for the company (unpacked), and the earlier versions
@@ -488,6 +572,7 @@ export async function receiveUpload(d: McpDeps, caller: McpCaller, u: UploadRequ
     giveBack();
     return {
       status: 429,
+      takenAt,
       body: { error: `This company's uploads would pass ${MCP_UPLOAD_BYTES_PER_DAY / MB} MB today (UTC). Nothing was saved. Try again tomorrow, or upload less.` }
     };
   }
@@ -495,6 +580,7 @@ export async function receiveUpload(d: McpDeps, caller: McpCaller, u: UploadRequ
     giveBack();
     return {
       status: 429,
+      takenAt,
       body: { error: `This upload changes ${plural(versions.length, "document")}, whose earlier versions go to the trash; this connection may keep ${MCP_VERSIONS_PER_DAY} a day (UTC). Nothing was saved. Try again tomorrow.`, notSaved }
     };
   }
@@ -537,7 +623,7 @@ export async function receiveUpload(d: McpDeps, caller: McpCaller, u: UploadRequ
     );
     if ("error" in out) {
       giveBack();
-      return { status: 400, body: { error: `Nothing was saved: ${out.error}`, notSaved } };
+      return { status: 400, takenAt, body: { error: `Nothing was saved: ${out.error}`, notSaved } };
     }
     trashed = out.trashed;
   }
@@ -627,6 +713,7 @@ export async function receiveUpload(d: McpDeps, caller: McpCaller, u: UploadRequ
   if (trashed.length) d.onDataChange?.("trash");
   return {
     status: 200,
+    takenAt,
     body: {
       saved,
       notSaved,

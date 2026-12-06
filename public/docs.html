@@ -169,7 +169,7 @@
     <table>
       <tr><th>Companies</th><td>Create, list and switch companies; rename; billing links; connected apps; delete a company (by your own click). <code>whoami</code> <code>listCompanies</code> <code>switchCompany</code> <code>createCompany</code> <code>activateCompany</code> <code>updateCompany</code> <code>billing</code> <code>listConnections</code> <code>revokeConnection</code> <code>deleteCompany</code></td></tr>
       <tr><th>Wallet</th><td>Prepaid credit for apps' use above the $50 a month each paid company includes: balance and ledger, a top-up link, a monthly cap per company, auto-recharge. <code>wallet</code> <code>topUpLink</code> <code>setWalletCap</code> <code>autoRecharge</code></td></tr>
-      <tr><th>Apps</th><td>Deploy to a preview, test it, see how it looks on a desktop or phone, put it live, roll back; turn off or delete; logs, email sent by apps, usage, database reads, scripts and scheduled jobs. Apps can use AI models (text and search, no image generation) and make PDFs and screenshots, without an API key, paid from the monthly budget. <code>listApps</code> <code>deployApp</code> <code>testApp</code> <code>testAppWrite</code> <code>screenshotPage</code> <code>promoteApp</code> <code>rollbackApp</code> <code>setAppEnabled</code> <code>deleteApp</code> <code>appLogs</code> <code>appEmailLog</code> <code>appUsage</code> <code>queryAppDb</code> <code>runAppScript</code> <code>appScriptRuns</code> <code>restoreAppDb</code> <code>runAppCron</code></td></tr>
+      <tr><th>Apps</th><td>Deploy to a preview, test it, see how it looks on a desktop or phone, put it live, roll back; turn off or delete; logs, email sent by apps, usage, database reads, scripts and scheduled jobs. Apps can use AI models (text and search, no image generation) and make PDFs and screenshots, without an API key, paid from the monthly budget. Search engines: live apps get a robots.txt and sitemap.xml unless they have their own, one canonical address, and Bing hears about changed pages when you put them live; previews are never indexed. <code>listApps</code> <code>deployApp</code> <code>testApp</code> <code>testAppWrite</code> <code>screenshotPage</code> <code>promoteApp</code> <code>rollbackApp</code> <code>setAppEnabled</code> <code>deleteApp</code> <code>appLogs</code> <code>appEmailLog</code> <code>appUsage</code> <code>queryAppDb</code> <code>runAppScript</code> <code>appScriptRuns</code> <code>restoreAppDb</code> <code>runAppCron</code></td></tr>
       <tr><th>Files</th><td>Documents, uploads from your computer (images too), download links, a file copied into a live app (a product it sells). <code>readFile</code> <code>writeFile</code> <code>uploadLink</code> <code>listFiles</code> <code>fileLink</code> <code>copyFile</code> <code>deleteFile</code></td></tr>
       <tr><th>Drop zone</th><td>Upload files or a whole folder from your computer in a chat without a shell (claude.ai, the desktop and mobile apps). <code>uploadFiles</code></td></tr>
       <tr><th>Repos</th><td>Git repos for the company's code. <code>listRepos</code> <code>createRepo</code> <code>commitFolder</code> <code>repoHistory</code> <code>restoreFromRepo</code> <code>repoCloneLink</code> <code>deleteRepo</code></td></tr>
@@ -181,9 +181,18 @@
       <tr><th>Analytics</th><td>Visitors, sources, sign-ups, errors and revenue; the company at a glance; share links tagged per channel, so you see which one brings visitors. <code>getAnalytics</code> <code>overview</code> <code>shareLinks</code></td></tr>
       <tr><th>Secrets</th><td>API keys for your apps. Values come by a one-time link, never through the chat, and are never shown. <code>listSecrets</code> <code>uploadSecretLink</code> <code>deleteSecret</code></td></tr>
       <tr><th>Trash</th><td>Deleted things stay 7 days. <code>deleteDocuments</code> <code>listTrash</code> <code>restoreFromTrash</code></td></tr>
-      <tr><th>Routines</th><td>Start your Claude routines on company events, such as a new sale or email. <code>setRoutineTrigger</code> <code>listRoutineTriggers</code> <code>deleteRoutineTrigger</code> <code>testRoutineTrigger</code></td></tr>
+      <tr><th>Routines</th><td>Start your Claude routines on company events, such as a new sale or email; the weekly review's email to you. <code>setRoutineTrigger</code> <code>listRoutineTriggers</code> <code>deleteRoutineTrigger</code> <code>testRoutineTrigger</code> <code>sendWeeklyUpdate</code></td></tr>
     </table>
     <p>Try: "Start a company for my idea and put a landing page live", "Add a €29 checkout to my site", "Sell my PDF guide for €19", "Let people book and pay for a 30-minute call", "Any customer email waiting for a reply?"</p>
+
+    <h3 id="weekly-review">Weekly review</h3>
+    <p>Once a week, Claude checks your visitors, sign-ups and revenue, and emails you what to do this week. To set it up, say this to Claude with OpenPolsia connected:</p>
+    <pre>set up my weekly review</pre>
+    <ul>
+      <li>It runs as a scheduled task on your own Claude account (Pro, Max, Ultra, Team or Enterprise plan), at <a href="https://claude.ai/code/routines">claude.ai/code/routines</a>. Claude shows you its prompt and schedule first.</li>
+      <li>Click Run now once: the first weekly update arrives by email. Pause or change the task there any time.</li>
+      <li>Until a weekly update arrives, we email you a reminder, at most 4, a week apart. Each has a link to stop them.</li>
+    </ul>
 
     <h3 id="safety">Safety</h3>
     <ul>

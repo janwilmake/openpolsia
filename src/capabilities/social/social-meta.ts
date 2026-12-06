@@ -31,7 +31,9 @@
 //   listFiles) or image documents (uploadLink keeps small images as
 //   documents). Meta fetches them from us: a signed link on our host
 //   (META_MEDIA_PATH), valid MEDIA_LINK_TTL_MS, images and videos only,
-//   nothing stored.
+//   nothing stored. The approvals view (mcp-apps.ts) shows a post card's
+//   media by the same links, shorter-lived, on the connection's origin;
+//   byte ranges are answered (video players ask for them).
 // - Meta's deauthorize and data deletion callbacks (signed_request, HMAC-
 //   SHA256 with the app secret) delete every stored account of that user on
 //   that network; the deletion answer is the status URL and a confirmation
@@ -516,7 +518,9 @@ interface MediaLinkData {
   c: string;
   /** path */
   p: string;
-  k: "doc" | "file";
+  /** any: an image document if there is one, else a file (the approvals
+   *  view's links, made without looking the media up) */
+  k: "doc" | "file" | "any";
   /** expires (ms) */
   e: number;
 }
@@ -529,10 +533,24 @@ const mediaOrigin = (env: Partial<Env>) => {
 };
 const mediaSig = async (secret: string, payload: string) => b64url(await hmac(secret, "social-media-link:" + payload));
 
-/** A link Meta can fetch the file from, for MEDIA_LINK_TTL_MS. */
-export async function mediaLink(env: Env, companyId: string, m: MediaItem): Promise<string> {
-  const payload = b64url(new TextEncoder().encode(JSON.stringify({ c: companyId, p: m.path, k: m.kind, e: Date.now() + MEDIA_LINK_TTL_MS } satisfies MediaLinkData)));
-  return `${mediaOrigin(env)}${META_MEDIA_PATH}${payload}.${await mediaSig(env.BETTER_AUTH_SECRET, payload)}`;
+/** A link Meta can fetch the file from, for MEDIA_LINK_TTL_MS. The
+ *  approvals view's links (mcp-apps.ts): kind any, on the connection's own
+ *  origin, for less time (o). */
+export async function mediaLink(env: Env, companyId: string, m: { path: string; kind: MediaLinkData["k"] }, o: { origin?: string; ttlMs?: number } = {}): Promise<string> {
+  const payload = b64url(new TextEncoder().encode(JSON.stringify({ c: companyId, p: m.path, k: m.kind, e: Date.now() + (o.ttlMs ?? MEDIA_LINK_TTL_MS) } satisfies MediaLinkData)));
+  return `${o.origin || mediaOrigin(env)}${META_MEDIA_PATH}${payload}.${await mediaSig(env.BETTER_AUTH_SECRET, payload)}`;
+}
+
+/** A Range header's one range (bytes=a-b, a-, -n) as R2 takes it; null:
+ *  none, or one we don't answer (the whole file then). */
+function byteRange(h: string | null): { offset: number; length?: number } | { suffix: number } | null {
+  const m = /^bytes=(\d{0,15})-(\d{0,15})$/.exec((h || "").trim());
+  if (!m || (!m[1] && !m[2])) return null;
+  if (!m[1]) return Number(m[2]) > 0 ? { suffix: Number(m[2]) } : null;
+  const a = Number(m[1]);
+  if (!m[2]) return { offset: a };
+  const b = Number(m[2]);
+  return b >= a ? { offset: a, length: b - a + 1 } : null;
 }
 
 /** GET /connect/meta/media/<payload>.<sig>: the file, if the link is ours,
@@ -559,24 +577,51 @@ export async function handleMetaMedia(request: Request, env: Env, url: URL): Pro
       "Cache-Control": "private, max-age=600",
       "X-Content-Type-Options": "nosniff",
       "Content-Security-Policy": "sandbox; default-src 'none'",
+      // The approvals view shows it from the host's sandbox origin
+      "Cross-Origin-Resource-Policy": "cross-origin",
+      "Accept-Ranges": "bytes",
       "X-Robots-Tag": "noindex",
       "Referrer-Policy": "no-referrer"
     });
   const media = (type: string) => LINK_TYPES.includes(type);
   try {
-    if (d.k === "doc") {
+    if (d.k === "doc" || (d.k === "any" && isImagePath(d.p))) {
       const stub = env.COMPANY_DO.get(env.COMPANY_DO.idFromName(d.c)) as unknown as { socialMedia(path: string): Promise<{ contentType: string; base64: string } | null> };
       const doc = await stub.socialMedia(d.p);
-      if (!doc || !media(doc.contentType)) return fail(404);
-      const bytes = Uint8Array.from(atob(doc.base64), (c) => c.charCodeAt(0));
-      return new Response(request.method === "HEAD" ? null : bytes, { headers: headers(doc.contentType, bytes.byteLength) });
+      if (doc && media(doc.contentType)) {
+        const bytes = Uint8Array.from(atob(doc.base64), (c) => c.charCodeAt(0));
+        return new Response(request.method === "HEAD" ? null : bytes, { headers: headers(doc.contentType, bytes.byteLength) });
+      }
+      if (d.k === "doc") return fail(404);
     }
     const t = parseFilesTarget(apiPath(d.p));
     if ("error" in t || t.folder || !env.FILES) return fail(404);
     const files = new ScopedFiles({ bucket: env.FILES, db: env.DB, companyId: d.c, tier: await tierOf(env.DB, d.c), scope: t.scope });
-    const f = request.method === "HEAD" ? await files.head(t.path) : await files.get(t.path);
+    // A part of it: a video player asks for ranges (Safari plays a video only so)
+    const range = request.method === "GET" ? byteRange(request.headers.get("range")) : null;
+    let unsatisfiable = false;
+    const f =
+      request.method === "HEAD"
+        ? await files.head(t.path)
+        : await files.get(t.path, range ? { range } : {}).catch((e) => {
+            if (!range) throw e;
+            unsatisfiable = true;
+            return null;
+          });
+    if (unsatisfiable) return new Response(null, { status: 416, headers: { "Cache-Control": "no-store" } });
     if (!f || !media(f.contentType.split(";")[0].trim().toLowerCase())) return fail(404);
     const res = download(f, {});
+    if (range) {
+      const start = "suffix" in range ? Math.max(0, f.size - range.suffix) : range.offset;
+      const end = "suffix" in range || range.length === undefined ? f.size - 1 : Math.min(f.size - 1, range.offset + range.length - 1);
+      if (start > end) {
+        await res.body?.cancel();
+        return new Response(null, { status: 416, headers: { "Content-Range": `bytes */${f.size}`, "Cache-Control": "no-store" } });
+      }
+      const h = headers(f.contentType, end - start + 1);
+      h.set("Content-Range", `bytes ${start}-${end}/${f.size}`);
+      return new Response(res.body, { status: 206, headers: h });
+    }
     for (const [k, v] of headers(f.contentType, f.size)) res.headers.set(k, v);
     return res;
   } catch (e) {

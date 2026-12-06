@@ -158,6 +158,9 @@ export const TOOL_META: Record<string, ToolMeta> = {
   listRoutineTriggers: read("List Routine Triggers"),
   deleteRoutineTrigger: destructive("Delete Routine Trigger", true),
   testRoutineTrigger: write("Test Routine Trigger", false, true),
+  // Email, but only to the founder's own address (weekly-review.ts): not
+  // destructive, so a scheduled run doesn't stop to ask
+  sendWeeklyUpdate: write("Email Weekly Update", false, true),
 
   // Social accounts (social.ts): only a link; the founder connects at the network
   connectSocial: write("Connect Social Account", false, true),

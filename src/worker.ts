@@ -8,6 +8,7 @@ import { handleAdmin } from "./platform/admin";
 import { sendDailyReport } from "./platform/monitor";
 import { fromCloudflare, handleInboundMail, handleResendInbound, pruneInboundSeen } from "./capabilities/email/inbound-mail";
 import { flushRoutineTriggers } from "./mcp/routine-triggers";
+import { handleWeeklyReviewStop, sendWeeklyNudges, STOP_PATH as WEEKLY_REVIEW_STOP_PATH } from "./platform/weekly-review";
 import { checkMailDomains, sweepMailDomains } from "./capabilities/email/mail-domain";
 import { handleMailDomainRoutes } from "./capabilities/email/mail-domain-routes";
 import {
@@ -20,6 +21,7 @@ import {
 import { parseAppHost, resolveAppHost, MAIN_APP, type AppTarget } from "./capabilities/hosting/apps";
 import { appEdge } from "./capabilities/hosting/app-edge";
 import { activeOwnDomains } from "./capabilities/hosting/app-address";
+import { COMPANY_SEO_COLUMNS, seoTarget } from "./capabilities/hosting/app-seo";
 import { PLATFORM_DOMAIN, companyAddress, isPlatformApex, isSitesApex, onPlatformDomain, onSitesDomain, siteLabel, slugOfCompanyAddress } from "./platform/hosts";
 import { handleDomainRoutes, domainPage } from "./capabilities/domains/domain-routes";
 import { checkPendingDomains, aliasRedirect } from "./capabilities/domains/domain-setup";
@@ -141,13 +143,22 @@ async function resolveCompanyHost(request: Request, env: Env, hostname: string):
 
   const label = siteLabel(hostname);
   if (label && label !== "www") {
-    const company = await env.DB.prepare(`SELECT id, slug FROM "company" WHERE slug = ?`)
+    const company = await env.DB.prepare(`SELECT id, slug, ${COMPANY_SEO_COLUMNS} FROM "company" WHERE slug = ?`)
       .bind(label)
-      .first<{ id: string; slug: string }>();
+      .first<{ id: string; slug: string; brand?: string | null; inactive?: number | null }>();
     if (!company) return new Response("Company not found", { status: 404 });
     // The website on an active own domain: its only address (AppEdge.serve redirects)
     const ownHost = (await activeOwnDomains(env.DB, company.id))[MAIN_APP]?.production;
-    return { companyId: company.id, slug: company.slug, app: MAIN_APP, env: "production", via: "subdomain", ...(ownHost ? { ownHost } : {}) };
+    return {
+      companyId: company.id,
+      slug: company.slug,
+      app: MAIN_APP,
+      env: "production",
+      via: "subdomain",
+      ...(ownHost ? { ownHost } : {}),
+      // Search engines: its one address, or noindex (app-seo.ts)
+      ...seoTarget(company, hostname, company.slug, "production", ownHost)
+    };
   }
 
   // Custom domains (Cloudflare for SaaS, see domains.ts): any other hostname
@@ -161,12 +172,14 @@ async function resolveCompanyHost(request: Request, env: Env, hostname: string):
       if (redirect) return redirect;
     }
     if (!domain || !isServable(domain)) return new Response("Not found", { status: 404 });
-    const company = await env.DB.prepare(`SELECT id, slug FROM "company" WHERE id = ?`)
+    const company = await env.DB.prepare(`SELECT id, slug, ${COMPANY_SEO_COLUMNS} FROM "company" WHERE id = ?`)
       .bind(domain.company_id)
-      .first<{ id: string; slug: string }>();
+      .first<{ id: string; slug: string; brand?: string | null; inactive?: number | null }>();
     if (!company) return new Response("Not found", { status: 404 });
     const t = targetOf(domain);
-    return { companyId: company.id, slug: company.slug, app: t.app, env: t.env, via: "custom-domain" };
+    // The own domain is the app's canonical address itself; a preview
+    // domain or an inactive company's: noindex
+    return { companyId: company.id, slug: company.slug, app: t.app, env: t.env, via: "custom-domain", ...seoTarget(company, hostname, "", t.env, hostname) };
   }
   return null;
 }
@@ -198,7 +211,8 @@ function wwwBrandOf(hostname: string): Brand | null {
 }
 
 export default {
-  // Monitoring: daily report at 07:00 UTC; custom domains that aren't live
+  // Monitoring: daily report at 07:00 UTC (also the weekly review
+  // reminders, weekly-review.ts); custom domains that aren't live
   // yet are checked every 15 minutes. Hourly: the monthly refund of
   // OpenPolsia's fee above the brackets (stripe-fee-rebates.ts), a few
   // companies per run.
@@ -231,6 +245,8 @@ export default {
       ctx.waitUntil(pruneLinkedInPageChoices(env).catch((e) => console.log("linkedin page choice prune failed", String(e).slice(0, 120))));
       // Threads and Instagram tokens renewed before their 60 days end; old Facebook Page choices
       ctx.waitUntil(metaCron(env).catch((e) => console.log("meta social cron failed", String(e).slice(0, 120))));
+      // Reminders to set up the weekly review, until it emails the founder (weekly-review.ts)
+      ctx.waitUntil(sendWeeklyNudges(env).then((n) => n && console.log("weekly review reminders sent", n)).catch((e) => console.log("weekly review reminders failed", String(e).slice(0, 120))));
     } else if (controller.cron === DOMAIN_CHECK_CRON) {
       // Stripe events that apps didn't take yet (stripe-connect.ts)
       ctx.waitUntil(retryStripeDeliveries(env).catch((e) => console.log("stripe delivery retry failed", String(e).slice(0, 120))));
@@ -340,6 +356,9 @@ export default {
     if (url.pathname === UPLOAD_FILES_PATH || url.pathname.startsWith(UPLOAD_FILES_PATH + "/")) return handleUploadFiles(request, env, ctx, url);
     // ... its download links (fileLink; signed, 15 minutes: mcp-files.ts)
     if (url.pathname.startsWith(FILE_LINK_PATH)) return handleMcpFileLink(request, env, url);
+    // The weekly review reminders' stop link (signed; GET from the email,
+    // POST from a mail client's one-click unsubscribe: weekly-review.ts)
+    if (url.pathname.startsWith(WEEKLY_REVIEW_STOP_PATH)) return handleWeeklyReviewStop(request, env, url);
 
     // Sign-in on the brand's own host: firmkit.cc's session cookie is
     // firmkit.cc's (auth.ts)

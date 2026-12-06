@@ -15,6 +15,7 @@ import { chatAt } from "../../platform/chat-note";
 import { nextSkill, type StageFacts } from "../mcp-stage";
 import { getAccount } from "../../capabilities/payments/stripe-connect";
 import { billingUrl } from "../mcp-chatgpt";
+import { FRESH_DAYS, weeklyReviewState } from "../../platform/weekly-review";
 import { sitesDomainOf, type ToolContext } from "./context";
 
 /** The site the founder's agent came through (firmkit.cc or openpolsia.com:
@@ -288,17 +289,18 @@ export function companyInfoTools(ctx: ToolContext) {
 export function whoamiTool(ctx: ToolContext) {
   return tool({
     description:
-      "The company this session works on: name, slug, plan, the founder's email, its addresses (website, email), this month's app budget, its stage (live website, sign-ups, live payments) with the skill that fits it (nextSkill), and its documents (id and title, for readFile). Call it first. listCompanies and switchCompany change the company.",
+      "The company this session works on: name, slug, plan, the founder's email, its addresses (website, email), this month's app budget, its stage (live website, sign-ups, live payments) with the skill that fits it (nextSkill), whether its weekly review emails the founder (weeklyReview), and its documents (id and title, for readFile). Call it first. listCompanies and switchCompany change the company.",
     inputSchema: z.object({}),
     execute: async () => {
       const apps = ctx.apps;
       const liveWebsite = !!apps?.list(ctx.companySlug).find((a) => a.main)?.production;
-      const [tier, usage, own, signups, live] = await Promise.all([
+      const [tier, usage, own, signups, live, weekly] = await Promise.all([
         apps ? apps.tier().catch(() => null) : null,
         apps ? apps.usageStatus().catch(() => null) : null,
         apps ? apps.ownDomains().catch(() => ({})) : {},
         apps && liveWebsite ? apps.signupSummary(MAIN_APP).catch(() => null) : null,
-        getAccount(ctx.db, ctx.companyId, "live").catch(() => null)
+        getAccount(ctx.db, ctx.companyId, "live").catch(() => null),
+        weeklyReviewState(ctx.db, ctx.companyId)
       ]);
       let forms = 0;
       try {
@@ -311,6 +313,18 @@ export function whoamiTool(ctx: ToolContext) {
         founder: { email: ctx.userEmail || null },
         stage,
         nextSkill: nextSkill(stage),
+        ...(weekly
+          ? {
+              weeklyReview: weekly.setUp
+                ? { setUp: true, lastUpdate: weekly.lastUpdateAt }
+                : {
+                    setUp: false,
+                    lastUpdate: weekly.lastUpdateAt,
+                    // Claude's scheduled tasks: not offered to a ChatGPT connection
+                    ...(ctx.mcp?.chatgpt ? {} : { next: `No weekly update reached the founder in the last ${FRESH_DAYS} days. Once the work at hand is done, offer to set up the weekly review (the setup-routines skill): a Claude scheduled task that emails the founder with sendWeeklyUpdate. Until it does, the founder gets reminders by email.` })
+                  }
+            }
+          : {}),
         plan: tier === "paid" ? "trial or paid" : tier === "free" ? "free" : "unknown",
         // The founder's billing page (not on ChatGPT: mcp-chatgpt.ts)
         ...(ctx.mcp && !ctx.mcp.chatgpt ? { planSettings: billingUrl(platformOrigin(ctx)) } : {}),
