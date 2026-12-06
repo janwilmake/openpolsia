@@ -4,10 +4,6 @@ What waits on whom. Updated by Claude at the end of every work session; last upd
 
 ## Waiting for Jan
 
-- [ ] **uploadLink fix** ([#184](https://github.com/janwilmake/openpolsia/pull/184)): review and merge (a refused upload no longer uses the one-time link; `uploadLink {path}` for one file). No migration.
-- [ ] **Usage wallet** ([#177](https://github.com/janwilmake/openpolsia/pull/177)): review and merge; apply `migrations/0055_wallet.sql` to the remote D1; on the existing Stripe webhook (`/api/webhooks/stripe`) add the events `checkout.session.async_payment_succeeded`, `payment_intent.succeeded`, `payment_intent.payment_failed`, `charge.refunded`, `charge.dispute.created`, `charge.dispute.closed` (`checkout.session.completed` is there already); read the new "Usage credit" paragraph in /terms. Wallet spending only runs with `RECONCILE_OK` "true" (now "false"): until then paid companies stop at the included $50 and the wallet says "paused".
-- [ ] **PDFs and screenshots**: create a Cloudflare API token with "Browser Rendering: Edit" on the account and give it to Claude for `wrangler secret put CF_BROWSER_TOKEN --env prod`. AI in apps is live already; without the token env.BROWSER and `screenshotPage` answer "not available right now".
-- [ ] **Resend webhook**: add `email.sent`, `email.delivered`, `email.bounced`, `email.complained`, `email.suppressed` and `email.failed` to the existing webhook (`https://openpolsia.com/webhooks/resend-inbound`, same signing secret), so email from apps sees bounces and complaints.
 - [ ] **Legal templates**: have someone read `skills/launch/legal.md` before wave 1 is announced.
 - [ ] **Weekly review reminders** ([#166](https://github.com/janwilmake/openpolsia/pull/166)): OK the reminder email text (at most 4 per gap, 8 in total, stop link) before it goes live.
 - [ ] **Free plan**: allow a real sign-up form on free, so every new founder's first site has one?
@@ -68,4 +64,5 @@ Top 5, decided 6 Dec:
 
 ## Done this week
 
+- 6 Dec: wallet events on the Stripe webhook, mail events on the Resend webhook, the Browser Rendering token (PDFs, screenshots), and `RECONCILE_OK` on (the wallet pays past the included $50).
 - Live: email from apps with attachments (#170), social posting with Bluesky now and LinkedIn/X once keys are set (#172), AI + PDFs/screenshots in apps (#173), booking (#171), downloads + `copyFile` (#169), wave 1 launch kit (#168), onboarding (#165), funnel per store (#161), pages per AI client (#157).
