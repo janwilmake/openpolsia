@@ -28,6 +28,14 @@
 // grant that made the link must still be live) does what the dashboard's
 // delete does (companies.ts). The agent can't use the link itself: it
 // needs the founder's browser session.
+//
+// /billing (handleBillingPage): the founder's stable billing address, the
+// one the agent gives when the founder asks about billing (the billing
+// tool's settings, createCompany's plan, listCompanies, whoami). Signed in:
+// a subscriber goes on to Stripe's billing portal (a fresh session each
+// time); on the free plan a page with the plan and a Subscribe button (a
+// same-origin POST: Checkout, one company). Signed out: Google sign-in,
+// then back to /billing. ChatGPT connections never get it (mcp-chatgpt.ts).
 import { googleSignInRedirect, type Auth } from "./auth";
 import { reserveDailyLimit } from "./caps";
 import { deleteCompanyEverything, createCompanyRecord } from "./companies";
@@ -39,7 +47,8 @@ import { activateCompany, getPlan, isInactive, nextSwitchAt, setPreferredActivat
 import { createCheckoutSession, createOrGetCustomer, createPortalSession, createSubscriptionUpdateSession } from "./stripe";
 import { CONSENT_HEADERS, deleteConfirmPageHTML, deleteMessagePageHTML } from "./pages/mcp-consent";
 import { DEFAULT_BRAND, brandOfHost, linkSite } from "./brand";
-import { pricingUrl } from "./mcp-chatgpt";
+import { BILLING_PATH, billingUrl, pricingUrl } from "./mcp-chatgpt";
+import { BILLING_PAGE_HEADERS, billingMessageHTML, billingPageHTML } from "./pages/billing";
 import { clearOnboarding, createCompanyArgs, onboardingStep, pendingOnboarding } from "./onboarding";
 import type { Company, Env } from "./types";
 
@@ -212,7 +221,7 @@ const ACCOUNT_TOOLS: McpToolDef[] = [
   {
     name: "billing",
     description:
-      'The founder\'s OpenPolsia subscription (not the company\'s own Stripe). action "subscribe": a Stripe Checkout link to subscribe (count: companies the plan covers, default 1). "portal": a link to Stripe\'s billing portal (card, invoices, cancel). "companies": a link to Stripe\'s page where the founder changes how many companies the plan covers (only with a subscription; count: the number they asked for, shown in the answer). Every action only makes a link: give it to the founder. Paying and changing the plan happen on Stripe\'s own pages, never here.',
+      'The founder\'s OpenPolsia subscription (not the company\'s own Stripe). action "subscribe": a Stripe Checkout link to subscribe (count: companies the plan covers, default 1). "portal": a link to Stripe\'s billing portal (card, invoices, cancel). "companies": a link to Stripe\'s page where the founder changes how many companies the plan covers (only with a subscription; count: the number they asked for, shown in the answer). Every action only makes a link: give it to the founder. Paying and changing the plan happen on Stripe\'s own pages, never here. Every answer has settings: https://openpolsia.com/billing, the founder\'s billing page (a stable link to bookmark: the plan and Subscribe, or Stripe\'s portal). When the founder asks about billing, payment, invoices, their card or the plan, give them that link (or the action\'s).',
     inputSchema: {
       type: "object",
       properties: { action: { type: "string", enum: ["subscribe", "portal", "companies"] }, count: { type: "integer", minimum: 1, maximum: 100 } },
@@ -303,13 +312,28 @@ async function founder(env: Env, userId: string): Promise<{ id: string; email: s
   return u && u.email ? u : null;
 }
 
+/** createCompany's plan line for a usable company: on the free plan what
+ *  that means and where to upgrade (ChatGPT: the pricing page, no billing
+ *  link), said to the founder once the website is live; on a paid plan
+ *  with a free slot: covered. */
+function newCompanyPlan(subscribed: boolean, state: McpState): Record<string, string> {
+  if (subscribed) return { name: "covered", means: "The founder's Company plan covers it." };
+  const link: Record<string, string> = state.chatgpt ? { plans: pricingUrl(state.origin) } : { upgrade: billingUrl(state.origin) };
+  return {
+    name: "free",
+    means: "Free plan: a static website and app, apps' use up to $1 a month, 20 emails a day. The Company plan adds apps with code and a database, sign-ups that save, payments and an own domain.",
+    ...link,
+    next: `Once the website is live (not before the work), mention the plan to the founder once, with the ${state.chatgpt ? "plans" : "upgrade"} link. No hard sell.`
+  };
+}
+
 /** One of the account tools, or null when name isn't one (whoami without
  *  a company is answered here too). state.company follows a switch. */
 export async function runAccountTool(env: Env, waitUntil: (p: Promise<unknown>) => void, state: McpState, name: string, a: Record<string, any>): Promise<McpCallAnswer | null> {
   const db = env.DB;
   const userId = state.grant.user_id;
   // A plan answer: ChatGPT's points to the pricing page, never to billing
-  const planHint = (others: string, chatgpt: string) => (state.chatgpt ? chatgpt.replace("<pricing>", pricingUrl(state.origin)) : others);
+  const planHint = (others: string, chatgpt: string) => (state.chatgpt ? chatgpt.replace("<pricing>", pricingUrl(state.origin)) : others.replace("<billing>", billingUrl(state.origin)));
   if (name === "whoami" && !state.company) return whoamiWithoutCompany(env, state);
   if (!ACCOUNT_TOOL_NAMES.includes(name)) return null;
   const extra = Object.keys(a).filter((k) => !Object.prototype.hasOwnProperty.call((ACCOUNT_TOOLS.find((t) => t.name === name)!.inputSchema as any).properties, k));
@@ -330,8 +354,8 @@ export async function runAccountTool(env: Env, waitUntil: (p: Promise<unknown>) 
           current: c.id === state.company?.id
         })),
         plan: plan.subscribed
-          ? { subscribed: true, companiesCovered: plan.count, nextSwapAt: nextSwitchAt(plan) }
-          : { subscribed: false, note: planHint("Free plan: every company is usable, within the free plan's limits. billing subscribe gives a link to subscribe.", "Free plan: every company is usable, within the free plan's limits. The plans: <pricing>.") },
+          ? { subscribed: true, companiesCovered: plan.count, nextSwapAt: nextSwitchAt(plan), ...(state.chatgpt ? {} : { settings: billingUrl(state.origin) }) }
+          : { subscribed: false, note: planHint("Free plan: every company is usable, within the free plan's limits. The founder's billing page: <billing> (billing subscribe gives a Checkout link).", "Free plan: every company is usable, within the free plan's limits. The plans: <pricing>.") },
         workingOn: state.company ? state.company.slug : null
       });
     }
@@ -380,7 +404,9 @@ export async function runAccountTool(env: Env, waitUntil: (p: Promise<unknown>) 
         company: companyView(c),
         workingOn: `This ${state.sessionHash ? "session" : "connection"} works on it now.`,
         next: "No setup runs by itself. Now the start-my-business skill, step \"Live in minutes\": updateCompany (name, slug, description), then the website in apps/site/ with its sign-up form, tested and live. Then work out the business with the founder.",
-        ...(isInactive(plan, c) ? { inactive: planHint("The founder's plan covers no more companies: activateCompany (with replace), or billing companies.", "The founder's plan covers no more companies: activateCompany (with replace). The plans: <pricing>.") } : {})
+        ...(isInactive(plan, c)
+          ? { inactive: planHint("The founder's plan covers no more companies: activateCompany (with replace), or billing companies.", "The founder's plan covers no more companies: activateCompany (with replace). The plans: <pricing>.") }
+          : { plan: newCompanyPlan(plan.subscribed, state) })
       });
     }
 
@@ -427,34 +453,38 @@ export async function runAccountTool(env: Env, waitUntil: (p: Promise<unknown>) 
     case "billing": {
       const action = a.action;
       const count = a.count;
-      if (action !== "subscribe" && action !== "portal" && action !== "companies") return fail('action: "subscribe", "portal" or "companies"');
-      if (count !== undefined && !(Number.isInteger(count) && count >= 1 && count <= 100)) return fail("count: a whole number from 1 to 100.");
-      if (!env.STRIPE_SECRET_KEY) return fail("Billing isn't available right now.");
+      // Every answer: the founder's billing page, a link that stays
+      const settings = billingUrl(state.origin);
+      const ok = (v: Record<string, unknown>) => answer({ ...v, settings });
+      const no = (error: string) => fail(error, { settings });
+      if (action !== "subscribe" && action !== "portal" && action !== "companies") return no('action: "subscribe", "portal" or "companies"');
+      if (count !== undefined && !(Number.isInteger(count) && count >= 1 && count <= 100)) return no("count: a whole number from 1 to 100.");
+      if (!env.STRIPE_SECRET_KEY) return no("Billing isn't available right now.");
       const user = await founder(env, userId);
-      if (!user) return fail("The founder's account couldn't be read. Try again in a minute.");
+      if (!user) return no("The founder's account couldn't be read. Try again in a minute.");
       const returnUrl = state.origin + "/dashboard";
       const plan = await getPlan(env, userId);
       if (action === "subscribe") {
-        if (plan.subscribed) return fail("The founder is subscribed already: billing portal (card, invoices), or billing companies to change the number of companies.");
+        if (plan.subscribed) return no("The founder is subscribed already: billing portal (card, invoices), or billing companies to change the number of companies.");
         const customer = await billingApi.customer(env, userId, user.email);
         const url = await billingApi.checkout(env, customer, count ?? 1, returnUrl);
-        return answer({ url, note: "Give the founder this link: Stripe's own checkout page. Nothing is charged until they pay there." });
+        return ok({ url, note: "Give the founder this link: Stripe's own checkout page. Nothing is charged until they pay there." });
       }
       if (action === "portal") {
         const customer = await billingApi.customer(env, userId, user.email);
         const url = await billingApi.portal(env, customer, returnUrl);
-        return answer({ url, note: "Give the founder this link: Stripe's billing portal." });
+        return ok({ url, note: "Give the founder this link: Stripe's billing portal." });
       }
       // companies: a link only. The founder picks the number and confirms on
       // Stripe's page; the webhook syncs the plan (stripe.ts)
-      if (!plan.subscribed) return fail("No subscription yet: billing subscribe gives the founder a link (count sets the number of companies).");
+      if (!plan.subscribed) return no("No subscription yet: billing subscribe gives the founder a link (count sets the number of companies).");
       const sub = await db.prepare(`SELECT stripe_subscription_id FROM user_billing WHERE user_id = ?`).bind(userId).first<{ stripe_subscription_id: string | null }>();
-      if (!sub?.stripe_subscription_id) return fail("No subscription found. billing portal shows the founder's billing.");
+      if (!sub?.stripe_subscription_id) return no("No subscription found. billing portal shows the founder's billing.");
       // A slot they add goes to this session's company when it is inactive
       await setPreferredActivation(env, userId, state.company?.id ?? null);
       const customer = await billingApi.customer(env, userId, user.email);
       const url = await billingApi.subscriptionUpdate(env, customer, sub.stripe_subscription_id, returnUrl);
-      return answer({
+      return ok({
         url,
         companiesCovered: plan.count,
         note: `Give the founder this link: Stripe's own page to change the number of companies${count ? ` (they asked for ${count})` : ""}. They pick it and confirm there; Stripe charges or credits the difference. Nothing changes until they do.`
@@ -544,4 +574,37 @@ export async function handleDeleteLink(request: Request, env: Env, ctx: Pick<Exe
   if (!used) return why();
   await deleteCompanyEverything(env, (p) => ctx.waitUntil(p), company, userId);
   return pageOf(`Deleted ${company.name}`, "The company and everything of it are gone.");
+}
+
+// ---------- The billing page ----------
+
+const billingPage = (title: string, message: string, status: number) => new Response(billingMessageHTML(title, message), { status, headers: BILLING_PAGE_HEADERS });
+/** On to Stripe (a 303: the POST becomes a GET there), nothing cached, no referrer. */
+const toStripe = (url: string) => new Response(null, { status: 303, headers: { Location: url, "Cache-Control": "no-store", "Referrer-Policy": "no-referrer" } });
+
+/** GET and POST /billing (the same-origin check for the POST: worker.ts).
+ *  GET: a subscriber goes on to Stripe's billing portal, the free plan
+ *  gets its page; POST (Subscribe): Checkout for one company, or the
+ *  portal for a founder who subscribed meanwhile. */
+export async function handleBillingPage(request: Request, env: Env, url: URL, auth: Auth): Promise<Response> {
+  if (request.method !== "GET" && request.method !== "POST") return billingPage("Not here", "Open the page in your browser.", 405);
+  const session = await auth.api.getSession({ headers: request.headers });
+  if (!session) {
+    if (request.method === "POST") return billingPage("Signed out", "Sign in, then open billing again.", 401);
+    return (await googleSignInRedirect(auth, request, BILLING_PATH)) || billingPage("Can't sign in", "Sign-in isn't available right now.", 503);
+  }
+  const userId = session.user.id;
+  const plan = await getPlan(env, userId);
+  if (request.method === "GET" && !plan.subscribed) {
+    return new Response(billingPageHTML(session.user.email, brandOfHost(url.hostname)), { headers: BILLING_PAGE_HEADERS });
+  }
+  if (!env.STRIPE_SECRET_KEY) return billingPage("Billing", "Billing isn't available right now. Try again later.", 503);
+  const returnUrl = url.origin + "/dashboard";
+  try {
+    const customer = await billingApi.customer(env, userId, session.user.email);
+    return toStripe(plan.subscribed ? await billingApi.portal(env, customer, returnUrl) : await billingApi.checkout(env, customer, 1, returnUrl));
+  } catch (e) {
+    console.error("billing page: stripe failed", String((e as Error)?.message || e).slice(0, 200));
+    return billingPage("Billing", "Stripe isn't available right now. Try again in a minute.", 502);
+  }
 }

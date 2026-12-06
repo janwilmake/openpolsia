@@ -51,7 +51,8 @@ import { handleSocialConnect, SOCIAL_CONNECT_PATH } from "./social-connect";
 import { pruneSocialLinks } from "./social";
 import { handleMcpFileLink, FILE_LINK_PATH } from "./mcp-files";
 import { handleMcpOAuth, listUserGrants, revokeGrant, pruneMcpAuth, MCP_PATH } from "./mcp-oauth";
-import { handleDeleteLink, DELETE_LINK_PATH } from "./mcp-account";
+import { handleBillingPage, handleDeleteLink, DELETE_LINK_PATH } from "./mcp-account";
+import { BILLING_PATH } from "./mcp-chatgpt";
 import { handleApprovalLink, pruneApprovalLinks, APPROVAL_LINK_PATH } from "./stripe-approval-link";
 import { githubStarsResponse, GITHUB_STARS_PATH } from "./github-stars";
 import { withFirstTouch } from "./signup-source";
@@ -92,14 +93,15 @@ export type { Env } from "./types";
  * confirm button of deleteCompany's link (/mcp/delete/, mcp-account.ts);
  * and the Confirm and Reject buttons of a live Stripe request's confirm link
  * (/mcp/approve/, stripe-approval-link.ts); and a connectSocial link's
- * button and form (/connect/, social-connect.ts);
+ * button and form (/connect/, social-connect.ts); and the Subscribe
+ * button of the billing page (/billing, mcp-account.ts);
  * the endpoints MCP clients call (/oauth/register, /oauth/token, /mcp) take
  * no cookies and are meant for other origins.
  */
 function isCrossSiteWrite(request: Request, url: URL): boolean {
   if (request.method === "GET" || request.method === "HEAD") return false;
   const p = url.pathname;
-  if (!(p.startsWith("/api/") || p === "/admin" || p.startsWith("/admin/") || p === "/oauth/consent" || p.startsWith(DELETE_LINK_PATH) || p.startsWith(APPROVAL_LINK_PATH) || p.startsWith(SOCIAL_CONNECT_PATH))) return false;
+  if (!(p.startsWith("/api/") || p === "/admin" || p.startsWith("/admin/") || p === "/oauth/consent" || p.startsWith(DELETE_LINK_PATH) || p.startsWith(APPROVAL_LINK_PATH) || p.startsWith(SOCIAL_CONNECT_PATH) || p === BILLING_PATH)) return false;
   if (p === "/api/webhooks/stripe") return false;
   const site = request.headers.get("sec-fetch-site");
   if (site) return site !== "same-origin";
@@ -422,6 +424,10 @@ export default {
       );
       return "url" in r ? Response.json({ url: r.url }) : Response.json({ error: r.error }, { status: r.status });
     }
+
+    // --- The founder's billing page: on to Stripe's portal, or the free
+    // plan with Subscribe (signed in; mcp-account.ts) ---
+    if (url.pathname === BILLING_PATH) return handleBillingPage(request, env, url, auth);
 
     // --- Billing: Stripe's portal (the moved screen's Billing link;
     // subscribing goes through the billing tool over MCP) ---

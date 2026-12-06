@@ -1440,6 +1440,7 @@ await test("a connection gets the full preface and every tool", async () => {
   assert.deepEqual(list.result.tools.map((t: any) => t.name).sort(), ALL_TOOLS);
   const who = toolJson(await callTool(build.access_token, "whoami"));
   assert.equal(who.connection.access, "full");
+  assert.equal(who.planSettings, ORIGIN + "/billing", "the founder's billing page");
   assert.doesNotMatch(movedPageHTML({ user: "f", grants: await listCompanyGrants(DB, "c1"), notice: null }), /\bRead\b|\bBuild\b|\bFull\b/, "no access level shown");
 });
 
@@ -2701,7 +2702,7 @@ await test("switchCompany: by slug or id, for this session only; the grant's las
     l.json.companies.map((c: any) => [c.slug, c.active, c.paid, c.current]).sort(),
     [["alpha", true, true, true], ["beta", true, true, false], ["newest", false, false, false]]
   );
-  assert.deepEqual(l.json.plan, { subscribed: true, companiesCovered: 2, nextSwapAt: null });
+  assert.deepEqual(l.json.plan, { subscribed: true, companiesCovered: 2, nextSwapAt: null, settings: ORIGIN + "/billing" });
   assert.ok(doCalls.every((c) => !["c1", "c2"].includes(c.company) || c.caller.userId !== "u3"), "u3 never reached another user's DO");
 });
 
@@ -2796,6 +2797,12 @@ await test("createCompany: a company without setup tasks or routines (the DO's /
   assert.equal(init.body.userEmail, "four@example.com");
   assert.equal(await workingOn(g.access_token, s), made.id, "the session works on it");
   assert.match(r.json.next, /updateCompany/);
+  // The free plan: one short plan line, the billing page, said once the site is live
+  assert.equal(r.json.plan.name, "free");
+  assert.match(r.json.plan.means, /up to \$1 a month/);
+  assert.equal(r.json.plan.upgrade, ORIGIN + "/billing");
+  assert.match(r.json.plan.next, /Once the website is live \(not before the work\), mention the plan to the founder once/);
+  assert.equal(r.json.inactive, undefined);
   // surprise with a link; existing with text
   const sur = await sessionTool(g.access_token, s, "createCompany", { method: "surprise", link: "https://example.org/me" });
   assert.equal(q(`SELECT source_input FROM "company" WHERE id = ?`, sur.json.company.id)[0].source_input, "https://example.org/me");
@@ -2808,8 +2815,21 @@ await test("createCompany: a company without setup tasks or routines (the DO's /
   const full = await sessionTool(g3.access_token, (await initSession(g3.access_token)).sid, "createCompany", { method: "idea", text: "Third idea" });
   assert.equal(full.isError, false);
   assert.match(full.json.inactive, /activateCompany/);
+  assert.equal(full.json.plan, undefined, "inactive says it");
   assert.equal(q(`SELECT active FROM "company" WHERE id = ?`, full.json.company.id)[0].active, 0);
   main.prepare(`DELETE FROM "company" WHERE id = ?`).run(full.json.company.id);
+  // A free slot on the plan: covered
+  const slots = q(`SELECT subscribed_company_count AS n FROM user_billing WHERE user_id = 'u3'`)[0].n;
+  main.prepare(`UPDATE user_billing SET subscribed_company_count = ? WHERE user_id = 'u3'`).run(slots + 1);
+  try {
+    const covered = await sessionTool(g3.access_token, (await initSession(g3.access_token)).sid, "createCompany", { method: "idea", text: "Covered idea" });
+    assert.equal(covered.isError, false, JSON.stringify(covered.json));
+    assert.deepEqual(covered.json.plan, { name: "covered", means: "The founder's Company plan covers it." });
+    assert.equal(q(`SELECT active FROM "company" WHERE id = ?`, covered.json.company.id)[0].active, 1);
+    main.prepare(`DELETE FROM "company" WHERE id = ?`).run(covered.json.company.id);
+  } finally {
+    main.prepare(`UPDATE user_billing SET subscribed_company_count = ? WHERE user_id = 'u3'`).run(slots);
+  }
   // At most 10 a day per user
   main.prepare(`INSERT OR REPLACE INTO daily_cap (day, kind, n) VALUES (?, 'mcp_new_company:u4', 10)`).run(new Date().toISOString().slice(0, 10));
   const limited = await sessionTool(g.access_token, s, "createCompany", { method: "idea", text: "One more" });
@@ -3076,11 +3096,20 @@ await test("billing: links only (Checkout, the portal, the portal's page for the
     const sub = await sessionTool(g4.access_token, s4, "billing", { action: "subscribe", count: 2 });
     assert.equal(sub.isError, false, JSON.stringify(sub.json));
     assert.equal(sub.json.url, "https://checkout.stripe.com/c/pay/cs_test_1");
+    assert.equal(sub.json.settings, ORIGIN + "/billing", "the founder's billing page, every answer");
     assert.deepEqual(calls.slice(0, 2), [["customer", "u4", "four@example.com"], ["checkout", "cus_u4", 2, ORIGIN + "/dashboard"]]);
     const portal = await sessionTool(g4.access_token, s4, "billing", { action: "portal" });
     assert.equal(portal.json.url, "https://billing.stripe.com/p/session/test_1");
     const noSub = await sessionTool(g4.access_token, s4, "billing", { action: "companies", count: 3 });
     assert.match(noSub.json.error, /No subscription yet/);
+    assert.equal(noSub.json.settings, ORIGIN + "/billing", "errors too");
+    assert.equal(portal.json.settings, ORIGIN + "/billing");
+    const desc = (((await (await rpc(g4.access_token, { jsonrpc: "2.0", id: 2, method: "tools/list" }, { "mcp-session-id": s4 })).json()) as any).result.tools as any[]).find((t) => t.name === "billing").description;
+    assert.match(desc, /When the founder asks about billing, payment, invoices, their card or the plan, give them that link/);
+    assert.ok(desc.includes(ORIGIN + "/billing"));
+    // listCompanies: the billing page on the free plan and on a plan
+    assert.equal((await sessionTool(g4.access_token, s4, "listCompanies")).json.plan.note, `Free plan: every company is usable, within the free plan's limits. The founder's billing page: ${ORIGIN}/billing (billing subscribe gives a Checkout link).`);
+    assert.equal((await sessionTool(sw.access_token, "", "listCompanies")).json.plan.settings, ORIGIN + "/billing");
     for (const count of [0, 101, 2.5, "3"]) {
       const bad = await sessionTool(g4.access_token, s4, "billing", { action: "subscribe", count });
       assert.equal(bad.isError, true, String(count));
@@ -3094,6 +3123,7 @@ await test("billing: links only (Checkout, the portal, the portal's page for the
     assert.equal(more.isError, false, JSON.stringify(more.json));
     assert.equal(more.json.url, "https://billing.stripe.com/p/session/test_2/flow");
     assert.equal(more.json.companiesCovered, 2);
+    assert.equal(more.json.settings, ORIGIN + "/billing");
     assert.match(more.json.note, /they asked for 3.*confirm there.*Nothing changes until they do/);
     assert.deepEqual(calls.at(-1), ["update", "cus_u3", "sub_u3", ORIGIN + "/dashboard"]);
     assert.ok(!calls.some((c) => c[0] === "quantity"), "no direct change");
@@ -3116,6 +3146,88 @@ await test("billing: links only (Checkout, the portal, the portal's page for the
     Object.assign(billingApi, saved);
     delete env.STRIPE_SECRET_KEY;
     await revokeGrant(DB, g4.grant);
+  }
+});
+
+await test("/billing: signed out to sign-in; a subscriber on to a fresh portal session; the free plan a page with Subscribe (same-origin POST to Checkout); never cached or framed, no referrer", async () => {
+  const calls: any[] = [];
+  const saved = { ...billingApi };
+  billingApi.customer = async (_e: any, userId: string, email: string) => (calls.push(["customer", userId, email]), `cus_${userId}`);
+  billingApi.checkout = async (_e: any, customer: string, quantity: number, returnUrl: string) => (calls.push(["checkout", customer, quantity, returnUrl]), "https://checkout.stripe.com/c/pay/cs_test_page");
+  billingApi.portal = async (_e: any, customer: string, returnUrl: string) => (calls.push(["portal", customer, returnUrl]), `https://billing.stripe.com/p/session/test_${calls.length}`);
+  env.STRIPE_SECRET_KEY = "sk_test_platform_billing";
+  const BILLING = ORIGIN + "/billing";
+  const safe = (res: Response) => {
+    assert.equal(res.headers.get("cache-control"), "no-store");
+    assert.equal(res.headers.get("referrer-policy"), "no-referrer");
+  };
+  try {
+    // Signed out: Google sign-in (back to /billing afterwards); a POST is refused
+    const out = await call(BILLING);
+    assert.equal(out.status, 302);
+    assert.equal(new URL(out.headers.get("location")!).host, "accounts.google.com");
+    assert.equal((await call(BILLING, { method: "POST", headers: { "sec-fetch-site": "same-origin" } })).status, 401);
+    assert.equal(calls.length, 0);
+
+    // A subscriber (u3): straight on to Stripe's portal, a fresh session each time
+    const sub = await call(BILLING, { headers: { cookie: three } });
+    assert.equal(sub.status, 303);
+    assert.equal(sub.headers.get("location"), "https://billing.stripe.com/p/session/test_2");
+    safe(sub);
+    assert.deepEqual(calls.slice(0, 2), [["customer", "u3", "three@example.com"], ["portal", "cus_u3", ORIGIN + "/dashboard"]]);
+    const again = await call(BILLING, { headers: { cookie: three } });
+    assert.notEqual(again.headers.get("location"), sub.headers.get("location"), "a fresh session");
+
+    // The free plan (u4): the plan, its limits, Subscribe, the pricing page
+    calls.length = 0;
+    const page = await call(BILLING, { headers: { cookie: four } });
+    assert.equal(page.status, 200);
+    safe(page);
+    assert.equal(page.headers.get("x-frame-options"), "DENY");
+    const csp = page.headers.get("content-security-policy")!;
+    assert.match(csp, /frame-ancestors 'none'/);
+    assert.match(csp, /form-action 'self' https:\/\/checkout\.stripe\.com https:\/\/billing\.stripe\.com;/);
+    const html = await page.text();
+    assert.match(html, /<h1>Free plan<\/h1>/);
+    assert.match(html, /four@example\.com/);
+    assert.match(html, /Apps' use up to \$1 a month/);
+    assert.match(html, /<form method="post" action="\/billing"><button type="submit">Subscribe<\/button><\/form>/);
+    assert.match(html, /<a href="\/pricing">Pricing<\/a>/);
+    assert.match(html, /<meta name="referrer" content="no-referrer">/);
+    assert.doesNotMatch(html, /<script/);
+    assert.equal(calls.length, 0, "no Stripe call for the page");
+
+    // Subscribe: same-origin only; then Checkout for one company
+    for (const headers of [{ cookie: four, "sec-fetch-site": "cross-site" }, { cookie: four, "sec-fetch-site": "same-site" }, { cookie: four, origin: "https://evil.example" }]) {
+      assert.equal((await call(BILLING, { method: "POST", headers })).status, 403, JSON.stringify(headers));
+    }
+    assert.equal(calls.length, 0, "nothing made for a cross-site POST");
+    const go = await call(BILLING, { method: "POST", headers: sameSite(four) });
+    assert.equal(go.status, 303);
+    assert.equal(go.headers.get("location"), "https://checkout.stripe.com/c/pay/cs_test_page");
+    safe(go);
+    assert.deepEqual(calls, [["customer", "u4", "four@example.com"], ["checkout", "cus_u4", 1, ORIGIN + "/dashboard"]]);
+    // A subscriber's POST: the portal, never a second subscription
+    calls.length = 0;
+    assert.equal((await call(BILLING, { method: "POST", headers: sameSite(three) })).status, 303);
+    assert.deepEqual(calls.map((c) => c[0]), ["customer", "portal"]);
+
+    // Firmkit: the same page on firmkit.cc, in its brand
+    const fk = await call("https://firmkit.cc/billing", { headers: { cookie: four } });
+    assert.equal(fk.status, 200);
+    assert.match(await fk.text(), /<title>Billing — Firmkit<\/title>/);
+    // Stripe down: a message, not a crash; no Stripe at all: unavailable
+    billingApi.portal = async () => {
+      throw new Error("stripe down");
+    };
+    assert.equal((await call(BILLING, { headers: { cookie: three } })).status, 502);
+    delete env.STRIPE_SECRET_KEY;
+    assert.equal((await call(BILLING, { headers: { cookie: three } })).status, 503);
+    assert.equal((await call(BILLING, { headers: { cookie: four } })).status, 200, "the free plan's page needs no Stripe");
+    assert.equal((await call(BILLING, { method: "PUT", headers: sameSite(four) })).status, 405);
+  } finally {
+    Object.assign(billingApi, saved);
+    delete env.STRIPE_SECRET_KEY;
   }
 });
 
@@ -3217,12 +3329,29 @@ await test("ChatGPT connections (mcp-chatgpt.ts): no stripeRead, stripeWrite or 
     assert.equal(swG.json.inactive, `Not covered by the founder's plan right now: activateCompany (the plans: ${PRICING}).`);
     for (const r of [made, act, swG]) assert.doesNotMatch(JSON.stringify(r.json), MENTIONS);
     main.prepare(`DELETE FROM "company" WHERE id = ?`).run(made.json.company.id);
+    // A subscriber's listCompanies: no billing page
+    const subList = await sessionTool(gpt.access_token, sid, "listCompanies");
+    assert.equal(subList.json.plan.settings, undefined);
+    assert.doesNotMatch(JSON.stringify(subList.json), MENTIONS);
     // The free plan (u4)
     const free = await sessionTool(gptName.access_token, "", "listCompanies");
     assert.equal(free.json.plan.note, `Free plan: every company is usable, within the free plan's limits. The plans: ${PRICING}.`);
+    // createCompany on the free plan: the pricing page, never the billing page
+    const freeMade = await sessionTool(gptName.access_token, "", "createCompany", { method: "idea", text: "A free ChatGPT idea" });
+    assert.equal(freeMade.isError, false, JSON.stringify(freeMade.json));
+    assert.equal(freeMade.json.plan.name, "free");
+    assert.equal(freeMade.json.plan.plans, PRICING);
+    assert.equal(freeMade.json.plan.upgrade, undefined);
+    assert.match(freeMade.json.plan.next, /mention the plan to the founder once, with the plans link/);
+    assert.doesNotMatch(JSON.stringify(freeMade.json), MENTIONS);
+    assert.ok(!JSON.stringify(freeMade.json).includes("/billing"));
+    main.prepare(`DELETE FROM "company" WHERE id = ?`).run(freeMade.json.company.id);
     // A company tool's plan answer (the company DO): u1 on the free plan
     const gpt1 = await rawConnect(founder, CHATGPT_CLIENT_ID);
     grants.push(gpt1);
+    const gptWho = await sessionTool(gpt1.access_token, "", "whoami");
+    assert.equal(gptWho.isError, false, JSON.stringify(gptWho.json));
+    assert.equal(gptWho.json.planSettings, undefined, "whoami: no billing page on ChatGPT");
     await withPlan("none", null, async () => {
       const r = await rawCall(gpt1.access_token, "", "setupDomain", { domain: "acme-shop.com" });
       assert.equal(r.isError, true);
