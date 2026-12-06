@@ -25,6 +25,12 @@
 // valid (not when the DO failed: it may have been saved). A value is never logged, never in an answer, a chat note or an
 // error, and never put back into the page. The call log gets one line
 // ("secretLink", the name only); the company chat one note.
+//
+// The same links carry a Claude routine's API token (setRoutineTrigger,
+// routine-triggers.ts): the row's routine_events is set (migration 0044)
+// and its name is the routine's trig_ id. The page asks for the token, the
+// save checks it as a routine token and makes the triggers in D1
+// (saveRoutineTrigger) instead of a secret in the company DO.
 import { tool } from "ai";
 import { z } from "zod/v4";
 import { reserveDailyLimit } from "./caps";
@@ -38,6 +44,7 @@ import { MCP_NOTE_LABEL, noteValue, type McpDeps } from "./mcp-tools";
 import { SECRET_PAGE_HEADERS, secretFormHTML, secretSignInHTML, secretStateHTML } from "./pages/mcp-secret";
 import type { OperatorContext } from "./llm-operator";
 import type { Env } from "./types";
+import { routineTokenError, saveRoutineTrigger } from "./routine-triggers";
 
 export const SECRET_LINK_PATH = "/mcp/secret/";
 export const SECRET_LINK_TTL_MS = 15 * 60_000;
@@ -52,6 +59,23 @@ const hashOf = (token: string) => sha256Hex("mcp-secret-link:" + token);
 const MINUTES = SECRET_LINK_TTL_MS / 60_000;
 
 // ---------- The tool ----------
+
+/** A new one-time link for this grant and company: a secret's name, or a
+ *  routine (its trig_ id and events). Only the token's hash is stored. */
+export async function createSecretLink(
+  db: D1Database,
+  origin: string,
+  l: { grantId: string; companyId: string; name: string; replace?: boolean; routineEvents?: string[] }
+): Promise<{ url: string; expiresAt: string; curl: string }> {
+  const token = "opsl_" + b64url(crypto.getRandomValues(new Uint8Array(32)));
+  const expires = Date.now() + SECRET_LINK_TTL_MS;
+  await db
+    .prepare(`INSERT INTO mcp_secret_link (token_hash, grant_id, company_id, name, replace, created_at, expires_at, routine_events) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`)
+    .bind(await hashOf(token), l.grantId, l.companyId, l.name, l.replace ? 1 : 0, new Date().toISOString(), expires, l.routineEvents ? l.routineEvents.join(",") : null)
+    .run();
+  const url = `${origin}${SECRET_LINK_PATH}${token}`;
+  return { url, expiresAt: new Date(expires).toISOString(), curl: `curl -sS -X PUT --data-binary @- '${url}'` };
+}
 
 /** uploadSecretLink (MCP only): a one-time link to set one secret. */
 export function uploadSecretLinkTool(ctx: OperatorContext) {
@@ -73,19 +97,13 @@ export function uploadSecretLinkTool(ctx: OperatorContext) {
       if (!(await reserveDailyLimit(ctx.db, `mcp_secret_links:${ctx.mcp.grantId}`, SECRET_LINKS_PER_DAY))) {
         return { error: `This connection made ${SECRET_LINKS_PER_DAY} secret links today, the most a day (UTC). Try again tomorrow.` };
       }
-      const token = "opsl_" + b64url(crypto.getRandomValues(new Uint8Array(32)));
-      const expires = Date.now() + SECRET_LINK_TTL_MS;
-      await ctx.db
-        .prepare(`INSERT INTO mcp_secret_link (token_hash, grant_id, company_id, name, replace, created_at, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?)`)
-        .bind(await hashOf(token), ctx.mcp.grantId, ctx.companyId, name, exists ? 1 : 0, new Date().toISOString(), expires)
-        .run();
-      const url = `${ctx.mcp.origin}${SECRET_LINK_PATH}${token}`;
+      const link = await createSecretLink(ctx.db, ctx.mcp.origin, { grantId: ctx.mcp.grantId, companyId: ctx.companyId, name, replace: exists });
       return {
-        url,
+        url: link.url,
         name,
         replaces: exists,
-        expiresAt: new Date(expires).toISOString(),
-        curl: `curl -sS -X PUT --data-binary @- '${url}'`,
+        expiresAt: link.expiresAt,
+        curl: link.curl,
         note: `The founder opens the URL in a browser, signed in to OpenPolsia as the company's owner, and pastes the value. Or send the value from your shell with curl (PUT; it reads stdin: pipe the value in, never put it in the command). One use, within ${MINUTES} minutes; curl answers {"ok":true} when saved.`
       };
     }
@@ -107,6 +125,8 @@ interface LinkRow {
   replace: number;
   expires_at: number;
   used_at: number | null;
+  /** A routine's token link: its events, comma-separated (name: its trig_ id) */
+  routine_events: string | null;
 }
 
 const json = (body: Record<string, unknown>, status = 200, extra: Record<string, string> = {}) =>
@@ -205,12 +225,14 @@ export async function handleMcpSecretLink(request: Request, env: Env, ctx: Pick<
   const token = url.pathname.slice(SECRET_LINK_PATH.length);
   if (!TOKEN.test(token)) return refuse(404, "Unknown link", "This isn't a secret link. Ask your agent for a new one.");
   const hash = await hashOf(token);
-  const link = await env.DB.prepare(`SELECT grant_id, company_id, name, replace, expires_at, used_at FROM mcp_secret_link WHERE token_hash = ?`)
+  const link = await env.DB.prepare(`SELECT grant_id, company_id, name, replace, expires_at, used_at, routine_events FROM mcp_secret_link WHERE token_hash = ?`)
     .bind(hash)
     .first<LinkRow>();
   if (!link) return refuse(404, "Unknown link", "This isn't a secret link. Ask your agent for a new one.");
-  const used = () => refuse(410, "Link used", "This link was used already: each works once. Ask your agent for a new one (uploadSecretLink).");
-  const expired = () => refuse(410, "Link expired", `This link expired (they work ${MINUTES} minutes). Ask your agent for a new one (uploadSecretLink).`);
+  const routineEvents = link.routine_events ? link.routine_events.split(",") : null;
+  const again = routineEvents ? "setRoutineTrigger" : "uploadSecretLink";
+  const used = () => refuse(410, "Link used", `This link was used already: each works once. Ask your agent for a new one (${again}).`);
+  const expired = () => refuse(410, "Link expired", `This link expired (they work ${MINUTES} minutes). Ask your agent for a new one (${again}).`);
   const revoked = () => refuse(403, "Link revoked", "The connection that made this link was revoked, or it lost access to the company.");
   if (link.used_at) return used();
   if (Number(link.expires_at) <= Date.now()) return expired();
@@ -227,7 +249,7 @@ export async function handleMcpSecretLink(request: Request, env: Env, ctx: Pick<
         const go = await googleSignInRedirect(auth, request, url.pathname).catch(() => null);
         if (go) return go;
       }
-      return html(secretSignInHTML({ companyName: owner.companyName, signedInAs: session ? String(session.user.email || "") : undefined }), session ? 403 : 401);
+      return html(secretSignInHTML({ companyName: owner.companyName, signedInAs: session ? String(session.user.email || "") : undefined, routine: !!routineEvents }), session ? 403 : 401);
     }
   }
   const form = (status: number, error?: string) =>
@@ -238,6 +260,7 @@ export async function handleMcpSecretLink(request: Request, env: Env, ctx: Pick<
         ownerEmail: owner.ownerEmail,
         replaces: link.replace === 1,
         minutesLeft: Math.ceil((Number(link.expires_at) - Date.now()) / 60_000),
+        routineEvents: routineEvents ?? undefined,
         error
       }),
       status
@@ -253,7 +276,7 @@ export async function handleMcpSecretLink(request: Request, env: Env, ctx: Pick<
     return page ? form(status, line) : json({ error: line }, status);
   }
   const value = (isForm ? (new URLSearchParams(body.text).get("value") ?? "") : body.text).trim();
-  const bad = secretValueError(value);
+  const bad = routineEvents ? routineTokenError(value) : secretValueError(value);
   if (bad) {
     const hint = !page && !value ? " Send it as the body: printf %s \"$VALUE\" | curl -sS -X PUT --data-binary @- '<this url>'." : "";
     return page ? form(400, bad) : json({ error: bad + hint }, 400);
@@ -274,11 +297,19 @@ export async function handleMcpSecretLink(request: Request, env: Env, ctx: Pick<
     return revoked();
   }
   const { grant } = still;
-  const stub = env.COMPANY_DO.get(env.COMPANY_DO.idFromName(link.company_id)) as unknown as SecretStub;
+  const stub = env.COMPANY_DO.get(env.COMPANY_DO.idFromName(link.company_id)) as unknown as SecretStub & { mcpAccountNote(what: string): Promise<void> };
   let out: SecretSaveAnswer;
   let threw = false;
   try {
-    out = await stub.mcpSecret(link.name, value);
+    if (routineEvents) {
+      // A routine's token: the triggers in D1, and a note (events only)
+      const saved = await saveRoutineTrigger(env, link.company_id, link.name, routineEvents, value);
+      out = "error" in saved ? { ok: false, error: saved.error } : { ok: true, name: link.name, setAt: new Date(now).toISOString() };
+      if (out.ok) {
+        const what = `set a Claude routine to start on ${routineEvents.map((e) => noteValue(e, 30)).join(", ")} events, through a one-time link`;
+        ctx.waitUntil(stub.mcpAccountNote(what).catch((e) => console.error("routine link note failed", String((e as Error)?.name || "error").slice(0, 60))));
+      }
+    } else out = await stub.mcpSecret(link.name, value);
   } catch (e) {
     // It may have been saved: the link stays used
     threw = true;
@@ -290,7 +321,16 @@ export async function handleMcpSecretLink(request: Request, env: Env, ctx: Pick<
   // In the call log like a tool call: the name only
   ctx.waitUntil(
     env.DB.prepare(`INSERT INTO mcp_call (at, company_id, grant_id, client_name, tool, args, ok, ms) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`)
-      .bind(new Date(now).toISOString(), link.company_id, grant.id, grant.client_name, "secretLink", argsSummary({ name: link.name, via: isForm ? "page" : "curl" }), out.ok ? 1 : 0, Date.now() - now)
+      .bind(
+        new Date(now).toISOString(),
+        link.company_id,
+        grant.id,
+        grant.client_name,
+        routineEvents ? "routineLink" : "secretLink",
+        argsSummary(routineEvents ? { routine: link.name, events: routineEvents, via: isForm ? "page" : "curl" } : { name: link.name, via: isForm ? "page" : "curl" }),
+        out.ok ? 1 : 0,
+        Date.now() - now
+      )
       .run()
       .catch((e) => console.error("mcp secret link log failed", String(e).slice(0, 200)))
   );
@@ -298,6 +338,10 @@ export async function handleMcpSecretLink(request: Request, env: Env, ctx: Pick<
     const status = threw ? 500 : 400;
     if (!page) return json({ error: out.error }, status);
     return threw ? html(secretStateHTML("Not saved", out.error), status) : form(status, out.error);
+  }
+  if (routineEvents) {
+    const line = `The routine starts on ${routineEvents.join(", ")} events now. You can close this tab.`;
+    return page ? html(secretStateHTML("Saved", line)) : json({ ok: true, routine: link.name, events: routineEvents });
   }
   return page ? html(secretStateHTML("Saved", `${out.name} is saved. You can close this tab.`)) : json({ ok: true, name: out.name });
 }

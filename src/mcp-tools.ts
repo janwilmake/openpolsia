@@ -146,8 +146,7 @@ const WRITE_NOTES: Record<string, (a: any, out: any) => string | null> = {
   // Method and path only: never the body or the query
   stripeRequest: (a) => (String(a.method).toUpperCase() === "GET" ? null : `sent a ${a.mode === "live" ? "live" : "test"} Stripe request: ${q(`${String(a.method).toUpperCase()} ${String(a.path).split("?")[0]}`, 80)}`),
   stripeBranding: () => `changed the branding of the Stripe pages`,
-  // The event only: never the URL's token or the token
-  setRoutineTrigger: (a) => `set a Claude routine to start on ${q(a.event, 30)} events`,
+  // setRoutineTrigger is noted when the token arrives (mcp-secret.ts)
   deleteRoutineTrigger: (a) => `stopped ${q(a.event, 30)} events from starting a Claude routine`
 };
 

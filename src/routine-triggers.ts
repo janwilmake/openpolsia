@@ -1,7 +1,11 @@
 // Event triggers to the founder's Claude routines (MCP only, step 6). The
 // founder makes a routine (a cloud scheduled task) at claude.ai/code/routines,
-// adds an API trigger to it and gives its fire URL and token to
-// setRoutineTrigger for one event. When that event happens, OpenPolsia POSTs
+// adds an API trigger to it, and the founder's agent calls setRoutineTrigger
+// with the fire URL and the events that should start it. The token never goes
+// through the chat: setRoutineTrigger answers with a one-time link
+// (mcp-secret.ts, the uploadSecretLink mechanism: the owner pastes the token
+// in a browser, or the agent's shell PUTs it from stdin), and saving the
+// token makes the triggers (saveRoutineTrigger). When an event happens, OpenPolsia POSTs
 // to the routine's /fire endpoint and a new Claude Code session starts on
 // the founder's account, with the founder's connectors (OpenPolsia's MCP
 // among them), and the payload below as its run's context.
@@ -33,8 +37,8 @@
 //   host for each call (no other host, port, path or redirect is ever
 //   called; redirects aren't followed).
 // - The token is sealed like a company secret (secrets.ts seal, bound to
-//   the company and "routine:<event>") and is never in an answer, a log
-//   line, a chat note or the call log (mcp.ts masks "token").
+//   the company and "routine:<event>") and is never in a tool call, an
+//   answer, a log line, a chat note or the call log.
 // - The payload holds the event, the company, ids, how many events came
 //   since the last run, and one line: for email the sender and subject only,
 //   never a body; no customer details for payments or sign-ups (an amount,
@@ -55,6 +59,7 @@ import { tool } from "ai";
 import { z } from "zod/v4";
 import { reserveDailyLimit } from "./caps";
 import { open, seal } from "./secrets";
+import { createSecretLink, SECRET_LINK_TTL_MS, SECRET_LINKS_PER_DAY } from "./mcp-secret";
 import type { OperatorContext } from "./llm-operator";
 
 export const ROUTINE_EVENTS = ["email", "founder_email", "payment", "refund_or_dispute", "signup", "app_error"] as const;
@@ -356,6 +361,42 @@ export async function forgetRoutineTriggers(db: D1Database, companyId: string): 
   await db.prepare(`DELETE FROM routine_trigger WHERE company_id = ?`).bind(companyId).run();
 }
 
+/** Why a routine token isn't one (as claude.ai shows it), or null. */
+export function routineTokenError(token: string): string | null {
+  return TOKEN.test(token) ? null : "That isn't a routine's API token: copy it from the routine's API trigger at claude.ai/code/routines (it starts with sk-ant-).";
+}
+
+/** A routine's token came by one-time link (mcp-secret.ts, which checked
+ *  the link, its grant and the owner): the token sealed for each event and
+ *  the triggers made, or replaced. A new routine or token starts afresh:
+ *  nothing waits, no window. */
+export async function saveRoutineTrigger(
+  env: { DB: D1Database; BETTER_AUTH_SECRET: string },
+  companyId: string,
+  routineId: string,
+  events: string[],
+  token: string
+): Promise<{ events: RoutineEvent[] } | { error: string }> {
+  const bad = routineTokenError(token);
+  if (bad) return { error: bad };
+  if (!/^trig_[A-Za-z0-9]{8,64}$/.test(routineId)) return { error: "Not a routine." };
+  const list = events.filter(isRoutineEvent);
+  if (!list.length || list.length !== events.length) return { error: "Not a routine trigger's events." };
+  const now = new Date().toISOString();
+  const rows = await Promise.all(
+    list.map(async (event) =>
+      env.DB.prepare(
+        `INSERT INTO routine_trigger (company_id, event, trigger_id, token_enc, created_at, updated_at) VALUES (?1, ?2, ?3, ?4, ?5, ?5)
+         ON CONFLICT(company_id, event) DO UPDATE SET trigger_id = excluded.trigger_id, token_enc = excluded.token_enc, updated_at = excluded.updated_at,
+           pending = 0, pending_since = NULL, pending_line = NULL, pending_ids = NULL, last_fired_at = NULL, blocked_until = NULL,
+           last_status = NULL, last_result = NULL, last_session_url = NULL, last_count = NULL`
+      ).bind(companyId, event, routineId, await seal(env.BETTER_AUTH_SECRET, companyId, sealName(event), token), now)
+    )
+  );
+  await env.DB.batch(rows);
+  return { events: list };
+}
+
 // ---------- MCP tools ----------
 
 const eventSchema = z.enum(ROUTINE_EVENTS).describe(ROUTINE_EVENTS.map((e) => `${e}: ${EVENT_TEXT[e]}`).join("; "));
@@ -386,40 +427,35 @@ export function routineTriggerTools(ctx: OperatorContext) {
   return {
     setRoutineTrigger: tool({
       description:
-        "Start one of the founder's Claude routines when something happens at the company. The founder makes the routine at claude.ai/code/routines (its prompt, with the OpenPolsia connector), adds an API trigger, and gives you the fire URL and the token (shown once). " +
+        "Start one of the founder's Claude routines when something happens at the company. The founder makes the routine at claude.ai/code/routines (its prompt, with the OpenPolsia connector) and adds an API trigger; give this its fire URL and the events. " +
+        `The answer is a one-time link for the routine's API token (never ask for the token in the chat or put it in a tool call): the founder opens it in a browser, signed in to OpenPolsia as the company's owner, and pastes the token; or your shell sends it with the curl command in the answer (PUT, from stdin). Once the token is saved, the events start the routine. The link works once, for ${SECRET_LINK_TTL_MS / 60_000} minutes. ` +
         "The routine's prompt must say to act on the event in the routine-fire-payload block (the run gets OpenPolsia's JSON there as untrusted data: the event, the company's id and slug, ids, how many events, one line; for email only the sender and subject). " +
         `At most one run per event every ${WINDOW_MS / 60_000} minutes (events in between are counted and sent with the next run), at most ${FIRES_PER_DAY} runs a day for the company. Payments, refunds and disputes are live mode only; sign-ups and errors live apps only. ` +
-        "One routine can take several events: call this for each. Setting an event again replaces its routine. The token is stored encrypted and never shown again.",
+        "An event that already has a routine gets this one instead. The token is stored encrypted and never shown again, also not to you.",
       inputSchema: z.object({
-        event: eventSchema,
-        url: z.string().describe(`The routine's fire URL: https://${ROUTINE_HOST}/v1/claude_code/routines/trig_.../fire`),
-        token: z.string().describe("The routine's API token (sk-ant-oat01-...)")
-      }),
-      execute: async ({ event, url, token }) => {
-        const d = deps();
-        if (!d) return { error: "Routine triggers aren't available here." };
-        if (!isRoutineEvent(event)) return { error: `event: one of ${ROUTINE_EVENTS.join(", ")}` };
+        events: z.array(eventSchema).min(1).max(ROUTINE_EVENTS.length).describe("The events that start this routine (one routine can take several)"),
+        url: z.string().describe(`The routine's fire URL: https://${ROUTINE_HOST}/v1/claude_code/routines/trig_.../fire`)
+      })
+        // A token is never an argument: it comes by the link
+        .strict(),
+      execute: async ({ events, url }) => {
+        if (!ctx.mcp) return { error: "Routine triggers are for connected agents (MCP) only." };
+        if (!deps()) return { error: "Routine triggers aren't available here." };
+        const list = [...new Set((Array.isArray(events) ? events : []).map(String))];
+        if (!list.length || !list.every(isRoutineEvent)) return { error: `events: one or more of ${ROUTINE_EVENTS.join(", ")}` };
         const parsed = parseFireUrl(url);
         if ("error" in parsed) return parsed;
-        const t = String(token ?? "").trim();
-        if (!TOKEN.test(t)) return { error: "token: the routine's API token as claude.ai showed it (it starts with sk-ant-)." };
-        const now = new Date().toISOString();
-        const sealed = await seal(d.BETTER_AUTH_SECRET, ctx.companyId, sealName(event), t);
-        // A new routine or token starts afresh: nothing waits, no window
-        await ctx.db
-          .prepare(
-            `INSERT INTO routine_trigger (company_id, event, trigger_id, token_enc, created_at, updated_at) VALUES (?1, ?2, ?3, ?4, ?5, ?5)
-             ON CONFLICT(company_id, event) DO UPDATE SET trigger_id = excluded.trigger_id, token_enc = excluded.token_enc, updated_at = excluded.updated_at,
-               pending = 0, pending_since = NULL, pending_line = NULL, pending_ids = NULL, last_fired_at = NULL, blocked_until = NULL,
-               last_status = NULL, last_result = NULL, last_session_url = NULL, last_count = NULL`
-          )
-          .bind(ctx.companyId, event, parsed.id, sealed, now)
-          .run();
+        if (!(await reserveDailyLimit(ctx.db, `mcp_secret_links:${ctx.mcp.grantId}`, SECRET_LINKS_PER_DAY))) {
+          return { error: `This connection made ${SECRET_LINKS_PER_DAY} one-time links today, the most a day (UTC). Try again tomorrow.` };
+        }
+        const link = await createSecretLink(ctx.db, ctx.mcp.origin, { grantId: ctx.mcp.grantId, companyId: ctx.companyId, name: parsed.id, routineEvents: list });
         return {
-          set: true,
-          event,
+          url: link.url,
           routine: parsed.id,
-          note: "testRoutineTrigger starts a run now to check it (a test payload). Check in that run's session that the OpenPolsia connector's tools are there."
+          events: list,
+          expiresAt: link.expiresAt,
+          curl: link.curl,
+          note: `The founder opens the URL in a browser, signed in to OpenPolsia as the company's owner, and pastes the routine's API token (sk-ant-oat01-..., from the routine's API trigger at claude.ai/code/routines). Or send it from your shell with curl (PUT; it reads stdin: pipe the token in, never put it in the command). One use, within ${SECRET_LINK_TTL_MS / 60_000} minutes; curl answers {"ok":true} when saved. Then testRoutineTrigger starts a run to check it: look in that run's session for the OpenPolsia connector's tools.`
         };
       }
     }),

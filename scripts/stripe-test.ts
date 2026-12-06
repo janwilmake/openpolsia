@@ -118,6 +118,8 @@ d1db.exec(readFileSync(join(ROOT, "migrations/0029_stripe_app_rules.sql"), "utf8
 d1db.exec(readFileSync(join(ROOT, "migrations/0032_stripe_webhook_problem.sql"), "utf8"));
 d1db.exec(readFileSync(join(ROOT, "migrations/0035_stripe_fee_refunded.sql"), "utf8"));
 d1db.exec(readFileSync(join(ROOT, "migrations/0043_stripe_fee_tiers.sql"), "utf8"));
+// (0044 adds a column to the secret links of 0041)
+d1db.exec(readFileSync(join(ROOT, "migrations/0041_mcp_secret_link.sql"), "utf8"));
 d1db.exec(readFileSync(join(ROOT, "migrations/0044_routine_triggers.sql"), "utf8"));
 d1db.prepare("INSERT INTO company (id, user_id, name, slug, created_at) VALUES ('c1', 'u1', 'Acme Shop', 'acme', '2026-01-01')").run();
 d1db.prepare("INSERT INTO company (id, user_id, name, slug, created_at) VALUES ('c2', 'u2', 'Beta Co', 'beta', '2026-01-01')").run();

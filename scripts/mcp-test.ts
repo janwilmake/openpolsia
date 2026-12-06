@@ -43,7 +43,9 @@
 // answer is lost;
 // the value in no answer, log line, note or page; setSecret gone (an old
 // client's value still masked in the log).
-// MCP only, step 6: routine triggers (routine-triggers.ts): set, list,
+// MCP only, step 6: routine triggers (routine-triggers.ts): set by a
+// one-time link for the token (no token argument; one link for several
+// events; the page, curl and the form; a bad token doesn't spend it), list,
 // delete and test; only a fire URL at api.anthropic.com (other hosts,
 // ports, paths, queries refused); the token sealed and in no answer, log,
 // note or call log; each event's payload (no customer details), the
@@ -2791,11 +2793,22 @@ async function rt(name: string, args: Record<string, unknown> = {}) {
   return r;
 }
 const triggerRow = (event: string, company = "c1") => q(`SELECT * FROM routine_trigger WHERE company_id = ? AND event = ?`, company, event)[0];
-/** Set (or set again: nothing waits, no window) one event's trigger */
-async function setTrigger(event: string, url = FIRE_URL) {
+/** A one-time link for a routine's token (setRoutineTrigger) */
+async function routineLink(events: string[], url = FIRE_URL) {
   freshMinute();
-  const r = await rt("setRoutineTrigger", { event, url, token: ROUTINE_TOKEN });
+  main.prepare(`DELETE FROM daily_cap WHERE kind LIKE 'mcp_secret_links:%'`).run();
+  const r = await rt("setRoutineTrigger", { events, url });
   assert.equal(r.result.isError, false, r.result.content[0].text);
+  return toolJson(r) as { url: string; routine: string; events: string[]; expiresAt: string; curl: string; note: string };
+}
+/** Set (or set again: nothing waits, no window) one event's trigger: the
+ *  link, then the token PUT from the agent's shell */
+async function setTrigger(event: string, url = FIRE_URL) {
+  const link = await routineLink([event], url);
+  const res = await putValue(link.url, ROUTINE_TOKEN);
+  const text = await res.text();
+  routineAnswers.push(text);
+  assert.equal(res.status, 200, text);
 }
 const okAnswer = () => Response.json({ type: "routine_fire", claude_code_session_id: "session_y", claude_code_session_url: "https://claude.ai/code/session_y" });
 const status = (n: number, headers: Record<string, string> = {}) => () =>
@@ -2819,8 +2832,10 @@ function routineDeps(at: { t: number }, answers: (() => Response)[] = []) {
   return { deps, calls, sleeps };
 }
 
-await test("setRoutineTrigger: only a fire URL at api.anthropic.com; the token is sealed and in no answer, call log or note", async () => {
+await test("setRoutineTrigger: only a fire URL at api.anthropic.com; never a token in the call, a one-time link for it instead", async () => {
   freshMinute();
+  main.prepare(`DELETE FROM daily_cap WHERE kind LIKE 'mcp_secret_links:%'`).run();
+  const linksBefore = linkRows().length;
   const bad = [
     "http://api.anthropic.com/v1/claude_code/routines/trig_01ABCDEFGH/fire",
     "https://evil.example/v1/claude_code/routines/trig_01ABCDEFGH/fire",
@@ -2839,29 +2854,81 @@ await test("setRoutineTrigger: only a fire URL at api.anthropic.com; the token i
   ];
   for (const url of bad) {
     assert.ok("error" in parseFireUrl(url), url);
-    const r = await rt("setRoutineTrigger", { event: "email", url, token: ROUTINE_TOKEN });
+    const r = await rt("setRoutineTrigger", { events: ["email"], url });
     assert.equal(r.result.isError, true, `refused: ${url}`);
   }
   assert.deepEqual(parseFireUrl(FIRE_URL), { id: "trig_01ABCDEFGHJKLMNOPQRSTUVW" });
-  assert.equal((await rt("setRoutineTrigger", { event: "email", url: FIRE_URL, token: "not a token" })).result.isError, true);
-  assert.equal((await rt("setRoutineTrigger", { event: "everything", url: FIRE_URL, token: ROUTINE_TOKEN })).result.isError, true);
+  assert.equal((await rt("setRoutineTrigger", { events: ["everything"], url: FIRE_URL })).result.isError, true);
+  assert.equal((await rt("setRoutineTrigger", { events: [], url: FIRE_URL })).result.isError, true);
+  // A token in the call is refused (and masked in the call log)
+  const withToken = await rt("setRoutineTrigger", { events: ["email"], url: FIRE_URL, token: ROUTINE_TOKEN });
+  assert.equal(withToken.result.isError, true, "no token argument");
+  assert.ok(!JSON.stringify(withToken).includes(ROUTINE_TOKEN));
+  assert.ok(!callArgs("setRoutineTrigger").some((l) => l.args.includes(ROUTINE_TOKEN)));
+  assert.equal(linkRows().length, linksBefore, "no link made");
   assert.equal(q(`SELECT COUNT(*) AS n FROM routine_trigger`)[0].n, 0, "nothing stored");
 
-  const r = await rt("setRoutineTrigger", { event: "email", url: FIRE_URL, token: ROUTINE_TOKEN });
-  assert.equal(r.result.isError, false, r.result.content[0].text);
-  assert.equal(toolJson(r).routine, "trig_01ABCDEFGHJKLMNOPQRSTUVW");
-  assert.ok(!JSON.stringify(r).includes(ROUTINE_TOKEN));
-  const row = triggerRow("email");
-  assert.equal(row.trigger_id, "trig_01ABCDEFGHJKLMNOPQRSTUVW");
-  assert.ok(!row.token_enc.includes(ROUTINE_TOKEN) && !row.token_enc.includes("RoutineTokenValue"));
-  assert.equal(await openSealed(SECRET, "c1", "routine:email", row.token_enc), ROUTINE_TOKEN, "sealed for this company and event");
-  assert.equal(await openSealed(SECRET, "c2", "routine:email", row.token_enc), null);
-  assert.equal(await openSealed(SECRET, "c1", "routine:payment", row.token_enc), null);
-  const logged = callArgs("setRoutineTrigger").at(-1)!;
+  // One link for several events (one routine)
+  const link = await routineLink(["email", "payment", "email"]);
+  assert.deepEqual(link.events, ["email", "payment"]);
+  assert.equal(link.routine, "trig_01ABCDEFGHJKLMNOPQRSTUVW");
+  assert.match(link.url, /^https:\/\/openpolsia\.com\/mcp\/secret\/opsl_/);
+  assert.match(link.curl, /^curl -sS -X PUT --data-binary @- '/);
+  assert.match(link.note, /pastes the routine's API token/);
+  const row = linkRows().at(-1);
+  assert.equal(row.name, "trig_01ABCDEFGHJKLMNOPQRSTUVW");
+  assert.equal(row.routine_events, "email,payment");
+  assert.equal(row.company_id, "c1");
+  assert.equal(q(`SELECT COUNT(*) AS n FROM routine_trigger`)[0].n, 0, "nothing until the token arrives");
+  const notes = accountNotes.length;
+
+  // The page: only for the owner, signed in; it asks for the routine's token
+  const anon = await call(link.url);
+  assert.equal(anon.status, 401);
+  assert.match(await anon.text(), /to add this routine's token/);
+  const pageRes = await openPage(link.url);
+  assert.equal(pageRes.status, 200);
+  const pageText = await pageRes.text();
+  assert.match(pageText, /Claude routine token/);
+  assert.match(pageText, /trig_01ABCDEFGHJKLMNOPQRSTUVW/);
+  assert.match(pageText, /It starts the routine on: email, payment\./);
+  assert.doesNotMatch(pageText, /A secret for/);
+
+  // Not a token: refused, the link not spent
+  const wrong = await putValue(link.url, "not-a-token");
+  assert.equal(wrong.status, 400);
+  assert.match(await wrong.text(), /isn't a routine's API token/);
+  assert.equal(linkRows().at(-1).used_at, null);
+  // The token from the agent's shell: both triggers made
+  const ok = await putValue(link.url, ROUTINE_TOKEN + "\n");
+  const okText = await ok.text();
+  routineAnswers.push(okText);
+  assert.equal(ok.status, 200, okText);
+  assert.deepEqual(JSON.parse(okText), { ok: true, routine: "trig_01ABCDEFGHJKLMNOPQRSTUVW", events: ["email", "payment"] });
+  for (const event of ["email", "payment"]) {
+    const t = triggerRow(event);
+    assert.equal(t.trigger_id, "trig_01ABCDEFGHJKLMNOPQRSTUVW");
+    assert.ok(!t.token_enc.includes(ROUTINE_TOKEN) && !t.token_enc.includes("RoutineTokenValue"));
+    assert.equal(await openSealed(SECRET, "c1", `routine:${event}`, t.token_enc), ROUTINE_TOKEN, "sealed for this company and event");
+    assert.equal(await openSealed(SECRET, "c2", `routine:${event}`, t.token_enc), null);
+  }
+  assert.equal(await openSealed(SECRET, "c1", "routine:signup", triggerRow("email").token_enc), null);
+  assert.equal((await putValue(link.url, ROUTINE_TOKEN)).status, 410, "one use");
+  assert.equal(accountNotes.length, notes + 1);
+  assert.deepEqual(accountNotes.at(-1), { company: "c1", what: "set a Claude routine to start on `email`, `payment` events, through a one-time link" });
+  const logged = q(`SELECT tool, args, ok FROM mcp_call WHERE tool = 'routineLink' ORDER BY id`).at(-1);
+  assert.equal(logged.ok, 1);
   assert.ok(!logged.args.includes(ROUTINE_TOKEN), logged.args);
-  assert.match(logged.args, /"token":"\*\*\*"/);
-  assert.equal(c1Notes().at(-1).content, "(Note: An outside agent (MCP) set a Claude routine to start on `email` events.)");
+  assert.match(logged.args, /trig_01ABCDEFGHJKLMNOPQRSTUVW/);
+
+  // The page's form works too (another routine for signup)
+  const other = await routineLink(["signup"], FIRE_URL.replace("UVW", "XYZ"));
+  const form = await postForm(other.url, ROUTINE_TOKEN);
+  assert.equal(form.status, 200);
+  assert.match(await form.text(), /starts on signup events now/);
+  assert.equal(triggerRow("signup").trigger_id, "trig_01ABCDEFGHJKLMNOPQRSTXYZ");
   assert.equal(routineCalls.length, 0, "setting it calls nothing");
+  main.prepare(`DELETE FROM routine_trigger WHERE event != 'email'`).run();
 });
 
 await test("testRoutineTrigger: one POST to the fire URL with the token and a test payload, no redirects; listRoutineTriggers shows it, never the token", async () => {

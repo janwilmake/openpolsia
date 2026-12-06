@@ -33,3 +33,7 @@ CREATE TABLE IF NOT EXISTS routine_trigger (
   PRIMARY KEY (company_id, event)
 );
 CREATE INDEX IF NOT EXISTS routine_trigger_pending ON routine_trigger (pending_since) WHERE pending > 0;
+-- setRoutineTrigger gives a one-time link (mcp-secret.ts) that takes the
+-- routine's token: set on those links only, the events it sets (comma-
+-- separated); the link's name is then the routine's trig_ id.
+ALTER TABLE mcp_secret_link ADD COLUMN routine_events TEXT;
