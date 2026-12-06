@@ -1,6 +1,6 @@
 ---
 name: launch
-description: "Launch an offer for the founder's OpenPolsia company and take payments: a concrete offer or pre-order, a Stripe payment link or checkout on the website (test mode first), real payments once the founder verified with Stripe, invoices and quotes, the legal pages (terms, privacy, refunds, imprint) and launch day (share links per channel, where to post, a checklist). Use when the website has sign-ups or interest but nothing to buy, when the founder wants to sell, take pre-orders or get paid, asks whether a payment came in, plans a launch, needs terms or a privacy page, or wants to send an invoice or a quote."
+description: "Launch an offer for the founder's OpenPolsia company and take payments: a concrete offer or pre-order, a Stripe payment link or checkout on the website (test mode first), real payments once the founder verified with Stripe, a digital download (PDF, template, course file) with a download link after payment, invoices and quotes, the legal pages (terms, privacy, refunds, imprint) and launch day (share links per channel, where to post, a checklist). Use when the website has sign-ups or interest but nothing to buy, when the founder wants to sell, take pre-orders, sell a digital product or get paid, asks whether a payment came in, plans a launch, needs terms or a privacy page, or wants to send an invoice or a quote."
 ---
 
 # Launch
@@ -33,6 +33,8 @@ The simplest way to sell is a payment link:
 3. The founder (or you, in a browser) pays once in test mode: card 4242 4242 4242 4242, any future date, any CVC. `stripeStatus` shows the test payment.
 
 A checkout inside an app (a shop, bookings, subscriptions) is a worker app with Stripe: see payments.md.
+
+A digital product (a PDF, a zip of templates, a course file, software with a licence key): downloads.md (in this skill) has the app to copy. The buyer ticks the EU withdrawal-waiver box, pays with Stripe Checkout and gets a signed download link that expires and has a limited number of downloads; the live app gets the file with `copyFile`.
 
 ## 3. Real payments
 
