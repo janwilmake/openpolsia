@@ -600,17 +600,40 @@ await test("STRIPE_TAX on: the plan's and top-ups' Checkout add VAT (billing add
   await credit(d1, 20, "pi_tax2");
   await webhook(env, "charge.refunded", { id: "ch_tax2", object: "charge", payment_intent: "pi_tax2", amount: 2420, amount_refunded: 605 });
   assert.equal(await balance(d1), 18, "a quarter of the payment: $5 of the credit");
+  // A partial dispute of a taxed payment: its share of the credit (the payment read from Stripe)
+  await credit(d1, 20, "pi_tax3");
+  pi("pi_tax3", { cents: 2000 }).amount_received = 2420;
+  await webhook(env, "charge.dispute.created", { id: "dp_tax3", object: "dispute", payment_intent: "pi_tax3", charge: "ch_tax3", amount: 1210 });
+  assert.equal(await balance(d1), 28, "half the payment disputed: $10 of the $20 credit");
+  await webhook(env, "charge.dispute.created", { id: "dp_other", object: "dispute", payment_intent: "pi_not_ours", charge: "ch_other", amount: 1000 });
+  assert.equal(await balance(d1), 28, "another product's dispute: nothing, and no Stripe read");
 
-  // No address saved to tax by: auto-recharge off, one email
-  emails.length = 0;
-  walletStripe.taxCalculation = async () => {
-    throw Object.assign(new Error("We could not determine the customer's tax location"), { type: "StripeInvalidRequestError", code: "customer_tax_location_invalid" });
+  // No address saved to tax by: the saved card's country
+  const noAddress = Object.assign(new Error("We could not determine the customer's tax location"), { type: "StripeInvalidRequestError", code: "customer_tax_location_invalid" });
+  const byCountry: any[] = [];
+  walletStripe.taxCalculation = async (_env, o) => {
+    if (!o.country) throw noAddress;
+    byCountry.push(o);
+    return { id: `taxcalc_${o.country}`, amountTotal: Math.round(o.cents * 1.21) };
   };
-  await drawHold(d1, "c1", monthOf(Date.now()), 16 * M);
+  walletStripe.cardCountry = async (_env, pm) => (pm === "pm_1" ? "NL" : null);
+  walletStripe.recharge = async (_env, o, tax) => {
+    sent.push({ o, tax });
+    const p = pi(`pi_rc_country${sent.length}`, { cents: o.cents, kind: RECHARGE_KIND, claim: o.key });
+    p.amount_received = tax!.amountTotal;
+    return p;
+  };
+  await drawHold(d1, "c1", monthOf(Date.now()), 26 * M);
+  assert.equal(await rechargeNow(env, "u1"), "charged");
+  assert.deepEqual([byCountry.length, byCountry[0].country, sent.at(-1).tax.id], [1, "NL", "taxcalc_NL"]);
+  // Neither an address nor a card country: auto-recharge off, one email
+  emails.length = 0;
+  walletStripe.cardCountry = async () => null;
+  await drawHold(d1, "c2", monthOf(Date.now()), 20 * M);
   assert.equal(await rechargeNow(env, "u1"), "failed");
   assert.equal((await walletSettings(d1, "u1")).autoOn, false);
   assert.equal(emails.filter((e) => /Auto-recharge failed/.test(e.subject)).length, 1);
-  assert.match(emails.find((e) => /Auto-recharge failed/.test(e.subject))!.text, /no billing address for VAT/);
+  assert.match(emails.find((e) => /Auto-recharge failed/.test(e.subject))!.text, /no billing address or card country for VAT/);
 });
 
 await test("wallet low (auto-recharge off): one email a month, only for a wallet that had credit", async () => {

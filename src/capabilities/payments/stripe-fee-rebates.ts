@@ -14,8 +14,11 @@
 // brackets, and no month of the notice period costs more than the brackets
 // would. Payments that Stripe took at 10% need nothing here unless the
 // brackets come lower (above about €1,400 a month), or Stripe still took
-// 20% of them. Later months get no row and no check; a refund of a payment
-// from a bracket month still marks that month.
+// 20% of them. Later months are checked too, by each payment's own fee alone
+// (the company's rate and the minimum): what Stripe took above it comes back
+// (a deal's rate, a Dashboard rule set wrong); refunds there get their share
+// at once and mark the month for another check.
+// (A refund of a bracket month's payment is left to that month's check.)
 //
 // What is owed is read from Stripe every time, never from what we wrote:
 // - the month's payments: the company's charges created in that month
@@ -71,7 +74,7 @@
 
 import type { Env } from "../../platform/types";
 import { platformCall, platformKey, getAccount, addRevenue, feeShare, countedLostDisputes, StripeApiError, STRIPE_MODES, FEE_BY_STRIPE, type StripeMode } from "./stripe-connect";
-import { bracketFee, bracketMonths, feeBrackets, feeTiersFrom, inBrackets, isMonth, monthOf, monthRange, previousMonth, STRIPE_FEE_BPS, type BracketMonths } from "./fee-tiers";
+import { bracketFee, bracketMonths, checkedMonth, feeBrackets, feeTiersFrom, inBrackets, isMonth, monthOf, monthRange, previousMonth, STRIPE_FEE_BPS, type BracketMonths } from "./fee-tiers";
 import { FEE_BPS, companyFeeBps, feeFlatFrom, paymentFee } from "./fee";
 
 /** Per cron run: months checked (live first) and Stripe calls; per month
@@ -212,7 +215,10 @@ export function planMonth(input: {
   const flatFeeEur = rated.reduce((n, l) => n + l.flatFee * (l.eurPerUnit || 0), 0);
   const targetEur = monthTarget(revenueEur, flatRevenueEur, flatFeeEur, input.ceiling !== false);
   const plan: MonthPlan = { revenueEur, flatRevenueEur, keptEur: Math.floor(keptEur + 1e-9), targetEur, currencies };
-  if (!(keptEur > targetEur)) return plan;
+  // After the bracket months a cent of rounding per payment is no refund (each
+  // refund already got its share back at once; Stripe rounds its own way)
+  const tolerance = input.ceiling === false ? input.payments.filter((p) => p.flat).length : 0;
+  if (!(keptEur > targetEur + tolerance)) return plan;
   const share = targetEur / keptEur;
   for (const l of rated) {
     l.target = Math.min(l.kept, Math.ceil(l.kept * share - 1e-9));
@@ -285,10 +291,10 @@ async function allOf(call: Call, env: Env, mode: StripeMode, path: string, param
   throw new Error(`more than 1,000 items at ${path}`);
 }
 
-/** Why a month gets no check (outside the bracket months), or null. */
+/** Why a month gets no check (before FEE_TIERS_FROM, or no check at all), or null. */
 function notBracketMonth(env: Pick<Env, "FEE_TIERS_FROM">, b: BracketMonths | null, month: string): string | null {
-  if (inBrackets(b, month)) return null;
-  return `${month} doesn't go by the brackets (FEE_TIERS_FROM is ${feeTiersFrom(env) || "not set"}${b?.until ? `; the last month is ${b.until}, the end of the flat fee's notice period` : ""}).`;
+  if (checkedMonth(b, month)) return null;
+  return `${month} isn't checked (FEE_TIERS_FROM is ${feeTiersFrom(env) || "not set"}).`;
 }
 
 /** One company's month, one mode: read from Stripe, and with `apply` the
@@ -308,7 +314,8 @@ export async function rebateMonth(
   const flatFrom = await feeFlatFrom(env);
   // The company's rate (its own by agreement, else 10%) for the payments from the flat start
   const bps = await companyFeeBps(env.DB, companyId);
-  const outside = notBracketMonth(env, bracketMonths(env, flatFrom), month);
+  const months = bracketMonths(env, flatFrom);
+  const outside = notBracketMonth(env, months, month);
   if (outside) throw new Error(outside);
   const result: RebateResult = { month, mode, apply: opts.apply, revenueEur: 0, flatRevenueEur: 0, keptEur: 0, targetEur: 0, currencies: [], pending: false };
   const hold = opts.holdPending !== false;
@@ -456,7 +463,8 @@ export async function rebateMonth(
   for (const c of Object.keys(units)) if (units[c] > 0 && cents[c] > 0) rates[c] = cents[c] / units[c];
   for (const c of Object.keys(chUnits)) if (!rates[c] && chUnits[c] > 0 && chCents[c] > 0) rates[c] = chCents[c] / chUnits[c];
 
-  const plan = planMonth({ payments, fees, rates });
+  // A bracket month: the brackets as a ceiling; later ones each payment's own fee alone
+  const plan = planMonth({ payments, fees, rates, ceiling: inBrackets(months, month) });
   result.revenueEur = plan.revenueEur;
   result.flatRevenueEur = plan.flatRevenueEur;
   result.keptEur = plan.keptEur;
@@ -494,6 +502,13 @@ export async function rebateMonth(
     if (result.error || outOfCalls) break;
   }
   const now = new Date(nowMs).toISOString();
+  // The fee where the charge didn't say it (no application_fee_amount on it):
+  // the dashboard and /admin/metrics read it from here
+  for (const fee of feeObjects.values()) {
+    const charge = typeof fee?.charge === "string" ? fee.charge : fee?.charge?.id;
+    if (charge && Number.isInteger(fee?.amount))
+      await env.DB.prepare("UPDATE stripe_charge SET fee = ? WHERE charge_id = ? AND company_id = ? AND fee IS NULL").bind(fee.amount, charge, companyId).run().catch(() => null);
+  }
   for (const line of result.currencies) {
     const done = line.done.reduce((n, r) => n + r.amount, 0);
     await env.DB.prepare(
@@ -648,21 +663,20 @@ export async function adminRebateMonth(
 
 /** The hourly cron: months that are over get a row per connected account
  *  (a day after they end), and due rows are checked, live first, each with
- *  at most callsPerMonth calls. Only the bracket months (fee-tiers.ts
- *  bracketMonths: none without FEE_TIERS_FROM, none after the flat fee's
- *  notice period). */
+ *  at most callsPerMonth calls. Every month from FEE_TIERS_FROM on
+ *  (fee-tiers.ts checkedMonth: the bracket months with the brackets as a
+ *  ceiling, later ones by each payment's own fee); none without it. */
 export async function runFeeRebates(env: Env, nowMs = Date.now(), limits = REBATE_LIMITS): Promise<{ checked: number; refunded: number; errors: number; busy: number }> {
   const out = { checked: 0, refunded: 0, errors: 0, busy: 0 };
   const b = await feeBrackets(env);
   if (!b) return out;
   const { from } = b;
-  const until = b.until || "9999-12";
   const modes = STRIPE_MODES.filter((m) => platformKey(env, m));
   if (!modes.length) return out;
-  // Months over for a day, from FEE_TIERS_FROM up to the last bracket month, at most a year back
+  // Months over for a day, from FEE_TIERS_FROM on, at most a year back
   const months: string[] = [];
   for (let m = previousMonth(monthOf(nowMs / 1000)); m >= from && months.length < 12; m = previousMonth(m)) {
-    if (m <= until && nowMs >= monthRange(m).end * 1000 + limits.graceMs) months.push(m);
+    if (nowMs >= monthRange(m).end * 1000 + limits.graceMs) months.push(m);
   }
   for (const mode of modes) {
     for (const m of months) {
@@ -674,13 +688,13 @@ export async function runFeeRebates(env: Env, nowMs = Date.now(), limits = REBAT
         .run();
     }
   }
-  // Only rows this run can check (a bracket month, a mode with a key)
+  // Only rows this run can check (a month from FEE_TIERS_FROM on, a mode with a key)
   const { results } = await env.DB.prepare(
     `SELECT company_id, mode, month FROM stripe_fee_month
-     WHERE state != 'done' AND due_at <= ? AND (lease_until IS NULL OR lease_until < ?) AND month >= ? AND month <= ? AND mode IN (${modes.map(() => "?").join(", ")})
+     WHERE state != 'done' AND due_at <= ? AND (lease_until IS NULL OR lease_until < ?) AND month >= ? AND mode IN (${modes.map(() => "?").join(", ")})
      ORDER BY mode = 'live' DESC, due_at LIMIT ?`
   )
-    .bind(iso(nowMs), iso(nowMs), from, until, ...modes, limits.monthsPerRun)
+    .bind(iso(nowMs), iso(nowMs), from, ...modes, limits.monthsPerRun)
     .all<{ company_id: string; mode: StripeMode; month: string }>();
   let left = limits.callsPerRun;
   for (const row of results || []) {

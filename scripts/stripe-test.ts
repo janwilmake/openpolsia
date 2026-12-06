@@ -69,7 +69,7 @@ import { paymentsSummary, refreshStaleAccounts, revokeAppRules, allowAppKind, re
 import { feeShare, planFeeReturns, returnPastFees, returnRefundedFees, feeReturnsFrom, forgetFeeReturnsFrom, disputeFeeReturnsFrom, forgetDisputeFeeStart, updateBusinessUrls } from "../src/capabilities/payments/stripe-connect";
 import { feeReturnWarningsHTML, feeRebateWarningsHTML } from "../src/platform/pages/admin-metrics";
 import { askApproval, liveModeText, pastMonthText, stripeReadTool, stripeWriteTool, stripeRequestAlias } from "../src/capabilities/payments/stripe-tools";
-import { bracketFee, bracketMonths, bracketNote, inBrackets, monthOf, monthRange, previousMonth, settledMonth, withFeeDates } from "../src/capabilities/payments/fee-tiers";
+import { bracketFee, bracketMonths, bracketNote, checkedMonth, checkedMonthOver, inBrackets, markFeeMonthDue, monthOf, monthRange, previousMonth, settledMonth, withFeeDates } from "../src/capabilities/payments/fee-tiers";
 import { FEE_BPS, FEE_TEXT, feeFlatFrom, forgetFeeFlatFrom, feeOverRate, companyFeeBps, feeText, validFeeBps, paymentFee, feeMinOf } from "../src/capabilities/payments/fee";
 import { monthTarget, planMonth, rebateMonth, runFeeRebates, feeRebateProblems, adminRebateMonth, checkMonth, REBATE_LIMITS, ADMIN_MAX_CALLS, RebateBudgetError } from "../src/capabilities/payments/stripe-fee-rebates";
 import { webhookWarningsHTML } from "../src/platform/pages/admin-metrics";
@@ -123,6 +123,7 @@ d1db.exec(readFileSync(join(ROOT, "migrations/0032_stripe_webhook_problem.sql"),
 d1db.exec(readFileSync(join(ROOT, "migrations/0035_stripe_fee_refunded.sql"), "utf8"));
 d1db.exec(readFileSync(join(ROOT, "migrations/0043_stripe_fee_tiers.sql"), "utf8"));
 d1db.exec(readFileSync(join(ROOT, "migrations/0062_stripe_dispute_lost.sql"), "utf8"));
+d1db.exec("CREATE TABLE IF NOT EXISTS user_billing (user_id TEXT PRIMARY KEY, stripe_customer_id TEXT, subscription_status TEXT, stripe_subscription_id TEXT, subscribed_company_count INTEGER DEFAULT 0)");
 d1db.exec(readFileSync(join(ROOT, "migrations/0069_fee_flat.sql"), "utf8"));
 // (0044 adds a column to the secret links of 0041)
 d1db.exec(readFileSync(join(ROOT, "migrations/0041_mcp_secret_link.sql"), "utf8"));
@@ -500,6 +501,8 @@ const env: any = {
   STRIPE_TEST_SECRET_KEY: "sk_test_platform",
   RESEND_API_KEY: "re_test_platform_mail",
   FEE_RETURNS_FROM: "2026-12-01T21:00:00Z",
+  // The tests from before the flat fee keep the brackets; the flat fee's own tests set it
+  FEE_FLAT_FROM: "2099-01-01T00:00:00Z",
   // Lost disputes get the fee back when lost from an hour ago on (this rule's deploy)
   DISPUTE_FEE_RETURNS_FROM: new Date(Date.now() - 3600_000).toISOString(),
   COMPANY_DO: {
@@ -3376,7 +3379,7 @@ await test("the monthly refund: a dry run, then once per month (a second look a 
     );
     assert.equal(rebatePosts().length, n, "a dry run refunds nothing");
     await assert.rejects(rebateMonth(env, "live", "c9", THIS_MONTH, { apply: false }), /isn't over/);
-    await assert.rejects(rebateMonth(env, "live", "c9", M2, { apply: false, nowMs: JOB_NOW }), /doesn't go by the brackets/);
+    await assert.rejects(rebateMonth(env, "live", "c9", M2, { apply: false, nowMs: JOB_NOW }), /isn't checked/);
 
     // Not before the month is over for a day
     await quietly(() => runFeeRebates(env, (monthRange(THIS_MONTH).start + 3600) * 1000, ALL_MONTHS));
@@ -3809,38 +3812,54 @@ await test("the change to the flat fee: payments before it keep the brackets (th
     // P1, all after the change: €50 at 10% (€5), and €100 Stripe still took 20% of (the rule changed late)
     const c = tierCharge(50_00, { month: P1, fee: 5_00 });
     const d = tierCharge(100_00, { month: P1 });
-    // P0, after the notice period: €100 at 10%
+    // P0, after the notice period: €100 at 10%; €100 Stripe took 20% of (a rule set wrong); €2 at the minimum
     const e = tierCharge(100_00, { month: P0, fee: 10_00 });
+    const e2 = tierCharge(100_00, { month: P0 });
+    const e3 = tierCharge(2_00, { month: P0, fee: 30 });
 
     const n = rebatePosts().length;
     await quietly(() => runFeeRebates(env, JOB_NOW, ALL_MONTHS));
     assert.equal(keptOf(a, b), 185_00, "P2: the brackets of the whole month");
     assert.equal(keptOf(c, d), 15_00, "P1: 10% of €150 (Stripe's extra 10% of €100 back)");
-    assert.equal(keptOf(e), 10_00, "P0: final at 10%");
-    assert.equal(monthRow("live", P0), undefined, "no row for a month after the notice period");
-    assert.ok(monthRow("live", P2) && monthRow("live", P1));
+    assert.deepEqual([keptOf(e), keptOf(e2), keptOf(e3)], [10_00, 10_00, 30], "P0: no brackets, each payment's own fee: Stripe's extra 10% back, the minimum kept");
+    assert.ok(monthRow("live", P2) && monthRow("live", P1) && monthRow("live", P0));
     // The second look a week later, then nothing more: never refunded twice
     await quietly(() => runFeeRebates(env, JOB_LATER, ALL_MONTHS));
     await quietly(() => runFeeRebates(env, JOB_LATER + 30 * 86400_000, ALL_MONTHS));
     const posts = rebatePosts().length - n;
-    assert.deepEqual([monthRow("live", P2).state, monthRow("live", P1).state], ["done", "done"]);
+    assert.deepEqual([monthRow("live", P2).state, monthRow("live", P1).state, monthRow("live", P0).state], ["done", "done", "done"]);
     feeIdem.clear();
     const again = await rebateMonth(env, "live", "c9", P2, { apply: true, nowMs: JOB_LATER });
     assert.deepEqual(again.currencies.map((x) => x.owed), [0], "read from Stripe again: nothing owed");
     assert.equal(rebatePosts().length - n, posts);
-    await assert.rejects(rebateMonth(env, "live", "c9", P0, { apply: false, nowMs: JOB_NOW }), /doesn't go by the brackets.*the last month is/);
-    assert.match(String((await adminRebateMonth(env, "c9", "live", P0, { apply: true, nowMs: JOB_NOW })).error), /doesn't go by the brackets/);
+    await assert.rejects(rebateMonth(env, "live", "c9", previousMonth(P2), { apply: false, nowMs: JOB_NOW }), /isn't checked/);
+    assert.match(String((await adminRebateMonth(env, "c9", "live", previousMonth(P2), { apply: true, nowMs: JOB_NOW })).error), /isn't checked/);
 
-    // A refund of P0's payment: 10% of the refunded part back at once, no month marked
+    // A refund of P0's payment: 10% of the refunded part back at once; the month is checked again, and nothing more goes
     const r = dashRefund(e, 50_00);
     assert.equal((await feeEv("evt_flat_r1", "refund.created", r, "live")).status, 200);
     assert.equal(feeOf(e).amount_refunded, 5_00, "half the €10 fee");
-    assert.equal(monthRow("live", P0), undefined);
     // The rest of it, then a second event: never more than the fee
     const r2 = dashRefund(e, 50_00);
     await feeEv("evt_flat_r2", "refund.created", r2, "live");
     await feeEv("evt_flat_r2b", "charge.refunded", e, "live");
     assert.equal(feeOf(e).amount_refunded, 10_00);
+    assert.equal(monthRow("live", P0).state, "due", "marked for another check");
+    const p0Posts = rebatePosts().length;
+    await quietly(() => runFeeRebates(env, JOB_LATER + 30 * 86400_000 + 3600_000, ALL_MONTHS));
+    assert.equal(rebatePosts().length, p0Posts, "nothing owed after the refund's own return");
+    // A deal: the company's own rate (5%) is P0's target from its next check
+    d1db.prepare("UPDATE company SET fee_bps = 500 WHERE id = 'c9'").run();
+    try {
+      // A charge whose event didn't say the fee (no application_fee_amount): the check keeps it from the fee object
+      d1db.prepare("INSERT INTO stripe_charge (charge_id, company_id, mode, currency, captured, refunded, fee, created_at, updated_at) VALUES (?, 'c9', 'live', 'eur', 200, 0, NULL, ?, ?) ON CONFLICT(charge_id) DO UPDATE SET fee = NULL").run(e3.id, new Date(e3.created * 1000).toISOString(), new Date().toISOString());
+      await markFeeMonthDue(DB, "c9", "live", P0);
+      await quietly(() => runFeeRebates(env, JOB_LATER + 30 * 86400_000 + 2 * 3600_000, ALL_MONTHS));
+      assert.deepEqual([keptOf(e2), keptOf(e3)], [5_00, 30], "5% of €100; the €2 payment keeps the €0.30 minimum");
+      assert.equal((d1db.prepare("SELECT fee FROM stripe_charge WHERE charge_id = ?").get(e3.id) as any).fee, 30);
+    } finally {
+      d1db.prepare("UPDATE company SET fee_bps = NULL WHERE id = 'c9'").run();
+    }
     // A refund of P1's payment after its month: the month is checked again (not 10% of it on the spot)
     const before = feeOf(c).amount_refunded;
     await feeEv("evt_flat_r3", "refund.created", dashRefund(c, 50_00), "live");
@@ -3875,7 +3894,7 @@ await test("the flat fee's start: FEE_FLAT_FROM, else when migration 0069 ran, e
     assert.match(dated, /10% of each payment a company takes, at least €0\.30 \(or about the same in\s+the payment's currency\) and never more than the payment, for payments made from 8 December 2026/);
     assert.match(dated, /up\s+to the end of January 2027, no calendar month costs more/);
     assert.match(dated, /Selling more than\s+\$10,000 a month\? Talk to us for a lower rate: <a href="mailto:support@firmkit.cc">/);
-    assert.match(await bracketNote({ ...env, FEE_FLAT_FROM: "2026-12-08T09:00:00Z", FEE_TIERS_FROM: "2026-12" }, Date.UTC(2026, 11, 20)), /Payments from before 8 December 2026 went by the earlier monthly brackets.*Up to the end of January 2027/);
+    assert.match(await bracketNote({ ...env, FEE_FLAT_FROM: "2026-12-08T09:00:00Z", FEE_TIERS_FROM: "2026-12" }, Date.UTC(2026, 11, 20)), /Payments from before 8 December 2026, 09:00 UTC went by the earlier monthly brackets.*Up to the end of January 2027/);
     assert.equal(await bracketNote({ ...env, FEE_FLAT_FROM: "2026-12-08T09:00:00Z", FEE_TIERS_FROM: "2026-12" }, Date.UTC(2027, 2, 2)), null, "gone once the last bracket month is settled");
 
     // A company's own rate (the admin route sets it): the estimate and the AI use it
@@ -3912,6 +3931,85 @@ await test("the flat fee's start: FEE_FLAT_FROM, else when migration 0069 ran, e
     env.FEE_FLAT_FROM = saved;
     d1db.prepare("UPDATE company SET fee_bps = NULL WHERE id = 'c2'").run();
     d1db.prepare("DELETE FROM stripe_charge WHERE charge_id LIKE 'ch_rate_%'").run();
+  }
+});
+
+await test("the pages say what is true now: the plan's price as Stripe has it, VAT only once STRIPE_TAX is on, the switch's exact time; /admin/metrics checks the price; the owner hears of new over-charges once a day", async () => {
+  const { planPriceCheck, forgetPlanPrice } = await import("../src/capabilities/payments/stripe");
+  const { renderPricePage, priceTexts } = await import("../src/platform/pages/price-pages");
+  const { pricingWarningsHTML } = await import("../src/platform/pages/admin-metrics");
+  const { feeOverRateAlert } = await import("../src/capabilities/payments/fee");
+  const pricing = readFileSync(join(ROOT, "public/pricing.html"), "utf8");
+  const terms = readFileSync(join(ROOT, "public/terms.html"), "utf8");
+  const saved = { price: env.STRIPE_PRICE_COMPANY, tax: env.STRIPE_TAX, flat: env.FEE_FLAT_FROM };
+  const price = (unit: number, tax: string | null = "exclusive") => async (id: string) => ({ id, currency: "usd", unit_amount: unit, recurring: { interval: "month", interval_count: 1 }, tax_behavior: tax }) as any;
+  try {
+    env.STRIPE_PRICE_COMPANY = "price_plan";
+    // Still the $50 price: the page says $50 (what checkout charges), /admin/metrics warns
+    forgetPlanPrice();
+    let check = await planPriceCheck(env, price(5000, null));
+    assert.deepEqual(check, { id: "price_plan", monthlyUsdCents: 5000, taxBehavior: null, ok: false });
+    let page = await renderPricePage("/pricing", pricing, env);
+    assert.match(page, /<div class="price">\$50 <small>per company \/ month<\/small>/);
+    assert.ok(!page.includes("{{") && !/VAT/.test(page), "no VAT while STRIPE_TAX is off");
+    const warn = pricingWarningsHTML({ price: check, priceConfigured: true, flatFrom: Infinity, tax: false });
+    assert.match(warn, /is \$50\.00 a month, not \$20/);
+    assert.match(warn, /tax behavior is unspecified, not exclusive \(needed before STRIPE_TAX goes on\)/);
+    assert.match(warn, /The flat fee has no start/);
+    // The $20 price, tax on: $20 excl. VAT, reverse charge said; no warning
+    forgetPlanPrice();
+    check = await planPriceCheck(env, price(2000));
+    assert.equal(check!.ok, true);
+    env.STRIPE_TAX = "1";
+    page = await renderPricePage("/pricing", pricing, env);
+    assert.match(page, /<div class="price">\$20 <small>per company \/ month, excl\. VAT<\/small>/);
+    assert.match(page, /reverse charge/);
+    assert.equal(pricingWarningsHTML({ price: check, priceConfigured: true, flatFrom: 1, tax: true }), "");
+    assert.match(pricingWarningsHTML({ price: null, priceConfigured: true, flatFrom: 1, tax: true }), /couldn't be read/);
+    // Unknown (no key): the plan's $20
+    forgetPlanPrice();
+    assert.equal(await planPriceCheck({ STRIPE_SECRET_KEY: "", STRIPE_PRICE_COMPANY: "x" } as any), null);
+    assert.equal(priceTexts({ planCents: 2000, tax: false })["{{PLAN_USD}}"], "20");
+    assert.equal(priceTexts({ planCents: 1999, tax: false })["{{PLAN_USD}}"], "19.99");
+    // The terms: the switch to the minute, VAT by the flag
+    env.FEE_FLAT_FROM = "2026-12-08T09:30:00Z";
+    let t = await renderPricePage("/terms", terms, { ...env, FEE_TIERS_FROM: "2026-12" });
+    assert.match(t, /for payments made from 8 December 2026, 09:30 UTC/);
+    assert.match(t, /Prices exclude VAT\./);
+    env.STRIPE_TAX = "";
+    t = await renderPricePage("/terms", terms, { ...env, FEE_TIERS_FROM: "2026-12" });
+    assert.match(t, /We don't charge VAT on our prices yet\./);
+    assert.ok(!t.includes("{{"));
+    assert.equal(await renderPricePage("/docs", "{{PLAN_USD}}", env), "{{PLAN_USD}}", "only /pricing and /terms");
+
+    // New over-charges: one email a day to the owner; old ones don't mail again
+    const adb = new DatabaseSync(":memory:");
+    adb.exec(`CREATE TABLE alert_log (kind TEXT PRIMARY KEY, last_sent TEXT NOT NULL); CREATE TABLE "company" (id TEXT PRIMARY KEY, fee_bps INTEGER);
+      CREATE TABLE stripe_charge (charge_id TEXT PRIMARY KEY, company_id TEXT, mode TEXT, currency TEXT, captured INTEGER, refunded INTEGER, fee INTEGER, created_at TEXT, updated_at TEXT);`);
+    const now = Date.now();
+    const ins = adb.prepare(
+      "INSERT INTO stripe_charge (charge_id, company_id, mode, currency, captured, refunded, fee, created_at, updated_at) VALUES (?, 'c2', 'live', 'eur', ?, 0, ?, ?, ?)"
+    );
+    ins.run("ch_alert_old", 100_00, 20_00, new Date(now - 5 * 86400_000).toISOString(), new Date().toISOString());
+    const aenv = { ...env, DB: fakeD1(adb), FEE_FLAT_FROM: new Date(now - 10 * 86400_000).toISOString(), ADMIN_EMAILS: "owner@example.com" };
+    const n = emails.length;
+    assert.equal(await feeOverRateAlert(aenv, now), false, "older than 2 days: no email (the monthly check corrects it)");
+    ins.run("ch_alert_new", 100_00, 20_00, new Date(now - 3600_000).toISOString(), new Date().toISOString());
+    assert.equal(await feeOverRateAlert(aenv, now), true);
+    assert.equal(await feeOverRateAlert(aenv, now), false, "once a day");
+    assert.equal(emails.length, n + 1);
+    assert.match(emails.at(-1).subject, /Stripe took more than the fee/);
+    assert.match(emails.at(-1).html, /company c2 · 2 payment\(s\) · 2000 eur/);
+    // Months: every month from FEE_TIERS_FROM is checked; a refund marks a checked month once it is over
+    const b = bracketMonths({ FEE_TIERS_FROM: "2026-12" }, Date.UTC(2026, 11, 10) / 1000);
+    assert.ok(checkedMonth(b, "2027-05") && !inBrackets(b, "2027-05") && !checkedMonth(b, "2026-11") && !checkedMonth(null, "2027-05"));
+    assert.equal(checkedMonthOver(b, Date.UTC(2027, 4, 3) / 1000, Date.UTC(2027, 5, 1)), "2027-05");
+    assert.equal(checkedMonthOver(b, Date.UTC(2027, 4, 3) / 1000, Date.UTC(2027, 4, 20)), null, "this month: not yet");
+  } finally {
+    env.STRIPE_PRICE_COMPANY = saved.price;
+    env.STRIPE_TAX = saved.tax;
+    env.FEE_FLAT_FROM = saved.flat;
+    forgetPlanPrice();
   }
 });
 

@@ -47,7 +47,8 @@ import {
 } from "./capabilities/payments/stripe-connect";
 import { handleStripeApi } from "./capabilities/payments/stripe-proxy";
 import { runFeeRebates } from "./capabilities/payments/stripe-fee-rebates";
-import { withFeeDates } from "./capabilities/payments/fee-tiers";
+import { renderPricePage } from "./platform/pages/price-pages";
+import { feeOverRateAlert } from "./capabilities/payments/fee";
 import { reconcileUsage } from "./platform/usage-reconcile";
 import { handleMcp, mcpPageWanted, pruneMcpCalls } from "./mcp/mcp";
 import { rollupFounderActivity } from "./platform/retention";
@@ -311,6 +312,8 @@ export default {
       ctx.waitUntil(checkMailDomains(env).catch((e) => console.log("mail domain check failed", String(e).slice(0, 120))));
       // Files of deleted apps and companies that weren't all deleted yet
       ctx.waitUntil(sweepFileCleanups(env).catch((e) => console.log("files cleanup sweep failed", String(e).slice(0, 120))));
+      // Stripe took more than the fee on new payments: the owner hears of it (fee.ts)
+      ctx.waitUntil(feeOverRateAlert(env).catch((e) => console.log("fee over rate check failed", String(e).slice(0, 120))));
       // ... and the usage rows of a few companies checked against R2
       ctx.waitUntil(reconcileFileUsage(env).catch((e) => console.log("files reconcile failed", String(e).slice(0, 120))));
     } else {
@@ -632,8 +635,8 @@ export default {
       // A first visit remembers where it came from (signup-source.ts)
       // In the host's brand (brand.ts: Firmkit on firmkit.cc); static
       // pages, nothing from the request in them
-      // The terms name the flat fee's start (fee-tiers.ts withFeeDates)
-      const html = url.pathname === "/terms" ? await withFeeDates(staticPage, env) : staticPage;
+      // Pricing and terms say what is true now: the plan's price, VAT, the fee's start (price-pages.ts)
+      const html = await renderPricePage(url.pathname, staticPage, env);
       return withFirstTouch(request, url, new Response(brandText(html, brandOfHost(hostname)), {
         headers: { "Content-Type": "text/html;charset=utf-8" }
       }));

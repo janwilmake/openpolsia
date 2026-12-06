@@ -93,6 +93,36 @@ export const stripeTaxOn = (env: Pick<Env, "STRIPE_TAX">) => env.STRIPE_TAX === 
 /** Stripe's tax code for what we sell: Software as a service (SaaS) - business use */
 export const SAAS_TAX_CODE = "txcd_10103001";
 
+/** The Company plan's price as Stripe has it (STRIPE_PRICE_COMPANY): the
+ *  pages show its amount, and /admin/metrics warns when it isn't the $20
+ *  price (exclusive of tax). Unknown (no key, Stripe down): null. */
+export interface PlanPriceCheck {
+  id: string;
+  /** cents a month, USD; null when not a monthly USD price */
+  monthlyUsdCents: number | null;
+  taxBehavior: string | null;
+  /** $20.00 a month, tax exclusive */
+  ok: boolean;
+}
+export const PLAN_UNIT_CENTS = 2000;
+let planPriceCache: { at: number; key: string; value: PlanPriceCheck | null } | null = null;
+/** For the tests: read the price again. */
+export const forgetPlanPrice = () => (planPriceCache = null);
+export async function planPriceCheck(env: Pick<Env, "STRIPE_SECRET_KEY" | "STRIPE_PRICE_COMPANY">, read = (id: string) => getStripe(env as Env).prices.retrieve(id)): Promise<PlanPriceCheck | null> {
+  if (!env.STRIPE_SECRET_KEY || !env.STRIPE_PRICE_COMPANY) return null;
+  if (planPriceCache && planPriceCache.key === env.STRIPE_PRICE_COMPANY && Date.now() - planPriceCache.at < 10 * 60_000) return planPriceCache.value;
+  let value: PlanPriceCheck | null = null;
+  try {
+    const p = await read(env.STRIPE_PRICE_COMPANY);
+    const monthly = p.currency === "usd" && p.recurring?.interval === "month" && (p.recurring?.interval_count ?? 1) === 1 && Number.isInteger(p.unit_amount) ? (p.unit_amount as number) : null;
+    value = { id: p.id, monthlyUsdCents: monthly, taxBehavior: p.tax_behavior ?? null, ok: monthly === PLAN_UNIT_CENTS && p.tax_behavior === "exclusive" };
+  } catch (e) {
+    console.error("plan price not read", String((e as Error)?.message || e).slice(0, 160));
+  }
+  planPriceCache = { at: Date.now(), key: env.STRIPE_PRICE_COMPANY, value };
+  return value;
+}
+
 /** The Checkout Session parameters for VAT (none while STRIPE_TAX is off). */
 export function checkoutTaxParams(env: Pick<Env, "STRIPE_TAX">): {
   automatic_tax?: { enabled: true };

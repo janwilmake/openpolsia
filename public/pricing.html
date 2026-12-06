@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Pricing — Open Polsia</title>
-  <meta name="description" content="Open Polsia pricing: start free, or US$20 per month per company with a 3-day free trial. 10% of sales (at least €0.30 a payment), Stripe's fees included." />
+  <meta name="description" content="Open Polsia pricing: start free, or US${{PLAN_USD}} per month per company with a 3-day free trial. 10% of sales (at least €0.30 a payment), Stripe's fees included." />
   <link rel="icon" type="image/svg+xml" href="/favicon.svg">
   <link rel="apple-touch-icon" href="/apple-touch-icon.png">
   <style>
@@ -177,7 +177,7 @@
       </div>
       <div class="plan featured">
         <h4>Company</h4>
-        <div class="price">$20 <small>per company / month, excl. VAT</small></div>
+        <div class="price">${{PLAN_USD}} <small>per company / month{{VAT_EXCL}}</small></div>
         <div class="note">3-day free trial &middot; card required at checkout</div>
         <ul>
           <li>Up to 10 apps besides the website, with code, a database and scheduled jobs; up to 5,000 sign-ups</li>
@@ -202,7 +202,7 @@
     <p>Your own Claude does the work: in the Claude app's Code tab, or in Claude Code. Claude itself is a separate plan from Anthropic. When apps use their monthly amount, they pause until the next month; your website's pages and files stay online.</p>
 
     <h3>Usage wallet</h3>
-    <p>What your apps use is charged at Cloudflare's list prices, with nothing added. Each company on the Company plan includes $10 of it a month. Above that, a prepaid wallet pays: one balance for all your companies, topped up with your card ($10 to $1,000 at a time plus VAT where applicable, or automatically when it runs low, off by default). You set the most it pays per company per month (default $50). When the cap is reached or the wallet is empty, that company's apps pause until the next month or a top-up. Wallet money is for our own services only, can't be transferred or cashed out, is refunded when you close your account and stays valid for 24 months.</p>
+    <p>What your apps use is charged at Cloudflare's list prices, with nothing added. Each company on the Company plan includes $10 of it a month. Above that, a prepaid wallet pays: one balance for all your companies, topped up with your card ($10 to $1,000 at a time{{VAT_TOPUP}}, or automatically when it runs low, off by default). You set the most it pays per company per month (default $50). When the cap is reached or the wallet is empty, that company's apps pause until the next month or a top-up. Wallet money is for our own services only, can't be transferred or cashed out, is refunded when you close your account and stays valid for 24 months.</p>
 
     <h3>Questions</h3>
     <dl class="faq">
@@ -210,13 +210,13 @@
       <dd>Ask Claude to start the trial. It gives you a link to Stripe's checkout, where you choose how many companies and enter your card. You get the full Company plan for 3 days. There is one free trial per person: after a first subscription or trial, checkout starts the plan at once. You can cancel anytime during the trial and you won't be charged.</dd>
 
       <dt>What happens after the trial?</dt>
-      <dd>Stripe charges US$20 per company per month (plus VAT where applicable) to your card, starting when the trial ends. If you cancel, or a payment fails, your company goes back to the Free plan: your website, documents and email address stay.</dd>
+      <dd>Stripe charges US${{PLAN_USD}} per company per month{{VAT_PLUS}} to your card, starting when the trial ends. If you cancel, or a payment fails, your company goes back to the Free plan: your website, documents and email address stay.</dd>
 
       <dt>How do I cancel?</dt>
       <dd>Ask Claude for the billing portal. It gives you a link to Stripe's customer portal, where you can cancel, change your card or see invoices. Or open <a href="/billing">billing</a> here, which opens the same portal.</dd>
 
       <dt>I have more than one company.</dt>
-      <dd>Each company is US$20 per month. Pick the number of companies at checkout; Claude gives you a link to change it later.</dd>
+      <dd>Each company is US${{PLAN_USD}} per month. Pick the number of companies at checkout; Claude gives you a link to change it later.</dd>
 
       <dt>What does Open Polsia take of my sales?</dt>
       <dd>10% of each payment, at least €0.30 (never more than the payment), Stripe's own fees included: nothing else comes off. Stripe takes it when the customer pays. When you refund a payment, or lose a dispute, the fee on that part comes back to you. See the <a href="/terms">terms</a>.</dd>
@@ -224,8 +224,8 @@
       <dt>Selling more than $10,000 a month?</dt>
       <dd>Talk to us for a lower rate: <a href="mailto:support@firmkit.cc">support@firmkit.cc</a>.</dd>
 
-      <dt>Which currency? VAT?</dt>
-      <dd>All prices are in US dollars and exclude VAT. Where VAT applies, Stripe adds it at checkout; an EU business with a valid VAT number pays none (reverse charge).</dd>
+      <dt>Which currency?{{VAT_Q}}</dt>
+      <dd>{{VAT_FAQ}}</dd>
     </dl>
   </main>
 

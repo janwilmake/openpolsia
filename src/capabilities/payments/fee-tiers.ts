@@ -10,7 +10,10 @@
 // (stripe-fee-rebates.ts) refunds what was taken above the brackets: the
 // payments before the flat start (Stripe took 20% of them) keep the
 // brackets, and no month in the notice period costs more than the brackets
-// of its whole revenue. No later month gets a check; the tables stay.
+// of its whole revenue. Later months are still checked once over
+// (checkedMonth), without the brackets: what Stripe took above each
+// payment's fee by the company's rate comes back (a deal's rate, a
+// Dashboard rule set wrong). The tables stay.
 //
 // Stripe can't take this itself: its Platform pricing tool has no rule on
 // an account's volume, and per-account pricing is set in the Dashboard
@@ -125,6 +128,20 @@ export async function feeBrackets(env: Pick<Env, "DB" | "FEE_TIERS_FROM" | "FEE_
   return bracketMonths(env, await feeFlatFrom(env));
 }
 export const inBrackets = (b: BracketMonths | null, month: string): boolean => !!b && month >= b.from && (!b.until || month <= b.until);
+/** A month the monthly check looks at: every month from FEE_TIERS_FROM on
+ *  (the bracket months with the brackets as a ceiling, later ones by each
+ *  payment's own fee alone). */
+export const checkedMonth = (b: BracketMonths | null, month: string): boolean => !!b && month >= b.from;
+
+/** The checked month a payment made at `created` is in, once that month is
+ *  over: a refund or lost dispute of it marks the month for another check
+ *  (in a bracket month the check returns the fee; later, the refund already
+ *  got its share back at once and the check only settles what is left). */
+export function checkedMonthOver(b: BracketMonths | null, created: number, nowMs = Date.now()): string | null {
+  if (!b || !Number.isFinite(created) || created <= 0) return null;
+  const month = monthOf(created);
+  return checkedMonth(b, month) && month < monthOf(nowMs / 1000) ? month : null;
+}
 
 /** The month a payment made at `created` (unix seconds) is counted in, when
  *  that month is over and goes by the brackets: its fee is the monthly
@@ -141,6 +158,8 @@ export function settledMonth(b: BracketMonths | null, created: number, nowMs = D
 export const monthName = (month: string) => new Date(monthRange(month).start * 1000).toLocaleString("en-GB", { month: "long", year: "numeric", timeZone: "UTC" });
 /** "8 December 2026" (UTC) */
 export const dayName = (seconds: number) => new Date(seconds * 1000).toLocaleString("en-GB", { day: "numeric", month: "long", year: "numeric", timeZone: "UTC" });
+/** "8 December 2026, 09:00 UTC": the exact switch, so a payment that day is clear */
+export const switchName = (seconds: number) => `${dayName(seconds)}, ${new Date(seconds * 1000).toISOString().slice(11, 16)} UTC`;
 
 /** While bracket months are still being settled (up to a month after the
  *  last one): what they mean, for the founder and the AI. Null after. */
@@ -148,7 +167,7 @@ export async function bracketNote(env: Pick<Env, "DB" | "FEE_TIERS_FROM" | "FEE_
   const flatFrom = await feeFlatFrom(env);
   const b = bracketMonths(env, flatFrom);
   if (!b || (b.until && monthOf(nowMs / 1000) > monthOf(monthRange(b.until).end))) return null;
-  const start = Number.isFinite(flatFrom) ? dayName(flatFrom) : "the change";
+  const start = Number.isFinite(flatFrom) ? switchName(flatFrom) : "the change";
   return `Payments from before ${start} went by the earlier monthly brackets (${BRACKETS_TEXT}). Up to ${b.until ? `the end of ${monthName(b.until)}` : "30 days after the change"} no month costs more than those brackets would: what Stripe took above them comes back early the next month.`;
 }
 
@@ -159,7 +178,7 @@ export async function withFeeDates(html: string, env: Pick<Env, "DB" | "FEE_TIER
   const flatFrom = await feeFlatFrom(env);
   const b = bracketMonths(env, flatFrom);
   return html
-    .replaceAll("{{FEE_FLAT_DATE}}", Number.isFinite(flatFrom) ? dayName(flatFrom) : "the date we announce by email")
+    .replaceAll("{{FEE_FLAT_DATE}}", Number.isFinite(flatFrom) ? switchName(flatFrom) : "the date we announce by email")
     .replaceAll("{{FEE_BRACKETS_UNTIL}}", b?.until ? monthName(b.until) : "the month 30 days after that date");
 }
 

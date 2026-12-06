@@ -3,7 +3,7 @@
 // least PLAN_MOVE_MIN_COMPANIES companies. A 1-company subscriber (who paid
 // $50) gets 2 companies for $40; one with more keeps its count at $20 each.
 //
-// Owner only, through the admin route (admin.ts POST
+// Admin-only, through the admin route (admin.ts POST
 // /admin/api/billing/plan-move): a dry run by default that lists each
 // subscription (customer, current price and quantity, new price and
 // quantity, the monthly change); `apply: true` swaps the subscription

@@ -49,7 +49,7 @@ import { companyBrand } from "../../platform/brand";
 import { activeOwnDomains, websiteAddress } from "../hosting/app-address";
 import { companyAddress } from "../../platform/hosts";
 import { outreachDoor, stripeCustomer, stripeLostRefs } from "../email/outreach";
-import { settledMonth, markFeeMonthDue, feeBrackets } from "./fee-tiers";
+import { settledMonth, checkedMonthOver, markFeeMonthDue, feeBrackets } from "./fee-tiers";
 import { companyFeeBps, feeFlatFrom, paymentFee } from "./fee";
 
 export const STRIPE_API_HOST = "stripe.openpolsia.com";
@@ -907,23 +907,23 @@ export async function handleConnectWebhook(request: Request, env: Env, mode: Str
   // an event seen before; when it fails Stripe sends the event again
   try {
     await addRevenue(env.DB, acct.company_id, mode, event);
-    // A payment of a bracket month that is over changed (a refund, a late
+    // A payment of a checked month that is over changed (a refund, a late
     // capture): the month's fee is checked again (stripe-fee-rebates.ts)
     const o = event.data?.object;
     const brackets = FEE_MONTH_EVENTS.includes(event.type) || FEE_MONTH_REFUND_EVENTS.includes(event.type) ? await feeBrackets(env) : null;
     if (FEE_MONTH_EVENTS.includes(event.type) && o?.object === "charge") {
-      const month = settledMonth(brackets, Number(o.created));
+      const month = checkedMonthOver(brackets, Number(o.created));
       if (month) await markFeeMonthDue(env.DB, acct.company_id, mode, month);
     }
     // A refund that changed (went through, failed, was canceled), or a lost
     // dispute (it counts like a refund): its charge's month, read from
-    // Stripe (only while there are bracket months)
+    // Stripe (only while the monthly check is on)
     if (FEE_MONTH_REFUND_EVENTS.includes(event.type) && (o?.object === "refund" || isLostDispute(o)) && typeof o.charge === "string" && /^(ch|py)_[A-Za-z0-9_]+$/.test(o.charge) && brackets) {
       const ch = await platformCall(env, mode, "GET", `/v1/charges/${o.charge}`, undefined, { account: event.account }).catch((e) => {
         console.error(`stripe fee month: charge not read (${mode})`, acct.company_id, String((e as Error)?.message || e).slice(0, 200));
         return null;
       });
-      const month = ch ? settledMonth(brackets, Number(ch.created)) : null;
+      const month = ch ? checkedMonthOver(brackets, Number(ch.created)) : null;
       if (month) await markFeeMonthDue(env.DB, acct.company_id, mode, month);
     }
   } catch (e) {

@@ -224,7 +224,9 @@
       When you refund a payment, our fee on the refunded part goes back to you (its share of the fee, the
       minimum included). A lost dispute (chargeback)
       counts like a refund: our fee on the disputed amount goes back to you; an open or won dispute changes
-      nothing. The fee comes on top of the subscription. We tell you at least 30 days before we raise it.
+      nothing. After each calendar month we check that no payment cost more than this fee: anything Stripe
+      took above it comes back to the company's Stripe account early the next month. The fee comes on top of
+      the subscription. We tell you at least 30 days before we raise it.
     </p>
     <p>
       <strong>Before {{FEE_FLAT_DATE}}</strong> our fee went by each company's revenue in a calendar month
@@ -250,9 +252,7 @@
       and you pay nothing.
     </p>
     <p>
-      Prices exclude VAT. Where VAT or a similar tax applies, it is added at checkout and on each invoice, also
-      on wallet top-ups. If you buy as an EU business and give a valid VAT number, you pay no VAT and account
-      for it yourself (reverse charge).
+      {{VAT_TERMS}}
     </p>
     <p>
       You can cancel any time in Stripe's billing portal (ask your assistant for the billing link). When the

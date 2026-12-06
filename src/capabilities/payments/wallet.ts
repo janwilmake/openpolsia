@@ -293,7 +293,7 @@ export async function debitRefund(db: D1Database, o: { paymentIntent: string; ch
   const cum = Math.max(0, Math.floor(o.refundedCents)) * CENT;
   const paid = Math.max(0, Math.floor(o.paidCents || 0)) * CENT;
   if (!o.paymentIntent || !cum) return null;
-  const share = "(CASE WHEN ?5 > c.amount_micros THEN (?3 * c.amount_micros) / ?5 ELSE ?3 END)";
+  const share = "(CASE WHEN ?5 > c.amount_micros THEN CAST((?3 * c.amount_micros) / ?5 AS INTEGER) ELSE ?3 END)";
   const r = await db
     .prepare(
       `INSERT OR IGNORE INTO wallet_ledger (user_id, kind, amount_micros, ref, stripe_id, note, created_at)
@@ -311,18 +311,21 @@ export async function debitRefund(db: D1Database, o: { paymentIntent: string; ch
 /** A dispute on a top-up or recharge: its amount is debited at once (once
  *  per dispute), never more than was credited less what was refunded and
  *  disputed of it already; won (or an inquiry closed with a warning), it is
- *  credited back (once). */
-export async function debitDispute(db: D1Database, o: { paymentIntent: string; dispute: string; cents: number; now?: number }): Promise<{ userId: string } | null> {
+ *  credited back (once). paidCents: what the payment was; with VAT on top
+ *  of the credit, the dispute debits its share of the credit (disputed ×
+ *  credit / paid, rounded down). */
+export async function debitDispute(db: D1Database, o: { paymentIntent: string; dispute: string; cents: number; paidCents?: number; now?: number }): Promise<{ userId: string } | null> {
+  const share = "(CASE WHEN ?5 > c.amount_micros THEN CAST((?3 * c.amount_micros) / ?5 AS INTEGER) ELSE ?3 END)";
   const r = await db
     .prepare(
       `INSERT OR IGNORE INTO wallet_ledger (user_id, kind, amount_micros, ref, stripe_id, note, created_at)
-       SELECT c.user_id, 'dispute', -MIN(?3, c.amount_micros - d.done), 'dispute:' || ?2, ?1, 'disputed at Stripe', ?4
+       SELECT c.user_id, 'dispute', -MIN(${share}, c.amount_micros - d.done), 'dispute:' || ?2, ?1, 'disputed at Stripe', ?4
          FROM (SELECT user_id, amount_micros FROM wallet_ledger WHERE ref = 'pi:' || ?1) c,
               (SELECT COALESCE(-SUM(amount_micros), 0) AS done FROM wallet_ledger WHERE stripe_id = ?1 AND kind IN ('refund', 'dispute')) d
         WHERE c.amount_micros - d.done > 0 AND ?3 > 0
        RETURNING user_id`
     )
-    .bind(o.paymentIntent, o.dispute, Math.max(0, Math.floor(o.cents)) * CENT, nowIso(o.now))
+    .bind(o.paymentIntent, o.dispute, Math.max(0, Math.floor(o.cents)) * CENT, nowIso(o.now), Math.max(0, Math.floor(o.paidCents || 0)) * CENT)
     .first<{ user_id: string }>();
   return r ? { userId: r.user_id } : null;
 }

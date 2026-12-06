@@ -18,14 +18,37 @@
 //   takes no new month (fee-tiers.ts bracketMonths).
 //
 // Big volume ("Selling more than $10,000 a month? Talk to us"): a company's
-// own rate, company.fee_bps, set by the owner through the admin route
+// own rate, company.fee_bps, set only through the admin-only route
 // (admin.ts) when a deal is made. Stripe takes what its rule for that
 // account says, so the deal is set there too (Stripe's dashboard, per
 // account); the column is what the founder and the AI are told, what the
-// dashboard's estimate uses, and /admin/metrics lists payments where Stripe
-// took more than it.
+// dashboard's estimate uses, and the monthly check's target for its
+// payments (stripe-fee-rebates.ts: what Stripe took above it comes back
+// after the month); /admin/metrics lists payments where Stripe took more
+// than it, and the owner gets an email for new ones (feeOverRateAlert).
 
 import type { Env } from "../../platform/types";
+import { alertOwner } from "../../platform/owner-alert";
+
+/** The daily check (worker.ts): new payments (the last 2 days) where Stripe
+ *  took more than the fee email the owner, at most once a day. The monthly
+ *  check gives the difference back after the month either way. */
+export async function feeOverRateAlert(env: Pick<Env, "DB" | "ADMIN_EMAILS" | "RESEND_API_KEY" | "FEE_FLAT_FROM">, nowMs = Date.now()): Promise<boolean> {
+  const since = new Date(nowMs - 2 * 86400_000).toISOString();
+  const rows = (await feeOverRate(env.DB, await feeFlatFrom(env))).filter((r) => String(r.last) >= since);
+  if (!rows.length) return false;
+  const esc = (s: unknown) => String(s).replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
+  const items = rows
+    .map((r) => `<li>${esc(r.mode)} · company ${esc(r.company_id)} · ${Number(r.payments) || 0} payment(s) · ${Number(r.over) || 0} ${esc(r.currency)} (smallest unit) above the fee</li>`)
+    .join("");
+  return alertOwner(
+    env,
+    "fee_over_rate",
+    "Stripe took more than the fee",
+    `<p>Payments of the last 2 days where Stripe took more than the fee (10%, at least €0.30, or the company's own rate). Check Stripe's Platform pricing rule (and the account's own rule for a deal). The monthly check gives the difference back after the month.</p><ul>${items}</ul><p>/admin/metrics lists them too.</p>`,
+    20 * 3600_000
+  );
+}
 
 /** The fee in basis points (1000 = 10%) */
 export const FEE_BPS = 1000;
@@ -120,15 +143,16 @@ export async function feeOverRate(db: D1Database, flatFrom: number): Promise<Fee
   const min = `(CASE lower(s.currency) ${Object.entries(FEE_MIN)
     .map(([c, n]) => `WHEN '${c.replace(/[^a-z]/g, "")}' THEN ${Math.floor(n)}`)
     .join(" ")} ELSE 0 END)`;
-  const due = `MIN(s.captured, MAX((s.captured * COALESCE(c.fee_bps, ?1) + 9999) / 10000, ${min}))`;
+  // Integers throughout (a bound number may arrive as REAL): the rate as a literal, the division cast
+  const due = `MIN(s.captured, MAX(CAST((s.captured * COALESCE(c.fee_bps, ${Math.floor(FEE_BPS)}) + 9999) / 10000 AS INTEGER), ${min}))`;
   const { results } = await db
     .prepare(
       `SELECT s.company_id, s.mode, s.currency, COUNT(*) AS payments, SUM(s.fee - ${due}) AS over, MAX(s.created_at) AS last
        FROM stripe_charge s LEFT JOIN "company" c ON c.id = s.company_id
-       WHERE s.created_at >= ?2 AND s.fee IS NOT NULL AND s.captured > 0 AND s.fee > ${due} + 1
+       WHERE s.created_at >= ?1 AND s.fee IS NOT NULL AND s.captured > 0 AND s.fee > ${due} + 1
        GROUP BY s.company_id, s.mode, s.currency ORDER BY last DESC LIMIT 50`
     )
-    .bind(FEE_BPS, new Date(flatFrom * 1000).toISOString())
+    .bind(new Date(flatFrom * 1000).toISOString())
     .all<FeeOverRate>();
   return results || [];
 }

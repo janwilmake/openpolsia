@@ -134,24 +134,29 @@ export const walletStripe = {
     return session.url!;
   },
   /** VAT on a recharge of `cents` (exclusive, the SaaS tax code) for the
-   *  customer's saved address and tax ids. Throws Stripe's error (e.g.
+   *  customer's saved address and tax ids, or with `country` (no address
+   *  saved) for the card's country. Throws Stripe's error (e.g.
    *  customer_tax_location_invalid: no address saved). */
-  async taxCalculation(env: WalletEnv, o: { customer: string; cents: number; key: string }): Promise<TaxCalculation> {
+  async taxCalculation(env: WalletEnv, o: { customer: string; cents: number; key: string; country?: string }): Promise<TaxCalculation> {
     const stripe = getStripe(env as Env);
+    const line_items = [{ amount: o.cents, reference: "usage-credit", tax_behavior: "exclusive" as const, tax_code: SAAS_TAX_CODE }];
     const calc = await stripe.tax.calculations.create(
-      {
-        currency: "usd",
-        customer: o.customer,
-        line_items: [{ amount: o.cents, reference: "usage-credit", tax_behavior: "exclusive", tax_code: SAAS_TAX_CODE }]
-      },
-      { idempotencyKey: `tax-${o.key}` }
+      o.country
+        ? { currency: "usd", customer_details: { address: { country: o.country }, address_source: "billing" }, line_items }
+        : { currency: "usd", customer: o.customer, line_items },
+      { idempotencyKey: `tax-${o.key}${o.country ? `-${o.country}` : ""}` }
     );
     return { id: String(calc.id), amountTotal: Number(calc.amount_total) };
+  },
+  /** The saved card's country (two letters), or null. */
+  async cardCountry(env: WalletEnv, paymentMethod: string): Promise<string | null> {
+    const pm = await getStripe(env as Env).paymentMethods.retrieve(paymentMethod);
+    return typeof pm.card?.country === "string" && /^[A-Z]{2}$/.test(pm.card.country) ? pm.card.country : null;
   },
   /** An off-session charge of the saved card (auto-recharge). */
   async recharge(env: WalletEnv, o: { customer: string; paymentMethod: string; cents: number; userId: string; key: string; brand: Brand }, tax: TaxCalculation | null = null): Promise<WalletPayment> {
     const stripe = getStripe(env as Env);
-    const pi = await stripe.paymentIntents.create(rechargeParams(o, tax) as any, { idempotencyKey: o.key });
+    const pi = await stripe.paymentIntents.create(rechargeParams(o, tax), { idempotencyKey: o.key });
     return pi as unknown as WalletPayment;
   },
   /** A PaymentIntent as Stripe has it now, with its payment method. */
@@ -267,6 +272,20 @@ function cardUnusable(err: { type?: string; code?: string; param?: string }): bo
   return err?.type === "StripeInvalidRequestError" && (err.param === "payment_method" || /^resource_missing$|^payment_method_/.test(String(err.code)));
 }
 
+/** VAT on a recharge: by the customer's saved address (and tax ids), else
+ *  by the saved card's country. Throws customer_tax_location_invalid when
+ *  neither is there. */
+async function rechargeTax(env: WalletEnv, o: { customer: string; cents: number; key: string; paymentMethod: string }): Promise<TaxCalculation> {
+  try {
+    return await walletStripe.taxCalculation(env, o);
+  } catch (e) {
+    if ((e as { code?: string })?.code !== "customer_tax_location_invalid") throw e;
+    const country = await walletStripe.cardCountry(env, o.paymentMethod);
+    if (!country) throw e;
+    return walletStripe.taxCalculation(env, { ...o, country });
+  }
+}
+
 /**
  * One recharge, if one may run now: auto-recharge on with a saved card, the
  * available credit below the threshold, nothing in flight (or stuck a day,
@@ -306,7 +325,7 @@ export async function rechargeNow(env: WalletEnv, userId: string, now = Date.now
     // VAT (STRIPE_TAX): calculated on the customer's saved address, under
     // the claim's own key, so a retry of the same claim sends the same
     // amount and calculation (and its Idempotency-Key still matches)
-    const tax = stripeTaxOn(env) ? await walletStripe.taxCalculation(env, { customer: billing.stripe_customer_id, cents: Number(row.cents), key: claim }) : null;
+    const tax = stripeTaxOn(env) ? await rechargeTax(env, { customer: billing.stripe_customer_id, cents: Number(row.cents), key: claim, paymentMethod: row.pm }) : null;
     pi = await walletStripe.recharge(env, { customer: billing.stripe_customer_id, paymentMethod: row.pm, cents: Number(row.cents), userId, key: claim, brand: to?.brand || brandOf(null) }, tax);
   } catch (e) {
     const err = e as { type?: string; code?: string; param?: string; message?: string };
@@ -316,9 +335,9 @@ export async function rechargeNow(env: WalletEnv, userId: string, now = Date.now
       await rechargeFailed(env, userId, claim, err.code || "declined");
       return "failed";
     }
-    // No address to tax by (no top-up through Checkout saved one): off too
+    // No address to tax by and no card country either: off too
     if (err?.code === "customer_tax_location_invalid") {
-      await rechargeFailed(env, userId, claim, "no billing address for VAT; a top-up saves one");
+      await rechargeFailed(env, userId, claim, "no billing address or card country for VAT; a top-up saves one");
       return "failed";
     }
     console.error("wallet: recharge not sent", String(err?.message || e).slice(0, 200));
@@ -432,7 +451,12 @@ export async function handleWalletEvent(env: WalletEnv, event: { type: string; d
     case "charge.dispute.created": {
       const pi = await paymentOf(env, o, typeof o.charge === "string" ? o.charge : o.charge?.id);
       if (!pi) return false;
-      const r = await debitDispute(env.DB, { paymentIntent: pi, dispute: String(o.id), cents: Number(o.amount) || 0 });
+      // A wallet payment: what was paid (with VAT it is more than the credit),
+      // so a partial dispute debits its share of the credit
+      const ours = await env.DB.prepare(`SELECT 1 AS x FROM wallet_ledger WHERE ref = ?`).bind(`pi:${pi}`).first();
+      if (!ours) return false;
+      const paid = Number((await walletStripe.payment(env, pi)).amount_received) || 0;
+      const r = await debitDispute(env.DB, { paymentIntent: pi, dispute: String(o.id), cents: Number(o.amount) || 0, paidCents: paid });
       if (r) await notifyCompanies(env, r.userId);
       return !!r;
     }

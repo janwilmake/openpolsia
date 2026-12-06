@@ -109,10 +109,10 @@ await test("paywallHint: the trial offer without a subscription; the card for a 
   assert.deepEqual(hint, {
     feature: "payments",
     why: "Taking payments in an app needs the Company plan.",
-    trial: { link: `${ORIGIN}/billing?start=trial&from=payments`, days: 3, price: "$20 a month per company, plus VAT where applicable" },
+    trial: { link: `${ORIGIN}/billing?start=trial&from=payments`, days: 3, price: "$20 a month per company" },
     offer: hint.offer
   });
-  assert.match(String(hint.offer), /^Offer the founder the 3-day free trial now, in two lines: what it unlocks for this step and the link \(card at checkout, nothing charged if they cancel within 3 days, then \$20 a month per company, plus VAT where applicable\)\. If they say no, go on with what works on the free plan\.$/);
+  assert.match(String(hint.offer), /^Offer the founder the 3-day free trial now, in two lines: what it unlocks for this step and the link \(card at checkout, nothing charged if they cancel within 3 days, then \$20 a month per company\)\. If they say no, go on with what works on the free plan\.$/);
   assert.deepEqual(paywallHint("payments", { ...free, status: "cancelled" }, { origin: ORIGIN }), hint, "a cancelled plan: the trial again");
   for (const status of ["past_due", "unpaid"]) {
     const h = paywallHint("database", { ...free, status }, { origin: ORIGIN }) as any;
@@ -129,8 +129,8 @@ await test("one trial per founder: after a subscription or a trial, the hint off
   const used: PlanState = { status: "cancelled", trialEndsAt: null, covered: false, trialUsed: true };
   const h = paywallHint("own_domain", used, { origin: ORIGIN }) as any;
   assert.equal(h.trial, undefined);
-  assert.deepEqual(h.subscribe, { link: `${ORIGIN}/billing?start=subscribe&from=own_domain`, price: "$20 a month per company, plus VAT where applicable" });
-  assert.match(h.offer, /^Offer the founder the Company plan now, in two lines: .*subscribe: \$20 a month per company, plus VAT where applicable; their free trial was used/);
+  assert.deepEqual(h.subscribe, { link: `${ORIGIN}/billing?start=subscribe&from=own_domain`, price: "$20 a month per company" });
+  assert.match(h.offer, /^Offer the founder the Company plan now, in two lines: .*subscribe: \$20 a month per company; their free trial was used/);
   assert.doesNotMatch(h.offer, /3-day/);
   const main = mainDb();
   const db = d1(main);
@@ -279,7 +279,7 @@ await test("whoami on the free plan: the trial offer (link, days, price, what it
     main.prepare(`INSERT INTO user_billing (user_id, subscription_status) VALUES ('u6', 'cancelled')`).run();
     const again = textOf(await mcpRunTool(ctx(), "whoami", {})).trial;
     assert.equal(again.available, false);
-    assert.deepEqual(again.subscribe, { link: `${ORIGIN}/billing?start=subscribe`, price: "$20 a month per company, plus VAT where applicable" });
+    assert.deepEqual(again.subscribe, { link: `${ORIGIN}/billing?start=subscribe`, price: "$20 a month per company" });
     assert.match(again.when, /^Their free trial was used\./);
     main.prepare(`UPDATE user_billing SET subscription_status = 'past_due' WHERE user_id = 'u6'`).run();
     assert.deepEqual(textOf(await mcpRunTool(ctx(), "whoami", {})).trial, { paymentFailed: true, link: `${ORIGIN}/billing`, note: "The plan's last payment failed: give the founder this link to update their card." });

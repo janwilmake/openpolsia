@@ -349,7 +349,9 @@ await test("the public pages (docs too): no start or chat on the dashboard, no A
   assert.ok(!/credit/i.test(pricing), "no AI credits");
   assert.ok(!/AI employee|chat with/i.test(pricing), "no company AI");
   assert.ok(!pricing.includes('href="/dashboard">Start'), "no trial button on the dashboard");
-  assert.match(pricing, /\$20 <small>per company \/ month, excl. VAT<\/small>/);
+  assert.match(pricing, /\$20 <small>per company \/ month<\/small>/, "no VAT mention while STRIPE_TAX is off; the price as Stripe has it (none here: \$20)");
+  assert.ok(!pricing.includes("{{"), "no marker left");
+  assert.match(pricing, /<dt>Which currency\?<\/dt>\s*<dd>All prices are in US dollars\.<\/dd>/);
   assert.match(pricing, /3-day free trial/);
   assert.match(pricing, /10% of each payment, at least €0\.30 \(never more than the payment\), Stripe's own fees included/);
   assert.match(pricing, /Selling more than \$10,000 a month\?<\/dt>\s*<dd>Talk to us for a lower rate: <a href="mailto:support@firmkit.cc">/);
@@ -358,7 +360,8 @@ await test("the public pages (docs too): no start or chat on the dashboard, no A
   assert.match(pricing, /\$10 a month included per company, then from your prepaid wallet/);
   // The terms name the flat fee's start (here no migration 0069: not known yet), never a placeholder
   const termsHtml = await (await call("/terms")).text();
-  assert.ok(!termsHtml.includes("{{FEE_"), "no placeholder left");
+  assert.ok(!termsHtml.includes("{{"), "no placeholder left");
+  assert.match(termsHtml, /We don't charge VAT on our prices yet\./, "VAT only once STRIPE_TAX is on");
   assert.match(termsHtml, /10% of each payment a company takes, at least €0\.30 \(or about the same in\s+the payment's currency\) and never more than the payment, for payments made from the date we announce by email/);
   // The landing page and pricing: the same GitHub pill in the menu
   const pill = (html: string) => html.match(/<a class="gh"[\s\S]*?<\/a>/)?.[0];

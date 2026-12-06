@@ -9,7 +9,7 @@
 //   paywall: {
 //     feature: "payments",
 //     why: "Taking payments in an app needs the Company plan.",
-//     trial: { link: "<origin>/billing?start=trial&from=payments", days: 3, price: "$20 a month per company, plus VAT where applicable" },
+//     trial: { link: "<origin>/billing?start=trial&from=payments", days: 3, price: "$20 a month per company" },
 //     offer: "Offer the founder the 3-day free trial now: ..."
 //   }
 //
@@ -36,7 +36,7 @@ import { billingUrl, pricingUrl } from "../mcp/mcp-chatgpt";
 
 export const TRIAL_DAYS = 3;
 /** The Company plan (Jan, 6 Dec 2026: was $50); Stripe charges the price STRIPE_PRICE_COMPANY names */
-export const PLAN_PRICE = "$20 a month per company, plus VAT where applicable";
+export const PLAN_PRICE = "$20 a month per company";
 
 /** Each paywall: one plain sentence the agent can say as it is. */
 export const PAYWALL_WHY = {
