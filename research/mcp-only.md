@@ -1,0 +1,75 @@
+# OpenPolsia as an MCP only
+
+Plan of 6 December 2026. OpenPolsia becomes one thing: an MCP server that a founder adds to their own Claude. No dashboard, no company AI. Every feature stays; what the dashboard showed moves into Claude (tools, MCP apps, skills), and what the company AI did moves into the founder's Claude (skills, Claude routines).
+
+## Decisions (founder, 6 Dec)
+
+- **MCP only, as soon as possible.** The dashboard and the company AI go. No feature is lost.
+- **Company per session.** Signing in doesn't ask for a company. At the start of each MCP session, the connection works on the founder's most recently used company that is paid and active; a tool switches it.
+- **Secrets by one-time link.** `uploadSecretLink` returns a URL. The founder opens it and pastes the value, or an agent sends it with curl. One use. The value never passes through the chat.
+- **Approvals as cards, one by one.** A `pendingApprovals` MCP app shows the waiting cards one at a time: approve, edit or reject (swipe style).
+- **Overview as an MCP app.** One view of the company: apps, visitors, sign-ups, revenue, what waits.
+- **Platform fee by monthly revenue:** 20% up to €100 a month, 10% up to €1,000, 7.5% up to €10,000, 5% above. The subscription stays.
+- **The company AI stops on the day of the move** (accepted).
+- **Existing users move at once** when this is built. `/dashboard` becomes one screen: "OpenPolsia moved to Claude", with an Add to Claude button.
+
+## What replaces what
+
+| Today (dashboard or company AI) | MCP only |
+|---|---|
+| Sign up, pick a company on the consent page | Sign in only. Per session: the latest paid and active company. `listCompanies`, `switchCompany` |
+| New company: idea, existing business or "surprise me" (`/api/companies`, `public/new.html`) | `createCompany`, then the **start-my-business** skill |
+| Setup tasks: business profile, growth plan, landing page, welcome email | **start-my-business** skill, done with the founder in their Claude |
+| Chat with the company AI | The founder's own Claude |
+| Founder emails the company address and the AI answers (`/inbound/founder-email`) | Event trigger to the founder's Claude routine (step 6); meanwhile the mail shows in `listMail` |
+| Weekly founder update, weekly growth, daily email replies (routines) | Claude routines the **setup-routines** skill creates: weekly review, growth, answer email |
+| The founder's own tasks and routines | `listTasks` keeps showing them; **setup-routines** turns each into a Claude routine |
+| "Needs you" cards, decide and edit (`/cards`) | **pendingApprovals** MCP app, plus `decideCard` for clients without apps |
+| Live Stripe approvals for apps, and the allowed and refused kinds (payments panel) | Cards in **pendingApprovals**; `stripeStatus` lists the rules, `stripeRule` allows or revokes one |
+| Secrets card | `uploadSecretLink`, `listSecrets`, `deleteSecret`; `setSecret` with a value goes |
+| Apps card, analytics, usage panel | **overview** MCP app (`overview` tool, text for clients without apps), `getAnalytics`, `appUsage` |
+| Disable or enable an app (`/apps/:id/disable`) | `setAppEnabled` |
+| Domain panel and guide (buy, connect, DNS steps) | `checkDomain`, `assignDomain`, `domainSteps` (the guide's steps as text) |
+| Company mail domain (`mail-domain-routes`) | `setupMailDomain`, `mailDomainStatus` |
+| Business section: name, slug, description | `updateCompany` (exists) |
+| Make a company active (plan covers N companies, one swap a day) | `activateCompany` |
+| Subscribe, billing portal, change the number of companies | `billing`: returns a Stripe Checkout or billing portal link |
+| Stripe verification for live payments | `setupPayments` returns Stripe's own onboarding link (not a card) |
+| Delete a company (`/destroy`) | `deleteCompany`: returns a confirm link, so deleting needs one click from the founder |
+| MCP connections list and revoke (agents panel) | `listConnections`, `revokeConnection` |
+| Documents, trash, repos | Existing tools (`readFile`, `uploadLink`, `listTrash`, repo tools) |
+| AI tools missing from the MCP: `generateImage`, `restoreAppDb`, `deleteRepo` | Added to the MCP. `webSearch`, `webFetch` and `justBash` aren't needed: Claude has its own |
+| Support tasks run by the company AI (`support-tasks.ts`) | Support works through the admin API (`admin-run.ts`) |
+| Evals of the company AI's prompt rules | The same evals, run against the skills |
+
+## Steps
+
+Each step is one PR that works on its own. Steps 1 to 7 come before the move; step 8 is the move; step 9 deletes.
+
+1. **Sessions and companies.** The grant belongs to the user, not to one company. Each MCP session starts on the latest paid and active company: the latest active company if none is paid, and none if the user has no company yet. Add `listCompanies`, `switchCompany`, `createCompany`, `activateCompany`, `deleteCompany` (confirm link), `billing`. Remove the company choice from the consent page. Existing grants keep working on their company until reconnected.
+2. **Secrets by link.** `uploadSecretLink(name)` returns a one-use URL, valid 15 minutes: GET shows a one-field page, PUT takes the value (curl). It uses the same checks and after-save step as the dashboard's secrets card. `setSecret` with a value goes.
+3. **pendingApprovals app.** An MCP app (UI resource) with one card at a time: approve, edit, reject. Card kinds: live Stripe requests from apps, reply drafts, posts and decisions proposed by routines. Plus `decideCard`, and `stripeRule` for the allowed and refused kinds.
+4. **Overview app.** `overview`: apps (live, preview, visitors, sign-ups, errors), revenue this month with the fee tier, cards waiting, unread mail, domains, usage against limits. An MCP app, with the same data as text for clients without apps.
+5. **Skills over MCP** (SEP-2640, `io.modelcontextprotocol/skills`): **start-my-business**, **weekly-review**, **grow**, **answer-email**, **launch** (offer, payment link), **setup-routines**. The company AI's prompt rules and routine texts move into them, plus server instructions that know the company's stage. The SDK (1.32.2) has no support yet, so `skills/list`, `skills/get` and the `skill://` resources are written in `src/mcp.ts`. First test one skill in Claude Code and the Desktop app's Code tab.
+6. **Event triggers to Claude routines.** `setRoutineTrigger(event, url, token)`: OpenPolsia calls the founder's Claude routine on a new customer email, mail from the founder, a payment, a refund or dispute, a new sign-up or an app error. The token is stored as a secret. First check that routines started this way can use claude.ai connectors (open bug reports).
+7. **The rest of the table:** `generateImage`, `restoreAppDb`, `deleteRepo`, `setAppEnabled`, `domainSteps`, `setupMailDomain`, `mailDomainStatus`, `listConnections`, `revokeConnection`. Also the tiered fee:
+   - Best: the fee Stripe takes follows the month's revenue itself (a tiered rule in Stripe's platform pricing tool, or the fee set per payment). Otherwise Stripe's platform pricing keeps taking 20%, and in the first days of each month OpenPolsia refunds the difference for the past month per company (`/v1/application_fees/:id/refunds`, as refunds already do).
+   - Tiers count like tax brackets: €150 in a month costs 20% × 100 + 10% × 50 = €25.
+   - Update the terms and the pricing page.
+8. **The move.**
+   - `/dashboard` shows one screen: "OpenPolsia moved to Claude", Add to Claude, and links to billing and sign out.
+   - `/` becomes the `/mcp` page.
+   - The company AI stops: no chat, no AI runs from the alarm.
+   - App crons, app hosting, mail, Stripe and analytics keep running.
+9. **Delete.**
+   - The company AI: `llm-operator.ts` (except the tool definitions the MCP uses), the chat (`chat-log.ts`, `chat-at.ts`, `/chat*`), tasks and routines (`routines.ts`, `routine-texts.ts`, `growth.ts`, `support-tasks.ts`, `/tasks*`), and `bash-sandbox.ts` and the AI side of `bash-routes.ts`.
+   - The dashboard pages (`dashboard`, `side-panel`, `tasks`, `chat-items`, `needs-you`, `apps-card`, `analytics-panel`, `mail-panel`, `emails`, `email-box`, `payments-panel`, `secrets-card`, `domain-*`, `documents`, `trash-box`, `usage-panel`, `agents-panel`), `public/new.html`, and the AI cost lines in metrics.
+   - About 11,000 lines.
+   - The tools move from `llm-operator.ts` to their own modules first, so nothing the MCP uses goes.
+
+## Risks
+
+- **Desktop chat doesn't get skills from connectors.** Skills work in Claude Code and the Desktop app's Code tab. The landing page already says to open the Code tab. Later: a plugin for chat-only users.
+- **Plans:** skills over MCP need Claude Pro, Max or Ultra (Team: an admin turns them on). The landing page says so.
+- **Claude routines are a research preview:** about 5 runs a day on Pro and 15 on Max, and there are reports of connectors missing in scheduled runs. Step 6 starts with a test.
+- **Existing users lose the company AI on the day of the move.** Their routines show in `listTasks`, and setup-routines recreates them in Claude.
