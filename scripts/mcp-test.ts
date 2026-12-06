@@ -1059,6 +1059,27 @@ await test("a client ID metadata document: the https client_id is fetched, check
   cimdDocs.set(liar, { client_id: "https://other.example.org/meta.json", client_name: "Liar", redirect_uris: [REDIRECT] });
   u.searchParams.set("client_id", liar);
   assert.equal((await call(String(u), { headers: { cookie: founder } })).status, 400);
+  // ChatGPT's document (https://chatgpt.com/oauth/client.json, SEP-3149):
+  // prefers private_key_jwt, also lists "none", so it is a public client here
+  const gpt = "https://chatgpt.example.org/oauth/client.json";
+  cimdDocs.set(gpt, {
+    client_id: gpt, client_name: "ChatGPT", redirect_uris: [REDIRECT], token_endpoint_auth_method: "private_key_jwt",
+    token_endpoint_auth_methods_supported: ["none", "private_key_jwt"], grant_types: ["authorization_code", "refresh_token"], jwks_uri: "https://chatgpt.example.org/oauth/jwks.json"
+  });
+  u.searchParams.set("client_id", gpt);
+  const gptPage = await call(String(u), { headers: { cookie: founder } });
+  assert.equal(gptPage.status, 200, "ChatGPT's document is accepted");
+  assert.match(await gptPage.text(), /Name from chatgpt\.example\.org/);
+  // A client that can't go without client authentication is refused
+  for (const [id, doc] of [
+    ["https://keys.example.org/meta.json", { token_endpoint_auth_methods_supported: ["private_key_jwt"] }],
+    ["https://keys2.example.org/meta.json", { token_endpoint_auth_method: "private_key_jwt" }],
+    ["https://keys3.example.org/meta.json", { token_endpoint_auth_method: "none", token_endpoint_auth_methods_supported: "none" }]
+  ] as const) {
+    cimdDocs.set(id, { client_id: id, client_name: "Keys", redirect_uris: [REDIRECT], ...doc });
+    u.searchParams.set("client_id", id);
+    assert.equal((await call(String(u), { headers: { cookie: founder } })).status, 400, id);
+  }
 });
 
 // ---------- From the security review ----------
@@ -3941,7 +3962,7 @@ await test("MCP apps: initialize offers resources; resources/list and read give 
   const list = (await (await rpc(T, { jsonrpc: "2.0", id: 2, method: "resources/list" })).json()) as any;
   assert.deepEqual(list.result.resources.filter((r: any) => r.uri.startsWith("ui://")).map((r: any) => [r.uri, r.mimeType]).sort(), [[APPROVALS_URI, MCP_APP_MIME], [OVERVIEW_URI, MCP_APP_MIME], [UPLOAD_URI, MCP_APP_MIME]].sort());
   for (const r of list.result.resources.filter((r: any) => r.uri.startsWith("ui://") && r.uri !== UPLOAD_URI)) {
-    assert.deepEqual(r._meta, { ui: { csp: { connectDomains: [], resourceDomains: [] } } }, `${r.uri}: the view settings on the list entry`);
+    assert.deepEqual(r._meta, { ui: { csp: { connectDomains: [], resourceDomains: [] } }, "openai/widgetDomain": ORIGIN }, `${r.uri}: the view settings on the list entry (ChatGPT's domain: the platform host)`);
   }
   assert.deepEqual(((await (await rpc(T, { jsonrpc: "2.0", id: 2, method: "resources/templates/list" })).json()) as any).result, { resourceTemplates: [] });
   for (const uri of [APPROVALS_URI, OVERVIEW_URI, UPLOAD_URI]) {
@@ -5275,7 +5296,7 @@ await test("protocol 2026-07-28 (dual-era): server/discover, stateless requests 
   assert.equal(typeof view.body.result.ttlMs, "number");
   assert.equal(view.body.result.cacheScope, "private");
   assert.equal(view.body.result.contents[0].mimeType, MCP_APP_MIME);
-  assert.deepEqual(view.body.result.contents[0]._meta, { ui: { csp: { connectDomains: [], resourceDomains: [] } } });
+  assert.deepEqual(view.body.result.contents[0]._meta, { ui: { csp: { connectDomains: [], resourceDomains: [] } }, "openai/widgetDomain": ORIGIN });
   const tools = await modern(sk.access_token, 4, "tools/list");
   assert.equal(tools.body.result.resultType, "complete");
   assert.equal(tools.body.result.cacheScope, "private");
@@ -5723,6 +5744,21 @@ await test("Glama: /.well-known/glama.json on firmkit.cc and openpolsia.com (con
   }
 });
 
+await test("OpenAI's domain challenge: the OPENAI_APPS_CHALLENGE secret as plain text at /.well-known/openai-apps-challenge, 404 while unset", async () => {
+  const path = "/.well-known/openai-apps-challenge";
+  delete env.OPENAI_APPS_CHALLENGE;
+  assert.equal((await call(FK + path)).status, 404, "unset");
+  env.OPENAI_APPS_CHALLENGE = " tok_abc123\n";
+  for (const site of [FK, ORIGIN]) {
+    const res = await call(site + path);
+    assert.equal(res.status, 200, site);
+    assert.match(res.headers.get("content-type") || "", /^text\/plain/);
+    assert.equal(await res.text(), "tok_abc123", "the exact token, nothing else");
+    assert.equal((await call(site + path, { method: "POST" })).status, 405);
+  }
+  delete env.OPENAI_APPS_CHALLENGE;
+});
+
 await test("Firmkit: MCP on firmkit.cc speaks Firmkit (initialize, tools, skills with their digests); a Firmkit company's addresses on firmkit.cloud", async () => {
   const token = await tokenOn(FK, nine);
   const init = (await (await rpcOn(FK, token, { jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "x", version: "1" } } })).json()) as any;
@@ -5745,6 +5781,9 @@ await test("Firmkit: MCP on firmkit.cc speaks Firmkit (initialize, tools, skills
       assert.equal(Buffer.byteLength(text, "utf8"), r.size);
     }
   }
+  // ChatGPT's domain for the views: the brand's own host
+  const view = (await (await rpcOn(FK, token, { jsonrpc: "2.0", id: 5, method: "resources/read", params: { uri: OVERVIEW_URI } })).json()) as any;
+  assert.equal(view.result.contents[0]._meta["openai/widgetDomain"], FK);
   const who = (await toolOn(FK, token, "whoami")).json;
   assert.equal(who.company.id, "f1");
   assert.equal(who.addresses.website, "https://kitco.firmkit.cloud");

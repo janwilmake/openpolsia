@@ -8,8 +8,9 @@
 //   (POST /oauth/register: a public client that registers again with the
 //   same name and redirect URIs gets the client it has; new clients are
 //   limited per IP address and in all), the token endpoint
-//   (POST /oauth/token), revocation (POST /oauth/revoke) and Glama's
-//   ownership file (/.well-known/glama.json). These take no
+//   (POST /oauth/token), revocation (POST /oauth/revoke), Glama's
+//   ownership file (/.well-known/glama.json) and OpenAI's domain challenge
+//   (/.well-known/openai-apps-challenge). These take no
 //   cookies: a client proves itself with a code and its PKCE verifier, or a
 //   refresh token (and its secret, if it registered one).
 // - the signed-in founder: GET /oauth/authorize (without a session: Google
@@ -180,6 +181,18 @@ export const GLAMA_CONNECTOR = {
   maintainers: [{ email: "support@firmkit.cc" }]
 };
 
+/** /.well-known/openai-apps-challenge: the token OpenAI's plugin portal
+ *  shows when it connects the MCP server, as plain text and nothing else
+ *  (developers.openai.com/plugins/deploy/submission, Domain verification).
+ *  It comes from the OPENAI_APPS_CHALLENGE secret (wrangler secret put
+ *  OPENAI_APPS_CHALLENGE --env prod: live without a deploy), never from the
+ *  repo; 404 while it isn't set. */
+function openaiAppsChallenge(env: Env): Response {
+  const token = (env.OPENAI_APPS_CHALLENGE ?? "").trim();
+  if (!token) return new Response("Not found", { status: 404, headers: { "Content-Type": "text/plain; charset=utf-8" } });
+  return new Response(token, { headers: { ...CORS, "Content-Type": "text/plain; charset=utf-8", "Cache-Control": "no-store" } });
+}
+
 // ---------- Secrets and hashes ----------
 
 const randomToken = (prefix: string) => prefix + b64url(crypto.getRandomValues(new Uint8Array(32)));
@@ -287,6 +300,21 @@ function redirectUrisProblem(uris: unknown, max: number): string {
   return "";
 }
 
+/** A metadata document's client can use this server as a public client
+ *  (token_endpoint_auth_method "none", the only one a document client gets
+ *  here). With the plural token_endpoint_auth_methods_supported (MCP
+ *  SEP-3149: the methods the client can use), "none" must be among them, and
+ *  the singular field is only the client's preference: ChatGPT's document
+ *  (https://chatgpt.com/oauth/client.json) prefers private_key_jwt and also
+ *  lists "none", and it picks from what both sides support, so "none" here.
+ *  Without the plural, the singular must be "none" or absent. */
+function publicClientDoc(doc: Record<string, unknown>): boolean {
+  const methods = doc.token_endpoint_auth_methods_supported;
+  if (methods !== undefined) return Array.isArray(methods) && methods.includes("none");
+  const method = doc.token_endpoint_auth_method;
+  return method === undefined || method === "none";
+}
+
 /** Fetch and check a client ID metadata document (no redirects, 64 KB,
  *  5 seconds; the document must name itself as client_id). */
 async function fetchCimd(url: URL): Promise<Client | null> {
@@ -298,8 +326,7 @@ async function fetchCimd(url: URL): Promise<Client | null> {
     }
     const doc = JSON.parse(new TextDecoder().decode(await readCapped(res, CIMD_MAX_BYTES)));
     if (!doc || typeof doc !== "object" || doc.client_id !== url.href) return null;
-    const method = doc.token_endpoint_auth_method;
-    if (method !== undefined && method !== "none") return null;
+    if (!publicClientDoc(doc)) return null;
     if (redirectUrisProblem(doc.redirect_uris, 20)) return null;
     return { client_id: url.href, client_name: cleanName(doc.client_name, url.hostname), redirect_uris: doc.redirect_uris, secret_hash: null, kind: "cimd", fetched_at: new Date().toISOString() };
   } catch {
@@ -844,8 +871,10 @@ export async function handleMcpOAuth(request: Request, env: Env, url: URL, auth:
     path === "/oauth/register" ||
     path === "/oauth/token" ||
     path === "/oauth/revoke" ||
-    path === "/.well-known/glama.json";
+    path === "/.well-known/glama.json" ||
+    path === "/.well-known/openai-apps-challenge";
   if (isPublic && m === "OPTIONS") return new Response(null, { status: 204, headers: CORS });
+  if (path === "/.well-known/openai-apps-challenge" && m === "GET") return openaiAppsChallenge(env);
   if (path === "/.well-known/glama.json" && m === "GET") return Response.json(GLAMA_CONNECTOR, { headers: { ...CORS, "Cache-Control": "public, max-age=3600" } });
   if (path === "/.well-known/oauth-authorization-server" && m === "GET") return json(authorizationServerMetadata(issuer));
   if ((path === "/.well-known/oauth-protected-resource" || path === "/.well-known/oauth-protected-resource" + MCP_PATH) && m === "GET") {

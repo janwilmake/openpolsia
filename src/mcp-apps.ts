@@ -91,11 +91,22 @@ const RESOURCES = [
  *  out: to the platform host (origin, issuerOf), for its uploads. */
 const cspOf = (connect: boolean, origin: string) => ({ connectDomains: connect ? [origin] : [], resourceDomains: [] as string[] });
 
+/** A view's _meta: its CSP, and ChatGPT's domain for it. ChatGPT wants the
+ *  app's own domain on every view ("Domain metadata is still required when
+ *  submitting a plugin with UI": developers.openai.com/plugins/build/
+ *  chatgpt-ui), the platform host here. Under its compatibility key
+ *  openai/widgetDomain, not ui.domain: Claude reads ui.domain as its own
+ *  sandbox origin (claudeAppDomain) and shows no view for any other value. */
+const viewMeta = (connect: boolean, origin: string, domain?: string) => ({
+  ui: { csp: cspOf(connect, origin), ...(domain ? { domain } : {}) },
+  "openai/widgetDomain": origin
+});
+
 /** origin: the platform host (issuerOf) */
 export function appResources(origin: string) {
   // _meta.ui on the list entry too: claude.ai looks the view up in its stored
   // resources list and reads the view's settings from there
-  return RESOURCES.map(({ uri, name, title, description, connect }) => ({ uri, name, title, description, mimeType: MCP_APP_MIME, _meta: { ui: { csp: cspOf(connect, origin) } } }));
+  return RESOURCES.map(({ uri, name, title, description, connect }) => ({ uri, name, title, description, mimeType: MCP_APP_MIME, _meta: viewMeta(connect, origin) }));
 }
 
 /** resources/read: the view's HTML, or null for an unknown URI. origin: the
@@ -105,7 +116,7 @@ export function readAppResource(uri: unknown, origin: string, domain?: string) {
   const current = typeof uri === "string" ? RETIRED_URIS[uri] ?? uri : uri;
   const r = RESOURCES.find((x) => x.uri === current);
   if (!r) return null;
-  return { contents: [{ uri: uri as string, mimeType: MCP_APP_MIME, text: r.html, _meta: { ui: { csp: cspOf(r.connect, origin), ...(domain ? { domain } : {}) } } }] };
+  return { contents: [{ uri: uri as string, mimeType: MCP_APP_MIME, text: r.html, _meta: viewMeta(r.connect, origin, domain) }] };
 }
 
 /** Claude (claude.ai, Desktop) shows a view only when the resource's

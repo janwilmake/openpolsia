@@ -48,6 +48,10 @@ export interface Env {
    *  OAuth client id (a var) and secret (a secret) */
   CF_OAUTH_CLIENT_ID?: string;
   CF_OAUTH_CLIENT_SECRET?: string;
+  /** The domain token OpenAI's plugin portal shows when it connects the MCP
+   *  server (a secret, not in the repo): served as plain text at
+   *  /.well-known/openai-apps-challenge (mcp-oauth.ts) */
+  OPENAI_APPS_CHALLENGE?: string;
   /** "1" in wrangler dev only (top-level vars in wrangler.json; the prod env
    *  has its own vars): allows the *.localhost.localhost hosts of the repos host */
   LOCAL_DEV?: string;
