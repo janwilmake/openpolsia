@@ -31,7 +31,7 @@ const TESTS = {
   reconcile: ["reconcile-test"],
   repos: ["repos-host-test"],
   sites: ["sites-domain-test"], // the real worker with a fake D1
-  social: ["social-test"], // LinkedIn, X and Bluesky mocked (also in mcp)
+  social: ["social-test"], // LinkedIn, X, Bluesky and TikTok mocked (also in mcp)
   stripe: ["stripe-test"],
   trash: ["trash-test"],
   usage: ["usage-test"],

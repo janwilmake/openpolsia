@@ -4,7 +4,7 @@
 import { tool } from "ai";
 import { z } from "zod/v4";
 import { sendCompanyEmail } from "../mail";
-import { CARD_KINDS, POST_CHANNELS, createCard, draftReply, emailForAI, emailMeta, isTrustedEmail, listCards, markNoReply, waitingReplyEmails, wrapUntrusted } from "../cards";
+import { CARD_KINDS, POST_CHANNELS, TIKTOK_PRIVACY, createCard, draftReply, emailForAI, emailMeta, isTrustedEmail, listCards, markNoReply, waitingReplyEmails, wrapUntrusted } from "../cards";
 import { siteOf, type ToolContext } from "./context";
 
 export function mailTools(ctx: ToolContext) {
@@ -72,7 +72,22 @@ export function mailTools(ctx: ToolContext) {
             channels: z
               .array(z.enum(POST_CHANNELS))
               .optional()
-              .describe("post: where it fits (default all). On approval it is posted where an account is connected (listSocialAccounts); the rest get links for the founder")
+              .describe("post: where it fits (default all but tiktok). On approval it is posted where an account is connected (listSocialAccounts); the rest get links for the founder"),
+            video: z.string().optional().describe("post on tiktok: the video, a company file's path as listFiles gives it (MP4, MOV or WebM; text is its caption)"),
+            tiktok: z
+              .object({
+                privacy_level: z.enum(TIKTOK_PRIVACY).optional().describe("Who can see it: the founder's choice from the options listSocialAccounts shows for TikTok (no default: never choose it yourself)"),
+                allow_comment: z.boolean().optional().describe("Comments on: only if the founder turns them on"),
+                allow_duet: z.boolean().optional().describe("Duets on: only if the founder turns them on"),
+                allow_stitch: z.boolean().optional().describe("Stitches on: only if the founder turns them on"),
+                brand_organic: z.boolean().optional().describe("It promotes the founder's own business (labeled Promotional content)"),
+                brand_content: z.boolean().optional().describe("A paid partnership for a third party (labeled Paid partnership; can't be private)"),
+                is_aigc: z.boolean().optional().describe("Made with AI (labeled AI-generated)")
+              })
+              .optional()
+              .describe(
+                "post on tiktok: TikTok's settings, each as the founder said: ask them first (TikTok requires their own choice). Before they approve, show them the video (fileLink) and tell them: By posting, you agree to TikTok's Music Usage Confirmation. Missing choices: decideCard tiktok"
+              )
           })
           .passthrough()
           .default({})

@@ -1,10 +1,21 @@
 // First-party social posting (research/tools-roi.md, wave 6): the founder
-// connects their own LinkedIn, X or Bluesky account to a company once, and
-// a post card they approve goes out from it.
+// connects their own LinkedIn, X, Bluesky or TikTok account to a company
+// once, and a post card they approve goes out from it.
 //
 // - connectSocial {network} gives a one-time link (social-connect.ts): the
 //   founder opens it signed in as the company's owner and signs in at the
-//   network (OAuth: LinkedIn, X with PKCE) or pastes a Bluesky app password.
+//   network (OAuth: LinkedIn, X with PKCE, TikTok) or pastes a Bluesky app
+//   password. TikTok's links are always on firmkit.cc, the one site
+//   registered with TikTok's app (TIKTOK_SITE; social-connect.ts).
+// - TikTok posts a video: the card's video is a company file (R2,
+//   files.ts), sent to TikTok in chunks (FILE_UPLOAD). Right before, TikTok's
+//   creator info is asked again (its rules: the account's own audiences,
+//   interactions it allows, the longest video); the card carries the
+//   founder's choices (cards.ts TikTokSettings: who can see it, no
+//   default; comments, duets, stitches off unless turned on; promotional
+//   or paid partnership). Then its status is polled for the post's link.
+//   Until TikTok has reviewed our app, it takes only private posts
+//   (SELF_ONLY) from private accounts: that refusal says so.
 // - Tokens are stored per company in D1 (social_account, migration 0054),
 //   sealed like company secrets (secrets.ts seal: the company id and a name
 //   bound to the ciphertext). They are never returned to an agent, logged,
@@ -20,7 +31,7 @@
 //   day; X also has a platform cap (caps.ts x_post: X bills per post).
 // - A network is off until its app's keys are set (socialAvailable):
 //   LINKEDIN_CLIENT_ID and LINKEDIN_CLIENT_SECRET, X_CLIENT_ID and
-//   X_CLIENT_SECRET. Until then every tool answers "Not available yet:
+//   X_CLIENT_SECRET, TIKTOK_CLIENT_KEY and TIKTOK_CLIENT_SECRET. Until then every tool answers "Not available yet:
 //   <network> app pending approval". Bluesky needs no app of ours (an app
 //   password the founder makes in Bluesky's settings): it works at once.
 // - What comes back from a network (names, errors) is outside text: names
@@ -30,22 +41,27 @@ import { tool } from "ai";
 import { z } from "zod/v4";
 import { open, seal } from "./secrets";
 import { reserveDailyCap, reserveDailyLimit } from "./caps";
-import { wrapUntrusted, type PostPublisher } from "./cards";
+import { TIKTOK_PRIVACY_LABEL, tiktokMissing, tiktokSettingsOf, wrapUntrusted, type PostPublisher, type TikTokPrivacy } from "./cards";
+import { FilesError, ScopedFiles, parseFilesTarget, type FilesTier } from "./files";
+import { BRANDS, siteBrandOf } from "./brand";
 import { b64url, fromB64url, sha256Hex } from "./encode";
 import type { Env } from "./types";
 import type { ToolContext } from "./tools/context";
 
-export const SOCIAL_NETWORKS = ["linkedin", "x", "bluesky"] as const;
+export const SOCIAL_NETWORKS = ["linkedin", "x", "bluesky", "tiktok"] as const;
 export type SocialNetwork = (typeof SOCIAL_NETWORKS)[number];
-export const NETWORK_LABEL: Record<SocialNetwork, string> = { linkedin: "LinkedIn", x: "X", bluesky: "Bluesky" };
+/** The networks signed in to with OAuth (Bluesky takes an app password) */
+export type OAuthNetwork = Exclude<SocialNetwork, "bluesky">;
+export const NETWORK_LABEL: Record<SocialNetwork, string> = { linkedin: "LinkedIn", x: "X", bluesky: "Bluesky", tiktok: "TikTok" };
 export const isSocialNetwork = (v: unknown): v is SocialNetwork => SOCIAL_NETWORKS.includes(v as SocialNetwork);
 
-/** Posts per company, network and UTC day */
-export const POSTS_PER_DAY: Record<SocialNetwork, number> = { linkedin: 10, x: 10, bluesky: 20 };
+/** Posts per company, network and UTC day (TikTok's own cap is about 15 a
+ *  day per account, shared by every app that posts there) */
+export const POSTS_PER_DAY: Record<SocialNetwork, number> = { linkedin: 10, x: 10, bluesky: 20, tiktok: 5 };
 /** connectSocial links per connection and UTC day */
 export const CONNECT_LINKS_PER_DAY = 20;
 export const CONNECT_LINK_TTL_MS = 15 * 60_000;
-/** One sign-in at the network, from the link's button to the callback */
+/** One sign-in at the network, from opening the link to the callback */
 export const OAUTH_STATE_TTL_MS = 10 * 60_000;
 /** Where the networks send the founder back: <brand site>/connect/<network>/callback */
 export const SOCIAL_CONNECT_PATH = "/connect/";
@@ -55,7 +71,9 @@ export const SOCIAL_SCOPES = {
   // id and name) and Share on LinkedIn (w_member_social): both self-serve
   linkedin: "openid profile w_member_social",
   // Post, read the account's own id and username, and a refresh token
-  x: "tweet.read tweet.write users.read offline.access"
+  x: "tweet.read tweet.write users.read offline.access",
+  // Login Kit (the account's id and name) and the Content Posting API (comma-separated: TikTok's own form)
+  tiktok: "user.info.basic,video.publish"
 } as const;
 
 const FETCH_MS = 15_000;
@@ -70,6 +88,7 @@ export function socialAvailable(env: Partial<Env> | undefined, network: SocialNe
   if (!env?.BETTER_AUTH_SECRET) return false;
   if (network === "linkedin") return !!env.LINKEDIN_CLIENT_ID && !!env.LINKEDIN_CLIENT_SECRET;
   if (network === "x") return !!env.X_CLIENT_ID && !!env.X_CLIENT_SECRET;
+  if (network === "tiktok") return !!env.TIKTOK_CLIENT_KEY && !!env.TIKTOK_CLIENT_SECRET;
   return true;
 }
 export const notAvailable = (network: SocialNetwork) => `Not available yet: ${NETWORK_LABEL[network]} app pending approval.`;
@@ -98,21 +117,53 @@ export const BLUESKY = {
   resolveHandle: "https://public.api.bsky.app/xrpc/com.atproto.identity.resolveHandle",
   plc: "https://plc.directory/"
 };
+/** TikTok's Login Kit for Web (OAuth v2) and Content Posting API (Direct Post) */
+export const TIKTOK = {
+  authorize: "https://www.tiktok.com/v2/auth/authorize/",
+  token: "https://open.tiktokapis.com/v2/oauth/token/",
+  revoke: "https://open.tiktokapis.com/v2/oauth/revoke/",
+  /** user.info.basic's fields (the username needs another scope: creator info has it) */
+  userinfo: "https://open.tiktokapis.com/v2/user/info/?fields=open_id,display_name",
+  creatorInfo: "https://open.tiktokapis.com/v2/post/publish/creator_info/query/",
+  init: "https://open.tiktokapis.com/v2/post/publish/video/init/",
+  status: "https://open.tiktokapis.com/v2/post/publish/status/fetch/"
+};
+/** The one site registered with TikTok's app (its redirect URI; its domain
+ *  is the verified one): every TikTok connect link is on it, whichever
+ *  brand's connection asked. Same accounts on both brands' sites. */
+export const TIKTOK_SITE = `https://${BRANDS.firmkit.siteDomain}`;
+/** Where a TikTok connect link goes for a connection on this origin: the
+ *  TikTok site for any brand's site; a deployment's own origin (wrangler
+ *  dev) stays itself. */
+export function tiktokLinkOrigin(origin: string): string {
+  try {
+    const u = new URL(origin);
+    return u.protocol === "https:" && !u.port && siteBrandOf(u.hostname) ? TIKTOK_SITE : u.origin;
+  } catch {
+    return TIKTOK_SITE;
+  }
+}
 
 interface Answer {
   status: number;
   json: any;
+  /** The body as text (TikTok's int64 ids don't survive JSON.parse) */
+  text: string;
   headers: Headers | null;
 }
 /** One request to a network: its status (0: no answer) and JSON. Never throws. */
 async function call(url: string, init: RequestInit): Promise<Answer> {
   try {
     const res = await fetch(url, { ...init, redirect: "manual", signal: AbortSignal.timeout(FETCH_MS) });
-    const json = await res.json().catch(() => null);
-    return { status: res.status, json, headers: res.headers };
+    const text = await res.text().catch(() => "");
+    let json: any = null;
+    try {
+      json = text ? JSON.parse(text) : null;
+    } catch {}
+    return { status: res.status, json, text, headers: res.headers };
   } catch (e) {
     console.log("social request failed", new URL(url).host, String((e as Error)?.name || "error").slice(0, 60));
-    return { status: 0, json: null, headers: null };
+    return { status: 0, json: null, text: "", headers: null };
   }
 }
 /** A form-encoded POST body with its headers (and any extra headers) */
@@ -131,6 +182,8 @@ export interface Tokens {
   expiresAt?: number;
   refreshExpiresAt?: number;
   scopes?: string;
+  /** TikTok: the account the tokens are for (its token answer says) */
+  openId?: string;
 }
 
 function tokensOf(json: any): Tokens | null {
@@ -141,26 +194,33 @@ function tokensOf(json: any): Tokens | null {
     access: json.access_token,
     refresh: typeof json.refresh_token === "string" && json.refresh_token && json.refresh_token.length <= 4096 ? json.refresh_token : undefined,
     expiresAt: secs(json.expires_in),
-    refreshExpiresAt: secs(json.refresh_token_expires_in),
-    scopes: typeof json.scope === "string" ? json.scope.slice(0, 300) : undefined
+    // LinkedIn's name, TikTok's
+    refreshExpiresAt: secs(json.refresh_token_expires_in ?? json.refresh_expires_in),
+    scopes: typeof json.scope === "string" ? json.scope.slice(0, 300) : undefined,
+    openId: typeof json.open_id === "string" && TIKTOK_OPEN_ID.test(json.open_id) ? json.open_id : undefined
   };
 }
 
 /** The authorization code for tokens (the exact redirect URI of the sign-in). */
-export async function exchangeCode(env: Env, network: "linkedin" | "x", code: string, redirectUri: string, verifier: string | null): Promise<Tokens | { error: string }> {
+export async function exchangeCode(env: Env, network: OAuthNetwork, code: string, redirectUri: string, verifier: string | null): Promise<Tokens | { error: string }> {
   const r =
     network === "linkedin"
       ? await call(LINKEDIN.token, {
           method: "POST",
           ...form({ grant_type: "authorization_code", code, redirect_uri: redirectUri, client_id: env.LINKEDIN_CLIENT_ID || "", client_secret: env.LINKEDIN_CLIENT_SECRET || "" })
         })
-      : await call(X_API.token, {
-          method: "POST",
-          ...form(
-            { grant_type: "authorization_code", code, redirect_uri: redirectUri, code_verifier: verifier || "", client_id: env.X_CLIENT_ID || "" },
-            { Authorization: basic(env.X_CLIENT_ID || "", env.X_CLIENT_SECRET || "") }
-          )
-        });
+      : network === "tiktok"
+        ? await call(TIKTOK.token, {
+            method: "POST",
+            ...form({ client_key: env.TIKTOK_CLIENT_KEY || "", client_secret: env.TIKTOK_CLIENT_SECRET || "", code, grant_type: "authorization_code", redirect_uri: redirectUri })
+          })
+        : await call(X_API.token, {
+            method: "POST",
+            ...form(
+              { grant_type: "authorization_code", code, redirect_uri: redirectUri, code_verifier: verifier || "", client_id: env.X_CLIENT_ID || "" },
+              { Authorization: basic(env.X_CLIENT_ID || "", env.X_CLIENT_SECRET || "") }
+            )
+          });
   const t = r.status === 200 ? tokensOf(r.json) : null;
   if (!t) {
     console.log("social token exchange failed", network, r.status);
@@ -182,11 +242,17 @@ async function refreshTokens(env: Env, network: SocialNetwork, refresh: string):
       method: "POST",
       ...form({ grant_type: "refresh_token", refresh_token: refresh, client_id: env.LINKEDIN_CLIENT_ID || "", client_secret: env.LINKEDIN_CLIENT_SECRET || "" })
     });
+  } else if (network === "tiktok") {
+    // TikTok may hand back a new refresh token: the new one is kept
+    r = await call(TIKTOK.token, {
+      method: "POST",
+      ...form({ client_key: env.TIKTOK_CLIENT_KEY || "", client_secret: env.TIKTOK_CLIENT_SECRET || "", grant_type: "refresh_token", refresh_token: refresh })
+    });
   } else return { error: "no refresh", reconnect: true };
   const t = r.status === 200 ? tokensOf(r.json) : null;
   if (t) return { ...t, refresh: t.refresh || refresh };
   console.log("social token refresh failed", network, r.status);
-  return { error: `${NETWORK_LABEL[network]} didn't renew the connection (${r.status || "no answer"}).`, reconnect: r.status === 400 || r.status === 401 };
+  return { error: `${NETWORK_LABEL[network]} didn't renew the connection (${r.status || "no answer"}).`, reconnect: r.status === 400 || r.status === 401 || r.json?.error === "invalid_grant" };
 }
 
 /** Revoke a token at the network (best effort: the row is gone already). */
@@ -195,6 +261,9 @@ async function revokeAt(env: Env, network: SocialNetwork, token: string): Promis
     await call(X_API.revoke, { method: "POST", ...form({ token, client_id: env.X_CLIENT_ID || "" }, { Authorization: basic(env.X_CLIENT_ID || "", env.X_CLIENT_SECRET || "") }) });
   } else if (network === "linkedin") {
     await call(LINKEDIN.revoke, { method: "POST", ...form({ client_id: env.LINKEDIN_CLIENT_ID || "", client_secret: env.LINKEDIN_CLIENT_SECRET || "", token }) });
+  } else if (network === "tiktok") {
+    // TikTok revokes the access token (and with it the authorization)
+    await call(TIKTOK.revoke, { method: "POST", ...form({ client_key: env.TIKTOK_CLIENT_KEY || "", client_secret: env.TIKTOK_CLIENT_SECRET || "", token }) });
   }
 }
 
@@ -209,17 +278,27 @@ export interface Profile {
   name?: string;
 }
 const X_HANDLE = /^[A-Za-z0-9_]{1,15}$/;
+const TIKTOK_HANDLE = /^[A-Za-z0-9_.]{1,24}$/;
+const TIKTOK_OPEN_ID = /^[A-Za-z0-9_.:-]{1,100}$/;
 const BSKY_HANDLE = /^(?=.{3,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]([a-z0-9-]{0,61}[a-z0-9])?$/;
 const cleanName = (v: unknown) => (typeof v === "string" ? v.replace(/[\u0000-\u001f\u007f\u2028\u2029]+/g, " ").trim().slice(0, 100) : "") || undefined;
 
 /** Who the token is, at the network. */
-export async function fetchProfile(network: "linkedin" | "x", access: string): Promise<Profile | { error: string }> {
+export async function fetchProfile(network: OAuthNetwork, access: string): Promise<Profile | { error: string }> {
   const headers = { Authorization: `Bearer ${access}`, Accept: "application/json" };
   if (network === "linkedin") {
     const r = await call(LINKEDIN.userinfo, { headers });
     const sub = r.json?.sub;
     if (r.status !== 200 || typeof sub !== "string" || !/^[A-Za-z0-9_-]{1,100}$/.test(sub)) return { error: `LinkedIn didn't say who signed in (${r.status || "no answer"}).` };
     return { id: sub, name: cleanName(r.json.name) };
+  }
+  if (network === "tiktok") {
+    const r = await call(TIKTOK.userinfo, { headers });
+    const u = r.json?.data?.user;
+    if (r.status !== 200 || typeof u?.open_id !== "string" || !TIKTOK_OPEN_ID.test(u.open_id)) return { error: `TikTok didn't say who signed in (${r.status || "no answer"}).` };
+    // The username: from the creator info (user.info.basic has none)
+    const ci = await creatorInfo(access);
+    return { id: u.open_id, handle: "error" in ci ? undefined : ci.username, name: cleanName(u.display_name) };
   }
   const r = await call(X_API.me, { headers });
   const d = r.json?.data;
@@ -241,7 +320,9 @@ export async function saveAccount(
   const tokenEnc = await seal(secret, companyId, tokenName(network, "token"), a.tokens.access);
   const refreshEnc = a.tokens.refresh ? await seal(secret, companyId, tokenName(network, "refresh"), a.tokens.refresh) : null;
   // A replaced account's token is revoked (the founder connected another)
-  const old = await env.DB.prepare(`SELECT token_enc, refresh_enc FROM social_account WHERE company_id = ? AND network = ?`).bind(companyId, network).first<{ token_enc: string; refresh_enc: string | null }>();
+  const old = await env.DB.prepare(`SELECT account_id, token_enc, refresh_enc FROM social_account WHERE company_id = ? AND network = ?`)
+    .bind(companyId, network)
+    .first<{ account_id: string; token_enc: string; refresh_enc: string | null }>();
   await env.DB.prepare(
     `INSERT INTO social_account (company_id, network, account_id, handle, name, token_enc, refresh_enc, expires_at, refresh_expires_at, scopes, pds, grant_id, connected_at, updated_at, last_error)
      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)
@@ -266,7 +347,31 @@ export async function saveAccount(
       now
     )
     .run();
-  if (old && network !== "bluesky") await revokeSealed(env, companyId, network, old, a.tokens);
+  // TikTok's revoke ends the whole authorization of our app by that
+  // account, the tokens just stored too: the same account connected again
+  // keeps it (its old token simply runs out)
+  const sameTikTok = network === "tiktok" && old?.account_id === a.profile.id;
+  if (old && network !== "bluesky" && !sameTikTok) await revokeSealed(env, companyId, network, old, a.tokens);
+}
+
+/** Tokens just given that won't be stored (the link was taken by another
+ *  sign-in a moment ago, or the founder lost the company): revoked, best
+ *  effort. Not TikTok's: its revoke would end the authorization of the
+ *  account that sign-in stored, when it is the same account. */
+export async function revokeUnstored(env: Env, network: SocialNetwork, tokens: Tokens): Promise<void> {
+  if (network !== "x" && network !== "linkedin") return;
+  for (const t of [tokens.access, tokens.refresh]) if (t) await revokeAt(env, network, t).catch(() => {});
+}
+
+/** TikTok's screen lets the founder untick posting: such tokens are no use
+ *  (why, or null when posting was allowed). They are revoked, unless this
+ *  company already has that TikTok account (or can't tell): revoking would
+ *  end its working connection too. */
+export async function tiktokWithoutPosting(env: Env, companyId: string, t: Tokens): Promise<string | null> {
+  if (String(t.scopes || "").split(/[\s,]+/).includes("video.publish")) return null;
+  const stored = await accountRow(env.DB, companyId, "tiktok").catch(() => null);
+  if (!stored || (t.openId && stored.account_id !== t.openId)) await revokeAt(env, "tiktok", t.access).catch(() => {});
+  return "TikTok's permission to post videos was turned off on its screen: leave it on.";
 }
 
 /** Revoke a stored account's access and refresh tokens at the network
@@ -279,7 +384,9 @@ async function revokeSealed(
   keep?: Tokens
 ): Promise<void> {
   if (network === "bluesky" || !socialAvailable(env, network)) return;
-  for (const [which, value] of [["token", sealed.token_enc], ["refresh", sealed.refresh_enc]] as const) {
+  // TikTok revokes by its access token only
+  const tokens = network === "tiktok" ? ([["token", sealed.token_enc]] as const) : ([["token", sealed.token_enc], ["refresh", sealed.refresh_enc]] as const);
+  for (const [which, value] of tokens) {
     const t = value ? await open(env.BETTER_AUTH_SECRET, companyId, tokenName(network, which), value) : null;
     if (t && t !== keep?.access && t !== keep?.refresh) await revokeAt(env, network, t).catch(() => {});
   }
@@ -436,7 +543,12 @@ function graphemes(text: string): number {
 /** Why a text can't be posted on a network as it is, or null. */
 export function postTooLong(network: SocialNetwork, text: string): string | null {
   const [n, max, unit] =
-    network === "x" ? [xLength(text), 280, "characters (a link counts 23)"] : network === "bluesky" ? [graphemes(text), 300, "characters"] : [text.length, 3000, "characters"];
+    network === "x"
+      ? [xLength(text), 280, "characters (a link counts 23)"]
+      : network === "bluesky"
+        ? [graphemes(text), 300, "characters"]
+        : // TikTok's caption: 2,200 UTF-16 units
+          [text.length, network === "tiktok" ? 2200 : 3000, "characters"];
   return n > max ? `Too long for ${NETWORK_LABEL[network]}: ${n} of ${max} ${unit}. Shorten the text (decideCard text) and approve again.` : null;
 }
 
@@ -457,7 +569,7 @@ export function blueskyFacets(text: string): unknown[] {
   return out;
 }
 
-type Posted = { url: string } | { error: string };
+type Posted = { url: string; id?: string; note?: string } | { error: string };
 /** Why a post failed, in our own words (never the network's text). */
 function refused(network: SocialNetwork, status: number): string {
   const n = NETWORK_LABEL[network];
@@ -600,20 +712,320 @@ async function postBluesky(env: Env, row: AccountRow, text: string): Promise<Pos
   return { url: `https://bsky.app/profile/${who}/post/${rkey}` };
 }
 
+// ---------- TikTok ----------
+
+export interface CreatorInfo {
+  username?: string;
+  /** TikTok's display name (outside text) */
+  nickname?: string;
+  /** Who can see a post: this account's own options (a private account
+   *  has followers instead of everyone) */
+  privacy: TikTokPrivacy[];
+  commentDisabled: boolean;
+  duetDisabled: boolean;
+  stitchDisabled: boolean;
+  maxSeconds: number | null;
+}
+type TikTokFailure = { error: string; code: string; status: number };
+
+/** TikTok's error code (its own enum), or "": never shown as such. */
+function tiktokCode(r: Answer): string {
+  const c = r.json?.error?.code;
+  return typeof c === "string" && /^[a-z_]{1,80}$/.test(c) ? c : "";
+}
+const tiktokJson = (token: string) => ({ Authorization: `Bearer ${token}`, "Content-Type": "application/json; charset=UTF-8" });
+
+/** Why TikTok refused, in our own words (never TikTok's message). */
+function tiktokRefused(code: string, status: number): string {
+  switch (code) {
+    case "unaudited_client_can_only_post_to_private_accounts":
+      return 'TikTok takes only private posts from our app until it has reviewed it: the TikTok account must be private (TikTok: Settings and privacy → Privacy → Private account) and the post only for the account (decideCard tiktok.privacy_level "SELF_ONLY"). Then approve again.';
+    case "privacy_level_option_mismatch":
+      return "TikTok doesn't offer this audience for this account: the founder picks one of the options listSocialAccounts shows for TikTok (decideCard tiktok.privacy_level), then approves again.";
+    case "spam_risk_too_many_posts":
+      return "This TikTok account reached TikTok's own limit of posts for today (about 15, across every app). Approve again tomorrow.";
+    case "spam_risk_user_banned_from_posting":
+      return "TikTok doesn't let this account post right now: the founder checks the account in TikTok.";
+    case "reached_active_user_cap":
+      return "TikTok's daily limit of accounts posting through our app is reached. Approve again tomorrow.";
+    case "scope_not_authorized":
+    case "scope_permission_missed":
+      return "The TikTok connection may not post videos: the founder connects it again (connectSocial) and leaves posting on.";
+    case "rate_limit_exceeded":
+      return "TikTok is limiting requests right now (429). Approve again in a minute.";
+    case "invalid_param":
+    case "invalid_params":
+      return "TikTok refused the post's settings or video (400): check them and approve again.";
+  }
+  return refused("tiktok", status);
+}
+
+/** TikTok's creator info: what this account may post now (asked right
+ *  before every post, as TikTok requires). */
+export async function creatorInfo(token: string): Promise<CreatorInfo | TikTokFailure> {
+  const r = await call(TIKTOK.creatorInfo, { method: "POST", headers: tiktokJson(token) });
+  const code = tiktokCode(r);
+  const d = r.json?.data;
+  if (r.status !== 200 || code !== "ok" || !d || typeof d !== "object") return { error: tiktokRefused(code, r.status), code, status: r.status };
+  const options = Array.isArray(d.privacy_level_options) ? d.privacy_level_options.map(String) : [];
+  return {
+    username: typeof d.creator_username === "string" && TIKTOK_HANDLE.test(d.creator_username) ? d.creator_username : undefined,
+    nickname: cleanName(d.creator_nickname),
+    privacy: (Object.keys(TIKTOK_PRIVACY_LABEL) as TikTokPrivacy[]).filter((p) => options.includes(p)),
+    commentDisabled: d.comment_disabled === true,
+    duetDisabled: d.duet_disabled === true,
+    stitchDisabled: d.stitch_disabled === true,
+    maxSeconds: Number.isInteger(d.max_video_post_duration_sec) && d.max_video_post_duration_sec > 0 ? d.max_video_post_duration_sec : null
+  };
+}
+
+/** The video formats TikTok takes, by content type or extension */
+const TIKTOK_VIDEO: Record<string, string> = { mp4: "video/mp4", m4v: "video/mp4", mov: "video/quicktime", webm: "video/webm" };
+const MB = 1024 * 1024;
+/** Chunks of 10 MB (TikTok: 5 to 64 MB each, the last up to 128 MB; a
+ *  video under the chunk size goes in one) */
+export const TIKTOK_CHUNK_BYTES = 10 * MB;
+export function tiktokChunks(size: number): { chunkSize: number; count: number } {
+  const chunkSize = size < TIKTOK_CHUNK_BYTES ? size : TIKTOK_CHUNK_BYTES;
+  return { chunkSize, count: Math.max(1, Math.floor(size / chunkSize)) };
+}
+/** Waits between status checks: about 25 seconds in all, so the founder's approval doesn't hang (TikTok processes up to 512 MB in under 30; it allows 30 checks a minute) */
+export const tiktokTiming = { pollMs: [2000, 3000, 5000, 5000, 10_000] };
+
+/** The paid tier of the company's owner, for the files' daily limits */
+async function companyTier(db: D1Database, companyId: string): Promise<FilesTier> {
+  const b = await db
+    .prepare(`SELECT b.subscription_status FROM "company" c JOIN user_billing b ON b.user_id = c.user_id WHERE c.id = ?`)
+    .bind(companyId)
+    .first<{ subscription_status: string }>()
+    .catch(() => null);
+  return b?.subscription_status === "active" ? "paid" : "free";
+}
+
+interface Video {
+  size: number;
+  type: string;
+  seconds: number | null;
+  read(offset: number, length: number): Promise<Uint8Array<ArrayBuffer>>;
+}
+
+/** The card's video: a company file (or an app's, apps/<app>/<env>/...). */
+async function tiktokVideo(env: Env, companyId: string, path: string): Promise<Video | { error: string }> {
+  const t = parseFilesTarget("/" + path.split("/").map(encodeURIComponent).join("/"));
+  if ("error" in t || t.folder) return { error: "payload.video isn't a file's path (listFiles gives them, e.g. videos/launch.mp4)." };
+  if (!env.FILES) return { error: "Files aren't available right now. Approve again later." };
+  const files = new ScopedFiles({ bucket: env.FILES, db: env.DB, companyId, tier: await companyTier(env.DB, companyId), scope: t.scope });
+  try {
+    const info = await files.head(t.path);
+    if (!info) return { error: `There is no file ${path} (listFiles shows the company's files).` };
+    const ext = (t.path.match(/\.([a-z0-9]{2,5})$/i)?.[1] || "").toLowerCase();
+    const type = Object.values(TIKTOK_VIDEO).includes(info.contentType) ? info.contentType : TIKTOK_VIDEO[ext];
+    if (!type) return { error: "TikTok takes MP4, MOV or WebM videos: payload.video is another kind of file." };
+    if (!info.size) return { error: "The video is empty." };
+    const read = async (offset: number, length: number) => {
+      const f = await files.get(t.path, { range: { offset, length } });
+      if (!f) throw new FilesError(404, `The file ${path} is gone.`);
+      return new Uint8Array(await new Response(f.body).arrayBuffer());
+    };
+    const seconds = type === "video/webm" ? null : await mp4Seconds(read, info.size).catch(() => null);
+    return { size: info.size, type, seconds, read };
+  } catch (e) {
+    if (e instanceof FilesError) return { error: e.message };
+    throw e;
+  }
+}
+
+/** An MP4 or MOV's length in seconds (its movie header), or null: the
+ *  top-level boxes are walked with small range reads, to the moov box. */
+export async function mp4Seconds(read: (offset: number, length: number) => Promise<Uint8Array>, size: number): Promise<number | null> {
+  let off = 0;
+  for (let i = 0; i < 32 && off + 8 <= size; i++) {
+    const h = await read(off, Math.min(16, size - off));
+    const box = boxAt(h, 0, size - off);
+    if (!box) return null;
+    if (box.type === "moov") {
+      const m = await read(off + box.head, Math.min(box.len - box.head, 4 * MB));
+      for (let p = 0, j = 0; p + 8 <= m.byteLength && j < 64; j++) {
+        const b = boxAt(m, p, m.byteLength - p);
+        if (!b) return null;
+        if (b.type === "mvhd") {
+          const v = new DataView(m.buffer, m.byteOffset, m.byteLength);
+          const s = p + b.head;
+          const [scale, dur] = m[s] === 1 ? (s + 32 <= m.byteLength ? [v.getUint32(s + 20), Number(v.getBigUint64(s + 24))] : [0, 0]) : s + 20 <= m.byteLength ? [v.getUint32(s + 12), v.getUint32(s + 16)] : [0, 0];
+          return scale ? dur / scale : null;
+        }
+        p += b.len;
+      }
+      return null;
+    }
+    off += box.len;
+  }
+  return null;
+}
+/** An ISO box header at p: its type, whole length and header length. */
+function boxAt(b: Uint8Array, p: number, rest: number): { type: string; len: number; head: number } | null {
+  if (p + 8 > b.byteLength) return null;
+  const v = new DataView(b.buffer, b.byteOffset, b.byteLength);
+  let len = v.getUint32(p);
+  let head = 8;
+  if (len === 1) {
+    if (p + 16 > b.byteLength) return null;
+    len = Number(v.getBigUint64(p + 8));
+    head = 16;
+  } else if (len === 0) len = rest;
+  if (len < head) return null;
+  return { type: String.fromCharCode(b[p + 4], b[p + 5], b[p + 6], b[p + 7]), len, head };
+}
+
+const sleep = (ms: number) => (ms > 0 ? new Promise((r) => setTimeout(r, ms)) : Promise.resolve());
+
+/** Why a TikTok post failed after the upload (its fail_reason), in our words */
+function tiktokFailed(reason: string): string {
+  const why: Record<string, string> = {
+    file_format_check_failed: "TikTok couldn't read the video's format (MP4 with H.264 works best)",
+    duration_check_failed: "the video is too long or too short for this TikTok account",
+    frame_rate_check_failed: "TikTok takes 23 to 60 frames a second",
+    picture_size_check_failed: "TikTok takes 360 to 4,096 pixels on each side",
+    spam_risk_too_many_posts: "the account reached TikTok's own limit of posts for today",
+    spam_risk_user_banned_from_posting: "TikTok doesn't let this account post right now",
+    spam_risk_text: "TikTok refused the caption",
+    spam_risk: "TikTok refused the post",
+    internal: "TikTok had a problem on its side",
+    auth_removed: "the founder removed our access in TikTok"
+  };
+  return `TikTok didn't publish the video: ${why[reason] || "it failed at TikTok"}. Approve again to retry.`;
+}
+
+/** Post the card's video on TikTok: creator info, the founder's settings
+ *  checked against it, the upload in chunks, then the status until it is
+ *  published (or still processing after about 25 seconds: the publish id and a note). */
+async function postTikTok(env: Env, row: AccountRow, text: string, payload: Record<string, unknown>, retried = false): Promise<Posted> {
+  const missing = tiktokMissing(payload);
+  if (missing) return { error: missing };
+  const t = tiktokSettingsOf(payload.tiktok);
+  const level = t.privacy_level!;
+  const token = await accessToken(env, row, retried);
+  if (typeof token !== "string") return token;
+  const ci = await creatorInfo(token);
+  if ("error" in ci) {
+    if (ci.status === 401 && ci.code === "access_token_invalid") {
+      if (!retried && row.refresh_enc) return postTikTok(env, row, text, payload, true);
+      await markReconnect(env.DB, row);
+      return { error: reconnectLine("tiktok") };
+    }
+    return { error: ci.error };
+  }
+  const label = (p: TikTokPrivacy) => TIKTOK_PRIVACY_LABEL[p];
+  if (!ci.privacy.includes(level)) {
+    return {
+      error: `This TikTok account offers ${ci.privacy.map((p) => `${p} (${label(p)})`).join(", ") || "no audience right now"}, not ${level}: the founder picks one (decideCard tiktok.privacy_level), then approves again.`
+    };
+  }
+  const video = await tiktokVideo(env, row.company_id, String(payload.video));
+  if ("error" in video) return video;
+  if (ci.maxSeconds && video.seconds && video.seconds > ci.maxSeconds + 0.5) {
+    return { error: `The video is ${Math.round(video.seconds)} seconds; this TikTok account posts up to ${ci.maxSeconds}. Use a shorter video, then approve again.` };
+  }
+  const { chunkSize, count } = tiktokChunks(video.size);
+  const init = await call(TIKTOK.init, {
+    method: "POST",
+    headers: tiktokJson(token),
+    body: JSON.stringify({
+      post_info: {
+        title: text,
+        privacy_level: level,
+        // On only where the founder turned it on and the account allows it
+        disable_comment: !t.allow_comment || ci.commentDisabled,
+        disable_duet: !t.allow_duet || ci.duetDisabled,
+        disable_stitch: !t.allow_stitch || ci.stitchDisabled,
+        brand_content_toggle: t.brand_content,
+        brand_organic_toggle: t.brand_organic,
+        ...(t.is_aigc ? { is_aigc: true } : {})
+      },
+      source_info: { source: "FILE_UPLOAD", video_size: video.size, chunk_size: chunkSize, total_chunk_count: count }
+    })
+  });
+  const initCode = tiktokCode(init);
+  if (init.status === 401 && initCode === "access_token_invalid") {
+    await markReconnect(env.DB, row);
+    return { error: reconnectLine("tiktok") };
+  }
+  const publishId = init.json?.data?.publish_id;
+  const uploadUrl = String(init.json?.data?.upload_url || "");
+  let uploadHost = "";
+  try {
+    const u = new URL(uploadUrl);
+    if (u.protocol === "https:" && !u.port && /(^|\.)tiktokapis\.com$/.test(u.hostname)) uploadHost = u.hostname;
+  } catch {}
+  if (init.status !== 200 || initCode !== "ok" || typeof publishId !== "string" || !/^[A-Za-z0-9_.~:-]{1,64}$/.test(publishId) || !uploadHost) {
+    console.log("tiktok init failed", init.status, initCode);
+    return { error: tiktokRefused(initCode, init.status === 200 ? 0 : init.status) };
+  }
+  // The chunks, in order (Content-Range per chunk; the last one takes the rest)
+  for (let i = 0; i < count; i++) {
+    const start = i * chunkSize;
+    const end = i === count - 1 ? video.size - 1 : start + chunkSize - 1;
+    let bytes: Uint8Array<ArrayBuffer>;
+    try {
+      bytes = await video.read(start, end - start + 1);
+    } catch (e) {
+      return { error: e instanceof FilesError ? e.message : "The video couldn't be read. Approve again to retry." };
+    }
+    if (bytes.byteLength !== end - start + 1) return { error: "The video changed while it was sent. Approve again to retry." };
+    let put: Answer = { status: 0, json: null, text: "", headers: null };
+    for (let attempt = 0; attempt < 2 && (put.status === 0 || put.status >= 500); attempt++) {
+      put = await call(uploadUrl, { method: "PUT", headers: { "Content-Type": video.type, "Content-Range": `bytes ${start}-${end}/${video.size}` }, body: bytes });
+    }
+    const expected = i === count - 1 ? [200, 201] : [206];
+    if (!expected.includes(put.status)) {
+      console.log("tiktok upload failed", put.status, i, count);
+      return { error: `TikTok didn't take the video (${put.status || "no answer"}). Approve again to retry.` };
+    }
+  }
+  // Published, failed, or still processing after the checks
+  const handle = ci.username;
+  const profile = handle ? `https://www.tiktok.com/@${handle}` : "https://www.tiktok.com/";
+  const later = "it may take a few minutes to process and show on the profile";
+  for (const ms of tiktokTiming.pollMs) {
+    await sleep(ms);
+    const s = await call(TIKTOK.status, { method: "POST", headers: tiktokJson(token), body: JSON.stringify({ publish_id: publishId }) });
+    if (s.status !== 200 || tiktokCode(s) !== "ok") continue;
+    const status = String(s.json?.data?.status || "");
+    if (status === "FAILED") {
+      const reason = String(s.json?.data?.fail_reason || "");
+      if (reason === "auth_removed") await markReconnect(env.DB, row);
+      return { error: tiktokFailed(reason) };
+    }
+    if (status === "PUBLISH_COMPLETE") {
+      // The post's id is an int64: read from the text, not the parsed JSON
+      const postId = s.text.match(/"publicaly_available_post_id"\s*:\s*\[\s*"?(\d{1,25})/)?.[1];
+      if (postId && handle) return { url: `https://www.tiktok.com/@${handle}/video/${postId}`, id: publishId };
+      return { url: profile, id: publishId, note: level === "SELF_ONLY" ? `private: only the account sees it; ${later}` : `TikTok is checking it; ${later}` };
+    }
+  }
+  return { url: profile, id: publishId, note: `TikTok is still processing it (publish id ${publishId}); ${later}` };
+}
+
 /** Post one text from the company's account on a network: the post's URL,
  *  or why not (within the day's limit). Only the founder's approval of a
- *  post card calls this (cards.ts decideCard). */
-export async function publishPost(env: Env, companyId: string, network: SocialNetwork, text: string): Promise<Posted> {
+ *  post card calls this (cards.ts decideCard). payload: the card's (TikTok's
+ *  video and settings). */
+export async function publishPost(env: Env, companyId: string, network: SocialNetwork, text: string, payload: Record<string, unknown> = {}): Promise<Posted> {
   if (!socialAvailable(env, network)) return { error: notAvailable(network) };
   const row = await accountRow(env.DB, companyId, network);
   if (!row) return { error: `No ${NETWORK_LABEL[network]} account is connected (connectSocial).` };
   if (row.last_error === "reconnect") return { error: reconnectLine(network) };
+  if (network === "tiktok") {
+    const missing = tiktokMissing(payload);
+    if (missing) return { error: missing };
+  }
   if (!(await reserveDailyLimit(env.DB, `social_posts:${companyId}:${network}`, POSTS_PER_DAY[network]))) {
     return { error: `${POSTS_PER_DAY[network]} posts on ${NETWORK_LABEL[network]} today, the most a day (UTC). Approve again tomorrow.` };
   }
   if (network === "x" && !(await reserveDailyCap(env.DB, "x_post"))) return { error: "Posting on X is paused for today on our side. Approve again tomorrow." };
   if (network === "linkedin") return postLinkedIn(env, row, text);
   if (network === "x") return postX(env, row, text);
+  if (network === "tiktok") return postTikTok(env, row, text, payload);
   return postBluesky(env, row, text);
 }
 
@@ -626,11 +1038,11 @@ export function socialPublisher(env: Env, companyId: () => Promise<string | null
       // In the card's order
       return channels.filter((ch, i) => connected.includes(ch) && channels.indexOf(ch) === i);
     },
-    tooLong: (network, text) => (isSocialNetwork(network) ? postTooLong(network, text) : null),
-    publish: async (network, text) => {
+    cantPost: (network, text, payload) => (!isSocialNetwork(network) ? null : postTooLong(network, text) || (network === "tiktok" ? tiktokMissing(payload) : null)),
+    publish: async (network, text, payload) => {
       const id = await companyId();
       if (!id || !isSocialNetwork(network)) return { error: "No account here." };
-      return publishPost(env, id, network, text);
+      return publishPost(env, id, network, text, payload);
     },
     label: (network) => (isSocialNetwork(network) ? NETWORK_LABEL[network] : network)
   };
@@ -649,26 +1061,52 @@ export async function createConnectLink(db: D1Database, origin: string, l: { gra
   return { url: `${origin}${SOCIAL_CONNECT_PATH}${l.network}/${token}`, expiresAt: new Date(expires).toISOString() };
 }
 
-const networkSchema = z.enum(SOCIAL_NETWORKS).describe("linkedin (the founder's own profile), x or bluesky");
+const networkSchema = z.enum(SOCIAL_NETWORKS).describe("linkedin (the founder's own profile), x, bluesky or tiktok");
 const MINUTES = CONNECT_LINK_TTL_MS / 60_000;
+
+/** What listSocialAccounts shows of a TikTok account: TikTok's options for
+ *  the founder to choose from (creator info, asked now), or why it can't
+ *  post now. */
+async function tiktokOptions(env: Env, row: AccountRow): Promise<Record<string, unknown>> {
+  const token = await accessToken(env, row);
+  if (typeof token !== "string") return { cantPostNow: token.error };
+  const ci = await creatorInfo(token);
+  if ("error" in ci) return { cantPostNow: ci.error };
+  const can = (disabled: boolean) => (disabled ? "off in the account's settings" : "off unless the founder turns it on");
+  return {
+    nickname: ci.nickname ? wrapUntrusted("the account's name on TikTok", ci.nickname) : null,
+    whoCanSee: ci.privacy.map((p) => ({ privacy_level: p, means: TIKTOK_PRIVACY_LABEL[p] })),
+    comments: can(ci.commentDisabled),
+    duets: can(ci.duetDisabled),
+    stitches: can(ci.stitchDisabled),
+    maxVideoSeconds: ci.maxSeconds,
+    ask:
+      "Before a TikTok post card, ask the founder: who can see it (one of whoCanSee; never choose it for them, there is no default), whether to allow comments, duets and stitches, and whether it promotes their own business (brand_organic) or is a paid partnership (brand_content, never private). Show them the video (fileLink) and say: By posting, you agree to TikTok's Music Usage Confirmation."
+  };
+}
 
 export function socialTools(ctx: ToolContext) {
   return {
     connectSocial: tool({
       description:
-        `Get a one-time link that connects the founder's own LinkedIn profile, X account or Bluesky account to this company, for posts they approve. The founder opens it in a browser, signed in to OpenPolsia as the company's owner, and signs in at the network (Bluesky: their handle and an app password). Works once, for ${MINUTES} minutes; connecting again replaces the account. ` +
+        `Get a one-time link that connects the founder's own LinkedIn profile, X account, Bluesky account or TikTok account to this company, for posts they approve. The founder opens it in a browser, signed in to OpenPolsia as the company's owner, and signs in at the network (Bluesky: their handle and an app password). Works once, for ${MINUTES} minutes; connecting again replaces the account. ` +
         "Then a post card (proposeCard kind post, channels) is posted from that account when the founder approves it, never before; tokens are never shown, also not to you.",
       inputSchema: z.object({ network: networkSchema }),
       execute: async ({ network }) => {
         if (!ctx.mcp) return { error: "Connect links are for connected agents (MCP) only." };
         if (!socialAvailable(ctx.env, network)) {
-          return { error: `${notAvailable(network)} Until then a post card gives the founder a link that opens ${NETWORK_LABEL[network]} with the text filled in.` };
+          return {
+            error: `${notAvailable(network)} Until then a post card gives the founder a link that opens ${NETWORK_LABEL[network]}${network === "tiktok" ? "'s upload page" : " with the text filled in"}.`
+          };
         }
         if (!(await reserveDailyLimit(ctx.db, `social_connect_links:${ctx.mcp.grantId}`, CONNECT_LINKS_PER_DAY))) {
           return { error: `This connection made ${CONNECT_LINKS_PER_DAY} connect links today, the most a day (UTC). Try again tomorrow.` };
         }
         const existing = await accountRow(ctx.db, ctx.companyId, network).catch(() => null);
-        const link = await createConnectLink(ctx.db, ctx.mcp.origin, { grantId: ctx.mcp.grantId, companyId: ctx.companyId, network });
+        // TikTok's links are on the one site registered with TikTok (TIKTOK_SITE)
+        const origin = network === "tiktok" ? tiktokLinkOrigin(ctx.mcp.origin) : ctx.mcp.origin;
+        const link = await createConnectLink(ctx.db, origin, { grantId: ctx.mcp.grantId, companyId: ctx.companyId, network });
+        const elsewhere = origin !== ctx.mcp.origin ? ` The link is on ${new URL(origin).host}, the address TikTok knows us by: the same service and accounts, so they sign in there with the same Google account.` : "";
         return {
           url: link.url,
           network,
@@ -676,14 +1114,14 @@ export function socialTools(ctx: ToolContext) {
           replaces: !!existing,
           note:
             `Give the founder this link: they open it in a browser, signed in to OpenPolsia as the company's owner, and ${network === "bluesky" ? "enter their Bluesky handle and an app password (Bluesky: Settings → Privacy and security → App passwords)" : `sign in at ${NETWORK_LABEL[network]} and allow posting`}. ` +
-            `One use, within ${MINUTES} minutes. listSocialAccounts shows the account once it is connected.`
+            `One use, within ${MINUTES} minutes. listSocialAccounts shows the account once it is connected.${elsewhere}`
         };
       }
     }),
 
     listSocialAccounts: tool({
       description:
-        "The company's social accounts: per network (linkedin, x, bluesky) whether one is connected, which (handle; the network's name for it is outside text), whether it needs connecting again, and posts today against the daily limit. Approved post cards post from these accounts.",
+        "The company's social accounts: per network (linkedin, x, bluesky, tiktok) whether one is connected, which (handle; the network's name for it is outside text), whether it needs connecting again, and posts today against the daily limit. Approved post cards post from these accounts. A connected TikTok account also shows TikTok's options for a post (who can see it, interactions, the longest video): what to ask the founder before a TikTok post card.",
       inputSchema: z.object({}),
       execute: async () => {
         const day = new Date().toISOString().slice(0, 10);
@@ -702,7 +1140,9 @@ export function socialTools(ctx: ToolContext) {
             .catch(() => null);
           const expired = !!row && !!row.expires_at && Number(row.expires_at) <= Date.now() && !row.refresh_enc;
           const status = !available ? notAvailable(network) : !row ? "not connected" : row.last_error === "reconnect" || expired ? "connect again (connectSocial)" : "connected";
-          const handle = row?.handle && (network === "x" ? X_HANDLE.test(row.handle) : !!blueskyHandle(row.handle)) ? row.handle : null;
+          const handle =
+            row?.handle && (network === "x" ? X_HANDLE.test(row.handle) : network === "tiktok" ? TIKTOK_HANDLE.test(row.handle) : !!blueskyHandle(row.handle)) ? row.handle : null;
+          const profiles: Partial<Record<SocialNetwork, string>> = { x: `https://x.com/${handle}`, bluesky: `https://bsky.app/profile/${handle}`, tiktok: `https://www.tiktok.com/@${handle}` };
           accounts.push({
             network,
             status,
@@ -710,9 +1150,10 @@ export function socialTools(ctx: ToolContext) {
               ? {
                   handle,
                   name: row.name ? wrapUntrusted(`the account's name on ${label}`, row.name) : null,
-                  profileUrl: handle ? (network === "x" ? `https://x.com/${handle}` : `https://bsky.app/profile/${handle}`) : null,
+                  profileUrl: handle ? profiles[network] || null : null,
                   connectedAt: row.connected_at,
-                  ...(row.expires_at && network !== "bluesky" ? { tokenExpiresAt: new Date(Number(row.expires_at)).toISOString(), renews: !!row.refresh_enc } : {})
+                  ...(row.expires_at && network !== "bluesky" ? { tokenExpiresAt: new Date(Number(row.expires_at)).toISOString(), renews: !!row.refresh_enc } : {}),
+                  ...(network === "tiktok" && status === "connected" && ctx.env ? { postOptions: await tiktokOptions(ctx.env, row).catch(() => ({ cantPostNow: "TikTok didn't answer." })) } : {})
                 }
               : {}),
             postsToday: Number(used?.n) || 0,
@@ -727,7 +1168,7 @@ export function socialTools(ctx: ToolContext) {
     }),
 
     disconnectSocial: tool({
-      description: "Disconnect the company's account on a network (linkedin, x or bluesky): its tokens are deleted and revoked at the network. Post cards then give the founder links again.",
+      description: "Disconnect the company's account on a network (linkedin, x, bluesky or tiktok): its tokens are deleted and revoked at the network. Post cards then give the founder links again.",
       inputSchema: z.object({ network: networkSchema }),
       execute: async ({ network }) => {
         const label = NETWORK_LABEL[network];

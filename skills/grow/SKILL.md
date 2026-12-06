@@ -52,7 +52,8 @@ On day 14 after "Started:" and every 4 weeks after the last verdict, add a "Verd
 
 ## Posting
 
-- Once per network, the founder connects their own account: `connectSocial` (linkedin, x or bluesky) gives a one-time link they open in their browser, signed in. `listSocialAccounts` shows what is connected. "Not available yet" means that network still goes by links.
-- A post is a card: `proposeCard` kind post with the exact text, the website link and its channels (x, linkedin, bluesky, reddit, facebook). Approving it posts it from the connected accounts, with ?ref=<network> on links to the website; the other channels get links the founder posts by hand. `decideCard` only on the founder's word for that card.
+- Once per network, the founder connects their own account: `connectSocial` (linkedin, x, bluesky or tiktok) gives a one-time link they open in their browser, signed in. `listSocialAccounts` shows what is connected. "Not available yet" means that network still goes by links.
+- A post is a card: `proposeCard` kind post with the exact text, the website link and its channels (x, linkedin, bluesky, reddit, facebook, tiktok). Approving it posts it from the connected accounts, with ?ref=<network> on links to the website; the other channels get links the founder posts by hand. `decideCard` only on the founder's word for that card.
+- TikTok is a video: `video` is a company file (`listFiles`), the text its caption. Ask the founder what TikTok needs, from the options `listSocialAccounts` shows: who can see it (never choose for them), comments, duets and stitches (off unless they turn them on), and whether it promotes their own business or is a paid partnership. Show them the video (`fileLink`) and say "By posting, you agree to TikTok's Music Usage Confirmation" before they approve. Until TikTok reviews the app, only private posts from a private account go through.
 - Write for the shortest channel: X takes 280 characters (a link counts 23), Bluesky 300, LinkedIn 3,000. One idea per post, plain words, no wall of hashtags.
 - Once approved, the card's result in `listCards` has each post's link: put it in the Growth log.

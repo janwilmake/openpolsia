@@ -39,7 +39,19 @@
 // grant and that the user owns the company; the company DO's side is two
 // RPC methods (mcpFounderCard, mcpAppData in company-do.ts) that call the
 // functions here and in founder-cards.ts.
-import { listCards, wrapUntrusted, waitingReplyCount, pendingCardCount, type Card, type SiteRef } from "./cards";
+import {
+  listCards,
+  wrapUntrusted,
+  waitingReplyCount,
+  pendingCardCount,
+  tiktokConsent,
+  tiktokMissing,
+  tiktokSettingsOf,
+  TIKTOK_PRIVACY,
+  TIKTOK_PRIVACY_LABEL,
+  type Card,
+  type SiteRef
+} from "./cards";
 import { noteValue, type McpCallAnswer, type McpToolDef } from "./mcp-tools";
 import type { McpCompany } from "./mcp-account";
 import type { FounderCardAnswer, FounderCardInput, FounderFollowUp } from "./founder-cards";
@@ -241,14 +253,29 @@ const TOOLS: McpToolDef[] = [
     name: "decideCard",
     title: "Decide a card",
     description:
-      'Decide one card from pendingApprovals for the founder (the same checks and effects as their own click in the approvals view). decision "approve" does what the card says (sends the email, allows a kind of payment request for an app, opens Stripe\'s verification, restores a database, makes a clone link; for a post it posts it from the accounts connected with connectSocial, or, with none, means the founder posted it), except a live Stripe request or a live Stripe rule for an app: approve gives a confirm link for the founder (one use, 15 minutes), and only their click in the browser, signed in, sends the request once or allows the rule. "reject" closes it, "edit" saves text without deciding. text: the card\'s editable text (an email reply\'s body, a post\'s text, a decision\'s note; cards that do something by themselves can\'t be edited). answer: the founder\'s answer to a decision or other card. Approving can send email to customers, post publicly or move real money: only on the founder\'s clear word for this card.',
+      'Decide one card from pendingApprovals for the founder (the same checks and effects as their own click in the approvals view). decision "approve" does what the card says (sends the email, allows a kind of payment request for an app, opens Stripe\'s verification, restores a database, makes a clone link; for a post it posts it from the accounts connected with connectSocial, or, with none, means the founder posted it), except a live Stripe request or a live Stripe rule for an app: approve gives a confirm link for the founder (one use, 15 minutes), and only their click in the browser, signed in, sends the request once or allows the rule. "reject" closes it, "edit" saves text without deciding. text: the card\'s editable text (an email reply\'s body, a post\'s text, a decision\'s note; cards that do something by themselves can\'t be edited). answer: the founder\'s answer to a decision or other card. tiktok: the founder\'s own choices for a post on TikTok (who can see it, comments, duets, stitches, promotional), asked, never assumed. Approving can send email to customers, post publicly or move real money: only on the founder\'s clear word for this card.',
     inputSchema: {
       type: "object",
       properties: {
         id: { type: "string", description: "The card's id (pendingApprovals)" },
         decision: { type: "string", enum: ["approve", "reject", "edit"] },
         text: { type: "string", description: "The edited text (approve or edit)" },
-        answer: { type: "string", description: "The founder's answer to a decision or other card" }
+        answer: { type: "string", description: "The founder's answer to a decision or other card" },
+        tiktok: {
+          type: "object",
+          description:
+            "A post on TikTok: the founder's own choices (approve or edit; only what changes). Ask them, never choose for them. TikTok shows the founder's audience options in listSocialAccounts.",
+          properties: {
+            privacy_level: { type: "string", enum: [...TIKTOK_PRIVACY], description: "Who can see it: one of the account's options (no default)" },
+            allow_comment: { type: "boolean", description: "Comments on (off unless the founder turns it on)" },
+            allow_duet: { type: "boolean", description: "Duets on (off unless the founder turns it on)" },
+            allow_stitch: { type: "boolean", description: "Stitches on (off unless the founder turns it on)" },
+            brand_organic: { type: "boolean", description: "Promotes the founder's own business (labeled Promotional content)" },
+            brand_content: { type: "boolean", description: "A paid partnership for a third party (labeled Paid partnership; can't be private)" },
+            is_aigc: { type: "boolean", description: "Made with AI (labeled AI-generated)" }
+          },
+          additionalProperties: false
+        }
       },
       required: ["id", "decision"],
       additionalProperties: false
@@ -482,19 +509,39 @@ export function cardView(c: Card, origin?: string, connected: string[] = []): Ca
     const links = (((c as any).links || []) as { channel?: string; label: unknown; url: unknown }[])
       .filter((l) => !postsTo.includes(String(l.channel)))
       .map((l) => ({ label: String(l.label), url: String(l.url) }));
+    // TikTok: the founder's settings, what is still missing, and TikTok's consent line
+    const tiktok = channels.includes("tiktok") ? tiktokSettingsOf(p.tiktok) : null;
+    const tiktokRow: [string, string][] = tiktok
+      ? [
+          [
+            "TikTok",
+            [
+              `who can see it: ${tiktok.privacy_level ? TIKTOK_PRIVACY_LABEL[tiktok.privacy_level] : "not chosen yet (the founder chooses; there is no default)"}`,
+              `comments ${tiktok.allow_comment ? "on" : "off"}, duets ${tiktok.allow_duet ? "on" : "off"}, stitches ${tiktok.allow_stitch ? "on" : "off"}`,
+              tiktok.brand_content ? "paid partnership (labeled Paid partnership)" : tiktok.brand_organic ? "promotes the founder's own business (labeled Promotional content)" : "not promotional",
+              ...(tiktok.is_aigc ? ["labeled AI-generated"] : [])
+            ].join("; ")
+          ]
+        ]
+      : [];
+    const tiktokNote = tiktok && postsTo.includes("tiktok") ? ` TikTok: ${tiktokMissing(p) || `${tiktokConsent(tiktok)} It may take a few minutes to show on the profile.`}` : "";
     return {
       ...base,
       tag: "Post",
       approve: postsTo.length
         ? {
             label: "Post",
-            does: `Posts it now on ${names(postsTo)}, from the account${postsTo.length === 1 ? "" : "s"} connected with connectSocial (links to the website get ?ref=<network>).${rest.length ? ` ${names(rest)}: by the links.` : ""}`
+            does: `Posts it now on ${names(postsTo)}, from the account${postsTo.length === 1 ? "" : "s"} connected with connectSocial (links to the website get ?ref=<network>).${rest.length ? ` ${names(rest)}: by the links.` : ""}${tiktokNote}`
           }
         : { label: "Mark as posted", does: "Marks it done once the founder posted it (each link opens a site with the text filled in)." },
       reject: { label: "Reject", does: "Closes the card; nothing is posted." },
       text: { label: "Post", value: String(p.text || "") },
       confirm: postsTo.length > 0,
-      details: [...shown(["text", "channels"]), ...(posted.length ? ([["Posted", posted.map((ch) => `${name(ch)}: ${p._posted[ch]}`).join(" ")]] as [string, string][]) : [])],
+      details: [
+        ...shown(["text", "channels", "tiktok"]),
+        ...tiktokRow,
+        ...(posted.length ? ([["Posted", posted.map((ch) => `${name(ch)}: ${p._posted[ch]}`).join(" ")]] as [string, string][]) : [])
+      ],
       links,
       postsTo
     };
@@ -588,17 +635,27 @@ const MARKER = /<<<\s*(END\s+)?UNTRUSTED\s+INPUT/i;
 const fail = (text: string): McpCallAnswer => ({ content: [{ type: "text", text: JSON.stringify({ error: text }) }], isError: true });
 
 function checkArgs(name: string, a: Record<string, unknown>): string | null {
-  const props = (TOOLS.find((t) => t.name === name)!.inputSchema as any).properties as Record<string, any>;
+  return checkProps((TOOLS.find((t) => t.name === name)!.inputSchema as any).properties, a, "");
+}
+/** Strings, booleans and objects of them (decideCard's tiktok), as the schema says. */
+function checkProps(props: Record<string, any>, a: Record<string, unknown>, at: string): string | null {
   const extra = Object.keys(a).filter((k) => !Object.prototype.hasOwnProperty.call(props, k));
-  if (extra.length) return `Invalid arguments: unknown ${extra.map((k) => noteValue(k, 40)).join(", ")}`;
-  for (const [k, v] of Object.entries(a)) {
+  if (extra.length) return `Invalid arguments: unknown ${extra.map((k) => noteValue(at + k, 40)).join(", ")}`;
+  for (const [key, v] of Object.entries(a)) {
+    const k = at + key;
     if (v === undefined || v === null) continue;
-    if (props[k].type === "boolean") {
+    if (props[key].type === "boolean") {
       if (typeof v !== "boolean") return `Invalid arguments: ${k} must be true or false`;
       continue;
     }
+    if (props[key].type === "object") {
+      if (typeof v !== "object" || Array.isArray(v)) return `Invalid arguments: ${k} must be an object`;
+      const bad = checkProps(props[key].properties || {}, v as Record<string, unknown>, k + ".");
+      if (bad) return bad;
+      continue;
+    }
     if (typeof v !== "string") return `Invalid arguments: ${k} must be a string`;
-    if (props[k].enum && !props[k].enum.includes(v)) return `Invalid arguments: ${k} must be ${props[k].enum.join(", ")}`;
+    if (props[key].enum && !props[key].enum.includes(v)) return `Invalid arguments: ${k} must be ${props[key].enum.join(", ")}`;
   }
   return null;
 }
@@ -649,6 +706,7 @@ async function decide(x: AppToolContext, company: McpAppCompany, a: Record<strin
   const decision = String(a.decision || "") as "approve" | "reject" | "edit";
   const text = typeof a.text === "string" ? a.text : undefined;
   const reply = typeof a.answer === "string" && a.answer.trim() ? a.answer.trim() : undefined;
+  const tiktok = a.tiktok && typeof a.tiktok === "object" && !Array.isArray(a.tiktok) ? (a.tiktok as Record<string, unknown>) : undefined;
   if (!id) return fail("id is required (pendingApprovals lists the cards).");
   if (text !== undefined && text.length > 10_000) return fail("text: at most 10,000 characters.");
   if ((text !== undefined && MARKER.test(text)) || (reply && MARKER.test(reply))) {
@@ -661,7 +719,10 @@ async function decide(x: AppToolContext, company: McpAppCompany, a: Record<strin
   if (!card) return fail("No card with this id waits for the founder (pendingApprovals lists them).");
   const action = actionOf(card);
   const plain = !action && card.kind !== "email_reply" && card.kind !== "post";
-  if (decision === "edit" && text === undefined) return fail('decision "edit" needs text: the new text.');
+  if (tiktok && !(card.kind === "post" && Array.isArray((card.payload as any)?.channels) && (card.payload as any).channels.includes("tiktok"))) {
+    return fail("tiktok is for a post card on TikTok.");
+  }
+  if (decision === "edit" && text === undefined && !tiktok) return fail('decision "edit" needs text: the new text.');
   if (text !== undefined && action) return fail("This card can't be edited: approving it does exactly what it says.");
   if (reply && !plain) return fail("answer is for decision and other cards; this card's text goes in text.");
   if (decision === "approve" && action === SECRET_REQUEST_ACTION) {
@@ -685,13 +746,15 @@ async function decide(x: AppToolContext, company: McpAppCompany, a: Record<strin
       { card: view, approvalUrl: link.url, expiresInMinutes: link.expiresInMinutes, waiting: true }
     );
   }
+  // TikTok's choices: only what the founder changed, over what the card has
+  const tiktokEdit = tiktok ? { tiktok: { ...((card.payload as any)?.tiktok || {}), ...tiktok } } : {};
   const edits =
-    text === undefined || decision === "reject"
+    (text === undefined && !tiktok) || decision === "reject"
       ? undefined
       : card.kind === "email_reply"
         ? { payload: { body: text } }
         : card.kind === "post"
-          ? { payload: { text } }
+          ? { payload: { ...(text !== undefined ? { text } : {}), ...tiktokEdit } }
           : { body: text };
   // A post: approving posts it from the connected accounts (social.ts; the
   // DO checks again), or, with none, marks it as posted by the founder

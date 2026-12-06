@@ -62,6 +62,11 @@ export interface Env {
   LINKEDIN_API_VERSION?: string;
   X_CLIENT_ID?: string;
   X_CLIENT_SECRET?: string;
+  /** TikTok's app (Login Kit for Web, Content Posting API). Its only
+   *  redirect URI is https://firmkit.cc/connect/tiktok/callback: TikTok's
+   *  connect links are on firmkit.cc for every brand (social.ts TIKTOK_SITE) */
+  TIKTOK_CLIENT_KEY?: string;
+  TIKTOK_CLIENT_SECRET?: string;
   /** The domain token OpenAI's plugin portal shows when it connects the MCP
    *  server (a secret, not in the repo): served as plain text at
    *  /.well-known/openai-apps-challenge (mcp-oauth.ts) */
