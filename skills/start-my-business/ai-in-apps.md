@@ -10,6 +10,7 @@ No API key and no account: put "ai": true in apps/<app>/openpolsia.json of a wor
 - Text and images: @cf/google/gemma-4-26b-a4b-it (many languages, cheap), @cf/mistralai/mistral-small-3.1-24b-instruct (better writing, long documents).
 - Search (embeddings): @cf/baai/bge-base-en-v1.5 (English, 768 numbers), @cf/baai/bge-m3 (many languages, 1024).
 - Speech to text: @cf/openai/whisper-large-v3-turbo (many languages, cheapest), @cf/deepgram/nova-3 (tells speakers apart: diarize: true).
+- Claude, GPT and Gemini (text only), the same call: cheap and fast: anthropic/claude-haiku-5.5, openai/gpt-6-luna, google/gemini-3.5-flash-lite (classify, extract, short answers); strongest: anthropic/claude-sonnet-5.5 (writing, careful answers), openai/gpt-5.5, google/gemini-3.1-pro (long documents). Use them when the models above aren't good enough (below).
 
 env.AI.models() lists them all with prices. No streaming. gpt-oss and gemma-4 think before they answer (max_tokens 2048 by default; give them room). Every text model answers out.response.
 
@@ -28,6 +29,33 @@ export default {
   }
 };
 ```
+
+## Claude, GPT and Gemini
+
+Send messages (or prompt), max_tokens and, for Gemini only, temperature and top_p (Claude and GPT refuse them: leave them out). The answer is out.response and out.usage, as above. They think before they answer: a max_tokens under 1024 is raised to 1024 (you pay only for what is used); at most 4096. Text only, no images or tools.
+
+| Model | $ per million tokens, in / out |
+| --- | --- |
+| anthropic/claude-haiku-5.5 | 0.105 / 0.525 |
+| openai/gpt-6-luna | 0.105 / 0.525 |
+| google/gemini-3.5-flash-lite | 0.315 / 2.625 |
+| anthropic/claude-sonnet-5.5 | 2.10 / 10.50 |
+| google/gemini-3.1-pro | 2.10 / 12.60 |
+| openai/gpt-5.5 | 5.25 / 31.50 |
+
+The provider's own price plus 5%. A short question costs a fraction of a cent; a page of text summarised by Sonnet under a cent. An answer takes 1 to 3 seconds from the cheap models, up to about 10 from the strong ones (Gemini Pro is slowest): show a "thinking..." state, and don't put them in a page's first load. They share the company's daily AI limit.
+
+```js
+const out = await env.AI.run("anthropic/claude-haiku-5.5", {
+  messages: [
+    { role: "system", content: "Sort this customer email into one of: order, refund, question, other. Answer with the word only." },
+    { role: "user", content: String(email).slice(0, 8000) }
+  ]
+});
+// out.response: "refund"
+```
+
+The text goes to Anthropic, OpenAI or Google through Cloudflare (named on the privacy page); don't send what the customer didn't agree to share.
 
 ## Voice notes and calls (speech to text)
 

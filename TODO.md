@@ -2,6 +2,10 @@
 
 What waits on whom. Updated by Claude at the end of every work session; last update 6 Dec 2026 (agent-first trial).
 
+## URGENT (Jan)
+
+- [ ] **Meta block** — your Facebook account is "temporarily blocked" from linking the Firmkit app to the "Code From Anywhere" portfolio (tried from the app and from Business settings, 6 Dec). Instagram and Facebook Pages posting, and Meta app review, wait on it. Do, in order: (1) Facebook → Accounts Center → confirm your identity (ID); (2) Meta Business Support Home → Account Quality → the restriction → Request review; (3) if still blocked, add a trusted second admin with an older, active Facebook account to the portfolio and the app (App roles → Administrators) and let them link it; (4) Claude retries on 8 Dec either way.
+
 ## Waiting for Jan
 
 - [ ] **Legal templates**: have someone read `skills/launch/legal.md` before wave 1 is announced.
@@ -16,11 +20,7 @@ What waits on whom. Updated by Claude at the end of every work session; last upd
     - [ ] **Stripe Directory**: a public Stripe profile, and the MCP listing preview (docs.stripe.com/directory).
     - [ ] Next sign-in route: Link agent identity (beta) or AgentID.
 - [ ] **AI in apps 2.0** ([#199](https://github.com/janwilmake/openpolsia/pull/199)): review and merge. Step 1 adds Workers AI models for apps (no setup): speech to text (Whisper, Nova-3), image understanding (Gemma 4, Mistral Small 3.1), gpt-oss-120b; read aloud (Aura 2 en/es) is built but off (`AI_TTS` = `1` turns it on; see "Later" below); Gemma 3 is gone (Cloudflare deprecated it 30 May). Your call: Llama 4 Scout's image input is left out because Meta's licence doesn't grant multimodal Llama to companies based in the EU (one line to add if you read it otherwise).
-- [ ] **Frontier models in apps** (Claude, GPT, Gemini through AI Gateway, step 2 of #199; code ready, off until `AI_GATEWAY_ID` is set). Done by Jan: the separate account "Firmkit AI" (`411eaaa6d6ab4e529d3cc06b48626331`), gateway `firmkit-apps` with payload logging off (Unified Billing still logs metadata, tokens and cost, never bodies; the code also sends `cf-aig-collect-log-payload: false`), secret `AI_GATEWAY_TOKEN` in prod (AI Gateway Run, Workers AI Read + Edit). Still to do, in this order:
-  1. ~~Credits~~ done 6 Dec: $25 loaded. Optional: a daily spend cap under the gateway's Policies.
-  2. Jan, optional: add Account / AI Gateway / Read to the token, or the cost check (our metered cost against the gateway's, the `ai_gateway_cost` log lines) is skipped.
-  3. Claude: /privacy (both brands) names Anthropic, OpenAI and Google as recipients of app data sent to their models (through Cloudflare AI Gateway). Not before this is live:
-  4. Claude: add the prod vars `AI_GATEWAY_ID` = `firmkit-apps` and `AI_GATEWAY_ACCOUNT_ID` = `411eaaa6d6ab4e529d3cc06b48626331` to wrangler.json (they turn it on), then a 1-hour spike from a test company: each model a few calls of different sizes, our cost against the gateway's, each provider's answer shape. Only then do the docs and skill mention these models.
+- [ ] **Frontier models in apps** (live 6 Dec: [#206](https://github.com/janwilmake/openpolsia/pull/206), [#207](https://github.com/janwilmake/openpolsia/pull/207); docs and skill mention them). Claude Haiku/Sonnet 5.5, GPT-6 Luna/GPT-5.5, Gemini 3.5 Flash-Lite/3.1 Pro through the gateway `firmkit-apps` on the "Firmkit AI" account; privacy page names the providers. Spike on the Firmkit company: 6 models, our metered cost matched list price + 5% exactly ($0.0192 in all), token counts reported by every provider (Gemini's thinking counted as output), 1.3 to 8 s an answer; Claude's temperature/top_p refused, max_tokens at least 1024 so a small one leaves room for the thinking. Credits: about $24.98 of $25 left. Optional for Jan: a daily spend cap under the gateway's Policies; Account / AI Gateway / Read on the token (else the per-call check against the gateway's own cost, the `ai_gateway_cost` log lines, is skipped); top up before the credits run out (calls fail then).
 - [ ] **Free plan**: allow a real sign-up form on free, so every new founder's first site has one?
 - [ ] **Social posting apps** (X, LinkedIn, Bluesky, Threads and TikTok (sandbox) are live):
   - [ ] **Meta** Instagram + Facebook Pages ([#181](https://github.com/janwilmake/openpolsia/pull/181)): use case settings and the secrets `INSTAGRAM_APP_ID`/`INSTAGRAM_APP_SECRET`, `META_APP_ID`/`META_APP_SECRET` (your password when Meta asks). Link the app to the verified business portfolio (retry 8 Dec), then app review with screencasts.
@@ -34,7 +34,6 @@ What waits on whom. Updated by Claude at the end of every work session; last upd
   - [ ] **Drop `social_account_v1` after a week, with Jan's OK** (0060 renamed the old table instead of dropping it; disconnects and company deletions already delete their rows from it).
   - [ ] **TikTok and scheduled posts** (#192): confirm with TikTok that a scheduled Direct Post fits the audited UX (the founder sees the consent line and chooses the settings at approval; the video goes out later, with creator info asked again then). Until then, keep TikTok out of scheduled cards if the audit asks for posting at the click.
 - [ ] **Tool waves** (`research/tools-roi.md`, re-sorted by platform or recipe; waves 1 to 9 done): OK the next order (AI in apps 2.0 and social team accounts in progress, then recipe batches A and B, then VAT, Google login for apps, domains); keep the slow approvals going (Meta app review, LinkedIn page API).
-- [ ] **Name**: Firmkit everywhere (README, roadmap) instead of "Open Polsia"?
 - [ ] **AI recommendation tracker** (merged): add 3 repository secrets (Settings > Secrets and variables > Actions): `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `PERPLEXITY_API_KEY` (a missing one is skipped). Also tick Settings > Actions > General > "Allow GitHub Actions to create and approve pull requests", or the monthly run only pushes a branch. Then Actions > AI recommendation tracker > Run workflow once to see the first report. About $10 a month (162 answers with web search; capped at $20 a run).
 - [ ] **OpenAI ID check** (Jan, later): platform.openai.com → Organization settings → Verifications → Individual → Start (ID + selfie; Business with W's KvK is slower). Needed to submit the ChatGPT app, the biggest distribution step left.
 - [ ] **ChatGPT reviewer login** (Jan, later): recommended A: create a separate Google account for OpenAI's reviewers (needs a phone number), send Claude the address; Claude sets up a demo company and fills the submission.
@@ -42,8 +41,7 @@ What waits on whom. Updated by Claude at the end of every work session; last upd
 - [ ] **Cline marketplace** ([issue #4515](https://github.com/cline/mcp-marketplace/issues/4515)): tick "tested in Cline" once you tried it.
 - [ ] **awesome-claude-code**: the form opens 20 Dec (values in `research/distribution-plan.md`).
 - [ ] **Read /terms and /privacy** (live) and check the promises not backed by code: 30-day notices, 18+, pausing mail after complaints.
-- [ ] **Decide**: email founders about the move and the lower tiered fee? Count lost disputes like refunds (no fee)?
-- [ ] **Say go or no**: mirror this repo to `firmkit-ai/firmkit` with a GitHub Action and a deploy key.
+- [ ] **Decide**: email founders about the move and the lower tiered fee? (Decided 6 Dec: lost disputes count like refunds, no Firmkit fee; mirror repo skipped.)
 - [ ] **Before 2 Jan**: test one month of fee refunds in Stripe test mode (expanded charge list).
 - [ ] **Test a routine trigger**: a Claude routine with an API trigger, `setRoutineTrigger`, then `testRoutineTrigger`; check the run has the Firmkit tools.
 - [ ] **Second ring of stores, your login needed** (values to paste: `stores2/b1` and `b2` notes in the session scratchpad, or ask Claude):
