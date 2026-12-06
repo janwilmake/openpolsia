@@ -1,8 +1,20 @@
 export interface Env {
   DB: D1Database;
   COMPANY_DO: DurableObjectNamespace;
-  /** Workers AI: image generation (see images.ts) */
+  /** Workers AI: env.AI of apps (app-ai.ts) */
   AI: Ai;
+  /** Frontier models for apps through Cloudflare AI Gateway with Unified
+   *  Billing (app-ai-frontier.ts): off unless AI_GATEWAY_ID is set. With
+   *  AI_GATEWAY_ACCOUNT_ID and the secret AI_GATEWAY_TOKEN (Workers AI Read
+   *  on that account; AI Gateway Read too for the cost check, which is
+   *  skipped without it) the gateway is in another Cloudflare account,
+   *  reached over its REST API; else the AI binding. */
+  AI_GATEWAY_ID?: string;
+  /** "1": read aloud (Deepgram Aura) for apps; off until the EU AI Act's
+   *  marking of synthetic audio is settled (app-ai.ts, TODO.md) */
+  AI_TTS?: string;
+  AI_GATEWAY_ACCOUNT_ID?: string;
+  AI_GATEWAY_TOKEN?: string;
   /** Cloudflare Artifacts: Git repos for company folders (see repos.ts) */
   ARTIFACTS?: Artifacts;
   /** Cloudflare Images: the OpenPolsia images API (see image-transform.ts) */

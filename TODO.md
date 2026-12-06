@@ -6,6 +6,12 @@ What waits on whom. Updated by Claude at the end of every work session; last upd
 
 - [ ] **Legal templates**: have someone read `skills/launch/legal.md` before wave 1 is announced.
 - [ ] **Newsletter** (live, [#190](https://github.com/janwilmake/openpolsia/pull/190)): optional Turnstile: one Cloudflare Turnstile widget with hostnames `openpolsia.app` and `firmkit.cloud`, then the var `TURNSTILE_SITE_KEY` and the secret `TURNSTILE_SECRET_KEY`. Check: is 20,000 newsletter emails a day for all companies (`NEWSLETTER_LIMITS.accountDaily`) within our Resend plan with room for sign-in and app email?
+- [ ] **AI in apps 2.0** ([#199](https://github.com/janwilmake/openpolsia/pull/199)): review and merge. Step 1 adds Workers AI models for apps (no setup): speech to text (Whisper, Nova-3), image understanding (Gemma 4, Mistral Small 3.1), gpt-oss-120b; read aloud (Aura 2 en/es) is built but off (`AI_TTS` = `1` turns it on; see "Later" below); Gemma 3 is gone (Cloudflare deprecated it 30 May). Your call: Llama 4 Scout's image input is left out because Meta's licence doesn't grant multimodal Llama to companies based in the EU (one line to add if you read it otherwise).
+- [ ] **Frontier models in apps** (Claude, GPT, Gemini through AI Gateway, step 2 of #199; code ready, off until `AI_GATEWAY_ID` is set). Done by Jan: the separate account "Firmkit AI" (`411eaaa6d6ab4e529d3cc06b48626331`), gateway `firmkit-apps` with payload logging off (Unified Billing still logs metadata, tokens and cost, never bodies; the code also sends `cf-aig-collect-log-payload: false`), secret `AI_GATEWAY_TOKEN` in prod (AI Gateway Run, Workers AI Read + Edit). Still to do, in this order:
+  1. ~~Credits~~ done 6 Dec: $25 loaded. Optional: a daily spend cap under the gateway's Policies.
+  2. Jan, optional: add Account / AI Gateway / Read to the token, or the cost check (our metered cost against the gateway's, the `ai_gateway_cost` log lines) is skipped.
+  3. Claude: /privacy (both brands) names Anthropic, OpenAI and Google as recipients of app data sent to their models (through Cloudflare AI Gateway). Not before this is live:
+  4. Claude: add the prod vars `AI_GATEWAY_ID` = `firmkit-apps` and `AI_GATEWAY_ACCOUNT_ID` = `411eaaa6d6ab4e529d3cc06b48626331` to wrangler.json (they turn it on), then a 1-hour spike from a test company: each model a few calls of different sizes, our cost against the gateway's, each provider's answer shape. Only then do the docs and skill mention these models.
 - [ ] **Free plan**: allow a real sign-up form on free, so every new founder's first site has one?
 - [ ] **Social posting apps** (X, LinkedIn, Bluesky, Threads and TikTok (sandbox) are live):
   - [ ] **Meta** Instagram + Facebook Pages ([#181](https://github.com/janwilmake/openpolsia/pull/181)): use case settings and the secrets `INSTAGRAM_APP_ID`/`INSTAGRAM_APP_SECRET`, `META_APP_ID`/`META_APP_SECRET` (your password when Meta asks). Link the app to the verified business portfolio (retry 8 Dec), then app review with screencasts.
@@ -20,9 +26,9 @@ What waits on whom. Updated by Claude at the end of every work session; last upd
   - [ ] **TikTok and scheduled posts** (#192): confirm with TikTok that a scheduled Direct Post fits the audited UX (the founder sees the consent line and chooses the settings at approval; the video goes out later, with creator info asked again then). Until then, keep TikTok out of scheduled cards if the audit asks for posting at the click.
 - [ ] **Tool waves** (`research/tools-roi.md`, re-sorted by platform or recipe; waves 1 to 9 done): OK the next order (AI in apps 2.0 and social team accounts in progress, then recipe batches A and B, then VAT, Google login for apps, domains); keep the slow approvals going (Meta app review, LinkedIn page API).
 - [ ] **Name**: Firmkit everywhere (README, roadmap) instead of "Open Polsia"?
-- [ ] **AI recommendation tracker** (PR open): review and merge, then add 3 repository secrets (Settings > Secrets and variables > Actions): `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `PERPLEXITY_API_KEY` (a missing one is skipped). Also tick Settings > Actions > General > "Allow GitHub Actions to create and approve pull requests", or the monthly run only pushes a branch. Then Actions > AI recommendation tracker > Run workflow once to see the first report. About $10 a month (162 answers with web search; capped at $20 a run).
-- [ ] **OpenAI ID check**: platform.openai.com → Organization settings → Verifications → Start (Individual, or Business for W). Needed to submit the ChatGPT app.
-- [ ] **ChatGPT reviewer login**: A (a separate Google account for reviewers) or B (a password login, about 1 day of work).
+- [ ] **AI recommendation tracker** (merged): add 3 repository secrets (Settings > Secrets and variables > Actions): `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `PERPLEXITY_API_KEY` (a missing one is skipped). Also tick Settings > Actions > General > "Allow GitHub Actions to create and approve pull requests", or the monthly run only pushes a branch. Then Actions > AI recommendation tracker > Run workflow once to see the first report. About $10 a month (162 answers with web search; capped at $20 a run).
+- [ ] **OpenAI ID check** (Jan, later): platform.openai.com → Organization settings → Verifications → Individual → Start (ID + selfie; Business with W's KvK is slower). Needed to submit the ChatGPT app, the biggest distribution step left.
+- [ ] **ChatGPT reviewer login** (Jan, later): recommended A: create a separate Google account for OpenAI's reviewers (needs a phone number), send Claude the address; Claude sets up a demo company and fills the submission.
 - [ ] **MCP Bundles**: check the Firmkit bundle page is published.
 - [ ] **Cline marketplace** ([issue #4515](https://github.com/cline/mcp-marketplace/issues/4515)): tick "tested in Cline" once you tried it.
 - [ ] **awesome-claude-code**: the form opens 20 Dec (values in `research/distribution-plan.md`).
@@ -71,6 +77,8 @@ Top 5, decided 6 Dec:
 ## After a bunch more tools
 
 - Demo companies, short videos, Show HN, Reddit, Product Hunt, build in public (`research/distribution-plan.md`).
+- Image generation in apps: only after moderation of prompts and pictures, and the EU AI Act marking of AI-made images (machine-readable, Art. 50); then Workers AI's image models. Not in anything the Claude directory reviews until then.
+- Read aloud in apps (Aura 2, built in #199, off until `AI_TTS` = `1`): EU AI Act Art. 50(2) may require machine-readable marking of synthetic audio (from 2 Aug 2026 for providers). Decide whether we, Cloudflare or the founder is the provider and how to mark (metadata in the MP3, an inaudible watermark, or a spoken/visible label), then turn it on and add it to the skill and docs.
 
 ## Done this week
 
