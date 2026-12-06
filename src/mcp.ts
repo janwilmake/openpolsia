@@ -56,7 +56,7 @@ import {
   type McpCompany,
   type McpState
 } from "./mcp-account";
-import { APP_TOOL_NAMES, appResources, appTools, readAppResource, runAppTool, type McpAppStub } from "./mcp-apps";
+import { APP_TOOL_NAMES, appResources, appTools, claudeAppDomain, readAppResource, runAppTool, type McpAppStub } from "./mcp-apps";
 import { SKILLS_EXTENSION, readSkillResource, skillResources, skillsRequest, type SkillsAnswer } from "./mcp-skills";
 import { STAGE_RULES, isSkillName, nextSkill, type NextSkill } from "./mcp-stage";
 import type { Env } from "./types";
@@ -330,7 +330,11 @@ export async function handleMcp(request: Request, env: Env, ctx: Pick<ExecutionC
       if (typeof uri !== "string" || !uri) return reply(rpcError(id, -32602, "params.uri is required"));
       // By scheme: skill:// is a skill's file, the rest an app's view
       if (uri.startsWith("skill://")) return skillsAnswer(readSkillResource(uri));
-      const view = readAppResource(uri);
+      // Claude's sandbox origin, from the URL the connector was added with
+      // (this request's, without the query)
+      const clientName = String(msg.params?._meta?.["io.modelcontextprotocol/clientInfo"]?.name ?? grant.client_name ?? "");
+      const domain = /claude/i.test(clientName) ? await claudeAppDomain(url.origin + url.pathname) : undefined;
+      const view = readAppResource(uri, domain);
       console.log(JSON.stringify({ mcp: "resources/read", uri: uri.slice(0, 80), found: !!view }));
       return view ? done(view) : reply(rpcError(id, -32002, "Resource not found"));
     }

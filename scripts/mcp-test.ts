@@ -3741,6 +3741,16 @@ await test("MCP apps: initialize offers resources; resources/list and read give 
     assert.equal(scripts.length, 1);
     new Function(scripts[0]);
   }
+  // Claude only shows a view on its own sandbox origin for the connector URL;
+  // other hosts get no domain
+  assert.equal(((await (await rpc(T, { jsonrpc: "2.0", id: 3, method: "resources/read", params: { uri: OVERVIEW_URI, _meta: { "io.modelcontextprotocol/clientInfo": { name: "Other host", version: "1" } } } })).json()) as any).result.contents[0]._meta.ui.domain, undefined);
+  const forClaude = (await (await rpc(T, { jsonrpc: "2.0", id: 3, method: "resources/read", params: { uri: OVERVIEW_URI, _meta: { "io.modelcontextprotocol/clientInfo": { name: "Claude", version: "1" } } } })).json()) as any;
+  const { createHash } = await import("node:crypto");
+  assert.equal(forClaude.result.contents[0]._meta.ui.domain, createHash("sha256").update(MCP_URL).digest("hex").slice(0, 32) + ".claudemcpcontent.com");
+  for (const uri of [APPROVALS_URI, OVERVIEW_URI]) {
+    const text = ((await (await rpc(T, { jsonrpc: "2.0", id: 3, method: "resources/read", params: { uri } })).json()) as any).result.contents[0].text as string;
+    assert.match(text, /setTimeout\(initialized, 1500\)/, "initialized is sent even without a usable answer");
+  }
   const missing = (await (await rpc(T, { jsonrpc: "2.0", id: 4, method: "resources/read", params: { uri: "ui://openpolsia/nope.html" } })).json()) as any;
   assert.equal(missing.error.code, -32002);
   const tools = ((await (await rpc(T, { jsonrpc: "2.0", id: 5, method: "tools/list" })).json()) as any).result.tools as any[];
