@@ -5,6 +5,10 @@
 
 export const GITHUB_STARS_PATH = "/api/github-stars";
 const REPO_API = "https://api.github.com/repos/janwilmake/openpolsia";
+// GitHub limits requests without a token per IP, and Cloudflare's outgoing
+// IPs are shared, so its answer is often a 403. ungh.cc (unjs) serves the
+// same count from its own cache.
+const FALLBACK_API = "https://ungh.cc/repos/janwilmake/openpolsia";
 const HOUR = 3600;
 // A failed answer is kept 5 minutes, so an outage or a rate limit isn't asked
 // again by every visitor
@@ -17,22 +21,24 @@ export async function githubStarsResponse(url: URL, waitUntil: (p: Promise<unkno
   const hit = await cache?.match(key).catch(() => undefined);
   if (hit) return hit;
 
-  let stars: number | null = null;
-  try {
-    const res = await fetch(REPO_API, {
-      headers: { "User-Agent": "openpolsia", Accept: "application/vnd.github+json" },
-      signal: AbortSignal.timeout(5_000)
-    });
-    if (res.ok) {
-      const n = ((await res.json()) as { stargazers_count?: unknown }).stargazers_count;
-      if (typeof n === "number" && Number.isFinite(n)) stars = n;
-    }
-  } catch {
-    // stays null: the pill shows without a count
-  }
+  const stars = (await askStars(REPO_API, (j) => j?.stargazers_count)) ?? (await askStars(FALLBACK_API, (j) => j?.repo?.stars));
   const answer = new Response(JSON.stringify({ stars }), {
     headers: { "Content-Type": "application/json", "Cache-Control": `public, max-age=${stars === null ? FAILED : HOUR}` }
   });
   if (cache) waitUntil(cache.put(key, answer.clone()).catch(() => {}));
   return answer;
+}
+
+async function askStars(api: string, pick: (json: any) => unknown): Promise<number | null> {
+  try {
+    const res = await fetch(api, {
+      headers: { "User-Agent": "openpolsia", Accept: "application/json" },
+      signal: AbortSignal.timeout(5_000)
+    });
+    if (!res.ok) return null;
+    const n = pick(await res.json());
+    return typeof n === "number" && Number.isFinite(n) ? n : null;
+  } catch {
+    return null;
+  }
 }
