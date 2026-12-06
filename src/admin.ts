@@ -18,6 +18,7 @@ import { googleSignInRedirect, type Auth } from "./auth";
 import { adminMetricsResponse } from "./pages/admin-metrics";
 import { reconcileUsage, reconcileReport } from "./usage-reconcile";
 import { sendDailyReport } from "./monitor";
+import { signupSources } from "./signup-source";
 import { subscriptionStats } from "./stripe";
 import { returnPastFees, StripeApiError, updateBusinessUrls } from "./stripe-connect";
 import { adminRebateMonth } from "./stripe-fee-rebates";
@@ -333,6 +334,12 @@ export async function handleAdmin(request: Request, env: Env, auth: Auth, url: U
   if (path === "/admin/metrics" && method === "GET") {
     await audit(env, actor, request);
     return adminMetricsResponse(env);
+  }
+  // Sign-ups per day and source, last 30 days (?days=1..90; signup-source.ts)
+  if (path === "/admin/api/signup-sources" && method === "GET") {
+    await audit(env, actor, request);
+    const days = Math.min(Math.max(Math.floor(Number(url.searchParams.get("days")) || 30), 1), 90);
+    return json(await signupSources(env.DB, days));
   }
   if ((path === "/admin/stripe-stats" || path === "/admin/api/stripe-stats") && method === "GET") {
     await audit(env, actor, request);

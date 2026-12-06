@@ -26,6 +26,11 @@
 //   taken), and its next alarm is the next cron, not a task; ensureInit
 //   adds no default routines and drops a queued founder email (it stays in
 //   the inbox); a founder's email is stored but starts no chat turn.
+// - Where sign-ups come from (signup-source.ts): the first page view sets
+//   one cookie (referrer host, search term, landing path, utm values, host;
+//   never the full referrer URL), later views don't change it; an MCP
+//   client's OAuth start records the client; Google sign-in (Google's side
+//   faked) stores it on the new user.
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -34,6 +39,7 @@ import worker from "../src/worker";
 import { CompanyDO } from "../src/company-do";
 import { ADD_TO_CLAUDE_URL, movedNotice, movedPageHTML } from "../src/pages/moved";
 import { handleInboundMail, type InboundMail } from "../src/inbound-mail";
+import { firstTouchOf, readFirstTouch, sourceGroup, SOURCE_COOKIE } from "../src/signup-source";
 import { createCard } from "../src/cards";
 
 const ROOT = process.env.OP_ROOT || process.cwd();
@@ -85,7 +91,7 @@ main.exec(`
 `);
 for (const m of [
   "0008_usage_metrics", "0013_daily_caps", "0038_mcp", "0039_mcp_upload", "0041_mcp_secret_link", "0042_mcp_sessions", "0022_files", "0027_stripe_connect",
-  "0014_custom_domains", "0015_domain_history", "0017_app_domains", "0018_domain_setup", "0023_domain_app_name", "0034_domain_lapse", "0036_domain_wildcard", "0026_mail_domain", "0044_routine_triggers"
+  "0014_custom_domains", "0015_domain_history", "0017_app_domains", "0018_domain_setup", "0023_domain_app_name", "0034_domain_lapse", "0036_domain_wildcard", "0026_mail_domain", "0044_routine_triggers", "0046_signup_source"
 ]) {
   main.exec(readFileSync(join(ROOT, `migrations/${m}.sql`), "utf8"));
 }
@@ -676,6 +682,134 @@ await test("the MCP instructions and sendMessage don't point the founder at the 
   assert.match(mcpSrc, /recorded in OpenPolsia's call log, which the founder doesn't read: tell the founder yourself what you changed/);
   const op = readFileSync(join(ROOT, "src/tools/company.ts"), "utf8");
   assert.match(op, /description: "Keep a note in the company's internal log \(for OpenPolsia support; the founder doesn't see it\)/);
+});
+
+// ---------- Where sign-ups come from (signup-source.ts) ----------
+
+/** The Set-Cookie of the first-visit cookie, or null */
+const sourceSetCookie = (res: Response) => res.headers.getSetCookie().find((c) => c.startsWith(SOURCE_COOKIE + "=")) ?? null;
+const touchOf = (res: Response) => readFirstTouch(sourceSetCookie(res)?.split(";")[0])!;
+/** Cookies of `res` merged into a Cookie header (new values win) */
+function jar(cookie: string, res: Response): string {
+  const m = new Map<string, string>();
+  for (const part of [...cookie.split(";"), ...res.headers.getSetCookie().map((c) => c.split(";")[0])]) {
+    const i = part.indexOf("=");
+    if (i > 0) m.set(part.slice(0, i).trim(), part.slice(i + 1).trim());
+  }
+  return [...m].map(([k, v]) => `${k}=${v}`).join("; ");
+}
+const b64u = (o: unknown) => Buffer.from(JSON.stringify(o)).toString("base64url");
+/** Google's side of a sign-in, faked: from the redirect to Google, the
+ *  callback with a code; Google's token endpoint answers an id token. The
+ *  new user's id. */
+async function googleSignUp(toGoogle: Response, cookie: string, email: string): Promise<string> {
+  const loc = new URL(toGoogle.headers.get("location") || "");
+  assert.equal(loc.hostname, "accounts.google.com", "on to Google");
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = (async (input: any, init?: RequestInit) => {
+    const u = typeof input === "string" ? input : input instanceof URL ? input.href : input?.url;
+    if (String(u).startsWith("https://oauth2.googleapis.com/token")) {
+      const now = Math.floor(Date.now() / 1000);
+      const idToken = `${b64u({ alg: "RS256", kid: "k" })}.${b64u({ iss: "https://accounts.google.com", aud: "google-client", sub: "g-" + email, email, email_verified: true, name: email, iat: now, exp: now + 3600 })}.sig`;
+      return Response.json({ access_token: "at", id_token: idToken, expires_in: 3600, token_type: "Bearer", scope: "openid email profile" });
+    }
+    return realFetch(input, init);
+  }) as typeof fetch;
+  try {
+    const cb = await call(`/api/auth/callback/google?code=good&state=${encodeURIComponent(loc.searchParams.get("state") || "")}`, { headers: { cookie: jar(cookie, toGoogle) } });
+    assert.equal(cb.status, 302, "the callback signs in");
+    assert.ok(!(cb.headers.get("location") || "").includes("error"), "no error: " + cb.headers.get("location"));
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+  const row = q(`SELECT id FROM "user" WHERE email = ?`, email)[0];
+  assert.ok(row, "the user was made");
+  return row.id;
+}
+const sourceOf = (userId: string) => q(`SELECT * FROM signup_source WHERE user_id = ?`, userId)[0];
+
+await test("first visit: one cookie (30 days, HttpOnly, SameSite=Lax) with the referrer's host and search term, landing path, utm values and host; no full referrer URL", async () => {
+  const res = await call("/?utm_source=newsletter&utm_medium=email&utm_campaign=" + "x".repeat(150) + "&other=1", {
+    headers: { referer: "https://www.google.com/search?q=polsia+alternative&client=firefox&secret=abc" }
+  });
+  assert.equal(res.status, 200);
+  const set = sourceSetCookie(res);
+  assert.ok(set, "the cookie is set");
+  assert.match(set!, /; Path=\/; Max-Age=2592000; HttpOnly; SameSite=Lax; Secure$/);
+  const t = touchOf(res);
+  assert.equal(t.r, "google.com");
+  assert.equal(t.q, "polsia alternative");
+  assert.equal(t.p, "/");
+  assert.equal(t.h, "openpolsia.com");
+  assert.deepEqual([t.us, t.um, t.uc?.length], ["newsletter", "email", 100]);
+  const all = JSON.stringify(t);
+  assert.ok(!all.includes("search") && !all.includes("secret") && !all.includes("firefox") && !all.includes("other"), "no full referrer URL, no other query");
+  // The other landing pages, and the host the request came to (not a fixed one)
+  for (const path of ["/pricing", "/privacy", "/terms"]) assert.ok(sourceSetCookie(await call(path)), path);
+  // (the worker serves firmkit.cc once that host is OpenPolsia's: the cookie reads the request's host)
+  assert.equal(firstTouchOf(new Request("https://firmkit.cc/?utm_source=x"), new URL("https://firmkit.cc/?utm_source=x")).h, "firmkit.cc");
+  // A link from our own host is no referrer; a long search term is cut to 100
+  assert.equal(touchOf(await call("/pricing", { headers: { referer: "https://openpolsia.com/" } })).r, undefined);
+  assert.equal(touchOf(await call("/", { headers: { referer: "https://duckduckgo.com/?q=" + "w".repeat(300) } })).q!.length, 100);
+  // A cookie made by hand: hosts must be hosts, the path loses its query
+  const forged = readFirstTouch(`${SOURCE_COOKIE}=${b64u({ r: "https://polsia.com/search?q=x", p: "/a?b=c", h: "OPENPOLSIA.COM", c: "Claude", x: "other" })}`)!;
+  assert.deepEqual(forged, { p: "/a", h: "openpolsia.com", c: "Claude" });
+  // MCP clients' requests to /mcp get no cookie
+  assert.equal(sourceSetCookie(await call("/mcp", { method: "POST", headers: { "content-type": "application/json" }, body: "{}" })), null);
+});
+
+await test("later views don't change the cookie: not set again, whatever the referrer", async () => {
+  const cookie = jar("", await call("/", { headers: { referer: "https://chatgpt.com/c/123?x=1" } }));
+  assert.equal(readFirstTouch(cookie)!.r, "chatgpt.com");
+  for (const path of ["/", "/pricing", "/mcp"]) {
+    assert.equal(sourceSetCookie(await call(path, { headers: { cookie, accept: "text/html", referer: "https://polsia.com/" } })), null, path);
+  }
+  // The signed-out dashboard (on to Google) keeps it too
+  assert.equal(sourceSetCookie(await call("/dashboard", { headers: { cookie } })), null);
+});
+
+await test("sign-up: the cookie is stored on the new user (Google sign-in); users from before have no row", async () => {
+  const cookie = jar("", await call("/", { headers: { referer: "https://polsia.com/pricing?ref=abc" } }));
+  const toGoogle = await call("/dashboard", { headers: { cookie } });
+  assert.equal(toGoogle.status, 302);
+  const id = await googleSignUp(toGoogle, cookie, "new1@example.com");
+  const s = sourceOf(id);
+  assert.ok(s, "stored");
+  assert.deepEqual([s.referrer_host, s.search_term, s.landing_path, s.landing_host, s.mcp_client], ["polsia.com", null, "/", "openpolsia.com", null]);
+  assert.ok(!Object.values(s).some((v) => /ref=abc|\/pricing|https?:/.test(String(v))), "no full referrer URL");
+  assert.equal(sourceGroup({ ...s, tracked: true }), "polsia-related");
+  assert.equal(q(`SELECT COUNT(*) n FROM signup_source WHERE user_id IN ('u1', 'u2')`)[0].n, 0, "existing users stay without a row");
+  // Signed out straight to the dashboard: that is the first visit
+  const id2 = await googleSignUp(await call("/dashboard"), "", "new2@example.com");
+  assert.deepEqual([sourceOf(id2).landing_path, sourceOf(id2).referrer_host], ["/dashboard", null]);
+  assert.equal(sourceGroup({ ...sourceOf(id2), tracked: true }), "direct");
+});
+
+await test("OAuth-only sign-up (an MCP client, no landing page): the client is the source", async () => {
+  const reg = await call("/oauth/register", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ client_name: "Claude", redirect_uris: ["https://claude.ai/api/mcp/auth_callback"] }) });
+  assert.equal(reg.status, 201);
+  const clientId = ((await reg.json()) as any).client_id;
+  const u = new URL(ORIGIN + "/oauth/authorize");
+  for (const [k, v] of Object.entries({ response_type: "code", client_id: clientId, redirect_uri: "https://claude.ai/api/mcp/auth_callback", code_challenge: "a".repeat(43), code_challenge_method: "S256", state: "s" })) u.searchParams.set(k, v);
+  const toGoogle = await call(String(u));
+  assert.equal(toGoogle.status, 302);
+  const t = touchOf(toGoogle);
+  assert.deepEqual([t.c, t.ch, t.p, t.r], ["Claude", "claude.ai", "/oauth/authorize", undefined]);
+  assert.ok(!JSON.stringify(t).includes("code_challenge"), "no query");
+  const id = await googleSignUp(toGoogle, "", "oauth1@example.com");
+  const s = sourceOf(id);
+  assert.deepEqual([s.mcp_client, s.mcp_redirect_host, s.landing_path], ["Claude", "claude.ai", "/oauth/authorize"]);
+  assert.equal(sourceGroup({ ...s, tracked: true }), "MCP client: Claude");
+
+  // After a landing page visit: the client is added, the first visit stays
+  const cookie = jar("", await call("/", { headers: { referer: "https://www.bing.com/search?q=ai+company" } }));
+  const again = await call(String(u), { headers: { cookie } });
+  assert.deepEqual(((t2) => [t2.r, t2.q, t2.p, t2.c])(touchOf(again)), ["bing.com", "ai company", "/", "Claude"]);
+  // ... and once a client is in it, nothing changes any more
+  assert.equal(sourceSetCookie(await call(String(u), { headers: { cookie: jar(cookie, again) } })), null);
+  const id2 = await googleSignUp(again, cookie, "oauth2@example.com");
+  assert.deepEqual([sourceOf(id2).referrer_host, sourceOf(id2).mcp_client], ["bing.com", "Claude"]);
+  assert.equal(sourceGroup({ ...sourceOf(id2), tracked: true }), "bing.com");
 });
 
 console.log(`\n${passed} passed, ${failed} failed`);

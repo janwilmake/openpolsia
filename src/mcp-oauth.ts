@@ -45,6 +45,7 @@ import { hostBlockReason, readCapped } from "./net-guard";
 import { ipLimitKey } from "./repos-host";
 import { consentPageHTML, oauthErrorPageHTML, CONSENT_HEADERS } from "./pages/mcp-consent";
 import type { Env } from "./types";
+import { withOAuthTouch } from "./signup-source";
 
 export const MCP_PATH = "/mcp";
 export const ACCESS_TTL_MS = 3600_000;
@@ -716,7 +717,12 @@ async function authorize(request: Request, env: Env, url: URL, auth: Auth, issue
   const r = await checkAuthRequest(env.DB, issuer, url.searchParams, request.headers.get("cf-connecting-ip"));
   if ("page" in r) return errorPage(r.page);
   const session = await auth.api.getSession({ headers: request.headers });
-  if (!session) return (await googleSignInRedirect(auth, request, url.pathname + url.search)) || errorPage("Sign-in isn't available right now.", 503);
+  if (!session) {
+    const signIn = (await googleSignInRedirect(auth, request, url.pathname + url.search)) || errorPage("Sign-in isn't available right now.", 503);
+    // A sign-up may start here, without the landing page: the client is
+    // its source (signup-source.ts)
+    return withOAuthTouch(request, url, signIn, { name: r.client.client_name, redirectHost: redirectHostOf(r.redirect_uri) });
+  }
   return consentPage(env, session.user.id, r);
 }
 

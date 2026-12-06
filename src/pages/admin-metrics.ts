@@ -8,6 +8,7 @@ import { USAGE_METRICS, usageCost, type UsageMetric } from "../usage";
 import { connectWebhookHealth, feeReturnProblems, moneyText, type WebhookHealth, type FeeReturnProblem } from "../stripe-connect";
 import { feeRebateProblems, type FeeMonthProblem } from "../stripe-fee-rebates";
 import { mcpMetrics } from "../mcp";
+import { signupSources, type SignupSourceReport } from "../signup-source";
 
 // Customers' numbers leave out eval companies and eval users (evals.ts);
 // admin runs (admin_*: the company AI's support runs, admin images) and
@@ -139,6 +140,19 @@ function mcpSection(m: Awaited<ReturnType<typeof mcpMetrics>> | null): string {
 <div class="box"><table><thead><tr><th>Day</th><th>Grants made</th><th>Revoked</th></tr></thead><tbody>${grants || '<tr><td colspan="3">None yet</td></tr>'}</tbody></table></div>`;
 }
 
+/** Sign-ups per source (signup-source.ts): the last 30 days in all, then
+ *  per day. */
+export function signupSourcesSection(r: SignupSourceReport | null): string {
+  const head = `<h2>Sign-ups by source (last 30 days)</h2>`;
+  if (!r) return head + '<p class="note">Not available (migration 0046 not applied, or the query failed).</p>';
+  const totals = r.bySource.map((s) => `<tr><td>${esc(s.source)}</td><td>${s.signups}</td></tr>`).join("");
+  const days = r.perDay.map((d) => `<tr><td>${esc(d.day)}</td><td>${esc(d.source)}</td><td>${d.signups}</td></tr>`).join("");
+  return `${head}
+<p class="note">${r.total} sign-ups · polsia-related ${r.polsiaRelated} · unknown (before tracking) ${r.unknown}. JSON: /admin/api/signup-sources</p>
+<div class="box"><table><thead><tr><th>Source</th><th>Sign-ups</th></tr></thead><tbody>${totals || '<tr><td colspan="2">None yet</td></tr>'}</tbody></table></div>
+<div class="box"><table><thead><tr><th>Day</th><th>Source</th><th>Sign-ups</th></tr></thead><tbody>${days || '<tr><td colspan="3">None yet</td></tr>'}</tbody></table></div>`;
+}
+
 export async function adminMetricsResponse(env: Env): Promise<Response> {
   const db = env.DB;
   const [weeks, totals, byGroup, topUsers, since] = await Promise.all([
@@ -222,6 +236,10 @@ export async function adminMetricsResponse(env: Env): Promise<Response> {
     return null;
   });
   const mcpHtml = mcpSection(mcp);
+  const sources = await signupSources(db).catch((e) => {
+    console.error("signup sources failed", String(e).slice(0, 200));
+    return null;
+  });
   const pc =(a: number, b: number) => (b ? Math.round((100 * a) / b) + "%" : "–");
   const funnelRows = (funnel.results ?? [])
     .map(
@@ -296,6 +314,7 @@ ${mail ? `<div class="kpi"${mail.atResend >= MAIL_DOMAIN_WARN_AT ? ' style="bord
 <p class="note">Cost and sign-ups are customers' only. "Admin &amp; evals": admin runs and everything eval companies cost; it counts in the margin.</p>
 <p class="note">Weeks start on Monday. Before 29 Nov 2026, revenue comes from Stripe payments, and cost (marked est.) is estimated from each week's AI steps at the measured old-model rate.</p>
 <div class="box"><table><thead><tr><th>Week of</th><th>Sign-ups</th><th>Revenue</th><th>Cost</th><th>Admin &amp; evals</th><th>Margin</th></tr></thead><tbody>${rows || '<tr><td colspan="6">No data yet</td></tr>'}</tbody></table></div>
+${signupSourcesSection(sources)}
 ${reconcileHtml}
 ${mcpHtml}
 <h2>Funnel by sign-up month</h2>

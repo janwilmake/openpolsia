@@ -1,8 +1,9 @@
-import type { Env } from "./types";
+import { escapeHtml, type Env } from "./types";
 import { subscriptionStats } from "./stripe";
 import { notEvalCompany, notEvalUser } from "./evals";
 import { sendOwnerEmail } from "./owner-alert";
 import { mailDomainCount, MAIL_DOMAIN_WARN_AT } from "./mail-domain";
+import { signupSources } from "./signup-source";
 
 // Scheduled monitoring for the owner: a daily report (revenue vs cost,
 // sign-ups). Emails go to ADMIN_EMAILS through Resend (owner-alert.ts).
@@ -38,6 +39,7 @@ export async function sendDailyReport(env: Env): Promise<void> {
   ]);
   const subs = await subscriptionStats(env).catch(() => null);
   const mail = await mailDomainCount(env.DB).catch(() => null);
+  const sources = await signupSources(env.DB, 7, now).catch(() => null);
   const mailFull = !!mail && mail.atResend >= MAIL_DOMAIN_WARN_AT;
   const margin = (s: any) => s.revenue - s.cost - s.admin_cost;
   const row = (label: string, a: string, b: string) =>
@@ -52,6 +54,7 @@ ${row("Admin &amp; evals (not customers)", usd(d1.admin_cost), usd(d7.admin_cost
 ${row("<strong>Margin</strong>", `<strong>${usd(margin(d1))}</strong>`, `<strong>${usd(margin(d7))}</strong>`)}
 ${row("Sign-ups", String(d1.signups), String(d7.signups))}
 </table>
+${sources && sources.total ? `<p style="color:#111"><strong>Sign-ups by source, 7 days:</strong> ${sources.bySource.map((x) => `${escapeHtml(x.source)} ${x.signups}`).join(", ")}.</p>` : ""}
 <p style="color:#111"><strong>Subscriptions now:</strong> ${subs ? `${subs.paying} paying (${usd(subs.mrr)} MRR), ${subs.trialing} on trial, ${subs.pastDue + subs.unpaid} payment failed. Renewing in 7 days: ${subs.renewNext7Days}; trials ending in 3 days: ${subs.trialsEndNext3Days}.` : "Stripe could not be reached."}</p>
 ${mail ? `<p style="color:${mailFull ? "#b00020" : "#111"}"><strong>Email domains at Resend:</strong> ${mail.atResend} (${mail.verified} verified).${mailFull ? " Close to the plan's domain limit (Pro: 10, openpolsia.com and openpolsia.app included): upgrade Resend or add the domains add-on." : ""}</p>` : ""}
 <p style="color:#555">Active subscriptions in the app (incl. trials): ${active?.n ?? 0}. Details: <a href="https://openpolsia.com/admin/metrics">openpolsia.com/admin/metrics</a></p>

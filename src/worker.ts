@@ -42,7 +42,7 @@ import {
 import { handleStripeApi } from "./stripe-proxy";
 import { runFeeRebates } from "./stripe-fee-rebates";
 import { reconcileUsage } from "./usage-reconcile";
-import { handleMcp, pruneMcpCalls } from "./mcp";
+import { handleMcp, mcpPageWanted, pruneMcpCalls } from "./mcp";
 import { handleMcpUpload, pruneMcpUploads, UPLOAD_PATH } from "./mcp-upload";
 import { handleMcpSecretLink, pruneMcpSecretLinks, SECRET_LINK_PATH } from "./mcp-secret";
 import { handleMcpFileLink, FILE_LINK_PATH } from "./mcp-files";
@@ -50,6 +50,7 @@ import { handleMcpOAuth, listUserGrants, revokeGrant, pruneMcpAuth, MCP_PATH } f
 import { handleDeleteLink, DELETE_LINK_PATH } from "./mcp-account";
 import { handleApprovalLink, pruneApprovalLinks, APPROVAL_LINK_PATH } from "./stripe-approval-link";
 import { githubStarsResponse, GITHUB_STARS_PATH } from "./github-stars";
+import { withFirstTouch } from "./signup-source";
 
 const DAILY_REPORT_CRON = "0 7 * * *";
 const DOMAIN_CHECK_CRON = "*/15 * * * *";
@@ -278,8 +279,9 @@ export default {
       return faviconResponse();
     }
 
-    // --- MCP for outside agents: the endpoint (bearer tokens, mcp.ts) ---
-    if (url.pathname === MCP_PATH) return handleMcp(request, env, ctx, url);
+    // --- MCP for outside agents: the endpoint (bearer tokens, mcp.ts); a
+    // browser gets the landing page (a first visit: signup-source.ts) ---
+    if (url.pathname === MCP_PATH) return mcpPageWanted(request) ? withFirstTouch(request, url, await handleMcp(request, env, ctx, url)) : handleMcp(request, env, ctx, url);
     // ... its one-time upload links (uploadLink; the link is the key, mcp-upload.ts)
     if (url.pathname.startsWith(UPLOAD_PATH)) return handleMcpUpload(request, env, ctx, url);
     // ... its download links (fileLink; signed, 15 minutes: mcp-files.ts)
@@ -401,7 +403,7 @@ export default {
     if (dashboardMatch) {
       const session = await auth.api.getSession({ headers: request.headers });
       if (!session) {
-        return (await googleSignInRedirect(auth, request, url.pathname + url.search)) || Response.redirect(url.origin, 302);
+        return withFirstTouch(request, url, (await googleSignInRedirect(auth, request, url.pathname + url.search)) || Response.redirect(url.origin, 302));
       }
       if (dashboardMatch[2] === "domain") {
         const company = await env.DB.prepare(`SELECT * FROM "company" WHERE id = ? AND user_id = ?`).bind(dashboardMatch[1], session.user.id).first<Company>();
@@ -433,9 +435,10 @@ export default {
     };
     const staticPage = staticPages[url.pathname];
     if (staticPage) {
-      return new Response(staticPage, {
+      // A first visit remembers where it came from (signup-source.ts)
+      return withFirstTouch(request, url, new Response(staticPage, {
         headers: { "Content-Type": "text/html;charset=utf-8" }
-      });
+      }));
     }
 
     return new Response("Not found", { status: 404 });
