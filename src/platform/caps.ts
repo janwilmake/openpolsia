@@ -45,7 +45,14 @@ export const DAILY_CAPS = {
   x_read: 5000,
   /** Emails to founders whose scheduled post failed (social-posts.ts,
    *  company-do.ts; once per card and failure) */
-  social_email: 1000
+  social_email: 1000,
+  /** Uploads to YouTube from founders' channels (social-youtube.ts): the
+   *  API project's own Video Uploads quota bucket (videos.insert: 1 unit a
+   *  call, 100 a day and 100 a minute per project, apart from the 10,000
+   *  units of the other endpoints; developers.google.com/youtube/v3/
+   *  determine_quota_cost). More needs Google's quota extension (after the
+   *  compliance audit): then raise this */
+  youtube_upload: 100
 } as const;
 export type CapKind = keyof typeof DAILY_CAPS;
 

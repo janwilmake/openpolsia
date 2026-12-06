@@ -46,6 +46,8 @@
 // - Meta's networks (Threads, Instagram, a Facebook Page) are in
 //   social-meta.ts: their sign-in, tokens, posting with media (a card's
 //   payload.media) and Meta's deauthorize and data deletion callbacks.
+// - YouTube, Reddit, Pinterest, Telegram and Discord are in social-more.ts
+//   (each network in its own module; a card's settings in post-settings.ts).
 // - Mastodon is in social-mastodon.ts: no app of ours until a founder
 //   connects an account on a server (we register one there), so it works
 //   at once, like Bluesky.
@@ -88,13 +90,32 @@ import {
   type MetaNetwork
 } from "./social-meta";
 import { mastodonPostProblem, mastodonProfileOf, mastodonReply, mastodonTooLong, publishMastodon, revokeMastodon } from "./social-mastodon";
+import {
+  MORE_ASK,
+  MORE_CONNECT_HOW,
+  MORE_DISCONNECT_NOTE,
+  MORE_LABEL,
+  MORE_MEANWHILE,
+  MORE_NETWORKS,
+  MORE_POSTS_PER_DAY,
+  isMoreNetwork,
+  moreAvailable,
+  morePostProblem,
+  moreProfileOf,
+  moreRefresh,
+  publishMore,
+  revokeMore,
+  revokeMoreUnstored,
+  type MoreNetwork
+} from "./social-more";
 
-export const SOCIAL_NETWORKS = ["linkedin", "x", "bluesky", "tiktok", ...META_NETWORKS, "linkedin_page", "mastodon"] as const;
+export const SOCIAL_NETWORKS = ["linkedin", "x", "bluesky", "tiktok", ...META_NETWORKS, "linkedin_page", "mastodon", ...MORE_NETWORKS] as const;
 export type SocialNetwork = (typeof SOCIAL_NETWORKS)[number];
 /** The networks signed in to with OAuth here (Bluesky takes an app
  *  password; Meta's networks sign in through social-meta.ts, Mastodon's
- *  through social-mastodon.ts) */
-export type OAuthNetwork = Exclude<SocialNetwork, "bluesky" | "mastodon" | MetaNetwork>;
+ *  through social-mastodon.ts, YouTube, Reddit, Pinterest, Telegram and
+ *  Discord through social-more.ts) */
+export type OAuthNetwork = Exclude<SocialNetwork, "bluesky" | "mastodon" | MetaNetwork | MoreNetwork>;
 /** LinkedIn's two: the member's profile and a company page */
 export type LinkedInNetwork = "linkedin" | "linkedin_page";
 export const isLinkedIn = (n: SocialNetwork): n is LinkedInNetwork => n === "linkedin" || n === "linkedin_page";
@@ -105,13 +126,14 @@ export const NETWORK_LABEL: Record<SocialNetwork, string> = {
   tiktok: "TikTok",
   ...META_LABEL,
   linkedin_page: "LinkedIn Page",
-  mastodon: "Mastodon"
+  mastodon: "Mastodon",
+  ...MORE_LABEL
 };
 export const isSocialNetwork = (v: unknown): v is SocialNetwork => SOCIAL_NETWORKS.includes(v as SocialNetwork);
 
 /** Posts per company, network and UTC day (TikTok's own cap is about 15 a
  *  day per account, shared by every app that posts there) */
-export const POSTS_PER_DAY: Record<SocialNetwork, number> = { linkedin: 10, x: 10, bluesky: 20, tiktok: 5, ...META_POSTS_PER_DAY, linkedin_page: 10, mastodon: 20 };
+export const POSTS_PER_DAY: Record<SocialNetwork, number> = { linkedin: 10, x: 10, bluesky: 20, tiktok: 5, ...META_POSTS_PER_DAY, linkedin_page: 10, mastodon: 20, ...MORE_POSTS_PER_DAY };
 /** connectSocial links per connection and UTC day */
 export const CONNECT_LINKS_PER_DAY = 20;
 export const CONNECT_LINK_TTL_MS = 15 * 60_000;
@@ -150,6 +172,7 @@ export function socialAvailable(env: Partial<Env> | undefined, network: SocialNe
   if (network === "x") return !!env.X_CLIENT_ID && !!env.X_CLIENT_SECRET;
   if (network === "tiktok") return !!env.TIKTOK_CLIENT_KEY && !!env.TIKTOK_CLIENT_SECRET;
   if (isMetaNetwork(network)) return metaAvailable(env, network);
+  if (isMoreNetwork(network)) return moreAvailable(env, network);
   return true;
 }
 export const notAvailable = (network: SocialNetwork) => `Not available yet: ${NETWORK_LABEL[network]} app pending approval.`;
@@ -311,6 +334,7 @@ export async function exchangeCode(env: Env, network: OAuthNetwork, code: string
 
 /** A refresh token for new tokens; reconnect: the network refused it for good. */
 async function refreshTokens(env: Env, network: SocialNetwork, refresh: string): Promise<Tokens | { error: string; reconnect: boolean }> {
+  if (isMoreNetwork(network)) return moreRefresh(env, network, refresh);
   let r: Answer;
   if (network === "x") {
     r = await call(X_API.token, {
@@ -511,6 +535,7 @@ export async function saveAccount(
  *  revoke would end the authorization of the account that sign-in stored,
  *  when it is the same account. pds: a Mastodon account's server. */
 export async function revokeUnstored(env: Env, network: SocialNetwork, tokens: Tokens, pds?: string | null): Promise<void> {
+  if (isMoreNetwork(network)) return revokeMoreUnstored(env, network, tokens);
   if (network !== "x" && !isLinkedIn(network) && network !== "mastodon") return;
   for (const t of [tokens.access, tokens.refresh]) if (t) await revokeAt(env, network, t, { pds, clientId: tokens.clientId }).catch(() => {});
 }
@@ -540,6 +565,7 @@ async function revokeSealed(
 ): Promise<void> {
   if (network === "bluesky" || !socialAvailable(env, network)) return;
   if (isMetaNetwork(network)) return revokeMeta(env, network, sealed.owner_id);
+  if (isMoreNetwork(network)) return revokeMore(env, companyId, network, sealed, keep);
   // TikTok revokes by its access token only; Mastodon has no refresh token
   const tokens = network === "tiktok" || network === "mastodon" ? ([["token", sealed.token_enc]] as const) : ([["token", sealed.token_enc], ["refresh", sealed.refresh_enc]] as const);
   for (const [which, value] of tokens) {
@@ -1234,6 +1260,7 @@ export async function publishPost(env: Env, companyId: string, network: SocialNe
   }
   if (network === "x" && !(await reserveDailyCap(env.DB, "x_post"))) return { error: "Posting on X is paused for today on our side. Approve again tomorrow." };
   if (isMetaNetwork(network)) return publishMeta(env, row, text, mediaOf(payload), docs);
+  if (isMoreNetwork(network)) return publishMore(env, row, text, payload, (force) => accessToken(env, row, force), docs);
   if (network === "mastodon") return publishMastodon(env, row, text, mediaOf(payload), docs);
   if (isLinkedIn(network)) return postLinkedIn(env, row, text);
   if (network === "x") return postX(env, row, text);
@@ -1338,6 +1365,10 @@ export function socialPublisher(env: Env, companyId: () => Promise<string | null
     },
     cantPost: async (network, text, payload) => {
       if (!isSocialNetwork(network)) return null;
+      if (isMoreNetwork(network)) {
+        const id = await companyId();
+        return id ? morePostProblem(env, id, network, text, payload, docs) : null;
+      }
       if (!isMetaNetwork(network) && network !== "mastodon") return postTooLong(network, text) || (network === "tiktok" ? tiktokMissing(payload) : null);
       // Meta and Mastodon: also the card's media (count, type, size; Mastodon:
       // the server's own limits), checked before anything posts
@@ -1401,7 +1432,7 @@ export async function createConnectLink(db: D1Database, origin: string, l: { gra
 const networkSchema = z
   .enum(SOCIAL_NETWORKS)
   .describe(
-    "linkedin (the founder's own profile), linkedin_page (a LinkedIn company page the founder administers), x, bluesky, mastodon (any server), tiktok, threads, instagram (a professional account; its posts need an image or video) or facebook (a Page the founder manages)"
+    "linkedin (the founder's own profile), linkedin_page (a LinkedIn company page the founder administers), x, bluesky, mastodon (any server), tiktok, threads, instagram (a professional account; its posts need an image or video), facebook (a Page the founder manages), youtube (the founder's channel: videos), reddit (the founder's account: posts in a subreddit they name), pinterest (a board: Pins with an image), telegram (a channel, through the founder's bot) or discord (a channel's webhook)"
   );
 const MINUTES = CONNECT_LINK_TTL_MS / 60_000;
 /** What the founder does on a connect link, where it isn't "sign in and allow posting" */
@@ -1438,13 +1469,14 @@ export function socialTools(ctx: ToolContext) {
       description:
         `Get a one-time link that connects the founder's own LinkedIn profile, the company's LinkedIn page, X, Bluesky, Mastodon, TikTok or Threads account, the company's professional Instagram account or its Facebook Page to this company, for posts they approve. The founder opens it in a browser, signed in to OpenPolsia as the company's owner, and signs in at the network (Bluesky: their handle and an app password; Mastodon: their server, then its sign-in; Facebook and a LinkedIn page: then picks the Page). Works once, for ${MINUTES} minutes; connecting again replaces the account. ` +
         "Then a post card (proposeCard kind post, channels) is posted from that account when the founder approves it, never before; tokens are never shown, also not to you. " +
-          "Threads: up to 500 characters, images or videos optional. Mastodon: the server's limit (usually 500 characters), up to 4 images or one video optional. Instagram: always an image (JPEG) or video (payload.media), caption up to 2,200 characters. Facebook Page: text (a link gets its preview) or one photo.",
+        "Threads: up to 500 characters, images or videos optional. Mastodon: the server's limit (usually 500 characters), up to 4 images or one video optional. Instagram: always an image (JPEG) or video (payload.media), caption up to 2,200 characters. Facebook Page: text (a link gets its preview) or one photo. " +
+        "Also youtube (the company's channel: payload.video uploaded, the founder chooses who can see it), reddit (the founder's account, in the subreddit they name and whose rules they follow), pinterest (picks a board; Pins with one image and the link), telegram (a channel, through a bot the founder makes with @BotFather: they paste its token and the channel) and discord (they paste a channel's webhook URL).",
       inputSchema: z.object({ network: networkSchema }),
       execute: async ({ network }) => {
         if (!ctx.mcp) return { error: "Connect links are for connected agents (MCP) only." };
         if (!socialAvailable(ctx.env, network)) {
           return {
-            error: `${notAvailable(network)} Until then a post card gives the founder a link that opens ${NETWORK_LABEL[network]}${network === "tiktok" ? "'s upload page" : " with the text filled in"}.`
+            error: `${notAvailable(network)} Until then a post card gives the founder ${isMoreNetwork(network) ? MORE_MEANWHILE[network] : `a link that opens ${NETWORK_LABEL[network]}${network === "tiktok" ? "'s upload page" : " with the text filled in"}`}.`
           };
         }
         if (!(await reserveDailyLimit(ctx.db, `social_connect_links:${ctx.mcp.grantId}`, CONNECT_LINKS_PER_DAY))) {
@@ -1461,7 +1493,7 @@ export function socialTools(ctx: ToolContext) {
           expiresAt: link.expiresAt,
           replaces: !!existing,
           note:
-            `Give the founder this link: they open it in a browser, signed in to OpenPolsia as the company's owner, and ${CONNECT_HOW[network] || (isMetaNetwork(network) ? META_CONNECT_HOW[network] : `sign in at ${NETWORK_LABEL[network]} and allow posting`)}. ` +
+            `Give the founder this link: they open it in a browser, signed in to OpenPolsia as the company's owner, and ${CONNECT_HOW[network] || (isMetaNetwork(network) ? META_CONNECT_HOW[network] : isMoreNetwork(network) ? MORE_CONNECT_HOW[network] : `sign in at ${NETWORK_LABEL[network]} and allow posting`)}. ` +
             `One use, within ${MINUTES} minutes. listSocialAccounts shows the account once it is connected.${elsewhere}`
         };
       }
@@ -1469,7 +1501,7 @@ export function socialTools(ctx: ToolContext) {
 
     listSocialAccounts: tool({
       description:
-        "The company's social accounts: per network (linkedin, x, bluesky, tiktok, threads, instagram, facebook, linkedin_page, mastodon) whether one is connected, which (handle; the network's name for it is outside text), whether it needs connecting again, and posts today against the daily limit. Approved post cards post from these accounts. A connected TikTok account also shows TikTok's options for a post (who can see it, interactions, the longest video): what to ask the founder before a TikTok post card.",
+        "The company's social accounts: per network (linkedin, x, bluesky, tiktok, threads, instagram, facebook, linkedin_page, mastodon, youtube, reddit, pinterest, telegram, discord) whether one is connected, which (handle; the network's name for it is outside text), whether it needs connecting again, and posts today against the daily limit. Approved post cards post from these accounts. A connected TikTok account also shows TikTok's options for a post (who can see it, interactions, the longest video): what to ask the founder before a TikTok post card; YouTube, Reddit, Pinterest, Telegram and Discord say what a post card there needs (ask).",
       inputSchema: z.object({}),
       execute: async () => {
         const day = new Date().toISOString().slice(0, 10);
@@ -1488,7 +1520,8 @@ export function socialTools(ctx: ToolContext) {
             .catch(() => null);
           const expired = !!row && !!row.expires_at && Number(row.expires_at) <= Date.now() && !row.refresh_enc;
           const status = !available ? notAvailable(network) : !row ? "not connected" : row.last_error === "reconnect" || expired ? "connect again (connectSocial)" : "connected";
-          const meta = row && isMetaNetwork(network) ? metaProfileOf(network, row) : row && network === "mastodon" ? mastodonProfileOf(row) : null;
+          const meta =
+            row && isMetaNetwork(network) ? metaProfileOf(network, row) : row && network === "mastodon" ? mastodonProfileOf(row) : row && isMoreNetwork(network) ? moreProfileOf(network, row) : null;
           const handle = meta
             ? meta.handle
             : row?.handle && (network === "x" ? X_HANDLE.test(row.handle) : network === "tiktok" ? TIKTOK_HANDLE.test(row.handle) : !!blueskyHandle(row.handle))
@@ -1508,7 +1541,8 @@ export function socialTools(ctx: ToolContext) {
                   ...(row.expires_at && network !== "bluesky" && network !== "mastodon"
                     ? { tokenExpiresAt: new Date(Number(row.expires_at)).toISOString(), renews: !!row.refresh_enc || network === "threads" || network === "instagram" }
                     : {}),
-                  ...(network === "tiktok" && status === "connected" && ctx.env ? { postOptions: await tiktokOptions(ctx.env, row).catch(() => ({ cantPostNow: "TikTok didn't answer." })) } : {})
+                  ...(network === "tiktok" && status === "connected" && ctx.env ? { postOptions: await tiktokOptions(ctx.env, row).catch(() => ({ cantPostNow: "TikTok didn't answer." })) } : {}),
+                  ...(isMoreNetwork(network) && MORE_ASK[network] ? { ask: MORE_ASK[network] } : {})
                 }
               : {}),
             postsToday: Number(used?.n) || 0,
@@ -1524,7 +1558,7 @@ export function socialTools(ctx: ToolContext) {
 
     disconnectSocial: tool({
       description:
-        "Disconnect the company's account on a network (linkedin, linkedin_page, x, bluesky, mastodon, tiktok, threads, instagram or facebook): its tokens are deleted, and revoked at the network where it allows that. Post cards then give the founder links again.",
+        "Disconnect the company's account on a network (linkedin, linkedin_page, x, bluesky, mastodon, tiktok, threads, instagram, facebook, youtube, reddit, pinterest, telegram or discord): its tokens are deleted, and revoked at the network where it allows that. Post cards then give the founder links again.",
       inputSchema: z.object({ network: networkSchema }),
       execute: async ({ network }) => {
         const label = NETWORK_LABEL[network];
@@ -1544,7 +1578,9 @@ export function socialTools(ctx: ToolContext) {
               ? "Disconnected. The founder can also delete the app password in Bluesky: Settings → Privacy and security → App passwords."
               : isMetaNetwork(network)
                 ? META_DISCONNECT_NOTE[network]
-                : `Disconnected; ${label} was asked to revoke the access.`
+                : isMoreNetwork(network)
+                  ? MORE_DISCONNECT_NOTE[network]
+                  : `Disconnected; ${label} was asked to revoke the access.`
         };
       }
     })

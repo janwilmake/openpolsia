@@ -1576,5 +1576,34 @@ await test("S1 and S2: one summary email per alarm run for several failed posts 
   assert.match(emails.at(-1).text, /interrupted while it went out/);
 });
 
+await test("Telegram and Discord: deletePost deletes the bot's message (deleteMessage) and the webhook's (DELETE messages/<id>); YouTube says to delete it there", async () => {
+  const BOT = "123456789:" + "A".repeat(35);
+  const HOOK = "B".repeat(68);
+  await saveAccount(env, "c1", "telegram", { profile: { id: "-1001234567890", handle: "acmechan" }, tokens: { access: BOT }, grantId: "g1" });
+  await saveAccount(env, "c1", "discord", { profile: { id: "123456789012345678", name: "hook" }, tokens: { access: JSON.stringify({ token: HOOK }) }, grantId: "g1" });
+  const tg: any[] = [];
+  routes["https://api.telegram.org/bot"] = (s) => {
+    tg.push({ url: s.url, body: JSON.parse(s.body) });
+    return Response.json({ ok: true, result: true });
+  };
+  routes["https://discord.com/api/webhooks/"] = () => new Response(null, { status: 204 });
+  co.sql.exec(
+    "INSERT INTO card (id, kind, title, body, payload, status, origin, created_at, decided_at) VALUES ('chat-card', 'post', 'Chats', '', ?, 'done', 'mcp', ?, ?)",
+    JSON.stringify({
+      text: "Chats",
+      channels: ["telegram", "discord", "youtube"],
+      _posted: { telegram: "https://t.me/acmechan/42", discord: "https://discord.com/app", youtube: "https://www.youtube.com/watch?v=abc" },
+      _refs: { telegram: ["42"], discord: ["223456789012345678"] }
+    }),
+    now,
+    now
+  );
+  const r = await tool("deletePost", { card: "chat-card" });
+  assert.deepEqual(r.json.deleted.sort(), ["discord", "telegram"]);
+  assert.match(r.json.notDeleted.youtube, /delete it on YouTube|connected/);
+  assert.deepEqual(tg.map((t) => [t.url, t.body]), [[`https://api.telegram.org/bot${BOT}/deleteMessage`, { chat_id: "-1001234567890", message_id: 42 }]]);
+  assert.equal(sent(`https://discord.com/api/webhooks/123456789012345678/${HOOK}/messages/223456789012345678`, "DELETE").length, 1);
+});
+
 console.log(`\n${passed} passed, ${failed} failed`);
 if (failed) process.exit(1);

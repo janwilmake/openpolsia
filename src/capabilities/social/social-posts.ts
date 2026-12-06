@@ -54,6 +54,8 @@ import {
 } from "./social";
 import { isMetaNetwork, metaDelete, metaStats } from "./social-meta";
 import { mastodonDelete, mastodonStats } from "./social-mastodon";
+import { deleteTelegram } from "./social-telegram";
+import { deleteDiscord } from "./social-discord";
 import { open } from "../../platform/secrets";
 
 export const STATS_TTL_MS = 60 * 60_000;
@@ -252,6 +254,9 @@ async function deleteAt(env: Env, row: AccountRow, refs: string[]): Promise<{ ok
   if (n === "tiktok") return { error: "TikTok's API can't delete videos: delete it in the TikTok app." };
   if (isMetaNetwork(n)) return metaDelete(env, row, refs);
   if (n === "mastodon") return mastodonDelete(env, row, refs);
+  if (n === "telegram") return deleteTelegram(env, row, refs);
+  if (n === "discord") return deleteDiscord(env, row, refs);
+  if (n === "youtube" || n === "reddit" || n === "pinterest") return { error: `${label} posts aren't deleted from here yet: delete it on ${label}.` };
   if (n === "x") {
     // The replies first, then the post
     for (const id of [...refs].reverse()) {
@@ -455,7 +460,7 @@ export function socialPostTools(ctx: ToolContext) {
 
     deletePost: tool({
       description:
-        "Delete a published post at the network, with the thread replies and first comment posted with it (X, LinkedIn, a LinkedIn page, Bluesky, Mastodon, a Facebook Page; Threads when the connection may delete), or cancel a scheduled post before it goes out. Instagram's and TikTok's APIs can't delete: it says so (the founder deletes it in the app). Can't be undone: only when the founder clearly asks for this post to go.",
+        "Delete a published post at the network, with the thread replies and first comment posted with it (X, LinkedIn, a LinkedIn page, Bluesky, Mastodon, a Facebook Page, Telegram within 48 hours, Discord; Threads when the connection may delete), or cancel a scheduled post before it goes out. Instagram's and TikTok's APIs can't delete, YouTube, Reddit and Pinterest not from here yet: it says so (the founder deletes it in the app). Can't be undone: only when the founder clearly asks for this post to go.",
       inputSchema: z.object({
         card: z.string().describe("The post card's id (listPosts)"),
         network: networks.optional().describe("Only on this network (default: every network it was posted on or is scheduled for)")

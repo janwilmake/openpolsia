@@ -74,6 +74,7 @@ Kind: **P** primitive (needs our account), **R** recipe (skill + template), **X*
 | **WhatsApp Business** (Twilio Tech Provider) | X | T, D | EU local B2C | 4 / 900 + Meta verification | Meta sign-in and business verification per company | Twilio, Meta | 5 | 0.3 | 0.4 |
 | **Meta ads** | X | T | B2C with budget | 5 / 1,000 | App review, business verification, spend | Meta app | 5 | 0.3 | 0.3 |
 | **Affiliate program** | P | T | Few; tracking is easy, paying affiliates is money out | 3 / 600 | Payout compliance | — | 2 | 1 | <0.7 |
+| **Banking for agents** (e.g. Natural): an account and cards per company; the agent pays hosting, ads and suppliers within limits the founder sets; ACH/wire in and out; revenue share on payments | X | P, D | Founders who spend from day 1 (ads, suppliers); Stripe already covers money in | 4 / 900 | KYC and a legal entity per company, US rails (EU coverage unverified); money out needs strict limits and the founder's confirm | Partner (none yet; Natural reached out 6 Dec 2026) | 4 | 0.3 | 0.3 |
 | **Phone / voice** | P | D | Local services | 10+ / 1,500 | Twilio ISV, KYC per country, per-minute cost, AI disclosure; high review risk | Twilio | 3 | 1 | 0.3 |
 
 Reddit: AI-written posts are banned in many subreddits and new API apps need approval (unverified). It stays a share link in the launch kit. Calendar: part of booking (ICS), not a tool of its own.
