@@ -266,6 +266,7 @@ main.exec(readFileSync(join(ROOT, "migrations/0044_routine_triggers.sql"), "utf8
 main.exec(readFileSync(join(ROOT, "migrations/0052_weekly_review.sql"), "utf8"));
 // The founder's social accounts (social.ts; scripts/social-test.ts checks them)
 main.exec(readFileSync(join(ROOT, "migrations/0054_social_accounts.sql"), "utf8"));
+for (const m of ["0057_social_meta", "0058_social_mastodon", "0060_social_team"]) main.exec(readFileSync(join(ROOT, `migrations/${m}.sql`), "utf8"));
 main.exec(readFileSync(join(ROOT, "migrations/0045_stripe_approval_link.sql"), "utf8"));
 main.exec(readFileSync(join(ROOT, "migrations/0049_mcp_upload_files.sql"), "utf8"));
 main.exec(readFileSync(join(ROOT, "migrations/0022_files.sql"), "utf8"));
@@ -602,7 +603,7 @@ await test("the company tools are exactly the one access level: the old Build to
       // The weekly review's email to the founder (weekly-review.ts)
       "sendWeeklyUpdate",
       // The founder's social accounts (social.ts): posts only on their approval
-      "connectSocial", "listSocialAccounts", "disconnectSocial",
+      "connectSocial", "inviteSocial", "listSocialAccounts", "disconnectSocial",
       // The posts that went out (social-posts.ts)
       "listPosts", "deletePost", "reschedulePost",
       // The newsletter (newsletter.ts): only the founder's approval sends to the list

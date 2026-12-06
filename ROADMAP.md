@@ -41,7 +41,7 @@ Connection → company → live site → sign-up → sale → week-2 active, per
 
 ### 5. Tool waves, first-party first
 
-Ordered by return per line of code (analysis in progress: `research/tools-roi.md`). First-party first: we build it, or we hold the account with an identity per company under it, so one bad company can't get everyone banned. OAuth to the founder's social accounts, for posting, is fine. Tools that need the founder to sign up elsewhere stay candidates, at a lower priority, because every extra sign-up adds friction.
+Order and status per tool: `research/tools-roi.md` (waves 1 to 9 done). Platform or recipe ([README](README.md#platform-or-recipe)): we build a tool into the platform only when it needs our account, puts something shared at risk, moves money or speaks for the founder in public, or needs infrastructure an app can't run. Everything else is a recipe (a skill, a template and an eval) that the founder's AI builds into their app. First-party first: we build it, or we hold the account with an identity per company under it, so one bad company can't get everyone banned. OAuth to the founder's social accounts, for posting, is fine. Tools that need the founder to sign up elsewhere stay candidates, at a lower priority, because every extra sign-up adds friction.
 
 Candidates, from the research of 30 Nov ([company-credits.md](research/company-credits.md), [hiring-humans.md](research/hiring-humans.md)):
 

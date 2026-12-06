@@ -1,21 +1,22 @@
 # TODO
 
-What waits on whom. Updated by Claude at the end of every work session; last update 6 Dec 2026 (night).
+What waits on whom. Updated by Claude at the end of every work session; last update 6 Dec 2026 (late night).
 
 ## Waiting for Jan
 
 - [ ] **Legal templates**: have someone read `skills/launch/legal.md` before wave 1 is announced.
-- [ ] **Newsletter** (wave 7, [#190](https://github.com/janwilmake/openpolsia/pull/190)): review (it sends email to lists: shared reputation), then apply `migrations/0059_newsletter.sql` to the remote D1 before deploying. Turnstile (optional, off until set): one Cloudflare Turnstile widget with hostnames `openpolsia.app` and `firmkit.cloud`; the var `TURNSTILE_SITE_KEY` and the secret `TURNSTILE_SECRET_KEY` (a brand's own widget: `TURNSTILE_SITE_KEY_FIRMKIT` / `TURNSTILE_SECRET_KEY_FIRMKIT`). Decided: sent from `<slug>@openpolsia.app` (own domain once verified); a first slice of 10% (at most 200) with a 30-minute check; a company's first newsletter at most 500. Check: is 20,000 newsletter emails a day for all companies (`NEWSLETTER_LIMITS.accountDaily`) within our Resend plan with room for sign-in and app email?
-- [ ] **AI in apps 2.0** ([#199](https://github.com/janwilmake/openpolsia/pull/199)): review and merge. Step 1 adds Workers AI models for apps (no setup): speech to text (Whisper, Nova-3), read aloud (Aura 2 en/es), image understanding (Gemma 4, Mistral Small 3.1), gpt-oss-120b; Gemma 3 is gone (Cloudflare deprecated it 30 May). Your call: Llama 4 Scout's image input is left out because Meta's licence doesn't grant multimodal Llama to companies based in the EU (one line to add if you read it otherwise).
+- [ ] **Newsletter** (live, [#190](https://github.com/janwilmake/openpolsia/pull/190)): optional Turnstile: one Cloudflare Turnstile widget with hostnames `openpolsia.app` and `firmkit.cloud`, then the var `TURNSTILE_SITE_KEY` and the secret `TURNSTILE_SECRET_KEY`. Check: is 20,000 newsletter emails a day for all companies (`NEWSLETTER_LIMITS.accountDaily`) within our Resend plan with room for sign-in and app email?
+- [ ] **AI in apps 2.0** ([#199](https://github.com/janwilmake/openpolsia/pull/199)): review and merge. Step 1 adds Workers AI models for apps (no setup): speech to text (Whisper, Nova-3), image understanding (Gemma 4, Mistral Small 3.1), gpt-oss-120b; read aloud (Aura 2 en/es) is built but off (`AI_TTS` = `1` turns it on; see "Later" below); Gemma 3 is gone (Cloudflare deprecated it 30 May). Your call: Llama 4 Scout's image input is left out because Meta's licence doesn't grant multimodal Llama to companies based in the EU (one line to add if you read it otherwise).
 - [ ] **Frontier models in apps** (Claude, GPT, Gemini through AI Gateway, step 2 of the PR above; code ready, off until `AI_GATEWAY_ID` is set). Ideally on a **separate Cloudflare account**, so a suspension over a provider's terms never touches hosting:
   1. Sign up a second Cloudflare account at https://dash.cloudflare.com/sign-up (another address, e.g. jan+ai@...). In it: Manage Account → Billing → add a credit or debit card as the primary payment method (not PayPal, Apple Pay or Google Pay).
-  2. AI → AI Gateway → Create Gateway, name `firmkit-apps`. In its Settings: Logging on (the cost check reads the logs); leave "Require provider credentials" off (it would block Unified Billing).
+  2. AI → AI Gateway → Create Gateway, name `firmkit-apps`. In its Settings: Logs **off**, so no request or response bodies (prompts, customer text) are stored; Unified Billing requests are logged anyway with metadata, tokens and cost but never bodies, which is all the cost check reads (the code also sends `cf-aig-collect-log-payload: false`). Leave "Require provider credentials" off (it would block Unified Billing).
   3. AI Gateway page → Credits Available → Manage → Top-up credits → $25 → Confirm and pay (you're charged $26.25: the 5% fee). Optional: "Setup auto top-up credits" with a low threshold.
   4. Optional safety net: the gateway → Policies → a spend cap per day for the whole gateway.
   5. My Profile → API Tokens → Create Token → Custom token: permissions Account / Workers AI / Read and Account / AI Gateway / Read, account resources: only the new account. Copy the token.
   6. Copy the new account's ID: the 32 characters after dash.cloudflare.com/ in the address bar while you are in that account.
   7. In this repo: `npx wrangler secret put AI_GATEWAY_TOKEN --env prod` (paste the token); give Claude the account ID, and Claude adds `AI_GATEWAY_ID` = `firmkit-apps` and `AI_GATEWAY_ACCOUNT_ID` to the prod vars.
   Then Claude runs a 1-hour spike before founders see it: each model a few calls of different sizes from a test company, comparing our metered cost with the gateway's (the `ai_gateway_cost` log lines), and checking each provider's answer shape. Only then do the docs and skill mention these models.
+  Before turning it on for founders: /privacy (both brands) must name Anthropic, OpenAI and Google as recipients of app data sent to their models (through Cloudflare AI Gateway).
 - [ ] **Free plan**: allow a real sign-up form on free, so every new founder's first site has one?
 - [ ] **Social posting apps** (X, LinkedIn, Bluesky, Threads and TikTok (sandbox) are live):
   - [ ] **Meta** Instagram + Facebook Pages ([#181](https://github.com/janwilmake/openpolsia/pull/181)): use case settings and the secrets `INSTAGRAM_APP_ID`/`INSTAGRAM_APP_SECRET`, `META_APP_ID`/`META_APP_SECRET` (your password when Meta asks). Link the app to the verified business portfolio (retry 8 Dec), then app review with screencasts.
@@ -25,8 +26,10 @@ What waits on whom. Updated by Claude at the end of every work session; last upd
   - [ ] **Pinterest** ([#191](https://github.com/janwilmake/openpolsia/pull/191)): developers.pinterest.com app, redirect URIs `https://openpolsia.com/connect/pinterest/callback` and `https://firmkit.cc/connect/pinterest/callback`, scopes `boards:read pins:write user_accounts:read`. Then `PINTEREST_CLIENT_ID`/`PINTEREST_CLIENT_SECRET`; `PINTEREST_SANDBOX=1` while the app has Trial access (Pins in the sandbox only), removed once Standard access is granted (needs a demo video).
   - [ ] Telegram and Discord ([#191](https://github.com/janwilmake/openpolsia/pull/191)) need nothing: on with the deploy.
   - [ ] **Scheduling, threads, listPosts, deletePost, numbers per post** ([#192](https://github.com/janwilmake/openpolsia/pull/192)): review and merge (no migration). For numbers and deleting, request at app review: Threads `threads_manage_insights` + `threads_delete` (+ `threads_manage_replies` if replies get refused), Instagram `instagram_business_manage_insights`, Facebook `read_insights` + `pages_manage_engagement`; then add them to `META_SCOPES` / the Login configuration. LinkedIn post numbers need Member Post Analytics (partner-only); TikTok's need `video.list` (not built).
+  - [ ] **Team accounts** ([#196](https://github.com/janwilmake/openpolsia/pull/196)): several accounts per network, colleagues connect their own by an invite link (`inviteSocial`) and approve posts for their account by email. Review (it posts from colleagues' accounts), then **apply `migrations/0060_social_team.sql` to the remote D1 and deploy right after** (in between, connecting an account fails with "try again in a minute"; posting, renewing and disconnecting keep working). Decide: invite links work 7 days, each network once (not one account in all); a colleague's email gets posts only once they confirmed it from the invite email we send; TikTok isn't offered to colleagues; a company posts at most 3 accounts' worth a day per network.
+  - [ ] **Drop `social_account_v1` after a week, with Jan's OK** (0060 renamed the old table instead of dropping it; disconnects and company deletions already delete their rows from it).
   - [ ] **TikTok and scheduled posts** (#192): confirm with TikTok that a scheduled Direct Post fits the audited UX (the founder sees the consent line and chooses the settings at approval; the video goes out later, with creator info asked again then). Until then, keep TikTok out of scheduled cards if the audit asks for posting at the click.
-- [ ] **Tool waves** (`research/tools-roi.md`): OK the order (1 launch kit + legal pages + invoices, 2 email from apps, 3 downloads, 4 AI in apps, 5 screenshots/PDFs, 6 social posting, 7 newsletter, 8 booking, …); start the slow approvals now (Meta app review, LinkedIn page API).
+- [ ] **Tool waves** (`research/tools-roi.md`, re-sorted by platform or recipe; waves 1 to 9 done): OK the next order (AI in apps 2.0 and social team accounts in progress, then recipe batches A and B, then VAT, Google login for apps, domains); keep the slow approvals going (Meta app review, LinkedIn page API).
 - [ ] **Name**: Firmkit everywhere (README, roadmap) instead of "Open Polsia"?
 - [ ] **OpenAI ID check**: platform.openai.com → Organization settings → Verifications → Start (Individual, or Business for W). Needed to submit the ChatGPT app.
 - [ ] **ChatGPT reviewer login**: A (a separate Google account for reviewers) or B (a password login, about 1 day of work).
@@ -51,7 +54,7 @@ What waits on whom. Updated by Claude at the end of every work session; last upd
 
 ## In progress (Claude)
 
-- [ ] **Landing page: other AI clients** (PR open): a small "Other AI clients" button next to Add to Claude, an "Also works in" row of client logos, a "More info" link to the new /features page; the hint says "chat or Code tab". Done before it: client pages, capability pages, /agents, sitemap (#194, live).
+- [ ] **/agents: logo grid** (PR open): "Pick your AI" is logo + name tiles only; the table below keeps the details. Done before it: landing page's Other AI clients, Also works in, /features (#195); client pages, capability pages, /agents, sitemap (#194).
 
 - [ ] **src/ in folders** ([#182](https://github.com/janwilmake/openpolsia/pull/182)): `src/` into `platform/`, `mcp/` and `capabilities/<name>/`, move-only, plus a separate commit with the review fixes of #181. Merged; #166 is rebased on it, #144 still to do. Next, its own PR: split `apps.ts`.
 - [ ] **Wallet**: each paid company includes $50 usage a month (was $20); one wallet per account for the rest, top-ups from $10, optional auto-recharge, a monthly wallet cap per company. Review before merge (money).
@@ -79,9 +82,11 @@ Top 5, decided 6 Dec:
 
 - Demo companies, short videos, Show HN, Reddit, Product Hunt, build in public (`research/distribution-plan.md`).
 - Image generation in apps: only after moderation of prompts and pictures, and the EU AI Act marking of AI-made images (machine-readable, Art. 50); then Workers AI's image models. Not in anything the Claude directory reviews until then.
+- Read aloud in apps (Aura 2, built in #199, off until `AI_TTS` = `1`): EU AI Act Art. 50(2) may require machine-readable marking of synthetic audio (from 2 Aug 2026 for providers). Decide whether we, Cloudflare or the founder is the provider and how to mark (metadata in the MP3, an inaudible watermark, or a spoken/visible label), then turn it on and add it to the skill and docs.
 
 ## Done this week
 
+- 6 Dec: principle "platform or recipe" landed (README, `research/tools-roi.md` re-sorted, ROADMAP).
 - 6 Dec (night): weekly review reminders live (#166, first run 07:00 UTC), SEO basics live (#187), new post card (#185), upload link fix (#184), TikTok demo video + review submitted.
 - 6 Dec: wallet events on the Stripe webhook, mail events on the Resend webhook, the Browser Rendering token (PDFs, screenshots), and `RECONCILE_OK` on (the wallet pays past the included $50).
 - Live: email from apps with attachments (#170), social posting with Bluesky now and LinkedIn/X once keys are set (#172), AI + PDFs/screenshots in apps (#173), booking (#171), downloads + `copyFile` (#169), wave 1 launch kit (#168), onboarding (#165), funnel per store (#161), pages per AI client (#157).

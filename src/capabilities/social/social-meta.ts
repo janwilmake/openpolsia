@@ -287,8 +287,8 @@ const tokenName = (network: string) => `social:${network}:token`;
 const reconnectLine = (n: MetaNetwork) => `The ${META_LABEL[n]} connection stopped working: the founder connects it again (connectSocial), then approves again.`;
 
 async function markReconnect(db: D1Database, row: AccountRow): Promise<void> {
-  await db.prepare(`UPDATE social_account SET last_error = 'reconnect', updated_at = ? WHERE company_id = ? AND network = ? AND updated_at = ?`)
-    .bind(new Date().toISOString(), row.company_id, row.network, row.updated_at)
+  await db.prepare(`UPDATE social_account SET last_error = 'reconnect', updated_at = ? WHERE company_id = ? AND network = ? AND account_id = ? AND updated_at = ?`)
+    .bind(new Date().toISOString(), row.company_id, row.network, row.account_id, row.updated_at)
     .run();
 }
 

@@ -82,6 +82,7 @@ import {
   tiktokTiming,
   xLength,
   POSTS_PER_DAY,
+  COMPANY_POSTS_FACTOR,
   TIKTOK_CHUNK_BYTES
 } from "../src/capabilities/social/social";
 import { seal } from "../src/platform/secrets";
@@ -125,7 +126,7 @@ function d1(db: DatabaseSync): D1Database {
 const main = new DatabaseSync(":memory:");
 main.exec(readFileSync(join(ROOT, "migrations/0001_auth.sql"), "utf8"));
 main.exec(`CREATE TABLE "company" (id TEXT PRIMARY KEY, user_id TEXT NOT NULL, name TEXT NOT NULL, slug TEXT, description TEXT, method TEXT, source_input TEXT, created_at TEXT, active INTEGER, activated_at TEXT);`);
-for (const m of ["0013_daily_caps", "0038_mcp", "0042_mcp_sessions", "0050_mcp_grant_ref", "0054_social_accounts", "0057_social_meta", "0058_social_mastodon"]) main.exec(readFileSync(join(ROOT, `migrations/${m}.sql`), "utf8"));
+for (const m of ["0013_daily_caps", "0038_mcp", "0042_mcp_sessions", "0050_mcp_grant_ref", "0054_social_accounts", "0057_social_meta", "0058_social_mastodon", "0060_social_team"]) main.exec(readFileSync(join(ROOT, `migrations/${m}.sql`), "utf8"));
 const DB = d1(main);
 const q = (sql: string, ...args: any[]) => (main.prepare(sql).all(...args) as any[]).map((r) => ({ ...r }));
 const now = new Date().toISOString();
@@ -697,15 +698,24 @@ await test("LinkedIn's token ran out (no refresh token): connect again, nothing 
   co.sql.exec("UPDATE card SET status = 'rejected' WHERE id = ?", id);
 });
 
-await test("the daily limit per company and network", async () => {
+await test("the daily limit per account, and per company and network (3 accounts' worth: team accounts don't multiply it)", async () => {
   const day = new Date().toISOString().slice(0, 10);
-  main.prepare("INSERT OR REPLACE INTO daily_cap (day, kind, n) VALUES (?, 'social_posts:c1:bluesky', ?)").run(day, POSTS_PER_DAY.bluesky);
+  const key = q("SELECT account_key FROM social_account WHERE company_id = 'c1' AND network = 'bluesky'")[0].account_key;
+  main.prepare("INSERT OR REPLACE INTO daily_cap (day, kind, n) VALUES (?, ?, ?)").run(day, `social_posts:c1:bluesky:${key}`, POSTS_PER_DAY.bluesky);
   const id = (await tool("proposeCard", { kind: "post", title: "Fifth", payload: { text: "Fifth", channels: ["bluesky"] } })).json.card.id;
   const before = records.length;
   const r = await app("decideCard", { id, decision: "approve" });
   assert.equal(r.isError, true);
-  assert.match(r.text, /20 posts on Bluesky today, the most a day \(UTC\)/);
+  assert.match(r.text, /20 posts from this Bluesky account today, the most a day \(UTC\)/);
   assert.equal(records.length, before);
+  // The account has room, the company's network doesn't
+  main.prepare("DELETE FROM daily_cap WHERE kind = ?").run(`social_posts:c1:bluesky:${key}`);
+  main.prepare("INSERT OR REPLACE INTO daily_cap (day, kind, n) VALUES (?, 'social_posts:c1:bluesky', ?)").run(day, POSTS_PER_DAY.bluesky * COMPANY_POSTS_FACTOR);
+  const r2 = await app("decideCard", { id, decision: "approve" });
+  assert.equal(r2.isError, true);
+  assert.match(r2.text, /60 posts on Bluesky today for the company \(all its accounts\)/);
+  assert.equal(records.length, before);
+  main.prepare("DELETE FROM daily_cap WHERE kind LIKE 'social_posts:c1:bluesky%'").run();
   co.sql.exec("UPDATE card SET status = 'rejected' WHERE id = ?", id);
 });
 
@@ -936,7 +946,7 @@ let creator: any = {
 routes[`${TT}/post/publish/creator_info/query/`] = () => ttOk(creator);
 routes[`${TT}/user/info/`] = () => ttOk({ user: { open_id: "-000OYBkfx5tG8PrL-0BXcTqFbDYNGHmjv2A", display_name: "Acme on TikTok" } });
 routes[`${TT}/oauth/revoke/`] = () => new Response(null, { status: 200 });
-const ttCount = () => main.prepare("DELETE FROM daily_cap WHERE kind = 'social_posts:c1:tiktok'").run();
+const ttCount = () => main.prepare("DELETE FROM daily_cap WHERE kind LIKE 'social_posts:c1:tiktok%'").run();
 
 /** A small MP4: ftyp, mdat (the bulk), moov with an mvhd of this length */
 function mp4(seconds: number, mdatBytes: number, version: 0 | 1 = 0): Uint8Array {
@@ -1409,10 +1419,11 @@ await test("TikTok's processing: FAILED says why in our words (the card waits); 
 await test("TikTok's daily limit (ours) and its own (spam_risk_too_many_posts)", async () => {
   ttCount();
   const day = new Date().toISOString().slice(0, 10);
-  main.prepare("INSERT OR REPLACE INTO daily_cap (day, kind, n) VALUES (?, 'social_posts:c1:tiktok', ?)").run(day, POSTS_PER_DAY.tiktok);
+  const key = q("SELECT account_key FROM social_account WHERE company_id = 'c1' AND network = 'tiktok'")[0].account_key;
+  main.prepare("INSERT OR REPLACE INTO daily_cap (day, kind, n) VALUES (?, ?, ?)").run(day, `social_posts:c1:tiktok:${key}`, POSTS_PER_DAY.tiktok);
   const id = (await tool("proposeCard", { kind: "post", title: "Cap", payload: { text: "Cap", channels: ["tiktok"], video: "videos/small.mov", tiktok: { privacy_level: "SELF_ONLY" } } })).json.card.id;
   const before = seen.length;
-  assert.match((await app("decideCard", { id, decision: "approve" })).text, /5 posts on TikTok today, the most a day \(UTC\)/);
+  assert.match((await app("decideCard", { id, decision: "approve" })).text, /5 posts from this TikTok account today, the most a day \(UTC\)/);
   assert.equal(seen.length, before);
   ttCount();
   routes[`${TT}/post/publish/creator_info/query/`] = () => ttErr(200, "spam_risk_too_many_posts");
