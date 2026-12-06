@@ -56,7 +56,7 @@ import {
   type McpCompany,
   type McpState
 } from "./mcp-account";
-import { APP_TOOL_NAMES, appResources, appTools, claudeAppDomain, readAppResource, runAppTool, type McpAppStub } from "./mcp-apps";
+import { APP_TOOL_NAMES, MCP_APP_MIME, appResources, appTools, claudeAppDomain, readAppResource, runAppTool, type McpAppStub } from "./mcp-apps";
 import { SKILLS_EXTENSION, readSkillResource, skillResources, skillsRequest, type SkillsAnswer } from "./mcp-skills";
 import { STAGE_RULES, isSkillName, nextSkill, type NextSkill } from "./mcp-stage";
 import type { Env } from "./types";
@@ -67,7 +67,9 @@ export const MCP_PROTOCOL_VERSIONS = ["2025-11-25", "2025-06-18", "2025-03-26"];
 /** The stateless revisions (per-request metadata, no initialize), served
  *  next to the ones above */
 export const MCP_MODERN_VERSIONS = ["2026-07-28"];
-export const MCP_CAPABILITIES = { tools: { listChanged: false }, resources: { listChanged: false }, extensions: { [SKILLS_EXTENSION]: {} } };
+// MCP Apps (io.modelcontextprotocol/ui) declared too: claude.ai shows a
+// server's views only when it does
+export const MCP_CAPABILITIES = { tools: { listChanged: false }, resources: { listChanged: false }, extensions: { [SKILLS_EXTENSION]: {}, "io.modelcontextprotocol/ui": { mimeTypes: [MCP_APP_MIME] } } };
 const SERVER_INFO = { name: "openpolsia", title: "OpenPolsia", version: "1.0.0" };
 /** How long a modern client may keep tools/list and server/discover
  *  (they follow the founder's company: private) */
