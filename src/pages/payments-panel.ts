@@ -7,7 +7,8 @@
 // paymentsHTML renders it on the server; PAYMENTS_SCRIPT has the same
 // renderer for the browser (refreshDashboard). Keep the two in sync.
 import { escapeHtml } from "../types";
-import { moneyText, type AppRule, type PaymentsSummary, type RecentPayment, type RevenueLine } from "../stripe-connect";
+import { moneyText } from "../money";
+import type { AppRule, PaymentsSummary, RecentPayment, RevenueLine } from "../stripe-connect";
 
 const payDay = (iso: string) => new Date(iso).toLocaleDateString("en-GB", { day: "numeric", month: "long", year: "numeric", timeZone: "UTC" });
 
