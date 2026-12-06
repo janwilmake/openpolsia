@@ -49,6 +49,7 @@ import {
   socialAvailable,
   tokenName,
   type AccountRow,
+  type Answer,
   type SocialNetwork
 } from "./social";
 import { isMetaNetwork, metaDelete, metaStats } from "./social-meta";
@@ -58,6 +59,8 @@ import { open } from "../../platform/secrets";
 export const STATS_TTL_MS = 60 * 60_000;
 /** Reads of numbers at the networks, per company and UTC day (a batch counts once) */
 export const STATS_FETCHES_PER_DAY = 200;
+/** X's posts read for numbers, per company and UTC day (X bills each) */
+export const X_READS_PER_DAY = 500;
 /** Posts deleted at the networks, per company and UTC day */
 export const DELETES_PER_DAY = 50;
 /** The overview's line per network: this many days */
@@ -162,6 +165,25 @@ export function rootRef(network: string, url: string, refs: string[] | undefined
   }
   return null;
 }
+/** A request with the account's token; on a 401 the token is renewed once
+ *  (when it can be) and the request sent again, before the account is
+ *  marked to connect again. */
+async function withToken(env: Env, row: AccountRow, send: (token: string) => Promise<Answer>): Promise<Answer | { error: string }> {
+  let token = await accessToken(env, row);
+  if (typeof token !== "string") return token;
+  let r = await send(token);
+  if (r.status === 401 && row.refresh_enc) {
+    token = await accessToken(env, row, true);
+    if (typeof token !== "string") return token;
+    r = await send(token);
+  }
+  if (r.status === 401) {
+    await markReconnect(env.DB, row);
+    return { error: reconnectLine(row.network) };
+  }
+  return r;
+}
+
 const atUri = (ref: string) => {
   const m = ref.split(" ")[0].match(/^at:\/\/(did:[a-z0-9:._-]{1,200})\/app\.bsky\.feed\.post\/([A-Za-z0-9._~:-]{1,512})$/);
   return m ? { uri: m[0], repo: m[1], rkey: m[2] } : null;
@@ -177,14 +199,13 @@ async function fetchStats(env: Env, row: AccountRow, refs: string[]): Promise<Re
     const ids = refs.filter((r) => /^\d{1,25}$/.test(r)).slice(0, 100);
     for (const r of refs) out[r] = null;
     if (!ids.length) return out;
-    for (let i = 0; i < ids.length; i++) if (!(await reserveDailyCap(env.DB, "x_read"))) return { error: "Reading numbers from X is paused for today on our side." };
-    const token = await accessToken(env, row);
-    if (typeof token !== "string") return token;
-    const r = await call(`${X_API.tweets}?ids=${ids.join(",")}&tweet.fields=public_metrics`, { headers: { Authorization: `Bearer ${token}` } });
-    if (r.status === 401) {
-      await markReconnect(env.DB, row);
-      return { error: reconnectLine("x") };
+    // X bills each post read: per company, then the platform's day
+    for (let i = 0; i < ids.length; i++) {
+      if (!(await reserveDailyLimit(env.DB, `x_read:${row.company_id}`, X_READS_PER_DAY))) return { error: `X: ${X_READS_PER_DAY} posts read today, the most a day for a company; the numbers shown may be older.` };
+      if (!(await reserveDailyCap(env.DB, "x_read"))) return { error: "Reading numbers from X is paused for today on our side." };
     }
+    const r = await withToken(env, row, (token) => call(`${X_API.tweets}?ids=${ids.join(",")}&tweet.fields=public_metrics`, { headers: { Authorization: `Bearer ${token}` } }));
+    if ("error" in r) return r;
     if (r.status !== 200) return { error: `X didn't give the numbers (${r.status || "no answer"}).` };
     for (const t of Array.isArray(r.json?.data) ? r.json.data : []) {
       const m = t?.public_metrics;
@@ -232,16 +253,11 @@ async function deleteAt(env: Env, row: AccountRow, refs: string[]): Promise<{ ok
   if (isMetaNetwork(n)) return metaDelete(env, row, refs);
   if (n === "mastodon") return mastodonDelete(env, row, refs);
   if (n === "x") {
-    const token = await accessToken(env, row);
-    if (typeof token !== "string") return token;
     // The replies first, then the post
     for (const id of [...refs].reverse()) {
       if (!/^\d{1,25}$/.test(id)) return { error: "X: this post's id isn't known." };
-      const r = await call(`${X_API.tweets}/${id}`, { method: "DELETE", headers: { Authorization: `Bearer ${token}` } });
-      if (r.status === 401) {
-        await markReconnect(env.DB, row);
-        return { error: reconnectLine("x") };
-      }
+      const r = await withToken(env, row, (token) => call(`${X_API.tweets}/${id}`, { method: "DELETE", headers: { Authorization: `Bearer ${token}` } }));
+      if ("error" in r) return r;
       if (!(r.status === 200 && r.json?.data?.deleted !== false) && r.status !== 404) return { error: `X didn't delete it (${r.status || "no answer"}).` };
     }
     return { ok: true };
@@ -250,16 +266,13 @@ async function deleteAt(env: Env, row: AccountRow, refs: string[]): Promise<{ ok
     // The post (its comments go with it)
     const urn = refs[0];
     if (!/^urn:li:(share|ugcPost):\d{1,30}$/.test(urn || "")) return { error: "LinkedIn: this post's id isn't known." };
-    const token = await accessToken(env, row);
-    if (typeof token !== "string") return token;
-    const r = await call(`${LINKEDIN.posts}/${encodeURIComponent(urn)}`, {
-      method: "DELETE",
-      headers: { Authorization: `Bearer ${token}`, "LinkedIn-Version": env.LINKEDIN_API_VERSION || LINKEDIN.version, "X-Restli-Protocol-Version": "2.0.0", "X-RestLi-Method": "DELETE" }
-    });
-    if (r.status === 401) {
-      await markReconnect(env.DB, row);
-      return { error: reconnectLine(n) };
-    }
+    const r = await withToken(env, row, (token) =>
+      call(`${LINKEDIN.posts}/${encodeURIComponent(urn)}`, {
+        method: "DELETE",
+        headers: { Authorization: `Bearer ${token}`, "LinkedIn-Version": env.LINKEDIN_API_VERSION || LINKEDIN.version, "X-Restli-Protocol-Version": "2.0.0", "X-RestLi-Method": "DELETE" }
+      })
+    );
+    if ("error" in r) return r;
     if (r.status !== 204 && r.status !== 200 && r.status !== 404) return { error: `LinkedIn didn't delete it (${r.status || "no answer"}).` };
     return { ok: true };
   }
@@ -451,13 +464,21 @@ export function socialPostTools(ctx: ToolContext) {
         const row = [...ctx.sql.exec("SELECT * FROM card WHERE id = ? AND kind = 'post'", card)][0] as any;
         if (!row) return { error: "No post card with this id (listPosts lists them)." };
         const p = parse(row.payload);
+        if (row.status === "sending") return { error: "This post is going out right now: try again in a minute (listPosts shows it)." };
         if (row.status === "scheduled") {
           const channels: string[] = Array.isArray(p.channels) ? p.channels : [];
+          if (network && !channels.includes(network)) return { error: `This scheduled post isn't for ${network}.` };
           if (network && channels.length > 1) {
-            if (!channels.includes(network)) return { error: `This scheduled post isn't for ${network}.` };
-            const rest = { ...p, channels: channels.filter((c) => c !== network) };
-            ctx.sql.exec("UPDATE card SET payload = ? WHERE id = ? AND status = 'scheduled'", JSON.stringify(rest), card);
-            return { cancelled: [network], stillScheduled: rest.channels, when: postSchedule(p)?.label };
+            const left = channels.filter((c) => c !== network);
+            // Only its channels and its approved account for that network change
+            const done = [...ctx.sql.exec(
+              "UPDATE card SET payload = json_remove(json_set(payload, '$.channels', json(?)), ?) WHERE id = ? AND status = 'scheduled' RETURNING id",
+              JSON.stringify(left),
+              `$._targets.${network}`,
+              card
+            )].length > 0;
+            if (!done) return { error: "This post changed just now: listPosts shows it." };
+            return { cancelled: [network], stillScheduled: left, when: postSchedule(p)?.label };
           }
           const done = [...ctx.sql.exec("UPDATE card SET status = 'rejected', decided_at = ?, result = ? WHERE id = ? AND status = 'scheduled' RETURNING id", new Date().toISOString(), "Cancelled before it was posted.", card)].length > 0;
           if (!done) return { error: "This post changed just now: listPosts shows it." };
@@ -501,9 +522,15 @@ export function socialPostTools(ctx: ToolContext) {
             results[n] = "deleted";
           }
         }
-        // Stored with the card (cards.ts keeps _deleted through edits)
-        if (Object.keys(deleted).length) {
-          ctx.sql.exec("UPDATE card SET payload = ? WHERE id = ?", JSON.stringify({ ...p, _deleted: deleted }), card);
+        // Stored with the card (cards.ts keeps _deleted through edits): only
+        // $._deleted changes, merged into what the card holds now
+        const now = Object.fromEntries(Object.entries(deleted).filter(([n]) => !(p._deleted || {})[n]));
+        if (Object.keys(now).length) {
+          ctx.sql.exec(
+            "UPDATE card SET payload = json_set(payload, '$._deleted', json_patch(COALESCE(json_extract(payload, '$._deleted'), '{}'), json(?))) WHERE id = ? AND json_valid(payload)",
+            JSON.stringify(now),
+            card
+          );
         }
         const gone = Object.entries(results).filter(([, v]) => v === "deleted").map(([k]) => k);
         return { deleted: gone, ...(gone.length < targets.length ? { notDeleted: Object.fromEntries(Object.entries(results).filter(([, v]) => v !== "deleted")) } : {}) };

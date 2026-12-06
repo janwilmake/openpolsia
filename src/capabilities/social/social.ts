@@ -767,7 +767,7 @@ export type Posted = { url: string; id?: string; ref?: string; note?: string } |
 /** Why a post failed, in our own words (never the network's text). */
 export function refused(network: SocialNetwork, status: number): string {
   const n = NETWORK_LABEL[network];
-  if (status === 0) return `${n} didn't answer. Approve again to retry.`;
+  if (status === 0) return `${n} didn't answer: it may have posted anyway. Check the account before approving again.`;
   if (status === 429) return `${n} is limiting posts right now (429). Approve again later.`;
   if (status === 403) return `${n} refused the post (403): often a duplicate of an earlier post, or the account may not post this.`;
   if (status === 422 || status === 400) return `${n} refused the post (${status}): check the text and approve again.`;
@@ -1298,6 +1298,31 @@ export async function publishReply(env: Env, companyId: string, network: SocialN
   return { error: `${NETWORK_LABEL[network]} takes no replies here.` };
 }
 
+/** A LinkedIn comment's longest text */
+export const LINKEDIN_COMMENT_MAX = 1250;
+
+/** What each of a post's media files is now ({path: fingerprint}): a
+ *  company file's etag (it changes when the file is replaced), an image
+ *  document's SHA-256. A scheduled post compares them at its time. */
+export async function mediaFingerprints(env: Env, companyId: string, paths: string[], docs?: DocLookup): Promise<Record<string, string> | { error: string }> {
+  const out: Record<string, string> = {};
+  for (const raw of [...new Set(paths.map((x) => String(x).replace(/^\/+/, "")))]) {
+    const doc = docs ? docs(raw) : null;
+    if (doc) {
+      out[raw] = "doc:" + (await sha256Hex(doc.base64));
+      continue;
+    }
+    const t = parseFilesTarget("/" + raw.split("/").map(encodeURIComponent).join("/"));
+    if ("error" in t || t.folder) return { error: `${raw} isn't a file's path (listFiles).` };
+    if (!env.FILES) return { error: "Files aren't available right now. Approve again later." };
+    const files = new ScopedFiles({ bucket: env.FILES, db: env.DB, companyId, tier: await companyTier(env.DB, companyId), scope: t.scope });
+    const info = await files.head(t.path).catch((e) => (e instanceof FilesError ? null : Promise.reject(e)));
+    if (!info) return { error: `There is no file ${raw} (listFiles shows the company's files).` };
+    out[raw] = info.etag ? `etag:${info.etag}` : `file:${info.size}:${new Date(info.uploaded).getTime()}`;
+  }
+  return out;
+}
+
 /** A post card's media paths (cards.ts payload.media) */
 const mediaOf = (payload: Record<string, unknown>) => (Array.isArray(payload.media) ? payload.media.map(String) : []);
 
@@ -1334,6 +1359,28 @@ export function socialPublisher(env: Env, companyId: () => Promise<string | null
       const id = await companyId();
       if (!id || !isSocialNetwork(network)) return { error: "No account here." };
       return publishReply(env, id, network, chain, text);
+    },
+    cantReply: async (network, text) => {
+      if (!isSocialNetwork(network)) return null;
+      // A LinkedIn comment: 1,250 characters (its Comments API)
+      if (isLinkedIn(network)) return text.length > LINKEDIN_COMMENT_MAX ? `Too long for a LinkedIn comment: ${text.length} of ${LINKEDIN_COMMENT_MAX} characters. Shorten the first comment and approve again.` : null;
+      if (isMetaNetwork(network) || network === "mastodon") {
+        const id = await companyId();
+        if (!id) return null;
+        return network === "mastodon" ? mastodonPostProblem(env, id, text, [], docs) : metaTooLong(network, text);
+      }
+      return postTooLong(network, text);
+    },
+    accountOf: async (network) => {
+      const id = await companyId();
+      if (!id || !isSocialNetwork(network)) return null;
+      const row = await accountRow(env.DB, id, network).catch(() => null);
+      return row && row.last_error !== "reconnect" ? row.account_id : null;
+    },
+    mediaFingerprint: async (payload) => {
+      const id = await companyId();
+      if (!id) return { error: "No company here." };
+      return mediaFingerprints(env, id, [...(payload.video ? [String(payload.video)] : []), ...mediaOf(payload)], docs);
     }
   };
 }

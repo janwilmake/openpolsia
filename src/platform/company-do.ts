@@ -18,7 +18,7 @@ import {
 import { CARD_TABLE_SQL, createCard, resetInterruptedActionCards, cardActionOf, nextScheduledPostAt, postDueScheduled, type SiteRef } from "./cards";
 import { sendPlatformEmail, ownDomainAddress, MAIL_QUOTA_TABLE_SQL } from "../capabilities/email/mail";
 import { companyBrand, linkSite } from "./brand";
-import { reserveDailyCap } from "./caps";
+import { reserveDailyCap, reserveDailyLimit } from "./caps";
 import { usd, type CloudAnswer, type UsageStatus } from "./usage";
 import { walletCheck } from "../capabilities/payments/wallet-stripe";
 import { CompanyApps, ensureAppTables, validAppName, MAIN_APP, type ServedInfo } from "../capabilities/hosting/apps";
@@ -26,6 +26,8 @@ import { missingRecord, type AppEnv, type AppRecord, type EdgeReport, type Repor
 import { alarmWithCrons, earlierAlarm } from "../capabilities/hosting/app-crons";
 import { submitIndexNow } from "../capabilities/hosting/app-seo";
 
+/** Emails about scheduled posts that didn't go out, per company and UTC day */
+const SOCIAL_EMAILS_PER_DAY = 3;
 /** The alarm runs its upkeep at least this often while a company has apps. */
 const UPKEEP_MS = 24 * 3600_000;
 import { removeAppDomain } from "../capabilities/domains/domains";
@@ -683,7 +685,15 @@ export class CompanyDO extends DurableObject<Env> {
 
     // Founder-only cards (payload._action: app restore points, clone links,
     // live payments) interrupted by the restart can be approved again
-    resetInterruptedActionCards(sql);
+    // A scheduled post interrupted while it went out: the founder is told
+    const interrupted = resetInterruptedActionCards(sql);
+    if (interrupted.length) {
+      this.ctx.waitUntil(
+        this.tellScheduledFailed(interrupted.map((c) => ({ ...c, error: "It was interrupted while it went out: check the accounts first (a post may have gone out just now)." }))).catch((e) =>
+          console.error("interrupted post note failed", String(e).slice(0, 200))
+        )
+      );
+    }
     // Cards that only approved a deletion, a promotion or a Git restore are
     // gone: the AI does these itself now (deleting goes to the trash)
     sql.exec(
@@ -745,19 +755,39 @@ export class CompanyDO extends DurableObject<Env> {
       publisher: socialPublisher(this.env, companyId, (path) => docImage(sql, path)),
       site: () => this.site(request)
     });
+    await this.tellScheduledFailed(failures);
+  }
+
+  /** Scheduled posts that didn't go out (or were interrupted while they
+   *  went out): a note in the chat and one summary email to the founder
+   *  per run, at most SOCIAL_EMAILS_PER_DAY a day per company (and the
+   *  platform's social_email cap). */
+  private async tellScheduledFailed(failures: { id: string; title: string; error: string }[]): Promise<void> {
     if (!failures.length) return;
+    const sql = this.ctx.storage.sql;
     mcpNote({ sql, onDataChange: (type) => this.onTaskData(type) }, `couldn't post ${failures.length === 1 ? "a scheduled post" : `${failures.length} scheduled posts`}: ${failures.map((f) => `\`${f.title.slice(0, 60)}\``).join(", ")} (back in your approvals)`.slice(0, 300));
     const to = (await this.ctx.storage.get("userEmail")) as string;
-    const id = (await companyId()) || "";
-    if (!to || !this.env.RESEND_API_KEY || (await this.isEvalCompany().catch(() => false))) return;
-    for (const f of failures) {
-      if (!(await reserveDailyCap(this.env.DB, "social_email"))) return;
-      const subject = `Your scheduled post didn't go out: ${f.title}`.slice(0, 150);
-      const text = ["Hi,", "", `Your scheduled post "${f.title}" didn't go out (or not everywhere):`, "", f.error, "", "It waits in your approvals again: in Claude, ask Open Polsia for your approvals (pendingApprovals) to fix and post it.", "", "OpenPolsia"].join("\n");
-      await sendPlatformEmail(this.env.RESEND_API_KEY, { to, subject, text, brand: await companyBrand(this.env.DB, id) }, `social-scheduled-failed-${f.id}-${new Date().toISOString().slice(0, 13)}`).catch((e) =>
-        console.error("scheduled post email failed", String(e).slice(0, 200))
-      );
-    }
+    const id = ((await this.ctx.storage.get("companyId")) as string) || "";
+    if (!to || !id || !this.env.RESEND_API_KEY || (await this.isEvalCompany().catch(() => false))) return;
+    if (!(await reserveDailyLimit(this.env.DB, `social_email:${id}`, SOCIAL_EMAILS_PER_DAY))) return;
+    if (!(await reserveDailyCap(this.env.DB, "social_email"))) return;
+    const one = failures.length === 1;
+    const shown = failures.slice(0, 10);
+    const subject = (one ? `Your scheduled post didn't go out: ${failures[0].title}` : `${failures.length} scheduled posts didn't go out`).slice(0, 150);
+    const text = [
+      "Hi,",
+      "",
+      one ? `Your scheduled post "${failures[0].title}" didn't go out (or not everywhere):` : `${failures.length} of your scheduled posts didn't go out (or not everywhere):`,
+      "",
+      ...shown.flatMap((f) => [...(one ? [] : [`- ${f.title}`]), f.error, ""]),
+      ...(failures.length > shown.length ? [`And ${failures.length - shown.length} more.`, ""] : []),
+      `${one ? "It waits" : "They wait"} in your approvals again: in Claude, ask Open Polsia for your approvals (pendingApprovals) to check and post ${one ? "it" : "them"}.`,
+      "",
+      "OpenPolsia"
+    ].join("\n");
+    await sendPlatformEmail(this.env.RESEND_API_KEY, { to, subject, text, brand: await companyBrand(this.env.DB, id) }, `social-scheduled-failed-${id}-${shown.map((f) => f.id).join(",").slice(0, 60)}-${new Date().toISOString().slice(0, 13)}`).catch((e) =>
+      console.error("scheduled post email failed", String(e).slice(0, 200))
+    );
   }
 
   /** The alarm's upkeep (usage to D1, retired app databases, logs) once
@@ -1255,17 +1285,19 @@ export class CompanyDO extends DurableObject<Env> {
         if (next !== null) await this.ctx.storage.setAlarm(Math.max(next, Date.now() + 1000));
       })().catch((e) => console.error("trash purge failed", String(e).slice(0, 200)))
     );
-    // Scheduled posts whose time has come; then the alarm for the next one
-    this.ctx.waitUntil(
-      (async () => {
-        await this.postScheduled();
-        const next = this.nextPostAt();
-        if (next !== null) {
-          const want = earlierAlarm(await this.ctx.storage.getAlarm(), Math.max(next, Date.now() + 1000));
-          if (want !== null) await this.ctx.storage.setAlarm(want);
-        }
-      })().catch((e) => console.error("scheduled posts failed", String(e).slice(0, 200)))
-    );
+    // Scheduled posts whose time has come, within the alarm (each claimed
+    // once: an eviction mid-post leaves it 'sending' with its _firedAt,
+    // which the restart hands back to the founder); then the alarm for the next
+    try {
+      await this.postScheduled();
+    } catch (e) {
+      console.error("scheduled posts failed", String(e).slice(0, 200));
+    }
+    const nextPost = this.nextPostAt();
+    if (nextPost !== null) {
+      const want = earlierAlarm(await this.ctx.storage.getAlarm(), Math.max(nextPost, Date.now() + 1000));
+      if (want !== null) await this.ctx.storage.setAlarm(want);
+    }
     // The apps' usage to D1 and back (at most every few minutes)
     this.ctx.waitUntil(this.apps.mirrorUsageNow().catch((e) => console.error("usage mirror failed", String(e).slice(0, 200))));
     // Objects still to stop after the budget was reached (in batches)

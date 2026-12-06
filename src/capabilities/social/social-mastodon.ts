@@ -533,7 +533,7 @@ type Posted = { url: string; ref?: string } | { error: string };
 const reconnectLine = "The Mastodon connection stopped working: the founder connects it again (connectSocial), then approves again.";
 
 function refused(status: number): string {
-  if (status === 0) return "Mastodon didn't answer. Approve again to retry.";
+  if (status === 0) return "Mastodon didn't answer: it may have posted anyway. Check the account before approving again.";
   if (status === 429) return "Mastodon is limiting posts right now (429). Approve again later.";
   if (status === 403) return "Mastodon refused the post (403): the account may not post this.";
   if (status === 422 || status === 400) return `Mastodon refused the post (${status}): check the text and media, and approve again.`;

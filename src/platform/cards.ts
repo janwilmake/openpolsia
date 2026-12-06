@@ -57,8 +57,20 @@ export interface PostPublisher {
   replyMode?(network: string): ReplyMode | Promise<ReplyMode>;
   /** Post one reply: chain is the refs posted so far (the post's first) */
   reply?(network: string, chain: string[], text: string): Promise<{ ref: string } | { error: string }>;
+  /** Why this reply can't go as it is (e.g. LinkedIn's 1,250 characters
+   *  for a comment), or null. Without it: cantPost. */
+  cantReply?(network: string, text: string): string | null | Promise<string | null>;
+  /** The id of the account a network posts from now (null: none usable):
+   *  a scheduled post goes out only from the account it was approved for */
+  accountOf?(network: string): Promise<string | null>;
+  /** A fingerprint of each of the post's media files ({path: etag or
+   *  hash}), or why they can't be read: a scheduled post goes out only with
+   *  the media it was approved with */
+  mediaFingerprint?(payload: Record<string, unknown>): Promise<Record<string, string> | { error: string }>;
 }
 export type ReplyMode = "chain" | "comment" | null;
+/** Scheduled post cards a company may hold at once */
+export const MAX_SCHEDULED_POSTS = 200;
 
 // ---------- TikTok's settings on a post card ----------
 // TikTok's rules for posting (developers.tiktok.com, content sharing
@@ -204,6 +216,15 @@ export const POST_REF = /^[A-Za-z0-9_.~:/ -]{1,300}$/;
 function lineMap(v: unknown, ok: (u: string) => boolean): Record<string, string> {
   return Object.fromEntries(Object.entries(channelMap(v, ok)).map(([k, u]) => [k, u.slice(0, 500)]));
 }
+/** A scheduled post's media fingerprints ({path: fingerprint}) */
+function frozenMedia(v: unknown): Record<string, string> {
+  if (!v || typeof v !== "object" || Array.isArray(v)) return {};
+  return Object.fromEntries(
+    Object.entries(v as Record<string, unknown>)
+      .filter(([k, f]) => k.length <= 400 && typeof f === "string" && f.length <= 200)
+      .slice(0, MAX_POST_MEDIA + 1)
+  ) as Record<string, string>;
+}
 const ISO_TIME = (u: string) => /^\d{4}-\d{2}-\d{2}T[\d:.]+Z$/.test(u);
 function channelMap(v: unknown, ok: (u: string) => boolean): Record<string, string> {
   if (!v || typeof v !== "object" || Array.isArray(v)) return {};
@@ -310,6 +331,11 @@ function normalizePayload(
     const refs = keepPosted ? postRefsOf(p._refs) : {};
     const errors = keepPosted ? lineMap(p._errors, (u) => !!u) : {};
     const deleted = keepPosted ? lineMap(p._deleted, ISO_TIME) : {};
+    // What the approval froze (code only): how each network took replies,
+    // and for a scheduled post the accounts and media it was approved with
+    const modes = keepPosted ? lineMap(p._replyMode, (u) => u === "chain" || u === "comment" || u === "none") : {};
+    const targets = keepPosted ? lineMap(p._targets, (u) => u.length <= 200) : {};
+    const mediaHash = keepPosted ? frozenMedia(p._mediaHash) : {};
     return {
       payload: {
         text,
@@ -326,7 +352,10 @@ function normalizePayload(
         ...(Object.keys(ids).length ? { _ids: ids } : {}),
         ...(Object.keys(refs).length ? { _refs: refs } : {}),
         ...(Object.keys(errors).length ? { _errors: errors } : {}),
-        ...(Object.keys(deleted).length ? { _deleted: deleted } : {})
+        ...(Object.keys(deleted).length ? { _deleted: deleted } : {}),
+        ...(Object.keys(modes).length ? { _replyMode: modes } : {}),
+        ...(Object.keys(targets).length || p._targets ? { _targets: targets } : {}),
+        ...(p._mediaHash && typeof p._mediaHash === "object" ? { _mediaHash: mediaHash } : {})
       }
     };
   }
@@ -653,17 +682,24 @@ export function cardActionOf(row: { payload?: string } | undefined): string {
 
 /** After a restart nothing is running: a founder-only card still 'sending'
  *  was interrupted and can be approved again. (Before the email reset.) */
-export function resetInterruptedActionCards(sql: any) {
+export function resetInterruptedActionCards(sql: any): { id: string; title: string }[] {
   sql.exec(
     "UPDATE card SET status = 'pending', result = ? WHERE status = 'sending' AND json_extract(payload, '$._action') IS NOT NULL",
     "This was interrupted. Approve it again to finish it."
   );
+  // A scheduled post interrupted while it went out (its _firedAt): back to
+  // the founder, who is told (company-do.ts)
+  const fired = [...sql.exec(
+    "UPDATE card SET status = 'pending', payload = json_remove(payload, '$._firedAt'), result = ? WHERE status = 'sending' AND kind = 'post' AND json_valid(payload) AND json_extract(payload, '$._firedAt') IS NOT NULL RETURNING id, title",
+    "Your scheduled post was interrupted while it went out. Check the accounts first (a post may have gone out just now); approving again posts it only where it isn't posted yet."
+  )] as { id: string; title: string }[];
   // A post being posted (approvePost): the networks it reached are in its
   // _posted; approving again posts only the rest
   sql.exec(
     "UPDATE card SET status = 'pending', result = ? WHERE status = 'sending' AND kind = 'post'",
     "This was interrupted. Approving again posts it only where it isn't posted yet (check the account if one went out just now)."
   );
+  return fired.map((r) => ({ id: String(r.id), title: String(r.title) }));
 }
 
 export async function decideCard(
@@ -770,13 +806,32 @@ async function approvePost(
 ): Promise<{ card: Card } | { error: string; card?: Card }> {
   const id = row.id as string;
   const card = () => formatCard(getCard(sql, id), slug);
+  // What a scheduled approval froze before is decided again now
+  const { _targets: _t, _mediaHash: _m, _firedAt: _f, ...fresh } = next.payload;
+  next = { ...next, payload: fresh };
   const plan = await postPlan(next.payload, post);
   if ("error" in plan) return { error: plan.error, card: card() };
+  // How each network takes the replies, frozen now: a permission granted
+  // later can't post the first comment a second time
+  next.payload._replyMode = { ...plan.modes, ...((next.payload._replyMode as Record<string, string>) || {}) };
   const when = postSchedule(next.payload);
   if (when) {
     if (Date.parse(when.at) <= Date.now() + 30_000) {
       return { error: `Its time (${when.label}) has passed: give a new scheduledAt, or clear it (scheduledAt "") to post now.`, card: card() };
     }
+    const held = ([...sql.exec("SELECT COUNT(*) AS n FROM card WHERE kind = 'post' AND status = 'scheduled'")][0] as any).n;
+    if (held >= MAX_SCHEDULED_POSTS) return { error: `${MAX_SCHEDULED_POSTS} posts are scheduled already, the most at once: post or cancel some first.`, card: card() };
+    // It goes out only from these accounts, with these media (postDueScheduled)
+    const targets: Record<string, string> = {};
+    for (const n of plan.targets) {
+      const account = post.publisher.accountOf ? await post.publisher.accountOf(n) : "";
+      if (account === null) return { error: `${post.publisher.label(n)} has no working account now (listSocialAccounts).`, card: card() };
+      targets[n] = account;
+    }
+    const media = post.publisher.mediaFingerprint ? await post.publisher.mediaFingerprint(next.payload) : {};
+    if ("error" in media) return { error: String(media.error), card: card() };
+    next.payload._targets = targets;
+    next.payload._mediaHash = media;
     const names = plan.targets.map((n) => post.publisher.label(n)).join(", ");
     const result = `Scheduled: posts ${when.label}${names ? ` on ${names}` : ""}.`;
     const moved = [...sql.exec(
@@ -807,22 +862,43 @@ interface PostPlan {
   targets: string[];
   site: SiteRef;
   parts: Record<string, { text: string; replies: string[] }>;
+  /** How each connected network takes the replies (frozen on the card) */
+  modes: Record<string, "chain" | "comment" | "none">;
 }
 
 /** What approving posts: the connected networks not done yet, each one's
  *  parts, checked (too long, TikTok's settings, Meta's media). Nothing is
  *  posted when one can't go. */
-async function postPlan(payload: Record<string, unknown>, post: { publisher: PostPublisher; site: () => SiteRef | Promise<SiteRef> }): Promise<PostPlan | { error: string }> {
-  const p = payload as { channels?: string[]; _posted?: Record<string, string>; _refs?: Record<string, string[]> };
+async function postPlan(
+  payload: Record<string, unknown>,
+  post: { publisher: PostPublisher; site: () => SiteRef | Promise<SiteRef> },
+  /** A scheduled post: only these networks, from these accounts */
+  only?: Record<string, string>
+): Promise<PostPlan | { error: string }> {
+  const p = payload as { channels?: string[]; _posted?: Record<string, string>; _refs?: Record<string, string[]>; _replyMode?: Record<string, string> };
   const posted = p._posted || {};
   const refs = p._refs || {};
+  const frozen = p._replyMode || {};
   const { publisher } = post;
-  const connected = await publisher.connected(p.channels || []);
+  let connected = await publisher.connected(p.channels || []);
+  if (only) {
+    for (const n of Object.keys(only)) {
+      if (posted[n]) continue;
+      const now = connected.includes(n) ? (publisher.accountOf ? await publisher.accountOf(n) : "") : null;
+      if (now === null || (only[n] && now !== only[n])) {
+        return { error: `The ${publisher.label(n)} account it was approved for isn't the one connected now (changed or disconnected): check it, then approve again.` };
+      }
+    }
+    connected = connected.filter((n) => Object.prototype.hasOwnProperty.call(only, n));
+  }
   const site = connected.length ? await post.site() : "";
   const parts: PostPlan["parts"] = {};
+  const modes: PostPlan["modes"] = {};
   const targets: string[] = [];
   for (const n of connected) {
-    const mode = publisher.replyMode ? await publisher.replyMode(n) : null;
+    const f = frozen[n];
+    const mode: ReplyMode = f === "chain" || f === "comment" ? f : f === "none" ? null : publisher.replyMode ? await publisher.replyMode(n) : null;
+    modes[n] = mode || "none";
     parts[n] = postParts(payload, site, n, mode);
     // Posted, and as many replies as it has: done there (a post from
     // before refs were kept counts as done)
@@ -836,11 +912,11 @@ async function postPlan(payload: Record<string, unknown>, post: { publisher: Pos
     const why = posted[n] ? null : await publisher.cantPost(n, parts[n].text, payload);
     if (why) return { error: why };
     for (const r of parts[n].replies) {
-      const bad = await publisher.cantPost(n, r, {});
+      const bad = publisher.cantReply ? await publisher.cantReply(n, r) : await publisher.cantPost(n, r, {});
       if (bad) return { error: `${publisher.label(n)}, a reply: ${bad}` };
     }
   }
-  return { targets, site, parts };
+  return { targets, site, parts, modes };
 }
 
 /** Post a claimed card (status sending) on its plan's networks: the post,
@@ -953,35 +1029,61 @@ export async function postDueScheduled(
   post: { publisher: PostPublisher; site: () => SiteRef | Promise<SiteRef> },
   now = Date.now()
 ): Promise<{ id: string; title: string; error: string }[]> {
+  const nowIso = new Date(now).toISOString();
   const due = [...sql.exec(
-    "SELECT * FROM card WHERE kind = 'post' AND status = 'scheduled' AND json_valid(payload) AND json_extract(payload, '$.scheduledAt') <= ? ORDER BY json_extract(payload, '$.scheduledAt') ASC LIMIT 20",
-    new Date(now).toISOString()
-  )] as any[];
+    "SELECT id FROM card WHERE kind = 'post' AND status = 'scheduled' AND json_valid(payload) AND json_extract(payload, '$.scheduledAt') <= ? ORDER BY json_extract(payload, '$.scheduledAt') ASC LIMIT 20",
+    nowIso
+  )] as { id: string }[];
   const failures: { id: string; title: string; error: string }[] = [];
-  for (const row of due) {
+  for (const { id } of due) {
+    // Read again right before the claim (no await between): a cancel or a
+    // new time since the list was read wins; the claim names the payload read
+    const row = getCard(sql, id);
+    if (!row || row.kind !== "post" || row.status !== "scheduled") continue;
     let payload: Record<string, unknown> = {};
     try {
       payload = JSON.parse(row.payload || "{}");
-    } catch {}
+    } catch {
+      continue;
+    }
+    if (typeof payload.scheduledAt !== "string" || payload.scheduledAt > nowIso) continue;
     const { scheduledAt, ...rest } = payload;
+    rest._firedAt = nowIso;
     const next = { body: row.body as string, payload: rest };
-    const claimed = [...sql.exec("UPDATE card SET payload = ?, status = 'sending', result = NULL WHERE id = ? AND status = 'scheduled' RETURNING id", JSON.stringify(rest), row.id)].length > 0;
+    const claimed = [...sql.exec("UPDATE card SET payload = ?, status = 'sending', result = NULL WHERE id = ? AND status = 'scheduled' AND payload = ? RETURNING id", JSON.stringify(rest), id, row.payload)].length > 0;
     if (!claimed) continue;
     const at = `Scheduled for ${postSchedule({ scheduledAt, timeZone: rest.timeZone }, now)?.label || String(scheduledAt)}`;
     let out: { ok: true } | { error: string };
     try {
-      const plan = await postPlan(rest, post);
-      out = "error" in plan ? plan : await postClaimed(sql, row.id, next, post.publisher, plan);
+      const only = rest._targets && typeof rest._targets === "object" ? (rest._targets as Record<string, string>) : undefined;
+      const plan = await postPlan(rest, post, only);
+      const changed = "error" in plan ? null : await mediaChanged(rest, post.publisher);
+      out = "error" in plan ? plan : changed ? { error: changed } : await postClaimed(sql, row.id, next, post.publisher, plan);
     } catch (e) {
       out = { error: `Posting didn't work on our side: ${String((e as Error)?.message || e).slice(0, 200)}` };
     }
     if ("error" in out) {
       // Back to the founder, with what went out and what didn't
-      sql.exec("UPDATE card SET status = 'pending', decided_at = NULL, result = ? WHERE id = ? AND status IN ('sending', 'pending')", `${at}:\n${out.error}`.slice(0, 1000), row.id);
+      sql.exec(
+        "UPDATE card SET status = 'pending', decided_at = NULL, payload = json_remove(payload, '$._firedAt'), result = ? WHERE id = ? AND status IN ('sending', 'pending')",
+        `${at}:\n${out.error}`.slice(0, 1000),
+        row.id
+      );
       failures.push({ id: row.id, title: row.title, error: out.error });
     }
   }
   return failures;
+}
+
+/** Why a scheduled post's media aren't the ones approved (a file replaced,
+ *  gone or added), or null. */
+async function mediaChanged(payload: Record<string, unknown>, publisher: PostPublisher): Promise<string | null> {
+  const approved = payload._mediaHash;
+  if (!approved || typeof approved !== "object" || !publisher.mediaFingerprint) return null;
+  const now = await publisher.mediaFingerprint(payload);
+  const before = approved as Record<string, string>;
+  const same = !("error" in now) && Object.keys(now).length === Object.keys(before).length && Object.entries(now).every(([k, v]) => before[k] === v);
+  return same ? null : "Its media changed since it was approved (a file replaced or gone): check them, then approve again.";
 }
 
 /** When the next scheduled post is due (ms), or null. */

@@ -642,7 +642,7 @@ type Posted = { url: string; ref?: string } | { error: string };
 
 function refused(n: MetaNetwork, status: number): string {
   const l = META_LABEL[n];
-  if (status === 0) return `${l} didn't answer. Approve again to retry.`;
+  if (status === 0) return `${l} didn't answer: it may have posted anyway. Check the account before approving again.`;
   if (status === 429) return `${l} is limiting posts right now (429). Approve again later.`;
   if (status === 403) return `${l} refused the post (403): the account may not post this.`;
   if (status === 400) return `${l} refused the post (400): check the text and media, and approve again.`;

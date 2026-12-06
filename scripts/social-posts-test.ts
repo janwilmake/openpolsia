@@ -121,8 +121,18 @@ main.prepare(`INSERT INTO mcp_grant (id, user_id, company_id, preset, client_id,
 
 const SECRET = "test-better-auth-secret-0123456789abcdef";
 const ORIGIN = "https://openpolsia.com";
+/** R2 for media fingerprints: head with an etag (a test replaces a file by changing it) */
+const r2: Map<string, { size: number; contentType: string; etag: string }> = new Map();
+const FILES = {
+  head: async (key: string) => {
+    const o = r2.get(key);
+    return o ? { key, size: o.size, uploaded: new Date(0), httpEtag: `"${o.etag}"`, httpMetadata: { contentType: o.contentType } } : null;
+  },
+  get: async () => null
+};
 const env: any = {
   DB,
+  FILES,
   BETTER_AUTH_URL: ORIGIN,
   BETTER_AUTH_SECRET: SECRET,
   LINKEDIN_CLIENT_ID: "li-client",
@@ -344,7 +354,17 @@ routes["https://public.api.bsky.app/xrpc/app.bsky.feed.getPosts"] = (s) => {
 };
 // Meta: a Page's post (delete, numbers), Instagram's numbers
 const fbDeletes: string[] = [];
+const fbPosts: Record<string, string>[] = [];
+const fbComments: Record<string, string>[] = [];
 routes["https://graph.facebook.com/v27.0/"] = (s) => {
+  if (s.method === "POST" && /\/555\/feed$/.test(new URL(s.url).pathname)) {
+    fbPosts.push(Object.fromEntries(new URLSearchParams(s.body)));
+    return Response.json({ id: `555_${100 + fbPosts.length}` });
+  }
+  if (s.method === "POST" && /\/comments$/.test(new URL(s.url).pathname)) {
+    fbComments.push(Object.fromEntries(new URLSearchParams(s.body)));
+    return Response.json({ id: `c${fbComments.length}` });
+  }
   if (s.method === "DELETE") {
     fbDeletes.push(new URL(s.url).pathname);
     return Response.json({ success: true });
@@ -725,6 +745,14 @@ await test("the alarm posts a due scheduled post exactly once (two alarms at onc
     ]
   );
 });
+
+/** The R2 key of a company file (files.ts: the company's prefix) */
+const fileKey = async (path: string) => {
+  const { ScopedFiles } = await import("../src/capabilities/files/files");
+  const f: any = new ScopedFiles({ bucket: FILES as any, db: DB, companyId: "c1", tier: "paid", scope: { kind: "company" } as any });
+  return f.key(path) as string;
+};
+r2.set(await fileKey("videos/a.mp4"), { size: 1000, contentType: "video/mp4", etag: "e1" });
 
 await test("at its time a TikTok post asks TikTok's creator info again: an audience the account no longer offers stops it, back to the founder", async () => {
   const id = (
@@ -1259,6 +1287,162 @@ await test("a post from before refs were kept: X's id read from its URL", async 
   assert.equal(sent("https://api.x.com/2/tweets/424242", "DELETE").length, 1);
 });
 
+
+// ---------- The security review's cases ----------
+
+await test("B1: a scheduled post goes out only on the networks and from the accounts it was approved for: one connected later gets nothing; a replaced account sends it back", async () => {
+  // LinkedIn disconnected at approval: X only
+  const li = q("SELECT * FROM social_account WHERE network = 'linkedin'")[0];
+  main.prepare("DELETE FROM social_account WHERE network = 'linkedin'").run();
+  const id = (await tool("proposeCard", { kind: "post", title: "Only X", payload: { text: "Only X", channels: ["x", "linkedin"], scheduledAt: soon(86400_000) } })).json.card.id;
+  assert.equal((await app("decideCard", { id, decision: "approve" })).isError, false);
+  assert.deepEqual(payloadOf(id)._targets, { x: "1234567" });
+  // LinkedIn connected afterwards (the founder posted there by hand)
+  const cols = Object.keys(li);
+  main.prepare(`INSERT INTO social_account (${cols.join(", ")}) VALUES (${cols.map(() => "?").join(", ")})`).run(...cols.map((c) => li[c]));
+  makeDue(id);
+  const t0 = tweets.length;
+  const l0 = liPosts.length;
+  assert.deepEqual(await fire(), []);
+  assert.equal(tweets.length, t0 + 1);
+  assert.equal(liPosts.length, l0, "nothing on the network connected later");
+  assert.equal(card(id).status, "done");
+  // The X account replaced after approval: nothing goes out, back to the founder
+  const id2 = (await tool("proposeCard", { kind: "post", title: "Old account", payload: { text: "From the approved account", channels: ["x"], scheduledAt: soon(86400_000) } })).json.card.id;
+  await app("decideCard", { id: id2, decision: "approve" });
+  main.prepare("UPDATE social_account SET account_id = '999' WHERE network = 'x'").run();
+  makeDue(id2);
+  const f = await fire();
+  assert.equal(tweets.length, t0 + 1, "not posted from another account");
+  assert.match(f[0].error, /The X account it was approved for isn't the one connected now/);
+  assert.equal(card(id2).status, "pending");
+  main.prepare("UPDATE social_account SET account_id = '1234567' WHERE network = 'x'").run();
+  co.sql.exec("UPDATE card SET status = 'rejected' WHERE id = ?", id2);
+});
+
+await test("B2: a file replaced after approval: the scheduled post goes back to the founder, nothing asked of the network", async () => {
+  const id = (await tool("proposeCard", {
+    kind: "post",
+    title: "Video changes",
+    payload: { text: "Watch", channels: ["tiktok"], video: "videos/a.mp4", tiktok: { privacy_level: "PUBLIC_TO_EVERYONE" }, scheduledAt: soon(86400_000) }
+  })).json.card.id;
+  assert.equal((await app("decideCard", { id, decision: "approve" })).isError, false);
+  assert.deepEqual(payloadOf(id)._mediaHash, { "videos/a.mp4": 'etag:"e1"' });
+  r2.get(await fileKey("videos/a.mp4"))!.etag = "e2";
+  makeDue(id);
+  const calls = creatorInfoCalls;
+  const f = await fire();
+  assert.match(f[0].error, /media changed since it was approved/);
+  assert.equal(creatorInfoCalls, calls, "nothing asked of TikTok");
+  assert.equal(card(id).status, "pending");
+  r2.get(await fileKey("videos/a.mp4"))!.etag = "e1";
+  co.sql.exec("UPDATE card SET status = 'rejected' WHERE id = ?", id);
+});
+
+await test("B3: a post cancelled between the alarm's list and its claim isn't posted", async () => {
+  const id = (await tool("proposeCard", { kind: "post", title: "Race", payload: { text: "Race", channels: ["x"], scheduledAt: soon(86400_000) } })).json.card.id;
+  await app("decideCard", { id, decision: "approve" });
+  makeDue(id);
+  // The founder's cancel lands right after the due list was read
+  const racing = {
+    exec(q: string, ...a: any[]) {
+      const out = co.sql.exec(q, ...a);
+      if (/^SELECT id FROM card WHERE kind = 'post' AND status = 'scheduled'/.test(q.trim())) co.sql.exec("UPDATE card SET status = 'rejected', result = 'Cancelled before it was posted.' WHERE id = ?", id);
+      return out;
+    }
+  };
+  const t0 = tweets.length;
+  assert.deepEqual(await postDueScheduled(racing, "acme", { publisher: publisher(), site: async () => site }), []);
+  assert.equal(tweets.length, t0);
+  assert.equal(card(id).status, "rejected");
+  // A new time in between: the claim (on the payload read) misses, nothing goes out
+  const id2 = (await tool("proposeCard", { kind: "post", title: "Moved", payload: { text: "Moved", channels: ["x"], scheduledAt: soon(86400_000) } })).json.card.id;
+  await app("decideCard", { id: id2, decision: "approve" });
+  makeDue(id2);
+  const moving = {
+    exec(q: string, ...a: any[]) {
+      if (/^UPDATE card SET payload = \?, status = 'sending'/.test(q.trim())) co.sql.exec("UPDATE card SET payload = json_set(payload, '$.timeZone', 'Asia/Tokyo') WHERE id = ?", id2);
+      return co.sql.exec(q, ...a);
+    }
+  };
+  await postDueScheduled(moving, "acme", { publisher: publisher(), site: async () => site });
+  assert.equal(tweets.length, t0, "a payload changed since it was read isn't claimed");
+  assert.equal(card(id2).status, "scheduled");
+  co.sql.exec("UPDATE card SET status = 'rejected' WHERE id = ?", id2);
+});
+
+await test("S3 and S4: deletePost for a network a scheduled post isn't on refuses; a post going out right now isn't touched; deleting writes only _deleted", async () => {
+  const id = (await tool("proposeCard", { kind: "post", title: "Single", payload: { text: "Single", channels: ["x"], scheduledAt: soon(86400_000) } })).json.card.id;
+  await app("decideCard", { id, decision: "approve" });
+  const r = await tool("deletePost", { card: id, network: "linkedin" });
+  assert.match(r.text, /isn't for linkedin/);
+  assert.equal(card(id).status, "scheduled", "still scheduled");
+  co.sql.exec("UPDATE card SET status = 'sending' WHERE id = ?", id);
+  assert.match((await tool("deletePost", { card: id })).text, /going out right now/);
+  co.sql.exec("UPDATE card SET status = 'rejected' WHERE id = ?", id);
+  // A posted card: its _posted and _refs stay as they are
+  const posted = (await tool("proposeCard", { kind: "post", title: "Keep refs", payload: { text: "Keep refs", channels: ["x"] } })).json.card.id;
+  await app("decideCard", { id: posted, decision: "approve" });
+  const before = payloadOf(posted);
+  assert.deepEqual((await tool("deletePost", { card: posted })).json.deleted, ["x"]);
+  const after = payloadOf(posted);
+  assert.deepEqual([after._posted, after._refs, after.text], [before._posted, before._refs, before.text]);
+  assert.match(after._deleted.x, /^\d{4}-\d{2}-\d{2}T/);
+});
+
+await test("S5: X's 401 on a read is retried once with a renewed token (not marked to connect again); a company's X reads a day are capped", async () => {
+  const p = payloadOf(partialId);
+  co.sql.exec("DELETE FROM social_post_stats");
+  let first = true;
+  const orig = routes["https://api.x.com/2/tweets"];
+  routes["https://api.x.com/2/tweets"] = (s) => {
+    if (s.method === "GET" && first) {
+      first = false;
+      return Response.json({ title: "Unauthorized" }, { status: 401 });
+    }
+    return orig(s);
+  };
+  routes["https://api.x.com/2/oauth2/token"] = () => Response.json({ access_token: "xat-renewed", refresh_token: "xrt-renewed", expires_in: 7200 });
+  metrics[p._refs.x[0]] = { impression_count: 5, like_count: 1, reply_count: 0, retweet_count: 0, quote_count: 0 };
+  const l = await tool("listPosts", { card: partialId, network: "x" });
+  assert.equal(l.json.posts[0].stats, "5 views · 1 like · 0 comments · 0 shares");
+  assert.equal(sent("https://api.x.com/2/tweets?ids=").at(-1)!.headers.authorization, "Bearer xat-renewed");
+  assert.equal(q("SELECT last_error FROM social_account WHERE network = 'x'")[0].last_error, null);
+  routes["https://api.x.com/2/tweets"] = orig;
+  // The company's reads for today used up
+  co.sql.exec("DELETE FROM social_post_stats");
+  main.prepare("INSERT OR REPLACE INTO daily_cap (day, kind, n) VALUES (?, 'x_read:c1', 500)").run(new Date().toISOString().slice(0, 10));
+  const r0 = sent("https://api.x.com/2/tweets?ids=").length;
+  const capped = await tool("listPosts", { card: partialId, network: "x" });
+  assert.equal(sent("https://api.x.com/2/tweets?ids=").length, r0);
+  assert.match(capped.json.notes.join(" "), /500 posts read today, the most a day for a company/);
+  main.prepare("DELETE FROM daily_cap WHERE kind = 'x_read:c1'").run();
+});
+
+await test("nits: an impossible date is refused; a LinkedIn first comment over 1,250 characters stops the post; Facebook's reply mode is frozen at approval", async () => {
+  assert.match((parseScheduledAt("2026-02-30T09:00:00Z", Date.parse("2026-01-10T00:00:00Z")) as any).error, /real time/);
+  assert.match((parseScheduledAt("2026-04-31T09:00:00+02:00", Date.parse("2026-01-10T00:00:00Z")) as any).error, /real time/);
+  assert.ok("at" in parseScheduledAt("2028-02-29T09:00:00Z", Date.parse("2028-01-10T00:00:00Z")), "a leap day is real");
+  const long = (await tool("proposeCard", { kind: "post", title: "Long comment", payload: { text: "Hi", firstComment: "x".repeat(1251), channels: ["linkedin"] } })).json.card.id;
+  const l0 = liPosts.length;
+  const r = await app("decideCard", { id: long, decision: "approve" });
+  assert.equal(r.isError, true);
+  assert.match(r.text, /Too long for a LinkedIn comment: 1251 of 1250/);
+  assert.equal(liPosts.length, l0, "nothing posted");
+  co.sql.exec("UPDATE card SET status = 'rejected' WHERE id = ?", long);
+  // Facebook without commenting: the first comment joins the post; granting it later changes nothing
+  main.prepare("UPDATE social_account SET scopes = 'pages_show_list,pages_manage_posts,pages_read_engagement' WHERE network = 'facebook'").run();
+  const fb = (await tool("proposeCard", { kind: "post", title: "FB", payload: { text: "FB news", firstComment: "Link here", channels: ["facebook"], scheduledAt: soon(86400_000) } })).json.card.id;
+  await app("decideCard", { id: fb, decision: "approve" });
+  assert.equal(payloadOf(fb)._replyMode.facebook, "none");
+  main.prepare("UPDATE social_account SET scopes = scopes || ',pages_manage_engagement' WHERE network = 'facebook'").run();
+  makeDue(fb);
+  assert.deepEqual(await fire(), []);
+  assert.equal(fbPosts.at(-1)!.message, "FB news\n\nLink here");
+  assert.equal(fbComments.length, 0, "no comment on top");
+  main.prepare("UPDATE social_account SET scopes = 'pages_show_list,pages_manage_posts,pages_read_engagement' WHERE network = 'facebook'").run();
+});
+
 await test("Threads: the thread as replies to the post before (reply_to_id), each published; a Facebook Page comments only with pages_manage_engagement, else it all goes in the post", async () => {
   const made: Record<string, string>[] = [];
   let n = 0;
@@ -1347,6 +1531,49 @@ await test("a LinkedIn company page: the first comment as the organization; the 
   const d0 = sent("https://api.linkedin.com/rest/posts/", "DELETE").length;
   assert.deepEqual((await tool("deletePost", { card: id })).json.deleted, ["linkedin_page"]);
   assert.equal(sent("https://api.linkedin.com/rest/posts/", "DELETE").length, d0 + 1);
+});
+
+await test("S1 and S2: one summary email per alarm run for several failed posts (and a day's limit per company); a post interrupted while it went out is handed back and the founder told", async () => {
+  const st = doStorage();
+  const { d, waits } = makeDO(st);
+  await d.ensureInit();
+  await st.put({ companyId: "c1", companySlug: "acme", companyName: "Acme", userEmail: "founder@example.com" });
+  const due = new Date(Date.now() - 1000).toISOString();
+  for (const k of ["f1", "f2", "f3"]) {
+    st.sql.exec(
+      "INSERT INTO card (id, kind, title, body, payload, status, origin, created_at, decided_at) VALUES (?, 'post', ?, '', ?, 'scheduled', 'mcp', ?, ?)",
+      k,
+      `Post ${k}`,
+      JSON.stringify({ text: k, channels: ["x"], scheduledAt: due, _targets: { x: "someone-else" } }),
+      now,
+      now
+    );
+  }
+  const e0 = emails.length;
+  st.clearAlarm();
+  await d.alarm();
+  await Promise.all(waits.splice(0));
+  assert.equal(emails.length, e0 + 1, "one email for the run");
+  assert.equal(emails.at(-1).subject, "3 scheduled posts didn't go out");
+  assert.match(emails.at(-1).text, /- Post f1[\s\S]*- Post f2[\s\S]*- Post f3/);
+  // The day's limit per company (3)
+  main.prepare("INSERT OR REPLACE INTO daily_cap (day, kind, n) VALUES (?, 'social_email:c1', 3)").run(new Date().toISOString().slice(0, 10));
+  st.sql.exec("UPDATE card SET status = 'scheduled', payload = json_set(payload, '$.scheduledAt', ?) WHERE id = 'f1'", due);
+  await d.alarm();
+  await Promise.all(waits.splice(0));
+  assert.equal(emails.length, e0 + 1, "none over the day's limit");
+  main.prepare("DELETE FROM daily_cap WHERE kind = 'social_email:c1'").run();
+  // Interrupted while it went out (an eviction): a restart hands it back, with an email
+  st.sql.exec("UPDATE card SET status = 'sending', payload = json_set(payload, '$._firedAt', ?) WHERE id = 'f2'", due);
+  const { d: d2, waits: w2 } = makeDO(st);
+  await d2.ensureInit();
+  await Promise.all(w2.splice(0));
+  const row = [...st.sql.exec("SELECT status, result, payload FROM card WHERE id = 'f2'")][0] as any;
+  assert.equal(row.status, "pending");
+  assert.match(row.result, /interrupted while it went out\. Check the accounts first/);
+  assert.equal(JSON.parse(row.payload)._firedAt, undefined);
+  assert.equal(emails.length, e0 + 2);
+  assert.match(emails.at(-1).text, /interrupted while it went out/);
 });
 
 console.log(`\n${passed} passed, ${failed} failed`);

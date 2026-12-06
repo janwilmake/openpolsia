@@ -32,7 +32,10 @@ export function parseScheduledAt(v: unknown, now = Date.now()): { at: string } |
     return { error: 'scheduledAt: an ISO time with its offset, e.g. "2026-12-08T09:00:00+01:00" or "2026-12-08T08:00:00Z".' };
   }
   const t = Date.parse(s);
-  if (!Number.isFinite(t)) return { error: "scheduledAt isn't a real time." };
+  // A day the month doesn't have (2026-02-30) or an hour past 23: not a real time
+  const [, y, mo, d, h, mi] = s.match(/^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})/)!.map(Number);
+  const real = mo >= 1 && mo <= 12 && d >= 1 && d <= new Date(Date.UTC(y, mo, 0)).getUTCDate() && h <= 23 && mi <= 59;
+  if (!Number.isFinite(t) || !real) return { error: "scheduledAt isn't a real time." };
   if (t < now + MIN_SCHEDULE_AHEAD_MS) return { error: "scheduledAt must be in the future (at least a minute ahead)." };
   if (t > now + MAX_SCHEDULE_DAYS * 86400_000) return { error: `scheduledAt: at most ${MAX_SCHEDULE_DAYS} days ahead.` };
   return { at: new Date(t).toISOString() };
