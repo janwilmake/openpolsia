@@ -64,6 +64,8 @@ export interface Env {
    *  themselves (stripe-connect.ts: feeReturnsFrom); unset: when migration
    *  0035 ran */
   FEE_RETURNS_FROM?: string;
+  /** From when lost disputes get OpenPolsia's fee back (ISO time); else when migration 0062 ran */
+  DISPUTE_FEE_RETURNS_FROM?: string;
   /** The first month ("2026-12", UTC) whose platform fee goes by monthly
    *  revenue (fee-tiers.ts); unset: Stripe's 20% stands, nothing refunded */
   FEE_TIERS_FROM?: string;
@@ -132,6 +134,10 @@ export interface Env {
    *  server (a secret, not in the repo): served as plain text at
    *  /.well-known/openai-apps-challenge (mcp-oauth.ts) */
   OPENAI_APPS_CHALLENGE?: string;
+  /** "1": agents may start a trial company without a sign-in (POST /trial,
+   *  mcp-trial.ts). Anything else (the default) is the kill switch: no new
+   *  trials, trial tokens refused; claim links and expiry keep working */
+  AGENT_TRIAL?: string;
   /** "1" in wrangler dev only (top-level vars in wrangler.json; the prod env
    *  has its own vars): allows the *.localhost.localhost hosts of the repos host */
   LOCAL_DEV?: string;

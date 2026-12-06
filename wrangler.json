@@ -57,6 +57,7 @@
         "CF_ZONE_ID": "74a9f4465b6280f9a43d14fff5e5f1a2",
         "CF_OAUTH_CLIENT_ID": "0d2e4c001f426931331326c40de5ee5c",
         "FEE_RETURNS_FROM": "",
+        "DISPUTE_FEE_RETURNS_FROM": "",
         "FEE_TIERS_FROM": "2026-12",
         "RECONCILE_OK": "true",
         "RECONCILE_ENFORCE": "false",
@@ -124,6 +125,14 @@
         {
           "zone_name": "firmkit.cloud",
           "pattern": "firmkit.cloud/*"
+        },
+        {
+          "zone_name": "firmkit.dev",
+          "pattern": "*.firmkit.dev/*"
+        },
+        {
+          "zone_name": "firmkit.dev",
+          "pattern": "firmkit.dev/*"
         }
       ],
       "durable_objects": {

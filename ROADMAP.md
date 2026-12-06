@@ -51,9 +51,16 @@ Candidates, from the research of 30 Nov ([company-credits.md](research/company-c
 | Getting paid | Booking page with paid bookings (invites from the company address, busy times from a secret iCal link). VAT through Stripe Tax and a quarterly OSS report. Domains through Cloudflare's Registrar API. Company credits (a balance the founder tops up; unlocks every paid item; first part built: the usage wallet for apps' use above the included $50, `src/wallet.ts`) |
 | Delivering | Digital delivery (signed download links, licence keys, the EU withdrawal-waiver checkbox). Products the founder's agent makes after a payment (a plan, report or template; approved, then emailed). A video room per booking (RealtimeKit, with a transcript). An inbound "talk to us" voice button that says it's an AI. Phone numbers per company (Twilio sub-accounts). Print-on-demand (Printful, Gelato). Bookkeeping pack from Stripe data. Hire a human (Tendem, Prolific, Freelancer.com; paid from credits) |
 
+Decided 6 Dec 2026, from the Polsia comparison ([research/polsia-comparison.md](research/polsia-comparison.md)):
+
+- **Cold outreach (yes):** a recipe on the platform's caps. The founder's own AI finds prospects and writes each email personally; at most 20 a day per company, an opt-out line, replies to the company inbox.
+- **Google Business Profile API:** apply for access now, build later (reviews, posts, insights into the weekly actions).
+- **Posts:** every post approved, no autopilot or standing approval; a scheduled week can be approved in one sitting.
+- **No media generation for now** (store review risk and cost). **Meta Ads** after the Meta block. **Domain sales** through Cloudflare Registrar: in progress.
+
 Lower priority, because the founder needs an account elsewhere: ads in the founder's Google or Meta account, WhatsApp (Meta sign-in), accounting and shipping tools, Product Hunt, G2, Trustpilot and marketplaces (the agent drafts, the founder submits).
 
-Slow approvals to start before building: Twilio ISV profile, the Cloudflare Registrar agreement, Stripe Issuing for credits, Toloka, Freelancer.com and Prolific, Dutch fintech counsel and a tax advisor on credits.
+Slow approvals to start before building: Google Business Profile API access (applying 6 Dec 2026), Twilio ISV profile, the Cloudflare Registrar agreement, Stripe Issuing for credits, Toloka, Freelancer.com and Prolific, Dutch fintech counsel and a tax advisor on credits.
 
 Rules for every tool: integrate officially, once per service; powers grow with proven behaviour and revenue (limits for new companies, a switch per company); spending goes through credits with budgets and approval cards; the AI says it's an AI on calls, in chats and in briefs to humans; no calls or marketing messages without consent.
 
@@ -159,4 +166,4 @@ Principles: one product (you can start alone; multiplayer is there from day one)
 ## Open decisions
 
 - How many companies are service businesses? Classify the descriptions (totals only) before building bookings and the voice button.
-- Email founders about the move and the lower tiered fee? Count lost disputes like refunds (no fee)?
+- Email founders about the move and the lower tiered fee?

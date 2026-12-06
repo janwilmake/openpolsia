@@ -51,6 +51,13 @@ export function previewLabelLength(app: string, slug: string): number {
   return `${app}--preview-${"x".repeat(PREVIEW_TOKEN_LENGTH)}--${slug}`.length;
 }
 
+/** A slug that says nothing about the company: co-<8 characters of its id>
+ *  (an agent trial's company, mcp-trial.ts: its preview hosts can't look
+ *  like any brand or person). */
+export function plainCompanySlug(id: string): string {
+  return `co-${toSlug(id).replace(/-/g, "").slice(0, 8)}`;
+}
+
 /** The slug of a new company: its name in slug form (at most 11
  *  characters), a hyphen and the first 4 characters of its id (so it is
  *  unique), or co-<8 characters of the id> when that would be reserved. */

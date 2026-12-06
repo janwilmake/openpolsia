@@ -75,6 +75,7 @@ export class CompanyDO extends DurableObject<Env> {
       env: this.env,
       companyId: async () => ((await this.ctx.storage.get("companyId")) as string) || this.ctx.id.toString(),
       isPaid: () => this.isTrialOrPaid(),
+      agentTrial: () => this.isUnclaimedAgentTrial(),
       onServed: (info) => this.onServed(info),
       // What the edge counted (app-edge.ts): hits with the visitor already hashed
       onHits: (hits) => {
@@ -1029,6 +1030,38 @@ export class CompanyDO extends DurableObject<Env> {
       return Response.json({ ok: true, tasks_created: 0 });
     }
 
+    // POST /owner: an agent trial's company was claimed (mcp-trial.ts): the
+    // founder's address and name, so their email (budget, posts) reaches
+    // them. Internal: only the worker calls it, after the claim
+    if (url.pathname === "/owner" && request.method === "POST") {
+      const body = await request.json<{ userEmail?: unknown; userName?: unknown }>().catch(() => ({}) as { userEmail?: unknown; userName?: unknown });
+      await this.ctx.storage.put({ userEmail: String(body.userEmail || "").slice(0, 320), userName: String(body.userName || "").slice(0, 200) });
+      mcpNote({ sql, onDataChange: (type) => this.onTaskData(type) }, "the founder kept this company: an agent started it as a trial");
+      // Its addresses move from the trials' firmkit.dev to its brand's apps
+      // domain now (apps.ts sitesDomain), not when the cache would expire
+      await this.apps.ownDomains(true).catch((e) => console.error("owner: apps' addresses not reread", String(e).slice(0, 120)));
+      // New preview tokens: the agent that made the trial knew the old
+      // preview addresses, and mustn't see the founder's later previews
+      try {
+        if (this.hasApps()) this.apps.rotatePreviewTokens();
+      } catch (e) {
+        console.error("owner: preview tokens not rotated", String(e).slice(0, 120));
+      }
+      return Response.json({ ok: true });
+    }
+    // GET /trial-summary: what an agent trial made, for its claim page
+    // (mcp-trial.ts): counts only
+    if (url.pathname === "/trial-summary" && request.method === "GET") {
+      const count = (table: string) => {
+        try {
+          return Number(([...sql.exec(`SELECT COUNT(*) AS n FROM ${table}`)][0] as { n?: number } | undefined)?.n) || 0;
+        } catch {
+          return 0;
+        }
+      };
+      return Response.json({ documents: count("document"), apps: count("app") });
+    }
+
     // --- The repos host (<slug>-repos.openpolsia.com, see repos-host.ts).
     // Internal: only the worker calls these, after it checked the owner's
     // sign-in ---
@@ -1231,6 +1264,21 @@ export class CompanyDO extends DurableObject<Env> {
       { to, subject: title, text: ["Hi,", "", line, "", next, "", "OpenPolsia"].join("\n"), brand: await companyBrand(this.env.DB, companyId) },
       `usage-${kind}${s.stop && s.stop !== "included" ? "-" + s.stop : ""}-${companyId}-${s.month}`
     );
+  }
+
+  /** An agent trial nobody claimed yet and that hasn't ended (agent_trial,
+   *  mcp-trial.ts): its apps never go live (apps.ts liveLocked), also once
+   *  it expired and waits for deletion. A D1 without the table: no trials;
+   *  any other failure throws (liveLocked refuses then). */
+  private async isUnclaimedAgentTrial(): Promise<boolean> {
+    const companyId = (await this.ctx.storage.get("companyId")) as string;
+    if (!companyId) return false;
+    try {
+      return !!(await this.env.DB.prepare(`SELECT 1 AS t FROM agent_trial WHERE company_id = ? AND claimed_at IS NULL AND ended_at IS NULL`).bind(companyId).first());
+    } catch (e) {
+      if (/no such table/i.test(String(e))) return false;
+      throw e;
+    }
   }
 
   /** The owner has an active trial or paid subscription. */

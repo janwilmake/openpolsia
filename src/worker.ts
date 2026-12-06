@@ -18,11 +18,11 @@ import {
   sweepDomains,
   targetOf,
 } from "./capabilities/domains/domains";
-import { parseAppHost, resolveAppHost, MAIN_APP, type AppTarget } from "./capabilities/hosting/apps";
+import { parseAppHost, parseTrialAppHost, resolveAppHost, trialHostState, MAIN_APP, type AppTarget } from "./capabilities/hosting/apps";
 import { appEdge } from "./capabilities/hosting/app-edge";
 import { activeOwnDomains } from "./capabilities/hosting/app-address";
 import { COMPANY_SEO_COLUMNS, seoTarget } from "./capabilities/hosting/app-seo";
-import { PLATFORM_DOMAIN, companyAddress, isPlatformApex, isSitesApex, onPlatformDomain, onSitesDomain, siteLabel, slugOfCompanyAddress } from "./platform/hosts";
+import { PLATFORM_DOMAIN, companyAddress, isPlatformApex, isSitesApex, onPlatformDomain, onSitesDomain, onTrialSitesDomain, siteLabel, slugOfCompanyAddress } from "./platform/hosts";
 import { handleDomainRoutes, domainPage } from "./capabilities/domains/domain-routes";
 import { checkPendingDomains, aliasRedirect } from "./capabilities/domains/domain-setup";
 import { cleanupOAuthStates } from "./capabilities/domains/domain-cloudflare";
@@ -55,6 +55,7 @@ import { META_PATH, metaCron } from "./capabilities/social/social-meta";
 import { handleMcpFileLink, FILE_LINK_PATH } from "./mcp/mcp-files";
 import { handleMcpOAuth, listUserGrants, revokeGrant, pruneMcpAuth, MCP_PATH } from "./mcp/mcp-oauth";
 import { handleBillingPage, handleDeleteLink, DELETE_LINK_PATH } from "./mcp/mcp-account";
+import { CLAIM_PATH, TRIAL_PATH, expireTrials, handleClaim, handleTrialStart } from "./mcp/mcp-trial";
 import { BILLING_PATH } from "./mcp/mcp-chatgpt";
 import { handleApprovalLink, pruneApprovalLinks, APPROVAL_LINK_PATH } from "./capabilities/payments/stripe-approval-link";
 import { handleWalletLink, pruneWalletLinks, WALLET_LINK_PATH } from "./capabilities/payments/wallet-tools";
@@ -109,14 +110,15 @@ export type { Env } from "./platform/types";
  * (/mcp/approve/, stripe-approval-link.ts); and a wallet raise's confirm
  * link (/mcp/wallet/, wallet-tools.ts); and a connectSocial link's
  * button and form (/connect/, social-connect.ts); and the Subscribe
- * button of the billing page (/billing, mcp-account.ts);
+ * button of the billing page (/billing, mcp-account.ts); and the Keep
+ * button of an agent trial's claim link (/claim/, mcp-trial.ts);
  * the endpoints MCP clients call (/oauth/register, /oauth/token, /mcp) take
  * no cookies and are meant for other origins.
  */
 function isCrossSiteWrite(request: Request, url: URL): boolean {
   if (request.method === "GET" || request.method === "HEAD") return false;
   const p = url.pathname;
-  if (!(p.startsWith("/api/") || p === "/admin" || p.startsWith("/admin/") || p === "/oauth/consent" || p.startsWith(DELETE_LINK_PATH) || p.startsWith(APPROVAL_LINK_PATH) || p.startsWith(WALLET_LINK_PATH) || p.startsWith(SOCIAL_CONNECT_PATH) || p === BILLING_PATH)) return false;
+  if (!(p.startsWith("/api/") || p === "/admin" || p.startsWith("/admin/") || p === "/oauth/consent" || p.startsWith(DELETE_LINK_PATH) || p.startsWith(APPROVAL_LINK_PATH) || p.startsWith(WALLET_LINK_PATH) || p.startsWith(SOCIAL_CONNECT_PATH) || p === BILLING_PATH || p.startsWith(CLAIM_PATH))) return false;
   if (p === "/api/webhooks/stripe") return false;
   // Meta's deauthorize and data deletion callbacks: server to server, the
   // signed_request is their proof (social-meta.ts)
@@ -143,6 +145,12 @@ function isCrossSiteWrite(request: Request, url: URL): boolean {
  * see repos-host.ts)
  */
 async function resolveCompanyHost(request: Request, env: Env, hostname: string): Promise<AppTarget | Response | null> {
+  // The trials' firmkit.dev (hosts.ts TRIAL_SITES_DOMAIN): an unclaimed
+  // agent trial's previews only; the apex and every other name: 404
+  if (onTrialSitesDomain(hostname)) {
+    const trialHost = parseTrialAppHost(hostname);
+    return trialHost ? resolveAppHost(request, env, trialHost) : new Response("Not found", { status: 404, headers: { "Content-Type": "text/plain; charset=utf-8" } });
+  }
   const appHost = parseAppHost(hostname);
   if (appHost) return resolveAppHost(request, env, appHost);
 
@@ -152,6 +160,8 @@ async function resolveCompanyHost(request: Request, env: Env, hostname: string):
       .bind(label)
       .first<{ id: string; slug: string; brand?: string | null; inactive?: number | null }>();
     if (!company) return new Response("Company not found", { status: 404 });
+    // An agent trial nobody claimed has no live website (mcp-trial.ts)
+    if ((await trialHostState(env, company.id, "production")) !== "ok") return new Response("Company not found", { status: 404 });
     // The website on an active own domain: its only address (AppEdge.serve redirects)
     const ownHost = (await activeOwnDomains(env.DB, company.id))[MAIN_APP]?.production;
     return {
@@ -182,6 +192,8 @@ async function resolveCompanyHost(request: Request, env: Env, hostname: string):
       .first<{ id: string; slug: string; brand?: string | null; inactive?: number | null }>();
     if (!company) return new Response("Not found", { status: 404 });
     const t = targetOf(domain);
+    // An agent trial nobody claimed has no own domain to serve (mcp-trial.ts)
+    if ((await trialHostState(env, company.id, "production")) !== "ok") return new Response("Not found", { status: 404 });
     // The own domain is the app's canonical address itself; a preview
     // domain or an inactive company's: noindex
     return { companyId: company.id, slug: company.slug, app: t.app, env: t.env, via: "custom-domain", ...seoTarget(company, hostname, "", t.env, hostname) };
@@ -271,6 +283,9 @@ export default {
       ctx.waitUntil(runFeeRebates(env).catch((e) => console.error("stripe fee rebates failed", String(e).slice(0, 200))));
       // Events that waited out their 15 minutes start the founder's routines
       ctx.waitUntil(flushRoutineTriggers(env).catch((e) => console.log("routine trigger flush failed", String(e).slice(0, 120))));
+      // Agent trials not claimed in time: deleted, hourly, in batches within
+      // a time budget (mcp-trial.ts)
+      ctx.waitUntil(expireTrials(env, (p) => ctx.waitUntil(p)).then((n) => n && console.log("agent trials expired", n)).catch((e) => console.log("agent trial expiry failed", String(e).slice(0, 120))));
     }
   },
 
@@ -366,6 +381,9 @@ export default {
     // --- MCP for outside agents: the endpoint (bearer tokens, mcp.ts); a
     // browser gets the landing page (a first visit: signup-source.ts) ---
     if (url.pathname === MCP_PATH) return mcpPageWanted(request) ? withFirstTouch(request, url, await handleMcp(request, env, ctx, url)) : handleMcp(request, env, ctx, url);
+    // ... an agent's trial without a sign-in (AGENT_TRIAL; JSON POSTs only,
+    // no cookies: mcp-trial.ts)
+    if (url.pathname === TRIAL_PATH) return handleTrialStart(request, env, url);
     // ... its one-time upload links (uploadLink; the link is the key, mcp-upload.ts)
     if (url.pathname.startsWith(UPLOAD_PATH)) return handleMcpUpload(request, env, ctx, url);
     // ... the drop zone's uploads (uploadFiles; a bearer token, CORS for the view: mcp-upload-files.ts)
@@ -395,6 +413,9 @@ export default {
     if (mcpAuth) return mcpAuth;
     // ... and deleteCompany's confirm link (the signed-in founder clicks; mcp-account.ts)
     if (url.pathname.startsWith(DELETE_LINK_PATH)) return handleDeleteLink(request, env, ctx, url, auth);
+    // ... and an agent trial's claim link (the signed-in founder keeps the
+    // company; works while the switch is off too: mcp-trial.ts)
+    if (url.pathname.startsWith(CLAIM_PATH)) return handleClaim(request, env, url, auth);
     // ... and a live Stripe request's confirm link (the signed-in founder clicks; stripe-approval-link.ts)
     if (url.pathname.startsWith(APPROVAL_LINK_PATH)) return handleApprovalLink(request, env, url, auth);
     // ... and a wallet raise's confirm link (the signed-in founder clicks; wallet-tools.ts)

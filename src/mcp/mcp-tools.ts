@@ -20,6 +20,7 @@ import { stripeRequestAlias } from "../capabilities/payments/stripe-tools";
 import type { Env } from "../platform/types";
 import { linkSite } from "../platform/brand";
 import { MCP_IMAGE } from "../capabilities/hosting/app-browser";
+import { trialArgsProblem } from "./trial-rules";
 
 /** Who calls (from the grant), as the worker passes it. */
 export interface McpCaller {
@@ -35,6 +36,9 @@ export interface McpCaller {
   /** A ChatGPT connection (mcp-chatgpt.ts): plan answers point to the
    *  pricing page, never to billing */
   chatgpt?: boolean;
+  /** An agent trial's connection (mcp-trial.ts): mcpRunTool takes only
+   *  what trial-rules.ts allows, also when mcp.ts already checked */
+  trial?: boolean;
 }
 
 export interface McpToolDef {
@@ -112,7 +116,7 @@ export function mcpContext(d: McpDeps, caller: McpCaller): ToolContext {
     paidSubscriber: d.paid,
     runBy: `mcp:${caller.client}`.slice(0, 120),
     deleteBudgetId: `mcp:${caller.grantId}:${new Date().toISOString().slice(0, 10)}`,
-    mcp: { grantId: caller.grantId, userId: caller.userId, origin: caller.origin || "https://openpolsia.com", onSecretChange: d.onSecretChange, inSession: caller.inSession, companyArg: caller.companyArg, chatgpt: caller.chatgpt },
+    mcp: { grantId: caller.grantId, userId: caller.userId, origin: caller.origin || "https://openpolsia.com", onSecretChange: d.onSecretChange, inSession: caller.inSession, companyArg: caller.companyArg, chatgpt: caller.chatgpt, trial: caller.trial },
     onDataChange: d.onDataChange,
     onMetadataUpdate: d.onMetadataUpdate
   };
@@ -258,6 +262,9 @@ const text = (v: unknown, isError: boolean): McpCallAnswer => {
 export async function mcpRunTool(ctx: ToolContext, name: string, args: unknown): Promise<McpCallAnswer> {
   const tools = companyTools(ctx);
   if (!Object.prototype.hasOwnProperty.call(tools, name)) return { unknownTool: true };
+  // An agent trial: its rules again here, whatever the worker let through
+  const trialProblem = ctx.mcp?.trial ? trialArgsProblem(name, args) : null;
+  if (trialProblem) return text({ error: `${trialProblem} is locked in an agent trial until the founder claims the company (claimLink).` }, true);
   const t = tools[name];
   const schema = asSchema(t.inputSchema);
   let input: unknown = args ?? {};

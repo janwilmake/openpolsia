@@ -181,7 +181,7 @@ import {
   seoTarget,
   seoWarnings
 } from "./app-seo";
-import { LOCAL_SITES_DOMAIN, SITES_MOVED_AT, onPlatformDomain, onSitesDomain, siteLabel, siteHostOf } from "../../platform/hosts";
+import { LOCAL_SITES_DOMAIN, SITES_MOVED_AT, TRIAL_SITES_DOMAIN, onPlatformDomain, onSitesDomain, siteLabel, siteHostOf, trialSiteLabel } from "../../platform/hosts";
 import { DEFAULT_BRAND, appsBrandOf, companyBrand, type Brand } from "../../platform/brand";
 import { HOST_LABEL_MAX, MAX_NEW_APP_NAME_LENGTH, isValidSlug, previewLabelLength } from "../../platform/slugs";
 import {
@@ -353,6 +353,9 @@ export interface AppHost {
   slug: string;
   /** Preview only: the secret part of the preview host */
   token?: string;
+  /** On the trials' firmkit.dev (hosts.ts TRIAL_SITES_DOMAIN): a preview of
+   *  an unclaimed agent trial, or nothing */
+  trialDomain?: true;
 }
 
 /** <app>--<slug>.openpolsia.app or <app>--preview-<token>--<slug>.openpolsia.app
@@ -361,7 +364,17 @@ export interface AppHost {
  *  single hyphens only, never "--", so the parts split cleanly. The same
  *  names on openpolsia.com are no app host (hosts.ts). */
 export function parseAppHost(hostname: string): AppHost | null {
-  const label = siteLabel(hostname);
+  return parseAppLabel(siteLabel(hostname));
+}
+
+/** <app>--preview-<token>--<slug>.firmkit.dev: an agent trial's preview
+ *  (only previews: any other name there is no app host). */
+export function parseTrialAppHost(hostname: string): AppHost | null {
+  const host = parseAppLabel(trialSiteLabel(hostname));
+  return host && host.env === "preview" ? { ...host, trialDomain: true } : null;
+}
+
+function parseAppLabel(label: string | null): AppHost | null {
   if (!label || !label.includes("--")) return null;
   const parts = label.split("--");
   let host: AppHost;
@@ -385,13 +398,51 @@ function newPreviewToken(): string {
   return [...crypto.getRandomValues(new Uint8Array(12))].map((b) => alphabet[b % alphabet.length]).join("");
 }
 
+/** The company is an agent trial nobody claimed yet (agent_trial,
+ *  migrations/0061; a D1 without the table: false). */
+async function unclaimedTrial(db: D1Database, companyId: string, now = Date.now()): Promise<"open" | "expired" | "none"> {
+  try {
+    const row = await db
+      .prepare(`SELECT expires_at FROM agent_trial WHERE company_id = ? AND claimed_at IS NULL AND ended_at IS NULL`)
+      .bind(companyId)
+      .first<{ expires_at: string }>();
+    if (!row) return "none";
+    // Past its end but not deleted yet (the hourly expiry): nothing served
+    return Date.parse(row.expires_at) > now ? "open" : "expired";
+  } catch {
+    return "none";
+  }
+}
+
+/** How a host of this company may be served, as far as agent trials go
+ *  (mcp-trial.ts):
+ *  - an unclaimed trial: "guard" for a preview on the trials' firmkit.dev
+ *    while AGENT_TRIAL is on (AppTarget.trial), "no" for everything else
+ *    (its live hosts, own domains, any host on openpolsia.app or
+ *    firmkit.cloud, and all of it while trials are off): 404, as if there
+ *    were no app;
+ *  - an unclaimed trial past its end, not deleted yet: "no" everywhere;
+ *  - any other company (claimed trials too): "no" on firmkit.dev (a claimed
+ *    trial's old preview hosts are gone), "ok" everywhere else. */
+export async function trialHostState(env: Pick<Env, "DB" | "AGENT_TRIAL">, companyId: string, appEnv: AppEnv, onTrialDomain = false): Promise<"ok" | "guard" | "no"> {
+  const trial = await unclaimedTrial(env.DB, companyId);
+  if (trial === "none") return onTrialDomain ? "no" : "ok";
+  return trial === "open" && onTrialDomain && appEnv === "preview" && env.AGENT_TRIAL === "1" ? "guard" : "no";
+}
+
 /** Worker side: an <app>--<slug> host to a target, or a redirect (the main
- *  app's production lives on the subdomain itself), or a 404 page. */
+ *  app's production lives on the subdomain itself), or a 404 page. A host
+ *  on firmkit.dev (parseTrialAppHost) serves only an unclaimed trial's
+ *  preview. */
 export async function resolveAppHost(request: Request, env: Env, host: AppHost): Promise<AppTarget | Response> {
   const company = await env.DB.prepare(`SELECT id, ${COMPANY_SEO_COLUMNS} FROM "company" WHERE slug = ?`)
     .bind(host.slug)
     .first<{ id: string; brand?: string | null; inactive?: number | null }>();
   if (!company) return page(404, "App not found", "There is no app at this address.");
+  // An agent trial nobody claimed: previews on firmkit.dev only (none while
+  // trials are off); firmkit.dev: nothing else
+  const trialState = await trialHostState(env, company.id, host.env, !!host.trialDomain);
+  if (trialState === "no") return page(404, "App not found", "There is no app at this address.");
   // An active own domain is the app's only address: the edge sends
   // visitors there (a preview only after its token was checked, see
   // AppEdge.serve); kept with the target like any host
@@ -405,6 +456,8 @@ export async function resolveAppHost(request: Request, env: Env, host: AppHost):
     return Response.redirect(base + u.pathname + u.search, 301);
   }
   const hostname = new URL(request.url).hostname;
+  // A preview of an unclaimed agent trial: its guard (app-edge.ts)
+  const trial = trialState === "guard";
   return {
     companyId: company.id,
     slug: host.slug,
@@ -413,6 +466,7 @@ export async function resolveAppHost(request: Request, env: Env, host: AppHost):
     token: host.token,
     via: "app-host",
     ...(ownHost ? { ownHost } : {}),
+    ...(trial ? { trial: true as const } : {}),
     // Search engines: its one address, or noindex (app-seo.ts)
     ...seoTarget(company, hostname, `${host.app}--${host.slug}`, host.env, ownHost)
   };
@@ -943,6 +997,9 @@ export interface AppsHostOptions {
   companyId: () => Promise<string>;
   /** The owner has an active trial or paid subscription */
   isPaid: () => Promise<boolean>;
+  /** The company is an agent trial nobody claimed yet (mcp-trial.ts): its
+   *  apps never go live (liveLocked) */
+  agentTrial?: () => Promise<boolean>;
   onChange?: () => void;
   /** A request was resolved to (app, env) and answered: count it here. */
   onServed?: (info: ServedInfo) => void;
@@ -1110,6 +1167,8 @@ export class CompanyApps {
   private madeBeforeMove: boolean | null = null;
   /** The company's brand (brand.ts), read with ownCache: its apps domain */
   private brandCache: Brand | null = null;
+  /** An unclaimed agent trial (ownDomains, sitesDomain) */
+  private trialCache = false;
   private failureRecordedAt = new Map<string, number>();
   private signupCache = new Map<string, { at: number; value: SignupSummary | null }>();
   private maskCache: { version: string; mask: (text: string) => string; values: string[] } | null = null;
@@ -1767,12 +1826,19 @@ export class CompanyApps {
   async ownDomains(force = false): Promise<OwnDomains> {
     if (force || !this.ownCache || Date.now() - this.ownCache.at > OWN_DOMAINS_MS) {
       const companyId = await this.o.companyId().catch(() => null);
-      const [value, zones, brand] = companyId
-        ? await Promise.all([activeOwnDomains(this.o.env?.DB, companyId), ownZones(this.o.env?.DB, companyId), companyBrand(this.o.env?.DB, companyId)])
-        : [{}, { wildcard: [], without: [] }, DEFAULT_BRAND];
+      const [value, zones, brand, trial] = companyId
+        ? await Promise.all([
+            activeOwnDomains(this.o.env?.DB, companyId),
+            ownZones(this.o.env?.DB, companyId),
+            companyBrand(this.o.env?.DB, companyId),
+            // An unclaimed agent trial shows its addresses on firmkit.dev
+            (this.o.agentTrial?.() ?? Promise.resolve(false)).catch(() => false)
+          ])
+        : [{}, { wildcard: [], without: [] }, DEFAULT_BRAND, false];
       this.ownCache = { at: Date.now(), value };
       this.zonesCache = zones;
       this.brandCache = brand;
+      this.trialCache = trial;
       if (this.madeBeforeMove === null && companyId && this.o.env?.DB) {
         try {
           const c = await this.o.env.DB.prepare(`SELECT created_at FROM "company" WHERE id = ?`).bind(companyId).first<{ created_at: string | null }>();
@@ -1799,7 +1865,13 @@ export class CompanyApps {
    *  openpolsia.app, or firmkit.cloud for a Firmkit company (brand.ts). The
    *  app answers on every apps domain; this is the one it is shown on. */
   sitesDomain(): string {
-    return (this.brandCache || DEFAULT_BRAND).appsDomain;
+    return this.trialCache ? TRIAL_SITES_DOMAIN : (this.brandCache || DEFAULT_BRAND).appsDomain;
+  }
+
+  /** An unclaimed agent trial, as last read (ownDomains): its addresses are
+   *  on the trials' firmkit.dev, whatever the brand or connection. */
+  trialHosted(): boolean {
+    return this.trialCache;
   }
 
   /** These apps as an MCP connection shows them (mcp-tools.ts, mcp-apps.ts):
@@ -1810,7 +1882,7 @@ export class CompanyApps {
    *  differs. */
   shownOn(brand: Brand): CompanyApps {
     return new Proxy(this, {
-      get: (target, prop, receiver) => (prop === "sitesDomain" ? () => brand.appsDomain : Reflect.get(target, prop, receiver))
+      get: (target, prop, receiver) => (prop === "sitesDomain" ? () => (target.trialHosted() ? TRIAL_SITES_DOMAIN : brand.appsDomain) : Reflect.get(target, prop, receiver))
     });
   }
 
@@ -1908,10 +1980,40 @@ export class CompanyApps {
 
   // ----- Deploy, promote, rollback, delete -----
 
+  /** Why nothing of this company may go live now, or null: an agent trial
+   *  nobody claimed yet (mcp-trial.ts) has previews only, whoever asks.
+   *  Checked before every promote (deploy's goLive, promoteApp,
+   *  rollbackApp). A check that fails (D1 down) refuses too, for a moment. */
+  /** A new preview token for every app that has one (an agent trial is
+   *  claimed, mcp-trial.ts): the agent that made the trial knew the old
+   *  preview addresses; the founder's later previews get new ones it
+   *  doesn't know. The records are built again, so the edge stops taking
+   *  the old tokens at its next check. The number of apps changed. */
+  rotatePreviewTokens(): number {
+    const rows = [...this.sql.exec("SELECT name FROM app WHERE preview_token IS NOT NULL")] as { name: string }[];
+    for (const r of rows) this.sql.exec("UPDATE app SET preview_token = ? WHERE name = ?", newPreviewToken(), r.name);
+    if (rows.length) this.changed();
+    return rows.length;
+  }
+
+  async liveLocked(): Promise<string | null> {
+    if (!this.o.agentTrial) return null;
+    try {
+      return (await this.o.agentTrial()) ? "This company is an agent trial: its apps are previews only until the founder claims it (claimLink)." : null;
+    } catch (e) {
+      console.error("apps: trial check failed", String(e).slice(0, 200));
+      return "Nothing went live: a check failed on our side. Try again in a minute.";
+    }
+  }
+
   async deploy(input: { name: string; folder?: string; goLive?: boolean }, slug: string): Promise<Record<string, unknown>> {
     const name = String(input.name || "").trim();
     if (!validAppName(name)) {
       return { error: "Invalid name: use 2-30 lowercase letters, digits and single hyphens (no '--', not starting or ending with '-'), e.g. \"booking\"." };
+    }
+    if (input.goLive) {
+      const locked = await this.liveLocked();
+      if (locked) return { error: locked };
     }
     // The addresses in the result: an active own domain where there is one
     await this.ownDomains();
@@ -4501,6 +4603,8 @@ export function appTools(apps: CompanyApps, slug: () => string, onDataChange?: (
       inputSchema: z.object({ name: z.string().describe("App name") }),
       execute: async ({ name }) => {
         await apps.ownDomains();
+        const locked = await apps.liveLocked();
+        if (locked) return { error: locked };
         const out = apps.promote(name, slug());
         if (!out.error) changed();
         return out;
@@ -4513,6 +4617,8 @@ export function appTools(apps: CompanyApps, slug: () => string, onDataChange?: (
       inputSchema: z.object({ name: z.string().describe("App name") }),
       execute: async ({ name }) => {
         await apps.ownDomains();
+        const locked = await apps.liveLocked();
+        if (locked) return { error: locked };
         const out = apps.rollback(name, slug());
         if (!out.error) changed();
         return out;

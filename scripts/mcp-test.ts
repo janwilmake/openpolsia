@@ -5807,6 +5807,42 @@ await test("skills: the company AI's rules and routines live on in them (faithfu
   assert.match(SKILL_SOURCES["answer-email"]["SKILL.md"], /Reply-To \(reply_to\) differs from its From, show both addresses next to the draft/);
 });
 
+await test("skills: the landing page recipe: a design direction, a small starting page, and the visual check (desktop and phone screenshots, at most 3 rounds) before every promoteApp of the site", () => {
+  const start = SKILL_SOURCES["start-my-business"];
+  const md = start["landing-page.md"];
+  // Named style directions, text only, never copied
+  for (const d of ["Editorial", "Bold product", "Warm local service", "Minimal SaaS"]) assert.match(md, new RegExp(`\\*\\*${d}\\*\\*`), d);
+  assert.match(md, /never copy another site's design/);
+  // The starting page: small, no outside requests, phone-ready, motion off for reduced motion, the sign-up recipe's form
+  const html = md.match(/```html\n([\s\S]*?)```/)![1];
+  assert.ok(Buffer.byteLength(html) < 7_000, `template ${Buffer.byteLength(html)} bytes`);
+  assert.match(html, /^<!doctype html>/);
+  assert.match(html, /<meta name="viewport" content="width=device-width, initial-scale=1">/);
+  assert.match(html, /<form method="post" action="\/signup">[\s\S]*type="email" name="email" required/);
+  assert.match(html, /@media \(prefers-reduced-motion: no-preference\) \{[\s\S]*animation[\s\S]*\n\}\n@keyframes/, "every animation sits inside the reduced-motion guard");
+  assert.equal(html.replace(/@media \(prefers-reduced-motion: no-preference\) \{[\s\S]*?\n\}\n/, "").match(/animation(-[a-z]+)?:/g), null, "no animation outside it");
+  assert.doesNotMatch(html, /(src|href)="(https?:)?\/\/|@import|url\(\s*["']?(https?:)?\/\//, "no fonts, scripts or images from other sites");
+  assert.doesNotMatch(html, /<script|lorem/i);
+  // The visual check: both devices, the list, at most 3 rounds, only then promoteApp
+  const check = md.slice(md.indexOf("## The visual check"));
+  assert.match(check, /`screenshotPage` app "site" \(the preview\) with device "desktop", then device "phone"/);
+  for (const re of [/first screen/, /sideways scrolling/, /contrast/, /Images load/, /sign-up form or the main button is visible/, /navigation fits on the phone/, /lorem ipsum/, /At most 3 rounds/, /Only then `promoteApp`/]) assert.match(check, re, String(re));
+  // Each place that builds the site screenshots the preview before it promotes
+  const step2 = start["SKILL.md"].slice(start["SKILL.md"].indexOf("## 2. Live in minutes"), start["SKILL.md"].indexOf("## 3."));
+  const step4 = start["SKILL.md"].slice(start["SKILL.md"].indexOf("## 4. A better landing page"), start["SKILL.md"].indexOf("## 5."));
+  for (const [where, text] of [["step 2", step2], ["step 4", step4]]) {
+    assert.match(text, /landing-page\.md/, where);
+    assert.ok(text.indexOf("`screenshotPage`") > text.indexOf("`deployApp`") && text.indexOf("`screenshotPage`") < text.indexOf("`promoteApp`"), `${where}: deployApp, screenshotPage, then promoteApp`);
+    assert.match(text, /desktop and phone[^.]*at most 3 rounds/, where);
+  }
+  const launch = SKILL_SOURCES.launch["SKILL.md"];
+  for (const part of [launch.slice(launch.indexOf("## 2."), launch.indexOf("## 3.")), launch.slice(launch.indexOf("## 3."), launch.indexOf("## 4."))]) {
+    assert.match(part, /`screenshotPage`[^.]*desktop and phone/);
+    assert.ok(part.indexOf("`screenshotPage`") > part.indexOf("`deployApp`"));
+  }
+  assert.ok(launch.indexOf("`screenshotPage` desktop and phone, and `promoteApp`") > 0, "launch: screenshot before the live promote");
+});
+
 await test("skills: the stage rules pick the skill from plain facts", () => {
   assert.equal(nextSkill(null).skill, "start-my-business");
   assert.equal(nextSkill({ liveWebsite: false, signUps: 3, livePayments: true }).skill, "start-my-business");

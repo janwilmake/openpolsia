@@ -211,6 +211,13 @@ export function singleAddress(to: string): string {
   return m ? m[1].toLowerCase() : "";
 }
 
+/** An address that must never be sent to: a .invalid domain (RFC 2606),
+ *  such as an agent trial's placeholder founder (mcp-trial.ts). Sending
+ *  there would only bounce and hurt the sending domain's reputation. */
+export function undeliverable(to: string): boolean {
+  return /\.invalid>?\s*$/i.test(String(to || "").trim());
+}
+
 /** The first address in a header such as From or Reply-To. */
 export function addressIn(header: string | null | undefined): string {
   const t = String(header || "");
@@ -317,6 +324,7 @@ export async function sendCompanyEmail(
 
   const to = singleAddress(mail.to);
   if (!to) return { error: "Not sent: give exactly one valid recipient address." };
+  if (undeliverable(to)) return { error: "Not sent: this address can't receive email." };
   if (!reserveMailQuota(sql)) {
     return { error: `Not sent: this company already sent ${DAILY_EMAIL_LIMIT} emails today (the daily limit). Try again tomorrow.` };
   }
@@ -388,6 +396,8 @@ export type ResendAnswer =
 /** One POST /emails to Resend, as it is: the caller built the payload (app
  *  email, app-mail.ts). Never throws: a network error is status 0. */
 export async function resendSend(apiKey: string, payload: Record<string, unknown>, idempotencyKey?: string): Promise<ResendAnswer> {
+  const recipients = Array.isArray(payload.to) ? payload.to : [payload.to];
+  if (recipients.some((r) => typeof r === "string" && undeliverable(r))) return { ok: false, status: 422, message: "This address can't receive email." };
   let res: Response;
   try {
     res = await fetch("https://api.resend.com/emails", {
@@ -435,7 +445,7 @@ export async function sendPlatformEmail(
   idempotencyKey?: string
 ): Promise<boolean> {
   const to = singleAddress(mail.to);
-  if (!to || !resendApiKey) return false;
+  if (!to || !resendApiKey || undeliverable(to)) return false;
   const brand = mail.brand || DEFAULT_BRAND;
   const b = (s: string) => (mail.textIsData ? s : brandText(s, brand));
   try {

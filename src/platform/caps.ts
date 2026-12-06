@@ -55,7 +55,10 @@ export const DAILY_CAPS = {
    *  units of the other endpoints; developers.google.com/youtube/v3/
    *  determine_quota_cost). More needs Google's quota extension (after the
    *  compliance audit): then raise this */
-  youtube_upload: 100
+  youtube_upload: 100,
+  /** Agent trials started without a sign-in (POST /trial, mcp-trial.ts;
+   *  also TRIALS_PER_IP and TRIALS_PER_ASN). Reaching it alerts the owner */
+  agent_trial: 300
 } as const;
 export type CapKind = keyof typeof DAILY_CAPS;
 
