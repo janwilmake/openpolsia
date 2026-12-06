@@ -173,6 +173,7 @@
       <tr><th>Secrets</th><td>API keys for your apps. Values come by a one-time link, never through the chat, and are never shown. <code>listSecrets</code> <code>uploadSecretLink</code> <code>deleteSecret</code></td></tr>
       <tr><th>Trash</th><td>Deleted things stay 7 days. <code>deleteDocuments</code> <code>listTrash</code> <code>restoreFromTrash</code></td></tr>
       <tr><th>Routines</th><td>Start your Claude routines on company events, such as a new sale or email. <code>setRoutineTrigger</code> <code>listRoutineTriggers</code> <code>deleteRoutineTrigger</code> <code>testRoutineTrigger</code></td></tr>
+      <tr><th>Diagnostics</th><td>Troubleshooting: <code>viewTest</code> shows a minimal test view, to check views render in your chat.</td></tr>
     </table>
     <p>Try: "Start a company for my idea and put a landing page live", "Add a €29 checkout to my site", "Any customer email waiting for a reply?"</p>
 
@@ -190,7 +191,7 @@
     <ul>
       <li><strong>Connect or Reconnect shows, or calls fail with an authorization error</strong>: reconnect the connector (Settings → Connectors → OpenPolsia) and sign in with Google again. A connection unused for 30 days needs this.</li>
       <li><strong>A tool is missing or "unknown"</strong>: start a new chat; clients keep the tool list of an open chat. If that doesn't help, disconnect and connect again.</li>
-      <li><strong>The overview or approvals show as text</strong>: your client doesn't show MCP app views there (Claude Code, some clients). The same answer comes as text; use claude.ai or the Claude app for the views.</li>
+      <li><strong>The overview or approvals show as text</strong>: your client doesn't show MCP app views there (Claude Code, some clients). The same answer comes as text; use claude.ai or the Claude app for the views. To check, ask your assistant to run viewTest: it shows a minimal test view.</li>
       <li><strong>The wrong company</strong>: ask to switch company, or name the company in your request.</li>
       <li><strong>A limit message</strong>: wait a minute, or until the next day (UTC).</li>
       <li><strong>Disconnect</strong>: remove the connector in your client, or revoke it on <a href="/dashboard">your account page</a>.</li>
