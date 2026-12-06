@@ -48,6 +48,7 @@ import { chatAt, chatNote } from "../platform/chat-note";
 import { ByteReader, TarError, gunzip, isGzip, isTar, readTar } from "./tar";
 import { issuerOf, liveGrant } from "./mcp-oauth";
 import { ownedCompany } from "./mcp-account";
+import { trialGrantUsable } from "./mcp-trial";
 import { argsSummary } from "./mcp";
 import { MCP_NOTE_LABEL, noteValue, type McpCaller, type McpDeps } from "./mcp-tools";
 import type { ToolContext } from "./tools/context";
@@ -264,7 +265,9 @@ export async function handleMcpUpload(request: Request, env: Env, ctx: Pick<Exec
   // The grant as on every MCP request: live, its user still the owner of
   // the link's company
   const grant = await liveGrant(env.DB, link.grant_id);
-  const owned = grant ? await ownedCompany(env.DB, grant.user_id, link.company_id) : null;
+  // ... and an agent trial's only while trials are on and it is open
+  // (mcp-trial.ts: the kill switch stops its links too)
+  const owned = grant && (await trialGrantUsable(env, grant)) ? await ownedCompany(env.DB, grant.user_id, link.company_id) : null;
   if (!grant || !owned) {
     drop();
     return answer({ error: "This connection was revoked, or it lost access to the company." }, 403);

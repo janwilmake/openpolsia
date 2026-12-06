@@ -470,6 +470,8 @@ export function fakeCompany(
     inactive?: boolean;
     /** What promote sends to IndexNow (app-seo.ts); without it nothing is sent */
     indexNow?: (s: { origin: string; key: string; urls: string[] }) => Promise<unknown>;
+    /** An unclaimed agent trial (apps.ts liveLocked) */
+    agentTrial?: () => Promise<boolean>;
   } = {}
 ) {
   const db = new DatabaseSync(":memory:");
@@ -516,7 +518,8 @@ export function fakeCompany(
     isPaid: async () => opts.paid !== false,
     onHits: opts.onHits,
     onAppError: opts.onAppError,
-    indexNow: opts.indexNow
+    indexNow: opts.indexNow,
+    agentTrial: opts.agentTrial
   });
   let n = 0;
   const write = (title: string, content: string) => {

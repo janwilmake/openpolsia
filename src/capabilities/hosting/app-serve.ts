@@ -16,7 +16,7 @@
 // This file must not import apps.ts (apps.ts imports it).
 
 import { escapeHtml } from "../../platform/types";
-import { sha256Hex, timingSafeEqual } from "../../platform/encode";
+import { b64url, sha256Hex, timingSafeEqual } from "../../platform/encode";
 import { isImageTitle, imageBytes, imageBytesResponse } from "../files/images";
 import { LOG_HEADER, EXC_HEADER, DB_BYTES_HEADER, USAGE_HEADER, SIGNUP_HEADER, OP_HEADER, isPrivateFile } from "./app-runtime";
 import { parseLogHeader, decodeHeaderText, requestLogText, type AppLogLine } from "./app-logs";
@@ -74,6 +74,131 @@ export interface AppTarget {
   canonical?: string;
   /** Not to be indexed: a preview, or an inactive company's app (app-seo.ts) */
   noindex?: true;
+  /** A preview of an agent trial's company not claimed yet (mcp-trial.ts):
+   *  trialInterstitial first, every answer withTrialGuard */
+  trial?: true;
+}
+
+/** An unclaimed agent trial's preview, on every answer: nothing loads from
+ *  another site (images, styles, scripts, frames: 'self' and data: only),
+ *  no fetch or WebSocket at all, no form posts anywhere, never framed, and
+ *  the page is sandboxed (scripts run, but in an opaque origin: no forms,
+ *  popups, top navigation of other windows, storage or cookies). Added as a
+ *  policy of its own, so the page's own policy (header or meta) can only
+ *  narrow it. What it can't stop: a script that navigates its own page to
+ *  another site with what was typed in the address. That is what the
+ *  interstitial (trialInterstitial) and the 7-day life are for. */
+export const TRIAL_CSP = "default-src 'self' 'unsafe-inline' data:; connect-src 'none'; form-action 'none'; frame-ancestors 'none'; base-uri 'none'; sandbox allow-scripts";
+
+/** The interstitial's own address on a preview host, and its cookie (one
+ *  per preview host: the host holds the preview's secret token) */
+export const TRIAL_CONTINUE_PATH = "/.trial-continue";
+export const TRIAL_COOKIE = "op_trial_seen";
+const TRIAL_COOKIE_MAX_AGE = 86400;
+
+/** TRIAL_CSP (and no framing, no referrer) on an answer of an unclaimed
+ *  agent trial's preview (AppTarget.trial). The body is left as it is; a
+ *  WebSocket upgrade (101) keeps its webSocket (as adjustHeaders). */
+export function withTrialGuard(res: Response): Response {
+  const headers = new Headers(res.headers);
+  headers.append("Content-Security-Policy", TRIAL_CSP);
+  headers.set("X-Frame-Options", "DENY");
+  headers.set("Referrer-Policy", "no-referrer");
+  const ws = (res as any).webSocket;
+  if (ws || res.status === 101) return new Response(null, { status: 101, headers, webSocket: ws } as ResponseInit);
+  return new Response(res.body, { status: res.status, statusText: res.statusText, headers });
+}
+
+/** How long an interstitial's Continue button works */
+export const TRIAL_NONCE_MS = 60 * 60_000;
+const TRIAL_CONTINUE_BODY_MAX = 4000;
+
+async function trialHmac(secret: string, data: string): Promise<string> {
+  const key = await crypto.subtle.importKey("raw", new TextEncoder().encode(secret), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+  return b64url(new Uint8Array(await crypto.subtle.sign("HMAC", key, new TextEncoder().encode(data))));
+}
+
+/** The interstitial's nonce for this preview host: the time it was made and
+ *  an HMAC over host and time (TRIAL_NONCE_MS), so a Continue works only
+ *  from a page we rendered for this host, recently. */
+export async function trialNonce(secret: string, host: string, at = Date.now()): Promise<string> {
+  return `${at}.${await trialHmac(secret, `trial-continue\n${host}\n${at}`)}`;
+}
+async function trialNonceOk(secret: string, host: string, nonce: string, now = Date.now()): Promise<boolean> {
+  const m = /^(\d{1,15})\.([A-Za-z0-9_-]{43})$/.exec(nonce);
+  if (!m) return false;
+  const age = now - Number(m[1]);
+  return age >= 0 && age < TRIAL_NONCE_MS && timingSafeEqual(nonce, await trialNonce(secret, host, Number(m[1])));
+}
+
+/** Where Continue goes back to: a path on this host, checked after the URL
+ *  is normalized (/.//x, /x/..//x, /%2e//x all become //x: refused), as an
+ *  absolute address on this origin. Anything else: the host's root. */
+export function trialBackTo(asked: string, url: URL): string {
+  try {
+    const u = new URL(asked, url.origin);
+    if (asked.startsWith("/") && u.origin === url.origin && !u.pathname.startsWith("//") && u.pathname !== TRIAL_CONTINUE_PATH) return url.origin + u.pathname + u.search;
+  } catch {}
+  return url.origin + "/";
+}
+
+/** A page view of an unclaimed trial's preview that hasn't passed the
+ *  interstitial on this host yet: the platform's own page (not the app's,
+ *  which can't hide or restyle it) saying an AI agent made this draft and
+ *  not to type passwords or payment details, with Continue. Continue is a
+ *  POST from that page to TRIAL_CONTINUE_PATH, with its nonce for this
+ *  host, sent by the browser as same-origin: only then the cookie is set
+ *  and the visitor goes back to the page (trialBackTo). A GET there, a
+ *  post from another site, a missing or old nonce: the interstitial again,
+ *  no cookie. null: serve the app (the cookie is there, or it isn't a page
+ *  view, such as an image). The interstitial is never under TRIAL_CSP's
+ *  sandbox (it returns before the app is served), so its form works. */
+export async function trialInterstitial(request: Request, brandName: string, secret: string): Promise<Response | null> {
+  const url = new URL(request.url);
+  const page = async (to: string) => {
+    const brand = brandName.replace(/[<>&"']/g, "");
+    const esc = (s: string) => s.replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+    const html = `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="robots" content="noindex, nofollow"><title>Draft made by an AI agent</title>
+<style>body{margin:0;font:16px/1.5 -apple-system,Segoe UI,Helvetica,Arial,sans-serif;background:#fff;color:#111}main{max-width:480px;margin:0 auto;padding:48px 16px}h1{font-size:22px;margin:0 0 8px}.box{border:1px solid #f0c36d;background:#fff6e0;border-radius:8px;padding:10px 12px;margin:16px 0}button{font:inherit;padding:8px 16px;border:1px solid #111;border-radius:6px;background:#fff;color:#111;cursor:pointer}</style></head>
+<body><main><h1>Draft made by an AI agent</h1><p>This page is a preview an AI agent built on a ${brand} trial. Nobody has checked it, and nobody has claimed it yet.</p>
+<div class="box">Don't enter passwords, payment details or other personal information on it.</div>
+<form method="post" action="${TRIAL_CONTINUE_PATH}"><input type="hidden" name="to" value="${esc(to)}"><input type="hidden" name="nonce" value="${esc(await trialNonce(secret, url.host))}"><button type="submit">Continue to the draft</button></form></main></body></html>`;
+    return new Response(request.method === "HEAD" ? null : html, {
+      status: 200,
+      headers: {
+        "Content-Type": "text/html;charset=utf-8",
+        "Cache-Control": "no-store",
+        "X-Robots-Tag": "noindex, nofollow",
+        "X-Frame-Options": "DENY",
+        "Referrer-Policy": "no-referrer",
+        "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"
+      }
+    });
+  };
+  if (url.pathname === TRIAL_CONTINUE_PATH) {
+    if (request.method === "GET" || request.method === "HEAD") return page("/");
+    if (request.method !== "POST") return new Response("Method not allowed", { status: 405, headers: { Allow: "GET, POST" } });
+    // Only the interstitial's own form: same-origin by the browser's word
+    // (when it says), a small form body, this host's recent nonce
+    const site = request.headers.get("sec-fetch-site");
+    if (site && site !== "same-origin") return page("/");
+    if (Number(request.headers.get("content-length") || 0) > TRIAL_CONTINUE_BODY_MAX) return page("/");
+    const body = (await request.text().catch(() => "")).slice(0, TRIAL_CONTINUE_BODY_MAX);
+    const form = new URLSearchParams(body);
+    const back = trialBackTo(form.get("to") || "/", url);
+    if (!(await trialNonceOk(secret, url.host, form.get("nonce") || ""))) return page(new URL(back).pathname + new URL(back).search);
+    return new Response(null, {
+      status: 303,
+      headers: { Location: back, "Cache-Control": "no-store", "Set-Cookie": `${TRIAL_COOKIE}=1; Path=/; Max-Age=${TRIAL_COOKIE_MAX_AGE}; Secure; HttpOnly; SameSite=Lax` }
+    });
+  }
+  const cookies = request.headers.get("cookie") || "";
+  if (cookies.split(/;\s*/).includes(`${TRIAL_COOKIE}=1`)) return null;
+  if (request.method !== "GET" && request.method !== "HEAD") return null;
+  const dest = request.headers.get("sec-fetch-dest");
+  const pageView = dest ? dest === "document" || dest === "iframe" : (request.headers.get("accept") || "").includes("text/html");
+  if (!pageView) return null;
+  return page(url.pathname + url.search);
 }
 
 // ---------- Runtime types not yet in @cloudflare/workers-types ----------
