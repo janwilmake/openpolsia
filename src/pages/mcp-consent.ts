@@ -20,6 +20,9 @@ const STYLE = `
   h1 { font-family: Georgia, "Times New Roman", serif; font-size: 24px; margin: 0 0 4px; word-break: break-word; }
   .muted { color: var(--muted); font-size: 14px; margin: 0 0 20px; word-break: break-all; }
   .can { font-size: 14px; margin: 0 0 20px; }
+  .can ul { margin: 8px 0 10px; padding-left: 18px; }
+  .can li { margin: 3px 0; }
+  .can .note { color: var(--muted); }
   .to { font-size: 15px; margin: 0 0 16px; word-break: break-all; }
   .to strong { font-size: 17px; }
   ul.gone { font-size: 14px; margin: 0 0 16px; padding-left: 20px; }
@@ -49,9 +52,19 @@ export const CONSENT_HEADERS = {
   "Referrer-Policy": "no-referrer"
 };
 
-/** What a connected agent can do, in one line. */
-export const ACCESS_LINE =
-  "It works on all your companies, one at a time, and can do what you did on the dashboard: new companies, documents, apps and deploys, repos, email from the company's address, secrets, domains, company settings, your connected agents, the cards in Needs you, and live Stripe payments with real money. Paying OpenPolsia, changing your plan and deleting a company take your click on a link. It can't start tasks for the company AI.";
+/** What a connected agent can do, as a short list. */
+export const ACCESS_INTRO = "For all your companies, it can:";
+export const ACCESS_ITEMS = [
+  "Start companies and switch between them",
+  "Build, deploy and run websites and apps, with databases and scheduled jobs",
+  "Read and send email from your company's address",
+  "Take payments with Stripe, and refund them (real money)",
+  "Put your sites and email on your own domain",
+  "Keep documents, files and Git repos",
+  "Store keys your apps use, without seeing them",
+  "Show your numbers and what waits for your approval"
+];
+export const ACCESS_NOTE = "Paying OpenPolsia, changing your plan and deleting a company always take your click.";
 
 export interface ConsentView {
   clientName: string;
@@ -88,7 +101,7 @@ ${v.webRedirect && !v.known ? `<div class="box">Access goes to <strong>${host}</
     `${head}
 ${v.error ? `<div class="box">${escapeHtml(v.error)}</div>` : ""}
 <form method="post" action="/oauth/consent">${hidden}
-<p class="can">${escapeHtml(ACCESS_LINE)}</p>
+<div class="can"><p>${escapeHtml(ACCESS_INTRO)}</p><ul>${ACCESS_ITEMS.map((i) => `<li>${escapeHtml(i)}</li>`).join("")}</ul><p class="note">${escapeHtml(ACCESS_NOTE)}</p></div>
 <div class="actions"><button type="submit" name="decision" value="allow" class="primary">Allow</button><button type="submit" name="decision" value="deny">Cancel</button></div>
 </form>`
   );

@@ -617,7 +617,10 @@ await test("the MCP SDK client: 401, registration, Google sign-in, consent, code
   assert.doesNotMatch(html, /class="box"/, "no warning for a loopback address");
   assert.doesNotMatch(html, /name="company_id"|value="c1"|Acme|value="c2"|Other Co/, "no company choice");
   assert.match(html, /value="allow" class="primary">Allow<\/button>/);
-  assert.match(html, /It works on all your companies, one at a time, and can do what you did on the dashboard: .*email from the company's address, secrets, domains, company settings, your connected agents, the cards in Needs you, and live Stripe payments with real money\. Paying OpenPolsia, changing your plan and deleting a company take your click on a link\. It can't start tasks for the company AI\./);
+  assert.match(html, /For all your companies, it can:<\/p><ul><li>Start companies and switch between them<\/li>/);
+  assert.match(html, /<li>Take payments with Stripe, and refund them \(real money\)<\/li>/);
+  assert.match(html, /Paying OpenPolsia, changing your plan and deleting a company always take your click\./);
+  assert.doesNotMatch(html, /dashboard|company AI|Needs you/);
   assert.doesNotMatch(html, /name="preset"/, "no access level to pick");
 
   const allowed = await consent(authUrl, founder);
