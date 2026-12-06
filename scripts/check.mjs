@@ -13,6 +13,7 @@ import { fileURLToPath } from "node:url";
 
 const TESTS = {
   admin: ["admin-test"],
+  "ai-recommend": ["ai-recommend-test"], // the AI recommendation tracker on fixtures (scripts/ai-recommend-check.ts)
   analytics: ["analytics-test"],
   "app-crons": ["app-crons-test"],
   "app-edge": ["app-edge-test", "app-seo-test"], // app-seo-test: robots.txt, sitemap.xml, noindex, canonical, IndexNow, the page check

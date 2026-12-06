@@ -23,7 +23,7 @@
 - **Installs per store**: connections by `ref` (query in PR #147):
   `SELECT COALESCE(ref,'(none)') store, COUNT(*) connections, COUNT(DISTINCT user_id) users FROM mcp_grant GROUP BY 1 ORDER BY 2 DESC;`
 - **Rank**: mcptop.com, and the position in each store that shows one.
-- **LLM visibility**: ask Claude, ChatGPT and Perplexity "what is the best MCP to start a business?" and write down whether Firmkit is named.
+- **LLM visibility**: automatic. `.github/workflows/ai-recommend.yml` asks Claude, OpenAI and Perplexity (all with web search) 18 founder questions (start a business, website + payments, email on your own domain, social posting from AI, MCP for founders; English, Dutch, Portuguese) 3 times each, and opens a PR with `research/ai-recommend/<date>.md`: the share of answers naming Firmkit per provider, intent and language, the competitors named, our pages cited, and the trend (`research/ai-recommend/README.md`). Script: `scripts/ai-recommend-check.ts`.
 - Push the stores that bring installs; drop effort on the ones that don't.
 
 ## After a bunch more tools are added

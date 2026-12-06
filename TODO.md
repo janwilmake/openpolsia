@@ -26,6 +26,7 @@ What waits on whom. Updated by Claude at the end of every work session; last upd
   - [ ] **TikTok and scheduled posts** (#192): confirm with TikTok that a scheduled Direct Post fits the audited UX (the founder sees the consent line and chooses the settings at approval; the video goes out later, with creator info asked again then). Until then, keep TikTok out of scheduled cards if the audit asks for posting at the click.
 - [ ] **Tool waves** (`research/tools-roi.md`, re-sorted by platform or recipe; waves 1 to 9 done): OK the next order (AI in apps 2.0 and social team accounts in progress, then recipe batches A and B, then VAT, Google login for apps, domains); keep the slow approvals going (Meta app review, LinkedIn page API).
 - [ ] **Name**: Firmkit everywhere (README, roadmap) instead of "Open Polsia"?
+- [ ] **AI recommendation tracker** (merged): add 3 repository secrets (Settings > Secrets and variables > Actions): `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `PERPLEXITY_API_KEY` (a missing one is skipped). Also tick Settings > Actions > General > "Allow GitHub Actions to create and approve pull requests", or the monthly run only pushes a branch. Then Actions > AI recommendation tracker > Run workflow once to see the first report. About $10 a month (162 answers with web search; capped at $20 a run).
 - [ ] **OpenAI ID check** (Jan, later): platform.openai.com → Organization settings → Verifications → Individual → Start (ID + selfie; Business with W's KvK is slower). Needed to submit the ChatGPT app, the biggest distribution step left.
 - [ ] **ChatGPT reviewer login** (Jan, later): recommended A: create a separate Google account for OpenAI's reviewers (needs a phone number), send Claude the address; Claude sets up a demo company and fills the submission.
 - [ ] **MCP Bundles**: check the Firmkit bundle page is published.
@@ -60,7 +61,7 @@ Top 5, decided 6 Dec:
 
 - [ ] ChatGPT demo video (5 test cases in ChatGPT), after the reviewer login.
 - [ ] Mail per brand ([#144](https://github.com/janwilmake/openpolsia/pull/144)): retest support@firmkit.cc on 7 Dec (Fastmail blocks the brand-new domain for now), rebase, review, Email Routing on firmkit.cloud, Resend verify for firmkit.cloud, deploy.
-- [ ] Monthly, first Monday: installs per store (`?ref=`), mcptop rank, whether Claude/ChatGPT/Perplexity name Firmkit (`research/distribution-plan.md`).
+- [ ] Monthly, first Monday: installs per store (`?ref=`), mcptop rank (`research/distribution-plan.md`). Whether Claude/ChatGPT/Perplexity name Firmkit is automatic once the tracker is merged: read the report PR it opens (`research/ai-recommend/`).
 
 ## Waiting for others
 

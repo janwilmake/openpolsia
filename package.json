@@ -5,6 +5,8 @@
   "scripts": {
     "dev": "wrangler dev",
     "check:dashboard": "node scripts/check-dashboard.mjs",
+    "check:ai-recommend": "node scripts/check.mjs ai-recommend",
+    "ai-recommend": "esbuild scripts/ai-recommend-check.ts --bundle --platform=node --format=esm --packages=external --outfile=node_modules/.cache/ai-recommend.mjs --log-level=warning && node node_modules/.cache/ai-recommend.mjs",
     "check:analytics": "node scripts/check.mjs analytics",
     "check:domains": "node scripts/check.mjs domains",
     "check:repos": "node scripts/check.mjs repos",
@@ -58,6 +60,7 @@
     "wrangler": "^4.163.0"
   },
   "devDependencies": {
+    "@anthropic-ai/sdk": "^1.17.0",
     "@cloudflare/workers-types": "^5.20261116.1",
     "@modelcontextprotocol/sdk": "^1.32.2",
     "typescript": "^5.9.3",
