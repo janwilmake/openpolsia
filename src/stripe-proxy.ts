@@ -1,6 +1,6 @@
 // https://stripe.openpolsia.com/v1/...: Stripe's own API for a company's
 // connected account (stripe-connect.ts), with OpenPolsia-issued keys. For
-// the stripeRequest tool (stripe-tools.ts, the AI's keys, via "ai") and for
+// the stripeRead and stripeWrite tools (stripe-tools.ts, the AI's keys, via "ai") and for
 // apps (their fetch, answered in-process by AppGateway, apps.ts), each only with its own
 // company's keys. From the internet every call is refused before any key is
 // looked at: the only callers are in-process, so public access would only
@@ -84,7 +84,7 @@ export interface StripeCaller {
   /** The founder approved this exact request (the card's replay) */
   approved?: boolean;
   /** Every live write waits for the founder (approve), not only the ones
-   *  liveApprovalReasons names: stripeRequest over MCP, where the founder's
+   *  liveApprovalReasons names: stripeWrite over MCP, where the founder's
    *  own click on a confirm link approves it (stripe-approval-link.ts) */
   holdLiveWrites?: boolean;
   /** Who to name in the company's Stripe log instead of the key's holder

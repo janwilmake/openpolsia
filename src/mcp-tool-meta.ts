@@ -12,8 +12,7 @@
 // - openWorldHint: reaches outside the company's own data: mail, Stripe,
 //   DNS, the web, apps live to the public
 //
-// A tool's own title and annotations win: mcp-apps.ts sets some, and
-// stripeRequest's are TOOL_ANNOTATIONS in mcp-tools.ts.
+// A tool's own title and annotations win: mcp-apps.ts sets some.
 import type { McpToolDef } from "./mcp-tools";
 
 export interface ToolMeta {
@@ -62,7 +61,7 @@ export const TOOL_META: Record<string, ToolMeta> = {
   writeFile: destructive("Write Document", true),
   listSecrets: read("List Secrets"),
   // Replaces an image of the same name
-  generateImage: destructive("Generate Image", false),
+  generateImage: destructive("Generate Design Asset", false),
   listTasks: read("List Tasks"),
 
   listApps: read("List Apps"),
@@ -133,6 +132,10 @@ export const TOOL_META: Record<string, ToolMeta> = {
   stripeTestEvent: write("Send Stripe Test Event", false, true),
   // Changes the live Checkout pages and receipts at once
   stripeBranding: destructive("Stripe Branding", true, true),
+  // Stripe's API: GET only, and POST or DELETE (a live write waits for the
+  // founder's confirm link; test mode and refunds still change Stripe)
+  stripeRead: read("Read From Stripe", true),
+  stripeWrite: destructive("Write To Stripe", false, true),
 
   // Claude routines (routine-triggers.ts)
   setRoutineTrigger: write("Set Routine Trigger", true, true),

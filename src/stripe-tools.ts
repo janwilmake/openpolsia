@@ -8,9 +8,10 @@
 //   deliveries to apps), stripeTestEvent (a test event to a preview),
 //   stripeBranding (name, icon, logo, colours, statement descriptor: test
 //   directly, live through a founder card; directly for an outside agent
-//   over MCP, which the founder drives), stripeRequest (MCP only: Stripe's
-//   API in test or live mode with the AI's keys; a live write waits for
-//   the founder's click on a confirm link, stripe-approval-link.ts).
+//   over MCP, which the founder drives), stripeRead and stripeWrite (MCP
+//   only: Stripe's API in test or live mode with the AI's keys, GET, and
+//   POST or DELETE; a live write waits for the founder's click on a
+//   confirm link, stripe-approval-link.ts).
 // - Live approval (which requests: liveApprovalNeeded in stripe-proxy.ts,
 //   for the AI's live key and for apps' production keys): the request
 //   becomes a founder-only card with the exact request and what it does in
@@ -168,7 +169,7 @@ export async function askApproval(c: ApprovalContext, held: HeldRequest, holder:
 
 /** A live request held for the founder: its card (one per identical
  *  request and key; an open one is reused). via "mcp": a connected agent's
- *  stripeRequest, approved only by the founder's confirm link
+ *  stripeWrite, approved only by the founder's confirm link
  *  (stripe-approval-link.ts). */
 export async function holdLiveRequest(
   c: ApprovalContext,
@@ -467,102 +468,141 @@ export interface StripeToolsContext {
   onDataChange?: (type: string) => void;
   /** An outside agent over MCP: the founder drives it, so what would wait
    *  for the founder's approval card is done directly (decision of 6
-   *  December 2026), except live Stripe writes (stripeRequest) */
+   *  December 2026), except live Stripe writes (stripeWrite) */
   founderDriving?: boolean;
-  /** stripeRequest over MCP: a confirm link for a held live request's card
+  /** stripeWrite over MCP: a confirm link for a held live request's card
    *  (stripe-approval-link.ts makeApprovalLink), for the founder only */
   approvalLink?: (cardId: string) => Promise<{ url: string; expiresInMinutes: number } | { error: string }>;
 }
 
-/** stripeRequest (MCP only): Stripe's own API for this company, test or
- *  live, through the same proxy and keys as the AI's $STRIPE_KEY and
- *  $STRIPE_LIVE_KEY in justBash (same allowlist, stripped and refused
- *  parameters, rate limits and log). Test mode and live reads (GET) are
- *  sent at once. Every live write (POST, DELETE) waits for the founder
- *  (decision of 6 December 2026, for the connector directories): after the
- *  proxy's own checks (and the live refund cap) it becomes a card holding
- *  the exact request, and the answer has a one-use confirm link that only
- *  the founder, signed in, can use (stripe-approval-link.ts). The model
- *  can't approve it (decideCard gives a link too, mcp-apps.ts). */
-export function stripeRequestTool(c: StripeToolsContext) {
+/** One request to Stripe's own API for this company (MCP only: stripeRead
+ *  sends GET, stripeWrite POST and DELETE), test or live, through the same
+ *  proxy and keys as the AI's $STRIPE_KEY and $STRIPE_LIVE_KEY in justBash
+ *  (same allowlist, stripped and refused parameters, rate limits and log).
+ *  Test mode and live reads (GET) are sent at once. Every live write (POST,
+ *  DELETE) waits for the founder (decision of 6 December 2026, for the
+ *  connector directories): after the proxy's own checks (and the live
+ *  refund cap) it becomes a card holding the exact request, and the answer
+ *  has a one-use confirm link that only the founder, signed in, can use
+ *  (stripe-approval-link.ts). The model can't approve it (decideCard gives
+ *  a link too, mcp-apps.ts). */
+async function sendStripeRequest(
+  c: StripeToolsContext,
+  { mode, method, path, body, idempotencyKey }: { mode: StripeMode; method: "GET" | "POST" | "DELETE"; path: string; body?: string | Record<string, any>; idempotencyKey?: string }
+) {
+  const stripe = c.apps?.stripe;
+  if (!c.env || !stripe?.available()) return { error: "Payments aren't available here." };
+  if (!/^\/v1\/[A-Za-z0-9_\-/.]*(\?[^#\s]*)?$/.test(path) || path.includes("..")) return { error: 'path must start with /v1/, e.g. "/v1/products".' };
+  if (body !== undefined && method !== "POST") return { error: "body is for POST only: a DELETE sends none." };
+  const key = mode === "live" ? await stripe.aiLiveKey(true) : await stripe.aiKey(true);
+  if (!key) return { error: mode === "live" ? "Live payments aren't set up: the founder verifies with Stripe first (setupPayments makes the card)." : "Payments aren't set up for this company yet. Try again in a minute." };
+  const form = body === undefined ? "" : typeof body === "string" ? body : formParams(body).toString();
+  // A live write: held for the founder (a card), never sent from here
+  const holds = mode === "live" && method !== "GET";
+  let held: { cardId: string; existing: boolean } | null = null;
+  const res = await handleStripeApi(
+    new Request(`https://${STRIPE_API_HOST}${path}`, {
+      method,
+      headers: {
+        authorization: `Bearer ${key}`,
+        ...(method === "POST" ? { "content-type": "application/x-www-form-urlencoded" } : {}),
+        ...(idempotencyKey ? { "idempotency-key": idempotencyKey } : {})
+      },
+      body: method === "POST" ? form : undefined
+    }),
+    c.env,
+    holds
+      ? {
+          via: "ai",
+          companyId: c.companyId,
+          logAs: "mcp_live",
+          holdLiveWrites: true,
+          approve: async (h, holder) => {
+            const out = await holdLiveRequest({ sql: c.sql, env: c.env!, companyId: c.companyId, slug: c.slug(), onCard: () => c.onDataChange?.("card") }, h, holder, "mcp");
+            if ("error" in out) return stripeError(out.status, out.error);
+            held = out;
+            return stripeError(403, "Waiting for the founder's approval.", { code: "approval_required" });
+          }
+        }
+      : { via: "ai", companyId: c.companyId, logAs: `mcp_${mode}` }
+  );
+  if (held) {
+    const { cardId, existing } = held as { cardId: string; existing: boolean };
+    const link = c.approvalLink ? await c.approvalLink(cardId).catch(() => ({ error: "No confirm link could be made now." })) : { error: "No confirm link from here." };
+    return {
+      waitingForFounder: true,
+      cardId,
+      ...("url" in link ? { approvalUrl: link.url, expiresInMinutes: link.expiresInMinutes } : {}),
+      request: `${method} ${path.split("?")[0]}`,
+      note: `${existing ? "This exact request was already waiting for the founder; nothing new was made. " : ""}Not sent: a live ${method} waits for the founder's approval. ${
+        "url" in link
+          ? `Give the founder this link (one use, ${link.expiresInMinutes} minutes): they open it signed in to OpenPolsia, check exactly what is sent and click Confirm; then it runs once.`
+          : `${link.error} decideCard approve with this card id gives the founder a confirm link.`
+      } Say in one line what it does (amount and currency, who). Don't send it again; listCards shows its result once the founder confirmed it.`
+    };
+  }
+  const text = await res.text();
+  let json: unknown = text;
+  try {
+    json = JSON.parse(text);
+  } catch {}
+  const stripped = res.headers.get("openpolsia-stripped-params");
+  if (!res.ok) {
+    const e = (json as any)?.error;
+    return { error: `Stripe answered ${res.status}: ${String(e?.message || text).slice(0, 500)}`, status: res.status, ...(e?.code ? { code: e.code } : {}) };
+  }
+  return { status: res.status, mode, body: json, ...(stripped ? { strippedParams: stripped } : {}) };
+}
+
+const STRIPE_NOT_THERE = "Not there: accounts, transfers, payouts, application fees, webhook endpoints; OpenPolsia sets its fee itself.";
+
+/** stripeRead (MCP only): GET on Stripe's API, test or live, at once. No
+ *  method parameter, and no other keys (strict): a POST or a body is
+ *  refused, never sent as a read. */
+export function stripeReadTool(c: StripeToolsContext) {
   return tool({
-    description:
-      `Call Stripe's API for this company: the same paths and parameters as Stripe's docs (https://docs.stripe.com/api), on the company's own Stripe account. mode "test" runs at once (no real money), and so do live reads (GET). A live POST or DELETE doesn't run here: it waits for the founder's approval, and the answer gives a card id and a confirm link (one use, 15 minutes) for the founder to open, signed in to OpenPolsia, check and confirm; then it runs once. Give the founder the link and say what it does; don't send the request again (pendingApprovals shows it; decideCard approve gives a fresh link). Not there: accounts, transfers, payouts, application fees, webhook endpoints; OpenPolsia sets its fee itself. Live refunds: at most ${LIVE_REFUND_CAP.count} a day per company and about €500 a day per currency. Answers are Stripe's JSON (status and body).`,
+    description: `Read from the Stripe API (https://docs.stripe.com/api) for this company: a GET with the same paths and query parameters as Stripe's API reference, on the company's own Stripe account. Changes nothing, and runs at once in test and live mode. ${STRIPE_NOT_THERE} Answers are Stripe's JSON (status and body). To create, change or delete: stripeWrite.`,
+    inputSchema: z
+      .object({
+        mode: z.enum(["test", "live"]),
+        path: z.string().describe('From /v1/, with the query string, e.g. "/v1/charges?limit=10"')
+      })
+      .strict(),
+    execute: async ({ mode, path }) => sendStripeRequest(c, { mode, method: "GET", path })
+  });
+}
+
+/** stripeWrite (MCP only): POST or DELETE on Stripe's API. Test mode is
+ *  sent at once; a live write waits for the founder's confirm link. One
+ *  tool for both methods: both are writes with the same safeguard. */
+export function stripeWriteTool(c: StripeToolsContext) {
+  return tool({
+    description: `Create, change or delete through the Stripe API (https://docs.stripe.com/api) for this company: a POST or DELETE with the same paths and parameters as Stripe's API reference, on the company's own Stripe account. mode "test" runs at once (no real money). A live write never runs here: it waits for the founder's click. The answer gives a card id and a confirm link (one use, 15 minutes) for the founder to open, signed in to OpenPolsia, check and confirm; then it runs once. Give the founder the link and say what it does; don't send the request again (pendingApprovals shows it; decideCard approve gives a fresh link). ${STRIPE_NOT_THERE} Live refunds: at most ${LIVE_REFUND_CAP.count} a day per company and about €500 a day per currency. Answers are Stripe's JSON (status and body). To read: stripeRead.`,
     inputSchema: z.object({
       mode: z.enum(["test", "live"]),
-      method: z.enum(["GET", "POST", "DELETE"]),
-      path: z.string().describe('From /v1/, with a query string for GET if needed, e.g. "/v1/charges?limit=10"'),
+      method: z.enum(["POST", "DELETE"]),
+      path: z.string().describe('From /v1/, e.g. "/v1/products" or "/v1/coupons/SPRING"'),
       body: z
         .union([z.string(), z.record(z.string(), z.any())])
         .optional()
         .describe('POST parameters: form-encoded ("name=Box&metadata[a]=b") or an object ({"name": "Box", "metadata": {"a": "b"}})'),
       idempotencyKey: z.string().max(200).optional().describe("Stripe's Idempotency-Key: a retry with the same key is sent once")
     }),
-    execute: async ({ mode, method, path, body, idempotencyKey }) => {
-      const stripe = c.apps?.stripe;
-      if (!c.env || !stripe?.available()) return { error: "Payments aren't available here." };
-      if (!/^\/v1\/[A-Za-z0-9_\-/.]*(\?[^#\s]*)?$/.test(path) || path.includes("..")) return { error: 'path must start with /v1/, e.g. "/v1/products".' };
-      if (body !== undefined && method !== "POST") return { error: "body is for POST only; give GET parameters in the path's query string." };
-      const key = mode === "live" ? await stripe.aiLiveKey(true) : await stripe.aiKey(true);
-      if (!key) return { error: mode === "live" ? "Live payments aren't set up: the founder verifies with Stripe first (setupPayments makes the card)." : "Payments aren't set up for this company yet. Try again in a minute." };
-      const form = body === undefined ? "" : typeof body === "string" ? body : formParams(body).toString();
-      // A live write: held for the founder (a card), never sent from here
-      const holds = mode === "live" && method !== "GET";
-      let held: { cardId: string; existing: boolean } | null = null;
-      const res = await handleStripeApi(
-        new Request(`https://${STRIPE_API_HOST}${path}`, {
-          method,
-          headers: {
-            authorization: `Bearer ${key}`,
-            ...(method === "POST" ? { "content-type": "application/x-www-form-urlencoded" } : {}),
-            ...(idempotencyKey ? { "idempotency-key": idempotencyKey } : {})
-          },
-          body: method === "POST" ? form : undefined
-        }),
-        c.env,
-        holds
-          ? {
-              via: "ai",
-              companyId: c.companyId,
-              logAs: "mcp_live",
-              holdLiveWrites: true,
-              approve: async (h, holder) => {
-                const out = await holdLiveRequest({ sql: c.sql, env: c.env!, companyId: c.companyId, slug: c.slug(), onCard: () => c.onDataChange?.("card") }, h, holder, "mcp");
-                if ("error" in out) return stripeError(out.status, out.error);
-                held = out;
-                return stripeError(403, "Waiting for the founder's approval.", { code: "approval_required" });
-              }
-            }
-          : { via: "ai", companyId: c.companyId, logAs: `mcp_${mode}` }
-      );
-      if (held) {
-        const { cardId, existing } = held as { cardId: string; existing: boolean };
-        const link = c.approvalLink ? await c.approvalLink(cardId).catch(() => ({ error: "No confirm link could be made now." })) : { error: "No confirm link from here." };
-        return {
-          waitingForFounder: true,
-          cardId,
-          ...("url" in link ? { approvalUrl: link.url, expiresInMinutes: link.expiresInMinutes } : {}),
-          request: `${method} ${path.split("?")[0]}`,
-          note: `${existing ? "This exact request was already waiting for the founder; nothing new was made. " : ""}Not sent: a live ${method} waits for the founder's approval. ${
-            "url" in link
-              ? `Give the founder this link (one use, ${link.expiresInMinutes} minutes): they open it signed in to OpenPolsia, check exactly what is sent and click Confirm; then it runs once.`
-              : `${link.error} decideCard approve with this card id gives the founder a confirm link.`
-          } Say in one line what it does (amount and currency, who). Don't send it again; listCards shows its result once the founder confirmed it.`
-        };
-      }
-      const text = await res.text();
-      let json: unknown = text;
-      try {
-        json = JSON.parse(text);
-      } catch {}
-      const stripped = res.headers.get("openpolsia-stripped-params");
-      if (!res.ok) {
-        const e = (json as any)?.error;
-        return { error: `Stripe answered ${res.status}: ${String(e?.message || text).slice(0, 500)}`, status: res.status, ...(e?.code ? { code: e.code } : {}) };
-      }
-      return { status: res.status, mode, body: json, ...(stripped ? { strippedParams: stripped } : {}) };
-    }
+    execute: async ({ mode, method, path, body, idempotencyKey }) => sendStripeRequest(c, { mode, method, path, body, idempotencyKey })
   });
+}
+
+/** Old chats keep a cached tool list from before stripeRead and stripeWrite
+ *  (6 December 2026) and may still call stripeRequest {mode, method, path,
+ *  body?, idempotencyKey?}. Not listed, but tools/call takes it: GET goes to
+ *  stripeRead (without the method), the rest to stripeWrite (whose schema
+ *  refuses anything but POST and DELETE). */
+export function stripeRequestAlias(args: Record<string, unknown>): { name: "stripeRead" | "stripeWrite"; args: Record<string, unknown> } {
+  if (args.method === "GET") {
+    const { method: _get, ...rest } = args;
+    return { name: "stripeRead", args: rest };
+  }
+  return { name: "stripeWrite", args };
 }
 
 /** This month in the brackets, in one line ("live: €150.00 this month ...") */

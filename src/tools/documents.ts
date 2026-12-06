@@ -115,17 +115,18 @@ export function documentTools(ctx: ToolContext) {
 
     generateImage: tool({
       description:
-        `Create an image (logo, website hero, product cover, image for a social post) from a text prompt. ` +
-        `The image is square (1024x1024 JPEG); for wide banners, crop it with CSS (object-fit: cover). ` +
-        `It is saved as the document apps/site/images/<name>.jpg (an existing image with that name is replaced) ` +
-        `and served on the company website at /images/<name>.jpg after the next deployApp of "site". At most ${MONTHLY_IMAGE_LIMIT} images per month, so reuse images where you can. ` +
-        `Never images that pass as proof: no fake customer photos with reviews, star ratings, award or certification badges, press or customer logos.`,
+        `Make a design asset for the company's own website and apps: a logo, icon, hero or section image, illustration, social or Open Graph (OG) image, or UI mockup. ` +
+        `Only for the company's own design work: not photos of real people, and not images for their own sake or for anyone else. ` +
+        `The result is saved as a document for the company's apps: apps/site/images/<name>.jpg (an existing asset with that name is replaced), ` +
+        `served on the company website at /images/<name>.jpg after the next deployApp of "site". It is square (1024x1024 JPEG); for wide banners, crop it with CSS (object-fit: cover). ` +
+        `At most ${MONTHLY_IMAGE_LIMIT} per month, so reuse assets where you can. ` +
+        `Never assets that pass as proof: no fake customer photos with reviews, star ratings, award or certification badges, press or customer logos.`,
       inputSchema: z.object({
         prompt: z
           .string()
           .min(1)
           .max(2048)
-          .describe("What the image shows: subject, style, colours, mood. Image models render text poorly, so avoid asking for words or letters."),
+          .describe("The asset and its design: what it shows, style, colours, mood, e.g. \"flat vector logo mark: an open box, teal on white\". Image models render text poorly, so avoid asking for words or letters."),
         name: z
           .string()
           .describe("Short file name without extension, for example \"hero\", \"logo\" or \"post-launch\"")

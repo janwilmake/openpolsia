@@ -16,6 +16,7 @@ import { chatNote } from "./chat-note";
 import type { CompanyApps } from "./apps";
 import { FilesError } from "./files";
 import { DASHBOARD_NOTES } from "./mcp-dashboard";
+import { stripeRequestAlias } from "./stripe-tools";
 import type { Env } from "./types";
 
 /** Who calls (from the grant), as the worker passes it. */
@@ -82,7 +83,7 @@ export function mcpContext(d: McpDeps, caller: McpCaller): ToolContext {
   return {
     sql: d.sql,
     db: d.db,
-    // generateImage (Workers AI)
+    // generateImage (design assets, Workers AI)
     ai: d.env?.AI,
     artifacts: d.artifacts,
     env: d.env,
@@ -147,13 +148,12 @@ const WRITE_NOTES: Record<string, (a: any, out: any) => string | null> = {
   assignDomain: (_a, out) => `put ${q(out?.app)} (${short(out?.env, 12)}) on ${q(out?.hostname)}`,
   updateCompany: (a) =>
     `changed the company's ${[a.name ? `name to ${q(a.name)}` : "", a.slug ? `slug to ${q(a.slug)}` : "", a.description ? "description" : ""].filter(Boolean).join(", ")}`,
-  // Method and path only: never the body or the query
-  stripeRequest: (a, out) =>
-    String(a.method).toUpperCase() === "GET"
-      ? null
-      : out?.waitingForFounder
-        ? `asked you to approve a live Stripe request: ${q(`${String(a.method).toUpperCase()} ${String(a.path).split("?")[0]}`, 80)} (a card and a confirm link)`
-        : `sent a ${a.mode === "live" ? "live" : "test"} Stripe request: ${q(`${String(a.method).toUpperCase()} ${String(a.path).split("?")[0]}`, 80)}`,
+  // Method and path only: never the body or the query (stripeRead changes
+  // nothing: no note)
+  stripeWrite: (a, out) =>
+    out?.waitingForFounder
+      ? `asked you to approve a live Stripe request: ${q(`${String(a.method).toUpperCase()} ${String(a.path).split("?")[0]}`, 80)} (a card and a confirm link)`
+      : `sent a ${a.mode === "live" ? "live" : "test"} Stripe request: ${q(`${String(a.method).toUpperCase()} ${String(a.path).split("?")[0]}`, 80)}`,
   stripeBranding: () => `changed the branding of the Stripe pages`,
   // setRoutineTrigger is noted when the token arrives (mcp-secret.ts)
   deleteRoutineTrigger: (a) => `stopped ${q(a.event, 30)} events from starting a Claude routine`
@@ -177,25 +177,21 @@ export function mcpNote(ctx: Pick<ToolContext, "sql" | "onDataChange">, what: st
   if (chatNote(ctx.sql, `${MCP_NOTE_LABEL} ${what}.`, "mcp")) ctx.onDataChange?.("chat");
 }
 
-/** A company tool's title and annotations in tools/list (MCP tool
- *  annotations: hints for the client, which asks the founder before a
- *  destructive call), where one is set. */
-export const TOOL_ANNOTATIONS: Record<string, { title: string; annotations: Record<string, boolean> }> = {
-  // A live write waits for the founder's confirm link; test mode and refunds
-  // still change state on Stripe's side
-  stripeRequest: { title: "Stripe API request", annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true } }
-};
+/** Tools that left tools/list but still answer tools/call, for chats with
+ *  a cached tool list: the tool and arguments to run instead. */
+export function toolAlias(name: string, args: Record<string, unknown>): { name: string; args: Record<string, unknown> } {
+  return name === "stripeRequest" ? stripeRequestAlias(args) : { name, args };
+}
 
-/** tools/list: name, description and JSON schema of each tool (and its
- *  title and annotations, TOOL_ANNOTATIONS). */
+/** tools/list: name, description and JSON schema of each tool (titles and
+ *  annotations: mcp-tool-meta.ts). */
 export async function mcpToolList(ctx: ToolContext): Promise<McpToolDef[]> {
   const tools = companyTools(ctx);
   return Promise.all(
     Object.entries(tools).map(async ([name, t]) => {
       const schema = { ...((await asSchema(t.inputSchema).jsonSchema) as Record<string, unknown>) };
       delete schema.$schema;
-      const meta = Object.prototype.hasOwnProperty.call(TOOL_ANNOTATIONS, name) ? TOOL_ANNOTATIONS[name] : null;
-      return { name, ...(meta ? { title: meta.title } : {}), description: String(t.description || ""), inputSchema: { type: "object", ...schema }, ...(meta ? { annotations: { ...meta.annotations } } : {}) };
+      return { name, description: String(t.description || ""), inputSchema: { type: "object", ...schema } };
     })
   );
 }

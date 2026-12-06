@@ -29,9 +29,11 @@
 // One access level (6 December 2026): the "mcp" scope's exact tool list,
 // for free companies too (each tool's own plan checks apply); old Read and
 // Build grants revoked; an old scope asked for still signs in; mail sent
-// at once; stripeRequest in test mode and live reads at once, every live
-// write a card with a confirm link and nothing sent (the live refund cap and
-// the proxy's rules refuse first; title and annotations); branding live at
+// at once; Stripe's API as stripeRead (GET only) and stripeWrite (POST or
+// DELETE): test mode and live reads at once, every live write a card with a
+// confirm link and nothing sent (the live refund cap and the proxy's rules
+// refuse first; titles and annotations); the old stripeRequest unlisted but
+// still taken from cached tool lists; generateImage for design assets; branding live at
 // once; domains and updateCompany directly; decideCard, createTask,
 // editTask, requestSecret, justBash and the web tools never.
 // Live Stripe approval (stripe-approval-link.ts): the model's decideCard
@@ -319,7 +321,7 @@ function depsOf(id: string) {
   return {
     sql: co.sql,
     db: DB,
-    // Stripe's platform keys: only stripeRequest's checks reach Stripe (faked)
+    // Stripe's platform keys: only stripeRead's and stripeWrite's checks reach Stripe (faked)
     env: { DB, FILES: r2, BETTER_AUTH_SECRET: SECRET, STRIPE_CONNECT_LIVE_KEY: "sk_live_platform", STRIPE_TEST_SECRET_KEY: "sk_test_platform", RESEND_API_KEY: "re_test", AI: fakeAI } as any,
     apps: co.apps,
     companyId: id,
@@ -533,7 +535,7 @@ await test("the company tools are exactly the one access level: the old Build to
       "commitFolder", "createRepo", "deleteApp", "deleteDocuments", "deployApp", "promoteApp", "proposeCard", "restoreFromRepo",
       "restoreFromTrash", "rollbackApp", "runAppCron", "runAppScript", "setupPayments", "stripeTestEvent", "uploadLink", "writeFile",
       "listMail", "readMail", "sendMail", "draftReply", "markNoReply", "sendMessage", "uploadSecretLink", "deleteSecret",
-      "checkDomain", "assignDomain", "updateCompany", "stripeRequest", "stripeBranding",
+      "checkDomain", "assignDomain", "updateCompany", "stripeRead", "stripeWrite", "stripeBranding",
       // MCP only, step 7: the company AI's last tools, and what the dashboard did
       "generateImage", "restoreAppDb", "deleteRepo", ...STEP7_TOOLS,
       "setRoutineTrigger", "listRoutineTriggers", "deleteRoutineTrigger", "testRoutineTrigger"
@@ -704,11 +706,16 @@ await test("every tools/call is logged (secrets masked) and the grant shows as u
   assert.ok(rows.some((r) => r.tool === "createTask" && r.ok === 0), "refused calls too");
   assert.equal(argsSummary({ name: "K", value: "v4lue" }, "setSecret"), '{"name":"K","value":"***"}');
   assert.equal(
-    argsSummary({ mode: "live", method: "GET", path: "/v1/customers/search?query=email:'jane@x.com'" }, "stripeRequest"),
-    '{"mode":"live","method":"GET","path":"/v1/customers/search?…"}',
+    argsSummary({ mode: "live", path: "/v1/customers/search?query=email:'jane@x.com'" }, "stripeRead"),
+    '{"mode":"live","path":"/v1/customers/search?…"}',
     "no query string (customer details) in the call log"
   );
-  assert.equal(argsSummary({ mode: "live", method: "POST", path: "/v1/refunds", body: { payment_intent: "pi_1" } }, "stripeRequest"), '{"mode":"live","method":"POST","path":"/v1/refunds","body":"***"}');
+  assert.equal(argsSummary({ mode: "live", method: "POST", path: "/v1/refunds?expand[]=charge", body: { payment_intent: "pi_1" } }, "stripeWrite"), '{"mode":"live","method":"POST","path":"/v1/refunds?…","body":"***"}');
+  // The old name, still taken from cached tool lists, is masked the same way
+  assert.equal(
+    argsSummary({ mode: "live", method: "POST", path: "/v1/customers?email=jane@x.com", body: { payment_intent: "pi_1" }, idempotencyKey: "k" }, "stripeRequest"),
+    '{"mode":"live","method":"POST","path":"/v1/customers?…","body":"***","idempotencyKey":"***"}'
+  );
   assert.equal(argsSummary({ value: "shown" }, "writeFile"), '{"value":"shown"}', "only those tools' fields");
   assert.equal(argsSummary({ apiKey: "sk_live_123", token: "x", nested: { password: "p" }, sql: "SELECT 1" }), '{"apiKey":"***","token":"***","nested":{"password":"***"},"sql":"SELECT 1"}');
   assert.ok(argsSummary({ text: "x".repeat(5000) }).length <= 301);
@@ -2231,13 +2238,13 @@ async function withStripe(fn: (stripeCalls: { method: string; path: string; body
   }
 }
 
-await test("stripeRequest: test mode and live reads run at once; a live write becomes a card with a confirm link and isn't sent; the refund cap and the proxy's rules refuse first; notes and log without the body", async () => {
+await test("stripeRead and stripeWrite: test mode and live reads run at once; a live write becomes a card with a confirm link and isn't sent; the refund cap and the proxy's rules refuse first; notes and log without the body", async () => {
   await withStripe(async (stripeCalls) => {
     companies.c1.sql.exec("UPDATE card SET status = 'rejected', decided_at = ? WHERE status IN ('pending', 'sending')", now);
     const liveCards = () => [...companies.c1.sql.exec("SELECT * FROM card WHERE status = 'pending' AND json_extract(payload, '$._action') = 'stripe_live_request'")] as any[];
     const sentTo = (path: string) => stripeCalls.filter((c) => c.path === path).length;
     // A live write: a card holding the exact request, a confirm link, nothing sent
-    const coupon = await callTool(build.access_token, "stripeRequest", { mode: "live", method: "POST", path: "/v1/coupons", body: { percent_off: 100, duration: "once", id: "SPRING" }, idempotencyKey: "k1" });
+    const coupon = await callTool(build.access_token, "stripeWrite", { mode: "live", method: "POST", path: "/v1/coupons", body: { percent_off: 100, duration: "once", id: "SPRING" }, idempotencyKey: "k1" });
     assert.equal(coupon.result.isError, false, coupon.result.content[0].text);
     const w = toolJson(coupon);
     assert.equal(w.waitingForFounder, true);
@@ -2260,7 +2267,7 @@ await test("stripeRequest: test mode and live reads run at once; a live write be
     assert.equal(q(`SELECT COUNT(*) AS n FROM stripe_approval_link WHERE token_hash = ?`, w.approvalUrl.split("/").pop())[0].n, 0, "only a hash of the token is stored");
     assert.equal(c1Notes().at(-1).content, "(Note: An outside agent (MCP) asked you to approve a live Stripe request: `POST /v1/coupons` (a card and a confirm link).)");
     // The same request again: the same card, a new link
-    const again = toolJson(await callTool(build.access_token, "stripeRequest", { mode: "live", method: "POST", path: "/v1/coupons", body: "percent_off=100&duration=once&id=SPRING" }));
+    const again = toolJson(await callTool(build.access_token, "stripeWrite", { mode: "live", method: "POST", path: "/v1/coupons", body: "percent_off=100&duration=once&id=SPRING" }));
     assert.equal(again.cardId, w.cardId);
     assert.notEqual(again.approvalUrl, w.approvalUrl);
     assert.match(again.note, /already waiting for the founder/);
@@ -2268,42 +2275,42 @@ await test("stripeRequest: test mode and live reads run at once; a live write be
     // DELETE and even a free product: every live write waits
     assert.equal(liveApprovalNeeded("ai_live", "POST", "/v1/products", [new URLSearchParams("name=Box")]), false, "the company AI would send this one");
     for (const [method, path, body] of [["DELETE", "/v1/coupons/SPRING", undefined], ["POST", "/v1/products", "name=Box"]] as const) {
-      const r = toolJson(await callTool(build.access_token, "stripeRequest", { mode: "live", method, path, ...(body ? { body } : {}) }));
+      const r = toolJson(await callTool(build.access_token, "stripeWrite", { mode: "live", method, path, ...(body ? { body } : {}) }));
       assert.equal(r.waitingForFounder, true, `${method} ${path}`);
     }
     assert.equal(sentTo("/v1/coupons/SPRING") + sentTo("/v1/products"), 0);
     assert.equal(liveCards().length, 3);
     // Refunds: the cap refuses before any card (over about €500 a day, or the day's count used up)
     main.prepare("DELETE FROM daily_cap WHERE kind LIKE 'stripe_refund%'").run();
-    const big = await callTool(build.access_token, "stripeRequest", { mode: "live", method: "POST", path: "/v1/refunds", body: "payment_intent=pi_1&amount=60000" });
+    const big = await callTool(build.access_token, "stripeWrite", { mode: "live", method: "POST", path: "/v1/refunds", body: "payment_intent=pi_1&amount=60000" });
     assert.equal(big.result.isError, true);
     assert.equal(toolJson(big).code, "refund_limit", "over about €500 a day");
     main.prepare(`INSERT INTO daily_cap (day, kind, n) VALUES (?, 'stripe_refund:c1', ?)`).run(now.slice(0, 10), LIVE_REFUND_CAP.count);
-    const over = await callTool(build.access_token, "stripeRequest", { mode: "live", method: "POST", path: "/v1/refunds", body: "payment_intent=pi_1&amount=100" });
+    const over = await callTool(build.access_token, "stripeWrite", { mode: "live", method: "POST", path: "/v1/refunds", body: "payment_intent=pi_1&amount=100" });
     assert.match(over.result.content[0].text, /Live refunds through OpenPolsia are limited/);
     main.prepare("DELETE FROM daily_cap WHERE kind LIKE 'stripe_refund%'").run();
     assert.equal(liveCards().length, 3, "a refund over the cap never becomes a card");
     assert.equal(sentTo("/v1/refunds"), 0);
     // The proxy's own rules stay: money elsewhere is refused, not held
-    const moved = await callTool(build.access_token, "stripeRequest", { mode: "live", method: "POST", path: "/v1/refunds", body: "payment_intent=pi_1&transfer_data[destination]=acct_x" });
+    const moved = await callTool(build.access_token, "stripeWrite", { mode: "live", method: "POST", path: "/v1/refunds", body: "payment_intent=pi_1&transfer_data[destination]=acct_x" });
     assert.match(moved.result.content[0].text, /isn't allowed here/);
-    const transfers = await callTool(build.access_token, "stripeRequest", { mode: "live", method: "POST", path: "/v1/transfers", body: "amount=1" });
+    const transfers = await callTool(build.access_token, "stripeWrite", { mode: "live", method: "POST", path: "/v1/transfers", body: "amount=1" });
     assert.equal(transfers.result.isError, true);
     assert.equal(liveCards().length, 3);
-    assert.match((await callTool(build.access_token, "stripeRequest", { mode: "test", method: "GET", path: "https://evil.example/v1/x" })).result.content[0].text, /must start with \/v1\//);
+    assert.match((await callTool(build.access_token, "stripeRead", { mode: "test", path: "https://evil.example/v1/x" })).result.content[0].text, /must start with \/v1\//);
     // A live read: at once, no card, not noted
     const notes = c1Notes().length;
-    const charges = await callTool(build.access_token, "stripeRequest", { mode: "live", method: "GET", path: "/v1/charges?limit=3" });
+    const charges = await callTool(build.access_token, "stripeRead", { mode: "live", path: "/v1/charges?limit=3" });
     assert.equal(charges.result.isError, false, charges.result.content[0].text);
     assert.equal(toolJson(charges).mode, "live");
     assert.equal(stripeCalls.at(-1)!.path, "/v1/charges");
     assert.equal(stripeCalls.at(-1)!.account, "acct_live_c1");
     assert.equal(c1Notes().length, notes);
     // Test mode: at once, read and write
-    const list = await callTool(build.access_token, "stripeRequest", { mode: "test", method: "GET", path: "/v1/charges?limit=3" });
+    const list = await callTool(build.access_token, "stripeRead", { mode: "test", path: "/v1/charges?limit=3" });
     assert.equal(list.result.isError, false);
     assert.equal(stripeCalls.at(-1)!.account, "acct_test_c1");
-    const made = await callTool(build.access_token, "stripeRequest", { mode: "test", method: "POST", path: "/v1/coupons", body: "percent_off=100&duration=once&id=SPRING" });
+    const made = await callTool(build.access_token, "stripeWrite", { mode: "test", method: "POST", path: "/v1/coupons", body: "percent_off=100&duration=once&id=SPRING" });
     assert.equal(made.result.isError, false, made.result.content[0].text);
     assert.equal(toolJson(made).body.id, "SPRING");
     assert.equal(stripeCalls.at(-1)!.account, "acct_test_c1");
@@ -2311,7 +2318,7 @@ await test("stripeRequest: test mode and live reads run at once; a live write be
     assert.equal(liveCards().length, 3);
     // The body is in no note and no log line
     assert.ok(!JSON.stringify(c1Notes()).includes("payment_intent") && !JSON.stringify(c1Notes()).includes("percent_off"), "no body in notes");
-    const logged = callArgs("stripeRequest");
+    const logged = [...callArgs("stripeRead"), ...callArgs("stripeWrite")];
     assert.ok(logged.length >= 5 && logged.every((r) => !r.args.includes("pi_1") && !r.args.includes("percent_off")), "no body in the log");
     assert.ok(logged.some((r) => r.args.includes('"path":"/v1/refunds"')), "method and path are");
     assert.ok(q(`SELECT COUNT(*) AS n FROM stripe_api_log WHERE company_id = 'c1' AND holder = 'mcp_live'`)[0].n >= 5, "the proxy's own log, named as the outside agent's");
@@ -2319,15 +2326,88 @@ await test("stripeRequest: test mode and live reads run at once; a live write be
   });
 });
 
-await test("stripeRequest's annotations: a title, destructive and open-world", async () => {
+await test("tools/list: stripeRead (read-only, no method) and stripeWrite (POST or DELETE, destructive), both naming the Stripe API; no stripeRequest", async () => {
   const list = (await (await rpc(build.access_token, { jsonrpc: "2.0", id: 1, method: "tools/list" })).json()) as any;
-  const t = list.result.tools.find((x: any) => x.name === "stripeRequest");
-  assert.equal(t.title, "Stripe API request");
-  assert.equal(t.annotations.destructiveHint, true);
-  assert.equal(t.annotations.openWorldHint, true);
-  assert.equal(t.annotations.readOnlyHint, false);
-  assert.match(t.description, /A live POST or DELETE doesn't run here: it waits for the founder's approval/);
-  assert.doesNotMatch(t.description, /moves real money at once/);
+  const tool = (name: string) => list.result.tools.find((x: any) => x.name === name);
+  assert.equal(tool("stripeRequest"), undefined, "the catch-all tool isn't listed");
+  const read = tool("stripeRead");
+  assert.equal(read.title, "Read From Stripe");
+  assert.deepEqual(read.annotations, { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true });
+  assert.deepEqual(Object.keys(read.inputSchema.properties).sort(), ["company", "mode", "path"], "no method parameter");
+  assert.equal(read.inputSchema.additionalProperties, false);
+  assert.match(read.description, /Stripe API \(https:\/\/docs\.stripe\.com\/api\)/);
+  const write = tool("stripeWrite");
+  assert.equal(write.title, "Write To Stripe");
+  assert.deepEqual(write.annotations, { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true });
+  assert.deepEqual(write.inputSchema.properties.method.enum, ["POST", "DELETE"]);
+  assert.match(write.description, /Stripe API \(https:\/\/docs\.stripe\.com\/api\)/);
+  assert.match(write.description, /A live write never runs here: it waits for the founder's click/);
+  assert.doesNotMatch(write.description, /moves real money at once/);
+  // Neither takes both a safe and an unsafe method
+  for (const t of [read, write]) {
+    const m = (t.inputSchema.properties.method?.enum as string[] | undefined) ?? ["GET"];
+    assert.ok(!(m.includes("GET") && m.some((x) => x !== "GET")), `${t.name} mixes GET and writes`);
+  }
+});
+
+await test("stripeRead refuses anything but a GET, stripeWrite refuses a GET; nothing reaches Stripe", async () => {
+  await withStripe(async (stripeCalls) => {
+    freshMinute();
+    const before = stripeCalls.length;
+    const cards = () => [...companies.c1.sql.exec("SELECT id FROM card WHERE json_extract(payload, '$._action') = 'stripe_live_request'")].length;
+    const cardsBefore = cards();
+    for (const args of [
+      { mode: "live", method: "POST", path: "/v1/refunds" },
+      { mode: "test", method: "DELETE", path: "/v1/coupons/SPRING" },
+      { mode: "live", path: "/v1/products", body: "name=Box" }
+    ]) {
+      const r = await callTool(build.access_token, "stripeRead", args);
+      assert.equal(r.result.isError, true, JSON.stringify(args));
+      assert.match(r.result.content[0].text, /Invalid arguments/);
+    }
+    for (const mode of ["test", "live"]) {
+      const r = await callTool(build.access_token, "stripeWrite", { mode, method: "GET", path: "/v1/charges" });
+      assert.equal(r.result.isError, true, mode);
+      assert.match(r.result.content[0].text, /Invalid arguments/);
+    }
+    const noBody = await callTool(build.access_token, "stripeWrite", { mode: "test", method: "DELETE", path: "/v1/coupons/SPRING", body: "x=1" });
+    assert.match(noBody.result.content[0].text, /body is for POST only/);
+    assert.equal(stripeCalls.length, before, "nothing sent");
+    assert.equal(cards(), cardsBefore, "no card");
+  });
+});
+
+await test("stripeRequest, unlisted, still works from a cached tool list: GET as stripeRead, POST and DELETE as stripeWrite (a live write a card with a confirm link); logged under the name asked, body masked", async () => {
+  const rejectCards = () => companies.c1.sql.exec("UPDATE card SET status = 'rejected', decided_at = ? WHERE status IN ('pending', 'sending')", now);
+  rejectCards();
+  await withStripe(async (stripeCalls) => {
+    freshMinute();
+    const charges = await callTool(build.access_token, "stripeRequest", { mode: "live", method: "GET", path: "/v1/charges?limit=3" });
+    assert.equal(charges.result.isError, false, charges.result.content[0].text);
+    assert.equal(toolJson(charges).mode, "live");
+    assert.equal(stripeCalls.at(-1)!.path, "/v1/charges");
+    assert.equal(stripeCalls.at(-1)!.account, "acct_live_c1");
+    const writes = () => stripeCalls.filter((c) => c.method !== "GET").length;
+    const sent = writes();
+    const refund = toolJson(await callTool(build.access_token, "stripeRequest", { mode: "live", method: "POST", path: "/v1/refunds", body: "payment_intent=pi_1&amount=500" }));
+    assert.equal(refund.waitingForFounder, true, JSON.stringify(refund));
+    assert.equal(refund.request, "POST /v1/refunds");
+    assert.match(refund.approvalUrl, /^https:\/\/openpolsia\.com\/mcp\/approve\/opap_/);
+    const del = toolJson(await callTool(build.access_token, "stripeRequest", { mode: "live", method: "DELETE", path: "/v1/coupons/SPRING" }));
+    assert.equal(del.waitingForFounder, true);
+    assert.equal(writes(), sent, "no live write sent");
+    assert.equal(c1Notes().at(-1).content, "(Note: An outside agent (MCP) asked you to approve a live Stripe request: `DELETE /v1/coupons/SPRING` (a card and a confirm link).)");
+    const made = await callTool(build.access_token, "stripeRequest", { mode: "test", method: "POST", path: "/v1/coupons", body: "percent_off=10&duration=once&id=OLD" });
+    assert.equal(made.result.isError, false, made.result.content[0].text);
+    assert.equal(stripeCalls.at(-1)!.account, "acct_test_c1");
+    // The old schema's rules: a body with GET, an unknown method
+    assert.equal((await callTool(build.access_token, "stripeRequest", { mode: "test", method: "GET", path: "/v1/charges", body: "x=1" })).result.isError, true);
+    assert.equal((await callTool(build.access_token, "stripeRequest", { mode: "test", method: "PATCH", path: "/v1/charges" })).result.isError, true);
+    const logged = callArgs("stripeRequest");
+    assert.ok(logged.length >= 4, "logged under the name asked");
+    assert.ok(logged.every((r) => !r.args.includes("pi_1") && !r.args.includes("percent_off") && !r.args.includes("limit=3")), "no body or query in the log");
+  });
+  rejectCards();
 });
 
 await test("stripeBranding over MCP: live changes at once, no card", async () => {
@@ -3437,6 +3517,15 @@ await test("step 7: the connection works on c1; every new tool is listed", async
   for (const t of ["generateImage", "restoreAppDb", "deleteRepo", ...STEP7_TOOLS]) assert.ok(names.includes(t), t);
 });
 
+await test("generateImage is for design assets of the company's own apps (Claude's policy §4.B): title, description", async () => {
+  const list = (await (await rpc(build.access_token, { jsonrpc: "2.0", id: 1, method: "tools/list" })).json()) as any;
+  const t = list.result.tools.find((x: any) => x.name === "generateImage");
+  assert.equal(t.title, "Generate Design Asset");
+  assert.match(t.description, /^Make a design asset for the company's own website and apps: a logo, icon, hero or section image, illustration, social or Open Graph \(OG\) image, or UI mockup\./);
+  assert.match(t.description, /not photos of real people, and not images for their own sake/);
+  assert.match(t.description, /saved as a document for the company's apps/);
+});
+
 await test("generateImage: the company AI's tool (same document, monthly limit), with a note; a replaced image is kept in the trash", async () => {
   const before = aiRuns.length;
   const r = await s7("generateImage", { prompt: "A calm blue hero", name: "Hero Shot" });
@@ -3987,14 +4076,14 @@ const openLink = (url: string, cookie?: string) => call(url, cookie ? { headers:
 const clickLink = (url: string, cookie: string, decision: string | null = "approve", extra: Record<string, string> = {}) =>
   call(url, { method: "POST", headers: sameSite(cookie, { "content-type": "application/x-www-form-urlencoded", ...extra }), body: decision === null ? "" : form({ decision }) });
 
-await test("a live Stripe request from stripeRequest: the model's decideCard can't approve it (a fresh link only); the owner's confirm link sends it once, needs their session, expires; reject works", async () => {
+await test("a live Stripe request from stripeWrite: the model's decideCard can't approve it (a fresh link only); the owner's confirm link sends it once, needs their session, expires; reject works", async () => {
   clearCards();
   await withStripe(async (stripeCalls) => {
     (companies.c1.apps as any).stripe.keyOf = async (holder: string) => (holder === "ai_live" ? liveKey : null);
     main.prepare("DELETE FROM daily_cap WHERE kind LIKE 'stripe_refund%'").run();
     const refunds = () => stripeCalls.filter((c) => c.path === "/v1/refunds");
     freshMinute();
-    const asked = toolJson(await callTool(T, "stripeRequest", { mode: "live", method: "POST", path: "/v1/refunds", body: "payment_intent=pi_1&amount=500" }));
+    const asked = toolJson(await callTool(T, "stripeWrite", { mode: "live", method: "POST", path: "/v1/refunds", body: "payment_intent=pi_1&amount=500" }));
     assert.equal(asked.waitingForFounder, true);
     const id: string = asked.cardId;
     const link: string = asked.approvalUrl;
@@ -4086,7 +4175,7 @@ await test("a live Stripe request from stripeRequest: the model's decideCard can
 
     // Expired after 15 minutes: refused, the card still waits
     freshMinute();
-    const late = toolJson(await callTool(T, "stripeRequest", { mode: "live", method: "POST", path: "/v1/refunds", body: "payment_intent=pi_1&amount=700" }));
+    const late = toolJson(await callTool(T, "stripeWrite", { mode: "live", method: "POST", path: "/v1/refunds", body: "payment_intent=pi_1&amount=700" }));
     main.prepare(`UPDATE stripe_approval_link SET expires_at = ? WHERE card_id = ?`).run(Date.now() - 1, late.cardId);
     const expired = await clickLink(late.approvalUrl, founder);
     assert.equal(expired.status, 410);
@@ -4103,7 +4192,7 @@ await test("a live Stripe request from stripeRequest: the model's decideCard can
     assert.equal(refunds().length, 1);
     // The model can reject one too (nothing is sent)
     freshMinute();
-    const third = toolJson(await callTool(T, "stripeRequest", { mode: "live", method: "POST", path: "/v1/refunds", body: "payment_intent=pi_1&amount=800" }));
+    const third = toolJson(await callTool(T, "stripeWrite", { mode: "live", method: "POST", path: "/v1/refunds", body: "payment_intent=pi_1&amount=800" }));
     assert.equal((await tool("decideCard", { id: third.cardId, decision: "reject" })).isError, false);
     assert.equal(c1Card(third.cardId).status, "rejected");
     assert.equal(refunds().length, 1);
@@ -4143,7 +4232,7 @@ await test("a live Stripe card made by askApproval (the AI's key): decideCard ov
     assert.equal(capped.isError, true);
     assert.match(capped.text, /50 confirm links today/);
     freshMinute();
-    const noLink = toolJson(await callTool(T, "stripeRequest", { mode: "live", method: "POST", path: "/v1/refunds", body: "payment_intent=pi_1&amount=600" }));
+    const noLink = toolJson(await callTool(T, "stripeWrite", { mode: "live", method: "POST", path: "/v1/refunds", body: "payment_intent=pi_1&amount=600" }));
     assert.equal(noLink.waitingForFounder, true);
     assert.equal(noLink.approvalUrl, undefined);
     assert.match(noLink.note, /50 confirm links today.*decideCard approve with this card id gives the founder a confirm link/);
@@ -4169,7 +4258,7 @@ await test("the confirm page shows what is sent: amounts from the parameters (a 
     const sent = () => stripeCalls.filter((c) => c.method === "POST");
     const pageOf = async (body: string, path = "/v1/refunds") => {
       freshMinute();
-      const asked = toolJson(await callTool(T, "stripeRequest", { mode: "live", method: "POST", path, body }));
+      const asked = toolJson(await callTool(T, "stripeWrite", { mode: "live", method: "POST", path, body }));
       assert.equal(asked.waitingForFounder, true, JSON.stringify(asked));
       const r = await openLink(asked.approvalUrl, founder);
       assert.equal(r.status, 200);
