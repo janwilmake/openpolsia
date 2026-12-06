@@ -77,10 +77,12 @@ export interface SecretInfo {
  *  bash; see stripe-apps.ts). A new secret can't take one; a secret that
  *  already has one stays the founder's (in bash it then wins). */
 export const PAYMENT_ENV_NAMES = ["STRIPE_KEY", "STRIPE_API_HOST", "STRIPE_WEBHOOK_SECRET"];
+/** Names OpenPolsia gives the AI's bash itself (not apps): a secret can't take them */
+const AI_PAYMENT_NAMES = ["STRIPE_LIVE_KEY"];
 
 /** secretNameError for a secret that doesn't exist yet. */
 export function newSecretNameError(name: string): string | null {
-  if (PAYMENT_ENV_NAMES.includes(name)) return `${name} is set by OpenPolsia for payments; pick another name.`;
+  if (PAYMENT_ENV_NAMES.includes(name) || AI_PAYMENT_NAMES.includes(name)) return `${name} is set by OpenPolsia for payments; pick another name.`;
   return secretNameError(name);
 }
 

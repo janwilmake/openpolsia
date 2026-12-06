@@ -535,6 +535,11 @@ await test("every tools/call is logged (secrets masked) and the grant shows as u
   assert.ok(rows.some((r) => r.tool === "whoami" && r.ok === 1));
   assert.ok(rows.some((r) => r.tool === "decideCard" && r.ok === 0), "refused calls too");
   assert.equal(argsSummary({ name: "K", value: "v4lue" }, "setSecret"), '{"name":"K","value":"***"}');
+  assert.equal(
+    argsSummary({ mode: "live", method: "GET", path: "/v1/customers/search?query=email:'jane@x.com'" }, "stripeRequest"),
+    '{"mode":"live","method":"GET","path":"/v1/customers/search?…"}',
+    "no query string (customer details) in the call log"
+  );
   assert.equal(argsSummary({ mode: "live", method: "POST", path: "/v1/refunds", body: { payment_intent: "pi_1" } }, "stripeRequest"), '{"mode":"live","method":"POST","path":"/v1/refunds","body":"***"}');
   assert.equal(argsSummary({ value: "shown" }, "writeFile"), '{"value":"shown"}', "only those tools' fields");
   assert.equal(argsSummary({ apiKey: "sk_live_123", token: "x", nested: { password: "p" }, sql: "SELECT 1" }), '{"apiKey":"***","token":"***","nested":{"password":"***"},"sql":"SELECT 1"}');
@@ -1788,7 +1793,7 @@ await test("stripeRequest: a live request that needs a card for the AI goes stra
     const logged = callArgs("stripeRequest");
     assert.ok(logged.length >= 5 && logged.every((r) => !r.args.includes("pi_1") && !r.args.includes("percent_off")), "no body in the log");
     assert.ok(logged.some((r) => r.args.includes('"path":"/v1/refunds"')), "method and path are");
-    assert.ok(q(`SELECT COUNT(*) AS n FROM stripe_api_log WHERE company_id = 'c1' AND holder = 'ai_live'`)[0].n >= 5, "the proxy's own log, as for the AI");
+    assert.ok(q(`SELECT COUNT(*) AS n FROM stripe_api_log WHERE company_id = 'c1' AND holder = 'mcp_live'`)[0].n >= 5, "the proxy's own log, named as the outside agent's");
   });
 });
 

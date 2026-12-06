@@ -92,6 +92,11 @@ export function argsSummary(args: unknown, tool = ""): string {
     if (Array.isArray(v)) return v.slice(0, 5).map((x) => walk(x, depth + 1));
     return Object.fromEntries(Object.entries(v).slice(0, 12).map(([k, x]) => [k, SECRET.test(k) || (depth === 0 && masked.includes(k)) ? "***" : walk(x, depth + 1)]));
   };
+  // A Stripe path's query string can hold customer details (search by email)
+  if (tool === "stripeRequest" && args && typeof args === "object" && typeof (args as any).path === "string") {
+    const path: string = (args as any).path;
+    args = { ...(args as object), path: path.includes("?") ? path.slice(0, path.indexOf("?")) + "?…" : path };
+  }
   const s = JSON.stringify(walk(args ?? {}, 0)) ?? "";
   return s.length > 300 ? s.slice(0, 300) + "…" : s;
 }

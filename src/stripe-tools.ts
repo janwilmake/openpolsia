@@ -471,7 +471,7 @@ export function stripeRequestTool(c: StripeToolsContext) {
           body: method === "POST" ? form : undefined
         }),
         c.env,
-        { via: "ai", companyId: c.companyId, approved: true }
+        { via: "ai", companyId: c.companyId, approved: true, logAs: `mcp_${mode}` }
       );
       const text = await res.text();
       let json: unknown = text;

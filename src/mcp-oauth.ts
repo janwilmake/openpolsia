@@ -631,7 +631,7 @@ const errorPage = (message: string, status = 400) => new Response(oauthErrorPage
 
 /** The signature that ties the consent form to this request and this user. */
 const consentSig = (env: Env, userId: string, ts: string, r: AuthRequest) =>
-  hmac(env.BETTER_AUTH_SECRET, ["mcp-consent", userId, ts, r.client.client_id, r.redirect_uri, r.code_challenge, r.state, r.resource].join("\n"));
+  hmac(env.BETTER_AUTH_SECRET, ["mcp-consent-full", userId, ts, r.client.client_id, r.redirect_uri, r.code_challenge, r.state, r.resource].join("\n"));
 
 async function consentPage(env: Env, userId: string, r: AuthRequest, error?: string, status = 200): Promise<Response> {
   const { results } = await env.DB.prepare(`SELECT id, name FROM "company" WHERE user_id = ? ORDER BY created_at DESC`).bind(userId).all<{ id: string; name: string }>();
