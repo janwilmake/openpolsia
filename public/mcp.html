@@ -197,6 +197,13 @@
       text-decoration: none;
       margin: 8px 0 4px;
     }
+    .cta-alt {
+      font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif;
+      font-size: 15px;
+      color: #111;
+      margin-left: 16px;
+      text-underline-offset: 3px;
+    }
     table.swap {
       width: 100%;
       border-collapse: collapse;
@@ -233,6 +240,7 @@
     @media (prefers-color-scheme: dark) {
       .lead { color: #e0e0e0; }
       .cta { background: #e0e0e0; color: #111; }
+      .cta-alt { color: #e0e0e0; }
       table.swap th { border-bottom-color: #e0e0e0; color: #e0e0e0; }
       table.swap td { border-bottom-color: #333; color: #ccc; }
       table.swap td.usual { color: #888; }
@@ -249,7 +257,8 @@
 
     <h2>Your whole company in one connection for Claude.</h2>
     <p class="lead">Claude can already write your website, your emails and your shop. Running them is the hard part: a host, a database, an email provider, payments, a domain, analytics, each with its own account, API key and bill. Open Polsia is one MCP server that comes with all of it. Add it to Claude once, and ask for what your company needs.</p>
-    <a class="cta" href="#install">Install it in Claude</a>
+    <a class="cta" href="https://claude.ai/customize/connectors?modal=add-custom-connector&amp;connectorName=Open%20Polsia&amp;connectorUrl=https%3A%2F%2Fopenpolsia.com%2Fmcp" target="_blank" rel="noopener">Add to Claude</a>
+    <a class="cta-alt" href="#install">How it works</a>
 
     <h3>One connection instead of ten</h3>
     <table class="swap">
@@ -277,14 +286,12 @@
 
     <h3 id="install">Install (about 5 minutes)</h3>
     <ol>
-      <li>Install the <a href="https://claude.ai/download">Claude desktop app</a> and sign in.</li>
-      <li>Create your company on <a href="/new">openpolsia.com</a>: sign in with Google, give it a name. It's free to start.</li>
-      <li>In the Claude app: <b>Customize → Connectors → + Add → Add custom connector</b>. Paste this address and click <b>Add</b>:
-        <div class="cmd"><code>https://openpolsia.com/mcp</code><button type="button" class="copy">Copy</button></div>
-      </li>
-      <li>Click <b>Connect</b>. Sign in with the same Google account, choose your company and click <b>Allow</b>.</li>
-      <li>Open the <b>Code</b> tab and ask Claude for something. Code can send files and folders to your company; a plain chat can only write text.</li>
+      <li><a class="cta" href="https://claude.ai/customize/connectors?modal=add-custom-connector&amp;connectorName=Open%20Polsia&amp;connectorUrl=https%3A%2F%2Fopenpolsia.com%2Fmcp" target="_blank" rel="noopener">Add to Claude</a><br>Claude opens with Open Polsia filled in. Click <b>Add</b>, then <b>Connect</b>.</li>
+      <li>Sign in with Google and choose your company, or create one: it's free to start. Click <b>Allow</b>.</li>
+      <li>Open the <a href="https://claude.ai/download">Claude desktop app</a>, go to the <b>Code</b> tab and ask Claude for something. Code can send files and folders to your company; a plain chat can only write text.</li>
     </ol>
+    <p class="note">The button doesn't work? In Claude: <b>Customize → Connectors → + Add → Add custom connector</b>, with this address:</p>
+    <div class="cmd"><code>https://openpolsia.com/mcp</code><button type="button" class="copy">Copy</button></div>
     <p class="note">One connection is one company: add the connector twice for two companies.</p>
 
     <h3>What Claude can do</h3>
