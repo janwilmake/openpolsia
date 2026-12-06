@@ -30,7 +30,8 @@ const TESTS = {
   sites: ["sites-domain-test"], // the real worker with a fake D1
   stripe: ["stripe-test"],
   trash: ["trash-test"],
-  usage: ["usage-test"]
+  usage: ["usage-test"],
+  "weekly-review": ["weekly-review-test"] // the weekly review: detection, sendWeeklyUpdate, the reminders, the stop link
 };
 
 const name = process.argv[2];

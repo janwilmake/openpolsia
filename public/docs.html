@@ -173,9 +173,18 @@
       <tr><th>Analytics</th><td>Visitors, sources, sign-ups, errors and revenue; the company at a glance. <code>getAnalytics</code> <code>overview</code></td></tr>
       <tr><th>Secrets</th><td>API keys for your apps. Values come by a one-time link, never through the chat, and are never shown. <code>listSecrets</code> <code>uploadSecretLink</code> <code>deleteSecret</code></td></tr>
       <tr><th>Trash</th><td>Deleted things stay 7 days. <code>deleteDocuments</code> <code>listTrash</code> <code>restoreFromTrash</code></td></tr>
-      <tr><th>Routines</th><td>Start your Claude routines on company events, such as a new sale or email. <code>setRoutineTrigger</code> <code>listRoutineTriggers</code> <code>deleteRoutineTrigger</code> <code>testRoutineTrigger</code></td></tr>
+      <tr><th>Routines</th><td>Start your Claude routines on company events, such as a new sale or email; the weekly review's email to you. <code>setRoutineTrigger</code> <code>listRoutineTriggers</code> <code>deleteRoutineTrigger</code> <code>testRoutineTrigger</code> <code>sendWeeklyUpdate</code></td></tr>
     </table>
     <p>Try: "Start a company for my idea and put a landing page live", "Add a €29 checkout to my site", "Any customer email waiting for a reply?"</p>
+
+    <h3 id="weekly-review">Weekly review</h3>
+    <p>Once a week, Claude checks your visitors, sign-ups and revenue, and emails you what to do this week. To set it up, say this to Claude with OpenPolsia connected:</p>
+    <pre>set up my weekly review</pre>
+    <ul>
+      <li>It runs as a scheduled task on your own Claude account (Pro, Max, Ultra, Team or Enterprise plan), at <a href="https://claude.ai/code/routines">claude.ai/code/routines</a>. Claude shows you its prompt and schedule first.</li>
+      <li>Click Run now once: the first weekly update arrives by email. Pause or change the task there any time.</li>
+      <li>Until a weekly update arrives, we email you a reminder, at most 4, a week apart. Each has a link to stop them.</li>
+    </ul>
 
     <h3 id="safety">Safety</h3>
     <ul>

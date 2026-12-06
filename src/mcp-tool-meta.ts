@@ -143,7 +143,10 @@ export const TOOL_META: Record<string, ToolMeta> = {
   setRoutineTrigger: write("Set Routine Trigger", true, true),
   listRoutineTriggers: read("List Routine Triggers"),
   deleteRoutineTrigger: destructive("Delete Routine Trigger", true),
-  testRoutineTrigger: write("Test Routine Trigger", false, true)
+  testRoutineTrigger: write("Test Routine Trigger", false, true),
+  // Email, but only to the founder's own address (weekly-review.ts): not
+  // destructive, so a scheduled run doesn't stop to ask
+  sendWeeklyUpdate: write("Email Weekly Update", false, true)
 };
 
 /** A tool with its title and all four hints (the tool's own win); the

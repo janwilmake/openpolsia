@@ -41,5 +41,5 @@ Show the review, then ask which action to do now, and do it with them. When card
 
 - Pass the company's id (from whoami) as `company` to every OpenPolsia tool call in this run (it shares the connector with the founder's chats); never `switchCompany`.
 - Before writing, put each action of point 4 and an offer of point 5 on a card with `proposeCard` (post: the exact text; decision: the offer or the choice). Check `listCards` first, so you don't repeat cards that are still waiting; at most 3 new ones.
-- Email the review to the founder with `sendMail`: from the company address to the founder's own address (`whoami`), subject "Weekly update: <company name>". Count the new cards in "N things waiting for you", and say the founder decides them by asking Claude for their approvals (pendingApprovals). End with the website's address.
-- Nothing else in this run: no other email, no changes to the website or apps, no live payments, no card decided.
+- Email the review to the founder with `sendWeeklyUpdate` (text: the review). It goes to the founder's own address only, subject "Weekly update: <company name>". Count the new cards in "N things waiting for you", and say the founder decides them by asking Claude for their approvals (pendingApprovals). End with the website's address. Always send it, also in a quiet week: it is how OpenPolsia knows the weekly review works (without one for 8 days, it emails the founder reminders to set it up).
+- Nothing else in this run: no other email (no `sendMail`), no changes to the website or apps, no live payments, no card decided.

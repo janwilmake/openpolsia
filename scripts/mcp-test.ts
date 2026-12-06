@@ -169,7 +169,8 @@ import { createCard } from "../src/cards";
 import { SKILL_SOURCES, parseFrontmatter } from "../src/mcp-skills";
 import { SKILL_NAMES, STAGE_RULES, isSkillName, nextSkill, type SkillName } from "../src/mcp-stage";
 import { SIGNUP_WORKER_TEMPLATE } from "../src/app-runtime";
-import { linkSite } from "../src/brand";
+import { linkSite, BRANDS } from "../src/brand";
+import { stopUrl } from "../src/weekly-review";
 
 const ROOT = process.env.OP_ROOT || process.cwd();
 let passed = 0;
@@ -252,6 +253,7 @@ main.exec(readFileSync(join(ROOT, "migrations/0042_mcp_sessions.sql"), "utf8"));
 // The store a connection came from (?ref= on the MCP address)
 main.exec(readFileSync(join(ROOT, "migrations/0050_mcp_grant_ref.sql"), "utf8"));
 main.exec(readFileSync(join(ROOT, "migrations/0044_routine_triggers.sql"), "utf8"));
+main.exec(readFileSync(join(ROOT, "migrations/0051_weekly_review.sql"), "utf8"));
 main.exec(readFileSync(join(ROOT, "migrations/0045_stripe_approval_link.sql"), "utf8"));
 main.exec(readFileSync(join(ROOT, "migrations/0049_mcp_upload_files.sql"), "utf8"));
 main.exec(readFileSync(join(ROOT, "migrations/0022_files.sql"), "utf8"));
@@ -582,7 +584,9 @@ await test("the company tools are exactly the one access level: the old Build to
       "checkDomain", "assignDomain", "updateCompany", "stripeRead", "stripeWrite", "stripeBranding",
       // MCP only, step 7: the company AI's last tools, and what the dashboard did
       "restoreAppDb", "deleteRepo", ...STEP7_TOOLS,
-      "setRoutineTrigger", "listRoutineTriggers", "deleteRoutineTrigger", "testRoutineTrigger"
+      "setRoutineTrigger", "listRoutineTriggers", "deleteRoutineTrigger", "testRoutineTrigger",
+      // The weekly review's email to the founder (weekly-review.ts)
+      "sendWeeklyUpdate"
     ].sort()
   );
   assert.deepEqual(toolNames(), MCP_TOOLS, "companyTools builds every listed tool, and no other");
@@ -5178,7 +5182,7 @@ const filesOnDisk = (name: string): string[] =>
 /** Prose and ```text blocks (the routine prompts); code blocks (js, html, sql) left out */
 const prose = (text: string) => text.replace(/```(?!text)[a-z]*\n[\s\S]*?```/g, "");
 /** Words that look like tool names (camelCase) and aren't: tool parameters (library methods after a dot are skipped) */
-const NOT_TOOLS = new Set(["needsReply", "contentType"]);
+const NOT_TOOLS = new Set(["needsReply", "contentType", "weeklyReview"]);
 const modernHeaders = (method: string) => ({ "mcp-protocol-version": "2026-07-28", "mcp-method": method });
 const modernBody = (id: number, method: string, params: Record<string, unknown> = {}) => ({
   jsonrpc: "2.0",
@@ -6048,6 +6052,38 @@ await test("Firmkit: a live Stripe write (stripeWrite) over firmkit.cc: the conf
     assert.equal(new URLSearchParams(sent.body).get("name"), "OpenPolsia Spring");
     assert.equal(new URLSearchParams(sent.body).get("metadata[apps]"), "acme.openpolsia.app");
   });
+});
+
+// ---------- The weekly review (weekly-review.ts; its own checks: check.mjs weekly-review) ----------
+
+await test("weekly review over MCP: whoami says it isn't set up and offers setup-routines; sendWeeklyUpdate goes to the owner's own address only (a to argument is ignored), is noted, and then whoami says it is set up", async () => {
+  main.prepare(`INSERT INTO "user" (id, name, email, emailVerified, createdAt, updatedAt) VALUES ('u8', 'Eight Person', 'eight@example.com', 1, ?, ?)`).run(now, now);
+  addCompany("w8", "u8", "weekly-co", "Weekly Co", { used: now, created: now });
+  const g = await rawConnect(await sessionCookie("u8"), skillsClient);
+  const s = await initSession(g.access_token);
+  const before = (await sessionTool(g.access_token, s.sid, "whoami")).json.weeklyReview;
+  assert.equal(before.setUp, false);
+  assert.equal(before.lastUpdate, null);
+  assert.match(before.next, /setup-routines/);
+  assert.match(before.next, /sendWeeklyUpdate/);
+  const short = await sessionTool(g.access_token, s.sid, "sendWeeklyUpdate", { text: "hi" });
+  assert.equal(short.isError, true, "too short to be an update");
+  const sent = await sessionTool(g.access_token, s.sid, "sendWeeklyUpdate", { text: "Tried a Reddit post, result 40 visitors.\nYou have 2 things waiting for you.", to: "someone@evil.example" });
+  assert.equal(sent.isError, false, JSON.stringify(sent.json));
+  assert.deepEqual(sent.json, { sent: true, dryRun: true, to: "eight@example.com", subject: "Weekly update: Weekly Co" });
+  const after = (await sessionTool(g.access_token, s.sid, "whoami")).json.weeklyReview;
+  assert.equal(after.setUp, true);
+  assert.equal(after.next, undefined, "nothing to offer");
+  assert.equal(q(`SELECT updates FROM weekly_review WHERE company_id = 'w8'`)[0].updates, 1);
+  const notes = [...companies.w8.sql.exec("SELECT content FROM chat_message ORDER BY created_at")].map((r: any) => r.content);
+  assert.ok(notes.includes("(Note: An outside agent (MCP) emailed you the weekly update (dry run).)"), notes.join(" | "));
+  // The reminders' stop link, through the worker
+  const bad = await call(`${ORIGIN}/weekly-review/stop/u8.nope`);
+  assert.equal(bad.status, 404);
+  assert.match(await bad.text(), /Link not valid/);
+  const good = await call(await stopUrl(SECRET, "u8", BRANDS.openpolsia), { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded", origin: "https://mail.example" }, body: "List-Unsubscribe=One-Click" });
+  assert.equal(good.status, 200, "a mail client's one-click POST from anywhere");
+  assert.equal(q(`SELECT user_id FROM weekly_review_stop WHERE user_id = 'u8'`).length, 1);
 });
 
 for (const co of Object.values(companies)) co.cleanup?.();

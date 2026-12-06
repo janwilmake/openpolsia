@@ -4,6 +4,7 @@ import { NEW_COMPANY_ACTIVE_SQL } from "./plan";
 import { newCompanySlug } from "./slugs";
 import { forgetMcpCompany } from "./mcp-oauth";
 import { forgetRoutineTriggers } from "./routine-triggers";
+import { forgetWeeklyReview } from "./weekly-review";
 import { removeCompanyDomains } from "./domains";
 import { removeMailDomain } from "./mail-domain";
 import { removeCompanyStripe } from "./stripe-connect";
@@ -98,6 +99,8 @@ export async function deleteCompanyEverything(env: Env, waitUntil: (p: Promise<u
   await forgetMcpCompany(env.DB, companyId).catch((e) => console.log("mcp forget on company delete failed", String(e).slice(0, 120)));
   // ... and its events no longer start the founder's routines (their tokens go)
   await forgetRoutineTriggers(env.DB, companyId).catch((e) => console.log("routine triggers forget on company delete failed", String(e).slice(0, 120)));
+  // ... and its weekly review reminders
+  await forgetWeeklyReview(env.DB, companyId).catch((e) => console.log("weekly review forget on company delete failed", String(e).slice(0, 120)));
 
   // Destroy the Durable Object's data
   const stub = env.COMPANY_DO.get(env.COMPANY_DO.idFromName(companyId));

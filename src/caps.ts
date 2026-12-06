@@ -21,6 +21,12 @@ export const DAILY_CAPS = {
   /** Emails to founders about their apps' monthly budget (80%, reached;
    *  once a month each per company, see usage.ts). */
   usage_email: 2000,
+  /** Weekly updates the founders' weekly review routines email them
+   *  (sendWeeklyUpdate; also 3 per company, see weekly-review.ts). */
+  weekly_update_email: 3000,
+  /** Reminders to set up the weekly review (weekly-review.ts; at most 4
+   *  per company, one a week, one a day per founder). */
+  weekly_nudge_email: 1000,
   /** New OAuth clients registered for MCP (dynamic client registration, see
    *  mcp-oauth.ts; also REGISTER_PER_IP per IP address or IPv6 /64; the same
    *  public client registered again counts nothing) */

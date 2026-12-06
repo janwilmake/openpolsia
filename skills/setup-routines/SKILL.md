@@ -1,6 +1,6 @@
 ---
 name: setup-routines
-description: "Set up Claude scheduled tasks (formerly routines) that run the founder's OpenPolsia company while they're away: a weekly review emailed to them, a weekly growth run and a daily email check, with the exact prompts; routines that start on an event (a customer email, payment, sign-up, app error); and turn the company's older recurring tasks into scheduled tasks. Use when the founder wants things to run by themselves or asks about routines or schedules."
+description: "Set up Claude scheduled tasks (formerly routines) that run the founder's OpenPolsia company while they're away: a weekly review emailed to them, a weekly growth run and a daily email check, with the exact prompts; routines that start on an event (a customer email, payment, sign-up, app error); and turn the company's older recurring tasks into scheduled tasks. Use when the founder says \"set up my weekly review\", wants things to run by themselves, or asks about routines or schedules, and when whoami says the weekly review isn't set up."
 ---
 
 # Set up routines
@@ -33,6 +33,8 @@ Propose them (prompts.md in this skill has each exact prompt; fill in the compan
 | OpenPolsia weekly review (<slug>) | weekly, Monday 08:07 | Weekly review |
 | OpenPolsia email (<slug>) | daily, 09:07 | Answer email |
 
+The weekly review comes first: every company should have one. When the founder asked only for it ("set up my weekly review"), set up that one, then offer the other two. It ends by emailing the founder with `sendWeeklyUpdate`; until a weekly update arrives, OpenPolsia emails the founder reminders to set it up (whoami's weeklyReview says whether it works).
+
 Growth runs a few hours before the review, so the review can report what it tried. A few minutes past the hour starts closer to the time than on the hour. Ask for the founder's time zone; a custom cron is in UTC.
 
 ## 3. The founder's own routines
@@ -46,7 +48,7 @@ For each one, first show the founder its full prompt, filled in, with its name a
 - If you can create scheduled tasks yourself (in Claude Code: the /schedule command or a schedule tool), create it with the name, schedule and prompt, and keep only the OpenPolsia connector unless the work needs another.
 - Otherwise give the founder the steps: claude.ai/code/routines, New task, the name, paste the prompt, the schedule, no repository needed, and under Connectors keep OpenPolsia. Or type /schedule in Claude Code and paste the prompt.
 
-Then ask the founder to click Run now once and look at the run: did it reach OpenPolsia's tools, and did the email or cards arrive? If the connector's tools were missing in the run, say so plainly: the routine can't work until that is fixed. The cards a run makes wait in `pendingApprovals`.
+Then ask the founder to click Run now once and look at the run: did it reach OpenPolsia's tools, and did the email or cards arrive? For the weekly review, the weekly update email arriving is the proof (whoami's weeklyReview then says it is set up), and the reminders stop. If the connector's tools were missing in the run, say so plainly: the routine can't work until that is fixed. The cards a run makes wait in `pendingApprovals`.
 
 ## 5. Started by an event
 

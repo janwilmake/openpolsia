@@ -264,15 +264,19 @@ export async function sendCompanyEmail(
  *  brand: the company's (brand.ts companyBrand): the sender's name, the
  *  text and its links in that brand (a Firmkit founder reads Firmkit and
  *  firmkit.cc). The address stays noreply@openpolsia.com for every brand
- *  until firmkit.cloud is a verified sending domain. */
+ *  until firmkit.cloud is a verified sending domain.
+ *  html: also an HTML part (links behind their text). headers: e.g.
+ *  List-Unsubscribe. textIsData: the subject and body are sent as given
+ *  (text the model wrote: never rewritten into the brand). */
 export async function sendPlatformEmail(
   resendApiKey: string,
-  mail: { to: string; subject: string; text: string; brand?: Brand },
+  mail: { to: string; subject: string; text: string; html?: string; brand?: Brand; headers?: Record<string, string>; textIsData?: boolean },
   idempotencyKey?: string
 ): Promise<boolean> {
   const to = singleAddress(mail.to);
   if (!to || !resendApiKey) return false;
   const brand = mail.brand || DEFAULT_BRAND;
+  const b = (s: string) => (mail.textIsData ? s : brandText(s, brand));
   try {
     const res = await fetch("https://api.resend.com/emails", {
       method: "POST",
@@ -281,7 +285,14 @@ export async function sendPlatformEmail(
         "Content-Type": "application/json",
         ...(idempotencyKey ? { "Idempotency-Key": idempotencyKey.slice(0, 256) } : {})
       },
-      body: JSON.stringify({ from: `${brand.name} <noreply@openpolsia.com>`, to: [to], subject: brandText(mail.subject, brand), text: brandText(mail.text, brand) })
+      body: JSON.stringify({
+        from: `${brand.name} <noreply@openpolsia.com>`,
+        to: [to],
+        subject: b(mail.subject),
+        text: b(mail.text),
+        ...(mail.html ? { html: b(mail.html) } : {}),
+        ...(mail.headers ? { headers: mail.headers } : {})
+      })
     });
     if (!res.ok) console.log("platform email failed", res.status);
     return res.ok;
