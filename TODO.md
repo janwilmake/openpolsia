@@ -48,7 +48,7 @@ What waits on whom. Updated by Claude at the end of every work session; last upd
 
 ## In progress (Claude)
 
-- [ ] **Landing page design + visual QA** (recipe, PR open; our answer to Polsia's "Better Landing Page Design"): start-my-business picks a design direction from the idea, starts from a small template with CSS motion (`landing-page.md`), and screenshots the preview on desktop and phone before every `promoteApp` (at most 3 rounds of fixes); launch does the same. Skill text only, no new tool. After merge: run the evals `skill-start-my-business` and `skill-start-my-business-landing`.
+- [ ] **Landing page design + visual QA** (recipe, [#214](https://github.com/janwilmake/openpolsia/pull/214); our answer to Polsia's "Better Landing Page Design"): start-my-business picks a design direction from the idea, starts from a small template with CSS motion (`landing-page.md`), and screenshots the preview on desktop and phone before every `promoteApp` (at most 3 rounds of fixes); launch does the same. Skill text only, no new tool. After merge: run the evals `skill-start-my-business` and `skill-start-my-business-landing`.
 
 - [ ] **/agents: logo grid** (PR open): "Pick your AI" is logo + name tiles only; the table below keeps the details. Done before it: landing page's Other AI clients, Also works in, /features (#195); client pages, capability pages, /agents, sitemap (#194).
 
