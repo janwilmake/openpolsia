@@ -592,9 +592,11 @@ export async function handleAdmin(request: Request, env: Env, auth: Auth, url: U
       return json(out, "error" in out ? 400 : 200);
     }
 
-    // POST /admin/api/company/:id/stripe/fee-returns {mode?: "live"|"test", apply?: true, after?, limit?}:
+    // POST /admin/api/company/:id/stripe/fee-returns {mode?: "live"|"test", apply?: true, after?, limit?, includeDisputes?: 1}:
     // OpenPolsia's fee on the company's refunds that didn't go back (refunds
-    // from before fees went back by themselves), one page of up to 100
+    // from before fees went back by themselves); lost disputes only with
+    // includeDisputes (1 or true), and only those lost from the start of
+    // that rule (older ones keep the fee), one page of up to 100
     // charges (newest first; pass the answer's `next` as `after` for the
     // next page). A dry run by default: the charges and how much of each fee
     // would go back; apply: true returns it (what went back is read from
@@ -607,7 +609,8 @@ export async function handleAdmin(request: Request, env: Env, auth: Auth, url: U
       const after = typeof body?.after === "string" ? body.after : undefined;
       const limit = typeof body?.limit === "number" ? body.limit : undefined;
       try {
-        const out = await returnPastFees(env, company.id, mode, { apply: body?.apply === true, after, limit });
+        const includeDisputes = body?.includeDisputes === true || body?.includeDisputes === 1 || body?.includeDisputes === "1";
+        const out = await returnPastFees(env, company.id, mode, { apply: body?.apply === true, after, limit, includeDisputes });
         return json(out, "charges" in out ? (out.error ? 502 : 200) : 400);
       } catch (e) {
         return json({ error: e instanceof StripeApiError ? `Stripe answered ${e.status}: ${e.message}` : String((e as Error)?.message || e).slice(0, 300) }, 502);

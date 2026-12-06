@@ -59,6 +59,8 @@ export interface Env {
    *  themselves (stripe-connect.ts: feeReturnsFrom); unset: when migration
    *  0035 ran */
   FEE_RETURNS_FROM?: string;
+  /** From when lost disputes get OpenPolsia's fee back (ISO time); else when migration 0062 ran */
+  DISPUTE_FEE_RETURNS_FROM?: string;
   /** The first month ("2026-12", UTC) whose platform fee goes by monthly
    *  revenue (fee-tiers.ts); unset: Stripe's 20% stands, nothing refunded */
   FEE_TIERS_FROM?: string;
