@@ -219,7 +219,8 @@ export async function handleMcp(request: Request, env: Env, ctx: Pick<ExecutionC
   const issuer = issuerOf(env, url);
   // The brand of the host the client uses (brand.ts): its name in the
   // instructions, tool descriptions, skills and views. Tool results are
-  // data and stay as they are (their addresses follow the company's brand).
+  // data and stay as they are; the app addresses in them are on this
+  // brand's apps domain (CompanyApps.shownOn: firmkit.cc, firmkit.cloud).
   const brand = brandOfHost(url.hostname);
   const serverInfo = serverInfoOf(brand);
   const inBrand = <T>(value: T): T => brandJson(value, brand);

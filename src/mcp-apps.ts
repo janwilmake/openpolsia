@@ -291,8 +291,8 @@ export type McpAppCompany = Pick<McpCompany, "id" | "slug" | "name">;
 /** The company DO's RPC methods these tools use (company-do.ts). */
 export interface McpAppStub {
   mcpFounderCard(company: McpAppCompany, id: string, op: "decide" | "edit", input: FounderCardInput): Promise<FounderCardAnswer>;
-  mcpAppData(company: McpAppCompany, what: "cards"): Promise<{ cards: Card[] }>;
-  mcpAppData(company: McpAppCompany, what: "overview"): Promise<DoOverview>;
+  mcpAppData(company: McpAppCompany, what: "cards", origin?: string): Promise<{ cards: Card[] }>;
+  mcpAppData(company: McpAppCompany, what: "overview", origin?: string): Promise<DoOverview>;
   mcpAccountNote(what: string): Promise<void>;
   mcpAppRuleCard(company: McpAppCompany, rule: { app: string; kind: string; allows: string }): Promise<{ cardId: string; existing: boolean } | { error: string }>;
 }
@@ -599,7 +599,7 @@ export async function runAppTool(x: AppToolContext, name: string, a: Record<stri
   const company: McpAppCompany = { id: x.company.id, slug: x.company.slug, name: x.company.name };
   switch (name) {
     case "pendingApprovals": {
-      const { cards } = await x.stub.mcpAppData(company, "cards");
+      const { cards } = await x.stub.mcpAppData(company, "cards", x.origin);
       const views = cards.map((c) => cardView(c, x.origin));
       const text = views.length
         ? `${views.length} card${views.length === 1 ? "" : "s"} wait${views.length === 1 ? "s" : ""} for the founder, oldest first. Decide one with decideCard only on the founder's word.\n\n${views.map((v, i) => cardText(v, i + 1)).join("\n\n")}`
@@ -732,7 +732,7 @@ const monthStart = (now = new Date()) => new Date(Date.UTC(now.getUTCFullYear(),
 
 async function overview(x: AppToolContext, company: McpAppCompany): Promise<McpCallAnswer> {
   const [inDo, domains, payments, plan] = await Promise.all([
-    x.stub.mcpAppData(company, "overview"),
+    x.stub.mcpAppData(company, "overview", x.origin),
     storedDomainSummaries(x.env.DB, company.id).catch(() => []),
     // As the old dashboard's Payments section: a mode whose webhook events
     // may not arrive is read from Stripe first

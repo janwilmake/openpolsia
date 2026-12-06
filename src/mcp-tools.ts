@@ -18,6 +18,7 @@ import { FilesError } from "./files";
 import { DASHBOARD_NOTES } from "./mcp-dashboard";
 import { stripeRequestAlias } from "./stripe-tools";
 import type { Env } from "./types";
+import { linkSite } from "./brand";
 
 /** Who calls (from the grant), as the worker passes it. */
 export interface McpCaller {
@@ -88,7 +89,9 @@ export function mcpContext(d: McpDeps, caller: McpCaller): ToolContext {
     ai: d.env?.AI,
     artifacts: d.artifacts,
     env: d.env,
-    apps: d.apps,
+    // Addresses on the apps domain of the host the client connected to
+    // (firmkit.cc: firmkit.cloud), not the company's brand (brand.ts)
+    apps: d.apps?.shownOn(linkSite(caller.origin).brand),
     companyId: d.companyId,
     companySlug: d.companySlug,
     companyName: d.companyName,

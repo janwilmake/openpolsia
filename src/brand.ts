@@ -5,10 +5,14 @@
 // Which brand a text uses:
 // - A page or an MCP answer: the host it was asked on (siteBrandOf):
 //   firmkit.cc is Firmkit, openpolsia.com (and anything else) OpenPolsia.
-// - What can't know the host (an email from the cron, an app's address in a
-//   tool result): the brand stored on the company (company.brand, set from
-//   the founder's user.brand when the company is made; user.brand is the
-//   host the founder signed up on). NULL is OpenPolsia (migration 0047).
+//   Also the app and website addresses in MCP answers (tool results,
+//   views): on that brand's apps domain (CompanyApps.shownOn), whatever
+//   the company's brand; both apps domains serve every company's apps.
+// - What can't know the host (an email from the cron, the company AI's
+//   prompt, the dashboard): the brand stored on the company (company.brand,
+//   set from the founder's user.brand when the company is made, or Firmkit
+//   for one made over firmkit.cc; user.brand is the host the founder
+//   signed up on). NULL is OpenPolsia (migration 0047).
 //
 // Texts are written once, naming OpenPolsia; brandText turns them into
 // another brand's on the way out. For OpenPolsia it changes nothing, so

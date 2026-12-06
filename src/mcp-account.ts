@@ -38,7 +38,7 @@ import { nextSkill } from "./mcp-stage";
 import { activateCompany, getPlan, isInactive, nextSwitchAt, setPreferredActivation } from "./plan";
 import { createCheckoutSession, createOrGetCustomer, createPortalSession, createSubscriptionUpdateSession } from "./stripe";
 import { CONSENT_HEADERS, deleteConfirmPageHTML, deleteMessagePageHTML } from "./pages/mcp-consent";
-import { brandOfHost } from "./brand";
+import { DEFAULT_BRAND, brandOfHost, linkSite } from "./brand";
 import type { Company, Env } from "./types";
 
 export const SESSION_HEADER = "Mcp-Session-Id";
@@ -348,7 +348,10 @@ export async function runAccountTool(env: Env, waitUntil: (p: Promise<unknown>) 
       if (!(await reserveDailyLimit(db, `mcp_new_company:${userId}`, NEW_COMPANIES_PER_DAY))) {
         return fail(`Limit: ${NEW_COMPANIES_PER_DAY} new companies a day. Try again tomorrow (UTC).`);
       }
-      const made = await createCompanyRecord(env, user, method === "idea" ? "describe" : method, method === "surprise" ? link || undefined : text);
+      // Made over firmkit.cc: a Firmkit company, whatever host the founder
+      // signed up on; over openpolsia.com: the founder's brand, as before
+      const site = linkSite(state.origin).brand;
+      const made = await createCompanyRecord(env, user, method === "idea" ? "describe" : method, method === "surprise" ? link || undefined : text, site.id === DEFAULT_BRAND.id ? undefined : site.id);
       const c: McpCompany = { id: made.id, name: made.name, slug: made.slug, active: made.active };
       await setCompany(db, state.grant, state.sessionHash, c.id);
       state.company = c;
