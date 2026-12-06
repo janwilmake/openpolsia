@@ -1,6 +1,6 @@
 # TODO
 
-What waits on whom. Updated by Claude at the end of every work session; last update 7 Dec 2026 (paid ads: scale to thousands).
+What waits on whom. Updated by Claude at the end of every work session; last update 7 Dec 2026 (business types).
 
 ## ADS (top priority, Jan)
 
@@ -101,6 +101,7 @@ The rule: ads must scale programmatically to thousands of founders on our accoun
 
 ## In progress (Claude)
 
+- [ ] **Business types** (`research/business-types.md`, PR open): proposed after ads: recipe batch D (CMS template, review links on previews, proposals with click-to-sign, monthly client report, customer portal with magic-link login), then multiplayer v1 with ownership transfer, Google login for apps, the agency plan (pricing and white label), VAT, newsletter sequences. Waits on Jan's OK on the order and the agency price.
 - [ ] **Agent-first trial** ([#205](https://github.com/janwilmake/openpolsia/pull/205)): `POST /trial` gives an agent a trial company and a bearer token without a sign-in; its previews are only on firmkit.dev; the founder keeps it with a claim link. Locked until then: live apps, domains, email, posts, Stripe, secrets. Later, once Jan decides:
   - Link agent identity on `POST /trial` (a verified email: the claim link by email, higher limits);
   - an OAuth "Try without an account" button for claude.ai and ChatGPT;
@@ -145,6 +146,7 @@ Top 5, decided 6 Dec:
 
 ## Done this week
 
+- 7 Dec: business types (`research/business-types.md`): fit and gaps for 57 types, Platform or Recipe per gap, a companion MCP server per gap, the cross-cutting ranking in ROADMAP.
 - 7 Dec: paid ads, scale to thousands (`research/ads.md`): only networks that scale programmatically to thousands of founders; TikTok, Snapchat, Meta 2-tier, Microsoft, Google in that order; Reddit, LinkedIn, X, Pinterest dropped.
 - 7 Dec: paid ads research (`research/ads.md`): first-party through our own ad accounts in a BV, the legal and VAT points, 10 networks ranked, the build plan; ADS on top of this file, ads first in ROADMAP.
 - 6 Dec: Polsia comparison (`research/polsia-comparison.md`), `/vs/polsia` table with social, posting, media, landing design, domains, test mode, cold outreach, Google Business and ads; decisions in ROADMAP and `research/tools-roi.md` (cold outreach as recipe batch C).
