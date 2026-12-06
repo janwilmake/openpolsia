@@ -11,7 +11,7 @@ Each one blocks a store or is a likely refusal in review. Details under each sto
 | # | What | Blocks | Who |
 |---|---|---|---|
 | 1 | `firmkit.cc` doesn't resolve yet. The registry resolves the remote's host at publish, and every store tests the URL. The OAuth issuer and `resource` are fixed to `https://openpolsia.com` (`issuerOf` in `mcp-oauth.ts`); Claude needs `resource` to equal the server URL exactly | All | The firmkit.cc host PR |
-| 2 | Live Stripe moves money without a person in the loop. Also, `stripeRequest` is one catch-all tool with a `method` parameter: Claude refuses "a catch-all `api_request` tool with a `method` parameter", and ChatGPT refuses generic executors | Claude, ChatGPT | #135 adds the confirm link; splitting `stripeRequest` into named tools (or leaving it out of the directory variant) is still open. Jan decides |
+| 2 | Live Stripe moves money without a person in the loop. Also, `stripeRequest` is one catch-all tool with a `method` parameter: Claude refuses "a catch-all `api_request` tool with a `method` parameter", and ChatGPT refuses generic executors | Claude, ChatGPT | #135 (merged) makes live writes wait for the founder's confirm link. Still open: splitting `stripeRequest` into named tools, or leaving it out of a directory variant. Jan decides |
 | 3 | `generateImage`: Claude's policy §4.B excludes software that generates images with AI | Claude | Drop it from the server, or from a directory variant |
 | 4 | No support email anywhere on the site (privacy says "contact us through our GitHub repository") | Claude, ChatGPT, Composio, mcpservers.org | Jan: an address such as support@firmkit.cc |
 | 5 | Privacy policy and terms describe the old product: autonomous company AI agents, the dashboard, credits, human advisors who read everything, Anthropic and Parallel as processors. They don't mention MCP, connected AI clients, or the tool call log (`mcp_call`, arguments masked, 30 days). They name no legal entity and no contact | Claude, ChatGPT | Rewrite as Firmkit |
@@ -59,7 +59,7 @@ Paste these. Character counts are the stores' limits.
 >
 > Sign in with Google. One connection reaches all your companies.
 
-The payments line assumes #135 (live Stripe writes wait for the founder's confirm link) is merged.
+The payments line rests on #135: live Stripe writes wait for the founder's confirm link.
 
 **Categories** (Claude, 1 to 5): Productivity, Developer tools, Sales and marketing, Finance, Communication. ChatGPT (1): Productivity, or Business where offered.
 

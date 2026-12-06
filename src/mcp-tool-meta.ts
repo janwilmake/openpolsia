@@ -12,8 +12,8 @@
 // - openWorldHint: reaches outside the company's own data: mail, Stripe,
 //   DNS, the web, apps live to the public
 //
-// A tool's own title and annotations win (mcp-apps.ts sets some, and
-// stripeRequest's come with its Stripe approval change).
+// A tool's own title and annotations win: mcp-apps.ts sets some, and
+// stripeRequest's are TOOL_ANNOTATIONS in mcp-tools.ts.
 import type { McpToolDef } from "./mcp-tools";
 
 export interface ToolMeta {

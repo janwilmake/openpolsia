@@ -4787,9 +4787,6 @@ await test("tool metadata: every tool in tools/list has a title and all four hin
   const listed = ((await (await rpc(pick.access_token, { jsonrpc: "2.0", id: 1, method: "tools/list" }, { "mcp-session-id": s })).json()) as any).result.tools as any[];
   assert.deepEqual(listed.map((t) => t.name).sort(), ALL_TOOLS);
   for (const t of listed) {
-    // stripeRequest's title and hints come with the Stripe approval change
-    // (PR #135): checked here once it has them
-    if (t.name === "stripeRequest" && !t.annotations) continue;
     assert.match(t.name, /^[A-Za-z0-9_-]{1,64}$/, `${t.name}: a name the directories take`);
     assert.equal(typeof t.title, "string", `${t.name} has a title`);
     assert.ok(t.title.length >= 3 && t.title.length <= 40, `${t.name}: a short title (${t.title})`);
