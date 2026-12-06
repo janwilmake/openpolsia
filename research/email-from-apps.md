@@ -1,6 +1,6 @@
 # Email from apps
 
-Plan of 6 December 2026. Roadmap item 2 in [ROADMAP.md](../ROADMAP.md) ("Email from apps"). Docs only; nothing built yet.
+Plan of 6 December 2026. Roadmap item 2 in [ROADMAP.md](../ROADMAP.md) ("Email from apps"). Phase 1 is built (src/app-mail.ts, see "Built" below); Jan's decisions of 6 December are at the end.
 
 ## Short answer
 
@@ -78,10 +78,39 @@ Safety, limits, from-address, suppression, logs and test mode are the same work 
 - Dashboard: an "Email" fold next to Logs on the app card: sent today, bounces, complaints, last rows.
 - Prompt: the `deployApp` description (src/apps.ts, which also uses `RESEND_KEY` as its secrets example) gets 3 lines: the opt-in, the fetch call, "preview mail goes to the founder".
 
+## Built (phase 1)
+
+As designed above, with Jan's decisions. Code: src/app-mail.ts (all of it, with the thresholds as constants), AppGateway and CompanyApps in src/apps.ts, the webhook in src/inbound-mail.ts, migration 0051_app_mail.sql, tests in scripts/app-mail-test.ts (`node scripts/check.mjs app-mail`).
+
+- Apps: `"email": true` in openpolsia.json, then `fetch("https://api.resend.com/emails", …)` with `Bearer ${env.RESEND_KEY}`. The DO also checks that the app's deployed version asked for email (the placeholder is public knowledge).
+- One recipient, no cc/bcc, attachments or scheduling; html and text at most 256 KB; no control characters in the subject; only the X-Entity-Ref-ID header. From: always the company's address (or its verified own domain), the app's display name kept without `@ , ; : < > "`. Tags are ours.
+- Preview: one copy to the founder's own address, subject `[Preview → visitor@x.com] …` and a line at the top of the body; at most 20 a day; the body is kept for `appEmailLog`. Eval companies: dry run.
+- Every live email has `List-Unsubscribe` (one-click, RFC 8058) to `/unsubscribe/app-mail` on openpolsia.com (HMAC-signed per company and address); unsubscribing puts the address on the company's suppression list.
+- No separate Resend account for platform mail (Jan): instead no company can push the shared account over Resend's limits:
+
+| Control | Threshold | Effect |
+|---|---|---|
+| Per company, live, per UTC day | 500 paid, 50 free; half in the company's first 7 days | 429 `daily_quota_exceeded` |
+| One company's share | at most 25% of the account's average daily volume over 7 days, but always 100 a day | 429 `daily_quota_exceeded` |
+| Per recipient (per company) | 3 an hour, 10 a day | 429 `rate_limit_exceeded` |
+| All companies' app email | 60 a minute (Resend's rate limit is the account's, 2/s by default) | 429, Retry-After 60; a 429 from Resend is tried once more after 1 s |
+| Preview copies | 20 a day per company | 429 |
+| Suppression (per company) | hard bounces, complaints, Resend's own suppressions, unsubscribes | 422 `suppressed`, nothing reaches Resend |
+| Company auto-pause (live, last 7 days) | 2 complaints; or 5 hard bounces within an hour; or hard bounces ≥ 3% once there are ≥ 50 sends; or 5 hard bounces with fewer than 50 sends | live app email paused (403); founder card and email, owner alert; preview copies keep going. Only the owner unpauses (admin API), which forgives the counted events |
+| Circuit breaker (whole account, last 7 days) | hard bounces ≥ 2% with ≥ 200 sent; or ≥ 3 complaints and ≥ 0.05% | all app email stops (503), owner alert; platform and AI mail never pass through it. Only the owner resets it |
+| Kill switch | `APP_MAIL_OFF` var | all app email off |
+
+Resend's own limits for comparison: bounces under 4%, complaints under 0.08%. Bounces with Resend's subType `Suppressed` (an address already on its list, nothing was sent) aren't counted. The account's numbers come from the webhook (`email.sent`, `email.bounced`, `email.complained` of every email, ours or not; app_mail_stat in D1); our own count of app email is the floor for "sent".
+
+- Logs: `app_email` in the company DO (500 per app and environment, 14 days), one line per send in `appLogs`, `appEmailLog` for the agent (read-only), the emails a request sent in `testApp`'s answer.
+- Billing: usage metric `emails`, $1 per 1,000, each email Resend sent (preview copies too).
+- Admin: `GET /admin/api/app-mail` (breaker, account numbers, thresholds), `POST /admin/api/app-mail/breaker {on}`, `GET`/`POST /admin/api/company/:id/app-mail {paused, reason?}`.
+- Resend dashboard: the existing webhook (`/webhooks/resend-inbound`, same secret) also subscribes to `email.sent`, `email.delivered`, `email.bounced`, `email.complained`, `email.suppressed` and `email.failed`.
+
 ## Phases
 
 1. **Transactional** (the design above). Enough for sign-up confirmations, password resets, receipts, booking confirmations. ~3–4 days with tests (scripts/, like app-logs-test.ts).
-2. **Split platform mail out.** A second Resend team only for noreply@openpolsia.com (`RESEND_PLATFORM_API_KEY` for `sendPlatformEmail`, src/mail.ts; openpolsia.com moved there, new DKIM). Then a paused company account never stops sign-in or alert mail. Small; do it before phase 3, ideally with phase 1.
+2. ~~**Split platform mail out.**~~ Not done (Jan, 6 Dec): one Resend account, protected by the per-company controls and the circuit breaker of phase 1 instead.
 3. **Broadcasts.** Lists in the company DO: `email_contact (list, address, status pending|confirmed|unsubscribed, consent_at, source, ip)`.
    - Sign-ups: `handleSignup` (src/app-runtime.ts) gains `list`: OpenPolsia sends the confirm mail itself (fixed template, company name), so apps can't skip double opt-in. No CSV import at first.
    - Sending: the AI drafts (`draftBroadcast`: list, subject, html), the founder approves a card on the dashboard. App code can't broadcast.
@@ -93,7 +122,7 @@ Safety, limits, from-address, suppression, logs and test mode are the same work 
 
 ## Abuse controls before broadcast ships
 
-- Phase 2 done (platform mail isolated).
+- Per-company pause and the circuit breaker hold the account under Resend's limits (phase 1; no separate account for platform mail).
 - Double opt-in enforced by OpenPolsia, consent stored per contact.
 - Founder approval for every broadcast; first broadcast of a company at most 500 recipients, doubling per broadcast that stays clean.
 - Wave sending with automatic stop on bounce/complaint rates.
@@ -111,8 +140,8 @@ Safety, limits, from-address, suppression, logs and test mode are the same work 
 - **Resend outage or pause.** All company mail stops; the AI and the founder see `refused`/`failed` in the log. No second provider for now.
 - **Cost.** At $0.90 per 1,000 it is minor; the daily limits bound it.
 
-## Questions for Jan
+## Jan's decisions (6 December)
 
-1. Daily limits: free 50, paid 500 app mails? Free companies too, or paid only?
-2. Preview copies to the founder's address, or only stored in the log?
-3. Phase 2 (separate team for platform mail) now, together with phase 1?
+1. Limits OK: 50 app emails a day per company free, 500 paid; per recipient 3 an hour and 10 a day; one recipient per send; from the company address or its verified own domain.
+2. Preview app mail goes to the founder's own address only, marked as a preview copy with the intended recipient.
+3. No separate Resend account for platform mail: per-company bounce and complaint tracking, auto-pause well below Resend's limits, a circuit breaker for the whole account (platform mail never paused), a suppression list per company, and a cap on one company's share of the daily volume.

@@ -37,3 +37,47 @@ Test it after `deployApp`: `testAppWrite` with method POST, path /signup, conten
 ```sql
 SELECT email, name, ref, created_at FROM signups ORDER BY id DESC LIMIT 50
 ```
+
+## A confirmation email to each new sign-up
+
+Worker apps can send email from the company address. Add apps/<app>/openpolsia.json:
+
+```json
+{"email": true}
+```
+
+and send the email in index.js when the sign-up saved a new address (the from address is always the company's; only the name before it is yours to choose):
+
+```js
+import { DurableObject } from "cloudflare:workers";
+import { serveFiles, isSignup, handleSignup } from "./__openpolsia.js";
+
+export class App extends DurableObject {
+  async fetch(request) {
+    if (isSignup(request)) {
+      const form = await request.clone().formData().catch(() => null);
+      const res = await handleSignup(request, this.ctx.storage.sql);
+      const email = form ? String(form.get("email") || "") : "";
+      // Only for a new sign-up (not a repeat of the same address)
+      if (email && res.headers.get("x-openpolsia-signup") === "1") {
+        await fetch("https://api.resend.com/emails", {
+          method: "POST",
+          headers: { Authorization: `Bearer ${this.env.RESEND_KEY}`, "Content-Type": "application/json" },
+          body: JSON.stringify({
+            from: "Company Name <hello@example.com>",
+            to: email,
+            subject: "You're on the list",
+            html: "<p>Thanks for signing up! We'll write when it's ready.</p>"
+          })
+        }).catch(() => null);
+      }
+      return res;
+    }
+    return serveFiles(request);
+  }
+}
+```
+
+Write the email with the founder: what they signed up for and what happens next, in the company's own words. Only what the person asked for: no newsletter or offers in it.
+
+In the preview the email never reaches the address in the form: a copy goes to the founder's own address, with the intended recipient in its subject. After `testAppWrite` on /signup, `appEmailLog` with env preview shows it (with an id: its full text). Live, each address gets at most 3 emails an hour and 10 a day from the company's apps, and an address that bounced, complained or unsubscribed is never emailed again.

@@ -18,6 +18,7 @@ const TESTS = {
   "app-edge": ["app-edge-test"],
   "app-host": ["app-host-test"],
   "app-logs": ["app-logs-test"],
+  "app-mail": ["app-mail-test"],
   "app-scripts": ["app-scripts-test"],
   domains: ["domain-flow-test"], // real DNS, so it needs internet
   files: ["files-test"],

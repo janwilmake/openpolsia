@@ -1,10 +1,10 @@
 # TODO
 
-What waits on whom. Updated by Claude at the end of every work session; last update 6 Dec 2026 (evening).
+What waits on whom. Updated by Claude at the end of every work session; last update 6 Dec 2026 (night).
 
 ## Waiting for Jan
 
-- [ ] **Email from apps** (`research/email-from-apps.md`): OK the plan, and answer its 3 questions (daily limits 50 free / 500 paid; preview mail to the founder; platform mail on its own Resend account now).
+- [ ] **Email from apps, phase 1** (PR "Email from apps"): review and merge; apply migration 0051_app_mail to the remote D1; in the Resend dashboard add `email.sent`, `email.delivered`, `email.bounced`, `email.complained`, `email.suppressed` and `email.failed` to the existing webhook (`https://openpolsia.com/webhooks/resend-inbound`, same signing secret). Thresholds: `research/email-from-apps.md` ("Built").
 - [ ] **Tool waves** (`research/tools-roi.md`): OK the order (1 launch kit + legal pages + invoices, 2 email from apps, 3 downloads, 4 AI in apps, 5 screenshots/PDFs, 6 social posting, 7 newsletter, 8 booking, …); start the slow approvals now (Meta app review, TikTok audit, X developer app, LinkedIn page API).
 - [ ] **Name**: Firmkit everywhere (README, roadmap) instead of "Open Polsia"?
 - [ ] **OpenAI ID check**: platform.openai.com → Organization settings → Verifications → Start (Individual, or Business for W). Needed to submit the ChatGPT app.

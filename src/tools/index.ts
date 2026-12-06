@@ -35,6 +35,7 @@ export const MCP_TOOL_NAMES = [
   "readFile",
   "listApps",
   "appLogs",
+  "appEmailLog",
   "appUsage",
   "appScriptRuns",
   "queryAppDb",

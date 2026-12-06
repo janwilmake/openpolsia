@@ -47,7 +47,8 @@ Propose the page in five lines: the headline, who it's for, what they get, the c
 - No testimonials, reviews, ratings, customer counts or results unless the founder gave you real ones: the company is new.
 - Images: the founder's own, ones you may use (small, up to about 1.4 MB each, in apps/site/images/, uploaded with `uploadFiles` or `uploadLink`). Never one that passes as proof (customer photos, badges, logos). None is fine.
 - Send the files: `writeFile` per document, or `uploadLink` for apps/site/ and your shell (`tar czf - -C <folder> . | curl -sS -T - '<url>'`).
-- `deployApp` "site" makes a preview. `testApp` the home page and `testAppWrite` a POST to /signup, and fix until both work (`appLogs` when something fails). Show the founder the preview address.
+- A confirmation email to each new sign-up (worker apps): follow "A confirmation email to each new sign-up" in signup-form.md, with a short text the founder agreed to.
+- `deployApp` "site" makes a preview. `testApp` the home page and `testAppWrite` a POST to /signup, and fix until both work (`appLogs` when something fails; `appEmailLog` env preview shows the confirmation email, which in the preview goes to the founder only). Show the founder the preview address.
 - `promoteApp` "site" once the founder says it can go live. Give them the live address.
 
 ## 4. The email address

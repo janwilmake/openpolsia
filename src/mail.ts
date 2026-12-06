@@ -256,6 +256,43 @@ export async function sendCompanyEmail(
   return { sent: true, resend_id: String(resendData?.id ?? ""), email_id: emailId };
 }
 
+/** What Resend answered to one send (resendSend). */
+export type ResendAnswer =
+  | { ok: true; id: string }
+  | { ok: false; status: number; message: string; retryAfter?: number };
+
+/** One POST /emails to Resend, as it is: the caller built the payload (app
+ *  email, app-mail.ts). Never throws: a network error is status 0. */
+export async function resendSend(apiKey: string, payload: Record<string, unknown>, idempotencyKey?: string): Promise<ResendAnswer> {
+  let res: Response;
+  try {
+    res = await fetch("https://api.resend.com/emails", {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${apiKey}`,
+        "Content-Type": "application/json",
+        ...(idempotencyKey ? { "Idempotency-Key": idempotencyKey.slice(0, 256) } : {})
+      },
+      body: JSON.stringify(payload)
+    });
+  } catch (e) {
+    return { ok: false, status: 0, message: String((e as Error)?.message || e).slice(0, 300) };
+  }
+  const text = await res.text().catch(() => "");
+  let j: any = null;
+  try {
+    j = JSON.parse(text);
+  } catch {}
+  if (res.ok) return { ok: true, id: String(j?.id ?? "") };
+  const retry = Number(res.headers.get("retry-after"));
+  return {
+    ok: false,
+    status: res.status,
+    message: String(j?.message || text || `HTTP ${res.status}`).slice(0, 500),
+    ...(Number.isFinite(retry) && retry > 0 ? { retryAfter: Math.min(retry, 60) } : {})
+  };
+}
+
 /** An email from OpenPolsia itself (noreply@openpolsia.com) to a founder,
  *  e.g. "your domain is live". Not a company email: it isn't stored in the
  *  company's inbox and doesn't use the company's daily budget; the caller

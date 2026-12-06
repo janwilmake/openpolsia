@@ -8,7 +8,7 @@
 //   as the owner, and the link stays unused), or
 //   the agent's shell sends it, reading the value from stdin (never in a
 //   command line or the shell's history):
-//     printf %s "$RESEND_KEY" | curl -sS -X PUT --data-binary @- '<url>'
+//     printf %s "$OPENAI_API_KEY" | curl -sS -X PUT --data-binary @- '<url>'
 //
 // The link is the credential: 32 random bytes, only a hash stored
 // (mcp_secret_link, migration 0041), for one grant, company and name,
@@ -83,9 +83,9 @@ export function uploadSecretLinkTool(ctx: ToolContext) {
   return tool({
     description:
       "Get a one-time URL to add a secret (an API key) for the company, or replace its value; never ask for a value in the chat or put one in a tool call. " +
-      "The founder opens the URL in a browser while signed in to OpenPolsia (as the company's owner) and pastes the value; or your shell sends it with the curl command in the answer (PUT), which reads the value from stdin (e.g. `printf %s \"$RESEND_KEY\" | <curl>`), so it isn't in a command line or the shell's history. " +
+      "The founder opens the URL in a browser while signed in to OpenPolsia (as the company's owner) and pastes the value; or your shell sends it with the curl command in the answer (PUT), which reads the value from stdin (e.g. `printf %s \"$OPENAI_API_KEY\" | <curl>`), so it isn't in a command line or the shell's history. " +
       `The URL works once, for ${MINUTES} minutes. Once saved, apps that list the name in openpolsia.json get it as env.NAME (they restart with it), and listSecrets shows its new date. The value is never shown again, also not to you.`,
-    inputSchema: z.object({ name: z.string().describe("Capital letters, digits and _, e.g. RESEND_KEY") }),
+    inputSchema: z.object({ name: z.string().describe("Capital letters, digits and _, e.g. OPENAI_API_KEY") }),
     execute: async ({ name: raw }) => {
       if (!ctx.mcp) return { error: "Secret links are for connected agents (MCP) only." };
       const name = String(raw ?? "").trim().toUpperCase();

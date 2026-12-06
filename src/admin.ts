@@ -31,6 +31,7 @@ import { removeMailDomain } from "./mail-domain";
 import { forgetMcpCompany } from "./mcp-oauth";
 import { forgetRoutineTriggers } from "./routine-triggers";
 import { cleanupFiles, cleanupPrefix } from "./files";
+import { appMailOverview, resetBreaker, tripBreaker } from "./app-mail";
 
 const HOURS = 3600 * 1000;
 const STEPUP_MS = 12 * HOURS;
@@ -391,6 +392,23 @@ export async function handleAdmin(request: Request, env: Env, auth: Auth, url: U
   }
 
   // Company list
+  // GET /admin/api/app-mail: email from apps across all companies: the
+  // circuit breaker, the account's last 7 days, the thresholds (app-mail.ts)
+  if (path === "/admin/api/app-mail" && method === "GET") {
+    await audit(env, actor, request);
+    return json(await appMailOverview(env));
+  }
+  // POST /admin/api/app-mail/breaker {on: false} resets the circuit breaker
+  // (all app email goes again); {on: true, reason} stops all app email
+  if (path === "/admin/api/app-mail/breaker" && method === "POST") {
+    await audit(env, actor, request);
+    const body = jsonObject(await request.text());
+    if (typeof body?.on !== "boolean") return json({ error: 'on is true (stop all app email) or false (reset the breaker)' }, 400);
+    if (body.on) await tripBreaker(env.DB, `stopped by the owner${typeof body.reason === "string" && body.reason.trim() ? `: ${body.reason.trim().slice(0, 300)}` : ""}`);
+    else await resetBreaker(env.DB);
+    return json(await appMailOverview(env));
+  }
+
   if (path === "/admin/api/companies" && method === "GET") {
     await audit(env, actor, request);
     const q = `%${url.searchParams.get("q") || ""}%`;
@@ -607,6 +625,16 @@ export async function handleAdmin(request: Request, env: Env, auth: Auth, url: U
       );
     }
     if (sub === "/apps" && method === "GET") return json(await doGet("/apps"));
+    // GET /admin/api/company/:id/app-mail: its app email (paused, today's
+    // numbers, last 7 days); POST {paused: false} turns it back on (the
+    // counted bounces and complaints are forgiven), {paused: true, reason}
+    // pauses it
+    const mailStub = stub as unknown as { appMailStatus(): Promise<unknown>; appMailSetPaused(p: boolean, r?: string): Promise<unknown> };
+    if (sub === "/app-mail" && method === "GET") return json(await mailStub.appMailStatus());
+    if (sub === "/app-mail" && method === "POST") {
+      if (typeof body?.paused !== "boolean") return json({ error: "paused is true or false" }, 400);
+      return json(await mailStub.appMailSetPaused(body.paused, typeof body.reason === "string" ? body.reason : undefined));
+    }
     return json({ error: "Not found" }, 404);
   }
 

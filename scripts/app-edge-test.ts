@@ -380,7 +380,7 @@ await test("a worker app runs at the edge with the DO's code, its secrets, env.F
     assert.match(load.id, /^c1:api:production:[0-9a-f]+:paid:r\d+:s[0-9a-f]+$/);
     assert.ok(!load.id.includes("re_first"), "no secret value in the id");
     assert.equal(load.code.mainModule, WRAPPER_MODULE, "behind the same wrapper");
-    assert.deepEqual(load.code.globalOutbound, { gateway: { companyId: "c1", app: "api", tier: "paid" } }, "fetch() goes through AppGateway");
+    assert.deepEqual(load.code.globalOutbound, { gateway: { companyId: "c1", app: "api", tier: "paid", env: "production" } }, "fetch() goes through AppGateway");
     assert.deepEqual(load.code.limits, { ...APP_LIMITS });
     assert.equal(t.rpc.code, 1);
     await t.visit("api", "/env");

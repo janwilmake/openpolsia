@@ -36,8 +36,10 @@
 //
 // The webhook: the Svix-style signature (svix-id, svix-timestamp,
 // svix-signature; RESEND_WEBHOOK_SECRET, whsec_...) is checked with
-// WebCrypto, timestamps older than 5 minutes are refused. Only
-// email.received counts. The payload has no body or headers, so the email
+// WebCrypto, timestamps older than 5 minutes are refused. email.received
+// is inbound mail; email.sent, .delivered, .bounced, .complained,
+// .suppressed and .failed go to app-mail.ts (handleOutboundEvent). The
+// payload of email.received has no body or headers, so the email
 // is fetched from Resend's receiving API. A company gets it only when one
 // of the To or Cc addresses is at one of our verified, receiving domains
 // (To and Cc are written by the sender too: what makes it safe is that the
@@ -55,6 +57,7 @@ import { addressIn, decodeMimeWords } from "./mail";
 import { companiesForRecipients } from "./mail-domain";
 import { companyAddress } from "./hosts";
 import { routineEvent, oneLine, type RoutineEvent } from "./routine-triggers";
+import { OUTBOUND_EVENT_TYPES, handleOutboundEvent } from "./app-mail";
 
 export interface HeaderGetter {
   get(name: string): string | null;
@@ -498,6 +501,9 @@ export async function handleResendInbound(request: Request, env: Env, waitUntil?
   } catch {
     return json({ error: "bad json" }, 400);
   }
+  // The outbound events of the account's email (app-mail.ts: app email's
+  // bounces and complaints, the account's counts and the breaker)
+  if (typeof event?.type === "string" && OUTBOUND_EVENT_TYPES.includes(event.type)) return handleOutboundEvent(env, event, request.headers.get("svix-id"));
   if (event?.type !== "email.received") return json({ ignored: true });
   const id = String(event.data?.email_id || "");
   if (!/^[A-Za-z0-9-]{1,100}$/.test(id)) return json({ error: "no email id" }, 400);

@@ -17,9 +17,13 @@ export interface Env {
   GOOGLE_CLIENT_ID: string;
   GOOGLE_CLIENT_SECRET: string;
   RESEND_API_KEY: string;
-  /** Signing secret (whsec_...) of the Resend webhook for inbound email on
-   *  founders' own domains (POST /webhooks/resend-inbound, see inbound-mail.ts) */
+  /** Signing secret (whsec_...) of the Resend webhook: inbound email on
+   *  founders' own domains, and the outbound events of app email
+   *  (POST /webhooks/resend-inbound, see inbound-mail.ts and app-mail.ts) */
   RESEND_WEBHOOK_SECRET?: string;
+  /** "1" or "true": all email from apps is off (app-mail.ts); platform and
+   *  the AI's mail keep going */
+  APP_MAIL_OFF?: string;
   ANTHROPIC_API_KEY: string;
   PARALLEL_API_KEY?: string;
   STRIPE_SECRET_KEY: string;
