@@ -1,7 +1,6 @@
 # TODO
 
 What waits on whom. Updated by Claude at the end of every work session; last update 7 Dec 2026 (business types).
-What waits on whom. Updated by Claude at the end of every work session; last update 7 Dec 2026 (business fit: gaps and companion MCP servers).
 
 ## ADS (top priority, Jan)
 
@@ -25,7 +24,6 @@ The rule: ads must scale programmatically to thousands of founders on our accoun
 
 ## Waiting for Jan
 
-- [ ] **Business fit: say gaps early, name other MCP servers** (this PR): review and merge, **apply `migrations/0071_business_fit.sql` to the remote D1, then deploy** (the tool works without the tables; it just records nothing until then). New tool `businessFit` (both brands, agent trials too): per business type what we cover, the gaps and the official companion MCP server for each; `hit` notes a gap the founder ran into. `/admin/metrics` "Gaps founders hit", `GET /admin/api/gaps`, public page `/works-with` (footer and /docs). Data from `research/business-types.md` ([#225](https://github.com/janwilmake/openpolsia/pull/225)): when you merge #225 too, nothing to do; when its tables change, ask Claude to update `src/platform/business-fit.ts`. After deploy: run the eval `skill-start-my-business-fit`.
 - [ ] **Founders by country in /admin/metrics** (this PR, admin only): review and merge, **apply `migrations/0068_user_country.sql` to the remote D1, then deploy**. The country (Cloudflare's, no IP or city) is stored at sign-up, sign-in and MCP consent, first seen; older founders fill in as they sign in or connect again. /privacy already says it.
 - [ ] **Weekly active founders in /admin/metrics** ([#219](https://github.com/janwilmake/openpolsia/pull/219), merged): **apply `migrations/0067_founder_activity.sql` to the remote D1, deploy, then `POST /admin/api/retention/backfill` once** (rolls up the 29 complete days the call log still holds; the daily cron does the same from then on). WAF also heads the daily report's subject.
 - [ ] **Domain sales** ([#216](https://github.com/janwilmake/openpolsia/pull/216), off until `DOMAIN_SALES` = `1`): founders buy a domain at Cloudflare Registrar, in their own name, registered in a **separate Cloudflare account** (the "Firmkit AI" account `411eaaa6d6ab4e529d3cc06b48626331`, var `CF_REGISTRAR_ACCOUNT_ID` in wrangler.json; never the platform's account, so the registrar token can't touch openpolsia.com); Cloudflare's price + $3 a year by Stripe Checkout before we register. Done already (6 Dec): `CF_REGISTRAR_TOKEN` (that account only: Registrar Domains Admin + Registrar Sandbox Domains Admin, Zone + DNS write on all its zones), default registrant contact and card on that account. With the token but without the flag, and nothing bought, nothing changes (no page, no crons, no alerts). **Security review first (money)**, then merge, **apply `migrations/0065_domain_sales.sql` to the remote D1**, deploy. Then, in order:
@@ -150,7 +148,7 @@ Top 5, decided 6 Dec:
 ## Done this week
 
 - 7 Dec: business types (`research/business-types.md`): fit and gaps for 57 types, Platform or Recipe per gap, a companion MCP server per gap, the cross-cutting ranking in ROADMAP.
-- 7 Dec: business fit (PR open): `businessFit` names what we cover per business type, the gaps (platform, recipe, elsewhere) and an official companion MCP server per gap; gap hits counted in `/admin/metrics`; `/works-with` on both brands; MCP instructions and start-my-business say to check it at the start and when the founder asks for something we can't do.
+- 7 Dec: business fit (#227, live): `businessFit` names what we cover per business type, the gaps (platform, recipe, elsewhere) and an official companion MCP server per gap; gap hits counted in `/admin/metrics`; `/works-with` on both brands; MCP instructions and start-my-business say to check it at the start and when the founder asks for something we can't do.
 - 7 Dec: paid ads, scale to thousands (`research/ads.md`): only networks that scale programmatically to thousands of founders; TikTok, Snapchat, Meta 2-tier, Microsoft, Google in that order; Reddit, LinkedIn, X, Pinterest dropped.
 - 7 Dec: paid ads research (`research/ads.md`): first-party through our own ad accounts in a BV, the legal and VAT points, 10 networks ranked, the build plan; ADS on top of this file, ads first in ROADMAP.
 - 6 Dec: Polsia comparison (`research/polsia-comparison.md`), `/vs/polsia` table with social, posting, media, landing design, domains, test mode, cold outreach, Google Business and ads; decisions in ROADMAP and `research/tools-roi.md` (cold outreach as recipe batch C).
