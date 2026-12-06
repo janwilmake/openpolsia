@@ -5,10 +5,10 @@
 // keep checking while the page is open). The app card on the dashboard only
 // has one line per domain and a "Configure" link to this page.
 
-import { escapeHtml } from "../types";
-import { DEFAULT_BRAND, brandTemplate, brandText, type Brand } from "../brand";
+import { escapeHtml } from "../../../platform/types";
+import { DEFAULT_BRAND, brandTemplate, brandText, type Brand } from "../../../platform/brand";
 import { domainPanelHTML, wildcardPanelHTML, DOMAIN_PANEL_CSS, DOMAIN_PANEL_SCRIPT } from "./domain-panel";
-import { MAIL_PANEL_CSS, MAIL_PANEL_SCRIPT } from "./mail-panel";
+import { MAIL_PANEL_CSS, MAIL_PANEL_SCRIPT } from "../../email/pages/mail-panel";
 
 export interface DomainPageInput {
   company: { id: string; name: string };

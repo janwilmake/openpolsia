@@ -23,9 +23,9 @@
 //   GET    /domain-steps/:token, /domain-steps/:token/check
 // :env is "production" or "preview".
 
-import { noStoreJson as json, type Env, type Company } from "./types";
-import { googleSignInRedirect, type createAuth } from "./auth";
-import { getPlan, isInactive } from "./plan";
+import { noStoreJson as json, type Env, type Company } from "../../platform/types";
+import { googleSignInRedirect, type createAuth } from "../../platform/auth";
+import { getPlan, isInactive } from "../../platform/plan";
 import {
   addBareDomain,
   cleanAppName,
@@ -64,10 +64,10 @@ import {
 } from "./domain-cloudflare";
 import { domainStepsNotFound, domainStepsPage } from "./pages/domain-steps";
 import { domainPageHTML } from "./pages/domain-page";
-import { reserveDailyCap, reserveDailyLimit } from "./caps";
-import { cleanLocalPart, cleanMailDomain, getMailDomain, mailDomainView } from "./mail-domain";
-import { mailPanelHTML } from "./pages/mail-panel";
-import { DEFAULT_BRAND, brandOfHost, siteBrandOf } from "./brand";
+import { reserveDailyCap, reserveDailyLimit } from "../../platform/caps";
+import { cleanLocalPart, cleanMailDomain, getMailDomain, mailDomainView } from "../email/mail-domain";
+import { mailPanelHTML } from "../email/pages/mail-panel";
+import { DEFAULT_BRAND, brandOfHost, siteBrandOf } from "../../platform/brand";
 
 type Auth = ReturnType<typeof createAuth>;
 

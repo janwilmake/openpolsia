@@ -37,9 +37,9 @@
 // it is empty, so an interrupted cleanup is resumed by the cron. A new app
 // can't take the name of one whose folder is still being deleted.
 
-import { reserveDailyLimit } from "./caps";
-import { readCapped } from "./net-guard";
-import type { TrashHandler } from "./trash";
+import { reserveDailyLimit } from "../../platform/caps";
+import { readCapped } from "../../platform/net-guard";
+import type { TrashHandler } from "../../platform/trash";
 
 const MB = 1024 * 1024;
 

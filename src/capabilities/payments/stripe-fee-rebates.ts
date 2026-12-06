@@ -56,7 +56,7 @@
 // several times is marked failed for /admin/metrics; the admin route
 // checks it with more calls.
 
-import type { Env } from "./types";
+import type { Env } from "../../platform/types";
 import { platformCall, platformKey, getAccount, addRevenue, feeShare, StripeApiError, STRIPE_MODES, FEE_BY_STRIPE, type StripeMode } from "./stripe-connect";
 import { bracketFee, feeTiersFrom, isMonth, monthOf, monthRange, previousMonth, LOST_DISPUTES_COUNT_AS_REVENUE, STRIPE_FEE_BPS } from "./fee-tiers";
 

@@ -41,7 +41,7 @@
 // never be rolled back with an app's.
 //
 // Its only import (encode.ts) has none, so the tests can run it in Node.
-import { sha256Hex } from "./encode";
+import { sha256Hex } from "../../platform/encode";
 
 export const SCRIPT_LIMITS = {
   /** Size of one script file */

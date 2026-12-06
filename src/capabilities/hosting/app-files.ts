@@ -14,9 +14,9 @@
 //   await env.FILES.head(path); await env.FILES.list({ prefix: "uploads/", cursor, limit }); await env.FILES.delete(path);
 
 import { WorkerEntrypoint } from "cloudflare:workers";
-import type { Env } from "./types";
-import { ScopedFiles, FilesError, type FilesTier, type FilesEnv } from "./files";
-import { usageBuffer, companySink, type UsageMetric } from "./usage";
+import type { Env } from "../../platform/types";
+import { ScopedFiles, FilesError, type FilesTier, type FilesEnv } from "../files/files";
+import { usageBuffer, companySink, type UsageMetric } from "../../platform/usage";
 
 export interface AppFilesProps {
   companyId: string;

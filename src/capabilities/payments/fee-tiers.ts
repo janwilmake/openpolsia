@@ -19,7 +19,7 @@
 // those payments (their balance transactions), or, without one, left at
 // 20% (never refunded on a guess).
 
-import type { Env } from "./types";
+import type { Env } from "../../platform/types";
 import type { StripeMode } from "./stripe-connect";
 
 /** The brackets: up to `upTo` euro cents a month, `bps` basis points

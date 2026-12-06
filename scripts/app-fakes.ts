@@ -9,14 +9,14 @@ import { mkdtempSync, writeFileSync, mkdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
 import { pathToFileURL } from "node:url";
-import { CompanyApps, ensureAppTables } from "../src/apps";
-import type { EdgeControl } from "../src/app-edge";
-import { AppHost, AppObjects } from "../src/app-host";
-import { AppFiles } from "../src/app-files";
-import { CARD_TABLE_SQL } from "../src/cards";
-import { SECRET_TABLE_SQL } from "../src/secrets";
-import { MAIL_QUOTA_TABLE_SQL } from "../src/mail";
-import { CompanyTrash, TRASH_SQL } from "../src/trash";
+import { CompanyApps, ensureAppTables } from "../src/capabilities/hosting/apps";
+import type { EdgeControl } from "../src/capabilities/hosting/app-edge";
+import { AppHost, AppObjects } from "../src/capabilities/hosting/app-host";
+import { AppFiles } from "../src/capabilities/hosting/app-files";
+import { CARD_TABLE_SQL } from "../src/platform/cards";
+import { SECRET_TABLE_SQL } from "../src/platform/secrets";
+import { MAIL_QUOTA_TABLE_SQL } from "../src/capabilities/email/mail";
+import { CompanyTrash, TRASH_SQL } from "../src/platform/trash";
 
 /** RPC in workerd can't pass a Request that has an AbortSignal
  *  ("DataCloneError: AbortSignal serialization is not enabled"): one made

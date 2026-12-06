@@ -58,7 +58,7 @@
 // Cloudflare's numbers in place of ours for the days Cloudflare has
 // complete; until then Cloudflare's numbers are only recorded and shown.
 
-import type { Tier } from "./app-serve";
+import type { Tier } from "../capabilities/hosting/app-serve";
 
 /** Every metric, with what it means for the founder (dashboard, AI). */
 export const USAGE_METRICS = {

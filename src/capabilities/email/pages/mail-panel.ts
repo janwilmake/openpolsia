@@ -5,9 +5,9 @@
 // page. Uses the domain panel's styles (dp-*, MAIL_PANEL_CSS). Everything from DNS, Resend or
 // the founder is escaped.
 
-import { escapeHtml } from "../types";
+import { escapeHtml } from "../../../platform/types";
 import type { MailDomainView } from "../mail-domain";
-import { DOMAIN_PANEL_CSS } from "./domain-panel";
+import { DOMAIN_PANEL_CSS } from "../../domains/pages/domain-panel";
 
 export interface MailPanelInput {
   companyId: string;

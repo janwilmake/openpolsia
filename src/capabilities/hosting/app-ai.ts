@@ -36,10 +36,10 @@
 // passages (skills/start-my-business/ai-in-apps.md).
 
 import { WorkerEntrypoint } from "cloudflare:workers";
-import type { Env } from "./types";
+import type { Env } from "../../platform/types";
 import type { AppEnv, Tier } from "./app-serve";
-import { addDailyAmount, capDay, reserveDailyAmount, releaseDailyAmount } from "./caps";
-import { usageBuffer, companySink } from "./usage";
+import { addDailyAmount, capDay, reserveDailyAmount, releaseDailyAmount } from "../../platform/caps";
+import { usageBuffer, companySink } from "../../platform/usage";
 
 /** USD per neuron (Workers AI: $0.011 per 1,000 neurons). */
 export const NEURON_USD = 0.011 / 1000;

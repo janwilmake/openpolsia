@@ -29,13 +29,13 @@
 import { tool } from "ai";
 import { z } from "zod/v4";
 import { ZERO_SHA, advertisedRefs, blobSha, buildCommit, buildPack, buildTrees, gitObject, isValidGitPath, pushPack, type GitObject } from "./git-pack";
-import { isImageTitle } from "./images";
-import { companyAddress } from "./hosts";
-import { MAX_PENDING_CARDS, formatCard, pendingCardCount, type Card, type CardActions } from "./cards";
-import { addTrash, inTrash, trashData, trashDocuments, spendDeletes, TRASH_DAYS, type DeleteBudget, type TrashHandler, type Trashed } from "./trash";
-import { reserveDailyCount, releaseDailyCount } from "./mail";
-import { reserveDailyCap } from "./caps";
-import { b64url, fromB64url } from "./encode";
+import { isImageTitle } from "../files/images";
+import { companyAddress } from "../../platform/hosts";
+import { MAX_PENDING_CARDS, formatCard, pendingCardCount, type Card, type CardActions } from "../../platform/cards";
+import { addTrash, inTrash, trashData, trashDocuments, spendDeletes, TRASH_DAYS, type DeleteBudget, type TrashHandler, type Trashed } from "../../platform/trash";
+import { reserveDailyCount, releaseDailyCount } from "../email/mail";
+import { reserveDailyCap } from "../../platform/caps";
+import { b64url, fromB64url } from "../../platform/encode";
 import { FOUNDER_LINK_DAYS, CUSTOMER_LINK_DAYS } from "./pages/repos";
 import { decodeText, looksText } from "./pages/repo-markdown";
 

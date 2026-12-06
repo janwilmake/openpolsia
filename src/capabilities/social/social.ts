@@ -43,14 +43,14 @@
 //   payload.media) and Meta's deauthorize and data deletion callbacks.
 import { tool } from "ai";
 import { z } from "zod/v4";
-import { open, seal } from "./secrets";
-import { reserveDailyCap, reserveDailyLimit } from "./caps";
-import { TIKTOK_PRIVACY_LABEL, tiktokMissing, tiktokSettingsOf, wrapUntrusted, type PostPublisher, type TikTokPrivacy } from "./cards";
-import { FilesError, ScopedFiles, parseFilesTarget, type FilesTier } from "./files";
-import { BRANDS, siteBrandOf } from "./brand";
-import { b64url, fromB64url, sha256Hex } from "./encode";
-import type { Env } from "./types";
-import type { ToolContext } from "./tools/context";
+import { open, seal } from "../../platform/secrets";
+import { reserveDailyCap, reserveDailyLimit } from "../../platform/caps";
+import { TIKTOK_PRIVACY_LABEL, tiktokMissing, tiktokSettingsOf, wrapUntrusted, type PostPublisher, type TikTokPrivacy } from "../../platform/cards";
+import { FilesError, ScopedFiles, parseFilesTarget, type FilesTier } from "../files/files";
+import { BRANDS, siteBrandOf } from "../../platform/brand";
+import { b64url, fromB64url, sha256Hex } from "../../platform/encode";
+import type { Env } from "../../platform/types";
+import type { ToolContext } from "../../mcp/tools/context";
 import {
   META_CONNECT_HOW,
   META_DISCONNECT_NOTE,

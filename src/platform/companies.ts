@@ -1,15 +1,15 @@
 // Making and deleting a company over MCP (mcp-account.ts: createCompany,
 // and deleteCompany's confirm link); the admin API deletes eval companies.
-import { closeCompanyWalletStatement } from "./wallet";
+import { closeCompanyWalletStatement } from "../capabilities/payments/wallet";
 import { NEW_COMPANY_ACTIVE_SQL } from "./plan";
 import { newCompanySlug } from "./slugs";
-import { forgetMcpCompany } from "./mcp-oauth";
-import { forgetRoutineTriggers } from "./routine-triggers";
-import { forgetSocialAccounts } from "./social";
-import { removeCompanyDomains } from "./domains";
-import { removeMailDomain } from "./mail-domain";
-import { removeCompanyStripe } from "./stripe-connect";
-import { cleanupFiles, cleanupPrefix } from "./files";
+import { forgetMcpCompany } from "../mcp/mcp-oauth";
+import { forgetRoutineTriggers } from "../mcp/routine-triggers";
+import { forgetSocialAccounts } from "../capabilities/social/social";
+import { removeCompanyDomains } from "../capabilities/domains/domains";
+import { removeMailDomain } from "../capabilities/email/mail-domain";
+import { removeCompanyStripe } from "../capabilities/payments/stripe-connect";
+import { cleanupFiles, cleanupPrefix } from "../capabilities/files/files";
 import type { Company, Env } from "./types";
 import type { BrandId } from "./brand";
 

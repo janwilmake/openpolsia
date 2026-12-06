@@ -5,7 +5,7 @@
 // main app "site", see apps.ts) is deployed, the company subdomain serves it
 // as bytes at /images/<name>.jpg.
 
-import { appAddress, type OwnDomains } from "./app-address";
+import { appAddress, type OwnDomains } from "../hosting/app-address";
 
 const IMAGE_EXT_RE = /\.(jpe?g|png|webp)$/i;
 

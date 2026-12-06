@@ -13,7 +13,7 @@ import { DatabaseSync } from "node:sqlite";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { AppGateway, appTools, parseAppSettings } from "../src/apps";
+import { AppGateway, appTools, parseAppSettings } from "../src/capabilities/hosting/apps";
 import {
   addressKey,
   parseAttachments,
@@ -30,11 +30,11 @@ import {
   unsubscribeUrl,
   handleUnsubscribe,
   eventTags
-} from "../src/app-mail";
-import { handleResendInbound } from "../src/inbound-mail";
-import { sendPlatformEmail, sendCompanyEmail, MAIL_QUOTA_TABLE_SQL } from "../src/mail";
-import { TOOL_META } from "../src/mcp-tool-meta";
-import { MCP_TOOL_NAMES } from "../src/tools";
+} from "../src/capabilities/email/app-mail";
+import { handleResendInbound } from "../src/capabilities/email/inbound-mail";
+import { sendPlatformEmail, sendCompanyEmail, MAIL_QUOTA_TABLE_SQL } from "../src/capabilities/email/mail";
+import { TOOL_META } from "../src/mcp/mcp-tool-meta";
+import { MCP_TOOL_NAMES } from "../src/mcp/tools";
 import { fakeCompany, hostControlOf } from "./app-fakes";
 
 const ROOT = process.env.OP_ROOT || process.cwd();

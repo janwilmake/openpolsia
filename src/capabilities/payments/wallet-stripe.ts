@@ -26,10 +26,10 @@
 // - After every change to a balance, the owner's companies hear of it
 //   (CompanyDO.appWalletChanged): apps stopped for an empty wallet run again.
 import { getStripe, createOrGetCustomer } from "./stripe";
-import { reserveDailyCap } from "./caps";
-import { sendPlatformEmail } from "./mail";
-import { brandOf, type Brand } from "./brand";
-import { monthOf } from "./usage";
+import { reserveDailyCap } from "../../platform/caps";
+import { sendPlatformEmail } from "../email/mail";
+import { brandOf, type Brand } from "../../platform/brand";
+import { monthOf } from "../../platform/usage";
 import {
   WALLET,
   creditDisputeWon,
@@ -41,7 +41,7 @@ import {
   walletNumbers,
   walletSettings
 } from "./wallet";
-import type { Env } from "./types";
+import type { Env } from "../../platform/types";
 
 /** metadata.op_kind of a top-up (Checkout Session and its PaymentIntent)
  *  and of a recharge (PaymentIntent): the Stripe account is shared with

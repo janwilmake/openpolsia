@@ -44,20 +44,20 @@
 // Clients identify themselves by dynamic client registration (RFC 7591) or
 // a client ID metadata document (an https client_id fetched only for
 // /oauth/authorize and /oauth/consent, stored once a code is issued).
-import type { Auth } from "./auth";
-import { googleSignInRedirect } from "./auth";
-import { DAILY_CAPS, reserveDailyCap, reserveDailyLimit } from "./caps";
-import { b64url, sha256, sha256Hex, timingSafeEqual } from "./encode";
-import { PLATFORM_DOMAIN } from "./hosts";
-import { brandOfHost, siteBrandOf } from "./brand";
-import { hostBlockReason, readCapped } from "./net-guard";
-import { ipLimitKey } from "./repos-host";
-import { alertOwner } from "./owner-alert";
-import { escapeHtml } from "./types";
+import type { Auth } from "../platform/auth";
+import { googleSignInRedirect } from "../platform/auth";
+import { DAILY_CAPS, reserveDailyCap, reserveDailyLimit } from "../platform/caps";
+import { b64url, sha256, sha256Hex, timingSafeEqual } from "../platform/encode";
+import { PLATFORM_DOMAIN } from "../platform/hosts";
+import { brandOfHost, siteBrandOf } from "../platform/brand";
+import { hostBlockReason, readCapped } from "../platform/net-guard";
+import { ipLimitKey } from "../capabilities/git/repos-host";
+import { alertOwner } from "../platform/owner-alert";
+import { escapeHtml } from "../platform/types";
 import { consentPageHTML, oauthErrorPageHTML, CONSENT_HEADERS } from "./pages/mcp-consent";
-import type { Env } from "./types";
-import { withOAuthTouch } from "./signup-source";
-import { clearOnboarding, hasNoCompany, onboardingFromForm, pendingOnboarding, saveOnboarding, type OnboardingInput } from "./onboarding";
+import type { Env } from "../platform/types";
+import { withOAuthTouch } from "../platform/signup-source";
+import { clearOnboarding, hasNoCompany, onboardingFromForm, pendingOnboarding, saveOnboarding, type OnboardingInput } from "../platform/onboarding";
 
 export const MCP_PATH = "/mcp";
 export const ACCESS_TTL_MS = 3600_000;
@@ -479,7 +479,7 @@ async function register(request: Request, env: Env): Promise<Response> {
       env,
       ipOk ? "mcp_register_cap" : "mcp_register_ip",
       ipOk ? "MCP client registrations: the daily cap is reached" : "MCP client registrations: one IP address reached its daily limit",
-      `<p>${ipOk ? `All ${DAILY_CAPS.mcp_register} new MCP clients for today are registered` : `One IP address (or IPv6 /64) registered ${REGISTER_PER_IP} new MCP clients today`}; more registrations get 429 until tomorrow (UTC). The last one gave the name ${escapeHtml(name)} (chosen by the client, not verified). If that is a real client, raise REGISTER_PER_IP (src/mcp-oauth.ts) or DAILY_CAPS.mcp_register (src/caps.ts).</p>`
+      `<p>${ipOk ? `All ${DAILY_CAPS.mcp_register} new MCP clients for today are registered` : `One IP address (or IPv6 /64) registered ${REGISTER_PER_IP} new MCP clients today`}; more registrations get 429 until tomorrow (UTC). The last one gave the name ${escapeHtml(name)} (chosen by the client, not verified). If that is a real client, raise REGISTER_PER_IP (src/mcp/mcp-oauth.ts) or DAILY_CAPS.mcp_register (src/platform/caps.ts).</p>`
     ).catch(() => false);
     return json({ error: "too_many_requests", error_description: "Too many client registrations today. Try again tomorrow." }, 429, { "Retry-After": "3600" });
   }

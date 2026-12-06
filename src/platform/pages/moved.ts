@@ -7,7 +7,7 @@
 // and Cloudflare that still land here get one line (NOTICES), from a fixed
 // list: nothing from the URL is shown.
 import { escapeHtml } from "../types";
-import type { GrantListItem } from "../mcp-oauth";
+import type { GrantListItem } from "../../mcp/mcp-oauth";
 import { DEFAULT_BRAND, brandTemplate, brandText, type Brand } from "../brand";
 
 export const ADD_TO_CLAUDE_URL =

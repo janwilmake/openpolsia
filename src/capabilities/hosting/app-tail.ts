@@ -10,9 +10,9 @@
 // and the AppHost measures that.
 
 import { WorkerEntrypoint } from "cloudflare:workers";
-import type { Env } from "./types";
+import type { Env } from "../../platform/types";
 import type { AppEnv } from "./app-serve";
-import { usageBuffer, companySink } from "./usage";
+import { usageBuffer, companySink } from "../../platform/usage";
 
 export interface AppTailProps {
   companyId: string;

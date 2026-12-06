@@ -13,17 +13,17 @@
 // (GET, HEAD) and testAppWrite (POST, PUT, PATCH, DELETE) on previews. Each tool's own plan checks apply (a free company
 // deploys static apps only). Never here: deciding a card (the MCP has its
 // own, mcp-apps.ts), and setting a secret's value in a call.
-import { appTools } from "../apps";
-import { repoTools } from "../repos";
-import { trashTools, newDeleteBudget, spendDeletes, DELETE_LIMITS, type DeleteBudget } from "../trash";
-import { stripeTools, stripeReadTool, stripeWriteTool, type StripeToolsContext } from "../stripe-tools";
-import { makeApprovalLink } from "../stripe-approval-link";
+import { appTools } from "../../capabilities/hosting/apps";
+import { repoTools } from "../../capabilities/git/repos";
+import { trashTools, newDeleteBudget, spendDeletes, DELETE_LIMITS, type DeleteBudget } from "../../platform/trash";
+import { stripeTools, stripeReadTool, stripeWriteTool, type StripeToolsContext } from "../../capabilities/payments/stripe-tools";
+import { makeApprovalLink } from "../../capabilities/payments/stripe-approval-link";
 import { uploadLinkTool } from "../mcp-upload";
 import { mcpDashboardTools, MCP_DASHBOARD_TOOLS } from "../mcp-dashboard";
 import { uploadSecretLinkTool } from "../mcp-secret";
 import { routineTriggerTools } from "../routine-triggers";
-import { screenshotPageTool } from "../app-browser";
-import { socialTools } from "../social";
+import { screenshotPageTool } from "../../capabilities/hosting/app-browser";
+import { socialTools } from "../../capabilities/social/social";
 import { companyTrash, type ToolContext } from "./context";
 import { documentTools } from "./documents";
 import { mailTools } from "./mail";

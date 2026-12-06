@@ -27,12 +27,12 @@
 // download: never runs as a page).
 import { tool } from "ai";
 import { z } from "zod/v4";
-import { FILE_QUOTA_BYTES, FilesError, ScopedFiles, download, handleFilesApi, parseFilesTarget, trashedFileName, usedBytes, type FilesTier } from "./files";
-import { addTrash, newDeleteBudget, spendDeletes } from "./trash";
-import { b64url, fromB64url } from "./encode";
+import { FILE_QUOTA_BYTES, FilesError, ScopedFiles, download, handleFilesApi, parseFilesTarget, trashedFileName, usedBytes, type FilesTier } from "../capabilities/files/files";
+import { addTrash, newDeleteBudget, spendDeletes } from "../platform/trash";
+import { b64url, fromB64url } from "../platform/encode";
 import { liveGrant } from "./mcp-oauth";
 import type { ToolContext } from "./tools/context";
-import type { Env } from "./types";
+import type { Env } from "../platform/types";
 
 export const FILE_LINK_PATH = "/mcp/file/";
 export const FILE_LINK_TTL_MS = 15 * 60_000;

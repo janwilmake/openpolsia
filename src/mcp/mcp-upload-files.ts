@@ -30,14 +30,14 @@
 // Overwritten documents keep their earlier version in the trash as an
 // edit's (keepEditVersion); the company's log (chat-note.ts) gets one
 // running note per drop zone.
-import { b64url, sha256Hex } from "./encode";
+import { b64url, sha256Hex } from "../platform/encode";
 import { MAX_UPLOAD_BYTES, MAX_UPLOAD_ENTRIES, cleanFolder, uploadFolderError, type UploadAnswer, type UploadStub } from "./mcp-upload";
-import { MCP_UPLOAD_BYTES_PER_DAY } from "./caps";
+import { MCP_UPLOAD_BYTES_PER_DAY } from "../platform/caps";
 import { issuerOf, liveGrant } from "./mcp-oauth";
 import { ownedCompany } from "./mcp-account";
 import { argsSummary } from "./mcp";
 import type { McpCallAnswer, McpCaller, McpToolDef } from "./mcp-tools";
-import type { Env } from "./types";
+import type { Env } from "../platform/types";
 
 export const UPLOAD_FILES_PATH = "/mcp/upload-files";
 export const UPLOAD_FILES_TTL_MS = 60 * 60_000;

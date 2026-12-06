@@ -1,9 +1,9 @@
 import Stripe from "stripe";
-import type { Env } from "./types";
-import { recordRevenue } from "./metrics";
-import { releaseUserDomains } from "./domains";
-import { releaseUserMailDomains } from "./mail-domain";
-import { planActive, wakeCompany } from "./plan";
+import type { Env } from "../../platform/types";
+import { recordRevenue } from "../../platform/metrics";
+import { releaseUserDomains } from "../domains/domains";
+import { releaseUserMailDomains } from "../email/mail-domain";
+import { planActive, wakeCompany } from "../../platform/plan";
 import { handleWalletEvent, TOPUP_KIND } from "./wallet-stripe";
 
 export function getStripe(env: Env): Stripe {

@@ -28,16 +28,16 @@
 // sent once (the card's own idempotency key and stripe_sent_request record
 // it), or the rule is stored, and the result is stored on the card. The agent can't use the link:
 // it needs the founder's browser session.
-import { googleSignInRedirect, type Auth } from "./auth";
-import { reserveDailyLimit } from "./caps";
-import { b64url, sha256Hex } from "./encode";
-import { liveGrant } from "./mcp-oauth";
-import type { Card } from "./cards";
-import type { FounderCardAnswer, FounderCardDeps } from "./founder-cards";
-import { CONSENT_HEADERS, deleteMessagePageHTML, liveApprovalPageHTML, appRuleApprovalPageHTML, type LiveApprovalView, type AppRuleApprovalView } from "./pages/mcp-consent";
+import { googleSignInRedirect, type Auth } from "../../platform/auth";
+import { reserveDailyLimit } from "../../platform/caps";
+import { b64url, sha256Hex } from "../../platform/encode";
+import { liveGrant } from "../../mcp/mcp-oauth";
+import type { Card } from "../../platform/cards";
+import type { FounderCardAnswer, FounderCardDeps } from "../../platform/founder-cards";
+import { CONSENT_HEADERS, deleteMessagePageHTML, liveApprovalPageHTML, appRuleApprovalPageHTML, type LiveApprovalView, type AppRuleApprovalView } from "../../mcp/pages/mcp-consent";
 import { moneyText } from "./money";
 import { STRIPE_LIVE_REQUEST_ACTION, STRIPE_APP_RULE_ACTION, AMOUNT_KEY, AMOUNT_VALUE, heldParams, oneLine } from "./stripe-tools";
-import type { Env } from "./types";
+import type { Env } from "../../platform/types";
 
 export const APPROVAL_LINK_PATH = "/mcp/approve/";
 export const APPROVAL_LINK_TTL_MS = 15 * 60_000;

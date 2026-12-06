@@ -17,10 +17,10 @@
 //    traffic reaches this worker through the "*/*" route on the zone.
 // API: https://developers.cloudflare.com/api/resources/custom_hostnames/
 
-import { reserveDailyLimit } from "./caps";
-import type { Env } from "./types";
-import { MAIN_APP, type AppEnv } from "./apps";
-import { SITES_DOMAIN, onPlatformDomain, onSitesDomain } from "./hosts";
+import { reserveDailyLimit } from "../../platform/caps";
+import type { Env } from "../../platform/types";
+import { MAIN_APP, type AppEnv } from "../hosting/apps";
+import { SITES_DOMAIN, onPlatformDomain, onSitesDomain } from "../../platform/hosts";
 
 /** Which app and environment a domain serves. */
 export interface DomainTarget {

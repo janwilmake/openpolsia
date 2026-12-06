@@ -1,7 +1,7 @@
-import { routineEvent, oneLine, type RoutineEvent, type RoutineEventInfo } from "./routine-triggers";
+import { routineEvent, oneLine, type RoutineEvent, type RoutineEventInfo } from "../mcp/routine-triggers";
 import { DurableObject } from "cloudflare:workers";
 import type { Env } from "./types";
-import { companyTrash } from "./tools/context";
+import { companyTrash } from "../mcp/tools/context";
 import { TRASH_SQL, type CompanyTrash } from "./trash";
 
 import {
@@ -14,20 +14,20 @@ import {
   FLUSH_MS,
   analyticsTotals,
   clearAnalytics
-} from "./analytics";
+} from "../capabilities/analytics/analytics";
 import { CARD_TABLE_SQL, createCard, resetInterruptedActionCards, cardActionOf, type SiteRef } from "./cards";
-import { sendPlatformEmail, ownDomainAddress, MAIL_QUOTA_TABLE_SQL } from "./mail";
+import { sendPlatformEmail, ownDomainAddress, MAIL_QUOTA_TABLE_SQL } from "../capabilities/email/mail";
 import { companyBrand, linkSite } from "./brand";
 import { reserveDailyCap } from "./caps";
 import { usd, type CloudAnswer, type UsageStatus } from "./usage";
-import { walletCheck } from "./wallet-stripe";
-import { CompanyApps, ensureAppTables, validAppName, MAIN_APP, type ServedInfo } from "./apps";
-import { missingRecord, type AppEnv, type AppRecord, type EdgeReport, type ReportAnswer, type HostSpec, type SandboxCode } from "./app-serve";
-import { alarmWithCrons, earlierAlarm } from "./app-crons";
+import { walletCheck } from "../capabilities/payments/wallet-stripe";
+import { CompanyApps, ensureAppTables, validAppName, MAIN_APP, type ServedInfo } from "../capabilities/hosting/apps";
+import { missingRecord, type AppEnv, type AppRecord, type EdgeReport, type ReportAnswer, type HostSpec, type SandboxCode } from "../capabilities/hosting/app-serve";
+import { alarmWithCrons, earlierAlarm } from "../capabilities/hosting/app-crons";
 
 /** The alarm runs its upkeep at least this often while a company has apps. */
 const UPKEEP_MS = 24 * 3600_000;
-import { removeAppDomain } from "./domains";
+import { removeAppDomain } from "../capabilities/domains/domains";
 import {
   REPO_TABLE_SQL,
   REPO_COLUMN_MIGRATIONS,
@@ -37,21 +37,21 @@ import {
   deleteAllRepos,
   handleRepoHostRoute,
   type RepoCtx
-} from "./repos";
+} from "../capabilities/git/repos";
 import { SECRET_TABLE_SQL, listSecrets, closeSecretRequests } from "./secrets";
-import { socialPublisher } from "./social";
-import { docImage } from "./social-meta";
+import { socialPublisher } from "../capabilities/social/social";
+import { docImage } from "../capabilities/social/social-meta";
 import { NET_LOG_TABLE_SQL, DOC_REV_SQL, recentNetLog } from "./doc-store";
-import { cleanupFiles, cleanupPrefix } from "./files";
-import { stripeCardActions, askApproval, appRuleCard } from "./stripe-tools";
-import { mcpFounderDeps, LINK_ONLY_ACTIONS } from "./stripe-approval-link";
-import { mcpContext, mcpNote, mcpRunTool, mcpToolList, type McpCaller, type McpCallAnswer, type McpDeps, type McpToolDef } from "./mcp-tools";
-import { beginDropZone, receiveUpload, type UploadAnswer, type UploadRequest } from "./mcp-upload";
-import { receiveSecret, type SecretSaveAnswer } from "./mcp-secret";
+import { cleanupFiles, cleanupPrefix } from "../capabilities/files/files";
+import { stripeCardActions, askApproval, appRuleCard } from "../capabilities/payments/stripe-tools";
+import { mcpFounderDeps, LINK_ONLY_ACTIONS } from "../capabilities/payments/stripe-approval-link";
+import { mcpContext, mcpNote, mcpRunTool, mcpToolList, type McpCaller, type McpCallAnswer, type McpDeps, type McpToolDef } from "../mcp/mcp-tools";
+import { beginDropZone, receiveUpload, type UploadAnswer, type UploadRequest } from "../mcp/mcp-upload";
+import { receiveSecret, type SecretSaveAnswer } from "../mcp/mcp-secret";
 import { founderCard, type FounderCardAnswer, type FounderCardDeps, type FounderCardInput } from "./founder-cards";
-import { appDataInDo, companyRequest, type McpAppCompany } from "./mcp-apps";
+import { appDataInDo, companyRequest, type McpAppCompany } from "../mcp/mcp-apps";
 import { companyFunnelFacts, type CompanyFacts } from "./source-funnel";
-import type { AppEmail, AppMailAnswer, AppMailEvent, SuppressReason } from "./app-mail";
+import type { AppEmail, AppMailAnswer, AppMailEvent, SuppressReason } from "../capabilities/email/app-mail";
 import { alertOwner } from "./owner-alert";
 import { escapeHtml } from "./types";
 

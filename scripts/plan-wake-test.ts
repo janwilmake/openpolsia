@@ -10,8 +10,8 @@
 import assert from "node:assert/strict";
 import { DatabaseSync } from "node:sqlite";
 import Stripe from "stripe";
-import { planActive } from "../src/plan";
-import { handleWebhook } from "../src/stripe";
+import { planActive } from "../src/platform/plan";
+import { handleWebhook } from "../src/capabilities/payments/stripe";
 
 let passed = 0;
 let failed = 0;

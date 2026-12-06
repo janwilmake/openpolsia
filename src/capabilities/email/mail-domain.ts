@@ -37,14 +37,14 @@
 //    unavailable", the owner gets an alert (owner-alert.ts).
 // Inbound mail on these domains: inbound-mail.ts (Resend webhook).
 
-import { escapeHtml, type Env } from "./types";
-import { normalizeHostname } from "./domains";
-import { findZone, mxHosts } from "./domain-dns";
-import { detectProvider, nameField, PROVIDERS, type ProviderKey } from "./domain-guide";
-import { reserveDailyCap, reserveDailyLimit } from "./caps";
+import { escapeHtml, type Env } from "../../platform/types";
+import { normalizeHostname } from "../domains/domains";
+import { findZone, mxHosts } from "../domains/domain-dns";
+import { detectProvider, nameField, PROVIDERS, type ProviderKey } from "../domains/domain-guide";
+import { reserveDailyCap, reserveDailyLimit } from "../../platform/caps";
 import { mailIdentity, sendPlatformEmail } from "./mail";
-import { companyBrand } from "./brand";
-import { alertOwner } from "./owner-alert";
+import { companyBrand } from "../../platform/brand";
+import { alertOwner } from "../../platform/owner-alert";
 
 const RESEND = "https://api.resend.com";
 const HOUR = 3600_000;

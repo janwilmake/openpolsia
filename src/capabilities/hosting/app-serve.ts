@@ -15,9 +15,9 @@
 //
 // This file must not import apps.ts (apps.ts imports it).
 
-import { escapeHtml } from "./types";
-import { sha256Hex, timingSafeEqual } from "./encode";
-import { isImageTitle, imageBytes, imageBytesResponse } from "./images";
+import { escapeHtml } from "../../platform/types";
+import { sha256Hex, timingSafeEqual } from "../../platform/encode";
+import { isImageTitle, imageBytes, imageBytesResponse } from "../files/images";
 import { LOG_HEADER, EXC_HEADER, DB_BYTES_HEADER, USAGE_HEADER, SIGNUP_HEADER, OP_HEADER, isPrivateFile } from "./app-runtime";
 import { parseLogHeader, decodeHeaderText, requestLogText, type AppLogLine } from "./app-logs";
 

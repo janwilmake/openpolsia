@@ -53,16 +53,16 @@
 //                                     page of a deletion's code
 //   GET  /connect/meta/media/<token>  a post's image or video for Meta to
 //                                     fetch (signed, an hour)
-import { googleSignInRedirect, type Auth } from "./auth";
-import { argsSummary } from "./mcp";
-import { liveGrant } from "./mcp-oauth";
-import { readCapped } from "./mcp-secret";
-import { noteValue } from "./mcp-tools";
-import { siteBrandOf } from "./brand";
-import { b64url, sha256 } from "./encode";
-import { SECRET_PAGE_HEADERS, secretStateHTML } from "./pages/mcp-secret";
+import { googleSignInRedirect, type Auth } from "../../platform/auth";
+import { argsSummary } from "../../mcp/mcp";
+import { liveGrant } from "../../mcp/mcp-oauth";
+import { readCapped } from "../../mcp/mcp-secret";
+import { noteValue } from "../../mcp/mcp-tools";
+import { siteBrandOf } from "../../platform/brand";
+import { b64url, sha256 } from "../../platform/encode";
+import { SECRET_PAGE_HEADERS, secretStateHTML } from "../../mcp/pages/mcp-secret";
 import { connectFormHTML, connectSignInHTML, pagePickerHTML } from "./pages/social-connect";
-import { open, seal } from "./secrets";
+import { open, seal } from "../../platform/secrets";
 import {
   META_DELETION_PATH,
   META_LABEL,
@@ -105,7 +105,7 @@ import {
   type SocialNetwork,
   type Tokens
 } from "./social";
-import type { Env } from "./types";
+import type { Env } from "../../platform/types";
 
 export { SOCIAL_CONNECT_PATH };
 

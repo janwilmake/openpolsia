@@ -90,11 +90,11 @@
 import { WorkerEntrypoint } from "cloudflare:workers";
 import { tool } from "ai";
 import { z } from "zod/v4";
-import type { Env } from "./types";
-import { recordFailure } from "./metrics";
-import { createCard, wrapUntrusted, type CardActions } from "./cards";
-import { reserveDailyCount, dailyCount, addDailyCount, mailIdentity, verifiedMailDomain } from "./mail";
-import { reserveDailyLimit } from "./caps";
+import type { Env } from "../../platform/types";
+import { recordFailure } from "../../platform/metrics";
+import { createCard, wrapUntrusted, type CardActions } from "../../platform/cards";
+import { reserveDailyCount, dailyCount, addDailyCount, mailIdentity, verifiedMailDomain } from "../email/mail";
+import { reserveDailyLimit } from "../../platform/caps";
 import {
   CompanyUsage,
   USAGE_CAPS,
@@ -115,19 +115,19 @@ import {
   type DayAmounts,
   type CloudAnswer,
   type UsageStatus
-} from "./usage";
-import { CompanyWallet, WALLET } from "./wallet";
-import { handleImageTransform, isImageTransformUrl } from "./image-transform";
+} from "../../platform/usage";
+import { CompanyWallet, WALLET } from "../payments/wallet";
+import { handleImageTransform, isImageTransformUrl } from "../files/image-transform";
 import { AI_DAILY_NEURONS, NEURON_USD } from "./app-ai";
 import { BROWSER_DAILY } from "./app-browser";
-import { makeMasker } from "./net-guard";
-import { secretNameError, secretNames, secretsVersion, secretValues, maskValues, maskVersion, MAX_SECRETS, PAYMENT_ENV_NAMES } from "./secrets";
-import { CompanyStripe, STRIPE_LOCAL_SQL, STRIPE_TEST_TRIGGERS, SYNTHETIC_TEST_EVENTS, syntheticTestEvent, parseStripeSettings, lenientStripeSettings, eventMatches, appHolder, type StripeAppSettings } from "./stripe-apps";
-import { isStripeApiUrl, handleStripeApi } from "./stripe-proxy";
-import { APP_MAIL_KEY, APP_MAIL_SQL, CompanyAppMail, isAppMailRequest, handleAppMailApi, testEmails, type AppEmail, type AppMailAnswer, type AppMailEvent, type SuppressReason } from "./app-mail";
-import { platformCall, getAccount, recordManualDelivery, type StripeMode } from "./stripe-connect";
-import { filesCleanupPending } from "./files";
-import { addTrash, inTrash, trashData, TRASH_DAYS, TRASH_SQL, type Trashed, type TrashHandler } from "./trash";
+import { makeMasker } from "../../platform/net-guard";
+import { secretNameError, secretNames, secretsVersion, secretValues, maskValues, maskVersion, MAX_SECRETS, PAYMENT_ENV_NAMES } from "../../platform/secrets";
+import { CompanyStripe, STRIPE_LOCAL_SQL, STRIPE_TEST_TRIGGERS, SYNTHETIC_TEST_EVENTS, syntheticTestEvent, parseStripeSettings, lenientStripeSettings, eventMatches, appHolder, type StripeAppSettings } from "../payments/stripe-apps";
+import { isStripeApiUrl, handleStripeApi } from "../payments/stripe-proxy";
+import { APP_MAIL_KEY, APP_MAIL_SQL, CompanyAppMail, isAppMailRequest, handleAppMailApi, testEmails, type AppEmail, type AppMailAnswer, type AppMailEvent, type SuppressReason } from "../email/app-mail";
+import { platformCall, getAccount, recordManualDelivery, type StripeMode } from "../payments/stripe-connect";
+import { filesCleanupPending } from "../files/files";
+import { addTrash, inTrash, trashData, TRASH_DAYS, TRASH_SQL, type Trashed, type TrashHandler } from "../../platform/trash";
 import {
   MAIN_APP,
   APP_COMPAT_DATE,
@@ -168,9 +168,9 @@ import {
 } from "./app-serve";
 import { hostOp, hostStub } from "./app-host";
 import { activeOwnDomains, appAddress, ownZones, platformAppUrl, type OwnDomains, type OwnZones } from "./app-address";
-import { LOCAL_SITES_DOMAIN, SITES_MOVED_AT, onPlatformDomain, onSitesDomain, siteLabel, siteHostOf } from "./hosts";
-import { DEFAULT_BRAND, appsBrandOf, companyBrand, type Brand } from "./brand";
-import { HOST_LABEL_MAX, MAX_NEW_APP_NAME_LENGTH, isValidSlug, previewLabelLength } from "./slugs";
+import { LOCAL_SITES_DOMAIN, SITES_MOVED_AT, onPlatformDomain, onSitesDomain, siteLabel, siteHostOf } from "../../platform/hosts";
+import { DEFAULT_BRAND, appsBrandOf, companyBrand, type Brand } from "../../platform/brand";
+import { HOST_LABEL_MAX, MAX_NEW_APP_NAME_LENGTH, isValidSlug, previewLabelLength } from "../../platform/slugs";
 import {
   RUNTIME_VERSION,
   WRAPPER_MODULE,
@@ -232,7 +232,7 @@ import {
   runView,
   type ScriptRunRow
 } from "./app-scripts";
-import { sha256Hex } from "./encode";
+import { sha256Hex } from "../../platform/encode";
 
 /** The main app (the company website) and the serving basics live in
  *  app-serve.ts, shared with the edge; re-exported here for the rest. */
@@ -313,7 +313,7 @@ interface AppState {
   exports?: SandboxExports;
 }
 
-declare module "./types" {
+declare module "../../platform/types" {
   interface Env {
     /** Worker Loader binding (worker_loaders in wrangler.json), for worker apps */
     LOADER?: AppLoader;

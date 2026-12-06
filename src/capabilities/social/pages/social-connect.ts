@@ -9,8 +9,8 @@
 // script, nothing from elsewhere, never framed or cached, no referrer; the
 // forms post back to our own site. A password is never put back into the
 // page.
-import { escapeHtml } from "../types";
-import { page } from "./mcp-secret";
+import { escapeHtml } from "../../../platform/types";
+import { page } from "../../../mcp/pages/mcp-secret";
 
 export interface ConnectView {
   label: string;

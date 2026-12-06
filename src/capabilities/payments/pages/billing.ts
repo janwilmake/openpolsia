@@ -5,9 +5,9 @@
 // the pricing page. The secret link pages' look and headers
 // (pages/mcp-secret.ts): no script, never framed or cached, no referrer;
 // the form may go on to Stripe only.
-import { escapeHtml } from "../types";
-import { DEFAULT_BRAND, type Brand } from "../brand";
-import { SECRET_PAGE_HEADERS, page } from "./mcp-secret";
+import { escapeHtml } from "../../../platform/types";
+import { DEFAULT_BRAND, type Brand } from "../../../platform/brand";
+import { SECRET_PAGE_HEADERS, page } from "../../../mcp/pages/mcp-secret";
 
 /** The page's headers: the form posts here, and goes on to Stripe's
  *  Checkout or its billing portal (a 303). */

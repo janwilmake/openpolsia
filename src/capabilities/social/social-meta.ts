@@ -39,12 +39,12 @@
 // - Everything a network answers is outside text: only ids, usernames that
 //   match the network's pattern and names (cleaned, wrapped by social.ts for
 //   the agent) are kept; a failure says our own words and the HTTP status.
-import { open, seal } from "./secrets";
-import { b64url, fromB64url, timingSafeEqual } from "./encode";
-import { FilesError, ScopedFiles, download, parseFilesTarget, type FilesTier } from "./files";
-import { isImagePath } from "./doc-store";
-import { MAX_POST_MEDIA } from "./cards";
-import type { Env } from "./types";
+import { open, seal } from "../../platform/secrets";
+import { b64url, fromB64url, timingSafeEqual } from "../../platform/encode";
+import { FilesError, ScopedFiles, download, parseFilesTarget, type FilesTier } from "../files/files";
+import { isImagePath } from "../../platform/doc-store";
+import { MAX_POST_MEDIA } from "../../platform/cards";
+import type { Env } from "../../platform/types";
 import type { AccountRow, Profile, Tokens } from "./social";
 
 export const META_NETWORKS = ["threads", "instagram", "facebook"] as const;

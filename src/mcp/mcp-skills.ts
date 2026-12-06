@@ -21,28 +21,28 @@
 // Claude Code shows them in its / menu as <server>:<skill> (v2.1.331+, on
 // protocol revision 2026-07-28; scanned connectors: 100 KB a file, 400 KB
 // a skill). The checks keep every skill far under that.
-import { sha256Hex } from "./encode";
-import { DEFAULT_BRAND, brandText, type Brand, type BrandId } from "./brand";
+import { sha256Hex } from "../platform/encode";
+import { DEFAULT_BRAND, brandText, type Brand, type BrandId } from "../platform/brand";
 import { SKILL_NAMES, type SkillName } from "./mcp-stage";
-import startSkill from "../skills/start-my-business/SKILL.md";
-import startSignupForm from "../skills/start-my-business/signup-form.md";
-import startAiInApps from "../skills/start-my-business/ai-in-apps.md";
-import startScreenshotsAndPdfs from "../skills/start-my-business/screenshots-and-pdfs.md";
-import weeklySkill from "../skills/weekly-review/SKILL.md";
-import growSkill from "../skills/grow/SKILL.md";
-import emailSkill from "../skills/answer-email/SKILL.md";
-import launchSkill from "../skills/launch/SKILL.md";
-import launchPayments from "../skills/launch/payments.md";
-import launchInvoices from "../skills/launch/invoices.md";
-import launchLegal from "../skills/launch/legal.md";
-import launchDay from "../skills/launch/launch-day.md";
-import launchDownloads from "../skills/launch/downloads.md";
-import bookingSkill from "../skills/add-booking/SKILL.md";
-import bookingTemplate from "../skills/add-booking/template.md";
-import bookingServer from "../skills/add-booking/template-server.md";
-import bookingLib from "../skills/add-booking/template-lib.md";
-import routinesSkill from "../skills/setup-routines/SKILL.md";
-import routinesPrompts from "../skills/setup-routines/prompts.md";
+import startSkill from "../../skills/start-my-business/SKILL.md";
+import startSignupForm from "../../skills/start-my-business/signup-form.md";
+import startAiInApps from "../../skills/start-my-business/ai-in-apps.md";
+import startScreenshotsAndPdfs from "../../skills/start-my-business/screenshots-and-pdfs.md";
+import weeklySkill from "../../skills/weekly-review/SKILL.md";
+import growSkill from "../../skills/grow/SKILL.md";
+import emailSkill from "../../skills/answer-email/SKILL.md";
+import launchSkill from "../../skills/launch/SKILL.md";
+import launchPayments from "../../skills/launch/payments.md";
+import launchInvoices from "../../skills/launch/invoices.md";
+import launchLegal from "../../skills/launch/legal.md";
+import launchDay from "../../skills/launch/launch-day.md";
+import launchDownloads from "../../skills/launch/downloads.md";
+import bookingSkill from "../../skills/add-booking/SKILL.md";
+import bookingTemplate from "../../skills/add-booking/template.md";
+import bookingServer from "../../skills/add-booking/template-server.md";
+import bookingLib from "../../skills/add-booking/template-lib.md";
+import routinesSkill from "../../skills/setup-routines/SKILL.md";
+import routinesPrompts from "../../skills/setup-routines/prompts.md";
 
 export const SKILLS_EXTENSION = "io.modelcontextprotocol/skills";
 /** How long a host may treat a listing or a file as current */

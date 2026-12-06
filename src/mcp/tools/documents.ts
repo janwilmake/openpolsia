@@ -3,11 +3,11 @@
 // trash first (keepEditVersion, mcp-upload.ts).
 import { tool } from "ai";
 import { z } from "zod/v4";
-import { documentSource, markMcpDocuments, newTitleError, MCP_DOC_SOURCE } from "../doc-store";
-import { wrapUntrusted } from "../cards";
-import { imageSummary, isImageTitle } from "../images";
+import { documentSource, markMcpDocuments, newTitleError, MCP_DOC_SOURCE } from "../../platform/doc-store";
+import { wrapUntrusted } from "../../platform/cards";
+import { imageSummary, isImageTitle } from "../../capabilities/files/images";
 import { keepEditVersion } from "../mcp-upload";
-import type { Trashed } from "../trash";
+import type { Trashed } from "../../platform/trash";
 import { oneLine, ownDomainsOf, sitesDomainOf, type ToolContext } from "./context";
 
 export function documentTools(ctx: ToolContext) {

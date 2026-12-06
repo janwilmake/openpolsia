@@ -50,16 +50,16 @@
 // OAuth access tokens are sent like API tokens (Authorization: Bearer) to
 // https://api.cloudflare.com/client/v4, as Wrangler does with its OAuth tokens.
 
-import type { Env } from "./types";
-import { b64url, fromB64url, sha256 } from "./encode";
+import type { Env } from "../../platform/types";
+import { b64url, fromB64url, sha256 } from "../../platform/encode";
 import { CNAME_TARGET } from "./domain-guide";
 import { findZone } from "./domain-dns";
 import { detectProvider } from "./domain-guide";
 import { refreshDomain } from "./domains";
 import { addBareDomain, bareOf, envOf, getAppDomain, markAliasVerified, getAlias, releaseAlias, MAIN_APP, type DomainEnv, type DomainRow } from "./domain-setup";
 import { getWildcard, markWildcardDone, markWildcardProven, wildcardName } from "./domain-wildcard";
-import { isActiveDomain } from "./app-address";
-import { createMailDomain, getMailDomain, planMailRecords, startVerify, storedRecords, type ExistingRecord } from "./mail-domain";
+import { isActiveDomain } from "../hosting/app-address";
+import { createMailDomain, getMailDomain, planMailRecords, startVerify, storedRecords, type ExistingRecord } from "../email/mail-domain";
 
 const AUTHORIZE_URL = "https://dash.cloudflare.com/oauth2/auth";
 const TOKEN_URL = "https://dash.cloudflare.com/oauth2/token";

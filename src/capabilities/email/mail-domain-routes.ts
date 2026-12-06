@@ -9,10 +9,10 @@
 // (domain-routes.ts). The section itself is on the domain page of the
 // website (pages/mail-panel.ts).
 
-import { noStoreJson as json, type Env, type Company } from "./types";
-import type { createAuth } from "./auth";
-import { getPlan, isInactive } from "./plan";
-import { cloudflareConnectAvailable, usesCloudflare } from "./domain-cloudflare";
+import { noStoreJson as json, type Env, type Company } from "../../platform/types";
+import type { createAuth } from "../../platform/auth";
+import { getPlan, isInactive } from "../../platform/plan";
+import { cloudflareConnectAvailable, usesCloudflare } from "../domains/domain-cloudflare";
 import { checkMailDomain, createMailDomain, getMailDomain, removeMailDomain, setLocalPart } from "./mail-domain";
 
 type Auth = ReturnType<typeof createAuth>;

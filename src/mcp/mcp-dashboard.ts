@@ -24,20 +24,20 @@
 // never found. Each write is a note in the company chat (DASHBOARD_NOTES).
 import { tool } from "ai";
 import { z } from "zod/v4";
-import { getPlan, isInactive } from "./plan";
+import { getPlan, isInactive } from "../platform/plan";
 import { pricingUrl } from "./mcp-chatgpt";
-import { MAIN_APP, cleanAppName, domainStatus, getAlias, releaseAlias, setupDomain, shareToken, type DomainRow, type DomainStatus } from "./domain-setup";
-import { diagnosisText, guideText } from "./domain-guide";
-import { removeAppDomain } from "./domains";
-import { companyWildcards, removeWildcard, wildcardStatus } from "./domain-wildcard";
-import { cloudflareConnectAvailable } from "./domain-cloudflare";
-import { checkMailDomain, createMailDomain, getMailDomain, mailDomainView, removeMailDomain, setLocalPart, type MailDomainRow } from "./mail-domain";
-import { usesCloudflare } from "./domain-cloudflare";
-import { listRepos, reposHostUrl } from "./repos";
+import { MAIN_APP, cleanAppName, domainStatus, getAlias, releaseAlias, setupDomain, shareToken, type DomainRow, type DomainStatus } from "../capabilities/domains/domain-setup";
+import { diagnosisText, guideText } from "../capabilities/domains/domain-guide";
+import { removeAppDomain } from "../capabilities/domains/domains";
+import { companyWildcards, removeWildcard, wildcardStatus } from "../capabilities/domains/domain-wildcard";
+import { cloudflareConnectAvailable } from "../capabilities/domains/domain-cloudflare";
+import { checkMailDomain, createMailDomain, getMailDomain, mailDomainView, removeMailDomain, setLocalPart, type MailDomainRow } from "../capabilities/email/mail-domain";
+import { usesCloudflare } from "../capabilities/domains/domain-cloudflare";
+import { listRepos, reposHostUrl } from "../capabilities/git/repos";
 import { mcpFileTools } from "./mcp-files";
 import { noteValue } from "./mcp-tools";
 import type { ToolContext } from "./tools/context";
-import type { Company } from "./types";
+import type { Company } from "../platform/types";
 
 /** The tools mcpDashboardTools makes (MCP_TOOL_NAMES in src/tools/index.ts). */
 export const MCP_DASHBOARD_TOOLS = [

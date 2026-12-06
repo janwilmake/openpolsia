@@ -51,23 +51,23 @@ import {
   TIKTOK_PRIVACY_LABEL,
   type Card,
   type SiteRef
-} from "./cards";
+} from "../platform/cards";
 import { noteValue, type McpCallAnswer, type McpToolDef } from "./mcp-tools";
 import type { McpCompany } from "./mcp-account";
-import type { FounderCardAnswer, FounderCardInput, FounderFollowUp } from "./founder-cards";
-import { analyticsSummary } from "./analytics";
-import { appRules, changeAppRule, paymentsSummary, type MonthLine, type RevenueLine } from "./stripe-connect";
-import { moneyText } from "./money";
-import { storedDomainSummaries } from "./domain-setup";
-import { getPlan, isInactive } from "./plan";
-import { STRIPE_APP_RULE_ACTION, STRIPE_LIVE_REQUEST_ACTION, STRIPE_ONBOARD_ACTION, STRIPE_BRANDING_ACTION, monthText } from "./stripe-tools";
-import { SECRET_REQUEST_ACTION } from "./secrets";
-import { REPO_CLONE_LINK_ACTION } from "./repos";
-import { APP_RESTORE_DB_ACTION, APP_SCRIPT_NO_UNDO_ACTION, type CompanyApps } from "./apps";
-import type { Env } from "./types";
-import { LINK_ONLY_ACTIONS, makeApprovalLink } from "./stripe-approval-link";
-import { linkSite } from "./brand";
-import { connectedNetworks, NETWORK_LABEL, type SocialNetwork } from "./social";
+import type { FounderCardAnswer, FounderCardInput, FounderFollowUp } from "../platform/founder-cards";
+import { analyticsSummary } from "../capabilities/analytics/analytics";
+import { appRules, changeAppRule, paymentsSummary, type MonthLine, type RevenueLine } from "../capabilities/payments/stripe-connect";
+import { moneyText } from "../capabilities/payments/money";
+import { storedDomainSummaries } from "../capabilities/domains/domain-setup";
+import { getPlan, isInactive } from "../platform/plan";
+import { STRIPE_APP_RULE_ACTION, STRIPE_LIVE_REQUEST_ACTION, STRIPE_ONBOARD_ACTION, STRIPE_BRANDING_ACTION, monthText } from "../capabilities/payments/stripe-tools";
+import { SECRET_REQUEST_ACTION } from "../platform/secrets";
+import { REPO_CLONE_LINK_ACTION } from "../capabilities/git/repos";
+import { APP_RESTORE_DB_ACTION, APP_SCRIPT_NO_UNDO_ACTION, type CompanyApps } from "../capabilities/hosting/apps";
+import type { Env } from "../platform/types";
+import { LINK_ONLY_ACTIONS, makeApprovalLink } from "../capabilities/payments/stripe-approval-link";
+import { linkSite } from "../platform/brand";
+import { connectedNetworks, NETWORK_LABEL, type SocialNetwork } from "../capabilities/social/social";
 import approvalsHTML from "./mcp-apps/approvals.html";
 import overviewHTML from "./mcp-apps/overview.html";
 import uploadHTML from "./mcp-apps/upload.html";

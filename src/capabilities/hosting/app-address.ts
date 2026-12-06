@@ -20,7 +20,7 @@
 // Only hosts.ts is imported (it has no imports itself): the pages,
 // images.ts and the tests use it as it is.
 
-import { SITES_DOMAIN } from "./hosts";
+import { SITES_DOMAIN } from "../../platform/hosts";
 
 export type AddressEnv = "production" | "preview";
 

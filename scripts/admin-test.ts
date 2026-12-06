@@ -17,14 +17,14 @@ import { DatabaseSync } from "node:sqlite";
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { inflateRawSync } from "node:zlib";
-import { handleAdmin } from "../src/admin";
-import { adminWriteRefusal } from "../src/admin-guard";
-import { windowStats } from "../src/monitor";
-import { EVAL_USER_IDS, notEvalCompany } from "../src/evals";
-import { signupSources, sourceGroup } from "../src/signup-source";
-import { signupSourcesSection, sourceFunnelSection } from "../src/pages/admin-metrics";
-import { funnelEmailHTML } from "../src/monitor";
-import { companyFunnelFacts, sourceFunnel, sourceOf, weekOf } from "../src/source-funnel";
+import { handleAdmin } from "../src/platform/admin";
+import { adminWriteRefusal } from "../src/platform/admin-guard";
+import { windowStats } from "../src/platform/monitor";
+import { EVAL_USER_IDS, notEvalCompany } from "../src/platform/evals";
+import { signupSources, sourceGroup } from "../src/platform/signup-source";
+import { signupSourcesSection, sourceFunnelSection } from "../src/platform/pages/admin-metrics";
+import { funnelEmailHTML } from "../src/platform/monitor";
+import { companyFunnelFacts, sourceFunnel, sourceOf, weekOf } from "../src/platform/source-funnel";
 // @ts-ignore plain JS module
 import { parseScenario, evaluateChecks, combineRuns, buildXlsx, skillPreface } from "./evals/scenario.mjs";
 

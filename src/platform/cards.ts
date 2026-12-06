@@ -3,7 +3,7 @@
 // decision only the founder can make); the founder approves, edits or
 // rejects it on the dashboard, in chat or by email.
 
-import { sendCompanyEmail, singleAddress, addressIn, shortHash, type MailSender } from "./mail";
+import { sendCompanyEmail, singleAddress, addressIn, shortHash, type MailSender } from "../capabilities/email/mail";
 import { SITES_DOMAIN, SITES_DOMAINS, siteHostOf } from "./hosts";
 
 export const CARD_TABLE_SQL = `CREATE TABLE IF NOT EXISTS card (

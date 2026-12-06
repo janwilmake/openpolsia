@@ -21,7 +21,7 @@
 // Supported: ATX and setext headings, paragraphs, emphasis, strikethrough,
 // code spans, fenced and indented code, lists (nested, task items),
 // blockquotes, tables, horizontal rules, links, images, autolinks.
-import { escapeHtml } from "../types";
+import { escapeHtml } from "../../../platform/types";
 
 
 const RASTER = /\.(png|jpe?g|gif|webp|avif|bmp|ico)$/i;

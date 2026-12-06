@@ -22,8 +22,8 @@
 
 import { tool } from "ai";
 import { z } from "zod/v4";
-import type { Env } from "./types";
-import { createCard, CARD_REJECTED, type CardActions } from "./cards";
+import type { Env } from "../../platform/types";
+import { createCard, CARD_REJECTED, type CardActions } from "../../platform/cards";
 import {
   STRIPE_API_HOST,
   STRIPE_MODES,
@@ -50,12 +50,12 @@ import {
 } from "./stripe-connect";
 import { FEE_TEXT } from "./fee-tiers";
 import { handleStripeApi, stripeError, LIVE_REFUND_CAP, type HeldRequest, type ApprovalKind } from "./stripe-proxy";
-import { isImageTitle } from "./images";
-import { filePathError } from "./files";
+import { isImageTitle } from "../files/images";
+import { filePathError } from "../files/files";
 import { moneyText as money } from "./stripe-connect";
-import type { CompanyApps } from "./apps";
+import type { CompanyApps } from "../hosting/apps";
 import type { CompanyStripe } from "./stripe-apps";
-import { linkSite } from "./brand";
+import { linkSite } from "../../platform/brand";
 
 export const STRIPE_LIVE_REQUEST_ACTION = "stripe_live_request";
 export const STRIPE_ONBOARD_ACTION = "stripe_onboard";

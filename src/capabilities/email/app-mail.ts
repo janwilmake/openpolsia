@@ -57,15 +57,15 @@
 // app and environment) and is one line in appLogs; each email Resend sends
 // is billed ($1 per 1,000, usage.ts "emails").
 
-import type { Env } from "./types";
-import { escapeHtml } from "./types";
-import type { AppEnv, Tier } from "./app-serve";
+import type { Env } from "../../platform/types";
+import { escapeHtml } from "../../platform/types";
+import type { AppEnv, Tier } from "../hosting/app-serve";
 import { singleAddress, mailIdentity, verifiedMailDomain, reserveDailyCount, releaseDailyCount, dailyCount, resendSend, shortHash, type ResendAnswer } from "./mail";
-import { reserveDailyLimit } from "./caps";
-import { alertOwner } from "./owner-alert";
-import { wrapUntrusted } from "./cards";
-import { b64url, fromB64url, timingSafeEqual } from "./encode";
-import { PLATFORM_DOMAIN } from "./hosts";
+import { reserveDailyLimit } from "../../platform/caps";
+import { alertOwner } from "../../platform/owner-alert";
+import { wrapUntrusted } from "../../platform/cards";
+import { b64url, fromB64url, timingSafeEqual } from "../../platform/encode";
+import { PLATFORM_DOMAIN } from "../../platform/hosts";
 
 /** env.RESEND_KEY of an app with "email": true. Only AppGateway takes it. */
 export const APP_MAIL_KEY = "re_openpolsia";

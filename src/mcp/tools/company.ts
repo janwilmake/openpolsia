@@ -2,18 +2,18 @@
 // checkDomain, assignDomain, updateCompany and sendMessage.
 import { tool } from "ai";
 import { z } from "zod/v4";
-import { listSecrets, deleteSecret } from "../secrets";
-import { checkDomainForAi } from "../domain-setup";
-import { assignSubdomain } from "../domain-wildcard";
-import { isReservedSlug, isValidSlug, toSlug, MAX_CHOSEN_SLUG_LENGTH } from "../slugs";
-import { analyticsSummary, recentTotals, validAnalyticsApp } from "../analytics";
-import { wrapUntrusted } from "../cards";
-import { MAIN_APP } from "../apps";
-import { PLATFORM_DOMAIN, SITES_DOMAIN, companyAddress } from "../hosts";
-import { websiteAddress } from "../app-address";
-import { chatAt } from "../chat-note";
+import { listSecrets, deleteSecret } from "../../platform/secrets";
+import { checkDomainForAi } from "../../capabilities/domains/domain-setup";
+import { assignSubdomain } from "../../capabilities/domains/domain-wildcard";
+import { isReservedSlug, isValidSlug, toSlug, MAX_CHOSEN_SLUG_LENGTH } from "../../platform/slugs";
+import { analyticsSummary, recentTotals, validAnalyticsApp } from "../../capabilities/analytics/analytics";
+import { wrapUntrusted } from "../../platform/cards";
+import { MAIN_APP } from "../../capabilities/hosting/apps";
+import { PLATFORM_DOMAIN, SITES_DOMAIN, companyAddress } from "../../platform/hosts";
+import { websiteAddress } from "../../capabilities/hosting/app-address";
+import { chatAt } from "../../platform/chat-note";
 import { nextSkill, type StageFacts } from "../mcp-stage";
-import { getAccount } from "../stripe-connect";
+import { getAccount } from "../../capabilities/payments/stripe-connect";
 import { billingUrl } from "../mcp-chatgpt";
 import { sitesDomainOf, type ToolContext } from "./context";
 

@@ -3,8 +3,8 @@
 // markers (cards.ts).
 import { tool } from "ai";
 import { z } from "zod/v4";
-import { sendCompanyEmail } from "../mail";
-import { CARD_KINDS, POST_CHANNELS, TIKTOK_PRIVACY, createCard, draftReply, emailForAI, emailMeta, isTrustedEmail, listCards, markNoReply, waitingReplyEmails, wrapUntrusted } from "../cards";
+import { sendCompanyEmail } from "../../capabilities/email/mail";
+import { CARD_KINDS, POST_CHANNELS, TIKTOK_PRIVACY, createCard, draftReply, emailForAI, emailMeta, isTrustedEmail, listCards, markNoReply, waitingReplyEmails, wrapUntrusted } from "../../platform/cards";
 import { siteOf, type ToolContext } from "./context";
 
 export function mailTools(ctx: ToolContext) {

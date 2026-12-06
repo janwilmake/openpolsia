@@ -1,33 +1,33 @@
-import { createAuth, googleSignInRedirect } from "./auth";
-import type { Env, Company } from "./types";
-import { movedPageHTML, movedNotice } from "./pages/moved";
-import { createOrGetCustomer, createPortalSession, handleWebhook } from "./stripe";
-import { appsBrandOf, brandOfHost, brandText, faviconResponse, ALL_BRANDS, DEFAULT_BRAND, type Brand } from "./brand";
-import { logoResponse } from "./logo";
-import { handleAdmin } from "./admin";
-import { sendDailyReport } from "./monitor";
-import { fromCloudflare, handleInboundMail, handleResendInbound, pruneInboundSeen } from "./inbound-mail";
-import { flushRoutineTriggers } from "./routine-triggers";
-import { checkMailDomains, sweepMailDomains } from "./mail-domain";
-import { handleMailDomainRoutes } from "./mail-domain-routes";
+import { createAuth, googleSignInRedirect } from "./platform/auth";
+import type { Env, Company } from "./platform/types";
+import { movedPageHTML, movedNotice } from "./platform/pages/moved";
+import { createOrGetCustomer, createPortalSession, handleWebhook } from "./capabilities/payments/stripe";
+import { appsBrandOf, brandOfHost, brandText, faviconResponse, ALL_BRANDS, DEFAULT_BRAND, type Brand } from "./platform/brand";
+import { logoResponse } from "./platform/logo";
+import { handleAdmin } from "./platform/admin";
+import { sendDailyReport } from "./platform/monitor";
+import { fromCloudflare, handleInboundMail, handleResendInbound, pruneInboundSeen } from "./capabilities/email/inbound-mail";
+import { flushRoutineTriggers } from "./mcp/routine-triggers";
+import { checkMailDomains, sweepMailDomains } from "./capabilities/email/mail-domain";
+import { handleMailDomainRoutes } from "./capabilities/email/mail-domain-routes";
 import {
   isPlatformHost,
   isServable,
   getDomainByHostname,
   sweepDomains,
   targetOf,
-} from "./domains";
-import { parseAppHost, resolveAppHost, MAIN_APP, type AppTarget } from "./apps";
-import { appEdge } from "./app-edge";
-import { activeOwnDomains } from "./app-address";
-import { PLATFORM_DOMAIN, companyAddress, isPlatformApex, isSitesApex, onPlatformDomain, onSitesDomain, siteLabel, slugOfCompanyAddress } from "./hosts";
-import { handleDomainRoutes, domainPage } from "./domain-routes";
-import { checkPendingDomains, aliasRedirect } from "./domain-setup";
-import { cleanupOAuthStates } from "./domain-cloudflare";
-import { IMAGE_TRANSFORM_PATH, publicImageTransformResponse } from "./image-transform";
-import { parseReposHost, handleReposHost, handleReposLogin } from "./repos-host";
-import { pruneDailyCaps } from "./caps";
-import { FILES_API_PATH, publicFilesResponse, sweepFileCleanups, reconcileFileUsage } from "./files";
+} from "./capabilities/domains/domains";
+import { parseAppHost, resolveAppHost, MAIN_APP, type AppTarget } from "./capabilities/hosting/apps";
+import { appEdge } from "./capabilities/hosting/app-edge";
+import { activeOwnDomains } from "./capabilities/hosting/app-address";
+import { PLATFORM_DOMAIN, companyAddress, isPlatformApex, isSitesApex, onPlatformDomain, onSitesDomain, siteLabel, slugOfCompanyAddress } from "./platform/hosts";
+import { handleDomainRoutes, domainPage } from "./capabilities/domains/domain-routes";
+import { checkPendingDomains, aliasRedirect } from "./capabilities/domains/domain-setup";
+import { cleanupOAuthStates } from "./capabilities/domains/domain-cloudflare";
+import { IMAGE_TRANSFORM_PATH, publicImageTransformResponse } from "./capabilities/files/image-transform";
+import { parseReposHost, handleReposHost, handleReposLogin } from "./capabilities/git/repos-host";
+import { pruneDailyCaps } from "./platform/caps";
+import { FILES_API_PATH, publicFilesResponse, sweepFileCleanups, reconcileFileUsage } from "./capabilities/files/files";
 import {
   STRIPE_API_HOST,
   CONNECT_WEBHOOK_PATH,
@@ -39,26 +39,26 @@ import {
   startLiveOnboarding,
   refreshAccount,
   getAccount
-} from "./stripe-connect";
-import { handleStripeApi } from "./stripe-proxy";
-import { runFeeRebates } from "./stripe-fee-rebates";
-import { reconcileUsage } from "./usage-reconcile";
-import { handleMcp, mcpPageWanted, pruneMcpCalls } from "./mcp";
-import { handleMcpUpload, pruneMcpUploads, UPLOAD_PATH } from "./mcp-upload";
-import { handleUploadFiles, pruneUploadFiles, UPLOAD_FILES_PATH } from "./mcp-upload-files";
-import { handleMcpSecretLink, pruneMcpSecretLinks, SECRET_LINK_PATH } from "./mcp-secret";
-import { handleSocialConnect, SOCIAL_CONNECT_PATH } from "./social-connect";
-import { pruneSocialLinks } from "./social";
-import { META_PATH, metaCron } from "./social-meta";
-import { handleMcpFileLink, FILE_LINK_PATH } from "./mcp-files";
-import { handleMcpOAuth, listUserGrants, revokeGrant, pruneMcpAuth, MCP_PATH } from "./mcp-oauth";
-import { handleBillingPage, handleDeleteLink, DELETE_LINK_PATH } from "./mcp-account";
-import { BILLING_PATH } from "./mcp-chatgpt";
-import { handleApprovalLink, pruneApprovalLinks, APPROVAL_LINK_PATH } from "./stripe-approval-link";
-import { handleWalletLink, pruneWalletLinks, WALLET_LINK_PATH } from "./wallet-tools";
-import { expireCredits } from "./wallet";
-import { githubStarsResponse, GITHUB_STARS_PATH } from "./github-stars";
-import { withFirstTouch } from "./signup-source";
+} from "./capabilities/payments/stripe-connect";
+import { handleStripeApi } from "./capabilities/payments/stripe-proxy";
+import { runFeeRebates } from "./capabilities/payments/stripe-fee-rebates";
+import { reconcileUsage } from "./platform/usage-reconcile";
+import { handleMcp, mcpPageWanted, pruneMcpCalls } from "./mcp/mcp";
+import { handleMcpUpload, pruneMcpUploads, UPLOAD_PATH } from "./mcp/mcp-upload";
+import { handleUploadFiles, pruneUploadFiles, UPLOAD_FILES_PATH } from "./mcp/mcp-upload-files";
+import { handleMcpSecretLink, pruneMcpSecretLinks, SECRET_LINK_PATH } from "./mcp/mcp-secret";
+import { handleSocialConnect, SOCIAL_CONNECT_PATH } from "./capabilities/social/social-connect";
+import { pruneSocialLinks } from "./capabilities/social/social";
+import { META_PATH, metaCron } from "./capabilities/social/social-meta";
+import { handleMcpFileLink, FILE_LINK_PATH } from "./mcp/mcp-files";
+import { handleMcpOAuth, listUserGrants, revokeGrant, pruneMcpAuth, MCP_PATH } from "./mcp/mcp-oauth";
+import { handleBillingPage, handleDeleteLink, DELETE_LINK_PATH } from "./mcp/mcp-account";
+import { BILLING_PATH } from "./mcp/mcp-chatgpt";
+import { handleApprovalLink, pruneApprovalLinks, APPROVAL_LINK_PATH } from "./capabilities/payments/stripe-approval-link";
+import { handleWalletLink, pruneWalletLinks, WALLET_LINK_PATH } from "./capabilities/payments/wallet-tools";
+import { expireCredits } from "./capabilities/payments/wallet";
+import { githubStarsResponse, GITHUB_STARS_PATH } from "./platform/github-stars";
+import { withFirstTouch } from "./platform/signup-source";
 
 const DAILY_REPORT_CRON = "0 7 * * *";
 const DOMAIN_CHECK_CRON = "*/15 * * * *";
@@ -67,25 +67,25 @@ import termsPageHTML from "../public/terms.html";
 import privacyPageHTML from "../public/privacy.html";
 import pricingPageHTML from "../public/pricing.html";
 import docsPageHTML from "../public/docs.html";
-import { GUIDE_PAGES } from "./pages/guides";
+import { GUIDE_PAGES } from "./platform/pages/guides";
 
-import { UNSUBSCRIBE_PATH, handleUnsubscribe } from "./app-mail";
+import { UNSUBSCRIBE_PATH, handleUnsubscribe } from "./capabilities/email/app-mail";
 
-export { CompanyDO } from "./company-do";
+export { CompanyDO } from "./platform/company-do";
 // The fetch() gateway of app sandboxes (globalOutbound, via ctx.exports)
-export { AppGateway } from "./apps";
+export { AppGateway } from "./capabilities/hosting/apps";
 // env.FILES of worker apps (their own folder in R2, via ctx.exports)
-export { AppFiles } from "./app-files";
+export { AppFiles } from "./capabilities/hosting/app-files";
 // env.AI (Workers AI) and env.BROWSER (Browser Rendering) of worker apps
 // that ask for them in openpolsia.json (via ctx.exports)
-export { AppAI } from "./app-ai";
-export { AppBrowser } from "./app-browser";
+export { AppAI } from "./capabilities/hosting/app-ai";
+export { AppBrowser } from "./capabilities/hosting/app-browser";
 // The tail of stateless app sandboxes: their real CPU (metering, usage.ts)
-export { AppTail } from "./app-tail";
+export { AppTail } from "./capabilities/hosting/app-tail";
 // Apps' Durable Objects: one AppHost per object, and env.OBJECTS of the
 // app's sandbox (via ctx.exports), see app-host.ts
-export { AppHost, AppObjects } from "./app-host";
-export type { Env } from "./types";
+export { AppHost, AppObjects } from "./capabilities/hosting/app-host";
+export type { Env } from "./platform/types";
 
 /**
  * A request that changes something (not GET/HEAD) on /api/* or /admin/*

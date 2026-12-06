@@ -32,20 +32,20 @@
 // uploaded 12 files to `apps/blog/`.").
 import { tool } from "ai";
 import { z } from "zod/v4";
-import { MCP_UPLOAD_BYTES_PER_DAY, MCP_VERSIONS_PER_DAY, reserveDailyAmount } from "./caps";
-import { b64url, sha256Hex } from "./encode";
-import { MAX_SAVED_DOC_BYTES, imageKindError, isImagePath, markMcpDocuments, newTitleError, sqlDocStore, strictUtf8, toBase64, type FolderLimit, type NotSaved } from "./doc-store";
-import { FilesError, ScopedFiles, trashedFileName } from "./files";
-import { DELETE_LIMITS, MAX_TRASH_DOCUMENTS, addTrash, newDeleteBudget, trashReplaced, type Trashed } from "./trash";
-import { chatAt, chatNote } from "./chat-note";
+import { MCP_UPLOAD_BYTES_PER_DAY, MCP_VERSIONS_PER_DAY, reserveDailyAmount } from "../platform/caps";
+import { b64url, sha256Hex } from "../platform/encode";
+import { MAX_SAVED_DOC_BYTES, imageKindError, isImagePath, markMcpDocuments, newTitleError, sqlDocStore, strictUtf8, toBase64, type FolderLimit, type NotSaved } from "../platform/doc-store";
+import { FilesError, ScopedFiles, trashedFileName } from "../capabilities/files/files";
+import { DELETE_LIMITS, MAX_TRASH_DOCUMENTS, addTrash, newDeleteBudget, trashReplaced, type Trashed } from "../platform/trash";
+import { chatAt, chatNote } from "../platform/chat-note";
 import { ByteReader, TarError, gunzip, isGzip, isTar, readTar } from "./tar";
 import { issuerOf, liveGrant } from "./mcp-oauth";
 import { ownedCompany } from "./mcp-account";
 import { argsSummary } from "./mcp";
 import { MCP_NOTE_LABEL, noteValue, type McpCaller, type McpDeps } from "./mcp-tools";
 import type { ToolContext } from "./tools/context";
-import { MAIN_APP, MAX_APP_BYTES_PAID, MAX_APP_FILES, MAX_MAIN_APP_BYTES, MAX_MAIN_APP_FILES } from "./apps";
-import type { Env } from "./types";
+import { MAIN_APP, MAX_APP_BYTES_PAID, MAX_APP_FILES, MAX_MAIN_APP_BYTES, MAX_MAIN_APP_FILES } from "../capabilities/hosting/apps";
+import type { Env } from "../platform/types";
 
 /** App folders keep the limits deployApp checks (apps.ts; the larger,
  *  paid size here: deployApp holds a free company to its own). */

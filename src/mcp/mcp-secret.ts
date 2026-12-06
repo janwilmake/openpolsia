@@ -33,18 +33,18 @@
 // (saveRoutineTrigger) instead of a secret in the company DO.
 import { tool } from "ai";
 import { z } from "zod/v4";
-import { reserveDailyLimit } from "./caps";
-import { b64url, sha256Hex } from "./encode";
-import { brandOfHost } from "./brand";
-import { chatNote } from "./chat-note";
-import { MAX_SECRETS, MAX_SECRET_VALUE, newSecretNameError, saveSecret, secretNameError, secretValueError } from "./secrets";
+import { reserveDailyLimit } from "../platform/caps";
+import { b64url, sha256Hex } from "../platform/encode";
+import { brandOfHost } from "../platform/brand";
+import { chatNote } from "../platform/chat-note";
+import { MAX_SECRETS, MAX_SECRET_VALUE, newSecretNameError, saveSecret, secretNameError, secretValueError } from "../platform/secrets";
 import { liveGrant, type Grant } from "./mcp-oauth";
-import { googleSignInRedirect, type Auth } from "./auth";
+import { googleSignInRedirect, type Auth } from "../platform/auth";
 import { argsSummary } from "./mcp";
 import { MCP_NOTE_LABEL, noteValue, type McpDeps } from "./mcp-tools";
 import { SECRET_PAGE_HEADERS, secretFormHTML, secretSignInHTML, secretStateHTML } from "./pages/mcp-secret";
 import type { ToolContext } from "./tools/context";
-import type { Env } from "./types";
+import type { Env } from "../platform/types";
 import { routineTokenError, saveRoutineTrigger } from "./routine-triggers";
 
 export const SECRET_LINK_PATH = "/mcp/secret/";

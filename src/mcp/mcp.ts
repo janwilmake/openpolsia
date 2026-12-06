@@ -42,7 +42,7 @@
 // A ChatGPT connection (mcp-chatgpt.ts, isChatGptClient) doesn't get
 // stripeRead, stripeWrite, billing and the wallet's tools: not in tools/list, a call gets a short
 // error, and the instructions and plan answers point to the pricing page.
-import { reserveDailyLimit } from "./caps";
+import { reserveDailyLimit } from "../platform/caps";
 import { grantForAccessToken, issuerOf, refOf, resourceMetadataUrl, resourceOf } from "./mcp-oauth";
 import { mcpToolListWithoutCompany, toolAlias, type McpCallAnswer, type McpCaller, type McpToolDef } from "./mcp-tools";
 import {
@@ -64,11 +64,11 @@ import { APP_TOOL_NAMES, MCP_APP_MIME, appResources, appTools, claudeAppDomain, 
 import { SKILLS_EXTENSION, readSkillResource, skillResources, skillsRequest, type SkillsAnswer } from "./mcp-skills";
 import { STAGE_RULES, isSkillName, nextSkill, type NextSkill } from "./mcp-stage";
 import { withToolMeta } from "./mcp-tool-meta";
-import { onboardingStep, pendingOnboarding, type Onboarding } from "./onboarding";
+import { onboardingStep, pendingOnboarding, type Onboarding } from "../platform/onboarding";
 import { CHATGPT_HIDDEN_TOOLS, chatGptRefusal, isChatGptClient, pricingUrl } from "./mcp-chatgpt";
-import type { Env } from "./types";
-import { brandJson, brandOfHost, brandText, type Brand } from "./brand";
-import mcpPageHTML from "../public/mcp.html";
+import type { Env } from "../platform/types";
+import { brandJson, brandOfHost, brandText, type Brand } from "../platform/brand";
+import mcpPageHTML from "../../public/mcp.html";
 
 /** Newest first; an unknown version asked for gets the newest. */
 export const MCP_PROTOCOL_VERSIONS = ["2025-11-25", "2025-06-18", "2025-03-26"];

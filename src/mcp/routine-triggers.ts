@@ -69,9 +69,9 @@
 //   drops them; the result shows in listRoutineTriggers.
 import { tool } from "ai";
 import { z } from "zod/v4";
-import { reserveDailyLimit } from "./caps";
+import { reserveDailyLimit } from "../platform/caps";
 import { liveGrant } from "./mcp-oauth";
-import { open, seal } from "./secrets";
+import { open, seal } from "../platform/secrets";
 import { createSecretLink, SECRET_LINK_TTL_MS, SECRET_LINKS_PER_DAY } from "./mcp-secret";
 import type { ToolContext } from "./tools/context";
 

@@ -17,17 +17,17 @@
 // (stripe-approval-link.ts), a tool call can't tell the founder's own
 // words from the model's, so what raises how much money can move waits for
 // a click. Hidden from ChatGPT connections like billing (mcp-chatgpt.ts).
-import { googleSignInRedirect, type Auth } from "./auth";
-import { reserveDailyLimit } from "./caps";
-import { b64url, sha256Hex } from "./encode";
-import { liveGrant } from "./mcp-oauth";
-import { linkSite } from "./brand";
-import { lastReconciledAt, raiseAllowed } from "./usage";
-import { CONSENT_HEADERS, deleteMessagePageHTML, walletConfirmPageHTML } from "./pages/mcp-consent";
+import { googleSignInRedirect, type Auth } from "../../platform/auth";
+import { reserveDailyLimit } from "../../platform/caps";
+import { b64url, sha256Hex } from "../../platform/encode";
+import { liveGrant } from "../../mcp/mcp-oauth";
+import { linkSite } from "../../platform/brand";
+import { lastReconciledAt, raiseAllowed } from "../../platform/usage";
+import { CONSENT_HEADERS, deleteMessagePageHTML, walletConfirmPageHTML } from "../../mcp/pages/mcp-consent";
 import { WALLET, companyCap, money, setAutoRecharge, setCompanyCap, walletSettings, walletView } from "./wallet";
 import { CREDIT_TERMS, notifyCompanies, walletStripe } from "./wallet-stripe";
-import type { McpCallAnswer, McpToolDef } from "./mcp-tools";
-import type { Env } from "./types";
+import type { McpCallAnswer, McpToolDef } from "../../mcp/mcp-tools";
+import type { Env } from "../../platform/types";
 
 export const WALLET_LINK_PATH = "/mcp/wallet/";
 export const WALLET_LINK_TTL_MS = 15 * 60_000;

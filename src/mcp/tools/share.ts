@@ -5,9 +5,9 @@
 // opens the link and posts. The launch skill (launch-day.md) uses it.
 import { tool } from "ai";
 import { z } from "zod/v4";
-import { MAIN_APP } from "../apps";
-import { tagUrl } from "../cards";
-import { isSourceTag } from "../analytics";
+import { MAIN_APP } from "../../capabilities/hosting/apps";
+import { tagUrl } from "../../platform/cards";
+import { isSourceTag } from "../../capabilities/analytics/analytics";
 import type { ToolContext } from "./context";
 
 /** The channels a launch usually needs, in this order. */

@@ -14,7 +14,7 @@
 import type { HostCommit, HostRepo, HostRepoPage, HostBlobPage, HostEntry } from "../repos";
 import { FOUNDER_LINK_DAYS, CUSTOMER_LINK_DAYS } from "./repos";
 import { MD_RENDER_MAX, decodeText, encodePath, isRasterImage, renderRepoMarkdownCached } from "./repo-markdown";
-import { escapeHtml } from "../types";
+import { escapeHtml } from "../../../platform/types";
 
 const esc = escapeHtml;
 

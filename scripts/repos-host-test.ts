@@ -8,7 +8,7 @@
 // The Documents list's repo links are checked in scripts/check-dashboard.mjs.
 import { DatabaseSync } from "node:sqlite";
 import assert from "node:assert/strict";
-import { parseAppHost } from "../src/apps";
+import { parseAppHost } from "../src/capabilities/hosting/apps";
 import {
   parseReposHost,
   gitRoute,
@@ -22,14 +22,14 @@ import {
   OWNER_COOKIE,
   ipLimitKey,
   type GitProxyDeps
-} from "../src/repos-host";
-import { REPO_TABLE_SQL, REPO_HANDOFF_TABLE_SQL, REPO_PROXY_TOKEN_TABLE_SQL, handleRepoHostRoute, repoTools, type RepoCtx } from "../src/repos";
-import { MAIL_QUOTA_TABLE_SQL } from "../src/mail";
-import { CARD_TABLE_SQL } from "../src/cards";
-import { reposListPageHTML, repoTreePageHTML, repoBlobPageHTML, repoCommitsPageHTML } from "../src/pages/repos-host";
-import { renderRepoMarkdown, renderRepoMarkdownCached, mdHref, mdImageSrc, MD_RENDER_MAX, MD_TABLE_COLS, MD_TABLE_ROWS, MD_OUTPUT_MAX } from "../src/pages/repo-markdown";
-import { repoUrlPath, rawFileResponse, RAW_LIMITS } from "../src/repos-host";
-import { adminWriteRefusal } from "../src/admin-guard";
+} from "../src/capabilities/git/repos-host";
+import { REPO_TABLE_SQL, REPO_HANDOFF_TABLE_SQL, REPO_PROXY_TOKEN_TABLE_SQL, handleRepoHostRoute, repoTools, type RepoCtx } from "../src/capabilities/git/repos";
+import { MAIL_QUOTA_TABLE_SQL } from "../src/capabilities/email/mail";
+import { CARD_TABLE_SQL } from "../src/platform/cards";
+import { reposListPageHTML, repoTreePageHTML, repoBlobPageHTML, repoCommitsPageHTML } from "../src/capabilities/git/pages/repos-host";
+import { renderRepoMarkdown, renderRepoMarkdownCached, mdHref, mdImageSrc, MD_RENDER_MAX, MD_TABLE_COLS, MD_TABLE_ROWS, MD_OUTPUT_MAX } from "../src/capabilities/git/pages/repo-markdown";
+import { repoUrlPath, rawFileResponse, RAW_LIMITS } from "../src/capabilities/git/repos-host";
+import { adminWriteRefusal } from "../src/platform/admin-guard";
 
 let passed = 0;
 let failed = 0;

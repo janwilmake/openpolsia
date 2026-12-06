@@ -50,13 +50,13 @@
 // when something fails before it's stored, the claim is given back and the
 // webhook answers 5xx, so Resend tries again.
 
-import type { Env, Company } from "./types";
-import { timingSafeEqual } from "./encode";
-import { isAutomatedEmail } from "./cards";
+import type { Env, Company } from "../../platform/types";
+import { timingSafeEqual } from "../../platform/encode";
+import { isAutomatedEmail } from "../../platform/cards";
 import { addressIn, decodeMimeWords } from "./mail";
 import { companiesForRecipients } from "./mail-domain";
-import { companyAddress } from "./hosts";
-import { routineEvent, oneLine, type RoutineEvent } from "./routine-triggers";
+import { companyAddress } from "../../platform/hosts";
+import { routineEvent, oneLine, type RoutineEvent } from "../../mcp/routine-triggers";
 import { OUTBOUND_EVENT_TYPES, handleOutboundEvent } from "./app-mail";
 
 export interface HeaderGetter {

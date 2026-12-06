@@ -40,9 +40,9 @@
 // - A subdomain that another company had before still needs its own TXT
 //   proof, so the AI can't assign it.
 
-import type { Env } from "./types";
+import type { Env } from "../../platform/types";
 import { getDomain } from "tldts";
-import { isOpenPolsiaHost } from "./hosts";
+import { isOpenPolsiaHost } from "../../platform/hosts";
 import {
   ELIGIBLE_SQL,
   cfConfigured,
@@ -59,10 +59,10 @@ import {
 } from "./domains";
 import { cnamesToUs, findZone, hasTxt } from "./domain-dns";
 import { detectProvider, nameField, PROVIDERS, targetValue, type ProviderKey, type RecordRow } from "./domain-guide";
-import { reserveDailyCap, reserveDailyLimit } from "./caps";
-import { sendPlatformEmail } from "./mail";
-import { companyBrand } from "./brand";
-import { ASSIGN_DAILY_LIMIT } from "./app-address";
+import { reserveDailyCap, reserveDailyLimit } from "../../platform/caps";
+import { sendPlatformEmail } from "../email/mail";
+import { companyBrand } from "../../platform/brand";
+import { ASSIGN_DAILY_LIMIT } from "../hosting/app-address";
 
 const DAY = 86_400_000;
 /** DNS is checked at most this often per row (the page polls every 30 s) */

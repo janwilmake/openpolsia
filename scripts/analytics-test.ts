@@ -22,7 +22,7 @@ import {
   MAX_VISITORS_PER_DAY,
   OTHER,
   type Sql
-} from "../src/analytics";
+} from "../src/capabilities/analytics/analytics";
 
 /** An in-memory database with the DO's sql.exec shape; `writes` counts
  *  INSERT/UPDATE/DELETE statements. */

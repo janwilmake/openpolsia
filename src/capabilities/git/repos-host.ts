@@ -47,13 +47,13 @@
 // request, then per company for every Git request, then platform-wide for
 // the git-upload-pack POSTs only (the requests that send packs).
 
-import type { Env } from "./types";
-import { b64url, fromB64url, sha256 } from "./encode";
-import { googleSignInRedirect, type createAuth } from "./auth";
-import { faviconResponse } from "./brand";
-import { LOCAL_SITES_DOMAIN, PLATFORM_DOMAIN } from "./hosts";
-import { isValidSlug } from "./slugs";
-import { reserveDailyCap, reserveDailyLimit } from "./caps";
+import type { Env } from "../../platform/types";
+import { b64url, fromB64url, sha256 } from "../../platform/encode";
+import { googleSignInRedirect, type createAuth } from "../../platform/auth";
+import { faviconResponse } from "../../platform/brand";
+import { LOCAL_SITES_DOMAIN, PLATFORM_DOMAIN } from "../../platform/hosts";
+import { isValidSlug } from "../../platform/slugs";
+import { reserveDailyCap, reserveDailyLimit } from "../../platform/caps";
 import { reposListPageHTML, repoTreePageHTML, repoBlobPageHTML, repoCommitsPageHTML, reposMessagePageHTML, type ReposPageCtx } from "./pages/repos-host";
 import { encodePath, isRasterImage } from "./pages/repo-markdown";
 import type { HostBlobPage, HostCommit, HostRedirect, HostRepo, HostRepoPage } from "./repos";

@@ -37,22 +37,22 @@
 // time); on the free plan a page with the plan and a Subscribe button (a
 // same-origin POST: Checkout, one company). Signed out: Google sign-in,
 // then back to /billing. ChatGPT connections never get it (mcp-chatgpt.ts).
-import { googleSignInRedirect, type Auth } from "./auth";
-import { reserveDailyLimit } from "./caps";
-import { deleteCompanyEverything, createCompanyRecord } from "./companies";
-import { b64url, sha256Hex } from "./encode";
+import { googleSignInRedirect, type Auth } from "../platform/auth";
+import { reserveDailyLimit } from "../platform/caps";
+import { deleteCompanyEverything, createCompanyRecord } from "../platform/companies";
+import { b64url, sha256Hex } from "../platform/encode";
 import { SESSION_IDLE_MS, liveGrant, listUserGrants, revokeGrant, type Grant } from "./mcp-oauth";
 import { noteValue, type McpCallAnswer, type McpToolDef } from "./mcp-tools";
 import { nextSkill } from "./mcp-stage";
-import { activateCompany, getPlan, isInactive, nextSwitchAt, setPreferredActivation } from "./plan";
-import { createCheckoutSession, createOrGetCustomer, createPortalSession, createSubscriptionUpdateSession } from "./stripe";
+import { activateCompany, getPlan, isInactive, nextSwitchAt, setPreferredActivation } from "../platform/plan";
+import { createCheckoutSession, createOrGetCustomer, createPortalSession, createSubscriptionUpdateSession } from "../capabilities/payments/stripe";
 import { CONSENT_HEADERS, deleteConfirmPageHTML, deleteMessagePageHTML } from "./pages/mcp-consent";
-import { DEFAULT_BRAND, brandOfHost, linkSite } from "./brand";
+import { DEFAULT_BRAND, brandOfHost, linkSite } from "../platform/brand";
 import { BILLING_PATH, billingUrl, pricingUrl } from "./mcp-chatgpt";
-import { BILLING_PAGE_HEADERS, billingMessageHTML, billingPageHTML } from "./pages/billing";
-import { clearOnboarding, createCompanyArgs, onboardingStep, pendingOnboarding } from "./onboarding";
-import { WALLET_TOOLS, WALLET_TOOL_NAMES, runWalletTool } from "./wallet-tools";
-import type { Company, Env } from "./types";
+import { BILLING_PAGE_HEADERS, billingMessageHTML, billingPageHTML } from "../capabilities/payments/pages/billing";
+import { clearOnboarding, createCompanyArgs, onboardingStep, pendingOnboarding } from "../platform/onboarding";
+import { WALLET_TOOLS, WALLET_TOOL_NAMES, runWalletTool } from "../capabilities/payments/wallet-tools";
+import type { Company, Env } from "../platform/types";
 
 export const SESSION_HEADER = "Mcp-Session-Id";
 export const DELETE_LINK_PATH = "/mcp/delete/";

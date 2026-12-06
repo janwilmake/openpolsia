@@ -38,8 +38,8 @@
 // webhook (wallet-stripe.ts), keyed by the PaymentIntent; refunds and
 // disputes of them debit it (it may go below zero: then no company draws,
 // and the ones that hold stop at what they used).
-import type { CompanyUsage, UsageStatus, WalletLimit } from "./usage";
-import { dayOf, monthOf, monthStart, nextMonthStart } from "./usage";
+import type { CompanyUsage, UsageStatus, WalletLimit } from "../../platform/usage";
+import { dayOf, monthOf, monthStart, nextMonthStart } from "../../platform/usage";
 
 export const WALLET = {
   /** A company's monthly wallet cap (USD) without a setting, and the most */

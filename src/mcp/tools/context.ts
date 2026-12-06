@@ -1,12 +1,12 @@
 // What every company tool gets (src/tools/): the company DO's SQL and
 // bindings, who calls, and the hooks the DO passes in. The tools run for an
 // outside agent over MCP (mcp-tools.ts builds this from the grant).
-import type { Env } from "../types";
-import { CompanyTrash, DOCUMENT_TRASH, inTrash } from "../trash";
-import { fileTrashHandler } from "../files";
-import { repoTrashHandler, type RepoCtx } from "../repos";
-import { MAIN_APP, type CompanyApps } from "../apps";
-import type { SiteRef } from "../cards";
+import type { Env } from "../../platform/types";
+import { CompanyTrash, DOCUMENT_TRASH, inTrash } from "../../platform/trash";
+import { fileTrashHandler } from "../../capabilities/files/files";
+import { repoTrashHandler, type RepoCtx } from "../../capabilities/git/repos";
+import { MAIN_APP, type CompanyApps } from "../../capabilities/hosting/apps";
+import type { SiteRef } from "../../platform/cards";
 
 export interface ToolContext {
   sql: any;

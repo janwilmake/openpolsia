@@ -12,14 +12,14 @@
 // request's body.
 import { asSchema } from "ai";
 import { companyTools, type ToolContext } from "./tools";
-import { chatNote } from "./chat-note";
-import type { CompanyApps } from "./apps";
-import { FilesError } from "./files";
+import { chatNote } from "../platform/chat-note";
+import type { CompanyApps } from "../capabilities/hosting/apps";
+import { FilesError } from "../capabilities/files/files";
 import { DASHBOARD_NOTES } from "./mcp-dashboard";
-import { stripeRequestAlias } from "./stripe-tools";
-import type { Env } from "./types";
-import { linkSite } from "./brand";
-import { MCP_IMAGE } from "./app-browser";
+import { stripeRequestAlias } from "../capabilities/payments/stripe-tools";
+import type { Env } from "../platform/types";
+import { linkSite } from "../platform/brand";
+import { MCP_IMAGE } from "../capabilities/hosting/app-browser";
 
 /** Who calls (from the grant), as the worker passes it. */
 export interface McpCaller {

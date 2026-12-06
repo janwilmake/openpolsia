@@ -22,7 +22,7 @@ import {
   runAppAi,
   usedTokens,
   estimateTokens
-} from "../src/app-ai";
+} from "../src/capabilities/hosting/app-ai";
 import {
   AppBrowser,
   BROWSER_DAILY,
@@ -35,12 +35,12 @@ import {
   renderUrlBlockReason,
   restRenderer,
   screenshotPageTool
-} from "../src/app-browser";
-import { USAGE_PRICES, usageCost } from "../src/usage";
-import { withBindings, sandboxBindings } from "../src/app-serve";
-import { parseAppSettings } from "../src/apps";
-import { mcpRunTool } from "../src/mcp-tools";
-import { TOOL_META } from "../src/mcp-tool-meta";
+} from "../src/capabilities/hosting/app-browser";
+import { USAGE_PRICES, usageCost } from "../src/platform/usage";
+import { withBindings, sandboxBindings } from "../src/capabilities/hosting/app-serve";
+import { parseAppSettings } from "../src/capabilities/hosting/apps";
+import { mcpRunTool } from "../src/mcp/mcp-tools";
+import { TOOL_META } from "../src/mcp/mcp-tool-meta";
 import { fakeCompany } from "./app-fakes";
 
 let passed = 0;

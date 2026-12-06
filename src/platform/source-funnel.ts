@@ -27,7 +27,7 @@
 // MAX_COMPANIES companies, FACTS_PARALLEL at a time; companies not read
 // (over the cap, or the call failed) count as not reached: companiesUnread.
 import { notEvalUser } from "./evals";
-import { isChatGptClient } from "./mcp-chatgpt";
+import { isChatGptClient } from "../mcp/mcp-chatgpt";
 
 const DAY = 86400_000;
 /** How long mcp_call is kept (mcp.ts, the daily cleanup) */

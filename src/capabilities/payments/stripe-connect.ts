@@ -37,16 +37,16 @@
 //   row first; a try that fails or never finishes is sent by the 15-minute
 //   cron.
 
-import { routineEvent, type RoutineEvent, type RoutineEventInfo } from "./routine-triggers";
-import type { Env } from "./types";
-import { sha256Hex, timingSafeEqual } from "./encode";
-import { seal, open } from "./secrets";
-import { readCapped } from "./net-guard";
-import { reserveDailyCap } from "./caps";
-import { sendPlatformEmail } from "./mail";
-import { companyBrand } from "./brand";
-import { activeOwnDomains, websiteAddress } from "./app-address";
-import { companyAddress } from "./hosts";
+import { routineEvent, type RoutineEvent, type RoutineEventInfo } from "../../mcp/routine-triggers";
+import type { Env } from "../../platform/types";
+import { sha256Hex, timingSafeEqual } from "../../platform/encode";
+import { seal, open } from "../../platform/secrets";
+import { readCapped } from "../../platform/net-guard";
+import { reserveDailyCap } from "../../platform/caps";
+import { sendPlatformEmail } from "../email/mail";
+import { companyBrand } from "../../platform/brand";
+import { activeOwnDomains, websiteAddress } from "../hosting/app-address";
+import { companyAddress } from "../../platform/hosts";
 import { settledMonth, markFeeMonthDue, monthOf, tierView, feeTiersFrom, LOST_DISPUTES_COUNT_AS_REVENUE, type TierView } from "./fee-tiers";
 
 export const STRIPE_API_HOST = "stripe.openpolsia.com";

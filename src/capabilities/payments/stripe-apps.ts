@@ -20,8 +20,8 @@
 // holder. The values are kept here, encrypted like company secrets
 // (stripe_local_key); D1 has only their hash (stripe_key), for the API.
 
-import type { Env } from "./types";
-import { seal, open } from "./secrets";
+import type { Env } from "../../platform/types";
+import { seal, open } from "../../platform/secrets";
 import {
   STRIPE_API_HOST,
   LIVE_OFF_KEY,

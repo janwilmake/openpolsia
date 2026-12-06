@@ -14,10 +14,10 @@
 // time can't both take the last place. A failed send gives its place back.
 // The same table (mail_quota) holds other daily per-company counts (app
 // visits, Git commits and links).
-import { sha256Hex } from "./encode";
+import { sha256Hex } from "../../platform/encode";
 
-import { companyAddress } from "./hosts";
-import { DEFAULT_BRAND, brandText, type Brand } from "./brand";
+import { companyAddress } from "../../platform/hosts";
+import { DEFAULT_BRAND, brandText, type Brand } from "../../platform/brand";
 
 /** Max emails a day per company (AI email and approved replies), to protect
  *  deliverability for all. */

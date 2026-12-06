@@ -39,7 +39,7 @@
 // rendering, and wrap it as untrusted for the AI.
 //
 // Its only import (encode.ts) has none, so scripts/analytics-test.ts can run it in Node.
-import { sha256Hex } from "./encode";
+import { sha256Hex } from "../../platform/encode";
 
 export const DAILY_RETENTION_DAYS = 90;
 /** Distinct keys per app, env, day and kind (sources, pages, ...) */

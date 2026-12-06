@@ -9,10 +9,10 @@
 // Limits: input at most 20 MB, per company per day 20 (free) / 300 (paid)
 // transforms (D1 daily_cap), each recorded as usage (metrics.ts).
 
-import { reserveDailyLimit } from "./caps";
-import { recordImageTransformUsage } from "./metrics";
-import { readCapped } from "./net-guard";
-import { PLATFORM_DOMAINS } from "./hosts";
+import { reserveDailyLimit } from "../../platform/caps";
+import { recordImageTransformUsage } from "../../platform/metrics";
+import { readCapped } from "../../platform/net-guard";
+import { PLATFORM_DOMAINS } from "../../platform/hosts";
 
 export const IMAGE_TRANSFORM_PATH = "/api/images/transform";
 export const MAX_IMAGE_INPUT_BYTES = 20 * 1024 * 1024;

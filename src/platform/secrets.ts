@@ -19,7 +19,7 @@
 // secret); nothing adds to it since the AI is gone.
 
 import { b64url, fromB64url } from "./encode";
-import { APP_SETTINGS_FILE } from "./app-runtime";
+import { APP_SETTINGS_FILE } from "../capabilities/hosting/app-runtime";
 
 export const SECRET_TABLE_SQL = `CREATE TABLE IF NOT EXISTS company_secret (
   name TEXT PRIMARY KEY,

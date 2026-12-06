@@ -37,15 +37,15 @@
 import { WorkerEntrypoint } from "cloudflare:workers";
 import { tool } from "ai";
 import { z } from "zod/v4";
-import type { Env } from "./types";
+import type { Env } from "../../platform/types";
 import type { AppEnv, Tier } from "./app-serve";
-import { reserveDailyLimit } from "./caps";
-import { usageBuffer, companySink } from "./usage";
-import { hostBlockReason, readCapped } from "./net-guard";
-import { onSitesDomain } from "./hosts";
-import type { ToolContext } from "./tools/context";
+import { reserveDailyLimit } from "../../platform/caps";
+import { usageBuffer, companySink } from "../../platform/usage";
+import { hostBlockReason, readCapped } from "../../platform/net-guard";
+import { onSitesDomain } from "../../platform/hosts";
+import type { ToolContext } from "../../mcp/tools/context";
 
-declare module "./types" {
+declare module "../../platform/types" {
   interface Env {
     /** Cloudflare API token with "Browser Rendering: Edit" (app-browser.ts);
      *  the account is CF_ACCOUNT_ID */

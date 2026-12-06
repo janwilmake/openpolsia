@@ -3,8 +3,8 @@
 // Rendered with: npx @resvg/resvg-js-cli --no-system-font --fit-width 512
 // public/logo.svg public/logo-512.png (and 1024). /apple-touch-icon.png
 // is the 512 one (iOS asks for it without a link too).
-import logo512 from "../public/logo-512.png";
-import logo1024 from "../public/logo-1024.png";
+import logo512 from "../../public/logo-512.png";
+import logo1024 from "../../public/logo-1024.png";
 
 const LOGOS: Record<string, ArrayBuffer> = {
   "/logo-512.png": logo512,

@@ -1,14 +1,14 @@
-import { walletOverview } from "../wallet";
+import { walletOverview } from "../../capabilities/payments/wallet";
 import { escapeHtml as esc, type Env } from "../types";
 import { usd } from "../monitor";
-import { subscriptionStats } from "../stripe";
+import { subscriptionStats } from "../../capabilities/payments/stripe";
 import { notEvalCompany, notEvalUser } from "../evals";
-import { mailDomainCount, MAIL_DOMAIN_WARN_AT } from "../mail-domain";
+import { mailDomainCount, MAIL_DOMAIN_WARN_AT } from "../../capabilities/email/mail-domain";
 import { reconcileReport, RECONCILE } from "../usage-reconcile";
 import { USAGE_METRICS, usageCost, type UsageMetric } from "../usage";
-import { connectWebhookHealth, feeReturnProblems, moneyText, type WebhookHealth, type FeeReturnProblem } from "../stripe-connect";
-import { feeRebateProblems, type FeeMonthProblem } from "../stripe-fee-rebates";
-import { mcpMetrics } from "../mcp";
+import { connectWebhookHealth, feeReturnProblems, moneyText, type WebhookHealth, type FeeReturnProblem } from "../../capabilities/payments/stripe-connect";
+import { feeRebateProblems, type FeeMonthProblem } from "../../capabilities/payments/stripe-fee-rebates";
+import { mcpMetrics } from "../../mcp/mcp";
 import { signupSources, type SignupSourceReport } from "../signup-source";
 import { sourceFunnel, type FunnelCounts, type SourceFunnelReport } from "../source-funnel";
 

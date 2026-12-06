@@ -6,8 +6,8 @@
 // referrer. The value is never put back into the page (also not after an
 // error).
 
-import { escapeHtml } from "../types";
-import { DEFAULT_BRAND, type Brand } from "../brand";
+import { escapeHtml } from "../../platform/types";
+import { DEFAULT_BRAND, type Brand } from "../../platform/brand";
 
 // The consent page's look (pages/mcp-consent.ts), with a text field
 const STYLE = `

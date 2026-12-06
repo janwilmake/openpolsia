@@ -12,9 +12,9 @@
 // back) is escaped, and a name the app chose itself is marked as unchecked:
 // what the founder can trust is where the access goes (the redirect host).
 
-import { escapeHtml } from "../types";
-import { DEFAULT_BRAND, brandText, type Brand } from "../brand";
-import { ONBOARDING_TEXT_MAX, type OnboardingInput } from "../onboarding";
+import { escapeHtml } from "../../platform/types";
+import { DEFAULT_BRAND, brandText, type Brand } from "../../platform/brand";
+import { ONBOARDING_TEXT_MAX, type OnboardingInput } from "../../platform/onboarding";
 
 const STYLE = `
   :root { --bg: #fff; --fg: #111; --muted: #666; --line: #ddd; --warn: #fff6e0; --warn-line: #f0c36d; }

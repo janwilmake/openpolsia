@@ -19,10 +19,10 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { fakeCompany } from "./app-fakes";
-import { parseAppSettings } from "../src/apps";
-import { saveSecret, SECRET_TABLE_SQL } from "../src/secrets";
-import { stripeSignatureHeader, STRIPE_API_HOST } from "../src/stripe-connect";
-import { readAppLogs } from "../src/app-logs";
+import { parseAppSettings } from "../src/capabilities/hosting/apps";
+import { saveSecret, SECRET_TABLE_SQL } from "../src/platform/secrets";
+import { stripeSignatureHeader, STRIPE_API_HOST } from "../src/capabilities/payments/stripe-connect";
+import { readAppLogs } from "../src/capabilities/hosting/app-logs";
 
 let passed = 0;
 let failed = 0;

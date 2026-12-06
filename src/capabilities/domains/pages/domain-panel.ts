@@ -34,7 +34,7 @@
 // /api/company/:id/domains/:app/setup, /api/company/:id/wildcard/:zone,
 // /api/domains/cloudflare/{start,pending,replace,retry}.
 
-import { escapeHtml } from "../types";
+import { escapeHtml } from "../../../platform/types";
 import { TABLE_STEP } from "../domain-guide";
 
 export interface DomainPanelOpts {

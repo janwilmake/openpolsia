@@ -30,13 +30,13 @@ import {
   UNAVAILABLE,
   VERIFY_WINDOW_MS,
   type MailRecord
-} from "../src/mail-domain";
-import { mailIdentity, sendCompanyEmail, MAIL_QUOTA_TABLE_SQL } from "../src/mail";
-import { handleInboundMail, handleResendInbound, isFromOwner, verifyWebhookSignature, fromResend, fromCloudflare, strictFromAddress, parseAuthResults } from "../src/inbound-mail";
-import { applyMailRecords, handleCallback, startMailConnect } from "../src/domain-cloudflare";
-import { mailPanelHTML, MAIL_PANEL_CSS } from "../src/pages/mail-panel";
-import { mailDomainView } from "../src/mail-domain";
-import { seal } from "../src/secrets";
+} from "../src/capabilities/email/mail-domain";
+import { mailIdentity, sendCompanyEmail, MAIL_QUOTA_TABLE_SQL } from "../src/capabilities/email/mail";
+import { handleInboundMail, handleResendInbound, isFromOwner, verifyWebhookSignature, fromResend, fromCloudflare, strictFromAddress, parseAuthResults } from "../src/capabilities/email/inbound-mail";
+import { applyMailRecords, handleCallback, startMailConnect } from "../src/capabilities/domains/domain-cloudflare";
+import { mailPanelHTML, MAIL_PANEL_CSS } from "../src/capabilities/email/pages/mail-panel";
+import { mailDomainView } from "../src/capabilities/email/mail-domain";
+import { seal } from "../src/platform/secrets";
 
 let passed = 0;
 let failed = 0;

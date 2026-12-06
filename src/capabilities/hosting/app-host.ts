@@ -62,7 +62,7 @@
 // them (the edge, the company DO).
 
 import { DurableObject, WorkerEntrypoint } from "cloudflare:workers";
-import type { Env } from "./types";
+import type { Env } from "../../platform/types";
 import {
   APP_OBJECT_LIMITS,
   MAIN_CLASS,
@@ -88,9 +88,9 @@ import {
 } from "./app-serve";
 import { DB_BYTES_HEADER, USAGE_HEADER, OP_HEADER, LOG_HEADER, EXC_HEADER, SIGNUP_HEADER, OBJECT_HEADER, OBJECT_TARGET_HEADER, OBJECT_MODE_HEADER } from "./app-runtime";
 import { parseLogHeader } from "./app-logs";
-import { budgetReachedPage, dayOf, usageCost, type UsageAmounts } from "./usage";
+import { budgetReachedPage, dayOf, usageCost, type UsageAmounts } from "../../platform/usage";
 
-declare module "./types" {
+declare module "../../platform/types" {
   interface Env {
     /** Apps' Durable Objects: one AppHost per object (app-host.ts) */
     APP_HOST?: DurableObjectNamespace;

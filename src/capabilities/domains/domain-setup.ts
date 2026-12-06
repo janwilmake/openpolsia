@@ -27,8 +27,8 @@
 // preview (e.g. preview.example.com). Only a production www
 // address has a bare domain.
 
-import type { Env } from "./types";
-import { b64url } from "./encode";
+import type { Env } from "../../platform/types";
+import { b64url } from "../../platform/encode";
 import {
   type CustomDomainRow,
   cfConfigured,
@@ -51,12 +51,12 @@ import {
 } from "./domains";
 import { buildGuide, detectProvider, diagnose, diagnosisText, guideText, nameField, problemLine, PROVIDERS, targetValue, type Diagnosis, type Guide, type ProviderKey, type RecordRow, type Stage } from "./domain-guide";
 import { dnsSnapshot, findZone, hasTxt, pointsToUs } from "./domain-dns";
-import { reserveDailyCap } from "./caps";
-import { sendPlatformEmail } from "./mail";
-import { companyBrand } from "./brand";
-import { isActiveDomain } from "./app-address";
+import { reserveDailyCap } from "../../platform/caps";
+import { sendPlatformEmail } from "../email/mail";
+import { companyBrand } from "../../platform/brand";
+import { isActiveDomain } from "../hosting/app-address";
 import { addWildcard, checkPendingWildcards, companyWildcards, getWildcard, wildcardLive, wildcardName, wildcardRecords } from "./domain-wildcard";
-import { createMailDomain, getMailDomain } from "./mail-domain";
+import { createMailDomain, getMailDomain } from "../email/mail-domain";
 
 export const MAIN_APP = "site";
 export type DomainEnv = "production" | "preview";

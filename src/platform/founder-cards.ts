@@ -8,7 +8,7 @@
 // caller has checked that the founder (the company's owner) is the one
 // asking: a live grant of the owner over MCP.
 import { decideCard, editCard, type Card, type CardActions, type CardEdits, type PostPublisher, type SiteRef } from "./cards";
-import type { MailSender } from "./mail";
+import type { MailSender } from "../capabilities/email/mail";
 
 export interface FounderCardDeps {
   /** The company's mail sender (an approved email_reply is sent with it) */

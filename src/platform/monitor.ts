@@ -1,8 +1,8 @@
 import { escapeHtml, type Env } from "./types";
-import { subscriptionStats } from "./stripe";
+import { subscriptionStats } from "../capabilities/payments/stripe";
 import { notEvalCompany, notEvalUser } from "./evals";
 import { sendOwnerEmail } from "./owner-alert";
-import { mailDomainCount, MAIL_DOMAIN_WARN_AT } from "./mail-domain";
+import { mailDomainCount, MAIL_DOMAIN_WARN_AT } from "../capabilities/email/mail-domain";
 import { signupSources } from "./signup-source";
 import { sourceFunnel, type FunnelCounts, type SourceFunnelReport } from "./source-funnel";
 

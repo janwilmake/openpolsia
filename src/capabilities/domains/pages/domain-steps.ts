@@ -3,8 +3,8 @@
 // steps for its DNS provider and what DNS shows now; nothing about the
 // company. Everything is escaped; DNS answers are untrusted.
 
-import { escapeHtml } from "../types";
-import { DEFAULT_BRAND, type Brand } from "../brand";
+import { escapeHtml } from "../../../platform/types";
+import { DEFAULT_BRAND, type Brand } from "../../../platform/brand";
 import type { ShareView } from "../domain-setup";
 import { TABLE_STEP } from "../domain-guide";
 

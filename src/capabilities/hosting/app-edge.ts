@@ -80,7 +80,7 @@
 // Bursts: requests that run app code meet a per-company rate limit
 // (APP_RATE binding, APP_RATE_LIMIT) before anything else.
 
-import type { Env } from "./types";
+import type { Env } from "../../platform/types";
 import {
   APP_LIMITS,
   adjustHeaders,
@@ -108,9 +108,9 @@ import {
 } from "./app-serve";
 import { hostStub, withSpec } from "./app-host";
 import { ownDomainRedirect, sentToOwnDomain } from "./app-address";
-import { budgetReachedPage, EDGE_CPU_MS, CPU_CHARGE_MAX_MS } from "./usage";
-import { imageBytes } from "./images";
-import { hitFrom, visitorHash } from "./analytics";
+import { budgetReachedPage, EDGE_CPU_MS, CPU_CHARGE_MAX_MS } from "../../platform/usage";
+import { imageBytes } from "../files/images";
+import { hitFrom, visitorHash } from "../analytics/analytics";
 
 /** The company DO as the edge uses it: RPC methods of CompanyDO
  *  (company-do.ts), which hand over to CompanyApps (apps.ts). */
