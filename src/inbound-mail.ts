@@ -28,6 +28,9 @@
 //    (worker.ts) shows what it writes. Founders whose domain has no DMARC
 //    record (through Resend also p=none, which it reports as "gray") can't
 //    give instructions by email; their mail is an ordinary inbox email.
+//    It also starts the founder's founder_email routine when one is set,
+//    and a customer's email (not automated) the email routine
+//    (routine-triggers.ts: sender and subject only).
 // 3. Automated mail (auto-replies, bounces, lists, and the company's own
 //    addresses: <slug>@openpolsia.app and its own-domain address) is never
 //    answered and never waits for a reply, so nothing can loop.
@@ -53,6 +56,7 @@ import { addressIn, decodeMimeWords } from "./mail";
 import { isCompanyInactive } from "./plan";
 import { companiesForRecipients } from "./mail-domain";
 import { companyAddress } from "./hosts";
+import { routineEvent, oneLine, type RoutineEvent } from "./routine-triggers";
 
 export interface HeaderGetter {
   get(name: string): string | null;
@@ -275,10 +279,10 @@ export async function ownAddresses(db: D1Database, company: Pick<Company, "id" |
  *  the caller (the webhook, which Resend gives a short time) answers right
  *  away; without it, the turn is awaited (Cloudflare's email handler). */
 export async function handleInboundMail(
-  env: Pick<Env, "DB" | "COMPANY_DO">,
+  env: Pick<Env, "DB" | "COMPANY_DO"> & Partial<Pick<Env, "BETTER_AUTH_SECRET">>,
   company: Pick<Company, "id" | "slug" | "user_id">,
   mail: InboundMail,
-  opts: { background?: boolean } = {}
+  opts: { background?: boolean; waitUntil?: (p: Promise<unknown>) => void } = {}
 ): Promise<{ fromFounder: boolean; automated: boolean }> {
   const stub = env.COMPANY_DO.get(env.COMPANY_DO.idFromName(company.id));
   const owner = await env.DB.prepare(`SELECT email FROM "user" WHERE id = ?`).bind(company.user_id).first<{ email: string }>();
@@ -311,6 +315,26 @@ export async function handleInboundMail(
     })
   );
   if (!stored.ok) throw new Error(`storing inbound email failed: ${stored.status}`);
+
+  // The founder's Claude routine for this kind of mail, when one is set
+  // (routine-triggers.ts): the sender and subject only, never the body.
+  // Automated mail starts nothing. A founder's email also still goes to the
+  // company AI below (until it is gone, research/mcp-only.md step 9)
+  if (!automated && env.BETTER_AUTH_SECRET) {
+    const emailId = await stored
+      .clone()
+      .json<{ id?: unknown }>()
+      .then((j) => (typeof j?.id === "string" ? j.id : ""))
+      .catch(() => "");
+    const event: RoutineEvent = fromFounder ? "founder_email" : "email";
+    const sender = addressIn(mail.from) || mail.envelopeFrom || "unknown sender";
+    const fired = routineEvent({ DB: env.DB, BETTER_AUTH_SECRET: env.BETTER_AUTH_SECRET }, company.id, event, {
+      line: fromFounder ? `email from the founder: ${oneLine(mail.subject) || "(no subject)"}` : `email from ${oneLine(sender, 100)}: ${oneLine(mail.subject) || "(no subject)"}`,
+      ids: emailId ? { emailId } : undefined
+    });
+    if (opts.waitUntil) opts.waitUntil(fired);
+    else await fired;
+  }
 
   if (fromFounder && !automated) {
     // A chat turn, answered by email in the same thread. Drop the quoted
@@ -484,7 +508,7 @@ export function fromResend(e: ResendReceivedEmail, to: string): InboundMail {
 const MAX_WEBHOOK_BYTES = 256 * 1024;
 
 /** POST /webhooks/resend-inbound (no session: the signature is the proof). */
-export async function handleResendInbound(request: Request, env: Env): Promise<Response> {
+export async function handleResendInbound(request: Request, env: Env, waitUntil?: (p: Promise<unknown>) => void): Promise<Response> {
   const json = (data: unknown, status = 200) => Response.json(data, { status });
   if (!env.RESEND_WEBHOOK_SECRET || !env.RESEND_API_KEY) return json({ error: "not configured" }, 503);
   const body = await request.text();
@@ -537,7 +561,7 @@ export async function handleResendInbound(request: Request, env: Env): Promise<R
     try {
       const company = await env.DB.prepare(`SELECT id, slug, user_id FROM "company" WHERE id = ?`).bind(t.company_id).first<Company>();
       if (!company) continue;
-      await handleInboundMail(env, company, fromResend(email, t.address), { background: true });
+      await handleInboundMail(env, company, fromResend(email, t.address), { background: true, waitUntil });
     } catch (e) {
       console.log("resend inbound failed", String(e).slice(0, 120));
       await unclaim(t.company_id);

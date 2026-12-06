@@ -450,7 +450,7 @@ export async function deleteForGood(c: { sql: any; apps: CompanyApps }, name: st
 
 /** A company with apps: its DO storage, documents, a paid plan, the fake
  *  loader and facets. `onHits`: what the edge reports for analytics. */
-export function fakeCompany(opts: { paid?: boolean; onHits?: (hits: unknown[]) => void; companyId?: string } = {}) {
+export function fakeCompany(opts: { paid?: boolean; onHits?: (hits: unknown[]) => void; companyId?: string; onAppError?: (app: string, env: string) => void } = {}) {
   const db = new DatabaseSync(":memory:");
   const sql = sqlShim(db);
   db.exec("CREATE TABLE document (id TEXT PRIMARY KEY, title TEXT NOT NULL, content TEXT NOT NULL, created_at TEXT NOT NULL)");
@@ -487,7 +487,8 @@ export function fakeCompany(opts: { paid?: boolean; onHits?: (hits: unknown[]) =
     env: workerEnv,
     companyId: async () => opts.companyId || "c1",
     isPaid: async () => opts.paid !== false,
-    onHits: opts.onHits
+    onHits: opts.onHits,
+    onAppError: opts.onAppError
   });
   let n = 0;
   const write = (title: string, content: string) => {

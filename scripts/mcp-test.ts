@@ -43,6 +43,14 @@
 // answer is lost;
 // the value in no answer, log line, note or page; setSecret gone (an old
 // client's value still masked in the log).
+// MCP only, step 6: routine triggers (routine-triggers.ts): set, list,
+// delete and test; only a fire URL at api.anthropic.com (other hosts,
+// ports, paths, queries refused); the token sealed and in no answer, log,
+// note or call log; each event's payload (no customer details), the
+// 15-minute window and the cron, one run for two events at once, retries
+// on 5xx, 429's Retry-After, 401 and no answer dropped, the daily cap, a
+// deleted company's triggers. Firing from mail: mail-domain-test; from
+// Stripe: stripe-test; app errors: app-logs-test.
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { gzipSync } from "node:zlib";
@@ -74,6 +82,9 @@ import { b64url } from "../src/encode";
 import { secretValues } from "../src/secrets";
 import { registerKey } from "../src/stripe-connect";
 import { liveApprovalNeeded, LIVE_REFUND_CAP } from "../src/stripe-proxy";
+import { paymentRoutineEvent } from "../src/stripe-connect";
+import { open as openSealed } from "../src/secrets";
+import { routineEvent, flushRoutineTriggers, fireRoutine, parseFireUrl, forgetRoutineTriggers, ROUTINE_EVENTS, WINDOW_MS, FIRES_PER_DAY, RETRY_DELAYS_MS, TESTS_PER_DAY, type RoutineDeps } from "../src/routine-triggers";
 
 const ROOT = process.env.OP_ROOT || process.cwd();
 let passed = 0;
@@ -147,6 +158,7 @@ main.exec(readFileSync(join(ROOT, "migrations/0038_mcp.sql"), "utf8"));
 main.exec(readFileSync(join(ROOT, "migrations/0039_mcp_upload.sql"), "utf8"));
 main.exec(readFileSync(join(ROOT, "migrations/0041_mcp_secret_link.sql"), "utf8"));
 main.exec(readFileSync(join(ROOT, "migrations/0042_mcp_sessions.sql"), "utf8"));
+main.exec(readFileSync(join(ROOT, "migrations/0044_routine_triggers.sql"), "utf8"));
 main.exec(readFileSync(join(ROOT, "migrations/0022_files.sql"), "utf8"));
 main.exec(readFileSync(join(ROOT, "migrations/0027_stripe_connect.sql"), "utf8"));
 const DB = d1(main);
@@ -304,8 +316,16 @@ async function call(input: string | URL | Request, init?: RequestInit): Promise<
 // or a function that makes the response)
 const cimdDocs = new Map<string, unknown>();
 const fetched: string[] = [];
-globalThis.fetch = (async (input: any) => {
+/** Claude routines' fire endpoint (routine-triggers.ts): what it answers */
+let routineAnswer: (url: string, init: RequestInit) => Response = () =>
+  Response.json({ type: "routine_fire", claude_code_session_id: "session_x", claude_code_session_url: "https://claude.ai/code/session_x" });
+const routineCalls: { url: string; init: RequestInit }[] = [];
+globalThis.fetch = (async (input: any, init: RequestInit = {}) => {
   const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+  if (url.startsWith("https://api.anthropic.com/")) {
+    routineCalls.push({ url, init });
+    return routineAnswer(url, init);
+  }
   fetched.push(url);
   const doc = cimdDocs.get(url);
   if (typeof doc === "function") return doc();
@@ -413,12 +433,13 @@ await test("the mcp scope is exactly the one access level: the old Build tools, 
       "commitFolder", "createRepo", "deleteApp", "deleteDocuments", "deployApp", "promoteApp", "proposeCard", "restoreFromRepo",
       "restoreFromTrash", "rollbackApp", "runAppCron", "runAppScript", "setupPayments", "stripeTestEvent", "uploadLink", "writeFile",
       "listMail", "readMail", "sendMail", "draftReply", "markNoReply", "sendMessage", "uploadSecretLink", "deleteSecret",
-      "checkDomain", "assignDomain", "updateCompany", "stripeRequest", "stripeBranding"
+      "checkDomain", "assignDomain", "updateCompany", "stripeRequest", "stripeBranding",
+      "setRoutineTrigger", "listRoutineTriggers", "deleteRoutineTrigger", "testRoutineTrigger"
     ].sort()
   );
   assert.deepEqual(toolNamesFor("mcp"), MCP_TOOLS);
   const all = toolNamesFor();
-  const mcpOnly = ["whoami", "uploadLink", "uploadSecretLink", "deleteSecret", "stripeRequest"];
+  const mcpOnly = ["whoami", "uploadLink", "uploadSecretLink", "deleteSecret", "stripeRequest", "setRoutineTrigger", "listRoutineTriggers", "deleteRoutineTrigger", "testRoutineTrigger"];
   for (const t of MCP_TOOLS.filter((t) => !mcpOnly.includes(t))) assert.ok(all.includes(t), `${t} is a real tool`);
   for (const t of mcpOnly) assert.ok(!all.includes(t), `${t} is for MCP only, not the company AI`);
   for (const t of ["decideCard", "createTask", "editTask", "requestSecret", "setSecret", "restoreAppDb", "deleteRepo", "justBash", "webFetch", "webSearch", "generateImage"]) {
@@ -2756,6 +2777,354 @@ await test("secret links with sessions: a link is for the session's company when
   const ok = await putValue(r2.json.url, "v4lue-for-a1");
   assert.ok(ok.status < 300, `saved (${ok.status})`);
   assert.equal((await secretValues(depsOf("a1").sql, SECRET, "a1", ["OTHER_KEY"])).OTHER_KEY, "v4lue-for-a1");
+});
+
+// ---------- Event triggers to the founder's Claude routines (routine-triggers.ts) ----------
+
+const FIRE_URL = "https://api.anthropic.com/v1/claude_code/routines/trig_01ABCDEFGHJKLMNOPQRSTUVW/fire";
+const ROUTINE_TOKEN = "sk-ant-oat01-RoutineTokenValue_7d1c9e2b4a";
+/** Every answer of the routine tools, to look for the token */
+const routineAnswers: string[] = [];
+async function rt(name: string, args: Record<string, unknown> = {}) {
+  const r = await callTool(build.access_token, name, args);
+  routineAnswers.push(JSON.stringify(r));
+  return r;
+}
+const triggerRow = (event: string, company = "c1") => q(`SELECT * FROM routine_trigger WHERE company_id = ? AND event = ?`, company, event)[0];
+/** Set (or set again: nothing waits, no window) one event's trigger */
+async function setTrigger(event: string, url = FIRE_URL) {
+  freshMinute();
+  const r = await rt("setRoutineTrigger", { event, url, token: ROUTINE_TOKEN });
+  assert.equal(r.result.isError, false, r.result.content[0].text);
+}
+const okAnswer = () => Response.json({ type: "routine_fire", claude_code_session_id: "session_y", claude_code_session_url: "https://claude.ai/code/session_y" });
+const status = (n: number, headers: Record<string, string> = {}) => () =>
+  new Response(JSON.stringify({ type: "error", error: { type: "api_error", message: `status ${n}` } }), { status: n, headers });
+/** routineEvent with a fake clock, network and sleep */
+function routineDeps(at: { t: number }, answers: (() => Response)[] = []) {
+  const calls: { url: string; init: any; payload: any }[] = [];
+  const sleeps: number[] = [];
+  const deps: RoutineDeps = {
+    DB,
+    BETTER_AUTH_SECRET: SECRET,
+    now: () => at.t,
+    sleep: async (ms: number) => void sleeps.push(ms),
+    fetch: (async (url: any, init: any) => {
+      calls.push({ url: String(url), init, payload: JSON.parse(JSON.parse(init.body).text) });
+      const next = answers.shift();
+      if (next) return next();
+      return okAnswer();
+    }) as typeof fetch
+  };
+  return { deps, calls, sleeps };
+}
+
+await test("setRoutineTrigger: only a fire URL at api.anthropic.com; the token is sealed and in no answer, call log or note", async () => {
+  freshMinute();
+  const bad = [
+    "http://api.anthropic.com/v1/claude_code/routines/trig_01ABCDEFGH/fire",
+    "https://evil.example/v1/claude_code/routines/trig_01ABCDEFGH/fire",
+    "https://api.anthropic.com.evil.example/v1/claude_code/routines/trig_01ABCDEFGH/fire",
+    "https://api.anthropic.com:8443/v1/claude_code/routines/trig_01ABCDEFGH/fire",
+    "https://user:pw@api.anthropic.com/v1/claude_code/routines/trig_01ABCDEFGH/fire",
+    "https://api.anthropic.com/v1/claude_code/routines/trig_01ABCDEFGH/fire?next=https://evil.example",
+    "https://api.anthropic.com/v1/claude_code/routines/trig_01ABCDEFGH/fire#x",
+    "https://api.anthropic.com/v1/claude_code/routines/trig_01ABCDEFGH/../../../messages",
+    "https://api.anthropic.com/v1/messages",
+    "https://api.anthropic.com/v1/claude_code/routines/routine_01ABCDEFGH/fire",
+    "https://169.254.169.254/v1/claude_code/routines/trig_01ABCDEFGH/fire",
+    "https://[::1]/v1/claude_code/routines/trig_01ABCDEFGH/fire",
+    "api.anthropic.com/v1/claude_code/routines/trig_01ABCDEFGH/fire",
+    ""
+  ];
+  for (const url of bad) {
+    assert.ok("error" in parseFireUrl(url), url);
+    const r = await rt("setRoutineTrigger", { event: "email", url, token: ROUTINE_TOKEN });
+    assert.equal(r.result.isError, true, `refused: ${url}`);
+  }
+  assert.deepEqual(parseFireUrl(FIRE_URL), { id: "trig_01ABCDEFGHJKLMNOPQRSTUVW" });
+  assert.equal((await rt("setRoutineTrigger", { event: "email", url: FIRE_URL, token: "not a token" })).result.isError, true);
+  assert.equal((await rt("setRoutineTrigger", { event: "everything", url: FIRE_URL, token: ROUTINE_TOKEN })).result.isError, true);
+  assert.equal(q(`SELECT COUNT(*) AS n FROM routine_trigger`)[0].n, 0, "nothing stored");
+
+  const r = await rt("setRoutineTrigger", { event: "email", url: FIRE_URL, token: ROUTINE_TOKEN });
+  assert.equal(r.result.isError, false, r.result.content[0].text);
+  assert.equal(toolJson(r).routine, "trig_01ABCDEFGHJKLMNOPQRSTUVW");
+  assert.ok(!JSON.stringify(r).includes(ROUTINE_TOKEN));
+  const row = triggerRow("email");
+  assert.equal(row.trigger_id, "trig_01ABCDEFGHJKLMNOPQRSTUVW");
+  assert.ok(!row.token_enc.includes(ROUTINE_TOKEN) && !row.token_enc.includes("RoutineTokenValue"));
+  assert.equal(await openSealed(SECRET, "c1", "routine:email", row.token_enc), ROUTINE_TOKEN, "sealed for this company and event");
+  assert.equal(await openSealed(SECRET, "c2", "routine:email", row.token_enc), null);
+  assert.equal(await openSealed(SECRET, "c1", "routine:payment", row.token_enc), null);
+  const logged = callArgs("setRoutineTrigger").at(-1)!;
+  assert.ok(!logged.args.includes(ROUTINE_TOKEN), logged.args);
+  assert.match(logged.args, /"token":"\*\*\*"/);
+  assert.equal(c1Notes().at(-1).content, "(Note: An outside agent (MCP) set a Claude routine to start on `email` events.)");
+  assert.equal(routineCalls.length, 0, "setting it calls nothing");
+});
+
+await test("testRoutineTrigger: one POST to the fire URL with the token and a test payload, no redirects; listRoutineTriggers shows it, never the token", async () => {
+  freshMinute();
+  routineCalls.length = 0;
+  const r = await rt("testRoutineTrigger", { event: "email" });
+  assert.equal(r.result.isError, false, r.result.content[0].text);
+  assert.equal(toolJson(r).session, "https://claude.ai/code/session_x");
+  assert.equal(routineCalls.length, 1);
+  const c = routineCalls[0];
+  assert.equal(c.url, FIRE_URL);
+  assert.equal(c.init.method, "POST");
+  assert.equal(c.init.redirect, "manual");
+  const h = c.init.headers as Record<string, string>;
+  assert.equal(h.Authorization, `Bearer ${ROUTINE_TOKEN}`);
+  assert.equal(h["anthropic-version"], "2023-06-01");
+  const payload = JSON.parse(JSON.parse(String(c.init.body)).text);
+  assert.equal(payload.event, "test");
+  assert.equal(payload.company.slug, "acme");
+  assert.match(payload.what, /do nothing/);
+
+  const list = await rt("listRoutineTriggers");
+  const j = toolJson(list);
+  assert.equal(j.triggers.length, 1);
+  assert.equal(j.triggers[0].event, "email");
+  assert.equal(j.triggers[0].routine, "trig_01ABCDEFGHJKLMNOPQRSTUVW");
+  assert.equal(j.triggers[0].last.result, "test started");
+  assert.equal(j.triggers[0].last.session, "https://claude.ai/code/session_x");
+  assert.deepEqual(j.notSet, ROUTINE_EVENTS.filter((e) => e !== "email"));
+  assert.deepEqual(j.runsToday, { used: 0, max: FIRES_PER_DAY }, "a test isn't a run");
+
+  // A wrong token: the hint, and the token not in the error even when the answer echoes it
+  routineAnswer = () => new Response(JSON.stringify({ type: "error", error: { type: "authentication_error", message: `bad token ${ROUTINE_TOKEN}` } }), { status: 401 });
+  try {
+    const bad = await rt("testRoutineTrigger", { event: "email" });
+    assert.equal(bad.result.isError, true);
+    assert.match(bad.result.content[0].text, /401 authentication_error.*token doesn't match/);
+    assert.ok(!JSON.stringify(bad).includes(ROUTINE_TOKEN));
+    assert.ok(!String(triggerRow("email").last_result).includes(ROUTINE_TOKEN));
+  } finally {
+    routineAnswer = () => okAnswer();
+  }
+  assert.equal((await rt("testRoutineTrigger", { event: "payment" })).result.isError, true, "not set");
+  main.prepare(`INSERT INTO daily_cap (day, kind, n) VALUES (?, 'routine_test:c1', ?) ON CONFLICT(day, kind) DO UPDATE SET n = excluded.n`).run(new Date().toISOString().slice(0, 10), TESTS_PER_DAY);
+  const n = routineCalls.length;
+  assert.match((await rt("testRoutineTrigger", { event: "email" })).result.content[0].text, /tests today/);
+  assert.equal(routineCalls.length, n);
+  main.prepare(`DELETE FROM daily_cap WHERE kind = 'routine_test:c1'`).run();
+});
+
+await test("an email starts the routine with sender and subject only; a burst within 15 minutes waits and goes as one run with the count", async () => {
+  await setTrigger("email");
+  const t0 = Date.parse("2026-12-06T10:00:00Z");
+  const at = { t: t0 };
+  const { deps, calls } = routineDeps(at);
+  const mail = (n: number) => ({ line: `email from anna@example.com: Order ${n}`, ids: { emailId: `e${n}` } });
+  await routineEvent(deps, "c1", "email", mail(12));
+  assert.equal(calls.length, 1, "the first one at once");
+  assert.equal(calls[0].url, FIRE_URL);
+  const p = calls[0].payload;
+  assert.equal(p.source, "openpolsia");
+  assert.equal(p.event, "email");
+  assert.deepEqual(p.company, { id: "c1", slug: "acme", name: "Acme" });
+  assert.equal(p.events, 1);
+  assert.equal(p.latest, "email from anna@example.com: Order 12");
+  assert.deepEqual(p.ids, { emailId: "e12" });
+  assert.match(p.next, /switchCompany to "acme".*listMail/);
+  assert.deepEqual(Object.keys(p).sort(), ["company", "events", "ids", "latest", "next", "since", "source", "event", "what"].sort());
+
+  at.t = t0 + 60_000;
+  await routineEvent(deps, "c1", "email", mail(13));
+  at.t = t0 + 120_000;
+  await routineEvent(deps, "c1", "email", mail(14));
+  assert.equal(calls.length, 1, "within the window: they wait");
+  assert.equal(triggerRow("email").pending, 2);
+  at.t = t0 + 5 * 60_000;
+  await flushRoutineTriggers(deps);
+  assert.equal(calls.length, 1, "the cron waits out the window too");
+  at.t = t0 + WINDOW_MS;
+  assert.equal(await flushRoutineTriggers(deps), 1);
+  assert.equal(calls.length, 2, "the cron sends what waited, as one run");
+  assert.equal(calls[1].payload.events, 2);
+  assert.equal(calls[1].payload.latest, "email from anna@example.com: Order 14");
+  assert.equal(calls[1].payload.since, new Date(t0 + 60_000).toISOString());
+  assert.match(calls[1].payload.next, /Several events came/);
+  assert.equal(triggerRow("email").pending, 0);
+  // A new window started with that run
+  at.t = t0 + WINDOW_MS + 60_000;
+  await routineEvent(deps, "c1", "email", mail(15));
+  assert.equal(calls.length, 2);
+  at.t = t0 + 2 * WINDOW_MS + 60_000;
+  await routineEvent(deps, "c1", "email", mail(16));
+  assert.equal(calls.length, 3, "after the window the next event sends at once, with what waited");
+  assert.equal(calls[2].payload.events, 2);
+  // Two events at the same moment after the window: one run
+  at.t = t0 + 4 * WINDOW_MS;
+  await Promise.all([routineEvent(deps, "c1", "email", mail(17)), routineEvent(deps, "c1", "email", mail(18))]);
+  assert.equal(calls.length, 4, "one claim wins");
+  assert.equal(calls[3].payload.events + triggerRow("email").pending, 2);
+  const row = triggerRow("email");
+  assert.equal(row.runs, 4);
+  assert.equal(row.last_result, "started");
+  assert.equal(row.last_session_url, "https://claude.ai/code/session_y");
+  assert.equal(row.sent_line, null, "nothing of the email kept after the run");
+  // Another company without a trigger: nothing
+  await routineEvent(deps, "c2", "email", mail(19));
+  assert.equal(calls.length, 4);
+});
+
+await test("each event starts its routine: founder_email, payment, refund_or_dispute, signup, app_error; no customer details", async () => {
+  for (const e of ROUTINE_EVENTS) await setTrigger(e, FIRE_URL.replace("UVW", "UV" + e.length));
+  const at = { t: Date.parse("2026-12-06T12:00:00Z") };
+  const { deps, calls } = routineDeps(at);
+  const charge = {
+    type: "charge.succeeded",
+    id: "evt_pay1",
+    data: { object: { object: "charge", id: "ch_1", amount: 1250, currency: "eur", description: "Ann Smith's order", receipt_email: "ann@customer.example", billing_details: { name: "Ann Smith", email: "ann@customer.example" } } }
+  };
+  const pay = paymentRoutineEvent(charge)!;
+  assert.deepEqual(pay, { event: "payment", info: { line: "payment of €12.50", ids: { chargeId: "ch_1", eventId: "evt_pay1" } } });
+  const dispute = paymentRoutineEvent({ type: "charge.dispute.created", id: "evt_d1", data: { object: { object: "dispute", id: "dp_1", charge: "ch_1", amount: 1250, currency: "eur", evidence: { customer_email_address: "ann@customer.example" } } } })!;
+  assert.equal(dispute.event, "refund_or_dispute");
+  assert.deepEqual(dispute.info.ids, { eventId: "evt_d1", disputeId: "dp_1", chargeId: "ch_1" });
+  const refund = paymentRoutineEvent({ type: "charge.refunded", id: "evt_r1", data: { object: { object: "charge", id: "ch_1", amount: 4000, amount_refunded: 1500, currency: "eur", description: "Ann" }, previous_attributes: { amount_refunded: 0 } } })!;
+  assert.equal(refund.info.line, "refund of €15.00 on a €40.00 payment");
+  assert.equal(paymentRoutineEvent({ type: "checkout.session.completed", data: { object: { object: "checkout.session" } } }), null);
+  assert.equal(paymentRoutineEvent({ type: "customer.created", data: { object: { object: "customer", email: "ann@customer.example" } } }), null);
+
+  await routineEvent(deps, "c1", "founder_email", { line: "email from the founder: Plan for Monday", ids: { emailId: "ef1" } });
+  await routineEvent(deps, "c1", pay.event, pay.info);
+  await routineEvent(deps, "c1", dispute.event, dispute.info);
+  await routineEvent(deps, "c1", "signup", { line: "new sign-up in the app site", ids: { app: "site" } });
+  await routineEvent(deps, "c1", "app_error", { line: "the app shop failed (production)", ids: { app: "shop" } });
+  assert.deepEqual(calls.map((c) => c.payload.event), ["founder_email", "payment", "refund_or_dispute", "signup", "app_error"]);
+  for (const c of calls) {
+    assert.equal(c.url, FIRE_URL.replace("UVW", "UV" + c.payload.event.length), "each event its own routine");
+    const text = JSON.stringify(c.payload);
+    assert.ok(!/ann@customer|Ann Smith/.test(text), text);
+  }
+  assert.match(calls[2].payload.next, /stripeEvents/);
+  assert.match(calls[3].payload.next, /queryAppDb/);
+  assert.match(calls[4].payload.next, /appLogs/);
+  assert.equal(calls[0].payload.latest, "email from the founder: Plan for Monday");
+});
+
+await test("retries: 503 twice then 200 is one run (after 1 s and 4 s); 5xx each time or 429 puts the events back; 401 or no answer drops them", async () => {
+  const t0 = Date.parse("2026-12-06T14:00:00Z");
+  const at = { t: t0 };
+  // 503, 503, 200
+  await setTrigger("signup");
+  let f = routineDeps(at, [status(503), status(503)]);
+  await routineEvent(f.deps, "c1", "signup", { line: "new sign-up in the app site" });
+  assert.equal(f.calls.length, 3);
+  assert.deepEqual(f.sleeps, RETRY_DELAYS_MS);
+  assert.equal(triggerRow("signup").last_result, "started");
+  assert.equal(triggerRow("signup").pending, 0);
+  // 500 every time: back to waiting, sent by the cron after the window
+  await setTrigger("signup");
+  f = routineDeps(at, [status(500), status(500), status(500)]);
+  await routineEvent(f.deps, "c1", "signup", { line: "new sign-up in the app site" });
+  assert.equal(f.calls.length, 3, "three tries, no more");
+  let row = triggerRow("signup");
+  assert.equal(row.pending, 1, "the event waits again");
+  assert.match(row.last_result, /^failed: 500/);
+  at.t = t0 + WINDOW_MS;
+  await flushRoutineTriggers(f.deps);
+  assert.equal(f.calls.length, 4);
+  assert.equal(f.calls[3].payload.events, 1);
+  assert.equal(triggerRow("signup").pending, 0);
+  // 429: no retry; waits for Retry-After, also past the window
+  await setTrigger("signup");
+  at.t = t0;
+  f = routineDeps(at, [status(429, { "retry-after": "1800" })]);
+  await routineEvent(f.deps, "c1", "signup", { line: "x" });
+  assert.equal(f.calls.length, 1);
+  row = triggerRow("signup");
+  assert.equal(row.pending, 1);
+  assert.equal(row.blocked_until, new Date(t0 + 1800_000).toISOString());
+  assert.match(row.last_result, /hourly limit/);
+  at.t = t0 + WINDOW_MS;
+  await flushRoutineTriggers(f.deps);
+  assert.equal(f.calls.length, 1, "not before Retry-After");
+  at.t = t0 + 1800_000;
+  await flushRoutineTriggers(f.deps);
+  assert.equal(f.calls.length, 2);
+  assert.equal(triggerRow("signup").blocked_until, null);
+  // 401: dropped, with the hint
+  await setTrigger("signup");
+  at.t = t0;
+  f = routineDeps(at, [status(401)]);
+  await routineEvent(f.deps, "c1", "signup", { line: "x" });
+  assert.equal(f.calls.length, 1);
+  assert.equal(triggerRow("signup").pending, 0);
+  assert.match(triggerRow("signup").last_result, /401.*token doesn't match/);
+  // No answer (a session may have started): no retry, dropped
+  await setTrigger("signup");
+  let tries = 0;
+  const down: RoutineDeps = { ...f.deps, fetch: (async () => { tries++; throw new TypeError("fetch failed"); }) as typeof fetch };
+  await routineEvent(down, "c1", "signup", { line: "x" });
+  assert.equal(tries, 1);
+  assert.equal(triggerRow("signup").pending, 0);
+  assert.equal(triggerRow("signup").last_result, "no answer");
+  // A redirect isn't followed (fetch is told so) and doesn't count as a run
+  let redirectMode = "";
+  const r = await fireRoutine(
+    { DB, BETTER_AUTH_SECRET: SECRET, fetch: (async (_u: any, init: any) => { redirectMode = init.redirect; return new Response(null, { status: 302, headers: { location: "https://evil.example/" } }); }) as typeof fetch },
+    "trig_01ABCDEFGH",
+    ROUTINE_TOKEN,
+    "{}"
+  );
+  assert.equal(redirectMode, "manual");
+  assert.equal(r.ok, false);
+  assert.equal(r.status, 302);
+});
+
+await test("the daily cap: at the most runs a day the events wait for the next UTC day", async () => {
+  await setTrigger("app_error");
+  const day = new Date().toISOString().slice(0, 10);
+  main.prepare(`INSERT INTO daily_cap (day, kind, n) VALUES (?, 'routine_fire:c1', ?) ON CONFLICT(day, kind) DO UPDATE SET n = excluded.n`).run(day, FIRES_PER_DAY);
+  const t0 = Date.now();
+  const at = { t: t0 };
+  const f = routineDeps(at);
+  await routineEvent(f.deps, "c1", "app_error", { line: "the app shop failed (production)" });
+  assert.equal(f.calls.length, 0);
+  const row = triggerRow("app_error");
+  assert.equal(row.pending, 1);
+  assert.match(row.last_result, /runs today, the most a day/);
+  const midnight = new Date(t0);
+  assert.equal(row.blocked_until, new Date(Date.UTC(midnight.getUTCFullYear(), midnight.getUTCMonth(), midnight.getUTCDate() + 1)).toISOString());
+  at.t = t0 + WINDOW_MS;
+  await flushRoutineTriggers(f.deps);
+  assert.equal(f.calls.length, 0, "not before the next day");
+  freshMinute();
+  const list = toolJson(await rt("listRoutineTriggers"));
+  assert.deepEqual(list.runsToday, { used: FIRES_PER_DAY, max: FIRES_PER_DAY });
+  assert.equal(list.triggers.find((t: any) => t.event === "app_error").waiting.events, 1);
+  // The next day (a new counter)
+  main.prepare(`DELETE FROM daily_cap WHERE kind = 'routine_fire:c1'`).run();
+  at.t = Date.parse(row.blocked_until) + 1000;
+  await flushRoutineTriggers(f.deps);
+  assert.equal(f.calls.length, 1);
+  assert.equal(f.calls[0].payload.events, 1);
+});
+
+await test("deleteRoutineTrigger: the token goes and events start nothing; a deleted company's triggers go", async () => {
+  freshMinute();
+  const d = await rt("deleteRoutineTrigger", { event: "email" });
+  assert.equal(d.result.isError, false);
+  assert.equal(triggerRow("email"), undefined);
+  assert.equal(c1Notes().at(-1).content, "(Note: An outside agent (MCP) stopped `email` events from starting a Claude routine.)");
+  assert.equal((await rt("deleteRoutineTrigger", { event: "email" })).result.isError, true);
+  const f = routineDeps({ t: Date.now() });
+  await routineEvent(f.deps, "c1", "email", { line: "x" });
+  assert.equal(f.calls.length, 0);
+  assert.ok(q(`SELECT COUNT(*) AS n FROM routine_trigger WHERE company_id = 'c1'`)[0].n > 0);
+  await forgetRoutineTriggers(DB, "c1");
+  assert.equal(q(`SELECT COUNT(*) AS n FROM routine_trigger WHERE company_id = 'c1'`)[0].n, 0);
+});
+
+await test("the routine token is in no answer, log line, call log or chat note", () => {
+  const hay = [...routineAnswers, ...consoleLines, ...q(`SELECT args FROM mcp_call`).map((r: any) => r.args), ...c1Notes().map((n) => n.content)];
+  assert.ok(routineAnswers.length > 10);
+  for (const h of hay) assert.ok(!h.includes(ROUTINE_TOKEN) && !h.includes("RoutineTokenValue"), h.slice(0, 200));
 });
 
 for (const co of Object.values(companies)) co.cleanup?.();

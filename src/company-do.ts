@@ -1,3 +1,4 @@
+import { routineEvent, oneLine, type RoutineEvent, type RoutineEventInfo } from "./routine-triggers";
 import { DurableObject } from "cloudflare:workers";
 import { TASK_CREDITS, type Env } from "./types";
 import { runOperator, executeOperatorTask, errorTurn, companyTrash, type OperatorContext, PAID_MODEL, FREE_MODEL } from "./llm-operator";
@@ -122,7 +123,16 @@ export class CompanyDO extends DurableObject<Env> {
       },
       // A new sign-up: open dashboards refresh (the counts come from the
       // app's own signups table)
-      onSignup: () => this.notifySSE("update", { type: "app" }),
+      onSignup: (app, env) => {
+        this.notifySSE("update", { type: "app" });
+        // ... and the founder's signup routine, for live apps (routine-triggers.ts)
+        if (env === "production") this.routineEvent("signup", { line: `new sign-up in the app ${oneLine(app, 40)}`, ids: { app } });
+      },
+      // A live app failed (apps.ts: at most once a minute per app): the
+      // founder's app_error routine; no error text (it may hold visitors' data)
+      onAppError: (app, env) => {
+        if (env === "production") this.routineEvent("app_error", { line: `the app ${oneLine(app, 40)} failed (production)`, ids: { app } });
+      },
       // Live crons changed: the alarm may have to come earlier (app-crons.ts)
       onCronsChanged: () => {
         this.ensureAlarm().catch((e) => console.error("ensureAlarm failed", String(e).slice(0, 200)));
@@ -150,6 +160,17 @@ export class CompanyDO extends DurableObject<Env> {
         } catch {}
       }
     }));
+  }
+
+  /** An event for the founder's Claude routine (routine-triggers.ts), in
+   *  the background. */
+  private routineEvent(event: RoutineEvent, info: RoutineEventInfo) {
+    this.ctx.waitUntil(
+      (async () => {
+        const companyId = (await this.ctx.storage.get("companyId")) as string;
+        if (companyId) await routineEvent(this.env, companyId, event, info);
+      })().catch((e) => console.error("routine event failed", String(e).slice(0, 200)))
+    );
   }
 
   /** A deleted app's custom domains (Cloudflare hostnames and D1 rows), in
