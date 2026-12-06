@@ -5,7 +5,7 @@ What waits on whom. Updated by Claude at the end of every work session; last upd
 ## Waiting for Jan
 
 - [ ] **Legal templates**: have someone read `skills/launch/legal.md` before wave 1 is announced.
-- [ ] **Newsletter** (wave 7, [#190](https://github.com/janwilmake/openpolsia/pull/190)): review (it sends email to lists: shared reputation), then apply `migrations/0059_newsletter.sql` to the remote D1 before deploying. Turnstile (optional, off until set): one Cloudflare Turnstile widget with hostnames `openpolsia.app` and `firmkit.cloud`; the var `TURNSTILE_SITE_KEY` and the secret `TURNSTILE_SECRET_KEY` (a brand's own widget: `TURNSTILE_SITE_KEY_FIRMKIT` / `TURNSTILE_SECRET_KEY_FIRMKIT`). Decided: sent from `<slug>@openpolsia.app` (own domain once verified); a first slice of 10% (at most 200) with a 30-minute check; a company's first newsletter at most 500. Check: is 20,000 newsletter emails a day for all companies (`NEWSLETTER_LIMITS.accountDaily`) within our Resend plan with room for sign-in and app email?
+- [ ] **Newsletter** (live, [#190](https://github.com/janwilmake/openpolsia/pull/190)): optional Turnstile: one Cloudflare Turnstile widget with hostnames `openpolsia.app` and `firmkit.cloud`, then the var `TURNSTILE_SITE_KEY` and the secret `TURNSTILE_SECRET_KEY`. Check: is 20,000 newsletter emails a day for all companies (`NEWSLETTER_LIMITS.accountDaily`) within our Resend plan with room for sign-in and app email?
 - [ ] **Free plan**: allow a real sign-up form on free, so every new founder's first site has one?
 - [ ] **Social posting apps** (X, LinkedIn, Bluesky, Threads and TikTok (sandbox) are live):
   - [ ] **Meta** Instagram + Facebook Pages ([#181](https://github.com/janwilmake/openpolsia/pull/181)): use case settings and the secrets `INSTAGRAM_APP_ID`/`INSTAGRAM_APP_SECRET`, `META_APP_ID`/`META_APP_SECRET` (your password when Meta asks). Link the app to the verified business portfolio (retry 8 Dec), then app review with screencasts.
@@ -18,7 +18,7 @@ What waits on whom. Updated by Claude at the end of every work session; last upd
   - [ ] **Team accounts** ([#196](https://github.com/janwilmake/openpolsia/pull/196)): several accounts per network, colleagues connect their own by an invite link (`inviteSocial`) and approve posts for their account by email. Review (it posts from colleagues' accounts), then **apply `migrations/0060_social_team.sql` to the remote D1 and deploy right after** (in between, connecting an account fails with "try again in a minute"; posting, renewing and disconnecting keep working). Decide: invite links work 7 days, each network once (not one account in all); a colleague's email gets posts only once they confirmed it from the invite email we send; TikTok isn't offered to colleagues; a company posts at most 3 accounts' worth a day per network.
   - [ ] **Drop `social_account_v1` after a week, with Jan's OK** (0060 renamed the old table instead of dropping it; disconnects and company deletions already delete their rows from it).
   - [ ] **TikTok and scheduled posts** (#192): confirm with TikTok that a scheduled Direct Post fits the audited UX (the founder sees the consent line and chooses the settings at approval; the video goes out later, with creator info asked again then). Until then, keep TikTok out of scheduled cards if the audit asks for posting at the click.
-- [ ] **Tool waves** (`research/tools-roi.md`): OK the order (1 launch kit + legal pages + invoices, 2 email from apps, 3 downloads, 4 AI in apps, 5 screenshots/PDFs, 6 social posting, 7 newsletter, 8 booking, …); start the slow approvals now (Meta app review, LinkedIn page API).
+- [ ] **Tool waves** (`research/tools-roi.md`, re-sorted by platform or recipe; waves 1 to 9 done): OK the next order (AI in apps 2.0 and social team accounts in progress, then recipe batches A and B, then VAT, Google login for apps, domains); keep the slow approvals going (Meta app review, LinkedIn page API).
 - [ ] **Name**: Firmkit everywhere (README, roadmap) instead of "Open Polsia"?
 - [ ] **OpenAI ID check**: platform.openai.com → Organization settings → Verifications → Start (Individual, or Business for W). Needed to submit the ChatGPT app.
 - [ ] **ChatGPT reviewer login**: A (a separate Google account for reviewers) or B (a password login, about 1 day of work).
@@ -73,6 +73,7 @@ Top 5, decided 6 Dec:
 
 ## Done this week
 
+- 6 Dec: principle "platform or recipe" landed (README, `research/tools-roi.md` re-sorted, ROADMAP).
 - 6 Dec (night): weekly review reminders live (#166, first run 07:00 UTC), SEO basics live (#187), new post card (#185), upload link fix (#184), TikTok demo video + review submitted.
 - 6 Dec: wallet events on the Stripe webhook, mail events on the Resend webhook, the Browser Rendering token (PDFs, screenshots), and `RECONCILE_OK` on (the wallet pays past the included $50).
 - Live: email from apps with attachments (#170), social posting with Bluesky now and LinkedIn/X once keys are set (#172), AI + PDFs/screenshots in apps (#173), booking (#171), downloads + `copyFile` (#169), wave 1 launch kit (#168), onboarding (#165), funnel per store (#161), pages per AI client (#157).

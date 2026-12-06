@@ -18,6 +18,28 @@ Check every feature against these. When two of them conflict, say so and choose 
 6. **Results, not output.** A mission document is output. Visitors, sign-ups and revenue are results. Measure results, show them to the founder and steer by them.
 7. **Cheap to try, sustainable to run.** The founder's own Claude does the work. Every API and app cost is measured against revenue (see `/admin/metrics`).
 
+### Platform or recipe
+
+Decided 6 Dec 2026. We build a capability into the platform (an MCP tool or an app API) only if at least one of these holds:
+
+1. **Our account.** It needs an account, key or contract only we can hold: Stripe, our email sending domain, OAuth apps for X or LinkedIn, AI providers, domains.
+2. **Shared risk.** It puts something shared at risk (email reputation, social platform limits, abuse), so it needs our caps, monitoring and a kill switch.
+3. **Money or public.** It moves money or acts in the founder's name in public, so it needs the approval card.
+4. **Infrastructure.** An app can't run it itself: scheduled jobs, browser rendering, scheduled posting, sitemaps and IndexNow.
+
+Everything else is a **recipe**. The founder's AI builds it into their app from our primitives (database, files, email from apps, AI in apps, `?ref` analytics), guided by a skill, a template and an eval. Contact forms, chat widgets, waitlists, short links, CRM views and shops are recipes. A recipe moves into the platform only when many companies rebuild it and it often goes wrong or gets risky. Tools that need the founder's account elsewhere stay candidates, at a lower priority. Per tool: [research/tools-roi.md](research/tools-roi.md).
+
+### Skills
+
+Skills are how recipes ship: instructions the founder's AI reads, next to our tools (`skills/`).
+
+1. **One skill per job, not per feature.** "launch", "grow", "add booking". A small recipe is a section of the right skill (like `launch/downloads.md`), not a skill of its own.
+2. **Every recipe has a tested template**, so the AI copies working code instead of inventing it.
+3. **Every recipe has an eval** that builds it from a plain request and checks it works, so it goes right every time, not once.
+4. **Short.** The AI reads a skill each time it uses it; every line costs.
+
+A recipe adds no MCP tool. `shareLinks` is the one small exception today (it only builds `?ref` links); it moves into the launch skill when we trim the tool list.
+
 What we build next, and why: [ROADMAP.md](ROADMAP.md). Who it's for and how we talk about it: [POSITIONING.md](POSITIONING.md).
 
 ## Develop
