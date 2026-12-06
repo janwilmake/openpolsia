@@ -1,6 +1,6 @@
 # Launch day
 
-A launch is one day where the founder tells everyone at once, then two weeks of directories and follow-up. You prepare everything; the founder posts from their own accounts. Never say you posted.
+A launch is one day where the founder tells everyone at once, then two weeks of directories and follow-up. You prepare everything; the founder posts from their own accounts: by the share links, or by approving a post card (`proposeCard` kind post) that posts from the accounts they connected (`connectSocial`; the grow skill, Posting). Never say you posted.
 
 ## Share links
 

@@ -147,7 +147,13 @@ export const TOOL_META: Record<string, ToolMeta> = {
   setRoutineTrigger: write("Set Routine Trigger", true, true),
   listRoutineTriggers: read("List Routine Triggers"),
   deleteRoutineTrigger: destructive("Delete Routine Trigger", true),
-  testRoutineTrigger: write("Test Routine Trigger", false, true)
+  testRoutineTrigger: write("Test Routine Trigger", false, true),
+
+  // Social accounts (social.ts): only a link; the founder connects at the network
+  connectSocial: write("Connect Social Account", false, true),
+  listSocialAccounts: read("List Social Accounts"),
+  // Deletes the tokens and revokes them at the network
+  disconnectSocial: destructive("Disconnect Social Account", true, true)
 };
 
 /** A tool with its title and all four hints (the tool's own win); the

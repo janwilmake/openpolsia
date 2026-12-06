@@ -38,6 +38,7 @@ import {
   type RepoCtx
 } from "./repos";
 import { SECRET_TABLE_SQL, listSecrets, closeSecretRequests } from "./secrets";
+import { socialPublisher } from "./social";
 import { NET_LOG_TABLE_SQL, DOC_REV_SQL, recentNetLog } from "./doc-store";
 import { cleanupFiles, cleanupPrefix } from "./files";
 import { stripeCardActions, askApproval, appRuleCard } from "./stripe-tools";
@@ -391,6 +392,8 @@ export class CompanyDO extends DurableObject<Env> {
         companyId: (await companyId()) || undefined
       },
       site: () => this.site(request),
+      // Approving a post card posts it from the company's connected accounts (social.ts)
+      publisher: socialPublisher(this.env, companyId),
       actions: async () => ({
         ...this.apps.cardActions(),
         ...repoCardActions(await this.repoCtx(request)),

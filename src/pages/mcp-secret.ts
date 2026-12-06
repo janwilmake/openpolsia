@@ -20,7 +20,7 @@ const STYLE = `
   h1.name { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 20px; word-break: break-all; }
   .muted { color: var(--muted); font-size: 14px; margin: 0 0 20px; }
   .can { color: var(--muted); font-size: 14px; margin: 16px 0 0; }
-  input[type="password"] { width: 100%; font: inherit; font-size: 15px; padding: 8px 10px; border: 1px solid var(--line); border-radius: 6px; background: transparent; color: inherit; margin: 0 0 12px; }
+  input[type="password"], input[type="text"] { width: 100%; font: inherit; font-size: 15px; padding: 8px 10px; border: 1px solid var(--line); border-radius: 6px; background: transparent; color: inherit; margin: 0 0 12px; }
   button { font: inherit; font-size: 14px; padding: 8px 16px; border: 1px solid var(--fg); border-radius: 6px; background: var(--fg); color: var(--bg); cursor: pointer; }
   a { color: inherit; }
   .box { border: 1px solid var(--warn-line); background: var(--warn); border-radius: 8px; padding: 10px 12px; margin: 0 0 16px; font-size: 14px; }`;
@@ -36,7 +36,8 @@ export const SECRET_PAGE_HEADERS = {
   "X-Robots-Tag": "noindex, nofollow"
 };
 
-function page(title: string, body: string): string {
+/** A page in this look (also the connect pages: pages/social-connect.ts) */
+export function page(title: string, body: string): string {
   return `<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="robots" content="noindex, nofollow"><meta name="referrer" content="no-referrer"><title>${escapeHtml(title)}</title>

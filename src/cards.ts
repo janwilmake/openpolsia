@@ -21,8 +21,20 @@ export const CARD_TABLE_SQL = `CREATE TABLE IF NOT EXISTS card (
 
 export const CARD_KINDS = ["post", "email_reply", "decision", "other"] as const;
 export type CardKind = (typeof CARD_KINDS)[number];
-export const POST_CHANNELS = ["x", "linkedin", "reddit", "facebook"] as const;
+export const POST_CHANNELS = ["x", "linkedin", "bluesky", "reddit", "facebook"] as const;
 type Channel = (typeof POST_CHANNELS)[number];
+
+/** Posting from the company's own accounts (social.ts socialPublisher):
+ *  only the founder's decision gets one (founder-cards.ts). */
+export interface PostPublisher {
+  /** Which of these channels have a connected account */
+  connected(channels: string[]): Promise<string[]>;
+  /** Why this text can't go on this network as it is, or null */
+  tooLong(network: string, text: string): string | null;
+  /** Post it: the post's URL, or why not */
+  publish(network: string, text: string): Promise<{ url: string } | { error: string }>;
+  label(network: string): string;
+}
 
 /** Who made the card. customer_email cards come from a run that read
  *  untrusted email: they can only be email replies to that email. mcp:
@@ -76,11 +88,22 @@ function replyAddresses(sql: any, emailId: string): { subject: string; addrs: st
   return { subject: String(orig.subject || ""), addrs };
 }
 
-/** Check and clean a card's payload for its kind. */
+/** A post card's networks posted on so far ({network: post URL}): set by
+ *  code only (decideCard), kept through edits, never from proposeCard. */
+function postedOf(v: unknown): Record<string, string> {
+  if (!v || typeof v !== "object" || Array.isArray(v)) return {};
+  return Object.fromEntries(
+    Object.entries(v as Record<string, unknown>).filter(([k, u]) => (POST_CHANNELS as readonly string[]).includes(k) && typeof u === "string" && /^https:\/\//.test(u))
+  ) as Record<string, string>;
+}
+
+/** Check and clean a card's payload for its kind. keepPosted: a stored
+ *  card's own payload (its _posted stays). */
 function normalizePayload(
   sql: any,
   kind: CardKind,
-  raw: unknown
+  raw: unknown,
+  keepPosted = false
 ): { payload: Record<string, unknown> } | { error: string } {
   const p = raw && typeof raw === "object" && !Array.isArray(raw) ? (raw as Record<string, unknown>) : {};
 
@@ -129,7 +152,8 @@ function normalizePayload(
     const wanted = Array.isArray(p.channels) ? p.channels.map((c) => String(c).toLowerCase()) : [];
     let channels = POST_CHANNELS.filter((c) => wanted.includes(c));
     if (!channels.length) channels = [...POST_CHANNELS];
-    return { payload: { text, ...(link ? { link } : {}), ...(title ? { title } : {}), channels } };
+    const posted = keepPosted ? postedOf(p._posted) : {};
+    return { payload: { text, ...(link ? { link } : {}), ...(title ? { title } : {}), channels, ...(Object.keys(posted).length ? { _posted: posted } : {}) } };
   }
 
   // decision / other: free-form, but small
@@ -170,10 +194,19 @@ function isSiteUrl(url: string, slug: SiteRef) {
   }
 }
 
+/** A post's text for one channel: links to the company website tagged
+ *  ?ref=<channel>, and the card's link at the end when the text lacks it. */
+export function postText(payload: any, slug: SiteRef, channel: string): string {
+  const text = String(payload?.text || "");
+  const rawLink = payload?.link ? String(payload.link) : "";
+  const link = rawLink ? (isSiteUrl(rawLink, slug) ? tagUrl(rawLink, channel) : rawLink) : "";
+  const tagged = tagSiteLinks(text, slug, channel);
+  return link && !text.includes(rawLink) ? `${tagged}\n\n${link}` : tagged;
+}
+
 /** One link per channel that opens the platform with the post filled in. No
  *  account connection needed: the founder checks the text and posts it. */
 export function postLinks(payload: any, slug: SiteRef): { channel: Channel; label: string; url: string }[] {
-  const text = String(payload?.text || "");
   const rawLink = payload?.link ? String(payload.link) : "";
   const channels: Channel[] = Array.isArray(payload?.channels) && payload.channels.length ? payload.channels : [...POST_CHANNELS];
   const enc = encodeURIComponent;
@@ -181,12 +214,13 @@ export function postLinks(payload: any, slug: SiteRef): { channel: Channel; labe
   for (const channel of POST_CHANNELS) {
     if (!channels.includes(channel)) continue;
     const link = rawLink ? (isSiteUrl(rawLink, slug) ? tagUrl(rawLink, channel) : rawLink) : "";
-    const tagged = tagSiteLinks(text, slug, channel);
-    const full = link && !text.includes(rawLink) ? `${tagged}\n\n${link}` : tagged;
+    const full = postText(payload, slug, channel);
     if (channel === "x") {
       out.push({ channel, label: "Post on X", url: `https://twitter.com/intent/tweet?text=${enc(full)}` });
     } else if (channel === "linkedin") {
       out.push({ channel, label: "LinkedIn", url: `https://www.linkedin.com/feed/?shareActive=true&text=${enc(full)}` });
+    } else if (channel === "bluesky") {
+      out.push({ channel, label: "Bluesky", url: `https://bsky.app/intent/compose?text=${enc(full)}` });
     } else if (channel === "reddit") {
       let title = String(payload?.title || "");
       let body = full;
@@ -315,7 +349,7 @@ function applyEdits(sql: any, row: any, edits?: CardEdits): { body: string; payl
     const allowed = Object.fromEntries(Object.entries(edits.payload).filter(([k]) => !k.startsWith("_")));
     payload = { ...payload, ...allowed };
   }
-  const checked = normalizePayload(sql, row.kind, payload);
+  const checked = normalizePayload(sql, row.kind, payload, true);
   if ("error" in checked) return checked;
   const body = typeof edits?.body === "string" ? str(edits.body, 2000) : row.body;
   return { body, payload: checked.payload };
@@ -393,6 +427,12 @@ export function resetInterruptedActionCards(sql: any) {
     "UPDATE card SET status = 'pending', result = ? WHERE status = 'sending' AND json_extract(payload, '$._action') IS NOT NULL",
     "This was interrupted. Approve it again to finish it."
   );
+  // A post being posted (approvePost): the networks it reached are in its
+  // _posted; approving again posts only the rest
+  sql.exec(
+    "UPDATE card SET status = 'pending', result = ? WHERE status = 'sending' AND kind = 'post'",
+    "This was interrupted. Approving again posts it only where it isn't posted yet (check the account if one went out just now)."
+  );
 }
 
 export async function decideCard(
@@ -401,7 +441,10 @@ export async function decideCard(
   action: string,
   edits?: CardEdits,
   answer?: string,
-  actions?: CardActions
+  actions?: CardActions,
+  /** The founder's decision: approving a post posts it from the company's
+   *  connected accounts (social.ts). Never given otherwise. */
+  post?: { publisher: PostPublisher; site: () => SiteRef | Promise<SiteRef> }
 ): Promise<
   { card: Card; followUp?: { title: string; description: string }; reply?: Record<string, unknown> } | { error: string; card?: Card }
 > {
@@ -413,7 +456,7 @@ export async function decideCard(
   const founderAction = cardActionOf(row);
   if (founderAction) return decideActionCard(sql, slug, row, founderAction, action, actions);
   if (!["approve", "reject", "done"].includes(action)) return { error: "action must be approve, reject or done" };
-  if (row.kind === "post" && action === "approve") {
+  if (row.kind === "post" && action === "approve" && !post) {
     return { error: "A post is marked done once the founder posted it (action done), or rejected. You can't post it yourself." };
   }
   // A rejected card keeps what it said; edits only count when it is used
@@ -435,6 +478,8 @@ export async function decideCard(
     )].length > 0;
   const card = () => formatCard(getCard(sql, id), slug);
   const raced = () => ({ error: "This card was just handled by someone else.", card: card() });
+
+  if (row.kind === "post" && action === "approve" && post) return approvePost(sql, slug, row, next, post);
 
   if (row.kind === "email_reply" && action === "approve") {
     if (!move("pending", "sending", null)) return raced();
@@ -470,6 +515,74 @@ export async function decideCard(
         }
       : undefined;
   return { card: card(), followUp };
+}
+
+/** The founder approved a post card: posted from the company's connected
+ *  account on each of its channels that has one (each text with its own
+ *  ?ref= links), once per network. Claimed first (pending -> sending), so
+ *  it posts once; every post's URL is stored on the card as it lands
+ *  (payload._posted), so after a failure approving again posts only the
+ *  rest. All posted: done, with the URLs in result. Too long for a network:
+ *  nothing is posted. */
+async function approvePost(
+  sql: any,
+  slug: SiteRef,
+  row: any,
+  next: { body: string; payload: Record<string, unknown> },
+  post: { publisher: PostPublisher; site: () => SiteRef | Promise<SiteRef> }
+): Promise<{ card: Card } | { error: string; card?: Card }> {
+  const id = row.id as string;
+  const p = next.payload as { channels?: string[]; _posted?: Record<string, string> };
+  const posted: Record<string, string> = { ...(p._posted || {}) };
+  const card = () => formatCard(getCard(sql, id), slug);
+  const { publisher } = post;
+  const targets = (await publisher.connected(p.channels || [])).filter((n) => !posted[n]);
+  const site = targets.length ? await post.site() : slug;
+  if (!targets.length && !Object.keys(posted).length) {
+    return {
+      error: "None of this post's channels has a connected account (listSocialAccounts): the founder posts it with the links and marks it as posted, or connects one (connectSocial).",
+      card: card()
+    };
+  }
+  for (const n of targets) {
+    const why = publisher.tooLong(n, postText(next.payload, site, n));
+    if (why) return { error: why, card: card() };
+  }
+  const save = (status: string, from: string, result: string | null) =>
+    [...sql.exec(
+      "UPDATE card SET body = ?, payload = ?, status = ?, decided_at = ?, result = ? WHERE id = ? AND status = ? RETURNING id",
+      next.body,
+      JSON.stringify({ ...next.payload, ...(Object.keys(posted).length ? { _posted: posted } : {}) }),
+      status,
+      status === "pending" || status === "sending" ? null : new Date().toISOString(),
+      result,
+      id,
+      from
+    )].length > 0;
+  if (!save("sending", "pending", null)) return { error: "This card was just handled by someone else.", card: card() };
+  const failed: string[] = [];
+  for (const n of targets) {
+    let out: { url: string } | { error: string };
+    try {
+      out = await publisher.publish(n, postText(next.payload, site, n));
+    } catch (e) {
+      console.error("post failed", n, String((e as Error)?.message || e).slice(0, 200));
+      out = { error: `${publisher.label(n)} didn't work on our side. Approve again to retry.` };
+    }
+    if ("url" in out) {
+      posted[n] = out.url;
+      // Stored at once: a failure or a restart after this never posts it twice
+      save("sending", "sending", null);
+    } else failed.push(out.error);
+  }
+  const lines = Object.entries(posted).map(([n, url]) => `Posted on ${publisher.label(n)}: ${url}`);
+  if (failed.length) {
+    const result = [...lines, ...failed.map((f) => `Not posted: ${f}`)].join("\n");
+    save("pending", "sending", result.slice(0, 1000));
+    return { error: result, card: card() };
+  }
+  save("done", "sending", lines.join("\n").slice(0, 1000));
+  return { card: card() };
 }
 
 /** Approve or reject a founder-only card. The card is claimed first

@@ -4,7 +4,7 @@
 import { tool } from "ai";
 import { z } from "zod/v4";
 import { sendCompanyEmail } from "../mail";
-import { CARD_KINDS, createCard, draftReply, emailForAI, emailMeta, isTrustedEmail, listCards, markNoReply, waitingReplyEmails, wrapUntrusted } from "../cards";
+import { CARD_KINDS, POST_CHANNELS, createCard, draftReply, emailForAI, emailMeta, isTrustedEmail, listCards, markNoReply, waitingReplyEmails, wrapUntrusted } from "../cards";
 import { siteOf, type ToolContext } from "./context";
 
 export function mailTools(ctx: ToolContext) {
@@ -55,7 +55,7 @@ export function mailTools(ctx: ToolContext) {
 
     proposeCard: tool({
       description:
-        "Put something the founder must do or decide in their approvals as a card (pendingApprovals): a post to publish, an offer or price, a decision. A reply to a customer email: draftReply. Keep it short and ready to use.",
+        "Put something the founder must do or decide in their approvals as a card (pendingApprovals): a post to publish, an offer or price, a decision. A reply to a customer email: draftReply. Keep it short and ready to use. A post is never posted by this call: only the founder's approval posts it, from the accounts connected with connectSocial.",
       inputSchema: z.object({
         kind: z.enum(CARD_KINDS).describe("post, email_reply, decision or other"),
         title: z.string().describe("Short title, e.g. 'Reply to Anna about pricing' (max 120 chars)"),
@@ -69,7 +69,10 @@ export function mailTools(ctx: ToolContext) {
             text: z.string().optional().describe("post: the exact text to post"),
             link: z.string().optional().describe("post: a link to share, usually the company website"),
             title: z.string().optional().describe("post: a title for Reddit"),
-            channels: z.array(z.enum(["x", "linkedin", "reddit", "facebook"])).optional().describe("post: where it fits (default all)")
+            channels: z
+              .array(z.enum(POST_CHANNELS))
+              .optional()
+              .describe("post: where it fits (default all). On approval it is posted where an account is connected (listSocialAccounts); the rest get links for the founder")
           })
           .passthrough()
           .default({})

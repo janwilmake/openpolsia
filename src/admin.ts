@@ -30,6 +30,7 @@ import { platformAppUrl } from "./app-address";
 import { removeMailDomain } from "./mail-domain";
 import { forgetMcpCompany } from "./mcp-oauth";
 import { forgetRoutineTriggers } from "./routine-triggers";
+import { forgetSocialAccounts } from "./social";
 import { cleanupFiles, cleanupPrefix } from "./files";
 
 const HOURS = 3600 * 1000;
@@ -481,6 +482,7 @@ export async function handleAdmin(request: Request, env: Env, auth: Auth, url: U
     if (!row) return json({ error: "No eval company with this id (customer companies can't be deleted here)" }, 404);
     await forgetMcpCompany(env.DB, row.id).catch((e) => console.log("eval company mcp forget failed", String(e).slice(0, 120)));
     await forgetRoutineTriggers(env.DB, row.id).catch((e) => console.log("eval company routine triggers forget failed", String(e).slice(0, 120)));
+    await forgetSocialAccounts(env, row.id).catch((e) => console.log("eval company social accounts forget failed", String(e).slice(0, 120)));
     await env.COMPANY_DO.get(env.COMPANY_DO.idFromName(row.id)).fetch(new Request("https://do/destroy", { method: "DELETE" }));
     await removeCompanyDomains(env, row.id, true).catch((e) => console.log("eval company domain release failed", String(e).slice(0, 120)));
     await removeMailDomain(env, row.id, true).catch((e) => console.log("eval company mail domain release failed", String(e).slice(0, 120)));
