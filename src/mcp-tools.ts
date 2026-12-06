@@ -17,6 +17,7 @@ import { scopedTools, type OperatorContext } from "./llm-operator";
 import { chatNote } from "./chat-log";
 import type { CompanyApps } from "./apps";
 import { FilesError } from "./files";
+import { DASHBOARD_NOTES } from "./mcp-dashboard";
 import type { Env } from "./types";
 
 /** Who calls (from the grant), as the worker passes it. */
@@ -74,6 +75,8 @@ export function mcpContext(d: McpDeps, caller: McpCaller): OperatorContext {
   return {
     sql: d.sql,
     db: d.db,
+    // generateImage (Workers AI)
+    ai: d.env?.AI,
     artifacts: d.artifacts,
     env: d.env,
     apps: d.apps,
@@ -150,9 +153,11 @@ const WRITE_NOTES: Record<string, (a: any, out: any) => string | null> = {
 
 /** The note of one tool call (without who did it), or null. */
 export function mcpWriteNote(name: string, args: unknown, out: unknown, failed: boolean): string | null {
-  if (!Object.prototype.hasOwnProperty.call(WRITE_NOTES, name)) return null;
+  const has = (m: object) => Object.prototype.hasOwnProperty.call(m, name);
+  const note = has(WRITE_NOTES) ? WRITE_NOTES[name] : has(DASHBOARD_NOTES) ? DASHBOARD_NOTES[name] : null;
+  if (!note) return null;
   if (failed && !(out as { waitingForFounder?: unknown } | null)?.waitingForFounder) return null;
-  return WRITE_NOTES[name](args ?? {}, out);
+  return note(args ?? {}, out);
 }
 
 /** Who did it, as every note names it: never the client's own name (the
