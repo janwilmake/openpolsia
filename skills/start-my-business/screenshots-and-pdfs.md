@@ -2,7 +2,7 @@
 
 ## See what you built
 
-`screenshotPage` shows a page as an image in the chat, as a visitor sees it: an app's preview (the default) or live address, or any public page, on a desktop or a phone. Use it after each `deployApp` of a page people look at, before `promoteApp`: check the layout on a phone and a desktop, fix what is broken, then show the founder. fullPage true shows the whole page. Each one costs a little browser time; at most 200 a day per company, apps included.
+`screenshotPage` shows a page as an image in the chat, as a visitor sees it: an app's preview (the default) or live address, or any public page, on a desktop or a phone. Use it after each `deployApp` of a page people look at, before `promoteApp`: the visual check of landing-page.md (desktop and phone, a short list, at most 3 rounds of fixes), then show the founder. fullPage true shows the whole page. Each one costs a little browser time; at most 200 a day per company, apps included.
 
 ## PDFs and images in an app
 
