@@ -20,6 +20,7 @@ import { sendPlatformEmail, ownDomainAddress, MAIL_QUOTA_TABLE_SQL } from "./mai
 import { companyBrand, linkSite } from "./brand";
 import { reserveDailyCap } from "./caps";
 import { usd, type CloudAnswer, type UsageStatus } from "./usage";
+import { walletCheck } from "./wallet-stripe";
 import { CompanyApps, ensureAppTables, validAppName, MAIN_APP, type ServedInfo } from "./apps";
 import { missingRecord, type AppEnv, type AppRecord, type EdgeReport, type ReportAnswer, type HostSpec, type SandboxCode } from "./app-serve";
 import { alarmWithCrons, earlierAlarm } from "./app-crons";
@@ -87,9 +88,15 @@ export class CompanyDO extends DurableObject<Env> {
       onCronsChanged: () => {
         this.ensureAlarm().catch((e) => console.error("ensureAlarm failed", String(e).slice(0, 200)));
       },
-      // The monthly budget: 80% used or reached, once a month each
+      // The monthly budget: 80% of the included amount used, or reached,
+      // once a month each (a stop once per reason)
       onBudget: (kind, status) => {
         this.ctx.waitUntil(this.budgetAlert(kind, status).catch((e) => console.error("budget alert failed", String(e).slice(0, 200))));
+      },
+      // The wallet (wallet.ts): after a draw, auto-recharge or the
+      // wallet-low email, in the background (wallet-stripe.ts)
+      onWalletDraw: (userId) => {
+        this.ctx.waitUntil(walletCheck(this.env, userId).catch((e) => console.error("wallet check failed", String(e).slice(0, 200))));
       },
       // Eval companies send no app email (dry run)
       evalCompany: () => this.isEvalCompany(),
@@ -253,6 +260,16 @@ export class CompanyDO extends DurableObject<Env> {
     const out = await this.apps.setBudget(value, force === true);
     if ("error" in out) return out;
     return { usage: out.status };
+  }
+
+  /** The owner's wallet changed (a top-up, a refund, a new cap;
+   *  wallet-stripe.ts notifyCompanies): the budget is decided again, so a
+   *  stop for an empty wallet lifts at once. */
+  async appWalletChanged(): Promise<{ ok: true }> {
+    if (!this.hasApps()) return { ok: true };
+    await this.ensureInit();
+    await this.apps.walletChanged();
+    return { ok: true };
   }
 
   /** The admin's override of reconciliation: a month's Cloudflare numbers
@@ -1003,26 +1020,47 @@ export class CompanyDO extends DurableObject<Env> {
   }
   private evalKnown: boolean | null = null;
 
-  /** The apps used 80% of this month's budget, or all of it: the owner
-   *  gets an email (platform address, once a month each: usage_alert) and a
-   *  card on the dashboard. */
+  /** The apps used 80% of this month's included amount, or reached the
+   *  budget (the included amount and, for a paid company, what the wallet
+   *  may pay): the owner gets an email (platform address, once a month
+   *  each, a stop once per reason: usage_alert) and a card on the
+   *  dashboard. */
   private async budgetAlert(kind: "warn" | "reached", s: UsageStatus) {
     const sql = this.ctx.storage.sql;
     const slug = await this.storedSlug();
     const companyId = ((await this.ctx.storage.get("companyId")) as string) || "";
     const resets = new Date(s.resetsAt).toLocaleDateString("en-GB", { day: "numeric", month: "long", timeZone: "UTC" });
     const top = s.apps[0] ? ` Most of it: ${s.apps[0].app} (${usd(s.apps[0].usd)})${s.topDriver ? `, mainly ${s.topDriver.toLowerCase()}` : ""}.` : "";
-    // What the founder sees next: the plan's budget is fixed (no field)
-    const next = `It starts again on ${resets}. In Claude, ask Open Polsia what costs most (appUsage).`;
     // Counted with Cloudflare's own numbers, which were higher than ours
     // (only while it counts: RECONCILE_ENFORCE)
     const cloud = s.cloudCost !== null && s.cost > s.ourCost
       ? ` This uses Cloudflare's own measurement of your app databases (through ${new Date(s.cloudThrough + "T00:00:00Z").toLocaleDateString("en-GB", { day: "numeric", month: "long", timeZone: "UTC" })}), which came out higher than OpenPolsia's count (${usd(s.ourCost)}).`
       : "";
+    const w = s.wallet;
+    // What the founder can do next
+    const next = !w || s.stop === "paused"
+      ? `It starts again on ${resets}. In Claude, ask Open Polsia what costs most (appUsage).`
+      : s.stop === "cap"
+        ? `It starts again on ${resets}, or sooner with a higher wallet cap for this company (in Claude: setWalletCap; you confirm a raise by a link). Ask Open Polsia what costs most (appUsage).`
+        : `It starts again on ${resets}, or as soon as you add credit (in Claude: topUpLink, or autoRecharge). Ask Open Polsia what costs most (appUsage).`;
+    const after = !w
+      ? 'At 100% they pause until next month: visitors see a "paused for this month" page.'
+      : w.allowed
+        ? `Above it, your prepaid wallet pays, up to ${usd(w.cap)} a month for this company; without credit they pause: visitors see a "paused for this month" page.`
+        : 'Above it they pause for now (wallet spending is paused while OpenPolsia checks its usage numbers against Cloudflare\'s): visitors see a "paused for this month" page.';
+    const why = {
+      included: `your whole ${usd(s.cap)} budget`,
+      paused: `the ${usd(s.included)} the plan includes, and wallet spending is paused for now (OpenPolsia's check of usage against Cloudflare's own numbers isn't running)`,
+      empty: `the ${usd(s.included)} the plan includes${w && w.used > 0 ? ` and ${usd(w.used)} from your wallet` : ""}, and your wallet has no credit left`,
+      cap: `the ${usd(s.included)} the plan includes and this company's ${usd(w?.cap ?? 0)} monthly wallet cap`
+    }[s.stop || "included"];
     const [title, line] =
       kind === "warn"
-        ? [`Your apps used ${Math.round(s.ratio * 100)}% of this month's budget`, `Your apps cost ${usd(s.cost)} so far this month, of your ${usd(s.cap)} budget.${cloud}${top} At 100% they pause until next month: visitors see a "paused for this month" page.`]
-        : [`Your apps are paused: this month's budget is used`, `Your apps cost ${usd(s.cost)} this month, your whole ${usd(s.cap)} budget.${cloud}${top} They don't run until ${resets}: visitors see a "paused for this month" page, scheduled jobs wait. Your website's pages and files stay online.`];
+        ? [`Your apps used ${Math.round((s.cost / Math.max(s.included, 0.01)) * 100)}% of this month's included amount`, `Your apps cost ${usd(s.cost)} so far this month, of the ${usd(s.included)} your plan includes.${cloud}${top} ${after}`]
+        : [
+            s.stop === "empty" ? "Your apps are paused: your wallet is empty" : s.stop === "cap" ? "Your apps are paused: this company's wallet cap is used" : "Your apps are paused: this month's budget is used",
+            `Your apps cost ${usd(s.cost)} this month: ${why}.${cloud}${top} They don't run until then: visitors see a "paused for this month" page, scheduled jobs wait. Your website's pages and files stay online.`
+          ];
     try {
       createCard(sql, slug, { kind: "other", title, body: `${line}\n\n${next}` });
     } catch (e) {
@@ -1033,7 +1071,7 @@ export class CompanyDO extends DurableObject<Env> {
     await sendPlatformEmail(
       this.env.RESEND_API_KEY,
       { to, subject: title, text: ["Hi,", "", line, "", next, "", "OpenPolsia"].join("\n"), brand: await companyBrand(this.env.DB, companyId) },
-      `usage-${kind}-${companyId}-${s.month}`
+      `usage-${kind}${s.stop && s.stop !== "included" ? "-" + s.stop : ""}-${companyId}-${s.month}`
     );
   }
 

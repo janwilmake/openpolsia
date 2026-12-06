@@ -120,12 +120,38 @@ export const USAGE_PRICES: Record<UsageMetric, number> = {
   emails: 1 / 1000
 };
 
-/** The monthly budget (USD): the plan's, and when the owner hears about
- *  it. Founders don't set it (no field, no tool); the admin API can lower
- *  it (to `min`) and, for a paid company, raise it above the default (up
- *  to `raised`) only once reconciliation with Cloudflare's numbers runs
- *  (RECONCILE_OK, see raiseAllowed). */
-export const USAGE_CAPS = { free: 1, paid: 20, min: 1, raised: 500, warnAt: 0.8 } as const;
+/** What the plan includes each month (USD), and when the owner hears about
+ *  it (warnAt: of the included amount). A paid company's included $50 is
+ *  spent first; above it the founder's wallet pays (wallet.ts), up to the
+ *  company's wallet cap, while reconciliation runs (raiseAllowed). Founders
+ *  don't set the included amount (no field, no tool); the admin API can
+ *  lower it (to `min`) and, for a paid company, raise it above the default
+ *  (up to `raised`, a gift) only once reconciliation with Cloudflare's
+ *  numbers runs (RECONCILE_OK, see raiseAllowed). */
+export const USAGE_CAPS = { free: 1, paid: 50, min: 1, raised: 500, warnAt: 0.8 } as const;
+
+/** The wallet's part of a company's month, as the company DO last saw it
+ *  (wallet.ts CompanyWallet): what the budget may add above the included
+ *  amount. */
+export interface WalletLimit {
+  /** USD the wallet granted this company this month so far (held) */
+  held: number;
+  /** The company's monthly wallet cap (USD) */
+  cap: number;
+  /** Wallet spending is on: reconciliation runs (raiseAllowed). Off, the
+   *  apps stop at the included amount. */
+  allowed: boolean;
+  /** The available credit went below zero (a refund, a dispute): no more
+   *  wallet spending, also of what is held, until a top-up */
+  frozen: boolean;
+  /** The last try to draw found no money (or couldn't reach D1) */
+  empty: boolean;
+}
+
+/** Why the apps stopped: the included amount with no wallet behind it (the
+ *  free plan), wallet spending paused (reconciliation doesn't run), the
+ *  wallet empty, or the company's wallet cap reached. */
+export type BudgetStop = "included" | "paused" | "empty" | "cap";
 
 /** The metrics Cloudflare measures per AppHost (usage-reconcile.ts): its
  *  numbers replace ours for the days it has complete. */
@@ -231,13 +257,24 @@ export interface UsageStatus {
    *  none yet this month), and the last such day */
   cloudCost: number | null;
   cloudThrough: string | null;
-  /** The budget (USD) and whether the owner set it */
+  /** The limit now (USD): the included amount plus what the wallet
+   *  granted this month (held, at most the company's wallet cap) */
   cap: number;
+  /** The plan's included amount (USD) and whether the admin set it */
+  included: number;
   capSet: boolean;
   capMax: number;
+  /** cost / cap */
   ratio: number;
+  /** 80% of the included amount used */
   warn: boolean;
   reached: boolean;
+  /** Why it is reached (null while it isn't) */
+  stop: BudgetStop | null;
+  /** The wallet's part (paid companies; null on the free plan): used this
+   *  month, what it adds now (limit: held, at most the cap), the company's
+   *  cap, and whether more can be drawn */
+  wallet: { used: number; limit: number; held: number; cap: number; allowed: boolean; frozen: boolean; empty: boolean; drawable: boolean } | null;
   /** When the month (and the budget) starts again, ISO */
   resetsAt: string;
   metrics: { metric: UsageMetric; label: string; amount: number; usd: number }[];
@@ -410,6 +447,17 @@ export class CompanyUsage {
   private setSetting(k: string, v: string) {
     this.ensure();
     this.sql.exec("INSERT INTO usage_setting (k, v) VALUES (?, ?) ON CONFLICT(k) DO UPDATE SET v = excluded.v", k, v);
+  }
+  /** A value of the wallet's (wallet.ts CompanyWallet), kept with the
+   *  usage settings ("wallet:" keys). */
+  walletValue(k: string): string {
+    return this.setting("wallet:" + k);
+  }
+  setWalletValue(k: string, v: string | null) {
+    if (v === null) {
+      this.ensure();
+      this.sql.exec("DELETE FROM usage_setting WHERE k = ?", "wallet:" + k);
+    } else this.setSetting("wallet:" + k, v);
   }
 
   /** The last successful reconciliation this company DO read from D1
@@ -610,11 +658,28 @@ export class CompanyUsage {
     return [...this.sql.exec("INSERT INTO usage_alert (month, kind, at) VALUES (?, ?, ?) ON CONFLICT(month, kind) DO NOTHING RETURNING kind", month, kind, new Date().toISOString())].length > 0;
   }
 
+  /** A month's cost (USD) as the budget counts it: with `enforce`
+   *  (RECONCILE_ENFORCE) the higher of OpenPolsia's count and the month with
+   *  Cloudflare's numbers for the days it has complete (cloudOf); without,
+   *  ours. Storage is integrated up to `now` first. */
+  costOf(month: string, enforce = false, now = Date.now()): number {
+    this.integrate(now);
+    const total: UsageAmounts = {};
+    for (const r of this.rows(month)) total[r.metric] = (total[r.metric] || 0) + Number(r.amount);
+    const ours = usageCost(total).total;
+    const cloud = this.cloudOf(month, total);
+    const cloudCost = cloud ? usageCost(cloud.amounts).total : null;
+    return enforce && cloudCost !== null && cloudCost > ours ? cloudCost : ours;
+  }
+
   /** This month: cost, budget, the metrics and apps that cost most. With
    *  `enforce` (RECONCILE_ENFORCE) the cost is the higher of OpenPolsia's
    *  count and the month with Cloudflare's numbers for the days it has
-   *  complete (cloudOf); without, ours (Cloudflare's is only reported). */
-  status(tier: Tier, now = Date.now(), raise = false, enforce = false): UsageStatus {
+   *  complete (cloudOf); without, ours (Cloudflare's is only reported).
+   *  The limit is the included amount, plus for a paid company what the
+   *  wallet granted this month (`wallet`, wallet.ts): the included amount
+   *  is spent first, then the wallet. */
+  status(tier: Tier, now = Date.now(), raise = false, enforce = false, wallet: WalletLimit | null = null): UsageStatus {
     this.integrate(now);
     const month = monthOf(now);
     const total: UsageAmounts = {};
@@ -631,11 +696,28 @@ export class CompanyUsage {
     const useCloud = enforce && !!cloudCost && cloudCost.total > ours.total;
     const amounts = useCloud ? cloud!.amounts : total;
     const cost = useCloud ? cloudCost! : ours;
-    const cap = this.capOf(tier, raise);
+    const included = this.capOf(tier, raise);
+    // The wallet (paid companies): what it granted, never above the cap;
+    // frozen (balance below zero), only what was used already
+    const w = tier === "paid" && wallet ? wallet : null;
+    const over = Math.max(0, cost.total - included);
+    const usable = w && w.allowed ? Math.max(0, Math.min(w.held, w.cap)) : 0;
+    const limit = w && w.frozen ? Math.min(usable, over) : usable;
+    const cap = included + limit;
     const metrics = METRIC_NAMES.filter((k) => (amounts[k] || 0) > 0)
       .map((k) => ({ metric: k, label: USAGE_METRICS[k], amount: amounts[k] || 0, usd: cost.byMetric[k] || 0 }))
       .sort((a, b) => b.usd - a.usd);
     const ratio = cap > 0 ? cost.total / cap : 1;
+    const reached = ratio >= 1;
+    const stop: BudgetStop | null = !reached
+      ? null
+      : !w
+        ? "included"
+        : !w.allowed
+          ? "paused"
+          : !w.frozen && (w.cap <= 0 || w.held >= w.cap)
+            ? "cap"
+            : "empty";
     return {
       month,
       cost: cost.total,
@@ -643,11 +725,25 @@ export class CompanyUsage {
       cloudCost: cloudCost ? cloudCost.total : null,
       cloudThrough: cloud ? cloud.through : null,
       cap,
+      included,
       capSet: this.capSetting() !== null,
       capMax: CompanyUsage.capMax(tier, raise),
       ratio,
-      warn: ratio >= USAGE_CAPS.warnAt,
-      reached: ratio >= 1,
+      warn: cost.total >= USAGE_CAPS.warnAt * included,
+      reached,
+      stop,
+      wallet: w
+        ? {
+            used: Math.min(over, limit),
+            limit,
+            held: w.held,
+            cap: w.cap,
+            allowed: w.allowed,
+            frozen: w.frozen,
+            empty: w.empty,
+            drawable: w.allowed && !w.frozen && !w.empty && w.held < w.cap
+          }
+        : null,
       resetsAt: new Date(nextMonthStart(now)).toISOString(),
       metrics,
       apps: [...perApp.entries()].map(([app, c]) => ({ app, usd: c })).sort((a, b) => b.usd - a.usd),
@@ -744,9 +840,19 @@ export const usageBuffer = new UsageBuffer();
  * (file_object) from D1. This month, and the last one in the first two
  * days of a month (its last minutes). cost_usd is OpenPolsia's count,
  * cloud_usd the month with Cloudflare's numbers for its complete days (once
- * reconciliation has any), cap_usd the budget.
+ * reconciliation has any), cap_usd the included amount; `extra` this
+ * month's counted_usd (what the budget counts) and wallet_usd (the wallet's
+ * part), from the company DO.
  */
-export async function mirrorUsage(db: D1Database, companyId: string, usage: CompanyUsage, tier: Tier, now = Date.now(), raise = false): Promise<void> {
+export async function mirrorUsage(
+  db: D1Database,
+  companyId: string,
+  usage: CompanyUsage,
+  tier: Tier,
+  now = Date.now(),
+  raise = false,
+  extra: Record<string, number> = {}
+): Promise<void> {
   const files = await db
     .prepare("SELECT COALESCE(SUM(size), 0) AS n FROM file_object WHERE company_id = ?")
     .bind(companyId)
@@ -774,7 +880,10 @@ export async function mirrorUsage(db: D1Database, companyId: string, usage: Comp
     for (const [metric, amount] of [
       ["cost_usd", usageCost(total).total],
       ["cap_usd", usage.capOf(tier, raise)],
-      ...(cloud ? [["cloud_usd", usageCost(cloud.amounts).total] as const] : [])
+      ...(cloud ? [["cloud_usd", usageCost(cloud.amounts).total] as const] : []),
+      // This month only: what the budget counts and the wallet's part
+      // (wallet.ts reads them for the wallet tool)
+      ...(month === monthOf(now) ? Object.entries(extra).filter(([, v]) => Number.isFinite(v)) : [])
     ] as const) {
       stmts.push(
         db

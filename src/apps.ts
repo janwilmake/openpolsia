@@ -111,6 +111,7 @@ import {
   type CloudAnswer,
   type UsageStatus
 } from "./usage";
+import { CompanyWallet, WALLET } from "./wallet";
 import { handleImageTransform, isImageTransformUrl } from "./image-transform";
 import { makeMasker } from "./net-guard";
 import { secretNameError, secretNames, secretsVersion, secretValues, maskValues, maskVersion, MAX_SECRETS, PAYMENT_ENV_NAMES } from "./secrets";
@@ -262,6 +263,13 @@ const RECONCILED_CHECK_MS = 10 * 60_000;
 const RECONCILED_RETRY_MS = 60_000;
 /** The budget as computed is reused this long between reports. */
 const USAGE_STATUS_MS = 15_000;
+/** Why the apps stopped (usage.ts BudgetStop), in words for the AI. */
+const STOP_WORDS: Record<NonNullable<UsageStatus["stop"]>, string> = {
+  included: "the plan's included amount is used",
+  paused: "the included amount is used, and wallet spending is paused (OpenPolsia's check against Cloudflare's numbers isn't running)",
+  empty: "the included amount is used and the founder's wallet is empty",
+  cap: "the included amount and this company's monthly wallet cap are used"
+};
 /** Objects of a company busy at once (a request, call or alarm in the
  *  last few seconds), counted here outside the sandbox: past it, a new
  *  busy object gets a 503 ("busy"); each holds its place BUSY_LEASE_MS,
@@ -884,9 +892,13 @@ export interface AppsHostOptions {
   onAppDeleted?: (name: string) => void;
   /** The live crons changed (the next alarm may have to come earlier). */
   onCronsChanged?: () => void;
-  /** The monthly budget (usage.ts): 80% used ("warn") or reached, the first
-   *  time this month: tell the owner (email, card). */
+  /** The monthly budget (usage.ts): 80% of the included amount used
+   *  ("warn"), the first time this month, or reached, the first time this
+   *  month for each reason (status.stop): tell the owner (email, card). */
   onBudget?: (kind: "warn" | "reached", status: UsageStatus) => void;
+  /** The wallet (wallet.ts): after a draw, the owner's side (auto-recharge,
+   *  the wallet-low email), in the background */
+  onWalletDraw?: (userId: string, empty: boolean) => void;
   /** An eval company (evals.ts): app email is only logged (dry run) */
   evalCompany?: () => Promise<boolean>;
   /** The company's live app email was paused (app-mail.ts): tell the
@@ -1043,6 +1055,8 @@ export class CompanyApps {
 
   /** What the apps cost this month, and the budget (usage.ts) */
   readonly usage: CompanyUsage;
+  /** The founder's wallet above the included amount (wallet.ts) */
+  readonly wallet: CompanyWallet;
   private usageCache: { at: number; tier: Tier; status: UsageStatus } | null = null;
   private usageSeeded = false;
   private mirroredAt = 0;
@@ -1053,6 +1067,12 @@ export class CompanyApps {
   constructor(private o: AppsHostOptions) {
     this.stripe = new CompanyStripe({ sql: o.sql, env: o.env, companyId: o.companyId, onChange: () => this.recordsChanged() });
     this.usage = new CompanyUsage(o.sql);
+    this.wallet = new CompanyWallet({
+      usage: this.usage,
+      db: () => this.o.env.DB as D1Database | undefined,
+      companyId: o.companyId,
+      afterDraw: (userId, empty) => this.o.onWalletDraw?.(userId, empty)
+    });
     this.mail = new CompanyAppMail({
       sql: o.sql,
       env: o.env,
@@ -1136,16 +1156,31 @@ export class CompanyApps {
     if (c && c.tier === tier && c.status.month === monthOf(now) && now - c.at < maxAge) return c.status;
     this.seedStorage(now);
     await this.refreshReconciled(fresh === true);
-    const status = this.usage.status(tier, now, this.raiseAllowed(tier), cloudEnforced(this.o.env));
+    const raise = this.raiseAllowed(tier);
+    const enforce = cloudEnforced(this.o.env);
+    const month = monthOf(now);
+    // The wallet above the included amount (paid companies): its view from
+    // D1 while it matters (from 80% of the included amount), and a new hold
+    // as the cost nears the limit (wallet.ts)
+    const walletOn = tier === "paid";
+    let status = this.usage.status(tier, now, raise, enforce, walletOn ? this.wallet.limit(month, raise, now) : null);
+    if (walletOn && raise && status.cost >= USAGE_CAPS.warnAt * status.included) {
+      await this.wallet.refresh(month, false, now);
+      status = this.usage.status(tier, now, raise, enforce, this.wallet.limit(month, raise, now));
+      if (this.wallet.wants(status) && (await this.wallet.draw(status, now))) status = this.usage.status(tier, now, raise, enforce, this.wallet.limit(month, raise, now));
+    }
+    if (walletOn) this.wallet.noteIncluded(month, status.included);
     const was = !!c && c.status.month === status.month && c.status.reached;
     this.usageCache = { at: now, tier, status };
     if (was !== status.reached) this.recordsChanged();
     try {
-      // Every new stop (also a second one in a month, after a raise)
-      // closes the objects; the emails go once a month each
+      // Every new stop (also a second one in a month, after a raise or a
+      // top-up) closes the objects; the emails go once a month each (a
+      // stop once per reason: the included amount, wallet paused, empty,
+      // cap)
       if (this.usage.noteReached(status.month, status.reached)) this.stopObjects(true);
       if (status.warn && this.usage.claimAlert(status.month, "warn")) this.o.onBudget?.("warn", status);
-      if (status.reached && this.usage.claimAlert(status.month, "reached")) this.o.onBudget?.("reached", status);
+      if (status.reached && this.usage.claimAlert(status.month, status.stop === "included" || !status.stop ? "reached" : `reached:${status.stop}`)) this.o.onBudget?.("reached", status);
     } catch (e) {
       console.error("apps: budget alert failed", String(e).slice(0, 200));
     }
@@ -1162,6 +1197,15 @@ export class CompanyApps {
     const out = this.usage.setCap(value, tier, this.raiseAllowed(tier), force);
     if ("error" in out) return out;
     return { status: await this.usageStatus(true) };
+  }
+
+  /** The founder's wallet changed (a top-up, a refund, a new cap: the
+   *  worker tells every company of the owner, wallet-stripe.ts
+   *  notifyCompanies): D1's view read again, and the budget decided again
+   *  (a stop for an empty wallet lifts at once). */
+  async walletChanged(): Promise<UsageStatus> {
+    await this.wallet.refresh(monthOf(Date.now()), true);
+    return this.usageStatus(true);
   }
 
   /** The admin's override: a month's Cloudflare numbers set aside (they no
@@ -1351,8 +1395,14 @@ export class CompanyApps {
     this.mirroredAt = Date.now();
     try {
       const tier = await this.tier();
-      await mirrorUsage(db, await this.o.companyId(), this.usage, tier, Date.now(), this.raiseAllowed(tier));
-      await this.usageStatus(true);
+      const st = await this.usageStatus(true);
+      const now = Date.now();
+      await mirrorUsage(db, await this.o.companyId(), this.usage, tier, now, this.raiseAllowed(tier), {
+        counted_usd: st.cost,
+        ...(st.wallet ? { wallet_usd: st.wallet.used } : {})
+      });
+      // What the wallet paid, to its ledger (once a day; wallet.ts)
+      await this.wallet.book(now, (m) => this.usage.costOf(m, cloudEnforced(this.o.env), now), st.included);
     } catch (e) {
       console.error("apps: usage not mirrored", String(e).slice(0, 200));
     }
@@ -1508,8 +1558,11 @@ export class CompanyApps {
       month: s.month,
       cost: usd(s.cost),
       budget: usd(s.cap),
+      included: usd(s.included),
+      ...(s.wallet ? { wallet: { used: usd(s.wallet.used), cap: usd(s.wallet.cap), granted: usd(s.wallet.limit) } } : {}),
       used: `${Math.round(s.ratio * 100)}%`,
       reached: s.reached,
+      ...(s.stop ? { stoppedBy: STOP_WORDS[s.stop] } : {}),
       resetsAt: s.resetsAt,
       apps: s.apps.slice(0, 20).map((a) => ({ app: a.app, cost: usd(a.usd) })),
       uses: s.metrics.map((m) => ({ what: m.label, amount: amount(m.metric, m.amount), cost: usd(m.usd), price: unit[m.metric] || `$${(USAGE_PRICES[m.metric] * 1e6).toFixed(3)} per million` })),
@@ -1517,7 +1570,10 @@ export class CompanyApps {
       note:
         "Cloudflare's list prices for what OpenPolsia counted; CPU of app code is counted by its run time (an upper bound). Outgoing fetches and file operations show up a few minutes late. " +
         "Once a day OpenPolsia checks its count of the apps' databases against Cloudflare's own numbers for the complete days; the cost is the higher of the two. " +
-        `The budget is ${usd(s.cap)} a month, the plan's: neither the founder nor you can change it.`,
+        (s.wallet
+          ? `The plan includes ${usd(s.included)} a month; above it the founder's prepaid wallet pays, up to ${usd(s.wallet.cap)} a month for this company (the founder sets it). ` +
+            (s.wallet.allowed ? "" : "Wallet spending is paused for now (OpenPolsia's daily check against Cloudflare's numbers isn't running): the apps stop at the included amount.")
+          : `The budget is ${usd(s.cap)} a month, the plan's: neither the founder nor you can change it.`).trim(),
     };
   }
 
@@ -2877,8 +2933,10 @@ export class CompanyApps {
     // Looked at again when this report may cross 80% or 100% (or a second
     // after the last look)
     const c = this.usageCache?.status;
-    const projected = c ? (c.cost + extra) / c.cap : 0;
-    const crosses = !!c && extra > 0 && (projected >= USAGE_CAPS.warnAt !== c.warn || projected >= 1 !== c.reached);
+    const next = c ? c.cost + extra : 0;
+    // ... or may need a new hold from the wallet (within WALLET.lowWater of the limit)
+    const crosses =
+      !!c && extra > 0 && (next >= USAGE_CAPS.warnAt * c.included !== c.warn || next >= c.cap !== c.reached || (!!c.wallet?.drawable && next >= c.cap - WALLET.lowWater));
     const st = await this.usageStatus(crosses ? true : metered.length > 0 ? "report" : false);
     this.mirrorLater();
     return { overLimit: n >= APP_DAILY_REQUESTS[tier], ...this.budgetAnswer(st) };

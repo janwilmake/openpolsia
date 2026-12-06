@@ -1,3 +1,4 @@
+import { walletOverview } from "../wallet";
 import { escapeHtml as esc, type Env } from "../types";
 import { usd } from "../monitor";
 import { subscriptionStats } from "../stripe";
@@ -84,7 +85,7 @@ const drift = (ours: number, cloud: number) => (ours > 0 ? `${cloud >= ours ? "+
  *  tied to a company. */
 function reconcileSection(r: Awaited<ReturnType<typeof reconcileReport>> | null, raiseOn: boolean, enforceOn: boolean): string {
   const head = `<h2>Apps' cost: OpenPolsia vs Cloudflare</h2>
-<p class="note">Once a day (07:00 UTC) Cloudflare's GraphQL numbers for every app Durable Object (requests, active time, rows read and written, WebSocket messages) are compared with what OpenPolsia counted, per company and UTC day. Days count once complete at Cloudflare (${RECONCILE.settleMs / 3600_000} hours after they end); later days are only a signal. Budget stop: ${enforceOn ? "counts the higher of the two (RECONCILE_ENFORCE)" : "OpenPolsia's numbers only; Cloudflare's are recorded here (RECONCILE_ENFORCE isn't \"true\")"}. Override per company: POST /admin/api/company/:id/usage/cloud {month, ignore} and /usage/budget {usd, force}. Flagged: Cloudflare's cost over ours by more than ${Math.round((RECONCILE.flagRatio - 1) * 100)}% and $${RECONCILE.flagUsd}. Budgets above $20: ${raiseOn ? "allowed (RECONCILE_OK)" : "not yet (RECONCILE_OK isn't \"true\")"}. Run now: POST /admin/api/usage/reconcile.</p>`;
+<p class="note">Once a day (07:00 UTC) Cloudflare's GraphQL numbers for every app Durable Object (requests, active time, rows read and written, WebSocket messages) are compared with what OpenPolsia counted, per company and UTC day. Days count once complete at Cloudflare (${RECONCILE.settleMs / 3600_000} hours after they end); later days are only a signal. Budget stop: ${enforceOn ? "counts the higher of the two (RECONCILE_ENFORCE)" : "OpenPolsia's numbers only; Cloudflare's are recorded here (RECONCILE_ENFORCE isn't \"true\")"}. Override per company: POST /admin/api/company/:id/usage/cloud {month, ignore} and /usage/budget {usd, force}. Flagged: Cloudflare's cost over ours by more than ${Math.round((RECONCILE.flagRatio - 1) * 100)}% and $${RECONCILE.flagUsd}. Included amounts above the plan's, and wallet spending above it (wallet.ts): ${raiseOn ? "allowed (RECONCILE_OK)" : "not yet (RECONCILE_OK isn't \"true\"): paid companies stop at the included amount"}. Run now: POST /admin/api/usage/reconcile.</p>`;
   if (!r) return head + '<p class="note">Not available (the report failed: see the logs).</p>';
   const last = r.runs[0];
   const runs = r.runs
@@ -125,6 +126,22 @@ ${failing ? `<h2>Not told 2 or more runs in a row</h2>
 <h2>Per metric, ${esc(r.month)}</h2>
 <div class="box"><table><thead><tr><th>Metric</th><th>OpenPolsia</th><th>Cloudflare</th><th>Drift</th></tr></thead><tbody>${metrics || '<tr><td colspan="4">No data yet</td></tr>'}</tbody></table></div>
 ${unmapped}${storage ? `<p class="note">Stored in all apps' Durable Objects on ${esc(storage.day)}: ${(storage.bytes / 1e9).toFixed(3)} GB (Cloudflare has no size per object, so storage isn't compared per company).</p>` : ""}`;
+}
+
+/** The usage wallets (wallet.ts): totals, this month by kind, the last
+ *  ledger rows. Read-only; adjustments: POST /admin/api/wallet/:user/adjust. */
+export function walletSection(w: Awaited<ReturnType<typeof walletOverview>> | null): string {
+  const head = `<h2>Usage wallets</h2>`;
+  if (!w) return head + '<p class="note">Not available (migration 0055 not applied, or the query failed).</p>';
+  const kinds = w.thisMonth.map((k) => `<tr><td>${esc(k.kind)}</td><td>${k.n}</td><td>${usd(k.usd)}</td></tr>`).join("");
+  const rows = w.recent
+    .map((r) => `<tr><td>${esc(r.at.slice(0, 16).replace("T", " "))}</td><td>${esc(r.email || "")}</td><td>${esc(r.kind)}</td><td>${esc(r.company || "")}</td><td>${(Math.round(r.usd * 100) / 100).toFixed(2)}</td></tr>`)
+    .join("");
+  return `${head}
+<div class="kpis"><div class="kpi">Wallets<b>${w.wallets}</b></div><div class="kpi">Balance (all)<b>${usd(w.balanceUsd)}</b></div><div class="kpi">Held by companies<b>${usd(w.heldUsd)}</b></div></div>
+<p class="note">Prepaid credit is a liability until spent. JSON: /admin/api/wallets, /admin/api/wallet/:user (id or email); adjust: POST /admin/api/wallet/:user/adjust {usd, reason}.</p>
+<div class="box"><table><thead><tr><th>This month</th><th>Rows</th><th>USD</th></tr></thead><tbody>${kinds || '<tr><td colspan="3">None yet</td></tr>'}</tbody></table></div>
+<div class="box"><table><thead><tr><th>At</th><th>User</th><th>Kind</th><th>Company</th><th>USD</th></tr></thead><tbody>${rows || '<tr><td colspan="5">None yet</td></tr>'}</tbody></table></div>`;
 }
 
 /** Outside agents over MCP (mcp.ts): tools/call per day and tool, and
@@ -258,6 +275,12 @@ export async function adminMetricsResponse(env: Env): Promise<Response> {
     return null;
   });
   const mcpHtml = mcpSection(mcp);
+  const walletHtml = walletSection(
+    await walletOverview(db).catch((e) => {
+      console.error("wallet overview failed", String(e).slice(0, 200));
+      return null;
+    })
+  );
   const sources = await signupSources(db).catch((e) => {
     console.error("signup sources failed", String(e).slice(0, 200));
     return null;
@@ -343,6 +366,7 @@ ${mail ? `<div class="kpi"${mail.atResend >= MAIL_DOMAIN_WARN_AT ? ' style="bord
 ${sourceFunnelSection(funnelBySource)}
 ${signupSourcesSection(sources)}
 ${reconcileHtml}
+${walletHtml}
 ${mcpHtml}
 <h2>Funnel by sign-up month</h2>
 <p class="note">Clicked trial = opened Stripe checkout. Started trial = completed checkout (card added). Paid = a recorded payment; that only exists since tracking started on 29 Nov 2026, earlier payers aren't linked to users. Active now includes trials.</p>

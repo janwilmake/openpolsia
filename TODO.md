@@ -4,6 +4,8 @@ What waits on whom. Updated by Claude at the end of every work session; last upd
 
 ## Waiting for Jan
 
+- [ ] **Usage wallet** (PR "Usage wallet"): review and merge; apply `migrations/0055_wallet.sql` to the remote D1; on the existing Stripe webhook (`/api/webhooks/stripe`) add the events `checkout.session.async_payment_succeeded`, `payment_intent.succeeded`, `payment_intent.payment_failed`, `charge.refunded`, `charge.dispute.created`, `charge.dispute.closed` (`checkout.session.completed` is there already); read the new "Usage credit" paragraph in /terms. Wallet spending only runs with `RECONCILE_OK` "true" (now "false"): until then paid companies stop at the included $50 and the wallet says "paused".
+
 - [ ] **Email from apps, phase 1** (PR "Email from apps"): review and merge; apply migration 0053_app_mail to the remote D1; in the Resend dashboard add `email.sent`, `email.delivered`, `email.bounced`, `email.complained`, `email.suppressed` and `email.failed` to the existing webhook (`https://openpolsia.com/webhooks/resend-inbound`, same signing secret). Thresholds: `research/email-from-apps.md` ("Built").
 - [ ] **Weekly review reminders** ([#166](https://github.com/janwilmake/openpolsia/pull/166)): OK the reminder email text (at most 4 per gap, 8 in total, stop link) before it goes live.
 - [ ] **Wave 1** ([#168](https://github.com/janwilmake/openpolsia/pull/168)): review and merge `shareLinks` and the launch, legal-page and invoice recipes; have someone read the legal templates (`skills/launch/legal.md`) before it is announced.

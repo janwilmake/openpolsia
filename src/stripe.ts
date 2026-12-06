@@ -4,6 +4,7 @@ import { recordRevenue } from "./metrics";
 import { releaseUserDomains } from "./domains";
 import { releaseUserMailDomains } from "./mail-domain";
 import { planActive, wakeCompany } from "./plan";
+import { handleWalletEvent } from "./wallet-stripe";
 
 export function getStripe(env: Env): Stripe {
   return new Stripe(env.STRIPE_SECRET_KEY);
@@ -124,6 +125,10 @@ export async function handleWebhook(
       { status: 400 }
     );
   }
+
+  // The usage wallet's top-ups, recharges, their refunds and disputes
+  // (wallet-stripe.ts); everything else is the subscription's
+  if (await handleWalletEvent(env, event as unknown as { type: string; data: { object: any } })) return Response.json({ received: true });
 
   switch (event.type) {
     case "checkout.session.completed": {
