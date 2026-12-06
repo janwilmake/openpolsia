@@ -5,6 +5,7 @@ import { releaseUserDomains } from "../domains/domains";
 import { releaseUserMailDomains } from "../email/mail-domain";
 import { planActive, wakeCompany } from "../../platform/plan";
 import { handleWalletEvent, TOPUP_KIND } from "./wallet-stripe";
+import { handleDomainSaleEvent } from "../domains/domain-sales";
 import { recordFunnel, TRIAL_DAYS } from "../../platform/paywall";
 import { alertOwner } from "../../platform/owner-alert";
 import type { StripeSubscriptionLite } from "../../platform/trial-funnel";
@@ -191,6 +192,9 @@ export async function handleWebhook(
     );
   }
 
+  // Domains bought here: purchases, renewals, and refunds or disputes of
+  // their payments (domain-sales.ts)
+  if (await handleDomainSaleEvent(env, event as unknown as { type: string; data: { object: any } })) return Response.json({ received: true });
   // The usage wallet's top-ups, recharges, their refunds and disputes
   // (wallet-stripe.ts); everything else is the subscription's
   if (await handleWalletEvent(env, event as unknown as { type: string; data: { object: any } })) return Response.json({ received: true });
@@ -267,6 +271,8 @@ export async function handleWebhook(
       // A wallet top-up's invoice (wallet-stripe.ts, invoice_creation) is
       // prepaid credit, not subscription revenue
       if ((invoice as any).metadata?.op_kind === TOPUP_KIND) break;
+      // ... and a domain's (domain-sales.ts) is mostly Cloudflare's price, passed on
+      if (String((invoice as any).metadata?.op_kind || "").startsWith("domain_")) break;
       const customerId =
         typeof invoice.customer === "string"
           ? invoice.customer

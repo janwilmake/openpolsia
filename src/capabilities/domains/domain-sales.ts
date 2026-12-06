@@ -1,0 +1,1407 @@
+// Domains bought here: registered at Cloudflare Registrar (registrar.ts) on
+// OpenPolsia's registrar account (CF_REGISTRAR_ACCOUNT_ID, separate from the
+// platform's), with the founder as the registrant.
+// We are a reseller, never the registrar (Cloudflare, Inc. is
+// ICANN-accredited; we are not).
+//
+// Money moves only by the founder's own clicks:
+// 1. checkDomain (name) says whether a name is free and our price, with a
+//    link to the purchase page (/dashboard/<company>/domains?buy=<name>):
+//    the founder, signed in, picks the years, types the registrant contact
+//    (the domain is theirs), accepts Cloudflare's Domain Registration
+//    Agreement and pays on Stripe's Checkout page (OpenPolsia's own Stripe
+//    account, card only, the card saved for renewals).
+// 2. Only the verified webhook (stripe.ts) marks it paid; then the domain
+//    is registered (price checked again first: never more than what was
+//    paid for). Registration fails, the name is gone or the price went up:
+//    refunded at once (Stripe idempotency key per registration).
+// 3. Registered: its zone in the registrar account gets the CNAMEs www and @ to
+//    fallback.openpolsia.com (DNS only, as Connect with Cloudflare makes
+//    them) and the website (or the app chosen) gets www.<domain> and the
+//    bare domain through the usual custom hostnames (domains.ts): the same
+//    path as a founder's own domain on Cloudflare, nothing new to serve.
+//    An app that already has a domain keeps it (the founder switches with
+//    setupDomain).
+// Price: Cloudflare's price + MARGIN a year (USD), charged before we
+// register. Renewals: auto-renew is on at Cloudflare, which charges our
+// card "up to 30 days before expiry" (the registrations API's auto_renew
+// field) / "approximately 30 days before" (Domain Registration Agreement
+// §3.4); we charge the founder's saved card RENEW_DAYS (35) days before
+// expiry. When that fails, and in any case when it isn't paid with
+// AUTO_RENEW_OFF_DAYS (33) left: auto-renew off at once (we never pay for a
+// renewal the founder didn't), an email with a link to pay by hand, and an
+// alert to the owner; the 15-minute tick retries turning it off.
+// Transfer out: the API has no auth codes yet, so a request on the domain
+// page alerts the owner, who sends the code within 5 days (ICANN); not in
+// the first 60 days. A renewal paid for a domain that then leaves before
+// Cloudflare renewed it is refunded.
+// Only the 15-minute cron and the webhook register or refund; the page only
+// finishes a registration Cloudflare says succeeded. A refund after a
+// registration call first asks Cloudflare whether the domain is in our
+// account; the daily reconcile lists the account's registrations against
+// our rows and alerts the owner about any mismatch.
+// Caps (at payment): BUYS_PER_COMPANY a day per company and
+// DAILY_CAPS.domain_buy for all; names that look like big brands' or ours
+// are refused.
+// DOMAIN_SALES=1 sells; with it off, domains already bought keep renewing
+// and showing (CF_REGISTRAR_TOKEN set). DOMAIN_SALES_SANDBOX=1: the
+// Registrar's sandbox, and the page's button registers without a payment.
+// A row remembers which registrar it is on (sandbox): the crons only take
+// rows of the mode the worker is in, and never call the other registrar.
+import { parse } from "tldts";
+import { DAILY_CAPS, reserveDailyCap, reserveDailyLimit } from "../../platform/caps";
+import { alertOwner } from "../../platform/owner-alert";
+import { brandOf, ALL_BRANDS, type Brand } from "../../platform/brand";
+import { escapeHtml, type Company, type Env } from "../../platform/types";
+import { getPlan, isInactive } from "../../platform/plan";
+import { sendPlatformEmail } from "../email/mail";
+import { createOrGetCustomer, getStripe } from "../payments/stripe";
+import { CNAME_TARGET } from "./domain-guide";
+import { connectDomain, getTargetDomain, normalizeHostname, refreshDomain, type CustomDomainRow } from "./domains";
+import { addBareDomain, MAIN_APP, type DomainRow } from "./domain-setup";
+import { applyMailRecords } from "./domain-cloudflare";
+import {
+  addDns,
+  checkDomains,
+  deleteDns,
+  getRegistration,
+  listDns,
+  listRegistrations,
+  registerDomain,
+  registrarConfigured,
+  registrationStatus,
+  sandboxOn,
+  salesOn,
+  setAutoRenew,
+  zoneFor,
+  type DnsRecord,
+  type DomainCheck,
+  type RegistrantContact,
+  type Registration,
+  type Workflow
+} from "./registrar";
+
+export const DOMAIN_SALES = {
+  /** Our margin on Cloudflare's price, per year (USD cents) */
+  marginCents: 300,
+  maxYears: 10,
+  /** We charge the founder this many days before expiry (Cloudflare: about 30) */
+  renewDays: 35,
+  /** Not paid by this many days before expiry: auto-renew off, whatever
+   *  happened (Cloudflare may charge from 30 days before) */
+  autoRenewOffDays: 33,
+  /** A registration this young is never taken as "not started" */
+  followAfterMs: 5 * 60_000,
+  /** ICANN: no transfer out in the first 60 days after registration */
+  transferLockDays: 60,
+  /** ICANN: the auth code within 5 days of the request */
+  transferDays: 5,
+  /** Purchases a day per company (UTC), and checks of names */
+  buysPerCompany: 3,
+  checksPerCompany: 100,
+  /** Stripe's Checkout page works this long (Stripe's minimum) */
+  checkoutMinutes: 30,
+  /** A paid registration that fails to start this many times is refunded */
+  maxAttempts: 3
+} as const;
+
+export const PURCHASE_KIND = "domain_purchase";
+/** A renewal the founder pays by hand (after a failed charge) */
+export const RENEWAL_KIND = "domain_renewal";
+/** The off-session renewal charge of the saved card */
+export const RENEWAL_CHARGE_KIND = "domain_renewal_charge";
+const KINDS = new Set([PURCHASE_KIND, RENEWAL_KIND, RENEWAL_CHARGE_KIND]);
+
+export const DRA_URL = "https://www.cloudflare.com/domain-registration-agreement/";
+export const REGISTRANT_RIGHTS_URL = "https://www.icann.org/resources/pages/benefits-2013-09-16-en";
+/** What the founder agreed to, stored with the purchase: the DRA's address
+ *  and our purchase page's terms (bump when that text changes) */
+export const AGREEMENT_VERSION = `${DRA_URL} + purchase-terms-2026-12-06`;
+const DAY = 86_400_000;
+
+// ---------- Names ----------
+
+/** Brands whose names a domain bought here may not contain (a small list
+ *  against obvious phishing and trademark trouble, not a trademark search):
+ *  `inside` anywhere in the name, `word` as a whole part (between hyphens). */
+const BRAND_TERMS = {
+  inside: [
+    "google", "youtube", "facebook", "instagram", "whatsapp", "microsoft", "office365", "linkedin", "paypal", "netflix", "openai", "chatgpt",
+    "anthropic", "cloudflare", "coinbase", "binance", "metamask", "tiktok", "icloud", "wellsfargo", "bankofamerica", "mastercard", "docusign", "dropbox"
+  ],
+  word: ["apple", "amazon", "claude", "stripe", "twitter", "gmail", "outlook", "ebay", "shopify", "adobe", "aws", "dhl", "fedex", "irs", "hsbc", "visa", "meta"]
+};
+/** Our own brands (openpolsia, firmkit) and Polsia's */
+const OWN_TERMS = [...new Set(["polsia", ...ALL_BRANDS.flatMap((b) => [b.siteDomain, b.appsDomain].map((d) => d.split(".")[0]))])];
+
+/** The brand a name seems to use, or null. */
+export function brandTerm(label: string): string | null {
+  const flat = label.toLowerCase().replace(/-/g, "");
+  const parts = label.toLowerCase().split("-");
+  for (const t of [...OWN_TERMS, ...BRAND_TERMS.inside]) if (flat.includes(t)) return t;
+  for (const t of BRAND_TERMS.word) if (parts.includes(t)) return t;
+  return null;
+}
+
+/** A name to buy: the registrable domain itself (mybakery.com, no www or
+ *  other subdomain), ASCII, not a big brand's or ours. */
+export function cleanBuyName(input: unknown): { domain: string } | { error: string } {
+  const n = normalizeHostname(input);
+  if ("error" in n) return n;
+  const h = n.hostname.replace(/^www\./, "");
+  const p = parse(h);
+  if (!p.domain || !p.isIcann || p.domain !== h || !p.domainWithoutSuffix) return { error: `Enter the domain itself, e.g. ${p.domain || "mybakery.com"}: no subdomain.` };
+  if (h.split(".").some((l) => l.startsWith("xn--"))) return { error: "Only names in plain letters (a to z), digits and hyphens can be bought here." };
+  const brand = brandTerm(p.domainWithoutSuffix);
+  if (brand) return { error: `That name contains "${brand}", a well-known brand's name. Pick a name of your own.` };
+  return { domain: h };
+}
+
+/** Cents from Cloudflare's decimal string ("8.57"), or null. */
+export function toCents(s: unknown): number | null {
+  const n = Number(s);
+  return Number.isFinite(n) && n > 0 ? Math.round(n * 100) : null;
+}
+
+export const usd = (cents: number) => `$${(cents / 100).toFixed(2)}`;
+
+/** Cloudflare's price for `years` (conservative: the higher of the
+ *  first-year and the renewal price, every year) and ours. */
+export function priceFor(regCents: number, renewCents: number, years: number) {
+  const costCents = Math.max(regCents, renewCents) * years;
+  return { costCents, priceCents: costCents + DOMAIN_SALES.marginCents * years, renewalPriceCents: renewCents + DOMAIN_SALES.marginCents };
+}
+
+const REASONS: Record<string, string> = {
+  domain_unavailable: "taken",
+  domain_premium: "a premium name (sold at a higher price): not sold here",
+  extension_not_supported_via_api: "this ending can't be bought here yet",
+  extension_not_supported: "this ending can't be bought here",
+  extension_disallows_registration: "this ending doesn't allow registration"
+};
+
+export type Quote =
+  | { ok: true; available: true; domain: string; years: number; regCostCents: number; costCents: number; renewalCostCents: number; priceCents: number; renewalPriceCents: number }
+  | { ok: true; available: false; domain: string; reason: string }
+  | { ok: false; error: string };
+
+function quoteOf(d: DomainCheck | undefined, domain: string, years: number): Quote {
+  if (!d) return { ok: false, error: "Cloudflare didn't answer for that name." };
+  if (!d.registrable) return { ok: true, available: false, domain, reason: REASONS[String(d.reason)] || "not available" };
+  if (d.tier && d.tier !== "standard") return { ok: true, available: false, domain, reason: REASONS.domain_premium };
+  const reg = toCents(d.pricing?.registration_cost);
+  const ren = toCents(d.pricing?.renewal_cost);
+  if (d.pricing?.currency !== "USD" || reg === null || ren === null) return { ok: true, available: false, domain, reason: "no price in USD for it" };
+  const p = priceFor(reg, ren, years);
+  return { ok: true, available: true, domain, years, regCostCents: reg, costCents: p.costCents, renewalCostCents: ren, priceCents: p.priceCents, renewalPriceCents: p.renewalPriceCents };
+}
+
+/** Availability and price now (domain-check: the registry's own answer). */
+export async function quote(env: Env, domain: string, years: number, sandbox: boolean): Promise<Quote> {
+  const r = await checkDomains(env, sandbox, [domain]);
+  if (!r.ok) return { ok: false, error: r.error?.message || "Cloudflare couldn't check that name." };
+  return quoteOf((r.result?.domains || []).find((d) => d.name.toLowerCase() === domain) || r.result?.domains?.[0], domain, years);
+}
+
+const ALT_ENDINGS = ["com", "net", "org", "co", "io", "app", "dev", "shop"];
+
+/** Free names with the same label and other endings (one check). */
+async function alternatives(env: Env, domain: string, sandbox: boolean): Promise<{ domain: string; priceUsd: number; renewalUsd: number }[]> {
+  const label = parse(domain).domainWithoutSuffix;
+  if (!label) return [];
+  const names = ALT_ENDINGS.map((t) => `${label}.${t}`).filter((n) => n !== domain);
+  const r = await checkDomains(env, sandbox, names);
+  if (!r.ok) return [];
+  return (r.result?.domains || [])
+    .map((d) => quoteOf(d, d.name.toLowerCase(), 1))
+    .filter((q): q is Extract<Quote, { available: true }> => q.ok && q.available)
+    .map((q) => ({ domain: q.domain, priceUsd: q.priceCents / 100, renewalUsd: q.renewalPriceCents / 100 }));
+}
+
+// ---------- Rows ----------
+
+export interface RegRow {
+  id: string;
+  domain: string;
+  company_id: string;
+  user_id: string;
+  app_name: string;
+  years: number;
+  state: string;
+  sandbox: number;
+  cost_cents: number;
+  renewal_cost_cents: number;
+  price_cents: number;
+  contact: string;
+  agreed_at: string;
+  agreed_version: string | null;
+  agreed_ip: string | null;
+  stripe_customer_id: string | null;
+  checkout_session_id: string | null;
+  payment_intent_id: string | null;
+  payment_method_id: string | null;
+  attempts: number;
+  paid_at: string | null;
+  registering_at: string | null;
+  registered_at: string | null;
+  expires_at: string | null;
+  auto_renew: number | null;
+  cf_status: string | null;
+  error: string | null;
+  refund_id: string | null;
+  refunded_at: string | null;
+  zone_id: string | null;
+  connected_at: string | null;
+  connect_error: string | null;
+  renewal_paid_for: string | null;
+  renewal_failed_for: string | null;
+  checked_at: string | null;
+  transfer_requested_at: string | null;
+  transfer_state: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+const LIVE = `('checkout', 'paid', 'registering', 'registered')`;
+const nowIso = (now = Date.now()) => new Date(now).toISOString();
+/** Cloudflare's time in one form (renewals are keyed by the expiry: the
+ *  same day must always be the same string), or null. */
+export const isoOf = (v: unknown): string | null => {
+  const t = typeof v === "string" && v ? Date.parse(v) : NaN;
+  return Number.isFinite(t) ? new Date(t).toISOString() : null;
+};
+
+/** Anything bought here ever (beyond checkouts never paid). With
+ *  DOMAIN_SALES off and nothing bought, the token alone changes nothing:
+ *  no page, no crons, no owner alerts. False when the table isn't there
+ *  yet (the migration not applied). */
+export async function anyRegistrations(env: Env): Promise<boolean> {
+  if (!registrarConfigured(env)) return false;
+  const r = await env.DB.prepare(`SELECT 1 AS x FROM domain_registration WHERE state NOT IN ('checkout', 'expired') LIMIT 1`)
+    .first()
+    .catch(() => null);
+  return !!r;
+}
+
+/** The crons and the page run: selling, or something was bought before. */
+export async function domainSalesActive(env: Env): Promise<boolean> {
+  return salesOn(env) || (await anyRegistrations(env));
+}
+
+export async function getReg(db: D1Database, id: string): Promise<RegRow | null> {
+  return db.prepare(`SELECT * FROM domain_registration WHERE id = ?`).bind(id).first<RegRow>();
+}
+
+/** The live row of a domain (any company), or null. */
+export async function liveReg(db: D1Database, domain: string): Promise<RegRow | null> {
+  return db.prepare(`SELECT * FROM domain_registration WHERE domain = ? AND state IN ${LIVE}`).bind(domain).first<RegRow>();
+}
+
+/** A company's domains bought here (not the checkouts never paid). */
+export async function companyRegs(db: D1Database, companyId: string): Promise<RegRow[]> {
+  const { results } = await db
+    .prepare(`SELECT * FROM domain_registration WHERE company_id = ? AND state NOT IN ('checkout', 'expired') ORDER BY created_at DESC LIMIT 50`)
+    .bind(companyId)
+    .all<RegRow>();
+  return results || [];
+}
+
+/** The company's own live row of a domain, or its last one. */
+export async function companyReg(db: D1Database, companyId: string, domain: string): Promise<RegRow | null> {
+  return db
+    .prepare(`SELECT * FROM domain_registration WHERE company_id = ? AND domain = ? AND state NOT IN ('checkout', 'expired') ORDER BY created_at DESC LIMIT 1`)
+    .bind(companyId, domain)
+    .first<RegRow>();
+}
+
+async function addPayment(db: D1Database, p: { reg: RegRow; kind: "purchase" | "renewal" | "refund"; state: "succeeded" | "failed"; cents: number; cost?: number | null; pi?: string | null; forExpiry?: string | null; note?: string }) {
+  await db
+    .prepare(
+      `INSERT INTO domain_payment (id, registration_id, kind, state, amount_cents, cost_cents, payment_intent_id, for_expiry, note, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING`
+    )
+    .bind(`dp_${crypto.randomUUID()}`, p.reg.id, p.kind, p.state, p.cents, p.cost ?? null, p.pi ?? null, p.forExpiry ?? null, (p.note || "").slice(0, 200) || null, nowIso())
+    .run();
+}
+
+// ---------- Views ----------
+
+const day = (iso: string | null | undefined) => (iso ? iso.slice(0, 10) : null);
+const plusDays = (iso: string, days: number) => new Date(Date.parse(iso) + days * DAY).toISOString();
+
+/** A bought domain as the page and the AI show it. */
+export function regView(r: RegRow, now = Date.now()) {
+  const lockUntil = r.registered_at ? plusDays(r.registered_at, DOMAIN_SALES.transferLockDays) : null;
+  const renewalPaid = !!r.expires_at && r.renewal_paid_for === r.expires_at;
+  const renewalFailed = !!r.expires_at && r.renewal_failed_for === r.expires_at;
+  return {
+    domain: r.domain,
+    state: r.state,
+    sandbox: r.sandbox === 1 || undefined,
+    years: r.years,
+    paidUsd: r.price_cents / 100,
+    registeredAt: day(r.registered_at),
+    expiresAt: day(r.expires_at),
+    autoRenew: r.auto_renew === null ? null : r.auto_renew === 1,
+    cloudflareStatus: r.cf_status || undefined,
+    renewal:
+      r.state !== "registered" || !r.expires_at
+        ? undefined
+        : renewalPaid
+          ? `paid for ${day(r.expires_at)}`
+          : renewalFailed
+            ? `the charge failed: auto-renew is off, the domain ends ${day(r.expires_at)} unless renewed by hand`
+            : r.auto_renew === 1
+              ? `${usd(r.renewal_cost_cents + DOMAIN_SALES.marginCents)} charged on ${day(plusDays(r.expires_at, -DOMAIN_SALES.renewDays))}`
+              : "off",
+    transferLockedUntil: lockUntil && Date.parse(lockUntil) > now ? day(lockUntil) : undefined,
+    transferOut: r.transfer_state ? `${r.transfer_state} ${day(r.transfer_requested_at) || ""}`.trim() : undefined,
+    connected: r.connected_at ? true : r.state === "registered" ? false : undefined,
+    connectProblem: r.connect_error || undefined,
+    problem: r.state === "failed" || r.state === "refunded" ? r.error || "registration failed" : undefined,
+    refunded: r.refunded_at ? day(r.refunded_at) : undefined
+  };
+}
+
+// ---------- The founder's plan ----------
+
+/** The Company plan, this company active (as own domains need). */
+export async function eligibility(env: Env, companyId: string): Promise<{ ok: true; company: Company } | { ok: false; error: string }> {
+  const company = await env.DB.prepare(`SELECT * FROM "company" WHERE id = ?`).bind(companyId).first<Company>();
+  if (!company) return { ok: false, error: "No such company." };
+  const plan = await getPlan(env, company.user_id);
+  if (!plan.subscribed) return { ok: false, error: "Buying a domain comes with the Company plan (billing gives the founder the link)." };
+  if (isInactive(plan, company)) return { ok: false, error: "This company isn't covered by the founder's plan right now. Make it active first (activateCompany)." };
+  return { ok: true, company };
+}
+
+// ---------- checkDomain (name) ----------
+
+/** checkDomain with a name: a domain bought here (its status), or whether
+ *  it can be bought and our price, with the purchase page's link. */
+export async function checkNameForAi(env: Env, o: { companyId: string; name: unknown; years?: number; origin: string; chatgpt?: boolean }) {
+  const page = `${o.origin}/dashboard/${encodeURIComponent(o.companyId)}/domains`;
+  const raw = String(o.name ?? "").trim().toLowerCase().replace(/^https?:\/\//, "").split(/[/?#]/)[0].replace(/^www\./, "");
+  const mine = raw ? await companyReg(env.DB, o.companyId, raw) : null;
+  if (mine) return { boughtHere: regView(mine), page, note: "The founder sees the same on the page: dates, renewal, DNS records, transfer out." };
+  if (!salesOn(env)) return { error: "Buying domains isn't available yet." };
+  const c = cleanBuyName(o.name);
+  if ("error" in c) return { error: c.error };
+  const years = Math.min(DOMAIN_SALES.maxYears, Math.max(1, Math.floor(Number(o.years) || 1)));
+  const taken = await liveReg(env.DB, c.domain);
+  if (taken) return { domain: c.domain, available: false, reason: "taken" };
+  if (!(await reserveDailyLimit(env.DB, `domain_check:${o.companyId}`, DOMAIN_SALES.checksPerCompany))) {
+    return { error: `Limit: ${DOMAIN_SALES.checksPerCompany} name checks a day. Try again tomorrow (UTC).` };
+  }
+  const q = await quote(env, c.domain, years, sandboxOn(env));
+  if (!q.ok) return { error: q.error };
+  if (!q.available) {
+    const alts = await alternatives(env, c.domain, sandboxOn(env));
+    return { domain: c.domain, available: false, reason: q.reason, ...(alts.length ? { freeAlternatives: alts } : {}) };
+  }
+  const el = await eligibility(env, o.companyId);
+  const out = {
+    domain: q.domain,
+    available: true,
+    years,
+    priceUsd: q.priceCents / 100,
+    renewalPerYearUsd: q.renewalPriceCents / 100,
+    registrar: "Cloudflare, Inc. (in the founder's name; OpenPolsia resells it)"
+  };
+  if (!el.ok) return { ...out, canBuy: false, why: el.error };
+  if (o.chatgpt) return { ...out, canBuy: false, why: "Buying a domain isn't offered in ChatGPT." };
+  return {
+    ...out,
+    buyUrl: `${page}?buy=${encodeURIComponent(q.domain)}&years=${years}`,
+    note:
+      "Give the founder buyUrl: on that page (signed in) they enter the registrant's name and address (the domain is theirs), accept Cloudflare's registration agreement and pay on Stripe's page. Nothing is bought until they pay. " +
+      `Price: Cloudflare's + $${DOMAIN_SALES.marginCents / 100} a year; not refundable once registered. Renews yearly: their card is charged ${DOMAIN_SALES.renewDays} days before expiry. After payment it is registered and put on the website by itself.`
+  };
+}
+
+// ---------- The purchase ----------
+
+const PHONE = /^\+[1-9]\d{6,14}$/;
+const EMAIL = /^[^\s@<>"]{1,64}@[a-z0-9-]+(\.[a-z0-9-]+)+$/i;
+
+/** The registrant contact from the form, or what's wrong. */
+export function cleanContact(f: Record<string, unknown>): { contact: RegistrantContact } | { error: string } {
+  const s = (k: string, max: number) => String(f[k] ?? "").replace(/[\u0000-\u001f\u007f]/g, " ").trim().replace(/\s+/g, " ").slice(0, max);
+  const name = s("name", 100);
+  const email = s("email", 254).toLowerCase();
+  const phone = s("phone", 30).replace(/[\s().-]/g, "").replace(/^00/, "+");
+  const street = s("street", 200);
+  const city = s("city", 100);
+  const postalCode = s("postal_code", 20);
+  const countryCode = s("country", 3).toUpperCase();
+  if (name.length < 2) return { error: "Enter the registrant's full name." };
+  if (!EMAIL.test(email)) return { error: "Enter a working email address: the registrar sends a verification email there." };
+  if (!PHONE.test(phone)) return { error: "Enter the phone number with the country code, e.g. +31 6 12345678." };
+  if (street.length < 2 || city.length < 1 || postalCode.length < 2) return { error: "Enter the full address: street, city and postal code." };
+  if (!/^[A-Z]{2}$/.test(countryCode)) return { error: "Enter the country as its two-letter code, e.g. NL or US." };
+  const organization = s("organization", 100);
+  const state = s("state", 100);
+  return { contact: { name, email, phone, street, city, postalCode, countryCode, ...(organization ? { organization } : {}), ...(state ? { state } : {}) } };
+}
+
+/** What Stripe does for domains, replaced in the checks (no network there). */
+export const domainStripe = {
+  customer: (env: Env, userId: string, email: string) => createOrGetCustomer(env, userId, email),
+  /** A Checkout Session (card only, the card saved for renewals): id and URL. */
+  async checkout(
+    env: Env,
+    o: { customer: string; cents: number; name: string; description: string; metadata: Record<string, string>; successUrl: string; cancelUrl: string; brand: Brand }
+  ): Promise<{ id: string; url: string }> {
+    const stripe = getStripe(env);
+    const s = await stripe.checkout.sessions.create({
+      mode: "payment",
+      customer: o.customer,
+      payment_method_types: ["card"],
+      line_items: [{ quantity: 1, price_data: { currency: "usd", unit_amount: o.cents, product_data: { name: o.name } } }],
+      payment_intent_data: { metadata: o.metadata, description: o.description, setup_future_usage: "off_session" },
+      metadata: o.metadata,
+      invoice_creation: { enabled: true, invoice_data: { description: o.description, metadata: o.metadata } },
+      custom_text: { submit: { message: "Registered at Cloudflare in your name right after payment. Not refundable once registered; refunded at once if registration fails." } },
+      expires_at: Math.floor(Date.now() / 1000) + DOMAIN_SALES.checkoutMinutes * 60 + 60,
+      success_url: o.successUrl,
+      cancel_url: o.cancelUrl
+    });
+    return { id: s.id, url: s.url! };
+  },
+  async expire(env: Env, sessionId: string): Promise<void> {
+    await getStripe(env).checkout.sessions.expire(sessionId);
+  },
+  /** A PaymentIntent as Stripe has it now. */
+  async payment(env: Env, id: string): Promise<StripePayment> {
+    return (await getStripe(env).paymentIntents.retrieve(id)) as unknown as StripePayment;
+  },
+  /** The saved card, off-session (a renewal). */
+  async charge(env: Env, o: { customer: string; paymentMethod: string; cents: number; description: string; metadata: Record<string, string>; key: string }): Promise<StripePayment> {
+    const pi = await getStripe(env).paymentIntents.create(
+      { amount: o.cents, currency: "usd", customer: o.customer, payment_method: o.paymentMethod, off_session: true, confirm: true, description: o.description, metadata: o.metadata },
+      { idempotencyKey: o.key }
+    );
+    return pi as unknown as StripePayment;
+  },
+  async refund(env: Env, o: { paymentIntent: string; key: string }): Promise<{ id: string; status: string | null }> {
+    const r = await getStripe(env).refunds.create({ payment_intent: o.paymentIntent, metadata: { op_kind: "domain_refund" } }, { idempotencyKey: o.key });
+    return { id: r.id, status: r.status };
+  }
+};
+
+export interface StripePayment {
+  id: string;
+  status: string;
+  amount_received: number;
+  currency: string;
+  metadata: Record<string, string>;
+  customer: string | null;
+  payment_method: string | { id: string } | null;
+}
+
+export type PurchaseResult = { ok: true; url: string } | { ok: false; error: string };
+
+const todayStart = (now = Date.now()) => new Date(now).toISOString().slice(0, 10) + "T00:00:00.000Z";
+
+/** Purchases paid today (UTC): of one company, and of all. The caps count
+ *  payments, not checkout pages opened. */
+async function paidToday(db: D1Database, companyId: string, exceptId = ""): Promise<{ company: number; all: number }> {
+  const r = await db
+    .prepare(
+      `SELECT COALESCE(SUM(CASE WHEN company_id = ?1 THEN 1 ELSE 0 END), 0) AS company, COUNT(*) AS all_n FROM domain_registration
+       WHERE paid_at >= ?2 AND sandbox = 0 AND id != ?3 AND state NOT IN ('refunded')`
+    )
+    .bind(companyId, todayStart(), exceptId)
+    .first<{ company: number; all_n: number }>();
+  return { company: Number(r?.company || 0), all: Number(r?.all_n || 0) };
+}
+
+/**
+ * The purchase page's form (the founder signed in, the company theirs):
+ * checks, caps, the price again, a row, then Stripe's Checkout page (its
+ * URL). Sandbox: no payment, registered at once.
+ */
+export async function startPurchase(
+  env: Env,
+  o: { userId: string; userEmail: string; companyId: string; form: Record<string, unknown>; origin: string; brand: Brand; ip?: string | null }
+): Promise<PurchaseResult> {
+  if (!salesOn(env)) return { ok: false, error: "Buying domains isn't available yet." };
+  const el = await eligibility(env, o.companyId);
+  if (!el.ok) return el;
+  const c = cleanBuyName(o.form.domain);
+  if ("error" in c) return { ok: false, error: c.error };
+  const years = Number(o.form.years);
+  if (!Number.isInteger(years) || years < 1 || years > DOMAIN_SALES.maxYears) return { ok: false, error: `Years: 1 to ${DOMAIN_SALES.maxYears}.` };
+  if (o.form.agree !== "1") return { ok: false, error: "Tick the box to accept the registration agreement." };
+  const contact = cleanContact(o.form);
+  if ("error" in contact) return { ok: false, error: contact.error };
+  const app = String(o.form.app || MAIN_APP).slice(0, 63);
+  if (!/^[a-z0-9][a-z0-9-]*$/.test(app)) return { ok: false, error: "Unknown app." };
+  const sandbox = sandboxOn(env);
+
+  // A checkout of this company for this name left open: replaced (and its
+  // Stripe page closed, so it can't be paid as well)
+  const live = await liveReg(env.DB, c.domain);
+  if (live && !(live.state === "checkout" && live.company_id === o.companyId)) {
+    return { ok: false, error: live.company_id === o.companyId ? "This company has this domain already." : `${c.domain} is taken.` };
+  }
+  if (live) await expireCheckout(env, live);
+
+  if (!sandbox) {
+    const n = await paidToday(env.DB, o.companyId);
+    if (n.company >= DOMAIN_SALES.buysPerCompany) return { ok: false, error: `Limit: ${DOMAIN_SALES.buysPerCompany} domain purchases a day per company. Try again tomorrow (UTC).` };
+    if (n.all >= DAILY_CAPS.domain_buy) return { ok: false, error: "Domain purchases are paused for today. Try again tomorrow." };
+  }
+  // Each opened purchase asks Cloudflare for the price: a limit per company
+  if (!(await reserveDailyLimit(env.DB, `domain_checkout:${o.companyId}`, 20))) return { ok: false, error: "Limit: 20 purchase pages a day. Try again tomorrow (UTC)." };
+
+  const q = await quote(env, c.domain, years, sandbox);
+  if (!q.ok) return { ok: false, error: q.error };
+  if (!q.available) return { ok: false, error: `${c.domain} can't be bought: ${q.reason}.` };
+
+  const id = `dr_${crypto.randomUUID()}`;
+  const now = nowIso();
+  try {
+    await env.DB.prepare(
+      `INSERT INTO domain_registration (id, domain, company_id, user_id, app_name, years, state, sandbox, cost_cents, renewal_cost_cents, price_cents, contact, agreed_at, agreed_version, agreed_ip, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, 'checkout', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    )
+      .bind(id, c.domain, o.companyId, o.userId, app, years, sandbox ? 1 : 0, q.costCents, q.renewalCostCents, q.priceCents, JSON.stringify(contact.contact), now, AGREEMENT_VERSION, (o.ip || "").slice(0, 64) || null, now, now)
+      .run();
+  } catch (e) {
+    if (/UNIQUE|constraint/i.test(String(e))) return { ok: false, error: `Someone is buying ${c.domain} right now. Try again in ${DOMAIN_SALES.checkoutMinutes} minutes.` };
+    throw e;
+  }
+  const page = `${o.origin}/dashboard/${encodeURIComponent(o.companyId)}/domains`;
+  if (sandbox) {
+    // The sandbox: the click is the payment (nothing is billed anywhere)
+    const row = await env.DB.prepare(`UPDATE domain_registration SET state = 'paid', paid_at = ?1, updated_at = ?1 WHERE id = ?2 AND state = 'checkout' RETURNING *`).bind(nowIso(), id).first<RegRow>();
+    if (row) await registerPaid(env, row);
+    return { ok: true, url: `${page}?done=bought` };
+  }
+  const metadata = { op_kind: PURCHASE_KIND, registration_id: id, domain: c.domain, company_id: o.companyId, user_id: o.userId };
+  try {
+    const customer = await domainStripe.customer(env, o.userId, o.userEmail);
+    const s = await domainStripe.checkout(env, {
+      customer,
+      cents: q.priceCents,
+      name: `Domain ${c.domain}, ${years} year${years > 1 ? "s" : ""}`,
+      description: `Registration of ${c.domain} for ${years} year${years > 1 ? "s" : ""} (registrar: Cloudflare, Inc.)`,
+      metadata,
+      successUrl: `${page}?done=paid`,
+      cancelUrl: `${page}?buy=${encodeURIComponent(c.domain)}&years=${years}`,
+      brand: o.brand
+    });
+    await env.DB.prepare(`UPDATE domain_registration SET checkout_session_id = ?, stripe_customer_id = ?, updated_at = ? WHERE id = ?`).bind(s.id, customer, nowIso(), id).run();
+    return { ok: true, url: s.url };
+  } catch (e) {
+    console.error("domain checkout failed", String((e as Error)?.message || e).slice(0, 200));
+    await env.DB.prepare(`UPDATE domain_registration SET state = 'expired', error = 'checkout failed', updated_at = ? WHERE id = ? AND state = 'checkout'`).bind(nowIso(), id).run();
+    return { ok: false, error: "Stripe's payment page couldn't be made. Try again in a minute." };
+  }
+}
+
+/** A checkout nobody finished: closed at Stripe (best effort), marked expired. */
+async function expireCheckout(env: Env, row: RegRow): Promise<void> {
+  if (row.checkout_session_id && !row.sandbox) {
+    await domainStripe.expire(env, row.checkout_session_id).catch((e) => console.log("domain checkout expire failed", String(e).slice(0, 120)));
+  }
+  await env.DB.prepare(`UPDATE domain_registration SET state = 'expired', updated_at = ? WHERE id = ? AND state = 'checkout'`).bind(nowIso(), row.id).run();
+}
+
+// ---------- Stripe's webhook ----------
+
+/**
+ * The domain events of OpenPolsia's own Stripe webhook (stripe.ts runs this
+ * first): true when the event was a domain's (handled).
+ */
+export async function handleDomainSaleEvent(env: Env, event: { type: string; data: { object: any } }): Promise<boolean> {
+  // Never bought anything here (no token): every event is someone else's,
+  // and the tables may not exist yet
+  if (!registrarConfigured(env)) return false;
+  const o = event.data.object || {};
+  const kind = String(o.metadata?.op_kind || "");
+  switch (event.type) {
+    case "checkout.session.completed":
+    case "checkout.session.async_payment_succeeded": {
+      if (!KINDS.has(kind)) return false;
+      const pi = typeof o.payment_intent === "string" ? o.payment_intent : o.payment_intent?.id;
+      if (pi && o.payment_status === "paid") {
+        if (kind === PURCHASE_KIND) await settlePurchase(env, String(o.metadata.registration_id || ""), pi);
+        else if (kind === RENEWAL_KIND) await settleRenewal(env, String(o.metadata.registration_id || ""), pi, String(o.metadata.for_expiry || ""));
+      }
+      return true;
+    }
+    case "checkout.session.expired": {
+      if (!KINDS.has(kind)) return false;
+      if (kind === PURCHASE_KIND) {
+        await env.DB.prepare(`UPDATE domain_registration SET state = 'expired', updated_at = ? WHERE id = ? AND state = 'checkout' AND checkout_session_id = ?`)
+          .bind(nowIso(), String(o.metadata.registration_id || ""), String(o.id))
+          .run();
+      }
+      return true;
+    }
+    case "payment_intent.succeeded": {
+      if (!KINDS.has(kind)) return false;
+      if (kind === PURCHASE_KIND) await settlePurchase(env, String(o.metadata.registration_id || ""), String(o.id));
+      else await settleRenewal(env, String(o.metadata.registration_id || ""), String(o.id), String(o.metadata.for_expiry || ""));
+      return true;
+    }
+    case "payment_intent.payment_failed": {
+      if (!KINDS.has(kind)) return false;
+      if (kind === RENEWAL_CHARGE_KIND) {
+        const row = await getReg(env.DB, String(o.metadata.registration_id || ""));
+        if (row) await renewalFailed(env, row, String(o.last_payment_error?.code || o.last_payment_error?.decline_code || "declined"));
+      }
+      return true;
+    }
+    case "charge.refunded":
+    case "charge.dispute.created": {
+      // A refund we didn't make, or a dispute: the domain stays registered
+      // (Cloudflare doesn't refund us); the owner decides
+      const pi = typeof o.payment_intent === "string" ? o.payment_intent : o.payment_intent?.id;
+      if (!pi) return false;
+      const pay = await env.DB.prepare(`SELECT registration_id FROM domain_payment WHERE payment_intent_id = ? AND kind IN ('purchase', 'renewal') LIMIT 1`)
+        .bind(pi)
+        .first<{ registration_id: string }>()
+        .catch(() => null);
+      if (!pay) return false;
+      const row = await getReg(env.DB, pay.registration_id);
+      const ours = await env.DB.prepare(`SELECT 1 FROM domain_payment WHERE payment_intent_id = ? AND kind = 'refund' LIMIT 1`).bind(pi).first().catch(() => null);
+      if (row && !(event.type === "charge.refunded" && ours)) {
+        await alertOwner(
+          env,
+          `domain_${event.type}:${row.id}:${pi}`,
+          `Domain ${row.domain}: ${event.type === "charge.refunded" ? "a payment was refunded" : "a payment is disputed"}`,
+          `<p>${escapeHtml(row.domain)} (company ${escapeHtml(row.company_id)}): ${escapeHtml(event.type)} on ${escapeHtml(pi)}. The domain stays registered; decide whether to turn auto-renew off in Cloudflare.</p>`,
+          60_000
+        );
+      }
+      return true;
+    }
+  }
+  return false;
+}
+
+/** A purchase paid (the PaymentIntent read back from Stripe): marked paid
+ *  once, whichever event comes first, then registered. Over the day's caps
+ *  (counted at payment): refunded. */
+export async function settlePurchase(env: Env, regId: string, paymentIntent: string): Promise<void> {
+  const row = await getReg(env.DB, regId);
+  if (!row || row.sandbox) return;
+  const pi = await domainStripe.payment(env, paymentIntent);
+  if (pi.metadata?.registration_id !== row.id || pi.status !== "succeeded" || pi.currency !== "usd" || pi.amount_received < row.price_cents) {
+    if (pi.status === "succeeded") await alertOwner(env, `domain_pay_mismatch:${row.id}`, `Domain ${row.domain}: payment doesn't match`, `<p>${escapeHtml(paymentIntent)}: ${pi.amount_received} ${escapeHtml(pi.currency)} for ${row.price_cents} usd cents. Not registered; refund by hand.</p>`, 60_000);
+    return;
+  }
+  const pm = typeof pi.payment_method === "string" ? pi.payment_method : pi.payment_method?.id || null;
+  const now = nowIso();
+  let claimed: RegRow | null = null;
+  try {
+    // 'expired': a checkout replaced or timed out at our side but paid anyway
+    claimed = await env.DB.prepare(
+      `UPDATE domain_registration SET state = 'paid', paid_at = ?1, payment_intent_id = ?2, payment_method_id = COALESCE(?3, payment_method_id), stripe_customer_id = COALESCE(?4, stripe_customer_id), updated_at = ?1
+       WHERE id = ?5 AND state IN ('checkout', 'expired') AND refund_id IS NULL RETURNING *`
+    )
+      .bind(now, pi.id, pm, pi.customer, row.id)
+      .first<RegRow>();
+  } catch (e) {
+    if (!/UNIQUE|constraint/i.test(String(e))) throw e;
+    // Paid for a name another checkout holds now: the money goes back. The
+    // row is 'failed' with its PaymentIntent, so a refund that fails now is
+    // tried again by the tick
+    const failed = await env.DB.prepare(`UPDATE domain_registration SET state = 'failed', payment_intent_id = ?1, paid_at = ?2, error = 'paid twice', updated_at = ?2 WHERE id = ?3 AND refund_id IS NULL RETURNING *`)
+      .bind(pi.id, now, row.id)
+      .first<RegRow>();
+    if (failed) await refundPurchase(env, failed, "the domain was being bought in another checkout", { force: true });
+    return;
+  }
+  if (!claimed) return;
+  await addPayment(env.DB, { reg: claimed, kind: "purchase", state: "succeeded", cents: pi.amount_received, cost: claimed.cost_cents, pi: pi.id });
+  const n = await paidToday(env.DB, claimed.company_id, claimed.id);
+  if (n.company >= DOMAIN_SALES.buysPerCompany || n.all >= DAILY_CAPS.domain_buy) {
+    return refundPurchase(env, claimed, n.company >= DOMAIN_SALES.buysPerCompany ? `the limit of ${DOMAIN_SALES.buysPerCompany} domains a day per company was reached` : "domain purchases are paused for today");
+  }
+  await registerPaid(env, claimed);
+}
+
+/** Transient Cloudflare answers: nothing was decided, try again later. */
+const transient = (status: number) => status === 0 || status === 408 || status === 429 || status >= 500;
+
+/**
+ * Register a paid domain (state paid -> registering, claimed once). The
+ * name and price are checked again first: gone, or Cloudflare's price above
+ * what was paid for, means a refund. 201: registered; 202: the cron follows.
+ * Called by the webhook and the 15-minute tick only.
+ */
+export async function registerPaid(env: Env, row: RegRow): Promise<void> {
+  const now = nowIso();
+  const c = await env.DB.prepare(`UPDATE domain_registration SET state = 'registering', registering_at = ?1, attempts = attempts + 1, updated_at = ?1 WHERE id = ?2 AND state = 'paid' RETURNING *`)
+    .bind(now, row.id)
+    .first<RegRow>();
+  if (!c) return;
+  const sandbox = c.sandbox === 1;
+  // Tried enough (Cloudflare unreachable, or no workflow came of it)
+  if (c.attempts > DOMAIN_SALES.maxAttempts) return giveUp(env, c, c.error || "Cloudflare didn't register it");
+  const later = async (why: string) => {
+    // Nothing started at Cloudflare: back to paid, the tick tries again
+    await env.DB.prepare(`UPDATE domain_registration SET state = 'paid', error = ?, updated_at = ? WHERE id = ? AND state = 'registering'`).bind(why.slice(0, 300), nowIso(), c.id).run();
+  };
+  const q = await quote(env, c.domain, c.years, sandbox);
+  if (!q.ok) return later(q.error);
+  // Gone or dearer: on a later try it may be gone because an earlier try
+  // registered it after all (giveUp asks Cloudflare first)
+  if (!q.available) return giveUp(env, c, `${c.domain} is no longer available (${q.reason})`);
+  if (q.costCents > c.cost_cents) return giveUp(env, c, `Cloudflare's price went up (${usd(q.costCents)} instead of ${usd(c.cost_cents)})`);
+  const contact = JSON.parse(c.contact) as RegistrantContact;
+  const r = await registerDomain(env, sandbox, { domain: c.domain, years: c.years, contact });
+  if (r.ok && r.result) return afterWorkflow(env, c, r.result);
+  // Unreachable, 5xx, 408, 429: it may have started, or not; the tick reads
+  // its status (after followAfterMs) before anything else. Never a refund here.
+  if (transient(r.status)) {
+    await env.DB.prepare(`UPDATE domain_registration SET error = ?, updated_at = ? WHERE id = ?`).bind((r.error?.message || "no answer").slice(0, 300), nowIso(), c.id).run();
+    return;
+  }
+  // 409 and other refusals: giveUp asks whether it is ours anyway first
+  return giveUp(env, c, r.error?.message || "Cloudflare refused the registration");
+}
+
+/**
+ * The registration won't happen: but a call was made, so first ask
+ * Cloudflare whether the domain is in our account after all (registered by
+ * an earlier try): then it is registered, not refunded. When Cloudflare
+ * can't say (not exactly a 404), nothing is decided: the tick asks again.
+ */
+async function giveUp(env: Env, row: RegRow, why: string): Promise<void> {
+  if (row.attempts >= 1) {
+    const g = await getRegistration(env, row.sandbox === 1, row.domain);
+    if (g.ok && g.result) return onRegistered(env, row, g.result);
+    if (g.status !== 404) {
+      await env.DB.prepare(`UPDATE domain_registration SET error = ?, updated_at = ? WHERE id = ?`).bind(`${why} (not refunded yet: Cloudflare didn't say whether it is registered)`.slice(0, 300), nowIso(), row.id).run();
+      return;
+    }
+  }
+  return refundPurchase(env, row, why);
+}
+
+async function afterWorkflow(env: Env, row: RegRow, w: Workflow): Promise<void> {
+  if (w.state === "succeeded") return onRegistered(env, row, w.context?.registration);
+  if (w.state === "failed" || w.state === "blocked") return giveUp(env, row, String(w.error?.message || `registration ${w.state}`));
+  if (w.state === "action_required") {
+    await alertOwner(
+      env,
+      `domain_action:${row.id}`,
+      `Domain ${row.domain}: Cloudflare needs an action`,
+      `<p>The registration of ${escapeHtml(row.domain)} waits for an action in the Cloudflare dashboard (Domain Registration). ${escapeHtml(w.error?.message || "")}</p><p>Do it, or refund the founder (the purchase stays "registering" until then).</p>`,
+      DAY
+    );
+  }
+  // pending, in_progress, action_required: the tick reads the status again
+}
+
+/**
+ * A registration that is running (the 15-minute tick only): read its
+ * workflow. "Not started" only when Cloudflare says exactly 404 for both the
+ * workflow and the registration, and the try is older than followAfterMs
+ * (a webhook's own call may still be on its way); then it is tried again.
+ * Any other answer (5xx, a timeout) decides nothing.
+ */
+export async function followRegistration(env: Env, row: RegRow, now = Date.now()): Promise<void> {
+  if (row.state !== "registering") return;
+  const sandbox = row.sandbox === 1;
+  const s = await registrationStatus(env, sandbox, row.domain);
+  if (s.ok && s.result) return afterWorkflow(env, row, s.result);
+  const old = !!row.registering_at && now - Date.parse(row.registering_at) > DOMAIN_SALES.followAfterMs;
+  if (s.status === 404 && old) {
+    const g = await getRegistration(env, sandbox, row.domain);
+    if (g.ok && g.result) return onRegistered(env, row, g.result);
+    if (g.status !== 404) return;
+    const back = await env.DB.prepare(`UPDATE domain_registration SET state = 'paid', updated_at = ? WHERE id = ? AND state = 'registering' AND registering_at = ? RETURNING *`)
+      .bind(nowIso(now), row.id, row.registering_at)
+      .first<RegRow>();
+    if (back) await registerPaid(env, back);
+    return;
+  }
+  // Still no answer after a day: the owner looks
+  if (row.registering_at && now - Date.parse(row.registering_at) > DAY) {
+    await alertOwner(env, `domain_stuck:${row.id}`, `Domain ${row.domain}: registration stuck`, `<p>Registering since ${escapeHtml(row.registering_at)}. Check Domain Registration in Cloudflare; refund the founder if it isn't there.</p>`, DAY);
+  }
+}
+
+/** The domain page: only finishes a registration Cloudflare says succeeded
+ *  (never registers, retries or refunds). */
+export async function peekRegistration(env: Env, row: RegRow): Promise<void> {
+  if (row.state !== "registering") return;
+  const s = await registrationStatus(env, row.sandbox === 1, row.domain);
+  if (s.ok && s.result?.state === "succeeded") await onRegistered(env, row, s.result.context?.registration);
+}
+
+/** Registered: dates, the founder told, then connected to the company.
+ *  When the row isn't registering anymore (refunded meanwhile, say), the
+ *  domain is on our card without a live purchase: the owner hears of it. */
+async function onRegistered(env: Env, row: RegRow, reg?: Partial<Registration>): Promise<void> {
+  const sandbox = row.sandbox === 1;
+  const full = reg?.expires_at ? reg : ((await getRegistration(env, sandbox, row.domain)).result ?? reg ?? {});
+  const now = nowIso();
+  const done = await env.DB.prepare(
+    `UPDATE domain_registration SET state = 'registered', registered_at = COALESCE(registered_at, ?1), expires_at = ?2, auto_renew = ?3, cf_status = ?4, error = NULL, checked_at = ?1, updated_at = ?1
+     WHERE id = ?5 AND state = 'registering' RETURNING *`
+  )
+    .bind(isoOf(full.created_at) || now, isoOf(full.expires_at), full.auto_renew === false ? 0 : 1, full.status || "active", row.id)
+    .first<RegRow>();
+  if (!done) {
+    const cur = await getReg(env.DB, row.id);
+    if (cur?.state !== "registered") {
+      await alertOwner(
+        env,
+        `domain_orphan:${row.id}`,
+        `Domain ${row.domain} is registered on our card, but its purchase is ${cur?.state || "gone"}`,
+        `<p>Cloudflare registered ${escapeHtml(row.domain)} (company ${escapeHtml(row.company_id)}), while our purchase row is "${escapeHtml(cur?.state || "missing")}"${cur?.refund_id ? `, refunded (${escapeHtml(cur.refund_id)})` : ""}. Decide: charge the founder again, or turn auto-renew off in Domain Registration.</p>`,
+        60_000
+      );
+    }
+    return;
+  }
+  // We asked for auto-renew; if it didn't stick, ask again (renewals are charged before Cloudflare's)
+  if (full.auto_renew === false && !sandbox) {
+    const a = await setAutoRenew(env, false, done.domain, true);
+    if (a.ok) await env.DB.prepare(`UPDATE domain_registration SET auto_renew = 1 WHERE id = ?`).bind(done.id).run();
+  }
+  const connected = sandbox ? null : await connectBought(env, done);
+  await emailFounder(
+    env,
+    done,
+    `${done.domain} is yours`,
+    [
+      `${done.domain} is registered in your name at Cloudflare, Inc. until ${day(done.expires_at) || "next year"}.`,
+      "Cloudflare (the registrar) emails you to confirm your email address: click its link within 15 days, or the domain is suspended.",
+      connected?.ok
+        ? `It is being put on your ${done.app_name === MAIN_APP ? "website" : `app ${done.app_name}`} now: https://www.${done.domain} works within minutes.`
+        : connected
+          ? `It isn't on your website yet: ${connected.error} Ask your AI to set it up (setupDomain).`
+          : "",
+      `It renews every year: we charge your card ${DOMAIN_SALES.renewDays} days before it ends. The domain page: ${pageUrl(env, done)}`
+    ].filter(Boolean),
+    `domain-registered-${done.id}`
+  );
+}
+
+/** The zone (in the registrar account), the app's www.<domain> and bare
+ *  domain as custom hostnames on the platform's Cloudflare for SaaS zone
+ *  (the platform token, as for any founder's domain), then the two CNAMEs
+ *  to fallback.openpolsia.com (only once the custom hostname exists, so a
+ *  CNAME never points at nothing of ours).
+ *  The zones are in different accounts, so a PROXIED CNAME would make it
+ *  "O2O" (orange-to-orange: the customer zone's settings run first; "O2O
+ *  only applies when the two zones are part of different Cloudflare
+ *  accounts", Cloudflare for SaaS: How O2O works). We write them DNS only,
+ *  as Connect with Cloudflare does for founders' own zones and as
+ *  Cloudflare recommends for customers who don't need their own zone's
+ *  features ("it's recommended for those end-customers to not proxy the
+ *  hostnames used by the SaaS provider", reference architecture: Extend
+ *  Cloudflare's benefits to SaaS providers' end-customers): the platform
+ *  zone alone serves them, and HTTP DCV works because the name resolves to
+ *  Cloudflare. The apex CNAME is flattened by Cloudflare (DNS only, so to
+ *  the fallback's addresses). */
+export async function connectBought(env: Env, row: RegRow): Promise<{ ok: true } | { ok: false; error: string }> {
+  const fail = async (error: string) => {
+    await env.DB.prepare(`UPDATE domain_registration SET connect_error = ?, updated_at = ? WHERE id = ?`).bind(error.slice(0, 300), nowIso(), row.id).run();
+    return { ok: false as const, error };
+  };
+  const z = await zoneFor(env, row.domain);
+  if (!z.ok) return fail(`Cloudflare didn't make its DNS zone (${z.error}).`);
+  await env.DB.prepare(`UPDATE domain_registration SET zone_id = ? WHERE id = ?`).bind(z.id, row.id).run();
+  const records = await listDns(env, z.id);
+  const existing = records.ok ? records.result || [] : [];
+  const names = [row.domain, "www." + row.domain];
+  const missing: string[] = [];
+  for (const name of names) {
+    const at = existing.filter((r) => r.name.toLowerCase() === name && ["A", "AAAA", "CNAME"].includes(r.type));
+    if (at.some((r) => r.type === "CNAME" && r.content.toLowerCase() === CNAME_TARGET)) continue;
+    // Something else there (made by hand in the dashboard): left alone
+    if (at.length) return fail(`${name} already has a DNS record.`);
+    missing.push(name);
+  }
+  const target = { app: row.app_name, env: "production" as const };
+  const current = await getTargetDomain(env, row.company_id, target);
+  const www = "www." + row.domain;
+  if (current && current.hostname !== www) return fail(`${row.app_name === MAIN_APP ? "The website" : `The app ${row.app_name}`} already uses ${current.hostname}: setupDomain switches it.`);
+  const r = await connectDomain(env, row.company_id, www, target);
+  if (!r.ok) return fail(r.error);
+  const now = nowIso();
+  // Our own zone proves ownership, as Connect with Cloudflare does
+  await env.DB.prepare(
+    `UPDATE custom_domain SET setup_method = 'cloudflare', zone = ?1, provider = 'cloudflare', verified_at = COALESCE(verified_at, ?2), updated_at = ?2 WHERE hostname = ?3 AND company_id = ?4`
+  )
+    .bind(row.domain, now, www, row.company_id)
+    .run();
+  const fresh = await env.DB.prepare(`SELECT * FROM custom_domain WHERE hostname = ?`).bind(www).first<CustomDomainRow>();
+  const refreshed = fresh ? ((await refreshDomain(env, fresh, true)) as DomainRow | null) : null;
+  if (refreshed) {
+    const b = await addBareDomain(env, { ...refreshed, zone: row.domain } as DomainRow, { verified: true, pointed: true });
+    if (!b.ok) console.log("bought domain: bare domain skipped", b.status);
+  }
+  for (const name of missing) {
+    const a = await addDns(env, z.id, { type: "CNAME", name, content: CNAME_TARGET, proxied: false, ttl: 1, comment: "OpenPolsia" });
+    if (!a.ok) return fail(`Cloudflare refused the DNS record for ${name} (${a.error?.message || a.status}).`);
+  }
+  await env.DB.prepare(`UPDATE domain_registration SET connected_at = ?, connect_error = NULL, updated_at = ? WHERE id = ?`).bind(now, now, row.id).run();
+  return { ok: true };
+}
+
+/** Not registered: the payment back at once (one refund per registration:
+ *  Stripe's idempotency key), the founder and the owner told. `force`:
+ *  a row already 'failed' (paid twice, or a refund that failed before). */
+export async function refundPurchase(env: Env, row: RegRow, why: string, opts: { force?: boolean } = {}): Promise<void> {
+  const now = nowIso();
+  const failed = opts.force
+    ? row
+    : await env.DB.prepare(`UPDATE domain_registration SET state = 'failed', error = ?1, updated_at = ?2 WHERE id = ?3 AND state IN ('paid', 'registering') RETURNING *`)
+        .bind(why.slice(0, 300), now, row.id)
+        .first<RegRow>();
+  if (!failed) return;
+  let refunded = false;
+  if (failed.payment_intent_id && !failed.sandbox) {
+    try {
+      const r = await domainStripe.refund(env, { paymentIntent: failed.payment_intent_id, key: `domain-refund-${failed.id}` });
+      await env.DB.prepare(`UPDATE domain_registration SET state = CASE WHEN state = 'failed' THEN 'refunded' ELSE state END, refund_id = ?1, refunded_at = ?2, updated_at = ?2 WHERE id = ?3`)
+        .bind(r.id, now, failed.id)
+        .run();
+      await addPayment(env.DB, { reg: failed, kind: "refund", state: "succeeded", cents: failed.price_cents, pi: failed.payment_intent_id, note: why });
+      refunded = true;
+    } catch (e) {
+      console.error("domain refund failed", String((e as Error)?.message || e).slice(0, 200));
+    }
+  }
+  const outcome = refunded
+    ? `Refunded ${usd(failed.price_cents)}.`
+    : failed.sandbox
+      ? "Sandbox: nothing paid."
+      : `The refund of ${escapeHtml(failed.payment_intent_id || "?")} failed; it is tried again every 15 minutes. Refund it in Stripe by hand if this alert comes again.`;
+  await alertOwner(
+    env,
+    `domain_failed:${failed.id}`,
+    `Domain ${failed.domain}: not registered${refunded ? ", refunded" : failed.sandbox ? " (sandbox)" : ", refund pending"}`,
+    `<p>${escapeHtml(failed.domain)} (company ${escapeHtml(failed.company_id)}): ${escapeHtml(why)}.</p><p>${outcome}</p>`,
+    refunded || failed.sandbox ? 60_000 : 6 * 3600_000
+  );
+  // A refund tried again (force) that still fails: the founder heard already
+  if (opts.force && !refunded) return;
+  await emailFounder(
+    env,
+    failed,
+    `${failed.domain} couldn't be registered`,
+    [
+      `We couldn't register ${failed.domain}: ${why}.`,
+      refunded ? `Your payment of ${usd(failed.price_cents)} is refunded: it shows on your card within a few days.` : failed.sandbox ? "" : "Your payment will be refunded; we'll email you when it is.",
+      "Ask your AI to check another name (checkDomain)."
+    ].filter(Boolean),
+    `domain-failed-${failed.id}${refunded ? "-refunded" : ""}`
+  );
+}
+
+// ---------- Renewals ----------
+
+/** The founder pays a renewal by hand: only when it is due (within
+ *  RENEW_DAYS of the end) or its charge failed, not paid yet, before the
+ *  end. A Checkout page for one year. */
+export async function startRenewal(env: Env, o: { userId: string; userEmail: string; companyId: string; domain: string; origin: string; brand: Brand }, now = Date.now()): Promise<PurchaseResult> {
+  const row = await companyReg(env.DB, o.companyId, o.domain);
+  if (!row || row.state !== "registered" || !row.expires_at) return { ok: false, error: "No domain bought here by that name." };
+  if (row.sandbox) return { ok: false, error: "Sandbox domains don't renew." };
+  if (row.renewal_paid_for === row.expires_at) return { ok: false, error: "This year's renewal is paid already." };
+  if (Date.parse(row.expires_at) <= now) return { ok: false, error: "The domain has expired: write to support to get it back." };
+  const due = Date.parse(row.expires_at) - now <= DOMAIN_SALES.renewDays * DAY;
+  if (!due && row.renewal_failed_for !== row.expires_at) return { ok: false, error: `Nothing to pay yet: the renewal is charged on ${day(plusDays(row.expires_at, -DOMAIN_SALES.renewDays))}.` };
+  if (row.transfer_state === "requested") return { ok: false, error: "A transfer to another registrar was requested: the new registrar renews it." };
+  const cents = row.renewal_cost_cents + DOMAIN_SALES.marginCents;
+  const metadata = { op_kind: RENEWAL_KIND, registration_id: row.id, for_expiry: row.expires_at, domain: row.domain, company_id: row.company_id, user_id: o.userId };
+  const page = pageUrl(env, row, o.origin);
+  try {
+    const customer = row.stripe_customer_id || (await domainStripe.customer(env, o.userId, o.userEmail));
+    const s = await domainStripe.checkout(env, {
+      customer,
+      cents,
+      name: `Domain ${row.domain}, renewal for 1 year`,
+      description: `Renewal of ${row.domain} for 1 year (registrar: Cloudflare, Inc.)`,
+      metadata,
+      successUrl: `${page}?done=renewed`,
+      cancelUrl: page,
+      brand: o.brand
+    });
+    return { ok: true, url: s.url };
+  } catch (e) {
+    console.error("domain renewal checkout failed", String((e as Error)?.message || e).slice(0, 200));
+    return { ok: false, error: "Stripe's payment page couldn't be made. Try again in a minute." };
+  }
+}
+
+/** A renewal payment that can't count (a second one for the same year, an
+ *  expiry that moved on, a domain no longer ours): back at once (Stripe
+ *  idempotency key per payment), the owner told. */
+async function refundRenewal(env: Env, row: RegRow | null, pi: StripePayment, why: string): Promise<void> {
+  let ok = false;
+  try {
+    await domainStripe.refund(env, { paymentIntent: pi.id, key: `domain-renew-refund-${pi.id}` });
+    ok = true;
+    if (row) await addPayment(env.DB, { reg: row, kind: "refund", state: "succeeded", cents: pi.amount_received, pi: pi.id, note: why });
+  } catch (e) {
+    console.error("domain renewal refund failed", String((e as Error)?.message || e).slice(0, 200));
+  }
+  await alertOwner(
+    env,
+    `domain_renew_refund:${pi.id}`,
+    `Domain ${row?.domain || pi.metadata?.domain || "?"}: renewal payment ${ok ? "refunded" : "NOT refunded, do it by hand"}`,
+    `<p>${escapeHtml(pi.id)} (${pi.amount_received} usd cents): ${escapeHtml(why)}.</p>`,
+    60_000
+  );
+  if (row && ok) await emailFounder(env, row, `${row.domain}: renewal payment refunded`, [`We refunded your renewal payment of ${usd(pi.amount_received)} for ${row.domain}: ${why}.`], `domain-renew-refund-${pi.id}`);
+}
+
+/** A renewal paid (the saved card, or by hand): once per expiry; auto-renew
+ *  back on when a failed charge had turned it off. A payment that can't
+ *  count is refunded (refundRenewal). The same payment again (the charge's
+ *  answer, then its webhook) changes nothing. */
+export async function settleRenewal(env: Env, regId: string, paymentIntent: string, forExpiry: string): Promise<void> {
+  const pi = await domainStripe.payment(env, paymentIntent);
+  if (pi.status !== "succeeded" || pi.currency !== "usd") return;
+  const seen = await env.DB.prepare(`SELECT 1 FROM domain_payment WHERE payment_intent_id = ? AND kind IN ('renewal', 'refund') LIMIT 1`).bind(pi.id).first();
+  if (seen) return;
+  const row = await getReg(env.DB, regId);
+  if (!row || pi.metadata?.registration_id !== row.id) return refundRenewal(env, row, pi, "no domain bought here matches it");
+  if (pi.amount_received < row.renewal_cost_cents) {
+    await alertOwner(env, `domain_renew_mismatch:${row.id}:${pi.id}`, `Domain ${row.domain}: renewal payment too small`, `<p>${escapeHtml(pi.id)}: ${pi.amount_received} usd cents. Not counted as the renewal.</p>`, 60_000);
+    return;
+  }
+  if (row.state !== "registered") return refundRenewal(env, row, pi, `the domain is ${row.state.replace(/_/g, " ")}`);
+  if (!forExpiry || forExpiry !== row.expires_at) return refundRenewal(env, row, pi, "it was for an end date that has passed or moved on");
+  const pm = typeof pi.payment_method === "string" ? pi.payment_method : pi.payment_method?.id || null;
+  const now = nowIso();
+  const paid = await env.DB.prepare(
+    `UPDATE domain_registration SET renewal_paid_for = ?1, payment_method_id = COALESCE(?2, payment_method_id), updated_at = ?3 WHERE id = ?4 AND (renewal_paid_for IS NULL OR renewal_paid_for != ?1) RETURNING *`
+  )
+    .bind(forExpiry, pm, now, row.id)
+    .first<RegRow>();
+  if (!paid) return refundRenewal(env, row, pi, "this year's renewal was paid already");
+  await addPayment(env.DB, { reg: row, kind: "renewal", state: "succeeded", cents: pi.amount_received, cost: row.renewal_cost_cents, pi: pi.id, forExpiry });
+  if (paid.auto_renew !== 1) {
+    const a = await setAutoRenew(env, paid.sandbox === 1, paid.domain, true);
+    if (a.ok) await env.DB.prepare(`UPDATE domain_registration SET auto_renew = 1 WHERE id = ?`).bind(paid.id).run();
+    await alertOwner(
+      env,
+      `domain_renew_manual:${paid.id}:${forExpiry}`,
+      `Domain ${paid.domain}: renewal paid by hand`,
+      `<p>The founder paid the renewal of ${escapeHtml(paid.domain)} (ends ${escapeHtml(day(forExpiry))}) after a failed charge. Auto-renew ${a.ok ? "is back on" : "couldn't be turned on: turn it on by hand"}; check that Cloudflare renews it.</p>`,
+      60_000
+    );
+  }
+  await emailFounder(env, paid, `${paid.domain}: renewal paid`, [`We charged ${usd(pi.amount_received)} to renew ${paid.domain} for a year. It renews at Cloudflare before ${day(forExpiry)}.`], `domain-renewed-${paid.id}-${forExpiry}`);
+}
+
+/** A renewal that won't be paid: auto-renew off at Cloudflare (we never
+ *  pay for it; the tick retries when Cloudflare refused), the founder
+ *  emailed (with the link to pay, when that can still help), the owner
+ *  alerted. Once per expiry. */
+export async function renewalFailed(env: Env, row: RegRow, reason: string, opts: { companyGone?: boolean } = {}): Promise<void> {
+  if (!row.expires_at) return;
+  const claimed = await env.DB.prepare(`UPDATE domain_registration SET renewal_failed_for = ?1, updated_at = ?2 WHERE id = ?3 AND (renewal_failed_for IS NULL OR renewal_failed_for != ?1) AND (renewal_paid_for IS NULL OR renewal_paid_for != ?1) RETURNING *`)
+    .bind(row.expires_at, nowIso(), row.id)
+    .first<RegRow>();
+  if (!claimed) return;
+  const off = await setAutoRenew(env, row.sandbox === 1, row.domain, false);
+  if (off.ok) await env.DB.prepare(`UPDATE domain_registration SET auto_renew = 0 WHERE id = ?`).bind(row.id).run();
+  const cents = row.renewal_cost_cents + DOMAIN_SALES.marginCents;
+  if (!opts.companyGone) await addPayment(env.DB, { reg: row, kind: "renewal", state: "failed", cents, cost: row.renewal_cost_cents, forExpiry: row.expires_at, note: reason });
+  await alertOwner(
+    env,
+    `domain_renew_failed:${row.id}:${row.expires_at}`,
+    `Domain ${row.domain}: ${opts.companyGone ? "company deleted, not renewed" : "renewal charge failed"}${off.ok ? "" : ", TURN AUTO-RENEW OFF BY HAND"}`,
+    `<p>${escapeHtml(row.domain)} (ends ${escapeHtml(day(row.expires_at))}): ${escapeHtml(reason)}. ${off.ok ? "Auto-renew is off at Cloudflare." : "Auto-renew couldn't be turned off (retried every 15 minutes): do it now in Domain Registration, or Cloudflare charges our card."}</p>`,
+    60_000
+  );
+  const end = `so ${row.domain} ends on ${day(row.expires_at)}: your website and email on it stop then, and after a grace period anyone can register it.`;
+  await emailFounder(
+    env,
+    row,
+    opts.companyGone ? `${row.domain} won't renew` : `Action needed: ${row.domain} wasn't renewed`,
+    opts.companyGone
+      ? [`The company ${row.domain} was bought for was deleted, so we don't renew it: auto-renew is off, ${end}`, "To keep it, or to move it to another registrar, reply to this email."]
+      : [
+          `We couldn't charge ${usd(cents)} to your card to renew ${row.domain} (${String(reason).slice(0, 60)}).`,
+          `Auto-renew is off now, ${end}`,
+          `To keep it, pay the renewal on the domain page: ${pageUrl(env, row)}?renew=${encodeURIComponent(row.domain)}`
+        ],
+    `domain-renew-failed-${row.id}-${row.expires_at}`
+  );
+}
+
+function cardUnusable(err: { type?: string; code?: string }): boolean {
+  return err?.type === "StripeCardError" || ["authentication_required", "card_declined", "expired_card", "payment_method_unactivated", "resource_missing"].includes(String(err?.code));
+}
+
+/** Rows of the registrar this worker is on (the crons never mix them). */
+const MODE = `sandbox = ?`;
+const modeOf = (env: Env) => (sandboxOn(env) ? 1 : 0);
+
+/**
+ * Daily: domains whose expiry is RENEW_DAYS away or less, auto-renew on,
+ * the renewal not paid: the saved card is charged once per expiry (Stripe
+ * idempotency key). A card that can't be charged: renewalFailed. Any other
+ * error: tomorrow again, but at AUTO_RENEW_OFF_DAYS it counts as failed. A
+ * company deleted: auto-renew off, the founder told. Paid but still not
+ * renewed at Cloudflare 25 days before: the owner looks. Sandbox rows are
+ * never charged.
+ */
+export async function runDomainRenewals(env: Env, now = Date.now()): Promise<{ charged: number; failed: number }> {
+  if (sandboxOn(env)) return { charged: 0, failed: 0 };
+  const until = new Date(now + DOMAIN_SALES.renewDays * DAY).toISOString();
+  const { results } = await env.DB.prepare(
+    `SELECT r.*, c.id AS company_alive FROM domain_registration r LEFT JOIN "company" c ON c.id = r.company_id
+     WHERE r.state = 'registered' AND r.sandbox = 0 AND r.auto_renew = 1 AND r.expires_at IS NOT NULL AND r.expires_at <= ? ORDER BY r.expires_at LIMIT 100`
+  )
+    .bind(until)
+    .all<RegRow & { company_alive: string | null }>();
+  let charged = 0;
+  let failed = 0;
+  for (const row of results || []) {
+    const left = (Date.parse(row.expires_at!) - now) / DAY;
+    if (row.renewal_paid_for === row.expires_at) {
+      if (left < 25) {
+        await alertOwner(env, `domain_not_renewed:${row.id}:${row.expires_at}`, `Domain ${row.domain}: paid but not renewed`, `<p>The founder paid the renewal of ${escapeHtml(row.domain)}, but Cloudflare still shows it ending ${escapeHtml(day(row.expires_at))}. Check the card on the Cloudflare account and renew it in Domain Registration.</p>`, DAY);
+      }
+      continue;
+    }
+    if (row.renewal_failed_for === row.expires_at) continue;
+    if (!row.company_alive) {
+      await renewalFailed(env, row, "the company was deleted", { companyGone: true });
+      failed++;
+      continue;
+    }
+    const cents = row.renewal_cost_cents + DOMAIN_SALES.marginCents;
+    if (!row.payment_method_id || !row.stripe_customer_id || !env.STRIPE_SECRET_KEY) {
+      await renewalFailed(env, row, "no saved card");
+      failed++;
+      continue;
+    }
+    try {
+      const pi = await domainStripe.charge(env, {
+        customer: row.stripe_customer_id,
+        paymentMethod: row.payment_method_id,
+        cents,
+        description: `Renewal of ${row.domain} for 1 year (registrar: Cloudflare, Inc.)`,
+        metadata: { op_kind: RENEWAL_CHARGE_KIND, registration_id: row.id, for_expiry: row.expires_at!, domain: row.domain, user_id: row.user_id },
+        key: `domain-renew-${row.id}-${row.expires_at}`
+      });
+      if (pi.status === "succeeded") {
+        await settleRenewal(env, row.id, pi.id, row.expires_at!);
+        charged++;
+      } else if (pi.status !== "processing") {
+        await renewalFailed(env, row, pi.status);
+        failed++;
+      }
+    } catch (e) {
+      const err = e as { type?: string; code?: string; message?: string };
+      if (cardUnusable(err) || left <= DOMAIN_SALES.autoRenewOffDays) {
+        await renewalFailed(env, row, err.code || (cardUnusable(err) ? "declined" : "couldn't charge in time"));
+        failed++;
+      } else console.error("domain renewal charge not sent", String(err?.message || e).slice(0, 200));
+    }
+  }
+  return { charged, failed };
+}
+
+/**
+ * Daily: bought domains read back from Cloudflare (expiry, auto-renew,
+ * status), the oldest first, only this worker's registrar's rows. Gone from
+ * our account after a transfer request: transferred out (a renewal paid
+ * that Cloudflare didn't carry out is refunded). Gone otherwise, or
+ * deleted: the owner looks.
+ */
+export async function refreshRegistrations(env: Env, now = Date.now(), limit = 50): Promise<number> {
+  const mode = modeOf(env);
+  const { results } = await env.DB.prepare(`SELECT * FROM domain_registration WHERE state = 'registered' AND ${MODE} ORDER BY COALESCE(checked_at, '') LIMIT ?`).bind(mode, limit).all<RegRow>();
+  let n = 0;
+  for (const row of results || []) {
+    const g = await getRegistration(env, row.sandbox === 1, row.domain);
+    const at = nowIso(now);
+    if (g.ok && g.result) {
+      const r = g.result;
+      const state = r.status === "pending_delete" ? "lapsed" : "registered";
+      await env.DB.prepare(`UPDATE domain_registration SET expires_at = COALESCE(?1, expires_at), auto_renew = COALESCE(?2, auto_renew), cf_status = ?3, state = ?4, checked_at = ?5, updated_at = ?5 WHERE id = ?6`)
+        .bind(isoOf(r.expires_at), typeof r.auto_renew === "boolean" ? (r.auto_renew ? 1 : 0) : null, r.status || null, state, at, row.id)
+        .run();
+      n++;
+    } else if (g.status === 404) {
+      const out = row.transfer_state === "requested";
+      await env.DB.prepare(`UPDATE domain_registration SET state = ?1, transfer_state = CASE WHEN ?2 THEN 'done' ELSE transfer_state END, checked_at = ?3, updated_at = ?3 WHERE id = ?4`)
+        .bind(out ? "transferred_out" : "lapsed", out ? 1 : 0, at, row.id)
+        .run();
+      // Left with this year's renewal paid but not carried out by Cloudflare: refunded
+      if (row.expires_at && row.renewal_paid_for === row.expires_at) {
+        const pay = await env.DB.prepare(`SELECT payment_intent_id FROM domain_payment WHERE registration_id = ? AND kind = 'renewal' AND state = 'succeeded' AND for_expiry = ? LIMIT 1`)
+          .bind(row.id, row.expires_at)
+          .first<{ payment_intent_id: string | null }>();
+        if (pay?.payment_intent_id) {
+          const pi = await domainStripe.payment(env, pay.payment_intent_id).catch(() => null);
+          if (pi) await refundRenewal(env, { ...row, state: out ? "transferred_out" : "lapsed" }, pi, out ? "the domain moved to another registrar before Cloudflare renewed it" : "the domain left our account before Cloudflare renewed it");
+        }
+      }
+      if (!out) await alertOwner(env, `domain_gone:${row.id}`, `Domain ${row.domain} is gone from the Cloudflare account`, `<p>${escapeHtml(row.domain)} (company ${escapeHtml(row.company_id)}) isn't in Domain Registration anymore, without a transfer request.</p>`, DAY);
+      n++;
+    } else {
+      await env.DB.prepare(`UPDATE domain_registration SET checked_at = ? WHERE id = ?`).bind(at, row.id).run();
+    }
+  }
+  return n;
+}
+
+/**
+ * Daily: every registration in our Cloudflare account against our rows.
+ * A domain registered there without a live row of ours (registered on our
+ * card for nobody, or refunded while it went through), and a registered
+ * row Cloudflare doesn't list: one owner alert with both lists.
+ */
+export async function reconcileRegistrations(env: Env): Promise<{ orphans: string[]; missing: string[] } | null> {
+  const mode = modeOf(env);
+  const list = await listRegistrations(env, mode === 1);
+  if (!list) return null;
+  const theirs = new Set(list.map((r) => r.domain_name.toLowerCase()));
+  const { results } = await env.DB.prepare(`SELECT domain, state FROM domain_registration WHERE ${MODE} AND state IN ('paid', 'registering', 'registered')`).bind(mode).all<{ domain: string; state: string }>();
+  const ours = new Map((results || []).map((r) => [r.domain, r.state]));
+  const orphans = [...theirs].filter((d) => !ours.has(d)).sort();
+  const missing = [...ours].filter(([d, s]) => s === "registered" && !theirs.has(d)).map(([d]) => d).sort();
+  if (orphans.length || missing.length) {
+    await alertOwner(
+      env,
+      "domain_reconcile",
+      `Domains: ${orphans.length} in Cloudflare without a purchase, ${missing.length} purchases not in Cloudflare`,
+      `${orphans.length ? `<p>In Domain Registration, no live purchase here (registered on our card for nobody?): ${orphans.map(escapeHtml).join(", ")}</p>` : ""}${
+        missing.length ? `<p>Registered here, not listed by Cloudflare: ${missing.map(escapeHtml).join(", ")}</p>` : ""
+      }<p>Domains you registered yourself in this account show up here too.</p>`,
+      20 * 3600_000
+    );
+  }
+  return { orphans, missing };
+}
+
+/** Every 15 minutes (this worker's registrar's rows only): registrations
+ *  still running followed; paid ones that never started (the webhook ended
+ *  early) registered; refunds that failed tried again; auto-renew turned off
+ *  where a failed renewal couldn't; checkouts past their time expired. */
+export async function domainSalesTick(env: Env, now = Date.now()): Promise<void> {
+  const db = env.DB;
+  const mode = modeOf(env);
+  const old = new Date(now - DOMAIN_SALES.followAfterMs).toISOString();
+  const { results: running } = await db.prepare(`SELECT * FROM domain_registration WHERE state = 'registering' AND ${MODE} AND registering_at < ? LIMIT 20`).bind(mode, old).all<RegRow>();
+  for (const r of running || []) await followRegistration(env, r, now);
+  const { results: paid } = await db.prepare(`SELECT * FROM domain_registration WHERE state = 'paid' AND ${MODE} AND updated_at < ? LIMIT 20`).bind(mode, old).all<RegRow>();
+  for (const r of paid || []) await registerPaid(env, r);
+  const { results: unrefunded } = await db
+    .prepare(`SELECT * FROM domain_registration WHERE state = 'failed' AND sandbox = 0 AND payment_intent_id IS NOT NULL AND refund_id IS NULL AND updated_at < ? LIMIT 20`)
+    .bind(old)
+    .all<RegRow>();
+  for (const r of unrefunded || []) await refundPurchase(env, r, r.error || "not registered", { force: true });
+  // A failed renewal whose auto-renew-off Cloudflare refused: again, until it sticks
+  const { results: stillOn } = await db
+    .prepare(`SELECT * FROM domain_registration WHERE state = 'registered' AND ${MODE} AND auto_renew = 1 AND expires_at IS NOT NULL AND renewal_failed_for = expires_at LIMIT 20`)
+    .bind(mode)
+    .all<RegRow>();
+  for (const r of stillOn || []) {
+    const off = await setAutoRenew(env, r.sandbox === 1, r.domain, false);
+    if (off.ok) await db.prepare(`UPDATE domain_registration SET auto_renew = 0, updated_at = ? WHERE id = ?`).bind(nowIso(now), r.id).run();
+  }
+  const stale = new Date(now - (DOMAIN_SALES.checkoutMinutes + 30) * 60_000).toISOString();
+  await db.prepare(`UPDATE domain_registration SET state = 'expired', updated_at = ? WHERE state = 'checkout' AND created_at < ?`).bind(nowIso(now), stale).run();
+}
+
+// ---------- Transfer out ----------
+
+/** The founder asks for the auth code (the API can't give it yet): the
+ *  owner gets the steps, with ICANN's 5 days. Not in the first 60 days. */
+export async function requestTransferOut(env: Env, o: { companyId: string; domain: string; userEmail: string }, now = Date.now()): Promise<{ ok: true } | { ok: false; error: string }> {
+  const row = await companyReg(env.DB, o.companyId, o.domain);
+  if (!row || row.state !== "registered") return { ok: false, error: "No domain bought here by that name." };
+  if (row.sandbox) return { ok: false, error: "Sandbox domains can't be transferred." };
+  const lock = row.registered_at ? Date.parse(row.registered_at) + DOMAIN_SALES.transferLockDays * DAY : 0;
+  if (lock > now) return { ok: false, error: `New domains can't move to another registrar for 60 days (ICANN): from ${new Date(lock).toISOString().slice(0, 10)}.` };
+  if (row.transfer_state === "requested") return { ok: true };
+  await env.DB.prepare(`UPDATE domain_registration SET transfer_state = 'requested', transfer_requested_at = ?1, updated_at = ?1 WHERE id = ?2`).bind(nowIso(now), row.id).run();
+  const due = new Date(now + DOMAIN_SALES.transferDays * DAY).toISOString().slice(0, 10);
+  const contact = JSON.parse(row.contact) as RegistrantContact;
+  await alertOwner(
+    env,
+    `domain_transfer:${row.id}:${now}`,
+    `Transfer out: ${row.domain} (send the code by ${due})`,
+    `<p>The founder asked to move ${escapeHtml(row.domain)} to another registrar. ICANN: send the authorization code within 5 days (by ${escapeHtml(due)}).</p>
+<ol><li>dash.cloudflare.com → Domain Registration → Manage domains → ${escapeHtml(row.domain)} → Configuration: unlock the domain, copy the authorization code.</li>
+<li>Email it to the registrant, ${escapeHtml(contact.email)} (account: ${escapeHtml(o.userEmail)}).</li></ol>
+<p>When it has left our account, the daily check marks it transferred out (renewals stop; a renewal paid but not carried out is refunded).</p>`,
+    60_000
+  );
+  await emailFounder(env, row, `${row.domain}: transfer requested`, [`We got your request to move ${row.domain} to another registrar. You get its authorization code by email by ${due}. Until it has moved, nothing changes.`], `domain-transfer-${row.id}-${now}`);
+  return { ok: true };
+}
+
+// ---------- DNS records (the domain page) ----------
+
+const DNS_TYPES = new Set(["A", "AAAA", "CNAME", "TXT", "MX"]);
+
+/** The records of a bought domain's zone (ours marked). */
+export async function dnsOf(env: Env, row: RegRow): Promise<{ records: (DnsRecord & { ours: boolean })[] } | { error: string }> {
+  if (!row.zone_id) return { error: row.sandbox ? "Sandbox domains have no DNS." : "Its DNS zone isn't made yet." };
+  const r = await listDns(env, row.zone_id);
+  if (!r.ok) return { error: "Cloudflare didn't list the records. Try again in a minute." };
+  return { records: (r.result || []).map((x) => ({ ...x, ours: x.type === "CNAME" && x.content.toLowerCase() === CNAME_TARGET && [row.domain, "www." + row.domain].includes(x.name.toLowerCase()) })) };
+}
+
+/** Add a record (A, AAAA, CNAME, TXT, MX) to a bought domain's zone. */
+export async function addRecord(env: Env, row: RegRow, f: Record<string, unknown>): Promise<{ ok: true } | { ok: false; error: string }> {
+  if (!row.zone_id || row.state !== "registered") return { ok: false, error: "This domain has no DNS here." };
+  const type = String(f.type || "").toUpperCase();
+  if (!DNS_TYPES.has(type)) return { ok: false, error: "Type: A, AAAA, CNAME, TXT or MX." };
+  const short = String(f.name ?? "").trim().toLowerCase().replace(/\.$/, "");
+  const name = !short || short === "@" ? row.domain : short === row.domain || short.endsWith("." + row.domain) ? short : `${short}.${row.domain}`;
+  if (name.length > 253 || !/^(\*\.)?([a-z0-9_]([a-z0-9_-]{0,61}[a-z0-9])?\.)*[a-z0-9-]+\.[a-z0-9-]+$/.test(name)) return { ok: false, error: "That name doesn't look right." };
+  const content = String(f.content ?? "").trim().slice(0, 2048);
+  if (!content) return { ok: false, error: "Enter the value." };
+  if (type === "A" && !/^\d{1,3}(\.\d{1,3}){3}$/.test(content)) return { ok: false, error: "An A record's value is an IPv4 address." };
+  if (type === "AAAA" && !/^[0-9a-f:]+$/i.test(content)) return { ok: false, error: "An AAAA record's value is an IPv6 address." };
+  if ((type === "CNAME" || type === "MX") && !/^[a-z0-9._-]+\.[a-z0-9-]+\.?$/i.test(content)) return { ok: false, error: "The value is a host name." };
+  const priority = type === "MX" ? Math.min(65535, Math.max(0, Math.floor(Number(f.priority) || 10))) : undefined;
+  const r = await addDns(env, row.zone_id, { type, name, content, ttl: 1, proxied: false, ...(priority !== undefined ? { priority } : {}) });
+  return r.ok ? { ok: true } : { ok: false, error: `Cloudflare refused: ${r.error?.message || r.status}` };
+}
+
+/** Delete a record; the website's own two CNAMEs stay while it's connected. */
+export async function removeRecord(env: Env, row: RegRow, id: string): Promise<{ ok: true } | { ok: false; error: string }> {
+  const list = await dnsOf(env, row);
+  if ("error" in list) return { ok: false, error: list.error };
+  const rec = list.records.find((r) => r.id === id);
+  if (!rec) return { ok: false, error: "No such record." };
+  if (rec.ours && row.connected_at) return { ok: false, error: "That record keeps the website on this domain." };
+  const r = await deleteDns(env, row.zone_id!, id);
+  return r.ok ? { ok: true } : { ok: false, error: `Cloudflare refused: ${r.error?.message || r.status}` };
+}
+
+/** Email on a domain bought here (setupMailDomain): its zone is ours, so
+ *  the records are made at once, as Connect with Cloudflare would. Null
+ *  when the domain isn't one of the company's bought here. */
+export async function mailRecordsForBought(env: Env, companyId: string, domain: string): Promise<{ done: boolean; left: number; error?: string } | null> {
+  if (!registrarConfigured(env)) return null;
+  const row = await companyReg(env.DB, companyId, domain).catch(() => null);
+  if (!row || row.state !== "registered" || row.sandbox || !row.zone_id) return null;
+  const r = await applyMailRecords(env, env.CF_REGISTRAR_TOKEN!, companyId, domain);
+  return { done: r.code === "done", left: r.left, ...(r.error ? { error: r.error } : {}) };
+}
+
+// ---------- Emails ----------
+
+function pageUrl(env: Env, row: Pick<RegRow, "company_id">, origin?: string): string {
+  return `${(origin || env.BETTER_AUTH_URL || "https://openpolsia.com").replace(/\/$/, "")}/dashboard/${encodeURIComponent(row.company_id)}/domains`;
+}
+
+async function emailFounder(env: Env, row: RegRow, subject: string, lines: string[], key: string): Promise<void> {
+  const u = await env.DB.prepare(`SELECT email, brand FROM "user" WHERE id = ?`).bind(row.user_id).first<{ email: string | null; brand: string | null }>();
+  if (!u?.email || !env.RESEND_API_KEY || !(await reserveDailyCap(env.DB, "domain_email"))) return;
+  await sendPlatformEmail(env.RESEND_API_KEY, { to: u.email, subject, text: ["Hi,", "", ...lines, "", "OpenPolsia"].join("\n"), brand: brandOf(u.brand) }, key);
+}

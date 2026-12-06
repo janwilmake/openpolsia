@@ -218,7 +218,7 @@ export const CAPABILITIES: Capability[] = [
       ["Changes", "You make the DNS change (or Cloudflare does); your AI can't"]
     ],
     faq: [
-      ["Can it buy a domain for me?", "No. Bring a domain you own, at any provider."],
+      ["Can it buy a domain for me?", "Soon: your AI checks a name with <code>checkDomain</code>, you pay Cloudflare's price plus $3 a year, and it is registered in your name and put on your website. Until then, bring a domain you own, at any provider."],
       ["My domain is at Cloudflare", "Then Connect with Cloudflare sets the records for you."],
       ["Why isn't my domain working yet?", "Ask your AI to check it: <code>checkDomain</code> says what DNS shows now and what to change."]
     ]

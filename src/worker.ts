@@ -24,6 +24,9 @@ import { activeOwnDomains } from "./capabilities/hosting/app-address";
 import { COMPANY_SEO_COLUMNS, seoTarget } from "./capabilities/hosting/app-seo";
 import { PLATFORM_DOMAIN, companyAddress, isPlatformApex, isSitesApex, onPlatformDomain, onSitesDomain, onTrialSitesDomain, siteLabel, slugOfCompanyAddress } from "./platform/hosts";
 import { handleDomainRoutes, domainPage } from "./capabilities/domains/domain-routes";
+import { handleDomainSalesRoutes } from "./capabilities/domains/domain-sales-routes";
+import { domainSalesActive, domainSalesTick, reconcileRegistrations, refreshRegistrations, runDomainRenewals } from "./capabilities/domains/domain-sales";
+import { registrarConfigured } from "./capabilities/domains/registrar";
 import { checkPendingDomains, aliasRedirect } from "./capabilities/domains/domain-setup";
 import { cleanupOAuthStates } from "./capabilities/domains/domain-cloudflare";
 import { IMAGE_TRANSFORM_PATH, publicImageTransformResponse } from "./capabilities/files/image-transform";
@@ -269,6 +272,23 @@ export default {
       ctx.waitUntil(pruneLinkedInPageChoices(env).catch((e) => console.log("linkedin page choice prune failed", String(e).slice(0, 120))));
       // Threads and Instagram tokens renewed before their 60 days end; old Facebook Page choices
       ctx.waitUntil(metaCron(env).catch((e) => console.log("meta social cron failed", String(e).slice(0, 120))));
+      // Domains bought here (domain-sales.ts): read back from Cloudflare, then
+      // renewals charged 35 days before expiry, then the account reconciled
+      // (with DOMAIN_SALES off too, once something was bought; the token
+      // alone runs nothing)
+      if (registrarConfigured(env)) {
+        ctx.waitUntil(
+          domainSalesActive(env)
+            .then(async (on) => {
+              if (!on) return;
+              await refreshRegistrations(env);
+              const r = await runDomainRenewals(env);
+              if (r.charged || r.failed) console.log("domain renewals", r.charged, "charged", r.failed, "failed");
+              await reconcileRegistrations(env);
+            })
+            .catch((e) => console.log("domain renewals failed", String(e).slice(0, 120)))
+        );
+      }
       // Reminders to set up the weekly review, until it emails the founder (weekly-review.ts)
       ctx.waitUntil(sendWeeklyNudges(env).then((n) => n && console.log("weekly review reminders sent", n)).catch((e) => console.log("weekly review reminders failed", String(e).slice(0, 120))));
     } else if (controller.cron === DOMAIN_CHECK_CRON) {
@@ -280,6 +300,8 @@ export default {
       ctx.waitUntil(refreshStaleAccounts(env).catch((e) => console.log("stripe account refresh failed", String(e).slice(0, 120))));
       ctx.waitUntil(checkPendingDomains(env).catch((e) => console.log("custom domain check failed", String(e).slice(0, 120))));
       ctx.waitUntil(cleanupOAuthStates(env).catch((e) => console.log("oauth state cleanup failed", String(e).slice(0, 120))));
+      // Domains bought here: registrations still running, refunds to retry (domain-sales.ts)
+      if (registrarConfigured(env)) ctx.waitUntil(domainSalesActive(env).then((on) => (on ? domainSalesTick(env) : undefined)).catch((e) => console.log("domain sales tick failed", String(e).slice(0, 120))));
       // Email domains that aren't verified yet (mail-domain.ts)
       ctx.waitUntil(checkMailDomains(env).catch((e) => console.log("mail domain check failed", String(e).slice(0, 120))));
       // Files of deleted apps and companies that weren't all deleted yet
@@ -441,6 +463,11 @@ export default {
     // as a short-lived signed token (see repos-host.ts) ---
     const reposLogin = await handleReposLogin(request, env, url, auth);
     if (reposLogin) return reposLogin;
+
+    // --- Domains bought here: the page, the purchase form, renewal, transfer
+    // out, DNS (domain-sales-routes.ts; nothing without CF_REGISTRAR_TOKEN) ---
+    const salesRes = await handleDomainSalesRoutes(request, env, url, auth);
+    if (salesRes) return salesRes;
 
     // --- Own domains: status, connect, Connect with Cloudflare, share page (see domain-routes.ts) ---
     const domainRes = await handleDomainRoutes(request, env, url, auth);

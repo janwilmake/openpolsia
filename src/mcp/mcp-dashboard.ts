@@ -39,6 +39,7 @@ import { catchAllText, listMailRoutes, removeMailRoute, setMailRoute } from "../
 import { ownDomainAddress } from "../capabilities/email/mail";
 import { companyAddress } from "../platform/hosts";
 import { usesCloudflare } from "../capabilities/domains/domain-cloudflare";
+import { mailRecordsForBought } from "../capabilities/domains/domain-sales";
 import { listRepos, reposHostUrl } from "../capabilities/git/repos";
 import { mcpFileTools } from "./mcp-files";
 import { noteValue } from "./mcp-tools";
@@ -358,7 +359,11 @@ export function mcpDashboardTools(ctx: ToolContext) {
           }
           return { error: r.error };
         }
-        return mailView(ctx, (await getMailDomain(ctx.db, ctx.companyId, r.row.domain)) || r.row);
+        // A domain bought here: its zone is ours, the records are made now (domain-sales.ts)
+        const bought = await mailRecordsForBought(ctx.env, ctx.companyId, r.row.domain);
+        const fresh = (await getMailDomain(ctx.db, ctx.companyId, r.row.domain)) || r.row;
+        if (bought) return { ...(await mailView(ctx, fresh)), recordsAdded: bought.done ? "all" : bought.error || `${bought.left} left` };
+        return mailView(ctx, fresh);
       }
     }),
 

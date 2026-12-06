@@ -79,6 +79,21 @@ export interface Env {
    *  OAuth client id (a var) and secret (a secret) */
   CF_OAUTH_CLIENT_ID?: string;
   CF_OAUTH_CLIENT_SECRET?: string;
+  /** Domains bought here (domain-sales.ts): "1" sells new ones (off by
+   *  default). Renewals and status of domains already bought run whenever
+   *  CF_REGISTRAR_TOKEN and CF_REGISTRAR_ACCOUNT_ID are set and something
+   *  was bought, flag or not; the token alone changes nothing. */
+  DOMAIN_SALES?: string;
+  /** "1": the Registrar's sandbox (registrar-sandbox endpoints: fake
+   *  domains, nothing billed) and no Stripe payment (a confirm button) */
+  DOMAIN_SALES_SANDBOX?: string;
+  /** The SEPARATE Cloudflare account domains are registered in (and their
+   *  zones live in), never the platform's: a leaked registrar token can't
+   *  touch openpolsia.com. Required; there is no fallback. */
+  CF_REGISTRAR_ACCOUNT_ID?: string;
+  /** Secret: API token scoped to CF_REGISTRAR_ACCOUNT_ID only, with
+   *  Registrar (edit), Zone (edit) and DNS (edit) */
+  CF_REGISTRAR_TOKEN?: string;
   /** First-party social posting (social.ts): each network's developer app.
    *  Unset: that network answers "Not available yet: <network> app pending
    *  approval" (Bluesky needs no app). The redirect URIs to register:

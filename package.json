@@ -9,6 +9,7 @@
     "ai-recommend": "esbuild scripts/ai-recommend-check.ts --bundle --platform=node --format=esm --packages=external --outfile=node_modules/.cache/ai-recommend.mjs --log-level=warning && node node_modules/.cache/ai-recommend.mjs",
     "check:analytics": "node scripts/check.mjs analytics",
     "check:domains": "node scripts/check.mjs domains",
+    "check:domain-sales": "node scripts/check.mjs domain-sales",
     "check:repos": "node scripts/check.mjs repos",
     "check:files": "node scripts/check.mjs files",
     "check:funnel": "node scripts/check.mjs funnel",
