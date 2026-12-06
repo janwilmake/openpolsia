@@ -41,6 +41,8 @@ What waits on whom. Updated by Claude at the end of every work session; last upd
 
 ## In progress (Claude)
 
+- [ ] **Client pages redesign** ([#194](https://github.com/janwilmake/openpolsia/pull/194), open): per-client branded pages, 12 more clients (Cowork, Copilot, Windsurf, Cline, Zed, goose, LM Studio, Raycast, Perplexity, Grok, Le Chat, Kimi Code), capability pages (/website, /email, /newsletter, /domains, /payments, /social, /booking), /agents index, robots.txt + sitemap.xml on both brands. Decisions made; ready to merge and deploy.
+
 - [ ] **src/ in folders** ([#182](https://github.com/janwilmake/openpolsia/pull/182)): `src/` into `platform/`, `mcp/` and `capabilities/<name>/`, move-only, plus a separate commit with the review fixes of #181. Merged; #166 is rebased on it, #144 still to do. Next, its own PR: split `apps.ts`.
 - [ ] **Wallet**: each paid company includes $50 usage a month (was $20); one wallet per account for the rest, top-ups from $10, optional auto-recharge, a monthly wallet cap per company. Review before merge (money).
 - [ ] **Billing link**: `/billing` on both brands (Stripe portal or subscribe); `createCompany` and the `billing` tool give it.
