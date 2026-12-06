@@ -120,6 +120,8 @@ export const TOOL_META: Record<string, ToolMeta> = {
   getAnalytics: read("Website Analytics"),
   // Only builds links: the founder posts
   shareLinks: read("Share Links"),
+  // Only counts what the founder's business needs (business-fit.ts)
+  businessFit: read("Business Fit and Other Tools"),
   // A new slug changes the website and email addresses; the old ones stop
   updateCompany: destructive("Update Company", true, true),
 

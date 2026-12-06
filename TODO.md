@@ -148,6 +148,7 @@ Top 5, decided 6 Dec:
 ## Done this week
 
 - 7 Dec: business types (`research/business-types.md`): fit and gaps for 57 types, Platform or Recipe per gap, a companion MCP server per gap, the cross-cutting ranking in ROADMAP.
+- 7 Dec: business fit (#227, live): `businessFit` names what we cover per business type, the gaps (platform, recipe, elsewhere) and an official companion MCP server per gap; gap hits counted in `/admin/metrics`; `/works-with` on both brands; MCP instructions and start-my-business say to check it at the start and when the founder asks for something we can't do.
 - 7 Dec: paid ads, scale to thousands (`research/ads.md`): only networks that scale programmatically to thousands of founders; TikTok, Snapchat, Meta 2-tier, Microsoft, Google in that order; Reddit, LinkedIn, X, Pinterest dropped.
 - 7 Dec: paid ads research (`research/ads.md`): first-party through our own ad accounts in a BV, the legal and VAT points, 10 networks ranked, the build plan; ADS on top of this file, ads first in ROADMAP.
 - 6 Dec: Polsia comparison (`research/polsia-comparison.md`), `/vs/polsia` table with social, posting, media, landing design, domains, test mode, cold outreach, Google Business and ads; decisions in ROADMAP and `research/tools-roi.md` (cold outreach as recipe batch C).

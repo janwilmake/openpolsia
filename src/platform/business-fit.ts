@@ -1,0 +1,437 @@
+// Business fit: for each kind of business, what OpenPolsia covers, what it
+// doesn't (gaps), and which other MCP server the founder can add next to it
+// for each gap. The founder's AI lives in an MCP client, so a gap needn't
+// stop anyone: it adds a companion server in the same client.
+//
+// Source: research/business-types.md (7 Dec 2026): 57 types in 11
+// categories, gaps tagged P (platform: needs our account, money, shared
+// risk or infrastructure), R (recipe: the founder's AI builds it here from
+// our primitives) or X (elsewhere: needs the founder's own account at
+// another service), and "Companion tools": official vendor MCP servers with
+// hosted URLs, each checked on the vendor's own page that day. Only those
+// are here; nothing invented. Many are labelled beta by their vendors.
+//
+// The type is picked by the model from the list (businessFit without type
+// returns it), never by keyword matching here. What a founder's agent
+// asked for is recorded per company (migration 0071): the type's gaps
+// (business_fit, the latest per company) and each gap hit mid-work
+// (business_gap_hit), for /admin/metrics "Gaps founders hit". No personal
+// data: ids, a type, gap ids and, for a hit outside the list, a few words
+// of what was asked (one line, 120 characters). Both go with the company
+// (forgetBusinessFit, companies.ts). A missing table never fails a call.
+//
+// No imports but evals.ts (none of its own): the tool (mcp/tools/fit.ts),
+// the public page (/works-with) and the checks use it as it is.
+import { notEvalCompany } from "./evals";
+
+export type GapKind = "platform" | "recipe" | "elsewhere";
+export type Fit = "green" | "yellow" | "red";
+
+export interface Companion {
+  id: string;
+  /** What to call it */
+  name: string;
+  vendor: string;
+  /** The hosted MCP server, or null (one URL per account: the docs say) */
+  url: string | null;
+  /** The vendor's own page about it */
+  docs: string;
+  /** By the vendor itself (every one here) */
+  official: true;
+  /** A hosted server (every one here); local ones aren't listed */
+  where: "remote";
+  /** The vendor calls it beta or early access */
+  beta?: true;
+  /** What it does, and its catch */
+  note: string;
+}
+
+const c = (id: string, name: string, vendor: string, url: string | null, docs: string, note: string, beta = false): Companion => ({
+  id,
+  name,
+  vendor,
+  url,
+  docs,
+  official: true,
+  where: "remote",
+  ...(beta ? { beta: true as const } : {}),
+  note
+});
+
+/** The companion servers, by id (research/business-types.md, "Companion
+ *  tools", opened 7 Dec 2026). */
+export const COMPANIONS: Record<string, Companion> = Object.fromEntries(
+  [
+    c("docusign", "Docusign", "Docusign", "https://mcp.docusign.com/mcp", "https://www.docusign.com/blog/developers/docusign-mcp-server-general-availability", "Envelopes from templates or files"),
+    c("pandadoc", "PandaDoc", "PandaDoc", "https://mcp.pandadoc.com/v1/mcp", "https://developers.pandadoc.com/docs/use-pandadoc-mcp-server", "Proposals and signing from templates"),
+    c("infobip", "Infobip", "Infobip", "https://mcp.infobip.com/sms", "https://www.infobip.com/docs/mcp/using-mcp", "SMS; WhatsApp at https://mcp.infobip.com/whatsapp. The trial sends to verified numbers only"),
+    c("bird", "Bird", "Bird", "https://mcp.bird.com", "https://bird.com/docs/ai/mcp-server", "SMS, WhatsApp, email"),
+    c("shippo", "Shippo", "Shippo", "https://mcp.shippo.com", "https://docs.goshippo.com/guides/mcp-server", "Rates, labels, tracking, customs"),
+    c("sendcloud", "Sendcloud", "Sendcloud", "https://mcp.sendcloud.com/mcp", "https://sendcloud.dev/docs/getting-started/mcp-server", "EU; labels, returns, service points"),
+    c("shopify", "Shopify", "Shopify", "https://setup.shopify.com/mcp", "https://help.shopify.com/en/manual/ai-powered-tools/connecting-ai-tools/shopify-connector-for-claude", "Products, inventory, orders, customers"),
+    c("woocommerce", "WooCommerce", "WooCommerce", null, "https://woocommerce.com/document/woocommerce-ai/mcp-server", "One URL per store; needs the WooCommerce AI plugin"),
+    c("square", "Square", "Square", "https://mcp.squareup.com/mcp", "https://developer.squareup.com/docs/mcp", "Payments, catalogue, inventory", true),
+    c("sumup", "SumUp", "SumUp", "https://mcp.sumup.com/mcp", "https://developer.sumup.com/tools/llms/mcp-server", "Terminal payments through its Cloud API"),
+    c("stripe", "Stripe (own account)", "Stripe", "https://mcp.stripe.com", "https://docs.stripe.com/mcp", "Reads Connect accounts and payouts; can't onboard sellers or pay out. Still a gap"),
+    c("hubspot", "HubSpot", "HubSpot", "https://mcp.hubspot.com", "https://developers.hubspot.com/docs/build-with-ai/remote-mcp-server", "The directory connector needs no setup"),
+    c("attio", "Attio", "Attio", "https://mcp.attio.com/mcp", "https://docs.attio.com/mcp/overview", "People, companies, deals, notes"),
+    c("calendly", "Calendly", "Calendly", "https://mcp.calendly.com", "https://help.calendly.com/hc/en-us/articles/36734570264855-Connect-Calendly-to-your-AI-tools-with-Calendly-MCP", "All plans; books, cancels, single-use links"),
+    c("cal-com", "Cal.com", "Cal.com", "https://mcp.cal.com/mcp", "https://cal.com/docs/mcp-server", "Bookings, event types, availability"),
+    c("moneybird", "Moneybird", "Moneybird", "https://moneybird.com/mcp/v1/read_write", "https://developer.moneybird.com/tools/mcp", "Netherlands; read or read-write, no deletes"),
+    c("xero", "Xero", "Xero", "https://mcp.xero.com/mcp", "https://developer.xero.com/documentation/guides/remote-mcp/overview", "The directory connector is read-only"),
+    c("quickbooks", "QuickBooks", "Intuit", "https://ai-inc.quickbooks.intuit.com/v1/mcp", "https://quickbooks.intuit.com/learn-support/en-us/help-article/accounting-bookkeeping/use-quickbooks-connector-claude/L3YBlo6Ht_US_en_US", "US only"),
+    c("kit", "Kit", "Kit", "https://app.kit.com/mcp", "https://developers.kit.com/mcp/kit-mcp", "Paid plans; sequences, tags; broadcasts saved as drafts"),
+    c("brevo", "Brevo", "Brevo", "https://mcp.brevo.com/v1/brevo/mcp", "https://developers.brevo.com/docs/mcp-protocol", "Import, campaigns, SMS; the full server is early access", true),
+    c("harvest", "Harvest", "Harvest", "https://api.harvestapp.com/mcp", "https://support.getharvest.com/hc/en-us/articles/46293697226381-Harvest-MCP", "Timers, entries, budgets"),
+    c("toggl", "Toggl", "Toggl", "https://focus.toggl.com/mcp", "https://docs.toggl.com/toggl-mcp-and-cl", "All plans"),
+    c("givebutter", "Givebutter", "Givebutter", "https://mcp.givebutter.com/mcp", "https://docs.givebutter.com/ai-connections/connect/overview", "Read-only", true),
+    c("meta-ads", "Meta Ads", "Meta", "https://mcp.facebook.com/ads", "https://developers.facebook.com/documentation/ads-commerce/ads-ai-connectors/ads-mcp-server/ads-mcp-server-overview", "In the founder's own ad account; creates campaigns and spends money"),
+    c("tiktok-ads", "TikTok Ads", "TikTok", "https://business-api.tiktok.com/open_mcp/tt-ads-mcp-flat", "https://ads.tiktok.com/resources/help/article/about-tiktok-for-business-mcp-server", "In the founder's own ad account; full campaign management"),
+    c("dataforseo", "DataForSEO", "DataForSEO", "https://mcp.dataforseo.com/v3/mcp", "https://dataforseo.com/model-context-protocol", "Pay as you go; the cheapest"),
+    c("semrush", "Semrush", "Semrush", "https://mcp.semrush.com/v2/mcp", "https://developer.semrush.com/api/basics/semrush-mcp", "Paid API plan"),
+    c("canva", "Canva", "Canva", "https://mcp.canva.com/mcp", "https://www.canva.dev/docs/mcp", "Designs, brand kits, PDF, PNG, MP4"),
+    c("heygen", "HeyGen", "HeyGen", "https://mcp.heygen.com/mcp/v1/", "https://developers.heygen.com/docs/mcp/overview", "Avatar videos, paid in credits"),
+    c("runway", "Runway", "Runway", "https://mcp.runwayml.com/mcp", "https://help.runwayml.com/hc/en-us/articles/51931843164691-Connecting-to-Runway-MCP", "Image and video generation, credits"),
+    c("webflow", "Webflow", "Webflow", "https://mcp.webflow.com/mcp", "https://developers.webflow.com/mcp/reference/overview", "CMS items, pages, roles"),
+    c("wordpress-com", "WordPress.com", "Automattic", "https://public-api.wordpress.com/wpcom/v2/mcp/v1", "https://developer.wordpress.com/docs/mcp", "Free-plan access unclear after 30 Nov 2026"),
+    c("mux", "Mux", "Mux", "https://mcp.mux.com", "https://www.mux.com/docs/integrations/mcp-server", "The whole API; use a read-only token"),
+    c("vimeo", "Vimeo", "Vimeo", "https://mcp.vimeo.com/mcp", "https://help.vimeo.com/hc/en-us/articles/49442010684689", "Professional plan", true),
+    c("zoom", "Zoom", "Zoom", "https://mcp.zoom.us/mcp/meeting/streamable", "https://developers.zoom.us/docs/mcp/zoom-meetings-mcp-server/", "Use the directory connector; transcripts"),
+    c("kajabi", "Kajabi", "Kajabi", "https://mcp.kajabi.com/mcp", "https://help.kajabi.com/articles/api-integrations/connect-kajabi-to-claude-or-chatgpt", "Drafts courses, offers, pages"),
+    c("circle", "Circle", "Circle", "https://app.circle.so/api/mcp", "https://help.circle.so/p/sso-and-integrations/api/get-to-know-the-circle-mcp", "Business plan"),
+    c("luma", "Luma", "Luma", "https://mcp.luma.com", "https://help.luma.com/p/mcp", "Events, tickets, guests"),
+    c("tito", "Tito", "Tito", "https://go.tito.io/api/mcp", "https://go.tito.io/whats-new?area=api", "Ticketing, since Nov 2026"),
+    c("buffer", "Buffer", "Buffer", "https://mcp.buffer.com/mcp", "https://developers.buffer.com/guides/integrations/mcp.html", "Can publish at once: no approval card"),
+    c("metricool", "Metricool", "Metricool", "https://ai.metricool.com/mcp", "https://help.metricool.com/how-to-connect-metricools-mcp-eqp9h", "Any plan, including Free"),
+    c("clickup", "ClickUp", "ClickUp", "https://mcp.clickup.com/mcp", "https://developer.clickup.com/docs/connect-an-ai-assistant-to-clickups-mcp-server", "All plans"),
+    c("asana", "Asana", "Asana", "https://mcp.asana.com/v2/mcp", "https://developers.asana.com/docs/using-asanas-mcp-server", "Use the directory connector (a pasted URL needs your own OAuth app)"),
+    c("posthog", "PostHog", "PostHog", "https://mcp.posthog.com/mcp", "https://posthog.com/docs/model-context-protocol", "Analytics for sites hosted elsewhere"),
+    c("plausible", "Plausible", "Plausible", "https://plausible.io/mcp", "https://plausible.io/docs/mcp", "Read-only")
+  ].map((x) => [x.id, x])
+);
+
+export interface Gap {
+  id: string;
+  label: string;
+  kind: GapKind;
+  /** Where it stands on our side, when the research says (never a date) */
+  status?: string;
+  /** Companion ids, best first; none when the research found none */
+  use: string[];
+  /** What works meanwhile without another account, when there is something */
+  meanwhile?: string;
+}
+
+const g = (id: string, label: string, kind: GapKind, use: string[] = [], more: { status?: string; meanwhile?: string } = {}): Gap => ({ id, label, kind, use, ...more });
+
+/** Every gap a type below can have (research/business-types.md). */
+export const GAPS: Record<string, Gap> = Object.fromEntries(
+  [
+    // Selling to and serving customers
+    g("customer-login", "Customer login, client portal, member or paywalled pages", "recipe", [], { status: "Google login for apps queued", meanwhile: "a magic-link login the founder's AI builds into the app" }),
+    g("cms", "Content the founder or client edits without the AI (CMS)", "recipe", ["webflow", "wordpress-com"]),
+    g("e-signature", "Proposals and e-signatures", "recipe", ["docusign", "pandadoc"], { meanwhile: "Stripe quotes and invoices" }),
+    g("qualified-signature", "Qualified e-signatures", "elsewhere", ["docusign", "pandadoc"]),
+    g("shop", "Shop: catalogue, cart, stock, returns", "recipe", ["shopify", "woocommerce"], { status: "recipe batch B" }),
+    g("shipping", "Shipping labels", "elsewhere", ["shippo", "sendcloud"]),
+    g("print-on-demand", "Print-on-demand orders (Printful, Gelato)", "platform", ["shopify", "woocommerce"]),
+    g("supplier-sync", "Supplier and stock sync (dropshipping)", "elsewhere", ["shopify", "woocommerce"]),
+    g("marketplace-listings", "Marketplace listings (Etsy and similar)", "recipe", [], { meanwhile: "the AI drafts the listing, the founder pastes it" }),
+    g("vat", "VAT (Stripe Tax, OSS)", "platform", ["moneybird", "xero", "quickbooks"], { status: "queued" }),
+    g("in-person-payments", "In-person payments, a till", "platform", ["square", "sumup"], { meanwhile: "a QR code to a payment link" }),
+    g("payouts", "Payouts to the founder's own sellers (marketplace)", "platform", ["stripe"]),
+    g("delivery-slots", "Delivery slots and zones", "recipe"),
+    g("reservations", "Table reservations", "recipe", [], { meanwhile: "a booking page for covers" }),
+    g("delivery-platforms", "Delivery platforms (Uber Eats, Deliveroo)", "elsewhere"),
+    g("stays", "Nightly stays with deposits, OTA calendars", "recipe", ["calendly", "cal-com"], { meanwhile: "booking reads iCal busy times" }),
+    g("staff-scheduling", "Several staff calendars, recurring visits, job scheduling", "recipe", ["calendly", "cal-com"]),
+    g("classes", "Classes with capacity, class or lesson packs, check-in", "recipe", ["calendly", "cal-com"]),
+    g("tickets", "Tickets with QR and check-in", "recipe", ["luma", "tito"]),
+    g("course", "Courses and memberships: gated lessons, progress, certificates", "recipe", ["kajabi", "circle"]),
+    g("community", "Community: member login, roles, chat", "recipe", ["kajabi", "circle"]),
+    g("galleries", "Client galleries", "recipe", [], { meanwhile: "files and download links" }),
+    g("time-tracking", "Time tracking", "recipe", ["harvest", "toggl"]),
+    g("donation-receipts", "Donation receipts per country, Gift Aid", "recipe", ["givebutter"]),
+    g("nonprofit-fee", "A nonprofit fee rate", "platform", [], { status: "a decision" }),
+    g("shifts", "Volunteer shift sign-up", "recipe"),
+    g("podcast", "Podcast feed and audio hosting, directories", "recipe"),
+    // Reaching customers
+    g("sms", "SMS and WhatsApp messages and reminders", "platform", ["infobip", "bird"], { status: "not now" }),
+    g("phone", "Phone calls", "platform", [], { status: "not now" }),
+    g("google-business", "Google Business Profile and reviews", "platform", [], { status: "API access applied" }),
+    g("social-networks", "Posting on Instagram, Facebook, TikTok, YouTube, Pinterest, LinkedIn pages", "platform", ["buffer", "metricool"], { status: "built, waiting on the networks' review" }),
+    g("content-calendar", "A content calendar across networks", "platform", ["buffer", "metricool"], { meanwhile: "scheduled posts, a week approved in one sitting" }),
+    g("media-generation", "Image and video generation", "platform", ["canva", "heygen", "runway"], { status: "not now" }),
+    g("ads", "Paid ads", "platform", ["meta-ads", "tiktok-ads"], { status: "first-party ads in progress" }),
+    g("sequences", "Email sequences, segments, list import", "platform", ["kit", "brevo"], { meanwhile: "transactional email from apps; the newsletter (double opt-in)" }),
+    g("paid-newsletter", "Paid newsletter tier and referrals", "recipe", ["kit", "brevo"]),
+    g("rank-tracking", "Rank tracking, keywords, Search Console", "platform", ["dataforseo", "semrush"]),
+    g("display-ads", "Display ads on the site", "elsewhere"),
+    g("linkedin-messages", "LinkedIn messages", "elsewhere"),
+    // Running the company
+    g("seats", "Team seats and roles", "platform", ["clickup", "asana"], { status: "planned (multiplayer)" }),
+    g("handover", "Handing a company to a client (ownership transfer)", "platform", [], { status: "planned (multiplayer)", meanwhile: "the repo clone link" }),
+    g("white-label", "White label (a brand per agency)", "platform"),
+    g("agency-pricing", "Agency pricing for many companies", "platform", [], { status: "a decision" }),
+    g("review-links", "Client review and approval of previews", "recipe", ["clickup", "asana"]),
+    g("client-report", "A monthly client report", "recipe", ["posthog", "plausible"]),
+    g("client-tools", "Clients' own tools by OAuth (GA4, Search Console, their CRM)", "platform", [], { meanwhile: "API keys by uploadSecretLink; the vendor's own MCP server" }),
+    g("crm", "CRM views", "recipe", ["hubspot", "attio"]),
+    g("accounting", "Accounting software", "elsewhere", ["moneybird", "xero", "quickbooks"]),
+    g("video-room", "Video meetings and live sessions", "platform", ["zoom"]),
+    g("video-hosting", "Video hosting and streaming", "platform", ["mux", "vimeo"]),
+    // Building software
+    g("bot-protection", "Bot protection on app forms", "platform"),
+    g("api-keys", "API keys and rate limits for customers", "recipe"),
+    g("docs-status", "Docs site and status page", "recipe"),
+    g("queues", "Queues and long-running jobs", "platform"),
+    g("vector-index", "A vector index past a few thousand passages", "platform"),
+    g("document-processing", "Document processing (CVs, invoices, contracts)", "platform"),
+    g("sso", "SSO for customers' teams", "platform"),
+    g("customer-db", "Connecting to a customer's database", "platform"),
+    g("data-rules", "EU data residency; health, legal or minors' data rules", "platform"),
+    g("health-records", "Patient records", "elsewhere"),
+    g("app-stores", "App store accounts and review", "elsewhere")
+  ].map((x) => [x.id, x])
+);
+
+/** What OpenPolsia covers, by id (the live column of the research). */
+export const COVERED: Record<string, string> = {
+  site: "Website and apps: preview, test, live, rollback; database, files, crons",
+  domain: "Own domain for the website and email",
+  inbox: "Company email: inbox and replies",
+  payments: "Stripe payments: checkout, payment links, subscriptions",
+  invoices: "Invoices and quotes (Stripe)",
+  metered: "Usage billing (Stripe meters) and the billing portal",
+  downloads: "Digital downloads with licence keys",
+  booking: "Booking pages, paid bookings, iCal busy times",
+  "app-email": "Email from apps: confirmations, receipts",
+  newsletter: "Newsletter: double opt-in sign-ups, approved sends",
+  outreach: "Cold outreach email, 20 first contacts a day",
+  posting: "Posts on LinkedIn, X, Bluesky, Threads, Mastodon, Telegram, Discord, on approval",
+  ai: "AI models, PDFs and screenshots in apps",
+  analytics: "Cookie-free analytics per channel, SEO basics",
+  routines: "Weekly review, routines, approval cards"
+};
+
+/** Every type gets these. */
+const BASE = ["site", "domain", "inbox", "payments", "analytics", "routines"];
+
+export interface BusinessType {
+  id: string;
+  category: string;
+  name: string;
+  fit: Fit;
+  /** When the fit depends on something (B2B or B2C) */
+  fitNote?: string;
+  /** COVERED ids on top of BASE */
+  covers: string[];
+  /** GAPS ids, biggest first */
+  gaps: string[];
+}
+
+const t = (category: string) => (id: string, name: string, fit: Fit, covers: string[], gaps: string[], fitNote?: string): BusinessType => ({ id, category, name, fit, ...(fitNote ? { fitNote } : {}), covers, gaps });
+
+const agency = t("Agencies");
+const software = t("Software, SaaS, indie hackers");
+const commerce = t("E-commerce and D2C");
+const digital = t("Digital products and creators");
+const local = t("Local services");
+const pro = t("Professional services");
+const food = t("Hospitality and food");
+const events = t("Events and education");
+const market = t("Marketplaces and communities");
+const media = t("Media and publishing");
+const nonprofit = t("Nonprofits and associations");
+
+/** The 57 types (research/business-types.md, 7 Dec 2026), and "other". */
+export const BUSINESS_TYPES: BusinessType[] = [
+  agency("agency-web", "Web design and development agency", "yellow", ["invoices", "app-email"], ["cms", "handover", "agency-pricing", "white-label", "seats"]),
+  agency("agency-ai", "AI and automation agency", "yellow", ["ai", "invoices"], ["client-tools", "queues", "vector-index", "document-processing", "handover"]),
+  agency("agency-social", "Social media agency", "yellow", ["posting", "invoices"], ["social-networks", "media-generation", "content-calendar"], "red for B2C brands that live on Instagram and TikTok"),
+  agency("agency-ads", "Performance and ads agency", "red", ["invoices"], ["ads", "client-report"]),
+  agency("agency-email", "Email marketing agency", "red", ["newsletter", "app-email", "invoices"], ["sequences"]),
+  agency("agency-seo", "SEO and content agency", "yellow", ["invoices"], ["rank-tracking", "cms", "client-report"]),
+  agency("agency-design", "Branding and design agency", "yellow", ["invoices"], ["media-generation", "review-links", "e-signature"]),
+
+  software("saas", "Micro-SaaS (B2C or B2B)", "yellow", ["metered", "app-email", "ai"], ["customer-login", "bot-protection", "api-keys", "docs-status"]),
+  software("ai-product", "AI product or wrapper", "green", ["ai", "metered", "app-email"], ["vector-index", "queues"]),
+  software("dev-tool", "Developer tool or API", "yellow", ["metered", "app-email"], ["api-keys", "docs-status"]),
+  software("b2b-saas", "B2B SaaS for larger customers", "red", ["metered", "app-email"], ["data-rules", "sso", "document-processing", "customer-db"]),
+  software("app-or-extension", "Browser extension or mobile app (backend here)", "red", ["metered", "app-email"], ["app-stores"]),
+
+  commerce("shop", "Own products with stock", "yellow", ["app-email", "posting"], ["shop", "shipping", "vat", "social-networks", "ads", "media-generation"]),
+  commerce("print-on-demand", "Print-on-demand", "red", ["posting"], ["print-on-demand"]),
+  commerce("dropshipping", "Dropshipping", "red", ["posting"], ["supplier-sync", "ads"]),
+  commerce("handmade", "Handmade, Etsy-style", "yellow", ["posting", "app-email"], ["shop", "marketplace-listings"]),
+  commerce("subscription-box", "Subscription box", "yellow", ["app-email"], ["shipping", "shop"]),
+  commerce("local-food", "Local food: pre-orders and delivery", "green", ["app-email", "booking"], ["delivery-slots"]),
+
+  digital("downloads", "Downloads: templates, e-books, presets, fonts", "green", ["downloads", "newsletter", "posting"], ["vat", "marketplace-listings"]),
+  digital("courses", "Online courses", "yellow", ["downloads", "newsletter"], ["customer-login", "video-hosting", "course"]),
+  digital("memberships", "Memberships and paid content", "yellow", ["newsletter", "app-email"], ["customer-login", "course"]),
+  digital("newsletter-creator", "Newsletter creator (free and paid)", "yellow", ["newsletter"], ["sequences", "paid-newsletter"]),
+  digital("paid-community", "Paid community", "yellow", ["newsletter", "app-email"], ["community"]),
+  digital("sponsorships", "Sponsorships and media kit", "green", ["invoices", "posting"], []),
+  digital("video-creator", "Video creator (YouTube, TikTok)", "red", ["posting"], ["social-networks", "media-generation"]),
+
+  local("salon", "Salon, barber", "yellow", ["booking", "app-email"], ["sms", "google-business", "social-networks", "staff-scheduling", "in-person-payments"]),
+  local("trades", "Trades (plumber, electrician)", "yellow", ["booking", "invoices"], ["google-business", "ads", "phone", "staff-scheduling"]),
+  local("home-services", "Cleaning, home services", "yellow", ["booking", "invoices"], ["staff-scheduling", "seats", "sms"]),
+  local("fitness", "Fitness or yoga studio", "yellow", ["booking", "app-email"], ["classes", "customer-login", "social-networks"]),
+  local("photographer", "Photographer, wedding services", "green", ["booking", "invoices"], ["galleries", "e-signature"]),
+  local("clinic", "Clinic, therapist", "red", ["booking"], ["data-rules", "sms", "health-records"]),
+
+  pro("coach", "Coach, consultant", "green", ["booking", "invoices", "outreach", "posting", "downloads"], ["video-room", "customer-login", "e-signature"]),
+  pro("freelancer", "Freelancer (design, dev, writing)", "green", ["invoices", "outreach", "posting"], ["e-signature", "time-tracking"]),
+  pro("accountant", "Accountant, bookkeeper", "yellow", ["booking", "invoices"], ["customer-login", "document-processing", "seats", "accounting"]),
+  pro("lawyer", "Lawyer, notary", "red", ["booking", "invoices"], ["data-rules", "qualified-signature", "seats"]),
+  pro("recruiter", "Recruiter, staffing", "yellow", ["outreach", "invoices"], ["document-processing", "crm", "linkedin-messages"]),
+
+  food("restaurant", "Restaurant, café", "yellow", ["booking"], ["cms", "reservations", "shop", "delivery-platforms", "in-person-payments", "google-business", "social-networks"]),
+  food("bnb", "B&B, small hotel", "yellow", ["booking", "app-email"], ["stays"]),
+  food("bakery", "Bakery, food truck", "green", ["booking", "posting"], ["social-networks", "google-business"]),
+
+  events("workshops", "Workshops, meetups", "green", ["app-email", "ai"], ["tickets"]),
+  events("conferences", "Conferences", "yellow", ["app-email", "invoices"], ["tickets", "vat"]),
+  events("tutor", "Tutor, lessons", "green", ["booking"], ["classes", "video-room"]),
+  events("online-school", "Cohort or online school", "yellow", ["booking", "newsletter"], ["customer-login", "video-hosting", "video-room", "course"]),
+  events("school", "School or academy with staff", "red", ["booking"], ["seats", "customer-login", "data-rules"]),
+
+  market("marketplace", "Two-sided marketplace with payouts", "red", ["app-email"], ["payouts"]),
+  market("directory", "Directory with paid listings", "green", ["app-email"], []),
+  market("job-board", "Job board", "green", ["newsletter", "app-email"], ["sequences"]),
+  market("rental", "Peer-to-peer rental", "red", ["app-email"], ["payouts"]),
+  market("member-community", "Member community", "yellow", ["newsletter", "app-email"], ["community", "customer-login"]),
+
+  media("publication", "Newsletter publication", "yellow", ["newsletter"], ["sequences", "paid-newsletter"]),
+  media("content-site", "Niche content or affiliate site", "yellow", ["posting"], ["cms", "rank-tracking", "display-ads"]),
+  media("paywalled", "Paywalled publication", "yellow", ["newsletter"], ["customer-login"]),
+  media("podcast", "Podcast", "yellow", ["ai", "posting"], ["podcast"]),
+
+  nonprofit("charity", "Small charity, donations", "yellow", ["app-email", "ai"], ["donation-receipts", "nonprofit-fee"]),
+  nonprofit("association", "Association or club with dues", "yellow", ["newsletter", "app-email"], ["customer-login", "seats", "sequences"]),
+  nonprofit("volunteers", "Volunteer organisation", "yellow", ["newsletter", "app-email"], ["shifts", "sms"]),
+  nonprofit("oss-funding", "Open-source or community funding", "green", [], [])
+];
+
+/** No type fits: the base, and gaps named with hit as they come. */
+export const OTHER_TYPE = "other";
+
+export const typeById = (id: string): BusinessType | undefined => BUSINESS_TYPES.find((x) => x.id === id);
+export const gapById = (id: string): Gap | undefined => (Object.prototype.hasOwnProperty.call(GAPS, id) ? GAPS[id] : undefined);
+
+/** What a type is covered for, as text */
+export const coveredOf = (type: BusinessType | null): string[] => [...new Set([...BASE, ...(type?.covers ?? [])])].map((id) => COVERED[id]);
+
+/** Gaps with companions, for /works-with: one row per gap that has one */
+export const gapsWithCompanions = (): Gap[] => Object.values(GAPS).filter((x) => x.use.length);
+
+// ---------- Recording (D1, migration 0071) ----------
+
+/** At most this many hits a company per UTC day are recorded */
+export const HITS_PER_DAY = 50;
+/** A hit's free text, one line */
+export const HIT_NOTE_MAX = 120;
+
+/** The company's type and its gaps (the latest call wins). Never throws. */
+export async function recordFit(db: D1Database, companyId: string, typeId: string, gaps: string[], now = Date.now()): Promise<boolean> {
+  try {
+    await db
+      .prepare(`INSERT INTO business_fit (company_id, type_id, gaps, at) VALUES (?, ?, ?, ?) ON CONFLICT(company_id) DO UPDATE SET type_id = excluded.type_id, gaps = excluded.gaps, at = excluded.at`)
+      .bind(companyId, typeId, gaps.join(","), new Date(now).toISOString())
+      .run();
+    return true;
+  } catch (e) {
+    console.log("business fit not recorded", String(e).slice(0, 120));
+    return false;
+  }
+}
+
+/** A gap the founder ran into: a gap id, or "other" with a few words. At
+ *  most HITS_PER_DAY a company a UTC day. Never throws. */
+export async function recordHit(db: D1Database, companyId: string, gapId: string, note: string | null, now = Date.now()): Promise<boolean> {
+  try {
+    const day = new Date(now).toISOString().slice(0, 10);
+    const n = await db.prepare(`SELECT COUNT(*) AS n FROM business_gap_hit WHERE company_id = ? AND at >= ?`).bind(companyId, day).first<{ n: number }>();
+    if (Number(n?.n) >= HITS_PER_DAY) return false;
+    await db.prepare(`INSERT INTO business_gap_hit (company_id, gap_id, note, at) VALUES (?, ?, ?, ?)`).bind(companyId, gapId, note, new Date(now).toISOString()).run();
+    return true;
+  } catch (e) {
+    console.log("gap hit not recorded", String(e).slice(0, 120));
+    return false;
+  }
+}
+
+/** Deleting a company: its records go too (companies.ts). */
+export async function forgetBusinessFit(db: D1Database, companyId: string): Promise<void> {
+  for (const table of ["business_fit", "business_gap_hit"]) {
+    try {
+      await db.prepare(`DELETE FROM ${table} WHERE company_id = ?`).bind(companyId).run();
+    } catch (e) {
+      if (!/no such table/i.test(String(e))) throw e;
+    }
+  }
+}
+
+// ---------- The report (/admin/metrics "Gaps founders hit") ----------
+
+export interface GapRow {
+  gap: string;
+  label: string;
+  kind: GapKind | "other";
+  /** Companies whose type has this gap (businessFit, last N days) */
+  inFit: number;
+  /** Hits, and the companies they came from */
+  hits: number;
+  hitCompanies: number;
+}
+
+export interface GapReport {
+  days: number;
+  rows: GapRow[];
+  /** Companies per type */
+  types: { type: string; companies: number }[];
+  /** The latest free-text hits */
+  other: { note: string; at: string }[];
+}
+
+/** Gaps by how often founders' agents met them, eval companies left out. */
+export async function gapReport(db: D1Database, opts: { now?: number; days?: number } = {}): Promise<GapReport> {
+  const days = opts.days ?? 30;
+  const since = new Date((opts.now ?? Date.now()) - days * 86400_000).toISOString();
+  const fits = await db.prepare(`SELECT type_id, gaps FROM business_fit WHERE at >= ? AND ${notEvalCompany("company_id")}`).bind(since).all<{ type_id: string; gaps: string }>();
+  const hits = await db
+    .prepare(`SELECT gap_id, COUNT(*) AS n, COUNT(DISTINCT company_id) AS c FROM business_gap_hit WHERE at >= ? AND ${notEvalCompany("company_id")} GROUP BY gap_id`)
+    .bind(since)
+    .all<{ gap_id: string; n: number; c: number }>();
+  const other = await db
+    .prepare(`SELECT note, at FROM business_gap_hit WHERE gap_id = 'other' AND note IS NOT NULL AND at >= ? AND ${notEvalCompany("company_id")} ORDER BY at DESC LIMIT 20`)
+    .bind(since)
+    .all<{ note: string; at: string }>();
+  const rows = new Map<string, GapRow>();
+  const row = (id: string): GapRow => {
+    let r = rows.get(id);
+    if (!r) {
+      const gap = gapById(id);
+      rows.set(id, (r = { gap: id, label: gap?.label ?? (id === "other" ? "Other (free text)" : id), kind: gap?.kind ?? "other", inFit: 0, hits: 0, hitCompanies: 0 }));
+    }
+    return r;
+  };
+  const types = new Map<string, number>();
+  for (const f of fits.results ?? []) {
+    types.set(f.type_id, (types.get(f.type_id) ?? 0) + 1);
+    for (const id of String(f.gaps || "").split(",").filter(Boolean)) row(id).inFit++;
+  }
+  for (const h of hits.results ?? []) {
+    const r = row(h.gap_id);
+    r.hits += Number(h.n);
+    r.hitCompanies += Number(h.c);
+  }
+  return {
+    days,
+    rows: [...rows.values()].sort((a, b) => b.hitCompanies - a.hitCompanies || b.hits - a.hits || b.inFit - a.inFit || a.gap.localeCompare(b.gap)),
+    types: [...types].map(([type, companies]) => ({ type, companies })).sort((a, b) => b.companies - a.companies || a.type.localeCompare(b.type)),
+    other: (other.results ?? []).map((o) => ({ note: o.note, at: o.at }))
+  };
+}

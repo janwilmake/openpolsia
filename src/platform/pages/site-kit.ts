@@ -642,6 +642,7 @@ ${o.body}
         { path: "/docs", name: "Docs" },
         { path: "/vs/polsia", name: "vs Polsia" },
         { path: "/vs/diy", name: "vs DIY" },
+        { path: "/works-with", name: "Works with" },
         { path: "/terms", name: "Terms" },
         { path: "/privacy", name: "Privacy" }
       ])}

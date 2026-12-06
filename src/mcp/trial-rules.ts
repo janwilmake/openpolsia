@@ -30,6 +30,7 @@ export const TRIAL_TOOLS: readonly string[] = [
   "listSecrets",
   "getAnalytics",
   "shareLinks",
+  "businessFit",
   // Apps: previews only (promoteApp, rollbackApp, copyFile and domains
   // locked; deployApp without goLive)
   "listApps",

@@ -33,6 +33,7 @@ import { documentTools } from "./documents";
 import { mailTools } from "./mail";
 import { companyInfoTools, deleteSecretTool, whoamiTool } from "./company";
 import { shareLinksTool } from "./share";
+import { businessFitTool } from "./fit";
 
 export { companyTrash, type ToolContext } from "./context";
 
@@ -51,6 +52,7 @@ export const MCP_TOOL_NAMES = [
   "screenshotPage",
   "getAnalytics",
   "shareLinks",
+  "businessFit",
   "listTasks",
   "listCards",
   "repoHistory",
@@ -167,6 +169,9 @@ export function companyTools(ctx: ToolContext): Record<string, any> {
     screenshotPage: screenshotPageTool(ctx),
     // ?ref= links per channel for a launch or a post (share.ts)
     shareLinks: shareLinksTool(ctx),
+    // What the platform covers for this business, its gaps, and other MCP
+    // servers for them (fit.ts, business-fit.ts)
+    businessFit: businessFitTool(ctx),
     uploadLink: uploadLinkTool(ctx),
     uploadSecretLink: uploadSecretLinkTool(ctx),
     deleteSecret: deleteSecretTool(ctx),

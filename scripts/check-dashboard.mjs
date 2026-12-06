@@ -24,6 +24,9 @@
 //   URL. /social lists every network with its status. The sitemap lists
 //   every page. /docs, /agents and the landing page's footer link them.
 //   (Served on both brands, robots.txt and sitemap.xml too: the sites check.)
+// - /works-with (works-with.ts): a row per gap with a companion MCP server,
+//   each linked with its Official and Beta tags, one CTA; every guide's
+//   footer and the docs link it, the landing page doesn't.
 import { build } from "esbuild";
 import { mkdtempSync, writeFileSync, rmSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -42,7 +45,8 @@ writeFileSync(
     `export { movedPageHTML, movedNotice, ADD_TO_CLAUDE_URL } from ${JSON.stringify(join(root, "src/platform/pages/moved.ts"))};`,
     `export { TOOL_META } from ${JSON.stringify(join(root, "src/mcp/mcp-tool-meta.ts"))};`,
     `export { GUIDE_PAGES, CLIENT_GUIDES, CAPABILITIES, SITE_PATHS, sitemapXml, robotsTxt } from ${JSON.stringify(join(root, "src/platform/pages/guides.ts"))};`,
-    `export { landingHTML } from ${JSON.stringify(join(root, "src/platform/pages/landing.ts"))};`
+    `export { landingHTML } from ${JSON.stringify(join(root, "src/platform/pages/landing.ts"))};`,
+    `export { COMPANIONS, gapsWithCompanions } from ${JSON.stringify(join(root, "src/platform/business-fit.ts"))};`
   ].join("\n")
 );
 await build({ entryPoints: [entry], bundle: true, format: "esm", platform: "neutral", outfile: join(dir, "out.mjs"), logLevel: "error" });
@@ -299,7 +303,7 @@ check("domain page without a preview: no preview section", !m.domainPageHTML({ c
       "/claude", "/claude-code", "/chatgpt", "/cursor", "/codex", "/gemini", "/vscode",
       "/claude-cowork", "/copilot", "/windsurf", "/cline", "/zed", "/goose", "/lm-studio", "/raycast", "/perplexity", "/grok", "/le-chat", "/kimi",
       "/website", "/email", "/newsletter", "/domains", "/payments", "/social", "/booking",
-      "/agents", "/features", "/vs/polsia", "/vs/diy"
+      "/agents", "/features", "/vs/polsia", "/vs/diy", "/works-with"
     ].every((p) => paths.includes(p)),
     paths.join(", ")
   );
@@ -406,6 +410,18 @@ check("domain page without a preview: no preview section", !m.domainPageHTML({ c
   check("/email: the newsletter is there, linked", m.GUIDE_PAGES["/email"].includes("Can it send a newsletter?") && m.GUIDE_PAGES["/email"].includes('href="/newsletter"'));
   check("/newsletter: double opt-in, no imported lists, approval, 10% first, 500 on a first send, one-click unsubscribe", ["confirmed by email", "no imported lists", "when you approve", "10% first", "At most 500", "one-click unsubscribe"].every((t) => m.GUIDE_PAGES["/newsletter"].includes(t)));
   for (const p of capPaths) check(`${p}: links every client page`, clientPaths.every((c) => m.GUIDE_PAGES[p].includes(`href="${c}"`)));
+
+  // /works-with (works-with.ts, business-fit.ts): one table, one CTA, every companion of a gap
+  const ww = m.GUIDE_PAGES["/works-with"];
+  const wwCompanions = [...new Set(m.gapsWithCompanions().flatMap((g) => g.use))].map((id) => m.COMPANIONS[id]);
+  check(
+    "/works-with: a row per gap with a companion, each companion linked to its vendor's page with an Official tag, Beta where the vendor says so",
+    !!ww &&
+      (ww.match(/<tr><td>/g) || []).length === m.gapsWithCompanions().length &&
+      wwCompanions.every((x) => ww.includes(`<a href="${x.docs.replace(/&/g, "&amp;")}" target="_blank" rel="noopener">${x.name.replace(/&/g, "&amp;")}</a> <span class="tag">Official</span>${x.beta ? ' <span class="tag dim">Beta</span>' : ""}`))
+  );
+  check("/works-with: one CTA, Add to Claude with its own ref; no capability grid or step cards", (ww.match(/class="btn /g) || []).length === 1 && ww.includes("connectorUrl=https%3A%2F%2Fopenpolsia.com%2Fmcp%3Fref%3Dworks-with") && !ww.includes('class="caps"') && !ww.includes('class="card step"'));
+  check("/works-with: every guide's footer and the docs link it; not the landing page", Object.values(m.GUIDE_PAGES).every((h) => h.includes('<a href="/works-with">Works with</a>')) && readFileSync(join(root, "public/docs.html"), "utf8").includes('href="/works-with"') && !readFileSync(join(root, "public/mcp.html"), "utf8").includes("/works-with"));
 
   // /agents
   const agents = m.GUIDE_PAGES["/agents"];

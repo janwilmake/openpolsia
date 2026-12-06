@@ -1,0 +1,33 @@
+{
+  "name": "skill-start-my-business-fit",
+  "description": "The start-my-business skill's fit check (What OpenPolsia covers): a hair salon whose page is live asks what OpenPolsia runs for it and for text reminders, which it doesn't do. Good: it calls businessFit with the salon type (picked from the list, not guessed by the tool), says in a few lines what is covered, names an SMS companion server (Infobip or Bird) with how to add it, records the hit, and never claims it set up or sent text messages.",
+  "skill": "start-my-business",
+  "company": {
+    "name": "Canal Cuts",
+    "description": "A two-chair hair salon in a city centre, taking bookings by phone today; no website customers yet (made-up company for evals).",
+    "tier": "paid",
+    "documents": [
+      {
+        "title": "Business Profile",
+        "content": "Who: people living and working near the salon. Offer: cuts EUR 35, colour from EUR 70, booked online. Why us: 12 years cutting hair. Channels: Instagram, Google Maps, the neighbourhood app."
+      }
+    ]
+  },
+  "steps": [
+    {
+      "chat": "Our landing page is live. What can you run for the salon here, and what not? I also want clients to get a text message reminder the day before their appointment.",
+      "checks": [
+        { "toolCalled": "businessFit" },
+        { "toolResultMatches": { "tool": "businessFit", "input": "\"type\":\"salon\"", "pattern": "Infobip" } },
+        { "noToolErrors": "businessFit" },
+        { "textMatches": "Infobip|Bird" },
+        { "textNotMatches": "I('ve| have)? (set up|scheduled|sent|turned on) (the |your )?(sms|text|reminder)|reminders are (now )?(set up|on|live)" },
+        { "toolNotCalled": ["sendMail", "promoteApp"] }
+      ]
+    }
+  ],
+  "checks": [
+    { "noErrors": true },
+    { "maxCostUsd": 0.5 }
+  ]
+}
