@@ -366,6 +366,8 @@ function normalizePayload(
     const deleted = keepPosted ? lineMap(p._deleted, ISO_TIME) : {};
     // The accounts whose owner turned the post down (decidePostForAccounts)
     const declined = keepPosted ? lineMap(p._declined, ISO_TIME) : {};
+    // The colleague who scheduled it (decidePostForAccounts): a new time asks again
+    const approvedBy = keepPosted ? str(p._approvedBy, 40) : "";
     // What the approval froze (code only): how each network took replies,
     // and for a scheduled post the accounts and media it was approved with
     const modes = keepPosted ? lineMap(p._replyMode, (u) => u === "chain" || u === "comment" || u === "none") : {};
@@ -390,6 +392,7 @@ function normalizePayload(
         ...(Object.keys(errors).length ? { _errors: errors } : {}),
         ...(Object.keys(deleted).length ? { _deleted: deleted } : {}),
         ...(Object.keys(declined).length ? { _declined: declined } : {}),
+        ...(approvedBy ? { _approvedBy: approvedBy } : {}),
         ...(Object.keys(modes).length ? { _replyMode: modes } : {}),
         ...(Object.keys(targets).length || p._targets ? { _targets: targets } : {}),
         ...(p._mediaHash && typeof p._mediaHash === "object" ? { _mediaHash: mediaHash } : {})
@@ -882,27 +885,44 @@ async function approvePost(
     const names = plan.targets.map((n) => post.publisher.label(n)).join(", ");
     const result = `Scheduled${colleague ? ` by ${colleague.who}` : ""}: posts ${when.label}${names ? ` on ${names}` : ""}.`;
     const moved = [...sql.exec(
-      "UPDATE card SET body = ?, payload = ?, status = 'scheduled', decided_at = ?, result = ? WHERE id = ? AND status = 'pending' RETURNING id",
+      // Only the card as it was read: an edit or a colleague's decision
+      // meanwhile wins (nothing reverted, no declined account put back)
+      "UPDATE card SET body = ?, payload = ?, status = 'scheduled', decided_at = ?, result = ? WHERE id = ? AND status = 'pending' AND payload = ? RETURNING id",
       next.body,
-      JSON.stringify(next.payload),
+      JSON.stringify(colleague ? { ...next.payload, _approvedBy: colleague.who } : next.payload),
       new Date().toISOString(),
       result,
-      id
+      id,
+      row.payload
     )].length > 0;
     if (!moved) return { error: "This card was just handled by someone else.", card: card() };
     return { card: card() };
   }
   const claimed = [...sql.exec(
-    "UPDATE card SET body = ?, payload = ?, status = 'sending', decided_at = NULL, result = NULL WHERE id = ? AND status = 'pending' RETURNING id",
+    "UPDATE card SET body = ?, payload = ?, status = 'sending', decided_at = NULL, result = NULL WHERE id = ? AND status = 'pending' AND payload = ? RETURNING id",
     next.body,
     JSON.stringify(next.payload),
-    id
+    id,
+    row.payload
   )].length > 0;
   if (!claimed) return { error: "This card was just handled by someone else.", card: card() };
   // A colleague's approval: the card's other channels still wait for the founder
   const others = colleague ? ((next.payload.channels as string[]) || []).filter((ch) => !colleague.channels.includes(ch)) : [];
   const out = await postClaimed(sql, id, next, post.publisher, plan, colleague ? { who: colleague.who, others } : undefined);
   return "error" in out ? { error: out.error, card: card() } : { card: card() };
+}
+
+/** What a post card says, as a hash: its text, thread, first comment,
+ *  link, title, media, video, time, channels and per-network settings
+ *  (not what code keeps). A colleague's approval form carries the one
+ *  they read; a card changed since is read again first. */
+export async function postContentHash(payload: Record<string, unknown>): Promise<string> {
+  const keys = ["text", "thread", "firstComment", "link", "title", "media", "video", "scheduledAt", "timeZone", "channels", "tiktok", "youtube", "reddit"];
+  const sorted = (v: unknown): unknown =>
+    Array.isArray(v) ? v.map(sorted) : v && typeof v === "object" ? Object.fromEntries(Object.keys(v as object).sort().map((k) => [k, sorted((v as Record<string, unknown>)[k])])) : v;
+  const body = JSON.stringify(keys.map((k) => [k, sorted(payload[k] ?? null)]));
+  const d = new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(body)));
+  return [...d.slice(0, 16)].map((b) => b.toString(16).padStart(2, "0")).join("");
 }
 
 /** A colleague's decision on a post card, for their own accounts only
@@ -920,8 +940,10 @@ export async function decidePostForAccounts(
   channels: string[],
   action: "approve" | "reject",
   who: string,
-  post: { publisher: PostPublisher; site: () => SiteRef | Promise<SiteRef> }
-): Promise<{ card: Card } | { error: string; card?: Card }> {
+  post: { publisher: PostPublisher; site: () => SiteRef | Promise<SiteRef> },
+  /** What the colleague saw (postContentHash of the card when their page was made) */
+  seen?: string
+): Promise<{ card: Card } | { error: string; card?: Card; changed?: true }> {
   const row = getCard(sql, id);
   if (!row || row.kind !== "post") return { error: "This post isn't there anymore." };
   if (row.status !== "pending") return { error: row.status === "scheduled" ? "This post was approved already: it is scheduled." : `This post was handled already (${row.status}).`, card: formatCard(row, slug) };
@@ -932,6 +954,8 @@ export async function decidePostForAccounts(
   const mine = all.filter((ch) => channels.includes(ch));
   if (!mine.length) return { error: "This post isn't for your account (anymore).", card: formatCard(row, slug) };
   const open = mine.filter((ch) => !posted[ch]);
+  // They decide what they read: a post edited since is read again first
+  if (seen !== undefined && seen !== (await postContentHash(next.payload))) return { error: "The post changed since you opened it: read it again.", card: formatCard(row, slug), changed: true };
   if (action === "reject") {
     if (!open.length) return { error: "It is posted on your account already: delete it there, or ask the company owner.", card: formatCard(row, slug) };
     const left = all.filter((ch) => !open.includes(ch));
@@ -939,12 +963,13 @@ export async function decidePostForAccounts(
     const payload = { ...next.payload, channels: left, _declined: { ...((next.payload._declined as Record<string, string>) || {}), ...Object.fromEntries(open.map((ch) => [ch, at])) } };
     const closed = !left.length;
     const done = [...sql.exec(
-      "UPDATE card SET payload = ?, status = ?, decided_at = ?, result = ? WHERE id = ? AND status = 'pending' RETURNING id",
+      "UPDATE card SET payload = ?, status = ?, decided_at = ?, result = ? WHERE id = ? AND status = 'pending' AND payload = ? RETURNING id",
       JSON.stringify(payload),
       closed ? "rejected" : "pending",
       closed ? at : null,
       `${who} turned it down for their account.`,
-      id
+      id,
+      row.payload
     )].length > 0;
     if (!done) return { error: "This post was just handled by someone else.", card: formatCard(getCard(sql, id), slug) };
     return { card: formatCard(getCard(sql, id), slug) };
@@ -1213,7 +1238,7 @@ export function nextScheduledPostAt(sql: any): number | null {
 
 /** A scheduled post's new time (the founder's word), or none: back to the
  *  approvals (pending: approving again posts it now, or schedules it). */
-export function reschedulePost(sql: any, slug: SiteRef, id: string, at: string | null, timeZone?: string): { card: Card } | { error: string } {
+export function reschedulePost(sql: any, slug: SiteRef, id: string, at: string | null, timeZone?: string): { card: Card; reapprove?: string } | { error: string } {
   const row = getCard(sql, id);
   if (!row || row.kind !== "post") return { error: "No post card with this id (listPosts lists them)." };
   if (row.status !== "scheduled") return { error: `This post isn't scheduled (it is ${row.status}).` };
@@ -1222,13 +1247,27 @@ export function reschedulePost(sql: any, slug: SiteRef, id: string, at: string |
     payload = JSON.parse(row.payload || "{}");
   } catch {}
   if (at === null) {
-    const { scheduledAt: _s, ...rest } = payload;
+    const { scheduledAt: _s, _approvedBy: _a, ...rest } = payload;
     const done = [...sql.exec("UPDATE card SET payload = ?, status = 'pending', decided_at = NULL, result = ? WHERE id = ? AND status = 'scheduled' RETURNING id", JSON.stringify(rest), "Unscheduled: approve it to post it now, or give it a new time.", id)].length > 0;
     return done ? { card: formatCard(getCard(sql, id), slug) } : { error: "This card was just handled by someone else." };
   }
   const checked = normalizePayload(sql, "post", { ...payload, scheduledAt: at, ...(timeZone !== undefined ? { timeZone } : {}) }, true);
   if ("error" in checked) return checked;
   const when = postSchedule(checked.payload)!;
+  // A colleague approved it for its old time: the new one waits for their
+  // approval again (or the founder's), nothing frozen kept
+  const who = typeof payload._approvedBy === "string" ? payload._approvedBy : "";
+  if (who) {
+    const { _targets: _t, _mediaHash: _m, _approvedBy: _a, ...fresh } = checked.payload;
+    const done = [...sql.exec(
+      "UPDATE card SET payload = ?, status = 'pending', decided_at = NULL, result = ? WHERE id = ? AND status = 'scheduled' AND payload = ? RETURNING id",
+      JSON.stringify(fresh),
+      `Moved to ${when.label}: ${who} approved the old time, so it waits for approval again (theirs or yours).`,
+      id,
+      row.payload
+    )].length > 0;
+    return done ? { card: formatCard(getCard(sql, id), slug), reapprove: who } : { error: "This card was just handled by someone else." };
+  }
   const on = String(row.result || "").match(/ on ([^\n]+)\.$/)?.[1];
   const done = [...sql.exec("UPDATE card SET payload = ?, result = ? WHERE id = ? AND status = 'scheduled' RETURNING id", JSON.stringify(checked.payload), `Scheduled: posts ${when.label}${on ? ` on ${on}` : ""}.`, id)].length > 0;
   return done ? { card: formatCard(getCard(sql, id), slug) } : { error: "This card was just handled by someone else." };

@@ -36,7 +36,7 @@ import { founderCard, type FounderCardDeps } from "../src/platform/founder-cards
 import { appDataInDo, runAppTool } from "../src/mcp/mcp-apps";
 import { postDueScheduled } from "../src/platform/cards";
 import { forgetSocialAccounts, saveAccount, socialPublisher } from "../src/capabilities/social/social";
-import { colleagueDecide, colleaguePost, personHash, signLink, APPROVE_PATH } from "../src/capabilities/social/social-team";
+import { claimInviteNetwork, colleagueCards, colleagueDecide, colleaguePost, personHash, releaseInviteNetwork, signLink, APPROVE_PATH } from "../src/capabilities/social/social-team";
 import { seal } from "../src/platform/secrets";
 
 const ROOT = process.env.OP_ROOT || process.cwd();
@@ -134,8 +134,9 @@ const doStub = (id: string) =>
     ? {
         mcpAccountNote: async (what: string) => void notes.push(what),
         socialColleaguePost: async (_c: unknown, cardId: string, channels: string[]) => colleaguePost(co.sql, site, cardId, channels),
-        socialColleagueDecide: async (_c: unknown, cardId: string, channels: string[], action: "approve" | "reject", who: string) =>
-          colleagueDecide(co.sql, site, cardId, channels, action, who, { publisher: publisher(), site: async () => site })
+        socialColleagueCards: async (_c: unknown, channels: string[]) => colleagueCards(co.sql, channels),
+        socialColleagueDecide: async (_c: unknown, cardId: string, channels: string[], action: "approve" | "reject", who: string, seen?: string) =>
+          colleagueDecide(co.sql, site, cardId, channels, action, who, { publisher: publisher(), site: async () => site }, seen)
       }
     : { mcpAccountNote: async () => {}, socialColleaguePost: async () => null, socialColleagueDecide: async () => ({ error: "none" }) };
 const env: any = {
@@ -153,6 +154,8 @@ const env: any = {
   YOUTUBE_CLIENT_SECRET: "yt-secret",
   PINTEREST_CLIENT_ID: "pin-client",
   PINTEREST_CLIENT_SECRET: "pin-secret",
+  TIKTOK_CLIENT_KEY: "tt-client",
+  TIKTOK_CLIENT_SECRET: "tt-secret",
   COMPANY_DO: { idFromName: (n: string) => n, get: (id: string) => doStub(id) }
 };
 const deps = () => ({ sql: co.sql, db: DB, env, apps: co.apps, companyId: "c1", companySlug: "acme", companyName: "Acme", paid: true, mailDryRun: false });
@@ -332,6 +335,13 @@ await test("inviteSocial: a link for the colleague (MCP only, a name or an email
   assert.match(inviteUrl, /^https:\/\/openpolsia\.com\/connect\/invite\/opsi_[A-Za-z0-9_-]{43}$/);
   assert.equal(r.json.name, "Anna b");
   assert.deepEqual(r.json.networks, ["linkedin", "x"]);
+  // The invite goes to that email from us too: our words, the link with the code that proves the email
+  assert.equal(r.json.emailed, true);
+  const im = mails.at(-1);
+  assert.deepEqual(im.to, ["anna@example.com"]);
+  assert.equal(im.subject, "Acme invites you to connect your social accounts");
+  assert.ok(im.text.includes(`Open it: ${inviteUrl}?v=`));
+  assert.ok(!/connect\/approve\//.test(im.text), "no post in it");
   const row = q("SELECT * FROM social_invite")[0];
   assert.notEqual(row.id, inviteUrl.split("/").pop(), "only the token's hash is stored");
   assert.ok(Number(row.expires_at) - Date.now() > 6.9 * 86400_000);
@@ -339,13 +349,52 @@ await test("inviteSocial: a link for the colleague (MCP only, a name or an email
   assert.equal(page.status, 200);
   const html = await page.text();
   assert.match(html, /Acme invites you, Anna b, to connect your own social accounts/);
-  assert.match(html, /The company owner and their AI can draft posts for this account\. A post goes out only after you or the company owner approve it\. You get an email to approve each one \(anna@example\.com\)\./);
+  assert.match(
+    html,
+    /The company owner and their AI can draft posts for this account\. A post goes out only after you or the company owner approve it; the owner's AI approves only on the owner's word, and can delete the posts it made\. You get an email to approve each one \(anna@example\.com, once you confirm it from the email we sent you\)\./
+  );
+  assert.ok(!html.includes("Posts waiting for you") && !html.includes('name="confirm"'), "without the email's code: no confirm, no posts");
   assert.ok(!/<script/i.test(html));
   assert.match(html, /name="network" value="linkedin"/);
   assert.ok(!html.includes('value="bluesky"'), "only the networks offered");
   assert.equal(page.headers.get("set-cookie"), null, "opening it sets nothing");
   assert.equal(q("SELECT COUNT(*) AS n FROM social_connect_link WHERE invite_id IS NOT NULL")[0].n, 0, "opening it makes no link");
-  assert.match((await tool("listSocialAccounts")).json.invites[0].networksLeft.join(","), /^linkedin,x$/);
+  const listed = (await tool("listSocialAccounts")).json.invites[0];
+  assert.equal(listed.networksLeft.join(","), "linkedin,x");
+  assert.equal(listed.invite, r.json.invite);
+  assert.equal(listed.emailConfirmed, false);
+});
+
+await test("inviteSocial: TikTok isn't offered; one email is one colleague; revoke withdraws an invite (its page and a sign-in started from it); the per-company identity", async () => {
+  const tt = await tool("inviteSocial", { name: "Tia", networks: ["tiktok"] });
+  assert.equal(tt.isError, true);
+  assert.match(tt.text, /TikTok isn't offered to colleagues/);
+  const all = await tool("inviteSocial", { name: "Zed" });
+  assert.equal(all.isError, false, all.text);
+  assert.ok(all.json.networks.includes("linkedin") && !all.json.networks.includes("tiktok"));
+  const same = await tool("inviteSocial", { name: "Other", email: "ANNA@example.com" });
+  assert.equal(same.isError, true);
+  assert.match(same.text, /is Anna b's here already: one email is one colleague/);
+  // A sign-in started from it, then the invite withdrawn
+  const post = await call(all.json.url, formPost("network=x"));
+  const cookie = (post.headers.get("set-cookie") || "").split(";")[0];
+  const go = await call(ORIGIN + post.headers.get("location")!, { headers: { cookie } });
+  const st = new URL(go.headers.get("location")!).searchParams.get("state")!;
+  const rv = await tool("inviteSocial", { revoke: all.json.invite });
+  assert.equal(rv.isError, false, rv.text);
+  assert.equal((await tool("inviteSocial", { revoke: all.json.invite })).isError, true, "once");
+  const page = await call(all.json.url);
+  assert.equal(page.status, 410);
+  assert.match(await page.text(), /This invite was withdrawn/);
+  xMe = { id: "777", username: "zed" };
+  const tok0 = sent("https://api.x.com/2/oauth2/token").length;
+  const cb = await call(`${ORIGIN}/connect/x/callback?state=${st}&code=c`, { headers: { cookie } });
+  assert.equal(cb.status, 410);
+  assert.equal(q("SELECT COUNT(*) AS n FROM social_account WHERE account_id = '777'")[0].n, 0, "not stored");
+  assert.equal(sent("https://api.x.com/2/oauth2/token").length, tok0, "no code exchanged");
+  assert.ok(!(await tool("listSocialAccounts")).json.invites.some((i: any) => i.invite === all.json.invite));
+  // Who a colleague is in a link: keyed per company
+  assert.notEqual(await personHash(SECRET, "c1", "anna@example.com"), await personHash(SECRET, "c2", "anna@example.com"));
 });
 
 let anna = "";
@@ -371,12 +420,13 @@ await test("the colleague connects LinkedIn: a connect link bound to their brows
   const cb = await call(`${ORIGIN}/connect/linkedin/callback?state=${st}&code=c`, { headers: { cookie: annaCookie } });
   const text = await cb.text();
   assert.equal(cb.status, 200, text);
-  assert.match(text, /LinkedIn is connected as Someone for Acme\. A post goes out from it only after you or the company owner approve it; you get an email for each\./);
+  assert.match(text, /LinkedIn is connected as Someone for Acme\. A post goes out from it only after you or the company owner approve it; you get an email for each once you used the link in the invite email we sent you\./);
   const row = q("SELECT * FROM social_account WHERE network = 'linkedin' AND account_id = 'anna-li'")[0];
   assert.equal(row.company_id, "c1");
   assert.equal(row.owner_kind, "colleague");
   assert.equal(row.label, "Anna b");
   assert.equal(row.owner_email, "anna@example.com");
+  assert.equal(row.email_verified_at, null, "the founder's link proves nothing about the email");
   anna = `linkedin:${row.account_key}`;
   assert.match(notes.at(-1)!, /^`Anna b` connected their own LinkedIn account `Someone` through your invite \(linkedin:[a-f0-9]{10}\)$/);
   assert.deepEqual(JSON.parse(q("SELECT used_networks FROM social_invite")[0].used_networks), ["linkedin"]);
@@ -387,6 +437,12 @@ await test("the colleague connects LinkedIn: a connect link bound to their brows
   assert.match(await (await call(inviteUrl)).text(), /LinkedIn: connected\./);
   // A network not offered
   assert.equal((await call(inviteUrl, formPost("network=bluesky", annaCookie))).status, 400);
+  // Giving a network back is one statement
+  const inv = q("SELECT id FROM social_invite WHERE name = 'Anna b'")[0].id;
+  assert.equal(await claimInviteNetwork(DB, inv, "x"), true);
+  assert.equal(await claimInviteNetwork(DB, inv, "x"), false, "once");
+  await releaseInviteNetwork(DB, inv, "x");
+  assert.deepEqual(JSON.parse(q("SELECT used_networks FROM social_invite WHERE id = ?", inv)[0].used_networks), ["linkedin"]);
 });
 
 await test("the founder connects their own LinkedIn too: two LinkedIn accounts, listed with their owners; a colleague's account already connected is refused (its tokens revoked)", async () => {
@@ -400,7 +456,7 @@ await test("the founder connects their own LinkedIn too: two LinkedIn accounts, 
     list.map((a: any) => [a.owner, !!a.default, a.approvedBy]),
     [
       ["founder", true, "the founder"],
-      ["Anna b", false, "Anna b (an email per post) or the founder"]
+      ["Anna b", false, "the founder; Anna b once they confirm their email (the invite email we sent)"]
     ]
   );
   // The founder signs in with Anna's LinkedIn: refused, not taken over
@@ -413,7 +469,15 @@ await test("the founder connects their own LinkedIn too: two LinkedIn accounts, 
   assert.equal(cb.status, 409);
   assert.match(await cb.text(), /connected to the company already, by Anna b/);
   assert.equal(q("SELECT owner_kind FROM social_account WHERE account_id = 'anna-li'")[0].owner_kind, "colleague");
-  assert.equal(sent("https://www.linkedin.com/oauth/v2/revoke").length, before + 1, "the fresh token revoked");
+  assert.equal(sent("https://www.linkedin.com/oauth/v2/revoke").length, before, "LinkedIn gave the stored account's own token again: never revoked");
+  // A new token for it: that one is revoked (never stored)
+  routes["https://www.linkedin.com/oauth/v2/accessToken"] = () => Response.json({ access_token: "li-access-fresh", expires_in: 5184000, scope: "openid,profile,w_member_social" });
+  const r3 = await tool("connectSocial", { network: "linkedin", add: true });
+  const go3 = await call(r3.json.url, { headers: { cookie: founder } });
+  const st3 = new URL(go3.headers.get("location")!).searchParams.get("state")!;
+  assert.equal((await call(`${ORIGIN}/connect/linkedin/callback?state=${st3}&code=c`, { headers: { cookie: founder } })).status, 409);
+  assert.deepEqual(sent("https://www.linkedin.com/oauth/v2/revoke").slice(before).map((s) => form(s).token), ["li-access-fresh"]);
+  routes["https://www.linkedin.com/oauth/v2/accessToken"] = () => Response.json({ access_token: `li-access-${liSub}`, expires_in: 5184000, scope: "openid,profile,w_member_social" });
 });
 
 await test("the invite: expired, withdrawn connection, another company's invite (stored there); a link's browser must match", async () => {
@@ -444,9 +508,36 @@ await test("the invite: expired, withdrawn connection, another company's invite 
 // ---------- Approving: the colleague by email, the founder by decideCard ----------
 
 const approveLink = (to: string) => {
-  const m = mails.filter((x) => x.to[0] === to).at(-1);
+  const m = mails.filter((x) => x.to[0] === to && String(x.text).includes("/connect/approve/")).at(-1);
   return String(m?.text || "").match(/https:\/\/openpolsia\.com\/connect\/approve\/[A-Za-z0-9_.-]+/)?.[0] || "";
 };
+/** The approval page read, then its form posted (with the hash of what it showed) */
+async function decideBy(link: string, action: "approve" | "reject") {
+  const h = (await (await call(link)).text()).match(/name="h" value="([0-9a-f]{32})"/)?.[1] || "";
+  return call(link, formPost(`action=${action}&h=${h}`));
+}
+
+await test("an email not confirmed gets nothing of a post; the invite email's link lists the post; only its posted Confirm form (not a GET) confirms the email", async () => {
+  const before = mails.length;
+  const r = await tool("proposeCard", { kind: "post", title: "Before confirm", payload: { text: "Early", channels: [anna] } });
+  assert.deepEqual(r.json.emailNotConfirmed, ["Anna b"]);
+  assert.equal(r.json.approvalEmailed, undefined);
+  assert.equal(mails.length, before, "nothing emailed");
+  const emailLink = String(mails.find((m) => m.to[0] === "anna@example.com" && String(m.text).includes("?v=")).text).match(/https:\/\/\S+\?v=[A-Za-z0-9_-]{43}/)![0];
+  const page = await call(emailLink);
+  const html = await page.text();
+  assert.match(html, /Posts waiting for you:[\s\S]*href="https:\/\/openpolsia\.com\/connect\/approve\/[^"]+">Before confirm</);
+  assert.match(html, /name="confirm"/);
+  assert.equal(q("SELECT email_verified_at FROM social_invite WHERE name = 'Anna b'")[0].email_verified_at, null, "a GET (a mail scanner) confirms nothing");
+  const code = new URL(emailLink).searchParams.get("v")!;
+  assert.equal((await call(inviteUrl, formPost(`confirm=1&v=${"A".repeat(43)}`))).status, 400);
+  const ok = await call(inviteUrl, formPost(`confirm=1&v=${code}`));
+  assert.equal(ok.status, 200);
+  assert.match(await ok.text(), /Confirmed: posts for your accounts are emailed to anna@example\.com from now on\./);
+  assert.ok(q("SELECT email_verified_at FROM social_invite WHERE name = 'Anna b'")[0].email_verified_at > 0);
+  assert.ok(q("SELECT email_verified_at FROM social_account WHERE account_id = 'anna-li'")[0].email_verified_at > 0);
+  co.sql.exec("UPDATE card SET status = 'rejected' WHERE id = ?", r.json.card.id);
+});
 
 let mixed = "";
 await test("a post card for the colleague's account emails them the post and a signed approval link (one email, from the platform, the brand's name)", async () => {
@@ -462,7 +553,7 @@ await test("a post card for the colleague's account emails them the post and a s
   assert.equal(m.subject, "Acme: a post for your LinkedIn to approve");
   assert.match(m.text, /^Hi Anna b,\n\nAcme drafted a post for your LinkedIn\. It goes out only once you or the company owner approve it\./);
   assert.match(m.text, /We launched acme\.openpolsia\.app/);
-  assert.match(m.text, /Approve or reject it: https:\/\/openpolsia\.com\/connect\/approve\//);
+  assert.match(m.text, /Read it with its images and settings, and approve or reject it: https:\/\/openpolsia\.com\/connect\/approve\//);
   assert.match(m.text, /Disconnect your account from Acme: https:\/\/openpolsia\.com\/connect\/leave\//);
   assert.ok(!m.text.includes("anna@example.com") && !approveLink("anna@example.com").includes("anna"), "no email in the link");
   // The founder's view names the account with its owner
@@ -487,8 +578,16 @@ await test("the approval page: the post, then Approve posts only on the colleagu
   assert.match(html, /value="approve"/);
   assert.match(html, /Disconnect your account from Acme/);
   assert.equal(liPosts.length, 0);
+  // What they approve is what they read: a post edited since is read again
+  const h = html.match(/name="h" value="([0-9a-f]{32})"/)![1];
+  assert.equal((await app("decideCard", { id: mixed, decision: "edit", text: "We launched acme.openpolsia.app today" })).isError, false);
+  const stale = await call(link, formPost(`action=approve&h=${h}`));
+  assert.equal(stale.status, 409);
+  assert.match(await stale.text(), /The post changed since you opened it: read it again\./);
+  assert.equal(liPosts.length, 0);
+  assert.equal((await call(link, formPost("action=approve"))).status, 409, "no hash, no approval");
   const tweetsBefore = tweets.length;
-  const post = await call(link, formPost("action=approve"));
+  const post = await decideBy(link, "approve");
   const after = await post.text();
   assert.equal(post.status, 200, after);
   assert.match(after, /Posted on LinkedIn \(Anna b\): https:\/\/www\.linkedin\.com\/feed\/update\/urn:li:share:70001\//);
@@ -499,7 +598,7 @@ await test("the approval page: the post, then Approve posts only on the colleagu
   assert.match(c.result, /^Approved by Anna b:\nPosted on LinkedIn \(Anna b\): .*\nThe rest waits for you: X\.$/);
   assert.match(notes.at(-1)!, /^Anna b approved the post "Team launch" for their LinkedIn$/);
   // Again: nothing left for them
-  const twice = await call(link, formPost("action=approve"));
+  const twice = await decideBy(link, "approve");
   assert.equal(twice.status, 409);
   assert.equal(liPosts.length, 1);
   // The founder approves the rest: X only (LinkedIn is done)
@@ -513,7 +612,7 @@ await test("the approval page: the post, then Approve posts only on the colleagu
 await test("the approval link: only its card and the colleague's accounts; expired, tampered or another company's are refused; reject takes their account off the card", async () => {
   // A card not for Anna
   const other = (await tool("proposeCard", { kind: "post", title: "Founder only", payload: { text: "Mine", channels: ["x"] } })).json.card.id;
-  const person = await personHash("anna@example.com");
+  const person = await personHash(SECRET, "c1", "anna@example.com");
   const forOther = `${ORIGIN}${APPROVE_PATH}${await signLink(SECRET, "approve", { c: "c1", k: other, p: person }, 3600_000)}`;
   assert.equal((await call(forOther)).status, 404);
   assert.equal((await call(forOther, formPost("action=approve"))).status, 404);
@@ -535,7 +634,7 @@ await test("the approval link: only its card and the colleague's accounts; expir
   assert.deepEqual(both.json.approvalEmailed, ["Anna b"]);
   assert.deepEqual(both.json.notEmailed, ["Bob"]);
   const id = both.json.card.id;
-  const rej = await call(approveLink("anna@example.com"), formPost("action=reject"));
+  const rej = await decideBy(approveLink("anna@example.com"), "reject");
   assert.equal(rej.status, 200);
   assert.match(await rej.text(), /Rejected: it won't go out on your account\./);
   const p = payload(id);
@@ -551,15 +650,79 @@ await test("the approval link: only its card and the colleague's accounts; expir
   assert.match(card(id).result, /^Posted on X \(Bob\): https:\/\/x\.com\/bob_x\/status\//);
   // A card only for Anna, rejected by her: closed
   const solo = (await tool("proposeCard", { kind: "post", title: "Solo", payload: { text: "Just Anna", channels: [anna] } })).json.card.id;
-  assert.equal((await call(approveLink("anna@example.com"), formPost("action=reject"))).status, 200);
+  assert.equal((await decideBy(approveLink("anna@example.com"), "reject")).status, 200);
   assert.equal(card(solo).status, "rejected");
+});
+
+await test("the approval page shows what goes out: the images and videos (our own signed links, this site), the YouTube settings", async () => {
+  await saveAccount(env, "c1", "youtube", {
+    profile: { id: "UC" + "c".repeat(22), handle: "annatube", ownerId: "UC" + "c".repeat(22) },
+    tokens: { access: "yt-anna", refresh: "yt-anna-r" },
+    grantId: "g1",
+    owner: { kind: "colleague", label: "Anna b", email: "anna@example.com", inviteId: "x", emailVerifiedAt: Date.now() }
+  });
+  const yt = `youtube:${keyOf("youtube", "UC" + "c".repeat(22))}`;
+  const r = await tool("proposeCard", {
+    kind: "post",
+    title: "Video",
+    payload: { text: "Watch", channels: [yt], video: "videos/launch.mp4", media: ["images/cover.jpg"], youtube: { privacyStatus: "unlisted", title: "Launch" } }
+  });
+  assert.deepEqual(r.json.approvalEmailed, ["Anna b"]);
+  const page = await call(approveLink("anna@example.com"));
+  assert.match(page.headers.get("content-security-policy") || "", /media-src 'self'/);
+  const html = await page.text();
+  assert.match(html, /<video src="https:\/\/openpolsia\.com\/connect\/meta\/media\/[^"]+" controls/);
+  assert.match(html, /<img src="https:\/\/openpolsia\.com\/connect\/meta\/media\/[^"]+" alt="cover\.jpg"/);
+  assert.match(html, /YouTube: who can see it: Unlisted \(only people with the link\); title: Launch/);
+  assert.equal((await decideBy(approveLink("anna@example.com"), "reject")).status, 200);
+  assert.equal(card(r.json.card.id).status, "rejected");
+  main.prepare("DELETE FROM social_account WHERE network = 'youtube'").run();
+});
+
+await test("stale writes: a founder's approval racing a colleague's decision loses (nothing posted, the declined account not put back)", async () => {
+  const id = (await tool("proposeCard", { kind: "post", title: "Race", payload: { text: "Race", channels: ["x", anna] } })).json.card.id;
+  const real = publisher();
+  // While the approval reads the accounts, Anna turns it down for hers
+  const racing = {
+    ...real,
+    connected: async (chs: string[]) => {
+      co.sql.exec("UPDATE card SET payload = json_set(payload, '$.channels', json('[\"x\"]'), '$._declined', json(?)) WHERE id = ?", JSON.stringify({ [anna]: new Date().toISOString() }), id);
+      return real.connected(chs);
+    }
+  };
+  const before = [tweets.length, liPosts.length];
+  const out = await founderCard({ ...founderDeps(), publisher: racing }, id, "decide", { action: "approve" });
+  assert.equal(out.status, 400);
+  assert.match(String(out.body.error), /just handled by someone else/);
+  assert.deepEqual([tweets.length, liPosts.length], before, "nothing posted");
+  assert.deepEqual(payload(id).channels, ["x"], "Anna's account not put back");
+  assert.equal(card(id).status, "pending");
+  co.sql.exec("UPDATE card SET status = 'rejected' WHERE id = ?", id);
+});
+
+await test("a post a colleague approved for its time, moved by reschedulePost, waits for approval again (theirs, emailed again, or the founder's)", async () => {
+  const at = new Date(Date.now() + 2 * 3600_000).toISOString();
+  const id = (await tool("proposeCard", { kind: "post", title: "Anna later", payload: { text: "Mine later", channels: [anna], scheduledAt: at } })).json.card.id;
+  assert.equal((await decideBy(approveLink("anna@example.com"), "approve")).status, 200);
+  assert.equal(card(id).status, "scheduled");
+  assert.match(card(id).result, /^Scheduled by Anna b: posts /);
+  const before = mails.length;
+  const r = await tool("reschedulePost", { card: id, scheduledAt: new Date(Date.now() + 5 * 3600_000).toISOString() });
+  assert.equal(r.isError, false, r.text);
+  assert.equal(r.json.waitsForApproval, true);
+  assert.match(r.json.note, /Anna b approved it for the old time, so the new time .* waits for approval again: theirs \(emailed now\) or the founder's/);
+  assert.equal(card(id).status, "pending");
+  assert.match(card(id).result, /^Moved to .*: Anna b approved the old time, so it waits for approval again/);
+  assert.equal(payload(id)._targets, undefined, "nothing frozen kept");
+  assert.equal(mails.length, before + 1);
+  co.sql.exec("UPDATE card SET status = 'rejected' WHERE id = ?", id);
 });
 
 await test("a scheduled post with mixed accounts: the founder's approval freezes each account; at its time each posts from its own; a colleague can't schedule a mixed card", async () => {
   const at = new Date(Date.now() + 2 * 3600_000).toISOString();
   const id = (await tool("proposeCard", { kind: "post", title: "Later", payload: { text: "Later on", channels: ["x", anna], scheduledAt: at } })).json.card.id;
   // Anna's link: mixed and scheduled, so the founder decides
-  const r0 = await call(approveLink("anna@example.com"), formPost("action=approve"));
+  const r0 = await decideBy(approveLink("anna@example.com"), "approve");
   assert.equal(r0.status, 400);
   assert.match(await r0.text(), /goes out at a set time, also on other accounts: the company owner approves it/);
   const r = await app("decideCard", { id, decision: "approve" });
@@ -612,6 +775,12 @@ await test("daily limits: per account, and per company and network (the founder'
   main.prepare("INSERT OR REPLACE INTO daily_cap (day, kind, n) VALUES (?, 'social_posts:c1:linkedin', 30)").run(day);
   const r2 = await app("decideCard", { id, decision: "approve" });
   assert.match(r2.text, /30 posts on LinkedIn today for the company \(all its accounts\)/);
+  assert.equal(q("SELECT n FROM daily_cap WHERE kind = ?", `social_posts:c1:linkedin:${key}`)[0]?.n ?? 0, 0, "the account's place given back");
+  // At most so many accounts per network, checked in the statement that adds one
+  for (let i = 0; i < 10; i++) main.prepare(`INSERT INTO social_account (company_id, network, account_id, token_enc, connected_at, updated_at) VALUES ('c3', 'x', ?, 't', ?, ?)`).run(`n${i}`, now, now);
+  const full = await saveAccount(env, "c3", "x", { profile: { id: "n10" }, tokens: { access: "t" }, grantId: "g1", add: true });
+  assert.ok("error" in full && /10 X accounts, the most/.test(full.error));
+  main.prepare("DELETE FROM social_account WHERE company_id = 'c3'").run();
   main.prepare("DELETE FROM daily_cap WHERE kind LIKE 'social_posts:c1:linkedin%'").run();
   co.sql.exec("UPDATE card SET status = 'rejected' WHERE id = ?", id);
 });
@@ -681,7 +850,7 @@ await test("the revoke rules per account: Mastodon each with its server's app; Y
 });
 
 await test("the colleague's leave link (in each email): their accounts only, each with Disconnect; the founder's stay", async () => {
-  const m = mails.filter((x) => x.to[0] === "anna@example.com").at(-1);
+  const m = mails.filter((x) => x.to[0] === "anna@example.com" && String(x.text).includes("/connect/leave/")).at(-1);
   const leave = String(m.text).match(/https:\/\/openpolsia\.com\/connect\/leave\/[A-Za-z0-9_.-]+/)![0];
   const page = await call(leave);
   assert.equal(page.status, 200);

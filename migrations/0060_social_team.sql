@@ -44,6 +44,10 @@ CREATE TABLE social_account_v2 (
   owner_kind TEXT NOT NULL DEFAULT 'founder',
   label TEXT,
   owner_email TEXT,
+  -- ms: the colleague proved owner_email is theirs (a form posted from the
+  -- invite email we sent there); only then do approval emails, with the
+  -- post's text, go to it
+  email_verified_at INTEGER,
   invite_id TEXT,
   PRIMARY KEY (company_id, network, account_id)
 );
@@ -74,7 +78,11 @@ CREATE TABLE IF NOT EXISTS social_invite (
   used_networks TEXT NOT NULL DEFAULT '[]',
   created_at TEXT NOT NULL,
   expires_at INTEGER NOT NULL,
-  revoked_at INTEGER
+  revoked_at INTEGER,
+  -- The SHA-256 of the code in the invite email we sent to email (only
+  -- that email's link carries it), and when the colleague confirmed with it
+  verify_hash TEXT,
+  email_verified_at INTEGER
 );
 CREATE INDEX IF NOT EXISTS social_invite_company ON social_invite (company_id);
 CREATE INDEX IF NOT EXISTS social_invite_expires ON social_invite (expires_at);

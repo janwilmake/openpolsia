@@ -91,7 +91,7 @@ import { liveGrant } from "../../mcp/mcp-oauth";
 import { readCapped } from "../../mcp/mcp-secret";
 import { noteValue } from "../../mcp/mcp-tools";
 import { siteBrandOf } from "../../platform/brand";
-import { b64url, sha256 } from "../../platform/encode";
+import { b64url, sha256, timingSafeEqual } from "../../platform/encode";
 import { SECRET_PAGE_HEADERS, secretStateHTML } from "../../mcp/pages/mcp-secret";
 import { connectFormHTML, connectSignInHTML, mastodonFormHTML, pagePickerHTML } from "./pages/social-connect";
 import { moreFormHTML } from "./pages/social-more-connect";
@@ -124,7 +124,6 @@ import {
   SOCIAL_CONNECT_PATH,
   SOCIAL_SCOPES,
   TIKTOK,
-  TIKTOK_SITE,
   X_API,
   blueskyHandle,
   blueskyLogin,
@@ -159,13 +158,16 @@ import {
   browserActor,
   browserHash,
   claimInviteNetwork,
+  confirmInviteEmail,
   handleTeamLink,
   inviteCookie,
   inviteId,
   inviteLabel,
   isInviteToken,
   openInvite,
-  releaseInviteNetwork
+  releaseInviteNetwork,
+  verifyHash,
+  waitingForColleague
 } from "./social-team";
 import { inviteHTML } from "./pages/social-team";
 
@@ -471,6 +473,11 @@ async function callback(request: Request, env: Env, ctx: Pick<ExecutionContext, 
   if (Number(link.expires_at) <= Date.now()) return state("Link expired", "This link expired (they work 15 minutes). Ask your agent for a new one (connectSocial).", 410);
   const owner = await linkOwner(env.DB, link);
   if (!owner || !actorMatches(link, owner, row.user_id, session?.user.id)) return state("Link revoked", "The connection that made this link was revoked, or it lost access to the company.", 403);
+  // An invite withdrawn or expired meanwhile: no code exchanged, no token made
+  if (link.invite_id) {
+    const inv = await openInvite(env.DB, link.invite_id, network);
+    if ("error" in inv) return state("Not connected", inv.error, inv.status);
+  }
   const done = (status: number, line: string) => state(status === 200 ? "Connected" : "Not connected", line, status);
   if (isMetaNetwork(network)) {
     const r = await metaSignIn(env, network, code, row.redirect_uri);
@@ -562,7 +569,7 @@ async function store(
       await revokeUnstored(env, network, tokens, pds);
       return page(410, "error" in inv ? inv.error : `${label} was connected through this invite already: each network once.`);
     }
-    as = { kind: "colleague", label: inviteLabel(inv), email: inv.email || null, inviteId: inv.id };
+    as = { kind: "colleague", label: inviteLabel(inv), email: inv.email || null, inviteId: inv.id, emailVerifiedAt: inv.email_verified_at ?? null };
   }
   let saved: Awaited<ReturnType<typeof saveAccount>>;
   try {
@@ -575,7 +582,9 @@ async function store(
   }
   if ("error" in saved) {
     if (as.kind === "colleague") await releaseInviteNetwork(env.DB, as.inviteId, network).catch(() => {});
-    await revokeUnstored(env, network, tokens, pds);
+    // Not the stored account's own tokens (a network may give the same ones again)
+    const theirs = (saved.keep || []).some((t) => t === tokens.access || t === tokens.refresh);
+    if (!theirs) await revokeUnstored(env, network, tokens, pds);
     return page(409, saved.error);
   }
   const who = profile.handle ? `@${profile.handle}` : profile.name || "";
@@ -598,7 +607,9 @@ async function store(
   if (as.kind === "colleague") {
     return page(
       200,
-      `${label} is connected${who ? ` as ${who}` : ""} for ${still.companyName}. A post goes out from it only after you or the company owner approve it${as.email ? "; you get an email for each" : ""}. To connect another network, open the invite link again.`
+      `${label} is connected${who ? ` as ${who}` : ""} for ${still.companyName}. A post goes out from it only after you or the company owner approve it${
+        as.email ? (as.emailVerifiedAt ? "; you get an email for each" : "; you get an email for each once you used the link in the invite email we sent you") : ""
+      }. To connect another network, open the invite link again.`
     );
   }
   return page(200, `${label} is connected${who ? ` as ${who}` : ""}. Posts you approve go out from this account. You can close this tab.`);
@@ -638,30 +649,46 @@ async function invitePage(request: Request, env: Env, url: URL, token: string): 
   const origin = connectOrigin(env, url);
   if (!origin) return state("Not allowed", "Open this link on the address you were given.", 400);
   const used = networkList(inv.used_networks);
-  const offered = networkList(inv.networks).filter((n) => socialAvailable(env, n));
-  // TikTok signs in only on its one registered site: the invite is opened there
-  const elsewhere = (n: SocialNetwork) => (n === "tiktok" && tiktokLinkOrigin(origin) !== origin ? `${TIKTOK_SITE}${url.pathname}` : undefined);
-  const view = (status: number, error?: string) => {
+  // TikTok isn't offered to colleagues (social-team.ts INVITE_NETWORKS)
+  const offered = networkList(inv.networks).filter((n) => n !== "tiktok" && socialAvailable(env, n));
+  /** The code of the invite email we sent (only that email's link has it), when it is this invite's */
+  const codeOf = async (v: string | null) => (v && inv.verify_hash && /^[A-Za-z0-9_-]{43}$/.test(v) && timingSafeEqual(await verifyHash(v), inv.verify_hash) ? v : "");
+  const view = async (status: number, o: { error?: string; done?: string; code?: string } = {}) => {
     drop();
+    // From the invite email: the posts waiting for their accounts, to approve
+    const waiting = o.code ? await waitingForColleague(env, origin, inv).catch(() => []) : [];
     return html(
       inviteHTML({
         companyName: owner.companyName,
         name: inviteLabel(inv),
         email: inv.email,
-        networks: offered.map((n) => ({ id: n, label: NETWORK_LABEL[n] + (elsewhere(n) ? ` (on ${new URL(TIKTOK_SITE).host})` : ""), done: used.includes(n), href: elsewhere(n) })),
+        networks: offered.map((n) => ({ id: n, label: NETWORK_LABEL[n], done: used.includes(n) })),
         daysLeft: Math.max(1, Math.ceil((Number(inv.expires_at) - Date.now()) / 86400_000)),
-        error
+        code: o.code || undefined,
+        confirmed: !!inv.email_verified_at,
+        waiting,
+        error: o.error,
+        done: o.done
       }),
       status
     );
   };
-  if (read) return view(200);
+  if (read) return view(200, { code: await codeOf(url.searchParams.get("v")) });
   const body = await readCapped(request, 512, 10_000);
-  const picked = "error" in body ? "" : String(new URLSearchParams(body.text).get("network") || "");
-  if (!isSocialNetwork(picked) || !offered.includes(picked)) return view(400, "Pick one of the networks below.");
-  if (used.includes(picked)) return view(410, `${NETWORK_LABEL[picked]} was connected through this invite already.`);
-  if (elsewhere(picked)) return redirect(elsewhere(picked)!, 303);
-  if (!(await reserveDailyLimit(env.DB, `social_invite_links:${inv.id}`, INVITE_LINKS_PER_DAY))) return view(429, "Too many tries today with this invite. Try again tomorrow.");
+  const fields = "error" in body ? new URLSearchParams() : new URLSearchParams(body.text);
+  // A form posted from the invite email's link proves the email is theirs
+  // (a mail scanner opening the link doesn't: it doesn't post)
+  const code = await codeOf(fields.get("v"));
+  const confirmed = code ? await confirmInviteEmail(env.DB, inv, code) : false;
+  if (fields.get("confirm")) {
+    return confirmed
+      ? view(200, { code, done: `Confirmed: posts for your accounts are emailed to ${inv.email} from now on.` })
+      : view(400, { error: "Only the link in the invite email we sent you confirms the email." });
+  }
+  const picked = String(fields.get("network") || "");
+  if (!isSocialNetwork(picked) || !offered.includes(picked)) return view(400, { error: "Pick one of the networks below.", code });
+  if (used.includes(picked)) return view(410, { error: `${NETWORK_LABEL[picked]} was connected through this invite already.`, code });
+  if (!(await reserveDailyLimit(env.DB, `social_invite_links:${inv.id}`, INVITE_LINKS_PER_DAY))) return view(429, { error: "Too many tries today with this invite. Try again tomorrow.", code });
   const cookie = inviteCookie(request);
   const link = await createConnectLink(env.DB, origin, { grantId: inv.grant_id, companyId: inv.company_id, network: picked, inviteId: inv.id, browserHash: await browserHash(cookie.value) });
   const res = redirect(link.path, 303);

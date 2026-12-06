@@ -43,7 +43,7 @@ import {
 } from "../capabilities/git/repos";
 import { SECRET_TABLE_SQL, listSecrets, closeSecretRequests } from "./secrets";
 import { socialPublisher } from "../capabilities/social/social";
-import { colleagueDecide, colleaguePost, type ColleaguePost } from "../capabilities/social/social-team";
+import { colleagueCards, colleagueDecide, colleaguePost, type ColleaguePost } from "../capabilities/social/social-team";
 import { docImage } from "../capabilities/social/social-meta";
 import { NET_LOG_TABLE_SQL, DOC_REV_SQL, recentNetLog } from "./doc-store";
 import { cleanupFiles, cleanupPrefix } from "../capabilities/files/files";
@@ -481,16 +481,30 @@ export class CompanyDO extends DurableObject<Env> {
     return colleaguePost(this.ctx.storage.sql, await this.site(companyRequest(company)), String(id), (channels || []).map(String));
   }
 
+  /** The pending post cards for a colleague's accounts (the invite email's
+   *  link lists them: social-team.ts waitingForColleague). */
+  async socialColleagueCards(_company: McpAppCompany, channels: string[]): Promise<{ id: string; title: string }[]> {
+    await this.ensureInit();
+    return colleagueCards(this.ctx.storage.sql, (channels || []).map(String));
+  }
+
   /** A colleague approves or rejects a post card for their own accounts
    *  (cards.ts decidePostForAccounts): the same posting as the founder's
    *  approval, on those channels only. */
-  async socialColleagueDecide(company: McpAppCompany, id: string, channels: string[], action: "approve" | "reject", who: string): Promise<{ status: string; result: string | null } | { error: string }> {
+  async socialColleagueDecide(
+    company: McpAppCompany,
+    id: string,
+    channels: string[],
+    action: "approve" | "reject",
+    who: string,
+    seen?: string
+  ): Promise<{ status: string; result: string | null } | { error: string; changed?: true }> {
     await this.ensureInit();
     const deps = await this.founderCardDeps(companyRequest(company));
     const out = await colleagueDecide(this.ctx.storage.sql, await deps.site(), String(id), (channels || []).map(String), action === "reject" ? "reject" : "approve", String(who).slice(0, 40), {
       publisher: deps.publisher!,
       site: deps.site
-    });
+    }, typeof seen === "string" ? seen : "");
     if ("status" in out && out.status === "scheduled") await this.ensureAlarm();
     this.onTaskData("card");
     return out;

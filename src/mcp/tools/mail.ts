@@ -145,11 +145,12 @@ export function mailTools(ctx: ToolContext) {
         ctx.onDataChange?.("card");
         // Colleagues' accounts on a post: each colleague gets their approval link (social-team.ts)
         if (out.card.kind === "post") {
-          const sent = await emailColleagues(ctx, out.card).catch(() => ({ emailed: [] as string[], notEmailed: [] as string[], unknown: [] as string[] }));
-          if (sent.emailed.length || sent.notEmailed.length || sent.unknown.length) {
+          const sent = await emailColleagues(ctx, out.card).catch(() => ({ emailed: [] as string[], notEmailed: [] as string[], unconfirmed: [] as string[], unknown: [] as string[] }));
+          if (sent.emailed.length || sent.notEmailed.length || sent.unconfirmed.length || sent.unknown.length) {
             return {
               ...out,
               ...(sent.emailed.length ? { approvalEmailed: sent.emailed } : {}),
+              ...(sent.unconfirmed.length ? { emailNotConfirmed: sent.unconfirmed, confirmNote: "Their email isn't confirmed yet: no post goes there until they use the invite email's link (it lists this post for them); the founder can approve meanwhile." } : {}),
               ...(sent.notEmailed.length ? { notEmailed: sent.notEmailed, note: "Not emailed (no email, or the day's limit): the founder approves those." } : {}),
               ...(sent.unknown.length ? { unknownAccounts: sent.unknown, warning: "No connected account has these ids (listSocialAccounts): they stay links unless fixed (decideCard edit can't change channels: propose a new card)." } : {})
             };

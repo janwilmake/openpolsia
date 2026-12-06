@@ -57,6 +57,7 @@ import { mastodonDelete, mastodonStats } from "./social-mastodon";
 import { deleteTelegram } from "./social-telegram";
 import { deleteDiscord } from "./social-discord";
 import { open } from "../../platform/secrets";
+import { emailColleagues } from "./social-team";
 
 export const STATS_TTL_MS = 60 * 60_000;
 /** Reads of numbers at the networks, per company and UTC day (a batch counts once) */
@@ -560,7 +561,7 @@ export function socialPostTools(ctx: ToolContext) {
 
     reschedulePost: tool({
       description:
-        'Move a scheduled post (listPosts status scheduled) to another time, or unschedule it (scheduledAt ""): it then waits in the approvals again, and approving posts it now or at a new time. Only on the founder\'s word. timeZone: the founder\'s IANA zone (e.g. Europe/Amsterdam), so times read in it; remembered for the company.',
+        'Move a scheduled post (listPosts status scheduled) to another time, or unschedule it (scheduledAt ""): it then waits in the approvals again, and approving posts it now or at a new time. A post a colleague approved for its time waits for approval again (theirs or the founder\'s). Only on the founder\'s word. timeZone: the founder\'s IANA zone (e.g. Europe/Amsterdam), so times read in it; remembered for the company.',
       inputSchema: z.object({
         card: z.string().describe("The post card's id (listPosts)"),
         scheduledAt: z.string().describe('The new time, ISO with its offset (e.g. "2026-12-08T09:00:00+01:00"; at most 90 days ahead), or "" to unschedule'),
@@ -571,6 +572,16 @@ export function socialPostTools(ctx: ToolContext) {
         const out = reschedulePost(ctx.sql, site(), card, scheduledAt.trim() ? scheduledAt.trim() : null, timeZone || undefined);
         if ("error" in out) return out;
         ctx.onDataChange?.("schedule");
+        // A colleague approved the old time: they are asked again (social-team.ts)
+        if (out.reapprove) {
+          const sent = await emailColleagues(ctx, out.card).catch(() => ({ emailed: [] as string[] }));
+          ctx.onDataChange?.("card");
+          return {
+            card,
+            waitsForApproval: true,
+            note: `${out.reapprove} approved it for the old time, so the new time (${postSchedule(out.card.payload)?.label}) waits for approval again: theirs${sent.emailed.length ? " (emailed now)" : ""} or the founder's (pendingApprovals).`
+          };
+        }
         const when = postSchedule(out.card.payload);
         return when
           ? { card, scheduled: when.label, at: when.at, ...(when.zoneKnown ? {} : { note: "In UTC: give timeZone to show the founder's time." }) }
