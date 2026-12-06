@@ -4323,7 +4323,7 @@ const skNone = await rawConnect(await sessionCookie("u6"), skillsClient);
 
 await test("skills over MCP: initialize declares the extension and resources; skills/list and skills/get give each skill's frontmatter and complete file list; resources/read serves the bytes the digests and sizes describe", async () => {
   const init = await initSession(sk.access_token);
-  assert.deepEqual(init.body.result.capabilities, { tools: { listChanged: false }, resources: { listChanged: false }, extensions: { "io.modelcontextprotocol/skills": {} } });
+  assert.deepEqual(init.body.result.capabilities, { tools: { listChanged: false }, resources: { listChanged: false }, extensions: { "io.modelcontextprotocol/skills": {}, "io.modelcontextprotocol/ui": { mimeTypes: ["text/html;profile=mcp-app"] } } });
   const listed = (await (await rpc(sk.access_token, { jsonrpc: "2.0", id: 2, method: "skills/list", params: {} })).json()) as any;
   assert.equal(listed.result.ttlMs, 300_000);
   assert.equal(listed.result.cacheScope, "public");
@@ -4400,7 +4400,7 @@ await test("protocol 2026-07-28 (dual-era): server/discover, stateless requests 
   assert.equal(d.status, 200);
   assert.equal(d.body.result.resultType, "complete");
   assert.deepEqual(d.body.result.supportedVersions, ["2026-07-28", ...MCP_PROTOCOL_VERSIONS]);
-  assert.deepEqual(d.body.result.capabilities.extensions, { "io.modelcontextprotocol/skills": {} });
+  assert.deepEqual(d.body.result.capabilities.extensions, { "io.modelcontextprotocol/skills": {}, "io.modelcontextprotocol/ui": { mimeTypes: ["text/html;profile=mcp-app"] } });
   assert.deepEqual(d.body.result.capabilities.resources, { listChanged: false });
   assert.equal(d.body.result.cacheScope, "private");
   assert.equal(typeof d.body.result.ttlMs, "number");
