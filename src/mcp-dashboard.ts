@@ -25,6 +25,7 @@
 import { tool } from "ai";
 import { z } from "zod/v4";
 import { getPlan, isInactive } from "./plan";
+import { pricingUrl } from "./mcp-chatgpt";
 import { MAIN_APP, cleanAppName, domainStatus, getAlias, releaseAlias, setupDomain, shareToken, type DomainRow, type DomainStatus } from "./domain-setup";
 import { diagnosisText, guideText } from "./domain-guide";
 import { removeAppDomain } from "./domains";
@@ -76,7 +77,9 @@ async function planOf(ctx: ToolContext): Promise<{ eligible: boolean; refusal: s
     eligible,
     refusal: plan.subscribed
       ? "This company isn't covered by the founder's plan right now. Make it active first (activateCompany)."
-      : "Own domains and email on them come with the Company plan (billing gives the founder the link)."
+      : ctx.mcp?.chatgpt
+        ? `Own domains and email on them come with the Company plan (the plans: ${pricingUrl(ctx.mcp.origin)}).`
+        : "Own domains and email on them come with the Company plan (billing gives the founder the link)."
   };
 }
 

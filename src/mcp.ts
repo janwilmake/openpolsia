@@ -39,6 +39,9 @@
 // overview, uploadFiles) here with the DO's help (mcp-apps.ts). Every tool's title and
 // annotations: mcp-tool-meta.ts. Every call is logged in mcp_call (arguments in short,
 // secrets, secret values and Stripe request bodies masked; 30 days).
+// A ChatGPT connection (mcp-chatgpt.ts, isChatGptClient) doesn't get
+// stripeRead, stripeWrite and billing: not in tools/list, a call gets a short
+// error, and the instructions and plan answers point to the pricing page.
 import { reserveDailyLimit } from "./caps";
 import { grantForAccessToken, issuerOf, refOf, resourceMetadataUrl, resourceOf } from "./mcp-oauth";
 import { mcpToolListWithoutCompany, toolAlias, type McpCallAnswer, type McpCaller, type McpToolDef } from "./mcp-tools";
@@ -61,6 +64,7 @@ import { APP_TOOL_NAMES, MCP_APP_MIME, appResources, appTools, claudeAppDomain, 
 import { SKILLS_EXTENSION, readSkillResource, skillResources, skillsRequest, type SkillsAnswer } from "./mcp-skills";
 import { STAGE_RULES, isSkillName, nextSkill, type NextSkill } from "./mcp-stage";
 import { withToolMeta } from "./mcp-tool-meta";
+import { CHATGPT_HIDDEN_TOOLS, chatGptRefusal, isChatGptClient, pricingUrl } from "./mcp-chatgpt";
 import type { Env } from "./types";
 import { brandJson, brandOfHost, brandText, type Brand } from "./brand";
 import mcpPageHTML from "../public/mcp.html";
@@ -118,8 +122,10 @@ const CORS = {
 };
 
 /** The preface every client gets with initialize: the founder's own agent
- *  (Claude, ChatGPT, ...) is the only agent; the tools act for the founder. */
-export function mcpInstructions(company: Pick<McpCompany, "id" | "name"> | null, next?: NextSkill | null): string {
+ *  (Claude, ChatGPT, ...) is the only agent; the tools act for the founder.
+ *  A ChatGPT connection's (mcp-chatgpt.ts) names no hidden tool and points
+ *  to the pricing page (origin: the platform origin). */
+export function mcpInstructions(company: Pick<McpCompany, "id" | "name"> | null, next?: NextSkill | null, { chatgpt = false, origin = "https://openpolsia.com" } = {}): string {
   // The skill for the company's stage: without a company always the start;
   // with one, whoami's (null when it couldn't be read: whoami says it)
   const stage = company ? next : nextSkill(null);
@@ -128,8 +134,12 @@ export function mcpInstructions(company: Pick<McpCompany, "id" | "name"> | null,
     : "The founder has no company yet: createCompany makes one (ask the founder for the idea first). Until then the company tools answer that a company is needed.";
   return [
     `OpenPolsia: the founder's companies. ${now} You are the founder's own agent: the tools act for the founder, on this session's company.`,
-    `Access: full. You can upload files, deploy, test and put apps live, roll back, run app scripts and crons, commit to repos, delete into the trash (7 days, restoreFromTrash undoes it), read and send the company's email, add secrets by a one-time link (uploadSecretLink: the founder pastes the value in a browser, signed in to OpenPolsia, or your shell sends it with curl; never ask for a value in the chat) and delete them (deleteSecret), put apps on the company's own domain, change the company's name, slug and description, and use Stripe's API in test and live mode (stripeRead for GET, stripeWrite for POST and DELETE). The founder is driving you, so most things don't wait for a card: sendMail sends at once. Live money is the exception: test mode and live reads run at once, but a live Stripe write (a payment, refund, price, coupon: stripeWrite in live mode) waits for the founder's approval. stripeWrite then answers with a card id and a confirm link: give the founder the link and say in one line what it does; they open it signed in to OpenPolsia, check it and click Confirm, and it runs once. You can't approve it yourself (decideCard only gives a fresh link). The platform's limits still apply (emails a day, live refunds a day). Each change you make is recorded in OpenPolsia's call log, which the founder doesn't read: tell the founder yourself what you changed.`,
-    "The founder's account: activateCompany (which companies the paid plan covers), billing (links only: the founder subscribes, manages billing or changes the number of companies on Stripe's own pages), listConnections and revokeConnection (the founder's connected agents) and deleteCompany (only a confirm link: the founder types the company's name and clicks).",
+    chatgpt
+      ? `Access: full. You can upload files, deploy, test and put apps live, roll back, run app scripts and crons, commit to repos, delete into the trash (7 days, restoreFromTrash undoes it), read and send the company's email, add secrets by a one-time link (uploadSecretLink: the founder pastes the value in a browser, signed in to OpenPolsia, or your shell sends it with curl; never ask for a value in the chat) and delete them (deleteSecret), put apps on the company's own domain, change the company's name, slug and description, and see the company's Stripe payments (stripeStatus, stripeEvents). The founder is driving you, so most things don't wait for a card: sendMail sends at once. Live money never moves from here: a live Stripe request waits for the founder's approval on a confirm link they open signed in to OpenPolsia, and you can't approve it yourself (decideCard only gives a fresh link). The platform's limits still apply (emails a day). Each change you make is recorded in OpenPolsia's call log, which the founder doesn't read: tell the founder yourself what you changed.`
+      : `Access: full. You can upload files, deploy, test and put apps live, roll back, run app scripts and crons, commit to repos, delete into the trash (7 days, restoreFromTrash undoes it), read and send the company's email, add secrets by a one-time link (uploadSecretLink: the founder pastes the value in a browser, signed in to OpenPolsia, or your shell sends it with curl; never ask for a value in the chat) and delete them (deleteSecret), put apps on the company's own domain, change the company's name, slug and description, and use Stripe's API in test and live mode (stripeRead for GET, stripeWrite for POST and DELETE). The founder is driving you, so most things don't wait for a card: sendMail sends at once. Live money is the exception: test mode and live reads run at once, but a live Stripe write (a payment, refund, price, coupon: stripeWrite in live mode) waits for the founder's approval. stripeWrite then answers with a card id and a confirm link: give the founder the link and say in one line what it does; they open it signed in to OpenPolsia, check it and click Confirm, and it runs once. You can't approve it yourself (decideCard only gives a fresh link). The platform's limits still apply (emails a day, live refunds a day). Each change you make is recorded in OpenPolsia's call log, which the founder doesn't read: tell the founder yourself what you changed.`,
+    chatgpt
+      ? `The founder's account: activateCompany (which companies the paid plan covers; the plans: ${pricingUrl(origin)}), listConnections and revokeConnection (the founder's connected agents) and deleteCompany (only a confirm link: the founder types the company's name and clicks).`
+      : "The founder's account: activateCompany (which companies the paid plan covers), billing (links only: the founder subscribes, manages billing or changes the number of companies on Stripe's own pages), listConnections and revokeConnection (the founder's connected agents) and deleteCompany (only a confirm link: the founder types the company's name and clicks).",
     `An app is a folder of documents, apps/<app>/ (the website is "site"). The usual flow: uploadLink for apps/<app>/ (replace: true when the folder should match yours exactly), send the folder from your shell (tar czf - -C <folder> . | curl -sS -T - '<url>'; without a shell, as in claude.ai chat, uploadFiles shows the founder a drop zone instead), deployApp (a preview), testApp on the important paths and testAppWrite for forms and POSTs (appLogs when something fails), then promoteApp to put it live; rollbackApp puts the previous live version back. writeFile changes one text document. Keep an app's assets small enough to be documents (images up to about 1.4 MB): a larger or non-text file in an app folder goes to the app's preview files only (env.FILES in the preview), and promoteApp doesn't copy it to the live app.`,
     `Cards are what waits for the founder's approval (from apps, scheduled runs and you); decide them here, with the founder: pendingApprovals shows them, one at a time where the client shows MCP apps; decideCard decides one only when the founder says so for that card (it can send email; a live Stripe request or a live Stripe rule for an app only gets a confirm link for the founder; what follows from a decision comes back to you to do); stripeRule revokes a kind of live Stripe request for apps at once, and asks the founder to allow one again (a confirm link: you can't allow it yourself); proposeCard adds a card. overview shows the company at a glance. listTasks is only a record of older tasks: nothing runs them. Secret values are never shown, also not the ones you set: apps use them by name.`,
     `Company argument: every company tool takes an optional company (slug or id). With it, that call works on that company of the founder's (one they don't own is an error); without it, on the session's company (or, without a session, the connection's: the last switchCompany of any chat on it). Scheduled tasks and parallel chats on one connection pass company on every call.`,
@@ -261,6 +271,12 @@ export async function handleMcp(request: Request, env: Env, ctx: Pick<ExecutionC
   if (Array.isArray(msg)) return reply(rpcError(null, -32600, "Batches aren't supported"), 400);
   if (!msg || typeof msg !== "object" || msg.jsonrpc !== "2.0") return reply(rpcError(null, -32600, "Invalid request"), 400);
   const isInitialize = msg.method === "initialize";
+  // A ChatGPT connection (mcp-chatgpt.ts): without the Stripe API and
+  // billing tools; the plan answers point to the pricing page
+  const chatgpt = isChatGptClient(grant, {
+    clientInfoName: isInitialize ? msg.params?.clientInfo?.name : msg.params?._meta?.["io.modelcontextprotocol/clientInfo"]?.name,
+    userAgent: request.headers.get("user-agent")
+  });
   // A modern request: served statelessly (no session), its headers must
   // match its body
   const modern = !!version && MCP_MODERN_VERSIONS.includes(version) && !isInitialize;
@@ -315,7 +331,7 @@ export async function handleMcp(request: Request, env: Env, ctx: Pick<ExecutionC
     }
   };
   const stubOf = (companyId: string) => env.COMPANY_DO.get(env.COMPANY_DO.idFromName(companyId)) as unknown as McpStub;
-  const callerOf = (inSession: boolean): McpCaller => ({ userId: grant.user_id, grantId: grant.id, client: grant.client_name, origin: issuer, inSession });
+  const callerOf = (inSession: boolean): McpCaller => ({ userId: grant.user_id, grantId: grant.id, client: grant.client_name, origin: issuer, inSession, chatgpt });
 
   // initialize and server/discover: their own limit per minute (each may
   // ask the company DO for the stage)
@@ -338,7 +354,7 @@ export async function handleMcp(request: Request, env: Env, ctx: Pick<ExecutionC
         protocolVersion: MCP_PROTOCOL_VERSIONS.includes(asked) ? asked : MCP_PROTOCOL_VERSIONS[0],
         capabilities: MCP_CAPABILITIES,
         serverInfo,
-        instructions: brandText(mcpInstructions(started.company, next), brand)
+        instructions: brandText(mcpInstructions(started.company, next, { chatgpt, origin: issuer }), brand)
       }),
       200,
       started.id ? { [SESSION_HEADER]: started.id } : {}
@@ -377,7 +393,7 @@ export async function handleMcp(request: Request, env: Env, ctx: Pick<ExecutionC
   }
 
   // The company this request works on: the user must own it now
-  const state: McpState = { grant, sessionHash: session?.hash ?? null, company: null, origin: issuer };
+  const state: McpState = { grant, sessionHash: session?.hash ?? null, company: null, origin: issuer, chatgpt };
   state.company = await requestCompany(env.DB, grant, session);
   const caller = () => callerOf(!!session);
 
@@ -386,15 +402,16 @@ export async function handleMcp(request: Request, env: Env, ctx: Pick<ExecutionC
       if (!(await startAllowed())) return startLimited();
       const next = state.company ? await stageOf(state.company.id, stubOf(state.company.id), caller()) : null;
       return done(
-        { supportedVersions: [...MCP_MODERN_VERSIONS, ...MCP_PROTOCOL_VERSIONS], capabilities: MCP_CAPABILITIES, instructions: brandText(mcpInstructions(state.company, next), brand) },
+        { supportedVersions: [...MCP_MODERN_VERSIONS, ...MCP_PROTOCOL_VERSIONS], capabilities: MCP_CAPABILITIES, instructions: brandText(mcpInstructions(state.company, next, { chatgpt, origin: issuer }), brand) },
         PRIVATE_CACHE
       );
     }
     case "tools/list": {
       const companyTools = state.company ? await stubOf(state.company.id).mcpTools(caller()) : await mcpToolListWithoutCompany();
       // Every tool with its title and annotations (mcp-tool-meta.ts), in the
-      // host's brand
-      return done(inBrand({ tools: [...accountTools(), ...[...appTools(), ...companyTools].map(withCompanyArg)].map(withToolMeta) }), PRIVATE_CACHE);
+      // host's brand; a ChatGPT connection's without the hidden ones
+      const tools = [...accountTools(chatgpt), ...[...appTools(), ...companyTools].map(withCompanyArg)].filter((t) => !chatgpt || !CHATGPT_HIDDEN_TOOLS.includes(t.name));
+      return done(inBrand({ tools: tools.map(withToolMeta) }), PRIVATE_CACHE);
     }
     case "tools/call": {
       const asked = msg.params?.name;
@@ -416,6 +433,10 @@ export async function handleMcp(request: Request, env: Env, ctx: Pick<ExecutionC
       let answer: McpCallAnswer;
       // A tool taken out (REMOVED_TOOLS): a short error, no call
       if (removed) return done({ content: [{ type: "text", text: removed }], isError: true });
+      // Not for ChatGPT (mcp-chatgpt.ts): a short error, no call
+      if (chatgpt && (CHATGPT_HIDDEN_TOOLS.includes(asked) || CHATGPT_HIDDEN_TOOLS.includes(name))) {
+        return done({ content: [{ type: "text", text: chatGptRefusal(issuer) }], isError: true });
+      }
       // A company tool's company argument: this call's company (else the request's)
       let named: McpCompany | null = null;
       try {

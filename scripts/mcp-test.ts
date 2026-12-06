@@ -146,6 +146,7 @@ import { MAX_SAVED_DOC_BYTES, DOC_REV_SQL, documentSource } from "../src/doc-sto
 import { decideCard } from "../src/cards";
 import { readTar, TarError } from "../src/tar";
 import { revokeGrant } from "../src/mcp-oauth";
+import { CHATGPT_CLIENT_ID, isChatGptClient } from "../src/mcp-chatgpt";
 import { b64url } from "../src/encode";
 import { secretValues } from "../src/secrets";
 import { registerKey } from "../src/stripe-connect";
@@ -2942,6 +2943,121 @@ await test("billing: links only (Checkout, the portal, the portal's page for the
     Object.assign(billingApi, saved);
     delete env.STRIPE_SECRET_KEY;
     await revokeGrant(DB, g4.grant);
+  }
+});
+
+await test("ChatGPT connections (mcp-chatgpt.ts): no stripeRead, stripeWrite or billing; a call gets a short error; instructions and plan answers point to the pricing page, never to billing or checkout; Claude unchanged", async () => {
+  // The rule: the grant's client first, the request's clientInfo and User-Agent as fallbacks
+  assert.ok(isChatGptClient({ client_id: CHATGPT_CLIENT_ID, client_name: "Anything" }), "ChatGPT's CIMD client");
+  assert.ok(isChatGptClient({ client_id: "dcr_1", client_name: "ChatGPT" }), "a client ChatGPT registered");
+  assert.ok(isChatGptClient({ client_id: "dcr_1", client_name: "MCP client" }, { clientInfoName: "openai-mcp" }), "clientInfo");
+  assert.ok(isChatGptClient({ client_id: "dcr_1", client_name: "MCP client" }, { userAgent: "openai-mcp/1.0.0" }), "User-Agent");
+  for (const [grant, hints] of [
+    [{ client_id: "https://claude.ai/oauth/mcp-oauth-client-metadata", client_name: "Claude" }, { clientInfoName: "claude-ai", userAgent: "Claude-User" }],
+    [{ client_id: "dcr_2", client_name: "Cursor" }, { clientInfoName: "cursor-vscode", userAgent: "node" }],
+    [{ client_id: "https://chatgpt.com.example.org/oauth/client.json", client_name: "Not ChatGPT's" }, { clientInfoName: { name: "openai-mcp" } }]
+  ] as const) {
+    assert.ok(!isChatGptClient(grant, hints as any), grant.client_name);
+  }
+
+  const HIDDEN = ["billing", "stripeRead", "stripeWrite"];
+  const MENTIONS = /\b(stripeRead|stripeWrite|stripeRequest|billing)\b|checkout\.stripe\.com|billing\.stripe\.com/;
+  // Tool texts: testApp and testAppWrite may say what a working checkout in
+  // the founder's own app answers (a 303 to checkout.stripe.com)
+  const TOOL_MENTIONS = /\b(stripeRead|stripeWrite|stripeRequest|billing)\b|billing\.stripe\.com/;
+  const PRICING = ORIGIN + "/pricing";
+  cimdDocs.set(CHATGPT_CLIENT_ID, {
+    client_id: CHATGPT_CLIENT_ID, client_name: "ChatGPT", redirect_uris: [REDIRECT], token_endpoint_auth_method: "private_key_jwt", token_endpoint_auth_methods_supported: ["none", "private_key_jwt"]
+  });
+  const gpt = await rawConnect(three, CHATGPT_CLIENT_ID);
+  const claude = await rawConnect(three, stepClient);
+  const gptName = await rawConnect(four, (await register("ChatGPT", [REDIRECT])).client_id);
+  const grants = [gpt, claude, gptName];
+  const toolsOf = async (token: string, headers: Record<string, string> = {}) =>
+    (((await (await rpc(token, { jsonrpc: "2.0", id: 2, method: "tools/list" }, headers)).json()) as any).result.tools as any[]);
+  const rawCall = async (token: string, sid: string, name: string, args: Record<string, unknown>) =>
+    ((await (await rpc(token, { jsonrpc: "2.0", id: 3, method: "tools/call", params: { name, arguments: args } }, sid ? { "mcp-session-id": sid } : {})).json()) as any).result;
+  try {
+    freshMinute();
+    assert.equal(q(`SELECT client_id FROM mcp_grant WHERE id = ?`, gpt.grant)[0].client_id, CHATGPT_CLIENT_ID);
+    // initialize: instructions without the hidden tools, with the pricing page
+    const init = await rpc(gpt.access_token, { jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "openai-mcp", version: "1.0.0" } } });
+    const sid = init.headers.get("mcp-session-id") || "";
+    const gptInstructions: string = ((await init.json()) as any).result.instructions;
+    assert.doesNotMatch(gptInstructions, MENTIONS);
+    assert.ok(gptInstructions.includes(PRICING), "the pricing page");
+    assert.match(gptInstructions, /Live money never moves from here/);
+    const ci = await initSession(claude.access_token);
+    assert.match(ci.body.result.instructions, /stripeRead for GET, stripeWrite for POST and DELETE/);
+    assert.match(ci.body.result.instructions, /billing \(links only/);
+    assert.ok(!ci.body.result.instructions.includes(PRICING), "Claude's as it was");
+
+    // tools/list: the same tools less the hidden ones, nothing names them
+    const gt = await toolsOf(gpt.access_token, { "mcp-session-id": sid });
+    const ct = await toolsOf(claude.access_token, { "mcp-session-id": ci.sid });
+    const gNames = gt.map((t) => t.name);
+    assert.deepEqual(ct.map((t) => t.name).filter((n) => !gNames.includes(n)).sort(), HIDDEN, "only these hidden");
+    assert.ok(HIDDEN.every((n) => ct.some((t) => t.name === n)), "Claude still has them");
+    assert.equal(gt.length, ct.length - HIDDEN.length);
+    for (const t of gt) assert.doesNotMatch(JSON.stringify(t), TOOL_MENTIONS, t.name);
+    for (const t of gt) if (t.name !== "createCompany") assert.deepEqual(t, ct.find((c) => c.name === t.name), `${t.name}: identical`);
+    assert.match(gt.find((t) => t.name === "createCompany").description, /inactive: see activateCompany\.$/);
+    // The other signals: a client registered as "ChatGPT"; ChatGPT's User-Agent;
+    // clientInfo on a 2026-07-28 request
+    for (const [token, headers, body] of [
+      [gptName.access_token, {}, null],
+      [claude.access_token, { "user-agent": "openai-mcp/1.0.0" }, null],
+      [claude.access_token, { "mcp-protocol-version": "2026-07-28", "mcp-method": "tools/list" }, { name: "openai-mcp", version: "1.0.0" }]
+    ] as const) {
+      const req = { jsonrpc: "2.0", id: 4, method: "tools/list", ...(body ? { params: { _meta: { "io.modelcontextprotocol/protocolVersion": "2026-07-28", "io.modelcontextprotocol/clientInfo": body } } } : {}) };
+      const names = (((await (await rpc(token, req, headers as Record<string, string>)).json()) as any).result.tools as any[]).map((t) => t.name);
+      assert.ok(!HIDDEN.some((n) => names.includes(n)), JSON.stringify(headers));
+      assert.ok(names.includes("whoami"));
+    }
+
+    // Calls (also from a cached list, and the old stripeRequest): a short error, nothing runs
+    const before = doCalls.length;
+    for (const [name, args] of [
+      ["stripeRead", { mode: "test", path: "/v1/customers" }],
+      ["stripeWrite", { mode: "live", method: "POST", path: "/v1/transfers", body: { amount: 100 } }],
+      ["stripeRequest", { mode: "test", method: "GET", path: "/v1/customers" }],
+      ["billing", { action: "subscribe" }]
+    ] as const) {
+      const r = await rawCall(gpt.access_token, sid, name, args);
+      assert.equal(r.isError, true, name);
+      assert.equal(r.content[0].text, `Not available in ChatGPT: manage payments and billing at ${ORIGIN} (plans: ${PRICING}).`);
+    }
+    assert.equal(doCalls.length, before, "no company DO call");
+    assert.match((await rawCall(claude.access_token, ci.sid, "billing", { action: "nope" })).content[0].text, /action/, "Claude still has billing");
+
+    // Plan answers: u3's plan is full (every company active)
+    const made = await sessionTool(gpt.access_token, sid, "createCompany", { method: "idea", text: "A ChatGPT idea" });
+    assert.equal(made.isError, false, JSON.stringify(made.json));
+    assert.equal(made.json.inactive, `The founder's plan covers no more companies: activateCompany (with replace). The plans: ${PRICING}.`);
+    const act = await sessionTool(gpt.access_token, sid, "activateCompany", { company: made.json.company.slug });
+    assert.equal(act.isError, true);
+    assert.equal(act.json.error, `The plan's companies are all active. Name one to pause with replace (the plans: ${PRICING}).`);
+    assert.match((await sessionTool(claude.access_token, ci.sid, "activateCompany", { company: made.json.company.slug })).json.error, /billing companies gives the founder a link/, "Claude's as it was");
+    const sw2 = await sessionTool(claude.access_token, ci.sid, "switchCompany", { company: made.json.company.slug });
+    assert.match(sw2.json.inactive, /or billing companies/);
+    const swG = await sessionTool(gpt.access_token, sid, "switchCompany", { company: made.json.company.slug });
+    assert.equal(swG.json.inactive, `Not covered by the founder's plan right now: activateCompany (the plans: ${PRICING}).`);
+    for (const r of [made, act, swG]) assert.doesNotMatch(JSON.stringify(r.json), MENTIONS);
+    main.prepare(`DELETE FROM "company" WHERE id = ?`).run(made.json.company.id);
+    // The free plan (u4)
+    const free = await sessionTool(gptName.access_token, "", "listCompanies");
+    assert.equal(free.json.plan.note, `Free plan: every company is usable, within the free plan's limits. The plans: ${PRICING}.`);
+    // A company tool's plan answer (the company DO): u1 on the free plan
+    const gpt1 = await rawConnect(founder, CHATGPT_CLIENT_ID);
+    grants.push(gpt1);
+    await withPlan("none", null, async () => {
+      const r = await rawCall(gpt1.access_token, "", "setupDomain", { domain: "acme-shop.com" });
+      assert.equal(r.isError, true);
+      assert.equal(JSON.parse(r.content[0].text).error, `Own domains and email on them come with the Company plan (the plans: ${PRICING}).`);
+    });
+  } finally {
+    for (const g of grants) await revokeGrant(DB, g.grant);
+    cimdDocs.delete(CHATGPT_CLIENT_ID);
   }
 });
 

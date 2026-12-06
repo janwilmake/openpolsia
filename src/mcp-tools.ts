@@ -30,6 +30,9 @@ export interface McpCaller {
   inSession?: boolean;
   /** The call named its company (the company argument, mcp.ts) */
   companyArg?: boolean;
+  /** A ChatGPT connection (mcp-chatgpt.ts): plan answers point to the
+   *  pricing page, never to billing */
+  chatgpt?: boolean;
 }
 
 export interface McpToolDef {
@@ -100,7 +103,7 @@ export function mcpContext(d: McpDeps, caller: McpCaller): ToolContext {
     paidSubscriber: d.paid,
     runBy: `mcp:${caller.client}`.slice(0, 120),
     deleteBudgetId: `mcp:${caller.grantId}:${new Date().toISOString().slice(0, 10)}`,
-    mcp: { grantId: caller.grantId, userId: caller.userId, origin: caller.origin || "https://openpolsia.com", onSecretChange: d.onSecretChange, inSession: caller.inSession, companyArg: caller.companyArg },
+    mcp: { grantId: caller.grantId, userId: caller.userId, origin: caller.origin || "https://openpolsia.com", onSecretChange: d.onSecretChange, inSession: caller.inSession, companyArg: caller.companyArg, chatgpt: caller.chatgpt },
     onDataChange: d.onDataChange,
     onMetadataUpdate: d.onMetadataUpdate
   };
