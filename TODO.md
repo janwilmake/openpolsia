@@ -1,6 +1,6 @@
 # TODO
 
-What waits on whom. Updated by Claude at the end of every work session; last update 6 Dec 2026.
+What waits on whom. Updated by Claude at the end of every work session; last update 6 Dec 2026 (evening).
 
 ## Waiting for Jan
 
@@ -16,11 +16,19 @@ What waits on whom. Updated by Claude at the end of every work session; last upd
 - [ ] **Before 2 Jan**: test one month of fee refunds in Stripe test mode (expanded charge list).
 - [ ] **Test a routine trigger**: a Claude routine with an API trigger, `setRoutineTrigger`, then `testRoutineTrigger`; check the run has the Firmkit tools.
 - [ ] Later, your call: MCP Market remote listing ($69).
+- [ ] **Second ring of stores, your login needed** (values to paste: `stores2/b1` and `b2` notes in the session scratchpad, or ask Claude):
+  - [ ] **Gemini app (Connected Apps)**: interest form at https://connected.google.com/console/help/?apply
+  - [ ] **Perplexity**: https://pplx.ai/connector-form-submission (long form, needs a reviewer test account)
+  - [ ] **Meta Muse**: https://platform.muse.ai → Submit a connector (business verification; leave the Stripe write tools out)
+  - [ ] **ClawHub**: run the publish script Claude prepared (GitHub device login), publishes the six skills as `firmkit-<skill>`
+  - [ ] **Kimi**: Kimi Work → Plugin Builder with the firmkit-agent repo → test → ZIP → Moonshot form
+  - [ ] **Rakazo**: test the plugin in Rakazo, then https://rakazo.com/plugins/submit
+  - [ ] **n8n**: creator account, then one workflow template using the MCP Client Tool
+  - [ ] Later: Microsoft Copilot Studio (Partner Center), awesome-copilot (needs a root plugin.json in firmkit-agent; Claude can add it)
 
 ## In progress (Claude)
 
 - [ ] Pages per AI client (`/claude`, `/claude-code`, `/chatgpt`, `/cursor`, `/codex`, `/gemini`, `/vscode`) and `/vs/polsia`, `/vs/diy`; then deploy.
-- [ ] Skills listings (skills.sh, ClawHub, directories) and the second ring of stores (Gemini, Manus, Perplexity, Meta Muse, Kimi, n8n, Make, Zapier, Continue, Goose, Zed, Windsurf, …).
 - [ ] ChatGPT demo video (5 test cases in ChatGPT), after the reviewer login.
 - [ ] Mail per brand ([#144](https://github.com/janwilmake/openpolsia/pull/144)): retest support@firmkit.cc on 7 Dec (Fastmail blocks the brand-new domain for now), rebase, review, Email Routing on firmkit.cloud, Resend verify for firmkit.cloud, deploy.
 - [ ] Monthly, first Monday: installs per store (`?ref=`), mcptop rank, whether Claude/ChatGPT/Perplexity name Firmkit (`research/distribution-plan.md`).
@@ -28,7 +36,12 @@ What waits on whom. Updated by Claude at the end of every work session; last upd
 ## Waiting for others
 
 - Store reviews: Claude directory (connector and plugin), Grok + Grok Bot + Cursor, Vercel Connect, Composio, mcp.so, mcpservers.org, mcp.directory, MCP Pub, MCP Server Hub, MCP Server Spot, AIBase, e2b list.
+- Skills: listed on skills.sh; PR on sickn33/agentic-awesome-skills; Warp gallery issue.
 - PRs and issues: Docker MCP Catalog, Raycast, GitHub MCP registry, ToolSDK, Kilo, punkpeye remote list and about 15 awesome lists.
+
+## Waiting for the repo to age (stars or 14 to 30 days)
+
+- awesome-agent-skills lists (VoltAgent, heilcheng), awesome-opencode, SkillsMP; Gemini CLI gallery picks the repo up by itself.
 
 ## After a bunch more tools
 
