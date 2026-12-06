@@ -58,7 +58,7 @@
     .links a { text-decoration: none; color: var(--muted); }
     .links a:hover { color: var(--ink); }
 
-    main { flex: 1; display: flex; flex-direction: column; justify-content: center; padding: clamp(72px, 12vh, 128px) 0 40px; }
+    main.wrap { flex: 1; display: flex; flex-direction: column; justify-content: center; padding-top: clamp(80px, 14vh, 150px); padding-bottom: 40px; }
     h1 {
       font-size: clamp(38px, 5.4vw, 66px);
       line-height: 1.1;
@@ -72,7 +72,7 @@
       line-height: 1.5;
       color: var(--muted);
       max-width: 34em;
-      margin-top: 32px;
+      margin-top: 36px;
     }
     .sub b { color: var(--ink); font-weight: 400; }
 
@@ -104,6 +104,24 @@
       animation: sway var(--d, 4s) ease-in-out infinite alternate;
     }
     .tool svg { width: 28px; height: 28px; display: block; }
+    .bin {
+      position: absolute;
+      left: 50%;
+      bottom: 4%;
+      width: 76px;
+      height: 86px;
+      color: var(--muted);
+      transform: translate(-50%, 0);
+      opacity: 0;
+      translate: 0 24px;
+      transition: opacity 0.4s ease, translate 0.5s cubic-bezier(0.2, 0.9, 0.3, 1.2);
+      z-index: 2;
+    }
+    .bin.shown { opacity: 1; translate: 0 0; }
+    .bin.gone { opacity: 0; translate: 0 30px; transition: opacity 0.4s ease, translate 0.4s ease-in; }
+    .bin .lid { transform-box: fill-box; transform-origin: 0% 100%; transition: transform 0.35s cubic-bezier(0.3, 1.4, 0.5, 1); }
+    .bin.open .lid { transform: rotate(-38deg); }
+    .tool { z-index: 1; }
     @keyframes sway { from { transform: rotate(-2.5deg); } to { transform: rotate(2.5deg); } }
     .one {
       position: absolute;
@@ -196,7 +214,8 @@
     <p class="sub">Which host, which database, which email, which payments? Then accounts, keys and bills for each, and wiring them together. <b>Open Polsia is all of it, already set up, inside Claude.</b></p>
 
     <div class="stage" id="stage" aria-hidden="true">
-      <div class="one" id="one"><svg viewBox="0 0 100 100" fill="none" stroke="currentColor" stroke-width="9" stroke-linecap="round" stroke-linejoin="round"><path d="M62 10 H22 Q10 10 10 22 V78 Q10 90 22 90 H78 Q90 90 90 78 V38"/><path d="M76 10 H90 V24"/><circle cx="37" cy="45" r="7" fill="currentColor" stroke="none"/><circle cx="63" cy="45" r="7" fill="currentColor" stroke="none"/><path d="M36 64 Q50 74 64 64"/></svg>Open Polsia<small>One connection. Nothing to set up.</small></div>
+      <svg class="bin" id="bin" viewBox="0 0 64 72" fill="none" stroke="currentColor" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"><g class="lid"><path d="M6 16 H58"/><path d="M24 16 V9 H40 V16"/></g><path d="M12 23 L16.5 66 H47.5 L52 23 Z"/><path d="M26 32 V57 M38 32 V57"/></svg>
+      <div class="one" id="one"><svg viewBox="0 0 100 100" fill="none" stroke="currentColor" stroke-width="9" stroke-linecap="round" stroke-linejoin="round"><path d="M62 10 H22 Q10 10 10 22 V78 Q10 90 22 90 H78 Q90 90 90 78 V38"/><path d="M76 10 H90 V24"/><circle cx="37" cy="45" r="7" fill="currentColor" stroke="none"/><circle cx="63" cy="45" r="7" fill="currentColor" stroke="none"/><path d="M36 64 Q50 74 64 64"/></svg>Open Polsia<small>The only tool you need.</small></div>
     </div>
 
     <div class="act">
@@ -237,36 +256,65 @@
         stage.appendChild(el);
         return el;
       });
+      var bin = document.getElementById("bin");
       if (still) {
-        nodes.forEach(function (n) { n.classList.add("grown"); n.style.opacity = "0.25"; });
+        nodes.forEach(function (n) { n.style.display = "none"; });
         one.classList.add("shown");
         return;
       }
       var timers = [];
       function later(ms, fn) { timers.push(setTimeout(fn, ms)); }
-      function grow() {
+      var visible = function () { return nodes.filter(function (n) { return n.offsetParent !== null; }); };
+      function reset() {
         one.classList.remove("shown");
-        nodes.forEach(function (n, i) {
-          n.style.transform = "";
-          n.style.opacity = "";
-          later(150 + i * 110, function () { n.classList.add("grown"); });
+        bin.classList.remove("shown", "open", "gone");
+        nodes.forEach(function (n) {
+          n.getAnimations().forEach(function (a) { a.cancel(); });
+          n.classList.remove("grown");
         });
-        later(150 + nodes.length * 110 + 1600, gather);
       }
-      function gather() {
+      // 1. The forest grows
+      function grow() {
+        reset();
+        nodes.forEach(function (n, i) { later(150 + i * 90, function () { n.classList.add("grown"); }); });
+        later(150 + nodes.length * 90 + 1300, toBin);
+      }
+      // 2. A bin comes, and every tool is thrown in it
+      function toBin() {
+        bin.classList.add("shown");
+        later(350, function () { bin.classList.add("open"); });
+        var list = visible().sort(function (a, b) { return parseFloat(a.style.left) - parseFloat(b.style.left); });
+        var order = [];
+        while (list.length) order.push(list.length % 2 ? list.shift() : list.pop());
+        var STEP = 120, FLY = 760;
+        order.forEach(function (n, i) { later(700 + i * STEP, function () { throwIn(n, FLY); }); });
+        var done = 700 + order.length * STEP + FLY;
+        later(done + 150, function () { bin.classList.remove("open"); });
+        later(done + 650, function () { bin.classList.add("gone"); });
+        // 3. Only Open Polsia is left
+        later(done + 1100, function () { one.classList.add("shown"); });
+        later(done + 1100 + 4200, grow);
+      }
+      function throwIn(n, fly) {
         var box = stage.getBoundingClientRect();
-        var cx = box.left + box.width / 2, cy = box.top + box.height / 2;
-        nodes.forEach(function (n, i) {
-          later(i * 45, function () {
-            var r = n.getBoundingClientRect();
-            var dx = cx - (r.left + r.width / 2), dy = cy - (r.top + r.height / 2);
-            n.classList.remove("grown");
-            n.style.transform = "translate(-50%, -50%) translate(" + dx + "px, " + dy + "px) scale(0.15)";
-            n.style.opacity = "0";
-          });
+        var r = n.getBoundingClientRect();
+        var b = bin.getBoundingClientRect();
+        var sx = r.left + r.width / 2 - box.left, sy = r.top + r.height / 2 - box.top;
+        var tx = b.left + b.width / 2 - box.left, ty = b.top + b.height * 0.32 - box.top;
+        var peak = Math.max(r.height / 2 + 4, Math.min(sy, ty) - 70);
+        var spin = (sx < tx ? 1 : -1) * (300 + Math.round(Math.random() * 160));
+        var base = "translate(-50%, -50%) ";
+        n.classList.remove("grown");
+        n.style.opacity = "1";
+        n.animate([
+          { transform: base + "translate(0, 0) rotate(0deg) scale(1)", opacity: 1, easing: "cubic-bezier(0.3, 0.6, 0.6, 1)" },
+          { transform: base + "translate(" + (tx - sx) * 0.55 + "px, " + (peak - sy) + "px) rotate(" + spin / 2 + "deg) scale(0.8)", opacity: 1, offset: 0.5, easing: "cubic-bezier(0.5, 0, 0.8, 0.5)" },
+          { transform: base + "translate(" + (tx - sx) + "px, " + (ty - sy) + "px) rotate(" + spin + "deg) scale(0.35)", opacity: 1, offset: 0.92 },
+          { transform: base + "translate(" + (tx - sx) + "px, " + (ty - sy + 14) + "px) rotate(" + spin + "deg) scale(0.3)", opacity: 0 }
+        ], { duration: fly, fill: "forwards" });
+        later(fly * 0.95, function () {
+          bin.animate([{ transform: "translate(-50%, 0) scale(1)" }, { transform: "translate(-50%, 0) scale(1.06, 0.95)" }, { transform: "translate(-50%, 0) scale(1)" }], { duration: 180 });
         });
-        later(nodes.length * 45 + 650, function () { one.classList.add("shown"); });
-        later(nodes.length * 45 + 650 + 4200, grow);
       }
       document.addEventListener("visibilitychange", function () {
         timers.forEach(clearTimeout);
