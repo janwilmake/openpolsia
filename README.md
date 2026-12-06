@@ -29,6 +29,17 @@ Decided 6 Dec 2026. We build a capability into the platform (an MCP tool or an a
 
 Everything else is a **recipe**. The founder's AI builds it into their app from our primitives (database, files, email from apps, AI in apps, `?ref` analytics), guided by a skill, a template and an eval. Contact forms, chat widgets, waitlists, short links, CRM views and shops are recipes. A recipe moves into the platform only when many companies rebuild it and it often goes wrong or gets risky. Tools that need the founder's account elsewhere stay candidates, at a lower priority. Per tool: [research/tools-roi.md](research/tools-roi.md).
 
+### Skills
+
+Skills are how recipes ship: instructions the founder's AI reads, next to our tools (`skills/`).
+
+1. **One skill per job, not per feature.** "launch", "grow", "add booking". A small recipe is a section of the right skill (like `launch/downloads.md`), not a skill of its own.
+2. **Every recipe has a tested template**, so the AI copies working code instead of inventing it.
+3. **Every recipe has an eval** that builds it from a plain request and checks it works, so it goes right every time, not once.
+4. **Short.** The AI reads a skill each time it uses it; every line costs.
+
+A recipe adds no MCP tool. `shareLinks` is the one small exception today (it only builds `?ref` links); it moves into the launch skill when we trim the tool list.
+
 What we build next, and why: [ROADMAP.md](ROADMAP.md). Who it's for and how we talk about it: [POSITIONING.md](POSITIONING.md).
 
 ## Develop
