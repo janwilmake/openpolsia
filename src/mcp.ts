@@ -509,7 +509,7 @@ export async function handleMcp(request: Request, env: Env, ctx: Pick<ExecutionC
 function nextSkillOf(answer: McpCallAnswer | null): NextSkill | null {
   try {
     if (!answer || "unknownTool" in answer || answer.isError) return null;
-    const next = JSON.parse(answer.content[0]?.text ?? "{}")?.nextSkill;
+    const next = JSON.parse((answer.content[0]?.type === "text" && answer.content[0].text) || "{}")?.nextSkill;
     return next && isSkillName(next.skill) && typeof next.why === "string" ? { skill: next.skill, why: next.why } : null;
   } catch {
     return null;

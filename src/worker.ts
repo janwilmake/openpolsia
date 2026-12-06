@@ -72,6 +72,10 @@ export { CompanyDO } from "./company-do";
 export { AppGateway } from "./apps";
 // env.FILES of worker apps (their own folder in R2, via ctx.exports)
 export { AppFiles } from "./app-files";
+// env.AI (Workers AI) and env.BROWSER (Browser Rendering) of worker apps
+// that ask for them in openpolsia.json (via ctx.exports)
+export { AppAI } from "./app-ai";
+export { AppBrowser } from "./app-browser";
 // The tail of stateless app sandboxes: their real CPU (metering, usage.ts)
 export { AppTail } from "./app-tail";
 // Apps' Durable Objects: one AppHost per object, and env.OBJECTS of the

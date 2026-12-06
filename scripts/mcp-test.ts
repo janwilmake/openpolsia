@@ -588,6 +588,8 @@ await test("the company tools are exactly the one access level: the old Build to
     [
       "appEmailLog", "appLogs", "appScriptRuns", "appUsage", "getAnalytics", "listApps", "listCards", "listSecrets", "listTasks", "listTrash", "queryAppDb", "readFile", "repoCloneLink", "repoHistory", "stripeEvents", "stripeStatus", "testApp", "whoami",
       "testAppWrite", "shareLinks",
+      // How a page looks (app-browser.ts)
+      "screenshotPage",
       "commitFolder", "createRepo", "deleteApp", "deleteDocuments", "deployApp", "promoteApp", "proposeCard", "restoreFromRepo",
       "restoreFromTrash", "rollbackApp", "runAppCron", "runAppScript", "setupPayments", "stripeTestEvent", "uploadLink", "writeFile",
       "listMail", "readMail", "sendMail", "draftReply", "markNoReply", "sendMessage", "uploadSecretLink", "deleteSecret",
@@ -5383,7 +5385,7 @@ const filesOnDisk = (name: string): string[] =>
 /** Prose and ```text blocks (the routine prompts); code blocks (js, html, sql) left out */
 const prose = (text: string) => text.replace(/```(?!text)[a-z]*\n[\s\S]*?```/g, "");
 /** Words that look like tool names (camelCase) and aren't: tool parameters (library methods after a dot are skipped) */
-const NOT_TOOLS = new Set(["needsReply", "contentType"]);
+const NOT_TOOLS = new Set(["needsReply", "contentType", "fullPage", "printBackground"]);
 const modernHeaders = (method: string) => ({ "mcp-protocol-version": "2026-07-28", "mcp-method": method });
 const modernBody = (id: number, method: string, params: Record<string, unknown> = {}) => ({
   jsonrpc: "2.0",

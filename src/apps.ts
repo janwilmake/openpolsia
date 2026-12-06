@@ -81,6 +81,11 @@
 // answered in-process by AppGateway and sent by the company DO from the
 // company's address, within the limits there. Preview email goes to the
 // founder only; appEmailLog shows what went out.
+//
+// AI, screenshots and PDFs: openpolsia.json "ai": true gives a worker app
+// env.AI (Workers AI, app-ai.ts), "browser": true env.BROWSER (Browser
+// Rendering, app-browser.ts); both billed to the monthly budget, with a
+// daily cap per company.
 
 import { WorkerEntrypoint } from "cloudflare:workers";
 import { tool } from "ai";
@@ -112,6 +117,8 @@ import {
   type UsageStatus
 } from "./usage";
 import { handleImageTransform, isImageTransformUrl } from "./image-transform";
+import { AI_DAILY_NEURONS, NEURON_USD } from "./app-ai";
+import { BROWSER_DAILY } from "./app-browser";
 import { makeMasker } from "./net-guard";
 import { secretNameError, secretNames, secretsVersion, secretValues, maskValues, maskVersion, MAX_SECRETS, PAYMENT_ENV_NAMES } from "./secrets";
 import { CompanyStripe, STRIPE_LOCAL_SQL, STRIPE_TEST_TRIGGERS, SYNTHETIC_TEST_EVENTS, syntheticTestEvent, parseStripeSettings, lenientStripeSettings, eventMatches, appHolder, type StripeAppSettings } from "./stripe-apps";
@@ -142,6 +149,7 @@ import {
   type AppLoader,
   type AppWorkerCode,
   type SandboxCode,
+  type SandboxUses,
   type SandboxExports,
   type AppRecord,
   type RecordVersion,
@@ -733,11 +741,14 @@ export function missingImports(files: { path: string; content: string }[]): { fi
 }
 
 /** apps/<app>/openpolsia.json: {"secrets": ["NAME", ...], "crons":
- *  [{"name", "schedule"}], "stripe": ..., "email": true} (the secrets the
- *  app gets in its env, its scheduled jobs, see app-crons.ts, payments,
- *  see stripe-apps.ts, and email, see app-mail.ts). Only these keys are
- *  read; anything else is refused, so a typo doesn't pass silently. */
-export function parseAppSettings(content: string): { secrets: string[]; crons: CronSpec[]; stripe?: StripeAppSettings; email?: true } | { error: string } {
+/** apps/<app>/openpolsia.json: {"secrets": ["NAME", ...], "crons":
+ *  [{"name", "schedule"}], "stripe": ..., "email": true, "ai": true,
+ *  "browser": true} (the secrets the app gets in its env, its scheduled
+ *  jobs, see app-crons.ts, payments, see stripe-apps.ts, email, see
+ *  app-mail.ts, env.AI, see app-ai.ts, and env.BROWSER, see
+ *  app-browser.ts). Only these keys are read; anything else is refused, so
+ *  a typo doesn't pass silently. */
+export function parseAppSettings(content: string): { secrets: string[]; crons: CronSpec[]; stripe?: StripeAppSettings; email?: true; ai?: boolean; browser?: boolean } | { error: string } {
   const example = `{"secrets": ["OPENAI_API_KEY"]}`;
   let j: unknown;
   try {
@@ -746,8 +757,8 @@ export function parseAppSettings(content: string): { secrets: string[]; crons: C
     return { error: `${APP_SETTINGS_FILE} is not valid JSON. Write it like ${example}.` };
   }
   if (!j || typeof j !== "object" || Array.isArray(j)) return { error: `${APP_SETTINGS_FILE} must be an object, like ${example}.` };
-  const extra = Object.keys(j).filter((k) => k !== "secrets" && k !== "crons" && k !== "stripe" && k !== "email");
-  if (extra.length) return { error: `${APP_SETTINGS_FILE} has unknown keys (${extra.slice(0, 5).join(", ")}); only "secrets", "crons", "stripe" and "email" are read, like ${example}.` };
+  const extra = Object.keys(j).filter((k) => !["secrets", "crons", "stripe", "email", "ai", "browser"].includes(k));
+  if (extra.length) return { error: `${APP_SETTINGS_FILE} has unknown keys (${extra.slice(0, 5).join(", ")}); only "secrets", "crons", "stripe", "email", "ai" and "browser" are read, like ${example}.` };
   const list = (j as { secrets?: unknown }).secrets ?? [];
   if (!Array.isArray(list) || list.some((x) => typeof x !== "string")) return { error: `"secrets" in ${APP_SETTINGS_FILE} must be a list of secret names, like ${example}.` };
   const names = [...new Set(list.map((x: string) => x.trim()))];
@@ -762,13 +773,23 @@ export function parseAppSettings(content: string): { secrets: string[]; crons: C
   if (rawEmail === true && names.includes(MAIL_ENV_NAME)) {
     return { error: `${APP_SETTINGS_FILE} asks for "email", which sets ${MAIL_ENV_NAME} itself: remove ${MAIL_ENV_NAME} from "secrets" (or remove "email" to use your own Resend key).` };
   }
+  // env.AI and env.BROWSER: true (false is the same as leaving it out)
+  const platform: { ai?: boolean; browser?: boolean } = {};
+  for (const [key, env] of [["ai", "AI"], ["browser", "BROWSER"]] as const) {
+    const v = (j as Record<string, unknown>)[key];
+    if (v === undefined) continue;
+    if (typeof v !== "boolean") return { error: `"${key}" in ${APP_SETTINGS_FILE} is true or false, like {"${key}": true}.` };
+    if (!v) continue;
+    if (names.includes(env)) return { error: `${APP_SETTINGS_FILE} asks for "${key}", which sets env.${env} itself: remove ${env} from "secrets".` };
+    platform[key] = true;
+  }
   const rawStripe = (j as { stripe?: unknown }).stripe;
-  if (rawStripe === undefined) return { secrets: names, crons, ...email };
+  if (rawStripe === undefined) return { secrets: names, crons, ...email, ...platform };
   const stripe = parseStripeSettings(rawStripe, APP_SETTINGS_FILE);
   if ("error" in stripe) return stripe;
   const clash = names.filter((n) => PAYMENT_ENV_NAMES.includes(n));
   if (clash.length) return { error: `${APP_SETTINGS_FILE} asks for "stripe", which sets ${PAYMENT_ENV_NAMES.join(", ")} itself: remove ${clash.join(", ")} from "secrets".` };
-  return { secrets: names, crons, stripe, ...email };
+  return { secrets: names, crons, stripe, ...email, ...platform };
 }
 
 /** The env name of app email's placeholder key (app-mail.ts). */
@@ -778,17 +799,18 @@ export const MAIL_ENV_NAME = "RESEND_KEY";
  *  is used, what isn't is left out, never an error. deployApp checked it
  *  strictly, but a rule can become stricter later: a cron entry that no
  *  longer passes must never take the app's secrets with it. */
-function runtimeSettings(content: string): { secrets: string[]; crons: CronSpec[]; stripe: StripeAppSettings | null; email: boolean } {
+function runtimeSettings(content: string): { secrets: string[]; crons: CronSpec[]; stripe: StripeAppSettings | null; email: boolean; uses: SandboxUses } {
   let j: any;
   try {
     j = JSON.parse(content);
   } catch {
-    return { secrets: [], crons: [], stripe: null, email: false };
+    return { secrets: [], crons: [], stripe: null, email: false, uses: {} };
   }
-  if (!j || typeof j !== "object" || Array.isArray(j)) return { secrets: [], crons: [], stripe: null, email: false };
+  if (!j || typeof j !== "object" || Array.isArray(j)) return { secrets: [], crons: [], stripe: null, email: false, uses: {} };
   const list: unknown[] = Array.isArray(j.secrets) ? j.secrets : [];
   const secrets = [...new Set(list.filter((x): x is string => typeof x === "string").map((x) => x.trim()))].filter((n) => !secretNameError(n)).slice(0, MAX_SECRETS);
-  return { secrets, crons: lenientCrons(j.crons), stripe: lenientStripeSettings(j.stripe), email: j.email === true };
+  const uses: SandboxUses = { ...(j.ai === true ? { ai: true } : {}), ...(j.browser === true ? { browser: true } : {}) };
+  return { secrets, crons: lenientCrons(j.crons), stripe: lenientStripeSettings(j.stripe), email: j.email === true, uses };
 }
 
 /** Every string in a value (an object, an array, a string) passed through
@@ -1442,6 +1464,13 @@ export class CompanyApps {
     return f ? runtimeSettings(f.content).email : false;
   }
 
+  /** Whether a version asks for env.AI or env.BROWSER (worker apps only). */
+  private usesOf(v: VersionRow): SandboxUses {
+    if (v.kind !== "worker") return {};
+    const f = this.file(v, APP_SETTINGS_FILE);
+    return f ? runtimeSettings(f.content).uses : {};
+  }
+
   // ----- Logs (app-logs.ts) -----
 
   /** What log text goes through before it is kept: the company's secret
@@ -1500,6 +1529,8 @@ export class CompanyApps {
       r2_byte_ms: "$0.015 per GB-month",
       r2_class_a: "$4.50 per million",
       r2_class_b: "$0.36 per million",
+      ai_neurons: "$0.011 per 1,000 neurons",
+      browser_ms: "$0.09 per browser hour",
       emails: "$1.00 per 1,000 emails"
     };
     const amount = (m: string, n: number) =>
@@ -1827,6 +1858,7 @@ export class CompanyApps {
     let appSecrets: string[] = [];
     let appCrons: CronSpec[] = [];
     let appStripe: StripeAppSettings | null = null;
+    let appUses: SandboxUses = {};
     let appEmail = false;
     const settings = byPath.get(APP_SETTINGS_FILE);
     if (settings !== undefined) {
@@ -1838,6 +1870,11 @@ export class CompanyApps {
       appEmail = parsed.email === true;
       if (appEmail && kind !== "worker") {
         return { error: `${prefix}${APP_SETTINGS_FILE} asks for "email", but only worker apps (index.js) send email: a static app's files are public. Make it a worker app, or remove "email".` };
+      }
+      appUses = { ...(parsed.ai ? { ai: true } : {}), ...(parsed.browser ? { browser: true } : {}) };
+      const asked = Object.keys(appUses);
+      if (asked.length && kind !== "worker") {
+        return { error: `${prefix}${APP_SETTINGS_FILE} asks for ${asked.map((k) => `"${k}"`).join(" and ")}, but only worker apps (index.js) run code. Make it a worker app, or remove ${asked.length > 1 ? "them" : "it"}.` };
       }
       if (appStripe && kind !== "worker") {
         return { error: `${prefix}${APP_SETTINGS_FILE} asks for "stripe", but only worker apps (index.js) get a key: a static app's files are public. Make it a worker app, or remove "stripe".` };
@@ -1996,6 +2033,12 @@ export class CompanyApps {
       ...payments,
       ...(appEmail ? { email: await this.emailDeployNote() } : {}),
       ...(appSecrets.length ? { secrets: appSecrets, secretsNote: "In the app's env as plain strings (env.NAME); a replaced key takes effect without a deploy." } : {}),
+      ...(appUses.ai
+        ? { ai: `env.AI.run(model, inputs): text and embeddings models (env.AI.models() lists them with prices), billed to the monthly budget; at most ${AI_DAILY_NEURONS.paid.toLocaleString("en-US")} neurons a day per company (about $${(AI_DAILY_NEURONS.paid * NEURON_USD).toFixed(2)}).` }
+        : {}),
+      ...(appUses.browser
+        ? { browser: `env.BROWSER.pdf({ html } or { url }) and env.BROWSER.screenshot(...) answer the file's bytes; billed to the monthly budget; at most ${BROWSER_DAILY.paid} a day per company.` }
+        : {}),
       ...(appCrons.length
         ? { crons: appCrons, cronsNote: "Crons run on the live version only, once it is promoted. Test one now with runAppCron (env \"preview\") and check appLogs." }
         : {}),
@@ -2514,7 +2557,10 @@ export class CompanyApps {
     // Email: the placeholder only AppGateway takes (app-mail.ts; a secret of
     // that name can't be listed with "email": deployApp refuses it)
     const mailEnv: Record<string, string> = this.emailOf(v) ? { [MAIL_ENV_NAME]: APP_MAIL_KEY } : {};
-    return { compatibilityDate: APP_COMPAT_DATE, mainModule: WRAPPER_MODULE, modules, env: { ...secretEnv, ...paymentEnv, ...mailEnv } };
+    // env.AI and env.BROWSER (the caller's sandboxBindings makes them);
+    // asked for in openpolsia.json, so part of the version's hash
+    const uses = this.usesOf(v);
+    return { compatibilityDate: APP_COMPAT_DATE, mainModule: WRAPPER_MODULE, modules, env: { ...secretEnv, ...paymentEnv, ...mailEnv }, ...(uses.ai || uses.browser ? { uses } : {}) };
   }
 
   /** Built records per app environment, with what they were built from
@@ -4205,6 +4251,7 @@ export function appTools(apps: CompanyApps, slug: () => string, onDataChange?: (
         "index.js makes a worker app (trial and paid only; plain ES module, no npm, no TypeScript; export default {fetch} or, for a database, export class App extends DurableObject), " +
         "else index.html makes a static app. A worker app gets the secrets named in openpolsia.json ({\"secrets\": [\"OPENAI_API_KEY\"]}) as env.NAME. " +
         "Email (sign-up confirmations, receipts): {\"email\": true} in openpolsia.json, then fetch(\"https://api.resend.com/emails\") with Authorization: Bearer env.RESEND_KEY and JSON {from, to, subject, html}, as with Resend; one recipient per email, sent from the company address. Preview email goes only to the founder; appEmailLog shows it. " +
+        "AI and files: \"ai\": true gives it env.AI (text and embeddings models, no key), \"browser\": true env.BROWSER (PDFs and screenshots). " +
         "The files are copied: later edits need another deploy. Without goLive it never changes the live version: " +
         "test with testApp (testAppWrite for forms and APIs), then promoteApp. goLive: true puts it live right away (for small fixes, or after the founder agreed).",
       inputSchema: z.object({

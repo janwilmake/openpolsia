@@ -30,6 +30,12 @@
 // - fetches, r2_class_a, r2_class_b: counted where they happen, outside
 //   the company DO (the fetch gateway, env.FILES), and sent to the company
 //   DO in batches within seconds (UsageBuffer).
+// - ai_neurons: env.AI of apps (app-ai.ts), Workers AI's own unit, from
+//   each answer's token counts (or the text's length when a model reports
+//   none) and the model's published neurons per million tokens.
+// - browser_ms: env.BROWSER of apps and the agent's screenshotPage
+//   (app-browser.ts), Browser Rendering's own measure of each render
+//   (X-Browser-Ms-Used).
 //
 // Kept in the company DO (usage_month: month, app, metric; usage_day: the
 // same per UTC day for the company as a whole), which also decides the
@@ -68,6 +74,8 @@ export const USAGE_METRICS = {
   r2_byte_ms: "File storage",
   r2_class_a: "File writes and listings",
   r2_class_b: "File reads",
+  ai_neurons: "AI (Workers AI neurons)",
+  browser_ms: "Screenshots and PDFs (browser ms)",
   emails: "Emails your apps sent"
 } as const;
 export type UsageMetric = keyof typeof USAGE_METRICS;
@@ -99,7 +107,9 @@ export const CPU_CHARGE_MAX_MS = 50;
  *   stored $0.20/GB-month): https://developers.cloudflare.com/durable-objects/platform/pricing/
  * - R2 (storage $0.015/GB-month, Class A $4.50/M, Class B $0.36/M):
  *   https://developers.cloudflare.com/r2/pricing/
- * Workers AI isn't metered yet.
+ * - Workers AI ($0.011 per 1,000 neurons): https://developers.cloudflare.com/workers-ai/platform/pricing/
+ * - Browser Rendering ($0.09 per browser hour; quick actions pay no
+ *   concurrency): https://developers.cloudflare.com/browser-rendering/pricing/
  */
 export const USAGE_PRICES: Record<UsageMetric, number> = {
   requests: 0.3 / 1e6,
@@ -115,6 +125,8 @@ export const USAGE_PRICES: Record<UsageMetric, number> = {
   r2_byte_ms: 0.015 / GB / MONTH_MS,
   r2_class_a: 4.5 / 1e6,
   r2_class_b: 0.36 / 1e6,
+  ai_neurons: 0.011 / 1000,
+  browser_ms: 0.09 / 3_600_000,
   // Email from apps (app-mail.ts): Resend's price over the plan is $0.90
   // per 1,000
   emails: 1 / 1000

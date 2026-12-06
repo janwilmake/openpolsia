@@ -4,6 +4,7 @@ What waits on whom. Updated by Claude at the end of every work session; last upd
 
 ## Waiting for Jan
 
+- [ ] **AI, screenshots and PDFs in apps** ([#173](https://github.com/janwilmake/openpolsia/pull/173)): review and merge; before deploy, `wrangler secret put CF_BROWSER_TOKEN --env prod` (an API token with "Browser Rendering: Edit" on the account; CF_ACCOUNT_ID is already set). Workers AI needs nothing new. Without the token, env.BROWSER and `screenshotPage` answer "not available right now".
 - [ ] **Email from apps, phase 1** (PR "Email from apps"): review and merge; apply migration 0053_app_mail to the remote D1; in the Resend dashboard add `email.sent`, `email.delivered`, `email.bounced`, `email.complained`, `email.suppressed` and `email.failed` to the existing webhook (`https://openpolsia.com/webhooks/resend-inbound`, same signing secret). Thresholds: `research/email-from-apps.md` ("Built").
 - [ ] **Weekly review reminders** ([#166](https://github.com/janwilmake/openpolsia/pull/166)): OK the reminder email text (at most 4 per gap, 8 in total, stop link) before it goes live.
 - [ ] **Wave 1** ([#168](https://github.com/janwilmake/openpolsia/pull/168)): review and merge `shareLinks` and the launch, legal-page and invoice recipes; have someone read the legal templates (`skills/launch/legal.md`) before it is announced.
