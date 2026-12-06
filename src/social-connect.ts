@@ -249,6 +249,7 @@ async function callback(request: Request, env: Env, ctx: Pick<ExecutionContext, 
     .bind(row.link_hash, network)
     .first<LinkRow>();
   if (!link || link.used_at) return state("Link used", "This link was used already: each works once. Ask your agent for a new one (connectSocial).", 410);
+  if (Number(link.expires_at) <= Date.now()) return state("Link expired", "This link expired (they work 15 minutes). Ask your agent for a new one (connectSocial).", 410);
   const owner = await linkOwner(env.DB, link);
   if (!owner || owner.ownerId !== session.user.id) return state("Link revoked", "The connection that made this link was revoked, or it lost access to the company.", 403);
   const tokens = await exchangeCode(env, network as "linkedin" | "x", code, row.redirect_uri, row.verifier);

@@ -31,7 +31,7 @@ import { z } from "zod/v4";
 import { open, seal } from "./secrets";
 import { reserveDailyCap, reserveDailyLimit } from "./caps";
 import { wrapUntrusted, type PostPublisher } from "./cards";
-import { b64url, sha256Hex } from "./encode";
+import { b64url, fromB64url, sha256Hex } from "./encode";
 import type { Env } from "./types";
 import type { ToolContext } from "./tools/context";
 
@@ -266,9 +266,22 @@ export async function saveAccount(
       now
     )
     .run();
-  if (old && network !== "bluesky") {
-    const t = await open(secret, companyId, tokenName(network, "token"), old.token_enc);
-    if (t && t !== a.tokens.access) await revokeAt(env, network, t).catch(() => {});
+  if (old && network !== "bluesky") await revokeSealed(env, companyId, network, old, a.tokens);
+}
+
+/** Revoke a stored account's access and refresh tokens at the network
+ *  (best effort; not the ones just stored). */
+async function revokeSealed(
+  env: Env,
+  companyId: string,
+  network: SocialNetwork,
+  sealed: { token_enc: string; refresh_enc: string | null },
+  keep?: Tokens
+): Promise<void> {
+  if (network === "bluesky" || !socialAvailable(env, network)) return;
+  for (const [which, value] of [["token", sealed.token_enc], ["refresh", sealed.refresh_enc]] as const) {
+    const t = value ? await open(env.BETTER_AUTH_SECRET, companyId, tokenName(network, which), value) : null;
+    if (t && t !== keep?.access && t !== keep?.refresh) await revokeAt(env, network, t).catch(() => {});
   }
 }
 
@@ -308,13 +321,11 @@ export async function connectedNetworks(env: Partial<Env> | undefined, companyId
 
 /** A company deleted: its accounts go (tokens revoked, best effort), and its links. */
 export async function forgetSocialAccounts(env: Env, companyId: string): Promise<void> {
-  const rows = await env.DB.prepare(`DELETE FROM social_account WHERE company_id = ? RETURNING network, token_enc`).bind(companyId).all<{ network: SocialNetwork; token_enc: string }>();
+  const rows = await env.DB.prepare(`DELETE FROM social_account WHERE company_id = ? RETURNING network, token_enc, refresh_enc`)
+    .bind(companyId)
+    .all<{ network: SocialNetwork; token_enc: string; refresh_enc: string | null }>();
   await env.DB.prepare(`DELETE FROM social_connect_link WHERE company_id = ?`).bind(companyId).run();
-  for (const r of rows.results || []) {
-    if (r.network === "bluesky" || !socialAvailable(env, r.network)) continue;
-    const t = await open(env.BETTER_AUTH_SECRET, companyId, tokenName(r.network, "token"), r.token_enc);
-    if (t) await revokeAt(env, r.network, t).catch(() => {});
-  }
+  for (const r of rows.results || []) await revokeSealed(env, companyId, r.network, r);
 }
 
 /** The daily cron: links a day after they expired, and sign-ins that expired. */
@@ -362,6 +373,17 @@ async function resolveBluesky(handle: string): Promise<{ did: string; pds: strin
   return { did, pds };
 }
 
+/** The scope claim of a JWT's payload (read, not verified: the PDS gave it
+ *  to us over https just now), or "". */
+function jwtScope(jwt: string): string {
+  try {
+    const payload = JSON.parse(new TextDecoder().decode(fromB64url(jwt.split(".")[1] || "")));
+    return typeof payload?.scope === "string" ? payload.scope : "";
+  } catch {
+    return "";
+  }
+}
+
 /** A session at the account's PDS with the app password. */
 async function blueskySession(pds: string, did: string, password: string): Promise<{ accessJwt: string; handle?: string } | { error: string; status: number }> {
   const r = await call(`${pds}/xrpc/com.atproto.server.createSession`, {
@@ -370,6 +392,8 @@ async function blueskySession(pds: string, did: string, password: string): Promi
     body: JSON.stringify({ identifier: did, password })
   });
   if (r.status === 200 && r.json?.did === did && typeof r.json?.accessJwt === "string") {
+    // An app password's session only (its token's scope): never the account's own password
+    if (jwtScope(r.json.accessJwt) !== "com.atproto.appPass") return { error: "That isn't an app password. Make one in Bluesky: Settings → Privacy and security → App passwords.", status: 403 };
     return { accessJwt: r.json.accessJwt, handle: blueskyHandle(r.json.handle) || undefined };
   }
   return { error: r.status === 401 ? "Bluesky refused this handle and app password." : `Bluesky didn't answer (${r.status || "no answer"}).`, status: r.status };
@@ -474,7 +498,9 @@ async function accessToken(env: Env, row: AccountRow, force = false): Promise<st
   }
   const updated = new Date().toISOString();
   await env.DB.prepare(
-    `UPDATE social_account SET token_enc = ?, refresh_enc = ?, expires_at = ?, refresh_expires_at = COALESCE(?, refresh_expires_at), updated_at = ? WHERE company_id = ? AND network = ?`
+    // Only the same account as read: one the founder replaced meanwhile keeps its own tokens
+    `UPDATE social_account SET token_enc = ?, refresh_enc = ?, expires_at = ?, refresh_expires_at = COALESCE(?, refresh_expires_at), updated_at = ?
+     WHERE company_id = ? AND network = ? AND account_id = ? AND updated_at = ?`
   )
     .bind(
       await seal(secret, row.company_id, tokenName(row.network, "token"), t.access),
@@ -483,7 +509,9 @@ async function accessToken(env: Env, row: AccountRow, force = false): Promise<st
       t.refreshExpiresAt ?? null,
       updated,
       row.company_id,
-      row.network
+      row.network,
+      row.account_id,
+      row.updated_at
     )
     .run();
   row.updated_at = updated;
@@ -710,12 +738,7 @@ export function socialTools(ctx: ToolContext) {
           .first<{ token_enc: string; refresh_enc: string | null }>()
           .catch(() => null);
         if (!gone) return { error: socialAvailable(env, network) ? `No ${label} account is connected.` : notAvailable(network) };
-        if (env && network !== "bluesky" && socialAvailable(env, network)) {
-          for (const [which, sealed] of [["token", gone.token_enc], ["refresh", gone.refresh_enc]] as const) {
-            const t = sealed ? await open(env.BETTER_AUTH_SECRET, ctx.companyId, tokenName(network, which), sealed) : null;
-            if (t) await revokeAt(env, network, t).catch(() => {});
-          }
-        }
+        if (env) await revokeSealed(env, ctx.companyId, network, gone);
         return {
           disconnected: true,
           network,
