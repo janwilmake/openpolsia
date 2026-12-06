@@ -101,7 +101,7 @@ The rule: ads must scale programmatically to thousands of founders on our accoun
 
 ## In progress (Claude)
 
-- [ ] **Business types** (`research/business-types.md`, PR open): proposed after ads: recipe batch D (CMS template, review links on previews, proposals with click-to-sign, monthly client report, customer portal with magic-link login), then multiplayer v1 with ownership transfer, Google login for apps, the agency plan (pricing and white label), VAT, newsletter sequences. Waits on Jan's OK on the order and the agency price.
+- [ ] **Business types** (`research/business-types.md`, order agreed by Jan 7 Dec): after ads: recipe batch D (CMS template, review links on previews, proposals with click-to-sign, monthly client report, customer portal with magic-link login), then multiplayer v1 with ownership transfer (agency handover), Google login for apps, VAT, newsletter sequences. No agency plan or volume price for now (pricing stays simple until there are paying customers). Fit check (companion MCPs per gap): in progress.
 - [ ] **Agent-first trial** ([#205](https://github.com/janwilmake/openpolsia/pull/205)): `POST /trial` gives an agent a trial company and a bearer token without a sign-in; its previews are only on firmkit.dev; the founder keeps it with a claim link. Locked until then: live apps, domains, email, posts, Stripe, secrets. Later, once Jan decides:
   - Link agent identity on `POST /trial` (a verified email: the claim link by email, higher limits);
   - an OAuth "Try without an account" button for claude.ai and ChatGPT;
