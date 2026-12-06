@@ -2,6 +2,10 @@
 
 What waits on whom. Updated by Claude at the end of every work session; last update 6 Dec 2026 (late night).
 
+## URGENT (Jan)
+
+- [ ] **Meta block** — your Facebook account is "temporarily blocked" from linking the Firmkit app to the "Code From Anywhere" portfolio (tried from the app and from Business settings, 6 Dec). Instagram and Facebook Pages posting, and Meta app review, wait on it. Do, in order: (1) Facebook → Accounts Center → confirm your identity (ID); (2) Meta Business Support Home → Account Quality → the restriction → Request review; (3) if still blocked, add a trusted second admin with an older, active Facebook account to the portfolio and the app (App roles → Administrators) and let them link it; (4) Claude retries on 8 Dec either way.
+
 ## Waiting for Jan
 
 - [ ] **Legal templates**: have someone read `skills/launch/legal.md` before wave 1 is announced.
@@ -28,8 +32,7 @@ What waits on whom. Updated by Claude at the end of every work session; last upd
 - [ ] **Cline marketplace** ([issue #4515](https://github.com/cline/mcp-marketplace/issues/4515)): tick "tested in Cline" once you tried it.
 - [ ] **awesome-claude-code**: the form opens 20 Dec (values in `research/distribution-plan.md`).
 - [ ] **Read /terms and /privacy** (live) and check the promises not backed by code: 30-day notices, 18+, pausing mail after complaints.
-- [ ] **Decide**: email founders about the move and the lower tiered fee? Count lost disputes like refunds (no fee)?
-- [ ] **Say go or no**: mirror this repo to `firmkit-ai/firmkit` with a GitHub Action and a deploy key.
+- [ ] **Decide**: email founders about the move and the lower tiered fee? (Decided 6 Dec: lost disputes count like refunds, no Firmkit fee; mirror repo skipped.)
 - [ ] **Before 2 Jan**: test one month of fee refunds in Stripe test mode (expanded charge list).
 - [ ] **Test a routine trigger**: a Claude routine with an API trigger, `setRoutineTrigger`, then `testRoutineTrigger`; check the run has the Firmkit tools.
 - [ ] **Second ring of stores, your login needed** (values to paste: `stores2/b1` and `b2` notes in the session scratchpad, or ask Claude):
