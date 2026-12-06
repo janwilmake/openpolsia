@@ -13,9 +13,8 @@
 //   again" notices; DNS text and Cloudflare's words are escaped; its inline
 //   script parses.
 // - The docs page (/docs, public/docs.html): every tool it names is a real
-//   one, every real tool is named (but the Stripe API tools, which it
-//   describes without names), the safety and support lines, relative links
-//   to our own pages; every public page's footer links it.
+//   one, every real tool is named, the safety and support lines, relative
+//   links to our own pages; every public page's footer links it.
 import { build } from "esbuild";
 import { mkdtempSync, writeFileSync, rmSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -243,10 +242,10 @@ check("domain page without a preview: no preview section", !m.domainPageHTML({ c
   const real = new Set([...Object.keys(m.TOOL_META), ...[...appSource.matchAll(/^\s+name: "(\w+)",$/gm)].map((x) => x[1])]);
   const table = docs.slice(docs.indexOf('id="tools"'), docs.indexOf('id="safety"'));
   const named = [...table.matchAll(/<code>(\w+)<\/code>/g)].map((x) => x[1]);
-  const stripeApi = (n) => /^stripe(Request|Read|Write)$/.test(n);
   check("docs: names only real tools", named.length > 50 && named.every((n) => real.has(n)), named.filter((n) => !real.has(n)).join(", "));
-  check("docs: names every tool (the Stripe API tools only described)", [...real].every((n) => stripeApi(n) || named.includes(n)), [...real].filter((n) => !stripeApi(n) && !named.includes(n)).join(", "));
-  check("docs: no tool named twice, no Stripe API tool named", new Set(named).size === named.length && !/stripeRequest|stripeRead|stripeWrite/.test(docs));
+  check("docs: names every tool, stripeRead and stripeWrite too", ["stripeRead", "stripeWrite"].every((n) => real.has(n)) && [...real].every((n) => named.includes(n)), [...real].filter((n) => !named.includes(n)).join(", "));
+  check("docs: no tool named twice, not the old stripeRequest", new Set(named).size === named.length && !docs.includes("stripeRequest"));
+  check("docs: generateImage as design assets for the company's site and apps", docs.includes("design assets (logos, icons, hero images, illustrations) for the company's site and apps"));
   check(
     "docs: Stripe, safety, troubleshooting and support",
     docs.includes("Read and write the company's Stripe account; live writes wait for the founder's confirmation link") &&
