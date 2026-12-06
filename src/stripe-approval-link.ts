@@ -111,7 +111,7 @@ export function approvalView(companyName: string, card: Card): LiveApprovalView 
   // Amounts from the parameters themselves (never from the text above, which
   // holds what the caller wrote), with the request's currency or the one
   // read from the refunded payment when the card was made
-  const currency = params.get("currency") || (typeof p._currency === "string" ? p._currency : "");
+  const currency = (typeof p._currency === "string" && p._currency) || params.get("currency") || "";
   const amounts = [...params]
     .filter(([k, v]) => AMOUNT_KEY.test(k) && AMOUNT_VALUE.test(v))
     .map(([k, v]) => `${oneLine(k)}: ${currency ? moneyText(Number(v), currency) : `${v} (cents, in the payment's currency)`}`);
