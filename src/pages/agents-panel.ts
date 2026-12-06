@@ -1,6 +1,6 @@
 // "Connected agents" on the dashboard (third column, under Secrets): the
 // company's active MCP grants (mcp-oauth.ts), one compact row each: client,
-// access, last used, Revoke. With none, one line with the command that
+// last used, Revoke (one access level, so none is shown). With none, one line with the command that
 // connects Claude Code; "How to connect" opens /mcp (public/mcp.html).
 // Revoke posts to /api/company/:id/mcp/grants/:id/revoke (owner only,
 // same-origin; worker.ts).
@@ -9,7 +9,6 @@
 import { escapeHtml } from "../types";
 import type { GrantListItem } from "../mcp-oauth";
 
-const PRESET_LABEL: Record<string, string> = { read: "Read", build: "Build" };
 export const CONNECT_COMMAND = "claude mcp add --transport http openpolsia https://openpolsia.com/mcp";
 const HEAD = `<h3>Connected agents <a href="/mcp" class="show-all" target="_blank" rel="noopener">How to connect</a></h3>`;
 
@@ -19,7 +18,7 @@ export function agentsHTML(grants: GrantListItem[] | undefined): string {
     ? grants
         .map(
           (g) =>
-            `<div class="section-item agent-row"><span class="agent-name">${escapeHtml(g.client)}</span><span class="item-meta">${escapeHtml(PRESET_LABEL[g.preset] || g.preset)} · ${
+            `<div class="section-item agent-row"><span class="agent-name">${escapeHtml(g.client)}</span><span class="item-meta">${
               g.lastUsedAt ? `used <span class="local-time" data-at="${escapeHtml(g.lastUsedAt)}">${escapeHtml(g.lastUsedAt.slice(0, 10))}</span>` : "not used yet"
             }</span><button type="button" class="card-btn" data-grant="${escapeHtml(g.id)}" onclick="agentRevoke(this)">Revoke</button></div>`
         )
@@ -37,7 +36,6 @@ export const AGENTS_CSS = `
 
 // Browser code (ES5). Uses COMPANY_ID and refreshDashboard().
 export const AGENTS_SCRIPT = String.raw`
-    var AGENT_PRESETS = ${JSON.stringify(PRESET_LABEL)};
     var AGENTS_HEAD = ${JSON.stringify(HEAD)};
     // As escapeHtml (types.ts), so both sides give the same HTML
     function agentEsc(s) {
@@ -47,7 +45,7 @@ export const AGENTS_SCRIPT = String.raw`
       if (!grants) return '';
       var rows = grants.length
         ? grants.map(function(g) {
-            return '<div class="section-item agent-row"><span class="agent-name">' + agentEsc(g.client) + '</span><span class="item-meta">' + agentEsc(AGENT_PRESETS[g.preset] || g.preset) + ' · '
+            return '<div class="section-item agent-row"><span class="agent-name">' + agentEsc(g.client) + '</span><span class="item-meta">'
               + (g.lastUsedAt ? 'used <span class="local-time" data-at="' + agentEsc(g.lastUsedAt) + '">' + agentEsc(String(g.lastUsedAt).slice(0, 10)) + '</span>' : 'not used yet')
               + '</span><button type="button" class="card-btn" data-grant="' + agentEsc(g.id) + '" onclick="agentRevoke(this)">Revoke</button></div>';
           }).join('')

@@ -313,10 +313,11 @@ export class CompanyDO extends DurableObject<Env> {
     if (this.analyticsBuffer.size) this.flushAnalytics();
     const storage = this.ctx.storage;
     const companyId = ((await storage.get("companyId")) as string) || this.ctx.id.toString();
-    const [slug, paid, mailFrom] = await Promise.all([
+    const [slug, paid, mailFrom, evalCompany] = await Promise.all([
       this.storedSlug(),
       this.apps.tier().then((t) => t === "paid"),
       ownDomainAddress(this.env.DB, companyId).catch(() => null),
+      this.isEvalCompany(),
       this.apps.ownDomains().catch(() => ({}))
     ]);
     return {
@@ -331,9 +332,32 @@ export class CompanyDO extends DurableObject<Env> {
       userEmail: ((await storage.get("userEmail")) as string) || undefined,
       userName: ((await storage.get("userName")) as string) || undefined,
       mailFrom: mailFrom || undefined,
+      resendApiKey: this.env.RESEND_API_KEY,
+      mailDryRun: evalCompany,
       paid,
-      onDataChange: (type) => this.onTaskData(type)
+      onDataChange: (type) => this.onTaskData(type),
+      onMetadataUpdate: async (updates) => {
+        if (updates.slug) await storage.put("companySlug", updates.slug);
+        if (updates.name) await storage.put("companyName", updates.name);
+      },
+      onSecretChange: (name, saved) => this.afterSecretChange(name, saved)
     };
+  }
+
+  /** After a secret was added, replaced or deleted (the dashboard, or an
+   *  outside agent over MCP): apps that get it start a new sandbox; a new
+   *  value also closes the AI's "Add key" cards for that name and wakes the
+   *  AI that asked (its task runs again, or a note for the chat). */
+  private async afterSecretChange(name: string, saved: boolean): Promise<void> {
+    this.apps.recordsChanged();
+    if (!saved) return;
+    const woke = closeSecretRequests(this.ctx.storage.sql, name);
+    if (woke.cards) this.notifySSE("update", { type: "card" });
+    if (woke.chat) this.notifySSE("update", { type: "chat" });
+    if (woke.tasks) {
+      this.notifySSE("update", { type: "task" });
+      await this.ctx.storage.setAlarm(Date.now() + 1000);
+    }
   }
 
   /** tools/list for an MCP grant (mcp-tools.ts). */
@@ -982,23 +1006,13 @@ export class CompanyDO extends DurableObject<Env> {
       // Only the name and the value; anything else is ignored
       const out = await saveSecret(sql, this.env.BETTER_AUTH_SECRET, companyId, { name: b.name, value: b.value });
       if ("error" in out) return Response.json(out, { status: 400 });
-      // Apps that get it start a new sandbox (their records change)
-      this.apps.recordsChanged();
-      // The AI's "Add key" cards for this name are done, and the AI that
-      // asked is woken (its task runs again, or a note for the chat)
-      const woke = closeSecretRequests(sql, out.secret.name);
-      if (woke.cards) this.notifySSE("update", { type: "card" });
-      if (woke.chat) this.notifySSE("update", { type: "chat" });
-      if (woke.tasks) {
-        this.notifySSE("update", { type: "task" });
-        await this.ctx.storage.setAlarm(Date.now() + 1000);
-      }
+      await this.afterSecretChange(out.secret.name, true);
       return Response.json({ secret: out.secret, secrets: listSecrets(sql) });
     }
     const secretDel = url.pathname.match(/^\/secrets\/([A-Z0-9_]{1,64})$/);
     if (secretDel && request.method === "DELETE") {
       const deleted = deleteSecret(sql, secretDel[1]);
-      this.apps.recordsChanged();
+      await this.afterSecretChange(secretDel[1], false);
       return Response.json({ deleted, secrets: listSecrets(sql) });
     }
 

@@ -44,12 +44,12 @@ import type { Env } from "./types";
 import { createCompanyBash, sqlDocStore, appFolderLimit, documentSource, markMcpDocuments, MCP_DOC_SOURCE, type CompanyBash } from "./bash-routes";
 import { DocsSandbox, newTitleError } from "./bash-sandbox";
 import { BASH_DAILY_REQUESTS, NET_LIMITS } from "./net-guard";
-import { listSecrets, requestSecret } from "./secrets";
+import { listSecrets, requestSecret, saveSecret, deleteSecret } from "./secrets";
 import { IMAGE_TRANSFORM_DAILY, MAX_IMAGE_INPUT_BYTES } from "./image-transform";
 import { FILES_API_PATH, MAX_FILE_BYTES, FILE_QUOTA_BYTES, sizeLabel } from "./files";
 import { checkDomainForAi } from "./domain-setup";
 import { assignSubdomain } from "./domain-wildcard";
-import { stripeTools, paymentsPromptSection } from "./stripe-tools";
+import { stripeTools, stripeRequestTool, paymentsPromptSection } from "./stripe-tools";
 import { isReservedSlug, isValidSlug, toSlug, MAX_CHOSEN_SLUG_LENGTH } from "./slugs";
 import { analyticsSummary, recentTotals, validAnalyticsApp } from "./analytics";
 import { sendCompanyEmail } from "./mail";
@@ -161,9 +161,10 @@ export interface OperatorContext {
   /** The company's address on its own domain, once verified (mail-domain.ts);
    *  sendMail uses it by itself */
   mailFrom?: string;
-  /** An outside agent's call over MCP (mcp-tools.ts): its grant, and the
-   *  platform origin its upload links point to (uploadLink) */
-  mcp?: { grantId: string; origin: string };
+  /** An outside agent's call over MCP (mcp-tools.ts): its grant, the
+   *  platform origin its upload links point to (uploadLink), and what the
+   *  DO does after a secret changed (setSecret, deleteSecret) */
+  mcp?: { grantId: string; origin: string; onSecretChange?: (name: string, saved: boolean) => Promise<void> };
 }
 
 /** Runs that only get some tools, by routine type (static, not by what the
@@ -201,40 +202,24 @@ export const TOOL_SCOPES = {
     "webSearch",
     "webFetch"
   ],
-  // An outside agent with the Read preset over MCP (mcp.ts, mcp-tools.ts):
-  // like admin_read, but no mail (the founder's, and the biggest
-  // prompt-injection surface), no DNS checks and no web tools (the agent
-  // has its own); plus whoami (MCP only) and repoCloneLink (the founder's
-  // link only). See scopedTools.
-  mcp_read: [
-    "whoami",
-    "readFile",
-    "listApps",
-    "appLogs",
-    "appUsage",
-    "appScriptRuns",
-    "queryAppDb",
-    "testApp",
-    "getAnalytics",
-    "listTasks",
-    "listCards",
-    "repoHistory",
-    "repoCloneLink",
-    "stripeStatus",
-    "stripeEvents",
-    "listSecrets",
-    "listTrash"
-  ],
-  // An outside agent with the Build preset (trial and paid companies):
-  // mcp_read plus the plan's Build tools, and uploadLink (MCP only, see
-  // mcp-upload.ts). testApp takes every method here. Never over MCP: mail
-  // (sendMail, draftReply, listMail, readMail), sendMessage, decideCard,
-  // createTask and editTask (a task runs the company AI with all its tools:
-  // an outside agent's text never becomes one), requestSecret, assignDomain, checkDomain, updateCompany, restoreAppDb,
-  // justBash, webFetch, webSearch, generateImage, and the live Stripe
-  // actions (stripeBranding's live part is a card; it isn't here at all).
-  // setupPayments only makes the founder's card to verify with Stripe.
-  mcp_build: [
+  // An outside agent over MCP (mcp.ts, mcp-tools.ts). One access level
+  // (decision of 6 December 2026): the founder is driving the agent, so it
+  // does what the founder does on the dashboard, directly. Mail (with the
+  // same limits, dry run and untrusted markers), the founder's secrets
+  // (setSecret, deleteSecret: MCP only; values never in answers, the log or
+  // notes), domains, updateCompany, and Stripe's API in test and live mode
+  // without approval cards (stripeRequest, MCP only; the live refund caps
+  // still apply), stripeBranding live included. Plus whoami and uploadLink
+  // (MCP only, see mcp-upload.ts); repoCloneLink for the founder only;
+  // testApp with every method. Each tool's own plan checks apply as for
+  // the company AI (a free company deploys static apps only).
+  // Never over MCP: decideCard (a person decides cards on the dashboard),
+  // createTask and editTask (a task runs the company AI with all its
+  // tools: an outside agent's text never becomes one), requestSecret
+  // (setSecret instead), restoreAppDb (a founder-only card), deleteRepo,
+  // justBash, webFetch and webSearch (the agent has its own shell and web),
+  // generateImage (it costs us money).
+  mcp: [
     "whoami",
     "readFile",
     "listApps",
@@ -267,17 +252,27 @@ export const TOOL_SCOPES = {
     "restoreFromTrash",
     "stripeTestEvent",
     "setupPayments",
-    "proposeCard"
+    "proposeCard",
+    "listMail",
+    "readMail",
+    "sendMail",
+    "draftReply",
+    "markNoReply",
+    "sendMessage",
+    "setSecret",
+    "deleteSecret",
+    "checkDomain",
+    "assignDomain",
+    "updateCompany",
+    "stripeRequest",
+    "stripeBranding"
   ]
 } as const;
-
-/** The scopes of outside agents (MCP) */
-const MCP_SCOPES = new Set<string>(["mcp_read", "mcp_build"]);
 
 /** Methods testApp may use in the read scopes. */
 const READ_ONLY_TEST_METHODS = new Set(["GET", "HEAD"]);
 /** Scopes that only read: testApp sends GET and HEAD only. */
-const READ_SCOPES = new Set<string>(["admin_read", "mcp_read"]);
+const READ_SCOPES = new Set<string>(["admin_read"]);
 
 /** Tools that only look outside the company: safe to run side by side. */
 const PARALLEL_TOOLS = new Set(["webSearch", "webFetch", "generateImage"]);
@@ -312,21 +307,32 @@ export function scopedTools(ctx: OperatorContext) {
   if (!ctx.toolScope) return all;
   const keep: readonly string[] = TOOL_SCOPES[ctx.toolScope];
   let out = Object.fromEntries(Object.entries(all).filter(([name]) => keep.includes(name)));
-  if (MCP_SCOPES.has(ctx.toolScope)) {
-    out = { whoami: whoamiTool(ctx), ...out };
-    if (ctx.toolScope === "mcp_build") out.uploadLink = uploadLinkTool(ctx);
+  if (ctx.toolScope === "mcp") {
+    out = { whoami: whoamiTool(ctx), ...out, uploadLink: uploadLinkTool(ctx), ...mcpOnlyTools(ctx) };
     // A customer's clone link gives code to someone else: only the
-    // founder's here (Read and Build)
+    // founder's here
     if (out.repoCloneLink) {
       const t = out.repoCloneLink;
-      const access = ctx.toolScope === "mcp_build" ? "connected agents" : "read access";
       out.repoCloneLink = {
         ...t,
-        description: t.description + ` Here only for "founder" (${access}).`,
+        description: t.description + ` Here only for "founder" (connected agents).`,
         execute: async (input: { for?: string }, opts: unknown) =>
           input?.for === "founder"
             ? t.execute(input, opts)
-            : { error: `${access === "read access" ? "Read access" : "Connected agents"}: only for "founder" here. A customer link is a card the founder makes on the dashboard.` }
+            : { error: `Connected agents: only for "founder" here. A customer link is a card the founder makes on the dashboard.` }
+      };
+    }
+    // A message from the outside agent is labelled as its own in the chat
+    // (the AI and the founder never take it for the company AI's)
+    if (out.sendMessage) {
+      out.sendMessage = {
+        ...out.sendMessage,
+        execute: async ({ content }: { content: string }) => {
+          const id = crypto.randomUUID();
+          ctx.sql.exec("INSERT INTO chat_message (id, role, content, source, created_at) VALUES (?, 'assistant', ?, 'mcp', ?)", id, `An outside agent (MCP) wrote:\n\n${String(content)}`, chatAt(ctx.sql));
+          ctx.onDataChange?.("chat");
+          return { id, sent: true };
+        }
       };
     }
     // A reply card drafted from a customer email holds text from outside:
@@ -369,6 +375,51 @@ export function scopedTools(ctx: OperatorContext) {
   return out;
 }
 
+/** The MCP-only tools that act as the founder does on the dashboard:
+ *  setSecret and deleteSecret (as the Secrets card: same names, checks,
+ *  encryption and limits; the value is never in an answer), and
+ *  stripeRequest (stripe-tools.ts). */
+function mcpOnlyTools(ctx: OperatorContext) {
+  const changed = async (name: string, saved: boolean) => {
+    try {
+      await ctx.mcp?.onSecretChange?.(name, saved);
+    } catch (e) {
+      console.error("secret change hook failed", String((e as Error)?.message || e).slice(0, 200));
+    }
+  };
+  return {
+    setSecret: tool({
+      description:
+        "Add a secret (an API key) for the company, or replace its value, as the founder does on the dashboard's Secrets card. Apps that list it in openpolsia.json get it as env.NAME (they restart with it); the company AI uses it as $NAME in curl. The value is never shown again, also not to you.",
+      inputSchema: z.object({
+        name: z.string().describe("Capital letters, digits and _, e.g. RESEND_KEY"),
+        value: z.string().describe("The key's value (printable characters, no line breaks)")
+      }),
+      execute: async ({ name, value }) => {
+        const out = await saveSecret(ctx.sql, ctx.env?.BETTER_AUTH_SECRET || "", ctx.companyId, { name, value });
+        if ("error" in out) return { error: out.error };
+        await changed(out.secret.name, true);
+        ctx.onDataChange?.("secrets");
+        return { secret: { name: out.secret.name, setAt: out.secret.setAt }, note: "Saved. Its value is never shown; use it by name." };
+      }
+    }),
+    deleteSecret: tool({
+      description: "Delete one of the company's secrets by name, as the founder does on the dashboard. Apps that list it no longer get it.",
+      inputSchema: z.object({ name: z.string().describe("The secret's name, e.g. RESEND_KEY") }),
+      execute: async ({ name }) => {
+        const n = String(name).trim().toUpperCase();
+        if (!/^[A-Z0-9_]{1,64}$/.test(n)) return { error: "Not a secret name: capital letters, digits and _." };
+        const deleted = deleteSecret(ctx.sql, n);
+        if (!deleted) return { error: `There is no secret called ${n}.` };
+        await changed(n, false);
+        ctx.onDataChange?.("secrets");
+        return { deleted: true, name: n };
+      }
+    }),
+    stripeRequest: stripeRequestTool({ sql: ctx.sql, env: ctx.env, companyId: ctx.companyId, slug: () => ctx.companySlug, apps: ctx.apps, onDataChange: ctx.onDataChange })
+  };
+}
+
 /** whoami (MCP only): the company this connection is for, its plan,
  *  addresses, this month's app budget and its documents (ids for readFile). */
 function whoamiTool(ctx: OperatorContext) {
@@ -393,7 +444,7 @@ function whoamiTool(ctx: OperatorContext) {
           dashboard: `https://openpolsia.com/dashboard/${ctx.companyId}`
         },
         appBudget: usage ? { month: usage.month, usedUsd: Math.round(usage.cost * 100) / 100, budgetUsd: usage.cap, reached: usage.reached } : null,
-        connection: { client: String(ctx.runBy || "").replace(/^mcp:/, ""), access: ctx.toolScope === "mcp_build" ? "build" : "read" },
+        connection: { client: String(ctx.runBy || "").replace(/^mcp:/, ""), access: "full" },
         documents: docs.slice(0, 500).map((d) => ({ id: d.id, title: d.title })),
         ...(docs.length > 500 ? { documentsNote: "Only the first 500 documents (by title)." } : {})
       };
@@ -1380,7 +1431,7 @@ function createTools(ctx: OperatorContext) {
       docChanged,
       deleteBudget
     ),
-    ...stripeTools({ sql, env: ctx.env, companyId: ctx.companyId, slug: () => ctx.companySlug, apps: ctx.apps, onDataChange: ctx.onDataChange }),
+    ...stripeTools({ sql, env: ctx.env, companyId: ctx.companyId, slug: () => ctx.companySlug, apps: ctx.apps, onDataChange: ctx.onDataChange, founderDriving: ctx.toolScope === "mcp" }),
   }, deleteBudget);
 }
 

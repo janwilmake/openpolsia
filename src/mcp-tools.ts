@@ -1,16 +1,17 @@
 // The company DO's side of MCP (mcp.ts is the endpoint in the worker): the
 // tools an outside agent gets are the company AI's own (scopedTools in
-// llm-operator.ts) under the grant's scope (mcp_read for the Read preset,
-// mcp_build for Build), run by: "mcp:<client name>". The same limits,
-// meters, budget and trash rules apply; no AI runs, so nothing is charged.
-// The worker has already checked the token, the grant, that the user still
-// owns the company and, for Build, the plan (a Build grant of a free
-// company comes here as Read).
+// llm-operator.ts) under the "mcp" scope (one access level: full), run by:
+// "mcp:<client name>". The same limits, meters, budget and trash rules
+// apply, and each tool's own plan checks (a free company deploys static
+// apps only, as its AI does); no AI runs, so nothing is charged. The
+// worker has already checked the token, the grant and that the user still
+// owns the company.
 //
 // Deletes: one budget per grant and UTC day (DELETE_LIMITS of trash.ts,
 // as one run of the AI). Every write that worked adds a note to the
 // company chat ("An outside agent (MCP) deployed `blog` to preview"), so
-// the founder and the company AI see what the outside agent did.
+// the founder and the company AI see what the outside agent did. A note
+// never holds a secret's value or a Stripe request's body.
 import { asSchema } from "ai";
 import { scopedTools, type OperatorContext } from "./llm-operator";
 import { chatNote } from "./chat-log";
@@ -18,13 +19,11 @@ import type { CompanyApps } from "./apps";
 import { FilesError } from "./files";
 import type { Env } from "./types";
 
-/** Who calls (from the grant), as the worker passes it. preset: what the
- *  grant may do now (effectivePreset in mcp-oauth.ts). */
+/** Who calls (from the grant), as the worker passes it. */
 export interface McpCaller {
   userId: string;
   grantId: string;
   client: string;
-  preset: "read" | "build";
   /** The platform origin (upload links point there) */
   origin?: string;
 }
@@ -51,15 +50,21 @@ export interface McpDeps {
   userEmail?: string;
   userName?: string;
   mailFrom?: string;
+  /** sendMail: the platform's Resend key (empty in checks) */
+  resendApiKey?: string;
+  /** Eval companies: email is stored as sent, never delivered */
+  mailDryRun?: boolean;
   /** Trial or paid: decides app limits as for the AI */
   paid: boolean;
   onDataChange?: (type: string) => void;
+  /** updateCompany: the DO's stored name and slug */
+  onMetadataUpdate?: (updates: { slug?: string; name?: string }) => Promise<void>;
+  /** setSecret and deleteSecret: what the DO does after the dashboard's */
+  onSecretChange?: (name: string, saved: boolean) => Promise<void>;
 }
 
 /** A tool result longer than this is cut (the agent's context is the limit). */
 const RESULT_MAX = 200_000;
-
-const SCOPE_OF = { read: "mcp_read", build: "mcp_build" } as const;
 
 /** The AI's context for one MCP call: tools only, never charged. */
 export function mcpContext(d: McpDeps, caller: McpCaller): OperatorContext {
@@ -72,20 +77,22 @@ export function mcpContext(d: McpDeps, caller: McpCaller): OperatorContext {
     companyId: d.companyId,
     companySlug: d.companySlug,
     companyName: d.companyName,
-    resendApiKey: "",
+    resendApiKey: d.resendApiKey || "",
     anthropicApiKey: "",
     userEmail: d.userEmail,
     userName: d.userName,
     mailFrom: d.mailFrom,
+    mailDryRun: d.mailDryRun,
     subscriptionActive: true,
     paidSubscriber: d.paid,
     chatChargesCredit: false,
     onTaskCreditUsed: undefined,
-    toolScope: SCOPE_OF[caller.preset] ?? "mcp_read",
+    toolScope: "mcp",
     runBy: `mcp:${caller.client}`.slice(0, 120),
     deleteBudgetId: `mcp:${caller.grantId}:${new Date().toISOString().slice(0, 10)}`,
-    mcp: { grantId: caller.grantId, origin: caller.origin || "https://openpolsia.com" },
-    onDataChange: d.onDataChange
+    mcp: { grantId: caller.grantId, origin: caller.origin || "https://openpolsia.com", onSecretChange: d.onSecretChange },
+    onDataChange: d.onDataChange,
+    onMetadataUpdate: d.onMetadataUpdate
   };
 }
 
@@ -123,7 +130,19 @@ const WRITE_NOTES: Record<string, (a: any, out: any) => string | null> = {
   restoreFromTrash: (a, out) => `restored ${q(out?.restored || a.id)} from the trash`,
   stripeTestEvent: (a) => `sent a Stripe test event to ${q(a.app)} (preview)`,
   setupPayments: () => `asked you to verify with Stripe for live payments (a card)`,
-  proposeCard: (a) => `added the card ${q(a.title)} for you`
+  proposeCard: (a) => `added the card ${q(a.title)} for you`,
+  sendMail: (a, out) => `sent an email to ${q(a.to)}: ${q(a.subject)}${out?.dryRun ? " (dry run)" : ""}`,
+  draftReply: (a) => `drafted a reply to the email ${q(a.emailId, 40)} (a card for you)`,
+  markNoReply: (a) => `marked the email ${q(a.emailId, 40)} as needing no reply`,
+  // Only the name, never the value
+  setSecret: (_a, out) => `set the secret ${q(out?.secret?.name)}`,
+  deleteSecret: (a, out) => (out?.deleted ? `deleted the secret ${q(String(a.name ?? "").trim().toUpperCase())}` : null),
+  assignDomain: (_a, out) => `put ${q(out?.app)} (${short(out?.env, 12)}) on ${q(out?.hostname)}`,
+  updateCompany: (a) =>
+    `changed the company's ${[a.name ? `name to ${q(a.name)}` : "", a.slug ? `slug to ${q(a.slug)}` : "", a.description ? "description" : ""].filter(Boolean).join(", ")}`,
+  // Method and path only: never the body or the query
+  stripeRequest: (a) => (String(a.method).toUpperCase() === "GET" ? null : `sent a ${a.mode === "live" ? "live" : "test"} Stripe request: ${q(`${String(a.method).toUpperCase()} ${String(a.path).split("?")[0]}`, 80)}`),
+  stripeBranding: () => `changed the branding of the Stripe pages`
 };
 
 /** The note of one tool call (without who did it), or null. */

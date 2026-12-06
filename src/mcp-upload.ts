@@ -1,4 +1,4 @@
-// Uploads for outside agents with the Build preset (MCP): files never go
+// Uploads for outside agents (MCP): files never go
 // through the agent's context. uploadLink {folder, replace?} gives a
 // one-time URL on the platform host; the agent's own shell sends the bytes:
 //
@@ -8,8 +8,8 @@
 // The link: valid 15 minutes, for one upload, for its grant, company and
 // folder; only a hash of its token is stored (mcp_upload, migration 0039).
 // The upload (PUT, or POST) is checked in the worker (handleMcpUpload: the
-// link, used at once; the grant still live, its user still the owner, Build
-// still allowed by the plan), then unpacked in the company DO
+// link, used at once; the grant still live, its user still the owner),
+// then unpacked in the company DO
 // (receiveUpload) with the rules of the AI's bash (bash-sandbox.ts): text
 // and .png/.jpg/.jpeg/.webp files become documents (up to
 // MAX_SAVED_DOC_BYTES each, decided by size before anything is decoded; an
@@ -40,7 +40,7 @@ import { FilesError, ScopedFiles, trashedFileName } from "./files";
 import { DELETE_LIMITS, MAX_TRASH_DOCUMENTS, addTrash, newDeleteBudget, trashReplaced, type Trashed } from "./trash";
 import { chatNote } from "./chat-log";
 import { ByteReader, TarError, gunzip, isGzip, isTar, readTar } from "./tar";
-import { effectivePreset, issuerOf, liveGrant } from "./mcp-oauth";
+import { issuerOf, liveGrant } from "./mcp-oauth";
 import { argsSummary } from "./mcp";
 import { MCP_NOTE_LABEL, noteValue, type McpCaller, type McpDeps } from "./mcp-tools";
 import type { OperatorContext } from "./llm-operator";
@@ -192,16 +192,11 @@ export async function handleMcpUpload(request: Request, env: Env, ctx: Pick<Exec
       410
     );
   }
-  // The grant as on every MCP request: live, its user still the owner, and Build allowed by the plan now
+  // The grant as on every MCP request: live, its user still the owner
   const grant = await liveGrant(env.DB, link.grant_id);
   if (!grant || grant.company_id !== link.company_id) {
     drop();
     return answer({ error: "This connection was revoked, or it lost access to the company." }, 403);
-  }
-  const eff = await effectivePreset(env.DB, grant);
-  if (eff.preset !== "build") {
-    drop();
-    return answer({ error: eff.note || "Uploads need Build access." }, 403);
   }
   const length = request.headers.get("content-length");
   if (length !== null && Number(length) > MAX_UPLOAD_BYTES) {
@@ -211,7 +206,7 @@ export async function handleMcpUpload(request: Request, env: Env, ctx: Pick<Exec
   if (!request.body || length === "0") return answer({ error: "Nothing was sent: curl -sS -T <file> '<url>'." }, 400);
 
   const u: UploadRequest = { folder: link.folder, replace: link.replace === 1, path: url.searchParams.get("path") };
-  const caller: McpCaller = { userId: grant.user_id, grantId: grant.id, client: grant.client_name, preset: "build", origin: issuerOf(env, url) };
+  const caller: McpCaller = { userId: grant.user_id, grantId: grant.id, client: grant.client_name, origin: issuerOf(env, url) };
   const stub = env.COMPANY_DO.get(env.COMPANY_DO.idFromName(grant.company_id)) as unknown as UploadStub;
   const started = Date.now();
   let out: UploadAnswer;
