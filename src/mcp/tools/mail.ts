@@ -6,6 +6,7 @@ import { z } from "zod/v4";
 import { sendCompanyEmail } from "../../capabilities/email/mail";
 import { CARD_KINDS, POST_CHANNELS, TIKTOK_PRIVACY, createCard, draftReply, emailForAI, emailMeta, isTrustedEmail, listCards, markNoReply, waitingReplyEmails, wrapUntrusted } from "../../platform/cards";
 import { YOUTUBE_PRIVACY } from "../../capabilities/social/post-settings";
+import { emailColleagues } from "../../capabilities/social/social-team";
 import { siteOf, type ToolContext } from "./context";
 import { isWeeklyUpdateMail, recordWeeklyUpdate } from "../../platform/weekly-review";
 
@@ -85,10 +86,10 @@ export function mailTools(ctx: ToolContext) {
                 'post: images or videos to post with it, paths of company files (listFiles) or uploaded images (uploadLink), e.g. ["images/launch.jpg"]; up to 10. Instagram needs one (JPEG, or MP4/MOV), Threads takes JPEG/PNG and MP4/MOV, a Facebook Page one JPEG/PNG photo, Mastodon up to 4 images or one video; X, LinkedIn and Bluesky post the text only'
               ),
             channels: z
-              .array(z.enum(POST_CHANNELS))
+              .array(z.string())
               .optional()
               .describe(
-                "post: where it fits (default all but tiktok, youtube, pinterest, telegram and discord: those only when named; instagram only with media). On approval it is posted where an account is connected (listSocialAccounts); the rest get links for the founder (Instagram, linkedin_page, mastodon and discord have none)"
+                `post: where it goes: networks (${POST_CHANNELS.join(", ")}: the founder's own account there) and/or accounts by id from listSocialAccounts (e.g. linkedin:3fa9c2d1e0: a colleague's, or another of the founder's). Default all networks but tiktok, youtube, pinterest, telegram and discord (those only when named; instagram only with media). On approval it is posted where an account is connected; the rest get links for the founder (Instagram, linkedin_page, mastodon and discord have none). A colleague's account: they get an email to approve it (or the founder approves)`
               ),
             video: z.string().optional().describe("post on tiktok or youtube: the video, a company file's path as listFiles gives it (MP4, MOV or WebM; text is its caption or description)"),
             youtube: z
@@ -140,7 +141,20 @@ export function mailTools(ctx: ToolContext) {
       }),
       execute: async ({ kind, title, body, payload }) => {
         const out = createCard(sql, site(), { kind, title, body, payload }, ctx.mcp ? "mcp" : "operator");
-        if ("card" in out) ctx.onDataChange?.("card");
+        if (!("card" in out)) return out;
+        ctx.onDataChange?.("card");
+        // Colleagues' accounts on a post: each colleague gets their approval link (social-team.ts)
+        if (out.card.kind === "post") {
+          const sent = await emailColleagues(ctx, out.card).catch(() => ({ emailed: [] as string[], notEmailed: [] as string[], unknown: [] as string[] }));
+          if (sent.emailed.length || sent.notEmailed.length || sent.unknown.length) {
+            return {
+              ...out,
+              ...(sent.emailed.length ? { approvalEmailed: sent.emailed } : {}),
+              ...(sent.notEmailed.length ? { notEmailed: sent.notEmailed, note: "Not emailed (no email, or the day's limit): the founder approves those." } : {}),
+              ...(sent.unknown.length ? { unknownAccounts: sent.unknown, warning: "No connected account has these ids (listSocialAccounts): they stay links unless fixed (decideCard edit can't change channels: propose a new card)." } : {})
+            };
+          }
+        }
         return out;
       }
     }),

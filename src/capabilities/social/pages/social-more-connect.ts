@@ -11,6 +11,8 @@ import { page } from "../../../mcp/pages/mcp-secret";
 export interface MoreFormView {
   companyName: string;
   ownerEmail: string;
+  /** A colleague connecting through an invite (social-team.ts) */
+  colleague?: boolean;
   minutesLeft: number;
   error?: string;
   /** Telegram: the channel typed before an error (never the token) */
@@ -32,7 +34,7 @@ export function moreFormHTML(network: "telegram" | "discord", v: MoreFormView): 
   return page(
     `Connect ${label}`,
     `<h1>Connect ${label}</h1>
-<p class="muted">For ${escapeHtml(v.companyName)} (${escapeHtml(v.ownerEmail)}). Posts go out only when you approve them.</p>
+<p class="muted">For ${escapeHtml(v.companyName)} (${escapeHtml(v.ownerEmail)}). Posts go out only when ${v.colleague ? "you or the company owner approve them" : "you approve them"}.</p>
 ${v.error ? `<div class="box">${escapeHtml(v.error)}</div>` : ""}
 <form method="post">
 ${fields}

@@ -80,8 +80,8 @@ export const reconnectLine = (label: string) => `The ${label} connection stopped
 
 export async function markReconnect(db: D1Database, row: AccountRow): Promise<void> {
   await db
-    .prepare(`UPDATE social_account SET last_error = 'reconnect', updated_at = ? WHERE company_id = ? AND network = ? AND updated_at = ?`)
-    .bind(new Date().toISOString(), row.company_id, row.network, row.updated_at)
+    .prepare(`UPDATE social_account SET last_error = 'reconnect', updated_at = ? WHERE company_id = ? AND network = ? AND account_id = ? AND updated_at = ?`)
+    .bind(new Date().toISOString(), row.company_id, row.network, row.account_id, row.updated_at)
     .run();
 }
 

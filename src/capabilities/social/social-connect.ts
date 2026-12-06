@@ -73,6 +73,18 @@
 // Telegram (a bot's token and the channel) and Discord (a channel's webhook
 // URL) have a form like Bluesky's, checked with the network before the link
 // is spent.
+//
+// Team accounts (social-team.ts):
+//   GET  /connect/invite/<token>      a colleague's invite: what the company
+//                                     may do with the account, a button per
+//                                     network (no sign-in of ours)
+//   POST /connect/invite/<token>      a network picked: a one-time connect
+//                                     link as above, bound to this browser by
+//                                     a cookie instead of the owner's session
+//                                     (its states and Page choices too), and
+//                                     on to it (303); the account is stored
+//                                     as the colleague's, each network once
+//   /connect/approve/<t>, /leave/<t>  their signed approval and leave links
 import { googleSignInRedirect, type Auth } from "../../platform/auth";
 import { argsSummary } from "../../mcp/mcp";
 import { liveGrant } from "../../mcp/mcp-oauth";
@@ -112,10 +124,12 @@ import {
   SOCIAL_CONNECT_PATH,
   SOCIAL_SCOPES,
   TIKTOK,
+  TIKTOK_SITE,
   X_API,
   blueskyHandle,
   blueskyLogin,
   connectLinkHash,
+  createConnectLink,
   exchangeCode,
   fetchProfile,
   isConnectToken,
@@ -123,12 +137,14 @@ import {
   linkedInKeys,
   linkedInPagePosting,
   linkedInPages,
+  networkList,
   notAvailable,
   revokeUnstored,
   saveAccount,
   socialAvailable,
   tiktokLinkOrigin,
   tiktokWithoutPosting,
+  type AccountOwner,
   type LinkedInChoice,
   type LinkedInPage,
   type OAuthNetwork,
@@ -137,6 +153,21 @@ import {
   type Tokens
 } from "./social";
 import type { Env } from "../../platform/types";
+import {
+  INVITE_LINKS_PER_DAY,
+  INVITE_PATH,
+  browserActor,
+  browserHash,
+  claimInviteNetwork,
+  handleTeamLink,
+  inviteCookie,
+  inviteId,
+  inviteLabel,
+  isInviteToken,
+  openInvite,
+  releaseInviteNetwork
+} from "./social-team";
+import { inviteHTML } from "./pages/social-team";
 
 export { SOCIAL_CONNECT_PATH };
 
@@ -164,6 +195,11 @@ interface LinkRow {
   network: SocialNetwork;
   expires_at: number;
   used_at: number | null;
+  /** A colleague's invite made it (social-team.ts): its id, and their browser's hash */
+  invite_id?: string | null;
+  browser_hash?: string | null;
+  /** The founder adds another account on the network (connectSocial add) */
+  add_account?: number | null;
 }
 interface Owner {
   grantId: string;
@@ -175,7 +211,7 @@ interface Owner {
 
 /** The grant behind a link, if it may still be used: live, and its user
  *  still owns the link's company. */
-async function linkOwner(db: D1Database, link: LinkRow): Promise<Owner | null> {
+async function linkOwner(db: D1Database, link: Pick<LinkRow, "grant_id" | "company_id">): Promise<Owner | null> {
   const grant = await liveGrant(db, link.grant_id);
   if (!grant) return null;
   const co = await db
@@ -201,6 +237,10 @@ export const callbackUri = (origin: string, network: SocialNetwork) => `${origin
 /** /connect/... on a brand's site; null: not one of ours. */
 export async function handleSocialConnect(request: Request, env: Env, ctx: Pick<ExecutionContext, "waitUntil">, url: URL, auth: Auth): Promise<Response | null> {
   if (url.pathname.startsWith(META_PATH)) return metaRoute(request, env, ctx, url);
+  // Team accounts (social-team.ts): a colleague's invite, their approval and leave links
+  if (url.pathname.startsWith(INVITE_PATH)) return invitePage(request, env, url, url.pathname.slice(INVITE_PATH.length));
+  const team = await handleTeamLink(request, env, ctx, url);
+  if (team) return team;
   const m = url.pathname.match(/^\/connect\/([a-z_]+)\/([A-Za-z0-9_-]{1,80})$/);
   if (!m || !isSocialNetwork(m[1])) return null;
   const network = m[1];
@@ -234,13 +274,15 @@ async function linkPage(request: Request, env: Env, ctx: Pick<ExecutionContext, 
   if (!read && site && site !== "same-origin") return state("Not allowed", "This link only takes its own page's form.", 403);
   if (!isConnectToken(token)) return state("Unknown link", "This isn't a connect link. Ask your agent for a new one (connectSocial).", 404);
   const hash = await connectLinkHash(token);
-  const link = await env.DB.prepare(`SELECT token_hash, grant_id, company_id, network, expires_at, used_at FROM social_connect_link WHERE token_hash = ? AND network = ?`)
+  const link = await env.DB.prepare(`SELECT token_hash, grant_id, company_id, network, expires_at, used_at, invite_id, browser_hash, add_account FROM social_connect_link WHERE token_hash = ? AND network = ?`)
     .bind(hash, network)
     .first<LinkRow>();
   if (!link) return state("Unknown link", "This isn't a connect link. Ask your agent for a new one (connectSocial).", 404);
-  const used = () => state("Link used", "This link was used already: each works once. Ask your agent for a new one (connectSocial).", 410);
-  const expired = () => state("Link expired", "This link expired (they work 15 minutes). Ask your agent for a new one (connectSocial).", 410);
-  const revoked = () => state("Link revoked", "The connection that made this link was revoked, or it lost access to the company.", 403);
+  const invited = !!link.invite_id;
+  const anew = invited ? "Open the invite link again." : "Ask your agent for a new one (connectSocial).";
+  const used = () => state("Link used", `This link was used already: each works once. ${anew}`, 410);
+  const expired = () => state("Link expired", `This link expired (they work 15 minutes). ${anew}`, 410);
+  const revoked = () => state("Link revoked", invited ? "The company's owner withdrew this invite, or lost access to the company." : "The connection that made this link was revoked, or it lost access to the company.", 403);
   if (link.used_at) return used();
   if (Number(link.expires_at) <= Date.now()) return expired();
   const owner = await linkOwner(env.DB, link);
@@ -254,28 +296,40 @@ async function linkPage(request: Request, env: Env, ctx: Pick<ExecutionContext, 
     return redirect(`${tiktokLinkOrigin(origin)}${url.pathname}`);
   }
 
-  // The owner only, signed in. Signed out, a browser opening the link goes
-  // to the sign-in and back here; anything else (a link scanner, a
-  // prefetch) gets the sign-in page, so it starts no sign-in. Signed in as
-  // someone else: the page saying so; its link (?signin=1) signs in again.
-  const session = await auth.api.getSession({ headers: request.headers }).catch(() => null);
-  if (!session || session.user.id !== owner.ownerId) {
-    drop();
-    const browser = request.headers.get("sec-fetch-mode") === "navigate" && request.headers.get("sec-fetch-dest") === "document";
-    if (method === "GET" && ((!session && browser) || url.searchParams.get("signin") === "1")) {
-      const go = await googleSignInRedirect(auth, request, url.pathname).catch(() => null);
-      if (go) {
-        go.headers.set("Referrer-Policy", "no-referrer");
-        return go;
+  // A colleague's invite: the browser that picked the network on the
+  // invite (its cookie), while the invite still offers that network
+  let actor: string;
+  if (invited) {
+    const inv = await openInvite(env.DB, String(link.invite_id), network);
+    if ("error" in inv) return state("Not connected", inv.error, inv.status);
+    const b = await browserActor(request);
+    if (!b || !link.browser_hash || b !== `inv:${link.browser_hash}`) return state("Open the invite again", "Open the invite link in this browser and pick the network again.", 403);
+    actor = b;
+  } else {
+    // The owner only, signed in. Signed out, a browser opening the link goes
+    // to the sign-in and back here; anything else (a link scanner, a
+    // prefetch) gets the sign-in page, so it starts no sign-in. Signed in as
+    // someone else: the page saying so; its link (?signin=1) signs in again.
+    const session = await auth.api.getSession({ headers: request.headers }).catch(() => null);
+    if (!session || session.user.id !== owner.ownerId) {
+      drop();
+      const browser = request.headers.get("sec-fetch-mode") === "navigate" && request.headers.get("sec-fetch-dest") === "document";
+      if (method === "GET" && ((!session && browser) || url.searchParams.get("signin") === "1")) {
+        const go = await googleSignInRedirect(auth, request, url.pathname).catch(() => null);
+        if (go) {
+          go.headers.set("Referrer-Policy", "no-referrer");
+          return go;
+        }
       }
+      return html(connectSignInHTML({ label, companyName: owner.companyName, signedInAs: session ? String(session.user.email || "") : undefined }), session ? 403 : 401);
     }
-    return html(connectSignInHTML({ label, companyName: owner.companyName, signedInAs: session ? String(session.user.email || "") : undefined }), session ? 403 : 401);
+    actor = session.user.id;
   }
 
   if (network === "bluesky") {
     const form = (status: number, error?: string, handle?: string) =>
       html(
-        connectFormHTML({ label, companyName: owner.companyName, ownerEmail: owner.ownerEmail, minutesLeft: Math.ceil((Number(link.expires_at) - Date.now()) / 60_000), error, handle }),
+        connectFormHTML({ label, companyName: owner.companyName, ownerEmail: owner.ownerEmail, colleague: invited, minutesLeft: Math.ceil((Number(link.expires_at) - Date.now()) / 60_000), error, handle }),
         status
       );
     if (read) return form(200);
@@ -296,7 +350,7 @@ async function linkPage(request: Request, env: Env, ctx: Pick<ExecutionContext, 
   // checked with the network before the link is taken
   if (isMoreForm(network)) {
     const form = (status: number, error?: string, keep?: string) =>
-      html(moreFormHTML(network, { companyName: owner.companyName, ownerEmail: owner.ownerEmail, minutesLeft: Math.ceil((Number(link.expires_at) - Date.now()) / 60_000), error, keep }), status);
+      html(moreFormHTML(network, { companyName: owner.companyName, ownerEmail: owner.ownerEmail, colleague: invited, minutesLeft: Math.ceil((Number(link.expires_at) - Date.now()) / 60_000), error, keep }), status);
     if (read) return form(200);
     const body = await readCapped(request, 4096, 30_000);
     if ("error" in body) return form(400, "That took too long, or was too much. Try again.");
@@ -310,7 +364,7 @@ async function linkPage(request: Request, env: Env, ctx: Pick<ExecutionContext, 
   if (network === "mastodon") {
     const minutesLeft = Math.ceil((Number(link.expires_at) - Date.now()) / 60_000);
     const form = (status: number, error?: string, instance?: string) =>
-      html(mastodonFormHTML({ label, companyName: owner.companyName, ownerEmail: owner.ownerEmail, minutesLeft, error, instance }), status, MASTODON_FORM_HEADERS);
+      html(mastodonFormHTML({ label, companyName: owner.companyName, ownerEmail: owner.ownerEmail, colleague: invited, minutesLeft, error, instance }), status, MASTODON_FORM_HEADERS);
     if (read) return form(200);
     const body = await readCapped(request, 2048, 30_000);
     if ("error" in body) return form(400, "That took too long, or was too much. Try again.");
@@ -329,7 +383,7 @@ async function linkPage(request: Request, env: Env, ctx: Pick<ExecutionContext, 
     await env.DB.prepare(
       `INSERT INTO social_oauth_state (id, user_id, link_hash, network, verifier, redirect_uri, created_at, expires_at, instance, client_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
     )
-      .bind(await stateId(st), session.user.id, hash, network, verifier, redirectUri, new Date(now).toISOString(), now + OAUTH_STATE_TTL_MS, host, prep.clientId)
+      .bind(await stateId(st), actor, hash, network, verifier, redirectUri, new Date(now).toISOString(), now + OAUTH_STATE_TTL_MS, host, prep.clientId)
       .run();
     return redirect(mastodonAuthorizeUrl(host, prep.clientId, redirectUri, st, verifier ? b64url(await sha256(verifier)) : null), 303);
   }
@@ -345,7 +399,7 @@ async function linkPage(request: Request, env: Env, ctx: Pick<ExecutionContext, 
   const redirectUri = callbackUri(origin, network);
   const now = Date.now();
   await env.DB.prepare(`INSERT INTO social_oauth_state (id, user_id, link_hash, network, verifier, redirect_uri, created_at, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`)
-    .bind(await stateId(st), session.user.id, hash, network, verifier, redirectUri, new Date(now).toISOString(), now + OAUTH_STATE_TTL_MS)
+    .bind(await stateId(st), actor, hash, network, verifier, redirectUri, new Date(now).toISOString(), now + OAUTH_STATE_TTL_MS)
     .run();
   // Threads, Instagram, Facebook: their own sign-in (social-meta.ts; no PKCE: Meta documents none for web apps)
   if (isMetaNetwork(network)) return redirect(metaAuthorizeUrl(env, network, redirectUri, st));
@@ -392,13 +446,16 @@ async function callback(request: Request, env: Env, ctx: Pick<ExecutionContext, 
   const again = "Open the link from your agent again (it works 15 minutes), or ask for a new one (connectSocial).";
   if (network === "bluesky" || isMoreForm(network)) return state("Unknown link", "This isn't a connect link.", 404);
   const session = await auth.api.getSession({ headers: request.headers }).catch(() => null);
-  if (!session) return state("Sign in", `Sign in to connect ${label}. ${again}`, 401);
+  // A colleague's sign-in (an invite): their browser's cookie instead
+  const invitee = await browserActor(request);
+  if (!session && !invitee) return state("Sign in", `Sign in to connect ${label}. ${again}`, 401);
   const st = url.searchParams.get("state") || "";
-  // Single use, and only by the founder who started it (another account's
-  // state, or one sent to this founder by someone else, never matches)
+  // Single use, and only by the founder (or the colleague's browser) who
+  // started it (another account's state, or one sent here by someone
+  // else, never matches)
   const row = /^[A-Za-z0-9_-]{43}$/.test(st)
-    ? await env.DB.prepare(`DELETE FROM social_oauth_state WHERE id = ? AND network = ? AND user_id = ? AND expires_at > ? RETURNING *`)
-        .bind(await stateId(st), network, session.user.id, Date.now())
+    ? await env.DB.prepare(`DELETE FROM social_oauth_state WHERE id = ? AND network = ? AND user_id IN (?, ?) AND expires_at > ? RETURNING *`)
+        .bind(await stateId(st), network, session?.user.id || "-", invitee || "-", Date.now())
         .first<StateRow>()
     : null;
   if (!row) return state("Not connected", `This ${label} sign-in expired, was used, or isn't yours. ${again}`, 400);
@@ -407,13 +464,13 @@ async function callback(request: Request, env: Env, ctx: Pick<ExecutionContext, 
   const code = url.searchParams.get("code") || "";
   if (!code || code.length > 2048) return state("Not connected", `${label} sent no code. ${again}`, 400);
   if (!socialAvailable(env, network)) return state("Not available yet", notAvailable(network), 503);
-  const link = await env.DB.prepare(`SELECT token_hash, grant_id, company_id, network, expires_at, used_at FROM social_connect_link WHERE token_hash = ? AND network = ?`)
+  const link = await env.DB.prepare(`SELECT token_hash, grant_id, company_id, network, expires_at, used_at, invite_id, browser_hash, add_account FROM social_connect_link WHERE token_hash = ? AND network = ?`)
     .bind(row.link_hash, network)
     .first<LinkRow>();
   if (!link || link.used_at) return state("Link used", "This link was used already: each works once. Ask your agent for a new one (connectSocial).", 410);
   if (Number(link.expires_at) <= Date.now()) return state("Link expired", "This link expired (they work 15 minutes). Ask your agent for a new one (connectSocial).", 410);
   const owner = await linkOwner(env.DB, link);
-  if (!owner || owner.ownerId !== session.user.id) return state("Link revoked", "The connection that made this link was revoked, or it lost access to the company.", 403);
+  if (!owner || !actorMatches(link, owner, row.user_id, session?.user.id)) return state("Link revoked", "The connection that made this link was revoked, or it lost access to the company.", 403);
   const done = (status: number, line: string) => state(status === 200 ? "Connected" : "Not connected", line, status);
   if (isMetaNetwork(network)) {
     const r = await metaSignIn(env, network, code, row.redirect_uri);
@@ -424,7 +481,7 @@ async function callback(request: Request, env: Env, ctx: Pick<ExecutionContext, 
       const p = r.pages[0];
       return store(env, ctx, link, owner, network, { id: p.id, name: p.name, ownerId: r.ownerId }, { access: p.token, scopes: p.scopes }, undefined, done);
     }
-    return pagePicker(env, network, link, owner, session.user.id, r.pages, JSON.stringify(r.pages), r.ownerId);
+    return pagePicker(env, network, link, owner, row.user_id, r.pages, JSON.stringify(r.pages), r.ownerId);
   }
   if (network === "mastodon") {
     const host = mastodonHost(row.instance);
@@ -440,7 +497,7 @@ async function callback(request: Request, env: Env, ctx: Pick<ExecutionContext, 
     // Pinterest: one board is the one; several: the founder picks
     if (r.boards.length === 1) return store(env, ctx, link, owner, network, boardProfile(r.user, r.boards[0]), r.tokens, undefined, done);
     const choice: BoardChoice = r;
-    return pagePicker(env, network, link, owner, session.user.id, r.boards, JSON.stringify(choice), String(r.user.ownerId || r.user.id));
+    return pagePicker(env, network, link, owner, row.user_id, r.boards, JSON.stringify(choice), String(r.user.ownerId || r.user.id));
   }
   const tokens = await exchangeCode(env, network, code, row.redirect_uri, row.verifier);
   if ("error" in tokens) return state("Not connected", `${tokens.error} ${again}`, 502);
@@ -458,7 +515,7 @@ async function callback(request: Request, env: Env, ctx: Pick<ExecutionContext, 
     if (!r.pages.length) return fail("You don't administer a LinkedIn Page: a Page's admin connects it (LinkedIn: the Page → Admin tools → Manage admins).", 400);
     if (r.pages.length === 1) return store(env, ctx, link, owner, network, { ...r.pages[0], ownerId: r.ownerId || undefined }, tokens, undefined, done);
     const choice: LinkedInChoice = { pages: r.pages, tokens };
-    return pagePicker(env, network, link, owner, session.user.id, r.pages, JSON.stringify(choice), r.ownerId);
+    return pagePicker(env, network, link, owner, row.user_id, r.pages, JSON.stringify(choice), r.ownerId);
   }
   const profile = await fetchProfile(network, tokens.access);
   if ("error" in profile) {
@@ -482,12 +539,13 @@ async function store(
 ): Promise<Response> {
   const label = NETWORK_LABEL[network];
   const now = Date.now();
+  const anew = link.invite_id ? "Open the invite link again." : "Ask your agent for a new one (connectSocial).";
   const taken = await env.DB.prepare(`UPDATE social_connect_link SET used_at = ? WHERE token_hash = ? AND used_at IS NULL RETURNING company_id`).bind(now, link.token_hash).first();
   // Another sign-in took the link a moment ago, or the founder lost the
   // company: these tokens are never stored (revoked: social.ts revokeUnstored)
   if (!taken) {
     await revokeUnstored(env, network, tokens, pds);
-    return page(410, "This link was used already: each works once. Ask your agent for a new one (connectSocial).");
+    return page(410, `This link was used already: each works once. ${anew}`);
   }
   // The grant and the owner again, as they are now
   const still = await linkOwner(env.DB, link);
@@ -495,17 +553,41 @@ async function store(
     await revokeUnstored(env, network, tokens, pds);
     return page(403, "The connection that made this link was revoked, or it lost access to the company.");
   }
+  // A colleague's invite: the account is theirs (their name and email), and
+  // the invite's network is taken (once)
+  let as: AccountOwner = { kind: "founder" };
+  if (link.invite_id) {
+    const inv = await openInvite(env.DB, link.invite_id, network);
+    if ("error" in inv || !(await claimInviteNetwork(env.DB, inv.id, network))) {
+      await revokeUnstored(env, network, tokens, pds);
+      return page(410, "error" in inv ? inv.error : `${label} was connected through this invite already: each network once.`);
+    }
+    as = { kind: "colleague", label: inviteLabel(inv), email: inv.email || null, inviteId: inv.id };
+  }
+  let saved: Awaited<ReturnType<typeof saveAccount>>;
   try {
-    await saveAccount(env, link.company_id, network, { profile, tokens, pds, grantId: link.grant_id });
+    saved = await saveAccount(env, link.company_id, network, { profile, tokens, pds, grantId: link.grant_id, owner: as, add: !!link.add_account });
   } catch (e) {
     console.error("social account save failed", network, String((e as Error)?.name || "error").slice(0, 60));
     await env.DB.prepare(`UPDATE social_connect_link SET used_at = NULL WHERE token_hash = ? AND used_at = ?`).bind(link.token_hash, now).run().catch(() => {});
+    if (as.kind === "colleague") await releaseInviteNetwork(env.DB, as.inviteId, network).catch(() => {});
     return page(500, "Something went wrong on our side. Try again in a minute.");
+  }
+  if ("error" in saved) {
+    if (as.kind === "colleague") await releaseInviteNetwork(env.DB, as.inviteId, network).catch(() => {});
+    await revokeUnstored(env, network, tokens, pds);
+    return page(409, saved.error);
   }
   const who = profile.handle ? `@${profile.handle}` : profile.name || "";
   const stub = env.COMPANY_DO.get(env.COMPANY_DO.idFromName(link.company_id)) as unknown as { mcpAccountNote(what: string): Promise<void> };
   ctx.waitUntil(
-    stub.mcpAccountNote(`connected the company's ${label} account${who ? ` ${noteValue(who, 60)}` : ""} through a one-time link`).catch((e) => console.error("social note failed", String((e as Error)?.name || "error").slice(0, 60)))
+    stub
+      .mcpAccountNote(
+        as.kind === "colleague"
+          ? `${noteValue(as.label, 40)} connected their own ${label} account${who ? ` ${noteValue(who, 60)}` : ""} through your invite (${network}:${saved.key})`
+          : `connected the company's ${label} account${who ? ` ${noteValue(who, 60)}` : ""} through a one-time link`
+      )
+      .catch((e) => console.error("social note failed", String((e as Error)?.name || "error").slice(0, 60)))
   );
   ctx.waitUntil(
     env.DB.prepare(`INSERT INTO mcp_call (at, company_id, grant_id, client_name, tool, args, ok, ms) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`)
@@ -513,7 +595,78 @@ async function store(
       .run()
       .catch((e) => console.error("social connect log failed", String(e).slice(0, 200)))
   );
+  if (as.kind === "colleague") {
+    return page(
+      200,
+      `${label} is connected${who ? ` as ${who}` : ""} for ${still.companyName}. A post goes out from it only after you or the company owner approve it${as.email ? "; you get an email for each" : ""}. To connect another network, open the invite link again.`
+    );
+  }
   return page(200, `${label} is connected${who ? ` as ${who}` : ""}. Posts you approve go out from this account. You can close this tab.`);
+}
+
+/** Whether a sign-in's user (its state's or Page choice's) is the one this
+ *  link is for: the colleague's browser for an invite's link, else the
+ *  owner, signed in. */
+function actorMatches(link: LinkRow, owner: Owner, actor: string, sessionUser: string | undefined): boolean {
+  if (link.invite_id) return !!link.browser_hash && actor === `inv:${link.browser_hash}`;
+  return !!sessionUser && actor === sessionUser && owner.ownerId === sessionUser;
+}
+
+/** /connect/invite/<token>: a colleague's invite. GET: who asks, what the
+ *  company may do with the account, a button per network. POST network:
+ *  a one-time connect link for that network, bound to this browser (a
+ *  cookie, an hour), and on to it (303). */
+async function invitePage(request: Request, env: Env, url: URL, token: string): Promise<Response> {
+  const method = request.method;
+  const drop = () => request.body?.cancel().catch(() => {});
+  const read = method === "GET" || method === "HEAD";
+  const state = (title: string, line: string, status: number) => {
+    drop();
+    return html(secretStateHTML(title, line), status);
+  };
+  if (!read && method !== "POST") {
+    drop();
+    return new Response("Method not allowed", { status: 405, headers: { Allow: "GET, POST" } });
+  }
+  const site = request.headers.get("sec-fetch-site");
+  if (!read && site && site !== "same-origin") return state("Not allowed", "This link only takes its own page's form.", 403);
+  if (!isInviteToken(token)) return state("Unknown link", "This isn't an invite link.", 404);
+  const inv = await openInvite(env.DB, await inviteId(token));
+  if ("error" in inv) return state(inv.status === 404 ? "Unknown link" : "Invite closed", inv.error, inv.status);
+  const owner = await linkOwner(env.DB, inv);
+  if (!owner) return state("Invite withdrawn", "The company's owner withdrew this invite, or lost access to the company.", 403);
+  const origin = connectOrigin(env, url);
+  if (!origin) return state("Not allowed", "Open this link on the address you were given.", 400);
+  const used = networkList(inv.used_networks);
+  const offered = networkList(inv.networks).filter((n) => socialAvailable(env, n));
+  // TikTok signs in only on its one registered site: the invite is opened there
+  const elsewhere = (n: SocialNetwork) => (n === "tiktok" && tiktokLinkOrigin(origin) !== origin ? `${TIKTOK_SITE}${url.pathname}` : undefined);
+  const view = (status: number, error?: string) => {
+    drop();
+    return html(
+      inviteHTML({
+        companyName: owner.companyName,
+        name: inviteLabel(inv),
+        email: inv.email,
+        networks: offered.map((n) => ({ id: n, label: NETWORK_LABEL[n] + (elsewhere(n) ? ` (on ${new URL(TIKTOK_SITE).host})` : ""), done: used.includes(n), href: elsewhere(n) })),
+        daysLeft: Math.max(1, Math.ceil((Number(inv.expires_at) - Date.now()) / 86400_000)),
+        error
+      }),
+      status
+    );
+  };
+  if (read) return view(200);
+  const body = await readCapped(request, 512, 10_000);
+  const picked = "error" in body ? "" : String(new URLSearchParams(body.text).get("network") || "");
+  if (!isSocialNetwork(picked) || !offered.includes(picked)) return view(400, "Pick one of the networks below.");
+  if (used.includes(picked)) return view(410, `${NETWORK_LABEL[picked]} was connected through this invite already.`);
+  if (elsewhere(picked)) return redirect(elsewhere(picked)!, 303);
+  if (!(await reserveDailyLimit(env.DB, `social_invite_links:${inv.id}`, INVITE_LINKS_PER_DAY))) return view(429, "Too many tries today with this invite. Try again tomorrow.");
+  const cookie = inviteCookie(request);
+  const link = await createConnectLink(env.DB, origin, { grantId: inv.grant_id, companyId: inv.company_id, network: picked, inviteId: inv.id, browserHash: await browserHash(cookie.value) });
+  const res = redirect(link.path, 303);
+  if (cookie.setCookie) res.headers.append("Set-Cookie", cookie.setCookie);
+  return res;
 }
 
 // ---------- A Page choice (Facebook, LinkedIn); Meta's callbacks, media ----------
@@ -575,7 +728,9 @@ async function pickPage(request: Request, env: Env, ctx: Pick<ExecutionContext, 
   const site = request.headers.get("sec-fetch-site");
   if (site && site !== "same-origin") return state("Not allowed", "This page only takes its own form.", 403);
   const session = await auth.api.getSession({ headers: request.headers }).catch(() => null);
-  if (!session) return state("Sign in", `Sign in to connect ${NETWORK_LABEL[network]}. ${again}`, 401);
+  const invitee = await browserActor(request);
+  if (!session && !invitee) return state("Sign in", `Sign in to connect ${NETWORK_LABEL[network]}. ${again}`, 401);
+  const actors = [session?.user.id || "-", invitee || "-"];
   const body = await readCapped(request, 2048, 30_000);
   if ("error" in body) return state("Not connected", "That took too long, or was too much. Try again.", 400);
   const f = new URLSearchParams(body.text);
@@ -584,9 +739,9 @@ async function pickPage(request: Request, env: Env, ctx: Pick<ExecutionContext, 
   if (!/^[A-Za-z0-9_-]{43}$/.test(choice) || !/^\d{1,30}$/.test(pageId)) return state("Not connected", "Pick a Page.", 400);
   const id = await choiceId(choice);
   const row = await env.DB.prepare(
-    `SELECT user_id, link_hash, company_id, owner_id, pages_enc FROM social_page_choice WHERE id = ? AND user_id = ? AND network = ? AND expires_at > ?`
+    `SELECT user_id, link_hash, company_id, owner_id, pages_enc FROM social_page_choice WHERE id = ? AND user_id IN (?, ?) AND network = ? AND expires_at > ?`
   )
-    .bind(id, session.user.id, network, Date.now())
+    .bind(id, ...actors, network, Date.now())
     .first<ChoiceRow>();
   if (!row) return state("Not connected", `This choice expired, was used, or isn't yours. ${again}`, 400);
   let kept: unknown = null;
@@ -611,9 +766,9 @@ async function pickPage(request: Request, env: Env, ctx: Pick<ExecutionContext, 
   const tokens: Tokens | null = li ? (li.tokens?.access ? li.tokens : null) : pin ? (pin.tokens?.access ? pin.tokens : null) : chosen && "token" in chosen ? { access: chosen.token, scopes: chosen.scopes } : null;
   if (!chosen || !tokens) return state("Not connected", "That isn't one of the Pages listed. Go back and pick one.", 400);
   // Single use: the choice goes, with its sealed tokens
-  const taken = await env.DB.prepare(`DELETE FROM social_page_choice WHERE id = ? AND user_id = ? RETURNING id`).bind(id, session.user.id).first();
+  const taken = await env.DB.prepare(`DELETE FROM social_page_choice WHERE id = ? AND user_id = ? RETURNING id`).bind(id, row.user_id).first();
   if (!taken) return state("Not connected", `This choice was used already. ${again}`, 410);
-  const link = await env.DB.prepare(`SELECT token_hash, grant_id, company_id, network, expires_at, used_at FROM social_connect_link WHERE token_hash = ? AND network = ?`)
+  const link = await env.DB.prepare(`SELECT token_hash, grant_id, company_id, network, expires_at, used_at, invite_id, browser_hash, add_account FROM social_connect_link WHERE token_hash = ? AND network = ?`)
     .bind(row.link_hash, network)
     .first<LinkRow>();
   // The choice is gone: a LinkedIn sign-in's token, stored nowhere now, is revoked
@@ -624,7 +779,7 @@ async function pickPage(request: Request, env: Env, ctx: Pick<ExecutionContext, 
   if (!link || link.used_at || link.company_id !== row.company_id) return lost("Link used", "This link was used already: each works once. Ask your agent for a new one (connectSocial).", 410);
   if (Number(link.expires_at) <= Date.now()) return lost("Link expired", "This link expired (they work 15 minutes). Ask your agent for a new one (connectSocial).", 410);
   const owner = await linkOwner(env.DB, link);
-  if (!owner || owner.ownerId !== session.user.id) return lost("Link revoked", "The connection that made this link was revoked, or it lost access to the company.", 403);
+  if (!owner || !actorMatches(link, owner, row.user_id, session?.user.id)) return lost("Link revoked", "The connection that made this link was revoked, or it lost access to the company.", 403);
   const profile: Profile = pin ? boardProfile(pin.user, chosen) : { id: chosen.id, name: chosen.name, ownerId: row.owner_id || undefined };
   return store(env, ctx, link, owner, network, profile, tokens, undefined, (status, line) =>
     html(secretStateHTML(status === 200 ? "Connected" : "Not connected", line), status)

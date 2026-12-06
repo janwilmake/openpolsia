@@ -27,7 +27,7 @@
 import { tool } from "ai";
 import { z } from "zod/v4";
 import { reserveDailyCap, reserveDailyLimit } from "../../platform/caps";
-import { POST_CHANNELS, postSchedule, reschedulePost } from "../../platform/cards";
+import { POST_CHANNELS, channelNetwork, isAccountChannel, postSchedule, reschedulePost } from "../../platform/cards";
 import { sourceCounts } from "../analytics/analytics";
 import { knownTimeZone, validTimeZone } from "./post-schedule";
 import type { Env } from "../../platform/types";
@@ -38,8 +38,8 @@ import {
   NETWORK_LABEL,
   X_API,
   accessToken,
-  accountRow,
   blueskySession,
+  channelAccount,
   call,
   connectedNetworks,
   isSocialNetwork,
@@ -85,7 +85,11 @@ export interface PostStats {
 
 export interface PostRow {
   card: string;
+  /** The card's channel: a network (the founder's own account) or an account ("<network>:<key>") */
+  channel: string;
   network: string;
+  /** An account named on the card (its id, listSocialAccounts) */
+  account?: string;
   status: "posted" | "scheduled" | "failed" | "deleted";
   /** posted: when; scheduled: when it goes out (ISO) */
   at: string;
@@ -114,7 +118,7 @@ const excerpt = (t: unknown) => {
 
 /** The posts of the company's post cards, newest first. connected: the
  *  networks a scheduled card posts on (the rest are links). */
-export function postRows(sql: any, connected: string[], opts: { card?: string; network?: string } = {}): PostRow[] {
+export function postRows(sql: any, connected: string[], opts: { card?: string; network?: string; account?: string } = {}): PostRow[] {
   const cards = [...sql.exec(
     `SELECT id, status, payload, decided_at, created_at FROM card WHERE kind = 'post' AND json_valid(payload) AND (status IN ('scheduled', 'done') OR json_extract(payload, '$._posted') IS NOT NULL OR json_extract(payload, '$._errors') IS NOT NULL)${opts.card ? " AND id = ?" : ""} ORDER BY COALESCE(decided_at, created_at) DESC LIMIT 300`,
     ...(opts.card ? [opts.card] : [])
@@ -130,8 +134,10 @@ export function postRows(sql: any, connected: string[], opts: { card?: string; n
     const text = excerpt(p.text);
     const when = c.status === "scheduled" ? postSchedule(p) : null;
     for (const n of channels) {
-      if (opts.network && n !== opts.network) continue;
-      const base = { card: String(c.id), network: n, text };
+      const net = channelNetwork(n) || n;
+      if (opts.network && n !== opts.network && net !== opts.network) continue;
+      if (opts.account && n !== opts.account) continue;
+      const base = { card: String(c.id), channel: n, network: net, ...(isAccountChannel(n) ? { account: n } : {}), text };
       if (posted[n]) {
         const replies = Math.max(0, (refs[n]?.length || 1) - 1);
         rows.push({
@@ -307,7 +313,7 @@ async function deleteAt(env: Env, row: AccountRow, refs: string[]): Promise<{ ok
 
 // ---------- The numbers, cached ----------
 
-function cachedStats(sql: any, keys: { card: string; network: string }[]): Map<string, { stats: PostStats | null; at: number }> {
+function cachedStats(sql: any, keys: { card: string; channel: string }[]): Map<string, { stats: PostStats | null; at: number }> {
   const out = new Map<string, { stats: PostStats | null; at: number }>();
   if (!keys.length) return out;
   sql.exec(STATS_TABLE_SQL);
@@ -326,17 +332,19 @@ export async function withStats(env: Env, sql: any, companyId: string, rows: Pos
   const now = Date.now();
   const stale: PostRow[] = [];
   for (const r of posted) {
-    const c = cache.get(`${r.card} ${r.network}`);
+    const c = cache.get(`${r.card} ${r.channel}`);
     if (c) r.stats = c.stats;
     if (!c || now - c.at > STATS_TTL_MS) stale.push(r);
   }
   const notes: string[] = [];
   if (!refresh || !stale.length || !env?.DB) return notes;
-  const byNetwork = new Map<string, PostRow[]>();
-  for (const r of stale) byNetwork.set(r.network, [...(byNetwork.get(r.network) || []), r]);
-  for (const [n, list] of byNetwork) {
+  // One batch per account (each reads with its own token)
+  const byChannel = new Map<string, PostRow[]>();
+  for (const r of stale) byChannel.set(r.channel, [...(byChannel.get(r.channel) || []), r]);
+  for (const [ch, list] of byChannel) {
+    const n = channelNetwork(ch) || ch;
     if (!isSocialNetwork(n) || !socialAvailable(env, n)) continue;
-    const row = await accountRow(env.DB, companyId, n).catch(() => null);
+    const row = await channelAccount(env.DB, companyId, ch).catch(() => null);
     if (!row || row.last_error === "reconnect") continue;
     // The networks that give no numbers cost nothing to ask
     const free = n === "linkedin" || n === "linkedin_page" || n === "tiktok";
@@ -348,7 +356,7 @@ export async function withStats(env: Env, sql: any, companyId: string, rows: Pos
     const refOf = new Map<PostRow, string>();
     for (const r of list) {
       const p = cards.get(r.card) || {};
-      const ref = rootRef(n, String(p._posted?.[n] || ""), p._refs?.[n], row);
+      const ref = rootRef(n, String(p._posted?.[ch] || ""), p._refs?.[ch], row);
       if (ref) refOf.set(r, ref);
     }
     const got = refOf.size ? await fetchStats(env, row, [...new Set(refOf.values())]).catch(() => ({ error: `${NETWORK_LABEL[n]} didn't answer.` })) : {};
@@ -363,7 +371,7 @@ export async function withStats(env: Env, sql: any, companyId: string, rows: Pos
       sql.exec(
         "INSERT INTO social_post_stats (card_id, network, stats, fetched_at) VALUES (?, ?, ?, ?) ON CONFLICT(card_id, network) DO UPDATE SET stats = excluded.stats, fetched_at = excluded.fetched_at",
         r.card,
-        n,
+        ch,
         stats ? JSON.stringify(stats) : null,
         now
       );
@@ -408,7 +416,7 @@ export function networkSummary(sql: any, now = Date.now()): NetworkSummary[] {
   const visits = sourceCounts(sql, networks, SUMMARY_DAYS, now);
   return networks.map((n) => {
     const mine = rows.filter((r) => r.network === n);
-    const stats = mine.map((r) => cache.get(`${r.card} ${r.network}`)?.stats).filter((s): s is PostStats => !!s);
+    const stats = mine.map((r) => cache.get(`${r.card} ${r.channel}`)?.stats).filter((s): s is PostStats => !!s);
     const sum = (k: keyof PostStats) => (stats.some((s) => typeof s[k] === "number") ? stats.reduce((a, s) => a + (s[k] || 0), 0) : null);
     const views = sum("views");
     const likes = sum("likes");
@@ -427,28 +435,31 @@ const statsText = (s: PostStats | null | undefined) =>
 export function socialPostTools(ctx: ToolContext) {
   const site = () => siteOf(ctx);
   const networks = z.enum(POST_CHANNELS);
+  /** A channel of a card's: a network, or one account ("<network>:<key>") */
+  const channelOf = z.string().describe('A network (e.g. "linkedin": every account there), or one account\'s id (listSocialAccounts, e.g. "linkedin:3fa9c2d1e0")');
   return {
     listPosts: tool({
       description:
         "The company's posts from approved post cards, per network: posted (link, time, and its numbers where the network gives them: views, likes, comments, shares; read at most once an hour), scheduled (when it goes out), failed (why) and deleted. Newest first, scheduled first; paged (cursor). Also one line per network for the last 30 days: posts, views, clicks and sign-ups that came with ?ref=<network>.",
       inputSchema: z.object({
-        network: networks.optional().describe("Only this network"),
+        network: networks.optional().describe("Only this network (all its accounts)"),
+        account: z.string().optional().describe("Only this account (its id, listSocialAccounts)"),
         card: z.string().optional().describe("Only this post card (its id)"),
         status: z.enum(["posted", "scheduled", "failed", "deleted"]).optional(),
         stats: z.boolean().default(true).describe("Read the posts' numbers (cached an hour); false: only what is cached"),
         limit: z.number().int().min(1).max(50).default(20),
         cursor: z.string().optional().describe("next from the last page")
       }),
-      execute: async ({ network, card, status, stats, limit, cursor }) => {
+      execute: async ({ network, account, card, status, stats, limit, cursor }) => {
         const connected = ctx.env ? await connectedNetworks(ctx.env, ctx.companyId) : [];
-        let rows = postRows(ctx.sql, connected, { card, network });
+        let rows = postRows(ctx.sql, connected, { card, network, account: account?.trim().toLowerCase() });
         if (status) rows = rows.filter((r) => r.status === status);
         const start = Math.max(0, Number(cursor) || 0);
         const page = rows.slice(start, start + limit);
         const notes = ctx.env ? await withStats(ctx.env, ctx.sql, ctx.companyId, page, stats) : [];
         const summary = networkSummary(ctx.sql).map((s) => s.line);
         return {
-          posts: page.map((r) => ({ ...r, ...(r.stats !== undefined ? { stats: r.stats ? statsText(r.stats) || "none yet" : "not given by this network" } : {}) })),
+          posts: page.map(({ channel: _c, ...r }) => ({ ...r, ...(r.stats !== undefined ? { stats: r.stats ? statsText(r.stats) || "none yet" : "not given by this network" } : {}) })),
           ...(start + limit < rows.length ? { next: String(start + limit) } : {}),
           total: rows.length,
           last30Days: summary,
@@ -463,27 +474,30 @@ export function socialPostTools(ctx: ToolContext) {
         "Delete a published post at the network, with the thread replies and first comment posted with it (X, LinkedIn, a LinkedIn page, Bluesky, Mastodon, a Facebook Page, Telegram within 48 hours, Discord; Threads when the connection may delete), or cancel a scheduled post before it goes out. Instagram's and TikTok's APIs can't delete, YouTube, Reddit and Pinterest not from here yet: it says so (the founder deletes it in the app). Can't be undone: only when the founder clearly asks for this post to go.",
       inputSchema: z.object({
         card: z.string().describe("The post card's id (listPosts)"),
-        network: networks.optional().describe("Only on this network (default: every network it was posted on or is scheduled for)")
+        network: channelOf.optional().describe("Only on this network (its every account on the card) or this account (default: everywhere it was posted on or is scheduled for)")
       }),
       execute: async ({ card, network }) => {
         const row = [...ctx.sql.exec("SELECT * FROM card WHERE id = ? AND kind = 'post'", card)][0] as any;
         if (!row) return { error: "No post card with this id (listPosts lists them)." };
         const p = parse(row.payload);
         if (row.status === "sending") return { error: "This post is going out right now: try again in a minute (listPosts shows it)." };
+        // A network names its every account on the card; an account's id, that one
+        const matches = (ch: string) => !network || ch === network || channelNetwork(ch) === network;
         if (row.status === "scheduled") {
           const channels: string[] = Array.isArray(p.channels) ? p.channels : [];
-          if (network && !channels.includes(network)) return { error: `This scheduled post isn't for ${network}.` };
-          if (network && channels.length > 1) {
-            const left = channels.filter((c) => c !== network);
-            // Only its channels and its approved account for that network change
+          const gone = channels.filter(matches);
+          if (network && !gone.length) return { error: `This scheduled post isn't for ${network}.` };
+          if (network && gone.length < channels.length) {
+            const left = channels.filter((c) => !gone.includes(c));
+            // Only its channels and its approved accounts for those change
             const done = [...ctx.sql.exec(
-              "UPDATE card SET payload = json_remove(json_set(payload, '$.channels', json(?)), ?) WHERE id = ? AND status = 'scheduled' RETURNING id",
+              `UPDATE card SET payload = json_remove(json_set(payload, '$.channels', json(?)), ${gone.map(() => "?").join(", ")}) WHERE id = ? AND status = 'scheduled' RETURNING id`,
               JSON.stringify(left),
-              `$._targets.${network}`,
+              ...gone.map((ch) => `$._targets."${ch}"`),
               card
             )].length > 0;
             if (!done) return { error: "This post changed just now: listPosts shows it." };
-            return { cancelled: [network], stillScheduled: left, when: postSchedule(p)?.label };
+            return { cancelled: gone, stillScheduled: left, when: postSchedule(p)?.label };
           }
           const done = [...ctx.sql.exec("UPDATE card SET status = 'rejected', decided_at = ?, result = ? WHERE id = ? AND status = 'scheduled' RETURNING id", new Date().toISOString(), "Cancelled before it was posted.", card)].length > 0;
           if (!done) return { error: "This post changed just now: listPosts shows it." };
@@ -492,39 +506,41 @@ export function socialPostTools(ctx: ToolContext) {
         }
         const posted: Record<string, string> = p._posted || {};
         const deleted: Record<string, string> = { ...(p._deleted || {}) };
-        const targets = Object.keys(posted).filter((n) => !deleted[n] && (!network || n === network));
+        const targets = Object.keys(posted).filter((n) => !deleted[n] && matches(n));
         if (!targets.length) return { error: network ? `It isn't on ${network} (or was deleted already).` : "Nothing of this card is posted (or it was deleted already)." };
         if (!ctx.env) return { error: "Deleting isn't available here." };
         const results: Record<string, string> = {};
-        for (const n of targets) {
+        for (const ch of targets) {
+          const n = channelNetwork(ch) || ch;
           if (!isSocialNetwork(n)) {
-            results[n] = "posted by hand: delete it there.";
+            results[ch] = "posted by hand: delete it there.";
             continue;
           }
           if (n === "instagram" || n === "tiktok") {
-            results[n] = `${NETWORK_LABEL[n]}'s API can't delete posts: the founder deletes it in the ${NETWORK_LABEL[n]} app (${posted[n]}).`;
+            results[ch] = `${NETWORK_LABEL[n]}'s API can't delete posts: the founder deletes it in the ${NETWORK_LABEL[n]} app (${posted[ch]}).`;
             continue;
           }
-          const acct = await accountRow(ctx.db, ctx.companyId, n).catch(() => null);
+          // The account it was posted from (an account's channel), or the founder's own
+          const acct = await channelAccount(ctx.db, ctx.companyId, ch).catch(() => null);
           if (!acct || !socialAvailable(ctx.env, n)) {
-            results[n] = `No ${NETWORK_LABEL[n]} account is connected: delete it there (${posted[n]}).`;
+            results[ch] = `No ${NETWORK_LABEL[n]} account is connected${isAccountChannel(ch) ? ` as ${ch}` : ""}: delete it there (${posted[ch]}).`;
             continue;
           }
-          const refs: string[] | undefined = p._refs?.[n];
-          const root = rootRef(n, posted[n], refs, acct);
+          const refs: string[] | undefined = p._refs?.[ch];
+          const root = rootRef(n, posted[ch], refs, acct);
           if (!root) {
-            results[n] = `its id wasn't kept: delete it on ${NETWORK_LABEL[n]} (${posted[n]}).`;
+            results[ch] = `its id wasn't kept: delete it on ${NETWORK_LABEL[n]} (${posted[ch]}).`;
             continue;
           }
           if (!(await reserveDailyLimit(ctx.db, `social_deletes:${ctx.companyId}`, DELETES_PER_DAY))) {
-            results[n] = `${DELETES_PER_DAY} deletes today, the most a day. Try again tomorrow.`;
+            results[ch] = `${DELETES_PER_DAY} deletes today, the most a day. Try again tomorrow.`;
             continue;
           }
           const out = await deleteAt(ctx.env, acct, refs?.length ? refs : [root]);
-          if ("error" in out) results[n] = out.error;
+          if ("error" in out) results[ch] = out.error;
           else {
-            deleted[n] = new Date().toISOString();
-            results[n] = "deleted";
+            deleted[ch] = new Date().toISOString();
+            results[ch] = "deleted";
           }
         }
         // Stored with the card (cards.ts keeps _deleted through edits): only
