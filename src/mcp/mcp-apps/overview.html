@@ -138,7 +138,8 @@
     main.textContent = "";
     main.appendChild(el("h1", null, d.company.name));
     var p = d.plan || {};
-    main.appendChild(el("div", "sub", (p.subscribed ? "Subscribed · " + (p.active ? "active" : "inactive") : "Free plan" + (p.tier === "paid" ? " · trial" : "")) + " · " + d.company.slug));
+    var trialH = p.trialEndsAt ? Math.max(1, Math.round((Date.parse(p.trialEndsAt) - Date.now()) / 3600000)) : 0;
+    main.appendChild(el("div", "sub", (p.subscribed ? (trialH ? "Trial · ends in " + trialH + " h" : "Subscribed") + " · " + (p.active ? "active" : "inactive") : "Free plan" + (p.tier === "paid" ? " · trial" : "")) + " · " + d.company.slug));
 
     var apps = d.apps || [];
     var visitors = 0, before = 0, signups = 0;

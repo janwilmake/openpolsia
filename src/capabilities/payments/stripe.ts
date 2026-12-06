@@ -5,6 +5,21 @@ import { releaseUserDomains } from "../domains/domains";
 import { releaseUserMailDomains } from "../email/mail-domain";
 import { planActive, wakeCompany } from "../../platform/plan";
 import { handleWalletEvent, TOPUP_KIND } from "./wallet-stripe";
+import { recordFunnel } from "../../platform/paywall";
+import type { StripeSubscriptionLite } from "../../platform/trial-funnel";
+
+/** The trial's end while a subscription is trialing (user_billing
+ *  trial_ends_at, migration 0063), else NULL. Never fails the webhook (a
+ *  deploy before the migration only loses the trial's end). */
+async function setTrialEnd(env: Env, where: { userId: string } | { subscriptionId: string }, sub: { status?: string; trial_end?: number | null }): Promise<void> {
+  const at = sub.status === "trialing" && sub.trial_end ? new Date(sub.trial_end * 1000).toISOString() : null;
+  try {
+    if ("userId" in where) await env.DB.prepare(`UPDATE user_billing SET trial_ends_at = ? WHERE user_id = ?`).bind(at, where.userId).run();
+    else await env.DB.prepare(`UPDATE user_billing SET trial_ends_at = ? WHERE stripe_subscription_id = ?`).bind(at, where.subscriptionId).run();
+  } catch (e) {
+    console.error("trial end not stored", String(e).slice(0, 160));
+  }
+}
 
 export function getStripe(env: Env): Stripe {
   return new Stripe(env.STRIPE_SECRET_KEY);
@@ -167,6 +182,12 @@ export async function handleWebhook(
             // The plan's companies become active (oldest first), and every
             // active company hears that the plan is on (paused app crons)
             await planActive(env, billing.user_id, quantity);
+            // The funnel (paywall.ts): a trial started (or, without a
+            // trial, a subscription that pays from the start)
+            await setTrialEnd(env, { userId: billing.user_id }, subscription as any);
+            if ((subscription as any).status === "trialing") {
+              await recordFunnel(env.DB, billing.user_id, "trial_started", { at: new Date(event.created * 1000).toISOString() });
+            }
           }
         }
       }
@@ -206,6 +227,8 @@ export async function handleWebhook(
             kind: "subscription",
             billingReason: raw.billing_reason ?? null
           });
+          // The funnel: the first paid subscription invoice (after the trial)
+          await recordFunnel(env.DB, billing.user_id, "paid", { at: new Date(event.created * 1000).toISOString() });
         }
       }
       break;
@@ -222,6 +245,7 @@ export async function handleWebhook(
       )
         .bind(status, quantity, sub.id)
         .run();
+      await setTrialEnd(env, { subscriptionId: sub.id }, sub as any);
       // Fewer companies on the plan: the newest active ones become inactive.
       // More: inactive ones fill the new slots (oldest first). Every active
       // company is woken (e.g. back from past_due: paused app crons resume)
@@ -242,6 +266,9 @@ export async function handleWebhook(
         .bind(sub.id)
         .first<{ user_id: string }>();
       if (owner?.user_id) {
+        // The funnel: the subscription ended (before a paid invoice: a cancelled trial)
+        await recordFunnel(env.DB, owner.user_id, "cancelled", { at: new Date(event.created * 1000).toISOString() });
+        await setTrialEnd(env, { userId: owner.user_id }, {});
         await releaseUserDomains(env, owner.user_id).catch((e) =>
           console.log("custom domain release on cancel failed", String(e).slice(0, 120))
         );
@@ -325,4 +352,28 @@ export async function subscriptionStats(env: Env): Promise<SubscriptionStats> {
   });
   stats.mrr = Math.round(stats.mrr * 100) / 100;
   return stats;
+}
+
+/** Every Company plan subscription Stripe has (all statuses, ended ones
+ *  included), for the trial funnel's backfill (trial-funnel.ts). The
+ *  account is shared with other products: only the Company plan's price,
+ *  or another price of its product. */
+export async function companyPlanSubscriptions(env: Env): Promise<StripeSubscriptionLite[]> {
+  const stripe = getStripe(env);
+  const subs = await stripe.subscriptions.list({ status: "all", limit: 100 }).autoPagingToArray({ limit: 5000 });
+  const productOf = (i: Stripe.SubscriptionItem) => (typeof i.price.product === "string" ? i.price.product : i.price.product.id);
+  let product: string | null = null;
+  for (const sub of subs) for (const i of sub.items.data) if (i.price.id === env.STRIPE_PRICE_COMPANY) product = productOf(i);
+  return subs
+    .filter((sub) => sub.items.data.some((i) => i.price.id === env.STRIPE_PRICE_COMPANY || (product && productOf(i) === product)))
+    .map((sub) => ({
+      id: sub.id,
+      customer: typeof sub.customer === "string" ? sub.customer : sub.customer.id,
+      status: sub.status,
+      created: sub.created,
+      trial_start: sub.trial_start ?? null,
+      trial_end: sub.trial_end ?? null,
+      canceled_at: sub.canceled_at ?? null,
+      ended_at: sub.ended_at ?? null
+    }));
 }

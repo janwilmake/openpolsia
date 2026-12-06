@@ -9,6 +9,8 @@
 // Run: npm run check:plan-wake (scripts/check.mjs bundles it).
 import assert from "node:assert/strict";
 import { DatabaseSync } from "node:sqlite";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import Stripe from "stripe";
 import { planActive } from "../src/platform/plan";
 import { handleWebhook } from "../src/capabilities/payments/stripe";
@@ -119,6 +121,26 @@ await test("webhook: past_due or unpaid wakes nobody", async () => {
   const { env, woken } = setup();
   for (const status of ["past_due", "unpaid", "incomplete"]) await webhook(env, "customer.subscription.updated", sub(status, 2));
   assert.deepEqual(woken, []);
+});
+
+await test("webhook and the trial funnel (paywall.ts): the trial's end kept while trialing; the first paid invoice and the end recorded; without migration 0063 nothing fails", async () => {
+  const { db, env } = setup();
+  const end = (u: string) => (db.prepare("SELECT trial_ends_at FROM user_billing WHERE user_id = ?").get(u) as any)?.trial_ends_at;
+  // Before the migration: the webhook still answers 200
+  assert.equal((await webhook(env, "customer.subscription.updated", { ...sub("trialing", 1), trial_end: 1764800000 })).status, 200);
+  for (const st of readFileSync(join(process.env.OP_ROOT || process.cwd(), "migrations/0063_trial_funnel.sql"), "utf8").split(";")) if (/\b(ALTER|CREATE)\b/.test(st) && !/\bINSERT\b/.test(st)) db.exec(st);
+  await webhook(env, "customer.subscription.updated", { ...sub("trialing", 1), trial_end: 1764800000 });
+  assert.equal(end("u1"), new Date(1764800000 * 1000).toISOString());
+  await webhook(env, "customer.subscription.updated", sub("active", 1));
+  assert.equal(end("u1"), null, "no longer trialing");
+  // The first paid invoice (a $0 trial invoice is no payment)
+  await webhook(env, "invoice.paid", { id: "in_0", object: "invoice", customer: "cus_1", amount_paid: 0 });
+  assert.equal(db.prepare("SELECT COUNT(*) AS n FROM funnel_event").get()!.n, 0);
+  await webhook(env, "invoice.paid", { id: "in_1", object: "invoice", customer: "cus_1", amount_paid: 5000, billing_reason: "subscription_cycle" });
+  assert.deepEqual({ ...(db.prepare("SELECT user_id, kind, first_at FROM funnel_event").get() as any) }, { user_id: "u1", kind: "paid", first_at: new Date(1764500000 * 1000).toISOString() });
+  // The end of the subscription
+  await webhook(env, "customer.subscription.deleted", sub("canceled", 1));
+  assert.equal(db.prepare("SELECT COUNT(*) AS n FROM funnel_event WHERE user_id = 'u1' AND kind = 'cancelled'").get()!.n, 1);
 });
 
 console.log(`\n${passed} passed, ${failed} failed`);

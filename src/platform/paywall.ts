@@ -1,0 +1,200 @@
+// The paywalls and the trial offer (one place, so every tool says the same).
+//
+// A tool that refuses or degrades for the plan adds paywall(feature) to its
+// answer: { error, paywall: "payments" }. The MCP endpoint (mcp.ts) turns
+// that marker into the hint the agent relays (expandPaywall), for this
+// founder and connection, and records the hit for the funnel
+// (funnel_event, trial-funnel.ts):
+//
+//   paywall: {
+//     feature: "payments",
+//     why: "Taking payments in an app needs the Company plan.",
+//     trial: { link: "<origin>/billing?start=trial&from=payments", days: 3, price: "$50 a month per company" },
+//     offer: "Offer the founder the 3-day free trial now: ..."
+//   }
+//
+// The link is the founder's stable billing page (no Stripe call per hit):
+// opened signed in, ?start=trial goes straight to a fresh Stripe Checkout
+// session (mcp-account.ts handleBillingPage). Who sees what:
+// - no subscription (free, cancelled): the trial offer;
+// - a subscription whose last payment failed (past_due, unpaid): the
+//   billing page to fix the card, no new checkout;
+// - a subscriber whose plan doesn't cover this company: activateCompany or
+//   billing companies;
+// - ChatGPT (mcp-chatgpt.ts): the why and the pricing page only, no link
+//   to pay and no sales instruction (OpenAI's review rules).
+// The text is the same on both brands (no brand name in it; links on the
+// connection's own host).
+import type { McpCallAnswer } from "../mcp/mcp-tools";
+import { billingUrl, pricingUrl } from "../mcp/mcp-chatgpt";
+
+export const TRIAL_DAYS = 3;
+export const PLAN_PRICE = "$50 a month per company";
+
+/** Each paywall: one plain sentence the agent can say as it is. */
+export const PAYWALL_WHY = {
+  server_code: "Apps with code (index.js) need the Company plan.",
+  database: "An app with its own database needs the Company plan.",
+  payments: "Taking payments in an app needs the Company plan.",
+  own_domain: "Your own domain needs the Company plan.",
+  mail_domain: "Email on your own domain needs the Company plan.",
+  more_apps: "More than one app besides the website needs the Company plan.",
+  crons: "Scheduled jobs need the Company plan.",
+  more_repos: "More than 2 Git repos need the Company plan.",
+  storage: "More than 100 MB of files needs the Company plan."
+} as const;
+export type PaywallFeature = keyof typeof PAYWALL_WHY;
+export const PAYWALL_FEATURES = Object.keys(PAYWALL_WHY) as PaywallFeature[];
+export const isPaywallFeature = (v: unknown): v is PaywallFeature => typeof v === "string" && Object.prototype.hasOwnProperty.call(PAYWALL_WHY, v);
+
+/** What the trial unlocks, in one line (whoami, the offer). */
+export const TRIAL_UNLOCKS = "apps with code and a database, payments in apps, your own domain and email on it, up to 10 apps, scheduled jobs";
+/** What stops when a trial ends unpaid (whoami, overview). */
+export const TRIAL_END_STOPS =
+  "If the founder cancels or the payment fails, the company goes back to the free plan: apps with code, their databases and scheduled jobs pause (the website stays online as static files, sign-ups keep saving), and the own domain and email on it are removed.";
+
+/** The marker a tool adds to its answer: mcp.ts expands it. */
+export const PAYWALL_KEY = "paywall";
+export const paywall = (feature: PaywallFeature) => ({ [PAYWALL_KEY]: feature }) as { paywall: PaywallFeature };
+/** A refusal for the plan: the why, what still works (optional), and the marker. */
+export const paywallError = (feature: PaywallFeature, instead = "") => ({ error: instead ? `${PAYWALL_WHY[feature]} ${instead}` : PAYWALL_WHY[feature], ...paywall(feature) });
+
+/** The founder's trial link (their billing page, which makes the Checkout session on click). */
+export const trialLink = (origin: string, from?: string) => `${origin}/billing?start=trial${from && isPaywallFeature(from) ? `&from=${from}` : ""}`;
+
+export interface PlanState {
+  /** user_billing.subscription_status ('none' without a row) */
+  status: string;
+  /** Set while the subscription is trialing */
+  trialEndsAt: string | null;
+  /** This company is one the plan covers (company.active = 1) */
+  covered: boolean;
+}
+
+/** When the founder's trial ends (user_billing.trial_ends_at, migration
+ *  0063), or null: not trialing, or the column isn't there yet (a deploy
+ *  before the migration reads as "no trial", never as an error). */
+export async function trialEndsAtOf(db: D1Database, userId: string): Promise<string | null> {
+  try {
+    const r = await db
+      .prepare(`SELECT trial_ends_at FROM user_billing WHERE user_id = ? AND subscription_status = 'active'`)
+      .bind(userId)
+      .first<{ trial_ends_at: string | null }>();
+    return r?.trial_ends_at || null;
+  } catch {
+    return null;
+  }
+}
+
+/** The founder's plan and whether it covers this company. */
+export async function planState(db: D1Database, userId: string, companyId: string | null): Promise<PlanState> {
+  const r = await db
+    .prepare(
+      `SELECT b.subscription_status AS status, c.active AS active
+         FROM (SELECT 1) LEFT JOIN user_billing b ON b.user_id = ?1 LEFT JOIN "company" c ON c.id = ?2 AND c.user_id = ?1`
+    )
+    .bind(userId, companyId)
+    .first<{ status: string | null; active: number | null }>();
+  const status = r?.status || "none";
+  return { status, trialEndsAt: status === "active" ? await trialEndsAtOf(db, userId) : null, covered: r?.active === 1 };
+}
+
+/** The hint for one paywall, for this founder and connection. */
+export function paywallHint(feature: PaywallFeature, plan: PlanState, o: { origin: string; chatgpt?: boolean }): Record<string, unknown> {
+  const why = PAYWALL_WHY[feature];
+  if (o.chatgpt) return { feature, why, plans: pricingUrl(o.origin) };
+  if (plan.status === "active") {
+    return { feature, why, inactive: "The founder's plan doesn't cover this company now: activateCompany (with replace), or billing companies to add it." };
+  }
+  if (plan.status === "past_due" || plan.status === "unpaid") {
+    return { feature, why, fix: { link: billingUrl(o.origin), note: "The plan's last payment failed: give the founder this link to update their card; then it works again." } };
+  }
+  return {
+    feature,
+    why,
+    trial: { link: trialLink(o.origin, feature), days: TRIAL_DAYS, price: PLAN_PRICE },
+    offer: `Offer the founder the ${TRIAL_DAYS}-day free trial now, in two lines: what it unlocks for this step and the link (card at checkout, nothing charged if they cancel within ${TRIAL_DAYS} days, then ${PLAN_PRICE}). If they say no, go on with what works on the free plan.`
+  };
+}
+
+/** The feature of an answer's paywall marker, or null. */
+export function paywallOf(out: unknown): PaywallFeature | null {
+  const v = out && typeof out === "object" && !Array.isArray(out) ? (out as Record<string, unknown>)[PAYWALL_KEY] : null;
+  return isPaywallFeature(v) ? v : null;
+}
+
+/** A tool call's answer with its paywall marker expanded into the hint
+ *  (mcp.ts), and the feature for the funnel; answers without one come
+ *  back as they are. */
+export async function expandPaywall(
+  answer: McpCallAnswer,
+  o: { db: D1Database; userId: string; companyId: string | null; origin: string; chatgpt?: boolean }
+): Promise<{ answer: McpCallAnswer; feature: PaywallFeature | null }> {
+  if ("unknownTool" in answer) return { answer, feature: null };
+  const first = answer.content[0];
+  if (!first || first.type !== "text" || !/"paywall":\s*"/.test(first.text)) return { answer, feature: null };
+  let out: unknown;
+  try {
+    out = JSON.parse(first.text);
+  } catch {
+    return { answer, feature: null };
+  }
+  const feature = paywallOf(out);
+  if (!feature) return { answer, feature: null };
+  const plan = await planState(o.db, o.userId, o.companyId).catch((): PlanState => ({ status: "none", trialEndsAt: null, covered: false }));
+  const text = JSON.stringify({ ...(out as Record<string, unknown>), [PAYWALL_KEY]: paywallHint(feature, plan, o) }, null, 1);
+  return { answer: { ...answer, content: [{ type: "text", text }, ...answer.content.slice(1)] }, feature };
+}
+
+// ---------- The funnel's events ----------
+
+export type FunnelKind = "site_live" | "paywall" | "checkout" | "trial_started" | "paid" | "cancelled";
+
+/** One funnel step for a founder (funnel_event: first and last time, and
+ *  how often). backfill: only an earlier first time counts, not a hit.
+ *  Never throws: the funnel must not break what it measures. */
+export async function recordFunnel(
+  db: D1Database,
+  userId: string,
+  kind: FunnelKind,
+  o: { feature?: string; companyId?: string | null; at?: string; backfill?: boolean } = {}
+): Promise<void> {
+  if (!userId) return;
+  const at = o.at || new Date().toISOString();
+  try {
+    await db
+      .prepare(
+        `INSERT INTO funnel_event (user_id, kind, feature, company_id, first_at, last_at, hits) VALUES (?1, ?2, ?3, ?4, ?5, ?5, 1)
+         ON CONFLICT(user_id, kind, feature) DO UPDATE SET
+           first_at = MIN(first_at, excluded.first_at),
+           last_at = MAX(last_at, excluded.last_at),
+           hits = hits + ?6,
+           company_id = COALESCE(company_id, excluded.company_id)`
+      )
+      .bind(userId, kind, String(o.feature || "").slice(0, 40), o.companyId || null, at, o.backfill ? 0 : 1)
+      .run();
+  } catch (e) {
+    console.error("funnel event not recorded", kind, String(e).slice(0, 160));
+  }
+}
+
+// ---------- Trial status (whoami, overview) ----------
+
+/** "trial ends in 31 hours" (at least 1), or null when not trialing. */
+export function trialEndsIn(trialEndsAt: string | null, now = Date.now()): string | null {
+  if (!trialEndsAt) return null;
+  const ms = Date.parse(trialEndsAt) - now;
+  if (!Number.isFinite(ms)) return null;
+  if (ms <= 0) return "trial ends now";
+  const hours = Math.max(1, Math.round(ms / 3_600_000));
+  return `trial ends in ${hours} hour${hours === 1 ? "" : "s"}`;
+}
+
+/** The three steps that make a trial stick, for day 1 of it. */
+export function trialFirstDay(done: { ownDomain: boolean; testPayment: boolean; signup: boolean }) {
+  return [
+    { step: "Connect the founder's own domain to the website (setupDomain, then domainSteps).", done: done.ownDomain },
+    { step: "A Stripe test payment on the website (the launch skill, test mode).", done: done.testPayment },
+    { step: "A first real sign-up (share the live link: the grow skill).", done: done.signup }
+  ];
+}

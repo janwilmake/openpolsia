@@ -20,7 +20,8 @@ import { reconcileUsage, reconcileReport } from "./usage-reconcile";
 import { sendDailyReport } from "./monitor";
 import { signupSources } from "./signup-source";
 import { sourceFunnel } from "./source-funnel";
-import { subscriptionStats } from "../capabilities/payments/stripe";
+import { backfillTrialFunnel, trialFunnel } from "./trial-funnel";
+import { companyPlanSubscriptions, subscriptionStats } from "../capabilities/payments/stripe";
 import { returnPastFees, StripeApiError, updateBusinessUrls } from "../capabilities/payments/stripe-connect";
 import { adminRebateMonth } from "../capabilities/payments/stripe-fee-rebates";
 import { adminWriteRefusal } from "./admin-guard";
@@ -352,6 +353,19 @@ export async function handleAdmin(request: Request, env: Env, auth: Auth, url: U
     await audit(env, actor, request);
     const days = Math.min(Math.max(Math.floor(Number(url.searchParams.get("days")) || 30), 1), 90);
     return json(await sourceFunnel(env, { days }));
+  }
+  // The free -> trial -> paid funnel, last 30 days (?days=1..3650; trial-funnel.ts)
+  if (path === "/admin/api/trial-funnel" && method === "GET") {
+    await audit(env, actor, request);
+    const days = Math.min(Math.max(Math.floor(Number(url.searchParams.get("days")) || 30), 1), 3650);
+    return json(await trialFunnel(env, { days }));
+  }
+  // POST: fill the trial funnel from revenue_event, Stripe's subscriptions
+  // and the company DOs (only earlier first times; safe to run again)
+  if (path === "/admin/api/trial-funnel/backfill" && method === "POST") {
+    await audit(env, actor, request);
+    const subscriptions = env.STRIPE_SECRET_KEY ? await companyPlanSubscriptions(env).catch((e) => (console.error("trial funnel backfill: stripe failed", String(e).slice(0, 200)), null)) : null;
+    return json({ stripeRead: !!subscriptions, ...(await backfillTrialFunnel(env, { subscriptions })) });
   }
   if ((path === "/admin/stripe-stats" || path === "/admin/api/stripe-stats") && method === "GET") {
     await audit(env, actor, request);

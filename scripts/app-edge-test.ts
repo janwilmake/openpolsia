@@ -53,7 +53,8 @@ function setup(
     },
     appEdgeCode: async (app, env, id) => (rpc.code++, inner.appEdgeCode(app, env, id)),
     appEdgeFile: async (id, path) => (rpc.file++, rpc.files.push(path), inner.appEdgeFile(id, path)),
-    appEdgeReport: async (r) => (rpc.reports.push(JSON.parse(JSON.stringify(r))), inner.appEdgeReport(r))
+    appEdgeReport: async (r) => (rpc.reports.push(JSON.parse(JSON.stringify(r))), inner.appEdgeReport(r)),
+    appStaticSignup: (app, env, s, visitor) => inner.appStaticSignup(app, env, s, visitor)
   };
   const control = opts.control ? opts.control(counting) : counting;
   let now = Date.parse("2026-12-01T10:00:00Z");
@@ -229,6 +230,50 @@ await test("previews: only with the token (or on their custom domain), never ind
     assert.equal(await domain.text(), "preview");
     const live = await t.visit("shop", "/", { via: "custom-domain" });
     assert.match(await live.text(), /Not live yet/, "production on a custom domain: not live yet");
+    await t.settle();
+  } finally {
+    t.cleanup();
+  }
+});
+
+await test("sign-up forms on a static site, on the free plan: POST /signup saved by OpenPolsia (static-signups.ts), with its limits; also on a worker website served as files", async () => {
+  const t = setup({ paid: false });
+  try {
+    await t.deploy(MAIN_APP, { "index.html": '<form method="post" action="/signup"><input name="email"></form>' });
+    const form = (body: string, ip = "198.51.100.7", more: Record<string, string> = {}) =>
+      t.visit(MAIN_APP, "/signup", {
+        init: { method: "POST", body, headers: { "content-type": "application/x-www-form-urlencoded", "cf-connecting-ip": ip, referer: `https://${SLUG}.openpolsia.app/?ref=linkedin`, ...more } }
+      });
+    let res = await form("email=Ann%40Example.com&name=Ann&company=Kites");
+    assert.equal(res.status, 200);
+    assert.match(await res.text(), /Thanks! You're on the list\./);
+    assert.equal(res.headers.get("x-openpolsia-signup"), null, "the internal header never reaches the visitor");
+    const rows = (await t.c.apps.queryDb({ name: MAIN_APP, env: "production", sql: "SELECT * FROM signups" })) as any;
+    assert.equal(rows.total, 1);
+    assert.deepEqual(
+      { email: rows.rows[0].email, name: rows.rows[0].name, ref: rows.rows[0].ref, page: rows.rows[0].page, fields: JSON.parse(rows.rows[0].fields) },
+      { email: "ann@example.com", name: "Ann", ref: "linkedin", page: "/", fields: { company: "Kites" } }
+    );
+    assert.equal(rows.paywall, undefined, "a static site's sign-ups are no paywall");
+    // A repeat: thanked, not stored twice; a honeypot: thanked, not stored; a bad address: refused
+    assert.equal((await form("email=ann%40example.com")).status, 200);
+    assert.equal((await form("email=bot%40example.com&website_url=spam")).status, 200);
+    assert.equal((await form("email=not-an-address")).status, 400);
+    const json = await t.visit(MAIN_APP, "/signup", { init: { method: "POST", body: JSON.stringify({ email: "bo@example.com" }), headers: { "content-type": "application/json", "cf-connecting-ip": "198.51.100.8" } } });
+    assert.deepEqual(await json.json(), { ok: true });
+    assert.equal(((await t.c.apps.queryDb({ name: MAIN_APP, env: "production", sql: "SELECT 1" })) as any).total, 2);
+    // 5 a visitor a day (the honeypot and the bad address weren't counted)
+    for (let i = 0; i < 4; i++) assert.equal((await form(`email=v${i}%40example.com`)).status, 200);
+    assert.equal((await form("email=v9%40example.com")).status, 429, "the sixth from one visitor");
+    assert.equal((await form("email=v9%40example.com", "198.51.100.9")).status, 200, "another visitor");
+    // A worker website without the plan is served as files: its form saves too
+    t.c.write("apps/site/index.js", "export default { fetch() { return new Response('code') } }");
+    (t.c.apps as any).paidCache = { value: true, at: Date.now() };
+    assert.equal((await t.c.apps.deploy({ name: MAIN_APP, goLive: true }, SLUG)).error, undefined);
+    (t.c.apps as any).paidCache = { value: false, at: Date.now() };
+    res = await t.afterChange(MAIN_APP, "/signup", { init: { method: "POST", body: "email=w%40example.com", headers: { "content-type": "application/x-www-form-urlencoded", "cf-connecting-ip": "198.51.100.10" } } });
+    assert.equal(res.status, 200);
+    assert.equal(t.forwarded.length, 0, "nothing went through the company DO's fetch");
     await t.settle();
   } finally {
     t.cleanup();

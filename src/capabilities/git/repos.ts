@@ -38,6 +38,7 @@ import { reserveDailyCap } from "../../platform/caps";
 import { b64url, fromB64url } from "../../platform/encode";
 import { FOUNDER_LINK_DAYS, CUSTOMER_LINK_DAYS } from "./pages/repos";
 import { decodeText, looksText } from "./pages/repo-markdown";
+import { paywall, type PaywallFeature } from "../../platform/paywall";
 
 export const FREE_REPO_LIMIT = 2;
 export const PAID_REPO_LIMIT = 25;
@@ -126,7 +127,7 @@ interface RepoRow {
   public?: number | null;
 }
 
-type Err = { error: string };
+type Err = { error: string; paywall?: PaywallFeature };
 const fail = (error: string): Err => ({ error });
 const NO_BINDING = "Git repositories aren't available right now.";
 
@@ -335,9 +336,8 @@ export async function createRepo(ctx: RepoCtx, input: { name: string; folder?: s
   const count = ([...ctx.sql.exec("SELECT COUNT(*) AS n FROM repo")][0] as any).n as number;
   const limit = repoLimit(ctx.paidSubscriber);
   if (count >= limit) {
-    return fail(
-      `This company has ${count} of ${limit} repos.${ctx.paidSubscriber ? "" : ` The Company plan allows ${PAID_REPO_LIMIT}.`} Reuse an existing repo, or create one per customer only when it is needed.`
-    );
+    const error = `This company has ${count} of ${limit} repos.${ctx.paidSubscriber ? "" : ` The Company plan allows ${PAID_REPO_LIMIT}.`} Reuse an existing repo, or create one per customer only when it is needed.`;
+    return ctx.paidSubscriber ? fail(error) : { error, ...paywall("more_repos") };
   }
   // Take the place before the network call (no await between the count and
   // this insert), so two runs at once can't both pass the limit

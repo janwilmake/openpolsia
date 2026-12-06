@@ -20,6 +20,7 @@ import { stripeRequestAlias } from "../capabilities/payments/stripe-tools";
 import type { Env } from "../platform/types";
 import { linkSite } from "../platform/brand";
 import { MCP_IMAGE } from "../capabilities/hosting/app-browser";
+import { paywall } from "../platform/paywall";
 
 /** Who calls (from the grant), as the worker passes it. */
 export interface McpCaller {
@@ -285,7 +286,7 @@ export async function mcpRunTool(ctx: ToolContext, name: string, args: unknown):
   } catch (e) {
     // A thrown error may hold internal detail: only FilesError messages are
     // written for people; the rest is logged here, the agent gets a plain line
-    if (e instanceof FilesError) return text({ error: e.message.slice(0, 1000) }, true);
+    if (e instanceof FilesError) return text({ error: e.message.slice(0, 1000), ...(e.paywall ? paywall(e.paywall) : {}) }, true);
     console.error("mcp tool failed", name, String((e as Error)?.stack || e).slice(0, 1000));
     return text({ error: `${name} failed on our side. Try again in a minute.` }, true);
   }

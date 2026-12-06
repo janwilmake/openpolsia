@@ -449,6 +449,14 @@ export async function recordStamp(content: unknown): Promise<string> {
 
 /** Not to be indexed: a preview, an app turned off, or what the host said
  *  (an inactive company's app, AppTarget.noindex). */
+/** A sign-up form post: POST to /signup (on a site served from files,
+ *  OpenPolsia saves it: static-signups.ts). */
+export function isSignupRequest(request: Request): boolean {
+  if (request.method !== "POST") return false;
+  const p = new URL(request.url).pathname;
+  return p === "/signup" || p === "/signup/";
+}
+
 export function isNoindex(rec: AppRecord, noindex?: boolean): boolean {
   return rec.env === "preview" || rec.disabled || !!noindex;
 }
@@ -495,6 +503,8 @@ export interface ServeDeps {
   image?(v: RecordVersion, path: string): Promise<Uint8Array<ArrayBuffer> | null>;
   /** The version's sandbox answers the request (worker apps). */
   run(request: Request): Promise<Response>;
+  /** POST /signup on a site served from files (static-signups.ts) */
+  signup?(request: Request): Promise<Response>;
 }
 
 export interface ServeOutcome {
@@ -675,6 +685,11 @@ export async function serveRecord(rec: AppRecord, request: Request, deps: ServeD
   if (ownFile && fromFiles && !v.files.includes(ownFile)) {
     const mine = made();
     if (mine) return { response: mine, kind: "static", lines };
+  }
+  // A sign-up form on a site served from files (a static app, or the
+  // website without the plan): OpenPolsia saves it (static-signups.ts)
+  if (deps.signup && isSignupRequest(request) && (v.kind === "static" || (rec.tier !== "paid" && rec.main))) {
+    return { response: await deps.signup(request), kind: "static", lines };
   }
   // Reading files can only fail on OpenPolsia's side (the caller answers
   // that); errors while the app runs are the app's
