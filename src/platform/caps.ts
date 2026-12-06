@@ -39,7 +39,10 @@ export const DAILY_CAPS = {
   mcp_cimd_fetch: 20_000,
   /** Posts to X from founders' accounts (social.ts; X bills each post;
    *  also POSTS_PER_DAY per company) */
-  x_post: 2000
+  x_post: 2000,
+  /** Uploads to YouTube from founders' channels (social-youtube.ts): the
+   *  API project's Video Uploads quota, 100 a day unless Google raises it */
+  youtube_upload: 100
 } as const;
 export type CapKind = keyof typeof DAILY_CAPS;
 

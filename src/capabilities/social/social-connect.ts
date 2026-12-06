@@ -53,6 +53,16 @@
 //                                     page of a deletion's code
 //   GET  /connect/meta/media/<token>  a post's image or video for Meta to
 //                                     fetch (signed, an hour)
+//
+// YouTube, Reddit, Pinterest, Telegram, Discord (social-more.ts): YouTube
+// (PKCE S256), Reddit and Pinterest go straight to the network like the
+// others; Pinterest then has the founder pick a board when there are several
+//   POST /connect/pinterest/pick      (as Facebook's Page: single use, bound
+//                                     to the founder and the link, the
+//                                     tokens sealed meanwhile)
+// Telegram (a bot's token and the channel) and Discord (a channel's webhook
+// URL) have a form like Bluesky's, checked with the network before the link
+// is spent.
 import { googleSignInRedirect, type Auth } from "../../platform/auth";
 import { argsSummary } from "../../mcp/mcp";
 import { liveGrant } from "../../mcp/mcp-oauth";
@@ -62,6 +72,9 @@ import { siteBrandOf } from "../../platform/brand";
 import { b64url, sha256 } from "../../platform/encode";
 import { SECRET_PAGE_HEADERS, secretStateHTML } from "../../mcp/pages/mcp-secret";
 import { connectFormHTML, connectSignInHTML, pagePickerHTML } from "./pages/social-connect";
+import { moreFormHTML } from "./pages/social-more-connect";
+import { isMoreForm, isMoreNetwork, moreAuthorizeUrl, moreFormCheck, moreSignIn, moreUsesPkce } from "./social-more";
+import type { PinterestBoard } from "./social-pinterest";
 import { open, seal } from "../../platform/secrets";
 import {
   META_DELETION_PATH,
@@ -164,7 +177,7 @@ export async function handleSocialConnect(request: Request, env: Env, ctx: Pick<
   if (!m || !isSocialNetwork(m[1])) return null;
   const network = m[1];
   const drop = () => request.body?.cancel().catch(() => {});
-  if (network === "facebook" && m[2] === "pick") return pickPage(request, env, ctx, auth);
+  if ((network === "facebook" || network === "pinterest") && m[2] === "pick") return pickPage(request, env, ctx, auth, network);
   if (m[2] === "callback") {
     drop();
     if (request.method !== "GET" && request.method !== "HEAD") return new Response("Method not allowed", { status: 405, headers: { Allow: "GET" } });
@@ -182,10 +195,11 @@ async function linkPage(request: Request, env: Env, ctx: Pick<ExecutionContext, 
     drop();
     return html(secretStateHTML(title, line), status);
   };
-  // OAuth networks: GET only (straight to the network); Bluesky's form posts back
-  if (!read && (method !== "POST" || network !== "bluesky")) {
+  // OAuth networks: GET only (straight to the network); the forms (Bluesky, Telegram, Discord) post back
+  const formNetwork = network === "bluesky" || isMoreForm(network);
+  if (!read && (method !== "POST" || !formNetwork)) {
     drop();
-    return new Response("Method not allowed", { status: 405, headers: { Allow: network === "bluesky" ? "GET, POST" : "GET" } });
+    return new Response("Method not allowed", { status: 405, headers: { Allow: formNetwork ? "GET, POST" : "GET" } });
   }
   // A page on another site never posts here
   const site = request.headers.get("sec-fetch-site");
@@ -250,6 +264,19 @@ async function linkPage(request: Request, env: Env, ctx: Pick<ExecutionContext, 
     return store(env, ctx, link, owner, network, v.profile, { access: password }, v.pds, (status, line) => state(status === 200 ? "Connected" : "Not connected", line, status));
   }
 
+  // Telegram (a bot's token and the channel), Discord (a webhook URL):
+  // checked with the network before the link is taken
+  if (isMoreForm(network)) {
+    const form = (status: number, error?: string, keep?: string) =>
+      html(moreFormHTML(network, { companyName: owner.companyName, ownerEmail: owner.ownerEmail, minutesLeft: Math.ceil((Number(link.expires_at) - Date.now()) / 60_000), error, keep }), status);
+    if (read) return form(200);
+    const body = await readCapped(request, 4096, 30_000);
+    if ("error" in body) return form(400, "That took too long, or was too much. Try again.");
+    const v = await moreFormCheck(network, new URLSearchParams(body.text));
+    if ("error" in v) return form(400, v.error, v.keep);
+    return store(env, ctx, link, owner, network, v.profile, v.tokens, undefined, (status, line) => state(status === 200 ? "Connected" : "Not connected", line, status));
+  }
+
   // LinkedIn, X, TikTok: straight to the network, with a sign-in state for
   // this founder, link and network (10 minutes, single use). The link is
   // taken only at the callback: a scanner that opens it makes no more than
@@ -257,7 +284,7 @@ async function linkPage(request: Request, env: Env, ctx: Pick<ExecutionContext, 
   drop();
   if (method === "HEAD") return new Response(null, { status: 200, headers: { "Cache-Control": "no-store", "Referrer-Policy": "no-referrer" } });
   const st = b64url(crypto.getRandomValues(new Uint8Array(32)));
-  const verifier = network === "x" ? b64url(crypto.getRandomValues(new Uint8Array(48))) : null;
+  const verifier = network === "x" || (isMoreNetwork(network) && moreUsesPkce(network)) ? b64url(crypto.getRandomValues(new Uint8Array(48))) : null;
   const redirectUri = callbackUri(origin, network);
   const now = Date.now();
   await env.DB.prepare(`INSERT INTO social_oauth_state (id, user_id, link_hash, network, verifier, redirect_uri, created_at, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`)
@@ -265,6 +292,8 @@ async function linkPage(request: Request, env: Env, ctx: Pick<ExecutionContext, 
     .run();
   // Threads, Instagram, Facebook: their own sign-in (social-meta.ts; no PKCE: Meta documents none for web apps)
   if (isMetaNetwork(network)) return redirect(metaAuthorizeUrl(env, network, redirectUri, st));
+  // YouTube (PKCE), Reddit, Pinterest (social-more.ts)
+  if (isMoreNetwork(network)) return redirect(await moreAuthorizeUrl(env, network, redirectUri, st, verifier));
   const q =
     network === "linkedin"
       ? new URLSearchParams({ response_type: "code", client_id: env.LINKEDIN_CLIENT_ID!, redirect_uri: redirectUri, state: st, scope: SOCIAL_SCOPES.linkedin })
@@ -301,7 +330,7 @@ async function callback(request: Request, env: Env, ctx: Pick<ExecutionContext, 
   const label = NETWORK_LABEL[network];
   const state = (title: string, line: string, status: number) => html(secretStateHTML(title, line), status);
   const again = "Open the link from your agent again (it works 15 minutes), or ask for a new one (connectSocial).";
-  if (network === "bluesky") return state("Unknown link", "This isn't a connect link.", 404);
+  if (network === "bluesky" || isMoreForm(network)) return state("Unknown link", "This isn't a connect link.", 404);
   const session = await auth.api.getSession({ headers: request.headers }).catch(() => null);
   if (!session) return state("Sign in", `Sign in to connect ${label}. ${again}`, 401);
   const st = url.searchParams.get("state") || "";
@@ -336,6 +365,15 @@ async function callback(request: Request, env: Env, ctx: Pick<ExecutionContext, 
       return store(env, ctx, link, owner, network, { id: p.id, name: p.name, ownerId: r.ownerId }, { access: p.token }, undefined, done);
     }
     return pagePicker(env, network, link, owner, session.user.id, r.pages, r.ownerId);
+  }
+  if (isMoreNetwork(network)) {
+    const done = (status: number, line: string) => state(status === 200 ? "Connected" : "Not connected", line, status);
+    const r = await moreSignIn(env, network, code, row.redirect_uri, row.verifier);
+    if ("error" in r) return state("Not connected", `${r.error} ${again}`, 502);
+    if ("profile" in r) return store(env, ctx, link, owner, network, r.profile, r.tokens, undefined, done);
+    // Pinterest: one board is the one; several: the founder picks
+    if (r.boards.length === 1) return store(env, ctx, link, owner, network, boardProfile(r.user, r.boards[0]), r.tokens, undefined, done);
+    return boardPicker(env, link, owner, session.user.id, r);
   }
   const tokens = await exchangeCode(env, network, code, row.redirect_uri, row.verifier);
   if ("error" in tokens) return state("Not connected", `${tokens.error} ${again}`, 502);
@@ -400,6 +438,7 @@ async function store(
 // ---------- Meta: the Facebook Page choice, Meta's callbacks, media ----------
 
 const PAGES_NAME = "social:facebook:pages";
+const BOARDS_NAME = "social:pinterest:boards";
 const choiceId = async (choice: string) => b64url(await sha256("social-page-choice:" + choice));
 
 interface ChoiceRow {
@@ -424,8 +463,27 @@ async function pagePicker(env: Env, network: SocialNetwork, link: LinkRow, owner
   return html(pagePickerHTML({ companyName: owner.companyName, pages: pages.map((p) => ({ id: p.id, name: p.name })), choice, minutes: PAGE_CHOICE_TTL_MS / 60_000 }));
 }
 
-/** POST /connect/facebook/pick: the founder's Page, stored as the account. */
-async function pickPage(request: Request, env: Env, ctx: Pick<ExecutionContext, "waitUntil">, auth: Auth): Promise<Response> {
+/** Pinterest: the account is the board (account_id), the user its owner */
+const boardProfile = (user: Profile, b: PinterestBoard): Profile => ({ id: b.id, handle: user.handle, name: b.name, ownerId: user.ownerId });
+
+/** Pinterest with several boards: a single-use choice for this founder and
+ *  link (the boards, who signed in and the tokens sealed), and the page
+ *  that asks which board. */
+async function boardPicker(env: Env, link: LinkRow, owner: Owner, userId: string, r: { boards: PinterestBoard[]; user: Profile; tokens: Tokens }): Promise<Response> {
+  const choice = b64url(crypto.getRandomValues(new Uint8Array(32)));
+  const now = Date.now();
+  const sealed = await seal(env.BETTER_AUTH_SECRET, link.company_id, BOARDS_NAME, JSON.stringify(r));
+  await env.DB.prepare(
+    `INSERT INTO social_page_choice (id, user_id, link_hash, company_id, network, owner_id, pages_enc, created_at, expires_at) VALUES (?, ?, ?, ?, 'pinterest', ?, ?, ?, ?)`
+  )
+    .bind(await choiceId(choice), userId, link.token_hash, link.company_id, String(r.user.ownerId || r.user.id), sealed, new Date(now).toISOString(), now + PAGE_CHOICE_TTL_MS)
+    .run();
+  return html(pagePickerHTML({ companyName: owner.companyName, pages: r.boards, choice, minutes: PAGE_CHOICE_TTL_MS / 60_000, network: "pinterest" }));
+}
+
+/** POST /connect/facebook/pick: the founder's Page, stored as the account
+ *  (/connect/pinterest/pick: the board). */
+async function pickPage(request: Request, env: Env, ctx: Pick<ExecutionContext, "waitUntil">, auth: Auth, network: "facebook" | "pinterest" = "facebook"): Promise<Response> {
   const drop = () => request.body?.cancel().catch(() => {});
   const state = (title: string, line: string, status: number) => {
     drop();
@@ -439,39 +497,44 @@ async function pickPage(request: Request, env: Env, ctx: Pick<ExecutionContext, 
   const site = request.headers.get("sec-fetch-site");
   if (site && site !== "same-origin") return state("Not allowed", "This page only takes its own form.", 403);
   const session = await auth.api.getSession({ headers: request.headers }).catch(() => null);
-  if (!session) return state("Sign in", `Sign in to connect Facebook. ${again}`, 401);
+  if (!session) return state("Sign in", `Sign in to connect ${NETWORK_LABEL[network]}. ${again}`, 401);
   const body = await readCapped(request, 2048, 30_000);
   if ("error" in body) return state("Not connected", "That took too long, or was too much. Try again.", 400);
   const f = new URLSearchParams(body.text);
   const choice = String(f.get("choice") || "");
   const pageId = String(f.get("page") || "");
-  if (!/^[A-Za-z0-9_-]{43}$/.test(choice) || !/^\d{1,30}$/.test(pageId)) return state("Not connected", "Pick a Page.", 400);
+  const what = network === "pinterest" ? "board" : "Page";
+  if (!/^[A-Za-z0-9_-]{43}$/.test(choice) || !/^\d{1,30}$/.test(pageId)) return state("Not connected", `Pick a ${what}.`, 400);
   const id = await choiceId(choice);
   const row = await env.DB.prepare(
-    `SELECT user_id, link_hash, company_id, owner_id, pages_enc FROM social_page_choice WHERE id = ? AND user_id = ? AND network = 'facebook' AND expires_at > ?`
+    `SELECT user_id, link_hash, company_id, owner_id, pages_enc FROM social_page_choice WHERE id = ? AND user_id = ? AND network = ? AND expires_at > ?`
   )
-    .bind(id, session.user.id, Date.now())
+    .bind(id, session.user.id, network, Date.now())
     .first<ChoiceRow>();
   if (!row) return state("Not connected", `This choice expired, was used, or isn't yours. ${again}`, 400);
   let pages: MetaPage[] = [];
+  let pins: { boards: PinterestBoard[]; user: Profile; tokens: Tokens } | null = null;
   try {
-    pages = JSON.parse((await open(env.BETTER_AUTH_SECRET, row.company_id, PAGES_NAME, row.pages_enc)) || "[]");
+    const opened = JSON.parse((await open(env.BETTER_AUTH_SECRET, row.company_id, network === "pinterest" ? BOARDS_NAME : PAGES_NAME, row.pages_enc)) || "[]");
+    if (network === "pinterest") pins = opened;
+    else pages = opened;
   } catch {}
-  const chosen = Array.isArray(pages) ? pages.find((p) => p?.id === pageId) : undefined;
-  if (!chosen) return state("Not connected", "That isn't one of the Pages listed. Go back and pick one.", 400);
+  const chosen: { id: string; name: string } | undefined =
+    network === "pinterest" ? (Array.isArray(pins?.boards) ? pins!.boards.find((b) => b?.id === pageId) : undefined) : Array.isArray(pages) ? pages.find((p) => p?.id === pageId) : undefined;
+  if (!chosen) return state("Not connected", `That isn't one of the ${what}s listed. Go back and pick one.`, 400);
   // Single use: the choice goes, with its sealed tokens
   const taken = await env.DB.prepare(`DELETE FROM social_page_choice WHERE id = ? AND user_id = ? RETURNING id`).bind(id, session.user.id).first();
   if (!taken) return state("Not connected", `This choice was used already. ${again}`, 410);
-  const link = await env.DB.prepare(`SELECT token_hash, grant_id, company_id, network, expires_at, used_at FROM social_connect_link WHERE token_hash = ? AND network = 'facebook'`)
-    .bind(row.link_hash)
+  const link = await env.DB.prepare(`SELECT token_hash, grant_id, company_id, network, expires_at, used_at FROM social_connect_link WHERE token_hash = ? AND network = ?`)
+    .bind(row.link_hash, network)
     .first<LinkRow>();
   if (!link || link.used_at || link.company_id !== row.company_id) return state("Link used", "This link was used already: each works once. Ask your agent for a new one (connectSocial).", 410);
   if (Number(link.expires_at) <= Date.now()) return state("Link expired", "This link expired (they work 15 minutes). Ask your agent for a new one (connectSocial).", 410);
   const owner = await linkOwner(env.DB, link);
   if (!owner || owner.ownerId !== session.user.id) return state("Link revoked", "The connection that made this link was revoked, or it lost access to the company.", 403);
-  return store(env, ctx, link, owner, "facebook", { id: chosen.id, name: chosen.name, ownerId: row.owner_id }, { access: chosen.token }, undefined, (status, line) =>
-    html(secretStateHTML(status === 200 ? "Connected" : "Not connected", line), status)
-  );
+  const done = (status: number, line: string) => html(secretStateHTML(status === 200 ? "Connected" : "Not connected", line), status);
+  if (network === "pinterest") return store(env, ctx, link, owner, network, boardProfile(pins!.user, chosen), pins!.tokens, undefined, done);
+  return store(env, ctx, link, owner, "facebook", { id: chosen.id, name: chosen.name, ownerId: row.owner_id }, { access: (chosen as MetaPage).token }, undefined, done);
 }
 
 /** /connect/meta/...: Meta's deauthorize and data deletion callbacks (no

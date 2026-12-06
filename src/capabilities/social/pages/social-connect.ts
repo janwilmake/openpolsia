@@ -39,9 +39,11 @@ ${v.error ? `<div class="box">${escapeHtml(v.error)}</div>` : ""}
   );
 }
 
-/** Facebook: the Pages the founder may post on; they pick the company's.
- *  Page names are Facebook's (outside text): escaped. */
-export function pagePickerHTML(v: { companyName: string; pages: { id: string; name: string }[]; choice: string; minutes: number }): string {
+/** Facebook: the Pages the founder may post on; they pick the company's
+ *  (Pinterest: the board). Names are the network's (outside text): escaped. */
+export function pagePickerHTML(v: { companyName: string; pages: { id: string; name: string }[]; choice: string; minutes: number; network?: "facebook" | "pinterest" }): string {
+  const board = v.network === "pinterest";
+  const what = board ? "board" : "Page";
   const options = v.pages
     .map(
       (p, i) =>
@@ -49,13 +51,13 @@ export function pagePickerHTML(v: { companyName: string; pages: { id: string; na
     )
     .join("\n");
   return page(
-    "Pick the Page",
-    `<h1>Pick the Page</h1>
-<p class="muted">For ${escapeHtml(v.companyName)}. Posts you approve go out on this Page.</p>
-<form method="post" action="/connect/facebook/pick">
+    `Pick the ${what}`,
+    `<h1>Pick the ${what}</h1>
+<p class="muted">For ${escapeHtml(v.companyName)}. ${board ? "Pins you approve go on this board." : "Posts you approve go out on this Page."}</p>
+<form method="post" action="/connect/${board ? "pinterest" : "facebook"}/pick">
 <input type="hidden" name="choice" value="${escapeHtml(v.choice)}">
 ${options}
-<button type="submit">Connect this Page</button>
+<button type="submit">Connect this ${what}</button>
 </form>
 <p class="can">Works once, for ${v.minutes} minutes.</p>`
   );

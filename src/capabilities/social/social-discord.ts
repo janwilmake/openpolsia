@@ -1,0 +1,107 @@
+// Discord for first-party social posting (social-more.ts registers it): a
+// channel's webhook. The founder makes one (the channel's settings →
+// Integrations → Webhooks → New Webhook → Copy Webhook URL) and pastes it on
+// our connect page (like Bluesky's form). Discord's webhooks
+// (discord.com/developers/docs/resources/webhook):
+//
+// - The URL is checked for its shape only from what was pasted: https,
+//   discord.com or discordapp.com, /api/webhooks/<id>/<token>, nothing else
+//   (no port, no user, no query). Requests go to https://discord.com with
+//   the id and token, never to the host pasted. Then Discord is asked for
+//   the webhook (an incoming one: its channel and server), before the link
+//   is spent. The token (and the channel's ids) are sealed.
+// - Posting (only on the founder's approval): ?wait=true for the message's
+//   id; 2,000 characters; no mentions ever ping (allowed_mentions empty);
+//   with the card's one image or video as a file (10 MB, Discord's limit
+//   without boosts). The post's link: discord.com/channels/<server>/<channel>/<id>.
+// - Disconnect deletes the webhook here; the founder deletes it in Discord.
+//   A webhook deleted in Discord: the next post asks to connect again.
+import { open } from "../../platform/secrets";
+import type { Env } from "../../platform/types";
+import type { AccountRow, Profile, Tokens } from "./social";
+import type { DocLookup } from "./social-meta";
+import { call, cleanName, markReconnect, mediaOf, openMedia, readAll, reconnectLine, refused, type Posted } from "./social-http";
+
+const API = "https://discord.com/api/webhooks/";
+const HOSTS = ["discord.com", "discordapp.com"];
+const SNOWFLAKE = /^\d{17,20}$/;
+const TOKEN = /^[A-Za-z0-9_-]{60,100}$/;
+const MB = 1024 * 1024;
+const LABEL = "Discord";
+
+/** A pasted webhook URL: its id and token, or null when it isn't one. */
+export function discordWebhook(v: unknown): { id: string; token: string } | null {
+  let u: URL;
+  try {
+    u = new URL(String(v ?? "").trim());
+  } catch {
+    return null;
+  }
+  if (u.protocol !== "https:" || u.port || u.username || u.password || u.search || u.hash || !HOSTS.includes(u.hostname.toLowerCase())) return null;
+  const m = u.pathname.match(/^\/api(?:\/v\d{1,2})?\/webhooks\/(\d{17,20})\/([A-Za-z0-9_-]{60,100})\/?$/);
+  return m ? { id: m[1], token: m[2] } : null;
+}
+
+/** What is sealed: the token and where the webhook posts */
+interface Sealed {
+  token: string;
+  guild?: string;
+  channel?: string;
+}
+
+/** Check a webhook with Discord: the account to store. */
+export async function discordLogin(urlIn: string): Promise<{ profile: Profile; tokens: Tokens } | { error: string }> {
+  const w = discordWebhook(urlIn);
+  if (!w) return { error: "Paste the channel's webhook URL as Discord copies it: https://discord.com/api/webhooks/…" };
+  const r = await call(`${API}${w.id}/${w.token}`, { headers: { Accept: "application/json" } });
+  if (r.status === 401 || r.status === 404) return { error: "Discord doesn't know this webhook (deleted?): copy its URL again." };
+  if (r.status !== 200 || r.json?.id !== w.id || r.json?.type !== 1) return { error: `Discord didn't answer for this webhook (${r.status || "no answer"}).` };
+  const channel = SNOWFLAKE.test(String(r.json.channel_id || "")) ? String(r.json.channel_id) : undefined;
+  const guild = SNOWFLAKE.test(String(r.json.guild_id || "")) ? String(r.json.guild_id) : undefined;
+  const sealed: Sealed = { token: w.token, ...(guild ? { guild } : {}), ...(channel ? { channel } : {}) };
+  return { profile: { id: w.id, name: cleanName(r.json.name) }, tokens: { access: JSON.stringify(sealed) } };
+}
+
+export function discordTooLong(text: string, payload: Record<string, unknown>): string | null {
+  if (mediaOf(payload).length > 1) return "A Discord post here takes one image or video: propose it again with one in payload.media.";
+  return text.length > 2000 ? `Too long for Discord: ${text.length} of 2000 characters. Shorten the text (decideCard text) and approve again.` : null;
+}
+
+export async function publishDiscord(env: Env, row: AccountRow, text: string, payload: Record<string, unknown>, docs?: DocLookup): Promise<Posted> {
+  const long = discordTooLong(text, payload);
+  if (long) return { error: long };
+  let s: Sealed | null = null;
+  try {
+    s = JSON.parse((await open(env.BETTER_AUTH_SECRET, row.company_id, "social:discord:token", row.token_enc)) || "null");
+  } catch {}
+  if (!s || !TOKEN.test(String(s.token || "")) || !SNOWFLAKE.test(row.account_id)) return { error: reconnectLine(LABEL) };
+  const url = `${API}${row.account_id}/${s.token}?wait=true`;
+  const message = { content: text, allowed_mentions: { parse: [] } };
+  const media = mediaOf(payload);
+  let r;
+  if (media.length) {
+    const f = await openMedia(env, row.company_id, media[0], docs);
+    if ("error" in f) return { error: `payload.media: ${f.error}` };
+    if (!/^(image\/(jpeg|png|gif|webp)|video\/(mp4|quicktime|webm))$/.test(f.type)) return { error: `${f.name} (${f.type}): Discord here takes an image or a video.` };
+    const bytes = await readAll(f, 10 * MB, LABEL);
+    if ("error" in bytes) return bytes;
+    const body = new FormData();
+    body.set("payload_json", JSON.stringify({ ...message, attachments: [{ id: 0, filename: f.name.replace(/[^\w.-]+/g, "_").slice(0, 100) || "file" }] }));
+    body.set("files[0]", new Blob([bytes], { type: f.type }), f.name.replace(/[^\w.-]+/g, "_").slice(0, 100) || "file");
+    r = await call(url, { method: "POST", body }, 60_000);
+  } else {
+    r = await call(url, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(message) });
+  }
+  if (r.status === 401 || r.status === 404) {
+    await markReconnect(env.DB, row);
+    return { error: "The Discord webhook is gone (deleted in Discord?): the founder makes a new one, connects again (connectSocial), then approves again." };
+  }
+  const id = String(r.json?.id || "");
+  if (r.status !== 200 || !SNOWFLAKE.test(id)) {
+    console.log("discord post failed", r.status);
+    if (r.status === 413) return { error: "Discord refused the file: too large (10 MB)." };
+    return { error: refused(LABEL, r.status === 200 ? 0 : r.status) };
+  }
+  const channel = SNOWFLAKE.test(String(r.json?.channel_id || "")) ? String(r.json.channel_id) : s.channel;
+  return { url: s.guild && channel ? `https://discord.com/channels/${s.guild}/${channel}/${id}` : "https://discord.com/app", id };
+}

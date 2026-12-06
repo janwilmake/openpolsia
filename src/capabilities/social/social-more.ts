@@ -1,0 +1,209 @@
+// YouTube, Reddit, Pinterest, Telegram and Discord in first-party social
+// posting: one place social.ts and social-connect.ts ask about them, each
+// network in its own module (social-youtube.ts, social-reddit.ts,
+// social-pinterest.ts, social-telegram.ts, social-discord.ts; shared parts
+// in social-http.ts, a card's settings in post-settings.ts).
+//
+// - Sign-in at the network (OAuth, the link goes straight there): YouTube
+//   (PKCE S256), Reddit, Pinterest (then the board: one is taken at once,
+//   several give a picker, social-connect.ts). A form on our page (like
+//   Bluesky's): Telegram (a bot's token and the channel) and Discord (a
+//   channel's webhook URL), checked with the network before the link is
+//   spent.
+// - Each is off until its keys are set (moreAvailable): YOUTUBE_CLIENT_ID and
+//   YOUTUBE_CLIENT_SECRET, REDDIT_CLIENT_ID and REDDIT_CLIENT_SECRET,
+//   PINTEREST_CLIENT_ID and PINTEREST_CLIENT_SECRET. Telegram and Discord need
+//   no app of ours (the founder's own bot or webhook): on at once.
+// - Tokens are stored sealed by social.ts saveAccount; social.ts's access
+//   token (renewed under the account_id/updated_at guard) is handed in for
+//   posting; a refresh goes through moreRefresh.
+// - Revoked on disconnect, replace and company deletion where the network
+//   allows: Reddit each token; YouTube only once no company keeps the channel
+//   (Google's revoke ends the whole grant). Pinterest has no revoke; Telegram
+//   and Discord: deleted here, the founder revokes the bot or deletes the
+//   webhook.
+// - Posting only on the founder's approval of a post card; requests only to
+//   the networks' fixed API hosts (YouTube's upload session: Google's upload
+//   host, checked).
+import { reserveDailyCap } from "../../platform/caps";
+import type { Env } from "../../platform/types";
+import type { AccountRow, Profile, Tokens } from "./social";
+import type { DocLookup } from "./social-meta";
+import { moreMissing } from "./post-settings";
+import { publishYouTube, revokeYouTube, youtubeAuthorizeUrl, youtubeAvailable, youtubeProfileOf, youtubeRefresh, youtubeSignIn, youtubeTooLong } from "./social-youtube";
+import { publishReddit, redditAuthorizeUrl, redditAvailable, redditProfileOf, redditRefresh, redditSignIn, redditTooLong, revokeReddit, revokeTokens } from "./social-reddit";
+import { pinterestAuthorizeUrl, pinterestAvailable, pinterestImage, pinterestProfileOf, pinterestRefresh, pinterestSignIn, pinterestTooLong, publishPinterest, type PinterestBoard } from "./social-pinterest";
+import { publishTelegram, telegramLogin, telegramProfileOf, telegramTooLong } from "./social-telegram";
+import { discordLogin, discordTooLong, publishDiscord } from "./social-discord";
+import { mediaOf, openMedia, type Posted } from "./social-http";
+
+export const MORE_NETWORKS = ["youtube", "reddit", "pinterest", "telegram", "discord"] as const;
+export type MoreNetwork = (typeof MORE_NETWORKS)[number];
+export const isMoreNetwork = (v: unknown): v is MoreNetwork => MORE_NETWORKS.includes(v as MoreNetwork);
+export const MORE_LABEL: Record<MoreNetwork, string> = { youtube: "YouTube", reddit: "Reddit", pinterest: "Pinterest", telegram: "Telegram", discord: "Discord" };
+/** Posts per company, network and UTC day (YouTube: also the platform cap youtube_upload) */
+export const MORE_POSTS_PER_DAY: Record<MoreNetwork, number> = { youtube: 5, reddit: 5, pinterest: 10, telegram: 20, discord: 20 };
+/** The networks connected with a form on our page (no app of ours) */
+export const MORE_FORMS = ["telegram", "discord"] as const;
+export type MoreForm = (typeof MORE_FORMS)[number];
+export const isMoreForm = (v: unknown): v is MoreForm => MORE_FORMS.includes(v as MoreForm);
+export const moreUsesPkce = (n: MoreNetwork) => n === "youtube";
+
+export function moreAvailable(env: Partial<Env> | undefined, n: MoreNetwork): boolean {
+  if (n === "youtube") return youtubeAvailable(env);
+  if (n === "reddit") return redditAvailable(env);
+  if (n === "pinterest") return pinterestAvailable(env);
+  return true;
+}
+
+// ---------- Sign-in ----------
+
+export async function moreAuthorizeUrl(env: Env, n: MoreNetwork, redirectUri: string, state: string, verifier: string | null): Promise<string> {
+  if (n === "youtube") return youtubeAuthorizeUrl(env, redirectUri, state, verifier!);
+  if (n === "reddit") return redditAuthorizeUrl(env, redirectUri, state);
+  return pinterestAuthorizeUrl(env, redirectUri, state);
+}
+
+export type MoreSignIn = { profile: Profile; tokens: Tokens } | { boards: PinterestBoard[]; user: Profile; tokens: Tokens } | { error: string };
+
+/** The callback's code for the account (Pinterest: its boards to pick from). */
+export async function moreSignIn(env: Env, n: MoreNetwork, code: string, redirectUri: string, verifier: string | null): Promise<MoreSignIn> {
+  if (n === "youtube") return youtubeSignIn(env, code, redirectUri, verifier);
+  if (n === "reddit") return redditSignIn(env, code, redirectUri);
+  if (n === "pinterest") return pinterestSignIn(env, code, redirectUri);
+  return { error: "This network connects with a form." };
+}
+
+/** The form's fields for the network, checked with it: the account to store. */
+export async function moreFormCheck(n: MoreForm, f: URLSearchParams): Promise<{ profile: Profile; tokens: Tokens } | { error: string; keep?: string }> {
+  if (n === "telegram") {
+    const channel = String(f.get("channel") || "").trim().slice(0, 100);
+    const v = await telegramLogin(String(f.get("token") || ""), channel);
+    return "error" in v ? { ...v, keep: channel } : v;
+  }
+  return discordLogin(String(f.get("webhook") || ""));
+}
+
+export async function moreRefresh(env: Env, n: MoreNetwork, refresh: string): Promise<Tokens | { error: string; reconnect: boolean }> {
+  if (n === "youtube") return youtubeRefresh(env, refresh);
+  if (n === "reddit") return redditRefresh(env, refresh);
+  if (n === "pinterest") return pinterestRefresh(env, refresh);
+  return { error: "no refresh", reconnect: true };
+}
+
+/** A stored account's tokens revoked at the network, where it allows (best effort). */
+export async function revokeMore(env: Env, companyId: string, n: MoreNetwork, sealed: { token_enc: string; refresh_enc: string | null; owner_id?: string | null }, keep?: Tokens): Promise<void> {
+  if (!moreAvailable(env, n)) return;
+  if (n === "reddit") return revokeReddit(env, companyId, sealed, keep);
+  if (n === "youtube") return revokeYouTube(env, companyId, sealed);
+}
+/** Tokens given that won't be stored: Reddit's revoked (each on its own);
+ *  not YouTube's (it would end the grant of that Google account, maybe
+ *  connected to another company here). */
+export async function revokeMoreUnstored(env: Env, n: MoreNetwork, tokens: Tokens): Promise<void> {
+  if (n === "reddit" && moreAvailable(env, n)) await revokeTokens(env, [tokens.refresh, tokens.access]);
+}
+
+// ---------- Posting ----------
+
+export async function moreTooLong(n: MoreNetwork, text: string, payload: Record<string, unknown>): Promise<string | null> {
+  const missing = moreMissing(n, payload);
+  if (missing) return missing;
+  if (n === "youtube") return youtubeTooLong(text, payload);
+  if (n === "reddit") return redditTooLong(text, payload);
+  if (n === "pinterest") return pinterestTooLong(text, payload);
+  if (n === "telegram") return telegramTooLong(text, payload);
+  return discordTooLong(text, payload);
+}
+
+/** Before anything is posted: what keeps the card off this network (text,
+ *  settings, the media's kind), or null. */
+export async function morePostProblem(env: Env, companyId: string, n: MoreNetwork, text: string, payload: Record<string, unknown>, docs?: DocLookup): Promise<string | null> {
+  const long = await moreTooLong(n, text, payload);
+  if (long) return long;
+  if (n === "pinterest") {
+    const img = await pinterestImage(env, companyId, payload, docs);
+    return "error" in img ? img.error : null;
+  }
+  if (n === "youtube") {
+    const v = await openMedia(env, companyId, String(payload.video || ""), docs);
+    return "error" in v ? `payload.video: ${v.error}` : null;
+  }
+  if ((n === "telegram" || n === "discord") && mediaOf(payload).length) {
+    const f = await openMedia(env, companyId, mediaOf(payload)[0], docs);
+    return "error" in f ? `payload.media: ${f.error}` : null;
+  }
+  return null;
+}
+
+/** Post on one of these networks (social.ts publishPost has checked the
+ *  account and the company's daily limit). token(force): social.ts's access
+ *  token, renewed when it ran out (force: renewed now, after a 401). */
+export async function publishMore(
+  env: Env,
+  row: AccountRow,
+  text: string,
+  payload: Record<string, unknown>,
+  token: (force?: boolean) => Promise<string | { error: string }>,
+  docs?: DocLookup
+): Promise<Posted> {
+  const n = row.network as MoreNetwork;
+  const long = await moreTooLong(n, text, payload);
+  if (long) return { error: long };
+  if (n === "youtube") {
+    // YouTube's Video Uploads quota is the platform's: shared by every company
+    if (!(await reserveDailyCap(env.DB, "youtube_upload"))) return { error: "Uploading to YouTube is paused for today on our side (YouTube's daily quota for our app). Approve again tomorrow." };
+    return publishYouTube(env, row, text, payload, token, docs);
+  }
+  if (n === "reddit") return publishReddit(env, row, text, payload, token);
+  if (n === "pinterest") return publishPinterest(env, row, text, payload, token, docs);
+  if (n === "telegram") return publishTelegram(env, row, text, payload, docs);
+  return publishDiscord(env, row, text, payload, docs);
+}
+
+// ---------- The tools' words ----------
+
+/** What listSocialAccounts shows of an account. */
+export function moreProfileOf(n: MoreNetwork, row: AccountRow): { handle: string | null; profileUrl: string | null } {
+  if (n === "youtube") return youtubeProfileOf(row);
+  if (n === "reddit") return redditProfileOf(row);
+  if (n === "pinterest") return pinterestProfileOf(row);
+  if (n === "telegram") return telegramProfileOf(row);
+  return { handle: null, profileUrl: null };
+}
+
+/** listSocialAccounts: what to ask the founder before a post card there. */
+export const MORE_ASK: Partial<Record<MoreNetwork, string>> = {
+  youtube:
+    'Before a YouTube post card (payload.video, a company file): ask the founder who can see it, public, unlisted or private (youtube.privacyStatus; never choose it for them, there is no default), the title (youtube.title, 100 characters) and, if they say, whether it is made for kids (youtube.madeForKids). Show them the video (fileLink). A vertical video under a minute goes up as a Short.',
+  reddit:
+    "Before a Reddit post card: the founder names the subreddit (reddit.subreddit) and reads its rules (https://www.reddit.com/r/<name>/about/rules); many ban self-promotion or AI-written posts, so never pick one for them. Without a subreddit Reddit stays a link they post by hand. A link post with the card's link, else a text post (reddit.kind).",
+  pinterest: "A Pinterest post card needs one JPEG or PNG image (payload.media); the Pin links to the card's link and goes on the board the founder picked when connecting (connect again for another board).",
+  telegram: "A Telegram post card posts its text (4,096 characters), or one image or video with a caption (1,024), in the channel, from the founder's bot.",
+  discord: "A Discord post card posts its text (2,000 characters, mentions never ping), with one image or video when it has media, through the channel's webhook."
+};
+
+/** connectSocial's words: how the founder connects */
+export const MORE_CONNECT_HOW: Record<MoreNetwork, string> = {
+  youtube: "sign in with the Google account of the company's YouTube channel and allow uploading videos",
+  reddit: "sign in at Reddit and allow submitting posts",
+  pinterest: "sign in at Pinterest, allow creating Pins and pick the board",
+  telegram:
+    "paste their bot's token and the channel: they make a bot with @BotFather (/newbot), add it to the channel as an admin with Post messages on, then paste the token and the channel's @name on the page",
+  discord: "paste the channel's webhook URL: in Discord, the channel's settings → Integrations → Webhooks → New Webhook → Copy Webhook URL"
+};
+/** connectSocial, a network not on yet: what the founder has meanwhile */
+export const MORE_MEANWHILE: Record<MoreNetwork, string> = {
+  youtube: "a link to YouTube's upload page",
+  reddit: "a link that opens Reddit with the post filled in",
+  pinterest: "a link that opens Pinterest's Pin builder",
+  telegram: "a share link",
+  discord: "the text to paste"
+};
+export const MORE_DISCONNECT_NOTE: Record<MoreNetwork, string> = {
+  youtube: "Disconnected; Google was asked to revoke the access (unless another company here uses the same channel). The founder can also remove it at myaccount.google.com → Security → Third-party connections.",
+  reddit: "Disconnected; Reddit was asked to revoke the access.",
+  pinterest: "Disconnected. Pinterest has no way for us to revoke the access: the founder can remove the app in Pinterest: Settings → Security and logins → Apps.",
+  telegram: "Disconnected: the bot's token is deleted here. The founder can revoke it in @BotFather (/revoke) or remove the bot from the channel.",
+  discord: "Disconnected: the webhook is deleted here. The founder can delete it in Discord: the channel's settings → Integrations → Webhooks."
+};

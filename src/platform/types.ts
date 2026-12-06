@@ -81,6 +81,20 @@ export interface Env {
    *  connect links are on firmkit.cc for every brand (social.ts TIKTOK_SITE) */
   TIKTOK_CLIENT_KEY?: string;
   TIKTOK_CLIENT_SECRET?: string;
+  /** YouTube, Reddit and Pinterest (social-more.ts), each off until its pair
+   *  is set (Telegram and Discord need no app). YouTube: a Google OAuth
+   *  client (may be the sign-in client's values once it has the YouTube
+   *  redirect URIs and the YouTube Data API v3). REDDIT_APP_OWNER: the
+   *  developer's Reddit username, for the User-Agent Reddit asks for.
+   *  PINTEREST_SANDBOX "1": Pins go to Pinterest's sandbox (Trial access) */
+  YOUTUBE_CLIENT_ID?: string;
+  YOUTUBE_CLIENT_SECRET?: string;
+  REDDIT_CLIENT_ID?: string;
+  REDDIT_CLIENT_SECRET?: string;
+  REDDIT_APP_OWNER?: string;
+  PINTEREST_CLIENT_ID?: string;
+  PINTEREST_CLIENT_SECRET?: string;
+  PINTEREST_SANDBOX?: string;
   /** The domain token OpenAI's plugin portal shows when it connects the MCP
    *  server (a secret, not in the repo): served as plain text at
    *  /.well-known/openai-apps-challenge (mcp-oauth.ts) */

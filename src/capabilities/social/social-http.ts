@@ -1,0 +1,201 @@
+// What the networks of social-more.ts share (YouTube, Reddit, Pinterest,
+// Telegram, Discord): one request that never throws and logs the host only
+// (Telegram's and Discord's URLs carry their tokens), our own words for a
+// refusal, the reconnect mark, and a post's company file read from R2 (or an
+// image document) in parts. Nothing here imports social.ts (it imports the
+// network modules through social-more.ts): types only.
+import { FilesError, ScopedFiles, parseFilesTarget, type FilesTier } from "../files/files";
+import { isImagePath } from "../../platform/doc-store";
+import type { Env } from "../../platform/types";
+import type { AccountRow, Tokens } from "./social";
+import type { DocLookup } from "./social-meta";
+
+const FETCH_MS = 20_000;
+
+export interface Answer {
+  status: number;
+  json: any;
+  text: string;
+  headers: Headers | null;
+}
+/** One request to a network: its status (0: no answer), JSON and headers.
+ *  Never throws, never follows a redirect; logs the host only. */
+export async function call(url: string, init: RequestInit = {}, ms = FETCH_MS): Promise<Answer> {
+  try {
+    const res = await fetch(url, { ...init, redirect: "manual", signal: AbortSignal.timeout(ms) });
+    const text = await res.text().catch(() => "");
+    let json: any = null;
+    try {
+      json = text ? JSON.parse(text) : null;
+    } catch {}
+    return { status: res.status, json, text, headers: res.headers };
+  } catch (e) {
+    console.log("social request failed", hostOf(url), String((e as Error)?.name || "error").slice(0, 60));
+    return { status: 0, json: null, text: "", headers: null };
+  }
+}
+const hostOf = (url: string) => {
+  try {
+    return new URL(url).host;
+  } catch {
+    return "?";
+  }
+};
+export const form = (o: Record<string, string>, extra: Record<string, string> = {}) => ({
+  headers: { "Content-Type": "application/x-www-form-urlencoded", Accept: "application/json", ...extra },
+  body: new URLSearchParams(o)
+});
+export const basic = (id: string, secret: string) => "Basic " + btoa(`${encodeURIComponent(id)}:${encodeURIComponent(secret)}`);
+
+/** A token answer (OAuth): the tokens, or null. */
+export function tokensOf(json: any): Tokens | null {
+  if (!json || typeof json.access_token !== "string" || !json.access_token || json.access_token.length > 4096) return null;
+  const now = Date.now();
+  const secs = (v: unknown) => (typeof v === "number" && v > 0 ? now + v * 1000 : undefined);
+  return {
+    access: json.access_token,
+    refresh: typeof json.refresh_token === "string" && json.refresh_token && json.refresh_token.length <= 4096 ? json.refresh_token : undefined,
+    expiresAt: secs(json.expires_in),
+    refreshExpiresAt: secs(json.refresh_token_expires_in),
+    scopes: typeof json.scope === "string" ? json.scope.slice(0, 300) : Array.isArray(json.scope) ? json.scope.join(" ").slice(0, 300) : undefined
+  };
+}
+
+/** A network's display name, cleaned (outside text: wrapped for the agent by social.ts) */
+export const cleanName = (v: unknown) => (typeof v === "string" ? v.replace(/[\u0000-\u001f\u007f\u2028\u2029]+/g, " ").trim().slice(0, 100) : "") || undefined;
+
+export type Posted = { url: string; id?: string; note?: string } | { error: string };
+
+/** Why a post failed, in our own words (never the network's text). */
+export function refused(label: string, status: number): string {
+  if (status === 0) return `${label} didn't answer. Approve again to retry.`;
+  if (status === 429) return `${label} is limiting posts right now (429). Approve again later.`;
+  if (status === 403) return `${label} refused the post (403): the account may not post this here.`;
+  if (status === 400 || status === 422) return `${label} refused the post (${status}): check the text and media, and approve again.`;
+  return `${label} refused the post (${status}). Approve again to retry.`;
+}
+export const reconnectLine = (label: string) => `The ${label} connection stopped working: the founder connects it again (connectSocial), then approves again.`;
+
+export async function markReconnect(db: D1Database, row: AccountRow): Promise<void> {
+  await db
+    .prepare(`UPDATE social_account SET last_error = 'reconnect', updated_at = ? WHERE company_id = ? AND network = ? AND updated_at = ?`)
+    .bind(new Date().toISOString(), row.company_id, row.network, row.updated_at)
+    .run();
+}
+
+/** The card's link as it is in the post's text (with ?ref=<network> when
+ *  it is a link to the company website: cards.ts postText tagged it), or
+ *  the link as the card has it. */
+export function linkInText(text: string, raw: unknown): string | null {
+  const rawLink = typeof raw === "string" ? raw.trim() : "";
+  if (!rawLink) return null;
+  const bare = (u: string) => {
+    try {
+      const x = new URL(u);
+      x.searchParams.delete("ref");
+      return x.toString();
+    } catch {
+      return null;
+    }
+  };
+  const want = bare(rawLink);
+  for (const m of text.matchAll(/https?:\/\/[^\s<>"')\]]+/gi)) {
+    const u = m[0].replace(/[.,!?;:]+$/, "");
+    if (want && bare(u) === want) return u;
+  }
+  return /^https?:\/\//i.test(rawLink) ? rawLink : null;
+}
+
+// ---------- A post's files ----------
+
+async function tierOf(db: D1Database, companyId: string): Promise<FilesTier> {
+  const b = await db
+    .prepare(`SELECT b.subscription_status AS s FROM "company" c JOIN user_billing b ON b.user_id = c.user_id WHERE c.id = ?`)
+    .bind(companyId)
+    .first<{ s: string }>()
+    .catch(() => null);
+  return b?.s === "active" ? "paid" : "free";
+}
+const apiPath = (path: string) => "/" + path.split("/").map(encodeURIComponent).join("/");
+
+export interface FileParts {
+  path: string;
+  name: string;
+  size: number;
+  /** Its content type (the file's, else by extension) */
+  type: string;
+  read(offset: number, length: number): Promise<Uint8Array<ArrayBuffer>>;
+}
+
+const TYPES: Record<string, string> = {
+  jpg: "image/jpeg",
+  jpeg: "image/jpeg",
+  png: "image/png",
+  gif: "image/gif",
+  webp: "image/webp",
+  mp4: "video/mp4",
+  m4v: "video/mp4",
+  mov: "video/quicktime",
+  webm: "video/webm"
+};
+
+/** A company file (or an app's, apps/<app>/<env>/...) read in parts; an
+ *  image document (uploadLink keeps small images so) when there is one. */
+export async function openMedia(env: Env, companyId: string, rawPath: string, docs?: DocLookup): Promise<FileParts | { error: string }> {
+  const path = String(rawPath || "").replace(/^\/+/, "");
+  const name = path.split("/").pop() || path;
+  const ext = (path.match(/\.([a-z0-9]{2,5})$/i)?.[1] || "").toLowerCase();
+  const doc = docs && isImagePath(path) ? docs(path) : null;
+  if (doc) {
+    const bytes = Uint8Array.from(atob(doc.base64), (c) => c.charCodeAt(0));
+    return { path, name, size: bytes.byteLength, type: doc.contentType, read: async (o, l) => bytes.slice(o, o + l) };
+  }
+  const t = parseFilesTarget(apiPath(path));
+  if ("error" in t || t.folder) return { error: `${path} isn't a file's path (listFiles gives them).` };
+  if (!env.FILES) return { error: "Files aren't available right now. Approve again later." };
+  const files = new ScopedFiles({ bucket: env.FILES, db: env.DB, companyId, tier: await tierOf(env.DB, companyId), scope: t.scope });
+  try {
+    const info = await files.head(t.path);
+    if (!info) return { error: `There is no file ${path} (listFiles shows the company's files).` };
+    const own = String(info.contentType || "").split(";")[0].trim().toLowerCase();
+    const type = Object.values(TYPES).includes(own) ? own : TYPES[ext] || own || "application/octet-stream";
+    if (!info.size) return { error: `${name} is empty.` };
+    return {
+      path,
+      name,
+      size: info.size,
+      type,
+      read: async (offset, length) => {
+        const f = await files.get(t.path, { range: { offset, length } });
+        if (!f) throw new FilesError(404, `The file ${path} is gone.`);
+        return new Uint8Array(await new Response(f.body).arrayBuffer());
+      }
+    };
+  } catch (e) {
+    if (e instanceof FilesError) return { error: e.message };
+    throw e;
+  }
+}
+
+/** A whole (small) file's bytes, checked against a size limit. */
+export async function readAll(f: FileParts, max: number, label: string): Promise<Uint8Array<ArrayBuffer> | { error: string }> {
+  if (f.size > max) return { error: `${f.name}: ${label} takes files up to ${Math.floor(max / 1024 / 1024)} MB here.` };
+  try {
+    const b = await f.read(0, f.size);
+    return b.byteLength === f.size ? b : { error: "The file changed while it was read. Approve again to retry." };
+  } catch (e) {
+    return { error: e instanceof FilesError ? e.message : "The file couldn't be read. Approve again to retry." };
+  }
+}
+
+export const isVideoType = (t: string) => t.startsWith("video/");
+export const isImageType = (t: string) => t.startsWith("image/");
+
+/** A post card's media paths (cards.ts payload.media) */
+export const mediaOf = (payload: Record<string, unknown>) => (Array.isArray(payload.media) ? payload.media.map(String) : []);
+
+export const b64 = (bytes: Uint8Array) => {
+  let s = "";
+  for (let i = 0; i < bytes.length; i += 0x8000) s += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+  return btoa(s);
+};
