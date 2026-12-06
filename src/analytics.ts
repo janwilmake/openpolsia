@@ -146,6 +146,8 @@ export interface Hit {
 
 const DASHBOARD_REFERER = /^https?:\/\/(www\.)?openpolsia\.com(\/|$)/i;
 const TAG_RE = /^[a-z0-9][a-z0-9._-]{0,39}$/;
+/** A ?ref= tag that analytics counts as a source (lowercase, 1-40 characters). */
+export const isSourceTag = (tag: string): boolean => TAG_RE.test(tag);
 const FORM_TYPE = /^\s*(application\/x-www-form-urlencoded|multipart\/form-data)\b/i;
 const WRITE_METHODS = new Set(["POST", "PUT", "PATCH", "DELETE"]);
 

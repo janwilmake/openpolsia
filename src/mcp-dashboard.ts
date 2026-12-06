@@ -15,7 +15,7 @@
 //   ticked) and its Remove buttons (an address, the bare domain, "*").
 // - setupMailDomain, mailDomainStatus, removeMailDomain: email on the
 //   company's own domain (mail-domain-routes.ts).
-// Files (listFiles, fileLink, deleteFile) are in mcp-files.ts.
+// Files (listFiles, fileLink, copyFile, deleteFile) are in mcp-files.ts.
 //
 // The domain and email tools need the Company plan and an active company,
 // as the routes do (getPlan, isInactive of the company's owner); reading a
@@ -51,6 +51,7 @@ export const MCP_DASHBOARD_TOOLS = [
   "removeMailDomain",
   "listFiles",
   "fileLink",
+  "copyFile",
   "deleteFile"
 ] as const;
 
@@ -61,6 +62,7 @@ export const DASHBOARD_NOTES: Record<string, (a: any, out: any) => string | null
   removeDomain: (a, out) => (out?.removed ? `removed ${noteValue(out.removed)} (${String(out.what || "domain").slice(0, 20)})` : null),
   setupMailDomain: (a, out) => (out?.localPartChanged ? `changed the company's email address to ${noteValue(out.address)}` : `set up email on ${noteValue(a.domain)}`),
   removeMailDomain: (_a, out) => (out?.removed ? `removed email on ${noteValue(out.removed)}` : null),
+  copyFile: (a, out) => (out?.copied ? `copied the file ${noteValue(a.from)} to ${noteValue(a.to)}` : null),
   deleteFile: (a) => `deleted the file ${noteValue(a.path)} (in the trash)`,
   // The tools the company AI had, now over MCP too
   restoreAppDb: (a) => `asked you to put the live database of ${noteValue(a.app)} back to before run ${noteValue(a.run, 12)} (a card)`,

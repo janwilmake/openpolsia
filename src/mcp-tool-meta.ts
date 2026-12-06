@@ -77,6 +77,7 @@ export const TOOL_META: Record<string, ToolMeta> = {
   deleteApp: destructive("Delete App", true, true),
   setAppEnabled: destructive("Turn App On or Off", true, true),
   appLogs: read("Read App Logs"),
+  appEmailLog: read("App Email Log"),
   appUsage: read("App Usage and Costs"),
   queryAppDb: read("Query App Database"),
   runAppScript: destructive("Run App Script", false),
@@ -105,6 +106,8 @@ export const TOOL_META: Record<string, ToolMeta> = {
   mailDomainStatus: read("Email Domain Status", true),
   removeMailDomain: destructive("Remove Email Domain", true, true),
   getAnalytics: read("Website Analytics"),
+  // Only builds links: the founder posts
+  shareLinks: read("Share Links"),
   // A new slug changes the website and email addresses; the old ones stop
   updateCompany: destructive("Update Company", true, true),
 
@@ -122,6 +125,8 @@ export const TOOL_META: Record<string, ToolMeta> = {
 
   listFiles: read("List Files"),
   fileLink: read("File Download Link"),
+  // Into a live app's files too; a file already there goes to the trash
+  copyFile: destructive("Copy File", false),
   deleteFile: destructive("Delete File", true),
   // An upload with replace: true removes the files it doesn't hold
   uploadLink: destructive("File Upload Link", false),
@@ -145,7 +150,13 @@ export const TOOL_META: Record<string, ToolMeta> = {
   setRoutineTrigger: write("Set Routine Trigger", true, true),
   listRoutineTriggers: read("List Routine Triggers"),
   deleteRoutineTrigger: destructive("Delete Routine Trigger", true),
-  testRoutineTrigger: write("Test Routine Trigger", false, true)
+  testRoutineTrigger: write("Test Routine Trigger", false, true),
+
+  // Social accounts (social.ts): only a link; the founder connects at the network
+  connectSocial: write("Connect Social Account", false, true),
+  listSocialAccounts: read("List Social Accounts"),
+  // Deletes the tokens and revokes them at the network
+  disconnectSocial: destructive("Disconnect Social Account", true, true)
 };
 
 /** A tool with its title and all four hints (the tool's own win); the

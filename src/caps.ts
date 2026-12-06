@@ -21,13 +21,19 @@ export const DAILY_CAPS = {
   /** Emails to founders about their apps' monthly budget (80%, reached;
    *  once a month each per company, see usage.ts). */
   usage_email: 2000,
+  /** Emails to founders whose apps' email was paused (app-mail.ts; once
+   *  per pause) */
+  app_mail_email: 500,
   /** New OAuth clients registered for MCP (dynamic client registration, see
    *  mcp-oauth.ts; also REGISTER_PER_IP per IP address or IPv6 /64; the same
    *  public client registered again counts nothing) */
   mcp_register: 20_000,
   /** Client ID metadata documents fetched for MCP (see mcp-oauth.ts; also
    *  30 per IP address or IPv6 /64) */
-  mcp_cimd_fetch: 20_000
+  mcp_cimd_fetch: 20_000,
+  /** Posts to X from founders' accounts (social.ts; X bills each post;
+   *  also POSTS_PER_DAY per company) */
+  x_post: 2000
 } as const;
 export type CapKind = keyof typeof DAILY_CAPS;
 

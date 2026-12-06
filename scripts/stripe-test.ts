@@ -11,7 +11,9 @@
 // stripeRequest's routing); OpenPolsia's fee returned on refunds (through the
 // API, the webhook, charges read from Stripe, the admin route for past ones);
 // the fee by monthly revenue (the brackets, the monthly refund: idempotent,
-// safe to stop half way, never more than was kept, per currency).
+// safe to stop half way, never more than was kept, per currency); the
+// digital downloads recipe of skills/launch/downloads.md, its code as the
+// skill gives it, end to end in a preview (with env.FILES).
 // Stripe is faked (no network); Node's SQLite stands in for D1 and the
 // company DO; app code really runs (scripts/app-fakes.ts).
 // Run: npm run check:stripe (scripts/check.mjs bundles it).
@@ -25,6 +27,7 @@ import { AppEdge } from "../src/app-edge";
 import { CompanyApps, ensureAppTables, parseAppSettings, parseAppHost, AppGateway } from "../src/apps";
 import { CARD_TABLE_SQL, CARD_REJECTED, createCard, decideCard } from "../src/cards";
 import { SECRET_TABLE_SQL, saveSecret, seal } from "../src/secrets";
+import { ScopedFiles } from "../src/files";
 import { MAIL_QUOTA_TABLE_SQL } from "../src/mail";
 import { isReservedSlug } from "../src/slugs";
 import { maskObviousSecrets } from "../src/app-logs";
@@ -288,9 +291,15 @@ function fakeStripe(c: StripeCall): Response {
       status: "open",
       payment_status: "unpaid",
       url: `https://checkout.stripe.com/c/pay/cs_test_${checkoutSessions.length + 1}`,
-      metadata: { order: "o1" }
+      metadata: { order: "o1", ...metadataOf(c.body) },
+      success_url: c.body.get("success_url")
     };
     checkoutSessions.push({ account: c.headers["stripe-account"], session });
+    return Response.json(session, { headers: { "request-id": "req_123", ...(c.headers["idempotency-key"] ? { "idempotency-key": c.headers["idempotency-key"] } : {}) } });
+  }
+  if (c.method === "GET" && /^\/v1\/checkout\/sessions\/cs_[A-Za-z0-9_]+$/.test(c.path)) {
+    const found = checkoutSessions.find((x) => x.session.id === seg[2] && x.account === c.headers["stripe-account"]);
+    return found ? Response.json(found.session) : Response.json({ error: { type: "invalid_request_error", code: "resource_missing", message: `No such checkout.session: '${seg[2]}'` } }, { status: 404 });
   }
   if (c.path === "/v1/customers/cus_meta") {
     return Response.json({
@@ -476,6 +485,8 @@ const env: any = {
   COMPANY_DO: {
     idFromName: (n: string) => n,
     get: (id: string) => ({
+      // Usage reports (env.FILES calls are metered): not checked here
+      appEdgeReport: async () => ({}),
       fetch: async (req: Request) => {
         const c = companies.get(id)!;
         const u = new URL(req.url);
@@ -3630,6 +3641,206 @@ await test("off without FEE_TIERS_FROM: no rows, no calls, refunds of old paymen
     assert.match(monthText("test", { month: "2026-12", currency: "usd", revenue: 100, note: "The brackets are in euros: converted at Stripe's rate when the month is over." }), /^test \(no real money\): \$1\.00 this month \(2026-12\)\. The brackets are in euros/);
   } finally {
     env.FEE_TIERS_FROM = saved;
+  }
+});
+
+// ---------- The digital downloads recipe (skills/launch/downloads.md) ----------
+
+/** The recipe's files, as the skill gives them: each code block after a line naming `apps/shop/<file>` */
+function recipeFiles(): Record<string, string> {
+  const md = readFileSync(join(ROOT, "skills/launch/downloads.md"), "utf8");
+  const out: Record<string, string> = {};
+  for (const m of md.matchAll(/`apps\/shop\/([a-z.]+)`[^\n]*\n\n```[a-z]+\n([\s\S]*?)```/g)) out[m[1]] = m[2];
+  return out;
+}
+
+/** An in-memory R2 bucket (the parts files.ts uses) */
+function memoryR2() {
+  const objects = new Map<string, { bytes: Uint8Array; contentType?: string }>();
+  const meta = (key: string, o: { bytes: Uint8Array; contentType?: string }) => ({ key, size: o.bytes.byteLength, uploaded: new Date(), httpMetadata: { contentType: o.contentType } });
+  return {
+    objects,
+    async head(key: string) {
+      const o = objects.get(key);
+      return o ? meta(key, o) : null;
+    },
+    async get(key: string) {
+      const o = objects.get(key);
+      return o ? { ...meta(key, o), body: new Response(o.bytes).body } : null;
+    },
+    async put(key: string, value: any, opts?: { httpMetadata?: { contentType?: string } }) {
+      const bytes = value instanceof Uint8Array ? value.slice() : new Uint8Array(await new Response(value).arrayBuffer());
+      objects.set(key, { bytes, contentType: opts?.httpMetadata?.contentType });
+      return meta(key, objects.get(key)!);
+    },
+    async list() {
+      return { objects: [], truncated: false, delimitedPrefixes: [] };
+    },
+    async delete(keys: string | string[]) {
+      for (const k of Array.isArray(keys) ? keys : [keys]) objects.delete(k);
+    }
+  };
+}
+
+await test("the downloads recipe, end to end in a preview: the waiver box, Checkout, the paid event, the thank-you page's signed link, the file from env.FILES, the download limit, expiry, tampering, a licence key and the email", async () => {
+  const files = recipeFiles();
+  assert.deepEqual(Object.keys(files).sort(), ["index.html", "index.js", "openpolsia.json"], "the skill gives three files");
+  const r2 = memoryR2();
+  // The files' usage rows, and the app objects' register (an App class runs in an AppHost)
+  d1db.exec(readFileSync(join(ROOT, "migrations/0022_files.sql"), "utf8"));
+  d1db.exec(readFileSync(join(ROOT, "migrations/0031_usage_reconcile.sql"), "utf8"));
+  env.FILES = r2;
+  const realFetch = globalThis.fetch;
+  // An app's call to the Stripe API host, as AppGateway answers it
+  globalThis.fetch = (async (input: any, init?: any) => {
+    const req = new Request(input, init);
+    if (new URL(req.url).hostname === STRIPE_API_HOST) return handleStripeApi(req, env, { via: "app", companyId: "c1" });
+    return realFetch(req);
+  }) as typeof fetch;
+  try {
+    const PDF = new Uint8Array([0x25, 0x50, 0x44, 0x46, 0x2d, 0x31, 0x2e, 0x34, 0x0a, 0xff, 0x00, 0x7f, 0x80]);
+    c1.write("apps/dl/index.js", files["index.js"]);
+    c1.write("apps/dl/index.html", files["index.html"]);
+    c1.write("apps/dl/openpolsia.json", files["openpolsia.json"]);
+    const dep = await c1.apps.deploy({ name: "dl" }, "acme");
+    assert.equal(dep.error, undefined, String(dep.error));
+    // The founder's upload: the preview's files
+    await new ScopedFiles({ bucket: r2 as any, db: DB, companyId: "c1", tier: "paid", scope: { kind: "app", app: "dl", env: "preview" } }).put("products/guide.pdf", PDF, { contentType: "application/pdf" });
+    const ORIGIN = "https://dl--preview-t--acme.openpolsia.app";
+    const visit = async (path: string, init: RequestInit = {}) => {
+      const res = (await c1.apps.serve("dl", "preview", new Request(ORIGIN + path, { redirect: "manual", ...init }))).response;
+      return { status: res.status, headers: res.headers, bytes: new Uint8Array(await res.arrayBuffer()) };
+    };
+    const text = (b: Uint8Array) => new TextDecoder().decode(b);
+    const form = (body: string) => ({ method: "POST", body, headers: { "content-type": "application/x-www-form-urlencoded" } });
+    const linkIn = (html: string) => html.match(/href="https:\/\/[^"/]+(\/download\/[^"]+)"/)?.[1];
+
+    const home = await visit("/");
+    assert.equal(home.status, 200, "the page");
+    assert.match(text(home.bytes), /<input type="checkbox" name="waiver" value="yes" required>/);
+    assert.ok(!/checked/.test(text(home.bytes)), "never ticked in advance");
+    // Without the waiver: no checkout
+    const n = checkoutSessions.length;
+    const refused = await visit("/buy", form(""));
+    assert.equal(refused.status, 400);
+    assert.match(text(refused.bytes), /tick the box/);
+    assert.equal(checkoutSessions.length, n, "no session made");
+    // With it: a Checkout Session with the product, the waiver's time and the success page
+    const buy = await visit("/buy", form("waiver=yes"));
+    assert.equal(buy.status, 303);
+    assert.match(buy.headers.get("location") || "", /^https:\/\/checkout\.stripe\.com\//);
+    const made = lastCall();
+    assert.equal(made.path, "/v1/checkout/sessions");
+    assert.equal(made.headers["stripe-account"], acctOf("c1", "test"));
+    assert.equal(made.body.get("line_items[0][price_data][unit_amount]"), "1900");
+    assert.equal(made.body.get("line_items[0][price_data][currency]"), "eur");
+    assert.equal(made.body.get("metadata[download]"), "guide");
+    assert.ok(!Number.isNaN(Date.parse(made.body.get("metadata[withdrawal_waiver]") || "")), "the waiver's time");
+    assert.equal(made.body.get("metadata[origin]"), ORIGIN);
+    assert.match(made.body.get("custom_text[submit][message]") || "", /14-day right of withdrawal/);
+    assert.equal(made.body.get("success_url"), ORIGIN + "/thanks?session_id={CHECKOUT_SESSION_ID}");
+    const session = checkoutSessions.at(-1)!.session;
+
+    // Not paid yet: the thank-you page waits (it asked Stripe)
+    const early = await visit("/thanks?session_id=" + session.id);
+    assert.equal(early.status, 200, "thanks before payment");
+    assert.match(text(early.bytes), /being confirmed/);
+    assert.ok(!linkIn(text(early.bytes)));
+    assert.match(text((await visit("/thanks?session_id=../etc")).bytes), /from the checkout/);
+    // A bad or old signature is refused; another app's checkout gives no order
+    // The preview's signing secret, as its sandbox gets it (the recipe has no /env)
+    const whsec = ((await (c1.apps as any).stripe.appEnv("dl", "preview", { webhook: "/stripe/webhook", events: [] })) as Record<string, string>).STRIPE_WEBHOOK_SECRET;
+    assert.match(whsec, /^whsec_/);
+    const other = JSON.stringify({ id: "evt_other_x", type: "checkout.session.completed", data: { object: { ...session, id: "cs_test_other", payment_status: "paid", metadata: { order: "o9" } } } });
+    const hook = async (body: string, sig: string) => (await visit("/stripe/webhook", { method: "POST", body, headers: { "content-type": "application/json", "stripe-signature": sig } })).status;
+    assert.equal(await hook(other, await stripeSignatureHeader(other, "whsec_wrong")), 400);
+    assert.equal(await hook(other, await stripeSignatureHeader(other, whsec, Math.floor(Date.now() / 1000) - 600)), 400, "too old");
+    assert.equal(await hook(other, await stripeSignatureHeader(other, whsec)), 200, "a signed event");
+    assert.match(text((await visit("/thanks?session_id=cs_test_other")).bytes), /being confirmed/, "not this app's product: no order");
+
+    // The paid event (stripeTestEvent, as the skill says): the order, and the link on the thank-you page
+    const ev = await run(tools().stripeTestEvent, { app: "dl", type: "checkout.session.completed", synthetic: true });
+    assert.equal(ev.status, 200, JSON.stringify(ev));
+    assert.ok(String(ev.from).includes(session.id), ev.from);
+    const thanks = text((await visit("/thanks?session_id=" + session.id)).bytes);
+    assert.ok(thanks.length < 2048, "the link is in what testApp shows (2 KB)");
+    const path = linkIn(thanks);
+    assert.ok(path && thanks.includes(`href="${ORIGIN}/download/`), thanks);
+    assert.match(thanks, /14-day right of withdrawal/);
+    assert.match(thanks, /Bookmark this page/, "no email yet: the page is the delivery");
+    // GET: a button, nothing counted (mail scanners)
+    for (let i = 0; i < 3; i++) assert.match(text((await visit(path!)).bytes), /5 of 5 downloads left/);
+    // POST: the file, byte for byte, five times
+    for (let i = 0; i < 5; i++) {
+      const d = await visit(path!, { method: "POST" });
+      assert.equal(d.status, 200, `download ${i + 1}`);
+      assert.deepEqual(d.bytes, PDF);
+      assert.equal(d.headers.get("content-type"), "application/pdf");
+      assert.equal(d.headers.get("content-disposition"), 'attachment; filename="guide.pdf"');
+      assert.equal(d.headers.get("cache-control"), "private, no-store");
+    }
+    assert.equal((await visit(path!, { method: "POST" })).status, 410, "used up after 5");
+    assert.equal((await visit(path!)).status, 410);
+    // A fresh link from the thank-you page shares the count
+    const again = linkIn(text((await visit("/thanks?session_id=" + session.id)).bytes))!;
+    assert.notEqual(again, undefined);
+    assert.equal((await visit(again, { method: "POST" })).status, 410);
+    // Tampered and expired links
+    const [id, exp, sig] = path!.slice("/download/".length).split(".");
+    assert.equal((await visit(`/download/${id}.${Number(exp) + 1}.${sig}`)).status, 404, "a changed expiry");
+    assert.equal((await visit(`/download/${id}.${exp}.${sig.slice(0, -1)}${sig.endsWith("A") ? "B" : "A"}`)).status, 404, "a changed signature");
+    const hmac = async (key: Uint8Array, data: string) => new Uint8Array(await crypto.subtle.sign("HMAC", await crypto.subtle.importKey("raw", key, { name: "HMAC", hash: "SHA-256" }, false, ["sign"]), new TextEncoder().encode(data)));
+    const linkKey = await hmac(new TextEncoder().encode(whsec), "download links");
+    const past = Math.floor(Date.now() / 1000) - 60;
+    const pastSig = Buffer.from(await hmac(linkKey, `${id}.${past}`)).toString("base64url");
+    assert.equal((await visit(`/download/${id}.${past}.${pastSig}`)).status, 410, "expired (signed right, in the past)");
+
+    // A missing file isn't a download used
+    r2.objects.delete("c1/apps/dl/preview/products/guide.pdf");
+    await visit("/buy", form("waiver=yes"));
+    await run(tools().stripeTestEvent, { app: "dl", type: "checkout.session.completed", synthetic: true });
+    const second = checkoutSessions.at(-1)!.session.id;
+    const p2 = linkIn(text((await visit("/thanks?session_id=" + second)).bytes))!;
+    assert.equal((await visit(p2, { method: "POST" })).status, 503);
+    assert.match(text((await visit(p2)).bytes), /5 of 5 downloads left/, "not counted");
+
+    // With licence: true and the founder's own Resend key: the key on the page and in the email, sent once
+    await saveSecret(c1.sql, AUTH, "c1", { name: "RESEND_KEY", value: "re_test_founder_shop" });
+    c1.write("apps/dl/index.js", files["index.js"].replace("licence: false", "licence: true"));
+    c1.write("apps/dl/openpolsia.json", JSON.stringify({ ...JSON.parse(files["openpolsia.json"]), secrets: ["RESEND_KEY"] }));
+    const dep2 = await c1.apps.deploy({ name: "dl" }, "acme");
+    assert.equal(dep2.error, undefined, String(dep2.error));
+    await visit("/buy", form("waiver=yes"));
+    const mails = emails.length;
+    for (let i = 0; i < 2; i++) await run(tools().stripeTestEvent, { app: "dl", type: "checkout.session.completed", synthetic: true });
+    assert.equal(emails.length, mails + 1, "one email per order, also when the event comes twice");
+    const mail = emails.at(-1);
+    assert.equal(mail.to, "test@example.com");
+    assert.match(mail.from, /^Acme </);
+    assert.match(mail.subject, /The Freelance Pricing Guide/);
+    assert.match(mail.idempotencyKey, /^download-[a-f0-9]{32}$/);
+    assert.match(mail.text, new RegExp(`${ORIGIN}/download/[a-f0-9]{32}\\.\\d{10}\\.[A-Za-z0-9_-]{43}`));
+    assert.match(mail.text, /14-day right of withdrawal/);
+    const key = mail.text.match(/Your licence key: ([A-Z0-9]{5}(?:-[A-Z0-9]{5}){3})/)?.[1];
+    assert.ok(key, mail.text);
+    const third = checkoutSessions.at(-1)!.session.id;
+    assert.ok(mail.text.includes(`${ORIGIN}/thanks?session_id=${third}`), mail.text);
+    const page3 = text((await visit("/thanks?session_id=" + third)).bytes);
+    assert.ok(page3.includes(`<code>${key}</code>`), page3);
+    assert.match(page3, /We emailed it to you too/);
+    const check = async (k: string) => {
+      const res = (await c1.apps.serve("dl", "preview", new Request(ORIGIN + "/licence?key=" + encodeURIComponent(k)))).response;
+      const body = await res.text();
+      assert.equal(res.headers.get("access-control-allow-origin"), "*", `${res.status} ${body.slice(0, 300)}`);
+      return JSON.parse(body);
+    };
+    assert.deepEqual(await check(key!), { valid: true });
+    assert.deepEqual(await check(key!.toLowerCase()), { valid: true });
+    assert.deepEqual(await check("AAAAA-BBBBB-CCCCC-DDDDD"), { valid: false });
+    assert.deepEqual(await check("' OR 1=1 --"), { valid: false });
+  } finally {
+    globalThis.fetch = realFetch;
+    delete env.FILES;
   }
 });
 

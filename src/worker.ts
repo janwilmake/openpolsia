@@ -47,6 +47,8 @@ import { handleMcp, mcpPageWanted, pruneMcpCalls } from "./mcp";
 import { handleMcpUpload, pruneMcpUploads, UPLOAD_PATH } from "./mcp-upload";
 import { handleUploadFiles, pruneUploadFiles, UPLOAD_FILES_PATH } from "./mcp-upload-files";
 import { handleMcpSecretLink, pruneMcpSecretLinks, SECRET_LINK_PATH } from "./mcp-secret";
+import { handleSocialConnect, SOCIAL_CONNECT_PATH } from "./social-connect";
+import { pruneSocialLinks } from "./social";
 import { handleMcpFileLink, FILE_LINK_PATH } from "./mcp-files";
 import { handleMcpOAuth, listUserGrants, revokeGrant, pruneMcpAuth, MCP_PATH } from "./mcp-oauth";
 import { handleDeleteLink, DELETE_LINK_PATH } from "./mcp-account";
@@ -62,6 +64,8 @@ import privacyPageHTML from "../public/privacy.html";
 import pricingPageHTML from "../public/pricing.html";
 import docsPageHTML from "../public/docs.html";
 import { GUIDE_PAGES } from "./pages/guides";
+
+import { UNSUBSCRIBE_PATH, handleUnsubscribe } from "./app-mail";
 
 export { CompanyDO } from "./company-do";
 // The fetch() gateway of app sandboxes (globalOutbound, via ctx.exports)
@@ -91,14 +95,15 @@ export type { Env } from "./types";
  * Also the MCP consent form (/oauth/consent, mcp-oauth.ts) and the
  * confirm button of deleteCompany's link (/mcp/delete/, mcp-account.ts);
  * and the Confirm and Reject buttons of a live Stripe request's confirm link
- * (/mcp/approve/, stripe-approval-link.ts);
+ * (/mcp/approve/, stripe-approval-link.ts); and a connectSocial link's
+ * button and form (/connect/, social-connect.ts);
  * the endpoints MCP clients call (/oauth/register, /oauth/token, /mcp) take
  * no cookies and are meant for other origins.
  */
 function isCrossSiteWrite(request: Request, url: URL): boolean {
   if (request.method === "GET" || request.method === "HEAD") return false;
   const p = url.pathname;
-  if (!(p.startsWith("/api/") || p === "/admin" || p.startsWith("/admin/") || p === "/oauth/consent" || p.startsWith(DELETE_LINK_PATH) || p.startsWith(APPROVAL_LINK_PATH))) return false;
+  if (!(p.startsWith("/api/") || p === "/admin" || p.startsWith("/admin/") || p === "/oauth/consent" || p.startsWith(DELETE_LINK_PATH) || p.startsWith(APPROVAL_LINK_PATH) || p.startsWith(SOCIAL_CONNECT_PATH))) return false;
   if (p === "/api/webhooks/stripe") return false;
   const site = request.headers.get("sec-fetch-site");
   if (site) return site !== "same-origin";
@@ -209,6 +214,7 @@ export default {
       ctx.waitUntil(pruneUploadFiles(env.DB).catch((e) => console.log("mcp upload-files prune failed", String(e).slice(0, 120))));
       ctx.waitUntil(pruneMcpSecretLinks(env.DB).catch((e) => console.log("mcp secret link prune failed", String(e).slice(0, 120))));
       ctx.waitUntil(pruneApprovalLinks(env.DB).catch((e) => console.log("stripe approval link prune failed", String(e).slice(0, 120))));
+      ctx.waitUntil(pruneSocialLinks(env.DB).catch((e) => console.log("social link prune failed", String(e).slice(0, 120))));
     } else if (controller.cron === DOMAIN_CHECK_CRON) {
       // Stripe events that apps didn't take yet (stripe-connect.ts)
       ctx.waitUntil(retryStripeDeliveries(env).catch((e) => console.log("stripe delivery retry failed", String(e).slice(0, 120))));
@@ -326,6 +332,12 @@ export default {
     // ... its one-time secret links (uploadSecretLink; the link is the key
     // for curl, the page needs the owner signed in: mcp-secret.ts)
     if (url.pathname.startsWith(SECRET_LINK_PATH)) return handleMcpSecretLink(request, env, ctx, url, auth);
+    // ... connectSocial's one-time links and the networks' callbacks (the
+    // founder signed in as the owner; social-connect.ts)
+    if (url.pathname.startsWith(SOCIAL_CONNECT_PATH)) {
+      const social = await handleSocialConnect(request, env, ctx, url, auth);
+      if (social) return social;
+    }
 
     // --- ... and its OAuth server with the consent page (mcp-oauth.ts) ---
     const mcpAuth = await handleMcpOAuth(request, env, url, auth);
@@ -356,6 +368,12 @@ export default {
     // --- Email on own domains: set up, check, remove (see mail-domain-routes.ts) ---
     const mailRes = await handleMailDomainRoutes(request, env, url, auth);
     if (mailRes) return mailRes;
+
+    // --- Unsubscribe from a company's app email: the List-Unsubscribe link
+    // (one-click POST, or a page with a button; signed, no session; app-mail.ts) ---
+    if (url.pathname === UNSUBSCRIBE_PATH && (request.method === "GET" || request.method === "POST")) {
+      return handleUnsubscribe(request, env);
+    }
 
     // --- Resend inbound webhook: email to companies' own domains (no auth,
     // signature verified; see inbound-mail.ts) ---

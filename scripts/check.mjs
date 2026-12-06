@@ -18,17 +18,20 @@ const TESTS = {
   "app-edge": ["app-edge-test"],
   "app-host": ["app-host-test"],
   "app-logs": ["app-logs-test"],
+  "app-mail": ["app-mail-test"],
   "app-platform": ["app-platform-test"], // env.AI, env.BROWSER, screenshotPage (mocked Workers AI and Browser Rendering)
   "app-scripts": ["app-scripts-test"],
+  booking: ["booking-test"], // the add-booking skill's app template, deployed and run
   domains: ["domain-flow-test"], // real DNS, so it needs internet
   files: ["files-test"],
   "mail-domain": ["mail-domain-test"],
-  mcp: ["mcp-test"], // the real worker, D1 on SQLite, the official MCP SDK client
+  mcp: ["mcp-test", "social-test"], // the real worker, D1 on SQLite, the official MCP SDK client; social posting
   move: ["move-test"], // the move to Claude: the real worker and CompanyDO, D1 on SQLite
   "plan-wake": ["plan-wake-test"],
   reconcile: ["reconcile-test"],
   repos: ["repos-host-test"],
   sites: ["sites-domain-test"], // the real worker with a fake D1
+  social: ["social-test"], // LinkedIn, X and Bluesky mocked (also in mcp)
   stripe: ["stripe-test"],
   trash: ["trash-test"],
   usage: ["usage-test"]

@@ -55,6 +55,7 @@ import { APP_RESTORE_DB_ACTION, APP_SCRIPT_NO_UNDO_ACTION, type CompanyApps } fr
 import type { Env } from "./types";
 import { LINK_ONLY_ACTIONS, makeApprovalLink } from "./stripe-approval-link";
 import { linkSite } from "./brand";
+import { connectedNetworks, NETWORK_LABEL, type SocialNetwork } from "./social";
 import approvalsHTML from "./mcp-apps/approvals.html";
 import overviewHTML from "./mcp-apps/overview.html";
 import uploadHTML from "./mcp-apps/upload.html";
@@ -162,6 +163,7 @@ const CARD_SCHEMA = obj(
     details: { type: "array", items: { type: "array", items: STR, minItems: 2, maxItems: 2 } },
     links: { type: "array", items: obj({ label: STR, url: STR }) },
     secretName: { type: "string", description: "An Add key card's secret name (uploadSecretLink)" },
+    postsTo: { type: "array", items: STR, description: "A post card: the networks approving posts it on (connected accounts, connectSocial)" },
     error: { type: ["string", "null"], description: "The last failure; the card waits to be approved again" }
   },
   ["id", "kind", "tag", "title", "body", "from", "status", "approve", "reject", "text", "answer", "confirm", "confirmReject", "money", "details", "links", "error"]
@@ -237,7 +239,7 @@ const TOOLS: McpToolDef[] = [
     name: "decideCard",
     title: "Decide a card",
     description:
-      'Decide one card from pendingApprovals for the founder (the same checks and effects as their own click in the approvals view). decision "approve" does what the card says (sends the email, allows a kind of payment request for an app, opens Stripe\'s verification, restores a database, makes a clone link; for a post it means the founder posted it), except a live Stripe request or a live Stripe rule for an app: approve gives a confirm link for the founder (one use, 15 minutes), and only their click in the browser, signed in, sends the request once or allows the rule. "reject" closes it, "edit" saves text without deciding. text: the card\'s editable text (an email reply\'s body, a post\'s text, a decision\'s note; cards that do something by themselves can\'t be edited). answer: the founder\'s answer to a decision or other card. Approving can send email to customers or move real money: only on the founder\'s clear word for this card.',
+      'Decide one card from pendingApprovals for the founder (the same checks and effects as their own click in the approvals view). decision "approve" does what the card says (sends the email, allows a kind of payment request for an app, opens Stripe\'s verification, restores a database, makes a clone link; for a post it posts it from the accounts connected with connectSocial, or, with none, means the founder posted it), except a live Stripe request or a live Stripe rule for an app: approve gives a confirm link for the founder (one use, 15 minutes), and only their click in the browser, signed in, sends the request once or allows the rule. "reject" closes it, "edit" saves text without deciding. text: the card\'s editable text (an email reply\'s body, a post\'s text, a decision\'s note; cards that do something by themselves can\'t be edited). answer: the founder\'s answer to a decision or other card. Approving can send email to customers, post publicly or move real money: only on the founder\'s clear word for this card.',
     inputSchema: {
       type: "object",
       properties: {
@@ -414,6 +416,8 @@ export interface CardView {
   links: { label: string; url: string }[];
   /** "Add key" cards: the secret's name (uploadSecretLink) */
   secretName?: string;
+  /** A post card: the networks approving posts it on (connected accounts) */
+  postsTo?: string[];
   /** The last failure (the card waits to be approved again) */
   error: string | null;
 }
@@ -425,8 +429,9 @@ const actionOf = (c: Card) => (typeof (c.payload as any)?._action === "string" ?
  *  text. Text of a reply drafted from a customer email is wrapped in the
  *  untrusted markers (as listCards over MCP: the model reads it).
  *  origin: where its confirm link goes (the connection's issuer), so the
- *  text names the host the link is on. */
-export function cardView(c: Card, origin?: string): CardView {
+ *  text names the host the link is on. connected: the networks with a
+ *  connected account (social.ts): approving a post posts it there. */
+export function cardView(c: Card, origin?: string, connected: string[] = []): CardView {
   const p = (c.payload || {}) as Record<string, any>;
   const action = actionOf(c);
   const untrusted = c.origin === "customer_email";
@@ -464,14 +469,32 @@ export function cardView(c: Card, origin?: string): CardView {
     };
   }
   if (c.kind === "post") {
+    const channels: string[] = Array.isArray(p.channels) ? p.channels.map(String) : [];
+    const posted = p._posted && typeof p._posted === "object" ? Object.keys(p._posted) : [];
+    // Approving posts on the card's channels with a connected account, not yet posted on
+    const postsTo = channels.filter((ch) => connected.includes(ch) && !posted.includes(ch));
+    const name = (ch: string) => NETWORK_LABEL[ch as SocialNetwork] || ({ reddit: "Reddit", facebook: "Facebook" } as Record<string, string>)[ch] || ch;
+    const names = (list: string[]) => list.map(name).join(", ").replace(/, ([^,]*)$/, " and $1");
+    const rest = channels.filter((ch) => !postsTo.includes(ch) && !posted.includes(ch));
+    // A link only for what approving doesn't post
+    const links = (((c as any).links || []) as { channel?: string; label: unknown; url: unknown }[])
+      .filter((l) => !postsTo.includes(String(l.channel)))
+      .map((l) => ({ label: String(l.label), url: String(l.url) }));
     return {
       ...base,
       tag: "Post",
-      approve: { label: "Mark as posted", does: "Marks it done once the founder posted it (each link opens a site with the text filled in)." },
+      approve: postsTo.length
+        ? {
+            label: "Post",
+            does: `Posts it now on ${names(postsTo)}, from the account${postsTo.length === 1 ? "" : "s"} connected with connectSocial (links to the website get ?ref=<network>).${rest.length ? ` ${names(rest)}: by the links.` : ""}`
+          }
+        : { label: "Mark as posted", does: "Marks it done once the founder posted it (each link opens a site with the text filled in)." },
       reject: { label: "Reject", does: "Closes the card; nothing is posted." },
       text: { label: "Post", value: String(p.text || "") },
-      details: shown(["text", "channels"]),
-      links: ((c as any).links || []).map((l: any) => ({ label: String(l.label), url: String(l.url) }))
+      confirm: postsTo.length > 0,
+      details: [...shown(["text", "channels"]), ...(posted.length ? ([["Posted", posted.map((ch) => `${name(ch)}: ${p._posted[ch]}`).join(" ")]] as [string, string][]) : [])],
+      links,
+      postsTo
     };
   }
   if (action) {
@@ -600,7 +623,8 @@ export async function runAppTool(x: AppToolContext, name: string, a: Record<stri
   switch (name) {
     case "pendingApprovals": {
       const { cards } = await x.stub.mcpAppData(company, "cards", x.origin);
-      const views = cards.map((c) => cardView(c, x.origin));
+      const connected = await connectedNetworks(x.env, company.id);
+      const views = cards.map((c) => cardView(c, x.origin, connected));
       const text = views.length
         ? `${views.length} card${views.length === 1 ? "" : "s"} wait${views.length === 1 ? "s" : ""} for the founder, oldest first. Decide one with decideCard only on the founder's word.\n\n${views.map((v, i) => cardText(v, i + 1)).join("\n\n")}`
         : "Nothing waits for the founder.";
@@ -667,16 +691,20 @@ async function decide(x: AppToolContext, company: McpAppCompany, a: Record<strin
         : card.kind === "post"
           ? { payload: { text } }
           : { body: text };
+  // A post: approving posts it from the connected accounts (social.ts; the
+  // DO checks again), or, with none, marks it as posted by the founder
+  const connected = card.kind === "post" ? await connectedNetworks(x.env, company.id) : [];
+  const posts = card.kind === "post" && ((cardView(card, x.origin, connected).postsTo || []).length > 0 || !!(card.payload as any)?._posted);
   const input: FounderCardInput =
     decision === "edit"
       ? { edits }
-      : { action: decision === "approve" ? (card.kind === "post" ? "done" : "approve") : "reject", ...(edits ? { edits } : {}), ...(reply ? { answer: reply } : {}) };
+      : { action: decision === "approve" ? (card.kind === "post" && !posts ? "done" : "approve") : "reject", ...(edits ? { edits } : {}), ...(reply ? { answer: reply } : {}) };
   const out = await x.stub.mcpFounderCard(company, id, decision === "edit" ? "edit" : "decide", input);
   if (out.status !== 200 || !out.body.card) {
     return fail(String(out.body.error || "That didn't work. Try again in a minute."));
   }
-  const view = cardView(out.body.card, x.origin);
-  const verb = decision === "edit" ? "edited" : decision === "reject" ? "rejected" : card.kind === "post" ? "marked as posted" : "approved";
+  const view = cardView(out.body.card, x.origin, connected);
+  const verb = decision === "edit" ? "edited" : decision === "reject" ? "rejected" : card.kind === "post" ? (posts ? "posted" : "marked as posted") : "approved";
   x.waitUntil(x.stub.mcpAccountNote(`${verb} the card ${noteValue(card.origin === "customer_email" ? "a reply drafted from a customer email" : card.title)}`).catch(() => {}));
   const { card: _c, error: _e, followUp, ...extra } = out.body as typeof out.body & { followUp?: FounderFollowUp };
   const remaining = (await x.stub.mcpAppData(company, "cards")).cards.length;

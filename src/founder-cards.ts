@@ -7,7 +7,7 @@
 // the connected agent (the answer is its text, not the founder's). The
 // caller has checked that the founder (the company's owner) is the one
 // asking: a live grant of the owner over MCP.
-import { decideCard, editCard, type Card, type CardActions, type CardEdits, type SiteRef } from "./cards";
+import { decideCard, editCard, type Card, type CardActions, type CardEdits, type PostPublisher, type SiteRef } from "./cards";
 import type { MailSender } from "./mail";
 
 export interface FounderCardDeps {
@@ -17,6 +17,9 @@ export interface FounderCardDeps {
   site: () => Promise<SiteRef>;
   /** The founder-only card actions (apps, repos, payments) */
   actions: () => CardActions | Promise<CardActions>;
+  /** Approving a post posts it from the company's connected accounts
+   *  (social.ts socialPublisher); without it a post is only marked done */
+  publisher?: PostPublisher;
 }
 
 /** What follows from a decision, for the connected agent (MCP) */
@@ -45,7 +48,15 @@ export async function founderCard(d: FounderCardDeps, id: string, op: "decide" |
     if ("error" in out) return { status: 400, body: out };
     return { status: 200, body: out };
   }
-  const out = await decideCard(d.sender, id, String(b.action || ""), edits, typeof b.answer === "string" ? b.answer : undefined, await d.actions());
+  const out = await decideCard(
+    d.sender,
+    id,
+    String(b.action || ""),
+    edits,
+    typeof b.answer === "string" ? b.answer : undefined,
+    await d.actions(),
+    d.publisher ? { publisher: d.publisher, site: d.site } : undefined
+  );
   if ("error" in out) return { status: 400, body: out };
   let followUp: FounderFollowUp | undefined;
   if (out.followUp) {

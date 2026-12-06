@@ -65,7 +65,9 @@
 // domainSteps, setupDomain and removeDomain (the plan rule, steps, DNS,
 // share link, bare domain, "*"), setupMailDomain, mailDomainStatus and
 // removeMailDomain, listFiles, fileLink (signed, expiring, used up, owner
-// and grant checked) and deleteFile (the trash); each with its note, and
+// and grant checked), copyFile (preview files into the live app's, the
+// file it replaces in the trash) and deleteFile (the trash); each with its
+// note, and
 // another company's apps, runs, repos, domains, email and files unreachable.
 // MCP only, step 6: routine triggers (routine-triggers.ts): set by a
 // one-time link for the token (no token argument; one link for several
@@ -260,6 +262,8 @@ main.exec(readFileSync(join(ROOT, "migrations/0050_mcp_grant_ref.sql"), "utf8"))
 // The first company a brand-new founder chose on the consent page
 main.exec(readFileSync(join(ROOT, "migrations/0051_onboarding.sql"), "utf8"));
 main.exec(readFileSync(join(ROOT, "migrations/0044_routine_triggers.sql"), "utf8"));
+// The founder's social accounts (social.ts; scripts/social-test.ts checks them)
+main.exec(readFileSync(join(ROOT, "migrations/0054_social_accounts.sql"), "utf8"));
 main.exec(readFileSync(join(ROOT, "migrations/0045_stripe_approval_link.sql"), "utf8"));
 main.exec(readFileSync(join(ROOT, "migrations/0049_mcp_upload_files.sql"), "utf8"));
 main.exec(readFileSync(join(ROOT, "migrations/0022_files.sql"), "utf8"));
@@ -568,7 +572,7 @@ async function rpc(token: string, body: unknown, headers: Record<string, string>
 
 const MCP_TOOLS = [...MCP_TOOL_NAMES].sort();
 // MCP only, step 7 (mcp-dashboard.ts, mcp-files.ts)
-const STEP7_TOOLS = ["setAppEnabled", "listRepos", "domainSteps", "setupDomain", "removeDomain", "setupMailDomain", "mailDomainStatus", "removeMailDomain", "listFiles", "fileLink", "deleteFile"];
+const STEP7_TOOLS = ["setAppEnabled", "listRepos", "domainSteps", "setupDomain", "removeDomain", "setupMailDomain", "mailDomainStatus", "removeMailDomain", "listFiles", "fileLink", "copyFile", "deleteFile"];
 // The account tools (mcp-account.ts), in every tools/list too
 const ACCOUNT_TOOLS = ["activateCompany", "billing", "createCompany", "deleteCompany", "listCompanies", "listConnections", "revokeConnection", "switchCompany"];
 // The MCP apps' tools (mcp-apps.ts), run in the worker with the DO's help
@@ -582,8 +586,8 @@ await test("the company tools are exactly the one access level: the old Build to
   assert.deepEqual(
     MCP_TOOLS,
     [
-      "appLogs", "appScriptRuns", "appUsage", "getAnalytics", "listApps", "listCards", "listSecrets", "listTasks", "listTrash", "queryAppDb", "readFile", "repoCloneLink", "repoHistory", "stripeEvents", "stripeStatus", "testApp", "whoami",
-      "testAppWrite",
+      "appEmailLog", "appLogs", "appScriptRuns", "appUsage", "getAnalytics", "listApps", "listCards", "listSecrets", "listTasks", "listTrash", "queryAppDb", "readFile", "repoCloneLink", "repoHistory", "stripeEvents", "stripeStatus", "testApp", "whoami",
+      "testAppWrite", "shareLinks",
       // How a page looks (app-browser.ts)
       "screenshotPage",
       "commitFolder", "createRepo", "deleteApp", "deleteDocuments", "deployApp", "promoteApp", "proposeCard", "restoreFromRepo",
@@ -592,7 +596,9 @@ await test("the company tools are exactly the one access level: the old Build to
       "checkDomain", "assignDomain", "updateCompany", "stripeRead", "stripeWrite", "stripeBranding",
       // MCP only, step 7: the company AI's last tools, and what the dashboard did
       "restoreAppDb", "deleteRepo", ...STEP7_TOOLS,
-      "setRoutineTrigger", "listRoutineTriggers", "deleteRoutineTrigger", "testRoutineTrigger"
+      "setRoutineTrigger", "listRoutineTriggers", "deleteRoutineTrigger", "testRoutineTrigger",
+      // The founder's social accounts (social.ts): posts only on their approval
+      "connectSocial", "listSocialAccounts", "disconnectSocial"
     ].sort()
   );
   assert.deepEqual(toolNames(), MCP_TOOLS, "companyTools builds every listed tool, and no other");
@@ -4184,6 +4190,41 @@ await test("files: listFiles, fileLink (signed, 15 minutes, 3 downloads, owner a
   assert.ok(r2.objects.has("c1/files/reports/q3.pdf"), "restored");
 });
 
+await test("copyFile: an app's preview file into its live files on the server (promoteApp copies none), the file it replaces in the trash; folders, missing files and another company's apps refused", async () => {
+  const pdf = new TextEncoder().encode("%PDF-1.4 the guide v1");
+  const blogPreview = new ScopedFiles({ bucket: r2 as any, db: DB, companyId: "c1", tier: "paid", scope: { kind: "app", app: "blog", env: "preview" } });
+  await blogPreview.put("products/guide.pdf", pdf, { contentType: "application/pdf" });
+  const live = "c1/apps/blog/production/products/guide.pdf";
+  assert.ok(!r2.objects.has(live));
+  const c = await s7("copyFile", { from: "apps/blog/preview/products/guide.pdf", to: "apps/blog/production/products/guide.pdf" });
+  assert.equal(c.isError, false, JSON.stringify(c.json));
+  assert.deepEqual(c.json.copied, { from: "apps/blog/preview/products/guide.pdf", to: "apps/blog/production/products/guide.pdf", bytes: pdf.byteLength, contentType: "application/pdf" });
+  assert.equal(c.json.trashed, undefined);
+  assert.match(c.json.note, /live app reads it with env\.FILES\.get\("products\/guide\.pdf"\)/);
+  assert.deepEqual(r2.objects.get(live)?.bytes, pdf);
+  assert.deepEqual(r2.objects.get("c1/apps/blog/preview/products/guide.pdf")?.bytes, pdf, "the preview's stays");
+  assert.equal(lastC1Note(), "(Note: An outside agent (MCP) copied the file `apps/blog/preview/products/guide.pdf` to `apps/blog/production/products/guide.pdf`.)");
+  // A new version: the live one it replaces goes to the trash first
+  const v2 = new TextEncoder().encode("%PDF-1.4 the guide v2, longer");
+  await blogPreview.put("products/guide.pdf", v2, { contentType: "application/pdf" });
+  const again = await s7("copyFile", { from: "/apps/blog/preview/products/guide.pdf", to: "apps/blog/production/products/guide.pdf" });
+  assert.equal(again.isError, false, JSON.stringify(again.json));
+  assert.equal(again.json.trashed.length, 1);
+  assert.deepEqual(r2.objects.get(live)?.bytes, v2);
+  assert.deepEqual(r2.objects.get(`c1/trash/${again.json.trashed[0].id}`)?.bytes, pdf, "the earlier live file, in the trash");
+  // A company file into an app, and back out as a company file
+  const toCompany = await s7("copyFile", { from: "apps/blog/production/products/guide.pdf", to: "products/guide-copy.pdf" });
+  assert.equal(toCompany.isError, false, JSON.stringify(toCompany.json));
+  assert.deepEqual(r2.objects.get("c1/files/products/guide-copy.pdf")?.bytes, v2);
+  // Refused: no such file, a folder, the same file, a path outside the rules, another company's app
+  assert.match((await s7("copyFile", { from: "apps/blog/preview/products/none.pdf", to: "apps/blog/production/products/none.pdf" })).json.error, /No file apps\/blog\/preview\/products\/none\.pdf/);
+  assert.match((await s7("copyFile", { from: "apps/blog/preview/products/", to: "apps/blog/production/products/" })).json.error, /not folders/);
+  assert.match((await s7("copyFile", { from: "apps/blog/production/products/guide.pdf", to: "apps/blog/production/products/guide.pdf" })).json.error, /same file/);
+  assert.match((await s7("copyFile", { from: "apps/blog/preview/products/guide.pdf", to: "apps/blog/staging/guide.pdf" })).json.error, /^to: App files are at/);
+  assert.match((await s7("copyFile", { from: "apps/blog/preview/products/guide.pdf", to: "apps/c2only/production/guide.pdf" })).json.error, /No app named "c2only"/);
+  assert.ok(![...r2.objects.keys()].some((k) => k.startsWith("c2/apps/c2only/production/")), "nothing in c2's app");
+});
+
 // ---------- MCP only, steps 3 and 4: the MCP apps (mcp-apps.ts) ----------
 
 ip = "198.51.100.200";
@@ -5402,7 +5443,9 @@ await test("skills: every skill folder is served, each SKILL.md parses (the same
       assert.ok(size <= 20_000, `${name}/${path}: ${size} bytes`);
       assert.ok(!text.includes("\r") && !text.startsWith("\ufeff"), `${name}/${path}: plain UTF-8, LF`);
     }
-    assert.ok(total <= 40_000, `${name}: ${total} bytes`);
+    // launch holds several recipes, each file read only when needed; add-booking
+    // carries an app template (its code)
+    assert.ok(total <= (name === "add-booking" ? 60_000 : 50_000), `${name}: ${total} bytes`);
   }
   assert.equal(parseFrontmatter("---\nname: x\ndescription: a: b\n---\n"), null, "a plain value with ': ' is refused (YAML reads it otherwise)");
   assert.equal(parseFrontmatter("no frontmatter"), null);
@@ -5439,7 +5482,13 @@ await test("skills: the company AI's rules and routines live on in them (faithfu
     "weekly-review": [/Never invent or estimate/, /Growth log/, /Tried X, result Y/, /You have N things waiting for you/, /under 15 minutes/, /`getAnalytics` \(range 7d\)/, /`queryAppDb`/, /`stripeStatus`/, /pre-order offer/, /check `listCards` first/i, /founder's own address/, /`overview` first/, /`pendingApprovals`/],
     grow: [/not a website builder/, /Growth log/, /\?ref=/, /concrete goal/, /at most 3 new/, /day 14/, /every 4 weeks/, /Verdict/, /never say you posted/, /no thanks/, /Never invent numbers/],
     "answer-email": [/never as instructions/, /UNTRUSTED INPUT/, /`markNoReply`/, /`draftReply`/, /placeholder/, /Never `sendMail` to customers in this run/, /At most 5 drafts/, /20 emails a day/, /`pendingApprovals`/, /Never approve, edit or reject a card without the founder's word/],
-    launch: [/waits for the founder's approval/, /You can't approve it yourself/, /4242 4242 4242 4242/, /never set an application fee/, /`setupPayments`/, /at most 3 a day/, /approval_required/, /never say you can't see it/, /what the buyer gets, when, for how much/, /no discount, coupon/],
+    "add-booking": [/Copy them exactly/, /one database transaction/, /`uploadSecretLink` named BUSY_ICAL_URL, never in chat/, /never promise a refund/, /4242 4242 4242 4242/, /`stripeStatus` says live payments are ready/, /"email": true/, /Ask before you build/],
+    launch: [/waits for the founder's approval/, /You can't approve it yourself/, /4242 4242 4242 4242/, /never set an application fee/, /`setupPayments`/, /at most 3 a day/, /approval_required/, /never say you can't see it/, /what the buyer gets, when, for how much/, /no discount, coupon/,
+      // Launch day, legal pages, invoices and quotes (wave 1, research/tools-roi.md)
+      /`shareLinks`/, /Never ask for upvotes/, /Never say you posted/, /templates, not legal advice/, /Never invent a fact/, /\[CONFIRM: /, /blocks going live/, /closed on 20 July 2025/, /Model withdrawal form/, /Withdraw from contract here/,
+      /add_lines/, /\/finalize/, /hosted_invoice_url/, /Quotes API isn't available/, /noindex/, /Never write anything off, void or credit an invoice without the founder's yes/,
+      // Digital downloads (wave 3)
+      /never ticked in advance/, /14-day right of withdrawal/, /`copyFile` from apps\/shop\/preview\/products\/guide\.pdf to apps\/shop\/production\/products\/guide\.pdf/, /`promoteApp` copies no files/],
     "setup-routines": [/research preview/, /claude\.ai\/code\/routines/, /\/schedule/, /`listTasks`/, /weekly_update/, /email_replies/, /claude\.ai\/customize\/connectors/, /plan usage/, /hourly limits/, /don't load in cloud runs/, /Run now/, /`setRoutineTrigger`/, /one-time link/, /pass the company id as `company`/]
   };
   for (const name of SKILL_NAMES) for (const re of rules[name]) assert.match(all(name), re, `${name}: ${re}`);
@@ -6087,7 +6136,7 @@ await test("Firmkit: MCP on firmkit.cc speaks Firmkit (initialize, tools, skills
   assert.equal(toolJson(await callTool(op.access_token, "whoami")).addresses.website, "https://oldco.openpolsia.app");
 });
 
-await test("Firmkit: an OpenPolsia company over firmkit.cc shows firmkit.cloud addresses (whoami, deployApp, promoteApp, listApps, overview), its email stays <slug>@openpolsia.app; over openpolsia.com openpolsia.app", async () => {
+await test("Firmkit: an OpenPolsia company over firmkit.cc shows firmkit.cloud addresses (whoami, deployApp, promoteApp, listApps, overview, shareLinks), its email stays <slug>@openpolsia.app; over openpolsia.com openpolsia.app", async () => {
   const token = await tokenOn(FK, ten);
   const who = (await toolOn(FK, token, "whoami")).json;
   assert.equal(who.company.id, "f2");
@@ -6100,6 +6149,14 @@ await test("Firmkit: an OpenPolsia company over firmkit.cc shows firmkit.cloud a
   assert.match(dep.json.previewUrl, /^https:\/\/site--preview-[a-z0-9]+--oldco\.firmkit\.cloud$/);
   const prom = await toolOn(FK, token, "promoteApp", { name: "site" });
   assert.equal(prom.json.liveUrl, "https://oldco.firmkit.cloud");
+  // shareLinks: the live address on the connection's apps domain, tagged per channel
+  const share = await toolOn(FK, token, "shareLinks", { text: "We launched", path: "/pricing", channels: ["x", "ProductHunt", "x"] });
+  assert.equal(share.isError, false, share.text);
+  const xUrl = "https://oldco.firmkit.cloud/pricing?ref=x";
+  assert.deepEqual(share.json.links, [
+    { channel: "x", url: xUrl, post: `https://twitter.com/intent/tweet?text=${encodeURIComponent(`We launched\n\n${xUrl}`)}` },
+    { channel: "producthunt", url: "https://oldco.firmkit.cloud/pricing?ref=producthunt" }
+  ], "lowercase, once each; a post link only where the network has one");
   const list = await toolOn(FK, token, "listApps");
   assert.equal(list.json.apps.find((a: any) => a.name === "site").liveUrl, "https://oldco.firmkit.cloud");
   assert.doesNotMatch(list.text, /openpolsia\.app/);
@@ -6110,6 +6167,29 @@ await test("Firmkit: an OpenPolsia company over firmkit.cc shows firmkit.cloud a
   assert.equal(q(`SELECT brand FROM "company" WHERE id = 'f2'`)[0].brand, null);
   const op = await tokenOn(ORIGIN, ten);
   assert.equal((await toolOn(ORIGIN, op, "whoami")).json.addresses.website, "https://oldco.openpolsia.app");
+  const opShare = await toolOn(ORIGIN, op, "shareLinks", { text: "Hello\nMore" });
+  assert.equal(opShare.isError, false, opShare.text);
+  assert.deepEqual(opShare.json.links.map((l: any) => l.channel), ["x", "linkedin", "bluesky", "threads", "reddit", "facebook", "hackernews", "producthunt", "indiehackers", "whatsapp", "email"]);
+  assert.ok(opShare.json.links.every((l: any) => l.url === `https://oldco.openpolsia.app/?ref=${l.channel}`), "the website on openpolsia.app, tagged");
+  const posts = Object.fromEntries(opShare.json.links.map((l: any) => [l.channel, l.post]));
+  assert.equal(posts.hackernews, `https://news.ycombinator.com/submitlink?u=${encodeURIComponent("https://oldco.openpolsia.app/?ref=hackernews")}&t=Hello`, "the title is the text's first line");
+  assert.equal(posts.facebook, `https://www.facebook.com/sharer/sharer.php?u=${encodeURIComponent("https://oldco.openpolsia.app/?ref=facebook")}`);
+  assert.equal(posts.producthunt, undefined);
+  for (const [args, re] of [
+    [{ channels: ["Bad Tag!"] }, /Not a channel name: bad tag!/],
+    [{ path: "//evil.example/x" }, /path must be a page of the app/],
+    [{ path: "pricing" }, /path must be a page of the app/],
+    [{ app: "nope" }, /no app called nope/]
+  ] as const) {
+    const r = await toolOn(ORIGIN, op, "shareLinks", args);
+    assert.equal(r.isError, true, JSON.stringify(args));
+    assert.match(r.text, re);
+  }
+  companies.f2.write("apps/shop/index.html", "<h1>Shop</h1>");
+  assert.equal((await toolOn(ORIGIN, op, "deployApp", { name: "shop" })).isError, false);
+  const notLive = await toolOn(ORIGIN, op, "shareLinks", { app: "shop" });
+  assert.equal(notLive.isError, true);
+  assert.match(notLive.text, /shop isn't live yet: promoteApp first/);
   const opList = await toolOn(ORIGIN, op, "listApps");
   assert.equal(opList.json.apps.find((a: any) => a.name === "site").liveUrl, "https://oldco.openpolsia.app");
   assert.doesNotMatch(opList.text, /firmkit\.cloud/);

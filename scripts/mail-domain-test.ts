@@ -625,7 +625,10 @@ await test("webhook: stored once per email (Resend retries), bad signature refus
   const other = JSON.stringify({ type: "email.received", data: { email_id: "e-2", to: ["hi@beta.io"] } });
   assert.deepEqual(await (await handleResendInbound(webhookRequest(other), env)).json(), { ignored: true });
   // Another event type
-  assert.deepEqual(await (await handleResendInbound(webhookRequest(JSON.stringify({ type: "email.sent", data: {} })), env)).json(), { ignored: true });
+  assert.deepEqual(await (await handleResendInbound(webhookRequest(JSON.stringify({ type: "email.opened", data: {} })), env)).json(), { ignored: true });
+  // The outbound events go to app email's handler (app-mail.ts: counted for
+  // the account, scripts/app-mail-test.ts), never to an inbox
+  assert.deepEqual(await (await handleResendInbound(webhookRequest(JSON.stringify({ type: "email.sent", data: {} })), env)).json(), { ok: true });
   assert.equal(doCalls.filter((c) => c.path === "/emails").length, 1);
 });
 

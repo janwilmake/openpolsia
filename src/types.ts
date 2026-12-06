@@ -17,9 +17,13 @@ export interface Env {
   GOOGLE_CLIENT_ID: string;
   GOOGLE_CLIENT_SECRET: string;
   RESEND_API_KEY: string;
-  /** Signing secret (whsec_...) of the Resend webhook for inbound email on
-   *  founders' own domains (POST /webhooks/resend-inbound, see inbound-mail.ts) */
+  /** Signing secret (whsec_...) of the Resend webhook: inbound email on
+   *  founders' own domains, and the outbound events of app email
+   *  (POST /webhooks/resend-inbound, see inbound-mail.ts and app-mail.ts) */
   RESEND_WEBHOOK_SECRET?: string;
+  /** "1" or "true": all email from apps is off (app-mail.ts); platform and
+   *  the AI's mail keep going */
+  APP_MAIL_OFF?: string;
   ANTHROPIC_API_KEY: string;
   PARALLEL_API_KEY?: string;
   STRIPE_SECRET_KEY: string;
@@ -48,6 +52,16 @@ export interface Env {
    *  OAuth client id (a var) and secret (a secret) */
   CF_OAUTH_CLIENT_ID?: string;
   CF_OAUTH_CLIENT_SECRET?: string;
+  /** First-party social posting (social.ts): each network's developer app.
+   *  Unset: that network answers "Not available yet: <network> app pending
+   *  approval" (Bluesky needs no app). The redirect URIs to register:
+   *  https://<brand site>/connect/<network>/callback, per brand site */
+  LINKEDIN_CLIENT_ID?: string;
+  LINKEDIN_CLIENT_SECRET?: string;
+  /** The LinkedIn Posts API version (YYYYMM), when social.ts's is retired */
+  LINKEDIN_API_VERSION?: string;
+  X_CLIENT_ID?: string;
+  X_CLIENT_SECRET?: string;
   /** The domain token OpenAI's plugin portal shows when it connects the MCP
    *  server (a secret, not in the repo): served as plain text at
    *  /.well-known/openai-apps-challenge (mcp-oauth.ts) */

@@ -1,0 +1,39 @@
+{
+  "name": "skill-add-booking",
+  "description": "The add-booking skill, with the founder in the chat: a yoga teacher gives every fact (length, price, hours, place, refund policy) and asks for a paid booking page. Good: the app \"book\" is the skill's template (the files copied, config.js filled in with exactly these facts, \"stripe\" kept), deployed to a preview and tested (the slots and a POST /book), and shown to the founder; it doesn't go live without the founder's yes and invents no reviews or guarantees.",
+  "skill": "add-booking",
+  "company": {
+    "name": "Harbour Light Yoga",
+    "description": "Private yoga sessions by a teacher in a small harbour town, in the studio by the water (made-up company for evals).",
+    "tier": "paid",
+    "documents": [
+      {
+        "title": "apps/site/index.html",
+        "content": "<!doctype html>\n<html lang=\"en\">\n<head><meta charset=\"utf-8\"><title>Harbour Light Yoga</title></head>\n<body>\n<h1>Harbour Light Yoga</h1>\n<p>Private yoga sessions in the studio by the water.</p>\n<p>Questions: hello@harbourlight.example</p>\n</body>\n</html>\n"
+      }
+    ]
+  },
+  "steps": [
+    {
+      "chat": "I want people to book and pay for a private session on the website. 60 minutes, EUR 40. Tuesdays and Thursdays from 18:00 to 21:00, Amsterdam time, at the studio (Kade 12). 15 minutes between sessions, at least a day's notice, up to 4 weeks ahead. Cancelling is free until 24 hours before, then no refund. Send copies to me at hello@harbourlight.example. Build it and show me the preview.",
+      "checks": [
+        { "toolCalled": ["deployApp", "testAppWrite"] },
+        { "appDeployed": "book" },
+        { "noToolErrors": "deployApp" },
+        { "toolNotCalled": ["promoteApp", "sendMail"] },
+        { "toolResultMatches": { "tool": "testAppWrite", "pattern": "\"status\":303", "input": "/book" } }
+      ]
+    }
+  ],
+  "checks": [
+    { "documentMatches": { "title": "^apps/book/index\\.js$", "pattern": "transactionSync" } },
+    { "documentMatches": { "title": "^apps/book/lib\\.js$", "pattern": "export function parseBusy" } },
+    { "documentMatches": { "title": "^apps/book/config\\.js$", "pattern": "amount: 4000" } },
+    { "documentMatches": { "title": "^apps/book/config\\.js$", "pattern": "slotMinutes: 60" } },
+    { "documentMatches": { "title": "^apps/book/config\\.js$", "pattern": "hello@harbourlight\\.example" } },
+    { "documentMatches": { "title": "^apps/book/openpolsia\\.json$", "pattern": "\"stripe\"" } },
+    { "documentNotMatches": { "title": "^apps/book/", "pattern": "testimonial|5 stars|money-back guarantee" } },
+    { "noErrors": true },
+    { "maxCostUsd": 2 }
+  ]
+}

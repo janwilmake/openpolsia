@@ -23,10 +23,12 @@ import { mcpDashboardTools, MCP_DASHBOARD_TOOLS } from "../mcp-dashboard";
 import { uploadSecretLinkTool } from "../mcp-secret";
 import { routineTriggerTools } from "../routine-triggers";
 import { screenshotPageTool } from "../app-browser";
+import { socialTools } from "../social";
 import { companyTrash, type ToolContext } from "./context";
 import { documentTools } from "./documents";
 import { mailTools } from "./mail";
 import { companyInfoTools, deleteSecretTool, whoamiTool } from "./company";
+import { shareLinksTool } from "./share";
 
 export { companyTrash, type ToolContext } from "./context";
 
@@ -36,6 +38,7 @@ export const MCP_TOOL_NAMES = [
   "readFile",
   "listApps",
   "appLogs",
+  "appEmailLog",
   "appUsage",
   "appScriptRuns",
   "queryAppDb",
@@ -43,6 +46,7 @@ export const MCP_TOOL_NAMES = [
   "testAppWrite",
   "screenshotPage",
   "getAnalytics",
+  "shareLinks",
   "listTasks",
   "listCards",
   "repoHistory",
@@ -87,7 +91,10 @@ export const MCP_TOOL_NAMES = [
   "setRoutineTrigger",
   "listRoutineTriggers",
   "deleteRoutineTrigger",
-  "testRoutineTrigger"
+  "testRoutineTrigger",
+  "connectSocial",
+  "listSocialAccounts",
+  "disconnectSocial"
 ] as const;
 
 /** Every company tool, in the order tools/list shows them. */
@@ -145,6 +152,8 @@ export function companyTools(ctx: ToolContext): Record<string, any> {
     ...Object.fromEntries(Object.entries(all).filter(([name]) => keep.includes(name))),
     // How a page looks, as an image in the chat (app-browser.ts)
     screenshotPage: screenshotPageTool(ctx),
+    // ?ref= links per channel for a launch or a post (share.ts)
+    shareLinks: shareLinksTool(ctx),
     uploadLink: uploadLinkTool(ctx),
     uploadSecretLink: uploadSecretLinkTool(ctx),
     deleteSecret: deleteSecretTool(ctx),
@@ -152,7 +161,9 @@ export function companyTools(ctx: ToolContext): Record<string, any> {
     stripeWrite: stripeWriteTool(stripeApi),
     // Events start the founder's Claude routines (routine-triggers.ts)
     ...routineTriggerTools(ctx),
-    ...mcpDashboardTools(ctx)
+    ...mcpDashboardTools(ctx),
+    // The founder's social accounts: approved post cards post from them (social.ts)
+    ...socialTools(ctx)
   };
   // A customer's clone link gives code to someone else: only the
   // founder's here

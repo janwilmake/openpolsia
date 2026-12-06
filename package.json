@@ -19,6 +19,7 @@
     "check:plan-wake": "node scripts/check.mjs plan-wake",
     "check:mail-domain": "node scripts/check.mjs mail-domain",
     "check:stripe": "node scripts/check.mjs stripe",
+    "check:booking": "node scripts/check.mjs booking",
     "check:usage": "node scripts/check.mjs usage",
     "check:reconcile": "node scripts/check.mjs reconcile",
     "check:trash": "node scripts/check.mjs trash",

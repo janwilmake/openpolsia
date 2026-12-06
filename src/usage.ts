@@ -25,6 +25,8 @@
 // - storage_byte_ms, r2_byte_ms: the size of the company's objects (their
 //   size reports) and of its files in R2 (file_object in D1), integrated
 //   over time: GB-month pro rata.
+// - emails: each email Resend sent for an app (app-mail.ts, in the company
+//   DO), $1 per 1,000.
 // - fetches, r2_class_a, r2_class_b: counted where they happen, outside
 //   the company DO (the fetch gateway, env.FILES), and sent to the company
 //   DO in batches within seconds (UsageBuffer).
@@ -73,7 +75,8 @@ export const USAGE_METRICS = {
   r2_class_a: "File writes and listings",
   r2_class_b: "File reads",
   ai_neurons: "AI (Workers AI neurons)",
-  browser_ms: "Screenshots and PDFs (browser ms)"
+  browser_ms: "Screenshots and PDFs (browser ms)",
+  emails: "Emails your apps sent"
 } as const;
 export type UsageMetric = keyof typeof USAGE_METRICS;
 export const METRIC_NAMES = Object.keys(USAGE_METRICS) as UsageMetric[];
@@ -123,7 +126,10 @@ export const USAGE_PRICES: Record<UsageMetric, number> = {
   r2_class_a: 4.5 / 1e6,
   r2_class_b: 0.36 / 1e6,
   ai_neurons: 0.011 / 1000,
-  browser_ms: 0.09 / 3_600_000
+  browser_ms: 0.09 / 3_600_000,
+  // Email from apps (app-mail.ts): Resend's price over the plan is $0.90
+  // per 1,000
+  emails: 1 / 1000
 };
 
 /** The monthly budget (USD): the plan's, and when the owner hears about
