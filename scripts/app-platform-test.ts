@@ -40,6 +40,7 @@ import {
   toBase64
 } from "../src/capabilities/hosting/app-ai";
 import {
+  FRONTIER_MIN_MAX_TOKENS,
   FRONTIER_MODELS,
   UNIFIED_BILLING_FEE,
   bindingBody,
@@ -654,13 +655,14 @@ await test("AI frontier (binding): the gateway and the company's metadata on the
       { ai, db: d1, meter: (n) => metered.push(n), frontier: { gatewayId: "apps" }, waitUntil: (p) => waits.push(p), wait: async () => {} },
       { ...caller, app: "chat" },
       SONNET,
-      { messages: [{ role: "system", content: "Be brief." }, { role: "user", content: "Hi" }], max_tokens: 800, temperature: 0.2 }
+      { messages: [{ role: "system", content: "Be brief." }, { role: "user", content: "Hi" }], max_tokens: 800 }
     );
     await Promise.all(waits);
     assert.equal(out.response, "Hello from Claude");
     assert.deepEqual(out.usage, { prompt_tokens: 1000, completion_tokens: 500 });
     assert.deepEqual(asked[0].options, { gateway: { id: "apps", metadata: { companyId: "c1", app: "chat" } }, returnRawResponse: true, extraHeaders: { "cf-aig-collect-log-payload": "false" } });
-    assert.deepEqual(asked[0].inputs, { messages: [{ role: "user", content: "Hi" }], system: "Be brief.", max_tokens: 800, temperature: 0.2 });
+    // 800 is raised to the floor: room for the thinking before the answer
+    assert.deepEqual(asked[0].inputs, { messages: [{ role: "user", content: "Hi" }], system: "Be brief.", max_tokens: FRONTIER_MIN_MAX_TOKENS });
     const usd = (1000 * 2 + 500 * 10) / 1e6;
     near(metered[0], (usd * 1.05) / NEURON_USD, "the provider's price plus 5%, in neurons");
     assert.equal(count("app_ai:c1"), Math.ceil((usd * 1.05) / NEURON_USD));
@@ -677,6 +679,23 @@ await test("AI frontier (binding): the gateway and the company's metadata on the
   assert.equal(out2.response, "ok");
   assert.deepEqual(gpt[0], { messages: [{ role: "user", content: "hi" }], max_completion_tokens: 1024 });
   await assert.rejects(runAppAi({ ai: oa, db: d1, meter: () => {}, frontier: { gatewayId: "apps" } }, caller, GPT, { prompt: "hi", temperature: 1 }), /temperature isn't available for OpenAI/);
+  // Claude 5.5 takes only the default temperature and top_p too (else the provider's 400): refused before anything runs
+  const never = { run: async () => assert.fail("must not run") };
+  for (const id of [SONNET, HAIKU]) {
+    await assert.rejects(runAppAi({ ai: never, db: d1, meter: () => assert.fail("not metered"), frontier: { gatewayId: "apps" } }, caller, id, { prompt: "hi", temperature: 0.2 }), /temperature isn't available for Claude's models: leave it out/);
+    await assert.rejects(runAppAi({ ai: never, db: d1, meter: () => assert.fail("not metered"), frontier: { gatewayId: "apps" } }, caller, id, { prompt: "hi", top_p: 0.9 }), /top_p isn't available for Claude's models: leave it out/);
+  }
+  // Gemini takes them; a max_tokens above the floor is kept
+  const gem: any[] = [];
+  const gg = { run: async (_m: string, inputs: any) => (gem.push(inputs), Response.json({ choices: [{ message: { content: "ok" } }], usage: { prompt_tokens: 5, completion_tokens: 1 } })) };
+  await runAppAi({ ai: gg, db: d1, meter: () => {}, frontier: { gatewayId: "apps" } }, caller, GEMINI, { prompt: "hi", temperature: 0.2, top_p: 0.9, max_tokens: 2000 });
+  assert.deepEqual(gem[0], { messages: [{ role: "user", content: "hi" }], temperature: 0.2, top_p: 0.9, max_tokens: 2000 });
+  // A small max_tokens can't leave no room for the answer after the thinking: raised to the floor (every provider)
+  await runAppAi({ ai: oa, db: d1, meter: () => {}, frontier: { gatewayId: "apps" } }, caller, GPT, { prompt: "hi", max_tokens: 20 });
+  assert.equal(gpt[gpt.length - 1].max_completion_tokens, FRONTIER_MIN_MAX_TOKENS);
+  assert.equal(FRONTIER_MIN_MAX_TOKENS, 1024);
+  const listed = (aiModelList({ gatewayId: "apps" }) as any[]).filter((m) => Object.prototype.hasOwnProperty.call(FRONTIER_MODELS, m.id));
+  assert.ok(listed.length === Object.keys(FRONTIER_MODELS).length && listed.every((m) => m.minMaxTokens === FRONTIER_MIN_MAX_TOKENS), "models() says so");
   // Only text, only these keys
   await assert.rejects(runAppAi({ ai: oa, db: d1, meter: () => {}, frontier: { gatewayId: "apps" } }, caller, SONNET, { prompt: "hi", tools: [] }), /Not available: tools/);
   await assert.rejects(runAppAi({ ai: oa, db: d1, meter: () => {}, frontier: { gatewayId: "apps" } }, caller, SONNET, imageMsg(png(10))), /content is text/);

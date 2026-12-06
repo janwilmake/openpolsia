@@ -65,6 +65,7 @@ import type { AppEnv, Tier } from "./app-serve";
 import { addDailyAmount, capDay, reserveDailyAmount, releaseDailyAmount } from "../../platform/caps";
 import { usageBuffer, companySink } from "../../platform/usage";
 import {
+  FRONTIER_MIN_MAX_TOKENS,
   FRONTIER_MODELS,
   UNIFIED_BILLING_FEE,
   checkFrontierInputs,
@@ -685,6 +686,7 @@ export function aiModelList(frontier?: FrontierConfig, opts: AiOptions = {}) {
         use: m.use,
         usdPerMillionInputTokens: r(m.inUsdPerM * fee, 4),
         usdPerMillionOutputTokens: r(m.outUsdPerM * fee, 4),
+        minMaxTokens: FRONTIER_MIN_MAX_TOKENS,
         ...(m.longFrom !== undefined ? { longPromptFromTokens: m.longFrom, longUsdPerMillionInputTokens: r(m.longInUsdPerM! * fee, 4), longUsdPerMillionOutputTokens: r(m.longOutUsdPerM! * fee, 4) } : {})
       });
     }
