@@ -19,7 +19,7 @@
 //   reads per company and day; X also counts each post read (caps.ts x_read).
 // - Clicks and sign-ups per network: the website's visits with ?ref=<network>
 //   (analytics.ts src) and its form posts from such a page (fsrc).
-// - Deleting: X, LinkedIn, Bluesky and a Facebook Page by their APIs (the
+// - Deleting: X, LinkedIn (a profile or a page), Bluesky, Mastodon and a Facebook Page by their APIs (the
 //   post and the replies we posted), Threads only with threads_delete;
 //   Instagram's and TikTok's APIs delete nothing: the founder deletes it in
 //   the app. A scheduled post is cancelled instead. Only on the founder's
@@ -52,6 +52,7 @@ import {
   type SocialNetwork
 } from "./social";
 import { isMetaNetwork, metaDelete, metaStats } from "./social-meta";
+import { mastodonDelete, mastodonStats } from "./social-mastodon";
 import { open } from "../../platform/secrets";
 
 export const STATS_TTL_MS = 60 * 60_000;
@@ -148,11 +149,12 @@ export function postRows(sql: any, connected: string[], opts: { card?: string; n
 
 /** The post's own ref (the first of payload._refs), or one read from its
  *  URL for posts from before refs were kept (X, LinkedIn, Bluesky,
- *  Facebook; Threads' and Instagram's URLs don't carry it). */
+ *  Facebook, Mastodon; Threads' and Instagram's URLs don't carry it). */
 export function rootRef(network: string, url: string, refs: string[] | undefined, row?: Pick<AccountRow, "account_id"> | null): string | null {
   if (refs?.length) return refs[0];
   if (network === "x") return url.match(/\/status\/(\d{1,25})(\/|$|\?)/)?.[1] || null;
-  if (network === "linkedin") return url.match(/\/feed\/update\/(urn:li:(?:share|ugcPost):\d{1,30})\/?$/)?.[1] || null;
+  if (network === "mastodon") return url.match(/^https:\/\/[^/]+\/@[^/]+\/([A-Za-z0-9_-]{1,64})$/)?.[1] || null;
+  if (network === "linkedin" || network === "linkedin_page") return url.match(/\/feed\/update\/(urn:li:(?:share|ugcPost):\d{1,30})\/?$/)?.[1] || null;
   if (network === "facebook") return url.match(/facebook\.com\/(\d{1,30}(?:_\d{1,30})?)$/)?.[1] || null;
   if (network === "bluesky" && row) {
     const rkey = url.match(/\/post\/([A-Za-z0-9._~:-]{1,512})$/)?.[1];
@@ -212,7 +214,12 @@ async function fetchStats(env: Env, row: AccountRow, refs: string[]): Promise<Re
     }
     return out;
   }
-  // LinkedIn, TikTok: none with this connection
+  if (n === "mastodon") {
+    // Public posts, read without a token
+    for (const ref of refs.slice(0, 25)) out[ref] = await mastodonStats(row, ref);
+    return out;
+  }
+  // LinkedIn (a profile's or a page's), TikTok: none with this connection
   for (const r of refs) out[r] = null;
   return out;
 }
@@ -223,6 +230,7 @@ async function deleteAt(env: Env, row: AccountRow, refs: string[]): Promise<{ ok
   const label = NETWORK_LABEL[n];
   if (n === "tiktok") return { error: "TikTok's API can't delete videos: delete it in the TikTok app." };
   if (isMetaNetwork(n)) return metaDelete(env, row, refs);
+  if (n === "mastodon") return mastodonDelete(env, row, refs);
   if (n === "x") {
     const token = await accessToken(env, row);
     if (typeof token !== "string") return token;
@@ -238,7 +246,7 @@ async function deleteAt(env: Env, row: AccountRow, refs: string[]): Promise<{ ok
     }
     return { ok: true };
   }
-  if (n === "linkedin") {
+  if (n === "linkedin" || n === "linkedin_page") {
     // The post (its comments go with it)
     const urn = refs[0];
     if (!/^urn:li:(share|ugcPost):\d{1,30}$/.test(urn || "")) return { error: "LinkedIn: this post's id isn't known." };
@@ -250,7 +258,7 @@ async function deleteAt(env: Env, row: AccountRow, refs: string[]): Promise<{ ok
     });
     if (r.status === 401) {
       await markReconnect(env.DB, row);
-      return { error: reconnectLine("linkedin") };
+      return { error: reconnectLine(n) };
     }
     if (r.status !== 204 && r.status !== 200 && r.status !== 404) return { error: `LinkedIn didn't delete it (${r.status || "no answer"}).` };
     return { ok: true };
@@ -313,7 +321,7 @@ export async function withStats(env: Env, sql: any, companyId: string, rows: Pos
     const row = await accountRow(env.DB, companyId, n).catch(() => null);
     if (!row || row.last_error === "reconnect") continue;
     // The networks that give no numbers cost nothing to ask
-    const free = n === "linkedin" || n === "tiktok";
+    const free = n === "linkedin" || n === "linkedin_page" || n === "tiktok";
     if (!free && !(await reserveDailyLimit(env.DB, `social_stats:${companyId}`, STATS_FETCHES_PER_DAY))) {
       notes.push(`Numbers: ${STATS_FETCHES_PER_DAY} reads today, the most a day; the ones shown may be older.`);
       break;
@@ -434,7 +442,7 @@ export function socialPostTools(ctx: ToolContext) {
 
     deletePost: tool({
       description:
-        "Delete a published post at the network, with the thread replies and first comment posted with it (X, LinkedIn, Bluesky, a Facebook Page; Threads when the connection may delete), or cancel a scheduled post before it goes out. Instagram's and TikTok's APIs can't delete: it says so (the founder deletes it in the app). Can't be undone: only when the founder clearly asks for this post to go.",
+        "Delete a published post at the network, with the thread replies and first comment posted with it (X, LinkedIn, a LinkedIn page, Bluesky, Mastodon, a Facebook Page; Threads when the connection may delete), or cancel a scheduled post before it goes out. Instagram's and TikTok's APIs can't delete: it says so (the founder deletes it in the app). Can't be undone: only when the founder clearly asks for this post to go.",
       inputSchema: z.object({
         card: z.string().describe("The post card's id (listPosts)"),
         network: networks.optional().describe("Only on this network (default: every network it was posted on or is scheduled for)")

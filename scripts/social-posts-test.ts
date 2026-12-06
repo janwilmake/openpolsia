@@ -25,6 +25,8 @@
 //   without insights), cached an hour, the day's reads limited; the line
 //   per network with clicks and sign-ups from ?ref= (analytics' src and
 //   fsrc), also in the overview.
+// - Mastodon (a reply chain, its public counts, delete) and a LinkedIn page
+//   (the comment as the organization).
 // - deletePost: X and Bluesky (the replies first), LinkedIn, a Facebook
 //   Page; Threads without threads_delete, Instagram and TikTok say so.
 import assert from "node:assert/strict";
@@ -108,7 +110,7 @@ main.exec(
   `CREATE TABLE "company" (id TEXT PRIMARY KEY, user_id TEXT NOT NULL, name TEXT NOT NULL, slug TEXT, description TEXT, method TEXT, source_input TEXT, created_at TEXT, active INTEGER, activated_at TEXT);`
 );
 main.exec(`CREATE TABLE eval_company (id TEXT PRIMARY KEY)`);
-for (const m of ["0013_daily_caps", "0038_mcp", "0042_mcp_sessions", "0050_mcp_grant_ref", "0054_social_accounts", "0057_social_meta"])
+for (const m of ["0013_daily_caps", "0038_mcp", "0042_mcp_sessions", "0050_mcp_grant_ref", "0054_social_accounts", "0057_social_meta", "0058_social_mastodon"])
   main.exec(readFileSync(join(ROOT, `migrations/${m}.sql`), "utf8"));
 const DB = d1(main);
 const q = (sql: string, ...args: any[]) => (main.prepare(sql).all(...args) as any[]).map((r) => ({ ...r }));
@@ -1290,6 +1292,61 @@ await test("Threads: the thread as replies to the post before (reply_to_id), eac
   main.prepare("UPDATE social_account SET scopes = scopes || ',pages_manage_engagement' WHERE network = 'facebook'").run();
   assert.equal(await replyModeOf(env, "c1", "facebook"), "comment");
   assert.equal(await replyModeOf(env, "c1", "instagram"), null);
+});
+
+await test("Mastodon: the thread as replies in order (in_reply_to_id), each with ?ref=; its public counts; deleted replies first", async () => {
+  const M = "https://mastodon.social";
+  routes[`${M}/api/v2/instance`] = () => Response.json({ domain: "mastodon.social", configuration: { statuses: { max_characters: 500, max_media_attachments: 4, characters_reserved_per_url: 23 } } });
+  const made: any[] = [];
+  const gone: string[] = [];
+  routes[`${M}/api/v1/statuses`] = (s) => {
+    if (s.method === "DELETE") {
+      gone.push(s.url.split("/").pop()!);
+      return Response.json({});
+    }
+    if (s.method === "GET") return Response.json({ id: s.url.split("/").pop(), favourites_count: 9, replies_count: 2, reblogs_count: 4 });
+    const b = JSON.parse(s.body);
+    made.push({ ...b, key: s.headers["idempotency-key"] });
+    const id = String(110000 + made.length);
+    return Response.json({ id, url: `${M}/@acme/${id}` });
+  };
+  await saveAccount(env, "c1", "mastodon", { profile: { id: "109", handle: "acme@mastodon.social" }, tokens: { access: "ms-token", clientId: "ms-client" }, pds: M, grantId: "g1" });
+  const id = (await tool("proposeCard", { kind: "post", title: "Toot", payload: { text: "M1", thread: ["M2"], firstComment: "M3 acme.openpolsia.app", channels: ["mastodon"] } })).json.card.id;
+  const r = await app("decideCard", { id, decision: "approve" });
+  assert.equal(r.isError, false, r.text);
+  assert.deepEqual(
+    made.map((m) => [m.status, m.in_reply_to_id || null, m.visibility]),
+    [
+      ["M1", null, "public"],
+      ["M2", "110001", "public"],
+      ["M3 https://acme.openpolsia.app/?ref=mastodon", "110002", "public"]
+    ]
+  );
+  assert.ok(made.every((m) => /^[0-9a-f]{64}$/.test(m.key)), "each with an idempotency key");
+  assert.notEqual(made[1].key, made[2].key);
+  assert.deepEqual(payloadOf(id)._refs.mastodon, ["110001", "110002", "110003"]);
+  const l = await tool("listPosts", { card: id });
+  assert.equal(l.json.posts[0].stats, "9 likes · 2 comments · 4 shares");
+  assert.equal(sent(`${M}/api/v1/statuses/110001`, "GET").at(-1)!.headers.authorization, undefined, "read without the token");
+  const d = await tool("deletePost", { card: id });
+  assert.deepEqual(d.json.deleted, ["mastodon"]);
+  assert.deepEqual(gone, ["110003", "110002", "110001"]);
+  assert.equal(sent(`${M}/api/v1/statuses/110003`, "DELETE")[0].headers.authorization, "Bearer ms-token");
+});
+
+await test("a LinkedIn company page: the first comment as the organization; the post deleted", async () => {
+  Object.assign(env, { LINKEDIN_PAGES: "1", LINKEDIN_PAGES_CLIENT_ID: "lp-client", LINKEDIN_PAGES_CLIENT_SECRET: "lp-secret" });
+  await saveAccount(env, "c1", "linkedin_page", { profile: { id: "12345", name: "Acme Inc" }, tokens: { access: "lp", expiresAt: days(50) }, grantId: "g1" });
+  const id = (await tool("proposeCard", { kind: "post", title: "Page", payload: { text: "Page news", firstComment: "Link: acme.openpolsia.app", channels: ["linkedin_page"] } })).json.card.id;
+  const r = await app("decideCard", { id, decision: "approve" });
+  assert.equal(r.isError, false, r.text);
+  assert.equal(liPosts.at(-1).author, "urn:li:organization:12345");
+  const cm = liComments.at(-1)!;
+  assert.deepEqual(cm.body.actor, "urn:li:organization:12345");
+  assert.equal(cm.body.message.text, "Link: https://acme.openpolsia.app/?ref=linkedin_page");
+  const d0 = sent("https://api.linkedin.com/rest/posts/", "DELETE").length;
+  assert.deepEqual((await tool("deletePost", { card: id })).json.deleted, ["linkedin_page"]);
+  assert.equal(sent("https://api.linkedin.com/rest/posts/", "DELETE").length, d0 + 1);
 });
 
 console.log(`\n${passed} passed, ${failed} failed`);

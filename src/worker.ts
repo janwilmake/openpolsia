@@ -21,6 +21,7 @@ import {
 import { parseAppHost, resolveAppHost, MAIN_APP, type AppTarget } from "./capabilities/hosting/apps";
 import { appEdge } from "./capabilities/hosting/app-edge";
 import { activeOwnDomains } from "./capabilities/hosting/app-address";
+import { COMPANY_SEO_COLUMNS, seoTarget } from "./capabilities/hosting/app-seo";
 import { PLATFORM_DOMAIN, companyAddress, isPlatformApex, isSitesApex, onPlatformDomain, onSitesDomain, siteLabel, slugOfCompanyAddress } from "./platform/hosts";
 import { handleDomainRoutes, domainPage } from "./capabilities/domains/domain-routes";
 import { checkPendingDomains, aliasRedirect } from "./capabilities/domains/domain-setup";
@@ -49,7 +50,7 @@ import { handleMcpUpload, pruneMcpUploads, UPLOAD_PATH } from "./mcp/mcp-upload"
 import { handleUploadFiles, pruneUploadFiles, UPLOAD_FILES_PATH } from "./mcp/mcp-upload-files";
 import { handleMcpSecretLink, pruneMcpSecretLinks, SECRET_LINK_PATH } from "./mcp/mcp-secret";
 import { handleSocialConnect, SOCIAL_CONNECT_PATH } from "./capabilities/social/social-connect";
-import { pruneSocialLinks } from "./capabilities/social/social";
+import { pruneLinkedInPageChoices, pruneSocialLinks } from "./capabilities/social/social";
 import { META_PATH, metaCron } from "./capabilities/social/social-meta";
 import { handleMcpFileLink, FILE_LINK_PATH } from "./mcp/mcp-files";
 import { handleMcpOAuth, listUserGrants, revokeGrant, pruneMcpAuth, MCP_PATH } from "./mcp/mcp-oauth";
@@ -142,13 +143,22 @@ async function resolveCompanyHost(request: Request, env: Env, hostname: string):
 
   const label = siteLabel(hostname);
   if (label && label !== "www") {
-    const company = await env.DB.prepare(`SELECT id, slug FROM "company" WHERE slug = ?`)
+    const company = await env.DB.prepare(`SELECT id, slug, ${COMPANY_SEO_COLUMNS} FROM "company" WHERE slug = ?`)
       .bind(label)
-      .first<{ id: string; slug: string }>();
+      .first<{ id: string; slug: string; brand?: string | null; inactive?: number | null }>();
     if (!company) return new Response("Company not found", { status: 404 });
     // The website on an active own domain: its only address (AppEdge.serve redirects)
     const ownHost = (await activeOwnDomains(env.DB, company.id))[MAIN_APP]?.production;
-    return { companyId: company.id, slug: company.slug, app: MAIN_APP, env: "production", via: "subdomain", ...(ownHost ? { ownHost } : {}) };
+    return {
+      companyId: company.id,
+      slug: company.slug,
+      app: MAIN_APP,
+      env: "production",
+      via: "subdomain",
+      ...(ownHost ? { ownHost } : {}),
+      // Search engines: its one address, or noindex (app-seo.ts)
+      ...seoTarget(company, hostname, company.slug, "production", ownHost)
+    };
   }
 
   // Custom domains (Cloudflare for SaaS, see domains.ts): any other hostname
@@ -162,12 +172,14 @@ async function resolveCompanyHost(request: Request, env: Env, hostname: string):
       if (redirect) return redirect;
     }
     if (!domain || !isServable(domain)) return new Response("Not found", { status: 404 });
-    const company = await env.DB.prepare(`SELECT id, slug FROM "company" WHERE id = ?`)
+    const company = await env.DB.prepare(`SELECT id, slug, ${COMPANY_SEO_COLUMNS} FROM "company" WHERE id = ?`)
       .bind(domain.company_id)
-      .first<{ id: string; slug: string }>();
+      .first<{ id: string; slug: string; brand?: string | null; inactive?: number | null }>();
     if (!company) return new Response("Not found", { status: 404 });
     const t = targetOf(domain);
-    return { companyId: company.id, slug: company.slug, app: t.app, env: t.env, via: "custom-domain" };
+    // The own domain is the app's canonical address itself; a preview
+    // domain or an inactive company's: noindex
+    return { companyId: company.id, slug: company.slug, app: t.app, env: t.env, via: "custom-domain", ...seoTarget(company, hostname, "", t.env, hostname) };
   }
   return null;
 }
@@ -229,6 +241,8 @@ export default {
       ctx.waitUntil(pruneWalletLinks(env.DB).catch((e) => console.log("wallet link prune failed", String(e).slice(0, 120))));
       ctx.waitUntil(expireCredits(env.DB).catch((e) => console.log("wallet expiry failed", String(e).slice(0, 120))));
       ctx.waitUntil(pruneSocialLinks(env.DB).catch((e) => console.log("social link prune failed", String(e).slice(0, 120))));
+      // LinkedIn Page choices nobody made: gone, their sign-in's token revoked
+      ctx.waitUntil(pruneLinkedInPageChoices(env).catch((e) => console.log("linkedin page choice prune failed", String(e).slice(0, 120))));
       // Threads and Instagram tokens renewed before their 60 days end; old Facebook Page choices
       ctx.waitUntil(metaCron(env).catch((e) => console.log("meta social cron failed", String(e).slice(0, 120))));
       // Reminders to set up the weekly review, until it emails the founder (weekly-review.ts)

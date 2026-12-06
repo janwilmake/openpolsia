@@ -104,8 +104,10 @@ import {
   type HostSpec,
   NotTheApp,
   MAIN_CLASS,
-  MAIN_OBJECT
+  MAIN_OBJECT,
+  isNoindex
 } from "./app-serve";
+import { indexNowKey, withCanonical, type SeoContext } from "./app-seo";
 import { hostStub, withSpec } from "./app-host";
 import { ownDomainRedirect, sentToOwnDomain } from "./app-address";
 import { budgetReachedPage, EDGE_CPU_MS, CPU_CHARGE_MAX_MS } from "../../platform/usage";
@@ -487,7 +489,7 @@ export class AppEdge {
       return unavailable();
     }
     const url = new URL(request.url);
-    const gate = visitGate(rec, { url, method: request.method, via: target.via, token: target.token });
+    const gate = visitGate(rec, { url, method: request.method, via: target.via, token: target.token, noindex: target.noindex });
     if ("response" in gate) return gate.response;
     // The secret preview link of an app with an active preview domain: one
     // preview address, so it goes there (after the token was checked, so a
@@ -499,19 +501,34 @@ export class AppEdge {
     const appRequest = visitorRequest(request, request.url);
     let out: ServeOutcome;
     const started = this.now();
+    // Search engines (app-seo.ts): the app's canonical address, noindex
+    const noindex = isNoindex(rec, target.noindex);
+    const seo: SeoContext = {
+      origin: (target.env === "production" && target.canonical) || url.origin,
+      noindex,
+      indexNowKey: () => this.indexNowKey(target.companyId, env.BETTER_AUTH_SECRET || "")
+    };
     try {
-      out = await serveRecord(rec, appRequest, {
-        file: (v, path) => this.file(control, target.companyId, v, path),
-        image: (v, path) => this.image(control, target.companyId, v, path),
-        run: (req) => this.run(env, ctx, control, target, rec, req)
-      });
+      out = await serveRecord(
+        rec,
+        appRequest,
+        {
+          file: (v, path) => this.file(control, target.companyId, v, path),
+          image: (v, path) => this.image(control, target.companyId, v, path),
+          run: (req) => this.run(env, ctx, control, target, rec, req)
+        },
+        seo
+      );
     } catch (e) {
       // A file or the app's code couldn't be read from the DO: OpenPolsia's
       // failure, not the app's (no lastError, no failure metric)
       console.error("app edge: not served", target.companyId, target.app, String(e).slice(0, 200));
       return unavailable();
     }
-    let response = adjustHeaders(out.response, target.env === "preview" ? { "X-Robots-Tag": "noindex, nofollow" } : {});
+    let response = adjustHeaders(out.response, noindex ? { "X-Robots-Tag": "noindex, nofollow" } : {});
+    // Another address of a live app (the other brand's host, a request not
+    // sent on to the own domain): which one counts
+    if (target.env === "production" && !noindex) response = withCanonical(response, target.canonical, url);
     const country = String((request as any).cf?.country || "");
     // CPU: a stateless worker's real CPU comes from its trace (AppTail);
     // without a tail, its wall time to the end of its body, charged at most
@@ -644,6 +661,17 @@ export class AppEdge {
     } catch (e) {
       console.error("app edge: report lost", companyId, String(e).slice(0, 200));
     }
+  }
+
+  /** The company's IndexNow key (app-seo.ts), kept per isolate. */
+  private keys = new Map<string, Promise<string>>();
+  private indexNowKey(companyId: string, secret: string): Promise<string> {
+    let k = this.keys.get(companyId);
+    if (!k) {
+      if (this.keys.size >= this.limits.hosts) this.keys.clear();
+      this.keys.set(companyId, (k = indexNowKey(companyId, secret)));
+    }
+    return k;
   }
 
   /** The company's burst limit (APP_RATE): true when this request may run
