@@ -54,7 +54,7 @@ Connection → company → live site → sign-up → sale → week-2 active, per
 
 ### 4. First sale in one prompt
 
-- **Payments (done):** Stripe Connect Express, a Stripe account per company, a Stripe-identical API (`stripe.openpolsia.com/v1`, `env.STRIPE_KEY` in apps), test mode in previews. Live writes wait for the founder's click on a one-use confirm link (`src/stripe-approval-link.ts`). Fee on sales: 10% of each payment, Stripe's fees included (`src/capabilities/payments/fee.ts`, Jan 6 Dec 2026); the earlier monthly brackets stay only for December 2026 and the 30-day notice month after the change (`stripe-fee-rebates.ts`). Big volume: a per-company rate by agreement.
+- **Payments (done):** Stripe Connect Express, a Stripe account per company, a Stripe-identical API (`stripe.openpolsia.com/v1`, `env.STRIPE_KEY` in apps), test mode in previews. Live writes wait for the founder's click on a one-use confirm link (`src/stripe-approval-link.ts`). Fee on sales: 10% of each payment, at least €0.30, Stripe's fees included (`src/capabilities/payments/fee.ts`, Jan 6 Dec 2026); the earlier monthly brackets stay only for December 2026 and the 30-day notice month after the change (`stripe-fee-rebates.ts`). Big volume: a per-company rate by agreement.
 - **Email from apps (plan in progress: `research/email-from-apps.md`):** a confirmation to every sign-up, order confirmations, password resets, a "launch to your list" email at about 20 sign-ups. From the company's address, with limits and unsubscribe.
 
 ### 5. Tool waves, first-party first

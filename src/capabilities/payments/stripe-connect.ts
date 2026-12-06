@@ -50,7 +50,7 @@ import { activeOwnDomains, websiteAddress } from "../hosting/app-address";
 import { companyAddress } from "../../platform/hosts";
 import { outreachDoor, stripeCustomer, stripeLostRefs } from "../email/outreach";
 import { settledMonth, markFeeMonthDue, feeBrackets } from "./fee-tiers";
-import { companyFeeBps, feeFlatFrom } from "./fee";
+import { companyFeeBps, feeFlatFrom, paymentFee } from "./fee";
 
 export const STRIPE_API_HOST = "stripe.openpolsia.com";
 /** Every call and webhook endpoint uses this API version (the one of the
@@ -1841,26 +1841,43 @@ export async function paymentsSummary(
   }
   const [test, live] = await Promise.all([getAccount(env.DB, companyId, "test"), getAccount(env.DB, companyId, "live")]);
   // The fee net of what was refunded of it (on refunds it goes back); where
-  // Stripe didn't say the fee, the company's rate of what wasn't refunded
-  // (fee.ts), and for payments from before the flat fee about 20% (of all
-  // of it for payments from before fees went back: their fee was kept)
+  // Stripe didn't say the fee, each payment's fee by the company's rate and
+  // the minimum (fee.ts paymentFee) on what wasn't refunded, and for
+  // payments from before the flat fee about 20% (of all of it for payments
+  // from before fees went back: their fee was kept)
   type Row = { mode: StripeMode; currency: string; payments: number; gross: number; refunds: number; disputes: number; known_fee: number; unknown_old: number; unknown_new: number };
   const [since, flatFrom, feeBps] = await Promise.all([feeReturnsFrom(env), feeFlatFrom(env), companyFeeBps(env.DB, companyId)]);
   const isoOf = (t: number) => (Number.isFinite(t) ? new Date(t * 1000).toISOString() : "9999");
+  const filter = `company_id = ?3${opts.since ? " AND created_at >= ?4" : ""}`;
+  const binds = [isoOf(since), isoOf(flatFrom), companyId, ...(opts.since ? [opts.since] : [])];
   const { results: rows } = await env.DB.prepare(
     `SELECT mode, currency, SUM(CASE WHEN captured > 0 THEN 1 ELSE 0 END) AS payments, SUM(captured) AS gross, SUM(refunded) AS refunds,
        SUM(disputed_lost) AS disputes, SUM(CASE WHEN fee IS NULL THEN 0 ELSE MAX(0, fee - fee_refunded) END) AS known_fee,
        SUM(CASE WHEN fee IS NOT NULL OR created_at >= ?2 THEN 0 WHEN created_at >= ?1 THEN MAX(0, captured - refunded - disputed_lost) ELSE captured END) AS unknown_old,
-       SUM(CASE WHEN fee IS NOT NULL OR created_at < ?2 THEN 0 ELSE MAX(0, captured - refunded - disputed_lost) END) AS unknown_new
-     FROM stripe_charge WHERE company_id = ?3${opts.since ? " AND created_at >= ?4" : ""} GROUP BY mode, currency ORDER BY gross DESC`
+       SUM(CASE WHEN fee IS NOT NULL OR created_at < ?2 OR captured <= 0 THEN 0 ELSE 1 END) AS unknown_new
+     FROM stripe_charge WHERE ${filter} GROUP BY mode, currency ORDER BY gross DESC`
   )
-    .bind(isoOf(since), isoOf(flatFrom), companyId, ...(opts.since ? [opts.since] : []))
+    .bind(...binds)
     .all<Row>();
+  // The flat fee per payment (a minimum per payment can't be summed in SQL)
+  const flatEstimate = new Map<string, number>();
+  if (rows.some((r) => Number(r.unknown_new) > 0)) {
+    const { results: unknown } = await env.DB.prepare(
+      `SELECT mode, currency, captured, refunded, disputed_lost FROM stripe_charge WHERE ${filter} AND fee IS NULL AND created_at >= ?2 AND captured > 0 LIMIT 5000`
+    )
+      .bind(...binds)
+      .all<{ mode: StripeMode; currency: string; captured: number; refunded: number; disputed_lost: number }>();
+    for (const c of unknown || []) {
+      const left = Math.max(0, c.captured - c.refunded - (Number(c.disputed_lost) || 0));
+      const key = `${c.mode}:${c.currency}`;
+      flatEstimate.set(key, (flatEstimate.get(key) || 0) + (paymentFee(c.captured, c.currency, feeBps) * left) / c.captured);
+    }
+  }
   const revenue: Record<StripeMode, RevenueLine[]> = { test: [], live: [] };
   for (const r of rows) {
     const unknownOld = Number(r.unknown_old) || 0;
     const unknownNew = Number(r.unknown_new) || 0;
-    const fee = (Number(r.known_fee) || 0) + Math.round(unknownOld * PLATFORM_FEE_SHARE) + Math.round((unknownNew * feeBps) / 10_000);
+    const fee = (Number(r.known_fee) || 0) + Math.round(unknownOld * PLATFORM_FEE_SHARE) + Math.round(flatEstimate.get(`${r.mode}:${r.currency}`) || 0);
     const gross = Number(r.gross) || 0;
     const refunds = Number(r.refunds) || 0;
     const disputes = Number(r.disputes) || 0;

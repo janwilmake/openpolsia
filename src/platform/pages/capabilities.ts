@@ -258,7 +258,7 @@ export const CAPABILITIES: Capability[] = [
       ["Plan", "Company plan (payments in your apps)"],
       ["Account", "Each company has its own Stripe account in your name; Stripe pays out to your bank"],
       ["Safety", "Every live Stripe write waits for your click on a confirmation link; live refunds are capped per day"],
-      ["Fee on sales", "10% of each payment, Stripe's fees included. Selling more than $10,000 a month? Talk to us for a lower rate"]
+      ["Fee on sales", "10% of each payment (at least €0.30), Stripe's fees included. Selling more than $10,000 a month? Talk to us for a lower rate"]
     ],
     faq: [
       ["Can my AI move money on its own?", "No. Test mode and reads run at once; a live payment, refund, price or any other live change waits for your click, signed in, in your browser."],

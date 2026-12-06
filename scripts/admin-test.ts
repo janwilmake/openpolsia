@@ -191,7 +191,7 @@ async function main() {
   ok((main.prepare(`SELECT fee_bps FROM "company" WHERE id = 'co1'`).get() as any).fee_bps === 750, "fee rate: stored on the company");
   for (const bad of [1001, 7.5, -1, "750", undefined]) ok((await call("POST", "/admin/api/company/acme/stripe/fee-rate", { body: { bps: bad } })).status === 400, `fee rate: ${String(bad)} refused`);
   const cleared = await call("POST", "/admin/api/company/acme/stripe/fee-rate", { body: { bps: null } });
-  ok(cleared.status === 200 && cleared.data.fee === "10% of each payment, Stripe's fees included" && (main.prepare(`SELECT fee_bps FROM "company" WHERE id = 'co1'`).get() as any).fee_bps === null, "fee rate: null is the standard 10% again", cleared.data);
+  ok(cleared.status === 200 && cleared.data.fee === "10% of each payment (at least €0.30), Stripe's fees included" && (main.prepare(`SELECT fee_bps FROM "company" WHERE id = 'co1'`).get() as any).fee_bps === null, "fee rate: null is the standard 10% again", cleared.data);
 
   // Existing subscribers onto the $20 price with at least 2 companies (plan-move.ts), Stripe mocked
   {

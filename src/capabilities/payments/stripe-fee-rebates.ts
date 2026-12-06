@@ -72,7 +72,7 @@
 import type { Env } from "../../platform/types";
 import { platformCall, platformKey, getAccount, addRevenue, feeShare, countedLostDisputes, StripeApiError, STRIPE_MODES, FEE_BY_STRIPE, type StripeMode } from "./stripe-connect";
 import { bracketFee, bracketMonths, feeBrackets, feeTiersFrom, inBrackets, isMonth, monthOf, monthRange, previousMonth, STRIPE_FEE_BPS, type BracketMonths } from "./fee-tiers";
-import { FEE_BPS, feeFlatFrom } from "./fee";
+import { FEE_BPS, companyFeeBps, feeFlatFrom, paymentFee } from "./fee";
 
 /** Per cron run: months checked (live first) and Stripe calls; per month
  *  in a run: Stripe calls; how long a check may take; the wait after a
@@ -120,8 +120,9 @@ export interface PlanCurrency {
   /** Payments that settle in it, and their revenue */
   payments: number;
   revenue: number;
-  /** Of the revenue: payments from the flat fee's start (fee.ts) */
+  /** Of the revenue: payments from the flat fee's start (fee.ts), and their fee */
   flatRevenue: number;
+  flatFee: number;
   /** Fees in it: what was kept, the bracket fee's share, owed */
   kept: number;
   target: number;
@@ -148,11 +149,15 @@ const byId = (a: { id: string }, b: { id: string }) => (a.id < b.id ? -1 : a.id 
 
 /** A month's fee in euro cents: the brackets on its whole revenue, or, when
  *  lower, the brackets on the payments from before the flat fee's start
- *  plus 10% (rounded up) of those from it (fee.ts). Without flat payments:
- *  the brackets. */
-export function monthTarget(revenueEur: number, flatRevenueEur: number): number {
+ *  plus the flat fee of those from it (`flatFeeEur`: each payment's fee,
+ *  fee.ts paymentFee, on what wasn't refunded; without it 10% of their
+ *  revenue). Without flat payments: the brackets. `ceiling` false (a month
+ *  after the bracket months): the flat fee alone. */
+export function monthTarget(revenueEur: number, flatRevenueEur: number, flatFeeEur?: number, ceiling = true): number {
   const flat = Math.max(0, Math.min(revenueEur, flatRevenueEur));
-  return Math.min(bracketFee(revenueEur), bracketFee(revenueEur - flat) + Math.ceil((flat * FEE_BPS) / 10_000));
+  const fee = Math.max(0, Math.ceil((flatFeeEur ?? (flat * FEE_BPS) / 10_000) - 1e-9));
+  const own = bracketFee(revenueEur - flat) + fee;
+  return ceiling ? Math.min(bracketFee(revenueEur), own) : own;
 }
 
 /** One company's month: its fee (monthTarget) once on the revenue of all
@@ -161,20 +166,31 @@ export function monthTarget(revenueEur: number, flatRevenueEur: number): number 
  *  first (fewest calls). `rates`: euro cents per unit. A currency without a
  *  rate stays as Stripe took it on its own when what was kept in it is at
  *  least the most its revenue can add to the month's fee (20% of the part
- *  from before the flat start, 10% of the rest), else the whole month
- *  does. Pure. */
-export function planMonth(input: { payments: { currency: string; revenue: number; flat?: boolean }[]; fees: MonthFee[]; rates: Record<string, number> }): MonthPlan {
+ *  from before the flat start, the flat fee of the rest), else the whole
+ *  month does. A flat payment's `flatFee`: its fee by the company's rate
+ *  and minimum on what wasn't refunded (without it, 10% of its revenue).
+ *  `ceiling` false: no bracket ceiling (a month after the bracket months).
+ *  Pure. */
+export function planMonth(input: {
+  payments: { currency: string; revenue: number; flat?: boolean; flatFee?: number }[];
+  fees: MonthFee[];
+  rates: Record<string, number>;
+  ceiling?: boolean;
+}): MonthPlan {
   const fees = input.fees.filter((f) => Number.isInteger(f.remaining) && f.remaining > 0);
   const cur = new Map<string, PlanCurrency>();
   const line = (c: string) => {
-    if (!cur.has(c)) cur.set(c, { currency: c, payments: 0, revenue: 0, flatRevenue: 0, kept: 0, target: 0, owed: 0, eurPerUnit: input.rates[c] > 0 ? input.rates[c] : null, refunds: [] });
+    if (!cur.has(c)) cur.set(c, { currency: c, payments: 0, revenue: 0, flatRevenue: 0, flatFee: 0, kept: 0, target: 0, owed: 0, eurPerUnit: input.rates[c] > 0 ? input.rates[c] : null, refunds: [] });
     return cur.get(c)!;
   };
   for (const p of input.payments) {
     const l = line(p.currency);
     l.payments++;
     l.revenue += Math.max(0, p.revenue);
-    if (p.flat) l.flatRevenue += Math.max(0, p.revenue);
+    if (p.flat) {
+      l.flatRevenue += Math.max(0, p.revenue);
+      l.flatFee += Math.max(0, p.flatFee ?? (Math.max(0, p.revenue) * FEE_BPS) / 10_000);
+    }
   }
   for (const f of fees) line(f.currency).kept += f.remaining;
   const currencies = [...cur.values()].sort((a, b) => (a.currency < b.currency ? -1 : 1));
@@ -185,7 +201,7 @@ export function planMonth(input: { payments: { currency: string; revenue: number
   // adds at most 20% to the bracket fee, and one from the flat start at most
   // 10% to the other term, so the month's fee of the rest plus that is never
   // below the month's fee of all
-  const unsafe = missing.filter((l) => l.kept * 10_000 < (l.revenue - l.flatRevenue) * STRIPE_FEE_BPS + l.flatRevenue * FEE_BPS);
+  const unsafe = missing.filter((l) => l.kept * 10_000 < (l.revenue - l.flatRevenue) * STRIPE_FEE_BPS + l.flatFee * 10_000);
   if (unsafe.length) return { revenueEur: 0, flatRevenueEur: 0, keptEur: 0, targetEur: 0, currencies, skipped: `no exchange rate to euros for ${unsafe.map((l) => l.currency).join(", ")}: what Stripe took stands` };
   for (const l of missing) l.skipped = `no exchange rate to euros for ${l.currency}: what Stripe took stands for it`;
   const rated = currencies.filter((l) => l.eurPerUnit !== null);
@@ -193,7 +209,8 @@ export function planMonth(input: { payments: { currency: string; revenue: number
   const revenueEur = Math.ceil(rated.reduce((n, l) => n + l.revenue * (l.eurPerUnit || 0), 0) - 1e-9);
   const flatRevenueEur = Math.max(0, Math.min(revenueEur, Math.ceil(rated.reduce((n, l) => n + l.flatRevenue * (l.eurPerUnit || 0), 0) - 1e-9)));
   const keptEur = rated.reduce((n, l) => n + l.kept * (l.eurPerUnit || 0), 0);
-  const targetEur = monthTarget(revenueEur, flatRevenueEur);
+  const flatFeeEur = rated.reduce((n, l) => n + l.flatFee * (l.eurPerUnit || 0), 0);
+  const targetEur = monthTarget(revenueEur, flatRevenueEur, flatFeeEur, input.ceiling !== false);
   const plan: MonthPlan = { revenueEur, flatRevenueEur, keptEur: Math.floor(keptEur + 1e-9), targetEur, currencies };
   if (!(keptEur > targetEur)) return plan;
   const share = targetEur / keptEur;
@@ -289,6 +306,8 @@ export async function rebateMonth(
   const nowMs = opts.nowMs ?? Date.now();
   if (month >= monthOf(nowMs / 1000)) throw new Error(`${month} isn't over yet.`);
   const flatFrom = await feeFlatFrom(env);
+  // The company's rate (its own by agreement, else 10%) for the payments from the flat start
+  const bps = await companyFeeBps(env.DB, companyId);
   const outside = notBracketMonth(env, bracketMonths(env, flatFrom), month);
   if (outside) throw new Error(outside);
   const result: RebateResult = { month, mode, apply: opts.apply, revenueEur: 0, flatRevenueEur: 0, keptEur: 0, targetEur: 0, currencies: [], pending: false };
@@ -332,7 +351,7 @@ export async function rebateMonth(
     after = String(data[data.length - 1].id);
   }
 
-  const payments: { currency: string; revenue: number; flat: boolean }[] = [];
+  const payments: { currency: string; revenue: number; flat: boolean; flatFee?: number }[] = [];
   const fees: MonthFee[] = [];
   const feeObjects = new Map<string, any>();
   const units: Record<string, number> = {};
@@ -374,10 +393,14 @@ export async function rebateMonth(
       chUnits[chCur] = (chUnits[chCur] || 0) + captured;
       chCents[chCur] = (chCents[chCur] || 0) + bt.amount;
     }
-    // From the flat fee's start: 10% of it in the month's fee, unless the brackets come lower
+    // From the flat fee's start: its fee (the company's rate, at least the
+    // minimum, fee.ts paymentFee) on the part not refunded, in the month's
+    // fee, unless the brackets come lower
     const flat = Number(ch.created) >= flatFrom;
-    if (currency === chCur) payments.push({ currency, revenue: net, flat });
-    else if (bt && Number.isInteger(bt.amount) && bt.amount > 0) payments.push({ currency, revenue: Math.round((bt.amount * net) / captured), flat });
+    const ownFee = flat ? (paymentFee(captured, chCur, bps) * net) / captured : undefined;
+    if (currency === chCur) payments.push({ currency, revenue: net, flat, flatFee: ownFee });
+    else if (bt && Number.isInteger(bt.amount) && bt.amount > 0)
+      payments.push({ currency, revenue: Math.round((bt.amount * net) / captured), flat, flatFee: ownFee === undefined ? undefined : (ownFee * bt.amount) / captured });
     else unmeasured.push(ch.id);
     // OpenPolsia's fee on it, as the platform
     const feeId = typeof ch.application_fee === "string" ? ch.application_fee : typeof ch.application_fee?.id === "string" ? ch.application_fee.id : null;

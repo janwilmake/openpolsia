@@ -29,8 +29,26 @@ import type { Env } from "../../platform/types";
 
 /** The fee in basis points (1000 = 10%) */
 export const FEE_BPS = 1000;
+/** The least fee on one payment (Jan, 7 Dec 2026): €0.30, and about the
+ *  same in other currencies, in each one's smallest unit. Stripe's Platform
+ *  pricing rule has the same minimums; a currency not listed has none. */
+export const FEE_MIN: Readonly<Record<string, number>> = {
+  eur: 30, usd: 35, gbp: 25, chf: 30, cad: 50, aud: 55, nzd: 60, sek: 350, nok: 350, dkk: 225, pln: 130, czk: 750,
+  huf: 12000, ron: 150, bgn: 60, jpy: 50, sgd: 45, hkd: 250, mxn: 650, brl: 180, inr: 2700
+};
 /** The fee in words, for the founder and the AI */
-export const FEE_TEXT = "10% of each payment, Stripe's fees included";
+export const FEE_TEXT = "10% of each payment (at least €0.30), Stripe's fees included";
+
+/** The least fee on one payment in this currency (smallest unit; 0: none) */
+export const feeMinOf = (currency: string) => FEE_MIN[String(currency || "").toLowerCase()] ?? 0;
+
+/** OpenPolsia's fee on one payment of `amount` (smallest unit): `bps` of
+ *  it rounded up, at least the currency's minimum, never more than the
+ *  payment. A refund or lost dispute gets its share of this back. */
+export function paymentFee(amount: number, currency: string, bps = FEE_BPS): number {
+  if (!(amount > 0)) return 0;
+  return Math.min(amount, Math.max(Math.ceil((amount * bps) / 10_000), feeMinOf(currency)));
+}
 /** Big volume: a lower rate by agreement */
 export const BIG_VOLUME_TEXT = "Selling more than $10,000 a month? Talk to us for a lower rate: support@firmkit.cc";
 /** Days after the change in which no month costs more than the brackets */
@@ -98,11 +116,16 @@ export interface FeeOverRate {
  *  month's fee; after them nothing does by itself. */
 export async function feeOverRate(db: D1Database, flatFrom: number): Promise<FeeOverRate[]> {
   if (!Number.isFinite(flatFrom)) return [];
+  // paymentFee in SQL: the rate rounded up, at least the currency's minimum, at most the payment
+  const min = `(CASE lower(s.currency) ${Object.entries(FEE_MIN)
+    .map(([c, n]) => `WHEN '${c.replace(/[^a-z]/g, "")}' THEN ${Math.floor(n)}`)
+    .join(" ")} ELSE 0 END)`;
+  const due = `MIN(s.captured, MAX((s.captured * COALESCE(c.fee_bps, ?1) + 9999) / 10000, ${min}))`;
   const { results } = await db
     .prepare(
-      `SELECT s.company_id, s.mode, s.currency, COUNT(*) AS payments, SUM(s.fee - (s.captured * COALESCE(c.fee_bps, ?1) + 9999) / 10000) AS over, MAX(s.created_at) AS last
+      `SELECT s.company_id, s.mode, s.currency, COUNT(*) AS payments, SUM(s.fee - ${due}) AS over, MAX(s.created_at) AS last
        FROM stripe_charge s LEFT JOIN "company" c ON c.id = s.company_id
-       WHERE s.created_at >= ?2 AND s.fee IS NOT NULL AND s.captured > 0 AND s.fee > (s.captured * COALESCE(c.fee_bps, ?1) + 9999) / 10000 + 1
+       WHERE s.created_at >= ?2 AND s.fee IS NOT NULL AND s.captured > 0 AND s.fee > ${due} + 1
        GROUP BY s.company_id, s.mode, s.currency ORDER BY last DESC LIMIT 50`
     )
     .bind(FEE_BPS, new Date(flatFrom * 1000).toISOString())
@@ -111,4 +134,4 @@ export async function feeOverRate(db: D1Database, flatFrom: number): Promise<Fee
 }
 
 /** The fee in words for a company: the standard one, or its own rate. */
-export const feeText = (bps: number) => (bps === FEE_BPS ? FEE_TEXT : `${percentText(bps)} of each payment (this company's own rate), Stripe's fees included`);
+export const feeText = (bps: number) => (bps === FEE_BPS ? FEE_TEXT : `${percentText(bps)} of each payment (at least €0.30; this company's own rate), Stripe's fees included`);

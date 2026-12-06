@@ -83,7 +83,7 @@ The payments line rests on #135: live Stripe writes wait for the founder's confi
 
 **Transport:** Streamable HTTP, `https://firmkit.cc/mcp`. MCP Apps: `overview`, `pendingApprovals` (`text/html;profile=mcp-app`).
 
-**Pricing:** Free plan. Company plan US$20 per company per month (excl. VAT), 3-day trial. A fee on sales: 10% of each payment (Stripe fees included). The founder's own Claude or ChatGPT plan is separate.
+**Pricing:** Free plan. Company plan US$20 per company per month (excl. VAT), 3-day trial. A fee on sales: 10% of each payment, at least €0.30 (Stripe fees included). The founder's own Claude or ChatGPT plan is separate.
 
 **URLs:** website `https://firmkit.cc` · MCP `https://firmkit.cc/mcp` · privacy `https://firmkit.cc/privacy` · terms `https://firmkit.cc/terms` · pricing `https://firmkit.cc/pricing` · docs `https://firmkit.cc/docs` (`public/docs.html`) · support `support@firmkit.cc` · GitHub `https://github.com/janwilmake/openpolsia` (becomes `firmkit-ai/firmkit`).
 
