@@ -1,6 +1,6 @@
 ---
 name: weekly-review
-description: "The founder's weekly review of their OpenPolsia company: real results of the last 7 days (visitors, sign-ups, revenue), what the growth experiment did, what waits for the founder, and 1-3 actions of 15 minutes for this week. Use when the founder asks how the business is doing or for a weekly update, and in a scheduled weekly review."
+description: "The founder's weekly review of their OpenPolsia company: real results of the last 7 days (visitors, sign-ups, revenue), what the growth experiment did, what waits for the founder, and 1-3 actions of 15 minutes for this week. Use when the founder asks how the business is doing, for a weekly update or a morning check, and in a scheduled weekly review."
 ---
 
 # Weekly review
@@ -15,13 +15,13 @@ Rules:
 
 ## Gather
 
-1. `whoami`: the company, the website's address, the founder's email, the documents (ids for `readFile`).
+1. `overview` first: each app (live or preview, visitors this week and the week before, sign-ups, errors visitors hit), revenue this month, and how many cards and customer emails wait. `whoami` for the founder's email and the documents (ids for `readFile`).
 2. Growth: `readFile` the document "Growth log" (the grow skill writes it). Take the latest week in one or two lines: "Tried X, result Y". No log yet: say growth hasn't started and suggest the grow skill.
-3. Results of the last 7 days, compared with the week before:
-   - `getAnalytics` (range 7d) for the website (app "site") and each live app from `listApps`: visitors, the top sources and pages, form submissions, which AI crawlers read it, and pages that gave visitors errors (404s worth fixing).
-   - New sign-ups and enquiries: `queryAppDb` on every table where an app stores form submissions (signups, enquiries, contacts, leads, submissions, or any with an email column; list them with SELECT name FROM sqlite_master WHERE type = 'table').
-   - Payments and revenue: `stripeStatus`.
-4. What waits for the founder: the cards waiting (`listCards`) and the customer emails waiting for a reply (`listMail` with needsReply).
+3. Only what the overview leaves out:
+   - `getAnalytics` (range 7d) for the website and each app with visitors: the top sources and pages, form submissions, which AI crawlers read it, and pages that gave visitors errors (404s worth fixing).
+   - New sign-ups and enquiries this week: `queryAppDb` on every table where an app stores form submissions (signups, enquiries, contacts, leads, submissions, or any with an email column; list them with SELECT name FROM sqlite_master WHERE type = 'table').
+   - This week's payments: `stripeStatus` (the overview has the month).
+4. What waits, by name: the cards (`listCards`) and the customer emails waiting for a reply (`listMail` with needsReply).
 
 ## Write
 
@@ -35,11 +35,11 @@ In this order, a few lines each:
 
 ## With the founder in the chat
 
-Show the review, then ask which action to do now, and do it with them.
+Show the review, then ask which action to do now, and do it with them. When cards wait, end by pointing at `pendingApprovals`: the founder approves, edits or rejects them there, one at a time. Decide a card with `decideCard` only on the founder's word for that card.
 
 ## In a scheduled run (nobody in the chat)
 
 - Pass the company's id (from whoami) as `company` to every OpenPolsia tool call in this run (it shares the connector with the founder's chats); never `switchCompany`.
 - Before writing, put each action of point 4 and an offer of point 5 on a card with `proposeCard` (post: the exact text; decision: the offer or the choice). Check `listCards` first, so you don't repeat cards that are still waiting; at most 3 new ones.
-- Email the review to the founder with `sendMail`: from the company address to the founder's own address (`whoami`), subject "Weekly update: <company name>". Count the new cards in "N things waiting for you". End with the website's address.
-- Nothing else in this run: no other email, no changes to the website or apps, no live payments.
+- Email the review to the founder with `sendMail`: from the company address to the founder's own address (`whoami`), subject "Weekly update: <company name>". Count the new cards in "N things waiting for you", and say the founder decides them by asking Claude for their approvals (pendingApprovals). End with the website's address.
+- Nothing else in this run: no other email, no changes to the website or apps, no live payments, no card decided.

@@ -24,7 +24,7 @@ Agree on one concrete offer with the founder, in three lines: what the buyer get
 The simplest way to sell is a payment link:
 
 1. `stripeRequest` mode "test": create the product, its price (amounts in cents) and a payment link (payments.md has the calls).
-2. Put a clear buy button with that link on the website (apps/site/...), `deployApp` "site", `testApp` the page, and show the founder the preview.
+2. Put a clear buy button with that link on the website (apps/site/...), `deployApp` "site", `testApp` the page, and show the founder the preview. A product image, if the page needs one: `generateImage` (the image it replaces stays in the trash).
 3. The founder (or you, in a browser) pays once in test mode: card 4242 4242 4242 4242, any future date, any CVC. `stripeStatus` shows the test payment.
 
 A checkout inside an app (a shop, bookings, subscriptions) is a worker app with Stripe: see payments.md.
@@ -36,7 +36,7 @@ A checkout inside an app (a shop, bookings, subscriptions) is a worker app with 
 
 ## 4. Tell people
 
-The offer only works when people see it. Email the sign-ups (`queryAppDb` for the list): a short personal note with the offer and the link, at most 20 emails a day, after the founder approved the text, with the "no thanks" line at the end. Or a post with the exact text and the link tagged ?ref=<channel>; the founder posts it.
+The offer only works when people see it. Email the sign-ups (`queryAppDb` for the list): a short personal note with the offer and the link, at most 20 emails a day, after the founder approved the text, with the "no thanks" line at the end. With the founder's own domain, they can come from it (`setupMailDomain`; `mailDomainStatus` checks the records). Or a post with the exact text and the link tagged ?ref=<channel>; the founder posts it.
 
 ## Did a payment come in?
 

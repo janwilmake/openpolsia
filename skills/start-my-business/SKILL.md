@@ -45,14 +45,14 @@ Propose the page in five lines: the headline, who it's for, what they get, the c
 - One complete page with inline CSS: the document apps/site/index.html. A clear headline, what the customer gets, and the form.
 - The form saves nothing on its own: follow signup-form.md (in this skill) exactly. On the free plan apps are static only: use a mailto: link to the company address instead, and tell the founder that the trial or subscription adds a real sign-up form (`whoami` shows the plan).
 - No testimonials, reviews, ratings, customer counts or results unless the founder gave you real ones: the company is new.
-- Images: only the founder's own or ones you may use, small (up to about 1.4 MB each), in apps/site/images/. None is fine.
+- Images: the founder's own, ones you may use (small, up to about 1.4 MB each, in apps/site/images/), or a hero or logo from `generateImage` (saved there as <name>.jpg; an image it replaces stays in the trash). Never one that passes as proof (customer photos, badges, logos). None is fine.
 - Send the files: `writeFile` per document, or `uploadLink` for apps/site/ and your shell (`tar czf - -C <folder> . | curl -sS -T - '<url>'`).
 - `deployApp` "site" makes a preview. `testApp` the home page and a POST to /signup, and fix until both work (`appLogs` when something fails). Show the founder the preview address.
 - `promoteApp` "site" once the founder says it can go live. Give them the live address.
 
 ## 4. The email address
 
-The company has its own address (`whoami`, addresses.email). Mail to it shows in `listMail`; the answer-email skill handles replies. Send the founder a short welcome email with `sendMail`, from the company to the founder's own address: what is set up (the profile, the plan, the live page with its link) and the next three steps. It also shows that mail works. The founder's own domain for the website comes later, only when they ask (`checkDomain` explains the DNS steps).
+The company has its own address (`whoami`, addresses.email). Mail to it shows in `listMail`; the answer-email skill handles replies. Send the founder a short welcome email with `sendMail`, from the company to the founder's own address: what is set up (the profile, the plan, the live page with its link) and the next three steps. It also shows that mail works. The founder's own domain comes later, only when they ask (Company plan): `setupDomain` connects it to the website, `domainSteps` gives the records to add at their provider and what is still missing, and `setupMailDomain` moves the company's email to it (hello@their domain; `mailDomainStatus` checks the records).
 
 ## 5. The first customers
 

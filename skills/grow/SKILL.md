@@ -17,9 +17,9 @@ Rules:
 ## 1. Look back
 
 - `whoami` for the documents and the website's address. `readFile` the "Growth log"; when it is missing, create it with `writeFile`, starting with "Started: <today's date>". The "30-Day Growth Plan" (if there is one) has the channels to try first.
-- Last 7 days: `getAnalytics` (range 7d) for the website (app "site") and each live app (`listApps`): visitors, sources (the ?ref= tags show as sources), pages and form submissions.
+- Last 7 days: `overview` for every app's visitors (and the week before), sign-ups, errors and this month's revenue. Then `getAnalytics` (range 7d) for the website and each app with visitors: sources (the ?ref= tags show as sources), pages and form submissions.
 - New sign-ups and enquiries: `queryAppDb` on every app table that holds form submissions (signups, enquiries, contacts, leads, or any with an email column; signups.ref is the source).
-- Sales and revenue: `stripeStatus`.
+- This week's sales: `stripeStatus`.
 - `listCards` shows which posts and emails the founder did (decided cards).
 - Write last week's results into the log, next to last week's goal.
 
@@ -32,7 +32,8 @@ With the founder in the chat: propose them in two lines each and ask which one.
 ## 3. Do
 
 - Yourself: small copy or page fixes (`writeFile`, `deployApp`, `testApp`, then `promoteApp`; tell the founder afterwards). Bigger changes (a redesign, a new offer or price, a new app) only after the founder's yes. Research with your own web search.
-- With the founder: a post with the exact text (they post it), outreach emails (show the drafts; `sendMail` after their yes), a price or offer change, anything big.
+- Images for a page or a post: `generateImage` (a monthly limit: reuse images). It saves apps/site/images/<name>.jpg and keeps the image it replaces in the trash (`restoreFromTrash`). Give its URL for a post only after the next `deployApp` "site".
+- With the founder: a post with the exact text (they post it), outreach emails (show the drafts; `sendMail` after their yes), a price or offer change, anything big. Cards from the scheduled runs wait in `pendingApprovals`: point the founder there, and use `decideCard` only on their word for that card.
 - Getting paid: the site needs something to buy. If it has nothing, propose a concrete pre-order offer (what the buyer gets, when, for how much); the launch skill builds the payment link or checkout.
 
 ## 4. Log
