@@ -7,7 +7,8 @@
 // webhook signatures both ways with the real stripe package; routing of
 // events to the right company and app (preview for test, production for
 // live), replays, retries; the marker key before onboarding; the reserved "stripe" label;
-// the AI's keys (stripeRequest); OpenPolsia's fee returned on refunds (through the
+// the AI's keys (stripeRead and stripeWrite over MCP, and the old
+// stripeRequest's routing); OpenPolsia's fee returned on refunds (through the
 // API, the webhook, charges read from Stripe, the admin route for past ones);
 // the fee by monthly revenue (the brackets, the monthly refund: idempotent,
 // safe to stop half way, never more than was kept, per currency).
@@ -64,7 +65,7 @@ import { liveApprovalNeeded, liveApprovalReasons, approvalKind, appSignupReasons
 import { paymentsSummary, refreshStaleAccounts, revokeAppRules, allowAppKind, refuseAppKind, allowRefusedAppKind } from "../src/stripe-connect";
 import { feeShare, planFeeReturns, returnPastFees, returnRefundedFees, feeReturnsFrom, forgetFeeReturnsFrom, updateBusinessUrls } from "../src/stripe-connect";
 import { feeReturnWarningsHTML, feeRebateWarningsHTML } from "../src/pages/admin-metrics";
-import { askApproval, liveModeText, monthText } from "../src/stripe-tools";
+import { askApproval, liveModeText, monthText, stripeReadTool, stripeWriteTool, stripeRequestAlias } from "../src/stripe-tools";
 import { bracketFee, tierView, monthOf, monthRange, previousMonth, settledMonth } from "../src/fee-tiers";
 import { planMonth, rebateMonth, runFeeRebates, feeRebateProblems, adminRebateMonth, checkMonth, REBATE_LIMITS, ADMIN_MAX_CALLS, RebateBudgetError } from "../src/stripe-fee-rebates";
 import { webhookWarningsHTML } from "../src/pages/admin-metrics";
@@ -2174,7 +2175,7 @@ await test("the AI's live key makes a payment link without a card; one with a pr
   assert.equal(cardsOf(STRIPE_LIVE_REQUEST_ACTION).length, cardsBefore + 1);
 });
 
-await test("holdLiveWrites (stripeRequest over MCP): every live write is held, even one the AI's key sends freely; live reads and test mode aren't", async () => {
+await test("holdLiveWrites (stripeWrite over MCP): every live write is held, even one the AI's key sends freely; live reads and test mode aren't", async () => {
   const live = (await c1.apps.stripe.aiLiveKey(true))!;
   const test = (await c1.apps.stripe.aiKey(true))!;
   const held: { method: string; path: string; body: string }[] = [];
@@ -2194,6 +2195,56 @@ await test("holdLiveWrites (stripeRequest over MCP): every live write is held, e
   assert.equal((await send(test, "POST", "/v1/products", "name=Box")).status, 200, "test mode goes through");
   assert.equal(held.length, 2);
   assert.equal(calls.length, n + 2);
+});
+
+await test("stripeRead and stripeWrite: one sender; a read at once in both modes, a test write at once, a live write held as a card and never sent; the proxy's checks first", async () => {
+  const ctx = { sql: c1.sql, env, companyId: "c1", slug: () => "acme", apps: c1.apps };
+  const read = stripeReadTool(ctx) as any;
+  const write = stripeWriteTool(ctx) as any;
+  const writes = () => calls.filter((x) => x.method !== "GET").length;
+  // Reads, test and live
+  for (const mode of ["test", "live"]) {
+    const r = await run(read, { mode, path: "/v1/charges?limit=1" });
+    assert.equal(r.status, 200, JSON.stringify(r));
+    assert.equal(r.mode, mode);
+    assert.equal(lastCall().method, "GET");
+    assert.equal(lastCall().path, "/v1/charges");
+  }
+  // The schemas: stripeRead has no method and takes no other key; stripeWrite only POST and DELETE
+  assert.equal(read.inputSchema.safeParse({ mode: "live", path: "/v1/charges" }).success, true);
+  assert.equal(read.inputSchema.safeParse({ mode: "live", method: "POST", path: "/v1/refunds" }).success, false, "no method");
+  assert.equal(read.inputSchema.safeParse({ mode: "live", path: "/v1/products", body: "name=Box" }).success, false, "no body");
+  assert.equal(write.inputSchema.safeParse({ mode: "live", method: "GET", path: "/v1/charges" }).success, false, "no GET");
+  assert.equal(write.inputSchema.safeParse({ mode: "live", method: "PATCH", path: "/v1/charges" }).success, false);
+  assert.equal(write.inputSchema.safeParse({ mode: "live", method: "DELETE", path: "/v1/coupons/X" }).success, true);
+  // A test write: at once
+  const n = writes();
+  const made = await run(write, { mode: "test", method: "POST", path: "/v1/products", body: { name: "Box" } });
+  assert.equal(made.status, 200, JSON.stringify(made));
+  assert.equal(writes(), n + 1);
+  // A live write: a card, nothing sent (no confirm link outside MCP)
+  const cards = cardsOf(STRIPE_LIVE_REQUEST_ACTION).length;
+  const held = await run(write, { mode: "live", method: "POST", path: "/v1/products", body: "name=Box" });
+  assert.equal(held.waitingForFounder, true, JSON.stringify(held));
+  assert.equal(held.request, "POST /v1/products");
+  assert.match(held.note, /No confirm link from here\. decideCard approve with this card id/);
+  assert.equal(writes(), n + 1, "not sent");
+  assert.equal(cardsOf(STRIPE_LIVE_REQUEST_ACTION).length, cards + 1);
+  // The proxy's checks and the tool's own still come first
+  assert.match((await run(write, { mode: "live", method: "POST", path: "/v1/transfers", body: "amount=1" })).error, /Stripe answered 4\d\d/);
+  assert.match((await run(read, { mode: "test", path: "https://evil.example/v1/x" })).error, /must start with \/v1\//);
+  assert.match((await run(write, { mode: "test", method: "DELETE", path: "/v1/coupons/X", body: "a=1" })).error, /body is for POST only/);
+  assert.equal(cardsOf(STRIPE_LIVE_REQUEST_ACTION).length, cards + 1);
+  c1.sql.exec("UPDATE card SET status = 'rejected' WHERE id = ?", held.cardId);
+});
+
+await test("stripeRequest (old cached tool lists) routes by method: GET to stripeRead without the method, the rest to stripeWrite as asked", () => {
+  assert.deepEqual(stripeRequestAlias({ mode: "live", method: "GET", path: "/v1/charges" }), { name: "stripeRead", args: { mode: "live", path: "/v1/charges" } });
+  const post = { mode: "live", method: "POST", path: "/v1/refunds", body: "payment_intent=pi_1", idempotencyKey: "k" };
+  assert.deepEqual(stripeRequestAlias(post), { name: "stripeWrite", args: post });
+  assert.equal(stripeRequestAlias({ mode: "test", method: "DELETE", path: "/v1/coupons/X" }).name, "stripeWrite");
+  assert.equal(stripeRequestAlias({ mode: "test", method: "PATCH", path: "/v1/x" }).name, "stripeWrite", "and stripeWrite's schema refuses it");
+  assert.equal(stripeRequestAlias({ mode: "test", path: "/v1/x" }).name, "stripeWrite", "no method: refused there too");
 });
 
 await test("live refund limits per currency, checked before a card is made", async () => {

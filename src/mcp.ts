@@ -41,7 +41,7 @@
 // secrets, secret values and Stripe request bodies masked; 30 days).
 import { reserveDailyLimit } from "./caps";
 import { grantForAccessToken, issuerOf, resourceMetadataUrl, resourceOf } from "./mcp-oauth";
-import { mcpToolListWithoutCompany, type McpCallAnswer, type McpCaller, type McpToolDef } from "./mcp-tools";
+import { mcpToolListWithoutCompany, toolAlias, type McpCallAnswer, type McpCaller, type McpToolDef } from "./mcp-tools";
 import {
   ACCOUNT_TOOL_NAMES,
   SESSION_HEADER,
@@ -62,6 +62,7 @@ import { SKILLS_EXTENSION, readSkillResource, skillResources, skillsRequest, typ
 import { STAGE_RULES, isSkillName, nextSkill, type NextSkill } from "./mcp-stage";
 import { withToolMeta } from "./mcp-tool-meta";
 import type { Env } from "./types";
+import { brandJson, brandOfHost, brandText, type Brand } from "./brand";
 import mcpPageHTML from "../public/mcp.html";
 
 /** Newest first; an unknown version asked for gets the newest. */
@@ -72,7 +73,8 @@ export const MCP_MODERN_VERSIONS = ["2026-07-28"];
 // MCP Apps (io.modelcontextprotocol/ui) declared too: claude.ai shows a
 // server's views only when it does
 export const MCP_CAPABILITIES = { tools: { listChanged: false }, resources: { listChanged: false }, extensions: { [SKILLS_EXTENSION]: {}, "io.modelcontextprotocol/ui": { mimeTypes: [MCP_APP_MIME] } } };
-const SERVER_INFO = { name: "openpolsia", title: "OpenPolsia", version: "1.0.0" };
+/** Who answers: OpenPolsia on openpolsia.com, Firmkit on firmkit.cc (brand.ts) */
+export const serverInfoOf = (brand: Brand) => ({ name: brand.id, title: brand.name, version: "1.0.0" });
 /** How long a modern client may keep tools/list and server/discover
  *  (they follow the founder's company: private) */
 const CLAUDE_APP_DOMAIN = false;
@@ -126,7 +128,7 @@ export function mcpInstructions(company: Pick<McpCompany, "id" | "name"> | null,
     : "The founder has no company yet: createCompany makes one (ask the founder for the idea first). Until then the company tools answer that a company is needed.";
   return [
     `OpenPolsia: the founder's companies. ${now} You are the founder's own agent, not OpenPolsia's company AI; there is no chat with that AI here. The company tools are the company AI's own, so their descriptions speak to it: here they act for the founder, on this session's company, with the same limits.`,
-    `Access: full. You can do what the founder did on the dashboard (now only a page to add OpenPolsia to Claude): upload files, deploy, test and put apps live, roll back, run app scripts and crons, commit to repos, delete into the trash (7 days, restoreFromTrash undoes it), read and send the company's email, add secrets by a one-time link (uploadSecretLink: the founder pastes the value in a browser, signed in to OpenPolsia, or your shell sends it with curl; never ask for a value in the chat) and delete them (deleteSecret), put apps on the company's own domain, change the company's name, slug and description, and use Stripe's API in test and live mode (stripeRequest). The founder is driving you, so most things don't wait for a card: sendMail sends at once. Live money is the exception: test mode and live reads run at once, but a live Stripe write (a payment, refund, price, coupon, any POST or DELETE in live mode) waits for the founder's approval. stripeRequest then answers with a card id and a confirm link: give the founder the link and say in one line what it does; they open it signed in to OpenPolsia, check it and click Confirm, and it runs once. You can't approve it yourself (decideCard only gives a fresh link). The platform's limits still apply (emails a day, live refunds a day). Each change you make is recorded in OpenPolsia's call log, which the founder doesn't read: tell the founder yourself what you changed.`,
+    `Access: full. You can do what the founder did on the dashboard (now only a page to add OpenPolsia to Claude): upload files, deploy, test and put apps live, roll back, run app scripts and crons, commit to repos, delete into the trash (7 days, restoreFromTrash undoes it), read and send the company's email, add secrets by a one-time link (uploadSecretLink: the founder pastes the value in a browser, signed in to OpenPolsia, or your shell sends it with curl; never ask for a value in the chat) and delete them (deleteSecret), put apps on the company's own domain, change the company's name, slug and description, and use Stripe's API in test and live mode (stripeRead for GET, stripeWrite for POST and DELETE). The founder is driving you, so most things don't wait for a card: sendMail sends at once. Live money is the exception: test mode and live reads run at once, but a live Stripe write (a payment, refund, price, coupon: stripeWrite in live mode) waits for the founder's approval. stripeWrite then answers with a card id and a confirm link: give the founder the link and say in one line what it does; they open it signed in to OpenPolsia, check it and click Confirm, and it runs once. You can't approve it yourself (decideCard only gives a fresh link). The platform's limits still apply (emails a day, live refunds a day). Each change you make is recorded in OpenPolsia's call log, which the founder doesn't read: tell the founder yourself what you changed.`,
     "The founder's account: activateCompany (which companies the paid plan covers), billing (links only: the founder subscribes, manages billing or changes the number of companies on Stripe's own pages), listConnections and revokeConnection (the founder's connected agents) and deleteCompany (only a confirm link: the founder types the company's name and clicks).",
     `An app is a folder of documents, apps/<app>/ (the website is "site"). The usual flow: uploadLink for apps/<app>/ (replace: true when the folder should match yours exactly), send the folder from your shell (tar czf - -C <folder> . | curl -sS -T - '<url>'; without a shell, as in claude.ai chat, uploadFiles shows the founder a drop zone instead), deployApp (a preview), testApp on the important paths (appLogs when something fails), then promoteApp to put it live; rollbackApp puts the previous live version back. writeFile changes one text document. Keep an app's assets small enough to be documents (images up to about 1.4 MB): a larger or non-text file in an app folder goes to the app's preview files only (env.FILES in the preview), and promoteApp doesn't copy it to the live app.`,
     `Cards in "Needs you" (what apps ask the founder; decided here, with the founder): pendingApprovals shows them, one at a time where the client shows MCP apps; decideCard decides one only when the founder says so for that card (it can send email; a live Stripe request or a live Stripe rule for an app only gets a confirm link for the founder; what follows from a decision comes back to you to do, it never becomes a task for the company AI); stripeRule revokes a kind of live Stripe request for apps at once, and asks the founder to allow one again (a confirm link: you can't allow it yourself); proposeCard adds a card. overview shows the company at a glance. Not from here: tasks for the company AI. Secret values are never shown, also not the ones you set: apps and the company AI use them by name.`,
@@ -164,7 +166,9 @@ export function originAllowed(origin: string | null): boolean {
 /** Arguments masked by tool, whatever their name: a secret's value (setSecret
  *  is gone, but an old client may still send one; it is logged as unknown),
  *  and a Stripe request's body (card numbers, customer details). */
-const MASKED_ARGS: Record<string, string[]> = { setSecret: ["value"], stripeRequest: ["body", "idempotencyKey"] };
+const MASKED_ARGS: Record<string, string[]> = { setSecret: ["value"], stripeRead: ["body", "idempotencyKey"], stripeWrite: ["body", "idempotencyKey"], stripeRequest: ["body", "idempotencyKey"] };
+/** Tools whose path is a Stripe path (stripeRequest: the old name) */
+const STRIPE_PATH_TOOLS = ["stripeRead", "stripeWrite", "stripeRequest"];
 
 /** The arguments in short for the log: secrets masked, long text cut. */
 export function argsSummary(args: unknown, tool = ""): string {
@@ -178,7 +182,7 @@ export function argsSummary(args: unknown, tool = ""): string {
     return Object.fromEntries(Object.entries(v).slice(0, 12).map(([k, x]) => [k, SECRET.test(k) || (depth === 0 && masked.includes(k)) ? "***" : walk(x, depth + 1)]));
   };
   // A Stripe path's query string can hold customer details (search by email)
-  if (tool === "stripeRequest" && args && typeof args === "object" && typeof (args as any).path === "string") {
+  if (STRIPE_PATH_TOOLS.includes(tool) && args && typeof args === "object" && typeof (args as any).path === "string") {
     const path: string = (args as any).path;
     args = { ...(args as object), path: path.includes("?") ? path.slice(0, path.indexOf("?")) + "?…" : path };
   }
@@ -205,10 +209,17 @@ export function mcpPageWanted(request: Request): boolean {
 /** /mcp on the platform host. */
 export async function handleMcp(request: Request, env: Env, ctx: Pick<ExecutionContext, "waitUntil">, url: URL): Promise<Response> {
   if (request.method === "OPTIONS") return new Response(null, { status: 204, headers: CORS });
-  if (mcpPageWanted(request)) return new Response(mcpPageHTML, { headers: { "Content-Type": "text/html;charset=utf-8", Vary: "Accept" } });
+  // The page in the host's brand (brand.ts): a static page, no request data
+  if (mcpPageWanted(request)) return new Response(brandText(mcpPageHTML, brandOfHost(url.hostname)), { headers: { "Content-Type": "text/html;charset=utf-8", Vary: "Accept" } });
   if (request.method !== "POST") return reply({ error: "Use POST: this server answers with JSON only (no SSE stream)" }, 405, { Allow: "POST, OPTIONS" });
   if (!originAllowed(request.headers.get("origin"))) return reply({ error: "Origin not allowed" }, 403);
   const issuer = issuerOf(env, url);
+  // The brand of the host the client uses (brand.ts): its name in the
+  // instructions, tool descriptions, skills and views. Tool results are
+  // data and stay as they are (their addresses follow the company's brand).
+  const brand = brandOfHost(url.hostname);
+  const serverInfo = serverInfoOf(brand);
+  const inBrand = <T>(value: T): T => brandJson(value, brand);
 
   const auth = request.headers.get("authorization") || "";
   const m = auth.match(/^Bearer\s+(\S+)$/i);
@@ -277,11 +288,13 @@ export async function handleMcp(request: Request, env: Env, ctx: Pick<ExecutionC
   // A result: a modern one says it is complete, who answers, and (lists,
   // reads) how long it may be kept
   const done = (result: Record<string, unknown>, cache?: Record<string, unknown>) =>
-    reply(rpcResult(id, modern ? { resultType: "complete", ...cache, ...result, _meta: { "io.modelcontextprotocol/serverInfo": SERVER_INFO } } : result));
+    reply(rpcResult(id, modern ? { resultType: "complete", ...cache, ...result, _meta: { "io.modelcontextprotocol/serverInfo": serverInfo } } : result));
   const skillsAnswer = async (p: Promise<SkillsAnswer>) => {
     try {
       const a = await p;
-      return "error" in a ? reply({ jsonrpc: "2.0", id, error: a.error }) : done(a.result);
+      // The skills are already in the brand, digests of those bytes
+      // (mcp-skills.ts); inBrand does the rest of resources/list (the views)
+      return "error" in a ? reply({ jsonrpc: "2.0", id, error: a.error }) : done(inBrand(a.result));
     } catch (e) {
       console.error("mcp skills failed", String((e as Error)?.message || e).slice(0, 200));
       return reply(rpcError(id, -32603, "The skills couldn't be read. Try again in a minute."));
@@ -310,8 +323,8 @@ export async function handleMcp(request: Request, env: Env, ctx: Pick<ExecutionC
       rpcResult(id, {
         protocolVersion: MCP_PROTOCOL_VERSIONS.includes(asked) ? asked : MCP_PROTOCOL_VERSIONS[0],
         capabilities: MCP_CAPABILITIES,
-        serverInfo: SERVER_INFO,
-        instructions: mcpInstructions(started.company, next)
+        serverInfo,
+        instructions: brandText(mcpInstructions(started.company, next), brand)
       }),
       200,
       started.id ? { [SESSION_HEADER]: started.id } : {}
@@ -323,28 +336,30 @@ export async function handleMcp(request: Request, env: Env, ctx: Pick<ExecutionC
     // The skills, the same for everyone (mcp-skills.ts)
     case "skills/list":
     case "skills/get":
-      return skillsAnswer(skillsRequest(msg.method, msg.params) as Promise<SkillsAnswer>);
+      return skillsAnswer(skillsRequest(msg.method, msg.params, brand) as Promise<SkillsAnswer>);
     // The MCP apps' views (ui://, mcp-apps.ts) and the skills' files
     // (skill://): static, the same for everyone
     case "resources/list":
-      return skillsAnswer(skillResources().then((resources) => ({ result: { resources: [...appResources(issuer), ...resources], ...PRIVATE_CACHE } })));
+      return skillsAnswer(skillResources(brand).then((resources) => ({ result: { resources: [...appResources(issuer), ...resources], ...PRIVATE_CACHE } })));
     case "resources/templates/list":
       return done({ resourceTemplates: [] });
     case "resources/read": {
       const uri = msg.params?.uri;
       if (typeof uri !== "string" || !uri) return reply(rpcError(id, -32602, "params.uri is required"));
       // By scheme: skill:// is a skill's file, the rest an app's view
-      if (uri.startsWith("skill://")) return skillsAnswer(readSkillResource(uri));
+      if (uri.startsWith("skill://")) return skillsAnswer(readSkillResource(uri, brand));
       // Claude's sandbox origin, from the URL the connector was added with
       // (this request's, without the query)
       const clientName = String(msg.params?._meta?.["io.modelcontextprotocol/clientInfo"]?.name ?? grant.client_name ?? "");
       // Off for now: Fastmail's views render in claude.ai without a domain
       const domain = CLAUDE_APP_DOMAIN && /claude/i.test(clientName) ? await claudeAppDomain(url.origin + url.pathname) : undefined;
       const view = readAppResource(uri, issuer, domain);
-      console.log(JSON.stringify({ mcp: "resources/read", uri: uri.slice(0, 80), found: !!view }));
-      // A view's read in the plain shape (no resultType or server _meta), the
-      // shape of views claude.ai does show
-      return view ? reply(rpcResult(id, view)) : reply(rpcError(id, -32002, "Resource not found"));
+      // Which client read which view on which revision: whether a host that
+      // shows no view read it at all (viewTest's ui://openpolsia/test too)
+      console.log(JSON.stringify({ mcp: "resources/read", uri: uri.slice(0, 80), found: !!view, client: clientName.slice(0, 40) || null, version: version || null }));
+      // As every other result: on 2026-07-28 a read MUST carry resultType,
+      // ttlMs and cacheScope (CacheableResult); before it, the plain shape
+      return view ? done(inBrand(view), PRIVATE_CACHE) : reply(rpcError(id, -32002, "Resource not found"));
     }
   }
 
@@ -358,20 +373,24 @@ export async function handleMcp(request: Request, env: Env, ctx: Pick<ExecutionC
       if (!(await startAllowed())) return startLimited();
       const next = state.company ? await stageOf(state.company.id, stubOf(state.company.id), caller()) : null;
       return done(
-        { supportedVersions: [...MCP_MODERN_VERSIONS, ...MCP_PROTOCOL_VERSIONS], capabilities: MCP_CAPABILITIES, instructions: mcpInstructions(state.company, next) },
+        { supportedVersions: [...MCP_MODERN_VERSIONS, ...MCP_PROTOCOL_VERSIONS], capabilities: MCP_CAPABILITIES, instructions: brandText(mcpInstructions(state.company, next), brand) },
         PRIVATE_CACHE
       );
     }
     case "tools/list": {
       const companyTools = state.company ? await stubOf(state.company.id).mcpTools(caller()) : await mcpToolListWithoutCompany();
-      // Every tool with its title and annotations (mcp-tool-meta.ts)
-      return done({ tools: [...accountTools(), ...[...appTools(), ...companyTools].map(withCompanyArg)].map(withToolMeta) }, PRIVATE_CACHE);
+      // Every tool with its title and annotations (mcp-tool-meta.ts), in the
+      // host's brand
+      return done(inBrand({ tools: [...accountTools(), ...[...appTools(), ...companyTools].map(withCompanyArg)].map(withToolMeta) }), PRIVATE_CACHE);
     }
     case "tools/call": {
-      const name = msg.params?.name;
-      const args = msg.params?.arguments ?? {};
-      if (typeof name !== "string" || !name) return reply(rpcError(id, -32602, "params.name is required"));
-      if (!args || typeof args !== "object" || Array.isArray(args)) return reply(rpcError(id, -32602, "params.arguments must be an object"));
+      const asked = msg.params?.name;
+      const askedArgs = msg.params?.arguments ?? {};
+      if (typeof asked !== "string" || !asked) return reply(rpcError(id, -32602, "params.name is required"));
+      if (!askedArgs || typeof askedArgs !== "object" || Array.isArray(askedArgs)) return reply(rpcError(id, -32602, "params.arguments must be an object"));
+      // A tool gone from tools/list that a chat's cached list may still call
+      // (stripeRequest: stripeRead or stripeWrite); the log keeps the name asked
+      const { name, args } = toolAlias(asked, askedArgs);
       const minute = new Date().toISOString().slice(11, 16);
       if (!(await reserveDailyLimit(env.DB, `mcp_min:${grant.id}:${minute}`, MCP_CALLS_PER_MINUTE))) {
         return done({ content: [{ type: "text", text: `Limit: ${MCP_CALLS_PER_MINUTE} calls a minute. Wait a minute.` }], isError: true });
@@ -421,8 +440,8 @@ export async function handleMcp(request: Request, env: Env, ctx: Pick<ExecutionC
             companyId,
             grant.id,
             grant.client_name,
-            name.slice(0, 64),
-            argsSummary(args, name),
+            asked.slice(0, 64),
+            argsSummary(askedArgs, asked),
             ok ? 1 : 0,
             Date.now() - started
           ),

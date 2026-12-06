@@ -103,6 +103,22 @@
         {
           "zone_name": "openpolsia.app",
           "pattern": "openpolsia.app/*"
+        },
+        {
+          "custom_domain": true,
+          "pattern": "firmkit.cc"
+        },
+        {
+          "custom_domain": true,
+          "pattern": "www.firmkit.cc"
+        },
+        {
+          "zone_name": "firmkit.cloud",
+          "pattern": "*.firmkit.cloud/*"
+        },
+        {
+          "zone_name": "firmkit.cloud",
+          "pattern": "firmkit.cloud/*"
         }
       ],
       "durable_objects": {

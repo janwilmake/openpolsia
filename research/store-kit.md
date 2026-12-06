@@ -11,8 +11,8 @@ Each one blocks a store or is a likely refusal in review. Details under each sto
 | # | What | Blocks | Who |
 |---|---|---|---|
 | 1 | `firmkit.cc` doesn't resolve yet. The registry resolves the remote's host at publish, and every store tests the URL. The OAuth issuer and `resource` are fixed to `https://openpolsia.com` (`issuerOf` in `mcp-oauth.ts`); Claude needs `resource` to equal the server URL exactly | All | The firmkit.cc host PR |
-| 2 | Live Stripe moves money without a person in the loop. Also, `stripeRequest` is one catch-all tool with a `method` parameter: Claude refuses "a catch-all `api_request` tool with a `method` parameter", and ChatGPT refuses generic executors | Claude, ChatGPT | #135 (merged) makes live writes wait for the founder's confirm link. Still open: splitting `stripeRequest` into named tools, or leaving it out of a directory variant. Jan decides |
-| 3 | `generateImage`: Claude's policy §4.B excludes software that generates images with AI | Claude | Drop it from the server, or from a directory variant |
+| 2 | ~~Live Stripe moves money without a person in the loop. Also, `stripeRequest` is one catch-all tool with a `method` parameter: Claude refuses "a catch-all `api_request` tool with a `method` parameter", and ChatGPT refuses generic executors~~ | Claude, ChatGPT | Done. #135 makes live writes wait for the founder's confirm link. `stripeRequest` is split into `stripeRead` (GET only, no method, read-only) and `stripeWrite` (POST or DELETE, destructive); both name the Stripe API with https://docs.stripe.com/api. `stripeRequest` is no longer listed but still accepted from cached tool lists. One tool set on both brands |
+| 3 | ~~`generateImage`: Claude's policy §4.B excludes software that generates images with AI~~ | Claude | Done. §4.B allows design software that makes visual aids and design assets. `generateImage` (title "Generate Design Asset") is now only for design assets of the company's own site and apps: logos, icons, hero and section images, illustrations, social and OG images, UI mockups; not photos of real people or images for their own sake. Same tool name and the same on both brands |
 | 4 | No support email anywhere on the site (privacy says "contact us through our GitHub repository") | Claude, ChatGPT, Composio, mcpservers.org | Jan: an address such as support@firmkit.cc |
 | 5 | Privacy policy and terms describe the old product: autonomous company AI agents, the dashboard, credits, human advisors who read everything, Anthropic and Parallel as processors. They don't mention MCP, connected AI clients, or the tool call log (`mcp_call`, arguments masked, 30 days). They name no legal entity and no contact | Claude, ChatGPT | Rewrite as Firmkit |
 | 6 | Tool descriptions that don't match the product any more (both directories require descriptions to match behaviour). `justBash`: listSecrets, stripeStatus. "the dashboard": whoami, appUsage, listSecrets, proposeCard, checkDomain, deleteSecret, listFiles, decideCard, stripeRule. "the company AI": activateCompany, and the server instructions. "OpenPolsia" in 15 tools, the server name and the `ui://openpolsia/...` URIs | Claude, ChatGPT | Text fixes; the brand part is the `firmkit-brand` PR |
@@ -26,13 +26,13 @@ Done in this PR: every tool has a `title` and all four hints (`src/mcp-tool-meta
 
 Risks to know (not blockers):
 - Claude §1.G forbids changing "Claude's behavior across sessions". Our skills over MCP and the instructions' "Load the one that fits" are close; `setRoutineTrigger` sets up Claude routines that run later. All are founder-requested, which the policy allows.
-- Claude §5.B "frugal with tokens": 76 tools, about 26,000 characters of descriptions; `setRoutineTrigger` alone is 1,717.
+- Claude §5.B "frugal with tokens": 77 tools, about 26,000 characters of descriptions; `setRoutineTrigger` alone is 1,717.
 - ChatGPT §5.1: "plugins may conduct commerce only for physical goods". `billing` makes a Stripe Checkout link for our own subscription. ChatGPT also asks results to hold no "internal IDs, logs or secrets"; `appLogs` returns the founder's own app logs.
 - ChatGPT: undo doesn't make a tool non-destructive (§6.3). Our deletes, rollbacks and restores are marked destructive for that reason.
 
 ## The listing
 
-Paste these. Character counts are the stores' limits.
+Paste these. Character counts are the stores' limits. Every field of the registry, Claude and ChatGPT forms, with what we don't meet yet: `submissions.md`.
 
 **Name:** Firmkit
 
@@ -63,7 +63,7 @@ The payments line rests on #135: live Stripe writes wait for the founder's confi
 
 **Categories** (Claude, 1 to 5): Productivity, Developer tools, Sales and marketing, Finance, Communication. ChatGPT (1): Productivity, or Business where offered.
 
-**What it can do** (tool summary, 76 tools):
+**What it can do** (tool summary, 77 tools):
 
 | Area | Tools |
 |---|---|
@@ -72,7 +72,7 @@ The payments line rests on #135: live Stripe writes wait for the founder's confi
 | Files | documents, upload links, file downloads, Git repos, trash and restore |
 | Email | list, read, send, draft replies, mark as no reply; email on your own domain |
 | Domains | connect, check, put apps on subdomains, remove |
-| Payments | Stripe status, events, test events, branding, live set-up, Stripe API (live writes wait for your confirm) |
+| Payments | Stripe status, events, test events, branding, live set-up, read from Stripe, write to Stripe (live writes wait for your confirm) |
 | Approvals | pending approvals (MCP App), decide a card, payment rules, add a card |
 | Insight | company overview (MCP App), website analytics |
 | Automation | Claude routine triggers on company events |
@@ -85,7 +85,7 @@ The payments line rests on #135: live Stripe writes wait for the founder's confi
 
 **Pricing:** Free plan. Company plan US$50 per company per month, 3-day trial. A fee on sales: 20% of the first €100 a month, 10% up to €1,000, 7.5% up to €10,000, 5% above (Stripe fees included). The founder's own Claude or ChatGPT plan is separate.
 
-**URLs:** website `https://firmkit.cc` · MCP `https://firmkit.cc/mcp` · privacy `https://firmkit.cc/privacy` · terms `https://firmkit.cc/terms` · pricing `https://firmkit.cc/pricing` · docs: to make (Fix first 7) · support: to choose (Fix first 4) · GitHub `https://github.com/janwilmake/openpolsia` (becomes `firmkit-ai/firmkit`).
+**URLs:** website `https://firmkit.cc` · MCP `https://firmkit.cc/mcp` · privacy `https://firmkit.cc/privacy` · terms `https://firmkit.cc/terms` · pricing `https://firmkit.cc/pricing` · docs `https://firmkit.cc/docs` (`public/docs.html`) · support `support@firmkit.cc` · GitHub `https://github.com/janwilmake/openpolsia` (becomes `firmkit-ai/firmkit`).
 
 **Logo:** the "open box" mark, `src/brand.ts` (`FAVICON_SVG`, square, 100×100 viewBox, served at `/favicon.svg`). PNG exports still to make (Fix first 8).
 

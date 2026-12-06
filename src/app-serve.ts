@@ -344,8 +344,9 @@ export function contentType(path: string): string {
 /**
  * A response with headers changed: cookies for a whole domain (Domain=...)
  * dropped (an app may only set cookies for its own host, never for
- * openpolsia.app, where it would reach every other company: openpolsia.app
- * is not on the Public Suffix List), our internal headers removed, and `set` added. A
+ * openpolsia.app or firmkit.cloud, where it would reach every other
+ * company: neither is on the Public Suffix List yet; every apps domain is
+ * served through here), our internal headers removed, and `set` added. A
  * WebSocket upgrade (101) is rebuilt with its webSocket.
  */
 export function adjustHeaders(res: Response, set: Record<string, string> = {}): Response {

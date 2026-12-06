@@ -8,6 +8,7 @@
 // list: nothing from the URL is shown.
 import { escapeHtml } from "../types";
 import type { GrantListItem } from "../mcp-oauth";
+import { DEFAULT_BRAND, brandTemplate, brandText, type Brand } from "../brand";
 
 export const ADD_TO_CLAUDE_URL =
   "https://claude.ai/customize/connectors?modal=add-custom-connector&connectorName=Open%20Polsia&connectorUrl=https%3A%2F%2Fopenpolsia.com%2Fmcp";
@@ -45,8 +46,12 @@ function agentRows(grants: GrantListItem[]): string {
     .join("");
 }
 
-export function movedPageHTML(i: { user: string; grants: GrantListItem[]; notice?: string | null }): string {
-  return `<!DOCTYPE html>
+/** brand: the host's (brand.ts); only the page's own text is in it, the
+ *  founder's name and agents are shown as they are. */
+export function movedPageHTML(i: { user: string; grants: GrantListItem[]; notice?: string | null; brand?: Brand }): string {
+  const brand = i.brand || DEFAULT_BRAND;
+  const t = brandTemplate(brand);
+  return t`<!DOCTYPE html>
 <html lang="en">
 <head>
   <meta charset="UTF-8" />
@@ -102,7 +107,7 @@ export function movedPageHTML(i: { user: string; grants: GrantListItem[]; notice
     <h1>OpenPolsia moved to <em>Claude</em></h1>${i.notice ? `
     <p class="notice">${escapeHtml(i.notice)}</p>` : ""}
     <div class="act">
-      <a class="cta" href="${escapeHtml(ADD_TO_CLAUDE_URL)}" target="_blank" rel="noopener"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>Add to Claude</a>
+      <a class="cta" href="${escapeHtml(brandText(ADD_TO_CLAUDE_URL, brand))}" target="_blank" rel="noopener"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>Add to Claude</a>
       <span class="hint">Then open the Code tab in the Claude app.</span>
     </div>
     <h2>Connected agents</h2>
@@ -113,6 +118,7 @@ export function movedPageHTML(i: { user: string; grants: GrantListItem[]; notice
       <a id="billing" onclick="billing(this)">Billing</a>
       <a onclick="signOut()">Sign out</a>
       <a href="/pricing">Pricing</a>
+      <a href="/docs">Docs</a>
       <a href="/terms">Terms</a>
       <a href="/privacy">Privacy</a>
     </footer>

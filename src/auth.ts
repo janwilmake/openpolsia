@@ -2,14 +2,33 @@ import { betterAuth } from "better-auth";
 import { D1Dialect } from "kysely-d1";
 import type { Env } from "./types";
 import { recordSignupSource } from "./signup-source";
+import { DEFAULT_BRAND, siteBrandOf, type Brand } from "./brand";
 
-export function createAuth(env: Env) {
+/** Better Auth's base URL for a request: a brand's own site for that
+ *  brand's host (firmkit.cc: Google sends the founder back there, and the
+ *  session cookie is firmkit.cc's, host-only), else BETTER_AUTH_URL
+ *  (openpolsia.com; localhost in wrangler dev). Only the fixed brand
+ *  sites, never a Host header as such. Each brand's callback,
+ *  https://<site>/api/auth/callback/google, must be an authorized redirect
+ *  URI of the Google OAuth client. */
+export function authBaseURL(env: Pick<Env, "BETTER_AUTH_URL">, url?: URL | null): { baseURL: string; brand: Brand } {
+  const site = url ? siteBrandOf(url.hostname) : null;
+  if (site && site.id !== DEFAULT_BRAND.id) return { baseURL: `https://${site.siteDomain}`, brand: site };
+  return { baseURL: env.BETTER_AUTH_URL, brand: DEFAULT_BRAND };
+}
+
+/** Better Auth for one request (its URL picks the brand's host,
+ *  authBaseURL). A new user's brand is the host they signed up on
+ *  (user.brand, migration 0047): their new companies get that brand's
+ *  addresses (companies.ts). */
+export function createAuth(env: Env, url?: URL | null) {
+  const { baseURL, brand } = authBaseURL(env, url);
   return betterAuth({
     database: {
       dialect: new D1Dialect({ database: env.DB }),
       type: "sqlite"
     },
-    baseURL: env.BETTER_AUTH_URL,
+    baseURL,
     secret: env.BETTER_AUTH_SECRET,
     socialProviders: {
       google: {
@@ -31,10 +50,16 @@ export function createAuth(env: Env) {
     },
     databaseHooks: {
       // A new user: where they came from (the first-visit cookie on the
-      // sign-in callback, signup-source.ts). Never fails the sign-up.
+      // sign-in callback, signup-source.ts) and the brand's host they signed
+      // up on (user.brand, written after Better Auth's own insert; NULL is
+      // OpenPolsia). Neither ever fails the sign-up.
       user: {
         create: {
           after: async (user, ctx) => {
+            await env.DB.prepare(`UPDATE "user" SET brand = ? WHERE id = ? AND brand IS NULL`)
+              .bind(brand.id, user.id)
+              .run()
+              .catch((e) => console.log("user brand not stored", String(e).slice(0, 120)));
             const cookie = ctx?.request?.headers.get("cookie") ?? ctx?.headers?.get("cookie") ?? null;
             await recordSignupSource(env.DB, user.id, cookie);
           }

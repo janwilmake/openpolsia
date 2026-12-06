@@ -2,7 +2,7 @@ import { createAuth, googleSignInRedirect } from "./auth";
 import type { Env, Company } from "./types";
 import { movedPageHTML, movedNotice } from "./pages/moved";
 import { createOrGetCustomer, createPortalSession, handleWebhook } from "./stripe";
-import { faviconResponse } from "./brand";
+import { appsBrandOf, brandOfHost, brandText, faviconResponse, ALL_BRANDS, DEFAULT_BRAND, type Brand } from "./brand";
 import { handleAdmin } from "./admin";
 import { sendDailyReport } from "./monitor";
 import { fromCloudflare, handleInboundMail, handleResendInbound, pruneInboundSeen } from "./inbound-mail";
@@ -19,7 +19,7 @@ import {
 import { parseAppHost, resolveAppHost, MAIN_APP, type AppTarget } from "./apps";
 import { appEdge } from "./app-edge";
 import { activeOwnDomains } from "./app-address";
-import { PLATFORM_DOMAIN, companyAddress, isSitesApex, onPlatformDomain, onSitesDomain, siteLabel, slugOfCompanyAddress } from "./hosts";
+import { PLATFORM_DOMAIN, companyAddress, isPlatformApex, isSitesApex, onPlatformDomain, onSitesDomain, siteLabel, slugOfCompanyAddress } from "./hosts";
 import { handleDomainRoutes, domainPage } from "./domain-routes";
 import { checkPendingDomains, aliasRedirect } from "./domain-setup";
 import { cleanupOAuthStates } from "./domain-cloudflare";
@@ -59,6 +59,7 @@ import mcpPageHTML from "../public/mcp.html";
 import termsPageHTML from "../public/terms.html";
 import privacyPageHTML from "../public/privacy.html";
 import pricingPageHTML from "../public/pricing.html";
+import docsPageHTML from "../public/docs.html";
 
 export { CompanyDO } from "./company-do";
 // The fetch() gateway of app sandboxes (globalOutbound, via ctx.exports)
@@ -171,6 +172,11 @@ async function movedAddressNote(env: Env, to: string): Promise<string | null> {
   }
 }
 
+/** www of a brand's site: the brand whose site it is under, else null. */
+function wwwBrandOf(hostname: string): Brand | null {
+  return ALL_BRANDS.find((b) => hostname === "www." + b.siteDomain) || null;
+}
+
 export default {
   // Monitoring: daily report at 07:00 UTC; custom domains that aren't live
   // yet are checked every 15 minutes. Hourly: the monthly refund of
@@ -237,13 +243,16 @@ export default {
     const reposHost = parseReposHost(hostname, env.LOCAL_DEV === "1");
     if (reposHost) return handleReposHost(request, env, reposHost);
 
-    // --- www.openpolsia.com: on to openpolsia.com (path and query kept), so
-    // sign-in cookies are set on the host Google sends people back to ---
-    if (hostname === "www." + PLATFORM_DOMAIN) return Response.redirect(`https://${PLATFORM_DOMAIN}${url.pathname}${url.search}`, 301);
+    // --- www.openpolsia.com and www.firmkit.cc: on to the brand's site (path
+    // and query kept), so sign-in cookies are set on the host Google sends
+    // people back to ---
+    const www = wwwBrandOf(hostname);
+    if (www) return Response.redirect(`https://${www.siteDomain}${url.pathname}${url.search}`, 301);
 
-    // --- openpolsia.app itself (and www): nothing of a company's, so on to
-    // OpenPolsia (path and query kept; a fixed host, no open redirect) ---
-    if (isSitesApex(hostname)) return Response.redirect(`https://${PLATFORM_DOMAIN}${url.pathname}${url.search}`, 301);
+    // --- openpolsia.app and firmkit.cloud themselves (and www): nothing of a
+    // company's, so on to the brand's site (path and query kept; a fixed
+    // host, no open redirect) ---
+    if (isSitesApex(hostname)) return Response.redirect(`https://${(appsBrandOf(hostname) || DEFAULT_BRAND).siteDomain}${url.pathname}${url.search}`, 301);
 
     // --- Company hosts on openpolsia.com (<slug>.openpolsia.com,
     // <app>--<slug>...): moved to openpolsia.app without a redirect or a
@@ -251,7 +260,7 @@ export default {
     // pages; stripe. and the repos hosts were answered above, and
     // fallback.openpolsia.com only carries founders' own domains (their
     // hostnames arrive, not this one) ---
-    if (onPlatformDomain(hostname) && hostname !== PLATFORM_DOMAIN) {
+    if (onPlatformDomain(hostname) && !isPlatformApex(hostname)) {
       return new Response("Not found", { status: 404, headers: { "Content-Type": "text/plain; charset=utf-8", "Cache-Control": "public, max-age=300" } });
     }
 
@@ -291,7 +300,9 @@ export default {
     // ... its download links (fileLink; signed, 15 minutes: mcp-files.ts)
     if (url.pathname.startsWith(FILE_LINK_PATH)) return handleMcpFileLink(request, env, url);
 
-    const auth = createAuth(env);
+    // Sign-in on the brand's own host: firmkit.cc's session cookie is
+    // firmkit.cc's (auth.ts)
+    const auth = createAuth(env, url);
 
     // ... its one-time secret links (uploadSecretLink; the link is the key
     // for curl, the page needs the owner signed in: mcp-secret.ts)
@@ -415,7 +426,8 @@ export default {
         return domainPage(env, url, session.user, company);
       }
       const grants = await listUserGrants(env.DB, session.user.id).catch(() => []);
-      return new Response(movedPageHTML({ user: session.user.name || session.user.email, grants, notice: movedNotice(url.searchParams) }), {
+      // In the host's brand (brand.ts): the page's own text only
+      return new Response(movedPageHTML({ user: session.user.name || session.user.email, grants, notice: movedNotice(url.searchParams), brand: brandOfHost(hostname) }), {
         headers: { "Content-Type": "text/html;charset=utf-8", "Cache-Control": "no-store" }
       });
     }
@@ -435,12 +447,16 @@ export default {
       "/": mcpPageHTML,
       "/terms": termsPageHTML,
       "/privacy": privacyPageHTML,
-      "/pricing": pricingPageHTML
+      "/pricing": pricingPageHTML,
+      // How to connect and what the tools do: the stores ask for a docs URL
+      "/docs": docsPageHTML
     };
     const staticPage = staticPages[url.pathname];
     if (staticPage) {
       // A first visit remembers where it came from (signup-source.ts)
-      return withFirstTouch(request, url, new Response(staticPage, {
+      // In the host's brand (brand.ts: Firmkit on firmkit.cc); static
+      // pages, nothing from the request in them
+      return withFirstTouch(request, url, new Response(brandText(staticPage, brandOfHost(hostname)), {
         headers: { "Content-Type": "text/html;charset=utf-8" }
       }));
     }

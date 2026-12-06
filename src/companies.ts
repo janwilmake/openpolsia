@@ -55,10 +55,12 @@ export async function createCompanyRecord(
   // A subscriber's new company is active when their plan has a free slot,
   // else inactive: its setup waits until they make it active (see plan.ts).
   // Decided in the INSERT itself, so two new companies at once can't both
-  // take the last slot. Free plan: NULL (n/a).
+  // take the last slot. Free plan: NULL (n/a). Its brand is the founder's
+  // (the host they signed up on, brand.ts): a Firmkit founder's company
+  // gets its addresses on firmkit.cloud.
   const row = await env.DB.prepare(
-    `INSERT INTO "company" (id, user_id, name, slug, description, method, source_input, created_at, active, activated_at, last_used_at)
-     SELECT ?2, ?1, ?3, ?4, ?5, ?6, ?5, ?7, a.v, CASE WHEN a.v = 1 THEN ?7 END, ?7 FROM (SELECT ${NEW_COMPANY_ACTIVE_SQL} AS v) AS a
+    `INSERT INTO "company" (id, user_id, name, slug, description, method, source_input, created_at, active, activated_at, last_used_at, brand)
+     SELECT ?2, ?1, ?3, ?4, ?5, ?6, ?5, ?7, a.v, CASE WHEN a.v = 1 THEN ?7 END, ?7, (SELECT brand FROM "user" WHERE id = ?1) FROM (SELECT ${NEW_COMPANY_ACTIVE_SQL} AS v) AS a
      RETURNING active`
   )
     .bind(user.id, id, name, slug, sourceInput || null, method, now)

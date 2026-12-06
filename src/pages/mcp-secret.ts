@@ -7,6 +7,7 @@
 // error).
 
 import { escapeHtml } from "../types";
+import { DEFAULT_BRAND, type Brand } from "../brand";
 
 // The consent page's look (pages/mcp-consent.ts), with a text field
 const STYLE = `
@@ -56,7 +57,7 @@ export interface SecretFormView {
   error?: string;
 }
 
-export function secretFormHTML(v: SecretFormView): string {
+export function secretFormHTML(v: SecretFormView, brand: Brand = DEFAULT_BRAND): string {
   const name = escapeHtml(v.name);
   const left = Math.max(1, v.minutesLeft);
   if (v.routineEvents) {
@@ -69,7 +70,7 @@ ${v.error ? `<div class="box">${escapeHtml(v.error)}</div>` : ""}
 <input type="password" name="value" aria-label="API token of ${name}" placeholder="sk-ant-oat01-..." autocomplete="off" autocapitalize="off" spellcheck="false" required autofocus>
 <button type="submit">Save</button>
 </form>
-<p class="can">The token is on the routine's API trigger at claude.ai/code/routines (shown once; Regenerate makes a new one). This link works once, for ${left} more minute${left === 1 ? "" : "s"}. Nobody can read the token back: OpenPolsia only uses it to start this routine.</p>`
+<p class="can">The token is on the routine's API trigger at claude.ai/code/routines (shown once; Regenerate makes a new one). This link works once, for ${left} more minute${left === 1 ? "" : "s"}. Nobody can read the token back: ${escapeHtml(brand.name)} only uses it to start this routine.</p>`
     );
   }
   return page(

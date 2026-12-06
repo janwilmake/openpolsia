@@ -17,6 +17,7 @@ import {
 } from "./analytics";
 import { CARD_TABLE_SQL, createCard, resetInterruptedActionCards, cardActionOf, type SiteRef } from "./cards";
 import { sendPlatformEmail, ownDomainAddress, MAIL_QUOTA_TABLE_SQL } from "./mail";
+import { companyBrand } from "./brand";
 import { reserveDailyCap } from "./caps";
 import { usd, type CloudAnswer, type UsageStatus } from "./usage";
 import { CompanyApps, ensureAppTables, validAppName, MAIN_APP, type ServedInfo } from "./apps";
@@ -897,7 +898,7 @@ export class CompanyDO extends DurableObject<Env> {
    *  its own domain (cards.ts tags links to either). */
   private async site(request: Request): Promise<SiteRef> {
     const slug = await this.slug(request);
-    return { slug, domain: (await this.apps.ownDomains())[MAIN_APP]?.production || null };
+    return { slug, domain: (await this.apps.ownDomains())[MAIN_APP]?.production || null, sitesDomain: this.apps.sitesDomain() };
   }
 
   /** An eval company (evals.ts, made by POST /admin/api/eval/company). */
@@ -944,7 +945,7 @@ export class CompanyDO extends DurableObject<Env> {
     if (!to || !this.env.RESEND_API_KEY || !(await reserveDailyCap(this.env.DB, "usage_email"))) return;
     await sendPlatformEmail(
       this.env.RESEND_API_KEY,
-      { to, subject: title, text: ["Hi,", "", line, "", next, "", "OpenPolsia"].join("\n") },
+      { to, subject: title, text: ["Hi,", "", line, "", next, "", "OpenPolsia"].join("\n"), brand: await companyBrand(this.env.DB, companyId) },
       `usage-${kind}-${companyId}-${s.month}`
     );
   }

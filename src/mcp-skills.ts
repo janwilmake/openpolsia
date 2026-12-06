@@ -22,6 +22,7 @@
 // protocol revision 2026-07-28; scanned connectors: 100 KB a file, 400 KB
 // a skill). The checks keep every skill far under that.
 import { sha256Hex } from "./encode";
+import { DEFAULT_BRAND, brandText, type Brand, type BrandId } from "./brand";
 import { SKILL_NAMES, type SkillName } from "./mcp-stage";
 import startSkill from "../skills/start-my-business/SKILL.md";
 import startSignupForm from "../skills/start-my-business/signup-form.md";
@@ -88,18 +89,22 @@ export function parseFrontmatter(text: string): Record<string, string> | null {
   return out;
 }
 
-let built: Promise<ServedSkill[]> | null = null;
+const built = new Map<BrandId, Promise<ServedSkill[]>>();
 
-/** The skills with their digests (made once per isolate). */
-export function servedSkills(): Promise<ServedSkill[]> {
-  if (!built) {
-    built = Promise.all(
+/** The skills with their digests, in a brand (brand.ts: Firmkit's on
+ *  firmkit.cc; the digests and sizes are of the bytes served there), made
+ *  once per isolate and brand. */
+export function servedSkills(brand: Brand = DEFAULT_BRAND): Promise<ServedSkill[]> {
+  let skills = built.get(brand.id);
+  if (!skills) {
+    skills = Promise.all(
       SKILL_NAMES.map(async (name) => {
         const sources = SKILL_SOURCES[name];
-        const frontmatter = parseFrontmatter(sources["SKILL.md"] ?? "");
+        const frontmatter = parseFrontmatter(brandText(sources["SKILL.md"] ?? "", brand));
         if (!frontmatter || frontmatter.name !== name || !frontmatter.description) throw new Error(`skill ${name}: bad frontmatter`);
         const files = await Promise.all(
-          Object.entries(sources).map(async ([path, text]) => {
+          Object.entries(sources).map(async ([path, source]) => {
+            const text = brandText(source, brand);
             const bytes = new TextEncoder().encode(text);
             return { uri: skillUri(name, path), path, text, size: bytes.length, digest: "sha256:" + (await sha256Hex(bytes)) };
           })
@@ -107,9 +112,10 @@ export function servedSkills(): Promise<ServedSkill[]> {
         return { name, uri: skillUri(name), frontmatter, files };
       })
     );
-    built.catch(() => (built = null));
+    built.set(brand.id, skills);
+    skills.catch(() => built.delete(brand.id));
   }
-  return built;
+  return skills;
 }
 
 const entry = (s: ServedSkill) => ({
@@ -123,13 +129,13 @@ const invalid = (message: string): SkillsAnswer => ({ error: { code: -32602, mes
 const short = (v: unknown) => String(v ?? "").slice(0, 200);
 
 /** skills/list and skills/get; null for any other method. */
-export async function skillsRequest(method: string, params: any): Promise<SkillsAnswer | null> {
+export async function skillsRequest(method: string, params: any, brand: Brand = DEFAULT_BRAND): Promise<SkillsAnswer | null> {
   if (method === "skills/list") {
     if (params?.cursor !== undefined && params?.cursor !== null) return invalid("Unknown cursor: the list has one page");
-    return { result: { skills: (await servedSkills()).map(entry), ...CACHE } };
+    return { result: { skills: (await servedSkills(brand)).map(entry), ...CACHE } };
   }
   if (method === "skills/get") {
-    const s = (await servedSkills()).find((x) => x.uri === params?.uri);
+    const s = (await servedSkills(brand)).find((x) => x.uri === params?.uri);
     if (!s) return invalid(`No skill is served at ${short(params?.uri)}`);
     return { result: { skill: entry(s), ...CACHE } };
   }
@@ -137,8 +143,8 @@ export async function skillsRequest(method: string, params: any): Promise<Skills
 }
 
 /** resources/read of a skill:// URI. */
-export async function readSkillResource(uri: string): Promise<SkillsAnswer> {
-  for (const s of await servedSkills()) {
+export async function readSkillResource(uri: string, brand: Brand = DEFAULT_BRAND): Promise<SkillsAnswer> {
+  for (const s of await servedSkills(brand)) {
     const f = s.files.find((x) => x.uri === uri);
     if (f) return { result: { contents: [{ uri: f.uri, mimeType: "text/markdown", text: f.text }], ...CACHE } };
   }
@@ -147,8 +153,8 @@ export async function readSkillResource(uri: string): Promise<SkillsAnswer> {
 
 /** The skills' files for resources/list: a SKILL.md carries its skill's
  *  name and description. */
-export async function skillResources(): Promise<Record<string, unknown>[]> {
-  return (await servedSkills()).flatMap((s) =>
+export async function skillResources(brand: Brand = DEFAULT_BRAND): Promise<Record<string, unknown>[]> {
+  return (await servedSkills(brand)).flatMap((s) =>
     s.files.map((f) =>
       f.path === "SKILL.md"
         ? { uri: f.uri, name: s.name, description: s.frontmatter.description, mimeType: "text/markdown", size: f.size }

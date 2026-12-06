@@ -38,6 +38,7 @@ import { nextSkill } from "./mcp-stage";
 import { activateCompany, getPlan, isInactive, nextSwitchAt, setPreferredActivation } from "./plan";
 import { createCheckoutSession, createOrGetCustomer, createPortalSession, createSubscriptionUpdateSession } from "./stripe";
 import { CONSENT_HEADERS, deleteConfirmPageHTML, deleteMessagePageHTML } from "./pages/mcp-consent";
+import { brandOfHost } from "./brand";
 import type { Company, Env } from "./types";
 
 export const SESSION_HEADER = "Mcp-Session-Id";
@@ -502,13 +503,14 @@ export async function handleDeleteLink(request: Request, env: Env, ctx: Pick<Exe
   const company = await env.DB.prepare(`SELECT * FROM "company" WHERE id = ? AND user_id = ?`).bind(link.company_id, userId).first<Company>();
   if (!company) return pageOf("Already gone", "This company was deleted already, or it isn't yours.", 404);
 
-  if (request.method === "GET") return new Response(deleteConfirmPageHTML(company.name, url.pathname), { headers: CONSENT_HEADERS });
+  const brand = brandOfHost(url.hostname);
+  if (request.method === "GET") return new Response(deleteConfirmPageHTML(company.name, url.pathname, false, brand), { headers: CONSENT_HEADERS });
 
   // The click: the name must be typed (the link stays usable when it is wrong)
   const body = await request.text().catch(() => "");
   const typed = body.length <= 2000 ? new URLSearchParams(body).get("confirm") ?? "" : "";
   if (!sameName(typed, company.name)) {
-    return new Response(deleteConfirmPageHTML(company.name, url.pathname, true), { status: 400, headers: CONSENT_HEADERS });
+    return new Response(deleteConfirmPageHTML(company.name, url.pathname, true, brand), { status: 400, headers: CONSENT_HEADERS });
   }
   // Used at once (one use), only by the founder it was made for
   const used = await env.DB.prepare(

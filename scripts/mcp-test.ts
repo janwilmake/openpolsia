@@ -29,9 +29,11 @@
 // One access level (6 December 2026): the "mcp" scope's exact tool list,
 // for free companies too (each tool's own plan checks apply); old Read and
 // Build grants revoked; an old scope asked for still signs in; mail sent
-// at once; stripeRequest in test mode and live reads at once, every live
-// write a card with a confirm link and nothing sent (the live refund cap and
-// the proxy's rules refuse first; title and annotations); branding live at
+// at once; Stripe's API as stripeRead (GET only) and stripeWrite (POST or
+// DELETE): test mode and live reads at once, every live write a card with a
+// confirm link and nothing sent (the live refund cap and the proxy's rules
+// refuse first; titles and annotations); the old stripeRequest unlisted but
+// still taken from cached tool lists; generateImage for design assets; branding live at
 // once; domains and updateCompany directly; decideCard, createTask,
 // editTask, requestSecret, justBash and the web tools never.
 // Live Stripe approval (stripe-approval-link.ts): the model's decideCard
@@ -107,6 +109,11 @@
 // company 403, traversal and bad encoding refused (not counted); the caps
 // per file, per drop zone and per company day; replace's begin once, before
 // the first file, within the delete budget, undone by restoring.
+// Firmkit (brand.ts): OAuth on firmkit.cc (metadata, issuer, sign-in back
+// there, tokens, codes and refresh tokens bound to their host's /mcp); MCP
+// there in Firmkit (serverInfo, instructions, tools, skills with digests of
+// the served bytes); a company's addresses on its own brand's apps domain;
+// a Firmkit user's new company is a Firmkit company.
 import assert from "node:assert/strict";
 import { readFileSync, readdirSync } from "node:fs";
 import { createHash } from "node:crypto";
@@ -145,7 +152,7 @@ import { paymentRoutineEvent } from "../src/stripe-connect";
 import { open as openSealed } from "../src/secrets";
 import { routineEvent, flushRoutineTriggers, fireRoutine, parseFireUrl, forgetRoutineTriggers, ROUTINE_EVENTS, WINDOW_MS, RUNS_PER_DAY, runsKey, RETRY_DELAYS_MS, TESTS_PER_DAY, type RoutineDeps } from "../src/routine-triggers";
 import { founderCard, type FounderCardDeps } from "../src/founder-cards";
-import { appDataInDo, APPROVALS_URI, OVERVIEW_URI, MCP_APP_MIME, EDITABLE_META, APP_TOOL_NAMES } from "../src/mcp-apps";
+import { appDataInDo, APPROVALS_URI, OVERVIEW_URI, TEST_URI, MCP_APP_MIME, EDITABLE_META, APP_TOOL_NAMES } from "../src/mcp-apps";
 import { askApproval, stripeCardActions, appRuleCard } from "../src/stripe-tools";
 import { mcpFounderDeps, APPROVAL_LINK_TTL_MS, pruneApprovalLinks, LINK_ONLY_ACTIONS } from "../src/stripe-approval-link";
 import { TOOL_META } from "../src/mcp-tool-meta";
@@ -224,6 +231,8 @@ main.exec(`
   CREATE TABLE user_billing (user_id TEXT PRIMARY KEY, task_credits INTEGER DEFAULT 50, tasks_used INTEGER DEFAULT 0, subscription_status TEXT DEFAULT 'none',
     stripe_customer_id TEXT, stripe_subscription_id TEXT, subscribed_company_count INTEGER, last_company_switch_at TEXT, preferred_activate_id TEXT);
 `);
+// The brand of users and companies (Firmkit next to OpenPolsia)
+main.exec(readFileSync(join(ROOT, "migrations/0047_brand.sql"), "utf8"));
 main.exec(readFileSync(join(ROOT, "migrations/0013_daily_caps.sql"), "utf8"));
 main.exec(readFileSync(join(ROOT, "migrations/0038_mcp.sql"), "utf8"));
 main.exec(readFileSync(join(ROOT, "migrations/0039_mcp_upload.sql"), "utf8"));
@@ -303,8 +312,8 @@ const aiRuns: { model: string; input: any }[] = [];
 const fakeAI = { run: async (model: string, input: any) => (aiRuns.push({ model, input }), { image: btoa("jpeg:" + String(input?.prompt).slice(0, 20)) }) };
 
 const companies: Record<string, ReturnType<typeof fakeCompany>> = {};
-function fakeDO(id: string, slug: string, name: string) {
-  const co = fakeCompany({ companyId: id });
+function fakeDO(id: string, slug: string, name: string, brand?: string | null) {
+  const co = fakeCompany({ companyId: id, brand });
   co.sql.exec(DOC_REV_SQL);
   co.write("Business Profile", `${name} sells things.`);
   // The DO's chat and tasks (company-do.ts makes them in ensureInit)
@@ -326,12 +335,12 @@ const accountNotes: { company: string; what: string }[] = [];
 const secretHooks: [string, string, boolean][] = [];
 function depsOf(id: string) {
   // A company made in the checks (createCompany) gets its fake DO here
-  const row = companies[id] ? null : (q(`SELECT slug, name FROM "company" WHERE id = ?`, id)[0] as any);
-  const co = companies[id] || fakeDO(id, row?.slug || "x", row?.name || "X");
+  const row = companies[id] ? null : (q(`SELECT slug, name, brand FROM "company" WHERE id = ?`, id)[0] as any);
+  const co = companies[id] || fakeDO(id, row?.slug || "x", row?.name || "X", row?.brand);
   return {
     sql: co.sql,
     db: DB,
-    // Stripe's platform keys: only stripeRequest's checks reach Stripe (faked)
+    // Stripe's platform keys: only stripeRead's and stripeWrite's checks reach Stripe (faked)
     env: { DB, FILES: r2, BETTER_AUTH_SECRET: SECRET, STRIPE_CONNECT_LIVE_KEY: "sk_live_platform", STRIPE_TEST_SECRET_KEY: "sk_test_platform", RESEND_API_KEY: "re_test", AI: fakeAI } as any,
     apps: co.apps,
     companyId: id,
@@ -356,13 +365,18 @@ function founderDeps(id: string, company: { id: string; slug: string; name: stri
 const COMPANY_DO = {
   idFromName: (n: string) => n,
   get: (id: string) => ({
+    // As company-do.ts mcpDeps: the own domains and the brand loaded first
     mcpTools: async (caller: McpCaller) => {
       doCalls.push({ company: id, caller });
-      return mcpToolList(mcpContext(depsOf(id), caller));
+      const deps = depsOf(id);
+      await deps.apps.ownDomains().catch(() => ({}));
+      return mcpToolList(mcpContext(deps, caller));
     },
     mcpCall: async (caller: McpCaller, name: string, args: unknown) => {
       doCalls.push({ company: id, caller, name });
-      return mcpRunTool(mcpContext(depsOf(id), caller), name, args);
+      const deps = depsOf(id);
+      await deps.apps.ownDomains().catch(() => ({}));
+      return mcpRunTool(mcpContext(deps, caller), name, args);
     },
     mcpUpload: async (caller: McpCaller, u: any, body: ReadableStream<Uint8Array>) => {
       doCalls.push({ company: id, caller, name: "(upload)" });
@@ -535,7 +549,7 @@ const STEP7_TOOLS = ["setAppEnabled", "listRepos", "domainSteps", "setupDomain",
 // The account tools (mcp-account.ts), in every tools/list too
 const ACCOUNT_TOOLS = ["activateCompany", "billing", "createCompany", "deleteCompany", "listCompanies", "listConnections", "revokeConnection", "switchCompany"];
 // The MCP apps' tools (mcp-apps.ts), run in the worker with the DO's help
-const APP_TOOLS = ["decideCard", "overview", "pendingApprovals", "stripeRule", "uploadFiles"];
+const APP_TOOLS = ["decideCard", "overview", "pendingApprovals", "stripeRule", "uploadFiles", "viewTest"];
 const ALL_TOOLS = [...MCP_TOOLS, ...ACCOUNT_TOOLS, ...APP_TOOLS].sort();
 const founder = await sessionCookie("u1");
 
@@ -549,7 +563,7 @@ await test("the company tools are exactly the one access level: the old Build to
       "commitFolder", "createRepo", "deleteApp", "deleteDocuments", "deployApp", "promoteApp", "proposeCard", "restoreFromRepo",
       "restoreFromTrash", "rollbackApp", "runAppCron", "runAppScript", "setupPayments", "stripeTestEvent", "uploadLink", "writeFile",
       "listMail", "readMail", "sendMail", "draftReply", "markNoReply", "sendMessage", "uploadSecretLink", "deleteSecret",
-      "checkDomain", "assignDomain", "updateCompany", "stripeRequest", "stripeBranding",
+      "checkDomain", "assignDomain", "updateCompany", "stripeRead", "stripeWrite", "stripeBranding",
       // MCP only, step 7: the company AI's last tools, and what the dashboard did
       "generateImage", "restoreAppDb", "deleteRepo", ...STEP7_TOOLS,
       "setRoutineTrigger", "listRoutineTriggers", "deleteRoutineTrigger", "testRoutineTrigger"
@@ -720,11 +734,16 @@ await test("every tools/call is logged (secrets masked) and the grant shows as u
   assert.ok(rows.some((r) => r.tool === "createTask" && r.ok === 0), "refused calls too");
   assert.equal(argsSummary({ name: "K", value: "v4lue" }, "setSecret"), '{"name":"K","value":"***"}');
   assert.equal(
-    argsSummary({ mode: "live", method: "GET", path: "/v1/customers/search?query=email:'jane@x.com'" }, "stripeRequest"),
-    '{"mode":"live","method":"GET","path":"/v1/customers/search?…"}',
+    argsSummary({ mode: "live", path: "/v1/customers/search?query=email:'jane@x.com'" }, "stripeRead"),
+    '{"mode":"live","path":"/v1/customers/search?…"}',
     "no query string (customer details) in the call log"
   );
-  assert.equal(argsSummary({ mode: "live", method: "POST", path: "/v1/refunds", body: { payment_intent: "pi_1" } }, "stripeRequest"), '{"mode":"live","method":"POST","path":"/v1/refunds","body":"***"}');
+  assert.equal(argsSummary({ mode: "live", method: "POST", path: "/v1/refunds?expand[]=charge", body: { payment_intent: "pi_1" } }, "stripeWrite"), '{"mode":"live","method":"POST","path":"/v1/refunds?…","body":"***"}');
+  // The old name, still taken from cached tool lists, is masked the same way
+  assert.equal(
+    argsSummary({ mode: "live", method: "POST", path: "/v1/customers?email=jane@x.com", body: { payment_intent: "pi_1" }, idempotencyKey: "k" }, "stripeRequest"),
+    '{"mode":"live","method":"POST","path":"/v1/customers?…","body":"***","idempotencyKey":"***"}'
+  );
   assert.equal(argsSummary({ value: "shown" }, "writeFile"), '{"value":"shown"}', "only those tools' fields");
   assert.equal(argsSummary({ apiKey: "sk_live_123", token: "x", nested: { password: "p" }, sql: "SELECT 1" }), '{"apiKey":"***","token":"***","nested":{"password":"***"},"sql":"SELECT 1"}');
   assert.ok(argsSummary({ text: "x".repeat(5000) }).length <= 301);
@@ -2247,13 +2266,13 @@ async function withStripe(fn: (stripeCalls: { method: string; path: string; body
   }
 }
 
-await test("stripeRequest: test mode and live reads run at once; a live write becomes a card with a confirm link and isn't sent; the refund cap and the proxy's rules refuse first; notes and log without the body", async () => {
+await test("stripeRead and stripeWrite: test mode and live reads run at once; a live write becomes a card with a confirm link and isn't sent; the refund cap and the proxy's rules refuse first; notes and log without the body", async () => {
   await withStripe(async (stripeCalls) => {
     companies.c1.sql.exec("UPDATE card SET status = 'rejected', decided_at = ? WHERE status IN ('pending', 'sending')", now);
     const liveCards = () => [...companies.c1.sql.exec("SELECT * FROM card WHERE status = 'pending' AND json_extract(payload, '$._action') = 'stripe_live_request'")] as any[];
     const sentTo = (path: string) => stripeCalls.filter((c) => c.path === path).length;
     // A live write: a card holding the exact request, a confirm link, nothing sent
-    const coupon = await callTool(build.access_token, "stripeRequest", { mode: "live", method: "POST", path: "/v1/coupons", body: { percent_off: 100, duration: "once", id: "SPRING" }, idempotencyKey: "k1" });
+    const coupon = await callTool(build.access_token, "stripeWrite", { mode: "live", method: "POST", path: "/v1/coupons", body: { percent_off: 100, duration: "once", id: "SPRING" }, idempotencyKey: "k1" });
     assert.equal(coupon.result.isError, false, coupon.result.content[0].text);
     const w = toolJson(coupon);
     assert.equal(w.waitingForFounder, true);
@@ -2276,7 +2295,7 @@ await test("stripeRequest: test mode and live reads run at once; a live write be
     assert.equal(q(`SELECT COUNT(*) AS n FROM stripe_approval_link WHERE token_hash = ?`, w.approvalUrl.split("/").pop())[0].n, 0, "only a hash of the token is stored");
     assert.equal(c1Notes().at(-1).content, "(Note: An outside agent (MCP) asked you to approve a live Stripe request: `POST /v1/coupons` (a card and a confirm link).)");
     // The same request again: the same card, a new link
-    const again = toolJson(await callTool(build.access_token, "stripeRequest", { mode: "live", method: "POST", path: "/v1/coupons", body: "percent_off=100&duration=once&id=SPRING" }));
+    const again = toolJson(await callTool(build.access_token, "stripeWrite", { mode: "live", method: "POST", path: "/v1/coupons", body: "percent_off=100&duration=once&id=SPRING" }));
     assert.equal(again.cardId, w.cardId);
     assert.notEqual(again.approvalUrl, w.approvalUrl);
     assert.match(again.note, /already waiting for the founder/);
@@ -2284,42 +2303,42 @@ await test("stripeRequest: test mode and live reads run at once; a live write be
     // DELETE and even a free product: every live write waits
     assert.equal(liveApprovalNeeded("ai_live", "POST", "/v1/products", [new URLSearchParams("name=Box")]), false, "the company AI would send this one");
     for (const [method, path, body] of [["DELETE", "/v1/coupons/SPRING", undefined], ["POST", "/v1/products", "name=Box"]] as const) {
-      const r = toolJson(await callTool(build.access_token, "stripeRequest", { mode: "live", method, path, ...(body ? { body } : {}) }));
+      const r = toolJson(await callTool(build.access_token, "stripeWrite", { mode: "live", method, path, ...(body ? { body } : {}) }));
       assert.equal(r.waitingForFounder, true, `${method} ${path}`);
     }
     assert.equal(sentTo("/v1/coupons/SPRING") + sentTo("/v1/products"), 0);
     assert.equal(liveCards().length, 3);
     // Refunds: the cap refuses before any card (over about €500 a day, or the day's count used up)
     main.prepare("DELETE FROM daily_cap WHERE kind LIKE 'stripe_refund%'").run();
-    const big = await callTool(build.access_token, "stripeRequest", { mode: "live", method: "POST", path: "/v1/refunds", body: "payment_intent=pi_1&amount=60000" });
+    const big = await callTool(build.access_token, "stripeWrite", { mode: "live", method: "POST", path: "/v1/refunds", body: "payment_intent=pi_1&amount=60000" });
     assert.equal(big.result.isError, true);
     assert.equal(toolJson(big).code, "refund_limit", "over about €500 a day");
     main.prepare(`INSERT INTO daily_cap (day, kind, n) VALUES (?, 'stripe_refund:c1', ?)`).run(now.slice(0, 10), LIVE_REFUND_CAP.count);
-    const over = await callTool(build.access_token, "stripeRequest", { mode: "live", method: "POST", path: "/v1/refunds", body: "payment_intent=pi_1&amount=100" });
+    const over = await callTool(build.access_token, "stripeWrite", { mode: "live", method: "POST", path: "/v1/refunds", body: "payment_intent=pi_1&amount=100" });
     assert.match(over.result.content[0].text, /Live refunds through OpenPolsia are limited/);
     main.prepare("DELETE FROM daily_cap WHERE kind LIKE 'stripe_refund%'").run();
     assert.equal(liveCards().length, 3, "a refund over the cap never becomes a card");
     assert.equal(sentTo("/v1/refunds"), 0);
     // The proxy's own rules stay: money elsewhere is refused, not held
-    const moved = await callTool(build.access_token, "stripeRequest", { mode: "live", method: "POST", path: "/v1/refunds", body: "payment_intent=pi_1&transfer_data[destination]=acct_x" });
+    const moved = await callTool(build.access_token, "stripeWrite", { mode: "live", method: "POST", path: "/v1/refunds", body: "payment_intent=pi_1&transfer_data[destination]=acct_x" });
     assert.match(moved.result.content[0].text, /isn't allowed here/);
-    const transfers = await callTool(build.access_token, "stripeRequest", { mode: "live", method: "POST", path: "/v1/transfers", body: "amount=1" });
+    const transfers = await callTool(build.access_token, "stripeWrite", { mode: "live", method: "POST", path: "/v1/transfers", body: "amount=1" });
     assert.equal(transfers.result.isError, true);
     assert.equal(liveCards().length, 3);
-    assert.match((await callTool(build.access_token, "stripeRequest", { mode: "test", method: "GET", path: "https://evil.example/v1/x" })).result.content[0].text, /must start with \/v1\//);
+    assert.match((await callTool(build.access_token, "stripeRead", { mode: "test", path: "https://evil.example/v1/x" })).result.content[0].text, /must start with \/v1\//);
     // A live read: at once, no card, not noted
     const notes = c1Notes().length;
-    const charges = await callTool(build.access_token, "stripeRequest", { mode: "live", method: "GET", path: "/v1/charges?limit=3" });
+    const charges = await callTool(build.access_token, "stripeRead", { mode: "live", path: "/v1/charges?limit=3" });
     assert.equal(charges.result.isError, false, charges.result.content[0].text);
     assert.equal(toolJson(charges).mode, "live");
     assert.equal(stripeCalls.at(-1)!.path, "/v1/charges");
     assert.equal(stripeCalls.at(-1)!.account, "acct_live_c1");
     assert.equal(c1Notes().length, notes);
     // Test mode: at once, read and write
-    const list = await callTool(build.access_token, "stripeRequest", { mode: "test", method: "GET", path: "/v1/charges?limit=3" });
+    const list = await callTool(build.access_token, "stripeRead", { mode: "test", path: "/v1/charges?limit=3" });
     assert.equal(list.result.isError, false);
     assert.equal(stripeCalls.at(-1)!.account, "acct_test_c1");
-    const made = await callTool(build.access_token, "stripeRequest", { mode: "test", method: "POST", path: "/v1/coupons", body: "percent_off=100&duration=once&id=SPRING" });
+    const made = await callTool(build.access_token, "stripeWrite", { mode: "test", method: "POST", path: "/v1/coupons", body: "percent_off=100&duration=once&id=SPRING" });
     assert.equal(made.result.isError, false, made.result.content[0].text);
     assert.equal(toolJson(made).body.id, "SPRING");
     assert.equal(stripeCalls.at(-1)!.account, "acct_test_c1");
@@ -2327,7 +2346,7 @@ await test("stripeRequest: test mode and live reads run at once; a live write be
     assert.equal(liveCards().length, 3);
     // The body is in no note and no log line
     assert.ok(!JSON.stringify(c1Notes()).includes("payment_intent") && !JSON.stringify(c1Notes()).includes("percent_off"), "no body in notes");
-    const logged = callArgs("stripeRequest");
+    const logged = [...callArgs("stripeRead"), ...callArgs("stripeWrite")];
     assert.ok(logged.length >= 5 && logged.every((r) => !r.args.includes("pi_1") && !r.args.includes("percent_off")), "no body in the log");
     assert.ok(logged.some((r) => r.args.includes('"path":"/v1/refunds"')), "method and path are");
     assert.ok(q(`SELECT COUNT(*) AS n FROM stripe_api_log WHERE company_id = 'c1' AND holder = 'mcp_live'`)[0].n >= 5, "the proxy's own log, named as the outside agent's");
@@ -2335,15 +2354,88 @@ await test("stripeRequest: test mode and live reads run at once; a live write be
   });
 });
 
-await test("stripeRequest's annotations: a title, destructive and open-world", async () => {
+await test("tools/list: stripeRead (read-only, no method) and stripeWrite (POST or DELETE, destructive), both naming the Stripe API; no stripeRequest", async () => {
   const list = (await (await rpc(build.access_token, { jsonrpc: "2.0", id: 1, method: "tools/list" })).json()) as any;
-  const t = list.result.tools.find((x: any) => x.name === "stripeRequest");
-  assert.equal(t.title, "Stripe API request");
-  assert.equal(t.annotations.destructiveHint, true);
-  assert.equal(t.annotations.openWorldHint, true);
-  assert.equal(t.annotations.readOnlyHint, false);
-  assert.match(t.description, /A live POST or DELETE doesn't run here: it waits for the founder's approval/);
-  assert.doesNotMatch(t.description, /moves real money at once/);
+  const tool = (name: string) => list.result.tools.find((x: any) => x.name === name);
+  assert.equal(tool("stripeRequest"), undefined, "the catch-all tool isn't listed");
+  const read = tool("stripeRead");
+  assert.equal(read.title, "Read From Stripe");
+  assert.deepEqual(read.annotations, { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true });
+  assert.deepEqual(Object.keys(read.inputSchema.properties).sort(), ["company", "mode", "path"], "no method parameter");
+  assert.equal(read.inputSchema.additionalProperties, false);
+  assert.match(read.description, /Stripe API \(https:\/\/docs\.stripe\.com\/api\)/);
+  const write = tool("stripeWrite");
+  assert.equal(write.title, "Write To Stripe");
+  assert.deepEqual(write.annotations, { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true });
+  assert.deepEqual(write.inputSchema.properties.method.enum, ["POST", "DELETE"]);
+  assert.match(write.description, /Stripe API \(https:\/\/docs\.stripe\.com\/api\)/);
+  assert.match(write.description, /A live write never runs here: it waits for the founder's click/);
+  assert.doesNotMatch(write.description, /moves real money at once/);
+  // Neither takes both a safe and an unsafe method
+  for (const t of [read, write]) {
+    const m = (t.inputSchema.properties.method?.enum as string[] | undefined) ?? ["GET"];
+    assert.ok(!(m.includes("GET") && m.some((x) => x !== "GET")), `${t.name} mixes GET and writes`);
+  }
+});
+
+await test("stripeRead refuses anything but a GET, stripeWrite refuses a GET; nothing reaches Stripe", async () => {
+  await withStripe(async (stripeCalls) => {
+    freshMinute();
+    const before = stripeCalls.length;
+    const cards = () => [...companies.c1.sql.exec("SELECT id FROM card WHERE json_extract(payload, '$._action') = 'stripe_live_request'")].length;
+    const cardsBefore = cards();
+    for (const args of [
+      { mode: "live", method: "POST", path: "/v1/refunds" },
+      { mode: "test", method: "DELETE", path: "/v1/coupons/SPRING" },
+      { mode: "live", path: "/v1/products", body: "name=Box" }
+    ]) {
+      const r = await callTool(build.access_token, "stripeRead", args);
+      assert.equal(r.result.isError, true, JSON.stringify(args));
+      assert.match(r.result.content[0].text, /Invalid arguments/);
+    }
+    for (const mode of ["test", "live"]) {
+      const r = await callTool(build.access_token, "stripeWrite", { mode, method: "GET", path: "/v1/charges" });
+      assert.equal(r.result.isError, true, mode);
+      assert.match(r.result.content[0].text, /Invalid arguments/);
+    }
+    const noBody = await callTool(build.access_token, "stripeWrite", { mode: "test", method: "DELETE", path: "/v1/coupons/SPRING", body: "x=1" });
+    assert.match(noBody.result.content[0].text, /body is for POST only/);
+    assert.equal(stripeCalls.length, before, "nothing sent");
+    assert.equal(cards(), cardsBefore, "no card");
+  });
+});
+
+await test("stripeRequest, unlisted, still works from a cached tool list: GET as stripeRead, POST and DELETE as stripeWrite (a live write a card with a confirm link); logged under the name asked, body masked", async () => {
+  const rejectCards = () => companies.c1.sql.exec("UPDATE card SET status = 'rejected', decided_at = ? WHERE status IN ('pending', 'sending')", now);
+  rejectCards();
+  await withStripe(async (stripeCalls) => {
+    freshMinute();
+    const charges = await callTool(build.access_token, "stripeRequest", { mode: "live", method: "GET", path: "/v1/charges?limit=3" });
+    assert.equal(charges.result.isError, false, charges.result.content[0].text);
+    assert.equal(toolJson(charges).mode, "live");
+    assert.equal(stripeCalls.at(-1)!.path, "/v1/charges");
+    assert.equal(stripeCalls.at(-1)!.account, "acct_live_c1");
+    const writes = () => stripeCalls.filter((c) => c.method !== "GET").length;
+    const sent = writes();
+    const refund = toolJson(await callTool(build.access_token, "stripeRequest", { mode: "live", method: "POST", path: "/v1/refunds", body: "payment_intent=pi_1&amount=500" }));
+    assert.equal(refund.waitingForFounder, true, JSON.stringify(refund));
+    assert.equal(refund.request, "POST /v1/refunds");
+    assert.match(refund.approvalUrl, /^https:\/\/openpolsia\.com\/mcp\/approve\/opap_/);
+    const del = toolJson(await callTool(build.access_token, "stripeRequest", { mode: "live", method: "DELETE", path: "/v1/coupons/SPRING" }));
+    assert.equal(del.waitingForFounder, true);
+    assert.equal(writes(), sent, "no live write sent");
+    assert.equal(c1Notes().at(-1).content, "(Note: An outside agent (MCP) asked you to approve a live Stripe request: `DELETE /v1/coupons/SPRING` (a card and a confirm link).)");
+    const made = await callTool(build.access_token, "stripeRequest", { mode: "test", method: "POST", path: "/v1/coupons", body: "percent_off=10&duration=once&id=OLD" });
+    assert.equal(made.result.isError, false, made.result.content[0].text);
+    assert.equal(stripeCalls.at(-1)!.account, "acct_test_c1");
+    // The old schema's rules: a body with GET, an unknown method
+    assert.equal((await callTool(build.access_token, "stripeRequest", { mode: "test", method: "GET", path: "/v1/charges", body: "x=1" })).result.isError, true);
+    assert.equal((await callTool(build.access_token, "stripeRequest", { mode: "test", method: "PATCH", path: "/v1/charges" })).result.isError, true);
+    const logged = callArgs("stripeRequest");
+    assert.ok(logged.length >= 4, "logged under the name asked");
+    assert.ok(logged.every((r) => !r.args.includes("pi_1") && !r.args.includes("percent_off") && !r.args.includes("limit=3")), "no body or query in the log");
+  });
+  rejectCards();
 });
 
 await test("stripeBranding over MCP: live changes at once, no card", async () => {
@@ -3453,6 +3545,15 @@ await test("step 7: the connection works on c1; every new tool is listed", async
   for (const t of ["generateImage", "restoreAppDb", "deleteRepo", ...STEP7_TOOLS]) assert.ok(names.includes(t), t);
 });
 
+await test("generateImage is for design assets of the company's own apps (Claude's policy §4.B): title, description", async () => {
+  const list = (await (await rpc(build.access_token, { jsonrpc: "2.0", id: 1, method: "tools/list" })).json()) as any;
+  const t = list.result.tools.find((x: any) => x.name === "generateImage");
+  assert.equal(t.title, "Generate Design Asset");
+  assert.match(t.description, /^Make a design asset for the company's own website and apps: a logo, icon, hero or section image, illustration, social or Open Graph \(OG\) image, or UI mockup\./);
+  assert.match(t.description, /not photos of real people, and not images for their own sake/);
+  assert.match(t.description, /saved as a document for the company's apps/);
+});
+
 await test("generateImage: the company AI's tool (same document, monthly limit), with a note; a replaced image is kept in the trash", async () => {
   const before = aiRuns.length;
   const r = await s7("generateImage", { prompt: "A calm blue hero", name: "Hero Shot" });
@@ -3732,17 +3833,40 @@ const openIds = async () => (await tool("pendingApprovals")).data.cards.map((c: 
 /** Close every open card of c1 (so each check starts from a known queue) */
 const clearCards = () => companies.c1.sql.exec("UPDATE card SET status = 'rejected', decided_at = ? WHERE status IN ('pending', 'sending')", new Date().toISOString());
 
-await test("MCP apps: initialize offers resources; resources/list and read give the self-contained views; pendingApprovals and overview name them", async () => {
+const tick = () => new Promise((r) => setTimeout(r, 30));
+/** A view's script against a fake host: what it posts to the parent, and
+ *  the elements it wrote to by id. */
+function runView(html: string) {
+  const script = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)][0][1];
+  const sent: any[] = [];
+  const listeners: ((e: any) => void)[] = [];
+  const node = (): any => {
+    const o: any = { textContent: "", style: {} };
+    return new Proxy(o, { get: (t, k) => (k in t ? t[k] : k === "getBoundingClientRect" ? () => ({ width: 400, height: 120 }) : () => node()) });
+  };
+  const byId: Record<string, any> = {};
+  const parent = { postMessage: (m: unknown) => sent.push(JSON.parse(JSON.stringify(m))) };
+  const doc = { documentElement: node(), body: node(), getElementById: (id: string) => (byId[id] ??= node()), createElement: () => node(), addEventListener() {} };
+  const win = { parent, innerWidth: 400, addEventListener: (type: string, f: (e: any) => void) => (type === "message" ? listeners.push(f) : 0) };
+  class FakeResizeObserver {
+    observe() {}
+    disconnect() {}
+  }
+  new Function("window", "document", "requestAnimationFrame", "ResizeObserver", script)(win, doc, (f: () => void) => setTimeout(f, 0), FakeResizeObserver);
+  return { sent, byId, fromHost: (m: unknown) => listeners.forEach((f) => f({ source: parent, data: m })) };
+}
+
+await test("MCP apps: initialize offers resources; resources/list and read give self-contained views (pendingApprovals, overview, viewTest) that do the handshake in the spec's order; the tools name them", async () => {
   const init = (await (await rpc(T, { jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2025-11-25", capabilities: { extensions: { "io.modelcontextprotocol/ui": { mimeTypes: [MCP_APP_MIME] } } }, clientInfo: { name: "x", version: "1" } } })).json()) as any;
   assert.deepEqual(init.result.capabilities.resources, { listChanged: false });
   assert.equal(MCP_APP_MIME, "text/html;profile=mcp-app");
   const list = (await (await rpc(T, { jsonrpc: "2.0", id: 2, method: "resources/list" })).json()) as any;
-  assert.deepEqual(
-    list.result.resources.filter((r: any) => r.uri.startsWith("ui://")).map((r: any) => [r.uri, r.mimeType]).sort(),
-    [[APPROVALS_URI, MCP_APP_MIME], [OVERVIEW_URI, MCP_APP_MIME], [UPLOAD_URI, MCP_APP_MIME]].sort()
-  );
+  assert.deepEqual(list.result.resources.filter((r: any) => r.uri.startsWith("ui://")).map((r: any) => [r.uri, r.mimeType]).sort(), [[APPROVALS_URI, MCP_APP_MIME], [OVERVIEW_URI, MCP_APP_MIME], [UPLOAD_URI, MCP_APP_MIME], [TEST_URI, MCP_APP_MIME]].sort());
+  for (const r of list.result.resources.filter((r: any) => r.uri.startsWith("ui://") && r.uri !== UPLOAD_URI)) {
+    assert.deepEqual(r._meta, { ui: { csp: { connectDomains: [], resourceDomains: [] } } }, `${r.uri}: the view settings on the list entry`);
+  }
   assert.deepEqual(((await (await rpc(T, { jsonrpc: "2.0", id: 2, method: "resources/templates/list" })).json()) as any).result, { resourceTemplates: [] });
-  for (const uri of [APPROVALS_URI, OVERVIEW_URI]) {
+  for (const uri of [APPROVALS_URI, OVERVIEW_URI, TEST_URI]) {
     const read = (await (await rpc(T, { jsonrpc: "2.0", id: 3, method: "resources/read", params: { uri } })).json()) as any;
     const c = read.result.contents[0];
     assert.equal(c.uri, uri);
@@ -3752,7 +3876,8 @@ await test("MCP apps: initialize offers resources; resources/list and read give 
     assert.match(c.text, /protocolVersion: "2026-01-26"/);
     assert.match(c.text, /ui\/notifications\/initialized/);
     assert.match(c.text, /ui\/notifications\/size-changed/);
-    assert.match(c.text, /#f7f5ef/);
+    if (uri !== TEST_URI) assert.match(c.text, /#f7f5ef/);
+    assert.doesNotMatch(c.text, /setTimeout\(initialized/, "initialized only after the host's answer");
     assert.doesNotMatch(c.text, /<script[^>]+src=|<link[^>]+href=|@import|url\(/i, "nothing loaded from outside");
     assert.doesNotMatch(c.text, /innerHTML/, "data goes in as text, never as HTML");
     if (uri === APPROVALS_URI) {
@@ -3771,9 +3896,36 @@ await test("MCP apps: initialize offers resources; resources/list and read give 
   const { createHash } = await import("node:crypto");
   assert.equal(forClaude.result.contents[0]._meta.ui.domain, undefined, "no domain for now (the host picks one)");
   void createHash;
-  for (const uri of [APPROVALS_URI, OVERVIEW_URI]) {
+  // The handshake as the spec has it (and the SDK's App.connect): only
+  // ui/initialize until the host answers, then ui/notifications/initialized,
+  // then the sizes. Each view's script runs here against a fake host.
+  for (const uri of [APPROVALS_URI, OVERVIEW_URI, TEST_URI]) {
     const text = ((await (await rpc(T, { jsonrpc: "2.0", id: 3, method: "resources/read", params: { uri } })).json()) as any).result.contents[0].text as string;
-    assert.match(text, /setTimeout\(initialized, 1500\)/, "initialized is sent even without a usable answer");
+    const v = runView(text);
+    await tick();
+    assert.deepEqual(v.sent.map((m) => m.method), ["ui/initialize"], `${uri}: nothing but ui/initialize before the answer`);
+    const init = v.sent[0];
+    assert.equal(init.jsonrpc, "2.0");
+    assert.equal(typeof init.id, "number");
+    assert.equal(init.params.protocolVersion, "2026-01-26");
+    assert.equal(typeof init.params.appInfo.name, "string");
+    assert.equal(typeof init.params.appCapabilities, "object");
+    v.fromHost({ jsonrpc: "2.0", id: init.id, result: { protocolVersion: "2026-01-26", hostInfo: { name: "test-host", version: "1" }, hostCapabilities: { serverTools: {} }, hostContext: { theme: "light" } } });
+    await tick();
+    const after = v.sent.slice(1).map((m) => m.method);
+    assert.equal(after[0], "ui/notifications/initialized", `${uri}: initialized right after the answer (${after.join(", ")})`);
+    assert.equal(v.sent[1].id, undefined, "a notification");
+    assert.ok(after.includes("ui/notifications/size-changed"), `${uri}: then its size`);
+    if (uri === TEST_URI) {
+      v.fromHost({ jsonrpc: "2.0", method: "ui/notifications/tool-input", params: { arguments: { text: "hi" } } });
+      v.fromHost({ jsonrpc: "2.0", method: "ui/notifications/tool-result", params: { content: [{ type: "text", text: "Hello" }], structuredContent: { hello: "Hello from OpenPolsia" } } });
+      assert.match(v.byId.input.textContent, /"text": "hi"/);
+      assert.match(v.byId.result.textContent, /Hello from OpenPolsia/);
+      assert.match(v.byId.log.textContent, /host answered: test-host 1, protocol 2026-01-26, capabilities: serverTools/);
+      v.fromHost({ jsonrpc: "2.0", id: 9, method: "ui/resource-teardown", params: {} });
+      assert.deepEqual(v.sent.at(-1), { jsonrpc: "2.0", id: 9, result: {} }, "teardown answered");
+      assert.match(text, /<h1>Hello from OpenPolsia<\/h1>/);
+    }
   }
   assert.deepEqual(forClaude.result.contents[0]._meta.ui.csp, { connectDomains: [], resourceDomains: [] }, "an empty CSP, declared");
   const retired = (await (await rpc(T, { jsonrpc: "2.0", id: 3, method: "resources/read", params: { uri: "ui://openpolsia/overview.html" } })).json()) as any;
@@ -3786,6 +3938,17 @@ await test("MCP apps: initialize offers resources; resources/list and read give 
   assert.equal(byName.pendingApprovals._meta.ui.resourceUri, APPROVALS_URI);
   assert.equal(byName.pendingApprovals._meta["ui/resourceUri"], APPROVALS_URI, "the older key too");
   assert.equal(byName.overview._meta.ui.resourceUri, OVERVIEW_URI);
+  // The diagnostic view: listed like the others, read-only
+  assert.equal(TEST_URI, "ui://openpolsia/test");
+  assert.deepEqual(byName.viewTest._meta, { ui: { resourceUri: TEST_URI, visibility: ["model", "app"] }, "ui/resourceUri": TEST_URI });
+  assert.match(byName.viewTest.description, /^Diagnostic: shows a minimal test view/);
+  assert.deepEqual(byName.viewTest.annotations, { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false });
+  const vt = await tool("viewTest", { text: "ping" });
+  assert.equal(vt.isError, false);
+  assert.match(vt.text, /^Hello from OpenPolsia \(.+\): ping\./);
+  assert.equal(vt.data.hello, "Hello from OpenPolsia");
+  assert.equal(vt.data.text, "ping");
+  assert.equal((await tool("viewTest")).data.text, "");
   assert.equal(byName.decideCard.annotations.destructiveHint, true);
   assert.deepEqual(byName.decideCard.inputSchema.properties.decision.enum, ["approve", "reject", "edit"]);
   assert.equal(byName.stripeRule.inputSchema.required.join(), "kind,action");
@@ -4006,14 +4169,14 @@ const openLink = (url: string, cookie?: string) => call(url, cookie ? { headers:
 const clickLink = (url: string, cookie: string, decision: string | null = "approve", extra: Record<string, string> = {}) =>
   call(url, { method: "POST", headers: sameSite(cookie, { "content-type": "application/x-www-form-urlencoded", ...extra }), body: decision === null ? "" : form({ decision }) });
 
-await test("a live Stripe request from stripeRequest: the model's decideCard can't approve it (a fresh link only); the owner's confirm link sends it once, needs their session, expires; reject works", async () => {
+await test("a live Stripe request from stripeWrite: the model's decideCard can't approve it (a fresh link only); the owner's confirm link sends it once, needs their session, expires; reject works", async () => {
   clearCards();
   await withStripe(async (stripeCalls) => {
     (companies.c1.apps as any).stripe.keyOf = async (holder: string) => (holder === "ai_live" ? liveKey : null);
     main.prepare("DELETE FROM daily_cap WHERE kind LIKE 'stripe_refund%'").run();
     const refunds = () => stripeCalls.filter((c) => c.path === "/v1/refunds");
     freshMinute();
-    const asked = toolJson(await callTool(T, "stripeRequest", { mode: "live", method: "POST", path: "/v1/refunds", body: "payment_intent=pi_1&amount=500" }));
+    const asked = toolJson(await callTool(T, "stripeWrite", { mode: "live", method: "POST", path: "/v1/refunds", body: "payment_intent=pi_1&amount=500" }));
     assert.equal(asked.waitingForFounder, true);
     const id: string = asked.cardId;
     const link: string = asked.approvalUrl;
@@ -4105,7 +4268,7 @@ await test("a live Stripe request from stripeRequest: the model's decideCard can
 
     // Expired after 15 minutes: refused, the card still waits
     freshMinute();
-    const late = toolJson(await callTool(T, "stripeRequest", { mode: "live", method: "POST", path: "/v1/refunds", body: "payment_intent=pi_1&amount=700" }));
+    const late = toolJson(await callTool(T, "stripeWrite", { mode: "live", method: "POST", path: "/v1/refunds", body: "payment_intent=pi_1&amount=700" }));
     main.prepare(`UPDATE stripe_approval_link SET expires_at = ? WHERE card_id = ?`).run(Date.now() - 1, late.cardId);
     const expired = await clickLink(late.approvalUrl, founder);
     assert.equal(expired.status, 410);
@@ -4122,7 +4285,7 @@ await test("a live Stripe request from stripeRequest: the model's decideCard can
     assert.equal(refunds().length, 1);
     // The model can reject one too (nothing is sent)
     freshMinute();
-    const third = toolJson(await callTool(T, "stripeRequest", { mode: "live", method: "POST", path: "/v1/refunds", body: "payment_intent=pi_1&amount=800" }));
+    const third = toolJson(await callTool(T, "stripeWrite", { mode: "live", method: "POST", path: "/v1/refunds", body: "payment_intent=pi_1&amount=800" }));
     assert.equal((await tool("decideCard", { id: third.cardId, decision: "reject" })).isError, false);
     assert.equal(c1Card(third.cardId).status, "rejected");
     assert.equal(refunds().length, 1);
@@ -4162,7 +4325,7 @@ await test("a live Stripe card made by askApproval (the AI's key): decideCard ov
     assert.equal(capped.isError, true);
     assert.match(capped.text, /50 confirm links today/);
     freshMinute();
-    const noLink = toolJson(await callTool(T, "stripeRequest", { mode: "live", method: "POST", path: "/v1/refunds", body: "payment_intent=pi_1&amount=600" }));
+    const noLink = toolJson(await callTool(T, "stripeWrite", { mode: "live", method: "POST", path: "/v1/refunds", body: "payment_intent=pi_1&amount=600" }));
     assert.equal(noLink.waitingForFounder, true);
     assert.equal(noLink.approvalUrl, undefined);
     assert.match(noLink.note, /50 confirm links today.*decideCard approve with this card id gives the founder a confirm link/);
@@ -4188,7 +4351,7 @@ await test("the confirm page shows what is sent: amounts from the parameters (a 
     const sent = () => stripeCalls.filter((c) => c.method === "POST");
     const pageOf = async (body: string, path = "/v1/refunds") => {
       freshMinute();
-      const asked = toolJson(await callTool(T, "stripeRequest", { mode: "live", method: "POST", path, body }));
+      const asked = toolJson(await callTool(T, "stripeWrite", { mode: "live", method: "POST", path, body }));
       assert.equal(asked.waitingForFounder, true, JSON.stringify(asked));
       const r = await openLink(asked.approvalUrl, founder);
       assert.equal(r.status, 200);
@@ -4994,6 +5157,13 @@ await test("protocol 2026-07-28 (dual-era): server/discover, stateless requests 
   const read = await modern(sk.access_token, 3, "resources/read", { uri: "skill://grow/SKILL.md" });
   assert.equal(read.body.result.resultType, "complete");
   assert.equal(read.body.result.ttlMs, 300_000);
+  // A view's read too (CacheableResult: resultType, ttlMs, cacheScope)
+  const view = await modern(sk.access_token, 3, "resources/read", { uri: TEST_URI });
+  assert.equal(view.body.result.resultType, "complete");
+  assert.equal(typeof view.body.result.ttlMs, "number");
+  assert.equal(view.body.result.cacheScope, "private");
+  assert.equal(view.body.result.contents[0].mimeType, MCP_APP_MIME);
+  assert.deepEqual(view.body.result.contents[0]._meta, { ui: { csp: { connectDomains: [], resourceDomains: [] } } });
   const tools = await modern(sk.access_token, 4, "tools/list");
   assert.equal(tools.body.result.resultType, "complete");
   assert.equal(tools.body.result.cacheScope, "private");
@@ -5182,6 +5352,255 @@ await test(`initialize and server/discover: at most ${MCP_STARTS_PER_MINUTE} a m
   assert.equal((await modern(g.access_token, 4, "tools/call", { name: "whoami", arguments: {} })).body.result.isError, false);
   main.prepare(`DELETE FROM daily_cap WHERE kind LIKE ?`).run(`mcp_start:${g.grant}:%`);
   assert.equal((await modern(g.access_token, 5, "server/discover")).status, 200);
+});
+
+// ---------- Firmkit: the second brand on firmkit.cc (brand.ts) ----------
+
+const FK = "https://firmkit.cc";
+const FK_MCP = FK + "/mcp";
+for (const [id, email, brand] of [["fku1", "kit.nine@example.com", "firmkit"], ["fku2", "kit.ten@example.com", null]] as const) {
+  main.prepare(`INSERT INTO "user" (id, name, email, emailVerified, createdAt, updatedAt, brand) VALUES (?, ?, ?, 1, ?, ?, ?)`).run(id, id, email, now, now, brand);
+}
+main.prepare(`INSERT INTO "company" (id, user_id, name, slug, method, created_at, active, brand) VALUES ('f1', 'fku1', 'Kit Co', 'kitco', 'describe', ?, 1, 'firmkit')`).run(now);
+main.prepare(`INSERT INTO "company" (id, user_id, name, slug, method, created_at, active) VALUES ('f2', 'fku2', 'Old Co', 'oldco', 'describe', ?, 1)`).run(now);
+const nine = await sessionCookie("fku1");
+const ten = await sessionCookie("fku2");
+/** rawConnect on a host: register, consent and the code there */
+async function connectOn(site: string, cookie: string) {
+  const reg = await call(site + "/oauth/register", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ client_name: "Firmkit check", redirect_uris: [REDIRECT] }) });
+  assert.equal(reg.status, 201);
+  const id = ((await reg.json()) as any).client_id as string;
+  const verifier = b64url(crypto.getRandomValues(new Uint8Array(40)));
+  const u = new URL(site + "/oauth/authorize");
+  for (const [k, v] of Object.entries({ response_type: "code", client_id: id, redirect_uri: REDIRECT, code_challenge: await s256(verifier), code_challenge_method: "S256", state: "st", resource: site + "/mcp" })) u.searchParams.set(k, v);
+  const page = await call(String(u), { headers: { cookie } });
+  assert.equal(page.status, 200, "consent page");
+  const html = await page.text();
+  const res = await call(site + "/oauth/consent", { method: "POST", headers: { ...sameSite(cookie), ...FORM }, body: form({ ...hiddenFields(html), decision: "allow" }) });
+  assert.equal(res.status, 302);
+  const code = codeOf(res);
+  const exchange = (at: string) =>
+    call(at + "/oauth/token", { method: "POST", headers: FORM, body: form({ grant_type: "authorization_code", code, redirect_uri: REDIRECT, client_id: id, code_verifier: verifier, resource: site + "/mcp" }) });
+  return { clientId: id, html, exchange, authUrl: u };
+}
+const tokenOn = async (site: string, cookie: string) => ((await (await (await connectOn(site, cookie)).exchange(site)).json()) as any).access_token as string;
+const rpcOn = (site: string, token: string, body: unknown) =>
+  call(site + "/mcp", { method: "POST", headers: { authorization: `Bearer ${token}`, "content-type": "application/json", accept: "application/json, text/event-stream" }, body: JSON.stringify(body) });
+const toolOn = async (site: string, token: string, name: string, args: Record<string, unknown> = {}) => {
+  const body = (await (await rpcOn(site, token, { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } })).json()) as any;
+  const text = body.result?.content?.[0]?.text ?? JSON.stringify(body);
+  let json: any = null;
+  try {
+    json = JSON.parse(text);
+  } catch {}
+  return { isError: body.result?.isError, text, json };
+};
+
+await test("Firmkit: OAuth metadata, the 401 and the issuer follow the host (firmkit.cc); openpolsia.com's unchanged", async () => {
+  for (const [site, name] of [[FK, "Firmkit"], [ORIGIN, "OpenPolsia"]]) {
+    for (const p of ["/.well-known/oauth-protected-resource", "/.well-known/oauth-protected-resource/mcp"]) {
+      const prm = (await (await call(site + p)).json()) as any;
+      assert.equal(prm.resource, site + "/mcp", site + p);
+      assert.deepEqual(prm.authorization_servers, [site]);
+      assert.equal(prm.resource_name, name);
+    }
+    const as = (await (await call(site + "/.well-known/oauth-authorization-server")).json()) as any;
+    assert.equal(as.issuer, site);
+    for (const k of ["authorization_endpoint", "token_endpoint", "registration_endpoint"]) assert.ok(String(as[k]).startsWith(site + "/oauth/"), `${site} ${k}`);
+    const res = await call(site + "/mcp", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(ping) });
+    assert.equal(res.status, 401);
+    assert.equal(res.headers.get("www-authenticate"), `Bearer resource_metadata="${site}/.well-known/oauth-protected-resource"`);
+  }
+  // The MCP page for browsers on firmkit.cc: Add to Claude with firmkit.cc
+  const page = await (await call(FK_MCP, { headers: { Accept: "text/html" } })).text();
+  assert.ok(page.includes("connectorName=Firmkit&amp;connectorUrl=https%3A%2F%2Ffirmkit.cc%2Fmcp"), "the Add to Claude link");
+  assert.doesNotMatch(page, /Open ?Polsia/);
+});
+
+await test("Firmkit: sign-in on firmkit.cc comes back to firmkit.cc (Google redirect_uri, a host-only state cookie)", async () => {
+  const id = ((await (await call(FK + "/oauth/register", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ client_name: "x", redirect_uris: [REDIRECT] }) })).json()) as any).client_id;
+  for (const site of [FK, ORIGIN]) {
+    const u = new URL(site + "/oauth/authorize");
+    for (const [k, v] of Object.entries({ response_type: "code", client_id: id, redirect_uri: REDIRECT, code_challenge: await s256("c".repeat(50)), code_challenge_method: "S256", resource: site + "/mcp" })) u.searchParams.set(k, v);
+    const signIn = await call(String(u));
+    assert.equal(signIn.status, 302, site);
+    const google = new URL(signIn.headers.get("location")!);
+    assert.equal(google.host, "accounts.google.com");
+    assert.equal(google.searchParams.get("redirect_uri"), site + "/api/auth/callback/google");
+    const cookies = signIn.headers.getSetCookie();
+    assert.ok(cookies.length > 0);
+    for (const c of cookies) assert.doesNotMatch(c, /;\s*domain=/i, c);
+  }
+});
+
+await test("Firmkit: a connection made on firmkit.cc (consent in Firmkit) works there only; codes, refresh tokens and resources don't cross hosts", async () => {
+  const fk = await connectOn(FK, nine);
+  assert.match(fk.html, /Firmkit/);
+  assert.doesNotMatch(fk.html, /Open ?Polsia/);
+  // The code is for firmkit.cc/mcp: not at openpolsia.com's token endpoint
+  const wrongHost = await fk.exchange(ORIGIN);
+  assert.equal(wrongHost.status, 400);
+  assert.equal(((await wrongHost.json()) as any).error, "invalid_target");
+  const tok = await fk.exchange(FK);
+  assert.equal(tok.status, 200, "the same code on its own host (not used up by the refusal)");
+  const t = (await tok.json()) as any;
+  assert.equal((await rpcOn(FK, t.access_token, ping)).status, 200);
+  assert.equal((await rpcOn(ORIGIN, t.access_token, ping)).status, 401, "a firmkit.cc token at openpolsia.com/mcp");
+  const refresh = (at: string) => call(at + "/oauth/token", { method: "POST", headers: FORM, body: form({ grant_type: "refresh_token", refresh_token: t.refresh_token, client_id: fk.clientId }) });
+  const other = await refresh(ORIGIN);
+  assert.equal(other.status, 400);
+  assert.equal(((await other.json()) as any).error, "invalid_target");
+  assert.equal((await refresh(FK)).status, 200, "the refresh token on its own host");
+  // An openpolsia.com token at firmkit.cc/mcp
+  const op = await rawConnect(ten);
+  assert.equal((await rpcOn(FK, op.access_token, ping)).status, 401);
+  // Asking firmkit.cc for openpolsia.com's resource: refused at authorize
+  const u = new URL(fk.authUrl);
+  u.searchParams.set("resource", MCP_URL);
+  const bad = await call(String(u), { headers: { cookie: nine } });
+  assert.notEqual(bad.status, 200);
+  assert.doesNotMatch(await bad.text(), /<form/);
+});
+
+await test("Firmkit: MCP on firmkit.cc speaks Firmkit (initialize, tools, skills with their digests); a Firmkit company's addresses on firmkit.cloud", async () => {
+  const token = await tokenOn(FK, nine);
+  const init = (await (await rpcOn(FK, token, { jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "x", version: "1" } } })).json()) as any;
+  assert.deepEqual({ name: init.result.serverInfo.name, title: init.result.serverInfo.title }, { name: "firmkit", title: "Firmkit" });
+  assert.match(init.result.instructions, /^Firmkit/);
+  assert.doesNotMatch(init.result.instructions, /Open ?Polsia|openpolsia\.com/);
+  const tools = JSON.stringify((await (await rpcOn(FK, token, { jsonrpc: "2.0", id: 2, method: "tools/list", params: {} })).json()) as any);
+  assert.doesNotMatch(tools, /Open ?Polsia/, "the tools in Firmkit");
+  assert.match(tools, /firmkit\.cloud/);
+  assert.match(tools, /openpolsia\.json/, "internal names stay");
+  const skills = (await (await rpcOn(FK, token, { jsonrpc: "2.0", id: 3, method: "skills/list", params: {} })).json()) as any;
+  assert.ok(skills.result.skills.length > 0);
+  for (const entry of skills.result.skills) {
+    assert.doesNotMatch(JSON.stringify(entry.frontmatter), /Open ?Polsia/);
+    for (const r of entry.resources) {
+      const read = (await (await rpcOn(FK, token, { jsonrpc: "2.0", id: 4, method: "resources/read", params: { uri: r.uri } })).json()) as any;
+      const text = read.result.contents[0].text;
+      assert.doesNotMatch(text, /Open ?Polsia/, r.uri);
+      assert.equal(sha256(text), r.digest, `${r.uri}: the digest of what firmkit.cc serves`);
+      assert.equal(Buffer.byteLength(text, "utf8"), r.size);
+    }
+  }
+  const who = (await toolOn(FK, token, "whoami")).json;
+  assert.equal(who.company.id, "f1");
+  assert.equal(who.addresses.website, "https://kitco.firmkit.cloud");
+  assert.equal(who.addresses.dashboard, FK + "/dashboard/f1");
+  companies.f1.write("apps/site/index.html", "<h1>Kit</h1>");
+  const dep = await toolOn(FK, token, "deployApp", { name: "site" });
+  assert.equal(dep.isError, false, dep.text);
+  assert.match(dep.text, /--kitco\.firmkit\.cloud/);
+  const up = await toolOn(FK, token, "uploadLink", { folder: "apps/site" });
+  assert.ok(String(up.json?.url).startsWith(FK + "/"), up.text);
+  // OpenPolsia over openpolsia.com: unchanged
+  const op = await rawConnect(ten);
+  const opInit = (await initSession(op.access_token)).body;
+  assert.deepEqual({ name: opInit.result.serverInfo.name, title: opInit.result.serverInfo.title }, { name: "openpolsia", title: "OpenPolsia" });
+  assert.match(opInit.result.instructions, /^OpenPolsia/);
+  assert.equal(toolJson(await callTool(op.access_token, "whoami")).addresses.website, "https://oldco.openpolsia.app");
+});
+
+await test("Firmkit: an OpenPolsia company over firmkit.cc keeps its openpolsia.app addresses (the words follow the host, the addresses the company)", async () => {
+  const who = (await toolOn(FK, await tokenOn(FK, ten), "whoami")).json;
+  assert.equal(who.company.id, "f2");
+  assert.equal(who.addresses.website, "https://oldco.openpolsia.app");
+  assert.equal(who.addresses.dashboard, FK + "/dashboard/f2");
+});
+
+await test("Firmkit: a Firmkit user's new company is a Firmkit company (company.brand), its apps on firmkit.cloud; an OpenPolsia user's stays NULL", async () => {
+  const token = await tokenOn(FK, nine);
+  const r = await toolOn(FK, token, "createCompany", { method: "idea", text: "Bike repair in Delft" });
+  assert.equal(r.isError, false, r.text);
+  const made = r.json.company;
+  assert.equal(q(`SELECT brand FROM "company" WHERE id = ?`, made.id)[0].brand, "firmkit");
+  const who = (await toolOn(FK, token, "whoami")).json;
+  assert.equal(who.company.id, made.id);
+  assert.equal(who.addresses.website, `https://${made.slug}.firmkit.cloud`);
+  companies[made.id].write("apps/shop/index.html", "<h1>Shop</h1>");
+  const dep = await toolOn(FK, token, "deployApp", { name: "shop" });
+  assert.match(dep.text, new RegExp(`shop--preview-[a-z0-9]+--${made.slug}\\.firmkit\\.cloud`));
+  const prom = await toolOn(FK, token, "promoteApp", { name: "shop" });
+  assert.match(prom.text, new RegExp(`https://shop--${made.slug}\\.firmkit\\.cloud`));
+  const list = (await toolOn(FK, token, "listApps")).text;
+  assert.match(list, new RegExp(`https://shop--${made.slug}\\.firmkit\\.cloud`));
+  assert.doesNotMatch(list, /openpolsia\.app/);
+  // An OpenPolsia user's new company, even made over firmkit.cc: NULL (OpenPolsia)
+  const r2 = await toolOn(FK, await tokenOn(FK, ten), "createCompany", { method: "idea", text: "Canal tours" });
+  assert.equal(r2.isError, false, r2.text);
+  assert.equal(q(`SELECT brand FROM "company" WHERE id = ?`, r2.json.company.id)[0].brand, null);
+});
+
+await test("Firmkit: consent on firmkit.cc never rewrites the request (a redirect_uri, state and client name naming OpenPolsia round-trip unchanged and the connection completes)", async () => {
+  const back = "https://agent.example.com/openpolsia.app/OpenPolsia/cb";
+  const state = "st-OpenPolsia-openpolsia.com-Open%20Polsia";
+  const reg = await call(FK + "/oauth/register", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ client_name: "OpenPolsia helper (openpolsia.app)", redirect_uris: [back] }) });
+  assert.equal(reg.status, 201);
+  const clientId = ((await reg.json()) as any).client_id as string;
+  const verifier = b64url(crypto.getRandomValues(new Uint8Array(40)));
+  const u = new URL(FK + "/oauth/authorize");
+  for (const [k, v] of Object.entries({ response_type: "code", client_id: clientId, redirect_uri: back, code_challenge: await s256(verifier), code_challenge_method: "S256", state, resource: FK_MCP })) u.searchParams.set(k, v);
+  const page = await call(String(u), { headers: { cookie: nine } });
+  assert.equal(page.status, 200);
+  const html = await page.text();
+  const fields = hiddenFields(html);
+  assert.equal(fields.redirect_uri, back);
+  assert.equal(fields.state, state);
+  assert.equal(fields.client_id, clientId);
+  assert.equal(fields.resource, FK_MCP);
+  assert.ok(html.includes("Connect OpenPolsia helper (openpolsia.app)"), "the client's own name, as it is");
+  assert.match(html, /<strong>agent\.example\.com<\/strong>/);
+  assert.match(html, /Paying Firmkit/, "the page's own text in Firmkit");
+  const res = await call(FK + "/oauth/consent", { method: "POST", headers: { ...sameSite(nine), ...FORM }, body: form({ ...fields, decision: "allow" }) });
+  assert.equal(res.status, 302);
+  const to = new URL(res.headers.get("location")!);
+  assert.equal(to.origin + to.pathname, back);
+  assert.equal(to.searchParams.get("state"), state);
+  const tok = await call(FK + "/oauth/token", { method: "POST", headers: FORM, body: form({ grant_type: "authorization_code", code: to.searchParams.get("code")!, redirect_uri: back, client_id: clientId, code_verifier: verifier, resource: FK_MCP }) });
+  assert.equal(tok.status, 200);
+});
+
+await test("Firmkit: a live Stripe write (stripeWrite) over firmkit.cc: the confirm page shows exactly the held request (OpenPolsia names in it untouched), Stripe gets it unchanged; the texts name firmkit.cc, where the link is", async () => {
+  clearCards();
+  await withStripe(async (stripeCalls) => {
+    (companies.c1.apps as any).stripe.keyOf = async (holder: string) => (holder === "ai_live" ? liveKey : null);
+    const token = await tokenOn(FK, founder);
+    const body = "name=OpenPolsia%20Spring&percent_off=10&duration=once&metadata[site]=https%3A%2F%2Fopenpolsia.com%2Fx&metadata[apps]=acme.openpolsia.app&metadata[name]=Open%20Polsia";
+    freshMinute();
+    const asked = await toolOn(FK, token, "stripeWrite", { mode: "live", method: "POST", path: "/v1/coupons", body, company: "acme" });
+    assert.equal(asked.json?.waitingForFounder, true, asked.text);
+    assert.match(asked.json.approvalUrl, /^https:\/\/firmkit\.cc\/mcp\/approve\/opap_/);
+    assert.match(asked.json.note, /signed in to Firmkit, check exactly what is sent/);
+    const card = c1Card(asked.json.cardId);
+    assert.match(card.body, /runs once when you confirm it on firmkit\.cc\./);
+    // pendingApprovals and decideCard over firmkit.cc: the confirm page's host is firmkit.cc
+    freshMinute();
+    const pending = (await (await rpcOn(FK, token, { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "pendingApprovals", arguments: { company: "acme" } } })).json()) as any;
+    const v = pending.result.structuredContent.cards.find((c: any) => c.id === card.id);
+    assert.match(v.approve.does, /^Opens a confirm page on firmkit\.cc \(signed in\)/);
+    freshMinute();
+    const byModel = await toolOn(FK, token, "decideCard", { id: card.id, decision: "approve", company: "acme" });
+    assert.match(byModel.text, /https:\/\/firmkit\.cc\/mcp\/approve\/opap_\S+\nThey open it signed in to Firmkit, check what is sent/);
+    // The page: the held request exactly as stored (escaped, never rewritten)
+    const payload = JSON.parse(card.payload);
+    const page = await openLink(asked.json.approvalUrl, founder);
+    assert.equal(page.status, 200);
+    const html = await page.text();
+    const esc = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+    assert.ok(html.includes(`<strong>Request:</strong> ${esc(payload.request)}</li>`), payload.request);
+    const lines = String(payload.what).split("\n");
+    assert.ok(lines.some((l) => /OpenPolsia Spring/.test(l)) && lines.some((l) => l.includes("openpolsia.com")) && lines.some((l) => l.includes("acme.openpolsia.app")), payload.what);
+    for (const l of lines) assert.ok(html.includes(`<li>${esc(l)}</li>`), `shown as stored: ${l}`);
+    assert.doesNotMatch(html, /firmkit\.cloud|Firmkit Spring/, "nothing of the request rewritten");
+    // Confirm on firmkit.cc: Stripe gets the request as held
+    const done = await clickLink(asked.json.approvalUrl, founder);
+    assert.equal(done.status, 200);
+    const sent = stripeCalls.filter((c) => c.path === "/v1/coupons" && c.method === "POST").at(-1)!;
+    assert.deepEqual([...new URLSearchParams(sent.body)], [...new URLSearchParams(payload._req.body)]);
+    assert.equal(new URLSearchParams(sent.body).get("name"), "OpenPolsia Spring");
+    assert.equal(new URLSearchParams(sent.body).get("metadata[apps]"), "acme.openpolsia.app");
+  });
 });
 
 for (const co of Object.values(companies)) co.cleanup?.();

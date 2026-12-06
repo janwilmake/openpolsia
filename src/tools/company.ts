@@ -9,12 +9,16 @@ import { isReservedSlug, isValidSlug, toSlug, MAX_CHOSEN_SLUG_LENGTH } from "../
 import { analyticsSummary, recentTotals, validAnalyticsApp } from "../analytics";
 import { wrapUntrusted } from "../cards";
 import { MAIN_APP } from "../apps";
-import { companyAddress } from "../hosts";
+import { PLATFORM_DOMAIN, SITES_DOMAIN, companyAddress } from "../hosts";
 import { websiteAddress } from "../app-address";
 import { chatAt } from "../chat-note";
 import { nextSkill, type StageFacts } from "../mcp-stage";
 import { getAccount } from "../stripe-connect";
-import type { ToolContext } from "./context";
+import { sitesDomainOf, type ToolContext } from "./context";
+
+/** The site the founder's agent came through (firmkit.cc or openpolsia.com:
+ *  their session is there), for links to the founder's pages. */
+const platformOrigin = (ctx: ToolContext) => ctx.mcp?.origin || `https://${PLATFORM_DOMAIN}`;
 
 export function companyInfoTools(ctx: ToolContext) {
   const sql = ctx.sql;
@@ -100,7 +104,7 @@ export function companyInfoTools(ctx: ToolContext) {
       execute: async ({ app, hostname, env, replace }) => {
         if (!ctx.env) return { error: "Domains can't be changed from here." };
         if (!ctx.apps?.hasApp(app)) return { error: `There is no app called ${app}. Deploy it first (deployApp).` };
-        const r = await assignSubdomain(ctx.env, ctx.companyId, app, env, hostname, { replace, dashboardUrl: `https://openpolsia.com/dashboard/${ctx.companyId}/domain` });
+        const r = await assignSubdomain(ctx.env, ctx.companyId, app, env, hostname, { replace, dashboardUrl: `${platformOrigin(ctx)}/dashboard/${ctx.companyId}/domain` });
         if (!r.ok) return { error: r.error };
         await ctx.apps.ownDomains(true).catch(() => null);
         ctx.onDataChange?.("app");
@@ -111,7 +115,7 @@ export function companyInfoTools(ctx: ToolContext) {
           env: r.env,
           note: r.live
             ? `https://${r.hostname} is live.`
-            : `https://${r.hostname} is being secured (padlock), usually a few minutes. Until it is live, the app keeps its openpolsia.app address; check with checkDomain.`
+            : `https://${r.hostname} is being secured (padlock), usually a few minutes. Until it is live, the app keeps its ${sitesDomainOf(ctx) || SITES_DOMAIN} address; check with checkDomain.`
         };
       }
     }),
@@ -308,9 +312,9 @@ export function whoamiTool(ctx: ToolContext) {
         nextSkill: nextSkill(stage),
         plan: tier === "paid" ? "trial or paid" : tier === "free" ? "free" : "unknown",
         addresses: {
-          website: websiteAddress(ctx.companySlug, own),
+          website: websiteAddress(ctx.companySlug, own, sitesDomainOf(ctx)),
           email: ctx.mailFrom || companyAddress(ctx.companySlug),
-          dashboard: `https://openpolsia.com/dashboard/${ctx.companyId}`
+          dashboard: `${platformOrigin(ctx)}/dashboard/${ctx.companyId}`
         },
         appBudget: usage ? { month: usage.month, usedUsd: Math.round(usage.cost * 100) / 100, budgetUsd: usage.cap, reached: usage.reached } : null,
         connection: { client: String(ctx.runBy || "").replace(/^mcp:/, ""), access: "full" },

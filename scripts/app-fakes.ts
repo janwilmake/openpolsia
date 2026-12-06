@@ -450,7 +450,9 @@ export async function deleteForGood(c: { sql: any; apps: CompanyApps }, name: st
 
 /** A company with apps: its DO storage, documents, a paid plan, the fake
  *  loader and facets. `onHits`: what the edge reports for analytics. */
-export function fakeCompany(opts: { paid?: boolean; onHits?: (hits: unknown[]) => void; companyId?: string; onAppError?: (app: string, env: string) => void } = {}) {
+export function fakeCompany(
+  opts: { paid?: boolean; onHits?: (hits: unknown[]) => void; companyId?: string; onAppError?: (app: string, env: string) => void; brand?: string | null } = {}
+) {
   const db = new DatabaseSync(":memory:");
   const sql = sqlShim(db);
   db.exec("CREATE TABLE document (id TEXT PRIMARY KEY, title TEXT NOT NULL, content TEXT NOT NULL, created_at TEXT NOT NULL)");
@@ -462,14 +464,19 @@ export function fakeCompany(opts: { paid?: boolean; onHits?: (hits: unknown[]) =
   const { loader, calls, cleanup } = fakeLoader();
   const f = fakeFacets();
   // D1: nothing stored, except the company's own domains (custom_domain
-  // rows a test puts in ownDomainRows: app-address.ts reads them)
+  // rows a test puts in ownDomainRows: app-address.ts reads them) and its
+  // brand (opts.brand: company.brand, brand.ts)
   const ownDomainRows: any[] = [];
   const workerEnv = {
     LOADER: loader,
     BETTER_AUTH_SECRET: "test-auth-secret",
     DB: {
       prepare: (q: string) => ({
-        bind: () => ({ run: async () => ({}), first: async () => null, all: async () => ({ results: /custom_domain/.test(q) ? ownDomainRows.slice() : [] }) })
+        bind: () => ({
+          run: async () => ({}),
+          first: async () => (/SELECT brand FROM "company"/.test(q) && opts.brand ? { brand: opts.brand } : null),
+          all: async () => ({ results: /custom_domain/.test(q) ? ownDomainRows.slice() : [] })
+        })
       })
     }
   } as any;

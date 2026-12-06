@@ -1,7 +1,7 @@
 // Live Stripe money from a connected agent waits for the founder's click
 // (decision of 6 December 2026, for the connector directories):
-// - stripeRequest over MCP sends test mode and live reads at once, but every
-//   live write becomes a card (stripe_live_request, stripe-tools.ts) and the
+// - stripeRead and stripeWrite over MCP send test mode and live reads at
+//   once, but every live write (stripeWrite) becomes a card (stripe_live_request, stripe-tools.ts) and the
 //   answer carries a confirm link for the founder.
 // - A rule that lets an app send a kind of live request (refunds, coupons,
 //   invoices, subscriptions: a stripe_app_rule card, made when the app asked
