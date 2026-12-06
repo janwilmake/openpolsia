@@ -3108,7 +3108,7 @@ await test("billing: links only (Checkout, the portal, the portal's page for the
     assert.equal(portal.json.settings, ORIGIN + "/billing");
     const desc = (((await (await rpc(g4.access_token, { jsonrpc: "2.0", id: 2, method: "tools/list" }, { "mcp-session-id": s4 })).json()) as any).result.tools as any[]).find((t) => t.name === "billing").description;
     assert.match(desc, /When the founder asks about billing, payment, invoices, their card or the plan, give them that link/);
-    assert.ok(desc.includes(ORIGIN + "/billing"));
+    assert.ok(desc.includes("/billing") && !desc.includes("openpolsia.com/billing"), "brand-neutral billing link in the description");
     // listCompanies: the billing page on the free plan and on a plan
     assert.equal((await sessionTool(g4.access_token, s4, "listCompanies")).json.plan.note, `Free plan: every company is usable, within the free plan's limits. The founder's billing page: ${ORIGIN}/billing (billing subscribe gives a Checkout link).`);
     assert.equal((await sessionTool(sw.access_token, "", "listCompanies")).json.plan.settings, ORIGIN + "/billing");
