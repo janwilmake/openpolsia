@@ -21,23 +21,92 @@ export const CARD_TABLE_SQL = `CREATE TABLE IF NOT EXISTS card (
 
 export const CARD_KINDS = ["post", "email_reply", "decision", "other"] as const;
 export type CardKind = (typeof CARD_KINDS)[number];
-export const POST_CHANNELS = ["x", "linkedin", "bluesky", "reddit", "facebook", "threads", "instagram"] as const;
+export const POST_CHANNELS = ["x", "linkedin", "bluesky", "reddit", "facebook", "tiktok", "threads", "instagram"] as const;
 /** Images and videos a post card may carry (payload.media: company files
  *  or image documents; Meta's networks post them, social-meta.ts) */
 export const MAX_POST_MEDIA = 10;
 type Channel = (typeof POST_CHANNELS)[number];
+/** A post without channels goes to these: TikTok only when named (it
+ *  needs a video and the founder's TikTok settings); Instagram only with
+ *  media (normalizePayload) */
+const DEFAULT_CHANNELS: Channel[] = POST_CHANNELS.filter((c) => c !== "tiktok");
 
 /** Posting from the company's own accounts (social.ts socialPublisher):
  *  only the founder's decision gets one (founder-cards.ts). */
 export interface PostPublisher {
   /** Which of these channels have a connected account */
   connected(channels: string[]): Promise<string[]>;
-  /** Why this text (and media) can't go on this network as it is, or null */
-  tooLong(network: string, text: string, media?: string[]): string | null | Promise<string | null>;
-  /** Post it: the post's URL, or why not */
-  publish(network: string, text: string, media?: string[]): Promise<{ url: string } | { error: string }>;
+  /** Why this post can't go on this network as it is (too long; TikTok's
+   *  video or settings missing; Meta: its media's count, type or size,
+   *  looked up, so it may be async), or null */
+  cantPost(network: string, text: string, payload: Record<string, unknown>): string | null | Promise<string | null>;
+  /** Post it: the post's URL (id: the network's id for it, e.g. TikTok's
+   *  publish id; note: one line for the founder), or why not */
+  publish(network: string, text: string, payload: Record<string, unknown>): Promise<{ url: string; id?: string; note?: string } | { error: string }>;
   label(network: string): string;
 }
+
+// ---------- TikTok's settings on a post card ----------
+// TikTok's rules for posting (developers.tiktok.com, content sharing
+// guidelines): the founder picks who can see it from the account's own
+// options (no default), turns comments, duets and stitches on themselves
+// (off unless they do), and says whether it promotes their own business or
+// is a paid partnership (branded content can't be private). The agent asks
+// the founder and puts the answers here; social.ts checks them against
+// TikTok's creator info right before posting.
+
+export const TIKTOK_PRIVACY = ["PUBLIC_TO_EVERYONE", "MUTUAL_FOLLOW_FRIENDS", "FOLLOWER_OF_CREATOR", "SELF_ONLY"] as const;
+export type TikTokPrivacy = (typeof TIKTOK_PRIVACY)[number];
+export const TIKTOK_PRIVACY_LABEL: Record<TikTokPrivacy, string> = {
+  PUBLIC_TO_EVERYONE: "everyone",
+  MUTUAL_FOLLOW_FRIENDS: "friends (mutual followers)",
+  FOLLOWER_OF_CREATOR: "followers",
+  SELF_ONLY: "only the account (private)"
+};
+export interface TikTokSettings {
+  /** Who can see it: the founder's choice, never a default */
+  privacy_level?: TikTokPrivacy;
+  allow_comment: boolean;
+  allow_duet: boolean;
+  allow_stitch: boolean;
+  /** "Your brand": promotes the founder's own business (Promotional content) */
+  brand_organic: boolean;
+  /** "Branded content": a paid partnership for a third party */
+  brand_content: boolean;
+  /** Made with AI (TikTok labels it) */
+  is_aigc: boolean;
+}
+
+/** A card's TikTok settings, cleaned: unknown keys dropped, switches off
+ *  unless set to true. */
+export function tiktokSettingsOf(v: unknown): TikTokSettings {
+  const o = v && typeof v === "object" && !Array.isArray(v) ? (v as Record<string, unknown>) : {};
+  const level = String(o.privacy_level ?? "").toUpperCase();
+  return {
+    ...((TIKTOK_PRIVACY as readonly string[]).includes(level) ? { privacy_level: level as TikTokPrivacy } : {}),
+    allow_comment: o.allow_comment === true,
+    allow_duet: o.allow_duet === true,
+    allow_stitch: o.allow_stitch === true,
+    brand_organic: o.brand_organic === true,
+    brand_content: o.brand_content === true,
+    is_aigc: o.is_aigc === true
+  };
+}
+
+/** What a TikTok post still needs before it can be posted, or null. */
+export function tiktokMissing(payload: Record<string, unknown>): string | null {
+  if (!payload.video) return "A TikTok post needs a video: payload.video, the path of a company file (listFiles), an MP4, MOV or WebM.";
+  const t = tiktokSettingsOf(payload.tiktok);
+  if (!t.privacy_level) {
+    return "TikTok needs the founder's choice of who can see it (there is no default): ask them, from the options listSocialAccounts shows for TikTok, then decideCard with tiktok.privacy_level.";
+  }
+  if (t.brand_content && t.privacy_level === "SELF_ONLY") return "Branded content can't be private on TikTok: the founder picks another audience, or turns branded content off.";
+  return null;
+}
+
+/** The consent line TikTok asks to show before posting. */
+export const tiktokConsent = (t: TikTokSettings) =>
+  t.brand_content ? "By posting, you agree to TikTok's Branded Content Policy and Music Usage Confirmation." : "By posting, you agree to TikTok's Music Usage Confirmation.";
 
 /** Who made the card. customer_email cards come from a run that read
  *  untrusted email: they can only be email replies to that email. mcp:
@@ -94,9 +163,18 @@ function replyAddresses(sql: any, emailId: string): { subject: string; addrs: st
 /** A post card's networks posted on so far ({network: post URL}): set by
  *  code only (decideCard), kept through edits, never from proposeCard. */
 function postedOf(v: unknown): Record<string, string> {
+  return channelMap(v, (u) => /^https:\/\//.test(u));
+}
+/** The networks' own ids of what was posted ({network: id}, e.g. TikTok's
+ *  publish id): code only, like _posted. */
+function postIdsOf(v: unknown): Record<string, string> {
+  return channelMap(v, (u) => POST_ID.test(u));
+}
+const POST_ID = /^[A-Za-z0-9_.~:-]{1,100}$/;
+function channelMap(v: unknown, ok: (u: string) => boolean): Record<string, string> {
   if (!v || typeof v !== "object" || Array.isArray(v)) return {};
   return Object.fromEntries(
-    Object.entries(v as Record<string, unknown>).filter(([k, u]) => (POST_CHANNELS as readonly string[]).includes(k) && typeof u === "string" && /^https:\/\//.test(u))
+    Object.entries(v as Record<string, unknown>).filter(([k, u]) => (POST_CHANNELS as readonly string[]).includes(k) && typeof u === "string" && ok(u))
   ) as Record<string, string>;
 }
 
@@ -173,11 +251,18 @@ function normalizePayload(
     const wanted = Array.isArray(p.channels) ? p.channels.map((c) => String(c).toLowerCase()) : [];
     const media = postMedia(p.media);
     if ("error" in media) return media;
-    let channels = POST_CHANNELS.filter((c) => wanted.includes(c));
+    let channels: Channel[] = POST_CHANNELS.filter((c) => wanted.includes(c));
     // Instagram only takes posts with an image or video
     if (channels.includes("instagram") && !media.length) return { error: "instagram needs payload.media: an image (JPEG) or video (MP4/MOV), a path from listFiles or an uploaded image." };
-    if (!channels.length) channels = POST_CHANNELS.filter((c) => c !== "instagram" || media.length);
+    if (!channels.length) channels = DEFAULT_CHANNELS.filter((c) => c !== "instagram" || media.length);
+    // TikTok: a video (a company file's path, as listFiles gives it) and the
+    // founder's settings (checked again with TikTok before posting)
+    const video = str(p.video, 400).replace(/^\/+/, "");
+    if (channels.includes("tiktok") && !video) return { error: "A post on tiktok needs payload.video: the path of a company file (listFiles), an MP4, MOV or WebM." };
+    if (video && (/(^|\/)\.\.?(\/|$)/.test(video) || /[\u0000-\u001f\\]/.test(video))) return { error: "payload.video is a file path as listFiles gives it, e.g. videos/launch.mp4." };
+    const tiktok = channels.includes("tiktok") ? tiktokSettingsOf(p.tiktok) : null;
     const posted = keepPosted ? postedOf(p._posted) : {};
+    const ids = keepPosted ? postIdsOf(p._ids) : {};
     return {
       payload: {
         text,
@@ -185,7 +270,10 @@ function normalizePayload(
         ...(title ? { title } : {}),
         channels,
         ...(media.length ? { media } : {}),
-        ...(Object.keys(posted).length ? { _posted: posted } : {})
+        ...(video ? { video } : {}),
+        ...(tiktok ? { tiktok } : {}),
+        ...(Object.keys(posted).length ? { _posted: posted } : {}),
+        ...(Object.keys(ids).length ? { _ids: ids } : {})
       }
     };
   }
@@ -242,7 +330,7 @@ export function postText(payload: any, slug: SiteRef, channel: string): string {
  *  account connection needed: the founder checks the text and posts it. */
 export function postLinks(payload: any, slug: SiteRef): { channel: Channel; label: string; url: string }[] {
   const rawLink = payload?.link ? String(payload.link) : "";
-  const channels: Channel[] = Array.isArray(payload?.channels) && payload.channels.length ? payload.channels : [...POST_CHANNELS];
+  const channels: Channel[] = Array.isArray(payload?.channels) && payload.channels.length ? payload.channels : [...DEFAULT_CHANNELS];
   const enc = encodeURIComponent;
   const out: { channel: Channel; label: string; url: string }[] = [];
   for (const channel of POST_CHANNELS) {
@@ -268,6 +356,9 @@ export function postLinks(payload: any, slug: SiteRef): { channel: Channel; labe
       // Facebook only takes a link; the founder pastes the text
       const u = link || tagUrl(`https://${siteHost(slug)}/`, channel);
       out.push({ channel, label: "Facebook", url: `https://www.facebook.com/sharer/sharer.php?u=${enc(u)}` });
+    } else if (channel === "tiktok") {
+      // No TikTok link fills in a post: its upload page (the video: fileLink)
+      out.push({ channel, label: "TikTok (upload the video)", url: "https://www.tiktok.com/tiktokstudio/upload" });
     } else if (channel === "threads") {
       out.push({ channel, label: "Threads", url: `https://www.threads.com/intent/post?text=${enc(full)}` });
     }
@@ -559,8 +650,10 @@ export async function decideCard(
  *  ?ref= links), once per network. Claimed first (pending -> sending), so
  *  it posts once; every post's URL is stored on the card as it lands
  *  (payload._posted), so after a failure approving again posts only the
- *  rest. All posted: done, with the URLs in result. Too long for a network:
- *  nothing is posted. */
+ *  rest. All posted: done, with the URLs in result (and the networks' own
+ *  ids in payload._ids: TikTok's publish id). Too long for a network, or a
+ *  TikTok post without its video or the founder's settings: nothing is
+ *  posted. */
 async function approvePost(
   sql: any,
   slug: SiteRef,
@@ -569,9 +662,10 @@ async function approvePost(
   post: { publisher: PostPublisher; site: () => SiteRef | Promise<SiteRef> }
 ): Promise<{ card: Card } | { error: string; card?: Card }> {
   const id = row.id as string;
-  const p = next.payload as { channels?: string[]; media?: string[]; _posted?: Record<string, string> };
+  const p = next.payload as { channels?: string[]; _posted?: Record<string, string>; _ids?: Record<string, string> };
   const posted: Record<string, string> = { ...(p._posted || {}) };
-  const media = Array.isArray(p.media) ? p.media : [];
+  const ids: Record<string, string> = { ...(p._ids || {}) };
+  const notes: Record<string, string> = {};
   const card = () => formatCard(getCard(sql, id), slug);
   const { publisher } = post;
   const targets = (await publisher.connected(p.channels || [])).filter((n) => !posted[n]);
@@ -583,14 +677,14 @@ async function approvePost(
     };
   }
   for (const n of targets) {
-    const why = await publisher.tooLong(n, postText(next.payload, site, n), media);
+    const why = await publisher.cantPost(n, postText(next.payload, site, n), next.payload);
     if (why) return { error: why, card: card() };
   }
   const save = (status: string, from: string, result: string | null) =>
     [...sql.exec(
       "UPDATE card SET body = ?, payload = ?, status = ?, decided_at = ?, result = ? WHERE id = ? AND status = ? RETURNING id",
       next.body,
-      JSON.stringify({ ...next.payload, ...(Object.keys(posted).length ? { _posted: posted } : {}) }),
+      JSON.stringify({ ...next.payload, ...(Object.keys(posted).length ? { _posted: posted } : {}), ...(Object.keys(ids).length ? { _ids: ids } : {}) }),
       status,
       status === "pending" || status === "sending" ? null : new Date().toISOString(),
       result,
@@ -600,20 +694,22 @@ async function approvePost(
   if (!save("sending", "pending", null)) return { error: "This card was just handled by someone else.", card: card() };
   const failed: string[] = [];
   for (const n of targets) {
-    let out: { url: string } | { error: string };
+    let out: { url: string; id?: string; note?: string } | { error: string };
     try {
-      out = await publisher.publish(n, postText(next.payload, site, n), media);
+      out = await publisher.publish(n, postText(next.payload, site, n), next.payload);
     } catch (e) {
       console.error("post failed", n, String((e as Error)?.message || e).slice(0, 200));
       out = { error: `${publisher.label(n)} didn't work on our side. Approve again to retry.` };
     }
     if ("url" in out) {
       posted[n] = out.url;
+      if (out.id && POST_ID.test(out.id)) ids[n] = out.id;
+      if (out.note) notes[n] = out.note;
       // Stored at once: a failure or a restart after this never posts it twice
       save("sending", "sending", null);
     } else failed.push(out.error);
   }
-  const lines = Object.entries(posted).map(([n, url]) => `Posted on ${publisher.label(n)}: ${url}`);
+  const lines = Object.entries(posted).map(([n, url]) => `Posted on ${publisher.label(n)}: ${url}${notes[n] ? ` (${notes[n]})` : ""}`);
   if (failed.length) {
     const result = [...lines, ...failed.map((f) => `Not posted: ${f}`)].join("\n");
     save("pending", "sending", result.slice(0, 1000));

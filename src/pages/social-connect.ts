@@ -1,57 +1,43 @@
 // The pages of a connectSocial link (/connect/<network>/<token>,
-// social-connect.ts): the founder, signed in as the company's owner,
-// continues to the network's sign-in (LinkedIn, X, Threads, Instagram,
-// Facebook) or types a Bluesky handle and app password; Facebook with
-// several Pages: picks one; then one line: connected, or why not. The
-// secret link pages' look and headers (pages/mcp-secret.ts): no script,
-// nothing from elsewhere, never framed or cached, no referrer; the form
-// posts back to the same URL. A password is never put back into the page.
+// social-connect.ts). LinkedIn, X, TikTok, Threads, Instagram and Facebook
+// have none: the link goes straight to the network's sign-in. Bluesky's:
+// the founder, signed in as the company's owner, types a handle and an app
+// password; Facebook, when the founder manages several Pages: after the
+// sign-in, they pick the company's; then one line: connected, or why not.
+// Signed in as someone else: a line saying so, with a sign-in link back
+// here. The secret link pages' look and headers (pages/mcp-secret.ts): no
+// script, nothing from elsewhere, never framed or cached, no referrer; the
+// forms post back to our own site. A password is never put back into the
+// page.
 import { escapeHtml } from "../types";
 import { page } from "./mcp-secret";
 
 export interface ConnectView {
-  /** linkedin, x, bluesky, threads, instagram, facebook */
-  network: string;
   label: string;
   companyName: string;
   ownerEmail: string;
   minutesLeft: number;
-  /** Bluesky: the handle typed before an error (never the password) */
+  /** The handle typed before an error (never the password) */
   handle?: string;
   error?: string;
 }
 
+/** Bluesky's form: a handle and an app password. */
 export function connectFormHTML(v: ConnectView): string {
   const left = Math.max(1, v.minutesLeft);
-  const label = escapeHtml(v.label);
-  const head = `<h1>Connect ${label}</h1>
+  return page(
+    `Connect ${v.label}`,
+    `<h1>Connect ${escapeHtml(v.label)}</h1>
 <p class="muted">For ${escapeHtml(v.companyName)} (${escapeHtml(v.ownerEmail)}). Posts go out only when you approve them.</p>
-${v.error ? `<div class="box">${escapeHtml(v.error)}</div>` : ""}`;
-  if (v.network === "bluesky") {
-    return page(
-      "Connect Bluesky",
-      `${head}
+${v.error ? `<div class="box">${escapeHtml(v.error)}</div>` : ""}
 <form method="post">
 <input type="text" name="handle" aria-label="Bluesky handle" placeholder="you.bsky.social" value="${escapeHtml(v.handle || "")}" autocomplete="username" autocapitalize="off" spellcheck="false" required autofocus>
 <input type="password" name="password" aria-label="App password" placeholder="App password: xxxx-xxxx-xxxx-xxxx" autocomplete="off" autocapitalize="off" spellcheck="false" required>
 <button type="submit">Connect</button>
 </form>
 <p class="can">An app password, never your own: Bluesky → Settings → Privacy and security → App passwords. Works once, for ${left} more minute${left === 1 ? "" : "s"}.</p>`
-    );
-  }
-  const hint = HINTS[v.network] ? `<p class="can">${HINTS[v.network]}</p>` : "";
-  return page(
-    `Connect ${v.label}`,
-    `${head}
-<form method="post"><button type="submit">Continue to ${label}</button></form>
-${hint}<p class="can">Works once, for ${left} more minute${left === 1 ? "" : "s"}.</p>`
   );
 }
-
-const HINTS: Record<string, string> = {
-  instagram: "A professional Instagram account (business or creator).",
-  facebook: "Allow posting, then pick the company&#39;s Page."
-};
 
 /** Facebook: the Pages the founder may post on; they pick the company's.
  *  Page names are Facebook's (outside text): escaped. */

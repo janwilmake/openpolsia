@@ -85,14 +85,6 @@ export const FACEBOOK_API = {
   /** + /<version> */
   graph: "https://graph.facebook.com"
 };
-/** Where the link page's form may lead (CSP form-action: the sign-in and
- *  the hosts it redirects through) */
-export const META_FORM_ORIGINS: Record<MetaNetwork, string> = {
-  threads: "https://threads.com https://www.threads.com https://threads.net https://www.threads.net",
-  instagram: "https://www.instagram.com https://instagram.com",
-  facebook: "https://www.facebook.com https://facebook.com https://m.facebook.com"
-};
-
 /** Meta's callbacks and the media links, on the brand's site */
 export const META_PATH = "/connect/meta/";
 export const META_MEDIA_PATH = META_PATH + "media/";

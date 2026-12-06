@@ -4,6 +4,8 @@
 // on Node's SQLite, the company tools on a fake company (app-fakes.ts), a
 // fake R2 for company files; Threads, Instagram and Facebook mocked at fetch.
 // - Off until each app's id and secret are set (separate pairs per use case).
+// - The link goes straight to the network (a GET, no page between; signed
+//   out: Google's sign-in for a browser, a page for anything else, no state).
 // - Threads: to threads.com with the scopes and the exact redirect URI (no
 //   PKCE), the code for a short-lived token, that for a 60-day one, who
 //   signed in; sealed, owner_id kept. Instagram: Instagram Login with
@@ -13,7 +15,12 @@
 //   Graph call, the Pages with CREATE_CONTENT; one Page is stored at once;
 //   several: a picker (no token in the page), a single-use choice bound to
 //   the founder (another account, a cross-site post, a Page not listed
-//   refused); the Page token stored sealed.
+//   refused); the Page token stored sealed. The picker is our one page on
+//   the way (like Bluesky's form): its form posts only to our site.
+// - The approvals view: a Threads, Instagram and Facebook post card says
+//   what approving posts and shows its media, in pendingApprovals and in
+//   approvals.html (Node, and headless Chrome when there is one); Threads'
+//   link when it isn't connected, none for Instagram.
 // - Posting on approval: Threads TEXT container, status, publish, permalink,
 //   the quota checked, 500 characters; Instagram needs media (at proposal),
 //   a JPEG from company files or an image document through a signed link
@@ -37,6 +44,8 @@ import { appDataInDo, runAppTool } from "../src/mcp-apps";
 import { forgetSocialAccounts, saveAccount, socialPublisher } from "../src/social";
 import { docImage, metaCron, metaTiming, metaTooLong, threadsLength, verifySignedRequest } from "../src/social-meta";
 import { open } from "../src/secrets";
+import approvalsHTML from "../src/mcp-apps/approvals.html";
+import { viewInChrome, viewInNode } from "./mcp-app-view";
 
 const ROOT = process.env.OP_ROOT || process.cwd();
 let passed = 0;
@@ -222,8 +231,10 @@ const founder = await sessionCookie("u1");
 const other = await sessionCookie("u2");
 const go = async (network: string) => {
   const link = (await tool("connectSocial", { network })).json.url as string;
-  const r = await call(link, { method: "POST", headers: { cookie: founder, "sec-fetch-site": "same-origin" } });
-  assert.equal(r.status, 303, `${network}: the button goes to the sign-in`);
+  // Straight to the network's sign-in: no page of ours in between
+  const r = await call(link, { headers: { cookie: founder } });
+  assert.equal(r.status, 302, `${network}: the link goes straight to the sign-in`);
+  assert.equal(r.headers.get("referrer-policy"), "no-referrer");
   return { link, to: new URL(r.headers.get("location")!) };
 };
 const callback = (network: string, st: string, code = "the-code", cookie = founder) => call(`${ORIGIN}/connect/${network}/callback?state=${st}&code=${code}`, { headers: { cookie } });
@@ -238,9 +249,9 @@ await test("off until each app's id and secret are set: connectSocial, disconnec
     assert.match(r.json.error, new RegExp(`^Not available yet: ${label} app pending approval\\.`));
     assert.equal((await tool("disconnectSocial", { network })).json.error, `Not available yet: ${label} app pending approval.`);
   }
-  const list = (await tool("listSocialAccounts")).json.accounts;
-  assert.deepEqual(list.map((a: any) => a.network).slice(3), ["threads", "instagram", "facebook"]);
-  assert.ok(list.slice(3).every((a: any) => /pending approval/.test(a.status)));
+  const list = (await tool("listSocialAccounts")).json.accounts.filter((a: any) => ["threads", "instagram", "facebook"].includes(a.network));
+  assert.deepEqual(list.map((a: any) => a.network), ["threads", "instagram", "facebook"]);
+  assert.ok(list.every((a: any) => /pending approval/.test(a.status)));
   // Each network has its own pair: Threads' keys don't turn Instagram on
   Object.assign(env, { THREADS_APP_ID: "th-app", THREADS_APP_SECRET: "th-secret" });
   assert.equal((await tool("connectSocial", { network: "threads" })).isError, false);
@@ -260,8 +271,13 @@ await test("Threads: to threads.com with the scopes and the exact redirect URI; 
   assert.equal(to.searchParams.get("scope"), "threads_basic,threads_content_publish");
   assert.equal(to.searchParams.get("response_type"), "code");
   assert.equal(to.searchParams.get("code_challenge"), null);
-  const page = await call(link, { headers: { cookie: founder } });
-  assert.match(page.headers.get("content-security-policy") || "", /form-action 'self' https:\/\/threads\.com https:\/\/www\.threads\.com/);
+  // A POST to a link of an OAuth network: refused (GET only)
+  assert.equal((await call(link, { method: "POST", headers: { cookie: founder, "sec-fetch-site": "same-origin" } })).status, 405);
+  // Signed out, a browser goes to Google's sign-in; a scanner gets a page and starts nothing
+  const states = q("SELECT COUNT(*) AS n FROM social_oauth_state")[0].n;
+  assert.equal((await call(link, { headers: { "sec-fetch-mode": "navigate", "sec-fetch-dest": "document" } })).status, 302);
+  assert.equal((await call(link)).status, 401);
+  assert.equal(q("SELECT COUNT(*) AS n FROM social_oauth_state")[0].n, states, "no sign-in state from a signed-out open");
   const row = q("SELECT * FROM social_oauth_state WHERE network = 'threads'").at(-1);
   assert.notEqual(row.id, to.searchParams.get("state"), "only the state's hash is stored");
   assert.equal((await callback("threads", to.searchParams.get("state")!, "c", other)).status, 400, "not another account's");
@@ -368,6 +384,9 @@ await test("Facebook: the code, a long-lived user token, appsecret_proof on ever
   assert.equal(r.status, 200);
   const html = await r.text();
   assert.match(html, /Pick the Page/);
+  // Our own page, like Bluesky's form: its form posts only to our site
+  assert.match(r.headers.get("content-security-policy") || "", /form-action 'self';/);
+  assert.match(html, /<form method="post" action="\/connect\/facebook\/pick">/);
   assert.match(html, /Acme &lt;b&gt;Bakery&lt;\/b&gt;/, "the Page's name escaped");
   assert.match(html, /Acme Two/);
   assert.ok(!/Only analyzes/.test(html), "a Page they can't post on isn't offered");
@@ -424,6 +443,52 @@ await test("Facebook: one Page is stored at once; Facebook Login for Business se
   assert.equal(flb.to.searchParams.get("config_id"), "cfg-123");
   assert.equal(flb.to.searchParams.get("scope"), null);
   delete env.META_LOGIN_CONFIG_ID;
+});
+
+// ---------- The approvals view ----------
+
+await test("the approvals view: a post card for Threads, Instagram and a Facebook Page says what approving posts, shows its media, and renders (approvals.html)", async () => {
+  const id = (await tool("proposeCard", {
+    kind: "post",
+    title: "Fresh bread",
+    payload: { text: "Our first loaf", media: ["images/launch.jpg"], channels: ["threads", "instagram", "facebook"] }
+  })).json.card.id;
+  const v = (await app("pendingApprovals")).data.cards.find((c: any) => c.id === id);
+  assert.deepEqual(v.postsTo, ["facebook", "threads", "instagram"], "in the channels' own order");
+  assert.equal(v.approve.label, "Post");
+  assert.match(v.approve.does, /^Posts it now on Facebook, Threads and Instagram, from the accounts connected with connectSocial/);
+  assert.deepEqual(v.details.find((d: any) => d[0] === "Media"), ["Media", "images/launch.jpg"], "the media in words, not JSON");
+  assert.ok(!v.details.some((d: any) => d[0] === "media"));
+  assert.deepEqual(v.links, [], "every channel is posted: no links");
+  assert.equal(v.confirm, true);
+  assert.match((await app("pendingApprovals")).text, /Media: images\/launch\.jpg/, "the text answer too");
+  // The view itself, given this card as pendingApprovals' result
+  const result: any = await runAppTool({ env, waitUntil: (p) => pending.push(p), userId: "u1", grantId: "g1", origin: ORIGIN, company, stub }, "pendingApprovals", {});
+  await Promise.all(pending.splice(0));
+  const only = { ...result, structuredContent: { ...result.structuredContent, cards: result.structuredContent.cards.filter((c: any) => c.id === id) } };
+  const n = await viewInNode(approvalsHTML, only);
+  assert.deepEqual(n.errors, [], "no error while rendering");
+  assert.match(n.text, /Fresh bread/);
+  assert.match(n.text, /Our first loaf/);
+  assert.match(n.text, /images\/launch\.jpg/, "the media shown");
+  assert.match(n.text, /Posts it now on Facebook, Threads and Instagram/);
+  assert.deepEqual(n.buttons, ["Reject", "Edit", "Post"]);
+  assert.equal(n.sizes.at(-1)!.height, n.finalHeight, "the host is told its full height");
+  const c = await viewInChrome(approvalsHTML, only);
+  if (c) {
+    assert.deepEqual(c.errors, [], "no error in Chrome");
+    assert.match(c.text, /images\/launch\.jpg/);
+    assert.deepEqual(c.buttons, ["Reject", "Edit", "Post"]);
+  }
+  // Not connected (Threads off): its link opens Threads with the text filled in; Instagram has none
+  setKeys(false);
+  Object.assign(env, { INSTAGRAM_APP_ID: "ig-app", INSTAGRAM_APP_SECRET: "ig-secret", META_APP_ID: "fb-app", META_APP_SECRET: "fb-secret" });
+  const off = (await app("pendingApprovals")).data.cards.find((x: any) => x.id === id);
+  assert.deepEqual(off.postsTo, ["facebook", "instagram"]);
+  assert.deepEqual(off.links.map((l: any) => l.label), ["Threads"]);
+  assert.match(off.links[0].url, /^https:\/\/www\.threads\.com\/intent\/post\?text=Our%20first%20loaf$/);
+  setKeys(true);
+  co.sql.exec("UPDATE card SET status = 'rejected' WHERE id = ?", id);
 });
 
 // ---------- Posting ----------

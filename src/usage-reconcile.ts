@@ -84,7 +84,8 @@ export const RECONCILE = {
   /** A run still counts as successful (ok = 1) when at most this many
    *  companies, or this share of them, couldn't be told (named in the run's
    *  details): one company DO that always fails must not keep every raised
-   *  budget at $20 and every run redoing 31 days. More is partial (ok = 2). */
+   *  budget at the plan's and every wallet paused, and every run redoing 31
+   *  days. More is partial (ok = 2). */
   failTolerance: 2,
   /** A company that couldn't be told catches up (its own longer window)
    *  for fewer than this many failed runs in a row; after that it gets the

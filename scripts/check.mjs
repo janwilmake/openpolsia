@@ -31,10 +31,11 @@ const TESTS = {
   reconcile: ["reconcile-test"],
   repos: ["repos-host-test"],
   sites: ["sites-domain-test"], // the real worker with a fake D1
-  social: ["social-test", "social-meta-test"], // LinkedIn, X, Bluesky, Threads, Instagram and Facebook mocked (also in mcp)
+  social: ["social-test", "social-meta-test"], // LinkedIn, X, Bluesky, TikTok, Threads, Instagram and Facebook mocked (also in mcp)
   stripe: ["stripe-test"],
   trash: ["trash-test"],
-  usage: ["usage-test"]
+  usage: ["usage-test"],
+  wallet: ["wallet-test"] // the usage wallet: holds, the ledger, Stripe's webhook (mocked), the tools and confirm links
 };
 
 const name = process.argv[2];

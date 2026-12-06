@@ -574,7 +574,7 @@ const MCP_TOOLS = [...MCP_TOOL_NAMES].sort();
 // MCP only, step 7 (mcp-dashboard.ts, mcp-files.ts)
 const STEP7_TOOLS = ["setAppEnabled", "listRepos", "domainSteps", "setupDomain", "removeDomain", "setupMailDomain", "mailDomainStatus", "removeMailDomain", "listFiles", "fileLink", "copyFile", "deleteFile"];
 // The account tools (mcp-account.ts), in every tools/list too
-const ACCOUNT_TOOLS = ["activateCompany", "billing", "createCompany", "deleteCompany", "listCompanies", "listConnections", "revokeConnection", "switchCompany"];
+const ACCOUNT_TOOLS = ["activateCompany", "billing", "createCompany", "deleteCompany", "listCompanies", "listConnections", "revokeConnection", "switchCompany", "wallet", "topUpLink", "setWalletCap", "autoRecharge"];
 // The MCP apps' tools (mcp-apps.ts), run in the worker with the DO's help
 const APP_TOOLS = ["decideCard", "overview", "pendingApprovals", "stripeRule", "uploadFiles"];
 const ALL_TOOLS = [...MCP_TOOLS, ...ACCOUNT_TOOLS, ...APP_TOOLS].sort();
@@ -3108,7 +3108,7 @@ await test("billing: links only (Checkout, the portal, the portal's page for the
     assert.equal(portal.json.settings, ORIGIN + "/billing");
     const desc = (((await (await rpc(g4.access_token, { jsonrpc: "2.0", id: 2, method: "tools/list" }, { "mcp-session-id": s4 })).json()) as any).result.tools as any[]).find((t) => t.name === "billing").description;
     assert.match(desc, /When the founder asks about billing, payment, invoices, their card or the plan, give them that link/);
-    assert.ok(desc.includes(ORIGIN + "/billing"));
+    assert.ok(desc.includes("/billing") && !desc.includes("openpolsia.com/billing"), "brand-neutral billing link in the description");
     // listCompanies: the billing page on the free plan and on a plan
     assert.equal((await sessionTool(g4.access_token, s4, "listCompanies")).json.plan.note, `Free plan: every company is usable, within the free plan's limits. The founder's billing page: ${ORIGIN}/billing (billing subscribe gives a Checkout link).`);
     assert.equal((await sessionTool(sw.access_token, "", "listCompanies")).json.plan.settings, ORIGIN + "/billing");
@@ -3247,7 +3247,7 @@ await test("ChatGPT connections (mcp-chatgpt.ts): no stripeRead, stripeWrite or 
     assert.ok(!isChatGptClient(grant, hints as any), grant.client_name);
   }
 
-  const HIDDEN = ["billing", "stripeRead", "stripeWrite"];
+  const HIDDEN = ["autoRecharge", "billing", "setWalletCap", "stripeRead", "stripeWrite", "topUpLink", "wallet"];
   const MENTIONS = /\b(stripeRead|stripeWrite|stripeRequest|billing)\b|checkout\.stripe\.com|billing\.stripe\.com/;
   // Tool texts: testApp and testAppWrite may say what a working checkout in
   // the founder's own app answers (a 303 to checkout.stripe.com)
@@ -5810,7 +5810,7 @@ await test("company argument: every company tool's schema has it (added in one p
     const tools = sid ? (await (await rpc(pick.access_token, { jsonrpc: "2.0", id: 1, method: "tools/list" }, { "mcp-session-id": sid })).json() as any).result.tools : (await modern(pick.access_token, 2, "tools/list")).body.result.tools;
     for (const t of tools) {
       const prop = t.inputSchema.properties?.company;
-      if (ACCOUNT_TOOL_NAMES.includes(t.name)) assert.ok(t.name === "switchCompany" || t.name === "activateCompany" || t.name === "deleteCompany" ? prop?.description === "Slug or id" : !prop, `${t.name}: its own schema`);
+      if (ACCOUNT_TOOL_NAMES.includes(t.name)) assert.ok(["switchCompany", "activateCompany", "deleteCompany", "setWalletCap"].includes(t.name) ? prop?.description === "Slug or id" : !prop, `${t.name}: its own schema`);
       else {
         assert.equal(prop?.type, "string", `${t.name} takes company`);
         assert.ok(!(t.inputSchema.required ?? []).includes("company"), `${t.name}: optional`);
