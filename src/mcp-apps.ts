@@ -5,10 +5,14 @@
 //   (approve, edit, reject; swipe on touch). decideCard decides one, for
 //   clients without apps and for the app itself, through founderCard
 //   (founder-cards.ts): the same code the dashboard's decide and edit run,
-//   with the founder-only actions (a live Stripe request is sent once, an
-//   app's kind of request is allowed, Stripe's verification opens).
-// - stripeRule: allow or revoke a kind of live Stripe request for apps, as
-//   the Payments section does (changeAppRule, stripe-connect.ts).
+//   with the founder-only actions (Stripe's verification opens, ...). A
+//   live Stripe request and an app's live Stripe rule aren't approved from
+//   here: approving gives the founder a confirm link, and only their click
+//   in the browser sends the request or allows the rule
+//   (stripe-approval-link.ts).
+// - stripeRule: revoke a kind of live Stripe request for apps (changeAppRule,
+//   stripe-connect.ts); allow asks the founder again (a card and a confirm
+//   link), since an app the model wrote could otherwise move live money.
 // - overview: one view of the session's company: apps, visitors, sign-ups,
 //   errors, revenue this month, cards and mail waiting, domains, usage
 //   against the month's budget, the plan. The same data the dashboard's
@@ -45,18 +49,20 @@ import { SECRET_REQUEST_ACTION } from "./secrets";
 import { REPO_CLONE_LINK_ACTION } from "./repos";
 import { APP_RESTORE_DB_ACTION, APP_SCRIPT_NO_UNDO_ACTION, type CompanyApps } from "./apps";
 import type { Env } from "./types";
+import { LINK_ONLY_ACTIONS, makeApprovalLink } from "./stripe-approval-link";
 import approvalsHTML from "./mcp-apps/approvals.html";
 import overviewHTML from "./mcp-apps/overview.html";
 
 export const MCP_APP_MIME = "text/html;profile=mcp-app";
 // A new URI per change hosts must see: Claude keeps a view's HTML and _meta
 // by URI. The old URIs stay readable for chats that still name them.
-export const APPROVALS_URI = "ui://openpolsia/approvals-3.html";
+export const APPROVALS_URI = "ui://openpolsia/approvals-4.html";
 export const OVERVIEW_URI = "ui://openpolsia/overview-3.html";
 const RETIRED_URIS: Record<string, string> = {
   "ui://openpolsia/approvals.html": APPROVALS_URI,
   "ui://openpolsia/overview.html": OVERVIEW_URI,
   "ui://openpolsia/approvals-2.html": APPROVALS_URI,
+  "ui://openpolsia/approvals-3.html": APPROVALS_URI,
   "ui://openpolsia/overview-2.html": OVERVIEW_URI
 };
 
@@ -113,7 +119,7 @@ const TOOLS: McpToolDef[] = [
     name: "decideCard",
     title: "Decide a card",
     description:
-      'Decide one card from pendingApprovals as the founder does on the dashboard (the same checks and effects). decision "approve" does what the card says (sends the email, sends a live Stripe request once, allows a kind of payment request for an app, opens Stripe\'s verification, restores a database, makes a clone link; for a post it means the founder posted it), "reject" closes it, "edit" saves text without deciding. text: the card\'s editable text (an email reply\'s body, a post\'s text, a decision\'s note; cards that do something by themselves can\'t be edited). answer: the founder\'s answer to a decision or other card. Approving can send email to customers or move real money: only on the founder\'s clear word for this card.',
+      'Decide one card from pendingApprovals as the founder does on the dashboard (the same checks and effects). decision "approve" does what the card says (sends the email, allows a kind of payment request for an app, opens Stripe\'s verification, restores a database, makes a clone link; for a post it means the founder posted it), except a live Stripe request or a live Stripe rule for an app: approve gives a confirm link for the founder (one use, 15 minutes), and only their click in the browser, signed in, sends the request once or allows the rule. "reject" closes it, "edit" saves text without deciding. text: the card\'s editable text (an email reply\'s body, a post\'s text, a decision\'s note; cards that do something by themselves can\'t be edited). answer: the founder\'s answer to a decision or other card. Approving can send email to customers or move real money: only on the founder\'s clear word for this card.',
     inputSchema: {
       type: "object",
       properties: {
@@ -131,7 +137,7 @@ const TOOLS: McpToolDef[] = [
     name: "stripeRule",
     title: "Live Stripe rule",
     description:
-      'The kinds of live Stripe requests the founder allowed for apps, or refused (stripeStatus lists them under appApprovals, each with its stripeRule kind). action "revoke" with an allowed kind: that kind from that app needs approval again. action "allow" with a refused kind: that kind goes through from now on. As the Payments section on the dashboard. Only on the founder\'s word.',
+      'The kinds of live Stripe requests the founder allowed for apps, or refused (stripeStatus lists them under appApprovals, each with its stripeRule kind). action "revoke" with an allowed kind: that kind from that app needs approval again. action "allow" with a refused kind: nothing is allowed here; it makes a card and gives a confirm link (one use, 15 minutes) that the founder opens signed in and clicks Allow on; only then does that kind go through. Revoke is direct. Only on the founder\'s word.',
     inputSchema: {
       type: "object",
       properties: {
@@ -168,6 +174,7 @@ export interface McpAppStub {
   mcpAppData(company: McpAppCompany, what: "cards"): Promise<{ cards: Card[] }>;
   mcpAppData(company: McpAppCompany, what: "overview"): Promise<DoOverview>;
   mcpAccountNote(what: string): Promise<void>;
+  mcpAppRuleCard(company: McpAppCompany, rule: { app: string; kind: string; allows: string }): Promise<{ cardId: string; existing: boolean } | { error: string }>;
 }
 
 /** The headers the dashboard's requests carry (the worker sets them after
@@ -357,10 +364,9 @@ export function cardView(c: Card): CardView {
     });
     switch (action) {
       case STRIPE_LIVE_REQUEST_ACTION:
-        return a("Live Stripe", "Approve", "Sends this request to the live Stripe account, once: real money or real prices.", { confirm: true, money: true });
+        return a("Live Stripe", "Approve", "Opens a confirm page on openpolsia.com (signed in): Confirm there sends this request to the live Stripe account, once: real money or real prices.", { money: true });
       case STRIPE_APP_RULE_ACTION:
-        return a("Live Stripe rule", "Allow", `Lets ${p._app} ${p.allows || "send this kind of request"}, for every customer, until revoked (stripeRule).`, {
-          confirm: true,
+        return a("Live Stripe rule", "Allow", `Opens a confirm page on openpolsia.com (signed in): Allow there lets ${p._app} ${p.allows || "send this kind of request"} in live mode, for every customer, until revoked (stripeRule).`, {
           confirmReject: true,
           money: true,
           reject: { label: "Refuse", does: "Refused: not asked again for 7 days (stripeRule can still allow it)." }
@@ -450,6 +456,10 @@ export interface AppToolContext {
   env: Env;
   waitUntil: (p: Promise<unknown>) => void;
   userId: string;
+  /** The connection (a live Stripe request's confirm link is made for it) */
+  grantId: string;
+  /** The platform origin (links point there) */
+  origin: string;
   company: McpCompany;
   stub: McpAppStub;
 }
@@ -502,6 +512,24 @@ async function decide(x: AppToolContext, company: McpAppCompany, a: Record<strin
   if (decision === "approve" && action === SECRET_REQUEST_ACTION) {
     return fail(`This card closes when the key is added: uploadSecretLink {"name": "${String((card.payload as any)?.name || "")}"} gives the founder a one-time link to paste it.`);
   }
+  // A live Stripe request or an app's live Stripe rule: only the founder's
+  // click on a confirm link approves it (stripe-approval-link.ts). A tool
+  // call can't tell the founder's tap in the view from the model's own
+  // call, so approving here gives a link
+  if (decision === "approve" && LINK_ONLY_ACTIONS.includes(action)) {
+    const link = await makeApprovalLink(x.env.DB, { grantId: x.grantId, userId: x.userId, origin: x.origin, companyId: company.id, cardId: id });
+    if ("error" in link) return fail(link.error);
+    const view = cardView(card);
+    const what =
+      action === STRIPE_APP_RULE_ACTION
+        ? "a rule that lets an app send a kind of live Stripe request is allowed only by the founder in their browser"
+        : "a live Stripe request runs only after the founder confirms it in their browser";
+    const after = action === STRIPE_APP_RULE_ACTION ? "read what it permits and click Allow" : "check what is sent and click Confirm; then it runs once";
+    return answer(
+      `Not approved here: ${what}. Give the founder this link (one use, ${link.expiresInMinutes} minutes): ${link.url}\nThey open it signed in to OpenPolsia, ${after}. The card still waits: ${view.title} (id ${id}).`,
+      { card: view, approvalUrl: link.url, expiresInMinutes: link.expiresInMinutes, waiting: true }
+    );
+  }
   const edits =
     text === undefined || decision === "reject"
       ? undefined
@@ -552,16 +580,23 @@ async function stripeRule(x: AppToolContext, company: McpAppCompany, a: Record<s
       `Refused (allow): ${before.refused.map((r) => `${r.app} may not ${r.allows} (kind ${r.id})`).join("; ") || "none"}.`
     ].join(" ");
   if (!id || !rule) return fail(`No ${act === "revoke" ? "allowed" : "refused"} kind ${noteValue(id, 40)} for this company. ${listed()}`);
+  // Allowing lets an app move live money: only the founder's click on a
+  // confirm link does it (stripe-approval-link.ts), as for the app's own card
+  if (act === "allow") {
+    const card = await x.stub.mcpAppRuleCard(company, { app: rule.app, kind: rule.kind, allows: rule.allows });
+    if ("error" in card) return fail(`No card can be added now: ${card.error}`);
+    const link = await makeApprovalLink(x.env.DB, { grantId: x.grantId, userId: x.userId, origin: x.origin, companyId: company.id, cardId: card.cardId });
+    if ("error" in link) return fail(link.error);
+    x.waitUntil(x.stub.mcpAccountNote(`asked you to allow a kind of live Stripe request for ${noteValue(rule.app)}: ${noteValue(rule.allows, 80)} (a card and a confirm link)`).catch(() => {}));
+    return answer(
+      `Not allowed yet: letting ${rule.app} ${rule.allows} in live mode needs the founder's click. Give the founder this link (one use, ${link.expiresInMinutes} minutes): ${link.url}\nThey open it signed in to OpenPolsia, read what it permits and click Allow. The card waits in pendingApprovals (id ${card.cardId}).`,
+      { kind: id, action: act, app: rule.app, allows: rule.allows, cardId: card.cardId, approvalUrl: link.url, expiresInMinutes: link.expiresInMinutes, waiting: true }
+    );
+  }
   const done = await changeAppRule(x.env.DB, company.id, act, id);
   if (!done) return fail(`It changed in the meantime. ${listed()}`);
-  x.waitUntil(
-    x.stub.mcpAccountNote(`${act === "allow" ? "allowed" : "revoked"} a kind of live Stripe request for ${noteValue(rule.app)}: ${noteValue(rule.allows, 80)}`).catch(() => {})
-  );
-  const text =
-    act === "allow"
-      ? `Allowed: ${rule.app} may ${rule.allows}, for every customer, until revoked.`
-      : `Revoked: ${rule.app} may no longer ${rule.allows}; the next such request asks the founder again (a card).`;
-  return answer(text, { kind: id, action: act, app: rule.app, allows: rule.allows });
+  x.waitUntil(x.stub.mcpAccountNote(`revoked a kind of live Stripe request for ${noteValue(rule.app)}: ${noteValue(rule.allows, 80)}`).catch(() => {}));
+  return answer(`Revoked: ${rule.app} may no longer ${rule.allows}; the next such request asks the founder again (a card).`, { kind: id, action: act, app: rule.app, allows: rule.allows });
 }
 
 /** The month so far (UTC), for revenue. */

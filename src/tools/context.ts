@@ -43,8 +43,9 @@ export interface ToolContext {
   mailFrom?: string;
   /** An outside agent's call over MCP (mcp-tools.ts): its grant, the
    *  platform origin its links point to (uploadLink, uploadSecretLink),
-   *  and what the DO does after a secret is deleted (deleteSecret) */
-  mcp?: { grantId: string; origin: string; onSecretChange?: (name: string, saved: boolean) => Promise<void>; inSession?: boolean; companyArg?: boolean };
+   *  and what the DO does after a secret is deleted (deleteSecret); userId:
+   *  the grant's founder (stripeRequest's confirm links are for them only) */
+  mcp?: { grantId: string; userId?: string; origin: string; onSecretChange?: (name: string, saved: boolean) => Promise<void>; inSession?: boolean; companyArg?: boolean };
 }
 
 /** The company's trash with each kind's handler (trash.ts): documents here,

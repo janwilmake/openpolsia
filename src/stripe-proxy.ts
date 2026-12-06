@@ -83,6 +83,10 @@ export interface StripeCaller {
   approve?: (held: HeldRequest, holder: string, kind?: ApprovalKind) => Promise<Response>;
   /** The founder approved this exact request (the card's replay) */
   approved?: boolean;
+  /** Every live write waits for the founder (approve), not only the ones
+   *  liveApprovalReasons names: stripeRequest over MCP, where the founder's
+   *  own click on a confirm link approves it (stripe-approval-link.ts) */
+  holdLiveWrites?: boolean;
   /** Who to name in the company's Stripe log instead of the key's holder
    *  (an outside agent over MCP uses the AI's keys: "mcp_live") */
   logAs?: string;
@@ -769,6 +773,7 @@ export async function handleStripeApi(request: Request, env: Env, caller: Stripe
   // kind of request once (a rule); the AI's own requests each get a card
   // and are sent once. A refund over the day's cap is never asked about.
   const reasons = k.mode === "live" && !caller.approved ? liveApprovalReasons(k.holder, method, path, lists) : [];
+  if (k.mode === "live" && !caller.approved && caller.holdLiveWrites && method !== "GET" && !reasons.length) reasons.push("a live change");
   const app = k.holder.startsWith("app:") ? k.holder.split(":")[1] : null;
   const kind = reasons.length && app ? approvalKind(method, path, reasons) : null;
   if (reasons.length && !(kind && app && (await appRuleAllows(env, k.companyId, app, coveringKinds(method, path, reasons))))) {

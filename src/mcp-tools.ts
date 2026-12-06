@@ -98,7 +98,7 @@ export function mcpContext(d: McpDeps, caller: McpCaller): ToolContext {
     paidSubscriber: d.paid,
     runBy: `mcp:${caller.client}`.slice(0, 120),
     deleteBudgetId: `mcp:${caller.grantId}:${new Date().toISOString().slice(0, 10)}`,
-    mcp: { grantId: caller.grantId, origin: caller.origin || "https://openpolsia.com", onSecretChange: d.onSecretChange, inSession: caller.inSession, companyArg: caller.companyArg },
+    mcp: { grantId: caller.grantId, userId: caller.userId, origin: caller.origin || "https://openpolsia.com", onSecretChange: d.onSecretChange, inSession: caller.inSession, companyArg: caller.companyArg },
     onDataChange: d.onDataChange,
     onMetadataUpdate: d.onMetadataUpdate
   };
@@ -148,7 +148,12 @@ const WRITE_NOTES: Record<string, (a: any, out: any) => string | null> = {
   updateCompany: (a) =>
     `changed the company's ${[a.name ? `name to ${q(a.name)}` : "", a.slug ? `slug to ${q(a.slug)}` : "", a.description ? "description" : ""].filter(Boolean).join(", ")}`,
   // Method and path only: never the body or the query
-  stripeRequest: (a) => (String(a.method).toUpperCase() === "GET" ? null : `sent a ${a.mode === "live" ? "live" : "test"} Stripe request: ${q(`${String(a.method).toUpperCase()} ${String(a.path).split("?")[0]}`, 80)}`),
+  stripeRequest: (a, out) =>
+    String(a.method).toUpperCase() === "GET"
+      ? null
+      : out?.waitingForFounder
+        ? `asked you to approve a live Stripe request: ${q(`${String(a.method).toUpperCase()} ${String(a.path).split("?")[0]}`, 80)} (a card and a confirm link)`
+        : `sent a ${a.mode === "live" ? "live" : "test"} Stripe request: ${q(`${String(a.method).toUpperCase()} ${String(a.path).split("?")[0]}`, 80)}`,
   stripeBranding: () => `changed the branding of the Stripe pages`,
   // setRoutineTrigger is noted when the token arrives (mcp-secret.ts)
   deleteRoutineTrigger: (a) => `stopped ${q(a.event, 30)} events from starting a Claude routine`
@@ -172,14 +177,25 @@ export function mcpNote(ctx: Pick<ToolContext, "sql" | "onDataChange">, what: st
   if (chatNote(ctx.sql, `${MCP_NOTE_LABEL} ${what}.`, "mcp")) ctx.onDataChange?.("chat");
 }
 
-/** tools/list: name, description and JSON schema of each tool. */
+/** A company tool's title and annotations in tools/list (MCP tool
+ *  annotations: hints for the client, which asks the founder before a
+ *  destructive call), where one is set. */
+export const TOOL_ANNOTATIONS: Record<string, { title: string; annotations: Record<string, boolean> }> = {
+  // A live write waits for the founder's confirm link; test mode and refunds
+  // still change state on Stripe's side
+  stripeRequest: { title: "Stripe API request", annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true } }
+};
+
+/** tools/list: name, description and JSON schema of each tool (and its
+ *  title and annotations, TOOL_ANNOTATIONS). */
 export async function mcpToolList(ctx: ToolContext): Promise<McpToolDef[]> {
   const tools = companyTools(ctx);
   return Promise.all(
     Object.entries(tools).map(async ([name, t]) => {
       const schema = { ...((await asSchema(t.inputSchema).jsonSchema) as Record<string, unknown>) };
       delete schema.$schema;
-      return { name, description: String(t.description || ""), inputSchema: { type: "object", ...schema } };
+      const meta = Object.prototype.hasOwnProperty.call(TOOL_ANNOTATIONS, name) ? TOOL_ANNOTATIONS[name] : null;
+      return { name, ...(meta ? { title: meta.title } : {}), description: String(t.description || ""), inputSchema: { type: "object", ...schema }, ...(meta ? { annotations: { ...meta.annotations } } : {}) };
     })
   );
 }

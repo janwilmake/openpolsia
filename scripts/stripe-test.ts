@@ -56,8 +56,9 @@ import {
   WEBHOOK_CHECK_EVERY_MS
 } from "../src/stripe-connect";
 import { sha256Hex } from "../src/encode";
-import { handleStripeApi, checkParams, isStripeApiUrl, STRIPE_PROXY_LIMITS } from "../src/stripe-proxy";
+import { handleStripeApi, checkParams, isStripeApiUrl, stripeError, STRIPE_PROXY_LIMITS } from "../src/stripe-proxy";
 import { AI_HOLDER, appHolder, parseStripeSettings } from "../src/stripe-apps";
+import { approvalView } from "../src/stripe-approval-link";
 import { stripeTools, stripeCardActions, describeHeld, STRIPE_LIVE_REQUEST_ACTION, STRIPE_ONBOARD_ACTION, STRIPE_BRANDING_ACTION, STRIPE_APP_RULE_ACTION } from "../src/stripe-tools";
 import { liveApprovalNeeded, liveApprovalReasons, approvalKind, appSignupReasons, LIVE_REFUND_CAP } from "../src/stripe-proxy";
 import { paymentsSummary, refreshStaleAccounts, revokeAppRules, allowAppKind, refuseAppKind, allowRefusedAppKind } from "../src/stripe-connect";
@@ -2173,6 +2174,28 @@ await test("the AI's live key makes a payment link without a card; one with a pr
   assert.equal(cardsOf(STRIPE_LIVE_REQUEST_ACTION).length, cardsBefore + 1);
 });
 
+await test("holdLiveWrites (stripeRequest over MCP): every live write is held, even one the AI's key sends freely; live reads and test mode aren't", async () => {
+  const live = (await c1.apps.stripe.aiLiveKey(true))!;
+  const test = (await c1.apps.stripe.aiKey(true))!;
+  const held: { method: string; path: string; body: string }[] = [];
+  const send = (key: string, method: string, path: string, body?: string) =>
+    handleStripeApi(
+      new Request(`https://${STRIPE_API_HOST}${path}`, { method, headers: { authorization: `Bearer ${key}`, ...(body !== undefined ? { "content-type": "application/x-www-form-urlencoded" } : {}) }, body }),
+      env,
+      { via: "ai", companyId: "c1", holdLiveWrites: true, approve: async (h) => (held.push(h), stripeError(403, "held", { code: "approval_required" })) }
+    );
+  const n = calls.length;
+  assert.equal(liveApprovalNeeded("ai_live", "POST", "/v1/payment_links", [new URLSearchParams("line_items[0][price]=price_1&line_items[0][quantity]=1")]), false, "free for the AI's key");
+  assert.equal((await send(live, "POST", "/v1/payment_links", "line_items[0][price]=price_1&line_items[0][quantity]=1")).status, 403);
+  assert.equal((await send(live, "DELETE", "/v1/coupons/SPRING")).status, 403);
+  assert.deepEqual(held.map((h) => `${h.method} ${h.path} ${h.body}`), ["POST /v1/payment_links line_items%5B0%5D%5Bprice%5D=price_1&line_items%5B0%5D%5Bquantity%5D=1", "DELETE /v1/coupons/SPRING "]);
+  assert.equal(calls.length, n, "nothing sent");
+  assert.equal((await send(live, "GET", "/v1/charges?limit=1")).status, 200, "a live read goes through");
+  assert.equal((await send(test, "POST", "/v1/products", "name=Box")).status, 200, "test mode goes through");
+  assert.equal(held.length, 2);
+  assert.equal(calls.length, n + 2);
+});
+
 await test("live refund limits per currency, checked before a card is made", async () => {
   const key = (await c1.apps.stripe.aiLiveKey(true))!;
   const send = (body: string, approved: boolean, query = "") =>
@@ -2264,6 +2287,35 @@ await test("describeHeld: amounts in their currency", async () => {
     "currency = eur",
     "duration = once"
   ]);
+});
+
+await test("describeHeld: one line per parameter whatever it holds (control characters escaped), the query string's parameters too, negative amounts with their sign; approvalView takes amounts from the parameters", async () => {
+  const spoof = await describeHeld(env, null, { method: "POST", path: "/v1/customers/cus_1", query: "", body: "metadata[note]=Thanks%0Aamount = €1.00%E2%80%A8x%0D&currency=eur&amount=50000" });
+  assert.deepEqual(spoof, ["metadata[note] = Thanks\\u000aamount = €1.00\\u2028x\\u000d", "currency = eur", "amount = €500.00"]);
+  const keys = await describeHeld(env, null, { method: "POST", path: "/v1/customers/cus_1", query: "", body: "a%0Aamount=1" });
+  assert.deepEqual(keys, ["a\\u000aamount = 1"]);
+  const forever = await describeHeld(env, null, { method: "POST", path: "/v1/coupons", query: "?duration=forever", body: "percent_off=100" });
+  assert.deepEqual(forever.slice(0, 1), ["Coupon: 100% off, on every payment, forever."]);
+  assert.ok(forever.includes("duration = forever"));
+  const debit = await describeHeld(env, null, { method: "POST", path: "/v1/customers/cus_1/balance_transactions", query: "", body: "amount=-5000000&currency=eur" });
+  assert.deepEqual(debit, ["amount = -€50,000.00", "currency = eur"]);
+  // The confirm page: the Amount row from the parameters, never from the text
+  const card: any = {
+    id: "x",
+    status: "pending",
+    payload: {
+      _action: STRIPE_LIVE_REQUEST_ACTION,
+      _req: { method: "POST", path: "/v1/refunds", query: "?amount=70000", body: "metadata[note]=Thanks%0Aamount%20%3D%20%E2%82%AC1.00&payment_intent=pi_A&amount=50000" },
+      _currency: "eur",
+      what: "amount = €1.00\nmetadata[note] = x"
+    }
+  };
+  const v = approvalView("Acme", card);
+  assert.deepEqual(v.amounts, ["amount: €700.00", "amount: €500.00"]);
+  assert.equal(v.request, "POST /v1/refunds?amount=70000");
+  assert.deepEqual(v.ids, ["pi_A"]);
+  const noCurrency = approvalView("Acme", { ...card, payload: { ...card.payload, _currency: "", _req: { method: "POST", path: "/v1/refunds", query: "", body: "amount=-5" } } });
+  assert.deepEqual(noCurrency.amounts, ["amount: -5 (cents, in the payment's currency)"]);
 });
 
 await test("a payment key rotated at the edge: the next record has a new sandbox id and the app the new key", async () => {
