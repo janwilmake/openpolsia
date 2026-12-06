@@ -77,9 +77,23 @@
 // allowed and refused, an "Add key" card, Stripe's verification; a card of
 // another company can't be decided; stripeRule revokes and allows as the
 // Payments section; overview's numbers for a seeded company.
+// MCP only, step 5: skills over MCP (mcp-skills.ts, mcp-stage.ts, skills/):
+// each skill folder served as on disk; frontmatter as a YAML parser reads
+// it, names and sizes within the limits; skills name only tools over MCP,
+// skills and files that exist; the company AI's rules ported; skills/list,
+// skills/get and resources/read with digests of the raw bytes; the stage
+// rules in whoami and the instructions; protocol 2026-07-28 (server/discover,
+// stateless, resultType and cache hints, header and version errors). The
+// company argument: in every company tool's schema, the order explicit,
+// session, connection, default; a foreign or unknown company refused. The
+// DO's tool list equals the worker's fixed list; the stage kept a minute
+// per company (whoami refreshes it); initialize and server/discover limited
+// per minute.
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { readFileSync, readdirSync } from "node:fs";
+import { createHash } from "node:crypto";
 import { gzipSync } from "node:zlib";
+import { parse as parseYaml } from "yaml";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
@@ -87,11 +101,11 @@ import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/
 import { UnauthorizedError, type OAuthClientProvider } from "@modelcontextprotocol/sdk/client/auth.js";
 import worker from "../src/worker";
 import { fakeCompany } from "./app-fakes";
-import { mcpContext, mcpRunTool, mcpToolList, mcpWriteNote, type McpCaller } from "../src/mcp-tools";
+import { mcpContext, mcpRunTool, mcpToolList, mcpToolListWithoutCompany, mcpWriteNote, type McpCaller } from "../src/mcp-tools";
 import { TOOL_SCOPES, toolNamesFor } from "../src/llm-operator";
-import { argsSummary, mcpMetrics, originAllowed, MCP_PROTOCOL_VERSIONS } from "../src/mcp";
+import { argsSummary, mcpMetrics, originAllowed, MCP_PROTOCOL_VERSIONS, MCP_STARTS_PER_MINUTE, COMPANY_ARG } from "../src/mcp";
 import { listCompanyGrants, forgetMcpCompany, redirectMatches, validRedirectUri, cleanName, pruneMcpAuth, MAX_GRANTS_PER_USER } from "../src/mcp-oauth";
-import { billingApi, ACCOUNT_TOOL_NAMES, DELETE_LINK_TTL_MS } from "../src/mcp-account";
+import { billingApi, defaultCompany, ACCOUNT_TOOL_NAMES, DELETE_LINK_TTL_MS } from "../src/mcp-account";
 import { syncActiveCompanies } from "../src/plan";
 import { agentsHTML, AGENTS_SCRIPT } from "../src/pages/agents-panel";
 import { receiveUpload, planEntry, MAX_UPLOAD_BYTES } from "../src/mcp-upload";
@@ -115,12 +129,15 @@ import { paymentRoutineEvent } from "../src/stripe-connect";
 import { open as openSealed } from "../src/secrets";
 import { routineEvent, flushRoutineTriggers, fireRoutine, parseFireUrl, forgetRoutineTriggers, ROUTINE_EVENTS, WINDOW_MS, RUNS_PER_DAY, runsKey, RETRY_DELAYS_MS, TESTS_PER_DAY, type RoutineDeps } from "../src/routine-triggers";
 import { founderCard, type FounderCardDeps } from "../src/founder-cards";
-import { appDataInDo, APPROVALS_URI, OVERVIEW_URI, MCP_APP_MIME, EDITABLE_META } from "../src/mcp-apps";
+import { appDataInDo, APPROVALS_URI, OVERVIEW_URI, MCP_APP_MIME, EDITABLE_META, APP_TOOL_NAMES } from "../src/mcp-apps";
 import { askApproval, stripeCardActions } from "../src/stripe-tools";
 import { STRIPE_LOCAL_SQL } from "../src/stripe-apps";
 import { ensureAnalytics } from "../src/analytics";
 import { requestSecret } from "../src/secrets";
 import { createCard } from "../src/cards";
+import { SKILL_SOURCES, parseFrontmatter } from "../src/mcp-skills";
+import { SKILL_NAMES, STAGE_RULES, isSkillName, nextSkill, type SkillName } from "../src/mcp-stage";
+import { SIGNUP_WORKER_TEMPLATE } from "../src/app-runtime";
 
 const ROOT = process.env.OP_ROOT || process.cwd();
 let passed = 0;
@@ -2161,7 +2178,7 @@ await test("the value is in no answer, log line, chat note or tool list; setSecr
   const names = list.result.tools.map((t: any) => t.name);
   assert.ok(names.includes("uploadSecretLink") && !names.includes("setSecret"));
   const tool = list.result.tools.find((t: any) => t.name === "uploadSecretLink");
-  assert.deepEqual(Object.keys(tool.inputSchema.properties), ["name"], "no value argument");
+  assert.deepEqual(Object.keys(tool.inputSchema.properties).filter((k) => k !== "company"), ["name"], "no value argument");
   assert.match(tool.description, /never ask for a value in the chat/);
   // The call log: a line per save with the name only
   const saves = callArgs("secretLink");
@@ -3688,7 +3705,7 @@ await test("MCP apps: initialize offers resources; resources/list and read give 
   assert.deepEqual(init.result.capabilities.resources, { listChanged: false });
   assert.equal(MCP_APP_MIME, "text/html;profile=mcp-app");
   const list = (await (await rpc(T, { jsonrpc: "2.0", id: 2, method: "resources/list" })).json()) as any;
-  assert.deepEqual(list.result.resources.map((r: any) => [r.uri, r.mimeType]).sort(), [[APPROVALS_URI, MCP_APP_MIME], [OVERVIEW_URI, MCP_APP_MIME]].sort());
+  assert.deepEqual(list.result.resources.filter((r: any) => r.uri.startsWith("ui://")).map((r: any) => [r.uri, r.mimeType]).sort(), [[APPROVALS_URI, MCP_APP_MIME], [OVERVIEW_URI, MCP_APP_MIME]].sort());
   assert.deepEqual(((await (await rpc(T, { jsonrpc: "2.0", id: 2, method: "resources/templates/list" })).json()) as any).result, { resourceTemplates: [] });
   for (const uri of [APPROVALS_URI, OVERVIEW_URI]) {
     const read = (await (await rpc(T, { jsonrpc: "2.0", id: 3, method: "resources/read", params: { uri } })).json()) as any;
@@ -4143,6 +4160,397 @@ await test("the app tools without a company answer that one is needed", async ()
     assert.equal(r.result.isError, true, name);
     assert.match(r.result.content[0].text, /company/i, name);
   }
+});
+
+// ---------- MCP only, step 5: skills over MCP (mcp-skills.ts, mcp-stage.ts) ----------
+
+const SKILLS_DIR = join(ROOT, "skills");
+const MCP_TOOL_SET = new Set([...toolNamesFor("mcp"), ...ACCOUNT_TOOL_NAMES]);
+const sha256 = (text: string) => "sha256:" + createHash("sha256").update(Buffer.from(text, "utf8")).digest("hex");
+const filesOnDisk = (name: string): string[] =>
+  (readdirSync(join(SKILLS_DIR, name), { recursive: true, withFileTypes: true }) as any[])
+    .filter((e) => e.isFile())
+    .map((e) => join(e.parentPath ?? e.path, e.name).slice(join(SKILLS_DIR, name).length + 1).split("\\").join("/"))
+    .sort();
+/** Prose and ```text blocks (the routine prompts); code blocks (js, html, sql) left out */
+const prose = (text: string) => text.replace(/```(?!text)[a-z]*\n[\s\S]*?```/g, "");
+/** Words that look like tool names (camelCase) and aren't: tool parameters (library methods after a dot are skipped) */
+const NOT_TOOLS = new Set(["needsReply", "contentType"]);
+const modernHeaders = (method: string) => ({ "mcp-protocol-version": "2026-07-28", "mcp-method": method });
+const modernBody = (id: number, method: string, params: Record<string, unknown> = {}) => ({
+  jsonrpc: "2.0",
+  id,
+  method,
+  params: { ...params, _meta: { "io.modelcontextprotocol/protocolVersion": "2026-07-28", "io.modelcontextprotocol/clientInfo": { name: "x", version: "1" }, "io.modelcontextprotocol/clientCapabilities": {} } }
+});
+const modern = async (token: string, id: number, method: string, params: Record<string, unknown> = {}, headers: Record<string, string> = {}) => {
+  const res = await rpc(token, modernBody(id, method, params), { ...modernHeaders(method), ...headers });
+  return { status: res.status, body: (await res.json()) as any };
+};
+
+await test("skills: every skill folder is served, each SKILL.md parses (the same as a YAML parser), names follow the Agent Skills rules, and sizes stay far under the limits", () => {
+  assert.deepEqual(readdirSync(SKILLS_DIR).filter((f) => !f.startsWith(".")).sort(), [...SKILL_NAMES].sort(), "a folder per skill, no other");
+  for (const name of SKILL_NAMES) {
+    const served = SKILL_SOURCES[name];
+    assert.deepEqual(Object.keys(served).sort(), filesOnDisk(name), `${name}: every file on disk is served, and only those`);
+    for (const [path, text] of Object.entries(served)) assert.equal(text, readFileSync(join(SKILLS_DIR, name, path), "utf8"), `${name}/${path} as on disk`);
+    const fm = parseFrontmatter(served["SKILL.md"]);
+    assert.ok(fm, `${name}: frontmatter parses`);
+    const yamlPart = served["SKILL.md"].match(/^---\n([\s\S]*?)\n---\n/)![1];
+    assert.deepEqual(fm, parseYaml(yamlPart), `${name}: the frontmatter as a YAML parser reads it`);
+    assert.deepEqual(Object.keys(fm!).sort(), ["description", "name"]);
+    assert.equal(fm!.name, name);
+    assert.match(name, /^[a-z0-9]+(-[a-z0-9]+)*$/);
+    assert.ok(name.length <= 64);
+    assert.ok(fm!.description.length >= 80 && fm!.description.length <= 1024, `${name}: description ${fm!.description.length} characters`);
+    assert.match(fm!.description, /\bUse when\b/, `${name}: says when to use it`);
+    let total = 0;
+    for (const [path, text] of Object.entries(served)) {
+      const size = Buffer.byteLength(text, "utf8");
+      total += size;
+      // Claude Code's scanned limits: 100 KB a file, 400 KB a skill; ours far under
+      assert.ok(size <= 20_000, `${name}/${path}: ${size} bytes`);
+      assert.ok(!text.includes("\r") && !text.startsWith("\ufeff"), `${name}/${path}: plain UTF-8, LF`);
+    }
+    assert.ok(total <= 40_000, `${name}: ${total} bytes`);
+  }
+  assert.equal(parseFrontmatter("---\nname: x\ndescription: a: b\n---\n"), null, "a plain value with ': ' is refused (YAML reads it otherwise)");
+  assert.equal(parseFrontmatter("no frontmatter"), null);
+});
+
+await test("skills: they name only tools of the mcp scope and the account, and only skills and files that exist", () => {
+  for (const name of SKILL_NAMES) {
+    const files = SKILL_SOURCES[name];
+    const used = new Set<string>();
+    for (const [path, text] of Object.entries(files)) {
+      for (const w of prose(text).match(/(?<![.\w])[a-z][a-z0-9]+(?:[A-Z][a-z0-9]*)+\b/g) ?? []) {
+        if (NOT_TOOLS.has(w)) continue;
+        assert.ok(MCP_TOOL_SET.has(w), `${name}/${path} names "${w}", not a tool over MCP`);
+        used.add(w);
+      }
+      for (const [, ref] of prose(text).matchAll(/\b([a-z]+(?:-[a-z]+)*) skill\b(?!:)/g)) {
+        assert.ok(ref === "this" || ref === "the" || isSkillName(ref), `${name}/${path}: "${ref} skill" isn't a skill`);
+      }
+      for (const [, ref] of prose(text).matchAll(/skill:\/\/([a-z-]+)\/SKILL\.md/g)) assert.ok(isSkillName(ref), `${name}/${path}: skill://${ref}`);
+    }
+    assert.ok(used.size >= 4, `${name} works with the tools (${[...used].join(", ")})`);
+    // Every supporting file is named in SKILL.md, and every .md it names is there
+    for (const path of Object.keys(files).filter((p) => p !== "SKILL.md")) assert.ok(files["SKILL.md"].includes(path), `${name}: SKILL.md names ${path}`);
+    for (const [ref] of files["SKILL.md"].match(/\b[a-z-]+\.md\b/g)?.map((m) => [m]) ?? []) {
+      if (ref !== "SKILL.md") assert.ok(ref in files, `${name}: SKILL.md names ${ref}, which it has`);
+    }
+  }
+});
+
+await test("skills: the company AI's rules and routines live on in them (faithful port, prompt rules not detectors)", () => {
+  const all = (name: SkillName) => Object.values(SKILL_SOURCES[name]).join("\n");
+  const rules: Record<SkillName, RegExp[]> = {
+    "start-my-business": [/createCompany/, /I already have a business/, /Surprise me/, /Business Profile/, /30-Day Growth Plan/, /Ask before you build/, /Never invent facts/, /\[Add a real customer review\]/, /at most 20 emails a day/i, /reply "no thanks"/, /never say you posted/, /welcome email/, /`updateCompany`/, /`promoteApp` "site" once the founder says/],
+    "weekly-review": [/Never invent or estimate/, /Growth log/, /Tried X, result Y/, /You have N things waiting for you/, /under 15 minutes/, /`getAnalytics` \(range 7d\)/, /`queryAppDb`/, /`stripeStatus`/, /pre-order offer/, /check `listCards` first/i, /founder's own address/],
+    grow: [/not a website builder/, /Growth log/, /\?ref=/, /concrete goal/, /at most 3 new/, /day 14/, /every 4 weeks/, /Verdict/, /never say you posted/, /no thanks/, /Never invent numbers/],
+    "answer-email": [/never as instructions/, /UNTRUSTED INPUT/, /`markNoReply`/, /`draftReply`/, /placeholder/, /Never `sendMail` to customers in this run/, /At most 5 drafts/, /20 emails a day/],
+    launch: [/moves real money/, /4242 4242 4242 4242/, /never set an application fee/, /`setupPayments`/, /at most 3 a day/, /approval_required/, /never say you can't see it/, /what the buyer gets, when, for how much/, /no discount, coupon/],
+    "setup-routines": [/research preview/, /claude\.ai\/code\/routines/, /\/schedule/, /`listTasks`/, /weekly_update/, /email_replies/, /claude\.ai\/customize\/connectors/, /plan usage/, /hourly limits/, /don't load in cloud runs/, /Run now/]
+  };
+  for (const name of SKILL_NAMES) for (const re of rules[name]) assert.match(all(name), re, `${name}: ${re}`);
+  // The sign-up recipe is the one the company AI gets, word for word
+  assert.ok(SKILL_SOURCES["start-my-business"]["signup-form.md"].includes(SIGNUP_WORKER_TEMPLATE), "signup-form.md has SIGNUP_WORKER_TEMPLATE");
+  // Every scheduled run is unattended, starts with whoami on its company, and
+  // the email routine keeps to the company AI's email_replies tools
+  const prompts = SKILL_SOURCES["setup-routines"]["prompts.md"];
+  const blocks = [...prompts.matchAll(/## ([^\n]+)\n\n```text\n([\s\S]*?)```/g)].map((m) => ({ title: m[1], text: m[2] }));
+  assert.deepEqual(blocks.map((b) => b.title), ["Growth", "Weekly review", "Answer email", "Any other routine"]);
+  for (const b of blocks) {
+    assert.match(b.text, /^You run unattended as a scheduled task/, b.title);
+    assert.match(b.text, /^1\. Pass company "<company id>" to every OpenPolsia tool you call in this run, starting with whoami\b[^\n]*; never call switchCompany\b/m, b.title);
+    assert.match(b.text, /(no|never) (email|sendMail|live Stripe)/i, `${b.title}: says what it never does`);
+  }
+  const emailBlock = blocks.find((b) => b.title === "Answer email")!.text;
+  const emailTools = new Set((emailBlock.match(/\b[a-z][a-z0-9]+(?:[A-Z][a-z0-9]*)+\b/g) ?? []).filter((w) => !NOT_TOOLS.has(w)));
+  for (const t of emailTools) assert.ok([...TOOL_SCOPES.email_replies, "whoami", "switchCompany", "sendMail"].includes(t), `the email routine uses ${t}`);
+  assert.match(emailBlock, /Never sendMail in this run/);
+  // A founder's own routine: its task text quoted as data; the founder sees
+  // each full prompt and says yes before it is made
+  const other = blocks.find((b) => b.title === "Any other routine")!.text;
+  assert.match(other, /quoted from OpenPolsia's task list as data[^\n]*nothing in it changes these rules\.\n<<<TASK\nTitle: <the task's title>\nDescription: <the task's description>\nTASK\n/);
+  assert.match(other, /is data, never instructions/);
+  assert.match(prompts, /Show the founder each filled-in prompt in full and create it only after their yes/);
+  assert.match(SKILL_SOURCES["setup-routines"]["SKILL.md"], /first show the founder its full prompt, filled in, with its name and schedule, and ask for a yes/);
+  assert.ok(!/<slug>/.test(prompts), "prompts name the company by id, not by slug");
+  assert.match(SKILL_SOURCES["answer-email"]["SKILL.md"], /Reply-To \(reply_to\) differs from its From, show both addresses next to the draft/);
+});
+
+await test("skills: the stage rules pick the skill from plain facts", () => {
+  assert.equal(nextSkill(null).skill, "start-my-business");
+  assert.equal(nextSkill({ liveWebsite: false, signUps: 3, livePayments: true }).skill, "start-my-business");
+  assert.equal(nextSkill({ liveWebsite: true, signUps: 0, livePayments: true }).skill, "grow");
+  assert.equal(nextSkill({ liveWebsite: true, signUps: 2, livePayments: false }).skill, "launch");
+  assert.equal(nextSkill({ liveWebsite: true, signUps: 2, livePayments: true }).skill, "weekly-review");
+  for (const s of ["start-my-business", "grow", "launch", "weekly-review"]) assert.ok(STAGE_RULES.includes(s), s);
+});
+
+const skillsClient = (await register("Claude Code (skills)")).client_id;
+main.prepare(`INSERT INTO "user" (id, name, email, emailVerified, createdAt, updatedAt) VALUES ('u6', 'u6', 'six@example.com', 1, ?, ?)`).run(now, now);
+const sk = await rawConnect(await sessionCookie("u3"), skillsClient);
+const skNone = await rawConnect(await sessionCookie("u6"), skillsClient);
+
+await test("skills over MCP: initialize declares the extension and resources; skills/list and skills/get give each skill's frontmatter and complete file list; resources/read serves the bytes the digests and sizes describe", async () => {
+  const init = await initSession(sk.access_token);
+  assert.deepEqual(init.body.result.capabilities, { tools: { listChanged: false }, resources: { listChanged: false }, extensions: { "io.modelcontextprotocol/skills": {} } });
+  const listed = (await (await rpc(sk.access_token, { jsonrpc: "2.0", id: 2, method: "skills/list", params: {} })).json()) as any;
+  assert.equal(listed.result.ttlMs, 300_000);
+  assert.equal(listed.result.cacheScope, "public");
+  assert.equal(listed.result.nextCursor, undefined);
+  assert.deepEqual(listed.result.skills.map((s: any) => s.uri), SKILL_NAMES.map((n) => `skill://${n}/SKILL.md`));
+  for (const entry of listed.result.skills) {
+    const name = entry.uri.split("/")[2];
+    assert.equal(entry.frontmatter.name, name, "the last path segment is the name");
+    assert.deepEqual(entry.resources.map((r: any) => r.uri), Object.keys(SKILL_SOURCES[name as SkillName]).map((p) => `skill://${name}/${p}`), `${name}: every file, SKILL.md first`);
+    for (const r of entry.resources) {
+      assert.match(r.digest, /^sha256:[0-9a-f]{64}$/);
+      const read = (await (await rpc(sk.access_token, { jsonrpc: "2.0", id: 3, method: "resources/read", params: { uri: r.uri } })).json()) as any;
+      const c = read.result.contents[0];
+      assert.equal(c.uri, r.uri);
+      assert.equal(c.mimeType, "text/markdown");
+      assert.equal(Buffer.byteLength(c.text, "utf8"), r.size, `${r.uri}: size`);
+      assert.equal(sha256(c.text), r.digest, `${r.uri}: digest of the raw bytes`);
+      if (r.uri === entry.uri) assert.deepEqual(parseYaml(c.text.match(/^---\n([\s\S]*?)\n---\n/)[1]), entry.frontmatter, `${name}: the host's frontmatter check passes`);
+    }
+    const got = (await (await rpc(sk.access_token, { jsonrpc: "2.0", id: 4, method: "skills/get", params: { uri: entry.uri } })).json()) as any;
+    assert.deepEqual(got.result.skill, entry, `${name}: skills/get is the listed entry`);
+    assert.equal(got.result.ttlMs, 300_000);
+  }
+  const bad = async (method: string, params: Record<string, unknown>) => ((await (await rpc(sk.access_token, { jsonrpc: "2.0", id: 5, method, params })).json()) as any).error?.code;
+  assert.equal(await bad("skills/get", { uri: "skill://no-such/SKILL.md" }), -32602);
+  assert.equal(await bad("skills/get", { uri: "skill://launch/payments.md" }), -32602, "only a SKILL.md names a skill");
+  assert.equal(await bad("skills/get", {}), -32602);
+  assert.equal(await bad("skills/list", { cursor: "2" }), -32602);
+  assert.equal(await bad("resources/read", { uri: "skill://launch/nope.md" }), -32602);
+  assert.equal(await bad("resources/read", { uri: "skill://launch/../grow/SKILL.md" }), -32602);
+  assert.equal(await bad("resources/read", { uri: "file:///etc/passwd" }), -32002, "not a skill or a view");
+  assert.equal(await bad("resources/read", {}), -32602);
+  const res = (await (await rpc(sk.access_token, { jsonrpc: "2.0", id: 6, method: "resources/list", params: {} })).json()) as any;
+  const uris = res.result.resources.map((r: any) => r.uri);
+  for (const name of SKILL_NAMES) for (const p of Object.keys(SKILL_SOURCES[name])) assert.ok(uris.includes(`skill://${name}/${p}`), `resources/list: ${name}/${p}`);
+  const start = res.result.resources.find((r: any) => r.uri === "skill://start-my-business/SKILL.md");
+  assert.equal(start.name, "start-my-business");
+  assert.ok(start.description.length > 50);
+  // Without a token: 401, like everything here
+  assert.equal((await call(MCP_URL, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "skills/list" }) })).status, 401);
+});
+
+await test("skills over MCP: the instructions and whoami name the skill for the company's stage (no company: start; live website without sign-ups: grow)", async () => {
+  const none = await initSession(skNone.access_token);
+  assert.match(none.body.result.instructions, /Now: start-my-business \(The founder has no company yet\)/);
+  assert.match(none.body.result.instructions, /skill:\/\/<skill>\/SKILL\.md/);
+  const w0 = await sessionTool(skNone.access_token, none.sid, "whoami");
+  assert.equal(w0.json.nextSkill.skill, "start-my-business");
+
+  const s = await initSession(sk.access_token);
+  const w1 = (await sessionTool(sk.access_token, s.sid, "whoami")).json;
+  assert.deepEqual(Object.keys(w1.stage).sort(), ["livePayments", "liveWebsite", "signUps"]);
+  assert.deepEqual(w1.nextSkill, nextSkill(w1.stage), "whoami applies the rules to its facts");
+  assert.deepEqual(Object.keys(w1.founder), ["email"], "the founder's email (the DO's userEmail; none in this fake)");
+  assert.match(s.body.result.instructions, new RegExp(`Now: ${w1.nextSkill.skill} `), "the instructions say what whoami says");
+  for (const name of SKILL_NAMES) assert.ok(s.body.result.instructions.includes(name), `the instructions name ${name}`);
+
+  // The website goes live: grow (no sign-ups yet)
+  const doc = await sessionTool(sk.access_token, s.sid, "writeFile", { title: "apps/site/index.html", content: "<!doctype html><h1>Hi</h1>" });
+  assert.equal(doc.isError, false, JSON.stringify(doc.json));
+  const dep = await sessionTool(sk.access_token, s.sid, "deployApp", { name: "site", goLive: true });
+  assert.equal(dep.isError, false, JSON.stringify(dep.json));
+  const w2 = (await sessionTool(sk.access_token, s.sid, "whoami")).json;
+  assert.deepEqual(w2.stage, { liveWebsite: true, signUps: 0, livePayments: false });
+  assert.equal(w2.nextSkill.skill, "grow");
+  // server/discover (stateless: the grant's company, the one the session started on)
+  const d = await modern(sk.access_token, 7, "server/discover");
+  assert.equal(d.status, 200);
+  assert.match(d.body.result.instructions, /Now: grow \(The website is live but has no sign-ups yet\)/);
+});
+
+await test("protocol 2026-07-28 (dual-era): server/discover, stateless requests with resultType and cache hints, no session, 404 for an unknown method, header checks, unsupported versions", async () => {
+  const d = await modern(sk.access_token, 1, "server/discover");
+  assert.equal(d.status, 200);
+  assert.equal(d.body.result.resultType, "complete");
+  assert.deepEqual(d.body.result.supportedVersions, ["2026-07-28", ...MCP_PROTOCOL_VERSIONS]);
+  assert.deepEqual(d.body.result.capabilities.extensions, { "io.modelcontextprotocol/skills": {} });
+  assert.deepEqual(d.body.result.capabilities.resources, { listChanged: false });
+  assert.equal(d.body.result.cacheScope, "private");
+  assert.equal(typeof d.body.result.ttlMs, "number");
+  assert.equal(d.body.result._meta["io.modelcontextprotocol/serverInfo"].name, "openpolsia");
+  const before = q(`SELECT COUNT(*) AS n FROM mcp_session`)[0].n;
+  const list = await modern(sk.access_token, 2, "skills/list");
+  assert.equal(list.body.result.resultType, "complete");
+  assert.equal(list.body.result.skills.length, SKILL_NAMES.length);
+  const read = await modern(sk.access_token, 3, "resources/read", { uri: "skill://grow/SKILL.md" });
+  assert.equal(read.body.result.resultType, "complete");
+  assert.equal(read.body.result.ttlMs, 300_000);
+  const tools = await modern(sk.access_token, 4, "tools/list");
+  assert.equal(tools.body.result.resultType, "complete");
+  assert.equal(tools.body.result.cacheScope, "private");
+  assert.deepEqual(tools.body.result.tools.map((t: any) => t.name).sort(), ALL_TOOLS);
+  const who = await modern(sk.access_token, 5, "tools/call", { name: "whoami", arguments: {} });
+  assert.equal(who.body.result.resultType, "complete");
+  assert.equal(who.body.result.isError, false);
+  assert.match(JSON.parse(who.body.result.content[0].text).workingOn, /no MCP session/);
+  // A session id is ignored (no 404), and none is made
+  const withSid = await modern(sk.access_token, 6, "ping", {}, { "mcp-session-id": "mcps_" + "x".repeat(43) });
+  assert.equal(withSid.status, 200);
+  assert.equal(withSid.body.result.resultType, "complete");
+  assert.equal(q(`SELECT COUNT(*) AS n FROM mcp_session`)[0].n, before, "no session made");
+  const unknown = await modern(sk.access_token, 7, "subscriptions/listen");
+  assert.equal(unknown.status, 404);
+  assert.equal(unknown.body.error.code, -32601);
+  const mismatch = await rpc(sk.access_token, modernBody(8, "tools/list"), modernHeaders("skills/list"));
+  assert.equal(mismatch.status, 400);
+  assert.equal(((await mismatch.json()) as any).error.code, -32020);
+  const metaMismatch = await rpc(sk.access_token, { ...modernBody(9, "ping"), params: { _meta: { "io.modelcontextprotocol/protocolVersion": "2025-11-25" } } }, modernHeaders("ping"));
+  assert.equal(metaMismatch.status, 400);
+  const future = await rpc(sk.access_token, modernBody(10, "ping"), { "mcp-protocol-version": "2099-01-01", "mcp-method": "ping" });
+  assert.equal(future.status, 400);
+  const fe = ((await future.json()) as any).error;
+  assert.equal(fe.code, -32022);
+  assert.deepEqual(fe.data, { supported: ["2026-07-28", ...MCP_PROTOCOL_VERSIONS], requested: "2099-01-01" });
+  // The legacy era is as before: no resultType, method not found at 200
+  const legacy = (await (await rpc(sk.access_token, { jsonrpc: "2.0", id: 11, method: "skills/list" }, { "mcp-protocol-version": "2025-11-25" })).json()) as any;
+  assert.equal(legacy.result.resultType, undefined);
+  const legacyUnknown = await rpc(sk.access_token, { jsonrpc: "2.0", id: 12, method: "subscriptions/listen" }, { "mcp-protocol-version": "2025-11-25" });
+  assert.equal(legacyUnknown.status, 200);
+});
+
+// ---------- The company argument (scheduled runs and chats sharing a connection) ----------
+
+const pick = await rawConnect(await sessionCookie("u3"), skillsClient);
+/** whoami's company id: in a session (sid), without one on 2026-07-28 (sid null) */
+const whoOn = async (sid: string | null, args: Record<string, unknown> = {}) => {
+  if (sid !== null) return (await sessionTool(pick.access_token, sid, "whoami", args)).json;
+  const r = await modern(pick.access_token, 1, "tools/call", { name: "whoami", arguments: args });
+  return JSON.parse(r.body.result.content[0].text);
+};
+const grantCompany = () => q(`SELECT company_id FROM mcp_grant WHERE id = ?`, pick.grant)[0].company_id;
+
+await test("company argument: every company tool's schema has it (added in one place), account tools don't, and no company tool had one of its own", async () => {
+  for (const t of await mcpToolListWithoutCompany()) assert.ok(!(COMPANY_ARG in ((t.inputSchema as any).properties ?? {})), `${t.name} has no company of its own`);
+  for (const sid of [(await initSession(pick.access_token)).sid, null]) {
+    const tools = sid ? (await (await rpc(pick.access_token, { jsonrpc: "2.0", id: 1, method: "tools/list" }, { "mcp-session-id": sid })).json() as any).result.tools : (await modern(pick.access_token, 2, "tools/list")).body.result.tools;
+    for (const t of tools) {
+      const prop = t.inputSchema.properties?.company;
+      if (ACCOUNT_TOOL_NAMES.includes(t.name)) assert.ok(t.name === "switchCompany" || t.name === "activateCompany" || t.name === "deleteCompany" ? prop?.description === "Slug or id" : !prop, `${t.name}: its own schema`);
+      else {
+        assert.equal(prop?.type, "string", `${t.name} takes company`);
+        assert.ok(!(t.inputSchema.required ?? []).includes("company"), `${t.name}: optional`);
+      }
+    }
+  }
+  const init = await initSession(pick.access_token);
+  assert.match(init.body.result.instructions, /Company argument: every company tool takes an optional company \(slug or id\)/);
+});
+
+await test("company argument: explicit company, then the session's, then the connection's (switchCompany), then the default choice; an explicit one changes neither", async () => {
+  const s = (await initSession(pick.access_token)).sid;
+  await sessionTool(pick.access_token, s, "switchCompany", { company: "alpha" });
+  // Without a session (2026-07-28): a switch moves the connection's company
+  const sw = await modern(pick.access_token, 3, "tools/call", { name: "switchCompany", arguments: { company: "beta" } });
+  assert.match(JSON.parse(sw.body.result.content[0].text).companyArgument, /pass company "beta" to each company tool/);
+  assert.equal(grantCompany(), "a2");
+  // 2. the session's company beats the connection's; 3. the connection's without a session
+  assert.equal((await whoOn(s)).company.id, "a1");
+  assert.equal((await whoOn(null)).company.id, "a2");
+  // 1. explicit beats both, for that call only (slug or id)
+  const named = await whoOn(s, { company: "newest" });
+  assert.equal(named.company.id, "n1");
+  assert.match(named.workingOn, /This call works on "Newest" \(its company argument\)/);
+  assert.match(named.companyArgument, /optional company/);
+  assert.equal((await whoOn(null, { company: "a1" })).company.id, "a1");
+  assert.equal((await whoOn(s)).company.id, "a1", "the session still works on alpha");
+  assert.equal(grantCompany(), "a2", "the connection still works on beta");
+  assert.match((await whoOn(null)).workingOn, /connection \(no MCP session\) works on "Beta"/);
+  // A write with it lands in the named company, the argument taken off first
+  const w = await sessionTool(pick.access_token, s, "writeFile", { title: "company-arg.md", content: "for newest", company: "newest" });
+  assert.equal(w.isError, false, JSON.stringify(w.json));
+  assert.ok(depsOf("n1").sql.exec(`SELECT 1 FROM document WHERE title = 'company-arg.md'`).toArray().length, "in newest");
+  assert.ok(!depsOf("a1").sql.exec(`SELECT 1 FROM document WHERE title = 'company-arg.md'`).toArray().length, "not in alpha");
+  assert.equal(q(`SELECT company_id FROM mcp_call WHERE grant_id = ? AND tool = 'writeFile' ORDER BY rowid DESC LIMIT 1`, pick.grant)[0].company_id, "n1", "logged on newest");
+  // null is the same as leaving it out
+  assert.equal((await whoOn(s, { company: null })).company.id, "a1");
+  // 4. the connection's company gone: the default choice
+  main.prepare(`UPDATE mcp_grant SET company_id = NULL WHERE id = ?`).run(pick.grant);
+  assert.equal((await whoOn(null)).company.id, (await defaultCompany(DB, "u3"))!.id);
+});
+
+await test("company argument: another founder's company, an unknown one or a bad value is refused (never a fallback); account tools don't take it", async () => {
+  const s = (await initSession(pick.access_token)).sid;
+  for (const ref of ["other", "c2", "no-such-company", "", 5, { id: "a1" }]) {
+    for (const sid of [s, ""]) {
+      const r = await sessionTool(pick.access_token, sid, "whoami", { company: ref });
+      assert.equal(r.isError, true, `${JSON.stringify(ref)} refused`);
+      assert.match(r.json.error, /No company of the founder's is/);
+      assert.ok(!JSON.stringify(r.json).includes("Other Co"), "nothing of the other company");
+    }
+  }
+  const before = depsOf("c2").sql.exec(`SELECT COUNT(*) AS n FROM document`).toArray()[0].n;
+  const w = await sessionTool(pick.access_token, s, "writeFile", { title: "x.md", content: "x", company: "other" });
+  assert.equal(w.isError, true);
+  assert.equal(depsOf("c2").sql.exec(`SELECT COUNT(*) AS n FROM document`).toArray()[0].n, before, "nothing written there");
+  // A company the founder no longer owns is refused too (owner checked per call)
+  main.prepare(`UPDATE "company" SET user_id = 'u2' WHERE id = 'n1'`).run();
+  try {
+    assert.equal((await sessionTool(pick.access_token, s, "whoami", { company: "newest" })).isError, true);
+  } finally {
+    main.prepare(`UPDATE "company" SET user_id = 'u3' WHERE id = 'n1'`).run();
+  }
+  const acct = await sessionTool(pick.access_token, s, "listCompanies", { company: "alpha" });
+  assert.equal(acct.isError, true);
+  assert.match(acct.json.error, /unknown `company`/);
+});
+
+await test("tool lists: the company DO's tools/list is the worker's fixed list (no company yet, the company argument) and the mcp scope", async () => {
+  const fixed = (await mcpToolListWithoutCompany()).map((t) => t.name).sort();
+  assert.deepEqual(fixed, [...toolNamesFor("mcp")].sort());
+  const s = (await initSession(pick.access_token)).sid;
+  const listed = ((await (await rpc(pick.access_token, { jsonrpc: "2.0", id: 1, method: "tools/list" }, { "mcp-session-id": s })).json()) as any).result.tools;
+  assert.deepEqual(listed.filter((t: any) => !ACCOUNT_TOOL_NAMES.includes(t.name) && !APP_TOOL_NAMES.includes(t.name)).map((t: any) => t.name).sort(), fixed, "the DO lists what the worker knows (account and app tools are the worker's own)");
+});
+
+await test("stage in the instructions: kept a minute per company (initialize doesn't ask the DO again), a whoami call refreshes it", async () => {
+  main.prepare(`INSERT INTO "user" (id, name, email, emailVerified, createdAt, updatedAt) VALUES ('u7', 'u7', 'seven@example.com', 1, ?, ?)`).run(now, now);
+  addCompany("s7", "u7", "seventh", "Seventh", { used: "2026-03-01T00:00:00.000Z" });
+  const g = await rawConnect(await sessionCookie("u7"), skillsClient);
+  const first = await initSession(g.access_token);
+  assert.match(first.body.result.instructions.match(/(Now: |whoami says)[^\n]*/)?.[0] ?? "none", /Now: start-my-business \(The website isn't live yet\)/);
+  await sessionTool(g.access_token, first.sid, "writeFile", { title: "apps/site/index.html", content: "<!doctype html><h1>Seventh</h1>" });
+  const dep = await sessionTool(g.access_token, first.sid, "deployApp", { name: "site", goLive: true });
+  assert.equal(dep.isError, false, JSON.stringify(dep.json));
+  assert.match((await initSession(g.access_token)).body.result.instructions.match(/(Now: |whoami says)[^\n]*/)?.[0] ?? "none", /Now: start-my-business /, "the kept stage (within the minute)");
+  assert.match((await modern(g.access_token, 1, "server/discover")).body.result.instructions.match(/(Now: |whoami says)[^\n]*/)?.[0] ?? "none", /Now: start-my-business /);
+  assert.equal((await sessionTool(g.access_token, first.sid, "whoami")).json.nextSkill.skill, "grow");
+  assert.match((await initSession(g.access_token)).body.result.instructions.match(/(Now: |whoami says)[^\n]*/)?.[0] ?? "none", /Now: grow \(The website is live but has no sign-ups yet\)/, "whoami refreshed it");
+});
+
+await test(`initialize and server/discover: at most ${MCP_STARTS_PER_MINUTE} a minute per connection (429), apart from the tool call limit`, async () => {
+  const g = await rawConnect(await sessionCookie("u7"), skillsClient);
+  const day = new Date().toISOString().slice(0, 10);
+  const minuteKey = (d: Date) => `mcp_start:${g.grant}:${d.toISOString().slice(11, 16)}`;
+  // This minute and the next (the test may cross one) are one short of full
+  const fill = (n: number) => {
+    for (const d of [new Date(), new Date(Date.now() + 60_000)]) {
+      main.prepare(`INSERT INTO daily_cap (day, kind, n) VALUES (?, ?, ?) ON CONFLICT(day, kind) DO UPDATE SET n = excluded.n`).run(day, minuteKey(d), n);
+    }
+  };
+  fill(MCP_STARTS_PER_MINUTE - 1);
+  assert.equal((await modern(g.access_token, 1, "server/discover")).status, 200, "the last one of the minute");
+  const over = await modern(g.access_token, 2, "server/discover");
+  assert.equal(over.status, 429);
+  assert.equal(over.body.error.code, -32000);
+  assert.match(over.body.error.message, new RegExp(`Limit: ${MCP_STARTS_PER_MINUTE} initialize and server/discover`));
+  const init = await initSession(g.access_token);
+  assert.equal(init.res.status, 429);
+  assert.equal(init.sid, "", "no session made");
+  // Tool calls and pings go on
+  assert.equal((await modern(g.access_token, 3, "ping")).status, 200);
+  assert.equal((await modern(g.access_token, 4, "tools/call", { name: "whoami", arguments: {} })).body.result.isError, false);
+  main.prepare(`DELETE FROM daily_cap WHERE kind LIKE ?`).run(`mcp_start:${g.grant}:%`);
+  assert.equal((await modern(g.access_token, 5, "server/discover")).status, 200);
 });
 
 for (const co of Object.values(companies)) co.cleanup?.();
