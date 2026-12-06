@@ -43,7 +43,9 @@ export interface McpToolDef {
 
 /** One tools/call: the result as MCP text content (JSON; mcp-apps.ts adds
  *  structuredContent for its views), or no such tool. */
-export type McpCallAnswer = { content: { type: "text"; text: string }[]; isError: boolean; structuredContent?: Record<string, unknown> } | { unknownTool: true };
+export type McpCallAnswer =
+  | { content: { type: "text"; text: string }[]; isError: boolean; structuredContent?: Record<string, unknown>; _meta?: Record<string, unknown> }
+  | { unknownTool: true };
 
 /** What the DO passes in. */
 export interface McpDeps {

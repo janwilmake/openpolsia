@@ -123,29 +123,41 @@
   function openLink(url) { return request("ui/open-link", { url: url }).catch(function () {}); }
 
   // ---------- State ----------
-  var cards = null, at = 0, done = [], confirmUntil = 0, editing = false, busy = false, note = null, error = null, answers = {}, texts = {};
+  var cards = null, at = 0, done = [], confirmUntil = 0, rejectUntil = 0, editing = false, busy = false, note = null, error = null, answers = {}, texts = {}, stored = {};
   // Text drafted from a customer email arrives between untrusted markers
-  // (for the model): shown without them
+  // (for the model): shown without them. The edit box gets the stored text
+  // (the result's _meta), never this cleaned form.
   function plain(s) {
     return String(s == null ? "" : s)
       .replace(/^<<<UNTRUSTED INPUT id=[0-9a-f]+:[^\n]*>>>\n?/gm, "")
       .replace(/\n?<<<END UNTRUSTED INPUT id=[0-9a-f]+>>>/g, "");
   }
+  function keepStored(r) {
+    var m = r && r._meta && r._meta["com.openpolsia/editable"];
+    if (m && typeof m === "object") Object.keys(m).forEach(function (k) { if (typeof m[k] === "string") stored[k] = m[k]; });
+  }
+  function editable(c) { return stored[c.id] != null ? stored[c.id] : c.text ? plain(c.text.value) : ""; }
   function gotResult(r) {
     var s = r && r.structuredContent;
+    keepStored(r);
     if (s && Array.isArray(s.cards)) { cards = s.cards; at = 0; render(); }
     else load();
   }
   function load() {
     return callTool("pendingApprovals", {}).then(function (r) {
+      keepStored(r);
       cards = (r.structuredContent && r.structuredContent.cards) || [];
       at = 0; render();
     }).catch(function (e) { error = e && e.message || "Couldn't load the cards."; cards = cards || []; render(); });
   }
   function current() { return cards && cards.length ? cards[at % cards.length] : null; }
+  // The model learns which cards were decided (ids and kinds only: no text
+  // from the cards), and a decision's follow-up, which is for it to do
   function tellModel() {
     if (!done.length) return;
-    var text = "In the approvals app the founder " + done.map(function (d) { return d.verb + " \"" + d.title + "\""; }).join(", ") + ".";
+    var text = "In the approvals app the founder decided: " + done.map(function (d) {
+      return "card " + d.id + " (" + d.kind + ") " + d.decision + (d.followUp ? ", follow-up for you: " + JSON.stringify(d.followUp) : "");
+    }).join("; ") + ".";
     request("ui/update-model-context", { content: [{ type: "text", text: text }] }).catch(function () {});
   }
 
@@ -202,12 +214,12 @@
       if (editing) {
         var ta = el("textarea");
         ta.rows = 8;
-        ta.value = texts[c.id] != null ? texts[c.id] : plain(c.text.value);
+        ta.value = texts[c.id] != null ? texts[c.id] : editable(c);
         ta.addEventListener("input", function () { texts[c.id] = ta.value; sendSize(); });
         card.appendChild(ta);
         setTimeout(function () { ta.focus(); }, 0);
       } else {
-        card.appendChild(el("div", "text", texts[c.id] != null ? texts[c.id] : plain(c.text.value)));
+        card.appendChild(el("div", "text", texts[c.id] != null ? texts[c.id] : editable(c)));
       }
     }
     if (c.answer) {
@@ -233,7 +245,8 @@
     } else {
       var btns = el("div", "btns");
       var confirming = confirmUntil > Date.now();
-      btns.appendChild(button(c.reject.label, "", function () { decide("reject"); }));
+      var rejecting = rejectUntil > Date.now();
+      btns.appendChild(button(rejecting ? "Tap again: " + c.reject.label : c.reject.label, rejecting ? "confirm" : "", function () { reject(); }));
       if (editable && !editing) btns.appendChild(button("Edit", "", function () { editing = true; render(); }));
       if (editing) {
         btns.appendChild(button("Cancel", "", function () { editing = false; delete texts[c.id]; render(); }));
@@ -256,7 +269,7 @@
     if (note.url) { n.appendChild(document.createTextNode(" ")); n.appendChild(button("Open", "small", function () { openLink(note.url); })); }
     return n;
   }
-  function reset() { editing = false; confirmUntil = 0; error = null; }
+  function reset() { editing = false; confirmUntil = 0; rejectUntil = 0; error = null; }
 
   // ---------- Deciding ----------
   function approve() {
@@ -265,6 +278,14 @@
     if (c.secretName) return addKey(c);
     if (c.confirm && confirmUntil < Date.now()) { confirmUntil = Date.now() + 5000; render(); setTimeout(render, 5100); return; }
     decide("approve");
+  }
+  // A refused app rule isn't asked again for 7 days: it asks once more
+  function reject() {
+    var c = current();
+    if (!c || busy) return false;
+    if (c.confirmReject && rejectUntil < Date.now()) { rejectUntil = Date.now() + 5000; confirmUntil = 0; render(); setTimeout(render, 5100); return false; }
+    decide("reject");
+    return true;
   }
   function addKey(c) {
     busy = true; error = null; render();
@@ -288,6 +309,7 @@
       busy = false;
       var s = r.structuredContent || {};
       var reply = s.reply || {};
+      keepStored(r);
       if (decision === "edit") {
         if (s.card) cards[at % cards.length] = s.card;
         delete texts[c.id];
@@ -295,7 +317,7 @@
         render();
         return;
       }
-      done.push({ verb: decision === "reject" ? "rejected" : c.kind === "post" ? "marked as posted" : "approved", title: plain(c.title) });
+      done.push({ id: c.id, kind: c.kind, decision: decision === "reject" ? "rejected" : c.kind === "post" ? "marked as posted" : "approved", followUp: s.followUp || null });
       tellModel();
       if (reply.url) note = { text: "Open Stripe's verification:", url: reply.url };
       else if (reply.link && reply.link.url) note = { text: "Clone link for " + (reply.link.customer || "the customer") + " (shown once): " + reply.link.url };
@@ -329,8 +351,10 @@
       x0 = null;
       card.classList.remove("dragging");
       var far = Math.abs(dx) > 110;
-      if (far && dx < 0) { card.style.transform = "translateX(-120%) rotate(-8deg)"; card.style.opacity = "0"; decide("reject"); return; }
+      if (far && dx < 0 && !c.confirmReject) { card.style.transform = "translateX(-120%) rotate(-8deg)"; card.style.opacity = "0"; reject(); return; }
       card.style.transform = ""; yes.style.opacity = 0; no.style.opacity = 0;
+      // A refusal that holds for 7 days asks once more: the button does
+      if (far && dx < 0) reject();
       // A card that can't be undone asks once more: the button does
       if (far && dx > 0) approve();
     }

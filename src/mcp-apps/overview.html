@@ -179,7 +179,7 @@
       if (a.visitors != null && (a.visitors || a.views)) row.appendChild(el("span", "m", num(a.visitors) + " visitors · " + num(a.views) + " views"));
       if (a.signups) row.appendChild(el("span", "m", num(a.signups) + " sign-ups"));
       if (a.errors) row.appendChild(el("span", "bad", num(a.errors) + " error" + (a.errors === 1 ? "" : "s") + " for visitors"));
-      if (a.lastError) row.appendChild(el("span", "bad full", "Last error: " + a.lastError));
+      if (a.lastError) row.appendChild(el("span", "bad full", "Last error: " + (a.lastError.message || "")));
       main.appendChild(row);
     });
 

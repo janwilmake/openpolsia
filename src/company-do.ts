@@ -396,7 +396,9 @@ export class CompanyDO extends DurableObject<Env> {
    *  the dashboard's own path (founder-cards.ts), with the same headers. */
   async mcpFounderCard(company: McpAppCompany, id: string, op: "decide" | "edit", input: FounderCardInput): Promise<FounderCardAnswer> {
     await this.ensureInit();
-    return founderCard(await this.founderCardDeps(companyRequest(company)), String(id), op === "edit" ? "edit" : "decide", input && typeof input === "object" ? input : {});
+    // No company AI task from a decision made over MCP (founder-cards.ts)
+    const deps = { ...(await this.founderCardDeps(companyRequest(company))), addTask: undefined };
+    return founderCard(deps, String(id), op === "edit" ? "edit" : "decide", input && typeof input === "object" ? input : {});
   }
 
   /** The DO's part of the MCP apps (mcp-apps.ts): the open cards, or the

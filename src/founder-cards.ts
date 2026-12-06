@@ -4,8 +4,9 @@
 // pendingApprovals app). Same checks (cards.ts decideCard and editCard),
 // same founder-only actions (payload._action: live Stripe requests, Stripe
 // verification, app rules, restore points, clone links; only this path
-// passes them), same live updates and the same follow-up task for the
-// company AI. The caller has checked that the founder (the company's owner)
+// passes them) and the same live updates. The follow-up of a decision is a
+// task for the company AI from the dashboard only; over MCP it goes back to
+// the connected agent (the answer is its text, not the founder's). The caller has checked that the founder (the company's owner)
 // is the one asking: a signed-in session on the dashboard, a live grant of
 // the owner over MCP.
 import { decideCard, editCard, type Card, type CardActions, type CardEdits, type SiteRef } from "./cards";
@@ -20,8 +21,21 @@ export interface FounderCardDeps {
   actions: () => CardActions | Promise<CardActions>;
   /** Live updates for open dashboards */
   notify: (type: "card" | "email") => void;
-  /** The company AI acts on the decision in a follow-up task */
-  addTask: (title: string, description: string) => Promise<unknown>;
+  /** The company AI acts on the decision in a follow-up task (the
+   *  dashboard). None over MCP: the answer's text comes from the connected
+   *  agent, so it never becomes a company AI task; the follow-up comes back
+   *  in the answer (followUp) for that agent to do itself. */
+  addTask?: (title: string, description: string) => Promise<unknown>;
+}
+
+/** What follows from a decision, for the connected agent (MCP) */
+export interface FounderFollowUp {
+  /** What the card asked */
+  asked: string;
+  said: string;
+  payload: Record<string, unknown>;
+  decision: string;
+  answer: string | null;
 }
 
 /** What the dashboard posts: { action, edits?, answer? } (edit: { edits }). */
@@ -48,7 +62,13 @@ export async function founderCard(d: FounderCardDeps, id: string, op: "decide" |
   }
   if (out.card.kind === "email_reply") d.notify("email");
   d.notify("card");
-  if (out.followUp) await d.addTask(out.followUp.title, out.followUp.description);
+  let followUp: FounderFollowUp | undefined;
+  if (out.followUp && d.addTask) await d.addTask(out.followUp.title, out.followUp.description);
+  else if (out.followUp) {
+    const c = out.card;
+    const payload = Object.fromEntries(Object.entries((c.payload || {}) as Record<string, unknown>).filter(([k]) => !k.startsWith("_")));
+    followUp = { asked: c.title, said: c.body || "", payload, decision: c.status, answer: typeof b.answer === "string" && b.answer.trim() ? b.answer.trim() : null };
+  }
   // reply: for the founder only (a clone link, Stripe's verification link), never stored
-  return { status: 200, body: { card: out.card, ...(out.reply || {}) } };
+  return { status: 200, body: { card: out.card, ...(out.reply || {}), ...(followUp ? { followUp } : {}) } };
 }
