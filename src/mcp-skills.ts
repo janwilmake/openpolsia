@@ -31,6 +31,10 @@ import growSkill from "../skills/grow/SKILL.md";
 import emailSkill from "../skills/answer-email/SKILL.md";
 import launchSkill from "../skills/launch/SKILL.md";
 import launchPayments from "../skills/launch/payments.md";
+import launchInvoices from "../skills/launch/invoices.md";
+import launchLegal from "../skills/launch/legal.md";
+import launchDay from "../skills/launch/launch-day.md";
+import launchDownloads from "../skills/launch/downloads.md";
 import bookingSkill from "../skills/add-booking/SKILL.md";
 import bookingTemplate from "../skills/add-booking/template.md";
 import bookingServer from "../skills/add-booking/template-server.md";
@@ -49,7 +53,7 @@ export const SKILL_SOURCES: Record<SkillName, Record<string, string>> = {
   "weekly-review": { "SKILL.md": weeklySkill },
   grow: { "SKILL.md": growSkill },
   "answer-email": { "SKILL.md": emailSkill },
-  launch: { "SKILL.md": launchSkill, "payments.md": launchPayments },
+  launch: { "SKILL.md": launchSkill, "payments.md": launchPayments, "invoices.md": launchInvoices, "legal.md": launchLegal, "launch-day.md": launchDay, "downloads.md": launchDownloads },
   "add-booking": { "SKILL.md": bookingSkill, "template.md": bookingTemplate, "template-server.md": bookingServer, "template-lib.md": bookingLib },
   "setup-routines": { "SKILL.md": routinesSkill, "prompts.md": routinesPrompts }
 };

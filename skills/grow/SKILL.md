@@ -25,7 +25,7 @@ Rules:
 
 ## 2. Choose
 
-One or two small experiments, each with a concrete goal, for example "10 sign-ups from LinkedIn this week" or "home page sign-up rate from 2% to 4%". Favour what worked. Every link you hand out gets ?ref=<channel> (https://<website>/?ref=linkedin).
+One or two small experiments, each with a concrete goal, for example "10 sign-ups from LinkedIn this week" or "home page sign-up rate from 2% to 4%". Favour what worked. Every link you hand out gets ?ref=<channel> (https://<website>/?ref=linkedin): `shareLinks` makes them, with the post filled in.
 
 With the founder in the chat: propose them in two lines each and ask which one.
 

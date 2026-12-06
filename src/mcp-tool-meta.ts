@@ -103,6 +103,8 @@ export const TOOL_META: Record<string, ToolMeta> = {
   mailDomainStatus: read("Email Domain Status", true),
   removeMailDomain: destructive("Remove Email Domain", true, true),
   getAnalytics: read("Website Analytics"),
+  // Only builds links: the founder posts
+  shareLinks: read("Share Links"),
   // A new slug changes the website and email addresses; the old ones stop
   updateCompany: destructive("Update Company", true, true),
 
@@ -120,6 +122,8 @@ export const TOOL_META: Record<string, ToolMeta> = {
 
   listFiles: read("List Files"),
   fileLink: read("File Download Link"),
+  // Into a live app's files too; a file already there goes to the trash
+  copyFile: destructive("Copy File", false),
   deleteFile: destructive("Delete File", true),
   // An upload with replace: true removes the files it doesn't hold
   uploadLink: destructive("File Upload Link", false),
