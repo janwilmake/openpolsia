@@ -3,8 +3,8 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>MCP — Open Polsia</title>
-  <meta name="description" content="Use Open Polsia from your own agent: connect Claude Code, Claude or Cursor to your company over MCP." />
+  <title>Open Polsia MCP: your whole company in one connection for Claude</title>
+  <meta name="description" content="One MCP server with hosting, databases, email, payments, domains and analytics built in. Add it to Claude once and ask for what your company needs." />
   <link rel="icon" type="image/svg+xml" href="/favicon.svg">
   <style>
     * { margin: 0; padding: 0; box-sizing: border-box; }
@@ -184,6 +184,60 @@
       .footer { color: #999; }
       .footer a { color: #e0e0e0; }
     }
+    .lead { font-size: 21px; line-height: 1.6; color: #111; }
+    .cta {
+      display: inline-block;
+      font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif;
+      font-size: 16px;
+      font-weight: 600;
+      color: #fff;
+      background: #111;
+      border-radius: 6px;
+      padding: 12px 22px;
+      text-decoration: none;
+      margin: 8px 0 4px;
+    }
+    table.swap {
+      width: 100%;
+      border-collapse: collapse;
+      font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif;
+      font-size: 15px;
+      line-height: 1.5;
+      margin: 8px 0 8px;
+    }
+    table.swap th {
+      text-align: left;
+      font-weight: 600;
+      border-bottom: 1px solid #111;
+      padding: 8px 10px 8px 0;
+    }
+    table.swap td {
+      border-bottom: 1px solid #ddd;
+      padding: 10px 10px 10px 0;
+      vertical-align: top;
+      color: #222;
+    }
+    table.swap td.usual { color: #666; }
+    .asks { margin: 8px 0; }
+    .asks p {
+      font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif;
+      font-size: 16px;
+      line-height: 1.5;
+      border-left: 3px solid #111;
+      padding: 4px 0 4px 14px;
+      margin-bottom: 12px;
+    }
+    @media (max-width: 640px) {
+      table.swap td.usual, table.swap th.usual { display: none; }
+    }
+    @media (prefers-color-scheme: dark) {
+      .lead { color: #e0e0e0; }
+      .cta { background: #e0e0e0; color: #111; }
+      table.swap th { border-bottom-color: #e0e0e0; color: #e0e0e0; }
+      table.swap td { border-bottom-color: #333; color: #ccc; }
+      table.swap td.usual { color: #888; }
+      .asks p { border-left-color: #e0e0e0; color: #ccc; }
+    }
   </style>
 </head>
 <body>
@@ -193,80 +247,91 @@
       <a href="/">Home</a>
     </div>
 
-    <h2>Use it from your own agent (MCP)</h2>
-    <p>Connect Claude Code, Claude or Cursor to one of your companies. Your agent works with what OpenPolsia set up: apps with their own databases, files, crons, Git repos, Stripe in test mode, analytics and logs. No AI runs on our side, so calls cost no credits.</p>
+    <h2>Your whole company in one connection for Claude.</h2>
+    <p class="lead">Claude can already write your website, your emails and your shop. Running them is the hard part: a host, a database, an email provider, payments, a domain, analytics, each with its own account, API key and bill. Open Polsia is one MCP server that comes with all of it. Add it to Claude once, and ask for what your company needs.</p>
+    <a class="cta" href="#install">Install it in Claude</a>
 
-    <h3>Connect</h3>
-    <dl class="connect">
-      <dt>Claude Code</dt>
-      <dd>
-        <div class="cmd"><code>claude mcp add --transport http openpolsia https://openpolsia.com/mcp</code><button type="button" class="copy">Copy</button></div>
-        Then <code>/mcp</code> in Claude Code to sign in.
-      </dd>
-      <dt>claude.ai and Claude desktop</dt>
-      <dd>Settings → Connectors → Add custom connector, with this URL:
+    <h3>One connection instead of ten</h3>
+    <table class="swap">
+      <tr><th>Your company needs</th><th class="usual">Usually a separate</th><th>With Open Polsia</th></tr>
+      <tr><td>A website and web apps</td><td class="usual">hosting account</td><td>Apps on your address, with a preview before they go live and a rollback</td></tr>
+      <tr><td>A database</td><td class="usual">database service</td><td>Each app has its own</td></tr>
+      <tr><td>Email</td><td class="usual">mailbox and sending service</td><td>name@yourdomain: send, read and reply</td></tr>
+      <tr><td>Payments</td><td class="usual">Stripe account, keys and webhooks</td><td>Payments through Open Polsia's Stripe: you verify once, no keys to paste</td></tr>
+      <tr><td>Your own domain</td><td class="usual">DNS setup</td><td>Connected for the website, apps and email</td></tr>
+      <tr><td>Visitor stats</td><td class="usual">analytics tool</td><td>Cookie-free stats for every app</td></tr>
+      <tr><td>Code history</td><td class="usual">Git host</td><td>Git repositories</td></tr>
+      <tr><td>Scheduled jobs, logs, files, API keys</td><td class="usual">four more tools</td><td>Crons, logs, file storage and secrets, built in</td></tr>
+    </table>
+    <p class="note">What you still need: Claude, and your own domain if you want one. No AI runs on our side when Claude uses Open Polsia, so it costs no credits.</p>
+
+    <h3>Then just ask</h3>
+    <div class="asks">
+      <p>"Make a booking page for my yoga classes and put it on yoga.mybusiness.com."</p>
+      <p>"Sell my e-book for €19, and show me every sale."</p>
+      <p>"Read my inbox and answer the customers who ask about prices."</p>
+      <p>"How many people visited the site this week, and where did they come from?"</p>
+      <p>"Something on the booking page is broken. Find out what and fix it."</p>
+    </div>
+    <p class="sans">Claude builds it, tests it on a preview, and puts it live. Your company has its own dashboard on openpolsia.com, where you see everything Claude did.</p>
+
+    <h3 id="install">Install (about 5 minutes)</h3>
+    <ol>
+      <li>Install the <a href="https://claude.ai/download">Claude desktop app</a> and sign in.</li>
+      <li>Create your company on <a href="/new">openpolsia.com</a>: sign in with Google, give it a name. It's free to start.</li>
+      <li>In the Claude app: <b>Customize → Connectors → + Add → Add custom connector</b>. Paste this address and click <b>Add</b>:
         <div class="cmd"><code>https://openpolsia.com/mcp</code><button type="button" class="copy">Copy</button></div>
-      </dd>
-      <dt>Cursor and others</dt>
-      <dd>The same URL (Streamable HTTP, OAuth).</dd>
-    </dl>
-    <p class="note">You sign in with Google, then pick a company and Read or Build. One connection is one company: connect twice for two.</p>
+      </li>
+      <li>Click <b>Connect</b>. Sign in with the same Google account, choose your company and click <b>Allow</b>.</li>
+      <li>Open the <b>Code</b> tab and ask Claude for something. Code can send files and folders to your company; a plain chat can only write text.</li>
+    </ol>
+    <p class="note">One connection is one company: add the connector twice for two companies.</p>
 
-    <h3>What your agent can do</h3>
+    <h3>What Claude can do</h3>
+    <p class="sans">Everything you can do on your dashboard: build and run apps, send and answer email, take payments (also real ones), connect domains, set API keys, change company details. Two things stay with you: deciding the cards in "Needs you", and starting tasks for your company's own AI.</p>
+    <ul>
+      <li>Every change shows as a line in your company chat.</li>
+      <li>Deleted things go to the trash for 7 days, and a live app can be rolled back.</li>
+      <li>Live refunds have a daily limit, and you get an email for every refund and dispute.</li>
+      <li>You can disconnect Claude at once on the dashboard, under "Connected agents".</li>
+    </ul>
+
+    <h3>What it costs</h3>
     <div class="plans">
       <div class="plan">
-        <h4>Read</h4>
-        <div class="note">Every company</div>
+        <h4>Free</h4>
+        <div class="note">To try it</div>
         <ul>
-          <li>The company, documents, tasks and cards</li>
-          <li>Apps: logs, usage, analytics, script runs</li>
-          <li>App databases, read only</li>
-          <li><code>testApp</code> with GET and HEAD</li>
-          <li>Repo history and clone link</li>
-          <li>Stripe status and events</li>
-          <li>Secret names and the trash</li>
+          <li>A website at name.openpolsia.app (static pages)</li>
+          <li>An email address, up to 20 emails a day</li>
+          <li>Documents and the dashboard</li>
         </ul>
       </div>
       <div class="plan featured">
-        <h4>Build</h4>
-        <div class="note">Trial and paid companies</div>
+        <h4>Company: $50 a month</h4>
+        <div class="note">Per company, 3-day free trial</div>
         <ul>
-          <li>Everything in Read</li>
-          <li>Upload a folder, write a file</li>
-          <li>Deploy, test, put live, roll back</li>
-          <li>Run app scripts (preview first) and crons</li>
-          <li>Create repos, commit, restore</li>
-          <li>Delete into the trash, restore from it</li>
-          <li>Stripe test events, cards for you</li>
+          <li>Apps with databases, crons and payments</li>
+          <li>Your own domain</li>
+          <li>App hosting included up to a monthly budget</li>
+          <li>Cancel anytime</li>
         </ul>
       </div>
     </div>
-    <p class="note">Every change shows as a line in the company chat, so you and the company AI see it.</p>
+    <p class="note">Payments: Open Polsia keeps 20% of each payment your company takes, Stripe's own fees included (<a href="/terms">terms</a>). Claude itself is your own plan with Anthropic. More on the <a href="/pricing">pricing</a> page.</p>
 
-    <h3>Never over MCP</h3>
-    <ul class="never">
-      <li>Email</li>
-      <li>Domains and DNS</li>
-      <li>Secret values (your agent uses secrets by name)</li>
-      <li>Live money</li>
-    </ul>
-    <p class="note">For these your agent adds a card in "Needs you", and you decide on the dashboard.</p>
-
-    <h3>Deploy a folder</h3>
-    <p class="sans">Ask your agent: "deploy ./dist as the app blog". It does:</p>
-    <ol>
-      <li><code>uploadLink</code> for <code>apps/blog/</code>: a one-time URL, 15 minutes, up to 25 MB</li>
-      <li>Sends the folder from its shell:
-        <div class="cmd"><code>tar czf - -C ./dist . | curl -sS -T - '&lt;url&gt;'</code><button type="button" class="copy">Copy</button></div>
-        One file: <code>curl -sS -T hero.jpg '&lt;url&gt;?path=images/hero.jpg'</code>
-      </li>
-      <li><code>deployApp</code> (a preview), then <code>testApp</code></li>
-      <li><code>promoteApp</code> puts it live. <code>rollbackApp</code> undoes that.</li>
-    </ol>
-    <p class="note">Uploads need a shell (Claude Code, Cursor). claude.ai and Claude desktop write single text files with <code>writeFile</code>.</p>
-
-    <h3>Revoke</h3>
-    <p class="sans">On the <a href="/dashboard">dashboard</a>, under "Connected agents": Revoke. The agent stops at once.</p>
+    <h3>For developers</h3>
+    <dl class="connect">
+      <dt>Claude Code in the terminal</dt>
+      <dd>
+        <div class="cmd"><code>claude mcp add --transport http openpolsia https://openpolsia.com/mcp</code><button type="button" class="copy">Copy</button></div>
+        Then <code>/mcp</code> to sign in.
+      </dd>
+      <dt>Cursor and other MCP clients</dt>
+      <dd>The same URL: Streamable HTTP with OAuth.</dd>
+      <dt>Deploy a folder</dt>
+      <dd>Ask "deploy ./dist as the app blog". Claude gets a one-time upload link (<code>uploadLink</code>, up to 25 MB), sends the folder with <code>tar czf - -C ./dist . | curl -sS -T - '&lt;url&gt;'</code>, then runs <code>deployApp</code>, <code>testApp</code> and <code>promoteApp</code>.</dd>
+    </dl>
 
     <hr class="divider" />
     <div class="footer">
