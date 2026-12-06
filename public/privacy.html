@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Privacy Policy — Open Polsia</title>
+  <title>Privacy Policy — OpenPolsia and Firmkit</title>
   <link rel="icon" type="image/svg+xml" href="/favicon.svg">
   <style>
     * { margin: 0; padding: 0; box-sizing: border-box; }
@@ -51,6 +51,15 @@
       color: #222;
       margin-bottom: 16px;
     }
+    ul {
+      font-size: 18px;
+      line-height: 1.7;
+      color: #222;
+      margin: 0 0 16px 24px;
+    }
+    li { margin-bottom: 8px; }
+    p a, li a { color: inherit; text-underline-offset: 2px; }
+    .updated { color: #666; }
     .divider {
       border: none;
       border-top: 1px solid #ddd;
@@ -76,8 +85,8 @@
       .header h1 { color: #e0e0e0; }
       .header a { color: #e0e0e0; }
       h2, h3 { color: #e0e0e0; }
-      p { color: #ccc; }
-      p a { color: #e0e0e0; }
+      p, ul { color: #ccc; }
+      .updated { color: #999; }
       .divider { border-top-color: #333; }
       .footer { color: #999; }
       .footer a { color: #e0e0e0; }
@@ -92,28 +101,103 @@
     </div>
 
     <h2>Privacy Policy</h2>
-    <p style="color:#666">Last updated: 6 December 2026</p>
+    <p class="updated">Last updated: 6 December 2026</p>
 
-    <h3>1. Information We Collect</h3>
-    <p>When you sign in with Google, we receive your name and email address. We store session data to keep you logged in. When you sign up, we store the referring site and landing page of your first visit (or the AI app you connected from) to see where users come from.</p>
+    <h3>1. Who we are</h3>
+    <p>
+      OpenPolsia and Firmkit are made and run by W, a sole proprietorship in Groningen, the Netherlands
+      (KvK 64843769, VAT NL002291615B66). W is the controller of the personal data on this page. Questions:
+      <a href="mailto:jan@wilmake.com">jan@wilmake.com</a>.
+    </p>
 
-    <h3>2. How We Use Your Information</h3>
-    <p>Your information is used to provide and operate the service: authenticating your account, running AI agents on your behalf, and the advice of Open Polsia's human advisors (see the <a href="/terms">Terms</a>, section 2a). Advisors can review the content of your companies, including emails and sign-ups they hold, to advise you and to learn across companies what works, so we can improve the service. Access by advisors is logged.</p>
+    <h3>2. What we store</h3>
+    <ul>
+      <li><strong>Your account.</strong> From Google sign-in: your name, email address and profile picture. We don't keep Google's access tokens and don't use any Google API. Your sign-in sessions, with the IP address and browser they started from.</li>
+      <li><strong>Connected AI apps.</strong> Which apps you connected (their name), and when each was made and last used.</li>
+      <li><strong>Your companies.</strong> Names, documents, apps with their code and data, files, Git repos, secrets (never shown back), domains, and the company's email: what it sends and receives, with the contents.</li>
+      <li><strong>Payments.</strong> Your Stripe customer and subscription ids. Per company its Stripe account ids, and per payment the amount, currency, refunds, our fee and the description, to count the fee. Card details go to Stripe, never to us.</li>
+      <li><strong>Tool-call log.</strong> Each call your assistant makes to our tools: when, which tool, from which app, whether it worked, and its arguments in short, with secrets and Stripe request bodies masked. Kept 30 days, to fix problems and stop abuse.</li>
+      <li><strong>Where you came from.</strong> On your first visit, one first-party cookie (op_src, 30 days) remembers the referring site (no full address), a search term if the referrer carries one, the landing page, utm tags, and the AI app you connected from. When you sign up we store it with your account, to see where users come from.</li>
+    </ul>
 
-    <h3>3. Data Storage</h3>
-    <p>Your data is stored on Cloudflare infrastructure. We do not sell your personal information. We share it only with the service providers needed to run Open Polsia: Cloudflare (hosting and storage), Anthropic (AI models), Parallel (web search), Resend (email) and Stripe (payments).</p>
+    <h3>3. Visitors and customers of your apps</h3>
+    <p>
+      Websites and apps we host for a company (<em>name</em>.openpolsia.app, its apps and its own domains) count
+      visits without cookies and without third-party analytics: daily totals of page views, visitors, referring
+      sites, pages (with parts that look like an email address or an id removed), countries, form submissions,
+      errors and crawlers, using a hash of the visitor's IP address and browser that changes every day. We don't
+      store IP addresses or browser details. The totals are deleted after 90 days. App logs are kept 7 days.
+    </p>
+    <p>
+      What an app collects (such as sign-ups, orders or messages) and email to a company belong to the company
+      that runs it. That company decides what happens to it; we store and process it on its behalf only to run
+      the service. Visitors who want to use their rights for that data should ask the company; we help it answer.
+    </p>
 
-    <h3>4. Cookies</h3>
-    <p>We use session cookies for authentication, and one first-party cookie (30 days) that remembers the referring site and landing page of your first visit until you sign up. No third-party tracking cookies are used.</p>
+    <h3>4. Why we use it</h3>
+    <p>
+      To run the service for you (our contract with you); to keep it secure, stop abuse and learn where users
+      come from (our legitimate interest); and to keep billing records (the law).
+    </p>
 
-    <h3>5. Company Websites</h3>
-    <p>Websites and apps that OpenPolsia hosts for a company (slug.openpolsia.app, its apps and custom domains) count visits without cookies and without third-party analytics: we keep daily totals of page views, visitors, referring sites, pages (with parts that look like an email address or an ID removed), countries, form submissions, errors and which crawlers (such as AI and search engine crawlers) visited, using a hash of the visitor's IP address and browser that changes every day. We don't store IP addresses or browser details, and the totals are deleted after 90 days. When a visitor signs up through a form on such a website or app, the details they enter (such as email address and name) are stored in that app's own database on behalf of the company that owns it; its founder sees them in the dashboard. Sign-ups from the earlier built-in form (before 30 November 2026) are kept as a document in the company's Documents. Open Polsia's advisors can also see them when reviewing a company. These details are deleted when the company is deleted.</p>
+    <h3>5. Who else receives it</h3>
+    <p>We use these providers to run the service, and share with each only what its part needs:</p>
+    <ul>
+      <li><strong>Cloudflare</strong>: hosting, databases, file storage, Git repos, email to <em>name</em>@openpolsia.app, own domains, and image generation.</li>
+      <li><strong>Google</strong>: sign-in.</li>
+      <li><strong>Stripe</strong>: the subscription, and your companies' payments (Stripe Connect).</li>
+      <li><strong>Resend</strong>: sending email, and email to your own domain.</li>
+    </ul>
+    <p>
+      Some of them process data outside the EU, under the EU Standard Contractual Clauses or the EU-US Data
+      Privacy Framework.
+    </p>
+    <p>
+      <strong>Your own AI.</strong> What our tools return goes to the assistant you connected, and so to its
+      provider (such as Anthropic for Claude or OpenAI for ChatGPT), under that provider's own terms and privacy
+      policy. If you ask us to start one of your Claude routines on events, we send Anthropic a short notice of
+      the event for you.
+    </p>
 
-    <h3>6. Data Deletion</h3>
-    <p>You may request deletion of your account and associated data at any time by contacting us through our <a href="https://github.com/janwilmake/openpolsia">GitHub repository</a>.</p>
+    <h3>6. What we don't do</h3>
+    <p>
+      We don't sell your data, show ads or use third-party tracking. We don't train AI models on your data.
+      W looks at a company's data only to run the service, answer your support request, fix a fault or stop
+      abuse, and that access is logged.
+    </p>
 
-    <h3>7. Changes</h3>
-    <p>We may update this policy as the service evolves. Changes will be reflected on this page.</p>
+    <h3>7. How long we keep it</h3>
+    <ul>
+      <li>Your account: until you ask us to delete it.</li>
+      <li>Company data: until you delete it. Deleted apps, files, repos and documents stay in the trash for 7 days. Deleting a company deletes its data at once.</li>
+      <li>Tool-call log: 30 days. Visitor totals: 90 days. App logs: 7 days.</li>
+      <li>Billing records: as long as Dutch tax law requires (7 years).</li>
+      <li>Copies in our providers' backups disappear within about 30 days.</li>
+    </ul>
+
+    <h3>8. Cookies</h3>
+    <p>
+      We use a session cookie to keep you signed in, and the op_src cookie described above. No third-party or
+      advertising cookies. Apps you host may set their own cookies; that is up to the company that runs them.
+    </p>
+
+    <h3>9. Your rights</h3>
+    <p>
+      Under the GDPR you can ask to see, correct, delete or take out your data, and object to or limit how we use
+      it. Email <a href="mailto:jan@wilmake.com">jan@wilmake.com</a> or
+      <a href="mailto:support@firmkit.cc">support@firmkit.cc</a>; we answer within a month. You can also complain
+      to the Dutch data protection authority (Autoriteit Persoonsgegevens) or the one in your country.
+    </p>
+
+    <h3>10. Changes</h3>
+    <p>We may update this policy as the service changes. We email you before a change that matters to you.</p>
+
+    <h3>11. Contact</h3>
+    <p>
+      Privacy: <a href="mailto:jan@wilmake.com">jan@wilmake.com</a>. Support:
+      <a href="mailto:support@firmkit.cc">support@firmkit.cc</a>.<br />
+      W, Groningen, the Netherlands. KvK 64843769, VAT NL002291615B66.
+    </p>
 
     <hr class="divider" />
     <div class="footer">

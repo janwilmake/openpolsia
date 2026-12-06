@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Terms of Service — Open Polsia</title>
+  <title>Terms of Service — OpenPolsia and Firmkit</title>
   <link rel="icon" type="image/svg+xml" href="/favicon.svg">
   <style>
     * { margin: 0; padding: 0; box-sizing: border-box; }
@@ -51,6 +51,15 @@
       color: #222;
       margin-bottom: 16px;
     }
+    ul {
+      font-size: 18px;
+      line-height: 1.7;
+      color: #222;
+      margin: 0 0 16px 24px;
+    }
+    li { margin-bottom: 8px; }
+    p a, li a { color: inherit; text-underline-offset: 2px; }
+    .updated { color: #666; }
     .divider {
       border: none;
       border-top: 1px solid #ddd;
@@ -76,7 +85,8 @@
       .header h1 { color: #e0e0e0; }
       .header a { color: #e0e0e0; }
       h2, h3 { color: #e0e0e0; }
-      p { color: #ccc; }
+      p, ul { color: #ccc; }
+      .updated { color: #999; }
       .divider { border-top-color: #333; }
       .footer { color: #999; }
       .footer a { color: #e0e0e0; }
@@ -91,75 +101,188 @@
     </div>
 
     <h2>Terms of Service</h2>
-    <p style="color:#666">Last updated: 6 December 2026</p>
+    <p class="updated">Last updated: 6 December 2026</p>
 
-    <h3>1. Acceptance</h3>
-    <p>By using Open Polsia you agree to these terms. If you do not agree, do not use the service.</p>
-
-    <h3>2. The Service</h3>
+    <h3>1. Who we are</h3>
     <p>
-      Open Polsia provides autonomous AI agents that perform tasks on your behalf, including
-      writing code, deploying software, sending communications, and managing business operations.
-      You are responsible for the actions taken by agents operating under your account.
+      OpenPolsia and Firmkit are made and run by W, a sole proprietorship in Groningen, the Netherlands
+      (KvK 64843769, VAT NL002291615B66). They are one service under two names. "We" means W; "you" means
+      the person who signs in, and the business they act for.
+    </p>
+    <p>By signing in or using the service you agree to these terms. If you don't agree, don't use it. You must be 18 or older.</p>
+
+    <h3>2. The service</h3>
+    <p>
+      The service is an MCP server: you add it to your own AI assistant, such as Claude or ChatGPT, and that
+      assistant uses our tools to run your companies. For each company we host its website and apps (at an
+      address like <em>name</em>.openpolsia.app, or your own domain), its email address
+      (<em>name</em>@openpolsia.app), documents, files, Git repos, visitor statistics and payments through Stripe.
+    </p>
+    <p>We provide no AI of our own. Nobody at W runs your company for you.</p>
+
+    <h3>3. Your account</h3>
+    <p>
+      You sign in with Google. Keep your Google account secure: what happens under your account, and through
+      every AI app you connect to it, is your responsibility. You can see and disconnect connected apps at any time.
     </p>
 
-    <h3>2a. Human Advisors</h3>
+    <h3>4. Your AI acts for you</h3>
     <p>
-      Open Polsia's service includes human advisors who use AI to help your companies succeed. To do this,
-      advisors can review everything in your companies: ideas, documents, tasks, conversations with the AI,
-      websites, emails, sign-ups and results. They use what they learn to advise you on what to do next, to
-      propose or start tasks for your company's AI agents, and to improve Open Polsia for all companies.
+      The assistant you connect is yours. It comes from its own provider (such as Anthropic or OpenAI) under that
+      provider's terms, and we are not responsible for it. Everything it does with our tools counts as done by
+      you: putting apps live, sending email, deleting things, changing domains, calling Stripe. You are
+      responsible for it, so check what it does.
     </p>
     <p>
-      Advisors can also have your company's AI do things for you, for example to fix a problem you reported or to
-      check that something works. Every change made this way appears in your dashboard marked "via OpenPolsia
-      support" and never costs you credits. Checks that change nothing are not stored in your chat.
+      Some steps wait for your own click, signed in, on a link the assistant gives you: deleting a company, and
+      every live Stripe request that writes (a payment, refund, price, coupon or any other change). Deleted apps,
+      files, repos and documents stay in the trash for 7 days and can be restored.
     </p>
 
-    <h3>2b. Payments and Revenue Share</h3>
+    <h3 id="acceptable-use">5. Acceptable use</h3>
+    <p>Don't use the service, or let your assistant or apps use it, to:</p>
+    <ul>
+      <li>break the law, or infringe other people's rights (copyright, trademarks, privacy);</li>
+      <li>send spam, phishing, or email that hides or fakes who sent it;</li>
+      <li>host malware, scams, phishing pages, or sexual content involving minors;</li>
+      <li>sell illegal goods or services, or anything Stripe doesn't allow;</li>
+      <li>harass or threaten people, or incite hatred or violence;</li>
+      <li>attack, scan or overload our systems or anyone else's, or get round our limits, quotas or confirm steps;</li>
+      <li>mine cryptocurrency.</li>
+    </ul>
+    <p>Report abuse to <a href="mailto:support@firmkit.cc">support@firmkit.cc</a>.</p>
+
+    <h3>6. Your apps and content</h3>
     <p>
-      Your companies can take payments through Open Polsia, which uses Stripe Connect. Each company gets its own
-      Stripe account in your name or your business's name. Stripe verifies who you are before you can take real
-      payments, and pays out to your bank account. Stripe's
-      <a href="https://stripe.com/legal/connect-account">Connected Account Agreement</a> applies to that account.
-    </p>
-    <p>
-      Open Polsia charges a platform fee on the payments your companies take through Open Polsia's payments,
-      by each company's revenue in a calendar month (UTC): 20% of the first €100, 10% of the part up to €1,000,
-      7.5% of the part up to €10,000 and 5% of the part above. For example, €150 in a month costs €25.
-      Revenue is what customers paid less what was refunded. Stripe deducts 20% automatically when a payment is
-      made; early the next month Open Polsia refunds the difference to the company's Stripe account. Revenue in
-      another currency counts at the exchange rate Stripe used for our fee. Stripe's own processing fees are
-      paid by Open Polsia out of this fee. When you refund a payment, the fee on the refunded amount is returned
-      to you: at once for payments of the current month, with the monthly refund for earlier months. This fee
-      comes on top of any Open Polsia subscription. We will tell you at least 30 days before we raise the fee.
-    </p>
-    <p>
-      You are the seller. You are responsible for what your companies sell, for their prices, for taxes such as
-      VAT, for refunds and customer service, and for following the law and Stripe's rules. Stripe may hold,
-      delay or reverse payouts, for example after a dispute.
+      What you and your assistant put on the service (apps, websites, documents, files, email, and the data your
+      apps collect) stays yours, and is your responsibility. You give us only the permission we need to store,
+      serve and process it to run the service. When your apps collect personal data from visitors or customers,
+      you decide what happens to it; we process it on your behalf only to run the service.
     </p>
     <p>
-      Your companies' AI agents and apps can create products, prices and checkouts. Actions that move money or
-      lower what customers pay, such as refunds, cancellations, discounts and long free trials, wait for your
-      approval in your dashboard, and refunds have a daily limit. You can see and revoke what you allowed in the
-      Payments section.
+      We may disable an app, stop an email or remove content that breaks these terms or the law, or that puts
+      people or the service at risk. Where we can, we tell you first; for serious abuse we act at once.
     </p>
 
-    <h3>3. Accounts</h3>
-    <p>You must provide accurate information when creating an account. You are responsible for maintaining the security of your account credentials.</p>
+    <h3>7. Email</h3>
+    <p>
+      Each company can send email from its own address, and on the Company plan from your own domain. Sending
+      is limited (now 20 emails a day per company). Email only people who expect to hear from you: no bought
+      lists, no bulk cold email, a working unsubscribe link in marketing email, and follow anti-spam law. We may
+      pause a company's sending when it causes complaints or bounces, or breaks these rules.
+    </p>
 
-    <h3>4. Acceptable Use</h3>
-    <p>You may not use the service for any unlawful purpose or to harm others. We reserve the right to suspend accounts that violate this policy.</p>
+    <h3>8. Your own domain</h3>
+    <p>
+      On the Company plan you can put apps on a domain you own. The domain stays yours: you pay your registrar
+      and you are responsible for its DNS. If you use Connect with Cloudflare, we only add the records the
+      domain needs and ask before we replace any. When the subscription ends or the company is deleted, the
+      domain is disconnected from the service.
+    </p>
 
-    <h3>5. Intellectual Property</h3>
-    <p>Content generated by AI agents on your behalf belongs to you. The Open Polsia platform itself is open source under its repository license.</p>
+    <h3>9. Payments through Stripe</h3>
+    <p>
+      Your companies can take payments through Stripe Connect. Each company gets its own Stripe account in your
+      name or your business's name. Stripe verifies who you are before you can take real payments, and pays out
+      to your bank account. Stripe's <a href="https://stripe.com/legal/connect-account">Connected Account
+      Agreement</a> applies to that account.
+    </p>
+    <p>
+      You are the seller (the merchant of record) for your own sales. You are responsible for what you sell,
+      your prices, taxes such as VAT, refunds, disputes, customer service, and for following the law and
+      Stripe's rules. Stripe may hold, delay or reverse payouts, for example after a dispute.
+    </p>
+    <p>
+      <strong>Our fee</strong> goes by each company's revenue in a calendar month (UTC), counted like tax
+      brackets: 20% of the first €100, 10% of the part up to €1,000, 7.5% of the part up to €10,000 and 5% of
+      the part above. €150 in a month costs €25. Revenue is what customers paid less what was refunded; a lost
+      dispute still counts as revenue. Stripe deducts 20% of each payment; early the next month we refund the
+      difference to the company's Stripe account. Another currency counts at the exchange rate Stripe used for
+      our fee; without one, the 20% stays. We pay Stripe's own processing fees out of our fee.
+    </p>
+    <p>
+      When you refund a payment, our fee on the refunded part goes back to you: at once for payments of the
+      current month, with the monthly refund for earlier months. The fee comes on top of the subscription.
+      We tell you at least 30 days before we raise it.
+    </p>
+    <p>
+      Live money waits for you: a live Stripe request from your assistant runs only after you confirm it, and an
+      app can make a kind of live request only after you allowed that kind. Live refunds are limited (now 3 a
+      day per company and about €500 a day per currency). Test mode runs at once.
+    </p>
 
-    <h3>6. Limitation of Liability</h3>
-    <p>Open Polsia is provided "as is" without warranty. We are not liable for any damages arising from the use of autonomous agents or the service.</p>
+    <h3>10. Subscription</h3>
+    <p>
+      There is a Free plan, and a Company plan per company, billed monthly in advance by Stripe. Prices are on the
+      <a href="/pricing">pricing page</a>. The Company plan starts with a 3-day free trial; cancel during the trial
+      and you pay nothing.
+    </p>
+    <p>
+      You can cancel any time in Stripe's billing portal (ask your assistant for the billing link). When the
+      subscription ends, or a payment fails, your companies go back to the Free plan: the website, documents and
+      email address stay, and the Company plan's features, such as apps with code and own domains, stop.
+    </p>
+    <p>
+      We don't refund a period that has started, except where the law requires it. We tell you at least 30 days
+      before we raise the price.
+    </p>
 
-    <h3>7. Changes</h3>
-    <p>We may update these terms at any time. Continued use of the service constitutes acceptance of the updated terms.</p>
+    <h3>11. Deleting your data</h3>
+    <p>
+      Deleted apps, files, repos and documents stay in the trash for 7 days, then they are deleted for good.
+      Deleting a company (which you confirm through a link) deletes its documents, apps and their data, repos,
+      files, secrets, domains and email at once, and can't be undone. Your live Stripe account and its records
+      stay with Stripe. To delete your account, email <a href="mailto:support@firmkit.cc">support@firmkit.cc</a>.
+      The <a href="/privacy">privacy policy</a> says what we keep and for how long.
+    </p>
+
+    <h3>12. Availability and changes</h3>
+    <p>
+      We work to keep the service running, but we don't promise it is always available or free of errors. We may
+      change, add or remove features. Keep your own copy of what matters: documents, files and repos can be
+      downloaded. If we stop the service, we tell you at least 30 days before, so you can take your data out.
+    </p>
+
+    <h3>13. Ending</h3>
+    <p>
+      You can stop at any time: cancel the subscription and delete your companies. We may suspend or close your
+      account if you break these terms, don't pay, or the law requires it; after a warning, or at once for
+      serious abuse.
+    </p>
+
+    <h3>14. Open source</h3>
+    <p>
+      The code is open source under the license in its
+      <a href="https://github.com/janwilmake/openpolsia">repository</a>. These terms cover the hosted service.
+    </p>
+
+    <h3>15. Warranty and liability</h3>
+    <p>
+      The service is provided "as is" and "as available", without warranties of any kind. We are not liable for
+      indirect or consequential loss, lost profit, lost data, or what your assistant does. Our total liability
+      for all claims together is limited to what you paid us (subscription and platform fees) in the 12 months
+      before the claim. Nothing here limits liability that the law doesn't allow us to limit, such as for intent
+      or gross negligence, or your rights as a consumer.
+    </p>
+
+    <h3>16. Changes to these terms</h3>
+    <p>
+      We may change these terms. We email you at least 30 days before a change that matters to you takes effect.
+      If you keep using the service after that, you accept the new terms.
+    </p>
+
+    <h3>17. Law</h3>
+    <p>
+      Dutch law applies. Disputes go to the competent court in the Netherlands (Rechtbank Noord-Nederland). If you
+      are a consumer, you keep the protection the law of your own country gives you.
+    </p>
+
+    <h3>18. Contact</h3>
+    <p>
+      Support: <a href="mailto:support@firmkit.cc">support@firmkit.cc</a>. Anything else:
+      <a href="mailto:jan@wilmake.com">jan@wilmake.com</a>.<br />
+      W, Groningen, the Netherlands. KvK 64843769, VAT NL002291615B66.
+    </p>
 
     <hr class="divider" />
     <div class="footer">
