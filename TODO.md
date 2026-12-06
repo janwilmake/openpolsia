@@ -12,7 +12,6 @@ What waits on whom. Updated by Claude at the end of every work session; last upd
 - [ ] **Read /terms and /privacy** (live) and check the promises not backed by code: 30-day notices, 18+, pausing mail after complaints.
 - [ ] **Decide**: email founders about the move and the lower tiered fee? Count lost disputes like refunds (no fee)?
 - [ ] **Say go or no**: mirror this repo to `firmkit-ai/firmkit` with a GitHub Action and a deploy key.
-- [ ] **Say go or no**: the Polsia-style onboarding steps (new company or grow, idea or surprise me) in the OAuth flow.
 - [ ] **Before 2 Jan**: test one month of fee refunds in Stripe test mode (expanded charge list).
 - [ ] **Test a routine trigger**: a Claude routine with an API trigger, `setRoutineTrigger`, then `testRoutineTrigger`; check the run has the Firmkit tools.
 - [ ] Later, your call: MCP Market remote listing ($69).
@@ -27,6 +26,14 @@ What waits on whom. Updated by Claude at the end of every work session; last upd
   - [ ] Later: Microsoft Copilot Studio (Partner Center), awesome-copilot (needs a root plugin.json in firmkit-agent; Claude can add it)
 
 ## In progress (Claude)
+
+Top 5, decided 6 Dec:
+- [ ] Funnel per store: connection → company → live site → sign-up → sale → week-2 active, on `/admin/metrics`.
+- [ ] First 5 minutes: Polsia-style onboarding in the OAuth flow, then `start-my-business` to a live site with a sign-up form.
+- [ ] Weekly routine 100%: the routine mails the founder; nudge emails until it is set up (Jan OKs the email text before it goes out).
+- [ ] Email from apps: plan in `research/email-from-apps.md` (Stripe-like proxy or simpler).
+- [ ] Tool waves by return per line of code, first-party only: analysis in `research/tools-roi.md`.
+- [ ] ROADMAP.md rewritten for MCP-only + Firmkit.
 
 - [ ] Pages per AI client (`/claude`, `/claude-code`, `/chatgpt`, `/cursor`, `/codex`, `/gemini`, `/vscode`) and `/vs/polsia`, `/vs/diy`; then deploy.
 - [ ] ChatGPT demo video (5 test cases in ChatGPT), after the reviewer login.
