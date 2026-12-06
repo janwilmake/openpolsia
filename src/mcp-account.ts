@@ -39,6 +39,7 @@ import { activateCompany, getPlan, isInactive, nextSwitchAt, setPreferredActivat
 import { createCheckoutSession, createOrGetCustomer, createPortalSession, createSubscriptionUpdateSession } from "./stripe";
 import { CONSENT_HEADERS, deleteConfirmPageHTML, deleteMessagePageHTML } from "./pages/mcp-consent";
 import { brandOfHost } from "./brand";
+import { pricingUrl } from "./mcp-chatgpt";
 import type { Company, Env } from "./types";
 
 export const SESSION_HEADER = "Mcp-Session-Id";
@@ -71,6 +72,9 @@ export interface McpState {
   company: McpCompany | null;
   /** The platform origin (links point there) */
   origin: string;
+  /** A ChatGPT connection (mcp-chatgpt.ts): no billing tool, plan answers
+   *  point to the pricing page */
+  chatgpt?: boolean;
 }
 
 // ---------- Which company ----------
@@ -235,7 +239,10 @@ const ACCOUNT_TOOLS: McpToolDef[] = [
 ];
 
 export const ACCOUNT_TOOL_NAMES = ACCOUNT_TOOLS.map((t) => t.name);
-export const accountTools = (): McpToolDef[] => ACCOUNT_TOOLS.map((t) => ({ ...t }));
+/** The account tools; a ChatGPT connection's texts name no billing (mcp.ts
+ *  leaves the billing tool itself out for it, mcp-chatgpt.ts). */
+export const accountTools = (chatgpt = false): McpToolDef[] =>
+  ACCOUNT_TOOLS.map((t) => (chatgpt && t.name === "createCompany" ? { ...t, description: t.description.replace(/: see activateCompany and billing\.$/, ": see activateCompany.") } : { ...t }));
 
 /** Stripe for billing, replaced in the checks (no network there). */
 export const billingApi = {
@@ -292,6 +299,8 @@ async function founder(env: Env, userId: string): Promise<{ id: string; email: s
 export async function runAccountTool(env: Env, waitUntil: (p: Promise<unknown>) => void, state: McpState, name: string, a: Record<string, any>): Promise<McpCallAnswer | null> {
   const db = env.DB;
   const userId = state.grant.user_id;
+  // A plan answer: ChatGPT's points to the pricing page, never to billing
+  const planHint = (others: string, chatgpt: string) => (state.chatgpt ? chatgpt.replace("<pricing>", pricingUrl(state.origin)) : others);
   if (name === "whoami" && !state.company) return whoamiWithoutCompany(env, state);
   if (!ACCOUNT_TOOL_NAMES.includes(name)) return null;
   const extra = Object.keys(a).filter((k) => !Object.prototype.hasOwnProperty.call((ACCOUNT_TOOLS.find((t) => t.name === name)!.inputSchema as any).properties, k));
@@ -313,7 +322,7 @@ export async function runAccountTool(env: Env, waitUntil: (p: Promise<unknown>) 
         })),
         plan: plan.subscribed
           ? { subscribed: true, companiesCovered: plan.count, nextSwapAt: nextSwitchAt(plan) }
-          : { subscribed: false, note: "Free plan: every company is usable, within the free plan's limits. billing subscribe gives a link to subscribe." },
+          : { subscribed: false, note: planHint("Free plan: every company is usable, within the free plan's limits. billing subscribe gives a link to subscribe.", "Free plan: every company is usable, within the free plan's limits. The plans: <pricing>.") },
         workingOn: state.company ? state.company.slug : null
       });
     }
@@ -331,7 +340,7 @@ export async function runAccountTool(env: Env, waitUntil: (p: Promise<unknown>) 
         companyArgument: state.sessionHash
           ? "A company tool's company argument (slug or id) still picks another company for that call only."
           : `Other chats and scheduled tasks on this connection without a session follow this switch too. To be sure, pass company "${c.slug}" to each company tool.`,
-        ...(isInactive(plan, c) ? { inactive: "Not covered by the founder's plan right now: activateCompany, or billing companies." } : {})
+        ...(isInactive(plan, c) ? { inactive: planHint("Not covered by the founder's plan right now: activateCompany, or billing companies.", "Not covered by the founder's plan right now: activateCompany (the plans: <pricing>).") } : {})
       });
     }
 
@@ -357,7 +366,7 @@ export async function runAccountTool(env: Env, waitUntil: (p: Promise<unknown>) 
         company: companyView(c),
         workingOn: `This ${state.sessionHash ? "session" : "connection"} works on it now.`,
         next: "No setup runs by itself. Work out the business with the founder, then updateCompany (name, slug, description) and the website in apps/site/.",
-        ...(isInactive(plan, c) ? { inactive: "The founder's plan covers no more companies: activateCompany (with replace), or billing companies." } : {})
+        ...(isInactive(plan, c) ? { inactive: planHint("The founder's plan covers no more companies: activateCompany (with replace), or billing companies.", "The founder's plan covers no more companies: activateCompany (with replace). The plans: <pricing>.") } : {})
       });
     }
 
@@ -390,7 +399,7 @@ export async function runAccountTool(env: Env, waitUntil: (p: Promise<unknown>) 
       if (!r.ok) {
         if (r.needsReplace) {
           const { results } = await db.prepare(`SELECT slug FROM "company" WHERE user_id = ? AND active = 1`).bind(userId).all<{ slug: string }>();
-          return fail("The plan's companies are all active. Name one to pause with replace, or billing companies gives the founder a link to add one.", { active: (results ?? []).map((x) => x.slug) });
+          return fail(planHint("The plan's companies are all active. Name one to pause with replace, or billing companies gives the founder a link to add one.", "The plan's companies are all active. Name one to pause with replace (the plans: <pricing>)."), { active: (results ?? []).map((x) => x.slug) });
         }
         return fail(r.error, r.nextSwitchAt ? { nextSwitchAt: r.nextSwitchAt } : {});
       }
