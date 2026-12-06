@@ -1488,17 +1488,8 @@ async function emailFounderAboutPayment(env: Env, companyId: string, event: any)
   );
 }
 
-const ZERO_DECIMAL = ["bif", "clp", "djf", "gnf", "jpy", "kmf", "krw", "mga", "pyg", "rwf", "ugx", "vnd", "vuv", "xaf", "xof", "xpf"];
-/** An amount in a currency's smallest unit as text ("€12.50"). */
-export function moneyText(amount: number, currency: string): string {
-  const cur = String(currency || "").toLowerCase();
-  const value = ZERO_DECIMAL.includes(cur) ? amount : amount / 100;
-  try {
-    return new Intl.NumberFormat("en", { style: "currency", currency: cur.toUpperCase() }).format(value);
-  } catch {
-    return `${value.toFixed(2)} ${cur.toUpperCase()}`;
-  }
-}
+export { moneyText } from "./money";
+import { moneyText } from "./money";
 
 export interface AccountView {
   /** none: no account; setting_up: requirements left; ready: charges on */
