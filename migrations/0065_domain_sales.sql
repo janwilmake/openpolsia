@@ -42,6 +42,7 @@ CREATE TABLE IF NOT EXISTS domain_registration (
   renewal_paid_for TEXT,                  -- the expires_at the last renewal charge was for
   renewal_failed_for TEXT,                -- the expires_at whose renewal charge failed
   checked_at TEXT,                        -- last read from Cloudflare
+  missing_since TEXT,                     -- first 404 from Cloudflare not yet confirmed (gone only when confirmed)
   transfer_requested_at TEXT,
   transfer_state TEXT,                    -- requested | done
   created_at TEXT NOT NULL,

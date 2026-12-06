@@ -194,7 +194,16 @@ export async function handleWebhook(
 
   // Domains bought here: purchases, renewals, and refunds or disputes of
   // their payments (domain-sales.ts)
-  if (await handleDomainSaleEvent(env, event as unknown as { type: string; data: { object: any } })) return Response.json({ received: true });
+  // A domain event that failed (not set up, D1 or Stripe errors): 500, so
+  // Stripe sends it again; nothing is acknowledged that wasn't handled
+  let domainEvent = false;
+  try {
+    domainEvent = await handleDomainSaleEvent(env, event as unknown as { type: string; data: { object: any } });
+  } catch (e) {
+    console.error("domain stripe event failed", event.type, String((e as Error)?.message || e).slice(0, 200));
+    return Response.json({ error: "Domain event not handled, retry" }, { status: 500 });
+  }
+  if (domainEvent) return Response.json({ received: true });
   // The usage wallet's top-ups, recharges, their refunds and disputes
   // (wallet-stripe.ts); everything else is the subscription's
   if (await handleWalletEvent(env, event as unknown as { type: string; data: { object: any } })) return Response.json({ received: true });

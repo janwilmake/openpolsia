@@ -29,6 +29,7 @@ import {
   checkoutParams,
   cleanBuyName,
   cleanContact,
+  checkSalesSetup,
   domainSalesActive,
   domainSalesTick,
   followRegistration,
@@ -39,6 +40,7 @@ import {
   refreshRegistrations,
   requestTransferOut,
   runDomainRenewals,
+  settleRenewal,
   type RegRow,
   type StripePayment
 } from "../src/capabilities/domains/domain-sales";
@@ -113,6 +115,8 @@ interface FakeCf {
   getFails: boolean;
   /** PATCH registrations/{d} answers 500 */
   patchFails: boolean;
+  /** GET registrations' paging: page numbers, a cursor, or no result_info at all */
+  listMode: "pages" | "cursor" | "none";
   registrations: Map<string, { status: string; expires_at: string; auto_renew: boolean; created_at: string }>;
   zones: Map<string, string>;
   dns: Map<string, { id: string; type: string; name: string; content: string; comment?: string }[]>;
@@ -120,7 +124,7 @@ interface FakeCf {
 }
 let cf: FakeCf;
 function resetCf() {
-  cf = { prices: new Map(), register: "201", status: null, getFails: false, patchFails: false, registrations: new Map(), zones: new Map(), dns: new Map(), calls: [] };
+  cf = { prices: new Map(), register: "201", status: null, getFails: false, patchFails: false, listMode: "pages", registrations: new Map(), zones: new Map(), dns: new Map(), calls: [] };
 }
 const REG_ACCOUNT = "acc_reg";
 resetCf();
@@ -156,7 +160,17 @@ globalThis.fetch = (async (input: any, init?: any) => {
     assert.equal(m[1], REG_ACCOUNT, "the registrar account, never the platform's");
     const rest = m[3];
     if (rest === "/registrations" && method === "GET") {
-      return cfJson([...cf.registrations].map(([d, r]) => ({ domain_name: d, ...r })));
+      const all = [...cf.registrations].map(([d, r]) => ({ domain_name: d, ...r }));
+      const per = Number(url.searchParams.get("per_page")) || 100;
+      const body = (result: unknown, info: unknown) => new Response(JSON.stringify({ success: true, errors: [], messages: [], result, ...(info ? { result_info: info } : {}) }), { status: 200 });
+      if (cf.listMode === "none") return body(all, null);
+      if (cf.listMode === "cursor") {
+        const at = Number(url.searchParams.get("cursor") || 0);
+        const next = at + per < all.length ? String(at + per) : undefined;
+        return body(all.slice(at, at + per), { count: Math.min(per, all.length - at), total_count: all.length, cursors: next ? { after: next } : {} });
+      }
+      const page = Number(url.searchParams.get("page")) || 1;
+      return body(all.slice((page - 1) * per, page * per), { page, per_page: per, total_pages: Math.max(1, Math.ceil(all.length / per)), total_count: all.length });
     }
     if (rest === "/domain-check" && method === "POST") {
       return cfJson({
@@ -243,6 +257,8 @@ const stripeCalls: { op: string; args: any }[] = [];
 const payments = new Map<string, StripePayment>();
 let chargeMode: "succeeded" | "declined" | "network" = "succeeded";
 let refundFails = false;
+let refundAlready = false;
+let refundAmount: number | null = null;
 domainStripe.customer = async () => "cus_ada";
 domainStripe.checkout = async (_env, o) => {
   stripeCalls.push({ op: "checkout", args: o });
@@ -266,7 +282,8 @@ domainStripe.charge = async (_env, o) => {
 domainStripe.refund = async (_env, o) => {
   stripeCalls.push({ op: "refund", args: o });
   if (refundFails) throw Object.assign(new Error("Stripe is down"), { type: "StripeConnectionError" });
-  return { id: `re_${o.key}`, status: "succeeded" };
+  if (refundAlready) throw Object.assign(new Error("Charge has already been refunded."), { type: "StripeInvalidRequestError", code: "charge_already_refunded" });
+  return { id: `re_${o.key}`, status: "succeeded", ...(refundAmount !== null ? { amount: refundAmount } : {}) };
 };
 // Stripe Tax (Tax Calculation API), mocked: 21% VAT
 let taxFails = false;
@@ -733,22 +750,75 @@ await test("429 and 5xx: tried again, never refunded on the spot", async () => {
   assert.equal(reg(db, "busy.com")!.state, "registered");
 });
 
-await test("daily reconcile: a registration in the account without a live purchase, and a purchase Cloudflare doesn't list, alert the owner", async () => {
+await test("daily reconcile: a registration in the account without a live purchase, and a purchase Cloudflare doesn't list, alert the owner; 'missing' only from a complete list (result_info), paged by numbers or a cursor", async () => {
   resetCf();
   emails.length = 0;
   const { db, d1 } = freshDb();
   const env = envOf(d1);
   await registered(db, env, "mybakery.com", 300);
-  assert.deepEqual(await reconcileRegistrations(env), { orphans: [], missing: [] });
+  assert.deepEqual(await reconcileRegistrations(env), { orphans: [], missing: [], complete: true });
   assert.ok(!emails.some((m) => /Domains:/.test(m.subject)));
   cf.registrations.set("stray.com", { status: "active", expires_at: new Date(Date.now() + 365 * DAY).toISOString(), auto_renew: true, created_at: new Date().toISOString() });
   cf.registrations.delete("mybakery.com");
-  assert.deepEqual(await reconcileRegistrations(env), { orphans: ["stray.com"], missing: ["mybakery.com"] });
+  assert.deepEqual(await reconcileRegistrations(env), { orphans: ["stray.com"], missing: ["mybakery.com"], complete: true });
   const alert = emails.find((m) => m.to === "owner@op.example" && /Domains: 1 in Cloudflare without a purchase, 1 purchases not in Cloudflare/.test(m.subject))!;
   assert.match(alert.html!, /stray\.com/);
+  // No result_info: the list may be cut short, so nothing is called missing
+  cf.listMode = "none";
+  assert.deepEqual(await reconcileRegistrations(env), { orphans: ["stray.com"], missing: [], complete: false });
+  // 250 registrations: three pages by number, or a cursor, all collected
+  for (let i = 0; i < 249; i++) cf.registrations.set(`bulk${i}.com`, { status: "active", expires_at: "2030-01-01T00:00:00.000Z", auto_renew: true, created_at: "2026-01-01T00:00:00.000Z" });
+  for (const mode of ["pages", "cursor"] as const) {
+    cf.listMode = mode;
+    cf.calls.length = 0;
+    const r = (await reconcileRegistrations(env))!;
+    assert.equal(r.complete, true, mode);
+    assert.equal(r.orphans.length, 250, mode);
+    assert.equal(cf.calls.filter((c) => c.method === "GET" && /\/registrations\?/.test(c.path)).length, 3, mode);
+  }
 });
 
-await test("paid twice (an old checkout paid after it was replaced): refunded; a refund that fails stays 'failed' and the tick retries it", async () => {
+await test("refresh: one 404 isn't enough; gone only when a complete list lacks it, or a second 404 on a later day", async () => {
+  resetCf();
+  const { db, d1 } = freshDb();
+  const env = envOf(d1);
+  await registered(db, env, "mybakery.com", 300);
+  // 404, but the (complete) list still has it: a glitch, nothing changes
+  cf.getFails = false;
+  const keep = cf.registrations.get("mybakery.com")!;
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = (async (input: any, init?: any) => {
+    const u = String(typeof input === "string" ? input : input.url);
+    if (/\/registrar\/registrations\/mybakery\.com$/.test(new URL(u).pathname)) return new Response(JSON.stringify({ success: false, errors: [{ code: 404, message: "not found" }], result: null }), { status: 404 });
+    return realFetch(input, init);
+  }) as typeof fetch;
+  try {
+    await refreshRegistrations(env);
+    assert.equal(reg(db, "mybakery.com")!.state, "registered");
+    assert.ok(reg(db, "mybakery.com")!.missing_since, "the first 404 remembered");
+    // No usable list (no result_info) and gone from it: still one day only
+    cf.listMode = "none";
+    cf.registrations.delete("mybakery.com");
+    await refreshRegistrations(env);
+    assert.equal(reg(db, "mybakery.com")!.state, "registered", "same day: not yet");
+    // The next day, still 404: gone
+    await refreshRegistrations(env, Date.now() + DAY);
+    assert.equal(reg(db, "mybakery.com")!.state, "lapsed");
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+  // Found again before that: the 404 is forgotten
+  const b = freshDb();
+  resetCf();
+  const env2 = envOf(b.d1);
+  await registered(b.db, env2, "back.com", 300);
+  b.db.prepare(`UPDATE domain_registration SET missing_since = '2020-01-01T00:00:00.000Z' WHERE domain = 'back.com'`).run();
+  await refreshRegistrations(env2);
+  assert.equal(reg(b.db, "back.com")!.missing_since, null);
+  assert.ok(keep);
+});
+
+await test("paid twice (an old checkout paid after it was replaced): refunded; a refund that fails stays 'failed' and the tick retries it; 'already refunded' after Stripe's key window counts as done", async () => {
   resetCf();
   emails.length = 0;
   stripeCalls.length = 0;
@@ -770,42 +840,127 @@ await test("paid twice (an old checkout paid after it was replaced): refunded; a
   assert.equal(row.refund_id, null);
   assert.ok(emails.some((m) => m.to === "owner@op.example" && /refund pending/.test(m.subject) && /tried again every 15 minutes/.test(m.html || "")));
   assert.equal(registerCalls().length, 0, "never registered");
+  // A day later Stripe says it was refunded already (the key's 24 hours are over): done
   refundFails = false;
-  await domainSalesTick(env, Date.now() + 10 * 60_000);
+  refundAlready = true;
+  try {
+    await domainSalesTick(env, Date.now() + 10 * 60_000);
+  } finally {
+    refundAlready = false;
+  }
   row = q(db, `SELECT * FROM domain_registration WHERE id = ?`, first.id)[0];
   assert.equal(row.state, "refunded");
-  assert.equal(stripeCalls.filter((c) => c.op === "refund").pop()!.args.key, `domain-refund-${first.id}`);
+  assert.equal(row.refund_id, "already_refunded");
   assert.equal(reg(db, "twice.com")!.state, "checkout", "the new checkout is untouched");
 });
 
-await test("sandbox rows stay in the sandbox: the live worker's crons don't touch them; the sandbox worker's don't touch live rows", async () => {
+await test("refunds record what Stripe refunded (VAT included)", async () => {
+  resetCf();
+  stripeCalls.length = 0;
+  const { db, d1 } = freshDb();
+  const env = envOf(d1);
+  cf.prices.set("vat.com", { registrable: true });
+  await route(env, "POST", "/api/company/c1/registrations/checkout", { ...FORM, domain: "vat.com" });
+  cf.register = "400";
+  refundAmount = 1573;
+  try {
+    await pay(env, db, "vat.com", { cents: 1573 });
+  } finally {
+    refundAmount = null;
+  }
+  const r = q(db, `SELECT amount_cents FROM domain_payment WHERE kind = 'refund'`)[0];
+  assert.equal(r.amount_cents, 1573);
+});
+
+await test("the plan is checked again at payment: ended meanwhile, refunded", async () => {
+  resetCf();
+  stripeCalls.length = 0;
+  const { db, d1 } = freshDb();
+  const env = envOf(d1);
+  cf.prices.set("late-plan.com", { registrable: true });
+  await route(env, "POST", "/api/company/c1/registrations/checkout", { ...FORM, domain: "late-plan.com" });
+  db.prepare(`UPDATE user_billing SET subscription_status = 'cancelled' WHERE user_id = 'u1'`).run();
+  await pay(env, db, "late-plan.com");
+  assert.equal(reg(db, "late-plan.com")!.state, "refunded");
+  assert.match(reg(db, "late-plan.com")!.error!, /Company plan/);
+  assert.equal(registerCalls().length, 0);
+});
+
+await test("caps at the claim: two payments at once for the last place of the day: one registers, the other is refunded", async () => {
+  resetCf();
+  stripeCalls.length = 0;
+  const { db, d1 } = freshDb();
+  const env = envOf(d1);
+  for (const n of ["p1.com", "p2.com", "p3.com", "p4.com"]) {
+    cf.prices.set(n, { registrable: true });
+    await route(env, "POST", "/api/company/c1/registrations/checkout", { ...FORM, domain: n });
+  }
+  await pay(env, db, "p1.com");
+  await pay(env, db, "p2.com");
+  await Promise.all([pay(env, db, "p3.com"), pay(env, db, "p4.com")]);
+  const states = ["p3.com", "p4.com"].map((n) => reg(db, n)!.state).sort();
+  assert.deepEqual(states, ["refunded", "registered"]);
+});
+
+await test("DNS: a record of a domain that left (lapsed, transferred out) can't be deleted", async () => {
   resetCf();
   const { db, d1 } = freshDb();
+  const env = envOf(d1);
+  await registered(db, env, "mybakery.com", 300);
+  const zone = cf.zones.get("mybakery.com")!;
+  await route(env, "POST", "/api/company/c1/registrations/mybakery.com/dns", { op: "add", type: "TXT", name: "@", content: "x=1" });
+  const txt = cf.dns.get(zone)!.find((r) => r.type === "TXT")!;
+  db.prepare(`UPDATE domain_registration SET state = 'transferred_out' WHERE domain = 'mybakery.com'`).run();
+  const r = await route(env, "POST", "/api/company/c1/registrations/mybakery.com/dns", { op: "delete", id: txt.id });
+  assert.equal(r!.status, 400);
+  assert.ok(cf.dns.get(zone)!.some((x) => x.id === txt.id));
+});
+
+await test("DOMAIN_SALES_SANDBOX doesn't pause live rows: each row's calls go to its own registrar, from either worker", async () => {
+  resetCf();
+  stripeCalls.length = 0;
+  const { db, d1 } = freshDb();
+  // A live domain, due for renewal
+  const live = envOf(d1);
+  await registered(db, live, "real.com", 34);
+  // Then the worker runs in sandbox mode, and a sandbox purchase is running
   const box = envOf(d1, { DOMAIN_SALES_SANDBOX: "1" });
   cf.register = "202";
   cf.prices.set("box.com", { registrable: true });
   await route(box, "POST", "/api/company/c1/registrations/checkout", { ...FORM, domain: "box.com" });
-  assert.equal(reg(db, "box.com")!.state, "registering");
   assert.equal(reg(db, "box.com")!.sandbox, 1);
-  const live = envOf(d1);
+  cf.calls.length = 0;
+  // The sandbox worker still renews the live domain (live registrar), never charges the sandbox one
+  assert.deepEqual(await runDomainRenewals(box), { charged: 1, failed: 0 });
+  assert.equal(reg(db, "real.com")!.renewal_paid_for, reg(db, "real.com")!.expires_at);
+  await refreshRegistrations(box);
+  assert.ok(cf.calls.some((c) => c.path.includes("/registrar/registrations/real.com")), "the live row read from the live registrar");
+  // The live worker follows the sandbox row, through the sandbox registrar only
   cf.calls.length = 0;
   cf.status = { state: "succeeded" };
   await domainSalesTick(live, Date.now() + 20 * 60_000);
-  await refreshRegistrations(live);
-  assert.equal(cf.calls.filter((c) => c.path.includes("/registrar/")).length, 0, "no live registrar call for a sandbox row");
-  assert.equal(reg(db, "box.com")!.state, "registering");
-  await domainSalesTick(box, Date.now() + 20 * 60_000);
   assert.equal(reg(db, "box.com")!.state, "registered");
-  assert.ok(cf.calls.every((c) => !c.path.startsWith("/accounts/") || c.path.includes("/registrar-sandbox/")));
+  const boxCalls = cf.calls.filter((c) => c.path.includes("box.com"));
+  assert.ok(boxCalls.length && boxCalls.every((c) => c.path.includes("/registrar-sandbox/")));
 });
 
-await test("registrar account: required, separate from the platform's; without it nothing runs", async () => {
+await test("registrar account: required, separate from the platform's; without it nothing runs, a domain's Stripe event answers 500 (retried) with an owner alert, and the daily check alerts when DOMAIN_SALES is set", async () => {
+  emails.length = 0;
   const { d1 } = freshDb();
   const noAccount = envOf(d1, { CF_REGISTRAR_ACCOUNT_ID: undefined });
   assert.equal(await route(noAccount, "GET", "/dashboard/c1/domains"), null);
-  assert.equal(await handleDomainSaleEvent(noAccount, { type: "checkout.session.completed", data: { object: { metadata: { op_kind: "domain_purchase" } } } }), false);
   const t = companyInfoTools({ db: d1, env: noAccount, companyId: "c1", sql: { exec: () => [] }, mcp: { origin: ORIGIN } } as any).checkDomain as any;
   assert.deepEqual(Object.keys(t.inputSchema.shape).sort(), ["app", "env"]);
+  // Someone else's event: passed on as before
+  assert.equal(await handleDomainSaleEvent(noAccount, { type: "checkout.session.completed", data: { object: { metadata: { op_kind: "wallet_topup" } } } }), false);
+  // A domain's: not acknowledged
+  const res = await webhook(noAccount, "checkout.session.completed", { id: "cs_x", object: "checkout.session", mode: "payment", payment_status: "paid", payment_intent: "pi_x", metadata: { op_kind: "domain_purchase", registration_id: "dr_x" } });
+  assert.equal(res.status, 500);
+  assert.ok(emails.some((m) => m.to === "owner@op.example" && /CF_REGISTRAR_TOKEN or CF_REGISTRAR_ACCOUNT_ID is missing/.test(m.subject)));
+  assert.equal(await checkSalesSetup(noAccount), false);
+  assert.ok(emails.some((m) => m.to === "owner@op.example" && /DOMAIN_SALES is set, but the registrar isn't/.test(m.subject)));
+  assert.equal(await checkSalesSetup(envOf(d1, { CF_REGISTRAR_ACCOUNT_ID: undefined, DOMAIN_SALES: undefined })), true, "off: nothing to say");
+  assert.equal(await checkSalesSetup(envOf(d1)), true);
 });
 
 // ---------- Renewals ----------
@@ -970,6 +1125,52 @@ await test("renewal payments that can't count are refunded (per payment) with an
   refunds = stripeCalls.filter((c) => c.op === "refund");
   assert.equal(refunds.pop()!.args.key, "domain-renew-refund-pi_old");
   assert.equal(reg(db, "mybakery.com")!.renewal_paid_for, row.expires_at);
+});
+
+await test("B2: the same renewal payment settled twice at once (the cron's charge answer and its webhook): counted once, never refunded, one tax transaction", async () => {
+  resetCf();
+  emails.length = 0;
+  stripeCalls.length = 0;
+  const { db, d1 } = freshDb();
+  const env = envOf(d1, { STRIPE_TAX: "1" });
+  const row = await registered(db, env, "mybakery.com", 34);
+  const meta = { op_kind: "domain_renewal_charge", registration_id: row.id, for_expiry: row.expires_at!, domain: row.domain, user_id: "u1", tax_calculation: "taxcalc_b2", tax_cents: "294" };
+  payments.set("pi_b2", { id: "pi_b2", status: "succeeded", amount_received: 1694, currency: "usd", metadata: meta, customer: "cus_ada", payment_method: "pm_card" });
+  for (let round = 0; round < 3; round++) {
+    await Promise.all([
+      settleRenewal(env, row.id, "pi_b2", row.expires_at!),
+      webhook(env, "payment_intent.succeeded", { id: "pi_b2", object: "payment_intent", metadata: meta }),
+      settleRenewal(env, row.id, "pi_b2", row.expires_at!)
+    ]);
+  }
+  assert.equal(stripeCalls.filter((c) => c.op === "refund").length, 0, "never refunded");
+  assert.equal(stripeCalls.filter((c) => c.op === "taxRecord").length, 1, "one tax transaction");
+  assert.equal(reg(db, "mybakery.com")!.renewal_paid_for, row.expires_at);
+  const rows = q(db, `SELECT state, tax_transaction_id FROM domain_payment WHERE payment_intent_id = 'pi_b2'`);
+  assert.deepEqual(rows, [{ state: "succeeded", tax_transaction_id: "tax_txn_pi_b2" }]);
+  assert.equal(emails.filter((m) => /renewal paid/.test(m.subject)).length, 1);
+  // Two different payments for the same year at once: one counts, the other is refunded (and the counted one never)
+  payments.set("pi_b2_other", { id: "pi_b2_other", status: "succeeded", amount_received: 1694, currency: "usd", metadata: { ...meta, op_kind: "domain_renewal", tax_calculation: "" }, customer: "cus_ada", payment_method: "pm_card" });
+  await Promise.all([settleRenewal(env, row.id, "pi_b2_other", row.expires_at!), settleRenewal(env, row.id, "pi_b2", row.expires_at!)]);
+  const refunds = stripeCalls.filter((c) => c.op === "refund").map((c) => c.args.paymentIntent);
+  assert.deepEqual(refunds, ["pi_b2_other"]);
+  assert.equal(reg(db, "mybakery.com")!.renewal_paid_for, row.expires_at);
+});
+
+await test("B2: two different renewal payments for the same year settled at once: exactly one counts, the other is refunded", async () => {
+  resetCf();
+  stripeCalls.length = 0;
+  const { db, d1 } = freshDb();
+  const env = envOf(d1);
+  const row = await registered(db, env, "race2.com", 34);
+  const meta = { op_kind: "domain_renewal", registration_id: row.id, for_expiry: row.expires_at!, domain: row.domain, user_id: "u1" };
+  for (const id of ["pi_x1", "pi_x2"]) payments.set(id, { id, status: "succeeded", amount_received: 1400, currency: "usd", metadata: meta, customer: "cus_ada", payment_method: "pm_card" });
+  await Promise.all([settleRenewal(env, row.id, "pi_x1", row.expires_at!), settleRenewal(env, row.id, "pi_x2", row.expires_at!)]);
+  const counted = q(db, `SELECT payment_intent_id FROM domain_payment WHERE kind = 'renewal' AND state = 'succeeded'`).map((r) => r.payment_intent_id);
+  const refunded = stripeCalls.filter((c) => c.op === "refund").map((c) => c.args.paymentIntent);
+  assert.equal(counted.length, 1);
+  assert.equal(refunded.length, 1);
+  assert.notEqual(counted[0], refunded[0], "never the one that counted");
 });
 
 await test("renewal by hand only when due or failed; none while a transfer out is requested", async () => {

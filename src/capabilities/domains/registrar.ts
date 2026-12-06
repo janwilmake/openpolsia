@@ -67,6 +67,18 @@ export interface CfAnswer<T> {
   status: number;
   result: T | null;
   error?: { code?: number; message: string };
+  /** Paging of a list (Cloudflare's result_info): page counts or a cursor */
+  info?: ResultInfo | null;
+}
+
+export interface ResultInfo {
+  page?: number;
+  per_page?: number;
+  count?: number;
+  total_count?: number;
+  total_pages?: number;
+  cursor?: string;
+  cursors?: { after?: string };
 }
 
 async function call<T>(env: Env, method: string, path: string, body?: unknown): Promise<CfAnswer<T>> {
@@ -76,13 +88,13 @@ async function call<T>(env: Env, method: string, path: string, body?: unknown): 
       headers: { Authorization: `Bearer ${env.CF_REGISTRAR_TOKEN}`, "Content-Type": "application/json" },
       body: body === undefined ? undefined : JSON.stringify(body)
     });
-    const data = (await res.json().catch(() => null)) as { success?: boolean; result?: T; errors?: { code?: number; message?: string }[] } | null;
+    const data = (await res.json().catch(() => null)) as { success?: boolean; result?: T; errors?: { code?: number; message?: string }[]; result_info?: ResultInfo } | null;
     if (!res.ok || !data?.success) {
       const err = data?.errors?.[0];
       console.log("cloudflare registrar api error", method, path.split("?")[0].replace(/[0-9a-f]{32}/g, ":id"), res.status, err?.code);
       return { ok: false, status: res.status, result: (data?.result as T) ?? null, error: { code: err?.code, message: String(err?.message || `Cloudflare returned ${res.status}`).slice(0, 300) } };
     }
-    return { ok: true, status: res.status, result: (data.result as T) ?? null };
+    return { ok: true, status: res.status, result: (data.result as T) ?? null, info: data.result_info ?? null };
   } catch (e) {
     console.log("cloudflare registrar request failed", method, String(e).slice(0, 120));
     return { ok: false, status: 0, result: null, error: { message: "Couldn't reach Cloudflare." } };
@@ -211,26 +223,42 @@ export async function setAutoRenew(env: Env, sandbox: boolean, domain: string, o
   return call(env, "PATCH", p, { auto_renew: on });
 }
 
-/** GET registrations: every domain registered in our account (the daily
- *  reconcile). Pages of 100 with page=N (the docs don't describe the
- *  paging: it stops at a short page, or a page with nothing new), at most
- *  50 pages. null when Cloudflare didn't answer. */
-export async function listRegistrations(env: Env, sandbox: boolean): Promise<Registration[] | null> {
-  const out: Registration[] = [];
+/** GET registrations: every domain registered in the registrar account
+ *  (the daily reconcile and the refresh's confirmation). Follows
+ *  Cloudflare's result_info: a cursor (cursor / cursors.after) or page
+ *  numbers (total_pages), at most 50 requests. `complete` only when
+ *  result_info's total_count is known and equals what was collected: a
+ *  caller never concludes "not there" from a list that may be cut short.
+ *  null when Cloudflare didn't answer. */
+export async function listRegistrations(env: Env, sandbox: boolean): Promise<{ items: Registration[]; complete: boolean } | null> {
+  const items: Registration[] = [];
   const seen = new Set<string>();
+  let total: number | null = null;
+  let cursor: string | null = null;
   for (let page = 1; page <= 50; page++) {
-    const p = await registrarPath(env, sandbox, `/registrations?per_page=100&page=${page}`);
+    const q: string = cursor ? `cursor=${encodeURIComponent(cursor)}&per_page=100` : `page=${page}&per_page=100`;
+    const p = await registrarPath(env, sandbox, `/registrations?${q}`);
     if (!p) return null;
     const r = await call<Registration[]>(env, "GET", p);
     if (!r.ok || !Array.isArray(r.result)) return null;
-    const fresh = r.result.filter((x) => x?.domain_name && !seen.has(x.domain_name.toLowerCase()));
-    for (const x of fresh) {
-      seen.add(x.domain_name.toLowerCase());
-      out.push(x);
+    for (const x of r.result) {
+      const d = String(x?.domain_name || "").toLowerCase();
+      if (d && !seen.has(d)) {
+        seen.add(d);
+        items.push(x);
+      }
     }
-    if (r.result.length < 100 || !fresh.length) break;
+    const info = r.info;
+    if (typeof info?.total_count === "number") total = info.total_count;
+    const next = info?.cursors?.after || info?.cursor || null;
+    if (next && next !== cursor && r.result.length) {
+      cursor = next;
+      continue;
+    }
+    if (!cursor && typeof info?.total_pages === "number" && page < info.total_pages) continue;
+    break;
   }
-  return out;
+  return { items, complete: total !== null && items.length === total };
 }
 
 // ---------- The domain's zone and DNS records (our account) ----------
