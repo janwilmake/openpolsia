@@ -59,11 +59,11 @@ import { handleMcpFileLink, FILE_LINK_PATH } from "./mcp-files";
 import { handleMcpOAuth, listCompanyGrants, listUserGrants, revokeGrant, pruneMcpAuth, MCP_PATH } from "./mcp-oauth";
 import { handleDeleteLink, DELETE_LINK_PATH } from "./mcp-account";
 import { createCompanyRecord, deleteCompanyEverything } from "./companies";
+import { githubStarsResponse, GITHUB_STARS_PATH } from "./github-stars";
 
 const DAILY_REPORT_CRON = "0 7 * * *";
 const DOMAIN_CHECK_CRON = "*/15 * * * *";
 import mcpPageHTML from "../public/mcp.html";
-import aboutPageHTML from "../public/about.html";
 import termsPageHTML from "../public/terms.html";
 import privacyPageHTML from "../public/privacy.html";
 import pricingPageHTML from "../public/pricing.html";
@@ -715,12 +715,16 @@ export default {
     // --- The old "start a company" page: companies start in Claude now
     // (createCompany and the start-my-business skill) ---
     if (url.pathname === "/new" || url.pathname === "/new.html") return Response.redirect(url.origin + "/", 302);
+    // The About page is gone: the landing page says it
+    if (url.pathname === "/about" || url.pathname === "/about.html") return Response.redirect(url.origin + "/", 301);
+
+    // The star count for the GitHub pill in the menu (github-stars.ts)
+    if (url.pathname === GITHUB_STARS_PATH && request.method === "GET") return githubStarsResponse(url, (p) => ctx.waitUntil(p));
 
     // --- Static pages ("/" is the page that says how to add OpenPolsia to
     // Claude, also at /mcp for browsers: mcp.ts) ---
     const staticPages: Record<string, string> = {
       "/": mcpPageHTML,
-      "/about": aboutPageHTML,
       "/terms": termsPageHTML,
       "/privacy": privacyPageHTML,
       "/pricing": pricingPageHTML
