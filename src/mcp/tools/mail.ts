@@ -7,6 +7,8 @@ import { replyFromFor, resolveFrom, sendCompanyEmail, verifiedMailDomains } from
 import { CARD_KINDS, POST_CHANNELS, TIKTOK_PRIVACY, createCard, draftReply, emailForAI, emailMeta, isTrustedEmail, listCards, markNoReply, waitingReplyEmails, wrapUntrusted } from "../../platform/cards";
 import { YOUTUBE_PRIVACY } from "../../capabilities/social/post-settings";
 import { emailColleagues } from "../../capabilities/social/social-team";
+import { postImagesAtProposal } from "../../capabilities/social/social";
+import { docImage } from "../../capabilities/social/social-meta";
 import { siteOf, type ToolContext } from "./context";
 import { isWeeklyUpdateMail, recordWeeklyUpdate } from "../../platform/weekly-review";
 
@@ -85,8 +87,9 @@ export function mailTools(ctx: ToolContext) {
               .array(z.string())
               .optional()
               .describe(
-                'post: images or videos to post with it, paths of company files (listFiles) or uploaded images (uploadLink), e.g. ["images/launch.jpg"]; up to 10. Instagram needs one (JPEG, or MP4/MOV), Threads takes JPEG/PNG and MP4/MOV, a Facebook Page one JPEG/PNG photo, Mastodon up to 4 images or one video; X, LinkedIn and Bluesky post the text only'
+                'post: images or videos to post with it, paths as listFiles shows them (uploaded images and company files), e.g. ["posts/launch.jpg"]; up to 10. X up to 4 images (JPEG, PNG, GIF, WebP; 5 MB each), Bluesky up to 4 (JPEG, PNG, WebP; 1 MB each), LinkedIn (profile or page) JPEG, PNG or GIF images; no video on these three. Instagram needs one (JPEG, or MP4/MOV), Threads takes JPEG/PNG and MP4/MOV, a Facebook Page one JPEG/PNG photo, Mastodon up to 4 images or one video'
               ),
+            alt: z.array(z.string()).optional().describe("post: alt text for each image in media, same order (X, Bluesky, LinkedIn); describe what the image shows"),
             channels: z
               .array(z.string())
               .optional()
@@ -142,8 +145,12 @@ export function mailTools(ctx: ToolContext) {
           .describe("Kind-specific data. decision/other may carry any small fields, e.g. {price, offer}")
       }),
       execute: async ({ kind, title, body, payload }) => {
-        const out = createCard(sql, site(), { kind, title, body, payload }, ctx.mcp ? "mcp" : "operator");
-        if (!("card" in out)) return out;
+        // Images for X, Bluesky and LinkedIn: each network's rules, now
+        const images = kind === "post" ? await postImagesAtProposal(ctx.env, ctx.companyId, payload as Record<string, unknown>, (p) => docImage(sql, p)) : {};
+        if ("error" in images) return images;
+        const made = createCard(sql, site(), { kind, title, body, payload }, ctx.mcp ? "mcp" : "operator");
+        if (!("card" in made)) return made;
+        const out = images.note ? { ...made, mediaNote: images.note } : made;
         ctx.onDataChange?.("card");
         // Colleagues' accounts on a post: each colleague gets their approval link (social-team.ts)
         if (out.card.kind === "post") {

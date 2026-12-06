@@ -74,7 +74,7 @@ The company has its own address (`whoami`, addresses.email). Mail to it shows in
 
 Pick one channel from the growth plan and do its first action today, together:
 
-- **A post.** Write the exact text with the page's link, as a card (`proposeCard` kind post). The founder's approval posts it from the accounts they connected (`connectSocial`, once per network), with the link tagged per network (?ref=linkedin); other channels get links they post by hand; never say you posted before the card's result has the post's link.
+- **A post.** Write the exact text with the page's link, as a card (`proposeCard` kind post). The founder's approval posts it from the accounts they connected (`connectSocial`, once per network), with the link tagged per network (?ref=linkedin); other channels get links they post by hand; never say you posted before the card's result has the post's link. An image goes with it as `media` (its path from `listFiles` or the drop zone's message) and `alt`, on X, LinkedIn, Bluesky and the rest.
 - **Personal outreach email.** At most 20 emails a day per company (all its email counts). Each one personal and relevant to that recipient, never a mass mailing: say who you are and why you write to them, and end with one line saying they can reply "no thanks" and won't be emailed again. Never email someone again who said no. Show the founder the drafts, and `sendMail` only after their yes.
 
 The grow skill runs the weekly experiments from here.

@@ -26,9 +26,12 @@ export const CARD_KINDS = ["post", "email_reply", "decision", "other"] as const;
 export type CardKind = (typeof CARD_KINDS)[number] | "newsletter";
 export const POST_CHANNELS = ["x", "linkedin", "bluesky", "reddit", "facebook", "tiktok", "threads", "instagram", "linkedin_page", "mastodon", "youtube", "pinterest", "telegram", "discord"] as const;
 /** Images and videos a post card may carry (payload.media: company files
- *  or image documents; Meta's networks and Mastodon post them,
- *  social-meta.ts and social-mastodon.ts) */
+ *  or image documents; Meta's networks, Mastodon, and images on X, Bluesky
+ *  and LinkedIn post them: social-meta.ts, social-mastodon.ts,
+ *  social-images.ts), with alt text per image (payload.alt) */
 export const MAX_POST_MEDIA = 10;
+/** One alt text's length (X takes 1,000) */
+const MAX_ALT_TEXT = 1000;
 /** A post card's thread (payload.thread): the posts after the first, as a
  *  reply chain where the network has one (cards.ts postParts) */
 export const MAX_THREAD_PARTS = 10;
@@ -328,6 +331,11 @@ function normalizePayload(
     const wanted = Array.isArray(p.channels) ? p.channels.map((c) => String(c).trim().toLowerCase()) : [];
     const media = postMedia(p.media);
     if ("error" in media) return media;
+    // Alt text, one per medium in the same order ("" for none)
+    if (p.alt !== undefined && p.alt !== null && !(Array.isArray(p.alt) && p.alt.every((a) => typeof a === "string"))) {
+      return { error: 'post payload.alt: a list of texts, one per image in media, e.g. ["The team at the launch"].' };
+    }
+    const alt = Array.isArray(p.alt) && media.length ? (p.alt as string[]).slice(0, media.length).map((a) => a.replace(/[\u0000-\u001f\u007f]+/g, " ").trim().slice(0, MAX_ALT_TEXT)) : [];
     // Accounts named one by one ("linkedin:3fa9c2d1e0": a colleague's, or
     // another of the founder's), after the networks (the founder's own)
     const accounts: string[] = [];
@@ -380,6 +388,7 @@ function normalizePayload(
         ...(title ? { title } : {}),
         channels,
         ...(media.length ? { media } : {}),
+        ...(alt.some(Boolean) ? { alt } : {}),
         ...(video ? { video } : {}),
         ...(tiktok ? { tiktok } : {}),
         ...more.settings,
@@ -492,6 +501,17 @@ export function postParts(payload: any, slug: SiteRef, channel: string, mode: Re
   if (mode === "chain") return { text, replies: [...thread, ...(first ? [first] : [])] };
   if (mode === "comment") return { text: [text, ...thread].join("\n\n"), replies: first ? [first] : [] };
   return { text: [text, ...thread, ...(first ? [first] : [])].join("\n\n"), replies: [] };
+}
+
+/** The networks a post card with this (raw) payload goes to, as
+ *  normalizePayload picks its channels: for checks before it is made
+ *  (proposeCard: its media per network, social-images.ts). */
+export function postNetworksOf(raw: Record<string, unknown>): Channel[] {
+  const wanted = Array.isArray(raw.channels) ? raw.channels.map((c) => String(c).trim().toLowerCase()) : [];
+  const named = networksOf(wanted.filter((w) => (POST_CHANNELS as readonly string[]).includes(w) || isAccountChannel(w)));
+  if (named.length) return named;
+  const media = Array.isArray(raw.media) ? raw.media.length : raw.media ? 1 : 0;
+  return DEFAULT_CHANNELS.filter((c) => c !== "instagram" || media);
 }
 
 /** One link per channel that opens the platform with the post filled in. No

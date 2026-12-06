@@ -1,6 +1,6 @@
 // The drop zone: uploads from claude.ai chat (web, desktop, mobile), where
 // Claude has no shell to curl a folder to uploadLink. uploadFiles {folder,
-// replace?} shows a view in the chat (ui://openpolsia/upload.html, MCP Apps,
+// replace?} shows a view in the chat (ui://openpolsia/upload-2.html, MCP Apps,
 // mcp-apps.ts and mcp-apps/upload.html) where the founder picks or drops
 // files or a whole folder; they land in the company's documents exactly as
 // an uploadLink upload's (receiveUpload in mcp-upload.ts: documents, or
@@ -31,7 +31,8 @@
 // edit's (keepEditVersion); the company's log (chat-note.ts) gets one
 // running note per drop zone.
 import { b64url, sha256Hex } from "../platform/encode";
-import { MAX_UPLOAD_BYTES, MAX_UPLOAD_ENTRIES, cleanFolder, uploadFolderError, type UploadAnswer, type UploadStub } from "./mcp-upload";
+import { MAX_UPLOAD_BYTES, MAX_UPLOAD_ENTRIES, cleanFolder, relPath, uploadFolderError, type UploadAnswer, type UploadStub } from "./mcp-upload";
+import { newTitleError } from "../platform/doc-store";
 import { MCP_UPLOAD_BYTES_PER_DAY } from "../platform/caps";
 import { issuerOf, liveGrant } from "./mcp-oauth";
 import { ownedCompany } from "./mcp-account";
@@ -41,7 +42,8 @@ import type { Env } from "../platform/types";
 
 export const UPLOAD_FILES_PATH = "/mcp/upload-files";
 export const UPLOAD_FILES_TTL_MS = 60 * 60_000;
-export const UPLOAD_URI = "ui://openpolsia/upload.html";
+// A new URI per change hosts must see (mcp-apps.ts RETIRED_URIS)
+export const UPLOAD_URI = "ui://openpolsia/upload-2.html";
 /** The result's _meta key with what the view needs to upload (not for the model) */
 export const UPLOAD_META = "com.openpolsia/upload";
 const MB = 1024 * 1024;
@@ -60,12 +62,13 @@ export const UPLOAD_FILES_TOOL: McpToolDef = {
   description:
     "Show the founder a drop zone in the chat to upload files or a whole folder from their computer into a folder of the company's documents (apps/<app>/ for an app, or research/, brand/, the top). For chats without a shell (claude.ai web, desktop, mobile); with a shell, uploadLink and curl are quicker. " +
     `The files land as with uploadLink: text and .png/.jpg/.jpeg/.webp files become documents, other binary or larger files company files, or under apps/<app>/ that app's preview files (copyFile puts one in the live app). Valid ${UPLOAD_FILES_TTL_MS / 60_000} minutes, up to ${MAX_UPLOAD_ENTRIES} files and ${MAX_UPLOAD_BYTES / MB} MB (also ${MCP_UPLOAD_BYTES_PER_DAY / MB} MB a day per company). ` +
-    "Documents it changes keep their earlier version in the trash; replace: true first moves the folder's documents to the trash as one entry (restoreFromTrash undoes it). When the founder is done, the view tells you what landed. Documents in an app folder are online after the next deployApp.",
+    "Documents it changes keep their earlier version in the trash; replace: true first moves the folder's documents to the trash as one entry (restoreFromTrash undoes it). path: one file, saved under that name whatever it is called on the founder's computer (no need to ask them to rename it). When the founder is done, the view tells you what landed (paths, kinds, sizes). Documents in an app folder are online after the next deployApp.",
   inputSchema: {
     type: "object",
     properties: {
       folder: { type: "string", description: 'Folder of documents, e.g. "apps/blog/" ("" for the top)' },
-      replace: { type: "boolean", description: "Move the folder's documents to the trash before the first file, so the upload makes the folder (default false)" }
+      replace: { type: "boolean", description: "Move the folder's documents to the trash before the first file, so the upload makes the folder (default false)" },
+      path: { type: "string", description: 'One file only: its name in the folder, e.g. "test-image.png" (with folder "posts/": saved as posts/test-image.png). Leave out for any files under their own names' }
     },
     required: ["folder"],
     additionalProperties: false
@@ -82,6 +85,18 @@ export async function uploadFilesCall(x: { db: D1Database; grantId: string; orig
   const replace = a.replace === true;
   const bad = uploadFolderError(folder, replace);
   if (bad) return fail(bad);
+  // One file under a name of the AI's choosing (the view renames it)
+  let path: string | null = null;
+  if (a.path !== undefined && a.path !== null && String(a.path).trim() !== "") {
+    if (typeof a.path !== "string") return fail('path is the file\'s name in the folder, e.g. "test-image.png".');
+    if (replace) return fail("replace takes a whole folder: leave out path, or replace.");
+    const rel = relPath(a.path.trim());
+    if (rel === null || a.path.trim().endsWith("/")) return fail('path is the file\'s name in the folder, e.g. "test-image.png".');
+    if (typeof rel !== "string") return fail(`path: ${rel.reason}.`);
+    const titleBad = newTitleError(folder ? `${folder}/${rel}` : rel);
+    if (titleBad) return fail(`path: ${titleBad}.`);
+    path = rel;
+  }
   const token = "opuf_" + b64url(crypto.getRandomValues(new Uint8Array(32)));
   const expires = Date.now() + UPLOAD_FILES_TTL_MS;
   await x.db
@@ -90,16 +105,17 @@ export async function uploadFilesCall(x: { db: D1Database; grantId: string; orig
     .run();
   const shown = folder ? folder + "/" : "the top of the documents";
   const expiresAt = new Date(expires).toISOString();
+  const saveAs = path ? (folder ? `${folder}/${path}` : path) : null;
   const text =
-    `A drop zone is shown; files the founder adds land in ${shown}` +
+    (saveAs ? `A drop zone is shown for one file; the file the founder adds is saved as ${saveAs}, whatever its name` : `A drop zone is shown; files the founder adds land in ${shown}`) +
     (replace ? " (replace: the folder's documents go to the trash first, as one entry that restoreFromTrash undoes)" : "") +
     `. When done, the view tells you what landed. It works for ${UPLOAD_FILES_TTL_MS / 60_000} minutes. ` +
     "If no drop zone appears (a client without MCP Apps), use uploadLink and curl from a shell instead.";
   return {
     content: [{ type: "text", text }],
-    structuredContent: { folder: shown, replace, expiresAt, limits: { files: MAX_UPLOAD_ENTRIES, bytes: MAX_UPLOAD_BYTES, bytesPerDayPerCompany: MCP_UPLOAD_BYTES_PER_DAY } },
+    structuredContent: { folder: shown, ...(saveAs ? { saveAs } : {}), replace, expiresAt, limits: { files: saveAs ? 1 : MAX_UPLOAD_ENTRIES, bytes: MAX_UPLOAD_BYTES, bytesPerDayPerCompany: MCP_UPLOAD_BYTES_PER_DAY } },
     isError: false,
-    _meta: { [UPLOAD_META]: { uploadUrl: x.origin + UPLOAD_FILES_PATH, token, expiresAt, folder, replace } }
+    _meta: { [UPLOAD_META]: { uploadUrl: x.origin + UPLOAD_FILES_PATH, token, expiresAt, folder, replace, ...(path ? { path } : {}) } }
   };
 }
 

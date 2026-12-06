@@ -73,7 +73,7 @@ import { tool } from "ai";
 import { z } from "zod/v4";
 import { open, seal } from "../../platform/secrets";
 import { capDay, releaseDailyAmount, reserveDailyCap, reserveDailyLimit } from "../../platform/caps";
-import { TIKTOK_PRIVACY_LABEL, channelNetwork, isAccountChannel, tiktokMissing, tiktokSettingsOf, wrapUntrusted, type PostPublisher, type ReplyMode, type TikTokPrivacy } from "../../platform/cards";
+import { TIKTOK_PRIVACY_LABEL, channelNetwork, isAccountChannel, postNetworksOf, tiktokMissing, tiktokSettingsOf, wrapUntrusted, type PostPublisher, type ReplyMode, type TikTokPrivacy } from "../../platform/cards";
 import { FilesError, ScopedFiles, parseFilesTarget, type FilesTier } from "../files/files";
 import { BRANDS, siteBrandOf } from "../../platform/brand";
 import { b64url, fromB64url, sha256Hex } from "../../platform/encode";
@@ -115,6 +115,18 @@ import {
   revokeMoreUnstored,
   type MoreNetwork
 } from "./social-more";
+import {
+  X_MEDIA_RECONNECT,
+  altOf,
+  blueskyEmbed,
+  imagePostProblem,
+  isImageNetwork,
+  linkedInContent,
+  readImages,
+  uploadBlueskyImage,
+  uploadLinkedInImage,
+  uploadXImage
+} from "./social-images";
 
 export const SOCIAL_NETWORKS = ["linkedin", "x", "bluesky", "tiktok", ...META_NETWORKS, "linkedin_page", "mastodon", ...MORE_NETWORKS] as const;
 export type SocialNetwork = (typeof SOCIAL_NETWORKS)[number];
@@ -156,8 +168,10 @@ export const SOCIAL_SCOPES = {
   // Community Management API: post as an organization, and list the ones
   // the member administers (organizationAcls)
   linkedin_page: "w_organization_social r_organization_admin",
-  // Post, read the account's own id and username, and a refresh token
-  x: "tweet.read tweet.write users.read offline.access",
+  // Post (with images: media.write), read the account's own id and
+  // username, and a refresh token. Connections made before media.write was
+  // asked for post text only until connected again (X_MEDIA_RECONNECT)
+  x: "tweet.read tweet.write users.read offline.access media.write",
   // Login Kit (the account's id and name) and the Content Posting API (comma-separated: TikTok's own form)
   tiktok: "user.info.basic,video.publish"
 } as const;
@@ -1003,13 +1017,37 @@ export async function accessToken(env: Env, row: AccountRow, force = false): Pro
   return t.access;
 }
 
-/** A post on the member's profile (linkedin) or as the organization (linkedin_page). */
-async function postLinkedIn(env: Env, row: AccountRow, text: string, retried = false): Promise<Posted> {
+/** A post card's images for X, Bluesky or LinkedIn (social-images.ts) */
+interface PostImages {
+  paths: string[];
+  alt: string[];
+  docs?: DocLookup;
+}
+
+/** A post on the member's profile (linkedin) or as the organization
+ *  (linkedin_page); images through LinkedIn's Images API first. */
+async function postLinkedIn(env: Env, row: AccountRow, text: string, retried = false, media?: PostImages): Promise<Posted> {
   const network = row.network as LinkedInNetwork;
   const author = network === "linkedin_page" ? (/^\d{1,30}$/.test(row.account_id) ? `urn:li:organization:${row.account_id}` : "") : `urn:li:person:${row.account_id}`;
   if (!author) return { error: reconnectLine(network) };
+  const imgs = media?.paths.length ? await readImages(env, row.company_id, network, media.paths, media.alt, media.docs) : [];
+  if ("error" in imgs) return imgs;
   const token = await accessToken(env, row, retried);
   if (typeof token !== "string") return token;
+  const uploaded: { urn: string; alt: string }[] = [];
+  for (const img of imgs) {
+    const u = await uploadLinkedInImage(liHeaders(env, token), author, img);
+    if ("status" in u) {
+      if (u.status === 401 && !retried && row.refresh_enc) return postLinkedIn(env, row, text, true, media);
+      if (u.status === 401) {
+        await markReconnect(env.DB, row);
+        return { error: reconnectLine(network) };
+      }
+      console.log("linkedin image upload failed", network, u.status);
+      return { error: `${NETWORK_LABEL[network]} didn't take the image ${img.name} (${u.status || "no answer"}): nothing was posted there. Approve again to retry.` };
+    }
+    uploaded.push({ urn: u.urn, alt: img.alt });
+  }
   const r = await call(LINKEDIN.posts, {
     method: "POST",
     headers: { ...liHeaders(env, token), "Content-Type": "application/json" },
@@ -1018,11 +1056,12 @@ async function postLinkedIn(env: Env, row: AccountRow, text: string, retried = f
       commentary: linkedInText(text),
       visibility: "PUBLIC",
       distribution: { feedDistribution: "MAIN_FEED", targetEntities: [], thirdPartyDistributionChannels: [] },
+      ...(uploaded.length ? { content: linkedInContent(uploaded) } : {}),
       lifecycleState: "PUBLISHED",
       isReshareDisabledByAuthor: false
     })
   });
-  if (r.status === 401 && !retried && row.refresh_enc) return postLinkedIn(env, row, text, true);
+  if (r.status === 401 && !retried && row.refresh_enc) return postLinkedIn(env, row, text, true, media);
   if (r.status === 401) {
     await markReconnect(env.DB, row);
     return { error: reconnectLine(network) };
@@ -1035,15 +1074,38 @@ async function postLinkedIn(env: Env, row: AccountRow, text: string, retried = f
   return { url: `https://www.linkedin.com/feed/update/${urn}/`, ref: urn };
 }
 
-async function postX(env: Env, row: AccountRow, text: string, retried = false, replyTo?: string): Promise<Posted> {
+/** X knows the connection may upload media (media.write); a connection
+ *  whose grant wasn't stored: tried */
+const xMediaAllowed = (row: Pick<AccountRow, "scopes">) => !row.scopes || hasScope(row, "media.write");
+
+async function postX(env: Env, row: AccountRow, text: string, retried = false, replyTo?: string, media?: PostImages): Promise<Posted> {
+  if (media?.paths.length && !xMediaAllowed(row)) return { error: X_MEDIA_RECONNECT };
+  const imgs = media?.paths.length ? await readImages(env, row.company_id, "x", media.paths, media.alt, media.docs) : [];
+  if ("error" in imgs) return imgs;
   const token = await accessToken(env, row, retried);
   if (typeof token !== "string") return token;
+  const ids: string[] = [];
+  for (const img of imgs) {
+    const u = await uploadXImage(token, img);
+    if ("status" in u) {
+      if (u.status === 401 && !retried) return postX(env, row, text, true, replyTo, media);
+      if (u.status === 401) {
+        await markReconnect(env.DB, row);
+        return { error: reconnectLine("x") };
+      }
+      // No media permission on this token (a connection whose grant wasn't stored, from before media.write)
+      if (u.status === 403 && !hasScope(row, "media.write")) return { error: X_MEDIA_RECONNECT };
+      console.log("x media upload failed", u.what, u.status);
+      return { error: `X didn't take the image ${img.name} (${u.status || "no answer"}): nothing was posted there. Check its format and size, then approve again.` };
+    }
+    ids.push(u.id);
+  }
   const r = await call(X_API.tweets, {
     method: "POST",
     headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
-    body: JSON.stringify({ text, ...(replyTo ? { reply: { in_reply_to_tweet_id: replyTo } } : {}) })
+    body: JSON.stringify({ text, ...(ids.length ? { media: { media_ids: ids } } : {}), ...(replyTo ? { reply: { in_reply_to_tweet_id: replyTo } } : {}) })
   });
-  if (r.status === 401 && !retried) return postX(env, row, text, true, replyTo);
+  if (r.status === 401 && !retried) return postX(env, row, text, true, replyTo, media);
   if (r.status === 401) {
     await markReconnect(env.DB, row);
     return { error: reconnectLine("x") };
@@ -1063,7 +1125,9 @@ export function blueskyRefOf(ref: string): { uri: string; cid: string } | null {
   return /^at:\/\/did:[a-z0-9:._-]{1,200}\/app\.bsky\.feed\.post\/[A-Za-z0-9._~:-]{1,512}$/.test(uri || "") && /^[a-z0-9]{8,200}$/.test(cid || "") ? { uri, cid } : null;
 }
 
-async function postBluesky(env: Env, row: AccountRow, text: string, chain?: string[]): Promise<Posted> {
+async function postBluesky(env: Env, row: AccountRow, text: string, chain?: string[], media?: PostImages): Promise<Posted> {
+  const imgs = media?.paths.length ? await readImages(env, row.company_id, "bluesky", media.paths, media.alt, media.docs) : [];
+  if ("error" in imgs) return imgs;
   const password = await open(env.BETTER_AUTH_SECRET, row.company_id, tokenName("bluesky", "token"), row.token_enc);
   const pds = publicHttpsOrigin(row.pds);
   if (!password || !pds) return { error: reconnectLine("bluesky") };
@@ -1081,13 +1145,29 @@ async function postBluesky(env: Env, row: AccountRow, text: string, chain?: stri
   const parent = chain?.length ? blueskyRefOf(chain[chain.length - 1]) : null;
   if (chain?.length && (!root || !parent)) return { error: "Bluesky: the post this replies to isn't known." };
   const reply = root && parent ? { root, parent } : null;
+  const blobs: { blob: Record<string, unknown>; alt: string }[] = [];
+  for (const img of imgs) {
+    const b = await uploadBlueskyImage(pds, s.accessJwt, img);
+    if ("status" in b) {
+      console.log("bluesky image upload failed", b.status);
+      return { error: b.status === 413 ? `Bluesky refused ${img.name} as too large (413): use an image under 1 MB.` : `Bluesky didn't take the image ${img.name} (${b.status || "no answer"}): nothing was posted there. Approve again to retry.` };
+    }
+    blobs.push({ blob: b.blob, alt: img.alt });
+  }
   const r = await call(`${pds}/xrpc/com.atproto.repo.createRecord`, {
     method: "POST",
     headers: { Authorization: `Bearer ${s.accessJwt}`, "Content-Type": "application/json", Accept: "application/json" },
     body: JSON.stringify({
       repo: row.account_id,
       collection: "app.bsky.feed.post",
-      record: { $type: "app.bsky.feed.post", text, createdAt: new Date().toISOString(), ...(facets.length ? { facets } : {}), ...(reply ? { reply } : {}) }
+      record: {
+        $type: "app.bsky.feed.post",
+        text,
+        createdAt: new Date().toISOString(),
+        ...(facets.length ? { facets } : {}),
+        ...(reply ? { reply } : {}),
+        ...(blobs.length ? { embed: blueskyEmbed(blobs) } : {})
+      }
     })
   });
   const uri = String(r.json?.uri || "");
@@ -1416,10 +1496,13 @@ export async function publishPost(env: Env, companyId: string, channel: string, 
   if (isMetaNetwork(network)) return publishMeta(env, row, text, mediaOf(payload), docs);
   if (isMoreNetwork(network)) return publishMore(env, row, text, payload, (force) => accessToken(env, row, force), docs);
   if (network === "mastodon") return publishMastodon(env, row, text, mediaOf(payload), docs);
-  if (isLinkedIn(network)) return postLinkedIn(env, row, text);
-  if (network === "x") return postX(env, row, text);
+  // Images on X, Bluesky and LinkedIn (social-images.ts)
+  const paths = mediaOf(payload);
+  const images: PostImages = { paths, alt: altOf(payload, paths.length), docs };
+  if (isLinkedIn(network)) return postLinkedIn(env, row, text, false, images);
+  if (network === "x") return postX(env, row, text, false, undefined, images);
   if (network === "tiktok") return postTikTok(env, row, text, payload);
-  return postBluesky(env, row, text);
+  return postBluesky(env, row, text, undefined, images);
 }
 
 /** A company's posts on a network a day, over all its accounts there:
@@ -1570,6 +1653,19 @@ export function socialPublisher(env: Env, companyId: () => Promise<string | null
         const id = await companyId();
         return id ? morePostProblem(env, id, network, text, payload, docs) : null;
       }
+      if (isImageNetwork(network)) {
+        const long = postTooLong(network, text);
+        const media = mediaOf(payload);
+        if (long || !media.length) return long;
+        const id = await companyId();
+        if (!id) return null;
+        // X: a connection from before images (no media.write) can't upload them
+        if (network === "x") {
+          const row = await channelAccount(env.DB, id, channel).catch(() => null);
+          if (row && !xMediaAllowed(row)) return X_MEDIA_RECONNECT;
+        }
+        return imagePostProblem(env, id, network, media, docs);
+      }
       if (!isMetaNetwork(network) && network !== "mastodon") return postTooLong(network, text) || (network === "tiktok" ? tiktokMissing(payload) : null);
       // Meta and Mastodon: also the card's media (count, type, size; Mastodon:
       // the server's own limits), checked before anything posts
@@ -1620,6 +1716,28 @@ export function socialPublisher(env: Env, companyId: () => Promise<string | null
       return mediaFingerprints(env, id, [...(payload.video ? [String(payload.video)] : []), ...mediaOf(payload)], docs);
     }
   };
+}
+
+/** A new post card's images, checked when it is proposed (proposeCard),
+ *  for X, Bluesky and LinkedIn among its networks: their count, types and
+ *  sizes (social-images.ts), so a card that can't post its images there
+ *  isn't made. An X account connected before images (no media.write) is a
+ *  note: the founder can connect again before approving. */
+export async function postImagesAtProposal(env: Env | undefined, companyId: string, payload: Record<string, unknown>, docs?: DocLookup): Promise<{ error: string } | { note?: string }> {
+  const media = [...new Set((typeof payload.media === "string" ? [payload.media] : mediaOf(payload)).map((m) => m.trim().replace(/^\/+/, "")).filter(Boolean))];
+  if (!media.length || !env) return {};
+  const nets = postNetworksOf(payload).filter(isImageNetwork);
+  for (const n of nets) {
+    const why = await imagePostProblem(env, companyId, n, media, docs);
+    if (why) return { error: `Not proposed: ${why}` };
+  }
+  if (!nets.includes("x")) return {};
+  const channels = Array.isArray(payload.channels) && payload.channels.length ? payload.channels.map(String).filter((c) => channelNetwork(c) === "x") : ["x"];
+  for (const ch of channels) {
+    const row = await channelAccount(env.DB, companyId, ch).catch(() => null);
+    if (row && row.last_error !== "reconnect" && !xMediaAllowed(row)) return { note: X_MEDIA_RECONNECT };
+  }
+  return {};
 }
 
 // ---------- The tools (MCP) ----------
@@ -1680,7 +1798,7 @@ export function socialTools(ctx: ToolContext) {
       description:
         `Get a one-time link that connects the founder's own LinkedIn profile, the company's LinkedIn page, X, Bluesky, Mastodon, TikTok or Threads account, the company's professional Instagram account or its Facebook Page to this company, for posts they approve. The founder opens it in a browser, signed in to OpenPolsia as the company's owner, and signs in at the network (Bluesky: their handle and an app password; Mastodon: their server, then its sign-in; Facebook and a LinkedIn page: then picks the Page). Works once, for ${MINUTES} minutes; connecting again replaces the founder's account on that network, unless add (another account next to it, e.g. a second X account). A colleague's own account: inviteSocial. ` +
         "Then a post card (proposeCard kind post, channels) is posted from that account when the founder approves it, never before; tokens are never shown, also not to you. " +
-        "Threads: up to 500 characters, images or videos optional. Mastodon: the server's limit (usually 500 characters), up to 4 images or one video optional. Instagram: always an image (JPEG) or video (payload.media), caption up to 2,200 characters. Facebook Page: text (a link gets its preview) or one photo. " +
+        "X, Bluesky and LinkedIn: text with images optional (payload.media). Threads: up to 500 characters, images or videos optional. Mastodon: the server's limit (usually 500 characters), up to 4 images or one video optional. Instagram: always an image (JPEG) or video (payload.media), caption up to 2,200 characters. Facebook Page: text (a link gets its preview) or one photo. " +
         "Also youtube (the company's channel: payload.video uploaded, the founder chooses who can see it), reddit (the founder's account, in the subreddit they name and whose rules they follow), pinterest (picks a board; Pins with one image and the link), telegram (a channel, through a bot the founder makes with @BotFather: they paste its token and the channel) and discord (they paste a channel's webhook URL).",
       inputSchema: z.object({
         network: networkSchema,

@@ -364,11 +364,11 @@ function sourceOf(sql: any, id: string): string | null {
   }
 }
 
-/** deleteDocuments: documents by id and/or every document in a folder go
- *  to the trash together (one entry, restored together). */
+/** deleteDocuments: documents by id, by path (title) and/or every document
+ *  in a folder go to the trash together (one entry, restored together). */
 export function trashDocuments(
   sql: any,
-  input: { ids?: string[]; folder?: string },
+  input: { ids?: string[]; folder?: string; paths?: string[] },
   by = "ai",
   opts: {
     /** The entry's name instead of the titles or the count */
@@ -383,7 +383,8 @@ export function trashDocuments(
 ): { trashed: Trashed[]; count: number; deleted: string[]; restoreUntil: string; missing?: string[] } | { error: string } {
   const ids = [...new Set((input.ids || []).map((s) => String(s || "").trim()).filter(Boolean))];
   const folder = String(input.folder || "").trim().replace(/^\/+|\/+$/g, "");
-  if (!ids.length && !folder) return { error: "Give the documents' ids, or a folder (e.g. apps/old-app)." };
+  const paths = [...new Set((input.paths || []).map((s) => String(s || "").trim().replace(/^\/+/, "")).filter(Boolean))];
+  if (!ids.length && !folder && !paths.length) return { error: "Give the documents' paths (as listFiles shows them) or ids, or a folder (e.g. apps/old-app)." };
   const rows = new Map<string, { id: string; title: string; content: string; created_at: string }>();
   const missing: string[] = [];
   for (const id of ids) {
@@ -391,10 +392,16 @@ export function trashDocuments(
     if (d) rows.set(d.id, d);
     else missing.push(id);
   }
+  // A path: every document with that title (there may be more than one)
+  for (const path of paths) {
+    const found = [...sql.exec("SELECT id, title, content, created_at FROM document WHERE title = ?", path)] as any[];
+    for (const d of found) rows.set(d.id, d);
+    if (!found.length) missing.push(path);
+  }
   if (folder) {
     for (const d of [...sql.exec("SELECT id, title, content, created_at FROM document WHERE title >= ? AND title < ?", folder + "/", folder + "0")] as any[]) rows.set(d.id, d);
   }
-  if (!rows.size) return { error: folder ? `No documents in ${folder}/${missing.length ? ` and no document with id ${missing.join(", ")}` : ""}.` : `No document with id ${missing.join(", ")}.` };
+  if (!rows.size) return { error: folder ? `No documents in ${folder}/${missing.length ? ` and no document ${missing.join(", ")}` : ""}.` : `No document ${missing.join(", ")} (listFiles shows a folder's documents).` };
   if (rows.size > MAX_TRASH_DOCUMENTS) return { error: `That is ${rows.size} documents; delete at most ${MAX_TRASH_DOCUMENTS} at once.` };
   if (opts.max !== undefined && rows.size > opts.max) return { error: `That is ${rows.size} documents. ${limitMessage("documents", opts.max)}` };
   const docs = [...rows.values()].sort((a, b) => (a.title < b.title ? -1 : 1));
@@ -543,13 +550,14 @@ export function trashTools(
   return {
     deleteDocuments: tool({
       description:
-        `Delete documents: by id, or every document in a folder (e.g. "apps/old-app"). They go to the trash for ${TRASH_DAYS} days together (restoreFromTrash puts them back); no approval needed. At most ${DELETE_LIMITS.documents} per run.`,
+        `Delete documents: by path (as listFiles shows them), by id, or every document in a folder (e.g. "apps/old-app"). They go to the trash for ${TRASH_DAYS} days together (restoreFromTrash puts them back); no approval needed. At most ${DELETE_LIMITS.documents} per run.`,
       inputSchema: z.object({
+        paths: z.array(z.string()).max(MAX_TRASH_DOCUMENTS).optional().describe('Document paths, e.g. ["posts/test-image.png"]'),
         ids: z.array(z.string()).max(MAX_TRASH_DOCUMENTS).optional().describe("Document ids"),
         folder: z.string().optional().describe("Delete every document in this folder, e.g. apps/old-app")
       }),
-      execute: async ({ ids, folder }) => {
-        const out = trashDocuments(sql, { ids, folder }, "ai", { max: budget?.left("documents") });
+      execute: async ({ paths, ids, folder }) => {
+        const out = trashDocuments(sql, { ids, folder, paths }, "ai", { max: budget?.left("documents") });
         if ("error" in out) return out;
         budget?.take("documents", out.count);
         docChanged?.(...out.deleted);

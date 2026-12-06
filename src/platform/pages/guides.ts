@@ -339,7 +339,7 @@ const vsPolsia = comparePage({
       <tr><td>Domains</td><td>Buy one through Polsia; DNS, key dates, transfer out</td><td>Connect a domain you own. Buying one here: not yet</td></tr>
       <tr><td>Social networks</td><td>X, LinkedIn, Instagram, Facebook Pages, TikTok, YouTube Shorts, Pinterest</td><td>LinkedIn, X, Bluesky, Threads, Mastodon, Telegram, Discord. Waiting on the networks' review: Instagram, Facebook Pages, LinkedIn pages, TikTok, YouTube, Pinterest (<a href="/social">status</a>)</td></tr>
       <tr><td>Posting</td><td>Once, or on your cadence: daily, weekdays, weekly</td><td>Every post waits for your yes; a scheduled week can be approved in one sitting</td></tr>
-      <tr><td>Images and video</td><td>Made for every channel</td><td>Your own, uploaded by link; none generated</td></tr>
+      <tr><td>Images and video</td><td>Made for every channel</td><td>Your own, dropped in the chat or uploaded by link, posted with the post (images on X, LinkedIn and Bluesky too); none generated</td></tr>
       <tr><td>Cold outreach</td><td>Finds prospects and emails them; replies to your inbox</td><td>Personal emails your AI writes, at most 20 a day per company, with a "no thanks" line; replies to your inbox</td></tr>
       <tr><td>Google Business</td><td>Local search visibility and reviews, an action plan</td><td>Not yet</td></tr>
       <tr><td>Payments test mode</td><td>Since 10 Nov 2026, with a test card</td><td>Test mode in every preview</td></tr>

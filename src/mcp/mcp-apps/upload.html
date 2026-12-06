@@ -115,7 +115,7 @@
   var $ = function (id) { return document.getElementById(id); };
   var zone = $("zone"), filesInput = $("files"), folderInput = $("folder");
   // The upload link (the result's _meta, never shown to the model)
-  var cfg = null, maxFiles = 1000, target = "";
+  var cfg = null, maxFiles = 1000, target = "", folderPath = "";
   var rows = [], running = false, begun = false, moved = 0, problem = null, reported = 0;
 
   function el(tag, cls, text) {
@@ -134,11 +134,12 @@
   function size(n) {
     return n < 1024 ? n + " B" : n < 1048576 ? (n / 1024).toFixed(n < 10240 ? 1 : 0) + " KB" : (n / 1048576).toFixed(1) + " MB";
   }
-  function showTarget(folder, replace) {
-    target = folder ? folder.replace(/\/+$/, "") + "/" : "the top of the documents";
+  function showTarget(folder, replace, path) {
+    folderPath = folder ? folder.replace(/\/+$/, "") + "/" : "";
+    target = folderPath || "the top of the documents";
     var to = $("to");
-    to.textContent = "to ";
-    to.appendChild(el("b", null, target));
+    to.textContent = path ? "one file, saved as " : "to ";
+    to.appendChild(el("b", null, path ? folderPath + path : target));
     if (replace) to.appendChild(document.createTextNode(" · replaces it"));
   }
   function expired() { return !!cfg && Date.parse(cfg.expiresAt) <= Date.now(); }
@@ -148,7 +149,7 @@
   function gotInput(p) {
     var a = p && p.arguments;
     log("tool input", a);
-    if (a && typeof a.folder === "string" && !cfg) showTarget(a.folder.replace(/^\/+/, ""), a.replace === true);
+    if (a && typeof a.folder === "string" && !cfg) showTarget(a.folder.replace(/^\/+/, ""), a.replace === true, typeof a.path === "string" ? a.path.trim() : "");
   }
   function gotResult(r) {
     var m = r && r._meta && r._meta["com.openpolsia/upload"];
@@ -164,7 +165,7 @@
       return;
     }
     cfg = m;
-    showTarget(m.folder || "", !!m.replace);
+    showTarget(m.folder || "", !!m.replace, m.path || "");
     log("upload link for", target, "until", m.expiresAt, "replace:", !!m.replace);
     if (expired()) return setStatus(EXPIRED, "bad");
     check();
@@ -327,6 +328,12 @@
       return true;
     });
     if (skipped) log("skipped", skipped, "system files (.DS_Store, ._*, .git)");
+    // One file under the name Claude chose (uploadFiles path)
+    if (cfg && cfg.path) {
+      if (list.length !== 1) return setStatus("Choose one file: it is saved as " + folderPath + cfg.path + ".", "bad");
+      log("saved as", cfg.path, "(was", list[0].path + ")");
+      list[0].path = cfg.path;
+    }
     var queued = rows.filter(function (r) { return r.state !== "failed"; }).length;
     if (queued + list.length > maxFiles) return setStatus(list.length + " files: a drop zone takes at most " + maxFiles + ". Choose fewer.", "bad");
     if (!list.length) return setStatus("No files to upload" + (skipped ? " (only system files)." : "."), "bad");
@@ -409,6 +416,8 @@
       var saved = b.saved && b.saved[0];
       if (r.status === 200 && (saved || b.unchanged)) {
         row.state = "saved";
+        // The server's own line: the path to use, the kind, the size, the id
+        row.line = saved && typeof saved.line === "string" ? saved.line : folderPath + row.path + ": unchanged";
         row.note = !saved ? "unchanged" : saved.kind === "file" ? (/^apps\//.test(saved.title || "") ? "preview file" : "company file") : saved.replaced ? "earlier version in the trash" : saved.created ? "" : "changed";
       } else {
         row.state = "failed";
@@ -475,15 +484,18 @@
       .then(function (r) { log("ui/message sent", r); }, function (e) { log("ui/message refused:", e && e.message || e); });
   }
 
+  // What landed, exactly: the paths to use (payload.media, copyFile,
+  // deleteFile), kinds, sizes and document ids, from the server's answers
   function summary(saved, failed, withReplace) {
-    var lines = ["The founder uploaded files with the drop zone to " + target + ": " + saved.length + " saved" + (failed.length ? ", " + failed.length + " not saved" : "") + "."];
+    var lines = ["The founder uploaded with the drop zone to " + target + ": " + saved.length + " saved" + (failed.length ? ", " + failed.length + " not saved" : "") + ". What landed (no need to list the folder):"];
     if (moved && withReplace) lines.push("Replace: " + moved + " earlier document" + (moved === 1 ? "" : "s") + " of the folder went to the trash first (restoreFromTrash undoes it).");
-    saved.slice(0, 300).forEach(function (r) { lines.push("- " + r.path + " (" + size(r.size) + (r.note ? ", " + r.note : "") + ")"); });
+    saved.slice(0, 300).forEach(function (r) { lines.push("- " + (r.line || folderPath + r.path + " (" + size(r.size) + ")")); });
     if (saved.length > 300) lines.push("- and " + (saved.length - 300) + " more");
     if (failed.length) {
       lines.push("Not saved:");
-      failed.slice(0, 100).forEach(function (r) { lines.push("- " + r.path + " (" + size(r.size) + "): " + r.note); });
+      failed.slice(0, 100).forEach(function (r) { lines.push("- " + folderPath + r.path + " (" + size(r.size) + "): " + r.note); });
     }
+    if (saved.length) lines.push("These paths work in payload.media, copyFile and deleteFile.");
     return lines;
   }
 

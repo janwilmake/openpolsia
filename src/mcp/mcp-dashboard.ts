@@ -82,8 +82,8 @@ export const DASHBOARD_NOTES: Record<string, (a: any, out: any) => string | null
   removeMailDomain: (_a, out) => (out?.removed ? `removed email on ${noteValue(out.removed)}` : null),
   setMailRoute: (_a, out) => (out?.rule ? `set mail to ${noteValue(out.rule)} to ${noteValue(out.forwardTo ? `forward to ${out.forwardTo}` : out.action)}` : null),
   removeMailRoute: (_a, out) => (out?.removed ? `removed the mail rule of ${noteValue(out.removed)}` : null),
-  copyFile: (a, out) => (out?.copied ? `copied the file ${noteValue(a.from)} to ${noteValue(a.to)}` : null),
-  deleteFile: (a) => `deleted the file ${noteValue(a.path)} (in the trash)`,
+  copyFile: (a, out) => (out?.copied && !out.unchanged ? `copied the ${out.copied.kind === "document" ? "document" : "file"} ${noteValue(a.from)} to ${noteValue(a.to)}` : null),
+  deleteFile: (a, out) => `deleted the ${out?.kind === "document" ? "document" : "file"} ${noteValue(a.path)} (in the trash)`,
   // The tools the company AI had, now over MCP too
   restoreAppDb: (a) => `asked you to put the live database of ${noteValue(a.app)} back to before run ${noteValue(a.run, 12)} (a card)`,
   deleteRepo: (a) => `deleted the repo ${noteValue(a.repo)} (in the trash)`

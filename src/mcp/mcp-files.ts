@@ -4,6 +4,14 @@
 // the agent's shell opens), copyFile and deleteFile. Uploads are
 // uploadLink's (mcp-upload.ts).
 //
+// Documents by path, next to the files: an upload keeps text and small
+// images as documents (the company DO), larger or binary ones as files, so
+// the AI sees one folder of both. listFiles lists a folder's documents
+// (path, id, kind, size) with its files; deleteFile deletes a document at
+// the path when no file is there (into the trash, from the delete budget,
+// as deleteDocuments); copyFile copies a document to another document path
+// (its earlier version to the trash, as writeFile), or into an app's files.
+//
 // listFiles, copyFile and deleteFile run the files API of the AI's bash
 // (handleFilesApi) in the company DO, so the paths, limits and daily
 // operations are the same. deleteFile moves the file to the trash (as the
@@ -28,7 +36,10 @@
 import { tool } from "ai";
 import { z } from "zod/v4";
 import { FILE_QUOTA_BYTES, FilesError, ScopedFiles, download, handleFilesApi, parseFilesTarget, trashedFileName, usedBytes, type FilesTier } from "../capabilities/files/files";
-import { addTrash, newDeleteBudget, spendDeletes } from "../platform/trash";
+import { addTrash, newDeleteBudget, spendDeletes, trashDocuments } from "../platform/trash";
+import { markMcpDocuments, newTitleError } from "../platform/doc-store";
+import { base64Bytes, imageContentType, isImageTitle } from "../capabilities/files/images";
+import { keepEditVersion } from "./mcp-upload";
 import { b64url, fromB64url } from "../platform/encode";
 import { liveGrant } from "./mcp-oauth";
 import type { ToolContext } from "./tools/context";
@@ -73,7 +84,7 @@ export async function makeFileLink(secret: string, origin: string, data: LinkDat
 }
 
 /** The files API in the company DO, for one MCP call. */
-function filesApi(ctx: ToolContext, method: string, path: string, headers?: Record<string, string>) {
+function filesApi(ctx: ToolContext, method: string, path: string, headers?: Record<string, string>, body?: Uint8Array<ArrayBuffer>) {
   const env = ctx.env!;
   const budget = newDeleteBudget(ctx.sql, ctx.deleteBudgetId);
   return handleFilesApi(
@@ -90,9 +101,57 @@ function filesApi(ctx: ToolContext, method: string, path: string, headers?: Reco
         return item;
       }
     },
-    new Request(API + path, { method, headers })
+    new Request(API + path, { method, headers, ...(body ? { body } : {}) })
   );
 }
+
+// ---------- Documents by path ----------
+
+/** One document as listFiles shows it */
+export interface FolderDocument {
+  path: string;
+  id: string;
+  /** image: an image kept as a document (payload.media takes it); text: readFile reads it */
+  kind: "image" | "text";
+  /** Bytes (an image's decoded size) */
+  size: number;
+}
+const MAX_LISTED_DOCUMENTS = 500;
+
+/** A folder's documents ("" or "x/"): the ones in it, and the subfolders
+ *  below (as the files are listed). */
+export function folderDocuments(sql: any, folder: string): { documents: FolderDocument[]; folders: string[]; truncated: boolean } {
+  const rows = (
+    folder
+      ? [...sql.exec("SELECT id, title, length(CAST(content AS BLOB)) AS n FROM document WHERE title >= ? AND title < ? ORDER BY title, created_at LIMIT 5001", folder, folder.slice(0, -1) + "0")]
+      : [...sql.exec("SELECT id, title, length(CAST(content AS BLOB)) AS n FROM document ORDER BY title, created_at LIMIT 5001")]
+  ) as { id: string; title: string; n: number }[];
+  const documents: FolderDocument[] = [];
+  const folders = new Set<string>();
+  for (const r of rows) {
+    const title = String(r.title);
+    if (!title.startsWith(folder)) continue;
+    const rest = title.slice(folder.length);
+    if (rest.includes("/")) {
+      folders.add(folder + rest.slice(0, rest.indexOf("/") + 1));
+      continue;
+    }
+    const image = isImageTitle(title);
+    documents.push({ path: title, id: String(r.id), kind: image ? "image" : "text", size: image ? Math.floor((Number(r.n) * 3) / 4) : Number(r.n) });
+  }
+  return { documents: documents.slice(0, MAX_LISTED_DOCUMENTS), folders: [...folders], truncated: documents.length > MAX_LISTED_DOCUMENTS || rows.length > 5000 };
+}
+
+/** The documents at exactly this path (newest last) */
+const documentsAt = (sql: any, path: string) =>
+  [...sql.exec("SELECT id, title, content, created_at FROM document WHERE title = ? ORDER BY created_at, rowid", path)] as { id: string; title: string; content: string; created_at: string }[];
+
+/** A document's bytes: an image's decoded, a text's UTF-8 */
+function documentBytes(d: { title: string; content: string }): Uint8Array<ArrayBuffer> {
+  if (isImageTitle(d.title)) return Uint8Array.from(atob(String(d.content).replace(/\s+/g, "")), (c) => c.charCodeAt(0));
+  return new TextEncoder().encode(String(d.content));
+}
+const extType = (path: string) => (isImageTitle(path) ? imageContentType(path) : "text");
 
 /** The error of a files API answer that isn't ok. */
 async function apiError(res: Response, fallback: string): Promise<string> {
@@ -104,19 +163,40 @@ export function mcpFileTools(ctx: ToolContext) {
   return {
     listFiles: tool({
       description:
-        "List the company's files (large and binary files such as PDF, zip, video: not documents): a folder of company files, or an app's files with apps/<app>/<env>/ (env preview or production). Path, size, type, uploaded; the company's quota. fileLink downloads one.",
+        "List what is in a folder: its documents (text, and images uploaded as documents: path, id, kind, size; readFile reads one by id) and its files (larger or binary ones such as PDF, zip, video: path, size, type), with the subfolders; an app's files with apps/<app>/<env>/ (env preview or production); the company's quota. " +
+        "The paths work in payload.media, copyFile and deleteFile; fileLink downloads a file.",
       inputSchema: z.object({
         folder: z.string().default("").describe('A folder ending in "/", "" for the top, or apps/<app>/production/ for a live app\'s files'),
-        cursor: z.string().optional().describe("From an earlier answer, for the next page")
+        cursor: z.string().optional().describe("From an earlier answer, for the next page of files")
       }),
       execute: async ({ folder, cursor }) => {
-        if (!ctx.env?.FILES) return noFiles;
-        const f = String(folder || "").replace(/^\/+/, "");
-        const res = await filesApi(ctx, "GET", apiPath(f && !f.endsWith("/") ? f + "/" : f) + (cursor ? `?cursor=${encodeURIComponent(cursor)}` : ""));
+        const f = String(folder || "").trim().replace(/^\/+/, "");
+        const dir = f && !f.endsWith("/") ? f + "/" : f;
+        // The documents (on the first page only; the cursor pages the files)
+        const docs = cursor ? { documents: [] as FolderDocument[], folders: [] as string[], truncated: false } : folderDocuments(ctx.sql, dir);
+        // apps/ and apps/<app>/ hold documents; an app's files are under apps/<app>/<env>/
+        const app = /^apps\/([^/]+)\/$/.exec(dir)?.[1];
+        const docsOnly = dir === "apps/" || !!app;
+        const withDocs = (o: Record<string, unknown>) => ({
+          folder: dir,
+          documents: docs.documents,
+          ...o,
+          folders: [...new Set([...docs.folders, ...((o.folders as string[]) || [])])].sort(),
+          ...(docs.truncated ? { documentsNote: `Only the first ${MAX_LISTED_DOCUMENTS} documents: list a subfolder.` } : {})
+        });
+        if (!ctx.env?.FILES) return withDocs({ files: [], note: "Files aren't available here: documents only." });
+        if (docsOnly) {
+          return withDocs({ files: [], ...(app && ctx.apps?.hasApp(app) ? { note: `The app's files: apps/${app}/preview/ and apps/${app}/production/.` } : {}) });
+        }
+        const res = await filesApi(ctx, "GET", apiPath(dir) + (cursor ? `?cursor=${encodeURIComponent(cursor)}` : ""));
         const out = (await res.json()) as Record<string, unknown>;
-        if (!res.ok) return { error: String(out.error || "Couldn't list the files.") };
+        if (!res.ok) {
+          if (!docs.documents.length && !docs.folders.length) return { error: String(out.error || "Couldn't list the files.") };
+          return withDocs({ files: [], filesError: String(out.error || "Couldn't list the files.") });
+        }
         const tier: FilesTier = ctx.paidSubscriber ? "paid" : "free";
-        return { ...out, usedBytes: await usedBytes(ctx.db, ctx.companyId), quotaBytes: FILE_QUOTA_BYTES[tier] };
+        const { folder: _f, ...rest } = out;
+        return withDocs({ ...rest, usedBytes: await usedBytes(ctx.db, ctx.companyId), quotaBytes: FILE_QUOTA_BYTES[tier] });
       }
     }),
     fileLink: tool({
@@ -140,16 +220,22 @@ export function mcpFileTools(ctx: ToolContext) {
     }),
     copyFile: tool({
       description:
-        "Copy one company file or app file to another path, on the server (any size). The way to put a file into a live app: uploads land in an app's preview files and promoteApp copies no files, " +
-        "so copy apps/<app>/preview/<path> to apps/<app>/production/<path> (e.g. a product the app sells). A file already at `to` goes to the trash first (restoreFromTrash puts it back).",
+        "Copy one company file, app file or document to another path, on the server (any size). The way to put a file into a live app: uploads land in an app's preview files and promoteApp copies no files, " +
+        "so copy apps/<app>/preview/<path> to apps/<app>/production/<path> (e.g. a product the app sells). A document copies to another document path (e.g. to rename an upload: copy, then deleteFile the old path), or into an app's files. Whatever is at `to` goes to the trash first (restoreFromTrash puts it back).",
       inputSchema: z.object({
         from: z.string().describe('A file from listFiles, e.g. "apps/shop/preview/products/guide.pdf" or "products/guide.pdf"'),
         to: z.string().describe('e.g. "apps/shop/production/products/guide.pdf"')
       }),
       execute: async ({ from, to }) => {
+        const f = String(from || "").trim().replace(/^\/+/, "");
+        const t = String(to || "").trim().replace(/^\/+/, "");
+        // A document at from (and no file there): copied as a document
+        const fromDocs = documentsAt(ctx.sql, f);
+        if (fromDocs.length) {
+          const fileThere = !!ctx.env?.FILES && !("error" in parseFilesTarget(apiPath(f))) && (await filesApi(ctx, "HEAD", apiPath(f))).ok;
+          if (!fileThere) return copyDocument(fromDocs[fromDocs.length - 1], f, t);
+        }
         if (!ctx.env?.FILES) return noFiles;
-        const f = String(from || "").replace(/^\/+/, "");
-        const t = String(to || "").replace(/^\/+/, "");
         const src = parseFilesTarget(apiPath(f));
         const dst = parseFilesTarget(apiPath(t));
         if ("error" in src) return { error: `from: ${src.error}` };
@@ -185,16 +271,104 @@ export function mcpFileTools(ctx: ToolContext) {
     }),
     deleteFile: tool({
       description:
-        "Delete one company file or app file (a path from listFiles): it goes to the trash for 7 days (still counted in the quota until then); restoreFromTrash puts it back. The live app's own files are its data: delete one only when the founder asked.",
-      inputSchema: z.object({ path: z.string().describe('e.g. "reports/q3.pdf" or "apps/shop/preview/old.zip"') }),
+        "Delete one company file, app file or document by its path (as listFiles shows it): it goes to the trash for 7 days (a file still counts in the quota until then); restoreFromTrash puts it back. The live app's own files are its data: delete one only when the founder asked.",
+      inputSchema: z.object({ path: z.string().describe('e.g. "posts/test-image.png", "reports/q3.pdf" or "apps/shop/preview/old.zip"') }),
       execute: async ({ path }) => {
-        if (!ctx.env?.FILES) return noFiles;
-        const res = await filesApi(ctx, "DELETE", apiPath(String(path || "")));
-        const out = (await res.json()) as Record<string, unknown>;
-        return res.ok ? out : { error: String(out.error || "Not deleted.") };
+        const p = String(path || "").trim().replace(/^\/+/, "");
+        const docs = documentsAt(ctx.sql, p);
+        const target = parseFilesTarget(apiPath(p));
+        // A file at the path goes first; the document there stays (deleteFile again)
+        if (ctx.env?.FILES && !("error" in target) && !target.folder) {
+          const res = await filesApi(ctx, "DELETE", apiPath(p));
+          const out = (await res.json()) as Record<string, unknown>;
+          if (res.ok) return docs.length ? { ...out, documentNote: `A document has the same path and stays: deleteFile ${JSON.stringify(p)} again deletes it.` } : out;
+          if (res.status === 404 && !docs.length) return { error: `No file or document ${p} (listFiles shows a folder).` };
+          if (res.status !== 404) return { error: String(out.error || "Not deleted.") };
+        }
+        if (!docs.length) {
+          if (!ctx.env?.FILES) return { error: `No document ${p} (listFiles shows a folder).` };
+          return { error: "error" in target ? target.error : target.folder ? "Give a file or document, not a folder (deleteDocuments takes a folder)." : `No file or document ${p} (listFiles shows a folder).` };
+        }
+        // The document(s) at the path, into the trash as deleteDocuments does
+        const budget = newDeleteBudget(ctx.sql, ctx.deleteBudgetId);
+        const out = trashDocuments(ctx.sql, { ids: docs.map((d) => d.id) }, ctx.mcp ? "mcp" : "ai", { max: budget.left("documents") });
+        if ("error" in out) return out;
+        budget.take("documents", out.count);
+        ctx.onDataChange?.("document");
+        ctx.onDataChange?.("trash");
+        return {
+          deleted: p,
+          kind: "document",
+          trashed: out.trashed,
+          note: `In the trash until ${out.restoreUntil.slice(0, 10)}: restoreFromTrash {id: "${out.trashed[0].id}"} puts it back.`
+        };
       }
     })
   };
+
+  /** copyFile from a document: to another document path (what is there
+   *  keeps its earlier version in the trash, as writeFile), or to an app's
+   *  files (apps/<app>/<env>/<path>). */
+  async function copyDocument(doc: { id: string; title: string; content: string; created_at: string }, from: string, to: string) {
+    if (!to) return { error: "to: give the new path, e.g. posts/launch.png." };
+    if (from === to) return { error: "from and to are the same document." };
+    const bytes = documentBytes(doc);
+    // Into an app's files
+    const dst = parseFilesTarget(apiPath(to));
+    if (!("error" in dst) && !dst.folder && dst.scope.kind === "app") {
+      if (!ctx.env?.FILES) return noFiles;
+      if (!ctx.apps?.hasApp(dst.scope.app)) return { error: `No app named "${dst.scope.app}".` };
+      let trashed: { id: string; line: string }[] | undefined;
+      const old = await filesApi(ctx, "HEAD", apiPath(to));
+      if (old.ok) {
+        const del = await filesApi(ctx, "DELETE", apiPath(to));
+        const o = (await del.json()) as { trashed?: { id: string; line: string }[]; error?: string };
+        if (!del.ok) return { error: `${to} is there already and couldn't go to the trash: ${String(o.error || "try again")}` };
+        trashed = o.trashed;
+      }
+      const type = isImageTitle(doc.title) ? imageContentType(doc.title) : "text/plain; charset=utf-8";
+      const res = await filesApi(ctx, "PUT", apiPath(to), { "content-type": type }, bytes);
+      const out = (await res.json()) as { saved?: { size: number; contentType: string }; error?: string };
+      if (!res.ok || !out.saved) return { error: String(out.error || "Not copied.") };
+      const live = dst.scope.env === "production";
+      return {
+        copied: { from, to, bytes: out.saved.size, contentType: out.saved.contentType, kind: "file" },
+        ...(trashed ? { trashed } : {}),
+        note: `The ${live ? "live" : "preview"} app reads it with env.FILES.get("${dst.path}").`
+      };
+    }
+    // To another document
+    const bad = newTitleError(to);
+    if (bad || to.endsWith("/")) return { error: `to: ${bad || "give a file name, not a folder"}.` };
+    if (extType(from) !== extType(to)) {
+      return { error: isImageTitle(from) ? `to: ${from} is an image (${imageContentType(from)}): keep its kind of extension.` : "to: a text document can't become an image." };
+    }
+    const existing = documentsAt(ctx.sql, to);
+    const at = existing[existing.length - 1];
+    let trashed: { id: string; line: string }[] | undefined;
+    let id: string;
+    if (at) {
+      if (String(at.content) === String(doc.content)) return { copied: { from, to, bytes: bytes.byteLength, kind: "document", id: at.id }, unchanged: true };
+      if (ctx.mcp) {
+        const k = await keepEditVersion(ctx.sql, ctx.db, ctx.mcp.grantId, at);
+        if ("error" in k) return { error: `Not copied: ${k.error}` };
+        trashed = k.trashed;
+        if (k.trashed) ctx.onDataChange?.("trash");
+      }
+      ctx.sql.exec("UPDATE document SET content = ? WHERE id = ?", doc.content, at.id);
+      id = at.id;
+    } else {
+      id = crypto.randomUUID();
+      ctx.sql.exec("INSERT INTO document (id, title, content, created_at) VALUES (?, ?, ?, ?)", id, to, doc.content, new Date().toISOString());
+    }
+    if (ctx.mcp) markMcpDocuments(ctx.sql, [id]);
+    ctx.onDataChange?.("document");
+    return {
+      copied: { from, to, bytes: isImageTitle(to) ? base64Bytes(String(doc.content)) : bytes.byteLength, kind: "document", id },
+      ...(trashed ? { trashed } : {}),
+      note: `A document: ${isImageTitle(to) ? "payload.media takes its path" : "readFile reads it by id"}. ${from} stays (deleteFile removes it).`
+    };
+  }
 }
 
 /** One download of a link (its signature names it), counted in daily_cap
