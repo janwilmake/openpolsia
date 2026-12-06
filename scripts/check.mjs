@@ -25,14 +25,14 @@ const TESTS = {
   domains: ["domain-flow-test"], // real DNS, so it needs internet
   files: ["files-test"],
   "mail-domain": ["mail-domain-test"],
-  mcp: ["mcp-test", "social-test", "social-meta-test", "social-mastodon-test"], // the real worker, D1 on SQLite, the official MCP SDK client; social posting
+  mcp: ["mcp-test", "social-test", "social-meta-test", "social-mastodon-test", "social-more-test"], // the real worker, D1 on SQLite, the official MCP SDK client; social posting
   move: ["move-test"], // the move to Claude: the real worker and CompanyDO, D1 on SQLite
   "plan-wake": ["plan-wake-test"],
   reconcile: ["reconcile-test"],
   seo: ["app-seo-test"], // also in app-edge
   repos: ["repos-host-test"],
   sites: ["sites-domain-test"], // the real worker with a fake D1
-  social: ["social-test", "social-meta-test", "social-mastodon-test"], // LinkedIn (profile and company page), X, Bluesky, TikTok, Threads, Instagram, Facebook and Mastodon mocked (also in mcp)
+  social: ["social-test", "social-meta-test", "social-mastodon-test", "social-more-test"], // LinkedIn (profile and company page), X, Bluesky, TikTok, Threads, Instagram, Facebook, Mastodon, YouTube, Reddit, Pinterest, Telegram and Discord mocked (also in mcp)
   stripe: ["stripe-test"],
   trash: ["trash-test"],
   usage: ["usage-test"],

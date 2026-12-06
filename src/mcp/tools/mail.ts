@@ -5,6 +5,7 @@ import { tool } from "ai";
 import { z } from "zod/v4";
 import { sendCompanyEmail } from "../../capabilities/email/mail";
 import { CARD_KINDS, POST_CHANNELS, TIKTOK_PRIVACY, createCard, draftReply, emailForAI, emailMeta, isTrustedEmail, listCards, markNoReply, waitingReplyEmails, wrapUntrusted } from "../../platform/cards";
+import { YOUTUBE_PRIVACY } from "../../capabilities/social/post-settings";
 import { siteOf, type ToolContext } from "./context";
 import { isWeeklyUpdateMail, recordWeeklyUpdate } from "../../platform/weekly-review";
 
@@ -62,7 +63,8 @@ export function mailTools(ctx: ToolContext) {
     proposeCard: tool({
       description:
         "Put something the founder must do or decide in their approvals as a card (pendingApprovals): a post to publish, an offer or price, a decision. A reply to a customer email: draftReply. Keep it short and ready to use. A post is never posted by this call: only the founder's approval posts it, from the accounts connected with connectSocial. " +
-        "Per network: X 280 characters, Bluesky 300, Threads 500, Mastodon the server's limit (usually 500), LinkedIn (profile or company page) 3,000, Instagram 2,200 and always an image or video (payload.media), a Facebook Page text or one photo.",
+        "Per network: X 280 characters, Bluesky 300, Threads 500, Mastodon the server's limit (usually 500), LinkedIn (profile or company page) 3,000, Instagram 2,200 and always an image or video (payload.media), a Facebook Page text or one photo, " +
+        "YouTube a video (payload.video; description 5,000 bytes; the founder chooses youtube.privacyStatus), Reddit a title (300) and the subreddit the founder names, Pinterest one image (500 characters), Telegram 4,096 (1,024 with media), Discord 2,000.",
       inputSchema: z.object({
         kind: z.enum(CARD_KINDS).describe("post, email_reply, decision or other"),
         title: z.string().describe("Short title, e.g. 'Reply to Anna about pricing' (max 120 chars)"),
@@ -75,7 +77,7 @@ export function mailTools(ctx: ToolContext) {
             inReplyToEmailId: z.string().optional().describe("email_reply: id of the email being answered (fills in to and subject when omitted)"),
             text: z.string().optional().describe("post: the exact text to post"),
             link: z.string().optional().describe("post: a link to share, usually the company website"),
-            title: z.string().optional().describe("post: a title for Reddit"),
+            title: z.string().optional().describe("post: a title for Reddit, a Pin or a YouTube video"),
             media: z
               .array(z.string())
               .optional()
@@ -86,9 +88,24 @@ export function mailTools(ctx: ToolContext) {
               .array(z.enum(POST_CHANNELS))
               .optional()
               .describe(
-                "post: where it fits (default all but tiktok; instagram only with media). On approval it is posted where an account is connected (listSocialAccounts); the rest get links for the founder (Instagram, linkedin_page and mastodon have none)"
+                "post: where it fits (default all but tiktok, youtube, pinterest, telegram and discord: those only when named; instagram only with media). On approval it is posted where an account is connected (listSocialAccounts); the rest get links for the founder (Instagram, linkedin_page, mastodon and discord have none)"
               ),
-            video: z.string().optional().describe("post on tiktok: the video, a company file's path as listFiles gives it (MP4, MOV or WebM; text is its caption)"),
+            video: z.string().optional().describe("post on tiktok or youtube: the video, a company file's path as listFiles gives it (MP4, MOV or WebM; text is its caption or description)"),
+            youtube: z
+              .object({
+                privacyStatus: z.enum(YOUTUBE_PRIVACY).optional().describe("Who can see it: the founder's choice (no default: never choose it yourself)"),
+                title: z.string().optional().describe("The video's title (100 characters; else payload.title, else the text's first line)"),
+                madeForKids: z.boolean().optional().describe("Made for kids: only as the founder says")
+              })
+              .optional()
+              .describe("post on youtube: the founder's choices, asked first. Missing choices: decideCard youtube"),
+            reddit: z
+              .object({
+                subreddit: z.string().optional().describe('The subreddit the founder named, e.g. "SaaS" (they read its rules; many ban self-promotion or AI-written posts). Without one Reddit stays a link'),
+                kind: z.enum(["link", "self"]).optional().describe("link (the card's link; default when there is one) or self (a text post)")
+              })
+              .optional()
+              .describe("post on reddit: where and how"),
             tiktok: z
               .object({
                 privacy_level: z.enum(TIKTOK_PRIVACY).optional().describe("Who can see it: the founder's choice from the options listSocialAccounts shows for TikTok (no default: never choose it yourself)"),

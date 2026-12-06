@@ -5,6 +5,7 @@
 
 import { sendCompanyEmail, singleAddress, addressIn, shortHash, type MailSender } from "../capabilities/email/mail";
 import { SITES_DOMAIN, SITES_DOMAINS, siteHostOf } from "./hosts";
+import { NAMED_ONLY, morePostSettings, moreShareLink, postsFromAccount } from "../capabilities/social/post-settings";
 
 export const CARD_TABLE_SQL = `CREATE TABLE IF NOT EXISTS card (
   id TEXT PRIMARY KEY,
@@ -21,16 +22,17 @@ export const CARD_TABLE_SQL = `CREATE TABLE IF NOT EXISTS card (
 
 export const CARD_KINDS = ["post", "email_reply", "decision", "other"] as const;
 export type CardKind = (typeof CARD_KINDS)[number];
-export const POST_CHANNELS = ["x", "linkedin", "bluesky", "reddit", "facebook", "tiktok", "threads", "instagram", "linkedin_page", "mastodon"] as const;
+export const POST_CHANNELS = ["x", "linkedin", "bluesky", "reddit", "facebook", "tiktok", "threads", "instagram", "linkedin_page", "mastodon", "youtube", "pinterest", "telegram", "discord"] as const;
 /** Images and videos a post card may carry (payload.media: company files
  *  or image documents; Meta's networks and Mastodon post them,
  *  social-meta.ts and social-mastodon.ts) */
 export const MAX_POST_MEDIA = 10;
 type Channel = (typeof POST_CHANNELS)[number];
 /** A post without channels goes to these: TikTok only when named (it
- *  needs a video and the founder's TikTok settings); Instagram only with
- *  media (normalizePayload) */
-const DEFAULT_CHANNELS: Channel[] = POST_CHANNELS.filter((c) => c !== "tiktok");
+ *  needs a video and the founder's TikTok settings), so are YouTube,
+ *  Pinterest, Telegram and Discord (post-settings.ts NAMED_ONLY); Instagram
+ *  only with media (normalizePayload) */
+const DEFAULT_CHANNELS: Channel[] = POST_CHANNELS.filter((c) => c !== "tiktok" && !NAMED_ONLY.includes(c));
 
 /** Posting from the company's own accounts (social.ts socialPublisher):
  *  only the founder's decision gets one (founder-cards.ts). */
@@ -262,6 +264,9 @@ function normalizePayload(
     if (channels.includes("tiktok") && !video) return { error: "A post on tiktok needs payload.video: the path of a company file (listFiles), an MP4, MOV or WebM." };
     if (video && (/(^|\/)\.\.?(\/|$)/.test(video) || /[\u0000-\u001f\\]/.test(video))) return { error: "payload.video is a file path as listFiles gives it, e.g. videos/launch.mp4." };
     const tiktok = channels.includes("tiktok") ? tiktokSettingsOf(p.tiktok) : null;
+    // YouTube's and Reddit's settings; YouTube needs the video, Pinterest an image
+    const more = morePostSettings(p, channels, { video, media });
+    if ("error" in more) return more;
     const posted = keepPosted ? postedOf(p._posted) : {};
     const ids = keepPosted ? postIdsOf(p._ids) : {};
     return {
@@ -273,6 +278,7 @@ function normalizePayload(
         ...(media.length ? { media } : {}),
         ...(video ? { video } : {}),
         ...(tiktok ? { tiktok } : {}),
+        ...more.settings,
         ...(Object.keys(posted).length ? { _posted: posted } : {}),
         ...(Object.keys(ids).length ? { _ids: ids } : {})
       }
@@ -362,6 +368,10 @@ export function postLinks(payload: any, slug: SiteRef): { channel: Channel; labe
       out.push({ channel, label: "TikTok (upload the video)", url: "https://www.tiktok.com/tiktokstudio/upload" });
     } else if (channel === "threads") {
       out.push({ channel, label: "Threads", url: `https://www.threads.com/intent/post?text=${enc(full)}` });
+    } else {
+      // YouTube, Pinterest, Telegram (post-settings.ts); Discord has none
+      const l = moreShareLink(channel, full, link);
+      if (l) out.push({ channel, ...l });
     }
     // Instagram, a LinkedIn company page and Mastodon (each server its
     // own) have no link that opens them with a post filled in
@@ -670,7 +680,8 @@ async function approvePost(
   const notes: Record<string, string> = {};
   const card = () => formatCard(getCard(sql, id), slug);
   const { publisher } = post;
-  const targets = (await publisher.connected(p.channels || [])).filter((n) => !posted[n]);
+  // Reddit posts from the account only to the founder's subreddit (else it stays a link)
+  const targets = (await publisher.connected(p.channels || [])).filter((n) => !posted[n] && postsFromAccount(n, next.payload));
   const site = targets.length ? await post.site() : slug;
   if (!targets.length && !Object.keys(posted).length) {
     return {
