@@ -31,6 +31,7 @@ import { z } from "zod/v4";
 import { ZERO_SHA, advertisedRefs, blobSha, buildCommit, buildPack, buildTrees, gitObject, isValidGitPath, pushPack, type GitObject } from "./git-pack";
 import { isImageTitle } from "../files/images";
 import { companyAddress } from "../../platform/hosts";
+import { companyBrand } from "../../platform/brand";
 import { MAX_PENDING_CARDS, cardProposer, formatCard, pendingCardCount, type Card, type CardActions } from "../../platform/cards";
 import { addTrash, inTrash, trashData, trashDocuments, spendDeletes, TRASH_DAYS, type DeleteBudget, type TrashHandler, type Trashed } from "../../platform/trash";
 import { reserveDailyCount, releaseDailyCount } from "../email/mail";
@@ -411,6 +412,8 @@ async function commitRow(ctx: RepoCtx, name: string, message: string): Promise<C
   const capped = await reserveToday(ctx, "repo_commit");
   if (capped) return capped;
   const artifacts = ctx.artifacts;
+  // The author: the company's address on its brand's mail domain
+  const authorEmail = companyAddress(ctx.companySlug, await companyBrand(ctx.db, ctx.companyId));
   try {
     return await withRepo(artifacts, row.artifact_name, async (repo) => {
       const token = await repo.createToken("write", 600);
@@ -429,7 +432,7 @@ async function commitRow(ctx: RepoCtx, name: string, message: string): Promise<C
           tree: root,
           parent: head,
           authorName: ctx.companyName || ctx.companySlug,
-          authorEmail: companyAddress(ctx.companySlug),
+          authorEmail,
           message: message || "Update"
         });
         const pack = await buildPack([commit, ...trees, ...blobs.filter((b) => !known.has(b.sha))]);

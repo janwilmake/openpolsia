@@ -6,16 +6,24 @@
 // The address (mailIdentity, resolveFrom): with no `from` asked for, the
 // default: <local>@<default domain> once one of the company's own email
 // domains is verified at Resend (mail-domain.ts; the default domain, else
-// the oldest verified one), else <slug>@openpolsia.app. A `from` may be any
-// address on one of the company's verified own domains (checkLocalPart: a
-// plain ASCII subset, no reserved or platform names), or the company's own
-// <slug>@openpolsia.app; never another address on a shared domain
-// (openpolsia.app, firmkit.cloud, openpolsia.com, firmkit.cc). On an own
-// domain without receiving (it has its own mail, e.g. Google Workspace)
-// Reply-To is <slug>@openpolsia.app, so replies still reach the AI; with
-// receiving there is no Reply-To. A reply to a customer goes out from the
-// address the customer wrote to, when that is on a verified own domain
-// (replyFromFor).
+// the oldest verified one), else the address on its brand's mail domain
+// (brand.ts brandMail): <slug>@openpolsia.app, or <slug>@firmkit.cloud for
+// a Firmkit company. A `from` may be any address on one of the company's
+// verified own domains (checkLocalPart: a plain ASCII subset, no reserved
+// or platform names), or one of the company's own brand addresses
+// (<slug>@openpolsia.app, <slug>@firmkit.cloud: both receive); never
+// another address on a shared domain (openpolsia.app, firmkit.cloud,
+// openpolsia.com, firmkit.cc). On an own domain without receiving (it has
+// its own mail, e.g. Google Workspace) Reply-To is the brand address, so
+// replies still reach the AI; with receiving there is no Reply-To. A reply
+// to a customer goes out from the address the customer wrote to, when that
+// is on a verified own domain (replyFromFor).
+//
+// A brand's sending domain that Resend refuses as not verified (a Firmkit
+// domain whose records are gone): the email goes out once more from
+// OpenPolsia's address (<slug>@openpolsia.app, noreply@openpolsia.com), and
+// the log says so. Both brands' company addresses receive, so replies still
+// reach the AI.
 //
 // The daily limit is reserved in the company's SQLite before the send (one
 // synchronous UPDATE ... WHERE n < limit), so two sends running at the same
@@ -32,8 +40,8 @@ import { sha256Hex } from "../../platform/encode";
 import type { Env } from "../../platform/types";
 import { COMPANY_MAIL_KIND, countCompanyMailSent, outreachExtras, outreachGate, recordOutreach, releaseOutreach } from "./outreach";
 
-import { companyAddress, PLATFORM_DOMAINS, SITES_DOMAINS } from "../../platform/hosts";
-import { DEFAULT_BRAND, brandText, type Brand } from "../../platform/brand";
+import { companyAddress, companyAddresses, PLATFORM_DOMAINS, SITES_DOMAINS } from "../../platform/hosts";
+import { DEFAULT_BRAND, brandMail, brandText, companyBrand, type Brand } from "../../platform/brand";
 
 /** Max emails a day per company (AI email and approved replies), to protect
  *  deliverability for all. */
@@ -54,9 +62,12 @@ export interface MailSender {
   /** Eval companies (evals.ts): the email is stored as sent but never
    *  leaves OpenPolsia */
   mailDryRun?: boolean;
-  /** With both: the company's own email domain is used once verified */
+  /** With both: the company's own email domain is used once verified, and
+   *  the company's brand is read when not given */
   db?: D1Database;
   companyId?: string;
+  /** The company's brand (company.brand): its address's mail domain */
+  brand?: Brand;
   /** The founder's address (a mail to it is never outreach); else read
    *  from D1 when needed */
   userEmail?: string;
@@ -73,9 +84,10 @@ export interface MailDomainIdentityRow {
 }
 
 /** The From address and Reply-To for a company: the own domain only once
- *  verified; Reply-To only when replies can't come back to that domain. */
-export function mailIdentity(slug: string, row: MailDomainIdentityRow | null): { address: string; replyTo: string | null } {
-  const platform = companyAddress(slug);
+ *  verified, else the address on the brand's mail domain; Reply-To (the
+ *  brand's address) only when replies can't come back to the own domain. */
+export function mailIdentity(slug: string, row: MailDomainIdentityRow | null, brand: Brand = DEFAULT_BRAND): { address: string; replyTo: string | null } {
+  const platform = companyAddress(slug, brand);
   if (!row || row.status !== "verified" || !row.domain || !row.local_part) return { address: platform, replyTo: null };
   return { address: `${row.local_part}@${row.domain}`, replyTo: row.receiving === 1 ? null : platform };
 }
@@ -119,15 +131,18 @@ export function isSharedMailDomain(domain: string): boolean {
 /** The address to send from: `from` when the company may use it, else why
  *  not; with no `from`, the default (mailIdentity of the first row).
  *  `rows`: the company's verified own domains, the default first
- *  (verifiedMailDomains). custom: a `from` was asked for and is used. */
+ *  (verifiedMailDomains). brand: the company's (its default address's mail
+ *  domain); every brand's address of the company may be asked for.
+ *  custom: a `from` was asked for and is used. */
 export function resolveFrom(
   slug: string,
   rows: MailDomainIdentityRow[],
-  from?: string | null
+  from?: string | null,
+  brand: Brand = DEFAULT_BRAND
 ): { address: string; replyTo: string | null; custom: boolean } | { error: string } {
   const verified = rows.filter((r) => r.status === "verified" && r.domain && r.local_part);
-  const platform = companyAddress(slug);
-  if (from === undefined || from === null || String(from).trim() === "") return { ...mailIdentity(slug, verified[0] || null), custom: false };
+  const platform = companyAddress(slug, brand);
+  if (from === undefined || from === null || String(from).trim() === "") return { ...mailIdentity(slug, verified[0] || null, brand), custom: false };
   const raw = String(from).trim();
   // Only plain ASCII (a full-width @ or a Cyrillic letter is no address of ours)
   if (raw.length > 320 || !/^[\x20-\x7e]+$/.test(raw)) return { error: "`from` is one plain email address, like hello@example.com." };
@@ -135,7 +150,7 @@ export function resolveFrom(
   const at = a.lastIndexOf("@");
   if (at < 1 || a.length > 254) return { error: "`from` is one email address, like hello@example.com." };
   const domain = a.slice(at + 1).replace(/\.$/, "");
-  if (a === platform) return { address: platform, replyTo: null, custom: true };
+  if (companyAddresses(slug).includes(a)) return { address: a, replyTo: null, custom: true };
   if (isSharedMailDomain(domain)) return { error: `On ${domain} the company sends only from ${platform}: other addresses need the company's own domain (setupMailDomain).` };
   const row = verified.find((r) => r.domain === domain);
   if (!row) {
@@ -341,6 +356,18 @@ function reserveMailQuota(sql: any): boolean {
   return reserveDailyCount(sql, "mail", DAILY_EMAIL_LIMIT);
 }
 
+/** Resend refused the From because its domain isn't a verified sending
+ *  domain of ours ("The firmkit.cloud domain is not verified. Please, add
+ *  and verify your domain ..."). Only then is OpenPolsia's address tried. */
+export function isUnverifiedDomainRefusal(status: number, body: string): boolean {
+  return (status === 403 || status === 422) && /\bdomain is not verified\b/i.test(String(body || ""));
+}
+
+/** The key of the second try from OpenPolsia's address: another email to
+ *  Resend, so it doesn't clash with the refused one, and the same on every
+ *  retry, so it is still sent only once. */
+const fallbackKey = (key: string | undefined) => (key ? `${key.slice(0, 240)}:openpolsia` : undefined);
+
 /** A short stable hash, e.g. for Resend idempotency keys. */
 export async function shortHash(text: string): Promise<string> {
   return (await sha256Hex(text)).slice(0, 24);
@@ -357,10 +384,11 @@ export async function sendCompanyEmail(
 ): Promise<SendResult> {
   const sql = from.sql;
   const rows = await verifiedMailDomains(from.db, from.companyId);
-  let identity = resolveFrom(from.companySlug, rows, mail.from);
-  if ("error" in identity && opts.fromFallback) identity = resolveFrom(from.companySlug, rows);
+  const brand = from.brand || (await companyBrand(from.db, from.companyId));
+  let identity = resolveFrom(from.companySlug, rows, mail.from, brand);
+  if ("error" in identity && opts.fromFallback) identity = resolveFrom(from.companySlug, rows, undefined, brand);
   if ("error" in identity) return { error: `Not sent: ${identity.error}` };
-  const fromAddr = identity.address;
+  let fromAddr = identity.address;
   if (identity.custom) await recordSentFrom(from.db, from.companyId, fromAddr);
 
   const to = singleAddress(mail.to);
@@ -420,26 +448,42 @@ export async function sendCompanyEmail(
     return { sent: true, resend_id: "dry-run", email_id: emailId, dryRun: true, ...(outreach ? { outreach } : {}) };
   }
 
-  let resendRes: Response;
-  try {
-    resendRes = await fetch("https://api.resend.com/emails", {
+  const send = (address: string, replyTo: string | null, idempotencyKey: string | undefined) =>
+    fetch("https://api.resend.com/emails", {
       method: "POST",
       headers: {
         Authorization: `Bearer ${from.resendApiKey}`,
         "Content-Type": "application/json",
         // The same key within 24 hours is sent only once by Resend
-        ...(opts.idempotencyKey ? { "Idempotency-Key": opts.idempotencyKey.slice(0, 256) } : {})
+        ...(idempotencyKey ? { "Idempotency-Key": idempotencyKey.slice(0, 256) } : {})
       },
       body: JSON.stringify({
-        from: `${from.companyName} <${fromAddr}>`,
+        from: `${from.companyName} <${address}>`,
         to: [to],
         subject: mail.subject,
         text: body,
-        ...(identity.replyTo ? { reply_to: identity.replyTo } : {}),
+        ...(replyTo ? { reply_to: replyTo } : {}),
         ...(headers ? { headers } : {}),
         ...(tags ? { tags } : {})
       })
     });
+  let resendRes: Response;
+  let err = "";
+  try {
+    resendRes = await send(fromAddr, identity.replyTo, opts.idempotencyKey);
+    // A brand address whose mail domain isn't (any more) verified at
+    // Resend: from <slug>@openpolsia.app instead (it receives too, so no
+    // Reply-To)
+    const fallback = companyAddress(from.companySlug);
+    if (!resendRes.ok && fromAddr !== fallback && companyAddresses(from.companySlug).includes(fromAddr)) {
+      err = await resendRes.text();
+      if (isUnverifiedDomainRefusal(resendRes.status, err)) {
+        console.log(`company email: ${fromAddr.slice(fromAddr.lastIndexOf("@") + 1)} not verified at Resend, sent from ${brandMail(DEFAULT_BRAND).companyMailDomain}`);
+        fromAddr = fallback;
+        err = "";
+        resendRes = await send(fromAddr, null, fallbackKey(opts.idempotencyKey));
+      }
+    }
   } catch (e) {
     giveBack();
     return { error: "Failed to send email", details: String(e).slice(0, 300) };
@@ -447,7 +491,7 @@ export async function sendCompanyEmail(
 
   if (!resendRes.ok) {
     giveBack();
-    const err = await resendRes.text();
+    err = err || (await resendRes.text());
     return { error: "Failed to send email", details: err.slice(0, 500) };
   }
 
@@ -502,10 +546,11 @@ export async function resendSend(apiKey: string, payload: Record<string, unknown
  *  company's inbox and doesn't use the company's daily budget; the caller
  *  takes a place of a platform-wide daily cap first (caps.ts). Resend sends
  *  the same idempotency key only once within 24 hours.
- *  brand: the company's (brand.ts companyBrand): the sender's name, the
- *  text and its links in that brand (a Firmkit founder reads Firmkit and
- *  firmkit.cc). The address stays noreply@openpolsia.com for every brand
- *  until firmkit.cloud is a verified sending domain.
+ *  brand: the company's or the user's (brand.ts companyBrand): the sender
+ *  (Firmkit <noreply@firmkit.cc>, brandMail), the text and its links in
+ *  that brand (a Firmkit founder reads Firmkit and firmkit.cc). Refused
+ *  because that domain isn't verified at Resend: sent once more from
+ *  noreply@openpolsia.com.
  *  html: also an HTML part (links behind their text). headers: e.g.
  *  List-Unsubscribe. textIsData: the subject and body are sent as given
  *  (text the model wrote: never rewritten into the brand). */
@@ -519,16 +564,16 @@ export async function sendPlatformEmail(
   const brand = mail.brand || DEFAULT_BRAND;
   const b = (s: string) => (mail.textIsData ? s : brandText(s, brand));
   try {
-    const post = () =>
+    const post = (address: string, key: string | undefined) =>
       fetch("https://api.resend.com/emails", {
         method: "POST",
         headers: {
           Authorization: `Bearer ${resendApiKey}`,
           "Content-Type": "application/json",
-          ...(idempotencyKey ? { "Idempotency-Key": idempotencyKey.slice(0, 256) } : {})
+          ...(key ? { "Idempotency-Key": key.slice(0, 256) } : {})
         },
         body: JSON.stringify({
-          from: `${brand.name} <noreply@openpolsia.com>`,
+          from: `${brand.name} <${address}>`,
           to: [to],
           subject: b(mail.subject),
           text: b(mail.text),
@@ -537,11 +582,21 @@ export async function sendPlatformEmail(
           ...(mail.replyTo ? { reply_to: mail.replyTo } : {})
         })
       });
-    let res = await post();
-    // Resend's rate limit is the account's (app email shares it): once more a second later
-    if (res.status === 429) {
-      await new Promise((r) => setTimeout(r, 1000));
-      res = await post();
+    const postRetried = async (address: string, key: string | undefined) => {
+      let r = await post(address, key);
+      // Resend's rate limit is the account's (app email shares it): once more a second later
+      if (r.status === 429) {
+        await new Promise((ok) => setTimeout(ok, 1000));
+        r = await post(address, key);
+      }
+      return r;
+    };
+    const own = brandMail(brand).platformFrom;
+    const fallback = brandMail(DEFAULT_BRAND).platformFrom;
+    let res = await postRetried(own, idempotencyKey);
+    if (!res.ok && own !== fallback && isUnverifiedDomainRefusal(res.status, await res.text().catch(() => ""))) {
+      console.log(`platform email: ${brand.siteDomain} not verified at Resend, sent from ${fallback}`);
+      res = await postRetried(fallback, fallbackKey(idempotencyKey));
     }
     if (!res.ok) console.log("platform email failed", res.status);
     return res.ok;

@@ -21,7 +21,8 @@
 // - SITES_DOMAIN, openpolsia.app: what companies publish. The website at
 //   <slug>.openpolsia.app, the other apps at <app>--<slug>.openpolsia.app and
 //   previews at <app>--preview-<token>--<slug>.openpolsia.app (apps.ts,
-//   app-address.ts), and company email, <slug>@openpolsia.app (companyAddress).
+//   app-address.ts), and company email, <slug>@openpolsia.app (companyAddress;
+//   a Firmkit company's is <slug>@firmkit.cloud, and both receive).
 //   The bare openpolsia.app (and www) goes to openpolsia.com.
 //
 // Company websites and apps run code the AI wrote. On a registrable domain of
@@ -36,7 +37,7 @@
 // pages, prompts and pure helpers that build addresses have no env.
 // wrangler dev serves sites on *.localhost.localhost (LOCAL_SITES_DOMAIN).
 
-import { ALL_BRANDS, DEFAULT_BRAND } from "./brand";
+import { ALL_BRANDS, DEFAULT_BRAND, brandMail, type Brand } from "./brand";
 
 export const PLATFORM_DOMAIN = DEFAULT_BRAND.siteDomain;
 export const SITES_DOMAIN = DEFAULT_BRAND.appsDomain;
@@ -130,20 +131,32 @@ export function siteHostOf(slug: string, sitesDomain: string = SITES_DOMAIN): st
   return `${slug}.${sitesDomain}`;
 }
 
-/** A company's email address, <slug>@openpolsia.app: the AI sends from it
- *  (Resend, domain openpolsia.app) and receives on it (Cloudflare Email
- *  Routing on the openpolsia.app zone, worker.ts email()). OpenPolsia's own
- *  mail (noreply@, monitor@) stays on openpolsia.com; <slug>@openpolsia.com
- *  receives nothing any more. */
-export function companyAddress(slug: string): string {
-  return `${slug}@${SITES_DOMAIN}`;
+/** Every brand's company mail domain (openpolsia.app, firmkit.cloud): each
+ *  receives for every company (brand.ts brandMail). */
+export const COMPANY_MAIL_DOMAINS: readonly string[] = ALL_BRANDS.map((b) => brandMail(b).companyMailDomain);
+
+/** A company's email address on its brand's mail domain (brand.ts
+ *  brandMail): <slug>@openpolsia.app, <slug>@firmkit.cloud for a Firmkit
+ *  company. The AI sends from it (Resend, a sending domain per brand) and
+ *  receives on it (Cloudflare Email Routing on each zone, worker.ts
+ *  email()). OpenPolsia's own mail (noreply@, monitor@) is on the brand's
+ *  site; <slug>@openpolsia.com receives nothing any more. */
+export function companyAddress(slug: string, brand: Brand = DEFAULT_BRAND): string {
+  return `${slug}@${brandMail(brand).companyMailDomain}`;
 }
 
-/** The company slug an inbound address is for: <slug>@openpolsia.app only
- *  (any case), else null. */
+/** The company's address on every brand's mail domain: all are its own
+ *  (mail from them is never answered, inbound-mail.ts). */
+export function companyAddresses(slug: string): string[] {
+  return ALL_BRANDS.map((b) => companyAddress(slug, b));
+}
+
+/** The company slug an inbound address is for: <slug>@openpolsia.app or
+ *  <slug>@firmkit.cloud (any case; one slug is one company on either), else
+ *  null. */
 export function slugOfCompanyAddress(address: string): string | null {
   const a = String(address || "").trim().toLowerCase();
   const at = a.lastIndexOf("@");
-  if (at <= 0 || a.slice(at + 1).replace(/\.$/, "") !== SITES_DOMAIN) return null;
+  if (at <= 0 || !COMPANY_MAIL_DOMAINS.includes(a.slice(at + 1).replace(/\.$/, ""))) return null;
   return a.slice(0, at);
 }

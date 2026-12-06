@@ -40,6 +40,7 @@ import { checkMailDomain, createMailDomain, getMailDomain, listMailDomains, mail
 import { catchAllText, listMailRoutes, removeMailRoute, setMailRoute } from "../capabilities/email/mail-routes";
 import { ownDomainAddress } from "../capabilities/email/mail";
 import { companyAddress } from "../platform/hosts";
+import { companyBrand } from "../platform/brand";
 import { usesCloudflare } from "../capabilities/domains/domain-cloudflare";
 import { mailRecordsForBought } from "../capabilities/domains/domain-sales";
 import { listRepos, reposHostUrl } from "../capabilities/git/repos";
@@ -216,9 +217,11 @@ async function stepsOf(ctx: ToolContext, input: unknown, share: boolean) {
   };
 }
 
-/** The address the company sends from when it asks for none. */
+/** The address the company sends from when it asks for none: its own
+ *  domain's once verified, else its brand address (<slug>@firmkit.cloud
+ *  for a Firmkit company). */
 async function ownDomainAddressOf(ctx: ToolContext): Promise<string> {
-  return (await ownDomainAddress(ctx.db, ctx.companyId)) || companyAddress(ctx.companySlug);
+  return (await ownDomainAddress(ctx.db, ctx.companyId)) || companyAddress(ctx.companySlug, await companyBrand(ctx.db, ctx.companyId));
 }
 
 async function mailView(ctx: ToolContext, row: MailDomainRow) {

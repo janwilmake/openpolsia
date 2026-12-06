@@ -23,12 +23,16 @@
 // page) brands its template only (brandTemplate), and tool results are
 // left as they are (their links' texts name the link's host: linkSite).
 //
+// Mail follows the brand too (brandMail): OpenPolsia's own mail to a
+// founder comes from noreply@<site> (noreply@firmkit.cc for a Firmkit
+// company), and the company's from <slug>@<apps domain>. Every company
+// receives on every brand's address (<slug>@openpolsia.app and
+// <slug>@firmkit.cloud are one inbox); only the default From differs.
+//
 // Not a brand's: the internal names (the worker, D1, R2, KV, the
 // openpolsia.json settings file, x-openpolsia-* headers, ui://openpolsia/
 // views), fallback.openpolsia.com (founders' own domains point there),
-// <slug>-repos.openpolsia.com and stripe.openpolsia.com, and email:
-// <slug>@openpolsia.app and noreply@openpolsia.com for every brand until
-// firmkit.cloud is a sending domain of its own.
+// <slug>-repos.openpolsia.com and stripe.openpolsia.com.
 //
 // No imports: hosts.ts, the pages and the checks use it as it is.
 
@@ -111,15 +115,26 @@ export async function companyBrand(db: D1Database | undefined | null, companyId:
   }
 }
 
+/** Where a brand's mail comes from, the one place the sending domains are
+ *  chosen: OpenPolsia's own mail to founders (platformFrom, mail.ts
+ *  sendPlatformEmail) and a company's address, <slug>@<companyMailDomain>
+ *  (hosts.ts companyAddress; inbound on every brand's, slugOfCompanyAddress).
+ *  Each is a sending domain at Resend; companyMailDomain also receives
+ *  (Cloudflare Email Routing to this worker, worker.ts email()). */
+export function brandMail(brand: Brand): { platformFrom: string; companyMailDomain: string } {
+  return { platformFrom: `noreply@${brand.siteDomain}`, companyMailDomain: brand.appsDomain };
+}
+
 const enc = encodeURIComponent;
 
 /**
  * A text written for OpenPolsia, in another brand: the name ("OpenPolsia",
  * "Open Polsia", also URL-encoded), the site (openpolsia.com, also in an
- * encoded URL) and the apps domain (acme.openpolsia.app). Left alone: hosts
- * under openpolsia.com (fallback., stripe., <slug>-repos.), email addresses
- * (<slug>@openpolsia.app, noreply@openpolsia.com) and internal names
- * (openpolsia.json, x-openpolsia-*, ui://openpolsia/, _openpolsia_*).
+ * encoded URL), the apps domain (acme.openpolsia.app) and with it the
+ * company addresses (<slug>@openpolsia.app: the brand's own, brandMail).
+ * Left alone: hosts under openpolsia.com (fallback., stripe.,
+ * <slug>-repos.), other addresses on openpolsia.com (noreply@) and internal
+ * names (openpolsia.json, x-openpolsia-*, ui://openpolsia/, _openpolsia_*).
  * OpenPolsia's own text comes back unchanged. Safe inside JSON: nothing it
  * writes has a quote or a backslash.
  */
@@ -129,6 +144,7 @@ export function brandText(text: string, brand: Brand): string {
     .replace(/https%3A%2F%2Fopenpolsia\.com/gi, enc(`https://${brand.siteDomain}`))
     .replace(/Open(?:%20| )?Polsia(?![\w-])/g, (m) => (m.includes("%20") ? enc(brand.name) : brand.name))
     .replace(/(?<![\w.@-])openpolsia\.com(?![\w-])/g, brand.siteDomain)
+    .replace(/(?<=@)openpolsia\.app(?![\w-])/g, brandMail(brand).companyMailDomain)
     .replace(/(?<![\w@-])openpolsia\.app(?![\w-])/g, brand.appsDomain);
 }
 

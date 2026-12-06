@@ -23,7 +23,8 @@
 //    (the old claim is deleted at Resend). Receiving is asked for only when the
 //    domain has no MX records at all: a domain with its own mail (Google
 //    Workspace, ...) keeps it, and replies reach the AI through Reply-To
-//    (<slug>@openpolsia.app, see mailIdentity in mail.ts).
+//    (<slug>@openpolsia.app, or <slug>@firmkit.cloud for a Firmkit company,
+//    see mailIdentity in mail.ts).
 // 2. The records Resend asks for (DKIM, the SPF records of the send
 //    subdomain, and the MX at the domain when receiving) are added with
 //    Connect with Cloudflare (purpose "mail", domain-cloudflare.ts; never over
@@ -36,22 +37,22 @@
 //    Resend plan too), marked failed, and the founder gets an email.
 // 4. Plan ended or company deleted: every one of its domains is deleted at
 //    Resend and here, with its routing rules (releaseUserMailDomains,
-//    sweepMailDomains, removeMailDomain); the company falls back to
-//    <slug>@openpolsia.app. After a plan ended the founder gets an email
-//    per domain, naming the MX record to remove (mail to the domain bounces
+//    sweepMailDomains, removeMailDomain); the company falls back to its
+//    brand's address (<slug>@openpolsia.app or <slug>@firmkit.cloud).
+//    After a plan ended the founder gets an email per domain, naming the MX record to remove (mail to the domain bounces
 //    while it points to Resend). Removing the default domain makes the
 //    oldest other one the default.
 // 5. Resend's domain limit (RESEND_DOMAIN_LIMIT, the plan's: Pro 10,
 //    Scale 1000, +100 per domains add-on) is counted here before Resend is
 //    asked (resendDomainUse: every company domain at Resend, the deletes
-//    still queued, and the platform's own two, openpolsia.com and
-//    openpolsia.app). At 80% the owner gets an alert; at the limit the
-//    founder sees "temporarily unavailable" and the owner an alert too
+//    still queued, and the brands' own four: openpolsia.com, openpolsia.app,
+//    firmkit.cc and firmkit.cloud, PLATFORM_RESEND_DOMAINS). At 80% the
+//    owner gets an alert; at the limit the founder sees "temporarily unavailable" and the owner an alert too
 //    (owner-alert.ts), as when Resend itself refuses. Unverified domains
 //    hold a slot too: a founder has at most one waiting for its records at
 //    a time (all their companies together; WAITING_SQL).
-// The Resend account must hold nothing but these and the platform's own
-// two domains: createAtResend deletes a same-name domain no row owns.
+// The Resend account must hold nothing but these and the brands' own
+// domains: createAtResend deletes a same-name domain no row owns.
 // Inbound mail on these domains: inbound-mail.ts (Resend webhook).
 
 import { escapeHtml, type Env } from "../../platform/types";
@@ -60,7 +61,8 @@ import { findZone, mxHosts } from "../domains/domain-dns";
 import { detectProvider, nameField, PROVIDERS, type ProviderKey } from "../domains/domain-guide";
 import { reserveDailyCap, reserveDailyLimit } from "../../platform/caps";
 import { checkLocalPart, isSharedMailDomain, mailIdentity, sendPlatformEmail, verifiedMailDomain } from "./mail";
-import { companyBrand } from "../../platform/brand";
+import { ALL_BRANDS, brandMail, companyBrand } from "../../platform/brand";
+import { companyAddress } from "../../platform/hosts";
 import { alertOwner } from "../../platform/owner-alert";
 
 const RESEND = "https://api.resend.com";
@@ -69,9 +71,10 @@ const HOUR = 3600_000;
 export const VERIFY_WINDOW_MS = 72 * HOUR;
 /** Resend's domains in all when RESEND_DOMAIN_LIMIT isn't set (the Pro plan) */
 export const RESEND_DOMAIN_LIMIT_DEFAULT = 10;
-/** Domains of the platform itself in the same Resend account
- *  (openpolsia.com for noreply@, openpolsia.app for <slug>@) */
-export const PLATFORM_RESEND_DOMAINS = 2;
+/** Domains of the platform itself in the same Resend account: each
+ *  brand's noreply@ domain and company mail domain (brand.ts brandMail:
+ *  openpolsia.com, openpolsia.app, firmkit.cc, firmkit.cloud) */
+export const PLATFORM_RESEND_DOMAINS = new Set(ALL_BRANDS.flatMap((b) => [b.siteDomain, brandMail(b).companyMailDomain])).size;
 /** The owner is warned from this share of the limit */
 export const RESEND_DOMAIN_WARN_SHARE = 0.8;
 /** Own email domains per company when MAIL_DOMAINS_PER_COMPANY isn't set */
@@ -865,7 +868,10 @@ async function emailFounder(env: Pick<Env, "DB" | "RESEND_API_KEY"> & { BETTER_A
       return;
     }
     const first = (f.user_name || "").trim().split(/\s+/)[0] || "there";
-    const address = mailIdentity(f.slug, { ...row, status: "verified" }).address;
+    const brand = await companyBrand(env.DB, row.company_id);
+    const address = mailIdentity(f.slug, { ...row, status: "verified" }, brand).address;
+    // Where the AI emails from without the own domain (brand.ts brandMail)
+    const brandAddress = companyAddress(f.slug, brand);
     // The MX we asked for at the domain (added by Connect with Cloudflare or by hand)
     const mx = storedRecords(row).find((r) => isReceivingRecord(r, row.domain));
     const text =
@@ -873,7 +879,7 @@ async function emailFounder(env: Pick<Env, "DB" | "RESEND_API_KEY"> & { BETTER_A
         ? [
             `Hi ${first},`,
             "",
-            `${company(f.company_name)}'s Company plan ended, so we removed email on ${row.domain}. The AI emails from ${f.slug}@openpolsia.app again.`,
+            `${company(f.company_name)}'s Company plan ended, so we removed email on ${row.domain}. The AI emails from ${brandAddress} again.`,
             ...(mx
               ? [
                   "",
@@ -900,7 +906,7 @@ async function emailFounder(env: Pick<Env, "DB" | "RESEND_API_KEY"> & { BETTER_A
         : [
             `Hi ${first},`,
             "",
-            `We couldn't find the email records for ${row.domain} within 72 hours, so we stopped setting it up. ${company(f.company_name)}'s AI keeps emailing from ${mailIdentity(f.slug, await verifiedMailDomain(env.DB, row.company_id)).address}.`,
+            `We couldn't find the email records for ${row.domain} within 72 hours, so we stopped setting it up. ${company(f.company_name)}'s AI keeps emailing from ${mailIdentity(f.slug, await verifiedMailDomain(env.DB, row.company_id), brand).address}.`,
             "",
             `You can try again on your domain page: ${domainPageUrl(env, row.company_id)}`,
             "",
@@ -909,7 +915,7 @@ async function emailFounder(env: Pick<Env, "DB" | "RESEND_API_KEY"> & { BETTER_A
     await sendPlatformEmail(
       env.RESEND_API_KEY,
       {
-        brand: await companyBrand(env.DB, row.company_id),
+        brand,
         to: f.email,
         subject: what === "verified" ? `${address} is ready` : what === "removed" ? `Email on ${row.domain} was removed` : `Email on ${row.domain} isn't set up`,
         text: text.join("\n")

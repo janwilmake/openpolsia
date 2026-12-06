@@ -37,7 +37,7 @@ These keep working on the old names forever, because people and other systems ho
 
 ### 1. Both names work (one PR, no visible change)
 
-Done on 6 Dec 2026 (PR "Firmkit: second brand on firmkit.cc and firmkit.cloud"), as a second brand next to OpenPolsia: `src/brand.ts`, a brand per user and company (migration 0047). Not done yet: sending mail from firmkit.cloud.
+Done on 6 Dec 2026 (PR "Firmkit: second brand on firmkit.cc and firmkit.cloud"), as a second brand next to OpenPolsia: `src/brand.ts`, a brand per user and company (migration 0047). Mail per brand followed (PR "Mail per brand"): a Firmkit founder gets mail from noreply@firmkit.cc, a Firmkit company sends from `<slug>@firmkit.cloud`, and every company receives on both `<slug>@openpolsia.app` and `<slug>@firmkit.cloud`.
 
 - The worker answers on both domains: routes and custom domains for firmkit.cc and firmkit.cloud in `wrangler.json`.
 - One place for the brand: the product name, the site domain and the apps domain come from config, not from the 150 files that mention openpolsia. Pages, emails, tool texts, server instructions, skills and the consent page read from it.

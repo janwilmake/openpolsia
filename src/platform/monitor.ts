@@ -95,7 +95,7 @@ ${wafEmailHTML(retention)}
 ${funnelEmailHTML(funnel)}
 ${sources && sources.total ? `<p style="color:#111"><strong>Sign-ups by source, 7 days:</strong> ${sources.bySource.map((x) => `${escapeHtml(x.source)} ${x.signups}`).join(", ")}.</p>` : ""}
 <p style="color:#111"><strong>Subscriptions now:</strong> ${subs ? `${subs.paying} paying (${usd(subs.mrr)} MRR), ${subs.trialing} on trial, ${subs.pastDue + subs.unpaid} payment failed. Renewing in 7 days: ${subs.renewNext7Days}; trials ending in 3 days: ${subs.trialsEndNext3Days}.` : "Stripe could not be reached."}</p>
-${mail ? `<p style="color:${mailFull ? "#b00020" : "#111"}"><strong>Email domains at Resend:</strong> ${mail.used} of ${mail.limit} in use (${mail.atResend} of companies, ${mail.verified} verified; openpolsia.com and openpolsia.app included).${mailFull ? " Close to the plan's domain limit: upgrade Resend or add the domains add-on, then raise RESEND_DOMAIN_LIMIT." : ""}</p>` : ""}
+${mail ? `<p style="color:${mailFull ? "#b00020" : "#111"}"><strong>Email domains at Resend:</strong> ${mail.used} of ${mail.limit} in use (${mail.atResend} of companies, ${mail.verified} verified; openpolsia.com, openpolsia.app, firmkit.cc and firmkit.cloud included).${mailFull ? " Close to the plan's domain limit: upgrade Resend or add the domains add-on, then raise RESEND_DOMAIN_LIMIT." : ""}</p>` : ""}
 <p style="color:#555">Active subscriptions in the app (incl. trials): ${active?.n ?? 0}. Details: <a href="https://openpolsia.com/admin/metrics">openpolsia.com/admin/metrics</a></p>
 </div>`;
   const subject = `${mailFull ? "⚠️ " : ""}OpenPolsia: ${retention ? `${retention.waf.last7} WAF, ` : ""}${subs ?`${usd(subs.mrr)} MRR, ` : ""}${usd(d1.revenue)} revenue, ${usd(d1.cost)} cost in 24 h`;
