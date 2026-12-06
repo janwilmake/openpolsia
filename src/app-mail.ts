@@ -40,8 +40,9 @@
 //   daily volume, and one app email a second for all companies (Resend's
 //   rate limit is the account's).
 //   Places are taken before the send and given back when it fails.
-// - The request itself (parseAppEmail): one recipient, no cc/bcc,
-//   attachments or scheduling, at most 256 KB of html and text, a subject
+// - The request itself (parseAppEmail): one recipient, no cc/bcc or
+//   scheduling, at most 256 KB of html and text, at most 3 attachments of
+//   2 MB together (base64 content only, allowed types, clean names), a subject
 //   and names without line breaks, only the X-Entity-Ref-ID header. The
 //   From address is always the company's (mailIdentity: <slug>@openpolsia.app
 //   for every brand, or its verified own domain); only the display name is
@@ -99,7 +100,14 @@ export const APP_MAIL_LIMITS = {
   /** html and text together (UTF-8) */
   bodyBytes: 256 * 1024,
   /** The request body as sent (JSON escaping) */
-  requestBytes: 512 * 1024,
+  requestBytes: 4 * 1024 * 1024,
+  /** Attachments: at most this many, together at most attachmentBytes
+   *  (decoded), only base64 content (never a URL to fetch), only these
+   *  types (ATTACHMENT_TYPES). Each started MB of them bills as one more
+   *  email. */
+  attachments: 3,
+  attachmentBytes: 2 * 1024 * 1024,
+  filenameChars: 100,
   subjectChars: 300,
   nameChars: 64,
   /** The log: rows per app and environment, and days */
@@ -176,8 +184,107 @@ export interface AppEmail {
   /** The display name of the app's from (the address is always ours) */
   fromName?: string;
   entityRefId?: string;
+  /** Checked attachments (base64 content, an allowed type) */
+  attachments?: AppAttachment[];
   /** What OpenPolsia replaced (the OpenPolsia-Rewritten header) */
   rewritten: string[];
+}
+
+export interface AppAttachment {
+  filename: string;
+  /** base64, as sent */
+  content: string;
+  contentType: string;
+  /** Decoded size */
+  bytes: number;
+}
+
+/** The attachment types apps may send, with the file extensions each takes. */
+export const ATTACHMENT_TYPES: Record<string, string[]> = {
+  "text/calendar": [".ics"],
+  "application/pdf": [".pdf"],
+  "image/png": [".png"],
+  "image/jpeg": [".jpg", ".jpeg"],
+  "text/plain": [".txt"],
+  "text/csv": [".csv"]
+};
+
+/** A file name as it may go out: no folders, control, bidi or zero-width
+ *  characters, quotes or angle brackets; at most filenameChars (the
+ *  extension kept). "" when nothing is left. */
+export function cleanFilename(name: string): string {
+  let n = String(name).normalize("NFKC");
+  n = n.slice(Math.max(n.lastIndexOf("/"), n.lastIndexOf("\\")) + 1);
+  n = n
+    .replace(/[\u0000-\u001f\u007f-\u009f\u00ad\u061c\u200b-\u200f\u202a-\u202e\u2028\u2029\u2060-\u206f\ufeff]/g, "")
+    .replace(/["<>:*?|]/g, "_")
+    .replace(/\s+/g, " ")
+    .trim()
+    .replace(/^\.+/, "");
+  const max = APP_MAIL_LIMITS.filenameChars;
+  if (n.length > max) {
+    const dot = n.lastIndexOf(".");
+    const ext = dot > 0 && n.length - dot <= 10 ? n.slice(dot) : "";
+    n = n.slice(0, max - ext.length).trim() + ext;
+  }
+  return n;
+}
+
+/** The decoded size of base64 text, or -1 when it isn't base64. */
+function base64Bytes(b64: string): number {
+  const t = b64.replace(/\s+/g, "");
+  if (!/^[A-Za-z0-9+/]*={0,2}$/.test(t) || t.length % 4 === 1) return -1;
+  const pad = t.endsWith("==") ? 2 : t.endsWith("=") ? 1 : 0;
+  return Math.floor((t.length * 3) / 4) - pad;
+}
+
+/** An app's attachments, checked (none: []). */
+export function parseAttachments(list: unknown): { attachments: AppAttachment[] } | { error: string } {
+  if (list === undefined || list === null) return { attachments: [] };
+  if (!Array.isArray(list)) return { error: "`attachments` must be a list of {filename, content, content_type}." };
+  const L = APP_MAIL_LIMITS;
+  if (list.length > L.attachments) return { error: `At most ${L.attachments} attachments per email.` };
+  const out: AppAttachment[] = [];
+  let total = 0;
+  for (const a of list) {
+    if (!a || typeof a !== "object" || Array.isArray(a)) return { error: "Each attachment is {filename, content, content_type}." };
+    const o = a as Record<string, unknown>;
+    if (o.path !== undefined && o.path !== null && o.path !== "") return { error: "Attachments are sent as base64 `content`, not as a `path` (OpenPolsia fetches nothing)." };
+    const extra = Object.keys(o).filter((k) => !["filename", "content", "content_type", "contentType", "path"].includes(k));
+    if (extra.length) return { error: `Unknown attachment field ${JSON.stringify(extra[0].slice(0, 40))}: an attachment is {filename, content, content_type}.` };
+    if (typeof o.filename !== "string") return { error: "Each attachment needs a `filename`, like \"invite.ics\"." };
+    const filename = cleanFilename(o.filename);
+    if (!filename) return { error: "An attachment's filename is empty once folders and control characters are taken out." };
+    if (typeof o.content !== "string" || !o.content) return { error: `${filename}: \`content\` is the file as a base64 string.` };
+    const bytes = base64Bytes(o.content);
+    if (bytes < 0) return { error: `${filename}: \`content\` isn't base64.` };
+    const dot = filename.lastIndexOf(".");
+    const ext = dot > 0 ? filename.slice(dot).toLowerCase() : "";
+    const given = o.content_type ?? o.contentType;
+    let type = "";
+    let params = "";
+    if (given !== undefined && given !== null && given !== "") {
+      if (typeof given !== "string" || CONTROL.test(given)) return { error: `${filename}: content_type is a plain string, like "application/pdf".` };
+      const [base, ...rest] = given.split(";");
+      type = base.trim().toLowerCase();
+      const kept: string[] = [];
+      for (const r of rest) {
+        const m = r.trim().match(/^(method|charset)=("?)([A-Za-z0-9._-]{1,40})\2$/i);
+        if (!m) return { error: `${filename}: content_type parameter ${JSON.stringify(r.trim().slice(0, 40))} isn't allowed (only method= and charset=).` };
+        kept.push(`${m[1].toLowerCase()}=${m[3]}`);
+      }
+      params = kept.length ? `; ${kept.join("; ")}` : "";
+    } else {
+      type = Object.keys(ATTACHMENT_TYPES).find((t) => ATTACHMENT_TYPES[t].includes(ext)) || "";
+    }
+    const exts = ATTACHMENT_TYPES[type];
+    if (!exts) return { error: `${filename}: only ${Object.keys(ATTACHMENT_TYPES).join(", ")} attachments are allowed.` };
+    if (!exts.includes(ext)) return { error: `${filename}: a ${type} attachment's name ends in ${exts.join(" or ")}.` };
+    total += bytes;
+    if (total > L.attachmentBytes) return { error: `Attachments together are at most ${L.attachmentBytes / 1024 / 1024} MB.` };
+    out.push({ filename, content: o.content.replace(/\s+/g, ""), contentType: type + params, bytes });
+  }
+  return { attachments: out };
 }
 
 const FIELDS = new Set(["from", "to", "subject", "html", "text", "reply_to", "replyTo", "headers", "tags", "cc", "bcc", "attachments", "scheduled_at", "scheduledAt", "react"]);
@@ -238,7 +345,8 @@ export function parseAppEmail(j: unknown): { email: AppEmail } | { error: string
   if (unknown.length) return { error: `Unknown field ${unknown.slice(0, 3).map((k) => JSON.stringify(k.slice(0, 40))).join(", ")}: OpenPolsia takes from, to, subject, html, text, reply_to and headers.` };
   const present = (v: unknown) => v !== undefined && v !== null && v !== "" && !(Array.isArray(v) && v.length === 0);
   if (present(b.cc) || present(b.bcc)) return { error: "One recipient per email: no cc or bcc. Send a separate email to each person." };
-  if (present(b.attachments)) return { error: "Attachments aren't available: put a link in the email instead." };
+  const att = parseAttachments(b.attachments);
+  if ("error" in att) return att;
   if (present(b.scheduled_at) || present(b.scheduledAt)) return { error: "Scheduled sending isn't available: send the email when it is due (a cron can)." };
   if (present(b.react)) return { error: "Send html or text (react isn't rendered here)." };
 
@@ -292,6 +400,7 @@ export function parseAppEmail(j: unknown): { email: AppEmail } | { error: string
       ...(replyTo ? { replyTo } : {}),
       ...(fromName ? { fromName } : {}),
       ...(entityRefId ? { entityRefId } : {}),
+      ...(att.attachments.length ? { attachments: att.attachments } : {}),
       rewritten
     }
   };
@@ -1034,6 +1143,8 @@ export class CompanyAppMail {
       subject,
       ...(html ? { html } : {}),
       ...(text ? { text } : {}),
+      // Preview copies keep them
+      ...(email.attachments?.length ? { attachments: email.attachments.map((a) => ({ filename: a.filename, content: a.content, content_type: a.contentType })) } : {}),
       ...(replyTo ? { reply_to: replyTo } : {}),
       ...(Object.keys(headers).length ? { headers } : {}),
       tags: [
@@ -1060,7 +1171,9 @@ export class CompanyAppMail {
       console.log("app mail: resend refused", r.status, r.message.slice(0, 200));
       return refuse(answer, "failed");
     }
-    this.h.bill(app, 1);
+    // One email, and one more for each started MB of attachments
+    const attached = (email.attachments || []).reduce((n, a) => n + a.bytes, 0);
+    this.h.bill(app, 1 + Math.ceil(attached / (1024 * 1024)));
     if (env === "production") {
       const p = countMailStat(this.h.env.DB, "apps", "sent", now).catch((e) => console.error("app mail stat failed", String(e).slice(0, 200)));
       if (this.h.waitUntil) this.h.waitUntil(p);

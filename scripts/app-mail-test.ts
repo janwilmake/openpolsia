@@ -16,6 +16,8 @@ import { join } from "node:path";
 import { AppGateway, appTools, parseAppSettings } from "../src/apps";
 import {
   addressKey,
+  parseAttachments,
+  cleanFilename,
   namesBrand,
   APP_MAIL_KEY,
   APP_MAIL_LIMITS,
@@ -215,7 +217,18 @@ await test("parseAppEmail: one recipient, no cc/bcc, attachments or scheduling; 
     [{ to: "a@example.com, b@example.com" }, /valid email/],
     [{ cc: "x@example.com" }, /no cc or bcc/],
     [{ bcc: ["x@example.com"] }, /no cc or bcc/],
-    [{ attachments: [{ filename: "a.pdf", content: "AAAA" }] }, /Attachments/],
+    [{ attachments: [{ filename: "a.pdf", path: "https://evil.example/a.pdf" }] }, /not as a .path./],
+    [{ attachments: [{ filename: "a.exe", content: "AAAA" }] }, /only text\/calendar, application\/pdf/],
+    [{ attachments: [{ filename: "a.pdf", content: "AAAA", content_type: "application/x-msdownload" }] }, /only text\/calendar/],
+    [{ attachments: [{ filename: "a.exe", content: "AAAA", content_type: "application/pdf" }] }, /name ends in \.pdf/],
+    [{ attachments: [{ filename: "a.pdf", content: "not base64!" }] }, /isn't base64/],
+    [{ attachments: [{ filename: "a.ics", content: "AAAA", content_type: "text/calendar; x-evil=1" }] }, /parameter/],
+    [{ attachments: [{ filename: "a.ics", content: "AAAA", content_type: "text/calendar\r\nBcc: x@y.z" }] }, /plain string/],
+    [{ attachments: [{ filename: "a.pdf", content: "AAAA", content_id: "x" }] }, /Unknown attachment field/],
+    [{ attachments: [{ filename: "/\u0000", content: "AAAA" }] }, /filename is empty/],
+    [{ attachments: [1, 2, 3, 4].map((i) => ({ filename: `a${i}.txt`, content: "AAAA" })) }, /At most 3 attachments/],
+    [{ attachments: [{ filename: "big.pdf", content: Buffer.alloc(APP_MAIL_LIMITS.attachmentBytes + 1).toString("base64") }] }, /at most 2 MB/],
+    [{ attachments: "invite.ics" }, /must be a list/],
     [{ scheduled_at: "in 1 hour" }, /Scheduled/],
     [{ subject: "Hi\r\nBcc: victim@example.com" }, /line breaks/],
     [{ subject: "Hi\nX-Injected: 1" }, /line breaks/],
@@ -238,6 +251,25 @@ await test("parseAppEmail: one recipient, no cc/bcc, attachments or scheduling; 
   }
   assert.deepEqual((parseAppEmail(email({ tags: [{ name: "x", value: "y" }] })) as any).email.rewritten, ["from", "tags"]);
   assert.equal((parseAppEmail(email({ headers: { "x-entity-ref-id": "order-42" } })) as any).email.entityRefId, "order-42");
+});
+
+await test("attachments: base64 only, allowed types, clean names, at most 3 and 2 MB", () => {
+  const one = (a: Record<string, unknown>) => parseAttachments([a]);
+  const ok = one({ filename: "invite.ics", content: Buffer.from("BEGIN:VCALENDAR").toString("base64"), content_type: "text/calendar; method=REQUEST" }) as any;
+  assert.deepEqual(ok.attachments[0], { filename: "invite.ics", content: Buffer.from("BEGIN:VCALENDAR").toString("base64"), contentType: "text/calendar; method=REQUEST", bytes: 15 });
+  assert.equal((one({ filename: "Receipt.PDF", content: "AAAA" }) as any).attachments[0].contentType, "application/pdf", "the type from the extension");
+  assert.equal((one({ filename: "photo.jpeg", content: "AAAA", contentType: "image/jpeg" }) as any).attachments[0].contentType, "image/jpeg", "the SDK's contentType");
+  assert.equal(cleanFilename("../../etc/passwd.txt"), "passwd.txt");
+  assert.equal(cleanFilename("C:\\Users\\x\\report.csv"), "report.csv");
+  assert.equal(cleanFilename("in\u202evoice\u0007\".pdf"), "invoice_.pdf");
+  assert.equal(cleanFilename("..hidden.txt"), "hidden.txt");
+  const long = cleanFilename("x".repeat(300) + ".pdf");
+  assert.equal(long.length, APP_MAIL_LIMITS.filenameChars);
+  assert.ok(long.endsWith(".pdf"));
+  const three = parseAttachments([1, 2, 3].map((i) => ({ filename: `a${i}.csv`, content: Buffer.alloc(600 * 1024).toString("base64") }))) as any;
+  assert.equal(three.attachments.length, 3, "1.8 MB together is fine");
+  assert.match((parseAttachments([1, 2, 3].map((i) => ({ filename: `a${i}.csv`, content: Buffer.alloc(700 * 1024).toString("base64") }))) as any).error, /at most 2 MB/);
+  assert.deepEqual(parseAttachments(undefined), { attachments: [] });
 });
 
 await test("displayName: only the name is the app's; nothing that passes for an address or ends the header", () => {
@@ -824,6 +856,66 @@ await test("security review: per-company minute cap, address keys, concurrent Id
     APP_MAIL_LIMITS.slotWaitMs = saved.wait;
     APP_MAIL_LIMITS.perSecond = 100_000;
     p.c.cleanup();
+  }
+});
+
+await test("attachments go out (preview copies keep them), billed by size; the booking template's invite reaches the founder through the gateway", async () => {
+  reset();
+  const t = await withMailApp({ live: true });
+  try {
+    const pdf = Buffer.alloc(1536 * 1024, 1).toString("base64");
+    const r = await t.send(t.gateway("site", "production"), email({ attachments: [{ filename: "receipt.pdf", content: pdf }] }));
+    assert.equal(r.status, 200, JSON.stringify(await r.clone().json()));
+    assert.deepEqual(lastCall().body.attachments, [{ filename: "receipt.pdf", content: pdf, content_type: "application/pdf" }]);
+    const billed = t.c.sql.exec("SELECT amount FROM usage_month WHERE app = 'site' AND metric = 'emails'").toArray()[0] as any;
+    assert.equal(billed.amount, 3, "one email and two started MB");
+    const prev = await t.send(t.gateway("site", "preview"), email({ attachments: [{ filename: "a.txt", content: "aGk=" }] }));
+    assert.equal(prev.status, 200);
+    assert.deepEqual(lastCall().body.to, ["founder@acme.example"]);
+    assert.deepEqual(lastCall().body.attachments, [{ filename: "a.txt", content: "aGk=", content_type: "text/plain" }]);
+  } finally {
+    t.c.cleanup();
+  }
+  // The add-booking skill's template, as the skill serves it, with "email": true
+  reset();
+  const b = setup();
+  try {
+    const files: Record<string, string> = {};
+    for (const f of ["template.md", "template-server.md", "template-lib.md"]) {
+      const md = readFileSync(join(ROOT, "skills/add-booking", f), "utf8");
+      for (const m of md.matchAll(/^## apps\/book\/(\S+)\n\n```[a-z]*\n([\s\S]*?)\n```$/gm)) files[m[1]] = m[2] + "\n";
+    }
+    const settings = JSON.parse(files["openpolsia.json"]);
+    delete settings.stripe;
+    settings.email = true;
+    files["openpolsia.json"] = JSON.stringify(settings);
+    for (const [path, content] of Object.entries(files)) b.c.write(`apps/book/${path}`, content);
+    const out = await b.c.apps.deploy({ name: "book" }, "acme");
+    assert.equal(out.error, undefined, String(out.error));
+    sandboxGateway = b.gateway("book", "preview");
+    const serve = async (path: string, init: RequestInit = {}) => {
+      const headers = new Headers(init.headers);
+      headers.set("cf-connecting-ip", "203.0.113.9");
+      const res = await b.c.apps.serve("book", "preview", new Request(`https://book--acme.openpolsia.app${path}`, { ...init, headers, redirect: "manual" }));
+      assert.equal(res.error, undefined, String(res.error));
+      return res.response;
+    };
+    const slots = ((await (await serve("/api/slots")).json()) as any).slots as string[];
+    assert.ok(slots.length > 0, "free times");
+    const booked = await serve("/book", { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded" }, body: new URLSearchParams({ start: slots[0], name: "Ada Visitor", email: "ada@example.com" }).toString() });
+    assert.equal(booked.status, 303);
+    await b.c.hosts.settle();
+    assert.equal(resend.calls.length, 1, "one email (no founder's copy configured)");
+    const m = lastCall().body;
+    assert.deepEqual(m.to, ["founder@acme.example"], "preview: to the founder only");
+    assert.match(m.subject, /^\[Preview → ada@example\.com\] Booked: /);
+    assert.match(m.from, /<acme@openpolsia\.app>$/);
+    assert.equal(m.attachments.length, 1);
+    assert.equal(m.attachments[0].filename, "invite.ics");
+    assert.equal(m.attachments[0].content_type, "text/calendar; method=REQUEST");
+    assert.match(Buffer.from(m.attachments[0].content, "base64").toString("utf8"), /BEGIN:VCALENDAR/);
+  } finally {
+    b.c.cleanup();
   }
 });
 

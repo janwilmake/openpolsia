@@ -486,11 +486,12 @@ await test("busy times from the founder's iCal feed: zones, all-day, weekly with
 // ---------- Paid bookings ----------
 
 async function paidSetup() {
-  const settings = { ...JSON.parse(TEMPLATE["openpolsia.json"]), secrets: ["RESEND_KEY"] };
+  // App email (app-mail.ts): "email": true gives env.RESEND_KEY; its calls
+  // reach the fake Resend here (the gateway is tested in app-mail-test.ts)
+  const settings = { ...JSON.parse(TEMPLATE["openpolsia.json"]), email: true };
   return setup({
     config: config({ price: PRICE, owner: "founder@acme.example", cancelNote: "Cancelled 24 hours ahead: a full refund." }),
     settings,
-    secrets: { RESEND_KEY: "re_openpolsia" },
     stripe: true
   });
 }
@@ -677,9 +678,9 @@ await test("paid: a bank payment that takes days keeps the time until it succeed
 });
 
 await test("emails for free bookings, a reminder a day ahead by the cron (once; none for bookings made within a day), and the founder's calendar feed", async () => {
-  const settings = { ...JSON.parse(TEMPLATE["openpolsia.json"]), secrets: ["RESEND_KEY"] };
+  const settings = { ...JSON.parse(TEMPLATE["openpolsia.json"]), email: true };
   delete settings.stripe;
-  const t = await setup({ settings, secrets: { RESEND_KEY: "re_openpolsia" } });
+  const t = await setup({ settings });
   emails.length = 0;
   try {
     // Saturday 16:00 in Amsterdam, 31 hours ahead

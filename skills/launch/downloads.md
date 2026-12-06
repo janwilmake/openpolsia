@@ -1,6 +1,6 @@
 # Sell a digital download
 
-A PDF, a zip of templates, a course file, software with a licence key. The buyer ticks the withdrawal-waiver box, pays with Stripe Checkout, and gets a download link right away: on the thank-you page, and by email once app email is there. Each link is signed, works 7 days, and an order has 5 downloads in all. The thank-you page makes a fresh link whenever the buyer opens it again.
+A PDF, a zip of templates, a course file, software with a licence key. The buyer ticks the withdrawal-waiver box, pays with Stripe Checkout, and gets a download link right away: on the thank-you page, and by email. Each link is signed, works 7 days, and an order has 5 downloads in all. The thank-you page makes a fresh link whenever the buyer opens it again.
 
 ## 1. Agree on it
 
@@ -261,7 +261,7 @@ function page(status, body, refresh) {
 
 ## Email
 
-Until apps can send email, the thank-you page is the delivery: the buyer sees the link, the licence key and the waiver line there. Once `deployApp` accepts `"email": true` in openpolsia.json (apps sending email), add it: the app then gets env.RESEND_KEY and emails each buyer the link, the key, a link back to the thank-you page and the waiver confirmation, once per order (in the preview the email goes to the founder). Until then `deployApp` refuses that key: leave it out.
+The thank-you page is always the delivery: the buyer sees the link, the licence key and the waiver line there. Add `"email": true` to openpolsia.json as well: the app then gets env.RESEND_KEY and emails each buyer the link, the key, a link back to the thank-you page and the waiver confirmation, once per order. In the preview the email goes to the founder only; `appEmailLog` env preview shows it.
 
 ## After a sale
 
