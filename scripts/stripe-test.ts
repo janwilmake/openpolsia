@@ -66,7 +66,7 @@ import { approvalView } from "../src/capabilities/payments/stripe-approval-link"
 import { stripeTools, stripeCardActions, describeHeld, STRIPE_LIVE_REQUEST_ACTION, STRIPE_ONBOARD_ACTION, STRIPE_BRANDING_ACTION, STRIPE_APP_RULE_ACTION } from "../src/capabilities/payments/stripe-tools";
 import { liveApprovalNeeded, liveApprovalReasons, approvalKind, appSignupReasons, LIVE_REFUND_CAP } from "../src/capabilities/payments/stripe-proxy";
 import { paymentsSummary, refreshStaleAccounts, revokeAppRules, allowAppKind, refuseAppKind, allowRefusedAppKind } from "../src/capabilities/payments/stripe-connect";
-import { feeShare, planFeeReturns, returnPastFees, returnRefundedFees, feeReturnsFrom, forgetFeeReturnsFrom, updateBusinessUrls } from "../src/capabilities/payments/stripe-connect";
+import { feeShare, planFeeReturns, returnPastFees, returnRefundedFees, feeReturnsFrom, forgetFeeReturnsFrom, disputeFeeReturnsFrom, forgetDisputeFeeStart, updateBusinessUrls } from "../src/capabilities/payments/stripe-connect";
 import { feeReturnWarningsHTML, feeRebateWarningsHTML } from "../src/platform/pages/admin-metrics";
 import { askApproval, liveModeText, monthText, stripeReadTool, stripeWriteTool, stripeRequestAlias } from "../src/capabilities/payments/stripe-tools";
 import { bracketFee, tierView, monthOf, monthRange, previousMonth, settledMonth } from "../src/capabilities/payments/fee-tiers";
@@ -121,6 +121,7 @@ d1db.exec(readFileSync(join(ROOT, "migrations/0029_stripe_app_rules.sql"), "utf8
 d1db.exec(readFileSync(join(ROOT, "migrations/0032_stripe_webhook_problem.sql"), "utf8"));
 d1db.exec(readFileSync(join(ROOT, "migrations/0035_stripe_fee_refunded.sql"), "utf8"));
 d1db.exec(readFileSync(join(ROOT, "migrations/0043_stripe_fee_tiers.sql"), "utf8"));
+d1db.exec(readFileSync(join(ROOT, "migrations/0062_stripe_dispute_lost.sql"), "utf8"));
 // (0044 adds a column to the secret links of 0041)
 d1db.exec(readFileSync(join(ROOT, "migrations/0041_mcp_secret_link.sql"), "utf8"));
 d1db.exec(readFileSync(join(ROOT, "migrations/0044_routine_triggers.sql"), "utf8"));
@@ -497,6 +498,8 @@ const env: any = {
   STRIPE_TEST_SECRET_KEY: "sk_test_platform",
   RESEND_API_KEY: "re_test_platform_mail",
   FEE_RETURNS_FROM: "2026-12-01T21:00:00Z",
+  // Lost disputes get the fee back when lost from an hour ago on (this rule's deploy)
+  DISPUTE_FEE_RETURNS_FROM: new Date(Date.now() - 3600_000).toISOString(),
   COMPANY_DO: {
     idFromName: (n: string) => n,
     get: (id: string) => ({
@@ -2787,6 +2790,16 @@ await test("a lost dispute counts like a refund: the fee on it goes back once (r
     planFeeReturns({ fee: 200, feeRefunded: 0, captured: 1000, refunds: [{ id: "re_x", amount: 250, created: 1 }, { id: "dp_x", amount: 500, created: 2, dispute: true }], since: null }).returns.map((r) => [r.refund, r.amount, !!r.dispute]),
     [["re_x", 50, false], ["dp_x", 100, true]]
   );
+  // Left out (the admin route by default): the dispute keeps its slice, a later refund gets only its own
+  assert.deepEqual(
+    planFeeReturns({ fee: 200, feeRefunded: 0, captured: 1000, refunds: [{ id: "dp_y", amount: 500, created: 1, dispute: true }, { id: "re_y", amount: 250, created: 2 }], since: null, payDisputes: false }).returns.map((r) => [r.refund, r.amount]),
+    [["re_y", 50]]
+  );
+  // A lost dispute isn't cut by the refunds' start (it has its own: when it was lost)
+  assert.deepEqual(
+    planFeeReturns({ fee: 200, feeRefunded: 0, captured: 1000, refunds: [{ id: "dp_z", amount: 500, created: 1, dispute: true }], since: 100 }).returns.map((r) => [r.refund, r.amount]),
+    [["dp_z", 100]]
+  );
   const n = feePosts().length;
   const ch = feeCharge("ch_dsp1", 1000, 200);
   await feeEv("evt_d1_pay", "charge.succeeded", ch);
@@ -3623,7 +3636,7 @@ await test("a month waits for pending refunds a week at most (then finished with
 await test("the cron: one huge company doesn't hold up the others (its own call allotment, then after them an hour later, its refunds kept); rows it can't check take no slots; a month that never gets anywhere is marked failed, and the admin route finishes it", async () => {
   const db2 = new DatabaseSync(":memory:");
   db2.exec(`CREATE TABLE company (id TEXT PRIMARY KEY, user_id TEXT NOT NULL, name TEXT, slug TEXT, description TEXT, active INTEGER, created_at TEXT);`);
-  for (const m of ["0027_stripe_connect", "0028_stripe_revenue", "0035_stripe_fee_refunded", "0043_stripe_fee_tiers"]) db2.exec(readFileSync(join(ROOT, `migrations/${m}.sql`), "utf8"));
+  for (const m of ["0027_stripe_connect", "0028_stripe_revenue", "0035_stripe_fee_refunded", "0043_stripe_fee_tiers", "0062_stripe_dispute_lost"]) db2.exec(readFileSync(join(ROOT, `migrations/${m}.sql`), "utf8"));
   const env2: any = { ...env, DB: fakeD1(db2), FEE_TIERS_FROM: M3, STRIPE_TEST_SECRET_KEY: undefined };
   const at = new Date().toISOString();
   const addAccount = (company: string) =>
@@ -3776,6 +3789,78 @@ await test("lost disputes of a month that is over: no 20% back on the spot, the 
     await feeEv("evt_d5_lost", "charge.dispute.closed", dl, "live");
     assert.deepEqual(ourReturns(live), [400]);
     assert.match(emails.slice(e).map((m) => m.text).join("\n"), /the customer keeps the money, and our fee on it goes back to you/);
+  } finally {
+    env.FEE_TIERS_FROM = saved;
+  }
+});
+
+await test("lost disputes count from when they were lost: opened before the start but lost after it gets the fee back (the email says so); lost before the start keeps it (no promise, also when an event about it comes later); the admin route leaves disputes out unless asked", async () => {
+  const saved = env.FEE_TIERS_FROM;
+  env.FEE_TIERS_FROM = undefined;
+  const start = Date.parse(env.DISPUTE_FEE_RETURNS_FROM) / 1000;
+  assert.equal(await disputeFeeReturnsFrom(env), start);
+  const lostEvent = (id: string, d: any, created: number) =>
+    sendEvent("live", { id, type: "charge.dispute.closed", account: "acct_fee9live", livemode: true, created, data: { object: pubOf(d) } });
+  const textsSince = (n: number) => emails.slice(n).map((m) => m.text).join("\n---\n");
+  try {
+    const mark = tierCharge(1_00, { created: NOW_S });
+    // Paid and disputed long before both starts, lost now: the fee goes back
+    const a = tierCharge(40_00, { created: start - 60 * 86400 });
+    const da = makeDispute(a, 40_00, "lost", start - 50 * 86400);
+    let e = emails.length;
+    assert.equal((await lostEvent("evt_c_lost_a", da, Math.floor(Date.now() / 1000))).status, 200);
+    assert.deepEqual(ourReturns(a), [8_00]);
+    assert.match(textsSince(e), /the customer keeps the money, and our fee on it goes back to you\./);
+    // Lost before the start: the fee stays, the email promises nothing
+    const b = tierCharge(40_00, { created: start - 60 * 86400 });
+    const db = makeDispute(b, 40_00, "lost", start - 50 * 86400);
+    e = emails.length;
+    assert.equal((await lostEvent("evt_c_lost_b", db, start - 86400)).status, 200);
+    assert.equal(feeOf(b).amount_refunded, 0);
+    assert.match(textsSince(e), /the customer keeps the money\./);
+    assert.doesNotMatch(textsSince(e), /our fee/);
+    // Another event about it later doesn't move when it was lost
+    e = emails.length;
+    await lostEvent("evt_c_lost_b2", db, Math.floor(Date.now() / 1000));
+    assert.equal(feeOf(b).amount_refunded, 0);
+    assert.doesNotMatch(textsSince(e), /our fee/);
+    // Without a start (no var, no migration): none go back; else the migration's own time
+    forgetDisputeFeeStart();
+    assert.equal(await quietly(() => disputeFeeReturnsFrom({ DB: fakeD1(new DatabaseSync(":memory:")), DISPUTE_FEE_RETURNS_FROM: "" } as any)), Infinity);
+    forgetDisputeFeeStart();
+    const dbm = new DatabaseSync(":memory:");
+    dbm.exec(readFileSync(join(ROOT, "migrations/0062_stripe_dispute_lost.sql"), "utf8"));
+    const m = await disputeFeeReturnsFrom({ DB: fakeD1(dbm), DISPUTE_FEE_RETURNS_FROM: undefined } as any);
+    assert.ok(Math.abs(m - Date.now() / 1000) < 60);
+    forgetDisputeFeeStart();
+
+    // Counted, but Stripe refused the return: no promise; the admin route has it only when asked
+    const c = tierCharge(50_00, { created: NOW_S });
+    const dc = makeDispute(c, 50_00, "lost", NOW_S);
+    feeRefundFail = 400;
+    feeRefundFailFees.add(`fee_${c.id}`);
+    e = emails.length;
+    try {
+      assert.equal((await quietly(() => lostEvent("evt_c_lost_c", dc, Math.floor(Date.now() / 1000)))).status, 200);
+    } finally {
+      feeRefundFail = null;
+      feeRefundFailFees.clear();
+    }
+    assert.equal(feeOf(c).amount_refunded, 0);
+    assert.doesNotMatch(textsSince(e), /our fee/);
+    const page = async (o: { apply?: boolean; includeDisputes?: boolean }) => {
+      const r: any = await returnPastFees(env, "c9", "live", { apply: !!o.apply, after: mark.id, includeDisputes: o.includeDisputes });
+      assert.equal(r.error, undefined);
+      return r.charges.map((x: any) => [x.charge, x.returns.map((y: any) => [y.refund, y.amount])]);
+    };
+    assert.deepEqual(await page({}), [], "disputes left out by default");
+    assert.deepEqual(await page({ includeDisputes: true }), [[c.id, [[dc.id, 10_00]]]], "only the one lost after the start");
+    assert.deepEqual(await page({ apply: true }), []);
+    assert.equal(feeOf(c).amount_refunded, 0);
+    assert.deepEqual(await page({ apply: true, includeDisputes: true }), [[c.id, [[dc.id, 10_00]]]]);
+    feeIdem.clear();
+    assert.deepEqual(await page({ apply: true, includeDisputes: true }), [], "once");
+    assert.deepEqual([ourReturns(c), feeOf(b).amount_refunded, ourReturns(a)], [[10_00], 0, [8_00]]);
   } finally {
     env.FEE_TIERS_FROM = saved;
   }

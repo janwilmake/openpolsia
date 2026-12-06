@@ -33,7 +33,7 @@ What waits on whom. Updated by Claude at the end of every work session; last upd
 - [ ] **awesome-claude-code**: the form opens 20 Dec (values in `research/distribution-plan.md`).
 - [ ] **Read /terms and /privacy** (live) and check the promises not backed by code: 30-day notices, 18+, pausing mail after complaints.
 - [ ] **Decide**: email founders about the move and the lower tiered fee? (Decided 6 Dec: mirror repo skipped.)
-- [ ] **Lost disputes: no Firmkit fee** ([#211](https://github.com/janwilmake/openpolsia/pull/211)): review (moves money), then merge and deploy. A lost dispute counts like a refund: the fee on it goes back at once for this month's payments, with the monthly refund for earlier months. /terms says so.
+- [ ] **Lost disputes: no Firmkit fee** ([#211](https://github.com/janwilmake/openpolsia/pull/211)): review (moves money), then **apply `migrations/0062_stripe_dispute_lost.sql` to the remote D1 and deploy right after** (its time is the start: disputes lost before keep the fee; without it none go back). A lost dispute counts like a refund: the fee on it goes back at once for this month's payments, with the monthly refund for earlier months. /terms says so. Later (Claude): a sweep for lost disputes whose webhook never came (now they rely on Stripe's 3 days of retries).
 - [ ] **Before 2 Jan**: test one month of fee refunds in Stripe test mode (expanded charge list), with one lost test dispute (after #211).
 - [ ] **Test a routine trigger**: a Claude routine with an API trigger, `setRoutineTrigger`, then `testRoutineTrigger`; check the run has the Firmkit tools.
 - [ ] **Second ring of stores, your login needed** (values to paste: `stores2/b1` and `b2` notes in the session scratchpad, or ask Claude):

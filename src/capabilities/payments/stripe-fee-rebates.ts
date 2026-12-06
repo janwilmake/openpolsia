@@ -10,7 +10,8 @@
 //   (UTC), paid, as Stripe has them now; revenue = captured less the
 //   refunds that succeeded (a pending one still counts as revenue, and the
 //   month is checked again a day later until none is pending), and less
-//   lost disputes (like refunds; open and won ones count as revenue);
+//   lost disputes (like refunds, when lost from the start of that rule;
+//   open and won ones count as revenue);
 // - what OpenPolsia kept: each payment's application fee less everything
 //   refunded of it (fee returns on refunds, earlier rebates, anything), and
 //   less what Stripe still has to return for refunds made through the API
@@ -57,7 +58,7 @@
 // checks it with more calls.
 
 import type { Env } from "../../platform/types";
-import { platformCall, platformKey, getAccount, addRevenue, feeShare, StripeApiError, STRIPE_MODES, FEE_BY_STRIPE, type StripeMode } from "./stripe-connect";
+import { platformCall, platformKey, getAccount, addRevenue, feeShare, countedLostDisputes, StripeApiError, STRIPE_MODES, FEE_BY_STRIPE, type StripeMode } from "./stripe-connect";
 import { bracketFee, feeTiersFrom, isMonth, monthOf, monthRange, previousMonth, STRIPE_FEE_BPS } from "./fee-tiers";
 
 /** Per cron run: months checked (live first) and Stripe calls; per month
@@ -318,9 +319,12 @@ export async function rebateMonth(
       if (PENDING_REFUND.includes(r?.status)) result.pending = true;
     }
     let lost = 0;
-    // Lost disputes count like refunds (fee-tiers.ts)
+    // Lost disputes count like refunds (fee-tiers.ts): those lost from the
+    // start of that rule (stripe-connect.ts: countedLostDisputes)
     if (ch.disputed) {
-      for (const d of await allOf(call, env, mode, "/v1/disputes", { charge: ch.id }, account)) if (d?.status === "lost" && Number.isInteger(d.amount)) lost += d.amount;
+      const lostList = (await allOf(call, env, mode, "/v1/disputes", { charge: ch.id }, account)).filter((d) => d?.status === "lost" && typeof d.id === "string" && Number.isInteger(d.amount));
+      const counted = await countedLostDisputes(env, companyId, mode, lostList.map((d) => String(d.id)));
+      for (const d of lostList) if (counted.has(d.id)) lost += d.amount;
     }
     const net = Math.max(0, captured - Math.min(captured, refunded + lost));
     const chCur = String(ch.currency || "").toLowerCase();
