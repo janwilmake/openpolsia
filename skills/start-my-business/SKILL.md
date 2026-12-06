@@ -47,6 +47,10 @@ Only for a company you just made with `createCompany` in this conversation, stra
 
 No testimonials, reviews, ratings, customer counts or results here either: the company is new. No images yet unless the founder gave you some.
 
+## What OpenPolsia covers
+
+Once the page is live (for a company that already existed: after step 0), `businessFit` without type lists the business types: pick the one that fits the founder's words and call it again with that type ("other" when none fits). Tell the founder in 2-3 lines what OpenPolsia covers for this business and, for the gaps they need soon, which other MCP server to add next to OpenPolsia (its name and link, and how to add it from the answer; a sign-up at that vendor, and say when it's beta). Recipe gaps you can build here later. Never say OpenPolsia covers a gap, or when it will. Later, when the founder asks for something OpenPolsia can't do, call `businessFit` with `hit` and offer the companion.
+
 ## During the trial
 
 `whoami` trial shows when it ends and the three steps that make it worth keeping. Do the open ones on day 1, with the founder: their own domain on the website (`setupDomain`, `domainSteps`), a Stripe test payment on the website (the launch skill, test mode), and a first real sign-up (share the live link: the grow skill). Mention when the trial ends once, when under a day is left.

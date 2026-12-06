@@ -601,6 +601,8 @@ await test("the company tools are exactly the one access level: the old Build to
     [
       "appEmailLog", "appLogs", "appScriptRuns", "appUsage", "getAnalytics", "listApps", "listCards", "listSecrets", "listTasks", "listTrash", "queryAppDb", "readFile", "repoCloneLink", "repoHistory", "stripeEvents", "stripeStatus", "testApp", "whoami",
       "testAppWrite", "shareLinks",
+      // What the platform covers for the business, and other MCP servers for its gaps (fit.ts)
+      "businessFit",
       // How a page looks (app-browser.ts)
       "screenshotPage",
       "commitFolder", "createRepo", "deleteApp", "deleteSignups", "deleteDocuments", "deployApp", "promoteApp", "proposeCard", "restoreFromRepo",

@@ -23,7 +23,8 @@ const TESTS = {
   outreach: ["outreach-test"],
   "app-platform": ["app-platform-test"], // env.AI, env.BROWSER, screenshotPage (mocked Workers AI and Browser Rendering)
   "app-scripts": ["app-scripts-test"],
-  booking: ["booking-test"], // the add-booking skill's app template, deployed and run
+  booking: ["booking-test"],
+  "business-fit": ["business-fit-test"], // the gap map, the businessFit tool, its records, the admin table (D1 on SQLite) // the add-booking skill's app template, deployed and run
   domains: ["domain-flow-test"], // real DNS, so it needs internet
   "domain-sales": ["domain-sales-test"], // domains bought here: Cloudflare's Registrar API, Stripe, Resend and DNS mocked
   files: ["files-test"],

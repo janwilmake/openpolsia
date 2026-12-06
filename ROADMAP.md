@@ -68,6 +68,8 @@ Decided 6 Dec 2026, from the Polsia comparison ([research/polsia-comparison.md](
 
 Lower priority, because the founder needs an account elsewhere: WhatsApp (Meta sign-in), accounting and shipping tools, Product Hunt, G2, Trustpilot and marketplaces (the agent drafts, the founder submits).
 
+**Gaps, said early (7 Dec 2026):** the founder's AI lives in an MCP client, so it can add another vendor's MCP server next to ours for what we don't cover. `businessFit` says per business type what we cover, the gaps (platform, recipe or elsewhere) and the official companion server for each (from `research/business-types.md`; the public list: `/works-with`); `/admin/metrics` "Gaps founders hit" counts which gaps founders actually run into, which steers the order of the waves.
+
 Slow approvals to start before building: the ad networks' (TikTok's ad-account limit, Snapchat's Public Profile allowlist, Meta Business Verification and 2-tier access with a credit line, Microsoft's Aggregator role, a Google MCC building spend history; `research/ads.md`), Google Business Profile API access (applying 6 Dec 2026), Twilio ISV profile, the Cloudflare Registrar agreement, Stripe Issuing for credits, Toloka, Freelancer.com and Prolific, Dutch fintech counsel and a tax advisor on credits.
 
 Rules for every tool: integrate officially, once per service; powers grow with proven behaviour and revenue (limits for new companies, a switch per company); spending goes through credits with budgets and approval cards; the AI says it's an AI on calls, in chats and in briefs to humans; no calls or marketing messages without consent.

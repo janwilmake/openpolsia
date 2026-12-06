@@ -15,6 +15,7 @@ import { sourceFunnel, type FunnelCounts, type SourceFunnelReport } from "../sou
 import { trialFunnel, type TrialFunnelReport, type TrialFunnelRow } from "../trial-funnel";
 import { retentionReport, type RetentionReport } from "../retention";
 import { countryReport, type CountryCounts, type CountryReport } from "../founder-country";
+import { gapReport, type GapReport, type GapRow } from "../business-fit";
 
 // Customers' numbers leave out eval companies and eval users (evals.ts);
 // admin runs (admin_*: the company AI's support runs, admin images) and
@@ -291,6 +292,30 @@ export function countrySection(r: CountryReport | null): string {
 <div class="box"><table><thead><tr><th>Country</th><th>Sign-ups ${r.days} d</th><th>All time</th><th>WAF</th><th>Paid companies</th></tr></thead><tbody>${rows}<tr><td>Unknown</td>${cells(r.unknown)}</tr><tr><td><strong>All</strong></td>${cells(r.total)}</tr></tbody></table></div>`;
 }
 
+/** Gaps founders hit (business-fit.ts): per gap, the companies that hit it
+ *  mid-work and those whose business type has it, by kind; the latest
+ *  free-text hits; the types. */
+export function gapSection(r: GapReport | null): string {
+  const head = `<h2>Gaps founders hit</h2>`;
+  if (!r) return head + '<p class="note">Not available (migration 0071 not applied, or the query failed).</p>';
+  if (!r.rows.length) return head + `<p class="note">None in the last ${r.days} days.</p>`;
+  const kinds: [GapRow["kind"], string][] = [["platform", "Platform"], ["recipe", "Recipe"], ["elsewhere", "Elsewhere"], ["other", "Other"]];
+  const body = kinds
+    .map(([k, name]) => {
+      const rows = r.rows.filter((x) => x.kind === k);
+      return rows.length
+        ? `<tr><th colspan="3">${name}</th></tr>` +
+            rows.map((x) => `<tr><td>${esc(x.label)} <small>${esc(x.gap)}</small></td><td>${x.hitCompanies}${x.hits > x.hitCompanies ? ` <small>(${x.hits})</small>` : ""}</td><td>${x.inFit}</td></tr>`).join("")
+        : "";
+    })
+    .join("");
+  const types = r.types.map((t) => `${esc(t.type)} ${t.companies}`).join(", ");
+  const other = r.other.length ? `<p class="note">Other, latest: ${r.other.map((o) => esc(o.note)).join(" · ")}</p>` : "";
+  return `${head}
+<div class="box"><table><thead><tr><th>Gap, ${r.days} d</th><th>Hit by</th><th>In fit</th></tr></thead><tbody>${body}</tbody></table></div>
+<p class="note">Hit by: companies (hits). In fit: companies whose business type has it. Types: ${types || "none"}. JSON: /admin/api/gaps</p>${other}`;
+}
+
 export async function adminMetricsResponse(env: Env): Promise<Response> {
   const db = env.DB;
   const [weeks, totals, byGroup, topUsers, since] = await Promise.all([
@@ -407,6 +432,10 @@ export async function adminMetricsResponse(env: Env): Promise<Response> {
     console.error("country report failed", String(e).slice(0, 200));
     return null;
   });
+  const gaps = await gapReport(env.DB).catch((e) => {
+    console.error("gap report failed", String(e).slice(0, 200));
+    return null;
+  });
   const pc =(a: number, b: number) => (b ? Math.round((100 * a) / b) + "%" : "–");
   const funnelRows = (funnel.results ?? [])
     .map(
@@ -472,6 +501,7 @@ ${subs ? `<div class="kpis">
 <p class="note">Renewing in the next 7 days: ${subs.renewNext7Days}. Trials ending in the next 3 days: ${subs.trialsEndNext3Days}.</p>` : '<p class="note">Stripe could not be reached.</p>'}
 ${retentionSection(retention, trialReport?.trials ?? null)}
 ${countrySection(countries)}
+${gapSection(gaps)}
 <h2>All time</h2>
 <div class="kpis">
 <div class="kpi">Revenue<b>${usd(totals?.revenue)}</b></div>

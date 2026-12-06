@@ -38,6 +38,7 @@ import {
   type ClientUi,
   type FooterLinks
 } from "./site-kit";
+import { worksWithPage } from "./works-with";
 
 export { CLIENTS as CLIENT_GUIDES, CAPABILITIES };
 export type { ClientGuide };
@@ -390,7 +391,9 @@ export const GUIDE_PAGES: Record<string, string> = {
   ...Object.fromEntries(CAPABILITIES.map((k) => [k.path, capabilityPage(k)])),
   "/features": featuresPage(),
   "/vs/polsia": vsPolsia,
-  "/vs/diy": vsDiy
+  "/vs/diy": vsDiy,
+  // What it doesn't do yet, and the MCP servers to add for it (works-with.ts)
+  "/works-with": worksWithPage(FOOTER)
 };
 
 /** Every page of the brand sites for search engines: the static pages in
