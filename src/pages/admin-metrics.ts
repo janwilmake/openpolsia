@@ -6,6 +6,7 @@ import { mailDomainCount, MAIL_DOMAIN_WARN_AT } from "../mail-domain";
 import { reconcileReport, RECONCILE } from "../usage-reconcile";
 import { USAGE_METRICS, usageCost, type UsageMetric } from "../usage";
 import { connectWebhookHealth, feeReturnProblems, moneyText, type WebhookHealth, type FeeReturnProblem } from "../stripe-connect";
+import { feeRebateProblems, type FeeMonthProblem } from "../stripe-fee-rebates";
 import { mcpMetrics } from "../mcp";
 
 // Customers' numbers leave out eval companies and eval users (evals.ts);
@@ -55,6 +56,16 @@ export function feeReturnWarningsHTML(rows: FeeReturnProblem[]): string {
     )
     .join("");
   return `<div class="warn"><p><strong>Fees returned for refunds that didn't go through</strong> (not taken back by themselves):</p><ul>${items}</ul></div>`;
+}
+
+/** Months whose fee check (the refund above the brackets) failed: tried
+ *  again every 6 hours. */
+export function feeRebateWarningsHTML(rows: FeeMonthProblem[]): string {
+  if (!rows.length) return "";
+  const items = rows
+    .map((r) => `<li>${esc(r.mode)} · ${esc(r.month)} · company ${esc(r.company_id)} · ${esc(String(r.error || "").slice(0, 200))} · ${esc(String(r.checked_at || "").slice(0, 16).replace("T", " "))} UTC</li>`)
+    .join("");
+  return `<div class="warn"><p><strong>Monthly fee refunds to look at</strong> (failed ones are tried again every 6 hours):</p><ul>${items}</ul></div>`;
 }
 
 /** Final task outcomes of the last 7 days: one row per setup step (the
@@ -229,6 +240,7 @@ export async function adminMetricsResponse(env: Env): Promise<Response> {
     return [] as WebhookHealth[];
   });
   const feeProblems = await feeReturnProblems(db).catch(() => [] as FeeReturnProblem[]);
+  const rebateProblems = await feeRebateProblems(db).catch(() => [] as FeeMonthProblem[]);
   const outcomes = await taskOutcomes(db).catch((e) => {
     console.error("task outcomes failed", String(e).slice(0, 200));
     return null;
@@ -299,6 +311,7 @@ td:not(:first-child),th:not(:first-child){text-align:right}
 </style></head><body><main>
 ${webhookWarningsHTML(webhooks)}
 ${feeReturnWarningsHTML(feeProblems)}
+${feeRebateWarningsHTML(rebateProblems)}
 <h1>Revenue vs cost</h1>
 <p class="note">Live tracking since 29 Nov 2026 (AI cost per call from real token counts; Parallel cost estimated per call). Earlier weeks are backfilled: revenue from Stripe, AI cost estimated. Totals below cover the whole period.</p>
 <h2>Subscriptions now (Stripe)</h2>

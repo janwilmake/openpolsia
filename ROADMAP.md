@@ -54,7 +54,7 @@ Through Zernio (see "Connections to the real world", 10): a profile per company,
   - Products, prices, checkout, payment links, subscriptions, invoices, coupons, refunds and the customer portal.
   - Webhooks declared in `openpolsia.json`.
   - Test mode for previews.
-- **Revenue share:** 20% of revenue, taken by Stripe's platform pricing tool.
+- **Revenue share:** by the company's revenue in a calendar month, like tax brackets: 20% of the first €100, 10% up to €1,000, 7.5% up to €10,000, 5% above. Stripe's platform pricing tool takes 20%; early each month the difference is refunded (`src/stripe-fee-rebates.ts`).
 - **Approval:** money-moving actions by the AI in live mode become cards.
 
 It makes "first sale" measurable, and principle 4 (one Google sign-up to first revenue) fully true. Open before live: the terms, VAT on digital sales (Stripe Tax), abuse prevention. Fallback today: the founder's own payment link.
